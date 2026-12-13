@@ -1,3 +1,5 @@
+import { claimSnapshot, localHandle } from './local-claim.js'
+export { isVerifiedClaim } from './local-claim.js'
 import {
   array, asRecord, bytes, decodeLedgerCbor, encodeLedgerCbor, expectTag, record, toCbor, type CborVal,
 } from './cbor.js'
@@ -408,24 +410,8 @@ function evaluate(rootPolicy: AcceptancePolicy, claim: Claim, ctx: PolicyContext
   return visit(rootPolicy, claim, ctx.maxDependencyDepth, '$', 0, true)
 }
 
-// A private snapshot prevents mutations of even an exposed typed-array buffer from
-// changing a verdict. A structured clone of the public handle has no entry here.
-const verified = new WeakMap<object, VerifiedClaim>()
-export const isVerifiedClaim = (v: unknown): v is VerifiedClaim => typeof v === 'object' && v !== null && verified.has(v)
-function localHandle(c: VerifiedClaim): VerifiedClaim {
-  const snapshot = structuredClone(c)
-  // No caller can retain a writable reference into the verification snapshot.
-  // Copy on access also isolates nested maps, sets and typed arrays.
-  const handle = {} as VerifiedClaim
-  for (const key of Object.keys(snapshot) as (keyof VerifiedClaim)[]) {
-    Object.defineProperty(handle, key, { enumerable: true, get: () => structuredClone(snapshot[key]) })
-  }
-  Object.freeze(handle)
-  verified.set(handle, snapshot)
-  return handle
-}
 export function evaluateLocalAcceptancePolicy(p: AcceptancePolicy, claim: VerifiedClaim, ctx: LocalPolicyContext): PolicyVerdict {
-  const c = verified.get(claim)
+  const c = claimSnapshot(claim)
   return c ? evaluate(p, c, ctx, true) : issue('CLAIM_EVIDENCE_UNVERIFIED')
 }
 export function evaluateClosedAdmissionPolicy(p: ClosedAcceptancePolicy, claim: ClosedVerifiedClaim, ctx: ClosedPolicyContext): PolicyVerdict {

@@ -11,6 +11,6 @@
   "include": [
     "packages/*/src/**/*.ts",
     "conformance/**/*.ts",
-    "examples/*/src/**/*.ts"
+    "examples/**/*.ts"
   ]
 }
