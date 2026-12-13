@@ -1411,3 +1411,16 @@ export const decodeOutboxRecord = (v: CborVal | Bytes) => readValue(v, fields<Ou
   effectId: digest, txId: digest, logId: digest, domainId: str, settledHeight: u64, batchIndex: u32,
   effectiveTimeMs: u64, effectKind: str, payload: canonical, payloadDigest: digest,
 }))
+
+export const decodeResourceDescriptor = (v: CborVal | Bytes) => readValue(v, fields<ResourceDescriptor>({
+  resourceId: digest, kind: oneOf('fungible', 'non-fungible'), originLogId: digest, originDomainId: str,
+  issuerPrincipalId: digest, salt: digest, displayDecimals: u32,
+  supplyPolicy: oneOf('fixed-genesis', 'capability-controlled', 'capped'),
+  maxSupply: nullable(amount), policyPredicateRef: nullable(cas), metadataDigest: digest,
+}))
+export const decodeSupplyRecord = (v: CborVal | Bytes) => readValue(v, fields<SupplyRecord>({
+  resourceId: digest, totalMinted: amount, totalBurned: amount, circulating: amount,
+}))
+export const decodeConsumedMarker = (v: CborVal | Bytes) => readValue(v, fields<ConsumedMarker>({
+  txId: digest, factId: digest, settledHeight: u64, batchIndex: u32,
+}))

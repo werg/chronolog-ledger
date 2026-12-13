@@ -19,7 +19,7 @@ import {
   ExportView, MAX_DATUM_BYTES, MAX_TX_DELTAS, MAX_TX_EXPORTS, MAX_TX_INPUTS, MAX_TX_OUTPUTS,
   MAX_TX_REFS, MAX_TX_SIGNERS, ObjectView, OutputView, programRef, ResourceDeltaView, type Program,
 } from './ast.js'
-import { decodeDatum, decodeVal, runProgram, type TransitionContext, type Val } from './eval.js'
+import { decodeDatum, decodeVal, encodeTransitionContext, runProgram, type TransitionContext, type Val } from './eval.js'
 import {
   decodeEscrowDatum, decodeEscrowRedeemer, ESCROW_ERRORS, ESCROW_V1_REF, escrow_v1,
 } from './escrow.js'
@@ -28,7 +28,8 @@ const encode = (x: unknown) => encodeLedgerCbor(toCbor(x))
 const same = (x: unknown, y: unknown) => equalBytes(encode(x), encode(y))
 const hashText = (s: string) => sha256(utf8(s))
 const contains = (list: readonly Uint8Array[], id: Uint8Array) => list.some(v => equalBytes(v, id))
-const refKey = (r: ObjectRef) => toHex(encode([r.objectId, r.version]))
+export const consumedKey = (r: ObjectRef) => encode([r.objectId, r.version])
+const refKey = (r: ObjectRef) => toHex(consumedKey(r))
 const objectBytes = (o: VersionedObject) => encodeLedgerCbor(encodeVersionedObject(o))
 const isEscrow = (g: OwnershipGuard) => (g.kind === 'sharedByPredicate' || g.kind === 'ownedByPredicate')
   && equalBytes(g.predicateRef[1], ESCROW_V1_REF[1])
@@ -65,6 +66,9 @@ export interface FactAttachments {
   exports?: readonly CertifiedExport[]
 }
 export interface KernelConfig {
+  wasmInterpreter?: {
+    runProgram(p: Program, ctx: TransitionContext, redeemer: Uint8Array, limit: bigint): ReturnType<typeof runProgram>
+  }
   verifySignature?: SignatureVerifier
   programs?: ReadonlyMap<string, Program>
   maxDatumBytes?: number
@@ -103,7 +107,7 @@ function supplyBytes(r: SupplyRecord) {
 function descriptorBytes(d: ResourceDescriptor) {
   return encode({ ...d, maxSupply: d.maxSupply === null ? null : u256ToBytes(d.maxSupply) })
 }
-function headsRoot(topic: Bytes32 | null, author: Bytes32 | null) {
+export function headsRoot(topic: Bytes32 | null, author: Bytes32 | null) {
   return topic === null && author === null ? null : sha256(encode([topic, author]))
 }
 
@@ -169,30 +173,41 @@ export class LedgerState {
   }
 
   get objectsTable() { return makeTable('ledger/objects/v1', this.objects, objectBytes) }
+  get consumedTable() { return makeTable('ledger/consumed/v1', this.consumed) }
+  get definitionsTable() { return makeTable('ledger/definitions/v1', this.definitions, descriptorBytes) }
+  get supplyTable() { return makeTable('ledger/supply/v1', this.supply, supplyBytes) }
+  get consumedExportsTable() { return makeTable('ledger/consumed-exports/v1', this.consumedExports) }
+  get requestsTable() { return makeTable('domain/requests/v1', this.requests) }
+  get receiptsTable() { return makeTable('domain/receipts/v1', this.receipts) }
+  get authorHeadsTable() { return makeTable('domain/authors/v1', this.authorHeads) }
+  get topicHeadsTable() {
+    const table = new StateTable('domain/topic-heads/v1')
+    if (this.lastFactId) table.set(utf8('ledger'), encode(this.lastFactId))
+    return table
+  }
   get outboxTable() { return makeTable('ledger/outbox/v1', this.outbox, r => encodeLedgerCbor(encodeOutboxRecord(r))) }
   get ledgerTopicState(): LedgerTopicState {
-    return [this.objectsTable.root, makeTable('ledger/consumed/v1', this.consumed).root,
-      makeTable('ledger/definitions/v1', this.definitions, descriptorBytes).root,
-      makeTable('ledger/supply/v1', this.supply, supplyBytes).root, null, null, this.outboxTable.root]
+    return [this.objectsTable.root, this.consumedTable.root, this.definitionsTable.root,
+      this.supplyTable.root, null, null, this.outboxTable.root]
   }
   get topicsTable() {
     const t = new StateTable('domain/topics/v1').set(utf8('ledger'), encode(ledgerTopicDigest(this.ledgerTopicState)))
-    const exportsRoot = makeTable('ledger/consumed-exports/v1', this.consumedExports).root
+    const exportsRoot = this.consumedExportsTable.root
     if (exportsRoot) t.set(utf8('consumed-exports'), encode(exportsRoot))
     return t
   }
   get headsDetail() {
     return {
-      topicLastOpsRoot: this.lastFactId ? tableRoot([[utf8('ledger'), encode(this.lastFactId)]]) : null,
-      authorLastOpsRoot: makeTable('domain/authors/v1', this.authorHeads).root,
+      topicLastOpsRoot: this.topicHeadsTable.root,
+      authorLastOpsRoot: this.authorHeadsTable.root,
     }
   }
   get domainHeader(): DomainHeader {
     const heads = this.headsDetail
     return { logId: this.logId, domainId: this.domainId, paramsRoot: this.paramsRoot, topicsRoot: this.topicsTable.root,
       headsRoot: headsRoot(heads.topicLastOpsRoot, heads.authorLastOpsRoot), prefixBindingsRoot: null, sealsRoot: null,
-      requestRoot: makeTable('domain/requests/v1', this.requests).root,
-      receiptsRoot: makeTable('domain/receipts/v1', this.receipts).root }
+      requestRoot: this.requestsTable.root,
+      receiptsRoot: this.receiptsTable.root }
   }
   get domainStateRoot() { return domainStateRoot(this.domainHeader) }
   opening(table: 'objects' | 'outbox', key: Uint8Array): ExportCommitmentOpening {
@@ -567,7 +582,8 @@ function agreementView(a: SignedBilateralAgreement): Val {
   })
 }
 
-function predicateContext(b: IntentBody, ctx: BatchContext, id: Bytes32, inputs: VersionedObject[],
+/** Construct a CRL view after authenticating the supplied inputs and agreements. */
+export function predicateContext(b: IntentBody, ctx: BatchContext, id: Bytes32, inputs: VersionedObject[],
     outputs: VersionedObject[], refs: VersionedObject[], exports: CertifiedExport[], target: PredicateTarget,
     p: Program, redeemer: Uint8Array, escrow: boolean): TransitionContext {
   const datum = target.kind === 'input' ? inputs[target.index]!.datum :
@@ -666,7 +682,11 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
       const invocation = { ...ctx, authority: { ...ctx.authority, caps: activeCaps } }
       const view = guardCodec(() => predicateContext(b, invocation, id, inputs, outputs, refs, exports, target, program, r.redeemer, escrow),
         'bounds:exceeded')
-      const { result, steps } = guardCodec(() => runProgram(program, view, r.fuelLimit), 'bounds:exceeded')
+      const { result, steps } = guardCodec(() => {
+        if (!ctx.wasmInterpreter) return runProgram(program, view, r.fuelLimit)
+        encodeTransitionContext(view)
+        return ctx.wasmInterpreter.runProgram(program, view, r.redeemer, r.fuelLimit)
+      }, 'bounds:exceeded')
       fuelUsed += steps
       requireRule(result.tag !== 'fuelExhausted', 'predicate:fuel_exhausted')
       if (result.tag !== 'done') throw new HostFaultError('invalid CRL result')

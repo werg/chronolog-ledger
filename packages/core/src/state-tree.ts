@@ -116,3 +116,22 @@ export class CasBackedTable extends StateTable {
   }
   override clone(): CasBackedTable { return new CasBackedTable(this.domain, this.entries(), this.missing) }
 }
+
+/** Recommit a verified flat proof after point updates. Require an authenticated
+ * opening for each changed key, and retain every unopened value digest. */
+export function updateTableRoot(root: ProllyRoot, domain: string,
+    changes: readonly { key: Uint8Array; proof: ProllyProof; value: Uint8Array | null }[]): ProllyRoot {
+  if (!changes.length) return root
+  const leaves = new Map<string, Leaf>()
+  const seen = new Set<string>()
+  for (const [i, { key, proof, value }] of changes.entries()) {
+    const id = toHex(key)
+    if (seen.has(id) || !verifyProllyProof(root, proof, { expectedKey: key, expectedDomain: domain }))
+      throw new TypeError('invalid table update')
+    if (!i) for (const leaf of proof.leaves) leaves.set(toHex(leaf[0]), leaf)
+    seen.add(id)
+    if (value === null) leaves.delete(id)
+    else leaves.set(id, [key, sha256(value)])
+  }
+  return rootOf([...leaves.values()].sort(([a], [b]) => compareBytes(a, b)))
+}

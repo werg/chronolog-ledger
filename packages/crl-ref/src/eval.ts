@@ -294,8 +294,39 @@ export function evalExpr(ctx: TransitionContext, env: readonly Val[], expr: Expr
     throw error
   }
 }
-export function evalProgram(p: Program, ctx: TransitionContext): EvalResult {
-  return evalExpr(ctx, [ctx.redeemerVal, ctx.targetDatumVal], p.body)
+export type MeteredEvaluation =
+  | { ok: true; value: Extract<Outcome, { tag: 'accept' }>; fuelUsed: bigint }
+  | { ok: false; code: string; fuelUsed: bigint }
+
+/** Keep the original total two-argument semantics. At the wire boundary
+ * authenticate the duplicate redeemer representation before charging steps. */
+export function evalProgram(p: Program, ctx: TransitionContext): EvalResult
+export function evalProgram(p: Program, ctx: TransitionContext, redeemer: Uint8Array, limit: bigint): MeteredEvaluation
+export function evalProgram(p: Program, ctx: TransitionContext, redeemer?: Uint8Array, limit = U64_MAX):
+    EvalResult | MeteredEvaluation {
+  if (redeemer === undefined) return evalExpr(ctx, [ctx.redeemerVal, ctx.targetDatumVal], p.body)
+  const mismatch = { ok: false as const, code: 'type:mismatch', fuelUsed: 0n }
+  try {
+    uint(limit)
+    checkProgram(p)
+    encodeTransitionContext(ctx)
+    const value = encodeVal(ctx.redeemerVal)
+    decodeVal(p.redeemerTy, value)
+    decodeVal(p.datumTy, encodeVal(ctx.targetDatumVal))
+    try { decodeLedgerCbor(redeemer, 4096) } catch {
+      return { ok: false, code: 'cbor:invalid', fuelUsed: 0n }
+    }
+    if (!equalBytes(redeemer, encodeLedgerCbor(value))) return mismatch
+  } catch (error) {
+    if (error instanceof TypeError || error instanceof RangeError ||
+        (error instanceof Error && error.message === 'CRL_TYPE_ERROR')) return mismatch
+    throw error
+  }
+  const { result, steps: fuelUsed } = runProgram(p, ctx, limit)
+  if (result.tag === 'fuelExhausted') return { ok: false, code: 'fuel:exhausted', fuelUsed }
+  if (result.tag !== 'done') return { ...mismatch, fuelUsed }
+  return result.outcome.tag === 'accept' ? { ok: true, value: result.outcome, fuelUsed }
+    : { ok: false, code: 'predicate:rejected(' + result.outcome.code + ')', fuelUsed }
 }
 export function stepCostExpr(ctx: TransitionContext, env: readonly Val[], expr: Expr): bigint {
   let total = 0n

@@ -37,6 +37,7 @@ export interface LedgerOptions {
   maxLinkLagMs: bigint
   programs?: readonly Program[]
   checkpointOwner?: Bytes32
+  wasmInterpreter?: FoldConfig['wasmInterpreter']
   beforeFact?: FoldConfig['beforeFact']
 }
 
@@ -95,7 +96,7 @@ class LedgerDomain {
     this.binding = { committee, verifySignature }
     for (const program of options.programs ?? []) this.hydrateProgram(program)
     this.engine = new DomainFoldEngine(genesis, { contractHash, epoch, perStatementMaxFuel, maxLinkLagMs,
-      programs: this.programs, beforeFact, authorityAt: height => this.authority.at(height),
+      programs: this.programs, beforeFact, wasmInterpreter: options.wasmInterpreter, authorityAt: height => this.authority.at(height),
       verifySignature: (pk, message, signature) => {
         this.counts.authorSignatureVerifications++
         return verifySignature(pk, message, signature)
@@ -385,11 +386,11 @@ export class LedgerWorkspaceSession {
 
   /** Construct off to the side so failed restores never publish an empty or partial domain. */
   addLedgerDomain(options: LedgerOptions, history?: LedgerHistory, trust: 'owner' | 'none' = 'none') {
-    const { beforeFact, ...data } = options
+    const { beforeFact, wasmInterpreter, ...data } = options
     const { logId, domainId } = options.genesis
     this.unused(domainId)
     requireRule(equalBytes(logId, this.id), 'DOMAIN_MISMATCH')
-    const domain = new LedgerDomain({ ...structuredClone(data), beforeFact }, this.authority, this.verify)
+    const domain = new LedgerDomain({ ...structuredClone(data), beforeFact, wasmInterpreter }, this.authority, this.verify)
     if (history) {
       const { checkpoint, batches, pruned } = structuredClone(history)
       if (pruned && (!checkpoint || trust === 'none')) throw new Rejection('HISTORY_UNAVAILABLE')
