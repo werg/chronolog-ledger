@@ -10,3 +10,4 @@ export { FoldInterruptedError, type BatchInterruptionCursor } from '@chronolog-l
 export { Rejection, type AuthoritySnapshot, type FoldResult, type ReplayBatch } from '@chronolog-ledger/crl-ref'
 export * from './wasm-interpreter.js'
 export * from './witness.js'
+export * from './committee.js'

@@ -182,17 +182,29 @@ type Failure = { ok: false; code: string }
 const fail = (code: string): Failure => ({ ok: false, code })
 export type QCResult = Failure | { ok: true; signedWeight: bigint; totalWeight: bigint; indices: number[] }
 
-export function verifySettlementQC(s: SettlementSignable, qc: SettlementQC, committee: CommitteeConfig, ctx: QCContext): QCResult {
+export function validateCommitteeConfig(committee: CommitteeConfig): Failure | { ok: true; totalWeight: bigint } {
   const members = committee.members
-  if (!members.length || qc.format !== 'chronolog-settlement-qc/v1') return fail('qc:invalid_config')
-  let totalWeight = 0n, signedWeight = 0n
-  const indices: number[] = []
+  if (!Array.isArray(members) || !members.length || Object.keys(committee).length !== 1) return fail('qc:invalid_config')
+  let totalWeight = 0n
   for (const [i, m] of members.entries()) {
-    if (m.pubKey.length !== 1952 || !equalBytes(principalId(m.pubKey), m.principalId) ||
+    if (!m || Object.keys(m).length !== 3 || !(m.pubKey instanceof Uint8Array) || m.pubKey.length !== 1952 ||
+      !(m.principalId instanceof Uint8Array) || !equalBytes(principalId(m.pubKey), m.principalId) ||
       (i > 0 && compareBytes(members[i-1]!.principalId, m.principalId) >= 0) ||
       typeof m.weight !== 'bigint' || m.weight <= 0n || m.weight > U64_MAX) return fail('qc:invalid_config')
     totalWeight += m.weight
     if (totalWeight >= 1n << 128n) return fail('qc:weight_overflow')
+  }
+  return { ok: true, totalWeight }
+}
+
+export function verifySettlementQC(s: SettlementSignable, qc: SettlementQC, committee: CommitteeConfig, ctx: QCContext): QCResult {
+  const validated = validateCommitteeConfig(committee)
+  if (!validated.ok) return validated
+  if (qc.format !== 'chronolog-settlement-qc/v1') return fail('qc:invalid_config')
+  const { members } = committee, { totalWeight } = validated
+  let signedWeight = 0n
+  const indices: number[] = []
+  for (const [i, m] of members.entries()) {
     if ((qc.signerBitmap[i >> 3] ?? 0) & (1 << (i & 7))) {
       indices.push(i)
       signedWeight += m.weight
@@ -200,7 +212,7 @@ export function verifySettlementQC(s: SettlementSignable, qc: SettlementQC, comm
   }
   const config = committeeConfigHash(committee)
   const ready = 'successorEpoch' in s, exec = 'atInputHeight' in s
-  if (qc.qcKind !== (ready ? 'readiness' : exec ? 'execution' : 'commit')
+  if ('signerBitmap' in s || qc.qcKind !== (ready ? 'readiness' : exec ? 'execution' : 'commit')
     || !equalBytes(s.logId, ctx.logId) || s.domainId !== ctx.domainId
     || !equalBytes(ready ? s.successorContractHash : s.contractHash, ctx.contractHash)
     || (ready ? s.successorEpoch : s.epoch) !== ctx.epoch

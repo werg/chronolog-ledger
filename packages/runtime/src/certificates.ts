@@ -1,8 +1,9 @@
 import {
   committeeConfigHash, decodeSettlementQC, encodeLedgerCbor, encodeSignedBilateralAgreement,
   encodeTransitionIntent, equalBytes, executionAttestationPreimage, executionFrontierHash,
-  fixedBytes, inputFrontierHash, settlementCommitPreimage, sha256, toCbor, verifyInputQC,
-  verifySettlementQC, type Bytes32, type CommitteeConfig, type ExecutionCertification,
+  checkedUint, fixedBytes, inputFrontierHash, settlementCommitPreimage, sha256, toCbor, verifyInputQC,
+  validateCommitteeConfig, verifySettlementQC, type Bytes32, type CommitteeConfig, type ExecutionCertification,
+  type CommitSignable, type ExecutionSignable, type ReadinessSignable,
   type ExecutionFrontier, type InputCertification, type SettlementBatchInput, type SettlementQC,
   type SignatureVerifier, type VerifiedFact,
 } from '@chronolog-ledger/core'
@@ -57,11 +58,15 @@ export interface CommitteeBinding {
   verifySignature: SignatureVerifier
 }
 
-export function certifyInput(f: SettlementBatchInput, source: CertificateSource, binding: CommitteeBinding) {
+export function commitSignable(f: SettlementBatchInput, committee: CommitteeConfig): CommitSignable {
   const { logId, domainId, contractHash, epoch, height, statementHash, predecessorHash } = f
+  return { logId, domainId, contractHash, epoch, height, statementHash,
+    predecessorHash, committeeConfigHash: committeeConfigHash(committee), inputFrontierHash: inputFrontierHash(f) }
+}
+
+export function certifyInput(f: SettlementBatchInput, source: CertificateSource, binding: CommitteeBinding) {
   const { committee, verifySignature } = binding
-  const preimage = settlementCommitPreimage({ logId, domainId, contractHash, epoch, height, statementHash,
-    predecessorHash, committeeConfigHash: committeeConfigHash(committee), inputFrontierHash: inputFrontierHash(f) })
+  const preimage = settlementCommitPreimage(commitSignable(f, committee))
   const raw = new Uint8Array(typeof source === 'function' ? source('commit', preimage) : source)
   const result = verifyInputQC(f, raw, committee, verifySignature)
   if (!result.ok) throw new Rejection(result.code)
@@ -75,19 +80,61 @@ export interface ExportOptions {
   signedAtHeight?: bigint
 }
 
+export function executionSignable(f: SettlementBatchInput, e: ExecutionFrontier, committee: CommitteeConfig,
+    signedAtHeight = f.height): ExecutionSignable {
+  const { logId, domainId, contractHash, epoch, height } = f
+  return { logId, domainId, contractHash, epoch, committeeConfigHash: committeeConfigHash(committee),
+    atInputHeight: height, signedAtHeight, executedInputFrontierHash: e.inputFrontierHash,
+    executionFrontierHash: executionFrontierHash(e), domainStateRoot: e.domainStateRoot }
+}
+
 export function certifyExecution(f: SettlementBatchInput, e: ExecutionFrontier, opts: ExportOptions,
     binding: CommitteeBinding): ExecutionCertification {
   const source = opts.executionQC
   if (!source) return { kind: 'none' }
   const { logId, domainId, contractHash, epoch, height } = f
   const { committee, verifySignature } = binding
-  const signedAtHeight = opts.signedAtHeight ?? height
-  const signable = { logId, domainId, contractHash, epoch, committeeConfigHash: committeeConfigHash(committee),
-    atInputHeight: height, signedAtHeight, executedInputFrontierHash: e.inputFrontierHash,
-    executionFrontierHash: executionFrontierHash(e), domainStateRoot: e.domainStateRoot }
+  const signable = executionSignable(f, e, committee, opts.signedAtHeight)
+  const { signedAtHeight } = signable
   const raw = new Uint8Array(typeof source === 'function' ? source('execution', executionAttestationPreimage(signable)) : source)
   const result = verifySettlementQC(signable, decodeSettlementQC(raw), committee,
     { logId, domainId, contractHash, epoch, height, signedAtHeight, verifySignature })
   if (!result.ok) throw new Rejection(result.code)
   return { kind: 'committee-exec-cert', atInputHeight: height, signedAtHeight, quorumCertCbor: raw }
+}
+
+export interface EpochRollover {
+  successor: CommitteeConfig
+  readinessQC: Uint8Array
+}
+
+/** The simulator changes only the roster. All economic rules are inherited
+ * from the sealed predecessor contract. Activation is the very next height. */
+export function successorContract(contractHash: Bytes32, epoch: bigint, height: bigint, successor: CommitteeConfig) {
+  const valid = validateCommitteeConfig(successor)
+  if (!valid.ok) throw new Rejection(valid.code)
+  return {
+    predecessorContractHash: fixedBytes(contractHash), successorEpoch: checkedUint(epoch + 1n),
+    activationHeight: checkedUint(height + 1n), successorCommitteeConfigHash: committeeConfigHash(successor),
+    committee: successor, orderingMode: 'settled-sequence', closedEnvironment: true,
+    prefixProtection: 'all-certified-prefixes',
+  } as const
+}
+
+export function readinessSignable(f: SettlementBatchInput, successor: CommitteeConfig): ReadinessSignable {
+  const contract = successorContract(f.contractHash, f.epoch, f.height, successor)
+  return { logId: f.logId, domainId: f.domainId, predecessorContractHash: f.contractHash,
+    successorContractHash: digest(contract), successorCommitteeConfigHash: contract.successorCommitteeConfigHash,
+    successorEpoch: contract.successorEpoch, activationHeight: contract.activationHeight,
+    transitionStatementHash: f.statementHash }
+}
+
+export function verifyReadiness(f: SettlementBatchInput, rollover: EpochRollover, verifySignature: SignatureVerifier) {
+  const s = readinessSignable(f, rollover.successor)
+  const result = verifySettlementQC(s, decodeSettlementQC(rollover.readinessQC), rollover.successor, {
+    logId: f.logId, domainId: f.domainId, contractHash: s.successorContractHash,
+    epoch: s.successorEpoch, height: s.activationHeight, verifySignature,
+  })
+  if (!result.ok) throw new Rejection(result.code)
+  return s
 }

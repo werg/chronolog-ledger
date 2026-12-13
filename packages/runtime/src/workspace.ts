@@ -14,8 +14,8 @@ import {
 } from '@chronolog-ledger/crl-ref'
 import { AuthorityHistory, authenticatedKey, linkOf, type AuthorityUpdate, type ProgramSeal } from './authority.js'
 import {
-  certifyExecution, certifyInput, digest, requireRule, verifyLedgerFact, type CertificateSource,
-  type CommitteeBinding, type ExportOptions,
+  certifyExecution, certifyInput, digest, requireRule, successorContract, verifyLedgerFact, verifyReadiness,
+  type CertificateSource, type CommitteeBinding, type EpochRollover, type ExportOptions,
 } from './certificates.js'
 import { closedAuthorityDependencies, domainClaim, type CheckpointBasis } from './claims.js'
 import { CollaborativeDomain, documentBytes } from './collaboration.js'
@@ -53,10 +53,14 @@ export interface WorkspaceCheckpoint extends LedgerCheckpoint {
   signature: Uint8Array
 }
 
+export interface LedgerReplayBatch extends ReplayBatch {
+  rollover?: EpochRollover
+}
+
 export interface LedgerHistory {
   pruned: boolean
   checkpoint?: WorkspaceCheckpoint
-  batches: readonly ReplayBatch[]
+  batches: readonly LedgerReplayBatch[]
 }
 
 /** Local work performed by a reader. These counters never enter a frontier. */
@@ -69,19 +73,21 @@ export interface VerificationCounts {
 
 interface Decision extends ReturnType<typeof certifyInput> {
   frontier: SettlementBatchInput
+  binding: CommitteeBinding
 }
 
 class LedgerDomain {
   engine: DomainFoldEngine
-  readonly binding: CommitteeBinding
+  binding: CommitteeBinding
   readonly subject: ProgramSeal
   readonly genesisRoot: Bytes32
   readonly programs = new Map<string, Program>()
-  readonly history: ReplayBatch[] = []
+  readonly history: LedgerReplayBatch[] = []
   readonly decisions = new Map<bigint, Decision>()
   private base?: WorkspaceCheckpoint
   private basis?: CheckpointBasis
-  private pending?: { batch: VerifiedSettlementBatch; decision: Decision }
+  private pending?: { batch: VerifiedSettlementBatch; decision: Decision; rollover?: EpochRollover
+    activation?: ReturnType<typeof verifyReadiness> }
   private halted = false
   private verifiedAtMs = 0n
   private readonly linkedHeights = new Set<bigint>()
@@ -108,15 +114,15 @@ class LedgerDomain {
 
   verificationCounts() { return { ...this.counts } }
 
-  private decision(frontier: SettlementBatchInput, source: CertificateSource): Decision {
-    const { committee, verifySignature } = this.binding
+  private decision(frontier: SettlementBatchInput, source: CertificateSource, binding = this.binding): Decision {
+    const { committee, verifySignature } = binding
     const cert = certifyInput(frontier, source, { committee, verifySignature: (pk, message, signature) => {
       this.counts.receiptOrCommitteeQcVerifications++
       return verifySignature(pk, message, signature)
     } })
     this.linkedHeights.add(frontier.authorityLink.authorityHeight)
     this.counts.authorityCutVerifications = this.linkedHeights.size
-    return { frontier, ...cert }
+    return { frontier, binding, ...cert }
   }
 
   hydrateProgram(program: Program) {
@@ -145,32 +151,37 @@ class LedgerDomain {
     }
   }
 
-  prepare(orderedFacts: readonly VerifiedFact[], effectiveTimeMs: bigint, authorityCut: VerifiedAuthorityCut) {
+  prepare(orderedFacts: readonly VerifiedFact[], effectiveTimeMs: bigint, authorityCut: VerifiedAuthorityCut,
+      successor?: CommitteeConfig) {
     const prior = this.engine.inputFrontier
-    const { genesis: { logId, domainId }, epoch, contractHash } = this.options
+    const { logId, domainId } = this.options.genesis
+    const { epoch, contractHash } = this.engine.config
     const height = this.engine.settledHeight + 1n, predecessorHash = prior?.statementHash ?? null
     const statementHash = digest([logId, domainId, contractHash, epoch, height, predecessorHash,
-      orderedFacts.map(f => f.factId), effectiveTimeMs, linkOf(authorityCut)])
+      orderedFacts.map(f => f.factId), effectiveTimeMs, linkOf(authorityCut),
+      ...(successor ? [successorContract(contractHash, epoch, height, successor)] : [])])
     return structuredClone(commitBatch({ kind: 'settlement-batch', logId, domainId, contractHash, epoch,
       height, statementHash, predecessorHash, orderedFacts, effectiveTimeMs, authoredThroughMs: null,
       authorityCut, dependencies: {} } satisfies VerifiedSettlementBatch))
   }
 
-  fold(batch: VerifiedSettlementBatch, source: CertificateSource, verifiedAtMs: bigint): FoldResult {
+  fold(batch: VerifiedSettlementBatch, source: CertificateSource, verifiedAtMs: bigint, rollover?: EpochRollover): FoldResult {
     requireRule(!this.halted, 'ORDERING_HALTED')
-    const { genesis, contractHash, epoch, maxLinkLagMs } = this.options
+    requireRule(!('signerBitmap' in batch), 'STATEMENT_CONTEXT_MISMATCH')
+    const { genesis, maxLinkLagMs } = this.options
+    const existing = this.decisions.get(batch.height)
+    const { contractHash, epoch } = existing?.frontier ?? this.engine.config
     requireRule(batch.domainId === genesis.domainId && equalBytes(batch.logId, genesis.logId) &&
       equalBytes(batch.contractHash, contractHash) && batch.epoch === epoch, 'STATEMENT_CONTEXT_MISMATCH')
     requireRule(batch.orderedFacts.every(verifyLedgerFact), 'FACT_ID_MISMATCH')
     requireRule(!Object.keys(batch.dependencies).length, 'UNSUPPORTED_DEPENDENCY')
     const prior = this.engine.inputFrontier
-    const existing = this.decisions.get(batch.height)
     const count = existing ? this.decisions.get(batch.height - 1n)?.frontier.factCount : prior?.factCount
     const frontier = settlementInputFrontier(batch, count)
     this.authority.resolve(batch.authorityCut)
     const lag = batch.effectiveTimeMs - batch.authorityCut.authorityTimeMs
     requireRule(lag >= 0n && lag <= maxLinkLagMs, 'STATEMENT_LINK_STALE')
-    const decision = this.decision(frontier, source)
+    const decision = this.decision(frontier, source, existing?.binding)
     if (existing && !equalBytes(inputFrontierHash(existing.frontier), inputFrontierHash(frontier))) {
       this.halted = true
       throw new Rejection('ORDERING_HALTED')
@@ -181,15 +192,23 @@ class LedgerDomain {
     requireRule(batch.effectiveTimeMs >= (prior?.effectiveTimeMs ?? 0n), 'STATEMENT_TIME_REGRESSION')
     requireRule(batch.authorityCut.authorityHeight >= (prior?.authorityLink.authorityHeight ?? 0n),
       'STATEMENT_AUTHORITY_REGRESSION')
+    // Reconstruct the statement including the full successor. A transition
+    // cannot be replayed as an ordinary batch by stripping its readiness QC.
+    const expected = this.prepare(batch.orderedFacts, batch.effectiveTimeMs, batch.authorityCut, rollover?.successor)
+    requireRule(equalBytes(batch.statementHash, expected.statementHash), 'STATEMENT_HASH_MISMATCH')
+    const activation = rollover && verifyReadiness(frontier, rollover, (pk, message, signature) => {
+      this.counts.receiptOrCommitteeQcVerifications++
+      return this.binding.verifySignature(pk, message, signature)
+    })
     this.decisions.set(batch.height, decision)
-    this.pending = { batch, decision }
+    this.pending = { batch, decision, rollover, activation }
     return this.finish(verifiedAtMs)
   }
 
   finish(verifiedAtMs: bigint, cursor?: BatchInterruptionCursor): FoldResult {
     requireRule(!this.halted, 'ORDERING_HALTED')
     requireRule(this.pending, 'NO_PENDING_BATCH')
-    const { batch, decision } = this.pending
+    const { batch, decision, rollover, activation } = this.pending
     let result: FoldResult
     try {
       result = cursor ? this.engine.resumeBatch(batch, cursor) : this.engine.foldBatch(batch)
@@ -200,7 +219,12 @@ class LedgerDomain {
       }
       throw error
     }
-    this.history.push({ batch, commitQC: decision.inputCert.quorumCertCbor })
+    this.history.push({ batch, commitQC: decision.inputCert.quorumCertCbor, ...(rollover && { rollover }) })
+    if (rollover && activation) {
+      this.binding = { ...this.binding, committee: rollover.successor }
+      this.engine.config.epoch = activation.successorEpoch
+      this.engine.config.contractHash = activation.successorContractHash
+    }
     this.pending = undefined
     this.verifiedAtMs = verifiedAtMs
     return structuredClone(result)
@@ -208,6 +232,10 @@ class LedgerDomain {
 
   checkpoint(sign: (digest: Bytes32) => Uint8Array): WorkspaceCheckpoint {
     requireRule(!this.halted && !this.pending, 'CHECKPOINT_NOT_READY')
+    // At the transition itself v3 still names the outgoing epoch and cannot
+    // convey the active roster. Wait for the successor's first certified input.
+    const tip = this.engine.inputFrontier
+    requireRule(!tip || tip.epoch === this.engine.config.epoch, 'CHECKPOINT_NOT_READY')
     const owner = this.options.checkpointOwner
     requireRule(owner, 'CHECKPOINT_TRUST_DISABLED')
     const cp = this.engine.exportCheckpoint()
@@ -405,23 +433,24 @@ export class LedgerWorkspaceSession {
       }
       const base = domain.engine.settledHeight
       if (!base && checkpoint && !batches.length) throw new Rejection('HISTORY_UNAVAILABLE')
-      for (const { batch, commitQC } of batches) {
+      for (const { batch, commitQC, rollover } of batches) {
         if (batch.height <= base && !pruned) continue
         if (batch.height > domain.engine.settledHeight + 1n) throw new Rejection('HISTORY_UNAVAILABLE')
-        domain.fold(batch, commitQC, checkedUint(this.clock()))
+        domain.fold(batch, commitQC, checkedUint(this.clock()), rollover)
       }
     }
     this.ledgers.set(domainId, domain)
   }
   /** Explicitly opt into the pinned owner's v3 base on a fresh domain. */
-  restoreCheckpoint(options: LedgerOptions, checkpoint: WorkspaceCheckpoint, tail: readonly ReplayBatch[] = []) {
+  restoreCheckpoint(options: LedgerOptions, checkpoint: WorkspaceCheckpoint, tail: readonly LedgerReplayBatch[] = []) {
     this.addLedgerDomain(options, { checkpoint, pruned: true, batches: tail }, 'owner')
   }
-  prepareBatch(domainId: string, facts: readonly VerifiedFact[], time: bigint, cut: VerifiedAuthorityCut) {
-    return this.ledger(domainId).prepare(facts, time, cut)
+  prepareBatch(domainId: string, facts: readonly VerifiedFact[], time: bigint, cut: VerifiedAuthorityCut,
+      successor?: CommitteeConfig) {
+    return this.ledger(domainId).prepare(facts, time, cut, successor)
   }
-  foldBatch(batch: VerifiedSettlementBatch, commitQC: CertificateSource) {
-    return this.ledger(batch.domainId).fold(structuredClone(batch), commitQC, checkedUint(this.clock()))
+  foldBatch(batch: VerifiedSettlementBatch, commitQC: CertificateSource, rollover?: EpochRollover) {
+    return this.ledger(batch.domainId).fold(structuredClone(batch), commitQC, checkedUint(this.clock()), structuredClone(rollover))
   }
   resumeBatch(cursor: BatchInterruptionCursor) {
     return this.ledger(cursor.domainId).finish(checkedUint(this.clock()), structuredClone(cursor))
@@ -443,15 +472,16 @@ export class LedgerWorkspaceSession {
     requireRule(!history.pruned, 'HISTORY_UNAVAILABLE')
     const replica = new LedgerDomain({ ...ledger.options, beforeFact: undefined,
       programs: [...ledger.programs.values()] }, this.authority, this.verify)
-    for (const { batch, commitQC } of history.batches) replica.fold(batch, commitQC, 0n)
+    for (const { batch, commitQC, rollover } of history.batches) replica.fold(batch, commitQC, 0n, rollover)
     const executionFrontier = replica.engine.executionFrontier
     requireRule(executionFrontier && replica.engine.computation === 'local-replay', 'HISTORY_UNAVAILABLE')
     return { computation: 'local-replay', genesisRoot: replica.genesisRoot, executionFrontier }
   }
   ledgerBinding(domainId: string) {
     const ledger = this.ledger(domainId)
-    const { committee, epoch } = ledger.options
-    return structuredClone({ ...ledger.subject, genesisRoot: ledger.genesisRoot, committee, epoch })
+    const { epoch, contractHash } = ledger.engine.config
+    return structuredClone({ ...ledger.subject, genesisRoot: ledger.genesisRoot, committee: ledger.binding.committee,
+      epoch, contractHash })
   }
 
   readView(): LedgerReadView {
@@ -465,8 +495,9 @@ export class LedgerWorkspaceSession {
     })
     for (const [id, domain] of this.ledgers) {
       const state = domain.engine.state, claim = domain.claim
+      const binding = domain.decisions.get(domain.engine.settledHeight)?.binding ?? domain.binding
       snapshots.set(id, { root: state.domainStateRoot, input: domain.input, claim,
-        certified: claim ? undefined : domain.inputOnlyCertificate, ledger: { state, binding: domain.binding } })
+        certified: claim ? undefined : domain.inputOnlyCertificate, ledger: { state, binding } })
     }
     return new LedgerReadView(snapshots, checkedUint(this.clock()))
   }

@@ -61,7 +61,7 @@ export function ledgerOptions(coins = 1): LedgerOptions {
   }
 }
 
-const registry = { height: 1n, effectiveTimeMs: 100n, register: [aliceKey, bobKey] }
+export const registry = { height: 1n, effectiveTimeMs: 100n, register: [aliceKey, bobKey] }
 export function workspaceWithAuthority(certificate: Uint8Array | QuorumSigner = quorum, sealed = true, clock?: () => bigint) {
   const workspace = new LedgerWorkspaceSession({ logId, authorityCommittee: committee, verifySignature, clock })
   const sealPrograms = sealed ? [ledgerProgramSeal(ledgerOptions())] : []
@@ -185,7 +185,7 @@ export function carolEnvironment(registryQC: Uint8Array, history?: LedgerHistory
   }
 }
 
-export function forgedRoot(obj: CertifiedExport, workspace: LedgerWorkspaceSession): CertifiedExport {
+export function forgedRoot(obj: CertifiedExport, workspace: Pick<LedgerWorkspaceSession, 'readView'>): CertifiedExport {
   // Retain a perfectly valid outbox opening, but remove the payout from its parent state.
   const fake = workspace.readView().ledgerState('escrow')
   fake.objects.clear()
