@@ -6,6 +6,7 @@ import {
   type ReadinessSignable, type SettlementQC,
 } from '@chronolog-ledger/core'
 import { encode } from './certificates.js'
+import { encodeTransitionWitness, type TransitionWitness } from './witness.js'
 
 export type SettlementCborFrame =
   | { kind: 'commit-qc'; signable: CommitSignable; qc: SettlementQC }
@@ -45,11 +46,26 @@ function portable(b: ClaimBundle, depth = 0) {
       check(input.statementCbor instanceof Uint8Array && decodeSettlementQC(input.quorumCertCbor).qcKind === 'commit')
     }
   }
+  if (a.proofReceipts !== undefined) {
+    check(Array.isArray(a.proofReceipts))
+    for (const receipt of a.proofReceipts) {
+      check(Object.keys(receipt).length === 5 && typeof receipt.backendId === 'string' &&
+        receipt.receiptCbor instanceof Uint8Array)
+      fixedBytes(receipt.relationId)
+      fixedBytes(receipt.publicJournalDigest)
+      fixedBytes(receipt.receiptDigest)
+    }
+  }
   const cert = cf.execution?.executionCert
   if (cert?.kind === 'committee-exec-cert') {
     checkedUint(cert.atInputHeight)
     checkedUint(cert.signedAtHeight)
     check(decodeSettlementQC(cert.quorumCertCbor).qcKind === 'execution')
+  } else if (cert?.kind === 'validity-proof') {
+    check(Object.keys(cert).length === 6 && typeof cert.backendId === 'string' && cert.receiptCbor instanceof Uint8Array)
+    fixedBytes(cert.relationId)
+    fixedBytes(cert.verifierDigest)
+    fixedBytes(cert.imageDigest)
   }
 }
 
@@ -165,6 +181,14 @@ function header(tuple: unknown): DomainHeader {
   check(Array.isArray(tuple) && tuple.length === 9 && typeof tuple[1] === 'string')
   const [logId, domainId, paramsRoot, topicsRoot, prefixBindingsRoot, headsRoot, sealsRoot, requestRoot, receiptsRoot] = tuple
   return { logId, domainId, paramsRoot, topicsRoot, prefixBindingsRoot, headsRoot, sealsRoot, requestRoot, receiptsRoot }
+}
+
+/** Restore the fixed header tuple. Only verifyStep authenticates the openings. */
+export function decodeTransitionWitness(raw: Uint8Array): TransitionWitness {
+  const witness = unpack(decodeLedgerCbor(raw)) as TransitionWitness
+  const restored = { ...witness, domainHeader: header(witness.domainHeader) }
+  check(equalBytes(encodeTransitionWitness(restored), raw))
+  return restored
 }
 
 /** Structural decoding only. A decoded export is still untrusted portable evidence. */

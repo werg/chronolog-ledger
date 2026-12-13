@@ -11,3 +11,4 @@ export { Rejection, type AuthoritySnapshot, type FoldResult, type ReplayBatch } 
 export * from './wasm-interpreter.js'
 export * from './witness.js'
 export * from './committee.js'
+export * from './proof-backend.js'

@@ -5,7 +5,7 @@ import {
   settlementCommitPreimage, settlementReadinessPreimage, toHex, validateCommitteeConfig,
   verifyCertifiedExport, verifyMLDSA65Sync, verifySettlementQC,
   type Bytes32, type CertifiedExport, type ClosedAcceptancePolicy, type CommitteeConfig,
-  type ExportResult, type ReplayResult, type SettlementBatchInput, type SettlementQC,
+  type ExportEnvironment, type ExportResult, type ReplayResult, type SettlementBatchInput, type SettlementQC,
   type SettlementSignable, type SignatureVerifier, type VerifiedAuthorityCut, type VerifiedFact,
   type VerifiedSettlementBatch,
 } from '@chronolog-ledger/core'
@@ -18,6 +18,7 @@ import {
   readinessSignable, requireRule, successorContract, verifyLedgerFact, verifyReadiness, type EpochRollover,
 } from './certificates.js'
 import { generateTransitionWitness, verifyStep, type TransitionWitness } from './witness.js'
+import type { LedgerProofBackendRegistry, ValidityProofPins } from './proof-backend.js'
 import {
   ledgerProgramSeal, LedgerWorkspaceSession, type LedgerOptions, type LedgerReplayBatch,
 } from './workspace.js'
@@ -279,6 +280,11 @@ export interface CarolOptions extends CommitteeRuntime {
   replayBatches?: readonly LedgerReplayBatch[]
   /** Optional additional checks for one successful intent per batch. */
   witnesses?: readonly TransitionWitness[]
+  /** Opt-in verifier configuration. The pre-state must already be authenticated. */
+  validityProof?: ValidityProofPins & {
+    registry: LedgerProofBackendRegistry
+    verifyRetention?: ExportEnvironment['verifyRetention']
+  }
   /** Light clients can pin a later epoch independently of the export. */
   pinnedSuccessors?: readonly { committee: CommitteeConfig; activationHeight: bigint }[]
   destination?: { targetLogId: Bytes32; targetDomainId: string; committedTimeMs: bigint; committedHeight: bigint }
@@ -373,8 +379,9 @@ export function verifyCarolOffline(obj: CertifiedExport, policy: ClosedAcceptanc
       }
     }
     const verifySignature = options.verifySignature ?? verifyMLDSA65Sync
-    const executionCert = cf.execution.executionCert
-    requireRule(executionCert.kind === 'none' || executionCert.kind === 'committee-exec-cert', code)
+    const executionCert = cf.execution.executionCert, proof = options.validityProof
+    requireRule(executionCert.kind === 'none' || executionCert.kind === 'committee-exec-cert' ||
+      (executionCert.kind === 'validity-proof' && proof), code)
     // An included execution QC must be valid even when replay independently
     // authenticates the same root. Never downgrade a bad QC to absent evidence.
     if (independent && executionCert.kind === 'committee-exec-cert') {
@@ -391,11 +398,14 @@ export function verifyCarolOffline(obj: CertifiedExport, policy: ClosedAcceptanc
       policyContext: {
         expectedSubject: { logId, domainId, contractHash, programHash: seal.programHash, configHash: seal.configHash },
         trustAnchors: { recognizedLogs: new Map([[toHex(logId), { logId, pinnedAuthorityRoot: cut.authorityRoot,
-          pinnedCommitteeKeys: committee.members.map(m => m.pubKey) }]]), qualifiedProofBackends: new Map() },
+          pinnedCommitteeKeys: committee.members.map(m => m.pubKey) }]]),
+          qualifiedProofBackends: proof?.registry.qualifiedDescriptors() ?? new Map() },
         maxDependencyDepth: 8, committedHeight: checkedUint(destination?.committedHeight ?? f.height),
         committedTimeMs: checkedUint(destination?.committedTimeMs ?? f.effectiveTimeMs),
       },
       replay: independent && (() => independent.replayed),
+      verifyValidityProof: proof && ((bundle, receipt) => proof.registry.verifyValidityProofExecution(bundle, receipt, proof)),
+      verifyRetention: proof?.verifyRetention,
       checkRecord: value => {
         if (core.sourceTopic !== 'ledger') return false
         if (core.sourceTable !== 'outbox') return true

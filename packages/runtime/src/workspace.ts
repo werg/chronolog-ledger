@@ -47,6 +47,15 @@ export function ledgerProgramSeal({ genesis, contractHash }: LedgerOptions): Pro
     programHash: new Uint8Array(ESCROW_V1_REF[1]), configHash: new Uint8Array(genesis.paramsRoot ?? digest([])) }
 }
 
+export function outboxExportCore(record: OutboxRecord): CertifiedExportCore {
+  return {
+    format: 'chronolog-certified-export/v1', sourceLogId: record.logId, sourceDomainId: record.domainId,
+    sourceTopic: 'ledger', sourceTable: 'outbox', claimType: record.effectKind.replace('.', '-'),
+    documentDigest: null, documentRef: null, payloadDigest: exportPayloadDigest(decodeLedgerCbor(record.payload)),
+    targetAudience: null, expiresAtMs: null, stateKey: record.effectId, singleUse: false,
+  }
+}
+
 export interface WorkspaceCheckpoint extends LedgerCheckpoint {
   commitQC: Uint8Array
   owner: Bytes32
@@ -339,12 +348,7 @@ export class LedgerReadView {
     requireRule(coverage.kind === 'settlement-batch' && execution && executed, 'EXPORT_UNAVAILABLE')
     const record = ledger.state.outbox.get(toHex(effectId))
     requireRule(record, 'EFFECT_NOT_FOUND')
-    const core: CertifiedExportCore = {
-      format: 'chronolog-certified-export/v1', sourceLogId: coverage.logId, sourceDomainId: domainId,
-      sourceTopic: 'ledger', sourceTable: 'outbox', claimType: record.effectKind.replace('.', '-'),
-      documentDigest: null, documentRef: null, payloadDigest: exportPayloadDigest(decodeLedgerCbor(record.payload)),
-      targetAudience: null, expiresAtMs: null, stateKey: effectId, singleUse: false,
-    }
+    const core = outboxExportCore(record)
     const id = exportId(core)
     const inputCert = executed.executedInputCert
     const executionCert = certifyExecution(coverage, execution, opts, ledger.binding)

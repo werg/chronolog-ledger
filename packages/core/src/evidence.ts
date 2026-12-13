@@ -15,7 +15,7 @@ import {
   type AcceptancePolicy, type AvailabilityClaim, type Bytes32, type CertifiedExport, type ClaimBundle,
   type ClosedAcceptancePolicy, type ClosedPolicyContext, type ClosedVerifiedClaim, type CommitteeConfig,
   type ComputationBinding, type ComputationFact, type ExecutionFrontier, type LocalObservations,
-  type LocalPolicyContext, type PolicyContext, type PolicyVerdict, type SettlementBatchInput,
+  type LocalPolicyContext, type PolicyContext, type PolicyVerdict, type ProofReceipt, type SettlementBatchInput,
   type SettlementQC, type SettlementSignable, type SignatureVerifier, type VerifiedClaim,
 } from './types.js'
 
@@ -110,7 +110,9 @@ function unpack(data: Uint8Array, offset: number, width: number) {
   })
 }
 
-/** Pure ML-DSA-65.Verify, empty context, direct message profile. */
+// FIPS 204 external context used by @chronolog/protocol's signMLDSA65Sync.
+const signingContext = utf8('chronolog/ML-DSA-65/v1')
+/** Pure ML-DSA-65.Verify, Chronolog direct message profile. */
 export const verifyMLDSA65Sync: SignatureVerifier = (pk, message, sig) => {
   if (pk.length !== 1952 || sig.length !== 3309) return false
   const challenge = sig.subarray(0, 48)
@@ -164,7 +166,7 @@ export const verifyMLDSA65Sync: SignatureVerifier = (pk, message, sig) => {
     }
   }
   if (hints.subarray(used, 55).some(b => b !== 0)) return false
-  const mu = shake(concatBytes(shake(pk, 64), Uint8Array.of(0, 0), message), 64)
+  const mu = shake(concatBytes(shake(pk, 64), Uint8Array.of(0, signingContext.length), signingContext, message), 64)
   return equalBytes(challenge, shake(concatBytes(mu, packed), 48))
 }
 
@@ -312,7 +314,7 @@ function matchesComputation(p: Extract<AcceptancePolicy, { kind: 'requireComputa
   }
   if (fact.kind === 'validity-proven') {
     const desc = ctx.trustAnchors.qualifiedProofBackends.get(fact.backendId)
-    return !!desc && desc.soundnessModel === fact.soundnessModel && desc.securityProfile === fact.securityProfile &&
+    return !!desc && desc.backendId === fact.backendId && desc.soundnessModel === fact.soundnessModel && desc.securityProfile === fact.securityProfile &&
       equalBytes(desc.relationId, fact.relationId) && equalBytes(desc.verifierDigest, fact.verifierDigest) &&
       equalBytes(desc.imageDigest, fact.imageDigest) && (!p.allowedBackends || p.allowedBackends.includes(fact.backendId)) &&
       (!p.allowedSoundness || p.allowedSoundness.includes(fact.soundnessModel))
@@ -363,6 +365,9 @@ function evaluate(rootPolicy: AcceptancePolicy, claim: Claim, ctx: PolicyContext
       }
       case 'requireComputation':
         if ([...c.computationFacts].some(f => matchesComputation(p, f, ctx))) return accepted
+        if (p.allowed.includes('validity-proven') && [...c.computationFacts].some(f =>
+          f.kind === 'validity-proven' && p.allowedSoundness && !p.allowedSoundness.includes(f.soundnessModel)))
+          return reject('PROOF_SOUNDNESS_INSUFFICIENT')
         return !c.computationFacts.size || [...c.computationFacts].some(f => f.kind === 'challenged' && f.status === 'challenge-window-open')
           ? wait('COMPUTATION_PENDING') : reject('COMPUTATION_DISALLOWED')
       case 'requireDisclosure': return p.allowed.includes(c.verifiedDisclosure.kind) ? accepted : reject('DISCLOSURE_DISALLOWED')
@@ -458,7 +463,16 @@ export const POLICY_BFT_CHECKPOINT_TRUSTED: AcceptancePolicy = { kind: 'allOf', 
   ordered, { kind: 'requireComputation', allowed: ['local-replay', 'validity-proven', 'checkpoint-trusted'],
     allowedSoundness: ['transparent-pq-128'] }, continuation, deps,
 ] }
-export const POLICY_BFT_PREFIX: ClosedAcceptancePolicy = { kind: 'allOf', policies: [ordered, independent, deps] }
+export const POLICY_BFT_PREFIX: ClosedAcceptancePolicy = { kind: 'allOf', policies: [
+  ordered, { kind: 'anyOf', policies: [
+    { kind: 'requireComputation', allowed: ['local-replay'] },
+    { kind: 'allOf', policies: [
+      { kind: 'requireComputation', allowed: ['validity-proven'], allowedSoundness: ['transparent-pq-128'] },
+      { kind: 'requirePortableAvailability', allowed: ['claim-witness-complete'] },
+      { kind: 'requirePortableAvailability', allowed: ['externally-retained'] },
+    ] },
+  ] }, deps,
+] }
 export const POLICY_BFT_COMMITTEE_ATTESTED: ClosedAcceptancePolicy = { kind: 'allOf', policies: [
   ordered, { kind: 'requireComputation', allowed: ['committee-attested', 'local-replay', 'validity-proven'],
     allowedSoundness: ['transparent-pq-128'], minCommitteeFraction: [2n, 3n] }, portable, deps,
@@ -526,6 +540,12 @@ interface SourceVerifier {
   verifySignature?: SignatureVerifier
   /** Run an independent, QC-checked replay from the pinned genesis. */
   replay?: (bundle: ClaimBundle) => ReplayResult | null
+  /** Verify against independently pinned backend, pre-state and fuel limits. */
+  verifyValidityProof?: (bundle: ClaimBundle, receipt: ProofReceipt) => Failure | {
+    ok: true; fact: Extract<ComputationFact, { kind: 'validity-proven' }>
+  }
+  /** A proof does not establish retention. Verify the separate DA evidence. */
+  verifyRetention?: (bundle: ClaimBundle) => Extract<AvailabilityClaim, { kind: 'externally-retained' }> | null
   verifyAncestry?: (bundle: ClaimBundle) => boolean
   verifiedDependencies?: ClosedVerifiedClaim['verifiedDependencies']
   /** Optional additional checks on a source-specific export record. */
@@ -622,7 +642,8 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
     const cf = b.artifacts.certifiedFrontier, e = b.execution, f = b.coverage, x = cf.execution
     if (!e || !x || f.kind !== 'settlement-batch' || !same(x.executedInputFrontier, f) ||
         !same(x.executionFrontier, e) || !equalBytes(e.inputFrontierHash, inputFrontierHash(f))) return fail(code)
-    if (!env.replay && x.executionCert.kind !== 'committee-exec-cert') return fail(code)
+    if (!env.replay && x.executionCert.kind !== 'committee-exec-cert' && x.executionCert.kind !== 'validity-proof')
+      return fail(code)
     const anchor = [...env.policyContext.trustAnchors.recognizedLogs.values()].find(a => equalBytes(a.logId, core.sourceLogId))
     const s = b.subject, ref = s.stateOrValueRef
     if (!anchor || !equalBytes(core.sourceLogId, f.logId) || f.domainId !== core.sourceDomainId ||
@@ -645,13 +666,31 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
 
     const binding = computationBinding(b)
     let fact: ComputationFact
+    let validity: Extract<ComputationFact, { kind: 'validity-proven' }> | undefined
+    const cert = x.executionCert
+    if (cert.kind === 'validity-proof') {
+      const receipt = b.artifacts.proofReceipts?.find(r => r.backendId === cert.backendId &&
+        equalBytes(r.relationId, cert.relationId) && equalBytes(r.receiptCbor, cert.receiptCbor))
+      if (!receipt || !env.verifyValidityProof) return fail(code)
+      const verified = env.verifyValidityProof(b, receipt)
+      if (!verified.ok) return verified
+      validity = verified.fact
+      if (!same(validity.binding, binding)) return fail('CORROBORATION_BINDING_MISMATCH')
+      if (validity.backendId !== cert.backendId || !equalBytes(validity.relationId, cert.relationId) ||
+          !equalBytes(validity.verifierDigest, cert.verifierDigest) || !equalBytes(validity.imageDigest, cert.imageDigest) ||
+          !equalBytes(validity.publicJournalDigest, receipt.publicJournalDigest) ||
+          !equalBytes(validity.receiptDigest, receipt.receiptDigest) ||
+          !matchesComputation({ kind: 'requireComputation', allowed: ['validity-proven'] }, validity, env.policyContext))
+        return fail(code)
+    }
     const replay = env.replay?.(b)
     if (replay) {
       if (!env.genesisRoot || !equalBytes(replay.genesisRoot, env.genesisRoot) || replay.computation !== 'local-replay' ||
           !same(replay.executionFrontier, e)) return fail(code)
       fact = { kind: 'local-replay', binding, replayBasis: 'genesis', runtimeProfile: 'wasm-pure', fuelConsumed: e.statementFuelUsed }
+    } else if (validity) {
+      fact = validity
     } else {
-      const cert = x.executionCert
       if (cert.kind !== 'committee-exec-cert' || cert.atInputHeight !== f.height || !explicitlyAttested(policy)) return fail(code)
       const { logId, domainId, contractHash, epoch } = f
       const config = committeeConfigHash(env.committee)
@@ -671,10 +710,13 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
     if (!proof.ok) return proof
     code = 'export:invalid_claim_bundle'
     const witness = { kind: 'claim-witness-complete' as const, witnessDigest: sha256(encoded(obj.opening)) }
+    const retention = env.verifyRetention?.(b)
+    const portableAvailabilityFacts = new Set([witness, ...(retention ? [retention] : [])])
     const closed: ClosedVerifiedClaim = {
       bundle: b, bundleDigest: sha256(encodeLedgerCbor(encodeClaimBundle(b))), inputFrontierHash: binding.inputFrontierHash,
-      executionFrontierHash: binding.executionFrontierHash, verifiedComputation: fact, computationFacts: new Set([fact]),
-      contradicted: null, verifiedDisclosure: { kind: 'public' }, portableAvailabilityFacts: new Set([witness]),
+      executionFrontierHash: binding.executionFrontierHash, verifiedComputation: fact,
+      computationFacts: new Set(validity ? [fact, validity] : [fact]),
+      contradicted: null, verifiedDisclosure: { kind: 'public' }, portableAvailabilityFacts,
       verifiedDependencies: env.verifiedDependencies ?? new Map(),
       verifiedOrdering: {
         mode: f.orderingMode, contractHash: f.contractHash, epoch: f.epoch, height: f.height, statementHash: f.statementHash,
@@ -692,7 +734,7 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
     } else {
       const { portableAvailabilityFacts, verifiedDependencies, ...common } = closed
       const observations: LocalObservations = env.observations ?? {
-        availabilityFacts: new Set<AvailabilityClaim>([witness]), availabilityDiagnostic: { kind: 'complete' }, localTrackerHalt: null,
+        availabilityFacts: portableAvailabilityFacts, availabilityDiagnostic: { kind: 'complete' }, localTrackerHalt: null,
         freshness: { freshnessSource: 'local-verification-only', verifiedAtClockMs: now, frontierObservedAtMs: null,
           observedFrontierHash: null, observedHeight: null },
       }
