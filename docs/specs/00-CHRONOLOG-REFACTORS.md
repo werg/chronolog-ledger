@@ -1,174 +1,212 @@
-# 00 — Upstream Chronolog Refactors & Downstream Impact Analysis
+# 00 — Upstream Chronolog Refactors, Codec Registry & Downstream Impact
 
-**Status:** Active Foundational Specification (Working Draft)  
+**Status:** Active Foundational Specification (Working Draft — Pass 2, addressing all P0/P1 findings from [2026-12-13-gpt-astra-6.3-review-pass2.md](../reviews/2026-12-13-gpt-astra-6.3-review-pass2.md))  
 **Target Upstream Repo:** [`/home/werg/chronolog`](file:///home/werg/chronolog/AGENTS.md)  
-**Primary Downstream Consumers Audited:** [`/home/werg/tendriller`](file:///home/werg/tendriller), `/home/werg/chronolog/examples/`, and `chronolog-ledger`
+**Downstream Consumers Audited:** [`/home/werg/tendriller`](file:///home/werg/tendriller), `/home/werg/chronolog/examples/`, `/home/werg/chronolog/packages/pack/`, `/home/werg/chronolog/packages/verify/`, and `chronolog-ledger`
 
 ---
 
-## 1. Purpose & Core Architectural Direction
+## 1. Purpose, Pre-Launch Posture & Firm Invariants
 
-Following the first-principles architectural review ([2026-12-13-gpt-astra-6.3-review.md](../reviews/2026-12-13-gpt-astra-6.3-review.md)), `chronolog-ledger` adopts:
+`chronolog-ledger` is designed as a downstream repository on top of `chronolog` adopting:
 
-* **Overall System Architecture (Path A):** Chronolog as a universal, local-first distributed computing runtime where independently meaningful computations declare explicit agreement, disclosure, availability, and verification requirements.
-* **Economic Core (Path B):** A versioned capability-object / extended-UTXO resource model with selective coordination (independent ownership transitions without global ordering; ordered consensus reserved for contested shared resources) and a tiny, total, directly-interpreted formal contract language verified in Lean 4.
-* **Deployment Option (Path C):** Shared-sequencer / public settlement hub capability built on top of the same narrow certified-export and domain-settlement primitives—without bundling economic PoS, fee markets, FOCIL, encrypted mempools, or general zkVMs into the initial core.
+* **Overall System Architecture (Path A):** Chronolog as a universal distributed computing runtime where independently meaningful computations explicitly declare and verify their agreement, availability, disclosure, and computational evidence.
+* **Economic Core (Path B):** A versioned capability-object / extended-UTXO resource model with transaction-level composition and a predicate-independent Universal Conservation Checker—executed **strictly on an ordered `'settled-sequence'` lane in Phases 0–4**, with distributed `'causal-object'` ownership certification reserved for a dedicated future protocol qualification gate.
+* **Deployment Option (Path C):** Shared-sequencer / public settlement hub deployment built from the same narrow certified-export and domain-settlement primitives.
 
-To make **both** `chronolog` and `chronolog-ledger` as clean, small, and mathematically sound as possible, this document specifies **eight deliberate breaking refactors** in `chronolog` itself, together with a concrete audit of their downstream ramifications (specifically against live production usage in `tendriller`).
+Because neither `chronolog` nor `tendriller` nor `chronolog-ledger` is publicly launched yet, we make **clean breaking cuts** in `/home/werg/chronolog` (`CR-1`–`CR-8`) with **zero long-lived legacy compatibility shims**, coordinated cleanly across `chronolog` and `tendriller` via `pnpm dev:sync-downstream ../tendriller`.
 
-### Firm Chronolog Invariants Preserved Unchanged
+### Firm Upstream Invariants Preserved Unchanged
 
-None of these refactors relax Chronolog's core invariants:
-1. **Checkpoint-first cold reads on page logs:** Readers start from verified checkpoints and fold only the tail (`checkpoints.trust = 'none'` remains opt-in).
+1. **Checkpoint-first cold reads on page logs:** Readers start from verified checkpoints and fold only the tail (`checkpoints.trust = 'none'` remains opt-in). Note: checkpoint-trusted execution is explicitly classified as `checkpoint-trusted` in `ClaimEvidence`, never silently promoted to `local-replay` or `validity-proven`.
 2. **Pure post-quantum baseline:** ML-DSA-65 (FIPS 204), ML-KEM-768 (FIPS 203), `hkdf-aes-256-gcm`, SHA-256; zero classical public-key algorithms.
 3. **Tier-1 runtime determinism:** Core verification, fold execution, prolly proofs, and proof verifiers produce bit-identical outputs across Node.js, browsers, and Cloudflare Workers (`workerd`), with zero host-native addons on the verification path.
-4. **Device faults never decide facts:** Missing content or host faults interrupt the fold (`FoldInterruptedError` / `HostFaultError`); they never become deterministic application rejections.
+4. **Device faults never decide facts:** Missing content or host faults interrupt folding (`FoldInterruptedError` / `HostFaultError`); they never become deterministic application rejections.
 
 ---
 
-## 2. The Eight Upstream Breaking Refactors (`CR-1` – `CR-8`)
+## 2. Normative Schema Ownership, Hashing & Ledger CBOR Registry
 
-### CR-1 — Unify the Two Parallel Runtime Architectures onto the Domain / CALM Core
+To eliminate cross-spec drift (`P0.1`, `P0.2`, `P0.8`), **every canonical type has exactly one owning specification**; all other specs MUST import and reference it rather than redefining it. No wire tags freeze until the Phase 0 independent Lean 4 + TypeScript evaluators pass all 18 golden conformance vectors ([Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
-* **Problem today:** `chronolog` currently carries two overlapping execution and settlement stacks:
-  * **Legacy v2 stack:** `ApplicationSession`, `TopicKernel`, `SettlementAdmission` ([settlement-admission.ts](file:///home/werg/chronolog/packages/materializer/src/settlement-admission.ts)), `$admission`/`$reducers`/`$seals` JS control reducers, `LiveExecutionPartition` (`chronolog-exec/v4`), `chronolog-cas-map/v1`, `json-tree`.
-  * **Domain / CALM stack:** `LogSession` / `LogApplicationSession`, `DomainFoldEngine` ([domain-fold.ts](file:///home/werg/chronolog/packages/kernel/src/domain-fold.ts)), `DomainSettlementTracker` ([consensus-state.ts](file:///home/werg/chronolog/packages/kernel/src/consensus-state.ts)), `@chronolog/datalog` (3-evaluator parity including `authority-jet.wasm`), `@chronolog/prolly` ([proof.ts](file:///home/werg/chronolog/packages/prolly/src/proof.ts)), and `SovereignFuelMeter` ([fuel.ts](file:///home/werg/chronolog/packages/kernel/src/fuel.ts)).
-* **Breaking change:**
-  1. Promote the **Domain / CALM core** (`@chronolog/kernel` + `@chronolog/prolly` + `@chronolog/datalog` + `LogSession` / `LogApplicationSession`) to the **single canonical runtime** in `chronolog`.
-  2. Port the remaining unique capabilities from `TopicKernel` / `ApplicationSession` onto `DomainFoldEngine` + `DomainSettlementTracker`:
-     * `raft-rs` / `Malachite` consensus driver attachment (`attachConsensusDriver`),
-     * `nanoda-lean4.wasm` spec seals (`chronolog-proof-cert/v1`),
-     * `chronolog-wasm` pure WASM domain programs,
-     * Multi-log `ApplicationSpace` leasing and `SHARING.md` certified observations.
-  3. Remove legacy `ApplicationSession`, `TopicKernel`, `SettlementAdmission`, and duplicate `createApplicationSession` / `createPeerSession` exports once ported.
-* **Why this is huge:** Eliminates double maintenance across every feature (`effect-release.ts` vs `bindLogEffects`, `tx.opId` vs `tx.factId`, two map structures, two settlement engines), shrinks `@chronolog/peer-session` browser/Worker bundle sizes substantially, and ensures `chronolog-ledger` builds on the ONE real upstream kernel.
+### 2.1 Single-Owner Schema Registry
 
----
+| Owning Spec | Authoritative Types & Schemas Owned |
+| :--- | :--- |
+| **Spec 00** | `principalId` formula, Normative Preimage Registry (§2.2), Strict Ledger CBOR Profile (§2.3), Upstream Refactor Plan (`CR-1`–`CR-8`), PR Cutover Sequence (§5). |
+| **Spec 01** | `ClaimBundle`, `VerifiedClaim`, `PolicyContext`, `AvailabilityClaim` (`history-complete`, `continuation-complete`, `claim-witness-complete`, `externally-retained`), `AcceptancePolicy`, closed vs. local policy evaluation. |
+| **Spec 02** | `InputFrontier` (tagged variants, no `-1`), `ExecutionFrontier` (binds `inputFrontierHash`, excludes local diagnostics), `DomainHeader`, `CertifiedFrontier`, `VerifiedDomainInput` (`VerifiedNotaryCut \| VerifiedSettlementBatch \| ProvisionalOverlay`), `DomainOrderingMode`, `chronolog-checkpoint/v3`. |
+| **Spec 03** | `ResourceId`, `ObjectRef`, `VersionedObject`, `LedgerTopicState`, `IntentBody`, `ProposedIdentity`, `TransitionIntent`, `EscrowDatum`, `EscrowRedeemer` (`Init \| Release \| Refund`), `SettledAllowanceState`, Universal Conservation Checker & authoritative execution pipeline. |
+| **Spec 04** | `CRL` AST, `Ty` (including `OutcomeTy`), typing rules, structurally total Lean `evalExpr`/`evalProgram`, exact cumulative cost semantics, `crl-interpreter.wasm` ABI, extended `nanoda-lean4.wasm` proposition/AST verifier, `chronolog-proof-cert/v2`, and `escrow_v1`. |
+| **Spec 05** | `@chronolog/prolly` ledger table encodings under `LedgerTopicState`, typed CAS value envelopes (for deterministic `prollyValueLinks()`), 2-layer `TransitionWitness`, `verifyStep`, typed `PROLLY_NODE_MISSING → FoldInterruptedError` adapter, and measured scaling targets. |
+| **Spec 06** | `CertifiedExport` (with distinct `documentDigest`, `documentRef`, `payloadDigest`, `exportId`), binary CBOR settlement QC transcript, Sharpest Minimal Core demo, authoritative **Phase 0–7 roadmap**, and the **18 Phase 0 golden conformance vectors**. |
 
-### CR-2 — Make Domain = Execution & Commitment Boundary (Retire Shared `'public'` Partition & Magic `$*` Routing)
+### 2.2 Normative Hash Preimage Registry
 
-* **Problem today:** In [kernel-roots.ts](file:///home/werg/chronolog/packages/materializer/src/kernel-roots.ts#L68-L105), all public topics share a single `'public'` storage partition, so mutating collaborative `notes` changes the `partitionRoot('public')` covering a settled `escrow` topic; meanwhile `isControlTopic('$assets') === false` and jointly updating a topic scope + `$assets` rejects with `settlement:cross_partition_write`.
-* **Breaking change:**
-  1. Every domain `d` (e.g., `authority`, `collab`, `resources`, or an encrypted key-group domain) is an independent execution and commitment unit with its own canonical `domainStateRoot(d)` and `domainFrontier(d)`.
-  2. Mutating domain `A` NEVER changes `domainStateRoot(B)` for any sibling domain `B`.
-  3. Authority/control is strictly the dedicated **`authority` domain** linked by explicit `authorityHeight` (as `LogSession` already does), rather than magic `$`-prefixed topics overlaid on a shared public partition.
-  4. A domain declares its explicit read-only dependencies (e.g., `authority` at `authorityHeight`, or certified exports from another domain/log); cross-domain mutations never occur silently in one atomic write.
+Chronolog currently uses **two distinct hashing primitives** (`C/packages/canonical/src/hash.ts` framed `hashDomain` vs. raw ASCII-prefixed SHA-256). Every ledger digest MUST explicitly state which primitive it uses; **never** call `hashDomain` with an unregistered key.
 
----
+* **Chronolog framed `hashDomain(key, payload)`** (`SHA-256(uint32be(tagByteLen) || utf8(tag) || 0x00 || payload)`): requires registering new keys in `C/packages/canonical/src/hash.ts` as part of `PR-A1`:
+  * `'domainHeader'` → tag `'chronolog/domain-header/v1'` — hashes `DomainHeader` CBOR bytes → `domainStateRoot` (32 B).
+  * `'ledgerTopic'` → tag `'chronolog-ledger/topic-state/v1'` — hashes `LedgerTopicState` CBOR bytes → ledger topic digest (32 B).
+  * `'executionFrontier'` → tag `'chronolog/execution-frontier/v1'` — hashes `ExecutionFrontier` CBOR bytes → `executionFrontierHash` (32 B).
+  * `'inputFrontier'` → tag `'chronolog/input-frontier/v1'` — hashes `InputFrontier` CBOR bytes → `inputFrontierHash` (32 B).
+* **Explicit ASCII-prefixed SHA-256** (`SHA-256(asciiPrefix || payloadBytes)` — fixed framing, independent of `hashDomain` registry, identical in Lean 4, Rust `no_std`, and TypeScript):
+  * `principalId`: `SHA-256("chronolog/principal/v1" || mldsa65PubKeyBytes[1952])` → `bstr(32)`.
+  * `ResourceId`: `SHA-256("chronolog-ledger/resource/v1" || originLogId[32] || encodeUtf8LenPrefixed(originDomainId) || issuerPrincipalId[32] || salt[32])` → `bstr(32)`.
+  * `txId`: `SHA-256("chronolog-ledger/tx/v1" || encodeLedgerCbor(IntentBody))` → `bstr(32)`.
+  * Fresh `ObjectId`: `SHA-256("chronolog-ledger/obj/v1" || txId[32] || uint32be(outputIndex))` → `bstr(32)`.
+  * `agreementDigest`: `SHA-256("chronolog-ledger/agreement/v1" || encodeLedgerCbor(BilateralAgreementCore))` → `bstr(32)`.
+  * `exportPayloadDigest`: `SHA-256("chronolog-ledger/export-payload/v1" || encodeLedgerCbor(exportPayload))` → `bstr(32)`.
+  * `exportId`: `SHA-256("chronolog-ledger/export-core/v1" || encodeLedgerCbor(CertifiedExportCore))` → `bstr(32)`.
+  * `settlementCommitPreimage`: `SHA-256("chronolog-ledger/qc-commit/v1" || encodeLedgerCbor(CommitSignable))` → `bstr(32)`.
+  * `settlementReadinessPreimage`: `SHA-256("chronolog-ledger/qc-readiness/v1" || encodeLedgerCbor(ReadinessSignable))` → `bstr(32)`.
+  * `executionAttestationPreimage`: `SHA-256("chronolog-ledger/qc-exec/v1" || encodeLedgerCbor(ExecutionSignable))` → `bstr(32)`.
+  * `CRL` AST CAS node: hashed via Chronolog's canonical CAS node hash (`C/packages/records/src/cas.ts`: includes links + CAS node domain framing), **never** raw content SHA-256.
 
-### CR-3 — 32-Byte `principalId` Keys & Single Authenticated Tree (`@chronolog/prolly`)
+### 2.3 Strict Ledger CBOR Profile (`encodeLedgerCbor` / `decodeLedgerCbor`)
 
-* **Problem today:**
-  1. [execution-state.ts](file:///home/werg/chronolog/packages/materializer/src/execution-state.ts#L304-L326) and [domain-fold.ts](file:///home/werg/chronolog/packages/kernel/src/domain-fold.ts#L443) store full 1,952-byte ML-DSA-65 public keys (`3,904` hex chars) inline in flat `authorHeads` / `authorLastOps` arrays—hitting **131,563 bytes at just 66 authors** and making compact state witnesses impossible.
-  2. `chronolog` maintains two separate persistent Merkle maps: `chronolog-cas-map/v1` (16-way HAMT in `@chronolog/records`) and `@chronolog/prolly` (content-defined history-independent Merkle search tree with existing inclusion/absence proofs in [prolly/src/proof.ts](file:///home/werg/chronolog/packages/prolly/src/proof.ts#L309-L340)).
-* **Breaking change:**
-  1. Define canonical **`principalId = SHA-256("chronolog/principal/v1" || mldsa65PubKeyBytes)`** (32 bytes / 64 lowercase hex). Every per-principal register (`authorLastOps`, resource ownership, capability tables) is keyed by `principalId`; full 1,952-byte ML-DSA-65 public keys live once in the `authority` domain's key directory (**60× smaller** per principal).
-  2. Commit `authorLastOps`, `topicLastOps`, and domain state tables inside **`@chronolog/prolly`** trees (using `hash-keyed` mode for opaque zero-disclosure proofs and `order-keyed` mode for ordered range proofs), bumping the page-log checkpoint format from `chronolog-checkpoint/v2` → **`chronolog-checkpoint/v3`**.
-  3. Converge on **`@chronolog/prolly`** as the single canonical authenticated map across Chronolog and retire `chronolog-cas-map/v1` alongside `TopicKernel`.
-* **Pre-launch clean cutover (zero legacy shims):** Because `chronolog` is pre-launch and our live audit of `/home/werg/tendriller` confirmed zero reducer/SQL calls to `ctx.authorLastOpId` or `chronolog_author_last_op`, `ctx.authorLastOpId(principalId)` and SQL `chronolog_author_last_op(principal_id)` take strictly a 32-byte (64-hex) `principalId` (with a standalone helper `principalIdOf(pubKey)` for callers holding a raw ML-DSA-65 public key). No length-sniffing compatibility shim is carried in the kernel.
+Because `C/packages/kernel/src/cbor-helper.ts` supports tagged floats, decodes small bigints to JS `number`, and stringifies map keys, all ledger canonical structures (`IntentBody`, `VersionedObject`, `DomainHeader`, `LedgerTopicState`, `ClaimBundle`, `CertifiedExport`, settlement QCs, `CRL` ASTs) MUST use a closed **Strict Ledger CBOR** profile:
 
----
-
-### CR-4 — Separate the Three Frontiers & Make Domain Ordering Semantics Explicit
-
-* **Problem today:**
-  1. `settlementOrder` in [interpreter-strategy.ts](file:///home/werg/chronolog/packages/materializer/src/interpreter-strategy.ts#L382-L404) still re-sorts chronologically rather than honoring explicit settled batch order.
-  2. [settlement-admission.ts](file:///home/werg/chronolog/packages/materializer/src/settlement-admission.ts#L46-L60) silently excludes late-arriving facts whose `authorTimestampMs` fell in an earlier closed interval even when they were admitted in a later receipt batch.
-  3. Statements conflate input ordering with execution results.
-* **Breaking change:**
-  1. Make three distinct, independently advancing frontiers first-class in `@chronolog/kernel`:
-     * **`InputFrontier`** — authenticated input set or ordered sequence settled by a domain's clock/consensus (zero execution claim).
-     * **`ExecutionFrontier`** — deterministic `domainStateRoot` + `DomainFoldHeads` root produced by folding a pinned program over an exact `InputFrontier`.
-     * **`CertifiedFrontier`** — portable evidence (replay witness, committee quorum, takeover-fenced statement, or transparent proof) attesting to an `InputFrontier` and/or `ExecutionFrontier`.
-  2. Define three explicit per-domain temporal ordering contracts (`DomainOrderingMode`):
-     * `'authored-crdt'` — chronological `(authorTimestampMs, principalId, factId)` total order with deterministic suffix rewind (collaborative offline editing).
-     * `'settled-sequence'` — exact sequencer/committee batch order (`arrival`), zero chronological re-sort, zero authored-time exclusion of settled entries (ordered ledgers, shared objects, effect release).
-     * `'causal-object'` — partial-order dependency graph over versioned object transitions (owned resource transitions, selective coordination; total order applied only to contested shared objects).
+* **RFC 8949 Deterministic CBOR**: definite lengths only, shortest integer encodings, unique sorted map keys (canonical bytewise order), canonical round-trip re-encode equality check on decode, strict max depth (`32`) and byte caps.
+* **Zero floats:** Major type 7 floats (`f16`/`f32`/`f64`) and tagged float representations are rejected deterministically.
+* **Exact integer decoding:** Never coerce between JS `number` and `bigint` based on magnitude; schema decoders explicitly decode every `U64` as `bigint` (0..2⁶⁴−1) and every `U256` as **`bstr(32)` unsigned big-endian** (zero leading-zero stripping, exact 32 bytes everywhere across Specs `01`–`06`!).
+* **Binary primitives:**
+  * `PrincipalId` / digests / `ObjectId` / `ResourceId`: `bstr(32)`.
+  * ML-DSA-65 public key: `bstr(1952)`; ML-DSA-65 signature: `bstr(3309)`.
+  * `CasRef`: explicitly typed 2-element array `['cas', bstr(32)]` (with canonical ASCII rendering `cas:sha256-<64-hex>` for JS/JSON boundaries and explicit link extraction for `@chronolog/prolly` per Spec 05).
+  * Optional fields: omitted map key (or explicit `null` only where schema declares `T | null`, never both).
+  * Canonical empty prolly root: `null` (encoded as CBOR `null`, meaning 0 entries; never an empty byte string).
 
 ---
 
-### CR-5 — Replace Ad-Hoc Stability Enums with Composable `ClaimEvidence` + `AcceptancePolicy`
+## 3. The Eight Upstream Breaking Refactors (`CR-1` – `CR-8`)
 
-* **Problem today:** Trust, fault model, computation verification, availability, freshness, and foreign dependencies are scattered across `DomainSettlementTracker.stabilityAt()` ([consensus-state.ts](file:///home/werg/chronolog/packages/kernel/src/consensus-state.ts#L308-L335)), [effect-release.ts](file:///home/werg/chronolog/packages/peer-session/src/effect-release.ts#L141-L177), `SnapshotTrust`, and `SHARING.md`. A 1D finality rank cannot accurately express incomparable guarantees (e.g., locally replayed vs. committee-settled vs. proof-verified).
-* **Breaking change:**
-  1. Introduce one canonical **`ClaimEvidence`** record in `@chronolog/kernel` (detailed in [01-COMPUTATION-AND-EVIDENCE.md](01-COMPUTATION-AND-EVIDENCE.md)) recording orthogonal dimensions: `subject`, `coverage`, `ordering` (mode + `faultModel` + epoch/height), `computation` (replayed / checkpoint-trusted / challenged / validity-proven), `availability` (local-complete / externally-retained / reconstructible), `disclosure`, `stability` (`provisional | membership | prefix`), `freshness`, and `dependencies`.
-  2. Replace ad-hoc stability gates in `readView()`, `queryFinal()`, `bindLogEffects()`, `createLiveView()`, and `SHARING.md` observations with composable **`AcceptancePolicy`** predicates over `ClaimEvidence`.
-  3. Expose named presets (`POLICY_DRAFT_LOCAL`, `POLICY_SETTLED_EFFECT`, `POLICY_BFT_PREFIX`, `POLICY_PARANOID_REPLAY`) for ergonomic application UX without losing protocol precision.
+### CR-1 — Unify Runtime Architecture onto the Domain / CALM Core
 
----
+* **Current state:** `chronolog` maintains two parallel stacks: legacy `ApplicationSession` / `TopicKernel` / `SettlementAdmission` / `chronolog-cas-map/v1` AND the newer Domain / CALM stack (`LogSession`, `LogApplicationSession`, `DomainFoldEngine`, `DomainSettlementTracker`, `@chronolog/datalog`, `@chronolog/prolly`, `SovereignFuelMeter`).
+* **Breaking cutover & explicit capability migration matrix** (replaces abbreviated retirement plan per Pass-2 §3.1):
 
-### CR-6 — Portable Fixed-Interpreter WASM Slot & Generalized `nanoda-lean4.wasm` Proof Binding
+| Legacy Component / Consumer in `/home/werg/chronolog` | Disposition | Required Replacement & Qualification Gate |
+| :--- | :--- | :--- |
+| `packages/peer-session/src/application-space.ts` | **Port** | Multi-log owner leasing over `LogApplicationSession` + shared store/device. |
+| `packages/peer-session/src/consensus-driver.ts` + `protocols/src/bft.rs` / `raft` | **Port** | Attach `Malachite` / `raft-rs` WASI reactors directly to `DomainSettlementTracker` + `VerifiedSettlementBatch` (`CR-4`, `CR-7`). |
+| `packages/verify/src/browser-consensus.integration.ts` & `native-consensus-chaos.integration.ts` | **Port** | Re-target browser IndexedDB consensus & crash-chaos qualification onto `LogSession` + `DomainSettlementTracker`. |
+| `packages/verify/src/dst.ts` | **Port** | Re-target deterministic discrete-event simulation cluster (`DstCluster`) onto `LogSession` / `DomainFoldEngine`. |
+| `packages/pack/src/registry-client.ts` & `cli.ts` | **Port** | Update pack registry client & generated scaffold to emit `LogApplicationSession` apps. |
+| `examples/` (`local-log.mjs`, `reservations.mjs`, `interpretation.mjs`, `admission-trace.mjs`, `inspect-reservation.mjs`, `playground/`) | **Port** | Rewrite onto `LogApplicationSession` (matching `examples/walkthrough.mjs`). |
+| `packages/records/src/cas-map.ts` (`CasMissingNodeError`, `hydrateCasRead`) | **Split & Retire** | Extract `CasMissingNodeError` / `hydrateCasRead` into `packages/records/src/cas-errors.ts` (preserving `merkle-pages.ts` and `cas-objects.ts` imports); retire `CasMap` once `history.ts` moves to `@chronolog/prolly` / `LogSessionStore`. |
+| `packages/materializer/src/kernel.ts` (`TopicKernel`), `settlement-admission.ts`, `ApplicationSession` | **Retire** | Delete after all ported qualification suites (fault injection, determinism, chaos, consensus, `SHARING.md`) pass on the unified Domain core. |
 
-* **Problem today:**
-  1. Dynamic `WebAssembly.Module` compilation from CAS is incompatible with standard Cloudflare Workers (`workerd`), which requires statically precompiled WASM modules ([workerd-plugin.ts](file:///home/werg/chronolog/packages/peer-session/src/workerd-plugin.ts#L42-L50)).
-  2. `wasm-instrumentation.ts` assumes float scratch registers and does not offer a load-time float-free profile.
-  3. [packages/verify/src/lean.ts](file:///home/werg/chronolog/packages/verify/src/lean.ts#L362-L400) currently links `nanoda-lean4.wasm` only to JS Stage-A LemmaScript hashes, and `$seals.specs` ([seals-schema.ts](file:///home/werg/chronolog/packages/protocol/src/seals-schema.ts#L240-L245)) couples sealed specs to legacy `$builders` governance (`requires_builders_and_seals_sealed`).
-* **Breaking change:**
-  1. Add a **`wasm-strict` (float-free)** instrumentation option (`forbidFloats: true`) and a **statically bundled interpreter registry** in `@chronolog/kernel` / `@chronolog/materializer` (following the exact pattern of `authority-jet.wasm` and `sqlite-cas.wasm`). A single precompiled WASM interpreter (e.g., `chronolog-ledger`'s tiny total transition interpreter) executes arbitrary newly deployed canonical contract *data* from CAS identically across Node, browsers, and `workerd` with zero dynamic WASM compilation.
-  2. Generalize `chronolog-proof-cert/v1` so a proof certificate binds a canonical contract-AST CAS hash (not only JS Stage A) to a `nanoda-lean4.wasm` export, and cleanly separate **direct deterministic on-log proof checking** (every replica checks `nanoda-lean4.wasm` at binding activation) from **committee-attested challengeable derivations**.
-
----
-
-### CR-7 — Binary CBOR Settlement Evidence + Weighted, Evidence-Emitting Consensus Cores (`protocols/`)
-
-* **Problem today:**
-  1. Hex-JSON encoding of ML-DSA-65 dual quorum certificates bloats a 256-validator certificate to **~2.30 MiB** (over the 2 MiB canonical limit).
-  2. [protocols/src/bft.rs](file:///home/werg/chronolog/protocols/src/bft.rs) hardcodes equal unit voting weights (`1`), exposes no canonical participation record to the domain, and attaches only to legacy `SettlementAdmission`.
-* **Breaking change:**
-  1. Encode settlement statements, quorum certificates, and `LogService` wire envelopes carrying settlement proofs in **canonical binary CBOR** (cutting ML-DSA-65 signature payloads by **>2×** vs. hex JSON).
-  2. Parameterize `BftHost` (`protocols/src/bft.rs`) and `DomainSettlementTracker` with explicit integer `u64` validator weights (defaulting to `1` for equal-weight committees), an explicit canonical participation record in statement metadata, and structured `EquivocationEvidence` emitted directly to `DomainSettlementTracker` (building on its existing `deposedEquivocations` support).
-  3. Attach `raft-rs` and `Malachite` WASI reactors directly to `DomainSettlementTracker` (the unified domain settlement layer).
+*(No bundle-size reduction claim is assumed until measured with actual post-retirement browser/Worker build output.)*
 
 ---
 
-### CR-8 — Extract Pluggable `ProofBackend` Interface from `proofs/sequence/`
+### CR-2 — Domain = Independent Execution & Commitment Boundary
 
-* **Problem today:** `chronolog` already has a qualified transparent STARK pipeline in [proofs/sequence/README.md](file:///home/werg/chronolog/proofs/sequence/README.md) with real measured verification timings across Node (302 ms), Chromium (126 ms), and `workerd` (90 ms warm / 239 ms cold) and ~224 KB receipts, but it is hardwired to the RISC Zero `sequence-records` profile.
-* **Breaking change:** Extract a backend-agnostic **`ProofBackend` interface** in `@chronolog/verify` committing `{ backendId, securityProfile, soundnessModel, vkOrImageDigest, publicJournalHash, verify(receipt, publicInputs, fuelMeter) }`.
-  * Keep the existing RISC Zero sequence prover as one registered backend (explicitly labeled with its documented soundness target, never silently promoted to 128-bit PQ!).
-  * Allow `chronolog-ledger` (Phase 5) to plug in and benchmark transparent PQ backends (Plonky3 / WHIR / custom bounded resource-transition provers) against the exact same verifier qualification harness across Node, Chromium, and `workerd`.
+* **Current state:** `TopicKernel` places all public topics in one `'public'` partition (`kernel-roots.ts`), while `LogSession` folds per domain (`DomainFoldEngine`) using notary receipt-time cuts—**not** yet authenticated committee-height-linked authority execution (`P0.3`).
+* **Breaking cutover:**
+  1. Every domain `d` commits an independent canonical **`DomainHeader` → `domainStateRoot(d)`** (defined in [Spec 02 §2.2](02-TEMPORAL-SEMANTICS.md)), where ledger domains store their typed `LedgerTopicState` inside `topicsRoot`.
+  2. Mutating domain `A` NEVER modifies `domainStateRoot(B)`.
+  3. Authority/control lives in the dedicated `authority` domain, linked by authenticated `(authorityHeight, authorityStatementHash, authorityRoot)` in `VerifiedAuthorityCut` (authenticated authority *execution*, not merely an unverified statement hash!).
 
 ---
 
-## 3. Downstream Ramifications & Migration Audit
+### CR-3 — 32-Byte `principalId` in Registers, Scoped Key Directory & `@chronolog/prolly` State
 
-We audited live source files across **`/home/werg/tendriller`** (excluding build outputs, `.results/`, `artifacts/`, and `.tendriller-dev-host/`), **`/home/werg/chronolog/examples/`**, and internal `chronolog` packages to verify exact impact and required tweaks.
+* **Current state:** `DomainFoldEngine` stores flat arrays of full 1,952-byte ML-DSA-65 pubkeys in `authorLastOps` (`domain-fold.ts:443`) and exposes synchronous `ReadonlyMap` head access to QuickJS and SQLite (`quickjs-sandbox.ts:1571`, `sqlite-cas/src/driver.ts:268`), whereas `@chronolog/prolly` (`tree.ts`) is async. Meanwhile, Tendriller uses raw public keys in auth/tool contracts (`source-tools.mjs`, `agent-requests.mjs`, `hybrid-memory.mjs`, `project-hub.mjs`) and `log-session-genesis.ts` supports epoch-scoped pseudonyms for hidden senders (`P0.4`).
+* **Breaking cutover (scoped cleanly per Pass-2 `P0.4`):**
+  1. **Keep raw 1,952-byte ML-DSA-65 public keys** in signed authentication material, `tx.author`, and explicit key-bearing contracts—**and preserve epoch-scoped pseudonyms** on private hidden-sender domains (never force a globally public raw-key directory that breaks sender privacy!).
+  2. Use strict 32-byte **`principalId = SHA-256("chronolog/principal/v1" || pubKeyBytes)`** for compact registers (`authorLastOps`, resource ownership, capability holders) with a scoped `authority` key-resolution table (per-log / per-group scope with defined registration & historical retention).
+  3. **Synchronous Head-Access Seam for QuickJS / SQLite:** Because `@chronolog/prolly` reads are async while QuickJS/SQLite host callbacks are sync, `DomainFoldEngine` adopts an explicit **hydrate-and-interrupt** cycle:
+     * Capture immutable `headsRoot` (`@chronolog/prolly`);
+     * Hydrate known required paths (topic heads + submitting author's `principalId` + declared assumption topics) into an in-memory sync cache before invoking QuickJS/SQLite;
+     * Any unhydrated lookup inside a sandbox invocation throws a typed `ProllyMissingNodeInterrupt` (caught by `DomainFoldEngine`, hydrated via `cas`, and retried identically to `CasMissingNodeError`—or surfacing `FoldInterruptedError` if unavailable);
+     * Preserve `DomainFoldHeads.known` (`unknown` vs. `proven absent`); stage head updates and commit new prolly roots atomically with the fact.
+  4. **Typed CAS Value Envelopes for `@chronolog/prolly` (`P0.13`):** Upstream `prollyValueLinks()` (`chunker.ts:338–358`) currently regex-scans ASCII `cas:sha256-...` strings, which misses raw binary CBOR hashes. Add a deterministic typed CBOR value envelope (`['cas', bstr(32)]` link walker) shared by `buildProllyTree`, `mutateProllyTree`, and `verifyProllyProof`.
+  5. **Typed Missing-Node Errors (`P0.13`):** Replace raw string throws (`PROLLY_NODE_MISSING: <hash>`) in `packages/prolly/src/tree.ts` with structured `ProllyMissingNodeError` carrying `{ code, hash, kind: 'node' | 'value' }` so `DomainFoldEngine` translates them deterministically to `FoldInterruptedError({ reason: 'missing-content', missing: [hash] })`.
+  6. **Checkpoint Cutover (`P0.5`):** Acknowledge that live upstream code currently uses `LOG_CHECKPOINT_FORMAT = 'chronolog-notary-checkpoint/v1'` (`log-session-checkpoint-format.ts:11`, JSON-in-CBOR), NOT `chronolog-checkpoint/v2`, and `log-service-runtime.ts:775–799` allows pruning arrival-ordered fact bodies. Therefore **`chronolog-checkpoint/v3`** (defined solely in [Spec 02 §5.4](02-TEMPORAL-SEMANTICS.md)) is activated via **pre-launch genesis reseed or explicit certified migration from complete histories**—never an unsafe "drop cache and assume full genesis replay is always available" fallback (if history was pruned and no valid v3 base exists, fail closed with `HISTORY_UNAVAILABLE`).
 
-### 3.1 Key Finding: Tendriller Is Already on the Domain / CALM Architecture
+---
 
-Live grep audit of `/home/werg/tendriller` confirmed **zero** live source files import or call legacy `ApplicationSession`, `TopicKernel`, `SettlementAdmission`, `createApplicationSession`, or `createPeerSession`. Tendriller's entire live server, MCP participant, browser worker, and test suite already runs on `LogApplicationSession`, `LogSession`, and `@chronolog/peer-session/log-service`.
+### CR-4 — Verified Input Adapter, Three Explicit Frontiers & Ordering Modes
 
-### 3.2 Refactor-by-Refactor Downstream Impact Matrix
+* **Current state:** `log-session.ts:2250–2296` sorts by notary receipt time and folds **one fact at a time** (resetting `perStatementMaxFuel` per fact), `domain-fold.ts:721` still computes `effectiveTimeMs = fact.authorTime ?? params.statementTimeMs`, and `log-session.ts:1819` applies latest withdrawals retroactively (`P0.3`).
+* **Breaking cutover:**
+  1. Introduce the explicit **`VerifiedDomainInput`** boundary (`VerifiedNotaryCut | VerifiedSettlementBatch | ProvisionalOverlay`) consumed uniformly by live execution, replay, branch reconstruction, checkpoints, and stateless verification ([Spec 02 §2](02-TEMPORAL-SEMANTICS.md)). Never convert receipt time into a synthetic committee height.
+  2. Enforce **batch-atomic folding** for `VerifiedSettlementBatch`: one shared `perStatementMaxFuel` across the whole batch, exact committed `(height, batchIndex)` order, committed `effectiveTimeMs = batch.effectiveTimeMs` (ignoring client-claimed `authorTime` for deadlines), and strict prohibition of retroactive withdrawal application across protected settled prefixes.
+  3. Separate `InputFrontier`, `ExecutionFrontier`, and `CertifiedFrontier` cleanly (owned by Spec 02).
+  4. Define explicit `DomainOrderingMode`: `'authored-crdt'` and `'settled-sequence'` active in PR-A / Phases 0–4; `'causal-object'` **explicitly reserved & inactive** until its distributed exclusivity/liveness protocol is independently qualified (`P0.9`). Explicitly retire legacy `'order-program'` (`consensus-state.ts:18`) unless needed by a specific pinned migration.
 
-| Refactor | Impact on `/home/werg/tendriller` | Impact on `/home/werg/chronolog` | Required Downstream Tweaks |
+---
+
+### CR-5 — Composable `ClaimBundle` / `VerifiedClaim` / `AcceptancePolicy` (Per-Domain API)
+
+* **Current state:** `log-application.ts:937` derives a single `basis.state` from pending counts; `live-view.ts:85–120` uses `basis` for IndexedDB persistence & dedup; `consensus-state.ts:308` exposes `stabilityAt()`.
+* **Breaking cutover (direct cutover, zero legacy shims):**
+  1. Split portable `ClaimBundle` from process-local `VerifiedClaim` and `PolicyContext` ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md)).
+  2. Expose **per-domain / per-topic** evidence (`view.evidenceForDomain(domainId)`, `view.evidenceForTopic(topic)`, `view.satisfiesDomain(domainId, policy, ctx)`)—**never** collapse a mixed-domain workspace into a single `view.evidence` shortcut (`§3.2`).
+  3. Ensure `createLiveView` re-renders whenever `VerifiedClaim` changes *even if `domainStateRoot` is unchanged*, never deserializes IndexedDB snapshots into verified handles, and uses a versioned bigint-safe cache codec.
+  4. Protect certified economic prefixes in `DomainSettlementTracker` **globally by contract policy**—retire local `markIrreversibleEffectReleased` from consensus takeover validity (`P0.17`), and exclude timed takeovers from protected economic profiles.
+
+---
+
+### CR-6 — Strict Float-Free WASM, Bundled Interpreter Slot & Extended `nanoda-lean4.wasm`
+
+* **Current state:** `wasm-instrumentation.ts:558–566` inserts float scratch locals; `C/specs/lean/wasi-checker/src/main.rs:270–323` checks only that a theorem *name* exists (not its proposition!) and reads unauthenticated literal strings (`P0.16`); `verification-objects.ts:85–95` enforces a closed JS-only `chronolog-proof-cert/v1` schema.
+* **Breaking cutover:**
+  1. Add a **strict float-free WASM validation & instrumentation profile** (`forbidFloats: true`) validating types, imports, locals, globals, conversions, unreachable ops, and omitting float scratch locals; include the profile in instrumentation cache keys.
+  2. Add a **statically bundled interpreter registry** in `DomainFoldEngine` (reusing `workerd-plugin.ts:42–68` static WASM imports and explicit build-manifest pinning, since `WebAssembly.Module` cannot be re-hashed from raw bytes at runtime).
+  3. **Extend `nanoda-lean4.wasm` (`P0.16`):** Upgrade `specs/lean/wasi-checker/` to verify (a) exact pinned `CRL` semantic environment hash, (b) canonical quotation/extraction of the deployed `CRL` AST declaration from the checked export, (c) **exact required theorem propositions** supplied by the domain policy (never chosen by the certificate!), and (d) exact axiom allowlist + axiom types. Version the certificate format explicitly as **`chronolog-proof-cert/v2`** (discriminated target union).
+
+---
+
+### CR-7 — Dedicated Binary CBOR Settlement RPC/Attachment + Weighted Malachite Core
+
+* **Current state:** `C/packages/kernel/src/codec.ts:625` already uses CBOR for statement bodies; `consensus-driver.ts:405–456` uses JSON for settlement messages; `log-wire.ts` uses tagged base64 JSON—which Tendriller compares via `encodeLogWire(a) !== encodeLogWire(b)` (`notary-log.ts:470`) and `log-service-runtime.ts:747,1901` hashes directly into authority roots (`§3.3`). Meanwhile `protocols/src/bft.rs:162,255,325` and `bft_wire.rs:349` hardcode unit weights and signer counts (`P0.18`).
+* **Breaking cutover (narrowed safely per Pass-2 `§3.3` & `P0.18`):**
+  1. **Keep `encodeLogWire` JSON intact** for ordinary page-log HTTP/WS RPCs and persisted identities so Tendriller's `notary-log.ts`, `log-forks.mjs`, `log-page.mjs`, and authority root hashing remain untouched!
+  2. Introduce a **dedicated binary CBOR settlement RPC/attachment** (`application/cbor` endpoint + binary WS sub-frame) exclusively for settlement statements, post-decision commit/readiness/execution QCs, and `CertifiedExport` bundles ([Spec 06 §2](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+  3. Keep the participation bitmap **strictly inside the QC** (never inside the signed statement body, preventing circularity `P0.18`).
+  4. Parameterize `BftHost` (`protocols/src/bft.rs`, `bft_wire.rs`, `consensus-driver.ts`, `consensus-state.ts`) for `u64` validator weights (tested with `[4, 1, 1, 1]` asymmetric quorum gate), while keeping Raft as ordinary majority-by-member CFT (`P0.18`).
+
+---
+
+### CR-8 — Minimal `ProofBackend` Interface (Phase 5 Qualification)
+
+* **Current state:** `proofs/sequence/` implements a RISC Zero transparent STARK backend (`qualification.json`: ~224 KB receipts, 90–302 ms across Node/Chromium/`workerd`, explicitly lower soundness target documented in `proofs/common/README.md:25`).
+* **Cutover (deferred substantive work to Phase 5 per `§3.4`):** Reserve the small `ProofBackendDescriptor` + `ProofReceipt` + `verify(receipt, expectedRelation, publicInputs, fuelMeter)` contract in `@chronolog/verify` during `PR-B`, keeping substantive PQ proof backend qualification strictly in **Phase 5** ([Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+
+---
+
+## 4. Verified Downstream Impact Matrix (`tendriller` & `chronolog`)
+
+Every affected file below was verified directly against `/home/werg/tendriller` (`562a2c66`) and `/home/werg/chronolog` (`59b7c6a5`):
+
+| Refactor | Verified Impact on `/home/werg/tendriller` | Verified Impact on `/home/werg/chronolog` | Concrete Action |
 | :--- | :--- | :--- | :--- |
-| **CR-1** (Unify onto Domain/CALM) | **Zero production breakage**; shrinks browser & Worker JS bundles. | Migrate `examples/` (`local-log.mjs`, `reservations.mjs`, `interpretation.mjs`, `playground/`) onto `LogApplicationSession`; port `Malachite`/`raft-rs` drivers & `nanoda` seals onto `DomainFoldEngine`/`DomainSettlementTracker`; retire legacy v2 session tests. | Update any archived dev-host scripts under `.tendriller-dev-host/` if still used; run `pnpm dev:sync-downstream ../tendriller`. |
-| **CR-2** (Domain = Commitment Boundary) | **Zero breakage** (Tendriller already uses per-domain folds and the `authority` domain). | Retire flat `'public'` partition assumptions in `kernel-roots.ts` and multi-topic partition tests; make `domainStateRoot(d)` canonical. | None in Tendriller. |
-| **CR-3** (32-byte `principalId` + `@chronolog/prolly` + `checkpoint/v3`) | **Automatic safe upgrade on reopen**; `view.topicLastOpId(topic)` unchanged; zero Tendriller reducer/SQL calls to `authorLastOp`. | Hard-cut `chronolog-checkpoint/v2` → `chronolog-checkpoint/v3`; move `DomainFoldState.authorLastOps` & `lastOps` into `@chronolog/prolly` keyed by strict 32-byte `principalId`; delete `chronolog-cas-map/v1`. | **Checkpoints:** Under Chronolog's existing checkpoint rule (`CRDT_CONTRACT.md`), devices holding stored v2 bases automatically drop them and fold once from genesis or fresh v3 checkpoints. Owners republish v3 checkpoints on next settle. **Tests:** Update `chronolog/packages/peer-session/src/log-checkpoint.test.ts` to assert `principalId`-keyed prolly roots. |
-| **CR-4** (Three Frontiers + `DomainOrderingMode`) | **Additive / clean cutover** (`LogApplicationSession` domains default to `'settled-sequence'`/`'arrival'` or `'authored-crdt'`). | Add `InputFrontier` / `ExecutionFrontier` / `CertifiedFrontier` to `DomainFoldEngine`, `DomainSettlementTracker`, and `LogRevision`; fix `settled-sequence` ordering to preserve exact batch order. | Update Tendriller `readView()` consumers to read structured frontiers where needed. |
-| **CR-5** (`ClaimEvidence` + `AcceptancePolicy`) | **Small, clean direct cutover** (~3 files in `tendriller/session/`). | Replace `stabilityAt()` / `basis` with `ClaimEvidence` + `AcceptancePolicy` in `@chronolog/kernel`; wire directly into `LogSession`, `bindLogEffects`, `createLiveView`, and `SHARING.md` (zero legacy compat shims). | Update `tendriller/session/diagnostic-actions.mjs`, `log-home.mjs`, `log-public-reader.mjs`, and `tendriller/docs/tutorial/shared/helpers/proposals.mjs` in one synced PR via `pnpm dev:sync-downstream ../tendriller`. |
-| **CR-6** (Float-free WASM + Fixed Interpreter Slot + Generalized `nanoda`) | **Zero breakage**; strictly improves Cloudflare `workerd` compatibility (matches existing `sqlite-cas.wasm` / `authority-jet.wasm` static precompilation pattern). | Add `forbidFloats` to `wasm-instrumentation.ts`; add bundled interpreter registry to `DomainFoldEngine`; generalize `chronolog-proof-cert/v1` and domain spec seals. | None in Tendriller (optional: expose bundled interpreter hook in `tendriller/server` Worker if hosting ledger domains). |
-| **CR-7** (Binary CBOR Settlement Proofs + Weighted Consensus) | **Targeted wire update** in `tendriller/server/src/log-service.ts` and `notary-log.ts` where `encodeLogWire` / `createLogServiceHandler` serialize settlement statements. | Switch `DomainSettlementStatement` / quorum cert wire format to canonical binary CBOR (`log-wire/v2` or binary attachment); add `u64` weights & participation records to `protocols/src/bft.rs`. | Sync `tendriller/server/src/log-service.ts`, `notary-log.ts`, and `session/log-public-reader.mjs` via `pnpm dev:sync-downstream ../tendriller` when bumping `log-wire`. Roll out with clean version negotiation or coordinated server+worker release. |
-| **CR-8** (`ProofBackend` Interface) | **Zero breakage.** | Extract `ProofBackend` in `@chronolog/verify`; adapt `proofs/sequence/` verifier to implement it. | None in Tendriller. |
-
-### 3.3 Recommended Upstream Refactor Sequencing in `/home/werg/chronolog`
-
-To keep `pnpm verify:all` green at every step and minimize Tendriller disruption, execute `CR-1`–`CR-8` in four clean commits/PRs:
-
-1. **PR-A (Data & Frontier Core):** `CR-3` (`principalId` + prolly-backed `DomainFoldState` + `chronolog-checkpoint/v3`) + `CR-2` (domain-isolated commitments) + `CR-4` (3 explicit frontiers + `DomainOrderingMode`).
-2. **PR-B (Evidence & Portable Verification):** `CR-5` (`ClaimEvidence` + `AcceptancePolicy`) + `CR-6` (float-free WASM + fixed bundled interpreter slot + generalized `nanoda-lean4.wasm` binding) + `CR-8` (`ProofBackend`).
-3. **PR-C (Consensus & Wire Upgrade):** `CR-7` (binary CBOR settlement/quorum wire + weighted Malachite/Raft attached to `DomainSettlementTracker`) + sync Tendriller (`log-service.ts` / `notary-log.ts`).
-4. **PR-D (Legacy Retirement):** Complete `CR-1` by migrating remaining `chronolog/examples/` and deleting retired `ApplicationSession`/`TopicKernel`/`SettlementAdmission`/`chronolog-cas-map/v1` code.
+| **CR-1** | Zero live `ApplicationSession`/`TopicKernel` calls; benefits from single runtime. | Touches `packages/pack` (`registry-client.ts`, `cli.ts`), `verify/src/dst.ts`, `browser-consensus.integration.ts`, `native-consensus-chaos.integration.ts`, `application-space.ts`, `history.ts`, `cas-objects.ts`, `merkle-pages.ts`, and `examples/`. | Port all items in §3 `CR-1` capability matrix & verify replacement qualification suites before deleting legacy v2. |
+| **CR-2** | Already uses per-domain folds & `authority` domain. | `DomainHeader` replaces flat public partition; `VerifiedAuthorityCut` authenticates authority execution. | Register new hash domains in `packages/canonical/src/hash.ts`. |
+| **CR-3** | Raw keys stay in auth/`tx.author`/pseudonyms (`source-tools.mjs`, `agent-requests.mjs`, `hybrid-memory.mjs`, `project-hub.mjs`); pre-launch logs reseed cleanly onto `checkpoint/v3`. | Async-prolly hydrate/interrupt seam in `domain-fold.ts`, `quickjs-sandbox.ts`, `sqlite-cas/src/driver.ts`, `log-session-branches.ts`, `log-programs.ts`; typed value envelopes + `ProllyMissingNodeError` in `packages/prolly`; `chronolog-notary-checkpoint/v1` → `chronolog-checkpoint/v3`. | Update `page-log-fold-heads.property.test.ts` and `log-checkpoint.test.ts`; reseed disposable pre-launch Tendriller dev stores. |
+| **CR-4** | Needs update where `LogApplicationSession` consumes `VerifiedDomainInput` / `LogRevision` frontiers. | `log-session.ts:2250`, `domain-fold.ts:721,825`, `log-session.ts:1819` refactored to batch-atomic `VerifiedDomainInput`. | Add `TS-01`–`TS-10` regression suite including batch fuel and late-edit invariance. |
+| **CR-5** | **6 verified Tendriller files** to update directly: `contract/serverless.mjs:133`, `docs/tutorial/shared/helpers/persisted-view.mjs:53–80`, `hub-tools.mjs:247`, `scripts/test-consumer.mjs:181`, `scripts/test/current-snapshot.test.mjs:17–26`, `scripts/test/live-view-first-sync.test.mjs:31–50`. | `log-application.ts:937`, `live-view.ts:85–120`, `consensus-state.ts:297,308,477`, `effect-release.ts:197–240`. | Direct cutover to per-domain/per-topic `ClaimBundle`/`VerifiedClaim`/`AcceptancePolicy` + synced `tendriller` PR. |
+| **CR-6** | Zero breakage; aligns with `workerd-plugin.ts` static WASM loading. | `wasm-instrumentation.ts:558`, `specs/lean/wasi-checker/src/main.rs:270`, `records/src/verification-objects.ts:85`, `verify/src/lean.ts`. | Ship `forbidFloats`, bundled interpreter registry, and extended `nanoda` proposition/AST checker in Phase 3 (`PR-B`). |
+| **CR-7** | **Zero breakage to `log-wire`!** (`notary-log.ts`, `log-service.ts`, `log-page.mjs`, `log-forks.mjs` stay intact on JSON `log-wire`). Optional adoption of new binary CBOR settlement endpoint when hosting BFT domains. | `protocols/src/bft.rs`, `bft_wire.rs`, `consensus-driver.ts`, `consensus-state.ts`, plus new binary settlement attachment codec. | Keep `encodeLogWire` intact; add separate binary CBOR settlement RPC + `[4,1,1,1]` weighted BFT test in Phase 4 (`PR-C`). |
+| **CR-8** | Zero breakage. | Minimal `ProofBackendDescriptor`/`ProofReceipt` interface in `@chronolog/verify`; full PQ backend work deferred to Phase 5. | Reserve interface in `PR-B`; qualify backends in Phase 5. |
 
 ---
 
-## 4. Shared Naming Conventions for Specs `01`–`06`
+## 5. Split Implementation & Upstream Cutover Sequence
 
-Unlike the exploratory drafts in `docs/candidates/`, **no wire tags are declared "frozen"** until backed by executable reference semantics and conformance vectors (Phase 0). The working identifiers used consistently across Specs `01`–`06` are:
+Instead of one monolithic PR-A, upstream refactors and `chronolog-ledger` milestones proceed in small, independently verifiable slices synchronized with [Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md):
 
-* **Domain & Principal Identity:** `logId` (32 B genesis/branch hash), `domainId` (UTF-8 identifier within a log), `principalId = SHA-256("chronolog/principal/v1" || mldsa65PubKeyBytes)` (32 B).
-* **Three Frontiers:** `InputFrontier`, `ExecutionFrontier`, `CertifiedFrontier`.
-* **Evidence & Policy:** `ClaimEvidence` (8 orthogonal dimensions) and `AcceptancePolicy`.
-* **Resource Primitives:** `ResourceId`, `ObjectId`, `VersionedObject` (`owned` | `shared` | `immutable`), `Capability`, `EscrowAllowance`, `TransitionIntent`, `CertifiedExport`.
-* **Directly-Interpreted Core Language:** `Chronolog Resource Language` (`CRL`), a tiny syntactically total, bounded, first-order language specified in Lean 4 and executed by one fixed float-free WASM interpreter (`crl-interpreter.wasm`).
-* **Authenticated State:** `@chronolog/prolly` (`hash-keyed` and `order-keyed` trees) + `verifyProllyProof`.
+| Step | Repo | Scope | Exit Gate |
+| :--- | :--- | :--- | :--- |
+| **Phase 0 (Reference Foundation)** | `chronolog-ledger` | Independent Lean 4 + TypeScript reference evaluators, strict ledger CBOR codec, and the **18 golden conformance vectors** ([Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)). | Bit-identical bytes, `txId`, roots, rejections, and release evidence across Lean & TS on all 18 vectors (including *two escrows, one payout → rejected* and *locked beneficiary output → rejected*). |
+| **PR-A1** | `chronolog` | `CR-2` + `CR-3` core: register hash domains, 32-byte `principalId` heads + sync hydrate/interrupt seam, typed prolly CAS value envelopes, `ProllyMissingNodeError`, `DomainHeader`. | Full and sparse execution parity; `ProllyMissingNodeError` → `FoldInterruptedError` tests green. |
+| **PR-A2** | `chronolog` | `CR-4` + `CR-5`: `VerifiedDomainInput`, batch-atomic `DomainFoldEngine`, 3 explicit frontiers, `ClaimBundle`/`VerifiedClaim`/`AcceptancePolicy` + synced 6-file `tendriller` update. | Live, branch, and replay parity; `tendriller` test suite green via `pnpm dev:sync-downstream`. |
+| **PR-A3** | `chronolog` | `chronolog-checkpoint/v3` cutover + coordinated pre-launch profile activation. | Restore, pruning (`HISTORY_UNAVAILABLE`), fault interruption, and cold-read tail tests green. |
+| **Phase 1–2** | `chronolog-ledger` | Restricted ordered resource kernel + `escrow_v1` (Phase 1) + mixed collaborative & settled workspace demo with durable effects (Phase 2). | Conservation, unique consumption, document-digest invariance, restore, and effect durability verified. |
+| **PR-B + Phase 3** | `chronolog` + `chronolog-ledger` | `CR-6` (`forbidFloats`, bundled `crl-interpreter.wasm` slot, extended `nanoda` proposition/AST checker, `chronolog-proof-cert/v2`) + minimal `CR-8` interface + stateless `TransitionWitness` (`verifyStep`). | Cross-runtime parity across Node 24, Chromium, and `workerd` + measured witness budgets. |
+| **PR-C + Phase 4** | `chronolog` + `chronolog-ledger` | `CR-7` (dedicated binary CBOR settlement QC RPC, weighted `Malachite` on `DomainSettlementTracker`) + Carol offline verification (Option A replay + Option B execution QC). | Fixed-committee (`n = 4, 7, 13`, plus `[4,1,1,1]`) end-to-end Minimal Core demo green. |
+| **PR-D** | `chronolog` | Complete `CR-1` legacy retirement (`ApplicationSession`, `TopicKernel`, `SettlementAdmission`, `CasMap`) after all ported suites in §3 pass. | `pnpm verify:all` green in `chronolog` and `tendriller`. |
+| **Phases 5–7** | `chronolog-ledger` | `CR-8` PQ proof backend experiments (Phase 5) → economic consensus (Phase 6) → mesh & rollups (Phase 7), pulling selectively from `docs/candidates/`. | Independent security & benchmark decision gate per phase. |

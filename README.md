@@ -1,29 +1,36 @@
 # Chronolog Ledger (`chronolog-ledger`)
 
-A distributed computing and selective-consensus economic ledger built on top of [`chronolog`](../chronolog)'s unified Domain / CALM runtime.
+A distributed computing and selective-consensus economic ledger designed to sit downstream of [`chronolog`](../chronolog).
 
 Rather than starting from a globally ordered blockchain and bolting applications on top, `chronolog-ledger` starts from the opposite direction: **independently meaningful distributed computations that explicitly state and verify the minimum agreement, disclosure, availability, and resource discipline they require.**
+
+> **Project status (Specification / Pre-Phase-0):** Everything described here is a target design and refactor plan—**not** an existing shipped upstream runtime. Specifically:
+> * Chronolog's unified Domain / CALM runtime (`CR-1`–`CR-8`) is an active upstream refactor target.
+> * The initial resource execution profile is **strictly ordered** (`'settled-sequence'`); distributed `'causal-object'` ownership certification is reserved for a later protocol & qualification gate.
+> * The `CRL` interpreter (`crl-interpreter.wasm`) and extended `nanoda-lean4.wasm` proposition/AST checker are Phase 3 implementation artifacts.
+> * Page-log checkpoint-first boot (`chronolog-checkpoint/v3`) is an explicit trust-bounded optimization, strictly distinct from independently replayed or validity-proven execution.
 
 ## Core Architectural Direction
 
 * **Universal Distributed Computing (Path A):** Personal local-first collaborative logs, federated org domains, and public settled domains share one authenticated log, evidence, and verification model, connected across sovereign boundaries via narrow **certified exports**.
-* **Resource-Oriented Selective-Consensus Core (Path B):** Versioned capability objects / extended-UTXO resources where owned objects transition without global ordering, contested shared objects use ordered settlement, and bounded escrow allowances enable accountable economic activity even inside eventual domains.
-* **Tiny Total Directly-Interpreted Contract Language (`CRL`):** A small, syntactically total, first-order transition language specified and proved in Lean 4, executed inside one fixed, float-free WASM interpreter portable across Node.js, browsers, and Cloudflare Workers (`workerd`), with proofs checked on-log by `nanoda-lean4.wasm`.
-* **Strictly Post-Quantum End-to-End:** ML-DSA-65 (FIPS 204), ML-KEM-768 (FIPS 203), SHA-256, and transparent hash-based proof backends behind a pluggable `ProofBackend` interface.
+* **Resource-Oriented Economic Core (Path B):** Versioned capability objects / extended-UTXO resources validated by transaction-level composition and a predicate-independent Universal Conservation Checker—starting on an ordered `'settled-sequence'` lane in Phases 0–4, with `'causal-object'` fast paths gated behind their own distributed safety/liveness qualification.
+* **Tiny Total Directly-Interpreted Contract Language (`CRL`):** A small, syntactically total, first-order transition language specified and proved in Lean 4, executed inside one fixed, float-free WASM interpreter portable across Node.js, browsers, and Cloudflare Workers (`workerd`), with exact proposition proofs checked on-log by an extended `nanoda-lean4.wasm`.
+* **Strictly Post-Quantum End-to-End:** ML-DSA-65 (FIPS 204), ML-KEM-768 (FIPS 203), SHA-256, and transparent hash-based proof backends behind a minimal `ProofBackend` interface (Phase 5).
 
 ## Active Foundational Specifications (`docs/specs/`)
 
-| # | Specification | Central Question |
+| # | Specification | Central Question & Owned Canonical Schemas |
 | :--- | :--- | :--- |
-| 00 | [00-CHRONOLOG-REFACTORS.md](docs/specs/00-CHRONOLOG-REFACTORS.md) | Which breaking refactors (`CR-1`–`CR-8`) make upstream `chronolog` cleanest, and what are the exact downstream ramifications (Tendriller, checkpoints, wire formats)? |
-| 01 | [01-COMPUTATION-AND-EVIDENCE.md](docs/specs/01-COMPUTATION-AND-EVIDENCE.md) | What exactly has been computed, agreed upon, and verified? (`ClaimEvidence` & `AcceptancePolicy`) |
-| 02 | [02-TEMPORAL-SEMANTICS.md](docs/specs/02-TEMPORAL-SEMANTICS.md) | How do authored time, ordering, execution, stability, recovery fences, and checkpoints interact? |
-| 03 | [03-RESOURCES-AND-AUTHORITY.md](docs/specs/03-RESOURCES-AND-AUTHORITY.md) | What constitutes ownership, exclusive consumption, conservation, bounded delegation, and economic forks? |
-| 04 | [04-EXECUTABLE-TRANSITION-SEMANTICS.md](docs/specs/04-EXECUTABLE-TRANSITION-SEMANTICS.md) | What is the smallest total, formally verifiable machine (`CRL`) capable of expressing real economic applications portably? |
-| 05 | [05-AUTHENTICATED-STATE-AND-WITNESSES.md](docs/specs/05-AUTHENTICATED-STATE-AND-WITNESSES.md) | What must a verifier possess to validate a transition or continue computation at scale? (`@chronolog/prolly` witnesses) |
-| 06 | [06-COMPOSITION-AND-MINIMAL-CORE.md](docs/specs/06-COMPOSITION-AND-MINIMAL-CORE.md) | Under what conditions may one authority rely on another, and what is the sharpest minimal core + Phase 0–7 roadmap? |
+| 00 | [00-CHRONOLOG-REFACTORS.md](docs/specs/00-CHRONOLOG-REFACTORS.md) | Upstream breaking refactors (`CR-1`–`CR-8`), verified downstream ramifications (`tendriller`, `chronolog`), normative preimage/codec registry, and `PR-A1`/`A2`/`A3` cutover plan. |
+| 01 | [01-COMPUTATION-AND-EVIDENCE.md](docs/specs/01-COMPUTATION-AND-EVIDENCE.md) | *What has been computed, agreed upon, and verified?* Owns `ClaimBundle`, `VerifiedClaim`, `PolicyContext`, `AcceptancePolicy`, and closed vs. local evaluation. |
+| 02 | [02-TEMPORAL-SEMANTICS.md](docs/specs/02-TEMPORAL-SEMANTICS.md) | *How do time, ordering, execution, stability, recovery, and checkpoints interact?* Owns `InputFrontier`, `ExecutionFrontier`, `CertifiedFrontier`, `DomainHeader`, `VerifiedDomainInput`, and `chronolog-checkpoint/v3`. |
+| 03 | [03-RESOURCES-AND-AUTHORITY.md](docs/specs/03-RESOURCES-AND-AUTHORITY.md) | *What constitutes ownership, exclusive consumption, conservation, delegation, and economic forks?* Owns `ResourceId`, `VersionedObject`, `LedgerTopicState`, `IntentBody`/`TransitionIntent`, `EscrowDatum`/`EscrowRedeemer`, and `SettledAllowanceState`. |
+| 04 | [04-EXECUTABLE-TRANSITION-SEMANTICS.md](docs/specs/04-EXECUTABLE-TRANSITION-SEMANTICS.md) | *What is the smallest total, formally verifiable machine (`CRL`)?* Owns `CRL` grammar/typing/evaluator/cost semantics, `crl-interpreter.wasm`, extended `nanoda` verification, and `escrow_v1`. |
+| 05 | [05-AUTHENTICATED-STATE-AND-WITNESSES.md](docs/specs/05-AUTHENTICATED-STATE-AND-WITNESSES.md) | *What must a verifier possess at scale?* Owns `@chronolog/prolly` ledger table encodings, typed CAS value envelopes, 2-layer `TransitionWitness`, `verifyStep`, and measured scaling budgets. |
+| 06 | [06-COMPOSITION-AND-MINIMAL-CORE.md](docs/specs/06-COMPOSITION-AND-MINIMAL-CORE.md) | *How do sovereign authorities compose, and what do we build first?* Owns `CertifiedExport`, binary CBOR settlement QC transcript, the Sharpest Minimal Core demo, the authoritative **Phase 0–7 roadmap**, and the **18 Phase 0 golden conformance vectors**. |
 
 ## Reviews & Candidate Research
 
-* **Architectural Review:** [2026-12-13-gpt-astra-6.3-review.md](docs/reviews/2026-12-13-gpt-astra-6.3-review.md)
+* **Pass-1 Architectural Review:** [2026-12-13-gpt-astra-6.3-review.md](docs/reviews/2026-12-13-gpt-astra-6.3-review.md)
+* **Pass-2 Architectural Review:** [2026-12-13-gpt-astra-6.3-review-pass2.md](docs/reviews/2026-12-13-gpt-astra-6.3-review-pass2.md)
 * **Candidate Design Archive (later phases — PoS economics, fees, FOCIL, encrypted mempools, PQ STARK circuits, rollups, Mainnet):** [`docs/candidates/`](docs/candidates/README.md)
