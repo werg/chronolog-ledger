@@ -1,28 +1,29 @@
 # Chronolog Ledger (`chronolog-ledger`)
 
-A mesh-capable, strictly post-quantum distributed ledger and mixed-consensus distributed computing platform built on [`chronolog`](../chronolog).
+A distributed computing and selective-consensus economic ledger built on top of [`chronolog`](../chronolog)'s unified Domain / CALM runtime.
 
-`chronolog-ledger` spans three orthogonal sliding scales in one integrated runtime:
+Rather than starting from a globally ordered blockchain and bolting applications on top, `chronolog-ledger` starts from the opposite direction: **independently meaningful distributed computations that explicitly state and verify the minimum agreement, disclosure, availability, and resource discipline they require.**
 
-* **Trust:** Personal full-trust local-first logs ↔ Federated/attested org logs ↔ Zero-trust permissionless Mainnet.
-* **Time & Consensus:** Eventual consistency (CRDT) ↔ Trusted Time Authority / soft sequencer ↔ Crash-fault Raft ↔ Stake-weighted Byzantine BFT + censorship resistance + L2 forced inclusion + PQ STARK finality.
-* **Code Rigor:** TypeScript reactive UI (`createLiveView`) ↔ QuickJS-NG / SQLite-CAS collaborative app logic ↔ No-float `chronolog-wasm/v2` high-stakes contracts with kernel-enforced linear assets (`Vault`/`Bucket`/`Cap`), verified in Lean 4 (native total `CTIR` eDSL and `no_std` Rust via `Charon`/`Aeneas`) and checked on-log by `nanoda-lean4.wasm`.
+## Core Architectural Direction
 
-## Specification Suite
+* **Universal Distributed Computing (Path A):** Personal local-first collaborative logs, federated org domains, and public settled domains share one authenticated log, evidence, and verification model, connected across sovereign boundaries via narrow **certified exports**.
+* **Resource-Oriented Selective-Consensus Core (Path B):** Versioned capability objects / extended-UTXO resources where owned objects transition without global ordering, contested shared objects use ordered settlement, and bounded escrow allowances enable accountable economic activity even inside eventual domains.
+* **Tiny Total Directly-Interpreted Contract Language (`CRL`):** A small, syntactically total, first-order transition language specified and proved in Lean 4, executed inside one fixed, float-free WASM interpreter portable across Node.js, browsers, and Cloudflare Workers (`workerd`), with proofs checked on-log by `nanoda-lean4.wasm`.
+* **Strictly Post-Quantum End-to-End:** ML-DSA-65 (FIPS 204), ML-KEM-768 (FIPS 203), SHA-256, and transparent hash-based proof backends behind a pluggable `ProofBackend` interface.
 
-Start with the frozen master architecture and shared contract registry, then explore any module specification:
+## Active Foundational Specifications (`docs/specs/`)
 
-| # | Specification | Focus |
+| # | Specification | Central Question |
 | :--- | :--- | :--- |
-| 00 | [00-ARCHITECTURE.md](docs/specs/00-ARCHITECTURE.md) | Topology, sliding scales, finality ladder, PQ baseline, shared CAS formats/tags, upstream `chronolog` hooks |
-| 01 | [01-TOTAL-CONTRACTS.md](docs/specs/01-TOTAL-CONTRACTS.md) | Lean 4 total `CTIR` eDSL, verified WASM lowering, `no_std` Rust + `Charon`/`Aeneas` → Lean 4, `chronolog-abi/v1` |
-| 02 | [02-LEDGER-VM.md](docs/specs/02-LEDGER-VM.md) | `chronolog-wasm/v2` strict no-float profile, linear Asset Kernel, access lists, EIP-1559 gas/fees & storage rent |
-| 03 | [03-CONSENSUS-AND-CENSORSHIP.md](docs/specs/03-CONSENSUS-AND-CENSORSHIP.md) | TSA soft-sequencer, stake-weighted Malachite PoS + slashing, inclusion lists, threshold-encrypted mempool |
-| 04 | [04-MESH-L2-BRIDGES.md](docs/specs/04-MESH-L2-BRIDGES.md) | Mesh `$peers` light clients, `chronolog-state-proof/v1`, cross-log bridges, DA certs, L2 optimistic dispute game & escape hatch |
-| 05 | [05-PQ-ZK-LAYER.md](docs/specs/05-PQ-ZK-LAYER.md) | Pure PQ Plonky3 + WHIR STARKs, `chronolog:zk` WASM verifier, `clean`/`zkLean` circuits (ML-DSA-65 agg, L2 validity, shielded side logs) |
-| 06 | [06-MAINNET-AND-DX.md](docs/specs/06-MAINNET-AND-DX.md) | Constitutional Mainnet genesis, `$gov`, full-stack DX, mesh devnet, parallel execution DAG & 4-layer verification |
+| 00 | [00-CHRONOLOG-REFACTORS.md](docs/specs/00-CHRONOLOG-REFACTORS.md) | Which breaking refactors (`CR-1`–`CR-8`) make upstream `chronolog` cleanest, and what are the exact downstream ramifications (Tendriller, checkpoints, wire formats)? |
+| 01 | [01-COMPUTATION-AND-EVIDENCE.md](docs/specs/01-COMPUTATION-AND-EVIDENCE.md) | What exactly has been computed, agreed upon, and verified? (`ClaimEvidence` & `AcceptancePolicy`) |
+| 02 | [02-TEMPORAL-SEMANTICS.md](docs/specs/02-TEMPORAL-SEMANTICS.md) | How do authored time, ordering, execution, stability, recovery fences, and checkpoints interact? |
+| 03 | [03-RESOURCES-AND-AUTHORITY.md](docs/specs/03-RESOURCES-AND-AUTHORITY.md) | What constitutes ownership, exclusive consumption, conservation, bounded delegation, and economic forks? |
+| 04 | [04-EXECUTABLE-TRANSITION-SEMANTICS.md](docs/specs/04-EXECUTABLE-TRANSITION-SEMANTICS.md) | What is the smallest total, formally verifiable machine (`CRL`) capable of expressing real economic applications portably? |
+| 05 | [05-AUTHENTICATED-STATE-AND-WITNESSES.md](docs/specs/05-AUTHENTICATED-STATE-AND-WITNESSES.md) | What must a verifier possess to validate a transition or continue computation at scale? (`@chronolog/prolly` witnesses) |
+| 06 | [06-COMPOSITION-AND-MINIMAL-CORE.md](docs/specs/06-COMPOSITION-AND-MINIMAL-CORE.md) | Under what conditions may one authority rely on another, and what is the sharpest minimal core + Phase 0–7 roadmap? |
 
-## Current Status
+## Reviews & Candidate Research
 
-* **Phase 0 (Specification):** Complete architecture and module specifications under [`docs/specs/`](docs/specs/).
-* **Phase 1+ (Implementation):** Ready for parallel execution across the tracks defined in [06-MAINNET-AND-DX.md](docs/specs/06-MAINNET-AND-DX.md).
+* **Architectural Review:** [2026-12-13-gpt-astra-6.3-review.md](docs/reviews/2026-12-13-gpt-astra-6.3-review.md)
+* **Candidate Design Archive (later phases — PoS economics, fees, FOCIL, encrypted mempools, PQ STARK circuits, rollups, Mainnet):** [`docs/candidates/`](docs/candidates/README.md)
