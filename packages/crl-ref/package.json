@@ -1,0 +1,12 @@
+{
+  "name": "@chronolog-ledger/crl-ref",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@chronolog-ledger/core": "workspace:*"
+  }
+}

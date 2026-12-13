@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.lake/
+target/
+coverage/
+*.tsbuildinfo
+.DS_Store

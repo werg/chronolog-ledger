@@ -1,0 +1,194 @@
+import ChronologLedger.Sha256
+
+namespace ChronologLedger
+
+abbrev Digest32 := ByteArray
+abbrev PrincipalId := Digest32
+abbrev Root := Option Digest32
+abbrev Table := List (ByteArray × ByteArray)
+abbrev Result := Except String
+
+def bytesLT (a b : ByteArray) : Bool := decide (a.toList < b.toList)
+
+def strictlySorted {α : Type} (lt : α → α → Bool) (xs : List α) : Bool :=
+  (xs.zip xs.tail).all fun p => lt p.1 p.2
+
+inductive CborVal where
+  | uint (n : Nat)
+  | bytes (b : ByteArray)
+  | text (s : String)
+  | bool (b : Bool)
+  | null
+  | array (xs : List CborVal)
+  | map (kvs : List (CborVal × CborVal))
+
+def fields (xs : List (String × CborVal)) : CborVal :=
+  .map (xs.map fun p => (.text p.1, p.2))
+
+def nullable {α : Type} (f : α → CborVal) (x : Option α) : CborVal :=
+  (x.map f).getD .null
+
+def casRef (h : Digest32) : CborVal := .array [.text "cas", .bytes h]
+def byteStrings (xs : List ByteArray) : CborVal := .array (xs.map .bytes)
+
+private def headBytes (major n : Nat) : ByteArray :=
+  let base := 32 * major
+  if n < 24 then ByteArray.empty.push (base + n).toUInt8
+  else
+    let (tag, width) := if n < 256 then (24, 1) else if n < 65536 then (25, 2)
+      else if n < 2^32 then (26, 4) else (27, 8)
+    ByteArray.empty.push (base + tag).toUInt8 ++ bigEndian width n
+
+def maxCborBytes : Nat := 1048576
+
+private def appendBounded (a b : ByteArray) : Result ByteArray :=
+  if a.size + b.size > maxCborBytes then .error "codec:byte_limit" else .ok (a ++ b)
+
+private def encodeAt : Nat → CborVal → Result ByteArray
+  | 0, _ => .error "codec:depth_limit"
+  | d+1, v => do
+    match v with
+    | .uint n =>
+      if n >= 2^64 then throw "codec:uint_overflow"
+      return headBytes 0 n
+    | .bytes b => appendBounded (headBytes 2 b.size) b
+    | .text s => appendBounded (headBytes 3 s.toUTF8.size) s.toUTF8
+    | .bool b => return ByteArray.empty.push (if b then 0xf5 else 0xf4)
+    | .null => return ByteArray.empty.push 0xf6
+    | .array xs =>
+      let mut out := headBytes 4 xs.length
+      for x in xs do
+        out ← appendBounded out (← encodeAt d x)
+      return out
+    | .map kvs =>
+      let pairs ← kvs.mapM fun (k, x) => do pure (← encodeAt d k, x)
+      let sorted := pairs.mergeSort (fun a b => !bytesLT b.1 a.1)
+      unless strictlySorted bytesLT (sorted.map Prod.fst) do throw "codec:duplicate_key"
+      let mut out := headBytes 5 pairs.length
+      for (k, x) in sorted do
+        out ← appendBounded out k
+        out ← appendBounded out (← encodeAt d x)
+      return out
+
+/-- Root is at depth zero. -/
+def encodeLedgerCbor (v : CborVal) : Result ByteArray := encodeAt 33 v
+
+private def readArg (bs : ByteArray) (i ai : Nat) : Result (Nat × Nat) := do
+  if ai < 24 then return (ai, i)
+  if ai > 27 then throw "codec:invalid_cbor"
+  let stop := i + 2^(ai - 24)
+  if stop > bs.size then throw "codec:truncated"
+  return (fromBigEndian (bs.extract i stop), stop)
+
+private def decodeAt (bs : ByteArray) : Nat → Nat → Result (CborVal × Nat)
+  | 0, _ => .error "codec:depth_limit"
+  | d+1, i => do
+    let some b := bs[i]? | throw "codec:truncated"
+    let major := b.toNat / 32
+    let ai := b.toNat % 32
+    if major == 7 then
+      match ai with
+      | 20 => return (.bool false, i+1)
+      | 21 => return (.bool true, i+1)
+      | 22 => return (.null, i+1)
+      | _ => throw "codec:invalid_cbor"
+    let (n, start) ← readArg bs (i+1) ai
+    if major == 0 then return (.uint n, start)
+    if start + n > bs.size then throw "codec:truncated"
+    match major with
+    | 2 => return (.bytes (bs.extract start (start+n)), start+n)
+    | 3 =>
+      let some s := String.fromUTF8? (bs.extract start (start+n)) | throw "codec:utf8"
+      return (.text s, start+n)
+    | 4 =>
+      let mut xs : List CborVal := []
+      let mut pos := start
+      for _ in [:n] do
+        let (x, j) ← decodeAt bs d pos
+        xs := x :: xs
+        pos := j
+      return (.array xs.reverse, pos)
+    | 5 =>
+      let mut kvs : List (CborVal × CborVal) := []
+      let mut pos := start
+      for _ in [:n] do
+        let (k, j) ← decodeAt bs d pos
+        let (x, stop) ← decodeAt bs d j
+        kvs := (k, x) :: kvs
+        pos := stop
+      return (.map kvs.reverse, pos)
+    | _ => throw "codec:invalid_cbor"
+
+def decodeLedgerCbor (bs : ByteArray) : Result CborVal := do
+  if bs.size > maxCborBytes then throw "codec:byte_limit"
+  let (v, stop) ← decodeAt bs 33 0
+  if stop != bs.size || (← encodeLedgerCbor v) != bs then throw "codec:noncanonical"
+  return v
+
+def CborVal.field? (v : CborVal) (name : String) : Option CborVal :=
+  match v with
+  | .map xs => xs.findSome? fun
+    | (.text k, x) => if k == name then some x else none
+    | _ => none
+  | _ => none
+
+abbrev U256 := Fin (2^256)
+
+def checkedU256 (n : Nat) : Option U256 :=
+  if h : n < 2^256 then some ⟨n, h⟩ else none
+
+def u256ToBytes (n : U256) := bigEndian 32 n.val
+def bytesToU256 (b : ByteArray) : Option U256 :=
+  if b.size == 32 then checkedU256 (fromBigEndian b) else none
+
+def addU256 (a b : U256) := checkedU256 (a.val + b.val)
+def subU256 (a b : U256) := if a < b then none else checkedU256 (a.val - b.val)
+def mulU256 (a b : U256) := checkedU256 (a.val * b.val)
+def mulDivU256 (a b d : U256) :=
+  if d.val == 0 then none else checkedU256 (a.val * b.val / d.val)
+
+inductive HashDomain where
+  | domainHeader | ledgerTopic | executionFrontier | inputFrontier | stateTable
+
+def HashDomain.tag : HashDomain → String
+  | .domainHeader => "chronolog/domain-header/v1"
+  | .ledgerTopic => "chronolog-ledger/topic-state/v1"
+  | .executionFrontier => "chronolog/execution-frontier/v1"
+  | .inputFrontier => "chronolog/input-frontier/v1"
+  | .stateTable => "chronolog-ledger/state-table/v1"
+
+def framedString (s : String) := uint32be s.toUTF8.size ++ s.toUTF8
+
+def hashDomain (key : HashDomain) (payload : ByteArray) : Digest32 :=
+  sha256 ((framedString key.tag).push 0 ++ payload)
+
+def hashCbor (key : HashDomain) (v : CborVal) : Result Digest32 :=
+  (encodeLedgerCbor v).map (hashDomain key)
+
+def prefixedHash (tag : String) (payload : ByteArray) : Digest32 := sha256 (tag.toUTF8 ++ payload)
+
+def prefixedCbor (tag : String) (v : CborVal) : Result Digest32 :=
+  (encodeLedgerCbor v).map (prefixedHash tag)
+
+def principalId (key : ByteArray) : Digest32 := prefixedHash "chronolog/principal/v1" key
+
+def resourceId (logId : Digest32) (domainId : String) (issuer salt : Digest32) : Digest32 :=
+  prefixedHash "chronolog-ledger/resource/v1" (logId ++ framedString domainId ++ issuer ++ salt)
+
+def freshObjectId (tx : Digest32) (index : Nat) : Digest32 :=
+  prefixedHash "chronolog-ledger/obj/v1" (tx ++ uint32be index)
+
+def exportPayloadDigest := prefixedCbor "chronolog-ledger/export-payload/v1"
+def exportId := prefixedCbor "chronolog-ledger/export-core/v1"
+def settlementCommitPreimage := prefixedCbor "chronolog-ledger/qc-commit/v1"
+def settlementReadinessPreimage := prefixedCbor "chronolog-ledger/qc-readiness/v1"
+def executionAttestationPreimage := prefixedCbor "chronolog-ledger/qc-exec/v1"
+
+def tableRoot (rows : Table) : Result Root := do
+  if rows.isEmpty then return none
+  let sorted := rows.mergeSort (fun a b => !bytesLT b.1 a.1)
+  unless strictlySorted bytesLT (sorted.map Prod.fst) do throw "table:duplicate_key"
+  let pairs := sorted.map fun (k, v) => byteStrings [k, sha256 v]
+  return some (← hashCbor .stateTable (.array pairs))
+
+end ChronologLedger

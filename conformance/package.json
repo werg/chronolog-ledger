@@ -1,0 +1,11 @@
+{
+  "name": "@chronolog-ledger/conformance",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@chronolog-ledger/core": "workspace:*",
+    "@chronolog-ledger/crl-ref": "workspace:*",
+    "@chronolog-ledger/runtime": "workspace:*"
+  }
+}

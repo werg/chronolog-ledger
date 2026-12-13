@@ -1,0 +1,10 @@
+name = "chronolog-ledger"
+version = "0.1.0"
+defaultTargets = ["ChronologLedger", "crl-oracle"]
+
+[[lean_lib]]
+name = "ChronologLedger"
+
+[[lean_exe]]
+name = "crl-oracle"
+root = "Oracle.Main"
