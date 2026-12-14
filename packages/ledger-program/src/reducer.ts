@@ -39,8 +39,8 @@ export interface LedgerProgramConfig {
   readonly revokedCaps: readonly string[]
   /**
    * Scope capabilities CRL predicates see (`ctxCaps`): `[principal id hex, tag]`.
-   * TODO(upstream: scope capabilities in Chronolog authority readable through ctx.can; then derive
-   * ctxCaps from the authority instead of the binding config).
+   * TODO(upstream: shared authority model — escrow.arbiter via roles and ctx.can). Then derive ctxCaps
+   * from the authority instead of the binding config.
    */
   readonly caps: readonly (readonly [string, string])[]
 }

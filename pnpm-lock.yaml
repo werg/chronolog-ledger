@@ -39,6 +39,42 @@ importers:
         specifier: file:../vendor/chronolog/chronolog-peer-session-a20f857a.tgz
         version: file:vendor/chronolog/chronolog-peer-session-a20f857a.tgz
 
+  examples/committee-demo:
+    dependencies:
+      '@chronolog-ledger/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@chronolog-ledger/crl-ref':
+        specifier: workspace:*
+        version: link:../../packages/crl-ref
+      '@chronolog-ledger/ledger-program':
+        specifier: workspace:*
+        version: link:../../packages/ledger-program
+      '@chronolog-ledger/runtime':
+        specifier: workspace:*
+        version: link:../../packages/runtime
+      '@chronolog/peer-session':
+        specifier: file:../../vendor/chronolog/chronolog-peer-session-a20f857a.tgz
+        version: file:vendor/chronolog/chronolog-peer-session-a20f857a.tgz
+
+  examples/escrow-demo:
+    dependencies:
+      '@chronolog-ledger/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@chronolog-ledger/crl-ref':
+        specifier: workspace:*
+        version: link:../../packages/crl-ref
+      '@chronolog-ledger/ledger-program':
+        specifier: workspace:*
+        version: link:../../packages/ledger-program
+      '@chronolog-ledger/runtime':
+        specifier: workspace:*
+        version: link:../../packages/runtime
+      '@chronolog/peer-session':
+        specifier: file:../../vendor/chronolog/chronolog-peer-session-a20f857a.tgz
+        version: file:vendor/chronolog/chronolog-peer-session-a20f857a.tgz
+
   packages/core:
     dependencies:
       '@chronolog/peer-session':

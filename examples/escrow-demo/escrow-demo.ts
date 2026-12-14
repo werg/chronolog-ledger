@@ -1,326 +1,216 @@
-/** Run with pnpm exec tsx examples/escrow-demo/escrow-demo.ts */
+/**
+ * A purchase escrow on a hostless Chronolog page log. Run with
+ * `pnpm exec tsx examples/escrow-demo/escrow-demo.ts`.
+ *
+ * Trust model. Alice (buyer) and Bob (seller) each run their own replica of one page log; replicas
+ * sync peer to peer (`reconcilePeerSessions`) and no host stores, relays, orders or finalizes
+ * anything. The log has two authored-order domains: `collab`, where both draft the purchase
+ * agreement as a plain pinned JS topic, and `escrow`, where the ledger program (the transition
+ * kernel, `@chronolog-ledger/ledger-program`) holds the money and the closed `chronolog/effects`
+ * program releases the payout in the same fact as the transition that decides it. Chronolog orders
+ * the facts, authenticates authors, folds and checkpoints; every write applies provisionally at
+ * once. Finality is opt-in and comes, by default, from the owners' anchors: both Alice and Bob
+ * (`committeePolicy([alice, bob], 'all')`) must list a fact before its window closes. A notary is
+ * one other policy (`finality: 'notary'`), a single signer the parties choose; a committee is
+ * another (examples/committee-demo). Each replica pins how every domain is declared
+ * (packages/core/src/domains.ts) and refuses to open a log that declares a domain otherwise, or
+ * names a finality verifier it does not implement.
+ */
 import { pathToFileURL } from 'node:url'
 import {
-  agreementDigest, asRecord, bytesToU256, compareBytes, decodeLedgerCbor, decodeOutboxRecord,
-  encodeEscrowDatum, encodeEscrowRedeemer, encodeLedgerCbor, equalBytes, expectTag, freshObjectId, nil,
-  POLICY_COMMITTEE_ATTESTED, POLICY_FINAL_PREFIX, principalId, resourceId, sha256, sigPayload, toCbor,
-  mldsa65PublicKeyFromSeedSync, signMLDSA65Sync, toHex, txId, utf8, verifyCertifiedExport, verifyMLDSA65Sync, type BilateralAgreementCore, type Bytes32, type CertifiedExport,
-  type CommitteeConfig, type EscrowRedeemer, type ExportEnvironment, type IntentBody, type ObjectRef,
-  type ProposedObject, type SignedBilateralAgreement, type VerifiedAuthorityCut, type VerifiedFact,
-  anchorStatementHash, committeePolicy, signAnchorStatement, type AnchorPolicy, type AnchorStatement,
+  committeePolicy, fromHex, notaryPolicy, sha256, toHex, utf8,
+  type AnchorPolicy, type DomainDeclaration, type SignedBilateralAgreement,
 } from '@chronolog-ledger/core'
-import { ESCROW_V1_REF } from '@chronolog-ledger/crl-ref'
 import {
-  authorEdit, DurableEffectStore, encodeQuorumCertificate, ledgerFact, ledgerProgramSeal, ledgerDeclaration, collaborativeDeclaration, CRL_INTERPRETER_ENTRY, LedgerEffectDispatcher,
-  LedgerWorkspaceSession, type LedgerHistory, type LedgerOptions, type QuorumSigner,
+  authoredDomainDeclaration, cash, createLedgerLog, createLogIdentity, reconcilePeerSessions, escrowGenesis, escrowIntent, escrowParties, escrowTransition,
+  ledgerDomainDeclaration, LedgerSession, outputRef, signedAgreement, type SubmitResult,
 } from '@chronolog-ledger/runtime'
 
 function ensure(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
 }
-const hash = (str: string) => sha256(utf8(str))
-// Real ML-DSA-65 keys and signatures from Chronolog's wasm module. Seeds are fixed so that keys and
-// principals are stable across runs. ML-DSA signing is hedged, so the demo signs each message once and
-// reuses that signature, as a wallet resending one signed intent would; replicas then see the same facts.
-const seeds = new Map<string, Uint8Array>()
-const signed = new Map<string, Uint8Array>()
-export const key = (n: number) => {
-  const seed = new Uint8Array(32).fill(n)
-  const publicKey = mldsa65PublicKeyFromSeedSync(seed)
-  seeds.set(toHex(publicKey), seed)
-  return publicKey
-}
-const seedOf = (publicKey: Uint8Array) => {
-  const seed = seeds.get(toHex(publicKey))
-  if (!seed) throw new Error('no demo seed for this key')
-  return seed
-}
-/** Signs as the demo principal holding `publicKey` (a key made by `key`). */
-export function sign(publicKey: Uint8Array, message: Uint8Array) {
-  const seed = seeds.get(toHex(publicKey))
-  if (!seed) throw new Error('no demo seed for this key')
-  const id = toHex(publicKey) + toHex(message)
-  let signature = signed.get(id)
-  if (!signature) signed.set(id, signature = signMLDSA65Sync(seed, message))
-  return signature.slice()
-}
-const aliceKey = key(1), bobKey = key(2)
-export const alice = principalId(aliceKey), bob = principalId(bobKey)
-export const logId = hash('purchase workspace'), usd = resourceId(logId, 'escrow', alice, hash('TEST_USD'))
-export const cash = (i: number): ObjectRef => ({ objectId: hash('cash ' + i), version: 0n })
-export const committee: CommitteeConfig = {
-  members: [11, 12, 13, 14].map(key).map(pubKey => ({ principalId: principalId(pubKey), pubKey, weight: 1n }))
-    .sort((a, b) => compareBytes(a.principalId, b.principalId)),
-}
 
-const verifySignature = verifyMLDSA65Sync
-export const quorum: QuorumSigner = (kind, message) => encodeQuorumCertificate(committee, kind, id => {
-  const member = committee.members.slice(0, 3).find(m => equalBytes(m.principalId, id))
-  return member && sign(member.pubKey, message)
-})
-export const signCheckpoint = (digest: Bytes32) => sign(aliceKey, digest)
+type LogIdentity = ReturnType<typeof createLogIdentity>
+/** Page-log identities from fixed seeds: Alice's and Bob's log keys are their ledger keys (`ledgerKey(1)`, `ledgerKey(2)`). */
+export const identity = (seed: number, accountId: string): LogIdentity =>
+  createLogIdentity({ signingSeed: new Uint8Array(32).fill(seed), accountId })
+export const aliceId = identity(1, 'alice'), bobId = identity(2, 'bob'), notaryId = identity(9, 'notary')
 
-export function ledgerOptions(coins = 1): LedgerOptions {
-  return {
-    committee, contractHash: hash('escrow settlement contract'), epoch: 1n, perStatementMaxFuel: 120000n,
-    maxLinkLagMs: 1000n, checkpointOwner: alice,
-    genesis: { logId, domainId: 'escrow', paramsRoot: hash('TEST_USD fixed genesis parameters'),
-      resources: [{ resourceId: usd, originLogId: logId, originDomainId: 'escrow', issuerPrincipalId: alice,
-        salt: hash('TEST_USD'), kind: 'fungible', displayDecimals: 0, supplyPolicy: 'fixed-genesis',
-        maxSupply: null, policyPredicateRef: null, metadataDigest: hash('Test dollars') }],
-      objects: Array.from({ length: coins }, (_, i) => ({
-        ...cash(i), domainId: 'escrow', ownership: { kind: 'ownedByPrincipal', principalId: alice },
-        resources: [{ resourceId: usd, fungibleAmount: 100n }], datum: encodeLedgerCbor(nil), capability: null,
-        provenance: { originLogId: logId, originDomainId: 'escrow', createdTxId: hash('genesis') },
-      })),
-    },
-  }
-}
+/** How long after a fact's author time its signers may still list it. */
+export const SLACK_MS = 1_000
+const windows = { slackMs: SLACK_MS, intervalMs: 0 }
+/** Default finality: both owners' anchors. */
+export const ownersPolicy = committeePolicy([aliceId.publicKeyHex, bobId.publicKeyHex], 'all', windows) as AnchorPolicy
+/** The notary option: one signer the parties chose, here a peer of theirs (not a host). */
+export const notaryOnly = notaryPolicy(notaryId.publicKeyHex, windows) as AnchorPolicy
 
-export const registry = { height: 1n, effectiveTimeMs: 100n, register: [aliceKey, bobKey] }
 /**
- * Trust model of the collaborative domain: finality comes from the owners named in its genesis
- * (Alice and Bob, both required), who publish hash-chained anchor statements. Peers gossip the
- * statements; no notary, sequencer or service decides anything. A notary or committee is just
- * another `AnchorPolicy` here.
+ * The purchase agreement document: a plain pinned JS topic. `append` adds a paragraph, `set`
+ * replaces one; Chronolog's authored order merges concurrent edits alike on every replica.
  */
-export const COLLAB_SLACK_MS = 10
-export const collabPolicy = committeePolicy([toHex(aliceKey), toHex(bobKey)], 'all', { slackMs: COLLAB_SLACK_MS }) as AnchorPolicy
-export const owners = [aliceKey, bobKey]
-
-/** The anchor statements policy signers have published for one domain, as their peers see them. */
-export class AnchorBoard {
-  private readonly chains = new Map<string, AnchorStatement[]>()
-  constructor(readonly domain = 'collab') {}
-  /** Each signer lists the edits it has not listed yet, in a statement dated `atMs` (never earlier than its last). */
-  anchor(edits: readonly VerifiedFact[], atMs: bigint, signers: readonly Uint8Array[] = owners) {
-    for (const publicKey of signers) {
-      const signer = toHex(publicKey)
-      const chain = this.chains.get(signer) ?? []
-      const listed = new Set(chain.flatMap(st => st.covers.map(c => c[0])))
-      const covers = [...new Map(edits.map(e => [toHex(e.factId), Number(e.authorTime)] as const)).entries()]
-        .filter(([id]) => !listed.has(id)).sort(([a], [b]) => (a < b ? -1 : 1))
-      const tip = chain.at(-1)
-      if (tip && !covers.length && tip.atMs >= Number(atMs)) continue
-      const body = { logId: toHex(logId), domain: this.domain, seq: chain.length,
-        prev: tip ? anchorStatementHash(tip) : null, atMs: Math.max(Number(atMs), tip?.atMs ?? 0), covers }
-      // Chronolog signs the statement; each is made once and gossiped as is.
-      chain.push(signAnchorStatement({ publicKey, signingSeed: seedOf(publicKey) }, body))
-      this.chains.set(signer, chain)
+export const DOCUMENT_SOURCE = `export default {
+  reduce(state, tx, ctx) {
+    const p = tx.payload, paragraphs = state === null ? [] : state.paragraphs
+    const text = p !== null && typeof p === 'object' && typeof p.text === 'string' && p.text.length <= 4096 ? p.text : null
+    if (text === null) return { ok: false, code: 'document:invalid_text' }
+    if (tx.intent === 'append') return { ok: true, state: { paragraphs: [...paragraphs, { author: tx.author, text }] } }
+    if (tx.intent === 'set') {
+      if (!Number.isSafeInteger(p.index) || p.index < 0 || p.index >= paragraphs.length) return { ok: false, code: 'document:no_paragraph' }
+      return { ok: true, state: { paragraphs: paragraphs.map((q, i) => i === p.index ? { author: tx.author, text } : q) } }
     }
-  }
-  statements(): AnchorStatement[] { return [...this.chains.values()].flat() }
+    return { ok: false, code: 'document:unknown_command' }
+  },
+  query(state) { return state === null ? { paragraphs: [] } : state },
+}
+`
+export interface DocumentState { readonly paragraphs: readonly { readonly author: string; readonly text: string }[] }
+/** The digest the agreement signs: the document's text, paragraphs in Chronolog's order. */
+export const documentDigest = (doc: DocumentState) => sha256(utf8(doc.paragraphs.map(p => p.text).join('\n')))
+
+/** What each replica pins about the log: every domain, its lane and its finality verifier. */
+export function declarations(escrow: AnchorPolicy, collab: AnchorPolicy = escrow): DomainDeclaration[] {
+  return [ledgerDomainDeclaration('escrow', escrow), authoredDomainDeclaration('collab', collab)]
 }
 
-const replicas = new WeakMap<LedgerWorkspaceSession, { board: AnchorBoard; edits: VerifiedFact[] }>()
-export const boardOf = (workspace: LedgerWorkspaceSession) => replicas.get(workspace)!.board
+export interface PurchaseOptions {
+  /** Who makes the domains final: the owners (default) or the notary. */
+  readonly finality?: 'owners' | 'notary'
+  /** The escrow domain's finality when it differs (examples/committee-demo: a committee). */
+  readonly escrowPolicy?: AnchorPolicy
+  /** Replicas besides Alice's and Bob's (the notary, committee members). */
+  readonly peers?: readonly LogIdentity[]
+  readonly coins?: number
+  /** Override the declarations every replica pins. */
+  readonly declarations?: readonly DomainDeclaration[]
+}
 
 /**
- * The authority domain's first update: registered keys, the sealed escrow program, and each domain's
- * declaration (escrow: settled by `ledger.committee`'s QCs; collab: authored order, final by `policy`'s anchors).
+ * A page log with the `escrow` and `collab` domains, one replica each for Alice, Bob and `peers`, the
+ * ledger, effects and document programs bound by Alice (owner). Clocks start low (author times
+ * before the log's `createdAtMs` never finalize).
  */
-export function authorityGenesis(sealed = true, policy: AnchorPolicy = collabPolicy, ledger = ledgerOptions()) {
-  return { ...registry, sealPrograms: sealed ? [ledgerProgramSeal(ledger)] : [], registryEntries: [CRL_INTERPRETER_ENTRY],
-    declareDomains: [ledgerDeclaration(ledger), collaborativeDeclaration('collab', policy)] }
-}
-
-export function workspaceWithAuthority(certificate: Uint8Array | QuorumSigner = quorum, sealed = true, clock?: () => bigint,
-    board = new AnchorBoard(), policy: AnchorPolicy = collabPolicy, ledger = ledgerOptions()) {
-  const workspace = new LedgerWorkspaceSession({ logId, authorityCommittee: committee, verifySignature, clock })
-  const cut = workspace.advanceAuthority(authorityGenesis(sealed, policy, ledger), certificate)
-  workspace.addCollaborativeDomain('collab')
-  replicas.set(workspace, { board, edits: [] })
-  return { workspace, cut }
-}
-
-/** The replica receives `edits` from peers and folds whatever the owners' anchors have made final. */
-export function sync(workspace: LedgerWorkspaceSession, authorityCut: VerifiedAuthorityCut,
-    edits: readonly VerifiedFact[], anchors?: AnchorStatement[]) {
-  const replica = replicas.get(workspace)!
-  const held = [...replica.edits, ...edits]
-  const result = workspace.foldFinalPrefix('collab', { edits: held, anchors: anchors ?? replica.board.statements(), authorityCut })
-  replica.edits = held
-  return result
-}
-
-/** The owners anchor `edits` at `atMs` and the replica folds them: the usual path after peers exchange edits. */
-export function anchorAndSync(workspace: LedgerWorkspaceSession, authorityCut: VerifiedAuthorityCut,
-    edits: readonly VerifiedFact[], atMs: bigint) {
-  boardOf(workspace).anchor(edits, atMs)
-  return sync(workspace, authorityCut, edits)
-}
-
-export function draftPurchase(sealed = true, ledger = ledgerOptions()) {
-  const board = new AnchorBoard()
-  const { workspace, cut } = workspaceWithAuthority(quorum, sealed, undefined, board, collabPolicy, ledger)
-  const peer = workspaceWithAuthority(quorum, sealed, undefined, board, collabPolicy, ledger).workspace
-  const a = authorEdit(logId, 'collab', alice, 120n, utf8('Purchase one desk for 100 TEST_USD.'))
-  const b = authorEdit(logId, 'collab', bob, 120n, utf8('Delivery included.'))
-  // Each draft shows at once, provisionally; nobody waits for finality.
-  const aliceDraft = workspace.previewEdits('collab', [a], 130n, cut)
-  const bobDraft = peer.previewEdits('collab', [b], 130n, cut)
-  ensure(!equalBytes(aliceDraft, bobDraft), 'expected independent drafts')
-  // Both owners anchor both edits. A replica missing a listed edit cannot pass it.
-  board.anchor([a, b], 140n)
-  sync(workspace, cut, [a])
-  ensure(workspace.finalThroughMs('collab') === 119n, 'a listed edit the replica lacks must block the cut')
-  sync(workspace, cut, [b])
-  sync(peer, cut, [b])
-  sync(peer, cut, [a])
-  const original = workspace.readView()
-  ensure(equalBytes(original.domainStateRoot('collab'), peer.readView().domainStateRoot('collab')), 'different roots')
-  const documentDigest = original.documentDigest('collab')
-  const core: BilateralAgreementCore = { documentDigest, documentRef: ['cas', documentDigest], buyer: alice,
-    seller: bob, arbiter: null, targetLogId: logId, targetDomainId: 'escrow', authorityHeight: cut.authorityHeight,
-    resourceId: usd, amount: 100n, deadlineMs: 500n }
-  const digest = agreementDigest(core)
-  const agreement: SignedBilateralAgreement = { core, agreementDigest: digest,
-    buyerSig: sign(aliceKey, digest), sellerSig: sign(bobKey, digest) }
-  return { workspace, peer, cut, agreement }
-}
-
-export function signedFact(body: IntentBody, agreement: SignedBilateralAgreement, authorTime = 110n) {
-  const message = sigPayload(body.logId, body.domainId, txId(body))
-  const signatures = body.requiredSigners.map(id => sign(equalBytes(id, alice) ? aliceKey : bobKey, message))
-  return ledgerFact({ intent: { body, signatures }, authorTime, principalId: body.requiredSigners[0]!, agreements: [agreement] })
-}
-
-export function escrowIntent(agreement: SignedBilateralAgreement, input: ObjectRef, action: EscrowRedeemer): IntentBody {
-  const { buyer, seller, arbiter, deadlineMs, resourceId, amount } = agreement.core
-  const init = action.kind === 'Init'
-  const output: ProposedObject = { identity: { kind: 'fresh' }, capability: null,
-    ownership: init ? { kind: 'sharedByPredicate', domainId: 'escrow', predicateRef: ESCROW_V1_REF,
-      paramsDigest: agreement.agreementDigest } :
-      { kind: 'ownedByPrincipal', principalId: action.kind === 'Release' ? seller : buyer },
-    resources: [{ resourceId, fungibleAmount: amount }],
-    datum: encodeLedgerCbor(init ? encodeEscrowDatum({ buyer, seller, arbiter, resourceId, amount, deadlineMs,
-      agreementDigest: agreement.agreementDigest }) : nil) }
-  return { logId, domainId: 'escrow', authorityHeight: agreement.core.authorityHeight, requiredSigners: [alice],
-    consumedInputs: [input], readOnlyRefs: [], proposedOutputs: [output], resourceDeltas: [], commandId: null,
-    redeemersByTarget: [{ target: { kind: init ? 'output' : 'input', index: 0 },
-      redeemer: encodeLedgerCbor(encodeEscrowRedeemer(action)), fuelLimit: 20000n }],
-    declaredBounds: { maxFuel: 20000n, maxDatumBytes: 4096, maxOutputs: 32, validFromHeight: null, validUntilHeight: null } }
-}
-export const outputRef = (body: IntentBody): ObjectRef => ({ objectId: freshObjectId(txId(body), 0), version: 0n })
-export const release = { kind: 'Release', agreementSignedByBoth: true } as const
-
-export function funded(options = ledgerOptions(), sealed = true) {
-  const draft = draftPurchase(sealed)
-  const { workspace, cut, agreement } = draft
-  workspace.addLedgerDomain(options)
-  const init = escrowIntent(agreement, cash(0), { kind: 'Init' })
-  const batch = workspace.prepareBatch('escrow', [signedFact(init, agreement)], 200n, cut)
-  const result = workspace.foldBatch(batch, quorum)
-  ensure(result.outcomes[0]?.ok, result.outcomes[0]?.code ?? 'funding failed')
-  return { ...draft, escrow: outputRef(init), init }
-}
-
-/** Carol starts with independent genesis, authority and committee pins. No source-session handles cross over. */
-export function carolEnvironment(registryQC: Uint8Array, history?: LedgerHistory): ExportEnvironment {
-  const committedTimeMs = 500n
-  const offlineReplica = () => workspaceWithAuthority(registryQC, true, () => committedTimeMs)
-  const { workspace, cut } = offlineReplica()
-  workspace.addLedgerDomain(ledgerOptions())
-  const pins = workspace.ledgerBinding('escrow')
-  return {
-    ...pins, verifySignature, targetLogId: hash('Carol'), targetDomainId: 'audit', closedEnvironment: true,
-    policyContext: { expectedSubject: { logId, domainId: 'escrow', contractHash: pins.contractHash,
-      configHash: pins.configHash, programHash: pins.programHash },
-      trustAnchors: { recognizedLogs: new Map([[toHex(logId), { logId, pinnedAuthorityRoot: cut.authorityRoot,
-        pinnedCommitteeKeys: committee.members.map(m => m.pubKey) }]]), qualifiedProofBackends: new Map() },
-      maxDependencyDepth: 8, committedHeight: 2n, committedTimeMs },
-    verifiedDependencies: workspace.closedDependencies(cut.authorityHeight),
-    ...(history && { replay: () => {
-      const replica = offlineReplica().workspace
-      replica.addLedgerDomain(ledgerOptions(), history)
-      const view = replica.readView(), state = view.ledgerState('escrow')
-      const executionFrontier = view.executionFrontier('escrow')
-      const [effect] = view.outbox('escrow')
-      if (!executionFrontier || !effect) return null
-      const fields = asRecord(decodeLedgerCbor(effect.payload))
-      const read = (field: string) => expectTag(fields[field], 'bytes').value
-      const escrow = read('escrowObjectId')
-      const marker = state.consumed.get(toHex(encodeLedgerCbor(toCbor([escrow, 0n]))))
-      const paid = state.objects.get(toHex(freshObjectId(effect.txId, 0)))
-      if (!marker || !equalBytes(marker.txId, effect.txId) || state.objects.has(toHex(escrow)) ||
-          paid?.ownership.kind !== 'ownedByPrincipal' || paid.capability ||
-          !equalBytes(paid.ownership.principalId, read('beneficiary')) || paid.resources.length !== 1 ||
-          !equalBytes(paid.resources[0]!.resourceId, usd) || paid.resources[0]!.fungibleAmount !== bytesToU256(read('amount'))) return null
-      return { executionFrontier, genesisRoot: pins.genesisRoot, computation: 'local-replay' as const }
-    } }),
-    checkRecord: (value, obj) => {
-      const record = decodeOutboxRecord(value)
-      const slot = obj.claimBundle.requiredDependencies[0]
-      const link = obj.claimBundle.coverage.authorityLink
-      return record.settledHeight === 2n && !!slot && slot.required && link.authorityHeight === cut.authorityHeight &&
-        equalBytes(link.authorityStatementHash, cut.authorityStatementHash) && equalBytes(link.authorityRoot, cut.authorityRoot) &&
-        equalBytes(slot.commitment, sha256(encodeLedgerCbor(toCbor(link))))
-    },
+export async function openPurchase(options: PurchaseOptions = {}) {
+  const clock = { t: 100 }
+  const policy = options.finality === 'notary' ? notaryOnly : ownersPolicy
+  const escrowPolicy = options.escrowPolicy ?? policy
+  const peers = [...(options.peers ?? []), ...(options.finality === 'notary' && !options.peers?.length ? [notaryId] : [])]
+  const { genesis, facts } = createLedgerLog({ creator: aliceId, createdAtMs: clock.t, settlement: policy,
+    ...(escrowPolicy !== policy ? { ledgerSettlement: escrowPolicy } : {}),
+    domains: [{ domain: 'collab', label: 'public', isDefaultDomain: false, topics: ['document'] }],
+    initialAuthority: [{ relation: 'admit', principalHex: bobId.publicKeyHex, role: 'writer' }] })
+  const pins = options.declarations ?? declarations(escrowPolicy, policy)
+  const open = (who: LogIdentity) => LedgerSession.open({ genesis, identity: who, now: () => clock.t, declarations: pins })
+  const alice = await open(aliceId), bob = await open(bobId)
+  const others = await Promise.all(peers.map(open))
+  const replicas = [alice, bob, ...others]
+  for (const r of replicas) await r.putModule(DOCUMENT_SOURCE)
+  await alice.session.ingestPeerFacts('authority', facts)
+  const p = escrowParties(fromHex(genesis.logId))
+  await alice.bind(escrowGenesis(p, options.coins ?? 1))
+  await alice.bindModule({ domain: 'collab', topic: 'document', source: DOCUMENT_SOURCE })
+  /** Every replica exchanges facts and anchor statements with Alice's, then back: peers, no host. */
+  const sync = async () => {
+    for (const r of replicas.slice(1)) await reconcilePeerSessions(alice.session, r.session)
+    for (const r of replicas.slice(2)) await reconcilePeerSessions(alice.session, r.session)
   }
+  await sync()
+  /** Each signer lists what it holds; once the window has passed, it closes it (Chronolog docs/FINALITY.md). */
+  const round = async (ms: number, signers = replicas) => {
+    clock.t += ms
+    for (const s of signers) await s.session.publishAnchors()
+    await sync()
+  }
+  /** Opt-in finality: run anchor rounds until the windows of everything held have closed. */
+  const settle = async (signers = replicas) => { await round(0, signers); await round(SLACK_MS + 10, signers); await round(0, signers) }
+  return { clock, genesis, pins, alice, bob, others, replicas, p, policy, escrowPolicy, sync, round, settle }
+}
+export type Purchase = Awaited<ReturnType<typeof openPurchase>>
+
+export async function readDocument(replica: LedgerSession): Promise<DocumentState> {
+  return await replica.session.query('collab', 'document', null) as DocumentState
+}
+export async function edit(replica: LedgerSession, text: string, authorTimeMs: number, index?: number) {
+  return replica.session.authorCommand({ domain: 'collab', topic: 'document', command: index === undefined ? 'append' : 'set',
+    input: index === undefined ? { text } : { index, text }, authorTimeMs })
 }
 
-export function forgedRoot(obj: CertifiedExport, workspace: Pick<LedgerWorkspaceSession, 'readView'>): CertifiedExport {
-  // Retain a perfectly valid outbox opening, but remove the payout from its parent state.
-  const fake = workspace.readView().ledgerState('escrow')
-  fake.objects.clear()
-  const b = obj.claimBundle, cf = b.artifacts.certifiedFrontier
-  const domainStateRoot = fake.domainStateRoot
-  const execution = { ...b.execution!, domainStateRoot }
-  return { ...obj, opening: fake.opening('outbox', obj.core.stateKey), claimBundle: { ...b, execution,
-    subject: { ...b.subject, stateOrValueRef: { ...b.subject.stateOrValueRef, domainStateRoot } },
-    artifacts: { ...b.artifacts, certifiedFrontier: { ...cf, execution: { ...cf.execution!, executionFrontier: execution } } },
-  } }
+/**
+ * Alice and Bob draft the agreement concurrently, each on their own replica (each sees only their own
+ * draft at first), sync, and both sign the digest of the merged document.
+ */
+export async function draftAgreement(world: Purchase): Promise<{ agreement: SignedBilateralAgreement; document: DocumentState }> {
+  const { clock, alice, bob, p } = world
+  clock.t = 120
+  await edit(alice, 'Purchase one desk for 100 TEST_USD.', 110)
+  await edit(bob, 'Delivery included.', 120)
+  const [mine, theirs] = [await readDocument(alice), await readDocument(bob)]
+  ensure(mine.paragraphs.length === 1 && theirs.paragraphs.length === 1, 'expected independent drafts')
+  await world.sync()
+  const document = await readDocument(alice)
+  ensure(JSON.stringify(document) === JSON.stringify(await readDocument(bob)), 'replicas hold different documents')
+  return { agreement: signedAgreement(p, documentDigest(document)), document }
+}
+
+/** Fund the escrow from Alice's first coin (on Alice's replica, at 200). */
+export async function fund(world: Purchase, agreement: SignedBilateralAgreement, authorTimeMs = 200) {
+  const init = escrowIntent(world.p, agreement, cash(0), { kind: 'Init' })
+  world.clock.t = Math.max(world.clock.t, authorTimeMs)
+  const result = await world.alice.submit(escrowTransition(world.p, init, agreement), { commandId: 'fund-1', authorTimeMs })
+  return { init, escrow: outputRef(init), result }
+}
+
+/** Spend the escrow: Release to Bob (Alice signs) or Refund to Alice after the deadline. */
+export async function spend(world: Purchase, agreement: SignedBilateralAgreement, init: ReturnType<typeof escrowIntent>,
+    branch: 'Release' | 'Refund', authorTimeMs: number, on: LedgerSession = world.alice): Promise<SubmitResult> {
+  const body = escrowIntent(world.p, agreement, outputRef(init),
+    branch === 'Release' ? { kind: 'Release', agreementSignedByBoth: true } : { kind: 'Refund' })
+  world.clock.t = Math.max(world.clock.t, authorTimeMs)
+  return on.submit(escrowTransition(world.p, body, agreement), { commandId: branch.toLowerCase() + '-' + authorTimeMs, authorTimeMs })
 }
 
 export async function runEscrowDemo(branch: 'Release' | 'Refund' = 'Release') {
-  const { workspace, cut, agreement, escrow } = funded()
-  const before = workspace.readView()
-  anchorAndSync(workspace, cut, [authorEdit(logId, 'collab', bob, 230n, utf8('Please deliver on Friday.'))], 250n)
-  const after = workspace.readView()
-  ensure(!equalBytes(agreement.core.documentDigest, after.documentDigest('collab')), 'late edit lost')
-  ensure(equalBytes(before.domainStateRoot('escrow'), after.domainStateRoot('escrow')) &&
-    equalBytes(encodeLedgerCbor(toCbor(before.executionFrontier('escrow'))),
-      encodeLedgerCbor(toCbor(after.executionFrontier('escrow')))), 'settled state changed')
+  const world = await openPurchase()
+  const { alice, bob, p } = world
+  const { agreement, document } = await draftAgreement(world)
+  const funded = await fund(world, agreement)
+  ensure(funded.result.outcome === 'accepted', funded.result.detail ?? 'funding refused')
+  const escrowBefore = await alice.read()
 
-  const spend = escrowIntent(agreement, escrow, branch === 'Release' ? release : { kind: 'Refund' })
-  const time = branch === 'Release' ? 300n : agreement.core.deadlineMs
-  const result = workspace.foldBatch(workspace.prepareBatch('escrow', [signedFact(spend, agreement)], time, cut), quorum)
-  const effect = result.outcomes[0]?.effects?.[0]
-  ensure(effect, result.outcomes[0]?.code ?? 'no payout')
-  const view = workspace.readView()
-  const delivered: string[] = []
-  const handler = (id: string) => { delivered.push(id) }
-  const store = new DurableEffectStore()
-  await new LedgerEffectDispatcher(workspace, { domainId: 'escrow', handler, store }).poll()
-  const checkpoint = workspace.exportCheckpoint('escrow', signCheckpoint)
-  const authorityCert = view.certifiedFrontier('authority')!.inputCert
-  ensure(authorityCert.kind === 'committee-quorum', 'missing authority QC')
-  const registryQC = authorityCert.quorumCertCbor
-  const restored = workspaceWithAuthority(registryQC).workspace
-  restored.restoreCheckpoint(ledgerOptions(), checkpoint)
-  const restarted = new DurableEffectStore(structuredClone(store.snapshot()))
-  await new LedgerEffectDispatcher(restored, { domainId: 'escrow', handler, store: restarted }).poll()
-  ensure(delivered.length === 1 && delivered[0] === toHex(effect.effectId), 'dispatch failure')
+  // A later edit changes the document, not the agreement it was signed over, nor the escrow.
+  world.clock.t = 230
+  await edit(bob, 'Please deliver on Friday.', 230)
+  await world.sync()
+  const after = await readDocument(alice)
+  ensure(toHex(documentDigest(after)) !== toHex(agreement.core.documentDigest), 'late edit lost')
+  ensure(JSON.stringify(await alice.read()) === JSON.stringify(escrowBefore), 'escrow state changed by a document edit')
 
-  const history = workspace.exportHistory('escrow')
-  const replayExport = view.exportCertifiedOutbox('escrow', effect.effectId)
-  const attestedExport = view.exportCertifiedOutbox('escrow', effect.effectId, { executionQC: quorum })
-  const replayEnv = carolEnvironment(registryQC, history), committeeEnv = carolEnvironment(registryQC)
-  const optionA = verifyCertifiedExport(replayExport, POLICY_FINAL_PREFIX, replayEnv)
-  const optionB = verifyCertifiedExport(attestedExport, POLICY_COMMITTEE_ATTESTED, committeeEnv)
-  if (!optionA.ok) throw new Error(optionA.code)
-  if (!optionB.ok) throw new Error(optionB.code)
-  const forged = forgedRoot(attestedExport, workspace)
-  ensure(!verifyCertifiedExport(forged, POLICY_FINAL_PREFIX, replayEnv).ok &&
-    !verifyCertifiedExport(forged, POLICY_COMMITTEE_ATTESTED, committeeEnv).ok, 'accepted forged root')
-  return { before, after, agreement, escrow, view, restored, effect, delivered, registryQC, replayExport,
-    attestedExport, forged, history, optionA: optionA.computation, optionB: optionB.computation }
+  // Release before the deadline, or refund at it: provisional at once, the payout released in the same fact.
+  const paid = await spend(world, agreement, funded.init, branch, branch === 'Release' ? 300 : Number(agreement.core.deadlineMs))
+  ensure(paid.outcome === 'accepted' && paid.effects.length === 1, paid.detail ?? 'no payout')
+  const effectId = paid.effects[0]!
+  const intention = (await alice.read()).intentions[effectId]!
+  const provisional = { status: alice.status(paid.factId), release: await alice.provisionalRelease(effectId),
+    finalRelease: await alice.finalRelease(effectId), payload: intention.payload }
+  ensure(provisional.status === 'provisional' && provisional.release && provisional.finalRelease === null, 'expected a provisional payout')
+
+  // Later, when the owners' anchors close the window: final on both replicas.
+  await world.sync()
+  await world.settle()
+  const final = { alice: alice.status(paid.factId), bob: bob.status(paid.factId),
+    release: await bob.finalRelease(effectId), state: await bob.readFinal() }
+  ensure(final.alice === 'final' && final.bob === 'final' && final.release, 'payout not final')
+  ensure(JSON.stringify(await alice.read()) === JSON.stringify(await bob.read()), 'replicas diverged')
+  const beneficiary = branch === 'Release' ? p.seller : p.buyer
+  ensure((intention.payload as { beneficiary?: string }).beneficiary === toHex(beneficiary), 'wrong beneficiary')
+  return { world, agreement, document, after, funded, paid, effectId, intention, provisional, final }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   for (const branch of ['Release', 'Refund'] as const) {
     const run = await runEscrowDemo(branch)
-    console.log(run.effect.effectKind, toHex(run.effect.effectId), run.optionA, run.optionB,
-      'dispatches', run.delivered.length, 'forged root rejected')
+    const payload = run.intention.payload as { kind: string; amount: string }
+    console.log(branch, payload.kind, payload.amount, 'effect', run.effectId.slice(0, 16),
+      'provisional:', run.provisional.status, 'then final:', run.final.alice, run.final.bob)
   }
+  process.exit(0)
 }

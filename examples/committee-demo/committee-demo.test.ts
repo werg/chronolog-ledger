@@ -1,284 +1,125 @@
-import { describe, expect, it, vi } from 'vitest'
+import { beforeAll, describe, expect, it } from 'vitest'
 import {
-  committeeConfigHash, decodeLedgerCbor, decodeSettlementQC, encodeLedgerCbor, equalBytes,
-  POLICY_COMMITTEE_ATTESTED, POLICY_FINAL_PREFIX, POLICY_DRAFT_LOCAL, POLICY_FOREIGN_EXPORT,
-  settlementReadinessPreimage, toCbor, toHex, U64_MAX, verifyInputQC, verifySettlementQC,
-  verifyMLDSA65Sync, anchorPolicyHash, type CommitteeConfig, type SettlementQC,
+  decodeSettlementQC, encodeLedgerCbor, executionAttestationPreimage, principalId, signMLDSA65Sync, toCbor, U64_MAX,
+  validateCommitteeConfig, verifySettlementQC, type CommitteeConfig, type ExecutionSignable, type SettlementQC,
 } from '@chronolog-ledger/core'
-import { decodeEscrowDatum } from '@chronolog-ledger/crl-ref'
+import { decodeCheckpointBundle, encodeCheckpointBundle } from '@chronolog-ledger/runtime'
+import { draftAgreement, fund, openPurchase } from '../escrow-demo/escrow-demo.js'
 import {
-  decodeSettlementCborFrame, encodeSettlementCborFrame, verifyCarolOffline, WeightedBftCommittee,
-} from '@chronolog-ledger/runtime'
-import { alice, bob, collabPolicy, outputRef, sign, usd } from '../escrow-demo/escrow-demo.js'
-import {
-  asymmetric, equalWeights, optionalInterpreter, roster, runCommitteeDemo, startCommittee, vote,
+  asymmetric, committeeFinality, encodeQuorumCertificate, equalWeights, memberIdentities, roster, runCommitteeDemo,
+  verifyAttestedState, type ExecutionEvidence,
 } from './committee-demo.js'
 
 const raw = (value: unknown) => encodeLedgerCbor(toCbor(value))
-const unauthenticated = { ok: false, code: 'export:unauthenticated_execution_root' }
-
-describe('fixed committee settlement', () => {
-  it.each([4, 7, 13])('executes and independently verifies escrow with %i replicas', async n => {
-    const wasm = await optionalInterpreter()
-    const runProgram = wasm && vi.spyOn(wasm, 'runProgram')
-    const run = runCommitteeDemo(equalWeights(n), wasm)
-    const { coordinator, funded, paid, after, before, agreement, init, frames, sizes, pins, offline } = run
-    if (runProgram) expect(runProgram.mock.calls.length).toBeGreaterThanOrEqual(2 * n)
-    expect(before.evidenceForDomain('collab')?.verifiedOrdering).toMatchObject({
-      mode: 'authored-crdt', stability: 'prefix', faultModel: { kind: 'anchor-quorum', policyHash: anchorPolicyHash(collabPolicy), quorumWeight: 2n, totalWeight: 2n },
-    })
-    expect(before.satisfiesDomain('collab', POLICY_DRAFT_LOCAL).status).toBe('accepted')
-    expect(before.satisfiesDomain('escrow', POLICY_FINAL_PREFIX).status).toBe('accepted')
-    expect(before.documentDigest('collab')).toEqual(agreement.core.documentDigest)
-    expect(after.documentDigest('collab')).not.toEqual(agreement.core.documentDigest)
-    expect(after.executionFrontier('escrow')).toEqual(funded.executionFrontier)
-    const locked = after.ledgerState('escrow').read(outputRef(init), false)
-    expect(decodeEscrowDatum(locked.datum).agreementDigest).toEqual(agreement.agreementDigest)
-    expect(funded.inputFrontier).toMatchObject({ height: 1n, epoch: 1n, orderingMode: 'settled-sequence' })
-    expect(paid.inputFrontier.predecessorHash).toEqual(funded.inputFrontier.statementHash)
-    expect(paid.inputFrontier.height).toBe(2n)
-    for (let i = 0; i < n; i++) {
-      const view = coordinator.readView(i)
-      expect(view.executionFrontier('escrow')).toEqual(paid.executionFrontier)
-      expect(view.outbox('escrow')).toEqual([run.effect])
-      const state = view.ledgerState('escrow')
-      expect(() => state.read(outputRef(init), true)).toThrow('object:already_consumed')
-      expect([...state.objects.values()]).toMatchObject([{ capability: null,
-        ownership: { kind: 'ownedByPrincipal', principalId: bob },
-        resources: [{ resourceId: usd, fungibleAmount: 100n }] }])
-      expect(state.supply.get(toHex(usd))?.circulating).toBe(100n)
-    }
-    expect(run.witnesses).toHaveLength(2)
-    expect(run.optionA).toBe('local-replay')
-    expect(run.optionB).toBe('committee-attested')
-    expect(verifyCarolOffline(run.replayExport, POLICY_FOREIGN_EXPORT, pins, offline))
-      .toMatchObject({ ok: true, computation: 'local-replay' })
-    expect(verifyCarolOffline(run.attestedExport, POLICY_FINAL_PREFIX, pins, run.light)).toEqual(unauthenticated)
-    expect(verifyCarolOffline(run.attestedExport, POLICY_FOREIGN_EXPORT, pins, run.light)).toEqual(unauthenticated)
-    expect(verifyCarolOffline(run.replayExport, POLICY_COMMITTEE_ATTESTED, pins, run.light)).toEqual(unauthenticated)
-
-    const decoded = frames.map(decodeSettlementCborFrame)
-    expect(decoded.map(f => f.kind)).toEqual(['commit-qc', 'commit-qc', 'execution-qc', 'certified-export', 'certified-export'])
-    const k = Math.floor(2 * n / 3) + 1
-    for (const [i, frame] of decoded.entries()) {
-      expect(equalBytes(encodeSettlementCborFrame(frame), frames[i]!)).toBe(true)
-      if (frame.kind === 'certified-export') continue
-      expect(frame.signable).not.toHaveProperty('signerBitmap')
-      expect(frame.qc.signatures).toHaveLength(k)
-      expect(frame.qc.signerBitmap).toEqual(Uint8Array.from(n === 13 ? [255, 1] : [(1 << k) - 1]))
-      expect(frame.qc.committeeConfigHash).toEqual(committeeConfigHash(pins.ledger.committee))
-    }
-    expect(sizes.commitQC).toBe(coordinator.history[0]!.commitQC.byteLength)
-    expect(sizes.commitQC).toBeGreaterThan(3312 * k + Math.ceil(n / 8))
-    expect(sizes.commitFrame).toBeGreaterThan(sizes.commitQC)
-    expect(sizes.executionFrame).toBeGreaterThan(sizes.executionQC)
-    expect(sizes.attestedExportFrame).toBeGreaterThan(sizes.replayExportFrame + sizes.executionQC)
-    console.info('Settlement CBOR byte lengths', sizes)
+/** A QC over `s` from the members of `committee` at `indices` (members' log identities sign). */
+function qcBy(committee: CommitteeConfig, s: ExecutionSignable, indices: readonly number[], kind: SettlementQC['qcKind'] = 'execution') {
+  const ids = memberIdentities(committee.members.length)
+  const chosen = new Set(indices.map(i => principalId(committee.members[i]!.pubKey).join()))
+  return encodeQuorumCertificate(committee, kind, id => {
+    if (!chosen.has(id.join())) return undefined
+    const m = ids.find(x => principalId(x.publicKey).join() === id.join())!
+    return signMLDSA65Sync(m.signingSeed, executionAttestationPreimage(s))
   })
+}
 
-  it('settles with weight 5/7 despite a faulty minor validator and rejects nonzero padding', () => {
-    const run = runCommitteeDemo(asymmetric)
-    const { coordinator, pins, funded } = run
-    const qc = decodeSettlementQC(coordinator.history[0]!.commitQC)
-    expect(qc.signerBitmap).toEqual(Uint8Array.of(3))
+describe('a committee as the escrow domain\'s finality signers', () => {
+  it('finalizes the escrow by a majority of the members\' anchors; every member derives the same signable and Carol verifies the QC offline', async () => {
+    const run = await runCommitteeDemo(equalWeights(4))
+    expect(run.provisional).toBe('provisional')
+    const policy = run.world.alice.session.finality('escrow').policy!
+    expect(policy.quorum).toBe('majority')
+    expect([...policy.keys].sort()).toEqual(run.members.map(m => m.publicKeyHex).sort())
+    // The document domain stays final by the owners' anchors
+    expect(run.world.alice.session.finality('collab').policy?.keys).toHaveLength(2)
+    const signables = run.views.map(v => v && raw(v.signable))
+    for (const s of signables) expect(s).toEqual(signables[0])
+    expect(run.carol).toMatchObject({ ok: true, signedWeight: 3n, totalWeight: 4n })
+    expect(decodeSettlementQC(run.evidence.qc).signatures).toHaveLength(3)
+  }, 120_000)
+
+  it('stays provisional with a minority of members anchoring and the owners\' anchors do not count; final once a majority has', async () => {
+    const members = memberIdentities(4)
+    const world = await openPurchase({ escrowPolicy: committeeFinality(4), peers: members })
+    const { agreement } = await draftAgreement(world)
+    const funded = await fund(world, agreement)
+    await world.sync()
+    const [m0, m1, m2] = world.others
+    await world.settle([world.alice, world.bob, m0!, m1!])
+    expect(world.alice.status(funded.result.factId)).toBe('provisional')
+    // Two members can veto every fact they did not list, so the cut moves up to the funding, not past it
+    expect(world.alice.session.finality('escrow').finalThroughMs).toBeLessThan(200)
+    await world.settle([m2!])
+    for (const r of world.replicas) expect(r.status(funded.result.factId)).toBe('final')
+  }, 120_000)
+})
+
+describe('the weighted settlement QC is offline evidence', () => {
+  let run: Awaited<ReturnType<typeof runCommitteeDemo>>
+  beforeAll(async () => { run = await runCommitteeDemo([...asymmetric]) }, 120_000)
+  const verify = (patch: Partial<ExecutionEvidence> = {}, pins = run.pins) => verifyAttestedState({ ...run.evidence, ...patch }, pins)
+
+  it('verifies at weight 5/7 without the minor members, and rejects nonzero padding, missing or swapped signatures', () => {
+    expect(run.carol).toMatchObject({ ok: true, signedWeight: 5n, totalWeight: 7n })
+    const qc = decodeSettlementQC(run.evidence.qc)
     expect(qc.signatures).toHaveLength(2)
-    const verify = (value: SettlementQC) => verifyInputQC(funded.inputFrontier, raw(value), pins.ledger.committee, verifyMLDSA65Sync)
-    expect(verify(qc)).toMatchObject({ ok: true, signedWeight: 5n, totalWeight: 7n })
-    expect(verify({ ...qc, signerBitmap: Uint8Array.of(0x13) })).toEqual({ ok: false, code: 'qc:nonzero_bitmap_padding' })
-    expect(verify({ ...qc, signatures: qc.signatures.slice(1) })).toEqual({ ok: false, code: 'qc:sig_count_mismatch' })
-    expect(verify({ ...qc, signatures: [...qc.signatures].reverse() })).toEqual({ ok: false, code: 'qc:invalid_signature' })
-    expect(run.optionB).toBe('committee-attested')
-    // The escrow domain declares this roster's QCs as its finality verifier: [4, 1, 1, 1], deciding at weight 5 of 7.
-    expect(run.after.evidenceForDomain('escrow')?.verifiedOrdering.faultModel).toEqual({ kind: 'bft-qc',
-      committeeConfigHash: committeeConfigHash(pins.ledger.committee), quorumWeight: 5n, totalWeight: 7n })
+    expect(run.carol.ok && run.carol.state.intentions[run.paid.effects[0]!]?.payload).toMatchObject({ kind: 'escrow.released', amount: '100' })
+    const check = (value: SettlementQC) => verify({ qc: raw(value) })
+    expect(check({ ...qc, signerBitmap: Uint8Array.of(qc.signerBitmap[0]! | 0x10) })).toEqual({ ok: false, code: 'qc:nonzero_bitmap_padding' })
+    expect(check({ ...qc, signatures: qc.signatures.slice(1) })).toEqual({ ok: false, code: 'qc:sig_count_mismatch' })
+    expect(check({ ...qc, signatures: [...qc.signatures].reverse() })).toEqual({ ok: false, code: 'qc:invalid_signature' })
   })
 
-  it('does not count members, duplicate signatures, strangers, invalid votes or equivocations', () => {
-    const { coordinator, pins } = startCommittee(asymmetric)
-    const config = pins.ledger.committee, members = config.members
-    const proposal = coordinator.propose([], 200n)
-    const a = coordinator.commitVotes(proposal), b = coordinator.commitVotes(proposal)
-    vote(a, config, [1, 2, 3])
-    vote(b, config, [0])
-    expect(a.signedWeight).toBe(3n)
-    expect(b.signedWeight).toBe(4n)
-    for (const votes of [a, b]) expect(() => votes.certificate()).toThrow('qc:insufficient_weight')
-    expect(() => vote(b, config, [0])).toThrow('qc:duplicate_signer')
-    expect(() => b.add(alice, new Uint8Array(3309))).toThrow('qc:non_member')
-    expect(() => b.add(members[1]!.principalId, new Uint8Array(3309))).toThrow('qc:invalid_signature')
-    expect(() => b.add(members[1]!.principalId, new Uint8Array(1))).toThrow('qc:invalid_sig_length')
-    const other = coordinator.commitVotes(coordinator.propose([], 201n))
-    expect(() => vote(other, config, [0])).toThrow('qc:equivocation')
-    expect(coordinator.height).toBe(0n)
-    vote(b, config, [1])
-    vote(a, config, [0])
-    expect(a.signable).toEqual(b.signable)
-    expect(a.preimage).toEqual(b.preimage)
-    expect(a.certificate().signerBitmap).toEqual(Uint8Array.of(15))
-    expect(b.certificate().signerBitmap).toEqual(Uint8Array.of(3))
-    coordinator.settle(proposal, b.certificate())
-    expect(coordinator.height).toBe(1n)
-    expect(() => coordinator.settle(proposal, a.certificate())).toThrow('STATEMENT_CHAIN_MISMATCH')
-    expect(coordinator.propose([], 210n).batch.height).toBe(2n)
+  it('does not count a minority: the three minor members (3/7) or the major one alone (4/7)', () => {
+    const { committee } = run
+    const major = committee.members.findIndex(m => m.weight === 4n)
+    const minors = committee.members.flatMap((m, i) => m.weight === 1n ? [i] : [])
+    const s = run.evidence.signable
+    expect(verify({ qc: qcBy(committee, s, minors) })).toEqual({ ok: false, code: 'qc:insufficient_weight' })
+    expect(verify({ qc: qcBy(committee, s, [major]) })).toEqual({ ok: false, code: 'qc:insufficient_weight' })
+    expect(verify({ qc: qcBy(committee, s, [major, minors[0]!]) })).toMatchObject({ ok: true, signedWeight: 5n })
   })
 
-  it('halts only after authenticating a conflicting certified prefix', () => {
-    const { coordinator, pins, authorityQC, runtime } = startCommittee(equalWeights(4))
-    const fork = new WeightedBftCommittee(pins, authorityQC, runtime)
-    const decide = (c: WeightedBftCommittee, time: bigint) => {
-      const proposal = c.propose([], time)
-      const votes = c.commitVotes(proposal)
-      vote(votes, pins.ledger.committee, [0, 1, 2])
-      return { proposal, qc: votes.certificate() }
-    }
-    const first = decide(coordinator, 200n), other = decide(fork, 201n)
-    coordinator.settle(first.proposal, first.qc)
-    const corrupt = structuredClone(other.qc)
-    corrupt.signatures[0]!.fill(0)
-    expect(() => coordinator.settle(other.proposal, corrupt)).toThrow('qc:invalid_signature')
-    expect(coordinator.propose([], 210n).batch.height).toBe(2n)
-    expect(() => coordinator.settle(other.proposal, other.qc)).toThrow('ORDERING_HALTED')
-    expect(() => coordinator.executionVotes()).toThrow('ORDERING_HALTED')
-    expect(coordinator.height).toBe(1n)
+  it('rejects a forged state, a checkpoint of another fold, a cut the anchors do not make final, and another subject', () => {
+    const s = run.evidence.signable
+    // A state digest the checkpoint does not hold, signed by a quorum: the checkpoint decides
+    const forged = { ...s, domainStateRoot: new Uint8Array(32).fill(7) }
+    const major = run.committee.members.findIndex(m => m.weight === 4n)
+    expect(verify({ signable: forged, qc: qcBy(run.committee, forged, [major, (major + 1) % 4]) })).toEqual({ ok: false, code: 'evidence:state_mismatch' })
+    // A checkpoint whose ledger topic was changed
+    const { header, nodes } = decodeCheckpointBundle(run.evidence.checkpoint)
+    const topics = header.state.topics.map(([t, h, v]) => [t, h, t === 'ledger' ? { ...(v as object), height: 99 } : v] as const)
+    const altered = encodeCheckpointBundle({ header: { ...header, state: { ...header.state, topics } }, nodes, stateRoot: '00'.repeat(32) })
+    expect(verify({ checkpoint: altered })).toEqual({ ok: false, code: 'evidence:checkpoint_mismatch' })
+    expect(verify({ checkpoint: Uint8Array.of(1, 2, 3) })).toEqual({ ok: false, code: 'evidence:checkpoint_invalid' })
+    // Anchors of two members only: the majority cut is not final
+    const keep = new Set(run.members.slice(0, 2).map(m => m.publicKeyHex))
+    expect(verify({ statements: run.evidence.statements.filter(st => keep.has(st.signer)) })).toEqual({ ok: false, code: 'evidence:cut_mismatch' })
+    // A forged statement, and one from outside the committee
+    const [first, ...rest] = run.evidence.statements
+    expect(verify({ statements: [{ ...first!, atMs: first!.atMs + 1 }, ...rest] })).toEqual({ ok: false, code: 'anchor:invalid' })
+    const owner = run.world.alice.session.anchorStatements('collab')[0]!
+    expect(verify({ statements: [...run.evidence.statements, { ...owner, domain: 'escrow' }] })).toEqual({ ok: false, code: 'anchor:unknown_signer' })
+    // Another contract, and a commit-kind QC over the execution signable
+    expect(verify({}, { ...run.pins, programHash: '00'.repeat(32) })).toEqual({ ok: false, code: 'evidence:subject_mismatch' })
+    expect(verify({ qc: qcBy(run.committee, s, [0, 1, 2, 3], 'commit') })).toEqual({ ok: false, code: 'qc:context_mismatch' })
+    // A QC of another roster
+    const other = roster([1n, 1n, 1n, 1n])
+    expect(verify({ qc: qcBy(other, s, [0, 1, 2]) })).toEqual({ ok: false, code: 'qc:context_mismatch' })
+    expect(verify({ qc: Uint8Array.from([...run.evidence.qc, 0]) })).toEqual({ ok: false, code: 'qc:malformed' })
   })
 
-  it('validates sorted, unique, positive u64 weights and uses wide strict quorum arithmetic', () => {
-    // Three equal weights summing to exactly U64_MAX, the largest total a weighted anchor policy allows.
+  it('validates sorted, unique, positive u64 weights and needs strictly more than two thirds', () => {
+    expect(validateCommitteeConfig(roster([U64_MAX, 1n]))).toEqual({ ok: false, code: 'qc:weight_overflow' })
+    const config = roster([1n, 1n, 1n])
+    for (const invalid of [roster([]), roster([0n]), roster([U64_MAX + 1n]), { members: [...config.members].reverse() },
+      { members: [config.members[0]!, config.members[0]!] }, { members: [{ ...config.members[0]!, principalId: new Uint8Array(32) }] }])
+      expect(validateCommitteeConfig(invalid)).toEqual({ ok: false, code: 'qc:invalid_config' })
+    // Three equal weights summing to exactly U64_MAX: two of them are exactly two thirds, not more
     const third = U64_MAX / 3n
-    const { pins, runtime, authorityQC, coordinator } = startCommittee([third, third, third])
-    const config = pins.ledger.committee
-    const construct = (committee: CommitteeConfig) => new WeightedBftCommittee({
-      ...pins, ledger: { ...pins.ledger, committee },
-    }, authorityQC, runtime)
-    expect(() => construct(roster([U64_MAX, 1n]))).toThrow('qc:weight_overflow')
-    for (const invalid of [roster([]), roster([0n]), roster([U64_MAX + 1n]),
-      { members: [...config.members].reverse() }, { members: [config.members[0]!, config.members[0]!] },
-      { members: [{ ...config.members[0]!, principalId: bob }] }])
-      expect(() => construct(invalid)).toThrow('qc:invalid_config')
-    const proposal = coordinator.propose([], 200n)
-    const votes = coordinator.commitVotes(proposal)
-    vote(votes, config, [2, 0])
-    // Exactly two thirds is not more than two thirds.
-    expect(votes.signedWeight * 3n).toBe(2n * U64_MAX)
-    expect(() => votes.certificate()).toThrow('qc:insufficient_weight')
-    vote(votes, config, [1])
-    coordinator.settle(proposal, votes.certificate())
-    expect(coordinator.height).toBe(1n)
-  })
-})
-
-describe('dual quorum reconfiguration', () => {
-  it('preserves the 4-member funded prefix on all seven successors and on independent recovery', () => {
-    const successor = roster(equalWeights(7))
-    const { coordinator, pins, frames, funded, paid, offline, replayExport, attestedExport, light } =
-      runCommitteeDemo(equalWeights(4), undefined, successor)
-    const frame = decodeSettlementCborFrame(frames[1]!)
-    if (frame.kind !== 'readiness-qc') throw new Error('missing readiness')
-    const s = frame.signable
-    expect(s.transitionStatementHash).toEqual(funded.inputFrontier.statementHash)
-    expect(s.successorCommitteeConfigHash).toEqual(committeeConfigHash(successor))
-    expect(s.successorContractHash).toEqual(paid.inputFrontier.contractHash)
-    expect(frame.qc.signatures).toHaveLength(5)
-    expect(verifyMLDSA65Sync(successor.members[0]!.pubKey, settlementReadinessPreimage(s), frame.qc.signatures[0]!)).toBe(true)
-    expect(paid.inputFrontier).toMatchObject({ height: 2n, epoch: 2n, factCount: 2n,
-      predecessorHash: funded.inputFrontier.statementHash })
-    expect(() => coordinator.recoverReplica(0, coordinator.history.slice(0, 1))).toThrow('REPLICA_DIVERGENCE')
-    coordinator.recoverReplica(0)
-    coordinator.recoverReplica(6)
-    for (let i = 0; i < 7; i++) expect(coordinator.readView(i).executionFrontier('escrow')).toEqual(paid.executionFrontier)
-    expect(verifyCarolOffline(attestedExport, POLICY_COMMITTEE_ATTESTED, pins, light).ok).toBe(true)
-    expect(verifyCarolOffline(attestedExport, POLICY_COMMITTEE_ATTESTED, pins, { verifySignature: verifyMLDSA65Sync }).ok).toBe(false)
-    for (const drop of [true, false]) {
-      const batches = structuredClone(offline.replayBatches)
-      if (drop) delete batches[0]!.rollover
-      else batches[0]!.rollover!.readinessQC.fill(0)
-      expect(verifyCarolOffline(replayExport, POLICY_FINAL_PREFIX, pins, { ...offline, replayBatches: batches }).ok).toBe(false)
-    }
-  })
-
-  it('fences competing successors and requires both quorums over the very same transition', () => {
-    const { coordinator, pins } = startCommittee(equalWeights(4))
-    const next = roster(equalWeights(7))
-    const proposal = coordinator.propose([], 200n, next)
-    const votes = coordinator.commitVotes(proposal)
-    vote(votes, pins.ledger.committee, [0, 1, 2])
-    const commit = votes.certificate()
-    const invalid = structuredClone(commit)
-    invalid.signatures[0]!.fill(0)
-    expect(() => coordinator.readinessVotes(proposal, invalid)).toThrow('qc:invalid_signature')
-    expect(() => coordinator.settle(proposal, commit)).toThrow('READINESS_QC_REQUIRED')
-    expect(() => coordinator.commitVotes(coordinator.propose([], 200n, roster(equalWeights(13))))).toThrow('ROLLOVER_PENDING')
-    expect(() => coordinator.settle(proposal, commit, commit)).toThrow('qc:context_mismatch')
-    const ready = coordinator.readinessVotes(proposal, commit)
-    vote(ready, next, [0, 1, 2, 3])
-    expect(() => ready.certificate()).toThrow('qc:insufficient_weight')
-    vote(ready, next, [4])
-    const qc = ready.certificate()
-    const s = ready.signable
-    const wrong = settlementReadinessPreimage({ ...s, activationHeight: 3n })
-    const wrongQC = { ...qc, signatures: next.members.slice(0, 5).map(m => sign(m.pubKey, wrong)) }
-    expect(() => coordinator.settle(proposal, commit, wrongQC)).toThrow('qc:invalid_signature')
-    expect(coordinator.active.epoch).toBe(1n)
-    expect(coordinator.height).toBe(0n)
-    coordinator.settle(proposal, commit, qc)
-    expect(coordinator.active.epoch).toBe(2n)
-    expect(coordinator.height).toBe(1n)
-    expect(() => coordinator.commitVotes(proposal)).toThrow('STATEMENT_CONTEXT_MISMATCH')
-    const batch = coordinator.propose([], 210n)
-    expect(batch.batch.predecessorHash).toEqual(proposal.batch.statementHash)
-    expect(() => coordinator.settle(batch, commit)).toThrow('qc:context_mismatch')
-  })
-})
-
-describe('offline evidence and wire boundaries', () => {
-  it('rejects a valid opening at a fake root, a genuine minority QC and malformed replay inputs', () => {
-    const run = runCommitteeDemo(asymmetric)
-    const { pins, offline, light, weak, forged, replayExport, attestedExport } = run
-    const audit = (obj = replayExport, opts = offline) => verifyCarolOffline(obj, POLICY_FINAL_PREFIX, pins, opts)
-    expect(audit(forged)).toEqual(unauthenticated)
-    expect(audit(weak)).toEqual(unauthenticated)
-    expect(verifyCarolOffline(weak, POLICY_COMMITTEE_ATTESTED, pins, light)).toEqual(unauthenticated)
-    expect(audit(attestedExport)).toMatchObject({ ok: true, computation: 'local-replay' })
-    const exec = decodeSettlementCborFrame(run.frames[2]!)
-    const cert = weak.claimBundle.artifacts.certifiedFrontier.execution!.executionCert
-    if (exec.kind !== 'execution-qc' || cert.kind !== 'committee-exec-cert') throw new Error('execution QC missing')
-    const s = exec.signable
-    expect(verifySettlementQC(s, decodeSettlementQC(cert.quorumCertCbor), pins.ledger.committee, {
-      logId: s.logId, domainId: s.domainId, contractHash: s.contractHash, epoch: s.epoch, height: s.atInputHeight,
-      verifySignature: verifyMLDSA65Sync,
-    })).toEqual({ ok: false, code: 'qc:insufficient_weight' })
-    const broken = structuredClone(offline.replayBatches)
-    broken[0]!.commitQC.fill(0)
-    expect(audit(replayExport, { ...offline, replayBatches: broken })).toEqual(unauthenticated)
-    const changed = structuredClone(offline.replayBatches)
-    changed[0]!.batch.orderedFacts[0]!.agreements![0]!.sellerSig.fill(0)
-    expect(audit(replayExport, { ...offline, replayBatches: changed })).toEqual(unauthenticated)
-    const witnesses = structuredClone(offline.witnesses)
-    witnesses[1]!.domainHeader.logId.fill(0)
-    expect(audit(replayExport, { ...offline, witnesses })).toEqual(unauthenticated)
-    expect(verifyCarolOffline(attestedExport, POLICY_COMMITTEE_ATTESTED, pins,
-      { ...light, replayBatches: [] })).toEqual(unauthenticated)
-    const opening = structuredClone(attestedExport)
-    opening.opening.stateProof.valueBytes!.fill(0)
-    expect(verifyCarolOffline(opening, POLICY_COMMITTEE_ATTESTED, pins, light))
-      .toEqual({ ok: false, code: 'export:bad_prolly_proof' })
-    const badAuthority = structuredClone(attestedExport)
-    const input = badAuthority.claimBundle.artifacts.dependencyBundles![0]!.artifacts.certifiedFrontier.inputCert
-    if (input.kind !== 'committee-quorum') throw new Error('missing authority QC')
-    input.quorumCertCbor.fill(0)
-    expect(verifyCarolOffline(badAuthority, POLICY_COMMITTEE_ATTESTED, pins, light).ok).toBe(false)
-  })
-
-  it('rejects noncanonical CBOR, mismatched QC kinds and participation inside the signed body', () => {
-    const { coordinator, pins } = startCommittee(equalWeights(4))
-    const votes = coordinator.commitVotes(coordinator.propose([], 200n))
-    vote(votes, pins.ledger.committee, [0, 1, 2])
-    const frame = { kind: 'commit-qc' as const, signable: votes.signable, qc: votes.certificate() }
-    const wire = encodeSettlementCborFrame(frame)
-    expect(decodeLedgerCbor(wire).tag).toBe('map')
-    expect(() => decodeSettlementCborFrame(Uint8Array.from([...wire, 0]))).toThrow()
-    expect(() => decodeSettlementCborFrame(raw({ ...frame, kind: 'execution-qc' }))).toThrow()
-    expect(() => decodeSettlementCborFrame(raw({ ...frame, signable: { ...frame.signable, signerBitmap: Uint8Array.of(7) } }))).toThrow()
-    expect(() => decodeSettlementCborFrame(raw({ ...frame, kind: 'other' }))).toThrow()
+    const committee = roster([third, third, third])
+    const s = { ...run.evidence.signable, committeeConfigHash: decodeSettlementQC(encodeQuorumCertificate(committee, 'execution', () => undefined)).committeeConfigHash }
+    const ctx = { logId: s.logId, domainId: s.domainId, contractHash: s.contractHash, epoch: s.epoch, height: s.atInputHeight }
+    expect(verifySettlementQC(s, decodeSettlementQC(qcBy(committee, s, [0, 2])), committee, ctx)).toEqual({ ok: false, code: 'qc:insufficient_weight' })
+    expect(verifySettlementQC(s, decodeSettlementQC(qcBy(committee, s, [0, 1, 2])), committee, ctx)).toMatchObject({ ok: true, totalWeight: U64_MAX })
   })
 })
