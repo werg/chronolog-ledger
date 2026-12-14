@@ -343,6 +343,49 @@ def arbiterCheck (name : String) : Result JsonFields := do
   return [("case", quote name), ("carol", hx carol), ("txId", hx (← txId tx.body))] ++
     (← resultFields (transition runPredicate ctx pre tx))
 
+/-- O12, a capability exercised for an amount of 0 (`capability:zero_amount`). Carol holds the cap
+    at `fixed 70`; the coin at `fixed 73` holds `amount` USD. `capped-zero` spends a 0-USD coin of
+    Alice's through a quantitatively capped SpendCap (5/5) as a read-only ref (the case that once
+    demanded the cap be consumed), `capped-zero-consumed` the same with the cap consumed,
+    `uncapped-zero` through an uncapped SpendCap ref; `capped-one` spends 1 USD through a consumed
+    1/1 SpendCap (exhausting it) and `uncapped-one` through the uncapped ref, both accepted;
+    `mint-zero` spends a 1-USD coin of Carol's and mints 0 USD through an uncapped MintCap ref. -/
+def capCheck (name : String) : Result JsonFields := do
+  let a ← arbiterAgreement
+  let s ← genesis a
+  let c := { config a 300 with keys := [(alice, key 1), (bob, key 2), (carol, key 3)], factId := fixed 16 }
+  let zero : U256 := ⟨0, by decide⟩
+  let one : U256 := ⟨1, by decide⟩
+  let five : U256 := ⟨5, by decide⟩
+  let spendCap := fun (q : Option (U256 × U256)) =>
+    { releaseCap none none q with spec := .spend alice [usd] none }
+  let (cap, consumed, amount) ← match name with
+    | "capped-zero" => pure (spendCap (some (five, five)), false, zero)
+    | "capped-zero-consumed" => pure (spendCap (some (five, five)), true, zero)
+    | "uncapped-zero" => pure (spendCap none, false, zero)
+    | "capped-one" => pure (spendCap (some (one, one)), true, one)
+    | "uncapped-one" => pure (spendCap none, false, one)
+    | "mint-zero" => pure ({ releaseCap none none none with spec := .mint [usd] }, false, one)
+    | _ => throw "invalid_case"
+  let mint := name == "mint-zero"
+  let coinRef : ObjectRef := ⟨fixed 73, 0⟩
+  let capObject : VersionedObject := {
+    ref := releaseCapRef, domainId := "escrow", ownership := .ownedByPrincipal carol, resources := [],
+    datum := ByteArray.empty.push 0xf6, capability := some cap, originLogId := logId,
+    originDomainId := "escrow", createdTxId := fixed 0 }
+  let owner := if mint then carol else alice
+  let coinMoney := if amount.val == 0 then [⟨usd, zero⟩] else money amount
+  let coin := { capObject with ref := coinRef, ownership := .ownedByPrincipal owner, resources := coinMoney, capability := none }
+  let pre := { s with objects := capObject :: coin :: s.objects }
+  let paidMoney := if amount.val == 0 then [] else money amount
+  let paid := { output (.ownedByPrincipal bob) amount with resources := paidMoney }
+  let tx ← signAs { body coinRef [paid] with
+    requiredSigners := [carol]
+    consumedInputs := (if consumed then [releaseCapRef] else []) ++ [coinRef]
+    readOnlyRefs := if consumed then [] else [.object releaseCapRef]
+    resourceDeltas := if mint then [⟨⟨usd, zero⟩, .mint, releaseCapRef⟩] else [] }
+  return [("case", quote name), ("txId", hx (← txId tx.body))] ++ (← resultFields (transition runPredicate c pre tx))
+
 def status {α : Type} : Result α → String
   | .error msg => msg
   | .ok _ => "accepted"
@@ -549,6 +592,7 @@ def command (args : List String) : Result (List String) := do
       | _ => ""
     return [json (← escrowCheck name (← number now) (← number deadline) opts)]
   | ["arbiter-check", name] => return [json (← arbiterCheck name)]
+  | ["cap-check", name] => return [json (← capCheck name)]
   | ["prolly-check"] => pure prollyCheck
   | ["weighted-qc"] =>
     return [json [("bitmaps", json (([14,1,3,19] : List Nat).map fun b =>

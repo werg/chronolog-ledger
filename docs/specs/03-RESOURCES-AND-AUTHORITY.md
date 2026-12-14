@@ -278,7 +278,10 @@ interface CapabilityPayload {
 2. `validFromMs <= effectiveTimeMs <= expiresAtMs` and the intent's `authorityCutMs <= expiresAtAuthorityCutMs`, each bound skipped when `null` (`capability:expired`).
 3. `revocationAnchor.authorityLogId` equals the intent's `logId` and `authorityCutMs >= minAuthorityCutMs` (`capability:stale_authority`).
 4. `revocationKey` is not in the binding config's `revokedCaps` (`capability:revoked`).
-5. The aggregate rule below, when `quantitativeCap !== null`.
+5. The amount exercised is greater than 0 (`capability:zero_amount`).
+6. The aggregate rule below, when `quantitativeCap !== null`.
+
+**Zero-amount uses (O12).** A use of a capability for an amount of 0 (a `SpendCap` over a 0-amount resource entry, a `MintCap` or `BurnCap` for a 0-amount delta, a `ReleaseCap` grant for a 0 escrow amount) is refused, whatever the cap's `quantitativeCap`. Such a use never enters `totalUsedInTx`, so a quantitatively capped capability exercised for 0 is not consumed and need not be: before this rule, the same use through a capped cap held as a read-only ref refused with `capability:missing_consumed_cap` while one through a consumed or uncapped cap reached Stage 4 (`conservation:zero_dust`). The check comes after steps 1–4 because those decide whether the signer may use the capability at all, independent of what the use is for; a holder of an expired, stale, revoked or unheld cap learns that, whatever amount it names. It comes before step 6 because the aggregate rule accounts amounts, and a refused use has none to account. The Lean model (`checkCap`, `Resources.lean`) checks the same steps per capability, with the zero check after its validity and holder checks; `conformance/arbiter-release-cap.test.ts` runs the zero and smallest-positive cases through the Lean oracle (`crl-oracle cap-check`) and the kernel with both CRL engines.
 
 A `SpendCap` is exercised for each resource of an input it authorizes (§1.4); a `MintCap` or `BurnCap` for each resource delta whose `authorizingCapRef` names it (the cap must have the delta's direction and name its resource, else `capability:scope_violation`); a `ReleaseCap` as in §2.4.
 
@@ -463,6 +466,7 @@ TransitionIntent + fact attachments (keys, agreements, programs) + binding confi
   │        then every MintCap/BurnCap delta, then the ReleaseCap grant
   │        (§2.4); each exercise per §1.5                                 -> auth:missing_owner_signature | capability:scope_violation |
   │                                                                        capability:expired | capability:stale_authority | capability:revoked |
+  │                                                                        capability:zero_amount |
   │                                                                        capability:missing_consumed_cap | capability:quantitative_exceeded |
   │                                                                        conservation:u256_overflow | predicate:bad_redeemer | predicate:bad_datum
   │

@@ -586,7 +586,9 @@ private def spendScope (o : VersionedObject) (p : PrincipalId) (f : Frozen) (cap
         | _ => false)
   | _ => false
 
-private def checkCap (f : Frozen) (o : VersionedObject) (cap : CapabilityPayload) (used : Nat) :
+/-- `used` is the cap's aggregate use in the transition; `zero` says one of those uses was for an
+    amount of 0, refused once the cap itself is valid (Spec 03 §1.5 step 5). -/
+private def checkCap (f : Frozen) (o : VersionedObject) (cap : CapabilityPayload) (used : Nat) (zero : Bool) :
     Result (Option CapabilityPayload) := do
   let c := f.batch
   let cut := f.body.authorityCutMs
@@ -597,6 +599,7 @@ private def checkCap (f : Frozen) (o : VersionedObject) (cap : CapabilityPayload
   if c.revoked.contains cap.revocationKey then throw "capability:revoked"
   let .ownedByPrincipal who := o.ownership | throw "capability:scope_violation"
   unless f.body.requiredSigners.contains who do throw "auth:missing_owner_signature"
+  if zero then throw "capability:zero_amount"
   let some (remaining, limit) := cap.quantitativeCap | return some cap
   if !f.body.consumedInputs.contains o.ref then throw "capability:missing_consumed_cap"
   if used >= 2^256 then throw "conservation:u256_overflow"
@@ -660,7 +663,7 @@ private def authorize (f : Frozen) (sigs : List ByteArray) :
       if !b.requiredSigners.contains p then
         let some (_, cap) := caps.find? (fun x => spendScope o p f x.2)
           | throw "auth:missing_owner_signature"
-        uses := (cap.capId, (o.resources.map (·.fungibleAmount.val)).sum) :: uses
+        uses := o.resources.map (fun e => (cap.capId, e.fungibleAmount.val)) ++ uses
   for d in b.resourceDeltas do
     let some (_, cap) := caps.find? (fun x => x.1.ref == d.authorizingCapRef)
       | throw "capability:missing_consumed_cap"
@@ -671,9 +674,9 @@ private def authorize (f : Frozen) (sigs : List ByteArray) :
     uses := (cap.capId, d.entry.fungibleAmount.val) :: uses
   let mut residuals : List (ObjectId × CapabilityPayload) := []
   for (o, cap) in caps do
-    let used := ((uses.filter (·.1 == cap.capId)).map Prod.snd).sum
-    if used > 0 || b.consumedInputs.contains o.ref then
-      let residual ← checkCap f o cap used
+    let mine := (uses.filter (·.1 == cap.capId)).map Prod.snd
+    if !mine.isEmpty || b.consumedInputs.contains o.ref then
+      let residual ← checkCap f o cap mine.sum (mine.contains 0)
       if b.consumedInputs.contains o.ref then
         if let some r := residual then residuals := (o.ref.objectId, r) :: residuals
   -- Authorization precedes the upgrade's redeemer and datum decode. The grant's cap is exercised
@@ -681,8 +684,8 @@ private def authorize (f : Frozen) (sigs : List ByteArray) :
   let grant ← arbiterGrant f caps
   if let some (cap, _, amount) := grant then
     let some (o, _) := caps.find? (·.2.capId == cap.capId) | throw "capability:scope_violation"
-    let used := ((uses.filter (·.1 == cap.capId)).map Prod.snd).sum + amount
-    let _ ← checkCap f o cap used
+    let mine := (uses.filter (·.1 == cap.capId)).map Prod.snd
+    let _ ← checkCap f o cap (mine.sum + amount) (amount == 0 || mine.contains 0)
   return (residuals, (grant.map fun (_, arb, _) => (arb, arbiterTag)).toList)
 
 structure CheckedTransition where

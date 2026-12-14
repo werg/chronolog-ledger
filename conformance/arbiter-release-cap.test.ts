@@ -30,8 +30,9 @@ import {
  * Precedence: the upgrade decodes the redeemer and datum only after every capability exercised by
  * the spend and delta loops has passed its checks (`delta-cap-first`: an expired MintCap and an
  * undecodable Release redeemer refuse with `capability:expired`, not `predicate:bad_redeemer`).
- * The grant's own cap is exercised like any other, even for an amount of 0; escrow_v1's Init
- * refuses a zero amount, so no escrow can reach that case.
+ * The grant's own cap is exercised like any other; an amount of 0 would refuse with
+ * `capability:zero_amount` (below), but escrow_v1's Init refuses a zero amount, so no escrow can
+ * reach that case.
  */
 const ORACLE_BIN = fileURLToPath(new URL('../formal/lean/.lake/build/bin/crl-oracle', import.meta.url))
 type LeanRow = { case: string; carol: string; txId: string; accepted: boolean; code: string; effects: string[] }
@@ -181,5 +182,72 @@ describe('arbiter release through a ReleaseCap: Lean oracle, kernel (reference a
     expect(kernel(granted).code).toBe('accepted')
     expect(kernel({ ...granted, cap: null }).code).toBe('escrow:release_unauthorized')
     expect(equalBytes(CAROL, ALICE) || equalBytes(CAROL, BOB)).toBe(false)
+  })
+})
+
+/**
+ * O12 (Spec 03 §1.5 step 5): a capability exercised for an amount of 0 is refused with
+ * `capability:zero_amount`, after the cap's own checks and before the aggregate rule, so a zero use
+ * neither counts against a quantitative cap nor demands that the cap be consumed. The oracle's
+ * `crl-oracle cap-check <case>`: Carol holds the cap at `fixed 70`; the coin at `fixed 73` holds the
+ * spent USD (a 0-USD entry is set directly on the pre-state, since no transition can create one).
+ * `capped-zero` is the case that once refused with `capability:missing_consumed_cap`.
+ */
+type CapCase = { name: string; cap: 'capped5' | 'capped1' | 'uncapped' | 'mint'; consumed: boolean; amount: bigint; code: string }
+const CAP_CASES: CapCase[] = [
+  { name: 'capped-zero', cap: 'capped5', consumed: false, amount: 0n, code: 'capability:zero_amount' },
+  { name: 'capped-zero-consumed', cap: 'capped5', consumed: true, amount: 0n, code: 'capability:zero_amount' },
+  { name: 'uncapped-zero', cap: 'uncapped', consumed: false, amount: 0n, code: 'capability:zero_amount' },
+  { name: 'capped-one', cap: 'capped1', consumed: true, amount: 1n, code: 'accepted' },
+  { name: 'uncapped-one', cap: 'uncapped', consumed: false, amount: 1n, code: 'accepted' },
+  { name: 'mint-zero', cap: 'mint', consumed: false, amount: 1n, code: 'capability:zero_amount' },
+]
+const COIN_REF: ObjectRef = { objectId: fixed(73), version: 0n }
+const leanCap = (name: string): { case: string; txId: string; code: string; fuel: number; tablesRoot: string } =>
+  JSON.parse(execFileSync(ORACLE_BIN, ['cap-check', name], { encoding: 'utf8' }).trim())
+function capOf(c: CapCase): CapabilityPayload {
+  const base = releaseCap(null, null, c.cap === 'capped5' ? 5n : c.cap === 'capped1' ? 1n : null)
+  return { ...base, spec: c.cap === 'mint' ? { kind: 'MintCap', resourceIds: [USD] }
+    : { kind: 'SpendCap', grantorPrincipalId: ALICE, resourceIds: [USD], allowedRecipients: null } }
+}
+function capPre(c: CapCase): LedgerState {
+  const state = new LedgerState(LOG_ID, 'escrow', genesisState(ledgerGenesis(agreement))).fork()
+  const cap = capObject(capOf(c))
+  state.objects.set(toHex(CAP_REF.objectId), cap)
+  state.objects.set(toHex(COIN_REF.objectId), { ...cap, ...COIN_REF, capability: null,
+    ownership: { kind: 'ownedByPrincipal', principalId: c.cap === 'mint' ? CAROL : ALICE },
+    resources: [{ resourceId: USD, fungibleAmount: c.amount }] })
+  return state
+}
+function capSpend(c: CapCase): TransitionIntent {
+  return sign({
+    logId: LOG_ID, domainId: 'escrow', authorityCutMs: 1n, commandId: null, requiredSigners: [CAROL],
+    consumedInputs: c.consumed ? [CAP_REF, COIN_REF] : [COIN_REF],
+    readOnlyRefs: c.consumed ? [] : [{ kind: 'object', objectRef: CAP_REF }],
+    proposedOutputs: [{ identity: { kind: 'fresh' }, ownership: { kind: 'ownedByPrincipal', principalId: BOB },
+      resources: c.amount === 0n ? [] : [{ resourceId: USD, fungibleAmount: c.amount }], datum: encodeLedgerCbor(nil), capability: null }],
+    resourceDeltas: c.cap === 'mint' ? [{ resourceId: USD, fungibleAmount: 0n, direction: 'mint', authorizingCapRef: CAP_REF }] : [],
+    redeemersByTarget: [],
+    declaredBounds: { maxFuel: 0n, maxOutputs: 32, maxDatumBytes: 4096, validFromMs: null, validUntilMs: null },
+  })
+}
+function capKernel(c: CapCase, wasmInterpreter?: BatchContext['wasmInterpreter']) {
+  const pre = capPre(c)
+  const r = executeTransition(pre, capSpend(c), context(300n, 16, wasmInterpreter))
+  return { code: r.ok ? 'accepted' : r.code, root: r.ok ? r.state.tablesRoot() : pre.tablesRoot() }
+}
+
+describe('a capability exercised for an amount of 0: Lean oracle, kernel (reference and wasm CRL)', () => {
+  it('builds the oracle\'s transitions, byte for byte', () => {
+    for (const c of CAP_CASES) expect(leanCap(c.name), c.name).toMatchObject({ case: c.name, txId: toHex(txId(capSpend(c).body)) })
+  })
+
+  it('refuses every zero-amount use and accepts the smallest positive one, alike in all three', () => {
+    for (const c of CAP_CASES) {
+      const lean = leanCap(c.name), reference = capKernel(c), viaWasm = capKernel(c, wasm)
+      expect({ name: c.name, lean: lean.code, reference: reference.code, wasm: viaWasm.code })
+        .toEqual({ name: c.name, lean: c.code, reference: c.code, wasm: c.code })
+      expect({ name: c.name, root: reference.root }).toEqual({ name: c.name, root: 'cas:sha256-' + lean.tablesRoot })
+    }
   })
 })

@@ -258,6 +258,9 @@ function authorize(b: IntentBody, inputs: VersionedObject[], refs: VersionedObje
       (t.expiresAtAuthorityCutMs === null || b.authorityCutMs <= t.expiresAtAuthorityCutMs), 'capability:expired')
     requireRule(equalBytes(a.authorityLogId, b.logId) && b.authorityCutMs >= a.minAuthorityCutMs, 'capability:stale_authority')
     requireRule(!ctx.authority.revokedCaps?.has(toHex(a.revocationKey)), 'capability:revoked')
+    // Spec 03 §1.5 step 5: a use of nothing is refused, so it never counts against a cap or
+    // demands that a capped cap be consumed
+    requireRule(amount > 0n, 'capability:zero_amount')
     const key = toHex(c.capId), used = sum(uses.get(key) ?? 0n, amount)
     uses.set(key, used)
     if (c.quantitativeCap) {
