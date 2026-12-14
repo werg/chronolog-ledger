@@ -9,10 +9,10 @@ import {
 import {
   createReferenceStepProofBackend, CrlWasmInterpreter, decodeSettlementCborFrame, encodeSettlementCborFrame,
   encodeTransitionWitness, generateTransitionWitness, LedgerProofBackendRegistry, ledgerProofPublicInputs,
-  ledgerProgramSeal, verifyCarolOffline, type LedgerProofBackend,
+  verifyCarolOffline, type LedgerProofBackend,
 } from '@chronolog-ledger/runtime'
 import {
-  carolEnvironment, committee, escrowIntent, funded, ledgerOptions, quorum, registry as authorityUpdate,
+  authorityGenesis, carolEnvironment, committee, escrowIntent, funded, ledgerOptions, quorum,
   release, signedFact, workspaceWithAuthority,
 } from '../examples/escrow-demo/escrow-demo.js'
 import { fixed } from './ledger-fixtures.js'
@@ -105,7 +105,7 @@ describe('Phase 5 A — one-step validity evidence (test-only soundness profiles
     expect([...result.claim.computationFacts]).toEqual([verified.fact])
     expect(evaluateClosedAdmissionPolicy(POLICY_FINAL_PREFIX, result.claim, policyContext).status).toBe('accepted')
     const ledger = ledgerOptions()
-    const genesis = { ledger, authority: { committee, update: { ...authorityUpdate, sealPrograms: [ledgerProgramSeal(ledger)] } } }
+    const genesis = { ledger, authority: { committee, update: authorityGenesis() } }
     const offline = verifyCarolOffline(obj, POLICY_FINAL_PREFIX, genesis, {
       verifySignature: verifyMLDSA65Sync, validityProof: { ...pins, registry, verifyRetention: env.verifyRetention },
     })

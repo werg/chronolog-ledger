@@ -1,5 +1,6 @@
 import {
-  checkedUint, committeeConfigHash, domainStateRoot, equalBytes, fixedBytes, inputFrontierHash,
+  checkedUint, committeeConfigHash, domainDeclarationHash, domainDeclarationProblem, domainStateRoot, equalBytes,
+  fixedBytes, inputFrontierHash, type DomainDeclaration,
   principalId, StateTable, toHex, utf8, type Bytes32, type CommittedAuthorityLink,
   type SettlementBatchInput, type VerifiedAuthorityCut, type VerifiedClaim,
 } from '@chronolog-ledger/core'
@@ -21,6 +22,8 @@ export interface AuthorityUpdate {
   revokePrincipals?: readonly Bytes32[]
   revokeCaps?: readonly Bytes32[]
   sealPrograms?: readonly ProgramSeal[]
+  /** Self-sovereign domain declarations: lane, finality verifier, interpreter, writers, privacy. Immutable once made. */
+  declareDomains?: readonly DomainDeclaration[]
   /** Complete active grant set when supplied. */
   caps?: AuthoritySnapshot['caps']
 }
@@ -45,6 +48,7 @@ export class AuthorityHistory {
     snapshot: AuthoritySnapshot
     claim: VerifiedClaim
     seals: ReadonlyMap<string, Bytes32>
+    declarations: ReadonlyMap<string, DomainDeclaration>
   }>()
   constructor(private readonly logId: Bytes32, private readonly binding: CommitteeBinding) {}
 
@@ -53,6 +57,10 @@ export class AuthorityHistory {
   isSealed(height: bigint, binding: ProgramSeal) {
     const seal = this.entries.get(height)?.seals.get(binding.domainId)
     return !!seal && equalBytes(seal, digest(binding))
+  }
+  /** The declaration of `domainId` in force at `height`, if the authority domain has one. */
+  declaration(height: bigint, domainId: string): DomainDeclaration | undefined {
+    return structuredClone(this.entries.get(height)?.declarations.get(domainId))
   }
   claim(height: bigint) {
     const entry = this.entries.get(height)
@@ -89,8 +97,17 @@ export class AuthorityHistory {
       requireRule(!old || equalBytes(old, seal), 'BINDING_ALREADY_SEALED')
       seals.set(binding.domainId, seal)
     }
+    const declarations = new Map(this.entries.get(this.height)?.declarations)
+    for (const d of update.declareDomains ?? []) {
+      const problem = domainDeclarationProblem(d)
+      requireRule(!problem, 'DECLARATION_INVALID:' + problem)
+      const old = declarations.get(d.domainId)
+      requireRule(!old || equalBytes(domainDeclarationHash(old), domainDeclarationHash(d)), 'DECLARATION_ALREADY_SEALED')
+      declarations.set(d.domainId, structuredClone(d))
+    }
     const byId = ([a]: [string, Bytes32], [b]: [string, Bytes32]) => a < b ? -1 : a > b ? 1 : 0
-    const registry = encode({ keys: [...keys].sort(byId), seals: [...seals].sort(byId),
+    const declared = [...declarations].map(([id, d]): [string, Bytes32] => [id, domainDeclarationHash(d)]).sort(byId)
+    const registry = encode({ keys: [...keys].sort(byId), seals: [...seals].sort(byId), declarations: declared,
       revokedPrincipals: [...revokedPrincipals].sort(), revokedCaps: [...revokedCaps].sort(), caps })
     const logId = this.logId, domainId = 'authority'
     const configHash = committeeConfigHash(this.binding.committee)
@@ -115,7 +132,7 @@ export class AuthorityHistory {
     const execution = { inputFrontierHash: inputFrontierHash(coverage), domainStateRoot: authorityRoot, statementFuelUsed: 1n }
     const claim = domainClaim({ coverage, execution, ...cert, programHash, configHash, bindingSealed: true, witness, verifiedAtMs })
     requireRule(height === this.height + 1n, 'AUTHORITY_CHAIN_MISMATCH')
-    this.entries.set(height, { snapshot: structuredClone(snapshot), claim, seals })
+    this.entries.set(height, { snapshot: structuredClone(snapshot), claim, seals, declarations })
     return structuredClone(cutOf(snapshot))
   }
 }

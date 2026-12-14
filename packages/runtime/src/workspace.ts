@@ -1,11 +1,11 @@
 import {
-  checkedUint, decodeLedgerCbor, equalBytes, evaluateLocalAcceptancePolicy,
+  checkedUint, committeeConfigHash, decodeLedgerCbor, equalBytes, fromHex, evaluateLocalAcceptancePolicy,
   exportId, exportPayloadDigest, fixedBytes, FoldInterruptedError, inputFrontierHash, sha256, toHex, verifyMLDSA65Sync,
   type AcceptancePolicy, type BatchInterruptionCursor, type Bytes32, type CertifiedExport,
   type CertifiedExportCore, type CertifiedFrontier, type CommitteeConfig, type ExecutionFrontier,
   type InputFrontier, type LocalPolicyContext, type OutboxRecord, type PolicyVerdict,
   type ReplayResult, type SettlementBatchInput, type SignatureVerifier, type VerifiedAuthorityCut,
-  type AnchorPolicy, type VerifiedClaim, type VerifiedFact, type VerifiedSettlementBatch,
+  type AnchorPolicy, type DomainDeclaration, type VerifiedClaim, type VerifiedFact, type VerifiedSettlementBatch,
 } from '@chronolog-ledger/core'
 import {
   checkProgram, checkpointDigest, commitBatch, DomainFoldEngine, ESCROW_V1_REF, LedgerState,
@@ -19,6 +19,7 @@ import {
 } from './certificates.js'
 import { closedAuthorityDependencies, domainClaim, type CheckpointBasis } from './claims.js'
 import { CollaborativeDomain, documentBytes, type AnchoredEdits } from './collaboration.js'
+import { CRL_INTERPRETER_SHA256 } from './wasm-interpreter.js'
 
 export interface WorkspaceOptions {
   logId: Bytes32
@@ -45,6 +46,19 @@ export interface LedgerOptions {
 export function ledgerProgramSeal({ genesis, contractHash }: LedgerOptions): ProgramSeal {
   return { domainId: genesis.domainId, contractHash: new Uint8Array(fixedBytes(contractHash)),
     programHash: new Uint8Array(ESCROW_V1_REF[1]), configHash: new Uint8Array(genesis.paramsRoot ?? digest([])) }
+}
+
+/** The declaration of a settled ledger domain: sequenced batches made final by its weighted BFT committee's QCs. */
+export function ledgerDeclaration({ genesis, committee }: LedgerOptions): DomainDeclaration {
+  return { domainId: genesis.domainId, lane: 'settled-sequence', finality: { kind: 'bft-qc', committee },
+    interpreter: { kind: 'crl', sha256: fromHex(CRL_INTERPRETER_SHA256) }, proofBackends: [],
+    writers: { kind: 'registered' }, privacy: { kind: 'public' } }
+}
+
+/** The declaration of a collaborative domain: authored order, made final by anchors from `policy`'s signers. */
+export function collaborativeDeclaration(domainId: string, policy: AnchorPolicy): DomainDeclaration {
+  return { domainId, lane: 'authored-order', finality: { kind: 'anchor-quorum', policy }, interpreter: null,
+    proofBackends: [], writers: { kind: 'registered' }, privacy: { kind: 'public' } }
 }
 
 export function outboxExportCore(record: OutboxRecord): CertifiedExportCore {
@@ -403,10 +417,22 @@ export class LedgerWorkspaceSession {
     return domain
   }
 
-  /** `policy` names the signers whose anchors make the domain's edits final (its genesis settlement). */
-  addCollaborativeDomain(domainId: string, policy: AnchorPolicy) {
+  /** The domain's declaration in the current authority state; a replica follows only declared domains. */
+  private declared(domainId: string) {
+    const declaration = this.authority.declaration(this.authority.height, domainId)
+    requireRule(declaration, 'DOMAIN_UNDECLARED')
+    return declaration
+  }
+  /**
+   * Follow a collaborative domain as the authority domain declares it. Its anchor policy names the
+   * signers whose anchors make edits final. A verifier this replica does not implement fails closed.
+   */
+  addCollaborativeDomain(domainId: string) {
     this.unused(domainId)
-    this.documents.set(domainId, new CollaborativeDomain(this.id, domainId, this.authority, policy, this.verify))
+    const { lane, finality } = this.declared(domainId)
+    requireRule(lane === 'authored-order', 'LANE_MISMATCH')
+    requireRule(finality.kind === 'anchor-quorum', 'FINALITY_VERIFIER_UNSUPPORTED')
+    this.documents.set(domainId, new CollaborativeDomain(this.id, domainId, this.authority, finality.policy, this.verify))
   }
   previewEdits(domainId: string, edits: readonly VerifiedFact[], observedAtMs: bigint, cut: VerifiedAuthorityCut) {
     return this.document(domainId).preview(edits, observedAtMs, cut)
@@ -425,6 +451,11 @@ export class LedgerWorkspaceSession {
     const { logId, domainId } = options.genesis
     this.unused(domainId)
     requireRule(equalBytes(logId, this.id), 'DOMAIN_MISMATCH')
+    const { lane, finality, interpreter } = this.declared(domainId)
+    requireRule(lane === 'settled-sequence', 'LANE_MISMATCH')
+    requireRule(finality.kind === 'bft-qc', 'FINALITY_VERIFIER_UNSUPPORTED')
+    requireRule(equalBytes(committeeConfigHash(finality.committee), committeeConfigHash(options.committee)), 'DECLARATION_MISMATCH')
+    requireRule(interpreter?.kind === 'crl' && toHex(interpreter.sha256) === CRL_INTERPRETER_SHA256, 'INTERPRETER_UNSUPPORTED')
     const domain = new LedgerDomain({ ...structuredClone(data), beforeFact, wasmInterpreter }, this.authority, this.verify)
     if (history) {
       const { checkpoint, batches, pruned } = structuredClone(history)

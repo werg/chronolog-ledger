@@ -3,7 +3,7 @@ import {
   committeeConfigHash, decodeLedgerCbor, decodeSettlementQC, encodeLedgerCbor, equalBytes,
   POLICY_COMMITTEE_ATTESTED, POLICY_FINAL_PREFIX, POLICY_DRAFT_LOCAL, POLICY_FOREIGN_EXPORT,
   settlementReadinessPreimage, toCbor, toHex, U64_MAX, verifyInputQC, verifySettlementQC,
-  verifyMLDSA65Sync, anchorPolicyHash, anchorPolicyOfCommittee, type CommitteeConfig, type SettlementQC,
+  verifyMLDSA65Sync, anchorPolicyOfCommittee, type CommitteeConfig, type SettlementQC,
 } from '@chronolog-ledger/core'
 import { decodeEscrowDatum } from '@chronolog-ledger/crl-ref'
 import {
@@ -88,12 +88,13 @@ describe('fixed committee settlement', () => {
     expect(verify({ ...qc, signatures: qc.signatures.slice(1) })).toEqual({ ok: false, code: 'qc:sig_count_mismatch' })
     expect(verify({ ...qc, signatures: [...qc.signatures].reverse() })).toEqual({ ok: false, code: 'qc:invalid_signature' })
     expect(run.optionB).toBe('committee-attested')
-    // The roster is a weighted committee anchor policy: [4, 1, 1, 1], accepting at weight 5 of 7.
+    // The escrow domain declares this roster's QCs as its finality verifier: [4, 1, 1, 1], deciding at weight 5 of 7.
+    expect(run.after.evidenceForDomain('escrow')?.verifiedOrdering.faultModel).toEqual({ kind: 'bft-qc',
+      committeeConfigHash: committeeConfigHash(pins.ledger.committee), quorumWeight: 5n, totalWeight: 7n })
+    // The same roster maps onto a weighted committee anchor policy, should a domain declare anchors instead.
     const policy = anchorPolicyOfCommittee(pins.ledger.committee)
     expect(policy).toMatchObject({ kind: 'committee', quorum: 5n })
     expect(policy.signers.map(m => m.weight).sort()).toEqual([1n, 1n, 1n, 4n])
-    expect(run.after.evidenceForDomain('escrow')?.verifiedOrdering.faultModel).toEqual({ kind: 'anchor-quorum',
-      policy: 'committee', policyHash: anchorPolicyHash(policy), quorumWeight: 5n, totalWeight: 7n })
   })
 
   it('does not count members, duplicate signatures, strangers, invalid votes or equivocations', () => {

@@ -3,17 +3,18 @@ import {
   asRecord, compareBytes, decodeLedgerCbor, encodeLedgerCbor, equalBytes, evaluateLocalAcceptancePolicy,
   expectTag, FoldInterruptedError, inputFrontierHash, isVerifiedClaim, POLICY_FINAL_CHECKPOINT_TRUSTED,
   POLICY_COMMITTEE_ATTESTED, POLICY_FINAL_PREFIX, POLICY_COLLAB_CONVERGED, POLICY_DRAFT_LOCAL,
-  notaryAnchorPolicy, POLICY_PARANOID_REPLAY, POLICY_SETTLED_EFFECT, sha256, toCbor, toHex, utf8, verifyCertifiedExport,
-  type IntentBody, type LocalPolicyContext, type VerifiedFact,
+  domainDeclarationHash, finalityVerifierRef, notaryAnchorPolicy, verifyMLDSA65Sync, POLICY_PARANOID_REPLAY, POLICY_SETTLED_EFFECT, sha256, toCbor, toHex, utf8, verifyCertifiedExport,
+  type DomainDeclaration, type IntentBody, type LocalPolicyContext, type VerifiedFact,
 } from '@chronolog-ledger/core'
 import { decodeEscrowDatum, programRef, UnitTy, type Program } from '@chronolog-ledger/crl-ref'
 import {
-  authorEdit, DurableEffectStore, LedgerEffectDispatcher, ledgerFact, ledgerProgramSeal, type EffectSnapshot,
+  authorEdit, collaborativeDeclaration, DurableEffectStore, LedgerEffectDispatcher, ledgerDeclaration, ledgerFact,
+  ledgerProgramSeal, LedgerWorkspaceSession, type EffectSnapshot,
 } from '@chronolog-ledger/runtime'
 import {
-  alice, AnchorBoard, anchorAndSync, bob, carolEnvironment, cash, COLLAB_SLACK_MS, committee, draftPurchase,
-  escrowIntent, funded, ledgerOptions, logId, outputRef, owners, quorum, release, runEscrowDemo, signCheckpoint,
-  signedFact, sync, usd, workspaceWithAuthority,
+  alice, AnchorBoard, anchorAndSync, bob, carolEnvironment, cash, COLLAB_SLACK_MS, collabPolicy, committee, draftPurchase,
+  escrowIntent, funded, key, ledgerOptions, logId, outputRef, owners, quorum, registry, release, runEscrowDemo,
+  signCheckpoint, signedFact, sync, usd, workspaceWithAuthority,
 } from './escrow-demo.js'
 
 const context: LocalPolicyContext = {
@@ -103,6 +104,48 @@ describe('Sharpest Minimal Core', () => {
     expect(() => f.workspace.advanceAuthority({ height: 2n, effectiveTimeMs: 200n,
       sealPrograms: [{ ...seal, programHash: sha256(utf8('replacement')) }] }, quorum)).toThrow('BINDING_ALREADY_SEALED')
     expect(f.workspace.authorityAt(2n)).toBeUndefined()
+  })
+
+  it('follows each domain only as the authority domain declares it, and fails closed otherwise', () => {
+    // Declared: the collaborative domain under owner anchors and the escrow domain under its BFT committee.
+    const f = funded()
+    const declared = f.workspace.authorityAt(1n)!
+    expect(declared.authorityHeight).toBe(1n)
+    // A declaration is immutable once sealed; re-stating it unchanged is accepted.
+    const collab = collaborativeDeclaration('collab', collabPolicy)
+    expect(() => f.workspace.advanceAuthority({ height: 2n, effectiveTimeMs: 200n,
+      declareDomains: [{ ...collab, finality: { kind: 'anchor-quorum', policy: notaryAnchorPolicy(toHex(key(9))) } }] }, quorum))
+      .toThrow('DECLARATION_ALREADY_SEALED')
+    expect(f.workspace.authorityAt(2n)).toBeUndefined()
+    expect(() => f.workspace.advanceAuthority({ height: 2n, effectiveTimeMs: 200n,
+      declareDomains: [{ ...collab, lane: 'eventual' as never, domainId: 'other' }] }, quorum)).toThrow('DECLARATION_INVALID:lane')
+    f.workspace.advanceAuthority({ height: 2n, effectiveTimeMs: 200n, declareDomains: [collab] }, quorum)
+
+    const replica = (declareDomains: DomainDeclaration[]) => {
+      const workspace = new LedgerWorkspaceSession({ logId, authorityCommittee: committee, verifySignature: verifyMLDSA65Sync })
+      workspace.advanceAuthority({ ...registry, sealPrograms: [ledgerProgramSeal(ledgerOptions())], declareDomains }, quorum)
+      return workspace
+    }
+    // Undeclared domains are not followed.
+    expect(() => replica([]).addCollaborativeDomain('collab')).toThrow('DOMAIN_UNDECLARED')
+    expect(() => replica([]).addLedgerDomain(ledgerOptions())).toThrow('DOMAIN_UNDECLARED')
+    // The lane and the verifier must match what the replica is asked to run.
+    expect(() => replica([{ ...collab, lane: 'settled-sequence' }]).addCollaborativeDomain('collab')).toThrow('LANE_MISMATCH')
+    const escrow = ledgerDeclaration(ledgerOptions())
+    expect(() => replica([{ ...escrow, finality: { kind: 'anchor-quorum', policy: collabPolicy } }])
+      .addLedgerDomain(ledgerOptions())).toThrow('FINALITY_VERIFIER_UNSUPPORTED')
+    const other = { ...committee, members: committee.members.slice(1) }
+    expect(() => replica([{ ...escrow, finality: { kind: 'bft-qc', committee: other } }])
+      .addLedgerDomain(ledgerOptions())).toThrow('DECLARATION_MISMATCH')
+    expect(() => replica([{ ...escrow, interpreter: { kind: 'crl', sha256: sha256(utf8('other interpreter')) } }])
+      .addLedgerDomain(ledgerOptions())).toThrow('INTERPRETER_UNSUPPORTED')
+    // A verifier this replica does not implement (zk validity here) fails closed rather than trusting the domain.
+    const zk = { ...collab, finality: { kind: 'zk-validity' as const, backendId: 'test', relationId: sha256(utf8('r')) } }
+    expect(() => replica([zk]).addCollaborativeDomain('collab')).toThrow('FINALITY_VERIFIER_UNSUPPORTED')
+    // The declaration commits into the authority root, so a different verifier gives a different root.
+    expect(replica([collab]).authorityAt(1n)!.authorityRoot).not.toEqual(replica([zk]).authorityAt(1n)!.authorityRoot)
+    expect(domainDeclarationHash(collab)).not.toEqual(domainDeclarationHash(zk))
+    expect(finalityVerifierRef(collab.finality)).not.toEqual(finalityVerifierRef(zk.finality))
   })
 
   it('orders ties by fact ID alone, deduplicates edits and refuses late edits under owner anchors', () => {

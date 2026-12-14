@@ -5,13 +5,13 @@ import {
   type SettlementQC, verifyMLDSA65Sync,
 } from '@chronolog-ledger/core'
 import {
-  authorEdit, decodeSettlementCborFrame, encodeSettlementCborFrame, ledgerProgramSeal, loadDefaultCrlInterpreter,
+  authorEdit, decodeSettlementCborFrame, encodeSettlementCborFrame, loadDefaultCrlInterpreter,
   Rejection, verifyCarolOffline, WeightedBftCommittee, type CommitteeGenesis, type CommitteeRuntime,
   type SettlementCborFrame,
 } from '@chronolog-ledger/runtime'
 import {
   bob, cash, committee as authorityCommittee, draftPurchase, escrowIntent, forgedRoot, key,
-  anchorAndSync, ledgerOptions, logId, outputRef, registry, release, sign, signedFact,
+  anchorAndSync, authorityGenesis, ledgerOptions, logId, outputRef, release, sign, signedFact,
 } from '../escrow-demo/escrow-demo.js'
 
 function ensure(condition: unknown, message: string): asserts condition {
@@ -31,13 +31,14 @@ export function roster(weights: readonly bigint[]): CommitteeConfig {
 }
 
 export function startCommittee(weights: readonly bigint[], wasmInterpreter?: CommitteeRuntime['wasmInterpreter']) {
-  const draft = draftPurchase()
-  const authority = draft.workspace.readView().certifiedFrontier('authority')!.inputCert
-  ensure(authority.kind === 'committee-quorum', 'missing registry QC')
   const { checkpointOwner, ...options } = ledgerOptions()
   const ledger = { ...options, committee: roster(weights) }
-  const pins: CommitteeGenesis = { ledger, authority: { committee: authorityCommittee,
-    update: { ...registry, sealPrograms: [ledgerProgramSeal(ledger)] } } }
+  // The authority domain declares the escrow domain as settled by this weighted BFT committee.
+  const draft = draftPurchase(true, ledger)
+  const update = authorityGenesis(true, undefined, ledger)
+  const authority = draft.workspace.readView().certifiedFrontier('authority')!.inputCert
+  ensure(authority.kind === 'committee-quorum', 'missing registry QC')
+  const pins: CommitteeGenesis = { ledger, authority: { committee: authorityCommittee, update } }
   const runtime = { verifySignature: verifyMLDSA65Sync, wasmInterpreter }
   const coordinator = new WeightedBftCommittee(pins, authority.quorumCertCbor, runtime)
   const init = escrowIntent(draft.agreement, cash(0), { kind: 'Init' })

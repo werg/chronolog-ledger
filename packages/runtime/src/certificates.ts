@@ -1,5 +1,5 @@
 import {
-  anchorFaultModel, anchorPolicyOfCommittee, committeeConfigHash, decodeSettlementQC, encodeLedgerCbor, encodeSignedBilateralAgreement,
+  committeeConfigHash, decodeSettlementQC, encodeLedgerCbor, encodeSignedBilateralAgreement,
   encodeTransitionIntent, equalBytes, executionAttestationPreimage, executionFrontierHash,
   checkedUint, fixedBytes, inputFrontierHash, settlementCommitPreimage, sha256, toCbor, verifyInputQC,
   validateCommitteeConfig, verifySettlementQC, type Bytes32, type CommitteeConfig, type ExecutionCertification,
@@ -71,7 +71,8 @@ export function certifyInput(f: SettlementBatchInput, source: CertificateSource,
   const result = verifyInputQC(f, raw, committee, verifySignature)
   if (!result.ok) throw new Rejection(result.code)
   const inputCert = { kind: 'committee-quorum', statementCbor: encode(f), quorumCertCbor: raw } satisfies InputCertification
-  const faultModel = anchorFaultModel(anchorPolicyOfCommittee(committee), result.signedWeight)
+  const faultModel = { kind: 'bft-qc' as const, committeeConfigHash: committeeConfigHash(committee),
+    quorumWeight: result.signedWeight, totalWeight: result.totalWeight }
   return { inputCert, faultModel }
 }
 

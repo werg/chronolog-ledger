@@ -11,7 +11,7 @@ import {
 } from '@chronolog-ledger/core'
 import { ESCROW_V1_REF } from '@chronolog-ledger/crl-ref'
 import {
-  authorEdit, DurableEffectStore, encodeQuorumCertificate, ledgerFact, ledgerProgramSeal, LedgerEffectDispatcher,
+  authorEdit, DurableEffectStore, encodeQuorumCertificate, ledgerFact, ledgerProgramSeal, ledgerDeclaration, collaborativeDeclaration, LedgerEffectDispatcher,
   LedgerWorkspaceSession, type LedgerHistory, type LedgerOptions, type QuorumSigner,
 } from '@chronolog-ledger/runtime'
 
@@ -109,12 +109,20 @@ export class AnchorBoard {
 const replicas = new WeakMap<LedgerWorkspaceSession, { board: AnchorBoard; edits: VerifiedFact[] }>()
 export const boardOf = (workspace: LedgerWorkspaceSession) => replicas.get(workspace)!.board
 
+/**
+ * The authority domain's first update: registered keys, the sealed escrow program, and each domain's
+ * declaration (escrow: settled by `ledger.committee`'s QCs; collab: authored order, final by `policy`'s anchors).
+ */
+export function authorityGenesis(sealed = true, policy: AnchorPolicy = collabPolicy, ledger = ledgerOptions()) {
+  return { ...registry, sealPrograms: sealed ? [ledgerProgramSeal(ledger)] : [],
+    declareDomains: [ledgerDeclaration(ledger), collaborativeDeclaration('collab', policy)] }
+}
+
 export function workspaceWithAuthority(certificate: Uint8Array | QuorumSigner = quorum, sealed = true, clock?: () => bigint,
-    board = new AnchorBoard(), policy: AnchorPolicy = collabPolicy) {
+    board = new AnchorBoard(), policy: AnchorPolicy = collabPolicy, ledger = ledgerOptions()) {
   const workspace = new LedgerWorkspaceSession({ logId, authorityCommittee: committee, verifySignature, clock })
-  const sealPrograms = sealed ? [ledgerProgramSeal(ledgerOptions())] : []
-  const cut = workspace.advanceAuthority({ ...registry, sealPrograms }, certificate)
-  workspace.addCollaborativeDomain('collab', policy)
+  const cut = workspace.advanceAuthority(authorityGenesis(sealed, policy, ledger), certificate)
+  workspace.addCollaborativeDomain('collab')
   replicas.set(workspace, { board, edits: [] })
   return { workspace, cut }
 }
@@ -136,10 +144,10 @@ export function anchorAndSync(workspace: LedgerWorkspaceSession, authorityCut: V
   return sync(workspace, authorityCut, edits)
 }
 
-export function draftPurchase(sealed = true) {
+export function draftPurchase(sealed = true, ledger = ledgerOptions()) {
   const board = new AnchorBoard()
-  const { workspace, cut } = workspaceWithAuthority(quorum, sealed, undefined, board)
-  const peer = workspaceWithAuthority(quorum, sealed, undefined, board).workspace
+  const { workspace, cut } = workspaceWithAuthority(quorum, sealed, undefined, board, collabPolicy, ledger)
+  const peer = workspaceWithAuthority(quorum, sealed, undefined, board, collabPolicy, ledger).workspace
   const a = authorEdit(logId, 'collab', alice, 120n, utf8('Purchase one desk for 100 TEST_USD.'))
   const b = authorEdit(logId, 'collab', bob, 120n, utf8('Delivery included.'))
   // Each draft shows at once, provisionally; nobody waits for finality.

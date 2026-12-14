@@ -678,10 +678,10 @@ export type SignatureVerifier = (publicKey: Bytes, message: Bytes, signature: By
 export type StabilityLevel = 'provisional' | 'membership' | 'prefix'
 
 /**
- * What a final ordering relies on. Every final cut comes from signers named in genesis under one
- * settlement policy (Chronolog anchor finality): a notary, the owners, or a weighted committee.
- * `quorumWeight` is the weight that decided; it is sound while faulty weight stays below
- * `2 * quorumWeight - totalWeight`.
+ * What a final ordering relies on: the finality verifier the domain declared in the authority domain.
+ * `anchor-quorum` is Chronolog anchor finality under a notary, owners or (weighted) committee policy;
+ * `bft-qc` is a weighted BFT committee's quorum certificate. `quorumWeight` is the weight that
+ * decided; either is sound while faulty weight stays below `2 * quorumWeight - totalWeight`.
  */
 export type FinalityFaultModel =
   | { readonly kind: 'none'; readonly revisable: true }
@@ -689,6 +689,12 @@ export type FinalityFaultModel =
       readonly kind: 'anchor-quorum'
       readonly policy: 'notary' | 'owners' | 'committee'
       readonly policyHash: Digest32
+      readonly quorumWeight: U64
+      readonly totalWeight: U64
+    }
+  | {
+      readonly kind: 'bft-qc'
+      readonly committeeConfigHash: Digest32
       readonly quorumWeight: U64
       readonly totalWeight: U64
     }

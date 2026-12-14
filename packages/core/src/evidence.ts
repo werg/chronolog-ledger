@@ -8,7 +8,6 @@ import {
 } from './sha256.js'
 import { checkedUint, U64_MAX } from './u256.js'
 import { verifyProllyProof } from './state-tree.js'
-import { anchorFaultModel, anchorPolicyOfCommittee } from './anchors.js'
 import {
   committeeConfigHash, decodeOutboxRecord, decodeVersionedObject, domainStateRoot, executionAttestationPreimage, executionFrontierHash,
   exportId, exportPayloadDigest, FoldInterruptedError, HostFaultError, inputFrontierHash,
@@ -310,7 +309,7 @@ export function evaluateClosedAdmissionPolicy(p: ClosedAcceptancePolicy, claim: 
 }
 
 const ordered: ClosedAcceptancePolicy = { kind: 'requireOrdering', allowedModes: ['settled-sequence'],
-  allowedFaultModels: ['anchor-quorum'], minStability: 'prefix', requireClosedEnvironment: true, requireProtectCertifiedPrefix: true }
+  allowedFaultModels: ['anchor-quorum', 'bft-qc'], minStability: 'prefix', requireClosedEnvironment: true, requireProtectCertifiedPrefix: true }
 const deps: ClosedAcceptancePolicy = { kind: 'requireDependenciesSatisfy', target: { kind: 'self', maxDepth: 8 } }
 const portable: ClosedAcceptancePolicy = { kind: 'requirePortableAvailability', allowed: ['claim-witness-complete', 'externally-retained'] }
 const independent: ClosedAcceptancePolicy = { kind: 'requireComputation', allowed: ['local-replay', 'validity-proven'], allowedSoundness: ['transparent-pq-128'] }
@@ -584,7 +583,8 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
         authorityHeight: f.authorityLink.authorityHeight, authorityRoot: f.authorityLink.authorityRoot,
         recoveryFence: 0n, protectCertifiedPrefix: true, closedEnvironment: f.closedEnvironment,
         stability: f.closedEnvironment ? 'prefix' : 'membership', halted: false,
-        faultModel: anchorFaultModel(anchorPolicyOfCommittee(env.committee), commit.signedWeight),
+        faultModel: { kind: 'bft-qc', committeeConfigHash: committeeConfigHash(env.committee),
+          quorumWeight: commit.signedWeight, totalWeight: commit.totalWeight },
       },
     }
     if (integrity(closed, env.policyContext, true)) return fail(code)
