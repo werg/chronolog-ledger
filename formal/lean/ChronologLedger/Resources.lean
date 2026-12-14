@@ -1,4 +1,5 @@
 import ChronologLedger.Frontiers
+import ChronologLedger.CrlEval
 
 namespace ChronologLedger
 
@@ -271,6 +272,39 @@ def EscrowRedeemer.encode : EscrowRedeemer → CborVal
   | .init => .array [.text "Init", fields [("_unit", .bool true)]]
   | .refund => .array [.text "Refund", fields [("_unit", .bool true)]]
   | .release both => .array [.text "Release", fields [("agreementSignedByBoth", .bool both)]]
+
+/-! The escrow datum and redeemer codecs. The kernel decodes them for the arbiter grant in
+    `authorize`; the escrow interpreter decodes them for the CRL context. -/
+
+def escrowDatumTy : CRL.Ty := .record [
+  ("agreementDigest", .bytes32), ("amount", .u256), ("arbiter", .option .bytes32),
+  ("buyer", .bytes32), ("deadlineMs", .u64), ("resourceId", .bytes32), ("seller", .bytes32)]
+
+def escrowRedeemerTy : CRL.Ty := .variant [("Init", CRL.unitTy), ("Refund", CRL.unitTy),
+  ("Release", .record [("agreementSignedByBoth", .bool)])]
+
+def parseDatum (v : CborVal) : Option EscrowDatum := do
+  guard (CRL.conforms escrowDatumTy v)
+  let .bytes digest ← v.field? "agreementDigest" | none
+  let .bytes buyer ← v.field? "buyer" | none
+  let .bytes seller ← v.field? "seller" | none
+  let .bytes res ← v.field? "resourceId" | none
+  let .bytes amt ← v.field? "amount" | none
+  let .uint deadline ← v.field? "deadlineMs" | none
+  let arb := match v.field? "arbiter" with
+    | some (.array [.uint 1, .bytes p]) => some p
+    | _ => none
+  return ⟨digest, buyer, seller, arb, res, ← bytesToU256 amt, deadline⟩
+
+def parseAction (v : CborVal) : Option EscrowRedeemer := do
+  guard (CRL.conforms escrowRedeemerTy v)
+  match v with
+  | .array [.text "Init", _] => return .init
+  | .array [.text "Refund", _] => return .refund
+  | .array [.text "Release", x] =>
+    let some (.bool b) := x.field? "agreementSignedByBoth" | none
+    return .release b
+  | _ => none
 
 structure OutboxRecord where
   effectId : Digest32
@@ -607,7 +641,40 @@ private def checkCap (f : Frozen) (o : VersionedObject) (cap : CapabilityPayload
   let some left := checkedU256 (remaining.val - used) | throw "capability:quantitative_exceeded"
   return some { cap with quantitativeCap := some (left, limit) }
 
-private def authorize (f : Frozen) (sigs : List ByteArray) : Result (List (ObjectId × CapabilityPayload)) := do
+def arbiterTag : ByteArray := "scope:arbiter".toUTF8
+
+/-- A scoped ReleaseCap can establish the arbiter capability for one escrow Release. It cannot
+    supply the arbiter's signature or the bilateral agreement. The upgrade applies when the
+    only input is predicate-guarded and its input-0 redeemer decodes as `Release`; the datum
+    names an arbiter who signs while the buyer does not, and the batch does not already grant
+    `(arbiter, "scope:arbiter")`. The grant is the first ReleaseCap in input-then-reference order
+    owned by the arbiter whose target and agreement bindings are absent or match. It returns
+    the granting cap, the arbiter, and the amount exercised against the cap. -/
+def arbiterGrant (f : Frozen) (caps : List (VersionedObject × CapabilityPayload)) :
+    Result (Option (CapabilityPayload × PrincipalId × Nat)) := do
+  let b := f.body
+  let [escrow] := f.inputs | return none
+  match escrow.ownership with
+  | .ownedByPredicate .. | .sharedByPredicate .. => pure ()
+  | _ => return none
+  let some r := b.redeemersByTarget.find? (·.target == .input 0) | return none
+  let some action := (decodeLedgerCbor r.redeemer).toOption.bind parseAction
+    | throw "predicate:bad_redeemer"
+  let .release _ := action | return none
+  let some d := (decodeLedgerCbor escrow.datum).toOption.bind parseDatum | throw "predicate:bad_datum"
+  let some arb := d.arbiter | return none
+  unless b.requiredSigners.contains arb && !b.requiredSigners.contains d.buyer &&
+      !f.batch.caps.contains (arb, arbiterTag) do return none
+  let grant := caps.find? fun (o, cap) => match cap.spec with
+    | .release target agreement => o.ownership == .ownedByPrincipal arb &&
+        target.all (· == escrow.ref.objectId) && agreement.all (· == d.agreementDigest)
+    | _ => false
+  return grant.map fun (_, cap) => (cap, arb, d.amount.val)
+
+/-- Returns the residual capabilities of consumed caps and the extra `(principal, tag)` caps the
+    transition's predicates see. -/
+private def authorize (f : Frozen) (sigs : List ByteArray) :
+    Result (List (ObjectId × CapabilityPayload) × Table) := do
   let c := f.batch
   let b := f.body
   if b.authorityHeight != c.authority.authorityHeight then throw "AUTHORITY_CUT_MISMATCH"
@@ -638,6 +705,8 @@ private def authorize (f : Frozen) (sigs : List ByteArray) : Result (List (Objec
       | _, _ => false
     unless valid do throw "capability:scope_violation"
     uses := (cap.capId, d.entry.fungibleAmount.val) :: uses
+  let grant ← arbiterGrant f caps
+  if let some (cap, _, amount) := grant then uses := (cap.capId, amount) :: uses
   let mut residuals : List (ObjectId × CapabilityPayload) := []
   for (o, cap) in caps do
     let used := ((uses.filter (·.1 == cap.capId)).map Prod.snd).sum
@@ -645,19 +714,25 @@ private def authorize (f : Frozen) (sigs : List ByteArray) : Result (List (Objec
       let residual ← checkCap f o cap used
       if b.consumedInputs.contains o.ref then
         if let some r := residual then residuals := (o.ref.objectId, r) :: residuals
-  return residuals
+  return (residuals, (grant.map fun (_, arb, _) => (arb, arbiterTag)).toList)
 
 structure CheckedTransition where
   frozen : Frozen
   supply : List SupplyRecord
   residuals : List (ObjectId × CapabilityPayload)
+  /-- Caps established during authorization (the arbiter grant), appended to the batch caps. -/
+  grantedCaps : Table := []
+
+/-- The frozen view the predicates run on: the batch caps extended by the granted caps. -/
+def CheckedTransition.invocation (t : CheckedTransition) : Frozen :=
+  { t.frozen with batch := { t.frozen.batch with caps := t.frozen.batch.caps ++ t.grantedCaps } }
 
 def prepareTransition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (p : Prepared) :
     Result CheckedTransition := do
   let f ← loadObjects c s tx.body p
-  let residuals ← authorize f tx.signatures
+  let (residuals, granted) ← authorize f tx.signatures
   let supply ← updateSupply s f
-  return ⟨f, supply, residuals⟩
+  return ⟨f, supply, residuals, granted⟩
 
 def requiredPredicates (s : LedgerState) (f : Frozen) : List (PredicateTarget × Digest32) :=
   let ins := f.inputs.zipIdx.filterMap fun (o, i) => match o.ownership with
@@ -763,7 +838,7 @@ def finishTransition (run : PredicateInterpreter) (s : LedgerState) (t : Checked
     match checkTargets required f.body.redeemersByTarget with
     | .error e => (0, .error e)
     | .ok () =>
-      match runPredicates run f 0 [] (required.zip f.body.redeemersByTarget) with
+      match runPredicates run t.invocation 0 [] (required.zip f.body.redeemersByTarget) with
       | (n, .error e) => (n, .error e)
       | (n, .ok effects) => (n, commit s t effects)
 

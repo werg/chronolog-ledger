@@ -187,7 +187,7 @@ theorem accepted_parts (run : PredicateInterpreter) (c : BatchContext) (s next :
     (accepted : transition run c s tx = .accepted next fl fuel) :
     ∃ p t, precheck c s tx = .ok p ∧ prepareTransition c s tx p = .ok t ∧
       checkTargets (requiredPredicates s t.frozen) t.frozen.body.redeemersByTarget = .ok () ∧
-      ∃ n effects, runPredicates run t.frozen 0 []
+      ∃ n effects, runPredicates run t.invocation 0 []
           ((requiredPredicates s t.frozen).zip t.frozen.body.redeemersByTarget) = (n, .ok effects) ∧
         commit s t effects = .ok next := by
   unfold transition at accepted
@@ -510,6 +510,11 @@ theorem escrow_spend_sound (pinned : Digest32) (c : BatchContext) (s next : Ledg
   obtain ⟨hpin, ctx, d, a, id, e, hctx, he, haccept, halloc⟩ := escrowInterpreter_ok _ _ _ _ _ hx
   obtain ⟨o2, _, _, _, ho2, _, hdec, hpd, hdecw, hpa, htarget, htime, hcc, _⟩ :=
     contextFor_input _ _ i ctx d a id hrt hctx
+  -- The predicates run on the batch extended by the granted caps; inputs, body and time are those
+  -- of the loaded transition.
+  change t.frozen.inputs[i]? = some o2 at ho2
+  change ctx.effectiveTimeMs = t.frozen.batch.effectiveTimeMs at htime
+  change escrowAllocation t.frozen.body d ctx.effectiveTimeMs id a = .ok x at halloc
   rw [ho'] at ho2
   cases ho2
   rw [hbody, htime, hbatch] at halloc

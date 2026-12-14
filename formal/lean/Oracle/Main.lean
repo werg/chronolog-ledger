@@ -277,6 +277,63 @@ def escrowCheck (action : String) (now deadline : Nat) (options : List String) :
   let old ← ledgerTopicDigest (← topicState pre)
   return [("before", hx old), ("txId", hx (← txId tx.body))] ++ (← resultFields post)
 
+/-! Arbiter release through a ReleaseCap (`authorize`'s arbiter grant). Carol arbitrates;
+    the cap object at `fixed 70` is a read-only reference owned by her. -/
+
+def carol := principalId (key 3)
+def releaseCapRef : ObjectRef := ⟨fixed 70, 0⟩
+
+def arbiterAgreement : Result SignedBilateralAgreement := do
+  let core : BilateralAgreementCore := ⟨sha256 "doc_v1".toUTF8, none, alice, bob, some carol,
+    logId, "escrow", 1, usd, hundred, 500⟩
+  let id ← agreementDigest core
+  return ⟨core, id, fixtureSignature (key 1) id, fixtureSignature (key 2) id⟩
+
+def releaseCap (target agreement : Root) (quantity : Option (U256 × U256)) : CapabilityPayload :=
+  { capId := fixed 71, spec := .release target agreement, quantitativeCap := quantity,
+    authorityLogId := logId, revocationKey := fixed 72, minAuthorityHeight := 1 }
+
+def signAs (b : IntentBody) : Result TransitionIntent := do
+  let msg := sigPayload b.logId b.domainId (← txId b)
+  let keyOf := fun p => if p == alice then key 1 else if p == bob then key 2 else key 3
+  return ⟨b, b.requiredSigners.map fun p => fixtureSignature (keyOf p) msg⟩
+
+/-- Cases: `granted` (cap bound to this escrow and agreement), `unbound` (no bindings),
+    `no-cap`, `other-target`, `other-agreement`, `quantitative` (a 50-unit quantitative cap),
+    `buyer` and `buyer-quantitative` (the buyer also signs, so no grant applies). -/
+def arbiterCheck (name : String) : Result JsonFields := do
+  let a ← arbiterAgreement
+  let s ← genesis a
+  let c := { config a 200 with keys := [(alice, key 1), (bob, key 2), (carol, key 3)] }
+  let init ← fund a
+  let funded ← requireAccepted (transition runPredicate c s init)
+  let escrow ← firstRef init
+  let fifty : U256 := ⟨50, by decide⟩
+  let cap ← match name with
+    | "granted" | "buyer" => pure (some (releaseCap (some escrow.objectId) (some a.agreementDigest) none))
+    | "unbound" => pure (some (releaseCap none none none))
+    | "no-cap" => pure none
+    | "other-target" => pure (some (releaseCap (some (fixed 77)) none none))
+    | "other-agreement" => pure (some (releaseCap none (some (fixed 78)) none))
+    | "quantitative" | "buyer-quantitative" => pure (some (releaseCap none none (some (fifty, fifty))))
+    | _ => throw "invalid_case"
+  let capObject : VersionedObject := {
+    ref := releaseCapRef, domainId := "escrow", ownership := .ownedByPrincipal carol, resources := [],
+    datum := ByteArray.empty.push 0xf6, capability := cap, originLogId := logId,
+    originDomainId := "escrow", createdTxId := fixed 0 }
+  let pre := if cap.isSome then { funded with objects := capObject :: funded.objects } else funded
+  let buyerSigns := name == "buyer" || name == "buyer-quantitative"
+  let signers := ([carol] ++ if buyerSigns then [alice] else []).mergeSort (fun x y => !bytesLT y x)
+  let data ← encodeLedgerCbor (EscrowRedeemer.release true).encode
+  let tx ← signAs { body escrow [output (.ownedByPrincipal bob) hundred] with
+    requiredSigners := signers
+    readOnlyRefs := [.object agreementRef] ++ (if cap.isSome then [.object releaseCapRef] else [])
+    redeemersByTarget := [⟨.input 0, data, 20000⟩]
+    declaredBounds := { maxFuel := 20000 } }
+  let ctx := { c with height := 2, effectiveTimeMs := 300, factId := fixed 17 }
+  return [("case", quote name), ("carol", hx carol), ("txId", hx (← txId tx.body))] ++
+    (← resultFields (transition runPredicate ctx pre tx))
+
 def fact (tx : TransitionIntent) (authorTime : Nat) (nodes : List Digest32 := []) :
     Result (VerifiedFact TransitionIntent) := do
   let raw ← encodeLedgerCbor (.array [encodeIntentBody tx.body, byteStrings tx.signatures])
@@ -541,6 +598,7 @@ def command (args : List String) : Result (List String) := do
       | "refund" => "Refund"
       | _ => ""
     return [json (← escrowCheck name (← number now) (← number deadline) opts)]
+  | ["arbiter-check", name] => return [json (← arbiterCheck name)]
   | ["weighted-qc"] =>
     return [json [("bitmaps", json (([14,1,3,19] : List Nat).map fun b =>
       (hex (ByteArray.empty.push b.toUInt8), json (qcFields [4,1,1,1] [b]))))]]

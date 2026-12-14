@@ -1,0 +1,154 @@
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { describe, expect, it } from 'vitest'
+import {
+  agreementDigest, encodeEscrowRedeemer, encodeLedgerCbor, equalBytes, nil, principalId, sha256, sigPayload, toHex, txId,
+  type BilateralAgreementCore, type CapabilityPayload, type IntentBody, type ObjectRef, type SignedBilateralAgreement,
+  type TransitionIntent, type VersionedObject,
+} from '@chronolog-ledger/core'
+import {
+  executeTransition, genesisState, LedgerState, materializeOutputs, type BatchContext, type TransitionResult,
+} from '@chronolog-ledger/ledger-program'
+import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from '@chronolog-ledger/runtime'
+import {
+  ALICE, ALICE_PK, AGREEMENT_REF, BOB, BOB_PK, fixed, fixtureSign, key, LOG_ID, USD, batchContext, ledgerGenesis, makeFund,
+} from './ledger-fixtures.js'
+
+/**
+ * The arbiter grant in `authorize` (packages/ledger-program/src/kernel.ts; Lean `arbiterGrant` in
+ * formal/lean/ChronologLedger/Resources.lean): a ReleaseCap owned by the escrow's arbiter establishes
+ * `(arbiter, "scope:arbiter")` for one Release, which escrow_v1's arbiter branch checks with
+ * `ctx.hasCap`. Three engines decide each case: the Lean oracle (`crl-oracle arbiter-check <case>`)
+ * and the kernel with the reference CRL evaluator and with the pinned wasm interpreter. They agree on
+ * the outcome and the exact code.
+ *
+ * Carol (fixture key 3) arbitrates. The ReleaseCap is a read-only reference: an escrow spend has one
+ * input, so a quantitative ReleaseCap, which must be consumed, refuses with
+ * `capability:missing_consumed_cap` whatever its remaining amount.
+ */
+const ORACLE_BIN = fileURLToPath(new URL('../formal/lean/.lake/build/bin/crl-oracle', import.meta.url))
+type LeanRow = { case: string; carol: string; accepted: boolean; code: string; effects: string[] }
+const leanCase = (name: string): LeanRow =>
+  JSON.parse(execFileSync(ORACLE_BIN, ['arbiter-check', name], { encoding: 'utf8' }).trim())
+
+const binary = new Uint8Array(readFileSync(new URL('../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)))
+const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
+
+const CAROL_PK = key(3)
+const CAROL = principalId(CAROL_PK)
+const KEYS = new Map([[ALICE, ALICE_PK], [BOB, BOB_PK], [CAROL, CAROL_PK]].map(([p, k]) => [toHex(p!), k!]))
+const CAP_REF: ObjectRef = { objectId: fixed(70), version: 0n }
+
+/** The Lean oracle's `arbiterAgreement`: `makeAgreement(500n)` with Carol as arbiter. */
+function arbiterAgreement(): SignedBilateralAgreement {
+  const core: BilateralAgreementCore = {
+    documentDigest: sha256(new TextEncoder().encode('doc_v1')), documentRef: null, buyer: ALICE, seller: BOB,
+    arbiter: CAROL, targetLogId: LOG_ID, targetDomainId: 'escrow', authorityHeight: 1n, resourceId: USD, amount: 100n,
+    deadlineMs: 500n,
+  }
+  const digest = agreementDigest(core)
+  return { core, agreementDigest: digest, buyerSig: fixtureSign(ALICE_PK, digest), sellerSig: fixtureSign(BOB_PK, digest) }
+}
+const agreement = arbiterAgreement()
+const init = makeFund(agreement)
+const escrowRef: ObjectRef = { objectId: materializeOutputs(init.body)[0]!.objectId, version: 0n }
+
+function releaseCap(target: Uint8Array | null, bound: Uint8Array | null, quantity: bigint | null): CapabilityPayload {
+  return {
+    capId: fixed(71), spec: { kind: 'ReleaseCap', targetObjectId: target, boundAgreementDigest: bound },
+    quantitativeCap: quantity === null ? null : { remaining: quantity, maxPerTx: quantity },
+    temporalBound: { validFromHeight: null, expiresAtHeight: null, expiresAtAuthorityHeight: null },
+    revocationAnchor: { authorityLogId: LOG_ID, revocationKey: fixed(72), minAuthorityHeight: 1n },
+    delegationDepth: 0,
+  }
+}
+
+interface Case { name: string; cap: CapabilityPayload | null; buyerSigns?: boolean; code: string }
+const CASES: Case[] = [
+  { name: 'granted', cap: releaseCap(escrowRef.objectId, agreement.agreementDigest, null), code: 'accepted' },
+  { name: 'unbound', cap: releaseCap(null, null, null), code: 'accepted' },
+  { name: 'no-cap', cap: null, code: 'escrow:release_unauthorized' },
+  { name: 'other-target', cap: releaseCap(fixed(77), null, null), code: 'escrow:release_unauthorized' },
+  { name: 'other-agreement', cap: releaseCap(null, fixed(78), null), code: 'escrow:release_unauthorized' },
+  { name: 'quantitative', cap: releaseCap(null, null, 50n), code: 'capability:missing_consumed_cap' },
+  // The buyer's signature takes escrow_v1's buyer branch, and no grant applies: the quantitative cap
+  // is never exercised.
+  { name: 'buyer', cap: releaseCap(escrowRef.objectId, agreement.agreementDigest, null), buyerSigns: true, code: 'accepted' },
+  { name: 'buyer-quantitative', cap: releaseCap(null, null, 50n), buyerSigns: true, code: 'accepted' },
+]
+
+function capObject(cap: CapabilityPayload): VersionedObject {
+  return {
+    objectId: CAP_REF.objectId, version: 0n, domainId: 'escrow', ownership: { kind: 'ownedByPrincipal', principalId: CAROL },
+    resources: [], datum: encodeLedgerCbor(nil), capability: cap,
+    provenance: { originLogId: LOG_ID, originDomainId: 'escrow', createdTxId: fixed(0) },
+  }
+}
+function sign(body: IntentBody): TransitionIntent {
+  const msg = sigPayload(body.logId, body.domainId, txId(body))
+  return { body, signatures: body.requiredSigners.map(p => fixtureSign(KEYS.get(toHex(p))!, msg)) }
+}
+/** The oracle's arbiter Release: Carol (and the buyer, if asked) signs `Release { agreementSignedByBoth: true }`. */
+function arbiterRelease(c: Case): TransitionIntent {
+  const signers = c.buyerSigns ? [ALICE, CAROL] : [CAROL]
+  signers.sort((a, b) => toHex(a).localeCompare(toHex(b)))
+  return sign({
+    logId: LOG_ID, domainId: 'escrow', authorityHeight: 1n, commandId: null, requiredSigners: signers,
+    consumedInputs: [escrowRef],
+    readOnlyRefs: [{ kind: 'object', objectRef: AGREEMENT_REF }, ...(c.cap ? [{ kind: 'object' as const, objectRef: CAP_REF }] : [])],
+    proposedOutputs: [{ identity: { kind: 'fresh' }, ownership: { kind: 'ownedByPrincipal', principalId: BOB },
+      resources: [{ resourceId: USD, fungibleAmount: 100n }], datum: encodeLedgerCbor(nil), capability: null }],
+    resourceDeltas: [],
+    redeemersByTarget: [{ target: { kind: 'input', index: 0 },
+      redeemer: encodeLedgerCbor(encodeEscrowRedeemer({ kind: 'Release', agreementSignedByBoth: true })), fuelLimit: 20000n }],
+    declaredBounds: { maxFuel: 20000n, maxOutputs: 32, maxDatumBytes: 4096, validFromHeight: null, validUntilHeight: null },
+  })
+}
+
+const context = (time: bigint, height: bigint, factId: number, wasmInterpreter?: BatchContext['wasmInterpreter']) => batchContext({
+  height, factId: fixed(factId), effectiveTimeMs: time, agreements: [agreement],
+  authority: { authorityHeight: 1n, keys: KEYS, revokedPrincipals: new Set(), revokedCaps: new Set(), caps: [] },
+  ...(wasmInterpreter ? { wasmInterpreter } : {}),
+})
+function accepted(r: TransitionResult): LedgerState {
+  if (!r.ok) throw new Error(r.code)
+  return r.state
+}
+function funded(cap: CapabilityPayload | null): LedgerState {
+  const g = ledgerGenesis(agreement)
+  const genesis = new LedgerState(LOG_ID, 'escrow', genesisState({ ...g, objects: [...g.objects!, ...(cap ? [capObject(cap)] : [])] }))
+  return accepted(executeTransition(genesis, init, context(200n, 1n, 16)))
+}
+function kernel(c: Case, wasmInterpreter?: BatchContext['wasmInterpreter']) {
+  const r = executeTransition(funded(c.cap), arbiterRelease(c), context(300n, 2n, 17, wasmInterpreter))
+  return { code: r.ok ? 'accepted' : r.code, effects: r.ok ? r.effects.map(e => e.topic) : [] }
+}
+
+describe('arbiter release through a ReleaseCap: Lean oracle, kernel (reference and wasm CRL)', () => {
+  it('names the same arbiter and cases as the oracle', () => {
+    // Transaction ids are not compared: the oracle's intent encoding differs from the kernel's for
+    // every escrow transition (GV-09's escrow object id already differs), which the parity suites
+    // also leave uncompared.
+    for (const c of CASES) expect(leanCase(c.name), c.name).toMatchObject({ case: c.name, carol: toHex(CAROL) })
+  })
+
+  it('decides every case alike, in outcome, exact code and effects', () => {
+    for (const c of CASES) {
+      const lean = leanCase(c.name), reference = kernel(c), viaWasm = kernel(c, wasm)
+      expect({ name: c.name, lean: lean.code, reference: reference.code, wasm: viaWasm.code })
+        .toEqual({ name: c.name, lean: c.code, reference: c.code, wasm: c.code })
+      expect(lean.accepted, c.name).toBe(c.code === 'accepted')
+      expect(reference.effects, c.name).toEqual(lean.effects)
+      expect(viaWasm.effects, c.name).toEqual(lean.effects)
+      if (c.code === 'accepted') expect(lean.effects, c.name).toEqual(['escrow.released'])
+    }
+  })
+
+  it('accepts only through the grant: without the arbiter\'s cap the same Release is refused', () => {
+    const granted = CASES.find(c => c.name === 'granted')!
+    expect(kernel(granted).code).toBe('accepted')
+    expect(kernel({ ...granted, cap: null }).code).toBe('escrow:release_unauthorized')
+    expect(equalBytes(CAROL, ALICE) || equalBytes(CAROL, BOB)).toBe(false)
+  })
+})

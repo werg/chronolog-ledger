@@ -5,13 +5,6 @@ namespace ChronologLedger
 
 open CRL
 
-def escrowDatumTy : Ty := .record [
-  ("agreementDigest", .bytes32), ("amount", .u256), ("arbiter", .option .bytes32),
-  ("buyer", .bytes32), ("deadlineMs", .u64), ("resourceId", .bytes32), ("seller", .bytes32)]
-
-def escrowRedeemerTy : Ty := .variant [("Init", unitTy), ("Refund", unitTy),
-  ("Release", .record [("agreementSignedByBoth", .bool)])]
-
 def agreementTy : Ty := .record [
   ("agreementDigest", .bytes32), ("amount", .u256), ("arbiter", .option .bytes32),
   ("buyer", .bytes32), ("deadlineMs", .u64), ("domainIdHash", .bytes32), ("logId", .bytes32),
@@ -112,29 +105,6 @@ private def deltaView (d : ResourceDelta) : Val := fields [
   ("amount", amountBytes d.entry.fungibleAmount), ("authorizingCapObjectId", .bytes d.authorizingCapRef.objectId),
   ("direction", variantVal (if d.direction == .mint then "Mint" else "Burn") unitVal),
   ("resourceId", .bytes d.entry.resourceId)]
-
-def parseDatum (v : Val) : Option EscrowDatum := do
-  guard (conforms escrowDatumTy v)
-  let .bytes digest ← v.field? "agreementDigest" | none
-  let .bytes buyer ← v.field? "buyer" | none
-  let .bytes seller ← v.field? "seller" | none
-  let .bytes res ← v.field? "resourceId" | none
-  let .bytes amt ← v.field? "amount" | none
-  let .uint deadline ← v.field? "deadlineMs" | none
-  let arb := match v.field? "arbiter" with
-    | some (.array [.uint 1, .bytes p]) => some p
-    | _ => none
-  return ⟨digest, buyer, seller, arb, res, ← bytesToU256 amt, deadline⟩
-
-def parseAction (v : Val) : Option EscrowRedeemer := do
-  guard (conforms escrowRedeemerTy v)
-  match v with
-  | .array [.text "Init", _] => return .init
-  | .array [.text "Refund", _] => return .refund
-  | .array [.text "Release", x] =>
-    let some (.bool b) := x.field? "agreementSignedByBoth" | none
-    return .release b
-  | _ => none
 
 def contextFor (f : Frozen) (r : TargetedRedeemer) :
     Result (TransitionContext × EscrowDatum × EscrowRedeemer × ObjectId) := do
