@@ -162,8 +162,7 @@ export type ExecutionCertification =
     }
   | {
       readonly kind: 'committee-exec-cert'
-      readonly atInputHeight: U64
-      readonly signedAtHeight: U64
+      readonly executedThroughMs: U64
       readonly quorumCertCbor: Uint8Array
     }
   | {
@@ -201,9 +200,6 @@ export type DomainOrderingMode =
   | 'authored-crdt'
   | 'settled-sequence'
   | 'causal-object'
-export type PrefixProtectionMode =
-  | 'none'
-  | 'all-certified-prefixes'
 
 
 
@@ -458,7 +454,7 @@ export interface CommitteeConfig {
 }
 export interface SettlementQC {
   readonly format: 'chronolog-settlement-qc/v1'
-  readonly qcKind: 'commit' | 'readiness' | 'execution'
+  readonly qcKind: 'commit' | 'execution'
   readonly committeeConfigHash: Bytes32
   readonly signerBitmap: Uint8Array
   readonly signatures: readonly Uint8Array[]
@@ -489,22 +485,10 @@ export interface CommitSignable {
   readonly domainId: string
   readonly contractHash: Bytes32
   readonly committeeConfigHash: Bytes32
-  readonly epoch: U64
-  readonly height: U64
+  readonly finalThroughMs: U64
   readonly statementHash: Bytes32
   readonly inputFrontierHash: Bytes32
   readonly predecessorHash: Bytes32 | null
-}
-
-export interface ReadinessSignable {
-  readonly logId: Bytes32
-  readonly domainId: string
-  readonly predecessorContractHash: Bytes32
-  readonly successorContractHash: Bytes32
-  readonly successorCommitteeConfigHash: Bytes32
-  readonly successorEpoch: U64
-  readonly activationHeight: U64
-  readonly transitionStatementHash: Bytes32
 }
 
 export interface ExecutionSignable {
@@ -512,15 +496,13 @@ export interface ExecutionSignable {
   readonly domainId: string
   readonly contractHash: Bytes32
   readonly committeeConfigHash: Bytes32
-  readonly epoch: U64
-  readonly atInputHeight: U64
-  readonly signedAtHeight: U64
+  readonly executedThroughMs: U64
   readonly executedInputFrontierHash: Bytes32
   readonly executionFrontierHash: Bytes32
   readonly domainStateRoot: Bytes32
 }
 
-export type SettlementSignable = CommitSignable | ReadinessSignable | ExecutionSignable
+export type SettlementSignable = CommitSignable | ExecutionSignable
 export type ExecutionQC = SettlementQC & { readonly qcKind: 'execution' }
 export type SignatureVerifier = (publicKey: Bytes, message: Bytes, signature: Bytes) => boolean
 
@@ -579,7 +561,6 @@ export interface ClaimSubject {
   readonly logId: Digest32
   readonly domainId: string
   readonly contractHash: Digest32 | null
-  readonly epoch: U64
   readonly programHash: Digest32
   readonly configHash: Digest32
   readonly bindingSealed: boolean
@@ -688,7 +669,6 @@ export interface ComputationBinding {
   readonly logId: Digest32
   readonly domainId: string
   readonly contractHash: Digest32 | null
-  readonly epoch: U64
   readonly programHash: Digest32
   readonly configHash: Digest32
   readonly inputFrontierHash: Digest32
@@ -721,7 +701,7 @@ export type ComputationFact =
       readonly committeeId: Digest32
       readonly attestedWeight: U64
       readonly totalWeight: U64
-      readonly signedAtHeight: U64
+      readonly executedThroughMs: U64
       readonly statementHash: Digest32
     }
   | {
@@ -756,13 +736,13 @@ export interface OrderingEvidence {
   readonly mode: DomainOrderingMode
   readonly faultModel: FinalityFaultModel
   readonly contractHash: Digest32 | null
-  readonly epoch: U64
   readonly height: U64 | null
+  /** The final cut (author time) the ordering covers, when the input has one. */
+  readonly throughMs: U64 | null
   readonly authorityHeight: U64
   readonly authorityRoot: Digest32
   readonly statementHash: Digest32 | null
   readonly recoveryFence: U64
-  readonly protectCertifiedPrefix: boolean
   readonly closedEnvironment: boolean
   readonly stability: StabilityLevel
   readonly halted: boolean
@@ -800,7 +780,8 @@ export interface LocalFreshnessObservation {
   readonly verifiedAtClockMs: U64
   readonly frontierObservedAtMs: U64 | null
   readonly observedFrontierHash: Digest32 | null
-  readonly observedHeight: U64 | null
+  /** The final cut (author time) observed at the frontier. */
+  readonly observedThroughMs: U64 | null
   readonly readBarrier?: ReadBarrierObservation
 }
 
@@ -808,9 +789,9 @@ export interface LocalObservations {
   readonly availabilityFacts: ReadonlySet<AvailabilityClaim>
   readonly availabilityDiagnostic: LocalAvailabilityDiagnostic
   readonly freshness: LocalFreshnessObservation
-  readonly localTrackerHalt: {
+  readonly localHalt: {
     readonly reason: 'equivocation' | 'takeover-conflict'
-    readonly detectedAtHeight: U64
+    readonly detectedAtMs: U64
   } | null
 }
 
@@ -940,7 +921,6 @@ export type ClosedAcceptancePolicy =
       readonly minAnchorQuorum?: U64
       readonly minStability?: StabilityLevel
       readonly requireClosedEnvironment?: boolean
-      readonly requireProtectCertifiedPrefix?: boolean
       readonly allowHalted?: boolean
     }
   | {
@@ -974,7 +954,7 @@ export type AcceptancePolicy =
       readonly maxAgeMs: U64
       readonly allowedFreshnessSources?: readonly Exclude<FreshnessSource, 'local-verification-only'>[]
       readonly requireReadBarrier?: boolean
-      readonly maxHeightLag?: U64
+      readonly maxCutLagMs?: U64
     }
   | {
       readonly kind: 'requireDependenciesSatisfy'
@@ -1126,9 +1106,8 @@ export const agreementDigest = (a: BilateralAgreementCore) =>
 export const exportPayloadDigest = (p: CborVal) => prefixedHash('chronolog-ledger/export-payload/v1', encodeLedgerCbor(p))
 export const exportId = (c: CertifiedExportCore) => prefixedHash('chronolog-ledger/export-core/v1', encodeLedgerCbor(toCbor(c)))
 export const committeeConfigHash = (c: CommitteeConfig) => prefixedHash('chronolog-ledger/committee/v1', encodeLedgerCbor(toCbor(c)))
-export const settlementCommitPreimage = (s: CommitSignable) => prefixedHash('chronolog-ledger/qc-commit/v1', encodeLedgerCbor(toCbor(s)))
-export const settlementReadinessPreimage = (s: ReadinessSignable) => prefixedHash('chronolog-ledger/qc-readiness/v1', encodeLedgerCbor(toCbor(s)))
-export const executionAttestationPreimage = (s: ExecutionSignable) => prefixedHash('chronolog-ledger/qc-exec/v1', encodeLedgerCbor(toCbor(s)))
+export const settlementCommitPreimage = (s: CommitSignable) => prefixedHash('chronolog-ledger/qc-commit/v2', encodeLedgerCbor(toCbor(s)))
+export const executionAttestationPreimage = (s: ExecutionSignable) => prefixedHash('chronolog-ledger/qc-exec/v2', encodeLedgerCbor(toCbor(s)))
 export function requestKey(body: IntentBody): Bytes32 | null {
   return body.commandId === null ? null : prefixedHash('chronolog-ledger/request/v1', fixedBytes(body.logId),
     encodeUtf8LenPrefixed(body.domainId), encodeLedgerCbor(array(body.requiredSigners.map(bytes))), fixedBytes(body.commandId))

@@ -117,7 +117,7 @@ function copyStatement(s: LedgerStepStatement): LedgerStepStatement {
 
 /**
  * The evidence framework's `ComputationBinding` for a ledger step. A page log has no settlement
- * contract or epoch (`contractHash: null`, `epoch: 0`) and no settlement input frontier: the input
+ * contract (`contractHash: null`) and no settlement input frontier: the input
  * hash commits to the step's input instead (cut, fact, transaction, height and pre-state), and the
  * execution frontier to the post-state and statement fuel. The program hash commits to the
  * interpreter and predicate pins; no dependency is required.
@@ -127,7 +127,7 @@ export function ledgerStepBinding(statement: LedgerStepStatement): ComputationBi
   const inputFrontierHash = prefixedHash('chronolog-ledger/step-input/v1',
     encode([s.cut, s.factId, s.txId, s.height, s.preStateDigest]))
   return {
-    logId: s.logId, domainId: s.domainId, contractHash: null, epoch: 0n,
+    logId: s.logId, domainId: s.domainId, contractHash: null,
     programHash: prefixedHash('chronolog-ledger/step-programs/v1', encode([s.interpreterDigest, s.programRefs])),
     configHash: digest([]), inputFrontierHash,
     executionFrontierHash: executionFrontierHash({ inputFrontierHash, domainStateRoot: s.postStateDigest,

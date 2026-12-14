@@ -88,7 +88,6 @@ export interface CarolPins {
   readonly committee: CommitteeConfig
   /** The ledger binding's program hash (Chronolog's `BindRegister.programHash`): the contract the QC names. */
   readonly programHash: string
-  readonly epoch: bigint
 }
 
 /** Everything a member hands Carol: anchors, the domain's facts (id, author time), the checkpoint and the QC. */
@@ -110,10 +109,9 @@ export async function executionSignable(replica: LedgerSession, pins: CarolPins)
   const decided = decideAnchorFinality({ logId: pins.logId, domain: pins.domain, policy: pins.policy, statements: s.anchorStatements(pins.domain), facts })
   if (!decided.ok || decided.value.finalThroughMs !== final.cut.throughMs) return null
   const state = new LedgerState(fromHex(pins.logId), pins.domain, final.value as LedgerStateJson)
-  const height = BigInt(final.cut.throughMs)
   return { checkpoint: encodeCheckpointBundle(bundle), facts, signable: {
-    logId: fromHex(pins.logId), domainId: pins.domain, contractHash: fromHex(final.binding.programHash), epoch: pins.epoch,
-    committeeConfigHash: committeeConfigHash(pins.committee), atInputHeight: height, signedAtHeight: height,
+    logId: fromHex(pins.logId), domainId: pins.domain, contractHash: fromHex(final.binding.programHash),
+    committeeConfigHash: committeeConfigHash(pins.committee), executedThroughMs: BigInt(final.cut.throughMs),
     executedInputFrontierHash: cutHash(pins.logId, pins.domain, final.cut.throughMs, decided.value.finalFacts),
     executionFrontierHash: fromHex(bundle.stateRoot), domainStateRoot: ledgerStateDigest(state) } }
 }
@@ -134,7 +132,7 @@ export function verifyAttestedState(evidence: ExecutionEvidence, pins: CarolPins
     statements: evidence.statements, facts: evidence.facts })
   if (!decided.ok) return { ok: false, code: decided.code }
   const throughMs = decided.value.finalThroughMs
-  if (throughMs === null || BigInt(throughMs) !== s.atInputHeight ||
+  if (throughMs === null || BigInt(throughMs) !== s.executedThroughMs ||
       !equalBytes(cutHash(pins.logId, pins.domain, throughMs, decided.value.finalFacts), s.executedInputFrontierHash))
     return { ok: false, code: 'evidence:cut_mismatch' }
   let header
@@ -149,7 +147,7 @@ export function verifyAttestedState(evidence: ExecutionEvidence, pins: CarolPins
   let qc: SettlementQC
   try { qc = decodeSettlementQC(evidence.qc) } catch { return { ok: false, code: 'qc:malformed' } }
   const result = verifySettlementQC(s, qc, pins.committee, { logId: s.logId, domainId: pins.domain, contractHash: fromHex(pins.programHash),
-    epoch: pins.epoch, height: s.atInputHeight, signedAtHeight: s.atInputHeight })
+    throughMs: s.executedThroughMs })
   if (!result.ok) return result
   return { ok: true, signedWeight: result.signedWeight, totalWeight: result.totalWeight, throughMs, state: state.toJson() }
 }
@@ -172,7 +170,7 @@ export async function runCommitteeDemo(weights: readonly bigint[] = equalWeights
   await world.settle()
   for (const r of world.replicas) ensure(r.status(paid.factId) === 'final', 'payout not final')
   const binding = world.alice.session.bindings().find(b => b.domain === 'escrow' && b.topic === 'ledger')!
-  const pins: CarolPins = { logId: world.genesis.logId, domain: 'escrow', policy, committee, programHash: binding.programHash, epoch: 1n }
+  const pins: CarolPins = { logId: world.genesis.logId, domain: 'escrow', policy, committee, programHash: binding.programHash }
 
   // Each member derives the signable from its own replica; members whose view matches sign it.
   const views = await Promise.all(replicas.map(r => executionSignable(r, pins)))

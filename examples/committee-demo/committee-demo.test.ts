@@ -118,7 +118,7 @@ describe('the weighted settlement QC is offline evidence', () => {
     const third = U64_MAX / 3n
     const committee = roster([third, third, third])
     const s = { ...run.evidence.signable, committeeConfigHash: decodeSettlementQC(encodeQuorumCertificate(committee, 'execution', () => undefined)).committeeConfigHash }
-    const ctx = { logId: s.logId, domainId: s.domainId, contractHash: s.contractHash, epoch: s.epoch, height: s.atInputHeight }
+    const ctx = { logId: s.logId, domainId: s.domainId, contractHash: s.contractHash, throughMs: s.executedThroughMs }
     expect(verifySettlementQC(s, decodeSettlementQC(qcBy(committee, s, [0, 2])), committee, ctx)).toEqual({ ok: false, code: 'qc:insufficient_weight' })
     expect(verifySettlementQC(s, decodeSettlementQC(qcBy(committee, s, [0, 1, 2])), committee, ctx)).toMatchObject({ ok: true, totalWeight: U64_MAX })
   })

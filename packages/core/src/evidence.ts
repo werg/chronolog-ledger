@@ -11,7 +11,7 @@ import { verifyProllyProof } from './state-tree.js'
 import {
   committeeConfigHash, decodeOutboxRecord, decodeVersionedObject, domainStateRoot, executionAttestationPreimage, executionFrontierHash,
   exportId, exportPayloadDigest, HostFaultError, inputFrontierHash,
-  ledgerTopicDigest, settlementCommitPreimage, settlementReadinessPreimage, encodeExecutionFrontier,
+  ledgerTopicDigest, settlementCommitPreimage, encodeExecutionFrontier,
   type AcceptancePolicy, type AvailabilityClaim, type Bytes32, type CertifiedExport, type ClaimBundle,
   type ClosedAcceptancePolicy, type ClosedPolicyContext, type ClosedVerifiedClaim, type CommitteeConfig,
   type ComputationBinding, type ComputationFact, type ExecutionFrontier, type LocalObservations,
@@ -31,10 +31,8 @@ export interface QCContext {
   logId: Bytes32
   domainId: string
   contractHash: Bytes32
-  epoch: bigint
-  /** Commit height, activation height or executed input height respectively. */
-  height: bigint
-  signedAtHeight?: bigint
+  /** The final cut a commit QC certifies, or the executed cut an execution QC attests. */
+  throughMs: bigint
   verifySignature?: SignatureVerifier
 }
 type Failure = { ok: false; code: string }
@@ -71,15 +69,13 @@ export function verifySettlementQC(s: SettlementSignable, qc: SettlementQC, comm
     }
   }
   const config = committeeConfigHash(committee)
-  const ready = 'successorEpoch' in s, exec = 'atInputHeight' in s
-  if ('signerBitmap' in s || qc.qcKind !== (ready ? 'readiness' : exec ? 'execution' : 'commit')
+  const exec = 'executedThroughMs' in s
+  if ('signerBitmap' in s || qc.qcKind !== (exec ? 'execution' : 'commit')
     || !equalBytes(s.logId, ctx.logId) || s.domainId !== ctx.domainId
-    || !equalBytes(ready ? s.successorContractHash : s.contractHash, ctx.contractHash)
-    || (ready ? s.successorEpoch : s.epoch) !== ctx.epoch
-    || (ready ? s.activationHeight : exec ? s.atInputHeight : s.height) !== ctx.height
-    || (exec && (s.signedAtHeight < s.atInputHeight || (ctx.signedAtHeight !== undefined && s.signedAtHeight !== ctx.signedAtHeight)))
+    || !equalBytes(s.contractHash, ctx.contractHash)
+    || (exec ? s.executedThroughMs : s.finalThroughMs) !== ctx.throughMs
     || !equalBytes(qc.committeeConfigHash, config)
-    || !equalBytes(ready ? s.successorCommitteeConfigHash : s.committeeConfigHash, config)) return fail('qc:context_mismatch')
+    || !equalBytes(s.committeeConfigHash, config)) return fail('qc:context_mismatch')
   if (qc.signerBitmap.length !== Math.ceil(members.length / 8)) return fail('qc:bitmap_length')
   const tail = members.length % 8
   if (tail && qc.signerBitmap.at(-1)! >>> tail) return fail('qc:nonzero_bitmap_padding')
@@ -92,7 +88,7 @@ export function verifySettlementQC(s: SettlementSignable, qc: SettlementQC, comm
       if (v instanceof Uint8Array) fixedBytes(v)
       else if (typeof v === 'bigint') checkedUint(v)
     }
-    preimage = ready ? settlementReadinessPreimage(s) : exec ? executionAttestationPreimage(s) : settlementCommitPreimage(s)
+    preimage = exec ? executionAttestationPreimage(s) : settlementCommitPreimage(s)
   } catch { return fail('qc:context_mismatch') }
   const verify = ctx.verifySignature ?? verifyMLDSA65Sync
   for (const [k, i] of indices.entries()) {
@@ -107,9 +103,9 @@ const same = (a: unknown, b: unknown) => equalBytes(encoded(a), encoded(b))
 
 export function computationBinding(b: ClaimBundle): ComputationBinding {
   if (!b.execution) throw new TypeError('claim:execution_unverified')
-  const { logId, domainId, contractHash, epoch, programHash, configHash, stateOrValueRef } = b.subject
+  const { logId, domainId, contractHash, programHash, configHash, stateOrValueRef } = b.subject
   return {
-    logId, domainId, contractHash, epoch, programHash, configHash,
+    logId, domainId, contractHash, programHash, configHash,
     inputFrontierHash: inputFrontierHash(b.coverage), executionFrontierHash: executionFrontierHash(b.execution),
     claimedOutputDigest: stateOrValueRef.claimedOutputDigest,
     dependencyCommitmentsDigest: sha256(encoded(b.dependencyCommitments)),
@@ -124,7 +120,7 @@ function integrity(c: Claim, ctx: PolicyContext, root: boolean): string | undefi
   if (s.authorityHeight !== f.authorityLink.authorityHeight || !equalBytes(s.authorityRoot, f.authorityLink.authorityRoot))
     return 'AUTHORITY_CUT_MISMATCH'
   if (f.kind === 'causal-object-cut' || f.orderingMode !== o.mode ||
-      (f.kind === 'settlement-batch' && (s.epoch !== f.epoch || !same(s.contractHash, f.contractHash)))) return 'ORDERING_MISMATCH'
+      (f.kind === 'settlement-batch' && !same(s.contractHash, f.contractHash))) return 'ORDERING_MISMATCH'
   if (!equalBytes(inputFrontierHash(f), c.inputFrontierHash) || (e && !equalBytes(e.inputFrontierHash, c.inputFrontierHash)))
     return 'EXECUTION_INPUT_MISMATCH'
   if (!same(e ? executionFrontierHash(e) : null, c.executionFrontierHash) ||
@@ -137,7 +133,7 @@ function integrity(c: Claim, ctx: PolicyContext, root: boolean): string | undefi
   if (expected.configHash && !same(expected.configHash, s.configHash)) return 'UNRECOGNIZED_CONFIG_HASH'
   if (c.contradicted) return 'COMPUTATION_CONTRADICTED'
   if (f.closedEnvironment !== o.closedEnvironment || o.authorityHeight !== s.authorityHeight ||
-      !equalBytes(o.authorityRoot, s.authorityRoot) || o.epoch !== s.epoch || !same(o.contractHash, s.contractHash) ||
+      !equalBytes(o.authorityRoot, s.authorityRoot) || !same(o.contractHash, s.contractHash) ||
       (f.kind === 'settlement-batch' && (o.height !== f.height || !same(o.statementHash, f.statementHash))))
     return 'ORDERING_MISMATCH'
   if (b.dependencyCommitments.length !== b.requiredDependencies.length ||
@@ -200,7 +196,7 @@ function evaluate(rootPolicy: AcceptancePolicy, claim: Claim, ctx: PolicyContext
     }
     const s = c.bundle.subject, o = c.verifiedOrdering
     const observations = local ? (c as VerifiedClaim).localObservations : undefined
-    const halted = o.halted || observations?.localTrackerHalt != null
+    const halted = o.halted || observations?.localHalt != null
     if (halted && !(p.kind === 'requireOrdering' && p.allowHalted) &&
         !(p.kind === 'anyOf' && p.policies.length)) return reject('ORDERING_HALTED')
     switch (p.kind) {
@@ -219,7 +215,6 @@ function evaluate(rootPolicy: AcceptancePolicy, claim: Claim, ctx: PolicyContext
         if (p.minAnchorQuorum !== undefined && (o.faultModel.kind !== 'anchor-quorum' ||
             o.faultModel.quorumWeight < p.minAnchorQuorum)) return reject('FAULT_MODEL_MISMATCH')
         if (p.requireClosedEnvironment && !o.closedEnvironment) return reject('OPEN_ENVIRONMENT')
-        if (p.requireProtectCertifiedPrefix && !o.protectCertifiedPrefix) return reject('UNPROTECTED_PREFIX')
         const ranks = { provisional: 0, membership: 1, prefix: 2 }
         return p.minStability && ranks[o.stability] < ranks[p.minStability] ? wait('STABILITY_INSUFFICIENT') : accepted
       }
@@ -252,8 +247,8 @@ function evaluate(rootPolicy: AcceptancePolicy, claim: Claim, ctx: PolicyContext
         if (f.freshnessSource === 'local-verification-only' || f.frontierObservedAtMs === null ||
             (p.allowedFreshnessSources && !p.allowedFreshnessSources.includes(f.freshnessSource))) return wait('FRESHNESS_UNOBSERVED')
         if (now - f.frontierObservedAtMs > p.maxAgeMs) return wait('FRESHNESS_EXPIRED')
-        if (p.maxHeightLag !== undefined && f.observedHeight !== null && o.height !== null &&
-            f.observedHeight - o.height > p.maxHeightLag) return wait('HEIGHT_LAG_EXCEEDED')
+        if (p.maxCutLagMs !== undefined && f.observedThroughMs !== null && o.throughMs !== null &&
+            f.observedThroughMs - o.throughMs > p.maxCutLagMs) return wait('CUT_LAG_EXCEEDED')
         const barrier = (ctx as LocalPolicyContext).activeReadBarrier
         if (p.requireReadBarrier && (!barrier || !f.readBarrier || f.readBarrier.kind !== barrier.kind ||
             !equalBytes(f.readBarrier.barrierId, barrier.barrierId) || f.readBarrier.satisfiedAtMs < barrier.issuedAtMs ||
@@ -308,8 +303,8 @@ export function evaluateClosedAdmissionPolicy(p: ClosedAcceptancePolicy, claim: 
   return evaluate(p, claim, ctx, false)
 }
 
-const ordered: ClosedAcceptancePolicy = { kind: 'requireOrdering', allowedModes: ['settled-sequence'],
-  allowedFaultModels: ['anchor-quorum', 'bft-qc'], minStability: 'prefix', requireClosedEnvironment: true, requireProtectCertifiedPrefix: true }
+const ordered: ClosedAcceptancePolicy = { kind: 'requireOrdering',
+  allowedFaultModels: ['anchor-quorum', 'bft-qc'], minStability: 'prefix', requireClosedEnvironment: true }
 const deps: ClosedAcceptancePolicy = { kind: 'requireDependenciesSatisfy', target: { kind: 'self', maxDepth: 8 } }
 const portable: ClosedAcceptancePolicy = { kind: 'requirePortableAvailability', allowed: ['claim-witness-complete', 'externally-retained'] }
 const independent: ClosedAcceptancePolicy = { kind: 'requireComputation', allowed: ['local-replay', 'validity-proven'], allowedSoundness: ['transparent-pq-128'] }
@@ -346,7 +341,7 @@ export const POLICY_PARANOID_REPLAY: AcceptancePolicy = { kind: 'allOf', policie
   { kind: 'requireAvailability', allowed: ['history-complete'] }, deps,
 ] }
 export const POLICY_SETTLED_EFFECT: AcceptancePolicy = { kind: 'allOf', policies: [
-  { ...ordered, requireProtectCertifiedPrefix: false },
+  ordered,
   { kind: 'requireComputation', allowed: ['local-replay', 'checkpoint-trusted', 'validity-proven'] },
   continuation, deps,
 ] }
@@ -366,7 +361,7 @@ export function decodeSettlementQC(raw: Uint8Array): SettlementQC {
   const r = asRecord(decodeLedgerCbor(raw))
   const kind = expectTag(r.qcKind, 'text').value
   if (Object.keys(r).length !== 5 || expectTag(r.format, 'text').value !== 'chronolog-settlement-qc/v1' ||
-    (kind !== 'commit' && kind !== 'readiness' && kind !== 'execution')) throw new TypeError('invalid QC')
+    (kind !== 'commit' && kind !== 'execution')) throw new TypeError('invalid QC')
   return {
     format: 'chronolog-settlement-qc/v1', qcKind: kind,
     committeeConfigHash: fixedBytes(expectTag(r.committeeConfigHash, 'bytes').value),
@@ -376,12 +371,14 @@ export function decodeSettlementQC(raw: Uint8Array): SettlementQC {
 }
 
 export function verifyInputQC(f: SettlementBatchInput, raw: Uint8Array, committee: CommitteeConfig, verifySignature?: SignatureVerifier): QCResult {
-  const { logId, domainId, contractHash, epoch, height, statementHash, predecessorHash } = f
-  const context = { logId, domainId, contractHash, epoch, height }
+  const { logId, domainId, contractHash, throughMs, statementHash, predecessorHash } = f
+  // A commit QC certifies a final cut; an input without one has nothing to certify
+  if (throughMs === null) return fail('qc:context_mismatch')
   return verifySettlementQC({
-    ...context, statementHash, predecessorHash, committeeConfigHash: committeeConfigHash(committee),
+    logId, domainId, contractHash, finalThroughMs: throughMs, statementHash, predecessorHash,
+    committeeConfigHash: committeeConfigHash(committee),
     inputFrontierHash: inputFrontierHash(f),
-  }, decodeSettlementQC(raw), committee, { ...context, verifySignature })
+  }, decodeSettlementQC(raw), committee, { logId, domainId, contractHash, throughMs, verifySignature })
 }
 
 export interface ReplayResult {
@@ -393,7 +390,6 @@ interface SourceVerifier {
   /** Pinned by the verifier, never obtained from the supplied bundle. */
   committee: CommitteeConfig
   contractHash: Bytes32
-  epoch: bigint
   programHash: Bytes32
   configHash: Bytes32
   genesisRoot?: Bytes32
@@ -507,7 +503,7 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
     const anchor = [...env.policyContext.trustAnchors.recognizedLogs.values()].find(a => equalBytes(a.logId, core.sourceLogId))
     const s = b.subject, ref = s.stateOrValueRef
     if (!anchor || !equalBytes(core.sourceLogId, f.logId) || f.domainId !== core.sourceDomainId ||
-        !equalBytes(f.contractHash, env.contractHash) || f.epoch !== env.epoch || f.orderingMode !== 'settled-sequence' ||
+        !equalBytes(f.contractHash, env.contractHash) ||
         !equalBytes(s.programHash, env.programHash) || !equalBytes(s.configHash, env.configHash) ||
         (anchor.pinnedAuthorityRoot && !equalBytes(anchor.pinnedAuthorityRoot, s.authorityRoot)) ||
         (anchor.pinnedCommitteeKeys && !same(anchor.pinnedCommitteeKeys, env.committee.members.map(m => m.pubKey))) ||
@@ -518,7 +514,7 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
     if (!commit.ok) return fail('export:invalid_claim_bundle')
     const tip = cf.inputFrontier
     if (tip.kind !== 'settlement-batch' || !equalBytes(tip.logId, f.logId) || tip.domainId !== f.domainId ||
-        !equalBytes(tip.contractHash, f.contractHash) || tip.epoch !== f.epoch ||
+        !equalBytes(tip.contractHash, f.contractHash) ||
         !verifyInputQC(tip, cf.inputCert.quorumCertCbor, env.committee, env.verifySignature).ok) return fail('export:invalid_claim_bundle')
     if (!same(tip, f) && (tip.height <= f.height || !x.tipAncestry ||
       !equalBytes(x.tipAncestry.fromInputFrontierHash, inputFrontierHash(f)) ||
@@ -551,19 +547,20 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
     } else if (validity) {
       fact = validity
     } else {
-      if (cert.kind !== 'committee-exec-cert' || cert.atInputHeight !== f.height || !explicitlyAttested(policy)) return fail(code)
-      const { logId, domainId, contractHash, epoch } = f
+      if (cert.kind !== 'committee-exec-cert' || f.throughMs === null || cert.executedThroughMs !== f.throughMs ||
+          !explicitlyAttested(policy)) return fail(code)
+      const { logId, domainId, contractHash } = f
       const config = committeeConfigHash(env.committee)
       const q = verifySettlementQC({
-        logId, domainId, contractHash, epoch, committeeConfigHash: config, atInputHeight: f.height,
-        signedAtHeight: cert.signedAtHeight, executedInputFrontierHash: e.inputFrontierHash,
-        executionFrontierHash: executionFrontierHash(e), domainStateRoot: e.domainStateRoot,
+        logId, domainId, contractHash, committeeConfigHash: config, executedThroughMs: cert.executedThroughMs,
+        executedInputFrontierHash: e.inputFrontierHash, executionFrontierHash: executionFrontierHash(e),
+        domainStateRoot: e.domainStateRoot,
       }, decodeSettlementQC(cert.quorumCertCbor), env.committee, {
-        logId, domainId, contractHash, epoch, height: f.height, verifySignature: env.verifySignature,
+        logId, domainId, contractHash, throughMs: f.throughMs, verifySignature: env.verifySignature,
       })
       if (!q.ok) return fail(code)
       fact = { kind: 'committee-attested', binding, committeeId: config, attestedWeight: q.signedWeight,
-        totalWeight: q.totalWeight, signedAtHeight: cert.signedAtHeight, statementHash: f.statementHash }
+        totalWeight: q.totalWeight, executedThroughMs: cert.executedThroughMs, statementHash: f.statementHash }
     }
     code = 'export:bad_opening_chain'
     const proof = proofRecord(obj, e, env)
@@ -579,9 +576,9 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
       contradicted: null, verifiedDisclosure: { kind: 'public' }, portableAvailabilityFacts,
       verifiedDependencies: env.verifiedDependencies ?? new Map(),
       verifiedOrdering: {
-        mode: f.orderingMode, contractHash: f.contractHash, epoch: f.epoch, height: f.height, statementHash: f.statementHash,
+        mode: f.orderingMode, contractHash: f.contractHash, height: f.height, throughMs: f.throughMs, statementHash: f.statementHash,
         authorityHeight: f.authorityLink.authorityHeight, authorityRoot: f.authorityLink.authorityRoot,
-        recoveryFence: 0n, protectCertifiedPrefix: true, closedEnvironment: f.closedEnvironment,
+        recoveryFence: 0n, closedEnvironment: f.closedEnvironment,
         stability: f.closedEnvironment ? 'prefix' : 'membership', halted: false,
         faultModel: { kind: 'bft-qc', committeeConfigHash: committeeConfigHash(env.committee),
           quorumWeight: commit.signedWeight, totalWeight: commit.totalWeight },
@@ -595,9 +592,9 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
     } else {
       const { portableAvailabilityFacts, verifiedDependencies, ...common } = closed
       const observations: LocalObservations = env.observations ?? {
-        availabilityFacts: portableAvailabilityFacts, availabilityDiagnostic: { kind: 'complete' }, localTrackerHalt: null,
+        availabilityFacts: portableAvailabilityFacts, availabilityDiagnostic: { kind: 'complete' }, localHalt: null,
         freshness: { freshnessSource: 'local-verification-only', verifiedAtClockMs: now, frontierObservedAtMs: null,
-          observedFrontierHash: null, observedHeight: null },
+          observedFrontierHash: null, observedThroughMs: null },
       }
       claim = localHandle({ ...common, verifiedDependencies: env.localDependencies ?? new Map(), localObservations: observations })
       verdict = evaluateLocalAcceptancePolicy(policy, claim, env.policyContext)

@@ -24,6 +24,8 @@ import {
   exportPayloadDigest,
   verifySettlementQC,
   verifyCertifiedExport,
+  verifyInputQC,
+  evaluateLocalAcceptancePolicy,
   POLICY_FINAL_PREFIX,
   POLICY_COMMITTEE_ATTESTED,
   StateTable,
@@ -44,6 +46,9 @@ import {
   type SettlementBatchInput,
   type CommittedAuthorityLink,
   type VersionedObject,
+  type AcceptancePolicy,
+  type LocalObservations,
+  type VerifiedClaim,
 } from '@chronolog-ledger/core'
 import { checkProgram, staticMaxSteps } from '@chronolog-ledger/crl-ref'
 import { escrow_v1 } from '@chronolog-ledger/ledger-program'
@@ -104,7 +109,8 @@ function accepted(r: TransitionResult): LedgerState {
 // Authored order (GV-03) is Chronolog's: a page log orders its facts and the ledger consumes that
 // order. GV-04, GV-05 (settled batches), GV-14, GV-15 (CAS interruption and resume of a batch fold),
 // GV-16 (collaborative domain) and GV-17 (ledger checkpoint) tested removed shapes; Chronolog's own
-// suites cover ordering, CAS and checkpoints. The oracle still prints them; nothing here reads them.
+// suites cover ordering, CAS and checkpoints. The oracle no longer builds GV-17 and still prints the
+// others; nothing here reads them. IDs are never reused.
 describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
   it('SHA-256 matches Node crypto & Strict Ledger CBOR rejects floats/non-canonical encodings', () => {
     for (const msg of ['', 'abc', 'chronolog/principal/v1', 'a'.repeat(1000)]) {
@@ -261,8 +267,7 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
       logId: LOG_ID,
       domainId: 'escrow',
       contractHash: CONTRACT_HASH,
-      epoch: 1n,
-      height: 1n,
+      finalThroughMs: 1n,
       committeeConfigHash: cfgHash,
       statementHash: fixed(22),
       inputFrontierHash: fixed(23),
@@ -273,8 +278,7 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
       logId: LOG_ID,
       domainId: 'escrow',
       contractHash: CONTRACT_HASH,
-      epoch: 1n,
-      height: 1n,
+      throughMs: 1n,
       verifySignature: fixtureVerify,
     }
     const qcOf = (bitmap: number, signerIndices: number[]): SettlementQC => ({
@@ -289,6 +293,11 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
     expect(verifySettlementQC(signable, qcOf(0x01, [0]), committee, ctx).ok).toBe(false)
     expect(verifySettlementQC(signable, qcOf(0x03, [0, 1]), committee, ctx).ok).toBe(true)
     expect(verifySettlementQC(signable, qcOf(0x13, [0, 1]), committee, ctx).ok).toBe(false)
+    // A well-signed commit QC over another final cut does not certify this one
+    const laterCut = { ...signable, finalThroughMs: 2n }
+    const laterQc: SettlementQC = { ...qcOf(0x03, [0, 1]), signatures: [0, 1].map(i => fixtureSign(keys[i]!, settlementCommitPreimage(laterCut))) }
+    expect(verifySettlementQC(laterCut, laterQc, committee, { ...ctx, throughMs: 2n }).ok).toBe(true)
+    expect(verifySettlementQC(laterCut, laterQc, committee, ctx)).toEqual({ ok: false, code: 'qc:context_mismatch' })
 
     const leanQc = runLeanOracle(['weighted-qc'])[0]!
     expect(leanQc.bitmaps['0e'].accepted).toBe(false)
@@ -345,9 +354,9 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
       headsRoot: null, sealsRoot: null, requestRoot: null, receiptsRoot: null,
     }
     const inputF: SettlementBatchInput = {
-      kind: 'settlement-batch', logId: LOG_ID, domainId: 'escrow', orderingMode: 'settled-sequence', contractHash: CONTRACT_HASH,
+      kind: 'settlement-batch', logId: LOG_ID, domainId: 'escrow', orderingMode: 'authored-crdt', contractHash: CONTRACT_HASH,
       epoch: 1n, height: 2n, statementHash: fixed(23), predecessorHash: fixed(22), inputCommitment: fixed(0),
-      factCount: 1n, effectiveTimeMs: 300n, throughMs: null, authorityLink: auth1, dependencies: {}, closedEnvironment: true,
+      factCount: 1n, effectiveTimeMs: 300n, throughMs: 300n, authorityLink: auth1, dependencies: {}, closedEnvironment: true,
     }
     const execF: ExecutionFrontier = {
       inputFrontierHash: inputFrontierHash(inputF), domainStateRoot: domainStateRoot(domainHeader), statementFuelUsed: released.fuelUsed,
@@ -356,8 +365,7 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
       logId: inputF.logId,
       domainId: inputF.domainId,
       contractHash: inputF.contractHash,
-      epoch: inputF.epoch,
-      height: inputF.height,
+      finalThroughMs: inputF.throughMs!,
       committeeConfigHash: cfgHash,
       statementHash: inputF.statementHash,
       inputFrontierHash: inputFrontierHash(inputF),
@@ -398,7 +406,6 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
         logId: LOG_ID,
         domainId: 'authority',
         contractHash: CONTRACT_HASH,
-        epoch: 1n,
         programHash: fixed(30),
         configHash: fixed(31),
         bindingSealed: true,
@@ -423,7 +430,6 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
         logId: LOG_ID,
         domainId: 'authority',
         contractHash: CONTRACT_HASH,
-        epoch: 1n,
         programHash: fixed(30),
         configHash: fixed(31),
         inputFrontierHash: inputFrontierHash(authInputF),
@@ -447,15 +453,14 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
       portableAvailabilityFacts: new Set([{ kind: 'claim-witness-complete', witnessDigest: fixed(98) }]),
       verifiedDependencies: new Map(),
       verifiedOrdering: {
-        mode: 'settled-sequence',
+        mode: 'authored-crdt',
         contractHash: CONTRACT_HASH,
-        epoch: 1n,
         height: auth1.authorityHeight,
+        throughMs: authInputF.throughMs,
         statementHash: auth1.authorityStatementHash,
         authorityHeight: auth1.authorityHeight,
         authorityRoot: auth1.authorityRoot,
         recoveryFence: 0n,
-        protectCertifiedPrefix: true,
         closedEnvironment: true,
         stability: 'prefix',
         halted: false,
@@ -469,7 +474,6 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
         logId: LOG_ID,
         domainId: 'escrow',
         contractHash: CONTRACT_HASH,
-        epoch: 1n,
         programHash: fixed(30),
         configHash: fixed(31),
         bindingSealed: true,
@@ -516,7 +520,6 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
     const baseEnv = {
       committee,
       contractHash: CONTRACT_HASH,
-      epoch: 1n,
       programHash: fixed(30),
       configHash: fixed(31),
       genesisRoot: fixed(32),
@@ -570,10 +573,8 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
       logId: inputF.logId,
       domainId: inputF.domainId,
       contractHash: inputF.contractHash,
-      epoch: inputF.epoch,
       committeeConfigHash: cfgHash,
-      atInputHeight: inputF.height,
-      signedAtHeight: inputF.height,
+      executedThroughMs: inputF.throughMs!,
       executedInputFrontierHash: execF.inputFrontierHash,
       executionFrontierHash: executionFrontierHash(execF),
       domainStateRoot: execF.domainStateRoot,
@@ -592,8 +593,7 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
       opening,
       claimBundle: makeBundle(execF, {
         kind: 'committee-exec-cert',
-        atInputHeight: inputF.height,
-        signedAtHeight: inputF.height,
+        executedThroughMs: inputF.throughMs!,
         quorumCertCbor,
       }),
     })
@@ -605,5 +605,48 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
     // Weight 3 of 7 attests nothing
     expect(verifyCertifiedExport(withExecQc(execQc(0x0e, [1, 2, 3])), POLICY_COMMITTEE_ATTESTED, baseEnv))
       .toMatchObject({ ok: false, code: 'export:unauthenticated_execution_root' })
+    // The QCs bind cuts, not heights: an execution cert (and its QC) over another executed cut attests nothing,
+    // and an input without a final cut has nothing for a commit QC to certify
+    const otherCut = withExecQc(execQc(0x03, [0, 1]))
+    const otherExecution = otherCut.claimBundle.artifacts.certifiedFrontier.execution!
+    expect(verifyCertifiedExport({ ...otherCut, claimBundle: { ...otherCut.claimBundle, artifacts: { certifiedFrontier: {
+      ...otherCut.claimBundle.artifacts.certifiedFrontier,
+      execution: { ...otherExecution, executionCert: { kind: 'committee-exec-cert', executedThroughMs: 299n, quorumCertCbor: encodeLedgerCbor(toCbor({
+        format: 'chronolog-settlement-qc/v1', qcKind: 'execution', committeeConfigHash: cfgHash, signerBitmap: new Uint8Array([0x03]),
+        signatures: [0, 1].map(i => fixtureSign(keys[i]!, executionAttestationPreimage({ logId: inputF.logId, domainId: inputF.domainId,
+          contractHash: inputF.contractHash, committeeConfigHash: cfgHash, executedThroughMs: 299n,
+          executedInputFrontierHash: execF.inputFrontierHash, executionFrontierHash: executionFrontierHash(execF), domainStateRoot: execF.domainStateRoot }))),
+      })) } },
+    } } } }, POLICY_COMMITTEE_ATTESTED, baseEnv)).toMatchObject({ ok: false, code: 'export:unauthenticated_execution_root' })
+    const uncut = { ...inputF, throughMs: null }
+    expect(verifyInputQC(uncut, commitQcCbor, committee, fixtureVerify)).toEqual({ ok: false, code: 'qc:context_mismatch' })
+    expect(verifyInputQC(inputF, commitQcCbor, committee, fixtureVerify)).toMatchObject({ ok: true })
+
+    // Local freshness compares final cuts: the observed cut may lead the claim's (300) by at most
+    // maxCutLagMs; a local halt refuses outright
+    const localEnv = (observedThroughMs: bigint, localHalt: LocalObservations['localHalt'] = null) => ({
+      ...baseEnv, replay, closedEnvironment: false as const,
+      policyContext: { expectedSubject: policyCtx.expectedSubject, trustAnchors: policyCtx.trustAnchors, verifierClockMs: 400n, maxDependencyDepth: 8 },
+      observations: {
+        availabilityFacts: new Set([{ kind: 'history-complete' as const, verifiedCasClosure: true as const }]), availabilityDiagnostic: { kind: 'complete' as const }, localHalt,
+        freshness: { freshnessSource: 'observed-frontier-sync' as const, verifiedAtClockMs: 400n, frontierObservedAtMs: 390n,
+          observedFrontierHash: fixed(60), observedThroughMs },
+      },
+    })
+    const fresh: AcceptancePolicy = { kind: 'requireFreshWithin', maxAgeMs: 50n, maxCutLagMs: 100n }
+    expect(verifyCertifiedExport(realExportNoExecQc, fresh, localEnv(400n))).toMatchObject({ ok: true, computation: 'local-replay' })
+    expect(verifyCertifiedExport(realExportNoExecQc, fresh, localEnv(401n))).toMatchObject({ ok: false, code: 'export:policy_rejected' })
+    const claimWith = (env: ReturnType<typeof localEnv>, admit: AcceptancePolicy) => {
+      const r = verifyCertifiedExport(realExportNoExecQc, admit, env)
+      if (!r.ok) throw new Error(r.code)
+      return r.claim as VerifiedClaim
+    }
+    const local401 = localEnv(401n)
+    expect(evaluateLocalAcceptancePolicy(fresh, claimWith(local401, { kind: 'allOf', policies: [] }), local401.policyContext))
+      .toMatchObject({ status: 'pending', unmetObligations: [{ code: 'CUT_LAG_EXCEEDED' }] })
+    const halted = localEnv(400n, { reason: 'equivocation', detectedAtMs: 350n })
+    expect(verifyCertifiedExport(realExportNoExecQc, fresh, halted)).toMatchObject({ ok: false, code: 'export:policy_rejected' })
+    expect(evaluateLocalAcceptancePolicy(fresh, claimWith(halted, { kind: 'requireOrdering', allowHalted: true }), halted.policyContext))
+      .toMatchObject({ status: 'rejected', unmetObligations: [{ code: 'ORDERING_HALTED' }] })
   })
 })
