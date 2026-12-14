@@ -299,7 +299,12 @@ def signAs (b : IntentBody) : Result TransitionIntent := do
     `no-cap`, `other-target`, `other-agreement`, `quantitative` (a 50-unit quantitative cap),
     `buyer` and `buyer-quantitative` (the buyer also signs, so no grant applies), and
     `delta-cap-first`: an expired MintCap authorizes a mint delta while the Release redeemer does
-    not decode, so the authorization check and the upgrade's decode both fail. -/
+    not decode, so the authorization check and the upgrade's decode both fail.
+    O2 boundaries, each on the `granted` Release at effectiveTimeMs 300 and authority cut 1:
+    `until-at`/`until-before` (validUntilMs 300/299), `from-at`/`from-after` (validFromMs 300/301),
+    `expires-at`/`expires-before` (the cap's expiresAtMs 300/299), `cut-expiry-at`/`cut-expiry-below`
+    (expiresAtAuthorityCutMs 1/0), `min-cut-above` (minAuthorityCutMs 2) and `cut-mismatch` (the
+    intent's authorityCutMs 2 against the configured 1). -/
 def arbiterCheck (name : String) : Result JsonFields := do
   let a ← arbiterAgreement
   let s ← genesis a
@@ -308,8 +313,15 @@ def arbiterCheck (name : String) : Result JsonFields := do
   let funded ← requireAccepted (transition runPredicate c s init)
   let escrow ← firstRef init
   let fifty : U256 := ⟨50, by decide⟩
+  let bound := releaseCap (some escrow.objectId) (some a.agreementDigest) none
   let cap ← match name with
-    | "granted" | "buyer" => pure (some (releaseCap (some escrow.objectId) (some a.agreementDigest) none))
+    | "granted" | "buyer" | "until-at" | "until-before" | "from-at" | "from-after" | "cut-mismatch" =>
+      pure (some bound)
+    | "expires-at" => pure (some { bound with expiresAtMs := some 300 })
+    | "expires-before" => pure (some { bound with expiresAtMs := some 299 })
+    | "cut-expiry-at" => pure (some { bound with expiresAtAuthorityCutMs := some 1 })
+    | "cut-expiry-below" => pure (some { bound with expiresAtAuthorityCutMs := some 0 })
+    | "min-cut-above" => pure (some { bound with minAuthorityCutMs := 2 })
     | "unbound" => pure (some (releaseCap none none none))
     | "no-cap" => pure none
     | "other-target" => pure (some (releaseCap (some (fixed 77)) none none))
@@ -325,13 +337,16 @@ def arbiterCheck (name : String) : Result JsonFields := do
   let buyerSigns := name == "buyer" || name == "buyer-quantitative"
   let signers := ([carol] ++ if buyerSigns then [alice] else []).mergeSort (fun x y => !bytesLT y x)
   let deltaFirst := name == "delta-cap-first"
+  let validFrom : Option Nat := match name with | "from-at" => some 300 | "from-after" => some 301 | _ => none
+  let validUntil : Option Nat := match name with | "until-at" => some 300 | "until-before" => some 299 | _ => none
   let data ← encodeLedgerCbor (if deltaFirst then .uint 7 else (EscrowRedeemer.release true).encode)
   let tx ← signAs { body escrow [output (.ownedByPrincipal bob) hundred] with
     requiredSigners := signers
     readOnlyRefs := [.object agreementRef] ++ (if cap.isSome then [.object releaseCapRef] else [])
     resourceDeltas := if deltaFirst then [⟨⟨usd, ⟨1, by decide⟩⟩, .mint, releaseCapRef⟩] else []
     redeemersByTarget := [⟨.input 0, data, 20000⟩]
-    declaredBounds := { maxFuel := 20000 } }
+    authorityCutMs := if name == "cut-mismatch" then 2 else 1
+    declaredBounds := { maxFuel := 20000, validFromMs := validFrom, validUntilMs := validUntil } }
   let ctx := { c with effectiveTimeMs := 300, factId := fixed 17 }
   return [("case", quote name), ("carol", hx carol), ("txId", hx (← txId tx.body))] ++
     (← resultFields (transition runPredicate ctx pre tx))
