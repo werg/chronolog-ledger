@@ -21,7 +21,7 @@
 import { pathToFileURL } from 'node:url'
 import {
   committeePolicy, fromHex, notaryPolicy, sha256, toHex, utf8,
-  type AnchorPolicy, type DomainRecord, type SignedBilateralAgreement,
+  type AnchorPolicy, type DomainRecord, type RegistryEntry, type SignedBilateralAgreement,
 } from '@chronolog-ledger/core'
 import {
   cash, createLedgerLog, createLogIdentity, genesisDomainRecords, reconcilePeerSessions, escrowGenesis, escrowIntent, escrowParties, escrowTransition,
@@ -79,7 +79,9 @@ export interface PurchaseOptions {
   readonly coins?: number
   /** The domain records Alice states in the authority domain (default: the genesis's honest ones); `[]` states none. */
   readonly records?: readonly DomainRecord[]
-  /** Whether Alice seals the records (default true). */
+  /** The registry entries Alice states with the records (default: the pinned CRL interpreter's). */
+  readonly registry?: readonly RegistryEntry[]
+  /** Whether Alice seals the records and entries (default true). */
   readonly seal?: boolean
 }
 
@@ -104,7 +106,8 @@ export async function openPurchase(options: PurchaseOptions = {}) {
   for (const r of replicas) await r.putModule(DOCUMENT_SOURCE)
   await alice.session.ingestPeerFacts('authority', facts)
   const records = options.records ?? genesisDomainRecords(genesis)
-  if (records.length) await alice.declare(records, { seal: options.seal ?? true })
+  if (records.length || options.registry?.length) await alice.declare(records, { seal: options.seal ?? true,
+    ...(options.registry ? { registry: options.registry } : {}) })
   const p = escrowParties(fromHex(genesis.logId))
   await alice.bind(escrowGenesis(p, options.coins ?? 1))
   await alice.bindModule({ domain: 'collab', topic: 'document', source: DOCUMENT_SOURCE })

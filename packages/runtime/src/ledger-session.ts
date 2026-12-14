@@ -111,6 +111,15 @@ export const CRL_REGISTRY_ENTRY: RegistryEntry = Object.freeze({
  */
 export const DOMAIN_RECORD_TOPIC_PREFIX = 'domain-record:'
 export const domainRecordTopic = (domain: string) => DOMAIN_RECORD_TOPIC_PREFIX + domain
+/**
+ * Registry entries travel the same way (SOVEREIGN_DOMAINS.md `registry_entry`, seal action
+ * `registry:<name>`): the config of an authority-domain binding of `registry:<registry>:<name>`, in
+ * the authority domain, to the same read-only module; `seal bind registry:<registry>:<name>` freezes
+ * the entry. The config is the entry with its `ref` as lowercase hex.
+ * TODO(upstream: genesis v2 DomainRecord and the domain_* authority relations, ledger-cr 90c177ed; then read LogAuthorityView.finalityAt/laneAt/privacyAt).
+ */
+export const REGISTRY_TOPIC_PREFIX = 'registry:'
+export const registryTopic = (e: Pick<RegistryEntry, 'registry' | 'name'>) => REGISTRY_TOPIC_PREFIX + e.registry + ':' + e.name
 export const DOMAIN_RECORD_MODULE_SOURCE =
   "export default { reduce() { return { ok: false, code: 'domain-record:read_only' } }, query() { return null } }\n"
 
@@ -167,11 +176,12 @@ const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.l
 export function declarationRefusal(input: {
   readonly genesis: DomainLogGenesis
   readonly records: readonly DomainRecord[]
-  readonly registry?: readonly RegistryEntry[]
+  /** The registry entries in force (`authorityRecordsAt`). */
+  readonly registry: readonly RegistryEntry[]
   readonly ledgerDomain: string
   readonly interpreterSha256: string
 }): string | null {
-  const registry = input.registry ?? [CRL_REGISTRY_ENTRY]
+  const registry = input.registry
   for (const e of registry) if (registryEntryProblem(e)) return 'DECLARATION_INVALID:registry'
   const byId = new Map<string, DomainRecord>()
   for (const d of input.records) {
@@ -208,23 +218,30 @@ export function declarationRefusal(input: {
 }
 
 /**
- * The domain records an authority view holds at `cutMs`: each binding of a `domain-record:<d>`
- * topic in domain `d` to the pinned record module, its config the record. A binding of the reserved
- * topic that is not one is `DECLARATION_INVALID:carrier`; a config that names another domain too.
+ * The domain records and registry entries an authority view holds at a cut: each binding of a
+ * `domain-record:<d>` topic in domain `d`, and of a `registry:<registry>:<name>` topic in the
+ * authority domain, to the pinned record module, its config the record or entry. A binding of a
+ * reserved topic that is not one is `DECLARATION_INVALID:carrier`.
  */
-export function domainRecordsAt(bindings: ReadonlyMap<string, BindRegister> | readonly BindRegister[], moduleRef: string):
-    { readonly ok: true; readonly records: DomainRecord[] } | { readonly ok: false; readonly code: string } {
-  const records: DomainRecord[] = []
+export function authorityRecordsAt(bindings: ReadonlyMap<string, BindRegister> | readonly BindRegister[], moduleRef: string):
+    { readonly ok: true; readonly records: DomainRecord[]; readonly registry: RegistryEntry[] } | { readonly ok: false; readonly code: string } {
+  const records: DomainRecord[] = [], registry: RegistryEntry[] = []
+  const carrier = (b: BindRegister) => b.module === moduleRef && b.exportName === 'default' && !Object.keys(b.imports).length &&
+    !Object.keys(b.builtins).length && b.config !== null && typeof b.config === 'object'
+  const invalid = { ok: false, code: 'DECLARATION_INVALID:carrier' } as const
   for (const b of bindings.values()) {
-    if (!b.topic.startsWith(DOMAIN_RECORD_TOPIC_PREFIX)) continue
-    const domain = b.topic.slice(DOMAIN_RECORD_TOPIC_PREFIX.length)
-    const config = b.config as DomainRecord | undefined
-    if (b.domain !== domain || b.module !== moduleRef || b.exportName !== 'default' || Object.keys(b.imports).length ||
-        Object.keys(b.builtins).length || config === null || typeof config !== 'object' || config.domain !== domain)
-      return { ok: false, code: 'DECLARATION_INVALID:carrier' }
-    records.push(config)
+    if (b.topic.startsWith(DOMAIN_RECORD_TOPIC_PREFIX)) {
+      const domain = b.topic.slice(DOMAIN_RECORD_TOPIC_PREFIX.length), config = b.config as DomainRecord
+      if (!carrier(b) || b.domain !== domain || config.domain !== domain) return invalid
+      records.push(config)
+    } else if (b.topic.startsWith(REGISTRY_TOPIC_PREFIX)) {
+      const config = b.config as { registry: RegistryEntry['registry']; name: string; ref: string; profile: string }
+      if (!carrier(b) || b.domain !== 'authority' || typeof config.ref !== 'string' || !/^[0-9a-f]{64}$/.test(config.ref) ||
+          b.topic !== registryTopic(config)) return invalid
+      registry.push({ registry: config.registry, name: config.name, ref: fromHex(config.ref), profile: config.profile })
+    }
   }
-  return { ok: true, records }
+  return { ok: true, records, registry }
 }
 
 export interface LedgerSessionOptions {
@@ -233,8 +250,6 @@ export interface LedgerSessionOptions {
   readonly now?: () => number
   readonly domain?: string
   readonly content?: LedgerContent
-  /** The interpreter and proof-verifier registry the domain records name (default: the CRL interpreter). */
-  readonly registry?: readonly RegistryEntry[]
   /** A log service, only where Chronolog a20f857a requires one (`installLedgerCheckpoint`); replicas are hostless otherwise. */
   readonly host?: LogServiceApi
 }
@@ -275,7 +290,7 @@ export interface SubmitResult {
 export class LedgerSession {
   private constructor(readonly session: LogSession, readonly domain: string, readonly content: LedgerContent,
     readonly cas: ContentAddressedStore, readonly refs: { readonly program: string; readonly interpreter: string; readonly record: string },
-    readonly genesis: DomainLogGenesis, private readonly registry: readonly RegistryEntry[] | undefined) {}
+    readonly genesis: DomainLogGenesis) {}
 
   /**
    * Why this replica must not follow the log now, or null: the domain records its authority view
@@ -286,10 +301,10 @@ export class LedgerSession {
   declarationRefusal(cutMs?: number): string | null {
     const authority = this.session.authority
     if (!authority) return 'DOMAIN_UNDECLARED:' + this.genesis.domains[0]!.domain
-    const found = domainRecordsAt(cutMs === undefined ? this.session.bindings() : authority.bindings(cutMs), this.refs.record)
+    const found = authorityRecordsAt(cutMs === undefined ? this.session.bindings() : authority.bindings(cutMs), this.refs.record)
     if (!found.ok) return found.code
-    return declarationRefusal({ genesis: this.genesis, records: found.records, ledgerDomain: this.domain,
-      interpreterSha256: toHex(sha256(this.content.interpreter)), ...(this.registry ? { registry: this.registry } : {}) })
+    return declarationRefusal({ genesis: this.genesis, records: found.records, registry: found.registry, ledgerDomain: this.domain,
+      interpreterSha256: toHex(sha256(this.content.interpreter)) })
   }
 
   /** Throw the refusal unless the domain records let this replica follow the log (at `cutMs`). */
@@ -299,16 +314,20 @@ export class LedgerSession {
   }
 
   /**
-   * State every application domain's record in the authority domain (an admin act) and, with
+   * State domain records and registry entries in the authority domain (an admin act) and, with
    * `seal`, freeze them: Chronolog then refuses any change. `records` defaults to the honest records
-   * of the genesis (`genesisDomainRecords`).
+   * of the genesis (`genesisDomainRecords`), `options.registry` to the pinned CRL interpreter's entry.
    */
   async declare(records: readonly DomainRecord[] = genesisDomainRecords(this.genesis, this.domain),
-      options: { readonly seal?: boolean } = {}) {
+      options: { readonly seal?: boolean; readonly registry?: readonly RegistryEntry[] } = {}) {
+    const registry = options.registry ?? [CRL_REGISTRY_ENTRY]
+    const topics = [...records.map(r => domainRecordTopic(r.domain)), ...registry.map(registryTopic)]
+    const bind = (domain: string, topic: string, config: unknown) => ({ relation: 'bind', domain, topic, module: this.refs.record,
+      exportName: 'default', imports: {}, builtins: {}, initialState: null, config })
     const result = await this.session.submitAuthority([
-      ...records.map(r => ({ relation: 'bind', domain: r.domain, topic: domainRecordTopic(r.domain), module: this.refs.record,
-        exportName: 'default', imports: {}, builtins: {}, initialState: null, config: r })),
-      ...(options.seal ? records.map(r => ({ relation: 'seal', action: 'bind', resource: domainRecordTopic(r.domain) })) : []),
+      ...records.map(r => bind(r.domain, domainRecordTopic(r.domain), r)),
+      ...registry.map(e => bind('authority', registryTopic(e), { registry: e.registry, name: e.name, ref: toHex(e.ref), profile: e.profile })),
+      ...(options.seal ? topics.map(topic => ({ relation: 'seal', action: 'bind', resource: topic })) : []),
     ] as never)
     if (!result.ok) throw new Error('declaration refused: ' + (result as { code?: string }).code)
   }
@@ -332,7 +351,7 @@ export class LedgerSession {
       throw new Error('effects program ref mismatch')
     const record = await cas.put(utf8(DOMAIN_RECORD_MODULE_SOURCE), [], 'public')
     return new LedgerSession(session, domain, content, cas,
-      { program: 'cas:sha256-' + program, interpreter: 'cas:sha256-' + interpreter, record: 'cas:sha256-' + record }, options.genesis, options.registry)
+      { program: 'cas:sha256-' + program, interpreter: 'cas:sha256-' + interpreter, record: 'cas:sha256-' + record }, options.genesis)
   }
 
   /**
@@ -426,34 +445,33 @@ export class LedgerSession {
     return await this.session.query(this.domain, 'ledger', { query: 'object', arguments: { objectId } }) as string | null
   }
   /**
-   * The ledger topic at the domain's final cut, or `pending`. Final reads check the domain records
-   * as the authority domain held them at that cut, as well as now.
+   * The ledger topic at the domain's final cut, or `pending`. Final reads check the records and
+   * registry entries the authority domain held at that cut too: a cut at which some domain has no
+   * record yet is not final for this replica (`pending`, reason `undeclared-at-cut`).
    */
-  readFinal() {
-    this.requireFinalDeclared()
-    return this.session.queryFinal(this.domain, 'ledger', null)
+  async readFinal(): Promise<Awaited<ReturnType<LogSession['queryFinal']>> | { readonly kind: 'pending'; readonly reason: 'undeclared-at-cut' }> {
+    if (!this.declaredAtFinalCut()) return { kind: 'pending', reason: 'undeclared-at-cut' }
+    return await this.session.queryFinal(this.domain, 'ledger', null)
   }
+  /** A fact's standing; a decision at a final cut that no record covers yet is only `provisional`. */
   status(factId: string): ReturnType<LogSession['factStatus']> {
-    this.requireFinalDeclared()
-    return this.session.factStatus(this.domain, factId)
+    const declared = this.declaredAtFinalCut()
+    const status = this.session.factStatus(this.domain, factId)
+    return !declared && (status === 'final' || status === 'accepted') ? 'provisional' : status
   }
   /**
-   * Final reads also check the records the authority domain held at the domain's final cut. A domain
-   * with no record yet at that cut is checked by its record now only: at a20f857a records follow
-   * the genesis, where genesis v2 states them in it.
+   * Whether the domain's final cut is one this replica follows: every check of `requireDeclared`
+   * now, then the records in force at the cut. A record that contradicts the genesis at the cut
+   * throws; a domain with no record in force at the cut makes the cut not final here (false).
    */
-  private requireFinalDeclared() {
+  private declaredAtFinalCut(): boolean {
     this.requireDeclared()
     const cut = this.session.finality(this.domain).finalThroughMs
-    const authority = this.session.authority
-    if (cut === null || !authority) return
-    const found = domainRecordsAt(authority.bindings(cut), this.refs.record)
-    if (!found.ok) throw new Error(found.code)
-    const recorded = new Set(found.records.map(r => r.domain))
-    const refusal = declarationRefusal({ genesis: { ...this.genesis, domains: this.genesis.domains.filter(d => recorded.has(d.domain)) },
-      records: found.records, ledgerDomain: this.domain, interpreterSha256: toHex(sha256(this.content.interpreter)),
-      ...(this.registry ? { registry: this.registry } : {}) })
-    if (refusal) throw new Error(refusal)
+    if (cut === null) return true
+    const refusal = this.declarationRefusal(cut)
+    if (refusal === null) return true
+    if (refusal.startsWith('DOMAIN_UNDECLARED:')) return false
+    throw new Error(refusal)
   }
   /**
    * A ledger fact's outcome on this replica now: `accepted` or the refusal code, final once
@@ -475,7 +493,7 @@ export class LedgerSession {
    * TODO(upstream: createSessionEffects over a hostless LogSession; then return its VerifiedEffectRelease).
    */
   async finalRelease(effectId: string): Promise<unknown> {
-    this.requireFinalDeclared()
+    if (!this.declaredAtFinalCut()) return null
     const read = await this.session.queryFinal(this.domain, 'effects', { query: 'release', arguments: { effectId } })
     return read.kind === 'final' && read.binding.module === EFFECTS_PROGRAM_REF ? read.value : null
   }
@@ -485,9 +503,9 @@ export class LedgerSession {
   }
 
   /** Chronolog's checkpoint of the ledger domain (`chronolog-log-checkpoint/v2`). */
-  exportCheckpoint() {
-    this.requireFinalDeclared()
-    return this.session.exportCheckpoint(this.domain)
+  async exportCheckpoint() {
+    if (!this.declaredAtFinalCut()) return null
+    return await this.session.exportCheckpoint(this.domain)
   }
 }
 
@@ -516,6 +534,7 @@ export async function installLedgerCheckpoint(source: LedgerSession, target: Led
   await target.session.ingestPeerAnchors('authority', source.session.anchorStatements('authority'))
   // The target follows the domain only as the authority domain it just received declares it
   target.requireDeclared()
+  target.requireDeclared(claim.throughMs)
   const result = await target.session.installCheckpoints([{ checkpoint: { throughMs: claim.throughMs, stateRoot: claim.stateRoot, claim }, bundle: bytes }])
   return { ...result, claim, bundle: bytes }
 }

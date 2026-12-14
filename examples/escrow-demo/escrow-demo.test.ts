@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { sha256, toHex, utf8, type DomainRecord } from '@chronolog-ledger/core'
 import {
-  CRL_REGISTRY_ENTRY, createLedgerLog, declarationRefusal, domainRecordTopic, genesisDomainRecords, installLedgerCheckpoint, ledgerKey,
+  CRL_REGISTRY_ENTRY, createLedgerLog, declarationRefusal, domainRecordTopic, genesisDomainRecords, registryTopic, installLedgerCheckpoint, ledgerKey,
   LedgerSession, loadLedgerContent, openCheckpointReplica, reconcilePeerSessions,
 } from '@chronolog-ledger/runtime'
 import {
@@ -216,17 +216,18 @@ describe('domain records in the authority domain', () => {
     await expect(r.objects()).rejects.toThrow(code)
     await expect(r.submit({ intent: null as never, keys: [] }, { commandId: 'x' })).rejects.toThrow(code)
     expect(() => r.status('00'.repeat(32))).toThrow(code)
-    expect(() => r.readFinal()).toThrow(code)
+    await expect(r.readFinal()).rejects.toThrow(code)
     expect(() => r.outcome('00'.repeat(32))).toThrow(code)
     await expect(r.finalRelease('00'.repeat(32))).rejects.toThrow(code)
-    expect(() => r.exportCheckpoint()).toThrow(code)
+    await expect(r.exportCheckpoint()).rejects.toThrow(code)
   }
 
   it('declared and sealed by the owner right after genesis, they let every replica follow the log', async () => {
     const world = await openPurchase()
     for (const r of world.replicas) {
       expect(r.declarationRefusal()).toBeNull()
-      for (const d of ['escrow', 'collab']) expect(r.session.authority!.isSealed('bind', domainRecordTopic(d), world.clock.t + 1)).toBe(true)
+      for (const topic of [domainRecordTopic('escrow'), domainRecordTopic('collab'), registryTopic(CRL_REGISTRY_ENTRY)])
+        expect(r.session.authority!.isSealed('bind', topic, world.clock.t + 1)).toBe(true)
     }
     const { agreement } = await draftAgreement(world)
     expect((await fund(world, agreement)).result.outcome).toBe('accepted')
@@ -272,6 +273,45 @@ describe('domain records in the authority domain', () => {
     await open.alice.bindModule({ domain: 'escrow', topic: domainRecordTopic('escrow'), source: DOCUMENT_SOURCE, config: escrowRecord })
     await open.sync()
     await failsClosed(open.bob, 'DECLARATION_INVALID:carrier')
+  })
+
+  it('registry entries are records too: a missing or foreign entry fails closed, a writer\'s is refused, a sealed one is fixed', async () => {
+    const other = { ...CRL_REGISTRY_ENTRY, ref: sha256(utf8('other interpreter')) }
+    const world = await openPurchase({ registry: [], seal: false })
+    for (const r of world.replicas) await failsClosed(r, 'DECLARATION_INVALID:unregistered')
+    await expect(world.bob.declare([], { registry: [CRL_REGISTRY_ENTRY] })).rejects.toThrow('declaration refused: AUTHORITY_UNAUTHORIZED')
+    await world.alice.declare([], { registry: [other] })
+    await world.sync()
+    for (const r of world.replicas) await failsClosed(r, 'INTERPRETER_UNSUPPORTED')
+    // The owner's entry for the interpreter this replica runs, sealed: then nobody changes it
+    await world.alice.declare([], { registry: [CRL_REGISTRY_ENTRY], seal: true })
+    await world.sync()
+    expect(world.bob.declarationRefusal()).toBeNull()
+    await expect(world.alice.declare([], { registry: [other] })).rejects.toThrow('declaration refused: AUTHORITY_SEALED')
+    const { agreement } = await draftAgreement(world)
+    expect((await fund(world, agreement)).result.outcome).toBe('accepted')
+  })
+
+  it('a final cut no record covers yet is not final here; once the cut passes the records it is', async () => {
+    const world = await openPurchase({ records: [], registry: [] })
+    // The domains go final over the document edits while nothing is recorded
+    await edit(world.alice, 'Purchase one desk for 100 TEST_USD.', 110)
+    await world.sync()
+    await world.settle()
+    const cut = world.alice.session.finality('escrow').finalThroughMs
+    expect(cut).not.toBeNull()
+    await world.alice.declare(undefined, { seal: true })
+    await world.sync()
+    for (const r of world.replicas) {
+      expect(r.declarationRefusal()).toBeNull()
+      expect(r.declarationRefusal(cut!)).toBe('DOMAIN_UNDECLARED:escrow')
+      expect(await r.readFinal()).toEqual({ kind: 'pending', reason: 'undeclared-at-cut' })
+      expect(await r.exportCheckpoint()).toBeNull()
+      expect(await r.finalRelease('00'.repeat(32))).toBeNull()
+    }
+    await world.settle()
+    expect(world.alice.session.finality('escrow').finalThroughMs).toBeGreaterThan(cut!)
+    for (const r of world.replicas) expect((await r.readFinal()).kind).toBe('final')
   })
 })
 
