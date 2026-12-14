@@ -171,6 +171,15 @@ describe('domain declarations: a replica follows each domain only as declared', 
     // Anchors decide a time cut, so they cannot finalize a settled sequence, and batch verifiers need one (domains.ts).
     expect(refusal([{ ...escrow, lane: 'settled-sequence' }, collab])).toBe('DECLARATION_INVALID:lane')
     expect(refusal([escrow, { ...collab, domainId: 'collab', lane: 'eventual' as never }])).toBe('DECLARATION_INVALID:lane')
+    // Malformed verifier parameters are invalid before they are unsupported
+    const settled = (finality: DomainDeclaration['finality']) =>
+      refusal([{ ...escrow, lane: 'settled-sequence', proofVerifiers: ['test-zk'], finality }, collab])
+    expect(settled({ kind: 'sequencer', sequencer: new Uint8Array(31) })).toBe('DECLARATION_INVALID:finality')
+    expect(settled({ kind: 'sequencer', sequencer: new Uint8Array(32) })).toBe('FINALITY_VERIFIER_UNSUPPORTED:sequencer')
+    expect(settled({ kind: 'optimistic', challengeWindowMs: -1n, proofVerifier: 'test-zk' })).toBe('DECLARATION_INVALID:finality')
+    expect(settled({ kind: 'optimistic', challengeWindowMs: 0n, proofVerifier: 'test-zk' })).toBe('FINALITY_VERIFIER_UNSUPPORTED:optimistic')
+    expect(settled({ kind: 'external-anchor', system: '', proofVerifier: 'test-zk' })).toBe('DECLARATION_INVALID:finality')
+    expect(settled({ kind: 'zk-validity', proofVerifier: 'test-zk', relationId: new Uint8Array(3) })).toBe('DECLARATION_INVALID:finality')
   })
 
   it('refuses a declared finality that is not the one Chronolog applies to the domain', () => {

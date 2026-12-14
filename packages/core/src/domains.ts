@@ -2,8 +2,8 @@ import {
   AnchorBook, decideDomain, quorumOf, resolveSettlement, settlementPolicyProblem,
   type AnchorStatement, type FactDecision, type SettlementPolicy,
 } from '@chronolog/peer-session'
-import { array, bytes, encodeLedgerCbor, nil, text, uint, type CborVal } from './cbor.js'
-import { fixedBytes, prefixedHash, sha256 } from './ids.js'
+import { array, encodeLedgerCbor, text, uint } from './cbor.js'
+import { fixedBytes, sha256 } from './ids.js'
 import { committeeConfigHash, type Bytes32, type CommitteeConfig, type FinalityFaultModel } from './types.js'
 
 export { committeePolicy, notaryPolicy, signAnchorStatement, verifyAnchorStatement, anchorStatementHash } from '@chronolog/peer-session'
@@ -81,22 +81,20 @@ export const FINALITY_VERIFIER_PROGRAMS = {
 /** The program a binding runs. Weighted anchors (`chronolog/finality/weighted-anchors`) are Chronolog's CR-7, not yet on main. */
 export const finalityProgram = (f: FinalityVerifier): string => FINALITY_VERIFIER_PROGRAMS[f.kind]
 
-function encodeFinality(f: FinalityVerifier): CborVal {
-  const program = text(finalityProgram(f))
-  switch (f.kind) {
-    case 'none': return array([program])
-    case 'anchor-quorum': return array([program, bytes(encodeAnchorPolicy(f.policy))])
-    case 'bft-qc': return array([program, bytes(committeeConfigHash(f.committee))])
-    case 'sequencer': return array([program, bytes(fixedBytes(f.sequencer))])
-    case 'optimistic': return array([program, uint(f.challengeWindowMs), text(f.proofVerifier)])
-    case 'external-anchor': return array([program, text(f.system), text(f.proofVerifier)])
-    case 'zk-validity': return array([program, text(f.proofVerifier), bytes(fixedBytes(f.relationId))])
-  }
+/** Whether a binding's parameters are well formed. The authority domain's encoding of a declaration is Chronolog's. */
+function finalityParamsOk(f: FinalityVerifier): boolean {
+  try {
+    switch (f.kind) {
+      case 'none': return true
+      case 'anchor-quorum': encodeAnchorPolicy(f.policy); return true
+      case 'bft-qc': committeeConfigHash(f.committee); return true
+      case 'sequencer': fixedBytes(f.sequencer); return true
+      case 'optimistic': return typeof f.challengeWindowMs === 'bigint' && f.challengeWindowMs >= 0n
+      case 'external-anchor': return typeof f.system === 'string' && f.system.length > 0
+      case 'zk-validity': fixedBytes(f.relationId); return true
+    }
+  } catch { return false }
 }
-
-/** Pinned identity of a finality binding: its program and parameters. */
-export const finalityVerifierRef = (f: FinalityVerifier): Bytes32 =>
-  prefixedHash('chronolog-ledger/finality-verifier/v1', encodeLedgerCbor(encodeFinality(f)))
 
 const names = (xs: readonly string[]) => Array.isArray(xs) && xs.every(x => typeof x === 'string' && x.length > 0) &&
   new Set(xs).size === xs.length
@@ -120,23 +118,9 @@ export function domainDeclarationProblem(d: DomainDeclaration): string | null {
   if (!names(d.interpreters)) return 'interpreters'
   if (!names(d.proofVerifiers)) return 'proofVerifiers'
   if ('proofVerifier' in d.finality && !d.proofVerifiers.includes(d.finality.proofVerifier)) return 'proofVerifiers'
-  try { encodeDomainDeclaration(d) } catch { return 'encoding' }
+  if (!finalityParamsOk(d.finality)) return 'finality'
   return null
 }
-
-function encodePrivacy(p: DomainPrivacy): CborVal {
-  return array([p.content === 'public' ? text('public') : array([text('group'), text(p.content.group)]),
-    text(p.authorTime), text(p.author), text(p.hostView), text(p.disclosure.exports)])
-}
-
-export function encodeDomainDeclaration(d: DomainDeclaration): Uint8Array {
-  return encodeLedgerCbor(array([
-    text('chronolog-ledger/domain-declaration/v1'), text(d.domainId), text(d.lane), encodeFinality(d.finality),
-    encodePrivacy(d.privacy), array([...d.interpreters].sort().map(text)), array([...d.proofVerifiers].sort().map(text)),
-  ]))
-}
-export const domainDeclarationHash = (d: DomainDeclaration): Bytes32 =>
-  prefixedHash('chronolog-ledger/domain-declaration/v1', encodeDomainDeclaration(d))
 
 export function registryEntryProblem(e: RegistryEntry): string | null {
   if (e.registry !== 'interpreter' && e.registry !== 'proof') return 'registry'
@@ -220,13 +204,4 @@ export function decideAnchorFinality(input: {
   const tips = new Map<string, string>()
   for (const key of policy.keys) { const tip = book.tip(key); if (tip) tips.set(key, tip.hash) }
   return { ok: true, value: { decisions, finalThroughMs, finalFacts, tips } }
-}
-
-/** Canonical CBOR of anchor statements, as carried in an `anchor-final` input certification. */
-export function encodeAnchorStatements(statements: readonly AnchorStatement[]): Uint8Array {
-  return encodeLedgerCbor(array(statements.map(s => array([
-    text(s.logId), text(s.domain), text(s.signer), uint(BigInt(s.seq)), s.prev === null ? nil : text(s.prev),
-    uint(BigInt(s.atMs)), array(s.covers.map(([id, t]) => array([text(id), t === null ? nil : uint(BigInt(t))]))),
-    bytes(s.signature),
-  ]))))
 }

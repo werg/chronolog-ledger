@@ -18,17 +18,6 @@ export type PrincipalId = Digest32
 
 export type U64 = bigint
 
-export interface VerifiedAuthorityCut {
-  readonly authorityHeight: U64
-  readonly authorityStatementHash: Digest32
-  readonly authorityRoot: Digest32
-  readonly authorityTimeMs: U64
-  readonly authorityAssurance:
-    | 'local-replay'
-    | 'checkpoint-trusted'
-    | 'committee-exec-cert'
-    | 'validity-proof'
-}
 
 
 
@@ -100,26 +89,10 @@ export interface SettlementBatchInput {
   readonly closedEnvironment: boolean
 }
 
-export interface CausalObjectCutInput {
-  readonly kind: 'causal-object-cut'
-  readonly status: 'reserved-inactive'
-  readonly logId: Digest32
-  readonly domainId: string
-  readonly orderingMode: 'causal-object'
-  readonly epoch: U64
-  readonly sharedHeight: U64 | null
-  readonly causalFrontierRoot: Digest32
-  readonly factCount: U64
-  readonly authorityLink: CommittedAuthorityLink
-  readonly dependencies: CommittedDependencyLinks
-  readonly closedEnvironment: boolean
-}
-
 export type InputFrontier =
   | ProvisionalOverlayInput
   | FinalPrefixInput
   | SettlementBatchInput
-  | CausalObjectCutInput
 
 export interface DomainHeader {
   readonly logId: Digest32
@@ -140,35 +113,19 @@ export interface ExecutionFrontier {
 }
 export type InputCertification =
   | { readonly kind: 'none' }
-  /** The policy signers' anchor chains that decide the cut (`encodeAnchorChains`). */
-  | { readonly kind: 'anchor-final'; readonly policyHash: Digest32; readonly anchorsCbor: Uint8Array }
   | {
       readonly kind: 'committee-quorum'
       readonly statementCbor: Uint8Array
       readonly quorumCertCbor: Uint8Array
-    }
-  | {
-      readonly kind: 'ownership-cert-reserved'
-      readonly status: 'reserved-inactive'
     }
 
 export type ExecutionCertification =
   | { readonly kind: 'none' }
   | { readonly kind: 'local-replay'; readonly verifiedAtMs: U64 }
   | {
-      readonly kind: 'checkpoint-claim'
-      readonly checkpointFormat: 'chronolog-checkpoint/v3'
-      readonly claimCbor: Uint8Array
-    }
-  | {
       readonly kind: 'committee-exec-cert'
       readonly executedThroughMs: U64
       readonly quorumCertCbor: Uint8Array
-    }
-  | {
-      readonly kind: 'derivation-challengeable'
-      readonly derivationHash: Digest32
-      readonly challengeWindowClosedAtHeight?: U64
     }
   | {
       readonly kind: 'validity-proof'
@@ -199,7 +156,6 @@ export interface CertifiedFrontier {
 export type DomainOrderingMode =
   | 'authored-crdt'
   | 'settled-sequence'
-  | 'causal-object'
 
 
 
@@ -311,9 +267,6 @@ export interface CapabilityPayload {
 export type ProposedIdentity =
   | { kind: 'fresh' }
   | { kind: 'successor'; inputIndex: number }
-export type OutputObjectRef =
-  | { kind: 'existing'; objectRef: ObjectRef }
-  | { kind: 'outputOrdinal'; index: number }
 export interface ProposedObject {
   identity: ProposedIdentity
   ownership: OwnershipGuard
@@ -382,18 +335,6 @@ export type EscrowRedeemer =
   | { kind: 'Release'; agreementSignedByBoth: boolean }
   | { kind: 'Refund' }
 
-export interface AllowanceSpendBody {
-  allowanceId: Bytes32
-  parentLogId: Bytes32
-  parentDomainId: string
-  grantEpoch: U64
-  sequence: U64
-  prevSpendHash: Bytes32
-  recipientPrincipalId: Bytes32
-  amount: U256
-  remainingAfter: U256
-  memoDigest: Bytes32 | null
-}
 
 
 export interface ConsumedMarker { txId: Bytes32; factId: Bytes32; settledHeight: U64; batchIndex: number }
@@ -1075,7 +1016,6 @@ export function encodeExecutionFrontier(e: ExecutionFrontier): CborVal {
   return toCbor([fixedBytes(e.inputFrontierHash), fixedBytes(e.domainStateRoot), checkedUint(e.statementFuelUsed)])
 }
 export function encodeInputFrontier(f: InputFrontier): CborVal {
-  if (f.kind === 'causal-object-cut') throw new TypeError('ordering:reserved')
   fixedBytes(f.logId)
   fixedBytes(f.inputCommitment)
   checkedUint(f.factCount)
@@ -1241,7 +1181,6 @@ export const decodeIntentBody = (v: CborVal | Bytes) => readValue(v, readBody)
 export const decodeVersionedObject = (v: CborVal | Bytes) => readValue(v, readObject)
 export const decodeTransitionIntent = (v: CborVal | Bytes) =>
   readValue(v, fields<TransitionIntent>({ body: readBody, signatures: list(signature) }))
-export const decodeAgreementCore = (v: CborVal | Bytes) => readValue(v, readAgreement)
 export const decodeSignedBilateralAgreement = (v: CborVal | Bytes) =>
   readValue(v, fields<SignedBilateralAgreement>({ core: readAgreement, agreementDigest: digest, buyerSig: signature, sellerSig: signature }))
 export const decodeOutboxRecord = (v: CborVal | Bytes) => readValue(v, fields<OutboxRecord>({

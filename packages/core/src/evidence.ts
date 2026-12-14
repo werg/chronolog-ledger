@@ -119,7 +119,7 @@ function integrity(c: Claim, ctx: PolicyContext, root: boolean): string | undefi
     return 'SUBJECT_COVERAGE_MISMATCH'
   if (s.authorityHeight !== f.authorityLink.authorityHeight || !equalBytes(s.authorityRoot, f.authorityLink.authorityRoot))
     return 'AUTHORITY_CUT_MISMATCH'
-  if (f.kind === 'causal-object-cut' || f.orderingMode !== o.mode ||
+  if (f.orderingMode !== o.mode ||
       (f.kind === 'settlement-batch' && !same(s.contractHash, f.contractHash))) return 'ORDERING_MISMATCH'
   if (!equalBytes(inputFrontierHash(f), c.inputFrontierHash) || (e && !equalBytes(e.inputFrontierHash, c.inputFrontierHash)))
     return 'EXECUTION_INPUT_MISMATCH'
