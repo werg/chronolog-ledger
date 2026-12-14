@@ -1,5 +1,8 @@
-import { compareBytes, equalBytes, utf8 } from './sha256.js'
-import { checkedUint } from './u256.js'
+import {
+  assertCanonicalCbor, DEFAULT_DECODE_LIMITS, encodeCanonicalCbor, type CborMapKey, type CborValue,
+} from './chronolog-canonical/cbor.js'
+import { CanonicalError } from './chronolog-canonical/errors.js'
+import { checkedUint, U64_MAX } from './u256.js'
 
 export type CborVal =
   | { tag: 'uint'; value: bigint }
@@ -57,110 +60,63 @@ function limit(n: number): number {
   return n
 }
 
+// The ledger's tagged values are a view over Chronolog's canonical CBOR (`@chronolog/canonical`).
+// The ledger profile is narrower: unsigned integers up to 2^64 - 1, no bignums, depth at most 32.
+function toCanonical(v: CborVal, depth: number): CborValue {
+  if (depth > MAX_CBOR_DEPTH) throw new RangeError('CBOR depth')
+  switch (v?.tag) {
+    case 'uint': return checkedUint(v.value)
+    case 'bool': if (typeof v.value !== 'boolean') throw new TypeError('CBOR bool'); return v.value
+    case 'null': return null
+    case 'text': if (typeof v.value !== 'string') throw new TypeError('CBOR text'); return v.value
+    case 'bytes': if (!(v.value instanceof Uint8Array)) throw new TypeError('CBOR bytes'); return v.value
+    case 'array': return v.items.map(item => toCanonical(item, depth + 1))
+    case 'map': {
+      const m = new Map<CborMapKey, CborValue>()
+      for (const [k, item] of v.entries) {
+        const key = toCanonical(k, depth + 1)
+        if (typeof key !== 'bigint' && typeof key !== 'string' && !(key instanceof Uint8Array)) throw new TypeError('unsupported CBOR map key')
+        m.set(key, toCanonical(item, depth + 1))
+      }
+      return m
+    }
+    default: throw new TypeError('unsupported CBOR tag')
+  }
+}
+
+function fromCanonical(v: CborValue, depth: number): CborVal {
+  if (depth > MAX_CBOR_DEPTH) throw new RangeError('CBOR depth')
+  if (v === null) return nil
+  if (typeof v === 'boolean') return bool(v)
+  if (typeof v === 'bigint') {
+    if (v < 0n || v > U64_MAX) throw new TypeError('unsupported CBOR encoding')
+    return uint(v)
+  }
+  if (typeof v === 'string') return text(v)
+  if (v instanceof Uint8Array) return bytes(new Uint8Array(v))
+  if (Array.isArray(v)) return array(v.map(item => fromCanonical(item, depth + 1)))
+  return map([...(v as ReadonlyMap<CborMapKey, CborValue>)].map(([k, item]) =>
+    [fromCanonical(k, depth + 1), fromCanonical(item, depth + 1)]))
+}
+
+const rethrow = (error: unknown): never => {
+  if (error instanceof CanonicalError) throw new TypeError(error.message)
+  throw error
+}
+
 export function encodeLedgerCbor(value: CborVal, maxBytes = MAX_CBOR_BYTES): Uint8Array {
-  let remaining = limit(maxBytes)
-  function reserve(n: number) {
-    remaining -= n
-    if (remaining < 0) throw new RangeError('CBOR byte cap')
-  }
-  function encode(v: CborVal, depth: number): Uint8Array {
-    if (depth > MAX_CBOR_DEPTH) throw new RangeError('CBOR depth')
-    function head(major: number, n: bigint): Uint8Array {
-      checkedUint(n)
-      const width = n < 24n ? 0 : n <= 255n ? 1 : n <= 65535n ? 2 : n <= 0xffffffffn ? 4 : 8
-      reserve(1 + width)
-      const b = new Uint8Array(1 + width)
-      b[0] = (major << 5) | (width === 0 ? Number(n) : width === 1 ? 24 : width === 2 ? 25 : width === 4 ? 26 : 27)
-      for (let i = width; i > 0; i--, n >>= 8n) b[i] = Number(n & 255n)
-      return b
-    }
-    const start = remaining
-    const chunks: Uint8Array[] = []
-    switch (v.tag) {
-      case 'uint': return head(0, v.value)
-      case 'bool':
-        if (typeof v.value !== 'boolean') throw new TypeError('CBOR bool')
-        return head(7, v.value ? 21n : 20n)
-      case 'null': return head(7, 22n)
-      case 'text':
-      case 'bytes': {
-        if (v.value.length > remaining) throw new RangeError('CBOR byte cap')
-        const raw = v.tag === 'text' ? utf8(v.value) : v.value
-        if (!(raw instanceof Uint8Array)) throw new TypeError('CBOR bytes')
-        chunks.push(head(v.tag === 'bytes' ? 2 : 3, BigInt(raw.length)), raw)
-        reserve(raw.length)
-        break
-      }
-      case 'array':
-        chunks.push(head(4, BigInt(v.items.length)))
-        for (const item of v.items) chunks.push(encode(item, depth + 1))
-        break
-      case 'map': {
-        chunks.push(head(5, BigInt(v.entries.length)))
-        const sorted = v.entries.map(([k, item]) => ({ key: encode(k, depth + 1), item }))
-          .sort((a, b) => compareBytes(a.key, b.key))
-        let prev: Uint8Array | undefined
-        for (const { key, item } of sorted) {
-          if (prev && equalBytes(prev, key)) throw new TypeError('duplicate CBOR key')
-          chunks.push(key, encode(item, depth + 1))
-          prev = key
-        }
-        break
-      }
-      default: throw new TypeError('unsupported CBOR tag')
-    }
-    const output = new Uint8Array(start - remaining)
-    let offset = 0
-    for (const chunk of chunks) {
-      output.set(chunk, offset)
-      offset += chunk.length
-    }
-    return output
-  }
-  return encode(value, 0)
+  const cap = limit(maxBytes)
+  let out: Uint8Array
+  try { out = encodeCanonicalCbor(toCanonical(value, 0)) } catch (error) { return rethrow(error) }
+  if (out.length > cap) throw new RangeError('CBOR byte cap')
+  return out
 }
 
 export function decodeLedgerCbor(input: Uint8Array, maxBytes = MAX_CBOR_BYTES): CborVal {
   if (!(input instanceof Uint8Array) || input.length > limit(maxBytes)) throw new RangeError('CBOR byte cap')
-  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
-  let offset = 0
-  function read(): number {
-    if (offset >= input.length) throw new RangeError('truncated CBOR')
-    return input[offset++]!
-  }
-  function parse(depth: number): CborVal {
-    if (depth > MAX_CBOR_DEPTH) throw new RangeError('CBOR depth')
-    const h = read(), major = h >> 5, ai = h & 31
-    if (major === 7) {
-      if (ai === 22) return nil
-      if (ai === 20 || ai === 21) return bool(ai === 21)
-      throw new TypeError('invalid CBOR simple or float')
-    }
-    if (major === 1 || major === 6 || ai > 27) throw new TypeError('unsupported CBOR encoding')
-    let n = ai < 24 ? BigInt(ai) : 0n
-    if (ai >= 24) {
-      for (let i = 0; i < (1 << (ai - 24)); i++) n = (n << 8n) | BigInt(read())
-      if (n < [24n, 256n, 65536n, 4294967296n][ai - 24]!) throw new TypeError('non-minimal CBOR')
-    }
-    if (major === 0) return uint(n)
-    if (n * (major === 5 ? 2n : 1n) > BigInt(input.length - offset)) throw new RangeError('truncated CBOR')
-    const size = Number(n)
-    if (major === 2 || major === 3) {
-      const raw = input.subarray(offset, offset += size)
-      return major === 2 ? bytes(new Uint8Array(raw)) : text(decoder.decode(raw))
-    }
-    if (major === 4) {
-      const items: CborVal[] = []
-      for (let i = 0; i < size; i++) items.push(parse(depth + 1))
-      return array(items)
-    }
-    const entries: [CborVal, CborVal][] = []
-    for (let i = 0; i < size; i++) entries.push([parse(depth + 1), parse(depth + 1)])
-    return map(entries)
-  }
-  const value = parse(0)
-  if (offset !== input.length || !equalBytes(input, encodeLedgerCbor(value, maxBytes))) {
-    throw new TypeError('non-canonical CBOR')
-  }
-  return value
+  let value: CborValue
+  try {
+    value = assertCanonicalCbor(input, { ...DEFAULT_DECODE_LIMITS, maxBytes: input.length, maxDepth: MAX_CBOR_DEPTH + 1, maxBignumBytes: 0 })
+  } catch (error) { return rethrow(error) }
+  return fromCanonical(value, 0)
 }

@@ -2,7 +2,7 @@ import type { U256 } from './u256.js'
 import type { ProllyProof } from './state-tree.js'
 import { array, asRecord, bytes, decodeLedgerCbor, expectTag, record, toCbor, encodeLedgerCbor, type CborVal } from './cbor.js'
 import { bytesToU256, checkedUint, u256ToBytes } from './u256.js'
-import { fixedBytes, hashDomain, prefixedHash, encodeUtf8LenPrefixed } from './sha256.js'
+import { fixedBytes, hashDomain, prefixedHash, encodeUtf8LenPrefixed } from './ids.js'
 
 export type Bytes = Uint8Array
 export type CanonicalCborBytes = Bytes

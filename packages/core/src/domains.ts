@@ -3,7 +3,7 @@ import {
   type AnchorStatement, type FactDecision, type SettlementPolicy,
 } from '@chronolog/peer-session'
 import { array, bytes, encodeLedgerCbor, nil, text, uint, type CborVal } from './cbor.js'
-import { fixedBytes, prefixedHash, sha256 } from './sha256.js'
+import { fixedBytes, prefixedHash, sha256 } from './ids.js'
 import { committeeConfigHash, type Bytes32, type CommitteeConfig, type FinalityFaultModel } from './types.js'
 
 export { committeePolicy, notaryPolicy, signAnchorStatement, verifyAnchorStatement, anchorStatementHash } from '@chronolog/peer-session'

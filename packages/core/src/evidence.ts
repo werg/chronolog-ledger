@@ -5,7 +5,7 @@ import {
 } from './cbor.js'
 import {
   compareBytes, effectId, effectPayloadDigest, equalBytes, fixedBytes, principalId, sha256, utf8,
-} from './sha256.js'
+} from './ids.js'
 import { checkedUint, U64_MAX } from './u256.js'
 import { verifyProllyProof } from './state-tree.js'
 import {

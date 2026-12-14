@@ -1,5 +1,5 @@
 import { array, bytes, encodeLedgerCbor } from './cbor.js'
-import { compareBytes, equalBytes, fixedBytes, fromHex, hashDomain, sha256, toHex } from './sha256.js'
+import { compareBytes, equalBytes, fixedBytes, fromHex, hashDomain, sha256, toHex } from './ids.js'
 import { FoldInterruptedError, type ProllyRoot } from './types.js'
 
 export type TableEntry = readonly [key: Uint8Array, value: Uint8Array]

@@ -97,6 +97,17 @@ describe('Chronolog main parity (a20f857a)', () => {
     expect(ours).toEqual(theirs)
   })
 
+  it('keeps a byte-identical copy of @chronolog/canonical CBOR until the tarball exports it', () => {
+    // Temporary: delete packages/core/src/chronolog-canonical when the vendored tarball exports the encoder.
+    for (const file of ['cbor', 'bytes', 'errors', 'perf', 'json-limits']) {
+      const local = readFileSync(new URL(`../packages/core/src/chronolog-canonical/${file}.ts`, import.meta.url), 'utf8')
+      expect(local).toBe(git('show', `${PINNED_REVISION}:packages/canonical/src/${file}.ts`) + '\n')
+    }
+    const pinned = JSON.parse(git('show', `${PINNED_REVISION}:packages/canonical/package.json`))
+    const core = JSON.parse(readFileSync(new URL('../packages/core/package.json', import.meta.url), 'utf8'))
+    expect(core.dependencies['@noble/hashes']).toBe(pinned.dependencies['@noble/hashes'])
+  })
+
   it('verifies ML-DSA-65 with the vendored package built from the pinned revision', () => {
     const vendored = new URL('../packages/core/node_modules/@chronolog/peer-session/', import.meta.url)
     const provenance = JSON.parse(readFileSync(new URL('provenance.json', vendored), 'utf8'))
