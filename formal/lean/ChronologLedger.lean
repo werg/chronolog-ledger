@@ -4,6 +4,7 @@ import ChronologLedger.Prolly
 import ChronologLedger.Frontiers
 import ChronologLedger.Evidence
 import ChronologLedger.Resources
+import ChronologLedger.Effects
 import ChronologLedger.CrlAst
 import ChronologLedger.CrlEval
 import ChronologLedger.EscrowV1

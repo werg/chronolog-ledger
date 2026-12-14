@@ -386,6 +386,27 @@ def capCheck (name : String) : Result JsonFields := do
     resourceDeltas := if mint then [⟨⟨usd, zero⟩, .mint, releaseCapRef⟩] else [] }
   return [("case", quote name), ("txId", hx (← txId tx.body))] ++ (← resultFields (transition runPredicate c pre tx))
 
+/-- O3: the effect ids and effects digest of GV-10's release (one `escrow.released` intention) under
+    the request `{logId: 11×32, topic: application, partition: public, author: ab×32, commandId}`,
+    for commandId `release-1` and `release-2`. -/
+def effectsCheck : Result (List String) := do
+  let a ← agreement 500
+  let s ← genesis a
+  let init ← fund a
+  let funded ← requireAccepted (transition runPredicate (config a 200) s init)
+  let tx ← spend (← firstRef init) (.release false) (.ownedByPrincipal bob) false none
+  let released ← requireAccepted (transition runPredicate { config a 300 with factId := fixed 17 } funded tx)
+  let effects := released.intentions
+  ["release-1", "release-2"].mapM fun commandId => do
+    let logId := String.ofList (List.replicate 64 '1')
+    let author := String.join (List.replicate 32 "ab")
+    let r : Effects.Request := ⟨logId, "public", author, commandId⟩
+    let ids ← effects.mapM fun e => Effects.effectId r e.slot
+    let payloads ← effects.mapM fun e => encodeLedgerCbor e.payload
+    return json [("commandId", quote commandId), ("requestKey", quote (← Effects.requestKey r)),
+      ("slots", array (effects.map fun e => quote e.slot)), ("payloads", hexList payloads),
+      ("effectIds", array (ids.map quote)), ("effectsDigest", hx (← Effects.effectsDigest r effects))]
+
 def status {α : Type} : Result α → String
   | .error msg => msg
   | .ok _ => "accepted"
@@ -593,6 +614,7 @@ def command (args : List String) : Result (List String) := do
     return [json (← escrowCheck name (← number now) (← number deadline) opts)]
   | ["arbiter-check", name] => return [json (← arbiterCheck name)]
   | ["cap-check", name] => return [json (← capCheck name)]
+  | ["effects-check"] => effectsCheck
   | ["prolly-check"] => pure prollyCheck
   | ["weighted-qc"] =>
     return [json [("bitmaps", json (([14,1,3,19] : List Nat).map fun b =>

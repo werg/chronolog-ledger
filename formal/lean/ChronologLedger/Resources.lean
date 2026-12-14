@@ -308,11 +308,13 @@ def parseAction (v : CborVal) : Option EscrowRedeemer := do
   | _ => none
 
 /-- An effect intention a transition writes, read by `chronolog/effects`. It is not part of the
-    ledger tables: the page log's topic state carries it beside the tables root, so Lean keeps
-    only its slot and topic. `slot` names it as the kernel's `EffectIntent.slot` does. -/
+    ledger tables: the page log's topic state carries it beside the tables root. `slot` names it
+    as the kernel's `EffectIntent.slot` does; `payload` is the kernel's JSON map of strings, as
+    ledger CBOR (`Effects.lean` digests it). -/
 structure EffectIntent where
   slot : String
   topic : String
+  payload : CborVal
 
 structure ResourceDescriptor where
   resourceId : ResourceId
@@ -741,7 +743,12 @@ def checkTargets (required : List (PredicateTarget × Digest32)) (rs : List Targ
 
 private def makeEffect (f : Frozen) (p : Payout) : Result EffectIntent := do
   let some escrow := f.inputs.find? (·.ref.objectId == p.escrowObjectId) | throw "escrow:missing_input"
-  return ⟨"escrow:" ++ Prolly.lowerHex p.escrowObjectId ++ ":" ++ toString escrow.ref.version, p.kind⟩
+  let hex := Prolly.lowerHex
+  let payload := fields [("kind", .text p.kind), ("txId", .text (hex f.prep.id)),
+    ("escrowObjectId", .text (hex p.escrowObjectId)), ("agreementDigest", .text (hex p.datum.agreementDigest)),
+    ("beneficiary", .text (hex p.beneficiary)), ("resourceId", .text (hex p.datum.resourceId)),
+    ("amount", .text (toString p.datum.amount.val))]
+  return ⟨"escrow:" ++ hex p.escrowObjectId ++ ":" ++ toString escrow.ref.version, p.kind, payload⟩
 
 /-- The receipt `{txId, outcomeDigest}`, with `outcomeDigest = sha256 (CBOR ["accepted", txId])`. -/
 def receiptBytes (id : Digest32) : Result ByteArray := do
