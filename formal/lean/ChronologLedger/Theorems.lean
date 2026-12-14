@@ -1,24 +1,8 @@
 import ChronologLedger.EscrowV1
 import ChronologLedger.SettlementQc
+import ChronologLedger.Conservation
 
 namespace ChronologLedger
-
-private theorem sumFor_absent (r : ResourceId) (es : List ResourceEntry)
-    (h : r ∉ es.map ResourceEntry.resourceId) : sumFor r es = 0 := by
-  induction es with
-  | nil => exact rfl
-  | cons e es ih =>
-    simp only [List.map_cons, List.mem_cons, not_or] at h
-    simp only [sumFor, Ne.symm h.1, ↓reduceIte, ih h.2, Nat.zero_add]
-
-theorem conservedResource (f : Flows) (ok : universalConservation f = true) (r : ResourceId) :
-    f.left r = f.right r ∧ f.left r < 2^256 := by
-  by_cases hr : r ∈ f.ids
-  · exact of_decide_eq_true (List.all_eq_true.mp ok r hr)
-  · simp only [Flows.ids, List.map_append, List.mem_append, not_or] at hr
-    rw [Flows.left, Flows.right, sumFor_absent r _ hr.1.1.1, sumFor_absent r _ hr.1.1.2,
-        sumFor_absent r _ hr.1.2, sumFor_absent r _ hr.2]
-    decide
 
 /-- The accounting witness in an accepted result is built from the resolved live inputs,
     materialized outputs and authorized deltas, independently of the interpreter. -/

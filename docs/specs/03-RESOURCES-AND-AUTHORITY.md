@@ -855,6 +855,20 @@ Every safety invariant in this specification maps to a machine-checked proof obl
 | **T2b — Distributed `'settled-sequence'` Exclusivity** | Fixed-committee weighted BFT (`f < W/3`) | TLA+ | Weighted Malachite safety (`CR-7`), unforgeable ML-DSA-65 | **Phase 4** |
 | **T2c — Distributed `'causal-object'` Exclusivity & Liveness** | Future ownership certification protocol | TLA+ + Lean 4 | 8-point qualification gate (§3.1) | **Deferred (Post-Phase 4)** |
 
+### 6.3 Mechanization Status (`formal/lean`, 2026-12-14)
+
+This table records what the Lean model proves today. A row that is not listed as proved is still an obligation.
+
+| Obligation | Lean statement | Status |
+| :--- | :--- | :--- |
+| T1 (1)+(2) state-level conservation, for every predicate interpreter | `state_conservation` (`Conservation.lean`): `objectSum r next.objects + burns = objectSum r s.objects + mints`, where the mint and burn lists are the transaction's own deltas | **Proved.** The theorem quantifies over every `PredicateInterpreter`. Its one hypothesis is the state invariant `UniqueRefs s.objects`: each `ObjectRef` names at most one live object. Preservation of that invariant by `transition` is **not yet proved**. The duplicate-free consumed-input fact it needs is derived from `precheck` (`precheck_nodup`). |
+| T1 accounting record balances | `conservedResource`, `conservation_holds` | Proved. These only restate the stage 4 check on the returned `Flows` record. `state_conservation` is the theorem that binds that record to the committed state. |
+| T2a single-step consumption | `unique_consumption`, `consumed_retry_rollback` | One step only. The trace-level statement is not proved. |
+| T3 (3) escrow allocation | `escrow_no_double_satisfaction`, `escrow_no_locked_payout`, `escrow_deadline_boundary` | Proved for the kernel guard `escrowDecision`, independent of what the `escrow_v1` CRL program returns. They are not yet stated over `transition (escrowInterpreter ref)`, and release authorization (buyer or arbiter) is enforced only by the CRL program. |
+| T3 (1), (2), (4) authorization, capability bounds, rollback | none | Rollback holds by construction (`transition` returns `s` on rejection). The rest is not proved. |
+| T4 fork non-redemption | `fork_non_redemption` | Covers only the first `logId` check in `evaluateClosedAdmissionPolicy`; migration continuity is not modelled. |
+| CRL cost bound | `step_cost_sound` | Proved by construction. `Measured` carries the bound in its type, and the evaluator's value and step count come from the same run. |
+
 ---
 
 ## 7. Cross-Specification Interfaces

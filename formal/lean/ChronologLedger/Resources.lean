@@ -452,6 +452,16 @@ structure Prepared where
   outputs : List VersionedObject
   request : Root
 
+/-- Identifier sizes, strict signer and input order, and one signature per signer. -/
+def intentWellFormed (c : BatchContext) (tx : TransitionIntent) : Bool :=
+  let b := tx.body
+  b.logId == c.logId && b.logId.size == 32 && b.domainId == c.domainId &&
+    b.commandId.all (·.size == 32) && b.requiredSigners.all (·.size == 32) &&
+    b.consumedInputs.all (·.objectId.size == 32) && strictlySorted bytesLT b.requiredSigners &&
+    strictlySorted (fun (a z : ObjectRef) => if a.objectId == z.objectId then a.version < z.version
+      else bytesLT a.objectId z.objectId) b.consumedInputs &&
+    b.requiredSigners.length == tx.signatures.length
+
 def precheck (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Result Prepared := do
   let b := tx.body
   let lim := b.declaredBounds
@@ -470,12 +480,7 @@ def precheck (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Resu
       (b.redeemersByTarget.map (·.fuelLimit)).sum > lim.maxFuel ||
       b.proposedOutputs.any (fun o => o.datum.size > min 4096 lim.maxDatumBytes || o.resources.length > 16)
     then throw "bounds:exceeded"
-  unless b.logId == c.logId && b.logId.size == 32 && b.domainId == c.domainId &&
-      b.commandId.all (·.size == 32) && b.requiredSigners.all (·.size == 32) &&
-      b.consumedInputs.all (·.objectId.size == 32) && strictlySorted bytesLT b.requiredSigners &&
-      strictlySorted (fun (a z : ObjectRef) => if a.objectId == z.objectId then a.version < z.version
-        else bytesLT a.objectId z.objectId) b.consumedInputs &&
-      b.requiredSigners.length == tx.signatures.length do throw "intent:malformed_inputs"
+  unless intentWellFormed c tx do throw "intent:malformed_inputs"
   let outputs ← materialize b id
   let ids := outputs.map (·.ref.objectId)
   if ids.eraseDups.length != ids.length then throw "intent:malformed_inputs"
@@ -698,7 +703,7 @@ private def makeEffect (f : Frozen) (p : Payout) (i : Nat) : Result OutboxRecord
   return ⟨id, f.prep.id, c.logId, c.domainId, c.height, c.batchIndex, c.effectiveTimeMs, p.kind,
     payload, prefixedHash "chronolog-ledger/effect-payload/v1" payload⟩
 
-private def commit (s : LedgerState) (t : CheckedTransition) (effects : List Payout) : Result LedgerState := do
+def commit (s : LedgerState) (t : CheckedTransition) (effects : List Payout) : Result LedgerState := do
   let f := t.frozen
   let c := f.batch
   let marker ← encodeLedgerCbor (fields [("txId", .bytes f.prep.id), ("factId", .bytes c.factId),
@@ -732,26 +737,35 @@ def TransitionResult.code : TransitionResult → String
   | .accepted .. => "accepted"
   | .rejected _ msg _ => msg
 
+/-- Run the required predicates in target order. Each invocation is charged at most its
+    own fuel limit; the first failure stops the loop and fixes the charged fuel. -/
+def runPredicates (run : PredicateInterpreter) (f : Frozen) :
+    Nat → List Payout → List ((PredicateTarget × Digest32) × TargetedRedeemer) → Nat × Result (List Payout)
+  | used, effects, [] => (used, .ok effects.reverse)
+  | used, effects, ((_, ref), r) :: rest =>
+    let decision := run f ref r
+    let used := used + min decision.steps r.fuelLimit
+    if decision.steps > r.fuelLimit then (used, .error "predicate:fuel_exhausted")
+    else match decision.result with
+    | .error msg => (used, .error msg)
+    | .ok none => runPredicates run f used effects rest
+    | .ok (some p) => runPredicates run f used (p :: effects) rest
+
 def finishTransition (run : PredicateInterpreter) (s : LedgerState) (t : CheckedTransition) :
-    Nat × Result LedgerState := Id.run do
+    Nat × Result LedgerState :=
   let f := t.frozen
   let residuals := f.prep.outputs.filterMap fun o => o.capability.map (fun cap => (o.ref.objectId, cap))
   if residuals.length != t.residuals.length ||
       !residuals.all (fun (k,v) => t.residuals.lookup k == some v) then
-    return (0, .error "conservation:capability_mismatch")
-  let required := requiredPredicates s f
-  if let .error e := checkTargets required f.body.redeemersByTarget then return (0, .error e)
-  let mut used := 0
-  let mut effects : List Payout := []
-  for ((_, ref), r) in required.zip f.body.redeemersByTarget do
-    let decision := run f ref r
-    used := used + min decision.steps r.fuelLimit
-    if decision.steps > r.fuelLimit then return (used, .error "predicate:fuel_exhausted")
-    match decision.result with
-    | .error msg => return (used, .error msg)
-    | .ok none => pure ()
-    | .ok (some p) => effects := p :: effects
-  return (used, commit s t effects.reverse)
+    (0, .error "conservation:capability_mismatch")
+  else
+    let required := requiredPredicates s f
+    match checkTargets required f.body.redeemersByTarget with
+    | .error e => (0, .error e)
+    | .ok () =>
+      match runPredicates run f 0 [] (required.zip f.body.redeemersByTarget) with
+      | (n, .error e) => (n, .error e)
+      | (n, .ok effects) => (n, commit s t effects)
 
 /-- Stages 1–5 never publish writes. Only the successful stage 6 result replaces the state. -/
 def transition (run : PredicateInterpreter) (c : BatchContext) (s : LedgerState)
