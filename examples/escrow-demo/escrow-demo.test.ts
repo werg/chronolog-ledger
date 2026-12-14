@@ -104,7 +104,7 @@ describe('Sharpest Minimal Core', () => {
     expect(f.workspace.authorityAt(2n)).toBeUndefined()
   })
 
-  it('orders ties by principal and fact ID, deduplicates edits and enforces authored closure', () => {
+  it('orders ties by fact ID alone, deduplicates edits and enforces authored closure', () => {
     const { workspace, cut } = workspaceWithAuthority()
     const peer = workspaceWithAuthority().workspace
     const facts = [alice, bob, alice].map((p, i) => authorEdit(logId, 'collab', p, 110n, utf8(String(i))))
@@ -112,7 +112,7 @@ describe('Sharpest Minimal Core', () => {
     sync(peer, cut, [...facts].reverse(), 200n)
     const view = workspace.readView()
     expect(view.domainStateRoot('collab')).toEqual(peer.readView().domainStateRoot('collab'))
-    const ordered = facts.sort((a, b) => compareBytes(a.principalId, b.principalId) || compareBytes(a.factId, b.factId))
+    const ordered = facts.sort((a, b) => compareBytes(a.factId, b.factId))
     expect(view.document('collab')).toEqual(encodeLedgerCbor(toCbor(ordered.map(f => f.payload))))
     const late = authorEdit(logId, 'collab', alice, 115n, utf8('late'))
     expect(() => sync(workspace, cut, [late], 210n, 115n)).toThrow('AUTHORED_HORIZON_CLOSED')

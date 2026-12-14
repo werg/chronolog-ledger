@@ -5,6 +5,7 @@ import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   sha256,
+  compareBytes,
   toHex,
   principalId,
   resourceId,
@@ -179,14 +180,17 @@ describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () 
     expect(outs.map(o => o.version.toString())).toEqual(lean.versions)
   })
 
-  it('GV-03: Authored-CRDT deterministic tie ordering matches Lean 4 bit-for-bit', () => {
+  it('GV-03: Authored order is (authorTime, factId) and matches Lean 4 bit-for-bit', () => {
     const lean = leanVectors.get('GV-03')!
+    // The smaller principal authors the larger fact id, so a principal tie-break would invert the tie.
+    const [lo, hi] = [ALICE, BOB].sort(compareBytes)
     const ordered = orderAuthoredFacts([
-      { factId: fixed(2), effectiveTimeMs: 100n, principalId: ALICE },
-      { factId: fixed(1), effectiveTimeMs: 100n, principalId: BOB },
+      { factId: fixed(2), effectiveTimeMs: 100n, principalId: lo! },
+      { factId: fixed(1), effectiveTimeMs: 100n, principalId: hi! },
+      { factId: fixed(3), effectiveTimeMs: 50n, principalId: lo! },
     ])
+    expect(ordered.map(f => toHex(f.factId))).toEqual([3, 1, 2].map(n => toHex(fixed(n))))
     expect(ordered.map(f => toHex(f.factId))).toEqual(lean.order)
-    expect(ordered.map(f => toHex(f.principalId))).toEqual(lean.principalIds)
   })
 
   it('GV-04: Settled permutation executes exact committed order & rejects permuted batch', () => {

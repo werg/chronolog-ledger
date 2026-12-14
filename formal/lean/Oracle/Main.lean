@@ -217,10 +217,10 @@ def describeTx (bytes : ByteArray) : Result JsonFields := do
     ("objectIds", hexList ids.reverse), ("versions", array (versions.reverse.map quote))]
 
 def tie (facts : List AuthorKey) : JsonFields :=
-  let sorted := authoredOrder facts
-  [("order", hexList (sorted.map (·.factId))), ("principalIds", hexList (sorted.map (·.principalId)))]
+  [("order", hexList ((authoredOrder facts).map (·.factId)))]
 
-def tieExample := tie [⟨100, bob, fixed 1⟩, ⟨100, alice, fixed 2⟩]
+/-- Two facts tie on time, and a third is earlier. Authors play no part in the order. -/
+def tieExample := tie [⟨100, fixed 2⟩, ⟨100, fixed 1⟩, ⟨50, fixed 3⟩]
 
 def qcFields (weights bitmap : List Nat) : JsonFields :=
   let ok := weightedQuorum weights bitmap
@@ -515,11 +515,10 @@ def scenario (n : Nat) : Result JsonFields := do
 
 
 def parseAuthor (s : String) : Result AuthorKey := do
-  let [time, p, id] := s.splitOn ":" | throw "expected_time_principal_fact"
-  let principalId ← fromHex p
+  let [time, id] := s.splitOn ":" | throw "expected_time_fact"
   let factId ← fromHex id
-  if principalId.size != 32 || factId.size != 32 then throw "invalid_digest"
-  return ⟨← number time, principalId, factId⟩
+  if factId.size != 32 then throw "invalid_digest"
+  return ⟨← number time, factId⟩
 
 def vector (i : Nat) : Result String := do
   let name := (if i < 10 then "GV-0" else "GV-") ++ toString i

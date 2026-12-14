@@ -964,9 +964,10 @@ export interface AuthoredFact {
   factId: Bytes32
   payload?: Uint8Array
 }
+/** Chronolog's authored order: author time, then fact id. The author plays no part. */
 export function compareAuthoredFacts(a: AuthoredFact, b: AuthoredFact): number {
   return a.effectiveTimeMs < b.effectiveTimeMs ? -1 : a.effectiveTimeMs > b.effectiveTimeMs ? 1 :
-    compareBytes(a.principalId, b.principalId) || compareBytes(a.factId, b.factId)
+    compareBytes(a.factId, b.factId)
 }
 export function orderAuthoredFacts<T extends AuthoredFact>(facts: readonly T[]): T[] {
   return [...facts].sort(compareAuthoredFacts)

@@ -125,14 +125,13 @@ structure CertifiedFrontier where
   inputCert : InputCertification
   execution : Option CertifiedExecution
 
+/-- Chronolog's authored order key: author time, then fact id. -/
 structure AuthorKey where
   effectiveTimeMs : Nat
-  principalId : PrincipalId
   factId : Digest32
 
 def authorLT (a b : AuthorKey) : Bool :=
   if a.effectiveTimeMs != b.effectiveTimeMs then a.effectiveTimeMs < b.effectiveTimeMs
-  else if a.principalId != b.principalId then bytesLT a.principalId b.principalId
   else bytesLT a.factId b.factId
 
 def authoredOrder (xs : List AuthorKey) := xs.mergeSort (fun a b => !authorLT b a)
@@ -196,7 +195,7 @@ def encodeCheckpoint (h : CheckpointHeaderV3) : CborVal :=
   let key : List (String × CborVal) := match h.lastAuthorKey with
     | none => []
     | some k => [("lastAuthorKey", fields [("effectiveTimeMs", .uint k.effectiveTimeMs),
-        ("principalId", .bytes k.principalId), ("factId", .bytes k.factId)])]
+        ("factId", .bytes k.factId)])]
   fields (key ++ [("format", .text h.format), ("logId", .bytes h.logId), ("domainId", .text h.domainId),
     ("orderingMode", .text h.orderingMode.name), ("inputFrontier", encodeInputFrontier h.inputFrontier),
     ("executionFrontier", encodeExecutionFrontier h.executionFrontier),

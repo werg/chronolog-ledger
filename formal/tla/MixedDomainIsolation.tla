@@ -6,7 +6,7 @@ VARIABLES authorityHeight, authorityRoot, offline, collabFacts, resourcesBatches
 vars == <<authorityHeight,authorityRoot,offline,collabFacts,resourcesBatches,
           escrowAgreementDigest,escrowRoot,pinnedDocument>>
 
-\* Each edit number denotes its rank by (authorTime, principalId, factId).
+\* Each edit number denotes its rank in authored order (authorTime, factId).
 Canonical(facts) == SelectSeq([i \in 1..Edits |-> i], LAMBDA i : i \in facts)
 Document(facts) == <<"document", Canonical(facts)>>
 Agreement(doc) == <<"Alice", "Bob", 100, doc>>

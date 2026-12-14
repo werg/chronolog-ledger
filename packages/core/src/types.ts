@@ -289,7 +289,6 @@ export interface CheckpointHeaderV3 {
   readonly entryCount: U64
   readonly lastAuthorKey?: {
     readonly effectiveTimeMs: U64
-    readonly principalId: PrincipalId
     readonly factId: Digest32
   }
   readonly withdrawnCount: U64
