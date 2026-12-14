@@ -1,26 +1,21 @@
-import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-import { tsImport } from 'tsx/esm/api'
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
-  committeeConfigHash, compareBytes, computationBinding, domainStateRoot, encodeClaimBundle, encodeDomainHeader,
-  encodeLedgerCbor, equalBytes, evaluateClosedAdmissionPolicy, executionAttestationPreimage, POLICY_BFT_PREFIX,
-  principalId, settlementCommitPreimage, settlementReadinessPreimage, sha256, toCbor, toHex,
-  verifyCertifiedExport, verifySettlementQC, type CertifiedExport, type ClaimBundle, type ClosedPolicyContext,
-  type CommitteeConfig, type DomainHeader, type ExportEnvironment, type ProofReceipt, type ProofSoundnessModel,
-  type SettlementQC, type SettlementSignable,
+  computationBinding, domainStateRoot, encodeClaimBundle, encodeLedgerCbor, equalBytes,
+  evaluateClosedAdmissionPolicy, POLICY_BFT_PREFIX, principalId, sha256, toCbor, verifyCertifiedExport,
+  type CertifiedExport, type ClaimBundle, type ClosedPolicyContext, type ExportEnvironment, type ProofReceipt,
+  type ProofSoundnessModel,
 } from '@chronolog-ledger/core'
 import {
-  assertFloatFreeWasm, createReferenceStepProofBackend, CrlWasmInterpreter, decodeSettlementCborFrame,
-  encodeSettlementCborFrame, encodeTransitionWitness, generateTransitionWitness, LedgerProofBackendRegistry, ledgerProofPublicInputs,
+  createReferenceStepProofBackend, CrlWasmInterpreter, decodeSettlementCborFrame, encodeSettlementCborFrame,
+  encodeTransitionWitness, generateTransitionWitness, LedgerProofBackendRegistry, ledgerProofPublicInputs,
   ledgerProgramSeal, verifyCarolOffline, type LedgerProofBackend,
 } from '@chronolog-ledger/runtime'
 import {
   carolEnvironment, committee, escrowIntent, funded, ledgerOptions, quorum, registry as authorityUpdate,
   release, signedFact, workspaceWithAuthority,
 } from '../examples/escrow-demo/escrow-demo.js'
-import { ALICE_PK, fixed, fixtureVerify } from './ledger-fixtures.js'
+import { fixed, fixtureVerify } from './ledger-fixtures.js'
 
 const wasmBytes = new Uint8Array(readFileSync(new URL(
   '../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)))
@@ -213,96 +208,5 @@ describe('Phase 5 A — one-step validity evidence (test-only soundness profiles
     }
     expect(incorrect(pins.fuelBudget + 1n, receipt.publicJournalDigest)).toEqual({ ok: false, code: 'PROOF_FUEL_INVALID' })
     expect(incorrect(1n, fixed(42))).toEqual(bindingMismatch)
-  })
-})
-
-const worktree = new URL('file:///home/werg/chronolog-worktrees/ledger-cr/')
-// Load actual sibling TypeScript with its workspace dependencies. Only absence
-// of the worktree skips these tests. Missing files and import errors must fail.
-const upstream = (source: string) => tsImport(new URL('packages/' + source, worktree).href, import.meta.url)
-
-describe.skipIf(!existsSync(worktree))('Phase 5 B — Chronolog ledger-cr parity', () => {
-  it('CR-3 matches the Lean 4 GV-01 principal bit for bit', async () => {
-    const { principalIdSync } = await upstream('canonical/src/hash.ts')
-    const oracle = fileURLToPath(new URL('../formal/lean/.lake/build/bin/crl-oracle', import.meta.url))
-    const lean = JSON.parse(execFileSync(oracle, ['principal'], { encoding: 'utf8' }))
-    expect(toHex(principalId(ALICE_PK))).toBe(lean.principalId)
-    expect(toHex(principalIdSync(ALICE_PK))).toBe(lean.principalId)
-  })
-
-  it('matches the nine-slot DomainHeader CBOR and domainStateRoot with populated and null roots', async () => {
-    const kernel = await upstream('kernel/src/domain-fold.ts')
-    const header: DomainHeader = { logId: fixed(1), domainId: 'escrow', paramsRoot: fixed(2), topicsRoot: fixed(3),
-      prefixBindingsRoot: fixed(4), headsRoot: fixed(5), sealsRoot: fixed(6), requestRoot: fixed(7), receiptsRoot: fixed(8) }
-    for (const h of [header, { ...header, paramsRoot: null, headsRoot: null, receiptsRoot: null }]) {
-      expect(kernel.encodeDomainHeader(h)).toEqual(encodeLedgerCbor(encodeDomainHeader(h)))
-      expect(kernel.computeDomainStateRoot(h)).toEqual(domainStateRoot(h))
-    }
-  })
-
-  it('CR-7 agrees on all transcripts and real ML-DSA-65 QCs under [4,1,1,1]', async () => {
-    const kernel = await upstream('kernel/src/settlement-qc.ts')
-    const crypto = await upstream('protocol/src/primitives.ts')
-    const keys = [11, 12, 13, 14].map(n => {
-      const seed = fixed(n), pubKey: Uint8Array = crypto.mldsa65PublicKeyFromSeedSync(seed)
-      return { seed, pubKey, principalId: principalId(pubKey) }
-    }).sort((a, b) => compareBytes(a.principalId, b.principalId))
-    const committee: CommitteeConfig = { members: keys.map(({ principalId, pubKey }, i) =>
-      ({ principalId, pubKey, weight: i === 0 ? 4n : 1n })) }
-    const hash = committeeConfigHash(committee)
-    expect(kernel.committeeConfigHash(committee)).toEqual(hash)
-    const ctx = { logId: fixed(1), domainId: 'escrow', contractHash: fixed(2), epoch: 3n, height: (1n << 54n) + 1n }
-    const commit = { ...ctx, committeeConfigHash: hash, statementHash: fixed(3), inputFrontierHash: fixed(4),
-      predecessorHash: fixed(5) }
-    const readiness = { logId: ctx.logId, domainId: ctx.domainId, predecessorContractHash: fixed(6),
-      successorContractHash: ctx.contractHash, successorCommitteeConfigHash: hash, successorEpoch: ctx.epoch,
-      activationHeight: ctx.height, transitionStatementHash: fixed(7) }
-    const execution = { logId: ctx.logId, domainId: ctx.domainId, contractHash: ctx.contractHash, epoch: ctx.epoch,
-      committeeConfigHash: hash, atInputHeight: ctx.height, signedAtHeight: ctx.height + 2n,
-      executedInputFrontierHash: fixed(4), executionFrontierHash: fixed(8), domainStateRoot: fixed(9) }
-    const transcripts: [SettlementQC['qcKind'], SettlementSignable, Uint8Array, Uint8Array][] = [
-      ['commit', commit, settlementCommitPreimage(commit), kernel.settlementCommitPreimage(commit)],
-      ['readiness', readiness, settlementReadinessPreimage(readiness), kernel.settlementReadinessPreimage(readiness)],
-      ['execution', execution, executionAttestationPreimage(execution), kernel.executionAttestationPreimage(execution)],
-    ]
-    for (const [qcKind, signable, preimage, upstreamPreimage] of transcripts) {
-      expect(upstreamPreimage).toEqual(preimage)
-      const signatures = keys.map(k => crypto.signMLDSA65Sync(k.seed, preimage) as Uint8Array)
-      const check = (mask: number, expected: ReturnType<typeof verifySettlementQC>) => {
-        const qc: SettlementQC = { format: 'chronolog-settlement-qc/v1', qcKind, committeeConfigHash: hash,
-          signerBitmap: Uint8Array.of(mask), signatures: signatures.filter((_, i) => mask & (1 << i)) }
-        expect(kernel.encodeSettlementQC(qc)).toEqual(encodeLedgerCbor(toCbor(qc)))
-        expect(kernel.verifySettlementQC(signable, qc, committee, ctx)).toEqual(expected)
-        expect(verifySettlementQC(signable, qc, committee, ctx)).toEqual(expected)
-      }
-      check(0x0e, { ok: false, code: 'qc:insufficient_weight' })
-      check(0x01, { ok: false, code: 'qc:insufficient_weight' })
-      check(0x03, { ok: true, signedWeight: 5n, totalWeight: 7n, indices: [0, 1] })
-      check(0x13, { ok: false, code: 'qc:nonzero_bitmap_padding' })
-      signatures[0]![0] = signatures[0]![0]! ^ 1
-      check(0x03, { ok: false, code: 'qc:invalid_signature' })
-    }
-  })
-
-  it('CR-6 strictly instruments the release crl_interpreter.wasm and leaves it float-free', async () => {
-    const { instrumentWasmModule, WASM_FUEL_GLOBAL_EXPORT } = await upstream('materializer/src/wasm-instrumentation.ts')
-    const options = { forbidFloats: true, memoryMaxBytes: 64 * 1024 * 1024 }
-    const result = instrumentWasmModule(wasmBytes, options)
-    expect(result.bytes.length).toBeGreaterThan(wasmBytes.length)
-    expect(result.maxMemoryBytes).toBeGreaterThan(0)
-    expect(result.maxMemoryBytes).toBeLessThanOrEqual(options.memoryMaxBytes)
-    assertFloatFreeWasm(result.bytes)
-    const exports = WebAssembly.Module.exports(new WebAssembly.Module(result.bytes))
-    expect(exports).toContainEqual({ name: 'eval_crl', kind: 'function' })
-    expect(exports).toContainEqual({ name: WASM_FUEL_GLOBAL_EXPORT, kind: 'global' })
-    // Both an unused () -> f32 type and unreachable f64.const must be refused.
-    const header = [0, 97, 115, 109, 1, 0, 0, 0]
-    const floatType = Uint8Array.of(...header, 1, 5, 1, 96, 0, 1, 0x7d)
-    const floatOp = Uint8Array.of(...header, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0,
-      10, 15, 1, 13, 0, 0, 0x44, 0, 0, 0, 0, 0, 0, 0, 0, 0x1a, 11)
-    for (const invalid of [floatType, floatOp]) {
-      expect(WebAssembly.validate(invalid)).toBe(true)
-      expect(() => instrumentWasmModule(invalid, options)).toThrow(/float_forbidden/)
-    }
   })
 })

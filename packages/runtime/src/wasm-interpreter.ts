@@ -143,6 +143,15 @@ export function assertFloatFreeWasm(bytes: Uint8Array): void {
   }
 }
 
+/** The canonical `eval_crl` request: program, transition context, redeemer bytes and fuel limit. */
+export function encodeCrlRequest(program: Program, ctx: TransitionContext, redeemerBytes: Uint8Array,
+  fuelLimit = U64_MAX): Uint8Array {
+  const fuel = uint(fuelLimit)
+  const ast = decodeLedgerCbor(encodeCrlProgram(program))
+  const context = decodeLedgerCbor(encodeTransitionContext(ctx))
+  return encodeLedgerCbor(record({ program: ast, context, redeemer: bytes(redeemerBytes), fuelLimit: fuel }))
+}
+
 interface Abi {
   memory: WebAssembly.Memory
   alloc(len: number): number
@@ -180,19 +189,14 @@ export class CrlWasmInterpreter {
   }
 
   evalProgram(program: Program, ctx: TransitionContext, redeemerBytes: Uint8Array, fuelLimit = U64_MAX): WasmEvaluation {
-    let ast: CborVal, context: CborVal, fuel: CborVal
+    let input: Uint8Array
     try {
-      fuel = uint(fuelLimit)
-      ast = decodeLedgerCbor(encodeCrlProgram(program))
-      context = decodeLedgerCbor(encodeTransitionContext(ctx))
+      input = encodeCrlRequest(program, ctx, redeemerBytes, fuelLimit)
     } catch (error) {
       if (!(error instanceof TypeError || error instanceof RangeError ||
           (error instanceof Error && error.message === 'CRL_TYPE_ERROR'))) throw error
       return { ok: false, code: 'type:mismatch', fuelUsed: 0n }
     }
-    const input = encodeLedgerCbor(record({
-      program: ast, context, redeemer: bytes(redeemerBytes), fuelLimit: fuel,
-    }))
     const { memory, alloc, reset, eval_crl } = this.abi
     try {
       reset()
