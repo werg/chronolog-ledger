@@ -22,6 +22,8 @@ import { batchContext, makeAgreement, makeFund, makeGenesis } from './ledger-fix
  */
 const CHRONOLOG_REPO = process.env.CHRONOLOG_MAIN_DIR ?? '/home/werg/chronolog-worktrees/batch2'
 const PINNED_REVISION = 'a20f857a8d4112d5434aea0b3ea20cec9175096d'
+/** Chronolog tier-r-replay: the finality certificate, not on main yet. */
+const CERTIFICATE_REVISION = '542bbc31cd0b50f223dc81f827da4ea016567015'
 const git = (...args: string[]) => execFileSync('git', ['-C', CHRONOLOG_REPO, ...args], { encoding: 'utf8' }).trim()
 const CHRONOLOG_MAIN = join(fileURLToPath(new URL('../node_modules/.cache/', import.meta.url)), 'chronolog-' + PINNED_REVISION) + '/'
 
@@ -84,15 +86,30 @@ describe('Chronolog main parity (a20f857a)', () => {
       PINNED_REVISION + ':packages/peer-session/src/log-anchors.ts'])))
   })
 
-  it('keeps a byte-identical copy of @chronolog/canonical CBOR until the tarball exports it', () => {
-    // Temporary: delete packages/core/src/chronolog-canonical when the vendored tarball exports the encoder.
-    for (const file of ['cbor', 'bytes', 'errors', 'perf', 'json-limits']) {
-      const local = readFileSync(new URL(`../packages/core/src/chronolog-canonical/${file}.ts`, import.meta.url), 'utf8')
-      expect(local).toBe(git('show', `${PINNED_REVISION}:packages/canonical/src/${file}.ts`) + '\n')
+  it('keeps byte-identical copies of @chronolog/canonical, kernel CBOR and @chronolog/prolly until the tarball exports them', () => {
+    // Temporary: delete packages/core/src/chronolog-{canonical,kernel,prolly} when the vendored tarball exports them.
+    const copies: Record<string, readonly string[]> = {
+      'chronolog-canonical': ['cbor', 'bytes', 'errors', 'perf', 'json-limits', 'hash', 'sync-hash', 'schema', 'strings', 'index'].map(f => `canonical/src/${f}`),
+      'chronolog-kernel': ['kernel/src/cbor-helper'],
+      'chronolog-prolly': ['chunker', 'tree', 'sync', 'proof', 'memory-tree', 'index'].map(f => `prolly/src/${f}`),
+    }
+    for (const [dir, files] of Object.entries(copies)) for (const file of files) {
+      const local = readFileSync(new URL(`../packages/core/src/${dir}/${file.split('/').at(-1)}.ts`, import.meta.url), 'utf8')
+      expect(local, file).toBe(git('show', `${PINNED_REVISION}:packages/${file}.ts`) + '\n')
     }
     const pinned = JSON.parse(git('show', `${PINNED_REVISION}:packages/canonical/package.json`))
     const core = JSON.parse(readFileSync(new URL('../packages/core/package.json', import.meta.url), 'utf8'))
     expect(core.dependencies['@noble/hashes']).toBe(pinned.dependencies['@noble/hashes'])
+  })
+
+  it('keeps the finality certificate codec byte-identical to Chronolog 542bbc31 until main exports it', () => {
+    // Lines 31-237 of the upstream module: constants, types, codec, decided sets and held facts.
+    const upstream = git('show', `${CERTIFICATE_REVISION}:packages/peer-session/src/finality-certificate.ts`).split('\n')
+    expect(upstream[30]).toMatch(/^export const FINALITY_CERTIFICATE_FORMAT /)
+    expect(upstream[237]).toMatch(/^\/\/ ── The reference decision/)
+    const local = readFileSync(new URL('../packages/core/src/chronolog-finality/finality-certificate.ts', import.meta.url), 'utf8')
+    const from = local.indexOf('export const FINALITY_CERTIFICATE_FORMAT ')
+    expect(local.slice(from)).toBe(upstream.slice(30, 237).join('\n') + '\n')
   })
 
   it('verifies ML-DSA-65 with the vendored package built from the pinned revision', () => {

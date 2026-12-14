@@ -4,7 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./prolly": "./src/chronolog-prolly/index.ts",
+    "./kernel-cbor": "./src/chronolog-kernel/cbor-helper.ts",
+    "./finality": "./src/chronolog-finality/finality-certificate.ts"
   },
   "dependencies": {
     "@chronolog/peer-session": "file:../../vendor/chronolog/chronolog-peer-session-a20f857a.tgz",
