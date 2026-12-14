@@ -578,34 +578,52 @@ private def updateSupply (s : LedgerState) (f : Frozen) : Result (List SupplyRec
     return ⟨r, m, b, total⟩
 
 
-private def spendScope (o : VersionedObject) (p : PrincipalId) (f : Frozen) (cap : CapabilityPayload) : Bool :=
-  match cap.spec with
-  | .spend grantor ids recipients =>
-    grantor == p && o.capability.isNone && o.resources.all (fun e => ids.contains e.resourceId) &&
-      recipients.all (fun rs => f.prep.outputs.all fun out =>
-        match out.ownership with
-        | .ownedByPrincipal who => rs.contains who || who == p
-        | _ => false)
+/-- The capability object is `ownedByPrincipal` by a required signer. -/
+private def heldBy (f : Frozen) (o : VersionedObject) : Bool :=
+  match o.ownership with
+  | .ownedByPrincipal who => f.body.requiredSigners.contains who
   | _ => false
 
-/-- `used` is the cap's aggregate use in the transition; `zero` says one of those uses was for an
-    amount of 0, refused once the cap itself is valid (Spec 03 §1.5 step 5). -/
-private def checkCap (f : Frozen) (o : VersionedObject) (cap : CapabilityPayload) (used : Nat) (zero : Bool) :
-    Result (Option CapabilityPayload) := do
+/-- A SpendCap that authorizes spending `resource` of `owner`'s input (Spec 03 §1.4): held, granted
+    by the owner, naming the resource, and, with `allowedRecipients`, no delta names the resource
+    and every output carrying it goes to an allowed principal. -/
+private def spendScope (f : Frozen) (owner : PrincipalId) (resource : ResourceId)
+    (x : VersionedObject × CapabilityPayload) : Bool :=
+  heldBy f x.1 && match x.2.spec with
+  | .spend grantor ids recipients =>
+    grantor == owner && ids.contains resource &&
+      recipients.all (fun rs => !f.body.resourceDeltas.any (·.entry.resourceId == resource) &&
+        f.prep.outputs.all fun out => !out.resources.any (·.resourceId == resource) ||
+          match out.ownership with
+          | .ownedByPrincipal who => rs.contains who
+          | _ => false)
+  | _ => false
+
+/-- One exercise of a capability (Spec 03 §1.5), in the kernel's order: held
+    (`capability:scope_violation`), expired, stale, revoked, a zero amount, then the aggregate rule
+    over the cap's uses so far. Returns the uses with this one added. -/
+private def exercise (f : Frozen) (uses : List (Digest32 × Nat)) (o : VersionedObject)
+    (cap : CapabilityPayload) (amount : Nat) : Result (List (Digest32 × Nat)) := do
   let c := f.batch
   let cut := f.body.authorityCutMs
-  if cap.delegationDepth != 0 then throw "capability:delegation_deferred"
   if cap.validFromMs.any (· > c.effectiveTimeMs) || cap.expiresAtMs.any (· < c.effectiveTimeMs) ||
       cap.expiresAtAuthorityCutMs.any (· < cut) then throw "capability:expired"
   if cut < cap.minAuthorityCutMs || cap.authorityLogId != c.logId then throw "capability:stale_authority"
   if c.revoked.contains cap.revocationKey then throw "capability:revoked"
-  let .ownedByPrincipal who := o.ownership | throw "capability:scope_violation"
-  unless f.body.requiredSigners.contains who do throw "auth:missing_owner_signature"
-  if zero then throw "capability:zero_amount"
-  let some (remaining, limit) := cap.quantitativeCap | return some cap
-  if !f.body.consumedInputs.contains o.ref then throw "capability:missing_consumed_cap"
+  unless heldBy f o do throw "capability:scope_violation"
+  if amount == 0 then throw "capability:zero_amount"
+  let used := ((uses.filter (·.1 == cap.capId)).map Prod.snd).sum + amount
   if used >= 2^256 then throw "conservation:u256_overflow"
-  if used > remaining.val || used > limit.val then throw "capability:quantitative_exceeded"
+  if let some (remaining, limit) := cap.quantitativeCap then
+    if !f.body.consumedInputs.contains o.ref then throw "capability:missing_consumed_cap"
+    if used > remaining.val || used > limit.val then throw "capability:quantitative_exceeded"
+  return (cap.capId, amount) :: uses
+
+/-- A consumed capability's continuation: uncapped, itself; capped, its remaining amount less the
+    transition's uses, or nothing once exhausted. -/
+private def residual (uses : List (Digest32 × Nat)) (cap : CapabilityPayload) : Result (Option CapabilityPayload) := do
+  let some (remaining, limit) := cap.quantitativeCap | return some cap
+  let used := ((uses.filter (·.1 == cap.capId)).map Prod.snd).sum
   if used == remaining.val then return none
   let some left := checkedU256 (remaining.val - used) | throw "capability:quantitative_exceeded"
   return some { cap with quantitativeCap := some (left, limit) }
@@ -659,35 +677,34 @@ private def authorize (f : Frozen) (sigs : List ByteArray) :
   let caps := (f.inputs ++ f.refs).filterMap fun o => o.capability.map (fun cap => (o, cap))
   let ids := caps.map (·.2.capId)
   if ids.eraseDups.length != ids.length then throw "capability:scope_violation"
+  -- Every use is exercised as it is met, as the kernel does: each resource of an owner's input
+  -- spent through a SpendCap, then each delta, then the arbiter grant.
   let mut uses : List (Digest32 × Nat) := []
   for o in f.inputs do
-    if let .ownedByPrincipal p := o.ownership then
-      if !b.requiredSigners.contains p then
-        let some (_, cap) := caps.find? (fun x => spendScope o p f x.2)
-          | throw "auth:missing_owner_signature"
-        uses := o.resources.map (fun e => (cap.capId, e.fungibleAmount.val)) ++ uses
+    if let .ownedByPrincipal owner := o.ownership then
+      if !b.requiredSigners.contains owner then
+        if o.resources.isEmpty || o.capability.isSome then throw "auth:missing_owner_signature"
+        for e in o.resources do
+          let some (capObj, cap) := caps.find? (spendScope f owner e.resourceId)
+            | throw "auth:missing_owner_signature"
+          uses ← exercise f uses capObj cap e.fungibleAmount.val
   for d in b.resourceDeltas do
-    let some (_, cap) := caps.find? (fun x => x.1.ref == d.authorizingCapRef)
-      | throw "capability:missing_consumed_cap"
+    let some (capObj, cap) := caps.find? (fun x => x.1.ref == d.authorizingCapRef)
+      | throw "capability:scope_violation"
     let valid := match d.direction, cap.spec with
       | .mint, .mint rs | .burn, .burn rs => rs.contains d.entry.resourceId
       | _, _ => false
     unless valid do throw "capability:scope_violation"
-    uses := (cap.capId, d.entry.fungibleAmount.val) :: uses
-  let mut residuals : List (ObjectId × CapabilityPayload) := []
-  for (o, cap) in caps do
-    let mine := (uses.filter (·.1 == cap.capId)).map Prod.snd
-    if !mine.isEmpty || b.consumedInputs.contains o.ref then
-      let residual ← checkCap f o cap mine.sum (mine.contains 0)
-      if b.consumedInputs.contains o.ref then
-        if let some r := residual then residuals := (o.ref.objectId, r) :: residuals
-  -- Authorization precedes the upgrade's redeemer and datum decode. The grant's cap is exercised
-  -- like any other, on top of its uses above (a ReleaseCap has none: it authorizes no spend or delta).
+    uses ← exercise f uses capObj cap d.entry.fungibleAmount.val
+  -- Authorization precedes the upgrade's redeemer and datum decode.
   let grant ← arbiterGrant f caps
   if let some (cap, _, amount) := grant then
-    let some (o, _) := caps.find? (·.2.capId == cap.capId) | throw "capability:scope_violation"
-    let mine := (uses.filter (·.1 == cap.capId)).map Prod.snd
-    let _ ← checkCap f o cap (mine.sum + amount) (amount == 0 || mine.contains 0)
+    let some (capObj, _) := caps.find? (·.2.capId == cap.capId) | throw "capability:scope_violation"
+    uses ← exercise f uses capObj cap amount
+  let mut residuals : List (ObjectId × CapabilityPayload) := []
+  for (o, cap) in caps do
+    if b.consumedInputs.contains o.ref then
+      if let some r ← residual uses cap then residuals := (o.ref.objectId, r) :: residuals
   return (residuals, (grant.map fun (_, arb, _) => (arb, arbiterTag)).toList)
 
 structure CheckedTransition where

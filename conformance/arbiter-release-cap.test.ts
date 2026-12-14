@@ -192,8 +192,13 @@ describe('arbiter release through a ReleaseCap: Lean oracle, kernel (reference a
  * `crl-oracle cap-check <case>`: Carol holds the cap at `fixed 70`; the coin at `fixed 73` holds the
  * spent USD (a 0-USD entry is set directly on the pre-state, since no transition can create one).
  * `capped-zero` is the case that once refused with `capability:missing_consumed_cap`.
+ * Holder precedence (Spec 03 §1.5 step 1 first): an expired MintCap whose holder does not sign
+ * refuses as unheld, and a SpendCap whose holder does not sign authorizes nothing.
  */
-type CapCase = { name: string; cap: 'capped5' | 'capped1' | 'uncapped' | 'mint'; consumed: boolean; amount: bigint; code: string }
+type CapCase = {
+  name: string; cap: 'capped5' | 'capped1' | 'uncapped' | 'mint'; consumed: boolean; amount: bigint; code: string
+  holder?: Uint8Array; expired?: boolean
+}
 const CAP_CASES: CapCase[] = [
   { name: 'capped-zero', cap: 'capped5', consumed: false, amount: 0n, code: 'capability:zero_amount' },
   { name: 'capped-zero-consumed', cap: 'capped5', consumed: true, amount: 0n, code: 'capability:zero_amount' },
@@ -201,21 +206,24 @@ const CAP_CASES: CapCase[] = [
   { name: 'capped-one', cap: 'capped1', consumed: true, amount: 1n, code: 'accepted' },
   { name: 'uncapped-one', cap: 'uncapped', consumed: false, amount: 1n, code: 'accepted' },
   { name: 'mint-zero', cap: 'mint', consumed: false, amount: 1n, code: 'capability:zero_amount' },
+  { name: 'mint-unheld-expired', cap: 'mint', consumed: false, amount: 1n, holder: ALICE, expired: true, code: 'capability:scope_violation' },
+  { name: 'spend-unheld', cap: 'uncapped', consumed: false, amount: 1n, holder: BOB, code: 'auth:missing_owner_signature' },
 ]
 const COIN_REF: ObjectRef = { objectId: fixed(73), version: 0n }
 const leanCap = (name: string): { case: string; txId: string; code: string; fuel: number; tablesRoot: string } =>
   JSON.parse(execFileSync(ORACLE_BIN, ['cap-check', name], { encoding: 'utf8' }).trim())
 function capOf(c: CapCase): CapabilityPayload {
   const base = releaseCap(null, null, c.cap === 'capped5' ? 5n : c.cap === 'capped1' ? 1n : null)
-  return { ...base, spec: c.cap === 'mint' ? { kind: 'MintCap', resourceIds: [USD] }
+  return { ...base, temporalBound: { ...base.temporalBound, expiresAtMs: c.expired ? 1n : null },
+    spec: c.cap === 'mint' ? { kind: 'MintCap', resourceIds: [USD] }
     : { kind: 'SpendCap', grantorPrincipalId: ALICE, resourceIds: [USD], allowedRecipients: null } }
 }
 function capPre(c: CapCase): LedgerState {
   const state = new LedgerState(LOG_ID, 'escrow', genesisState(ledgerGenesis(agreement))).fork()
-  const cap = capObject(capOf(c))
+  const cap = { ...capObject(capOf(c)), ownership: { kind: 'ownedByPrincipal' as const, principalId: c.holder ?? CAROL } }
   state.objects.set(toHex(CAP_REF.objectId), cap)
   state.objects.set(toHex(COIN_REF.objectId), { ...cap, ...COIN_REF, capability: null,
-    ownership: { kind: 'ownedByPrincipal', principalId: c.cap === 'mint' ? CAROL : ALICE },
+    ownership: { kind: 'ownedByPrincipal' as const, principalId: c.cap === 'mint' ? CAROL : ALICE },
     resources: [{ resourceId: USD, fungibleAmount: c.amount }] })
   return state
 }
@@ -226,7 +234,8 @@ function capSpend(c: CapCase): TransitionIntent {
     readOnlyRefs: c.consumed ? [] : [{ kind: 'object', objectRef: CAP_REF }],
     proposedOutputs: [{ identity: { kind: 'fresh' }, ownership: { kind: 'ownedByPrincipal', principalId: BOB },
       resources: c.amount === 0n ? [] : [{ resourceId: USD, fungibleAmount: c.amount }], datum: encodeLedgerCbor(nil), capability: null }],
-    resourceDeltas: c.cap === 'mint' ? [{ resourceId: USD, fungibleAmount: 0n, direction: 'mint', authorizingCapRef: CAP_REF }] : [],
+    resourceDeltas: c.cap === 'mint'
+      ? [{ resourceId: USD, fungibleAmount: c.name === 'mint-zero' ? 0n : 1n, direction: 'mint', authorizingCapRef: CAP_REF }] : [],
     redeemersByTarget: [],
     declaredBounds: { maxFuel: 0n, maxOutputs: 32, maxDatumBytes: 4096, validFromMs: null, validUntilMs: null },
   })

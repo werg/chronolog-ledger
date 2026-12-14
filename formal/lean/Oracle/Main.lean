@@ -349,7 +349,11 @@ def arbiterCheck (name : String) : Result JsonFields := do
     demanded the cap be consumed), `capped-zero-consumed` the same with the cap consumed,
     `uncapped-zero` through an uncapped SpendCap ref; `capped-one` spends 1 USD through a consumed
     1/1 SpendCap (exhausting it) and `uncapped-one` through the uncapped ref, both accepted;
-    `mint-zero` spends a 1-USD coin of Carol's and mints 0 USD through an uncapped MintCap ref. -/
+    `mint-zero` spends a 1-USD coin of Carol's and mints 0 USD through an uncapped MintCap ref.
+    Holder precedence: `mint-unheld-expired` mints 1 USD through an expired MintCap that Alice holds
+    and does not sign for (held is checked first: `capability:scope_violation`); `spend-unheld`
+    spends Alice's 1 USD through a SpendCap Bob holds and does not sign for (no cap applies:
+    `auth:missing_owner_signature`). -/
 def capCheck (name : String) : Result JsonFields := do
   let a ← arbiterAgreement
   let s ← genesis a
@@ -366,11 +370,14 @@ def capCheck (name : String) : Result JsonFields := do
     | "capped-one" => pure (spendCap (some (one, one)), true, one)
     | "uncapped-one" => pure (spendCap none, false, one)
     | "mint-zero" => pure ({ releaseCap none none none with spec := .mint [usd] }, false, one)
+    | "mint-unheld-expired" => pure ({ releaseCap none none none with spec := .mint [usd], expiresAtMs := some 1 }, false, one)
+    | "spend-unheld" => pure (spendCap none, false, one)
     | _ => throw "invalid_case"
-  let mint := name == "mint-zero"
+  let mint := name == "mint-zero" || name == "mint-unheld-expired"
+  let capHolder := if name == "mint-unheld-expired" then alice else if name == "spend-unheld" then bob else carol
   let coinRef : ObjectRef := ⟨fixed 73, 0⟩
   let capObject : VersionedObject := {
-    ref := releaseCapRef, domainId := "escrow", ownership := .ownedByPrincipal carol, resources := [],
+    ref := releaseCapRef, domainId := "escrow", ownership := .ownedByPrincipal capHolder, resources := [],
     datum := ByteArray.empty.push 0xf6, capability := some cap, originLogId := logId,
     originDomainId := "escrow", createdTxId := fixed 0 }
   let owner := if mint then carol else alice
@@ -383,7 +390,7 @@ def capCheck (name : String) : Result JsonFields := do
     requiredSigners := [carol]
     consumedInputs := (if consumed then [releaseCapRef] else []) ++ [coinRef]
     readOnlyRefs := if consumed then [] else [.object releaseCapRef]
-    resourceDeltas := if mint then [⟨⟨usd, zero⟩, .mint, releaseCapRef⟩] else [] }
+    resourceDeltas := if mint then [⟨⟨usd, if name == "mint-zero" then zero else one⟩, .mint, releaseCapRef⟩] else [] }
   return [("case", quote name), ("txId", hx (← txId tx.body))] ++ (← resultFields (transition runPredicate c pre tx))
 
 /-- O3: the effect ids and effects digest of GV-10's release (one `escrow.released` intention) under
