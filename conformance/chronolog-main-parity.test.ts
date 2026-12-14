@@ -129,7 +129,15 @@ describe('Chronolog main parity (a20f857a)', () => {
     expect(verifyAnchorChain([chain[0]!, foreign], verifyMLDSA65Sync)).toEqual({ ok: false, code: 'anchor:foreign', seq: 1 })
   })
 
-  it('agrees with Chronolog\'s ML-DSA-65 wasm module on valid, altered and misdirected signatures', async () => {
+  it('verifies ML-DSA-65 with the vendored package built from the pinned revision', () => {
+    const vendored = new URL('../packages/core/node_modules/@chronolog/peer-session/', import.meta.url)
+    const provenance = JSON.parse(readFileSync(new URL('provenance.json', vendored), 'utf8'))
+    expect(provenance).toMatchObject({ source: PINNED_REVISION, dirty: false })
+    expect(sha256(readFileSync(new URL('wasm/mldsa65.wasm', vendored))))
+      .toEqual(sha256(readFileSync(CHRONOLOG_MAIN + 'packages/protocol/wasm/mldsa65.wasm')))
+  })
+
+  it('agrees with Chronolog\'s ML-DSA-65 source module on valid, altered and misdirected signatures', async () => {
     const { primitives, signer } = await chronolog()
     const check = (pk: Uint8Array, msg: Uint8Array, sig: Uint8Array) => {
       const expected: boolean = primitives.verifyMLDSA65Sync(pk, msg, sig)

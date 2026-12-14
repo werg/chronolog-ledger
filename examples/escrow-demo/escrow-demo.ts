@@ -1,10 +1,10 @@
 /** Run with pnpm exec tsx examples/escrow-demo/escrow-demo.ts */
 import { pathToFileURL } from 'node:url'
 import {
-  agreementDigest, asRecord, bytesToU256, compareBytes, concatBytes, decodeLedgerCbor, decodeOutboxRecord,
+  agreementDigest, asRecord, bytesToU256, compareBytes, decodeLedgerCbor, decodeOutboxRecord,
   encodeEscrowDatum, encodeEscrowRedeemer, encodeLedgerCbor, equalBytes, expectTag, freshObjectId, nil,
   POLICY_BFT_COMMITTEE_ATTESTED, POLICY_BFT_PREFIX, principalId, resourceId, sha256, sigPayload, toCbor,
-  toHex, txId, utf8, verifyCertifiedExport, type BilateralAgreementCore, type Bytes32, type CertifiedExport,
+  mldsa65PublicKeyFromSeedSync, signMLDSA65Sync, toHex, txId, utf8, verifyCertifiedExport, verifyMLDSA65Sync, type BilateralAgreementCore, type Bytes32, type CertifiedExport,
   type CommitteeConfig, type EscrowRedeemer, type ExportEnvironment, type IntentBody, type ObjectRef,
   type ProposedObject, type SignedBilateralAgreement, type VerifiedAuthorityCut, type VerifiedFact,
   type VerifiedNotaryCut,
@@ -19,7 +19,26 @@ function ensure(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
 }
 const hash = (str: string) => sha256(utf8(str))
-const key = (n: number) => new Uint8Array(1952).fill(n)
+// Real ML-DSA-65 keys and signatures from Chronolog's wasm module. Seeds are fixed so that keys and
+// principals are stable across runs. ML-DSA signing is hedged, so the demo signs each message once and
+// reuses that signature, as a wallet resending one signed intent would; replicas then see the same facts.
+const seeds = new Map<string, Uint8Array>()
+const signed = new Map<string, Uint8Array>()
+export const key = (n: number) => {
+  const seed = new Uint8Array(32).fill(n)
+  const publicKey = mldsa65PublicKeyFromSeedSync(seed)
+  seeds.set(toHex(publicKey), seed)
+  return publicKey
+}
+/** Signs as the demo principal holding `publicKey` (a key made by `key`). */
+export function sign(publicKey: Uint8Array, message: Uint8Array) {
+  const seed = seeds.get(toHex(publicKey))
+  if (!seed) throw new Error('no demo seed for this key')
+  const id = toHex(publicKey) + toHex(message)
+  let signature = signed.get(id)
+  if (!signature) signed.set(id, signature = signMLDSA65Sync(seed, message))
+  return signature.slice()
+}
 const aliceKey = key(1), bobKey = key(2)
 export const alice = principalId(aliceKey), bob = principalId(bobKey)
 export const logId = hash('purchase workspace'), usd = resourceId(logId, 'escrow', alice, hash('TEST_USD'))
@@ -29,20 +48,12 @@ export const committee: CommitteeConfig = {
     .sort((a, b) => compareBytes(a.principalId, b.principalId)),
 }
 
-// Same deterministic test double as the Phase 0 oracle. This is not a cryptographic signature.
-// The runtime defaults to verifyMLDSA65Sync when a verifier is not injected.
-export function fixtureSign(publicKey: Uint8Array, message: Uint8Array) {
-  const signature = new Uint8Array(3309)
-  signature.set(sha256(concatBytes(publicKey, message)))
-  return signature
-}
-const verifySignature = (pk: Uint8Array, msg: Uint8Array, sig: Uint8Array) =>
-  equalBytes(sig, fixtureSign(pk, msg))
+const verifySignature = verifyMLDSA65Sync
 export const quorum: QuorumSigner = (kind, message) => encodeQuorumCertificate(committee, kind, id => {
   const member = committee.members.slice(0, 3).find(m => equalBytes(m.principalId, id))
-  return member && fixtureSign(member.pubKey, message)
+  return member && sign(member.pubKey, message)
 })
-export const signCheckpoint = (digest: Bytes32) => fixtureSign(aliceKey, digest)
+export const signCheckpoint = (digest: Bytes32) => sign(aliceKey, digest)
 
 export function ledgerOptions(coins = 1): LedgerOptions {
   return {
@@ -101,13 +112,13 @@ export function draftPurchase(sealed = true) {
     resourceId: usd, amount: 100n, deadlineMs: 500n }
   const digest = agreementDigest(core)
   const agreement: SignedBilateralAgreement = { core, agreementDigest: digest,
-    buyerSig: fixtureSign(aliceKey, digest), sellerSig: fixtureSign(bobKey, digest) }
+    buyerSig: sign(aliceKey, digest), sellerSig: sign(bobKey, digest) }
   return { workspace, peer, cut, agreement }
 }
 
 export function signedFact(body: IntentBody, agreement: SignedBilateralAgreement, authorTime = 110n) {
   const message = sigPayload(body.logId, body.domainId, txId(body))
-  const signatures = body.requiredSigners.map(id => fixtureSign(equalBytes(id, alice) ? aliceKey : bobKey, message))
+  const signatures = body.requiredSigners.map(id => sign(equalBytes(id, alice) ? aliceKey : bobKey, message))
   return ledgerFact({ intent: { body, signatures }, authorTime, principalId: body.requiredSigners[0]!, agreements: [agreement] })
 }
 

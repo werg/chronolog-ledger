@@ -3,15 +3,15 @@ import {
   committeeConfigHash, decodeLedgerCbor, decodeSettlementQC, encodeLedgerCbor, equalBytes,
   POLICY_BFT_COMMITTEE_ATTESTED, POLICY_BFT_PREFIX, POLICY_DRAFT_LOCAL, POLICY_FOREIGN_EXPORT,
   settlementReadinessPreimage, toCbor, toHex, U64_MAX, verifyInputQC, verifySettlementQC,
-  type CommitteeConfig, type SettlementQC,
+  verifyMLDSA65Sync, type CommitteeConfig, type SettlementQC,
 } from '@chronolog-ledger/core'
 import { decodeEscrowDatum } from '@chronolog-ledger/crl-ref'
 import {
   decodeSettlementCborFrame, encodeSettlementCborFrame, verifyCarolOffline, WeightedBftCommittee,
 } from '@chronolog-ledger/runtime'
-import { alice, bob, fixtureSign, outputRef, usd } from '../escrow-demo/escrow-demo.js'
+import { alice, bob, outputRef, sign, usd } from '../escrow-demo/escrow-demo.js'
 import {
-  asymmetric, equalWeights, optionalInterpreter, roster, runCommitteeDemo, startCommittee, verifyFixture, vote,
+  asymmetric, equalWeights, optionalInterpreter, roster, runCommitteeDemo, startCommittee, vote,
 } from './committee-demo.js'
 
 const raw = (value: unknown) => encodeLedgerCbor(toCbor(value))
@@ -82,7 +82,7 @@ describe('fixed committee settlement', () => {
     const qc = decodeSettlementQC(coordinator.history[0]!.commitQC)
     expect(qc.signerBitmap).toEqual(Uint8Array.of(3))
     expect(qc.signatures).toHaveLength(2)
-    const verify = (value: SettlementQC) => verifyInputQC(funded.inputFrontier, raw(value), pins.ledger.committee, verifyFixture)
+    const verify = (value: SettlementQC) => verifyInputQC(funded.inputFrontier, raw(value), pins.ledger.committee, verifyMLDSA65Sync)
     expect(verify(qc)).toMatchObject({ ok: true, signedWeight: 5n, totalWeight: 7n })
     expect(verify({ ...qc, signerBitmap: Uint8Array.of(0x13) })).toEqual({ ok: false, code: 'qc:nonzero_bitmap_padding' })
     expect(verify({ ...qc, signatures: qc.signatures.slice(1) })).toEqual({ ok: false, code: 'qc:sig_count_mismatch' })
@@ -172,7 +172,7 @@ describe('dual quorum reconfiguration', () => {
     expect(s.successorCommitteeConfigHash).toEqual(committeeConfigHash(successor))
     expect(s.successorContractHash).toEqual(paid.inputFrontier.contractHash)
     expect(frame.qc.signatures).toHaveLength(5)
-    expect(verifyFixture(successor.members[0]!.pubKey, settlementReadinessPreimage(s), frame.qc.signatures[0]!)).toBe(true)
+    expect(verifyMLDSA65Sync(successor.members[0]!.pubKey, settlementReadinessPreimage(s), frame.qc.signatures[0]!)).toBe(true)
     expect(paid.inputFrontier).toMatchObject({ height: 2n, epoch: 2n, factCount: 2n,
       predecessorHash: funded.inputFrontier.statementHash })
     expect(() => coordinator.recoverReplica(0, coordinator.history.slice(0, 1))).toThrow('REPLICA_DIVERGENCE')
@@ -180,7 +180,7 @@ describe('dual quorum reconfiguration', () => {
     coordinator.recoverReplica(6)
     for (let i = 0; i < 7; i++) expect(coordinator.readView(i).executionFrontier('escrow')).toEqual(paid.executionFrontier)
     expect(verifyCarolOffline(attestedExport, POLICY_BFT_COMMITTEE_ATTESTED, pins, light).ok).toBe(true)
-    expect(verifyCarolOffline(attestedExport, POLICY_BFT_COMMITTEE_ATTESTED, pins, { verifySignature: verifyFixture }).ok).toBe(false)
+    expect(verifyCarolOffline(attestedExport, POLICY_BFT_COMMITTEE_ATTESTED, pins, { verifySignature: verifyMLDSA65Sync }).ok).toBe(false)
     for (const drop of [true, false]) {
       const batches = structuredClone(offline.replayBatches)
       if (drop) delete batches[0]!.rollover
@@ -209,7 +209,7 @@ describe('dual quorum reconfiguration', () => {
     const qc = ready.certificate()
     const s = ready.signable
     const wrong = settlementReadinessPreimage({ ...s, activationHeight: 3n })
-    const wrongQC = { ...qc, signatures: next.members.slice(0, 5).map(m => fixtureSign(m.pubKey, wrong)) }
+    const wrongQC = { ...qc, signatures: next.members.slice(0, 5).map(m => sign(m.pubKey, wrong)) }
     expect(() => coordinator.settle(proposal, commit, wrongQC)).toThrow('qc:invalid_signature')
     expect(coordinator.active.epoch).toBe(1n)
     expect(coordinator.height).toBe(0n)
@@ -238,7 +238,7 @@ describe('offline evidence and wire boundaries', () => {
     const s = exec.signable
     expect(verifySettlementQC(s, decodeSettlementQC(cert.quorumCertCbor), pins.ledger.committee, {
       logId: s.logId, domainId: s.domainId, contractHash: s.contractHash, epoch: s.epoch, height: s.atInputHeight,
-      verifySignature: verifyFixture,
+      verifySignature: verifyMLDSA65Sync,
     })).toEqual({ ok: false, code: 'qc:insufficient_weight' })
     const broken = structuredClone(offline.replayBatches)
     broken[0]!.commitQC.fill(0)

@@ -41,7 +41,10 @@ export const repeated = (n: number, b: number) => new Uint8Array(n).fill(b)
 export const fixed = (b: number) => repeated(32, b)
 export const key = (b: number) => repeated(1952, b)
 
-// Deterministic fixture signature matching formal/lean/Oracle/Main.lean
+// TEST DOUBLE, not a signature. The golden vectors compare TypeScript against the Lean oracle
+// (formal/lean/Oracle/Main.lean), which has no ML-DSA implementation, so both sides use this
+// SHA-256 relation to produce identical signed bytes. Use it only in Lean-parity vectors; every other
+// ledger test signs with real ML-DSA-65 keys (examples/escrow-demo `key` and `sign`).
 export function fixtureSign(pk: Uint8Array, msg: Uint8Array): Uint8Array {
   const combined = new Uint8Array(pk.length + msg.length)
   combined.set(pk, 0)

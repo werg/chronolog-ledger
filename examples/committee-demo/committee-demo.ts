@@ -2,7 +2,7 @@ import { pathToFileURL } from 'node:url'
 import {
   compareBytes, encodeLedgerCbor, equalBytes, POLICY_BFT_COMMITTEE_ATTESTED, POLICY_BFT_PREFIX,
   POLICY_FOREIGN_EXPORT, principalId, toCbor, utf8, type CertifiedExport, type CommitteeConfig,
-  type SettlementQC, type SignatureVerifier,
+  type SettlementQC, verifyMLDSA65Sync,
 } from '@chronolog-ledger/core'
 import {
   authorEdit, decodeSettlementCborFrame, encodeSettlementCborFrame, ledgerProgramSeal, loadDefaultCrlInterpreter,
@@ -10,8 +10,8 @@ import {
   type SettlementCborFrame,
 } from '@chronolog-ledger/runtime'
 import {
-  bob, cash, committee as authorityCommittee, draftPurchase, escrowIntent, fixtureSign, forgedRoot,
-  ledgerOptions, logId, outputRef, registry, release, signedFact, sync,
+  bob, cash, committee as authorityCommittee, draftPurchase, escrowIntent, forgedRoot, key,
+  ledgerOptions, logId, outputRef, registry, release, sign, signedFact, sync,
 } from '../escrow-demo/escrow-demo.js'
 
 function ensure(condition: unknown, message: string): asserts condition {
@@ -21,12 +21,10 @@ function ensure(condition: unknown, message: string): asserts condition {
 export const asymmetric = [4n, 1n, 1n, 1n] as const
 export const equalWeights = (n: number) => Array<bigint>(n).fill(1n)
 
-// As in the escrow demo, these are deterministic, ML-DSA-sized test doubles.
-// The coordinator and Carol both default to the real verifier without injection.
-export const verifyFixture: SignatureVerifier = (pk, msg, sig) => equalBytes(fixtureSign(pk, msg), sig)
+// Members hold real ML-DSA-65 keys (escrow demo `key`). Injecting verifyMLDSA65Sync is the same as the default.
 
 export function roster(weights: readonly bigint[]): CommitteeConfig {
-  const keys = weights.map((_, i) => new Uint8Array(1952).fill(i + 11))
+  const keys = weights.map((_, i) => key(i + 11))
     .map(pubKey => ({ pubKey, principalId: principalId(pubKey) }))
     .sort((a, b) => compareBytes(a.principalId, b.principalId))
   return { members: keys.map((k, i) => ({ ...k, weight: weights[i]! })) }
@@ -40,7 +38,7 @@ export function startCommittee(weights: readonly bigint[], wasmInterpreter?: Com
   const ledger = { ...options, committee: roster(weights) }
   const pins: CommitteeGenesis = { ledger, authority: { committee: authorityCommittee,
     update: { ...registry, sealPrograms: [ledgerProgramSeal(ledger)] } } }
-  const runtime = { verifySignature: verifyFixture, wasmInterpreter }
+  const runtime = { verifySignature: verifyMLDSA65Sync, wasmInterpreter }
   const coordinator = new WeightedBftCommittee(pins, authority.quorumCertCbor, runtime)
   const init = escrowIntent(draft.agreement, cash(0), { kind: 'Init' })
   return { ...draft, pins, runtime, coordinator, init, authorityQC: authority.quorumCertCbor }
@@ -50,7 +48,7 @@ type Votes = Pick<ReturnType<WeightedBftCommittee['commitVotes']>, 'add' | 'prei
 export function vote(votes: Votes, config: CommitteeConfig, indices: readonly number[]) {
   for (const index of indices) {
     const member = config.members[index]!
-    votes.add(member.principalId, fixtureSign(member.pubKey, votes.preimage))
+    votes.add(member.principalId, sign(member.pubKey, votes.preimage))
   }
 }
 
@@ -172,7 +170,7 @@ export function runCommitteeDemo(weights: readonly bigint[], wasmInterpreter?: C
   }
   const replayExport = receive(), attestedExport = receive(attestation.qc)
   const offline = { ...runtime, replayBatches: coordinator.history, witnesses }
-  const light = { verifySignature: verifyFixture,
+  const light = { verifySignature: verifyMLDSA65Sync,
     pinnedSuccessors: successor ? [{ committee: successor, activationHeight: 2n }] : [] }
   const optionA = verifyCarolOffline(replayExport, POLICY_BFT_PREFIX, pins, offline)
   const optionB = verifyCarolOffline(attestedExport, POLICY_BFT_COMMITTEE_ATTESTED, pins, light)

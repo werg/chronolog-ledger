@@ -4,7 +4,7 @@ import {
   array, asRecord, bytes, decodeLedgerCbor, encodeLedgerCbor, expectTag, record, toCbor, type CborVal,
 } from './cbor.js'
 import {
-  compareBytes, concatBytes, effectId, effectPayloadDigest, equalBytes, fixedBytes, principalId, sha256, utf8,
+  compareBytes, effectId, effectPayloadDigest, equalBytes, fixedBytes, principalId, sha256, utf8,
 } from './sha256.js'
 import { checkedUint, U64_MAX } from './u256.js'
 import { verifyProllyProof } from './state-tree.js'
@@ -19,156 +19,13 @@ import {
   type SettlementQC, type SettlementSignable, type SignatureVerifier, type VerifiedClaim,
 } from './types.js'
 
-// FIPS 202 SHAKE reader for the verification-only FIPS 204 profile.
-const rotation = [0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14]
-const roundConstants = [
-  0x1n, 0x8082n, 0x800000000000808an, 0x8000000080008000n, 0x808bn, 0x80000001n,
-  0x8000000080008081n, 0x8000000000008009n, 0x8an, 0x88n, 0x80008009n, 0x8000000an,
-  0x8000808bn, 0x800000000000008bn, 0x8000000000008089n, 0x8000000000008003n,
-  0x8000000000008002n, 0x8000000000000080n, 0x800an, 0x800000008000000an,
-  0x8000000080008081n, 0x8000000000008080n, 0x80000001n, 0x8000000080008008n,
-]
-function permute(a: bigint[]) {
-  const b: bigint[] = [], c: bigint[] = []
-  const rot = (v: bigint, n: bigint) => ((v << n) | (v >> (64n - n))) & U64_MAX
-  for (const rc of roundConstants) {
-    for (let x = 0; x < 5; x++) c[x] = a[x]! ^ a[x+5]! ^ a[x+10]! ^ a[x+15]! ^ a[x+20]!
-    for (let x = 0; x < 5; x++) {
-      const d = c[(x+4)%5]! ^ rot(c[(x+1)%5]!, 1n)
-      for (let y = 0; y < 5; y++) {
-        const i = x + 5*y
-        b[y + 5*((2*x+3*y)%5)] = rot(a[i]! ^ d, BigInt(rotation[i]!))
-      }
-    }
-    for (let row = 0; row < 25; row += 5) {
-      for (let x = 0; x < 5; x++) a[row+x] = b[row+x]! ^ (~b[row+(x+1)%5]! & b[row+(x+2)%5]!)
-    }
-    a[0] = a[0]! ^ rc
-  }
-}
-function shakeReader(data: Uint8Array, rate = 136) {
-  const state = Array<bigint>(25).fill(0n)
-  const padded = new Uint8Array((Math.floor(data.length / rate) + 1) * rate)
-  padded.set(data)
-  padded[data.length] = 31
-  padded[padded.length - 1] = padded[padded.length - 1]! | 128
-  const view = new DataView(padded.buffer)
-  for (let start = 0; start < padded.length; start += rate) {
-    for (let i = 0; i < rate / 8; i++) state[i] = state[i]! ^ view.getBigUint64(start + 8*i, true)
-    permute(state)
-  }
-  let pos = 0
-  return () => {
-    if (pos === rate) { permute(state); pos = 0 }
-    const i = pos++
-    return Number((state[i >> 3]! >> BigInt(8 * (i & 7))) & 255n)
-  }
-}
-const shake = (data: Uint8Array, length: number) => Uint8Array.from({ length }, shakeReader(data))
-
-// Products of reduced coefficients fit exactly in 46 bits. No Montgomery representation.
-const Q = 8380417
-const mod = (x: number) => ((x % Q) + Q) % Q
-const zetas = Array.from({ length: 256 }, (_, i) => {
-  let z = 1
-  for (let j = 0; j < 8; j++, i >>= 1) z = mod(mod(z * z) * (i & 1 ? 1753 : 1))
-  return z
-})
-function ntt(a: Int32Array, inverse = false) {
-  let k = inverse ? 256 : 0
-  for (let r = 0; r < 8; r++) {
-    const len = 1 << (inverse ? r : 7 - r)
-    for (let start = 0; start < 256; start += 2 * len) {
-      const z = inverse ? -zetas[--k]! : zetas[++k]!
-      for (let i = start; i < start + len; i++) {
-        const x = a[i]!, y = a[i + len]!
-        if (inverse) {
-          a[i] = mod(x + y)
-          a[i + len] = mod(z * (x - y))
-        } else {
-          const t = mod(z * y)
-          a[i] = mod(x + t)
-          a[i + len] = mod(x - t)
-        }
-      }
-    }
-  }
-  if (inverse) for (let i = 0; i < 256; i++) a[i] = mod(a[i]! * 8347681)
-  return a
-}
-function unpack(data: Uint8Array, offset: number, width: number) {
-  let bits = 0, acc = 0
-  return Int32Array.from({ length: 256 }, () => {
-    while (bits < width) {
-      acc |= data[offset++]! << bits
-      bits += 8
-    }
-    const n = acc & ((1 << width) - 1)
-    acc >>>= width
-    bits -= width
-    return n
-  })
-}
-
-// FIPS 204 external context used by @chronolog/protocol's signMLDSA65Sync.
-const signingContext = utf8('chronolog/ML-DSA-65/v1')
-/** Pure ML-DSA-65.Verify, Chronolog direct message profile. */
-export const verifyMLDSA65Sync: SignatureVerifier = (pk, message, sig) => {
-  if (pk.length !== 1952 || sig.length !== 3309) return false
-  const challenge = sig.subarray(0, 48)
-  const z: Int32Array[] = []
-  for (let j = 0; j < 5; j++) {
-    const poly = unpack(sig, 48 + j*640, 20).map(n => 524288 - n)
-    if (poly.some(n => Math.abs(n) >= 524288 - 196)) return false
-    z.push(ntt(poly))
-  }
-  const hints = sig.subarray(3248)
-  const c = new Int32Array(256)
-  const draw = shakeReader(challenge)
-  const signs = Uint8Array.from({ length: 8 }, draw)
-  for (let i = 207; i < 256; i++) {
-    let j = draw()
-    while (j > i) j = draw()
-    const bit = i - 207
-    c[i] = c[j]!
-    c[j] = 1 - 2 * ((signs[bit >> 3]! >> (bit & 7)) & 1)
-  }
-  ntt(c)
-  let used = 0
-  const packed = new Uint8Array(768)
-  for (let row = 0; row < 6; row++) {
-    const end = hints[55 + row]!
-    if (end < used || end > 55) return false
-    const hint = new Uint8Array(256)
-    for (let i = used; i < end; i++) {
-      if (i > used && hints[i]! <= hints[i-1]!) return false
-      hint[hints[i]!] = 1
-    }
-    used = end
-    const t = ntt(unpack(pk, 32 + row*320, 10).map(n => n << 13))
-    const w = t.map((x, i) => mod(-c[i]! * x))
-    for (let col = 0; col < 5; col++) {
-      const next = shakeReader(concatBytes(pk.subarray(0, 32), Uint8Array.of(col, row)), 168)
-      for (let i = 0; i < 256; i++) {
-        let a: number
-        do { a = next() | (next() << 8) | ((next() & 127) << 16) } while (a >= Q)
-        w[i] = mod(w[i]! + a * z[col]![i]!)
-      }
-    }
-    ntt(w, true)
-    for (let i = 0; i < 256; i++) {
-      const high = Math.floor((w[i]! + 261887) / 523776) & 15
-      let low = w[i]! - high * 523776
-      if (low > (Q-1)/2) low -= Q
-      const corrected = hint[i] ? (high + (low > 0 ? 1 : -1)) & 15 : high
-      const pos = row * 128 + (i >> 1)
-      packed[pos] = packed[pos]! | (corrected << (4 * (i & 1)))
-    }
-  }
-  if (hints.subarray(used, 55).some(b => b !== 0)) return false
-  const mu = shake(concatBytes(shake(pk, 64), Uint8Array.of(0, signingContext.length), signingContext, message), 64)
-  return equalBytes(challenge, shake(concatBytes(mu, packed), 48))
-}
+// ML-DSA-65 is Chronolog's zero-import wasm module (@chronolog/protocol mldsa65.wasm), the same
+// verifier every Chronolog runtime uses. workerd and other runtimes without run-time wasm compilation
+// call installMLDSA65Module with the compiled module before the first verification.
+import { verifyMLDSA65Sync as chronologVerifyMLDSA65Sync } from '@chronolog/peer-session/kernel'
+export { installMLDSA65Module, mldsa65PublicKeyFromSeedSync, signMLDSA65Sync } from '@chronolog/peer-session'
+/** ML-DSA-65.Verify (FIPS 204) with Chronolog's `chronolog/ML-DSA-65/v1` context, via the wasm module. */
+export const verifyMLDSA65Sync: SignatureVerifier = (pk, message, sig) => chronologVerifyMLDSA65Sync(pk, message, sig)
 
 export interface QCContext {
   logId: Bytes32

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   computationBinding, domainStateRoot, encodeClaimBundle, encodeLedgerCbor, equalBytes,
-  evaluateClosedAdmissionPolicy, POLICY_BFT_PREFIX, principalId, sha256, toCbor, verifyCertifiedExport,
+  evaluateClosedAdmissionPolicy, POLICY_BFT_PREFIX, principalId, sha256, toCbor, verifyCertifiedExport, verifyMLDSA65Sync,
   type CertifiedExport, type ClaimBundle, type ClosedPolicyContext, type ExportEnvironment, type ProofReceipt,
   type ProofSoundnessModel,
 } from '@chronolog-ledger/core'
@@ -15,7 +15,7 @@ import {
   carolEnvironment, committee, escrowIntent, funded, ledgerOptions, quorum, registry as authorityUpdate,
   release, signedFact, workspaceWithAuthority,
 } from '../examples/escrow-demo/escrow-demo.js'
-import { fixed, fixtureVerify } from './ledger-fixtures.js'
+import { fixed } from './ledger-fixtures.js'
 
 const wasmBytes = new Uint8Array(readFileSync(new URL(
   '../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)))
@@ -34,7 +34,7 @@ function releaseFixture() {
   const registryQC = registryCert.quorumCertCbor
   const authority = workspaceWithAuthority(registryQC, true, () => 0n).workspace.authorityAt(cut.authorityHeight)!
   const witness = generateTransitionWitness(state, fact.intent!, {
-    authority, authorityCut: cut, wasmInterpreter, verifySignature: fixtureVerify, height: batch.height,
+    authority, authorityCut: cut, wasmInterpreter, verifySignature: verifyMLDSA65Sync, height: batch.height,
     batchIndex: 0, effectiveTimeMs: batch.effectiveTimeMs, orderingMode: 'settled-sequence',
     factId: fact.factId, principalId: fact.principalId, agreements: fact.agreements,
     remainingStatementFuel: ledger.perStatementMaxFuel - 1n,
@@ -44,7 +44,7 @@ function releaseFixture() {
   if (effect?.effectKind !== 'escrow.released') throw new Error('Release failed')
   const exported = workspace.readView().exportCertifiedOutbox('escrow', effect.effectId)
   const options = { wasmBytes, batch, priorFactCount: before.inputFrontier('escrow')!.factCount,
-    authority, perStatementMaxFuel: ledger.perStatementMaxFuel, verifySignature: fixtureVerify }
+    authority, perStatementMaxFuel: ledger.perStatementMaxFuel, verifySignature: verifyMLDSA65Sync }
   return { exported, options, witness, registryQC, preDomainStateRoot: state.domainStateRoot }
 }
 
@@ -107,7 +107,7 @@ describe('Phase 5 A — one-step validity evidence (test-only soundness profiles
     const ledger = ledgerOptions()
     const genesis = { ledger, authority: { committee, update: { ...authorityUpdate, sealPrograms: [ledgerProgramSeal(ledger)] } } }
     const offline = verifyCarolOffline(obj, POLICY_BFT_PREFIX, genesis, {
-      verifySignature: fixtureVerify, validityProof: { ...pins, registry, verifyRetention: env.verifyRetention },
+      verifySignature: verifyMLDSA65Sync, validityProof: { ...pins, registry, verifyRetention: env.verifyRetention },
     })
     expect(offline.ok && offline.computation).toBe('validity-proven')
     expect(verifyCertifiedExport(obj, POLICY_BFT_PREFIX, { ...env, verifyRetention: undefined }).ok).toBe(false)
