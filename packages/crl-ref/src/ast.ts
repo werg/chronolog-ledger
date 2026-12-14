@@ -8,6 +8,9 @@ export const MAX_TYPE_DEPTH = 8, MAX_SERIALIZED_TYPE_BYTES = 16384, MAX_DATUM_BY
 export const MAX_ENCODE_CANONICAL_BYTES = 4096, MAX_ENCODED_CONTEXT_BYTES = 65536
 export const MAX_SCRATCH_BYTES = 1048576, MAX_AST_NODES = 4096, MAX_AST_DEPTH = 64
 export const MAX_FOLD_NESTING = 3, MAX_CAPS_SNAPSHOT = 256
+/** Bounds the wire program so that the request, its decoded tree and the evaluation scratch fit the
+ * interpreter's fixed arena. Untaken branches cost no scratch but still occupy the request. */
+export const MAX_ENCODED_PROGRAM_BYTES = 32768
 export const MAX_TX_INPUTS = 32, MAX_TX_REFS = 32, MAX_TX_OUTPUTS = 32
 export const MAX_TX_DELTAS = 16, MAX_TX_SIGNERS = 16, MAX_TX_EXPORTS = 8
 
@@ -326,6 +329,7 @@ export function checkProgram(p: Program): ProgramBounds {
   const { ty, bounds } = analyze(p, p.body, [p.redeemerTy, p.datumTy])
   same(ty, OutcomeTy)
   requireType(bounds.maxScratchBytes <= MAX_SCRATCH_BYTES, 'scratch limit')
+  requireType(wireProgram(p).length <= MAX_ENCODED_PROGRAM_BYTES, 'program size')
   return bounds
 }
 export const staticMaxScratchBytes = (p: Program) => checkProgram(p).maxScratchBytes
@@ -369,6 +373,9 @@ function writeExpr(e: Expr, stream: CborVal[]) {
 }
 export function encodeProgram(p: Program): Uint8Array {
   checkProgram(p)
+  return wireProgram(p)
+}
+function wireProgram(p: Program): Uint8Array {
   const stream: CborVal[] = []
   writeExpr(p.body, stream)
   return encodeLedgerCbor(array([text('chronolog-crl-ast/v1'), toCbor(p.version),

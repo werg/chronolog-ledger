@@ -534,6 +534,8 @@ pub fn check_program<'a>(program: &'a V, ctx: &V) -> Result<Node<'a>> {
         return Err(TYPE);
     };
     ensure(fmt.string()? == "chronolog-crl-ast/v1")?;
+    // MAX_ENCODED_PROGRAM_BYTES: untaken branches occupy the arena as request bytes and decoded tree.
+    ensure(program.encode().len() <= 32768)?;
     let datum = Ty::read(datum)?;
     let redeemer = Ty::read(redeemer)?;
     let mut checker = Checker {

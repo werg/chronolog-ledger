@@ -148,6 +148,8 @@ def context (v : CborVal) : Result TransitionContext := do
 
 def evaluate (request : CborVal) : Result String := do
   let .array [.bytes ast, .bytes view, .uint limit] := request | throw "request"
+  -- MAX_ENCODED_PROGRAM_BYTES, as in crl-ref checkProgram and the WASM check_program.
+  unless ast.size ≤ 32768 do throw "invalid program"
   let p ← program (← decodeLedgerCbor ast)
   let c ← context (← decodeLedgerCbor view)
   let some e := checkProgram p | throw "invalid program"

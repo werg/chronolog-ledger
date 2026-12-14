@@ -157,7 +157,14 @@ interface Abi {
   alloc(len: number): number
   reset(): void
   eval_crl(ptr: number, len: number): bigint
+  arena_status(): bigint
 }
+
+/** Code for an invocation that exhausts the interpreter's fixed arena. Exhaustion is a pure function
+ * of the request bytes under the pinned module, so it is a deterministic refusal charged the whole
+ * fuel limit, never a host fault. Checked programs within the static bounds do not reach it
+ * (`conformance/wasm-parity.test.ts`, arena bound). */
+export const CRL_ARENA_EXHAUSTED = 'resource:arena_exhausted'
 type Source = WebAssembly.Module | Uint8Array
 type Pin = Bytes32 | string
 export type WasmEvaluation = MeteredEvaluation
@@ -184,7 +191,8 @@ export class CrlWasmInterpreter {
     if (WebAssembly.Module.imports(module).length) throw new TypeError('WASM imports forbidden')
     const abi = new WebAssembly.Instance(module).exports as unknown as Abi
     if (!(abi.memory instanceof WebAssembly.Memory) || typeof abi.alloc !== 'function' ||
-        typeof abi.reset !== 'function' || typeof abi.eval_crl !== 'function') unsupported()
+        typeof abi.reset !== 'function' || typeof abi.eval_crl !== 'function' ||
+        typeof abi.arena_status !== 'function') unsupported()
     this.abi = abi
   }
 
@@ -197,11 +205,20 @@ export class CrlWasmInterpreter {
           (error instanceof Error && error.message === 'CRL_TYPE_ERROR'))) throw error
       return { ok: false, code: 'type:mismatch', fuelUsed: 0n }
     }
+    return this.evalRequest(input, fuelLimit)
+  }
+
+  /** Evaluate an encoded `eval_crl` request (`encodeCrlRequest`) whose fuel limit is `fuelLimit`. */
+  evalRequest(input: Uint8Array, fuelLimit: bigint): WasmEvaluation {
     const { memory, alloc, reset, eval_crl } = this.abi
+    const exhausted = { ok: false, code: CRL_ARENA_EXHAUSTED, fuelUsed: fuelLimit } as const
     try {
       reset()
       const ptr = alloc(input.length) >>> 0
-      if (!ptr) throw new Error('request allocation refused')
+      if (!ptr) {
+        if (this.arenaStatus().exhausted) return exhausted
+        throw new Error('request allocation refused')
+      }
       new Uint8Array(memory.buffer, ptr, input.length).set(input)
       const packed = BigInt.asUintN(64, eval_crl(ptr, input.length))
       const out = new Uint8Array(memory.buffer, Number(packed >> 32n), Number(packed & 0xffffffffn))
@@ -217,8 +234,16 @@ export class CrlWasmInterpreter {
       expectTag(r.result, 'null')
       return { ok: false, code: expectTag(r.code, 'text').value, fuelUsed }
     } catch (cause) {
+      // Only the allocator's own refusal is deterministic; any other trap is a host fault.
+      if (cause instanceof WebAssembly.RuntimeError && this.arenaStatus().exhausted) return exhausted
       throw new HostFaultError('CRL WASM invocation failed', { cause })
     }
+  }
+
+  /** The arena state left by the last invocation: whether an allocation was refused, and the high-water mark. */
+  arenaStatus(): { exhausted: boolean; highWaterBytes: number } {
+    const status = BigInt.asUintN(64, this.abi.arena_status())
+    return { exhausted: (status >> 32n) !== 0n, highWaterBytes: Number(status & 0xffffffffn) }
   }
 
   /** Preserve the kernel's existing numeric rejection and cumulative step interface. */
@@ -226,7 +251,8 @@ export class CrlWasmInterpreter {
     const r = this.evalProgram(p, ctx, redeemer, limit)
     const steps = r.fuelUsed
     if (r.ok) return { result: { tag: 'done', outcome: r.value }, steps }
-    if (r.code === 'fuel:exhausted' && steps === limit) return { result: { tag: 'fuelExhausted' }, steps }
+    if ((r.code === 'fuel:exhausted' || r.code === CRL_ARENA_EXHAUSTED) && steps === limit)
+      return { result: { tag: 'fuelExhausted' }, steps }
     const match = /^predicate:rejected\((\d+)\)$/.exec(r.code)
     if (match && Number(match[1]) <= 0xffffffff)
       return { result: { tag: 'done', outcome: { tag: 'reject', code: Number(match[1]) } }, steps }
@@ -237,7 +263,7 @@ export class CrlWasmInterpreter {
 /** SHA-256 of the release build of crates/crl-interpreter (Rust 1.94.1, wasm32-unknown-unknown,
  * `cargo build --release --locked`). Two clean builds reproduce it. Update it only with an
  * intentional interpreter change. */
-export const CRL_INTERPRETER_SHA256 = '9c1726b578515c3404b51ba032a69b9141c1c37f286e6baa5e7153bc999120f3'
+export const CRL_INTERPRETER_SHA256 = 'a4dbcf1f2974ac47cce0bfceef89a082e3d267cf07a3d4afeeecf77c8cf87f78'
 
 export async function loadDefaultCrlInterpreter(wasmPathOrBytes?: string | URL | Source, expectedSha256?: Pin) {
   if (wasmPathOrBytes === undefined) expectedSha256 ??= CRL_INTERPRETER_SHA256

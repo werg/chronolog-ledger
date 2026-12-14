@@ -34,22 +34,35 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 // Single-threaded, import-free module. Nothing in the arena survives reset.
 // Recycle power-of-two blocks within one call so loops do not accumulate
 // allocations proportional to their iteration count.
+//
+// Exhaustion is deterministic: the allocator is a pure function of the request bytes, so every
+// host running this pinned module exhausts at the same allocation. A refused allocation sets
+// EXHAUSTED before Rust's allocation-error path traps, and `arena_status` reports it, so the host
+// turns the trap into a charged refusal instead of a host fault. HIGH records the high-water mark
+// for the bound tests.
 const CAPACITY: usize = 2816 * 1024;
 #[repr(align(16))]
 struct Arena([u8; CAPACITY]);
 static mut MEMORY: Arena = Arena([0; CAPACITY]);
 static mut TOP: usize = 0;
 static mut FREE: [*mut u8; 32] = [ptr::null_mut(); 32];
+static mut EXHAUSTED: bool = false;
+static mut HIGH: usize = 0;
 
 unsafe fn base() -> *mut u8 {
     ptr::addr_of_mut!(MEMORY.0).cast()
 }
 unsafe fn bump(n: usize) -> *mut u8 {
+    // TOP and CAPACITY are multiples of 16, so n fits exactly when its rounded size fits.
     if n > CAPACITY - TOP {
+        EXHAUSTED = true;
         return ptr::null_mut();
     }
     let p = base().add(TOP);
     TOP += (n + 15) & !15;
+    if TOP > HIGH {
+        HIGH = TOP;
+    }
     p
 }
 
@@ -60,6 +73,7 @@ static HEAP: Bump = Bump;
 unsafe impl GlobalAlloc for Bump {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if layout.align() > 16 || layout.size() > CAPACITY {
+            EXHAUSTED = true;
             return ptr::null_mut();
         }
         let size = layout.size().max(16).next_power_of_two();
@@ -85,7 +99,15 @@ pub extern "C" fn reset() {
         TOP = 0;
         FREE = [ptr::null_mut(); 32];
         INPUT = (0, 0);
+        EXHAUSTED = false;
+        HIGH = 0;
     }
+}
+
+/// Bit 32: an allocation was refused since the last reset. Low 32 bits: the arena high-water mark.
+#[no_mangle]
+pub extern "C" fn arena_status() -> u64 {
+    unsafe { ((EXHAUSTED as u64) << 32) | HIGH as u64 }
 }
 
 static mut INPUT: (u32, u32) = (0, 0);
