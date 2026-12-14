@@ -5,11 +5,11 @@
 **Sole Canonical Owner Of (per [Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)):** `CRL` AST (`Ty` including `OutcomeTy`, complete `Expr`), typing rules, aggregate type-expansion and scratch bounds, structurally total Lean 4 `evalExpr` / `evalProgram`, exact cumulative cost semantics (`stepCostExpr`, `staticMaxSteps`, `staticMaxScratchBytes`), `crl-interpreter.wasm` ABI and float-free instrumentation profile, extended `nanoda-lean4.wasm` proposition/AST verifier, `chronolog-proof-cert/v2`, and `escrow_v1`.  
 **Imports Normatively From:**
 * [00-CHRONOLOG-REFACTORS.md](00-CHRONOLOG-REFACTORS.md) — Normative Hash Preimage Registry (§2.2), Strict Ledger CBOR Profile (§2.3), `CR-6` / `CR-8`.
-* [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md) — `U256`, `OwnershipGuard`, `VersionedObject`, `ProposedIdentity`, `ProposedObject`, `TransitionIntent`, `EscrowDatum`, `EscrowRedeemer`, `OutboxRecord`, Universal Conservation Checker, and the authoritative 6-stage execution pipeline (§2.2).
-* [06-COMPOSITION-AND-MINIMAL-CORE.md](06-COMPOSITION-AND-MINIMAL-CORE.md) — Authoritative Phase 0–7 roadmap (§4) and the 18 Phase 0 golden conformance vectors (§5).  
+* [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md) — `U256`, `OwnershipGuard`, `VersionedObject`, `ProposedIdentity`, `ProposedObject`, `TransitionIntent`, `EscrowDatum`, `EscrowRedeemer`, the payout effect (§1.3), the Universal Conservation Checker, and the six-stage transition kernel (§2.2).
+* [06-COMPOSITION-AND-MINIMAL-CORE.md](06-COMPOSITION-AND-MINIMAL-CORE.md) — Authoritative Phase 0–7 roadmap (§4) and the 11 golden conformance vectors (§5).  
 **Upstream References:** [`docs/VERIFICATION.md`](file:///home/werg/chronolog/docs/VERIFICATION.md), [`specs/lean/LedgerProofV1.lean`](file:///home/werg/chronolog/specs/lean/LedgerProofV1.lean), [`specs/lean/wasi-checker/src/main.rs`](file:///home/werg/chronolog/specs/lean/wasi-checker/src/main.rs), [`packages/records/src/verification-objects.ts`](file:///home/werg/chronolog/packages/records/src/verification-objects.ts), [`packages/verify/src/lean.ts`](file:///home/werg/chronolog/packages/verify/src/lean.ts), [`packages/kernel/src/fuel.ts`](file:///home/werg/chronolog/packages/kernel/src/fuel.ts), [`packages/materializer/src/wasm-instrumentation.ts`](file:///home/werg/chronolog/packages/materializer/src/wasm-instrumentation.ts), [`packages/peer-session/src/workerd-plugin.ts`](file:///home/werg/chronolog/packages/peer-session/src/workerd-plugin.ts)
 
-> **Working-Draft & Roadmap Alignment Policy (`§5`):** Per [Spec 00 §2](00-CHRONOLOG-REFACTORS.md) and [Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md), **Phase 0** requires only the executable Lean 4 reference evaluator (`formal/lean/ChronologLedger/`), the independent TypeScript reference evaluator (`@chronolog/crl-ref`), Strict Ledger CBOR codecs, and bit-identical agreement across all **18 Phase 0 golden conformance vectors**. No wire tag or opcode numbering freezes before those 18 vectors pass. The float-free `crl-interpreter.wasm` build, strict `forbidFloats` instrumentation, static `workerd` build-manifest pinning, and extended `nanoda-lean4.wasm` proposition/AST checker land in **Phase 3 (`PR-B` / `CR-6`)**.
+> **Working-Draft & Roadmap Alignment Policy (`§5`):** Per [Spec 00 §2](00-CHRONOLOG-REFACTORS.md) and [Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md), **Phase 0** requires the executable Lean 4 reference evaluator (`formal/lean/ChronologLedger/`), the independent TypeScript reference evaluator (`@chronolog-ledger/crl-ref`), Strict Ledger CBOR codecs, and bit-identical agreement on all **11 golden conformance vectors**. No wire tag or opcode numbering freezes before those vectors pass. The float-free `crl-interpreter.wasm` (`crates/crl-interpreter`, pinned by `CRL_INTERPRETER_SHA256`) already exists and is tested against both (§6.4). Upstream strict `forbidFloats` instrumentation, static `workerd` build-manifest pinning, and the extended `nanoda-lean4.wasm` proposition/AST checker are **Phase 3 (`CR-6`)** designs with no code.
 
 ---
 
@@ -17,36 +17,36 @@
 
 Earlier exploratory drafts proposed a dual-toolchain stack (Lean-to-WASM and Lean-to-RISC-V compilers, a `no_std` Rust contract SDK with a custom linearity checker, a Rust-to-Lean extraction pipeline, and dynamic WASM contract loading). That design compounds compiler-correspondence obligations, breaks Cloudflare Workers portability, and enlarges the trusted computing base (TCB) by orders of magnitude.
 
-`chronolog-ledger` instead adopts **one tiny, directly executable, structurally total contract language — `CRL` (Chronolog Resource Language)** — specified as a complete inductive AST and structurally total evaluator in **Lean 4**, stored as canonical data in Chronolog CAS (`chronolog-crl-ast/v1`), verified in Phase 0–2 against independent Lean 4 + TypeScript evaluators, and executed in Phase 3+ by **one fixed, float-free, statically bundled WASM interpreter (`crl-interpreter.wasm`)**.
+`chronolog-ledger` instead adopts **one tiny, directly executable, structurally total contract language — `CRL` (Chronolog Resource Language)** — specified as a complete inductive AST and structurally total evaluator in **Lean 4**, stored as canonical data in Chronolog CAS (`chronolog-crl-ast/v1`), and evaluated by three implementations that must agree: the Lean 4 model, the TypeScript reference evaluator, and **one fixed, float-free WASM interpreter (`crl-interpreter.wasm`)**. A ledger binding's signed config chooses which of the last two runs predicates on replicas (`predicates: 'reference' | 'wasm'`, §5.1).
 
 ```text
                        Lean 4 (`ChronologLedger.CrlEval`)
               ┌────────────────────────┴────────────────────────┐
               │                                                 │
    Machine-checked contract proofs                   Canonical `CRL` AST data
-   (checked by extended `nanoda-lean4.wasm`          (`chronolog-crl-ast/v1` in CAS;
-    via `chronolog-proof-cert/v2`, Phase 3)           evaluated by Lean & TS in Phase 0)
+   (Phase 3 design: extended `nanoda-lean4.wasm`     (`chronolog-crl-ast/v1`; `programRef`
+    via `chronolog-proof-cert/v2`)                    is its CAS leaf hash)
               │                                                 │
               └────────────────────────┬────────────────────────┘
                                        ▼
-                     One fixed `crl-interpreter.wasm`
-                (float-free `no_std` Rust, statically bundled
-                 via build manifest in Phase 3 / CR-6)
+          Predicate engine named by the binding config: the TS reference
+          evaluator (`reference`) or `crl-interpreter.wasm` (`wasm`, float-free
+          `no_std` Rust, pinned by SHA-256, called through `chronolog:wasm`)
                                        │
                                        ▼
-          Authoritative 6-Stage Pipeline & Universal Conservation
+          Six-stage transition kernel & Universal Conservation
                        Checker (Spec 03 §2.2–§2.3)
                                        │
                                        ▼
-              Authenticated `LedgerTopicState` (`@chronolog/prolly`)
+              Ledger topic state on the page log (Spec 03 §1.3)
 ```
 
 ### 1.1 Three Hard Problems Solved at Once
 
 1. **Tiny TCB & Zero Per-Contract Compiler Gap:**  
    Because a `CRL` contract is *canonical AST data* rather than compiled machine code, Lean 4 theorems reason directly over `CRL.evalProgram program ctx` — the exact AST executed at runtime. There is no per-contract JS-to-Lean, Rust-to-Lean, or Lean-to-WASM compiler in the TCB; interpreter correspondence need only be established once for `crl-interpreter.wasm ⇔ CRL.evalProgram`.
-2. **True Node / Browser / Cloudflare `workerd` Portability (`CR-6`):**  
-   Standard Cloudflare Workers prohibit dynamic `WebAssembly.Module` compilation from arbitrary bytes fetched from CAS ([`workerd-plugin.ts`](file:///home/werg/chronolog/packages/peer-session/src/workerd-plugin.ts#L42-L68)). By statically bundling **`crl-interpreter.wasm`** once in Chronolog's bundled interpreter registry — pinned via an explicit build manifest (§3.3) — replicas on Node.js, browsers, and `workerd` execute newly deployed `CRL` contracts from CAS with **zero dynamic WASM compilation**.
+2. **One Pinned Interpreter, No Per-Contract WASM (`CR-6`):**  
+   A new `CRL` contract is data, so deploying it never compiles WASM. The only WASM module is `crl-interpreter.wasm`, which a ledger replica holds in its CAS (`LedgerContent.interpreter`, `packages/runtime/src/ledger-session.ts`) and the binding config names (`crl: 'cas:sha256-…'`). Standard Cloudflare Workers prohibit dynamic `WebAssembly.Module` compilation from bytes fetched from CAS ([`workerd-plugin.ts`](file:///home/werg/chronolog/packages/peer-session/src/workerd-plugin.ts#L42-L68)); statically bundling the one interpreter behind a build manifest (§3.3) is the Phase 3 design for `workerd`.
 3. **Clean Future Path to Transparent Post-Quantum Proving (Phase 5):**  
    Proving one small, float-free, directly interpreted `CRL` transition evaluator behind `CR-8`'s `ProofBackend` interface avoids cross-ISA compiler equivalence between WASM and RISC-V while keeping a single canonical transition relation across execution, stateless verification, and future validity proofs.
 
@@ -56,20 +56,20 @@ Each assurance claim in `CRL` has an explicit mechanism, phase, and honest bound
 
 | Property | Established By | Phase | Scope / Honest Boundary |
 | :--- | :--- | :--- | :--- |
-| **Termination** | Structural recursion of Lean 4 `evalExpr` on `Expr` + finite `Vec` fold length (zero ad-hoc fuel parameter) | Phase 0 | Unconditional for all well-typed `CRL` programs. |
-| **Abstract Step & Scratch Bounds** | Separate exact cumulative cost semantics `stepCostExpr` + proven static upper bounds `staticMaxSteps` / `staticMaxScratchBytes` | Phase 0 | Machine-checked in Lean 4; independent of WASM instruction counts. |
-| **Operational Resource Metering** | `SovereignFuelMeter` (`UsageVector`, shared across each `VerifiedSettlementBatch` per Spec 02 / `CR-4`) | Phase 3 | Enforces actual WASM ops, CBOR decode/encode bytes, and host `sha256` ceilings. |
-| **Determinism** | Pure first-order semantics, zero floats, Strict Ledger CBOR (Spec 00 §2.3), frozen materialized inputs | Phase 0 / 3 | Bit-identical `Outcome` across Lean 4, TS ref, and `crl-interpreter.wasm` on Node, Chromium, and `workerd`. |
-| **Linearity, Conservation & Payout Allocation** | Independent Stage 4 Universal Conservation Checker + Stage 5d Payout Allocation (Spec 03 §2.2–§2.4) | Phase 0–1 | Enforced outside `CRL`; even a trivially-`accept` predicate cannot mint, destroy, or double-satisfy resources. |
-| **Authorization & Functional Correctness** | Contract-specific Lean 4 theorems checked against **policy-supplied propositions** by extended `nanoda-lean4.wasm` | Phase 1 / 3 | Proved over `CRL.evalProgram` with pinned `CRL` semantics and canonical AST extraction (§4). |
-| **Interpreter Correspondence (`FM-7`)** | 3-way differential testing (Lean 4 vs TS ref vs `crl-interpreter.wasm`), formal audit, and future Low\*/Aeneas verification | Phase 3 | Not machine-proved at Phase 0; minimized by keeping `crl-interpreter` ~1,200 LOC of float-free `no_std` Rust. |
-| **Protocol & Settlement Correctness** | `DomainFoldEngine`, `DomainSettlementTracker`, TLA+ models, and `ClaimBundle`/`VerifiedClaim` (`CR-4`, `CR-5`) | Phase 2–4 | Separate from single-transition predicate validity. |
+| **Termination** | Lean 4 `evalExpr` runs a plan compiled from the checked program by recursion on its depth, with folds over finite `Vec`s (no evaluation fuel parameter) | Phase 0 | Unconditional for all well-typed `CRL` programs. |
+| **Abstract Step & Scratch Bounds** | Exact cumulative cost semantics `stepCostExpr` + static upper bounds `staticMaxSteps` / `staticMaxScratchBytes` | Phase 0 | `stepCostExpr ≤ staticMaxSteps` is proved in Lean 4 (`step_cost_sound`); independent of WASM instruction counts. |
+| **Operational Resource Metering** | Chronolog's per-fact fuel: the page-log fold meters each fact against a fixed 1,000,000 fuel (`fuelBudget`, at `a20f857a`), and its cost schedule charges each WASM instruction one fuel (§5.1) | Now | Bounds the reducer and any `chronolog:wasm` call. It is why page-log bindings run `predicates: 'reference'` (§5.1). |
+| **Determinism** | Pure first-order semantics, zero floats, Strict Ledger CBOR (Spec 00 §2.3), frozen materialized inputs | Phase 0 / 3 | Bit-identical outcome and statement fuel across Lean 4, the TS reference and `crl-interpreter.wasm`, tested on Node (§6.4); Chromium and `workerd` are not tested. |
+| **Linearity, Conservation & Payout Allocation** | Independent Stage 4 Universal Conservation Checker + Stage 5 escrow shape and payout checks (Spec 03 §2.2–§2.4) | Phase 0–1 | Enforced outside `CRL`; even a trivially-`accept` predicate cannot mint, destroy, or double-satisfy resources. |
+| **Authorization & Functional Correctness** | Contract-specific Lean 4 theorems; checking them on-log against **policy-supplied propositions** by extended `nanoda-lean4.wasm` is the Phase 3 design (§4) | Phase 1 / 3 | Today the escrow theorems are proved over the Lean ledger `transition` (§6.3); no on-log proof check exists. |
+| **Interpreter Correspondence (`FM-7`)** | 3-way differential testing (Lean 4 vs TS ref vs `crl-interpreter.wasm`, §6.4), formal audit, and future Low\*/Aeneas verification | Phase 3 | Not machine-proved; minimized by keeping `crl-interpreter` small (1,391 lines of float-free `no_std` Rust). |
+| **Protocol & Finality Correctness** | Chronolog's fold and anchor finality (`decideDomain`), TLA+ models, and `ClaimBundle`/`VerifiedClaim` (Spec 01) | Phase 2–4 | Separate from single-transition predicate validity. |
 
 ---
 
 ## 2. Exact Grammar, Type System, Aggregate Caps & Context ABI (`P0.8`, `P0.15`)
 
-A `CRL` program is a **stateless, pure validation predicate** invoked by Stage 5c of Spec 03's authoritative 6-stage pipeline ([Spec 03 §2.2](03-RESOURCES-AND-AUTHORITY.md#22-state-derived-required-predicates--authoritative-6-stage-execution-pipeline-p07-44)). Every invocation inspects the immutable post-hash materialized `TransitionContext` and returns a terminal `Outcome` (`accept` or `reject(code)`).
+A `CRL` program is a **stateless, pure validation predicate** invoked by Stage 5c of Spec 03's six-stage kernel ([Spec 03 §2.2](03-RESOURCES-AND-AUTHORITY.md#22-state-derived-required-predicates--authoritative-6-stage-execution-pipeline-p07-44)). Every invocation inspects the immutable post-hash materialized `TransitionContext` and returns a terminal `Outcome` (`accept` or `reject(code)`).
 
 ### 2.1 Type System (`Ty`) & Alignment with Spec 03 (`P0.8`, `P0.2`)
 
@@ -78,7 +78,7 @@ Every `CRL` expression has a statically checked type from the closed inductive `
 | Type (`Ty`) | Value Type? | Canonical Strict Ledger CBOR Encoding (Spec 00 §2.3) | Usage & Bounds |
 | :--- | :---: | :--- | :--- |
 | `Bool` | Yes | CBOR simple `false`/`true` (1 B) | Logical truth value. |
-| `U64` | Yes | CBOR unsigned int `0 .. 2^64 - 1` (≤ 9 B; exact `bigint` in TS, `UInt64` in Lean) | `effectiveTimeMs`, `authorityHeight`, object `version`, indices, `VecLen`. |
+| `U64` | Yes | CBOR unsigned int `0 .. 2^64 - 1` (≤ 9 B; exact `bigint` in TS, `UInt64` in Lean) | `effectiveTimeMs`, `authorityCutMs`, object `version`, indices, `VecLen`. |
 | `U256` | Yes | **Exact `bstr(32)` unsigned big-endian** (34 B; no leading-zero stripping) | **Sole fungible resource amount type across Specs 03–06 (`P0.8`)**, supply caps, `MulDivFloor`. |
 | `Bytes32` | Yes | Exact `bstr(32)` (34 B) | `principalId`, `ObjectId`, `ResourceId`, `logId`, `domainIdHash`, `txId`, `agreementDigest`, `CasRef` digest. |
 | `Bytes(maxLen)` | Yes | `bstr` of length `0 .. maxLen` (`1 ≤ maxLen ≤ 4096`) | Bounded datums, capability tags, canonical encoded bytes. |
@@ -90,9 +90,9 @@ Every `CRL` expression has a statically checked type from the closed inductive `
 
 **Explicitly excluded types:** `U128` (removed to eliminate Spec 03/04 mismatch — all fungible amounts are `U256`), `f16`/`f32`/`f64` floats, signed arbitrary-precision `BigInt`, unbounded `String`/`Bytes`/`Vec`, pointers/references, closures/higher-order functions, recursive types, mutable references, and hash maps.
 
-**Phase 0–1 Fail-Closed Projection Rule (`P0.8`):** Consistent with [Spec 03 §1.2](03-RESOURCES-AND-AUTHORITY.md#explicit-phase-01-vs-deferred-feature-profile-p08), Phase 0–1 accepts **fungible `U256` resources only** (`amount ≥ 1`, `delegationDepth == 0`, no NFTs, no `DelegateCap`). Before constructing `TransitionContext`, Stage 1b/5b deterministically rejects any deferred or unsupported object shape (`resource:nft_deferred`, `capability:delegation_deferred`, `profile:unsupported_feature`). The `CRL` ABI **never** silently drops, truncates, or erases authority-bearing or resource-bearing fields.
+**Phase 0–1 Fail-Closed Projection Rule (`P0.8`):** Consistent with [Spec 03 §1.2](03-RESOURCES-AND-AUTHORITY.md#explicit-phase-01-vs-deferred-feature-profile-p08), Phase 0–1 accepts **fungible `U256` resources only** (`amount ≥ 1`, `delegationDepth == 0`, no NFTs, no `DelegateCap`). Before constructing `TransitionContext`, Spec 03 Stage 1b–1c deterministically rejects any deferred or unsupported object shape (`resource:nft_deferred`, `capability:delegation_deferred`, `profile:unsupported_feature`). The `CRL` ABI **never** silently drops, truncates, or erases authority-bearing or resource-bearing fields.
 
-**Canonical `CasRef` Conversion (`P0.2`):** Spec 00 §2.3 encodes `CasRef` as `['cas', bstr(32)]` (rendered `cas:sha256-<64-hex>` at JS/JSON boundaries). When projecting a `CasRef` into `CRL`'s `Bytes32` (such as `OwnershipView.predicateRef`), the host passes its exact 32-byte CAS node digest (`C/packages/records/src/cas.ts` framed CAS node hash, never a raw unframed blob hash).
+**Canonical `CasRef` Conversion (`P0.2`):** Spec 00 §2.3 encodes `CasRef` as `['cas', bstr(32)]` (rendered `cas:sha256-<64-hex>` at JS/JSON boundaries). When projecting a `CasRef` into `CRL`'s `Bytes32` (such as `OwnershipView.predicateRef`), the host passes its exact 32-byte CAS node digest (the framed CAS leaf hash `programRef` computes, `packages/crl-ref/src/ast.ts`; never a raw unframed blob hash).
 
 ### 2.2 Aggregate Type-Expansion, Context & Scratch Limits (`P0.15`)
 
@@ -121,22 +121,23 @@ maxSerializedSize(Vec(T, maxLen)) = 5 + maxLen * maxSerializedSize(T)
 | `MAX_TYPE_DEPTH` | `8` | `checkType` (deploy time) | Prevents deep nested `Option`/`Record`/`Variant`/`Vec` trees. |
 | `MAX_SERIALIZED_TYPE_BYTES` | `16,384` (16 KiB) | `checkType` on all user/AST-constructed types (`datumTy`, `redeemerTy`, `MkRecord`, `MkVariant`, `EmptyVec`, `NoneOf`, `DecodeDatum`) | Prevents exponential finite-type blowup. |
 | `MAX_ENCODE_CANONICAL_BYTES` | `4,096` (4 KiB) | `checkExpr` on `EncodeCanonical(e : T)` | Statically guarantees `EncodeCanonical(e)` fits in `Bytes(4096)` — never overflows `Bytes(maxLen)`! |
-| `MAX_DATUM_BYTES` | `4,096` (4 KiB) | Stage 1d & `DecodeDatum` | Bounds per-object Strict Ledger CBOR datum without silent truncation. |
-| `MAX_ENCODED_CONTEXT_BYTES` | `65,536` (64 KiB) | Stage 1d / Stage 5b (`bounds:exceeded`) | Hard cap on serialized `TransitionContext` entering `crl-interpreter.wasm`. |
-| `MAX_SCRATCH_BYTES` | `1,048,576` (1 MiB) | `checkProgram` (`staticMaxScratchBytes`) | Guarantees arena allocation stays well inside 4 MiB WASM linear memory. |
+| `MAX_DATUM_BYTES` | `4,096` (4 KiB) | Spec 03 Stage 1f/1h & `DecodeDatum` | Bounds per-object Strict Ledger CBOR datum without silent truncation. |
+| `MAX_ENCODED_CONTEXT_BYTES` | `65,536` (64 KiB) | `encodeTransitionContext` in both engines; Spec 03 Stage 5c (`bounds:exceeded`) | Hard cap on the serialized `TransitionContext`. |
+| `MAX_SCRATCH_BYTES` | `1,048,576` (1 MiB) | `checkProgram` (`staticMaxScratchBytes`) | Keeps evaluation scratch inside the interpreter's fixed 2.75 MiB arena (module memory capped at 4 MiB). |
 | `MAX_ENCODED_PROGRAM_BYTES` | `32,768` (32 KiB) | `checkProgram` (TS), `check_program` (WASM), the Lean parity oracle's wire reader | Untaken branches cost no scratch but still occupy the arena as request bytes and decoded tree. Without this bound, a checked 2.7 MB program with 320 untaken literal branches was accepted by Lean and TypeScript and exhausted the WASM arena. |
-| Arena exhaustion | refusal `resource:arena_exhausted`, charged the whole fuel limit | `CrlWasmInterpreter` (`arena_status` export) | The allocator is a pure function of the request bytes, so exhaustion is deterministic under the pinned module and is never a `HostFaultError`. In the kernel it is a `fuelExhausted` refusal. Measured worst case for checked programs on a 64 KiB context: 44.5 % of the 2.75 MiB arena (`conformance/crl-arena.test.ts`); this is measured, not proved. |
+| Arena exhaustion | refusal `resource:arena_exhausted`, charged the whole fuel limit | `CrlWasmInterpreter` (`arena_status` export); `crlViaInvokeJson` (an `unreachable` trap from `chronolog:wasm`) | The allocator is a pure function of the request bytes, so exhaustion is deterministic under the pinned module and is never a `HostFaultError`. In the kernel it is a `predicate:fuel_exhausted` refusal. Measured worst case for checked programs on a 64 KiB context: 44.5 % of the 2.75 MiB arena (`conformance/crl-arena.test.ts`); this is measured, not proved. |
 | `MAX_AST_NODES` | `4,096` | `checkProgram` | Bounds AST size and `nanoda-lean4.wasm` export size. |
 | `MAX_AST_DEPTH` | `64` | `checkProgram` | Guarantees bounded stack depth in `crl-interpreter.wasm`. |
 | `MAX_FOLD_NESTING` | `3` | `checkProgram` | Prevents super-polynomial abstract step blowup. |
-| `MAX_TX_INPUTS` / `MAX_TX_REFS` / `MAX_TX_OUTPUTS` | `32` / `32` / `32` | Stage 1d & `TransitionContext` | Bounds transaction vectors. |
-| `MAX_TX_DELTAS` / `MAX_TX_SIGNERS` / `MAX_TX_EXPORTS` | `16` / `16` / `8` | Stage 1d & `TransitionContext` | Bounds resource deltas, ML-DSA-65 signers, and admitted exports. |
+| `MAX_TX_INPUTS` / `MAX_TX_REFS` / `MAX_TX_OUTPUTS` | `32` / `32` / `32` | Spec 03 Stage 1f & `TransitionContext` | Bounds transaction vectors. |
+| `MAX_TX_DELTAS` / `MAX_TX_SIGNERS` / `MAX_TX_EXPORTS` | `16` / `16` / `8` | Spec 03 Stage 1f & `TransitionContext` | Bounds resource deltas, ML-DSA-65 signers, and admitted exports. |
+| `MAX_CAPS_SNAPSHOT` | `256` | `encodeTransitionContext`; `staticMaxSteps` of `CtxHasCap` | Bounds `ctx.caps`. |
 
-*(Built-in top-level context collections such as `CtxInputs : Vec(ObjectView, 32)` are bounded element-wise by `maxSerializedSize(ObjectView) ≈ 6,155 B ≤ 16,384 B` and collectively by `MAX_ENCODED_CONTEXT_BYTES = 65,536 B`; calling `EncodeCanonical(CtxInputs)` is statically rejected because `maxSerializedSize(Vec(ObjectView, 32)) > 4,096 B`.)*
+*(Built-in top-level context collections such as `CtxInputs : Vec(ObjectView, 32)` are bounded element-wise by `maxSerializedSize(ObjectView) = 6,235 B ≤ 16,384 B` and collectively by `MAX_ENCODED_CONTEXT_BYTES = 65,536 B`; calling `EncodeCanonical(CtxInputs)` is statically rejected because `maxSerializedSize(Vec(ObjectView, 32)) > 4,096 B`.)*
 
 ### 2.3 Complete Expression Grammar (`Expr`) & Typing Rules (`P0.15`)
 
-Every constructor below appears verbatim in the Lean 4 `inductive Expr` (§3.1) — there are zero omitted productions or prose-only extensions:
+Every constructor below appears verbatim in the Lean 4 `inductive Expr` (`CrlAst.lean`, §3.2), in `packages/crl-ref/src/ast.ts` and in `crates/crl-interpreter/src/ast.rs` — there are zero omitted productions or prose-only extensions:
 
 ```text
 Expr ::=
@@ -209,9 +210,9 @@ Expr ::=
   | CtxOutputs                                        -- -> Vec(OutputView, 32)
   | CtxResourceDeltas                                 -- -> Vec(ResourceDeltaView, 16)
   | CtxSigners                                        -- -> Vec(Bytes32, 16)
-  | CtxHasCap(principalE : Expr, capTagE : Expr)      -- Bytes32 × Bytes(64) -> Bool (at authorityCut)
-  | CtxEffectiveTimeMs                                -- -> U64 (committed batch effectiveTimeMs!)
-  | CtxAuthorityHeight                                -- -> U64
+  | CtxHasCap(principalE : Expr, capTagE : Expr)      -- Bytes32 × Bytes(64) -> Bool (membership in ctx.caps)
+  | CtxEffectiveTimeMs                                -- -> U64 (the fact's effectiveTimeMs = signed authorTime)
+  | CtxAuthorityCutMs                                 -- -> U64 (the intent's authorityCutMs: the authority domain's final cut, author time ms)
   | CtxLogId                                          -- -> Bytes32
   | CtxDomainIdHash                                   -- -> Bytes32
   | CtxTxId                                           -- -> Bytes32
@@ -300,7 +301,7 @@ type ResourceDeltaView = Record {
 }
 
 type ExportView = Record {
-  certifiedHeight    : U64,
+  certifiedThroughMs : U64,      -- coverage.certificate.cut.finalThroughMs of the export's final-cut coverage (authored-order lane)
   claimTypeHash      : Bytes32,
   exportId           : Bytes32,
   payloadDigest      : Bytes32,
@@ -313,20 +314,16 @@ type ExportView = Record {
 
 Each `CRL` `Program` declares `(version, datumTy, redeemerTy, body)` where `body` type-checks to `OutcomeTy` in initial environment `[redeemerTy, datumTy]` (`Var(0) = redeemer`, `Var(1) = targetDatum`; `CtxRedeemer` also evaluates directly to `ctx.redeemerVal : redeemerTy`).
 
-Before evaluating `prog.body`, the interpreter resolves `ctx.target` deterministically:
+The kernel builds the context (`predicateContext`, `packages/ledger-program/src/kernel.ts`) and decodes the target's datum and redeemer before any evaluation. A datum that does not decode as `prog.datumTy` refuses with `predicate:bad_datum`; a redeemer that does not decode as `prog.redeemerTy` with `predicate:bad_redeemer`. Neither reaches the interpreter. The target datum is:
 
-1. **`TargetView.Input(inIdx)` (Consume Mode):**
-   * Requires `inIdx < ctx.inputs.length` (guaranteed by Stage 5a).
-   * Decodes `ctx.inputs[inIdx].datumBytes` as `prog.datumTy` (Strict Ledger CBOR). On mismatch, returns deterministic `Outcome.reject(ERR_BAD_DATUM)`.
-   * Decodes the matched `redeemersByTarget` entry for `{ kind: 'input', index: inIdx }` as `prog.redeemerTy`. On mismatch, returns `Outcome.reject(ERR_BAD_REDEEMER)`.
-2. **`TargetView.OutputInit(outIdx)` (Output-Initialization Mode):**
-   * Invoked automatically by Stage 5a whenever `proposedOutputs[outIdx].ownership` is `SharedByPredicate` OR `OwnedByPredicate` with `checkOnInit === true` (Spec 03 §2.2).
-   * Requires `outIdx < ctx.outputs.length`.
-   * There is **no** consumed `selfObject`; instead, the interpreter decodes **`ctx.outputs[outIdx].datumBytes`** as `prog.datumTy` (returning `ERR_BAD_DATUM` on mismatch) and decodes the matched `redeemersByTarget` entry for `{ kind: 'output', index: outIdx }` as `prog.redeemerTy` (returning `ERR_BAD_REDEEMER` on mismatch).
-   * The predicate inspects `CtxTarget` (`OutputInit(outIdx)`) and `VecGet(CtxOutputs, outIdx)` to verify the newly created object's ownership guard, exact locked resources, `hasCapability`, and creation authorization/provenance (e.g., `escrow_v1`'s `Init` branch in §6.2).
-3. **`TargetView.ResourceDelta(deltaIdx)` (Issuance / Burn Policy Mode):**
-   * Invoked automatically by Stage 5a when `ResourceDescriptor.policyPredicateRef !== null`.
-   * Decodes the resource descriptor's canonical policy datum (or `UnitTy` if unused) as `prog.datumTy`, and decodes the matched `{ kind: 'resourceDelta', index: deltaIdx }` redeemer as `prog.redeemerTy`.
+1. **`TargetView.Input(inIdx)` (consume mode):** `inputs[inIdx].datum`.
+2. **`TargetView.OutputInit(outIdx)` (output-initialization mode):** the materialized `outputs[outIdx].datum`. Invoked whenever `proposedOutputs[outIdx].ownership` is `sharedByPredicate`, or `ownedByPredicate` with `checkOnInit === true` (Spec 03 §2.2). There is no consumed self object; the predicate inspects `CtxTarget` and `VecGet(CtxOutputs, outIdx)` to verify the new object's guard, resources, `hasCapability` and creation authorization (e.g. `escrow_v1`'s `Init` branch, §6.2).
+3. **`TargetView.ResourceDelta(deltaIdx)` (issuance/burn policy mode):** always `encodeLedgerCbor(UnitTy value)`; a policy program must declare `datumTy = UnitTy`. Invoked when the delta's `ResourceDescriptor.policyPredicateRef !== null`.
+
+`CtxRefInputs` is the object read-only refs, except for `escrow_v1`, which sees the fact's verified agreements instead (Spec 03 §2.4). `ctx.caps` is the binding config's scope capabilities plus any `ReleaseCap` grant (Spec 03 §2.4).
+
+At the interpreter boundary (`evalProgram` with a redeemer, and `crl-interpreter.wasm`), the request carries the redeemer bytes as well as `redeemerVal`; the interpreter refuses (`type:mismatch`) unless the bytes are the canonical encoding of `redeemerVal`, and checks the program and context types before charging any step.
+
 
 ### 2.5 Explicitly Excluded from `CRL` v1
 
@@ -334,7 +331,7 @@ To keep the formal core small, parallelizable, and immune to reentrancy:
 1. **No synchronous mutable subcalls** — multi-party workflows compose at the `TransitionIntent` level, where every state-derived predicate inspects the exact same frozen post-hash `TransitionContext`.
 2. **No mutable callbacks or read-only reentrancy** — predicates never observe partially mutated state.
 3. **No dynamic code loading or higher-order closures** — every predicate is a closed `CRL` AST pinned by `programRef` in CAS.
-4. **No ambient state reads** — predicates read only `TransitionContext` (`inputs`, `refInputs`, `outputs`, `resourceDeltas`, `certifiedExports`, and pre-materialized `authorityCut` capabilities).
+4. **No ambient state reads** — predicates read only `TransitionContext` (`inputs`, `refInputs`, `outputs`, `resourceDeltas`, `certifiedExports`, `signers`, and `caps`).
 5. **No unbounded recursion or `while` loops** — every iteration is a `Fold` over a finite `Vec(T, maxLen)`.
 
 ---
@@ -343,321 +340,28 @@ To keep the formal core small, parallelizable, and immune to reentrancy:
 
 ### 3.1 Three Strictly Separated Semantic & Resource Layers (`P0.15`)
 
-To eliminate the non-cumulative recursion-depth bug in earlier drafts, `CRL` strictly separates **pure mathematical semantics**, **exact cumulative abstract cost**, and **operational WASM metering**:
+1. **Layer A — Total evaluator.** `evalExpr` / `evalProgram` in `formal/lean/ChronologLedger/CrlEval.lean`, `packages/crl-ref/src/eval.ts`, and `crates/crl-interpreter/src/eval.rs`. There is no evaluation fuel parameter: the Lean evaluator compiles a checked program (`checkProgram`, `CrlAst.lean`) into a `Plan` by recursion on the checked tree's depth, and folds run over finite vectors.
+2. **Layer B — Exact cumulative cost.** `stepCostExpr`, `staticMaxSteps` and `staticMaxScratchBytes` (`CrlEval.lean`; `packages/crl-ref/src/ast.ts` and `eval.ts`). The Lean plan carries its cost in its type (`Measured α limit`, a step count with a proof that it is at most `limit`), so `step_cost_sound` (`Theorems.lean`) proves `stepCostExpr ctx env checked ≤ staticMaxSteps checked` by construction. A binding admits only programs whose static bounds fit (`checkProgram`, §2.2). The cost of an evaluation is its CRL **statement fuel**; a predicate's `fuelLimit` caps it.
+3. **Layer C — Operational metering.** Statement fuel bounds the abstract step model only. Chronolog's page-log fold separately meters each fact against its fixed fuel (1,000,000 at `a20f857a`), charging one fuel per WASM instruction of any `chronolog:wasm` call (§5.1).
 
-1. **Layer A — Structurally Total Mathematical Evaluator (`evalExpr` / `evalProgram` in `formal/lean/ChronologLedger/CrlEval.lean`):**
-   * **Zero ad-hoc `fuel` parameter inside `evalExpr`!**
-   * `evalExpr` is proven terminating in Lean 4 directly by well-founded structural recursion on `Expr` (and finite list traversal inside `Fold`). There is no `.outOfSteps` constructor in `EvalResult`.
-2. **Layer B — Exact Cumulative Cost Semantics (`stepCostExpr`, `staticMaxSteps`, `staticMaxScratchBytes` in `formal/lean/ChronologLedger/CrlCost.lean`):**
-   * `stepCostExpr : TransitionContext → List Val → Expr → Nat` sums **every evaluated subexpression and every executed `Fold` iteration cumulatively** (threading exact intermediate accumulator values so branch-dependent costs are accounted accurately).
-   * `staticMaxSteps : List Ty → Expr → Nat` and `staticMaxScratchBytes : List Ty → Expr → Nat` define complete structural upper bounds over **every** `Expr` constructor.
-   * `CrlMeta.lean` proves **`step_cost_le_static_max`**: for every well-typed program and well-typed context, `stepCostExpr ctx env body ≤ staticMaxSteps Γ body` and `scratchBytes ≤ staticMaxScratchBytes Γ body ≤ MAX_SCRATCH_BYTES`.
-   * A domain's binding policy rejects any `CRL` program whose `staticMaxSteps` or `staticMaxScratchBytes` exceeds the domain ceiling.
-3. **Layer C — Operational WASM Metering (`SovereignFuelMeter` / `UsageVector` in Phase 3):**
-   * `staticMaxSteps` bounds the *abstract `CRL` step model*; it does **not** claim to prove exact WASM instruction counts, CBOR decoding CPU cycles, or host SHA-256 cycles.
-   * Runtime enforcement inside `DomainFoldEngine` remains strictly under Chronolog's deterministic `SovereignFuelMeter` ([`packages/kernel/src/fuel.ts`](file:///home/werg/chronolog/packages/kernel/src/fuel.ts)), accounting `UsageVector` across the **entire `VerifiedSettlementBatch`** (`perStatementMaxFuel`, Spec 02 / `CR-4`).
+### 3.2 Lean 4 Model and Cost Semantics (`formal/lean/ChronologLedger/`)
 
-### 3.2 Complete Lean 4 AST, Total Evaluator & Cumulative Cost Model (`formal/lean/ChronologLedger/`)
+* `CrlAst.lean` declares `Ty` and `Expr` with exactly the constructors of §2.1 and §2.3 (lowerCamelCase: `litBool` … `reject`), `Program { version, datumTy, redeemerTy, body }`, the views of §2.4 (`objectTy`, `outputTy`, `targetTy`, …), `checkType`, `checkProgram`, and the canonical program encoding (`Program.encode`, `chronolog-crl-ast/v1`) with its CAS leaf digest `Program.ref` (the same digest as crl-ref's `programRef`).
+* `CrlEval.lean`: a value is its schema-checked canonical CBOR tree (`Val := CborVal`). `TransitionContext` has the fields `target`, `redeemerVal`, `targetDatumVal`, `logId`, `domainIdHash`, `txId`, `authorityCutMs`, `effectiveTimeMs`, `inputs`, `refInputs`, `outputs`, `resourceDeltas`, `signers`, `caps`, `certifiedExports` (the same fields as crl-ref's `TransitionContext`). `evalProgram p ctx` returns `.typeErr` unless `checkProgram p` succeeds and `checkContext p ctx` holds, then evaluates under `[ctx.redeemerVal, ctx.targetDatumVal]`.
+* `EscrowV1.lean`: `escrow_v1`, node for node the tree of `packages/ledger-program/src/escrow.ts`, so `escrow_v1.ref = ESCROW_V1_REF`.
 
-```lean
-namespace ChronologLedger.CRL
+Not proved: type safety (that a checked program on a checked context never returns `.typeErr`) and the scratch bound. Both are obligations.
 
-inductive Ty where
-  | bool
-  | u64
-  | u256
-  | bytes32
-  | bytes (maxLen : Nat)
-  | option (inner : Ty)
-  | record (fields : List (String × Ty))
-  | variant (cases : List (String × Ty))
-  | vec (elem : Ty) (maxLen : Nat)
-  | outcome
-  deriving Repr, DecidableEq
+The cost semantics, as all three implementations charge it (crl-ref's `interpret` charges 1 per node, 4 for `mulDivFloor`, plus the extra work below). The block states the charge per construct; in `CrlEval.lean`, `stepCostExpr ctx env e` is the step count of the compiled plan, `((plan e).run ctx env).steps`, and `staticMaxSteps e` is the plan's `limit`:
 
-inductive Val where
-  | vBool (b : Bool)
-  | vU64 (n : UInt64)
-  | vU256 (n : Nat)                   -- invariant: n < 2^256
-  | vBytes32 (b : ByteArray)          -- invariant: b.size = 32
-  | vBytes (b : ByteArray)
-  | vNone
-  | vSome (v : Val)
-  | vRecord (fields : List Val)
-  | vVariant (tagIdx : Nat) (payload : Val)
-  | vVec (elems : List Val)
-  deriving Repr, DecidableEq
-
-inductive Outcome where
-  | accept
-  | reject (code : UInt32)
-  deriving Repr, DecidableEq
-
-inductive EvalResult where
-  | ok (v : Val)
-  | done (o : Outcome)
-  | typeErr                           -- proved unreachable by `type_safety_no_typeErr`
-  deriving Repr, DecidableEq
-
-inductive Target where
-  | input (idx : UInt64)
-  | outputInit (idx : UInt64)
-  | resourceDelta (idx : UInt64)
-  deriving Repr, DecidableEq
-
-/-- Complete CRL Expression AST (every production explicitly enumerated). -/
-inductive Expr where
-  -- Literals & Bindings
-  | litBool         (b : Bool)
-  | litU64          (n : UInt64)
-  | litU256         (n : Nat)
-  | litBytes32      (b : ByteArray)
-  | litBytes        (b : ByteArray) (maxLen : Nat)
-  | var             (idx : Nat)
-  | letBind         (e1 : Expr) (body : Expr)
-  -- Control Flow
-  | ite             (cond : Expr) (thenE : Expr) (elseE : Expr)
-  | matchOption     (scrutinee : Expr) (noneE : Expr) (someBody : Expr)
-  | matchVariant    (scrutinee : Expr) (branches : List Expr)
-  -- Constructors & Projections
-  | noneOf          (innerTy : Ty)
-  | someOf          (e : Expr)
-  | mkRecord        (ty : Ty) (fields : List Expr)
-  | getField        (recE : Expr) (fieldIdx : Nat)
-  | mkVariant       (variantTy : Ty) (tagIdx : Nat) (payloadE : Expr)
-  | emptyVec        (elemTy : Ty) (maxLen : Nat)
-  | vecLen          (vecE : Expr)
-  | vecGet          (vecE : Expr) (idxE : Expr)
-  -- Bounded Iteration
-  | fold            (vecE : Expr) (initE : Expr) (stepBody : Expr)
-  -- Equality, Ordering & Logic
-  | eq              (a : Expr) (b : Expr)
-  | lt              (a : Expr) (b : Expr)
-  | le              (a : Expr) (b : Expr)
-  | not             (a : Expr)
-  | and             (a : Expr) (b : Expr)
-  | or              (a : Expr) (b : Expr)
-  -- Checked Arithmetic
-  | addChecked      (a : Expr) (b : Expr)
-  | subChecked      (a : Expr) (b : Expr)
-  | mulChecked      (a : Expr) (b : Expr)
-  | divFloor        (a : Expr) (b : Expr)
-  | mulDivFloor     (a : Expr) (b : Expr) (denom : Expr)
-  | widenU64ToU256  (e : Expr)
-  -- Cryptography, Canonical Encoding & Bounded Decoding
-  | sha256          (bytesE : Expr)
-  | encodeCanonical (e : Expr)
-  | decodeDatum     (targetTy : Ty) (bytesE : Expr)
-  -- Read-Only TransitionContext Inspection
-  | ctxTarget
-  | ctxRedeemer
-  | ctxInputs
-  | ctxRefInputs
-  | ctxOutputs
-  | ctxResourceDeltas
-  | ctxSigners
-  | ctxHasCap       (principalE : Expr) (capTagE : Expr)
-  | ctxEffectiveTimeMs
-  | ctxAuthorityHeight
-  | ctxLogId
-  | ctxDomainIdHash
-  | ctxTxId
-  | ctxCertifiedExports
-  -- Terminal Outcome
-  | accept
-  | reject          (code : UInt32)
-  deriving Repr, DecidableEq
-
-structure TransitionContext where
-  target           : Target
-  redeemerVal      : Val                        -- decoded `redeemerTy` for `target`
-  targetDatumVal   : Val                        -- decoded `datumTy` for `target` (input or outputInit)
-  logId            : ByteArray                  -- 32 B
-  domainIdHash     : ByteArray                  -- 32 B
-  txId             : ByteArray                  -- 32 B
-  authorityHeight  : UInt64
-  effectiveTimeMs  : UInt64                     -- committed batch effectiveTimeMs
-  inputs           : List Val                   -- <= MAX_TX_INPUTS (ObjectView)
-  refInputs        : List Val                   -- <= MAX_TX_REFS (ObjectView)
-  outputs          : List Val                   -- <= MAX_TX_OUTPUTS (OutputView)
-  resourceDeltas   : List Val                   -- <= MAX_TX_DELTAS (ResourceDeltaView)
-  signers          : List ByteArray             -- <= MAX_TX_SIGNERS (PrincipalIds)
-  caps             : List (ByteArray × ByteArray) -- (principalId, capTag) at authorityCut
-  certifiedExports : List Val                   -- <= MAX_TX_EXPORTS (ExportView)
-
-structure Program where
-  version    : Nat        -- 1
-  datumTy    : Ty
-  redeemerTy : Ty
-  body       : Expr       -- typed to `Ty.outcome` under `[redeemerTy, datumTy]`
-
-/-- Structurally total big-step evaluator: ZERO ad-hoc fuel, ZERO `partial`, ZERO `unsafe`.
-    Termination is proved in Lean 4 by the lexicographic measure:
-    `evalExpr` -> `(sizeOf e, 0)`, `evalList` -> `(sizeOf es, 0)`,
-    `evalFold` -> `(sizeOf stepBody, xs.length + 1)`. Every recursive call strictly decreases it. -/
-mutual
-  def evalExpr (ctx : TransitionContext) (env : List Val) : Expr → EvalResult
-    | .litBool b => .ok (.vBool b)
-    | .litU64 n => .ok (.vU64 n)
-    | .litU256 n => .ok (.vU256 n)
-    | .litBytes32 b => .ok (.vBytes32 b)
-    | .litBytes b _ => .ok (.vBytes b)
-    | .var idx => match env[idx]? with | some v => .ok v | none => .typeErr
-    | .letBind e1 body =>
-        match evalExpr ctx env e1 with
-        | .ok v1 => evalExpr ctx (v1 :: env) body
-        | other  => other
-    | .ite cond t e =>
-        match evalExpr ctx env cond with
-        | .ok (.vBool true)  => evalExpr ctx env t
-        | .ok (.vBool false) => evalExpr ctx env e
-        | _                  => .typeErr
-    | .matchOption scrut noneE someBody =>
-        match evalExpr ctx env scrut with
-        | .ok .vNone       => evalExpr ctx env noneE
-        | .ok (.vSome v)   => evalExpr ctx (v :: env) someBody
-        | _                => .typeErr
-    | .matchVariant scrut branches =>
-        match evalExpr ctx env scrut with
-        | .ok (.vVariant idx payload) =>
-            match branches[idx]? with
-            | some br => evalExpr ctx (payload :: env) br   -- Var(0) = payload
-            | none    => .typeErr
-        | _ => .typeErr
-    | .noneOf _ => .ok .vNone
-    | .someOf e =>
-        match evalExpr ctx env e with
-        | .ok v => .ok (.vSome v)
-        | other => other
-    | .mkRecord _ fields =>
-        match evalList ctx env fields with
-        | .ok vs => .ok (.vRecord vs)
-        | .error err => err
-    | .getField recE idx =>
-        match evalExpr ctx env recE with
-        | .ok (.vRecord fs) => match fs[idx]? with | some v => .ok v | none => .typeErr
-        | _ => .typeErr
-    | .mkVariant _ tagIdx payloadE =>
-        match evalExpr ctx env payloadE with
-        | .ok v => .ok (.vVariant tagIdx v)
-        | other => other
-    | .emptyVec _ _ => .ok (.vVec [])
-    | .vecLen vecE =>
-        match evalExpr ctx env vecE with
-        | .ok (.vVec xs) => .ok (.vU64 xs.length.toUInt64)
-        | _ => .typeErr
-    | .vecGet vecE idxE =>
-        match evalExpr ctx env vecE, evalExpr ctx env idxE with
-        | .ok (.vVec xs), .ok (.vU64 i) =>
-            match xs[i.toNat]? with
-            | some v => .ok (.vSome v)
-            | none   => .ok .vNone
-        | _, _ => .typeErr
-    | .fold vecE initE stepBody =>
-        match evalExpr ctx env vecE, evalExpr ctx env initE with
-        | .ok (.vVec xs), .ok initVal =>
-            evalFold ctx env stepBody xs initVal
-        | _, _ => .typeErr
-    | .eq a b =>
-        match evalExpr ctx env a, evalExpr ctx env b with
-        | .ok va, .ok vb => .ok (.vBool (va == vb))
-        | _, _ => .typeErr
-    | .lt a b => evalCmpLt (evalExpr ctx env a) (evalExpr ctx env b)
-    | .le a b => evalCmpLe (evalExpr ctx env a) (evalExpr ctx env b)
-    | .not a =>
-        match evalExpr ctx env a with
-        | .ok (.vBool b) => .ok (.vBool (!b))
-        | _ => .typeErr
-    | .and a b =>
-        match evalExpr ctx env a with
-        | .ok (.vBool false) => .ok (.vBool false)
-        | .ok (.vBool true)  => evalExpr ctx env b
-        | _ => .typeErr
-    | .or a b =>
-        match evalExpr ctx env a with
-        | .ok (.vBool true)  => .ok (.vBool true)
-        | .ok (.vBool false) => evalExpr ctx env b
-        | _ => .typeErr
-    | .addChecked a b => evalAddChecked (evalExpr ctx env a) (evalExpr ctx env b)
-    | .subChecked a b => evalSubChecked (evalExpr ctx env a) (evalExpr ctx env b)
-    | .mulChecked a b => evalMulChecked (evalExpr ctx env a) (evalExpr ctx env b)
-    | .divFloor a b => evalDivFloor (evalExpr ctx env a) (evalExpr ctx env b)
-    | .mulDivFloor a b d => evalMulDivFloor (evalExpr ctx env a) (evalExpr ctx env b) (evalExpr ctx env d)
-    | .widenU64ToU256 e =>
-        match evalExpr ctx env e with
-        | .ok (.vU64 n) => .ok (.vU256 n.toNat)
-        | _ => .typeErr
-    | .sha256 bytesE =>
-        match evalExpr ctx env bytesE with
-        | .ok (.vBytes b)   => .ok (.vBytes32 (sha256Pure b))
-        | .ok (.vBytes32 b) => .ok (.vBytes32 (sha256Pure b))
-        | _ => .typeErr
-    | .encodeCanonical e =>
-        match evalExpr ctx env e with
-        | .ok v => .ok (.vBytes (encodeStrictLedgerCborVal v))
-        | other => other
-    | .decodeDatum targetTy bytesE =>
-        match evalExpr ctx env bytesE with
-        | .ok (.vBytes b) =>
-            match decodeStrictLedgerCborVal targetTy b with
-            | some v => .ok (.vSome v)
-            | none   => .ok .vNone
-        | _ => .typeErr
-    | .ctxTarget => .ok (encodeTargetVal ctx.target)
-    | .ctxRedeemer => .ok ctx.redeemerVal
-    | .ctxInputs => .ok (.vVec ctx.inputs)
-    | .ctxRefInputs => .ok (.vVec ctx.refInputs)
-    | .ctxOutputs => .ok (.vVec ctx.outputs)
-    | .ctxResourceDeltas => .ok (.vVec ctx.resourceDeltas)
-    | .ctxSigners => .ok (.vVec (ctx.signers.map .vBytes32))
-    | .ctxHasCap pE tagE =>
-        match evalExpr ctx env pE, evalExpr ctx env tagE with
-        | .ok (.vBytes32 p), .ok (.vBytes tag) => .ok (.vBool (ctx.caps.contains (p, tag)))
-        | _, _ => .typeErr
-    | .ctxEffectiveTimeMs => .ok (.vU64 ctx.effectiveTimeMs)
-    | .ctxAuthorityHeight => .ok (.vU64 ctx.authorityHeight)
-    | .ctxLogId => .ok (.vBytes32 ctx.logId)
-    | .ctxDomainIdHash => .ok (.vBytes32 ctx.domainIdHash)
-    | .ctxTxId => .ok (.vBytes32 ctx.txId)
-    | .ctxCertifiedExports => .ok (.vVec ctx.certifiedExports)
-    | .accept => .done .accept
-    | .reject code => .done (.reject code)
-
-  def evalList (ctx : TransitionContext) (env : List Val) : List Expr → Except EvalResult (List Val)
-    | [] => .ok []
-    | e :: es =>
-        match evalExpr ctx env e with
-        | .ok v => match evalList ctx env es with
-                   | .ok vs => .ok (v :: vs)
-                   | .error err => .error err
-        | other => .error other
-
-  def evalFold (ctx : TransitionContext) (env : List Val) (stepBody : Expr) :
-      List Val → Val → EvalResult
-    | [], acc => .ok acc
-    | x :: xs, acc =>
-        match evalExpr ctx (x :: acc :: env) stepBody with
-        | .ok nextAcc => evalFold ctx env stepBody xs nextAcc
-        | other       => other
-end
-
-/-- Top-level total predicate semantics (never returns `.typeErr` for well-typed inputs). -/
-def evalProgram (prog : Program) (ctx : TransitionContext) : EvalResult :=
-  evalExpr ctx [ctx.redeemerVal, ctx.targetDatumVal] prog.body
-```
-
-#### Exact Cumulative Cost Semantics (`CrlCost.lean`)
-
-`stepCostExpr` is defined structurally alongside `evalExpr` and **sums cumulatively** across every subexpression and every executed `Fold` iteration:
-
-```lean
+```text
 /-- Exact cumulative abstract step cost for executing `e` under `(ctx, env)`.
     Every subexpression and every fold iteration contributes additively. -/
 def stepCostExpr (ctx : TransitionContext) (env : List Val) : Expr → Nat
   | .litBool _ | .litU64 _ | .litU256 _ | .litBytes32 _ | .litBytes _ _
   | .var _ | .noneOf _ | .emptyVec _ _ | .accept | .reject _
   | .ctxTarget | .ctxRedeemer | .ctxInputs | .ctxRefInputs | .ctxOutputs
-  | .ctxResourceDeltas | .ctxSigners | .ctxEffectiveTimeMs | .ctxAuthorityHeight
+  | .ctxResourceDeltas | .ctxSigners | .ctxEffectiveTimeMs | .ctxAuthorityCutMs
   | .ctxLogId | .ctxDomainIdHash | .ctxTxId | .ctxCertifiedExports => 1
   | .letBind e1 body =>
       let c1 := stepCostExpr ctx env e1
@@ -746,49 +450,29 @@ def stepCostExpr (ctx : TransitionContext) (env : List Val) : Expr → Nat
       | _, _ => 1 + cv + ci
 ```
 
-The matching static upper bound `staticMaxSteps (Γ : List Ty) (prog : Program) (e : Expr) : Nat` replaces runtime values with their static type upper bounds (`maxLen` for `Fold`, `max` across branches for `Ite`/`MatchOption`/`MatchVariant`, `maxSerializedSize(ty)` for `Eq`/`Sha256`/`EncodeCanonical`/`DecodeDatum`, and `MAX_CAPS_SNAPSHOT` for `CtxHasCap`). `CrlMeta.lean` proves two core metatheorems once for all `CRL` programs:
+`staticMaxSteps` replaces runtime values with their static upper bounds (`maxLen` for `Fold`, `max` across branches for `Ite`/`MatchOption`/`MatchVariant`, `maxSerializedSize(ty)` for `Eq`/`Sha256`/`EncodeCanonical`/`DecodeDatum`, and `MAX_CAPS_SNAPSHOT` for `CtxHasCap`).
 
-1. **`type_safety_no_typeErr`:** For any `prog` with `checkProgram prog = .ok bounds` and well-typed `ctx`, `∃ o : Outcome, evalProgram prog ctx = .done o` (in particular, `evalProgram` **never** returns `.typeErr` or `.ok _`).
-2. **`step_cost_le_static_max`:** Under the same hypotheses, `stepCostExpr ctx [ctx.redeemerVal, ctx.targetDatumVal] prog.body ≤ bounds.maxSteps` and `scratchUsage ≤ bounds.maxScratchBytes ≤ MAX_SCRATCH_BYTES`.
+### 3.3 Canonical CAS Encoding (`chronolog-crl-ast/v1`) & the Interpreter (`crl-interpreter.wasm`)
 
-### 3.3 Canonical CAS Encoding (`chronolog-crl-ast/v1`) & Fixed Interpreter (`crl-interpreter.wasm`, Phase 3)
+A `CRL` program is stored as a canonical Strict Ledger CBOR array `['chronolog-crl-ast/v1', version, datumTy, redeemerTy, body]` (`encodeProgram` / `decodeProgram`, `packages/crl-ref/src/ast.ts`), the body as a pre-order stream of opcode tags and operands. **`programRef`** is the Chronolog CAS leaf hash `SHA-256(encodeUtf8LenPrefixed('chronolog/cas/v1') || 0x00 || encodeLedgerCbor([bstr(program), []]))`, never a raw content SHA-256.
 
-A `CRL` program is stored as a canonical Strict Ledger CBOR CAS node (`format: 'chronolog-crl-ast/v1'`). Consistent with [Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md) and [`packages/records/src/cas.ts`](file:///home/werg/chronolog/packages/records/src/cas.ts#L226-L228), **`programRef` is the canonical Chronolog CAS node hash** (including links and CAS node domain framing — never a raw content SHA-256).
+**`crl-interpreter.wasm`** (`crates/crl-interpreter/`, 1,391 lines of `#![no_std]` Rust):
 
-In **Phase 3 (`PR-B` / `CR-6`)**, **`crl-interpreter.wasm`** (~1,200 LOC of `#![no_std]` Rust in `crates/crl-interpreter/`) executes `chronolog-crl-ast/v1` programs across Node.js, browsers, and Cloudflare `workerd`:
+* **Build:** `wasm32-unknown-unknown`, toolchain pinned by `rust-toolchain.toml` (1.94.1), `opt-level = "s"`, LTO, `panic = "abort"`, `-C target-feature=-simd128`, maximum memory 4 MiB. `scripts/check-crl-wasm.sh` builds it twice and checks the bytes reproduce; hosts pin `CRL_INTERPRETER_SHA256` (`packages/runtime/src/wasm-interpreter.ts`).
+* **Float-free check:** `assertFloatFreeWasm` (`wasm-interpreter.ts`) rejects any float type or instruction, including in unreachable code, and any import (`float_forbidden`, `WASM imports forbidden`).
+* **Imports:** none. SHA-256 and U256 arithmetic are inside the module.
+* **Exports:** `memory`, `alloc(len) -> ptr`, `reset()`, `arena_status() -> u64` (bit 32: an allocation was refused; low 32 bits: arena high-water mark), `eval_crl(req_ptr, req_len) -> u64`, and `eval_crl_json(req_ptr, req_len) -> u64`. Results are packed `(ptr << 32) | len`. The arena is a fixed 2.75 MiB static region reset per call.
+* **Request:** the Strict Ledger CBOR map `{ program, context, redeemer, fuelLimit }` (`encodeCrlRequest`, `packages/ledger-program/src/crl-call.ts`): the program array, the context array (`encodeTransitionContext`), the redeemer bytes, and the statement-fuel limit.
+* **Response:** `{ ok, result, code, fuelUsed }`: `ok: true` with `result = { tag: 'accept' }` and `code = null`, or `ok: false` with `result = null` and `code` one of `predicate:rejected(<n>)`, `fuel:exhausted`, `type:mismatch`, `cbor:invalid`.
+* **`eval_crl_json`** takes and returns the same bytes as a JSON string of lowercase hex, for `chronolog:wasm`'s `invokeJson`. TODO(upstream: a byte-ABI `chronolog:wasm` invoke that reports traps by kind; then call `eval_crl` and read `arena_status`).
 
-* **Reproducible Float-Free Build:** Compiled to `wasm32-unknown-unknown` under a pinned `rust-toolchain.toml` (`-C opt-level=s -C target-feature=-simd128 -C panic=abort`), zero floating-point types or soft-float routines.
-* **Strict Float-Free Validation & Instrumentation (`CR-6`, `P0.16`):**
-  Upstream [`wasm-instrumentation.ts`](file:///home/werg/chronolog/packages/materializer/src/wasm-instrumentation.ts#L558-L566) currently injects float scratch locals (`f32`/`f64`). Under `forbidFloats: true` (`profile: 'wasm-strict'`), the validator and instrumenter MUST:
-  1. Reject any `f32`/`f64` type or instruction across **all** module sections: function/block/table/result **types**, **imports**, **locals**, **globals**, float arithmetic/comparisons/**conversions** (`f32.*`, `f64.*`, `*.trunc_f*`, `f*.convert_*`, `*.reinterpret_f*`, `f*.reinterpret_*`), float memory loads/stores, SIMD float ops, and **unreachable** code blocks (dead-code float instructions MUST still reject with `WasmModuleRejectedError('float_forbidden')`);
-  2. Emit **zero** float scratch locals in the instrumented output and re-run strict float-free validation on the post-instrumentation WASM bytes;
-  3. Include `{ forbidFloats: true, instrumenterVersion, maxMemoryBytes, maxCallDepth }` in the **instrumentation cache key** so a non-strict cached module can never be served to a strict domain.
-* **Static `workerd` Build-Manifest Pinning (`P0.16`):**
-  Because Cloudflare Workers (`workerd-plugin.ts:42–68`) imports a precompiled `WebAssembly.Module` handle whose raw bytes cannot be extracted or re-hashed at runtime, both `crl-interpreter.wasm` and `nanoda-lean4.wasm` are authenticated via an explicit signed/pinned **Static WASM Build Manifest** (`WasmArtifactManifest = { artifactId, profile: 'wasm-strict', sha256, toolchainVersion, instrumenterVersion, staticImportId }`):
-  * On Node.js and browsers, the loader verifies `SHA-256(rawWasmBytes) === manifest.sha256` before instantiation.
-  * On Cloudflare `workerd`, the reproducible CI bundler verifies `SHA-256` at bundle time and binds the exact static ES module import to `manifest.staticImportId`, recording `manifest.sha256` in the deployment attestation.
-* **Minimal Pure Host ABI:**
-  * **Imports:** ONLY `chronolog.sha256(in_ptr: i32, in_len: i32, out_ptr: i32) -> i32` (charging `bytesHashed` on `SovereignFuelMeter`). **Zero `cas_get`, zero `cas_put`, zero WASI, zero clock/RNG.**
-  * **Exports:** `memory` (max 64 pages = 4 MiB), `crl_alloc(len: i32) -> i32`, `crl_eval(prog_ptr, prog_len, ctx_ptr, ctx_len, out_ptr, out_cap) -> i32`, plus metering globals `__chronolog_fuel`, `__chronolog_depth`, and `__chronolog_grow_refused`.
-* **Strict Fault vs. Rejection Isolation (`Spec 00` Firm Invariant 4):**
-  * Missing CAS/prolly nodes (`programRef`, consumed/ref datums, authority cuts) raise **`FoldInterruptedError`** *before* `crl_eval` is called — never synthesized into an `Outcome.reject`.
-  * Refused `memory.grow` below declared max (`__chronolog_grow_refused = 1`) or unexpected WASM host trap raises **`HostFaultError`** (retryable infrastructure fault).
-  * `Outcome.accept`, `Outcome.reject(code)`, and `vm:fuel_exhausted` (`__chronolog_fuel < 0`) are pure deterministic outcomes identical on every replica.
+**Fault versus refusal** (`toRunResult`, `crl-call.ts`): accept and `predicate:rejected(n)` are outcomes; `fuel:exhausted` or arena exhaustion with `fuelUsed = fuelLimit` is `predicate:fuel_exhausted`; any other response, or a response claiming more fuel than the limit, is a `HostFaultError`. Through `chronolog:wasm`, a trap whose message is `unreachable` is arena exhaustion; Chronolog's own fuel or stack exhaustion ends the whole fact (`vm:fuel_exhausted`, `vm:stack_exhausted`) and is rethrown.
 
-### 3.4 Alignment with Spec 03's Authoritative 6-Stage Execution Pipeline (`§4.5`)
+**Phase 3 designs (`CR-6`, `P0.16`), no code:** upstream `wasm-instrumentation.ts` injects float scratch locals; under `forbidFloats: true` (`profile: 'wasm-strict'`) the upstream validator and instrumenter must reject every float type and instruction in all sections (including dead code), emit no float scratch locals, re-validate the instrumented bytes, and key the instrumentation cache on `{ forbidFloats, instrumenterVersion, maxMemoryBytes, maxCallDepth }`. On Cloudflare `workerd`, which imports a precompiled `WebAssembly.Module` whose bytes cannot be re-hashed at runtime (`workerd-plugin.ts:42–68`), the interpreter and `nanoda-lean4.wasm` would be pinned by a signed static build manifest (`WasmArtifactManifest = { artifactId, profile: 'wasm-strict', sha256, toolchainVersion, instrumenterVersion, staticImportId }`) checked at bundle time.
 
-Spec 04 does **not** define a separate 5-stage pipeline. `CRL` execution plugs directly into **Stage 5** of **[Spec 03 §2.2](03-RESOURCES-AND-AUTHORITY.md#22-state-derived-required-predicates--authoritative-6-stage-execution-pipeline-p07-44)**'s single authoritative 6-stage deterministic pipeline (which governs canonical rejection precedence across Lean 4, TypeScript, and `crl-interpreter.wasm`):
+### 3.4 Alignment with Spec 03's Six-Stage Kernel (`§4.5`)
 
-1. **Stage 1 (Structural, Profile & Bounds Precheck):** Strict Ledger CBOR, Phase 0–1 fungible-only profile gate (rejects NFTs / `DelegateCap`), height window, output/datum/context-byte (`≤ 65,536 B`) and `perStatementMaxFuel` bounds, sorted/unique inputs & signers, `ProposedIdentity` injectivity, optional `commandId` idempotency.
-2. **Stage 2 (Existence, Ordering-Mode & Ownership Class):** Live/unconsumed exclusivity in `@chronolog/prolly`, no `immutable` consumption, successor `u64` overflow check, `'settled-sequence'` mode gate (missing CAS/prolly node ⇒ `FoldInterruptedError`).
-3. **Stage 3 (Signatures, Authority Cut, Capabilities & Revocation):** Resolve `requiredSigners` at verified `authorityCut`, verify ML-DSA-65 signatures over `sigPayload`, authorize `ownedByPrincipal`, enforce temporal/revocation/scope and **aggregate per-`capId` `totalUsedInTx`** bounds.
-4. **Stage 4 (Universal Conservation Checker — Independent of `CRL`):** Checked `U256` fungible conservation `C(a) + M(a) = O(a) + B(a)`, no zero-dust, capped supply enforcement, capability residual conservation & no fabrication.
-5. **Stage 5 (State-Derived Pure `CRL` Validation & Payout Allocation):**
-   * **5a:** Deterministically derive `RequiredPredicates(S, tx)` from authenticated state, proposed outputs (`sharedByPredicate` or `checkOnInit`), and `ResourceDescriptor.policyPredicateRef`; enforce exact bijection with `redeemersByTarget`.
-   * **5b:** Materialize non-circular `txId`, fresh/successor output `ObjectId`s, and resolved `OutputObjectRef`s into the frozen `TransitionContext` (checking `≤ MAX_ENCODED_CONTEXT_BYTES`).
-   * **5c:** Evaluate each required `CRL` predicate in canonical target order (Lean/TS ref in Phases 0–2; `crl-interpreter.wasm` under `fuelLimit` in Phase 3+). Every predicate MUST return `Outcome.accept`.
-   * **5d:** Enforce transaction-level unencumbered payout allocation (restricted single-escrow shape in Phase 0–1; injective/aggregated obligation check in Phase 2+).
-6. **Stage 6 (Atomic Commit, Durable `OutboxRecord` & Rollback):** On full pass, atomically commit `@chronolog/prolly` mutations across `LedgerTopicState` (including kernel-derived durable **`OutboxRecord`**s in `outboxRoot`!) and `DomainHeader` registers; on any Stage 1–5 deterministic rejection, roll back with zero state mutation while charging consumed statement fuel.
+Spec 04 defines no pipeline of its own. `CRL` runs inside Stage 5 of [Spec 03 §2.2](03-RESOURCES-AND-AUTHORITY.md)'s kernel, after Stages 1–4 (codec, profile, domain, bounds and identity; authority and signatures; existence, ownership class and capabilities; conservation). In Stage 5 the kernel lists `RequiredPredicates(S, tx)` and matches it against `redeemersByTarget` (5b), then for each predicate in order (5c) fetches the program (built in, or carried in the fact), decodes the target datum and redeemer, builds the `TransitionContext` (≤ 64 KiB encoded) and evaluates it under the redeemer's `fuelLimit` with the engine the binding config names. Every predicate must accept. For an accepted `escrow_v1` input the kernel then checks the payout and emits the payout effect (5d). Stage 6 commits; a rejection leaves the state unchanged.
 
 ---
 
@@ -802,15 +486,15 @@ Inspecting upstream [`C/specs/lean/wasi-checker/src/main.rs:270–323`](file:///
 2. **Unauthenticated string literal checks:** `main.rs` compares raw string literals (`semanticsHash`), which an attacker can copy into an export containing a completely different spoofed `CRL.evalProgram` definition (and which also rejects constant references such as `def semanticsHash := CRL.SEMANTICS_EXPORT_SHA256`).
 3. **Closed JS-only certificate schema:** [`C/packages/records/src/verification-objects.ts:85–95,268–295`](file:///home/werg/chronolog/packages/records/src/verification-objects.ts#L85-L95) enforces a closed JS Stage-A `chronolog-proof-cert/v1` shape (`srcRef`, `contractHash`, `bodyHash`). Overloading `v1` with incompatible `CRL` fields breaks existing validators.
 
-### 4.2 Extended Trusted Verifier Acceptance Relation (Phase 3 / `PR-B`)
+### 4.2 Extended Trusted Verifier Acceptance Relation (Phase 3 / `CR-6`)
 
-To close `P0.16` cleanly, Phase 3 (`PR-B`) upgrades `specs/lean/wasi-checker/` (`nanoda-lean4.wasm`) so the **trusted verification boundary** establishes all six properties together before accepting a `CRL` proof certificate:
+To close `P0.16` cleanly, Phase 3 (`CR-6`) upgrades `specs/lean/wasi-checker/` (`nanoda-lean4.wasm`) so the **trusted verification boundary** establishes all six properties together before accepting a `CRL` proof certificate:
 
 ```text
 Trusted Acceptance Relation: verifyCrlProofCert(domainPolicy, cert, leanExportBytes, programAstBytes)
   1. Pinned Semantic Environment Check
-       • The exact compiled declaration graph & digest of `ChronologLedger.CRL` (`CrlAst`, `CrlEval`,
-         `CrlCost`, `CrlMeta`) is compiled into / pinned inside `nanoda-lean4.wasm`.
+       • The exact compiled declaration graph & digest of `ChronologLedger.CRL` (`CrlAst`, `CrlEval`)
+         is compiled into / pinned inside `nanoda-lean4.wasm`.
        • Every referenced declaration in the `ChronologLedger.CRL.*` namespace inside `leanExportBytes`
          MUST match the pinned semantic environment identically (never trusted via a string literal!).
   2. Canonical AST Extraction & CAS Hash Binding (Inside Trusted Checker)
@@ -843,7 +527,7 @@ Trusted Acceptance Relation: verifyCrlProofCert(domainPolicy, cert, leanExportBy
 
 ### 4.3 Versioned `chronolog-proof-cert/v2` Schema (`P0.16`, `CR-6`)
 
-Instead of overloading closed `chronolog-proof-cert/v1`, Phase 3 (`PR-B`) defines a clean, versioned **`chronolog-proof-cert/v2`** with an explicit discriminated `target` union:
+Instead of overloading closed `chronolog-proof-cert/v1`, Phase 3 (`CR-6`) defines a clean, versioned **`chronolog-proof-cert/v2`** with an explicit discriminated `target` union:
 
 ```ts
 export type ProofCertTargetV2 =
@@ -873,11 +557,11 @@ export interface ProofCertV2Node {
 
 ### 4.4 Three Clean Verification Governance Modes
 
-On the unified `DomainFoldEngine` (`CR-1`, `CR-6`), a domain's binding admission policy separates three orthogonal verification modes (decoupling direct proof verification from legacy `requires_builders_and_seals_sealed`):
+A domain's binding admission policy (`CR-6`) separates three orthogonal verification modes (decoupling direct proof verification from legacy `requires_builders_and_seals_sealed`):
 
 | Mode | Policy Name | Who Runs Extended `nanoda-lean4.wasm`? | Trust & Recovery Model | Best Fit |
 | :--- | :--- | :--- | :--- | :--- |
-| **Mode 1** | `direct-nanoda` | **Every replica deterministically** inside binding activation (statically bundled `nanoda-lean4.wasm` + `SovereignFuelMeter`). | **Zero committee trust, zero challenge window, zero `$builders` dependency.** Missing/invalid cert or mismatched proposition rejects deterministically (`crl:proof_invalid`). | Constitutional `CRL` predicates (`escrow_v1`, transfers, issuance rules). |
+| **Mode 1** | `direct-nanoda` | **Every replica deterministically** inside binding activation (statically bundled `nanoda-lean4.wasm`, metered by the fact's fuel). | **Zero committee trust, zero challenge window, zero `$builders` dependency.** Missing/invalid cert or mismatched proposition rejects deterministically (`crl:proof_invalid`). | Constitutional `CRL` predicates (`escrow_v1`, transfers, issuance rules). |
 | **Mode 2** | `committee-attested` | Pinned verification committee attests `(programRef, certRef, semanticsEnvDigest, obligationProfileId)` via ML-DSA-65 quorum; any replica may re-verify locally. | Committee liveness + independent re-verifiability; avoids heavy Lean exports on constrained edge devices. | Larger multi-module proofs or mobile-first consumer domains. |
 | **Mode 3** | `challengeable-derivation` | Optimistic verifier publishes `chronolog-drv/v2`; challengers dispute within bounded window via sealed challenge handler. | Optimistic dispute model (`requires_challenge_handler_sealed` applies *strictly* to Mode 3). | Heavy property suites, TLA+ models, or QuickJS reducers. |
 
@@ -897,29 +581,30 @@ Vacuous statements such as `∀ ctx d r, ∃ o, evalProgram prog ctx d r = o` (t
 
 ### 5.1 Two Complementary Execution Tiers Inside One Chronolog Runtime
 
-`CRL` does not replace QuickJS-NG, SQLite-CAS, or `@chronolog/datalog`. Applications assign each domain the minimum agreement and assurance it needs (`CR-2`):
+`CRL` does not replace QuickJS-NG, SQLite-CAS, or `@chronolog/datalog`. Applications assign each domain the agreement and assurance it needs:
 
 ```text
 ┌────────────────────────────────────────────────┐      ┌──────────────────────────────────────────────────┐
-│ Collaborative / Eventual Domain (`collab`)     │      │ Settled Resource Domain (`escrow`)               │
-│ • Ordering: `authored-crdt` (offline-first)    │      │ • Ordering: `settled-sequence` (Phases 0–4!)     │
-│ • Runtime: QuickJS-NG + SQLite-CAS + Datalog   │      │ • Runtime: `CRL` + Conservation Checker (Spec 03)│
-│ • UI: `createLiveView` + per-domain evidence   │      │ • State: `@chronolog/prolly` (`LedgerTopicState`)│
-│ • Commitment: `domainStateRoot('collab')`      │      │ • Commitment: `domainStateRoot('escrow')`        │
+│ Collaborative Domain (`collab`)                │      │ Resource Domain (`escrow`)                       │
+│ • Ordering: authored order (offline-first)     │      │ • Ordering: authored order, anchor finality      │
+│ • Runtime: QuickJS-NG + SQLite-CAS + Datalog   │      │ • Runtime: QuickJS ledger reducer + CRL engine   │
+│ • UI: `createLiveView` + per-domain evidence   │      │ • State: ledger topic JSON (Spec 03 §1.3)        │
+│ • Commitment: the page log's state root        │      │ • Commitment: the page log's state root          │
 └───────────────────────┬────────────────────────┘      └────────────────────────┬─────────────────────────┘
                         │                                                        │
-   1. Offline edits converge; parties sign                     2. Signed `TransitionIntent` funds escrow bound
-      immutable bilateral agreement `agreementDigest` ──────────▶ to `agreementDigest` (closedEnvironment: true)
+   1. Offline edits converge; parties sign                     2. A signed `TransitionIntent` funds the escrow
+      the bilateral agreement `agreementDigest` ────────────────▶ bound to `agreementDigest`
                                                                                  │
-   3. Later edits to `collab` mutate ONLY                      4. Escrow settles under BFT committee; Stage 6
-      `domainStateRoot('collab')` — escrow                        writes durable `OutboxRecord` into `outboxRoot`
-      datum & `domainStateRoot('escrow')`         ◀────────────── (observed via per-domain `AcceptancePolicy`)
-      remain bit-for-bit untouched!
+   3. Later edits to `collab` change only                      4. The escrow becomes final under its anchor
+      `collab`'s topics; the escrow datum and                     policy; a payout's effect was released in
+      the `escrow` ledger topic are untouched     ◀────────────── the same fact (Spec 03 §1.3)
 ```
 
-* **Zero shared mutable state:** A `CRL` predicate never reads a QuickJS domain's tables directly; it reads immutable bilateral agreement objects (`readOnlyRefs`) or explicitly admitted `CertifiedExport`s inside the signed `TransitionIntent`.
-* **Per-domain evidence (`CR-5`):** UI views query `view.evidenceForDomain('collab')` and `view.evidenceForDomain('escrow')` separately — never collapsing mixed-domain evidence into one verdict.
-* **Ordered execution in Phases 0–4 (`P0.9`):** Both owned and shared objects in ledger domains execute strictly on `'settled-sequence'` throughout Phases 0–4; `'causal-object'` remains reserved and inactive until its distributed exclusivity/liveness protocol passes Spec 03 §3.1's 8-point qualification gate.
+* **Zero shared mutable state:** A `CRL` predicate never reads a QuickJS domain's tables; it reads the fact's verified agreements (for `escrow_v1`), object read-only refs, and the other context of the signed `TransitionIntent`.
+* **Per-domain evidence (`CR-5`):** UI views keep the evidence of each domain separate and never collapse mixed-domain evidence into one verdict (Spec `01`).
+* **One fold, two programs:** the escrow domain's `ledger` topic is bound to a pinned QuickJS module, the bundled kernel (`bundleLedgerReducer`, `packages/ledger-program/src/bundle.ts`); the `effects` topic to the closed `chronolog/effects` program. Chronolog's fold runs them per fact in authored order; the ledger has no fold engine of its own ([Spec 00 §3](00-CHRONOLOG-REFACTORS.md)).
+* **Predicate engine (`LedgerProgramConfig.predicates`, `packages/ledger-program/src/reducer.ts`):** the signed binding config chooses `'reference'` (crl-ref's evaluator, bundled into the reducer and run inside QuickJS) or `'wasm'` (the pinned `crl-interpreter.wasm`, named by `config.crl`, called through `chronolog:wasm` `invokeJson` with `eval_crl_json`, `crlViaInvokeJson` in `crl-call.ts`). The interpreter is pinned by `CRL_INTERPRETER_SHA256` = `f4cb3a9fbbe76b8710b6739cdf167742418b04ef5d6143216d1bd048a0a9372c` (`packages/runtime/src/wasm-interpreter.ts`). `LedgerSession` binds `'reference'` (`LedgerSession.config`, `packages/runtime/src/ledger-session.ts`). The reason is fuel. Chronolog's page-log fold meters each fact against a fixed 1,000,000 fuel (`fuelBudget`, `log-session.ts` at `a20f857a`). Its cost schedule (the kernel's `DEFAULT_COST_SCHEDULE.weights.wasmOps = 1`) charges every WASM instruction one fuel; that overrides the `WasmSandbox`'s unscheduled rate of 10,000 instructions per fuel (`WASM_INSTRUCTIONS_PER_FUEL`). The escrow predicates take more than twice the budget: `Init` 2,456,702, `Release` 2,384,376 and `Refund` 2,369,796 instructions under the pinned interpreter (measured and pinned in `conformance/transition-parity.test.ts`). A probe binding `predicates: 'wasm'` refused `GV-09`'s funding with `vm:fuel_exhausted: budget 1000000 exceeded`. The ledger's own prolly calls are small by comparison: 50 fuel to fund an escrow and 44 to release it (`conformance/prolly-parity.test.ts`, Spec 03 §1.3). TODO(upstream: a page-log fact fuel budget that admits a CRL wasm call); then page-log bindings can run `'wasm'`. Both engines decide the same 33 transition vectors identically in the kernel and in the Node reducer (`conformance/transition-parity.test.ts`); the QuickJS bundle on a hostless `LogSession` runs `'reference'`.
+* **Ordered execution (`P0.9`):** owned and shared objects in ledger domains execute in authored order and count once in the domain's final prefix (Spec 03 §3).
 
 ### 5.2 Future Secondary Frontend: `no_std` Rust + `Charon`/`Aeneas` (Post-Phase 4)
 
@@ -931,7 +616,7 @@ Once Phases 0–4 validate `CRL` on real workloads, an optional secondary Rust d
 
 This worked example implements [Spec 03 §2.4](03-RESOURCES-AND-AUTHORITY.md#24-canonical-escrow-lifecycle-schema--double-satisfaction-elimination-p06)'s exact three-transition escrow lifecycle, closing both the **two escrows, one payout** double-satisfaction attack and the **locked beneficiary output** attack (`P0.6`).
 
-### 6.1 Canonical Schema (Imported Verbatim from Spec 03 §2.4)
+### 6.1 Canonical Schema (Imported Verbatim from Spec 03 §2.4; CRL types in `packages/ledger-program/src/escrow.ts`)
 
 ```text
 -- Canonical UTF-8 sorted Record matching Spec 03 §2.4 verbatim (U256 amounts!)
@@ -940,7 +625,7 @@ type EscrowDatum = Record {
   amount          : U256,           -- Exact U256 locked amount (bstr(32); must be > 0 and equal locked balance)
   arbiter         : Option(Bytes32),
   buyer           : Bytes32,        -- PrincipalId
-  deadlineMs      : U64,            -- Compared strictly against committed batch effectiveTimeMs
+  deadlineMs      : U64,            -- Compared strictly against the fact's effectiveTimeMs
   resourceId      : Bytes32,        -- Exact ResourceId locked
   seller          : Bytes32,        -- PrincipalId
 }
@@ -952,8 +637,8 @@ type EscrowRedeemer = Variant {
   Release : Record { agreementSignedByBoth : Bool },
 }
 
--- Immutable bilateral agreement object referenced in `CtxRefInputs` during `Init`
--- (Admitted to `objectsRoot` as `Immutable` only after Stage 3 verifies both buyer & seller ML-DSA-65 signatures)
+-- The datum of each `CtxRefInputs` entry escrow_v1 sees: one per agreement carried in the fact,
+-- built by the kernel (`agreementView`) only after Spec 03 Stage 2d verified both signatures
 type BilateralAgreementDatum = Record {
   agreementDigest : Bytes32,
   amount          : U256,
@@ -971,7 +656,7 @@ type BilateralAgreementDatum = Record {
 
 ### 6.2 Complete `escrow_v1` Predicate (`Init | Release | Refund`, Phase 0–1 Restricted Profile)
 
-Written in readable `CRL` surface syntax (desugars 1-to-1 to canonical `CRL.Expr` constructors and `chronolog-crl-ast/v1` Strict Ledger CBOR):
+Written in readable `CRL` surface syntax. The program itself is the `Expr` tree built in `packages/ledger-program/src/escrow.ts` (`escrow_v1`, `programRef` = `ESCROW_V1_REF`), which `EscrowV1.lean` reproduces node for node; helpers below are inlined there:
 
 ```text
 -- Canonical predicate rejection codes
@@ -1083,12 +768,8 @@ predicate escrow_v1(datum: EscrowDatum, redeemer: EscrowRedeemer) -> Outcome {
              || !isSignedBy(signers, datum.buyer) then
             reject(ERR_INVALID_INIT_PARAMS)
           else
-            -- 1b. Exact agreementDigest authenticated by BOTH buyer and seller
-            --     (via verified Immutable bilateral agreement ref OR direct dual signatures)
-            let bilateralOk =
-              isSignedBy(signers, datum.seller)
-              || hasVerifiedAgreementRef(refIn, ctx.logId(), ctx.domainIdHash(), datum);
-            if !bilateralOk then
+            -- 1b. A verified agreement (signed by buyer and seller) matching the datum
+            if !hasVerifiedAgreementRef(refIn, ctx.logId(), ctx.domainIdHash(), datum) then
               reject(ERR_AGREEMENT_UNVERIFIED)
             else
               -- 1c. Target output is SharedByPredicate in this domain holding exact (resourceId, amount)
@@ -1139,7 +820,7 @@ predicate escrow_v1(datum: EscrowDatum, redeemer: EscrowRedeemer) -> Outcome {
               reject(ERR_RELEASE_UNAUTHORIZED)
             else
               -- 2c. Restricted anti-double-satisfaction + unencumbered payout to seller
-              --     (Stage 6 atomically emits kernel-derived durable OutboxRecord 'escrow.released')
+              --     (on accept the kernel emits the 'escrow.released' payout effect)
               checkRestrictedPayout(inputs, deltas, outputs, datum.seller, datum.resourceId, datum.amount),
         OutputInit(_)    => reject(ERR_WRONG_TARGET_MODE),
         ResourceDelta(_) => reject(ERR_WRONG_TARGET_MODE),
@@ -1156,7 +837,7 @@ predicate escrow_v1(datum: EscrowDatum, redeemer: EscrowRedeemer) -> Outcome {
             reject(ERR_REFUND_UNAUTHORIZED_OR_EARLY)
           else
             -- 3b. Restricted anti-double-satisfaction + unencumbered payout to buyer
-            --     (Stage 6 atomically emits kernel-derived durable OutboxRecord 'escrow.refunded')
+            --     (on accept the kernel emits the 'escrow.refunded' payout effect)
             checkRestrictedPayout(inputs, deltas, outputs, datum.buyer, datum.resourceId, datum.amount),
         OutputInit(_)    => reject(ERR_WRONG_TARGET_MODE),
         ResourceDelta(_) => reject(ERR_WRONG_TARGET_MODE),
@@ -1167,123 +848,48 @@ predicate escrow_v1(datum: EscrowDatum, redeemer: EscrowRedeemer) -> Outcome {
 
 #### Static Cost Note (`P0.15`) & Phase 2+ General Injective Allocation Upgrade
 
-* **No hand-estimated step count (`P0.15`):** Exact static step and scratch bounds for `escrow_v1` are computed mechanically by `CRL.staticMaxSteps escrow_v1` and `CRL.staticMaxScratchBytes escrow_v1` once evaluated by Lean 4 in Phase 0 (all earlier unsupported `< 4,500` step estimates are deleted). Notice `escrow_v1` has **max fold nesting = `1`** (`isSignedBy` over `signers ≤ 16`; `hasVerifiedAgreementRef` over `refInputs ≤ 32`; zero nested output-resource folds!).
-* **Durable `OutboxRecord` (`P0.17`):** When `escrow_v1` returns `accept` on `Release` or `Refund`, Stage 6 of Spec 03's pipeline deterministically derives and writes the durable **`OutboxRecord`** (`effectKind: 'escrow.released' | 'escrow.refunded'`, `effectId`, `escrowObjectId`, `agreementDigest`, `beneficiary`, `resourceId`, `amount`, `settledHeight`, `effectiveTimeMs`) into `LedgerTopicState.outboxRoot`.
-* **Phase 2+ General Multi-Escrow Composition Upgrade:** When Phase 2+ enables settling multiple escrows (or adding fee/change outputs) in one `TransitionIntent`, `escrow_v2` lifts the `inputs.len == 1 && outputs.len == 1` restriction by pairing with Spec 03 §2.4's Stage 5d kernel-enforced **injective `payoutOutputIndex`** or **aggregated `PayoutObligation` check** over strictly unencumbered `OwnedByPrincipal(beneficiary)` outputs — preserving mathematical immunity to double-satisfaction under arbitrary transaction composition.
+* **No hand-estimated step count (`P0.15`):** static step and scratch bounds for `escrow_v1` come from `checkProgram` (`staticMaxSteps`, `staticMaxScratchBytes`); `EscrowLedger.lean` proves `escrow_program_checks` (the program checks). Measured statement fuel on the golden escrow transitions agrees across Lean, the reference evaluator and the interpreter: `Init` 1,311, `Release` 222, `Refund` 171. `escrow_v1` has **max fold nesting = `1`** (`isSignedBy` over `signers ≤ 16`; `hasVerifiedAgreementRef` over `refInputs ≤ 32`).
+* **Payout effect (`P0.17`):** When `escrow_v1` accepts `Release` or `Refund`, the kernel re-checks the payout and emits the payout effect intention (`escrow.released` or `escrow.refunded`, payload `{ kind, txId, escrowObjectId, agreementDigest, beneficiary, resourceId, amount }`), released by `chronolog/effects` in the same fact (Spec 03 §1.3).
+* **Phase 2+ General Multi-Escrow Composition (design, no code):** When Phase 2+ enables settling multiple escrows (or adding fee/change outputs) in one `TransitionIntent`, `escrow_v2` lifts the `inputs.len == 1 && outputs.len == 1` restriction by pairing with Spec 03 §2.4's kernel-enforced **injective `payoutOutputIndex`** or **aggregated `PayoutObligation` check** over strictly unencumbered `OwnedByPrincipal(beneficiary)` outputs — preserving mathematical immunity to double-satisfaction under arbitrary transaction composition.
 
-### 6.3 Meaningful Machine-Checked Lean 4 Theorem Obligations (`formal/lean/ChronologLedger/EscrowV1.lean`)
+### 6.3 Lean 4 Escrow Theorems and Remaining Obligations
 
-Every theorem below is checked by **exact proposition equality** against domain-policy obligations in Phase 3's extended `nanoda-lean4.wasm` (zero vacuous totality theorems, zero string-literal `semanticsHash` spoofing):
+What `formal/lean` proves about `escrow_v1` today (Spec 03 §6.3 has the full table):
 
-```lean
-import ChronologLedger.CrlAst
-import ChronologLedger.CrlEval
-import ChronologLedger.CrlCost
-import ChronologLedger.CrlMeta
+| Lean statement | File | What it says |
+| :--- | :--- | :--- |
+| `escrow_program_checks` | `EscrowLedger.lean` | `checkProgram escrow_v1` succeeds. |
+| `escrow_spend_sound`, `escrow_pays_only_parties` | `EscrowLedger.lean` | Over the ledger `transition` with the pinned escrow interpreter: an accepted spend of an escrow pays the seller (release before the deadline) or the buyer (refund at or after the deadline, or seller-signed) exactly the escrowed resource and amount, and nobody else. |
+| `escrow_init_input_rejected` | `EscrowLedger.lean` | `Init` against a consumed input is rejected, by evaluating the checked program. |
+| `escrow_no_double_satisfaction`, `escrow_no_locked_payout`, `escrow_deadline_boundary` | `Theorems.lean` | The restricted shape, the unencumbered payout and the deadline boundary of the kernel-side escrow decision. |
+| `step_cost_sound` | `Theorems.lean` | Statement fuel never exceeds the static bound, for every checked program. |
 
-namespace Chronolog.Verified.escrow_v1
+The contract-proof obligations below are the Phase 3 design for on-log checking by the extended `nanoda-lean4.wasm` (§4.5): stated against `Chronolog.Verified.escrow_v1.program` and checked by exact proposition equality against domain-policy templates. None is stated in Lean yet:
 
-def program : ChronologLedger.CRL.Program :=
-  /- exact canonical closed constructor AST of `escrow_v1` above -/
-
-/-- 1. Static well-typedness and mechanical step/scratch bounds. -/
-theorem wellTypedAndBounded :
-    ∃ bounds,
-      CRL.checkProgram program = .ok bounds
-      ∧ bounds.maxSteps ≤ DOMAIN_MAX_STEPS
-      ∧ bounds.maxScratchBytes ≤ CRL.MAX_SCRATCH_BYTES := by
-  ...
-
-/-- 2. Absence of TypeErr / internal guards + cumulative step cost soundness. -/
-theorem noTypeErrAndCostSound (ctx : CRL.TransitionContext)
-    (hCtx : CRL.WellTypedCtx program ctx) :
-    ∃ o : CRL.Outcome,
-      CRL.evalProgram program ctx = .done o
-      ∧ CRL.stepCostExpr ctx [ctx.redeemerVal, ctx.targetDatumVal] program.body
-          ≤ (CRL.staticBounds program).maxSteps := by
-  ...
-
-/-- 3. Exact iff equivalence to the separately stated mathematical EscrowSpecRelation
-       (rules out both unsound accepts AND trivial always-reject implementations!). -/
-theorem relationalEquivalence (ctx : CRL.TransitionContext)
-    (d : EscrowDatum) (r : EscrowRedeemer)
-    (hCtx : CRL.WellTypedCtx program ctx)
-    (hD : ctx.targetDatumVal = encodeEscrowDatum d)
-    (hR : ctx.redeemerVal = encodeEscrowRedeemer r) :
-    CRL.evalProgram program ctx = .done .accept ↔ EscrowSpecRelation ctx d r := by
-  ...
-
-/-- 4. Positive acceptance witnesses: canonical valid Init, Release, and Refund MUST accept. -/
-theorem valid_init_accepted : ∃ ctx, EscrowInitValid ctx ∧ CRL.evalProgram program ctx = .done .accept := by ...
-theorem valid_release_accepted : ∃ ctx, EscrowReleaseValid ctx ∧ CRL.evalProgram program ctx = .done .accept := by ...
-theorem valid_refund_accepted : ∃ ctx, EscrowRefundValid ctx ∧ CRL.evalProgram program ctx = .done .accept := by ...
-
-/-- 5a. Mandatory Negative Safety Theorem (P0.6): TWO ESCROWS, ONE PAYOUT MUST REJECT! -/
-theorem two_escrows_one_payout_rejected
-    (ctx : CRL.TransitionContext) (d : EscrowDatum) (r : EscrowRedeemer)
-    (hConsume : r ≠ .init)
-    (hTarget : ∃ i, ctx.target = .input i)
-    (hTwoInputs : ctx.inputs.length ≥ 2)
-    (hD : ctx.targetDatumVal = encodeEscrowDatum d)
-    (hR : ctx.redeemerVal = encodeEscrowRedeemer r) :
-    ∃ code, CRL.evalProgram program ctx = .done (.reject code) := by
-  ...
-
-/-- 5b. Mandatory Negative Safety Theorem (P0.6): LOCKED / ENCUMBERED BENEFICIARY OUTPUT MUST REJECT! -/
-theorem locked_beneficiary_output_rejected
-    (ctx : CRL.TransitionContext) (d : EscrowDatum) (r : EscrowRedeemer) (out : OutputView)
-    (hConsume : r ≠ .init)
-    (hOut : ctx.outputs = [encodeOutputView out])
-    (hEncumbered : (∀ p, out.ownership ≠ .ownedByPrincipal p) ∨ out.hasCapability = true)
-    (hD : ctx.targetDatumVal = encodeEscrowDatum d)
-    (hR : ctx.redeemerVal = encodeEscrowRedeemer r) :
-    ∃ code, CRL.evalProgram program ctx = .done (.reject code) := by
-  ...
-
-/-- 5c. Deadline Disjointness: Release at or after `deadlineMs` MUST reject. -/
-theorem expired_release_rejected
-    (ctx : CRL.TransitionContext) (d : EscrowDatum) (signedBoth : Bool)
-    (hExpired : ctx.effectiveTimeMs.toNat ≥ d.deadlineMs.toNat)
-    (hD : ctx.targetDatumVal = encodeEscrowDatum d)
-    (hR : ctx.redeemerVal = encodeEscrowRedeemer (.release signedBoth)) :
-    ∃ code, CRL.evalProgram program ctx = .done (.reject code) := by
-  ...
-
-/-- 6. Non-interference: mutating unrelated context metadata (`txId`, `authorityHeight`,
-       `certifiedExports`) or appending unrelated sibling `refInputs` (leaving all escrow-relevant
-       inputs, outputs, signers, time, caps, and matching agreement ref invariant) cannot alter
-       `escrow_v1`'s outcome. -/
-theorem workspace_edit_noninterference
-    (ctx₁ ctx₂ : CRL.TransitionContext)
-    (hCore : ctx₁.target = ctx₂.target
-           ∧ ctx₁.redeemerVal = ctx₂.redeemerVal
-           ∧ ctx₁.targetDatumVal = ctx₂.targetDatumVal
-           ∧ ctx₁.logId = ctx₂.logId
-           ∧ ctx₁.domainIdHash = ctx₂.domainIdHash
-           ∧ ctx₁.effectiveTimeMs = ctx₂.effectiveTimeMs
-           ∧ ctx₁.inputs = ctx₂.inputs
-           ∧ ctx₁.outputs = ctx₂.outputs
-           ∧ ctx₁.resourceDeltas = ctx₂.resourceDeltas
-           ∧ ctx₁.signers = ctx₂.signers
-           ∧ ctx₁.caps = ctx₂.caps)
-    (hAg : hasMatchingAgreementRef ctx₁ = hasMatchingAgreementRef ctx₂) :
-    CRL.evalProgram program ctx₁ = CRL.evalProgram program ctx₂ := by
-  ...
-
-end Chronolog.Verified.escrow_v1
-```
-
-*(Note: Under `CR-2` domain commitment isolation, late offline edits to a sibling collaborative domain do not touch `escrow`'s `TransitionContext` at all — `ctx₁` and `ctx₂` are identical, and even if unrelated non-matching `refInputs` are appended in `Init`, `hasVerifiedAgreementRef` depends only on the matching `Immutable` agreement digest.)*
+1. `wellTypedAndBounded`: `checkProgram program` succeeds with bounds within the domain's limits.
+2. `noTypeErrAndCostSound`: on every well-typed context, `evalProgram` returns `.done o`, within the static step bound.
+3. `relationalEquivalence`: `evalProgram program ctx = .done .accept ↔ EscrowSpecRelation ctx d r` for an independently stated relation.
+4. `valid_init_accepted`, `valid_release_accepted`, `valid_refund_accepted`: canonical valid instances accept.
+5. `two_escrows_one_payout_rejected`, `locked_beneficiary_output_rejected`, `expired_release_rejected`: the adversarial classes reject at the CRL level.
+6. A non-interference statement: contexts that agree on target, redeemer, datum, `logId`, `domainIdHash`, `effectiveTimeMs`, inputs, outputs, deltas, signers, caps and the matching agreement give the same outcome. (Edits to a sibling collaborative domain do not change `escrow`'s `TransitionContext` at all: the context holds only the ledger transition and its fact's attachments. `transition_preserves_other_domains` proves the ledger-level counterpart.)
 
 ### 6.4 Phase-Aligned Conformance & Verification Gates (Strictly Following Spec 06 §4–§5)
 
-All conformance gates align strictly to **Spec 06's authoritative Phase 0–7 roadmap** (resolving the earlier Phase 0/1 vs. Phase 3 WASM contradiction):
+All conformance gates align to **Spec 06's authoritative Phase 0–7 roadmap**. The suites that exercise `CRL` today (`conformance/`, Node only):
+
+* `golden-vectors.test.ts`: the 11 golden vectors (`GV-01`, `02`, `06`–`13`, `18`) against the Lean oracle (`lake exe crl-oracle`), bit for bit.
+* `transition-parity.test.ts`: 33 transition vectors (`GV-06` to `GV-12`, `GV-13` at 499/500/501, and per-stage refusals) decided alike by the Lean oracle (where it has the vector), the kernel with the reference evaluator and with `crl-interpreter.wasm`, the Node reducer with `predicates: 'reference'` and `'wasm'`, and the bundled reducer in Chronolog's QuickJS sandbox on a hostless `LogSession` (`'reference'`): in outcome, code and stage everywhere, and in effects, statement fuel and tables root where both sides report them. It also measures the escrow predicates' WASM instructions against the 1,000,000 per-fact fuel (§5.1).
+* `arbiter-release-cap.test.ts`: the `ReleaseCap` grant (Spec 03 §2.4) in eight cases, Lean oracle against the kernel with both engines, matching transaction ids, outcomes and codes.
+* `wasm-parity.test.ts`: the pinned artifact, the float-free and import-free checks, ABI refusals, `GV-09`–`GV-13` and exact fuel cutoffs, checked arithmetic, SHA-256 blocks and canonical datum decoding against Lean and TypeScript.
+* `crl-arena.test.ts`: every checked program fits the arena on the largest context (measured margin), the encoded-program bound, and arena exhaustion as a deterministic refusal charged the whole fuel limit.
+* `prolly-parity.test.ts`: the tables tree's roots agree between `chronolog:prolly` in QuickJS and `@chronolog/peer-session` in Node, and its fuel per fact (50 to fund, 44 to release) is pinned.
+
 
 | Phase | Gate & Implementations Compared | Mandatory Verification & Regression Checks |
 | :--- | :--- | :--- |
-| **Phase 0 — Semantic Foundation** | **2-Way Reference Parity:**<br>1. Lean 4 `CRL.evalProgram` + `CRL.stepCostExpr` (`formal/lean/ChronologLedger/`)<br>2. Pure TS reference (`@chronolog/crl-ref`) | • 100% bit-identical Strict Ledger CBOR bytes, `txId`, `Outcome`, cumulative `stepCostExpr`, and rejection codes across all **18 Phase 0 golden conformance vectors** ([Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)).<br>• **Mandatory negative vectors:** **two escrows, one payout → rejected (`escrow:restricted_shape_violation`)**; **locked beneficiary output → rejected (`escrow:encumbered_payout_rejected`)**; release at `effectiveTimeMs == deadlineMs` → rejected; refund at `effectiveTimeMs == deadlineMs - 1` without seller → rejected; NFT / `DelegateCap` → deterministic profile rejection.<br>• Mechanical Lean 4 evaluation of `CRL.staticMaxSteps escrow_v1` and `CRL.staticMaxScratchBytes escrow_v1`.<br>• Boundary corpus: `U64`/`U256` overflow/underflow/div-by-zero (`None`), `MulDivFloor` near `2^256 - 1`, `MAX_TYPE_DEPTH = 8`, `MAX_SERIALIZED_TYPE_BYTES = 16,384`, `MAX_ENCODE_CANONICAL_BYTES = 4,096`, `MAX_ENCODED_CONTEXT_BYTES = 65,536`. |
-| **Phase 1 — Resource Prototype** | Lean 4 proofs (`FM-1`–`FM-4`) + ordered `'settled-sequence'` resource kernel | • `escrow_v1` Lean 4 theorems (`wellTypedAndBounded`, `noTypeErrAndCostSound`, `relationalEquivalence`, positive witnesses, `two_escrows_one_payout_rejected`, `locked_beneficiary_output_rejected`, `expired_release_rejected`) proved with zero `sorry`.<br>• Mutation suite: deleting `nowMs < datum.deadlineMs`, dropping the `inputs.len == 1` guard, allowing `OwnedByPredicate` payouts, or bypassing Stage 4 Conservation MUST each be killed by both the Lean theorem and runtime tests. |
-| **Phase 2 — Mixed Workspace** | `LogApplicationSession` + `collab` (`authored-crdt`) + `escrow` (`settled-sequence`) | • Late offline edits in `collab` leave `domainStateRoot('escrow')` and `escrow_v1` unchanged (`FM-5`).<br>• Stage 6 durable `OutboxRecord` survives `chronolog-checkpoint/v3` restore (`FM-6`).<br>• Missing CAS/prolly nodes yield `FoldInterruptedError` (never `Outcome.reject`). |
-| **Phase 3 — Portable Verification (`PR-B` / `CR-6`)** | **3-Way Differential Parity (`FM-7`):**<br>1. Lean 4 reference<br>2. TS reference<br>3. **`crl-interpreter.wasm`** on **Node 24**, **Chromium**, and **Cloudflare `workerd`**<br>+ **Extended `nanoda-lean4.wasm`** | • Bit-identical `Outcome` across all 18 golden vectors + ≥100,000 `fast-check` well-typed `CRL` programs & contexts.<br>• Strict `forbidFloats: true` validation rejects deliberate float-opcode / unreachable-float / float-conversion WASM mutants (`WasmModuleRejectedError('float_forbidden')`), omits float scratch locals, includes profile in cache key, and pins `WasmArtifactManifest` for `workerd`.<br>• Identical `SovereignFuelMeter` `UsageVector` and `vm:fuel_exhausted` cutoffs across Node, Chromium, and `workerd`; `__chronolog_grow_refused = 1` raises `HostFaultError`.<br>• Extended `nanoda-lean4.wasm` accepts genuine `chronolog-proof-cert/v2` for `escrow_v1` in Mode 1 (`direct-nanoda`) and **deterministically rejects**: (a) `theorem release_safe : True := trivial` (wrong proposition!), (b) spoofed `CRL.evalProgram` with copied `semanticsHash` string, (c) mutated `programRef` AST, (d) forbidden axioms (`sorryAx`, `Lean.ofReduceBool`, `Lean.trustCompiler`) or spoofed standard axiom types. |
+| **Phase 0 — Semantic Foundation** | **2-Way Reference Parity:**<br>1. Lean 4 `CRL.evalProgram` + `CRL.stepCostExpr` (`formal/lean/ChronologLedger/`)<br>2. Pure TS reference (`@chronolog-ledger/crl-ref`) | • Bit-identical Strict Ledger CBOR bytes, `txId`, outcome, statement fuel and rejection codes on all **11 golden vectors** ([Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)).<br>• **Mandatory negative vectors:** **two escrows, one payout → rejected (`escrow:restricted_shape_violation`, `GV-11`)**; **locked beneficiary output → rejected (`escrow:encumbered_payout_rejected`, `GV-12`)**; release at `effectiveTimeMs == deadlineMs` → rejected and refund at `deadlineMs - 1` without the seller → rejected (`GV-13`).<br>• Not yet covered: an NFT / `DelegateCap` profile-rejection vector; a boundary corpus for `U64`/`U256` overflow, `MulDivFloor` near `2^256 - 1`, and the static caps of §2.2 beyond what `wasm-parity` and `crl-arena` test. |
+| **Phase 1 — Resource Prototype** | Lean 4 proofs (`FM-1`–`FM-4`) + resource kernel over the domain's final prefix | • `escrow_v1` Lean 4 theorems (`wellTypedAndBounded`, `noTypeErrAndCostSound`, `relationalEquivalence`, positive witnesses, `two_escrows_one_payout_rejected`, `locked_beneficiary_output_rejected`, `expired_release_rejected`) proved with zero `sorry`.<br>• Mutation suite: deleting `nowMs < datum.deadlineMs`, dropping the `inputs.len == 1` guard, allowing `OwnedByPredicate` payouts, or bypassing Stage 4 Conservation MUST each be killed by both the Lean theorem and runtime tests. |
+| **Phase 2 — Mixed Workspace** | Chronolog page-log session + `collab` and `escrow` (both authored-order) | • Late offline edits in `collab` leave `domainStateRoot('escrow')` and `escrow_v1` unchanged (`FM-5`).<br>• A payout's effect release survives Chronolog checkpoint restore (`FM-6`).<br>• A host fault is thrown, never turned into a rejection. |
+| **Phase 3 — Portable Verification (`CR-6`)** | **3-Way Differential Parity (`FM-7`):**<br>1. Lean 4 reference<br>2. TS reference<br>3. **`crl-interpreter.wasm`** on **Node 24**, **Chromium**, and **Cloudflare `workerd`**<br>+ **Extended `nanoda-lean4.wasm`** | • Bit-identical outcome across all golden vectors (on Node today) + ≥100,000 `fast-check` well-typed `CRL` programs & contexts (no fuzz suite yet).<br>• Strict `forbidFloats: true` validation rejects deliberate float-opcode / unreachable-float / float-conversion WASM mutants (`WasmModuleRejectedError('float_forbidden')`), omits float scratch locals, includes profile in cache key, and pins `WasmArtifactManifest` for `workerd`.<br>• Identical statement fuel and `vm:fuel_exhausted` cutoffs across Node, Chromium, and `workerd`.<br>• Extended `nanoda-lean4.wasm` accepts genuine `chronolog-proof-cert/v2` for `escrow_v1` in Mode 1 (`direct-nanoda`) and **deterministically rejects**: (a) `theorem release_safe : True := trivial` (wrong proposition!), (b) spoofed `CRL.evalProgram` with copied `semanticsHash` string, (c) mutated `programRef` AST, (d) forbidden axioms (`sorryAx`, `Lean.ofReduceBool`, `Lean.trustCompiler`) or spoofed standard axiom types. |
 | **Phase 4 — Settlement & Demo** | Fixed-committee (`n = 4, 7, 13`, `[4, 1, 1, 1]`) ML-DSA-65 settlement + Carol offline verification | • End-to-end Minimal Core Escrow Demo + `FM-8` fork non-redemption; Carol verifies offline via Option A (replay) or Option B (execution QC) across Node, Chromium, and `workerd`. |
 | **Phase 5 — Proof Experiments (`CR-8`)** | Pluggable `ProofBackend` over bounded `CRL` transitions | • Measured prover/verifier latency & memory + independently reviewed QROM + BHT concrete security argument before authorizing value movement. |

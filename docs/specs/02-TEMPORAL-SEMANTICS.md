@@ -1,456 +1,234 @@
 # 02 — Temporal Semantics
 
-**Status:** Active Foundational Specification (Working Draft — Pass 2, addressing all P0/P1/P2 findings from [2026-12-13-gpt-astra-6.3-review-pass2.md](../reviews/2026-12-13-gpt-astra-6.3-review-pass2.md))  
-**Upstream Baseline:** [00 — Upstream Chronolog Refactors](00-CHRONOLOG-REFACTORS.md) (`CR-1`–`CR-8`)  
-**Companion Specifications:** [01 — Computation and Evidence](01-COMPUTATION-AND-EVIDENCE.md) · [03 — Resources and Authority](03-RESOURCES-AND-AUTHORITY.md) · [05 — Authenticated State and Witnesses](05-AUTHENTICATED-STATE-AND-WITNESSES.md) · [06 — Composition and Minimal Core](06-COMPOSITION-AND-MINIMAL-CORE.md)  
-**Core Upstream References:** [`consensus-state.ts`](file:///home/werg/chronolog/packages/kernel/src/consensus-state.ts) · [`domain-fold.ts`](file:///home/werg/chronolog/packages/kernel/src/domain-fold.ts) · [`codec.ts`](file:///home/werg/chronolog/packages/kernel/src/codec.ts) · [`log-session.ts`](file:///home/werg/chronolog/packages/peer-session/src/log-session.ts) · [`log-session-checkpoint-format.ts`](file:///home/werg/chronolog/packages/peer-session/src/log-session-checkpoint-format.ts)
+**Status:** Active foundational specification (Pass 4, 2026-12-14).
+**Upstream baseline:** [00 — Chronolog Integration](00-CHRONOLOG-REFACTORS.md): sovereign domains on Chronolog main `a20f857a`.
+**Companion specifications:** [01 — Computation and Evidence](01-COMPUTATION-AND-EVIDENCE.md) · [03 — Resources and Authority](03-RESOURCES-AND-AUTHORITY.md) · [05 — Authenticated State and Witnesses](05-AUTHENTICATED-STATE-AND-WITNESSES.md) · [06 — Composition and Minimal Core](06-COMPOSITION-AND-MINIMAL-CORE.md)
+**Upstream references:** `peer-session/src/log-anchors.ts` (`AnchorStatement`, `AnchorBook`, `decideDomain`) · `peer-session/src/log-entries.ts` (`compareAuthored`) · `peer-session/src/log-session.ts` (`queryFinal`, `factStatus`, `refusalOf`, `interruptedFolds`) · `peer-session/src/log-session-checkpoint-format.ts` (`chronolog-log-checkpoint/v2`) · `kernel/src/domain-fold.ts` (`FoldInterruptedError`, `ProgramRejectedError`)
 
-> **Sole Canonical Ownership ([Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)):** This document is the **sole authoritative owner** of `VerifiedDomainInput` (`VerifiedNotaryCut | VerifiedSettlementBatch | ProvisionalOverlay`), `VerifiedAuthorityCut`, `InputFrontier` (tagged variants, zero `-1` sentinel), `DomainHeader`, `ExecutionFrontier`, `CertifiedFrontier`, `DomainOrderingMode`, `BatchInterruptionCursor`, and `chronolog-checkpoint/v3` (`CheckpointHeaderV3`). Specs `01`, `03`, `05`, and `06` MUST import these definitions verbatim rather than redefining them.
+> **Ownership ([Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)):** this document owns `CommittedDependencyLinks`, `CommittedAuthorityLink`, `FinalCutAuthorityLink`, `InputFrontier` (`ProvisionalOverlayInput`, `FinalCutInput`), `ExecutionFrontier`, `InputCertification`, `ExecutionCertification`, `InputAncestryProof`, `CertifiedFrontier` and `DomainOrderingMode` (all in `packages/core/src/types.ts`), states what the ledger reducer receives per fact, and states how the ledger uses the ordering lanes of a domain declaration. Specs 01, 03, 05 and 06 import these definitions.
 >
-> **Codec & Freeze Discipline ([Spec 00 §2.2–§2.3](00-CHRONOLOG-REFACTORS.md)):** Every canonical structure below uses the **Strict Ledger CBOR** profile (`encodeLedgerCbor` / `decodeLedgerCbor`: RFC 8949 definite lengths, unique sorted keys, zero floats, `bstr(32)` digests, `bigint` unsigned 64-bit integers `U64`, `null` for canonical empty Prolly roots) and the registered `hashDomain` keys in [`packages/canonical/src/hash.ts`](file:///home/werg/chronolog/packages/canonical/src/hash.ts). Wire tags freeze only after Phase 0 independent Lean 4 + TypeScript evaluators pass all 18 golden conformance vectors ([Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)). The Phase 0–7 schedule in [Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md) is authoritative.
+> **Codec ([Spec 00 §2.2–§2.3](00-CHRONOLOG-REFACTORS.md)):** every canonical structure below is encoded with `encodeLedgerCbor` and hashed with the registered `hashDomain` keys. Wire tags freeze only after the independent Lean 4 and TypeScript evaluators pass the golden conformance vectors ([Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
 ---
 
-## 0. Problem Statement, Real Upstream Gap & Core Thesis
+## 0. Scope
 
-Distributed applications fail in subtle, costly ways when they conflate different notions of time, ordering, agreement, and local observation:
+Distributed applications go wrong when they conflate different notions of time:
 
-1. **Authored-time admission drops settled facts:** Legacy `SettlementAdmission` ([`settlement-admission.ts`](file:///home/werg/chronolog/packages/materializer/src/settlement-admission.ts#L46-L60)) excludes an operation settled at height `h = 2` if its client-claimed `authorTimestampMs` fell before height `h = 1`'s closed watermark `throughMs`. That is appropriate for an authored-chronology CRDT horizon, and broken for offline-authored payments, delayed reveals, or ordered ledgers.
-2. **Chronological re-sorting overrides consensus order:** Legacy `settlementOrder` ([`interpreter-strategy.ts`](file:///home/werg/chronolog/packages/materializer/src/interpreter-strategy.ts#L382-L404)) sorts batch facts chronologically rather than honoring the sequencer or committee's committed batch order.
-3. **Active upstream `LogSession` does NOT yet implement batch-atomic committee execution (`P0.3`):** The active page-log runtime currently differs materially from the target settled-sequence architecture:
-   * [`log-session.ts:2250–2296`](file:///home/werg/chronolog/packages/peer-session/src/log-session.ts#L2250-L2296) orders facts by notary receipt time (`r.receipt?.receivedAtMs ?? Infinity`) or `authorTime` and folds **one fact at a time** (`facts: [r.fact]`), which resets `perStatementMaxFuel` per fact!
-   * [`domain-fold.ts:721`](file:///home/werg/chronolog/packages/kernel/src/domain-fold.ts#L721) computes `effectiveTimeMs = fact.authorTime ?? params.statementTimeMs`, allowing untrusted client clocks to drive deadlines even on arrival-ordered domains.
-   * [`domain-fold.ts:825–844`](file:///home/werg/chronolog/packages/kernel/src/domain-fold.ts#L825-L844) accumulates `perStatementMaxFuel` per `applyBatch` invocation, making batch-vs-singleton invocation boundaries consensus-relevant.
-   * [`log-authority-view.ts:4–24`](file:///home/werg/chronolog/packages/peer-session/src/log-authority-view.ts#L4-L24), [`log-notary-signatures.ts:10–19,34–40`](file:///home/werg/chronolog/packages/peer-session/src/log-notary-signatures.ts#L10-L40), and [`log-session-branches.ts:422–435`](file:///home/werg/chronolog/packages/peer-session/src/log-session-branches.ts#L422-L435) index authority by notary receipt time rather than authenticated committee height + authority execution root.
-   * [`log-session.ts:1819–1820`](file:///home/werg/chronolog/packages/peer-session/src/log-session.ts#L1819-L1820) deliberately applies latest withdrawals retroactively across prior facts—which MUST be banned on protected settled prefixes.
-   * [`consensus-state.ts:18`](file:///home/werg/chronolog/packages/kernel/src/consensus-state.ts#L18) still declares a legacy `'order-program'` mode, which this specification explicitly **retires** under `CR-4`.
-4. **Conflated frontiers & local diagnostics break state-root verification (`P0.1`):** Mixing input settlement with execution output, embedding negative sentinel heights (`-1`), hashing optional local diagnostics (`outcomesRoot`), or omitting a lagging execution certificate's exact input cut creates incompatible commitments across specs and replicas.
-5. **Local effect dispatch state cannot govern consensus validity (`P0.17`):** Upstream `DomainSettlementTracker.markIrreversibleEffectReleased` ([`consensus-state.ts:297–303,477–490`](file:///home/werg/chronolog/packages/kernel/src/consensus-state.ts#L297-L303)) allows two replicas with identical settlement histories and different local webhook dispatch histories to disagree on whether a takeover is valid.
+1. **Receipt time used as order.** Two replicas that received facts in different orders disagree on the result.
+2. **An unbounded client clock drives deadlines.** An author backdates a release past an escrow expiry.
+3. **Conflated frontiers.** Mixing the input cut with execution output, hashing local diagnostics, or omitting a lagging execution certificate's own input cut gives replicas incompatible commitments.
+4. **Local effect dispatch decides validity.** Two replicas with the same facts but different local webhook histories disagree on what is final.
 
-This specification closes every gap above on top of Chronolog's unified Domain / CALM runtime (`CR-1`–`CR-5`, `CR-7`–`CR-8`): **six distinct temporal facts**, an explicit **`VerifiedDomainInput` adaptation boundary**, **three canonical independently advancing frontiers**, **one unified `DomainHeader` commitment**, **explicit `DomainOrderingMode` contracts** (with `'causal-object'` strictly reserved/inactive in PR-A and Phases 0–4), **domain-isolated authenticated authority linking**, **dispatch-independent recovery fences for protected economic prefixes**, **the sole canonical `chronolog-checkpoint/v3` schema**, and **exact mid-batch interruption continuation**.
+On Chronolog main (`a20f857a`) every domain folds in authored order `(authorTime, factId)`, and finality is Chronolog's anchor finality, decided by `decideDomain` ([Spec 00 §3.3](00-CHRONOLOG-REFACTORS.md)). There is no receipt-time order. The ledger has no fold engine of its own: Chronolog's fold runs each domain's pinned reducer, and results are authoritative through `queryFinal` and `factStatus` ([Spec 00 §3.2](00-CHRONOLOG-REFACTORS.md)).
+
+This specification defines six temporal facts, what the ledger reducer receives per fact, the frontier and certification types the evidence framework uses, the ordering lanes as the ledger uses them, domain isolation, and the checkpoint and device-fault rules.
 
 ---
 
-## 1. Six Distinct Temporal Facts (Never Conflate Them)
+## 1. Six Distinct Temporal Facts
 
-Every fact, settlement statement, fold state, and read result in Chronolog and `chronolog-ledger` separates **six orthogonal temporal dimensions**:
-
-| # | Temporal Fact | Canonical Field(s) | Authority / Producer | Trust & Semantics |
+| # | Temporal fact | Canonical field(s) | Producer | Trust and meaning |
 |---|---|---|---|---|
-| **1** | **Authored time** | `SignedFact.authorTime` (`U64 \| null`) | Fact author (client device) | Self-reported wall-clock timestamp at signing. Optional (`null` permitted, and omitted from encrypted envelopes for author anonymity). Untrusted by consensus; may be arbitrarily skewed or offline. |
-| **2** | **Receipt time** | `receivedAtMs` / `receiptWatermarkMs` (`U64`) | Receiving replica, relay, or notary | Observation time at a specific host or notary. Non-canonical across peers unless signed into a `NotaryCutInput`. **Never** converted into a synthetic committee height and **never** sufficient alone to close authored-time prefixes. |
-| **3** | **Committed / settled position** | `(epoch: U64, height: U64, batchIndex: number)` | Domain settlement contract (`VerifiedSettlementBatch`) | Canonical input-agreement coordinate. Fixes *what* inputs are admitted and, in `'settled-sequence'`, their exact batch order. Makes **zero** claim about application execution or validity. |
-| **4** | **Execution position** | `execIndex` (fold step) | `DomainFoldEngine` under pinned `DomainOrderingMode` | Position at which a fact is folded into domain state. Equals `(height, batchIndex)` in `'settled-sequence'`; may shift under suffix rewind in `'authored-crdt'`. |
-| **5** | **Effective application time** | `DomainFoldContext.effectiveTimeMs` / SQL `op_time()` (`U64`) | Kernel (derived deterministically per `DomainOrderingMode`) | The **only** clock visible inside deterministic reducers, CRL predicates, and SQL (`datetime('now')`, `op_time()`). Strictly pinned by mode rules (§3) so all replicas compute identical deadlines, expiries, and timelocks. |
-| **6** | **Irreversibility / stability** | `VerifiedClaim.verifiedOrdering.stability` (`provisional \| membership \| prefix`) + `faultModel` + recovery profile | Verifier evaluating `ClaimBundle` / `VerifiedClaim` against `AcceptancePolicy` (`CR-5`) | Not a timestamp and not a 1D finality rank. Expresses whether a fact's membership or executed meaning can still be rewound, superseded by recovery, or invalidated by unsettled dependencies. |
+| **1** | **Authored time** | `authorTime` (`U64`); the reducer sees it as `tx.authorTimestampMs` | Fact author | Signed wall-clock time. Untrusted on its own. Once the fact is final, anchor finality bounds it to within `slackMs` of when the signers listed it. With `DomainPrivacy.authorTime = 'sealed'` it travels inside the envelope: blind signers list the envelope with no time, and readers decide with the real time. |
+| **2** | **Receipt time** | `receivedAtMs` (`U64`) | Receiving replica or relay | Observation time at one host. Not canonical across peers, never part of order or finality, never turned into a final cut. |
+| **3** | **Final position** | Position in authored order `(authorTime, factId)` at or below the domain's final cut `finalThroughMs` (`LogSession.finality(domain)`, the cut of a `queryFinal` result) | The domain's finality verifier: on main, `anchor-quorum` through `decideDomain` | Fixes which inputs are final and their order. Says nothing about execution or validity. |
+| **4** | **Execution position** | Index of the fact in the domain's fold | Chronolog's fold | Equals the final position for final facts. Above the cut it can shift when a fact with an earlier `authorTime` arrives. |
+| **5** | **Effective application time** | `effectiveTimeMs` (`BatchContext.effectiveTimeMs`) / SQL `op_time()` (`U64`) | The fold | `effectiveTimeMs = authorTime`. The only clock reducers, CRL predicates and SQL (`datetime('now')`, `op_time()`) see, so all replicas compute the same deadlines, expiries and timelocks. |
+| **6** | **Stability** | `VerifiedClaim.verifiedOrdering.stability` (`provisional \| membership \| prefix`) and `faultModel` | A verifier evaluating a `ClaimBundle` against an `AcceptancePolicy` ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md)) | Not a timestamp and not a 1D finality rank. Says whether a fact's membership or executed meaning can still change. |
 
-### 1.1 Hard Anti-Conflation Rules
+### 1.1 Separation rules
 
-Implementations MUST enforce these separation invariants unconditionally:
-
-1. **Receipt time is never turned into a synthetic committee height (`P0.3`):** A notary receipt timestamp or arrival cursor MUST remain a `NotaryCutInput` / `VerifiedNotaryCut`. It MUST NEVER be fabricated into a `SettlementBatchInput.height`.
-2. **Authored time never gates settled inclusion:** In `'settled-sequence'` domains, a valid signed fact admitted into a settled batch at height `h` MUST NOT be dropped or excluded because `authorTime` precedes an earlier batch's `effectiveTimeMs`.
-3. **Client-claimed authored time never drives economic deadlines in settled domains (`P0.3`):** In `'settled-sequence'` domains, `effectiveTimeMs` MUST equal `batch.effectiveTimeMs` (consensus-committed batch time), never untrusted `SignedFact.authorTime`. An author cannot backdate or postdate a transaction to bypass an escrow expiry, auction close, or timelock.
-4. **Receipt closure never implies authored-time closure:** A notary `receiptWatermarkMs` closes only the set of facts received by that notary up to `receiptWatermarkMs`. It does NOT close an `'authored-crdt'` authored-time prefix unless an explicit `authoredThroughMs` horizon is committed and enforced (§3.1).
-5. **Self-signed statement time never authorizes timed takeover:** When verifying a timed takeover on a non-economic domain, `DomainSettlementTracker` MUST measure elapsed silence against the verifier's own clock (`nowMs`), never solely against the standby's self-signed `statement.time` (§5.1).
-6. **Input settlement never implies execution validity:** A fact appearing at settled position `(epoch, height, batchIndex)` may deterministically fold to `status: 'rejected'` or `'fuel_exhausted'` without altering the settled `InputFrontier`.
-7. **Local side-effect dispatch never governs consensus validity (`P0.17`):** Whether a replica locally dispatched an external webhook/effect MUST NEVER influence whether a settlement statement or recovery handoff is valid. Protected economic prefixes are protected globally by contract policy (§5.1).
-8. **Stability is never inferred from wall-clock elapsed time alone:** Passing time does not upgrade `'provisional'` to `'prefix'` without the corresponding verified `ClaimBundle` / `AcceptancePolicy` evidence ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md)).
+1. **Receipt time is never order or finality.** A receipt timestamp or arrival cursor is never part of an `InputFrontier` and is never made into a final cut.
+2. **Only the finality verifier refuses a late fact.** A fact leaves the final prefix only when the verifier refuses it. Under anchor finality that is `late`: authored more than `slackMs` before enough signers listed it. The fold never drops a final fact because of its `authorTime`, and a refusal never changes once decided.
+3. **Authored time drives deadlines within the anchor bound.** `effectiveTimeMs` equals the signed `authorTime`. A fact authored more than `slackMs` before the signers list it is refused as `late`; one dated more than `maxFutureSkewMs` ahead is held. An author can shift a transaction's effective time by at most `slackMs`, so contracts choose escrow expiries, auction closes and timelocks with that margin.
+4. **Only the final cut closes authored time.** Seeing or receiving facts closes nothing. Authored time is closed through `finalThroughMs` once the verifier decides every fact up to it (§3.1). With finality `none` nothing is ever closed.
+5. **Input finality never implies execution validity.** A final fact may fold to a deterministic rejection or fuel exhaustion without changing its final position.
+6. **Local effect dispatch never decides validity.** Effects are the closed `chronolog/effects` program, released at finality by `createSessionEffects`. Whether a replica has delivered an effect is local state for idempotency and uncertain-outcome handling. It never affects an anchor decision, a verifier decision or a fold.
+7. **Stability is never inferred from elapsed time.** Time passing does not raise `'provisional'` to `'prefix'` without verified evidence ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md)).
 
 ---
 
-## 2. Canonical Primitives, `VerifiedDomainInput` & The Three Frontiers (`CR-4`, `P0.1`–`P0.3`)
+## 2. Reducer Input and the Three Frontiers
 
-### 2.0 Shared Primitive Types & `VerifiedDomainInput` Adaptation Boundary (`P0.3`)
-
-All structures in this specification use exact binary and integer types from [Spec 00 §2.3](00-CHRONOLOG-REFACTORS.md):
+### 2.0 Shared types and what the reducer receives per fact
 
 ```ts
-/** Exact 32-byte digest encoded as CBOR bstr(32). */
+/** 32-byte digest, CBOR bstr(32). */
 export type Digest32 = Uint8Array
 
-/** Canonical 32-byte principal identifier: SHA-256("chronolog/principal/v1" || mldsa65PubKey[1952]). */
+/** SHA-256("chronolog/principal/v1" || mldsa65PubKey[1952]). */
 export type PrincipalId = Digest32
 
-/** Exact unsigned 64-bit integer (0n .. 2n**64n - 1n); never coerced to JS number by schema decoders. */
+/** Unsigned 64-bit integer (0n .. 2n**64n - 1n); never coerced to a JS number by decoders. */
 export type U64 = bigint
 ```
 
-To eliminate the architectural mismatch between notary page-log execution ([`log-session.ts:2250–2296`](file:///home/werg/chronolog/packages/peer-session/src/log-session.ts#L2250-L2296)) and committee-settled batch execution, `DomainFoldEngine` MUST NOT consume raw unadapted notary receipt rows or fabricate synthetic heights. Instead, **one explicit verified-input adaptation boundary (`VerifiedDomainInput`) governs live execution, full replay, branch reconstruction, checkpoint continuation, and stateless witness verification (`verifyStep` in [Spec 05](05-AUTHENTICATED-STATE-AND-WITNESSES.md))**:
+The ledger is one pinned program on its domain's `ledger` topic (`packages/ledger-program/src/reducer.ts`). Chronolog orders the domain's facts and calls `reduce(state, tx, ctx)` once for each `transition` part, in authored order:
+
+* `state`: the ledger topic's `LedgerStateJson` (`state.ts`): the root of the ledger's tables tree, the genesis entries not yet in the tree (`pending`, initial state only) and the effect intentions ([Spec 05 §2.1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)).
+* `tx`: `{ intent, payload, factId, authorTimestampMs }`. `intent` is the command name (only `transition` is known; any other is refused `ledger:unknown_command`). `payload` is a `TransitionPayload`: the hex-CBOR `TransitionIntent`, the signers' ML-DSA-65 keys, and optionally signed agreements and the programs of non-built-in predicates. An undecodable payload is refused `codec:invalid_cbor`.
+* `ctx`: `{ config, effectId(slot) }`. `config` is the binding's signed `LedgerProgramConfig` (`format`, `crl`, `predicates`, `logId`, `domainId`, `authorityCutMs`, `maxFuel`, `revokedPrincipals`, `revokedCaps`, `caps`). An invalid config throws; it is never a refusal.
+
+From these the reducer builds the kernel's `BatchContext` (`kernel.ts`): `factId`, `effectiveTimeMs = authorTimestampMs`, `remainingStatementFuel = config.maxFuel`, `authority = { authorityCutMs, keys, revokedPrincipals, revokedCaps, caps }` (keys from the payload, everything else from the config), the payload's agreements and programs, the host's signature verifier, and the pinned interpreter when `config.predicates = 'wasm'`. The context has no height or batch index: a fact's position is `(authorTime, factId)`. The kernel reads and writes the ledger tables through the `chronolog:prolly` builtin, starting from the root `state` names. A refused transition returns `{ ok: false, code }` and leaves the state as it was; Chronolog records the refusal.
+
+The reducer runs the same way for provisional and final facts. It sees no final cut, anchor statement, authority-domain state or dependency cut: finality is read outside it (`factStatus`, `queryFinal`), and its authority is the binding config, which changes only by a rebind (a Chronolog authority act). Rules:
+
+1. **Per-fact folding in authored order.** Facts are folded one at a time in `(authorTime, factId)` order, as Chronolog's fold does. At `a20f857a` the page-log fold caps every fact at 1,000,000 fuel; the binding's `maxFuel` bounds CRL statement fuel inside it. The tables' `chronolog:prolly` calls cost 50 fuel for an escrow funding and 44 for its release (`conformance/prolly-parity.test.ts`). `LedgerSession` binds `predicates: 'reference'`: under the fold's cost schedule (`DEFAULT_COST_SCHEDULE.wasmOps = 1`) each wasm instruction costs one fuel, and the escrow predicate takes 2,456,702 (Init), 2,384,376 (Release) and 2,369,796 (Refund) instructions of the pinned interpreter (`CRL_INTERPRETER_SHA256` `f4cb3a9f…`; `conformance/transition-parity.test.ts`): TODO(upstream), `reducer.ts`. A multi-resource transaction is one fact with several parts ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)), so its atomicity comes from the fact: a payout's `effects` release is a second part of the same fact.
+2. **Authored clock.** `effectiveTimeMs = tx.authorTimestampMs`, bounded by anchor finality (§1.1 rule 3).
+
+### 2.1 The three frontiers
+
+The page-log flow builds none of the frontier types below. They exist in `packages/core` for the evidence framework: `ClaimBundle.coverage` and `.execution` ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md)), the certified-export verifier `verifyCertifiedExport` (evidence only; the reducer refuses export refs), and golden vector GV-18. In every frontier, `domainStateRoot` is the ledger state commitment: the root of the ledger's tables tree ([Spec 05 §2.3](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). The page-log validity-proof binding (`ledgerStepBinding`, `packages/runtime/src/proof-backend.ts`) uses its own input hash, `prefixedHash('chronolog-ledger/step-input/v2', encodeLedgerCbor([cut, factId, txId, preStateDigest]))`, and an `ExecutionFrontier` whose `domainStateRoot` is the statement's `postStateDigest`, the post-state tables root.
+
+Each domain `d` has three frontiers that advance independently:
+
+```mermaid
+flowchart LR
+    CL["Chronolog page log<br/>(authored order, anchor finality)"] --> IF["1. InputFrontier(d)<br/>input cut<br/>(no execution claim)"]
+    IF -->|"Chronolog's fold<br/>(pinned programs)"| EF["2. ExecutionFrontier(d)<br/>[inputFrontierHash, domainStateRoot, statementFuelUsed]<br/>(no local diagnostics)"]
+    IF -->|"bft-qc commit QC"| CF["3. CertifiedFrontier(d)<br/>portable evidence<br/>(lagging execution binds its own InputFrontier)"]
+    EF -->|"replay / execution QC /<br/>registered proof verifier"| CF
+    CF --> CB["ClaimBundle -&gt; VerifiedClaim -&gt; AcceptancePolicy"]
+```
+
+### 2.2 `InputFrontier`
+
+`InputFrontier` is a tagged union. It commits to the input cut of domain `d`, its authority link, its dependency cut, and whether the environment is closed. Provisional state has its own variant; there is no `-1` sentinel. A page log produces one settled input: the final cut, carried as Chronolog's finality certificate.
 
 ```ts
-/**
- * Authenticated cut of the dedicated `authority` domain (CR-2, P0.3).
- * Authenticates authority EXECUTION (`authorityRoot`), not merely an input statement hash.
- */
-export interface VerifiedAuthorityCut {
-  readonly authorityHeight: U64
-  readonly authorityStatementHash: Digest32
-  /** Verified `domainStateRoot` of the `authority` domain after executing through `authorityHeight`. */
-  readonly authorityRoot: Digest32
-  /** Consensus/notary timestamp of `authorityHeight` (used unconditionally for `maxLinkLagMs` checks). */
-  readonly authorityTimeMs: U64
-  /** How this replica authenticated `authorityRoot` (propagated into ClaimBundle/VerifiedClaim). */
-  readonly authorityAssurance:
-    | 'local-replay'
-    | 'checkpoint-trusted'
-    | 'committee-exec-cert'
-    | 'validity-proof'
-}
-
-/** Committed read-only cross-domain / foreign cut dependencies referenced by an input cut. */
+/** Read-only cross-domain and foreign dependencies of an input cut, pinned by digest. */
 export interface CommittedDependencyLinks {
-  readonly localViews?: Readonly<Record<string, { readonly height: U64; readonly viewRoot: Digest32 }>>
+  readonly localViews?: Readonly<Record<string, { readonly throughMs: U64; readonly viewRoot: Digest32 }>>
   readonly foreignImports?: Readonly<Record<string, {
     readonly logId: Digest32
     readonly domainId: string
-    readonly height: U64
+    readonly finalThroughMs: U64
     readonly statementHash: Digest32
     readonly domainStateRoot: Digest32
   }>>
 }
 
-/** Verified notary receipt-time cut (for page logs / open notary domains; never a committee height). */
-export interface VerifiedNotaryCut {
-  readonly kind: 'notary-cut'
-  readonly logId: Digest32
-  readonly domainId: string
-  readonly notaryId: PrincipalId
-  readonly receiptWatermarkMs: U64
-  /** Explicit authored-time horizon closed by policy, or null if only receipt arrival is watermarked. */
-  readonly authoredThroughMs: U64 | null
-  readonly statementHash: Digest32
-  readonly predecessorHash: Digest32 | null
-  readonly orderedFacts: readonly VerifiedFact[]
-  readonly authorityCut: VerifiedAuthorityCut
-  readonly dependencies: CommittedDependencyLinks
-}
-
-/** Verified committee / sequencer settled batch (consumed atomically by DomainFoldEngine). */
-export interface VerifiedSettlementBatch {
-  readonly kind: 'settlement-batch'
-  readonly logId: Digest32
-  readonly domainId: string
-  readonly contractHash: Digest32
-  readonly epoch: U64
-  readonly height: U64
-  readonly statementHash: Digest32
-  readonly predecessorHash: Digest32 | null
-  readonly orderedFacts: readonly VerifiedFact[]
-  /** Consensus-anchored monotonic batch time; sole source of `effectiveTimeMs` in `'settled-sequence'`. */
-  readonly effectiveTimeMs: U64
-  /** Authored-time horizon (`null` mandatory in `'settled-sequence'`; optional in `'authored-crdt'`). */
-  readonly authoredThroughMs: U64 | null
-  readonly authorityCut: VerifiedAuthorityCut
-  readonly dependencies: CommittedDependencyLinks
-}
-
-/** Local unsubmitted / unsettled overlay layered over an optional verified base frontier. */
-export interface ProvisionalOverlay {
-  readonly kind: 'provisional-overlay'
-  readonly logId: Digest32
-  readonly domainId: string
-  /** Hash of the verified InputFrontier this overlay extends, or null if purely local from genesis. */
-  readonly baseFrontierHash: Digest32 | null
-  readonly overlayFacts: readonly VerifiedFact[]
-  /** Local host wall-clock fallback strictly for provisional null-authorTime sorting (§3.1). */
-  readonly provisionalObservedAtMs: U64
-  readonly authorityCut: VerifiedAuthorityCut
-  readonly dependencies: CommittedDependencyLinks
-}
-
-export type VerifiedDomainInput =
-  | VerifiedNotaryCut
-  | VerifiedSettlementBatch
-  | ProvisionalOverlay
-```
-
-**Mandatory upstream refactors enforced by this boundary (`CR-4`, `P0.3`):**
-
-1. **Batch-atomic folding:** `DomainFoldEngine.applyInput(input: VerifiedDomainInput)` folds the entire `VerifiedSettlementBatch.orderedFacts` atomically inside one statement fuel scope (`perStatementMaxFuel`). Calling the fold engine one fact at a time for a settled batch is forbidden.
-2. **Mode-pinned clock:** In `'settled-sequence'`, `DomainFoldEngine` sets `effectiveTimeMs = batch.effectiveTimeMs` (fixing [`domain-fold.ts:721`](file:///home/werg/chronolog/packages/kernel/src/domain-fold.ts#L721)).
-3. **No retroactive withdrawals over settled prefixes:** [`log-session.ts:1819–1820`](file:///home/werg/chronolog/packages/peer-session/src/log-session.ts#L1819-L1820) MUST NOT apply later withdrawals retroactively to settled heights of `'settled-sequence'` domains (`WITHDRAWAL_SETTLED_PREFIX_FORBIDDEN`).
-4. **Retirement of legacy `'order-program'`:** `'order-program'` ([`consensus-state.ts:18`](file:///home/werg/chronolog/packages/kernel/src/consensus-state.ts#L18)) is explicitly **retired** under `CR-4`. Domains select from `DomainOrderingMode` (§3).
-
----
-
-### 2.1 Overview of the Three Independently Advancing Frontiers
-
-To eliminate ambiguity about what consensus signs, what reducers produce, and what light clients or peer logs verify, `@chronolog/kernel` separates every domain `d` into **three canonical, independently advancing frontiers**:
-
-```mermaid
-flowchart LR
-    VDI["VerifiedDomainInput<br/>(NotaryCut | SettlementBatch | Overlay)"] --> IF["1. InputFrontier(d)<br/>Tagged authenticated cut<br/>(zero execution claim)"]
-    IF -->|"DomainFoldEngine<br/>(pinned programs + VerifiedAuthorityCut)"| EF["2. ExecutionFrontier(d)<br/>[inputFrontierHash, domainStateRoot, statementFuelUsed]<br/>(zero local diagnostics)"]
-    IF -->|"Quorum cert / Notary stmt /<br/>Fenced handoff chain (CR-7)"| CF["3. CertifiedFrontier(d)<br/>Portable cryptographic evidence<br/>(lagging exec binds its own InputFrontier + ancestry)"]
-    EF -->|"Replay witness / Checkpoint v3 /<br/>Committee exec cert / ProofBackend (CR-8)"| CF
-    CF --> CB["ClaimBundle -&gt; VerifiedClaim -&gt; AcceptancePolicy (CR-5)"]
-```
-
----
-
-### 2.2 `InputFrontier` — Tagged Authenticated Input Cuts (Zero Execution Claim, Zero `-1` Sentinel) (`P0.1`, `P0.2`)
-
-`InputFrontier` is a **discriminated tagged union** committing strictly to the authenticated input cut of domain `d`, its exact authenticated authority link, its committed dependency cut, and whether the execution environment is closed. Provisional state is represented by its own variant (`ProvisionalOverlayInput`)—**never** by a negative sentinel height such as `-1`.
-
-```ts
-/** Committed link to the `authority` domain (binds both statement hash and executed authorityRoot). */
+/** A provisional overlay's link to the authority domain at its final cut. */
 export interface CommittedAuthorityLink {
-  readonly authorityHeight: U64
+  /** The authority domain's final cut (author-time ms). */
+  readonly authorityCutMs: U64
   readonly authorityStatementHash: Digest32
-  /** Canonical `domainStateRoot` of `authority` at `authorityHeight` (authenticated execution!). */
   readonly authorityRoot: Digest32
 }
 
-/** Variant 1: Unsettled local / provisional overlay (no settled height). */
+/** A final cut's link: the authority domain's final cut it is authorized against, and the authority state there.
+ *  The authority statement is not stored: it is `certificate.authority`. */
+export interface FinalCutAuthorityLink {
+  readonly authorityCutMs: U64
+  readonly authorityRoot: Digest32
+}
+
+/** Variant 1: local provisional overlay. */
 export interface ProvisionalOverlayInput {
   readonly kind: 'provisional-overlay'
   readonly logId: Digest32
   readonly domainId: string
   readonly orderingMode: 'authored-crdt' | 'settled-sequence'
-  /** Canonical hash of the settled/notary InputFrontier extended by this overlay, or null. */
+  /** Hash of the InputFrontier this overlay extends, or null. */
   readonly baseFrontierHash: Digest32 | null
-  /** Canonical Merkle root over the overlay fact set / sequence. */
   readonly inputCommitment: Digest32
-  /** Total signed facts covered through this frontier (including rejected facts). */
+  /** Signed facts covered through this frontier, rejected facts included. */
   readonly factCount: U64
   readonly authorityLink: CommittedAuthorityLink
   readonly dependencies: CommittedDependencyLinks
-  /** True iff the domain forbids ambient external reads outside declared dependencies. */
+  /** True iff the domain forbids ambient reads outside declared dependencies. */
   readonly closedEnvironment: boolean
 }
 
-/** Variant 2: Authenticated notary receipt-time cut (page logs / open notary; never a committee height). */
-export interface NotaryCutInput {
-  readonly kind: 'notary-cut'
+/** Variant 2: a domain's final cut, as Chronolog's finality certificate states it. */
+export interface FinalCutInput {
+  readonly kind: 'final-cut'
   readonly logId: Digest32
   readonly domainId: string
   readonly orderingMode: 'authored-crdt' | 'settled-sequence'
-  readonly notaryId: PrincipalId
-  /** Notary receipt-time watermark (closes receipt arrival, NOT authored-time prefixes!). */
-  readonly receiptWatermarkMs: U64
-  /** Explicit authored-time horizon closed by policy, or null if authored horizon is open. */
-  readonly authoredThroughMs: U64 | null
-  readonly statementHash: Digest32
-  readonly predecessorHash: Digest32 | null
-  /** Canonical commitment to the notary-admitted fact set (authored-crdt) or arrival sequence. */
-  readonly inputCommitment: Digest32
-  readonly factCount: U64
-  readonly authorityLink: CommittedAuthorityLink
+  readonly contractHash: Digest32 | null
+  /** `chronolog-finality-certificate/v1`, validated by the vendored codec. */
+  readonly certificate: FinalityCertificate
+  readonly authorityLink: FinalCutAuthorityLink
   readonly dependencies: CommittedDependencyLinks
   readonly closedEnvironment: boolean
 }
 
-/** Variant 3: Authenticated sequencer / CFT / BFT committee batch cut. */
-export interface SettlementBatchInput {
-  readonly kind: 'settlement-batch'
-  readonly logId: Digest32
-  readonly domainId: string
-  readonly orderingMode: 'authored-crdt' | 'settled-sequence'
-  readonly contractHash: Digest32
-  readonly epoch: U64
-  /** Unsigned monotonic settled height (0n, 1n, 2n, ...). */
-  readonly height: U64
-  readonly statementHash: Digest32
-  readonly predecessorHash: Digest32 | null
-  /** Ordered batch commitment (hash-chain / Merkle list over exact `(height, batchIndex) -> factId`). */
-  readonly inputCommitment: Digest32
-  readonly factCount: U64
-  /** Monotonic consensus-anchored batch time (`effectiveTimeMs` in `'settled-sequence'`). */
-  readonly effectiveTimeMs: U64
-  /** Authored-time horizon closed by this height (meaningful only in `'authored-crdt'`; MUST be null in `'settled-sequence'`). */
-  readonly throughMs: U64 | null
-  readonly authorityLink: CommittedAuthorityLink
-  readonly dependencies: CommittedDependencyLinks
-  readonly closedEnvironment: boolean
-}
+export type InputFrontier = ProvisionalOverlayInput | FinalCutInput
 
-/**
- * Variant 4: RESERVED / INACTIVE in PR-A and Phases 0–4 (P0.9).
- * Cannot be constructed or accepted until all 8 qualification gates in §3.3 pass.
- */
-export interface CausalObjectCutInput {
-  readonly kind: 'causal-object-cut'
-  readonly status: 'reserved-inactive'
-  readonly logId: Digest32
-  readonly domainId: string
-  readonly orderingMode: 'causal-object'
-  readonly epoch: U64
-  readonly sharedHeight: U64 | null
-  readonly causalFrontierRoot: Digest32
-  readonly factCount: U64
-  readonly authorityLink: CommittedAuthorityLink
-  readonly dependencies: CommittedDependencyLinks
-  readonly closedEnvironment: boolean
-}
-
-export type InputFrontier =
-  | ProvisionalOverlayInput
-  | NotaryCutInput
-  | SettlementBatchInput
-  | CausalObjectCutInput
+export type DomainOrderingMode = 'authored-crdt' | 'settled-sequence'
 ```
 
-**Normative canonical identity ([Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md)):**
+`orderingMode` uses `DomainOrderingMode` names. The domain declaration names lanes with `OrderingLane` (`'authored-order' | 'settled-sequence'`, `packages/core/src/domains.ts`; [Spec 00 §3.1](00-CHRONOLOG-REFACTORS.md)): `'authored-crdt'` is the frontier name for the `'authored-order'` lane.
 
-```text
-inputFrontierHash = hashDomain('inputFrontier', encodeLedgerCbor(inputFrontier))
-```
+**The finality certificate.** `FinalityCertificate` (`chronolog-finality-certificate/v1`, Chronolog `packages/peer-session/src/finality-certificate.ts` at `542bbc31`, not yet on main) carries the genesis, the domain, the authority domain's certificate ref (`authority`, null only for the authority domain itself), the cut, the binding segments, evidence refs, the held facts (a prolly map), `start` (null from the genesis), `decided.accepted` and `decided.refused` (prolly sets of fact ids, with counts) and `end.verifierStateRoot`. The ledger vendors the whole file, verifier included (`verifyFinalityCertificate`), into `packages/core/src/chronolog-finality/finality-certificate.ts`, byte-identical from its format constant on (`conformance/chronolog-main-parity.test.ts`): TODO(upstream: finality certificate on main and exported from `@chronolog/peer-session`). `finalCutOf` (`packages/core/src/final-cut.ts`) derives every other value of the final cut from the certificate; none is stored in the input:
 
-where `'inputFrontier'` is registered in [`packages/canonical/src/hash.ts`](file:///home/werg/chronolog/packages/canonical/src/hash.ts) with domain tag `'chronolog/input-frontier/v1'` (`SHA-256(uint32be(len) || utf8(tag) || 0x00 || payload)`).
+| `FinalCut` field | Source |
+|---|---|
+| `finalThroughMs` | `certificate.cut.finalThroughMs`; a cut of another lane throws `TypeError('final-cut:lane')` |
+| `inputCommitment` | the 32 bytes of `certificate.decided.accepted` |
+| `factCount` | `certificate.decided.count.accepted` |
+| `statementHash` | `finalityCertificateRef(certificate)` as 32 bytes (`certificateRefBytes`) |
+| `predecessorHash` | `certificate.start.verifierStateRoot` as 32 bytes, or null when `start` is null |
+| `authorityStatementHash` | `certificate.authority` as 32 bytes, or null for the authority domain's own certificate |
 
-**Progress rule:** `InputFrontier` advances when `DomainSettlementTracker.applyStatement()` accepts a verified settlement statement, when a verified notary cut is accepted, or (for `ProvisionalOverlayInput`) when local unsettled facts are staged.
+`authorityLink` is not derived: it carries `authorityCutMs` and `authorityRoot`. `verifyFinalCuts(inputs, cas)` runs `verifyFinalityCertificate` on each input's certificate over the CAS and returns, by certificate ref, the log id its genesis names, the domain, the verdict and the authority certificate's cut. `verifyCertifiedExport` refuses a final cut whose certificate is not in that result with the same `logId`, `domainId` and `authorityCutMs` (`export:invalid_claim_bundle`); for the authority domain's own certificate the authority cut is its own cut. Nothing checks `authorityRoot` against authority state (§4.2).
 
----
+**`inputFrontierHash`.** `hashDomain('inputFrontier', encodeLedgerCbor(encodeInputFrontier(f)))`, tag `chronolog/input-frontier/v1` (`types.ts`). A `provisional-overlay` input encodes as the map of its fields. A `final-cut` input encodes as a 9-element array:
 
-### 2.3 `DomainHeader` & `ExecutionFrontier` — Single Canonical Domain Commitment (Zero Diagnostics) (`P0.1`, `P0.2`, `CR-2`, `CR-3`)
+| # | Element | CBOR |
+|---|---|---|
+| 1 | `'final-cut'` | text |
+| 2 | `logId` | bstr(32) |
+| 3 | `domainId` | text |
+| 4 | `orderingMode` | text |
+| 5 | `contractHash` | bstr(32) or null |
+| 6 | certificate ref: `certificateRefBytes(certificate)` | bstr(32) |
+| 7 | `{ authorityCutMs, authorityRoot }` | map: uint, bstr(32) |
+| 8 | `dependencies` | map; `localViews` and `foreignImports` appear only when present, so `{}` is the empty map |
+| 9 | `closedEnvironment` | bool |
 
-Every piece of state affecting future execution of domain `d` has **exactly one canonical commitment**: `DomainHeader`, encoded as a canonical 9-element Strict Ledger CBOR array (where canonical empty `@chronolog/prolly` roots are encoded as CBOR `null`, never empty byte strings):
+The certificate enters the hash only through its ref, so Lean treats the ref as an opaque 32-byte input and never encodes a certificate. The input carries no predecessor, cut, commitment or count. A bft-qc `CommitSignable` over a final cut takes `finalThroughMs`, `statementHash` and `predecessorHash` from `finalCutOf` (`verifyInputQC`, `evidence.ts`), with `inputFrontierHash` as above; an input with a null `contractHash` has no commit QC (`qc:context_mismatch`).
+
+### 2.3 `ExecutionFrontier`
+
+`ExecutionFrontier` is a 3-element array: the input cut, the resulting ledger state commitment, and the fold's fuel count. `domainStateRoot` is the root of the ledger's tables tree after the fold, the 32 bytes of its root header's CAS hash ([Spec 05 §2.3](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). There is no domain header: Chronolog's checkpoint `stateRoot` commits the ledger topic's JSON, which names the tables root.
 
 ```ts
-/**
- * Canonical 9-element CBOR array committing every execution-relevant component of domain `d`.
- * Wire encoding: encodeLedgerCbor([
- *   logId, domainId, paramsRoot, topicsRoot, prefixBindingsRoot,
- *   headsRoot, sealsRoot, requestRoot, receiptsRoot
- * ])
- */
-export interface DomainHeader {
-  readonly logId: Digest32
-  readonly domainId: string
-  /** Canonical commitment to immutable/governed domain execution parameters & active contract config. */
-  readonly paramsRoot: Digest32 | null
-  /**
-   * `@chronolog/prolly` root over `topic -> TopicStateCommitment`.
-   * - Ordinary reducer/SQL topics commit `[programHash, stateRoot]`.
-   * - Ledger domains store their typed `LedgerTopicState` (owned by Spec 03:
-   *   `[objectsRoot, consumedRoot, resourceDefinitionsRoot, supplyRoot, allowancesRoot, mintedNftsRoot]`,
-   *   hashed via registered `hashDomain('ledgerTopic', encodeLedgerCbor(ledgerTopicState))`)
-   *   directly inside `topicsRoot` under the ledger topic key.
-   * There is ONE unified domain commitment structure across Specs 01, 02, 03, 05, and 06.
-   */
-  readonly topicsRoot: Digest32 | null
-  /** Canonical `@chronolog/prolly` root over dynamic topic prefix bindings. */
-  readonly prefixBindingsRoot: Digest32 | null
-  /**
-   * Canonical commitment to `DomainFoldHeads`:
-   *   headsRoot = hash of `[topicLastOpsRoot, authorLastOpsRoot]`
-   * where:
-   *   - `topicLastOpsRoot`: `@chronolog/prolly` root over `topic -> lastAcceptedFactId`
-   *   - `authorLastOpsRoot`: `@chronolog/prolly` root over 32-byte `principalId -> [factId, effectiveTimeMs]`
-   *     (CR-3: 32-byte principalId, 61x smaller than raw 1,952-byte ML-DSA-65 pubkeys).
-   */
-  readonly headsRoot: Digest32 | null
-  /** Canonical `@chronolog/prolly` root of active monotonic path seals in domain `d`. */
-  readonly sealsRoot: Digest32 | null
-  /** Canonical `@chronolog/prolly` root of command/request idempotency & deduplication records. */
-  readonly requestRoot: Digest32 | null
-  /** Canonical `@chronolog/prolly` root of deterministic receipts & authenticated effect outbox records. */
-  readonly receiptsRoot: Digest32 | null
-}
-```
-
-**Normative `domainStateRoot` formula ([Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md)):**
-
-```text
-domainStateRoot = hashDomain('domainHeader', encodeLedgerCbor(domainHeader))
-```
-
-where `'domainHeader'` is registered in [`packages/canonical/src/hash.ts`](file:///home/werg/chronolog/packages/canonical/src/hash.ts) with domain tag `'chronolog/domain-header/v1'`.
-
-#### Synchronous Head-Access Seam for `@chronolog/prolly` (`CR-3`, `P0.4`)
-
-Because `@chronolog/prolly` lookups ([`packages/prolly/src/tree.ts`](file:///home/werg/chronolog/packages/prolly/src/tree.ts#L396-L407)) are asynchronous while QuickJS ([`quickjs-sandbox.ts:1571–1596`](file:///home/werg/chronolog/packages/materializer/src/quickjs-sandbox.ts#L1571-L1596)) and SQLite-CAS ([`driver.ts:268–270`](file:///home/werg/chronolog/packages/sqlite-cas/src/driver.ts#L268-L270)) host callbacks are synchronous, `DomainFoldEngine` enforces a deterministic **hydrate-and-interrupt** seam:
-
-1. Capture immutable `headsRoot` (`topicLastOpsRoot`, `authorLastOpsRoot`) before executing a fact.
-2. Pre-hydrate known required keys (target topics, submitting author's 32-byte `principalId`, declared assumption topics) into an in-memory synchronous view preserving `DomainFoldHeads.known` (`unknown` vs. `proven absent`, [`domain-fold.ts:68–81`](file:///home/werg/chronolog/packages/kernel/src/domain-fold.ts#L68-L81)).
-3. Any unhydrated lookup inside a sandbox invocation throws a typed `ProllyMissingNodeInterrupt`; `DomainFoldEngine` catches it, hydrates the missing node via CAS (or converts a missing CAS node into `FoldInterruptedError` per §5.5), and retries deterministically.
-4. Stage head mutations separately and commit the updated `headsRoot` atomically with the fact.
-5. Raw 1,952-byte ML-DSA-65 public keys remain in signed authentication material, `tx.author`, and explicit key-bearing contracts; epoch-scoped pseudonyms on private hidden-sender domains ([`log-session-genesis.ts:29–51`](file:///home/werg/chronolog/packages/peer-session/src/log-session-genesis.ts#L29-L51)) are preserved via scoped authority key directories ([Spec 00 `CR-3`](00-CHRONOLOG-REFACTORS.md)).
-
-#### `ExecutionFrontier` (Zero Local Diagnostics)
-
-`ExecutionFrontier` is a canonical **3-element Strict Ledger CBOR array** committing strictly to the exact input cut, the resulting `domainStateRoot`, and the exact statement-level fuel accounting:
-
-```ts
-/**
- * Canonical 3-element CBOR array:
- *   ExecutionFrontier = [inputFrontierHash, domainStateRoot, statementFuelUsed]
- *
- * ZERO optional local diagnostics: `outcomesRoot` is explicitly EXCLUDED from
- * `ExecutionFrontier` and MUST NEVER enter `executionFrontierHash` (P0.1).
- */
+/** [inputFrontierHash, domainStateRoot, statementFuelUsed]. No local diagnostics. */
 export interface ExecutionFrontier {
-  /** Exact `hashDomain('inputFrontier', encodeLedgerCbor(inputFrontier))` folded to produce this state. */
   readonly inputFrontierHash: Digest32
-  /** Exact `hashDomain('domainHeader', encodeLedgerCbor(domainHeader))`. */
   readonly domainStateRoot: Digest32
-  /** Exact cumulative fuel accounted for the latest settled statement/batch (deterministic under resume). */
   readonly statementFuelUsed: U64
 }
 ```
 
-**Normative `executionFrontierHash` formula ([Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md)):**
-
 ```text
-executionFrontierHash = hashDomain('executionFrontier', encodeLedgerCbor(executionFrontier))
+executionFrontierHash = hashDomain('executionFrontier', encodeLedgerCbor(encodeExecutionFrontier(executionFrontier)))   // tag chronolog/execution-frontier/v1
 ```
 
-where `'executionFrontier'` is registered in [`packages/canonical/src/hash.ts`](file:///home/werg/chronolog/packages/canonical/src/hash.ts) with domain tag `'chronolog/execution-frontier/v1'`.
+**No local diagnostics.** Outcome logs, UI traces and local outcome indices are stored outside the tables tree and `ExecutionFrontier`. Two implementations that compute the same state produce the same `domainStateRoot` and `executionFrontierHash` whether or not they kept diagnostics.
 
-**Local diagnostics exclusion invariant (`P0.1`):** `CommandOutcomeRecord` logs, UI traces, and local outcome indices are strictly non-consensus diagnostics stored outside `DomainHeader` and `ExecutionFrontier`. Two implementations that compute identical application state MUST produce the bit-identical `domainStateRoot` and `executionFrontierHash` regardless of whether either retained diagnostic outcome records.
+**Determinism.** Given the same facts in the same order, the same pinned programs and the same binding config, every Tier-1 runtime computes the same tables root, or Chronolog interrupts the fold on a device fault and computes it once the fault clears (§5.2).
 
-**Determinism invariant:** Given identical `(VerifiedDomainInput, pinnedPrograms, VerifiedAuthorityCut, referencedCasNodes)`, every Tier-1 runtime (Node.js, browser, Cloudflare `workerd`) MUST compute the bit-identical `ExecutionFrontier` (or halt cleanly with `FoldInterruptedError` if a local resource or host service faults — §5.5).
+### 2.4 `CertifiedFrontier`
 
----
-
-### 2.4 `CertifiedFrontier` — Lagging Execution Bound to Its Own Exact `InputFrontier` (`P0.1`)
-
-`CertifiedFrontier` packages portable cryptographic evidence attesting to an `InputFrontier`, an `ExecutionFrontier`, or both.
-
-To fix the unanchored lagging-execution flaw (`P0.1`), **any `CertifiedFrontier` carrying an `executionFrontier` MUST explicitly bind that execution frontier's own exact `executedInputFrontier: InputFrontier`** (such that `hashDomain('inputFrontier', encodeLedgerCbor(executedInputFrontier)) === executionFrontier.inputFrontierHash`). If a separately verified newer input tip (`latestInputTip`, at height `h_in > h_exec`) accompanies a lagging execution certificate, the bundle MUST include an explicit **`tipAncestry`** link authenticating that `executedInputFrontier` is a canonical ancestor of `latestInputTip`:
+`CertifiedFrontier` carries portable evidence for an `InputFrontier`, an `ExecutionFrontier`, or both. A `CertifiedFrontier` that carries an execution frontier also carries that execution's own input frontier, with `inputFrontierHash(executedInputFrontier) === executionFrontier.inputFrontierHash`. If a newer input cut accompanies a lagging execution, `tipAncestry` links the two.
 
 ```ts
 export type InputCertification =
-  | { readonly kind: 'none' }                                     // provisional overlay only
-  | { readonly kind: 'notary-statement'; readonly statementCbor: Uint8Array }
-  | { readonly kind: 'sequencer-statement'; readonly statementCbor: Uint8Array }
-  | {
-      readonly kind: 'committee-quorum'
-      readonly statementCbor: Uint8Array
-      /** Binary CBOR weighted ML-DSA-65 commit QC (CR-7; bitmap lives in QC, never in statement). */
-      readonly quorumCertCbor: Uint8Array
-    }
-  | {
-      /** RESERVED / INACTIVE in PR-A and Phases 0–4 (P0.9). */
-      readonly kind: 'ownership-cert-reserved'
-      readonly status: 'reserved-inactive'
-    }
+  | { readonly kind: 'none' }
+  /** bft-qc evidence: a weighted committee's commit QC over a FinalCutInput's certificate (`verifyInputQC`, Spec 06 §2). */
+  | { readonly kind: 'committee-quorum'; readonly statementCbor: Uint8Array; readonly quorumCertCbor: Uint8Array }
 
 export type ExecutionCertification =
-  | { readonly kind: 'none' }                                     // input settled; execution not yet certified
-  | { readonly kind: 'local-replay'; readonly verifiedAtMs: U64 } // process-local observation only, never portable
+  | { readonly kind: 'none' }
+  | { readonly kind: 'local-replay'; readonly verifiedAtMs: U64 }
+  /** bft-qc evidence: the committee's execution QC over `executionFrontierHash` (Spec 06 §2). */
+  | { readonly kind: 'committee-exec-cert'; readonly executedThroughMs: U64; readonly quorumCertCbor: Uint8Array }
+  /** A proof from a backend in the proof-verifier registry (Spec 00 §3.1). */
   | {
-      readonly kind: 'checkpoint-claim'
-      readonly checkpointFormat: 'chronolog-checkpoint/v3'
-      readonly claimCbor: Uint8Array
-    }
-  | {
-      readonly kind: 'committee-exec-cert'
-      /** Height of `executedInputFrontier` whose execution is attested. */
-      readonly atInputHeight: U64
-      /** Consensus height at which the committee signed this execution attestation (`>= atInputHeight`). */
-      readonly signedAtHeight: U64
-      /** Binary CBOR weighted ML-DSA-65 execution attestation QC (Spec 00 §2.2 `executionAttestationPreimage`). */
-      readonly quorumCertCbor: Uint8Array
-    }
-  | {
-      readonly kind: 'derivation-challengeable'
-      readonly derivationHash: Digest32
-      readonly challengeWindowClosedAtHeight?: U64
-    }
-  | {
-      /** Reserved minimal interface in PR-B; substantive PQ backends qualified in Phase 5 (CR-8). */
       readonly kind: 'validity-proof'
       readonly backendId: string
       readonly relationId: Digest32
@@ -459,583 +237,197 @@ export type ExecutionCertification =
       readonly receiptCbor: Uint8Array
     }
 
-/**
- * Explicit cryptographic ancestry linking a lagging `executedInputFrontier` (h_exec)
- * to a newer `latestInputTip` (h_in > h_exec) in the same domain.
- */
+/** Links a lagging executed cut to a newer input cut of the same domain. */
 export interface InputAncestryProof {
   readonly fromInputFrontierHash: Digest32
   readonly toInputFrontierHash: Digest32
-  /**
-   * Contiguous chain of verified settlement statement headers (plus any governed handoff QCs
-   * across epoch boundaries) connecting `h_exec` to `h_in`, or a succinct ancestry proof.
-   */
   readonly headerChainCbor: readonly Uint8Array[]
 }
 
 export interface CertifiedFrontier {
-  /** Exact InputFrontier authenticated by `inputCert` (the latest known tip if `execution` lags). */
+  /** The InputFrontier `inputCert` authenticates (the latest known cut if execution lags). */
   readonly inputFrontier: InputFrontier
   readonly inputCert: InputCertification
-  /**
-   * Optional certified execution state. When present, MUST carry its OWN exact
-   * `executedInputFrontier` + `executedInputCert` matching `executionFrontier.inputFrontierHash`.
-   */
   readonly execution?: {
     readonly executedInputFrontier: InputFrontier
     readonly executedInputCert: InputCertification
     readonly executionFrontier: ExecutionFrontier
     readonly executionCert: ExecutionCertification
-    /**
-     * Mandatory whenever `executedInputFrontier` differs from top-level `inputFrontier`
-     * (e.g., pipelined `h_exec = 98` accompanied by `h_in = 100`).
-     */
+    /** Required whenever `executedInputFrontier` differs from `inputFrontier`. */
     readonly tipAncestry?: InputAncestryProof
   }
 }
 ```
 
-### 2.5 Asynchronous Progression Rules
+A finality certificate is the input evidence of a `FinalCutInput`. A `committee-quorum` QC is an evidence item about that certificate, not a second cut: its `CommitSignable.finalThroughMs`, `statementHash` and `predecessorHash` are the certificate's (§2.2). `verifyCertifiedExport` (`packages/core/src/evidence.ts`) checks a `CertifiedFrontier` whose coverage is a `FinalCutInput`: both the executed input and the tip must be final cuts whose certificates are in `env.finalCuts` (§2.2) and carry a commit QC. When the tip differs from the executed cut it requires a later tip `finalThroughMs`, a `tipAncestry` whose hashes name both frontiers, and the caller's `env.verifyAncestry`; the verifier does not read `headerChainCbor` itself.
 
-The three frontiers are explicitly permitted to advance at **different rates** without losing cryptographic binding:
+### 2.5 Frontiers advance at different rates
 
-1. **`InputFrontier` ahead of `ExecutionFrontier`:** A replica or light client can verify consensus statements up to height `h_in = 100` while `DomainFoldEngine` is at `h_exec = 98` waiting for a missing CAS content node (`FoldInterruptedError`, §5.5). Its `CertifiedFrontier` carries `inputFrontier` at `100`, `execution.executedInputFrontier` at `98`, `execution.executionFrontier` bound to `hash(executedInputFrontier(98))`, and `execution.tipAncestry` proving `98` is an ancestor of `100`.
-2. **Pipelined state commitments (`signedAtHeight = h`, `atInputHeight = h - 1`) without contradiction:** When a BFT committee executes height `h - 1` asynchronously and signs `ExecutionFrontier(h - 1)` during round `h`, `execution.executedInputFrontier` is explicitly height `h - 1`, `executionCert` carries `{ kind: 'committee-exec-cert', atInputHeight: h - 1, signedAtHeight: h }`, and `tipAncestry` links `h - 1 → h`. There is zero ambiguity between `h - 1` (pipelined commit) and `h` (synchronous commit).
-3. **Checkpoints (`CR-3`) and succinct proofs (`CR-8`) lag behind live folding:** A domain may fold every height locally (`ExecutionFrontier` at `h = 1024`), publish `chronolog-checkpoint/v3` bundles every `N` heights (e.g., `N = 256`), and attach Phase 5 `ProofBackend` validity proofs every epoch (`h = 1000`). Each verifier evaluates the resulting `VerifiedClaim` against its own `AcceptancePolicy` ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md)).
+1. **Input ahead of execution.** A replica can know a domain's final cut `T_in` while its fold is stopped at `T_exec < T_in` by a device fault (§5.2). Evidence for that state carries `inputFrontier` at `T_in`, `execution.executedInputFrontier` at `T_exec`, an `executionFrontier` bound to that input, and `tipAncestry` from `T_exec` to `T_in`.
+2. **Checkpoints and proofs lag live folding.** A domain may fold continuously, publish a checkpoint every so often, and attach validity proofs from a registered backend later still. Each verifier evaluates the resulting `VerifiedClaim` against its own `AcceptancePolicy` ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md)).
 
 ---
 
-## 3. Per-Domain Ordering Modes (`DomainOrderingMode`) (`P0.3`, `P0.9`)
+## 3. Ordering Lanes
 
-Every domain `d` declares one immutable `DomainOrderingMode` in its genesis/domain contract (changing ordering mode requires an explicit governed epoch migration or fork; legacy `'order-program'` from [`consensus-state.ts:18`](file:///home/werg/chronolog/packages/kernel/src/consensus-state.ts#L18) is **retired**):
+A domain's lane comes from its declaration ([Spec 00 §3.1](00-CHRONOLOG-REFACTORS.md)): `'authored-order'` or `'settled-sequence'`. On main every domain is `'authored-order'`. `LedgerSession.open`, when given declarations, refuses one with any other lane (`LANE_UNSUPPORTED`); declarations are optional until Chronolog keeps them on the log's authority domain (TODO(upstream), `ledger-session.ts`).
 
-```ts
-export type DomainOrderingMode =
-  | 'authored-crdt'     // ACTIVE (PR-A, Phases 0–7): collaborative authored chronology with suffix rewind
-  | 'settled-sequence'  // ACTIVE (PR-A, Phases 0–7): batch-atomic sequencer/committee order (zero re-sort)
-  | 'causal-object'     // RESERVED / INACTIVE in PR-A and Phases 0–4 (P0.9; see 8 qualification gates in §3.3)
-```
+### 3.1 `'authored-order'`
 
-### 3.1 `'authored-crdt'` — Authored Chronology with Deterministic Suffix Rewind
+Collaborative documents, notes and chat use this lane, and on main so do economic domains, the authority domain and the effect outbox.
 
-Designed for offline-first collaborative documents, notebooks, comments, and eventually consistent workspaces (replacing legacy `mode: 'order-key'` default and `DomainOrderMode = 'authored'`).
-
-* **Canonical sort key (settled / notary-cut facts):**
-  ```text
-  orderKey(fact) = (fact.authorTime ?? cutTimeMs, principalId, factId)
-  ```
-  where `cutTimeMs` is `batch.effectiveTimeMs` (for `VerifiedSettlementBatch`) or `cut.receiptWatermarkMs` / fact receipt time (for `VerifiedNotaryCut`), `principalId = SHA-256("chronolog/principal/v1" || fact.author)` (32 bytes, `CR-3`), and `factId` is the 32-byte canonical fact digest.
-  * *Genesis identity note (`P0.5`):* Moving from legacy `(time, factId)` to `(time, principalId, factId)` can alter tie-breaking outcomes and changes complete genesis hashes ([`log-session-genesis.ts:54–57`](file:///home/werg/chronolog/packages/peer-session/src/log-session-genesis.ts#L54-L57)); cutover follows the pre-launch reseed / certified migration rules in §5.4.
-* **Handling `authorTime === null` before settlement (`§4.3`):**
-  * While a fact with `authorTime === null` exists only in a `ProvisionalOverlay`, its provisional sort key is `(overlay.provisionalObservedAtMs, principalId, factId)` and its provisional `effectiveTimeMs` is `overlay.provisionalObservedAtMs`.
-  * Such a fact is strictly `provisional` and revisable: as soon as it is admitted into a `VerifiedNotaryCut` or `VerifiedSettlementBatch`, its fallback timestamp rebinds deterministically to the committed cut timestamp (`cutTimeMs`), triggering deterministic suffix rewind if its canonical position shifts.
-* **Effective application time:** `effectiveTimeMs = fact.authorTime ?? cutTimeMs` (for provisional overlays: `fact.authorTime ?? overlay.provisionalObservedAtMs`).
-* **Late-arriving offline edits:** When a fact arrives whose `orderKey` sorts earlier than already-folded provisional or open-horizon facts, `DomainFoldEngine` rewinds only the suffix strictly after `orderKey(fact)` and replays that suffix deterministically.
-* **Receipt closure vs. authored-time closure (NEVER conflate them):**
-  * **Receipt closure (`NotaryCutInput.receiptWatermarkMs`):** Proves which facts the notary *received* through `receiptWatermarkMs`. Because an offline device can still submit a valid fact with `authorTime < receiptWatermarkMs` later, **receipt closure alone NEVER establishes `'prefix'` stability in `'authored-crdt'` mode**!
-  * **Authored-time closure (`authoredThroughMs` / `throughMs`):** Exists ONLY when the domain contract explicitly commits a monotonic authored-time horizon `authoredThroughMs` and rejects late-arriving facts with `(fact.authorTime ?? cutTimeMs) <= tip.authoredThroughMs` deterministically (`AUTHORED_HORIZON_CLOSED`). Only facts at or below a committed, enforced `authoredThroughMs` cannot be rewound by later offline edits.
+* **Sort key** (Chronolog's `compareAuthored`): `orderKey(fact) = (fact.authorTime, factId)`, where `factId = SHA-256(payload ‖ signature)`. The author plays no part. Lean's `authoredOrder` (`formal/lean/ChronologLedger/Frontiers.lean`) uses this key.
+* **Late-arriving facts.** When a fact arrives that sorts before already-folded facts above the final cut, the fold re-runs only the provisional suffix after it. The final prefix is never re-run. A fact authored at or before the cut that the signers did not list in time is refused with code `late` (`refusalOf(factId)`).
+* **Closure.** Seeing or receiving facts closes nothing, because an offline device can still submit a valid fact with an earlier `authorTime`. Receipt alone never gives `'prefix'` stability. Under anchor finality a signer votes `accept` on a fact if it listed it no later than its first statement dated at or after `authorTime + slackMs`, and `veto` if that statement exists without the listing. On main a fact is accepted once `q` signers accept and refused (`late`) once `n − q + 1` veto, and decisions never change. The final cut `finalThroughMs` stops before the first undecided fact. On main it can move back: a listing of a fact the replica does not hold blocks the cut until the fact is fetched, even when the fact is already refused (§6.2). The ledger does not ratchet the cut itself; `readFinal` returns whatever `queryFinal` reports. With finality `none` nothing closes and the domain stays provisional.
 * **Stability ceiling:**
-  * `'provisional'` if unsettled (`ProvisionalOverlay`), or `authoredThroughMs === null`, or `(fact.authorTime ?? cutTimeMs) > authoredThroughMs`.
-  * `'membership'` if settled/notary-cut and `(fact.authorTime ?? cutTimeMs) <= authoredThroughMs`, while execution is unverified or `closedEnvironment` dependencies are unsettled.
-  * `'prefix'` ONLY once settled, `(fact.authorTime ?? cutTimeMs) <= authoredThroughMs` under an enforced authored horizon, computation is verified, and all required `closedEnvironment` dependencies are settled and verified.
+  * `'provisional'` if the fact is not final, the finality is `none`, or `authorTime > finalThroughMs`;
+  * `'membership'` if it is accepted at or below `finalThroughMs` while execution is unverified or `closedEnvironment` dependencies are not final;
+  * `'prefix'` only once it is accepted at or below `finalThroughMs`, its computation is verified, and every required `closedEnvironment` dependency is final and verified.
+* **Economic domains.** A ledger result counts once it is final: `queryFinal` returns `{kind: 'final', ...}` or `factStatus` reports the fact final. A replica runs the same facts provisionally, so a user sees a transfer or escrow step at once; finality confirms or refuses it later, and nothing in a normal path waits. With finality `none` no settlement or certified export is possible. The ledger's authority is the binding config (§2.0); Chronolog's authority domain decides who may rebind it.
+
+### 3.2 `'settled-sequence'` (not on main)
+
+In this lane, order comes from evidence: a sequencer's signed batch or a committee certificate that orders a batch of fact ids at a height. The settled prefix is the concatenation of certified batches `1..H`, in certificate order. Nothing at or below `H` is reordered or dropped. Local writes still apply at once as a provisional tail in authored order, and a fact authored more than the declared window before the batch time is refused (`late`). A batch is an order, not a transaction: reducers see facts one at a time. Main does not have the lane ([Spec 00 §5.1](00-CHRONOLOG-REFACTORS.md), ask 5), so the ledger declares no `'settled-sequence'` domain and `LedgerSession` refuses a declaration of one (`LANE_UNSUPPORTED`).
+
+### 3.3 Lane comparison
+
+| Property | `'authored-order'` (main) | `'settled-sequence'` (not on main) |
+|---|---|---|
+| **Order** | `(authorTime, factId)` | certificate order through `H`, then the authored-order tail |
+| **Finality** | final cut `finalThroughMs` from `decideDomain` | settled height `H` from the bound verifier |
+| **Late-authored offline fact** | shown at once; refused (`late`) if not listed within `slackMs`, otherwise folded at its authored position | refused (`late`) outside the batch-time window |
+| **`effectiveTimeMs`** | `authorTime`, bounded by `slackMs` | `authorTime`, bounded by the window |
+| **Re-runs final facts?** | never; provisional suffix only | never; provisional tail only |
+| **Workloads** | collaboration, authority, resource ledgers, escrows, effect outbox | sequenced or committee-ordered domains once upstream ships the lane |
 
 ---
 
-### 3.2 `'settled-sequence'` — Batch-Atomic Sequencer / Committee Order (Zero Re-Sort) (`P0.3`)
+## 4. Domain Isolation and Authority
 
-Designed for ordered resource ledgers, escrows, contested shared objects, auctions, order books, authority domains, and durable effect release (active lane for **all** owned and shared economic resources in Phases 0–4).
+### 4.1 Domain as the execution and commitment boundary
 
-* **Batch-atomic canonical execution order:**
-  * `DomainFoldEngine` consumes a `VerifiedSettlementBatch` **atomically** in exact committed sequence `(height, batchIndex)` for `batchIndex = 0 .. orderedFacts.length - 1`.
-  * **Zero chronological re-sort:** `DomainFoldEngine` NEVER re-sorts batch facts by `authorTime` or `factId`. `SettlementBatchInput.inputCommitment` commits to the ordered sequence (not an unordered set).
-  * **Zero authored-time exclusion:** A fact authored offline at `authorTime = T_old` and admitted into batch `h` is ALWAYS executed at `(h, batchIndex)`. In `'settled-sequence'`, `throughMs` MUST be `null` (rejected with `SETTLED_SEQUENCE_FORBIDS_THROUGH_MS` if non-null).
-* **Batch-wide statement fuel (`perStatementMaxFuel`, `P0.3`):**
-  * A single cumulative `perStatementMaxFuel: U64` budget governs the entire `VerifiedSettlementBatch` across all `orderedFacts[0 .. k-1]` (fixing the singleton-call reset bug in [`log-session.ts:2250–2296`](file:///home/werg/chronolog/packages/peer-session/src/log-session.ts#L2250-L2296) and [`domain-fold.ts:825–844`](file:///home/werg/chronolog/packages/kernel/src/domain-fold.ts#L825-L844)).
-  * If fact `i` exhausts the remaining batch budget, fact `i` deterministically rolls back its staged mutations, commits a deterministic fuel-exhaustion outcome (`STATEMENT_GAS_LIMIT_EXCEEDED`), and preserves exact fuel accounting across any mid-batch `FoldInterruptedError` resume (§5.5).
-* **Committed effective application time (`P0.3`):**
-  * Strictly `effectiveTimeMs = batch.effectiveTimeMs` (the consensus/sequencer-anchored timestamp of height `h`), enforcing monotonic non-decreasing progression: `batch[h].effectiveTimeMs >= batch[h - 1].effectiveTimeMs`.
-  * `DomainFoldEngine` MUST ignore `fact.authorTime` when setting `effectiveTimeMs` in `'settled-sequence'` mode (fixing [`domain-fold.ts:721`](file:///home/werg/chronolog/packages/kernel/src/domain-fold.ts#L721)).
-  * `fact.authorTime` remains non-authoritative metadata only and MUST NEVER govern economic deadlines, escrow expiries, or timelocks.
-* **Authenticated authority association & withdrawal ban (`P0.3`):**
-  * Every batch executes strictly against its authenticated `batch.authorityCut` (`VerifiedAuthorityCut` authenticating `authorityRoot` at `authorityHeight`, §4.2).
-  * Retroactive application of later authority withdrawals across settled heights ([`log-session.ts:1819–1820`](file:///home/werg/chronolog/packages/peer-session/src/log-session.ts#L1819-L1820)) is **strictly forbidden** (`WITHDRAWAL_SETTLED_PREFIX_FORBIDDEN`).
-* **Rewinds:** **Zero rewinds** of settled heights during normal operation. On protected economic profiles (`prefixProtection: 'all-certified-prefixes'`, §5.1), **no** takeover may rewrite any certified height.
-* **Stability ceiling:** Reaches `'prefix'` immediately at height `h` once `InputFrontier(h)` is accepted, `ExecutionFrontier(h)` is computed/verified, and `closedEnvironment` dependencies are satisfied—with zero authored-watermark lag.
+1. **Disjoint folds.** Every domain of a page log (the authority domain, a document domain such as `collab`, the ledger domain, or an encrypted key-group domain) has its own fold and its own final cut.
+2. **Single-domain writes.** A fact writes topics of one domain; Chronolog refuses one whose parts touch topics of more than one domain (`CROSS_DOMAIN_WRITE`).
+3. **Read isolation.** A non-default domain reads only its own topics; an ambient read of another domain raises Chronolog's `FlowRuleViolationError`. Cross-domain reliance is explicit and pinned by digest inside the fact payload (for example `agreementDigest`, §4.3).
 
----
+### 4.2 Authority
 
-### 3.3 `'causal-object'` — Experimental / Reserved / Inactive in PR-A and Phases 0–4 (`P0.9`)
+On a page log the ledger's authority is the binding's signed `LedgerProgramConfig` (§2.0):
 
-> **ACTIVE STATUS: RESERVED / INACTIVE.** In `PR-A` and **Phases 0–4**, `'causal-object'` execution is **disabled**. Any genesis, domain contract, or `InputFrontier` specifying `orderingMode: 'causal-object'` MUST be rejected deterministically with `ORDERING_MODE_INACTIVE`. During Phases 0–4, **both owned and shared resource objects execute exclusively on `'settled-sequence'`**.
+1. **Pinned authority cut.** An intent names `authorityCutMs`, the authority domain's final cut it is authorized against; the kernel refuses it unless it equals the config's `authorityCutMs` (`auth:authority_cut_mismatch`). A signed agreement's `authorityCutMs` is checked the same way. A rebind raises the cut.
+2. **Keys prove themselves.** A signer's principal id is the hash of the ML-DSA-65 key the payload carries, so no key directory is read.
+3. **Revocations and scope caps** come from the config's `revokedPrincipals`, `revokedCaps` and `caps` ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)).
+4. **No retroactive change.** A rebind is a later fact. Chronolog never re-runs the final prefix, so a final fact keeps the outcome it had under the config it was folded with.
 
-#### Why Naive Causal Confluence Is False Under the Current State Model (`P0.9`)
+Authority links (`FinalCutAuthorityLink` on a final cut, `CommittedAuthorityLink` on a provisional overlay, §2.2) appear only in evidence. The integrity check refuses a claim whose subject and coverage name a different `authorityCutMs` or `authorityRoot` (`AUTHORITY_CUT_MISMATCH`); `verifyCertifiedExport` refuses a final cut whose `authorityCutMs` is not its authority certificate's cut, and a subject whose `authorityRoot` differs from a recognized log's `pinnedAuthorityRoot` (`export:invalid_claim_bundle`). Nothing checks `authorityRoot` against the authority domain's state: that needs the shared authority model and domain declarations on the authority domain, both TODO(upstream) ([Spec 00 §5](00-CHRONOLOG-REFACTORS.md), [Spec 03](03-RESOURCES-AND-AUTHORITY.md)).
 
-A naive commutativity claim:
+### 4.3 Collaborative and economic domains together (document-digest invariance)
+
+The Minimal Core demonstration ([Spec 06 §3](06-COMPOSITION-AND-MINIMAL-CORE.md), `examples/escrow-demo`): Alice and Bob draft a purchase agreement, sign the exact agreement terms, fund an escrow bound to them, and keep editing the draft.
 
 ```text
-inputs(T1) ∩ inputs(T2) = ∅  ⟹  apply(apply(S, T1), T2) == apply(apply(S, T2), T1)
-```
-
-is **false** under Chronolog's current domain state model even with history-independent `@chronolog/prolly` trees:
-
-* **Counterexample (shared topic head overwrite):** Let `T1` transfer owned object `A` and `T2` transfer disjoint owned object `B` on the same ledger topic `"coins"`. Executing `[T1, T2]` sets `topicLastOps["coins"] = T2`; executing `[T2, T1]` sets `topicLastOps["coins"] = T1` ([`domain-fold.ts:1010–1012`](file:///home/werg/chronolog/packages/kernel/src/domain-fold.ts#L1010-L1012)). Logical coin balances agree, yet `headsRoot` and `domainStateRoot` diverge! Prolly history independence cannot reconcile two different logical maps.
-* The same order-dependence arises across shared resource supply counters, minted-NFT uniqueness tables, mutable reference reads, deterministic receipt/effect slots, and batch-wide fuel budgets.
-
-#### Eight Mandatory Qualification Gates Before Future Activation (`P0.9`)
-
-`'causal-object'` MUST NOT be activated in any future phase until a dedicated distributed protocol specification and formal verification suite satisfies **all eight gates**:
-
-1. **Complete conflict footprints:** Formal conflict relation covering not only consumed `(objectId, version)` inputs, but also topic/author heads, shared supply counters, NFT uniqueness sets, mutable reference reads, effect/receipt slots, and fuel accounting.
-2. **Unified cross-lane exclusion:** A single exclusion mechanism preventing an owned object `X` from being concurrently consumed by an ownership-certified fast-path transaction and a shared-lane ordered transaction.
-3. **Atomic multi-input locking:** Lock acquisition protocol for multi-input owned transactions that prevents partial-lock deadlocks across validators.
-4. **Progress under split votes:** Liveness mechanism resolving split validator locks caused by an equivocating owner (e.g., 2 of 4 validators lock `A` and 2 lock `B` under threshold 3) without violating safety if a delayed certificate later arrives.
-5. **Safe lock transfer across epochs:** Protocol carrying active object locks, pending certificates, and equivocation evidence safely across committee epoch changes and takeovers.
-6. **Deterministic metadata updates:** Fast-path state commitment design eliminating order-dependent topic heads, author heads, and sequential receipt indices from commuting transitions.
-7. **Explicit certification-time semantics:** Resolution of the circularity where validators must evaluate time-dependent predicates before an ownership certificate's timestamp exists.
-8. **Separation of per-object closure from global state-root certification:** Exact definition of how per-object certified causal closures compose with global `DomainHeader` / `ExecutionFrontier` commitments without forcing sequential global state roots on the fast path.
-
----
-
-### 3.4 Mode Comparison Matrix
-
-| Property | `'authored-crdt'` (**Active**) | `'settled-sequence'` (**Active**) | `'causal-object'` (**Reserved / Inactive in PR-A & Phases 0–4**) |
-|---|---|---|---|
-| **Status in Phases 0–4** | Active | Active (all economic ledgers & authority) | **Disabled (`ORDERING_MODE_INACTIVE`)** pending 8 gates (§3.3) |
-| **Canonical Order** | `(authorTime ?? cutTimeMs, principalId, factId)` | Exact `(height, batchIndex)` (batch-atomic) | Future: causal DAG for `owned`; ordered lane for `shared` |
-| **Null `authorTime` before settlement** | Provisional fallback `(provisionalObservedAtMs, principalId, factId)`; rebinds on settlement | Not used for order or time | Pending Gate 7 |
-| **Uses `authoredThroughMs` watermark?** | Optional (required for `'prefix'` stability; distinct from `receiptWatermarkMs`) | Forbidden (`throughMs === null`) | Pending Gate 7 |
-| **Late-authored offline fact** | Suffix rewind (or rejected if `<= authoredThroughMs`) | **Executed in full** at committed `(h, batchIndex)` | Pending Gates 1–5 |
-| **`effectiveTimeMs`** | `fact.authorTime ?? cutTimeMs` | Strictly `batch.effectiveTimeMs` (monotonic) | Pending Gate 7 |
-| **Batch fuel accounting** | Per cut / statement | Shared `perStatementMaxFuel` across full batch | Pending Gate 1 |
-| **Retroactive withdrawals** | Allowed only per policy before closed horizon | **Forbidden** across settled prefix | Pending Gate 1 |
-| **Rewinds settled facts?** | Provisional / open-horizon suffix only | Never on protected economic profiles (§5.1) | Pending Gates 2–5 |
-| **Primary workloads** | Collaborative docs, notes, chat, drafts | Authority, resource ledgers, escrows, auctions, effect outbox | Future high-throughput owned transfers after qualification |
-
----
-
-## 4. Domain Isolation, Authenticated Authority Linking & Co-Settlement (`CR-2`, `P0.3`)
-
-### 4.1 Domain as the Strict Execution & Commitment Boundary
-
-Under `CR-2`, Chronolog retires the legacy flat `'public'` storage partition where all public topics shared one `partitionRoot('public')`. Instead:
-
-1. **Disjoint state commitments:** Every domain `d` (`authority`, `collab`, `resources`, or an encrypted key-group domain) owns an isolated `DomainFoldEngine`, isolated `DomainSettlementTracker`, and independent `DomainHeader` → `domainStateRoot(d)`.
-2. **Single-domain atomic write enforcement:** A `SignedFact` whose command/upgrade parts touch topics belonging to more than one domain is deterministically rejected with `CROSS_DOMAIN_WRITE` ([`domain-fold.ts:689–698`](file:///home/werg/chronolog/packages/kernel/src/domain-fold.ts#L689-L698)).
-3. **Strict read isolation:** A non-default domain `d` can read ONLY its own topics (`FlowRuleViolationError` on any ambient read of another domain, [`domain-fold.ts:889–900`](file:///home/werg/chronolog/packages/kernel/src/domain-fold.ts#L889-L900)). Cross-domain reliance MUST be explicit, immutable, and pinned in `CommittedDependencyLinks` or embedded by canonical cryptographic digest inside the fact payload.
-
-### 4.2 Authenticated Authority Execution Linking & Exact Co-Settlement Semantics (`P0.3`)
-
-Authority and control (`grants`, `bindings`, `seals`, `withdraw`, `fuelBudget`, scoped `principalId -> ML-DSA-65 pubkey` directory) reside exclusively in the dedicated **`authority`** domain (evaluated via `@chronolog/datalog` / `authority-jet.wasm`).
-
-Upstream [`codec.ts:152–184`](file:///home/werg/chronolog/packages/kernel/src/codec.ts#L152-L184) currently links only `authorityStatementHash` (an input statement hash, which does NOT authenticate the resulting authority register state) and [`consensus-state.ts:616–625`](file:///home/werg/chronolog/packages/kernel/src/consensus-state.ts#L616-L625) checks staleness only if a caller happens to pass `linkedAuthorityTimeMs`. Under `CR-2` / `CR-4`, every `InputFrontier` MUST commit `CommittedAuthorityLink` (`{ authorityHeight, authorityStatementHash, authorityRoot }`) and every fold MUST supply an authenticated `VerifiedAuthorityCut` (§2.0):
-
-**Normative verification & execution rules:**
-
-1. **Monotonicity:** Across consecutive heights of domain `d`, `authorityHeight` MUST be monotonically non-decreasing: `stmt[h].authorityLink.authorityHeight >= stmt[h - 1].authorityLink.authorityHeight`.
-2. **Statement AND execution root authentication (`P0.3`):**
-   * `authorityLink.authorityStatementHash` MUST match the verified `authority` domain input statement at `authorityHeight`.
-   * `authorityLink.authorityRoot` MUST match the **verified `domainStateRoot` of `authority`** after executing through `authorityHeight`—authenticated independently by the verifier via `local-replay`, a policy-accepted `chronolog-checkpoint/v3`, a `committee-exec-cert` on `authority`, or a `validity-proof` (`AUTHORITY_EXECUTION_ROOT_MISMATCH` on mismatch; `AUTHORITY_EXECUTION_UNVERIFIED` if absent). An application statement's own claim of `authorityRoot` is NEVER trusted without verifying `authority` execution!
-3. **Mandatory staleness bound (`maxLinkLagMs`):** `DomainSettlementTracker` MUST unconditionally require `authorityCut.authorityTimeMs` and reject any normal statement where `batch.effectiveTimeMs - authorityCut.authorityTimeMs > contract.maxLinkLagMs` with `STATEMENT_LINK_STALE` (eliminating optional caller omission).
-4. **Stratified fold evaluation & withdrawal ban:** When folding batch `h`, `DomainFoldEngine` queries `authority` strictly at `authorityRoot` (`authorityHeight`) ([`domain-fold.ts:711–823`](file:///home/werg/chronolog/packages/kernel/src/domain-fold.ts#L711-L823)). A later authority revocation or grant change at `authorityHeight' > authorityHeight` NEVER retroactively invalidates already-settled heights. On `'settled-sequence'` domains, retroactive `withdraw` application across settled heights ([`log-session.ts:1819–1820`](file:///home/werg/chronolog/packages/peer-session/src/log-session.ts#L1819-L1820)) is forbidden.
-5. **Exact authority link modes (`AuthorityLinkMode`):**
-   * **`'linked'`:** Domain `d` links an independently settled `authority` height whose verified `authorityTimeMs` satisfies `0 <= batch.effectiveTimeMs - authorityTimeMs <= contract.maxLinkLagMs`. Appropriate for collaborative domains and loosely coupled resource domains.
-   * **`'co-settled'`:** Domain `d` and `authority` share **one settlement contract and committee** and advance in **atomic consensus rounds**. Each settled consensus round `r` commits a joint round envelope `(authorityBatch?, domainBatch)` sharing one consensus `effectiveTimeMs`:
-     1. `authorityBatch` (if non-empty) executes **strictly first**, advancing `authorityHeight` to `a_r` and deterministically producing `authorityRoot(a_r)`.
-     2. `domainBatch` executes **strictly second**, pinned to `authorityLink = { authorityHeight: a_r, authorityStatementHash: hash(authorityStmt(a_r)), authorityRoot: authorityRoot(a_r) }`.
-     3. Link lag is identically zero (`maxLinkLagMs === 0n`), and any revocation settled in round `r` takes effect immediately for `domainBatch` in round `r` without affecting rounds `< r`.
-   * **`'co-settled-censorship-resistant'`:** `'co-settled'` under a weighted Byzantine committee (`tendermint-bft`, `3 * quorumWeight > 2 * totalWeight`, `CR-7`) so no single sequencer can censor an authority revocation or freeze prior to settling a competing application batch.
-
-### 4.3 Coexistence of Collaborative and Settled Domains (The Document-Digest Invariance Rule)
-
-Consider the defining Minimal Core demonstration ([Spec 06 §3](06-COMPOSITION-AND-MINIMAL-CORE.md)): Alice and Bob collaboratively draft a purchase agreement offline, sign the exact bilateral agreement terms, fund an escrow bound to that agreement, and later continue editing the draft (including backdated offline edits).
-
-This works identically whether `collab` (`'authored-crdt'`) and `resources` (`'settled-sequence'`) live inside **one log** (sharing one `authority` domain) or across **two sovereign logs** (connected via `CertifiedExport` / `foreignImports`):
-
-```text
-Log L (Single Log Topology — Active Phases 0–4)
- ├── domain: "authority"  ('settled-sequence', BFT / governed)
- │     └── heights a_0, a_1, a_2 ...  (scoped principal directory, grants, seals, bindings)
+Page log L
+ ├── domain "authority"  (Chronolog's: roles, binds, seals)
  │
- ├── domain: "collab"     ('authored-crdt', open/notary, suffix-rewindable)
- │     └── doc_v1 (documentDigest D1) ──[later backdated offline edit]──► doc_v2 (D2)
- │         domainStateRoot('collab') CHANGES on rewind
+ ├── domain "collab"     (authored-order, edits shown at once; final under the owners' anchors)
+ │     └── doc_v1 (documentDigest D1) ──[later edit]──► doc_v2 (D2)
  │
- └── domain: "resources"  ('settled-sequence', weighted BFT committee)
-       └── height h=5 links VerifiedAuthorityCut(a_2, authorityRoot(a_2))
-           Escrow E funded with signed BilateralAgreementCore -> agreementDigest = A1
-           (binding documentDigest = D1, documentRef, participants, terms, target log/domain)
-           domainStateRoot('resources') IS BIT-FOR-BIT INVARIANT to collab edits!
+ └── domain "escrow"     (authored-order, the ledger and effects topics; final under the owners' anchors)
+       └── escrow E funded with a signed BilateralAgreementCore -> agreementDigest = A1
+           (binding documentDigest D1, documentRef, participants, terms, target log/domain)
+           the ledger topic state is unchanged by collab edits
 ```
 
-**Exact Invariance Rule (No Retroactive Contamination):**
+**Invariance rule:**
 
-1. A settled transition in `resources` MUST NEVER take a live/mutable read dependency on a topic inside an `'authored-crdt'` domain.
-2. To bind an economic transition to collaborative content without manufacturing prefix stability for a revisable document (`P0.12`), the funding transition embeds the canonical **`agreementDigest = SHA-256("chronolog-ledger/agreement/v1" || encodeLedgerCbor(BilateralAgreementCore))`** ([Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md)) signed directly by the participating principals—binding the immutable `documentDigest` / `documentRef` of `doc_v1`, participants, target `(logId, domainId)`, asset, terms, and authority cut—OR an explicit `CommittedDependencyLinks` cut referencing a prefix-stable source cut.
-3. Because `DomainHeader('resources')` commits strictly to `resources`'s own `topicsRoot`, `prefixBindingsRoot`, `headsRoot`, `sealsRoot`, `requestRoot`, and `receiptsRoot`, any subsequent or late-arriving offline edit in `collab` (even one backdated before `h = 5` that rewinds `collab` past `doc_v1`) modifies ONLY `domainStateRoot('collab')`.
-4. `InputFrontier('resources', 5)`, `ExecutionFrontier('resources', 5)`, `CertifiedFrontier('resources', 5)`, and the escrow's verification predicate against `agreementDigest` remain **100% bit-for-bit unchanged** (`TS-05`).
-
----
-
-## 5. Recovery Fences, Protected Economic Prefixes, Checkpoint v3 & Fault Isolation
-
-### 5.1 Takeovers, Verifier Clocks, Recovery Fences & Globally Protected Economic Prefixes (`P0.17`)
-
-#### Eliminating Local Dispatch Dependence from Consensus Validity (`P0.17`)
-
-Upstream `DomainSettlementTracker` ([`consensus-state.ts:297–303,477–490`](file:///home/werg/chronolog/packages/kernel/src/consensus-state.ts#L297-L303)) previously protected heights marked via a local `markIrreversibleEffectReleased(height)` call. That design is **unsound** because local dispatch state is not part of consensus:
-
-> **Split-history counterexample (`P0.17`):** Replicas `A` and `B` hold identical settlement histories through height `5`. Replica `A` dispatches an external fulfillment webhook and locally marks height `5` irreversible. Replica `B` does not dispatch webhooks. A governed takeover is proposed from `anchorHeight = 4`. Replica `A` rejects it; Replica `B` accepts it. The two replicas permanently diverge on the canonical settlement history solely because of a local side effect!
-
-**Mandatory fix (`CR-5`, `P0.17`):**
-* **`markIrreversibleEffectReleased` is RETIRED from `DomainSettlementTracker` and MUST NEVER affect settlement or takeover validity.**
-* Local effect delivery tracking ([`effect-delivery.ts:139–175`](file:///home/werg/chronolog/packages/peer-session/src/effect-delivery.ts#L139-L175)) remains strictly local operational state for idempotency and uncertain-outcome handling.
-* Durable application effects MUST be committed deterministically inside `DomainHeader.receiptsRoot` (the authenticated outbox topic/root backed by sealed query-based release per [`effects-program.ts:30–49`](file:///home/werg/chronolog/packages/peer-session/src/effects-program.ts#L30-L49) and [`effect-release.ts:197–240`](file:///home/werg/chronolog/packages/peer-session/src/effect-release.ts#L197-L240)), never left only in an ephemeral in-memory array dropped across checkpoints ([`domain-fold.ts:585–615`](file:///home/werg/chronolog/packages/kernel/src/domain-fold.ts#L585-L615)).
-
-#### Contract-Level Prefix Protection Policy
-
-A domain's `SettlementContract` declares an explicit, immutable-per-epoch `TakeoverClause` whose `prefixProtection` mode is a **global contract property**, identical on every replica:
-
-```ts
-export type PrefixProtectionMode =
-  /** Collaborative / sovereign domains permitting governed or timed standby recovery with recoveryFence. */
-  | 'none'
-  /**
-   * Protected economic profiles (mandatory for resource ledgers & irreversible economic settlement):
-   * ALL certified settlement prefixes are globally protected by contract policy,
-   * timed takeovers are unconditionally forbidden, and epoch handoff requires a unique
-   * authenticated handoff fencing the outgoing authority (or explicit halt / economic migration).
-   */
-  | 'all-certified-prefixes'
-
-export interface TakeoverClause {
-  readonly prefixProtection: PrefixProtectionMode
-  /** Governed recovery signers: principalId -> positive u64 weight (CR-3, CR-7). */
-  readonly governedSigners: ReadonlyMap<string, U64>
-  readonly governedThreshold: U64                         // > 0n, <= sum(governedSigners)
-  /** Allowed ONLY when `prefixProtection === 'none'`; MUST be absent/empty for `'all-certified-prefixes'`. */
-  readonly timedStandbys?: ReadonlySet<string>
-  readonly timedDelayMs?: U64                             // positive integer ms
-}
-```
-
-*(Under `CR-7`, BFT committee signers and thresholds use positive `u64` weights with strict quorum intersection `3 * quorumWeight > 2 * totalWeight`, tested against asymmetric weights `[4, 1, 1, 1]`; Raft retains ordinary majority-by-member CFT semantics.)*
-
-#### Normative Takeover & Handoff Rules
-
-Every takeover or epoch-handoff statement (`stmt.takeover = { kind: 'governed' | 'timed' | 'fenced-handoff', anchorHeight: U64, preTakeoverEpoch: U64, handoffFenceQcCbor?: Uint8Array }`) MUST satisfy all rules in order:
-
-1. **Exact anchor & epoch continuity:**
-   * `stmt.epoch === preTakeoverEpoch + 1n` (`TAKEOVER_INVALID_EPOCH_BUMP`), and `preTakeoverEpoch === contract.epoch` (`TAKEOVER_EPOCH_MISMATCH`).
-   * `stmt.height === anchorHeight + 1n` (`TAKEOVER_INVALID_HEIGHT`), `anchorHeight <= tipHeight` (`TAKEOVER_ANCHOR_BEYOND_TIP`).
-   * The tracker holds `anchorRec = history.get(anchorHeight)` (`TAKEOVER_ANCHOR_UNKNOWN` — fail closed if pruned), with `anchorRec.epoch === preTakeoverEpoch` (`TAKEOVER_ANCHOR_EPOCH_MISMATCH`) and `stmt.predecessorHash === anchorRec.statementHash` (`TAKEOVER_PREDECESSOR_MISMATCH`).
-2. **Rules for Protected Economic Profiles (`prefixProtection === 'all-certified-prefixes'`, `P0.17`):**
-   * **Timed takeovers are unconditionally forbidden:** Any `kind: 'timed'` takeover is rejected (`ECONOMIC_PROFILE_TIMED_TAKEOVER_FORBIDDEN`).
-   * **Unfenced governed takeovers are unconditionally forbidden:** A replica's local `tipHeight` CANNOT exclude an unseen valid certificate at `h > anchorHeight` held by another replica. Therefore any takeover that rewrites `anchorHeight < tipHeight` OR lacks a cryptographic **handoff fence certificate** (`handoffFenceQcCbor`) is rejected (`ECONOMIC_PREFIX_REQUIRES_FENCED_HANDOFF`).
-   * **Unique authenticated handoff (`kind: 'fenced-handoff'`):** Accepted ONLY if `handoffFenceQcCbor` carries a valid weighted quorum certificate (`settlementReadinessPreimage`, [Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md)) from the outgoing `preTakeoverEpoch` committee (intersecting every possible outgoing commit quorum!) attesting that:
-     1. The outgoing committee has **permanently halted signing** any height `> anchorHeight` in `preTakeoverEpoch`, AND
-     2. `anchorHeight` is the unique highest certified height in `preTakeoverEpoch` (by quorum intersection, no honest or delayed replica can hold a valid commit QC at any height `> anchorHeight` in `preTakeoverEpoch`, unless an active-epoch committee equivocation occurred, which emits slashable `EquivocationEvidence` and halts!), AND
-     3. The successor contract/epoch is authorized by `governedThreshold` (if reconfiguring the committee).
-   * **Fail-closed halt or explicit economic migration:** If the outgoing committee loses liveness such that no `handoffFenceQc` can be formed (e.g., permanent destruction of `> f` outgoing validator keys), the domain MUST **remain halted** rather than rewinding potentially certified prefixes. Recovery proceeds only via an **explicit economic migration** to a new domain/log identity carrying forward verified redeemed/consumed claim records ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)).
-3. **Rules for Non-Economic Profiles (`prefixProtection === 'none'`):**
-   * **Verifier-clock enforcement (timed takeovers & skew defense):**
-     * Timed takeovers MUST anchor strictly at `tipHeight` (`TAKEOVER_TIMED_ANCHOR_NOT_TIP`).
-     * The verifier MUST supply its own clock `nowMs: U64` (`TAKEOVER_TIMED_NEEDS_VERIFIER_CLOCK` if absent).
-     * Future-dating check: `stmt.effectiveTimeMs <= nowMs + maxFutureSkewMs` (default `60_000n` ms) is enforced on **both** timed takeovers (`TAKEOVER_TIMED_FUTURE_DATED`) and ordinary statements (`STATEMENT_FUTURE_DATED`), preventing a malicious sequencer from dating its final statement into the future to delay standby takeover.
-     * Silence check: BOTH `nowMs - anchorRec.effectiveTimeMs >= timedDelayMs` AND `stmt.effectiveTimeMs - anchorRec.effectiveTimeMs >= timedDelayMs` MUST hold (`TAKEOVER_TIMED_DELAY_NOT_MET`).
-   * **Monotonic `recoveryFence`:**
-     * When a recovery principal is revoked (`revokeRecoveryPrincipal(principalId, atHeight)`), `revokedRecoverySigners` adds that principal and `recoveryFence = max(recoveryFence, atHeight)`.
-     * Timed takeovers with `anchorHeight < recoveryFence` are unconditionally rejected (`TAKEOVER_BELOW_RECOVERY_FENCE`), preventing a revoked standby from resurrecting itself by anchoring before its revocation height.
-     * **Anti-griefing invariant:** Ordinary statements NEVER advance `recoveryFence`. Only `revokeRecoveryPrincipal` or a `governed` takeover (clamped to `min(stmt.height, stmt.recoveryFence)`) may advance it.
-     * Governed takeovers on `'none'` profiles are never blocked by `recoveryFence`.
-4. **Voiding deposed statements (`prefixProtection === 'none'` only):** Upon accepting a valid takeover at `stmt.height = anchorHeight + 1n` on a `'none'` profile, all held statements at heights `h >= stmt.height` from `preTakeoverEpoch` are dropped from `history`, `contract` updates to `successorContract` (or bumped `epoch`), and `ExecutionFrontier` rewinds to `anchorHeight` before folding `stmt.height`. On `'all-certified-prefixes'`, no certified height `>= stmt.height` can exist without committee equivocation, so zero certified heights are ever voided.
+1. A transition in the ledger domain never takes a live read dependency on a `collab` topic.
+2. To bind an economic transition to collaborative content without claiming prefix stability for a revisable document, the funding transition embeds `agreementDigest = SHA-256("chronolog-ledger/agreement/v1" || encodeLedgerCbor(BilateralAgreementCore))`, signed by the participants. It binds the immutable `documentDigest` / `documentRef` of `doc_v1`, the participants, the target `(logId, domainId)`, the asset, the terms and the authority cut (`authorityCutMs`).
+3. Any later or late-arriving edit in `collab`, even one backdated before the escrow's funding, changes only `collab`'s fold.
+4. The ledger topic state and the escrow's check against `agreementDigest` stay bit-for-bit unchanged (`TS-05`).
 
 ---
 
-### 5.2 Equivocation, Takeover Conflicts & Deposed-Epoch Isolation
+## 5. Checkpoints and Device Faults
 
-`DomainSettlementTracker` enforces a strict distinction between **active-epoch faults (which halt)** and **deposed-epoch faults (which emit slashing evidence without halting)**:
+### 5.1 Checkpoints
 
-| Condition | Tracker Result | Halts Active Domain? | Evidence Emitted | How Resolved |
-|---|---|---|---|---|
-| **Same-epoch equivocation in active epoch:** Two distinct valid quorum statements at `(activeEpoch, h)` sharing `>= 1` committee signer | `status: 'equivocation'` | **Yes** (`haltedEquivocation`) | `EquivocationEvidence` naming exact `offendingSigners` (guaranteed non-empty by quorum intersection) | On `'none'`: valid `governed` takeover lifts halt. On `'all-certified-prefixes'`: explicit economic migration (or uniquely fenced handoff if equivocation was pre-commit) |
-| **Competing valid takeovers / handoffs:** Two distinct *authorized and valid* takeovers at the same `(preTakeoverEpoch, anchorHeight)` | `status: 'takeover-conflict'` | **Yes** (`haltedTakeoverConflict`) | `TakeoverConflictEvidence` (`statementHashA`, `statementHashB`) | Valid `governed` takeover (`'none'`) or explicit economic migration (`'all-certified-prefixes'`) |
-| **Invalid / early / unfenced / unauthenticated takeover** | `status: 'rejected'` | **No** (anti-DoS: unauthenticated peers can never halt a domain) | None | Ignored |
-| **Old-epoch statement after takeover (`stmt.epoch < activeEpoch`), non-conflicting** | `status: 'superseded'` | **No** (does not falsely slash an honest partitioned primary) | None | Ignored |
-| **Old-epoch equivocation (`stmt.epoch < activeEpoch`):** Conflicts with previously seen `(oldEpoch, h)` by overlapping signers | `status: 'superseded'` with `equivocation` | **No** (deposed epoch no longer settles anything) | Appended to `deposedEquivocations` for slashing / audit | Active epoch continues uninterrupted |
+**Format.** The ledger has no checkpoint format of its own. It uses Chronolog's `chronolog-log-checkpoint/v2` (a final fold through `throughMs`) and needs no `chronolog-checkpoint/v3` ([Spec 00 §5.2](00-CHRONOLOG-REFACTORS.md), `CR-3`).
 
----
+**One commitment chain.** A checkpoint's `stateRoot` commits the ledger topic's JSON (through the v2 header), the JSON names the tables root, and the tables root commits every entry: checkpoint `stateRoot` → topic state → tables root → entry. A certified export can carry the checkpoint header JSON whose ledger-topic state names its tables root ([Spec 05 §2.3](05-AUTHENTICATED-STATE-AND-WITNESSES.md)).
 
-### 5.3 Sole Canonical `chronolog-checkpoint/v3` Schema & Safe Cutover (`CR-3`, `P0.5`)
+**Flow** (`packages/runtime/src/ledger-session.ts`). `LedgerSession.exportCheckpoint()` returns Chronolog's checkpoint bundle of the ledger domain's final fold. `installLedgerCheckpoint(source, target, signer)` has an owner or admin sign the claim over its root (`signCheckpointClaim`: `logId`, `domain`, `throughMs`, `stateRoot`), hands the target the authority domain's facts and anchors, and calls `installCheckpoints`, which verifies the claim and the signer's role at the cut. A claim signed by a writer is refused (`CHECKPOINT_CLAIMER_UNTRUSTED`). Later facts reach the new replica by `reconcilePeerSessions`; it folds only the tail. At `a20f857a` `installCheckpoints` refuses a session without a host, so `openCheckpointReplica` opens the new replica with an in-process `LogService` that holds and relays nothing: TODO(upstream: hostless installCheckpoints and bindTopic).
 
-#### Preserving the Checkpoint-First Cold-Read Invariant
+**Rules the ledger relies on:**
 
-Chronolog's firm invariant remains unchanged: **readers of page logs start from verified checkpoints (`installCheckpoints`) and fold only the tail (`O(facts after checkpoint)` signature verifications and reducer calls); full replay from genesis is strictly opt-in (`checkpoints.trust = 'none'`, Paranoid logs) or used when complete history is available and no acceptable checkpoint exists.**
+1. **Honest classification.** In a `ClaimBundle`, an owner- or admin-signed checkpoint gives `checkpoint-trusted` computation and `continuation-complete` availability ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md)). It is never promoted to `local-replay`, `committee-attested` or `validity-proven`. A higher-assurance policy asks for a validity proof from a registered backend, `bft-qc` execution evidence, or full replay. `LedgerSession` itself reports no computation class; per-domain evidence on a session is Chronolog `CR-5`.
+2. **Clean tail.** Every tail fact after a checkpoint at final cut `T` has `authorTime > T`: a fact authored at or before `T` is either in the checkpointed prefix or refused (`late`).
+3. **Full replay is opt-in.** Chronolog's application sessions start from an owner- or admin-claimed checkpoint by default and replay from genesis only with `checkpoints.trust = 'none'`. `LedgerSession` installs checkpoints only through `installLedgerCheckpoint`.
 
-#### Upstream Format Reality & Pruning Constraint (`P0.5`)
+### 5.2 Device fault isolation
 
-Live upstream code does **NOT** currently implement `chronolog-checkpoint/v2`:
-* [`log-session-checkpoint-format.ts:11,41–69`](file:///home/werg/chronolog/packages/peer-session/src/log-session-checkpoint-format.ts#L11-L69) defines `LOG_CHECKPOINT_FORMAT = 'chronolog-notary-checkpoint/v1'` with a JSON-via-`encodeLogWire` header wrapped in CBOR.
-* [`log-service-runtime.ts:775–799`](file:///home/werg/chronolog/packages/peer-session/src/log-service-runtime.ts#L775-L799) explicitly permits pruning historical arrival-ordered fact bodies, while [`log-session-persistence.ts:42–47`](file:///home/werg/chronolog/packages/peer-session/src/log-session-persistence.ts#L42-L47) drops unrecognized checkpoint bases.
-* Therefore, **automatic fallback to genesis replay is NOT generally possible on pruned logs**—and this specification MUST NEVER promise automatic genesis rebuild as a universal upgrade path.
+A device fault never becomes a committed rejection; otherwise replicas with different caches or networks would disagree on the ledger state. Chronolog's fold makes the split (`kernel/src/domain-fold.ts`):
 
-#### Sole Authoritative `CheckpointHeaderV3` Schema (Imported Verbatim by Spec 05)
-
-`chronolog-checkpoint/v3` is encoded exclusively via `encodeLedgerCbor` ([Spec 00 §2.3](00-CHRONOLOG-REFACTORS.md)). This schema is the **only** `chronolog-checkpoint/v3` definition in the specification suite (reconciling all prior Spec 02 / Spec 05 field divergences):
-
-```ts
-export interface CheckpointHeadsDetail {
-  /** `@chronolog/prolly` root over `topic -> lastAcceptedFactId` (null if empty). */
-  readonly topicLastOpsRoot: Digest32 | null
-  /** `@chronolog/prolly` root over 32-byte `principalId -> [factId, effectiveTimeMs]` (null if empty). */
-  readonly authorLastOpsRoot: Digest32 | null
-}
-
-export interface CheckpointHeaderV3 {
-  readonly format: 'chronolog-checkpoint/v3'
-  readonly logId: Digest32
-  readonly domainId: string
-  readonly orderingMode: 'authored-crdt' | 'settled-sequence'
-  /** Exact tagged InputFrontier at the checkpoint cut (carries height/cursor, epoch, statementHash, throughMs, authorityLink, dependencies). */
-  readonly inputFrontier: InputFrontier
-  /** Exact ExecutionFrontier at the checkpoint cut ([inputFrontierHash, domainStateRoot, statementFuelUsed], zero diagnostics). */
-  readonly executionFrontier: ExecutionFrontier
-  /**
-   * Full 9-root DomainHeader whose `hashDomain('domainHeader', encodeLedgerCbor(domainHeader))`
-   * MUST equal `executionFrontier.domainStateRoot`. Enables lazy Prolly hydration of topics
-   * (including LedgerTopicState inside topicsRoot), prefixBindings, heads, seals, requests, and receipts.
-   */
-  readonly domainHeader: DomainHeader
-  /** Explicit subroots of `domainHeader.headsRoot` for immediate lazy hydration. */
-  readonly headsDetail: CheckpointHeadsDetail
-  /** Exact number of signed facts folded up to this checkpoint cut (matches `inputFrontier.factCount`). */
-  readonly entryCount: U64
-  /**
-   * Required in `'authored-crdt'` mode when `entryCount > 0n`; MUST be omitted in `'settled-sequence'`.
-   * Commits the maximum canonical sort key folded into the checkpoint.
-   */
-  readonly lastAuthorKey?: {
-    readonly effectiveTimeMs: U64
-    readonly principalId: PrincipalId     // 32-byte bstr (CR-3)
-    readonly factId: Digest32
-  }
-  /** Monotonic withdrawn-fact commitment at `inputFrontier.authorityLink.authorityHeight`. */
-  readonly withdrawnCount: U64
-  readonly withdrawnRoot: Digest32 | null
-  /** Bounded DomainSettlementTracker state (tip + fence + revocations + halts + prefixProtection state; never full history). */
-  readonly trackerSnapshot: SettlementTrackerSnapshot
-  /**
-   * Content hashes (bstr(32)) bundled inline in the checkpoint payload's `nodes` array.
-   * Any referenced CAS roots omitted due to payload budget are declared separately and
-   * reflected in `AvailabilityClaim` (`continuation-complete` vs. `history-complete`, Spec 01).
-   */
-  readonly nodes: readonly Digest32[]
-}
-```
-
-#### Verification & Acceptance Gate (`installCheckpoints`)
-
-Before installing a `chronolog-checkpoint/v3` candidate on an empty (or explicitly `rebase`-marked `prunedBehind`) domain, a reader MUST verify all six gates:
-
-1. **Identity & format:** `header.format === 'chronolog-checkpoint/v3'`, `header.logId === session.logId`, `header.domainId` exists with matching `orderingMode`, and `header.entryCount === header.inputFrontier.factCount`.
-2. **Internal commitment binding:**
-   * `hashDomain('inputFrontier', encodeLedgerCbor(header.inputFrontier)) === header.executionFrontier.inputFrontierHash`;
-   * `hashDomain('domainHeader', encodeLedgerCbor(header.domainHeader)) === header.executionFrontier.domainStateRoot`;
-   * `header.headsDetail` hashes to `header.domainHeader.headsRoot`.
-3. **Input & authority chain verification:**
-   * `header.inputFrontier` (`statementHash`, `epoch`, `height` / `notaryId`) is verified in the domain's settlement chain or notary cursor.
-   * `header.inputFrontier.authorityLink` (`authorityHeight`, `authorityStatementHash`, `authorityRoot`) does not exceed the reader's verified `authority` frontier (`CHECKPOINT_AUTHORITY_AHEAD`) and matches the reader's verified `authorityRoot` at `authorityHeight` (`AUTHORITY_EXECUTION_ROOT_MISMATCH`).
-4. **Assurance policy & honest classification (`CR-5`):**
-   * The checkpoint's `ExecutionCertification` satisfies the reader's `AcceptancePolicy` ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md)):
-     * Default page-log policy: ML-DSA-65 claim signed by an `owner` or `admin` in `authority` registers at `authorityHeight` (refused if `approvalScope === 'every'`, `CHECKPOINT_PARANOID_LOG`).
-     * High-assurance / ledger policy: weighted committee execution cert (`committee-exec-cert`, `CR-7`), Phase 5 `validity-proof` (`CR-8`), or `checkpoints.trust = 'none'` (full genesis replay).
-   * **Honest trust classification:** Installing a signed owner/admin checkpoint classifies execution as `checkpoint-trusted` in `VerifiedClaim` (and availability as `continuation-complete`, not `history-complete`)—it MUST NEVER be silently promoted to `local-replay`, `committee-attested`, or `validity-proven`.
-5. **Bundle integrity:** Every digest in `header.nodes` is present in the bundle and verified via `cas.putManyVerified`.
-6. **Mode-specific continuation preconditions (Checkpoint Equivalence Condition):**
-   * **`'authored-crdt'`:** `header.withdrawnCount >= latestAuthority.withdrawnCount` (`CHECKPOINT_WITHDRAWN`) AND every tail fact after the checkpoint satisfies `orderKey(fact) > header.lastAuthorKey` (if any tail fact sorts at or before `header.lastAuthorKey`, the checkpoint cannot be continued without rewinding before it; refuse/invalidate the base and replay from an earlier base if unpruned, or fail closed with `HISTORY_UNAVAILABLE` if pruned).
-   * **`'settled-sequence'`:** Tail `VerifiedSettlementBatch` heights start strictly at `header.inputFrontier.height + 1n` chained to `header.inputFrontier.statementHash`, AND `header.withdrawnCount` matches (retroactive withdrawals over settled heights are forbidden).
-
-#### Safe Pre-Launch Cutover & Pruning Rules (`P0.5`)
-
-Because upstream hosts may prune historical arrival-ordered fact bodies ([`log-service-runtime.ts:775–799`](file:///home/werg/chronolog/packages/peer-session/src/log-service-runtime.ts#L775-L799)) and changing authored ordering changes genesis identity ([`log-session-genesis.ts:54–57`](file:///home/werg/chronolog/packages/peer-session/src/log-session-genesis.ts#L54-L57)), transitioning from `chronolog-notary-checkpoint/v1` to `chronolog-checkpoint/v3` follows **exactly one** of three explicit rules:
-
-1. **Pre-launch genesis reseed (default for pre-launch dev/test profiles):** Disposable pre-launch logs reseed cleanly under the new versioned genesis and publish `chronolog-checkpoint/v3` from the start.
-2. **Explicit certified migration from complete history:** For any pre-launch log that must be preserved, an operator runs an explicit migration tool over the **complete, unpruned history** to emit a certified `chronolog-checkpoint/v3` base (or a new migrated genesis with verified continuity evidence) *before* retiring `v1` readers.
-3. **Fail closed with `HISTORY_UNAVAILABLE` on pruned logs without a valid `v3` base:** If a `v3` reader encounters a legacy `v1` base (or no base) on a log whose historical fact bodies have been pruned and no acceptable `chronolog-checkpoint/v3` base is available, it MUST fail closed with deterministic error **`HISTORY_UNAVAILABLE`**—NEVER silently drop the base and claim automatic genesis replay will succeed.
-
-#### Cold-Read Verification Accounting (`P0.5`)
-
-Cold-read benchmarks and regression gates ([`log-checkpoint.test.ts:369–370`](file:///home/werg/chronolog/packages/peer-session/src/log-checkpoint.test.ts#L369-L370), which budgets `<= 2 * tail + 20` verifications because each notary tail entry carries both an author signature and a notary receipt signature) MUST report **separate counters** for:
-* `authorSignatureVerifications` (`O(tailFacts)`),
-* `receiptOrCommitteeQcVerifications` (`O(tailFacts)` for notary logs; `O(tailBatches * quorumSigners)` for committee logs),
-* `checkpointClaimVerifications` (`O(1)`), and
-* `authorityCutVerifications` (`O(distinct linked authority cuts)`).
+* **Deterministic outcomes (committed).** The ledger reducer returns `{ ok: false, code }` for every refusal: the kernel's rejection codes ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)), `codec:invalid_cbor`, `ledger:unknown_command`, `predicate:missing_program` (the fact does not carry a program its predicates name), and `predicate:fuel_exhausted`, which also covers an interpreter arena trap (`resource:arena_exhausted` in `crl-call.ts`, charged the whole fuel limit). Chronolog's own `ProgramRejectedError`, `SovereignFuelExhaustedError`, `FlowRuleViolationError` and `CROSS_DOMAIN_WRITE` are equally deterministic, as is a `late` refusal, which the anchors decide before the fold.
+* **Device faults (fold interrupted, nothing committed).** Chronolog raises `FoldInterruptedError` with `reason: 'missing-content'` (a content node the fact needs is not in this replica's CAS: the program bundle, the CRL interpreter, or a node of the ledger's tables tree that a `chronolog:prolly` call visits; `missing` names it) or `reason: 'host-fault'` (any other error a program throws). The reducer throws, and never returns as a refusal, `HostFaultError` (`packages/core/src/types.ts`) for a program digest mismatch, an invalid CRL result, an unexpected interpreter response, or a failed `chronolog:wasm` call; it also throws on an invalid signed config. Chronolog's own wasm fuel and stack exhaustion (`vm:fuel_exhausted`, `vm:stack_exhausted`) are rethrown to Chronolog.
+* **Resumption.** The interrupted fact has no outcome and changes no state, and nothing after it is folded; `LogSession.interruptedFolds` reports the domain. Every sync and the next open retry, and a replica that gets past the fault decides the fact as every other replica does. A replica's CAS is seeded with the program, interpreter and effects program when it opens, because the peer fact protocol carries no CAS content: TODO(upstream: peer CAS fetch over the fact protocol).
 
 ---
 
-### 5.4 Device Fault Isolation & Mid-Batch Interruption Continuation (`§4.3`)
+## 6. Formal Properties and Acceptance Tests
 
-A device fault MUST NEVER become a committed application rejection, or replicas with different local cache/network states would diverge on `ExecutionFrontier`:
+### 6.1 Lean 4 obligations
 
-* **Deterministic outcomes (COMMITTED):** `ProgramRejectedError`, `SovereignFuelExhaustedError`, `FlowRuleViolationError`, `CROSS_DOMAIN_WRITE`, `ASSUMPTION_FAILED`, `PATH_SEAL_*`, `UNAUTHORIZED_*`, `STATEMENT_GAS_LIMIT_EXCEEDED`, `AUTHORED_HORIZON_CLOSED`, `WITHDRAWAL_SETTLED_PREFIX_FORBIDDEN`. Every replica folding the same `VerifiedDomainInput` commits the identical state transition and advances.
-* **Device faults (HALT & RETRY, ZERO COMMIT):** Missing CAS node (`MISSING_DEPENDENCY` / `CAS_MISSING_NODE`), structured `@chronolog/prolly` missing node (`ProllyMissingNodeError` / `ProllyMissingNodeInterrupt` per `CR-3` & `P0.13`, translating [`packages/prolly/src/tree.ts:183–186,266–269`](file:///home/werg/chronolog/packages/prolly/src/tree.ts#L183-L186) cleanly into `reason: 'missing-content', missing: [hash]`), missing bound program on this host, sandbox crash, or unexpected host error (`reason: 'host-fault'` / `HostFaultError`) MUST raise `FoldInterruptedError` ([`domain-fold.ts:270–330,1030–1033`](file:///home/werg/chronolog/packages/kernel/src/domain-fold.ts#L270-L330)).
+> **Status (2026-12-14): none of the theorems below is mechanized yet; none of the names exists in `formal/lean`.** The closest proved statement is `transition_preserves_other_domains` (`formal/lean/ChronologLedger/Theorems.lean`): any transition for one domain, accepted or rejected, leaves the live objects of every other domain unchanged and in order. It is a special case of item 2. Spec 03 §6.3 lists the status of the resource theorems.
 
-#### Exact Mid-Batch Interruption Continuation Cursor (`§4.3`)
-
-When folding a `VerifiedSettlementBatch` (or `VerifiedNotaryCut`) interrupts at 0-based `batchOffset = i`, `FoldInterruptedError` MUST carry a complete, self-contained **`BatchInterruptionCursor`**:
-
-```ts
-export interface BatchInterruptionCursor {
-  readonly logId: Digest32
-  readonly domainId: string
-  /** Exact statement identity of the interrupted batch/cut. */
-  readonly statementHash: Digest32
-  readonly epoch: U64
-  readonly height: U64
-  /** Exact 0-based index `i` of the interrupted fact inside the original `orderedFacts` array. */
-  readonly batchOffset: number
-  /** Exact remaining statement fuel budget (`perStatementMaxFuel - statementFuelUsed`). */
-  readonly remainingStatementFuel: U64
-  /** Exact cumulative fuel already consumed by committed prefix `orderedFacts[0 .. i - 1]`. */
-  readonly statementFuelUsed: U64
-  /** Exact pinned VerifiedAuthorityCut for this batch (prevents authority drift across retry). */
-  readonly authorityCut: VerifiedAuthorityCut
-  /**
-   * Exact intermediate execution state after committing `orderedFacts[0 .. i - 1]`
-   * and BEFORE folding `orderedFacts[i]` (`settledHeight` has NOT yet advanced).
-   */
-  readonly preFactExecutionFrontier: ExecutionFrontier
-}
-```
-
-**Exact resumability invariant:**
-
-1. Facts `0 .. i - 1` have committed atomically to the in-progress batch fold state (`domainHeader` roots, staged receipts, and `statementFuelUsed`).
-2. Fact `i` and facts `i + 1 .. k - 1` commit **zero** mutations (all staged writes for fact `i` are discarded).
-3. The domain's committed `settledHeight` and published `ExecutionFrontier` do **NOT** advance until the entire batch `0 .. k - 1` completes.
-4. Once the missing CAS/Prolly node is fetched (or host fault clears), `DomainFoldEngine.resumeBatch(batch, cursor)` verifies `batch.statementHash === cursor.statementHash`, `batch.authorityCut` matches `cursor.authorityCut`, and current intermediate state matches `cursor.preFactExecutionFrontier`, then folds `batch.orderedFacts.slice(cursor.batchOffset)` under `cursor.remainingStatementFuel`.
-5. The completed batch produces the **bit-identical** `DomainHeader`, `ExecutionFrontier`, `statementFuelUsed`, and `perStatementMaxFuel` enforcement as an uninterrupted fold.
-
----
-
-## 6. Formal Properties, Model-Checking Obligations & Acceptance Tests
-
-Every active obligation below is aligned with the authoritative roadmap in [Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md) and the 18 Phase 0 golden conformance vectors ([Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)).
-
-### 6.1 Lean 4 Formal Theorems
-
-Formalized over the executable transition semantics in `chronolog-ledger`'s Lean 4 kernel model:
-
-1. **`settled_sequence_prefix_stability`** *(Active — Phases 0–2)*
+1. **`final_prefix_stability`** *(not yet mechanized)*
    ```lean
-   theorem settled_sequence_prefix_stability
-     (d : Domain) (hMode : d.mode = .settledSequence)
-     (S₁ S₂ : InputPrefix) (hPrefix : S₁ ⊑ S₂)
+   theorem final_prefix_stability
+     (d : Domain) (S₁ S₂ : InputPrefix) (hPrefix : S₁ ⊑ S₂)
      (hClosed : closedEnvironment d) (hValid : validChain S₂) :
      ∀ i < S₁.length,
        execFrontierAt (fold d S₂) i = execFrontierAt (fold d S₁) i
    ```
-   *Appending any valid `VerifiedSettlementBatch` to a `'settled-sequence'` domain never alters any prior height's `ExecutionFrontier` or committed receipts.*
+   *Appending valid final facts never changes the state after an earlier final fact or its committed receipt.*
 
-2. **`domain_isolation_noninterference`** *(Active — Phases 0–2)*
+2. **`domain_isolation_noninterference`** *(not yet mechanized; see `transition_preserves_other_domains`)*
    ```lean
    theorem domain_isolation_noninterference
-     (L : MultiDomainLog) (collab resources : DomainId) (hNe : collab ≠ resources)
+     (L : Log) (collab resources : DomainId) (hNe : collab ≠ resources)
      (e : Fact) (hTarget : targetDomain e = collab) :
      executionFrontier (applyFact L e) resources = executionFrontier L resources
    ```
-   *Any write, suffix rewind, or late backdated offline edit in `collab` leaves `ExecutionFrontier(resources)` and any settled escrow's `agreementDigest` binding bit-for-bit unchanged.*
+   *A write, a re-run of the provisional suffix or a late backdated edit in `collab` leaves the ledger domain's state and an escrow's `agreementDigest` binding unchanged.*
 
-3. **`checkpoint_continuation_equivalence`** *(Active — Phases 0–2)*
+3. **`checkpoint_continuation_equivalence`** *(not yet mechanized)*
    ```lean
    theorem checkpoint_continuation_equivalence
-     (d : Domain) (P₁ P₂ : InputBatch)
+     (d : Domain) (P₁ P₂ : InputPrefix)
      (hPre : checkpointContinuationPrecondition d P₁ P₂) :
-     let ef₁ := fold d (genesis d) P₁
-     let cp  := exportCheckpointV3 d ef₁
-     fold d (restoreCheckpointV3 cp) P₂ = fold d (genesis d) (P₁ ++ P₂)
+     fold d (restoreCheckpoint (exportCheckpoint d (fold d (genesis d) P₁))) P₂ = fold d (genesis d) (P₁ ++ P₂)
    ```
-   *Restoring a verified `chronolog-checkpoint/v3` and folding the tail produces the bit-identical `ExecutionFrontier` as replaying from genesis.*
+   *Restoring a verified checkpoint and folding the tail gives the same state as replaying from genesis.*
 
-4. **`fold_interruption_resume_equivalence`** *(Active — Phases 0–2)*
-   ```lean
-   theorem fold_interruption_resume_equivalence
-     (d : Domain) (s₀ : FoldState) (B : VerifiedSettlementBatch) (i : Nat) (hLt : i < B.orderedFacts.length) :
-     let cursor := interruptAt d s₀ B i
-     resumeBatch d B cursor = foldBatch d s₀ B
-   ```
-   *Interrupting a batch fold at any `batchOffset = i` via `FoldInterruptedError` carrying `BatchInterruptionCursor` and resuming yields bit-identical `DomainHeader`, `ExecutionFrontier`, and `statementFuelUsed` as an uninterrupted fold.*
 
-5. **`protected_prefix_dispatch_independence_and_safety`** *(Active — Phases 1–4, `P0.17`)*
-   ```lean
-   theorem tracker_dispatch_independent
-     (t : TrackerState) (msg : TrackerMessage) (dispA dispB : LocalDispatchLog) :
-     stepTracker t msg = stepTracker t msg -- tracker transition function takes NO LocalDispatchLog argument
+### 6.2 TLA+ models
 
-   theorem protected_economic_prefix_immutable
-     (t : TrackerState) (stmt : SettlementStatement) (h : Nat)
-     (hEcon : t.contract.takeoverClause.prefixProtection = .allCertifiedPrefixes)
-     (hCert : certifiedAt t h) :
-     (stepTracker t (.apply stmt)).history h = t.history h
+Anchor finality itself is model-checked upstream in Chronolog's `specs/tla/AnchorFinality.tla` (unweighted signers): decisions agree across replicas and are stable at or below the cut, and accepted facts at or below the cut are held. It does not check that the cut never moves back. The ledger's models (`formal/tla`):
 
-   theorem recovery_fence_monotonic (t : TrackerState) (e : TrackerEvent) :
-     (stepTracker t e).recoveryFence ≥ t.recoveryFence
-   ```
-   *Tracker validity is structurally independent of local effect-dispatch state; on protected economic profiles (`prefixProtection = .allCertifiedPrefixes`), no accepted transition (and zero timed takeovers) can ever rewrite any certified height; on non-economic profiles, `recoveryFence` never decreases and ordinary statements never advance it.*
+* **`MixedDomainIsolation.tla`** (`Edits = 3`). State: the authority cut `authorityCut` and its root, offline and folded `collab` edits, the escrow's facts `escrowFacts`, its root, agreement digest and pinned document. Actions: `AdvanceAuthority` (cut 1 to 2), `AuthorOfflineCollabEdit`, `RewindCollabOnLateEdit`, `FundEscrow`, `ReleaseEscrow`. Checked:
+  * `CollabRewindZeroImpactOnResources` (temporal property): any step that changes the `collab` edits leaves the escrow's root, agreement digest, pinned document and facts unchanged.
+  * `CutPinnedAuthoritySafety`: the authority root is the one its cut fixes, and every escrow fact stays linked to the authority at cut 1, which authorized it, after the cut advances to 2.
+  * `DocumentBinding`: the escrow root is the root of its facts, the agreement digest binds the pinned document, and every escrow fact carries that digest.
+* **`AnchorConsumption.tla`.** A bounded model of ledger replicas consuming anchor finality with a weighted committee (`[4,1,1,1]`, `W = 7`, `q = 5`), equivocating signers of total weight at most `f`, and each replica folding the final prefix. It shows that the refusal rule must be "refuse once vetoing weight exceeds `W − q + f`" (the `CR-7` rule `W − q` fails under one equivocating signer, `AnchorConsumption-mutant.cfg`), and that Chronolog's `decideDomain` cut is not monotone, so a consumer must ratchet it to `max(last cut, FT)` (`AnchorConsumption-rawcut.cfg` fails `CutMonotone`). Both findings went to Chronolog main for batch5.
 
-6. **`causal_object_confluence`** *(DEFERRED / FUTURE PROTOCOL — Inactive in PR-A and Phases 0–4, `P0.9`)*
-   *Explicitly deferred until a dedicated `'causal-object'` protocol satisfies all 8 qualification gates in §3.3 (specifically eliminating order-dependent `topicLastOps`/`authorLastOps` and shared-counter conflicts from commuting transitions).*
+### 6.3 Acceptance tests
 
----
+Acceptance targets. The last column names the test that covers each today; a target with "none" has no test. IDs TS-06 and TS-08 are not used.
 
-### 6.2 TLA+ Model-Checking Obligations
-
-Three focused TLC models (bounded domains, exhaustive state-space exploration) MUST pass with zero invariant violations:
-
-1. **`ThreeFrontierProgression.tla`**
-   * **State:** `inputTip`, `execTip`, `certInputTip`, `certExecTip`, `certExecAncestry`, `missingCasNodes`, `checkpointBase`, `batchCursor`.
-   * **Actions:** `SettleBatch`, `FoldBatchOrInterrupt` (emitting `BatchInterruptionCursor`), `FetchCasNode`, `ResumeInterruptedBatch`, `EmitInputCert`, `EmitLaggingExecCert`, `InstallCheckpointV3`, `ColdBootReplica`.
-   * **Invariants:**
-     * `ExecNeverExceedsInput`: `execTip <= inputTip`
-     * `LaggingExecCertBoundToExactInputAndAncestry`: every certified execution state binds its own `executedInputFrontier` and a valid ancestry chain to `inputTip`
-     * `FaultNeverCommitsOutcome`: a node with `missingCasNodes ≠ {}` never records a deterministic rejection for the blocked fact
-     * `MidBatchResumeEquivalence`: resuming from `batchCursor` matches uninterrupted batch fold
-     * `ColdBootEquivalence`: a `chronolog-checkpoint/v3`-booted replica reaches the bit-identical `ExecutionFrontier` as a genesis-replayed replica
-2. **`TwoReplicaRecoveryAndPrefixSafety.tla`** *(Mandatory `P0.17` Two-Replica Obligation)*
-   * **Participants:** Two replicas `ReplicaA`, `ReplicaB` with **independent local effect-dispatch histories**, an asynchronous network with **delayed/in-flight certificates**, outgoing/incoming committee signers, and bounded-skew verifier clocks `verifierClock[r]`.
-   * **State:** `tracker[r]` (`epoch`, `tipHeight`, `history`, `recoveryFence`, `revokedStandbys`, `halted`, `deposedEquivocations`), `localDispatchedEffects[r]`, `inFlightCerts`, `verifierClock[r]`.
-   * **Actions:** `AcceptNormalStatement(r)`, `DispatchLocalEffect(r)` (mutates ONLY `localDispatchedEffects[r]`), `DelayCert`, `DeliverDelayedCert(r)`, `RevokeStandby(r)`, `ProposeTimedTakeover(r)`, `ProposeGovernedTakeover(r)`, `FormHandoffFenceQC`, `ApplyFencedHandoff(r)`, `DeliverOldEpochStatement(r)`, `DeliverSameEpochEquivocation(r)`, `AdvanceClock(r)`.
-   * **Invariants:**
-     * `TwoReplicaDispatchIndependence`: whenever `ReplicaA` and `ReplicaB` have processed the same set of settlement messages (regardless of arbitrary differences between `localDispatchedEffects[A]` and `localDispatchedEffects[B]`), `tracker[A] = tracker[B]`.
-     * `ProtectedEconomicPrefixAgreementUnderDelayedCerts`: when `prefixProtection = 'all-certified-prefixes'`, if `ReplicaA` holds a valid certified statement at height `h` (even if still delayed / unseen by `ReplicaB`), `ReplicaB` can NEVER accept any takeover or handoff that conflicts with `h` (unless active-epoch committee equivocation occurred, in which case `EquivocationEvidence` is emitted and the domain halts).
-     * `EconomicProfileForbidsTimedTakeover`: `prefixProtection = 'all-certified-prefixes' ⇒` no timed takeover is ever accepted.
-     * `NoRevokedStandbyResurrection`: on `'none'` profiles, no standby revoked at `r` ever succeeds with `anchorHeight < r`.
-     * `NoFutureDatedDelayBypass`: an ordinary statement cannot push `anchor.effectiveTimeMs` past `verifierClock[r] + maxFutureSkewMs`.
-     * `DeposedEquivocationNeverHalts`: `stmt.epoch < epoch ⇒ halted' = halted`.
-     * `FencedHandoffLiveness`: whenever a quorum of outgoing signers is live and produces `handoffFenceQc`, epoch transition succeeds cleanly on both replicas.
-3. **`MixedDomainIsolation.tla`**
-   * **State:** `authorityHeight`, `authorityRoot`, `collabFacts` (`'authored-crdt'`), `resourcesBatches` (`'settled-sequence'`), `escrowAgreementDigest`.
-   * **Actions:** `AdvanceAuthority`, `AuthorOfflineCollabEdit`, `RewindCollabOnLateEdit`, `SettleResourceEscrow(agreementDigest)`, `ReleaseEscrow`.
-   * **Invariants:**
-     * `CollabRewindZeroImpactOnResources`: any `RewindCollabOnLateEdit` step leaves `domainStateRoot(resources)` and `escrowAgreementDigest` bit-for-bit unchanged.
-     * `HeightStratifiedAuthoritySafety`: revoking Alice at `authorityHeight = k + 1` never changes outcomes of a resource batch settled with `authorityLink = (k, authorityRoot(k))`.
-
----
-
-### 6.3 Concrete Acceptance Tests (Phase 0–4 Gate)
-
-Every test below MUST be covered by automated tests (in upstream `@chronolog/kernel` / `@chronolog/peer-session` and downstream `chronolog-ledger` conformance suites, aligned with the 18 Phase 0 golden vectors in [Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)):
-
-| ID | Test Scenario | Required Assertion |
-|---|---|---|
-| **TS-01** | **Late-authored fact in `'settled-sequence'`** | Author fact `F` with `authorTime = 100n`. Settle height `h = 1n` at `effectiveTimeMs = 200n`. Deliver & settle `F` at `h = 2n` (`effectiveTimeMs = 300n`). Assert `F` is **NOT** dropped, folds at `(h = 2n, idx = 0)`, and observes `ctx.effectiveTimeMs === 300n`. |
-| **TS-02** | **Batch-atomic order & shared `perStatementMaxFuel`** | Settle height `h = 1n` with batch `[F_later (authorTime=500n), F_earlier (authorTime=100n)]` in `'settled-sequence'` mode under a tight `perStatementMaxFuel` sufficient for 1.5 facts. Assert (a) `F_later` folds strictly before `F_earlier`, (b) `inputCommitment` rejects any reordered permutation, and (c) `F_earlier` fails deterministically with `STATEMENT_GAS_LIMIT_EXCEEDED` proving fuel did NOT reset between facts in the same batch. |
-| **TS-03** | **Client clock manipulation blocked on economic expiry** | Escrow expires at `t = 1000n`. Author submits release fact with `authorTime = 900n` settled at `batch.effectiveTimeMs = 1050n` in `'settled-sequence'`. Assert deterministic rejection (`ESCROW_EXPIRED`) driven by `effectiveTimeMs = 1050n`. |
-| **TS-04** | **`'causal-object'` fail-closed inactive gate (`P0.9`)** | Attempt to create a genesis, apply a `DomainContract`, or fold a `CausalObjectCutInput` with `orderingMode: 'causal-object'` in PR-A / Phases 0–4. Assert deterministic fail-closed rejection with `ORDERING_MODE_INACTIVE`. |
-| **TS-05** | **Mixed-domain coexistence & document-digest invariance** | In one log (`authority`, `collab` `'authored-crdt'`, `resources` `'settled-sequence'`), settle escrow bound to signed `BilateralAgreementCore` (`agreementDigest` committing `doc_v1`). Inject backdated offline edit into `collab` triggering suffix rewind. Assert `domainStateRoot('collab')` changes while `domainStateRoot('resources')`, `ExecutionFrontier('resources')`, and escrow verification are bit-for-bit identical. |
-| **TS-06** | **Authenticated `VerifiedAuthorityCut` & withdrawal ban (`P0.3`)** | Settle resource height `h = 1n` linking `authorityHeight = 1n` (Alice has `write`). Revoke Alice and publish a `withdraw` targeting `h = 1n` at `authorityHeight = 2n`. Assert (a) folding with a mismatched `authorityRoot` (even with valid `authorityStatementHash`) fails with `AUTHORITY_EXECUTION_ROOT_MISMATCH`, (b) `h = 1n` remains accepted on replay & checkpoint continuation (retroactive withdrawal rejected with `WITHDRAWAL_SETTLED_PREFIX_FORBIDDEN`), and (c) `h = 2n` (`authority@2n`) rejects Alice. |
-| **TS-07** | **Non-economic timed takeover clock skew & `recoveryFence`** | On `prefixProtection: 'none'`, verify: (a) future-dated ordinary statement rejected (`STATEMENT_FUTURE_DATED`), (b) timed takeover without `nowMs` rejected (`TAKEOVER_TIMED_NEEDS_VERIFIER_CLOCK`), (c) timed takeover with `nowMs - anchor.effectiveTimeMs < timedDelayMs` rejected even if `stmt.effectiveTimeMs` claims delay passed, (d) revoked standby anchoring below `recoveryFence` rejected (`TAKEOVER_BELOW_RECOVERY_FENCE`), (e) ordinary statement cannot advance `recoveryFence`. |
-| **TS-08** | **Two-replica dispatch independence & protected economic prefix (`P0.17`)** | Run Replicas `A` and `B` on `prefixProtection: 'all-certified-prefixes'` through `h = 5n`. Only `A` dispatches an external webhook. Submit (a) timed takeover → both `A` and `B` reject (`ECONOMIC_PROFILE_TIMED_TAKEOVER_FORBIDDEN`); (b) unfenced governed takeover at `anchorHeight = 4n` → both `A` and `B` reject identically (`ECONOMIC_PREFIX_REQUIRES_FENCED_HANDOFF`); (c) uniquely fenced handoff at `anchorHeight = 5n` with valid `handoffFenceQc` → both `A` and `B` accept identically; (d) conflicting old-epoch statement after handoff → `status === 'superseded'`, `deposedEquivocations.length === 1`, `halted === false`. |
-| **TS-09** | **`chronolog-checkpoint/v3` cold-boot, counters & pruned `HISTORY_UNAVAILABLE` (`P0.5`)** | Publish `chronolog-checkpoint/v3` at `h = 256n` with 100 distinct 32-byte `principalId`s. Cold-boot reader with `v3` checkpoint + 10 tail facts: assert (a) bit-identical `ExecutionFrontier` vs. full genesis replay (`checkpoints.trust = 'none'`), (b) separate signature verification counters match `O(10)` author + receipt/QC verifications (preserving [`log-checkpoint.test.ts:369–370`](file:///home/werg/chronolog/packages/peer-session/src/log-checkpoint.test.ts#L369-L370) bound), (c) execution assurance stays classified `checkpoint-trusted`, and (d) opening a pruned log with only a legacy `v1` base and no `v3` base fails closed with `HISTORY_UNAVAILABLE`. |
-| **TS-10** | **`FoldInterruptedError` + `BatchInterruptionCursor` & `ProllyMissingNodeError`** | Trigger both `CAS_MISSING_NODE` and `ProllyMissingNodeError` on `batchOffset = 3` of a `6`-fact settled batch under tight `perStatementMaxFuel`. Assert facts `0..2` committed to intermediate state, facts `3..5` uncommitted, `settledHeight` unchanged, and `err.cursor` carries exact `(statementHash, batchOffset: 3, remainingStatementFuel, authorityCut, preFactExecutionFrontier)`. Hydrate missing nodes and call `resumeBatch(batch, err.cursor)`: assert bit-identical `DomainHeader`, `ExecutionFrontier`, and `statementFuelUsed` vs. uninterrupted fold. |
-| **TS-11** | **Lagging execution certificate exact input binding & ancestry (`P0.1`)** | Construct a `CertifiedFrontier` with `inputFrontier` at `h = 100n` and lagging `execution` at `h = 98n`. Assert verification succeeds when `execution.executedInputFrontier` matches `h = 98n` and `tipAncestry` links `98n → 100n`, and FAILS when `executedInputFrontier` is missing, its hash mismatches `executionFrontier.inputFrontierHash`, or `tipAncestry` does not connect `98n` to `100n`. Also assert `ExecutionFrontier` hash is invariant to presence/absence of local `CommandOutcomeRecord` diagnostics. |
-| **TS-12** | **`'authored-crdt'` null `authorTime` & receipt vs. authored closure** | Submit a fact with `authorTime: null` in `'authored-crdt'` mode: assert deterministic provisional fallback sorting and deterministic rebinding upon `VerifiedNotaryCut`. Advance notary `receiptWatermarkMs` with `authoredThroughMs: null`: assert stability remains `'provisional'` (never promoted to `'prefix'`). Commit explicit `authoredThroughMs` and inject a backdated fact `<= authoredThroughMs`: assert deterministic `AUTHORED_HORIZON_CLOSED` rejection and `'prefix'` stability for facts below the closed horizon. |
+| ID | Scenario | Required assertion | Test |
+|---|---|---|---|
+| **TS-01** | **Late-authored fact in an economic domain** | Anchor policy with `slackMs = 50`; fact `F` with `authorTime = 100`. (a) Signers list `F` in statements dated ≤ `150`: `F` is shown provisionally before the cut reaches it, is accepted, folds at its authored position and sees `effectiveTimeMs === 100n`. (b) `n − q + 1` signers first list it only after their statements dated ≥ `150`: `F` is refused with code `late`, never enters the final prefix, and its provisional effect is withdrawn as an ordinary rejection. | none |
+| **TS-02** | **Authored order** | Two transitions on one escrow, `F_later` (`authorTime = 500`) and `F_earlier` (`authorTime = 100`), received in either order: `F_earlier` folds first on every replica; equal times tie-break by `factId`. | partial: `examples/escrow-demo/escrow-demo.test.ts` (concurrent double spend converges on the earlier spend) |
+| **TS-03** | **Client clock manipulation bounded on economic expiry** | Escrow deadline `t = 1000`, `slackMs = 50`. A release signed at real time `1100` but backdated to `authorTime = 900`, first listed after the signers' statements dated ≥ `950`, is refused with code `late` and the escrow is not released. A release with honest `authorTime = 1050` folds and is rejected with `escrow:expired`. | partial: `examples/escrow-demo/escrow-demo.test.ts` (release at the deadline refused `escrow:expired`); the `late` half has none |
+| **TS-05** | **Mixed-domain document-digest invariance** | In one page log (`collab`, `escrow`), fund an escrow bound to a signed `BilateralAgreementCore` committing `doc_v1`. Inject a backdated offline edit into `collab` above its final cut. `collab`'s document changes; the ledger topic state and the escrow check are bit-for-bit unchanged. | partial: `examples/escrow-demo/escrow-demo.test.ts` via `runEscrowDemo` (a later, not backdated, edit leaves the ledger state unchanged) |
+| **TS-07** | **Checkpoint cold boot** | Install a Chronolog checkpoint of the ledger domain at final cut `T`, then fold tail facts. (a) The new replica's final state equals the source's and full replay's. (b) A claim signed by a writer is refused (`CHECKPOINT_CLAIMER_UNTRUSTED`). (c) The new replica holds no history before `T`. | partial: `examples/escrow-demo/escrow-demo.test.ts` (`checkpoints`: (a) against the source, (b), (c)); comparison with full replay has none |
+| **TS-09** | **Lagging execution certificate** | A `CertifiedFrontier` with `inputFrontier` at `T_in` and `execution` at `T_exec < T_in` verifies when `executedInputFrontier` is at `T_exec` and `tipAncestry` links `T_exec` to `T_in`. It fails when `executedInputFrontier` is missing, its hash differs from `executionFrontier.inputFrontierHash`, or `tipAncestry` does not connect the two. `executionFrontierHash` is the same with or without local diagnostics. | none |
+| **TS-10** | **Receipt vs. anchor closure** | Every peer receives the facts while the signers publish nothing: stability stays `'provisional'` and writes still show at once. Let the signers move the cut to `finalThroughMs`, then inject a backdated edit `<= finalThroughMs`: it is refused with code `late` (`refusalOf`), and facts below the cut turn final. With finality `none`, nothing ever becomes final. | partial: `examples/escrow-demo/escrow-demo.test.ts` and `examples/committee-demo/committee-demo.test.ts` (provisional until enough signers anchor, then final); the `late` and `none` halves have none |

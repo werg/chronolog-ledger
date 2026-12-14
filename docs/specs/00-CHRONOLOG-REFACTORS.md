@@ -1,9 +1,9 @@
-# 00 — Chronolog Integration, Codec Registry & Upstream Refactors
+# 00 — Chronolog Integration: Sovereign Domains and Upstream Asks
 
-**Status:** Active Foundational Specification (Pass 3, 2026-12-14). This pass realigns the spec with Chronolog main after the no-notary, authored-order and ApplicationSpace removals.
-**Target upstream:** Chronolog `main` at `a20f857a`. Every upstream reference below was checked against that revision (checkout `~/chronolog-worktrees/batch2`).
-**Reconciliation plan:** the port of `CR-1`–`CR-8` onto main is planned in Chronolog `docs/LEDGER_PORT.md` (branch `feat/ledger-cr1-cr8`, worktree `~/chronolog-worktrees/ledger-cr`). Its verdicts (*port*, *redesign*, *refuse*, *defer*) apply, with one owner override (2026-12-14): the proof-backend registry, the interpreter registry and an anchor finality certificate are **kept, in main-native form** (§3 `CR-6`–`CR-8`). The remaining open questions are listed in §6.
-**Executable parity:** `conformance/chronolog-main-parity.test.ts` checks the ledger against the pinned revision bit for bit (§2.4).
+**Status:** Active foundational specification (Pass 4, 2026-12-14). It states what the ledger takes from Chronolog main and what it still asks upstream.
+**Target upstream:** Chronolog `main` at `a20f857a`, used through the vendored tarball `vendor/chronolog/chronolog-peer-session-a20f857a.tgz`, plus Chronolog's finality certificate from `542bbc31` (not on main), vendored whole in `packages/core/src/chronolog-finality/finality-certificate.ts`. Upstream references were checked against those revisions (checkout `~/chronolog-worktrees/batch2`).
+**Design:** Chronolog `docs/SOVEREIGN_DOMAINS.md` (branch `feat/ledger-cr1-cr8`, worktree `~/chronolog-worktrees/ledger-cr`). The ledger follows it. Steps of that design that main does not have yet are listed as upstream asks in §5.
+**Executable parity:** `conformance/chronolog-main-parity.test.ts` checks the ledger against the pinned revision (§4).
 
 ---
 
@@ -12,24 +12,25 @@
 `chronolog-ledger` is a downstream repository on top of Chronolog:
 
 * **Path A (architecture):** Chronolog is the distributed computing runtime. Each computation declares and verifies the agreement, availability, disclosure and computational evidence it needs.
-* **Path B (economic core):** a versioned capability-object / extended-UTXO resource model with transaction-level composition and a predicate-independent Universal Conservation Checker. Economic domains execute on the **final-prefix lane** (§2.5), which this repository calls `'settled-sequence'`. Distributed `'causal-object'` ownership certification stays reserved until its own qualification gate.
+* **Path B (economic core):** a versioned capability-object / extended-UTXO resource model with transaction-level composition and a predicate-independent Universal Conservation Checker. An economic domain is an authored-order page-log domain (§3.2). Its reducer is the bundled transition kernel (`packages/ledger-program`), a pinned QuickJS module whose signed config chooses the CRL evaluator: the reference evaluator, or `crl-interpreter.wasm` through `chronolog:wasm`.
 * **Path C (deployment):** a public settlement hub, built from the same certified exports and anchor finality as everything else.
 
-Nothing is publicly launched, so breaking cuts are preferred to compatibility shims, and there is one way of doing each thing.
+Nothing is publicly launched. Breaking changes are preferred to compatibility shims, and there is one way of doing each thing. Keeping a function does not justify keeping the infrastructure it used to run on.
 
 ### Firm invariants
 
-1. **Apps never wait for finality in normal paths.** A write is folded locally and shown at once (the provisional overlay); peers see it when it arrives. Finality is an opt-in hook for specific transactions: `op.finalized()`, `app.whenFinal(domain)`, `session.queryFinal(domain, topic, input)` and `factStatus`. A ledger's settlement (an escrow payout exported to an outsider, an offline verifier's check) is such an opt-in. Ordinary ledger flows, examples and templates do not wait. A later refusal (`late`) is handled as an ordinary rejection.
-2. **No dependency on a trusted notary.** Finality comes from signers named in genesis (§2.5). A Tendriller page uses the host's debounced notary by default (`notaryPolicy(hostKey)`), but neither Chronolog nor the ledger depends on it.
-3. **Pages are peer-to-peer on Chronolog primitives.** Facts and anchors travel over the existing peer and fact paths. The ledger adds no host-relayed data path and no parallel settlement RPC.
-4. **Pure post-quantum baseline:** ML-DSA-65 (FIPS 204), ML-KEM-768 (FIPS 203), SHA-256. ML-DSA-65 is Chronolog's zero-import wasm module (`@chronolog/protocol`, `mldsa65.wasm`), used everywhere; runtimes that cannot compile wasm at run time call `installMLDSA65Module` before the first signature.
-5. **Tier-1 determinism:** verification, folding and proof verification give bit-identical results across Node.js, browsers and `workerd`, with no host-native addons on the verification path.
-6. **Device faults never decide facts:** missing content or host faults interrupt folding (`FoldInterruptedError` / `HostFaultError`); they never become deterministic rejections.
-7. **zk proofs are kept and developed.** Chronolog has one unified zk sequence verifier (`proofs/sequence/verifier`, "Chronolog's one receipt verifier"). The proof-backend registry (§3 `CR-8`) registers that verifier; it is not a second proof path, and no proof or observation is deleted as unused.
+1. **Apps never wait for finality in normal paths.** A write is folded locally and shown at once; peers see it when it arrives. Finality is opt-in: `op.finalized()`, `app.whenFinal(domain)`, `session.queryFinal(domain, topic, input)` and `factStatus`. A ledger settlement, such as an escrow payout exported to an outsider or an offline verifier's check, is one such opt-in. Ordinary ledger flows, examples and templates do not wait. A later `late` refusal is handled as an ordinary rejection.
+2. **No dependency on a trusted notary.** Finality comes from the verifier each domain declares (§3). A Tendriller page uses the host's debounced notary by default (`notaryPolicy(hostKey)`), but neither Chronolog nor the ledger depends on it.
+3. **Pages are peer-to-peer on Chronolog primitives.** Facts and anchors travel over the existing peer and fact paths. The ledger adds no host-relayed data path and no settlement RPC.
+4. **Chronolog code is used, not re-implemented.** Anchor finality (`AnchorBook`, `decideDomain`, `notaryPolicy`, `committeePolicy`, `SettlementPolicy`), the finality certificate, prolly trees and proofs, canonical CBOR, checkpoints and effects come from Chronolog (§3–§4). The ledger keeps its own code only for what Chronolog does not have: the resource model, CRL, claims and policies, certified exports and offline evidence checks.
+5. **Pure post-quantum baseline:** ML-DSA-65 (FIPS 204), ML-KEM-768 (FIPS 203) and SHA-256. ML-DSA-65 is Chronolog's zero-import wasm module (`mldsa65.wasm`), loaded from the vendored package. SHA-256 is `@noble/hashes` 1.8.0, the dependency and version Chronolog uses. The ledger has no hand-written signature, hash or CBOR code.
+6. **Tier-1 determinism:** verification, folding and proof verification give bit-identical results across Node.js, browsers and `workerd`, with no host-native addons on the verification path.
+7. **Device faults never decide facts:** an unexpected interpreter response or a failed host call raises `HostFaultError` (`packages/core/src/types.ts`). It is thrown, never turned into a deterministic rejection code. Missing content during a fold is Chronolog's to handle.
+8. **zk proofs are kept and developed.** Chronolog has one zk sequence verifier (`proofs/sequence/verifier`; the vendored tarball exports `sequence-verifier.wasm`). It is to be the first entry of the proof-verifier registry (§3.1), not a second proof path. No proof, witness or observation is deleted as unused.
 
 ---
 
-## 2. Schema Ownership, Hashing, Ledger CBOR and Upstream Primitives
+## 2. Schema Ownership, Hashing and Ledger CBOR
 
 Every canonical type has exactly one owning specification; the others import it. Wire tags freeze only after the independent Lean 4 and TypeScript evaluators pass the golden conformance vectors ([Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
@@ -37,179 +38,185 @@ Every canonical type has exactly one owning specification; the others import it.
 
 | Owning spec | Types and schemas owned |
 | :--- | :--- |
-| **Spec 00** | `principalId`, the hash preimage registry (§2.2), the Strict Ledger CBOR profile (§2.3), the Chronolog primitives the ledger consumes (§2.4–§2.5), and the refactor plan (§3). |
-| **Spec 01** | `ClaimBundle`, `VerifiedClaim`, `PolicyContext`, `AvailabilityClaim`, `AcceptancePolicy`, closed vs. local policy evaluation. |
-| **Spec 02** | `InputFrontier`, `ExecutionFrontier`, `DomainHeader`, `CertifiedFrontier`, `VerifiedDomainInput` (`VerifiedFinalPrefix \| ProvisionalOverlay`), `DomainOrderingMode`, the ledger's use of `chronolog-checkpoint/v3`. |
-| **Spec 03** | `ResourceId`, `ObjectRef`, `VersionedObject`, `LedgerTopicState`, `IntentBody`, `ProposedIdentity`, `TransitionIntent`, `EscrowDatum`, `EscrowRedeemer`, `SettledAllowanceState`, the Universal Conservation Checker and execution pipeline. |
+| **Spec 00** | `principalId`, the hash preimage registry (§2.2), the Strict Ledger CBOR profile (§2.3), the domain declaration (`OrderingLane`, `FinalityVerifier`, `DomainPrivacy`, `DomainDeclaration`, `RegistryEntry`, `AnchorPolicy`; §3.1), the Chronolog primitives the ledger consumes (§4) and the upstream asks (§5). |
+| **Spec 01** | `ClaimBundle`, `VerifiedClaim`, `ClosedVerifiedClaim`, `FinalityFaultModel`, `PolicyContext` (`ClosedPolicyContext \| LocalPolicyContext`), `AvailabilityClaim`, `AcceptancePolicy` (`ClosedAcceptancePolicy`), closed vs. local policy evaluation. |
+| **Spec 02** | `InputFrontier` (`ProvisionalOverlayInput \| FinalCutInput`), `ExecutionFrontier`, `CertifiedFrontier`, `FinalCutAuthorityLink`, `CommittedAuthorityLink`, `CommittedDependencyLinks`, the ordering lanes as the ledger uses them. |
+| **Spec 03** | `ResourceId`, `ResourceDescriptor`, `ObjectRef`, `OwnershipGuard`, `VersionedObject`, `CapabilityPayload`, the contents of the seven ledger tables (`ConsumedMarker`, `ExportMarker`, `SupplyRecord`), `ProposedObject`, `IntentBody`, `ProposedIdentity`, `TransitionIntent`, `EscrowDatum`, `EscrowRedeemer`, the Universal Conservation Checker and the six-stage transition kernel (`executeTransition`). |
 | **Spec 04** | `CRL` AST and types, the Lean evaluator, cost semantics, the `crl-interpreter.wasm` ABI, the extended `nanoda-lean4.wasm` checker, `chronolog-proof-cert/v2`, `escrow_v1`. |
-| **Spec 05** | `@chronolog/prolly` ledger table encodings, typed CAS links, the 2-layer `TransitionWitness`, `verifyStep`, scaling targets. |
-| **Spec 06** | `CertifiedExport`, how an export carries a `chronolog-anchor-cert/v1` finality certificate (§3 `CR-7`), the Sharpest Minimal Core demo, the Phase 0–7 roadmap, the golden conformance vectors. |
+| **Spec 05** | The ledger topic's storage (`LedgerStateJson`), the layout of the seven ledger tables on one Chronolog prolly tree (keys, values, domain `chronolog-ledger/tables/v1`), the tables root as the ledger state commitment, the `TransitionWitness` (`chronolog-ledger-witness/v3`: the CAS nodes a transition reads plus its predicate programs), `verifyStep`, scaling targets. |
+| **Spec 06** | `BilateralAgreementCore`, `SignedBilateralAgreement`, `CertifiedExport` (`CertifiedExportCore`, `ExportAudience`, `ExportCommitmentOpening`), the `bft-qc` evidence transcript (`CommitteeConfig`, `CommitSignable`, `ExecutionSignable`, `SettlementQC`), the Minimal Core demo, the Phase 0–7 roadmap, the 11 golden conformance vectors. |
 
 ### 2.2 Hash preimage registry
 
-Two primitives are in use. Every ledger digest states which one it uses.
+Two primitives are in use, both in `packages/core/src/ids.ts` over `@noble/hashes`: `hashDomain` and `prefixedHash`. Every ledger digest states which one it uses.
 
-* **Framed `hashDomain(key, payload)`** = `SHA-256(uint32be(len(tag)) ‖ utf8(tag) ‖ 0x00 ‖ payload)`, Chronolog's `domainSeparatedBytes` (`packages/canonical/src/hash.ts`). Keys:
-  * `domainHeader` → `chronolog/domain-header/v1` (`DomainHeader` CBOR → `domainStateRoot`). Ported upstream with PR-A1.
-  * `executionFrontier` → `chronolog/execution-frontier/v1`; `inputFrontier` → `chronolog/input-frontier/v1`. Ported upstream inside the checkpoint (§3 `CR-4`).
-  * `ledgerTopic` → `chronolog-ledger/topic-state/v1`; `stateTable` → `chronolog-ledger/state-table/v1`. **Ledger-owned.** Chronolog does not register them until a Chronolog program hashes `LedgerTopicState` (LEDGER_PORT verdict *refuse here*).
-* **ASCII-prefixed SHA-256** = `SHA-256(asciiTag ‖ payload)`. This is identical in Lean 4, Rust `no_std` and TypeScript. Every variable-length field is length-framed or self-delimiting CBOR. All 29 tags in use were checked to be prefix-free.
-  * `principalId` = `SHA-256("chronolog/principal/v1" ‖ mldsa65PublicKey[1952])`. Chronolog main identifies principals by public-key hex today. PR-A1 ports `principalIdSync` with this formula (ledger-cr `386dad76`).
-  * `ResourceId`, `txId`, fresh `ObjectId`, `sigPayload`, `requestKey`, `agreementDigest`, `effectId`, `effectPayloadDigest`, `exportPayloadDigest` and `exportId` use the `chronolog-ledger/*/v1` tags in `packages/core/src/sha256.ts` and `types.ts`.
-  * **Retired with the `CR-7` redesign:** `chronolog-ledger/committee/v1`, `qc-commit/v1`, `qc-readiness/v1` and `qc-exec/v1`. They belong to the ledger-defined `SettlementQC`, which anchor finality replaces (§3 `CR-7`). The code still carries them until the committee demo is migrated.
-* **Chronolog-owned preimages the ledger reads** (§2.4): the anchor statement (`chronolog/anchor/v1`), the fact signature payload (`chronolog/fact/v1`), `computeFactId` = `SHA-256(payload ‖ signature)`, and the FIPS 204 ML-DSA context `chronolog/ML-DSA-65/v1`.
-* A `CRL` AST CAS node is hashed with Chronolog's canonical CAS node hash, never raw content SHA-256.
+* **Framed `hashDomain(key, payload)`** = `SHA-256(uint32be(len(tag)) ‖ utf8(tag) ‖ 0x00 ‖ payload)`, the same framing as Chronolog's `domainSeparatedBytes` (`packages/canonical/src/hash.ts`). Keys: `executionFrontier` → `chronolog/execution-frontier/v1`; `inputFrontier` → `chronolog/input-frontier/v1`.
+  * `inputFrontierHash` of a `FinalCutInput` hashes the 9-element array `['final-cut', logId, domainId, orderingMode, contractHash, certificateRef, {authorityCutMs, authorityRoot}, dependencies, closedEnvironment]`, where `certificateRef` is the 32 bytes of `finalityCertificateRef(certificate)` (`encodeInputFrontier`, `packages/core/src/types.ts`). The certificate enters only through its ref; cut, predecessor, decided set and count are not in the preimage. A `ProvisionalOverlayInput` is encoded as its map ([Spec 02 §2.2](02-TEMPORAL-SEMANTICS.md)).
+* **The ledger tables tree.** The seven ledger tables (`objects`, `consumed`, `definitions`, `supply`, `consumed-exports`, `requests`, `receipts`) live in one order-keyed Chronolog prolly tree with domain string `chronolog-ledger/tables/v1` and Chronolog's default chunker (target 32, min 4, max 256). An entry's key is the UTF-8 string `<table>/<lowercase hex of the table key>`; its value is the UTF-8 string of the lowercase hex of the canonical CBOR value. Chronolog's prolly hashes (`chronolog-prolly-{entry,inner,node,boundary,empty}/v1`) and CAS hash (`computeCasHash`, framed under `chronolog/cas/v1`) apply unchanged; the ledger adds no tree hash of its own. The **tables root** is the 32-byte CAS hash of the tree's root header (`cas:sha256-<hex>`); the empty tree's is `c8d2a2faffac41f71f26c294b42fd997ce116a1c15dc9bcbf768baf30e05b840` (`EMPTY_TABLES_ROOT`, `packages/ledger-program/src/state.ts`). It is the ledger state commitment and the `domainStateRoot` of every `ExecutionFrontier`, witness, `LedgerStepStatement`, certified export and `ExecutionSignable` (Spec 05, Spec 06). `formal/lean/ChronologLedger/Prolly.lean` computes the same root, and `conformance/prolly-parity.test.ts` checks Node against the `chronolog:prolly` builtin.
+* **ASCII-prefixed `prefixedHash(tag, ...parts)`** = `SHA-256(asciiTag ‖ parts)`. It is identical in Lean 4, Rust `no_std` and TypeScript. Every variable-length field is length-framed or self-delimiting CBOR, and the tags are prefix-free.
+  * `principalId` = `SHA-256("chronolog/principal/v1" ‖ mldsa65PublicKey[1952])`. Chronolog main identifies principals by public-key hex; the port branch adds `principalIdSync` with this formula (§5.2).
+  * `ResourceId`, `txId`, fresh `ObjectId`, `sigPayload`, `requestKey`, `agreementDigest`, `effectId`, `effectPayloadDigest`, `exportPayloadDigest` and `exportId` use `chronolog-ledger/{resource,tx,obj,tx-sig,request,agreement,effect,effect-payload,export-payload,export-core}/v1` (`ids.ts`, `types.ts`).
+  * The ledger has no wire format or digest for a domain declaration; encoding declarations belongs to the log's authority domain upstream (§5.1, ask 10). A keyed anchor policy is encoded as `["chronolog-ledger/anchor-policy/v2", sortedKeys, quorum, slackMs, intervalMs, maxFutureSkewMs]` (`encodeAnchorPolicy`) and hashed with plain SHA-256 (`anchorPolicyHash`).
+  * `bft-qc` evidence uses `chronolog-ledger/committee/v1` (`committeeConfigHash`), `chronolog-ledger/qc-commit/v2` (`settlementCommitPreimage`) and `chronolog-ledger/qc-exec/v2` (`executionAttestationPreimage`) ([Spec 06 §2](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+  * Witnesses and proofs: `chronolog-ledger/effects/v1` (`effectsDigest`, `packages/runtime/src/witness.ts`), `chronolog-ledger/step-input/v2` and `chronolog-ledger/step-programs/v1` (`ledgerStepBinding`, `packages/runtime/src/proof-backend.ts`). A witness is the CBOR record `chronolog-ledger-witness/v3` (`encodeTransitionWitness`): the pre-state tables root, the CAS nodes the kernel read and the predicate programs; it has no digest of its own (Spec 05).
+  * `chronolog-ledger/page-log-cut/v1` (`cutHash` in `examples/committee-demo`): a final cut as one hash, for the committee's `ExecutionSignable`.
+* **Signed messages.** A required signer signs the UTF-8 bytes of the 64-character lowercase hex text of `sigPayload`, and each agreement party the hex text of `agreementDigest` (`signedMessage`, `packages/ledger-program/src/kernel.ts`), not the raw 32 bytes. The digests themselves are unchanged. This waits on an upstream fix (§5.1, ask 7). The Lean-parity fixtures sign raw digest bytes with a SHA-256 test double.
+* **Chronolog-owned preimages the ledger reads** (§4): the anchor statement (`chronolog/anchor/v1`), the fact signature payload (`chronolog/fact/v1`), `computeFactId` = `SHA-256(payload ‖ signature)`, and the FIPS 204 ML-DSA context `chronolog/ML-DSA-65/v1`.
+* A `CRL` program's ref (`programRef`, `packages/crl-ref/src/ast.ts`) is Chronolog's CAS node hash, framed like `hashDomain` under `chronolog/cas/v1` over the CBOR node `[encodeProgram(p), []]`, never raw content SHA-256.
 
 ### 2.3 Strict Ledger CBOR profile
 
-Chronolog's kernel CBOR accepts floats and decodes small integers to JS numbers. Ledger canonical structures (`IntentBody`, `VersionedObject`, `DomainHeader`, `LedgerTopicState`, `ClaimBundle`, `CertifiedExport`, `CRL` ASTs) therefore use a closed profile:
+Ledger canonical structures (`IntentBody`, `VersionedObject`, ledger table values, `ClaimBundle`, `CertifiedExport`, anchor policies, `CRL` ASTs) are encoded by `encodeLedgerCbor`, a closed profile on top of Chronolog's canonical CBOR encoder (`encodeCanonicalCbor`, `assertCanonicalCbor`):
 
 * RFC 8949 deterministic CBOR: definite lengths, shortest integer heads, unique map keys in bytewise order of their encodings, and a re-encode equality check on decode. Maximum depth 32, with byte caps.
 * No floats, simple values other than `false`, `true` and `null`, negative integers or tags.
 * Every `U64` decodes to `bigint`. Every `U256` is `bstr(32)`, unsigned big-endian.
-* `PrincipalId`, digests, `ObjectId` and `ResourceId` are `bstr(32)`. An ML-DSA-65 key is `bstr(1952)` and a signature is `bstr(3309)`. `CasRef` = `['cas', bstr(32)]`. An empty prolly root is `null`.
+* `PrincipalId`, digests, `ObjectId` and `ResourceId` are `bstr(32)`. An ML-DSA-65 key is `bstr(1952)` and a signature is `bstr(3309)`. `CasRef` = `['cas', bstr(32)]`.
 
-For the arrays, text, unsigned integers and `null` that anchor statements use, this profile and Chronolog's kernel CBOR give identical bytes. The parity suite checks this on every anchor it hashes.
+The vendored tarball does not export `@chronolog/canonical` (`encodeCanonicalCbor`, `assertCanonicalCbor`, `DEFAULT_DECODE_LIMITS` and the byte helpers), and its kernel CBOR decoder (`decodeKernelCbor`) turns map keys into strings, so `packages/core/src/chronolog-canonical/` holds a byte-identical copy of five canonical modules (`cbor`, `bytes`, `errors`, `perf`, `json-limits`). On every run, `conformance/chronolog-main-parity.test.ts` compares each file with `git show a20f857a:packages/canonical/src/<file>.ts` and checks that `packages/core` pins the same `@noble/hashes` version. The copy goes when the tarball exports the package (§5.1, ask 1). Prolly trees and proofs and kernel CBOR are imported from `@chronolog/peer-session`; the ledger keeps no copy of them.
 
-### 2.4 Chronolog main primitives the ledger consumes
+---
+
+## 3. Sovereign Domains
+
+### 3.1 The domain declaration
+
+Every domain of a log is declared (`packages/core/src/domains.ts`, following SOVEREIGN_DOMAINS §1). In the design the log's `authority` domain holds the declarations; at `a20f857a` a replica is handed them when it opens (§3.2):
+
+```ts
+type OrderingLane = 'authored-order' | 'settled-sequence'
+
+type FinalityVerifier =                                     // program: chronolog/finality/<kind>
+  | { kind: 'none' }                                        // nothing becomes final
+  | { kind: 'anchor-quorum'; policy: AnchorPolicy }         // Chronolog anchor finality, signers given by key
+  | { kind: 'bft-qc'; committee: CommitteeConfig }          // a weighted committee's quorum certificates
+  | { kind: 'sequencer'; sequencer: Bytes32 }               // one sequencer's signed batches
+  | { kind: 'optimistic'; challengeWindowMs: bigint; proofVerifier: string }
+  | { kind: 'external-anchor'; system: string; proofVerifier: string }
+  | { kind: 'zk-validity'; proofVerifier: string; relationId: Bytes32 }
+
+interface DomainPrivacy {
+  content: 'public' | { group: string }
+  authorTime: 'shown' | 'sealed'
+  author: 'shown' | 'pseudonym'
+  hostView: 'store-and-relay' | 'opaque'
+  disclosure: { exports: 'none' | 'consented' | 'public' }
+}
+
+interface DomainDeclaration {
+  domainId: string                 // 1..256 chars, not 'authority'
+  lane: OrderingLane
+  finality: FinalityVerifier
+  privacy: DomainPrivacy
+  interpreters: readonly string[]  // names from the log's interpreter registry
+  proofVerifiers: readonly string[]// names from the log's proof-verifier registry
+}
+
+interface RegistryEntry { registry: 'interpreter' | 'proof'; name: string; ref: Bytes32; profile: string }
+```
+
+Rules:
+
+* **Consensus is chosen per domain.** External engines (a BFT cluster, a sequencer, another chain, a prover) only produce evidence. The pinned verifier the declaration names decides. Each kind names a program `chronolog/finality/<kind>` (`FINALITY_VERIFIER_PROGRAMS`, `finalityProgram`).
+* **Validity.** `domainDeclarationProblem(d)` returns the first failing field, or null: `domainId`; `lane`; `finality` (an unknown kind, or an `anchor-quorum` policy that fails `anchorPolicyProblem`: its signers must be keys, not roles); `lane` again if lane and verifier do not match; `privacy`; `interpreters` and `proofVerifiers` (non-empty, unique names); `proofVerifiers` if the verifier names a `proofVerifier` the list lacks; `finality` again if its parameters are malformed (`finalityParamsOk`: an encodable anchor policy, a valid committee, 32-byte digests, a non-negative window, a non-empty system name). A declaration is checked, not encoded, hashed or sealed: nothing records it in the log yet.
+* **Lane and verifier must match.** `anchor-quorum` decides a time cut and goes with `authored-order`; `none` goes with either lane. The batch verifiers (`bft-qc`, `sequencer`, `optimistic`, `external-anchor`, `zk-validity`) decide heights and go with `settled-sequence`.
+* **Registries.** `RegistryEntry` names an interpreter or a proof verifier by digest. In the design both registries are facts in the authority domain; at `a20f857a` the replica is handed the list (`LedgerSessionOptions.registry`, default `[CRL_REGISTRY_ENTRY]`). The CRL interpreter's entry is `CRL_REGISTRY_ENTRY` (`packages/runtime/src/ledger-session.ts`: `registry: 'interpreter'`, `name: 'crl'`, `ref` = `CRL_INTERPRETER_SHA256`, profile `chronolog-ledger/crl/v1`). No proof-verifier entry is registered yet; Chronolog's sequence verifier (`SEQUENCE_VERIFIER_CAS_REF`, exported by `@chronolog/peer-session/proofs`) is to be the first. Proof backends are checked through `LedgerProofBackendRegistry` (`packages/runtime/src/proof-backend.ts`, [Spec 06 §2.4](06-COMPOSITION-AND-MINIMAL-CORE.md)). A domain lists only the names it uses.
+* **Fail closed.** A replica given declarations follows a domain only as declared and refuses to open otherwise (§3.2). Nothing in a domain whose verifier the replica does not implement is reported as final.
+* **No rotation yet.** Declarations are fixed when made. SOVEREIGN_DOMAINS §7 rotation at a governance cut is not implemented.
+
+### 3.2 What runs at `a20f857a`
+
+Main has no `settled-sequence` lane and no pluggable verifier interface (§5.1, ask 5). The ledger runs as follows (`packages/runtime/src/ledger-session.ts`, `packages/ledger-program`):
+
+* **Every domain folds in authored order under `decideDomain`.** `createLedgerLog` builds a page log whose ledger domain (default `escrow`) holds the `ledger` and `effects` topics, plus any other authored-order domains. `LedgerSession` is a replica over a hostless `LogSession`; replicas sync peer to peer (`reconcilePeerSessions`).
+* **The economic reducer is a pinned page-log program.** `bundleLedgerReducer` bundles the transition kernel (`kernel.ts`, `reducer.ts`, `state.ts`, `crl-call.ts`, `escrow.ts`) into one deterministic ES module; `LedgerSession.bind` binds it to the `ledger` topic with a signed `LedgerProgramConfig` (`chronolog-ledger-program/v1`: `crl`, `predicates`, `logId`, `domainId`, `authorityCutMs`, `maxFuel`, `revokedPrincipals`, `revokedCaps`, `caps`). Chronolog's fold runs it per fact, in authored order. The topic state is small JSON, `{format: 'chronolog-ledger-state/v2', tables: 'cas:sha256-<hex>', intentions}`: the tables root (§2.2) and the effect intentions `chronolog/effects` reads. The reducer reads and writes the tables through `chronolog:prolly`; Node code (kernel, witnesses, Lean parity) uses `@chronolog/peer-session` prolly over a CAS (`prollyTablesBackend`, `node-tables.ts`), and both give byte-identical roots. The prolly calls of a fact cost 50 fuel for the escrow fund and 44 for the release, against the fact's 1,000,000 (`conformance/prolly-parity.test.ts`). A binding's genesis entries sit in the state's `pending` map until the first accepted transition writes them into the tree, so a replica needs no genesis nodes in its CAS (§5.1, ask 3). One commitment chain runs from the checkpoint `stateRoot` through the topic state and the tables root to each entry. The ledger has no fold engine, fact log or checkpoint format of its own.
+* **Predicates.** The signed `predicates: 'reference' | 'wasm'` chooses the CRL evaluator: `@chronolog-ledger/crl-ref` inside the reducer, or the pinned interpreter through `chronolog:wasm` `invokeJson` (`eval_crl_json`). Both agree with the Lean model on outcome and statement fuel (`conformance/transition-parity.test.ts`). `LedgerSession.config()` binds `'reference'`. The page-log fold meters under the kernel's `DEFAULT_COST_SCHEDULE` (`wasmOps` weight 1), so each wasm instruction costs one fuel, not the 10,000 instructions per fuel `WasmSandbox` uses without a schedule. A fact has 1,000,000 fuel, and the escrow predicates on the pinned interpreter (`CRL_INTERPRETER_SHA256` = `f4cb3a9fbbe76b8710b6739cdf167742418b04ef5d6143216d1bd048a0a9372c`) take 2,456,702 (`Init`), 2,384,376 (`Release`) and 2,369,796 (`Refund`) instructions (`conformance/transition-parity.test.ts`). A probe binding `predicates: 'wasm'` refused GV-09's funding with `vm:fuel_exhausted: budget 1000000 exceeded` (§5.1, ask 6).
+* **Payouts in the same fact.** A transition that pays out writes an effect intention under `ctx.effectId` in the ledger state. `LedgerSession.submit` simulates the transition and adds one `effects` `release` part per new intention to the same fact. The closed `chronolog/effects` program refuses a release whose intention or payload digest does not match, which refuses the whole fact. `finalRelease(effectId)` reads the release at the final cut (§5.1, ask 9).
+* **Results are authoritative through `queryFinal` and `factStatus`.** `submit` returns the provisional outcome (`accepted` or the reducer's refusal code). `status(factId)` is `factStatus`; `readFinal()` is `queryFinal(domain, 'ledger', null)`, which returns `{kind: 'final', value, binding, cut}` once the domain's final cut covers the query, or `{kind: 'pending', reason}`. A provisional result may later be refused (`late`).
+* **Declarations are checked against the page-log genesis.** Given `declarations`, `LedgerSession.open` calls `declarationRefusal` and refuses to open on the first problem: `DOMAIN_UNDECLARED:<domain>`, `DECLARATION_DUPLICATE:<domain>`, `DECLARATION_INVALID:<field>` (from `domainDeclarationProblem`, or `registry` / `unregistered` for the interpreter registry), `FINALITY_VERIFIER_UNSUPPORTED:<kind>` (anything but `none` and `anchor-quorum`), `LANE_UNSUPPORTED:<domain>` (anything but `authored-order`), `DECLARATION_MISMATCH:<domain>` (the declared finality is not the settlement Chronolog applies to the domain, compared as `encodeAnchorPolicy` bytes), `INTERPRETER_UNSUPPORTED` (the ledger domain does not name the interpreter this replica runs). Declarations stay optional until the log's authority domain can hold them (§5.1, ask 10).
+* **Checkpoints** are Chronolog's `chronolog-log-checkpoint/v2` (`LedgerSession.exportCheckpoint`). `installLedgerCheckpoint` has an owner or admin sign the claim (`signCheckpointClaim`), hands the target the authority domain's facts and anchors, and installs the bundle with `installCheckpoints`. At `a20f857a` that call needs a host session, so the target opens with an in-process `LogService` that holds and relays nothing (`openCheckpointReplica`; §5.1, ask 2). Installing a checkpoint records no `checkpoint-trusted` evidence yet.
+* **`bft-qc` is evidence only.** A weighted committee's `SettlementQC` can be checked offline (`verifySettlementQC`; `examples/committee-demo`, [Spec 06 §2–§3](06-COMPOSITION-AND-MINIMAL-CORE.md)). It never feeds the fold. When upstream ships the `settled-sequence` lane, a domain can bind `bft-qc` as its verifier.
+
+### 3.3 Anchor finality
+
+The `anchor-quorum` verifier is Chronolog's anchor finality, used directly from the vendored package:
+
+* **Statements.** Each signer publishes hash-chained `AnchorStatement`s per domain. `AnchorBook` holds them and detects equivocation.
+* **Decision.** `decideDomain` accepts a fact once at least `q` signers list it. It refuses the fact once `n − q + 1` signers fail to list it by their first statement dated at or after `authorTime + slackMs`. The final cut stops before the first undecided fact. A decision never changes and a refused fact stays refused, but main's cut can move back: a listing of a fact id the replica does not hold blocks the cut, even for a refused fact, until the replica fetches it (`formal/tla/AnchorConsumption.tla`). A consumer must ratchet its cut to the maximum of its last cut and the new one; this finding went to Chronolog main for batch5. `decideAnchorFinality` returns the raw cut and does not ratchet. `refusalOf(factId)` reports `{code: 'late'}`.
+* **Policy.** `SettlementPolicy = 'none' | {signers: {roles?, keys?}, quorum?, slackMs?, intervalMs?, maxFutureSkewMs?}`, built with `notaryPolicy(key)` or `committeePolicy(keys, quorum)`. The genesis default is owners and admins, a majority, and a 10-minute slack. Quorums count signers. Weighted signers are Chronolog `CR-7` and not on main (§5.2).
+* **Offline use.** A ledger verifier that has no authority state needs signers given by key. `AnchorPolicy` is a `SettlementPolicy` with `signers.keys` and no roles (`anchorPolicyProblem`). `decideAnchorFinality({logId, domain, policy, statements, facts})` feeds the statements to `AnchorBook` and calls `decideDomain` with that fixed roster; it returns the decisions, `finalThroughMs`, the accepted `finalFacts` in authored order and each signer's tip. It fails with `anchor:policy_invalid`, `anchor:unknown_signer` (a statement from a non-signer) or `anchor:invalid` (a statement the book rejects). `anchorPolicyHash` digests the policy. No ledger code builds an `anchor-quorum` `FinalityFaultModel`.
+* **Finality certificates.** A `FinalCutInput` carries Chronolog's `chronolog-finality-certificate/v1` for the domain's cut (`packages/core/src/chronolog-finality/finality-certificate.ts`, vendored from `542bbc31`). `finalCutOf` derives the cut, statement hash, predecessor, accepted-set root, count and authority certificate ref from it; `verifyFinalCuts` runs Chronolog's `verifyFinalityCertificate` over the CAS holding the certificate's genesis, facts and evidence and returns each verified cut with its log id and authority cut (`packages/core/src/final-cut.ts`). Only the authored-order lane is a final cut (`final-cut:lane`).
+* **Effective time.** A transaction's effective time is its fact's signed `authorTime`. Anchor finality bounds it: a fact authored more than `slackMs` before the signers list it is refused as `late`, and one dated more than `maxFutureSkewMs` ahead is held. A time-bound predicate such as an escrow deadline is exact on the authored clock, and the author's clock is trusted only to within `slackMs`. Contracts choose their deadlines with that margin.
+* **Authority.** Chronolog reads its own authority state (roles, bindings) at the fact's authored time from the authority domain, and the authority domain's final cut caps every other domain's cut. The ledger's own authority is the signed binding config: the `authorityCutMs` intents must name (the authority domain's final cut, in author-time ms; a mismatch is `auth:authority_cut_mismatch`), revoked principals and capabilities, and scope capabilities (`caps`). Changing it is a rebind. Signer keys travel with each transition and prove themselves (a principal id is the hash of its key).
+
+---
+
+## 4. Chronolog Main Primitives the Ledger Consumes
 
 | Primitive | Chronolog main (`a20f857a`) | Ledger use | Parity check |
 | :--- | :--- | :--- | :--- |
-| **Page fact** | `UnsignedFact` (`kernel/src/codec.ts:61`), with record version `v: 1`, an ML-DSA-65 `author` key, a signed `authorTime`, `target` and `label`. Signature over `chronolog/fact/v1 ‖ payload`. `factId` = `SHA-256(payload ‖ signature)`. These are the "v3 page facts" of the page-log design; there are no receipt heights. | A ledger fact carries one `TransitionIntent` as a command part. Its `factId` and signed `authorTime` are the ones Chronolog computes. | — |
-| **Authored order** | `compareAuthored`: `authorTime`, then `factId` (`peer-session/src/log-entries.ts:10`). Used by every domain, the authority domain included. Arrival order is gone. | `orderAuthoredFacts` (TS) and `authoredOrder` (Lean) use the same key. | 300 facts with forced ties |
-| **Anchor statement** | `AnchorStatement` `{v:1, logId, domain, signer, seq, prev, atMs, covers, signature}`, signed over `chronolog/anchor/v1 ‖ CBOR([logId, domain, signer, seq, prev, atMs, covers])`. The hash is SHA-256 of the same bytes. Statements are hash-chained per signer and domain, and `AnchorBook` detects equivocation (`peer-session/src/log-anchors.ts`). | `packages/core/src/anchors.ts` reads anchors offline: preimage, hash, field checks, signature, and chain links. | preimages, hashes, 7 tamperings, 14 malformed fields, chains |
-| **Settlement policy** | `SettlementPolicy = 'none' \| {signers:{roles?, keys?}, quorum?, slackMs?, intervalMs?, maxFutureSkewMs?}` in genesis `settlement`, overridable per domain. Constructors are `notaryPolicy(key)` and `committeePolicy(keys, quorum)`. The default is owners and admins, majority, slack 10 min. Quorums count signers; there are no weights yet (§3 `CR-7`). | Each economic domain names its policy in genesis (§2.5). | — |
-| **Final cut** | `decideDomain`: a fact is accepted with ≥ q listings and refused once n − q + 1 signers fail to list it by their first statement dated ≥ `authorTime + slackMs`. The cut stops before the first undecided fact. An application domain's cut is capped at the authority domain's cut. Votes never change once cast, so the final prefix never moves back (`specs/tla/AnchorFinality.tla`). | The ledger executes only the final prefix (§2.5). | — |
-| **Late refusal** | `refusalOf(factId)` → `{code: 'late', reason: 'authored before a closed window'}` (`log-session.ts:2112`). | A refused ledger fact is an ordinary rejection of the provisional transaction. | — |
-| **Opt-in finality** | `LogOperation.finalized()`, `LogApplicationSession.whenFinal(domain)` and `.finality(domain)`, `LogSession.queryFinal(domain, topic, input)` → `{kind:'final', value, binding, cut}` or `{kind:'pending'}`, and `factStatus`. | Settlement and export only (§1 invariant 1). | — |
-| **ML-DSA-65** | `signMLDSA65Sync`, `verifyMLDSA65Sync`, `mldsa65PublicKeyFromSeedSync` (`protocol/src/primitives.ts`), backed by the embedded `mldsa65.wasm`. | `@chronolog-ledger/core` re-exports the wasm module from the vendored `@chronolog/peer-session` package built at the pinned revision (`vendor/chronolog/`). Ledger tests sign with real ML-DSA-65 keys; only the Lean-parity golden vectors use a labelled SHA-256 double, because the Lean oracle has no ML-DSA. | vendored provenance and `mldsa65.wasm` digest; 120 signatures against the source module |
-| **WASM instrumentation** | `instrumentWasmModule(bytes, {memoryMaxBytes, …})` adds fuel and depth globals and canonicalizes NaNs. There is no `forbidFloats`: it declares an unused `f32` and `f64` scratch local in every function and accepts float modules. | The ledger runs the pinned, uninstrumented `crl_interpreter.wasm` behind its own float gate until `CR-6` lands. | results byte for byte, fuel trap, divergence pinned |
-| **zk** | One sequence verifier (`chronolog_zk_verify(receipt, journal)`), journal formats `chronolog-sequence-*/v1`, `chronolog-page-*/v1`, `chronolog-wasi-process-run/v2`. `packages/verify` has no `ProofBackend` interface yet. | Validity evidence names a backend registered in the main-native proof-backend registry, whose first entry is main's pinned verifier (§3 `CR-8`). | — |
-| **Checkpoint** | `chronolog-log-checkpoint/v2`: a final fold through `throughMs`. | Readers that install one record `checkpoint-trusted` evidence (Spec 01). `chronolog-checkpoint/v3` is the redesigned successor (§3 `CR-3`). | — |
+| **Page fact** | `UnsignedFact` (`kernel/src/codec.ts`): record version `v: 1`, an ML-DSA-65 `author` key, a signed `authorTime`, `target` and `label`. Signed over `chronolog/fact/v1 ‖ payload`; `factId` = `SHA-256(payload ‖ signature)`. | A ledger fact carries one `TransitionIntent` as a command part. Its `factId` and `authorTime` are Chronolog's. | — |
+| **Authored order** | `compareAuthored`: `authorTime`, then `factId` (`peer-session/src/log-entries.ts`). Every domain uses it, the authority domain included. | The reducer sees facts in Chronolog's order; the ledger has no TS ordering code. Lean models the key (`authoredOrder`, `Frontiers.lean`). | — |
+| **Anchor finality** | `AnchorStatement`, `AnchorBook`, `decideDomain`, `quorumOf`, `notaryPolicy`, `committeePolicy`, `resolveSettlement`, `settlementPolicyProblem`, `signAnchorStatement`, `verifyAnchorStatement` (`peer-session/src/log-anchors.ts`). | Imported, partly re-exported, and called directly by `packages/core/src/domains.ts` (§3.3). | — |
+| **Finality certificate** | `chronolog-finality-certificate/v1` at `542bbc31` (not on main): codec, decided and held sets, `verifyFinalityCertificate`, `createFinalityCertificate`, `certifyDomain`. | Vendored whole in `packages/core/src/chronolog-finality/` (only the imports and `settlementOf` are the ledger's); the certificate of a `FinalCutInput`, checked by `verifyFinalCuts` (§3.3). | byte-identical to `542bbc31` from line 31 on, modulo imports; every dependency unchanged between `a20f857a` and `542bbc31` |
+| **Late refusal** | `refusalOf(factId)` → `{domain, code: 'late', reason: 'authored before a closed window'}`. | `LedgerSession.refusal(factId)`. A refused ledger fact is an ordinary rejection of the provisional transaction. | — |
+| **Opt-in finality** | `LogOperation.finalized()`, `LogApplicationSession.whenFinal(domain)` and `.finality(domain)`, `LogSession.queryFinal(domain, topic, input)`, `factStatus`. | `LedgerSession.status`, `readFinal`, `finalRelease`; called only where a reader opts in (§1 invariant 1). | — |
+| **Canonical CBOR** | `@chronolog/canonical` `encodeCanonicalCbor`, `assertCanonicalCbor`, `DEFAULT_DECODE_LIMITS`. | Under `encodeLedgerCbor` (§2.3). | byte-identical copy of five source files; same `@noble/hashes` version |
+| **Prolly** | `@chronolog/prolly` through `@chronolog/peer-session` (`createEmptyProllyTreeSync`, `mutateProllyTreeSync`, `getProllyEntrySync`, `rangeProllyEntriesSync`, `proveProllyLookup`, `verifyProllyProof`, `ProllyProof`); the `chronolog:prolly` reducer builtin. | The ledger tables tree (§2.2) and export openings (Spec 06 §1). | `conformance/prolly-parity.test.ts`: Node and builtin roots equal; empty root pinned |
+| **ML-DSA-65** | `signMLDSA65Sync`, `verifyMLDSA65Sync`, `mldsa65PublicKeyFromSeedSync`, backed by the embedded `mldsa65.wasm`. | Loaded from the vendored package. Ledger tests sign with real ML-DSA-65 keys; only the Lean-parity fixtures use a labelled SHA-256 double, because the Lean oracle has no ML-DSA. | vendored `mldsa65.wasm` digest and provenance; 12 signatures checked 144 ways against the source module |
+| **WASM instrumentation** | `instrumentWasmModule(bytes, {memoryMaxBytes, …})` adds fuel and depth globals and canonicalizes NaNs. It accepts float modules and declares an unused `f32` and `f64` scratch local in every function. | The ledger keeps its own float gate (`assertFloatFreeWasm`) in front of `crl_interpreter.wasm` until `forbidFloats` lands (§5.2). | results byte for byte, fuel trap, divergence pinned |
+| **zk** | One sequence verifier (`chronolog_zk_verify(receipt, journal)`), journal formats `chronolog-sequence-*/v1`, `chronolog-page-*/v1`, `chronolog-wasi-process-run/v2`. | To be the first entry of the proof-verifier registry (§3.1); not yet registered. | — |
+| **Checkpoint** | `chronolog-log-checkpoint/v2`: a final fold through `throughMs`; `signCheckpointClaim`, `installCheckpoints`. | `exportCheckpoint`, `installLedgerCheckpoint` (§3.2); the committee demo's execution QC signs its state root. | — |
+| **Effects** | The closed `chronolog/effects` program (`EFFECTS_PROGRAM_REF`, `effectPayloadDigest`); `createSessionEffects` releases effects at finality. | Escrow payouts, released in the same fact (§3.2). `createSessionEffects` itself needs a host session (§5.1, ask 9). | — |
 
-Not on main, and not to be reintroduced: `ApplicationSpace`, `LogApplicationSpace`, `NotaryCut` / `VerifiedNotaryCut`, `SettlementQC`, settlement RPCs, `WeightedBftCommittee`. Not on main yet, and kept in main-native form by owner decision: the interpreter registry, the proof-backend registry and the anchor finality certificate (§3). Legacy pieces still on main that `CR-1` deletes: `ApplicationSession`, `TopicKernel`, `SettlementAdmission`, `chronolog-cas-map/v1`, `consensus-driver.ts`, `protocols/` and `DomainSettlementTracker`.
-
-### 2.5 The final-prefix lane (`'settled-sequence'`)
-
-An economic domain folds the **final prefix** of its facts in authored order. A ledger replica also runs the same facts provisionally, so a user sees a transfer or escrow step immediately; the final fold confirms or refuses it later.
-
-* **Policy.** The domain's genesis `settlement` names its signers: `notaryPolicy(key)`, a committee, owners and admins, or `'none'`. With `'none'` nothing becomes final, so no ledger settlement or certified export is possible; the domain is purely provisional.
-* **Effective time.** Each transaction's effective time is its fact's signed `authorTime`. Anchor finality bounds it: a fact authored more than `slackMs` before the signers list it is refused as `late`, and one dated more than `maxFutureSkewMs` ahead is held. A time-bound predicate such as an escrow deadline is therefore exact on the authored clock, and the clock's honesty is bounded by `slackMs`. Contracts must choose their deadlines with that margin.
-* **Batches.** Each advance of the final cut appends the facts between the previous and the new cut, in authored order. One shared statement fuel budget covers each advance. A batch has no separate height or time.
-* **Authority.** Authority state is read at the fact's authored time from the authority domain, whose cut caps the application cut.
+Not on main and not to be reintroduced: `ApplicationSpace`, `LogApplicationSpace`, `NotaryCut` / `VerifiedNotaryCut`, settlement RPCs, receipt-time order.
 
 ---
 
-## 3. The Upstream Refactors (`CR-1` – `CR-8`) on Main
+## 5. Upstream Asks
 
-Verdicts follow Chronolog `docs/LEDGER_PORT.md`.
+### 5.1 Open asks
 
-### CR-1 — One runtime: the log session and domain folds
+1. **Canonical exports.** The vendored tarball should export `@chronolog/canonical` (CBOR, bytes, errors), so the ledger can drop its byte-identical copy (§2.3). Prolly and kernel CBOR are already exported and imported; no prolly ask remains.
+2. **Hostless `installCheckpoints` and `bindTopic`.** A replica without a host session (an offline verifier, a worker, a test) should be able to install a checkpoint and bind a topic to a pinned program. Today `openCheckpointReplica` passes an in-process `LogService` that holds and relays nothing (§3.2).
+3. **Peer CAS fetch.** Program bytes and state nodes a replica lacks should be fetched from peers over the existing fact paths, not from a host. Today `LedgerSession.open` and `putModule` seed every replica's CAS, and a ledger binding carries its genesis entries in the state's `pending` map instead of as a tables root (`state.ts`).
+4. **A byte-ABI wasm invoke that reports traps by kind.** `chronolog:wasm` should call an exported function with input bytes and return output bytes, metered, and say whether a trap was the module's own (arena exhaustion) or Chronolog's fuel or stack limit. The reducer could then call `eval_crl` and read `arena_status` instead of `eval_crl_json` over hex (`crl-call.ts`).
+5. **The `settled-sequence` lane and the verifier interface** (SOVEREIGN_DOMAINS steps 3 and 6): the verifier runtime with its invariant guard and counters, `anchor-quorum` as a pinned program with `decideDomain` as its jet, then the `settled-sequence` lane with the `sequencer`, `crash-quorum` and `bft-qc` verifiers. Until then, a declaration with `lane: 'settled-sequence'` or another batch verifier cannot be followed (§3.2).
+6. **A page-log fact fuel budget that admits a CRL wasm call.** A fact's fuel is 1,000,000 (`log-session.ts` `fuelBudget`), and under `DEFAULT_COST_SCHEDULE` (`wasmOps` weight 1) each wasm instruction costs one fuel; the escrow predicates take 2,456,702 to 2,369,796 instructions (§3.2). The page-log fold should charge at the sandbox's 10,000 instructions per fuel, or the budget should be set per domain. Until then the ledger binds `predicates: 'reference'` (`reducer.ts`). The ledger's own prolly calls (50 and 44 fuel per fact) do not need this.
+7. **`chronolog:crypto` `verifyMLDSA65` over `Uint8Array` messages.** QuickJS's dump turns a `Uint8Array` into an object, so signers sign the hex text of each digest (§2.2). Once fixed, the ledger signs raw digest bytes again, a deliberate preimage change (`kernel.ts` `signedMessage`).
+8. **A nested `ctx.query` with the caller's QuickJS stack budget.** The effects program's `ctx.query` loads the ledger module on an 8 KiB stack, too small for the kernel's initialisers, so `bundle.ts` wraps the kernel in a lazily run IIFE. Once fixed, the kernel bundles as an ordinary ES module.
+9. **`createSessionEffects` over a hostless `LogSession`.** `LedgerSession.finalRelease` repeats its read (`queryFinal` on the `effects` topic); it should return Chronolog's `VerifiedEffectRelease` instead.
+10. **Domain declarations on the page log's authority domain.** Chronolog should own the declaration's encoding and digest and record declarations and registry entries in the authority domain; a replica then reads and requires them instead of being handed them as optional `LedgerSessionOptions.declarations` and `registry` (§3.1). The ledger keeps no declaration encoding, hash or seal of its own.
+11. **A shared authority model.** Escrow roles such as `escrow.arbiter` should come from Chronolog roles and `ctx.can`, so the reducer derives the scope capabilities CRL sees (`ctxCaps`) from authority state instead of the binding config's `caps` (`reducer.ts`).
+12. **The finality certificate on main.** `chronolog-finality-certificate/v1` (`542bbc31`) should land on main and be exported from `@chronolog/peer-session`, so the ledger imports it and deletes `packages/core/src/chronolog-finality/` (`TODO(upstream: finality certificate on main …)`). `FinalCutInput` asks nothing else of main: it carries the certificate and derives every other value from it (`finalCutOf`).
 
-* **Disposition:** delete `TopicKernel`, `SettlementAdmission`, `ApplicationSession`, `CasMap`, `consensus-driver.ts`, the `protocols/` Malachite/Raft crate and `DomainSettlementTracker` (owner question 1). ApplicationSpace is already gone (`9151d96b`); nothing replaces it, and `LogApplicationSpace` is refused. Callers use `LogSession` / `LogApplicationSession` directly.
-* **Migration:** `cas-errors.ts` (`CasMissingNodeError`, `hydrateCasRead`) is split out of `cas-map.ts` first. `dst.ts`, the `pack` registry client and scaffold, and `examples/` move onto the log session. Consensus qualification (`browser-consensus`, `native-consensus-chaos`) moves to anchor finality (`log-chaos`, `AnchorFinality.tla`); no BFT engine is left to qualify.
+### 5.2 On the port branch, not yet on main
 
-### CR-2 — Domain = independent execution and commitment boundary
+These are planned in Chronolog `docs/LEDGER_PORT.md` on `feat/ledger-cr1-cr8`. The ledger uses each one once it is on main:
 
-* **Port.** Each domain commits a canonical `DomainHeader` → `domainStateRoot` (Spec 02 §2.2). Mutating domain A never changes `domainStateRoot(B)`. Ledger domains store `LedgerTopicState` under `topicsRoot`. On main the header becomes the checkpoint's state commitment.
-* Authority lives in the `authority` domain. Its final cut caps every application domain's cut, so authority state at an authored time is a function of the final authority prefix.
-
-### CR-3 — `principalId`, one register, typed prolly links, checkpoint v3
-
-* **Port:** `principalIdSync` (§2.2), typed CBOR `['cas', bstr(32)]` links in `prollyValueLinks`, and `ProllyMissingNodeError` (`kind: node | value`), which the fold maps to `FoldInterruptedError` `missing-content`.
-* **Redesign:** one principal-keyed author register (not two). Raw keys stay in signed material, and epoch-scoped pseudonyms on hidden-sender domains are preserved.
-* **Defer:** the hydrate-and-interrupt seam for persistent prolly heads, until a session keeps heads in prolly.
-* **`chronolog-checkpoint/v3`, redesigned on anchors:**
-  * The header is canonical CBOR and the claim signs `sha256(header bytes)`. Decoding is strict, and the base is reverified on reopen.
-  * The header commits `domainStateRoot` and both frontier hashes.
-  * `withdrawn` counts withdrawals at the cut.
-  * A pruned history without an acceptable checkpoint fails closed with `HISTORY_UNAVAILABLE:<domain>`.
-  * There is no `lastAuthorKey`, because anchor finality makes the final prefix immutable. The ledger dropped it from its own header too.
-
-### CR-4 — Verified input and three frontiers
-
-* **Refuse** `VerifiedNotaryCut`: there is no notary. The fold input is the final prefix up to an anchor cut (`VerifiedFinalPrefix`, Spec 02).
-* **Defer** `VerifiedSettlementBatch` and its batch cursor until a producer exists (owner question 2). §2.5 defines the final-prefix lane that replaces it. The ledger's reference code still uses the batch adapter, and migrating it is open work.
-* **Already on main:** the provisional overlay; `effectiveTimeMs = authorTime`.
-* **Port, inside the checkpoint:** `InputFrontier` = `(logId, domain, final throughMs, fact count, rolling commitment over the final prefix's fact ids, authority cut)` and `ExecutionFrontier` = `(inputFrontierHash, domainStateRoot, fuel)`. Port the at-cut withdrawal count with a regression test.
-* `DomainOrderingMode`: `'authored-crdt'` (collaborative domains, provisional and final) and `'settled-sequence'` (the final-prefix lane). `'causal-object'` stays reserved.
-
-### CR-5 — Per-domain evidence, reduced
-
-* **Redesign, reduced** (owner question 3). Chronolog exposes only the evidence it can source on main, as `view.evidenceForDomain(domain)`:
-  * ordering: `provisional`, `final` through the anchor cut, or `refused`;
-  * computation: `local-replay` or `checkpoint-trusted`;
-  * availability: `history-complete` or `checkpoint`.
-* It reports the same decisions as `factStatus`, `whenFinal`, `queryFinal` and `op.finalized()`, so it never becomes a second finality API. `basis.state` goes. The live view re-renders on evidence change.
-* The portable `ClaimBundle` / `AcceptancePolicy` framework stays ledger-owned (Spec 01). It grows upstream only as the ledger consumes it.
-
-### CR-6 — Float-free WASM and the extended Lean checker
-
-* **Port `forbidFloats`:** validation and an instrumentation profile without float scratch locals, part of the instrumentation cache key. The parity suite pins the current divergence: main declares an unused `f32` and `f64` local in each of the 81 functions of `crl_interpreter.wasm`, and it accepts float modules.
-* **Port, cut over:** extend `nanoda-lean4.wasm` to check the pinned semantic environment hash, exact required propositions chosen by the domain policy, and an axiom allowlist with types. Certificates become `chronolog-proof-cert/v2`, replacing v1, and the checker gets a reproducible build with a pinned digest. CRL AST quotation waits for the interpreter (owner question 4).
-* **Keep, main-native (owner decision):** an interpreter registry in `DomainFoldEngine`, populated by static imports pinned by digest (workerd cannot re-hash a `WebAssembly.Module`). Its first entry is `crl_interpreter.wasm` (`CRL_INTERPRETER_SHA256`). A domain names its interpreter by digest, and the registry refuses unknown digests deterministically.
-
-### CR-7 — Weighted committee as an anchor settlement policy
-
-* **Redesign.** `committeePolicy` takes `{ key, weight }` signers. `decideDomain` accepts a fact once the weight of the signers listing it reaches `q`, and refuses it once the weight of vetoing signers exceeds `W − q`. Weights are positive u64, `W < 2^64`, and keys are distinct.
-  * Choosing `q` with `2q > W + f`, where `f` is the tolerated faulty weight, keeps any two quorums overlapping in honest weight, so every replica decides the same.
-  * `AnchorFinality.tla` gains weights (the `[4,1,1,1]` case) and mutations for a non-intersecting quorum and for counting vetoes by member.
-* **Refuse:**
-  * the binary CBOR `SettlementQC` (one preimage co-signed under a bitmap), because each committee signer signs its own hash-chained statement;
-  * the `application/cbor` settlement RPC, because it is a parallel server path;
-  * weighted Malachite and the tracker weights, because they have no consumer after `CR-1`.
-* **Portable finality evidence: kept, main-native (owner decision).** The proof that a fact is final is the set of anchor statements that decide it under the domain's policy. Chronolog packages it as a canonical CBOR **anchor finality certificate**, `chronolog-anchor-cert/v1`, holding the policy roster hash and, for each deciding signer, its statement chain up to the deciding statement. Verification is pure: check every chain (`verifyAnchorChain`), recompute the decision with `decideDomain`'s rule, and compare. The ledger's offline reader (`packages/core/src/anchors.ts`) already checks the statements and chains; certificate decoding and the decision rule join it once the format lands upstream. Carol's offline check (Spec 06) consumes this certificate.
-* **Ledger migration (open):** the ledger's `SettlementQC`, its committee demo and the settlement CBOR frames still implement the refused design. They move to anchor statements, and Carol's offline check (Spec 06) then verifies deciding anchors instead of a QC.
-
-### CR-8 — A main-native proof-backend registry
-
-* **Keep, main-native (owner decision).** `@chronolog/verify` gains a small registry of `ProofBackendDescriptor`s, each `(backendId, relationId, verifierDigest, imageDigest, soundnessModel)`. Its first and default entry is main's unified sequence verifier (`SEQUENCE_VERIFIER_CAS_REF`, its image ids and journal formats), so there is still one verifier implementation. A domain pins the descriptors it accepts. An unregistered or mismatched backend is refused deterministically, never trusted by name.
-* The ledger runtime's `LedgerProofBackendRegistry` is the ledger-side mirror of that registry. When the upstream registry lands, it becomes a thin adapter over it, and the test-only reference step backend stays a labelled qualification double. Proof work continues; nothing is deleted as unused.
-
----
-
-## 4. Downstream Impact on Main
-
-| Refactor | Chronolog main | Tendriller | Ledger |
-| :--- | :--- | :--- | :--- |
-| CR-1 | Deletes the v2 stack listed above and ports `dst`, `pack` and examples. | No live `ApplicationSession` use. | None. |
-| CR-2/3 | Hash domains, `principalIdSync`, `DomainHeader`, typed links, `ProllyMissingNodeError`, one principal register, checkpoint v3. | Pre-launch dev stores reseed onto checkpoint v3. | Already models `DomainHeader` and `principalId`. |
-| CR-4/5 | Frontier hashes in the checkpoint; reduced per-domain evidence. | Views that read `basis.state` move to `evidenceForDomain`. | Replace `VerifiedNotaryCut` / `VerifiedSettlementBatch` with the final-prefix input (open). |
-| CR-6 | `forbidFloats`; a static interpreter registry; `nanoda` v2 with a reproducible build. | None. | Keeps its own float gate until then; registers `crl_interpreter.wasm` by digest. |
-| CR-7 | Weighted `committeePolicy` in `decideDomain`, plus TLA+. | A page may choose a committee instead of the host notary. | Migrate `SettlementQC` and the committee demo to anchors (open). |
-| CR-8 | Main-native proof-backend registry, with the unified verifier as its first entry. | None. | Make `LedgerProofBackendRegistry` an adapter over it (open). |
-
----
-
-## 5. Cutover Sequence
-
-1. **Chronolog `feat/ledger-cr1-cr8`, rebuilt on main** (LEDGER_PORT order):
-   1. canonical and prolly (hash domains, `principalId`, typed errors and links, `DomainHeader`);
-   2. one principal-keyed register;
-   3. `cas-errors.ts`;
-   4. `CR-1` deletion and ports;
-   5. checkpoint v3 with TLA+ and mutations;
-   6. the weighted committee policy with TLA+ and mutations, and `chronolog-anchor-cert/v1`;
-   7. reduced per-domain evidence;
-   8. `forbidFloats` and the static interpreter registry;
-   9. `chronolog-proof-cert/v2` and the proof-backend registry.
-2. **Ledger, in step:**
-   * re-pin `chronolog-main-parity.test.ts` to each Chronolog revision it adopts;
-   * when `forbidFloats` lands, flip the pinned instrumentation divergence into an equality check;
-   * when weighted committees land, add a parity check of `decideDomain` decisions against a ledger reader of deciding anchors;
-   * replace the batch adapter with the final-prefix input and the `SettlementQC` with anchor evidence;
-   * refresh `vendor/chronolog/` with the re-pin.
-3. **Phases 3–7** proceed per [Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md), with Phase 4's fixed-committee demo rebased onto the weighted anchor policy.
+| Item | Content | Ledger use |
+| :--- | :--- | :--- |
+| `CR-2` | Each domain commits a canonical `DomainHeader` → `domainStateRoot`. Mutating domain A never changes `domainStateRoot(B)`. | Not used: the ledger's commitment is its tables root, inside its topic state, under the checkpoint `stateRoot` (§2.2). |
+| `CR-3` | `principalIdSync` (§2.2); typed CBOR `['cas', bstr(32)]` links in `prollyValueLinks`; `ProllyMissingNodeError` (`kind: node \| value`); one principal-keyed author register; `chronolog-checkpoint/v3`, whose header commits `domainStateRoot`, both frontier hashes and the withdrawal count at the cut. | `principalIdSync` only. The ledger needs no `chronolog-checkpoint/v3`: its chain runs through `chronolog-log-checkpoint/v2`'s `stateRoot`, and a node missing from a witness is `WITNESS_INCOMPLETE` (Spec 05). |
+| `CR-5` | Reduced per-domain evidence, `view.evidenceForDomain(domain)`: ordering (`provisional`, `final`, `refused`), computation (`local-replay`, `checkpoint-trusted`) and availability (`history-complete`, `checkpoint`). It reports the same decisions as `factStatus`, `whenFinal`, `queryFinal` and `op.finalized()`. | Spec 01 §4. The portable `ClaimBundle` / `AcceptancePolicy` framework stays ledger-owned. |
+| `CR-6` | `forbidFloats` in instrumentation; `nanoda-lean4.wasm` extended to check the semantic environment hash, required propositions and an axiom allowlist (`chronolog-proof-cert/v2`) with a reproducible build; the interpreter registry. | Spec 04 §3–§4. The parity suite flips the pinned float divergence into an equality check. |
+| `CR-7` | Weighted anchors: `committeePolicy` with `{key, weight}` signers; accept at listed weight ≥ `q`. The refusal rule must be: refuse once vetoing weight exceeds `W − q + f`; with `f > 0`, "exceeds `W − q`" lets one equivocating signer make two replicas decide differently (`formal/tla/AnchorConsumption.tla`, finding sent to Chronolog main for batch5). Under `2q > W + f` any two quorums of a decision then meet in an honest signer. `AnchorFinality.tla` gains the `[4,1,1,1]` case. | `FinalityFaultModel.quorumWeight` / `totalWeight` become weights instead of signer counts (Spec 01). |
+| `CR-8` | The proof-verifier registry in `@chronolog/verify`: descriptors `(backendId, relationId, verifierDigest, imageDigest, soundnessModel)`, first entry the sequence verifier. An unregistered or mismatched backend is refused. | `LedgerProofBackendRegistry` becomes a thin adapter over it (Spec 06 §2.4). |
 
 ---
 
 ## 6. Owner Decisions and Open Questions
 
-Decided (2026-12-14): keep the proof-backend registry, the interpreter registry and an anchor finality certificate, each in main-native form (§3).
+Decided (2026-12-14):
 
-Open, from LEDGER_PORT:
+1. Consensus, privacy and registries are chosen per domain and declared in the authority domain (§3.1).
+2. The ledger uses Chronolog's anchor finality, CBOR, checkpoints and effects directly. It keeps no fact log, fold engine, checkpoint format, settlement batch, settlement tracker, epoch rollover, committee driver, settlement RPC, or hand-written signature, hash or CBOR code.
+3. The proof-verifier registry, the interpreter registry, validity proofs and witnesses are kept.
+4. Until upstream ships the `settled-sequence` lane, every domain folds in authored order and `bft-qc` is offline evidence only (§3.2).
+5. **One state commitment (O1, landed in `e904b01`; Lean `f8f81ef`).** The ledger tables live on one Chronolog prolly tree and the tables root is the ledger state commitment (§2.2). The topic state is `{format: 'chronolog-ledger-state/v2', tables, pending?, intentions}`. An export opening is a Chronolog `ProllyProof` of `objects/<hex stateKey>` under `domainStateRoot`; a witness (`chronolog-ledger-witness/v3`) is the CAS nodes the kernel read. The ledger keeps no table commitment, topic-state digest or domain header of its own.
+6. **Cuts and times, not heights (O2, landed in `78f8485`; Lean `8cfa5d5`).** Page logs have cuts and times. Every ledger field that counted heights is a cut or a time in author-time ms: `authorityCutMs` (intents, agreements, binding config, `FinalCutAuthorityLink`, `CommittedAuthorityLink`, `ClaimSubject`), `validFromMs` / `validUntilMs` and `TemporalBound {validFromMs, expiresAtMs, expiresAtAuthorityCutMs}` (inclusive, against the fact's `effectiveTimeMs`; the authority-cut bound against the intent's `authorityCutMs`), `RevocationAnchor.minAuthorityCutMs`, `ConsumedMarker {txId, factId, authorTimeMs}`, `ExportMarker.consumedAtMs`. One `FinalCutInput {kind: 'final-cut', logId, domainId, orderingMode, contractHash, certificate, authorityLink: {authorityCutMs, authorityRoot}, dependencies, closedEnvironment}` is the one final input; its cut (`finalThroughMs`), statement hash, predecessor, input commitment and fact count are derived from the Chronolog finality certificate (`finalCutOf`), never stored. Heights, epochs and batch indices are gone from ledger types.
 
-1. Delete `DomainSettlementTracker`, `consensus-driver.ts`, the `protocols/` crate and their native tests with `CR-1`? Recommended: yes.
-2. Is the ledger lane the final-prefix lane, opted into per domain with apps never waiting, rather than a sequencer-ordered lane with batch-atomic folding? Recommended, and assumed by §2.5: the final-prefix lane.
-3. Port reduced per-domain evidence only, or the whole `ClaimBundle` / `AcceptancePolicy` framework? Recommended: reduced.
-4. CRL AST quotation in the Lean checker now, or later? Recommended: later.
+Open:
+
+1. CRL AST quotation in the Lean checker: now, or after the interpreter? Recommended: later.
+2. How a domain rotates its declaration (SOVEREIGN_DOMAINS §7) once rotation lands upstream.

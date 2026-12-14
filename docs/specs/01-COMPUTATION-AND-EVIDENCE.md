@@ -1,15 +1,15 @@
 # 01 — Computation, Agreement Dimensions & Claim Evidence
 
-**Status:** Active Foundational Specification (Working Draft — Pass 2, addressing all P0/P1/P2 findings from [2026-12-13-gpt-astra-6.3-review-pass2.md](../reviews/2026-12-13-gpt-astra-6.3-review-pass2.md))  
-**Upstream Baseline:** [00 — Upstream Chronolog Refactors](00-CHRONOLOG-REFACTORS.md) (`CR-1`, `CR-2`, `CR-3`, `CR-4`, `CR-5`, `CR-8`)  
+**Status:** Active foundational specification (Pass 4, 2026-12-14).  
+**Upstream Baseline:** [00 — Chronolog Integration](00-CHRONOLOG-REFACTORS.md) on Chronolog main `a20f857a`. Each domain declares its finality verifier in the `authority` domain (Spec 00 §3.1). On main every domain uses `none` or `anchor-quorum`: Chronolog's anchor finality, decided by `decideDomain` from the declared signers' anchor statements (Spec 00 §3.3). `bft-qc` (a weighted committee's `SettlementQC` and execution QC over a final cut) is offline evidence only (Spec 00 §3.2). Nothing depends on a trusted notary (a notary is one anchor policy option). Applications never wait for finality in normal paths; every final view in this spec is an opt-in.  
 **Companion Specifications:** [02 — Temporal Semantics](02-TEMPORAL-SEMANTICS.md) · [03 — Resources and Authority](03-RESOURCES-AND-AUTHORITY.md) · [05 — Authenticated State and Witnesses](05-AUTHENTICATED-STATE-AND-WITNESSES.md) · [06 — Composition and Minimal Core](06-COMPOSITION-AND-MINIMAL-CORE.md)  
-**Primary Implementation Targets:** `@chronolog/kernel` (`consensus-state.ts`, `domain-fold.ts`, `claim-evidence.ts`), `@chronolog/verify` (`ProofBackend`), `@chronolog/peer-session` (`log-session.ts`, `log-application.ts`, `live-view.ts`, `effect-release.ts`)
+**Primary Implementation Targets:** `@chronolog/verify` (the proof-verifier registry, Spec 00 §5.2 `CR-8`), `@chronolog/peer-session` (`log-session.ts`, `log-anchors.ts`, `log-application.ts`, `live-view.ts`, `effect-release.ts`). Ledger side: `packages/core/src/types.ts` (every type below), `packages/core/src/evidence.ts` (evaluators, presets, `verifyCertifiedExport`), `packages/core/src/local-claim.ts` (the `VerifiedClaim` handle), `packages/core/src/final-cut.ts` (`finalCutOf`, `verifyFinalCuts`), `packages/core/src/domains.ts` (`FinalityVerifier`, `anchorPolicyHash`, `decideAnchorFinality`).
 
-> **Sole Canonical Ownership ([Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)):** This document is the **sole authoritative owner** of `ClaimBundle`, `VerifiedClaim`, `PolicyContext` (`ClosedPolicyContext` and `LocalPolicyContext`), `AvailabilityClaim` (`history-complete`, `continuation-complete`, `claim-witness-complete`, `externally-retained`), `AcceptancePolicy` (`ClosedAcceptancePolicy` and `LocalAcceptancePolicy`), and the closed vs. local policy evaluation semantics.
+> **Sole Canonical Ownership ([Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)):** This document is the **sole authoritative owner** of `ClaimBundle`, `VerifiedClaim`, `PolicyContext` (`LocalPolicyContext | ClosedPolicyContext`), `AvailabilityClaim` (`history-complete`, `continuation-complete`, `claim-witness-complete`, `externally-retained`), `AcceptancePolicy` (`ClosedAcceptancePolicy` and the full `AcceptancePolicy`, which adds the local clauses), and the closed vs. local policy evaluation semantics.
 >
-> **Imported Frontier & Codec Contracts (`P0.1`, `P0.2`):** `Digest32`, `PrincipalId`, `U64`, `DomainOrderingMode`, `CommittedAuthorityLink`, `CommittedDependencyLinks`, `InputFrontier`, `DomainHeader`, `ExecutionFrontier`, and `CertifiedFrontier` are **owned by [Spec 02](02-TEMPORAL-SEMANTICS.md)** and imported verbatim—never redefined here. All portable wire structures use the **Strict Ledger CBOR** profile (`encodeLedgerCbor` / `decodeLedgerCbor`) and Normative Hash Preimage Registry in [Spec 00 §2.2–§2.3](00-CHRONOLOG-REFACTORS.md).
+> **Imported Frontier & Codec Contracts (`P0.1`, `P0.2`):** `Digest32`, `PrincipalId`, `U64`, `CommittedAuthorityLink`, `FinalCutAuthorityLink`, `CommittedDependencyLinks`, `InputFrontier`, `ExecutionFrontier`, and `CertifiedFrontier` are **owned by [Spec 02](02-TEMPORAL-SEMANTICS.md)** and imported verbatim—never redefined here. All portable wire structures use the **Strict Ledger CBOR** profile (`encodeLedgerCbor` / `decodeLedgerCbor`) and Normative Hash Preimage Registry in [Spec 00 §2.2–§2.3](00-CHRONOLOG-REFACTORS.md).
 >
-> **Roadmap Alignment ([Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md)):** Wire tags freeze only after Phase 0 independent Lean 4 + TypeScript evaluators pass the **18 golden conformance vectors** ([Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)). Runtime `ClaimBundle`/`VerifiedClaim`/`AcceptancePolicy` cutover (`CR-5`), Lean 4 policy theorems (`T1`–`T5`), and the full policy conformance suite (`EV-01`–`EV-17`) execute in **PR-A2 / Phase 2** (with closed on-log `CertifiedExport` policy admission exercised in **Phase 4** and substantive `ProofBackend` qualification in **Phase 5**).
+> **Roadmap Alignment ([Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md)):** Wire tags freeze only after Phase 0 independent Lean 4 + TypeScript evaluators pass the **11 golden conformance vectors** (`conformance/golden-vectors.test.ts`) ([Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)). Runtime `ClaimBundle`/`VerifiedClaim`/`AcceptancePolicy` cutover (`CR-5`), Lean 4 policy theorems (`T1`–`T5`, not yet mechanized), and the full policy conformance suite (`EV-01`–`EV-17`) execute in **Phase 2** (with closed on-log `CertifiedExport` policy admission exercised in **Phase 4** and substantive proof-backend qualification in **Phase 5**).
 
 ---
 
@@ -22,12 +22,12 @@ Every claim produced or consumed by Chronolog and `chronolog-ledger` sits in an 
 | # | Dimension | Question Answered | Concrete Examples |
 |---|---|---|---|
 | **1** | **Authority** | Who may authorize inputs, bind programs, or govern rules? | Single owner, org Datalog policy, capability/object owner, fixed committee, weighted/permissionless validator set |
-| **2** | **Ordering** | How is the relative order of admitted inputs established? | Unordered set, authored-time total order (`authored-crdt`), single sequencer, CFT Raft / BFT Tendermint (`settled-sequence`); `causal-object` reserved/inactive in Phases 0–4 |
+| **2** | **Ordering** | How is the relative order of admitted inputs established? | Unordered set; authored order `(authorTime, factId)` with a final prefix decided by the domain's finality verifier (`authored-order`, on main: anchors under a notary, owners or committee policy); certified batch order (`settled-sequence`, not on main) |
 | **3** | **Conflict Resolution** | When concurrent valid intents contend, how is the winner decided? | Deterministic CRDT merge, deterministic rejection, bounded escrow / allowance split, serial execution in settled order, deterministic arbitration |
-| **4** | **Computation Assurance** | Why should a verifier believe the output matches running the pinned program on those inputs? | Local replay from genesis or verified prefix (`local-replay`), owner/admin `chronolog-checkpoint/v3` + tail fold (`checkpoint-trusted`), committee execution QC (`committee-attested`), fraud-provable optimistic window (`challenged`), transparent validity proof (`validity-proven`) |
-| **5** | **Availability** | What inputs/witnesses are available to inspect, dispute, or continue? | Complete genesis history + CAS closure (`history-complete`), verified `chronolog-checkpoint/v3` base + tail + CAS closure (`continuation-complete`), minimal claim/prolly proof bundle (`claim-witness-complete`), signed custodian quorum or public DA (`externally-retained`); local non-complete diagnostics (`stale-cache`, `incomplete`) |
+| **4** | **Computation Assurance** | Why should a verifier believe the output matches running the pinned program on those inputs? | Local replay from genesis or verified prefix (`local-replay`), owner/admin Chronolog checkpoint + tail fold (`checkpoint-trusted`), `bft-qc` execution QC (`committee-attested`), fraud-provable optimistic window (`challenged`), transparent validity proof (`validity-proven`) |
+| **5** | **Availability** | What inputs/witnesses are available to inspect, dispute, or continue? | Complete genesis history + CAS closure (`history-complete`), verified Chronolog checkpoint base + tail + CAS closure (`continuation-complete`), minimal claim/prolly proof bundle (`claim-witness-complete`), signed custodian quorum or public DA (`externally-retained`); local non-complete diagnostics (`stale-cache`, `incomplete`) |
 | **6** | **Disclosure** | Who can observe the inputs, witnesses, or resulting state? | Public plaintext (`public`), group-encrypted envelope (`group-encrypted`), selective `@chronolog/prolly` key/range proof (`selective-prolly`), zero-knowledge statement (`zero-knowledge`) |
-| **7** | **Recovery** | Under what rules can the domain survive key loss, liveness failure, or equivocation? | Owner recovery, governed takeover, timed standby takeover (excluded from protected economic profiles), immutable certified prefix (`protectCertifiedPrefix` + monotonic `recoveryFence`), social/threshold recovery |
+| **7** | **Recovery** | Under what rules can the domain survive key loss, liveness failure, or equivocation? | Owner key recovery, social/threshold recovery; a final prefix never moves back, so no recovery rewrites it |
 | **8** | **Resource Discipline** | What structural invariants constrain state transitions? | Ordinary JSON/SQL data, bounded rights/escrows, versioned capability objects, Lean-verified total transition programs (`CRL` + `nanoda-lean4.wasm`) |
 
 ### 1.1 Why These Dimensions Are Incomparable (No 1D Finality Rank)
@@ -35,78 +35,98 @@ Every claim produced or consumed by Chronolog and `chronolog-ledger` sits in an 
 No total order exists across realistic computations:
 
 1. **Validity proof ≠ finality, availability, or canonicality:** A transparent STARK (`validity-proven`) proves only that a pinned program evaluated over a specific `InputFrontier` yields `ExecutionFrontier`. By itself, it does **not** establish which competing input sequence is canonical (Ordering), whether the state bytes remain retrievable to spend successor objects (Availability), whether the read is current (Freshness), whether the issuer's governance is acceptable (Authority), or whether an external merchant recognizes the asset (Economic Recognition).
-2. **BFT input ordering + owner checkpoint ≠ BFT-certified execution (`P0.11`):** A sparse page-log reader booted from an owner/admin-signed `chronolog-checkpoint/v3` on a `tendermint-bft` domain holds `ordering.faultModel = 'tendermint-bft'`, `computation = 'checkpoint-trusted'`, and `availability = 'continuation-complete'`. Trusting the checkpoint means trusting the owner/admin who signed the fold—it does **not** constitute independent replay or BFT-certified execution.
-3. **Local replay vs. remote BFT:** A peer running `local-replay` (`history-complete`) over an unsequenced collaborative log has strictly stronger *Computation Assurance* and *Availability* than a light client accepting a `committee-attested` BFT execution QC (`claim-witness-complete`) without replaying, while having weaker *Ordering* stability (`provisional` vs. `prefix`). Neither dominates the other.
-4. **Fault model vs. stability:** Even at identical `prefix` stability, a `raft-cft` committee (crash-fault-tolerant majority by member) and a `tendermint-bft` committee (`> 2/3` weighted Byzantine quorum) carry fundamentally different trust assumptions.
-5. **Enterprise recovery vs. immutable settlement:** An organization's payroll log may require strict *Disclosure* (`group-encrypted`) and governed *Recovery* (key-loss takeover), while a cross-organization settlement hub forbids non-governed takeover past a certified prefix (`protectCertifiedPrefix: true`, dispatch-independent per [Spec 02 §5.1](02-TEMPORAL-SEMANTICS.md)).
+2. **Anchor-final input ordering + owner checkpoint ≠ certified execution (`P0.11`):** A sparse page-log reader booted from an owner/admin-signed checkpoint on a domain with anchor finality holds `ordering.faultModel = { kind: 'anchor-quorum', … }`, `computation = 'checkpoint-trusted'`, and `availability = 'continuation-complete'`. The anchors make the input prefix final; they say nothing about execution. Trusting the checkpoint means trusting the owner/admin who signed the fold—it does **not** constitute independent replay or committee-certified execution.
+3. **Local replay vs. remote committee:** A peer running `local-replay` (`history-complete`) over the provisional edits of a collaborative log has strictly stronger *Computation Assurance* and *Availability* than a light client accepting a `committee-attested` execution certificate (`claim-witness-complete`) without replaying, while having weaker *Ordering* stability (`provisional` vs. `prefix`). Neither dominates the other.
+4. **Fault model vs. stability:** Even at identical `prefix` stability, a notary policy (one key decides) and a committee policy (accept with `q` of `n` listings, refuse once `n − q + 1` veto) carry different trust assumptions. The `anchor-quorum` fault model records the policy hash, the deciding quorum and the signer total, so a relying party can tell them apart (`minAnchorQuorum`).
+5. **Enterprise recovery vs. immutable settlement:** An organization's payroll log may require strict *Disclosure* (`group-encrypted`) and governed key *Recovery*, while a cross-organization settlement hub relies on a final prefix that nothing rewrites. Anchor finality gives that: the cut never moves back and decisions never change, whatever any replica dispatched locally ([Spec 02 §1.1](02-TEMPORAL-SEMANTICS.md)).
 
 ### 1.2 Three Strictly Separated Concerns
 
 To eliminate the conflations found in legacy specs and settlement drafts, Chronolog separates:
 
-1. **Input Agreement (`InputFrontier` + `verifiedOrdering`):** Which authenticated facts/batches are admitted in a domain, in what `DomainOrderingMode`, under what `contractHash`, `faultModel`, `epoch`, `height`, and authenticated `authority` execution cut. Settling inputs makes **zero** claim about executing application programs.
-2. **Computation Correctness (`ExecutionFrontier` + `computationFacts`):** That evaluating pinned `(programHash, configHash)` over an exact `InputFrontier` and exact `requiredDependencies` produces `ExecutionFrontier` and the specific `claimedOutputDigest` (established by local replay, verified checkpoint + tail, committee execution QC, challengeable derivation, or `ProofBackend` receipt).
-3. **Economic Recognition (Consumer `AcceptancePolicy`):** Whether a relying party treats a computed state or exported asset as economically valid or actionable—combining recognized `logId`/`domainId`/issuance authority, acceptable `faultModel`, `recovery` fence rules, `availability`, `freshness` (in local acceptance), and committed `requiredDependencies`. An audit fork can achieve `local-replay`, `history-complete`, and `prefix` stability on its own `logId` while still being rejected by a merchant's economic recognition policy pinned to the original `logId`.
+1. **Input Agreement (`InputFrontier` + `verifiedOrdering`):** Which authenticated facts are admitted in a domain, in what lane, under what `contractHash`, `faultModel` and final cut, and against which authenticated `authority` execution cut. Settling inputs makes **zero** claim about executing application programs.
+2. **Computation Correctness (`ExecutionFrontier` + `computationFacts`):** That evaluating pinned `(programHash, configHash)` over an exact `InputFrontier` and exact `requiredDependencies` produces `ExecutionFrontier` and the specific `claimedOutputDigest` (established by local replay, verified checkpoint + tail, `bft-qc` execution QC, challengeable derivation, or a receipt from a backend in the proof-verifier registry).
+3. **Economic Recognition (Consumer `AcceptancePolicy`):** Whether a relying party treats a computed state or exported asset as economically valid or actionable—combining recognized `logId`/`domainId`/issuance authority, acceptable `faultModel`, `availability`, `freshness` (in local acceptance), and committed `requiredDependencies`. An audit fork can achieve `local-replay`, `history-complete`, and `prefix` stability on its own `logId` while still being rejected by a merchant's economic recognition policy pinned to the original `logId`.
 
 ---
 
 ## 2. Three-Layer Evidence Architecture (`CR-5`, `P0.1`, `P0.11`)
 
-A single `ClaimEvidence` object that mixes portable signed proofs with local wall clocks, local CAS availability caches, local read barriers, and ambient tracker halts breaks deterministic consensus admission: two replicas with identical signed inputs (or an auditor replaying a year later) would evaluate foreign evidence differently.
+A single `ClaimEvidence` object that mixes portable signed proofs with local wall clocks, local CAS availability caches, local read barriers, and ambient halts breaks deterministic consensus admission: two replicas with identical signed inputs (or an auditor replaying a year later) would evaluate foreign evidence differently.
 
 Accordingly, Chronolog splits evidence strictly into **three layers**:
 
 ```mermaid
 flowchart LR
-    CB["Layer 1: ClaimBundle<br/>Portable deterministic Strict Ledger CBOR<br/>(zero local clocks, caches, or tracker halts)"]
-    CB -->|"verifyClosedClaimBundle<br/>(pinned on-log trust anchors only)"| CVC["ClosedVerifiedClaim<br/>(deterministic closed execution)"]
-    CB -->|"verifyClaimBundle<br/>(local store + tracker + clock + barriers)"| VC["Layer 2: VerifiedClaim<br/>Deeply frozen process-local capability<br/>(never deserialized from JSON/IDB)"]
+    CB["Layer 1: ClaimBundle<br/>Portable deterministic Strict Ledger CBOR<br/>(zero local clocks, caches, or ambient halts)"]
+    CB -->|"verifyCertifiedExport, closedEnvironment: true<br/>(pinned trust anchors only)"| CVC["ClosedVerifiedClaim<br/>(deterministic closed execution)"]
+    CB -->|"verifyCertifiedExport, closedEnvironment: false<br/>(+ LocalObservations)"| VC["Layer 2: VerifiedClaim<br/>Process-local handle (local-claim.ts)<br/>(never deserialized from JSON/IDB)"]
     CVC -->|"evaluateClosedAdmissionPolicy<br/>+ ClosedPolicyContext"| CV["Deterministic PolicyVerdict<br/>(identical across replicas & years)"]
     VC -->|"evaluateLocalAcceptancePolicy<br/>+ LocalPolicyContext"| LV["Local PolicyVerdict<br/>(UI badges, effect release, offline verify)"]
 ```
 
+At HEAD the only verifier is `verifyCertifiedExport(obj, policy, env)` (`evidence.ts`). It accepts a `CertifiedExport` whose `claimBundle` covers a `final-cut` input (`FinalCutInput`, carrying a Chronolog finality certificate that `verifyFinalCuts` accepted and passed in as `env.finalCuts`) with `committee-quorum` QCs over it (the `bft-qc` evidence of Spec 06 §2), and whose `opening.stateProof` is a Chronolog prolly inclusion proof of `objects/<hex stateKey>` under the execution's tables root (domain `chronolog-ledger/tables/v1`, order-keyed; else `export:wrong_proof_kind` or `export:bad_prolly_proof`). The proven value must decode as a `VersionedObject` with `objectId === core.stateKey`, `domainId === core.sourceDomainId` and a datum whose `exportId` is the export's (else `export:core_binding_mismatch`); an optional `opening.checkpointHeader` (Chronolog checkpoint header JSON) must name that tables root for `core.sourceTopic` (else `export:bad_opening_chain`). It builds a `ClosedVerifiedClaim` (`env.closedEnvironment: true`) or a `VerifiedClaim` (`false`, minted by `localHandle`), and runs the matching evaluator. A general `verifyClaimBundle` / `verifyClosedClaimBundle` for every coverage kind, including anchor-final page-log cuts, is the Phase 2 `CR-5` cutover (Spec 00 §5.2) and does not exist yet.
+
 ### 2.1 Imported Canonical Frontier Types (Owned by Spec 02 — Verbatim) (`P0.1`)
 
-Spec 01 **does not define** `InputFrontier`, `DomainHeader`, `ExecutionFrontier`, `CertifiedFrontier`, or `DomainOrderingMode`. They are imported verbatim from [Spec 02 §2–§3](02-TEMPORAL-SEMANTICS.md) using [Spec 00 §2.3](00-CHRONOLOG-REFACTORS.md) binary/integer primitives:
+Spec 01 **does not define** `InputFrontier`, `ExecutionFrontier` or `CertifiedFrontier`. They are imported verbatim from [Spec 02 §2](02-TEMPORAL-SEMANTICS.md) (all in `packages/core/src/types.ts`), using [Spec 00 §2.3](00-CHRONOLOG-REFACTORS.md) binary/integer primitives:
 
 ```ts
 import type {
   Digest32,                  // Uint8Array, exact 32 bytes (CBOR bstr(32))
   PrincipalId,               // SHA-256("chronolog/principal/v1" || mldsa65PubKey[1952])
   U64,                       // bigint (0n .. 2n**64n - 1n)
-  DomainOrderingMode,        // 'authored-crdt' | 'settled-sequence' | 'causal-object' (reserved-inactive)
-  CommittedAuthorityLink,    // { authorityHeight, authorityStatementHash, authorityRoot }
-  CommittedDependencyLinks,  // { localViews?, foreignImports? }
-  InputFrontier,             // ProvisionalOverlayInput | NotaryCutInput | SettlementBatchInput | CausalObjectCutInput
-  DomainHeader,              // [logId, domainId, paramsRoot, topicsRoot, prefixBindingsRoot, headsRoot, sealsRoot, requestRoot, receiptsRoot]
-  ExecutionFrontier,         // [inputFrontierHash, domainStateRoot, statementFuelUsed] (zero local diagnostics)
+  DomainOrderingMode,        // 'authored-crdt' | 'settled-sequence' (OrderingEvidence.mode)
+  CommittedAuthorityLink,    // { authorityCutMs, authorityStatementHash, authorityRoot } (ProvisionalOverlayInput.authorityLink)
+  FinalCutAuthorityLink,     // { authorityCutMs, authorityRoot } (FinalCutInput.authorityLink)
+  CommittedDependencyLinks,  // { localViews?: { [name]: { throughMs, viewRoot } }, foreignImports?: { [name]: { logId, domainId, finalThroughMs, statementHash, domainStateRoot } } }
+  InputFrontier,             // ProvisionalOverlayInput | FinalCutInput
+  FinalCutInput,             // { kind: 'final-cut', logId, domainId, orderingMode, contractHash: Digest32 | null, certificate: FinalityCertificate (vendored, packages/core/src/chronolog-finality/), authorityLink: FinalCutAuthorityLink, dependencies, closedEnvironment }
+  ExecutionFrontier,         // { inputFrontierHash, domainStateRoot, statementFuelUsed }, encoded as that 3-element array
   CertifiedFrontier,         // { inputFrontier, inputCert, execution?: { executedInputFrontier, executedInputCert, executionFrontier, executionCert, tipAncestry? } }
 } from './02-temporal-semantics'
 ```
 
 Canonical digests follow [Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md):
-- `inputFrontierHash = hashDomain('inputFrontier', encodeLedgerCbor(inputFrontier))`
-- `domainStateRoot = hashDomain('domainHeader', encodeLedgerCbor(domainHeader))`
-- `executionFrontierHash = hashDomain('executionFrontier', encodeLedgerCbor(executionFrontier))`
+- `inputFrontierHash = hashDomain('inputFrontier', encodeLedgerCbor(encodeInputFrontier(inputFrontier)))`. For a `FinalCutInput` the preimage is the 9-element array `['final-cut', logId, domainId, orderingMode, contractHash, certificateRef, { authorityCutMs, authorityRoot }, dependencies, closedEnvironment]`, where `certificateRef` is the 32 bytes of `finalityCertificateRef(certificate)`; a `ProvisionalOverlayInput` is encoded as its map.
+- A `FinalCutInput` stores nothing its Chronolog finality certificate (`chronolog-finality-certificate/v1`) already holds. `finalCutOf(input)` (`final-cut.ts`) derives the values used below and throws `TypeError('final-cut:lane')` for a certificate not on the `authored-order` lane: `finalThroughMs = certificate.cut.finalThroughMs`, `statementHash` = `finalityCertificateRef(certificate)`, `predecessorHash` = `certificate.start.verifierStateRoot` (null from the genesis), `inputCommitment` = the root `certificate.decided.accepted`, `factCount = certificate.decided.count.accepted`, and `authorityStatementHash` = the ref `certificate.authority` (null for the authority domain). `authorityLink.authorityCutMs` must equal the cut of the authority certificate (the certificate's own cut for the authority domain); `verifyCertifiedExport` checks this against `env.finalCuts` (Spec 02).
+- `domainStateRoot` is the ledger's **tables root**: the 32-byte CAS hash of the root header of the one order-keyed Chronolog prolly tree (domain `chronolog-ledger/tables/v1`) holding all seven ledger tables under keys `<table>/<lowercase hex key>` (Spec 05). The same value appears in `ExecutionFrontier`, `StateOrValueRef`, witnesses, `LedgerStepStatement` and certified exports.
+- `executionFrontierHash = hashDomain('executionFrontier', encodeLedgerCbor(encodeExecutionFrontier(executionFrontier)))`
 
 ### 2.2 Exact Subject Identity, Availability Classes & Layer 1 (`ClaimBundle`) (`P0.11`)
 
-Every claim binds the exact subject, settlement configuration, authority execution root, program/config pair, specific claimed output, and committed dependency slots:
+Every claim binds the exact subject, contract, authority execution root, program/config pair, specific claimed output, and committed dependency slots:
 
 ```ts
 /** Explicit stability derived from ordering, closure, and computation. */
 export type StabilityLevel = 'provisional' | 'membership' | 'prefix'
 
-/** Fault model of the domain's settlement authority (CR-7 weighted BFT + majority-by-member Raft). */
+/**
+ * What a final ordering relies on: the finality verifier the domain declared in the authority domain.
+ * `none`: nothing becomes final. `anchor-quorum`: Chronolog anchor finality under a notary, owners or
+ * committee policy; quorum and total count signers until weighted anchors land (Spec 00 §5.2 `CR-7`).
+ * No ledger code builds an `anchor-quorum` fault model yet. `bft-qc`: a weighted committee's quorum
+ * certificates, offline evidence only on main (Spec 06 §2); `verifyCertifiedExport` sets it from the
+ * commit QC. `quorumWeight` is the weight that decided; either is sound while faulty weight stays below
+ * `2 * quorumWeight - totalWeight`.
+ */
 export type FinalityFaultModel =
   | { readonly kind: 'none'; readonly revisable: true }
-  | { readonly kind: 'single-sequencer'; readonly conditionalOnNonTakeover: true }
-  | { readonly kind: 'raft-cft'; readonly majorityMembers: U64; readonly totalMembers: U64 }
-  | { readonly kind: 'tendermint-bft'; readonly quorumWeight: U64; readonly totalWeight: U64 }
-  | { readonly kind: 'external-notary'; readonly verifierId: string }
+  | {
+      readonly kind: 'anchor-quorum'
+      readonly policyHash: Digest32   // anchorPolicyHash(policy) of the domain's declared anchor policy (domains.ts)
+      readonly quorumWeight: U64
+      readonly totalWeight: U64
+    }
+  | {
+      readonly kind: 'bft-qc'
+      readonly committeeConfigHash: Digest32
+      readonly quorumWeight: U64
+      readonly totalWeight: U64
+    }
 
 /** What specific state, query answer, object version, or certified export this claim is about. */
-export type StateOrValueRef =
+export type StateOrValueRef =   // every domainStateRoot is the ledger tables root (§2.1)
   | {
       readonly kind: 'domain-state'
       readonly domainStateRoot: Digest32
@@ -124,7 +144,7 @@ export type StateOrValueRef =
       readonly kind: 'object-version'
       readonly objectId: Digest32
       readonly version: U64
-      readonly claimedOutputDigest: Digest32 // canonical VersionedObject digest
+      readonly claimedOutputDigest: Digest32 // canonical VersionedObject digest; opened by a prolly proof of `objects/<hex objectId>`
       readonly domainStateRoot: Digest32
     }
   | {
@@ -136,23 +156,21 @@ export type StateOrValueRef =
 
 /**
  * Exact subject identity bound by ClaimBundle and every corroborating computation fact.
- * Commits exact policy, authority execution, and settlement configuration identities.
+ * Commits exact contract, program and authority execution identities.
  */
 export interface ClaimSubject {
   readonly logId: Digest32
   readonly domainId: string
-  /** Active settlement contract/policy hash, or null iff unsequenced provisional/notary domain. */
+  /** Contract hash of an economic domain; null for collaborative domains, whose policy is committed by `policyHash`. */
   readonly contractHash: Digest32 | null
-  /** Settlement epoch (0n for unsequenced provisional/notary domains). */
-  readonly epoch: U64
   /** Canonical CAS hash of the pinned domain/topic program (or bundled interpreter + CRL AST). */
   readonly programHash: Digest32
-  /** Canonical hash of domain execution parameters / configuration (`DomainHeader.paramsRoot` or canonical empty hash). */
+  /** Canonical hash of the binding's execution configuration (the canonical empty hash when there is none). */
   readonly configHash: Digest32
-  /** True iff the program binding was sealed in the authority domain at `authorityHeight`. */
+  /** True iff the program binding was sealed in the authority domain at `authorityCutMs`. */
   readonly bindingSealed: boolean
-  /** Exact authenticated `authority` domain height and executed `authorityRoot` (CR-2, P0.3). */
-  readonly authorityHeight: U64
+  /** The authority domain's final cut (`coverage.authorityLink.authorityCutMs`) and its executed `authorityRoot`. */
+  readonly authorityCutMs: U64
   readonly authorityRoot: Digest32
   readonly stateOrValueRef: StateOrValueRef
 }
@@ -180,7 +198,7 @@ export interface DependencySlot {
   readonly commitment: Digest32
 }
 
-/** CR-8 minimal proof backend descriptor & receipt (substantive PQ qualification in Phase 5). */
+/** Proof-verifier registry descriptor & receipt (Spec 00 §3.1, §5.2 `CR-8`; substantive PQ qualification in Phase 5). */
 export type ProofSoundnessModel =
   | 'transparent-pq-128'
   | 'transparent-pq-conjectured'
@@ -208,15 +226,15 @@ export interface ProofReceipt {
 export interface VerificationArtifacts {
   /** Spec 02 CertifiedFrontier authenticating coverage, optional lagging execution + tipAncestry. */
   readonly certifiedFrontier: CertifiedFrontier
-  /** Optional portable prolly inclusion/absence proof or TransitionWitness opening `stateOrValueRef`. */
+  /** Optional opening of `stateOrValueRef`: a Chronolog `chronolog-prolly-proof/v1` inclusion/absence proof under the tables root, or a `chronolog-ledger-witness/v3` TransitionWitness (the recorded CAS nodes the transition reads, plus the programs). Not read by any verifier at HEAD. */
   readonly stateWitnessCbor?: Uint8Array
-  /** Optional CR-8 validity proof receipts corroborating this exact execution & output. */
+  /** Optional validity proof receipts from registered backends corroborating this exact execution & output. */
   readonly proofReceipts?: readonly ProofReceipt[]
   /** Optional signed custodian retention attestations (portable external availability evidence). */
   readonly retentionAttestationsCbor?: readonly Uint8Array[]
   /** Optional public DA / publication anchor proof (portable external availability evidence). */
   readonly daAnchorsCbor?: readonly Uint8Array[]
-  /** Optional portable equivocation or competing-takeover fraud proof for this domain/epoch. */
+  /** Optional portable equivocation proof for this domain (e.g. two conflicting anchor statements of one signer). */
   readonly conflictEvidenceCbor?: readonly Uint8Array[]
   /** Optional attached child ClaimBundles matching `requiredDependencies`. */
   readonly dependencyBundles?: readonly ClaimBundle[]
@@ -258,13 +276,13 @@ export type AvailabilityClaim =
     }
   | {
       /**
-       * Verifier holds a verified `chronolog-checkpoint/v3` base + all tail facts through `coverage`
+       * Verifier holds a verified Chronolog checkpoint base + all tail facts through `coverage`
        * + CAS closure needed to fold forward and answer reads/queries.
        * This is what sparse checkpoint-first page-log readers hold!
        */
       readonly kind: 'continuation-complete'
       readonly checkpointRoot: Digest32
-      readonly checkpointHeight: U64
+      readonly checkpointThroughMs: U64
       readonly verifiedTailCasClosure: true
     }
   | {
@@ -289,7 +307,7 @@ export type AvailabilityClaim =
         | {
             readonly subtype: 'publicly-reconstructible'
             readonly publicationLogId: Digest32
-            readonly publicationHeight: U64
+            readonly publicationMs: U64
             readonly dataAvailabilityRoot: Digest32
           }
     }
@@ -302,15 +320,14 @@ export type LocalAvailabilityDiagnostic =
 
 ### 2.3 Exact Corroboration Identity & Layer 2 (`VerifiedClaim`) (`P0.11`)
 
-Every verified computation fact (primary or corroborating) MUST carry an explicit **`ComputationBinding`** matching the exact 10-tuple of the claim. A valid proof or replay for a different output, different execution root, different config, or different dependency set can **never** corroborate the claim:
+Every verified computation fact (primary or corroborating) MUST carry an explicit **`ComputationBinding`** matching the exact 9-tuple of the claim. A valid proof or replay for a different output, different execution root, different config, or different dependency set can **never** corroborate the claim:
 
 ```ts
-/** Exact 10-tuple binding a computation proof/replay to ONE specific claim & output. */
+/** Exact 9-tuple binding a computation proof/replay to ONE specific claim & output. */
 export interface ComputationBinding {
   readonly logId: Digest32
   readonly domainId: string
   readonly contractHash: Digest32 | null
-  readonly epoch: U64
   readonly programHash: Digest32
   readonly configHash: Digest32
   readonly inputFrontierHash: Digest32
@@ -332,36 +349,37 @@ export type ComputationFact =
   | {
       readonly kind: 'checkpoint-trusted'
       readonly binding: ComputationBinding
-      /** Verified chronolog-checkpoint/v3 (Spec 02 §5.4) + locally folded tail. NEVER BFT-certified execution! */
-      readonly checkpointFormat: 'chronolog-checkpoint/v3'
+      /** Verified Chronolog checkpoint (its stateRoot commits to the ledger topic state, hence the tables root) + locally folded tail. NEVER committee-certified execution! */
+      readonly checkpointFormat: 'chronolog-log-checkpoint/v2'
       readonly checkpointRoot: Digest32
-      readonly checkpointHeight: U64
+      readonly checkpointThroughMs: U64
       readonly claimerPrincipalId: PrincipalId
       readonly claimerRole: 'owner' | 'admin'
       readonly tailFactsReplayed: U64
     }
   | {
+      /** `bft-qc` evidence: the committee's execution QC over the executed final cut (Spec 06 §2). */
       readonly kind: 'committee-attested'
       readonly binding: ComputationBinding
       readonly committeeId: Digest32
       readonly attestedWeight: U64
       readonly totalWeight: U64
-      readonly signedAtHeight: U64
+      /** The final cut the execution QC covers (`committee-exec-cert.executedThroughMs`). */
+      readonly executedThroughMs: U64
       readonly statementHash: Digest32
     }
   | {
       readonly kind: 'challenged'
       readonly binding: ComputationBinding
       readonly status: 'challenge-window-open' | 'disputed' | 'uncontested-expired' | 'slashed'
-      /** Deterministic height or committed time when the challenge window closes. */
-      readonly challengeWindowEndsHeight: U64
+      /** Committed time when the challenge window closes. */
       readonly challengeWindowEndsMs: U64
       readonly disputeRef?: Digest32
     }
   | {
       readonly kind: 'validity-proven'
       readonly binding: ComputationBinding
-      /** Mirrors CR-8 ProofBackendDescriptor + ProofReceipt verbatim. */
+      /** Mirrors ProofBackendDescriptor + ProofReceipt verbatim. */
       readonly backendId: string
       readonly securityProfile: string
       readonly soundnessModel: ProofSoundnessModel
@@ -380,22 +398,21 @@ export interface ContradictionFact {
 }
 
 export interface OrderingEvidence {
+  /** Equals `coverage.orderingMode` (checked as ORDERING_MISMATCH). */
   readonly mode: DomainOrderingMode
   readonly faultModel: FinalityFaultModel
   readonly contractHash: Digest32 | null
-  readonly epoch: U64
-  /** Settled height covered by this claim, or null when purely local/unsettled. */
-  readonly height: U64 | null
-  readonly authorityHeight: U64
+  /** The final cut (author time) the ordering covers: `coverage.certificate.cut.finalThroughMs` for a `final-cut` input, else null. */
+  readonly throughMs: U64 | null
+  readonly authorityCutMs: U64
   readonly authorityRoot: Digest32
+  /** `finalityCertificateRef(coverage.certificate)` for a `final-cut` input, else null. */
   readonly statementHash: Digest32 | null
-  readonly recoveryFence: U64
-  readonly protectCertifiedPrefix: boolean
   readonly closedEnvironment: boolean
   readonly stability: StabilityLevel
-  /** True iff portable equivocation or competing-takeover proof halts this domain/epoch. */
+  /** True iff a portable equivocation proof halts this domain. */
   readonly halted: boolean
-  readonly haltReason?: 'equivocation' | 'takeover-conflict'
+  readonly haltReason?: 'equivocation'
 }
 
 export type DisclosureEvidence =
@@ -415,17 +432,17 @@ export type DisclosureEvidence =
  * NEVER satisfies `requireFreshWithin`!
  */
 export type FreshnessSource =
-  | 'observed-frontier-sync'   // frontier recency directly observed from active sync/sequencer/committee
-  | 'read-barrier-proof'       // fresh response to a caller-issued barrier nonce/height
-  | 'committee-ping'           // live committee tip observation
+  | 'observed-frontier-sync'   // frontier recency directly observed from active peer sync or anchor signers
+  | 'read-barrier-proof'       // fresh response to a caller-issued barrier nonce/cut
+  | 'committee-ping'           // live tip observation from the domain's signers or committee
   | 'local-verification-only'  // old bundle re-verified locally with no current frontier observation
 
 export interface ReadBarrierObservation {
-  readonly kind: 'sync-round' | 'committee-ping' | 'authority-height'
+  readonly kind: 'sync-round' | 'committee-ping' | 'authority-cut'
   readonly barrierId: Digest32
   readonly barrierIssuedAtMs: U64
   readonly observedFrontierHash: Digest32
-  readonly observedHeight: U64 | null
+  readonly observedThroughMs: U64 | null
   readonly satisfiedAtMs: U64
 }
 
@@ -436,7 +453,8 @@ export interface LocalFreshnessObservation {
   /** Local verifier clock when frontier recency was actually observed, or null if `local-verification-only`. */
   readonly frontierObservedAtMs: U64 | null
   readonly observedFrontierHash: Digest32 | null
-  readonly observedHeight: U64 | null
+  /** The final cut (author time) observed at the frontier. */
+  readonly observedThroughMs: U64 | null
   readonly readBarrier?: ReadBarrierObservation
 }
 
@@ -445,23 +463,24 @@ export interface LocalObservations {
   readonly availabilityFacts: ReadonlySet<AvailabilityClaim>
   readonly availabilityDiagnostic: LocalAvailabilityDiagnostic
   readonly freshness: LocalFreshnessObservation
-  /** Local DomainSettlementTracker halt knowledge (even if not carried inside portable ClaimBundle). */
-  readonly localTrackerHalt: {
-    readonly reason: 'equivocation' | 'takeover-conflict'
-    readonly detectedAtHeight: U64
+  /** Locally observed halt (an anchor-signer equivocation seen by `AnchorBook`), even if not carried
+   *  inside the portable ClaimBundle. */
+  readonly localHalt: {
+    readonly reason: 'equivocation'
+    readonly detectedAtMs: U64
   } | null
 }
 
 export interface VerifiedDependency {
   readonly slot: DependencySlot
-  /** 'reconciling' mirrors SHARING.md when a source has incomparable verified cuts. */
+  /** 'reconciling': a source's verified cuts are incomparable (Chronolog `PageObservationState.status` 'incomparable'). */
   readonly status: 'verified' | 'pending' | 'reconciling' | 'missing'
   readonly claim: VerifiedClaim | null
 }
 
 /**
- * LAYER 2 — Process-Local, DEEPLY FROZEN Immutable Verification Capability.
- * Produced ONLY by kernel verification routines (`LogSession`, `DomainFoldEngine`, `verifyClaimBundle`).
+ * LAYER 2 — Process-local verification capability. Minted ONLY by `localHandle` (`local-claim.ts`),
+ * which at HEAD only `verifyCertifiedExport` calls.
  */
 export interface VerifiedClaim {
   readonly bundle: ClaimBundle
@@ -483,8 +502,8 @@ export interface VerifiedClaim {
 }
 
 /**
- * Closed-environment projection produced by `verifyClosedClaimBundle` inside settled folding.
- * Strips all localObservations (local clocks, local disk availability, local barriers, ambient tracker halts).
+ * Closed-environment projection (`verifyCertifiedExport` with `closedEnvironment: true`).
+ * Carries no localObservations (local clocks, local disk availability, local barriers, ambient halts).
  */
 export interface ClosedVerifiedClaim {
   readonly bundle: ClaimBundle
@@ -508,18 +527,18 @@ export interface ClosedVerifiedClaim {
 }
 ```
 
-#### Process-Local Deep-Freeze & Worker Boundary Transfer Contract (`P0.11`)
+#### Process-Local Handle & Worker Boundary Contract (`P0.11`)
 
-Shallow `Object.freeze(claim)` plus a `WeakSet` is **insufficient**: a caller could mutate a nested object, array, `Set`, `Map`, or `Uint8Array` buffer inside an already-branded `VerifiedClaim` and forge a stronger claim. Furthermore, a process-local `WeakSet` brand does **not** survive `postMessage` / `structuredClone` across Web Worker, Service Worker, or Cloudflare Worker boundaries.
+A frozen object plus a brand is not enough: a caller could mutate a nested object, `Set`, `Map` or `Uint8Array` inside a branded `VerifiedClaim` and forge a stronger claim. A process-local brand also does not survive `postMessage` / `structuredClone` across Worker boundaries.
 
-Implementations MUST enforce all four rules:
+`packages/core/src/local-claim.ts` implements rules 1 and 4; rules 2 and 3 and the upstream callers in rule 4 belong to the Phase 2 `CR-5` cutover (Spec 00 §5.2):
 
-1. **Defensive clone + deep freeze before branding:** `brandVerifiedClaim` copies every `Uint8Array` (preventing shared `ArrayBuffer` mutation), wraps `ReadonlySet`/`ReadonlyMap` in frozen immutable snapshots (blocking `.add`/`.delete`/`.set`/`.clear`), recursively `Object.freeze`s every nested object and array, and only then inserts the root handle into the module-private `WeakSet<object>` (`VERIFIED_CLAIMS`).
-2. **Never deserialize JSON or IndexedDB into `VerifiedClaim`:** Wire `ClaimBundle` CBOR, JSON payloads, and persisted IndexedDB snapshots (`chronolog-views:<profileId>`) are untrusted data. Deserialized pre-hydration UI caches are typed **`StaleCacheProjection`** (carrying unverified preview state + `staleCache: true`) and MUST NEVER be branded into `VERIFIED_CLAIMS` or accepted by `evaluateLocalAcceptancePolicy` for security-sensitive actions.
+1. **Private snapshot, copy on access:** `localHandle(claim)` takes a `structuredClone` snapshot of the claim, returns a frozen handle whose every property getter returns a fresh `structuredClone` of the snapshot's field, and records `handle → snapshot` in a module-private `WeakMap`. `isVerifiedClaim(x)` tests membership; `claimSnapshot(handle)` returns the snapshot. Mutating the caller's input after minting, or any value read from the handle, changes no verdict.
+2. **Never deserialize JSON or IndexedDB into `VerifiedClaim`:** Wire `ClaimBundle` CBOR, JSON payloads, and persisted IndexedDB snapshots (`chronolog-views:<profileId>`) are untrusted data. Deserialized pre-hydration UI caches are typed **`StaleCacheProjection`** (unverified preview state + `staleCache: true`) and are never passed to `localHandle`.
 3. **Worker boundary crossing:** When a `LogSession` runs in a dedicated Worker and the UI runs on the main thread:
-   - **Security-sensitive verification & effect release** run inside the owning Worker (which holds the real `VerifiedClaim`), OR the receiving Worker re-runs `verifyClaimBundle(bundleCbor, localEnv)` from portable `ClaimBundle` bytes to mint its own local `VerifiedClaim`.
-   - **Trusted owner-worker UI channel:** The owning Worker may send serializable UI projections (`{ value, claimSummary, policyVerdicts }`) over its private `MessagePort` for rendering, while never pretending that a `structuredClone`d JSON object on the main thread is an unforgeable `VerifiedClaim`.
-4. **Hard boundary check:** `evaluateVerifiedLocalPolicy`, `createSessionEffects`, `LogSession.queryFinal`, and foreign admission reject any object failing `isVerifiedClaim(x)` with `CLAIM_EVIDENCE_UNVERIFIED`.
+   - **Security-sensitive verification & effect release** run inside the owning Worker (which holds the real `VerifiedClaim`), or the receiving Worker re-verifies the portable `ClaimBundle` bytes to mint its own `VerifiedClaim`.
+   - **Owner-worker UI channel:** The owning Worker may send serializable UI projections (`{ value, claimSummary, policyVerdicts }`) over its private `MessagePort`; a `structuredClone`d copy on the main thread is not a `VerifiedClaim`.
+4. **Hard boundary check:** `evaluateLocalAcceptancePolicy` evaluates `claimSnapshot(claim)` and returns `rejected` (`CLAIM_EVIDENCE_UNVERIFIED`) for any object `localHandle` did not mint. `createSessionEffects`, `LogSession.queryFinal` and foreign admission must apply the same check once they take a `VerifiedClaim` (`CR-5`).
 
 ### 2.4 Layer 3 — `PolicyContext` & The Two Evaluation Environments (`P0.11`)
 
@@ -527,13 +546,14 @@ To enforce strict determinism inside settled domain folds while supporting rich 
 
 | Dimension | Environment 1: Closed On-Log Admission (`evaluateClosedAdmissionPolicy`) | Environment 2: Local Acceptance (`evaluateLocalAcceptancePolicy`) |
 |---|---|---|
-| **Where used** | Inside settled `DomainFoldEngine` batches (e.g., admitting a foreign `CertifiedExport` per [Spec 06 §1.3](06-COMPOSITION-AND-MINIMAL-CORE.md)) | `createLiveView`, `bindLogEffects` / `createSessionEffects`, `LogSession.queryFinal`, Carol offline verifier |
+| **Where used** | `verifyCertifiedExport` with `closedEnvironment: true`. The kernel's `readReferences` (`packages/ledger-program/src/kernel.ts`) calls it this way for a `certified-export` read-only ref, with `committedTimeMs = ctx.effectiveTimeMs`, when the batch context carries `exports`, `exportPolicy` and `exportVerifier`; the page-log reducer passes none, so a fold refuses export refs with `export:invalid_ref` at HEAD ([Spec 06 §1.3](06-COMPOSITION-AND-MINIMAL-CORE.md)) | `verifyCertifiedExport` with `closedEnvironment: false` (Carol offline verifier); after `CR-5`, `createLiveView`, `bindLogEffects` / `createSessionEffects`, `LogSession.queryFinal` |
 | **Input claim** | `ClosedVerifiedClaim` (derived purely from signed `ClaimBundle` bytes) | `VerifiedClaim` (`ClaimBundle` + `localObservations`) |
-| **Permitted context inputs** | `expectedSubject`, pinned on-log `trustAnchors` (at `authorityHeight`), deterministic **`committedTimeMs`**, **`committedHeight`**, deterministic `maxDependencyDepth` | `expectedSubject`, `trustAnchors`, local **`verifierClockMs`**, `qualifiedProofBackends`, `activeReadBarrier`, `maxDependencyDepth` |
-| **Forbidden inputs** | Local wall clock, local CAS disk possession (`history-complete`/`continuation-complete`), local read barriers, ambient `DomainSettlementTracker` halts, stale caches | None (inspects full `VerifiedClaim` + `localObservations`, while refusing unbranded objects and stale-cache handles) |
+| **Permitted context inputs** | `expectedSubject`, pinned on-log `trustAnchors` (at the authority cut, including `qualifiedProofBackends`), deterministic **`committedTimeMs`**, `maxDependencyDepth` | `expectedSubject`, `trustAnchors` (including `qualifiedProofBackends`), local **`verifierClockMs`**, `activeReadBarrier`, `maxDependencyDepth` |
+| **Forbidden inputs** | Local wall clock, local CAS disk possession (`history-complete`/`continuation-complete`), local read barriers, ambient locally observed halts, stale caches | None (inspects full `VerifiedClaim` + `localObservations`, while refusing unbranded objects and stale-cache handles) |
 | **Determinism** | **Bit-identical** across all replicas and arbitrary future historical replays (zero clock drift) | Deterministic function of `(policy, VerifiedClaim, LocalPolicyContext)` |
 
 ```ts
+/** Checked only for the root claim, never for dependency claims. */
 export interface ExpectedSubject {
   readonly logId?: Digest32
   readonly domainId?: string
@@ -543,13 +563,13 @@ export interface ExpectedSubject {
 }
 
 export interface PinnedTrustAnchors {
-  /** Recognized log IDs and their pinned committee / governance public keys & weights. */
+  /** Recognized log IDs and their pinned settlement-policy signer / governance public keys & weights. */
   readonly recognizedLogs: ReadonlyMap<string, {
     readonly logId: Digest32
     readonly pinnedCommitteeKeys?: readonly Uint8Array[]
     readonly pinnedAuthorityRoot?: Digest32
   }>
-  /** Pinned CR-8 ProofBackend descriptors qualified by this domain/host. */
+  /** Pinned proof-verifier registry descriptors qualified by this domain/host. */
   readonly qualifiedProofBackends: ReadonlyMap<string, ProofBackendDescriptor>
 }
 
@@ -557,19 +577,18 @@ export interface PinnedTrustAnchors {
 export interface ClosedPolicyContext {
   readonly expectedSubject: ExpectedSubject
   readonly trustAnchors: PinnedTrustAnchors
-  /** Consensus-committed `VerifiedSettlementBatch.effectiveTimeMs` (NEVER host wall clock). */
+  /** The consuming fact's `effectiveTimeMs` (its signed author time, `tx.authorTimestampMs`; NEVER host wall clock). */
   readonly committedTimeMs: U64
-  /** Consensus-committed height of the consuming domain batch. */
-  readonly committedHeight: U64
-  /** Hard finite recursion bound for dependency checking (pinned by domain params, default 8). */
+  /** Hard finite recursion bound for dependency checking (must be >= 1). */
   readonly maxDependencyDepth: number
 }
 
 export interface ActiveReadBarrier {
-  readonly kind: 'sync-round' | 'committee-ping' | 'authority-height'
+  readonly kind: 'sync-round' | 'committee-ping' | 'authority-cut'
   readonly barrierId: Digest32
   readonly issuedAtMs: U64
-  readonly minRequiredHeight?: U64
+  /** Least final cut: compared with `verifiedOrdering.throughMs`. */
+  readonly minRequiredThroughMs?: U64
 }
 
 /** Context for Environment 2: Local Acceptance (UI, effect release, offline verification). */
@@ -578,19 +597,21 @@ export interface LocalPolicyContext {
   readonly trustAnchors: PinnedTrustAnchors
   /** Verifier's local monotonic/wall clock in ms (never taken from untrusted statement timestamps). */
   readonly verifierClockMs: U64
-  /** Optional caller-issued read barrier that `localObservations.readBarrier` must match and dominate. */
+  /** Optional caller-issued read barrier that `localObservations.freshness.readBarrier` must match and dominate. */
   readonly activeReadBarrier?: ActiveReadBarrier
-  /** Hard finite recursion bound for dependency checking (default 16). */
+  /** Hard finite recursion bound for dependency checking (must be >= 1). */
   readonly maxDependencyDepth: number
 }
+
+export type PolicyContext = LocalPolicyContext | ClosedPolicyContext
 ```
 
 ### 2.5 Conceptual Lean 4 Data Types (Phase 2 Formal Model)
 
-The Lean 4 formal model (`ChronologLedger/Evidence.lean`, verified in Phase 2 per [Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md)) models `ClaimBundle`, `VerifiedClaim`, `ClosedPolicyContext`, and `LocalPolicyContext` with finite set representations (canonical duplicate-free lists) and explicit depth-indexed structural recursion:
+Design, Phase 2. The sketch below is the target shape of the Phase 2 model ([Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md)): `ClaimBundle`, `VerifiedClaim`, `ClosedPolicyContext` and `LocalPolicyContext` with finite set representations (canonical duplicate-free lists) and explicit depth-indexed structural recursion. None of it is in the Lean sources yet. `formal/lean/ChronologLedger/Evidence.lean` (namespace `ChronologLedger`) holds a smaller model today: a `ClaimSubject` with `domainStateRoot` and `claimedOutputDigest` in place of `stateOrValueRef`, a `ComputationFact` structure over `Assurance`, `ClosedVerifiedClaim`, a `VerifiedClaim` with a few local flags, a `ClosedPolicyContext` with flat expected fields, and no `LocalPolicyContext`. The sketch's field names follow `types.ts` except where noted:
 
 ```lean
-namespace Chronolog.Evidence
+namespace ChronologLedger
 
 abbrev Digest32 := ByteArray -- constrained to 32 bytes
 abbrev PrincipalId := Digest32
@@ -599,7 +620,6 @@ abbrev U64 := Nat            -- constrained to < 2^64
 inductive DomainOrderingMode where
   | authoredCrdt
   | settledSequence
-  | causalObjectReserved
   deriving DecidableEq, Repr
 
 inductive StabilityLevel where
@@ -608,10 +628,8 @@ inductive StabilityLevel where
 
 inductive FaultModel where
   | none
-  | singleSequencer
-  | raftCft (majorityMembers totalMembers : U64)
-  | tendermintBft (quorumWeight totalWeight : U64)
-  | externalNotary (verifierId : String)
+  | anchorQuorum (policyHash : Digest32) (quorumWeight totalWeight : U64)
+  | bftQc (committeeConfigHash : Digest32) (quorumWeight totalWeight : U64)
   deriving DecidableEq, Repr
 
 inductive ProofSoundnessModel where
@@ -622,7 +640,6 @@ structure ComputationBinding where
   logId : Digest32
   domainId : String
   contractHash : Option Digest32
-  epoch : U64
   programHash : Digest32
   configHash : Digest32
   inputFrontierHash : Digest32
@@ -634,21 +651,21 @@ structure ComputationBinding where
 inductive ComputationFact where
   | localReplay (binding : ComputationBinding) (fromGenesis : Bool) (fuel : U64)
   | checkpointTrusted (binding : ComputationBinding) (ckptRoot : Digest32)
-      (ckptHeight : U64) (claimer : PrincipalId) (isOwnerOrAdmin : Bool) (tailCount : U64)
+      (ckptThroughMs : U64) (claimer : PrincipalId) (isOwnerOrAdmin : Bool) (tailCount : U64)
   | committeeAttested (binding : ComputationBinding) (committeeId : Digest32)
-      (attestedWeight totalWeight signedAtHeight : U64)
+      (attestedWeight totalWeight executedThroughMs : U64)
   | challenged (binding : ComputationBinding) (status : String)
-      (windowEndsHeight windowEndsMs : U64)
+      (windowEndsMs : U64)
   | validityProven (binding : ComputationBinding) (backendId : String)
       (soundness : ProofSoundnessModel) (relationId verifierDigest imageDigest journalDigest receiptDigest : Digest32)
   deriving DecidableEq, Repr
 
 inductive AvailabilityClaim where
   | historyComplete
-  | continuationComplete (ckptRoot : Digest32) (ckptHeight : U64)
+  | continuationComplete (ckptRoot : Digest32) (ckptThroughMs : U64)
   | claimWitnessComplete (witnessDigest : Digest32)
   | externallyRetainedCommittee (custodianSetId : Digest32) (retainedWeight requiredWeight : U64) (expiresAtMs : Option U64)
-  | externallyRetainedDa (pubLogId : Digest32) (pubHeight : U64) (daRoot : Digest32)
+  | externallyRetainedDa (pubLogId : Digest32) (publicationMs : U64) (daRoot : Digest32)
   deriving DecidableEq, Repr
 
 inductive FreshnessSource where
@@ -668,13 +685,12 @@ structure ClaimSubject where
   logId : Digest32
   domainId : String
   contractHash : Option Digest32
-  epoch : U64
   programHash : Digest32
   configHash : Digest32
   bindingSealed : Bool
-  authorityHeight : U64
+  authorityCutMs : U64
   authorityRoot : Digest32
-  domainStateRoot : Digest32
+  domainStateRoot : Digest32       -- flattened from stateOrValueRef, as in Evidence.lean
   claimedOutputDigest : Digest32
   deriving DecidableEq, Repr
 
@@ -684,7 +700,7 @@ structure ClaimSubject where
 --   availabilityFacts : List AvailabilityClaim   (set semantics: membership `∈`)
 --   requiredDependencies : List DependencySlot   (committed inside ClaimBundle)
 --   verifiedDependencies : List (String × DependencyStatus × Option VerifiedClaim)
-end Chronolog.Evidence
+end ChronologLedger
 ```
 
 ---
@@ -746,9 +762,10 @@ export type ClosedAcceptancePolicy =
       readonly kind: 'requireOrdering'
       readonly allowedModes?: readonly DomainOrderingMode[]
       readonly allowedFaultModels?: readonly FinalityFaultModel['kind'][]
+      /** Least `quorumWeight` of an `anchor-quorum` fault model (a notary decides alone with 1); any other kind fails. */
+      readonly minAnchorQuorum?: U64
       readonly minStability?: StabilityLevel
       readonly requireClosedEnvironment?: boolean
-      readonly requireProtectCertifiedPrefix?: boolean
       readonly allowHalted?: boolean // default false; forbidden in all settlement/effect presets
     }
   | {
@@ -789,7 +806,7 @@ export type AcceptancePolicy =
       /** Permitted recency sources; defaults to `['observed-frontier-sync', 'read-barrier-proof', 'committee-ping']` (excludes `'local-verification-only'`). */
       readonly allowedFreshnessSources?: readonly Exclude<FreshnessSource, 'local-verification-only'>[]
       readonly requireReadBarrier?: boolean
-      readonly maxHeightLag?: U64
+      readonly maxCutLagMs?: U64
     }
   | {
       readonly kind: 'requireDependenciesSatisfy'
@@ -802,103 +819,100 @@ export type AcceptancePolicy =
 
 ### 3.2 Deterministic Evaluation Rules (`P0.11`)
 
-Both `evaluateClosedAdmissionPolicy(policy, closedClaim, closedCtx)` and `evaluateLocalAcceptancePolicy(policy, claim, localCtx)` invoke the same bounded recursive core `evalAtDepth(depthRemaining, rootPolicy, currentPolicy, claim, ctx)` with `depthRemaining = ctx.maxDependencyDepth` (must be `>= 1`; `<= 0` rejects with `INVALID_POLICY_DEPTH`):
+`evaluateClosedAdmissionPolicy(policy, closedClaim, closedCtx)` and `evaluateLocalAcceptancePolicy(policy, claim, localCtx)` (`evidence.ts`) share one bounded recursive evaluator. Before evaluating, `evaluateLocalAcceptancePolicy` looks up the claim's private snapshot and returns `rejected` (`CLAIM_EVIDENCE_UNVERIFIED`) for an unminted object. `evaluateClosedAdmissionPolicy` returns `rejected` (`LOCAL_CLAUSE_FORBIDDEN`) if the claim carries `localObservations`, the context carries `verifierClockMs`, or the policy tree (including `requireDependenciesSatisfy` targets) contains `requireAvailability` or `requireFreshWithin`. Each failed check below records an obligation `{ code, severity, path, detail }`:
 
-1. **Global integrity pre-checks (always enforced unconditionally before any clause):**
-   - **Subject ↔ Coverage match:** `subject.logId === coverage.logId` and `subject.domainId === coverage.domainId` (else `rejected`: `SUBJECT_COVERAGE_MISMATCH`).
-   - **Authority execution match:** `subject.authorityHeight === coverage.authorityLink.authorityHeight` and `subject.authorityRoot === coverage.authorityLink.authorityRoot` (else `rejected`: `AUTHORITY_CUT_MISMATCH`).
-   - **Execution ↔ Coverage ↔ Subject match:** When `bundle.execution` is present, `bundle.execution.inputFrontierHash === claim.inputFrontierHash` (else `rejected`: `EXECUTION_INPUT_MISMATCH`) and `subject.stateOrValueRef.domainStateRoot === bundle.execution.domainStateRoot` (else `rejected`: `SUBJECT_EXECUTION_MISMATCH`).
-   - **Expected subject identity (`01:480` fix):** Check every field set in `ctx.expectedSubject`:
-     - `expectedSubject.logId` mismatch → `rejected` (`UNRECOGNIZED_LOG_ID`)
-     - **`expectedSubject.domainId` mismatch → `rejected` (`UNRECOGNIZED_DOMAIN_ID`)**
-     - `expectedSubject.contractHash` mismatch → `rejected` (`UNRECOGNIZED_CONTRACT_HASH`)
-     - `expectedSubject.programHash` mismatch → `rejected` (`UNRECOGNIZED_PROGRAM_HASH`)
-     - `expectedSubject.configHash` mismatch → `rejected` (`UNRECOGNIZED_CONFIG_HASH`)
-   - **Contradiction safety:** If `claim.contradicted !== null`, return **`rejected`** (`COMPUTATION_CONTRADICTED`) for **every** policy.
-   - **Equivocation / halt safety:** If `claim.verifiedOrdering.halted === true` (or, in Environment 2, `claim.localObservations.localTrackerHalt !== null`) and the active ordering clause does not explicitly set `allowHalted: true`, return **`rejected`** (`ORDERING_HALTED`).
-   - **Committed dependency array integrity:** `bundle.dependencyCommitments.length === bundle.requiredDependencies.length` and every `bundle.dependencyCommitments[i] === bundle.requiredDependencies[i].commitment` (else `rejected`: `DEPENDENCY_COMMITMENT_MISMATCH`).
-2. **Exact 10-tuple corroboration binding (`requireComputation`):**
-   - Compute the claim's expected `expectedBinding: ComputationBinding` from `(subject.logId, subject.domainId, subject.contractHash, subject.epoch, subject.programHash, subject.configHash, inputFrontierHash, executionFrontierHash, subject.stateOrValueRef.claimedOutputDigest, hash(dependencyCommitments))`.
-   - Every candidate `c ∈ claim.computationFacts` MUST satisfy `equalComputationBinding(c.binding, expectedBinding)`. Any fact with a mismatched binding is **excluded and flagged** (`CORROBORATION_BINDING_MISMATCH` → `rejected` during `verifyClaimBundle`; a proof for a different execution or output can NEVER corroborate this claim!).
-   - For `validity-proven`, also verify `c.backendId` is registered in `ctx.trustAnchors.qualifiedProofBackends` with matching `(relationId, verifierDigest, imageDigest, soundnessModel)`.
-   - `requireComputation` returns `accepted` iff **at least one** validly bound `c ∈ claim.computationFacts` satisfies every constraint of the clause (`allowed`, `requireGenesisReplay`, `allowedSoundness`, `allowedBackends`, `minCommitteeFraction`, `requireUncontestedChallenge` checked against `committedTimeMs`/`committedHeight` in closed env or `verifierClockMs` in local env).
-3. **Committed required dependency coverage & bounded recursion (`requireDependenciesSatisfy`):**
-   - Collect the target slot list from **`bundle.requiredDependencies`** (filtering by `relations` and `slot.required || includeOptional`).
-   - If `requireAuthoritySlot !== false` and no `'authority'` slot appears in `bundle.requiredDependencies`, return **`rejected`** (`AUTHORITY_DEPENDENCY_OMITTED`).
-   - For **every** selected `slot`:
-     - Look up `dep = claim.verifiedDependencies.get(slot.slotId)`.
-     - If absent or `dep.slot.commitment !== slot.commitment`, return **`rejected`** (`DEPENDENCY_REQUIRED_OMITTED`).
-     - If `dep.status === 'reconciling'`, record **`pending`** (`DEPENDENCY_RECONCILING`).
-     - If `dep.status === 'pending'` or `dep.status === 'missing'` or `dep.claim === null`, record **`pending`** (`DEPENDENCY_MISSING`).
-     - Otherwise, compute `nextDepth = target.kind === 'self' ? Math.min(depthRemaining - 1, target.maxDepth) : depthRemaining - 1`. If `nextDepth < 0`, return **`rejected`** (`DEPENDENCY_DEPTH_EXCEEDED`). Recursively evaluate `nextPolicy` (`rootPolicy` for `'self'`, `target.policy` for `'policy'`) on `dep.claim` at `nextDepth`.
-   - Because iteration is driven by `bundle.requiredDependencies` (and requires the `'authority'` slot), an empty `verifiedDependencies` map can **never** vacuously pass.
-4. **Freshness & read barriers (Environment 2 ONLY — `requireFreshWithin`):**
-   - Inspect `f = claim.localObservations.freshness`.
-   - If `f.freshnessSource === 'local-verification-only'` or `f.frontierObservedAtMs === null` (or `f.freshnessSource` not in `allowedFreshnessSources`), return **`pending`** (`FRESHNESS_UNOBSERVED` — re-stamping an old claim with current wall clock does NOT prove recency!).
-   - If `ctx.verifierClockMs > f.frontierObservedAtMs && (ctx.verifierClockMs - f.frontierObservedAtMs) > clause.maxAgeMs`, return **`pending`** (`FRESHNESS_EXPIRED`).
-   - If `clause.maxHeightLag !== undefined` and `f.observedHeight !== null` and `claim.verifiedOrdering.height !== null` and `(f.observedHeight - claim.verifiedOrdering.height) > clause.maxHeightLag`, return **`pending`** (`HEIGHT_LAG_EXCEEDED`).
-   - If `clause.requireReadBarrier === true`: require `ctx.activeReadBarrier` and `f.readBarrier` to exist, require `f.readBarrier.barrierId === ctx.activeReadBarrier.barrierId` and `f.readBarrier.satisfiedAtMs >= ctx.activeReadBarrier.issuedAtMs`, and if `minRequiredHeight` is set require `(claim.verifiedOrdering.height ?? -1n) >= minRequiredHeight` (else **`pending`**: `READ_BARRIER_STALE`).
-5. **Three-valued combinator semantics (`accepted` > `pending` > `rejected` for `anyOf`; `rejected` > `pending` > `accepted` for `allOf`):**
-   - **`allOf(p₁, ..., pₙ)`:** `accepted` iff all `pᵢ` are `accepted` (empty `allOf` → `accepted`); `rejected` if any `pᵢ` is `rejected`; `pending` otherwise.
-   - **`anyOf(p₁, ..., pₙ)`:** `accepted` iff at least one `pᵢ` is `accepted` (empty `anyOf` → `rejected`); `pending` if zero `accepted` and at least one `pending`; `rejected` iff all `pᵢ` are `rejected`.
-6. **Distinguishing `pending` vs. `rejected`:**
-   - **`pending`:** Recoverable progress gaps (missing facts/CAS nodes, waiting for settlement height or `prefix` stability on a domain whose contract *can* achieve it, open challenge window, `reconciling`/`pending` dependency, unobserved freshness or stale read barrier).
-   - **`rejected`:** Structural or safety violations waiting cannot cure (halted equivocation/takeover conflict, `contradicted` computation, `CORROBORATION_BINDING_MISMATCH`, unrecognized `logId`/`domainId`/`contractHash`/`programHash`/`configHash`, unsealed binding when required, omitted required dependency slot, exceeded dependency depth, incompatible ordering mode or fault model, `slashed` challenge, owner checkpoint presented to an independent BFT execution policy, or unqualified/insufficient `ProofBackend` soundness).
+1. **Limits:** `ctx.maxDependencyDepth` must be a safe integer `>= 1` (else `INVALID_POLICY_DEPTH`). More than 4096 visited nodes or nesting deeper than 64 rejects with `POLICY_LIMIT_EXCEEDED`. An unknown clause kind rejects with `UNKNOWN_POLICY`.
+2. **Integrity pre-checks**, run on the root claim and again on every dependency claim before its policy, in this order (each `rejected`):
+   - `bundle.schema === 'chronolog-claim-bundle/v1-draft'`, `subject.logId === coverage.logId`, `subject.domainId === coverage.domainId` (else `SUBJECT_COVERAGE_MISMATCH`).
+   - `subject.authorityCutMs === coverage.authorityLink.authorityCutMs` and the `authorityRoot`s match (else `AUTHORITY_CUT_MISMATCH`).
+   - For `final-cut`, `finalCutOf(coverage)` succeeds (the certificate is on the `authored-order` lane); `coverage.orderingMode === verifiedOrdering.mode`; and for `final-cut` `subject.contractHash === coverage.contractHash` (else `ORDERING_MISMATCH`).
+   - `inputFrontierHash(coverage) === claim.inputFrontierHash`, and `bundle.execution.inputFrontierHash` matches when present (else `EXECUTION_INPUT_MISMATCH`).
+   - `claim.executionFrontierHash` is the hash of `bundle.execution` (or null without one), and `subject.stateOrValueRef.domainStateRoot === bundle.execution.domainStateRoot` (else `SUBJECT_EXECUTION_MISMATCH`).
+   - Root claim only: every field set in `ctx.expectedSubject` matches (`UNRECOGNIZED_LOG_ID`, `UNRECOGNIZED_DOMAIN_ID`, `UNRECOGNIZED_CONTRACT_HASH`, `UNRECOGNIZED_PROGRAM_HASH`, `UNRECOGNIZED_CONFIG_HASH`).
+   - `claim.contradicted === null` (else `COMPUTATION_CONTRADICTED`, for every policy).
+   - `verifiedOrdering` agrees with the bundle: `closedEnvironment`, `authorityCutMs`, `authorityRoot`, `contractHash`, and for `final-cut` `throughMs === certificate.cut.finalThroughMs` and `statementHash === finalityCertificateRef(certificate)` (else `ORDERING_MISMATCH`).
+   - `dependencyCommitments.length === requiredDependencies.length`, slot IDs are unique, and `dependencyCommitments[i] === requiredDependencies[i].commitment` (else `DEPENDENCY_COMMITMENT_MISMATCH`).
+   - Every fact in `claim.computationFacts` has `binding` equal to `computationBinding(bundle)`, the 9-tuple `(subject.logId, subject.domainId, subject.contractHash, subject.programHash, subject.configHash, inputFrontierHash(coverage), executionFrontierHash(execution), subject.stateOrValueRef.claimedOutputDigest, SHA-256(encodeLedgerCbor(dependencyCommitments)))`; a fact without `bundle.execution` also fails (else `CORROBORATION_BINDING_MISMATCH`). One mismatched fact rejects the whole claim.
+3. **Halt:** If `verifiedOrdering.halted` (or, locally, `localObservations.localHalt !== null`), every node rejects with `ORDERING_HALTED` except a non-empty `anyOf` and a `requireOrdering` with `allowHalted: true`. An `allOf` root therefore rejects a halted claim whatever its children say.
+4. **`requireSubject`:** each listed set must contain the subject's value (the same `UNRECOGNIZED_*` codes); `requireBindingSealed` with `bindingSealed === false` rejects with `BINDING_UNSEALED`.
+5. **`requireOrdering`:** `allowedModes` (`ORDERING_MODE_MISMATCH`), `allowedFaultModels` (`FAULT_MODEL_MISMATCH`), `minAnchorQuorum` (fault model must be `anchor-quorum` with `quorumWeight >= minAnchorQuorum`, else `FAULT_MODEL_MISMATCH`), `requireClosedEnvironment` (`OPEN_ENVIRONMENT`); all `rejected`. `minStability` above the claim's stability along `provisional < membership < prefix` is `pending` (`STABILITY_INSUFFICIENT`).
+6. **`requireComputation`:** `accepted` iff at least one fact in `computationFacts` satisfies the clause:
+   - its kind is in `allowed`; `requireGenesisReplay` needs `local-replay` with `replayBasis: 'genesis'`;
+   - `committee-attested`: `attestedWeight <= totalWeight`, `totalWeight > 0` and `attestedWeight * d >= totalWeight * n` for `minCommitteeFraction = [n, d]` (default `[0, 1]`);
+   - `validity-proven`: `ctx.trustAnchors.qualifiedProofBackends.get(backendId)` exists with equal `backendId`, `securityProfile`, `soundnessModel`, `relationId`, `verifierDigest` and `imageDigest`, and the fact passes `allowedBackends` and `allowedSoundness`;
+   - `challenged`: `slashed` and `disputed` never satisfy; with `requireUncontestedChallenge` the status must be `uncontested-expired` and the window closed (`now >= challengeWindowEndsMs`, where `now` is `committedTimeMs` in the closed env and `verifierClockMs` in the local env). Without it, an open window satisfies.
+
+   Otherwise: `rejected` (`PROOF_SOUNDNESS_INSUFFICIENT`) if `validity-proven` is allowed and some `validity-proven` fact's soundness is outside `allowedSoundness`; `pending` (`COMPUTATION_PENDING`) if there are no facts or a challenge window is open; else `rejected` (`COMPUTATION_DISALLOWED`).
+7. **`requireDisclosure`:** `verifiedDisclosure.kind` must be in `allowed` (else `rejected`: `DISCLOSURE_DISALLOWED`).
+8. **`requireAvailability` / `requirePortableAvailability`:** `accepted` iff some fact in `localObservations.availabilityFacts` (local env) or `portableAvailabilityFacts` (closed env) has an allowed kind; a `committee-retained` fact counts only if `retainedWeight >= requiredWeight` and its `retentionExpiresAtMs` is null or later than `now + minRetentionLeadMs` (`now` is `committedTimeMs` or `verifierClockMs`). Otherwise `pending` (`AVAILABILITY_INSUFFICIENT`).
+9. **`requireFreshWithin`** (local env only; else `LOCAL_CLAUSE_FORBIDDEN`), with `f = localObservations.freshness`, every failure `pending`:
+   - `f.freshnessSource === 'local-verification-only'`, `f.frontierObservedAtMs === null`, or a source outside `allowedFreshnessSources` → `FRESHNESS_UNOBSERVED` (re-stamping an old claim with the current clock proves no recency).
+   - `verifierClockMs - f.frontierObservedAtMs > maxAgeMs` → `FRESHNESS_EXPIRED`.
+   - `maxCutLagMs` set, both `f.observedThroughMs` and `verifiedOrdering.throughMs` non-null, and `f.observedThroughMs - verifiedOrdering.throughMs > maxCutLagMs` → `CUT_LAG_EXCEEDED`.
+   - `requireReadBarrier`: `ctx.activeReadBarrier` and `f.readBarrier` exist with equal `kind` and `barrierId`, `f.readBarrier.satisfiedAtMs >= activeReadBarrier.issuedAtMs`, and if `minRequiredThroughMs` is set `verifiedOrdering.throughMs` is non-null and at least it; else `READ_BARRIER_STALE`.
+10. **`requireDependenciesSatisfy`:**
+    - Unless `requireAuthoritySlot === false` or `subject.domainId === 'authority'`, `bundle.requiredDependencies` must contain an `authority` slot (else `rejected`: `AUTHORITY_DEPENDENCY_OMITTED`).
+    - For each slot in `bundle.requiredDependencies` with `required || includeOptional` and a relation in `relations` (if given): `dep = claim.verifiedDependencies.get(slot.slotId)` must exist with `dep.slot` equal to the whole slot (else `rejected`: `DEPENDENCY_REQUIRED_OMITTED`). Status `reconciling` records `pending` (`DEPENDENCY_RECONCILING`); `pending`, `missing` or `claim === null` records `pending` (`DEPENDENCY_MISSING`). The dependency claim's subject must have `logId === slot.expectedLogId` and `domainId === slot.expectedDomainId` (else `rejected`: `DEPENDENCY_SUBJECT_MISMATCH`). `nextDepth = target.kind === 'self' ? min(depth - 1, target.maxDepth) : depth - 1`; `nextDepth < 0` rejects with `DEPENDENCY_DEPTH_EXCEEDED`. The evaluator then applies the root policy (`self`) or `target.policy` to the dependency claim at `nextDepth`, integrity checks first.
+    - Because iteration is driven by `bundle.requiredDependencies` and the `authority` slot is required, an empty `verifiedDependencies` map never passes vacuously.
+11. **Combinators:** `allOf` is `accepted` iff every child is (empty `allOf` → `accepted`), `rejected` if any child is, `pending` otherwise. `anyOf` is `accepted` iff some child is, `pending` if none is and some child is `pending`, `rejected` otherwise; an empty `anyOf` rejects with `EMPTY_DISJUNCTION`. A non-accepted verdict carries every child's obligations.
+12. **`pending` vs. `rejected`:** `pending` marks gaps that more evidence or time can close: insufficient stability, missing computation facts, an open challenge window, missing availability, `reconciling`/`pending`/`missing` dependencies, unobserved or stale freshness and read barriers. `rejected` marks what waiting cannot cure: integrity failures, halts, contradictions, binding mismatches, unrecognized subject fields, unsealed bindings, omitted slots, exceeded depth, disallowed lanes, fault models or computation kinds, insufficient proof soundness, and local clauses in a closed policy.
 
 ### 3.3 Built-In Ergonomic Presets (Honest Trust Classification & Sparse-Checkpoint Compatibility) (`P0.11`)
 
-`@chronolog/kernel` exports finite, immutable preset `AcceptancePolicy` objects (each using `{ kind: 'self', maxDepth }` for bounded dependency recursion). Every preset preserves exact trust classification—**never** inflating an owner-signed checkpoint into BFT-certified execution, and **never** forcing sparse checkpoint-first page-log readers to hold `history-complete`:
+`packages/core/src/evidence.ts` (`@chronolog-ledger/core`) exports eight deeply frozen preset policies. Each is an `allOf`; `ordered` below is `requireOrdering({ allowedFaultModels: ['anchor-quorum', 'bft-qc'], minStability: 'prefix', requireClosedEnvironment: true })` and `deps` is `requireDependenciesSatisfy({ target: { kind: 'self', maxDepth: 8 } })` (an `authority` slot is required unless the subject is the `authority` domain). No preset sets `allowHalted`, so every preset rejects a halted claim (§3.2 rule 3). Every preset keeps the trust classification exact: it never counts an owner-signed checkpoint as committee-certified execution, and never forces sparse checkpoint-first page-log readers to hold `history-complete`:
 
-| Preset | Environment | Ordering & Stability | Computation (`computationFacts`) | Availability (`availabilityFacts`) | Bounded Dependencies | Primary Use Case |
+| Preset | Type | Ordering | Computation (`requireComputation`) | Availability | Dependencies | Primary Use Case |
 |---|---|---|---|---|---|---|
-| **`POLICY_DRAFT_LOCAL`** | Local UI | Any active mode/fault model; `minStability: 'provisional'`; not halted | `local-replay` or `checkpoint-trusted` | `history-complete`, `continuation-complete`, or `claim-witness-complete` | Any (not halted) | Instant live local UI paint and offline editing drafts (Note: pre-hydration IndexedDB `StaleCacheProjection` renders as an unverified preview, never branded as `VerifiedClaim`) |
-| **`POLICY_COLLAB_CONVERGED`** | Local | `authored-crdt` or `settled-sequence`; `minStability: 'provisional'`; not halted | `local-replay` or `checkpoint-trusted` | `history-complete` or `continuation-complete` | Required slots satisfy `self` (`maxDepth: 8`) | Live synced collaborative docs/boards (never stale cache; explicitly accepts `provisional` on `'authored-crdt'` domains) |
-| **`POLICY_SETTLED_EFFECT`** | Local | `settled-sequence`; `faultModel` ≠ `'none'`; `minStability: 'prefix'`; `closedEnvironment: true`; not halted | `local-replay`, `checkpoint-trusted` *(owner/admin checkpoint-first)*, or `validity-proven` | `history-complete` or **`continuation-complete`** *(sparse checkpoint-first compatible!)* | Required slots satisfy `self` (`maxDepth: 8`) | Default gate for `createSessionEffects` / `bindLogEffects` on page logs (trusting owner/admin checkpoint matches Chronolog's checkpoint-first invariant) |
-| **`POLICY_FINAL_CHECKPOINT_TRUSTED`** | Local | `settled-sequence`; `faultModel: 'tendermint-bft'`; `minStability: 'prefix'`; `protectCertifiedPrefix: true`; `closedEnvironment: true`; not halted | `checkpoint-trusted`, `local-replay`, or `validity-proven` (`transparent-pq-128`) | `history-complete` or **`continuation-complete`** | Required slots satisfy `self` (`maxDepth: 8`) | Sparse checkpoint-first page-log readers on a BFT domain who explicitly trust owner/admin `chronolog-checkpoint/v3` folds (UI badge: *"BFT Ordered · Checkpoint Trusted"*) |
-| **`POLICY_FINAL_PREFIX`** | Closed / Local | `settled-sequence` *(note: `causal-object` reserved/inactive in Phases 0–4)*; `faultModel: 'tendermint-bft'`; `minStability: 'prefix'`; `protectCertifiedPrefix: true`; `closedEnvironment: true`; not halted | **`local-replay` OR `validity-proven` (`transparent-pq-128`)** *(forbids `checkpoint-trusted` and `committee-attested`!)* | `history-complete` (for `local-replay`) OR `claim-witness-complete` + `externally-retained` (for `validity-proven`) | Required slots satisfy `self` (`maxDepth: 8`) | High-stakes BFT ledger settlement & independent verification (e.g., Carol Option A full replay, or Phase 5 PQ validity proof) |
-| **`POLICY_COMMITTEE_ATTESTED`** | Closed / Local | Same as `POLICY_FINAL_PREFIX` | `committee-attested` (`> 2/3` BFT weight execution QC), `local-replay`, or `validity-proven` (`transparent-pq-128`) | `claim-witness-complete`, `history-complete`, `continuation-complete`, or `externally-retained` | Required slots satisfy `self` (`maxDepth: 8`) | Explicit opt-in for light clients accepting committee-signed execution QCs (Carol Option B in [Spec 06](06-COMPOSITION-AND-MINIMAL-CORE.md)) |
-| **`POLICY_PARANOID_REPLAY`** | Local | Composed via `allOf` with caller's ordering baseline; not halted | **`local-replay` with `requireGenesisReplay: true`** *(forbids `checkpoint-trusted`, `committee-attested`)* | **`history-complete`** *(explicitly forbids `continuation-complete`!)* | Required slots satisfy `self` (`maxDepth: 8`) | Paranoid pages (`checkpoints: { trust: 'none' }`), forensic audits, zero-trust full-history replay |
-| **`POLICY_FOREIGN_EXPORT`** | **Closed** *(+ optional local freshness wrapper)* | Recognized source `logIds`; `settled-sequence`; caller-narrowed `faultModel` ∈ `{'tendermint-bft', 'raft-cft', 'external-notary'}`; `minStability: 'prefix'`; `bindingSealed: true`; not halted | `local-replay` OR `validity-proven` (caller-qualified `ProofBackend`; caller may opt into `committee-attested` explicitly) | Portable: `claim-witness-complete` or `externally-retained` | Required slots satisfy `self` (`maxDepth: 8`) | Closed on-log admission of `CertifiedExport`s ([Spec 06 §1.3](06-COMPOSITION-AND-MINIMAL-CORE.md)) |
+| **`POLICY_DRAFT_LOCAL`** | `AcceptancePolicy` (local) | No clause | `local-replay` or `checkpoint-trusted` | `requireAvailability`: `history-complete`, `continuation-complete` or `claim-witness-complete` | None | Instant live local UI paint and offline drafts (a pre-hydration `StaleCacheProjection` is an unverified preview, never a `VerifiedClaim`) |
+| **`POLICY_COLLAB_CONVERGED`** | `AcceptancePolicy` (local) | No clause (accepts `provisional`) | `local-replay` or `checkpoint-trusted` | `requireAvailability`: `history-complete` or `continuation-complete` | `deps` | Live synced collaborative docs/boards |
+| **`POLICY_SETTLED_EFFECT`** | `AcceptancePolicy` (local) | `ordered` | `local-replay`, `checkpoint-trusted` *(owner/admin checkpoint-first)* or `validity-proven` (any soundness) | `requireAvailability`: `history-complete` or **`continuation-complete`** | `deps` | Default gate for effect release on page logs once `CR-5` lands (trusting the owner/admin checkpoint matches Chronolog's checkpoint-first reads) |
+| **`POLICY_FINAL_CHECKPOINT_TRUSTED`** | `AcceptancePolicy` (local) | `ordered` | `local-replay`, `checkpoint-trusted` or `validity-proven`, `allowedSoundness: ['transparent-pq-128']` | `requireAvailability`: `history-complete` or **`continuation-complete`** | `deps` | Sparse checkpoint-first readers on an anchor-final domain who trust owner/admin checkpoint folds (badge *"Final · Checkpoint Trusted"*) |
+| **`POLICY_FINAL_PREFIX`** | `ClosedAcceptancePolicy` | `ordered` (narrow with `minAnchorQuorum`) | `anyOf`: `local-replay`; or `validity-proven` (`transparent-pq-128`) together with portable `claim-witness-complete` **and** `externally-retained` *(forbids `checkpoint-trusted` and `committee-attested`)* | Only in the `validity-proven` branch; the `local-replay` branch has no availability clause | `deps` | Opt-in high-stakes settlement and independent verification (Carol Option A full replay, or a Phase 5 PQ validity proof) |
+| **`POLICY_COMMITTEE_ATTESTED`** | `ClosedAcceptancePolicy` | `ordered` | `committee-attested` (`minCommitteeFraction: [2n, 3n]`), `local-replay` or `validity-proven` (`transparent-pq-128`) | `requirePortableAvailability`: `claim-witness-complete` or `externally-retained` | `deps` | Light clients accepting the `bft-qc` execution QC (Carol Option B, [Spec 06](06-COMPOSITION-AND-MINIMAL-CORE.md)) |
+| **`POLICY_PARANOID_REPLAY`** | `AcceptancePolicy` (local) | No clause (compose with the caller's ordering) | `local-replay` with `requireGenesisReplay: true` *(forbids `checkpoint-trusted`, `committee-attested`)* | `requireAvailability`: **`history-complete`** only | `deps` | Paranoid pages (`checkpoints: { trust: 'none' }`), forensic audits, full-history replay |
+| **`POLICY_FOREIGN_EXPORT`** | `ClosedAcceptancePolicy` | `requireSubject({ requireBindingSealed: true })` + `ordered` | `local-replay` or `validity-proven` (`transparent-pq-128`, registered in `qualifiedProofBackends`) | `requirePortableAvailability`: `claim-witness-complete` or `externally-retained` | `deps` | Closed admission of `CertifiedExport`s ([Spec 06 §1.3](06-COMPOSITION-AND-MINIMAL-CORE.md)); the recognized source `logId` is checked by `verifyCertifiedExport` against `trustAnchors.recognizedLogs`, not by the preset |
 
-> **Preserving Chronolog's Checkpoint-First Invariant Honestly:** Sparse checkpoint-first page-log readers hold `computation: 'checkpoint-trusted'` + `availability: 'continuation-complete'` (verified `chronolog-checkpoint/v3` + tail). They satisfy `POLICY_DRAFT_LOCAL`, `POLICY_COLLAB_CONVERGED`, `POLICY_SETTLED_EFFECT`, and `POLICY_FINAL_CHECKPOINT_TRUSTED` in O(tail) cost without full genesis replay. They do **NOT** falsely satisfy `POLICY_FINAL_PREFIX` (independent BFT execution) or `POLICY_PARANOID_REPLAY` (`history-complete` genesis replay).
+> **Preserving Chronolog's Checkpoint-First Invariant Honestly:** Sparse checkpoint-first page-log readers hold `computation: 'checkpoint-trusted'` + `availability: 'continuation-complete'` (verified Chronolog checkpoint + tail). They satisfy `POLICY_DRAFT_LOCAL`, `POLICY_COLLAB_CONVERGED`, `POLICY_SETTLED_EFFECT`, and `POLICY_FINAL_CHECKPOINT_TRUSTED` in O(tail) cost without full genesis replay. They do **NOT** falsely satisfy `POLICY_FINAL_PREFIX` (independent execution) or `POLICY_PARANOID_REPLAY` (`history-complete` genesis replay).
 
 ### 3.4 Honest UI Badges, Persistence Rules & Effect Release
 
-* **Honest UI Badges (per domain/topic):**
-  * `verdict(POLICY_FINAL_PREFIX) === 'accepted'` → *"BFT Verified"* (independent replay or PQ validity proof)
-  * `verdict(POLICY_FINAL_CHECKPOINT_TRUSTED) === 'accepted'` → *"BFT Ordered · Checkpoint Trusted"* (never labeled *"BFT Certified Execution"*)
-  * `verdict(POLICY_COMMITTEE_ATTESTED) === 'accepted'` → *"BFT Committee Attested"*
-  * `verdict(POLICY_SETTLED_EFFECT) === 'accepted'` → *"Settled"* (tooltip surfaces exact `faultModel`, `height`, and `checkpoint-trusted` vs. `local-replay`)
+This section is the upstream `CR-5` design (Phase 2, Spec 00 §5.2). None of `StaleCacheProjection`, `MANDATORY_EFFECT_FLOOR` or the per-domain evidence handles exists in Chronolog or the ledger at HEAD; the presets they use do.
+
+* **Honest UI Badges (per domain/topic):** provisional state renders at once and is never hidden behind these badges; a final badge appears when the opt-in final view (`whenFinal`, `queryFinal`, `factStatus`) reaches the data.
+  * `verdict(POLICY_FINAL_PREFIX) === 'accepted'` → *"Final · Verified"* (independent replay or PQ validity proof)
+  * `verdict(POLICY_FINAL_CHECKPOINT_TRUSTED) === 'accepted'` → *"Final · Checkpoint Trusted"* (never labeled *"Certified Execution"*)
+  * `verdict(POLICY_COMMITTEE_ATTESTED) === 'accepted'` → *"Final · Committee Attested"*
+  * `verdict(POLICY_SETTLED_EFFECT) === 'accepted'` → *"Settled"* (tooltip surfaces exact `faultModel`, final cut, and `checkpoint-trusted` vs. `local-replay`)
   * `verdict(POLICY_COLLAB_CONVERGED) === 'accepted'` → *"Synced"*
   * Unverified `StaleCacheProjection` before live hydration → *"Cached (syncing…)"*
-  * `verifiedOrdering.halted || localObservations.localTrackerHalt !== null` → *"Halted: Equivocation / Takeover Conflict"* (never silently downgraded to "Draft")
-* **IndexedDB Persistence Rule for `createLiveView` (resolving `01:594` vs `01:625`):**
-  * `POLICY_COLLAB_CONVERGED` explicitly permits `stability: 'provisional'` (for `'authored-crdt'` collaborative domains that have no settlement committee).
-  * Therefore `createLiveView` MUST NOT claim that `POLICY_COLLAB_CONVERGED` blocks provisional persistence! Instead, durable cache persistence uses an explicit domain-mode predicate:
+  * `verifiedOrdering.halted || localObservations.localHalt !== null` → *"Halted: Equivocation"* (never silently downgraded to "Draft")
+* **IndexedDB Persistence Rule for `createLiveView`:**
+  * `POLICY_COLLAB_CONVERGED` explicitly permits `stability: 'provisional'` (for collaborative domains, whose edits show at once; their final prefix is an opt-in).
+  * Therefore `createLiveView` MUST NOT claim that `POLICY_COLLAB_CONVERGED` blocks provisional persistence! Instead, durable cache persistence uses an explicit per-domain predicate:
     * **Never persist** an unverified `StaleCacheProjection`, a halted domain, a contradicted claim, or a domain with unsynced local outgoing edits (`localOutgoingPendingCount > 0`).
-    * For **`'settled-sequence'` domains**: persist only when `evaluateLocalAcceptancePolicy(POLICY_SETTLED_EFFECT, claim, ctx).status === 'accepted'` (ensuring provisional unsettled economic state never overwrites the durable snapshot).
-    * For **`'authored-crdt'` domains**: persist when `evaluateLocalAcceptancePolicy(POLICY_COLLAB_CONVERGED, claim, ctx).status === 'accepted'` AND `localOutgoingPendingCount === 0` (live synced collaborative state).
-* **Mandatory Effect Safety Cannot Be Weakened (`§3.2`):**
-  * `createSessionEffects(session, { topic, policy })` / `bindLogEffects` constructs `effectivePolicy = allOf([MANDATORY_EFFECT_FLOOR, policy ?? POLICY_SETTLED_EFFECT])`, where `MANDATORY_EFFECT_FLOOR` hard-enforces: `requireSubject({ logIds: [app.logId], domainIds: [effectsDomainId], programHashes: [EFFECTS_PROGRAM_REF], requireBindingSealed: true })`, `requireOrdering({ allowedModes: ['settled-sequence'], minStability: 'prefix', requireClosedEnvironment: true, allowHalted: false })`, and non-contradicted computation.
+    * For **economic domains**: persist only when `evaluateLocalAcceptancePolicy(POLICY_SETTLED_EFFECT, claim, ctx).status === 'accepted'` (ensuring provisional unsettled economic state never overwrites the durable snapshot).
+    * For **collaborative domains**: persist when `evaluateLocalAcceptancePolicy(POLICY_COLLAB_CONVERGED, claim, ctx).status === 'accepted'` AND `localOutgoingPendingCount === 0` (live synced collaborative state).
+* **Mandatory Effect Safety Cannot Be Weakened:**
+  * `createSessionEffects(session, { topic, policy })` / `bindLogEffects` constructs `effectivePolicy = allOf([MANDATORY_EFFECT_FLOOR, policy ?? POLICY_SETTLED_EFFECT])`, where `MANDATORY_EFFECT_FLOOR` hard-enforces: `requireSubject({ logIds: [app.logId], domainIds: [effectsDomainId], programHashes: [EFFECTS_PROGRAM_REF], requireBindingSealed: true })`, `requireOrdering({ minStability: 'prefix', requireClosedEnvironment: true, allowHalted: false })`, and non-contradicted computation.
   * A caller-provided `policy` can only **strengthen** the gate (e.g., `POLICY_FINAL_PREFIX` or `POLICY_PARANOID_REPLAY`); it can **never** weaken mandatory effect safety! `effects.release(effectId)` mints a `WeakSet`-sealed `VerifiedEffectRelease` strictly on `accepted`, mapping `pending` → `{ kind: 'pending', reason }` and `rejected` → `{ kind: 'unsupported', reason }`.
 
 ---
 
-## 4. Integration with Chronolog's Unified Domain Core (`CR-1`, `CR-5`, `CR-8`)
+## 4. Integration with Chronolog's Domain Core (`CR-5`, `CR-8`)
 
-Under `CR-1` and `CR-5`, `DomainFoldEngine`, `DomainSettlementTracker`, `LogSession`, and `LogApplicationSession` become the single upstream runtime.
+`LogSession` and `LogApplicationSession` are the single upstream runtime. Ordering evidence comes from the domain's finality verifier; on main that is anchor finality (`decideDomain`, `AnchorBook` in `log-anchors.ts`). Every final-view API in this table is an opt-in: ordinary reads and writes use the provisional overlay and never wait. The "Today's Mechanism" column matches the vendored `@chronolog/peer-session` `0.2.1-ga20f857a` types; the right-hand column is the `CR-5` design, none of which exists upstream yet (no `evidenceForDomain`, `satisfiesDomain` or `queryFinal` options). On the ledger side, `domains.ts` has `anchorPolicyHash(policy)` and `decideAnchorFinality` (Chronolog's `AnchorBook` and `decideDomain` applied offline), but no ledger code builds `OrderingEvidence` from an anchor cut; the only `OrderingEvidence` the ledger builds is the `bft-qc` one in `verifyCertifiedExport`.
 
 ### 4.1 Exact Per-Domain / Per-Topic API Mapping (`§3.2`, `§4.2`)
 
 | Upstream Component | Today's Mechanism | Unified `CR-5` Mapping onto `ClaimBundle` / `VerifiedClaim` |
 |---|---|---|
-| **`DomainSettlementTracker`** ([consensus-state.ts](file:///home/werg/chronolog/packages/kernel/src/consensus-state.ts#L308-L335)) | `stabilityAt()` returns `{ stability, faultModel }`; `markIrreversibleEffectReleased()` mutates local recovery state. | Exposes `orderingEvidenceAt(...) -> OrderingEvidence` directly (retiring `stabilityAt()` and retiring local `markIrreversibleEffectReleased()` from takeover validity per `P0.17`). Sets `halted: true` and blocks `prefix` promotion on equivocation/conflict. |
-| **`LogSession.queryFinal(domain, topic, input, options?)`** ([log-session.ts](file:///home/werg/chronolog/packages/peer-session/src/log-session.ts#L715-L747)) | Verifies pending claims, queries settled fold, returns `{ kind: 'final', value, binding, cut }` or `{ kind: 'pending', reason }`. | Mints a deeply frozen, branded `VerifiedClaim` bound to `(domain, topic, input, valueDigest)` from the settled `DomainFoldEngine`, `DomainSettlementTracker`, checkpoint provenance (`checkpoint-trusted` + `continuation-complete` vs. `local-replay` + `history-complete`), and `VerifiedAuthorityCut`; accepts `{ policy?: AcceptancePolicy, context?: Partial<LocalPolicyContext> }` (default `POLICY_SETTLED_EFFECT`) and returns `{ kind: 'final', value, binding, cut, claim }` iff `accepted`. |
-| **`LogApplicationSession.readView()`** ([log-application.ts](file:///home/werg/chronolog/packages/peer-session/src/log-application.ts#L937-L990)) | Derives a single `revision.basis.state` from pending count. | **Per-domain / per-topic API ONLY** (no collapsed single `view.evidence` shortcut!): `LogReadView` exposes `view.evidenceForDomain(domainId): VerifiedClaim`, `view.evidenceForTopic(topic): VerifiedClaim`, `view.satisfiesDomain(domainId, policy, ctx?): PolicyVerdict`, and `view.satisfiesTopic(topic, policy, ctx?): PolicyVerdict`. |
-| **`createLiveView()`** ([live-view.ts](file:///home/werg/chronolog/packages/peer-session/src/live-view.ts#L51-L120)) | Uses `basis` for IndexedDB persistence & revision dedup; emits `{ revision, value, stale: true }`. | Emits unverified `StaleCacheProjection` before live boot (never branded as `VerifiedClaim`); emits per-domain/per-topic `VerifiedClaim` on live reads; re-renders whenever evidence changes even at identical `domainStateRoot`; persists via the domain-mode rule in §3.4 using a versioned bigint-safe codec. |
-| **`SHARING.md` Observations** ([SHARING.md](file:///home/werg/chronolog/docs/SHARING.md)) | `ctx.observe` / `observations.verifyStep` returns `pending \| reconciling \| verified`. | Each observed source produces a committed `DependencySlot` (`relation: 'foreign-observation'`) and `VerifiedDependency`. Full replay yields `local-replay` + `history-complete`; a verified `ProofBackend` receipt yields `validity-proven` + `claim-witness-complete`; missing pages yield `status: 'pending'`; incomparable cuts yield `status: 'reconciling'` (never picking a timestamp winner) → `pending` (`DEPENDENCY_RECONCILING`). |
-| **`createSessionEffects()` / `bindLogEffects()`** ([effect-release.ts](file:///home/werg/chronolog/packages/peer-session/src/effect-release.ts#L197-L260)) | Hardcodes arrival ordering, sealed binding, co-location, and `queryFinal`. | Enforces `allOf([MANDATORY_EFFECT_FLOOR, callerPolicy ?? POLICY_SETTLED_EFFECT])` so caller policy can never weaken mandatory safety checks (§3.4). |
-| **`ProofBackend` (`CR-8`)** (`@chronolog/verify`) | Standalone RISC Zero `sequence-records` verifier. | `verifyClaimBundle` / `verifyClosedClaimBundle` invokes `ProofBackend.verify(receipt, expectedRelation, publicInputs, fuelMeter)` against pinned `ProofBackendDescriptor`, verifies exact 10-tuple `ComputationBinding`, and adds `validity-proven` to `computationFacts`. Substantive PQ backend qualification runs in Phase 5. |
+| **Anchor finality** (`decideDomain`, `AnchorBook`, `log-anchors.ts`) | `decideDomain` returns `DomainDecisions`: each held fact `accepted`, `refused` or `undecided` (`FactDecision`) and `finalThroughMs` (null while nothing is final); the cut never moves backwards. `AnchorBook.add` returns `'equivocation'` and records an `AnchorEquivocation` (two statements of one signer at one `seq`). `LogSession.factStatus` (`provisional`, `accepted`, `final`, `refused`, `unknown`) and `refusalOf` report decisions. | Reduced `CR-5` evidence, `view.evidenceForDomain(domain)`: ordering `provisional`, `final` through the anchor cut, or `refused`. The ledger maps a final cut to `OrderingEvidence` with `faultModel = { kind: 'anchor-quorum', policyHash: anchorPolicyHash(policy), quorumWeight, totalWeight }`. A locally observed equivocation sets `localHalt` and blocks `prefix` promotion. Local effect delivery plays no part in any decision. |
+| **`LogSession.queryFinal(domain, topic, input)`** (`log-session.ts`, opt-in) | Runs pending claims, queries the fold of the domain's anchor-final prefix, returns `{ kind: 'final', value, binding, cut }` or `{ kind: 'pending', reason }` (`not-folded`, `prefix-incomplete`, `topic-not-bound`, `unverified-claims`). | Gains `options?: { policy?: AcceptancePolicy, context?: Partial<LocalPolicyContext> }` (default `POLICY_SETTLED_EFFECT`) and mints a deeply frozen, branded `VerifiedClaim` bound to `(domain, topic, input, valueDigest)` from the domain's final fold, the anchor cut, checkpoint provenance (`checkpoint-trusted` + `continuation-complete` vs. `local-replay` + `history-complete`) and the authority cut; returns `{ kind: 'final', value, binding, cut, claim }` iff `accepted`. |
+| **`LogApplicationSession.readView()`** (`log-application.ts`) | Returns a `LogReadView` whose `revision: LogRevision` carries one `basis.state: 'provisional' \| 'settled'` for the whole application. | **Per-domain / per-topic API ONLY** (no collapsed single `view.evidence` shortcut!): `LogReadView` exposes `view.evidenceForDomain(domainId): VerifiedClaim`, `view.evidenceForTopic(topic): VerifiedClaim`, `view.satisfiesDomain(domainId, policy, ctx?): PolicyVerdict`, and `view.satisfiesTopic(topic, policy, ctx?): PolicyVerdict`. |
+| **`createLiveView()`** (`live-view.ts`) | Uses `revision.basis` for persistence (provisional state is never persisted) and `revision.digest` for dedup; paints a stored `LiveViewSnapshot` `{ revision, value, stale: true }` before the first read. | Emits unverified `StaleCacheProjection` before live boot (never branded as `VerifiedClaim`); emits per-domain/per-topic `VerifiedClaim` on live reads; re-renders whenever evidence changes even at identical `domainStateRoot`; persists via the domain-mode rule in §3.4 using a versioned bigint-safe codec. |
+| **Page observations** (`PageObservations`, `log-observations.ts`) | Per connection, `PageObservationState.status` is `verified`, `behind`, `incomparable`, `pending` or `conflict`, with `evidence: 'replay' \| 'page-proof'`. | Each observed source produces a committed `DependencySlot` (`relation: 'foreign-observation'`) and `VerifiedDependency`. Full replay yields `local-replay` + `history-complete`; a `page-proof` receipt verified by a registered proof backend yields `validity-proven` + `claim-witness-complete`; `pending` and `behind` yield `status: 'pending'`; `incomparable` yields `status: 'reconciling'` (never picking a timestamp winner) → `pending` (`DEPENDENCY_RECONCILING`); `conflict` is a contradiction. |
+| **`createSessionEffects(session, { topic })` / `bindLogEffects(app, config, topic)`** (`effect-release.ts`, `effects-program.ts`) | Takes no policy; releases a `VerifiedEffectRelease` only for a record in the log's final prefix (`queryFinal`) under the sealed `chronolog/effects` binding. | Enforces `allOf([MANDATORY_EFFECT_FLOOR, callerPolicy ?? POLICY_SETTLED_EFFECT])` so caller policy can never weaken mandatory safety checks (§3.4). |
+| **Proof-verifier registry (`CR-8`)** (`@chronolog/verify`) | One sequence proof verifier (`createSequenceProofVerifier`, pinned by `SEQUENCE_VERIFIER_SHA256`, exported from `proofs.ts`); no registry on main yet. | Registry of `ProofBackendDescriptor`s, named in domain declarations (Spec 00 §3.1, §5.2); its first entry is the unified sequence verifier, so there is still one verifier implementation. A verifier checks a receipt against the pinned descriptor and the exact 9-tuple `ComputationBinding` and adds `validity-proven` to `computationFacts`; an unregistered or mismatched backend is refused deterministically. Until it lands, the ledger's `LedgerProofBackendRegistry` (`packages/runtime/src/proof-backend.ts`) does this: `verifyValidityProofExecution` refuses with `PROOF_BACKEND_UNKNOWN`, `PROOF_BACKEND_MISMATCH`, `PROOF_RELATION_MISMATCH`, `PROOF_RECEIPT_INVALID`, `PROOF_FUEL_INVALID` or `CORROBORATION_BINDING_MISMATCH`, and `verifyCertifiedExport` takes its result through `env.verifyValidityProof`. The CRL interpreter is pinned by digest the same way (`CRL_INTERPRETER_SHA256`, `wasm-interpreter.ts`). Substantive PQ backend qualification runs in Phase 5. |
 
 ### 4.2 Five Mandatory `createLiveView` / `log-application.ts` Cutover Invariants & Verified Tendriller Consumers (`§3.2`, `§4.2`)
 
@@ -906,15 +920,15 @@ Because Chronolog and Tendriller are pre-launch, `CR-5` performs a **direct clea
 
 #### Five Mandatory Upstream Cutover Requirements
 
-1. **Re-render on evidence change at identical `domainStateRoot`:** `createLiveView` deduplication ([`live-view.ts:85–91,111–120`](file:///home/werg/chronolog/packages/peer-session/src/live-view.ts#L85-L120)) MUST key updates on `(domainStateRoot, evidenceDigest)` per subscribed domain—so promoting a domain from `checkpoint-trusted` → `local-replay`, `provisional` → `prefix`, or live → `halted` triggers a UI update even when `domainStateRoot` is unchanged (`EV-15`).
-2. **Never deserialize cached snapshots into `VerifiedClaim`:** IndexedDB snapshots in `chronolog-views:<profileId>` deserialize strictly into unverified `StaleCacheProjection` values; they are never registered in `VERIFIED_CLAIMS`.
-3. **Preserve per-domain mixed-view isolation:** A `createLiveView` reading both an `'authored-crdt'` collaborative topic and a `'settled-sequence'` escrow topic exposes distinct `evidenceForDomain(domainId)` / `evidenceForTopic(topic)` handles and verdicts without collapsing them.
+1. **Re-render on evidence change at identical `domainStateRoot`:** `createLiveView` deduplication (`live-view.ts`, today keyed on `revision.digest`) MUST key updates on `(domainStateRoot, evidenceDigest)` per subscribed domain—so promoting a domain from `checkpoint-trusted` → `local-replay`, `provisional` → `prefix`, or live → `halted` triggers a UI update even when `domainStateRoot` is unchanged (`EV-15`).
+2. **Never deserialize cached snapshots into `VerifiedClaim`:** IndexedDB snapshots in `chronolog-views:<profileId>` deserialize strictly into unverified `StaleCacheProjection` values; they are never passed to `localHandle`.
+3. **Preserve per-domain mixed-view isolation:** A `createLiveView` reading both a collaborative topic and an escrow topic exposes distinct `evidenceForDomain(domainId)` / `evidenceForTopic(topic)` handles and verdicts without collapsing them.
 4. **Caller policies cannot weaken mandatory effect checks:** `bindLogEffects` / `createSessionEffects` unconditionally conjoins `MANDATORY_EFFECT_FLOOR` (§3.4).
-5. **Versioned bigint-safe cache codec:** All `U64` heights, epochs, weights, and timestamps in persisted view metadata/snapshots MUST serialize through a versioned bigint-safe codec (strict CBOR or tagged schema), never raw `JSON.stringify`.
+5. **Versioned bigint-safe cache codec:** All `U64` cuts, weights and timestamps in persisted view metadata/snapshots MUST serialize through a versioned bigint-safe codec (strict CBOR or tagged schema), never raw `JSON.stringify`.
 
 #### Verified Downstream Tendriller Cutover Files (6 Files — Coordinated via `pnpm dev:sync-downstream ../tendriller`)
 
-Audited directly against `/home/werg/tendriller` (`562a2c66`, matching [Spec 00 §4](00-CHRONOLOG-REFACTORS.md)):
+Audited directly against `/home/werg/tendriller` (`562a2c66`):
 
 | # | Verified Tendriller File | Required `CR-5` Cutover Change |
 |---|---|---|
@@ -938,17 +952,17 @@ We fix this cleanly in two steps:
 1. **Set-union corroboration refinement ($\preceq_{\text{ev}}$):** For a fixed `(bundle.subject, bundle.coverage, bundle.execution, bundle.requiredDependencies)` with `contradicted = null` and `halted = false`, $c_1 \preceq_{\text{ev}} c_2$ holds iff $c_2$ preserves $c_1$'s subject/coverage/execution/disclosure/requiredDependencies and only performs any finite combination of:
    - **Computation fact union:** `c₁.computationFacts ⊆ c₂.computationFacts` (every added fact satisfies exact `ComputationBinding` and `c₂.contradicted = null`).
    - **Availability fact union:** `c₁.localObservations.availabilityFacts ⊆ c₂.localObservations.availabilityFacts` (e.g., adding `history-complete` alongside `continuation-complete` and `externally-retained`—never deleting previously established facts!).
-   - **Monotone non-halted ordering progress:** `c₂.verifiedOrdering.halted = false`, `c₂.localObservations.localTrackerHalt = null`, same `(mode, faultModel, contractHash, epoch)`, `height₁ ≤ height₂`, `recoveryFence₁ ≤ recoveryFence₂`, and `stability₁ ≤ stability₂` along `provisional < membership < prefix`.
+   - **Monotone non-halted ordering progress:** `c₂.verifiedOrdering.halted = false`, `c₂.localObservations.localHalt = null`, same `(mode, faultModel, contractHash)`, `throughMs₁ ≤ throughMs₂`, and `stability₁ ≤ stability₂` along `provisional < membership < prefix`.
    - **Monotone dependency upgrade:** For every `slotId ∈ bundle.requiredDependencies`, either status is unchanged with $d_1 \preceq_{\text{ev}} d_2$, or status upgrades from `missing`/`pending`/`reconciling` to `verified` with a valid matching `VerifiedClaim`.
 2. **Positive Monotonic Policy Fragment (`MonotonicPolicy`):** A policy $p$ belongs to `MonotonicPolicy` iff every node in $p$ is one of:
    - `allOf` / `anyOf` over `MonotonicPolicy` children;
    - `requireSubject` (invariant on fixed subject);
    - `requireComputation` (existential membership `∃ f ∈ computationFacts` satisfying the clause);
    - `requireAvailability` / `requirePortableAvailability` (existential membership `∃ a ∈ availabilityFacts` satisfying the clause);
-   - `requireOrdering` with `allowHalted !== true` (upward-closed on `minStability`, `height`, `recoveryFence`);
+   - `requireOrdering` with `allowHalted !== true` (upward-closed on `minStability` and the final cut);
    - `requireDisclosure` (invariant on fixed disclosure);
    - `requireDependenciesSatisfy` whose target is in `MonotonicPolicy` (or `'self'` when root is in `MonotonicPolicy`).
-   - *(Note: `requireFreshWithin` is monotonic under fixed `LocalPolicyContext` when `frontierObservedAtMs₁ ≤ frontierObservedAtMs₂` and `observedHeight` does not regress; negation, exact-set equality, or exclusion predicates such as "allowed ONLY `committee-retained` and NOT `history-complete`" are **outside** `MonotonicPolicy` and intentionally excluded from the core AST.)*
+   - *(Note: `requireFreshWithin` is monotonic under fixed `LocalPolicyContext` when `frontierObservedAtMs₁ ≤ frontierObservedAtMs₂` and `observedThroughMs` does not regress; negation, exact-set equality, or exclusion predicates such as "allowed ONLY `committee-retained` and NOT `history-complete`" are **outside** `MonotonicPolicy` and intentionally excluded from the core AST.)*
 
 ### 5.2 Explicit Handling of Conflicting Evidence (Non-Silent Halt)
 
@@ -956,15 +970,16 @@ Corroboration monotonicity applies strictly to **consistent** evidence. Conflict
 
 | Conflict Type | Kernel Behavior | Policy Verdict Impact |
 |---|---|---|
-| Same-epoch equivocation (`DomainSettlementTracker` or portable proof) | Sets `verifiedOrdering.halted = true` (`haltReason = 'equivocation'`) and/or `localTrackerHalt`. | Every policy without `allowHalted: true` (including all settlement/effect presets) returns **`rejected`** (`ORDERING_HALTED`). |
-| Competing takeover conflict | Sets `halted = true` (`haltReason = 'takeover-conflict'`). | Returns **`rejected`** (`ORDERING_HALTED`) until a governed takeover establishes a unique authenticated handoff. |
+| Equivocation (an anchor signer's forked chain seen by `AnchorBook`, a locally observed conflict, or a portable proof) | Sets `verifiedOrdering.halted = true` (`haltReason = 'equivocation'`) and/or `localHalt`. | Every policy without `allowHalted: true` (including all settlement/effect presets) returns **`rejected`** (`ORDERING_HALTED`). |
 | Computation contradiction (replay/proof disagrees with claimed `ExecutionFrontier`) | Sets `contradicted = { contradictedKind, expectedExecutionFrontierHash, observedExecutionFrontierHash, reason }` (never silently overwrites). | Global pre-check returns **`rejected`** (`COMPUTATION_CONTRADICTED`) for **every** policy. |
 | Corroboration binding mismatch (proof binds wrong output, execution root, config, or dependencies) | Rejects corroboration during verification (`CORROBORATION_BINDING_MISMATCH`); never enters `computationFacts`. | Rejected; cannot satisfy `requireComputation` (`EV-13`). |
 | Incomparable foreign observation cuts (`SHARING.md`) | Marks dependency `status: 'reconciling'`. | `requireDependenciesSatisfy` returns **`pending`** (`DEPENDENCY_RECONCILING`), never choosing a timestamp winner. |
 
 ### 5.3 Meaningful Lean 4 Verification Obligations (Phase 2) (`P0.11`, `§4.2`, `§5`)
 
-In alignment with [Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md) (keeping **Phase 0** focused strictly on the 18 golden conformance vectors), the Lean 4 reference model (`ChronologLedger/Evidence.lean`) proves the following **five non-vacuous semantic theorems** during **Phase 2** (replacing the retired vacuous reflexivity statement):
+In alignment with [Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md) (keeping **Phase 0** focused strictly on the golden conformance vectors), the Lean 4 reference model (`ChronologLedger/Evidence.lean`) is to prove the following **five non-vacuous semantic theorems** during **Phase 2** (replacing the retired vacuous reflexivity statement).
+
+> **Status (2026-12-14): T1–T5 are not yet mechanized.** None of the five theorems below exists in `formal/lean/ChronologLedger/`; they are obligations, not results. The closest proved statement is `fork_non_redemption` (`Theorems.lean`): Lean's `verifyCertifiedExport` never redeems an export whose `core.sourceLogId` differs from the policy's pinned source log. That is the `logId` case of T3(a) at the export verifier, not for `evaluateClosedAdmissionPolicy`. Do not cite T1–T5 as proved until they appear in the Lean sources and build.
 
 ```lean
 -- T1. Closed Admission Environment Independence (Determinism across replicas & historical replay):
@@ -990,10 +1005,10 @@ theorem monotonic_fragment_preserves_acceptance
     (hAcc  : (evaluateLocalAcceptancePolicy p e1 ctx).status = .accepted) :
     (evaluateLocalAcceptancePolicy p e2 ctx).status = .accepted
 
--- T3. Exact Subject, Domain & 10-Tuple Corroboration Binding:
+-- T3. Exact Subject, Domain & 9-Tuple Corroboration Binding:
 --     (a) Any mismatch in expectedLogId, expectedDomainId, contractHash, programHash, or configHash
 --         unconditionally returns .rejected.
---     (b) A ComputationFact whose 10-tuple ComputationBinding differs from the claim's expected binding
+--     (b) A ComputationFact whose 9-tuple ComputationBinding differs from the claim's expected binding
 --         can never satisfy `requireComputation`.
 theorem subject_and_corroboration_binding_sound
     (p : AcceptancePolicy) (e : VerifiedClaim) (ctx : LocalPolicyContext) :
@@ -1004,11 +1019,11 @@ theorem subject_and_corroboration_binding_sound
       ¬ satisfiesComputationClause clause f (expectedBinding e) ctx)
 
 -- T4. Non-Vacuous Halt & Contradiction Rejection:
---     (a) Any halted ordering (portable or local tracker halt) is rejected by every settlement/effect preset.
+--     (a) Any halted ordering (portable or local halt) is rejected by every settlement/effect preset.
 --     (b) Any contradicted computation is rejected by EVERY policy (closed or local).
 theorem halt_and_contradiction_rejected
     (p : AcceptancePolicy) (e : VerifiedClaim) (ctx : LocalPolicyContext) :
-    ((IsSettlementOrEffectPreset p ∧ (e.verifiedOrdering.halted = true ∨ e.localObservations.localTrackerHalt.isSome)) →
+    ((IsSettlementOrEffectPreset p ∧ (e.verifiedOrdering.halted = true ∨ e.localObservations.localHalt.isSome)) →
       (evaluateLocalAcceptancePolicy p e ctx).status = .rejected) ∧
     (e.contradicted.isSome →
       (evaluateLocalAcceptancePolicy p e ctx).status = .rejected)
@@ -1029,25 +1044,27 @@ theorem committed_dependency_completeness
 
 ### 5.4 Executable Conformance Test Vectors (`EV-01` – `EV-17`) (`§4.2`, `§5`)
 
-* **Phase 0 scope ([Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)):** Only the 18 golden conformance vectors gate Phase 0 wire-tag freeze (including checkpoint continuation parity and unrelated execution root rejection).
-* **PR-A2 / Phase 2 scope:** Every runtime target (Node.js, Chromium, Cloudflare `workerd`, and the Lean 4 policy evaluator) MUST pass all **17** policy conformance vectors below (`EV-01`–`EV-12` updated to the three-layer model, plus the 5 new Pass-2 vectors `EV-13`–`EV-17`):
+* **Phase 0 scope ([Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)):** Only the golden conformance vectors gate Phase 0 wire-tag freeze (including checkpoint continuation parity and unrelated execution root rejection).
+* **Phase 2 scope:** Every runtime target (Node.js, Chromium, Cloudflare `workerd`, and the Lean 4 policy evaluator) MUST pass all **17** policy conformance vectors below. Codes are those `evidence.ts` emits; a verdict lists every child obligation, so "plus the pending obligation" means the obligation appears alongside the rejecting one.
 
 | Vector ID | Scenario | Expected Verdict & Key Obligation |
 |---|---|---|
-| **`EV-01`** | Cold page-log read booted from verified `chronolog-checkpoint/v3` + 3 tail facts (`settled-sequence`, `tendermint-bft`, `prefix`, `computationFacts = { checkpoint-trusted }`, `availabilityFacts = { continuation-complete }`) | `POLICY_SETTLED_EFFECT` → **`accepted`**; `POLICY_FINAL_CHECKPOINT_TRUSTED` → **`accepted`**; `POLICY_FINAL_PREFIX` → **`rejected`** (`COMPUTATION_BELOW_POLICY`); `POLICY_PARANOID_REPLAY` → **`rejected`** (`COMPUTATION_GENESIS_REPLAY_REQUIRED` + `AVAILABILITY_HISTORY_INCOMPLETE`) |
-| **`EV-02`** | Same domain after background full genesis replay adds `local-replay (fromGenesis: true)` to `computationFacts` and `history-complete` to `availabilityFacts` via set union | `POLICY_FINAL_PREFIX` → **`accepted`**; `POLICY_PARANOID_REPLAY` → **`accepted`**; `POLICY_SETTLED_EFFECT` & `POLICY_FINAL_CHECKPOINT_TRUSTED` remain **`accepted`** (verifies **T2**) |
-| **`EV-03`** | `DomainSettlementTracker` detects same-epoch equivocation (`halted = true` or `localTrackerHalt != null`) | `POLICY_SETTLED_EFFECT`, `POLICY_FINAL_PREFIX`, `POLICY_FINAL_CHECKPOINT_TRUSTED`, `POLICY_COLLAB_CONVERGED` → **`rejected`** (`ORDERING_HALTED`, verifies **T4**) |
-| **`EV-04`** | IndexedDB `StaleCacheProjection` emitted by `createLiveView` before Worker boot | Never branded in `VERIFIED_CLAIMS`; rejected by `evaluateVerifiedLocalPolicy` (`CLAIM_EVIDENCE_UNVERIFIED`); UI renders unverified *"Cached (syncing…)"* preview only |
-| **`EV-05`** | `validity-proven` receipt from RISC Zero (`transparent-classical-96`) evaluated against `POLICY_FINAL_PREFIX` (`transparent-pq-128`) | **`rejected`** (`PROOF_SOUNDNESS_INSUFFICIENT`) — prevents silent soundness inflation (`CR-8`) |
-| **`EV-06`** | `validity-proven` (`transparent-pq-128`) with `availabilityFacts = ∅` and `ordering.faultModel = 'none'` | `POLICY_FOREIGN_EXPORT` → **`rejected`** (`ORDERING_FAULT_MODEL_UNSUPPORTED`) + **`pending`** (`AVAILABILITY_INCOMPLETE`) — validity proof alone confers neither finality nor availability |
+| **`EV-01`** | Cold page-log read booted from a verified Chronolog checkpoint + 3 tail facts (`authored-crdt` mode, `anchor-quorum`, `prefix`, an `authority` slot, `computationFacts = { checkpoint-trusted }`, `availabilityFacts = { continuation-complete }`) | `POLICY_SETTLED_EFFECT` → **`accepted`**; `POLICY_FINAL_CHECKPOINT_TRUSTED` → **`accepted`**; `POLICY_FINAL_PREFIX` → **`rejected`** (`COMPUTATION_DISALLOWED`); `POLICY_PARANOID_REPLAY` → **`rejected`** (`COMPUTATION_DISALLOWED`, plus the pending obligation `AVAILABILITY_INSUFFICIENT`) |
+| **`EV-02`** | Same domain after background full genesis replay adds `local-replay` (`replayBasis: 'genesis'`) to `computationFacts` and `history-complete` to `availabilityFacts` via set union | `POLICY_FINAL_PREFIX` → **`accepted`**; `POLICY_PARANOID_REPLAY` → **`accepted`**; `POLICY_SETTLED_EFFECT` & `POLICY_FINAL_CHECKPOINT_TRUSTED` remain **`accepted`** (verifies **T2**) |
+| **`EV-03`** | Equivocation observed locally or proven portably (`halted = true` or `localHalt != null`) | `POLICY_SETTLED_EFFECT`, `POLICY_FINAL_PREFIX`, `POLICY_FINAL_CHECKPOINT_TRUSTED`, `POLICY_COLLAB_CONVERGED` → **`rejected`** (`ORDERING_HALTED`, verifies **T4**) |
+| **`EV-04`** | IndexedDB `StaleCacheProjection` emitted by `createLiveView` before Worker boot | Never passed to `localHandle`; `evaluateLocalAcceptancePolicy` → **`rejected`** (`CLAIM_EVIDENCE_UNVERIFIED`); UI renders unverified *"Cached (syncing…)"* preview only |
+| **`EV-05`** | `validity-proven` fact whose backend reports `transparent-classical-96` (or `transparent-pq-conjectured`), evaluated against `POLICY_FINAL_PREFIX` (`transparent-pq-128`) | **`rejected`** (`PROOF_SOUNDNESS_INSUFFICIENT` among the obligations); a registry pin expecting `transparent-pq-128` refuses the receipt with `PROOF_BACKEND_MISMATCH`. No soundness inflation |
+| **`EV-06`** | `validity-proven` (`transparent-pq-128`) with `availabilityFacts = ∅` and `ordering.faultModel = 'none'` | `POLICY_FOREIGN_EXPORT` → **`rejected`** (`FAULT_MODEL_MISMATCH`, plus the pending obligation `AVAILABILITY_INSUFFICIENT`): a validity proof alone confers neither finality nor availability |
 | **`EV-07`** | Audit fork (`logId = forkId`, or wrong `domainId`) with `local-replay`, `history-complete`, `prefix` evaluated against `expectedSubject = { logId: originalLogId, domainId: 'escrow' }` | **`rejected`** (`UNRECOGNIZED_LOG_ID` / `UNRECOGNIZED_DOMAIN_ID`, verifies **T3**) |
 | **`EV-08`** | Foreign observation dependency slot with two incomparable source cuts (`status: 'reconciling'`) | `requireDependenciesSatisfy` → **`pending`** (`DEPENDENCY_RECONCILING`, verifies **T5**) |
-| **`EV-09`** | Deserialized JSON wire payload or `structuredClone`d worker message claiming `local-replay` + `history-complete` passed directly to `createSessionEffects` / `evaluateVerifiedLocalPolicy` without `verifyClaimBundle`; also mutating a caller-retained `Uint8Array` after bundling | Throws **`CLAIM_EVIDENCE_UNVERIFIED`**; deep-freeze + byte-cloning leaves branded `VerifiedClaim` unmutated (§2.3) |
+| **`EV-09`** | Deserialized JSON wire payload or `structuredClone`d worker message claiming `local-replay` + `history-complete` passed directly to `evaluateLocalAcceptancePolicy` (or, after `CR-5`, `createSessionEffects`) without `localHandle`; also mutating a caller-retained `Uint8Array`, or a value read from the handle, after minting | **`rejected`** (`CLAIM_EVIDENCE_UNVERIFIED`); the private snapshot and copy-on-access getters leave the verdict unchanged (§2.3) |
 | **`EV-10`** | Checkpoint root contradicted by subsequent local replay (`executionFrontierHash` mismatch) | `contradicted != null`; **every** policy including `POLICY_DRAFT_LOCAL` → **`rejected`** (`COMPUTATION_CONTRADICTED`, verifies **T4**) |
-| **`EV-11`** | Raft CFT domain (`raft-cft`, `prefix`, `settled-sequence`) evaluated against `POLICY_SETTLED_EFFECT` vs. `POLICY_FINAL_PREFIX` | `POLICY_SETTLED_EFFECT` → **`accepted`**; `POLICY_FINAL_PREFIX` → **`rejected`** (`ORDERING_FAULT_MODEL_UNSUPPORTED`) |
-| **`EV-12`** | Mixed-domain `LogReadView` (`'authored-crdt'` collab doc + `'settled-sequence'` escrow) queried via `view.satisfiesDomain('collab', POLICY_COLLAB_CONVERGED)` and `view.satisfiesDomain('escrow', POLICY_SETTLED_EFFECT)` | Exact independent per-domain verdicts with zero collapsed single `view.evidence` and zero legacy `basis`/`stabilityAt` shims; `bindLogEffects` preserves `MANDATORY_EFFECT_FLOOR` even if caller passes a weaker policy |
-| **`EV-13`** | **Corroboration of wrong execution (Pass-2 §4.2):** Valid `validity-proven` or `local-replay` proof covering the identical `inputFrontierHash` but a different `executionFrontierHash`, `claimedOutputDigest`, `configHash`, or `dependencyCommitmentsDigest` | **`rejected`** (`CORROBORATION_BINDING_MISMATCH` / `COMPUTATION_CONTRADICTED`); cannot enter `computationFacts` or satisfy `requireComputation` (verifies **T3**) |
-| **`EV-14`** | **Omitted required dependencies (Pass-2 §4.2):** `ClaimBundle` with mandatory `authority` or `foreign-observation` slot in `requiredDependencies`, supplied with empty or incomplete `verifiedDependencies` map (or exceeding `maxDependencyDepth`) | **`rejected`** (`DEPENDENCY_REQUIRED_OMITTED` / `AUTHORITY_DEPENDENCY_OMITTED` / `DEPENDENCY_DEPTH_EXCEEDED`); empty dependency list never passes `requireDependenciesSatisfy` (verifies **T5**) |
-| **`EV-15`** | **Changed evidence at identical state root (Pass-2 §4.2):** Domain upgrades `checkpoint-trusted` → `local-replay`, or `provisional` → `prefix`, or live → `halted` while `domainStateRoot` remains bit-identical | `createLiveView` emits a new render notification carrying the updated `VerifiedClaim` and updated `PolicyVerdict` (§4.2) |
-| **`EV-16`** | **Stale proof barriers & wall-clock re-stamping (Pass-2 §4.2):** (a) Old `ClaimBundle` re-verified at current `verifierClockMs` (`freshnessSource: 'local-verification-only'`) against `requireFreshWithin`; (b) claim carrying older `readBarrier.barrierId` / height than `ctx.activeReadBarrier` | (a) **`pending`** (`FRESHNESS_UNOBSERVED` — re-stamping never fabricates recency); (b) **`pending`** (`READ_BARRIER_STALE`); furthermore `evaluateClosedAdmissionPolicy` rejects any policy containing `requireFreshWithin` at type/schema validation (verifies **T1**) |
-| **`EV-17`** | **Checkpoint with incomplete historical possession (Pass-2 §4.2):** Sparse checkpoint-first reader on a pruned host holding verified `chronolog-checkpoint/v3` + tail (`availabilityFacts = { continuation-complete }`, missing pre-checkpoint facts) | `POLICY_SETTLED_EFFECT` & `POLICY_FINAL_CHECKPOINT_TRUSTED` → **`accepted`** (O(tail) cold read preserved); `POLICY_PARANOID_REPLAY` → **`rejected`** (`AVAILABILITY_HISTORY_INCOMPLETE`); `POLICY_FINAL_PREFIX` → **`rejected`** (`COMPUTATION_BELOW_POLICY`); forcing genesis replay on pruned host fails closed with `HISTORY_UNAVAILABLE` |
+| **`EV-11`** | Notary-policy domain (`anchor-quorum` with `quorumWeight = totalWeight = 1n`, `prefix`) evaluated against `POLICY_SETTLED_EFFECT` vs. a caller policy narrowed with `requireOrdering({ minAnchorQuorum: 3n })` | `POLICY_SETTLED_EFFECT` → **`accepted`**; narrowed policy → **`rejected`** (`FAULT_MODEL_MISMATCH`) |
+| **`EV-12`** | Mixed-domain `LogReadView` (collaborative doc + escrow) queried via `view.satisfiesDomain('collab', POLICY_COLLAB_CONVERGED)` and `view.satisfiesDomain('escrow', POLICY_SETTLED_EFFECT)` | Exact independent per-domain verdicts with zero collapsed single `view.evidence` and zero legacy `basis`/`stabilityAt` shims; `bindLogEffects` preserves `MANDATORY_EFFECT_FLOOR` even if caller passes a weaker policy |
+| **`EV-13`** | **Corroboration of wrong execution:** Valid `validity-proven` or `local-replay` proof covering the identical `inputFrontierHash` but a different `executionFrontierHash`, `claimedOutputDigest`, `configHash`, or `dependencyCommitmentsDigest` | `LedgerProofBackendRegistry.verifyValidityProofExecution` refuses (`CORROBORATION_BINDING_MISMATCH`), so `verifyCertifiedExport` adds no fact; a claim whose `computationFacts` holds such a fact is **`rejected`** by the integrity pre-check (`CORROBORATION_BINDING_MISMATCH`), or `COMPUTATION_CONTRADICTED` when a contradiction was recorded (verifies **T3**) |
+| **`EV-14`** | **Omitted required dependencies:** `ClaimBundle` with mandatory `authority` or `foreign-observation` slot in `requiredDependencies`, supplied with empty or incomplete `verifiedDependencies` map (or exceeding `maxDependencyDepth`) | **`rejected`** (`DEPENDENCY_REQUIRED_OMITTED` / `AUTHORITY_DEPENDENCY_OMITTED` / `DEPENDENCY_DEPTH_EXCEEDED`); empty dependency list never passes `requireDependenciesSatisfy` (verifies **T5**) |
+| **`EV-15`** | **Changed evidence at identical state root:** Domain upgrades `checkpoint-trusted` → `local-replay`, or `provisional` → `prefix`, or live → `halted` while `domainStateRoot` remains bit-identical | `createLiveView` emits a new render notification carrying the updated `VerifiedClaim` and updated `PolicyVerdict` (§4.2) |
+| **`EV-16`** | **Stale proof barriers & wall-clock re-stamping:** (a) Old `ClaimBundle` re-verified at current `verifierClockMs` (`freshnessSource: 'local-verification-only'`) against `requireFreshWithin`; (b) claim carrying an older `readBarrier.barrierId` / cut than `ctx.activeReadBarrier` | (a) **`pending`** (`FRESHNESS_UNOBSERVED` — re-stamping never fabricates recency); (b) **`pending`** (`READ_BARRIER_STALE`); `requireFreshWithin` is not a `ClosedAcceptancePolicy` clause, and `evaluateClosedAdmissionPolicy` rejects any policy tree containing it before evaluation (`LOCAL_CLAUSE_FORBIDDEN`, verifies **T1**) |
+| **`EV-17`** | **Checkpoint with incomplete historical possession:** Sparse checkpoint-first reader on a pruned host holding a verified Chronolog checkpoint + tail (`availabilityFacts = { continuation-complete }`, missing pre-checkpoint facts) | `POLICY_SETTLED_EFFECT` & `POLICY_FINAL_CHECKPOINT_TRUSTED` → **`accepted`** (O(tail) cold read preserved); `POLICY_PARANOID_REPLAY` → **`rejected`** (`COMPUTATION_DISALLOWED`, plus the pending obligation `AVAILABILITY_INSUFFICIENT`); `POLICY_FINAL_PREFIX` → **`rejected`** (`COMPUTATION_DISALLOWED`); a genesis replay on the pruned host has no history to replay and adds no `local-replay` fact |
+
+**Tests at HEAD.** Only parts of four vectors are tested: `EV-05` and `EV-13` at the registry level (`conformance/phase5-proof.test.ts`, the `EV-05` `it.each` and the `EV-13` case), the local-halt case of `EV-03` for a `requireFreshWithin` policy (`ORDERING_HALTED`) and `CUT_LAG_EXCEEDED` from `requireFreshWithin` (`conformance/golden-vectors.test.ts`, end of the `GV-18` case). No test calls `evaluateClosedAdmissionPolicy` directly or evaluates a preset on a hand-built claim; `EV-01`–`EV-02`, `EV-04`, `EV-06`–`EV-12` and `EV-14`–`EV-17` have no test. `EV-04`, `EV-12` and `EV-15` need the upstream `CR-5` APIs.

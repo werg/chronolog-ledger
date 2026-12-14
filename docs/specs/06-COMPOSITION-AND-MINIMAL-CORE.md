@@ -1,440 +1,272 @@
-# 06 — Composition Across Sovereign Authorities, The Sharpest Minimal Core & Authoritative Roadmap
+# 06 — Composition Across Sovereign Authorities, The Minimal Core & Roadmap
 
-**Status:** Active Foundational Specification (Working Draft — Pass 2, addressing all P0/P1/P2 findings from [2026-12-13-gpt-astra-6.3-review-pass2.md](../reviews/2026-12-13-gpt-astra-6.3-review-pass2.md))  
-**Central Question:** *Under what conditions may one authority rely on another, what is the exact binary settlement QC transcript, what is the sound Minimal Core demonstration, and what is the authoritative Phase 0–7 roadmap + Phase 0 golden vector suite?*  
+**Status:** Active foundational specification (Pass 4, 2026-12-14, on Chronolog main `a20f857a`).  
+**Central Question:** *Under what conditions may one authority rely on another, how does finality evidence travel with an export, what does the Minimal Core demonstration show, and what are the Phase 0–7 roadmap and the golden vector suite?*  
 **Companion Specifications:** [`00-CHRONOLOG-REFACTORS.md`](00-CHRONOLOG-REFACTORS.md) · [`01-COMPUTATION-AND-EVIDENCE.md`](01-COMPUTATION-AND-EVIDENCE.md) · [`02-TEMPORAL-SEMANTICS.md`](02-TEMPORAL-SEMANTICS.md) · [`03-RESOURCES-AND-AUTHORITY.md`](03-RESOURCES-AND-AUTHORITY.md) · [`04-EXECUTABLE-TRANSITION-SEMANTICS.md`](04-EXECUTABLE-TRANSITION-SEMANTICS.md) · [`05-AUTHENTICATED-STATE-AND-WITNESSES.md`](05-AUTHENTICATED-STATE-AND-WITNESSES.md)  
-**Upstream Foundations:** [SHARING.md](file:///home/werg/chronolog/docs/SHARING.md) · [FINALITY_DESIGN.md](file:///home/werg/chronolog/docs/FINALITY_DESIGN.md) · [proofs/sequence/README.md](file:///home/werg/chronolog/proofs/sequence/README.md) · [protocols/src/bft.rs](file:///home/werg/chronolog/protocols/src/bft.rs) · [packages/prolly/src/proof.ts](file:///home/werg/chronolog/packages/prolly/src/proof.ts) · [packages/peer-session/src/effect-release.ts](file:///home/werg/chronolog/packages/peer-session/src/effect-release.ts)
+**Upstream Foundations (Chronolog main `a20f857a`):** `docs/SHARING.md` · `docs/FINALITY.md` and `peer-session/src/log-anchors.ts` (anchor finality) · [proofs/sequence/README.md](file:///home/werg/chronolog/proofs/sequence/README.md) · `chronolog/effects`
 
-> **Sole Canonical Ownership ([Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)):** This document is the **sole authoritative owner** of `BilateralAgreementCore`, `CertifiedExportCore`, `CertifiedExport`, the post-decision binary CBOR settlement QC transcript (`CommitSignable`, `ReadinessSignable`, `ExecutionSignable`, `SettlementQC`, `committeeConfigHash`), the Sharpest Minimal Core 6-step demonstration, the **authoritative Phase 0–7 roadmap** (resolving all cross-spec phase contradictions), the **18 Phase 0 golden conformance vectors (§5)**, and the canonical `/home/werg/chronolog-ledger` directory layout (§6).
+> **Ownership ([Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)):** this document owns `BilateralAgreementCore`, `SignedBilateralAgreement`, `ExportAudience`, `CertifiedExportCore`, `ExportCommitmentOpening`, `CertifiedExport` and `verifyCertifiedExport` (§1), the `bft-qc` evidence transcript (`CommitteeMember`, `CommitteeConfig`, `CommitSignable`, `ExecutionSignable`, `SettlementQC`, `committeeConfigHash`, `verifySettlementQC`; §2), the Minimal Core demonstration (§3), the Phase 0–7 roadmap (§4), the 11 golden conformance vectors (§5) and the repository layout (§6). The code types are in `packages/core/src/types.ts`; the verifiers in `packages/core/src/evidence.ts`.
 >
-> **Imported Canonical Schemas (Never Redefined Here):** `DomainHeader`, `InputFrontier`, `ExecutionFrontier`, `CertifiedFrontier`, `VerifiedDomainInput`, `VerifiedSettlementBatch`, `VerifiedAuthorityCut`, `BatchInterruptionCursor`, and `chronolog-checkpoint/v3` are imported verbatim from [Spec 02](02-TEMPORAL-SEMANTICS.md). `EscrowDatum`, `EscrowRedeemer`, `OutboxRecord`, `LedgerTopicState`, `VersionedObject`, `OwnershipGuard`, `IntentBody`, `TransitionIntent`, `MigrationDirective`, and the 6-stage pipeline are imported verbatim from [Spec 03](03-RESOURCES-AND-AUTHORITY.md). `ClaimBundle`, `VerifiedClaim`, `PolicyContext`, `AvailabilityClaim`, and `AcceptancePolicy` are imported verbatim from [Spec 01](01-COMPUTATION-AND-EVIDENCE.md). `CRL`, `crl-interpreter.wasm`, `nanoda-lean4.wasm`, `chronolog-proof-cert/v2`, and `escrow_v1` are imported verbatim from [Spec 04](04-EXECUTABLE-TRANSITION-SEMANTICS.md). `TransitionWitness` and `verifyStep` are imported verbatim from [Spec 05](05-AUTHENTICATED-STATE-AND-WITNESSES.md).
+> **Imported schemas:** the domain declaration, `FinalityVerifier` and `AnchorPolicy` from [Spec 00 §3](00-CHRONOLOG-REFACTORS.md). `InputFrontier` (`FinalCutInput`), `ExecutionFrontier` and `CertifiedFrontier` from [Spec 02](02-TEMPORAL-SEMANTICS.md); checkpoints are Chronolog's `chronolog-log-checkpoint/v2`. `EscrowDatum`, `EscrowRedeemer`, `VersionedObject`, `OwnershipGuard`, `IntentBody`, `TransitionIntent` and the staged execution pipeline from [Spec 03](03-RESOURCES-AND-AUTHORITY.md). `ClaimBundle`, `VerifiedClaim`, `ClosedVerifiedClaim`, `FinalityFaultModel`, `PolicyContext`, `AvailabilityClaim` and `AcceptancePolicy` from [Spec 01](01-COMPUTATION-AND-EVIDENCE.md). `CRL`, `crl-interpreter.wasm`, `nanoda-lean4.wasm`, `chronolog-proof-cert/v2` and `escrow_v1` from [Spec 04](04-EXECUTABLE-TRANSITION-SEMANTICS.md). The ledger tables tree and its root, `TransitionWitness` and `verifyStep` from [Spec 05](05-AUTHENTICATED-STATE-AND-WITNESSES.md). `ProllyProof` (`chronolog-prolly-proof/v1`) and `verifyProllyProof` from Chronolog (`@chronolog/peer-session`); the finality certificate (`FinalityCertificate`, `verifyFinalityCertificate`) from Chronolog `542bbc31`, vendored in `packages/core/src/chronolog-finality/` (Spec 00 §3.3).
 >
-> **Codec & Freeze Discipline ([Spec 00 §2.2–§2.3](00-CHRONOLOG-REFACTORS.md)):** All canonical structures below use the **Strict Ledger CBOR** profile (`encodeLedgerCbor` / `decodeLedgerCbor`: RFC 8949 definite lengths, unique sorted keys, zero floats, `bstr(32)` digests, `U64` exact `bigint`, `U256` exact `bstr(32)` unsigned big-endian, typed `CasRef = ['cas', bstr(32)]`, `null` for empty Prolly roots) and the Normative Hash Preimage Registry. No wire tag freezes until independent Lean 4 and TypeScript reference evaluators pass all **18 Phase 0 golden conformance vectors (§5)**.
+> **Codec ([Spec 00 §2.2–§2.3](00-CHRONOLOG-REFACTORS.md)):** every canonical structure below is encoded with `encodeLedgerCbor` / `decodeLedgerCbor` and hashed per the preimage registry. No wire tag freezes until the Lean 4 and TypeScript reference evaluators pass the golden vectors (§5).
 
 ---
 
-## 1. Composition Across Sovereign Authorities — The Narrow `CertifiedExport` Model
+## 1. Composition Across Sovereign Authorities — Narrow Certified Exports
 
-### 1.1 Why Narrow Certified Exports Beat General Foreign-State Interpretation
+**Status at `a20f857a`.** `verifyCertifiedExport` is evidence only. The page-log reducer refuses every `certified-export` read-only reference with `export:invalid_ref`, because it gives the kernel no exports and no export policy (`packages/ledger-program/src/reducer.ts`). A bundle's coverage is a `FinalCutInput`, which carries the source domain's Chronolog finality certificate; the verifier refuses a cut whose certificate Chronolog's verifier did not accept (`env.finalCuts`, from `verifyFinalCuts`). Both input certifications must still be `bft-qc` commit QCs (`committee-quorum`), and the claim's ordering fault model is the commit QC's. Accepting an export on its finality certificate alone, without a commit QC, and admitting exports in the page-log flow, are open items.
 
-Chronolog's verified sharing architecture ([SHARING.md](file:///home/werg/chronolog/docs/SHARING.md)) establishes four enduring cross-log principles:
+### 1.1 Why narrow certified exports beat general foreign-state interpretation
 
-1. **Receiver-selected verification:** A consumer never trusts a publisher to compute a result; it verifies exact inputs, pinned code, or a qualified proof.
-2. **Explicit coverage:** Every shared claim binds the exact authenticated cut over which it was derived, surfacing incomparable cuts as `reconciling` rather than picking a timestamp winner.
-3. **Independent disclosure policy:** Source governance controls what is disclosed and to whom; target governance decides what rights—if any—those facts confer.
-4. **Provisional vs. settled truth:** Computation correctness is orthogonal to whether unseen source facts may still arrive.
+Chronolog's verified sharing ([SHARING.md](file:///home/werg/chronolog/docs/SHARING.md)) rests on four principles:
 
-Extending verified sharing to economic ledgers exposes why **general foreign-state interpretation** (allowing arbitrary reducers in log `B` to synchronously read or interpret arbitrary state trees of log `A`) is the wrong abstraction:
+1. **Receiver-selected verification:** a consumer verifies exact inputs, pinned code or a qualified proof; it never trusts a publisher to compute a result.
+2. **Explicit coverage:** every shared claim binds the exact authenticated cut it was derived over; incomparable cuts surface as `reconciling`.
+3. **Independent disclosure policy:** source governance controls what is disclosed; target governance decides what rights those facts confer.
+4. **Provisional vs. settled truth:** computation correctness is orthogonal to whether unseen source facts may still arrive.
 
-| Failure Mode of General Foreign-State Interpretation | Resolution via Narrow `CertifiedExport` |
+Letting reducers in log `B` read or interpret arbitrary state of log `A` is the wrong abstraction:
+
+| Failure mode of general foreign-state interpretation | Narrow `CertifiedExport` |
 | :--- | :--- |
-| **Execution-engine coupling:** Log `B` must host log `A`'s reducer runtime, fuel rules, and schema versions to interpret `A`'s state. | Log `B` verifies only a small, fixed-format `CertifiedExport`, an exact commitment opening chain (`DomainHeader` → `LedgerTopicState` → `ProllyProof`), and a `ClaimBundle`—zero foreign reducer execution. |
-| **Witness & disclosure bloat:** Proving an arbitrary foreign query often discloses complete history or unrelated topics. | A source exports one narrow, self-contained statement with an exact `ProllyProof` over one `hash-keyed` table entry. |
-| **Prefix-stability violation:** Ambient foreign observations mutate asynchronously after a consuming domain settles. | Closed settled domains admit exports solely as explicit authenticated input facts, keeping execution self-contained forever. |
-| **Blurred authority:** Implicit foreign reads obscure whose governance, availability, or recovery rules the consumer just trusted. | Every relied-upon export is gated by an explicit destination `AcceptancePolicy` evaluated strictly under either closed on-log admission or local verification (§1.4). |
+| **Execution-engine coupling:** `B` must host `A`'s reducer runtime, fuel rules and schema versions. | `B` verifies a fixed-format export, a Chronolog prolly proof of one entry under the source's tables root, and a `ClaimBundle`. No foreign reducer runs. |
+| **Witness and disclosure bloat:** a foreign query can disclose whole histories. | One self-contained statement with an inclusion proof for one table entry. |
+| **Prefix-stability violation:** ambient foreign observations change after the consumer settles. | Exports enter only as explicit input bytes of a fact. |
+| **Blurred authority:** implicit reads hide whose governance and recovery rules the consumer trusted. | Every export passes an explicit destination `AcceptancePolicy` (§1.4). |
 
-Representative narrow certified statements include:
+Representative claim types (`CertifiedExportCore.claimType`): `escrow-funded`, `escrow-released`, `escrow-refunded`, `resource-locked`, `transition-accepted`, or a namespaced custom string.
 
-* `escrow-funded` — *"Escrow object `E` was funded with exact `(resourceId, amount)` bound to `agreementDigest`."*
-* `escrow-released` / `escrow-refunded` — *"Durable `OutboxRecord` committing settlement of escrow `E` to unencumbered `ownedByPrincipal(beneficiary)` at `settledHeight`."*
-* `resource-locked` — *"Resource object `O` (version `v`, quantity `q` of `R`) was locked for destination `(targetLogId, targetDomainId)` under unlock policy `U` (`singleUse: true`)."*
-* `transition-accepted` — *"Transition `txId` committed at `InputFrontier` height `h`, epoch `e`, producing canonical state record at `stateKey`."*
+### 1.2 `CertifiedExport` schema and its four digests
 
----
-
-### 1.2 Canonical `CertifiedExport` Schema & Four Distinct Digests (`P0.12`)
-
-To prevent digest conflation (`P0.12`), `CertifiedExport` separates **four distinct cryptographic identifiers** and authenticates the **complete `CertifiedExportCore`**—including `targetAudience`, `expiresAtMs`, and `singleUse`—inside the source domain's committed state record:
-
-| Identifier | Exact Normative Formula ([Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md)) | Meaning & Scope |
+| Identifier | Formula ([Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md)) | Meaning |
 | :--- | :--- | :--- |
-| **`documentDigest`** | Optional `bstr(32)` — SHA-256 of raw canonical external/collaborative document bytes | Identifies the underlying document content (e.g., `doc_v1`) independently of CAS links or export framing. |
-| **`documentRef`** | Optional `CasRef = ['cas', bstr(32)]` (ASCII `cas:sha256-<64-hex>`) | Identifies the Chronolog CAS node (content + CAS links) storing the document for optional provenance retrieval. |
-| **`payloadDigest`** | `SHA-256("chronolog-ledger/export-payload/v1" \|\| encodeLedgerCbor(payload))` | Commits strictly to the canonical Strict Ledger CBOR claim `payload` bytes. |
-| **`exportId`** | `SHA-256("chronolog-ledger/export-core/v1" \|\| encodeLedgerCbor(CertifiedExportCore))` | Unique, complete export identity binding source, claim type, `payloadDigest`, `documentDigest`/`documentRef`, `targetAudience`, `expiresAtMs`, `stateKey`, and `singleUse`. |
+| **`documentDigest`** | Optional `bstr(32)`: SHA-256 of the canonical document bytes | The underlying document, independent of CAS links or framing. |
+| **`documentRef`** | Optional `CasRef = ['cas', bstr(32)]` | The Chronolog CAS node holding the document. |
+| **`payloadDigest`** | `SHA-256("chronolog-ledger/export-payload/v1" ‖ encodeLedgerCbor(payload))` (`exportPayloadDigest`) | The claim payload. |
+| **`exportId`** | `SHA-256("chronolog-ledger/export-core/v1" ‖ encodeLedgerCbor(core))` (`exportId`) | The whole core: source, claim type, digests, audience, expiry, `stateKey`, `singleUse`. |
 
 ```ts
-export type Bytes32 = Uint8Array                  // CBOR bstr(32)
-export type CasRef = readonly ['cas', Bytes32]    // Spec 00 §2.3 typed CAS reference
-export type U64 = bigint                          // Exact unsigned 64-bit integer
+export type Bytes32 = Uint8Array
+export type CasRef = readonly ['cas', Bytes32]
+export type U64 = bigint
 
 export interface ExportAudience {
-  readonly targetLogId: Bytes32 | null            // Required destination logId, or null for any log
-  readonly targetDomainId: string | null          // Required destination domainId, or null for any domain
+  readonly targetLogId: Bytes32 | null            // required destination log, or null for any
+  readonly targetDomainId: string | null          // required destination domain, or null for any
 }
 
-/**
- * Complete authenticated core of a narrow CertifiedExport (Strict Ledger CBOR).
- * Every field below enters `exportId` AND MUST be bound by the authenticated
- * source record opened at `stateKey` (preventing unsigned tampering with
- * audience, expiry, or single-use restrictions).
- */
 export interface CertifiedExportCore {
-  readonly format: 'chronolog-certified-export/v1' // working tag; frozen at Phase 0
-  readonly sourceLogId: Bytes32                    // genesis or branch hash of source log
-  readonly sourceDomainId: string                  // isolated domain within sourceLogId (CR-2)
-  readonly sourceTopic: string                     // topic key inside DomainHeader.topicsRoot (e.g. 'ledger')
-  readonly sourceTable: 'objects' | 'outbox'       // exact LedgerTopicState table opened by stateProof
+  readonly format: 'chronolog-certified-export/v1'
+  readonly sourceLogId: Bytes32
+  readonly sourceDomainId: string
+  readonly sourceTopic: string                     // the topic holding the ledger state (e.g. 'ledger')
+  readonly sourceTable: 'objects'                  // the ledger table the state proof opens
   readonly claimType:
-    | 'escrow-funded'
-    | 'escrow-released'
-    | 'escrow-refunded'
-    | 'resource-locked'
-    | 'transition-accepted'
-    | (string & {})                                // namespaced custom claim URI
-  readonly documentDigest: Bytes32 | null          // optional raw canonical document digest
-  readonly documentRef: CasRef | null              // optional CAS node reference for document provenance
-  readonly payloadDigest: Bytes32                  // SHA-256("chronolog-ledger/export-payload/v1" || encodeLedgerCbor(payload))
-  readonly targetAudience: ExportAudience | null   // optional recipient binding (SHARING.md)
-  readonly expiresAtMs: U64 | null                 // optional expiry compared strictly against committed effectiveTimeMs
-  readonly stateKey: Uint8Array                    // exact unhashed @chronolog/prolly key opened in sourceTable
-  readonly singleUse: boolean                      // true for single-use exported economic rights (requires destination consumed marker)
+    | 'escrow-funded' | 'escrow-released' | 'escrow-refunded' | 'resource-locked' | 'transition-accepted'
+    | (string & {})
+  readonly documentDigest: Bytes32 | null
+  readonly documentRef: CasRef | null
+  readonly payloadDigest: Bytes32
+  readonly targetAudience: ExportAudience | null
+  readonly expiresAtMs: U64 | null                 // compared with the policy context's time (§1.3 step 3)
+  readonly stateKey: Uint8Array                    // the object id; the opened tree key is 'objects/<hex stateKey>'
+  readonly singleUse: boolean                      // a single-use right: the destination records a consumed marker
 }
 
-/**
- * Complete cryptographic commitment opening chain from ExecutionFrontier.domainStateRoot
- * down to the exact canonical VersionedObject or OutboxRecord binding `exportId`.
- */
 export interface ExportCommitmentOpening {
-  /** Full 9-element DomainHeader (Spec 02 §2.3) hashing to ExecutionFrontier.domainStateRoot. */
-  readonly domainHeader: DomainHeader
-  /** Inclusion proof opening `core.sourceTopic -> ledgerTopicDigest` inside `domainHeader.topicsRoot`. */
-  readonly topicProof: ProllyProof
-  /** Full 7-element LedgerTopicState (Spec 03 §1.3) hashing to `ledgerTopicDigest`. */
-  readonly ledgerTopicState: LedgerTopicState
-  /** Inclusion proof (kind === 'inclusion' for positive claims) opening `core.stateKey` inside objectsRoot or outboxRoot. */
-  readonly stateProof: ProllyProof
+  readonly stateProof: ProllyProof                 // Chronolog chronolog-prolly-proof/v1 of 'objects/<hex stateKey>'
+                                                   // under the tables root (ExecutionFrontier.domainStateRoot)
+  readonly checkpointHeader?: string               // optional: the JSON of a Chronolog checkpoint header whose
+                                                   // sourceTopic state names that tables root
 }
 
 export interface CertifiedExport {
   readonly core: CertifiedExportCore
-  /** SHA-256("chronolog-ledger/export-core/v1" || encodeLedgerCbor(core)). */
   readonly exportId: Bytes32
-  /** Optional inline Strict Ledger CBOR payload (<= 16 KiB) matching `core.payloadDigest`. */
-  readonly payload: Uint8Array | null
-  /** Complete authenticated opening chain from ExecutionFrontier.domainStateRoot to the canonical source record. */
+  readonly payload: Uint8Array | null              // optional inline payload, decoded with a 16 KiB cap
   readonly opening: ExportCommitmentOpening
-  /** Portable Spec 01 ClaimBundle authenticating source InputFrontier + ExecutionFrontier (never process-local observations). */
-  readonly claimBundle: ClaimBundle
+  readonly claimBundle: ClaimBundle                // Spec 01
 }
 ```
 
----
+`ProllyProof` and `verifyProllyProof(root, proof, options)` are Chronolog's (`@chronolog/peer-session`, format `chronolog-prolly-proof/v1`): a single-entry inclusion or absence proof against a prolly root header. The ledger has no proof format of its own.
 
-### 1.3 Complete Authenticated Commitment Opening Chain & Exact `verifyProllyProof` Contract (`P0.12`)
+### 1.3 `verifyCertifiedExport`
 
-Upstream [`verifyProllyProof`](file:///home/werg/chronolog/packages/prolly/src/proof.ts#L543-L547) has the exact parameter order **`verifyProllyProof(expectedTableRoot, proof, options)`** (root hash first, proof second, options third — **never** `(proof, root)`), and operates on a single `@chronolog/prolly` table root rather than an aggregate `domainStateRoot` (nor does `ClaimSubject` directly carry `domainStateRoot`).
+`verifyCertifiedExport(obj, policy, env): ExportResult` (`evidence.ts`). The environment (`ExportEnvironment`) carries the verifier's own pins, never taken from the bundle: `committee`, `finalCuts` (the bundle's certificates as `verifyFinalCuts` accepted them, keyed by `finalityCertificateRef`; the check is async over the CAS holding them, so it runs before this synchronous verifier), `contractHash`, `programHash`, `configHash`, optional `genesisRoot`, `verifySignature`, `replay`, `verifyValidityProof`, `verifyRetention`, `verifyAncestry`, `verifiedDependencies`, `checkRecord`; the destination `targetLogId` and `targetDomainId`; and either `{closedEnvironment: true, policyContext: ClosedPolicyContext}` or `{closedEnvironment: false, policyContext: LocalPolicyContext, observations?, localDependencies?}`.
 
-Every positive `CertifiedExport` MUST verify the **complete five-level commitment opening chain**:
+Steps, in order:
 
-```text
-1. Authenticated ExecutionFrontier (verified from ClaimBundle -> VerifiedClaim)
-       │  check: executionFrontier.domainStateRoot === hashDomain('domainHeader', encodeLedgerCbor(opening.domainHeader))
-       │  check: opening.domainHeader.logId === core.sourceLogId && opening.domainHeader.domainId === core.sourceDomainId
-       ▼
-2. DomainHeader.topicsRoot (Spec 02 §2.3)
-       │  call: verifyProllyProof(hex32(opening.domainHeader.topicsRoot), opening.topicProof, {
-       │          expectedKeyMode: 'hash-keyed',
-       │          expectedDomain: 'domain/topics/v1',
-       │          expectedKey: utf8(core.sourceTopic),
-       │        })
-       │  check: opening.topicProof.kind === 'inclusion'
-       │  decode: topicCommitment = decodeLedgerCbor(opening.topicProof.valueBytes)
-       ▼
-3. LedgerTopicState (Spec 03 §1.3: [objectsRoot, consumedRoot, resourceDefinitionsRoot, supplyRoot, allowancesRoot, mintedNftsRoot, outboxRoot])
-       │  check: hashDomain('ledgerTopic', encodeLedgerCbor(opening.ledgerTopicState)) === topicCommitment
-       │  select: expectedTableRoot = (core.sourceTable === 'objects')
-       │            ? opening.ledgerTopicState.objectsRoot
-       │            : opening.ledgerTopicState.outboxRoot
-       │  check: expectedTableRoot !== null (canonical empty root cannot open a positive claim)
-       ▼
-4. Exact Table ProllyProof (`objectsRoot` or `outboxRoot`)
-       │  expectedProllyDomain = (core.sourceTable === 'objects') ? 'ledger/objects/v1' : 'ledger/outbox/v1'
-       │  call: verifyProllyProof(hex32(expectedTableRoot), opening.stateProof, {
-       │          expectedKeyMode: 'hash-keyed',
-       │          expectedDomain: expectedProllyDomain,
-       │          expectedKey: core.stateKey,
-       │        })
-       │  check: opening.stateProof.kind === 'inclusion'  // absence proofs MUST be rejected for positive claims!
-       ▼
-5. Exact Decoded Canonical Value (`VersionedObject` or `OutboxRecord`)
-       │  decode: record = decodeLedgerCbor(opening.stateProof.valueBytes)
-       │  check: canonical round-trip equality & schema conformance (Spec 03 §1.3 / §1.4)
-       │  check: record cryptographically binds `exportId` (i.e. commits `core.claimType`, `core.payloadDigest`,
-       │         `core.documentDigest`, `core.documentRef`, `core.targetAudience`, `core.expiresAtMs`, `core.singleUse`)
-```
+1. **Core.** `format`, `sourceTable`, fixed-size fields and `exportId(core) === obj.exportId`; otherwise `export:invalid_core_hash`. If `payload !== null`, `exportPayloadDigest(decodeLedgerCbor(payload, 16384)) === core.payloadDigest`; otherwise `export:invalid_payload_hash`.
+2. **Audience.** A non-null `targetLogId` / `targetDomainId` must equal the environment's; otherwise `export:audience_mismatch`.
+3. **Expiry.** With `expiresAtMs !== null`, reject `export:expired` when `now >= expiresAtMs`, where `now` is `policyContext.committedTimeMs` (closed) or `policyContext.verifierClockMs` (local).
+4. **Execution root.** The bundle must have `execution` and `certifiedFrontier.execution`, its coverage must be a `final-cut` input whose `inputFrontierHash` equals that of `executedInputFrontier`, `executionFrontier` must equal `execution`, and `execution.inputFrontierHash` must hash the coverage. Without a `replay` hook, the execution certification must be `committee-exec-cert` or `validity-proof`. Otherwise `export:unauthenticated_execution_root`.
+5. **Source binding** (`export:invalid_claim_bundle`). A trust anchor for `sourceLogId` (`policyContext.trustAnchors.recognizedLogs`); the coverage's `logId`, `domainId` and `contractHash` equal to `sourceLogId`, `sourceDomainId` and the pinned `contractHash`; the subject's `programHash` and `configHash` equal to the pins; the anchor's pinned authority root (against `subject.authorityRoot`) and pinned committee keys, if set; and a `stateOrValueRef` of kind `certified-export` naming `exportId` with `claimedOutputDigest === payloadDigest`. Both input certifications must be `committee-quorum`. The coverage's certificate must be in `env.finalCuts` for the same log and domain, with an authority cut equal to `authorityLink.authorityCutMs` (`verifiedCut`). The commit QC over the coverage must verify (`verifyInputQC`). The tip (`certifiedFrontier.inputFrontier`) must be a `final-cut` input of the same log, domain and contract, with a verified certificate and a verifying commit QC; a tip other than the coverage must have a later `finalThroughMs` and a `tipAncestry` from the coverage to the tip that `verifyAncestry` accepts.
+6. **Computation.** A `validity-proof` certification needs a matching `ProofReceipt` and `verifyValidityProof`; a binding mismatch is `CORROBORATION_BINDING_MISMATCH`. A `replay` result must start at `genesisRoot` and reproduce the execution frontier (`local-replay`). Otherwise a `committee-exec-cert` whose `executedThroughMs` is the coverage's `finalThroughMs` is checked with `verifySettlementQC` and accepted only if the policy explicitly allows `committee-attested`. Failures are `export:unauthenticated_execution_root`.
+7. **Opening** (`proofRecord`). A `checkpointHeader`, if present, must parse as JSON whose `state.topics` holds an entry `[sourceTopic, …, {tables}]` with `tables` = `cas:sha256-<hex of execution.domainStateRoot>`; otherwise `export:bad_opening_chain`. The state proof must be an inclusion proof (`export:wrong_proof_kind`) that Chronolog's `verifyProllyProof` accepts against that tables root, with expected key `utf8('objects/' + hex(stateKey))`, order-keyed mode and domain `chronolog-ledger/tables/v1` (`export:bad_prolly_proof`). A proven value that does not decode is `export:bad_opening_chain`.
+8. **Record binding** (`export:core_binding_mismatch`). The proven value is the hex text of a `VersionedObject`'s canonical CBOR. Its `objectId` must equal `stateKey`, its `domainId` must equal `sourceDomainId`, and its datum must be a map whose `exportId` equals `obj.exportId`. `checkRecord`, if given, must also pass.
+9. **Policy.** The result is a `ClosedVerifiedClaim` (closed) or a local handle; its ordering fault model is `bft-qc` with the commit QC's weights. `policy` is evaluated with `evaluateClosedAdmissionPolicy` or `evaluateLocalAcceptancePolicy`; anything but `accepted` is `export:policy_rejected`.
 
-#### Deterministic Verification Procedure (`verifyCertifiedExport`)
+A `HostFaultError` is rethrown. A `TypeError` or `RangeError` from malformed input becomes the code of the current step.
 
-Given `(exportObj, destinationPolicy, evaluationEnv)`:
+Exports open only `objects` entries; payouts are effect intentions released by `chronolog/effects` (Spec 00 §3.2), which is the ledger's outbox.
 
-1. **Canonical & core integrity checks:** Validate Strict Ledger CBOR (definite lengths, unique sorted keys, zero floats, bounded depth/bytes), recompute `exportId = SHA-256("chronolog-ledger/export-core/v1" || encodeLedgerCbor(core))`, and if `payload !== null` verify `SHA-256("chronolog-ledger/export-payload/v1" || payload) === core.payloadDigest`. Reject mismatches with `export:invalid_core_hash` or `export:invalid_payload_hash`.
-2. **Audience & expiry checks:**
-   * If `core.targetAudience !== null`, enforce exact match against destination `targetLogId` (if non-null) and `targetDomainId` (if non-null); reject otherwise with `export:audience_mismatch`.
-   * If `core.expiresAtMs !== null`, compare strictly against `evaluationEnv.referenceTimeMs` (which MUST be committed batch `effectiveTimeMs` in closed on-log admission, and `policyCtx.verifierClock` in local verification); reject if `referenceTimeMs >= core.expiresAtMs` (`export:expired`).
-3. **Portable `ClaimBundle` verification (`Spec 01`):** Independently verify `exportObj.claimBundle` against pinned trust anchors (checking exact `sourceLogId`, `sourceDomainId`, `InputFrontier`, `ExecutionFrontier`, and cryptographic artifacts such as replay closure, `ExecutionQC`, or `ProofBackend` receipt). Reject invalid evidence with `export:invalid_claim_bundle`.
-4. **Complete five-level commitment opening:** Execute steps 1–5 above, calling `verifyProllyProof(expectedTableRoot, proof, options)` in exact upstream argument order, requiring `proof.kind === 'inclusion'` for positive claims, verifying exact `stateKey`, and confirming that the decoded canonical `VersionedObject` or `OutboxRecord` binds `exportId` (all fields of `CertifiedExportCore`). Reject failures with `export:bad_opening_chain`, `export:bad_prolly_proof`, `export:wrong_proof_kind`, or `export:core_binding_mismatch`.
-5. **Destination `AcceptancePolicy` gate:** Evaluate `destinationPolicy` over the verified claim under the strict environment discipline in §1.4; reject policy mismatches with `export:policy_rejected`.
-6. **Fault vs. Rejection discipline:** Missing optional CAS payload/document bytes or unconfigured local verifier assets raise `FoldInterruptedError` / `HostFaultError` (never deterministic rejections). Cryptographic, structural, opening, expiry, audience, consumption, or policy failures return deterministic rejection codes.
+### 1.4 Consumed-export markers and the two verification environments
 
----
+The kernel (`executeTransition`, `packages/ledger-program/src/kernel.ts`) admits a `certified-export` read-only reference only when its context supplies the export (`exports`), a `ClosedAcceptancePolicy` (`exportPolicy`) and an `exportVerifier` (a closed `ExportEnvironment` without the target, so its `finalCuts` are verified beforehand); otherwise `export:invalid_ref`. It runs `verifyCertifiedExport` with the ledger's own log and domain as target and the fact's effective time as `committedTimeMs`, and refuses with the verifier's code. For a `singleUse` export it refuses one already in the `consumedExports` table (`export:already_consumed`) or referenced twice in one transaction (`export:duplicate_in_tx`), and on commit inserts `exportId → {consumedTxId, consumedAtMs, sourceLogId, sourceDomainId}` (`ExportMarker`, tree key `consumed-exports/<hex exportId>`, `consumedAtMs` = the consuming fact's `authorTime`). Multi-use exports record nothing. The page-log reducer supplies none of the three, so on a page log every export reference is refused.
 
-### 1.4 Consumed-Export Markers & Closed On-Log Admission vs. Local Verification (`P0.11`, `P0.12`)
-
-#### Consumed-Export Marker for Single-Use Exported Economic Rights (`P0.12`)
-
-Whenever a `CertifiedExport` represents a single-use exported economic right (`core.singleUse === true` — such as claiming locked resources, redeeming a cross-domain voucher, or finalizing a one-time foreign claim), verifying `exportObj` alone does **not** prevent replay in the destination domain. Therefore:
-
-1. The destination domain maintains a dedicated `hash-keyed` `@chronolog/prolly` table **`consumedExportsRoot`** (committed inside the destination domain's state and preserved across Authorized Migrations in `MigrationDirective.carriedState.carriedConsumedExportsRoot`, [Spec 03 §4.3](03-RESOURCES-AND-AUTHORITY.md)).
-2. During Stage 2 / Stage 5 admission of a `TransitionIntent` exercising a `singleUse: true` export:
-   * The kernel checks that `exportId` is **absent** from `consumedExportsRoot` (if already present, reject deterministically with `export:already_consumed`);
-   * The kernel enforces that no `TransitionIntent` references the same `singleUse` `exportId` twice (`export:duplicate_in_tx`);
-   * Upon Stage 6 atomic commit, the kernel inserts `exportId -> { consumedTxId, settledHeight, sourceLogId, sourceDomainId }` into `consumedExportsRoot`.
-3. Multi-use informational exports (`core.singleUse === false`, e.g., an immutable reference rate or verified document anchor) do not record consumption markers unless explicitly requested by the destination predicate.
-
-#### Strict Separation of Two Verification Environments (`P0.11`, `P0.12`)
-
-Consistent with [Spec 01](01-COMPUTATION-AND-EVIDENCE.md) and [FINALITY_DESIGN.md](file:///home/werg/chronolog/docs/FINALITY_DESIGN.md#L93-L115), `verifyCertifiedExport` operates under **two strictly disjoint evaluation environments** that MUST NEVER be mixed:
-
-| Property | Closed On-Log Admission (`closedEnvironment: true`) | Local Verification (`createLiveView` / Offline Verifier) |
+| Property | Closed admission (`closedEnvironment: true`) | Local verification |
 | :--- | :--- | :--- |
-| **Where it runs** | Inside `DomainFoldEngine` / 6-stage ledger pipeline when folding a `VerifiedSettlementBatch` (`TransitionIntent` carries explicit `CertifiedExport` bytes). | Locally on a user device, workspace UI, fulfillment sink, or Carol's standalone offline verifier. |
-| **Permitted inputs** | **ONLY:** (1) signed `CertifiedExport` + `ClaimBundle` bytes settled in the batch, (2) pinned destination `AcceptancePolicy` & source trust anchors from the consuming domain's verified `authorityCut` (`authorityHeight`, `authorityRoot`), (3) committed `batch.effectiveTimeMs` and settled `height`, and (4) deterministic `SovereignFuelMeter` + verifier config. | `VerifiedClaim` + `PolicyContext` (`expectedSubject`, `trustAnchors`, optional `verifierClock`), local `AvailabilityClaim` (`history-complete`, `continuation-complete`, `claim-witness-complete`, `externally-retained`), freshness windows, and local read barriers. |
-| **Forbidden inputs** | `Date.now()` / `observedAtVerifierMs`, ambient network queries, `ctx.observe()`, local CAS cache presence heuristics, local dispatch state, or unpinned runtime registries. | May inspect local caches/clocks, but MUST NEVER persist a local cached snapshot as a verified handle or feed local observations back into closed settled execution. |
-| **Long-term replay property** | Exact `CertifiedExport` bytes stay in the consuming domain's CAS closure; cold replay years later yields the **bit-identical** `ExecutionFrontier` with zero network access to the source log (`stability: 'prefix'`). | Re-evaluates honestly as local clocks, availability, or trust anchors evolve. |
+| **Where it runs** | In the kernel, for a transition carrying export references. | On a device or in an offline verifier. |
+| **Inputs** | The export and its `ClaimBundle`, the pinned policy and `exportVerifier` pins, and a `ClosedPolicyContext` whose `committedTimeMs` is the transition's effective time (its fact's `authorTime`). | A `LocalPolicyContext` (`expectedSubject`, `trustAnchors`, `verifierClockMs`, optional `activeReadBarrier`) and optional `LocalObservations` (availability, freshness, local halt). |
+| **Forbidden** | Local clocks, network queries, cache presence, dispatch state, unpinned registries. | Persisting a local snapshot as a verified handle, or feeding local observations back into closed execution. |
+| **Replay** | The same bytes give the same outcome on every replica. | Re-evaluates as clocks, availability or anchors change. |
 
----
+### 1.5 Taxonomy of cross-authority trust relationships
 
-### 1.5 Taxonomy of Cross-Authority Trust Relationships
+Shared codecs do not collapse distinct trust architectures. Every integration states which relationship applies across the four boundaries (governance, execution, agreement, disclosure):
 
-Shared codecs (`CertifiedExport`, `@chronolog/prolly`, `ClaimBundle`) do **not** collapse distinct trust architectures into one model. Every cross-authority integration MUST explicitly classify which relationship applies across the four independent boundaries (Governance, Execution, Agreement, Disclosure):
-
-| Relationship | Ultimate Settlement Authority | Governance / Execution / Agreement / Disclosure | Data Availability Obligation | Economic Recognition & Recovery |
+| Relationship | Ultimate settlement authority | Boundaries | Data availability | Economic recognition |
 | :--- | :--- | :--- | :--- | :--- |
-| **Sovereign Peer** | The peer's own accepted governance & consensus contract. | All 4 boundaries independent of the consumer. | Consumer needs the `CertifiedExport` bytes + verified execution evidence; source history retention is source's responsibility. | Consumer accepts peer claims strictly via destination `AcceptancePolicy`; single-use rights require destination `consumedExportsRoot` markers. |
-| **Rollup** *(Phase 7)* | **Parent-enforced** transition validity, ordering, and settlement rules. | Child governance/execution constrained by parent verifier; parent enforces agreement & exit. | Complete child batch data published on parent (full public reconstruction). | Publishing a checkpoint to a parent creates only an *anchor*; rollup status requires parent-enforced validity/dispute & unilateral exit. |
-| **Validium** *(Phase 7)* | Parent-enforced transition validity + **external DA** assumptions. | Parent enforces validity proofs; DA & disclosure stay off-parent. | External DA committee or local possession; users cannot exit if DA fails. | Explicitly carries external DA dependency in `AvailabilityClaim` (`externally-retained`); weaker exit guarantee than a rollup. |
-| **Private Side Log** | The side log's encrypted authority & key-group consensus model. | Strict confidentiality boundary (`privateLog` / encrypted key-group domains). | Encrypted group members retain private history; public peers see only disclosed exports. | Interacts with public domains via selective-disclosure `CertifiedExport`s or pre-funded `EscrowAllowance`s; never leaks private history. |
-| **Application / Audit Fork** | Independent successor genesis governance (unrestricted child rewrite per `FORKS.md`). | Shared authenticated ancestry up to fork cut; divergent governance & execution afterward. | Fork origin pins exact source history manifest. | **No automatic economic recognition.** Reproducing a balance sheet in a fork never duplicates externally redeemable claims ([Spec 03 §4.4](03-RESOURCES-AND-AUTHORITY.md)). |
-| **Recognized Economic Authority** | Designated issuance / redemption / migration authority pinned in resource policy ([Spec 03 §4.2](03-RESOURCES-AND-AUTHORITY.md)). | Explicit separation of `ResourceId`, `IssuanceAuthority`, `RedemptionAuthority`, and `RecognizedSettlementHistory`. | Must retain verifiable lineage back to recognized issuance or authorized migration. | Economic authority moves across logs/forks **only** via an explicit `MigrationDirective` preserving consumed-claim, redemption, and obligation continuity ([Spec 03 §4.3](03-RESOURCES-AND-AUTHORITY.md)). |
-| **Replica** | Same `logId`, same pinned rules, same settlement contract. | Identical across all 4 boundaries. | Local full (`history-complete`) or checkpoint-tailed (`continuation-complete`) copy of the same domain. | Not cross-authority composition; independent verification of the exact same authority. |
+| **Sovereign Peer** | The peer's own governance and declared finality. | All four independent of the consumer. | Consumer needs the export bytes and verified execution evidence; history retention is the source's. | Through the destination `AcceptancePolicy`; single-use rights need destination consumed markers. |
+| **Rollup** *(Phase 7)* | Parent-enforced validity, ordering and settlement. | Child constrained by the parent's verifier; the parent enforces exit. | Complete child batch data on the parent. | A checkpoint on a parent is only an anchor; rollup status needs parent-enforced validity and unilateral exit. |
+| **Validium** *(Phase 7)* | Parent-enforced validity plus external DA. | Parent enforces validity proofs; DA and disclosure stay off-parent. | External DA committee or local possession. | Carries the DA dependency in `AvailabilityClaim` (`externally-retained`). |
+| **Private Side Log** | The side log's encrypted authority and key-group model. | Confidentiality boundary (encrypted key-group domains). | Group members retain private history. | Interacts with public domains through selective-disclosure exports. |
+| **Application / Audit Fork** | Successor genesis governance (`FORKS.md`). | Shared ancestry up to the fork cut. | The fork origin pins the source history manifest. | **No automatic recognition** ([Spec 03 §4.4](03-RESOURCES-AND-AUTHORITY.md)). |
+| **Recognized Economic Authority** | Issuance / redemption / migration authority pinned in resource policy ([Spec 03 §4.2](03-RESOURCES-AND-AUTHORITY.md)). | Separates resource identity, issuance and redemption authority. | Verifiable lineage to recognized issuance or migration. | Moves only through an explicit migration directive (Phase 4 design, [Spec 03 §4.3](03-RESOURCES-AND-AUTHORITY.md); no code). |
+| **Replica** | Same log, same pinned rules, same declarations. | Identical. | `history-complete` or `continuation-complete` copy. | Not composition: independent verification of the same authority. |
 
 ---
 
-## 2. Fixed-Committee ML-DSA-65 Settlement, Binary CBOR QC Transcript & Weighted BFT (`CR-7`, `P0.18`)
+## 2. `bft-qc` Evidence: the `SettlementQC` Transcript
 
-### 2.1 Three Separate Wire Layers & Narrow `CR-7` Scope (`§3.3`, `P0.18`)
+A domain names its finality verifier in its declaration (Spec 00 §3.1). `bft-qc` is one kind: a fixed, weighted ML-DSA-65 committee signs QCs. It requires the `settled-sequence` lane, which Chronolog main lacks (Spec 00 §5.1, ask 5), so a replica refuses a `bft-qc` declaration (`FINALITY_VERIFIER_UNSUPPORTED:bft-qc`). At `a20f857a` a QC is **offline evidence only**: it never feeds a fold or decides finality. A committee that produces QCs is an untrusted evidence producer; the pinned verifier checks them. There is no settlement RPC, and no ordinary flow waits for a QC.
 
-Upstream Chronolog currently has **three distinct serialization layers** that MUST NOT be conflated:
+### 2.1 Committee configuration and signables
 
-1. **Kernel settlement statement bodies ([`codec.ts:625–674`](file:///home/werg/chronolog/packages/kernel/src/codec.ts#L625-L674)):** Already encoded in canonical binary CBOR.
-2. **Generic page-log HTTP/WS RPC & persistence ([`log-wire.ts:1–51`](file:///home/werg/chronolog/packages/peer-session/src/log-wire.ts#L1-L51)):** Uses tagged base64 JSON with repeated-byte deduplication—which Tendriller relies on for string equality (`encodeLogWire(a) !== encodeLogWire(b)` at `T/server/src/notary-log.ts:470`), text WebSocket frames, persisted identities, and `log-service-runtime.ts:747,1901` authority root hashing.
-3. **Legacy consensus driver settlement messages ([`consensus-driver.ts:405–456`](file:///home/werg/chronolog/packages/peer-session/src/consensus-driver.ts#L405-L456)):** JSON-oriented settlement messages.
-
-**`CR-7` Narrow Cutover Rule (`§3.3`):**
-* **Keep `encodeLogWire` JSON intact** for ordinary page-log HTTP/WS RPCs and persisted records—zero breakage to Tendriller's `notary-log.ts`, `log-service.ts`, `log-page.mjs`, or `log-forks.mjs`.
-* Introduce a **dedicated binary CBOR settlement RPC / attachment** (`Content-Type: application/cbor` HTTP endpoint + binary WebSocket sub-frame) used exclusively for settlement statements, post-decision commit/readiness/execution QCs (`SettlementQC`), and `CertifiedExport` bundles.
-
----
-
-### 2.2 Post-Decision Settlement Signature Profile & Non-Circular `SettlementQC` (`P0.18`)
-
-#### Eliminating Participation Bitmap Circularity
-
-A validator MUST know the exact settlement statement bytes (`statementHash`) *before* signing; the actual subset of validators whose signatures form the quorum is known only *after* votes are collected. Embedding a height's own participation bitmap inside its signed settlement statement body is therefore circular (`P0.18`).
-
-**Normative Rule:**
-* The **`signerBitmap` lives strictly inside `SettlementQC`** (never inside the signed settlement statement body). `statementHash` and `InputFrontier` are completely independent of which valid quorum subset signed them.
-* When Phase 6 economic consensus later requires on-log participation accounting for validator rewards or liveness tracking, height `h`'s settlement statement MAY commit an explicit **`prevHeightParticipation`** record referencing height **`h - 1`**'s already-collected QC bitmap—never height `h`'s own bitmap.
-
-#### Separation of Internal Malachite Precommits vs. Portable Post-Decision `SettlementQC`
-
-Internal Malachite Tendermint precommits ([`protocols/src/bft.rs`](file:///home/werg/chronolog/protocols/src/bft.rs)) operate on round-indexed consensus protocol wire messages during BFT agreement. For portable, round-independent verification across light clients, checkpoints, and `CertifiedExport`s, `CR-7` retains and formalizes a **separate post-decision settlement signature profile** (generalizing [`consensus-driver.ts:405–456, 569–600`](file:///home/werg/chronolog/packages/peer-session/src/consensus-driver.ts#L405-L456)).
-
-#### Canonical Committee Configuration Hash (`committeeConfigHash`)
-
-Every epoch fixes an immutable, strictly sorted committee roster:
+The `signerBitmap` lives only in `SettlementQC`, never in a signed body, so the signed hash does not depend on which quorum signed.
 
 ```ts
 export interface CommitteeMember {
-  readonly principalId: Bytes32     // SHA-256("chronolog/principal/v1" || pubKey) — strictly sorted ascending, unique
-  readonly pubKey: Uint8Array       // Exact ML-DSA-65 public key: bstr(1952)
-  readonly weight: U64              // Strictly > 0n (defaults to 1n per member in equal-weight Phases 0–4)
+  readonly principalId: Bytes32     // principalId(pubKey); strictly ascending, unique
+  readonly pubKey: Uint8Array       // ML-DSA-65 public key, 1,952 bytes
+  readonly weight: U64              // 1 .. 2^64 - 1
 }
 
 export interface CommitteeConfig {
-  readonly members: readonly CommitteeMember[] // Non-empty, strictly sorted by principalId, unique
+  readonly members: readonly CommitteeMember[] // non-empty
+}
+```
+
+`committeeConfigHash = SHA-256("chronolog-ledger/committee/v1" ‖ encodeLedgerCbor(committeeConfig))`. `validateCommitteeConfig` refuses an empty roster, extra keys, a wrong key length, a `principalId` that is not the hash of `pubKey`, unsorted or duplicate members, or a weight outside `1 .. 2^64 − 1` (`qc:invalid_config`), and a total weight above `2^64 − 1` (`qc:weight_overflow`).
+
+Every signature is ML-DSA-65 (FIPS 204), checked with `verifyMLDSA65Sync` unless the context supplies `verifySignature`, over one of two 32-byte preimages:
+
+```ts
+export interface CommitSignable {          // a commit QC: a certified input cut
+  readonly logId: Bytes32
+  readonly domainId: string
+  readonly contractHash: Bytes32
+  readonly committeeConfigHash: Bytes32
+  readonly finalThroughMs: U64
+  readonly statementHash: Bytes32
+  readonly inputFrontierHash: Bytes32
+  readonly predecessorHash: Bytes32 | null
+}
+
+export interface ExecutionSignable {       // an execution QC: the state folded over an executed cut
+  readonly logId: Bytes32
+  readonly domainId: string
+  readonly contractHash: Bytes32
+  readonly committeeConfigHash: Bytes32
+  readonly executedThroughMs: U64
+  readonly executedInputFrontierHash: Bytes32
+  readonly executionFrontierHash: Bytes32
+  readonly domainStateRoot: Bytes32         // the tables root of the folded ledger state
 }
 ```
 
 ```text
-committeeConfigHash = SHA-256("chronolog-ledger/committee/v1" || encodeLedgerCbor(committeeConfig))
+settlementCommitPreimage     = SHA-256("chronolog-ledger/qc-commit/v2" ‖ encodeLedgerCbor(CommitSignable))
+executionAttestationPreimage = SHA-256("chronolog-ledger/qc-exec/v2"   ‖ encodeLedgerCbor(ExecutionSignable))
 ```
 
-#### Exact Preimages for All Three Post-Decision QC Types ([Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md))
+Two uses fill the fields differently:
 
-Every signature in a `SettlementQC` is an ML-DSA-65 (FIPS 204) signature verified via upstream `verifyMLDSA65Sync` over the exact 32-byte preimage below:
+* **Export evidence** (`verifyCertifiedExport`, `verifyInputQC`): the commit signable is built from a `FinalCutInput` and its certificate (`finalCutOf`): `finalThroughMs` = `certificate.cut.finalThroughMs`, `statementHash` = the certificate's ref (`finalityCertificateRef`, 32 bytes), `predecessorHash` = `certificate.start.verifierStateRoot` or null, `inputFrontierHash` = `inputFrontierHash(input)`, `contractHash` = the input's (non-null). The execution signable's `executedInputFrontierHash` is `e.inputFrontierHash`, `executionFrontierHash` is `executionFrontierHash(e)` and `domainStateRoot` is `e.domainStateRoot`, the source's tables root.
+* **Page-log evidence** (`examples/committee-demo`): `contractHash` is the ledger binding's `programHash`, `executedThroughMs` the final cut, `executedInputFrontierHash` the cut hash (`chronolog-ledger/page-log-cut/v1` over the log, domain, cut time and accepted facts), `executionFrontierHash` Chronolog's checkpoint state root, and `domainStateRoot` the tables root of the final ledger state.
 
-1. **Commit QC (`qcKind: 'commit'`) — Authenticates `InputFrontier` (Settled Batch Order, Zero Execution Claim):**
-   ```ts
-   export interface CommitSignable {
-     readonly logId: Bytes32
-     readonly domainId: string
-     readonly contractHash: Bytes32
-     readonly committeeConfigHash: Bytes32
-     readonly epoch: U64
-     readonly height: U64
-     readonly statementHash: Bytes32
-     readonly inputFrontierHash: Bytes32       // hashDomain('inputFrontier', encodeLedgerCbor(inputFrontier))
-     readonly predecessorHash: Bytes32 | null
-   }
-   ```
-   ```text
-   settlementCommitPreimage = SHA-256("chronolog-ledger/qc-commit/v1" || encodeLedgerCbor(CommitSignable))
-   ```
-
-2. **Successor Readiness QC (`qcKind: 'readiness'`) — Authenticates Scheduled Epoch Rollover / Fenced Handoff Activation:**
-   ```ts
-   export interface ReadinessSignable {
-     readonly logId: Bytes32
-     readonly domainId: string
-     readonly predecessorContractHash: Bytes32
-     readonly successorContractHash: Bytes32
-     readonly successorCommitteeConfigHash: Bytes32
-     readonly successorEpoch: U64
-     readonly activationHeight: U64
-     readonly transitionStatementHash: Bytes32
-   }
-   ```
-   ```text
-   settlementReadinessPreimage = SHA-256("chronolog-ledger/qc-readiness/v1" || encodeLedgerCbor(ReadinessSignable))
-   ```
-
-3. **Execution Attestation QC (`qcKind: 'execution'`) — Authenticates Committee-Signed `ExecutionFrontier` (`atInputHeight <= signedAtHeight`):**
-   ```ts
-   export interface ExecutionSignable {
-     readonly logId: Bytes32
-     readonly domainId: string
-     readonly contractHash: Bytes32
-     readonly committeeConfigHash: Bytes32
-     readonly epoch: U64
-     readonly atInputHeight: U64               // Height of executedInputFrontier being attested
-     readonly signedAtHeight: U64              // Consensus height at which attestation is signed (>= atInputHeight)
-     readonly executedInputFrontierHash: Bytes32 // Exact hash of executedInputFrontier (Spec 02 §2.4)
-     readonly executionFrontierHash: Bytes32   // hashDomain('executionFrontier', encodeLedgerCbor(executionFrontier))
-     readonly domainStateRoot: Bytes32         // executionFrontier.domainStateRoot
-   }
-   ```
-   ```text
-   executionAttestationPreimage = SHA-256("chronolog-ledger/qc-exec/v1" || encodeLedgerCbor(ExecutionSignable))
-   ```
-
-#### Canonical `SettlementQC` Structure & Verification Rules
+### 2.2 `SettlementQC` and `verifySettlementQC`
 
 ```ts
 export interface SettlementQC {
-  readonly format: 'chronolog-settlement-qc/v1' // working tag; frozen at Phase 0
-  readonly qcKind: 'commit' | 'readiness' | 'execution'
-  readonly committeeConfigHash: Bytes32         // MUST equal expected epoch committeeConfigHash
-  /**
-   * Compact participation bitmap (LSB-first): member i occupies byte (i >> 3), bit (i & 7).
-   * Exact byte length: Math.ceil(committee.members.length / 8).
-   * All trailing unused high bits (>= committee.members.length) MUST be 0.
-   */
+  readonly format: 'chronolog-settlement-qc/v1'
+  readonly qcKind: 'commit' | 'execution'
+  readonly committeeConfigHash: Bytes32
+  /** LSB-first: member i is byte (i >> 3), bit (i & 7); length ceil(n / 8). */
   readonly signerBitmap: Uint8Array
-  /**
-   * Raw ML-DSA-65 signatures (each exact bstr(3309)), ordered strictly by ascending
-   * sorted member index `i` for every set bit in `signerBitmap`.
-   * Exact length MUST equal popcount(signerBitmap).
-   */
+  /** One ML-DSA-65 signature (3,309 bytes) per set bit, in ascending member order. */
   readonly signatures: readonly Uint8Array[]
 }
 ```
 
-**Normative `verifySettlementQC(signable, qc, expectedCommittee, expectedContext)` Checks:**
+`verifySettlementQC(signable, qc, committee, ctx)` with `ctx: QCContext = {logId, domainId, contractHash, throughMs, verifySignature?}` returns `{ok: true, signedWeight, totalWeight, indices}` or the first failure:
 
-1. **Context binding:** Confirm `signable.logId`, `signable.domainId`, `signable.contractHash` (or `successorContractHash`), `signable.epoch` (or `successorEpoch`), and `signable.height` match `expectedContext`, and `qc.committeeConfigHash === signable.committeeConfigHash === hash(expectedCommittee)`.
-2. **Bitmap well-formedness:** Confirm `qc.signerBitmap.length === Math.ceil(n / 8)` where `n = expectedCommittee.members.length > 0`. Confirm every pad bit `j >= n` in the final byte is `0` (reject non-zero padding with `qc:nonzero_bitmap_padding`).
-3. **Exact signature count & length:** Extract ascending sorted indices `I = [i_0 < i_1 < ... < i_{k-1}]` of set bits in `qc.signerBitmap`. Confirm `qc.signatures.length === I.length` (`qc:sig_count_mismatch`) and every `qc.signatures[m].length === 3309` (`qc:invalid_sig_length`).
-4. **Exact `u128` weighted BFT threshold arithmetic (zero floating point, zero overflow):**
-   ```text
-   totalWeight  = Σ_{i = 0 .. n-1} u128(committee.members[i].weight)
-   signedWeight = Σ_{i ∈ I}        u128(committee.members[i].weight)
-   require: signedWeight * 3n > totalWeight * 2n
-   ```
-   Reject insufficient weight with `qc:insufficient_weight`. *(Note: honest-observation round-skipping inside Malachite uses strictly `signedWeight * 3n > totalWeight`, kept disjoint from commit/readiness/execution QCs.)*
-5. **Cryptographic verification:** Compute the exact 32-byte preimage for `qc.qcKind` (`settlementCommitPreimage`, `settlementReadinessPreimage`, or `executionAttestationPreimage`) and verify every `(expectedCommittee.members[I[m]].pubKey, preimage, qc.signatures[m])` with `verifyMLDSA65Sync`. Reject any failure with `qc:invalid_signature`.
+1. **Committee and format:** `validateCommitteeConfig` (`qc:invalid_config`, `qc:weight_overflow`); `qc.format` (`qc:invalid_config`).
+2. **Context:** the signable has no `signerBitmap`; `qc.qcKind` matches the signable (execution iff it has `executedThroughMs`); `logId`, `domainId`, `contractHash` and the cut (`finalThroughMs` or `executedThroughMs`) equal the context; `qc.committeeConfigHash` and `signable.committeeConfigHash` equal `committeeConfigHash(committee)`. Otherwise `qc:context_mismatch`.
+3. **Bitmap:** length `ceil(n / 8)` (`qc:bitmap_length`); bits `j >= n` zero (`qc:nonzero_bitmap_padding`).
+4. **Count and length:** one signature per set bit (`qc:sig_count_mismatch`), each 3,309 bytes (`qc:invalid_sig_length`).
+5. **Weight:** `signedWeight * 3 > totalWeight * 2` in exact `bigint` arithmetic (total at most `2^64 − 1`); otherwise `qc:insufficient_weight`.
+6. **Signatures:** the signable's fields must be 32-byte digests and `u64` values (`qc:context_mismatch`); every set member's signature must verify over the preimage for `qcKind` (`qc:invalid_signature`).
 
-#### Explicit Reconfiguration, Crash Recovery & Dispatch-Independent Prefix Protection (`P0.17`)
+`decodeSettlementQC` reads the strict CBOR; `verifyInputQC(input, qcCbor, committee, verifySignature?)` builds the commit signable from a `FinalCutInput` (§2.1) and returns `qc:context_mismatch` for an input with no `contractHash` or a certificate that is not on the authored-order lane.
 
-1. **Scheduled Epoch Rollover:** Transition statement embeds the complete successor `SettlementContract` (including `successorCommitteeConfigHash`). Activation requires **both** a valid `commit` QC from the outgoing committee AND a valid `readiness` QC from the successor committee over the exact same `transitionStatementHash`.
-2. **Crash & State-Transfer Recovery:** Restarting validators recover from durable `BftDecisionAnchor` certificates (original signed proposal + `> 2/3` weighted precommits, never a bare `decided` boolean) and `chronolog-checkpoint/v3` domain checkpoints ([Spec 02 §5.3](02-TEMPORAL-SEMANTICS.md)).
-3. **Protected Economic Prefixes & Dispatch Independence (`P0.17`, importing [Spec 02 §5.1](02-TEMPORAL-SEMANTICS.md)):**
-   * Economic resource domains MUST set `prefixProtection: 'all-certified-prefixes'` globally in contract policy, which **protects every certified settlement prefix** and **excludes timed standby takeovers entirely**.
-   * A recovery transition on a protected economic domain requires a unique authenticated fenced handoff (`handoffFenceQc`) extending the protected prefix and fencing the outgoing authority; if that safety condition cannot be established, the domain halts or requires an explicit economic `MigrationDirective` ([Spec 03 §4.3](03-RESOURCES-AND-AUTHORITY.md)).
-   * Local effect-dispatch state (`markIrreversibleEffectReleased` retired from consensus takeover validity) NEVER enters `DomainSettlementTracker` validity checks.
+### 2.3 The `[4, 1, 1, 1]` vector and fault models
 
----
+`verifySettlementQC` must pass this asymmetric vector. The threshold is proved for it in Lean (`weighted_quorum_4111`, `WeightedQuorum.lean`), the golden vector suite checks it against the Lean oracle (`crl-oracle weighted-qc`), and `examples/committee-demo` runs it end to end. When weighted anchor signers land upstream (Spec 00 §5.2, `CR-7`), `decideDomain` must give the same answers for the first three rows; the padding row applies only to the QC verifier.
 
-### 2.3 Weighted BFT Upstream Scope, Mandatory `[4, 1, 1, 1]` Test Vector & Raft CFT Separation (`P0.18`)
+| Committee weights | `totalWeight` | Signer subset | `signedWeight` | `3 * signedWeight > 14`? | Required result |
+| :--- | ---: | :--- | ---: | :--- | :--- |
+| `[4n, 1n, 1n, 1n]` | `7n` | `{1, 2, 3}` | `3n` | `9 > 14` (false) | **Reject (`qc:insufficient_weight`)** |
+| `[4n, 1n, 1n, 1n]` | `7n` | `{0}` | `4n` | `12 > 14` (false) | **Reject (`qc:insufficient_weight`)** |
+| `[4n, 1n, 1n, 1n]` | `7n` | `{0, 1}` | `5n` | `15 > 14` (true) | **Accept** |
+| `[4n, 1n, 1n, 1n]` | `7n` | `{0, 1}` with pad bit set (`0x13`) | `5n` | — | **Reject (`qc:nonzero_bitmap_padding`)** |
 
-Supporting arbitrary `u64` validator weights in `CR-7` requires coordinated updates across five upstream locations (where unit weights and signer-count comparisons are currently hardcoded):
+A claim backed by `bft-qc` evidence records `FinalityFaultModel = { kind: 'bft-qc', committeeConfigHash, quorumWeight, totalWeight }` with `3 * quorumWeight > 2 * totalWeight` ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md)). No crash-fault (Raft-style) verifier exists; one would need its own specification, proof and qualification suite.
 
-* [`protocols/src/bft.rs`](file:///home/werg/chronolog/protocols/src/bft.rs#L162-L164) (`162–164`, `255–257`, `325–335`: allow `u64` voting power `> 0`, replace exact precommit count checks and quorum-count truncation with cumulative `u128` weight accounting);
-* [`protocols/src/bft_wire.rs`](file:///home/werg/chronolog/protocols/src/bft_wire.rs#L349-L372) (serialize and return real `u64` validator weights and `totalWeight`, not hardcoded `1` and member count);
-* [`packages/peer-session/src/consensus-driver.ts`](file:///home/werg/chronolog/packages/peer-session/src/consensus-driver.ts#L448-L511) (replace share-count comparisons with `u128` weight threshold checks over `SettlementQC`);
-* [`packages/kernel/src/consensus-state.ts`](file:///home/werg/chronolog/packages/kernel/src/consensus-state.ts#L578-L581) (replace signer-count checks with weighted `verifySettlementQC` verification);
-* Durable `BftDecisionAnchor` serialization and crash-recovery validation (persisting weighted committee config + bitmap).
+### 2.4 Signature bytes, PQ posture and the proof-verifier registry
 
-#### Mandatory Asymmetric Weighted BFT Conformance Vector (`[4, 1, 1, 1]`)
+#### Signature-byte arithmetic (not measured transport frames)
 
-Every `BftHost`, `DomainSettlementTracker`, and `verifySettlementQC` implementation MUST pass the following asymmetric committee vector before closing `CR-7` / Phase 4:
+An ML-DSA-65 signature is **3,309 bytes** (3,312 as a CBOR `bstr`). The signature payload of an equal-weight quorum of $k = \lfloor 2n/3 \rfloor + 1$ signers is $3{,}312 \times k + \lceil n/8 \rceil$ bytes:
 
-| Committee Weights | `totalWeight` | Strict BFT Quorum (`3 * w > 2 * 7 = 14`) | Signer Subset | `signedWeight` | `3 * signedWeight > 14`? | Mandatory Result |
-| :--- | ---: | ---: | :--- | ---: | :--- | :--- |
-| `[4n, 1n, 1n, 1n]` | `7n` | `>= 5n` | Three `1`-weight validators (`{1, 2, 3}`) | `3n` | `9 > 14` (false) | **MUST REJECT (`qc:insufficient_weight`)** |
-| `[4n, 1n, 1n, 1n]` | `7n` | `>= 5n` | Single `4`-weight validator (`{0}`) | `4n` | `12 > 14` (false) | **MUST REJECT (`qc:insufficient_weight`)** |
-| `[4n, 1n, 1n, 1n]` | `7n` | `>= 5n` | One `4`-weight + one `1`-weight (`{0, 1}`) | `5n` | `15 > 14` (true) | **MUST ACCEPT** |
-| `[4n, 1n, 1n, 1n]` | `7n` | `>= 5n` | Same `{0, 1}` with non-zero bitmap pad bit (`0x13`) | `5n` | — | **MUST REJECT (`qc:nonzero_bitmap_padding`)** |
+| Validators (`n`) | Faults (`f`) | Quorum (`k`) | Signature bytes (`k * 3,312 + ⌈n/8⌉`) |
+| ---: | ---: | ---: | ---: |
+| **4** *(Minimal Core)* | 1 | 3 | 9,937 B (~9.7 KiB) |
+| **7** | 2 | 5 | 16,561 B (~16.2 KiB) |
+| **13** | 4 | 9 | 29,810 B (~29.1 KiB) |
+| 16 | 5 | 11 | 36,434 B (~35.6 KiB) |
+| 64 | 21 | 43 | 142,424 B (~139.1 KiB) |
+| 128 | 42 | 86 | 284,848 B (~278.2 KiB) |
+| 256 | 85 | 171 | 566,384 B (~553.1 KiB) |
 
-#### Explicit Separation of Raft CFT (`P0.18`)
+Under an anchor policy each signer instead adds one 3,309-byte signature per anchor statement, and one statement covers up to `MAX_ANCHOR_COVERS = 4096` facts. **Phase 4 benchmark requirement:** before closing Phase 4, measure end-to-end bytes (facts, deciding anchor statements, peer framing), ML-DSA-65 anchor verification time on Node.js, Chromium and `workerd`, and storage growth over 10,000 final-cut advances.
 
-**Raft remains ordinary majority-by-member CFT (`2 * count > n`)**—never "weighted Raft". Parameterizing `Malachite` BFT with `u64` validator weights does **not** extend to `raft-rs`; any future weighted CFT mode would require its own separate protocol specification, leader-election/log-commit proof, and qualification suite.
+#### Post-quantum posture
 
----
-
-### 2.4 Raw Signature-Byte Arithmetic vs. Measured Transport Frames & Deferred Proof Compression (`CR-8`, `§3.4`)
-
-#### Signature-Byte Arithmetic Only (Not Complete Transport Frame Measurements)
-
-Each raw ML-DSA-65 (FIPS 204) signature is **3,309 bytes** (`3,312` bytes as a CBOR `bstr` with a 3-byte length header). Because `SettlementQC` uses a `signerBitmap` rather than repeating 1,952-byte public keys, the **raw signature-payload arithmetic** for an equal-weight quorum of $k = \lfloor 2n/3 \rfloor + 1$ signers is strictly $3{,}312 \times k + \lceil n/8 \rceil$ bytes:
-
-| Validators (`n`) | Faults (`f`) | Equal-Weight Quorum (`k`) | Raw Binary CBOR Sig Bytes Only (`k * 3,312 + ⌈n/8⌉`) | Dual Rollover Raw Sig Bytes Only (`2 * k * 3,312`) | Notes on Full Transport Frames |
-| ---: | ---: | ---: | ---: | ---: | :--- |
-| **4** *(Minimal Core)* | 1 | 3 | 9,937 B (~9.7 KiB) | 19,874 B (~19.4 KiB) | Complete wire frames additionally include statement headers, batch facts, frontier hashes, committee anchors, and HTTP/WS framing — **to be measured in Phase 4**. |
-| **7** *(Phase 4)* | 2 | 5 | 16,561 B (~16.2 KiB) | 33,122 B (~32.3 KiB) | Same; Phase 4 benchmark records actual end-to-end bytes. |
-| **13** *(Phase 4)* | 4 | 9 | 29,810 B (~29.1 KiB) | 59,620 B (~58.2 KiB) | Same; Phase 4 benchmark records actual end-to-end bytes. |
-| 16 | 5 | 11 | 36,434 B (~35.6 KiB) | 72,868 B (~71.2 KiB) | Same. |
-| 64 | 21 | 43 | 142,424 B (~139.1 KiB) | 284,848 B (~278.2 KiB) | Same. |
-| 128 | 42 | 86 | 284,848 B (~278.2 KiB) | 569,696 B (~556.3 KiB) | Same. |
-| 256 | 85 | 171 | 566,384 B (~553.1 KiB) | 1,132,768 B (~1,106.2 KiB) | Fits under Chronolog's 2 MiB message budget (unlike legacy hex-JSON ~2.3 MB from Pass-1 §17, which measured hex-JSON rather than active `log-wire.ts` base64 JSON). |
-
-*Do NOT treat the raw signature-byte arithmetic above as measured end-to-end transport sizes.* **Phase 4 Benchmark Requirement:** Before closing Phase 4, the benchmark harness MUST measure complete end-to-end transport frames (statement + receipt delta + `SettlementQC` + HTTP/WS framing), ML-DSA-65 QC verification CPU time on Node.js, Chromium, and `workerd`, storage amplification over 10,000 settled heights, and full epoch-reconfiguration + crash-recovery traffic.
-
-#### Explicit Post-Quantum Posture & Small `CR-8` `ProofBackend` Interface (`§3.4`)
-
-| Role | Phases 0–4 Baseline | Phase 5+ Evolution Path |
+| Role | Phases 0–4 baseline | Phase 5+ |
 | :--- | :--- | :--- |
-| Long-lived identities & authority | ML-DSA-65 (FIPS 204), compact 32-byte `principalId` registers (`CR-3`) | Retained as root identity baseline |
-| User `TransitionIntent` auth | Raw ML-DSA-65 | Retained; optional client-side ZK in Phase 5+ |
-| Validator consensus voting | Raw ML-DSA-65 in binary CBOR `SettlementQC` (`CR-7`) | Raw votes per height + optional periodic compressed checkpoints |
-| Checkpoint & export certification | Replay closure, `chronolog-checkpoint/v3`, or `ExecutionQC` + `@chronolog/prolly` opening | Optional transparent PQ validity proof via `ProofBackend` (`CR-8`) |
-| Confidentiality / private domains | ML-KEM-768 (FIPS 203) + `hkdf-aes-256-gcm` (Key-Tagged TreeKEM) | Retained |
-| Proof-system commitments | **Not on value-bearing critical path** (small interface reserved in `PR-B`) | Pluggable `ProofBackend` qualified in Phase 5 |
+| Long-lived identities and authority | ML-DSA-65 (FIPS 204), 32-byte `principalId` | Kept |
+| User `TransitionIntent` auth | ML-DSA-65 | Kept; optional client-side zk |
+| Finality signers (notary, owners or committee) | ML-DSA-65 per hash-chained anchor statement (`chronolog/anchor/v1`); `bft-qc` evidence: `SettlementQC` | Optional periodic compressed checkpoints |
+| Checkpoint and export evidence | Replay, Chronolog checkpoints (`chronolog-log-checkpoint/v2`), deciding anchor statements; `bft-qc` evidence: execution QC | Validity proof from a registered backend |
+| Confidentiality / private domains | ML-KEM-768 (FIPS 203) + `hkdf-aes-256-gcm` (key-tagged TreeKEM) | Kept |
+| Proof-system commitments | Not on the value-bearing critical path | Further backends qualified in Phase 5 |
 
-Upstream already ships a qualified transparent STARK reference pipeline in [proofs/sequence/README.md](file:///home/werg/chronolog/proofs/sequence/README.md) ([`proofs/sequence/qualification.json`](file:///home/werg/chronolog/proofs/sequence/qualification.json)):
+Chronolog ships a qualified transparent STARK reference pipeline in [proofs/sequence/README.md](file:///home/werg/chronolog/proofs/sequence/README.md) ([`proofs/sequence/qualification.json`](file:///home/werg/chronolog/proofs/sequence/qualification.json)):
 
-| Recorded Metric (`proofs/sequence/qualification.json`) | Existing Upstream Baseline |
+| Recorded metric (`proofs/sequence/qualification.json`) | Upstream baseline |
 | :--- | ---: |
 | Authentication receipt size | 223,765 B (~218.5 KiB) |
 | Projection receipt size | 224,537 B (~219.3 KiB) |
@@ -443,328 +275,222 @@ Upstream already ships a qualified transparent STARK reference pipeline in [proo
 | Warm Cloudflare `workerd` verification | 90 ms |
 | Cold Cloudflare `workerd` verification | 239 ms |
 
-*Important distinction (`§3.4`):* A `proofs/sequence/` receipt proves a **sequence projection relation**—it is **not** a compressed committee quorum certificate, and no equivalent measured QC verification workload is assumed prior to Phase 4/5 benchmarks. Accordingly, this specification makes **no unmeasured QC-vs-STARK performance crossover claim**; Phase 5 benchmarks will measure actual `CRL` transition proving/verification and QC verification side by side on Node.js, Chromium, and `workerd`.
+A `proofs/sequence/` receipt proves a sequence projection relation. It is not a compressed quorum certificate, and this specification makes no QC-versus-STARK performance claim.
 
-During `PR-B`, `@chronolog/verify` reserves only the minimal `CR-8` interface (leaving all substantive backend qualification to Phase 5):
+#### The proof-verifier registry
+
+`LedgerProofBackendRegistry` (`packages/runtime/src/proof-backend.ts`) holds proof backends by descriptor. `register` refuses an invalid descriptor (`PROOF_BACKEND_INVALID`) or a second backend with the same id (`PROOF_BACKEND_ALREADY_REGISTERED`). `verifyValidityProofExecution(statement, receipt, pins)` checks a one-step ledger proof (`LedgerStepStatement`, whose pre and post state are tables roots; its binding's input hash, `chronolog-ledger/step-input/v2`, commits to the cut, fact, transaction and pre-state) against the verifier's own pins (`expected` descriptor, `preStateDigest`, `fuelBudget`) and returns a `validity-proven` computation fact, or `PROOF_BACKEND_UNKNOWN`, `PROOF_BACKEND_MISMATCH`, `PROOF_RELATION_MISMATCH`, `PROOF_FUEL_INVALID`, `PROOF_RECEIPT_INVALID` or `CORROBORATION_BINDING_MISMATCH`. The only backend is `createReferenceStepProofBackend` (`reference-escrow-release`, security profile `test-only-witness-reexecution`), a test-only witness re-execution of `escrow_v1` Release that must never be registered for value movement (`conformance/phase5-proof.test.ts`). Chronolog's sequence verifier is to be the first real entry; when Chronolog's registry lands in `@chronolog/verify` (Spec 00 §5.2, `CR-8`), this registry becomes a thin adapter over it. Registry entries are not yet facts in the authority domain (Spec 00 §3.1).
 
 ```ts
+export type ProofSoundnessModel =
+  | 'transparent-pq-128' | 'transparent-pq-conjectured' | 'transparent-classical-96' | 'custom-qualified'
+
 export interface ProofBackendDescriptor {
   readonly backendId: string
-  readonly securityProfile: SecurityProfile  // explicit soundness/PQ metadata; never silently promoted
-  readonly relationId: Bytes32               // exact relation proven
-  readonly verifierDigest: Bytes32           // pinned verifier artifact digest
-  readonly imageDigest: Bytes32              // pinned guest/circuit image digest
+  readonly securityProfile: string           // recorded as given; never promoted
+  readonly soundnessModel: ProofSoundnessModel
+  readonly relationId: Bytes32               // the relation proven
+  readonly verifierDigest: Bytes32           // pinned verifier artifact
+  readonly imageDigest: Bytes32              // pinned guest or circuit image
 }
 
 export interface ProofReceipt {
   readonly backendId: string
-  readonly publicJournalDigest: Bytes32      // binds exact public inputs & claimed output
-  readonly receiptDigest: Bytes32
-  readonly receiptBytes: Uint8Array
+  readonly relationId: Bytes32
+  readonly publicJournalDigest: Bytes32      // binds the public inputs and claimed output
+  readonly receiptDigest: Bytes32            // SHA-256(receiptCbor)
+  readonly receiptCbor: Uint8Array
 }
 ```
 
-#### Mandatory Cryptographic Admission Gate for Phase 5 Proof Backends
+#### Admission gate for Phase 5 proof backends
 
-1. **No silent security promotion:** Upstream [`proofs/common/README.md:25`](file:///home/werg/chronolog/proofs/common/README.md#L25) explicitly documents a soundness target lower than ML-DSA-65's security category; `ProofBackendDescriptor.securityProfile` records this honestly and NEVER silently promotes it to 128-bit PQ.
-2. **Reviewed QROM + BHT security argument required before value movement:** Before any transparent STARK/IOP backend (Plonky3, WHIR, or custom bounded `CRL` transition prover) may authorize economic value movement or cross-authority settlement, it MUST pass an independently reviewed concrete security analysis for one fixed parameter set separating:
-   * Interactive IOP soundness error,
-   * Classical non-interactive Fiat–Shamir soundness,
+1. **No silent security promotion:** [`proofs/common/README.md:25`](file:///home/werg/chronolog/proofs/common/README.md#L25) documents a soundness target below ML-DSA-65's security category. `securityProfile` and `soundnessModel` record it as is and never promote it to 128-bit PQ.
+2. **Reviewed QROM + BHT argument before value movement:** before a transparent STARK/IOP backend (Plonky3, WHIR, or a bounded `CRL` transition prover) may authorize value movement or cross-authority settlement, it needs an independently reviewed concrete security analysis for one fixed parameter set, separating:
+   * interactive IOP soundness error,
+   * classical non-interactive Fiat–Shamir soundness,
    * **Quantum Random Oracle Model (QROM)** Fiat–Shamir soundness,
-   * **Brassard–Høyer–Tapp (BHT)** quantum collision bounds on hash-based commitments ($O(2^{n/3})$ quantum collision vs. $O(2^{n/2})$ classical),
-   * Knowledge soundness, recursive composition error, and (if shielding witnesses) zero-knowledge hiding.
+   * **Brassard–Høyer–Tapp (BHT)** quantum collision bounds on hash commitments ($O(2^{n/3})$ quantum vs. $O(2^{n/2})$ classical),
+   * knowledge soundness, recursive composition error, and (if witnesses are shielded) zero-knowledge hiding.
 
 ---
 
-## 3. The Sharpest Minimal Core (Defining End-to-End Demonstration)
+## 3. The Minimal Core Demonstration
 
-The Sharpest Minimal Core validates our entire architectural thesis—**Path A (universal local-first runtime) + Path B (resource-oriented ordered selective-consensus core + directly-interpreted Lean-verified `CRL`)**—with zero premature blockchain machinery and sound end-to-end cryptographic verification.
+The Minimal Core is `examples/escrow-demo` and `examples/committee-demo`: a purchase escrow on one hostless Chronolog page log, with no blockchain machinery beyond Chronolog's own primitives.
 
-### 3.1 Exact Scope Boundary
+### 3.1 Scope
 
-| Included in the Minimal Core (Phases 0–4) | Explicitly Excluded |
+| In the demos | Not in the demos |
 | :--- | :--- |
-| Two independently governed domains (demonstrable on two sovereign logs or two isolated domains via `CR-2`) | Economic PoS, staking, inflation, or correlated slashing |
-| Domain 1 (`collab`): `'authored-crdt'` offline collaborative workspace (QuickJS-NG + SQLite-CAS) providing drafting & provenance | Native currency / EIP-1559 fee markets / storage rent |
-| Domain 2 (`escrow`): strictly **`'settled-sequence'`** resource domain executing Spec 03's 6-stage pipeline + `escrow_v1` in `crl-interpreter.wasm` | **`'causal-object'`** ownership certification (explicitly reserved & inactive past Phase 4 per Spec 02 §3.3 / Spec 03 §3.1) |
-| One `U256` fungible test resource (`TEST_USD`), restricted single-escrow `escrow_v1` (`Init \| Release \| Refund`), independent Universal Conservation Checker, & durable `OutboxRecord` in `LedgerTopicState.outboxRoot` | NFTs, generalized `DelegateCap`, allowance bond underwriting, & synchronous reentrant contract calls |
-| Fixed 4-validator ML-DSA-65 Malachite committee with post-decision binary CBOR `SettlementQC`s (`CR-7`) and `prefixProtection: 'all-certified-prefixes'` (timed takeovers excluded) | Threshold-encrypted mempools & FOCIL |
-| `@chronolog/prolly` authenticated state + immutable signed `BilateralAgreementCore` + `CertifiedExport` + `ClaimBundle` / `VerifiedClaim` / `AcceptancePolicy` (`CR-5`) | General contract compilers (dual Lean/Rust toolchains) |
-| `createLiveView` per-domain mixed-evidence UI (`evidenceForDomain`, `satisfiesDomain`) + `bindLogEffects` / `effect-release.ts` / `effect-delivery.ts` over durable `OutboxRecord` | General zkVMs, shielded pools, & optimistic bisection games |
-| Third-party offline verification by Carol (**Option A: Independent Execution Replay `R₀ → R₁ → R₂`**, preferred; or **Option B: explicit `ExecutionQC` under a dedicated `committee-attested` policy**) on Node.js, Chromium, and `workerd` | Arbitrary cross-log token bridges & Constitutional Mainnet launch configuration |
+| One hostless page log; Alice (buyer) and Bob (seller) each run a replica (`LedgerSession`) and sync peer to peer (`reconcilePeerSessions`). No host stores, relays, orders or finalizes anything. | Economic PoS, staking, inflation, slashing; fee markets, storage rent |
+| Two authored-order domains: `collab`, a plain pinned JS document topic (`DOCUMENT_SOURCE`: `append`, `set`), and `escrow`, holding the ledger program (`ledger` topic) and `chronolog/effects` (`effects` topic). | Cross-log bridges and Mainnet configuration |
+| Finality by anchors, with `slackMs: 1000`: by default the owners, `committeePolicy([alice, bob], 'all')`; a notary option, `notaryPolicy(key)`; in the committee demo, `committeePolicy(members, 'majority')` for `escrow` only. | NFTs, generalized `DelegateCap`, allowances, synchronous reentrant calls |
+| Each replica pins `declarations(...)` = `ledgerDomainDeclaration('escrow', policy)` and `authoredDomainDeclaration('collab', policy)` and refuses a log declared otherwise. | `CertifiedExport` and `ClaimBundle` in the page-log flow (§1) |
+| One fungible test resource, the restricted `escrow_v1` (`Init \| Release \| Refund`), the payout released by `chronolog/effects` in the same fact. | A mixed-evidence UI (`createLiveView`, `evidenceForDomain`: Chronolog `CR-5`, not on main) |
+| Carol's offline check of a weighted execution QC over the final state (committee demo). | A replaying offline verifier for a page log (Option A, §3.3) |
 
----
-
-### 3.2 End-to-End Architecture & Sequence
+### 3.2 Sequence
 
 ```mermaid
 sequenceDiagram
-    participant Alice as "Alice (Offline Device)"
-    participant Bob as "Bob (Offline Device)"
-    participant Collab as "Domain 1: collab (authored-crdt)"
-    participant Escrow as "Domain 2: escrow (4-val ML-DSA-65 BFT, settled-sequence)"
-    participant Sink as "External Fulfillment Sink"
-    participant Carol as "Carol (Offline 3rd-Party Verifier)"
+    participant Alice as "Alice (replica)"
+    participant Bob as "Bob (replica)"
+    participant Signers as "Anchor signers (owners, notary or committee members)"
+    participant Carol as "Carol (offline reader)"
 
-    Note over Alice,Collab: Step 1 — Offline drafting (provenance) + bilateral signed agreement core
-    Alice->>Collab: Offline edits -> converge on doc_v1 (documentDigest, documentRef)
-    Bob->>Collab: Offline edits -> converge on doc_v1
-    Alice->>Bob: Both sign immutable BilateralAgreementCore -> agreementDigest (ML-DSA-65)
+    Note over Alice,Bob: 1. Drafting in collab, concurrently, then sync
+    Alice->>Alice: append "Purchase one desk for 100 TEST_USD." (authorTime 110)
+    Bob->>Bob: append "Delivery included." (authorTime 120)
+    Alice->>Bob: reconcilePeerSessions: both hold the same document
+    Alice->>Bob: both sign agreementDigest (documentDigest of the merged text)
 
-    Note over Alice,Escrow: Step 2 — Canonical Escrow Init (Spec 03 6-stage pipeline, closedEnvironment: true)
-    Alice->>Escrow: TransitionIntent(consume O_alice, readOnly BilateralAgreementRecord, Init O_escrow)
-    Escrow->>Escrow: Malachite 3/4 ML-DSA-65 settle h_1 (CommitQC) -> 6-stage pipeline + escrow_v1(Init) -> R_1
-
-    Note over Alice,Bob: Step 3 — Per-domain mixed-evidence UI (createLiveView + AcceptancePolicy)
-    Collab-->>Bob: view.evidenceForDomain('collab') -> POLICY_DRAFT_LOCAL (doc_v1)
-    Escrow-->>Bob: view.evidenceForDomain('escrow') -> POLICY_FINAL_PREFIX (R_1, O_escrow -> agreementDigest)
-
-    Note over Bob,Escrow: Step 4 — Late offline collaborative edit leaves escrow bit-for-bit invariant
-    Bob->>Collab: Offline edit -> suffix rewind -> documentDigest' != documentDigest
-    Note right of Escrow: domainStateRoot('escrow') stays R_1; O_escrow still binds exact agreementDigest
-
-    Note over Alice,Sink: Step 5 — Authorized Release (effectiveTimeMs < deadlineMs) & durable OutboxRecord
-    Alice->>Escrow: TransitionIntent(consume O_escrow, Release -> unencumbered ownedByPrincipal(bob) O_bob)
-    Escrow->>Escrow: Malachite 3/4 ML-DSA-65 settle h_2 (CommitQC) -> 6-stage pipeline -> R_2 + OutboxRecord in outboxRoot
-    Escrow->>Sink: bindLogEffects / effect-release.ts (POLICY_SETTLED_EFFECT) -> effect-delivery.ts dispatch
-
-    Note over Escrow,Carol: Step 6 — Carol's sound offline verification (Option A Replay preferred; Option B ExecutionQC)
-    Escrow-->>Carol: Option A: pinned R_0 + batches (h_1, h_2) + CommitQCs + authority cuts + escrow_v1 AST (opt. ProofCert v2)
-    Carol->>Carol: Verify CommitQCs & authority cuts, deterministically replay R_0 -> R_1 -> R_2, verify O_bob & OutboxRecord
+    Note over Alice,Bob: 2. Fund: escrow_v1 Init at 200, provisional at once
+    Note over Alice,Bob: 3. Late edit by Bob at 230: document changes, ledger state does not
+    Note over Alice,Bob: 4. Release at 300 (or Refund at 500): one fact, transition + effects release
+    Signers->>Signers: publishAnchors rounds; windows close after slackMs
+    Note over Alice,Bob: 5. status final on every replica; finalRelease returns the release
+    Signers-->>Carol: committee demo: anchors, checkpoint, ExecutionSignable, SettlementQC
+    Carol->>Carol: verifyAttestedState: decideAnchorFinality, checkpoint root, tables root, verifySettlementQC
 ```
 
----
+### 3.3 Step by step
 
-### 3.3 Step-by-Step Protocol Trace
+#### Step 1 — Drafting and the signed agreement
 
-#### Step 1 — Offline Collaborative Drafting & Immutable Signed `BilateralAgreementCore` (`P0.12`)
-
-* Alice (`principalA`) and Bob (`principalB`) draft and revise a purchase agreement while disconnected on local devices running `LogApplicationSession` / `DomainFoldEngine` in Domain 1 (`collab`, `orderingMode: 'authored-crdt'`, `faultModel: { kind: 'none', revisable: true }`).
-* When their devices reconnect, edits merge deterministically under `(effectiveTimeMs, principalId, factId)` and converge on document revision `doc_v1` with canonical `documentDigest = SHA-256(canonicalDocV1Bytes)` and optional provenance reference `documentRef = casRef(doc_v1)`.
-* **Why `collab` does NOT export `POLICY_FOREIGN_EXPORT` prefix stability (`P0.12`):** Because `collab` is a revisable `'authored-crdt'` workspace (`stability: 'provisional'`), manufacturing prefix stability for a live CRDT document would violate Spec 01 and Spec 02. Instead, `collab` supplies collaborative drafting and optional `documentRef` provenance, while economic binding uses an **immutable bilaterally signed agreement core**:
+`openPurchase` builds the log with `createLedgerLog` (Alice creator and owner, Bob admitted as writer), opens the replicas, binds the ledger and effects programs (`LedgerSession.bind`) and the document topic. In `draftAgreement`, Alice appends a paragraph at 110 and Bob one at 120, each on their own replica; each first sees only their own draft; after sync both hold the same document in Chronolog's authored order. The agreement signs `documentDigest = SHA-256(utf8(paragraph texts joined by '\n'))`:
 
 ```ts
-/** Sole canonical owner: Spec 06 (imported by Spec 03 & Spec 04 for EscrowDatum.agreementDigest). */
 export interface BilateralAgreementCore {
-  readonly documentDigest: Bytes32          // SHA-256 of canonical agreement document doc_v1
-  readonly documentRef: CasRef | null       // Optional CAS provenance reference to doc_v1 in collab
-  readonly buyer: Bytes32                   // PrincipalId (principalA)
-  readonly seller: Bytes32                  // PrincipalId (principalB)
-  readonly arbiter: Bytes32 | null          // Optional dispute arbiter PrincipalId (e.g., principalC)
-  readonly targetLogId: Bytes32             // Exact target escrow logId (prevents cross-log/fork replay)
-  readonly targetDomainId: string           // Exact target domainId ('escrow')
-  readonly authorityHeight: U64             // Pinned authority cut for resolving buyer/seller keys
-  readonly resourceId: Bytes32              // Exact TEST_USD ResourceId (Spec 03 §1.2)
-  readonly amount: U256                     // Exact 100 TEST_USD (bstr(32) unsigned big-endian)
-  readonly deadlineMs: U64                  // Consensus effectiveTimeMs deadline for Release vs Refund
+  readonly documentDigest: Bytes32
+  readonly documentRef: CasRef | null
+  readonly buyer: Bytes32                   // PrincipalId
+  readonly seller: Bytes32                  // PrincipalId
+  readonly arbiter: Bytes32 | null
+  readonly targetLogId: Bytes32             // the escrow log (prevents cross-log and fork replay)
+  readonly targetDomainId: string           // 'escrow'
+  readonly authorityCutMs: U64              // must equal the binding config's authorityCutMs
+  readonly resourceId: Bytes32
+  readonly amount: U256
+  readonly deadlineMs: U64                  // Release before, Refund from (authored time)
 }
 
 export interface SignedBilateralAgreement {
   readonly core: BilateralAgreementCore
-  /** SHA-256("chronolog-ledger/agreement/v1" || encodeLedgerCbor(core)) (Spec 00 §2.2). */
-  readonly agreementDigest: Bytes32
-  readonly buyerSig: Uint8Array             // ML-DSA-65 signature (bstr(3309)) by buyer over agreementDigest
-  readonly sellerSig: Uint8Array            // ML-DSA-65 signature (bstr(3309)) by seller over agreementDigest
+  readonly agreementDigest: Bytes32         // SHA-256("chronolog-ledger/agreement/v1" ‖ encodeLedgerCbor(core))
+  readonly buyerSig: Uint8Array             // ML-DSA-65 over signedMessage(agreementDigest)
+  readonly sellerSig: Uint8Array
 }
 ```
 
-Both Alice and Bob sign `agreementDigest` directly with ML-DSA-65. Because `SignedBilateralAgreement` is an immutable signed artifact (verifiable against `escrow`'s pinned `authorityCut`), later edits to `collab` can never invalidate or rewrite it.
+`signedAgreement` (`packages/runtime/src/ledger-test-kit.ts`) sets `documentRef: ['cas', documentDigest]`, `arbiter: null`, `authorityCutMs: 1` (the default binding config's), `amount: 100`, `deadlineMs: 500`. Both parties sign the hex text of `agreementDigest` (Spec 00 §2.2). Later edits to `collab` cannot change the signed agreement.
 
----
+#### Step 2 — Funding (`Init`)
 
-#### Step 2 — Settled Digest-Bound Escrow Funding (`Init`) (`P0.6`, `P0.7`, `P0.12`)
+`fund` submits `escrowIntent(..., cash(0), {kind: 'Init'})` from Alice's replica at author time 200 (`commandId: 'fund-1'`). The reducer runs the kernel's six stages (`executeTransition`, Spec 03): syntax and profile (1), signatures and authority cut (2), live inputs, references and capabilities (3), conservation (4), predicates, here `escrow_v1` `Init` against the agreement carried in the transition payload (5, Spec 04), and commit (6). The escrow object is created as a `sharedByPredicate` output; the outcome is provisional at once.
 
-* Domain 2 (`escrow`) runs strictly with `orderingMode: 'settled-sequence'`, `closedEnvironment: true`, `prefixProtection: 'all-certified-prefixes'` (timed takeovers excluded), a fixed 4-validator ML-DSA-65 Malachite `SettlementContract` (`totalWeight = 4n`, quorum `>= 3n`), and the canonical `CRL` predicate **`escrow_v1`** (whose AST CAS hash is pinned and, in Phase 3+, accompanied by a `chronolog-proof-cert/v2` checked by extended `nanoda-lean4.wasm`).
-* Alice submits a signed `TransitionIntent` (constructed non-circularly from `IntentBody` per [Spec 03 §2.1](03-RESOURCES-AND-AUTHORITY.md)) to `escrow`:
-  * **`requiredSigners`:** `[principalA]`
-  * **`consumedInputs`:** `[O_alice]` (`ownership: { kind: 'ownedByPrincipal', principalId: principalA }`, `resources: [{ resourceId: TEST_USD, fungibleAmount: 100 }]`)
-  * **`readOnlyRefs`:** `[{ kind: 'object', objectRef: bilateralAgreementObj }]` (an `immutable` object carrying `SignedBilateralAgreement`, or supplied as verified immutable agreement input checked directly by `escrow_v1`)
-  * **`proposedOutputs`:**
-    * `output[0]`: `identity: { kind: 'fresh' }`, `ownership: { kind: 'sharedByPredicate', domainId: 'escrow', predicateRef: escrow_v1, paramsDigest }`, `resources: [{ resourceId: TEST_USD, fungibleAmount: 100 }]`, `capability: null`, and canonical [Spec 03 §2.4](03-RESOURCES-AND-AUTHORITY.md) **`EscrowDatum`**:
-      `{ agreementDigest, buyer: principalA, seller: principalB, arbiter: principalC, resourceId: TEST_USD, amount: 100, deadlineMs }`
-    * *(Optional `output[1]`: immutable receipt referencing `{ kind: 'outputOrdinal', index: 0 }` — resolved post-`txId` with zero circularity.)*
-  * **`redeemersByTarget`:** `[{ target: { kind: 'output', index: 0 }, redeemer: { kind: 'Init' }, fuelLimit }]` (matching the kernel-derived required init predicate for `sharedByPredicate` output `0`).
-* The 4-validator Malachite committee settles batch `h_1` (`effectiveTimeMs = T_1 < deadlineMs`), emits a post-decision binary CBOR **Commit QC** (`qcKind: 'commit'`, `settlementCommitPreimage`), and advances `InputFrontier('escrow')`.
-* Each replica folds `VerifiedSettlementBatch(h_1)` atomically through **Spec 03 §2.2's authoritative 6-stage pipeline**:
-  * **Stage 1–2:** Strict Ledger CBOR check, Phase 0–1 profile check, bounds/fuel check, `'settled-sequence'` check, exact live existence & non-consumption of `O_alice`.
-  * **Stage 3:** Resolve `principalA` (and `principalB` for the bilateral agreement) at `batch.authorityCut` (`authorityHeight`, `authorityRoot`), verify Alice's ML-DSA-65 signature over `sigPayload`.
-  * **Stage 4 (Universal Conservation Checker):** Checked `U256` conservation (`100 TEST_USD consumed === 100 TEST_USD created`, zero dust, zero mints/burns).
-  * **Stage 5 (State-Derived Predicate):** Materialize non-circular `txId` and `escrowObjectId = SHA-256("chronolog-ledger/obj/v1" || txId || uint32be(0))`; run `escrow_v1` in `Init` mode inside `crl-interpreter.wasm` under `SovereignFuelMeter`, verifying `deadlineMs > batch.effectiveTimeMs`, exact locked `(resourceId, amount)`, `buyer ∈ requiredSigners`, and **both Alice's and Bob's ML-DSA-65 signatures over `agreementDigest`**.
-  * **Stage 6 (Atomic Commit):** Update `LedgerTopicState` (`objectsRoot`, `consumedRoot`) inside `DomainHeader.topicsRoot`, yielding `ExecutionFrontier('escrow')` with `domainStateRoot = R_1`.
+#### Step 3 — A late document edit
 
----
+Bob appends a paragraph at 230. The document digest changes; the ledger state Alice reads (`alice.read()`) stays byte-for-byte the same JSON, tables root included. Escrow state depends only on ledger facts (`transition_preserves_other_domains` in Lean; `MixedDomainIsolation.tla`).
 
-#### Step 3 — Mixed-Evidence Workspace UI (`createLiveView` Per-Domain API, `CR-5`)
+#### Step 4 — Release or Refund
 
-* Consistent with [Spec 00 `CR-5`](00-CHRONOLOG-REFACTORS.md) and Pass-2 `§3.2`, the workspace UI **never** collapses mixed domains into a single `view.evidence` verdict. Instead it inspects per-domain evidence explicitly:
-  * **Document pane (`view.evidenceForDomain('collab')` / `view.satisfiesDomain('collab', POLICY_DRAFT_LOCAL, ctx)`):** Renders live collaborative document `doc_v1` with its honest `VerifiedClaim` badge (*Local / Eventual · Revisable · Current `documentDigest`*).
-  * **Escrow pane (`view.evidenceForDomain('escrow')` / `view.satisfiesDomain('escrow', POLICY_FINAL_PREFIX, ctx)`):** Renders `O_escrow` (`100 TEST_USD` locked for `principalB`, deadline `deadlineMs`), compares `BilateralAgreementCore.documentDigest === currentDocDigest` (displaying *Matches Settled Agreement*), and surfaces inspectable committee evidence (epoch, height `h_1`, 3/4 weighted ML-DSA-65 Commit QC, `domainStateRoot('escrow') = R_1`).
-* `createLiveView` re-renders whenever a domain's `VerifiedClaim` changes even if `domainStateRoot` is unchanged, never deserializes IndexedDB snapshots into verified handles, and uses a versioned bigint-safe cache codec.
+`spend` submits `{kind: 'Release', agreementSignedByBoth: true}` at 300 (before `deadlineMs`, Alice signs) or `{kind: 'Refund'}` at 500 (from the deadline on). The transition writes one effect intention with payload `{kind: 'escrow.released' | 'escrow.refunded', beneficiary, amount, …}`; the same fact carries the matching `effects` release (Spec 00 §3.2). Right after submit: `status` is `provisional`, `provisionalRelease` returns the release, `finalRelease` returns `null`.
 
----
+#### Step 5 — Finality
 
-#### Step 4 — Invariance Under Late Offline Collaborative Edits
+`settle` runs anchor rounds (`publishAnchors`, then past `slackMs`, then again) and syncs. Every replica then reports `final`; `finalRelease` returns the release; `readFinal` returns the final ledger state; Alice's and Bob's states are equal. The tests (`escrow-demo.test.ts`) also cover: provisional while one owner has not anchored; release only before and refund only from the deadline; a double spend refused sequentially and, concurrently on two replicas, converging on the earlier spend; the notary policy; a fresh replica from an owner-signed checkpoint, refusing one signed by a writer; every declaration refusal of Spec 00 §3.2; document merge and a refused edit of a missing paragraph.
 
-* Bob goes offline, edits the purchase agreement text in `collab`, and later reconnects.
-* `collab` deterministically rewinds and re-folds its `'authored-crdt'` suffix: its live document digest becomes `documentDigest' ≠ documentDigest` and `domainStateRoot('collab')` changes.
-* **Verified Invariance (`FM-5`, `TS-05`, `GV-16`):**
-  * `domainStateRoot('escrow')` remains **bit-for-bit `R_1`** (guaranteed by `CR-2` domain commitment isolation and `closedEnvironment: true`).
-  * `O_escrow` still commits the exact original `agreementDigest` (bound to `doc_v1`'s `documentDigest`).
-  * The workspace UI immediately flags the divergence: *Live draft (`documentDigest'`) differs from settled escrow agreement (`documentDigest`)*.
+#### Step 6 — Carol, offline
 
----
+**Why finality evidence, a program theorem and a state proof are not enough.** Finality evidence for the inputs, a Lean theorem for `escrow_v1` and an inclusion proof against a claimed root `R_2` do not establish that executing those inputs produced `R_2`: a prover can pair valid finality evidence with a proof against an unrelated root `R_fake`. `GV-18` (§5) requires that this is rejected. Carol needs either her own replay or an execution QC she explicitly accepts.
 
-#### Step 5 — Authorized Release (`effectiveTimeMs < deadlineMs`) & Durable Authenticated `OutboxRecord` (`P0.6`, `P0.17`)
+* **Option A — replay (`local-replay`).** Carol pins the genesis, decides the cut from the anchor statements with `decideAnchorFinality`, replays the final facts and reads the result from her own post-state. The export verifier has the hook (`ExportEnvironment.replay`, exercised by `GV-18`), but no example replays a page log offline. Phase 4.
+* **Option B — execution QC (`committee-attested`), `examples/committee-demo`.** The committee members are the `escrow` domain's anchor signers (`committeePolicy(members, 'majority')`; the anchor quorum counts members, since weighted anchors are `CR-7`). After the cut is final, each member derives an `ExecutionSignable` from its own replica (`executionSignable`: final checkpoint, `readFinal`, `decideAnchorFinality` over its anchor statements; fields as in §2.1). Members whose signable matches sign `executionAttestationPreimage` until more than two thirds of the weight has signed; `encodeQuorumCertificate` builds the QC. Carol's `verifyAttestedState(evidence, pins)` checks the subject (`evidence:subject_mismatch`), re-decides the cut (`anchor:*`, `evidence:cut_mismatch`), decodes the checkpoint and checks it is that cut's fold with the signed state root (`evidence:checkpoint_invalid`, `evidence:checkpoint_mismatch`), checks that the signed `domainStateRoot` is the tables root of the checkpoint's ledger state (`evidence:state_invalid`, `evidence:state_mismatch`), and verifies the QC (`qc:malformed`, then `verifySettlementQC`). She then reads the payout intention from the checkpoint's ledger state. The demo runs with equal weights (3 of 4 sign) and with `[4, 1, 1, 1]` (weight 5 of 7).
 
-* Upon delivery under agreement `doc_v1`, Alice (with `principalA ∈ requiredSigners`, or mutual `principalA + principalB`, or `principalC` as arbiter) submits a signed `TransitionIntent` to `escrow` with `EscrowRedeemer = { kind: 'Release', agreementSignedByBoth: true }`:
-  * **`consumedInputs`:** `[O_escrow]` (**exactly 1 consumed input**, zero additional value-bearing inputs — Phase 0–1 restricted single-escrow shape, [Spec 03 §2.4](03-RESOURCES-AND-AUTHORITY.md)).
-  * **`resourceDeltas`:** `[]` (zero mints, zero burns).
-  * **`proposedOutputs`:** `[O_bob]` (**exactly 1 proposed output**), with strictly unencumbered `ownership: { kind: 'ownedByPrincipal', principalId: principalB }` (no predicate, no `immutable`, no `sharedByPredicate`), `resources: [{ resourceId: TEST_USD, fungibleAmount: 100 }]`, `capability: null`.
-  * **`redeemersByTarget`:** `[{ target: { kind: 'input', index: 0 }, redeemer: { kind: 'Release', agreementSignedByBoth: true }, fuelLimit }]`.
-* The 4-validator Malachite committee settles batch `h_2` at `effectiveTimeMs = T_2` (`T_2 < datum.deadlineMs`) with a post-decision binary CBOR **Commit QC** (`qcKind: 'commit'`).
-* The 6-stage pipeline executes atomically:
-  * Stage 4 verifies `U256` conservation (`100 === 100`);
-  * Stage 5c executes `escrow_v1` verifying `T_2 < datum.deadlineMs` and buyer/arbiter authorization;
-  * Stage 5d enforces the restricted single-escrow shape and strictly unencumbered `ownedByPrincipal(principalB)` payout (rejecting multi-escrow double-satisfaction with `escrow:restricted_shape_violation` and encumbered beneficiary outputs with `escrow:encumbered_payout_rejected`);
-  * **Stage 6 atomically writes a deterministic, kernel-derived durable `OutboxRecord`** ([Spec 03 §1.3](03-RESOURCES-AND-AUTHORITY.md)) into **`LedgerTopicState.outboxRoot`**:
-    ```text
-    OutboxRecord {
-      effectId: SHA-256("chronolog-ledger/effect/v1" || txId || uint32be(0)),
-      txId, logId, domainId: 'escrow', settledHeight: h_2, batchIndex, effectiveTimeMs: T_2,
-      effectKind: 'escrow.released',
-      payload: encodeLedgerCbor({ escrowObjectId, agreementDigest, beneficiary: principalB, resourceId: TEST_USD, amount: 100 }),
-      payloadDigest: SHA-256("chronolog-ledger/effect-payload/v1" || payload)
-    }
-    ```
-    advancing `domainStateRoot('escrow')` to `R_2`. Because `outboxRoot` is part of `LedgerTopicState`, it survives checkpoints (`chronolog-checkpoint/v3`), stateless witnesses, and offline verification.
-* **Effect Release & Dispatch Independence (`P0.17`):** `bindLogEffects` / [`effect-release.ts`](file:///home/werg/chronolog/packages/peer-session/src/effect-release.ts#L197-L240) reads the settled durable `OutboxRecord` under **`POLICY_SETTLED_EFFECT`** and dispatches it to the external fulfillment sink via [`effect-delivery.ts`](file:///home/werg/chronolog/packages/peer-session/src/effect-delivery.ts#L139-L175) (preserving idempotency keys and uncertain-outcome retry semantics; a local crash-safe cursor alone never claims magical exactly-once external delivery). **Crucially**, local dispatch state lives strictly outside `LedgerTopicState`, `ExecutionFrontier`, and `DomainSettlementTracker`—consensus validity never depends on whether any replica has locally dispatched the webhook (`escrow` enforces `prefixProtection: 'all-certified-prefixes'` globally by contract policy).
+`verifyCertifiedExport` also accepts an execution QC, but only under a policy that explicitly allows `committee-attested` computation (`POLICY_COMMITTEE_ATTESTED`); `POLICY_FINAL_PREFIX` rejects it (`GV-18`).
 
----
+#### Verifier artifact tiers
 
-#### Step 6 — Carol's Independent Offline Verification (Sound Post-State `R₂`!) (`P0.12`)
+No offline bundle size is claimed before Phase 3–4 measurement. Benchmarks separate three tiers:
 
-##### Why Input QC + Program Theorem + Prolly Proof Alone Is Unsound
-
-An earlier draft gave Carol only an input Commit QC, a Lean `nanoda` theorem for `escrow_v1`, and a `ProllyProof` against `R_2`. That combination is **unsound**:
-
-```text
-Authenticated input order (CommitQC)
-  + Conditional program theorem (nanoda ProofCert)
-  + Membership proof relative to a claimed root R_2 (ProllyProof)
-  ─────────────────────────────────────────────────────────────────
-  DOES NOT ESTABLISH that executing inputs (h_1, h_2) produced R_2!
-```
-
-A malicious prover could substitute an unrelated state root `R_fake` containing a fabricated `O_bob`, attach a valid `ProllyProof` against `R_fake`, and pair it with valid Commit QCs for `h_1, h_2` (`GV-18` in §5 explicitly tests that Carol **rejects** this attack!).
-
-##### Two Sound Offline Verification Options for Carol
-
-To verify `R_2` soundly without network access—running the exact same Tier-1 pure JS + statically precompiled WASM verifier on **Node.js, Chromium, and Cloudflare `workerd`**—Carol uses one of two explicit, honest verification paths:
-
-* **Option A (Preferred for Minimal Core — Independent Execution Replay, `computation: 'local-replay'`):**
-  1. **Carol's pinned trust anchor:** Carol holds the independently recognized `escrow` genesis hash, initial state root `R_0`, and epoch `CommitteeConfig` (`committeeConfigHash`).
-  2. **Verification package supplied to Carol:**
-     * Signed `VerifiedSettlementBatch`es for `h_1` and `h_2` (containing the Funding `Init` and Release `TransitionIntent`s, `SignedBilateralAgreement`, and initial `O_alice` state / pre-state witness),
-     * Both post-decision binary CBOR **Commit QCs** (`qcKind: 'commit'`, `settlementCommitPreimage`) for `h_1` and `h_2`,
-     * Required `VerifiedAuthorityCut`s (resolving `principalA`, `principalB`, `principalC`, and active committee keys),
-     * `escrow_v1` canonical `CRL` AST CAS node (plus optional `chronolog-proof-cert/v2` if Carol additionally checks `escrow_v1`'s Lean theorems with `nanoda-lean4.wasm`).
-  3. **Carol's deterministic offline verification steps:**
-     * Verify `h_1` and `h_2` Commit QCs against `committeeConfigHash` (`signedWeight * 3n > totalWeight * 2n`, canonical zero-padded bitmap, `verifyMLDSA65Sync`) and chain continuity (`h_2.predecessorHash === h_1.statementHash`);
-     * Verify `VerifiedAuthorityCut` bindings;
-     * Deterministically replay `R_0 → R_1 → R_2` through Spec 03's 6-stage pipeline + `crl-interpreter.wasm` (Phase 3+; or TypeScript/Lean reference evaluator in Phase 0–2);
-     * Directly verify in the replayed post-state `R_2`: `O_escrow` is recorded in `consumedRoot`, `O_bob` (`ownedByPrincipal(principalB)`, `100 TEST_USD`) exists in `objectsRoot`, and the exact `OutboxRecord` (`effectKind: 'escrow.released'`, binding `agreementDigest`) exists in `outboxRoot`;
-     * Evaluate her `AcceptancePolicy` (e.g., `POLICY_FINAL_PREFIX`) over the resulting `VerifiedClaim` (`computation: 'local-replay'`, `stability: 'prefix'`).
-
-* **Option B (Committee Execution Attestation, `computation: 'committee-attested'`):**
-  1. **Verification package supplied to Carol:**
-     * A `CertifiedExport` (`claimType: 'escrow-released'`) whose `claimBundle` carries a post-decision binary CBOR **Execution QC** (`qcKind: 'execution'`, `executionAttestationPreimage`, binding `executedInputFrontierHash`, `executionFrontierHash`, and `domainStateRoot = R_2`), alongside `h_2`'s Commit QC (and `tipAncestry` if lagging, [Spec 02 §2.4](02-TEMPORAL-SEMANTICS.md));
-     * The complete five-level `ExportCommitmentOpening` (§1.3: `DomainHeader` → `topicProof` → `LedgerTopicState` → `ProllyProof`s over `objectsRoot` / `consumedRoot` / `outboxRoot`).
-  2. **Carol's deterministic offline verification steps:**
-     * Verify the Execution QC against `committeeConfigHash` (`verifySettlementQC`);
-     * Execute the full five-level commitment opening chain (§1.3), calling `verifyProllyProof(expectedTableRoot, proof, options)` in exact upstream argument order and checking `proof.kind === 'inclusion'` + exact `exportId` binding;
-     * Evaluate under a **dedicated `AcceptancePolicy` that explicitly permits `committee-attested` computation** (for example `POLICY_COMMITTEE_ATTESTED`). *Note:* `POLICY_FINAL_PREFIX` and `POLICY_FOREIGN_EXPORT` do **not** silently accept `committee-attested` without an explicit policy grant, preserving honest trust classification (`Spec 01`).
-
-##### Honest Verifier Artifact Size Separation (Unsupported `30–45 KB` Bundle Claim Deleted)
-
-No self-contained offline bundle size is claimed prior to Phase 3–4 end-to-end measurement. Specifications and benchmarks MUST separate three distinct artifact tiers:
-
-| Artifact Tier | Contents | Installation Cadence | Measured Reference Context |
+| Tier | Contents | Installed | Reference |
 | :--- | :--- | :--- | :--- |
-| **1. Preinstalled Verifier Runtime Assets** | `crl-interpreter.wasm`, extended `nanoda-lean4.wasm`, Tier-1 pure JS verifier bundle (`@chronolog/canonical`, `@chronolog/prolly`, `verifyMLDSA65Sync`, `verifySettlementQC`) | Installed once per verifier app / browser / Cloudflare Worker deployment (static WASM import on `workerd`). | Measured in Phase 3 cross-runtime CI. |
-| **2. Preinstalled Program Proof Packages** | Canonical `escrow_v1` `CRL` AST CAS node + Lean 4 export package referenced by `chronolog-proof-cert/v2` | Installed/cached once per deployed `CRL` program (NOT re-shipped per transaction!). | Upstream comparison fixtures (not a lower bound for `CRL`, per Pass-2 `P0.12`): `C/specs/lean/ledger-v1.export` = **1,234,093 B** (~1.23 MB), `ledger-v2.export` = **1,234,099 B**, `chronolog-core.export` = **2,343,374 B**. |
-| **3. Incremental Per-Transaction / Per-Batch Evidence** | Option A: signed `VerifiedSettlementBatch`es + Commit QCs + authority cuts/witnesses; Option B: `CertifiedExport` + `ExecutionQC` + `ExportCommitmentOpening` | Transmitted per verified settlement/export. | Raw signature-byte floor for `n = 4` (`k = 3`) is 9,937 B per QC; **complete measured transport bytes deferred to Phase 3–4 benchmarks**. |
+| **1. Verifier runtime** | `crl-interpreter.wasm`, extended `nanoda-lean4.wasm` (Phase 3), the Tier-1 JS verifier (`encodeLedgerCbor`, Chronolog's `verifyProllyProof`, `verifyMLDSA65Sync`, `decideAnchorFinality`, `verifySettlementQC`) | Once per app, browser or Worker | Phase 3 cross-runtime CI |
+| **2. Program packages** | The `escrow_v1` CRL program node and, from Phase 3, the Lean export package of its `chronolog-proof-cert/v2` | Once per deployed program | Upstream fixtures (not a lower bound for CRL): `C/specs/lean/ledger-v1.export` 1,234,093 B, `ledger-v2.export` 1,234,099 B, `chronolog-core.export` 2,343,374 B |
+| **3. Per-settlement evidence** | Option A: final facts and anchor statements; Option B: anchor statements, the checkpoint, the signable and the QC; an export: one prolly proof | Per verified settlement | One 3,309-byte signature per anchor statement; QC floor for `n = 4`, `k = 3`: 9,937 B; the committee demo reports QC, checkpoint and anchor counts without asserting them |
 
 ---
 
-## 4. Authoritative Evidence-Gated Phase 0–7 Roadmap, Formal Milestones & Deferred Non-Goals
+## 4. Evidence-Gated Phase 0–7 Roadmap, Formal Milestones and Deferred Non-Goals
 
-### 4.1 Roadmap Authority & Cross-Spec Reconciliation (`§5`)
+### 4.1 Roadmap authority
 
-**This section (§4) is the sole authoritative implementation schedule across all seven specifications (`00`–`06`).** Any earlier phase assignment in an individual companion spec is superseded by the canonical assignment below:
+**This section is the implementation schedule for specifications `00`–`06`.** It supersedes any phase assignment in a companion spec. Upstream dependencies refer to Spec 00 §5: the open asks (§5.1) and the port-branch items (§5.2).
 
-| Capability / Obligation | Earlier Conflicting Reference | Authoritative Phase (Spec 06 §4) | Upstream PR Hook (Spec 00 §5) |
-| :--- | :--- | :--- | :--- |
-| **18 Golden Conformance Vectors + Lean 4 & TS Reference Evaluators** | Scattered across Specs 00–05 | **Phase 0** (small, independently implementable exit gate) | Pre-PR-A foundation |
-| **Restricted Ordered Resource Kernel + `escrow_v1` (`U256`, single-escrow)** | Specs 03, 04 | **Phase 1** | `PR-A1` (`CR-2`, `CR-3`) |
-| **Policy Lean Proofs, `ClaimBundle`/`VerifiedClaim`/`AcceptancePolicy` Integration, Mixed Workspace, Durable Outbox, `checkpoint/v3`, `EscrowAllowance`** | Spec 01 (`01:675–717` had Phase 0) | **Phase 2** | `PR-A2` (`CR-4`, `CR-5`), `PR-A3` (`checkpoint/v3`) |
-| **Float-free `crl-interpreter.wasm`, Extended `nanoda-lean4.wasm` (`chronolog-proof-cert/v2`), & Stateless `TransitionWitness` (`verifyStep`)** | Spec 04 (`04:8,639` had Phase 0–1); Spec 05 (`05:385` had Phase 1) | **Phase 3** | `PR-B` (`CR-6` + small `CR-8` interface) |
-| **Fixed-Committee Weighted BFT (`n = 4, 7, 13` + `[4,1,1,1]`), Binary CBOR `SettlementQC` RPC, Carol Offline Verification (Option A & B), Legacy `CR-1` Retirement** | Spec 03 (`03:561` mixed Phase 1 & 4) | **Phase 4** | `PR-C` (`CR-7`), `PR-D` (`CR-1` retirement) |
-| **Substantive `CR-8` PQ `ProofBackend` Qualification & Benchmarks** | Spec 00 (`00:159` had PR-B) | **Phase 5** *(minimal interface reserved in `PR-B`; zero substantive backend work before Phase 5)* | Post-`PR-D` |
-| **Stake-Weighted Economic Consensus, Fee Markets, Prior-Height Participation Accounting, Slashing** | `docs/candidates/` | **Phase 6** | — |
-| **Mesh, Shared Sequencer, Parent-Enforced Rollups, Validiums (Path C)** | `docs/candidates/` | **Phase 7** | — |
-| **Distributed `'causal-object'` Ownership Certification, NFTs, Generalized `DelegateCap`, Allowance Bonds** | Earlier drafts | **Explicitly Deferred** *(inactive in Phases 0–4; gated by independent protocol specs & qualification suites)* | — |
-
----
-
-### 4.2 Phase 0–7 Delivery Plan, Split Upstream PR Cutover & Measurable Decision Gates (`§3.5`)
-
-Every phase produces a standalone, usable engineering artifact and advances **only** when its measurable decision gate passes. Upstream refactors (`CR-1`–`CR-8`, [Spec 00 §5](00-CHRONOLOG-REFACTORS.md)) land in reviewable, split slices synchronized with these phases:
-
-| Phase | Core Deliverables (`chronolog-ledger`) | Synchronized Upstream Slice (`/home/werg/chronolog`) | Formal Milestones | Measurable Decision Gate |
-| :--- | :--- | :--- | :--- | :--- |
-| **Phase 0 — Reference Foundation** | Independent Lean 4 (`formal/lean/`) + pure TS (`packages/core`, `packages/crl-ref`) reference evaluators for Strict Ledger CBOR, canonical hashing, frontiers, ordering modes, restricted `U256` resources, `CRL` AST/cost semantics, and `escrow_v1`; **all 18 golden conformance vectors (§5)**. | — *(foundation precedes upstream cutover)* | Spec model + 18 vectors | Independent Lean 4 and TypeScript reference evaluators produce **100% bit-identical** bytes, `txId`, roots, rejections, and release evidence across all **18 golden vectors (§5)** (including `GV-11` two-escrows-one-payout rejected, `GV-12` locked beneficiary output rejected, and `GV-18` unrelated execution root rejected). Wire tags freeze only after this gate passes. |
-| **Phase 1 — Restricted Ordered Resource Prototype** | Strictly ordered (`'settled-sequence'`) resource kernel, `U256` fungible transfers, single-level capabilities (`delegationDepth = 0`, aggregate `totalUsedInTx`), canonical `escrow_v1` (`Init \| Release \| Refund`, restricted single-escrow unencumbered payout + durable `OutboxRecord`), Universal Conservation Checker, deterministic rollback. | **`PR-A1`** (`CR-2` + `CR-3`: register hash domains, 32-byte `principalId` heads + sync hydrate/interrupt seam, typed Prolly CAS value envelopes, `ProllyMissingNodeError`, `DomainHeader`). | `FM-1` *(restricted)*, `FM-2a` *(local)*, `FM-3` *(restricted)*, `FM-4` | Zero-`sorry` Lean 4 proofs for restricted `FM-1`/`FM-2a`/`FM-3`/`FM-4`; full and sparse execution parity; `ProllyMissingNodeError` → `FoldInterruptedError` tests green. |
-| **Phase 2 — Mixed-Consensus & Policy Integration** | Collaborative `'authored-crdt'` `collab` + settled `'settled-sequence'` `escrow` on `LogApplicationSession`; per-domain `ClaimBundle`/`VerifiedClaim`/`AcceptancePolicy` + Policy Lean proofs; `createLiveView` mixed-evidence UI; `bindLogEffects` / `effect-release.ts` / `effect-delivery.ts` over durable `OutboxRecord`; `chronolog-checkpoint/v3` restore & `HISTORY_UNAVAILABLE` tests; multi-escrow payout allocation & `SettledAllowanceState` suffix reconciliation. | **`PR-A2`** (`CR-4` + `CR-5`: `VerifiedDomainInput`, batch-atomic `DomainFoldEngine`, 3 frontiers, `ClaimBundle`/`VerifiedClaim`/`AcceptancePolicy` + synced 6-file `tendriller` update) + **`PR-A3`** (`chronolog-checkpoint/v3` cutover). | `FM-1`/`FM-3` *(general)*, `FM-5`, `FM-6`, Policy & Allowance theorems | Late offline edits (`TS-05`/`GV-16`), `FoldInterruptedError` + `BatchInterruptionCursor` (`TS-10`/`GV-15`), `chronolog-checkpoint/v3` cold restores (`TS-09`/`GV-17`, preserving `log-checkpoint.test.ts` separate signature counters), and two-replica dispatch-independent recovery TLA+ (`TS-08`) all green; `tendriller` suite green via `pnpm dev:sync-downstream`. |
-| **Phase 3 — Portable WASM, Extended `nanoda` & Stateless Witnesses** | Float-free `#![no_std]` Rust **`crates/crl-interpreter/`** (`crl-interpreter.wasm`); 2-layer `TransitionWitness` (`verifyStep`, Spec 05); `chronolog-proof-cert/v2` verified by extended `nanoda-lean4.wasm` (pinned semantic env + canonical AST extraction + policy-supplied theorem propositions + allowed axiom types); static WASM CI on Node 24, Chromium, and real Cloudflare `workerd`. | **`PR-B`** (`CR-6`: `forbidFloats`, bundled interpreter registry, extended `nanoda-lean4.wasm` + `chronolog-proof-cert/v2`, plus minimal `CR-8` `ProofBackendDescriptor`/`ProofReceipt` interface only). | `FM-7` | Bit-identical execution and proof checking across Node 24, Chromium, and real `workerd`; `FM-7` 3-way differential parity (Lean 4 vs TS ref vs `crl-interpreter.wasm`) across ≥100k fuzz cases; measured `@chronolog/prolly` witness distributions (min/p50/p95/max) recorded on the 100k-object / 10k-principal workload against the Phase 3 optimization target (Pass-2 `P0.14`). |
-| **Phase 4 — Independent Fixed-Committee Settlement & Minimal Core Demo** | Fixed-committee (`n = 4, 7, 13` plus asymmetric `[4, 1, 1, 1]`) weighted ML-DSA-65 Malachite BFT on `DomainSettlementTracker`; dedicated binary CBOR `SettlementQC` RPC; scheduled dual-quorum epoch rollover + fenced economic recovery; `CertifiedExport` + destination `consumedExportsRoot`; complete **Escrow Demo** + Carol offline verifier (Option A replay + Option B `ExecutionQC`). | **`PR-C`** (`CR-7`: dedicated binary CBOR settlement RPC keeping `encodeLogWire` intact + weighted `Malachite` across `bft.rs`/`bft_wire.rs`/`consensus-driver.ts`/`consensus-state.ts`, Raft kept ordinary CFT) + **`PR-D`** (`CR-1`: complete legacy v2 retirement after all ported qualification suites pass). | `FM-2b` *(distributed BFT)*, `FM-8` *(all 8 complete)* | `[4, 1, 1, 1]` asymmetric weighted BFT gate green; fault-injection, equivocation, rollover, and two-replica recovery tests green; real end-to-end wire/CPU/storage benchmarks recorded (10k heights); Carol verifies offline across Node/Chromium/`workerd` (Option A & B, rejecting `GV-18`); `pnpm verify:all` green in `chronolog` & `tendriller`. |
-| **Phase 5 — PQ Proof Experiments (`CR-8`)** | Implement pluggable `ProofBackend` for one tiny bounded `CRL` resource transition; benchmark prover/verifier latency, receipt bytes, and memory on Node/Chromium/`workerd` vs. upstream `proofs/sequence/` baseline (~224 KB, 90–302 ms); evaluate Plonky3 / WHIR and periodic quorum compression. | Post-`PR-D` `CR-8` backend packages | Circuit soundness spec | Practical verifier latency/memory on all 3 runtimes **AND** an independently reviewed QROM + BHT concrete security argument for one fixed parameter set before authorizing value movement. |
-| **Phase 6 — Economic Consensus** | Stake-weighted epochs (activating `CR-7`'s `u64` weights & `prevHeightParticipation` accounting), fee policies, objective slashing accounting, weak-subjectivity light-client model, governed validator lifecycle. | — | Epoch & weak-subjectivity TLA+ | Independent economic + security audit and formal liveness/safety review of epoch transitions, fee separation, and weak-subjectivity bounds. |
-| **Phase 7 — Mesh, Shared Sequencer & Rollups (Path C)** | Explicit cross-domain value movement protocols, parent-enforced rollup transition verification, public batch DA obligations, unilateral exit/redemption enforcement, optional validium profiles. | — | Cross-domain conservation & exit proofs | Complete, formally stated availability, validity/dispute, and unilateral user-exit obligations verified end-to-end without trusted bridge operators. |
-
----
-
-### 4.3 The Eight Formal Milestones (`FM-1` – `FM-8`) — Restricted Phase 0–1 vs. General Phase 2+ Split (`§4.7`)
-
-Phases 0–4 target eight concrete, machine-checked theorems. To keep Phase 0–1 tractable and honest, each milestone explicitly separates its **Phase 0–1 restricted profile obligation** from its **Phase 2+ general extension**:
-
-| ID | Formal Milestone | Tooling | Phase | Phase 0–1 Restricted Obligation | Phase 2+ General Obligation |
-| :--- | :--- | :--- | :--- | :--- | :--- |
-| **`FM-1`** | **Universal conservation** | Lean 4 | Ph 1 (restr.) / Ph 2+ (gen.) | Exact checked `U256` fungible conservation `C(a) + M(a) = O(a) + B(a)` across **all** `CRL` predicates (predicate-independent), zero dust, and capability residual conservation (`delegationDepth = 0`). *(NFTs deferred.)* | Multi-escrow / allowance budget conservation, `SettledAllowanceState` reconciliation + reclaim exactness (`settledPayouts + reclaimed = originalBudget`), and future NFT 1-to-1 preservation upon NFT activation. |
-| **`FM-2`** | **Unique resource consumption** | Lean 4 + TLA+ | Ph 1 (`FM-2a`) / Ph 4 (`FM-2b`) | **`FM-2a` (Lean 4, Phase 1):** Local `'settled-sequence'` trace uniqueness — no `(ObjectId, version)` consumed twice; no `immutable` object ever consumed. | **`FM-2b` (TLA+, Phase 4):** Distributed weighted BFT `'settled-sequence'` exclusivity under `f < W/3` (`CR-7`). *(Distributed `'causal-object'` exclusivity is explicitly deferred past Phase 4 pending its 8-point qualification gate.)* |
-| **`FM-3`** | **Authorization & sound escrow allocation** | Lean 4 | Ph 1 (restr.) / Ph 2 (gen.) | State-derived `RequiredPredicates(S, tx)` bijection (zero caller-selected predicates), unified `OwnershipGuard`, aggregate `totalUsedInTx(capId)` bounds, and **restricted single-escrow `escrow_v1` soundness** (`Init` bilateral sigs, `Release` `effectiveTimeMs < deadlineMs` + 1 unencumbered `ownedByPrincipal(seller)` output + `OutboxRecord`, `Refund` `effectiveTimeMs >= deadlineMs` or seller auth; provably rejecting *two escrows one payout* and *locked beneficiary output*). | General multi-escrow composition via injective output assignment / aggregated unencumbered `PayoutObligation` inequality (`Spec 03 §2.4`), plus closed vs. local `AcceptancePolicy` soundness and monotonic positive policy fragment (`Spec 01`). |
-| **`FM-4`** | **Deterministic rejection, rollback & fault isolation** | Lean 4 | Ph 1 | Pure total 6-stage `step` with canonical rejection precedence: every `.err code` leaves `LedgerTopicState` bit-for-bit unchanged; missing CAS/Prolly nodes raise `FoldInterruptedError` strictly outside `step` and never produce `.err code`. | Exact mid-batch interruption/resume equivalence (`BatchInterruptionCursor`, `TS-10`/`GV-15`) preserving cumulative `statementFuelUsed`. |
-| **`FM-5`** | **Prefix stability & dispatch-independent recovery** | TLA+ + Lean 4 | Ph 2 | *(Single-domain `'settled-sequence'` prefix stability proved in Phase 1.)* | Mixed-domain non-interference (`collab` rewind never alters `escrow`, `TS-05`/`GV-16`) + **two-replica dispatch-independent recovery** (`TwoReplicaRecoveryAndPrefixSafety.tla`, `P0.17`: `prefixProtection: 'all-certified-prefixes'` excludes timed takeovers and protects all certified prefixes regardless of local webhook dispatch history). |
-| **`FM-6`** | **Checkpoint continuation equivalence** | Lean 4 | Ph 2 | — | Installing verified `chronolog-checkpoint/v3` at height `h` and folding tail `(h, h']` yields bit-identical `ExecutionFrontier` as replaying from genesis (`TS-09`/`GV-17`), with honest `checkpoint-trusted` / `continuation-complete` classification. |
-| **`FM-7`** | **3-way execution equivalence** | Lean 4 + Differential CI | Ph 3 | *(2-way Lean 4 ↔ TS reference parity on 18 vectors in Phase 0.)* | `crates/crl-interpreter` (`crl-interpreter.wasm` on Node 24, Chromium, `workerd`) and `@chronolog-ledger/crl-ref` match Lean 4 `CRL.evalProgram` and exact cumulative cost semantics on all golden vectors + ≥100k fuzz cases; extended `nanoda-lean4.wasm` verifies pinned semantics + extracted AST + policy-supplied propositions. |
-| **`FM-8`** | **Fork non-redemption & migration continuity** | Lean 4 | Ph 4 *(core theorem in Ph 2)* | — | Unrestricted fork (`branchId ≠ parentId`) never satisfies a parent `RedemptionAuthority` policy without a verified `MigrationDirective` transferring recognition at `cutoffFrontier` while preserving `carriedConsumedRoot`, `carriedConsumedExportsRoot`, open escrows, allowances, and `carriedOutboxRoot`. |
-
----
-
-### 4.4 Explicit Non-Goals (Intentionally Deferred to `docs/candidates/`)
-
-Everything below is **explicitly excluded** from Phases 0–4 and preserved as candidate research in [`docs/candidates/`](../candidates/README.md) until its listed prerequisite gate passes:
-
-| Deferred Feature | Archived Candidate Spec | Prerequisite Gate Before Reconsidering |
+| Capability / obligation | Phase | Upstream dependency (Spec 00 §5) |
 | :--- | :--- | :--- |
-| Five parallel implementation tracks | `docs/candidates/00-ARCHITECTURE.md` | Replaced permanently by sequential evidence-gated Phases 0–7. |
-| Distributed `'causal-object'` ownership certification | Spec 02 §3.3 / Spec 03 §3.1 | Dedicated protocol spec + 8-point distributed safety/liveness qualification gate (conflict footprints, cross-lane exclusion, split-vote progress, epoch lock transfer, confluent metadata). |
-| Non-fungible tokens (`non-fungible`), generalized `DelegateCap`, & allowance bond underwriting | Spec 03 §1.2, §1.5, §3.3 | Formal attenuation lattice (for `DelegateCap`), shared depletion/priority accounting (for bonds), and dedicated post-Phase-1 profile activation. |
-| Weighted Raft CFT | — | Ordinary majority-by-member Raft CFT retained; weighted CFT requires its own separate specification & proof. |
+| **11 golden conformance vectors + Lean 4 and TS reference evaluators** | **Phase 0** | — |
+| **Restricted ordered resource kernel + `escrow_v1` (`U256`, single escrow)** | **Phase 1** | `CR-3` (modelled in the ledger until it lands) |
+| **Policy Lean proofs, `ClaimBundle`/`VerifiedClaim`/`AcceptancePolicy`, effects through `chronolog/effects`, Chronolog checkpoints, mixed-evidence UI** | **Phase 2** | `CR-5`; asks 2, 3, 9 |
+| **`crl-interpreter.wasm` called from the economic reducer, extended `nanoda-lean4.wasm` (`chronolog-proof-cert/v2`), stateless `TransitionWitness` (`verifyStep`)** | **Phase 3** | `CR-6`, `CR-8`; asks 4, 6 |
+| **Fixed committee anchor policy (`n = 4, 7, 13`), `bft-qc` offline evidence with the `[4,1,1,1]` vector, Carol offline verification (Options A and B), exports in the page-log flow** | **Phase 4** | `CR-7` for weighted anchors |
+| **Substantive proof-backend qualification and benchmarks** | **Phase 5** | `CR-8` |
+| **Domains on the `settled-sequence` lane (`bft-qc`, `sequencer` verifiers)** | After upstream ships the lane | ask 5 |
+| **Stake-weighted economic consensus, fee markets, slashing** | **Phase 6** | — |
+| **Mesh, shared sequencer, parent-enforced rollups, validiums (Path C)** | **Phase 7** | — |
+| **NFTs, generalized `DelegateCap`, allowances** | **Deferred** *(gated by their own protocol specs and qualification suites)* | — |
+
+**What exists at HEAD:**
+
+* Phase 0: the Lean model and oracle (`formal/lean`) and the TS evaluators (`packages/core`, `packages/crl-ref`, `packages/ledger-program`) agree on the 11 golden vectors (§5), tables roots included (`Prolly.lean` computes the prolly root; `conformance/prolly-parity.test.ts` pins Node against the `chronolog:prolly` builtin).
+* Phase 1: the kernel (`executeTransition`) with `escrow_v1`, conservation and staged rejections, on a page log through `LedgerSession`.
+* Phase 2: `ClaimBundle` / `AcceptancePolicy` evaluation (`evidence.ts`); payouts through `chronolog/effects` in the same fact; Chronolog checkpoint export and install (`installLedgerCheckpoint`). No mixed-evidence UI.
+* Phase 3: `crates/crl-interpreter` and its wasm build, called through `chronolog:wasm` when the binding config says `predicates: 'wasm'` (page-log bindings use `'reference'`, ask 6); three-way transition parity Lean / reference / wasm on the vectors (`conformance/transition-parity.test.ts`, `conformance/arbiter-release-cap.test.ts`); `TransitionWitness` and `verifyStep` (`packages/runtime/src/witness.ts`, `conformance/witness.test.ts`). No `nanoda` checker and no fuzz campaign.
+* Phase 4: a fixed committee anchor policy with `n = 4` and offline QC evidence with `[4, 1, 1, 1]` (`examples/committee-demo`); `verifyCertifiedExport` as evidence only, over Chronolog finality certificates (`verifyFinalCuts`, `conformance/finality-certificate.test.ts`); consumed-export markers in the kernel.
+* Phase 5: `LedgerProofBackendRegistry` with a test-only backend (`conformance/phase5-proof.test.ts`).
+* TLA+: `formal/tla/MixedDomainIsolation.tla` (escrow facts pin an authority cut: `CutPinnedAuthoritySafety`, `DocumentBinding`, `CollabRewindZeroImpactOnResources`) and `formal/tla/AnchorConsumption.tla` (weighted-anchor consumption).
+
+### 4.2 Phase 0–7 delivery plan and decision gates
+
+| Phase | Ledger deliverables | Upstream | Formal milestones | Decision gate |
+| :--- | :--- | :--- | :--- | :--- |
+| **Phase 0 — Reference Foundation** | Lean 4 (`formal/lean/`) and TS (`packages/core`, `packages/crl-ref`, `packages/ledger-program`) reference evaluators for the ledger CBOR profile, hashing, restricted `U256` resources, `CRL` AST and cost semantics, and `escrow_v1`; **all 11 golden vectors (§5)**. | — | Spec model + 11 vectors | Lean and TypeScript give **bit-identical** bytes, `txId`, tables roots, rejections and payout effects on every golden vector, including `GV-11` (two escrows, one payout), `GV-12` (locked beneficiary output) and `GV-18` (unrelated execution root). Wire tags freeze only after this gate. |
+| **Phase 1 — Restricted Ordered Resource Prototype** | Resource kernel on an authored-order page-log domain; `U256` fungible transfers; single-level capabilities (`delegationDepth = 0`); `escrow_v1` (`Init \| Release \| Refund`, restricted single-escrow unencumbered payout); Universal Conservation Checker; a refused transition leaves the state unchanged. | `CR-3` | `FM-1` *(restricted)*, `FM-2a`, `FM-3` *(restricted)*, `FM-4` | Zero-`sorry` Lean proofs for restricted `FM-1`/`FM-2a`/`FM-3`/`FM-4`; full and witness-based (`verifyStep`) execution parity; host faults raise `HostFaultError`, never a rejection code. |
+| **Phase 2 — Mixed Domains & Policy Integration** | `collab` and `escrow` as authored-order domains of one page log; the economic reducer as a pinned QuickJS module (`packages/ledger-program`); `ClaimBundle`/`VerifiedClaim`/`AcceptancePolicy` + policy Lean proofs; a mixed-evidence UI once `CR-5` lands; effects through `chronolog/effects`; Chronolog checkpoint restore; multi-escrow payout allocation. | `CR-5`; asks 2, 3, 9 | `FM-1`/`FM-3` *(general)*, `FM-5`, `FM-6`, policy theorems | Late offline edits leave the escrow unchanged (`examples/escrow-demo`), checkpoint install from an owner-signed claim, and `MixedDomainIsolation.tla` green; `tendriller` suite green. |
+| **Phase 3 — Portable WASM, Extended `nanoda` & Stateless Witnesses** | Float-free `#![no_std]` Rust `crates/crl-interpreter/` (`crl-interpreter.wasm`) called by the economic reducer through `chronolog:wasm`; `TransitionWitness` (the CAS nodes a transition reads plus its predicate programs; `verifyStep` seeds a memory CAS, re-runs the kernel from the pre-root and compares the post-root; a missing node is `WITNESS_INCOMPLETE`; Spec 05); `chronolog-proof-cert/v2` checked by extended `nanoda-lean4.wasm`; static WASM CI on Node 24, Chromium and `workerd`. | `CR-6`, `CR-8`; asks 4, 6 | `FM-7` | Bit-identical execution and proof checking across Node 24, Chromium and `workerd`; `FM-7` three-way parity (Lean 4, TS reference, `crl-interpreter.wasm`) on ≥100k fuzz cases; measured witness distributions (min/p50/p95/max) on the 100k-object / 10k-principal workload. |
+| **Phase 4 — Fixed Committee & Minimal Core Demo** | Fixed ML-DSA-65 committee anchor policy (`n = 4, 7, 13`) for `escrow`; `bft-qc` evidence (`SettlementQC`, execution QC) checked offline, with the `[4, 1, 1, 1]` vector; `CertifiedExport` admitted in the page-log flow with consumed markers; the escrow and committee demos and Carol's offline verifier (Options A and B). | `CR-7` | `FM-2b`, `FM-8` *(all 8 complete)* | `[4, 1, 1, 1]` green for `verifySettlementQC` (and for `decideDomain` once `CR-7` lands); fault-injection and equivocation tests green; wire, CPU and storage benchmarks over 10k final-cut advances recorded; Carol verifies offline on Node, Chromium and `workerd` (Options A and B, rejecting `GV-18`); `pnpm test` green here and the `chronolog` and `tendriller` suites green. |
+| **Phase 5 — PQ Proof Experiments (`CR-8`)** | Register a real backend for one bounded `CRL` resource transition; benchmark prover/verifier latency, receipt bytes and memory on Node, Chromium and `workerd` against the `proofs/sequence/` baseline (~224 KB, 90–302 ms); evaluate Plonky3 / WHIR and periodic quorum compression. | `CR-8` | Circuit soundness spec | Practical verifier latency and memory on all 3 runtimes **and** an independently reviewed QROM + BHT security argument for one fixed parameter set before value movement. |
+| **Phase 6 — Economic Consensus** | Stake-weighted validator sets (`CR-7` weights), fee policies, objective slashing accounting, weak-subjectivity light-client model, governed validator changes (requires declaration rotation, Spec 00 §3.1). | ask 5 | Validator-change and weak-subjectivity TLA+ | Independent economic and security audit and formal safety/liveness review of validator changes, fee separation and weak-subjectivity bounds. |
+| **Phase 7 — Mesh, Shared Sequencer & Rollups (Path C)** | Cross-domain value movement protocols, parent-enforced rollup transition verification, public batch DA obligations, unilateral exit/redemption enforcement, optional validium profiles. | — | Cross-domain conservation and exit proofs | Formally stated availability, validity/dispute and unilateral exit obligations verified end to end without trusted bridge operators. |
+
+### 4.3 The eight formal milestones (`FM-1` – `FM-8`)
+
+| ID | Formal milestone | Tooling | Phase | Phase 0–1 restricted obligation | Phase 2+ general obligation |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **`FM-1`** | **Universal conservation** | Lean 4 | Ph 1 / Ph 2+ | Exact checked `U256` fungible conservation `C(a) + M(a) = O(a) + B(a)` across **all** `CRL` predicates, zero dust, and capability residual conservation (`delegationDepth = 0`). | Multi-escrow conservation, and NFT 1-to-1 preservation once NFTs activate. |
+| **`FM-2`** | **Unique resource consumption** | Lean 4 + TLA+ | Ph 1 (`FM-2a`) / Ph 4 (`FM-2b`) | **`FM-2a`:** no `(ObjectId, version)` consumed twice in a domain's accepted transitions; no `immutable` object consumed. | **`FM-2b`:** exclusivity under the domain's finality verifier: anchor quorums with `2q > W + f` (`AnchorFinality.tla` upstream; `formal/tla/AnchorConsumption.tla` for weighted anchors once `CR-7` lands), and `bft-qc` with `f < W/3` once the `settled-sequence` lane exists. |
+| **`FM-3`** | **Authorization & sound escrow allocation** | Lean 4 | Ph 1 / Ph 2 | State-derived required predicates (no caller-selected predicates), unified `OwnershipGuard`, aggregate capability bounds, and **restricted single-escrow `escrow_v1` soundness** (`Init` bilateral signatures, `Release` before `deadlineMs` with one unencumbered `ownedByPrincipal(seller)` output, `Refund` from `deadlineMs` or with seller authorization; rejecting *two escrows one payout* and *locked beneficiary output*). | General multi-escrow composition (Spec 03 §2.4), plus closed vs. local `AcceptancePolicy` soundness (Spec 01). |
+| **`FM-4`** | **Deterministic rejection & fault isolation** | Lean 4 | Ph 1 | A pure total staged `step` with canonical rejection precedence: every rejection leaves the ledger state unchanged; missing content is a fault outside `step` and never a rejection code. | — |
+| **`FM-5`** | **Prefix stability & mixed-domain non-interference** | TLA+ + Lean 4 | Ph 2 | *(Single-domain final-cut stability in Phase 1.)* | `collab` edits never alter `escrow` (`MixedDomainIsolation.tla`; `transition_preserves_other_domains` in Lean). Effect release reads only final state. |
+| **`FM-6`** | **Checkpoint continuation equivalence** | Lean 4 | Ph 2 | — | Installing a verified Chronolog checkpoint at final cut `T` and folding the tail gives the same ledger state as replay from genesis, classified `checkpoint-trusted` / `continuation-complete`. |
+| **`FM-7`** | **3-way execution equivalence** | Lean 4 + differential CI | Ph 3 | *(Lean 4 ↔ TS parity on the golden vectors in Phase 0.)* | `crates/crl-interpreter` (`crl-interpreter.wasm` on Node 24, Chromium, `workerd`) and `@chronolog-ledger/crl-ref` match Lean 4 `CRL.evalProgram` and exact cumulative cost on all golden vectors + ≥100k fuzz cases; extended `nanoda-lean4.wasm` verifies pinned semantics, the extracted AST and policy-supplied propositions. |
+| **`FM-8`** | **Fork non-redemption & migration continuity** | Lean 4 | Ph 4 *(core theorem in Ph 2)* | — | An unrestricted fork (`branchId ≠ parentId`) never satisfies a parent `RedemptionAuthority` policy without a verified migration directive (Spec 03 §4.3) that carries consumed objects, consumed exports and open escrows. |
+
+### 4.4 Explicit non-goals (deferred to `docs/candidates/`)
+
+Everything below is excluded from Phases 0–4 and kept as candidate research in [`docs/candidates/`](../candidates/README.md) until its gate passes:
+
+| Deferred feature | Candidate spec | Gate before reconsidering |
+| :--- | :--- | :--- |
+| Five parallel implementation tracks | `docs/candidates/00-ARCHITECTURE.md` | Replaced by sequential evidence-gated Phases 0–7. |
+| Non-fungible tokens, generalized `DelegateCap`, allowances and allowance bonds | Spec 03 | Formal attenuation lattice (for `DelegateCap`), shared depletion/priority accounting (for bonds), and a dedicated profile activation. |
+| Crash-fault (Raft-style) finality verifier | — | Its own specification, proof and qualification suite. |
 | Economic PoS, native tokenomics, & automatic correlated slashing | `03-CONSENSUS-AND-CENSORSHIP.md`, `06-MAINNET-AND-DX.md` | Phase 4 fixed-committee qualification + Phase 6 economic audit. |
 | EIP-1559 fee markets & state storage rent | `02-LEDGER-VM.md`, `06-MAINNET-AND-DX.md` | Phase 6 economic consensus design. |
-| FOCIL (inclusion-list consensus) | `03-CONSENSUS-AND-CENSORSHIP.md` | Phase 4 + independent liveness & accountability proof under Tendermint rounds. |
+| FOCIL (inclusion-list consensus) | `03-CONSENSUS-AND-CENSORSHIP.md` | Phase 4 + independent liveness & accountability proof under the domain's finality verifier. |
 | Threshold-encrypted mempools | `03-CONSENSUS-AND-CENSORSHIP.md` | Phase 4 + separate confidential reveal/execution frontier specification. |
-| Dual Lean + Rust contract compilers & synchronous reentrant VM | `01-TOTAL-CONTRACTS.md`, `02-LEDGER-VM.md` | Superseded for the core by directly interpreted `CRL`; optional Rust-to-`CRL` frontend only post-Phase 4. |
+| Dual Lean + Rust contract compilers & synchronous reentrant VM | `01-TOTAL-CONTRACTS.md`, `02-LEDGER-VM.md` | Superseded for the core by directly interpreted `CRL`; optional Rust-to-`CRL` frontend only after Phase 4. |
 | General-purpose RISC-V zkVM & three production STARK circuits | `05-PQ-ZK-LAYER.md` | Phase 5 bounded `CRL` transition benchmarks + reviewed QROM/BHT security argument. |
 | Optimistic bisection fraud-proof games & erasure-coded DA sampling | `04-MESH-L2-BRIDGES.md` | Phase 4 bounded transition language + Phase 7 full public-DA rollup baseline. |
 | Arbitrary cross-log asset routing & shielded privacy pools | `04-MESH-L2-BRIDGES.md`, `05-PQ-ZK-LAYER.md` | Phase 5 zero-knowledge hiding proofs + Phase 7 parent-enforced exit rules. |
@@ -772,101 +498,74 @@ Everything below is **explicitly excluded** from Phases 0–4 and preserved as c
 
 ---
 
-## 5. Phase 0 Golden Conformance Vectors (Mandatory 18-Vector Suite)
+## 5. Phase 0 Golden Conformance Vectors (11 Vectors)
 
-No wire tag, CBOR schema, preimage tag, or opcode numbering across Specs `00`–`06` freezes until **both independent Phase 0 reference evaluators** (Lean 4 in `formal/lean/` and pure TypeScript in `packages/core` + `packages/crl-ref`, joined in Phase 3 by `crates/crl-interpreter` on Node 24, Chromium, and `workerd`) produce **bit-identical** canonical bytes, digests, frontiers, outcomes, and rejection codes on all **18 mandatory golden vectors**:
+No wire tag, CBOR schema, preimage tag or opcode numbering in Specs `00`–`06` freezes until the Lean 4 evaluator (`formal/lean/`, `lake exe crl-oracle all-vectors`) and the TypeScript evaluators give **bit-identical** bytes, digests, outcomes and rejection codes on all **11 golden vectors** (`conformance/golden-vectors.test.ts`). Vector IDs are stable; a deleted vector's ID is not reused (`GV-03`, `GV-04`, `GV-05`, `GV-14`, `GV-15`, `GV-16`, `GV-17` are deleted). From `GV-07` on, every transition vector also compares the ledger's tables root (§2.2 of Spec 00) with the one Lean computes: after the transition, and before it where the vector names a pre-state.
 
-| ID | Golden Vector | Scenario / Input | Mandatory Required Behavior |
+| ID | Golden vector | Scenario | Required behavior (equal to the Lean oracle) |
 | :--- | :--- | :--- | :--- |
-| **`GV-01`** | **Principal derivation** | Fixed 1,952-byte ML-DSA-65 public key | Exact expected 32-byte digest `SHA-256("chronolog/principal/v1" \|\| pubKey[1952])` (`bstr(32)`). |
-| **`GV-02`** | **Canonical transaction** | Non-circular `IntentBody` with `requiredSigners`, `ProposedIdentity`, `outputOrdinal` ref, and `U256` `bstr(32)` amounts | Identical Strict Ledger CBOR bytes, identical `txId`, identical `sigPayload`, and identical post-hash materialized output `ObjectId`s (float/non-canonical CBOR rejected). |
-| **`GV-03`** | **Authored tie** | Two `'authored-crdt'` facts with identical `effectiveTimeMs` and distinct authors/IDs | Identical deterministic ordering `(effectiveTimeMs, principalId, factId)` across all evaluators. |
-| **`GV-04`** | **Settled permutation** | `'settled-sequence'` batch `[F_later (authorTime=500), F_earlier (authorTime=100)]` + permuted copy `[F_earlier, F_later]` | Exact committed `(height, batchIndex)` execution order (`F_later` strictly before `F_earlier`, zero chronological re-sort); permuted batch fails `inputCommitment`. |
-| **`GV-05`** | **Late authored transfer** | Valid transfer authored offline at `authorTime = 100n`, settled at `h = 2n` (`batch.effectiveTimeMs = 300n`) after `h = 1n` (`200n`) | Accepted (never dropped for early `authorTime`); committed `batch.effectiveTimeMs = 300n` governs acceptance and deadlines. |
-| **`GV-06`** | **Authority revocation** | Batch `h = 1n` links `authorityCut@1n` (Alice authorized); Alice revoked at `authorityCut@2n`; batch `h = 2n` links `authorityCut@2n` | `h = 1n` stays accepted on replay (mismatched `authorityRoot` fails `AUTHORITY_EXECUTION_ROOT_MISMATCH`; retroactive withdrawal rejected); `h = 2n` deterministically rejects Alice. |
-| **`GV-07`** | **Valid transfer** | Transfer consuming `ownedByPrincipal(alice)` `100 TEST_USD` creating `ownedByPrincipal(bob)` `70` + `ownedByPrincipal(alice)` `30` | Exact checked `U256` conservation (`100 === 70 + 30`), exact post-hash fresh/successor `ObjectId`s and versions, updated `objectsRoot` & `consumedRoot`. |
-| **`GV-08`** | **Duplicate consumption** | Second `TransitionIntent` attempting to consume an `(objectId, version)` already present in `consumedRoot` | Deterministic rejection (`object:already_consumed`) with bit-identical pre/post `LedgerTopicState` (zero mutation). |
-| **`GV-09`** | **Escrow initialization** | Funding `TransitionIntent` creating `sharedByPredicate('escrow', escrow_v1)` with `EscrowRedeemer.Init` and `SignedBilateralAgreement` | Verifies both Alice & Bob ML-DSA-65 signatures over `agreementDigest`, `deadlineMs > effectiveTimeMs`, exact locked `(TEST_USD, 100)`, and commits `O_escrow` under `objectsRoot`. |
-| **`GV-10`** | **Authorized release** | `EscrowRedeemer.Release` with buyer/arbiter signature at `effectiveTimeMs < deadlineMs` creating 1 unencumbered `ownedByPrincipal(bob)` `100 TEST_USD` output | Accepted: `O_escrow` consumed, exact `O_bob` (`ownedByPrincipal(bob)`) created, and deterministic `OutboxRecord` (`effectKind: 'escrow.released'`) committed into `LedgerTopicState.outboxRoot`. |
-| **`GV-11`** | **Two escrows, one payout → Rejected** | Double-satisfaction intent consuming two `100 TEST_USD` escrows payable to Bob while creating one `100 TEST_USD` output to Bob + `100 TEST_USD` to attacker (`P0.6`) | **Deterministically rejected** (`escrow:restricted_shape_violation` in Phase 0–1 restricted profile; `allocation:insufficient_unencumbered_payout` in general Phase 2+ composition) with zero state mutation. |
-| **`GV-12`** | **Locked beneficiary output → Rejected** | `Release` (or `Refund`) paying `100 TEST_USD` into a predicate-encumbered (`ownedByPredicate` / `sharedByPredicate`) or `immutable` output instead of `ownedByPrincipal(beneficiary)` (`P0.6`) | **Deterministically rejected** (`escrow:encumbered_payout_rejected`) with zero state mutation. |
-| **`GV-13`** | **Timeout refund** | Boundary test at `effectiveTimeMs = deadlineMs - 1n`, `deadlineMs`, and `deadlineMs + 1n` | At `effectiveTimeMs === deadlineMs`: `Release` rejected (`effectiveTimeMs < deadlineMs` strictly required) and `Refund` accepted (`effectiveTimeMs >= deadlineMs`), paying `ownedByPrincipal(buyer)` + `OutboxRecord`; at `deadlineMs - 1n` without seller auth: `Refund` rejected. |
-| **`GV-14`** | **Missing CAS dependency** | Folding a valid transition when a required CAS or `@chronolog/prolly` node is absent from local store | Raises structured `FoldInterruptedError` (`reason: 'missing-content'`, exact missing hash) with **zero committed transition** and **never** a deterministic rejection. |
-| **`GV-15`** | **Mid-batch interruption** | 6-fact settled batch under tight `perStatementMaxFuel` interrupted by missing CAS/Prolly node at `batchOffset = 3`, then hydrated and resumed via `BatchInterruptionCursor` | Facts `0..2` staged, `3..5` uncommitted, `settledHeight` unchanged during fault; after resume, bit-identical `DomainHeader`, `ExecutionFrontier`, and cumulative `statementFuelUsed` vs. uninterrupted fold. |
-| **`GV-16`** | **Late collaborative edit** | Multi-domain log (`collab` `'authored-crdt'` + `escrow` `'settled-sequence'`); backdated offline edit rewinds `collab` after `escrow` funded `O_escrow` bound to `agreementDigest` | `domainStateRoot('collab')` changes while `domainStateRoot('escrow')`, `ExecutionFrontier('escrow')`, and `O_escrow.datum.agreementDigest` remain bit-for-bit unchanged. |
-| **`GV-17`** | **Checkpoint continuation** | Export `chronolog-checkpoint/v3` at settled height `h`, cold-boot reader from checkpoint, and fold tail `(h, h']` | Bit-identical completed `ExecutionFrontier` (`domainStateRoot`, `inputFrontierHash`, `statementFuelUsed`) compared to full replay from genesis, while preserving `checkpoint-trusted` classification. |
-| **`GV-18`** | **Unrelated execution root → Offline verification rejected** | Carol receives valid `h_1`/`h_2` Commit QCs + valid `ProllyProof` against a fabricated/unrelated `domainStateRoot = R_fake` (no matching replay and no valid `ExecutionQC` under a `committee-attested` policy) (`P0.12`) | **Offline verification deterministically rejected** (`export:unauthenticated_execution_root` / `claim:execution_unverified`) across all verifiers. |
+| **`GV-01`** | **Principal derivation** | The fixture ML-DSA-65 public key of Alice | The 32-byte `SHA-256("chronolog/principal/v1" ‖ pubKey[1952])`. |
+| **`GV-02`** | **Canonical transaction** | A transfer of Alice's 100 `TEST_USD`: a fresh 70 to Bob, a successor 30 to Alice, and an immutable receipt whose datum names `outputOrdinal` 0 | Identical `IntentBody` CBOR, `txId`, `sigPayload`, materialized `ObjectId`s and versions. |
+| **`GV-06`** | **Authority cut and revocation** | The GV-07 transfer pinned to a first authority cut; then a spend of Alice's successor pinned to a later cut, where Alice's key is withdrawn | First accepted; second refused at stage 2 with `auth:unknown_principal`. Neighbours (TS only): with the key present, accepted; with Alice in the binding's `revokedPrincipals`, `auth:revoked`; naming the first cut while the binding is at the later one, `auth:authority_cut_mismatch`. |
+| **`GV-07`** | **Valid transfer** | 100 `TEST_USD` of Alice's to 70 for Bob (fresh) and 30 for Alice (successor) | Accepted with the same statement fuel and tables root, `dc6c24b48f898c7b01745fa5a9caa81db06591511e26eb9c16cd7c1d6b47ddee`. |
+| **`GV-08`** | **Duplicate consumption** | The same transfer again | `object:already_consumed`; the state object is unchanged and the tables root equals GV-07's. |
+| **`GV-09`** | **Escrow initialization** | Funding 100 `TEST_USD` into `sharedByPredicate(escrow_v1)` with `Init` and a signed agreement (deadline 500) | Accepted; identical `txId`, escrow `ObjectId`, `agreementDigest` and tables root. |
+| **`GV-10`** | **Authorized release** | `Release` at effective time 300 < 500 to an unencumbered `ownedByPrincipal(bob)` output | Accepted with one effect intention, topic `escrow.released`, payload naming Bob and amount `100`. |
+| **`GV-11`** | **Two escrows, one payout** | One transition spending two 100 `TEST_USD` escrows payable to Bob, with one 100 output to Bob and one 100 output to another principal | `escrow:restricted_shape_violation`. |
+| **`GV-12`** | **Locked beneficiary output** | `Release` paying into `ownedByPredicate`, the escrow's `sharedByPredicate` guard, or `immutable` | `escrow:encumbered_payout_rejected` for each. |
+| **`GV-13`** | **Deadline boundary** | `Release` and `Refund` at 499, 500 and 501 with deadline 500 | 499: Release accepted, Refund `escrow:refund_unauthorized_or_early`; 500 and 501: Release `escrow:expired`, Refund accepted. |
+| **`GV-18`** | **Unrelated execution root** | A `CertifiedExport` whose state proof is against a forged tables root (`domainStateRoot`), with valid `bft-qc` commit QCs over a final cut that a Chronolog finality certificate from a hostless log states (`conformance/finality-fixture.ts`) | `verifyCertifiedExport` rejects it with `export:unauthenticated_execution_root` without replay or execution QC, and also with replay. The authentic export is accepted with replay (`local-replay`) and rejected without; with an execution QC it is rejected under `POLICY_FINAL_PREFIX`, accepted under `POLICY_COMMITTEE_ATTESTED` (`committee-attested`), and rejected at weight 3 of 7 or over another executed cut. Neighbours (TS only): empty `finalCuts`, `export:invalid_claim_bundle`; a checkpoint header naming the tables root accepted, one naming another root `export:bad_opening_chain`; a prolly proof of another entry `export:bad_prolly_proof`. |
 
-*(Phase 4 adds the mandatory `[4n, 1n, 1n, 1n]` asymmetric weighted BFT conformance vector from §2.3 alongside `TS-01`–`TS-12` from [Spec 02 §6.3](02-TEMPORAL-SEMANTICS.md).)*
+The same suite checks SHA-256 against Node's `crypto`, refuses float and non-canonical CBOR, checks `escrow_v1`'s static step bound, and runs the `[4, 1, 1, 1]` QC vector (§2.3) against the Lean oracle, plus `qc:context_mismatch` for a QC over another cut and for an input without a contract. Two suites pin Chronolog code the vectors rest on: `conformance/prolly-parity.test.ts` (the empty tables root, Node against the `chronolog:prolly` builtin, and the prolly fuel per fact, 50 for the fund and 44 for the release) and `conformance/finality-certificate.test.ts` (a replica's certificate verifies from CAS; a decided set missing an accepted fact, or a count that disagrees with its set, is refused). Two further suites compare engines on transitions: `conformance/transition-parity.test.ts` (Lean oracle, the kernel with the reference and the wasm CRL evaluator, and the reducer in Node and bundled in Chronolog's QuickJS sandbox on a hostless `LogSession`) and `conformance/arbiter-release-cap.test.ts` (an arbiter's `ReleaseCap` grant, Spec 03; Lean, reference and wasm agree on outcome and exact code).
 
 ---
 
-## 6. Canonical Repository & Workspace Layout (`/home/werg/chronolog-ledger`)
+## 6. Repository Layout (`/home/werg/chronolog-ledger`)
 
-### 6.1 Upstream vs. Downstream Ownership Boundary
+### 6.1 Upstream vs. downstream
 
-Per [`00-CHRONOLOG-REFACTORS.md`](00-CHRONOLOG-REFACTORS.md), `chronolog-ledger` remains a **separate downstream repository** pinned to explicit upstream `chronolog` revisions:
+`chronolog-ledger` is a separate repository pinned to a Chronolog revision (vendored tarball, Spec 00):
 
-* **Upstream (`/home/werg/chronolog`):** Generic domain commitment isolation (`CR-2`), 32-byte `principalId` + sync Prolly hydrate/interrupt seam + typed value envelopes + `ProllyMissingNodeError` + `chronolog-checkpoint/v3` (`CR-3`), `VerifiedDomainInput` + batch-atomic folding + 3 frontiers + ordering modes (`CR-4`), per-domain `ClaimBundle`/`VerifiedClaim`/`AcceptancePolicy` (`CR-5`), float-free WASM + fixed bundled interpreter registry + extended `nanoda-lean4.wasm` + `chronolog-proof-cert/v2` (`CR-6`), dedicated binary CBOR settlement QC RPC (preserving `encodeLogWire`) + weighted Malachite on `DomainSettlementTracker` (`CR-7`), minimal `ProofBackend` interface (`CR-8`), and legacy v2 retirement (`CR-1`).
-* **Downstream (`/home/werg/chronolog-ledger`):** Resource-oriented object/capability/escrow/allowance semantics, Strict Ledger CBOR + normative preimages, `CRL` formal language + `crates/crl-interpreter` (`crl-interpreter.wasm`), Universal Conservation Checker, `BilateralAgreementCore` & `CertifiedExport` profiles, Lean 4 / TLA+ models (`FM-1`–`FM-8`), the 18-vector conformance harness, and the Minimal Core Escrow Demo.
+* **Upstream (`/home/werg/chronolog`):** page logs and authored order, anchor finality (`AnchorBook`, `decideDomain`, `SettlementPolicy`), canonical CBOR, ML-DSA-65, checkpoints, `chronolog/effects`, `chronolog:wasm`, the zk sequence verifier (Spec 00 §4), plus the asks and port-branch items of Spec 00 §5.
+* **Downstream (`/home/werg/chronolog-ledger`):** domain declarations; the resource, capability and escrow model; the ledger CBOR profile and preimages; `CRL` and `crates/crl-interpreter`; the economic reducer program; the Universal Conservation Checker; `BilateralAgreementCore` and `CertifiedExport`; `ClaimBundle`/`AcceptancePolicy`; `bft-qc` evidence checks; the proof-verifier registry; Lean 4 / TLA+ models (`FM-1`–`FM-8`); the golden vector harness; the demos.
 
-### 6.2 Single Canonical Lean 4 + Rust + TypeScript Directory Layout (`§4.7`)
-
-There is **one** canonical directory layout for `/home/werg/chronolog-ledger` (specifically adopting **`formal/lean/`** for Lean 4, **`formal/tla/`** for TLA+, **`crates/crl-interpreter/`** for the single `#![no_std]` Rust WASM interpreter—matching [Spec 04](04-EXECUTABLE-TRANSITION-SEMANTICS.md) and superseding any earlier `rust/` draft path—and **`packages/`** for TypeScript):
+### 6.2 Directory layout
 
 ```text
 /home/werg/chronolog-ledger/
 ├── README.md
 ├── AGENTS.md
-├── package.json                        # pnpm workspace (packages/*, conformance, examples/escrow-demo)
-├── Cargo.toml                          # Rust workspace (members = ["crates/crl-interpreter"])
-├── rust-toolchain.toml                 # Pinned Rust + wasm32-unknown-unknown toolchain (reproducible WASM)
+├── package.json                        # pnpm workspace (packages/*, conformance, examples/*)
+├── vendor/chronolog/                   # Pinned Chronolog tarball (chronolog-peer-session-a20f857a.tgz)
+├── scripts/check-crl-wasm.sh           # Builds and checks the pinned interpreter
 ├── docs/
-│   ├── specs/                          # Active foundational specs 00–06
-│   ├── reviews/                        # Pass-1 & Pass-2 architectural reviews
+│   ├── specs/                          # Active specs 00–06
+│   ├── reviews/                        # Architectural reviews
 │   └── candidates/                     # Deferred Phase 5–7 research drafts
 ├── formal/
-│   ├── lean/                           # Sole canonical Lean 4 project (Phase 0 reference model & FM-1..FM-8)
-│   │   ├── lean-toolchain              # Pinned Lean 4 toolchain
-│   │   ├── lakefile.toml               # Lake build manifest (library ChronologLedger + exe crl-oracle)
-│   │   ├── ChronologLedger/
-│   │   │   ├── Cbor.lean               # Strict Ledger CBOR & Normative Preimage Registry (Spec 00)
-│   │   │   ├── Frontiers.lean          # InputFrontier, DomainHeader, ExecutionFrontier, CertifiedFrontier (Spec 02)
-│   │   │   ├── Evidence.lean           # ClaimBundle, VerifiedClaim, AcceptancePolicy (Spec 01)
-│   │   │   ├── Resources.lean          # U256, OwnershipGuard, VersionedObject, LedgerTopicState, Conservation (Spec 03)
-│   │   │   ├── CrlAst.lean             # Total bounded CRL AST, Ty (incl. OutcomeTy), static typing (Spec 04)
-│   │   │   ├── CrlEval.lean            # Structurally total evaluator + exact cumulative cost semantics (Spec 04)
-│   │   │   ├── EscrowV1.lean           # Canonical escrow_v1 (Init | Release | Refund) + restricted shape (Spec 03/04)
-│   │   │   ├── SettlementQc.lean       # Binary CBOR SettlementQC, u128 weights, CertifiedExport opening (Spec 06)
-│   │   │   └── Theorems.lean           # FM-1..FM-8 proofs (restricted Ph 0-1 + general Ph 2+) & nanoda targets
-│   │   ├── Oracle/Main.lean            # `lake exe crl-oracle` CLI for 18 golden vectors & differential CI
-│   │   └── scripts/export-nanoda.sh    # Deterministic Lean export builder for extended nanoda-lean4.wasm
-│   └── tla/                            # Sole canonical TLA+ safety & recovery specifications
-│       ├── ThreeFrontierProgression.tla
-│       ├── TwoReplicaRecoveryAndPrefixSafety.tla  # Mandatory P0.17 two-replica dispatch-independence model
-│       ├── MixedDomainIsolation.tla
-│       └── EpochRollover.tla           # Dual-quorum rollover & weighted BFT exclusivity (FM-2b)
+│   ├── lean/                           # Lean 4 project
+│   │   ├── lakefile.toml               # library ChronologLedger + exe crl-oracle
+│   │   ├── ChronologLedger/            # Cbor, Sha256, Prolly, Frontiers, Evidence, Resources, Conservation, CrlAst,
+│   │   │                               # CrlEval, EscrowV1, EscrowLedger, SettlementQc, WeightedQuorum, Theorems
+│   │   └── Oracle/                     # Main.lean, Parity.lean: `lake exe crl-oracle`
+│   └── tla/                            # MixedDomainIsolation (FM-5), AnchorConsumption (weighted anchors)
 ├── crates/
-│   └── crl-interpreter/                # Sole canonical Rust crate: float-free #![no_std] WASM interpreter (Phase 3)
-│       ├── Cargo.toml                  # wasm32-unknown-unknown, -C target-feature=-simd128, zero floats
-│       └── src/
-│           ├── lib.rs                  # Fixed ABI entrypoints for CR-6 bundled interpreter slot
-│           ├── cbor.rs                 # Strict Ledger CBOR decoder (zero floats, bstr(32) U256)
-│           ├── eval.rs                 # Bounded CRL evaluator matching formal/lean/ChronologLedger/CrlEval.lean
-│           └── conservation.rs         # Independent Stage 4 U256 conservation & Stage 5d allocation checker
+│   └── crl-interpreter/                # Float-free #![no_std] WASM interpreter
 ├── packages/
-│   ├── core/                           # Pure Tier-1 TS: Strict Ledger CBOR, preimages, ClaimBundle/AcceptancePolicy,
-│   │                                   # BilateralAgreementCore, CertifiedExport, SettlementQC verifier
-│   ├── crl-ref/                        # Pure Tier-1 TS reference evaluator (@chronolog-ledger/crl-ref) for Phase 0 & FM-7
-│   └── runtime/                        # Integration onto @chronolog/kernel, DomainFoldEngine, DomainSettlementTracker,
-│                                       # @chronolog/prolly, bindLogEffects/effect-release/effect-delivery, extended nanoda
-├── conformance/                        # Shared 18 golden vectors + 3-way differential harness & benchmarks
-│   ├── vectors/                        # GV-01..GV-18 canonical CBOR fixtures + [4,1,1,1] weighted BFT vector
-│   └── runners/                        # Node 24, Chromium (Playwright), and real Cloudflare workerd runners
+│   ├── core/                           # Ledger CBOR, preimages, domain declarations and anchor
+│   │                                   # finality adapters, types, ClaimBundle/AcceptancePolicy, verifyCertifiedExport,
+│   │                                   # verifySettlementQC, final-cut.ts (finalCutOf, verifyFinalCuts),
+│   │                                   # chronolog-canonical/ (copy, Spec 00 §2.3),
+│   │                                   # chronolog-finality/finality-certificate.ts (vendored from 542bbc31, Spec 00 §3.3)
+│   ├── crl-ref/                        # CRL AST and reference evaluator (ast.ts, eval.ts)
+│   ├── ledger-program/                 # The economic domain's pinned reducer: kernel, reducer, state (tables tree),
+│   │                                   # node-tables.ts (Node's prolly backing), escrow, bundle
+│   └── runtime/                        # LedgerSession on a page log, the wasm interpreter host, witnesses,
+│                                       # the proof-backend registry, the test kit
+├── conformance/                        # Golden vectors, transition parity, arbiter ReleaseCap, Chronolog main
+│                                       # parity, prolly parity, finality certificates, WASM parity, CRL arena,
+│                                       # witnesses, Phase 5 proofs
 └── examples/
-    └── escrow-demo/                    # The Sharpest Minimal Core end-to-end demonstration (Phase 4)
-        ├── collab-domain/              # Domain 1: offline QuickJS-NG + SQLite-CAS purchase agreement + provenance
-        ├── escrow-domain/              # Domain 2: settled-sequence escrow_v1 + 4-val ML-DSA-65 Malachite
-        ├── workspace-ui/               # createLiveView per-domain mixed-evidence UI + durable OutboxRecord sink
-        └── carol-verifier/             # Standalone offline 3rd-party verifier (Option A replay + Option B ExecutionQC)
+    ├── escrow-demo/                    # The purchase escrow on a hostless page log
+    └── committee-demo/                 # Committee anchors and Carol's offline QC check
 ```
