@@ -239,7 +239,7 @@ def escrowCheck (action : String) (now deadline : Nat) (options : List String) :
   let a ← agreement deadline
   let s ← genesis a
   let init ← fund a
-  let c := config a (if action == "Init" then now else 0)
+  let c := config a (if action == "Init" then now else 200)
   let funded := transition runPredicate c s init
   if action == "Init" then return ← resultFields funded
   let mut pre ← requireAccepted funded
