@@ -112,12 +112,17 @@ pub extern "C" fn arena_status() -> u64 {
 
 static mut INPUT: (u32, u32) = (0, 0);
 
+/// Reserve the request buffer. A refused reservation traps (with EXHAUSTED set) instead of
+/// returning 0, so no host ever writes a request over address 0.
 #[no_mangle]
 pub extern "C" fn alloc(len: u32) -> u32 {
     unsafe {
-        let p = bump(len as usize) as u32;
-        INPUT = (p, len);
-        p
+        let p = bump(len as usize);
+        if p.is_null() {
+            core::arch::wasm32::unreachable()
+        }
+        INPUT = (p as u32, len);
+        p as u32
     }
 }
 
@@ -154,18 +159,21 @@ fn rejection(mut n: u64) -> V {
     V::text(&s)
 }
 
-#[no_mangle]
-pub extern "C" fn eval_crl(req_ptr: u32, req_len: u32) -> u64 {
-    let mut used = 0;
-    let outcome = unsafe {
+fn request(req_ptr: u32, req_len: u32) -> Option<&'static [u8]> {
+    unsafe {
         if req_ptr == 0 || INPUT != (req_ptr, req_len) {
-            Err(INVALID)
+            None
         } else {
-            invoke(
-                slice::from_raw_parts(req_ptr as *const u8, req_len as usize),
-                &mut used,
-            )
+            Some(slice::from_raw_parts(req_ptr as *const u8, req_len as usize))
         }
+    }
+}
+
+fn respond(input: Option<&[u8]>) -> alloc::vec::Vec<u8> {
+    let mut used = 0;
+    let outcome = match input {
+        None => Err(INVALID),
+        Some(bytes) => invoke(bytes, &mut used),
     };
     let (result, code) = match outcome {
         Ok(V::Null) => (V::map(vec![(V::text("tag"), V::text("accept"))]), V::Null),
@@ -173,14 +181,60 @@ pub extern "C" fn eval_crl(req_ptr: u32, req_len: u32) -> u64 {
         Ok(_) => (V::Null, V::text(TYPE)),
         Err(code) => (V::Null, V::text(code)),
     };
-    let out = V::map(vec![
+    V::map(vec![
         (V::text("ok"), V::Bool(code == V::Null)),
         (V::text("result"), result),
         (V::text("code"), code),
         (V::text("fuelUsed"), V::Uint(used)),
     ])
-    .encode();
+    .encode()
+}
+
+fn pack(out: alloc::vec::Vec<u8>) -> u64 {
     let packed = ((out.as_ptr() as u64) << 32) | out.len() as u64;
     core::mem::forget(out);
     packed
+}
+
+/// The canonical ABI: a CBOR `eval_crl` request in, a CBOR response out.
+#[no_mangle]
+pub extern "C" fn eval_crl(req_ptr: u32, req_len: u32) -> u64 {
+    pack(respond(request(req_ptr, req_len)))
+}
+
+const HEX: &[u8; 16] = b"0123456789abcdef";
+fn nibble(c: u8) -> Option<u8> {
+    match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    }
+}
+
+/// The same request and response as `eval_crl`, each a JSON string of lowercase hex CBOR, for
+/// hosts whose wasm call carries only JSON (Chronolog's `chronolog:wasm` `invokeJson`).
+/// TODO(upstream: a byte-ABI `chronolog:wasm` invoke; then drop this export and call `eval_crl`).
+#[no_mangle]
+pub extern "C" fn eval_crl_json(req_ptr: u32, req_len: u32) -> u64 {
+    let decoded = request(req_ptr, req_len).and_then(|text| {
+        let n = text.len();
+        if n < 2 || text[0] != b'"' || text[n - 1] != b'"' || n % 2 != 0 {
+            return None;
+        }
+        let mut bytes = vec![0u8; (n - 2) / 2];
+        for (i, pair) in text[1..n - 1].chunks_exact(2).enumerate() {
+            bytes[i] = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+        }
+        Some(bytes)
+    });
+    let out = respond(decoded.as_deref());
+    let mut text = vec![0u8; out.len() * 2 + 2];
+    text[0] = b'"';
+    for (i, b) in out.iter().enumerate() {
+        text[1 + 2 * i] = HEX[(b >> 4) as usize];
+        text[2 + 2 * i] = HEX[(b & 15) as usize];
+    }
+    let last = text.len() - 1;
+    text[last] = b'"';
+    pack(text)
 }

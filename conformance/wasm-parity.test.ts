@@ -11,7 +11,7 @@ import {
   Bool, programRef, recordTy, variantTy, U64Ty, UnitTy, type BatchContext, type Expr, type LedgerState, type Program,
 } from '@chronolog-ledger/crl-ref'
 import {
-  assertFloatFreeWasm, CRL_INTERPRETER_SHA256, CrlWasmInterpreter, encodeCrlProgram, encodeTransitionContext,
+  assertFloatFreeWasm, CRL_INTERPRETER_SHA256, CrlWasmInterpreter, encodeCrlProgram, encodeCrlRequest, encodeTransitionContext,
   encodeTransitionWitness, generateTransitionWitness, loadDefaultCrlInterpreter, verifyStep,
   type WasmEvaluation,
 } from '@chronolog-ledger/runtime'
@@ -70,6 +70,23 @@ function leanEvaluations(cases: Invocation[]): WasmEvaluation[] {
   })
 }
 
+type RawAbi = { memory: WebAssembly.Memory; alloc(n: number): number; eval_crl(p: number, n: number): bigint; eval_crl_json(p: number, n: number): bigint }
+// Each call on a fresh instance, as Chronolog's `chronolog:wasm` invokes it.
+function rawCall(exportName: 'eval_crl' | 'eval_crl_json', data: Uint8Array): Uint8Array {
+  const abi = new WebAssembly.Instance(new WebAssembly.Module(binary)).exports as unknown as RawAbi
+  const ptr = abi.alloc(data.length)
+  new Uint8Array(abi.memory.buffer, ptr, data.length).set(data)
+  const out = abi[exportName](ptr, data.length)
+  return new Uint8Array(abi.memory.buffer, Number(out >> 32n), Number(out & 0xffffffffn)).slice()
+}
+const jsonText = (s: string) => new TextEncoder().encode(JSON.stringify(s))
+function jsonAbi(data: Uint8Array): Uint8Array {
+  const text = new TextDecoder().decode(rawCall('eval_crl_json', jsonText(toHex(data))))
+  const hex = JSON.parse(text) as string
+  expect(hex).toMatch(/^([0-9a-f]{2})*$/)
+  return Uint8Array.from(hex.match(/../g) ?? [], h => parseInt(h, 16))
+}
+
 function checkParity(cases: Invocation[]) {
   const lean = leanEvaluations(cases)
   expect(lean).toHaveLength(cases.length)
@@ -78,6 +95,9 @@ function checkParity(cases: Invocation[]) {
     expect(lean[i], 'Lean case ' + i).toEqual(expected)
     const actual = wasm.evalProgram(c.program, c.view, c.redeemer, c.limit)
     expect(actual, 'WASM case ' + i).toEqual(expected)
+    // The JSON ABI answers byte for byte what the CBOR ABI answers.
+    const request = encodeCrlRequest(c.program, c.view, c.redeemer, c.limit)
+    expect(toHex(jsonAbi(request)), 'JSON ABI case ' + i).toBe(toHex(rawCall('eval_crl', request)))
     return actual
   })
 }
@@ -106,6 +126,26 @@ describe('Phase 3 interpreter', () => {
       expect(WebAssembly.validate(mutant)).toBe(true)
       expect(() => assertFloatFreeWasm(mutant)).toThrow(/float_forbidden/)
     }
+  })
+
+  it('refuses malformed JSON-ABI requests canonically and traps on a refused request buffer', () => {
+    const code = (bytes: Uint8Array) => {
+      const r = asRecord(decodeLedgerCbor(Uint8Array.from(
+        (JSON.parse(new TextDecoder().decode(rawCall('eval_crl_json', bytes))) as string).match(/../g)!, h => parseInt(h, 16))))
+      expect(expectTag(r.fuelUsed, 'uint').value).toBe(0n)
+      return expectTag(r.code, 'text').value
+    }
+    const c = invocation(makeGenesis(agreement), init, ctx)
+    const hex = toHex(encodeCrlRequest(c.program, c.view, c.redeemer, c.limit))
+    // Uppercase digits, an odd digit count, a bare (unquoted) string and a JSON object are not requests.
+    for (const bad of [hex.toUpperCase(), hex.slice(1)]) expect(code(jsonText(bad))).toBe('cbor:invalid')
+    expect(code(new TextEncoder().encode(hex))).toBe('cbor:invalid')
+    expect(code(new TextEncoder().encode(JSON.stringify({ request: hex })))).toBe('cbor:invalid')
+    expect(code(jsonText(''))).toBe('cbor:invalid')
+    // The arena cannot hold the request: alloc traps rather than handing out address 0.
+    const abi = new WebAssembly.Instance(new WebAssembly.Module(binary)).exports as unknown as RawAbi & { arena_status(): bigint }
+    expect(() => abi.alloc(4 << 20)).toThrow(WebAssembly.RuntimeError)
+    expect(abi.arena_status() >> 32n).toBe(1n)
   })
 
   it('returns canonical ABI errors for malformed CBOR and invalid dead branches', () => {
