@@ -13,7 +13,8 @@
     "test": "vitest run",
     "test:conformance": "vitest run conformance/",
     "lean:build": "cd formal/lean && lake build",
-    "lean:oracle": "cd formal/lean && lake exe crl-oracle"
+    "lean:oracle": "cd formal/lean && lake exe crl-oracle",
+    "wasm:check": "scripts/check-crl-wasm.sh"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
