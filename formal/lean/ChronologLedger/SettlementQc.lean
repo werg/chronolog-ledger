@@ -16,46 +16,39 @@ def committeeConfigHash (members : CommitteeConfig) :=
   prefixedCbor "chronolog-ledger/committee/v1" (fields [("members", .array rows)])
 
 inductive QcKind where
-  | commit | readiness | execution
+  | commit | execution
   deriving BEq
 
+/-- `throughMs` is the final cut a commit QC certifies, or the executed cut an execution QC attests. -/
 structure QcContext where
   logId : Digest32
   domainId : String
   contractHash : Digest32
-  epoch : Nat
-  height : Nat
+  throughMs : Nat
   deriving BEq
 
 inductive Signable where
   | commit (statementHash inputHash : Digest32) (predecessorHash : Root)
-  | readiness (predecessorContract transitionHash : Digest32)
-  | execution (signedAtHeight : Nat) (frontier : ExecutionFrontier)
+  | execution (frontier : ExecutionFrontier)
 
 def Signable.kind : Signable → QcKind
   | .commit .. => .commit
-  | .readiness .. => .readiness
   | .execution .. => .execution
 
+/-- The commit signable binds `finalThroughMs`, the execution signable `executedThroughMs`: both
+    are the context's `throughMs`. -/
 def signableDigest (c : QcContext) (cfg : Digest32) (s : Signable) : Result Digest32 := do
-  let common : List (String × CborVal) := [("logId", .bytes c.logId), ("domainId", .text c.domainId)]
-  let current := common ++ [("contractHash", .bytes c.contractHash),
-    ("committeeConfigHash", .bytes cfg), ("epoch", .uint c.epoch)]
+  let common : List (String × CborVal) := [("logId", .bytes c.logId), ("domainId", .text c.domainId),
+    ("contractHash", .bytes c.contractHash), ("committeeConfigHash", .bytes cfg)]
   match s with
   | .commit stmt input prev =>
-    settlementCommitPreimage (fields (current ++ [("height", .uint c.height),
+    settlementCommitPreimage (fields (common ++ [("finalThroughMs", .uint c.throughMs),
       ("statementHash", .bytes stmt), ("inputFrontierHash", .bytes input),
       ("predecessorHash", nullable .bytes prev)]))
-  | .readiness prev stmt =>
-    settlementReadinessPreimage (fields (common ++ [("predecessorContractHash", .bytes prev),
-      ("successorContractHash", .bytes c.contractHash), ("successorCommitteeConfigHash", .bytes cfg),
-      ("successorEpoch", .uint c.epoch), ("activationHeight", .uint c.height),
-      ("transitionStatementHash", .bytes stmt)]))
-  | .execution signedAt e =>
-    if signedAt < c.height then throw "qc:invalid_height"
+  | .execution e =>
     let hash ← executionFrontierHash e
-    executionAttestationPreimage (fields (current ++ [("atInputHeight", .uint c.height),
-      ("signedAtHeight", .uint signedAt), ("executedInputFrontierHash", .bytes e.inputFrontierHash),
+    executionAttestationPreimage (fields (common ++ [("executedThroughMs", .uint c.throughMs),
+      ("executedInputFrontierHash", .bytes e.inputFrontierHash),
       ("executionFrontierHash", .bytes hash), ("domainStateRoot", .bytes e.domainStateRoot)]))
 
 structure SettlementQC where
@@ -68,7 +61,6 @@ structure SettlementQC where
 def encodeSettlementQC (q : SettlementQC) :=
   let kind := match q.qcKind with
     | .commit => "commit"
-    | .readiness => "readiness"
     | .execution => "execution"
   fields [("format", .text q.format), ("qcKind", .text kind),
     ("committeeConfigHash", .bytes q.committeeConfigHash), ("signerBitmap", .bytes q.signerBitmap),
@@ -156,6 +148,7 @@ structure CertifiedExport where
   payload : Option CborVal
   claimBundle : ClaimBundle
   commitQC : SettlementQC
+  /-- The executed cut (`executedThroughMs`) and its execution QC. -/
   executionQC : Option (Nat × SettlementQC)
   opening : ExportOpening
 
@@ -169,7 +162,7 @@ structure ExportPolicy where
   destinationDomain : String
   referenceTimeMs : Nat
   consumedExports : List Digest32 := []
-  admission : AcceptancePolicy := .requireOrdering .settledSequence .stablePrefix true false
+  admission : AcceptancePolicy := .requireOrdering none .stablePrefix true
 
 private def verifyOpening (x : CertifiedExport) (e : ExecutionFrontier) : Result Unit := do
   let o := x.opening
@@ -206,20 +199,22 @@ def verifyCertifiedExport (p : ExportPolicy) (x : CertifiedExport) : Result Assu
   let ih ← inputFrontierHash i
   let s := b.subject
   unless i.logId == c.sourceLogId && i.domainId == c.sourceDomainId && s.logId == i.logId &&
-      s.domainId == i.domainId && s.contractHash == some cut.contractHash && s.epoch == cut.epoch &&
+      s.domainId == i.domainId && s.contractHash == some cut.contractHash &&
       s.certifiedExportId == some x.exportId && s.claimedOutputDigest == c.payloadDigest &&
       s.authorityRoot == i.authorityLink.authorityRoot && s.authorityHeight == i.authorityLink.authorityHeight &&
       s.domainStateRoot == e.domainStateRoot && ih == e.inputFrontierHash &&
       (← inputFrontierHash b.certifiedFrontier.inputFrontier) == ih &&
       b.dependencyCommitments == b.requiredDependencies.map (·.commitment) do throw "export:invalid_claim_bundle"
-  let actual : QcContext := ⟨i.logId, i.domainId, cut.contractHash, cut.epoch, cut.height⟩
+  -- A commit QC certifies a final cut: an input without one has nothing to certify.
+  let some throughMs := cut.throughMs | throw "qc:context_mismatch"
+  let actual : QcContext := ⟨i.logId, i.domainId, cut.contractHash, throughMs⟩
   verifySettlementQC p.verify (.commit cut.statementHash ih cut.predecessorHash) x.commitQC p.committee actual p.source
   let replayed := p.replay.any fun replay =>
     match replay i with | .ok computed => computed == e | .error _ => false
   let assurance ← if replayed then pure Assurance.localReplay else do
-    let some (atHeight, qc) := x.executionQC | throw "export:unauthenticated_execution_root"
-    unless p.allowExecutionQC do throw "export:unauthenticated_execution_root"
-    verifySettlementQC p.verify (.execution atHeight e) qc p.committee actual p.source
+    let some (executedThroughMs, qc) := x.executionQC | throw "export:unauthenticated_execution_root"
+    unless p.allowExecutionQC && executedThroughMs == throughMs do throw "export:unauthenticated_execution_root"
+    verifySettlementQC p.verify (.execution e) qc p.committee actual p.source
     pure Assurance.committeeAttested
   verifyOpening x e
   let bitmap := x.executionQC.map fun pair => pair.2.signerBitmap.toList.map UInt8.toNat
@@ -232,8 +227,7 @@ def verifyCertifiedExport (p : ExportPolicy) (x : CertifiedExport) : Result Assu
     portableAvailabilityFacts := [.claimWitnessComplete x.exportId] }
   let ctx : ClosedPolicyContext := {
     expectedLogId := p.source.logId, expectedDomainId := p.source.domainId,
-    expectedContract := some p.source.contractHash, committedTimeMs := p.referenceTimeMs,
-    committedHeight := p.source.height }
+    expectedContract := some p.source.contractHash, committedTimeMs := p.referenceTimeMs }
   unless evaluateClosedAdmissionPolicy p.admission claim ctx == .accepted do throw "export:policy_rejected"
   return assurance
 

@@ -180,9 +180,8 @@ def freshObjectId (tx : Digest32) (index : Nat) : Digest32 :=
 
 def exportPayloadDigest := prefixedCbor "chronolog-ledger/export-payload/v1"
 def exportId := prefixedCbor "chronolog-ledger/export-core/v1"
-def settlementCommitPreimage := prefixedCbor "chronolog-ledger/qc-commit/v1"
-def settlementReadinessPreimage := prefixedCbor "chronolog-ledger/qc-readiness/v1"
-def executionAttestationPreimage := prefixedCbor "chronolog-ledger/qc-exec/v1"
+def settlementCommitPreimage := prefixedCbor "chronolog-ledger/qc-commit/v2"
+def executionAttestationPreimage := prefixedCbor "chronolog-ledger/qc-exec/v2"
 
 def tableRoot (rows : Table) : Result Root := do
   if rows.isEmpty then return none

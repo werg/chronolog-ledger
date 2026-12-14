@@ -6,7 +6,6 @@ structure ClaimSubject where
   logId : Digest32
   domainId : String
   contractHash : Root
-  epoch : Nat
   programHash : Digest32
   configHash : Digest32
   bindingSealed : Bool
@@ -38,7 +37,6 @@ structure ComputationBinding where
   logId : Digest32
   domainId : String
   contractHash : Root
-  epoch : Nat
   programHash : Digest32
   configHash : Digest32
   inputHash : Digest32
@@ -50,7 +48,7 @@ structure ComputationBinding where
 def bindingFor (b : ClaimBundle) (e : ExecutionFrontier) : Result ComputationBinding := do
   let s := b.subject
   let deps ← encodeLedgerCbor (byteStrings b.dependencyCommitments)
-  return ⟨s.logId, s.domainId, s.contractHash, s.epoch, s.programHash, s.configHash,
+  return ⟨s.logId, s.domainId, s.contractHash, s.programHash, s.configHash,
     e.inputFrontierHash, ← executionFrontierHash e, s.claimedOutputDigest, sha256 deps⟩
 
 inductive PortableAvailability where
@@ -80,7 +78,6 @@ structure ClosedVerifiedClaim where
   computationFacts : List ComputationFact := []
   portableAvailabilityFacts : List PortableAvailability := []
   stability : Stability := .provisional
-  protectedPrefix : Bool := false
   disclosure : String := "public"
   halted : Bool := false
   contradicted : Bool := false
@@ -91,7 +88,7 @@ structure VerifiedClaim where
   historyComplete : Bool
   continuationBase : Root
   observedAtMs : Option Nat
-  localTrackerHalt : Bool
+  localHalt : Bool
 
 structure ClosedPolicyContext where
   expectedLogId : Digest32
@@ -100,7 +97,6 @@ structure ClosedPolicyContext where
   expectedProgram : Root := none
   expectedConfig : Root := none
   committedTimeMs : Nat
-  committedHeight : Nat
   qualifiedBackends : List Digest32 := []
   maxDependencyDepth : Nat := 8
 
@@ -109,7 +105,8 @@ inductive AcceptancePolicy where
   | anyOf (policies : List AcceptancePolicy)
   | requireSubject (logId : Digest32) (domainId : String) (sealedBinding : Bool)
   | requireComputation (allowed : List Assurance) (minFraction : Nat × Nat)
-  | requireOrdering (mode : DomainOrderingMode) (minimum : Stability) (closed protect : Bool)
+  /-- `modes := none` admits every ordering mode. -/
+  | requireOrdering (modes : Option (List DomainOrderingMode)) (minimum : Stability) (closed : Bool)
   | requirePortableAvailability (witnessAllowed : Bool) (minLead : Nat)
   | requireDisclosure (allowed : List String)
   | requireDependenciesSatisfy (policy : AcceptancePolicy) (includeOptional : Bool)
@@ -145,7 +142,7 @@ private def integrity (c : ClosedVerifiedClaim) (ctx : ClosedPolicyContext) : Re
   unless s.authorityHeight == i.authorityLink.authorityHeight && s.authorityRoot == i.authorityLink.authorityRoot do
     throw "AUTHORITY_CUT_MISMATCH"
   if let .settlementBatch cut := i.kind then
-    unless s.epoch == cut.epoch && s.contractHash == some cut.contractHash do throw "SUBJECT_COVERAGE_MISMATCH"
+    unless s.contractHash == some cut.contractHash do throw "SUBJECT_COVERAGE_MISMATCH"
   unless s.domainId == ctx.expectedDomainId do throw "UNRECOGNIZED_DOMAIN_ID"
   if ctx.expectedContract.isSome && ctx.expectedContract != s.contractHash then throw "UNRECOGNIZED_CONTRACT_HASH"
   if ctx.expectedProgram.any (· != s.programHash) then throw "UNRECOGNIZED_PROGRAM_HASH"
@@ -208,9 +205,9 @@ private def evalPolicy (root : AcceptancePolicy) :
         let s := c.bundle.subject
         if logId == s.logId && domain == s.domainId && (!sealedBinding || s.bindingSealed) then .accepted
         else .rejected "SUBJECT_MISMATCH"
-      | .requireOrdering mode minimum closed protect =>
+      | .requireOrdering modes minimum closed =>
         let i := c.bundle.coverage
-        if i.orderingMode != mode || (closed && !i.closedEnvironment) || (protect && !c.protectedPrefix)
+        if modes.any (!·.contains i.orderingMode) || (closed && !i.closedEnvironment)
         then .rejected "ORDERING_INCOMPATIBLE"
         else if c.stability.rank < minimum.rank then .pending "STABILITY" else .accepted
       | .requireComputation allowed fraction =>

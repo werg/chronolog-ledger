@@ -107,7 +107,7 @@ inductive InputCertification where
 inductive ExecutionCertification where
   | pending
   | checkpoint (claim : ByteArray)
-  | committee (atInputHeight signedAtHeight : Nat) (qc : ByteArray)
+  | committee (executedThroughMs : Nat) (qc : ByteArray)
   | challengeable (derivation : Digest32) (closedAtHeight : Option Nat)
   | validityProof (backend : String) (relation verifier image receipt : ByteArray)
 
@@ -141,99 +141,30 @@ structure VerifiedFact (α : Type) where
   payload : α
   requiredNodes : List Digest32 := []
 
-structure VerifiedSettlementBatch (α : Type) where
-  frontier : InputFrontier
-  orderedFacts : List (VerifiedFact α)
-  authorityCut : AuthorityLink
-
+/-- A settlement batch is its frontier and the facts it orders; its authority cut is the
+    frontier's `authorityLink`. -/
 inductive VerifiedDomainInput (α : Type) where
   | finalPrefix (cut : InputFrontier) (facts : List (VerifiedFact α))
-  | settlementBatch (batch : VerifiedSettlementBatch α)
+  | settlementBatch (frontier : InputFrontier) (orderedFacts : List (VerifiedFact α))
   | provisionalOverlay (base : InputFrontier) (observedAtMs : Nat) (facts : List (VerifiedFact α))
 
 def inputCommitment (ids : List Digest32) := (encodeLedgerCbor (byteStrings ids)).map sha256
 
-def settlementCut {α : Type} (b : VerifiedSettlementBatch α) : Result SettlementCut := do
-  let i := b.frontier
-  let .settlementBatch cut := i.kind | throw "ordering:settled_sequence_required"
-  unless i.orderingMode == .settledSequence && i.closedEnvironment do
-    throw "ordering:settled_sequence_required"
-  if cut.throughMs.isSome then throw "SETTLED_SEQUENCE_FORBIDS_THROUGH_MS"
-  unless i.authorityLink == b.authorityCut do throw "AUTHORITY_EXECUTION_ROOT_MISMATCH"
-  let commitment ← inputCommitment (b.orderedFacts.map (·.factId))
-  unless i.factCount == b.orderedFacts.length && i.inputCommitment == commitment do
+/-- Any ordering mode: a final authored-crdt batch with `throughMs` set is the normal case. -/
+def settlementCut {α : Type} (i : InputFrontier) (orderedFacts : List (VerifiedFact α)) :
+    Result SettlementCut := do
+  let .settlementBatch cut := i.kind | throw "input:settlement_batch_required"
+  let commitment ← inputCommitment (orderedFacts.map (·.factId))
+  unless i.factCount == orderedFacts.length && i.inputCommitment == commitment do
     throw "INPUT_COMMITMENT_MISMATCH"
   return cut
 
 def checkWithdrawal (settledHeight targetHeight : Nat) : Result Unit :=
   if targetHeight ≤ settledHeight then .error "WITHDRAWAL_SETTLED_PREFIX_FORBIDDEN" else .ok ()
 
-structure CheckpointHeaderV3 where
-  format : String := "chronolog-checkpoint/v3"
-  logId : Digest32
-  domainId : String
-  orderingMode : DomainOrderingMode
-  inputFrontier : InputFrontier
-  executionFrontier : ExecutionFrontier
-  domainHeader : DomainHeader
-  topicLastOpsRoot : Root := none
-  authorLastOpsRoot : Root := none
-  entryCount : Nat
-  lastAuthorKey : Option AuthorKey := none
-  withdrawnCount : Nat := 0
-  withdrawnRoot : Root := none
-  trackerSnapshot : CborVal
-  nodes : List Digest32 := []
-
-def CheckpointHeaderV3.heads (h : CheckpointHeaderV3) : CborVal :=
-  fields [("topicLastOpsRoot", nullable .bytes h.topicLastOpsRoot),
-          ("authorLastOpsRoot", nullable .bytes h.authorLastOpsRoot)]
-
-def encodeCheckpoint (h : CheckpointHeaderV3) : CborVal :=
-  let key : List (String × CborVal) := match h.lastAuthorKey with
-    | none => []
-    | some k => [("lastAuthorKey", fields [("effectiveTimeMs", .uint k.effectiveTimeMs),
-        ("factId", .bytes k.factId)])]
-  fields (key ++ [("format", .text h.format), ("logId", .bytes h.logId), ("domainId", .text h.domainId),
-    ("orderingMode", .text h.orderingMode.name), ("inputFrontier", encodeInputFrontier h.inputFrontier),
-    ("executionFrontier", encodeExecutionFrontier h.executionFrontier),
-    ("domainHeader", encodeDomainHeader h.domainHeader), ("headsDetail", h.heads),
-    ("entryCount", .uint h.entryCount), ("withdrawnCount", .uint h.withdrawnCount),
-    ("withdrawnRoot", nullable .bytes h.withdrawnRoot), ("trackerSnapshot", h.trackerSnapshot),
-    ("nodes", byteStrings h.nodes)])
-
 inductive Assurance where
   | localReplay | checkpointTrusted | committeeAttested | validityProven
   deriving BEq
-
-/-- An authenticated checkpoint digest and verified CAS node set come from the reader's trust policy. -/
-def installCheckpoint (h : CheckpointHeaderV3) (trustedDigest : Digest32)
-    (verifiedNodes : List Digest32) (auth : AuthorityLink) (tail : InputFrontier)
-    (withdrawn : Nat) (tailKeys : List AuthorKey := []) : Result Assurance := do
-  let i := h.inputFrontier
-  unless h.format == "chronolog-checkpoint/v3" && h.logId == i.logId && h.domainId == i.domainId &&
-      h.orderingMode == i.orderingMode && h.entryCount == i.factCount && tail.logId == h.logId &&
-      tail.domainId == h.domainId && tail.orderingMode == h.orderingMode do throw "CHECKPOINT_IDENTITY"
-  unless sha256 (← encodeLedgerCbor (encodeCheckpoint h)) == trustedDigest do throw "CHECKPOINT_UNTRUSTED"
-  unless auth == i.authorityLink do throw "AUTHORITY_EXECUTION_ROOT_MISMATCH"
-  unless (← executionFor i h.domainHeader h.executionFrontier.statementFuelUsed) == h.executionFrontier do
-    throw "CHECKPOINT_BINDING"
-  let headsRoot ← if h.topicLastOpsRoot.isNone && h.authorLastOpsRoot.isNone then pure none
-    else do pure (some (sha256 (← encodeLedgerCbor h.heads)))
-  unless headsRoot == h.domainHeader.headsRoot do throw "CHECKPOINT_HEADS"
-  unless h.nodes.all (fun n => verifiedNodes.contains n) do throw "HISTORY_UNAVAILABLE"
-  match h.orderingMode with
-  | .settledSequence =>
-    let .settlementBatch prev := i.kind | throw "CHECKPOINT_CHAIN"
-    let .settlementBatch next := tail.kind | throw "CHECKPOINT_CHAIN"
-    unless next.height == prev.height + 1 && next.predecessorHash == some prev.statementHash &&
-        next.effectiveTimeMs >= prev.effectiveTimeMs && withdrawn == h.withdrawnCount do
-      throw "CHECKPOINT_CHAIN"
-  | .authoredCrdt =>
-    if withdrawn > h.withdrawnCount then throw "CHECKPOINT_WITHDRAWN"
-    if let some k := h.lastAuthorKey then
-      unless tailKeys.all (authorLT k) do throw "HISTORY_UNAVAILABLE"
-  return .checkpointTrusted
 
 abbrev Domains := String → DomainHeader
 

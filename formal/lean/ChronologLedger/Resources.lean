@@ -422,7 +422,6 @@ structure BatchContext where
   effectiveTimeMs : Nat
   authority : AuthorityLink
   remainingFuel : Nat
-  orderingMode : DomainOrderingMode := .settledSequence
   keys : Table
   verify : VerifySignature
   revoked : List Digest32 := []
@@ -561,7 +560,6 @@ def loadObjects (c : BatchContext) (s : LedgerState) (b : IntentBody) (prep : Pr
         (s.consumed.map Prod.fst).contains o.ref then throw "object:identity_conflict"
     if o.ref.version == 0 && s.consumed.any (fun p => p.1.objectId == o.ref.objectId) then
       throw "object:identity_conflict"
-  unless c.orderingMode == .settledSequence do throw "ordering:settled_sequence_required"
   return ⟨c, b, prep, inputs, refs.reverse⟩
 
 def sumFor (r : ResourceId) : List ResourceEntry → Nat
@@ -889,10 +887,9 @@ inductive FoldResult where
 def foldBatch (run : PredicateInterpreter) (base : DomainHeader) (s : LedgerState)
     (config : BatchContext) (input : VerifiedDomainInput TransitionIntent) (available : List Digest32)
     (resume : Option BatchInterruptionCursor := none) : Result FoldResult := do
-  let .settlementBatch b := input | throw "ordering:settled_sequence_required"
-  let cut ← settlementCut b
-  let i := b.frontier
-  unless config.logId == i.logId && config.domainId == i.domainId && config.authority == b.authorityCut do
+  let .settlementBatch i facts := input | throw "input:settlement_batch_required"
+  let cut ← settlementCut i facts
+  unless config.logId == i.logId && config.domainId == i.domainId && config.authority == i.authorityLink do
     throw "AUTHORITY_EXECUTION_ROOT_MISMATCH"
   let mut staged := s
   let mut offset := 0
@@ -900,21 +897,21 @@ def foldBatch (run : PredicateInterpreter) (base : DomainHeader) (s : LedgerStat
   let mut outcomes : List String := []
   if let some k := resume then
     let before ← executionFor i (← ledgerHeader base k.staged) k.statementFuelUsed
-    unless k.statementHash == cut.statementHash && k.authorityCut == b.authorityCut &&
+    unless k.statementHash == cut.statementHash && k.authorityCut == i.authorityLink &&
         before == k.preFactExecutionFrontier && k.batchOffset == k.outcomes.length &&
-        k.batchOffset ≤ b.orderedFacts.length &&
+        k.batchOffset ≤ facts.length &&
         k.remainingStatementFuel + k.statementFuelUsed == config.remainingFuel do
       throw "INVALID_BATCH_CURSOR"
     staged := k.staged
     offset := k.batchOffset
     fuel := k.statementFuelUsed
     outcomes := k.outcomes
-  for fact in b.orderedFacts.drop offset do
+  for fact in facts.drop offset do
     let missing := fact.requiredNodes.filter fun h => !available.contains h
     if !missing.isEmpty then
       let pre ← executionFor i (← ledgerHeader base staged) fuel
       let cursor : BatchInterruptionCursor :=
-        ⟨cut.statementHash, b.authorityCut, offset, config.remainingFuel - fuel, fuel, pre, staged, outcomes⟩
+        ⟨cut.statementHash, i.authorityLink, offset, config.remainingFuel - fuel, fuel, pre, staged, outcomes⟩
       return .interrupted { missing, cursor }
     let ctx := { config with
       height := cut.height

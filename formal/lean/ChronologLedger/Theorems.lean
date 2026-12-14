@@ -216,12 +216,17 @@ local macro "export_tail" : tactic => `(tactic| (
       obtain ⟨_, _, h⟩ := bind_ok h
       obtain ⟨_, _, h⟩ := bind_ok h
       obtain ⟨cond, h⟩ := unless_ok h
-      obtain ⟨_, hqc, _⟩ := bind_ok h
-      have ctxLog := verifySettlementQC_context _ _ _ _ _ _ hqc
-      simp only [Bool.and_eq_true, beq_iff_eq] at cond
-      have source := cond.1.1.1.1.1.1.1.1.1.1.1.1.1
-      have subject := cond.1.1.1.1.1.1.1.1.1.1.1.2
-      exact ⟨source.symm.trans ctxLog, subject.trans ctxLog⟩
+      cases ht : cut.throughMs with
+      | none => rw [ht] at h; cases h
+      | some t =>
+        rw [ht] at h
+        dsimp only at h
+        obtain ⟨_, hqc, _⟩ := bind_ok h
+        have ctxLog := verifySettlementQC_context _ _ _ _ _ _ hqc
+        simp only [Bool.and_eq_true, beq_iff_eq] at cond
+        have source := cond.1.1.1.1.1.1.1.1.1.1.1.1
+        have subject := cond.1.1.1.1.1.1.1.1.1.1.2
+        exact ⟨source.symm.trans ctxLog, subject.trans ctxLog⟩
     | _ => rw [hk] at h; cases h))
 
 set_option hygiene false in
