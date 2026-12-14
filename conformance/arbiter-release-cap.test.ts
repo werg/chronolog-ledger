@@ -194,10 +194,14 @@ describe('arbiter release through a ReleaseCap: Lean oracle, kernel (reference a
  * `capped-zero` is the case that once refused with `capability:missing_consumed_cap`.
  * Holder precedence (Spec 03 §1.5 step 1 first): an expired MintCap whose holder does not sign
  * refuses as unheld, and a SpendCap whose holder does not sign authorizes nothing.
+ * Continuations (Spec 03 §1.5, the last check of Stage 4): a consumed cap may retire, or continue
+ * attenuated (`remaining` within the residual, `maxPerTx` within the parent's).
  */
 type CapCase = {
   name: string; cap: 'capped5' | 'capped1' | 'uncapped' | 'mint'; consumed: boolean; amount: bigint; code: string
   holder?: Uint8Array; expired?: boolean
+  /** The consumed cap's successor output: `[remaining, maxPerTx]`. */
+  successor?: [bigint, bigint]
 }
 const CAP_CASES: CapCase[] = [
   { name: 'capped-zero', cap: 'capped5', consumed: false, amount: 0n, code: 'capability:zero_amount' },
@@ -208,6 +212,12 @@ const CAP_CASES: CapCase[] = [
   { name: 'mint-zero', cap: 'mint', consumed: false, amount: 1n, code: 'capability:zero_amount' },
   { name: 'mint-unheld-expired', cap: 'mint', consumed: false, amount: 1n, holder: ALICE, expired: true, code: 'capability:scope_violation' },
   { name: 'spend-unheld', cap: 'uncapped', consumed: false, amount: 1n, holder: BOB, code: 'auth:missing_owner_signature' },
+  { name: 'uncapped-retire', cap: 'uncapped', consumed: true, amount: 1n, code: 'accepted' },
+  { name: 'capped-retire', cap: 'capped5', consumed: true, amount: 1n, code: 'accepted' },
+  { name: 'capped-exact', cap: 'capped5', consumed: true, amount: 1n, successor: [4n, 5n], code: 'accepted' },
+  { name: 'capped-attenuated', cap: 'capped5', consumed: true, amount: 1n, successor: [3n, 4n], code: 'accepted' },
+  { name: 'capped-over-residual', cap: 'capped5', consumed: true, amount: 1n, successor: [5n, 5n], code: 'conservation:capability_mismatch' },
+  { name: 'capped-per-tx-above', cap: 'capped5', consumed: true, amount: 1n, successor: [4n, 6n], code: 'conservation:capability_mismatch' },
 ]
 const COIN_REF: ObjectRef = { objectId: fixed(73), version: 0n }
 const leanCap = (name: string): { case: string; txId: string; code: string; fuel: number; tablesRoot: string } =>
@@ -233,7 +243,10 @@ function capSpend(c: CapCase): TransitionIntent {
     consumedInputs: c.consumed ? [CAP_REF, COIN_REF] : [COIN_REF],
     readOnlyRefs: c.consumed ? [] : [{ kind: 'object', objectRef: CAP_REF }],
     proposedOutputs: [{ identity: { kind: 'fresh' }, ownership: { kind: 'ownedByPrincipal', principalId: BOB },
-      resources: c.amount === 0n ? [] : [{ resourceId: USD, fungibleAmount: c.amount }], datum: encodeLedgerCbor(nil), capability: null }],
+      resources: c.amount === 0n ? [] : [{ resourceId: USD, fungibleAmount: c.amount }], datum: encodeLedgerCbor(nil), capability: null },
+    ...(c.successor ? [{ identity: { kind: 'successor' as const, inputIndex: 0 }, ownership: { kind: 'ownedByPrincipal' as const, principalId: CAROL },
+      resources: [], datum: encodeLedgerCbor(nil),
+      capability: { ...capOf(c), quantitativeCap: { remaining: c.successor[0], maxPerTx: c.successor[1] } } }] : [])],
     resourceDeltas: c.cap === 'mint'
       ? [{ resourceId: USD, fungibleAmount: c.name === 'mint-zero' ? 0n : 1n, direction: 'mint', authorizingCapRef: CAP_REF }] : [],
     redeemersByTarget: [],

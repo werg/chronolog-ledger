@@ -21,8 +21,10 @@ theorem conservation_holds (run : PredicateInterpreter) (c : BatchContext)
         · rename_i valid
           split at accepted
           · contradiction
-          · cases accepted
-            exact conservedResource _ valid r
+          · split at accepted
+            · contradiction
+            · cases accepted
+              exact conservedResource _ valid r
         · contradiction
 
 /-- Stage 1 errors (including command deduplication) have precedence over tombstones. -/

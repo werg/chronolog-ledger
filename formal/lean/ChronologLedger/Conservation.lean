@@ -138,8 +138,6 @@ theorem finish_commits (run : PredicateInterpreter) (s : LedgerState) (t : Check
   · cases h
   split at h
   · cases h
-  split at h
-  · cases h
   · rename_i effects _
     simp only [Prod.mk.injEq] at h
     exact ⟨effects, h.2⟩
@@ -292,7 +290,9 @@ theorem state_conservation (run : PredicateInterpreter) (c : BatchContext) (s ne
   split at accepted
   · split at accepted
     · contradiction
-    · rename_i p hp _ _ t ht valid _ n nxt hfin
+    split at accepted
+    · contradiction
+    · rename_i p hp _ _ t ht valid _ _ _ n nxt hfin
       obtain ⟨effects, hc⟩ := finish_commits run s t n nxt hfin
       have hobj := commit_objects s t effects nxt hc
       cases accepted

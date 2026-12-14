@@ -353,7 +353,12 @@ def arbiterCheck (name : String) : Result JsonFields := do
     Holder precedence: `mint-unheld-expired` mints 1 USD through an expired MintCap that Alice holds
     and does not sign for (held is checked first: `capability:scope_violation`); `spend-unheld`
     spends Alice's 1 USD through a SpendCap Bob holds and does not sign for (no cap applies:
-    `auth:missing_owner_signature`). -/
+    `auth:missing_owner_signature`).
+    Continuations (Spec 03 §1.5, Stage 4), each spending Alice's 1 USD through a consumed SpendCap:
+    `uncapped-retire` (uncapped, no successor) and `capped-retire` (5/5, no successor) accepted;
+    `capped-exact` (successor 4/5), `capped-attenuated` (successor 3/4) accepted;
+    `capped-over-residual` (successor 5/5, residual 4) and `capped-per-tx-above` (successor 4/6)
+    `conservation:capability_mismatch`. -/
 def capCheck (name : String) : Result JsonFields := do
   let a ← arbiterAgreement
   let s ← genesis a
@@ -372,7 +377,17 @@ def capCheck (name : String) : Result JsonFields := do
     | "mint-zero" => pure ({ releaseCap none none none with spec := .mint [usd] }, false, one)
     | "mint-unheld-expired" => pure ({ releaseCap none none none with spec := .mint [usd], expiresAtMs := some 1 }, false, one)
     | "spend-unheld" => pure (spendCap none, false, one)
+    | "uncapped-retire" => pure (spendCap none, true, one)
+    | "capped-retire" | "capped-exact" | "capped-attenuated" | "capped-over-residual" | "capped-per-tx-above" =>
+      pure (spendCap (some (five, five)), true, one)
     | _ => throw "invalid_case"
+  let amountOf : Nat → U256 := fun n => if h : n < 2^256 then ⟨n, h⟩ else zero
+  let successor : Option (Nat × Nat) := match name with
+    | "capped-exact" => some (4, 5)
+    | "capped-attenuated" => some (3, 4)
+    | "capped-over-residual" => some (5, 5)
+    | "capped-per-tx-above" => some (4, 6)
+    | _ => none
   let mint := name == "mint-zero" || name == "mint-unheld-expired"
   let capHolder := if name == "mint-unheld-expired" then alice else if name == "spend-unheld" then bob else carol
   let coinRef : ObjectRef := ⟨fixed 73, 0⟩
@@ -386,7 +401,13 @@ def capCheck (name : String) : Result JsonFields := do
   let pre := { s with objects := capObject :: coin :: s.objects }
   let paidMoney := if amount.val == 0 then [] else money amount
   let paid := { output (.ownedByPrincipal bob) amount with resources := paidMoney }
-  let tx ← signAs { body coinRef [paid] with
+  let continued : List ProposedObject := match successor with
+    | some (left, perTx) =>
+      [{ identity := .successor 0, ownership := .ownedByPrincipal carol, resources := [],
+         datum := ByteArray.empty.push 0xf6,
+         capability := some { cap with quantitativeCap := some (amountOf left, amountOf perTx) } }]
+    | none => []
+  let tx ← signAs { body coinRef ([paid] ++ continued) with
     requiredSigners := [carol]
     consumedInputs := (if consumed then [releaseCapRef] else []) ++ [coinRef]
     readOnlyRefs := if consumed then [] else [.object releaseCapRef]

@@ -606,11 +606,11 @@ private def exercise (f : Frozen) (uses : List (Digest32 × Nat)) (o : Versioned
     (cap : CapabilityPayload) (amount : Nat) : Result (List (Digest32 × Nat)) := do
   let c := f.batch
   let cut := f.body.authorityCutMs
+  unless heldBy f o do throw "capability:scope_violation"
   if cap.validFromMs.any (· > c.effectiveTimeMs) || cap.expiresAtMs.any (· < c.effectiveTimeMs) ||
       cap.expiresAtAuthorityCutMs.any (· < cut) then throw "capability:expired"
   if cut < cap.minAuthorityCutMs || cap.authorityLogId != c.logId then throw "capability:stale_authority"
   if c.revoked.contains cap.revocationKey then throw "capability:revoked"
-  unless heldBy f o do throw "capability:scope_violation"
   if amount == 0 then throw "capability:zero_amount"
   let used := ((uses.filter (·.1 == cap.capId)).map Prod.snd).sum + amount
   if used >= 2^256 then throw "conservation:u256_overflow"
@@ -618,15 +618,6 @@ private def exercise (f : Frozen) (uses : List (Digest32 × Nat)) (o : Versioned
     if !f.body.consumedInputs.contains o.ref then throw "capability:missing_consumed_cap"
     if used > remaining.val || used > limit.val then throw "capability:quantitative_exceeded"
   return (cap.capId, amount) :: uses
-
-/-- A consumed capability's continuation: uncapped, itself; capped, its remaining amount less the
-    transition's uses, or nothing once exhausted. -/
-private def residual (uses : List (Digest32 × Nat)) (cap : CapabilityPayload) : Result (Option CapabilityPayload) := do
-  let some (remaining, limit) := cap.quantitativeCap | return some cap
-  let used := ((uses.filter (·.1 == cap.capId)).map Prod.snd).sum
-  if used == remaining.val then return none
-  let some left := checkedU256 (remaining.val - used) | throw "capability:quantitative_exceeded"
-  return some { cap with quantitativeCap := some (left, limit) }
 
 def arbiterTag : ByteArray := "scope:arbiter".toUTF8
 
@@ -658,10 +649,10 @@ def arbiterGrant (f : Frozen) (caps : List (VersionedObject × CapabilityPayload
     | _ => false
   return grant.map fun (_, cap) => (cap, arb, d.amount.val)
 
-/-- Returns the residual capabilities of consumed caps and the extra `(principal, tag)` caps the
+/-- Returns every capability use `(capId, amount)` and the extra `(principal, tag)` caps the
     transition's predicates see. -/
 private def authorize (f : Frozen) (sigs : List ByteArray) :
-    Result (List (ObjectId × CapabilityPayload) × Table) := do
+    Result (List (Digest32 × Nat) × Table) := do
   let c := f.batch
   let b := f.body
   if b.authorityCutMs != c.authority.authorityCutMs then throw "auth:authority_cut_mismatch"
@@ -701,16 +692,13 @@ private def authorize (f : Frozen) (sigs : List ByteArray) :
   if let some (cap, _, amount) := grant then
     let some (capObj, _) := caps.find? (·.2.capId == cap.capId) | throw "capability:scope_violation"
     uses ← exercise f uses capObj cap amount
-  let mut residuals : List (ObjectId × CapabilityPayload) := []
-  for (o, cap) in caps do
-    if b.consumedInputs.contains o.ref then
-      if let some r ← residual uses cap then residuals := (o.ref.objectId, r) :: residuals
-  return (residuals, (grant.map fun (_, arb, _) => (arb, arbiterTag)).toList)
+  return (uses, (grant.map fun (_, arb, _) => (arb, arbiterTag)).toList)
 
 structure CheckedTransition where
   frozen : Frozen
   supply : List SupplyRecord
-  residuals : List (ObjectId × CapabilityPayload)
+  /-- Every capability use `(capId, amount)` authorization exercised. -/
+  uses : List (Digest32 × Nat) := []
   /-- Caps established during authorization (the arbiter grant), appended to the batch caps. -/
   grantedCaps : Table := []
 
@@ -721,9 +709,9 @@ def CheckedTransition.invocation (t : CheckedTransition) : Frozen :=
 def prepareTransition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (p : Prepared) :
     Result CheckedTransition := do
   let f ← loadObjects c s tx.body p
-  let (residuals, granted) ← authorize f tx.signatures
+  let (uses, granted) ← authorize f tx.signatures
   let supply ← updateSupply s f
-  return ⟨f, supply, residuals, granted⟩
+  return ⟨f, supply, uses, granted⟩
 
 def requiredPredicates (s : LedgerState) (f : Frozen) : List (PredicateTarget × Digest32) :=
   let ins := f.inputs.zipIdx.filterMap fun (o, i) => match o.ownership with
@@ -824,18 +812,40 @@ def runPredicates (run : PredicateInterpreter) (f : Frozen) :
 def finishTransition (run : PredicateInterpreter) (s : LedgerState) (t : CheckedTransition) :
     Nat × Result LedgerState :=
   let f := t.frozen
-  let residuals := f.prep.outputs.filterMap fun o => o.capability.map (fun cap => (o.ref.objectId, cap))
-  if residuals.length != t.residuals.length ||
-      !residuals.all (fun (k,v) => t.residuals.lookup k == some v) then
-    (0, .error "conservation:capability_mismatch")
-  else
-    let required := requiredPredicates s f
-    match checkTargets required f.body.redeemersByTarget with
-    | .error e => (0, .error e)
-    | .ok () =>
-      match runPredicates run t.invocation 0 [] (required.zip f.body.redeemersByTarget) with
-      | (n, .error e) => (n, .error e)
-      | (n, .ok effects) => (n, commit s t effects)
+  let required := requiredPredicates s f
+  match checkTargets required f.body.redeemersByTarget with
+  | .error e => (0, .error e)
+  | .ok () =>
+    match runPredicates run t.invocation 0 [] (required.zip f.body.redeemersByTarget) with
+    | (n, .error e) => (n, .error e)
+    | (n, .ok effects) => (n, commit s t effects)
+
+/-- Stage 4's last check (Spec 03 §1.5 aggregate rule, after fungible conservation): an output may
+    carry a capability only as the successor of a consumed capability input with the same `capId`,
+    `spec`, temporal bound and revocation anchor. An uncapped parent's successor stays uncapped; a
+    capped parent's has `0 < remaining`, `maxPerTx` at most the parent's, and `remaining` plus the
+    transition's uses at most the parent's `remaining`. A consumed capability without a successor
+    retires. -/
+def checkCapabilityOutputs (t : CheckedTransition) : Result Unit := do
+  let f := t.frozen
+  for o in f.body.proposedOutputs do
+    let some c := o.capability | continue
+    let parent := match o.identity with
+      | .successor i => (f.inputs[i]?).bind (·.capability)
+      | .fresh => none
+    let some p := parent | throw "conservation:capability_mismatch"
+    unless p.capId == c.capId && p.spec == c.spec && p.validFromMs == c.validFromMs &&
+        p.expiresAtMs == c.expiresAtMs && p.expiresAtAuthorityCutMs == c.expiresAtAuthorityCutMs &&
+        p.authorityLogId == c.authorityLogId && p.revocationKey == c.revocationKey &&
+        p.minAuthorityCutMs == c.minAuthorityCutMs do throw "conservation:capability_mismatch"
+    match p.quantitativeCap, c.quantitativeCap with
+    | none, none => pure ()
+    | some (remaining, limit), some (left, perTx) =>
+      let used := ((t.uses.filter (·.1 == p.capId)).map Prod.snd).sum
+      unless left.val > 0 && perTx.val ≤ limit.val do throw "conservation:capability_mismatch"
+      if left.val + used >= 2^256 then throw "conservation:u256_overflow"
+      unless left.val + used ≤ remaining.val do throw "conservation:capability_mismatch"
+    | _, _ => throw "conservation:capability_mismatch"
 
 /-- Stages 1–5 never publish writes. Only the successful stage 6 result replaces the state. -/
 def transition (run : PredicateInterpreter) (c : BatchContext) (s : LedgerState)
@@ -848,9 +858,12 @@ def transition (run : PredicateInterpreter) (c : BatchContext) (s : LedgerState)
     | .error e => .rejected s e 0
     | .ok t =>
       if universalConservation (flows t.frozen) then
-        match finishTransition run s t with
-        | (n, .error e) => .rejected s e n
-        | (n, .ok next) => .accepted next (flows t.frozen) n
+        match checkCapabilityOutputs t with
+        | .error e => .rejected s e 0
+        | .ok () =>
+          match finishTransition run s t with
+          | (n, .error e) => .rejected s e n
+          | (n, .ok next) => .accepted next (flows t.frozen) n
       else .rejected s "conservation:fungible_mismatch" 0
 
 end ChronologLedger

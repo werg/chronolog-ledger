@@ -200,13 +200,13 @@ theorem accepted_parts (run : PredicateInterpreter) (c : BatchContext) (s next :
   split at accepted
   · split at accepted
     · contradiction
-    · rename_i p hp _ _ t ht _ _ n nxt hfin
+    split at accepted
+    · contradiction
+    · rename_i p hp _ _ t ht _ _ _ _ n nxt hfin
       cases accepted
       refine ⟨p, t, hp, ht, ?_⟩
       unfold finishTransition at hfin
       simp only at hfin
-      split at hfin
-      · cases hfin
       split at hfin
       · cases hfin
       · rename_i targets
