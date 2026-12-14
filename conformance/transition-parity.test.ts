@@ -420,7 +420,7 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
     }
     console.info('escrow predicate wasm instructions (page-log fact cap 1,000,000):', JSON.stringify(measured))
     // Deterministic under the pinned interpreter: every call exceeds the per-fact cap, so a page-log
-    // binding runs `predicates: 'reference'` (reducer.ts TODO(upstream: a fact fuel budget for CRL wasm)).
+    // binding runs `predicates: 'reference'` (reducer.ts TODO(upstream: a page-log fact fuel budget that admits a CRL wasm call)).
     expect(measured).toEqual({ Init: 2_456_320, Release: 2_383_994, Refund: 2_369_414 })
     for (const n of Object.values(measured)) expect(n).toBeGreaterThan(1_000_000)
   })
