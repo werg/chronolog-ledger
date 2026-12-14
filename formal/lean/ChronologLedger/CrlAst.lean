@@ -120,6 +120,96 @@ private def sameType : Nat → Ty → Ty → Bool
 
 instance : BEq Ty := ⟨sameType 33⟩
 
+/-! The canonical program encoding (`chronolog-crl-ast/v1`, crl-ref `encodeProgram`): types are
+    records keyed by `tag`, and the body is a pre-order stream of each node's tag followed by its
+    operands in declaration order, child lists prefixed by their length. -/
+
+mutual
+def Ty.encode : Ty → CborVal
+  | .bool => fields [("tag", .text "bool")]
+  | .u64 => fields [("tag", .text "u64")]
+  | .u256 => fields [("tag", .text "u256")]
+  | .bytes32 => fields [("tag", .text "bytes32")]
+  | .outcome => fields [("tag", .text "outcome")]
+  | .bytes n => fields [("tag", .text "bytes"), ("maxLen", .uint n)]
+  | .option t => fields [("tag", .text "option"), ("inner", t.encode)]
+  | .vec t n => fields [("tag", .text "vec"), ("elem", t.encode), ("maxLen", .uint n)]
+  | .record fs => fields [("tag", .text "record"), ("fields", .array (encodeFields fs))]
+  | .variant cs => fields [("tag", .text "variant"), ("cases", .array (encodeFields cs))]
+
+def encodeFields : List (String × Ty) → List CborVal
+  | [] => []
+  | (k, t) :: rest => .array [.text k, t.encode] :: encodeFields rest
+end
+
+mutual
+def Expr.wire : Expr → List CborVal
+  | .litBool b => [.text "litBool", .bool b]
+  | .litU64 n => [.text "litU64", .uint n.toNat]
+  | .litU256 n => [.text "litU256", .bytes (bigEndian 32 n)]
+  | .litBytes32 b => [.text "litBytes32", .bytes b]
+  | .litBytes b n => [.text "litBytes", .bytes b, .uint n]
+  | .var i => [.text "var", .uint i]
+  | .letBind e body => .text "letBind" :: e.wire ++ body.wire
+  | .ite c t e => .text "ite" :: c.wire ++ t.wire ++ e.wire
+  | .matchOption s n b => .text "matchOption" :: s.wire ++ n.wire ++ b.wire
+  | .matchVariant s bs => .text "matchVariant" :: s.wire ++ .uint bs.length :: wireAll bs
+  | .noneOf t => [.text "noneOf", t.encode]
+  | .someOf e => .text "someOf" :: e.wire
+  | .mkRecord t fs => .text "mkRecord" :: t.encode :: .uint fs.length :: wireAll fs
+  | .getField e i => .text "getField" :: e.wire ++ [.uint i]
+  | .mkVariant t i e => .text "mkVariant" :: t.encode :: .uint i :: e.wire
+  | .emptyVec t n => [.text "emptyVec", t.encode, .uint n]
+  | .vecLen e => .text "vecLen" :: e.wire
+  | .vecGet v i => .text "vecGet" :: v.wire ++ i.wire
+  | .fold v i s => .text "fold" :: v.wire ++ i.wire ++ s.wire
+  | .eq a b => .text "eq" :: a.wire ++ b.wire
+  | .lt a b => .text "lt" :: a.wire ++ b.wire
+  | .le a b => .text "le" :: a.wire ++ b.wire
+  | .not a => .text "not" :: a.wire
+  | .and a b => .text "and" :: a.wire ++ b.wire
+  | .or a b => .text "or" :: a.wire ++ b.wire
+  | .addChecked a b => .text "addChecked" :: a.wire ++ b.wire
+  | .subChecked a b => .text "subChecked" :: a.wire ++ b.wire
+  | .mulChecked a b => .text "mulChecked" :: a.wire ++ b.wire
+  | .divFloor a b => .text "divFloor" :: a.wire ++ b.wire
+  | .mulDivFloor a b d => .text "mulDivFloor" :: a.wire ++ b.wire ++ d.wire
+  | .widenU64ToU256 e => .text "widenU64ToU256" :: e.wire
+  | .sha256 e => .text "sha256" :: e.wire
+  | .encodeCanonical e => .text "encodeCanonical" :: e.wire
+  | .decodeDatum t e => .text "decodeDatum" :: t.encode :: e.wire
+  | .ctxTarget => [.text "ctxTarget"]
+  | .ctxRedeemer => [.text "ctxRedeemer"]
+  | .ctxInputs => [.text "ctxInputs"]
+  | .ctxRefInputs => [.text "ctxRefInputs"]
+  | .ctxOutputs => [.text "ctxOutputs"]
+  | .ctxResourceDeltas => [.text "ctxResourceDeltas"]
+  | .ctxSigners => [.text "ctxSigners"]
+  | .ctxHasCap p t => .text "ctxHasCap" :: p.wire ++ t.wire
+  | .ctxEffectiveTimeMs => [.text "ctxEffectiveTimeMs"]
+  | .ctxAuthorityHeight => [.text "ctxAuthorityHeight"]
+  | .ctxLogId => [.text "ctxLogId"]
+  | .ctxDomainIdHash => [.text "ctxDomainIdHash"]
+  | .ctxTxId => [.text "ctxTxId"]
+  | .ctxCertifiedExports => [.text "ctxCertifiedExports"]
+  | .accept => [.text "accept"]
+  | .reject c => [.text "reject", .uint c.toNat]
+
+def wireAll : List Expr → List CborVal
+  | [] => []
+  | e :: rest => e.wire ++ wireAll rest
+end
+
+def Program.encode (p : Program) : Result ByteArray :=
+  encodeLedgerCbor (.array [.text "chronolog-crl-ast/v1", .uint p.version, p.datumTy.encode,
+    p.redeemerTy.encode, .array p.body.wire])
+
+/-- The program's Chronolog CAS leaf (the program bytes and no links), as crl-ref `programRef`:
+    the digest an ownership guard's `predicateRef` names. -/
+def Program.ref (p : Program) : Result Digest32 := do
+  let node ← encodeLedgerCbor (.array [.bytes (← p.encode), .array []])
+  return sha256 ((framedString "chronolog/cas/v1").push 0 ++ node)
+
 structure TypeInfo where
   depth : Nat
   bytes : Nat

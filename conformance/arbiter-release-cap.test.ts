@@ -28,7 +28,7 @@ import {
  * `capability:missing_consumed_cap` whatever its remaining amount.
  */
 const ORACLE_BIN = fileURLToPath(new URL('../formal/lean/.lake/build/bin/crl-oracle', import.meta.url))
-type LeanRow = { case: string; carol: string; accepted: boolean; code: string; effects: string[] }
+type LeanRow = { case: string; carol: string; txId: string; accepted: boolean; code: string; effects: string[] }
 const leanCase = (name: string): LeanRow =>
   JSON.parse(execFileSync(ORACLE_BIN, ['arbiter-check', name], { encoding: 'utf8' }).trim())
 
@@ -126,11 +126,10 @@ function kernel(c: Case, wasmInterpreter?: BatchContext['wasmInterpreter']) {
 }
 
 describe('arbiter release through a ReleaseCap: Lean oracle, kernel (reference and wasm CRL)', () => {
-  it('names the same arbiter and cases as the oracle', () => {
-    // Transaction ids are not compared: the oracle's intent encoding differs from the kernel's for
-    // every escrow transition (GV-09's escrow object id already differs), which the parity suites
-    // also leave uncompared.
-    for (const c of CASES) expect(leanCase(c.name), c.name).toMatchObject({ case: c.name, carol: toHex(CAROL) })
+  it('builds the oracle\'s transitions, byte for byte', () => {
+    for (const c of CASES) {
+      expect(leanCase(c.name), c.name).toMatchObject({ case: c.name, carol: toHex(CAROL), txId: toHex(txId(arbiterRelease(c).body)) })
+    }
   })
 
   it('decides every case alike, in outcome, exact code and effects', () => {

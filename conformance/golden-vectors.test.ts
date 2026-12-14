@@ -205,6 +205,11 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
     if (!funded.ok) throw new Error(funded.code)
     const out0 = materializeOutputs(initTx.body)[0]!
     const escrowRef: ObjectRef = { objectId: out0.objectId, version: out0.version }
+    // The escrow guard names escrow_v1's CAS reference, which the oracle computes from its own
+    // escrow_v1 tree: equal transaction ids and escrow object ids pin the two programs byte for byte.
+    expect({ txId: toHex(txId(initTx.body)), objectId: toHex(out0.objectId), agreementDigest: toHex(a.agreementDigest) })
+      .toEqual({ txId: leanVectors.get('GV-09')!.txId, objectId: leanVectors.get('GV-09')!.objectId,
+        agreementDigest: leanVectors.get('GV-09')!.agreementDigest })
 
     // GV-10: Authorized Release at t = 300 < 500, with its payout effect intention
     const released = executeTransition(funded.state, makeSpend(escrowRef, release, toBob), next)

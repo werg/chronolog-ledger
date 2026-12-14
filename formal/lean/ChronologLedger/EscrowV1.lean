@@ -12,55 +12,65 @@ def agreementTy : Ty := .record [
 
 namespace EscrowAst
 
+/-! The same tree as crl-ref's `escrow_v1` (packages/ledger-program/src/escrow.ts), node for node,
+    so `escrow_v1.ref` is the `ESCROW_V1_REF` an escrow guard names. -/
+
 private def field (v i : Nat) : Expr := .getField (.var v) i
 
-private def every (xs : List Expr) : Expr := xs.foldr Expr.and (.litBool true)
+/-- `all(a, b, …, z)`: `a ∧ (b ∧ (… ∧ z))`, with no trailing literal. -/
+private def all : List Expr → Expr
+  | [] => .litBool true
+  | [x] => x
+  | x :: xs => .and x (all xs)
 
-/-- The signer and accumulator occupy slots 0 and 1 in the fold body. -/
+private def lengthIs (v : Expr) (n : UInt64) : Expr := .eq (.vecLen v) (.litU64 n)
+
+/-- The fold binds [signer, accumulator]; the caller supplies the principal under those binders. -/
 private def signed (shiftedPrincipal : Expr) : Expr :=
   .fold .ctxSigners (.litBool false) (.or (.var 1) (.eq (.var 0) shiftedPrincipal))
 
 private def exact (resources : Expr) (datumIndex : Nat) : Expr :=
-  .and (.eq (.vecLen resources) (.litU64 1))
-    (.matchOption (.vecGet resources (.litU64 0)) (.litBool false)
-      (.and (.eq (field 0 1) (field (datumIndex+1) 5)) (.eq (field 0 0) (field (datumIndex+1) 1))))
+  all [lengthIs resources 1, .matchOption (.vecGet resources (.litU64 0)) (.litBool false)
+    (all [.eq (field 0 1) (field (datumIndex+1) 5), .eq (field 0 0) (field (datumIndex+1) 1)])]
 
-/-- Executed after the redeemer and target matches. Inside the innermost
-    option branch the agreement is slot 0 and the escrow datum is slot 7. -/
-private def hasAgreement : Expr :=
+/-- An immutable reference input holding the signed agreement this escrow's datum names.
+    Under [agreement, immutable payload, object, accumulator, …outer] the datum is slot
+    `datumIndex + 4`. -/
+private def verifiedAgreement (datumIndex : Nat) : Expr :=
+  let d := datumIndex + 4
   let no := Expr.litBool false
-  let paired := [(0,0), (1,1), (2,2), (3,3), (4,4), (7,5), (8,6)]
-  let equalFields := paired.map fun (a,d) => Expr.eq (field 0 a) (field 7 d)
-  let valid := every (equalFields ++ [
-    .eq (field 0 5) .ctxDomainIdHash, .eq (field 0 6) .ctxLogId, field 0 9, field 0 10])
-  let immutable := Expr.matchOption (.decodeDatum agreementTy (field 1 0)) no valid
-  .fold .ctxRefInputs no (.or (.var 1) (.matchVariant (field 0 4) [immutable, no, no, no]))
+  let fieldsMatch := all [
+    .eq (field 0 0) (field d 0), .eq (field 0 6) .ctxLogId, .eq (field 0 5) .ctxDomainIdHash,
+    .eq (field 0 3) (field d 3), .eq (field 0 8) (field d 6), .eq (field 0 2) (field d 2),
+    .eq (field 0 7) (field d 5), .eq (field 0 1) (field d 1), .eq (field 0 4) (field d 4),
+    field 0 9, field 0 10]
+  let decoded := Expr.decodeDatum agreementTy (field 1 0)
+  .fold .ctxRefInputs no (.or (.var 1) (.matchVariant (field 0 4) [.matchOption decoded no fieldsMatch, no, no, no]))
 
+/-- All three target branches start with [target index, redeemer payload, redeemer, datum]. -/
 private def payout (beneficiary : Nat) : Expr :=
-  let shape := every [.eq (.vecLen .ctxInputs) (.litU64 1),
-    .eq (.vecLen .ctxResourceDeltas) (.litU64 0), .eq (.vecLen .ctxOutputs) (.litU64 1)]
+  let shape := all [lengthIs .ctxInputs 1, lengthIs .ctxResourceDeltas 0, lengthIs .ctxOutputs 1]
   let locked := Expr.reject 1009
-  let owner := Expr.ite (.and (.eq (.var 0) (field 5 beneficiary)) (.not (field 1 2)))
+  -- [owner, output, target index, redeemer payload, redeemer, datum]
+  let owner := Expr.ite (all [.eq (.var 0) (field 5 beneficiary), .not (field 1 2)])
     (.ite (exact (field 1 6) 5) .accept (.reject 1010)) locked
   .ite shape (.matchOption (.vecGet .ctxOutputs (.litU64 0)) (.reject 1008)
     (.matchVariant (field 0 5) [locked, locked, owner, locked])) (.reject 1008)
 
 private def initBranch : Expr :=
-  let valid := every [.lt (.litU256 0) (field 3 1), .not (.eq (field 3 3) (field 3 6)),
+  let valid := all [.not (.eq (field 3 1) (.litU256 0)), .not (.eq (field 3 3) (field 3 6)),
     .lt .ctxEffectiveTimeMs (field 3 4), signed (field 5 3)]
   let bad := Expr.reject 1004
-  let shared := Expr.ite (every [.eq (field 0 0) .ctxDomainIdHash,
-    .not (field 1 2), exact (field 1 6) 5]) .accept bad
+  let shared := Expr.ite (all [.eq (field 0 0) .ctxDomainIdHash, .not (field 1 2), exact (field 1 6) 5])
+    .accept bad
   let output := Expr.matchOption (.vecGet .ctxOutputs (.var 0)) bad
     (.matchVariant (field 0 5) [bad, bad, bad, shared])
-  .ite valid (.ite (.or (signed (field 5 6)) hasAgreement) output (.reject 1003)) (.reject 1002)
+  .ite valid (.ite (verifiedAgreement 3) output (.reject 1003)) (.reject 1002)
 
 private def releaseBranch : Expr :=
-  let buyer := Expr.and (signed (field 5 3))
-    (.or (.not (field 1 0)) (.or (signed (field 5 6)) hasAgreement))
-  let arbiter := Expr.and (field 1 0) (.and hasAgreement
-    (.matchOption (field 3 2) (.litBool false)
-      (.and (signed (.var 2)) (.ctxHasCap (.var 0) (.litBytes "scope:arbiter".toUTF8 64)))))
+  let buyer := all [signed (field 5 3), .or (.not (field 1 0)) (.or (signed (field 5 6)) (verifiedAgreement 3))]
+  let arbiter := Expr.matchOption (field 3 2) (.litBool false) (all [field 2 0, signed (.var 2),
+    .ctxHasCap (.var 0) (.litBytes "scope:arbiter".toUTF8 64), verifiedAgreement 4])
   .ite (.lt .ctxEffectiveTimeMs (field 3 4))
     (.ite (.or buyer arbiter) (payout 6) (.reject 1006)) (.reject 1005)
 
@@ -69,7 +79,7 @@ private def refundBranch : Expr :=
 
 def body : Expr :=
   let wrong := Expr.reject 1001
-  .matchVariant (.var 0) [
+  .matchVariant .ctxRedeemer [
     .matchVariant .ctxTarget [wrong, initBranch, wrong],
     .matchVariant .ctxTarget [refundBranch, wrong, wrong],
     .matchVariant .ctxTarget [releaseBranch, wrong, wrong]]

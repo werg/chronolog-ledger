@@ -56,7 +56,10 @@ def logId := fixed 1
 def alice := principalId (key 1)
 def bob := principalId (key 2)
 def usd := resourceId logId "escrow" alice (fixed 9)
-def escrowRef := fixed 10
+/-- escrow_v1's CAS reference, as crl-ref `programRef(escrow_v1)` computes it. -/
+def escrowRef : Digest32 := match escrow_v1.ref with
+  | .ok r => r
+  | .error _ => ByteArray.empty
 def shared := OwnershipGuard.sharedByPredicate "escrow" escrowRef (fixed 11)
 def aliceRef : ObjectRef := ⟨fixed 12, 0⟩
 def agreementRef : ObjectRef := ⟨fixed 13, 0⟩
@@ -528,7 +531,8 @@ def scenario (n : Nat) : Result JsonFields := do
     return [("before", hx (← ledgerTopicDigest (← topicState pre)))] ++ (← resultFields rejected)
   | 9 =>
     let init ← fund a
-    return [("agreementDigest", hx a.agreementDigest), ("objectId", hx (← firstRef init).objectId)] ++
+    return [("agreementDigest", hx a.agreementDigest), ("txId", hx (← txId init.body)),
+      ("objectId", hx (← firstRef init).objectId)] ++
       (← resultFields (transition runPredicate c s init))
   | 10 => escrowCheck "Release" 300 500 []
   | 11 => escrowCheck "Release" 300 500 ["double"]

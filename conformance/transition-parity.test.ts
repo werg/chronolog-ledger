@@ -321,16 +321,12 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
       expect({ id: v.id, code: ts.code }).toEqual({ id: v.id, code: lean.code })
       expect(lean.accepted, v.id).toBe(ts.code === 'accepted')
       if (lean.effects) expect(topicsOf(ts.state), v.id).toEqual(lean.effects)
-      const escrow = v.intent.body.redeemersByTarget.length > 0 || v.intent.body.proposedOutputs.some(o => o.ownership.kind === 'sharedByPredicate')
-      // DIVERGENCE (pre-existing; the deleted crl-ref kernel measured the same 1311 and 222): on escrow
-      // transitions the oracle's statement fuel exceeds the kernel's (Init 1328 vs 1311, Release 224 vs
-      // 222, Refund 173 vs 171), and on GV-11/GV-12, refused before any predicate runs in the kernel
-      // (fuel 0), the oracle charges 69 and 89. Outcomes agree. Pinned so a change shows up here.
-      if (!escrow) expect(ts.fuel, v.id).toBe(BigInt(lean.fuel))
+      // DIVERGENCE: on GV-11/GV-12, refused before any predicate runs in the kernel (fuel 0), the
+      // oracle charges the escrow predicate's 69 and 87. Outcomes agree. Pinned so a change shows up here.
+      if (!['GV-11', 'GV-12'].includes(v.id.slice(0, 5))) expect(ts.fuel, v.id).toBe(BigInt(lean.fuel))
     }
     const pinned = (id: string) => [kernelOutcome(VECTORS.find(v => v.id === id)!).fuel, BigInt(VECTORS.find(v => v.id === id)!.lean!.fuel)]
-    expect(['GV-09 escrow Init', 'GV-10 escrow Release', 'GV-13 Refund at 500', 'GV-11 two escrows, one payout', 'GV-12 predicate-locked payout']
-      .map(pinned)).toEqual([[1311n, 1328n], [222n, 224n], [171n, 173n], [0n, 69n], [0n, 89n]])
+    expect(['GV-11 two escrows, one payout', 'GV-12 predicate-locked payout'].map(pinned)).toEqual([[0n, 69n], [0n, 87n]])
     // GV-07 and GV-08: the ledger tables over the topic state hash to the oracle's roots
     for (const [id, state] of [['GV-07', accepted(executeTransition(genesis, transfer, batchContext()))], ['GV-08', transferred]] as const) {
       const roots = ledgerTopicState(state)

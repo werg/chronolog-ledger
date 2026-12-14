@@ -353,9 +353,9 @@ theorem parseAction_init (w : Val) (h : parseAction w = some .init) : ∃ x, w =
 /-- `escrow_v1` type-checks, so the bridge below is not vacuous. -/
 theorem escrow_program_checks : (checkProgram escrow_v1).isSome = true := by decide +kernel
 
-private def initOnInput (ctx : TransitionContext) (x datum : Val) : EvalResult :=
+private def initOnInput (ctx : TransitionContext) (datum : Val) : EvalResult :=
   match checkProgram escrow_v1 with
-  | some e => ((plan e).run ctx [variantVal "Init" x, datum]).value
+  | some e => ((plan e).run ctx [ctx.redeemerVal, datum]).value
   | none => .typeErr
 
 /-- Bridge from the CRL evaluator: `escrow_v1` refuses an `Init` redeemer aimed at a
@@ -363,11 +363,12 @@ private def initOnInput (ctx : TransitionContext) (x datum : Val) : EvalResult :
     Proved by evaluating the checked program. -/
 theorem escrow_init_input_rejected (e : Checked) (he : checkProgram escrow_v1 = some e)
     (ctx : TransitionContext) (i : Nat) (x datum : Val)
-    (target : ctx.target = variantVal "Input" (.uint i)) :
-    ((plan e).run ctx [variantVal "Init" x, datum]).value = .done (.reject 1001) := by
-  have key : initOnInput ctx x datum = .done (.reject 1001) := by
+    (target : ctx.target = variantVal "Input" (.uint i))
+    (redeemer : ctx.redeemerVal = variantVal "Init" x) :
+    ((plan e).run ctx [ctx.redeemerVal, datum]).value = .done (.reject 1001) := by
+  have key : initOnInput ctx datum = .done (.reject 1001) := by
     cases ctx
-    subst target
+    subst target redeemer
     with_unfolding_all rfl
   simpa [initOnInput, he] using key
 
@@ -531,7 +532,7 @@ theorem escrow_spend_sound (pinned : Digest32) (c : BatchContext) (s next : Ledg
   | init =>
     exfalso
     obtain ⟨w, hw⟩ := parseAction_init _ hpa
-    rw [hw, escrow_init_input_rejected e he ctx i w _ htarget] at haccept
+    rw [escrow_init_input_rejected e he ctx i w _ htarget hw] at haccept
     cases haccept
   | release both =>
     obtain ⟨early, y, payout⟩ := alloc
