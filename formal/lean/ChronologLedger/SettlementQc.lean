@@ -162,9 +162,12 @@ private def verifyOpening (x : CertifiedExport) (e : ExecutionFrontier) : Result
   let c := x.core
   unless (← Prolly.root o.entries) == e.domainStateRoot do throw "export:bad_opening_chain"
   let obj := o.record
-  let (key, value) := Prolly.entry "objects" obj.ref.objectId (← encodeLedgerCbor obj.encode)
-  unless obj.ref.objectId == c.stateKey && o.entries.lookup key == some value do
-    throw "export:bad_prolly_proof"
+  -- The tree holds the record under `objects/<stateKey>`, as the TypeScript inclusion proof's
+  -- expected key; the record then binds the core's state key and source domain.
+  let (key, value) := Prolly.entry "objects" c.stateKey (← encodeLedgerCbor obj.encode)
+  unless o.entries.lookup key == some value do throw "export:bad_prolly_proof"
+  unless obj.ref.objectId == c.stateKey && obj.domainId == c.sourceDomainId do
+    throw "export:core_binding_mismatch"
   let v ← decodeLedgerCbor obj.datum
   let some (.bytes id) := v.field? "exportId" | throw "export:core_binding_mismatch"
   if id != x.exportId then throw "export:core_binding_mismatch"

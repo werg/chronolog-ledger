@@ -111,7 +111,7 @@ def domain : String := "chronolog-ledger/tables/v1"
 
 /-- The root of the order-keyed tree over `(storageKey, value)` entries: sorted bytewise by
     key, the last write winning on a duplicate key. -/
-def root (entries : List (ByteArray × ByteArray)) : Result Digest32 := do
+def rootAndHeight (entries : List (ByteArray × ByteArray)) : Result (Digest32 × Nat) := do
   let keyed := entries.reverse.foldl (fun acc (k, v) => if acc.any (·.1 == k) then acc else (k, v) :: acc) []
   let sorted := keyed.mergeSort fun a b => !bytesLT b.1 a.1
   let hashed ← sorted.mapM fun (k, v) => return (k, ← casHash v [])
@@ -123,7 +123,10 @@ def root (entries : List (ByteArray × ByteArray)) : Result Digest32 := do
     ("keyMode", .text "order-keyed"), ("domain", .text domain),
     ("chunker", .array [.uint 32, .uint 4, .uint 256]), ("count", .uint count), ("height", .uint height),
     ("merkleRoot", .bytes merkleRoot), ("node", .bytes (top.getD ByteArray.empty))])
-  casHash header top.toList
+  return (← casHash header top.toList, height)
+
+def root (entries : List (ByteArray × ByteArray)) : Result Digest32 := do
+  return (← rootAndHeight entries).1
 
 /-- The ledger tables as tree entries: key `<table>/<hex key>`, value the hex of the canonical
     CBOR value bytes, both as UTF-8. -/
@@ -152,22 +155,29 @@ def rootHex (entries : List (ByteArray × ByteArray)) : String :=
   | .ok r => lowerHex r
   | .error e => e
 
-/-- Every published vector: `(name, entries, expected root)`. -/
-def vectors : List (String × List (ByteArray × ByteArray) × String) := [
-  ("empty", [], "c8d2a2faffac41f71f26c294b42fd997ce116a1c15dc9bcbf768baf30e05b840"),
-  ("n3", vectorEntries 3, "d31ad2bebd47e9999a1490ef1a0df8317a985ba7be75b6d94743dfaff4fbafa2"),
-  ("n40", vectorEntries 40, "e21c559f9f5bb1bc93dd911f715d3d7d90ffd643144394f7ced43699221e4f9f"),
-  ("n58", vectorEntries 58, "4ae5f1509645512d828a2de1ab699625ef639c89669abaaf2e3681f9e54fc484"),
-  ("n300", vectorEntries 300, "59e7f1ad1f1e5b40f39e9bc07c9ea510e47dc1c77c628b5a2f3b3bed60e4ddaa"),
-  ("n1000", vectorEntries 1000, "e37422fe4f8e85e7de2e8bf95954138c93dcda0b0b08be951bea2b792bc48115"),
-  ("maxSize", maxSizeEntries, "31cb090a81dc9deb8507dc728c2d8cf754c3111757cd5a3f06acf0fbd177a4ee")]
+def height (entries : List (ByteArray × ByteArray)) : Nat :=
+  match rootAndHeight entries with
+  | .ok (_, h) => h
+  | .error _ => 0
 
+/-- Every published vector: `(name, entries, expected root, expected height)`. The maxSize
+    tree's two leaves (256 + 44 entries) sit under one branch. -/
+def vectors : List (String × List (ByteArray × ByteArray) × String × Nat) := [
+  ("empty", [], "c8d2a2faffac41f71f26c294b42fd997ce116a1c15dc9bcbf768baf30e05b840", 0),
+  ("n3", vectorEntries 3, "d31ad2bebd47e9999a1490ef1a0df8317a985ba7be75b6d94743dfaff4fbafa2", 0),
+  ("n40", vectorEntries 40, "e21c559f9f5bb1bc93dd911f715d3d7d90ffd643144394f7ced43699221e4f9f", 0),
+  ("n58", vectorEntries 58, "4ae5f1509645512d828a2de1ab699625ef639c89669abaaf2e3681f9e54fc484", 1),
+  ("n300", vectorEntries 300, "59e7f1ad1f1e5b40f39e9bc07c9ea510e47dc1c77c628b5a2f3b3bed60e4ddaa", 1),
+  ("n1000", vectorEntries 1000, "e37422fe4f8e85e7de2e8bf95954138c93dcda0b0b08be951bea2b792bc48115", 2),
+  ("maxsize", maxSizeEntries, "31cb090a81dc9deb8507dc728c2d8cf754c3111757cd5a3f06acf0fbd177a4ee", 1)]
+
+#guard height (vectorEntries 58) == 1
 #guard rootHex [] == "c8d2a2faffac41f71f26c294b42fd997ce116a1c15dc9bcbf768baf30e05b840"
 #guard rootHex (vectorEntries 3) == "d31ad2bebd47e9999a1490ef1a0df8317a985ba7be75b6d94743dfaff4fbafa2"
 #guard rootHex (vectorEntries 40) == "e21c559f9f5bb1bc93dd911f715d3d7d90ffd643144394f7ced43699221e4f9f"
 -- The first two-level tree: a level-0 boundary at sorted index 18.
 #guard rootHex (vectorEntries 58) == "4ae5f1509645512d828a2de1ab699625ef639c89669abaaf2e3681f9e54fc484"
--- n = 300, n = 1000 (height 2) and the maxSize-forced leaf: `crl-oracle prolly-check`, which
--- conformance runs.
+-- n = 300, n = 1000 (height 2) and the maxSize-forced leaf: `crl-oracle prolly-check` prints
+-- every vector's root and height.
 
 end ChronologLedger.Prolly

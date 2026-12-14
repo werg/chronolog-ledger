@@ -470,10 +470,13 @@ def vector (i : Nat) : Result String := do
   let name := (if i < 10 then "GV-0" else "GV-") ++ toString i
   return json (("id", quote name) :: (← scenario i))
 
-/-- The tree vectors, each with the root Lean computes and whether it matches the published one. -/
-def prollyCheck : List String := Prolly.vectors.map fun (name, entries, expected) =>
+/-- One line per tree vector: the root and height Lean computes, and whether both match the
+    published ones. -/
+def prollyCheck : List String := Prolly.vectors.map fun (name, entries, expected, expectedHeight) =>
   let actual := Prolly.rootHex entries
-  json [("vector", quote name), ("root", quote actual), ("matches", toString (actual == expected))]
+  let height := Prolly.height entries
+  json [("vector", quote name), ("root", quote actual), ("height", toString height),
+    ("matches", toString (actual == expected && height == expectedHeight))]
 
 def command (args : List String) : Result (List String) := do
   match args with

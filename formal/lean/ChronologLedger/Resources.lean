@@ -355,7 +355,9 @@ structure LedgerState where
   requests : Table := []
   receipts : Table := []
 
-/-- The ledger tables as entries of the one prolly tree (`Prolly.entry`). -/
+/-- The ledger tables as entries of the one prolly tree (`Prolly.entry`). The kernel's seventh
+    table, `consumed-exports`, is absent only because Lean models no export consumption: no
+    transition here redeems a certified export, so that table is always empty. -/
 def tableEntries (s : LedgerState) : Result (List (ByteArray × ByteArray)) := do
   let encoded := fun (table : String) {α : Type} (xs : List α) (key : α → ByteArray) (value : α → CborVal) =>
     xs.mapM fun x => do return Prolly.entry table (key x) (← encodeLedgerCbor (value x))
