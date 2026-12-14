@@ -15,6 +15,7 @@ import { MAX_DATUM_BYTES } from '@chronolog-ledger/crl-ref'
  * of the table value's canonical ledger CBOR (`tableKey`). `pending` holds entries not yet in the
  * tree: a binding's initial state carries its genesis there (a replica's CAS need not hold any
  * genesis nodes), and the first accepted transition commits them.
+ * TODO(upstream: peer CAS fetch over the fact protocol; then bind the genesis as a tables root and drop `pending`).
  */
 export interface LedgerStateJson {
   readonly format: typeof LEDGER_STATE_FORMAT
