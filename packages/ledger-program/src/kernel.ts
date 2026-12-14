@@ -187,7 +187,7 @@ function syntax(state: LedgerState, intent: TransitionIntent, ctx: BatchContext)
   requireRule(outputs.every(o => o.datum.length <= datumLimit), 'bounds:exceeded')
   const key = requestKey(b)
   if (key) {
-    const receipt = state.requests[toHex(key)]
+    const receipt = state.requests.get(toHex(key))
     if (receipt) throw new Rejection(receipt.txId === toHex(id) ? 'intent:duplicate_already_committed' : 'intent:command_id_conflict')
   }
   return { id, outputs, key }
@@ -572,8 +572,8 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
     }
     if (key) {
       const receipt = { txId: toHex(id), outcomeDigest: toHex(sha256(encode(['accepted', id]))) }
-      next.requests[toHex(key)] = receipt
-      next.receipts[toHex(id)] = receipt
+      next.requests.set(toHex(key), receipt)
+      next.receipts.set(toHex(id), receipt)
     }
     return { ok: true, state: next, txId: id, outputs, effects, fuelUsed }
   } catch (error) {

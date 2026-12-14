@@ -50,6 +50,8 @@ const utf8 = (s: string) => new TextEncoder().encode(s)
 export const LEDGER_BUILTINS = Object.freeze({
   'chronolog:wasm': 'wasm@1',
   'chronolog:crypto': 'crypto@5',
+  // The ledger tables: one order-keyed prolly tree (state.ts)
+  'chronolog:prolly': 'prolly@1#sha256-d5a9b73a3ac4d89843ad3af35a9adf18a6ba4a2c3d200c3f256bc200cd92fad9',
   // The effects program binds with its source's builtins and keeps its releases in SQLite.
   'chronolog:sqlite': 'sqlite-cas@1#sha256-972cd7a37ab329d2fcfd6abfa0db71407b70324b4c79730f69949669420f4e63',
 })
@@ -220,7 +222,7 @@ export interface SubmitResult {
 
 export class LedgerSession {
   private constructor(readonly session: LogSession, readonly domain: string, readonly content: LedgerContent,
-    private readonly cas: ContentAddressedStore, readonly refs: { readonly program: string; readonly interpreter: string }) {}
+    readonly cas: ContentAddressedStore, readonly refs: { readonly program: string; readonly interpreter: string }) {}
 
   /**
    * Open a replica. Its CAS is seeded with the program, interpreter and effects program: the peer
@@ -323,6 +325,16 @@ export class LedgerSession {
   /** The ledger topic as this replica has folded it (provisional). */
   async read(): Promise<LedgerStateJson> {
     return await this.session.query(this.domain, 'ledger', null) as LedgerStateJson
+  }
+
+  /** The ids (hex) of the ledger's live objects. */
+  async objects(): Promise<string[]> {
+    return await this.session.query(this.domain, 'ledger', { query: 'objects' }) as string[]
+  }
+
+  /** A live object's canonical CBOR (hex), or null. */
+  async object(objectId: string): Promise<string | null> {
+    return await this.session.query(this.domain, 'ledger', { query: 'object', arguments: { objectId } }) as string | null
   }
   /** The ledger topic at the domain's final cut, or `pending`. */
   readFinal() { return this.session.queryFinal(this.domain, 'ledger', null) }

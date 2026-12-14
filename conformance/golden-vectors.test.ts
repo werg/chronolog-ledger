@@ -18,8 +18,6 @@ import {
   encodeIntentBody,
   executionFrontierHash,
   inputFrontierHash,
-  domainStateRoot,
-  ledgerTopicDigest,
   exportId,
   exportPayloadDigest,
   verifySettlementQC,
@@ -28,7 +26,6 @@ import {
   evaluateLocalAcceptancePolicy,
   POLICY_FINAL_PREFIX,
   POLICY_COMMITTEE_ATTESTED,
-  StateTable,
   bytes,
   array,
   toCbor,
@@ -37,7 +34,6 @@ import {
   type CommitteeConfig,
   type SettlementQC,
   type CertifiedExport,
-  type DomainHeader,
   type ClaimBundle,
   type ClosedPolicyContext,
   type ClosedVerifiedClaim,
@@ -55,8 +51,7 @@ import { checkProgram, staticMaxSteps } from '@chronolog-ledger/crl-ref'
 import { escrow_v1 } from '@chronolog-ledger/ledger-program'
 import {
   executeTransition,
-  ledgerTables,
-  ledgerTopicState,
+  ledgerStateRoot,
   materializeOutputs,
   type BatchContext,
   type LedgerState,
@@ -71,6 +66,7 @@ import {
   CONTRACT_HASH,
   ALICE,
   ALICE_REF,
+  AGREEMENT_REF,
   BOB,
   USD,
   SHARED_ESCROW,
@@ -84,7 +80,7 @@ import {
   signIntent,
 } from './ledger-fixtures.js'
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel'
-import { hexToBytes } from '@chronolog/peer-session'
+import { hexToBytes, proveProllyLookup } from '@chronolog/peer-session'
 import { readFinalityCertificate } from '@chronolog-ledger/core/finality'
 import { certify, finalLog } from './finality-fixture.js'
 
@@ -106,6 +102,7 @@ for (const row of runLeanOracle(['all-vectors'])) {
 }
 
 const outcome = (r: TransitionResult) => (r.ok ? 'accepted' : r.code)
+const rootOf = (s: LedgerState) => toHex(ledgerStateRoot(s))
 function accepted(r: TransitionResult): LedgerState {
   if (!r.ok) throw new Error(r.code)
   return r.state
@@ -182,18 +179,15 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
     expect(r1.ok).toBe(true)
     if (!r1.ok) throw new Error(r1.code)
     expect(r1.fuelUsed).toBe(BigInt(lean7.fuel))
-    const roots1 = ledgerTopicState(r1.state)
-    expect(toHex(roots1[0]!)).toBe(lean7.objectsRoot)
-    expect(toHex(roots1[1]!)).toBe(lean7.consumedRoot)
+    // The ledger's state commitment: the tables root of the one prolly tree, as Lean computes it
+    expect(rootOf(r1.state)).toBe(lean7.tablesRoot)
 
     const r2 = executeTransition(r1.state, tx, { ...ctx, factId: fixed(17) })
     expect(r2.ok).toBe(false)
     if (r2.ok) throw new Error('expected rejected')
     expect(r2.code).toBe(lean8.code)
     expect(r2.state).toBe(r1.state)
-    const roots2 = ledgerTopicState(r2.state)
-    expect(toHex(roots2[0]!)).toBe(lean8.objectsRoot)
-    expect(toHex(roots2[1]!)).toBe(lean8.consumedRoot)
+    expect([rootOf(r1.state), rootOf(r2.state)]).toEqual([lean8.before, lean8.tablesRoot])
   })
 
   it('GV-09, GV-10, GV-11, GV-12, GV-13: Escrow Init, Release, Two-Escrows-One-Payout, Locked Payout & Deadline Boundaries', () => {
@@ -208,6 +202,7 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
     const funded = executeTransition(makeGenesis(a), initTx, baseCtx)
     expect(outcome(funded)).toBe(leanVectors.get('GV-09')!.code)
     if (!funded.ok) throw new Error(funded.code)
+    expect(rootOf(funded.state)).toBe(leanVectors.get('GV-09')!.tablesRoot)
     const out0 = materializeOutputs(initTx.body)[0]!
     const escrowRef: ObjectRef = { objectId: out0.objectId, version: out0.version }
     // The escrow guard names escrow_v1's CAS reference, which the oracle computes from its own
@@ -220,6 +215,8 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
     const released = executeTransition(funded.state, makeSpend(escrowRef, release, toBob), next)
     expect(outcome(released)).toBe(leanVectors.get('GV-10')!.code)
     if (!released.ok) throw new Error(released.code)
+    expect([rootOf(funded.state), rootOf(released.state)])
+      .toEqual([leanVectors.get('GV-10')!.before, leanVectors.get('GV-10')!.tablesRoot])
     expect(released.effects.map(e => e.topic)).toEqual(leanVectors.get('GV-10')!.effects)
     expect(released.effects[0]!.payload).toMatchObject({ kind: 'escrow.released', beneficiary: toHex(BOB), amount: '100' })
 
@@ -232,6 +229,7 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
     const doubleRes = executeTransition(preDouble, makeSpend(escrowRef, release, toBob, { second: secondRef }), next)
     expect(outcome(doubleRes)).toBe(leanVectors.get('GV-11')!.code)
     expect(leanVectors.get('GV-11')!.accepted).toBe(false)
+    expect([rootOf(preDouble), rootOf(doubleRes.state)]).toEqual([leanVectors.get('GV-11')!.before, leanVectors.get('GV-11')!.tablesRoot])
     // Statement fuel, refusals included: a refused predicate charges the steps it ran (spec 04 stage 5)
     expect([funded, released, doubleRes].map(r => r.fuelUsed))
       .toEqual(['GV-09', 'GV-10', 'GV-11'].map(id => BigInt(leanVectors.get(id)!.fuel)))
@@ -245,6 +243,7 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
       const lockedRes = executeTransition(funded.state, makeSpend(escrowRef, release, badGuard), next)
       expect(outcome(lockedRes)).toBe(leanVectors.get('GV-12')!.code)
       expect(lockedRes.fuelUsed).toBe(BigInt(leanVectors.get('GV-12')!.fuel))
+      expect(rootOf(lockedRes.state)).toBe(leanVectors.get('GV-12')!.tablesRoot)
     }
 
     // GV-13: Timeout refund boundary at 499, 500, 501
@@ -260,6 +259,7 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
       const rRef = executeTransition(funded.state, makeSpend(escrowRef, { kind: 'Refund' }, { kind: 'ownedByPrincipal', principalId: ALICE }), at)
       expect([c.time, outcome(rRel), outcome(rRef), rRel.fuelUsed, rRef.fuelUsed])
         .toEqual([c.time, c.release.code, c.refund.code, BigInt(c.release.fuel), BigInt(c.refund.fuel)])
+      expect([rootOf(rRel.state), rootOf(rRef.state)]).toEqual([c.release.tablesRoot, c.refund.tablesRoot])
     }
   })
 
@@ -371,18 +371,15 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
       provenance: { originLogId: LOG_ID, originDomainId: 'escrow', createdTxId: released.txId },
     }
     state.objects.set(toHex(stateKey), exported)
-    const lts = ledgerTopicState(state)
-    const topicTable = new StateTable('domain/topics/v1').set(utf8('ledger'), encodeLedgerCbor(bytes(ledgerTopicDigest(lts))))
-    const domainHeader: DomainHeader = {
-      logId: SRC, domainId: 'escrow', paramsRoot: null, topicsRoot: topicTable.root, prefixBindingsRoot: null,
-      headsRoot: null, sealsRoot: null, requestRoot: null, receiptsRoot: null,
-    }
+    // The oracle's GV-18 source state is GV-10's; the export adds its record object to the tables
+    expect(rootOf(released.state)).toBe(lean18.actualRoot)
+    const tablesRoot = ledgerStateRoot(state)
     const inputF: FinalCutInput = {
       kind: 'final-cut', logId: SRC, domainId: 'escrow', orderingMode: 'authored-crdt', contractHash: CONTRACT_HASH,
       certificate, authorityLink: auth1, dependencies: {}, closedEnvironment: true,
     }
     const execF: ExecutionFrontier = {
-      inputFrontierHash: inputFrontierHash(inputF), domainStateRoot: domainStateRoot(domainHeader), statementFuelUsed: released.fuelUsed,
+      inputFrontierHash: inputFrontierHash(inputF), domainStateRoot: tablesRoot, statementFuelUsed: released.fuelUsed,
     }
     const commitSignable = {
       logId: inputF.logId,
@@ -547,22 +544,18 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
       policyContext: policyCtx,
     }
 
-    const opening = {
-      domainHeader,
-      ledgerTopicState: lts,
-      topicProof: topicTable.prove(utf8('ledger')),
-      stateProof: ledgerTables(state).objects.prove(stateKey),
-    }
+    // A Chronolog prolly proof of the record's entry under the tables root
+    const tablesCas = (state.backend as unknown as { cas: ContentAddressedStore }).cas
+    const opening = { stateProof: await proveProllyLookup(tablesCas, toHex(tablesRoot), utf8('objects/' + toHex(stateKey))) }
     const replay = () => ({ executionFrontier: execF, computation: 'local-replay' as const, genesisRoot: fixed(32) })
 
     // (1) Forged / unauthenticated execution root R_fake without replay or ExecutionQC
-    const fakeHeader: DomainHeader = { ...domainHeader, paramsRoot: fixed(250) }
-    const fakeExecF = { ...execF, domainStateRoot: domainStateRoot(fakeHeader) }
+    const fakeExecF = { ...execF, domainStateRoot: ledgerStateRoot(released.state) }
     const fakeExport: CertifiedExport = {
       core,
       exportId: expId,
       payload: encodeLedgerCbor(payload),
-      opening: { ...opening, domainHeader: fakeHeader },
+      opening,
       claimBundle: makeBundle(fakeExecF, { kind: 'none' }),
     }
     const rFake = verifyCertifiedExport(fakeExport, POLICY_FINAL_PREFIX, baseEnv)
@@ -584,6 +577,17 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
     // A final cut whose certificate Chronolog's verifier did not accept is refused
     expect(verifyCertifiedExport(realExportNoExecQc, POLICY_FINAL_PREFIX, { ...baseEnv, replay, finalCuts: new Map() }))
       .toMatchObject({ ok: false, code: 'export:invalid_claim_bundle' })
+    // A checkpoint header binds the tables root to the source topic's state, or the opening is refused
+    const withHeader = (tables: string): CertifiedExport => ({ ...realExportNoExecQc,
+      opening: { ...opening, checkpointHeader: JSON.stringify({ state: { topics: [['ledger', 'h', { tables }]] } }) } })
+    expect(verifyCertifiedExport(withHeader('cas:sha256-' + toHex(tablesRoot)), POLICY_FINAL_PREFIX, { ...baseEnv, replay }))
+      .toMatchObject({ ok: true })
+    expect(verifyCertifiedExport(withHeader('cas:sha256-' + '00'.repeat(32)), POLICY_FINAL_PREFIX, { ...baseEnv, replay }))
+      .toMatchObject({ ok: false, code: 'export:bad_opening_chain' })
+    // A proof of another entry does not open the record
+    const otherProof = await proveProllyLookup(tablesCas, toHex(tablesRoot), utf8('objects/' + toHex(AGREEMENT_REF.objectId)))
+    expect(verifyCertifiedExport({ ...realExportNoExecQc, opening: { stateProof: otherProof } }, POLICY_FINAL_PREFIX, { ...baseEnv, replay }))
+      .toMatchObject({ ok: false, code: 'export:bad_prolly_proof' })
     expect(verifyCertifiedExport(realExportNoExecQc, POLICY_FINAL_PREFIX, baseEnv))
       .toMatchObject({ ok: false, code: 'export:unauthenticated_execution_root' })
 

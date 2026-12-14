@@ -28,11 +28,8 @@ export function encodeUtf8LenPrefixed(s: string): Uint8Array {
 }
 
 const tags = Object.freeze({
-  domainHeader: 'chronolog/domain-header/v1',
-  ledgerTopic: 'chronolog-ledger/topic-state/v1',
   executionFrontier: 'chronolog/execution-frontier/v1',
   inputFrontier: 'chronolog/input-frontier/v1',
-  stateTable: 'chronolog-ledger/state-table/v1',
 })
 export type HashDomain = keyof typeof tags
 export function hashDomain(key: HashDomain, payload: Uint8Array): Uint8Array {

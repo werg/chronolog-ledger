@@ -4,16 +4,16 @@ import {
   array, asRecord, bytes, decodeLedgerCbor, encodeLedgerCbor, expectTag, record, toCbor, type CborVal,
 } from './cbor.js'
 import {
-  compareBytes, equalBytes, fixedBytes, principalId, sha256, utf8,
+  compareBytes, equalBytes, fixedBytes, fromHex, principalId, sha256, toHex, utf8,
 } from './ids.js'
 import { checkedUint, U64_MAX } from './u256.js'
-import { verifyProllyProof } from './state-tree.js'
+import { verifyProllyProof } from '@chronolog/peer-session'
 import { finalCutOf, type FinalCut, type VerifiedFinalCuts } from './final-cut.js'
 import { finalityCertificateRef } from './chronolog-finality/finality-certificate.js'
 import {
-  committeeConfigHash, decodeVersionedObject, domainStateRoot, executionAttestationPreimage, executionFrontierHash,
+  committeeConfigHash, decodeVersionedObject, executionAttestationPreimage, executionFrontierHash,
   exportId, exportPayloadDigest, HostFaultError, inputFrontierHash,
-  ledgerTopicDigest, settlementCommitPreimage, encodeExecutionFrontier,
+  settlementCommitPreimage, encodeExecutionFrontier,
   type AcceptancePolicy, type AvailabilityClaim, type Bytes32, type CertifiedExport, type ClaimBundle,
   type ClosedAcceptancePolicy, type ClosedPolicyContext, type ClosedVerifiedClaim, type CommitteeConfig,
   type ComputationBinding, type ComputationFact, type ExecutionFrontier, type LocalObservations,
@@ -434,18 +434,16 @@ export type ExportEnvironment = SourceVerifier & {
 export type ExportResult = Failure | { ok: true; claim: Claim; computation: ComputationFact['kind']; record: CborVal }
 
 function proofRecord(obj: CertifiedExport, ef: ExecutionFrontier, env: SourceVerifier): Failure | { ok: true; value: CborVal } {
-  const { domainHeader: h, ledgerTopicState: s, stateProof, topicProof } = obj.opening
+  const { stateProof, checkpointHeader } = obj.opening
   const { core } = obj
-  if (!equalBytes(domainStateRoot(h), ef.domainStateRoot) || !equalBytes(h.logId, core.sourceLogId) ||
-      h.domainId !== core.sourceDomainId) return fail('export:bad_opening_chain')
-  if (topicProof.kind !== 'inclusion' || stateProof.kind !== 'inclusion') return fail('export:wrong_proof_kind')
-  if (!verifyProllyProof(h.topicsRoot, topicProof, { expectedDomain: 'domain/topics/v1', expectedKey: utf8(core.sourceTopic) }))
-    return fail('export:bad_prolly_proof')
-  if (!equalBytes(topicProof.valueBytes!, encodeLedgerCbor(bytes(ledgerTopicDigest(s))))) return fail('export:bad_opening_chain')
-  const root = s[0]
-  if (!root || !verifyProllyProof(root, stateProof, { expectedDomain: 'ledger/' + core.sourceTable + '/v1', expectedKey: core.stateKey }))
-    return fail('export:bad_prolly_proof')
-  const value = decodeLedgerCbor(stateProof.valueBytes!)
+  const root = toHex(fixedBytes(ef.domainStateRoot))
+  if (checkpointHeader !== undefined && !checkpointNamesTables(checkpointHeader, core.sourceTopic, 'cas:sha256-' + root))
+    return fail('export:bad_opening_chain')
+  if (stateProof.kind !== 'inclusion') return fail('export:wrong_proof_kind')
+  const verdict = verifyProllyProof(root, stateProof, { expectedKey: utf8('objects/' + toHex(core.stateKey)),
+    expectedKeyMode: 'order-keyed', expectedDomain: TABLES_DOMAIN })
+  if (!verdict.valid) return fail('export:bad_prolly_proof')
+  const value = decodeLedgerCbor(fromHex(new TextDecoder('utf-8', { fatal: true }).decode(stateProof.value)))
   const r = asRecord(value)
   const field = (k: string) => expectTag(r[k], 'bytes').value
   let bound: Uint8Array
@@ -468,6 +466,19 @@ function verifiedCut(f: FinalCutInput, verified: VerifiedFinalCuts): boolean {
   // The authority domain's own cut is its authority cut
   const authorityCut = v.authorityCutMs ?? (v.verdict.cut.lane === 'authored-order' ? BigInt(v.verdict.cut.finalThroughMs) : null)
   return authorityCut === f.authorityLink.authorityCutMs
+}
+
+/** The ledger tables tree's prolly domain (order-keyed): `@chronolog-ledger/ledger-program` state.ts. */
+const TABLES_DOMAIN = 'chronolog-ledger/tables/v1'
+
+/** A Chronolog checkpoint header (JSON) whose `topic` state names `tablesRoot`. */
+function checkpointNamesTables(header: string, topic: string, tablesRoot: string): boolean {
+  try {
+    const h = JSON.parse(header) as { state?: { topics?: unknown } }
+    const topics = h.state?.topics
+    return Array.isArray(topics) && topics.some(t => Array.isArray(t) && t[0] === topic &&
+      (t[2] as { tables?: unknown } | null)?.tables === tablesRoot)
+  } catch { return false }
 }
 
 function explicitlyAttested(p: AcceptancePolicy): boolean {

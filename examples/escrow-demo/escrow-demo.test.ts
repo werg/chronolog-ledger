@@ -28,8 +28,8 @@ describe('escrow on a hostless page log', () => {
     expect(final.state.kind).toBe('final')
     // The escrow is consumed and the payout belongs to the beneficiary, on both replicas
     const state = await world.bob.read()
-    expect(state.objects[toHex(run.funded.escrow.objectId)]).toBeUndefined()
-    expect(Object.keys(state.objects)).toHaveLength(1)
+    expect(await world.bob.object(toHex(run.funded.escrow.objectId))).toBeNull()
+    expect(await world.bob.objects()).toHaveLength(1)
     expect(await world.alice.read()).toEqual(state)
     // The document domain is final under the same owners' anchors
     for (const r of [world.alice, world.bob]) expect(r.session.finality('collab').finalThroughMs).not.toBeNull()

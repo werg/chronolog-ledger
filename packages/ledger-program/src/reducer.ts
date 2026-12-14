@@ -5,7 +5,7 @@ import {
 import { decodeProgram, programRef, type Program } from '@chronolog-ledger/crl-ref'
 import { crlViaInvokeJson, type InvokeJson } from './crl-call.js'
 import { executeTransition, type BatchContext, type LedgerSignatureVerifier } from './kernel.js'
-import { LedgerState, type LedgerStateJson } from './state.js'
+import { LedgerState, type LedgerStateJson, type LedgerTablesBackend } from './state.js'
 
 /**
  * The ledger binding's signed config (`ctx.config`, part of the program hash). It is the ledger
@@ -71,6 +71,8 @@ export type ReduceResult = { ok: true; state: LedgerStateJson } | { ok: false; c
 export interface LedgerReducerHost {
   readonly verifySignature: LedgerSignatureVerifier
   readonly invokeJson: InvokeJson
+  /** The tables tree's store: `chronolog:prolly` in the sandbox; Node's default when omitted. */
+  readonly tables?: LedgerTablesBackend
 }
 
 const HEX = /^(?:[0-9a-f]{2})*$/
@@ -138,7 +140,7 @@ export function createLedgerReducer(host: LedgerReducerHost) {
         if (error instanceof CodecRefusal) return { ok: false, code: 'codec:invalid_cbor' }
         throw error
       }
-      const ledger = new LedgerState(fromHex(config.logId), config.domainId, state as LedgerStateJson)
+      const ledger = new LedgerState(fromHex(config.logId), config.domainId, state as LedgerStateJson, host.tables)
       const batch: BatchContext = {
         factId: fromHex(tx.factId),
         effectiveTimeMs: BigInt(tx.authorTimestampMs), remainingStatementFuel: decimal(config.maxFuel),
@@ -162,6 +164,8 @@ export function createLedgerReducer(host: LedgerReducerHost) {
     query(state: unknown, input: unknown): unknown {
       const s = state as LedgerStateJson
       if (input === null || input === undefined) return s
+      const ledger = () => new LedgerState(new Uint8Array(32), '', s, host.tables)
+      const bytes = (b: Uint8Array | undefined) => b === undefined ? null : toHex(b)
       const q = input as { query?: unknown; arguments?: Record<string, unknown> }
       const arg = (name: string) => {
         const v = q.arguments?.[name]
@@ -171,9 +175,10 @@ export function createLedgerReducer(host: LedgerReducerHost) {
       switch (q.query) {
         // The effects program's source query: `{ id, topic, payload }` or null.
         case 'intention': return s.intentions[arg('effectId')] ?? null
-        case 'object': return s.objects[arg('objectId')] ?? null
-        case 'supply': return s.supply[arg('resourceId')] ?? null
-        case 'receipt': return s.receipts[arg('txId')] ?? null
+        case 'objects': return ledger().objects.keys()
+        case 'object': return bytes(ledger().objects.bytes(arg('objectId')))
+        case 'supply': return bytes(ledger().supply.bytes(arg('resourceId')))
+        case 'receipt': return ledger().receipts.get(arg('txId')) ?? null
         default: throw new TypeError('query:unknown')
       }
     },

@@ -12,7 +12,7 @@
  *
  * After the cut is final, members who folded the same final state sign one `ExecutionSignable` over
  * the final cut (its time and fact ids), Chronolog's checkpoint root of that fold and the ledger's
- * state digest (`ledgerStateDigest`); a weighted `SettlementQC` (more than two thirds of the weight)
+ * state digest (`ledgerStateRoot`); a weighted `SettlementQC` (more than two thirds of the weight)
  * collects their signatures. The QC is evidence for a reader outside the log: Carol checks it
  * offline with `verifySettlementQC`, re-deciding the cut from the anchor statements with
  * `decideAnchorFinality` and reading the payout from the checkpoint whose root the QC signs. It
@@ -26,7 +26,7 @@ import {
   equalBytes, executionAttestationPreimage, fixedBytes, fromHex, prefixedHash, principalId, signMLDSA65Sync, text, toCbor, toHex, uint, verifySettlementQC,
   type AnchorPolicy, type Bytes32, type CommitteeConfig, type ExecutionSignable, type SettlementQC,
 } from '@chronolog-ledger/core'
-import { LedgerState, ledgerStateDigest, type LedgerStateJson } from '@chronolog-ledger/ledger-program'
+import { LedgerState, ledgerStateRoot, type LedgerStateJson } from '@chronolog-ledger/ledger-program'
 import {
   checkpointStateRoot, decodeCheckpointBundle, encodeCheckpointBundle, type AnchorStatement, type LedgerSession,
 } from '@chronolog-ledger/runtime'
@@ -113,7 +113,7 @@ export async function executionSignable(replica: LedgerSession, pins: CarolPins)
     logId: fromHex(pins.logId), domainId: pins.domain, contractHash: fromHex(final.binding.programHash),
     committeeConfigHash: committeeConfigHash(pins.committee), executedThroughMs: BigInt(final.cut.throughMs),
     executedInputFrontierHash: cutHash(pins.logId, pins.domain, final.cut.throughMs, decided.value.finalFacts),
-    executionFrontierHash: fromHex(bundle.stateRoot), domainStateRoot: ledgerStateDigest(state) } }
+    executionFrontierHash: fromHex(bundle.stateRoot), domainStateRoot: ledgerStateRoot(state) } }
 }
 
 const encodedSignable = (s: ExecutionSignable) => toHex(encodeLedgerCbor(toCbor(s)))
@@ -143,7 +143,7 @@ export function verifyAttestedState(evidence: ExecutionEvidence, pins: CarolPins
   if (!ledger || ledger[1] === null) return { ok: false, code: 'evidence:checkpoint_mismatch' }
   let state: LedgerState
   try { state = new LedgerState(fromHex(pins.logId), pins.domain, ledger[2] as LedgerStateJson) } catch { return { ok: false, code: 'evidence:state_invalid' } }
-  if (!equalBytes(ledgerStateDigest(state), s.domainStateRoot)) return { ok: false, code: 'evidence:state_mismatch' }
+  if (!equalBytes(ledgerStateRoot(state), s.domainStateRoot)) return { ok: false, code: 'evidence:state_mismatch' }
   let qc: SettlementQC
   try { qc = decodeSettlementQC(evidence.qc) } catch { return { ok: false, code: 'qc:malformed' } }
   const result = verifySettlementQC(s, qc, pins.committee, { logId: s.logId, domainId: pins.domain, contractHash: fromHex(pins.programHash),

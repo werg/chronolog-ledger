@@ -42,7 +42,7 @@ describe('the ledger on a page log', () => {
     expect(funded).toMatchObject({ outcome: 'accepted', effects: [] })
     // Provisional at once: no wait for finality
     expect(a.status(funded.factId)).toBe('provisional')
-    expect((await a.read()).objects[toHex(outputRef(init).objectId)]).toBeTypeOf('string')
+    expect(await a.object(toHex(outputRef(init).objectId))).toBeTypeOf('string')
 
     const release = escrowIntent(p, agreement, outputRef(init), { kind: 'Release', agreementSignedByBoth: true })
     clock.t = 300

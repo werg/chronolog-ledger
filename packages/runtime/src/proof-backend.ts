@@ -40,7 +40,7 @@ export interface ChronologCut {
 /**
  * What a one-step validity proof proves: the ledger transition of Chronolog fact `factId` (ledger
  * transaction `txId`) took the ledger tables from `preStateDigest` to `postStateDigest`
- * (`ledgerStateDigest`), spent `statementFuelUsed` statement fuel and intended the effects digested
+ * (`ledgerStateRoot`, the tables root), spent `statementFuelUsed` statement fuel and intended the effects digested
  * by `effectsDigest`, with its predicates (`programRefs`) run by the CRL interpreter `interpreterDigest`.
  * `cut` names the Chronolog final cut the fact is in, when the verifier needs one.
  */

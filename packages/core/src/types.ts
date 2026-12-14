@@ -1,5 +1,5 @@
 import type { U256 } from './u256.js'
-import type { ProllyProof } from './state-tree.js'
+import type { ProllyProof } from '@chronolog/peer-session'
 import type { FinalityCertificate } from './chronolog-finality/finality-certificate.js'
 import { array, asRecord, bytes, decodeLedgerCbor, expectTag, record, toCbor, encodeLedgerCbor, type CborVal } from './cbor.js'
 import { bytesToU256, checkedUint, u256ToBytes } from './u256.js'
@@ -85,18 +85,6 @@ export type InputFrontier =
   | ProvisionalOverlayInput
   | FinalCutInput
 
-export interface DomainHeader {
-  readonly logId: Digest32
-  readonly domainId: string
-  readonly paramsRoot: Digest32 | null
-  readonly topicsRoot: Digest32 | null
-  readonly prefixBindingsRoot: Digest32 | null
-  readonly headsRoot: Digest32 | null
-  readonly sealsRoot: Digest32 | null
-  readonly requestRoot: Digest32 | null
-  readonly receiptsRoot: Digest32 | null
-}
-
 export interface ExecutionFrontier {
   readonly inputFrontierHash: Digest32
   readonly domainStateRoot: Digest32
@@ -171,16 +159,6 @@ export interface ResourceDescriptor {
   policyPredicateRef: CasRef | null
   metadataDigest: Bytes32
 }
-export type ProllyRoot = Bytes32 | null
-export type LedgerTopicState = readonly [
-  objectsRoot: ProllyRoot,
-  consumedRoot: ProllyRoot,
-  resourceDefinitionsRoot: ProllyRoot,
-  supplyRoot: ProllyRoot,
-  allowancesRoot: ProllyRoot,
-  mintedNftsRoot: ProllyRoot,
-  outboxRoot: ProllyRoot,
-]
 export type OwnershipGuard =
   | { kind: 'immutable' }
   | { kind: 'ownedByPrincipal'; principalId: Bytes32 }
@@ -350,11 +328,15 @@ export interface CertifiedExportCore {
   readonly singleUse: boolean
 }
 
+/**
+ * How an export's record is bound to the source's state commitment: a Chronolog prolly proof
+ * (`chronolog-prolly-proof/v1`) of the entry `objects/<hex objectId>` under the tables root the
+ * execution frontier names. `checkpointHeader`, when present, is the JSON of the Chronolog
+ * checkpoint header whose source-topic state names that tables root (else `export:bad_opening_chain`).
+ */
 export interface ExportCommitmentOpening {
-  readonly domainHeader: DomainHeader
-  readonly topicProof: ProllyProof
-  readonly ledgerTopicState: LedgerTopicState
   readonly stateProof: ProllyProof
+  readonly checkpointHeader?: string
 }
 
 export interface CertifiedExport {
@@ -980,14 +962,6 @@ export function encodeEscrowDatum(d: EscrowDatum): CborVal {
 export function encodeEscrowRedeemer(r: EscrowRedeemer): CborVal {
   return toCbor([r.kind, r.kind === 'Release' ? { agreementSignedByBoth: r.agreementSignedByBoth } : { _unit: true }])
 }
-export function encodeDomainHeader(h: DomainHeader): CborVal {
-  return toCbor([fixedBytes(h.logId), h.domainId, ...[h.paramsRoot, h.topicsRoot, h.prefixBindingsRoot,
-    h.headsRoot, h.sealsRoot, h.requestRoot, h.receiptsRoot].map(r => r === null ? null : fixedBytes(r))])
-}
-export function encodeLedgerTopicState(state: LedgerTopicState): CborVal {
-  if (state.length !== 7) throw new RangeError('LedgerTopicState')
-  return toCbor(state.map(r => r === null ? null : fixedBytes(r)))
-}
 export function encodeExecutionFrontier(e: ExecutionFrontier): CborVal {
   return toCbor([fixedBytes(e.inputFrontierHash), fixedBytes(e.domainStateRoot), checkedUint(e.statementFuelUsed)])
 }
@@ -1012,8 +986,6 @@ export function encodeInputFrontier(f: InputFrontier): CborVal {
   return toCbor(f)
 }
 
-export const domainStateRoot = (h: DomainHeader) => hashDomain('domainHeader', encodeLedgerCbor(encodeDomainHeader(h)))
-export const ledgerTopicDigest = (s: LedgerTopicState) => hashDomain('ledgerTopic', encodeLedgerCbor(encodeLedgerTopicState(s)))
 export const executionFrontierHash = (e: ExecutionFrontier) => hashDomain('executionFrontier', encodeLedgerCbor(encodeExecutionFrontier(e)))
 export const inputFrontierHash = (f: InputFrontier) => hashDomain('inputFrontier', encodeLedgerCbor(encodeInputFrontier(f)))
 export const txId = (body: IntentBody) => prefixedHash('chronolog-ledger/tx/v1', encodeLedgerCbor(encodeIntentBody(body)))

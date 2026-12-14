@@ -1,26 +1,26 @@
 import {
   addU256, decodeConsumedMarker, decodeLedgerCbor, decodeResourceDescriptor, decodeSupplyRecord, decodeVersionedObject,
-  encodeLedgerCbor, encodeVersionedObject, equalBytes, fixedBytes, fromHex, prefixedHash, resourceId, StateTable,
-  toCbor, toHex, u256ToBytes,
-  type Bytes32, type ConsumedMarker, type LedgerTopicState, type ProllyRoot, type ResourceDescriptor, type SupplyRecord,
-  type VersionedObject,
+  encodeLedgerCbor, encodeVersionedObject, equalBytes, fixedBytes, fromHex, resourceId, toCbor, toHex, u256ToBytes,
+  type Bytes32, type ConsumedMarker, type ResourceDescriptor, type SupplyRecord, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { MAX_DATUM_BYTES } from '@chronolog-ledger/crl-ref'
 
 /**
- * The ledger topic's state on a page log: plain JSON (the page fold carries no bigint or bytes), every
- * table value the canonical CBOR the ledger tables have always hashed, as lowercase hex. Chronolog
- * owns order, heads, finality and the log's state root; this is only the ledger topic's content.
+ * The ledger topic's state on a page log: the root of the ledger's tables, one order-keyed
+ * Chronolog prolly tree (`chronolog:prolly` in the reducer, `@chronolog/prolly` in Node), and the
+ * effect intentions `chronolog/effects` reads. The checkpoint stateRoot commits to this JSON, the
+ * JSON to the tables root, and the root to every entry: one commitment chain.
+ *
+ * Every table entry is the key `<table>/<lowercase hex table key>` and the value the lowercase hex
+ * of the table value's canonical ledger CBOR (`tableKey`). `pending` holds entries not yet in the
+ * tree: a binding's initial state carries its genesis there (a replica's CAS need not hold any
+ * genesis nodes), and the first accepted transition commits them.
  */
 export interface LedgerStateJson {
   readonly format: typeof LEDGER_STATE_FORMAT
-  readonly objects: Readonly<Record<string, string>>
-  readonly consumed: Readonly<Record<string, string>>
-  readonly definitions: Readonly<Record<string, string>>
-  readonly supply: Readonly<Record<string, string>>
-  readonly consumedExports: Readonly<Record<string, string>>
-  readonly requests: Readonly<Record<string, Receipt>>
-  readonly receipts: Readonly<Record<string, Receipt>>
+  /** The tables root, `cas:sha256-<hex>`: the ledger's state commitment (`domainStateRoot`). */
+  readonly tables: string
+  readonly pending?: Readonly<Record<string, string>>
   /**
    * Effect intentions by Chronolog effect id (`ctx.effectId`), in the shape the closed
    * `chronolog/effects` program reads (`{ id, topic, payload }`). The release decision lives in that
@@ -28,60 +28,108 @@ export interface LedgerStateJson {
    */
   readonly intentions: Readonly<Record<string, EffectIntention>>
 }
-export const LEDGER_STATE_FORMAT = 'chronolog-ledger-state/v1'
+export const LEDGER_STATE_FORMAT = 'chronolog-ledger-state/v2'
+/** The prolly domain of the ledger tables tree (order-keyed, Chronolog's default chunker 32/4/256). */
+export const TABLES_DOMAIN = 'chronolog-ledger/tables/v1'
+/** The empty tables tree's root (pinned by conformance/prolly-parity.test.ts against both backends). */
+export const EMPTY_TABLES_ROOT = 'cas:sha256-c8d2a2faffac41f71f26c294b42fd997ce116a1c15dc9bcbf768baf30e05b840'
+export type TableName = 'objects' | 'consumed' | 'definitions' | 'supply' | 'consumed-exports' | 'requests' | 'receipts'
+export const tableKey = (table: TableName, keyHex: string) => table + '/' + keyHex
+
 export interface Receipt { readonly txId: string; readonly outcomeDigest: string }
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | { readonly [key: string]: JsonValue }
 export interface EffectIntention { readonly id: string; readonly topic: string; readonly payload: JsonValue }
 export interface ExportMarker { consumedTxId: Bytes32; consumedAtMs: bigint; sourceLogId: Bytes32; sourceDomainId: string }
 
+/** A mutation of the tables tree, as `chronolog:prolly`'s `mutate` takes it. */
+export type TableOp = { readonly type: 'set'; readonly key: string; readonly value: string } | { readonly type: 'delete'; readonly key: string }
+/**
+ * The tables tree's store: `chronolog:prolly` in the QuickJS reducer, Chronolog's prolly over a CAS
+ * in Node. Roots are `cas:sha256-` references; both backings produce byte-identical roots.
+ */
+export interface LedgerTablesBackend {
+  /** Create (store) the empty tree and return its root. */
+  empty(): string
+  get(root: string, key: string): string | null
+  mutate(root: string, ops: readonly TableOp[]): string
+  /** Every entry whose key starts with `prefix`, in key order. */
+  range(root: string, prefix: string): readonly { readonly key: string; readonly value: string }[]
+}
+let defaultBackend: LedgerTablesBackend | undefined
+/** The backing `new LedgerState` uses when given none (the Node entry registers Chronolog's prolly). */
+export function setDefaultTablesBackend(backend: LedgerTablesBackend): void { defaultBackend = backend }
+export function defaultTablesBackend(): LedgerTablesBackend {
+  if (!defaultBackend) throw new TypeError('ledger tables backend')
+  return defaultBackend
+}
+
 const encode = (x: unknown) => encodeLedgerCbor(toCbor(x))
 const hex = (b: Uint8Array) => toHex(b)
 
-/** A table of decoded values over hex-CBOR JSON, decoding only what a transition touches. */
-export class LazyTable<T> {
-  private readonly cache = new Map<string, T>()
-  private raw: Record<string, string>
-  private owned = false
-  constructor(raw: Readonly<Record<string, string>>, private readonly decode: (b: Uint8Array) => T,
-    private readonly pack: (x: T) => Uint8Array) {
-    this.raw = raw as Record<string, string>
+/** The tree with the writes of one execution not yet committed. */
+class TablesView {
+  constructor(readonly backend: LedgerTablesBackend, public root: string, public overlay: Map<string, string | null>) {}
+  read(key: string): string | null {
+    return this.overlay.has(key) ? this.overlay.get(key)! : this.backend.get(this.root, key)
   }
-  has(key: string): boolean { return Object.hasOwn(this.raw, key) }
+  write(key: string, value: string | null): void { this.overlay.set(key, value) }
+  keys(prefix: string): string[] {
+    const out = new Set(this.backend.range(this.root, prefix).map(e => e.key))
+    for (const [k, v] of this.overlay) if (k.startsWith(prefix)) { if (v === null) out.delete(k); else out.add(k) }
+    return [...out].sort()
+  }
+  fork(): TablesView { return new TablesView(this.backend, this.root, new Map(this.overlay)) }
+  commit(): string {
+    if (this.overlay.size) {
+      const ops: TableOp[] = [...this.overlay.keys()].sort().map(key => {
+        const value = this.overlay.get(key)!
+        return value === null ? { type: 'delete', key } : { type: 'set', key, value }
+      })
+      this.root = this.backend.mutate(this.root, ops)
+      this.overlay = new Map()
+    }
+    return this.root
+  }
+}
+
+/** One table of the tree, decoding only what a transition touches. Keys are lowercase hex. */
+export class LedgerTable<T> {
+  private readonly cache = new Map<string, T>()
+  constructor(private readonly view: () => TablesView, private readonly name: TableName,
+    private readonly decode: (b: Uint8Array) => T, private readonly pack: (x: T) => Uint8Array) {}
+  has(key: string): boolean { return this.raw(key) !== null }
   get(key: string): T | undefined {
-    if (!this.has(key)) return undefined
     let v = this.cache.get(key)
     if (v === undefined) {
-      v = this.decode(fromHex(this.raw[key]!))
+      const raw = this.raw(key)
+      if (raw === null) return undefined
+      v = this.decode(fromHex(raw))
       this.cache.set(key, v)
     }
     return structuredClone(v)
   }
   set(key: string, value: T): this {
-    this.write()[key] = hex(this.pack(value))
+    this.view().write(tableKey(this.name, key), hex(this.pack(value)))
     this.cache.set(key, structuredClone(value))
     return this
   }
   delete(key: string): boolean {
     if (!this.has(key)) return false
-    delete this.write()[key]
+    this.view().write(tableKey(this.name, key), null)
     this.cache.delete(key)
     return true
   }
-  keys(): string[] { return Object.keys(this.raw).sort() }
-  get size(): number { return Object.keys(this.raw).length }
-  toJson(): Record<string, string> { return sorted(this.raw) }
-  /** Bytes as stored: the table value the ledger's state tables hash. */
-  bytes(key: string): Uint8Array | undefined { return this.has(key) ? fromHex(this.raw[key]!) : undefined }
-  fork(): LazyTable<T> { return new LazyTable(this.raw, this.decode, this.pack) }
-  private write(): Record<string, string> {
-    if (!this.owned) { this.raw = { ...this.raw }; this.owned = true }
-    return this.raw
+  /** The table's keys (lowercase hex), sorted. */
+  keys(): string[] {
+    const prefix = tableKey(this.name, '')
+    return this.view().keys(prefix).map(k => k.slice(prefix.length))
   }
-}
-function sorted<V>(record: Readonly<Record<string, V>>): Record<string, V> {
-  const out: Record<string, V> = {}
-  for (const k of Object.keys(record).sort()) out[k] = record[k]!
-  return out
+  /** Bytes as stored: the canonical CBOR of the table value. */
+  bytes(key: string): Uint8Array | undefined {
+    const raw = this.raw(key)
+    return raw === null ? undefined : fromHex(raw)
+  }
+  private raw(key: string): string | null { return this.view().read(tableKey(this.name, key)) }
 }
 
 export const objectBytes = (o: VersionedObject) => encodeLedgerCbor(encodeVersionedObject(o))
@@ -92,62 +140,87 @@ export function supplyBytes(r: SupplyRecord) {
 export function descriptorBytes(d: ResourceDescriptor) {
   return encode({ ...d, maxSupply: d.maxSupply === null ? null : u256ToBytes(d.maxSupply) })
 }
-const decodeExportMarker = (b: Uint8Array): ExportMarker => {
+export const receiptBytes = (r: Receipt) => encode({ txId: fromHex(r.txId), outcomeDigest: fromHex(r.outcomeDigest) })
+function fieldsOf(b: Uint8Array) {
   const v = decodeLedgerCbor(b)
   const r = Object.fromEntries((v.tag === 'map' ? v.entries : []).map(([k, x]) => [k.tag === 'text' ? k.value : '', x]))
   const bytes = (x: typeof v | undefined) => x?.tag === 'bytes' ? x.value : new Uint8Array()
+  return { r, bytes }
+}
+const decodeExportMarker = (b: Uint8Array): ExportMarker => {
+  const { r, bytes } = fieldsOf(b)
   return { consumedTxId: bytes(r.consumedTxId), consumedAtMs: r.consumedAtMs?.tag === 'uint' ? r.consumedAtMs.value : 0n,
     sourceLogId: bytes(r.sourceLogId), sourceDomainId: r.sourceDomainId?.tag === 'text' ? r.sourceDomainId.value : '' }
+}
+const decodeReceipt = (b: Uint8Array): Receipt => {
+  const { r, bytes } = fieldsOf(b)
+  return { txId: toHex(fixedBytes(bytes(r.txId))), outcomeDigest: toHex(fixedBytes(bytes(r.outcomeDigest))) }
 }
 
 /** The kernel's view of the ledger topic. Execution forks before writing any table. */
 export class LedgerState {
-  objects: LazyTable<VersionedObject>
-  consumed: LazyTable<ConsumedMarker>
-  definitions: LazyTable<ResourceDescriptor>
-  supply: LazyTable<SupplyRecord>
-  consumedExports: LazyTable<ExportMarker>
-  requests: Record<string, Receipt>
-  receipts: Record<string, Receipt>
+  private view: TablesView
+  readonly objects: LedgerTable<VersionedObject>
+  readonly consumed: LedgerTable<ConsumedMarker>
+  readonly definitions: LedgerTable<ResourceDescriptor>
+  readonly supply: LedgerTable<SupplyRecord>
+  readonly consumedExports: LedgerTable<ExportMarker>
+  readonly requests: LedgerTable<Receipt>
+  readonly receipts: LedgerTable<Receipt>
   intentions: Record<string, EffectIntention>
 
-  constructor(readonly logId: Bytes32, readonly domainId: string, json: LedgerStateJson = emptyState()) {
-    if (json.format !== LEDGER_STATE_FORMAT)
+  constructor(readonly logId: Bytes32, readonly domainId: string, json: LedgerStateJson = emptyState(),
+      backend: LedgerTablesBackend | undefined = defaultBackend) {
+    if (json === null || typeof json !== 'object' || json.format !== LEDGER_STATE_FORMAT || typeof json.tables !== 'string')
       throw new TypeError('ledger state format')
-    this.objects = new LazyTable(json.objects, b => decodeVersionedObject(b), objectBytes)
-    this.consumed = new LazyTable(json.consumed, b => decodeConsumedMarker(b), encode)
-    this.definitions = new LazyTable(json.definitions, b => decodeResourceDescriptor(b), descriptorBytes)
-    this.supply = new LazyTable(json.supply, b => decodeSupplyRecord(b), supplyBytes)
-    this.consumedExports = new LazyTable(json.consumedExports, decodeExportMarker, encode)
-    this.requests = { ...json.requests }
-    this.receipts = { ...json.receipts }
+    if (!backend) throw new TypeError('ledger tables backend')
+    // The empty tree is created, not read: a replica's CAS holds no genesis nodes
+    const root = json.tables === EMPTY_TABLES_ROOT ? backend.empty() : json.tables
+    if (json.tables === EMPTY_TABLES_ROOT && root !== EMPTY_TABLES_ROOT) throw new TypeError('ledger tables backend')
+    this.view = new TablesView(backend, root, new Map(Object.entries(json.pending ?? {})))
+    const view = () => this.view
+    this.objects = new LedgerTable(view, 'objects', b => decodeVersionedObject(b), objectBytes)
+    this.consumed = new LedgerTable(view, 'consumed', b => decodeConsumedMarker(b), encode)
+    this.definitions = new LedgerTable(view, 'definitions', b => decodeResourceDescriptor(b), descriptorBytes)
+    this.supply = new LedgerTable(view, 'supply', b => decodeSupplyRecord(b), supplyBytes)
+    this.consumedExports = new LedgerTable(view, 'consumed-exports', decodeExportMarker, encode)
+    this.requests = new LedgerTable(view, 'requests', decodeReceipt, receiptBytes)
+    this.receipts = new LedgerTable(view, 'receipts', decodeReceipt, receiptBytes)
     this.intentions = { ...json.intentions }
   }
 
+  get backend(): LedgerTablesBackend { return this.view.backend }
+
   fork(): LedgerState {
-    const next = Object.create(LedgerState.prototype) as LedgerState
-    Object.assign(next, {
-      logId: this.logId, domainId: this.domainId,
-      objects: this.objects.fork(), consumed: this.consumed.fork(), definitions: this.definitions.fork(),
-      supply: this.supply.fork(), consumedExports: this.consumedExports.fork(),
-      requests: { ...this.requests }, receipts: { ...this.receipts }, intentions: { ...this.intentions },
-    })
+    const next = new LedgerState(this.logId, this.domainId, { format: LEDGER_STATE_FORMAT, tables: this.view.root,
+      intentions: this.intentions }, this.view.backend)
+    next.view = this.view.fork()
     return next
   }
 
+  /** Writes not yet in the tree, as table entries (a deletion is null). */
+  pendingEntries(): IterableIterator<[string, string | null]> { return this.view.overlay.entries() }
+
+  /** Commit pending writes and return the tables root (`cas:sha256-<hex>`). */
+  tablesRoot(): string { return this.view.commit() }
+
   toJson(): LedgerStateJson {
-    return {
-      format: LEDGER_STATE_FORMAT,
-      objects: this.objects.toJson(), consumed: this.consumed.toJson(), definitions: this.definitions.toJson(),
-      supply: this.supply.toJson(), consumedExports: this.consumedExports.toJson(),
-      requests: sorted(this.requests), receipts: sorted(this.receipts), intentions: sorted(this.intentions),
-    }
+    return { format: LEDGER_STATE_FORMAT, tables: this.tablesRoot(), intentions: sorted(this.intentions) }
   }
+}
+function sorted<V>(record: Readonly<Record<string, V>>): Record<string, V> {
+  const out: Record<string, V> = {}
+  for (const k of Object.keys(record).sort()) out[k] = record[k]!
+  return out
+}
+
+/** The ledger's state commitment: the 32 bytes of its tables root (`domainStateRoot` everywhere). */
+export function ledgerStateRoot(state: LedgerState): Bytes32 {
+  return fromHex(state.tablesRoot().slice('cas:sha256-'.length))
 }
 
 export function emptyState(): LedgerStateJson {
-  return { format: LEDGER_STATE_FORMAT, objects: {}, consumed: {}, definitions: {}, supply: {},
-    consumedExports: {}, requests: {}, receipts: {}, intentions: {} }
+  return { format: LEDGER_STATE_FORMAT, tables: EMPTY_TABLES_ROOT, intentions: {} }
 }
 
 /** Genesis content of the ledger topic: objects and resource definitions the binding starts from. */
@@ -168,7 +241,7 @@ function genesisRule(condition: unknown, code: string): asserts condition {
  * binder before signing the `bind`; every replica folds from the signed initial state.
  */
 export function genesisState(genesis: LedgerGenesis): LedgerStateJson {
-  const state = new LedgerState(fixedBytes(genesis.logId), genesis.domainId)
+  const state = new LedgerState(fixedBytes(genesis.logId), genesis.domainId, emptyState(), GENESIS_BACKEND)
   for (const d of genesis.resources ?? []) {
     genesisRule(d.kind === 'fungible', 'resource:nft_deferred')
     const id = hex(d.resourceId)
@@ -200,50 +273,13 @@ export function genesisState(genesis: LedgerGenesis): LedgerStateJson {
     }
     state.objects.set(key, o)
   }
-  return state.toJson()
+  return { ...emptyState(), pending: Object.fromEntries([...state.pendingEntries()].filter((e): e is [string, string] => e[1] !== null).sort(([a], [b]) => a < b ? -1 : 1)) }
 }
 
-function table<T>(domain: string, t: LazyTable<T>): StateTable {
-  const out = new StateTable(domain)
-  for (const k of t.keys()) out.set(fromHex(k), t.bytes(k)!)
-  return out
-}
-function receiptTable(domain: string, r: Readonly<Record<string, Receipt>>): StateTable {
-  const out = new StateTable(domain)
-  for (const k of Object.keys(r).sort()) out.set(fromHex(k), encode({ txId: fromHex(r[k]!.txId), outcomeDigest: fromHex(r[k]!.outcomeDigest) }))
-  return out
-}
-
-/**
- * The ledger's authenticated tables over its topic state: a pure view, never stored. Witnesses,
- * validity proofs and the Lean root vectors open these tables; the page log's own state root
- * (Chronolog's) commits to the JSON they are computed from.
- */
-export function ledgerTables(state: LedgerState) {
-  return {
-    objects: table('ledger/objects/v1', state.objects),
-    consumed: table('ledger/consumed/v1', state.consumed),
-    definitions: table('ledger/definitions/v1', state.definitions),
-    supply: table('ledger/supply/v1', state.supply),
-    consumedExports: table('ledger/consumed-exports/v1', state.consumedExports),
-    requests: receiptTable('domain/requests/v1', state.requests),
-    receipts: receiptTable('domain/receipts/v1', state.receipts),
-  }
-}
-
-/** Table roots in `LedgerTopicState` order (objects, consumed, definitions, supply, -, -, -). */
-export function ledgerTopicState(state: LedgerState): LedgerTopicState {
-  const t = ledgerTables(state)
-  return [t.objects.root, t.consumed.root, t.definitions.root, t.supply.root, null, null, null]
-}
-/**
- * One digest over all seven ledger tables: the pre and post state a transition witness or validity
- * proof binds (`chronolog-ledger/state/v2`). It is not Chronolog's state root, which commits to the
- * topic JSON these tables are computed from.
- */
-export function ledgerStateDigest(state: LedgerState): Bytes32 {
-  const t = ledgerTables(state)
-  const roots: ProllyRoot[] = [t.objects.root, t.consumed.root, t.definitions.root, t.supply.root,
-    t.consumedExports.root, t.requests.root, t.receipts.root]
-  return prefixedHash('chronolog-ledger/state/v2', encodeLedgerCbor(toCbor(roots)))
+/** Genesis builds its entries over the empty tree without reading or writing any store. */
+const GENESIS_BACKEND: LedgerTablesBackend = {
+  empty: () => EMPTY_TABLES_ROOT,
+  get: () => null,
+  mutate: () => { throw new TypeError('genesis tables are pending') },
+  range: () => [],
 }

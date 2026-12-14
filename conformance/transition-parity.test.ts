@@ -3,15 +3,15 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
-  encodeLedgerCbor, fromHex, nil, principalId, sha256, toCbor, toHex, txId, utf8,
+  decodeConsumedMarker, encodeLedgerCbor, fromHex, nil, principalId, sha256, toCbor, toHex, txId, utf8,
   type ObjectRef, type OwnershipGuard, type SignedBilateralAgreement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { evalProgram, programRef, UnitTy, type Program } from '@chronolog-ledger/crl-ref'
 import { escrow_v1 } from '@chronolog-ledger/ledger-program'
 import {
   createLedgerReducer, encodeCrlRequest, executeTransition, genesisState, LEDGER_PROGRAM_FORMAT,
-  ledgerTopicState, LedgerState, materializeOutputs, predicateContext, readObject,
-  type BatchContext, type LedgerProgramConfig, type LedgerStateJson, type TransitionResult,
+  defaultTablesBackend, prollyTablesBackend, LedgerState, materializeOutputs, predicateContext, readObject,
+  type BatchContext, type LedgerProgramConfig, type LedgerTablesBackend, type LedgerStateJson, type TransitionResult,
 } from '@chronolog-ledger/ledger-program'
 import {
   CRL_INTERPRETER_SHA256, CrlWasmInterpreter, createLedgerLog, LEDGER_GAS_LIMIT, LedgerSession, transitionPayload,
@@ -34,7 +34,7 @@ import {
  * Signatures are the Lean fixture double; the bundle verifies them through fixture-crypto.mjs.
  */
 const ORACLE_BIN = fileURLToPath(new URL('../formal/lean/.lake/build/bin/crl-oracle', import.meta.url))
-type LeanRow = { accepted: boolean; code: string; fuel: number; effects?: string[]; objectsRoot?: string; consumedRoot?: string }
+type LeanRow = { accepted: boolean; code: string; fuel: number; effects?: string[]; tablesRoot?: string }
 const oracle = (...args: string[]): Record<string, any>[] =>
   execFileSync(ORACLE_BIN, args, { encoding: 'utf8' }).trim().split('\n').map(l => JSON.parse(l))
 const vectors = new Map(oracle('all-vectors').map(r => [r.id as string, r]))
@@ -255,16 +255,20 @@ const intentionsOf = (s: LedgerStateJson) => Object.values(s.intentions).map(i =
 const topicsOf = (s: LedgerStateJson | undefined) => s ? intentionsOf(s).map(i => i.topic) : []
 /**
  * The ledger tables a replica must agree on whatever Chronolog's fact id and effect ids are:
- * consumed markers name the fact, and effect ids derive from the request identity.
+ * every entry of the tables tree, with each consumed marker's factId left out, and the intentions.
  */
-const replicaView = (s: LedgerStateJson) => ({
-  objects: s.objects, consumed: Object.keys(s.consumed), definitions: s.definitions, supply: s.supply,
-  consumedExports: s.consumedExports, requests: s.requests, receipts: s.receipts, intentions: intentionsOf(s),
+const replicaView = (s: LedgerStateJson, backend: LedgerTablesBackend) => (expect(backend.range(s.tables, 'objects/').length).toBeGreaterThan(0), {
+  entries: backend.range(s.tables, '').map(({ key, value }) => {
+    if (!key.startsWith('consumed/')) return [key, value]
+    const { factId: _factId, ...marker } = decodeConsumedMarker(fromHex(value))
+    return [key, marker]
+  }),
+  intentions: intentionsOf(s),
 })
 
 // ---- The QuickJS sandbox on a page log --------------------------------------------------------
 
-interface SandboxLedger { simulate(v: Vector): Promise<Outcome>; author(v: Vector): Promise<void> }
+interface SandboxLedger { simulate(v: Vector): Promise<Outcome>; author(v: Vector): Promise<void>; tables: LedgerTablesBackend }
 let bundle: Uint8Array
 async function sandboxLedger(objects: readonly VersionedObject[]): Promise<SandboxLedger> {
   const peer = PeerSession
@@ -280,6 +284,7 @@ async function sandboxLedger(objects: readonly VersionedObject[]): Promise<Sandb
     predicates: 'reference', maxFuel: '120000' }) })
   let n = 0
   return {
+    tables: prollyTablesBackend(ledger.cas),
     async simulate(v) {
       clock.t = Number(v.time)
       const part = { topic: 'ledger', command: 'transition', input: payloadOf(v) }
@@ -326,11 +331,9 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
       // Spec 04 stage 5: a refused predicate charges the statement fuel it consumed, so GV-11/GV-12
       // (escrow_v1 rejects 1008/1009) charge the predicate's steps on both sides.
       expect({ id: v.id, fuel: ts.fuel }).toEqual({ id: v.id, fuel: BigInt(lean.fuel) })
-    }
-    // GV-07 and GV-08: the ledger tables over the topic state hash to the oracle's roots
-    for (const [id, state] of [['GV-07', accepted(executeTransition(genesis, transfer, batchContext()))], ['GV-08', transferred]] as const) {
-      const roots = ledgerTopicState(state)
-      expect([toHex(roots[0]!), toHex(roots[1]!)], id).toEqual([leanVector(id).objectsRoot, leanVector(id).consumedRoot])
+      // The tables root after the transition (the pre-state's, when refused), as the oracle computes it
+      if (lean.tablesRoot !== undefined)
+        expect({ id: v.id, root: ts.state?.tables ?? preStates[v.pre].tablesRoot() }).toEqual({ id: v.id, root: 'cas:sha256-' + lean.tablesRoot })
     }
   })
 
@@ -361,7 +364,7 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
         const got = await ledger.simulate(v), want = kernelOutcome(v)
         expect({ id: v.id, code: got.code, stage: got.stage }).toEqual({ id: v.id, code: want.code, stage: want.stage })
         if (v.lean) expect(got.code, v.id).toBe(v.lean.code)
-        if (want.state && sameTables) expect(replicaView(got.state!), v.id).toEqual(replicaView(want.state))
+        if (want.state && sameTables) expect(replicaView(got.state!, ledger.tables), v.id).toEqual(replicaView(want.state, defaultTablesBackend()))
         if (want.state) expect(intentionsOf(got.state!), v.id).toEqual(intentionsOf(want.state))
       }
       return run.length

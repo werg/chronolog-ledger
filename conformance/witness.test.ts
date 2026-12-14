@@ -7,12 +7,12 @@ import {
 import { encodeProgram, programRef, UnitTy, type Program } from '@chronolog-ledger/crl-ref'
 import { ESCROW_V1_REF } from '@chronolog-ledger/ledger-program'
 import {
-  executeTransition, genesisState, LedgerState, ledgerStateDigest, materializeOutputs, readObject,
+  executeTransition, genesisState, LedgerState, ledgerStateRoot, materializeOutputs, readObject,
   type BatchContext, type LedgerAuthority, type LedgerSignatureVerifier,
 } from '@chronolog-ledger/ledger-program'
 import {
   CRL_INTERPRETER_SHA256, CrlWasmInterpreter, decodeTransitionWitness, encodeTransitionWitness, generateTransitionWitness,
-  ledgerStateRoots, stateDigestOfRoots, verifyStep, type LedgerPreState,
+  verifyStep, witnessStateDigest, type LedgerPreState,
 } from '@chronolog-ledger/runtime'
 import {
   AGREEMENT_REF, ALICE, ALICE_PK, ALICE_REF, BOB, BOB_PK, LOG_ID, USD, fixed, fixtureVerify, makeAgreement, makeFund,
@@ -59,7 +59,7 @@ function genesis(a: SignedBilateralAgreement): LedgerState {
   return new LedgerState(LOG_ID, DOMAIN, genesisState({ logId: LOG_ID, domainId: DOMAIN, objects: [cash, ag], resources: [usd] }))
 }
 
-const preOf = (state: LedgerState): LedgerPreState => ({ logId: LOG_ID, domainId: DOMAIN, stateDigest: ledgerStateDigest(state) })
+const preOf = (state: LedgerState): LedgerPreState => ({ logId: LOG_ID, domainId: DOMAIN, stateDigest: ledgerStateRoot(state) })
 
 /** The kernel on the full state and `verifyStep` on the witness alone, by both evaluators, agree exactly. */
 function compareStep(state: LedgerState, intent: TransitionIntent, batch: BatchContext, programRefs: Uint8Array[] = []) {
@@ -69,11 +69,11 @@ function compareStep(state: LedgerState, intent: TransitionIntent, batch: BatchC
   const raw = encodeTransitionWitness(w)
   expect(JSON.stringify(state.toJson())).toBe(before)
   expect(decodeTransitionWitness(raw)).toEqual(w)
-  expect(stateDigestOfRoots(ledgerStateRoots(state))).toEqual(ledgerStateDigest(state))
+  expect(witnessStateDigest(w)).toEqual(ledgerStateRoot(state))
   for (const wasmInterpreter of [undefined, wasm]) {
     const result = verifyStep(preOf(state), structuredClone(w), intent, { ...batch, wasmInterpreter })
     if (!expected.ok) expect(result).toEqual({ ok: false, code: expected.code, stage: expected.stage })
-    else expect(result).toEqual({ ok: true, postStateDigest: ledgerStateDigest(expected.state), txId: expected.txId,
+    else expect(result).toEqual({ ok: true, postStateDigest: ledgerStateRoot(expected.state), txId: expected.txId,
       effects: expected.effects, programRefs, fuelUsed: expected.fuelUsed, witnessBytes: raw.length })
   }
   return expected
@@ -90,7 +90,7 @@ describe('stateless ledger verification', () => {
     const command = makeTransfer(true, 1n, fixed(42))
     const accepted = compareStep(state, command, ctx)
     if (!accepted.ok) throw new Error(accepted.code)
-    expect(Object.keys(accepted.state.requests)).toHaveLength(1)
+    expect(accepted.state.receipts.has(toHex(accepted.txId))).toBe(true)
     expect(compareStep(accepted.state, command, next)).toMatchObject({
       ok: false, code: 'intent:duplicate_already_committed',
     })
@@ -173,7 +173,7 @@ describe('stateless ledger verification', () => {
     // The verifier needs no program store: the witness carries the program its digest names.
     const w = generateTransitionWitness(state, signed, batch)
     expect(verifyStep(preOf(state), w, signed, { ...ctx, wasmInterpreter: wasm }))
-      .toMatchObject({ ok: true, postStateDigest: ledgerStateDigest(result.state) })
+      .toMatchObject({ ok: true, postStateDigest: ledgerStateRoot(result.state) })
     // Without the program the kernel refuses the fact, and a witness cannot stand in for it.
     expect(executeTransition(state, signed, ctx)).toMatchObject({ ok: false, code: 'predicate:missing_program', stage: 5 })
     expect(verifyStep(preOf(state), generateTransitionWitness(state, signed, ctx), signed, ctx))
@@ -191,38 +191,33 @@ describe('stateless ledger verification', () => {
       .toEqual({ ok: false, code: 'ERR_PRESTATE_HEADER_MISMATCH', stage: 0 })
     // The tables do not commit to the ledger's identity: the verifier's own pins decide it.
     expect(verifyStep({ ...pre, logId: fixed(2) }, w, init, ctx)).toMatchObject({ ok: false, code: 'intent:wrong_domain', stage: 1 })
-    expect(verifyStep({ ...pre, domainId: 'other' }, w, init, ctx)).toEqual({ ok: false, code: 'WITNESS_INCOMPLETE', stage: 0 })
+    expect(verifyStep({ ...pre, domainId: 'other' }, w, init, ctx)).toMatchObject({ ok: false, code: 'intent:wrong_domain', stage: 1 })
     const size = encodeTransitionWitness(w).length
     expect(verifyStep(pre, w, init, { ...ctx, maxWitnessBytes: size })).toMatchObject({ ok: true })
     expect(verifyStep(pre, w, init, { ...ctx, maxWitnessBytes: size - 1 }))
       .toEqual({ ok: false, code: 'WITNESS_BUDGET_EXCEEDED', stage: 0 })
 
-    const tampered = structuredClone(w)
-    tampered.consumedInputs[0]!.objectProof.leaves[0]![1].fill(0)
-    const forgedRef = structuredClone(w)
-    forgedRef.readOnlyObjects[0] = { ...forgedRef.readOnlyObjects[0]!, kind: 'absence', valueBytes: null }
+    // Every node the transition reads is needed: one dropped or changed byte leaves the walk short
     const otherState = generateTransitionWitness(genesis(makeAgreement(600n)), init, ctx)
-    const t = w.consumedInputs[0]!
+    const changed = structuredClone(w)
+    changed.nodes[0]!.bytes[changed.nodes[0]!.bytes.length - 1]! ^= 1
     const forged = [
-      tampered, forgedRef,
-      { ...w, readOnlyObjects: otherState.readOnlyObjects },
-      { ...w, definitions: [] }, { ...w, supply: [] }, { ...w, readOnlyObjects: [] }, { ...w, programs: [] },
-      { ...w, existingOutputs: [] }, { ...w, consumedInputs: [] },
-      { ...w, consumedInputs: [{ ...t, objectProof: { ...t.objectProof, domain: 'other' } }] },
-      { ...w, consumedInputs: [{ ...t, objectProof: { ...t.objectProof, key: fixed(1) } }] },
-      { ...w, consumedInputs: [{ ...t, consumedProof: t.objectProof }] },
-      // Openings the transition does not name are refused, not ignored.
-      { ...w, requestProof: t.objectProof }, { ...w, consumedExportProofs: [] },
+      changed,
+      ...w.nodes.map((_, i) => ({ ...w, nodes: w.nodes.filter((_n, k) => k !== i) })),
+      { ...w, nodes: otherState.nodes }, { ...w, nodes: [] }, { ...w, programs: [] },
     ]
     for (const [i, f] of forged.entries()) {
-      expect(verifyStep(pre, f, init, ctx), 'forgery ' + i).toMatchObject({ ok: false, stage: 0 })
+      expect(verifyStep(pre, f, init, ctx), 'forgery ' + i).toEqual({ ok: false, code: 'WITNESS_INCOMPLETE', stage: 0 })
     }
-    expect(verifyStep(pre, { ...w, roots: otherState.roots }, init, ctx))
+    // A program that is not the one its digest names is refused as such
+    expect(verifyStep(pre, { ...w, programs: [new Uint8Array([0x80])] }, init, ctx)).toEqual({ ok: false, code: 'CAS_HASH_MISMATCH', stage: 0 })
+    expect(verifyStep(pre, { ...w, root: otherState.root }, init, ctx))
       .toEqual({ ok: false, code: 'ERR_PRESTATE_HEADER_MISMATCH', stage: 0 })
-    expect(verifyStep(pre, { ...w, roots: w.roots.slice(0, 6) }, init, ctx)).toEqual({ ok: false, code: 'WITNESS_INCOMPLETE', stage: 0 })
+    expect(verifyStep({ ...pre, stateDigest: otherState.root }, { ...w, root: otherState.root }, init, ctx))
+      .toEqual({ ok: false, code: 'WITNESS_INCOMPLETE', stage: 0 })
 
     const raw = encodeTransitionWitness(w)
     expect(() => decodeTransitionWitness(raw.slice(0, -1))).toThrow()
-    expect(() => decodeTransitionWitness(encodeLedgerCbor(toCbor({ ...w, format: 'chronolog-ledger-witness/v1' })))).toThrow(TypeError)
+    expect(() => decodeTransitionWitness(encodeLedgerCbor(toCbor({ ...w, format: 'chronolog-ledger-witness/v2' })))).toThrow(TypeError)
   })
 })

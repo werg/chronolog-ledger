@@ -6,7 +6,7 @@ import {
 } from '@chronolog-ledger/core'
 import { ESCROW_V1_REF } from '@chronolog-ledger/ledger-program'
 import {
-  executeTransition, genesisState, LedgerState, ledgerStateDigest, Rejection,
+  executeTransition, genesisState, LedgerState, ledgerStateRoot, Rejection,
   type BatchContext, type LedgerSignatureVerifier,
 } from '@chronolog-ledger/ledger-program'
 import {
@@ -47,7 +47,7 @@ function releaseFixture(coins = 1) {
   const options: Omit<ReferenceStepOptions, 'simulatedSoundness'> = { wasmBytes, logId: p.logId, domainId: p.domainId,
     intent: release.intent, context, cut: { logId: p.logId, domain: p.domainId, throughMs: 300n } }
   return { p, agreement, funded, fund, fundContext, release, context, expected, witness, options,
-    preStateDigest: ledgerStateDigest(funded.state) }
+    preStateDigest: ledgerStateRoot(funded.state) }
 }
 
 function proofFixture(simulatedSoundness: ProofSoundnessModel = 'transparent-pq-128') {
@@ -77,7 +77,7 @@ describe('Phase 5 A — one-step validity evidence (test-only soundness profiles
     expect(decodeTransitionWitness(encodeTransitionWitness(witness))).toEqual(witness)
     expect(statement).toEqual({
       logId: p.logId, domainId: p.domainId, factId: context.factId, txId: expected.txId,
-      preStateDigest: pins.preStateDigest, postStateDigest: ledgerStateDigest(expected.state),
+      preStateDigest: pins.preStateDigest, postStateDigest: ledgerStateRoot(expected.state),
       statementFuelUsed: expected.fuelUsed, interpreterDigest: fromHex(CRL_INTERPRETER_SHA256),
       programRefs: [ESCROW_V1_REF[1]], effectsDigest: effectsDigest(expected.effects),
       cut: { logId: p.logId, domain: p.domainId, throughMs: 300n },
@@ -204,7 +204,7 @@ describe('Phase 5 A — one-step validity evidence (test-only soundness profiles
       .toEqual({ ok: false, code: 'PROOF_RECEIPT_INVALID' })
     const rehashed = { ...receipt, receiptCbor: damaged, receiptDigest: sha256(damaged) }
     expect(registry.verifyValidityProofExecution(statement, rehashed, pins)).toEqual({ ok: false, code: 'PROOF_RECEIPT_INVALID' })
-    witness.consumedInputs[0]!.objectProof.valueBytes!.fill(0)
+    witness.nodes[0]!.bytes.fill(0)
     const forged = forge(statement, receipt, encodeTransitionWitness(witness), pins.expected)
     expect(forged.publicJournalDigest).toEqual(receipt.publicJournalDigest)
     expect(registry.verifyValidityProofExecution(statement, forged, pins)).toEqual({ ok: false, code: 'WITNESS_INCOMPLETE' })

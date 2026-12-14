@@ -163,9 +163,9 @@ export function ledgerGenesis(a: SignedBilateralAgreement): LedgerGenesis {
   const desc: ResourceDescriptor = {
     resourceId: USD,
     kind: 'fungible',
-    displayDecimals: 2,
-    supplyPolicy: 'capped',
-    maxSupply: 1000000n,
+    displayDecimals: 0,
+    supplyPolicy: 'fixed-genesis',
+    maxSupply: null,
     policyPredicateRef: null,
     originLogId: LOG_ID,
     originDomainId: 'escrow',
