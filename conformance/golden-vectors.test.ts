@@ -588,6 +588,49 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
     const otherProof = await proveProllyLookup(tablesCas, toHex(tablesRoot), utf8('objects/' + toHex(AGREEMENT_REF.objectId)))
     expect(verifyCertifiedExport({ ...realExportNoExecQc, opening: { stateProof: otherProof } }, POLICY_FINAL_PREFIX, { ...baseEnv, replay }))
       .toMatchObject({ ok: false, code: 'export:bad_prolly_proof' })
+    // An absence proof opens nothing
+    const absent = await proveProllyLookup(tablesCas, toHex(tablesRoot), utf8('objects/' + '11'.repeat(32)))
+    expect(absent.kind).toBe('absence')
+    expect(verifyCertifiedExport({ ...realExportNoExecQc, opening: { stateProof: absent } }, POLICY_FINAL_PREFIX, { ...baseEnv, replay }))
+      .toMatchObject({ ok: false, code: 'export:wrong_proof_kind' })
+    // A record the verifier's own check refuses is not bound to the core (another core naming another
+    // object fails earlier, at the claim bundle that commits to the core)
+    expect(verifyCertifiedExport(realExportNoExecQc, POLICY_FINAL_PREFIX, { ...baseEnv, replay, checkRecord: () => false }))
+      .toMatchObject({ ok: false, code: 'export:core_binding_mismatch' })
+    // The oracle's GV-18 opening cases, rebuilt here: GV-10's tables plus one entry at
+    // objects/<stateKey>, authenticated by local replay of the execution frontier over that tree.
+    // Lean opens with the full tree's entries, the kernel with a prolly proof; the codes agree except
+    // `absent`, where the kernel's proof says absence (export:wrong_proof_kind) and Lean's full-tree
+    // opening has no proof kind (export:bad_prolly_proof, the kernel's code for an inclusion proof of
+    // another key, asserted above).
+    // The record is the same object on both sides except its exportId: the kernel's core names the
+    // finality fixture's source log, the oracle's names its own log, so only the txId it was
+    // created by is compared, not the tree root.
+    expect(toHex(released.txId)).toBe(lean18.openingTxId)
+    const openingCode = async (record: VersionedObject | null) => {
+      const s = released.state.fork()
+      if (record) s.objects.set(toHex(stateKey), record)
+      const root = ledgerStateRoot(s)
+      const ef = { ...execF, domainStateRoot: root }
+      const proofCas = (s.backend as unknown as { cas: ContentAddressedStore }).cas
+      const stateProof = await proveProllyLookup(proofCas, toHex(root), utf8('objects/' + toHex(stateKey)))
+      const r = verifyCertifiedExport({ core, exportId: expId, payload: encodeLedgerCbor(payload), opening: { stateProof },
+        claimBundle: makeBundle(ef, { kind: 'none' }) }, POLICY_FINAL_PREFIX,
+      { ...baseEnv, replay: () => ({ executionFrontier: ef, computation: 'local-replay' as const, genesisRoot: fixed(32) }) })
+      return r.ok ? 'accepted' : r.code
+    }
+    const openings = lean18.openings as Record<string, string>
+    expect(await openingCode(exported)).toBe(openings.honest)
+    expect(await openingCode({ ...exported, domainId: 'other' })).toBe(openings.domain)
+    expect(await openingCode({ ...exported, objectId: fixed(41) })).toBe(openings.object)
+    expect(await openingCode({ ...exported, datum: encodeLedgerCbor(toCbor({})) })).toBe(openings['no-export-id'])
+    expect(openings).toEqual({ honest: 'accepted', domain: 'export:core_binding_mismatch', object: 'export:core_binding_mismatch',
+      'no-export-id': 'export:core_binding_mismatch', absent: 'export:bad_prolly_proof' })
+    expect(await openingCode(null)).toBe('export:wrong_proof_kind')
+    const agreementCore = { ...realExportNoExecQc.core, stateKey: AGREEMENT_REF.objectId }
+    expect(verifyCertifiedExport({ ...realExportNoExecQc, core: agreementCore, exportId: exportId(agreementCore),
+      opening: { stateProof: otherProof } }, POLICY_FINAL_PREFIX, { ...baseEnv, replay }))
+      .toMatchObject({ ok: false, code: 'export:invalid_claim_bundle' })
     expect(verifyCertifiedExport(realExportNoExecQc, POLICY_FINAL_PREFIX, baseEnv))
       .toMatchObject({ ok: false, code: 'export:unauthenticated_execution_root' })
 

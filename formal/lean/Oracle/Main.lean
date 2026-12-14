@@ -422,6 +422,59 @@ def unrelatedExample (a : SignedBilateralAgreement) (s : LedgerState) (c : Batch
   return [("code", quote (status (verifyCertifiedExport policy x))), ("exportId", hx id),
     ("actualRoot", hx actual.domainStateRoot), ("unrelatedRoot", hx e.domainStateRoot)]
 
+/-- GV-18's opening cases: an export of the record at `fixed 40`, authenticated by local replay of
+    the tail cut, so `verifyOpening` runs. The tree is GV-10's tables plus the record's entry at
+    `objects/<stateKey>`; each case breaks one binding:
+    `honest` (accepted), `domain` (record domainId "other"), `object` (record objectId `fixed 41`
+    stored under the state key), `no-export-id` (datum without exportId), each
+    export:core_binding_mismatch, and `absent` (the record left out of the tree:
+    export:bad_prolly_proof). -/
+def openingExample (a : SignedBilateralAgreement) (s : LedgerState) (c : BatchContext) : Result JsonFields := do
+  let init ← fund a
+  let pay ← spend (← firstRef init) (.release false) (.ownedByPrincipal bob)
+  let tail ← cutFrontier [pay] (fixed 42) 300 (some (fixed 41))
+  let (ctx, qc) ← commitCertificate tail
+  let funded ← requireAccepted (transition runPredicate c s init)
+  let paid := transition runPredicate { c with effectiveTimeMs := 300, factId := fixed 17 } funded pay
+  let payload := fields [("agreementDigest", .bytes a.agreementDigest), ("beneficiary", .bytes bob)]
+  let stateKey := fixed 40
+  let core : CertifiedExportCore := ⟨logId, "escrow", "ledger", "escrow-released",
+    some a.core.documentDigest, none, ← exportPayloadDigest payload, none, none, stateKey, false⟩
+  let id ← exportId (encodeExportCore core)
+  let record : VersionedObject := {
+    ref := ⟨stateKey, 0⟩, domainId := "escrow", ownership := .immutable, resources := [],
+    datum := ← encodeLedgerCbor (fields [("exportId", .bytes id)]),
+    originLogId := logId, originDomainId := "escrow", createdTxId := ← txId pay.body }
+  let base ← tableEntries paid.state
+  let attempt := fun (name : String) => do
+    let r := match name with
+      | "domain" => { record with domainId := "other" }
+      | "object" => { record with ref := ⟨fixed 41, 0⟩ }
+      | "no-export-id" => { record with datum := ByteArray.empty.push 0xa0 }
+      | _ => record
+    let bytes ← encodeLedgerCbor r.encode
+    let entries := if name == "absent" then base else base ++ [Prolly.entry "objects" stateKey bytes]
+    let root ← Prolly.root entries
+    let e ← executionFor tail root paid.fuel
+    let subject : ClaimSubject := {
+      logId, domainId := "escrow", contractHash := some ctx.contractHash, programHash := escrowRef,
+      configHash := fixed 30, bindingSealed := true, authorityCutMs := 1, authorityRoot := auth.authorityRoot,
+      domainStateRoot := root, claimedOutputDigest := core.payloadDigest, certifiedExportId := some id }
+    let cert := InputCertification.quorum (← encodeLedgerCbor (encodeInputFrontier tail))
+      (← encodeLedgerCbor (encodeSettlementQC qc))
+    let bundle : ClaimBundle := { subject, coverage := tail, execution := some e, certifiedFrontier := ⟨tail, cert, none⟩ }
+    let x : CertifiedExport := ⟨core, id, some payload, bundle, qc, none, ⟨entries, r⟩⟩
+    let policy : ExportPolicy := {
+      source := ctx, committee, verify := fixtureVerify, replay := some fun i => executionFor i root paid.fuel,
+      destinationLog := fixed 31, destinationDomain := "import", referenceTimeMs := 300 }
+    pure (status (verifyCertifiedExport policy x), root)
+  let cases := ["honest", "domain", "object", "no-export-id", "absent"]
+  let results ← cases.mapM fun name => do return (name, ← attempt name)
+  let codes := results.map fun (name, code, _) => quote name ++ ":" ++ quote code
+  let some (_, _, honestRoot) := results.head? | throw "opening"
+  return [("openings", "{" ++ String.intercalate "," codes ++ "}"), ("openingRoot", hx honestRoot),
+    ("openingTxId", hx (← txId pay.body))]
+
 set_option maxHeartbeats 800000 in
 def scenario (n : Nat) : Result JsonFields := do
   let a ← agreement 500
@@ -462,7 +515,7 @@ def scenario (n : Nat) : Result JsonFields := do
       let refund ← escrowCheck "Refund" now 500 []
       cases := cases ++ [json [("time", toString now), ("release", json release), ("refund", json refund)]]
     return [("cases", array cases)]
-  | 18 => unrelatedExample a s c
+  | 18 => return (← unrelatedExample a s c) ++ (← openingExample a s c)
   | _ => throw "unknown_vector"
 
 
