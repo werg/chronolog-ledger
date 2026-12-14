@@ -9,6 +9,7 @@ import {
   requiredPredicates, type BatchContext, type EffectIntent,
 } from '@chronolog-ledger/ledger-program'
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel'
+import { applicationEffectId, commandRequestKey } from '@chronolog/peer-session'
 
 /**
  * Stateless verification of one ledger transition over the ledger's tables tree.
@@ -21,7 +22,7 @@ import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session
  * finality and the log's state root, so none of them is part of a witness; the caller supplies the
  * fact's context (`BatchContext`) as every replica derives it. Effect intentions are not in the tree
  * (the reducer keys them by Chronolog's `ctx.effectId`); verification returns them in the clear as
- * the kernel decided them.
+ * the kernel decided them, and `effectsDigest` binds each to its effect id under the fact's request.
  */
 const encode = (x: unknown) => encodeLedgerCbor(toCbor(x))
 const format = 'chronolog-ledger-witness/v3'
@@ -55,9 +56,36 @@ export type VerifyStepResult =
 /** The pre-state root a witness claims to open. */
 export const witnessStateDigest = (w: TransitionWitness) => w.root
 
-/** Digest of a transition's effect intentions in kernel order (`chronolog-ledger/effects/v1`). */
-export function effectsDigest(effects: readonly EffectIntent[]): Bytes32 {
-  return prefixedHash('chronolog-ledger/effects/v1', encode(effects.map(e => [e.slot, e.topic, e.payload])))
+/**
+ * The Chronolog request a fact's effects are named under (`CommandRequestIdentity`, @chronolog/protocol):
+ * the page log, the fact's partition, its author (hex) and its `commandId`. The reducer's
+ * `ctx.effectId(slot)` is `applicationEffectId(request, slot, 0)`.
+ */
+export interface EffectRequest {
+  readonly logId: string
+  readonly topic: 'application'
+  /** `public` or `encrypted/<key group>`. */
+  readonly partition: 'public' | `encrypted/${string}`
+  readonly author: string
+  readonly commandId: string
+}
+
+/** The request's commitment (`commandRequestKey`, 32 bytes). Throws on a malformed request. */
+export const effectRequestKey = (request: EffectRequest): Bytes32 => fromHex(commandRequestKey(request))
+
+/** The Chronolog effect id each intention is released under, in kernel order. */
+export function effectIds(effects: readonly EffectIntent[], request: EffectRequest): string[] {
+  return effects.map(e => applicationEffectId(request, e.slot, 0))
+}
+
+/**
+ * Digest of a transition's effect intentions in kernel order, each with the Chronolog effect id it
+ * is released under (`chronolog-ledger/effects/v2`): a statement binds which effects may be released,
+ * not only what they say.
+ */
+export function effectsDigest(effects: readonly EffectIntent[], request: EffectRequest): Bytes32 {
+  const ids = effectIds(effects, request)
+  return prefixedHash('chronolog-ledger/effects/v2', encode(effects.map((e, i) => [fromHex(ids[i]!), e.slot, e.topic, e.payload])))
 }
 
 export function encodeTransitionWitness(witness: TransitionWitness): Uint8Array {

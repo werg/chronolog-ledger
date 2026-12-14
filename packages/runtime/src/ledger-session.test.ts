@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { createLogIdentity, reconcilePeerSessions } from '@chronolog/peer-session'
 import { fromHex, toHex } from '@chronolog-ledger/core'
 import { createLedgerLog, LEDGER_GAS_LIMIT, LedgerSession, transitionPayload } from './ledger-session.js'
+import { effectIds } from './witness.js'
 import {
   cash, escrowGenesis, escrowIntent, escrowParties, escrowTransition, hash, outputRef, signedAgreement,
 } from './ledger-test-kit.js'
@@ -30,12 +31,12 @@ async function setup(predicates: 'reference' | 'wasm' = 'reference') {
     await reconcilePeerSessions(a.session, b.session)
   }
   const settle = async () => { await round(0); await round(SLACK + 10); await round(0) }
-  return { clock, a, b, p, agreement, settle }
+  return { clock, a, b, p, agreement, settle, owner }
 }
 
 describe('the ledger on a page log', () => {
   it('funds and releases an escrow provisionally, releases the payout in the same fact, and turns final on both replicas', async () => {
-    const { clock, a, b, p, agreement, settle } = await setup()
+    const { clock, a, b, p, agreement, settle, owner } = await setup()
     const init = escrowIntent(p, agreement, cash(0), { kind: 'Init' })
     // The genesis objects read before any transition commits them to the tree
     expect(await a.object(toHex(cash(0).objectId))).toBeTypeOf('string')
@@ -53,6 +54,10 @@ describe('the ledger on a page log', () => {
     expect(released, released.detail).toMatchObject({ outcome: 'accepted' })
     expect(released.effects).toHaveLength(1)
     const [effectId] = released.effects
+    // The id Chronolog's `ctx.effectId` gave the payout is the one proof statements bind (witness.ts `effectIds`)
+    expect(effectIds([{ slot: 'escrow:' + toHex(outputRef(init).objectId) + ':0', topic: 'escrow.released', payload: null }],
+      { logId: a.session.logId, topic: 'application', partition: 'public', author: owner.publicKeyHex, commandId: 'release-1' }))
+      .toEqual([effectId])
     const intention = (await a.read()).intentions[effectId!]!
     expect(intention.payload).toMatchObject({ kind: 'escrow.released', beneficiary: toHex(p.seller), amount: '100' })
     expect(await a.provisionalRelease(effectId!)).toMatchObject({ effectId, destination: 'payouts', topic: 'escrow.released' })

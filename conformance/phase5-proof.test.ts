@@ -13,7 +13,8 @@ import {
   cash, createReferenceStepProofBackend, CRL_INTERPRETER_SHA256, CrlWasmInterpreter, decodeTransitionWitness, effectsDigest,
   encodeTransitionWitness, escrowGenesis, escrowIntent, escrowParties, escrowTransition, generateTransitionWitness, hash,
   LedgerProofBackendRegistry, ledgerProofPublicInputs, ledgerStepBinding, outputRef, signedAgreement,
-  type LedgerProofBackend, type LedgerStepStatement, type ReferenceStepOptions,
+  effectIds, effectRequestKey,
+  type EffectRequest, type LedgerProofBackend, type LedgerStepStatement, type ReferenceStepOptions,
 } from '@chronolog-ledger/runtime'
 
 const wasmBytes = new Uint8Array(readFileSync(new URL(
@@ -44,9 +45,12 @@ function releaseFixture(coins = 1) {
   const expected = executeTransition(funded.state, release.intent, { ...context, wasmInterpreter: new CrlWasmInterpreter(wasmBytes) })
   if (!expected.ok) throw new Error(expected.code)
   const witness = generateTransitionWitness(funded.state, release.intent, context)
+  // The release fact's Chronolog request: its payout's effect id derives from it
+  const request: EffectRequest = { logId: toHex(p.logId), topic: 'application', partition: 'public',
+    author: 'ab'.repeat(32), commandId: 'release-1' }
   const options: Omit<ReferenceStepOptions, 'simulatedSoundness'> = { wasmBytes, logId: p.logId, domainId: p.domainId,
-    intent: release.intent, context, cut: { logId: p.logId, domain: p.domainId, throughMs: 300n } }
-  return { p, agreement, funded, fund, fundContext, release, context, expected, witness, options,
+    intent: release.intent, context, request, cut: { logId: p.logId, domain: p.domainId, throughMs: 300n } }
+  return { p, agreement, funded, fund, fundContext, release, context, expected, witness, options, request,
     preStateDigest: ledgerStateRoot(funded.state) }
 }
 
@@ -72,14 +76,14 @@ function forge(statement: LedgerStepStatement, receipt: ProofReceipt, witnessByt
 
 describe('Phase 5 A — one-step validity evidence (test-only soundness profiles)', () => {
   it('accepts a WASM escrow_v1 Release and binds the page-log step without escrow history', () => {
-    const { registry, backend, pins, witness, statement, receipt, expected, context, p } = proofFixture()
+    const { registry, backend, pins, witness, statement, receipt, expected, context, p, request } = proofFixture()
     expect(backend.prove(witness)).toEqual({ statement, receipt })
     expect(decodeTransitionWitness(encodeTransitionWitness(witness))).toEqual(witness)
     expect(statement).toEqual({
       logId: p.logId, domainId: p.domainId, factId: context.factId, txId: expected.txId,
       preStateDigest: pins.preStateDigest, postStateDigest: ledgerStateRoot(expected.state),
       statementFuelUsed: expected.fuelUsed, interpreterDigest: fromHex(CRL_INTERPRETER_SHA256),
-      programRefs: [ESCROW_V1_REF[1]], effectsDigest: effectsDigest(expected.effects),
+      programRefs: [ESCROW_V1_REF[1]], effectRequestKey: effectRequestKey(request), effectsDigest: effectsDigest(expected.effects, request),
       cut: { logId: p.logId, domain: p.domainId, throughMs: 300n },
     })
     expect(expected.effects.map(e => e.topic)).toEqual(['escrow.released'])
@@ -102,6 +106,7 @@ describe('Phase 5 A — one-step validity evidence (test-only soundness profiles
       { ...statement, statementFuelUsed: statement.statementFuelUsed + 1n },
       { ...statement, postStateDigest: fixed(99) },
       { ...statement, effectsDigest: fixed(99) },
+      { ...statement, effectRequestKey: fixed(99) },
       { ...statement, programRefs: [fixed(99)] },
       { ...statement, programRefs: [] },
       { ...statement, interpreterDigest: fixed(99) },
@@ -127,6 +132,26 @@ describe('Phase 5 A — one-step validity evidence (test-only soundness profiles
     }
     expect(backend.verify(forge(changed[0]!, receipt, raw, pins.expected), pins.expected.relationId,
       ledgerProofPublicInputs(pins.expected, changed[0]!), pins.fuelBudget)).toEqual(bindingMismatch)
+  })
+
+  it('O3: binds the payout to the Chronolog effect id of the fact\'s own request', () => {
+    const { registry, statement, receipt, pins, options, request, expected } = proofFixture()
+    // The digest commits to each effect's id: the same intentions under another request differ
+    const retried = { ...request, commandId: 'release-2' }
+    expect(effectIds(expected.effects, retried)).not.toEqual(effectIds(expected.effects, request))
+    expect(toHex(effectsDigest(expected.effects, retried))).not.toBe(toHex(effectsDigest(expected.effects, request)))
+    // A verifier reading another request from the fact (author or commandId) refuses the proof
+    for (const other of [retried, { ...request, author: 'cd'.repeat(32) }]) {
+      const verifier = new LedgerProofBackendRegistry()
+      verifier.register(createReferenceStepProofBackend({ ...options, request: other, simulatedSoundness: 'transparent-pq-128' }))
+      expect(verifier.verifyValidityProofExecution(statement, receipt, pins)).toEqual(bindingMismatch)
+    }
+    // A statement naming the right effects under another request's ids does not verify either
+    const renamed = { ...statement, effectRequestKey: effectRequestKey(retried), effectsDigest: effectsDigest(expected.effects, retried) }
+    expect(registry.verifyValidityProofExecution(renamed, receipt, pins)).toEqual(bindingMismatch)
+    // A request of another log is no request of this step
+    expect(() => createReferenceStepProofBackend({ ...options, request: { ...request, logId: '00'.repeat(32) },
+      simulatedSoundness: 'transparent-pq-128' })).toThrow(new Rejection('PROOF_STEP_INVALID'))
   })
 
   it('binds the verifier\'s own fact, log and pre-state, not the prover\'s', () => {
