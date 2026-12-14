@@ -76,7 +76,7 @@ def agreement (deadline : Nat) : Result SignedBilateralAgreement := do
   return ⟨core, id, fixtureSignature (key 1) id, fixtureSignature (key 2) id⟩
 
 def config (a : SignedBilateralAgreement) (time : Nat) : BatchContext :=
-  { logId, domainId := "escrow", height := 1, batchIndex := 0, factId := fixed 16,
+  { logId, domainId := "escrow", factId := fixed 16,
     effectiveTimeMs := time, authority := auth, remainingFuel := 120000,
     keys := [(alice,key 1), (bob,key 2)], verify := fixtureVerify, agreements := [(agreementRef,a)] }
 
@@ -114,7 +114,7 @@ def output (who : OwnershipGuard) (amount : U256) (identity : ProposedIdentity :
   { identity, ownership := who, resources := money amount, datum := ByteArray.empty.push 0xf6 }
 
 def body (input : ObjectRef) (outs : List ProposedObject) : IntentBody :=
-  { logId, domainId := "escrow", authorityHeight := 1, requiredSigners := [alice],
+  { logId, domainId := "escrow", authorityCutMs := 1, requiredSigners := [alice],
     consumedInputs := [input], proposedOutputs := outs, declaredBounds := { maxFuel := 0 } }
 
 def sign (b : IntentBody) : Result TransitionIntent := do
@@ -269,7 +269,7 @@ def escrowCheck (action : String) (now deadline : Nat) (options : List String) :
     else if options.contains "immutable" then .immutable
     else .ownedByPrincipal (if release then bob else alice)
   let tx ← spend r redeem owner (options.contains "seller") second
-  let ctx := { c with height := 2, effectiveTimeMs := now, factId := fixed 17 }
+  let ctx := { c with effectiveTimeMs := now, factId := fixed 17 }
   let post := transition runPredicate ctx pre tx
   let old ← ledgerTopicDigest (← topicState pre)
   return [("before", hx old), ("txId", hx (← txId tx.body))] ++ (← resultFields post)
@@ -288,7 +288,7 @@ def arbiterAgreement : Result SignedBilateralAgreement := do
 
 def releaseCap (target agreement : Root) (quantity : Option (U256 × U256)) : CapabilityPayload :=
   { capId := fixed 71, spec := .release target agreement, quantitativeCap := quantity,
-    authorityLogId := logId, revocationKey := fixed 72, minAuthorityHeight := 1 }
+    authorityLogId := logId, revocationKey := fixed 72, minAuthorityCutMs := 1 }
 
 def signAs (b : IntentBody) : Result TransitionIntent := do
   let msg := sigPayload b.logId b.domainId (← txId b)
@@ -315,7 +315,7 @@ def arbiterCheck (name : String) : Result JsonFields := do
     | "other-target" => pure (some (releaseCap (some (fixed 77)) none none))
     | "other-agreement" => pure (some (releaseCap none (some (fixed 78)) none))
     | "quantitative" | "buyer-quantitative" => pure (some (releaseCap none none (some (fifty, fifty))))
-    | "delta-cap-first" => pure (some { releaseCap none none none with spec := .mint [usd], expiresAtHeight := some 1 })
+    | "delta-cap-first" => pure (some { releaseCap none none none with spec := .mint [usd], expiresAtMs := some 1 })
     | _ => throw "invalid_case"
   let capObject : VersionedObject := {
     ref := releaseCapRef, domainId := "escrow", ownership := .ownedByPrincipal carol, resources := [],
@@ -332,7 +332,7 @@ def arbiterCheck (name : String) : Result JsonFields := do
     resourceDeltas := if deltaFirst then [⟨⟨usd, ⟨1, by decide⟩⟩, .mint, releaseCapRef⟩] else []
     redeemersByTarget := [⟨.input 0, data, 20000⟩]
     declaredBounds := { maxFuel := 20000 } }
-  let ctx := { c with height := 2, effectiveTimeMs := 300, factId := fixed 17 }
+  let ctx := { c with effectiveTimeMs := 300, factId := fixed 17 }
   return [("case", quote name), ("carol", hx carol), ("txId", hx (← txId tx.body))] ++
     (← resultFields (transition runPredicate ctx pre tx))
 
@@ -340,29 +340,26 @@ def status {α : Type} : Result α → String
   | .error msg => msg
   | .ok _ => "accepted"
 
-/-- A final authored-crdt settlement cut through `time` over `txs`: the coverage frontier an
-    export's claim names. -/
-def cutFrontier (txs : List TransitionIntent) (h time : Nat) (prev : Root := none) : Result InputFrontier := do
+/-- A final authored-crdt cut through `time` over `txs`, named by the finality certificate
+    reference `certificate` (a fixture: Lean never encodes a certificate): the coverage frontier
+    an export's claim names. -/
+def cutFrontier (txs : List TransitionIntent) (certificate : Digest32) (time : Nat) (prev : Root := none) :
+    Result InputFrontier := do
   let ids ← txs.mapM fun tx => return sha256 (← encodeLedgerCbor (.array [encodeIntentBody tx.body, byteStrings tx.signatures]))
   let commitment ← inputCommitment ids
-  let stmt := sha256 (bigEndian 8 h ++ bigEndian 8 time ++ commitment ++ auth.authorityRoot ++ prev.getD ByteArray.empty)
-  let cut : SettlementCut :=
-    { contractHash := fixed 21, epoch := 1, height := h, statementHash := stmt, predecessorHash := prev,
-      effectiveTimeMs := time, throughMs := some time }
   pure
-    { kind := .settlementBatch cut, logId, domainId := "escrow", orderingMode := .authoredCrdt,
-      inputCommitment := commitment, factCount := txs.length, authorityLink := auth }
+    { kind := .finalCut (some (fixed 21)) certificate time prev, logId, domainId := "escrow",
+      orderingMode := .authoredCrdt, inputCommitment := commitment, factCount := txs.length, authorityLink := auth }
 
 def committee : CommitteeConfig :=
   ([1,2,3,4] : List UInt8).map (fun n => CommitteeMember.mk (principalId (key n)) (key n) 1)
     |>.mergeSort (fun a b => !bytesLT b.principalId a.principalId)
 
 def commitCertificate (i : InputFrontier) : Result (QcContext × SettlementQC) := do
-  let .settlementBatch cut := i.kind | throw "input:settlement_batch_required"
-  let some throughMs := cut.throughMs | throw "qc:context_mismatch"
-  let ctx : QcContext := ⟨logId, "escrow", cut.contractHash, throughMs⟩
+  let .finalCut (some contract) certificate throughMs prev := i.kind | throw "input:final_cut_required"
+  let ctx : QcContext := ⟨logId, "escrow", contract, throughMs⟩
   let cfg ← committeeConfigHash committee
-  let signable := Signable.commit cut.statementHash (← inputFrontierHash i) cut.predecessorHash
+  let signable := Signable.commit certificate (← inputFrontierHash i) prev
   let digest ← signableDigest ctx cfg signable
   let q : SettlementQC := {
     qcKind := .commit
@@ -375,19 +372,18 @@ def commitCertificate (i : InputFrontier) : Result (QcContext × SettlementQC) :
 
 def unrelatedExample (a : SignedBilateralAgreement) (s : LedgerState) (c : BatchContext) : Result JsonFields := do
   let init ← fund a
-  let first ← cutFrontier [init] 1 200
+  let first ← cutFrontier [init] (fixed 41) 200
   let _ ← commitCertificate first
-  let .settlementBatch prev := first.kind | throw "input:settlement_batch_required"
   let pay ← spend (← firstRef init) (.release false) (.ownedByPrincipal bob)
-  let tail ← cutFrontier [pay] 2 300 (some prev.statementHash)
+  let tail ← cutFrontier [pay] (fixed 42) 300 (some (fixed 41))
   let (ctx, qc) ← commitCertificate tail
   let funded ← requireAccepted (transition runPredicate c s init)
-  let paid := transition runPredicate { c with height := 2, effectiveTimeMs := 300, factId := fixed 17 } funded pay
+  let paid := transition runPredicate { c with effectiveTimeMs := 300, factId := fixed 17 } funded pay
   let actual ← executionFor tail (← ledgerHeader base paid.state) paid.fuel
   let some obj := paid.state.objects.find? (·.ownership == .ownedByPrincipal bob)
     | throw "missing_payout"
   let payload := fields [("agreementDigest", .bytes a.agreementDigest), ("beneficiary", .bytes bob)]
-  let core : CertifiedExportCore := ⟨logId, "escrow", "ledger", .objects, "escrow-released",
+  let core : CertifiedExportCore := ⟨logId, "escrow", "ledger", "escrow-released",
     some a.core.documentDigest, none, ← exportPayloadDigest payload, none, none, obj.ref.objectId, false⟩
   let id ← exportId (encodeExportCore core)
   let fake := { obj with datum := ← encodeLedgerCbor (fields [("exportId", .bytes id)]) }
@@ -397,7 +393,7 @@ def unrelatedExample (a : SignedBilateralAgreement) (s : LedgerState) (c : Batch
   let e ← executionFor tail header paid.fuel
   let subject : ClaimSubject := {
     logId, domainId := "escrow", contractHash := some ctx.contractHash, programHash := escrowRef,
-    configHash := fixed 30, bindingSealed := true, authorityHeight := 1, authorityRoot := auth.authorityRoot,
+    configHash := fixed 30, bindingSealed := true, authorityCutMs := 1, authorityRoot := auth.authorityRoot,
     domainStateRoot := e.domainStateRoot, claimedOutputDigest := core.payloadDigest, certifiedExportId := some id }
   let cert := InputCertification.quorum (← encodeLedgerCbor (encodeInputFrontier tail))
     (← encodeLedgerCbor (encodeSettlementQC qc))
@@ -408,7 +404,7 @@ def unrelatedExample (a : SignedBilateralAgreement) (s : LedgerState) (c : Batch
     certifiedFrontier := ⟨tail, cert, none⟩
   }
   let opening : ExportOpening := ⟨header, [("ledger".toUTF8, ← ledgerTopicDigest topic)], topic,
-    [(obj.ref.objectId, ← encodeLedgerCbor fake.encode)], .inl fake⟩
+    [(obj.ref.objectId, ← encodeLedgerCbor fake.encode)], fake⟩
   let x : CertifiedExport := ⟨core, id, some payload, bundle, qc, none, opening⟩
   let policy : ExportPolicy := {
     source := ctx
@@ -435,9 +431,9 @@ def scenario (n : Nat) : Result JsonFields := do
     let first := transition runPredicate c s tx
     let revoked : AuthorityLink := ⟨2, fixed 23, fixed 24⟩
     let next :=
-      { c with authority := revoked, keys := [(bob, key 2)], height := 2, effectiveTimeMs := 300, factId := fixed 17 }
+      { c with authority := revoked, keys := [(bob, key 2)], effectiveTimeMs := 300, factId := fixed 17 }
     let successor := { aliceRef with version := 1 }
-    let attempt ← sign { body successor [output (.ownedByPrincipal bob) ⟨30, by decide⟩] with authorityHeight := 2 }
+    let attempt ← sign { body successor [output (.ownedByPrincipal bob) ⟨30, by decide⟩] with authorityCutMs := 2 }
     let second := transition runPredicate next first.state attempt
     return [("first", array [quote first.code]), ("second", array [quote second.code])]
   | 7 =>

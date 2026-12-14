@@ -64,12 +64,12 @@ structure CapabilityPayload where
   capId : Digest32
   spec : CapabilityKind
   quantitativeCap : Option (U256 × U256)
-  validFromHeight : Option Nat := none
-  expiresAtHeight : Option Nat := none
-  expiresAtAuthorityHeight : Option Nat := none
+  validFromMs : Option Nat := none
+  expiresAtMs : Option Nat := none
+  expiresAtAuthorityCutMs : Option Nat := none
   authorityLogId : Digest32
   revocationKey : Digest32
-  minAuthorityHeight : Nat
+  minAuthorityCutMs : Nat
   delegationDepth : Nat := 0
   deriving BEq
 
@@ -77,11 +77,11 @@ def CapabilityPayload.encode (c : CapabilityPayload) := fields [
   ("capId", .bytes c.capId), ("spec", c.spec.encode),
   ("quantitativeCap", nullable (fun q : U256 × U256 =>
     fields [("remaining", amountBytes q.1), ("maxPerTx", amountBytes q.2)]) c.quantitativeCap),
-  ("temporalBound", fields [("validFromHeight", nullable .uint c.validFromHeight),
-    ("expiresAtHeight", nullable .uint c.expiresAtHeight),
-    ("expiresAtAuthorityHeight", nullable .uint c.expiresAtAuthorityHeight)]),
+  ("temporalBound", fields [("validFromMs", nullable .uint c.validFromMs),
+    ("expiresAtMs", nullable .uint c.expiresAtMs),
+    ("expiresAtAuthorityCutMs", nullable .uint c.expiresAtAuthorityCutMs)]),
   ("revocationAnchor", fields [("authorityLogId", .bytes c.authorityLogId),
-    ("revocationKey", .bytes c.revocationKey), ("minAuthorityHeight", .uint c.minAuthorityHeight)]),
+    ("revocationKey", .bytes c.revocationKey), ("minAuthorityCutMs", .uint c.minAuthorityCutMs)]),
   ("delegationDepth", .uint c.delegationDepth)]
 
 structure VersionedObject where
@@ -170,17 +170,17 @@ structure DeclaredBounds where
   maxFuel : Nat
   maxOutputs : Nat := 32
   maxDatumBytes : Nat := 4096
-  validFromHeight : Option Nat := none
-  validUntilHeight : Option Nat := none
+  validFromMs : Option Nat := none
+  validUntilMs : Option Nat := none
 
 def DeclaredBounds.encode (b : DeclaredBounds) := fields [
   ("maxFuel", .uint b.maxFuel), ("maxOutputs", .uint b.maxOutputs), ("maxDatumBytes", .uint b.maxDatumBytes),
-  ("validFromHeight", nullable .uint b.validFromHeight), ("validUntilHeight", nullable .uint b.validUntilHeight)]
+  ("validFromMs", nullable .uint b.validFromMs), ("validUntilMs", nullable .uint b.validUntilMs)]
 
 structure IntentBody where
   logId : Digest32
   domainId : String
-  authorityHeight : Nat
+  authorityCutMs : Nat
   requiredSigners : List PrincipalId
   consumedInputs : List ObjectRef
   readOnlyRefs : List ReadOnlyRef := []
@@ -191,7 +191,7 @@ structure IntentBody where
   commandId : Root := none
 
 def encodeIntentBody (b : IntentBody) := fields [
-  ("logId", .bytes b.logId), ("domainId", .text b.domainId), ("authorityHeight", .uint b.authorityHeight),
+  ("logId", .bytes b.logId), ("domainId", .text b.domainId), ("authorityCutMs", .uint b.authorityCutMs),
   ("requiredSigners", byteStrings b.requiredSigners), ("consumedInputs", .array (b.consumedInputs.map ObjectRef.encode)),
   ("readOnlyRefs", .array (b.readOnlyRefs.map ReadOnlyRef.encode)),
   ("proposedOutputs", .array (b.proposedOutputs.map ProposedObject.encode)),
@@ -220,7 +220,7 @@ structure BilateralAgreementCore where
   arbiter : Root
   targetLogId : Digest32
   targetDomainId : String
-  authorityHeight : Nat
+  authorityCutMs : Nat
   resourceId : ResourceId
   amount : U256
   deadlineMs : Nat
@@ -229,7 +229,7 @@ def encodeAgreementCore (a : BilateralAgreementCore) := fields [
   ("documentDigest", .bytes a.documentDigest), ("documentRef", nullable casRef a.documentRef),
   ("buyer", .bytes a.buyer), ("seller", .bytes a.seller), ("arbiter", nullable .bytes a.arbiter),
   ("targetLogId", .bytes a.targetLogId), ("targetDomainId", .text a.targetDomainId),
-  ("authorityHeight", .uint a.authorityHeight), ("resourceId", .bytes a.resourceId),
+  ("authorityCutMs", .uint a.authorityCutMs), ("resourceId", .bytes a.resourceId),
   ("amount", amountBytes a.amount), ("deadlineMs", .uint a.deadlineMs)]
 
 def agreementDigest (a : BilateralAgreementCore) :=
@@ -311,8 +311,6 @@ structure OutboxRecord where
   txId : Digest32
   logId : Digest32
   domainId : String
-  settledHeight : Nat
-  batchIndex : Nat
   effectiveTimeMs : Nat
   effectKind : String
   payload : ByteArray
@@ -320,7 +318,7 @@ structure OutboxRecord where
 
 def OutboxRecord.encode (o : OutboxRecord) := fields [
   ("effectId", .bytes o.effectId), ("txId", .bytes o.txId), ("logId", .bytes o.logId),
-  ("domainId", .text o.domainId), ("settledHeight", .uint o.settledHeight), ("batchIndex", .uint o.batchIndex),
+  ("domainId", .text o.domainId),
   ("effectiveTimeMs", .uint o.effectiveTimeMs), ("effectKind", .text o.effectKind),
   ("payload", .bytes o.payload), ("payloadDigest", .bytes o.payloadDigest)]
 
@@ -416,8 +414,6 @@ def ledgerHeader (base : DomainHeader) (s : LedgerState) : Result DomainHeader :
 structure BatchContext where
   logId : Digest32
   domainId : String
-  height : Nat
-  batchIndex : Nat
   factId : Digest32
   effectiveTimeMs : Nat
   authority : AuthorityLink
@@ -437,7 +433,7 @@ def BatchContext.verifyFor (c : BatchContext) (p msg sig : ByteArray) : Bool :=
 def verifyAgreement (c : BatchContext) (a : SignedBilateralAgreement) : Result Unit := do
   let h ← agreementDigest a.core
   unless a.agreementDigest == h && a.core.targetLogId == c.logId && a.core.targetDomainId == c.domainId &&
-      a.core.authorityHeight == c.authority.authorityHeight &&
+      a.core.authorityCutMs == c.authority.authorityCutMs &&
       c.verifyFor a.core.buyer h a.buyerSig && c.verifyFor a.core.seller h a.sellerSig do
     throw "escrow:agreement_unverified"
 
@@ -505,7 +501,7 @@ def precheck (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Resu
     if o.capability.any (·.delegationDepth != 0) then throw "capability:delegation_deferred"
   for r in b.redeemersByTarget do
     if let .error _ := decodeLedgerCbor r.redeemer then throw "codec:invalid_cbor"
-  if lim.validFromHeight.any (· > c.height) || lim.validUntilHeight.any (· < c.height) then
+  if lim.validFromMs.any (· > c.effectiveTimeMs) || lim.validUntilMs.any (· < c.effectiveTimeMs) then
     throw "bounds:invalid_window"
   if b.proposedOutputs.length > min 32 lim.maxOutputs || lim.maxOutputs >= 65536 ||
       lim.maxDatumBytes >= 2^32 || b.consumedInputs.length > 32 || b.readOnlyRefs.length > 32 ||
@@ -623,11 +619,11 @@ private def spendScope (o : VersionedObject) (p : PrincipalId) (f : Frozen) (cap
 private def checkCap (f : Frozen) (o : VersionedObject) (cap : CapabilityPayload) (used : Nat) :
     Result (Option CapabilityPayload) := do
   let c := f.batch
-  let h := c.authority.authorityHeight
+  let cut := f.body.authorityCutMs
   if cap.delegationDepth != 0 then throw "capability:delegation_deferred"
-  if cap.validFromHeight.any (· > c.height) || cap.expiresAtHeight.any (· < c.height) ||
-      cap.expiresAtAuthorityHeight.any (· < h) then throw "capability:expired"
-  if h < cap.minAuthorityHeight || cap.authorityLogId != c.logId then throw "capability:stale_authority"
+  if cap.validFromMs.any (· > c.effectiveTimeMs) || cap.expiresAtMs.any (· < c.effectiveTimeMs) ||
+      cap.expiresAtAuthorityCutMs.any (· < cut) then throw "capability:expired"
+  if cut < cap.minAuthorityCutMs || cap.authorityLogId != c.logId then throw "capability:stale_authority"
   if c.revoked.contains cap.revocationKey then throw "capability:revoked"
   let .ownedByPrincipal who := o.ownership | throw "capability:scope_violation"
   unless f.body.requiredSigners.contains who do throw "auth:missing_owner_signature"
@@ -675,7 +671,7 @@ private def authorize (f : Frozen) (sigs : List ByteArray) :
     Result (List (ObjectId × CapabilityPayload) × Table) := do
   let c := f.batch
   let b := f.body
-  if b.authorityHeight != c.authority.authorityHeight then throw "AUTHORITY_CUT_MISMATCH"
+  if b.authorityCutMs != c.authority.authorityCutMs then throw "auth:authority_cut_mismatch"
   unless b.requiredSigners.all (fun p => (c.keys.lookup p).isSome) do throw "auth:unknown_principal"
   let msg := sigPayload c.logId c.domainId f.prep.id
   unless (b.requiredSigners.zip sigs).all (fun (p, sig) => c.verifyFor p msg sig) do
@@ -776,16 +772,16 @@ private def makeEffect (f : Frozen) (p : Payout) (i : Nat) : Result OutboxRecord
     ("effectKind", .text p.kind), ("escrowObjectId", .bytes p.escrowObjectId),
     ("agreementDigest", .bytes p.datum.agreementDigest), ("beneficiary", .bytes p.beneficiary),
     ("resourceId", .bytes p.datum.resourceId), ("amount", amountBytes p.datum.amount),
-    ("settledHeight", .uint c.height), ("effectiveTimeMs", .uint c.effectiveTimeMs)])
+    ("effectiveTimeMs", .uint c.effectiveTimeMs)])
   let id := prefixedHash "chronolog-ledger/effect/v1" (f.prep.id ++ uint32be i)
-  return ⟨id, f.prep.id, c.logId, c.domainId, c.height, c.batchIndex, c.effectiveTimeMs, p.kind,
+  return ⟨id, f.prep.id, c.logId, c.domainId, c.effectiveTimeMs, p.kind,
     payload, prefixedHash "chronolog-ledger/effect-payload/v1" payload⟩
 
 def commit (s : LedgerState) (t : CheckedTransition) (effects : List Payout) : Result LedgerState := do
   let f := t.frozen
   let c := f.batch
   let marker ← encodeLedgerCbor (fields [("txId", .bytes f.prep.id), ("factId", .bytes c.factId),
-    ("settledHeight", .uint c.height), ("batchIndex", .uint c.batchIndex)])
+    ("authorTimeMs", .uint c.effectiveTimeMs)])
   let outbox ← effects.zipIdx.mapM fun (p, i) => makeEffect f p i
   let receipt ← encodeLedgerCbor (fields [("txId", .bytes f.prep.id), ("accepted", .bool true)])
   let requests := match f.prep.request with

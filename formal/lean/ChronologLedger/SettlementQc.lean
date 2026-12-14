@@ -102,9 +102,6 @@ def verifySettlementQC (verify : VerifySignature) (s : Signable) (q : Settlement
   for (m, sig) in selected.zip q.signatures do
     unless verify m.pubKey msg sig do throw "qc:invalid_signature"
 
-inductive SourceTable where
-  | objects | outbox
-
 structure ExportAudience where
   targetLogId : Root
   targetDomainId : Option String
@@ -113,7 +110,6 @@ structure CertifiedExportCore where
   sourceLogId : Digest32
   sourceDomainId : String
   sourceTopic : String
-  sourceTable : SourceTable
   claimType : String
   documentDigest : Root
   documentRef : Root
@@ -124,11 +120,10 @@ structure CertifiedExportCore where
   singleUse : Bool
 
 def encodeExportCore (c : CertifiedExportCore) :=
-  let table := match c.sourceTable with | .objects => "objects" | .outbox => "outbox"
   let audience := fun (a : ExportAudience) => fields [
     ("targetLogId", nullable .bytes a.targetLogId), ("targetDomainId", nullable .text a.targetDomainId)]
   fields [("format", .text "chronolog-certified-export/v1"), ("sourceLogId", .bytes c.sourceLogId),
-    ("sourceDomainId", .text c.sourceDomainId), ("sourceTopic", .text c.sourceTopic), ("sourceTable", .text table),
+    ("sourceDomainId", .text c.sourceDomainId), ("sourceTopic", .text c.sourceTopic), ("sourceTable", .text "objects"),
     ("claimType", .text c.claimType), ("documentDigest", nullable .bytes c.documentDigest),
     ("documentRef", nullable casRef c.documentRef), ("payloadDigest", .bytes c.payloadDigest),
     ("targetAudience", nullable audience c.targetAudience), ("expiresAtMs", nullable .uint c.expiresAtMs),
@@ -140,7 +135,7 @@ structure ExportOpening where
   topics : Table
   ledger : LedgerTopicState
   records : Table
-  record : VersionedObject ⊕ OutboxRecord
+  record : VersionedObject
 
 structure CertifiedExport where
   core : CertifiedExportCore
@@ -172,10 +167,8 @@ private def verifyOpening (x : CertifiedExport) (e : ExecutionFrontier) : Result
       (← domainStateRoot h) == e.domainStateRoot && (← tableRoot o.topics) == h.topicsRoot &&
       o.topics.lookup c.sourceTopic.toUTF8 == some (← ledgerTopicDigest o.ledger) do
     throw "export:bad_opening_chain"
-  let (root, key, value, payload) ← match c.sourceTable, o.record with
-    | .objects, .inl obj => pure (o.ledger.objectsRoot, obj.ref.objectId, obj.encode, obj.datum)
-    | .outbox, .inr recd => pure (o.ledger.outboxRoot, recd.effectId, recd.encode, recd.payload)
-    | _, _ => throw "export:wrong_proof_kind"
+  let obj := o.record
+  let (root, key, value, payload) := (o.ledger.objectsRoot, obj.ref.objectId, obj.encode, obj.datum)
   unless key == c.stateKey && (← tableRoot o.records) == root &&
       o.records.lookup key == some (← encodeLedgerCbor value) do throw "export:bad_prolly_proof"
   let v ← decodeLedgerCbor payload
@@ -195,20 +188,20 @@ def verifyCertifiedExport (p : ExportPolicy) (x : CertifiedExport) : Result Assu
   let b := x.claimBundle
   let i := b.coverage
   let some e := b.execution | throw "export:unauthenticated_execution_root"
-  let .settlementBatch cut := i.kind | throw "export:invalid_claim_bundle"
+  let .finalCut contract certificateRef throughMs predecessor := i.kind | throw "export:invalid_claim_bundle"
+  let some contractHash := contract | throw "export:invalid_claim_bundle"
   let ih ← inputFrontierHash i
   let s := b.subject
   unless i.logId == c.sourceLogId && i.domainId == c.sourceDomainId && s.logId == i.logId &&
-      s.domainId == i.domainId && s.contractHash == some cut.contractHash &&
+      s.domainId == i.domainId && s.contractHash == some contractHash &&
       s.certifiedExportId == some x.exportId && s.claimedOutputDigest == c.payloadDigest &&
-      s.authorityRoot == i.authorityLink.authorityRoot && s.authorityHeight == i.authorityLink.authorityHeight &&
+      s.authorityRoot == i.authorityLink.authorityRoot && s.authorityCutMs == i.authorityLink.authorityCutMs &&
       s.domainStateRoot == e.domainStateRoot && ih == e.inputFrontierHash &&
       (← inputFrontierHash b.certifiedFrontier.inputFrontier) == ih &&
       b.dependencyCommitments == b.requiredDependencies.map (·.commitment) do throw "export:invalid_claim_bundle"
-  -- A commit QC certifies a final cut: an input without one has nothing to certify.
-  let some throughMs := cut.throughMs | throw "qc:context_mismatch"
-  let actual : QcContext := ⟨i.logId, i.domainId, cut.contractHash, throughMs⟩
-  verifySettlementQC p.verify (.commit cut.statementHash ih cut.predecessorHash) x.commitQC p.committee actual p.source
+  -- The commit QC is evidence about the finality certificate: its cut and its reference.
+  let actual : QcContext := ⟨i.logId, i.domainId, contractHash, throughMs⟩
+  verifySettlementQC p.verify (.commit certificateRef ih predecessor) x.commitQC p.committee actual p.source
   let replayed := p.replay.any fun replay =>
     match replay i with | .ok computed => computed == e | .error _ => false
   let assurance ← if replayed then pure Assurance.localReplay else do

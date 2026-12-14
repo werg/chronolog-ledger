@@ -23,7 +23,7 @@ structure TransitionContext where
   logId : Digest32
   domainIdHash : Digest32
   txId : Digest32
-  authorityHeight : Nat
+  authorityCutMs : Nat
   effectiveTimeMs : Nat
   inputs : List Val
   refInputs : List Val
@@ -57,7 +57,7 @@ def conforms := conformsAt 33
 def checkContext (p : Program) (c : TransitionContext) : Bool :=
   let vs : List (Ty × Val) := [(targetTy, c.target), (p.redeemerTy, c.redeemerVal),
     (p.datumTy, c.targetDatumVal), (.bytes32, .bytes c.logId), (.bytes32, .bytes c.domainIdHash),
-    (.bytes32, .bytes c.txId), (.u64, .uint c.authorityHeight), (.u64, .uint c.effectiveTimeMs),
+    (.bytes32, .bytes c.txId), (.u64, .uint c.authorityCutMs), (.u64, .uint c.effectiveTimeMs),
     (.vec objectTy 32, .array c.inputs), (.vec objectTy 32, .array c.refInputs),
     (.vec outputTy 32, .array c.outputs), (.vec deltaTy 16, .array c.resourceDeltas),
     (.vec .bytes32 16, byteStrings c.signers), (.vec exportTy 8, .array c.certifiedExports)]
@@ -128,7 +128,7 @@ private def simple (ctx : TransitionContext) (env : Env) (op : Expr) (argTy : Ty
   | .ctxResourceDeltas, _ => .ok (.array ctx.resourceDeltas)
   | .ctxCertifiedExports, _ => .ok (.array ctx.certifiedExports)
   | .ctxEffectiveTimeMs, _ => .ok (.uint ctx.effectiveTimeMs)
-  | .ctxAuthorityHeight, _ => .ok (.uint ctx.authorityHeight)
+  | .ctxAuthorityCutMs, _ => .ok (.uint ctx.authorityCutMs)
   | .ctxLogId, _ => .ok (.bytes ctx.logId)
   | .ctxDomainIdHash, _ => .ok (.bytes ctx.domainIdHash)
   | .ctxTxId, _ => .ok (.bytes ctx.txId)

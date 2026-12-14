@@ -9,7 +9,7 @@ structure ClaimSubject where
   programHash : Digest32
   configHash : Digest32
   bindingSealed : Bool
-  authorityHeight : Nat
+  authorityCutMs : Nat
   authorityRoot : Digest32
   domainStateRoot : Digest32
   claimedOutputDigest : Digest32
@@ -54,7 +54,7 @@ def bindingFor (b : ClaimBundle) (e : ExecutionFrontier) : Result ComputationBin
 inductive PortableAvailability where
   | claimWitnessComplete (digest : Digest32)
   | committeeRetained (custodians : Digest32) (weight required : Nat) (expires : Option Nat)
-  | published (logId : Digest32) (height : Nat) (root : Digest32)
+  | published (logId : Digest32) (publicationMs : Nat) (root : Digest32)
 
 structure ComputationFact where
   binding : ComputationBinding
@@ -139,10 +139,10 @@ private def integrity (c : ClosedVerifiedClaim) (ctx : ClosedPolicyContext) : Re
   unless s.logId == i.logId && s.domainId == i.domainId &&
       (← inputFrontierHash b.certifiedFrontier.inputFrontier) == (← inputFrontierHash i) do
     throw "SUBJECT_COVERAGE_MISMATCH"
-  unless s.authorityHeight == i.authorityLink.authorityHeight && s.authorityRoot == i.authorityLink.authorityRoot do
+  unless s.authorityCutMs == i.authorityLink.authorityCutMs && s.authorityRoot == i.authorityLink.authorityRoot do
     throw "AUTHORITY_CUT_MISMATCH"
-  if let .settlementBatch cut := i.kind then
-    unless s.contractHash == some cut.contractHash do throw "SUBJECT_COVERAGE_MISMATCH"
+  if let .finalCut contract .. := i.kind then
+    unless s.contractHash == contract do throw "SUBJECT_COVERAGE_MISMATCH"
   unless s.domainId == ctx.expectedDomainId do throw "UNRECOGNIZED_DOMAIN_ID"
   if ctx.expectedContract.isSome && ctx.expectedContract != s.contractHash then throw "UNRECOGNIZED_CONTRACT_HASH"
   if ctx.expectedProgram.any (· != s.programHash) then throw "UNRECOGNIZED_PROGRAM_HASH"

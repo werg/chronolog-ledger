@@ -210,17 +210,17 @@ local macro "export_tail" : tactic => `(tactic| (
     rw [he] at h
     dsimp only at h
     cases hk : x.claimBundle.coverage.kind with
-    | settlementBatch cut =>
+    | finalCut contract ref through prev =>
       rw [hk] at h
       dsimp only at h
-      obtain ⟨_, _, h⟩ := bind_ok h
-      obtain ⟨_, _, h⟩ := bind_ok h
-      obtain ⟨cond, h⟩ := unless_ok h
-      cases ht : cut.throughMs with
-      | none => rw [ht] at h; cases h
-      | some t =>
-        rw [ht] at h
+      cases hc : contract with
+      | none => rw [hc] at h; cases h
+      | some ch =>
+        rw [hc] at h
         dsimp only at h
+        obtain ⟨_, _, h⟩ := bind_ok h
+        obtain ⟨_, _, h⟩ := bind_ok h
+        obtain ⟨cond, h⟩ := unless_ok h
         obtain ⟨_, hqc, _⟩ := bind_ok h
         have ctxLog := verifySettlementQC_context _ _ _ _ _ _ hqc
         simp only [Bool.and_eq_true, beq_iff_eq] at cond

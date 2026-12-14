@@ -112,7 +112,7 @@ def expr : Nat → Parser Expr
     | "ctxLogId" => return .ctxLogId
     | "ctxDomainIdHash" => return .ctxDomainIdHash
     | "ctxTxId" => return .ctxTxId
-    | "ctxAuthorityHeight" => return .ctxAuthorityHeight
+    | "ctxAuthorityCutMs" => return .ctxAuthorityCutMs
     | "ctxEffectiveTimeMs" => return .ctxEffectiveTimeMs
     | "ctxInputs" => return .ctxInputs
     | "ctxRefInputs" => return .ctxRefInputs
@@ -134,14 +134,14 @@ def program (v : CborVal) : Result Program := do
 
 def context (v : CborVal) : Result TransitionContext := do
   let .array [target, redeemerVal, targetDatumVal, .bytes logId, .bytes domainIdHash, .bytes txId,
-    .uint authorityHeight, .uint effectiveTimeMs, .array inputs, .array refInputs, .array outputs,
+    .uint authorityCutMs, .uint effectiveTimeMs, .array inputs, .array refInputs, .array outputs,
     .array resourceDeltas, .array certifiedExports, .array ids, .array pairs] := v | throw "context"
   let caps ← pairs.mapM fun pair => do
     let .array [.bytes id, .bytes tag] := pair | throw "cap"
     pure (id, tag)
   let signers ← ids.mapM raw
   return {
-    target, redeemerVal, targetDatumVal, logId, domainIdHash, txId, authorityHeight,
+    target, redeemerVal, targetDatumVal, logId, domainIdHash, txId, authorityCutMs,
     effectiveTimeMs, inputs, refInputs, outputs, resourceDeltas, certifiedExports,
     signers, caps
   }

@@ -142,7 +142,7 @@ def contextFor (f : Frozen) (r : TargetedRedeemer) :
   let c : TransitionContext := {
     target, redeemerVal := action, targetDatumVal := datum, logId := f.body.logId,
     domainIdHash := sha256 f.body.domainId.toUTF8, txId := f.prep.id,
-    authorityHeight := f.body.authorityHeight, effectiveTimeMs := f.batch.effectiveTimeMs,
+    authorityCutMs := f.body.authorityCutMs, effectiveTimeMs := f.batch.effectiveTimeMs,
     inputs := f.inputs.map (objectView · none), refInputs := f.refs.map (objectView · none),
     outputs := outs, resourceDeltas := f.body.resourceDeltas.map deltaView,
     signers := f.body.requiredSigners, caps := f.batch.caps, certifiedExports := exports }

@@ -66,7 +66,7 @@ inductive Expr where
   | ctxSigners
   | ctxHasCap       (principalE : Expr) (capTagE : Expr)
   | ctxEffectiveTimeMs
-  | ctxAuthorityHeight
+  | ctxAuthorityCutMs
   | ctxLogId
   | ctxDomainIdHash
   | ctxTxId
@@ -103,7 +103,7 @@ def deltaTy : Ty := .record [
   ("amount", .u256), ("authorizingCapObjectId", .bytes32),
   ("direction", .variant [("Burn", unitTy), ("Mint", unitTy)]), ("resourceId", .bytes32)]
 def exportTy : Ty := .record [
-  ("certifiedHeight", .u64), ("claimTypeHash", .bytes32), ("exportId", .bytes32),
+  ("certifiedThroughMs", .u64), ("claimTypeHash", .bytes32), ("exportId", .bytes32),
   ("payloadDigest", .bytes32), ("sourceDomainIdHash", .bytes32), ("sourceLogId", .bytes32)]
 
 private def sameType : Nat → Ty → Ty → Bool
@@ -187,7 +187,7 @@ def Expr.wire : Expr → List CborVal
   | .ctxSigners => [.text "ctxSigners"]
   | .ctxHasCap p t => .text "ctxHasCap" :: p.wire ++ t.wire
   | .ctxEffectiveTimeMs => [.text "ctxEffectiveTimeMs"]
-  | .ctxAuthorityHeight => [.text "ctxAuthorityHeight"]
+  | .ctxAuthorityCutMs => [.text "ctxAuthorityCutMs"]
   | .ctxLogId => [.text "ctxLogId"]
   | .ctxDomainIdHash => [.text "ctxDomainIdHash"]
   | .ctxTxId => [.text "ctxTxId"]
@@ -398,7 +398,7 @@ private def inferNode (redeemer : Ty) (recCheck : List Ty → Expr → Option Ch
   | .ctxOutputs => leaf (.vec outputTy 32)
   | .ctxResourceDeltas => leaf (.vec deltaTy 16)
   | .ctxSigners => leaf (.vec .bytes32 16)
-  | .ctxEffectiveTimeMs | .ctxAuthorityHeight => leaf .u64
+  | .ctxEffectiveTimeMs | .ctxAuthorityCutMs => leaf .u64
   | .ctxLogId | .ctxDomainIdHash | .ctxTxId => leaf .bytes32
   | .ctxCertifiedExports => leaf (.vec exportTy 8)
   | .accept | .reject _ => leaf .outcome

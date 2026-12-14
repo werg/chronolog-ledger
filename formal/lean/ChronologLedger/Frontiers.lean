@@ -11,29 +11,23 @@ def DomainOrderingMode.name : DomainOrderingMode → String
   | .settledSequence => "settled-sequence"
 
 structure AuthorityLink where
-  authorityHeight : Nat
+  authorityCutMs : Nat
   authorityStatementHash : Digest32
   authorityRoot : Digest32
   deriving BEq
 
 def AuthorityLink.encode (a : AuthorityLink) := fields [
-  ("authorityHeight", .uint a.authorityHeight), ("authorityStatementHash", .bytes a.authorityStatementHash),
+  ("authorityCutMs", .uint a.authorityCutMs), ("authorityStatementHash", .bytes a.authorityStatementHash),
   ("authorityRoot", .bytes a.authorityRoot)]
 
-structure SettlementCut where
-  contractHash : Digest32
-  epoch : Nat
-  height : Nat
-  statementHash : Digest32
-  predecessorHash : Root
-  effectiveTimeMs : Nat
-  throughMs : Option Nat := none
-
+/-- A domain's input frontier. A final cut carries Chronolog's finality certificate
+    (`chronolog-finality-certificate/v1`), which Lean names only by its 32-byte reference: the
+    cut `finalThroughMs`, the decided set's root and count (`inputCommitment`, `factCount`) and the
+    predecessor are values the TypeScript side derives from the certificate, and Lean takes them
+    as inputs. -/
 inductive InputKind where
   | provisionalOverlay (baseFrontierHash : Root)
-  /-- An anchor-final prefix: signers named in the domain's genesis policy closed it through `finalThroughMs`. -/
-  | finalPrefix (policyHash : Digest32) (finalThroughMs : Nat) (statementHash : Digest32) (predecessorHash : Root)
-  | settlementBatch (cut : SettlementCut)
+  | finalCut (contractHash : Root) (certificateRef : Digest32) (finalThroughMs : Nat) (predecessorHash : Root)
 
 structure InputFrontier where
   kind : InputKind
@@ -46,22 +40,21 @@ structure InputFrontier where
   dependencies : CborVal := .map []
   closedEnvironment : Bool := true
 
+/-- TODO(o2-encoding): the final-cut preimage is
+    `[final-cut, logId, domainId, orderingMode, contractHash, certificateRef, authorityLink,
+    dependencies, closedEnvironment]`; its exact CBOR comes with the TypeScript encoding notes.
+    Until then it is a map over those fields. -/
 def encodeInputFrontier (i : InputFrontier) : CborVal :=
-  let extra : List (String × CborVal) := match i.kind with
-    | .provisionalOverlay base =>
-      [("kind", .text "provisional-overlay"), ("baseFrontierHash", nullable .bytes base)]
-    | .finalPrefix policy through statement prev =>
-      [("kind", .text "final-prefix"), ("policyHash", .bytes policy), ("finalThroughMs", .uint through),
-       ("statementHash", .bytes statement), ("predecessorHash", nullable .bytes prev)]
-    | .settlementBatch s =>
-      [("kind", .text "settlement-batch"), ("contractHash", .bytes s.contractHash),
-       ("epoch", .uint s.epoch), ("height", .uint s.height), ("statementHash", .bytes s.statementHash),
-       ("predecessorHash", nullable .bytes s.predecessorHash), ("effectiveTimeMs", .uint s.effectiveTimeMs),
-       ("throughMs", nullable .uint s.throughMs)]
-  fields (extra ++ [("logId", .bytes i.logId), ("domainId", .text i.domainId),
-    ("orderingMode", .text i.orderingMode.name), ("inputCommitment", .bytes i.inputCommitment),
-    ("factCount", .uint i.factCount), ("authorityLink", i.authorityLink.encode),
-    ("dependencies", i.dependencies), ("closedEnvironment", .bool i.closedEnvironment)])
+  let common : List (String × CborVal) := [("logId", .bytes i.logId), ("domainId", .text i.domainId),
+    ("orderingMode", .text i.orderingMode.name), ("authorityLink", i.authorityLink.encode),
+    ("dependencies", i.dependencies), ("closedEnvironment", .bool i.closedEnvironment)]
+  match i.kind with
+  | .provisionalOverlay base =>
+    fields ([("kind", .text "provisional-overlay"), ("baseFrontierHash", nullable .bytes base),
+      ("inputCommitment", .bytes i.inputCommitment), ("factCount", .uint i.factCount)] ++ common)
+  | .finalCut contract ref _ _ =>
+    fields ([("kind", .text "final-cut"), ("contractHash", nullable .bytes contract),
+      ("certificateRef", .bytes ref)] ++ common)
 
 def inputFrontierHash (i : InputFrontier) := hashCbor .inputFrontier (encodeInputFrontier i)
 
@@ -108,7 +101,7 @@ inductive ExecutionCertification where
   | pending
   | checkpoint (claim : ByteArray)
   | committee (executedThroughMs : Nat) (qc : ByteArray)
-  | challengeable (derivation : Digest32) (closedAtHeight : Option Nat)
+  | challengeable (derivation : Digest32) (closedAtMs : Option Nat)
   | validityProof (backend : String) (relation verifier image receipt : ByteArray)
 
 structure CertifiedExecution where
