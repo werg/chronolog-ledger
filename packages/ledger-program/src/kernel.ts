@@ -6,12 +6,8 @@ import {
   type IntentBody, type ObjectRef, type OwnershipGuard, type PredicateTarget, type ProposedObject, type ResourceDescriptor,
   type ResourceEntry, type SignedBilateralAgreement, type SupplyRecord, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
-import {
-  decodeDatum, decodeEscrowDatum, decodeEscrowRedeemer, decodeVal, encodeTransitionContext, ESCROW_ERRORS, ESCROW_V1_REF,
-  escrow_v1, ExportView, MAX_DATUM_BYTES, MAX_TX_DELTAS, MAX_TX_EXPORTS, MAX_TX_INPUTS, MAX_TX_OUTPUTS, MAX_TX_REFS,
-  MAX_TX_SIGNERS, ObjectView, OutputView, programRef, ResourceDeltaView, runProgram,
-  type Program, type TransitionContext, type Val,
-} from '@chronolog-ledger/crl-ref'
+import { decodeDatum, decodeVal, encodeTransitionContext, ExportView, MAX_DATUM_BYTES, MAX_TX_DELTAS, MAX_TX_EXPORTS, MAX_TX_INPUTS, MAX_TX_OUTPUTS, MAX_TX_REFS, MAX_TX_SIGNERS, ObjectView, OutputView, programRef, ResourceDeltaView, runProgram, type Program, type TransitionContext, type Val } from '@chronolog-ledger/crl-ref'
+import { decodeEscrowDatum, decodeEscrowRedeemer, ESCROW_ERRORS, ESCROW_V1_REF, escrow_v1 } from './escrow.js'
 import { LedgerState, type JsonValue } from './state.js'
 
 /**

@@ -6,7 +6,8 @@ import {
   encodeLedgerCbor, fromHex, nil, principalId, sha256, toCbor, toHex, txId, utf8,
   type ObjectRef, type OwnershipGuard, type SignedBilateralAgreement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
-import { escrow_v1, evalProgram, programRef, UnitTy, type Program } from '@chronolog-ledger/crl-ref'
+import { evalProgram, programRef, UnitTy, type Program } from '@chronolog-ledger/crl-ref'
+import { escrow_v1 } from '@chronolog-ledger/ledger-program'
 import {
   createLedgerReducer, encodeCrlRequest, executeTransition, genesisState, LEDGER_PROGRAM_FORMAT,
   ledgerTopicState, LedgerState, materializeOutputs, predicateContext, readObject,

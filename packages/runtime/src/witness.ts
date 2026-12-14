@@ -5,7 +5,8 @@ import {
   type Bytes32, type CborVal, type ObjectRef, type ProllyProof, type ProllyRoot, type StateTable, type TransitionIntent,
   type VersionedObject,
 } from '@chronolog-ledger/core'
-import { decodeProgram, encodeProgram, escrow_v1, ESCROW_V1_REF, programRef, type Program } from '@chronolog-ledger/crl-ref'
+import { decodeProgram, encodeProgram, programRef, type Program } from '@chronolog-ledger/crl-ref'
+import { escrow_v1, ESCROW_V1_REF } from '@chronolog-ledger/ledger-program'
 import {
   consumedKey, executeTransition, LEDGER_STATE_FORMAT, LedgerState, ledgerTables, materializeOutputs, Rejection,
   requiredPredicates, type BatchContext, type EffectIntent, type LedgerStateJson, type Receipt,

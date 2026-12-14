@@ -4,7 +4,7 @@ import {
   executionFrontierHash, fromHex, principalId, sha256, toCbor, encodeLedgerCbor, toHex, utf8, verifyMLDSA65Sync,
   type ProofReceipt, type ProofSoundnessModel,
 } from '@chronolog-ledger/core'
-import { ESCROW_V1_REF } from '@chronolog-ledger/crl-ref'
+import { ESCROW_V1_REF } from '@chronolog-ledger/ledger-program'
 import {
   executeTransition, genesisState, LedgerState, ledgerStateDigest, Rejection,
   type BatchContext, type LedgerSignatureVerifier,

@@ -10,23 +10,6 @@ export type ResourceId = Bytes32
 export type ObjectId = Bytes32
 export interface ObjectRef { objectId: ObjectId; version: U64 }
 
-export interface VerifiedFact {
-  readonly factId: Digest32
-  readonly principalId: PrincipalId
-  readonly authorTime: U64 | null
-  readonly intent?: TransitionIntent
-  readonly agreements?: readonly SignedBilateralAgreement[]
-  readonly exports?: readonly CertifiedExport[]
-  readonly payload?: Uint8Array
-}
-export interface SettlementTrackerSnapshot {
-  readonly height: U64
-  readonly epoch: U64
-  readonly statementHash: Digest32
-  readonly recoveryFence: U64
-  readonly halted: boolean
-  readonly prefixProtection: PrefixProtectionMode
-}
 
 // Spec 02. A verified input is distinct from the commitment to that input.
 export type Digest32 = Uint8Array
@@ -47,6 +30,11 @@ export interface VerifiedAuthorityCut {
     | 'validity-proof'
 }
 
+
+
+
+
+
 export interface CommittedDependencyLinks {
   readonly localViews?: Readonly<Record<string, { readonly height: U64; readonly viewRoot: Digest32 }>>
   readonly foreignImports?: Readonly<Record<string, {
@@ -57,61 +45,6 @@ export interface CommittedDependencyLinks {
     readonly domainStateRoot: Digest32
   }>>
 }
-
-/**
- * An advance of a domain's anchor-final prefix. The runtime builds it only after checking the
- * signers' anchor chains against the domain's genesis policy and deciding the cut
- * (`decideFinalPrefix`); nothing here is taken from a single notary or service.
- */
-export interface VerifiedFinalPrefix {
-  readonly kind: 'final-prefix'
-  readonly logId: Digest32
-  readonly domainId: string
-  /** `anchorPolicyHash` of the domain's genesis settlement policy. */
-  readonly policyHash: Digest32
-  /** The domain is final through this author time. It never moves backwards. */
-  readonly finalThroughMs: U64
-  /** Commitment to this advance: predecessor, policy, cut, signer tips and newly final fact ids. */
-  readonly statementHash: Digest32
-  readonly predecessorHash: Digest32 | null
-  /** Facts accepted since the predecessor, with author time at or before the cut, in authored order. */
-  readonly orderedFacts: readonly VerifiedFact[]
-  readonly authorityCut: VerifiedAuthorityCut
-  readonly dependencies: CommittedDependencyLinks
-}
-
-export interface VerifiedSettlementBatch {
-  readonly kind: 'settlement-batch'
-  readonly logId: Digest32
-  readonly domainId: string
-  readonly contractHash: Digest32
-  readonly epoch: U64
-  readonly height: U64
-  readonly statementHash: Digest32
-  readonly predecessorHash: Digest32 | null
-  readonly orderedFacts: readonly VerifiedFact[]
-  readonly inputCommitment?: Digest32
-  readonly effectiveTimeMs: U64
-  readonly authoredThroughMs: U64 | null
-  readonly authorityCut: VerifiedAuthorityCut
-  readonly dependencies: CommittedDependencyLinks
-}
-
-export interface ProvisionalOverlay {
-  readonly kind: 'provisional-overlay'
-  readonly logId: Digest32
-  readonly domainId: string
-  readonly baseFrontierHash: Digest32 | null
-  readonly overlayFacts: readonly VerifiedFact[]
-  readonly provisionalObservedAtMs: U64
-  readonly authorityCut: VerifiedAuthorityCut
-  readonly dependencies: CommittedDependencyLinks
-}
-
-export type VerifiedDomainInput =
-  | VerifiedFinalPrefix
-  | VerifiedSettlementBatch
-  | ProvisionalOverlay
 
 export interface CommittedAuthorityLink {
   readonly authorityHeight: U64
@@ -272,67 +205,8 @@ export type PrefixProtectionMode =
   | 'none'
   | 'all-certified-prefixes'
 
-export interface TakeoverClause {
-  readonly prefixProtection: PrefixProtectionMode
-  readonly governedSigners: ReadonlyMap<string, U64>
-  readonly governedThreshold: U64
-  readonly timedStandbys?: ReadonlySet<string>
-  readonly timedDelayMs?: U64
-}
-export interface CheckpointHeadsDetail {
-  readonly topicLastOpsRoot: Digest32 | null
-  readonly authorLastOpsRoot: Digest32 | null
-}
 
-export interface CheckpointHeaderV3 {
-  readonly format: 'chronolog-checkpoint/v3'
-  readonly logId: Digest32
-  readonly domainId: string
-  readonly orderingMode: 'authored-crdt' | 'settled-sequence'
-  readonly inputFrontier: InputFrontier
-  readonly executionFrontier: ExecutionFrontier
-  readonly domainHeader: DomainHeader
-  readonly headsDetail: CheckpointHeadsDetail
-  readonly entryCount: U64
-  readonly lastAuthorKey?: {
-    readonly effectiveTimeMs: U64
-    readonly factId: Digest32
-  }
-  readonly withdrawnCount: U64
-  readonly withdrawnRoot: Digest32 | null
-  readonly trackerSnapshot: SettlementTrackerSnapshot
-  readonly nodes: readonly Digest32[]
-}
-export interface BatchInterruptionCursor {
-  readonly logId: Digest32
-  readonly domainId: string
-  readonly statementHash: Digest32
-  readonly epoch: U64
-  readonly height: U64
-  readonly batchOffset: number
-  readonly remainingStatementFuel: U64
-  readonly statementFuelUsed: U64
-  readonly authorityCut: VerifiedAuthorityCut
-  readonly preFactExecutionFrontier: ExecutionFrontier
-}
 
-export interface FoldInterruption {
-  reason: 'missing-content'
-  missing: readonly string[]
-  cursor?: BatchInterruptionCursor
-}
-export class FoldInterruptedError extends Error {
-  readonly reason: FoldInterruption['reason']
-  readonly missing: readonly string[]
-  readonly cursor?: BatchInterruptionCursor
-  constructor(details: FoldInterruption) {
-    super(details.reason)
-    this.name = 'FoldInterruptedError'
-    this.reason = details.reason
-    this.missing = [...details.missing]
-    this.cursor = details.cursor
-  }
-}
 export class HostFaultError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
@@ -511,26 +385,6 @@ export type EscrowRedeemer =
   | { kind: 'Init' }
   | { kind: 'Release'; agreementSignedByBoth: boolean }
   | { kind: 'Refund' }
-export interface SettledAllowanceState {
-  allowanceId: Bytes32
-  parentLogId: Bytes32
-  parentDomainId: string
-  targetScope: {
-    logId: Bytes32
-    domainId: string
-  }
-  grantorPrincipalId: Bytes32
-  delegate: Bytes32
-  resourceId: Bytes32
-  grantEpoch: U64
-  originalBudget: U256
-  remaining: U256
-  nextSequence: U64
-  acceptedSpendHash: Bytes32
-  expiryHeight: U64
-  graceWindowHeights: U64
-  closed: boolean
-}
 
 export interface AllowanceSpendBody {
   allowanceId: Bytes32
@@ -545,10 +399,6 @@ export interface AllowanceSpendBody {
   memoDigest: Bytes32 | null
 }
 
-export interface LocalAllowanceSpend {
-  body: AllowanceSpendBody
-  delegateSig: Bytes
-}
 
 export interface ConsumedMarker { txId: Bytes32; factId: Bytes32; settledHeight: U64; batchIndex: number }
 export interface SupplyRecord { resourceId: ResourceId; totalMinted: U256; totalBurned: U256; circulating: U256 }
@@ -1233,13 +1083,6 @@ export function encodeEscrowDatum(d: EscrowDatum): CborVal {
 export function encodeEscrowRedeemer(r: EscrowRedeemer): CborVal {
   return toCbor([r.kind, r.kind === 'Release' ? { agreementSignedByBoth: r.agreementSignedByBoth } : { _unit: true }])
 }
-export function encodeOutboxRecord(r: OutboxRecord): CborVal {
-  for (const id of [r.effectId, r.txId, r.logId, r.payloadDigest]) fixedBytes(id)
-  checkIndex(r.batchIndex)
-  checkedUint(r.settledHeight)
-  checkedUint(r.effectiveTimeMs)
-  return toCbor(r)
-}
 export function encodeDomainHeader(h: DomainHeader): CborVal {
   return toCbor([fixedBytes(h.logId), h.domainId, ...[h.paramsRoot, h.topicsRoot, h.prefixBindingsRoot,
     h.headsRoot, h.sealsRoot, h.requestRoot, h.receiptsRoot].map(r => r === null ? null : fixedBytes(r))])
@@ -1271,14 +1114,6 @@ export function encodeInputFrontier(f: InputFrontier): CborVal {
     if (f.orderingMode === 'settled-sequence' && f.throughMs !== null) throw new TypeError('SETTLED_SEQUENCE_FORBIDS_THROUGH_MS')
   }
   return toCbor(f)
-}
-export function encodeCheckpointHeaderV3(h: CheckpointHeaderV3): CborVal {
-  const { executionFrontier, domainHeader, ...fields } = h
-  return { tag: 'map', entries: [
-    ...Object.entries(fields).map(([k, v]): [CborVal, CborVal] => [toCbor(k), toCbor(v)]),
-    [toCbor('executionFrontier'), encodeExecutionFrontier(executionFrontier)],
-    [toCbor('domainHeader'), encodeDomainHeader(domainHeader)],
-  ] }
 }
 
 export const domainStateRoot = (h: DomainHeader) => hashDomain('domainHeader', encodeLedgerCbor(encodeDomainHeader(h)))

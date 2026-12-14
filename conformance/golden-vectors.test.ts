@@ -45,7 +45,8 @@ import {
   type CommittedAuthorityLink,
   type VersionedObject,
 } from '@chronolog-ledger/core'
-import { escrow_v1, checkProgram, staticMaxSteps } from '@chronolog-ledger/crl-ref'
+import { checkProgram, staticMaxSteps } from '@chronolog-ledger/crl-ref'
+import { escrow_v1 } from '@chronolog-ledger/ledger-program'
 import {
   executeTransition,
   ledgerTables,

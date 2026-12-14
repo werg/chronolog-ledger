@@ -10,7 +10,7 @@ import { checkedUint, U64_MAX } from './u256.js'
 import { verifyProllyProof } from './state-tree.js'
 import {
   committeeConfigHash, decodeOutboxRecord, decodeVersionedObject, domainStateRoot, executionAttestationPreimage, executionFrontierHash,
-  exportId, exportPayloadDigest, FoldInterruptedError, HostFaultError, inputFrontierHash,
+  exportId, exportPayloadDigest, HostFaultError, inputFrontierHash,
   ledgerTopicDigest, settlementCommitPreimage, settlementReadinessPreimage, encodeExecutionFrontier,
   type AcceptancePolicy, type AvailabilityClaim, type Bytes32, type CertifiedExport, type ClaimBundle,
   type ClosedAcceptancePolicy, type ClosedPolicyContext, type ClosedVerifiedClaim, type CommitteeConfig,
@@ -605,7 +605,7 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
     if (verdict.status !== 'accepted') return fail('export:policy_rejected')
     return { ok: true, claim, computation: fact.kind, record: proof.value }
   } catch (error) {
-    if (error instanceof FoldInterruptedError || error instanceof HostFaultError) throw error
+    if (error instanceof HostFaultError) throw error
     if (error instanceof TypeError || error instanceof RangeError) return fail(code)
     throw error
   }

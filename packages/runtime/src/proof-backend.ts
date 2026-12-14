@@ -4,7 +4,7 @@ import {
   type Bytes32, type ComputationBinding, type ComputationFact, type ProofBackendDescriptor, type ProofReceipt,
   type ProofSoundnessModel, type TransitionIntent,
 } from '@chronolog-ledger/core'
-import { ESCROW_V1_REF } from '@chronolog-ledger/crl-ref'
+import { ESCROW_V1_REF } from '@chronolog-ledger/ledger-program'
 import { Rejection, type BatchContext } from '@chronolog-ledger/ledger-program'
 import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from './wasm-interpreter.js'
 import {

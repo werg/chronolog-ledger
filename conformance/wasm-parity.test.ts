@@ -6,9 +6,8 @@ import {
   asRecord, decodeLedgerCbor, encodeLedgerCbor, expectTag, record, sha256, toCbor, toHex,
   txId, U256_MAX, U64_MAX, type ObjectRef, type TransitionIntent,
 } from '@chronolog-ledger/core'
-import {
-  escrow_v1, evalProgram, staticMaxSteps, Bool, recordTy, variantTy, U64Ty, type Expr,
-} from '@chronolog-ledger/crl-ref'
+import { evalProgram, staticMaxSteps, Bool, recordTy, variantTy, U64Ty, type Expr } from '@chronolog-ledger/crl-ref'
+import { escrow_v1 } from '@chronolog-ledger/ledger-program'
 import {
   executeTransition, materializeOutputs, predicateContext, readObject, type BatchContext, type LedgerState,
 } from '@chronolog-ledger/ledger-program'

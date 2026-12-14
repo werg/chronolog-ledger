@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import {
   concatBytes, sha256, txId, uint32be, utf8, verifyMLDSA65Sync, type SignatureVerifier,
 } from '@chronolog-ledger/core'
-import { escrow_v1 } from '@chronolog-ledger/crl-ref'
+import { escrow_v1 } from '@chronolog-ledger/ledger-program'
 import { materializeOutputs, predicateContext, readObject } from '@chronolog-ledger/ledger-program'
 import { assertFloatFreeWasm, encodeCrlRequest } from '@chronolog-ledger/runtime'
 import { batchContext, makeAgreement, makeFund, makeGenesis } from './ledger-fixtures.js'

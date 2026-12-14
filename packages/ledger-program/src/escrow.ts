@@ -1,12 +1,12 @@
 import {
   asRecord, bytesToU256, decodeLedgerCbor, expectTag, fixedBytes, utf8,
   type EscrowDatum, type EscrowRedeemer,
-} from '../../core/src/index.js'
+} from '@chronolog-ledger/core'
 import {
   Bool, Bytes32Ty, U64Ty, U256Ty, UnitTy, option, programRef, recordTy, variantTy,
   type Expr, type Program,
-} from './ast.js'
-import { decodeDatum } from './eval.js'
+} from '@chronolog-ledger/crl-ref'
+import { decodeDatum } from '@chronolog-ledger/crl-ref'
 
 const datumFields = {
   agreementDigest: Bytes32Ty, amount: U256Ty, arbiter: option(Bytes32Ty), buyer: Bytes32Ty,

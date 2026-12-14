@@ -30,7 +30,7 @@ import {
   type EscrowRedeemer,
   type ResourceDescriptor,
 } from '@chronolog-ledger/core'
-import { ESCROW_V1_REF } from '@chronolog-ledger/crl-ref'
+import { ESCROW_V1_REF } from '@chronolog-ledger/ledger-program'
 import {
   genesisState,
   LedgerState,

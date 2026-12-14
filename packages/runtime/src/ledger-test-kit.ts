@@ -10,7 +10,7 @@ import {
   type BilateralAgreementCore, type Bytes32, type EscrowRedeemer, type IntentBody, type ObjectRef, type ProposedObject,
   type SignedBilateralAgreement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
-import { ESCROW_V1_REF } from '@chronolog-ledger/crl-ref'
+import { ESCROW_V1_REF } from '@chronolog-ledger/ledger-program'
 import type { LedgerGenesis } from '@chronolog-ledger/ledger-program'
 import { agreementMessage, intentMessage, type LedgerTransition } from './ledger-session.js'
 

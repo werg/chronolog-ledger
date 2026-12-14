@@ -1,11 +1,8 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { txId } from '@chronolog-ledger/core'
-import {
-  checkProgram, escrow_v1, evalProgram, MAX_ENCODED_PROGRAM_BYTES, ObjectView,
-  staticMaxSteps, UnitTy, variantTy, recordTy, Bool,
-  type Expr, type Program, type TransitionContext, type Val,
-} from '@chronolog-ledger/crl-ref'
+import { checkProgram, evalProgram, MAX_ENCODED_PROGRAM_BYTES, ObjectView, staticMaxSteps, UnitTy, variantTy, recordTy, Bool, type Expr, type Program, type TransitionContext, type Val } from '@chronolog-ledger/crl-ref'
+import { escrow_v1 } from '@chronolog-ledger/ledger-program'
 import { materializeOutputs, predicateContext, readObject } from '@chronolog-ledger/ledger-program'
 import {
   CRL_ARENA_EXHAUSTED, CRL_INTERPRETER_SHA256, CrlWasmInterpreter, encodeCrlRequest, encodeTransitionContext,

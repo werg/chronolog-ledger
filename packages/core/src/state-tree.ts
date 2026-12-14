@@ -1,6 +1,6 @@
 import { array, bytes, encodeLedgerCbor } from './cbor.js'
 import { compareBytes, equalBytes, fixedBytes, fromHex, hashDomain, sha256, toHex } from './ids.js'
-import { FoldInterruptedError, type ProllyRoot } from './types.js'
+import type { ProllyRoot } from './types.js'
 
 export type TableEntry = readonly [key: Uint8Array, value: Uint8Array]
 type Leaf = readonly [key: Uint8Array, digest: Uint8Array]
@@ -83,39 +83,6 @@ export class StateTable {
   clone(): StateTable { return new StateTable(this.domain, this.entries()) }
 }
 
-/** Storage availability is local. Clones share availability but have independent staged content. */
-export class CasBackedTable extends StateTable {
-  constructor(domain = 'state', entries: Iterable<TableEntry> = [], private readonly missing = new Set<string>()) {
-    super(domain, entries)
-  }
-  injectMissing(hash: string | Uint8Array): void {
-    this.missing.add(typeof hash === 'string' ? hash : toHex(hash))
-  }
-  injectMissingValue(key: Uint8Array): string {
-    const value = super.get(key)
-    if (!value) throw new RangeError('unknown key')
-    const hash = toHex(sha256(value))
-    this.injectMissing(hash)
-    return hash
-  }
-  hydrate(hash: string | Uint8Array): void {
-    this.missing.delete(typeof hash === 'string' ? hash : toHex(hash))
-  }
-  require(hash: Uint8Array): void {
-    const id = toHex(hash)
-    if (this.missing.has(id)) throw new FoldInterruptedError({ reason: 'missing-content', missing: [id] })
-  }
-  override get(key: Uint8Array): Uint8Array | undefined {
-    const value = super.get(key)
-    if (this.missing.size) {
-      const root = this.root
-      if (root) this.require(root)
-      if (value) this.require(sha256(value))
-    }
-    return value
-  }
-  override clone(): CasBackedTable { return new CasBackedTable(this.domain, this.entries(), this.missing) }
-}
 
 /** Recommit a verified flat proof after point updates. Require an authenticated
  * opening for each changed key, and retain every unopened value digest. */

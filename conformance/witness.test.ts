@@ -4,7 +4,8 @@ import {
   encodeLedgerCbor, fromHex, nil, record, toCbor, toHex, bytes, bool, array, uint, sha256, u256ToBytes,
   type ObjectRef, type ResourceDescriptor, type SignedBilateralAgreement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
-import { encodeProgram, ESCROW_V1_REF, programRef, UnitTy, type Program } from '@chronolog-ledger/crl-ref'
+import { encodeProgram, programRef, UnitTy, type Program } from '@chronolog-ledger/crl-ref'
+import { ESCROW_V1_REF } from '@chronolog-ledger/ledger-program'
 import {
   executeTransition, genesisState, LedgerState, ledgerStateDigest, materializeOutputs, readObject,
   type BatchContext, type LedgerAuthority, type LedgerSignatureVerifier,
