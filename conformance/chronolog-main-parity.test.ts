@@ -5,10 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { tsImport } from 'tsx/esm/api'
 import { describe, expect, it } from 'vitest'
 import {
-  anchorStatementHash, anchorStatementProblem, concatBytes, sha256, toHex, txId, uint32be, utf8,
-  verifyAnchorChain, verifyAnchorStatement, verifyMLDSA65Sync, type AnchorStatement, type AnchorStatementBody,
-  committeeAnchorPolicy, decideFinalPrefix, notaryAnchorPolicy, ownersAnchorPolicy, type AnchorPolicy,
-  type SignatureVerifier,
+  concatBytes, sha256, toHex, txId, uint32be, utf8, verifyMLDSA65Sync, type SignatureVerifier,
 } from '@chronolog-ledger/core'
 import {
   escrow_v1, materializeOutputs, orderAuthoredFacts, predicateContext, type BatchContext,
@@ -98,134 +95,6 @@ describe('Chronolog main parity (a20f857a)', () => {
     const theirs = facts.map(f => ({ t: Number(f.effectiveTimeMs), id: toHex(f.factId) }))
       .sort(entries.compareAuthored).map((r: { id: string }) => r.id)
     expect(ours).toEqual(theirs)
-  })
-
-  it('computes anchor preimages and hashes and verifies anchors exactly as log-anchors.ts', async () => {
-    const { anchors, signer, upstreamVerify } = await chronolog()
-    const key = signer(1), other = signer(2)
-    const logId = toHex(bytesAt('log', 0)), id = (i: number) => toHex(bytesAt('entry', i))
-    const bodies: Omit<AnchorStatementBody, 'signer'>[] = [
-      { logId, domain: 'escrow', seq: 0, prev: null, atMs: 0, covers: [] },
-      { logId, domain: 'escrow', seq: 0, prev: null, atMs: 1_734_000_000_000, covers: [[id(1), 5], [id(2), null], [id(3), 2 ** 40]] },
-      { logId, domain: 'dömain ✓', seq: 7, prev: id(9), atMs: 1e15 - 1, covers: Array.from({ length: 40 }, (_, i) => [id(i + 10), i]) },
-    ]
-    for (const body of bodies) {
-      const s: AnchorStatement = anchors.signAnchorStatement(key, body)
-      expect(anchorStatementHash(s)).toBe(anchors.anchorStatementHash(s))
-      expect(verifyAnchorStatement(s, verifyMLDSA65Sync)).toBe(true)
-      expect(verifyAnchorStatement(s, upstreamVerify)).toBe(true)
-      expect(anchors.verifyAnchorStatement(s)).toBe(true)
-      const flipped = new Uint8Array(s.signature)
-      flipped[100] = flipped[100]! ^ 1
-      const tampered: AnchorStatement[] = [
-        { ...s, seq: s.seq + 1, prev: s.prev ?? id(0) }, { ...s, atMs: s.atMs + 1 }, { ...s, domain: s.domain + '.' },
-        { ...s, logId: id(99) }, { ...s, signer: toHex(other.publicKey) }, { ...s, signature: flipped },
-        ...(s.covers.length ? [{ ...s, covers: [[s.covers[0]![0], (s.covers[0]![1] ?? 0) + 1] as const, ...s.covers.slice(1)] }] : []),
-      ]
-      for (const t of tampered) {
-        expect(anchors.verifyAnchorStatement(t)).toBe(false)
-        expect(verifyAnchorStatement(t, verifyMLDSA65Sync)).toBe(false)
-        expect(anchorStatementHash(t)).toBe(anchors.anchorStatementHash(t))
-      }
-    }
-    // Malformed fields are named the same way.
-    const s: AnchorStatement = anchors.signAnchorStatement(key, bodies[1]!)
-    const malformed: AnchorStatement[] = [
-      { ...s, v: 2 as 1 }, { ...s, logId: logId.toUpperCase() }, { ...s, domain: '' }, { ...s, domain: 'x'.repeat(257) },
-      { ...s, signer: s.signer.slice(2) }, { ...s, seq: -1 }, { ...s, prev: id(0) }, { ...s, seq: 1, prev: null },
-      { ...s, atMs: 1e15 }, { ...s, atMs: 1.5 }, { ...s, covers: [...s.covers].reverse() },
-      { ...s, covers: [[id(1), -1]] }, { ...s, covers: [[id(1), 1], [id(1), 2]] }, { ...s, signature: [] as unknown as Uint8Array },
-    ]
-    for (const m of malformed) {
-      expect(anchorStatementProblem(m)).not.toBeNull()
-      expect(anchorStatementProblem(m)).toBe(anchors.anchorStatementProblem(m))
-    }
-  })
-
-  it('accepts a signer chain that Chronolog builds and refuses a broken or reordered one', async () => {
-    const { anchors, signer } = await chronolog()
-    const key = signer(3), logId = toHex(bytesAt('log', 1))
-    const chain: AnchorStatement[] = []
-    for (let seq = 0; seq < 4; seq++) {
-      chain.push(anchors.signAnchorStatement(key, { logId, domain: 'escrow', seq, atMs: 1000 + seq * 60_000,
-        prev: seq ? anchors.anchorStatementHash(chain[seq - 1]) : null, covers: [[toHex(bytesAt('entry', seq)), seq]] }))
-    }
-    const book = new anchors.AnchorBook(logId, 'escrow')
-    for (const s of chain) expect(book.add(s)).toBe('added')
-    const ok = verifyAnchorChain(chain, verifyMLDSA65Sync)
-    expect(ok).toEqual({ ok: true, hashes: chain.map(s => anchors.anchorStatementHash(s)) })
-    expect(verifyAnchorChain([chain[0]!, chain[2]!], verifyMLDSA65Sync)).toEqual({ ok: false, code: 'anchor:gap', seq: 1 })
-    const relinked = anchors.signAnchorStatement(key, { logId, domain: 'escrow', seq: 1, atMs: 61_000,
-      prev: anchors.anchorStatementHash(chain[1]), covers: [] })
-    expect(verifyAnchorChain([chain[0]!, relinked], verifyMLDSA65Sync)).toEqual({ ok: false, code: 'anchor:broken_link', seq: 1 })
-    // A second statement at seq 1 is an equivocation in Chronolog's book.
-    expect(book.add(relinked)).toBe('equivocation')
-    const backwards = anchors.signAnchorStatement(key, { logId, domain: 'escrow', seq: 1, atMs: 999,
-      prev: anchors.anchorStatementHash(chain[0]), covers: [] })
-    expect(verifyAnchorChain([chain[0]!, backwards], verifyMLDSA65Sync)).toEqual({ ok: false, code: 'anchor:broken_link', seq: 1 })
-    const foreign = anchors.signAnchorStatement(signer(4), { logId, domain: 'escrow', seq: 1, atMs: 61_000,
-      prev: anchors.anchorStatementHash(chain[0]), covers: [] })
-    expect(verifyAnchorChain([chain[0]!, foreign], verifyMLDSA65Sync)).toEqual({ ok: false, code: 'anchor:foreign', seq: 1 })
-  })
-
-  it('decides facts and the final cut exactly as decideDomain for notary, owners and committee policies', async () => {
-    const { anchors, signer } = await chronolog()
-    const logId = toHex(bytesAt('log', 2)), domain = 'escrow', slackMs = 1000
-    const keys = Array.from({ length: 5 }, (_, i) => signer(30 + i))
-    const hex = keys.map(k => toHex(k.publicKey))
-    let draws = 0
-    const rand = (n: number) => { const b = bytesAt('draw', draws++); return ((b[0]! << 8) | b[1]!) % n }
-    const policies: [AnchorPolicy, unknown][] = [
-      [notaryAnchorPolicy(hex[0]!, slackMs), anchors.notaryPolicy(hex[0]!, { slackMs })],
-      [ownersAnchorPolicy(hex.slice(0, 2), 'majority', slackMs), anchors.committeePolicy(hex.slice(0, 2), 'majority', { slackMs })],
-      [ownersAnchorPolicy(hex.slice(0, 3), 'all', slackMs), anchors.committeePolicy(hex.slice(0, 3), 'all', { slackMs })],
-      [committeeAnchorPolicy(hex.slice(0, 4), 3n, slackMs), anchors.committeePolicy(hex.slice(0, 4), 3, { slackMs })],
-      [committeeAnchorPolicy(hex, 'any', slackMs), anchors.committeePolicy(hex, 'any', { slackMs })],
-    ]
-    let decided = 0, refused = 0, cuts = 0
-    for (let trial = 0; trial < 30; trial++) {
-      const [ledgerPolicy, mainPolicy] = policies[trial % policies.length]!
-      const facts = Array.from({ length: 6 }, (_, i) => ({ id: toHex(bytesAt('fact', trial * 100 + i)), authorTime: 1000 * (1 + rand(5)) }))
-      const unheld = toHex(bytesAt('unheld', trial))
-      const chains: AnchorStatement[][] = []
-      const book = new anchors.AnchorBook(logId, domain)
-      for (const [k, key] of keys.entries()) {
-        if (!ledgerPolicy.signers.some(x => x.key === hex[k]) || rand(5) === 0) continue
-        const chain: AnchorStatement[] = []
-        let atMs = 500 + rand(1500)
-        const statements = 2 + rand(4)
-        const seen = new Set<string>()
-        for (let seq = 0; seq < statements; seq++) {
-          const covers: [string, number | null][] = []
-          for (const f of facts) if (!seen.has(f.id) && rand(4) === 0) {
-            seen.add(f.id)
-            covers.push([f.id, rand(8) === 0 ? null : rand(10) === 0 ? f.authorTime + 1 : f.authorTime])
-          }
-          if (trial % 7 === 3 && seq === 0 && k === 0) covers.push([unheld, 2500])
-          covers.sort((a, b) => (a[0] < b[0] ? -1 : 1))
-          chain.push(anchors.signAnchorStatement(key, { logId, domain, seq, atMs,
-            prev: seq ? anchors.anchorStatementHash(chain[seq - 1]) : null, covers }))
-          atMs += rand(2500)
-        }
-        for (const st of chain) expect(book.add(st)).toBe('added')
-        chains.push(chain)
-      }
-      const ours = decideFinalPrefix({ logId, domain, policy: ledgerPolicy, chains, facts, verify: verifyMLDSA65Sync })
-      if (!ours.ok) throw new Error(ours.code)
-      const signers = ledgerPolicy.signers.map(x => x.key)
-      const theirs = anchors.decideDomain({ book, policy: anchors.resolveSettlement(mainPolicy), signersKnownThrough: Infinity,
-        facts: facts.map(f => ({ id: f.id, aliases: [f.id], t: f.authorTime })), segments: [{ from: -Infinity, signers }] })
-      expect(ours.value.finalThroughMs).toBe(theirs.finalThroughMs)
-      expect(new Map(ours.value.decisions)).toEqual(new Map(theirs.decisions))
-      decided += [...theirs.decisions.values()].filter(d => d !== 'undecided').length
-      refused += [...theirs.decisions.values()].filter(d => d === 'refused').length
-      if (theirs.finalThroughMs !== null) cuts++
-    }
-    // The random cases exercise acceptance, refusal and both final and empty cuts.
-    expect(decided).toBeGreaterThan(20)
-    expect(refused).toBeGreaterThan(3)
-    expect(cuts).toBeGreaterThan(5)
-    expect(cuts).toBeLessThan(30)
   })
 
   it('verifies ML-DSA-65 with the vendored package built from the pinned revision', () => {

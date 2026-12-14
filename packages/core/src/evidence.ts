@@ -216,8 +216,8 @@ function evaluate(rootPolicy: AcceptancePolicy, claim: Claim, ctx: PolicyContext
       case 'requireOrdering': {
         if (p.allowedModes && !p.allowedModes.includes(o.mode)) return reject('ORDERING_MODE_MISMATCH')
         if (p.allowedFaultModels && !p.allowedFaultModels.includes(o.faultModel.kind)) return reject('FAULT_MODEL_MISMATCH')
-        if (p.allowedAnchorPolicies && (o.faultModel.kind !== 'anchor-quorum' ||
-            !p.allowedAnchorPolicies.includes(o.faultModel.policy))) return reject('FAULT_MODEL_MISMATCH')
+        if (p.minAnchorQuorum !== undefined && (o.faultModel.kind !== 'anchor-quorum' ||
+            o.faultModel.quorumWeight < p.minAnchorQuorum)) return reject('FAULT_MODEL_MISMATCH')
         if (p.requireClosedEnvironment && !o.closedEnvironment) return reject('OPEN_ENVIRONMENT')
         if (p.requireProtectCertifiedPrefix && !o.protectCertifiedPrefix) return reject('UNPROTECTED_PREFIX')
         const ranks = { provisional: 0, membership: 1, prefix: 2 }

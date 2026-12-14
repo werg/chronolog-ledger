@@ -3,7 +3,7 @@ import {
   asRecord, compareBytes, decodeLedgerCbor, encodeLedgerCbor, equalBytes, evaluateLocalAcceptancePolicy,
   expectTag, FoldInterruptedError, inputFrontierHash, isVerifiedClaim, POLICY_FINAL_CHECKPOINT_TRUSTED,
   POLICY_COMMITTEE_ATTESTED, POLICY_FINAL_PREFIX, POLICY_COLLAB_CONVERGED, POLICY_DRAFT_LOCAL,
-  domainDeclarationHash, finalityVerifierRef, notaryAnchorPolicy, verifyMLDSA65Sync, POLICY_PARANOID_REPLAY, POLICY_SETTLED_EFFECT, sha256, toCbor, toHex, utf8, verifyCertifiedExport,
+  domainDeclarationHash, finalityVerifierRef, notaryPolicy, verifyMLDSA65Sync, type AnchorPolicy, POLICY_PARANOID_REPLAY, POLICY_SETTLED_EFFECT, sha256, toCbor, toHex, utf8, verifyCertifiedExport,
   type DomainDeclaration, type IntentBody, type LocalPolicyContext, type VerifiedFact,
 } from '@chronolog-ledger/core'
 import { decodeEscrowDatum, programRef, UnitTy, type Program } from '@chronolog-ledger/crl-ref'
@@ -114,7 +114,7 @@ describe('Sharpest Minimal Core', () => {
     // A declaration is immutable once sealed; re-stating it unchanged is accepted.
     const collab = collaborativeDeclaration('collab', collabPolicy)
     expect(() => f.workspace.advanceAuthority({ height: 2n, effectiveTimeMs: 200n,
-      declareDomains: [{ ...collab, finality: { kind: 'anchor-quorum', policy: notaryAnchorPolicy(toHex(key(9))) } }] }, quorum))
+      declareDomains: [{ ...collab, finality: { kind: 'anchor-quorum', policy: notaryPolicy(toHex(key(9))) as AnchorPolicy } }] }, quorum))
       .toThrow('DECLARATION_ALREADY_SEALED')
     expect(f.workspace.authorityAt(2n)).toBeUndefined()
     expect(() => f.workspace.advanceAuthority({ height: 2n, effectiveTimeMs: 200n,
@@ -178,7 +178,7 @@ describe('Sharpest Minimal Core', () => {
     expect(workspace.editStatus('collab', late.factId)).toBe('refused')
     expect(workspace.readView().document('collab')).toEqual(view.document('collab'))
     // A peer handing over truncated chains would move the cut back; the replica refuses.
-    const truncated = board.statements().map(chain => chain.slice(0, 1))
+    const truncated = board.statements().filter(st => st.seq === 0)
     expect(() => sync(workspace, cut, [], truncated)).toThrow('FINAL_CUT_REGRESSION')
     expect(workspace.finalThroughMs('collab')).toBe(200n)
   })
@@ -192,7 +192,7 @@ describe('Sharpest Minimal Core', () => {
     expect(workspace.editStatus('collab', edit.factId)).toBe('undecided')
     expect(workspace.finalThroughMs('collab')).toBe(119n)
     expect(workspace.readView().document('collab')).toEqual(encodeLedgerCbor(toCbor([])))
-    const forged = board.statements().map(chain => chain.map(st => ({ ...st, atMs: st.atMs + 1 })))
+    const forged = board.statements().map(st => ({ ...st, atMs: st.atMs + 1 }))
     expect(() => sync(workspace, cut, [], forged)).toThrow('anchor:invalid')
     const outsider = new AnchorBoard()
     outsider.anchor([edit], 140n, [committee.members[0]!.pubKey])
@@ -205,7 +205,7 @@ describe('Sharpest Minimal Core', () => {
   it('runs the same domain under a notary policy, where the notary is just one signer', () => {
     const host = committee.members[0]!.pubKey
     const board = new AnchorBoard()
-    const { workspace, cut } = workspaceWithAuthority(quorum, true, undefined, board, notaryAnchorPolicy(toHex(host), COLLAB_SLACK_MS))
+    const { workspace, cut } = workspaceWithAuthority(quorum, true, undefined, board, notaryPolicy(toHex(host), { slackMs: COLLAB_SLACK_MS }) as AnchorPolicy)
     const edit = authorEdit(logId, 'collab', alice, 120n, utf8('notarized'))
     board.anchor([edit], 140n)
     expect(() => sync(workspace, cut, [edit])).toThrow('anchor:unknown_signer')
@@ -214,7 +214,13 @@ describe('Sharpest Minimal Core', () => {
     expect(sync(workspace, cut, [edit], hostBoard.statements())).not.toBeNull()
     expect(workspace.editStatus('collab', edit.factId)).toBe('accepted')
     expect(workspace.readView().evidenceForDomain('collab')?.verifiedOrdering.faultModel)
-      .toMatchObject({ kind: 'anchor-quorum', policy: 'notary', quorumWeight: 1n, totalWeight: 1n })
+      .toMatchObject({ kind: 'anchor-quorum', quorumWeight: 1n, totalWeight: 1n })
+    // A reader can demand more than one accepting signer, which a notary-final cut never meets.
+    const atLeastTwo = { kind: 'requireOrdering', minAnchorQuorum: 2n } as const
+    expect(workspace.readView().satisfiesDomain('collab', atLeastTwo)).toMatchObject({ status: 'rejected',
+      unmetObligations: [{ code: 'FAULT_MODEL_MISMATCH' }] })
+    expect(workspace.readView().satisfiesDomain('collab', { ...atLeastTwo, minAnchorQuorum: 1n }).status)
+      .toBe('accepted')
   })
 
   it('authenticates immutable authority heights, revocation and stale links', () => {

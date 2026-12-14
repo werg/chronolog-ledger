@@ -7,7 +7,7 @@ import {
   mldsa65PublicKeyFromSeedSync, signMLDSA65Sync, toHex, txId, utf8, verifyCertifiedExport, verifyMLDSA65Sync, type BilateralAgreementCore, type Bytes32, type CertifiedExport,
   type CommitteeConfig, type EscrowRedeemer, type ExportEnvironment, type IntentBody, type ObjectRef,
   type ProposedObject, type SignedBilateralAgreement, type VerifiedAuthorityCut, type VerifiedFact,
-  anchorStatementHash, anchorStatementPreimage, ownersAnchorPolicy, type AnchorPolicy, type AnchorStatement,
+  anchorStatementHash, committeePolicy, signAnchorStatement, type AnchorPolicy, type AnchorStatement,
 } from '@chronolog-ledger/core'
 import { ESCROW_V1_REF } from '@chronolog-ledger/crl-ref'
 import {
@@ -29,6 +29,11 @@ export const key = (n: number) => {
   const publicKey = mldsa65PublicKeyFromSeedSync(seed)
   seeds.set(toHex(publicKey), seed)
   return publicKey
+}
+const seedOf = (publicKey: Uint8Array) => {
+  const seed = seeds.get(toHex(publicKey))
+  if (!seed) throw new Error('no demo seed for this key')
+  return seed
 }
 /** Signs as the demo principal holding `publicKey` (a key made by `key`). */
 export function sign(publicKey: Uint8Array, message: Uint8Array) {
@@ -80,7 +85,7 @@ export const registry = { height: 1n, effectiveTimeMs: 100n, register: [aliceKey
  * another `AnchorPolicy` here.
  */
 export const COLLAB_SLACK_MS = 10
-export const collabPolicy: AnchorPolicy = ownersAnchorPolicy([toHex(aliceKey), toHex(bobKey)], 'all', COLLAB_SLACK_MS)
+export const collabPolicy = committeePolicy([toHex(aliceKey), toHex(bobKey)], 'all', { slackMs: COLLAB_SLACK_MS }) as AnchorPolicy
 export const owners = [aliceKey, bobKey]
 
 /** The anchor statements policy signers have published for one domain, as their peers see them. */
@@ -97,13 +102,14 @@ export class AnchorBoard {
         .filter(([id]) => !listed.has(id)).sort(([a], [b]) => (a < b ? -1 : 1))
       const tip = chain.at(-1)
       if (tip && !covers.length && tip.atMs >= Number(atMs)) continue
-      const body = { logId: toHex(logId), domain: this.domain, signer, seq: chain.length,
+      const body = { logId: toHex(logId), domain: this.domain, seq: chain.length,
         prev: tip ? anchorStatementHash(tip) : null, atMs: Math.max(Number(atMs), tip?.atMs ?? 0), covers }
-      chain.push({ v: 1, ...body, signature: sign(publicKey, anchorStatementPreimage(body)) })
+      // Chronolog signs the statement; each is made once and gossiped as is.
+      chain.push(signAnchorStatement({ publicKey, signingSeed: seedOf(publicKey) }, body))
       this.chains.set(signer, chain)
     }
   }
-  statements(): AnchorStatement[][] { return [...this.chains.values()].map(c => [...c]) }
+  statements(): AnchorStatement[] { return [...this.chains.values()].flat() }
 }
 
 const replicas = new WeakMap<LedgerWorkspaceSession, { board: AnchorBoard; edits: VerifiedFact[] }>()
@@ -129,7 +135,7 @@ export function workspaceWithAuthority(certificate: Uint8Array | QuorumSigner = 
 
 /** The replica receives `edits` from peers and folds whatever the owners' anchors have made final. */
 export function sync(workspace: LedgerWorkspaceSession, authorityCut: VerifiedAuthorityCut,
-    edits: readonly VerifiedFact[], anchors?: AnchorStatement[][]) {
+    edits: readonly VerifiedFact[], anchors?: AnchorStatement[]) {
   const replica = replicas.get(workspace)!
   const held = [...replica.edits, ...edits]
   const result = workspace.foldFinalPrefix('collab', { edits: held, anchors: anchors ?? replica.board.statements(), authorityCut })

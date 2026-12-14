@@ -435,7 +435,7 @@ export class LedgerWorkspaceSession {
     const { lane, finality } = this.declared(domainId)
     requireRule(lane === 'authored-order', 'LANE_MISMATCH')
     requireRule(finality.kind === 'anchor-quorum', 'FINALITY_VERIFIER_UNSUPPORTED')
-    this.documents.set(domainId, new CollaborativeDomain(this.id, domainId, this.authority, finality.policy, this.verify))
+    this.documents.set(domainId, new CollaborativeDomain(this.id, domainId, this.authority, finality.policy))
   }
   previewEdits(domainId: string, edits: readonly VerifiedFact[], observedAtMs: bigint, cut: VerifiedAuthorityCut) {
     return this.document(domainId).preview(edits, observedAtMs, cut)

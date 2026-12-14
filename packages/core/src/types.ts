@@ -687,7 +687,6 @@ export type FinalityFaultModel =
   | { readonly kind: 'none'; readonly revisable: true }
   | {
       readonly kind: 'anchor-quorum'
-      readonly policy: 'notary' | 'owners' | 'committee'
       readonly policyHash: Digest32
       readonly quorumWeight: U64
       readonly totalWeight: U64
@@ -1087,7 +1086,8 @@ export type ClosedAcceptancePolicy =
       readonly allowedModes?: readonly DomainOrderingMode[]
       readonly allowedFaultModels?: readonly FinalityFaultModel['kind'][]
       /** With `anchor-quorum`, the settlement policies accepted (default: any). */
-      readonly allowedAnchorPolicies?: readonly ('notary' | 'owners' | 'committee')[]
+      /** Least accepting anchor signers (a notary decides alone with 1). */
+      readonly minAnchorQuorum?: U64
       readonly minStability?: StabilityLevel
       readonly requireClosedEnvironment?: boolean
       readonly requireProtectCertifiedPrefix?: boolean

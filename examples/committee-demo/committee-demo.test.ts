@@ -3,13 +3,13 @@ import {
   committeeConfigHash, decodeLedgerCbor, decodeSettlementQC, encodeLedgerCbor, equalBytes,
   POLICY_COMMITTEE_ATTESTED, POLICY_FINAL_PREFIX, POLICY_DRAFT_LOCAL, POLICY_FOREIGN_EXPORT,
   settlementReadinessPreimage, toCbor, toHex, U64_MAX, verifyInputQC, verifySettlementQC,
-  verifyMLDSA65Sync, anchorPolicyOfCommittee, type CommitteeConfig, type SettlementQC,
+  verifyMLDSA65Sync, anchorPolicyHash, type CommitteeConfig, type SettlementQC,
 } from '@chronolog-ledger/core'
 import { decodeEscrowDatum } from '@chronolog-ledger/crl-ref'
 import {
   decodeSettlementCborFrame, encodeSettlementCborFrame, verifyCarolOffline, WeightedBftCommittee,
 } from '@chronolog-ledger/runtime'
-import { alice, bob, outputRef, sign, usd } from '../escrow-demo/escrow-demo.js'
+import { alice, bob, collabPolicy, outputRef, sign, usd } from '../escrow-demo/escrow-demo.js'
 import {
   asymmetric, equalWeights, optionalInterpreter, roster, runCommitteeDemo, startCommittee, vote,
 } from './committee-demo.js'
@@ -25,7 +25,7 @@ describe('fixed committee settlement', () => {
     const { coordinator, funded, paid, after, before, agreement, init, frames, sizes, pins, offline } = run
     if (runProgram) expect(runProgram.mock.calls.length).toBeGreaterThanOrEqual(2 * n)
     expect(before.evidenceForDomain('collab')?.verifiedOrdering).toMatchObject({
-      mode: 'authored-crdt', stability: 'prefix', faultModel: { kind: 'anchor-quorum', policy: 'owners', quorumWeight: 2n, totalWeight: 2n },
+      mode: 'authored-crdt', stability: 'prefix', faultModel: { kind: 'anchor-quorum', policyHash: anchorPolicyHash(collabPolicy), quorumWeight: 2n, totalWeight: 2n },
     })
     expect(before.satisfiesDomain('collab', POLICY_DRAFT_LOCAL).status).toBe('accepted')
     expect(before.satisfiesDomain('escrow', POLICY_FINAL_PREFIX).status).toBe('accepted')
@@ -91,10 +91,6 @@ describe('fixed committee settlement', () => {
     // The escrow domain declares this roster's QCs as its finality verifier: [4, 1, 1, 1], deciding at weight 5 of 7.
     expect(run.after.evidenceForDomain('escrow')?.verifiedOrdering.faultModel).toEqual({ kind: 'bft-qc',
       committeeConfigHash: committeeConfigHash(pins.ledger.committee), quorumWeight: 5n, totalWeight: 7n })
-    // The same roster maps onto a weighted committee anchor policy, should a domain declare anchors instead.
-    const policy = anchorPolicyOfCommittee(pins.ledger.committee)
-    expect(policy).toMatchObject({ kind: 'committee', quorum: 5n })
-    expect(policy.signers.map(m => m.weight).sort()).toEqual([1n, 1n, 1n, 4n])
   })
 
   it('does not count members, duplicate signatures, strangers, invalid votes or equivocations', () => {

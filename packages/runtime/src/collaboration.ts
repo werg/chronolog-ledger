@@ -1,8 +1,8 @@
 import {
-  anchorFaultModel, anchorPolicyHash, checkedUint, decideFinalPrefix, domainStateRoot, encodeAnchorChains, equalBytes,
-  fixedBytes, inputFrontierHash, sha256, tableRoot, toHex, utf8, verifyMLDSA65Sync,
+  anchorFaultModel, anchorPolicyHash, checkedUint, decideAnchorFinality, domainStateRoot, encodeAnchorStatements, equalBytes,
+  fixedBytes, inputFrontierHash, sha256, tableRoot, toHex, utf8,
   type AnchorPolicy, type AnchorStatement, type Bytes32, type FactDecision, type FinalPrefixInput, type ProvisionalOverlay,
-  type SignatureVerifier, type VerifiedAuthorityCut, type VerifiedClaim, type VerifiedFact, type VerifiedFinalPrefix,
+  type VerifiedAuthorityCut, type VerifiedClaim, type VerifiedFact, type VerifiedFinalPrefix,
 } from '@chronolog-ledger/core'
 import { authoredFacts, orderAuthoredFacts, type AuthoredFact } from '@chronolog-ledger/crl-ref'
 import { authenticatedKey, linkOf, type AuthorityHistory } from './authority.js'
@@ -23,7 +23,7 @@ export function documentBytes(facts: readonly AuthoredFact[]): Uint8Array {
 /** What a replica holds for a collaborative domain: edits it has seen and the policy signers' anchor chains. */
 export interface AnchoredEdits {
   readonly edits: readonly VerifiedFact[]
-  readonly anchors: readonly (readonly AnchorStatement[])[]
+  readonly anchors: readonly AnchorStatement[]
   readonly authorityCut: VerifiedAuthorityCut
 }
 
@@ -38,8 +38,7 @@ export class CollaborativeDomain {
 
   /** `policy` is the domain's genesis settlement policy: the signers whose anchors make edits final. */
   constructor(private readonly logId: Bytes32, private readonly domainId: string,
-      private readonly authority: AuthorityHistory, private readonly policy: AnchorPolicy,
-      private readonly verify: SignatureVerifier = verifyMLDSA65Sync) {
+      private readonly authority: AuthorityHistory, private readonly policy: AnchorPolicy) {
     this.policyHash = anchorPolicyHash(policy)
   }
 
@@ -89,7 +88,7 @@ export class CollaborativeDomain {
 
   /**
    * Advance the final prefix from the edits and anchor chains this replica holds. The cut and every
-   * decision come from `decideFinalPrefix` under the genesis policy; edits the signers refused stay out.
+   * decision come from Chronolog's `decideDomain` under the declared policy; edits the signers refused stay out.
    * Returns null when the cut does not move.
    */
   fold(input: AnchoredEdits, verifiedAtMs: bigint) {
@@ -99,8 +98,8 @@ export class CollaborativeDomain {
     }
     const held = new Map(this.held)
     for (const f of input.edits) held.set(toHex(f.factId), structuredClone(f))
-    const decided = decideFinalPrefix({ logId: toHex(this.logId), domain: this.domainId, policy: this.policy,
-      chains: input.anchors, verify: this.verify,
+    const decided = decideAnchorFinality({ logId: toHex(this.logId), domain: this.domainId, policy: this.policy,
+      statements: input.anchors,
       facts: [...held.values()].map(f => ({ id: toHex(f.factId), authorTime: Number(checkedUint(f.authorTime!)) })) })
     requireRule(decided.ok, decided.ok ? '' : decided.code)
     const { finalThroughMs, finalFacts, decisions, tips } = decided.value
@@ -111,7 +110,7 @@ export class CollaborativeDomain {
     this.held = held
     this.decisions = decisions
     if (finalThroughMs === null || (prior && BigInt(finalThroughMs) === prior.finalThroughMs)) return null
-    // decideFinalPrefix lists final facts in authored order; fixed-length lowercase hex sorts as the bytes do.
+    // decideAnchorFinality lists final facts in authored order; fixed-length lowercase hex sorts as the bytes do.
     const fresh = finalFacts.filter(f => !this.facts.has(f.id)).map(f => held.get(f.id)!)
     const cut = BigInt(finalThroughMs)
     const predecessorHash = prior?.statementHash ?? null
@@ -130,7 +129,7 @@ export class CollaborativeDomain {
     const execution = { inputFrontierHash: inputFrontierHash(coverage), domainStateRoot: this.rootFor(ordered),
       statementFuelUsed: BigInt(orderedFacts.length) }
     this.claim = domainClaim({ coverage, execution, verifiedAtMs,
-      inputCert: { kind: 'anchor-final', policyHash: this.policyHash, anchorsCbor: encodeAnchorChains(input.anchors) },
+      inputCert: { kind: 'anchor-final', policyHash: this.policyHash, anchorsCbor: encodeAnchorStatements(input.anchors) },
       faultModel: anchorFaultModel(this.policy), authority: this.authority.claim(authorityCut.authorityHeight),
       programHash: sha256(utf8('document')), configHash: this.policyHash, bindingSealed: false })
     this.facts = next

@@ -39,8 +39,6 @@ import {
   type CommitteeConfig,
   type SettlementQC,
   type VerifiedFinalPrefix,
-  anchorFaultModel,
-  anchorPolicyOfCommittee,
   type CertifiedExport,
   type DomainHeader,
   type ClaimBundle,
@@ -660,7 +658,7 @@ describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () 
         closedEnvironment: true,
         stability: 'prefix',
         halted: false,
-        faultModel: anchorFaultModel(anchorPolicyOfCommittee(committee), 5n),
+        faultModel: { kind: 'bft-qc', committeeConfigHash: committeeConfigHash(committee), quorumWeight: 5n, totalWeight: 7n },
       },
     }
 
