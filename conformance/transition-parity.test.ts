@@ -279,6 +279,7 @@ async function sandboxLedger(objects: readonly VersionedObject[]): Promise<Sandb
   const ledger = await LedgerSession.open({ genesis: log, identity: owner, now: () => clock.t,
     content: { program: bundle, interpreter: binary } })
   await ledger.session.ingestPeerFacts('authority', facts)
+  await ledger.declare()
   // The oracle's log id and domain, though the page log's own id differs
   await ledger.bind({ ...ledgerGenesis(agreement), objects }, { config: ledger.config({ logId: toHex(LOG_ID), domainId: 'escrow',
     predicates: 'reference', maxFuel: '120000' }) })

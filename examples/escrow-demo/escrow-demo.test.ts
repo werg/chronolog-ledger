@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { sha256, toHex, utf8, type DomainDeclaration } from '@chronolog-ledger/core'
+import { sha256, toHex, utf8, type DomainRecord } from '@chronolog-ledger/core'
 import {
-  CRL_REGISTRY_ENTRY, createLedgerLog, declarationRefusal, installLedgerCheckpoint, ledgerKey, LedgerSession, loadLedgerContent,
-  openCheckpointReplica, reconcilePeerSessions,
+  CRL_REGISTRY_ENTRY, createLedgerLog, declarationRefusal, domainRecordTopic, genesisDomainRecords, installLedgerCheckpoint, ledgerKey,
+  LedgerSession, loadLedgerContent, openCheckpointReplica, reconcilePeerSessions,
 } from '@chronolog-ledger/runtime'
 import {
-  aliceId, bobId, declarations, DOCUMENT_SOURCE, identity, documentDigest, draftAgreement, edit, fund, notaryId, notaryOnly, openPurchase,
+  aliceId, bobId, DOCUMENT_SOURCE, identity, documentDigest, draftAgreement, edit, fund, notaryId, notaryOnly, openPurchase,
   ownersPolicy, readDocument, runEscrowDemo, spend,
 } from './escrow-demo.js'
 
@@ -121,7 +121,7 @@ describe('checkpoints', () => {
     await world.settle()
     expect(world.alice.status(paid.factId)).toBe('final')
     const open = async () => {
-      const replica = await openCheckpointReplica({ genesis: world.genesis, identity: identity(3, 'carol'), now: () => world.clock.t, declarations: world.pins })
+      const replica = await openCheckpointReplica({ genesis: world.genesis, identity: identity(3, 'carol'), now: () => world.clock.t })
       await replica.putModule(DOCUMENT_SOURCE)
       return replica
     }
@@ -142,17 +142,21 @@ describe('checkpoints', () => {
   })
 })
 
-describe('domain declarations: a replica follows each domain only as declared', () => {
+describe('domain records: a replica follows each domain only as its record states', () => {
   const { genesis } = createLedgerLog({ creator: aliceId, createdAtMs: 100, settlement: ownersPolicy,
     domains: [{ domain: 'collab', label: 'public', isDefaultDomain: false, topics: ['document'] }] })
   const interpreterSha256 = toHex(CRL_REGISTRY_ENTRY.ref)
-  const refusal = (pins: readonly DomainDeclaration[], registry = [CRL_REGISTRY_ENTRY]) =>
-    declarationRefusal({ genesis, declarations: pins, registry, ledgerDomain: 'escrow', interpreterSha256 })
-  const [escrow, collab] = declarations(ownersPolicy) as [DomainDeclaration, DomainDeclaration]
+  const refusal = (records: readonly DomainRecord[], registry = [CRL_REGISTRY_ENTRY]) =>
+    declarationRefusal({ genesis, records, registry, ledgerDomain: 'escrow', interpreterSha256 })
+  const [escrow, collab] = genesisDomainRecords(genesis) as [DomainRecord, DomainRecord]
+  const hex32 = (s: string) => toHex(sha256(utf8(s)))
 
-  it('accepts the honest declarations: both domains authored order, final by the owners\' anchors', () => {
-    expect(escrow).toMatchObject({ lane: 'authored-order', finality: { kind: 'anchor-quorum' }, interpreters: ['crl'] })
+  it('accepts the honest records: both domains authored order, final by the owners\' anchors', () => {
+    expect(escrow).toMatchObject({ domain: 'escrow', topics: ['ledger', 'effects'], isDefaultDomain: true, lane: 'authored-order',
+      finality: { verifier: 'anchor-quorum', policy: ownersPolicy }, interpreters: ['crl'] })
     expect(refusal([escrow, collab])).toBeNull()
+    // Disclosure has no genesis counterpart at a20f857a; Chronolog's default fact fuel may be stated
+    expect(refusal([{ ...escrow, privacy: { ...escrow.privacy, disclosure: { exports: 'none' } }, factFuel: 1_000_000 }, collab])).toBeNull()
   })
 
   it('refuses an undeclared or doubly declared domain', () => {
@@ -161,32 +165,41 @@ describe('domain declarations: a replica follows each domain only as declared', 
   })
 
   it('refuses a finality verifier it does not implement, and a lane a page log does not run', () => {
-    const committee = { members: [] }
-    expect(refusal([{ ...escrow, lane: 'settled-sequence', finality: { kind: 'bft-qc', committee } }, collab]))
+    expect(refusal([{ ...escrow, lane: 'settled-sequence', finality: { verifier: 'bft-qc', committeeConfigHash: hex32('c') } }, collab]))
       .toBe('FINALITY_VERIFIER_UNSUPPORTED:bft-qc')
-    const zk: DomainDeclaration = { ...escrow, lane: 'settled-sequence', proofVerifiers: ['test-zk'],
-      finality: { kind: 'zk-validity', proofVerifier: 'test-zk', relationId: sha256(utf8('r')) } }
+    const zk: DomainRecord = { ...escrow, lane: 'settled-sequence', proofVerifiers: ['test-zk'],
+      finality: { verifier: 'zk-validity', proofVerifier: 'test-zk', relationId: hex32('r') } }
     expect(refusal([zk, collab])).toBe('FINALITY_VERIFIER_UNSUPPORTED:zk-validity')
-    expect(refusal([{ ...escrow, lane: 'settled-sequence', finality: { kind: 'none' } }, collab])).toBe('LANE_UNSUPPORTED:escrow')
+    expect(refusal([{ ...escrow, lane: 'settled-sequence', finality: { verifier: 'anchor-quorum', policy: 'none' } }, collab]))
+      .toBe('LANE_UNSUPPORTED:escrow')
     // Anchors decide a time cut, so they cannot finalize a settled sequence, and batch verifiers need one (domains.ts).
     expect(refusal([{ ...escrow, lane: 'settled-sequence' }, collab])).toBe('DECLARATION_INVALID:lane')
-    expect(refusal([escrow, { ...collab, domainId: 'collab', lane: 'eventual' as never }])).toBe('DECLARATION_INVALID:lane')
+    expect(refusal([escrow, { ...collab, lane: 'eventual' as never }])).toBe('DECLARATION_INVALID:lane')
     // Malformed verifier parameters are invalid before they are unsupported
-    const settled = (finality: DomainDeclaration['finality']) =>
+    const settled = (finality: DomainRecord['finality']) =>
       refusal([{ ...escrow, lane: 'settled-sequence', proofVerifiers: ['test-zk'], finality }, collab])
-    expect(settled({ kind: 'sequencer', sequencer: new Uint8Array(31) })).toBe('DECLARATION_INVALID:finality')
-    expect(settled({ kind: 'sequencer', sequencer: new Uint8Array(32) })).toBe('FINALITY_VERIFIER_UNSUPPORTED:sequencer')
-    expect(settled({ kind: 'optimistic', challengeWindowMs: -1n, proofVerifier: 'test-zk' })).toBe('DECLARATION_INVALID:finality')
-    expect(settled({ kind: 'optimistic', challengeWindowMs: 0n, proofVerifier: 'test-zk' })).toBe('FINALITY_VERIFIER_UNSUPPORTED:optimistic')
-    expect(settled({ kind: 'external-anchor', system: '', proofVerifier: 'test-zk' })).toBe('DECLARATION_INVALID:finality')
-    expect(settled({ kind: 'zk-validity', proofVerifier: 'test-zk', relationId: new Uint8Array(3) })).toBe('DECLARATION_INVALID:finality')
+    expect(settled({ verifier: 'sequencer', sequencer: hex32('s').slice(2) })).toBe('DECLARATION_INVALID:finality')
+    expect(settled({ verifier: 'sequencer', sequencer: hex32('s') })).toBe('FINALITY_VERIFIER_UNSUPPORTED:sequencer')
+    expect(settled({ verifier: 'optimistic', challengeWindowMs: -1, proofVerifier: 'test-zk' })).toBe('DECLARATION_INVALID:finality')
+    expect(settled({ verifier: 'optimistic', challengeWindowMs: 0, proofVerifier: 'test-zk' })).toBe('FINALITY_VERIFIER_UNSUPPORTED:optimistic')
+    expect(settled({ verifier: 'external-anchor', system: '', proofVerifier: 'test-zk' })).toBe('DECLARATION_INVALID:finality')
+    expect(settled({ verifier: 'zk-validity', proofVerifier: 'test-zk', relationId: 'ab' })).toBe('DECLARATION_INVALID:finality')
+    expect(refusal([{ ...escrow, finality: { verifier: 'anchor-quorum', policy: { signers: {} } as never } }, collab]))
+      .toBe('DECLARATION_INVALID:finality')
   })
 
-  it('refuses a declared finality that is not the one Chronolog applies to the domain', () => {
-    expect(refusal([escrow, { ...collab, finality: { kind: 'anchor-quorum', policy: notaryOnly } }])).toBe('DECLARATION_MISMATCH:collab')
-    expect(refusal([{ ...escrow, finality: { kind: 'none' } }, collab])).toBe('DECLARATION_MISMATCH:escrow')
+  it('refuses a record that states the domain otherwise than the genesis Chronolog applies', () => {
+    expect(refusal([escrow, { ...collab, finality: { verifier: 'anchor-quorum', policy: notaryOnly } }])).toBe('DECLARATION_MISMATCH:collab')
+    expect(refusal([{ ...escrow, finality: { verifier: 'anchor-quorum', policy: 'none' } }, collab])).toBe('DECLARATION_MISMATCH:escrow')
+    // The record lives in the authority domain, so signers by role are valid, but not these signers
     const roles = { signers: { roles: ['owner' as const] }, slackMs: 1000 }
-    expect(refusal([escrow, { ...collab, finality: { kind: 'anchor-quorum', policy: roles } }])).toBe('DECLARATION_INVALID:finality')
+    expect(refusal([escrow, { ...collab, finality: { verifier: 'anchor-quorum', policy: roles } }])).toBe('DECLARATION_MISMATCH:collab')
+    expect(refusal([escrow, { ...collab, topics: ['document', 'chat'] }])).toBe('DECLARATION_MISMATCH:collab')
+    expect(refusal([escrow, { ...collab, isDefaultDomain: true }])).toBe('DECLARATION_MISMATCH:collab')
+    expect(refusal([{ ...escrow, factFuel: 2_000_000 }, collab])).toBe('DECLARATION_MISMATCH:escrow')
+    expect(refusal([escrow, { ...collab, privacy: { ...collab.privacy, content: { group: 'g' } } }])).toBe('DECLARATION_MISMATCH:collab')
+    expect(refusal([escrow, { ...collab, privacy: { ...collab.privacy, authorTime: 'sealed' } }])).toBe('DECLARATION_MISMATCH:collab')
+    expect(refusal([escrow, { ...collab, privacy: { ...collab.privacy, hostView: 'opaque' } }])).toBe('DECLARATION_MISMATCH:collab')
   })
 
   it('refuses an unregistered interpreter and a ledger domain whose interpreter is not the one it runs', () => {
@@ -194,16 +207,71 @@ describe('domain declarations: a replica follows each domain only as declared', 
     expect(refusal([escrow, collab], [{ ...CRL_REGISTRY_ENTRY, ref: sha256(utf8('other interpreter')) }])).toBe('INTERPRETER_UNSUPPORTED')
     expect(refusal([{ ...escrow, interpreters: [] }, collab])).toBe('INTERPRETER_UNSUPPORTED')
   })
+})
 
-  it('opens a replica only under declarations it can follow', async () => {
-    const content = await loadLedgerContent()
-    await expect(LedgerSession.open({ genesis, identity: bobId, content, declarations: [escrow] })).rejects.toThrow('DOMAIN_UNDECLARED:collab')
-    const zk: DomainDeclaration = { ...collab, lane: 'settled-sequence', proofVerifiers: ['test-zk'],
-      finality: { kind: 'zk-validity', proofVerifier: 'test-zk', relationId: sha256(utf8('r')) } }
-    await expect(LedgerSession.open({ genesis, identity: bobId, content, declarations: [escrow, zk] }))
-      .rejects.toThrow('FINALITY_VERIFIER_UNSUPPORTED:zk-validity')
-    const replica = await LedgerSession.open({ genesis, identity: bobId, content, declarations: [escrow, collab] })
-    expect(replica.domain).toBe('escrow')
+describe('domain records in the authority domain', () => {
+  /** Every ledger read and write of `r` refuses with `code`; none falls back to an unchecked domain. */
+  async function failsClosed(r: LedgerSession, code: string) {
+    await expect(r.read()).rejects.toThrow(code)
+    await expect(r.objects()).rejects.toThrow(code)
+    await expect(r.submit({ intent: null as never, keys: [] }, { commandId: 'x' })).rejects.toThrow(code)
+    expect(() => r.status('00'.repeat(32))).toThrow(code)
+    expect(() => r.readFinal()).toThrow(code)
+    expect(() => r.outcome('00'.repeat(32))).toThrow(code)
+    await expect(r.finalRelease('00'.repeat(32))).rejects.toThrow(code)
+    expect(() => r.exportCheckpoint()).toThrow(code)
+  }
+
+  it('declared and sealed by the owner right after genesis, they let every replica follow the log', async () => {
+    const world = await openPurchase()
+    for (const r of world.replicas) {
+      expect(r.declarationRefusal()).toBeNull()
+      for (const d of ['escrow', 'collab']) expect(r.session.authority!.isSealed('bind', domainRecordTopic(d), world.clock.t + 1)).toBe(true)
+    }
+    const { agreement } = await draftAgreement(world)
+    expect((await fund(world, agreement)).result.outcome).toBe('accepted')
+  })
+
+  it('a replica that syncs peer to peer refuses a log with an undeclared domain until its record arrives', async () => {
+    const world = await openPurchase({ records: [] })
+    for (const r of world.replicas) await failsClosed(r, 'DOMAIN_UNDECLARED:escrow')
+    await world.alice.declare(genesisDomainRecords(world.genesis).slice(0, 1))
+    await world.sync()
+    for (const r of world.replicas) await failsClosed(r, 'DOMAIN_UNDECLARED:collab')
+    // A fresh replica that has not synced the authority domain holds no record
+    const fresh = await LedgerSession.open({ genesis: world.genesis, identity: identity(3, 'carol'), content: await loadLedgerContent() })
+    await failsClosed(fresh, 'DOMAIN_UNDECLARED:escrow')
+    await expect(world.bob.submit({ intent: null as never, keys: [] }, { commandId: 'y' })).rejects.toThrow('DOMAIN_UNDECLARED:collab')
+    // Bob is a writer: his record of the domain is not one Chronolog accepts
+    await expect(world.bob.declare(genesisDomainRecords(world.genesis).slice(1))).rejects.toThrow('declaration refused: AUTHORITY_UNAUTHORIZED')
+    await world.sync()
+    await failsClosed(world.bob, 'DOMAIN_UNDECLARED:collab')
+    // The owner's record reaches Bob's replica peer to peer, and then it follows the log
+    await world.alice.declare(genesisDomainRecords(world.genesis).slice(1))
+    expect(world.bob.declarationRefusal()).toBe('DOMAIN_UNDECLARED:collab')
+    await world.sync()
+    expect(world.bob.declarationRefusal()).toBeNull()
+    const { agreement } = await draftAgreement(world)
+    expect((await fund(world, agreement)).result.outcome).toBe('accepted')
+  })
+
+  it('a sealed record cannot be changed; an unsealed one changed against the genesis stops every replica', async () => {
+    const sealed = await openPurchase()
+    const [escrowRecord, collabRecord] = sealed.records as [DomainRecord, DomainRecord]
+    const changed: DomainRecord = { ...collabRecord, finality: { verifier: 'anchor-quorum', policy: notaryOnly } }
+    await expect(sealed.alice.declare([changed])).rejects.toThrow('declaration refused: AUTHORITY_SEALED')
+    await sealed.sync()
+    expect(sealed.bob.declarationRefusal()).toBeNull()
+
+    const open = await openPurchase({ seal: false })
+    await open.alice.declare([changed])
+    await open.sync()
+    for (const r of open.replicas) await failsClosed(r, 'DECLARATION_MISMATCH:collab')
+    // A binding of a record topic that is not a record carries none
+    await open.alice.declare([collabRecord])
+    await open.alice.bindModule({ domain: 'escrow', topic: domainRecordTopic('escrow'), source: DOCUMENT_SOURCE, config: escrowRecord })
+    await open.sync()
+    await failsClosed(open.bob, 'DECLARATION_INVALID:carrier')
   })
 })
 

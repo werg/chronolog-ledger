@@ -13,14 +13,14 @@
 import { readFile } from 'node:fs/promises'
 import {
   buildLogGenesis, createBuiltinRuntime, encodeCheckpointBundle, LogService, LogSession, signCheckpointClaim, sqliteProvider,
-  type DomainLogGenesis, type DomainSpec, type LogServiceApi, type SettlementPolicy,
+  type BindRegister, type DomainLogGenesis, type DomainSpec, type LogServiceApi, type SettlementPolicy,
 } from '@chronolog/peer-session'
 import { ContentAddressedStore, MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/kernel'
 import { EFFECTS_PROGRAM_REF, EFFECTS_PROGRAM_SOURCE, effectPayloadDigest } from '@chronolog/peer-session/effects'
 import {
-  domainDeclarationProblem, encodeAnchorPolicy, encodeLedgerCbor, encodeSignedBilateralAgreement, encodeTransitionIntent,
+  domainRecordProblem, settlementPoliciesEqual, encodeLedgerCbor, encodeSignedBilateralAgreement, encodeTransitionIntent,
   equalBytes, fromHex, PUBLIC_DOMAIN, registryEntryProblem, sha256, sigPayload, toHex, txId,
-  type AnchorPolicy, type DomainDeclaration, type IntentBody, type RegistryEntry, type SignedBilateralAgreement,
+  type DomainPrivacy, type DomainRecord, type IntentBody, type RegistryEntry, type SignedBilateralAgreement,
   type TransitionIntent,
 } from '@chronolog-ledger/core'
 import { encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
@@ -96,77 +96,135 @@ export function createLedgerLog(options: LedgerLogOptions) {
     initialAuthority: options.initialAuthority ?? [] })
 }
 
-// --- Domain declarations (packages/core/src/domains.ts), enforced when a replica opens ---
+// --- Domain records (packages/core/src/domains.ts), kept in the authority domain ---
 
 /** The interpreter registry entry of the pinned CRL interpreter. */
 export const CRL_REGISTRY_ENTRY: RegistryEntry = Object.freeze({
   registry: 'interpreter', name: 'crl', ref: fromHex(CRL_INTERPRETER_SHA256), profile: 'chronolog-ledger/crl/v1' })
 
 /**
+ * How a domain's record travels at a20f857a: as the `config` of an authority-domain binding of the
+ * reserved topic `domain-record:<domain>` in that domain, to the pinned module below, which refuses
+ * every write. Binding needs `bind` (the admin role); `seal bind domain-record:<domain>` freezes the
+ * record, and Chronolog refuses any later binding of it (`AUTHORITY_SEALED`).
+ * TODO(upstream: genesis v2 DomainRecord and the domain_* authority relations, ledger-cr 90c177ed; then read LogAuthorityView.finalityAt/laneAt/privacyAt).
+ */
+export const DOMAIN_RECORD_TOPIC_PREFIX = 'domain-record:'
+export const domainRecordTopic = (domain: string) => DOMAIN_RECORD_TOPIC_PREFIX + domain
+export const DOMAIN_RECORD_MODULE_SOURCE =
+  "export default { reduce() { return { ok: false, code: 'domain-record:read_only' } }, query() { return null } }\n"
+
+/**
  * The ledger domain as a page log runs it: authored order (Chronolog's fold), made final by the
  * anchors of `policy`'s signers (owners or a committee by default; a notary is one option), with
- * predicates run by the pinned CRL interpreter.
+ * predicates run by the pinned CRL interpreter. `spec` is the domain as the genesis lists it.
  */
-export function ledgerDomainDeclaration(domainId: string, policy: AnchorPolicy | 'none'): DomainDeclaration {
-  return { ...authoredDomainDeclaration(domainId, policy), interpreters: [CRL_REGISTRY_ENTRY.name] }
+export function ledgerDomainRecord(spec: DomainSpec, policy: SettlementPolicy): DomainRecord {
+  return { ...authoredDomainRecord(spec, policy), interpreters: [CRL_REGISTRY_ENTRY.name] }
 }
 /** Any other authored-order domain of the page log (a document, a chat): final by `policy`'s anchors. */
-export function authoredDomainDeclaration(domainId: string, policy: AnchorPolicy | 'none'): DomainDeclaration {
-  return { domainId, lane: 'authored-order', finality: policy === 'none' ? { kind: 'none' } : { kind: 'anchor-quorum', policy },
-    privacy: PUBLIC_DOMAIN, interpreters: [], proofVerifiers: [] }
+export function authoredDomainRecord(spec: DomainSpec, policy: SettlementPolicy): DomainRecord {
+  return { domain: spec.domain, topics: [...spec.topics], isDefaultDomain: spec.isDefaultDomain, lane: 'authored-order',
+    finality: { verifier: 'anchor-quorum', policy }, privacy: genesisPrivacy({ trustAxes: { dataPath: 'default', metadata: 'default' } }, spec) }
+}
+/** The honest records of every application domain of `genesis` (the ledger domain `ledgerDomain`). */
+export function genesisDomainRecords(genesis: DomainLogGenesis, ledgerDomain = 'escrow'): DomainRecord[] {
+  return genesis.domains.map(spec => {
+    const settlement = spec.settlement ?? genesis.settlement
+    const record = spec.domain === ledgerDomain ? ledgerDomainRecord(spec, settlement) : authoredDomainRecord(spec, settlement)
+    return { ...record, privacy: genesisPrivacy(genesis, spec) }
+  })
 }
 
 /**
- * Why a replica must not follow the page log under `declarations`, or null. Every application domain
- * must be declared; the declaration must be valid (`domainDeclarationProblem`); its lane must be one
- * a page log runs (authored order) and its finality verifier one this replica implements: `none`, or
- * `anchor-quorum` whose policy is exactly the settlement Chronolog applies to the domain. Declared
- * interpreters must be registered, and the ledger domain's must include the interpreter this replica
- * runs. Codes: `DOMAIN_UNDECLARED`, `DECLARATION_DUPLICATE`, `DECLARATION_INVALID:<field>`,
- * `LANE_UNSUPPORTED`, `FINALITY_VERIFIER_UNSUPPORTED`, `DECLARATION_MISMATCH`, `INTERPRETER_UNSUPPORTED`.
+ * What a20f857a's genesis applies to a domain, in record terms: its label is the content (public or
+ * a key group), the log-wide `trustAxes.metadata` the author time and author, `trustAxes.dataPath`
+ * the host's view. Disclosure has no genesis counterpart.
+ */
+function genesisPrivacy(genesis: { readonly trustAxes: Pick<DomainLogGenesis['trustAxes'], 'dataPath' | 'metadata'> }, spec: DomainSpec): DomainPrivacy {
+  const hardened = genesis.trustAxes.metadata === 'hardened'
+  return { content: spec.label === 'public' ? 'public' : { group: spec.label }, authorTime: hardened ? 'sealed' : 'shown',
+    author: hardened ? 'pseudonym' : 'shown', hostView: genesis.trustAxes.dataPath === 'hardened' ? 'opaque' : 'store-and-relay',
+    disclosure: PUBLIC_DOMAIN.disclosure }
+}
+
+/** The page log's per-fact fold budget at a20f857a (log-session.ts `fuelBudget`), whatever a record asks. */
+export const PAGE_LOG_FACT_FUEL = 1_000_000
+
+const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && [...a].sort().join('\n') === [...b].sort().join('\n')
+
+/**
+ * Why a replica must not follow the page log under `records`, or null. Every application domain of
+ * the genesis must have exactly one record; the record must be valid (`domainRecordProblem`) and
+ * state the domain as the genesis does (topics, default domain, privacy, the fact fuel Chronolog
+ * applies); its lane must be one a page log runs (authored order) and its verifier one this replica
+ * implements: `anchor-quorum` whose policy is the settlement Chronolog applies to the domain
+ * (`settlementPoliciesEqual`, `'none'` included). Named interpreters must be registered, and the ledger domain's must include
+ * the interpreter this replica runs. Codes: `DOMAIN_UNDECLARED`, `DECLARATION_DUPLICATE`,
+ * `DECLARATION_INVALID:<field>`, `LANE_UNSUPPORTED`, `FINALITY_VERIFIER_UNSUPPORTED`,
+ * `DECLARATION_MISMATCH`, `INTERPRETER_UNSUPPORTED`.
  */
 export function declarationRefusal(input: {
   readonly genesis: DomainLogGenesis
-  readonly declarations: readonly DomainDeclaration[]
+  readonly records: readonly DomainRecord[]
   readonly registry?: readonly RegistryEntry[]
   readonly ledgerDomain: string
   readonly interpreterSha256: string
 }): string | null {
   const registry = input.registry ?? [CRL_REGISTRY_ENTRY]
   for (const e of registry) if (registryEntryProblem(e)) return 'DECLARATION_INVALID:registry'
-  const byId = new Map<string, DomainDeclaration>()
-  for (const d of input.declarations) {
-    if (byId.has(d.domainId)) return 'DECLARATION_DUPLICATE:' + d.domainId
-    byId.set(d.domainId, d)
+  const byId = new Map<string, DomainRecord>()
+  for (const d of input.records) {
+    const problem = domainRecordProblem(d)
+    if (problem) return 'DECLARATION_INVALID:' + problem
+    if (byId.has(d.domain)) return 'DECLARATION_DUPLICATE:' + d.domain
+    byId.set(d.domain, d)
   }
   for (const spec of input.genesis.domains) {
     const d = byId.get(spec.domain)
     if (!d) return 'DOMAIN_UNDECLARED:' + spec.domain
-    const problem = domainDeclarationProblem(d)
-    if (problem) return 'DECLARATION_INVALID:' + problem
-    if (d.finality.kind !== 'none' && d.finality.kind !== 'anchor-quorum') {
+    if (d.finality.verifier !== 'anchor-quorum') {
       // `bft-qc` stays evidence on this interface: a weighted committee's QCs are checked offline
       // (`verifySettlementQC`), never as the domain's finality.
       // TODO(upstream: a settled-sequence lane and a pluggable finality verifier; then follow bft-qc, sequencer, optimistic, external-anchor and zk-validity domains).
-      return 'FINALITY_VERIFIER_UNSUPPORTED:' + d.finality.kind
+      return 'FINALITY_VERIFIER_UNSUPPORTED:' + d.finality.verifier
     }
     // TODO(upstream: a settled-sequence lane on page logs; then follow settled-sequence domains).
     if (d.lane !== 'authored-order') return 'LANE_UNSUPPORTED:' + spec.domain
     const settlement = spec.settlement ?? input.genesis.settlement
-    if (d.finality.kind === 'none') {
-      if (settlement !== 'none') return 'DECLARATION_MISMATCH:' + spec.domain
-    } else {
-      // Signers by key only: a role-based policy cannot be pinned outside the log's authority state.
-      let same = false
-      try { same = settlement !== 'none' && equalBytes(encodeAnchorPolicy(d.finality.policy), encodeAnchorPolicy(settlement)) } catch { same = false }
-      if (!same) return 'DECLARATION_MISMATCH:' + spec.domain
-    }
-    for (const name of d.interpreters)
+    const same = settlementPoliciesEqual(d.finality.policy, settlement)
+    const privacy = genesisPrivacy(input.genesis, spec)
+    const content = (p: DomainPrivacy) => p.content === 'public' ? 'public' : 'group:' + p.content.group
+    if (!same || !sameSet(d.topics, spec.topics) || d.isDefaultDomain !== spec.isDefaultDomain ||
+        (d.factFuel ?? PAGE_LOG_FACT_FUEL) !== PAGE_LOG_FACT_FUEL || content(d.privacy) !== content(privacy) ||
+        d.privacy.authorTime !== privacy.authorTime || d.privacy.author !== privacy.author || d.privacy.hostView !== privacy.hostView)
+      return 'DECLARATION_MISMATCH:' + spec.domain
+    for (const name of d.interpreters ?? [])
       if (!registry.some(e => e.registry === 'interpreter' && e.name === name)) return 'DECLARATION_INVALID:unregistered'
-    if (spec.domain === input.ledgerDomain && !registry.some(e => e.registry === 'interpreter' && d.interpreters.includes(e.name) &&
+    if (spec.domain === input.ledgerDomain && !registry.some(e => e.registry === 'interpreter' && (d.interpreters ?? []).includes(e.name) &&
         toHex(e.ref) === input.interpreterSha256)) return 'INTERPRETER_UNSUPPORTED'
   }
   return null
+}
+
+/**
+ * The domain records an authority view holds at `cutMs`: each binding of a `domain-record:<d>`
+ * topic in domain `d` to the pinned record module, its config the record. A binding of the reserved
+ * topic that is not one is `DECLARATION_INVALID:carrier`; a config that names another domain too.
+ */
+export function domainRecordsAt(bindings: ReadonlyMap<string, BindRegister> | readonly BindRegister[], moduleRef: string):
+    { readonly ok: true; readonly records: DomainRecord[] } | { readonly ok: false; readonly code: string } {
+  const records: DomainRecord[] = []
+  for (const b of bindings.values()) {
+    if (!b.topic.startsWith(DOMAIN_RECORD_TOPIC_PREFIX)) continue
+    const domain = b.topic.slice(DOMAIN_RECORD_TOPIC_PREFIX.length)
+    const config = b.config as DomainRecord | undefined
+    if (b.domain !== domain || b.module !== moduleRef || b.exportName !== 'default' || Object.keys(b.imports).length ||
+        Object.keys(b.builtins).length || config === null || typeof config !== 'object' || config.domain !== domain)
+      return { ok: false, code: 'DECLARATION_INVALID:carrier' }
+    records.push(config)
+  }
+  return { ok: true, records }
 }
 
 export interface LedgerSessionOptions {
@@ -175,13 +233,7 @@ export interface LedgerSessionOptions {
   readonly now?: () => number
   readonly domain?: string
   readonly content?: LedgerContent
-  /**
-   * How each domain of the page log is declared. Given, the replica refuses to open unless every
-   * domain is declared and followable (`declarationRefusal`).
-   * TODO(upstream: domain declarations on the page log's authority domain; then read them from the log and require them).
-   */
-  readonly declarations?: readonly DomainDeclaration[]
-  /** The interpreter and proof-verifier registry the declarations name (default: the CRL interpreter). */
+  /** The interpreter and proof-verifier registry the domain records name (default: the CRL interpreter). */
   readonly registry?: readonly RegistryEntry[]
   /** A log service, only where Chronolog a20f857a requires one (`installLedgerCheckpoint`); replicas are hostless otherwise. */
   readonly host?: LogServiceApi
@@ -222,7 +274,44 @@ export interface SubmitResult {
 
 export class LedgerSession {
   private constructor(readonly session: LogSession, readonly domain: string, readonly content: LedgerContent,
-    readonly cas: ContentAddressedStore, readonly refs: { readonly program: string; readonly interpreter: string }) {}
+    readonly cas: ContentAddressedStore, readonly refs: { readonly program: string; readonly interpreter: string; readonly record: string },
+    readonly genesis: DomainLogGenesis, private readonly registry: readonly RegistryEntry[] | undefined) {}
+
+  /**
+   * Why this replica must not follow the log now, or null: the domain records its authority view
+   * holds at `cutMs` (default: everything it holds) must state every application domain of the
+   * genesis as it can follow it (`declarationRefusal`). No authority view, or no record, refuses:
+   * a replica never follows a domain unchecked.
+   */
+  declarationRefusal(cutMs?: number): string | null {
+    const authority = this.session.authority
+    if (!authority) return 'DOMAIN_UNDECLARED:' + this.genesis.domains[0]!.domain
+    const found = domainRecordsAt(cutMs === undefined ? this.session.bindings() : authority.bindings(cutMs), this.refs.record)
+    if (!found.ok) return found.code
+    return declarationRefusal({ genesis: this.genesis, records: found.records, ledgerDomain: this.domain,
+      interpreterSha256: toHex(sha256(this.content.interpreter)), ...(this.registry ? { registry: this.registry } : {}) })
+  }
+
+  /** Throw the refusal unless the domain records let this replica follow the log (at `cutMs`). */
+  requireDeclared(cutMs?: number): void {
+    const refusal = this.declarationRefusal(cutMs)
+    if (refusal) throw new Error(refusal)
+  }
+
+  /**
+   * State every application domain's record in the authority domain (an admin act) and, with
+   * `seal`, freeze them: Chronolog then refuses any change. `records` defaults to the honest records
+   * of the genesis (`genesisDomainRecords`).
+   */
+  async declare(records: readonly DomainRecord[] = genesisDomainRecords(this.genesis, this.domain),
+      options: { readonly seal?: boolean } = {}) {
+    const result = await this.session.submitAuthority([
+      ...records.map(r => ({ relation: 'bind', domain: r.domain, topic: domainRecordTopic(r.domain), module: this.refs.record,
+        exportName: 'default', imports: {}, builtins: {}, initialState: null, config: r })),
+      ...(options.seal ? records.map(r => ({ relation: 'seal', action: 'bind', resource: domainRecordTopic(r.domain) })) : []),
+    ] as never)
+    if (!result.ok) throw new Error('declaration refused: ' + (result as { code?: string }).code)
+  }
 
   /**
    * Open a replica. Its CAS is seeded with the program, interpreter and effects program: the peer
@@ -232,11 +321,6 @@ export class LedgerSession {
   static async open(options: LedgerSessionOptions): Promise<LedgerSession> {
     const content = options.content ?? await loadLedgerContent()
     const domain = options.domain ?? 'escrow'
-    if (options.declarations) {
-      const refusal = declarationRefusal({ genesis: options.genesis, declarations: options.declarations, ledgerDomain: domain,
-        interpreterSha256: toHex(sha256(content.interpreter)), ...(options.registry ? { registry: options.registry } : {}) })
-      if (refusal) throw new Error(refusal)
-    }
     const cas = new ContentAddressedStore({ store: new MemoryBytesStore() })
     const sandbox = new QuickJsSandbox({ builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }) })
     const session = new LogSession({ logId: options.genesis.logId, genesis: options.genesis, identity: options.identity,
@@ -246,8 +330,9 @@ export class LedgerSession {
     const interpreter = await cas.put(content.interpreter, [], 'public')
     if ('cas:sha256-' + await cas.put(utf8(EFFECTS_PROGRAM_SOURCE), [], 'public') !== EFFECTS_PROGRAM_REF)
       throw new Error('effects program ref mismatch')
+    const record = await cas.put(utf8(DOMAIN_RECORD_MODULE_SOURCE), [], 'public')
     return new LedgerSession(session, domain, content, cas,
-      { program: 'cas:sha256-' + program, interpreter: 'cas:sha256-' + interpreter })
+      { program: 'cas:sha256-' + program, interpreter: 'cas:sha256-' + interpreter, record: 'cas:sha256-' + record }, options.genesis, options.registry)
   }
 
   /**
@@ -302,6 +387,7 @@ export class LedgerSession {
    * refuses the whole fact). `commandId` makes the request retryable and names its effect ids.
    */
   async submit(transition: LedgerTransition, options: { commandId: string; authorTimeMs?: number; destination?: string }): Promise<SubmitResult> {
+    this.requireDeclared()
     const input = transitionPayload(transition)
     const part = { topic: 'ledger', command: 'transition', input }
     const before = await this.read()
@@ -324,26 +410,57 @@ export class LedgerSession {
 
   /** The ledger topic as this replica has folded it (provisional). */
   async read(): Promise<LedgerStateJson> {
+    this.requireDeclared()
     return await this.session.query(this.domain, 'ledger', null) as LedgerStateJson
   }
 
   /** The ids (hex) of the ledger's live objects. */
   async objects(): Promise<string[]> {
+    this.requireDeclared()
     return await this.session.query(this.domain, 'ledger', { query: 'objects' }) as string[]
   }
 
   /** A live object's canonical CBOR (hex), or null. */
   async object(objectId: string): Promise<string | null> {
+    this.requireDeclared()
     return await this.session.query(this.domain, 'ledger', { query: 'object', arguments: { objectId } }) as string | null
   }
-  /** The ledger topic at the domain's final cut, or `pending`. */
-  readFinal() { return this.session.queryFinal(this.domain, 'ledger', null) }
-  status(factId: string): ReturnType<LogSession['factStatus']> { return this.session.factStatus(this.domain, factId) }
+  /**
+   * The ledger topic at the domain's final cut, or `pending`. Final reads check the domain records
+   * as the authority domain held them at that cut, as well as now.
+   */
+  readFinal() {
+    this.requireFinalDeclared()
+    return this.session.queryFinal(this.domain, 'ledger', null)
+  }
+  status(factId: string): ReturnType<LogSession['factStatus']> {
+    this.requireFinalDeclared()
+    return this.session.factStatus(this.domain, factId)
+  }
+  /**
+   * Final reads also check the records the authority domain held at the domain's final cut. A domain
+   * with no record yet at that cut is checked by its record now only: at a20f857a records follow
+   * the genesis, where genesis v2 states them in it.
+   */
+  private requireFinalDeclared() {
+    this.requireDeclared()
+    const cut = this.session.finality(this.domain).finalThroughMs
+    const authority = this.session.authority
+    if (cut === null || !authority) return
+    const found = domainRecordsAt(authority.bindings(cut), this.refs.record)
+    if (!found.ok) throw new Error(found.code)
+    const recorded = new Set(found.records.map(r => r.domain))
+    const refusal = declarationRefusal({ genesis: { ...this.genesis, domains: this.genesis.domains.filter(d => recorded.has(d.domain)) },
+      records: found.records, ledgerDomain: this.domain, interpreterSha256: toHex(sha256(this.content.interpreter)),
+      ...(this.registry ? { registry: this.registry } : {}) })
+    if (refusal) throw new Error(refusal)
+  }
   /**
    * A ledger fact's outcome on this replica now: `accepted` or the refusal code, final once
    * `status(factId)` is `final`; until then an earlier-authored fact arriving later can change it.
    */
   outcome(factId: string): { readonly outcome: string; readonly detail?: string } | undefined {
+    this.requireDeclared()
     const command = this.session.finalCommand(this.domain, factId) ?? this.session.provisionalCommands(this.domain).find(c => c.factId === factId)
     if (!command || command.parts.some(p => p.outcome === undefined)) return undefined
     if (command.parts.every(p => p.outcome === 'accepted')) return { outcome: 'accepted' }
@@ -358,15 +475,20 @@ export class LedgerSession {
    * TODO(upstream: createSessionEffects over a hostless LogSession; then return its VerifiedEffectRelease).
    */
   async finalRelease(effectId: string): Promise<unknown> {
+    this.requireFinalDeclared()
     const read = await this.session.queryFinal(this.domain, 'effects', { query: 'release', arguments: { effectId } })
     return read.kind === 'final' && read.binding.module === EFFECTS_PROGRAM_REF ? read.value : null
   }
   async provisionalRelease(effectId: string): Promise<unknown> {
+    this.requireDeclared()
     return await this.session.query(this.domain, 'effects', { query: 'release', arguments: { effectId } })
   }
 
   /** Chronolog's checkpoint of the ledger domain (`chronolog-log-checkpoint/v2`). */
-  exportCheckpoint() { return this.session.exportCheckpoint(this.domain) }
+  exportCheckpoint() {
+    this.requireFinalDeclared()
+    return this.session.exportCheckpoint(this.domain)
+  }
 }
 
 /**
@@ -392,6 +514,8 @@ export async function installLedgerCheckpoint(source: LedgerSession, target: Led
   if (!authority) throw new Error('CHECKPOINT_AUTHORITY_HISTORY_MISSING')
   await target.session.ingestPeerFacts('authority', authority)
   await target.session.ingestPeerAnchors('authority', source.session.anchorStatements('authority'))
+  // The target follows the domain only as the authority domain it just received declares it
+  target.requireDeclared()
   const result = await target.session.installCheckpoints([{ checkpoint: { throughMs: claim.throughMs, stateRoot: claim.stateRoot, claim }, bundle: bytes }])
   return { ...result, claim, bundle: bytes }
 }

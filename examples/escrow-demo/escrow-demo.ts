@@ -12,18 +12,20 @@
  * once. Finality is opt-in and comes, by default, from the owners' anchors: both Alice and Bob
  * (`committeePolicy([alice, bob], 'all')`) must list a fact before its window closes. A notary is
  * one other policy (`finality: 'notary'`), a single signer the parties choose; a committee is
- * another (examples/committee-demo). Each replica pins how every domain is declared
- * (packages/core/src/domains.ts) and refuses to open a log that declares a domain otherwise, or
- * names a finality verifier it does not implement.
+ * another (examples/committee-demo). Alice, the log's owner, records how every domain is ordered
+ * and made final in the authority domain right after genesis and seals the records
+ * (packages/core/src/domains.ts, `LedgerSession.declare`); every replica follows a domain only as
+ * its record states, and refuses one that is unrecorded, contradicts the genesis, or names a
+ * finality verifier it does not implement.
  */
 import { pathToFileURL } from 'node:url'
 import {
   committeePolicy, fromHex, notaryPolicy, sha256, toHex, utf8,
-  type AnchorPolicy, type DomainDeclaration, type SignedBilateralAgreement,
+  type AnchorPolicy, type DomainRecord, type SignedBilateralAgreement,
 } from '@chronolog-ledger/core'
 import {
-  authoredDomainDeclaration, cash, createLedgerLog, createLogIdentity, reconcilePeerSessions, escrowGenesis, escrowIntent, escrowParties, escrowTransition,
-  ledgerDomainDeclaration, LedgerSession, outputRef, signedAgreement, type SubmitResult,
+  cash, createLedgerLog, createLogIdentity, genesisDomainRecords, reconcilePeerSessions, escrowGenesis, escrowIntent, escrowParties, escrowTransition,
+  LedgerSession, outputRef, signedAgreement, type SubmitResult,
 } from '@chronolog-ledger/runtime'
 
 function ensure(condition: unknown, message: string): asserts condition {
@@ -67,11 +69,6 @@ export interface DocumentState { readonly paragraphs: readonly { readonly author
 /** The digest the agreement signs: the document's text, paragraphs in Chronolog's order. */
 export const documentDigest = (doc: DocumentState) => sha256(utf8(doc.paragraphs.map(p => p.text).join('\n')))
 
-/** What each replica pins about the log: every domain, its lane and its finality verifier. */
-export function declarations(escrow: AnchorPolicy, collab: AnchorPolicy = escrow): DomainDeclaration[] {
-  return [ledgerDomainDeclaration('escrow', escrow), authoredDomainDeclaration('collab', collab)]
-}
-
 export interface PurchaseOptions {
   /** Who makes the domains final: the owners (default) or the notary. */
   readonly finality?: 'owners' | 'notary'
@@ -80,13 +77,15 @@ export interface PurchaseOptions {
   /** Replicas besides Alice's and Bob's (the notary, committee members). */
   readonly peers?: readonly LogIdentity[]
   readonly coins?: number
-  /** Override the declarations every replica pins. */
-  readonly declarations?: readonly DomainDeclaration[]
+  /** The domain records Alice states in the authority domain (default: the genesis's honest ones); `[]` states none. */
+  readonly records?: readonly DomainRecord[]
+  /** Whether Alice seals the records (default true). */
+  readonly seal?: boolean
 }
 
 /**
  * A page log with the `escrow` and `collab` domains, one replica each for Alice, Bob and `peers`, the
- * ledger, effects and document programs bound by Alice (owner). Clocks start low (author times
+ * domain records stated and sealed, and the ledger, effects and document programs bound by Alice (owner). Clocks start low (author times
  * before the log's `createdAtMs` never finalize).
  */
 export async function openPurchase(options: PurchaseOptions = {}) {
@@ -98,13 +97,14 @@ export async function openPurchase(options: PurchaseOptions = {}) {
     ...(escrowPolicy !== policy ? { ledgerSettlement: escrowPolicy } : {}),
     domains: [{ domain: 'collab', label: 'public', isDefaultDomain: false, topics: ['document'] }],
     initialAuthority: [{ relation: 'admit', principalHex: bobId.publicKeyHex, role: 'writer' }] })
-  const pins = options.declarations ?? declarations(escrowPolicy, policy)
-  const open = (who: LogIdentity) => LedgerSession.open({ genesis, identity: who, now: () => clock.t, declarations: pins })
+  const open = (who: LogIdentity) => LedgerSession.open({ genesis, identity: who, now: () => clock.t })
   const alice = await open(aliceId), bob = await open(bobId)
   const others = await Promise.all(peers.map(open))
   const replicas = [alice, bob, ...others]
   for (const r of replicas) await r.putModule(DOCUMENT_SOURCE)
   await alice.session.ingestPeerFacts('authority', facts)
+  const records = options.records ?? genesisDomainRecords(genesis)
+  if (records.length) await alice.declare(records, { seal: options.seal ?? true })
   const p = escrowParties(fromHex(genesis.logId))
   await alice.bind(escrowGenesis(p, options.coins ?? 1))
   await alice.bindModule({ domain: 'collab', topic: 'document', source: DOCUMENT_SOURCE })
@@ -122,7 +122,7 @@ export async function openPurchase(options: PurchaseOptions = {}) {
   }
   /** Opt-in finality: run anchor rounds until the windows of everything held have closed. */
   const settle = async (signers = replicas) => { await round(0, signers); await round(SLACK_MS + 10, signers); await round(0, signers) }
-  return { clock, genesis, pins, alice, bob, others, replicas, p, policy, escrowPolicy, sync, round, settle }
+  return { clock, genesis, records, alice, bob, others, replicas, p, policy, escrowPolicy, sync, round, settle }
 }
 export type Purchase = Awaited<ReturnType<typeof openPurchase>>
 

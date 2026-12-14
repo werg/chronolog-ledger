@@ -4,7 +4,7 @@ import {
 } from '@chronolog/peer-session'
 import { array, encodeLedgerCbor, text, uint } from './cbor.js'
 import { fixedBytes, sha256 } from './ids.js'
-import { committeeConfigHash, type Bytes32, type CommitteeConfig } from './types.js'
+import type { Bytes32 } from './types.js'
 
 export { committeePolicy, notaryPolicy, signAnchorStatement, verifyAnchorStatement, anchorStatementHash } from '@chronolog/peer-session'
 export type { AnchorStatement, FactDecision, SettlementPolicy } from '@chronolog/peer-session'
@@ -17,22 +17,25 @@ export type { AnchorStatement, FactDecision, SettlementPolicy } from '@chronolog
  */
 export type OrderingLane = 'authored-order' | 'settled-sequence'
 
-/** A finality verifier binding: a pinned program and its parameters. */
-export type FinalityVerifier =
-  /** Nothing becomes final. */
-  | { readonly kind: 'none' }
-  /** Chronolog anchor finality from the signers of `policy`: a notary, the owners, or a (weighted) committee. */
-  | { readonly kind: 'anchor-quorum'; readonly policy: AnchorPolicy }
-  /** A weighted BFT committee's quorum certificates over each settled batch (the ledger's `SettlementQC`). */
-  | { readonly kind: 'bft-qc'; readonly committee: CommitteeConfig }
-  /** A single sequencer's signed batches. */
-  | { readonly kind: 'sequencer'; readonly sequencer: Bytes32 }
+/**
+ * What makes a domain final: a verifier and its parameters, Chronolog's `VerifierBinding`
+ * (ledger-cr 90c177ed `log-session-types.ts`), which has `anchor-quorum` only. The other verifiers
+ * are the ledger's reserved names: a replica refuses to follow them. Every field is JSON (byte
+ * strings as lowercase hex) because the record travels as an authority-domain JSON value.
+ */
+export type VerifierBinding =
+  /** Chronolog anchor finality from the signers of `policy`; `policy: 'none'` makes nothing final. */
+  | { readonly verifier: 'anchor-quorum'; readonly policy: SettlementPolicy }
+  /** A weighted BFT committee's quorum certificates over each settled batch, the committee pinned by its config hash. */
+  | { readonly verifier: 'bft-qc'; readonly committeeConfigHash: string }
+  /** A single sequencer's signed batches (its 32-byte key). */
+  | { readonly verifier: 'sequencer'; readonly sequencer: string }
   /** Batches final after an unchallenged window; fraud proofs go through `proofVerifier`. */
-  | { readonly kind: 'optimistic'; readonly challengeWindowMs: bigint; readonly proofVerifier: string }
+  | { readonly verifier: 'optimistic'; readonly challengeWindowMs: number; readonly proofVerifier: string }
   /** Inclusion under another system's committed checkpoints, checked by `proofVerifier`. */
-  | { readonly kind: 'external-anchor'; readonly system: string; readonly proofVerifier: string }
+  | { readonly verifier: 'external-anchor'; readonly system: string; readonly proofVerifier: string }
   /** A validity proof per advance, checked by `proofVerifier` for `relationId`. */
-  | { readonly kind: 'zk-validity'; readonly proofVerifier: string; readonly relationId: Bytes32 }
+  | { readonly verifier: 'zk-validity'; readonly proofVerifier: string; readonly relationId: string }
 
 /** Per-domain privacy, one field per concern (SOVEREIGN_DOMAINS.md §6). */
 export interface DomainPrivacy {
@@ -47,15 +50,25 @@ export const PUBLIC_DOMAIN: DomainPrivacy = Object.freeze({
   disclosure: Object.freeze({ exports: 'public' }),
 }) as DomainPrivacy
 
-export interface DomainDeclaration {
-  readonly domainId: string
+/**
+ * A domain's record (SOVEREIGN_DOMAINS.md §1), in the field shape of Chronolog's genesis v2
+ * `DomainRecord` (ledger-cr 90c177ed), with §1's registry names. It lives in the page log's
+ * authority domain, admin-written and sealable; a replica follows a domain only as its record
+ * states (`LedgerSession`, `declarationRefusal`).
+ */
+export interface DomainRecord {
+  readonly domain: string
+  readonly topics: readonly string[]
+  readonly isDefaultDomain: boolean
   readonly lane: OrderingLane
-  readonly finality: FinalityVerifier
+  readonly finality: VerifierBinding
   readonly privacy: DomainPrivacy
+  /** Most fuel one fact may spend folding; absent: Chronolog's default (1,000,000). */
+  readonly factFuel?: number
   /** Names from the log's interpreter registry. */
-  readonly interpreters: readonly string[]
+  readonly interpreters?: readonly string[]
   /** Names from the log's proof-verifier registry. */
-  readonly proofVerifiers: readonly string[]
+  readonly proofVerifiers?: readonly string[]
 }
 
 /** An entry of the interpreter or proof-verifier registry kept in the authority domain. */
@@ -67,9 +80,8 @@ export interface RegistryEntry {
   readonly profile: string
 }
 
-/** The pinned program each finality kind names. A replica that does not implement one cannot follow the domain. */
+/** The pinned program each verifier names. A replica that does not implement one cannot follow the domain. */
 export const FINALITY_VERIFIER_PROGRAMS = {
-  'none': 'chronolog/finality/none',
   'anchor-quorum': 'chronolog/finality/anchor-quorum',
   'bft-qc': 'chronolog/finality/bft-qc',
   'sequencer': 'chronolog/finality/sequencer',
@@ -79,25 +91,27 @@ export const FINALITY_VERIFIER_PROGRAMS = {
 } as const
 
 /** The program a binding runs. Weighted anchors (`chronolog/finality/weighted-anchors`) are Chronolog's CR-7, not yet on main. */
-export const finalityProgram = (f: FinalityVerifier): string => FINALITY_VERIFIER_PROGRAMS[f.kind]
+export const finalityProgram = (f: VerifierBinding): string => FINALITY_VERIFIER_PROGRAMS[f.verifier]
 
-/** Whether a binding's parameters are well formed. The authority domain's encoding of a declaration is Chronolog's. */
-function finalityParamsOk(f: FinalityVerifier): boolean {
-  try {
-    switch (f.kind) {
-      case 'none': return true
-      case 'anchor-quorum': encodeAnchorPolicy(f.policy); return true
-      case 'bft-qc': committeeConfigHash(f.committee); return true
-      case 'sequencer': fixedBytes(f.sequencer); return true
-      case 'optimistic': return typeof f.challengeWindowMs === 'bigint' && f.challengeWindowMs >= 0n
-      case 'external-anchor': return typeof f.system === 'string' && f.system.length > 0
-      case 'zk-validity': fixedBytes(f.relationId); return true
-    }
-  } catch { return false }
+/** Nothing becomes final under this binding. */
+export const finalizesNothing = (f: VerifierBinding) => f.verifier === 'anchor-quorum' && f.policy === 'none'
+
+const isHex32 = (x: unknown) => typeof x === 'string' && /^[0-9a-f]{64}$/.test(x)
+
+/** Whether a binding's parameters are well formed. */
+function finalityParamsOk(f: VerifierBinding): boolean {
+  switch (f.verifier) {
+    case 'anchor-quorum': return f.policy === 'none' || (f.policy !== null && typeof f.policy === 'object' && settlementPolicyProblem(f.policy) === null)
+    case 'bft-qc': return isHex32(f.committeeConfigHash)
+    case 'sequencer': return isHex32(f.sequencer)
+    case 'optimistic': return Number.isSafeInteger(f.challengeWindowMs) && f.challengeWindowMs >= 0
+    case 'external-anchor': return typeof f.system === 'string' && f.system.length > 0
+    case 'zk-validity': return isHex32(f.relationId)
+  }
 }
 
-const names = (xs: readonly string[]) => Array.isArray(xs) && xs.every(x => typeof x === 'string' && x.length > 0) &&
-  new Set(xs).size === xs.length
+const names = (xs: readonly string[] | undefined) => xs === undefined || (Array.isArray(xs) &&
+  xs.every(x => typeof x === 'string' && x.length > 0) && new Set(xs).size === xs.length)
 
 function privacyProblem(p: DomainPrivacy): boolean {
   return !p || !(p.content === 'public' || (typeof p.content === 'object' && typeof p.content.group === 'string' && !!p.content.group)) ||
@@ -105,19 +119,36 @@ function privacyProblem(p: DomainPrivacy): boolean {
     !['store-and-relay', 'opaque'].includes(p.hostView) || !['none', 'consented', 'public'].includes(p.disclosure?.exports)
 }
 
-/** Why a declaration cannot be made, or null. */
-export function domainDeclarationProblem(d: DomainDeclaration): string | null {
-  if (typeof d.domainId !== 'string' || !d.domainId.length || d.domainId.length > 256 || d.domainId === 'authority') return 'domainId'
+/**
+ * Whether two settlement policies are the same as Chronolog resolves them (signer roles and keys as
+ * sets, quorum, windows). The record lives in the authority domain, so roles are as pinnable as keys.
+ */
+export function settlementPoliciesEqual(a: SettlementPolicy, b: SettlementPolicy): boolean {
+  if (a === 'none' || b === 'none') return a === b
+  try {
+    const [x, y] = [resolveSettlement(a)!, resolveSettlement(b)!]
+    const set = (xs: readonly string[]) => [...new Set(xs)].sort().join('\n')
+    return set(x.roles) === set(y.roles) && set(x.keys) === set(y.keys) && x.quorum === y.quorum &&
+      x.slackMs === y.slackMs && x.intervalMs === y.intervalMs && x.maxFutureSkewMs === y.maxFutureSkewMs
+  } catch { return false }
+}
+
+/** Why a record cannot be made, or null (the field that is wrong). */
+export function domainRecordProblem(d: DomainRecord): string | null {
+  if (d === null || typeof d !== 'object') return 'record'
+  if (typeof d.domain !== 'string' || !d.domain.length || d.domain.length > 256 || d.domain === 'authority') return 'domain'
+  if (!names(d.topics) || !Array.isArray(d.topics)) return 'topics'
+  if (typeof d.isDefaultDomain !== 'boolean') return 'isDefaultDomain'
   if (d.lane !== 'authored-order' && d.lane !== 'settled-sequence') return 'lane'
-  if (!d.finality || !Object.hasOwn(FINALITY_VERIFIER_PROGRAMS, d.finality.kind)) return 'finality'
-  if (d.finality.kind === 'anchor-quorum' && anchorPolicyProblem(d.finality.policy)) return 'finality'
+  if (!d.finality || !Object.hasOwn(FINALITY_VERIFIER_PROGRAMS, d.finality.verifier)) return 'finality'
+  if (d.finality.verifier === 'anchor-quorum' && !finalityParamsOk(d.finality)) return 'finality'
   // Anchor finality decides an authored-order time cut; batch verifiers decide a settled-sequence position.
-  const timeCut = d.finality.kind === 'none' || d.finality.kind === 'anchor-quorum'
-  if ((d.lane === 'authored-order') !== timeCut && d.finality.kind !== 'none') return 'lane'
+  if ((d.lane === 'authored-order') !== (d.finality.verifier === 'anchor-quorum') && !finalizesNothing(d.finality)) return 'lane'
   if (privacyProblem(d.privacy)) return 'privacy'
+  if (d.factFuel !== undefined && (!Number.isSafeInteger(d.factFuel) || d.factFuel <= 0)) return 'factFuel'
   if (!names(d.interpreters)) return 'interpreters'
   if (!names(d.proofVerifiers)) return 'proofVerifiers'
-  if ('proofVerifier' in d.finality && !d.proofVerifiers.includes(d.finality.proofVerifier)) return 'proofVerifiers'
+  if ('proofVerifier' in d.finality && !(d.proofVerifiers ?? []).includes(d.finality.proofVerifier)) return 'proofVerifiers'
   if (!finalityParamsOk(d.finality)) return 'finality'
   return null
 }

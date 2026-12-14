@@ -20,6 +20,8 @@ async function setup(predicates: 'reference' | 'wasm' = 'reference') {
   const a = await LedgerSession.open({ genesis, identity: owner, now: () => clock.t })
   const b = await LedgerSession.open({ genesis, identity: peer, now: () => clock.t })
   await a.session.ingestPeerFacts('authority', facts)
+  // The owner records how each domain is run, in the authority domain, and seals the records
+  await a.declare(undefined, { seal: true })
   const p = escrowParties(fromHex(genesis.logId))
   await a.bind(escrowGenesis(p, 2), { config: a.config({ predicates }) })
   await reconcilePeerSessions(a.session, b.session)
