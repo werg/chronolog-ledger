@@ -1,6 +1,6 @@
-import { array, encodeLedgerCbor, nil, text, uint, type CborVal } from './cbor.js'
+import { array, bytes, encodeLedgerCbor, nil, text, uint, type CborVal } from './cbor.js'
 import { concatBytes, fromHex, sha256, toHex, utf8 } from './sha256.js'
-import type { SignatureVerifier } from './types.js'
+import type { CommitteeConfig, FinalityFaultModel, SignatureVerifier } from './types.js'
 
 /**
  * Chronolog finality anchors, read offline.
@@ -297,4 +297,25 @@ export function decideFinalPrefix(input: {
   const tips = new Map<string, string>()
   for (const [key, u] of usable) if (u.hashes.length) tips.set(key, u.hashes.at(-1)!)
   return { ok: true, value: { decisions, finalThroughMs, finalFacts, tips } }
+}
+
+/** A settlement committee roster as an anchor policy: member keys with their weights, accepting
+ * above two thirds of the weight, the same threshold the committee's certificates use. */
+export function anchorPolicyOfCommittee(c: CommitteeConfig, slackMs = DEFAULT_ANCHOR_SLACK_MS): AnchorPolicy {
+  return committeeAnchorPolicy(c.members.map(m => ({ key: toHex(m.pubKey), weight: m.weight })), 'two-thirds', slackMs)
+}
+
+/** The fault model of a cut decided under `policy` by signers weighing `decidingWeight`. */
+export function anchorFaultModel(policy: AnchorPolicy, decidingWeight = policy.quorum): FinalityFaultModel {
+  return { kind: 'anchor-quorum', policy: policy.kind, policyHash: anchorPolicyHash(policy),
+    quorumWeight: decidingWeight, totalWeight: weightOf(policy.signers) }
+}
+
+/** Canonical CBOR of anchor chains, as carried in an `anchor-final` input certification. */
+export function encodeAnchorChains(chains: readonly (readonly AnchorStatement[])[]): Uint8Array {
+  return encodeLedgerCbor(array(chains.map(chain => array(chain.map(s => array([
+    text(s.logId), text(s.domain), text(s.signer), uint(BigInt(s.seq)), s.prev === null ? nil : text(s.prev),
+    uint(BigInt(s.atMs)), array(s.covers.map(([id, t]) => array([text(id), t === null ? nil : uint(BigInt(t))]))),
+    bytes(s.signature),
+  ]))))))
 }

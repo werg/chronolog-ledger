@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { tsImport } from 'tsx/esm/api'
 import { describe, expect, it } from 'vitest'
 import {
@@ -15,14 +17,49 @@ import { assertFloatFreeWasm, encodeCrlRequest } from '@chronolog-ledger/runtime
 import { fixed, makeAgreement, makeAuthority, makeFoldConfig, makeFund, makeGenesis } from './ledger-fixtures.js'
 
 /**
- * Bit-for-bit parity with Chronolog main, read from a checkout of the pinned revision.
- * A missing checkout, another revision or modified sources fail these tests; they never skip.
+ * Bit-for-bit parity with Chronolog main at a pinned revision.
+ *
+ * The sources come from the git objects of that revision, not from the checkout's working tree,
+ * which other work moves and edits. They are extracted once into node_modules/.cache, with the
+ * checkout's installed dependencies linked in; the lockfile must be the pinned one. A missing
+ * repository or revision fails these tests; they never skip.
  */
-const CHRONOLOG_MAIN = (process.env.CHRONOLOG_MAIN_DIR ?? '/home/werg/chronolog-worktrees/batch2').replace(/\/?$/, '/')
+const CHRONOLOG_REPO = process.env.CHRONOLOG_MAIN_DIR ?? '/home/werg/chronolog-worktrees/batch2'
 const PINNED_REVISION = 'a20f857a8d4112d5434aea0b3ea20cec9175096d'
-const SOURCES = ['packages/peer-session', 'packages/protocol', 'packages/materializer', 'packages/kernel', 'packages/canonical']
+const git = (...args: string[]) => execFileSync('git', ['-C', CHRONOLOG_REPO, ...args], { encoding: 'utf8' }).trim()
+const CHRONOLOG_MAIN = join(fileURLToPath(new URL('../node_modules/.cache/', import.meta.url)), 'chronolog-' + PINNED_REVISION) + '/'
+
+/** Extract `packages/` at the pinned revision and recreate each package's dependency links. */
+function materializePinned(): void {
+  if (existsSync(CHRONOLOG_MAIN + '.complete')) return
+  git('cat-file', '-e', PINNED_REVISION + '^{commit}')
+  if (git('diff', '--name-only', PINNED_REVISION, '--', 'pnpm-lock.yaml') !== '')
+    throw new Error('the checkout\'s lockfile differs from the pinned revision; its node_modules cannot stand in')
+  const staging = CHRONOLOG_MAIN.slice(0, -1) + '.staging'
+  rmSync(staging, { recursive: true, force: true })
+  mkdirSync(staging, { recursive: true })
+  execFileSync('sh', ['-c', 'git -C "$0" archive "$1" packages | tar -x -C "$2"', CHRONOLOG_REPO, PINNED_REVISION, staging])
+  symlinkSync(join(CHRONOLOG_REPO, 'node_modules'), join(staging, 'node_modules'))
+  for (const pkg of readdirSync(join(CHRONOLOG_REPO, 'packages'))) {
+    const modules = join(CHRONOLOG_REPO, 'packages', pkg, 'node_modules')
+    if (!existsSync(join(staging, 'packages', pkg)) || !existsSync(modules)) continue
+    const walk = (dir: string, depth: number) => {
+      for (const entry of readdirSync(join(modules, dir))) {
+        const rel = join(dir, entry), from = join(modules, rel), to = join(staging, 'packages', pkg, 'node_modules', rel)
+        if (lstatSync(from).isSymbolicLink()) {
+          mkdirSync(dirname(to), { recursive: true })
+          symlinkSync(readlinkSync(from), to)   // relative targets: workspace siblings resolve inside the extract
+        } else if (depth === 0 && entry.startsWith('@')) walk(rel, 1)
+      }
+    }
+    walk('', 0)
+  }
+  writeFileSync(join(staging, '.complete'), PINNED_REVISION + '\n')
+  rmSync(CHRONOLOG_MAIN, { recursive: true, force: true })
+  renameSync(staging, CHRONOLOG_MAIN)
+}
+materializePinned()
 const upstream = (source: string) => tsImport('file://' + CHRONOLOG_MAIN + 'packages/' + source, import.meta.url)
-const git = (...args: string[]) => execFileSync('git', ['-C', CHRONOLOG_MAIN, ...args], { encoding: 'utf8' }).trim()
 
 const wasmBytes = new Uint8Array(readFileSync(new URL(
   '../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)))
@@ -45,9 +82,10 @@ async function chronolog() {
 }
 
 describe('Chronolog main parity (a20f857a)', () => {
-  it('reads the pinned revision with unmodified sources', () => {
-    expect(git('rev-parse', 'HEAD')).toBe(PINNED_REVISION)
-    expect(git('status', '--porcelain', '--', ...SOURCES)).toBe('')
+  it('reads the pinned revision from git objects', () => {
+    const extracted = readFileSync(CHRONOLOG_MAIN + 'packages/peer-session/src/log-anchors.ts')
+    expect(extracted).toEqual(Buffer.from(execFileSync('git', ['-C', CHRONOLOG_REPO, 'show',
+      PINNED_REVISION + ':packages/peer-session/src/log-anchors.ts'])))
   })
 
   it('orders authored facts exactly as compareAuthored: author time, then fact id', async () => {

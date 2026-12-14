@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url'
 import {
-  compareBytes, encodeLedgerCbor, equalBytes, POLICY_BFT_COMMITTEE_ATTESTED, POLICY_BFT_PREFIX,
+  compareBytes, encodeLedgerCbor, equalBytes, POLICY_COMMITTEE_ATTESTED, POLICY_FINAL_PREFIX,
   POLICY_FOREIGN_EXPORT, principalId, toCbor, utf8, type CertifiedExport, type CommitteeConfig,
   type SettlementQC, verifyMLDSA65Sync,
 } from '@chronolog-ledger/core'
@@ -11,7 +11,7 @@ import {
 } from '@chronolog-ledger/runtime'
 import {
   bob, cash, committee as authorityCommittee, draftPurchase, escrowIntent, forgedRoot, key,
-  ledgerOptions, logId, outputRef, registry, release, sign, signedFact, sync,
+  anchorAndSync, ledgerOptions, logId, outputRef, registry, release, sign, signedFact,
 } from '../escrow-demo/escrow-demo.js'
 
 function ensure(condition: unknown, message: string): asserts condition {
@@ -139,7 +139,7 @@ export function runCommitteeDemo(weights: readonly bigint[], wasmInterpreter?: C
   workspace.foldBatch(funding.batch, encodeLedgerCbor(toCbor(first.qc)), successor && readiness
     ? { successor, readinessQC: encodeLedgerCbor(toCbor(readiness)) } : undefined)
   const before = workspace.readView()
-  sync(workspace, cut, [authorEdit(logId, 'collab', bob, 105n, utf8('Deliver on Friday.'))], 250n)
+  anchorAndSync(workspace, cut, [authorEdit(logId, 'collab', bob, 230n, utf8('Deliver on Friday.'))], 250n)
   const after = workspace.readView()
   ensure(equalBytes(before.documentDigest('collab'), agreement.core.documentDigest) &&
     !equalBytes(after.documentDigest('collab'), agreement.core.documentDigest) &&
@@ -172,20 +172,20 @@ export function runCommitteeDemo(weights: readonly bigint[], wasmInterpreter?: C
   const offline = { ...runtime, replayBatches: coordinator.history, witnesses }
   const light = { verifySignature: verifyMLDSA65Sync,
     pinnedSuccessors: successor ? [{ committee: successor, activationHeight: 2n }] : [] }
-  const optionA = verifyCarolOffline(replayExport, POLICY_BFT_PREFIX, pins, offline)
-  const optionB = verifyCarolOffline(attestedExport, POLICY_BFT_COMMITTEE_ATTESTED, pins, light)
+  const optionA = verifyCarolOffline(replayExport, POLICY_FINAL_PREFIX, pins, offline)
+  const optionB = verifyCarolOffline(attestedExport, POLICY_COMMITTEE_ATTESTED, pins, light)
   if (!optionA.ok) throw new Error(optionA.code)
   if (!optionB.ok) throw new Error(optionB.code)
-  for (const policy of [POLICY_BFT_PREFIX, POLICY_FOREIGN_EXPORT]) {
+  for (const policy of [POLICY_FINAL_PREFIX, POLICY_FOREIGN_EXPORT]) {
     const denied = verifyCarolOffline(attestedExport, policy, pins, light)
     ensure(!denied.ok && denied.code === 'export:unauthenticated_execution_root', 'policy downgrade')
   }
   const forged = forgedRoot(replayExport, coordinator)
   const weak = insufficientExecution(attestedExport, attestation.qc)
-  ensure(!verifyCarolOffline(forged, POLICY_BFT_PREFIX, pins, offline).ok &&
-    !verifyCarolOffline(forgedRoot(attestedExport, coordinator), POLICY_BFT_COMMITTEE_ATTESTED, pins, light).ok &&
-    !verifyCarolOffline(weak, POLICY_BFT_PREFIX, pins, offline).ok &&
-    !verifyCarolOffline(weak, POLICY_BFT_COMMITTEE_ATTESTED, pins, light).ok, 'accepted forged evidence')
+  ensure(!verifyCarolOffline(forged, POLICY_FINAL_PREFIX, pins, offline).ok &&
+    !verifyCarolOffline(forgedRoot(attestedExport, coordinator), POLICY_COMMITTEE_ATTESTED, pins, light).ok &&
+    !verifyCarolOffline(weak, POLICY_FINAL_PREFIX, pins, offline).ok &&
+    !verifyCarolOffline(weak, POLICY_COMMITTEE_ATTESTED, pins, light).ok, 'accepted forged evidence')
 
   const sizes = { validators: weights.length, commitQC: encodeLedgerCbor(toCbor(first.qc)).length,
     ...(readiness && { readinessQC: encodeLedgerCbor(toCbor(readiness)).length, readinessFrame: frames[1]!.length }),

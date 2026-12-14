@@ -31,8 +31,8 @@ structure SettlementCut where
 
 inductive InputKind where
   | provisionalOverlay (baseFrontierHash : Root)
-  | notaryCut (notaryId : PrincipalId) (receiptWatermarkMs : Nat) (authoredThroughMs : Option Nat)
-      (statementHash : Digest32) (predecessorHash : Root)
+  /-- An anchor-final prefix: signers named in the domain's genesis policy closed it through `finalThroughMs`. -/
+  | finalPrefix (policyHash : Digest32) (finalThroughMs : Nat) (statementHash : Digest32) (predecessorHash : Root)
   | settlementBatch (cut : SettlementCut)
 
 structure InputFrontier where
@@ -50,10 +50,9 @@ def encodeInputFrontier (i : InputFrontier) : CborVal :=
   let extra : List (String × CborVal) := match i.kind with
     | .provisionalOverlay base =>
       [("kind", .text "provisional-overlay"), ("baseFrontierHash", nullable .bytes base)]
-    | .notaryCut who atMs through statement prev =>
-      [("kind", .text "notary-cut"), ("notaryId", .bytes who), ("receiptWatermarkMs", .uint atMs),
-       ("authoredThroughMs", nullable .uint through), ("statementHash", .bytes statement),
-       ("predecessorHash", nullable .bytes prev)]
+    | .finalPrefix policy through statement prev =>
+      [("kind", .text "final-prefix"), ("policyHash", .bytes policy), ("finalThroughMs", .uint through),
+       ("statementHash", .bytes statement), ("predecessorHash", nullable .bytes prev)]
     | .settlementBatch s =>
       [("kind", .text "settlement-batch"), ("contractHash", .bytes s.contractHash),
        ("epoch", .uint s.epoch), ("height", .uint s.height), ("statementHash", .bytes s.statementHash),
@@ -102,8 +101,7 @@ def executionFor (i : InputFrontier) (h : DomainHeader) (fuel : Nat) : Result Ex
 
 inductive InputCertification where
   | provisional
-  | notary (statement : ByteArray)
-  | sequencer (statement : ByteArray)
+  | anchorFinal (policyHash : Digest32) (anchors : ByteArray)
   | quorum (statement qc : ByteArray)
 
 inductive ExecutionCertification where
@@ -149,7 +147,7 @@ structure VerifiedSettlementBatch (α : Type) where
   authorityCut : AuthorityLink
 
 inductive VerifiedDomainInput (α : Type) where
-  | notaryCut (cut : InputFrontier) (facts : List (VerifiedFact α))
+  | finalPrefix (cut : InputFrontier) (facts : List (VerifiedFact α))
   | settlementBatch (batch : VerifiedSettlementBatch α)
   | provisionalOverlay (base : InputFrontier) (observedAtMs : Nat) (facts : List (VerifiedFact α))
 

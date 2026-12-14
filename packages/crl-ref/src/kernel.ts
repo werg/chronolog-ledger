@@ -973,8 +973,9 @@ export function orderAuthoredFacts<T extends AuthoredFact>(facts: readonly T[]):
   return [...facts].sort(compareAuthoredFacts)
 }
 export function authoredFacts(input: VerifiedDomainInput): AuthoredFact[] {
+  // A fact with a hidden author time takes the time at which its input became known.
   const fallback = input.kind === 'provisional-overlay' ? input.provisionalObservedAtMs :
-    input.kind === 'notary-cut' ? input.receiptWatermarkMs : input.effectiveTimeMs
+    input.kind === 'final-prefix' ? input.finalThroughMs : input.effectiveTimeMs
   const facts = input.kind === 'provisional-overlay' ? input.overlayFacts : input.orderedFacts
   return orderAuthoredFacts(facts.map(f => ({
     principalId: fixedBytes(f.principalId), factId: fixedBytes(f.factId),
@@ -985,7 +986,7 @@ export function authoredFacts(input: VerifiedDomainInput): AuthoredFact[] {
 /** Independent per-domain histories. A collaborative edit only rebuilds its own ordered view. */
 export class MultiDomainLog {
   private readonly ledgers = new Map<string, DomainFoldEngine>()
-  private readonly collaborative = new Map<string, { facts: AuthoredFact[]; horizon: bigint | null; root: Bytes32 }>()
+  private readonly collaborative = new Map<string, { facts: AuthoredFact[]; finalThroughMs: bigint | null; root: Bytes32 }>()
   constructor(readonly logId: Bytes32) {}
   addLedger(engine: DomainFoldEngine): void {
     const h = engine.domainHeader
@@ -996,25 +997,28 @@ export class MultiDomainLog {
     requireRule(equalBytes(input.logId, this.logId), 'DOMAIN_MISMATCH')
     const ledger = this.ledgers.get(input.domainId)
     if (ledger) return ledger.fold(input)
+    requireRule(input.kind !== 'settlement-batch', 'ORDERING_MISMATCH')
     const prior = this.collaborative.get(input.domainId)
-    const horizon = prior?.horizon ?? null
+    const horizon = prior?.finalThroughMs ?? null
     const next = new Map(prior?.facts.map(f => [toHex(f.factId), f] as const))
     for (const fact of authoredFacts(input)) {
       const key = toHex(fact.factId)
       if (next.has(key)) continue
-      requireRule(horizon === null || fact.effectiveTimeMs > horizon, 'AUTHORED_HORIZON_CLOSED')
+      // Chronolog refuses a fact authored at or before a closed window as `late`.
+      requireRule(horizon === null || fact.effectiveTimeMs > horizon, 'late')
       next.set(key, fact)
     }
     const facts = orderAuthoredFacts([...next.values()])
     if (input.kind === 'provisional-overlay') return structuredClone(facts)
-    requireRule(horizon === null || (input.authoredThroughMs !== null && input.authoredThroughMs >= horizon), 'AUTHORED_HORIZON_REGRESSION')
+    requireRule(horizon === null || input.finalThroughMs >= horizon, 'FINAL_CUT_REGRESSION')
+    requireRule(authoredFacts(input).every(f => f.effectiveTimeMs <= input.finalThroughMs), 'FACT_BEYOND_CUT')
     const state = encode(facts.map(f => [f.effectiveTimeMs, f.principalId, f.factId, f.payload ?? null]))
     const root = domainStateRoot({
       logId: this.logId, domainId: input.domainId, paramsRoot: null,
       topicsRoot: tableRoot([[utf8('document'), state]]), prefixBindingsRoot: null, headsRoot: null,
       sealsRoot: null, requestRoot: null, receiptsRoot: null,
     })
-    this.collaborative.set(input.domainId, { facts: structuredClone(facts), horizon: input.authoredThroughMs, root })
+    this.collaborative.set(input.domainId, { facts: structuredClone(facts), finalThroughMs: input.finalThroughMs, root })
     return facts
   }
   domainStateRoot(id: string): Bytes32 {

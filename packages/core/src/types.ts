@@ -58,15 +58,23 @@ export interface CommittedDependencyLinks {
   }>>
 }
 
-export interface VerifiedNotaryCut {
-  readonly kind: 'notary-cut'
+/**
+ * An advance of a domain's anchor-final prefix. The runtime builds it only after checking the
+ * signers' anchor chains against the domain's genesis policy and deciding the cut
+ * (`decideFinalPrefix`); nothing here is taken from a single notary or service.
+ */
+export interface VerifiedFinalPrefix {
+  readonly kind: 'final-prefix'
   readonly logId: Digest32
   readonly domainId: string
-  readonly notaryId: PrincipalId
-  readonly receiptWatermarkMs: U64
-  readonly authoredThroughMs: U64 | null
+  /** `anchorPolicyHash` of the domain's genesis settlement policy. */
+  readonly policyHash: Digest32
+  /** The domain is final through this author time. It never moves backwards. */
+  readonly finalThroughMs: U64
+  /** Commitment to this advance: predecessor, policy, cut, signer tips and newly final fact ids. */
   readonly statementHash: Digest32
   readonly predecessorHash: Digest32 | null
+  /** Facts accepted since the predecessor, with author time at or before the cut, in authored order. */
   readonly orderedFacts: readonly VerifiedFact[]
   readonly authorityCut: VerifiedAuthorityCut
   readonly dependencies: CommittedDependencyLinks
@@ -101,7 +109,7 @@ export interface ProvisionalOverlay {
 }
 
 export type VerifiedDomainInput =
-  | VerifiedNotaryCut
+  | VerifiedFinalPrefix
   | VerifiedSettlementBatch
   | ProvisionalOverlay
 
@@ -124,14 +132,13 @@ export interface ProvisionalOverlayInput {
   readonly closedEnvironment: boolean
 }
 
-export interface NotaryCutInput {
-  readonly kind: 'notary-cut'
+export interface FinalPrefixInput {
+  readonly kind: 'final-prefix'
   readonly logId: Digest32
   readonly domainId: string
   readonly orderingMode: 'authored-crdt' | 'settled-sequence'
-  readonly notaryId: PrincipalId
-  readonly receiptWatermarkMs: U64
-  readonly authoredThroughMs: U64 | null
+  readonly policyHash: Digest32
+  readonly finalThroughMs: U64
   readonly statementHash: Digest32
   readonly predecessorHash: Digest32 | null
   readonly inputCommitment: Digest32
@@ -177,7 +184,7 @@ export interface CausalObjectCutInput {
 
 export type InputFrontier =
   | ProvisionalOverlayInput
-  | NotaryCutInput
+  | FinalPrefixInput
   | SettlementBatchInput
   | CausalObjectCutInput
 
@@ -200,8 +207,8 @@ export interface ExecutionFrontier {
 }
 export type InputCertification =
   | { readonly kind: 'none' }
-  | { readonly kind: 'notary-statement'; readonly statementCbor: Uint8Array }
-  | { readonly kind: 'sequencer-statement'; readonly statementCbor: Uint8Array }
+  /** The policy signers' anchor chains that decide the cut (`encodeAnchorChains`). */
+  | { readonly kind: 'anchor-final'; readonly policyHash: Digest32; readonly anchorsCbor: Uint8Array }
   | {
       readonly kind: 'committee-quorum'
       readonly statementCbor: Uint8Array
@@ -670,12 +677,21 @@ export type SignatureVerifier = (publicKey: Bytes, message: Bytes, signature: By
 // Spec 01. Only ClaimBundle and its artifacts are portable.
 export type StabilityLevel = 'provisional' | 'membership' | 'prefix'
 
+/**
+ * What a final ordering relies on. Every final cut comes from signers named in genesis under one
+ * settlement policy (Chronolog anchor finality): a notary, the owners, or a weighted committee.
+ * `quorumWeight` is the weight that decided; it is sound while faulty weight stays below
+ * `2 * quorumWeight - totalWeight`.
+ */
 export type FinalityFaultModel =
   | { readonly kind: 'none'; readonly revisable: true }
-  | { readonly kind: 'single-sequencer'; readonly conditionalOnNonTakeover: true }
-  | { readonly kind: 'raft-cft'; readonly majorityMembers: U64; readonly totalMembers: U64 }
-  | { readonly kind: 'tendermint-bft'; readonly quorumWeight: U64; readonly totalWeight: U64 }
-  | { readonly kind: 'external-notary'; readonly verifierId: string }
+  | {
+      readonly kind: 'anchor-quorum'
+      readonly policy: 'notary' | 'owners' | 'committee'
+      readonly policyHash: Digest32
+      readonly quorumWeight: U64
+      readonly totalWeight: U64
+    }
 
 export type StateOrValueRef =
   | {
@@ -1064,6 +1080,8 @@ export type ClosedAcceptancePolicy =
       readonly kind: 'requireOrdering'
       readonly allowedModes?: readonly DomainOrderingMode[]
       readonly allowedFaultModels?: readonly FinalityFaultModel['kind'][]
+      /** With `anchor-quorum`, the settlement policies accepted (default: any). */
+      readonly allowedAnchorPolicies?: readonly ('notary' | 'owners' | 'committee')[]
       readonly minStability?: StabilityLevel
       readonly requireClosedEnvironment?: boolean
       readonly requireProtectCertifiedPrefix?: boolean

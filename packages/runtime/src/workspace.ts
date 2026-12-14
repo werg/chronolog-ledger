@@ -5,7 +5,7 @@ import {
   type CertifiedExportCore, type CertifiedFrontier, type CommitteeConfig, type ExecutionFrontier,
   type InputFrontier, type LocalPolicyContext, type OutboxRecord, type PolicyVerdict,
   type ReplayResult, type SettlementBatchInput, type SignatureVerifier, type VerifiedAuthorityCut,
-  type VerifiedClaim, type VerifiedFact, type VerifiedNotaryCut, type VerifiedSettlementBatch,
+  type AnchorPolicy, type VerifiedClaim, type VerifiedFact, type VerifiedSettlementBatch,
 } from '@chronolog-ledger/core'
 import {
   checkProgram, checkpointDigest, commitBatch, DomainFoldEngine, ESCROW_V1_REF, LedgerState,
@@ -18,7 +18,7 @@ import {
   type CertificateSource, type CommitteeBinding, type EpochRollover, type ExportOptions,
 } from './certificates.js'
 import { closedAuthorityDependencies, domainClaim, type CheckpointBasis } from './claims.js'
-import { CollaborativeDomain, documentBytes } from './collaboration.js'
+import { CollaborativeDomain, documentBytes, type AnchoredEdits } from './collaboration.js'
 
 export interface WorkspaceOptions {
   logId: Bytes32
@@ -403,18 +403,21 @@ export class LedgerWorkspaceSession {
     return domain
   }
 
-  addCollaborativeDomain(domainId: string) {
+  /** `policy` names the signers whose anchors make the domain's edits final (its genesis settlement). */
+  addCollaborativeDomain(domainId: string, policy: AnchorPolicy) {
     this.unused(domainId)
-    this.documents.set(domainId, new CollaborativeDomain(this.id, domainId, this.authority))
+    this.documents.set(domainId, new CollaborativeDomain(this.id, domainId, this.authority, policy, this.verify))
   }
   previewEdits(domainId: string, edits: readonly VerifiedFact[], observedAtMs: bigint, cut: VerifiedAuthorityCut) {
     return this.document(domainId).preview(edits, observedAtMs, cut)
   }
-  foldNotaryCut(cut: VerifiedNotaryCut) {
-    requireRule(cut.kind === 'notary-cut' && !Object.keys(cut.dependencies).length, 'NOTARY_CONTEXT_MISMATCH')
-    return this.document(cut.domainId).fold(structuredClone(cut), checkedUint(this.clock()))
+  /** Advance a collaborative domain's final prefix from held edits and anchor chains; null if the cut holds. */
+  foldFinalPrefix(domainId: string, input: AnchoredEdits) {
+    return this.document(domainId).fold(structuredClone(input), checkedUint(this.clock()))
   }
-  exportNotaryHistory(domainId: string) { return this.document(domainId).exportHistory() }
+  finalThroughMs(domainId: string) { return this.document(domainId).finalThroughMs }
+  editStatus(domainId: string, factId: Bytes32) { return this.document(domainId).status(factId) }
+  exportFinalHistory(domainId: string) { return this.document(domainId).exportHistory() }
 
   /** Construct off to the side so failed restores never publish an empty or partial domain. */
   addLedgerDomain(options: LedgerOptions, history?: LedgerHistory, trust: 'owner' | 'none' = 'none') {

@@ -517,7 +517,7 @@ sequenceDiagram
 
     Note over Alice,Bob: Step 3 — Per-domain mixed-evidence UI (createLiveView + AcceptancePolicy)
     Collab-->>Bob: view.evidenceForDomain('collab') -> POLICY_DRAFT_LOCAL (doc_v1)
-    Escrow-->>Bob: view.evidenceForDomain('escrow') -> POLICY_BFT_PREFIX (R_1, O_escrow -> agreementDigest)
+    Escrow-->>Bob: view.evidenceForDomain('escrow') -> POLICY_FINAL_PREFIX (R_1, O_escrow -> agreementDigest)
 
     Note over Bob,Escrow: Step 4 — Late offline collaborative edit leaves escrow bit-for-bit invariant
     Bob->>Collab: Offline edit -> suffix rewind -> documentDigest' != documentDigest
@@ -598,7 +598,7 @@ Both Alice and Bob sign `agreementDigest` directly with ML-DSA-65. Because `Sign
 
 * Consistent with [Spec 00 `CR-5`](00-CHRONOLOG-REFACTORS.md) and Pass-2 `§3.2`, the workspace UI **never** collapses mixed domains into a single `view.evidence` verdict. Instead it inspects per-domain evidence explicitly:
   * **Document pane (`view.evidenceForDomain('collab')` / `view.satisfiesDomain('collab', POLICY_DRAFT_LOCAL, ctx)`):** Renders live collaborative document `doc_v1` with its honest `VerifiedClaim` badge (*Local / Eventual · Revisable · Current `documentDigest`*).
-  * **Escrow pane (`view.evidenceForDomain('escrow')` / `view.satisfiesDomain('escrow', POLICY_BFT_PREFIX, ctx)`):** Renders `O_escrow` (`100 TEST_USD` locked for `principalB`, deadline `deadlineMs`), compares `BilateralAgreementCore.documentDigest === currentDocDigest` (displaying *Matches Settled Agreement*), and surfaces inspectable committee evidence (epoch, height `h_1`, 3/4 weighted ML-DSA-65 Commit QC, `domainStateRoot('escrow') = R_1`).
+  * **Escrow pane (`view.evidenceForDomain('escrow')` / `view.satisfiesDomain('escrow', POLICY_FINAL_PREFIX, ctx)`):** Renders `O_escrow` (`100 TEST_USD` locked for `principalB`, deadline `deadlineMs`), compares `BilateralAgreementCore.documentDigest === currentDocDigest` (displaying *Matches Settled Agreement*), and surfaces inspectable committee evidence (epoch, height `h_1`, 3/4 weighted ML-DSA-65 Commit QC, `domainStateRoot('escrow') = R_1`).
 * `createLiveView` re-renders whenever a domain's `VerifiedClaim` changes even if `domainStateRoot` is unchanged, never deserializes IndexedDB snapshots into verified handles, and uses a versioned bigint-safe cache codec.
 
 ---
@@ -673,7 +673,7 @@ To verify `R_2` soundly without network access—running the exact same Tier-1 p
      * Verify `VerifiedAuthorityCut` bindings;
      * Deterministically replay `R_0 → R_1 → R_2` through Spec 03's 6-stage pipeline + `crl-interpreter.wasm` (Phase 3+; or TypeScript/Lean reference evaluator in Phase 0–2);
      * Directly verify in the replayed post-state `R_2`: `O_escrow` is recorded in `consumedRoot`, `O_bob` (`ownedByPrincipal(principalB)`, `100 TEST_USD`) exists in `objectsRoot`, and the exact `OutboxRecord` (`effectKind: 'escrow.released'`, binding `agreementDigest`) exists in `outboxRoot`;
-     * Evaluate her `AcceptancePolicy` (e.g., `POLICY_BFT_PREFIX`) over the resulting `VerifiedClaim` (`computation: 'local-replay'`, `stability: 'prefix'`).
+     * Evaluate her `AcceptancePolicy` (e.g., `POLICY_FINAL_PREFIX`) over the resulting `VerifiedClaim` (`computation: 'local-replay'`, `stability: 'prefix'`).
 
 * **Option B (Committee Execution Attestation, `computation: 'committee-attested'`):**
   1. **Verification package supplied to Carol:**
@@ -682,7 +682,7 @@ To verify `R_2` soundly without network access—running the exact same Tier-1 p
   2. **Carol's deterministic offline verification steps:**
      * Verify the Execution QC against `committeeConfigHash` (`verifySettlementQC`);
      * Execute the full five-level commitment opening chain (§1.3), calling `verifyProllyProof(expectedTableRoot, proof, options)` in exact upstream argument order and checking `proof.kind === 'inclusion'` + exact `exportId` binding;
-     * Evaluate under a **dedicated `AcceptancePolicy` that explicitly permits `committee-attested` computation** (for example `POLICY_BFT_COMMITTEE_ATTESTED`). *Note:* `POLICY_BFT_PREFIX` and `POLICY_FOREIGN_EXPORT` do **not** silently accept `committee-attested` without an explicit policy grant, preserving honest trust classification (`Spec 01`).
+     * Evaluate under a **dedicated `AcceptancePolicy` that explicitly permits `committee-attested` computation** (for example `POLICY_COMMITTEE_ATTESTED`). *Note:* `POLICY_FINAL_PREFIX` and `POLICY_FOREIGN_EXPORT` do **not** silently accept `committee-attested` without an explicit policy grant, preserving honest trust classification (`Spec 01`).
 
 ##### Honest Verifier Artifact Size Separation (Unsupported `30–45 KB` Bundle Claim Deleted)
 

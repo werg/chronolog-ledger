@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   committeeConfigHash, decodeLedgerCbor, decodeSettlementQC, encodeLedgerCbor, equalBytes,
-  POLICY_BFT_COMMITTEE_ATTESTED, POLICY_BFT_PREFIX, POLICY_DRAFT_LOCAL, POLICY_FOREIGN_EXPORT,
+  POLICY_COMMITTEE_ATTESTED, POLICY_FINAL_PREFIX, POLICY_DRAFT_LOCAL, POLICY_FOREIGN_EXPORT,
   settlementReadinessPreimage, toCbor, toHex, U64_MAX, verifyInputQC, verifySettlementQC,
-  verifyMLDSA65Sync, type CommitteeConfig, type SettlementQC,
+  verifyMLDSA65Sync, anchorPolicyHash, anchorPolicyOfCommittee, type CommitteeConfig, type SettlementQC,
 } from '@chronolog-ledger/core'
 import { decodeEscrowDatum } from '@chronolog-ledger/crl-ref'
 import {
@@ -25,10 +25,10 @@ describe('fixed committee settlement', () => {
     const { coordinator, funded, paid, after, before, agreement, init, frames, sizes, pins, offline } = run
     if (runProgram) expect(runProgram.mock.calls.length).toBeGreaterThanOrEqual(2 * n)
     expect(before.evidenceForDomain('collab')?.verifiedOrdering).toMatchObject({
-      mode: 'authored-crdt', stability: 'provisional',
+      mode: 'authored-crdt', stability: 'prefix', faultModel: { kind: 'anchor-quorum', policy: 'owners', quorumWeight: 2n, totalWeight: 2n },
     })
     expect(before.satisfiesDomain('collab', POLICY_DRAFT_LOCAL).status).toBe('accepted')
-    expect(before.satisfiesDomain('escrow', POLICY_BFT_PREFIX).status).toBe('accepted')
+    expect(before.satisfiesDomain('escrow', POLICY_FINAL_PREFIX).status).toBe('accepted')
     expect(before.documentDigest('collab')).toEqual(agreement.core.documentDigest)
     expect(after.documentDigest('collab')).not.toEqual(agreement.core.documentDigest)
     expect(after.executionFrontier('escrow')).toEqual(funded.executionFrontier)
@@ -53,9 +53,9 @@ describe('fixed committee settlement', () => {
     expect(run.optionB).toBe('committee-attested')
     expect(verifyCarolOffline(run.replayExport, POLICY_FOREIGN_EXPORT, pins, offline))
       .toMatchObject({ ok: true, computation: 'local-replay' })
-    expect(verifyCarolOffline(run.attestedExport, POLICY_BFT_PREFIX, pins, run.light)).toEqual(unauthenticated)
+    expect(verifyCarolOffline(run.attestedExport, POLICY_FINAL_PREFIX, pins, run.light)).toEqual(unauthenticated)
     expect(verifyCarolOffline(run.attestedExport, POLICY_FOREIGN_EXPORT, pins, run.light)).toEqual(unauthenticated)
-    expect(verifyCarolOffline(run.replayExport, POLICY_BFT_COMMITTEE_ATTESTED, pins, run.light)).toEqual(unauthenticated)
+    expect(verifyCarolOffline(run.replayExport, POLICY_COMMITTEE_ATTESTED, pins, run.light)).toEqual(unauthenticated)
 
     const decoded = frames.map(decodeSettlementCborFrame)
     expect(decoded.map(f => f.kind)).toEqual(['commit-qc', 'commit-qc', 'execution-qc', 'certified-export', 'certified-export'])
@@ -88,6 +88,12 @@ describe('fixed committee settlement', () => {
     expect(verify({ ...qc, signatures: qc.signatures.slice(1) })).toEqual({ ok: false, code: 'qc:sig_count_mismatch' })
     expect(verify({ ...qc, signatures: [...qc.signatures].reverse() })).toEqual({ ok: false, code: 'qc:invalid_signature' })
     expect(run.optionB).toBe('committee-attested')
+    // The roster is a weighted committee anchor policy: [4, 1, 1, 1], accepting at weight 5 of 7.
+    const policy = anchorPolicyOfCommittee(pins.ledger.committee)
+    expect(policy).toMatchObject({ kind: 'committee', quorum: 5n })
+    expect(policy.signers.map(m => m.weight).sort()).toEqual([1n, 1n, 1n, 4n])
+    expect(run.after.evidenceForDomain('escrow')?.verifiedOrdering.faultModel).toEqual({ kind: 'anchor-quorum',
+      policy: 'committee', policyHash: anchorPolicyHash(policy), quorumWeight: 5n, totalWeight: 7n })
   })
 
   it('does not count members, duplicate signatures, strangers, invalid votes or equivocations', () => {
@@ -140,11 +146,14 @@ describe('fixed committee settlement', () => {
   })
 
   it('validates sorted, unique, positive u64 weights and uses wide strict quorum arithmetic', () => {
-    const { pins, runtime, authorityQC, coordinator } = startCommittee([U64_MAX, U64_MAX, U64_MAX])
+    // Three equal weights summing to exactly U64_MAX, the largest total a weighted anchor policy allows.
+    const third = U64_MAX / 3n
+    const { pins, runtime, authorityQC, coordinator } = startCommittee([third, third, third])
     const config = pins.ledger.committee
     const construct = (committee: CommitteeConfig) => new WeightedBftCommittee({
       ...pins, ledger: { ...pins.ledger, committee },
     }, authorityQC, runtime)
+    expect(() => construct(roster([U64_MAX, 1n]))).toThrow('qc:weight_overflow')
     for (const invalid of [roster([]), roster([0n]), roster([U64_MAX + 1n]),
       { members: [...config.members].reverse() }, { members: [config.members[0]!, config.members[0]!] },
       { members: [{ ...config.members[0]!, principalId: bob }] }])
@@ -152,7 +161,8 @@ describe('fixed committee settlement', () => {
     const proposal = coordinator.propose([], 200n)
     const votes = coordinator.commitVotes(proposal)
     vote(votes, config, [2, 0])
-    expect(votes.signedWeight).toBe(2n * U64_MAX)
+    // Exactly two thirds is not more than two thirds.
+    expect(votes.signedWeight * 3n).toBe(2n * U64_MAX)
     expect(() => votes.certificate()).toThrow('qc:insufficient_weight')
     vote(votes, config, [1])
     coordinator.settle(proposal, votes.certificate())
@@ -179,13 +189,13 @@ describe('dual quorum reconfiguration', () => {
     coordinator.recoverReplica(0)
     coordinator.recoverReplica(6)
     for (let i = 0; i < 7; i++) expect(coordinator.readView(i).executionFrontier('escrow')).toEqual(paid.executionFrontier)
-    expect(verifyCarolOffline(attestedExport, POLICY_BFT_COMMITTEE_ATTESTED, pins, light).ok).toBe(true)
-    expect(verifyCarolOffline(attestedExport, POLICY_BFT_COMMITTEE_ATTESTED, pins, { verifySignature: verifyMLDSA65Sync }).ok).toBe(false)
+    expect(verifyCarolOffline(attestedExport, POLICY_COMMITTEE_ATTESTED, pins, light).ok).toBe(true)
+    expect(verifyCarolOffline(attestedExport, POLICY_COMMITTEE_ATTESTED, pins, { verifySignature: verifyMLDSA65Sync }).ok).toBe(false)
     for (const drop of [true, false]) {
       const batches = structuredClone(offline.replayBatches)
       if (drop) delete batches[0]!.rollover
       else batches[0]!.rollover!.readinessQC.fill(0)
-      expect(verifyCarolOffline(replayExport, POLICY_BFT_PREFIX, pins, { ...offline, replayBatches: batches }).ok).toBe(false)
+      expect(verifyCarolOffline(replayExport, POLICY_FINAL_PREFIX, pins, { ...offline, replayBatches: batches }).ok).toBe(false)
     }
   })
 
@@ -227,10 +237,10 @@ describe('offline evidence and wire boundaries', () => {
   it('rejects a valid opening at a fake root, a genuine minority QC and malformed replay inputs', () => {
     const run = runCommitteeDemo(asymmetric)
     const { pins, offline, light, weak, forged, replayExport, attestedExport } = run
-    const audit = (obj = replayExport, opts = offline) => verifyCarolOffline(obj, POLICY_BFT_PREFIX, pins, opts)
+    const audit = (obj = replayExport, opts = offline) => verifyCarolOffline(obj, POLICY_FINAL_PREFIX, pins, opts)
     expect(audit(forged)).toEqual(unauthenticated)
     expect(audit(weak)).toEqual(unauthenticated)
-    expect(verifyCarolOffline(weak, POLICY_BFT_COMMITTEE_ATTESTED, pins, light)).toEqual(unauthenticated)
+    expect(verifyCarolOffline(weak, POLICY_COMMITTEE_ATTESTED, pins, light)).toEqual(unauthenticated)
     expect(audit(attestedExport)).toMatchObject({ ok: true, computation: 'local-replay' })
     const exec = decodeSettlementCborFrame(run.frames[2]!)
     const cert = weak.claimBundle.artifacts.certifiedFrontier.execution!.executionCert
@@ -249,17 +259,17 @@ describe('offline evidence and wire boundaries', () => {
     const witnesses = structuredClone(offline.witnesses)
     witnesses[1]!.domainHeader.logId.fill(0)
     expect(audit(replayExport, { ...offline, witnesses })).toEqual(unauthenticated)
-    expect(verifyCarolOffline(attestedExport, POLICY_BFT_COMMITTEE_ATTESTED, pins,
+    expect(verifyCarolOffline(attestedExport, POLICY_COMMITTEE_ATTESTED, pins,
       { ...light, replayBatches: [] })).toEqual(unauthenticated)
     const opening = structuredClone(attestedExport)
     opening.opening.stateProof.valueBytes!.fill(0)
-    expect(verifyCarolOffline(opening, POLICY_BFT_COMMITTEE_ATTESTED, pins, light))
+    expect(verifyCarolOffline(opening, POLICY_COMMITTEE_ATTESTED, pins, light))
       .toEqual({ ok: false, code: 'export:bad_prolly_proof' })
     const badAuthority = structuredClone(attestedExport)
     const input = badAuthority.claimBundle.artifacts.dependencyBundles![0]!.artifacts.certifiedFrontier.inputCert
     if (input.kind !== 'committee-quorum') throw new Error('missing authority QC')
     input.quorumCertCbor.fill(0)
-    expect(verifyCarolOffline(badAuthority, POLICY_BFT_COMMITTEE_ATTESTED, pins, light).ok).toBe(false)
+    expect(verifyCarolOffline(badAuthority, POLICY_COMMITTEE_ATTESTED, pins, light).ok).toBe(false)
   })
 
   it('rejects noncanonical CBOR, mismatched QC kinds and participation inside the signed body', () => {

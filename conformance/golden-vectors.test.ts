@@ -24,8 +24,8 @@ import {
   exportPayloadDigest,
   verifySettlementQC,
   verifyCertifiedExport,
-  POLICY_BFT_PREFIX,
-  POLICY_BFT_COMMITTEE_ATTESTED,
+  POLICY_FINAL_PREFIX,
+  POLICY_COMMITTEE_ATTESTED,
   record,
   bytes,
   array,
@@ -38,7 +38,9 @@ import {
   type SignedBilateralAgreement,
   type CommitteeConfig,
   type SettlementQC,
-  type VerifiedNotaryCut,
+  type VerifiedFinalPrefix,
+  anchorFaultModel,
+  anchorPolicyOfCommittee,
   type CertifiedExport,
   type DomainHeader,
   type ClaimBundle,
@@ -396,44 +398,32 @@ describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () 
     expect(leanVectors.get('GV-15')!.matchesUninterrupted).toBe(true)
   })
 
-  it('GV-16: Late offline collaborative edit changes collab root while leaving escrow root bit-for-bit unchanged', () => {
+  it('GV-16: An offline collaborative edit made final later changes the collab root and leaves the escrow root bit-for-bit unchanged', () => {
     const a = makeAgreement(500n)
     const auth1 = makeAuthority(1n)
     const multi = new MultiDomainLog(LOG_ID)
     multi.addLedger(new DomainFoldEngine(makeGenesis(a), makeFoldConfig([auth1])))
 
-    const collabCut1: VerifiedNotaryCut = {
-      kind: 'notary-cut',
-      logId: LOG_ID,
-      domainId: 'collab',
-      notaryId: ALICE,
-      receiptWatermarkMs: 150n,
-      authoredThroughMs: null,
-      statementHash: fixed(71),
-      predecessorHash: null,
-      authorityCut: auth1,
-      dependencies: {},
-      orderedFacts: [{ factId: fixed(61), principalId: ALICE, authorTime: 100n, payload: new TextEncoder().encode('doc_v1') }],
-    }
-    multi.fold(collabCut1)
+    // Collaborative input is an anchor-final prefix: signers named in genesis closed it through finalThroughMs.
+    const finalPrefix = (finalThroughMs: bigint, statement: number, predecessor: number | null,
+        orderedFacts: VerifiedFinalPrefix['orderedFacts']): VerifiedFinalPrefix => ({
+      kind: 'final-prefix', logId: LOG_ID, domainId: 'collab', policyHash: fixed(70), finalThroughMs,
+      statementHash: fixed(statement), predecessorHash: predecessor === null ? null : fixed(predecessor),
+      authorityCut: auth1, dependencies: {}, orderedFacts,
+    })
+    multi.fold(finalPrefix(100n, 71, null,
+      [{ factId: fixed(61), principalId: ALICE, authorTime: 100n, payload: new TextEncoder().encode('doc_v1') }]))
     multi.fold(makeBatch(1n, 200n, null, auth1, [makeFact(makeFund(a), 150n, [a])], 22))
     const collabBefore = toHex(multi.domainStateRoot('collab'))
     const escrowBefore = toHex(multi.domainStateRoot('escrow'))
 
-    const collabCut2: VerifiedNotaryCut = {
-      kind: 'notary-cut',
-      logId: LOG_ID,
-      domainId: 'collab',
-      notaryId: ALICE,
-      receiptWatermarkMs: 250n,
-      authoredThroughMs: null,
-      statementHash: fixed(72),
-      predecessorHash: fixed(71),
-      authorityCut: auth1,
-      dependencies: {},
-      orderedFacts: [{ factId: fixed(62), principalId: BOB, authorTime: 50n, payload: new TextEncoder().encode('doc_v0_backdated') }],
-    }
-    multi.fold(collabCut2)
+    // An offline edit authored at 120 becomes final after the escrow batch, within the anchor slack.
+    multi.fold(finalPrefix(250n, 72, 71,
+      [{ factId: fixed(62), principalId: BOB, authorTime: 120n, payload: new TextEncoder().encode('doc_v1_offline') }]))
+    // One authored before the closed window is refused as late, and a cut never moves back.
+    expect(() => multi.fold(finalPrefix(300n, 73, 72,
+      [{ factId: fixed(63), principalId: BOB, authorTime: 90n, payload: new TextEncoder().encode('backdated') }]))).toThrow('late')
+    expect(() => multi.fold(finalPrefix(200n, 73, 72, []))).toThrow('FINAL_CUT_REGRESSION')
     expect(toHex(multi.domainStateRoot('collab'))).not.toBe(collabBefore)
     expect(toHex(multi.domainStateRoot('escrow'))).toBe(escrowBefore)
     expect(leanVectors.get('GV-16')!.executionUnchanged).toBe(true)
@@ -523,7 +513,7 @@ describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () 
     // Build a real released escrow outbox record + valid input QC, then verify:
     // (1) Forged execution root R_fake without replay or ExecutionQC -> export:unauthenticated_execution_root
     // (2) Valid Option A independent replay -> accepted (local-replay), forged R_fake still rejected
-    // (3) Valid Option B ExecutionQC -> accepted under POLICY_BFT_COMMITTEE_ATTESTED, rejected under POLICY_BFT_PREFIX
+    // (3) Valid Option B ExecutionQC -> accepted under POLICY_COMMITTEE_ATTESTED, rejected under POLICY_FINAL_PREFIX
     const a = makeAgreement(500n)
     const auth1 = makeAuthority(1n)
     const initTx = makeFund(a)
@@ -670,7 +660,7 @@ describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () 
         closedEnvironment: true,
         stability: 'prefix',
         halted: false,
-        faultModel: { kind: 'tendermint-bft', quorumWeight: 5n, totalWeight: 7n },
+        faultModel: anchorFaultModel(anchorPolicyOfCommittee(committee), 5n),
       },
     }
 
@@ -756,12 +746,12 @@ describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () 
       opening: { ...opening, domainHeader: fakeHeader },
       claimBundle: makeBundle(fakeExecF, { kind: 'none' }),
     }
-    const rFake = verifyCertifiedExport(fakeExport, POLICY_BFT_PREFIX, baseEnv)
+    const rFake = verifyCertifiedExport(fakeExport, POLICY_FINAL_PREFIX, baseEnv)
     expect(rFake.ok).toBe(false)
     if (!rFake.ok) expect(rFake.code).toBe('export:unauthenticated_execution_root')
 
     // (2) Option A: independent replay rejects R_fake and accepts authentic executionFrontier
-    const rFakeReplay = verifyCertifiedExport(fakeExport, POLICY_BFT_PREFIX, {
+    const rFakeReplay = verifyCertifiedExport(fakeExport, POLICY_FINAL_PREFIX, {
       ...baseEnv,
       replay: () => ({ executionFrontier: execF, computation: 'local-replay', genesisRoot: fixed(32) }),
     })
@@ -775,14 +765,14 @@ describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () 
       opening,
       claimBundle: makeBundle(execF, { kind: 'none' }),
     }
-    const rOptionA = verifyCertifiedExport(realExportNoExecQc, POLICY_BFT_PREFIX, {
+    const rOptionA = verifyCertifiedExport(realExportNoExecQc, POLICY_FINAL_PREFIX, {
       ...baseEnv,
       replay: () => ({ executionFrontier: execF, computation: 'local-replay', genesisRoot: fixed(32) }),
     })
     if (!rOptionA.ok) throw new Error(`rOptionA failed: ${rOptionA.code}`)
     expect(rOptionA.computation).toBe('local-replay')
 
-    // (3) Option B: explicit ExecutionQC accepted under POLICY_BFT_COMMITTEE_ATTESTED, rejected under POLICY_BFT_PREFIX
+    // (3) Option B: explicit ExecutionQC accepted under POLICY_COMMITTEE_ATTESTED, rejected under POLICY_FINAL_PREFIX
     const execDigest = executionAttestationPreimage({
       logId: inputF.logId,
       domainId: inputF.domainId,
@@ -814,11 +804,11 @@ describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () 
         quorumCertCbor: execQcCbor,
       }),
     }
-    const rOptionBRejected = verifyCertifiedExport(realExportWithExecQc, POLICY_BFT_PREFIX, baseEnv)
+    const rOptionBRejected = verifyCertifiedExport(realExportWithExecQc, POLICY_FINAL_PREFIX, baseEnv)
     expect(rOptionBRejected.ok).toBe(false)
     if (!rOptionBRejected.ok) expect(rOptionBRejected.code).toBe('export:unauthenticated_execution_root')
 
-    const rOptionB = verifyCertifiedExport(realExportWithExecQc, POLICY_BFT_COMMITTEE_ATTESTED, baseEnv)
+    const rOptionB = verifyCertifiedExport(realExportWithExecQc, POLICY_COMMITTEE_ATTESTED, baseEnv)
     if (!rOptionB.ok) throw new Error(`rOptionB failed: ${rOptionB.code}`)
     expect(rOptionB.computation).toBe('committee-attested')
   })

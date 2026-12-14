@@ -8,6 +8,7 @@ import {
 } from './sha256.js'
 import { checkedUint, U64_MAX } from './u256.js'
 import { verifyProllyProof } from './state-tree.js'
+import { anchorFaultModel, anchorPolicyOfCommittee } from './anchors.js'
 import {
   committeeConfigHash, decodeOutboxRecord, decodeVersionedObject, domainStateRoot, executionAttestationPreimage, executionFrontierHash,
   exportId, exportPayloadDigest, FoldInterruptedError, HostFaultError, inputFrontierHash,
@@ -51,7 +52,8 @@ export function validateCommitteeConfig(committee: CommitteeConfig): Failure | {
       (i > 0 && compareBytes(members[i-1]!.principalId, m.principalId) >= 0) ||
       typeof m.weight !== 'bigint' || m.weight <= 0n || m.weight > U64_MAX) return fail('qc:invalid_config')
     totalWeight += m.weight
-    if (totalWeight >= 1n << 128n) return fail('qc:weight_overflow')
+    // As a weighted committee anchor policy (CR-7): the total weight is a u64.
+    if (totalWeight > U64_MAX) return fail('qc:weight_overflow')
   }
   return { ok: true, totalWeight }
 }
@@ -215,6 +217,8 @@ function evaluate(rootPolicy: AcceptancePolicy, claim: Claim, ctx: PolicyContext
       case 'requireOrdering': {
         if (p.allowedModes && !p.allowedModes.includes(o.mode)) return reject('ORDERING_MODE_MISMATCH')
         if (p.allowedFaultModels && !p.allowedFaultModels.includes(o.faultModel.kind)) return reject('FAULT_MODEL_MISMATCH')
+        if (p.allowedAnchorPolicies && (o.faultModel.kind !== 'anchor-quorum' ||
+            !p.allowedAnchorPolicies.includes(o.faultModel.policy))) return reject('FAULT_MODEL_MISMATCH')
         if (p.requireClosedEnvironment && !o.closedEnvironment) return reject('OPEN_ENVIRONMENT')
         if (p.requireProtectCertifiedPrefix && !o.protectCertifiedPrefix) return reject('UNPROTECTED_PREFIX')
         const ranks = { provisional: 0, membership: 1, prefix: 2 }
@@ -306,7 +310,7 @@ export function evaluateClosedAdmissionPolicy(p: ClosedAcceptancePolicy, claim: 
 }
 
 const ordered: ClosedAcceptancePolicy = { kind: 'requireOrdering', allowedModes: ['settled-sequence'],
-  allowedFaultModels: ['tendermint-bft'], minStability: 'prefix', requireClosedEnvironment: true, requireProtectCertifiedPrefix: true }
+  allowedFaultModels: ['anchor-quorum'], minStability: 'prefix', requireClosedEnvironment: true, requireProtectCertifiedPrefix: true }
 const deps: ClosedAcceptancePolicy = { kind: 'requireDependenciesSatisfy', target: { kind: 'self', maxDepth: 8 } }
 const portable: ClosedAcceptancePolicy = { kind: 'requirePortableAvailability', allowed: ['claim-witness-complete', 'externally-retained'] }
 const independent: ClosedAcceptancePolicy = { kind: 'requireComputation', allowed: ['local-replay', 'validity-proven'], allowedSoundness: ['transparent-pq-128'] }
@@ -316,11 +320,11 @@ export const POLICY_DRAFT_LOCAL: AcceptancePolicy = { kind: 'allOf', policies: [
   draftComputation, { kind: 'requireAvailability', allowed: ['history-complete', 'continuation-complete', 'claim-witness-complete'] },
 ] }
 export const POLICY_COLLAB_CONVERGED: AcceptancePolicy = { kind: 'allOf', policies: [draftComputation, continuation, deps] }
-export const POLICY_BFT_CHECKPOINT_TRUSTED: AcceptancePolicy = { kind: 'allOf', policies: [
+export const POLICY_FINAL_CHECKPOINT_TRUSTED: AcceptancePolicy = { kind: 'allOf', policies: [
   ordered, { kind: 'requireComputation', allowed: ['local-replay', 'validity-proven', 'checkpoint-trusted'],
     allowedSoundness: ['transparent-pq-128'] }, continuation, deps,
 ] }
-export const POLICY_BFT_PREFIX: ClosedAcceptancePolicy = { kind: 'allOf', policies: [
+export const POLICY_FINAL_PREFIX: ClosedAcceptancePolicy = { kind: 'allOf', policies: [
   ordered, { kind: 'anyOf', policies: [
     { kind: 'requireComputation', allowed: ['local-replay'] },
     { kind: 'allOf', policies: [
@@ -330,20 +334,20 @@ export const POLICY_BFT_PREFIX: ClosedAcceptancePolicy = { kind: 'allOf', polici
     ] },
   ] }, deps,
 ] }
-export const POLICY_BFT_COMMITTEE_ATTESTED: ClosedAcceptancePolicy = { kind: 'allOf', policies: [
+export const POLICY_COMMITTEE_ATTESTED: ClosedAcceptancePolicy = { kind: 'allOf', policies: [
   ordered, { kind: 'requireComputation', allowed: ['committee-attested', 'local-replay', 'validity-proven'],
     allowedSoundness: ['transparent-pq-128'], minCommitteeFraction: [2n, 3n] }, portable, deps,
 ] }
 export const POLICY_FOREIGN_EXPORT: ClosedAcceptancePolicy = { kind: 'allOf', policies: [
   { kind: 'requireSubject', requireBindingSealed: true },
-  { ...ordered, allowedFaultModels: ['tendermint-bft', 'raft-cft', 'external-notary'] }, independent, portable, deps,
+  ordered, independent, portable, deps,
 ] }
 export const POLICY_PARANOID_REPLAY: AcceptancePolicy = { kind: 'allOf', policies: [
   { kind: 'requireComputation', allowed: ['local-replay'], requireGenesisReplay: true },
   { kind: 'requireAvailability', allowed: ['history-complete'] }, deps,
 ] }
 export const POLICY_SETTLED_EFFECT: AcceptancePolicy = { kind: 'allOf', policies: [
-  { ...ordered, allowedFaultModels: ['tendermint-bft', 'raft-cft', 'external-notary', 'single-sequencer'], requireProtectCertifiedPrefix: false },
+  { ...ordered, requireProtectCertifiedPrefix: false },
   { kind: 'requireComputation', allowed: ['local-replay', 'checkpoint-trusted', 'validity-proven'] },
   continuation, deps,
 ] }
@@ -354,8 +358,8 @@ function freezePolicy(value: object): void {
   }
   Object.freeze(value)
 }
-for (const preset of [POLICY_DRAFT_LOCAL, POLICY_COLLAB_CONVERGED, POLICY_BFT_CHECKPOINT_TRUSTED,
-  POLICY_BFT_PREFIX, POLICY_BFT_COMMITTEE_ATTESTED, POLICY_FOREIGN_EXPORT, POLICY_PARANOID_REPLAY, POLICY_SETTLED_EFFECT]) {
+for (const preset of [POLICY_DRAFT_LOCAL, POLICY_COLLAB_CONVERGED, POLICY_FINAL_CHECKPOINT_TRUSTED,
+  POLICY_FINAL_PREFIX, POLICY_COMMITTEE_ATTESTED, POLICY_FOREIGN_EXPORT, POLICY_PARANOID_REPLAY, POLICY_SETTLED_EFFECT]) {
   freezePolicy(preset)
 }
 
@@ -580,7 +584,7 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
         authorityHeight: f.authorityLink.authorityHeight, authorityRoot: f.authorityLink.authorityRoot,
         recoveryFence: 0n, protectCertifiedPrefix: true, closedEnvironment: f.closedEnvironment,
         stability: f.closedEnvironment ? 'prefix' : 'membership', halted: false,
-        faultModel: { kind: 'tendermint-bft', quorumWeight: commit.signedWeight, totalWeight: commit.totalWeight },
+        faultModel: anchorFaultModel(anchorPolicyOfCommittee(env.committee), commit.signedWeight),
       },
     }
     if (integrity(closed, env.policyContext, true)) return fail(code)

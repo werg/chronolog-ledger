@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   asRecord, compareBytes, decodeLedgerCbor, encodeLedgerCbor, equalBytes, evaluateLocalAcceptancePolicy,
-  expectTag, FoldInterruptedError, inputFrontierHash, isVerifiedClaim, POLICY_BFT_CHECKPOINT_TRUSTED,
-  POLICY_BFT_COMMITTEE_ATTESTED, POLICY_BFT_PREFIX, POLICY_COLLAB_CONVERGED, POLICY_DRAFT_LOCAL,
-  POLICY_PARANOID_REPLAY, POLICY_SETTLED_EFFECT, sha256, toCbor, toHex, utf8, verifyCertifiedExport,
+  expectTag, FoldInterruptedError, inputFrontierHash, isVerifiedClaim, POLICY_FINAL_CHECKPOINT_TRUSTED,
+  POLICY_COMMITTEE_ATTESTED, POLICY_FINAL_PREFIX, POLICY_COLLAB_CONVERGED, POLICY_DRAFT_LOCAL,
+  notaryAnchorPolicy, POLICY_PARANOID_REPLAY, POLICY_SETTLED_EFFECT, sha256, toCbor, toHex, utf8, verifyCertifiedExport,
   type IntentBody, type LocalPolicyContext, type VerifiedFact,
 } from '@chronolog-ledger/core'
 import { decodeEscrowDatum, programRef, UnitTy, type Program } from '@chronolog-ledger/crl-ref'
@@ -11,8 +11,9 @@ import {
   authorEdit, DurableEffectStore, LedgerEffectDispatcher, ledgerFact, ledgerProgramSeal, type EffectSnapshot,
 } from '@chronolog-ledger/runtime'
 import {
-  alice, bob, carolEnvironment, cash, draftPurchase, escrowIntent, funded, ledgerOptions, logId,
-  outputRef, quorum, release, runEscrowDemo, signCheckpoint, signedFact, sync, usd, workspaceWithAuthority,
+  alice, AnchorBoard, anchorAndSync, bob, carolEnvironment, cash, COLLAB_SLACK_MS, committee, draftPurchase,
+  escrowIntent, funded, ledgerOptions, logId, outputRef, owners, quorum, release, runEscrowDemo, signCheckpoint,
+  signedFact, sync, usd, workspaceWithAuthority,
 } from './escrow-demo.js'
 
 const context: LocalPolicyContext = {
@@ -56,17 +57,17 @@ describe('Sharpest Minimal Core', () => {
     expect(run.optionA).toBe('local-replay')
     expect(run.optionB).toBe('committee-attested')
     const env = carolEnvironment(run.registryQC)
-    expect(verifyCertifiedExport(run.replayExport, POLICY_BFT_PREFIX, env)).toMatchObject({
+    expect(verifyCertifiedExport(run.replayExport, POLICY_FINAL_PREFIX, env)).toMatchObject({
       ok: false, code: 'export:unauthenticated_execution_root',
     })
-    expect(verifyCertifiedExport(run.attestedExport, POLICY_BFT_PREFIX, env).ok).toBe(false)
-    expect(verifyCertifiedExport(run.forged, POLICY_BFT_COMMITTEE_ATTESTED, env)).toMatchObject({
+    expect(verifyCertifiedExport(run.attestedExport, POLICY_FINAL_PREFIX, env).ok).toBe(false)
+    expect(verifyCertifiedExport(run.forged, POLICY_COMMITTEE_ATTESTED, env)).toMatchObject({
       ok: false, code: 'export:unauthenticated_execution_root',
     })
-    expect(verifyCertifiedExport(run.forged, POLICY_BFT_PREFIX, carolEnvironment(run.registryQC, run.history)).ok).toBe(false)
+    expect(verifyCertifiedExport(run.forged, POLICY_FINAL_PREFIX, carolEnvironment(run.registryQC, run.history)).ok).toBe(false)
     const tampered = structuredClone(run.attestedExport)
     tampered.opening.stateProof.valueBytes!.fill(0)
-    expect(verifyCertifiedExport(tampered, POLICY_BFT_COMMITTEE_ATTESTED, env).ok).toBe(false)
+    expect(verifyCertifiedExport(tampered, POLICY_COMMITTEE_ATTESTED, env).ok).toBe(false)
   })
 
   it('EV-12 keeps branded evidence, subjects and policies independent across domains', () => {
@@ -78,12 +79,12 @@ describe('Sharpest Minimal Core', () => {
     expect(view.satisfiesDomain('collab', POLICY_COLLAB_CONVERGED).status).toBe('accepted')
     expect(view.satisfiesDomain('collab', POLICY_SETTLED_EFFECT).status).toBe('rejected')
     expect(view.satisfiesDomain('escrow', POLICY_SETTLED_EFFECT).status).toBe('accepted')
-    expect(view.satisfiesDomain('escrow', POLICY_BFT_PREFIX).status).toBe('accepted')
+    expect(view.satisfiesDomain('escrow', POLICY_FINAL_PREFIX).status).toBe('accepted')
     expect(view.satisfiesDomain('collab', POLICY_DRAFT_LOCAL, context).status).toBe('rejected')
     const claim = view.evidenceForDomain('escrow')!
     expect(isVerifiedClaim(claim)).toBe(true)
     expect(claim.verifiedDependencies.get('authority')?.claim?.bundle.subject.domainId).toBe('authority')
-    expect(view.evidenceForDomain('collab')!.verifiedOrdering.stability).toBe('provisional')
+    expect(view.evidenceForDomain('collab')!.verifiedOrdering.stability).toBe('prefix')
     claim.bundle.subject.authorityRoot.fill(0)
     expect(evaluateLocalAcceptancePolicy(POLICY_SETTLED_EFFECT, claim, context).status).toBe('accepted')
     expect(evaluateLocalAcceptancePolicy(POLICY_SETTLED_EFFECT, structuredClone(claim), context).status).toBe('rejected')
@@ -104,20 +105,62 @@ describe('Sharpest Minimal Core', () => {
     expect(f.workspace.authorityAt(2n)).toBeUndefined()
   })
 
-  it('orders ties by fact ID alone, deduplicates edits and enforces authored closure', () => {
-    const { workspace, cut } = workspaceWithAuthority()
-    const peer = workspaceWithAuthority().workspace
+  it('orders ties by fact ID alone, deduplicates edits and refuses late edits under owner anchors', () => {
+    const board = new AnchorBoard()
+    const { workspace, cut } = workspaceWithAuthority(quorum, true, undefined, board)
+    const peer = workspaceWithAuthority(quorum, true, undefined, board).workspace
     const facts = [alice, bob, alice].map((p, i) => authorEdit(logId, 'collab', p, 110n, utf8(String(i))))
-    sync(workspace, cut, [...facts, facts[1]!], 200n, 115n)
-    sync(peer, cut, [...facts].reverse(), 200n)
+    board.anchor(facts, 200n)
+    sync(workspace, cut, [...facts, facts[1]!])
+    sync(peer, cut, [...facts].reverse())
     const view = workspace.readView()
+    expect(workspace.finalThroughMs('collab')).toBe(190n)
     expect(view.domainStateRoot('collab')).toEqual(peer.readView().domainStateRoot('collab'))
     const ordered = facts.sort((a, b) => compareBytes(a.factId, b.factId))
     expect(view.document('collab')).toEqual(encodeLedgerCbor(toCbor(ordered.map(f => f.payload))))
+    // Authored at 115 but first listed at 210, after both owners' windows closed: refused as late.
     const late = authorEdit(logId, 'collab', alice, 115n, utf8('late'))
-    expect(() => sync(workspace, cut, [late], 210n, 115n)).toThrow('AUTHORED_HORIZON_CLOSED')
-    expect(() => sync(workspace, cut, [], 220n)).toThrow('AUTHORED_HORIZON_REGRESSION')
-    expect(workspace.readView().domainStateRoot('collab')).toEqual(view.domainStateRoot('collab'))
+    expect(anchorAndSync(workspace, cut, [late], 210n)).not.toBeNull()
+    expect(workspace.editStatus('collab', late.factId)).toBe('refused')
+    expect(workspace.readView().document('collab')).toEqual(view.document('collab'))
+    // A peer handing over truncated chains would move the cut back; the replica refuses.
+    const truncated = board.statements().map(chain => chain.slice(0, 1))
+    expect(() => sync(workspace, cut, [], truncated)).toThrow('FINAL_CUT_REGRESSION')
+    expect(workspace.finalThroughMs('collab')).toBe(200n)
+  })
+
+  it('needs every owner the policy names; a forged or foreign anchor is rejected', () => {
+    const board = new AnchorBoard()
+    const { workspace, cut } = workspaceWithAuthority(quorum, true, undefined, board)
+    const edit = authorEdit(logId, 'collab', bob, 120n, utf8('Bob alone'))
+    board.anchor([edit], 140n, [owners[0]!])
+    sync(workspace, cut, [edit])
+    expect(workspace.editStatus('collab', edit.factId)).toBe('undecided')
+    expect(workspace.finalThroughMs('collab')).toBe(119n)
+    expect(workspace.readView().document('collab')).toEqual(encodeLedgerCbor(toCbor([])))
+    const forged = board.statements().map(chain => chain.map(st => ({ ...st, atMs: st.atMs + 1 })))
+    expect(() => sync(workspace, cut, [], forged)).toThrow('anchor:invalid')
+    const outsider = new AnchorBoard()
+    outsider.anchor([edit], 140n, [committee.members[0]!.pubKey])
+    expect(() => sync(workspace, cut, [], outsider.statements())).toThrow('anchor:unknown_signer')
+    board.anchor([edit], 141n, [owners[1]!])
+    expect(sync(workspace, cut, [edit])).not.toBeNull()
+    expect(workspace.editStatus('collab', edit.factId)).toBe('accepted')
+  })
+
+  it('runs the same domain under a notary policy, where the notary is just one signer', () => {
+    const host = committee.members[0]!.pubKey
+    const board = new AnchorBoard()
+    const { workspace, cut } = workspaceWithAuthority(quorum, true, undefined, board, notaryAnchorPolicy(toHex(host), COLLAB_SLACK_MS))
+    const edit = authorEdit(logId, 'collab', alice, 120n, utf8('notarized'))
+    board.anchor([edit], 140n)
+    expect(() => sync(workspace, cut, [edit])).toThrow('anchor:unknown_signer')
+    const hostBoard = new AnchorBoard()
+    hostBoard.anchor([edit], 140n, [host])
+    expect(sync(workspace, cut, [edit], hostBoard.statements())).not.toBeNull()
+    expect(workspace.editStatus('collab', edit.factId)).toBe('accepted')
+    expect(workspace.readView().evidenceForDomain('collab')?.verifiedOrdering.faultModel)
+      .toMatchObject({ kind: 'anchor-quorum', policy: 'notary', quorumWeight: 1n, totalWeight: 1n })
   })
 
   it('authenticates immutable authority heights, revocation and stale links', () => {
@@ -138,7 +181,7 @@ describe('Sharpest Minimal Core', () => {
     const batch = workspace.prepareBatch('escrow', [signedFact(body, agreement)], 300n, second)
     expect(workspace.foldBatch(batch, quorum).outcomes[0]?.code).toBe('auth:revoked')
     expect(() => settle(f, [], 301n)).toThrow('STATEMENT_AUTHORITY_REGRESSION')
-    expect(old.satisfiesDomain('escrow', POLICY_BFT_PREFIX).status).toBe('accepted')
+    expect(old.satisfiesDomain('escrow', POLICY_FINAL_PREFIX).status).toBe('accepted')
   })
 })
 
@@ -274,8 +317,8 @@ describe('checkpoint, certification and delivery boundaries', () => {
       kind: 'checkpoint-trusted', checkpointHeight: 1n, tailFactsReplayed: 1n,
     })
     expect(view.satisfiesDomain('escrow', POLICY_SETTLED_EFFECT).status).toBe('accepted')
-    expect(view.satisfiesDomain('escrow', POLICY_BFT_CHECKPOINT_TRUSTED).status).toBe('accepted')
-    expect(view.satisfiesDomain('escrow', POLICY_BFT_PREFIX).status).toBe('rejected')
+    expect(view.satisfiesDomain('escrow', POLICY_FINAL_CHECKPOINT_TRUSTED).status).toBe('accepted')
+    expect(view.satisfiesDomain('escrow', POLICY_FINAL_PREFIX).status).toBe('rejected')
     expect(view.satisfiesDomain('escrow', POLICY_PARANOID_REPLAY).status).toBe('rejected')
     expect(() => workspace.replayFromGenesis('escrow')).toThrow('HISTORY_UNAVAILABLE')
     const handler = vi.fn()

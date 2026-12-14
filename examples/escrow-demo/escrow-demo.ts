@@ -3,11 +3,11 @@ import { pathToFileURL } from 'node:url'
 import {
   agreementDigest, asRecord, bytesToU256, compareBytes, decodeLedgerCbor, decodeOutboxRecord,
   encodeEscrowDatum, encodeEscrowRedeemer, encodeLedgerCbor, equalBytes, expectTag, freshObjectId, nil,
-  POLICY_BFT_COMMITTEE_ATTESTED, POLICY_BFT_PREFIX, principalId, resourceId, sha256, sigPayload, toCbor,
+  POLICY_COMMITTEE_ATTESTED, POLICY_FINAL_PREFIX, principalId, resourceId, sha256, sigPayload, toCbor,
   mldsa65PublicKeyFromSeedSync, signMLDSA65Sync, toHex, txId, utf8, verifyCertifiedExport, verifyMLDSA65Sync, type BilateralAgreementCore, type Bytes32, type CertifiedExport,
   type CommitteeConfig, type EscrowRedeemer, type ExportEnvironment, type IntentBody, type ObjectRef,
   type ProposedObject, type SignedBilateralAgreement, type VerifiedAuthorityCut, type VerifiedFact,
-  type VerifiedNotaryCut,
+  anchorStatementHash, anchorStatementPreimage, ownersAnchorPolicy, type AnchorPolicy, type AnchorStatement,
 } from '@chronolog-ledger/core'
 import { ESCROW_V1_REF } from '@chronolog-ledger/crl-ref'
 import {
@@ -73,37 +73,86 @@ export function ledgerOptions(coins = 1): LedgerOptions {
 }
 
 export const registry = { height: 1n, effectiveTimeMs: 100n, register: [aliceKey, bobKey] }
-export function workspaceWithAuthority(certificate: Uint8Array | QuorumSigner = quorum, sealed = true, clock?: () => bigint) {
+/**
+ * Trust model of the collaborative domain: finality comes from the owners named in its genesis
+ * (Alice and Bob, both required), who publish hash-chained anchor statements. Peers gossip the
+ * statements; no notary, sequencer or service decides anything. A notary or committee is just
+ * another `AnchorPolicy` here.
+ */
+export const COLLAB_SLACK_MS = 10
+export const collabPolicy: AnchorPolicy = ownersAnchorPolicy([toHex(aliceKey), toHex(bobKey)], 'all', COLLAB_SLACK_MS)
+export const owners = [aliceKey, bobKey]
+
+/** The anchor statements policy signers have published for one domain, as their peers see them. */
+export class AnchorBoard {
+  private readonly chains = new Map<string, AnchorStatement[]>()
+  constructor(readonly domain = 'collab') {}
+  /** Each signer lists the edits it has not listed yet, in a statement dated `atMs` (never earlier than its last). */
+  anchor(edits: readonly VerifiedFact[], atMs: bigint, signers: readonly Uint8Array[] = owners) {
+    for (const publicKey of signers) {
+      const signer = toHex(publicKey)
+      const chain = this.chains.get(signer) ?? []
+      const listed = new Set(chain.flatMap(st => st.covers.map(c => c[0])))
+      const covers = [...new Map(edits.map(e => [toHex(e.factId), Number(e.authorTime)] as const)).entries()]
+        .filter(([id]) => !listed.has(id)).sort(([a], [b]) => (a < b ? -1 : 1))
+      const tip = chain.at(-1)
+      if (tip && !covers.length && tip.atMs >= Number(atMs)) continue
+      const body = { logId: toHex(logId), domain: this.domain, signer, seq: chain.length,
+        prev: tip ? anchorStatementHash(tip) : null, atMs: Math.max(Number(atMs), tip?.atMs ?? 0), covers }
+      chain.push({ v: 1, ...body, signature: sign(publicKey, anchorStatementPreimage(body)) })
+      this.chains.set(signer, chain)
+    }
+  }
+  statements(): AnchorStatement[][] { return [...this.chains.values()].map(c => [...c]) }
+}
+
+const replicas = new WeakMap<LedgerWorkspaceSession, { board: AnchorBoard; edits: VerifiedFact[] }>()
+export const boardOf = (workspace: LedgerWorkspaceSession) => replicas.get(workspace)!.board
+
+export function workspaceWithAuthority(certificate: Uint8Array | QuorumSigner = quorum, sealed = true, clock?: () => bigint,
+    board = new AnchorBoard(), policy: AnchorPolicy = collabPolicy) {
   const workspace = new LedgerWorkspaceSession({ logId, authorityCommittee: committee, verifySignature, clock })
   const sealPrograms = sealed ? [ledgerProgramSeal(ledgerOptions())] : []
   const cut = workspace.advanceAuthority({ ...registry, sealPrograms }, certificate)
-  workspace.addCollaborativeDomain('collab')
+  workspace.addCollaborativeDomain('collab', policy)
+  replicas.set(workspace, { board, edits: [] })
   return { workspace, cut }
 }
 
+/** The replica receives `edits` from peers and folds whatever the owners' anchors have made final. */
 export function sync(workspace: LedgerWorkspaceSession, authorityCut: VerifiedAuthorityCut,
-    orderedFacts: readonly VerifiedFact[], receiptWatermarkMs: bigint, authoredThroughMs: bigint | null = null) {
-  const prior = workspace.readView().inputFrontier('collab')
-  const predecessorHash = prior?.kind === 'notary-cut' ? prior.statementHash : null
-  const statementHash = sha256(encodeLedgerCbor(toCbor([predecessorHash, receiptWatermarkMs,
-    authoredThroughMs, orderedFacts.map(f => f.factId)])))
-  const cut: VerifiedNotaryCut = { kind: 'notary-cut', domainId: 'collab', logId, notaryId: alice,
-    authorityCut, dependencies: {}, orderedFacts, statementHash, predecessorHash, receiptWatermarkMs, authoredThroughMs }
-  workspace.foldNotaryCut(cut)
+    edits: readonly VerifiedFact[], anchors?: AnchorStatement[][]) {
+  const replica = replicas.get(workspace)!
+  const held = [...replica.edits, ...edits]
+  const result = workspace.foldFinalPrefix('collab', { edits: held, anchors: anchors ?? replica.board.statements(), authorityCut })
+  replica.edits = held
+  return result
+}
+
+/** The owners anchor `edits` at `atMs` and the replica folds them: the usual path after peers exchange edits. */
+export function anchorAndSync(workspace: LedgerWorkspaceSession, authorityCut: VerifiedAuthorityCut,
+    edits: readonly VerifiedFact[], atMs: bigint) {
+  boardOf(workspace).anchor(edits, atMs)
+  return sync(workspace, authorityCut, edits)
 }
 
 export function draftPurchase(sealed = true) {
-  const { workspace, cut } = workspaceWithAuthority(quorum, sealed)
-  const peer = workspaceWithAuthority(quorum, sealed).workspace
+  const board = new AnchorBoard()
+  const { workspace, cut } = workspaceWithAuthority(quorum, sealed, undefined, board)
+  const peer = workspaceWithAuthority(quorum, sealed, undefined, board).workspace
   const a = authorEdit(logId, 'collab', alice, 120n, utf8('Purchase one desk for 100 TEST_USD.'))
   const b = authorEdit(logId, 'collab', bob, 120n, utf8('Delivery included.'))
+  // Each draft shows at once, provisionally; nobody waits for finality.
   const aliceDraft = workspace.previewEdits('collab', [a], 130n, cut)
   const bobDraft = peer.previewEdits('collab', [b], 130n, cut)
   ensure(!equalBytes(aliceDraft, bobDraft), 'expected independent drafts')
-  sync(workspace, cut, [a], 140n)
-  sync(workspace, cut, [b], 150n)
-  sync(peer, cut, [b], 140n)
-  sync(peer, cut, [a], 150n)
+  // Both owners anchor both edits. A replica missing a listed edit cannot pass it.
+  board.anchor([a, b], 140n)
+  sync(workspace, cut, [a])
+  ensure(workspace.finalThroughMs('collab') === 119n, 'a listed edit the replica lacks must block the cut')
+  sync(workspace, cut, [b])
+  sync(peer, cut, [b])
+  sync(peer, cut, [a])
   const original = workspace.readView()
   ensure(equalBytes(original.domainStateRoot('collab'), peer.readView().domainStateRoot('collab')), 'different roots')
   const documentDigest = original.documentDigest('collab')
@@ -212,7 +261,7 @@ export function forgedRoot(obj: CertifiedExport, workspace: Pick<LedgerWorkspace
 export async function runEscrowDemo(branch: 'Release' | 'Refund' = 'Release') {
   const { workspace, cut, agreement, escrow } = funded()
   const before = workspace.readView()
-  sync(workspace, cut, [authorEdit(logId, 'collab', bob, 105n, utf8('Please deliver on Friday.'))], 250n)
+  anchorAndSync(workspace, cut, [authorEdit(logId, 'collab', bob, 230n, utf8('Please deliver on Friday.'))], 250n)
   const after = workspace.readView()
   ensure(!equalBytes(agreement.core.documentDigest, after.documentDigest('collab')), 'late edit lost')
   ensure(equalBytes(before.domainStateRoot('escrow'), after.domainStateRoot('escrow')) &&
@@ -243,13 +292,13 @@ export async function runEscrowDemo(branch: 'Release' | 'Refund' = 'Release') {
   const replayExport = view.exportCertifiedOutbox('escrow', effect.effectId)
   const attestedExport = view.exportCertifiedOutbox('escrow', effect.effectId, { executionQC: quorum })
   const replayEnv = carolEnvironment(registryQC, history), committeeEnv = carolEnvironment(registryQC)
-  const optionA = verifyCertifiedExport(replayExport, POLICY_BFT_PREFIX, replayEnv)
-  const optionB = verifyCertifiedExport(attestedExport, POLICY_BFT_COMMITTEE_ATTESTED, committeeEnv)
+  const optionA = verifyCertifiedExport(replayExport, POLICY_FINAL_PREFIX, replayEnv)
+  const optionB = verifyCertifiedExport(attestedExport, POLICY_COMMITTEE_ATTESTED, committeeEnv)
   if (!optionA.ok) throw new Error(optionA.code)
   if (!optionB.ok) throw new Error(optionB.code)
   const forged = forgedRoot(attestedExport, workspace)
-  ensure(!verifyCertifiedExport(forged, POLICY_BFT_PREFIX, replayEnv).ok &&
-    !verifyCertifiedExport(forged, POLICY_BFT_COMMITTEE_ATTESTED, committeeEnv).ok, 'accepted forged root')
+  ensure(!verifyCertifiedExport(forged, POLICY_FINAL_PREFIX, replayEnv).ok &&
+    !verifyCertifiedExport(forged, POLICY_COMMITTEE_ATTESTED, committeeEnv).ok, 'accepted forged root')
   return { before, after, agreement, escrow, view, restored, effect, delivered, registryQC, replayExport,
     attestedExport, forged, history, optionA: optionA.computation, optionB: optionB.computation }
 }

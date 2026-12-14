@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
   computationBinding, domainStateRoot, encodeClaimBundle, encodeLedgerCbor, equalBytes,
-  evaluateClosedAdmissionPolicy, POLICY_BFT_PREFIX, principalId, sha256, toCbor, verifyCertifiedExport, verifyMLDSA65Sync,
+  evaluateClosedAdmissionPolicy, POLICY_FINAL_PREFIX, principalId, sha256, toCbor, verifyCertifiedExport, verifyMLDSA65Sync,
   type CertifiedExport, type ClaimBundle, type ClosedPolicyContext, type ExportEnvironment, type ProofReceipt,
   type ProofSoundnessModel,
 } from '@chronolog-ledger/core'
@@ -89,7 +89,7 @@ function proofFixture(simulatedSoundness: ProofSoundnessModel = 'transparent-pq-
 }
 
 describe('Phase 5 A — one-step validity evidence (test-only soundness profiles)', () => {
-  it('accepts a WASM escrow_v1 Release and its exact export under POLICY_BFT_PREFIX without escrow history', () => {
+  it('accepts a WASM escrow_v1 Release and its exact export under POLICY_FINAL_PREFIX without escrow history', () => {
     const { registry, backend, pins, witness, obj, bundle, receipt, env, policyContext } = proofFixture()
     expect(backend.prove(witness)).toEqual(receipt)
     const verified = registry.verifyValidityProofExecution(bundle, receipt, pins)
@@ -99,19 +99,19 @@ describe('Phase 5 A — one-step validity evidence (test-only soundness profiles
     expect(verified.fact).toEqual({ kind: 'validity-proven', ...pins.expected, binding: computationBinding(bundle),
       publicJournalDigest: receipt.publicJournalDigest, receiptDigest: receipt.receiptDigest })
     expect(env.replay).toBeUndefined()
-    const result = verifyCertifiedExport(obj, POLICY_BFT_PREFIX, env)
+    const result = verifyCertifiedExport(obj, POLICY_FINAL_PREFIX, env)
     if (!result.ok || 'localObservations' in result.claim) throw new Error('closed proof verification failed')
     expect(result.computation).toBe('validity-proven')
     expect([...result.claim.computationFacts]).toEqual([verified.fact])
-    expect(evaluateClosedAdmissionPolicy(POLICY_BFT_PREFIX, result.claim, policyContext).status).toBe('accepted')
+    expect(evaluateClosedAdmissionPolicy(POLICY_FINAL_PREFIX, result.claim, policyContext).status).toBe('accepted')
     const ledger = ledgerOptions()
     const genesis = { ledger, authority: { committee, update: { ...authorityUpdate, sealPrograms: [ledgerProgramSeal(ledger)] } } }
-    const offline = verifyCarolOffline(obj, POLICY_BFT_PREFIX, genesis, {
+    const offline = verifyCarolOffline(obj, POLICY_FINAL_PREFIX, genesis, {
       verifySignature: verifyMLDSA65Sync, validityProof: { ...pins, registry, verifyRetention: env.verifyRetention },
     })
     expect(offline.ok && offline.computation).toBe('validity-proven')
-    expect(verifyCertifiedExport(obj, POLICY_BFT_PREFIX, { ...env, verifyRetention: undefined }).ok).toBe(false)
-    expect(verifyCertifiedExport(obj, POLICY_BFT_PREFIX, { ...env, verifyValidityProof: undefined }).ok).toBe(false)
+    expect(verifyCertifiedExport(obj, POLICY_FINAL_PREFIX, { ...env, verifyRetention: undefined }).ok).toBe(false)
+    expect(verifyCertifiedExport(obj, POLICY_FINAL_PREFIX, { ...env, verifyValidityProof: undefined }).ok).toBe(false)
   })
 
   it('EV-13 rejects different executions, outputs, programs, parameters, dependencies and pre-states', () => {
@@ -176,10 +176,10 @@ describe('Phase 5 A — one-step validity evidence (test-only soundness profiles
       expect(verified.ok && verified.fact.soundnessModel).toBe(simulated)
       const inspected = verifyCertifiedExport(obj, { kind: 'requireComputation', allowed: ['validity-proven'] }, env)
       if (!inspected.ok || 'localObservations' in inspected.claim) throw new Error('proof failed before policy gate')
-      const verdict = evaluateClosedAdmissionPolicy(POLICY_BFT_PREFIX, inspected.claim, policyContext)
+      const verdict = evaluateClosedAdmissionPolicy(POLICY_FINAL_PREFIX, inspected.claim, policyContext)
       expect(verdict.status).toBe('rejected')
       expect(verdict.unmetObligations.map(x => x.code)).toContain('PROOF_SOUNDNESS_INSUFFICIENT')
-      expect(verifyCertifiedExport(obj, POLICY_BFT_PREFIX, env)).toEqual({ ok: false, code: 'export:policy_rejected' })
+      expect(verifyCertifiedExport(obj, POLICY_FINAL_PREFIX, env)).toEqual({ ok: false, code: 'export:policy_rejected' })
     })
 
   it('rejects tampering even if the sender recomputes the receipt hash and replaces the certificate bytes', () => {

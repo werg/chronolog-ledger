@@ -2,7 +2,7 @@ import {
   computationBinding, encodeClaimBundle, encodeLedgerCbor, inputFrontierHash, sha256,
   type AvailabilityClaim, type Bytes32, type CertifiedFrontier, type ClaimBundle,
   type ClosedVerifiedClaim, type ComputationFact, type DependencySlot, type ExecutionFrontier,
-  type FinalityFaultModel, type InputCertification, type NotaryCutInput, type SettlementBatchInput,
+  type FinalityFaultModel, type InputCertification, type FinalPrefixInput, type SettlementBatchInput,
   type VerifiedClaim, type VerifiedDependency,
 } from '@chronolog-ledger/core'
 import { localHandle } from '../../core/src/local-claim.js'
@@ -23,7 +23,7 @@ export interface CheckpointBasis {
 }
 
 interface ClaimInput extends DomainBinding {
-  coverage: SettlementBatchInput | NotaryCutInput
+  coverage: SettlementBatchInput | FinalPrefixInput
   execution: ExecutionFrontier
   inputCert: InputCertification
   faultModel: FinalityFaultModel
@@ -102,8 +102,9 @@ export function domainClaim(input: ClaimInput): VerifiedClaim {
     verifiedOrdering: {
       mode: f.orderingMode, faultModel: input.faultModel, contractHash, epoch, height: settled ? f.height : null,
       authorityHeight, authorityRoot, statementHash: f.statementHash, recoveryFence: 0n,
-      protectCertifiedPrefix: settled, closedEnvironment: f.closedEnvironment,
-      stability: settled ? 'prefix' : 'provisional', halted: !!input.halted,
+      // Both a settled batch and an anchor-final prefix are final: their prefix never moves back.
+      protectCertifiedPrefix: true, closedEnvironment: f.closedEnvironment,
+      stability: 'prefix', halted: !!input.halted,
       ...(input.halted && { haltReason: 'equivocation' as const }),
     },
     localObservations: {

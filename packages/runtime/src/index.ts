@@ -1,6 +1,6 @@
 export * from './workspace.js'
 export * from './effects.js'
-export { authorEdit, documentBytes } from './collaboration.js'
+export { authorEdit, documentBytes, type AnchoredEdits } from './collaboration.js'
 export { cutOf, type AuthorityUpdate, type ProgramSeal } from './authority.js'
 export {
   encodeQuorumCertificate, ledgerFact, ledgerFactId, verifyLedgerFact,
