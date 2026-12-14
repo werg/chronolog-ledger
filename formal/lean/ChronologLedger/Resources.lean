@@ -684,7 +684,7 @@ structure PredicateDecision where
 
 abbrev PredicateInterpreter := Frozen → Digest32 → TargetedRedeemer → PredicateDecision
 
-private def checkTargets (required : List (PredicateTarget × Digest32)) (rs : List TargetedRedeemer) :
+def checkTargets (required : List (PredicateTarget × Digest32)) (rs : List TargetedRedeemer) :
     Result Unit := do
   let targets := rs.map (·.target)
   let wanted := required.map Prod.fst

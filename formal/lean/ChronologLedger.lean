@@ -8,4 +8,6 @@ import ChronologLedger.CrlEval
 import ChronologLedger.EscrowV1
 import ChronologLedger.SettlementQc
 import ChronologLedger.Conservation
+import ChronologLedger.EscrowLedger
+import ChronologLedger.WeightedQuorum
 import ChronologLedger.Theorems

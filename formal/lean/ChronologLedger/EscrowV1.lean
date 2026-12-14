@@ -113,7 +113,7 @@ private def deltaView (d : ResourceDelta) : Val := fields [
   ("direction", variantVal (if d.direction == .mint then "Mint" else "Burn") unitVal),
   ("resourceId", .bytes d.entry.resourceId)]
 
-private def parseDatum (v : Val) : Option EscrowDatum := do
+def parseDatum (v : Val) : Option EscrowDatum := do
   guard (conforms escrowDatumTy v)
   let .bytes digest ← v.field? "agreementDigest" | none
   let .bytes buyer ← v.field? "buyer" | none
@@ -126,7 +126,7 @@ private def parseDatum (v : Val) : Option EscrowDatum := do
     | _ => none
   return ⟨digest, buyer, seller, arb, res, ← bytesToU256 amt, deadline⟩
 
-private def parseAction (v : Val) : Option EscrowRedeemer := do
+def parseAction (v : Val) : Option EscrowRedeemer := do
   guard (conforms escrowRedeemerTy v)
   match v with
   | .array [.text "Init", _] => return .init
@@ -136,7 +136,7 @@ private def parseAction (v : Val) : Option EscrowRedeemer := do
     return .release b
   | _ => none
 
-private def contextFor (f : Frozen) (r : TargetedRedeemer) :
+def contextFor (f : Frozen) (r : TargetedRedeemer) :
     Result (TransitionContext × EscrowDatum × EscrowRedeemer × ObjectId) := do
   let (target, obj) ← match r.target with
     | .input i => pure (variantVal "Input" (.uint i), f.inputs[i]?)
