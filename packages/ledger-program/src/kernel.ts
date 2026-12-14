@@ -88,10 +88,16 @@ export interface BatchContext extends KernelConfig, FactAttachments {
 }
 
 /**
- * The text a ledger signer signs: the lowercase hex of the 32-byte digest. Chronolog's reducer
- * sandbox hands `chronolog:crypto` text messages, not bytes.
- * TODO(upstream: chronolog:crypto verifyMLDSA65 over Uint8Array messages; QuickJS dump turns a
- * Uint8Array into an object). Then sign the digest bytes again.
+ * The one place the ledger's signature preimage is defined. A required signer signs the UTF-8 bytes
+ * of `signedMessage(sigPayload(logId, domainId, txId))`, and each agreement party the UTF-8 bytes of
+ * `signedMessage(agreementDigest)`: the 64-character lowercase hex text of the 32-byte digest, with no
+ * prefix (ML-DSA-65 under Chronolog's `chronolog/ML-DSA-65/v1` context, as `chronolog:crypto` verifies).
+ * The digests themselves (sigPayload, agreementDigest) are unchanged; only the bytes signed over them
+ * are their hex text instead of the raw 32 bytes. Lean and the golden vectors pin the digests, which
+ * did not change; the Lean-parity fixtures sign raw digest bytes with a SHA-256 test double and verify
+ * through `fromHex(message)`, stated where they do it.
+ * TODO(upstream: chronolog:crypto verifyMLDSA65 over Uint8Array messages; QuickJS's dump turns a
+ * Uint8Array into an object). Then sign the raw digest bytes again: a deliberate preimage change.
  */
 export const signedMessage = (digest: Uint8Array) => toHex(digest)
 /** Read a live object; a consuming read refuses one already consumed. */

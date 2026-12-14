@@ -22,6 +22,8 @@ export interface BundleOptions {
  * the first `reduce` or kernel query. Another program's `ctx.query` (the effects program reading an
  * intention) loads this module on a nested QuickJS stack of 8 KiB, too small to evaluate the
  * kernel's module initialisers; the `intention` query needs none of them.
+ * TODO(upstream: run a nested ctx.query with the caller's QuickJS stack budget; then bundle the
+ * kernel as an ordinary ES module).
  */
 export async function bundleLedgerReducer(options: BundleOptions = {}): Promise<string> {
   const shim = here('./sandbox-shim.ts')

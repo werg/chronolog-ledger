@@ -37,7 +37,11 @@ export interface LedgerProgramConfig {
   readonly maxFuel: string
   readonly revokedPrincipals: readonly string[]
   readonly revokedCaps: readonly string[]
-  /** Scope capabilities CRL predicates see (`ctxCaps`): `[principal id hex, tag]`. */
+  /**
+   * Scope capabilities CRL predicates see (`ctxCaps`): `[principal id hex, tag]`.
+   * TODO(upstream: scope capabilities in Chronolog authority readable through ctx.can; then derive
+   * ctxCaps from the authority instead of the binding config).
+   */
   readonly caps: readonly (readonly [string, string])[]
 }
 export const LEDGER_PROGRAM_FORMAT = 'chronolog-ledger-program/v1'

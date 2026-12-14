@@ -7,29 +7,25 @@ import {
   txId, U256_MAX, U64_MAX, type ObjectRef, type TransitionIntent,
 } from '@chronolog-ledger/core'
 import {
-  escrow_v1, executeTransition, materializeOutputs, predicateContext, evalProgram, staticMaxSteps,
-  Bool, programRef, recordTy, variantTy, U64Ty, UnitTy, type BatchContext, type Expr, type LedgerState, type Program,
+  escrow_v1, evalProgram, staticMaxSteps, Bool, recordTy, variantTy, U64Ty, type Expr,
 } from '@chronolog-ledger/crl-ref'
 import {
+  executeTransition, materializeOutputs, predicateContext, readObject, type BatchContext, type LedgerState,
+} from '@chronolog-ledger/ledger-program'
+import {
   assertFloatFreeWasm, CRL_INTERPRETER_SHA256, CrlWasmInterpreter, encodeCrlProgram, encodeCrlRequest, encodeTransitionContext,
-  encodeTransitionWitness, generateTransitionWitness, loadDefaultCrlInterpreter, verifyStep,
-  type WasmEvaluation,
+  loadDefaultCrlInterpreter, type WasmEvaluation,
 } from '@chronolog-ledger/runtime'
 import {
-  ALICE, ALICE_REF, BOB, LOG_ID, USD, fixed, makeAgreement, makeAuthority, makeFoldConfig, makeFund, makeGenesis,
-  makeSpend, makeTransfer, signIntent,
+  ALICE, BOB, batchContext, fixed, makeAgreement, makeFund, makeGenesis, makeSpend,
 } from './ledger-fixtures.js'
 
 const artifact = new URL('../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)
 const binary = new Uint8Array(readFileSync(artifact))
 // The build must reproduce the committed digest; a self-computed pin would accept any binary.
 const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
-const agreement = makeAgreement(), authority = makeAuthority()
-const ctx: BatchContext = {
-  ...makeFoldConfig([authority]), authority, authorityCut: authority, height: 1n, batchIndex: 0,
-  factId: fixed(16), effectiveTimeMs: 200n, remainingStatementFuel: 120000n,
-  orderingMode: 'settled-sequence', agreements: [agreement],
-}
+const agreement = makeAgreement()
+const ctx: BatchContext = batchContext({ agreements: [agreement] })
 const next = { ...ctx, height: 2n, effectiveTimeMs: 300n, factId: fixed(17) }
 const init = makeFund(agreement)
 const fundedOutput = materializeOutputs(init.body)[0]!
@@ -41,7 +37,7 @@ const refund = makeSpend(escrowRef, { kind: 'Refund' }, { kind: 'ownedByPrincipa
 
 function invocation(state: LedgerState, intent: TransitionIntent, batch: BatchContext) {
   const b = intent.body, r = b.redeemersByTarget[0]!
-  const inputs = b.consumedInputs.map(ref => state.read(ref, true))
+  const inputs = b.consumedInputs.map(ref => readObject(state, ref, true))
   const view = predicateContext(b, batch, txId(b), inputs, materializeOutputs(b), [], [],
     r.target, escrow_v1, r.redeemer, true)
   return { view, redeemer: r.redeemer, limit: r.fuelLimit, program: escrow_v1 }
@@ -236,7 +232,7 @@ describe('Phase 3 interpreter', () => {
         body: test({ tag: 'eq', a: { tag: 'noneOf', innerTy: U64Ty },
           b: { tag: 'vecGet', vecE: { tag: 'var', idx: 0 }, idxE: small(U64_MAX) } }) },
       match({ tag: 'someOf', e: { tag: 'ctxAuthorityHeight' } },
-        test({ tag: 'eq', a: { tag: 'var', idx: 0 }, b: small(ctx.authorityCut.authorityHeight) })),
+        test({ tag: 'eq', a: { tag: 'var', idx: 0 }, b: small(ctx.authority.authorityHeight) })),
       test({ tag: 'eq', a: { tag: 'sha256', bytesE: { tag: 'ctxTxId' } },
         b: { tag: 'litBytes32', b: sha256(c.view.txId) } }),
       test({ tag: 'eq', a: { tag: 'vecLen', vecE: { tag: 'ctxCertifiedExports' } }, b: small(0n) }),
@@ -246,114 +242,5 @@ describe('Phase 3 interpreter', () => {
     c.view.caps = [[ALICE, fixed(3)], [BOB, fixed(4)]]
     const results = checkParity(bodies.map(body => ({ ...c, program: { ...escrow_v1, body } })))
     expect(results.map(r => r.ok)).toEqual(bodies.map((_, i) => i >= 5))
-  })
-})
-
-function compareStep(label: string, state: LedgerState, intent: TransitionIntent, batch: BatchContext) {
-  const root = state.domainStateRoot
-  const expected = executeTransition(state, intent, batch)
-  const w = generateTransitionWitness(state, intent, batch)
-  const size = encodeTransitionWitness(w).length
-  console.info(`${label} witness ${size} bytes`)
-  expect(state.domainStateRoot).toEqual(root)
-  for (const wasmInterpreter of [undefined, wasm]) {
-    const result = verifyStep(root, structuredClone(w), intent, { ...batch, wasmInterpreter })
-    if (!expected.ok) expect(result).toEqual({ ok: false, code: expected.code, stage: expected.stage })
-    else expect(result).toEqual({ ok: true, postDomainStateRoot: expected.state.domainStateRoot,
-      txId: expected.txId, effects: expected.effects, fuelUsed: expected.fuelUsed, witnessBytes: size })
-  }
-  return expected
-}
-
-describe('stateless ledger verification', () => {
-  it('preserves untouched leaves and coalesces successors across GV-07 and GV-08', () => {
-    const state = makeGenesis(agreement), transfer = makeTransfer()
-    const first = compareStep('GV-07', state, transfer, ctx)
-    if (!first.ok) throw new Error(first.code)
-    expect(compareStep('GV-08', first.state, transfer, next)).toMatchObject({ ok: false, code: 'object:already_consumed' })
-    const command = makeTransfer(true, 1n, fixed(42))
-    const accepted = compareStep('command', state, command, ctx)
-    if (!accepted.ok) throw new Error(accepted.code)
-    expect(compareStep('duplicate command', accepted.state, command, next)).toMatchObject({
-      ok: false, code: 'intent:duplicate_already_committed',
-    })
-  })
-
-  it('preserves syntax and conservation rejection stages from proven state', () => {
-    const state = makeGenesis(agreement)
-    const malformed = makeTransfer().body
-    malformed.proposedOutputs[1]!.identity = { kind: 'successor', inputIndex: 9 }
-    expect(compareStep('malformed successor', state, signIntent(malformed), ctx)).toMatchObject({
-      ok: false, code: 'intent:malformed_inputs', stage: 1,
-    })
-    const unknown = makeTransfer().body
-    unknown.proposedOutputs[0]!.resources[0]!.resourceId = fixed(77)
-    expect(compareStep('unknown resource', state, signIntent(unknown), ctx)).toMatchObject({
-      ok: false, code: 'conservation:unknown_resource', stage: 4,
-    })
-  })
-
-  it('recomputes heads, escrow state and outbox for GV-09 and GV-10', () => {
-    const first = compareStep('GV-09', makeGenesis(agreement), init, ctx)
-    if (!first.ok) throw new Error(first.code)
-    const second = compareStep('GV-10', first.state, payout, next)
-    expect(second.ok && second.effects[0]?.effectKind).toBe('escrow.released')
-    const body = structuredClone(payout.body)
-    body.redeemersByTarget[0]!.fuelLimit = 1n
-    expect(compareStep('exhausted', first.state, signIntent(body), next)).toMatchObject({
-      ok: false, stage: 5, code: 'predicate:fuel_exhausted',
-    })
-  })
-
-  it('replays a mint with a read-only capability and a closure-supplied policy program', () => {
-    const state = makeGenesis(agreement)
-    const cap = { objectId: fixed(88), version: 0n }
-    state.objects.set(toHex(cap.objectId), {
-      ...state.read(ALICE_REF, false), ...cap, resources: [],
-      capability: {
-        capId: fixed(89), spec: { kind: 'MintCap', resourceIds: [USD] },
-        quantitativeCap: null, delegationDepth: 0,
-        temporalBound: { validFromHeight: null, expiresAtHeight: null, expiresAtAuthorityHeight: null },
-        revocationAnchor: { authorityLogId: LOG_ID, revocationKey: fixed(90), minAuthorityHeight: 1n },
-      },
-    })
-    const policy: Program = {
-      version: 1, datumTy: UnitTy, redeemerTy: UnitTy,
-      body: { tag: 'ite', cond: { tag: 'eq', a: { tag: 'vecLen', vecE: { tag: 'ctxResourceDeltas' } },
-        b: { tag: 'litU64', n: 1n } }, thenE: { tag: 'accept' }, elseE: { tag: 'reject', code: 1 } },
-    }
-    const ref = programRef(policy)
-    state.definitions.get(toHex(USD))!.policyPredicateRef = ref
-    const body = makeTransfer().body
-    body.readOnlyRefs.push({ kind: 'object', objectRef: cap })
-    body.resourceDeltas.push({ resourceId: USD, direction: 'mint', fungibleAmount: 5n, authorizingCapRef: cap })
-    body.proposedOutputs[0]!.resources[0]!.fungibleAmount += 5n
-    body.declaredBounds.maxFuel = 50n
-    body.redeemersByTarget.push({ target: { kind: 'resourceDelta', index: 0 }, fuelLimit: 50n,
-      redeemer: encodeLedgerCbor(toCbor({ _unit: true })) })
-    const signed = signIntent(body)
-    const batch = { ...ctx, programs: new Map([[toHex(ref[1]), policy]]) }
-    const result = compareStep('mint', state, signed, batch)
-    if (!result.ok) throw new Error(result.code)
-    expect(result.state.supply.get(toHex(USD))!.circulating).toBe(105n)
-    const w = generateTransitionWitness(state, signed, batch)
-    expect(verifyStep(state.domainStateRoot, w, signed, { ...ctx, programs: undefined, wasmInterpreter: wasm }))
-      .toMatchObject({ ok: true, postDomainStateRoot: result.state.domainStateRoot })
-  })
-
-  it('fails closed on forged, missing, misbound and oversized proofs', () => {
-    const state = makeGenesis(agreement), root = state.domainStateRoot
-    const w = generateTransitionWitness(state, init, ctx)
-    expect(verifyStep(fixed(0), w, init, ctx)).toMatchObject({ ok: false, code: 'ERR_PRESTATE_HEADER_MISMATCH' })
-    expect(verifyStep(root, w, init, { ...ctx, maxWitnessBytes: encodeTransitionWitness(w).length - 1 }))
-      .toMatchObject({ ok: false, code: 'WITNESS_BUDGET_EXCEEDED' })
-    const tampered = structuredClone(w)
-    tampered.consumedInputs[0]!.objectProof.leaves[0]![1].fill(0)
-    for (const forged of [tampered, { ...w, definitions: [] }, { ...w, supply: [] },
-      { ...w, readOnlyObjects: [] }, { ...w, programs: [] }, { ...w, existingOutputs: [] },
-      { ...w, ledgerTopicProof: { ...w.ledgerTopicProof, domain: 'other' } },
-      { ...w, topicHeadProof: { ...w.topicHeadProof, key: fixed(1) } }]) {
-      expect(verifyStep(root, forged, init, ctx)).toMatchObject({ ok: false, stage: 0 })
-    }
   })
 })

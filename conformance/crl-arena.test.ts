@@ -2,14 +2,15 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { txId } from '@chronolog-ledger/core'
 import {
-  checkProgram, escrow_v1, evalProgram, materializeOutputs, MAX_ENCODED_PROGRAM_BYTES, ObjectView, predicateContext,
-  staticMaxSteps, U64Ty, UnitTy, variantTy, bytesTy, recordTy, vec, Bool,
-  type BatchContext, type Expr, type Program, type TransitionContext, type Val,
+  checkProgram, escrow_v1, evalProgram, MAX_ENCODED_PROGRAM_BYTES, ObjectView,
+  staticMaxSteps, UnitTy, variantTy, recordTy, Bool,
+  type Expr, type Program, type TransitionContext, type Val,
 } from '@chronolog-ledger/crl-ref'
+import { materializeOutputs, predicateContext, readObject } from '@chronolog-ledger/ledger-program'
 import {
   CRL_ARENA_EXHAUSTED, CRL_INTERPRETER_SHA256, CrlWasmInterpreter, encodeCrlRequest, encodeTransitionContext,
 } from '@chronolog-ledger/runtime'
-import { fixed, makeAgreement, makeAuthority, makeFoldConfig, makeFund, makeGenesis } from './ledger-fixtures.js'
+import { batchContext, fixed, makeAgreement, makeFund, makeGenesis } from './ledger-fixtures.js'
 
 /** The interpreter's fixed arena (crates/crl-interpreter/src/lib.rs CAPACITY). */
 const ARENA_BYTES = 2816 * 1024
@@ -17,15 +18,11 @@ const binary = new Uint8Array(readFileSync(new URL(
   '../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)))
 const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
 
-const agreement = makeAgreement(), authority = makeAuthority()
-const batch: BatchContext = {
-  ...makeFoldConfig([authority]), authority, authorityCut: authority, height: 1n, batchIndex: 0,
-  factId: fixed(16), effectiveTimeMs: 200n, remainingStatementFuel: 120000n,
-  orderingMode: 'settled-sequence', agreements: [agreement],
-}
+const agreement = makeAgreement()
+const batch = batchContext({ agreements: [agreement] })
 const init = makeFund(agreement), state = makeGenesis(agreement)
 const body = init.body, r = body.redeemersByTarget[0]!
-const small = predicateContext(body, batch, txId(body), body.consumedInputs.map(ref => state.read(ref, true)),
+const small = predicateContext(body, batch, txId(body), body.consumedInputs.map(ref => readObject(state, ref, true)),
   materializeOutputs(body), [], [], r.target, escrow_v1, r.redeemer, true)
 
 /** The GV-09 context with every collection at its maximum length and datums grown toward the 64 KiB limit. */

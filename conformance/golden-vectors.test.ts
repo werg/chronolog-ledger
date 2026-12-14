@@ -5,10 +5,9 @@ import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
   sha256,
-  compareBytes,
   toHex,
+  utf8,
   principalId,
-  resourceId,
   sigPayload,
   txId,
   committeeConfigHash,
@@ -20,48 +19,42 @@ import {
   executionFrontierHash,
   inputFrontierHash,
   domainStateRoot,
+  ledgerTopicDigest,
   exportId,
   exportPayloadDigest,
   verifySettlementQC,
   verifyCertifiedExport,
   POLICY_FINAL_PREFIX,
   POLICY_COMMITTEE_ATTESTED,
-  record,
+  StateTable,
   bytes,
   array,
   toCbor,
-  FoldInterruptedError,
-  type IntentBody,
-  type TransitionIntent,
   type ObjectRef,
   type OwnershipGuard,
-  type SignedBilateralAgreement,
   type CommitteeConfig,
   type SettlementQC,
-  type VerifiedFinalPrefix,
   type CertifiedExport,
   type DomainHeader,
   type ClaimBundle,
   type ClosedPolicyContext,
   type ClosedVerifiedClaim,
   type DependencySlot,
+  type ExecutionFrontier,
+  type SettlementBatchInput,
+  type CommittedAuthorityLink,
+  type VersionedObject,
 } from '@chronolog-ledger/core'
+import { escrow_v1, checkProgram, staticMaxSteps } from '@chronolog-ledger/crl-ref'
 import {
-  escrow_v1,
-  checkProgram,
-  staticMaxSteps,
-  DomainFoldEngine,
-  MultiDomainLog,
   executeTransition,
+  ledgerTables,
+  ledgerTopicState,
   materializeOutputs,
-  orderAuthoredFacts,
-  commitBatch,
-  checkpointDigest,
-  type SettlementBatch,
-  type SettlementFact,
-  type AuthoritySnapshot,
   type BatchContext,
-} from '@chronolog-ledger/crl-ref'
+  type LedgerState,
+  type TransitionResult,
+} from '@chronolog-ledger/ledger-program'
 import {
   fixed,
   key,
@@ -70,17 +63,18 @@ import {
   LOG_ID,
   CONTRACT_HASH,
   ALICE,
+  ALICE_REF,
   BOB,
   USD,
-  ALICE_REF,
   SHARED_ESCROW,
+  batchContext,
   makeAgreement,
   makeAuthority,
   makeGenesis,
-  makeFoldConfig,
   makeTransfer,
   makeFund,
   makeSpend,
+  signIntent,
 } from './ledger-fixtures.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -100,51 +94,17 @@ for (const row of runLeanOracle(['all-vectors'])) {
   leanVectors.set(row.id, row)
 }
 
-function makeFact(
-  intent: TransitionIntent,
-  authorTime: bigint,
-  agreements?: readonly SignedBilateralAgreement[],
-): SettlementFact {
-  const raw = encodeLedgerCbor(
-    array([encodeIntentBody(intent.body), array(intent.signatures.map(s => bytes(s)))]),
-  )
-  return {
-    factId: sha256(raw),
-    principalId: intent.body.requiredSigners[0]!,
-    authorTime,
-    payload: raw,
-    intent,
-    agreements,
-  }
+const outcome = (r: TransitionResult) => (r.ok ? 'accepted' : r.code)
+function accepted(r: TransitionResult): LedgerState {
+  if (!r.ok) throw new Error(r.code)
+  return r.state
 }
 
-function makeBatch(
-  height: bigint,
-  effectiveTimeMs: bigint,
-  predecessorHash: Uint8Array | null,
-  authorityCut: AuthoritySnapshot,
-  orderedFacts: SettlementFact[],
-  stmtSeed: number,
-): SettlementBatch {
-  return commitBatch({
-    kind: 'settlement-batch',
-    logId: LOG_ID,
-    domainId: 'escrow',
-    contractHash: CONTRACT_HASH,
-    epoch: 1n,
-    height,
-    statementHash: fixed(stmtSeed),
-    predecessorHash,
-    effectiveTimeMs,
-    authoredThroughMs: null,
-    authorityCut,
-    dependencies: {},
-    orderedFacts,
-    inputCommitment: fixed(0),
-  }) as SettlementBatch
-}
-
-describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () => {
+// Authored order (GV-03) is Chronolog's: a page log orders its facts and the ledger consumes that
+// order. GV-04, GV-05 (settled batches), GV-14, GV-15 (CAS interruption and resume of a batch fold),
+// GV-16 (collaborative domain) and GV-17 (ledger checkpoint) tested removed shapes; Chronolog's own
+// suites cover ordering, CAS and checkpoints. The oracle still prints them; nothing here reads them.
+describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
   it('SHA-256 matches Node crypto & Strict Ledger CBOR rejects floats/non-canonical encodings', () => {
     for (const msg of ['', 'abc', 'chronolog/principal/v1', 'a'.repeat(1000)]) {
       const b = new TextEncoder().encode(msg)
@@ -180,277 +140,105 @@ describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () 
     expect(outs.map(o => o.version.toString())).toEqual(lean.versions)
   })
 
-  it('GV-03: Authored order is (authorTime, factId) and matches Lean 4 bit-for-bit', () => {
-    const lean = leanVectors.get('GV-03')!
-    // The smaller principal authors the larger fact id, so a principal tie-break would invert the tie.
-    const [lo, hi] = [ALICE, BOB].sort(compareBytes)
-    const ordered = orderAuthoredFacts([
-      { factId: fixed(2), effectiveTimeMs: 100n, principalId: lo! },
-      { factId: fixed(1), effectiveTimeMs: 100n, principalId: hi! },
-      { factId: fixed(3), effectiveTimeMs: 50n, principalId: lo! },
-    ])
-    expect(ordered.map(f => toHex(f.factId))).toEqual([3, 1, 2].map(n => toHex(fixed(n))))
-    expect(ordered.map(f => toHex(f.factId))).toEqual(lean.order)
-  })
-
-  it('GV-04: Settled permutation executes exact committed order & rejects permuted batch', () => {
-    const lean = leanVectors.get('GV-04')!
-    const a = makeAgreement(500n)
-    const auth1 = makeAuthority(1n)
-    const fLater = makeFact(makeTransfer(false, 1n, fixed(91)), 500n)
-    const fEarlier = makeFact(makeTransfer(false, 1n, fixed(92)), 100n)
-    const batch = makeBatch(1n, 200n, null, auth1, [fLater, fEarlier], 22)
-
-    const engine = new DomainFoldEngine(makeGenesis(a), makeFoldConfig([auth1]))
-    const res = engine.foldBatch(batch)
-    expect(res.outcomes.map(o => (o.ok ? 'accepted' : o.code))).toEqual(lean.outcomes)
-
-    const badBatch: SettlementBatch = { ...batch, orderedFacts: [fEarlier, fLater] }
-    const engine2 = new DomainFoldEngine(makeGenesis(a), makeFoldConfig([auth1]))
-    expect(() => engine2.foldBatch(badBatch)).toThrow(/INPUT_COMMITMENT_MISMATCH/)
-  })
-
-  it('GV-05: Late authored transfer accepted at committed batch effectiveTimeMs', () => {
-    const lean = leanVectors.get('GV-05')!
-    const a = makeAgreement(500n)
-    const auth1 = makeAuthority(1n)
-    const engine = new DomainFoldEngine(makeGenesis(a), makeFoldConfig([auth1]))
-    engine.foldBatch(makeBatch(1n, 200n, null, auth1, [], 22))
-    const b2 = makeBatch(2n, 300n, fixed(22), auth1, [makeFact(makeTransfer(false), 100n)], 23)
-    const res = engine.foldBatch(b2)
-    expect(res.outcomes.map(o => (o.ok ? 'accepted' : o.code))).toEqual(lean.outcomes)
-    expect(res.inputFrontier.effectiveTimeMs).toBe(300n)
-  })
-
-  it('GV-06: Authority revocation pinned per height (replay accepted, h=2 rejects Alice, withdrawal forbidden)', () => {
+  it('GV-06: A key withdrawn at the configured authority height refuses its signer; the binding\'s revocation does too', () => {
     const lean = leanVectors.get('GV-06')!
-    const a = makeAgreement(500n)
-    const auth1 = makeAuthority(1n, true)
-    const auth2 = makeAuthority(2n, false)
-    const engine = new DomainFoldEngine(makeGenesis(a), makeFoldConfig([auth1, auth2]))
-    const r1 = engine.foldBatch(makeBatch(1n, 200n, null, auth1, [makeFact(makeTransfer(false, 1n), 100n)], 22))
-    expect(r1.outcomes.map(o => (o.ok ? 'accepted' : o.code))).toEqual(lean.first)
-    expect(() => engine.withdraw(fixed(99))).toThrow(/RETROACTIVE_WITHDRAWAL_FORBIDDEN/)
-
-    const r2 = engine.foldBatch(makeBatch(2n, 300n, fixed(22), auth2, [makeFact(makeTransfer(false, 2n), 250n)], 23))
-    expect(r2.outcomes.map(o => (o.ok ? 'accepted' : o.code))).toEqual(lean.second)
+    const first = executeTransition(makeGenesis(makeAgreement()), makeTransfer(false, 1n), batchContext())
+    expect([outcome(first)]).toEqual(lean.first)
+    // The oracle's attempt: spend Alice's successor (version 1, 30 USD) to Bob, pinned to authority height 2
+    const body = structuredClone(makeTransfer(false, 2n).body)
+    body.consumedInputs = [{ ...ALICE_REF, version: 1n }]
+    body.proposedOutputs = [{ ...body.proposedOutputs[0]!, resources: [{ resourceId: USD, fungibleAmount: 30n }] }]
+    const attempt = signIntent(body)
+    const at2 = (authority: BatchContext['authority']) =>
+      executeTransition(accepted(first), attempt, batchContext({ height: 2n, effectiveTimeMs: 300n, factId: fixed(17), authority }))
+    const withdrawn = at2(makeAuthority(2n, false))
+    expect([outcome(withdrawn)]).toEqual(lean.second)
+    expect(withdrawn).toMatchObject({ ok: false, stage: 2 })
+    // Nearest neighbours: the key present is accepted, the same key revoked by the binding is refused
+    expect(outcome(at2(makeAuthority(2n, true)))).toBe('accepted')
+    expect(at2({ ...makeAuthority(2n, true), revokedPrincipals: new Set([toHex(ALICE)]) })).toMatchObject({ ok: false, code: 'auth:revoked', stage: 2 })
+    expect(outcome(at2(makeAuthority(1n, true)))).toBe('auth:authority_height_mismatch')
   })
 
   it('GV-07 & GV-08: Valid U256 transfer & duplicate consumption match Lean 4 roots bit-for-bit', () => {
     const lean7 = leanVectors.get('GV-07')!
     const lean8 = leanVectors.get('GV-08')!
-    const a = makeAgreement(500n)
-    const auth1 = makeAuthority(1n)
-    const state = makeGenesis(a)
+    const state = makeGenesis(makeAgreement(500n))
     const tx = makeTransfer(false)
-    const ctx: BatchContext = {
-      ...makeFoldConfig([auth1]),
-      height: 1n,
-      batchIndex: 0,
-      factId: fixed(16),
-      effectiveTimeMs: 200n,
-      authorityCut: auth1,
-      authority: auth1,
-      remainingStatementFuel: 120000n,
-      orderingMode: 'settled-sequence',
-    }
+    const ctx = batchContext()
     const r1 = executeTransition(state, tx, ctx)
     expect(r1.ok).toBe(true)
     if (!r1.ok) throw new Error(r1.code)
-    expect(toHex(r1.state.ledgerTopicState[0]!)).toBe(lean7.objectsRoot)
-    expect(toHex(r1.state.ledgerTopicState[1]!)).toBe(lean7.consumedRoot)
+    expect(r1.fuelUsed).toBe(BigInt(lean7.fuel))
+    const roots1 = ledgerTopicState(r1.state)
+    expect(toHex(roots1[0]!)).toBe(lean7.objectsRoot)
+    expect(toHex(roots1[1]!)).toBe(lean7.consumedRoot)
 
     const r2 = executeTransition(r1.state, tx, { ...ctx, height: 2n, factId: fixed(17) })
     expect(r2.ok).toBe(false)
     if (r2.ok) throw new Error('expected rejected')
     expect(r2.code).toBe(lean8.code)
-    expect(toHex(r2.state.ledgerTopicState[0]!)).toBe(toHex(r1.state.ledgerTopicState[0]!))
+    expect(r2.state).toBe(r1.state)
+    const roots2 = ledgerTopicState(r2.state)
+    expect(toHex(roots2[0]!)).toBe(lean8.objectsRoot)
+    expect(toHex(roots2[1]!)).toBe(lean8.consumedRoot)
   })
 
   it('GV-09, GV-10, GV-11, GV-12, GV-13: Escrow Init, Release, Two-Escrows-One-Payout, Locked Payout & Deadline Boundaries', () => {
     const a = makeAgreement(500n)
-    const auth1 = makeAuthority(1n)
-    const baseCtx: BatchContext = {
-      ...makeFoldConfig([auth1]),
-      height: 1n,
-      batchIndex: 0,
-      factId: fixed(16),
-      effectiveTimeMs: 200n,
-      authorityCut: auth1,
-      authority: auth1,
-      remainingStatementFuel: 120000n,
-      orderingMode: 'settled-sequence',
-      agreements: [a],
-    }
+    const baseCtx = batchContext({ agreements: [a] })
+    const next = { ...baseCtx, height: 2n, effectiveTimeMs: 300n, factId: fixed(17) }
+    const toBob: OwnershipGuard = { kind: 'ownedByPrincipal', principalId: BOB }
+    const release = { kind: 'Release', agreementSignedByBoth: false } as const
 
     // GV-09: Init
     const initTx = makeFund(a)
     const funded = executeTransition(makeGenesis(a), initTx, baseCtx)
-    expect(funded.ok).toBe(true)
+    expect(outcome(funded)).toBe(leanVectors.get('GV-09')!.code)
     if (!funded.ok) throw new Error(funded.code)
     const out0 = materializeOutputs(initTx.body)[0]!
     const escrowRef: ObjectRef = { objectId: out0.objectId, version: out0.version }
 
-    // GV-10: Authorized Release at t = 300 < 500
-    const relTx = makeSpend(escrowRef, { kind: 'Release', agreementSignedByBoth: false }, { kind: 'ownedByPrincipal', principalId: BOB })
-    const released = executeTransition(funded.state, relTx, { ...baseCtx, height: 2n, effectiveTimeMs: 300n, factId: fixed(17) })
-    expect(released.ok).toBe(true)
+    // GV-10: Authorized Release at t = 300 < 500, with its payout effect intention
+    const released = executeTransition(funded.state, makeSpend(escrowRef, release, toBob), next)
+    expect(outcome(released)).toBe(leanVectors.get('GV-10')!.code)
     if (!released.ok) throw new Error(released.code)
-    expect(released.effects.map(o => o.effectKind)).toEqual(['escrow.released'])
-    expect(leanVectors.get('GV-10')!.accepted).toBe(true)
+    expect(released.effects.map(e => e.topic)).toEqual(leanVectors.get('GV-10')!.effects)
+    expect(released.effects[0]!.payload).toMatchObject({ kind: 'escrow.released', beneficiary: toHex(BOB), amount: '100' })
 
-    // GV-11: Two escrows, one payout -> REJECTED (double-satisfaction closed!)
+    // GV-11: Two escrows, one payout -> REJECTED (double-satisfaction closed)
     const preDouble = funded.state.fork()
     const escrowObj = preDouble.objects.get(toHex(escrowRef.objectId))!
     const secondRef: ObjectRef = { objectId: fixed(50), version: 0n }
     preDouble.objects.set(toHex(secondRef.objectId), { ...escrowObj, objectId: secondRef.objectId, version: 0n })
     preDouble.supply.set(toHex(USD), { resourceId: USD, totalMinted: 200n, totalBurned: 0n, circulating: 200n })
-    const doubleTx = makeSpend(escrowRef, { kind: 'Release', agreementSignedByBoth: false }, { kind: 'ownedByPrincipal', principalId: BOB }, { second: secondRef })
-    const doubleRes = executeTransition(preDouble, doubleTx, { ...baseCtx, height: 2n, effectiveTimeMs: 300n, factId: fixed(17) })
-    expect(doubleRes.ok).toBe(false)
+    const doubleRes = executeTransition(preDouble, makeSpend(escrowRef, release, toBob, { second: secondRef }), next)
+    expect(outcome(doubleRes)).toBe(leanVectors.get('GV-11')!.code)
     expect(leanVectors.get('GV-11')!.accepted).toBe(false)
 
-    // GV-12: Locked beneficiary output -> REJECTED!
+    // GV-12: Locked beneficiary output -> REJECTED
     for (const badGuard of [
       { kind: 'ownedByPredicate', predicateRef: ['cas', fixed(7)] as const, paramsDigest: fixed(8), checkOnInit: false } as OwnershipGuard,
       SHARED_ESCROW,
       { kind: 'immutable' } as OwnershipGuard,
     ]) {
-      const lockedTx = makeSpend(escrowRef, { kind: 'Release', agreementSignedByBoth: false }, badGuard)
-      const lockedRes = executeTransition(funded.state, lockedTx, { ...baseCtx, height: 2n, effectiveTimeMs: 300n, factId: fixed(17) })
-      expect(lockedRes.ok).toBe(false)
+      const lockedRes = executeTransition(funded.state, makeSpend(escrowRef, release, badGuard), next)
+      expect(outcome(lockedRes)).toBe(leanVectors.get('GV-12')!.code)
     }
-    expect(leanVectors.get('GV-12')!.accepted).toBe(false)
 
     // GV-13: Timeout refund boundary at 499, 500, 501
-    for (const now of [499n, 500n, 501n]) {
-      const rRel = executeTransition(
-        funded.state,
-        makeSpend(escrowRef, { kind: 'Release', agreementSignedByBoth: false }, { kind: 'ownedByPrincipal', principalId: BOB }),
-        { ...baseCtx, height: 2n, effectiveTimeMs: now, factId: fixed(17) },
-      )
-      const rRef = executeTransition(
-        funded.state,
-        makeSpend(escrowRef, { kind: 'Refund' }, { kind: 'ownedByPrincipal', principalId: ALICE }),
-        { ...baseCtx, height: 2n, effectiveTimeMs: now, factId: fixed(17) },
-      )
-      expect(rRel.ok).toBe(now < 500n)
-      expect(rRef.ok).toBe(now >= 500n)
-    }
     const lean13 = leanVectors.get('GV-13')!.cases as any[]
     expect(lean13.map((c: any) => [c.time, c.release.accepted, c.refund.accepted])).toEqual([
       [499, true, false],
       [500, false, true],
       [501, false, true],
     ])
-  })
-
-  it('GV-14 & GV-15: Missing CAS dependency interrupts cleanly & mid-batch resume matches uninterrupted fold', () => {
-    const a = makeAgreement(500n)
-    const auth1 = makeAuthority(1n)
-    const facts: SettlementFact[] = []
-    let curInput = ALICE_REF
-    for (let i = 0; i < 3; i++) {
-      const fTx = makeFund(a, curInput)
-      const o0 = materializeOutputs(fTx.body)[0]!
-      const eRef: ObjectRef = { objectId: o0.objectId, version: o0.version }
-      const rTx = makeSpend(eRef, { kind: 'Refund' }, { kind: 'ownedByPrincipal', principalId: ALICE }, { seller: true })
-      const o1 = materializeOutputs(rTx.body)[0]!
-      curInput = { objectId: o1.objectId, version: o1.version }
-      facts.push(makeFact(fTx, BigInt(100 + i * 2), [a]))
-      facts.push(makeFact(rTx, BigInt(101 + i * 2), [a]))
+    for (const c of lean13) {
+      const at = { ...next, effectiveTimeMs: BigInt(c.time) }
+      const rRel = executeTransition(funded.state, makeSpend(escrowRef, release, toBob), at)
+      const rRef = executeTransition(funded.state, makeSpend(escrowRef, { kind: 'Refund' }, { kind: 'ownedByPrincipal', principalId: ALICE }), at)
+      expect([c.time, outcome(rRel), outcome(rRef)]).toEqual([c.time, c.release.code, c.refund.code])
     }
-
-    const batch = makeBatch(1n, 200n, null, auth1, facts, 22)
-
-    const cleanEngine = new DomainFoldEngine(makeGenesis(a), makeFoldConfig([auth1]))
-    const cleanRes = cleanEngine.foldBatch(batch)
-    expect(cleanRes.outcomes.every(o => o.ok)).toBe(true)
-
-    // GV-14: missing fact 0 raises FoldInterruptedError without committing
-    const faultySingle = new DomainFoldEngine(makeGenesis(a), makeFoldConfig([auth1]))
-    faultySingle.cas.injectMissing(facts[0]!.factId)
-    expect(() => faultySingle.foldBatch(batch)).toThrow(FoldInterruptedError)
-    expect(faultySingle.settledHeight).toBe(0n)
-
-    // GV-15: missing fact 3 interrupts mid-batch, then resumes to bit-identical ExecutionFrontier & fuel
-    const faultyMid = new DomainFoldEngine(makeGenesis(a), makeFoldConfig([auth1]))
-    faultyMid.cas.injectMissing(facts[3]!.factId)
-    let caught: FoldInterruptedError | null = null
-    try {
-      faultyMid.foldBatch(batch)
-    } catch (e) {
-      if (e instanceof FoldInterruptedError) caught = e
-      else throw e
-    }
-    expect(caught).not.toBeNull()
-    expect(caught!.cursor!.batchOffset).toBe(3)
-    expect(faultyMid.settledHeight).toBe(0n)
-
-    faultyMid.cas.hydrate(facts[3]!.factId)
-    const resumedRes = faultyMid.resumeBatch(batch, caught!.cursor!)
-    expect(toHex(executionFrontierHash(resumedRes.executionFrontier))).toBe(
-      toHex(executionFrontierHash(cleanRes.executionFrontier)),
-    )
-    expect(resumedRes.executionFrontier.statementFuelUsed).toBe(cleanRes.executionFrontier.statementFuelUsed)
-    expect(leanVectors.get('GV-15')!.matchesUninterrupted).toBe(true)
-  })
-
-  it('GV-16: An offline collaborative edit made final later changes the collab root and leaves the escrow root bit-for-bit unchanged', () => {
-    const a = makeAgreement(500n)
-    const auth1 = makeAuthority(1n)
-    const multi = new MultiDomainLog(LOG_ID)
-    multi.addLedger(new DomainFoldEngine(makeGenesis(a), makeFoldConfig([auth1])))
-
-    // Collaborative input is an anchor-final prefix: signers named in genesis closed it through finalThroughMs.
-    const finalPrefix = (finalThroughMs: bigint, statement: number, predecessor: number | null,
-        orderedFacts: VerifiedFinalPrefix['orderedFacts']): VerifiedFinalPrefix => ({
-      kind: 'final-prefix', logId: LOG_ID, domainId: 'collab', policyHash: fixed(70), finalThroughMs,
-      statementHash: fixed(statement), predecessorHash: predecessor === null ? null : fixed(predecessor),
-      authorityCut: auth1, dependencies: {}, orderedFacts,
-    })
-    multi.fold(finalPrefix(100n, 71, null,
-      [{ factId: fixed(61), principalId: ALICE, authorTime: 100n, payload: new TextEncoder().encode('doc_v1') }]))
-    multi.fold(makeBatch(1n, 200n, null, auth1, [makeFact(makeFund(a), 150n, [a])], 22))
-    const collabBefore = toHex(multi.domainStateRoot('collab'))
-    const escrowBefore = toHex(multi.domainStateRoot('escrow'))
-
-    // An offline edit authored at 120 becomes final after the escrow batch, within the anchor slack.
-    multi.fold(finalPrefix(250n, 72, 71,
-      [{ factId: fixed(62), principalId: BOB, authorTime: 120n, payload: new TextEncoder().encode('doc_v1_offline') }]))
-    // One authored before the closed window is refused as late, and a cut never moves back.
-    expect(() => multi.fold(finalPrefix(300n, 73, 72,
-      [{ factId: fixed(63), principalId: BOB, authorTime: 90n, payload: new TextEncoder().encode('backdated') }]))).toThrow('late')
-    expect(() => multi.fold(finalPrefix(200n, 73, 72, []))).toThrow('FINAL_CUT_REGRESSION')
-    expect(toHex(multi.domainStateRoot('collab'))).not.toBe(collabBefore)
-    expect(toHex(multi.domainStateRoot('escrow'))).toBe(escrowBefore)
-    expect(leanVectors.get('GV-16')!.executionUnchanged).toBe(true)
-  })
-
-  it('GV-17: Checkpoint continuation matches full genesis replay bit-for-bit', () => {
-    const a = makeAgreement(500n)
-    const auth1 = makeAuthority(1n)
-    const initTx = makeFund(a)
-    const o0 = materializeOutputs(initTx.body)[0]!
-    const eRef: ObjectRef = { objectId: o0.objectId, version: o0.version }
-    const relTx = makeSpend(eRef, { kind: 'Release', agreementSignedByBoth: false }, { kind: 'ownedByPrincipal', principalId: BOB })
-
-    const b1 = makeBatch(1n, 200n, null, auth1, [makeFact(initTx, 100n, [a])], 22)
-    const b2 = makeBatch(2n, 300n, fixed(22), auth1, [makeFact(relTx, 250n, [a])], 23)
-
-    const cfg = makeFoldConfig([auth1])
-    const full = new DomainFoldEngine(makeGenesis(a), cfg)
-    full.foldBatch(b1)
-    const ckpt = full.exportCheckpoint()
-    const fullFinal = full.foldBatch(b2)
-
-    const booted = DomainFoldEngine.fromCheckpoint(ckpt, cfg, checkpointDigest(ckpt.header))
-    expect(booted.computation).toBe('checkpoint-trusted')
-    const ckptFinal = booted.foldBatch(b2)
-    expect(toHex(executionFrontierHash(ckptFinal.executionFrontier))).toBe(
-      toHex(executionFrontierHash(fullFinal.executionFrontier)),
-    )
-    expect(leanVectors.get('GV-17')!.matchesReplay).toBe(true)
   })
 
   it('GV-18 & [4, 1, 1, 1] Weighted BFT QC: Rejects unrelated execution root & enforces weighted thresholds', () => {
@@ -507,49 +295,62 @@ describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () 
     expect(leanQc.bitmaps['03'].accepted).toBe(true)
     expect(leanQc.bitmaps['13'].accepted).toBe(false)
 
-    // Full TypeScript verifyCertifiedExport GV-18:
-    // Build a real released escrow outbox record + valid input QC, then verify:
-    // (1) Forged execution root R_fake without replay or ExecutionQC -> export:unauthenticated_execution_root
-    // (2) Valid Option A independent replay -> accepted (local-replay), forged R_fake still rejected
-    // (3) Valid Option B ExecutionQC -> accepted under POLICY_COMMITTEE_ATTESTED, rejected under POLICY_FINAL_PREFIX
+    // The bft-qc export verifier (evidence only): an objects-table export, as the oracle's GV-18
+    // builds one, over the ledger tables the kernel produced for GV-09 and GV-10. The frontiers and
+    // domain header are the evidence layer's own records; a page log's finality is Chronolog's.
+    // (1) Forged execution root without replay or ExecutionQC -> export:unauthenticated_execution_root
+    // (2) Independent replay -> accepted (local-replay); forged root still rejected
+    // (3) ExecutionQC -> accepted under POLICY_COMMITTEE_ATTESTED, rejected under POLICY_FINAL_PREFIX
     const a = makeAgreement(500n)
-    const auth1 = makeAuthority(1n)
     const initTx = makeFund(a)
     const o0 = materializeOutputs(initTx.body)[0]!
     const eRef: ObjectRef = { objectId: o0.objectId, version: o0.version }
     const relTx = makeSpend(eRef, { kind: 'Release', agreementSignedByBoth: false }, { kind: 'ownedByPrincipal', principalId: BOB })
-    const b1 = makeBatch(1n, 200n, null, auth1, [makeFact(initTx, 100n, [a])], 22)
-    const b2 = makeBatch(2n, 300n, fixed(22), auth1, [makeFact(relTx, 250n, [a])], 23)
+    const funded = accepted(executeTransition(makeGenesis(a), initTx, batchContext({ agreements: [a] })))
+    const released = executeTransition(funded, relTx, batchContext({ agreements: [a], height: 2n, effectiveTimeMs: 300n, factId: fixed(17) }))
+    if (!released.ok) throw new Error(released.code)
 
-    const eng = new DomainFoldEngine(makeGenesis(a), makeFoldConfig([auth1]))
-    eng.foldBatch(b1)
-    const r2 = eng.foldBatch(b2)
-    const outboxRec = [...eng.state.outbox.values()][0]!
-    expect(outboxRec.effectKind).toBe('escrow.released')
-
-    const outboxTable = eng.state.outboxTable
-    const lts = eng.state.ledgerTopicState
-    const topicTable = eng.state.topicsTable
-    const domainHeader: DomainHeader = eng.state.domainHeader
-    const payloadVal = decodeLedgerCbor(outboxRec.payload)
+    const auth1: CommittedAuthorityLink = { authorityHeight: 1n, authorityStatementHash: fixed(14), authorityRoot: fixed(15) }
+    const payload = toCbor({ agreementDigest: a.agreementDigest, beneficiary: BOB })
+    const stateKey = fixed(40)
     const core = {
       format: 'chronolog-certified-export/v1' as const,
       sourceLogId: LOG_ID,
       sourceDomainId: 'escrow',
       sourceTopic: 'ledger',
-      sourceTable: 'outbox' as const,
-      stateKey: outboxRec.effectId,
+      sourceTable: 'objects' as const,
+      stateKey,
       claimType: 'escrow-released',
-      documentDigest: null,
+      documentDigest: a.core.documentDigest,
       documentRef: null,
-      payloadDigest: exportPayloadDigest(payloadVal),
+      payloadDigest: exportPayloadDigest(payload),
       targetAudience: null,
       expiresAtMs: null,
       singleUse: false,
     }
     const expId = exportId(core)
-    const inputF = r2.inputFrontier
-    const execF = r2.executionFrontier
+    // The exported record: an immutable object whose datum names the export
+    const state = released.state.fork()
+    const exported: VersionedObject = {
+      objectId: stateKey, version: 0n, domainId: 'escrow', ownership: { kind: 'immutable' }, resources: [], capability: null,
+      datum: encodeLedgerCbor(toCbor({ exportId: expId })),
+      provenance: { originLogId: LOG_ID, originDomainId: 'escrow', createdTxId: released.txId },
+    }
+    state.objects.set(toHex(stateKey), exported)
+    const lts = ledgerTopicState(state)
+    const topicTable = new StateTable('domain/topics/v1').set(utf8('ledger'), encodeLedgerCbor(bytes(ledgerTopicDigest(lts))))
+    const domainHeader: DomainHeader = {
+      logId: LOG_ID, domainId: 'escrow', paramsRoot: null, topicsRoot: topicTable.root, prefixBindingsRoot: null,
+      headsRoot: null, sealsRoot: null, requestRoot: null, receiptsRoot: null,
+    }
+    const inputF: SettlementBatchInput = {
+      kind: 'settlement-batch', logId: LOG_ID, domainId: 'escrow', orderingMode: 'settled-sequence', contractHash: CONTRACT_HASH,
+      epoch: 1n, height: 2n, statementHash: fixed(23), predecessorHash: fixed(22), inputCommitment: fixed(0),
+      factCount: 1n, effectiveTimeMs: 300n, throughMs: null, authorityLink: auth1, dependencies: {}, closedEnvironment: true,
+    }
+    const execF: ExecutionFrontier = {
+      inputFrontierHash: inputFrontierHash(inputF), domainStateRoot: domainStateRoot(domainHeader), statementFuelUsed: released.fuelUsed,
+    }
     const commitSignable = {
       logId: inputF.logId,
       domainId: inputF.domainId,
@@ -587,7 +388,6 @@ describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () 
     }
     const authExecF = {
       ...execF,
-      domainId: 'authority',
       inputFrontierHash: inputFrontierHash(authInputF),
       domainStateRoot: auth1.authorityRoot,
     }
@@ -662,7 +462,7 @@ describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () 
       },
     }
 
-    const makeBundle = (ef: typeof execF, execCert: ClaimBundle['artifacts']['certifiedFrontier']['execution'] extends infer E ? E extends { executionCert: infer C } ? C : never : never): ClaimBundle => ({
+    const makeBundle = (ef: ExecutionFrontier, execCert: ClaimBundle['artifacts']['certifiedFrontier']['execution'] extends infer E ? E extends { executionCert: infer C } ? C : never : never): ClaimBundle => ({
       schema: 'chronolog-claim-bundle/v1-draft',
       subject: {
         logId: LOG_ID,
@@ -730,9 +530,10 @@ describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () 
     const opening = {
       domainHeader,
       ledgerTopicState: lts,
-      topicProof: topicTable.prove(new TextEncoder().encode('ledger')),
-      stateProof: outboxTable.prove(outboxRec.effectId),
+      topicProof: topicTable.prove(utf8('ledger')),
+      stateProof: ledgerTables(state).objects.prove(stateKey),
     }
+    const replay = () => ({ executionFrontier: execF, computation: 'local-replay' as const, genesisRoot: fixed(32) })
 
     // (1) Forged / unauthenticated execution root R_fake without replay or ExecutionQC
     const fakeHeader: DomainHeader = { ...domainHeader, paramsRoot: fixed(250) }
@@ -740,35 +541,28 @@ describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () 
     const fakeExport: CertifiedExport = {
       core,
       exportId: expId,
-      payload: outboxRec.payload,
+      payload: encodeLedgerCbor(payload),
       opening: { ...opening, domainHeader: fakeHeader },
       claimBundle: makeBundle(fakeExecF, { kind: 'none' }),
     }
     const rFake = verifyCertifiedExport(fakeExport, POLICY_FINAL_PREFIX, baseEnv)
-    expect(rFake.ok).toBe(false)
-    if (!rFake.ok) expect(rFake.code).toBe('export:unauthenticated_execution_root')
+    expect(rFake).toMatchObject({ ok: false, code: lean18.code })
 
-    // (2) Option A: independent replay rejects R_fake and accepts authentic executionFrontier
-    const rFakeReplay = verifyCertifiedExport(fakeExport, POLICY_FINAL_PREFIX, {
-      ...baseEnv,
-      replay: () => ({ executionFrontier: execF, computation: 'local-replay', genesisRoot: fixed(32) }),
-    })
-    expect(rFakeReplay.ok).toBe(false)
-    if (!rFakeReplay.ok) expect(rFakeReplay.code).toBe('export:unauthenticated_execution_root')
-
+    // (2) Option A: independent replay rejects R_fake and accepts the authentic execution frontier
+    expect(verifyCertifiedExport(fakeExport, POLICY_FINAL_PREFIX, { ...baseEnv, replay }))
+      .toMatchObject({ ok: false, code: 'export:unauthenticated_execution_root' })
     const realExportNoExecQc: CertifiedExport = {
       core,
       exportId: expId,
-      payload: outboxRec.payload,
+      payload: encodeLedgerCbor(payload),
       opening,
       claimBundle: makeBundle(execF, { kind: 'none' }),
     }
-    const rOptionA = verifyCertifiedExport(realExportNoExecQc, POLICY_FINAL_PREFIX, {
-      ...baseEnv,
-      replay: () => ({ executionFrontier: execF, computation: 'local-replay', genesisRoot: fixed(32) }),
-    })
+    const rOptionA = verifyCertifiedExport(realExportNoExecQc, POLICY_FINAL_PREFIX, { ...baseEnv, replay })
     if (!rOptionA.ok) throw new Error(`rOptionA failed: ${rOptionA.code}`)
     expect(rOptionA.computation).toBe('local-replay')
+    expect(verifyCertifiedExport(realExportNoExecQc, POLICY_FINAL_PREFIX, baseEnv))
+      .toMatchObject({ ok: false, code: 'export:unauthenticated_execution_root' })
 
     // (3) Option B: explicit ExecutionQC accepted under POLICY_COMMITTEE_ATTESTED, rejected under POLICY_FINAL_PREFIX
     const execDigest = executionAttestationPreimage({
@@ -783,31 +577,32 @@ describe('Phase 0 — 18 Golden Conformance Vectors (TS ↔ Lean 4 Parity)', () 
       executionFrontierHash: executionFrontierHash(execF),
       domainStateRoot: execF.domainStateRoot,
     })
-    const execQcCbor = encodeLedgerCbor(toCbor({
+    const execQc = (bitmap: number, signers: number[]) => encodeLedgerCbor(toCbor({
       format: 'chronolog-settlement-qc/v1',
       qcKind: 'execution',
       committeeConfigHash: cfgHash,
-      signerBitmap: new Uint8Array([0x03]),
-      signatures: [0, 1].map(i => fixtureSign(keys[i]!, execDigest)),
+      signerBitmap: new Uint8Array([bitmap]),
+      signatures: signers.map(i => fixtureSign(keys[i]!, execDigest)),
     }))
-    const realExportWithExecQc: CertifiedExport = {
+    const withExecQc = (quorumCertCbor: Uint8Array): CertifiedExport => ({
       core,
       exportId: expId,
-      payload: outboxRec.payload,
+      payload: encodeLedgerCbor(payload),
       opening,
       claimBundle: makeBundle(execF, {
         kind: 'committee-exec-cert',
         atInputHeight: inputF.height,
         signedAtHeight: inputF.height,
-        quorumCertCbor: execQcCbor,
+        quorumCertCbor,
       }),
-    }
-    const rOptionBRejected = verifyCertifiedExport(realExportWithExecQc, POLICY_FINAL_PREFIX, baseEnv)
-    expect(rOptionBRejected.ok).toBe(false)
-    if (!rOptionBRejected.ok) expect(rOptionBRejected.code).toBe('export:unauthenticated_execution_root')
-
-    const rOptionB = verifyCertifiedExport(realExportWithExecQc, POLICY_COMMITTEE_ATTESTED, baseEnv)
+    })
+    expect(verifyCertifiedExport(withExecQc(execQc(0x03, [0, 1])), POLICY_FINAL_PREFIX, baseEnv))
+      .toMatchObject({ ok: false, code: 'export:unauthenticated_execution_root' })
+    const rOptionB = verifyCertifiedExport(withExecQc(execQc(0x03, [0, 1])), POLICY_COMMITTEE_ATTESTED, baseEnv)
     if (!rOptionB.ok) throw new Error(`rOptionB failed: ${rOptionB.code}`)
     expect(rOptionB.computation).toBe('committee-attested')
+    // Weight 3 of 7 attests nothing
+    expect(verifyCertifiedExport(withExecQc(execQc(0x0e, [1, 2, 3])), POLICY_COMMITTEE_ATTESTED, baseEnv))
+      .toMatchObject({ ok: false, code: 'export:unauthenticated_execution_root' })
   })
 })

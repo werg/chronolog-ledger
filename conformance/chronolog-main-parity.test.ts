@@ -5,13 +5,12 @@ import { fileURLToPath } from 'node:url'
 import { tsImport } from 'tsx/esm/api'
 import { describe, expect, it } from 'vitest'
 import {
-  concatBytes, sha256, toHex, txId, uint32be, utf8, verifyMLDSA65Sync, type SignatureVerifier,
+  concatBytes, sha256, txId, uint32be, utf8, verifyMLDSA65Sync, type SignatureVerifier,
 } from '@chronolog-ledger/core'
-import {
-  escrow_v1, materializeOutputs, orderAuthoredFacts, predicateContext, type BatchContext,
-} from '@chronolog-ledger/crl-ref'
+import { escrow_v1 } from '@chronolog-ledger/crl-ref'
+import { materializeOutputs, predicateContext, readObject } from '@chronolog-ledger/ledger-program'
 import { assertFloatFreeWasm, encodeCrlRequest } from '@chronolog-ledger/runtime'
-import { fixed, makeAgreement, makeAuthority, makeFoldConfig, makeFund, makeGenesis } from './ledger-fixtures.js'
+import { batchContext, makeAgreement, makeFund, makeGenesis } from './ledger-fixtures.js'
 
 /**
  * Bit-for-bit parity with Chronolog main at a pinned revision.
@@ -66,8 +65,8 @@ const bytesAt = (label: string, i: number) => sha256(concatBytes(utf8(label), ui
 
 interface Signer { publicKey: Uint8Array; signingSeed: Uint8Array }
 async function chronolog() {
-  const [anchors, entries, primitives] = await Promise.all([
-    upstream('peer-session/src/log-anchors.ts'), upstream('peer-session/src/log-entries.ts'),
+  const [anchors, primitives] = await Promise.all([
+    upstream('peer-session/src/log-anchors.ts'),
     upstream('protocol/src/primitives.ts'),
   ])
   const signer = (i: number): Signer => {
@@ -75,7 +74,7 @@ async function chronolog() {
     return { signingSeed, publicKey: primitives.mldsa65PublicKeyFromSeedSync(signingSeed) }
   }
   const upstreamVerify: SignatureVerifier = (pk, msg, sig) => primitives.verifyMLDSA65Sync(pk, msg, sig)
-  return { anchors, entries, primitives, signer, upstreamVerify }
+  return { anchors, primitives, signer, upstreamVerify }
 }
 
 describe('Chronolog main parity (a20f857a)', () => {
@@ -83,18 +82,6 @@ describe('Chronolog main parity (a20f857a)', () => {
     const extracted = readFileSync(CHRONOLOG_MAIN + 'packages/peer-session/src/log-anchors.ts')
     expect(extracted).toEqual(Buffer.from(execFileSync('git', ['-C', CHRONOLOG_REPO, 'show',
       PINNED_REVISION + ':packages/peer-session/src/log-anchors.ts'])))
-  })
-
-  it('orders authored facts exactly as compareAuthored: author time, then fact id', async () => {
-    const { entries } = await chronolog()
-    // Few distinct times force many ties; principals are drawn independently of fact ids.
-    const facts = Array.from({ length: 300 }, (_, i) => ({
-      factId: bytesAt('fact', i), principalId: bytesAt('author', i % 7), effectiveTimeMs: BigInt(bytesAt('time', i)[0]! % 5),
-    }))
-    const ours = orderAuthoredFacts(facts).map(f => toHex(f.factId))
-    const theirs = facts.map(f => ({ t: Number(f.effectiveTimeMs), id: toHex(f.factId) }))
-      .sort(entries.compareAuthored).map((r: { id: string }) => r.id)
-    expect(ours).toEqual(theirs)
   })
 
   it('keeps a byte-identical copy of @chronolog/canonical CBOR until the tarball exports it', () => {
@@ -150,15 +137,11 @@ describe('Chronolog main parity (a20f857a)', () => {
     expect(() => assertFloatFreeWasm(instrumented.bytes)).toThrow(/float_forbidden/)
     expect(WebAssembly.Module.imports(new WebAssembly.Module(instrumented.bytes))).toEqual([])
 
-    const agreement = makeAgreement(), authority = makeAuthority()
-    const ctx: BatchContext = {
-      ...makeFoldConfig([authority]), authority, authorityCut: authority, height: 1n, batchIndex: 0,
-      factId: fixed(16), effectiveTimeMs: 200n, remainingStatementFuel: 120000n,
-      orderingMode: 'settled-sequence', agreements: [agreement],
-    }
+    const agreement = makeAgreement()
+    const ctx = batchContext({ agreements: [agreement] })
     const init = makeFund(agreement), b = init.body, r = b.redeemersByTarget[0]!
     const state = makeGenesis(agreement)
-    const view = predicateContext(b, ctx, txId(b), b.consumedInputs.map(x => state.read(x, true)),
+    const view = predicateContext(b, ctx, txId(b), b.consumedInputs.map(x => readObject(state, x, true)),
       materializeOutputs(b), [], [], r.target, escrow_v1, r.redeemer, true)
     const request = encodeCrlRequest(escrow_v1, view, r.redeemer, r.fuelLimit)
 

@@ -18,6 +18,7 @@ import {
   bool,
   array,
   u256ToBytes,
+  fromHex,
   type IntentBody,
   type TransitionIntent,
   type ProposedObject,
@@ -29,13 +30,15 @@ import {
   type EscrowRedeemer,
   type ResourceDescriptor,
 } from '@chronolog-ledger/core'
+import { ESCROW_V1_REF } from '@chronolog-ledger/crl-ref'
 import {
-  escrow_v1,
-  ESCROW_V1_REF,
+  genesisState,
   LedgerState,
-  type FoldConfig,
-  type AuthoritySnapshot,
-} from '@chronolog-ledger/crl-ref'
+  type BatchContext,
+  type LedgerAuthority,
+  type LedgerGenesis,
+  type LedgerSignatureVerifier,
+} from '@chronolog-ledger/ledger-program'
 
 export const repeated = (n: number, b: number) => new Uint8Array(n).fill(b)
 export const fixed = (b: number) => repeated(32, b)
@@ -55,6 +58,13 @@ export function fixtureSign(pk: Uint8Array, msg: Uint8Array): Uint8Array {
 }
 export const fixtureVerify = (pk: Uint8Array, msg: Uint8Array, sig: Uint8Array): boolean =>
   pk.length === 1952 && sig.length === 3309 && equalBytes(fixtureSign(pk, msg), sig)
+/**
+ * The kernel's verifier over the same test double. The kernel hands the verifier the TEXT it signs
+ * (`signedMessage(digest)`, lowercase hex); the Lean fixtures sign the raw digest bytes, so the
+ * double verifies over `fromHex(message)`. `fixture-crypto.mjs` is the same relation for the bundle.
+ */
+export const fixtureTextVerify: LedgerSignatureVerifier = (pk, message, sig) =>
+  /^(?:[0-9a-f]{2})+$/.test(message) && fixtureVerify(pk, fromHex(message), sig)
 
 export const LOG_ID = fixed(1)
 export const CONTRACT_HASH = fixed(21)
@@ -95,21 +105,30 @@ export function makeAgreement(deadlineMs = 500n): SignedBilateralAgreement {
   }
 }
 
-export function makeAuthority(height = 1n, includeAlice = true): AuthoritySnapshot {
+/** The ledger authority at `height`: Alice's key is withdrawn when `includeAlice` is false. */
+export function makeAuthority(height = 1n, includeAlice = true): LedgerAuthority {
   const keys = new Map<string, Uint8Array>()
   if (includeAlice) keys.set(toHex(ALICE), ALICE_PK)
   keys.set(toHex(BOB), BOB_PK)
+  return { authorityHeight: height, keys }
+}
+
+/** The Lean oracle's `config a time` (formal/lean/Oracle/Main.lean), as a kernel batch context. */
+export function batchContext(overrides: Partial<BatchContext> = {}): BatchContext {
   return {
-    authorityHeight: height,
-    authorityStatementHash: fixed(height === 1n ? 14 : 44),
-    authorityRoot: fixed(height === 1n ? 15 : 45),
-    authorityTimeMs: height * 100n,
-    authorityAssurance: 'local-replay',
-    keys,
+    height: 1n,
+    batchIndex: 0,
+    factId: fixed(16),
+    effectiveTimeMs: 200n,
+    authority: makeAuthority(),
+    remainingStatementFuel: 120000n,
+    verifySignature: fixtureTextVerify,
+    ...overrides,
   }
 }
 
-export function makeGenesis(a: SignedBilateralAgreement): LedgerState {
+/** The Lean oracle's `genesis a`: Alice's 100 USD cash object and the immutable agreement view. */
+export function ledgerGenesis(a: SignedBilateralAgreement): LedgerGenesis {
   const cash: VersionedObject = {
     objectId: ALICE_REF.objectId,
     version: ALICE_REF.version,
@@ -156,27 +175,11 @@ export function makeGenesis(a: SignedBilateralAgreement): LedgerState {
     salt: fixed(9),
     metadataDigest: fixed(8),
   }
-  return new LedgerState({
-    logId: LOG_ID,
-    domainId: 'escrow',
-    paramsRoot: null,
-    objects: [cash, ag],
-    resources: [desc],
-  })
+  return { logId: LOG_ID, domainId: 'escrow', objects: [cash, ag], resources: [desc] }
 }
 
-export function makeFoldConfig(authorities: AuthoritySnapshot[]): FoldConfig {
-  const authMap = new Map<bigint, AuthoritySnapshot>()
-  for (const au of authorities) authMap.set(au.authorityHeight, au)
-  return {
-    contractHash: CONTRACT_HASH,
-    epoch: 1n,
-    perStatementMaxFuel: 120000n,
-    maxLinkLagMs: 10000n,
-    verifySignature: fixtureVerify,
-    programs: new Map([[toHex(ESCROW_V1_REF[1]), escrow_v1]]),
-    authorityAt: (h: bigint) => authMap.get(h),
-  }
+export function makeGenesis(a: SignedBilateralAgreement): LedgerState {
+  return new LedgerState(LOG_ID, 'escrow', genesisState(ledgerGenesis(a)))
 }
 
 export function signIntent(body: IntentBody): TransitionIntent {

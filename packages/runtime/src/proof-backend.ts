@@ -1,17 +1,15 @@
 import {
-  checkedUint, computationBinding, decodeLedgerCbor, domainStateRoot, equalBytes, executionFrontierHash,
-  expectTag, exportId, fixedBytes, inputFrontierHash, MAX_CBOR_BYTES, sha256, U64_MAX,
-  type Bytes32, type ClaimBundle, type ComputationBinding, type ComputationFact, type ProofBackendDescriptor,
-  type ProofReceipt, type ProofSoundnessModel, type SignatureVerifier, type StateOrValueRef, type VerifiedSettlementBatch,
+  checkedUint, compareBytes, decodeLedgerCbor, encodeLedgerCbor, equalBytes, executionFrontierHash, expectTag, fixedBytes, fromHex,
+  MAX_CBOR_BYTES, prefixedHash, sha256, toCbor, U64_MAX,
+  type Bytes32, type ComputationBinding, type ComputationFact, type ProofBackendDescriptor, type ProofReceipt,
+  type ProofSoundnessModel, type TransitionIntent,
 } from '@chronolog-ledger/core'
+import { ESCROW_V1_REF } from '@chronolog-ledger/crl-ref'
+import { Rejection, type BatchContext } from '@chronolog-ledger/ledger-program'
+import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from './wasm-interpreter.js'
 import {
-  ESCROW_V1_REF, Rejection, settlementInputFrontier, type AuthoritySnapshot, type BatchContext,
-} from '@chronolog-ledger/crl-ref'
-import { digest, encode, requireRule, verifyLedgerFact } from './certificates.js'
-import { decodeTransitionWitness } from './settlement-cbor.js'
-import { CrlWasmInterpreter } from './wasm-interpreter.js'
-import { encodeTransitionWitness, verifyStep, type TransitionWitness } from './witness.js'
-import { outboxExportCore } from './workspace.js'
+  decodeTransitionWitness, effectsDigest, encodeTransitionWitness, verifyStep, witnessStateDigest, type TransitionWitness,
+} from './witness.js'
 
 type Failure = { readonly ok: false; readonly code: string }
 type Verification = Failure | {
@@ -20,16 +18,54 @@ type Verification = Failure | {
   readonly fuelUsed: bigint
 }
 
+const encode = (x: unknown) => encodeLedgerCbor(toCbor(x))
+const digest = (x: unknown) => sha256(encode(x))
+function requireRule(condition: unknown, code: string): asserts condition {
+  if (!condition) throw new Rejection(code)
+}
+
 /** Synchronous ledger boundary for CR-8. Digests remain binary and fuel is exact. */
 export interface LedgerProofBackend {
   readonly descriptor: ProofBackendDescriptor
   verify(receipt: ProofReceipt, expectedRelationId: Bytes32, publicInputs: Uint8Array, fuelBudget: bigint): Verification
 }
 
+/** A Chronolog final cut: the domain's facts authored through `throughMs` are final. */
+export interface ChronologCut {
+  readonly logId: Bytes32
+  readonly domain: string
+  readonly throughMs: bigint
+}
+
+/**
+ * What a one-step validity proof proves: the ledger transition of Chronolog fact `factId` (ledger
+ * transaction `txId`) took the ledger tables from `preStateDigest` to `postStateDigest`
+ * (`ledgerStateDigest`), spent `statementFuelUsed` statement fuel and intended the effects digested
+ * by `effectsDigest`, with its predicates (`programRefs`) run by the CRL interpreter `interpreterDigest`.
+ * `cut` names the Chronolog final cut the fact is in, when the verifier needs one.
+ */
+export interface LedgerStepStatement {
+  readonly logId: Bytes32
+  readonly domainId: string
+  readonly factId: Bytes32
+  readonly txId: Bytes32
+  /** The transition's ledger height (accepted transitions before it, plus one). */
+  readonly height: bigint
+  readonly preStateDigest: Bytes32
+  readonly postStateDigest: Bytes32
+  readonly statementFuelUsed: bigint
+  readonly interpreterDigest: Bytes32
+  /** Sorted digests of the predicate programs the transition invoked (`escrow_v1` is `ESCROW_V1_REF`). */
+  readonly programRefs: readonly Bytes32[]
+  readonly effectsDigest: Bytes32
+  readonly cut: ChronologCut | null
+}
+
 export interface ValidityProofPins {
   /** From verifier configuration, independently of the portable claim. */
   readonly expected: ProofBackendDescriptor
-  readonly preDomainStateRoot: Bytes32
+  /** The pre-state the verifier trusts (from its own replica or an earlier verified step). */
+  readonly preStateDigest: Bytes32
   readonly fuelBudget: bigint
 }
 
@@ -60,23 +96,50 @@ function copyDescriptor(d: ProofBackendDescriptor): ProofBackendDescriptor {
     verifierDigest: new Uint8Array(verifierDigest), imageDigest: new Uint8Array(imageDigest) }
 }
 
-/** Draft ledger journal = SHA-256 of these strict CBOR bytes. The binding includes
- * both frontier hashes, output and dependencies. The reference additionally
- * identifies the post-root and the particular export, object or query. */
-export function ledgerProofPublicInputs(descriptor: ProofBackendDescriptor, preDomainStateRoot: Bytes32,
-    binding: ComputationBinding, reference: StateOrValueRef): Uint8Array {
-  fixedBytes(binding.logId)
-  if (binding.contractHash !== null) fixedBytes(binding.contractHash)
-  checkedUint(binding.epoch)
-  fixedBytes(binding.programHash)
-  fixedBytes(binding.configHash)
-  fixedBytes(binding.inputFrontierHash)
-  fixedBytes(binding.executionFrontierHash)
-  fixedBytes(binding.dependencyCommitmentsDigest)
-  fixedBytes(reference.domainStateRoot)
-  if (!equalBytes(fixedBytes(reference.claimedOutputDigest), fixedBytes(binding.claimedOutputDigest)))
-    throw new TypeError(mismatch)
-  return encode([copyDescriptor(descriptor), fixedBytes(preDomainStateRoot), binding, reference])
+const bytes32 = (x: Uint8Array) => new Uint8Array(fixedBytes(x))
+/** A validated copy carrying exactly the statement's fields. Throws TypeError or RangeError. */
+function copyStatement(s: LedgerStepStatement): LedgerStepStatement {
+  if (typeof s.domainId !== 'string' || !Array.isArray(s.programRefs)) throw new TypeError('ledger step statement')
+  const programRefs = s.programRefs.map(bytes32)
+  if (programRefs.some((r, i) => i > 0 && compareBytes(programRefs[i - 1]!, r) >= 0)) throw new TypeError('program refs unsorted')
+  let cut: ChronologCut | null = null
+  if (s.cut !== null) {
+    if (typeof s.cut.domain !== 'string') throw new TypeError('ledger step cut')
+    cut = { logId: bytes32(s.cut.logId), domain: s.cut.domain, throughMs: checkedUint(s.cut.throughMs) }
+  }
+  return {
+    logId: bytes32(s.logId), domainId: s.domainId, factId: bytes32(s.factId), txId: bytes32(s.txId),
+    height: checkedUint(s.height), preStateDigest: bytes32(s.preStateDigest), postStateDigest: bytes32(s.postStateDigest),
+    statementFuelUsed: checkedUint(s.statementFuelUsed), interpreterDigest: bytes32(s.interpreterDigest), programRefs,
+    effectsDigest: bytes32(s.effectsDigest), cut,
+  }
+}
+
+/**
+ * The evidence framework's `ComputationBinding` for a ledger step. A page log has no settlement
+ * contract or epoch (`contractHash: null`, `epoch: 0`) and no settlement input frontier: the input
+ * hash commits to the step's input instead (cut, fact, transaction, height and pre-state), and the
+ * execution frontier to the post-state and statement fuel. The program hash commits to the
+ * interpreter and predicate pins; no dependency is required.
+ */
+export function ledgerStepBinding(statement: LedgerStepStatement): ComputationBinding {
+  const s = copyStatement(statement)
+  const inputFrontierHash = prefixedHash('chronolog-ledger/step-input/v1',
+    encode([s.cut, s.factId, s.txId, s.height, s.preStateDigest]))
+  return {
+    logId: s.logId, domainId: s.domainId, contractHash: null, epoch: 0n,
+    programHash: prefixedHash('chronolog-ledger/step-programs/v1', encode([s.interpreterDigest, s.programRefs])),
+    configHash: digest([]), inputFrontierHash,
+    executionFrontierHash: executionFrontierHash({ inputFrontierHash, domainStateRoot: s.postStateDigest,
+      statementFuelUsed: s.statementFuelUsed }),
+    claimedOutputDigest: s.effectsDigest, dependencyCommitmentsDigest: digest([]),
+  }
+}
+
+/** Ledger journal = SHA-256 of these strict CBOR bytes: the descriptor, the statement and its binding. */
+export function ledgerProofPublicInputs(descriptor: ProofBackendDescriptor, statement: LedgerStepStatement): Uint8Array {
+  const s = copyStatement(statement)
+  return encode([copyDescriptor(descriptor), s, ledgerStepBinding(s)])
 }
 
 export class LedgerProofBackendRegistry {
@@ -108,8 +171,8 @@ export class LedgerProofBackendRegistry {
 
   /** Verifies computation only. The caller separately verifies ordering, authority,
    * availability and the provenance of the pre-state. */
-  verifyValidityProofExecution(bundle: ClaimBundle, receipt: ProofReceipt, pins: ValidityProofPins): ValidityProofResult {
-    const { expected, preDomainStateRoot, fuelBudget } = pins
+  verifyValidityProofExecution(statement: LedgerStepStatement, receipt: ProofReceipt, pins: ValidityProofPins): ValidityProofResult {
+    const { expected, preStateDigest, fuelBudget } = pins
     const backend = this.#backends.get(receipt.backendId)
     if (!backend) return fail('PROOF_BACKEND_UNKNOWN')
     const d = backend.descriptor
@@ -122,26 +185,10 @@ export class LedgerProofBackendRegistry {
 
     let binding: ComputationBinding, inputs: Uint8Array
     try {
-      const { coverage: f, execution: e, subject: s, artifacts } = bundle
-      const x = artifacts.certifiedFrontier.execution
-      if (bundle.schema !== 'chronolog-claim-bundle/v1-draft' || !e || !x ||
-          f.kind !== 'settlement-batch' || f.orderingMode !== 'settled-sequence' ||
-          !equalBytes(s.logId, f.logId) || s.domainId !== f.domainId || s.epoch !== f.epoch ||
-          !s.contractHash || !equalBytes(s.contractHash, f.contractHash) ||
-          s.authorityHeight !== f.authorityLink.authorityHeight || !equalBytes(s.authorityRoot, f.authorityLink.authorityRoot) ||
-          !equalBytes(e.domainStateRoot, s.stateOrValueRef.domainStateRoot) ||
-          bundle.dependencyCommitments.length !== bundle.requiredDependencies.length ||
-          bundle.requiredDependencies.some((slot, i) => !equalBytes(slot.commitment, fixedBytes(bundle.dependencyCommitments[i]!))))
-        return fail(mismatch)
-      binding = structuredClone(computationBinding(bundle))
-      if (!equalBytes(binding.inputFrontierHash, e.inputFrontierHash) ||
-          !equalBytes(binding.inputFrontierHash, inputFrontierHash(x.executedInputFrontier)) ||
-          !equalBytes(binding.executionFrontierHash, executionFrontierHash(x.executionFrontier))) return fail(mismatch)
-      const cert = x.executionCert
-      if (cert.kind === 'validity-proof' && (cert.backendId !== d.backendId || !equalBytes(cert.relationId, d.relationId) ||
-          !equalBytes(cert.verifierDigest, d.verifierDigest) || !equalBytes(cert.imageDigest, d.imageDigest) ||
-          !equalBytes(cert.receiptCbor, receipt.receiptCbor))) return fail('PROOF_BACKEND_MISMATCH')
-      inputs = ledgerProofPublicInputs(d, preDomainStateRoot, binding, s.stateOrValueRef)
+      const s = copyStatement(statement)
+      if (!isDigest(preStateDigest) || !equalBytes(s.preStateDigest, preStateDigest)) return fail(mismatch)
+      binding = ledgerStepBinding(s)
+      inputs = ledgerProofPublicInputs(d, s)
     } catch (error) {
       if (error instanceof TypeError || error instanceof RangeError) return fail(mismatch)
       throw error
@@ -161,49 +208,46 @@ export class LedgerProofBackendRegistry {
 }
 
 export interface ReferenceStepOptions {
+  /** The CRL interpreter; it must be the pinned build (`CRL_INTERPRETER_SHA256`). */
   readonly wasmBytes: Uint8Array
-  readonly batch: VerifiedSettlementBatch
-  readonly priorFactCount: bigint
-  readonly authority: AuthoritySnapshot
-  readonly perStatementMaxFuel: bigint
-  readonly verifySignature?: SignatureVerifier
+  readonly logId: Bytes32
+  readonly domainId: string
+  /** The Chronolog fact's transition and the context every replica derives for it. */
+  readonly intent: TransitionIntent
+  readonly context: Omit<BatchContext, 'wasmInterpreter' | 'programs'>
+  readonly cut?: ChronologCut | null
   /** Explicit policy simulation only. No security level is inferred from WASM execution. */
   readonly simulatedSoundness: ProofSoundnessModel
 }
 
 /** TEST ONLY. A transparent witness and one WASM re-execution of escrow_v1 Release.
  * This is neither a STARK nor a qualified PQ backend. Never register for value movement.
- * Both parties supply the same verified batch and authority snapshot independently. */
+ * Prover and verifier supply the same Chronolog fact (intent and context) independently. */
 export function createReferenceStepProofBackend(options: ReferenceStepOptions): LedgerProofBackend & {
-  prove(witness: TransitionWitness): ProofReceipt
+  prove(witness: TransitionWitness): { statement: LedgerStepStatement; receipt: ProofReceipt }
 } {
-  const { wasmBytes, verifySignature, perStatementMaxFuel, simulatedSoundness } = options
-  const batch = structuredClone(options.batch), authority = structuredClone(options.authority)
-  const f = settlementInputFrontier(batch, options.priorFactCount)
-  const fact = batch.orderedFacts[0]
-  requireRule(batch.orderedFacts.length === 1 && fact?.intent && verifyLedgerFact(fact) &&
-    !Object.keys(f.dependencies).length && checkedUint(perStatementMaxFuel) > 0n, 'PROOF_STEP_INVALID')
-  const intent = fact.intent
-  const interpreter = new CrlWasmInterpreter(wasmBytes)
+  const { wasmBytes, domainId, simulatedSoundness } = options
+  const logId = bytes32(options.logId), intent = structuredClone(options.intent), cut = options.cut ?? null
+  const c = options.context
+  const context: Omit<BatchContext, 'wasmInterpreter' | 'programs'> = {
+    ...c, factId: bytes32(c.factId), authority: structuredClone(c.authority),
+    ...(c.agreements && { agreements: structuredClone(c.agreements) }),
+  }
+  requireRule(equalBytes(intent.body.logId, logId) && intent.body.domainId === domainId &&
+    checkedUint(context.remainingStatementFuel) > 0n, 'PROOF_STEP_INVALID')
+  const interpreter = new CrlWasmInterpreter(wasmBytes, CRL_INTERPRETER_SHA256)
+  const interpreterDigest = fromHex(CRL_INTERPRETER_SHA256)
   const descriptor: ProofBackendDescriptor = {
     backendId: 'reference-escrow-release', securityProfile: 'test-only-witness-reexecution',
     soundnessModel: simulatedSoundness, relationId: digest(['escrow_v1', 'Release', ESCROW_V1_REF[1]]),
-    verifierDigest: sha256(wasmBytes), imageDigest: ESCROW_V1_REF[1].slice(),
+    verifierDigest: interpreterDigest.slice(), imageDigest: ESCROW_V1_REF[1].slice(),
   }
-  const ctx: BatchContext = {
-    authority, authorityCut: batch.authorityCut, verifySignature, height: f.height, batchIndex: 0,
-    effectiveTimeMs: f.effectiveTimeMs, orderingMode: 'settled-sequence', factId: fact.factId,
-    principalId: fact.principalId, agreements: fact.agreements, remainingStatementFuel: perStatementMaxFuel - 1n,
-  }
-  const inputHash = inputFrontierHash(f)
 
   function run(witness: TransitionWitness, budget: bigint) {
     requireRule(fuelValid(budget) && budget > 0n, 'PROOF_FUEL_INVALID')
-    const h = witness.domainHeader, pre = domainStateRoot(h)
-    requireRule(equalBytes(h.logId, f.logId) && h.domainId === f.domainId, mismatch)
-    // Same dispatch charge as DomainFoldEngine. Cap WASM work independently
-    // of the statement limit committed by the execution being verified.
-    let remaining = budget - 1n, budgetExceeded = false
+    const pre = { logId, domainId, stateDigest: witnessStateDigest(witness) }
+    // Cap WASM work independently of the statement limit committed by the execution being verified.
+    let remaining = budget, budgetExceeded = false
     const wasmInterpreter: NonNullable<BatchContext['wasmInterpreter']> = {
       runProgram(program, view, redeemer, limit) {
         const cap = limit < remaining ? limit : remaining
@@ -214,37 +258,30 @@ export function createReferenceStepProofBackend(options: ReferenceStepOptions): 
       },
     }
     let step: ReturnType<typeof verifyStep>
-    try { step = verifyStep(pre, witness, intent, { ...ctx, wasmInterpreter }) }
+    try { step = verifyStep(pre, witness, intent, { ...context, wasmInterpreter }) }
     catch (err) {
       if (budgetExceeded) throw new Rejection('PROOF_FUEL_INVALID')
       throw err
     }
     if (budgetExceeded) throw new Rejection('PROOF_FUEL_INVALID')
     if (!step.ok) throw new Rejection(step.code === 'predicate:fuel_exhausted' ? 'PROOF_FUEL_INVALID' : step.code)
-    const effect = step.effects[0]
-    requireRule(step.effects.length === 1 && effect?.effectKind === 'escrow.released', 'PROOF_STEP_INVALID')
-    const core = outboxExportCore(effect), domainRoot = step.postDomainStateRoot, fuelUsed = step.fuelUsed + 1n
-    const execution = { inputFrontierHash: inputHash, domainStateRoot: domainRoot, statementFuelUsed: fuelUsed }
-    const binding: ComputationBinding = {
-      logId: f.logId, domainId: f.domainId, epoch: f.epoch, contractHash: f.contractHash,
-      programHash: ESCROW_V1_REF[1], configHash: h.paramsRoot ?? digest([]),
-      inputFrontierHash: inputHash, executionFrontierHash: executionFrontierHash(execution),
-      claimedOutputDigest: core.payloadDigest, dependencyCommitmentsDigest: digest([digest(f.authorityLink)]),
+    requireRule(step.effects.length === 1 && step.effects[0]!.topic === 'escrow.released', 'PROOF_STEP_INVALID')
+    const statement: LedgerStepStatement = {
+      logId, domainId, factId: context.factId, txId: step.txId, height: context.height,
+      preStateDigest: pre.stateDigest, postStateDigest: step.postStateDigest, statementFuelUsed: step.fuelUsed,
+      interpreterDigest, programRefs: step.programRefs, effectsDigest: effectsDigest(step.effects), cut,
     }
-    const inputs = ledgerProofPublicInputs(descriptor, pre, binding, {
-      kind: 'certified-export', exportId: exportId(core), domainStateRoot: domainRoot, claimedOutputDigest: core.payloadDigest,
-    })
-    return { inputs, fuelUsed }
+    return { statement, inputs: ledgerProofPublicInputs(descriptor, statement), fuelUsed: step.fuelUsed }
   }
 
   return {
     get descriptor() { return copyDescriptor(descriptor) },
     prove(witness) {
-      const { inputs } = run(witness, U64_MAX)
+      const { statement, inputs } = run(witness, U64_MAX)
       const publicJournalDigest = sha256(inputs)
       const receiptCbor = encode([publicJournalDigest, encodeTransitionWitness(witness)])
-      return { backendId: descriptor.backendId, relationId: descriptor.relationId.slice(),
-        publicJournalDigest, receiptCbor, receiptDigest: sha256(receiptCbor) }
+      return { statement, receipt: { backendId: descriptor.backendId, relationId: descriptor.relationId.slice(),
+        publicJournalDigest, receiptCbor, receiptDigest: sha256(receiptCbor) } }
     },
     verify(receipt, relation, publicInputs, fuelBudget) {
       try {
