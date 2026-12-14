@@ -70,7 +70,7 @@ describe('the ledger on a page log', () => {
     const { clock, a, p, agreement } = await setup()
     const init = escrowIntent(p, agreement, cash(0), { kind: 'Init' })
     clock.t = 200
-    const f1 = await a.submit(escrowTransition(p, init, agreement), { commandId: 'fund-1', authorTimeMs: 200 }); console.log('DETAIL', f1.detail)
+    expect((await a.submit(escrowTransition(p, init, agreement), { commandId: 'fund-1', authorTimeMs: 200 })).outcome).toBe('accepted')
     const release = escrowIntent(p, agreement, outputRef(init), { kind: 'Release', agreementSignedByBoth: true })
     clock.t = 300
     expect((await a.submit(escrowTransition(p, release, agreement), { commandId: 'release-1', authorTimeMs: 300 })).outcome).toBe('accepted')
