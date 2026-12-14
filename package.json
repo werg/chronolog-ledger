@@ -14,7 +14,8 @@
     "test:conformance": "vitest run conformance/",
     "lean:build": "cd formal/lean && lake build",
     "lean:oracle": "cd formal/lean && lake exe crl-oracle",
-    "wasm:check": "scripts/check-crl-wasm.sh"
+    "wasm:check": "scripts/check-crl-wasm.sh",
+    "check:all": "node scripts/check-all.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

@@ -12,3 +12,18 @@
 6. **Directly-Interpreted Formal Core (`04-EXECUTABLE-TRANSITION-SEMANTICS.md`):** High-stakes economic predicates are written in `CRL` (syntactically total, bounded, float-free Lean 4 core) and run by the reference evaluator (`packages/crl-ref`) or the fixed, float-free WASM interpreter (`crates/crl-interpreter`), chosen by the signed binding config; the two agree with Lean on outcome and fuel. Exact theorem propositions checked by an extended `nanoda-lean4.wasm` verifier are Phase 3 work.
 7. **Strictly Post-Quantum & Tier-1 Deterministic:** ML-DSA-65, ML-KEM-768, SHA-256, and transparent hash-based proof backends registered in the proof-verifier registry (`LedgerProofBackendRegistry`; Chronolog's sequence verifier is to be the first entry, further backends in Phase 5). Never delete proofs, witnesses or observations as unused. Zero classical public-key crypto; zero host-native addons on the verification path; zero `f32`/`f64` floats in contract execution or ledger CBOR.
 8. **Evidence-Gated Phasing (`06-COMPOSITION-AND-MINIMAL-CORE.md`):** Spec 06's Phase 0–7 roadmap is authoritative across the entire repository. Validate the golden vectors in independent Lean 4 + TypeScript evaluators first, then build the Minimal Core (`examples/escrow-demo`, `examples/committee-demo`) before revisiting deferred designs in [`docs/candidates/`](docs/candidates/README.md).
+
+## Checks
+
+The repository has no CI and no remote. Run `pnpm check:all` (`scripts/check-all.mjs`) before every commit that changes behavior, and record its summary in the commit or review. It fails closed: a missing tool or artifact, a skipped, todo or empty test, or any unexpected result exits non-zero.
+
+| Step | What must hold |
+| :-- | :-- |
+| tools | node ≥ 22, pnpm, `lake` (elan), `cargo` from `~/.cargo/bin` (rustup, honours `rust-toolchain.toml`), `java`, `node_modules` installed |
+| typecheck | `pnpm typecheck` exits 0 |
+| tests | every test file runs and every test passes; none skipped, todo or empty. The three-way vector suites (`golden-vectors`, `transition-parity`, `arbiter-release-cap`, `prolly-parity`, `phase5-proof`, `effect-ids`) must be among them: Lean oracle, TS kernel with the reference and WASM CRL, reducer in Node and QuickJS |
+| lean | `lake build` with 0 warnings; no `sorry`, `admit` or `native_decide` in code; `formal/lean/PrintAxioms.lean` shows the main theorems use only `propext`, `Classical.choice` and `Quot.sound` |
+| wasm | `pnpm wasm:check`: two clean builds and the in-tree artifact equal `CRL_INTERPRETER_SHA256` |
+| tlc | every model in `formal/tla` gives its listed result with `tla2tools.jar` v1.7.4, fetched once into `~/.cache/chronolog-ledger` (or `$CHRONOLOG_LEDGER_CACHE`) and checked against its pinned SHA-256 before each use. `AnchorConsumption-mutant` and `-rawcut` must violate their invariants: they show the upstream findings. A new model needs an entry in `TLC_MODELS` |
+
+`--workers=N` (1 to 4, default 3) sets the vitest and TLC workers; the machine is shared, and every step runs under `nice -n 10`.
