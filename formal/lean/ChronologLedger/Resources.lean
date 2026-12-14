@@ -703,8 +703,6 @@ private def authorize (f : Frozen) (sigs : List ByteArray) :
       | _, _ => false
     unless valid do throw "capability:scope_violation"
     uses := (cap.capId, d.entry.fungibleAmount.val) :: uses
-  let grant ← arbiterGrant f caps
-  if let some (cap, _, amount) := grant then uses := (cap.capId, amount) :: uses
   let mut residuals : List (ObjectId × CapabilityPayload) := []
   for (o, cap) in caps do
     let used := ((uses.filter (·.1 == cap.capId)).map Prod.snd).sum
@@ -712,6 +710,13 @@ private def authorize (f : Frozen) (sigs : List ByteArray) :
       let residual ← checkCap f o cap used
       if b.consumedInputs.contains o.ref then
         if let some r := residual then residuals := (o.ref.objectId, r) :: residuals
+  -- Authorization precedes the upgrade's redeemer and datum decode. The grant's cap is exercised
+  -- like any other, on top of its uses above (a ReleaseCap has none: it authorizes no spend or delta).
+  let grant ← arbiterGrant f caps
+  if let some (cap, _, amount) := grant then
+    let some (o, _) := caps.find? (·.2.capId == cap.capId) | throw "capability:scope_violation"
+    let used := ((uses.filter (·.1 == cap.capId)).map Prod.snd).sum + amount
+    let _ ← checkCap f o cap used
   return (residuals, (grant.map fun (_, arb, _) => (arb, arbiterTag)).toList)
 
 structure CheckedTransition where

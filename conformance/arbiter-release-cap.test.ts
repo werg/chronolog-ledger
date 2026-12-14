@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
-  agreementDigest, encodeEscrowRedeemer, encodeLedgerCbor, equalBytes, nil, principalId, sha256, sigPayload, toHex, txId,
+  agreementDigest, encodeEscrowRedeemer, encodeLedgerCbor, equalBytes, nil, principalId, sha256, sigPayload, toHex, txId, uint,
   type BilateralAgreementCore, type CapabilityPayload, type IntentBody, type ObjectRef, type SignedBilateralAgreement,
   type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
@@ -26,6 +26,12 @@ import {
  * Carol (fixture key 3) arbitrates. The ReleaseCap is a read-only reference: an escrow spend has one
  * input, so a quantitative ReleaseCap, which must be consumed, refuses with
  * `capability:missing_consumed_cap` whatever its remaining amount.
+ *
+ * Precedence: the upgrade decodes the redeemer and datum only after every capability exercised by
+ * the spend and delta loops has passed its checks (`delta-cap-first`: an expired MintCap and an
+ * undecodable Release redeemer refuse with `capability:expired`, not `predicate:bad_redeemer`).
+ * The grant's own cap is exercised like any other, even for an amount of 0; escrow_v1's Init
+ * refuses a zero amount, so no escrow can reach that case.
  */
 const ORACLE_BIN = fileURLToPath(new URL('../formal/lean/.lake/build/bin/crl-oracle', import.meta.url))
 type LeanRow = { case: string; carol: string; txId: string; accepted: boolean; code: string; effects: string[] }
@@ -64,7 +70,7 @@ function releaseCap(target: Uint8Array | null, bound: Uint8Array | null, quantit
   }
 }
 
-interface Case { name: string; cap: CapabilityPayload | null; buyerSigns?: boolean; code: string }
+interface Case { name: string; cap: CapabilityPayload | null; buyerSigns?: boolean; deltaFirst?: boolean; code: string }
 const CASES: Case[] = [
   { name: 'granted', cap: releaseCap(escrowRef.objectId, agreement.agreementDigest, null), code: 'accepted' },
   { name: 'unbound', cap: releaseCap(null, null, null), code: 'accepted' },
@@ -76,6 +82,9 @@ const CASES: Case[] = [
   // is never exercised.
   { name: 'buyer', cap: releaseCap(escrowRef.objectId, agreement.agreementDigest, null), buyerSigns: true, code: 'accepted' },
   { name: 'buyer-quantitative', cap: releaseCap(null, null, 50n), buyerSigns: true, code: 'accepted' },
+  { name: 'delta-cap-first', deltaFirst: true, code: 'capability:expired', cap: {
+    ...releaseCap(null, null, null), spec: { kind: 'MintCap', resourceIds: [USD] },
+    temporalBound: { validFromHeight: null, expiresAtHeight: 1n, expiresAtAuthorityHeight: null } } },
 ]
 
 function capObject(cap: CapabilityPayload): VersionedObject {
@@ -99,9 +108,9 @@ function arbiterRelease(c: Case): TransitionIntent {
     readOnlyRefs: [{ kind: 'object', objectRef: AGREEMENT_REF }, ...(c.cap ? [{ kind: 'object' as const, objectRef: CAP_REF }] : [])],
     proposedOutputs: [{ identity: { kind: 'fresh' }, ownership: { kind: 'ownedByPrincipal', principalId: BOB },
       resources: [{ resourceId: USD, fungibleAmount: 100n }], datum: encodeLedgerCbor(nil), capability: null }],
-    resourceDeltas: [],
-    redeemersByTarget: [{ target: { kind: 'input', index: 0 },
-      redeemer: encodeLedgerCbor(encodeEscrowRedeemer({ kind: 'Release', agreementSignedByBoth: true })), fuelLimit: 20000n }],
+    resourceDeltas: c.deltaFirst ? [{ resourceId: USD, fungibleAmount: 1n, direction: 'mint', authorizingCapRef: CAP_REF }] : [],
+    redeemersByTarget: [{ target: { kind: 'input', index: 0 }, fuelLimit: 20000n, redeemer: encodeLedgerCbor(c.deltaFirst
+      ? uint(7n) : encodeEscrowRedeemer({ kind: 'Release', agreementSignedByBoth: true })) }],
     declaredBounds: { maxFuel: 20000n, maxOutputs: 32, maxDatumBytes: 4096, validFromHeight: null, validUntilHeight: null },
   })
 }

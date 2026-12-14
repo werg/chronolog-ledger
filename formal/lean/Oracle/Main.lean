@@ -303,7 +303,9 @@ def signAs (b : IntentBody) : Result TransitionIntent := do
 
 /-- Cases: `granted` (cap bound to this escrow and agreement), `unbound` (no bindings),
     `no-cap`, `other-target`, `other-agreement`, `quantitative` (a 50-unit quantitative cap),
-    `buyer` and `buyer-quantitative` (the buyer also signs, so no grant applies). -/
+    `buyer` and `buyer-quantitative` (the buyer also signs, so no grant applies), and
+    `delta-cap-first`: an expired MintCap authorizes a mint delta while the Release redeemer does
+    not decode, so the authorization check and the upgrade's decode both fail. -/
 def arbiterCheck (name : String) : Result JsonFields := do
   let a ← arbiterAgreement
   let s ← genesis a
@@ -319,6 +321,7 @@ def arbiterCheck (name : String) : Result JsonFields := do
     | "other-target" => pure (some (releaseCap (some (fixed 77)) none none))
     | "other-agreement" => pure (some (releaseCap none (some (fixed 78)) none))
     | "quantitative" | "buyer-quantitative" => pure (some (releaseCap none none (some (fifty, fifty))))
+    | "delta-cap-first" => pure (some { releaseCap none none none with spec := .mint [usd], expiresAtHeight := some 1 })
     | _ => throw "invalid_case"
   let capObject : VersionedObject := {
     ref := releaseCapRef, domainId := "escrow", ownership := .ownedByPrincipal carol, resources := [],
@@ -327,10 +330,12 @@ def arbiterCheck (name : String) : Result JsonFields := do
   let pre := if cap.isSome then { funded with objects := capObject :: funded.objects } else funded
   let buyerSigns := name == "buyer" || name == "buyer-quantitative"
   let signers := ([carol] ++ if buyerSigns then [alice] else []).mergeSort (fun x y => !bytesLT y x)
-  let data ← encodeLedgerCbor (EscrowRedeemer.release true).encode
+  let deltaFirst := name == "delta-cap-first"
+  let data ← encodeLedgerCbor (if deltaFirst then .uint 7 else (EscrowRedeemer.release true).encode)
   let tx ← signAs { body escrow [output (.ownedByPrincipal bob) hundred] with
     requiredSigners := signers
     readOnlyRefs := [.object agreementRef] ++ (if cap.isSome then [.object releaseCapRef] else [])
+    resourceDeltas := if deltaFirst then [⟨⟨usd, ⟨1, by decide⟩⟩, .mint, releaseCapRef⟩] else []
     redeemersByTarget := [⟨.input 0, data, 20000⟩]
     declaredBounds := { maxFuel := 20000 } }
   let ctx := { c with height := 2, effectiveTimeMs := 300, factId := fixed 17 }
