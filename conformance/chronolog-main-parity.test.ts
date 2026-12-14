@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest'
 import {
   anchorStatementHash, anchorStatementProblem, concatBytes, sha256, toHex, txId, uint32be, utf8,
   verifyAnchorChain, verifyAnchorStatement, verifyMLDSA65Sync, type AnchorStatement, type AnchorStatementBody,
+  committeeAnchorPolicy, decideFinalPrefix, notaryAnchorPolicy, ownersAnchorPolicy, type AnchorPolicy,
   type SignatureVerifier,
 } from '@chronolog-ledger/core'
 import {
@@ -127,6 +128,66 @@ describe('Chronolog main parity (a20f857a)', () => {
     const foreign = anchors.signAnchorStatement(signer(4), { logId, domain: 'escrow', seq: 1, atMs: 61_000,
       prev: anchors.anchorStatementHash(chain[0]), covers: [] })
     expect(verifyAnchorChain([chain[0]!, foreign], verifyMLDSA65Sync)).toEqual({ ok: false, code: 'anchor:foreign', seq: 1 })
+  })
+
+  it('decides facts and the final cut exactly as decideDomain for notary, owners and committee policies', async () => {
+    const { anchors, signer } = await chronolog()
+    const logId = toHex(bytesAt('log', 2)), domain = 'escrow', slackMs = 1000
+    const keys = Array.from({ length: 5 }, (_, i) => signer(30 + i))
+    const hex = keys.map(k => toHex(k.publicKey))
+    let draws = 0
+    const rand = (n: number) => { const b = bytesAt('draw', draws++); return ((b[0]! << 8) | b[1]!) % n }
+    const policies: [AnchorPolicy, unknown][] = [
+      [notaryAnchorPolicy(hex[0]!, slackMs), anchors.notaryPolicy(hex[0]!, { slackMs })],
+      [ownersAnchorPolicy(hex.slice(0, 2), 'majority', slackMs), anchors.committeePolicy(hex.slice(0, 2), 'majority', { slackMs })],
+      [ownersAnchorPolicy(hex.slice(0, 3), 'all', slackMs), anchors.committeePolicy(hex.slice(0, 3), 'all', { slackMs })],
+      [committeeAnchorPolicy(hex.slice(0, 4), 3n, slackMs), anchors.committeePolicy(hex.slice(0, 4), 3, { slackMs })],
+      [committeeAnchorPolicy(hex, 'any', slackMs), anchors.committeePolicy(hex, 'any', { slackMs })],
+    ]
+    let decided = 0, refused = 0, cuts = 0
+    for (let trial = 0; trial < 30; trial++) {
+      const [ledgerPolicy, mainPolicy] = policies[trial % policies.length]!
+      const facts = Array.from({ length: 6 }, (_, i) => ({ id: toHex(bytesAt('fact', trial * 100 + i)), authorTime: 1000 * (1 + rand(5)) }))
+      const unheld = toHex(bytesAt('unheld', trial))
+      const chains: AnchorStatement[][] = []
+      const book = new anchors.AnchorBook(logId, domain)
+      for (const [k, key] of keys.entries()) {
+        if (!ledgerPolicy.signers.some(x => x.key === hex[k]) || rand(5) === 0) continue
+        const chain: AnchorStatement[] = []
+        let atMs = 500 + rand(1500)
+        const statements = 2 + rand(4)
+        const seen = new Set<string>()
+        for (let seq = 0; seq < statements; seq++) {
+          const covers: [string, number | null][] = []
+          for (const f of facts) if (!seen.has(f.id) && rand(4) === 0) {
+            seen.add(f.id)
+            covers.push([f.id, rand(8) === 0 ? null : rand(10) === 0 ? f.authorTime + 1 : f.authorTime])
+          }
+          if (trial % 7 === 3 && seq === 0 && k === 0) covers.push([unheld, 2500])
+          covers.sort((a, b) => (a[0] < b[0] ? -1 : 1))
+          chain.push(anchors.signAnchorStatement(key, { logId, domain, seq, atMs,
+            prev: seq ? anchors.anchorStatementHash(chain[seq - 1]) : null, covers }))
+          atMs += rand(2500)
+        }
+        for (const st of chain) expect(book.add(st)).toBe('added')
+        chains.push(chain)
+      }
+      const ours = decideFinalPrefix({ logId, domain, policy: ledgerPolicy, chains, facts, verify: verifyMLDSA65Sync })
+      if (!ours.ok) throw new Error(ours.code)
+      const signers = ledgerPolicy.signers.map(x => x.key)
+      const theirs = anchors.decideDomain({ book, policy: anchors.resolveSettlement(mainPolicy), signersKnownThrough: Infinity,
+        facts: facts.map(f => ({ id: f.id, aliases: [f.id], t: f.authorTime })), segments: [{ from: -Infinity, signers }] })
+      expect(ours.value.finalThroughMs).toBe(theirs.finalThroughMs)
+      expect(new Map(ours.value.decisions)).toEqual(new Map(theirs.decisions))
+      decided += [...theirs.decisions.values()].filter(d => d !== 'undecided').length
+      refused += [...theirs.decisions.values()].filter(d => d === 'refused').length
+      if (theirs.finalThroughMs !== null) cuts++
+    }
+    // The random cases exercise acceptance, refusal and both final and empty cuts.
+    expect(decided).toBeGreaterThan(20)
+    expect(refused).toBeGreaterThan(3)
+    expect(cuts).toBeGreaterThan(5)
+    expect(cuts).toBeLessThan(30)
   })
 
   it('verifies ML-DSA-65 with the vendored package built from the pinned revision', () => {

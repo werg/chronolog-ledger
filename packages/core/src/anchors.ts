@@ -101,3 +101,200 @@ export function verifyAnchorChain(statements: readonly AnchorStatement[], verify
   }
   return { ok: true, hashes }
 }
+
+// --- Settlement policies and the final cut ---
+
+/**
+ * Who anchors a domain, as named in its genesis. Every policy is a weighted signer set with an
+ * accept quorum `q`: a fact is accepted once the signers listing it in time weigh at least `q`,
+ * and refused once the signers that closed their window without it weigh more than `W - q`.
+ * `notary`, `owners` and `committee` are Chronolog main's `notaryPolicy`, owner roles and
+ * `committeePolicy` with unit weights; a weighted committee is CR-7's `{ key, weight }` signers.
+ * The kind only describes the policy; decisions use the signers and the quorum alone.
+ */
+export type AnchorPolicyKind = 'notary' | 'owners' | 'committee'
+export interface AnchorSigner {
+  /** ML-DSA-65 public key, lowercase hex. */
+  readonly key: string
+  readonly weight: bigint
+}
+export interface AnchorPolicy {
+  readonly kind: AnchorPolicyKind
+  readonly signers: readonly AnchorSigner[]
+  readonly quorum: bigint
+  /** How long after a fact's author time signers may still list it (Chronolog `slackMs`). */
+  readonly slackMs: number
+}
+export type AnchorQuorum = bigint | 'majority' | 'all' | 'any' | 'two-thirds'
+
+/** Chronolog main's default slack: ten minutes. */
+export const DEFAULT_ANCHOR_SLACK_MS = 600_000
+
+const weightOf = (signers: readonly AnchorSigner[]) => signers.reduce((w, s) => w + s.weight, 0n)
+/** The accept weight for a named quorum. `majority` and `all` agree with Chronolog's `quorumOf` on unit weights. */
+export function quorumWeight(quorum: AnchorQuorum, total: bigint): bigint {
+  if (typeof quorum === 'bigint') return quorum < total ? quorum : total
+  if (quorum === 'all') return total
+  if (quorum === 'any') return 1n
+  if (quorum === 'majority') return total / 2n + 1n
+  return (2n * total) / 3n + 1n
+}
+
+function policy(kind: AnchorPolicyKind, signers: readonly AnchorSigner[], quorum: AnchorQuorum, slackMs: number): AnchorPolicy {
+  const p: AnchorPolicy = { kind, signers: [...signers], quorum: quorumWeight(quorum, weightOf(signers)), slackMs }
+  const problem = anchorPolicyProblem(p)
+  if (problem) throw new TypeError('ANCHOR_POLICY_INVALID: ' + problem)
+  return p
+}
+const unit = (keys: readonly string[]) => keys.map(key => ({ key, weight: 1n }))
+/** One key anchors alone, such as a Tendriller host's debounced notary. */
+export const notaryAnchorPolicy = (key: string, slackMs = DEFAULT_ANCHOR_SLACK_MS) =>
+  policy('notary', unit([key]), 1n, slackMs)
+/** The domain's owners anchor; Chronolog's default policy is owners and admins with a majority. */
+export const ownersAnchorPolicy = (keys: readonly string[], quorum: AnchorQuorum = 'majority', slackMs = DEFAULT_ANCHOR_SLACK_MS) =>
+  policy('owners', unit(keys), quorum, slackMs)
+/** A fixed committee. Plain keys have weight 1; weighted signers follow CR-7. The default quorum
+ * `two-thirds` (more than 2W/3) tolerates faulty weight below W/3. */
+export const committeeAnchorPolicy = (signers: readonly (string | AnchorSigner)[], quorum: AnchorQuorum = 'two-thirds',
+  slackMs = DEFAULT_ANCHOR_SLACK_MS) =>
+  policy('committee', signers.map(s => typeof s === 'string' ? { key: s, weight: 1n } : s), quorum, slackMs)
+
+/** Why the policy cannot be used, or null. */
+export function anchorPolicyProblem(p: AnchorPolicy): string | null {
+  if (!['notary', 'owners', 'committee'].includes(p.kind)) return 'kind'
+  if (!Array.isArray(p.signers) || p.signers.length === 0 || p.signers.length > 256) return 'signers'
+  if (p.signers.some(s => typeof s.key !== 'string' || !KEY.test(s.key) || typeof s.weight !== 'bigint' || s.weight < 1n))
+    return 'signers'
+  if (new Set(p.signers.map(s => s.key)).size !== p.signers.length) return 'signers must be distinct'
+  const total = weightOf(p.signers)
+  if (total >= 1n << 64n) return 'total weight'
+  if (p.kind === 'notary' && p.signers.length !== 1) return 'a notary policy has one signer'
+  if (typeof p.quorum !== 'bigint' || p.quorum < 1n || p.quorum > total) return 'quorum'
+  if (!safe(p.slackMs) || p.slackMs > 365 * 86_400_000) return 'slackMs'
+  return null
+}
+
+/** Canonical bytes of a policy: kind, signers sorted by key with weights, quorum, slack. */
+export function encodeAnchorPolicy(p: AnchorPolicy): Uint8Array {
+  const problem = anchorPolicyProblem(p)
+  if (problem) throw new TypeError('ANCHOR_POLICY_INVALID: ' + problem)
+  const signers = [...p.signers].sort((a, b) => (a.key < b.key ? -1 : 1))
+  return encodeLedgerCbor(array([text('chronolog-ledger/anchor-policy/v1'), text(p.kind),
+    array(signers.map(s => array([text(s.key), uint(s.weight)]))), uint(p.quorum), uint(BigInt(p.slackMs))]))
+}
+export const anchorPolicyHash = (p: AnchorPolicy): Uint8Array => sha256(encodeAnchorPolicy(p))
+
+export type FactDecision = 'accepted' | 'refused' | 'undecided'
+export interface HeldFact {
+  /** The fact id, lowercase hex. */
+  readonly id: string
+  readonly authorTime: number
+}
+export interface FinalPrefixDecision {
+  readonly decisions: ReadonlyMap<string, FactDecision>
+  /** The domain is final through this author time; null while nothing is. */
+  readonly finalThroughMs: number | null
+  /** Accepted facts with author time at or before the cut, in authored order (authorTime, factId). */
+  readonly finalFacts: readonly HeldFact[]
+  /** Each signer's last usable statement hash (absent when it has none). */
+  readonly tips: ReadonlyMap<string, string>
+}
+export type FinalPrefixResult = { readonly ok: true; readonly value: FinalPrefixDecision } |
+  { readonly ok: false; readonly code: string; readonly signer?: string; readonly seq?: number }
+
+interface Usable { readonly statements: readonly AnchorStatement[]; readonly hashes: readonly string[] }
+
+/**
+ * Decide each held fact and the final cut from the policy signers' anchor chains, offline.
+ *
+ * This is Chronolog main's `decideDomain` for one static signer set (an application domain whose
+ * keys come from genesis), with weights in place of signer counts: a signer votes `accept` on a fact
+ * when it listed the fact (with a matching author time) no later than its first statement dated at
+ * least `authorTime + slackMs`, and `veto` when that statement exists without the listing. Two
+ * different chains from one signer are an equivocation: only their common prefix counts. Every
+ * chain must verify (`verifyAnchorChain`) and belong to `logId`/`domain` and a policy signer.
+ */
+export function decideFinalPrefix(input: {
+  readonly logId: string
+  readonly domain: string
+  readonly policy: AnchorPolicy
+  readonly chains: readonly (readonly AnchorStatement[])[]
+  readonly facts: readonly HeldFact[]
+  readonly verify: SignatureVerifier
+}): FinalPrefixResult {
+  const { policy: p } = input
+  const problem = anchorPolicyProblem(p)
+  if (problem) return { ok: false, code: 'anchor:policy_invalid' }
+  const weights = new Map(p.signers.map(s => [s.key, s.weight]))
+  const usable = new Map<string, Usable>()
+  for (const chain of input.chains) {
+    if (!chain.length) continue
+    const checked = verifyAnchorChain(chain, input.verify)
+    const signer = chain[0]!.signer
+    if (!checked.ok) return { ...checked, signer }
+    if (chain[0]!.logId !== input.logId || chain[0]!.domain !== input.domain) return { ok: false, code: 'anchor:foreign', signer, seq: 0 }
+    if (!weights.has(signer)) return { ok: false, code: 'anchor:unknown_signer', signer }
+    const prior = usable.get(signer)
+    if (!prior) { usable.set(signer, { statements: chain, hashes: checked.hashes }); continue }
+    let common = 0
+    while (common < prior.hashes.length && common < checked.hashes.length && prior.hashes[common] === checked.hashes[common]) common++
+    const longer = checked.hashes.length > prior.hashes.length ? { statements: chain, hashes: checked.hashes } : prior
+    const forked = common < Math.min(prior.hashes.length, checked.hashes.length)
+    usable.set(signer, forked ? { statements: longer.statements.slice(0, common), hashes: longer.hashes.slice(0, common) } : longer)
+  }
+  const slack = p.slackMs
+  const total = weightOf(p.signers)
+  const latest = (key: string) => usable.get(key)?.statements.at(-1)?.atMs ?? Number.NEGATIVE_INFINITY
+  const listed = new Map<string, Map<string, { seq: number; t: number | null }>>()
+  for (const [key, u] of usable) {
+    const m = new Map<string, { seq: number; t: number | null }>()
+    for (const s of u.statements) for (const [id, t] of s.covers) if (!m.has(id)) m.set(id, { seq: s.seq, t })
+    listed.set(key, m)
+  }
+  const vote = (key: string, f: HeldFact): 'accept' | 'veto' | null => {
+    const u = usable.get(key)
+    if (!u || !u.statements.length) return null
+    const at = listed.get(key)!.get(f.id)
+    const cover = at && (at.t === null || at.t === f.authorTime) ? at.seq : Number.POSITIVE_INFINITY
+    const deadline = u.statements.findIndex(s => s.atMs >= f.authorTime + slack)
+    if (deadline < 0) return cover < Number.POSITIVE_INFINITY ? 'accept' : null
+    return cover <= deadline ? 'accept' : 'veto'
+  }
+  // Sealed through: the time by which signers weighing more than W - q have all closed their windows.
+  const veto = total - p.quorum + 1n
+  let sealedThrough = Number.NEGATIVE_INFINITY
+  let sealedWeight = 0n
+  for (const s of [...p.signers].sort((a, b) => latest(b.key) - latest(a.key))) {
+    sealedWeight += s.weight
+    if (sealedWeight >= veto) { sealedThrough = latest(s.key) - slack; break }
+  }
+  const facts = [...input.facts].sort((a, b) => a.authorTime - b.authorTime || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  const decisions = new Map<string, FactDecision>()
+  let cut = sealedThrough
+  let prefixDecided = true
+  for (const f of facts) {
+    let accepts = 0n, vetoes = 0n
+    for (const s of p.signers) {
+      const v = vote(s.key, f)
+      if (v === 'accept') accepts += s.weight
+      else if (v === 'veto') vetoes += s.weight
+    }
+    const decision: FactDecision = accepts >= p.quorum ? 'accepted' : vetoes >= veto ? 'refused' : 'undecided'
+    decisions.set(f.id, decision)
+    if (decision === 'undecided') {
+      if (prefixDecided) cut = Math.min(cut, f.authorTime - 1)
+      prefixDecided = false
+    }
+  }
+  // An entry a signer listed that this replica does not hold blocks the cut at its listed time.
+  const held = new Set(facts.map(f => f.id))
+  for (const m of listed.values()) for (const [id, at] of m) {
+    if (!held.has(id)) cut = Math.min(cut, at.t === null ? Number.NEGATIVE_INFINITY : at.t - 1)
+  }
+  const finalThroughMs = Number.isFinite(cut) ? cut : null
+  const finalFacts = finalThroughMs === null ? [] :
+    facts.filter(f => f.authorTime <= finalThroughMs && decisions.get(f.id) === 'accepted')
+  const tips = new Map<string, string>()
+  for (const [key, u] of usable) if (u.hashes.length) tips.set(key, u.hashes.at(-1)!)
+  return { ok: true, value: { decisions, finalThroughMs, finalFacts, tips } }
+}
