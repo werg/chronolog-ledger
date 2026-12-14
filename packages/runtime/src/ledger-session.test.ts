@@ -8,7 +8,7 @@ import {
 
 const SLACK = 1_000
 
-async function setup() {
+async function setup(predicates: 'reference' | 'wasm' = 'reference') {
   const clock = { t: 100 }
   const owner = createLogIdentity({ accountId: 'alice' })
   const peer = createLogIdentity({ accountId: 'bob' })
@@ -20,7 +20,7 @@ async function setup() {
   const b = await LedgerSession.open({ genesis, identity: peer, now: () => clock.t })
   await a.session.ingestPeerFacts('authority', facts)
   const p = escrowParties(fromHex(genesis.logId))
-  await a.bind(escrowGenesis(p, 2))
+  await a.bind(escrowGenesis(p, 2), { config: a.config({ predicates }) })
   await reconcilePeerSessions(a.session, b.session)
   const agreement = signedAgreement(p, hash('Purchase one desk for 100 TEST_USD.'))
   // Each signer lists what it holds, then, once the window has passed, closes it (docs/FINALITY.md)
@@ -37,6 +37,9 @@ describe('the ledger on a page log', () => {
   it('funds and releases an escrow provisionally, releases the payout in the same fact, and turns final on both replicas', async () => {
     const { clock, a, b, p, agreement, settle } = await setup()
     const init = escrowIntent(p, agreement, cash(0), { kind: 'Init' })
+    // The genesis objects read before any transition commits them to the tree
+    expect(await a.object(toHex(cash(0).objectId))).toBeTypeOf('string')
+    expect(await a.objects()).toHaveLength(2)
     clock.t = 200
     const funded = await a.submit(escrowTransition(p, init, agreement), { commandId: 'fund-1', authorTimeMs: 200 })
     expect(funded).toMatchObject({ outcome: 'accepted', effects: [] })
@@ -109,5 +112,16 @@ describe('the ledger on a page log', () => {
     expect(await a.read()).toEqual(before)
     expect(await a.provisionalRelease(effectId!)).toBeNull()
   })
-})
 
+  // Why page-log bindings run `predicates: 'reference'` (reducer.ts, TODO(upstream: a page-log fact
+  // fuel budget that admits a CRL wasm call)). When this starts accepting, drop the interim.
+  it('refuses an escrow funded through the pinned wasm CRL: one fuel per instruction exceeds the per-fact budget', async () => {
+    const { clock, a, p, agreement } = await setup('wasm')
+    const init = escrowIntent(p, agreement, cash(0), { kind: 'Init' })
+    clock.t = 200
+    const funded = await a.submit(escrowTransition(p, init, agreement), { commandId: 'fund-1', authorTimeMs: 200 })
+    expect(funded.outcome).toBe('vm:fuel_exhausted')
+    expect(funded.detail).toContain('budget 1000000 exceeded')
+    expect(await a.object(toHex(outputRef(init).objectId))).toBeNull()
+  })
+})

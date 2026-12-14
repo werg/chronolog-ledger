@@ -70,12 +70,15 @@ const hex = (b: Uint8Array) => toHex(b)
 /** The tree with the writes of one execution not yet committed. */
 class TablesView {
   constructor(readonly backend: LedgerTablesBackend, public root: string, public overlay: Map<string, string | null>) {}
+  // The empty tree has no entries and is never read: a replica's CAS holds no genesis nodes, and a
+  // read-only query cannot create them. It is created when the first writes commit.
   read(key: string): string | null {
-    return this.overlay.has(key) ? this.overlay.get(key)! : this.backend.get(this.root, key)
+    if (this.overlay.has(key)) return this.overlay.get(key)!
+    return this.root === EMPTY_TABLES_ROOT ? null : this.backend.get(this.root, key)
   }
   write(key: string, value: string | null): void { this.overlay.set(key, value) }
   keys(prefix: string): string[] {
-    const out = new Set(this.backend.range(this.root, prefix).map(e => e.key))
+    const out = new Set(this.root === EMPTY_TABLES_ROOT ? [] : this.backend.range(this.root, prefix).map(e => e.key))
     for (const [k, v] of this.overlay) if (k.startsWith(prefix)) { if (v === null) out.delete(k); else out.add(k) }
     return [...out].sort()
   }
@@ -86,6 +89,7 @@ class TablesView {
         const value = this.overlay.get(key)!
         return value === null ? { type: 'delete', key } : { type: 'set', key, value }
       })
+      if (this.root === EMPTY_TABLES_ROOT && this.backend.empty() !== EMPTY_TABLES_ROOT) throw new TypeError('ledger tables backend')
       this.root = this.backend.mutate(this.root, ops)
       this.overlay = new Map()
     }
@@ -175,10 +179,7 @@ export class LedgerState {
     if (json === null || typeof json !== 'object' || json.format !== LEDGER_STATE_FORMAT || typeof json.tables !== 'string')
       throw new TypeError('ledger state format')
     if (!backend) throw new TypeError('ledger tables backend')
-    // The empty tree is created, not read: a replica's CAS holds no genesis nodes
-    const root = json.tables === EMPTY_TABLES_ROOT ? backend.empty() : json.tables
-    if (json.tables === EMPTY_TABLES_ROOT && root !== EMPTY_TABLES_ROOT) throw new TypeError('ledger tables backend')
-    this.view = new TablesView(backend, root, new Map(Object.entries(json.pending ?? {})))
+    this.view = new TablesView(backend, json.tables, new Map(Object.entries(json.pending ?? {})))
     const view = () => this.view
     this.objects = new LedgerTable(view, 'objects', b => decodeVersionedObject(b), objectBytes)
     this.consumed = new LedgerTable(view, 'consumed', b => decodeConsumedMarker(b), encode)
