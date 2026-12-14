@@ -40,41 +40,25 @@ structure InputFrontier where
   dependencies : CborVal := .map []
   closedEnvironment : Bool := true
 
-/-- TODO(o2-encoding): the final-cut preimage is
-    `[final-cut, logId, domainId, orderingMode, contractHash, certificateRef, authorityLink,
-    dependencies, closedEnvironment]`; its exact CBOR comes with the TypeScript encoding notes.
-    Until then it is a map over those fields. -/
+/-- A final cut's preimage is the 9-element array `[final-cut, logId, domainId, orderingMode,
+    contractHash, certificateRef, {authorityCutMs, authorityRoot}, dependencies,
+    closedEnvironment]`: the cut, the decided set, the count and the predecessor all come from the
+    certificate its reference names. A provisional overlay keeps its map. -/
 def encodeInputFrontier (i : InputFrontier) : CborVal :=
-  let common : List (String × CborVal) := [("logId", .bytes i.logId), ("domainId", .text i.domainId),
-    ("orderingMode", .text i.orderingMode.name), ("authorityLink", i.authorityLink.encode),
-    ("dependencies", i.dependencies), ("closedEnvironment", .bool i.closedEnvironment)]
   match i.kind with
   | .provisionalOverlay base =>
-    fields ([("kind", .text "provisional-overlay"), ("baseFrontierHash", nullable .bytes base),
-      ("inputCommitment", .bytes i.inputCommitment), ("factCount", .uint i.factCount)] ++ common)
+    fields [("kind", .text "provisional-overlay"), ("baseFrontierHash", nullable .bytes base),
+      ("inputCommitment", .bytes i.inputCommitment), ("factCount", .uint i.factCount),
+      ("logId", .bytes i.logId), ("domainId", .text i.domainId), ("orderingMode", .text i.orderingMode.name),
+      ("authorityLink", i.authorityLink.encode), ("dependencies", i.dependencies),
+      ("closedEnvironment", .bool i.closedEnvironment)]
   | .finalCut contract ref _ _ =>
-    fields ([("kind", .text "final-cut"), ("contractHash", nullable .bytes contract),
-      ("certificateRef", .bytes ref)] ++ common)
+    .array [.text "final-cut", .bytes i.logId, .text i.domainId, .text i.orderingMode.name,
+      nullable .bytes contract, .bytes ref,
+      fields [("authorityCutMs", .uint i.authorityLink.authorityCutMs), ("authorityRoot", .bytes i.authorityLink.authorityRoot)],
+      i.dependencies, .bool i.closedEnvironment]
 
 def inputFrontierHash (i : InputFrontier) := hashCbor .inputFrontier (encodeInputFrontier i)
-
-structure DomainHeader where
-  logId : Digest32
-  domainId : String
-  paramsRoot : Root := none
-  topicsRoot : Root := none
-  prefixBindingsRoot : Root := none
-  headsRoot : Root := none
-  sealsRoot : Root := none
-  requestRoot : Root := none
-  receiptsRoot : Root := none
-
-def encodeDomainHeader (h : DomainHeader) : CborVal :=
-  .array ([.bytes h.logId, .text h.domainId] ++
-    [h.paramsRoot, h.topicsRoot, h.prefixBindingsRoot, h.headsRoot, h.sealsRoot,
-     h.requestRoot, h.receiptsRoot].map (nullable .bytes))
-
-def domainStateRoot (h : DomainHeader) := hashCbor .domainHeader (encodeDomainHeader h)
 
 structure ExecutionFrontier where
   inputFrontierHash : Digest32
@@ -88,9 +72,9 @@ def encodeExecutionFrontier (e : ExecutionFrontier) : CborVal :=
 def executionFrontierHash (e : ExecutionFrontier) :=
   hashCbor .executionFrontier (encodeExecutionFrontier e)
 
-def executionFor (i : InputFrontier) (h : DomainHeader) (fuel : Nat) : Result ExecutionFrontier := do
-  unless i.logId == h.logId && i.domainId == h.domainId do throw "SUBJECT_COVERAGE_MISMATCH"
-  return ⟨← inputFrontierHash i, ← domainStateRoot h, fuel⟩
+/-- `stateRoot` is the ledger's tables root after executing `i`. -/
+def executionFor (i : InputFrontier) (stateRoot : Digest32) (fuel : Nat) : Result ExecutionFrontier := do
+  return ⟨← inputFrontierHash i, stateRoot, fuel⟩
 
 inductive InputCertification where
   | provisional

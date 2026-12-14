@@ -16,7 +16,6 @@ def hexDigit (n : Nat) : Char := Char.ofNat (if n < 10 then 48+n else 87+n)
 def hex (b : ByteArray) : String := String.ofList (b.toList.flatMap fun x =>
   [hexDigit (x.toNat / 16), hexDigit (x.toNat % 16)])
 def hx (b : ByteArray) := quote (hex b)
-def hxRoot (b : Root) := (b.map hx).getD "null"
 def hexList (bs : List ByteArray) := array (bs.map hx)
 
 def digit (c : Char) : Result Nat :=
@@ -64,7 +63,6 @@ def shared := OwnershipGuard.sharedByPredicate "escrow" escrowRef (fixed 11)
 def aliceRef : ObjectRef := ⟨fixed 12, 0⟩
 def agreementRef : ObjectRef := ⟨fixed 13, 0⟩
 def auth : AuthorityLink := ⟨1, fixed 14, fixed 15⟩
-def base : DomainHeader := { logId, domainId := "escrow" }
 def runPredicate := escrowInterpreter escrowRef
 def hundred : U256 := ⟨100, by decide⟩
 def money (q : U256) : List ResourceEntry := [⟨usd,q⟩]
@@ -228,14 +226,9 @@ def qcFields (weights bitmap : List Nat) : JsonFields :=
     ("accepted", toString ok), ("code", quote code)]
 
 def resultFields (res : TransitionResult) : Result JsonFields := do
-  let roots ← topicState res.state
-  let digest ← ledgerTopicDigest roots
-  let records ← res.state.outbox.mapM fun effect => encodeLedgerCbor effect.encode
   return [("accepted", toString (res.code == "accepted")), ("code", quote res.code),
-    ("fuel", toString res.fuel), ("objectsRoot", hxRoot roots.objectsRoot),
-    ("consumedRoot", hxRoot roots.consumedRoot), ("outboxRoot", hxRoot roots.outboxRoot),
-    ("ledgerTopicDigest", hx digest), ("effects", array (res.state.outbox.map fun e => quote e.effectKind)),
-    ("outboxRecords", hexList records)]
+    ("fuel", toString res.fuel), ("tablesRoot", hx (← tablesRoot res.state)),
+    ("effects", array (res.state.intentions.map fun e => quote e.topic))]
 
 def requireAccepted (res : TransitionResult) : Result LedgerState := do
   match res with
@@ -271,8 +264,7 @@ def escrowCheck (action : String) (now deadline : Nat) (options : List String) :
   let tx ← spend r redeem owner (options.contains "seller") second
   let ctx := { c with effectiveTimeMs := now, factId := fixed 17 }
   let post := transition runPredicate ctx pre tx
-  let old ← ledgerTopicDigest (← topicState pre)
-  return [("before", hx old), ("txId", hx (← txId tx.body))] ++ (← resultFields post)
+  return [("before", hx (← tablesRoot pre)), ("txId", hx (← txId tx.body))] ++ (← resultFields post)
 
 /-! Arbiter release through a ReleaseCap (`authorize`'s arbiter grant). Carol arbitrates;
     the cap object at `fixed 70` is a read-only reference owned by her. -/
@@ -394,7 +386,7 @@ def unrelatedExample (a : SignedBilateralAgreement) (s : LedgerState) (c : Batch
   let (ctx, qc) ← commitCertificate tail
   let funded ← requireAccepted (transition runPredicate c s init)
   let paid := transition runPredicate { c with effectiveTimeMs := 300, factId := fixed 17 } funded pay
-  let actual ← executionFor tail (← ledgerHeader base paid.state) paid.fuel
+  let actual ← executionFor tail (← tablesRoot paid.state) paid.fuel
   let some obj := paid.state.objects.find? (·.ownership == .ownedByPrincipal bob)
     | throw "missing_payout"
   let payload := fields [("agreementDigest", .bytes a.agreementDigest), ("beneficiary", .bytes bob)]
@@ -403,9 +395,7 @@ def unrelatedExample (a : SignedBilateralAgreement) (s : LedgerState) (c : Batch
   let id ← exportId (encodeExportCore core)
   let fake := { obj with datum := ← encodeLedgerCbor (fields [("exportId", .bytes id)]) }
   let forged := { paid.state with objects := [fake] }
-  let topic ← topicState forged
-  let header ← ledgerHeader base forged
-  let e ← executionFor tail header paid.fuel
+  let e ← executionFor tail (← tablesRoot forged) paid.fuel
   let subject : ClaimSubject := {
     logId, domainId := "escrow", contractHash := some ctx.contractHash, programHash := escrowRef,
     configHash := fixed 30, bindingSealed := true, authorityCutMs := 1, authorityRoot := auth.authorityRoot,
@@ -418,8 +408,7 @@ def unrelatedExample (a : SignedBilateralAgreement) (s : LedgerState) (c : Batch
     execution := some e
     certifiedFrontier := ⟨tail, cert, none⟩
   }
-  let opening : ExportOpening := ⟨header, [("ledger".toUTF8, ← ledgerTopicDigest topic)], topic,
-    [(obj.ref.objectId, ← encodeLedgerCbor fake.encode)], fake⟩
+  let opening : ExportOpening := ⟨← tableEntries forged, fake⟩
   let x : CertifiedExport := ⟨core, id, some payload, bundle, qc, none, opening⟩
   let policy : ExportPolicy := {
     source := ctx
@@ -457,7 +446,7 @@ def scenario (n : Nat) : Result JsonFields := do
   | 8 =>
     let pre ← requireAccepted (transition runPredicate c s tx)
     let rejected := transition runPredicate c pre tx
-    return [("before", hx (← ledgerTopicDigest (← topicState pre)))] ++ (← resultFields rejected)
+    return [("before", hx (← tablesRoot pre))] ++ (← resultFields rejected)
   | 9 =>
     let init ← fund a
     return [("agreementDigest", hx a.agreementDigest), ("txId", hx (← txId init.body)),
@@ -481,6 +470,11 @@ def vector (i : Nat) : Result String := do
   let name := (if i < 10 then "GV-0" else "GV-") ++ toString i
   return json (("id", quote name) :: (← scenario i))
 
+/-- The tree vectors, each with the root Lean computes and whether it matches the published one. -/
+def prollyCheck : List String := Prolly.vectors.map fun (name, entries, expected) =>
+  let actual := Prolly.rootHex entries
+  json [("vector", quote name), ("root", quote actual), ("matches", toString (actual == expected))]
+
 def command (args : List String) : Result (List String) := do
   match args with
   -- GV-03..05 and GV-14..17 tested removed shapes (authored order, settled batches, the batch
@@ -499,6 +493,7 @@ def command (args : List String) : Result (List String) := do
       | _ => ""
     return [json (← escrowCheck name (← number now) (← number deadline) opts)]
   | ["arbiter-check", name] => return [json (← arbiterCheck name)]
+  | ["prolly-check"] => pure prollyCheck
   | ["weighted-qc"] =>
     return [json [("bitmaps", json (([14,1,3,19] : List Nat).map fun b =>
       (hex (ByteArray.empty.push b.toUInt8), json (qcFields [4,1,1,1] [b]))))]]

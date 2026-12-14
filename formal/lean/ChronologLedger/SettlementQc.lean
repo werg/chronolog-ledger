@@ -129,12 +129,10 @@ def encodeExportCore (c : CertifiedExportCore) :=
     ("targetAudience", nullable audience c.targetAudience), ("expiresAtMs", nullable .uint c.expiresAtMs),
     ("stateKey", .bytes c.stateKey), ("singleUse", .bool c.singleUse)]
 
-/-- Phase 0 uses full table witnesses. Both openings recompute the canonical root. -/
+/-- A full-tree opening: every entry of the source's tables tree, and the record. It recomputes
+    the tables root; the TypeScript side opens the same entry with a Chronolog prolly proof. -/
 structure ExportOpening where
-  domainHeader : DomainHeader
-  topics : Table
-  ledger : LedgerTopicState
-  records : Table
+  entries : List (ByteArray × ByteArray)
   record : VersionedObject
 
 structure CertifiedExport where
@@ -162,16 +160,12 @@ structure ExportPolicy where
 private def verifyOpening (x : CertifiedExport) (e : ExecutionFrontier) : Result Unit := do
   let o := x.opening
   let c := x.core
-  let h := o.domainHeader
-  unless h.logId == c.sourceLogId && h.domainId == c.sourceDomainId &&
-      (← domainStateRoot h) == e.domainStateRoot && (← tableRoot o.topics) == h.topicsRoot &&
-      o.topics.lookup c.sourceTopic.toUTF8 == some (← ledgerTopicDigest o.ledger) do
-    throw "export:bad_opening_chain"
+  unless (← Prolly.root o.entries) == e.domainStateRoot do throw "export:bad_opening_chain"
   let obj := o.record
-  let (root, key, value, payload) := (o.ledger.objectsRoot, obj.ref.objectId, obj.encode, obj.datum)
-  unless key == c.stateKey && (← tableRoot o.records) == root &&
-      o.records.lookup key == some (← encodeLedgerCbor value) do throw "export:bad_prolly_proof"
-  let v ← decodeLedgerCbor payload
+  let (key, value) := Prolly.entry "objects" obj.ref.objectId (← encodeLedgerCbor obj.encode)
+  unless obj.ref.objectId == c.stateKey && o.entries.lookup key == some value do
+    throw "export:bad_prolly_proof"
+  let v ← decodeLedgerCbor obj.datum
   let some (.bytes id) := v.field? "exportId" | throw "export:core_binding_mismatch"
   if id != x.exportId then throw "export:core_binding_mismatch"
 

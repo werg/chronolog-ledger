@@ -148,14 +148,11 @@ def mulDivU256 (a b d : U256) :=
   if d.val == 0 then none else checkedU256 (a.val * b.val / d.val)
 
 inductive HashDomain where
-  | domainHeader | ledgerTopic | executionFrontier | inputFrontier | stateTable
+  | executionFrontier | inputFrontier
 
 def HashDomain.tag : HashDomain → String
-  | .domainHeader => "chronolog/domain-header/v1"
-  | .ledgerTopic => "chronolog-ledger/topic-state/v1"
   | .executionFrontier => "chronolog/execution-frontier/v1"
   | .inputFrontier => "chronolog/input-frontier/v1"
-  | .stateTable => "chronolog-ledger/state-table/v1"
 
 def framedString (s : String) := uint32be s.toUTF8.size ++ s.toUTF8
 
@@ -182,12 +179,5 @@ def exportPayloadDigest := prefixedCbor "chronolog-ledger/export-payload/v1"
 def exportId := prefixedCbor "chronolog-ledger/export-core/v1"
 def settlementCommitPreimage := prefixedCbor "chronolog-ledger/qc-commit/v2"
 def executionAttestationPreimage := prefixedCbor "chronolog-ledger/qc-exec/v2"
-
-def tableRoot (rows : Table) : Result Root := do
-  if rows.isEmpty then return none
-  let sorted := rows.mergeSort (fun a b => !bytesLT b.1 a.1)
-  unless strictlySorted bytesLT (sorted.map Prod.fst) do throw "table:duplicate_key"
-  let pairs := sorted.map fun (k, v) => byteStrings [k, sha256 v]
-  return some (← hashCbor .stateTable (.array pairs))
 
 end ChronologLedger

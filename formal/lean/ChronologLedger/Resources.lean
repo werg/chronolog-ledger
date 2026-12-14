@@ -1,4 +1,5 @@
 import ChronologLedger.Frontiers
+import ChronologLedger.Prolly
 import ChronologLedger.CrlEval
 
 namespace ChronologLedger
@@ -306,36 +307,12 @@ def parseAction (v : CborVal) : Option EscrowRedeemer := do
     return .release b
   | _ => none
 
-structure OutboxRecord where
-  effectId : Digest32
-  txId : Digest32
-  logId : Digest32
-  domainId : String
-  effectiveTimeMs : Nat
-  effectKind : String
-  payload : ByteArray
-  payloadDigest : Digest32
-
-def OutboxRecord.encode (o : OutboxRecord) := fields [
-  ("effectId", .bytes o.effectId), ("txId", .bytes o.txId), ("logId", .bytes o.logId),
-  ("domainId", .text o.domainId),
-  ("effectiveTimeMs", .uint o.effectiveTimeMs), ("effectKind", .text o.effectKind),
-  ("payload", .bytes o.payload), ("payloadDigest", .bytes o.payloadDigest)]
-
-structure LedgerTopicState where
-  objectsRoot : Root
-  consumedRoot : Root
-  resourceDefinitionsRoot : Root
-  supplyRoot : Root
-  allowancesRoot : Root := none
-  mintedNftsRoot : Root := none
-  outboxRoot : Root
-
-def encodeLedgerTopicState (s : LedgerTopicState) : CborVal :=
-  .array ([s.objectsRoot, s.consumedRoot, s.resourceDefinitionsRoot, s.supplyRoot,
-           s.allowancesRoot, s.mintedNftsRoot, s.outboxRoot].map (nullable .bytes))
-
-def ledgerTopicDigest (s : LedgerTopicState) := hashCbor .ledgerTopic (encodeLedgerTopicState s)
+/-- An effect intention a transition writes, read by `chronolog/effects`. It is not part of the
+    ledger tables: the page log's topic state carries it beside the tables root, so Lean keeps
+    only its slot and topic. `slot` names it as the kernel's `EffectIntent.slot` does. -/
+structure EffectIntent where
+  slot : String
+  topic : String
 
 structure ResourceDescriptor where
   resourceId : ResourceId
@@ -367,49 +344,32 @@ def SupplyRecord.encode (s : SupplyRecord) := fields [
   ("resourceId", .bytes s.resourceId), ("totalMinted", amountBytes s.totalMinted),
   ("totalBurned", amountBytes s.totalBurned), ("circulating", amountBytes s.circulating)]
 
+/-- `requests` and `receipts` map a request key and a txId to the receipt bytes
+    `{txId, outcomeDigest}`. -/
 structure LedgerState where
   objects : List VersionedObject
   consumed : List (ObjectRef × ByteArray) := []
   definitions : List ResourceDescriptor
   supply : List SupplyRecord
-  outbox : List OutboxRecord := []
+  intentions : List EffectIntent := []
   requests : Table := []
   receipts : Table := []
 
-def encodedTable {α : Type} (xs : List α) (key : α → ByteArray) (value : α → CborVal) : Result Table :=
-  xs.mapM fun x => do return (key x, ← encodeLedgerCbor (value x))
+/-- The ledger tables as entries of the one prolly tree (`Prolly.entry`). -/
+def tableEntries (s : LedgerState) : Result (List (ByteArray × ByteArray)) := do
+  let encoded := fun (table : String) {α : Type} (xs : List α) (key : α → ByteArray) (value : α → CborVal) =>
+    xs.mapM fun x => do return Prolly.entry table (key x) (← encodeLedgerCbor (value x))
+  let objects ← encoded "objects" s.objects (·.ref.objectId) VersionedObject.encode
+  let consumed ← s.consumed.mapM fun (r, v) => do
+    return Prolly.entry "consumed" (← encodeLedgerCbor (.array [.bytes r.objectId, .uint r.version])) v
+  let definitions ← encoded "definitions" s.definitions (·.resourceId) ResourceDescriptor.encode
+  let supply ← encoded "supply" s.supply (·.resourceId) SupplyRecord.encode
+  let requests := s.requests.map fun (k, v) => Prolly.entry "requests" k v
+  let receipts := s.receipts.map fun (k, v) => Prolly.entry "receipts" k v
+  return objects ++ consumed ++ definitions ++ supply ++ requests ++ receipts
 
-def topicState (s : LedgerState) : Result LedgerTopicState := do
-  let os ← encodedTable s.objects (·.ref.objectId) VersionedObject.encode
-  let cs ← s.consumed.mapM fun (r, v) => do
-    let k ← encodeLedgerCbor (.array [.bytes r.objectId, .uint r.version])
-    return (k, v)
-  let ds ← encodedTable s.definitions (·.resourceId) ResourceDescriptor.encode
-  let ss ← encodedTable s.supply (·.resourceId) SupplyRecord.encode
-  let es ← encodedTable s.outbox (·.effectId) OutboxRecord.encode
-  let objectsRoot ← tableRoot os
-  let consumedRoot ← tableRoot cs
-  let resourceDefinitionsRoot ← tableRoot ds
-  let supplyRoot ← tableRoot ss
-  let outboxRoot ← tableRoot es
-  return {
-    objectsRoot
-    consumedRoot
-    resourceDefinitionsRoot
-    supplyRoot
-    outboxRoot
-  }
-
-def ledgerHeader (base : DomainHeader) (s : LedgerState) : Result DomainHeader := do
-  let digest ← ledgerTopicDigest (← topicState s)
-  let topicsRoot ← tableRoot [("ledger".toUTF8, digest)]
-  let receiptsRoot ← tableRoot s.receipts
-  let requestRoot ← tableRoot s.requests
-  return { base with
-    topicsRoot
-    receiptsRoot
-    requestRoot
-  }
+/-- The ledger's state commitment, `domainStateRoot` everywhere: the root of its tables' tree. -/
+def tablesRoot (s : LedgerState) : Result Digest32 := do Prolly.root (← tableEntries s)
 
 structure BatchContext where
   logId : Digest32
@@ -491,6 +451,14 @@ def intentWellFormed (c : BatchContext) (tx : TransitionIntent) : Bool :=
       else bytesLT a.objectId z.objectId) b.consumedInputs &&
     b.requiredSigners.length == tx.signatures.length
 
+/-- The txId a receipt `{txId, outcomeDigest}` names. -/
+def receiptTxId (receipt : ByteArray) : Option ByteArray :=
+  match decodeLedgerCbor receipt with
+  | .ok v => match v.field? "txId" with
+    | some (.bytes t) => some t
+    | _ => none
+  | .error _ => none
+
 def precheck (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Result Prepared := do
   let b := tx.body
   let lim := b.declaredBounds
@@ -517,7 +485,7 @@ def precheck (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Resu
   let request ← requestKey b
   if let some k := request then
     if let some prior := s.requests.lookup k then
-      if prior == id then throw "intent:duplicate_already_committed"
+      if receiptTxId prior == some id then throw "intent:duplicate_already_committed"
       throw "intent:command_id_conflict"
   return ⟨id, outputs, request⟩
 
@@ -766,35 +734,34 @@ def checkTargets (required : List (PredicateTarget × Digest32)) (rs : List Targ
   if targets.eraseDups.length != targets.length then throw "predicate:duplicate_redeemer"
   if targets != wanted then throw "predicate:unexpected_redeemer"
 
-private def makeEffect (f : Frozen) (p : Payout) (i : Nat) : Result OutboxRecord := do
-  let c := f.batch
-  let payload ← encodeLedgerCbor (fields [
-    ("effectKind", .text p.kind), ("escrowObjectId", .bytes p.escrowObjectId),
-    ("agreementDigest", .bytes p.datum.agreementDigest), ("beneficiary", .bytes p.beneficiary),
-    ("resourceId", .bytes p.datum.resourceId), ("amount", amountBytes p.datum.amount),
-    ("effectiveTimeMs", .uint c.effectiveTimeMs)])
-  let id := prefixedHash "chronolog-ledger/effect/v1" (f.prep.id ++ uint32be i)
-  return ⟨id, f.prep.id, c.logId, c.domainId, c.effectiveTimeMs, p.kind,
-    payload, prefixedHash "chronolog-ledger/effect-payload/v1" payload⟩
+private def makeEffect (f : Frozen) (p : Payout) : Result EffectIntent := do
+  let some escrow := f.inputs.find? (·.ref.objectId == p.escrowObjectId) | throw "escrow:missing_input"
+  return ⟨"escrow:" ++ Prolly.lowerHex p.escrowObjectId ++ ":" ++ toString escrow.ref.version, p.kind⟩
+
+/-- The receipt `{txId, outcomeDigest}`, with `outcomeDigest = sha256 (CBOR ["accepted", txId])`. -/
+def receiptBytes (id : Digest32) : Result ByteArray := do
+  let outcome ← encodeLedgerCbor (.array [.text "accepted", .bytes id])
+  encodeLedgerCbor (fields [("txId", .bytes id), ("outcomeDigest", .bytes (sha256 outcome))])
 
 def commit (s : LedgerState) (t : CheckedTransition) (effects : List Payout) : Result LedgerState := do
   let f := t.frozen
   let c := f.batch
   let marker ← encodeLedgerCbor (fields [("txId", .bytes f.prep.id), ("factId", .bytes c.factId),
     ("authorTimeMs", .uint c.effectiveTimeMs)])
-  let outbox ← effects.zipIdx.mapM fun (p, i) => makeEffect f p i
-  let receipt ← encodeLedgerCbor (fields [("txId", .bytes f.prep.id), ("accepted", .bool true)])
-  let requests := match f.prep.request with
-    | some k => (k, f.prep.id) :: s.requests
-    | none => s.requests
+  let intentions ← effects.mapM (makeEffect f)
+  let receipt ← receiptBytes f.prep.id
+  -- A request key commits the request and its receipt, so a retry is recognised.
+  let (requests, receipts) := match f.prep.request with
+    | some k => ((k, receipt) :: s.requests, (f.prep.id, receipt) :: s.receipts)
+    | none => (s.requests, s.receipts)
   let kept := s.objects.filter fun o => !f.body.consumedInputs.contains o.ref
   return { s with
     objects := f.prep.outputs ++ kept
     supply := t.supply
     requests
     consumed := (f.body.consumedInputs.map (fun r => (r, marker))) ++ s.consumed
-    receipts := (c.factId, receipt) :: s.receipts
-    outbox := outbox ++ s.outbox
+    receipts
+    intentions := intentions ++ s.intentions
   }
 
 inductive TransitionResult where

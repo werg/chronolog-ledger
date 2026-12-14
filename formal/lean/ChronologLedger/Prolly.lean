@@ -1,0 +1,173 @@
+import ChronologLedger.Cbor
+
+/-!
+# Chronolog's prolly tree root
+
+The ledger tables live in one order-keyed Chronolog prolly tree (`@chronolog/prolly` at a20f857a,
+equal to the `chronolog:prolly` builtin): domain `chronolog-ledger/tables/v1`, chunker
+(32, 4, 256). This module computes its root, the CAS hash of the root header, from the entries.
+The ledger's state commitment (`domainStateRoot`) is that root. The theorems over `transition`
+stay over the abstract tables; the tree enters only through the state root.
+-/
+
+namespace ChronologLedger.Prolly
+
+def lowerHex (b : ByteArray) : String :=
+  let digit := fun (n : Nat) => Char.ofNat (if n < 10 then 48 + n else 87 + n)
+  String.ofList (b.toList.flatMap fun x => [digit (x.toNat / 16), digit (x.toNat % 16)])
+
+/-- Chronolog CAS: `SHA-256(be32(len name) ‖ name ‖ 0x00 ‖ CBOR [bytes, [links…]])`, the links
+    unique and sorted (bytewise, which is the order of their lowercase hex). -/
+def casHash (bytes : ByteArray) (links : List Digest32) : Result Digest32 := do
+  let sorted := (links.mergeSort fun a b => !bytesLT b a).eraseDups
+  let node ← encodeLedgerCbor (.array [.bytes bytes, byteStrings sorted])
+  return sha256 ((framedString "chronolog/cas/v1").push 0 ++ node)
+
+private def tagged (tag : String) (v : CborVal) : Result Digest32 := do
+  return sha256 (tag.toUTF8 ++ (← encodeLedgerCbor v))
+
+def entryHash (key valueHash : ByteArray) := tagged "chronolog-prolly-entry/v1:" (.array [.bytes key, .bytes valueHash])
+
+def innerHash (lc : Nat) (lh : Digest32) (rc : Nat) (rh : Digest32) :=
+  tagged "chronolog-prolly-inner/v1:" (.array [.uint lc, .bytes lh, .uint rc, .bytes rh])
+
+def nodeMerkle (level count : Nat) (root : Digest32) :=
+  tagged "chronolog-prolly-node/v1:" (.array [.uint level, .uint count, .bytes root])
+
+def emptyMerkleRoot : Digest32 := sha256 "chronolog-prolly-empty/v1".toUTF8
+
+/-- The largest power of two strictly below `n` (for `n ≥ 2`). -/
+def splitPoint (n : Nat) : Nat := Id.run do
+  let mut k := 1
+  for _ in [:n] do
+    if k * 2 < n then k := k * 2
+  return k
+
+/-- RFC 6962-shaped binary Merkle root over `(count, hash)` items. `fuel` bounds the recursion;
+    it is at least the item count. -/
+def binaryRoot : Nat → List (Nat × Digest32) → Result (Nat × Digest32)
+  | _, [] => throw "prolly:empty_node"
+  | _, [x] => pure x
+  | 0, _ => throw "prolly:fuel"
+  | fuel+1, xs => do
+    let k := splitPoint xs.length
+    let (lc, lh) ← binaryRoot fuel (xs.take k)
+    let (rc, rh) ← binaryRoot fuel (xs.drop k)
+    return (lc + rc, ← innerHash lc lh rc rh)
+
+def isBoundary (key : ByteArray) (level : Nat) : Bool :=
+  let h := sha256 ("chronolog-prolly-boundary/v1:".toUTF8 ++ bigEndian 4 level ++ key)
+  let word := h.toList.take 4 |>.foldl (fun acc b => acc * 256 + b.toNat) 0
+  word < 2^32 / 32
+
+/-- Close a chunk at 256 items, or at 4 or more when its last key is a boundary at `level`. -/
+def chunk {α : Type} (items : List α) (keyOf : α → ByteArray) (level : Nat) : List (List α) :=
+  let (done, current) := items.foldl (fun (done, current) item =>
+    let current := current ++ [item]
+    if current.length ≥ 256 || (current.length ≥ 4 && isBoundary (keyOf item) level) then
+      (done ++ [current], [])
+    else (done, current)) ([], [])
+  if current.isEmpty then done else done ++ [current]
+
+structure Child where
+  maxKey : ByteArray
+  casHash : Digest32
+  merkleHash : Digest32
+  count : Nat
+
+private def format : CborVal := .text "chronolog-prolly-node/v1"
+
+def leaf (entries : List (ByteArray × Digest32)) : Result Child := do
+  let items ← entries.mapM fun (k, vh) => return (1, ← entryHash k vh)
+  let (count, root) ← binaryRoot items.length items
+  let merkle ← nodeMerkle 0 count root
+  let bytes ← encodeLedgerCbor (fields [("format", format), ("kind", .text "leaf"), ("level", .uint 0),
+    ("entries", .array (entries.map fun (k, vh) => .array [.bytes k, .bytes vh])), ("merkleHash", .bytes merkle)])
+  let some (lastKey, _) := entries.getLast? | throw "prolly:empty_node"
+  return ⟨lastKey, ← casHash bytes (entries.map Prod.snd), merkle, count⟩
+
+def branch (level : Nat) (children : List Child) : Result Child := do
+  let items := children.map fun c => (c.count, c.merkleHash)
+  let (count, root) ← binaryRoot items.length items
+  let merkle ← nodeMerkle level count root
+  let rows := children.map fun c => CborVal.array [.bytes c.maxKey, .bytes c.casHash, .bytes c.merkleHash, .uint c.count]
+  let bytes ← encodeLedgerCbor (fields [("format", format), ("kind", .text "branch"), ("level", .uint level),
+    ("children", .array rows), ("merkleHash", .bytes merkle)])
+  let some last := children.getLast? | throw "prolly:empty_node"
+  return ⟨last.maxKey, ← casHash bytes (children.map (·.casHash)), merkle, count⟩
+
+/-- Levels above the leaves: chunk the children by `maxKey` at each level until one remains.
+    Every level strictly shrinks a list of two or more (a chunk holds at least four children
+    unless it is the tail), and `fuel` bounds the height. -/
+def levels : Nat → Nat → List Child → Result (Nat × Child)
+  | _, _, [] => throw "prolly:empty_node"
+  | _, height, [top] => pure (height, top)
+  | 0, _, _ => throw "prolly:fuel"
+  | fuel+1, height, children => do
+    let next ← (chunk children (·.maxKey) (height + 1)).mapM (branch (height + 1))
+    levels fuel (height + 1) next
+
+def domain : String := "chronolog-ledger/tables/v1"
+
+/-- The root of the order-keyed tree over `(storageKey, value)` entries: sorted bytewise by
+    key, the last write winning on a duplicate key. -/
+def root (entries : List (ByteArray × ByteArray)) : Result Digest32 := do
+  let keyed := entries.reverse.foldl (fun acc (k, v) => if acc.any (·.1 == k) then acc else (k, v) :: acc) []
+  let sorted := keyed.mergeSort fun a b => !bytesLT b.1 a.1
+  let hashed ← sorted.mapM fun (k, v) => return (k, ← casHash v [])
+  let (height, top, count, merkleRoot) ← if hashed.isEmpty then pure (0, none, 0, emptyMerkleRoot) else do
+    let leaves ← (chunk hashed Prod.fst 0).mapM leaf
+    let (height, top) ← levels leaves.length 0 leaves
+    pure (height, some top.casHash, top.count, top.merkleHash)
+  let header ← encodeLedgerCbor (fields [("format", format), ("kind", .text "root"),
+    ("keyMode", .text "order-keyed"), ("domain", .text domain),
+    ("chunker", .array [.uint 32, .uint 4, .uint 256]), ("count", .uint count), ("height", .uint height),
+    ("merkleRoot", .bytes merkleRoot), ("node", .bytes (top.getD ByteArray.empty))])
+  casHash header top.toList
+
+/-- The ledger tables as tree entries: key `<table>/<hex key>`, value the hex of the canonical
+    CBOR value bytes, both as UTF-8. -/
+def entry (table : String) (key value : ByteArray) : ByteArray × ByteArray :=
+  ((table ++ "/" ++ lowerHex key).toUTF8, (lowerHex value).toUTF8)
+
+/-! Vectors from the TypeScript side (`@chronolog/prolly`): entry `i` of an `n`-entry tree has
+    key `objects/<sha256 "key{i}">` and value `<sha256 "value{i}">`, both lowercase hex. -/
+
+def vectorEntries (n : Nat) : List (ByteArray × ByteArray) :=
+  (List.range n).map fun i =>
+    (("objects/" ++ lowerHex (sha256 s!"key{i}".toUTF8)).toUTF8, (lowerHex (sha256 s!"value{i}".toUTF8)).toUTF8)
+
+/-- The first 300 keys of the sequence that are not level-0 boundaries, so a leaf must split at
+    256 entries. -/
+def maxSizeEntries : List (ByteArray × ByteArray) := Id.run do
+  let mut kept : List ByteArray := []
+  for i in [:2000] do
+    if kept.length < 300 then
+      let k := ("objects/" ++ lowerHex (sha256 s!"key{i}".toUTF8)).toUTF8
+      if !isBoundary k 0 then kept := kept ++ [k]
+  return kept.zipIdx.map fun (k, j) => (k, (lowerHex (sha256 s!"value{j}".toUTF8)).toUTF8)
+
+def rootHex (entries : List (ByteArray × ByteArray)) : String :=
+  match root entries with
+  | .ok r => lowerHex r
+  | .error e => e
+
+/-- Every published vector: `(name, entries, expected root)`. -/
+def vectors : List (String × List (ByteArray × ByteArray) × String) := [
+  ("empty", [], "c8d2a2faffac41f71f26c294b42fd997ce116a1c15dc9bcbf768baf30e05b840"),
+  ("n3", vectorEntries 3, "d31ad2bebd47e9999a1490ef1a0df8317a985ba7be75b6d94743dfaff4fbafa2"),
+  ("n40", vectorEntries 40, "e21c559f9f5bb1bc93dd911f715d3d7d90ffd643144394f7ced43699221e4f9f"),
+  ("n58", vectorEntries 58, "4ae5f1509645512d828a2de1ab699625ef639c89669abaaf2e3681f9e54fc484"),
+  ("n300", vectorEntries 300, "59e7f1ad1f1e5b40f39e9bc07c9ea510e47dc1c77c628b5a2f3b3bed60e4ddaa"),
+  ("n1000", vectorEntries 1000, "e37422fe4f8e85e7de2e8bf95954138c93dcda0b0b08be951bea2b792bc48115"),
+  ("maxSize", maxSizeEntries, "31cb090a81dc9deb8507dc728c2d8cf754c3111757cd5a3f06acf0fbd177a4ee")]
+
+#guard rootHex [] == "c8d2a2faffac41f71f26c294b42fd997ce116a1c15dc9bcbf768baf30e05b840"
+#guard rootHex (vectorEntries 3) == "d31ad2bebd47e9999a1490ef1a0df8317a985ba7be75b6d94743dfaff4fbafa2"
+#guard rootHex (vectorEntries 40) == "e21c559f9f5bb1bc93dd911f715d3d7d90ffd643144394f7ced43699221e4f9f"
+-- The first two-level tree: a level-0 boundary at sorted index 18.
+#guard rootHex (vectorEntries 58) == "4ae5f1509645512d828a2de1ab699625ef639c89669abaaf2e3681f9e54fc484"
+-- n = 300, n = 1000 (height 2) and the maxSize-forced leaf: `crl-oracle prolly-check`, which
+-- conformance runs.
+
+end ChronologLedger.Prolly

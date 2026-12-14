@@ -1,5 +1,6 @@
 import ChronologLedger.Sha256
 import ChronologLedger.Cbor
+import ChronologLedger.Prolly
 import ChronologLedger.Frontiers
 import ChronologLedger.Evidence
 import ChronologLedger.Resources
