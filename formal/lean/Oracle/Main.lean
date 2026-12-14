@@ -219,12 +219,6 @@ def describeTx (bytes : ByteArray) : Result JsonFields := do
   return [("cbor", hx bytes), ("txId", hx id), ("sigPayload", hx (sigPayload log domain id)),
     ("objectIds", hexList ids.reverse), ("versions", array (versions.reverse.map quote))]
 
-def tie (facts : List AuthorKey) : JsonFields :=
-  [("order", hexList ((authoredOrder facts).map (·.factId)))]
-
-/-- Two facts tie on time, and a third is earlier. Authors play no part in the order. -/
-def tieExample := tie [⟨100, fixed 2⟩, ⟨100, fixed 1⟩, ⟨50, fixed 3⟩]
-
 def qcFields (weights bitmap : List Nat) : JsonFields :=
   let ok := weightedQuorum weights bitmap
   let code := if bitmap.length != (weights.length + 7) / 8 then "qc:bitmap_length"
@@ -342,92 +336,29 @@ def arbiterCheck (name : String) : Result JsonFields := do
   return [("case", quote name), ("carol", hx carol), ("txId", hx (← txId tx.body))] ++
     (← resultFields (transition runPredicate ctx pre tx))
 
-def fact (tx : TransitionIntent) (authorTime : Nat) (nodes : List Digest32 := []) :
-    Result (VerifiedFact TransitionIntent) := do
-  let raw ← encodeLedgerCbor (.array [encodeIntentBody tx.body, byteStrings tx.signatures])
-  return ⟨sha256 raw, some authorTime, tx.body.requiredSigners.head?.getD alice, tx, nodes⟩
-
-/-- A final authored-crdt settlement batch through `time`: its frontier and its ordered facts. -/
-abbrev Batch := InputFrontier × List (VerifiedFact TransitionIntent)
-
-def Batch.frontier (b : Batch) := b.1
-def Batch.orderedFacts (b : Batch) := b.2
-def Batch.cut (b : Batch) := settlementCut b.1 b.2
-
-def batch (facts : List (VerifiedFact TransitionIntent)) (h time : Nat) (prev : Root := none)
-    (link : AuthorityLink := auth) : Result Batch := do
-  let commitment ← inputCommitment (facts.map (·.factId))
-  let stmt := sha256 (bigEndian 8 h ++ bigEndian 8 time ++ commitment ++ link.authorityRoot ++ prev.getD ByteArray.empty)
-  let cut : SettlementCut := {
-    contractHash := fixed 21
-    epoch := 1
-    height := h
-    statementHash := stmt
-    predecessorHash := prev
-    effectiveTimeMs := time
-    throughMs := some time
-  }
-  let i : InputFrontier := {
-    kind := .settlementBatch cut
-    logId
-    domainId := "escrow"
-    orderingMode := .authoredCrdt
-    inputCommitment := commitment
-    factCount := facts.length
-    authorityLink := link
-  }
-  return (i, facts)
-
-def complete (s : LedgerState) (c : BatchContext) (b : Batch)
-    (nodes : List Digest32 := []) (resume : Option BatchInterruptionCursor := none) : Result CompletedBatch := do
-  let .completed done ← foldBatch runPredicate base s c (.settlementBatch b.1 b.2) nodes resume
-    | throw "missing-content"
-  return done
-
 def status {α : Type} : Result α → String
   | .error msg => msg
   | .ok _ => "accepted"
 
-def batchFields (b : CompletedBatch) : Result JsonFields := do
-  let e := b.execution
-  return [("outcomes", array (b.outcomes.map quote)), ("settledHeight", toString b.settledHeight),
-    ("domainHeader", hx (← encodeLedgerCbor (encodeDomainHeader b.header))),
-    ("inputFrontierHash", hx e.inputFrontierHash), ("domainStateRoot", hx e.domainStateRoot),
-    ("executionFrontierHash", hx (← executionFrontierHash e)), ("statementFuelUsed", toString e.statementFuelUsed)]
-
-def interruptedExample (a : SignedBilateralAgreement) (s : LedgerState) (c : BatchContext)
-    (single : Bool) : Result JsonFields := do
-  let c := { c with remainingFuel := 27000 }
-  let missing := fixed 22
-  let mut input := aliceRef
-  let mut fs : List (VerifiedFact TransitionIntent) := []
-  for i in [:3] do
-    let init ← fund a input
-    let refund ← spend (← firstRef init) .refund (.ownedByPrincipal alice) true
-    let f ← fact init 100 (if single && i == 0 then [missing] else [])
-    let g ← fact refund 101 (if !single && i == 1 then [missing] else [])
-    fs := fs ++ [f,g]
-    input ← firstRef refund
-  let b ← batch (if single then fs.take 1 else fs) 1 200
-  let .interrupted err ← foldBatch runPredicate base s c (.settlementBatch b.1 b.2) []
-    | throw "expected_interruption"
-  let k := err.cursor
-  let interrupted := [("reason", quote err.reason), ("missing", hexList err.missing),
-    ("batchOffset", toString k.batchOffset), ("stagedFuel", toString k.statementFuelUsed),
-    ("settledHeightDuringFault", "0")]
-  if single then return interrupted
-  let resumed ← complete s c b [missing] (some k)
-  let full ← complete s c b [missing]
-  return interrupted ++ [("matchesUninterrupted", toString (resumed.execution == full.execution)),
-    ("uninterruptedHash", hx (← executionFrontierHash full.execution))] ++ (← batchFields resumed)
+/-- A final authored-crdt settlement cut through `time` over `txs`: the coverage frontier an
+    export's claim names. -/
+def cutFrontier (txs : List TransitionIntent) (h time : Nat) (prev : Root := none) : Result InputFrontier := do
+  let ids ← txs.mapM fun tx => return sha256 (← encodeLedgerCbor (.array [encodeIntentBody tx.body, byteStrings tx.signatures]))
+  let commitment ← inputCommitment ids
+  let stmt := sha256 (bigEndian 8 h ++ bigEndian 8 time ++ commitment ++ auth.authorityRoot ++ prev.getD ByteArray.empty)
+  let cut : SettlementCut :=
+    { contractHash := fixed 21, epoch := 1, height := h, statementHash := stmt, predecessorHash := prev,
+      effectiveTimeMs := time, throughMs := some time }
+  pure
+    { kind := .settlementBatch cut, logId, domainId := "escrow", orderingMode := .authoredCrdt,
+      inputCommitment := commitment, factCount := txs.length, authorityLink := auth }
 
 def committee : CommitteeConfig :=
   ([1,2,3,4] : List UInt8).map (fun n => CommitteeMember.mk (principalId (key n)) (key n) 1)
     |>.mergeSort (fun a b => !bytesLT b.principalId a.principalId)
 
-def commitCertificate (b : Batch) : Result (QcContext × SettlementQC) := do
-  let i := b.frontier
-  let cut ← b.cut
+def commitCertificate (i : InputFrontier) : Result (QcContext × SettlementQC) := do
+  let .settlementBatch cut := i.kind | throw "input:settlement_batch_required"
   let some throughMs := cut.throughMs | throw "qc:context_mismatch"
   let ctx : QcContext := ⟨logId, "escrow", cut.contractHash, throughMs⟩
   let cfg ← committeeConfigHash committee
@@ -444,35 +375,37 @@ def commitCertificate (b : Batch) : Result (QcContext × SettlementQC) := do
 
 def unrelatedExample (a : SignedBilateralAgreement) (s : LedgerState) (c : BatchContext) : Result JsonFields := do
   let init ← fund a
-  let first ← batch [← fact init 100] 1 200
+  let first ← cutFrontier [init] 1 200
   let _ ← commitCertificate first
-  let prev ← first.cut
+  let .settlementBatch prev := first.kind | throw "input:settlement_batch_required"
   let pay ← spend (← firstRef init) (.release false) (.ownedByPrincipal bob)
-  let tail ← batch [← fact pay 180] 2 300 (some prev.statementHash)
+  let tail ← cutFrontier [pay] 2 300 (some prev.statementHash)
   let (ctx, qc) ← commitCertificate tail
-  let actual ← complete (← complete s c first).state c tail
-  let some obj := actual.state.objects.find? (·.ownership == .ownedByPrincipal bob)
+  let funded ← requireAccepted (transition runPredicate c s init)
+  let paid := transition runPredicate { c with height := 2, effectiveTimeMs := 300, factId := fixed 17 } funded pay
+  let actual ← executionFor tail (← ledgerHeader base paid.state) paid.fuel
+  let some obj := paid.state.objects.find? (·.ownership == .ownedByPrincipal bob)
     | throw "missing_payout"
   let payload := fields [("agreementDigest", .bytes a.agreementDigest), ("beneficiary", .bytes bob)]
   let core : CertifiedExportCore := ⟨logId, "escrow", "ledger", .objects, "escrow-released",
     some a.core.documentDigest, none, ← exportPayloadDigest payload, none, none, obj.ref.objectId, false⟩
   let id ← exportId (encodeExportCore core)
   let fake := { obj with datum := ← encodeLedgerCbor (fields [("exportId", .bytes id)]) }
-  let forged := { actual.state with objects := [fake] }
+  let forged := { paid.state with objects := [fake] }
   let topic ← topicState forged
   let header ← ledgerHeader base forged
-  let e ← executionFor tail.frontier header actual.execution.statementFuelUsed
+  let e ← executionFor tail header paid.fuel
   let subject : ClaimSubject := {
     logId, domainId := "escrow", contractHash := some ctx.contractHash, programHash := escrowRef,
     configHash := fixed 30, bindingSealed := true, authorityHeight := 1, authorityRoot := auth.authorityRoot,
     domainStateRoot := e.domainStateRoot, claimedOutputDigest := core.payloadDigest, certifiedExportId := some id }
-  let cert := InputCertification.quorum (← encodeLedgerCbor (encodeInputFrontier tail.frontier))
+  let cert := InputCertification.quorum (← encodeLedgerCbor (encodeInputFrontier tail))
     (← encodeLedgerCbor (encodeSettlementQC qc))
   let bundle : ClaimBundle := {
     subject
-    coverage := tail.frontier
+    coverage := tail
     execution := some e
-    certifiedFrontier := ⟨tail.frontier, cert, none⟩
+    certifiedFrontier := ⟨tail, cert, none⟩
   }
   let opening : ExportOpening := ⟨header, [("ledger".toUTF8, ← ledgerTopicDigest topic)], topic,
     [(obj.ref.objectId, ← encodeLedgerCbor fake.encode)], .inl fake⟩
@@ -487,7 +420,7 @@ def unrelatedExample (a : SignedBilateralAgreement) (s : LedgerState) (c : Batch
     referenceTimeMs := 300
   }
   return [("code", quote (status (verifyCertifiedExport policy x))), ("exportId", hx id),
-    ("actualRoot", hx actual.execution.domainStateRoot), ("unrelatedRoot", hx e.domainStateRoot)]
+    ("actualRoot", hx actual.domainStateRoot), ("unrelatedRoot", hx e.domainStateRoot)]
 
 set_option maxHeartbeats 800000 in
 def scenario (n : Nat) : Result JsonFields := do
@@ -498,35 +431,15 @@ def scenario (n : Nat) : Result JsonFields := do
   match n with
   | 1 => principal (key 1)
   | 2 => describeTx (← encodeLedgerCbor (encodeIntentBody (← transfer true).body))
-  | 3 => return tieExample
-  | 4 =>
-    let later ← fact tx 500
-    let earlier ← fact (← transfer true) 100
-    let b ← batch [later, earlier] 1 200
-    let permuted : Batch := (b.frontier, [earlier, later])
-    let done ← complete s c b
-    return [("order", hexList (b.orderedFacts.map (·.factId))), ("inputCommitment", hx b.frontier.inputCommitment),
-      ("permuted", quote (status permuted.cut))] ++ (← batchFields done)
-  | 5 =>
-    let initial ← batch [] 1 200
-    let old ← complete s c initial
-    let b ← batch [← fact tx 100] 2 300 (some (← initial.cut).statementHash)
-    let cut ← b.cut
-    return [("effectiveTimeMs", toString cut.effectiveTimeMs)] ++ (← batchFields (← complete old.state c b))
   | 6 =>
-    let first ← batch [← fact tx 100] 1 200
-    let accepted ← complete s c first
+    let first := transition runPredicate c s tx
     let revoked : AuthorityLink := ⟨2, fixed 23, fixed 24⟩
-    let next := { c with authority := revoked, keys := [(bob, key 2)] }
+    let next :=
+      { c with authority := revoked, keys := [(bob, key 2)], height := 2, effectiveTimeMs := 300, factId := fixed 17 }
     let successor := { aliceRef with version := 1 }
     let attempt ← sign { body successor [output (.ownedByPrincipal bob) ⟨30, by decide⟩] with authorityHeight := 2 }
-    let second ← batch [← fact attempt 150] 2 300 (some (← first.cut).statementHash) revoked
-    let later ← complete accepted.state next second
-    let mismatch : Batch := ({ first.frontier with authorityLink := { auth with authorityRoot := revoked.authorityRoot } },
-      first.orderedFacts)
-    return [("first", array (accepted.outcomes.map quote)), ("second", array (later.outcomes.map quote)),
-      ("replay", toString ((← complete s c first).execution == accepted.execution)),
-      ("withdrawal", quote (status (checkWithdrawal 1 1))), ("mismatch", quote (status (complete s c mismatch)))]
+    let second := transition runPredicate next first.state attempt
+    return [("first", array [quote first.code]), ("second", array [quote second.code])]
   | 7 =>
     let result := transition runPredicate c s tx
     return (← resultFields result) ++ (← describeTx (← encodeLedgerCbor (encodeIntentBody tx.body)))
@@ -549,29 +462,9 @@ def scenario (n : Nat) : Result JsonFields := do
       let refund ← escrowCheck "Refund" now 500 []
       cases := cases ++ [json [("time", toString now), ("release", json release), ("refund", json refund)]]
     return [("cases", array cases)]
-  | 14 => interruptedExample a s c true
-  | 15 => interruptedExample a s c false
-  | 16 =>
-    let init ← fund a
-    let b ← batch [← fact init 100] 1 200
-    let done ← complete s c b
-    let collab := { base with domainId := "collab", topicsRoot := some a.core.documentDigest }
-    let ds : Domains := fun k => if k == "collab" then collab else done.header
-    let changed := editDomain ds "collab" fun h => { h with topicsRoot := some (sha256 "doc_v2".toUTF8) }
-    let after ← executionFor b.frontier (changed "escrow") done.execution.statementFuelUsed
-    return [("collabBefore", hx (← domainStateRoot (ds "collab"))),
-      ("collabAfter", hx (← domainStateRoot (changed "collab"))),
-      ("escrowBefore", hx done.execution.domainStateRoot), ("escrowAfter", hx after.domainStateRoot),
-      ("executionUnchanged", toString (after == done.execution)), ("agreementDigest", hx a.agreementDigest)]
   | 18 => unrelatedExample a s c
   | _ => throw "unknown_vector"
 
-
-def parseAuthor (s : String) : Result AuthorKey := do
-  let [time, id] := s.splitOn ":" | throw "expected_time_fact"
-  let factId ← fromHex id
-  if factId.size != 32 then throw "invalid_digest"
-  return ⟨← number time, factId⟩
 
 def vector (i : Nat) : Result String := do
   let name := (if i < 10 then "GV-0" else "GV-") ++ toString i
@@ -579,14 +472,13 @@ def vector (i : Nat) : Result String := do
 
 def command (args : List String) : Result (List String) := do
   match args with
-  -- GV-17 tested the deleted CheckpointHeaderV3 shape.
-  | [] | ["all-vectors"] => ((List.range 18).map (· + 1) |>.filter (· != 17)).mapM vector
+  -- GV-03..05 and GV-14..17 tested removed shapes (authored order, settled batches, the batch
+  -- fold's CAS interruption, collaborative domains, ledger checkpoints).
+  | [] | ["all-vectors"] => [1, 2, 6, 7, 8, 9, 10, 11, 12, 13, 18].mapM vector
   | ["principal"] => return [json (← scenario 1)]
   | ["principal", pk] => return [json (← principal (← fromHex pk))]
   | ["tx"] => return [json (← scenario 2)]
   | ["tx", bytes] => return [json (← describeTx (← fromHex bytes))]
-  | ["authored-tie"] => return [json tieExample]
-  | "authored-tie" :: facts => return [json (tie (← facts.mapM parseAuthor))]
   | ["escrow-check"] => (List.range 5).mapM fun i => vector (i+9)
   | "escrow-check" :: action :: now :: deadline :: opts =>
     let name := match action.toLower with

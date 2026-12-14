@@ -123,52 +123,11 @@ structure CertifiedFrontier where
   inputCert : InputCertification
   execution : Option CertifiedExecution
 
-/-- Chronolog's authored order key: author time, then fact id. -/
-structure AuthorKey where
-  effectiveTimeMs : Nat
-  factId : Digest32
-
-def authorLT (a b : AuthorKey) : Bool :=
-  if a.effectiveTimeMs != b.effectiveTimeMs then a.effectiveTimeMs < b.effectiveTimeMs
-  else bytesLT a.factId b.factId
-
-def authoredOrder (xs : List AuthorKey) := xs.mergeSort (fun a b => !authorLT b a)
-
-structure VerifiedFact (α : Type) where
-  factId : Digest32
-  authorTime : Option Nat
-  principalId : PrincipalId
-  payload : α
-  requiredNodes : List Digest32 := []
-
-/-- A settlement batch is its frontier and the facts it orders; its authority cut is the
-    frontier's `authorityLink`. -/
-inductive VerifiedDomainInput (α : Type) where
-  | finalPrefix (cut : InputFrontier) (facts : List (VerifiedFact α))
-  | settlementBatch (frontier : InputFrontier) (orderedFacts : List (VerifiedFact α))
-  | provisionalOverlay (base : InputFrontier) (observedAtMs : Nat) (facts : List (VerifiedFact α))
-
+/-- The commitment a frontier's `inputCommitment` field carries: the hash of its ordered fact ids. -/
 def inputCommitment (ids : List Digest32) := (encodeLedgerCbor (byteStrings ids)).map sha256
-
-/-- Any ordering mode: a final authored-crdt batch with `throughMs` set is the normal case. -/
-def settlementCut {α : Type} (i : InputFrontier) (orderedFacts : List (VerifiedFact α)) :
-    Result SettlementCut := do
-  let .settlementBatch cut := i.kind | throw "input:settlement_batch_required"
-  let commitment ← inputCommitment (orderedFacts.map (·.factId))
-  unless i.factCount == orderedFacts.length && i.inputCommitment == commitment do
-    throw "INPUT_COMMITMENT_MISMATCH"
-  return cut
-
-def checkWithdrawal (settledHeight targetHeight : Nat) : Result Unit :=
-  if targetHeight ≤ settledHeight then .error "WITHDRAWAL_SETTLED_PREFIX_FORBIDDEN" else .ok ()
 
 inductive Assurance where
   | localReplay | checkpointTrusted | committeeAttested | validityProven
   deriving BEq
-
-abbrev Domains := String → DomainHeader
-
-def editDomain (ds : Domains) (name : String) (edit : DomainHeader → DomainHeader) : Domains :=
-  fun key => if key = name then edit (ds key) else ds key
 
 end ChronologLedger
