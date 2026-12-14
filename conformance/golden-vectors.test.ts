@@ -227,6 +227,9 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
     const doubleRes = executeTransition(preDouble, makeSpend(escrowRef, release, toBob, { second: secondRef }), next)
     expect(outcome(doubleRes)).toBe(leanVectors.get('GV-11')!.code)
     expect(leanVectors.get('GV-11')!.accepted).toBe(false)
+    // Statement fuel, refusals included: a refused predicate charges the steps it ran (spec 04 stage 5)
+    expect([funded, released, doubleRes].map(r => r.fuelUsed))
+      .toEqual(['GV-09', 'GV-10', 'GV-11'].map(id => BigInt(leanVectors.get(id)!.fuel)))
 
     // GV-12: Locked beneficiary output -> REJECTED
     for (const badGuard of [
@@ -236,6 +239,7 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
     ]) {
       const lockedRes = executeTransition(funded.state, makeSpend(escrowRef, release, badGuard), next)
       expect(outcome(lockedRes)).toBe(leanVectors.get('GV-12')!.code)
+      expect(lockedRes.fuelUsed).toBe(BigInt(leanVectors.get('GV-12')!.fuel))
     }
 
     // GV-13: Timeout refund boundary at 499, 500, 501
@@ -249,7 +253,8 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
       const at = { ...next, effectiveTimeMs: BigInt(c.time) }
       const rRel = executeTransition(funded.state, makeSpend(escrowRef, release, toBob), at)
       const rRef = executeTransition(funded.state, makeSpend(escrowRef, { kind: 'Refund' }, { kind: 'ownedByPrincipal', principalId: ALICE }), at)
-      expect([c.time, outcome(rRel), outcome(rRef)]).toEqual([c.time, c.release.code, c.refund.code])
+      expect([c.time, outcome(rRel), outcome(rRef), rRel.fuelUsed, rRef.fuelUsed])
+        .toEqual([c.time, c.release.code, c.refund.code, BigInt(c.release.fuel), BigInt(c.refund.fuel)])
     }
   })
 

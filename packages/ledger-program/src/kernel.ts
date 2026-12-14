@@ -522,11 +522,6 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
     stage = 4
     const supply = checkConservation(state, b, inputs, uses)
     stage = 5
-    // A locked payout must not cause an unrelated output-init invocation to mask GV-12.
-    if (inputs.some(o => isEscrow(o.ownership))) {
-      requireRule(inputs.length === 1 && outputs.length === 1 && !b.resourceDeltas.length, 'escrow:restricted_shape_violation')
-      requireRule(outputs[0]!.ownership.kind === 'ownedByPrincipal' && !outputs[0]!.capability, 'escrow:encumbered_payout_rejected')
-    }
     for (const out of outputs) {
       requireRule(!isEscrow(out.ownership) || out.ownership.kind === 'sharedByPredicate', 'escrow:invalid_escrow_output')
     }

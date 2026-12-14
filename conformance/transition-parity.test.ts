@@ -321,12 +321,10 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
       expect({ id: v.id, code: ts.code }).toEqual({ id: v.id, code: lean.code })
       expect(lean.accepted, v.id).toBe(ts.code === 'accepted')
       if (lean.effects) expect(topicsOf(ts.state), v.id).toEqual(lean.effects)
-      // DIVERGENCE: on GV-11/GV-12, refused before any predicate runs in the kernel (fuel 0), the
-      // oracle charges the escrow predicate's 69 and 87. Outcomes agree. Pinned so a change shows up here.
-      if (!['GV-11', 'GV-12'].includes(v.id.slice(0, 5))) expect(ts.fuel, v.id).toBe(BigInt(lean.fuel))
+      // Spec 04 stage 5: a refused predicate charges the statement fuel it consumed, so GV-11/GV-12
+      // (escrow_v1 rejects 1008/1009) charge the predicate's steps on both sides.
+      expect({ id: v.id, fuel: ts.fuel }).toEqual({ id: v.id, fuel: BigInt(lean.fuel) })
     }
-    const pinned = (id: string) => [kernelOutcome(VECTORS.find(v => v.id === id)!).fuel, BigInt(VECTORS.find(v => v.id === id)!.lean!.fuel)]
-    expect(['GV-11 two escrows, one payout', 'GV-12 predicate-locked payout'].map(pinned)).toEqual([[0n, 69n], [0n, 87n]])
     // GV-07 and GV-08: the ledger tables over the topic state hash to the oracle's roots
     for (const [id, state] of [['GV-07', accepted(executeTransition(genesis, transfer, batchContext()))], ['GV-08', transferred]] as const) {
       const roots = ledgerTopicState(state)
