@@ -1,0 +1,4 @@
+// The heavy half of the reducer bundle, evaluated on first use (see `bundle.ts`). Globals first.
+import './sandbox-globals.js'
+export { createLedgerReducer } from './reducer.js'
+export { toHex } from '@chronolog-ledger/core'

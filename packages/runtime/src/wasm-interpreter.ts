@@ -1,14 +1,14 @@
 /// <reference lib="dom" />
 import {
-  asRecord, bytes, decodeLedgerCbor, encodeLedgerCbor, equalBytes, expectTag, fromHex,
-  HostFaultError, record, sha256, U64_MAX, uint, type Bytes32, type CborVal,
+  equalBytes, fromHex, HostFaultError, sha256, U64_MAX, type Bytes32,
 } from '@chronolog-ledger/core'
 import {
   encodeProgram as encodeCrlProgram, encodeTransitionContext,
   type MeteredEvaluation, type Program, type TransitionContext, type runProgram,
 } from '@chronolog-ledger/crl-ref'
+import { CRL_ARENA_EXHAUSTED, decodeCrlResponse, encodeCrlRequest, toRunResult } from '@chronolog-ledger/ledger-program'
 
-export { encodeCrlProgram, encodeTransitionContext }
+export { CRL_ARENA_EXHAUSTED, encodeCrlProgram, encodeCrlRequest, encodeTransitionContext }
 
 function forbidden(): never { throw new TypeError('float_forbidden') }
 function unsupported(): never { throw new TypeError('invalid or unsupported strict WASM') }
@@ -143,15 +143,6 @@ export function assertFloatFreeWasm(bytes: Uint8Array): void {
   }
 }
 
-/** The canonical `eval_crl` request: program, transition context, redeemer bytes and fuel limit. */
-export function encodeCrlRequest(program: Program, ctx: TransitionContext, redeemerBytes: Uint8Array,
-  fuelLimit = U64_MAX): Uint8Array {
-  const fuel = uint(fuelLimit)
-  const ast = decodeLedgerCbor(encodeCrlProgram(program))
-  const context = decodeLedgerCbor(encodeTransitionContext(ctx))
-  return encodeLedgerCbor(record({ program: ast, context, redeemer: bytes(redeemerBytes), fuelLimit: fuel }))
-}
-
 interface Abi {
   memory: WebAssembly.Memory
   alloc(len: number): number
@@ -160,11 +151,6 @@ interface Abi {
   arena_status(): bigint
 }
 
-/** Code for an invocation that exhausts the interpreter's fixed arena. Exhaustion is a pure function
- * of the request bytes under the pinned module, so it is a deterministic refusal charged the whole
- * fuel limit, never a host fault. Checked programs within the static bounds do not reach it
- * (`conformance/wasm-parity.test.ts`, arena bound). */
-export const CRL_ARENA_EXHAUSTED = 'resource:arena_exhausted'
 type Source = WebAssembly.Module | Uint8Array
 type Pin = Bytes32 | string
 export type WasmEvaluation = MeteredEvaluation
@@ -221,18 +207,7 @@ export class CrlWasmInterpreter {
       }
       new Uint8Array(memory.buffer, ptr, input.length).set(input)
       const packed = BigInt.asUintN(64, eval_crl(ptr, input.length))
-      const out = new Uint8Array(memory.buffer, Number(packed >> 32n), Number(packed & 0xffffffffn))
-      const r = asRecord(decodeLedgerCbor(out, 256))
-      const fuelUsed = expectTag(r.fuelUsed, 'uint').value
-      if (Object.keys(r).length !== 4 || fuelUsed > fuelLimit) unsupported()
-      if (expectTag(r.ok, 'bool').value) {
-        expectTag(r.code, 'null')
-        const value = asRecord(r.result!)
-        if (Object.keys(value).length !== 1 || expectTag(value.tag, 'text').value !== 'accept') unsupported()
-        return { ok: true, value: { tag: 'accept' }, fuelUsed }
-      }
-      expectTag(r.result, 'null')
-      return { ok: false, code: expectTag(r.code, 'text').value, fuelUsed }
+      return decodeCrlResponse(new Uint8Array(memory.buffer, Number(packed >> 32n), Number(packed & 0xffffffffn)), fuelLimit)
     } catch (cause) {
       // Only the allocator's own refusal is deterministic; any other trap is a host fault.
       if (cause instanceof WebAssembly.RuntimeError && this.arenaStatus().exhausted) return exhausted
@@ -248,15 +223,7 @@ export class CrlWasmInterpreter {
 
   /** Preserve the kernel's existing numeric rejection and cumulative step interface. */
   runProgram(p: Program, ctx: TransitionContext, redeemer: Uint8Array, limit: bigint): ReturnType<typeof runProgram> {
-    const r = this.evalProgram(p, ctx, redeemer, limit)
-    const steps = r.fuelUsed
-    if (r.ok) return { result: { tag: 'done', outcome: r.value }, steps }
-    if ((r.code === 'fuel:exhausted' || r.code === CRL_ARENA_EXHAUSTED) && steps === limit)
-      return { result: { tag: 'fuelExhausted' }, steps }
-    const match = /^predicate:rejected\((\d+)\)$/.exec(r.code)
-    if (match && Number(match[1]) <= 0xffffffff)
-      return { result: { tag: 'done', outcome: { tag: 'reject', code: Number(match[1]) } }, steps }
-    throw new HostFaultError('unexpected interpreter result for checked invocation ' + r.code)
+    return toRunResult(this.evalProgram(p, ctx, redeemer, limit), limit)
   }
 }
 

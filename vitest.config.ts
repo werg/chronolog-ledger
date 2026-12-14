@@ -9,6 +9,7 @@ export default defineConfig({
     alias: {
       '@chronolog-ledger/core': resolve(root, 'packages/core/src/index.ts'),
       '@chronolog-ledger/crl-ref': resolve(root, 'packages/crl-ref/src/index.ts'),
+      '@chronolog-ledger/ledger-program': resolve(root, 'packages/ledger-program/src/index.ts'),
       '@chronolog-ledger/runtime': resolve(root, 'packages/runtime/src/index.ts'),
     },
   },

@@ -48,6 +48,22 @@ importers:
         specifier: workspace:*
         version: link:../core
 
+  packages/ledger-program:
+    dependencies:
+      '@chronolog-ledger/core':
+        specifier: workspace:*
+        version: link:../core
+      '@chronolog-ledger/crl-ref':
+        specifier: workspace:*
+        version: link:../crl-ref
+      '@chronolog/peer-session':
+        specifier: file:../../vendor/chronolog/chronolog-peer-session-a20f857a.tgz
+        version: file:vendor/chronolog/chronolog-peer-session-a20f857a.tgz
+    devDependencies:
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+
   packages/runtime:
     dependencies:
       '@chronolog-ledger/core':
@@ -56,6 +72,12 @@ importers:
       '@chronolog-ledger/crl-ref':
         specifier: workspace:*
         version: link:../crl-ref
+      '@chronolog-ledger/ledger-program':
+        specifier: workspace:*
+        version: link:../ledger-program
+      '@chronolog/peer-session':
+        specifier: file:../../vendor/chronolog/chronolog-peer-session-a20f857a.tgz
+        version: file:vendor/chronolog/chronolog-peer-session-a20f857a.tgz
 
 packages:
 

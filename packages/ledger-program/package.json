@@ -1,0 +1,17 @@
+{
+  "name": "@chronolog-ledger/ledger-program",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@chronolog-ledger/core": "workspace:*",
+    "@chronolog-ledger/crl-ref": "workspace:*",
+    "@chronolog/peer-session": "file:../../vendor/chronolog/chronolog-peer-session-a20f857a.tgz"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

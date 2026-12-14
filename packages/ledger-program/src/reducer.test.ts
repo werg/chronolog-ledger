@@ -1,0 +1,59 @@
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import { bundleLedgerReducer } from './bundle.js'
+import { CRL_ARENA_EXHAUSTED, crlViaInvokeJson, encodeCrlRequest } from './crl-call.js'
+import { createLedgerReducer, LEDGER_PROGRAM_FORMAT, type LedgerProgramConfig } from './reducer.js'
+import { emptyState } from './state.js'
+
+const binary = new Uint8Array(readFileSync(new URL('../../../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)))
+/** `chronolog:wasm` invokeJson on a fresh instance, as Chronolog calls it (unmetered here). */
+function nodeInvokeJson(_ref: string, exportName: string, input: unknown): unknown {
+  const abi = new WebAssembly.Instance(new WebAssembly.Module(binary)).exports as unknown as
+    { memory: WebAssembly.Memory; alloc(n: number): number } & Record<string, (p: number, n: number) => bigint>
+  const data = new TextEncoder().encode(JSON.stringify(input))
+  const ptr = abi.alloc(data.length)
+  new Uint8Array(abi.memory.buffer, ptr, data.length).set(data)
+  const out = abi[exportName]!(ptr, data.length)
+  return JSON.parse(new TextDecoder().decode(new Uint8Array(abi.memory.buffer, Number(out >> 32n), Number(out & 0xffffffffn))))
+}
+const config: LedgerProgramConfig = {
+  format: LEDGER_PROGRAM_FORMAT, crl: 'cas:sha256-' + '00'.repeat(32), predicates: 'wasm', logId: '01'.repeat(32), domainId: 'escrow',
+  authorityHeight: '1', maxFuel: '120000', revokedPrincipals: [], revokedCaps: [], caps: [],
+}
+const reducer = createLedgerReducer({ verifySignature: () => true, invokeJson: nodeInvokeJson })
+const ctx = { config, effectId: (slot: string) => slot }
+const tx = (payload: unknown, intent = 'transition') => ({ intent, payload, factId: '11'.repeat(32), authorTimestampMs: 200 })
+
+describe('ledger reducer', () => {
+  it('refuses an unknown command and an undecodable payload, and crashes on an invalid signed config', () => {
+    expect(reducer.reduce(emptyState(), tx({}, 'mint'), ctx)).toEqual({ ok: false, code: 'ledger:unknown_command', detail: 'mint' })
+    expect(reducer.reduce(emptyState(), tx({ intent: 'zz', keys: [] }), ctx)).toEqual({ ok: false, code: 'codec:invalid_cbor' })
+    expect(reducer.reduce(emptyState(), tx({ intent: 'a0', keys: [] }), ctx)).toEqual({ ok: false, code: 'codec:invalid_cbor' })
+    expect(() => reducer.reduce(emptyState(), tx({}), { ...ctx, config: { ...config, predicates: 'native' } })).toThrow('config:invalid')
+    expect(() => reducer.reduce(emptyState(), tx({}), { ...ctx, config: { ...config, maxFuel: '-1' } })).toThrow('config:decimal')
+  })
+
+  it('answers the effects program its intention and nothing for an unknown id', () => {
+    const state = { ...emptyState(), intentions: { ['ab'.repeat(32)]: { id: 'ab'.repeat(32), topic: 'escrow.released', payload: { amount: '1' } } } }
+    expect(reducer.query(state, { query: 'intention', arguments: { effectId: 'ab'.repeat(32) } })).toMatchObject({ topic: 'escrow.released' })
+    expect(reducer.query(state, { query: 'intention', arguments: { effectId: 'cd'.repeat(32) } })).toBeNull()
+    expect(() => reducer.query(state, { query: 'intention', arguments: { effectId: 'x' } })).toThrow('query:argument')
+  })
+
+  it('maps an interpreter trap to the charged arena refusal and rethrows any other failure', () => {
+    const trap = crlViaInvokeJson(() => { throw new Error('RuntimeError: unreachable') }, config.crl)
+    expect(trap.evalRequest(new Uint8Array([0xa0]), 77n)).toEqual({ ok: false, code: CRL_ARENA_EXHAUSTED, fuelUsed: 77n })
+    const fuel = crlViaInvokeJson(() => { throw new Error('vm:fuel_exhausted') }, config.crl)
+    expect(() => fuel.evalRequest(new Uint8Array([0xa0]), 77n)).toThrow('vm:fuel_exhausted')
+    // A malformed request reaches the interpreter and comes back as its canonical refusal, unmetered
+    expect(crlViaInvokeJson(nodeInvokeJson, config.crl).evalRequest(new Uint8Array([0xa0]), 5n)).toEqual({ ok: false, code: 'type:mismatch', fuelUsed: 0n })
+    expect(encodeCrlRequest).toBeTypeOf('function')
+  })
+
+  it('builds the same module twice, whose top level evaluates no kernel code', async () => {
+    const [x, y] = await Promise.all([bundleLedgerReducer(), bundleLedgerReducer()])
+    expect(x).toBe(y)
+    expect(x).toMatch(/^\/\/ chronolog-ledger reducer/)
+    expect(x.match(/^import .* from 'chronolog:(wasm|crypto)'$/gm)).toHaveLength(2)
+  }, 30_000)
+})
