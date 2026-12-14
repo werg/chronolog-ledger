@@ -38,7 +38,7 @@ Every canonical type has exactly one owning specification; the others import it.
 
 | Owning spec | Types and schemas owned |
 | :--- | :--- |
-| **Spec 00** | `principalId`, the hash preimage registry (§2.2), the Strict Ledger CBOR profile (§2.3), the domain declaration (`OrderingLane`, `FinalityVerifier`, `DomainPrivacy`, `DomainDeclaration`, `RegistryEntry`, `AnchorPolicy`; §3.1), the Chronolog primitives the ledger consumes (§4) and the upstream asks (§5). |
+| **Spec 00** | `principalId`, the hash preimage registry (§2.2), the Strict Ledger CBOR profile (§2.3), the domain record (`OrderingLane`, `VerifierBinding`, `DomainPrivacy`, `DomainRecord`, `RegistryEntry`, `AnchorPolicy`; §3.1), the Chronolog primitives the ledger consumes (§4) and the upstream asks (§5). |
 | **Spec 01** | `ClaimBundle`, `VerifiedClaim`, `ClosedVerifiedClaim`, `FinalityFaultModel`, `PolicyContext` (`ClosedPolicyContext \| LocalPolicyContext`), `AvailabilityClaim`, `AcceptancePolicy` (`ClosedAcceptancePolicy`), closed vs. local policy evaluation. |
 | **Spec 02** | `InputFrontier` (`ProvisionalOverlayInput \| FinalCutInput`), `ExecutionFrontier`, `CertifiedFrontier`, `FinalCutAuthorityLink`, `CommittedAuthorityLink`, `CommittedDependencyLinks`, the ordering lanes as the ledger uses them. |
 | **Spec 03** | `ResourceId`, `ResourceDescriptor`, `ObjectRef`, `OwnershipGuard`, `VersionedObject`, `CapabilityPayload`, the contents of the seven ledger tables (`ConsumedMarker`, `ExportMarker`, `SupplyRecord`), `ProposedObject`, `IntentBody`, `ProposedIdentity`, `TransitionIntent`, `EscrowDatum`, `EscrowRedeemer`, the Universal Conservation Checker and the six-stage transition kernel (`executeTransition`). |
@@ -56,7 +56,7 @@ Two primitives are in use, both in `packages/core/src/ids.ts` over `@noble/hashe
 * **ASCII-prefixed `prefixedHash(tag, ...parts)`** = `SHA-256(asciiTag ‖ parts)`. It is identical in Lean 4, Rust `no_std` and TypeScript. Every variable-length field is length-framed or self-delimiting CBOR, and the tags are prefix-free.
   * `principalId` = `SHA-256("chronolog/principal/v1" ‖ mldsa65PublicKey[1952])`. Chronolog main identifies principals by public-key hex; the port branch adds `principalIdSync` with this formula (§5.2).
   * `ResourceId`, `txId`, fresh `ObjectId`, `sigPayload`, `requestKey`, `agreementDigest`, `effectId`, `effectPayloadDigest`, `exportPayloadDigest` and `exportId` use `chronolog-ledger/{resource,tx,obj,tx-sig,request,agreement,effect,effect-payload,export-payload,export-core}/v1` (`ids.ts`, `types.ts`).
-  * The ledger has no wire format or digest for a domain declaration; encoding declarations belongs to the log's authority domain upstream (§5.1, ask 10). A keyed anchor policy is encoded as `["chronolog-ledger/anchor-policy/v2", sortedKeys, quorum, slackMs, intervalMs, maxFutureSkewMs]` (`encodeAnchorPolicy`) and hashed with plain SHA-256 (`anchorPolicyHash`).
+  * The ledger has no wire format or digest for a domain record: a record is a JSON binding config in the authority domain until main encodes records itself (§3.1; §5.1, ask 10). A keyed anchor policy is encoded as `["chronolog-ledger/anchor-policy/v2", sortedKeys, quorum, slackMs, intervalMs, maxFutureSkewMs]` (`encodeAnchorPolicy`) and hashed with plain SHA-256 (`anchorPolicyHash`).
   * `bft-qc` evidence uses `chronolog-ledger/committee/v1` (`committeeConfigHash`), `chronolog-ledger/qc-commit/v2` (`settlementCommitPreimage`) and `chronolog-ledger/qc-exec/v2` (`executionAttestationPreimage`) ([Spec 06 §2](06-COMPOSITION-AND-MINIMAL-CORE.md)).
   * Witnesses and proofs: `chronolog-ledger/effects/v2` (`effectsDigest`, `packages/runtime/src/witness.ts`: SHA-256 of the prefix and the ledger CBOR of `[[effectId, slot, topic, payload], …]` in kernel order, where `effectId = applicationEffectId(request, slot, 0)` and `request` is the fact's Chronolog `CommandRequestIdentity` `{logId, topic: 'application', partition, author, commandId}`; `formal/lean/ChronologLedger/Effects.lean` computes the same), `chronolog-ledger/step-input/v3` (it also commits to `effectRequestKey` = `commandRequestKey(request)`) and `chronolog-ledger/step-programs/v1` (`ledgerStepBinding`, `packages/runtime/src/proof-backend.ts`). A witness is the CBOR record `chronolog-ledger-witness/v3` (`encodeTransitionWitness`): the pre-state tables root, the CAS nodes the kernel read and the predicate programs; it has no digest of its own (Spec 05).
   * `chronolog-ledger/page-log-cut/v1` (`cutHash` in `examples/committee-demo`): a final cut as one hash, for the committee's `ExecutionSignable`.
@@ -79,21 +79,20 @@ The vendored tarball does not export `@chronolog/canonical` (`encodeCanonicalCbo
 
 ## 3. Sovereign Domains
 
-### 3.1 The domain declaration
+### 3.1 The domain record
 
-Every domain of a log is declared (`packages/core/src/domains.ts`, following SOVEREIGN_DOMAINS §1). In the design the log's `authority` domain holds the declarations; at `a20f857a` a replica is handed them when it opens (§3.2):
+Every domain of a log has a **domain record** in the log's `authority` domain (`packages/core/src/domains.ts`, following SOVEREIGN_DOMAINS §1 and the field shape of Chronolog's genesis v2 `DomainRecord`, ledger-cr `90c177ed`). Records are mandatory: a replica follows no domain without one (§3.2).
 
 ```ts
 type OrderingLane = 'authored-order' | 'settled-sequence'
 
-type FinalityVerifier =                                     // program: chronolog/finality/<kind>
-  | { kind: 'none' }                                        // nothing becomes final
-  | { kind: 'anchor-quorum'; policy: AnchorPolicy }         // Chronolog anchor finality, signers given by key
-  | { kind: 'bft-qc'; committee: CommitteeConfig }          // a weighted committee's quorum certificates
-  | { kind: 'sequencer'; sequencer: Bytes32 }               // one sequencer's signed batches
-  | { kind: 'optimistic'; challengeWindowMs: bigint; proofVerifier: string }
-  | { kind: 'external-anchor'; system: string; proofVerifier: string }
-  | { kind: 'zk-validity'; proofVerifier: string; relationId: Bytes32 }
+type VerifierBinding =                                       // program: chronolog/finality/<verifier>
+  | { verifier: 'anchor-quorum'; policy: SettlementPolicy }  // Chronolog anchor finality; policy 'none': nothing final
+  | { verifier: 'bft-qc'; committeeConfigHash: string }      // reserved: a weighted committee's QCs
+  | { verifier: 'sequencer'; sequencer: string }             // reserved: one sequencer's signed batches
+  | { verifier: 'optimistic'; challengeWindowMs: number; proofVerifier: string }
+  | { verifier: 'external-anchor'; system: string; proofVerifier: string }
+  | { verifier: 'zk-validity'; proofVerifier: string; relationId: string }
 
 interface DomainPrivacy {
   content: 'public' | { group: string }
@@ -103,13 +102,16 @@ interface DomainPrivacy {
   disclosure: { exports: 'none' | 'consented' | 'public' }
 }
 
-interface DomainDeclaration {
-  domainId: string                 // 1..256 chars, not 'authority'
+interface DomainRecord {
+  domain: string                   // 1..256 chars, not 'authority'
+  topics: readonly string[]
+  isDefaultDomain: boolean
   lane: OrderingLane
-  finality: FinalityVerifier
+  finality: VerifierBinding
   privacy: DomainPrivacy
-  interpreters: readonly string[]  // names from the log's interpreter registry
-  proofVerifiers: readonly string[]// names from the log's proof-verifier registry
+  factFuel?: number                // per-fact fold fuel; absent: Chronolog's 1,000,000
+  interpreters?: readonly string[] // names from the interpreter registry
+  proofVerifiers?: readonly string[]
 }
 
 interface RegistryEntry { registry: 'interpreter' | 'proof'; name: string; ref: Bytes32; profile: string }
@@ -117,12 +119,13 @@ interface RegistryEntry { registry: 'interpreter' | 'proof'; name: string; ref: 
 
 Rules:
 
-* **Consensus is chosen per domain.** External engines (a BFT cluster, a sequencer, another chain, a prover) only produce evidence. The pinned verifier the declaration names decides. Each kind names a program `chronolog/finality/<kind>` (`FINALITY_VERIFIER_PROGRAMS`, `finalityProgram`).
-* **Validity.** `domainDeclarationProblem(d)` returns the first failing field, or null: `domainId`; `lane`; `finality` (an unknown kind, or an `anchor-quorum` policy that fails `anchorPolicyProblem`: its signers must be keys, not roles); `lane` again if lane and verifier do not match; `privacy`; `interpreters` and `proofVerifiers` (non-empty, unique names); `proofVerifiers` if the verifier names a `proofVerifier` the list lacks; `finality` again if its parameters are malformed (`finalityParamsOk`: an encodable anchor policy, a valid committee, 32-byte digests, a non-negative window, a non-empty system name). A declaration is checked, not encoded, hashed or sealed: nothing records it in the log yet.
-* **Lane and verifier must match.** `anchor-quorum` decides a time cut and goes with `authored-order`; `none` goes with either lane. The batch verifiers (`bft-qc`, `sequencer`, `optimistic`, `external-anchor`, `zk-validity`) decide heights and go with `settled-sequence`.
-* **Registries.** `RegistryEntry` names an interpreter or a proof verifier by digest. In the design both registries are facts in the authority domain; at `a20f857a` the replica is handed the list (`LedgerSessionOptions.registry`, default `[CRL_REGISTRY_ENTRY]`). The CRL interpreter's entry is `CRL_REGISTRY_ENTRY` (`packages/runtime/src/ledger-session.ts`: `registry: 'interpreter'`, `name: 'crl'`, `ref` = `CRL_INTERPRETER_SHA256`, profile `chronolog-ledger/crl/v1`). No proof-verifier entry is registered yet; Chronolog's sequence verifier (`SEQUENCE_VERIFIER_CAS_REF`, exported by `@chronolog/peer-session/proofs`) is to be the first. Proof backends are checked through `LedgerProofBackendRegistry` (`packages/runtime/src/proof-backend.ts`, [Spec 06 §2.4](06-COMPOSITION-AND-MINIMAL-CORE.md)). A domain lists only the names it uses.
-* **Fail closed.** A replica given declarations follows a domain only as declared and refuses to open otherwise (§3.2). Nothing in a domain whose verifier the replica does not implement is reported as final.
-* **No rotation yet.** Declarations are fixed when made. SOVEREIGN_DOMAINS §7 rotation at a governance cut is not implemented.
+* **Records live in the authority domain.** At `a20f857a`, which has neither genesis v2 nor the `domain_*` and `registry_entry` relations, a record is the `config` of an authority-domain binding of the reserved topic `domain-record:<domain>` in that domain, and a registry entry the `config` of a binding of `registry:<registry>:<name>` (its `ref` as hex), both to one pinned module that refuses every write (`DOMAIN_RECORD_MODULE_SOURCE`, `packages/runtime/src/ledger-session.ts`). Binding needs `bind`, which only the admin role holds, so a writer's record is refused (`AUTHORITY_UNAUTHORIZED`). `seal bind <topic>` freezes a record or entry; Chronolog then refuses any change (`AUTHORITY_SEALED`). `authorityRecordsAt(bindings, moduleRef)` reads the records and entries in force at a cut; a record topic bound to another module, or whose config names another domain, is `DECLARATION_INVALID:carrier`. `TODO(upstream: genesis v2 DomainRecord and the domain_* authority relations, ledger-cr 90c177ed; then read LogAuthorityView.finalityAt/laneAt/privacyAt)` (§5.1, ask 10).
+* **Stating them.** `LedgerSession.declare(records = genesisDomainRecords(genesis), { seal, registry = [CRL_REGISTRY_ENTRY] })` writes the records and entries; the log's owner calls it right after genesis (the demo's `openPurchase` declares and seals). There is no other way to give a replica declarations: no `declarations` or `registry` option exists.
+* **Consensus is chosen per domain.** External engines (a BFT cluster, a sequencer, another chain, a prover) only produce evidence. The pinned verifier the record names decides (`FINALITY_VERIFIER_PROGRAMS`, `finalityProgram`).
+* **Validity.** `domainRecordProblem(r)` returns the first failing field, or null: `domain`, `topics`, `lane`, `finality` (an unknown verifier, malformed parameters, or lane and verifier that do not match), `privacy`, `factFuel`, `interpreters` and `proofVerifiers` (unique names; a verifier's `proofVerifier` must be listed). `anchor-quorum` goes with `authored-order`; the reserved batch verifiers go with `settled-sequence`. A role-based settlement policy is valid: it is compared with the genesis policy after Chronolog resolves both (`settlementPoliciesEqual`).
+* **Registries.** `RegistryEntry` names an interpreter or a proof verifier by digest. The CRL interpreter's entry is `CRL_REGISTRY_ENTRY` (`registry: 'interpreter'`, `name: 'crl'`, `ref` = `CRL_INTERPRETER_SHA256`, profile `chronolog-ledger/crl/v1`). No proof-verifier entry is registered yet; Chronolog's sequence verifier (`SEQUENCE_VERIFIER_CAS_REF`, `@chronolog/peer-session/proofs`) is to be the first. Proof backends are checked through `LedgerProofBackendRegistry` ([Spec 06 §2.4](06-COMPOSITION-AND-MINIMAL-CORE.md)). A domain lists only the names it uses.
+* **Fail closed.** A replica follows a domain only as its record in force states it (§3.2). Nothing in a domain whose verifier the replica does not implement is reported as final.
+* **No rotation yet.** A record may be rebound until it is sealed, and an unsealed change that contradicts the genesis stops every replica; SOVEREIGN_DOMAINS §7 rotation at a governance cut is not implemented.
 
 ### 3.2 What runs at `a20f857a`
 
@@ -133,7 +136,7 @@ Main has no `settled-sequence` lane and no pluggable verifier interface (§5.1, 
 * **Predicates.** The signed `predicates: 'reference' | 'wasm'` chooses the CRL evaluator: `@chronolog-ledger/crl-ref` inside the reducer, or the pinned interpreter through `chronolog:wasm` `invokeJson` (`eval_crl_json`). Both agree with the Lean model on outcome and statement fuel (`conformance/transition-parity.test.ts`). `LedgerSession.config()` binds `'reference'`. The page-log fold meters under the kernel's `DEFAULT_COST_SCHEDULE` (`wasmOps` weight 1), so each wasm instruction costs one fuel, not the 10,000 instructions per fuel `WasmSandbox` uses without a schedule. A fact has 1,000,000 fuel, and the escrow predicates on the pinned interpreter (`CRL_INTERPRETER_SHA256` = `f4cb3a9fbbe76b8710b6739cdf167742418b04ef5d6143216d1bd048a0a9372c`) take 2,456,702 (`Init`), 2,384,376 (`Release`) and 2,369,796 (`Refund`) instructions (`conformance/transition-parity.test.ts`). A probe binding `predicates: 'wasm'` refused GV-09's funding with `vm:fuel_exhausted: budget 1000000 exceeded` (§5.1, ask 6).
 * **Payouts in the same fact.** A transition that pays out writes an effect intention under `ctx.effectId` in the ledger state. `LedgerSession.submit` simulates the transition and adds one `effects` `release` part per new intention to the same fact. The closed `chronolog/effects` program refuses a release whose intention or payload digest does not match, which refuses the whole fact. `finalRelease(effectId)` reads the release at the final cut (§5.1, ask 9).
 * **Results are authoritative through `queryFinal` and `factStatus`.** `submit` returns the provisional outcome (`accepted` or the reducer's refusal code). `status(factId)` is `factStatus`; `readFinal()` is `queryFinal(domain, 'ledger', null)`, which returns `{kind: 'final', value, binding, cut}` once the domain's final cut covers the query, or `{kind: 'pending', reason}`. A provisional result may later be refused (`late`).
-* **Declarations are checked against the page-log genesis.** Given `declarations`, `LedgerSession.open` calls `declarationRefusal` and refuses to open on the first problem: `DOMAIN_UNDECLARED:<domain>`, `DECLARATION_DUPLICATE:<domain>`, `DECLARATION_INVALID:<field>` (from `domainDeclarationProblem`, or `registry` / `unregistered` for the interpreter registry), `FINALITY_VERIFIER_UNSUPPORTED:<kind>` (anything but `none` and `anchor-quorum`), `LANE_UNSUPPORTED:<domain>` (anything but `authored-order`), `DECLARATION_MISMATCH:<domain>` (the declared finality is not the settlement Chronolog applies to the domain, compared as `encodeAnchorPolicy` bytes), `INTERPRETER_UNSUPPORTED` (the ledger domain does not name the interpreter this replica runs). Declarations stay optional until the log's authority domain can hold them (§5.1, ask 10).
+* **Records are checked against the page-log genesis, fail closed.** `submit`, `read`, `objects`, `object`, `outcome` and `provisionalRelease` refuse unless the records and entries in the replica's authority view state every genesis domain as the replica can follow it (`declarationRefusal`); the target of `installLedgerCheckpoint` must have them in force at the claim's cut. Codes: `DOMAIN_UNDECLARED:<domain>` (no authority view or no record), `DECLARATION_DUPLICATE:<domain>`, `DECLARATION_INVALID:<field>` (from `domainRecordProblem`, `carrier`, or `unregistered` for a named interpreter without an entry in force), `FINALITY_VERIFIER_UNSUPPORTED:<verifier>` (anything but `anchor-quorum`), `LANE_UNSUPPORTED:<domain>` (anything but `authored-order`), `DECLARATION_MISMATCH:<domain>` (topics, default domain, settlement, privacy or fact fuel differ from what Chronolog applies), `INTERPRETER_UNSUPPORTED` (the ledger domain's interpreter entry is not the interpreter this replica runs). `status`, `readFinal`, `finalRelease` and `exportCheckpoint` also need the records in force at the domain's final cut: a cut no record covers is not final for the replica (`readFinal` is `{kind: 'pending', reason: 'undeclared-at-cut'}`, `finalRelease` and `exportCheckpoint` are null, `status` stays `provisional`), and a record at the cut that contradicts the genesis throws its refusal.
 * **Checkpoints** are Chronolog's `chronolog-log-checkpoint/v2` (`LedgerSession.exportCheckpoint`). `installLedgerCheckpoint` has an owner or admin sign the claim (`signCheckpointClaim`), hands the target the authority domain's facts and anchors, and installs the bundle with `installCheckpoints`. At `a20f857a` that call needs a host session, so the target opens with an in-process `LogService` that holds and relays nothing (`openCheckpointReplica`; §5.1, ask 2). Installing a checkpoint records no `checkpoint-trusted` evidence yet.
 * **`bft-qc` is evidence only.** A weighted committee's `SettlementQC` can be checked offline (`verifySettlementQC`; `examples/committee-demo`, [Spec 06 §2–§3](06-COMPOSITION-AND-MINIMAL-CORE.md)). It never feeds the fold. When upstream ships the `settled-sequence` lane, a domain can bind `bft-qc` as its verifier.
 
@@ -186,7 +189,7 @@ Not on main and not to be reintroduced: `ApplicationSpace`, `LogApplicationSpace
 7. **`chronolog:crypto` `verifyMLDSA65` over `Uint8Array` messages.** QuickJS's dump turns a `Uint8Array` into an object, so signers sign the hex text of each digest (§2.2). Once fixed, the ledger signs raw digest bytes again, a deliberate preimage change (`kernel.ts` `signedMessage`).
 8. **A nested `ctx.query` with the caller's QuickJS stack budget.** The effects program's `ctx.query` loads the ledger module on an 8 KiB stack, too small for the kernel's initialisers, so `bundle.ts` wraps the kernel in a lazily run IIFE. Once fixed, the kernel bundles as an ordinary ES module.
 9. **`createSessionEffects` over a hostless `LogSession`.** `LedgerSession.finalRelease` repeats its read (`queryFinal` on the `effects` topic); it should return Chronolog's `VerifiedEffectRelease` instead.
-10. **Domain declarations on the page log's authority domain.** Chronolog should own the declaration's encoding and digest and record declarations and registry entries in the authority domain; a replica then reads and requires them instead of being handed them as optional `LedgerSessionOptions.declarations` and `registry` (§3.1). The ledger keeps no declaration encoding, hash or seal of its own.
+10. **Genesis v2 domain records and the `domain_*` / `registry_entry` authority relations on main** (ledger-cr `90c177ed`). The ledger carries records and registry entries as configs of sealable admin bindings to a read-only module (§3.1); once main has the relations, it reads `LogAuthorityView.finalityAt`, `laneAt` and `privacyAt` and the registry instead, and deletes the carrier.
 11. **A shared authority model.** Escrow roles such as `escrow.arbiter` should come from Chronolog roles and `ctx.can`, so the reducer derives the scope capabilities CRL sees (`ctxCaps`) from authority state instead of the binding config's `caps` (`reducer.ts`).
 12. **The finality certificate on main.** `chronolog-finality-certificate/v1` (`542bbc31`) should land on main and be exported from `@chronolog/peer-session`, so the ledger imports it and deletes `packages/core/src/chronolog-finality/` (`TODO(upstream: finality certificate on main …)`). `FinalCutInput` asks nothing else of main: it carries the certificate and derives every other value from it (`finalCutOf`).
 
@@ -219,4 +222,4 @@ Decided (2026-12-14):
 Open:
 
 1. CRL AST quotation in the Lean checker: now, or after the interpreter? Recommended: later.
-2. How a domain rotates its declaration (SOVEREIGN_DOMAINS §7) once rotation lands upstream.
+2. How a domain rotates its record (SOVEREIGN_DOMAINS §7) once rotation lands upstream.
