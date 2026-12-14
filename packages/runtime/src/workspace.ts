@@ -5,7 +5,7 @@ import {
   type CertifiedExportCore, type CertifiedFrontier, type CommitteeConfig, type ExecutionFrontier,
   type InputFrontier, type LocalPolicyContext, type OutboxRecord, type PolicyVerdict,
   type ReplayResult, type SettlementBatchInput, type SignatureVerifier, type VerifiedAuthorityCut,
-  type AnchorPolicy, type DomainDeclaration, type VerifiedClaim, type VerifiedFact, type VerifiedSettlementBatch,
+  PUBLIC_DOMAIN, type AnchorPolicy, type DomainDeclaration, type RegistryEntry, type VerifiedClaim, type VerifiedFact, type VerifiedSettlementBatch,
 } from '@chronolog-ledger/core'
 import {
   checkProgram, checkpointDigest, commitBatch, DomainFoldEngine, ESCROW_V1_REF, LedgerState,
@@ -48,17 +48,20 @@ export function ledgerProgramSeal({ genesis, contractHash }: LedgerOptions): Pro
     programHash: new Uint8Array(ESCROW_V1_REF[1]), configHash: new Uint8Array(genesis.paramsRoot ?? digest([])) }
 }
 
+/** The interpreter registry entry of the pinned CRL interpreter. */
+export const CRL_INTERPRETER_ENTRY: RegistryEntry = Object.freeze({
+  registry: 'interpreter', name: 'crl', ref: fromHex(CRL_INTERPRETER_SHA256), profile: 'chronolog-ledger/crl/v1' })
+
 /** The declaration of a settled ledger domain: sequenced batches made final by its weighted BFT committee's QCs. */
 export function ledgerDeclaration({ genesis, committee }: LedgerOptions): DomainDeclaration {
   return { domainId: genesis.domainId, lane: 'settled-sequence', finality: { kind: 'bft-qc', committee },
-    interpreter: { kind: 'crl', sha256: fromHex(CRL_INTERPRETER_SHA256) }, proofBackends: [],
-    writers: { kind: 'registered' }, privacy: { kind: 'public' } }
+    privacy: PUBLIC_DOMAIN, interpreters: [CRL_INTERPRETER_ENTRY.name], proofVerifiers: [] }
 }
 
 /** The declaration of a collaborative domain: authored order, made final by anchors from `policy`'s signers. */
 export function collaborativeDeclaration(domainId: string, policy: AnchorPolicy): DomainDeclaration {
-  return { domainId, lane: 'authored-order', finality: { kind: 'anchor-quorum', policy }, interpreter: null,
-    proofBackends: [], writers: { kind: 'registered' }, privacy: { kind: 'public' } }
+  return { domainId, lane: 'authored-order', finality: { kind: 'anchor-quorum', policy }, privacy: PUBLIC_DOMAIN,
+    interpreters: [], proofVerifiers: [] }
 }
 
 export function outboxExportCore(record: OutboxRecord): CertifiedExportCore {
@@ -451,11 +454,14 @@ export class LedgerWorkspaceSession {
     const { logId, domainId } = options.genesis
     this.unused(domainId)
     requireRule(equalBytes(logId, this.id), 'DOMAIN_MISMATCH')
-    const { lane, finality, interpreter } = this.declared(domainId)
+    const { lane, finality, interpreters } = this.declared(domainId)
     requireRule(lane === 'settled-sequence', 'LANE_MISMATCH')
     requireRule(finality.kind === 'bft-qc', 'FINALITY_VERIFIER_UNSUPPORTED')
     requireRule(equalBytes(committeeConfigHash(finality.committee), committeeConfigHash(options.committee)), 'DECLARATION_MISMATCH')
-    requireRule(interpreter?.kind === 'crl' && toHex(interpreter.sha256) === CRL_INTERPRETER_SHA256, 'INTERPRETER_UNSUPPORTED')
+    requireRule(interpreters.some(name => {
+      const entry = this.authority.registryEntry(this.authority.height, 'interpreter', name)
+      return entry && toHex(entry.ref) === CRL_INTERPRETER_SHA256
+    }), 'INTERPRETER_UNSUPPORTED')
     const domain = new LedgerDomain({ ...structuredClone(data), beforeFact, wasmInterpreter }, this.authority, this.verify)
     if (history) {
       const { checkpoint, batches, pruned } = structuredClone(history)

@@ -9,7 +9,7 @@ import {
 import { decodeEscrowDatum, programRef, UnitTy, type Program } from '@chronolog-ledger/crl-ref'
 import {
   authorEdit, collaborativeDeclaration, DurableEffectStore, LedgerEffectDispatcher, ledgerDeclaration, ledgerFact,
-  ledgerProgramSeal, LedgerWorkspaceSession, type EffectSnapshot,
+  ledgerProgramSeal, LedgerWorkspaceSession, CRL_INTERPRETER_ENTRY, type EffectSnapshot,
 } from '@chronolog-ledger/runtime'
 import {
   alice, AnchorBoard, anchorAndSync, bob, carolEnvironment, cash, COLLAB_SLACK_MS, collabPolicy, committee, draftPurchase,
@@ -121,31 +121,42 @@ describe('Sharpest Minimal Core', () => {
       declareDomains: [{ ...collab, lane: 'eventual' as never, domainId: 'other' }] }, quorum)).toThrow('DECLARATION_INVALID:lane')
     f.workspace.advanceAuthority({ height: 2n, effectiveTimeMs: 200n, declareDomains: [collab] }, quorum)
 
-    const replica = (declareDomains: DomainDeclaration[]) => {
+    const zkVerifier = { registry: 'proof' as const, name: 'test-zk', ref: sha256(utf8('zk verifier')), profile: 'test' }
+    const replica = (declareDomains: DomainDeclaration[], registryEntries = [CRL_INTERPRETER_ENTRY, zkVerifier]) => {
       const workspace = new LedgerWorkspaceSession({ logId, authorityCommittee: committee, verifySignature: verifyMLDSA65Sync })
-      workspace.advanceAuthority({ ...registry, sealPrograms: [ledgerProgramSeal(ledgerOptions())], declareDomains }, quorum)
+      workspace.advanceAuthority({ ...registry, sealPrograms: [ledgerProgramSeal(ledgerOptions())], registryEntries,
+        declareDomains }, quorum)
       return workspace
     }
     // Undeclared domains are not followed.
     expect(() => replica([]).addCollaborativeDomain('collab')).toThrow('DOMAIN_UNDECLARED')
     expect(() => replica([]).addLedgerDomain(ledgerOptions())).toThrow('DOMAIN_UNDECLARED')
-    // The lane and the verifier must match what the replica is asked to run.
-    expect(() => replica([{ ...collab, lane: 'settled-sequence' }]).addCollaborativeDomain('collab')).toThrow('LANE_MISMATCH')
+    // Anchors decide a time cut, so they cannot finalize a settled sequence, and batch verifiers need one.
+    expect(() => replica([{ ...collab, lane: 'settled-sequence' }])).toThrow('DECLARATION_INVALID:lane')
     const escrow = ledgerDeclaration(ledgerOptions())
-    expect(() => replica([{ ...escrow, finality: { kind: 'anchor-quorum', policy: collabPolicy } }])
-      .addLedgerDomain(ledgerOptions())).toThrow('FINALITY_VERIFIER_UNSUPPORTED')
+    expect(() => replica([{ ...escrow, lane: 'authored-order' }])).toThrow('DECLARATION_INVALID:lane')
+    // The lane and the verifier must match what the replica is asked to run.
+    expect(() => replica([escrow]).addCollaborativeDomain('escrow')).toThrow('LANE_MISMATCH')
+    expect(() => replica([collaborativeDeclaration('escrow', collabPolicy)]).addLedgerDomain(ledgerOptions()))
+      .toThrow('LANE_MISMATCH')
     const other = { ...committee, members: committee.members.slice(1) }
     expect(() => replica([{ ...escrow, finality: { kind: 'bft-qc', committee: other } }])
       .addLedgerDomain(ledgerOptions())).toThrow('DECLARATION_MISMATCH')
-    expect(() => replica([{ ...escrow, interpreter: { kind: 'crl', sha256: sha256(utf8('other interpreter')) } }])
-      .addLedgerDomain(ledgerOptions())).toThrow('INTERPRETER_UNSUPPORTED')
+    // Interpreters are named through the log's registry; the name must resolve to the pinned CRL interpreter.
+    expect(() => replica([escrow], [])).toThrow('DECLARATION_INVALID:unregistered')
+    const otherCrl = { ...CRL_INTERPRETER_ENTRY, ref: sha256(utf8('other interpreter')) }
+    expect(() => replica([escrow], [otherCrl]).addLedgerDomain(ledgerOptions())).toThrow('INTERPRETER_UNSUPPORTED')
+    expect(() => f.workspace.advanceAuthority({ height: 3n, effectiveTimeMs: 300n, registryEntries: [otherCrl] }, quorum))
+      .toThrow('REGISTRY_ENTRY_SEALED')
     // A verifier this replica does not implement (zk validity here) fails closed rather than trusting the domain.
-    const zk = { ...collab, finality: { kind: 'zk-validity' as const, backendId: 'test', relationId: sha256(utf8('r')) } }
-    expect(() => replica([zk]).addCollaborativeDomain('collab')).toThrow('FINALITY_VERIFIER_UNSUPPORTED')
+    const zk: DomainDeclaration = { ...escrow, proofVerifiers: ['test-zk'],
+      finality: { kind: 'zk-validity', proofVerifier: 'test-zk', relationId: sha256(utf8('r')) } }
+    expect(() => replica([{ ...zk, proofVerifiers: [] }])).toThrow('DECLARATION_INVALID:proofVerifiers')
+    expect(() => replica([zk]).addLedgerDomain(ledgerOptions())).toThrow('FINALITY_VERIFIER_UNSUPPORTED')
     // The declaration commits into the authority root, so a different verifier gives a different root.
-    expect(replica([collab]).authorityAt(1n)!.authorityRoot).not.toEqual(replica([zk]).authorityAt(1n)!.authorityRoot)
-    expect(domainDeclarationHash(collab)).not.toEqual(domainDeclarationHash(zk))
-    expect(finalityVerifierRef(collab.finality)).not.toEqual(finalityVerifierRef(zk.finality))
+    expect(replica([escrow]).authorityAt(1n)!.authorityRoot).not.toEqual(replica([zk]).authorityAt(1n)!.authorityRoot)
+    expect(domainDeclarationHash(escrow)).not.toEqual(domainDeclarationHash(zk))
+    expect(finalityVerifierRef(escrow.finality)).not.toEqual(finalityVerifierRef(zk.finality))
   })
 
   it('orders ties by fact ID alone, deduplicates edits and refuses late edits under owner anchors', () => {

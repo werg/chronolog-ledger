@@ -11,7 +11,7 @@ import {
 } from '@chronolog-ledger/core'
 import { ESCROW_V1_REF } from '@chronolog-ledger/crl-ref'
 import {
-  authorEdit, DurableEffectStore, encodeQuorumCertificate, ledgerFact, ledgerProgramSeal, ledgerDeclaration, collaborativeDeclaration, LedgerEffectDispatcher,
+  authorEdit, DurableEffectStore, encodeQuorumCertificate, ledgerFact, ledgerProgramSeal, ledgerDeclaration, collaborativeDeclaration, CRL_INTERPRETER_ENTRY, LedgerEffectDispatcher,
   LedgerWorkspaceSession, type LedgerHistory, type LedgerOptions, type QuorumSigner,
 } from '@chronolog-ledger/runtime'
 
@@ -114,7 +114,7 @@ export const boardOf = (workspace: LedgerWorkspaceSession) => replicas.get(works
  * declaration (escrow: settled by `ledger.committee`'s QCs; collab: authored order, final by `policy`'s anchors).
  */
 export function authorityGenesis(sealed = true, policy: AnchorPolicy = collabPolicy, ledger = ledgerOptions()) {
-  return { ...registry, sealPrograms: sealed ? [ledgerProgramSeal(ledger)] : [],
+  return { ...registry, sealPrograms: sealed ? [ledgerProgramSeal(ledger)] : [], registryEntries: [CRL_INTERPRETER_ENTRY],
     declareDomains: [ledgerDeclaration(ledger), collaborativeDeclaration('collab', policy)] }
 }
 
