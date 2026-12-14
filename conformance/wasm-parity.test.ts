@@ -11,7 +11,7 @@ import {
   Bool, programRef, recordTy, variantTy, U64Ty, UnitTy, type BatchContext, type Expr, type LedgerState, type Program,
 } from '@chronolog-ledger/crl-ref'
 import {
-  assertFloatFreeWasm, CrlWasmInterpreter, encodeCrlProgram, encodeTransitionContext,
+  assertFloatFreeWasm, CRL_INTERPRETER_SHA256, CrlWasmInterpreter, encodeCrlProgram, encodeTransitionContext,
   encodeTransitionWitness, generateTransitionWitness, loadDefaultCrlInterpreter, verifyStep,
   type WasmEvaluation,
 } from '@chronolog-ledger/runtime'
@@ -22,7 +22,8 @@ import {
 
 const artifact = new URL('../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)
 const binary = new Uint8Array(readFileSync(artifact))
-const wasm = new CrlWasmInterpreter(binary, sha256(binary))
+// The build must reproduce the committed digest; a self-computed pin would accept any binary.
+const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
 const agreement = makeAgreement(), authority = makeAuthority()
 const ctx: BatchContext = {
   ...makeFoldConfig([authority]), authority, authorityCut: authority, height: 1n, batchIndex: 0,
