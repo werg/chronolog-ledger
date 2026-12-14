@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import { ContentAddressedStore, MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/kernel'
 import { createBuiltinRuntime, sqliteProvider } from '@chronolog/peer-session'
 import { utf8 } from '@chronolog-ledger/core'
-import { createEmptyProllyTreeSync, mutateProllyTreeSync, prollyTreeRoot } from '@chronolog/peer-session'
+import { createEmptyProllyTreeSync, isProllyBoundary, mutateProllyTreeSync, prollyTreeRoot } from '@chronolog/peer-session'
 import {
   EMPTY_TABLES_ROOT, executeTransition, genesisState, LedgerState, materializeOutputs, prollyTablesBackend,
   type LedgerTablesBackend, type TableOp,
@@ -17,6 +20,7 @@ import {
  */
 const PROLLY_BUILTIN = 'prolly@1#sha256-d5a9b73a3ac4d89843ad3af35a9adf18a6ba4a2c3d200c3f256bc200cd92fad9'
 const DOMAIN = 'chronolog-ledger/tables/v1'
+const ORACLE_BIN = fileURLToPath(new URL('../formal/lean/.lake/build/bin/crl-oracle', import.meta.url))
 
 const SOURCE = `import * as prolly from 'chronolog:prolly'
 export default {
@@ -119,6 +123,9 @@ describe("the ledger kernel's tables in Node and in the chronolog:prolly builtin
       } as Parameters<QuickJsSandbox['invoke']>[0])
       if (!result.ok) throw new Error(result.code + ' ' + result.detail)
       expect(result.value).toEqual(roots)
+      // The GV-09 and GV-10 tables roots, pinned so that Lean and TS cannot drift together (Spec 06 §5)
+      expect(roots.slice(1)).toEqual(['cas:sha256-79fbba16e5ca0d369f33d747d5c74a7ececdf86881fa9d2f43aa98ac23e09b40',
+        'cas:sha256-c870ca51918c4e8d72c5219b57645a3d3b394f405e974b0a744eae1eb44cb69d'])
       // The Lean oracle's GV-09 and GV-10 tables roots
       expect(roots.slice(1)).toEqual(['cas:sha256-79fbba16e5ca0d369f33d747d5c74a7ececdf86881fa9d2f43aa98ac23e09b40',
         'cas:sha256-c870ca51918c4e8d72c5219b57645a3d3b394f405e974b0a744eae1eb44cb69d'])
@@ -198,4 +205,46 @@ describe('the tables\' prolly fuel per fact', () => {
       expect(measured).toEqual({ fund: { calls: 9, fuel: 50 }, release: { calls: 8, fuel: 44 } })
     } finally { sandbox.dispose() }
   }, 120_000)
+})
+
+/**
+ * The published tree vectors (Spec 05 §2.4): the tarball's prolly, Lean's `Prolly.lean`
+ * (`crl-oracle prolly-check`) and the pinned roots agree. Entry i of an n-entry vector is
+ * `objects/<h("key"+i)>` -> `h("value"+i)`, h = hex SHA-256 of the UTF-8 string; `maxsize` keeps the
+ * first 300 keys that are no level-0 boundary, the j-th kept key valued `h("value"+j)`, so its leaf
+ * closes at maxSize.
+ */
+describe('tree vectors: tarball prolly, Lean Prolly.lean and the pinned roots', () => {
+  const sha = (s: string) => createHash('sha256').update(s).digest('hex')
+  const vector = (n: number) => Array.from({ length: n }, (_, i) => ({ key: utf8('objects/' + sha('key' + i)), value: utf8(sha('value' + i)) }))
+  function maxsize() {
+    const out: { key: Uint8Array; value: Uint8Array }[] = []
+    for (let i = 0; out.length < 300; i++) {
+      const key = utf8('objects/' + sha('key' + i))
+      if (!isProllyBoundary(key, 0)) out.push({ key, value: utf8(sha('value' + out.length)) })
+    }
+    return out
+  }
+  const PINNED: Record<string, readonly [string, number, () => { key: Uint8Array; value: Uint8Array }[]]> = {
+    empty: ['c8d2a2faffac41f71f26c294b42fd997ce116a1c15dc9bcbf768baf30e05b840', 0, () => []],
+    n3: ['d31ad2bebd47e9999a1490ef1a0df8317a985ba7be75b6d94743dfaff4fbafa2', 0, () => vector(3)],
+    n40: ['e21c559f9f5bb1bc93dd911f715d3d7d90ffd643144394f7ced43699221e4f9f', 0, () => vector(40)],
+    n58: ['4ae5f1509645512d828a2de1ab699625ef639c89669abaaf2e3681f9e54fc484', 1, () => vector(58)],
+    n300: ['59e7f1ad1f1e5b40f39e9bc07c9ea510e47dc1c77c628b5a2f3b3bed60e4ddaa', 1, () => vector(300)],
+    n1000: ['e37422fe4f8e85e7de2e8bf95954138c93dcda0b0b08be951bea2b792bc48115', 2, () => vector(1000)],
+    maxsize: ['31cb090a81dc9deb8507dc728c2d8cf754c3111757cd5a3f06acf0fbd177a4ee', 1, maxsize],
+  }
+
+  it('computes every pinned root with the tarball prolly', () => {
+    for (const [name, [root, , entries]] of Object.entries(PINNED))
+      expect(prollyTreeRoot(entries(), { keyMode: 'order-keyed', domain: DOMAIN }), name).toBe(root)
+    expect(EMPTY_TABLES_ROOT).toBe('cas:sha256-' + PINNED.empty![0])
+  })
+
+  it('computes every pinned root and height in Lean', () => {
+    const lines = execFileSync(ORACLE_BIN, ['prolly-check'], { encoding: 'utf8' }).trim().split('\n')
+      .map(l => JSON.parse(l) as { vector: string; root: string; height: number; matches: boolean })
+    expect(lines.map(l => l.vector)).toEqual(Object.keys(PINNED))
+    for (const l of lines) expect([l.vector, l.root, l.height, l.matches]).toEqual([l.vector, PINNED[l.vector]![0], PINNED[l.vector]![1], true])
+  })
 })

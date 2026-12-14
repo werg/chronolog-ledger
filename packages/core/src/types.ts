@@ -815,8 +815,7 @@ export type ClosedAcceptancePolicy =
       readonly kind: 'requireOrdering'
       readonly allowedModes?: readonly DomainOrderingMode[]
       readonly allowedFaultModels?: readonly FinalityFaultModel['kind'][]
-      /** With `anchor-quorum`, the settlement policies accepted (default: any). */
-      /** Least accepting anchor signers (a notary decides alone with 1). */
+      /** With `anchor-quorum`: least accepting anchor signers (a notary decides alone with 1). */
       readonly minAnchorQuorum?: U64
       readonly minStability?: StabilityLevel
       readonly requireClosedEnvironment?: boolean

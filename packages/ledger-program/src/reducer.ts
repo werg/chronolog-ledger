@@ -21,10 +21,11 @@ export interface LedgerProgramConfig {
    * - `wasm`: the pinned interpreter `crl` through `chronolog:wasm`.
    * - `reference`: the ledger's reference evaluator (`@chronolog-ledger/crl-ref` eval.ts) in the reducer.
    * TODO(upstream: a page-log fact fuel budget that admits a CRL wasm call). At a20f857a the page-log
-   * fold charges each wasm instruction one fuel against a fixed 1,000,000 per fact
-   * (log-session.ts `fuelBudget`), and the escrow Init predicate alone takes ~2.46M interpreter
-   * instructions, so `LedgerSession` binds `reference` until that budget follows the sandbox's
-   * 10,000 instructions per fuel (or is set per domain).
+   * fold meters with the kernel's `DEFAULT_COST_SCHEDULE`, whose `wasmOps` weight 1 overrides the
+   * sandbox's unscheduled 10,000 instructions per fuel: each wasm instruction costs one fuel against
+   * a fixed 1,000,000 per fact (log-session.ts `fuelBudget`). The escrow Init predicate alone takes
+   * ~2.46M interpreter instructions (`vm:fuel_exhausted`, ledger-session.test.ts), so `LedgerSession`
+   * binds `reference` until that budget or weight changes (or is set per domain).
    */
   readonly predicates: 'wasm' | 'reference'
   /** The ledger log id intents name (hex): the page log's id for a ledger bound by `LedgerSession`. */
