@@ -6,14 +6,10 @@
     "declarationMap": false,
     "paths": {
       "@chronolog-ledger/core": ["./packages/core/src/index.ts"],
-      "@chronolog-ledger/core/prolly": ["./packages/core/src/chronolog-prolly/index.ts"],
-      "@chronolog-ledger/core/kernel-cbor": ["./packages/core/src/chronolog-kernel/cbor-helper.ts"],
       "@chronolog-ledger/core/finality": ["./packages/core/src/chronolog-finality/finality-certificate.ts"],
       "@chronolog-ledger/crl-ref": ["./packages/crl-ref/src/index.ts"],
       "@chronolog-ledger/ledger-program": ["./packages/ledger-program/src/index.ts"],
-      "@chronolog-ledger/runtime": ["./packages/runtime/src/index.ts"],
-      "@chronolog/canonical": ["./packages/core/src/chronolog-canonical/index.ts"],
-      "@chronolog/records": ["./packages/core/src/chronolog-records.ts"]
+      "@chronolog-ledger/runtime": ["./packages/runtime/src/index.ts"]
     }
   },
   "include": [

@@ -1,24 +1,33 @@
 /**
- * Chronolog's offline finality certificate codec (`chronolog-finality-certificate/v1`): the
- * validator, canonical encoding, ref, and the decided-set and held-fact prolly trees.
+ * Chronolog's offline finality certificate (`chronolog-finality-certificate/v1`): the codec and
+ * validator, the decided-set and held-fact prolly trees, the reference verifier and the producer.
  *
  * TODO(upstream: finality certificate on main and exported from @chronolog/peer-session; then import it and delete the copy).
- * Everything from `FINALITY_CERTIFICATE_FORMAT` to the end of this file is byte-identical to lines
- * 31-237 of packages/peer-session/src/finality-certificate.ts at Chronolog 542bbc31
- * (conformance/chronolog-main-parity.test.ts checks it). Only these imports are the ledger's.
- *
- * The verifier (`verifyFinalityCertificate`) is not copied: it needs Chronolog's anchor book, domain
- * decision, authority view and settlement resolution, none of which the vendored tarball exports.
- * TODO(upstream: export verifyFinalityCertificate). Until then a certificate is validated, decoded
- * evidence: its decided sets and refs are checked, its anchor replay is not.
+ * Everything from `FINALITY_CERTIFICATE_FORMAT` to the end of this file is byte-identical to
+ * packages/peer-session/src/finality-certificate.ts at Chronolog 542bbc31 from line 31 on
+ * (conformance/chronolog-main-parity.test.ts checks it). Only the imports and `settlementOf` are the
+ * ledger's: the dependencies come from the vendored @chronolog/peer-session (a20f857a, identical to
+ * 542bbc31 for every file they live in).
  */
-import { hexToBytes } from '@chronolog/canonical'
-import { decodeKernelCbor, encodeKernelCbor } from '../chronolog-kernel/cbor-helper.js'
-import { buildProllyTree, prollyTreeRoot, rangeProllyEntries, type ProllyEntry } from '../chronolog-prolly/index.js'
-import { casRef, computeCasHash, parseCasRef, type ContentAddressedStore } from '@chronolog/peer-session/kernel'
+import {
+  AnchorBook, AUTHORITY_DOMAIN, bytesToHex, casRef, computeCasHash, computeFactId, decideDomain, decodeKernelCbor,
+  computeGenesisLogId, decodeSignedFact, encodeKernelCbor, encodeSignedFact, hexToBytes, LogAuthorityView, parseCasRef,
+  buildProllyTree, prollyTreeRoot, rangeProllyEntries, resolveSettlement, verifyAnchorStatement, verifySignedFact,
+  type AnchorStatement, type DomainLogGenesis, type HeldFact, type ProllyEntry, type ResolvedSettlement, type SignedFact,
+} from '@chronolog/peer-session'
+import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
 
-/** Chronolog's authority domain (packages/peer-session/src/datalog-authority.ts). */
-const AUTHORITY_DOMAIN = 'authority'
+/**
+ * datalog-authority's `genesisLogId` (the page-log genesis id). The package's `genesisLogId` export is
+ * protocol v2's; `computeGenesisLogId` (log-session-genesis.ts) is this one under an exported name.
+ */
+const genesisLogId = (genesis: { readonly [field: string]: unknown }): string => computeGenesisLogId(genesis as unknown as DomainLogGenesis)
+
+/** packages/peer-session/src/log-session-genesis.ts at a20f857a (not exported). */
+function settlementOf(genesis: Pick<DomainLogGenesis, 'settlement' | 'domains'>, domain: string): ResolvedSettlement | null {
+  const spec = genesis.domains.find(d => d.domain === domain)
+  return resolveSettlement(spec?.settlement ?? genesis.settlement)
+}
 
 export const FINALITY_CERTIFICATE_FORMAT = 'chronolog-finality-certificate/v1'
 const DECIDED_DOMAIN = 'chronolog/finality/decided/v1'
@@ -227,3 +236,212 @@ export async function readHeldFacts(cas: ContentAddressedStore, root: string): P
   return out
 }
 
+// ── The reference decision (anchor-quorum, authored-order) ──
+
+/** The binding the reference recognizes: the domain's settlement as an `anchor-quorum` verifier. */
+export function anchorQuorumBinding(policy: ResolvedSettlement): unknown {
+  return { verifier: 'anchor-quorum', policy: { roles: [...policy.roles], keys: [...policy.keys], quorum: policy.quorum, slackMs: policy.slackMs, intervalMs: policy.intervalMs, maxFutureSkewMs: policy.maxFutureSkewMs } }
+}
+
+interface DecisionInput {
+  readonly genesis: DomainLogGenesis
+  readonly domain: string
+  readonly policy: ResolvedSettlement
+  readonly authorityFacts: readonly SignedFact[]
+  readonly held: ReadonlyMap<string, FinalityHeldFact>
+  readonly evidence: readonly AnchorStatement[]
+  /** The authority domain's cut (application domains): bounds this cut and the signer sets. */
+  readonly ceiling: number | null
+}
+
+interface Decision {
+  readonly accepted: Set<string>
+  readonly refused: Set<string>
+  readonly finalThroughMs: number | null
+  readonly book: AnchorBook
+}
+
+function decide(input: DecisionInput): Decision {
+  const { policy } = input
+  const authority = input.domain === AUTHORITY_DOMAIN
+  const book = new AnchorBook(input.genesis.logId, input.domain)
+  const accepted = new Set<string>(), refused = new Set<string>()
+  let finalThroughMs: number | null = null
+  const view = new LogAuthorityView(input.genesis)
+  view.ingest(input.authorityFacts)
+  const facts: HeldFact[] = [...input.held].map(([id, h]) => ({ id, aliases: [id, ...(h.aliases ?? [])], t: h.shownTime ?? 0 }))
+  for (const statement of input.evidence) {
+    if (statement.logId !== input.genesis.logId || statement.domain !== input.domain || !verifyAnchorStatement(statement)) fail('evidence-statement')
+    book.add(statement, true)
+    // The proposal: every held fact not yet decided; a decided fact keeps its decision, but stays
+    // held (its listings must not block the cut as an unheld fact's would). The authority domain
+    // decides to a fixpoint (a refused fact leaves the fold).
+    for (let round = 0; round < 8; round++) {
+      const result = decideDomain({
+        book, policy, facts, segments: view.signerSegments(policy.roles, policy.keys),
+        signersKnownThrough: authority || policy.roles.length === 0 ? Number.POSITIVE_INFINITY : input.ceiling ?? Number.NEGATIVE_INFINITY,
+        ...(authority ? { selfDetermined: policy.roles.length > 0 } : { ceiling: input.ceiling ?? Number.NEGATIVE_INFINITY }),
+      })
+      let newlyRefused = false
+      for (const [id, d] of result.decisions) {
+        if (accepted.has(id) || refused.has(id)) continue
+        if (d === 'accepted') accepted.add(id)
+        else if (d === 'refused') { refused.add(id); newlyRefused = true }
+      }
+      if (result.finalThroughMs !== null && (finalThroughMs === null || result.finalThroughMs > finalThroughMs)) finalThroughMs = result.finalThroughMs
+      if (!authority || !newlyRefused || !view.exclude(new Set(refused))) break
+    }
+  }
+  return { accepted, refused, finalThroughMs, book }
+}
+
+/** The reference verifier state: each signer's chain tip, the decided roots and the cut. Provisional until the pinned verifier defines its state. */
+function stateRoot(book: AnchorBook, accepted: string, refused: string, finalThroughMs: number): string {
+  const tips = book.signers().sort().map(s => { const t = book.tip(s)!; return [s, t.seq, t.hash] })
+  return casRef(computeCasHash(encodeKernelCbor({ format: STATE_FORMAT, tips, accepted, refused, finalThroughMs })))
+}
+
+async function readGenesis(cas: ContentAddressedStore, r: string): Promise<DomainLogGenesis> {
+  const n = await node(cas, r, 'genesis')
+  const genesis = decodeKernelCbor(n.bytes) as DomainLogGenesis
+  if (genesis === null || typeof genesis !== 'object' || genesisLogId(genesis as unknown as Record<string, unknown>) !== genesis.logId) fail('genesis')
+  return genesis
+}
+
+async function readFacts(cas: ContentAddressedStore, refs: readonly string[]): Promise<SignedFact[]> {
+  const out: SignedFact[] = []
+  for (const r of new Set(refs)) {
+    const fact = decodeSignedFact((await node(cas, r, 'authority-fact')).bytes)
+    if (!verifySignedFact(fact)) fail('authority-signature')
+    out.push(fact)
+  }
+  return out
+}
+
+async function readEvidence(cas: ContentAddressedStore, refs: readonly string[]): Promise<AnchorStatement[]> {
+  const out: AnchorStatement[] = []
+  for (const r of refs) out.push(decodeKernelCbor((await node(cas, r, 'evidence')).bytes) as AnchorStatement)
+  return out
+}
+
+type NestedVerdict = FinalityVerdict & { readonly domain: string; readonly genesis: string }
+const verified = new WeakMap<ContentAddressedStore, Map<string, Promise<NestedVerdict>>>()
+
+/**
+ * Verify a certificate with nothing but `cas`: replay its evidence through the domain's verifier
+ * from its held facts, check the decision equals the decided sets, the cut is reached, the end state
+ * matches, and (for an application domain) the authority certificate, recursively.
+ */
+export async function verifyFinalityCertificate(raw: FinalityCertificate, cas: ContentAddressedStore): Promise<FinalityVerdict> {
+  const c = validateFinalityCertificate(raw)
+  if (c.cut.lane !== 'authored-order') throw new Error('FINALITY_CERTIFICATE_UNSUPPORTED:settled-sequence')
+  if (c.start !== null) throw new Error('FINALITY_CERTIFICATE_UNSUPPORTED:start')
+  const genesis = await readGenesis(cas, c.genesis)
+  if (c.domain !== AUTHORITY_DOMAIN && !genesis.domains.some(d => d.domain === c.domain)) fail('domain')
+  let ceiling: number | null = null
+  if (c.authority !== null) {
+    const nested = await verifyNested(cas, c.authority)
+    const bound = nested.cut
+    if (nested.domain !== AUTHORITY_DOMAIN || nested.genesis !== c.genesis || bound.lane !== 'authored-order') return fail('authority')
+    ceiling = bound.finalThroughMs
+    if (c.cut.finalThroughMs > ceiling) fail('cut-beyond-authority')
+  }
+  const policy = settlementOf(genesis, c.domain)
+  if (policy === null) throw new Error('FINALITY_CERTIFICATE_UNSUPPORTED:binding')
+  // The reference recognizes one segment (bindings do not rotate yet), bound as the genesis states
+  if (c.segments.length !== 1 || bytesToHex(encodeKernelCbor(c.segments[0]!.binding)) !== bytesToHex(encodeKernelCbor(anchorQuorumBinding(policy)))) fail('binding')
+  const held = await readHeldFacts(cas, c.held)
+  // The signer context: exactly the authority facts the authority certificate accepted (for the
+  // authority domain, exactly its held facts), so none can be left out to change a signer set
+  const authorityFacts = await readFacts(cas, c.segments[0]!.authority)
+  const fixed = new Set(authorityFacts.map(computeFactId))
+  const expected = c.authority === null ? [...held.keys()] : (await verifyNested(cas, c.authority)).decided.accepted
+  if (fixed.size !== expected.length || expected.some(id => !fixed.has(id))) fail('segment-authority')
+  const decision = decide({
+    genesis, domain: c.domain, policy, authorityFacts, held,
+    evidence: await readEvidence(cas, c.evidence), ceiling,
+  })
+  const [accepted, refused] = await Promise.all([readDecidedSet(cas, c.decided.accepted), readDecidedSet(cas, c.decided.refused)])
+  if (accepted.length !== c.decided.count.accepted || refused.length !== c.decided.count.refused) fail('decided-count')
+  const same = (a: readonly string[], b: ReadonlySet<string>) => a.length === b.size && a.every(id => b.has(id))
+  if (!same(accepted, decision.accepted) || !same(refused, decision.refused)) fail('decided-mismatch')
+  if (decision.finalThroughMs === null || decision.finalThroughMs < c.cut.finalThroughMs) fail('cut-not-reached')
+  if (stateRoot(decision.book, c.decided.accepted, c.decided.refused, c.cut.finalThroughMs) !== c.end.verifierStateRoot) fail('end-state')
+  return { cut: c.cut, decided: { accepted, refused }, end: c.end }
+}
+
+function verifyNested(cas: ContentAddressedStore, r: string) {
+  let byRef = verified.get(cas)
+  if (byRef === undefined) verified.set(cas, byRef = new Map<string, Promise<NestedVerdict>>())
+  let v = byRef.get(r)
+  if (v === undefined) {
+    v = readFinalityCertificate(cas, r).then(async c => ({ ...await verifyFinalityCertificate(c, cas), domain: c.domain, genesis: c.genesis }))
+    byRef.set(r, v)
+    v.catch(() => byRef.delete(r))
+  }
+  return v
+}
+
+/**
+ * Make a certificate (the producer's side, until the ledger runtime makes them): decide the domain
+ * from the held facts and evidence with the reference verifier, store every node in `cas` and
+ * return the certificate and its ref. `authority` is the authority domain's certificate ref for an
+ * application domain.
+ */
+export async function createFinalityCertificate(cas: ContentAddressedStore, input: {
+  readonly genesis: DomainLogGenesis
+  readonly domain: string
+  readonly authority: string | null
+  readonly authorityFacts: readonly SignedFact[]
+  readonly held: ReadonlyMap<string, FinalityHeldFact>
+  readonly evidence: readonly AnchorStatement[]
+}): Promise<{ readonly certificate: FinalityCertificate; readonly ref: string }> {
+  const policy = settlementOf(input.genesis, input.domain)
+  if (policy === null) throw new Error('FINALITY_CERTIFICATE_UNSUPPORTED:binding')
+  let ceiling: number | null = null
+  if (input.authority !== null) {
+    const nested = await verifyNested(cas, input.authority)
+    if (nested.cut.lane !== 'authored-order') throw new Error('FINALITY_CERTIFICATE_UNSUPPORTED:settled-sequence')
+    ceiling = nested.cut.finalThroughMs
+  }
+  const decision = decide({ ...input, policy, ceiling })
+  if (decision.finalThroughMs === null) throw new Error('FINALITY_CERTIFICATE_NOTHING_FINAL')
+  const genesis = casRef(await cas.put(encodeKernelCbor(input.genesis), [], 'public'))
+  const authorityRefs = await Promise.all(input.authorityFacts.map(async f => casRef(await cas.put(encodeSignedFact(f), [], 'public'))))
+  const evidence = await Promise.all(input.evidence.map(async s => casRef(await cas.put(encodeKernelCbor(s), [], 'public'))))
+  const [accepted, refused, held] = await Promise.all([putDecidedSet(cas, decision.accepted), putDecidedSet(cas, decision.refused), putHeldFacts(cas, input.held)])
+  const certificate = validateFinalityCertificate({
+    format: FINALITY_CERTIFICATE_FORMAT, genesis, domain: input.domain, authority: input.authority,
+    cut: { lane: 'authored-order', finalThroughMs: decision.finalThroughMs },
+    segments: [{ from: null, binding: anchorQuorumBinding(policy), authority: [...new Set(authorityRefs)].sort() }],
+    evidence, held, start: null,
+    decided: { accepted, refused, count: { accepted: decision.accepted.size, refused: decision.refused.size } },
+    end: { verifierStateRoot: stateRoot(decision.book, accepted, refused, decision.finalThroughMs) },
+  })
+  return { certificate, ref: await putFinalityCertificate(cas, certificate) }
+}
+
+/**
+ * Certify `domain` from what one replica holds: the authority domain's certificate first, then the
+ * domain's, each from the replica's held facts and anchor statements (taken in signer-clock order).
+ * Returns the domain certificate's ref and the ids it accepted.
+ */
+export async function certifyDomain(cas: ContentAddressedStore, input: {
+  readonly genesis: DomainLogGenesis
+  readonly domain: string
+  readonly authorityFacts: readonly SignedFact[]
+  readonly facts: readonly SignedFact[]
+  readonly authorityStatements: readonly AnchorStatement[]
+  readonly statements: readonly AnchorStatement[]
+}): Promise<{ readonly ref: string; readonly certificate: FinalityCertificate; readonly accepted: ReadonlySet<string> }> {
+  const held = (facts: readonly SignedFact[]) => new Map(facts.map(f => [computeFactId(f), { shownTime: f.authorTime ?? null }]))
+  const ordered = (statements: readonly AnchorStatement[]) => [...statements].sort((a, b) => a.atMs - b.atMs || a.seq - b.seq || (a.signer < b.signer ? -1 : a.signer > b.signer ? 1 : 0))
+  const authority = await createFinalityCertificate(cas, {
+    genesis: input.genesis, domain: AUTHORITY_DOMAIN, authority: null, authorityFacts: input.authorityFacts, held: held(input.authorityFacts), evidence: ordered(input.authorityStatements),
+  })
+  if (input.domain === AUTHORITY_DOMAIN) return { ...authority, accepted: new Set(await readDecidedSet(cas, authority.certificate.decided.accepted)) }
+  const domain = await createFinalityCertificate(cas, {
+    genesis: input.genesis, domain: input.domain, authority: authority.ref, authorityFacts: input.authorityFacts, held: held(input.facts), evidence: ordered(input.statements),
+  })
+  return { ...domain, accepted: new Set(await readDecidedSet(cas, domain.certificate.decided.accepted)) }
+}

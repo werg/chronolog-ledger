@@ -2,12 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { ContentAddressedStore, MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/kernel'
 import { createBuiltinRuntime, sqliteProvider } from '@chronolog/peer-session'
 import { utf8 } from '@chronolog-ledger/core'
-import { createEmptyProllyTreeSync, mutateProllyTreeSync, prollyTreeRoot } from '@chronolog-ledger/core/prolly'
+import { createEmptyProllyTreeSync, mutateProllyTreeSync, prollyTreeRoot } from '@chronolog/peer-session'
 
 /**
- * The vendored @chronolog/prolly (packages/core/src/chronolog-prolly, byte-identical to a20f857a)
- * and Chronolog's `chronolog:prolly` reducer builtin compute the same roots: both run the same code
- * over the same bytes. The builtin takes strings and stores utf8(key) -> utf8(value), order-keyed.
+ * @chronolog/prolly as @chronolog/peer-session exports it to Node and Chronolog's `chronolog:prolly`
+ * reducer builtin compute the same roots: both run the same code over the same bytes. The builtin takes strings and stores utf8(key) -> utf8(value), order-keyed.
  */
 const PROLLY_BUILTIN = 'prolly@1#sha256-d5a9b73a3ac4d89843ad3af35a9adf18a6ba4a2c3d200c3f256bc200cd92fad9'
 const DOMAIN = 'chronolog-ledger/tables/v1'
@@ -53,7 +52,7 @@ function nodeRoots(sets: readonly (readonly [string, string])[], deletes: readon
 const hex = (i: number, salt: string) => Buffer.from(utf8(salt + i)).toString('hex').padEnd(64, '0').slice(0, 64)
 const entries = (n: number) => Array.from({ length: n }, (_, i) => [`objects/${hex(i, 'k')}`, hex(i, 'v')] as const)
 
-describe('vendored prolly against the chronolog:prolly builtin', () => {
+describe('Node prolly against the chronolog:prolly builtin', () => {
   for (const n of [0, 3, 40, 300]) {
     it(`computes the same roots for ${n} entries, set and then partly deleted`, async () => {
       const sets = entries(n)
