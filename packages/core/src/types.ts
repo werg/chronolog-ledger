@@ -1,8 +1,10 @@
 import type { U256 } from './u256.js'
 import type { ProllyProof } from './state-tree.js'
+import type { FinalityCertificate } from './chronolog-finality/finality-certificate.js'
 import { array, asRecord, bytes, decodeLedgerCbor, expectTag, record, toCbor, encodeLedgerCbor, type CborVal } from './cbor.js'
 import { bytesToU256, checkedUint, u256ToBytes } from './u256.js'
 import { fixedBytes, hashDomain, prefixedHash, encodeUtf8LenPrefixed } from './ids.js'
+import { certificateRefBytes } from './final-cut.js'
 
 export type Bytes = Uint8Array
 export type CanonicalCborBytes = Bytes
@@ -25,18 +27,18 @@ export type U64 = bigint
 
 
 export interface CommittedDependencyLinks {
-  readonly localViews?: Readonly<Record<string, { readonly height: U64; readonly viewRoot: Digest32 }>>
+  readonly localViews?: Readonly<Record<string, { readonly throughMs: U64; readonly viewRoot: Digest32 }>>
   readonly foreignImports?: Readonly<Record<string, {
     readonly logId: Digest32
     readonly domainId: string
-    readonly height: U64
+    readonly finalThroughMs: U64
     readonly statementHash: Digest32
     readonly domainStateRoot: Digest32
   }>>
 }
 
 export interface CommittedAuthorityLink {
-  readonly authorityHeight: U64
+  readonly authorityCutMs: U64
   readonly authorityStatementHash: Digest32
   readonly authorityRoot: Digest32
 }
@@ -54,45 +56,34 @@ export interface ProvisionalOverlayInput {
   readonly closedEnvironment: boolean
 }
 
-export interface FinalPrefixInput {
-  readonly kind: 'final-prefix'
-  readonly logId: Digest32
-  readonly domainId: string
-  readonly orderingMode: 'authored-crdt' | 'settled-sequence'
-  readonly policyHash: Digest32
-  readonly finalThroughMs: U64
-  readonly statementHash: Digest32
-  readonly predecessorHash: Digest32 | null
-  readonly inputCommitment: Digest32
-  readonly factCount: U64
-  readonly authorityLink: CommittedAuthorityLink
-  readonly dependencies: CommittedDependencyLinks
-  readonly closedEnvironment: boolean
+/** The authority domain's final cut an input is authorized against, and the authority state there. */
+export interface FinalCutAuthorityLink {
+  readonly authorityCutMs: U64
+  readonly authorityRoot: Digest32
 }
 
-export interface SettlementBatchInput {
-  readonly kind: 'settlement-batch'
+/**
+ * A domain's final cut, as Chronolog's finality certificate (`chronolog-finality-certificate/v1`)
+ * states it. The input has no cut or decided set of its own; everything is derived, never stored
+ * twice (see `finalCutOf`): the cut is `certificate.cut.finalThroughMs` (authored-order lane only),
+ * the input commitment the accepted set's root, the fact count its count, the statement hash the
+ * certificate's ref, the predecessor its `start`, and the authority statement its `authority` ref.
+ */
+export interface FinalCutInput {
+  readonly kind: 'final-cut'
   readonly logId: Digest32
   readonly domainId: string
   readonly orderingMode: 'authored-crdt' | 'settled-sequence'
-  readonly contractHash: Digest32
-  readonly epoch: U64
-  readonly height: U64
-  readonly statementHash: Digest32
-  readonly predecessorHash: Digest32 | null
-  readonly inputCommitment: Digest32
-  readonly factCount: U64
-  readonly effectiveTimeMs: U64
-  readonly throughMs: U64 | null
-  readonly authorityLink: CommittedAuthorityLink
+  readonly contractHash: Digest32 | null
+  readonly certificate: FinalityCertificate
+  readonly authorityLink: FinalCutAuthorityLink
   readonly dependencies: CommittedDependencyLinks
   readonly closedEnvironment: boolean
 }
 
 export type InputFrontier =
   | ProvisionalOverlayInput
-  | FinalPrefixInput
-  | SettlementBatchInput
+  | FinalCutInput
 
 export interface DomainHeader {
   readonly logId: Digest32
@@ -190,18 +181,6 @@ export type LedgerTopicState = readonly [
   mintedNftsRoot: ProllyRoot,
   outboxRoot: ProllyRoot,
 ]
-export interface OutboxRecord {
-  effectId: Bytes32
-  txId: Bytes32
-  logId: Bytes32
-  domainId: string
-  settledHeight: U64
-  batchIndex: number
-  effectiveTimeMs: U64
-  effectKind: string
-  payload: CanonicalCborBytes
-  payloadDigest: Bytes32
-}
 export type OwnershipGuard =
   | { kind: 'immutable' }
   | { kind: 'ownedByPrincipal'; principalId: Bytes32 }
@@ -242,15 +221,15 @@ export type CapabilityKind =
   | { kind: 'SpendCap'; grantorPrincipalId: Bytes32; resourceIds: Bytes32[]; allowedRecipients: Bytes32[] | null }
   | { kind: 'ReleaseCap'; targetObjectId: Bytes32 | null; boundAgreementDigest: Bytes32 | null }
 export interface TemporalBound {
-  validFromHeight: U64 | null
-  expiresAtHeight: U64 | null
-  expiresAtAuthorityHeight: U64 | null
+  validFromMs: U64 | null
+  expiresAtMs: U64 | null
+  expiresAtAuthorityCutMs: U64 | null
 }
 
 export interface RevocationAnchor {
   authorityLogId: Bytes32
   revocationKey: Bytes32
-  minAuthorityHeight: U64
+  minAuthorityCutMs: U64
 }
 
 export interface CapabilityPayload {
@@ -299,7 +278,7 @@ export interface TargetedRedeemer {
 export interface IntentBody {
   logId: Bytes32
   domainId: string
-  authorityHeight: U64
+  authorityCutMs: U64
   requiredSigners: Bytes32[]
   consumedInputs: ObjectRef[]
   readOnlyRefs: ReadOnlyRef[]
@@ -310,8 +289,8 @@ export interface IntentBody {
     maxFuel: U64
     maxOutputs: number
     maxDatumBytes: number
-    validFromHeight: U64 | null
-    validUntilHeight: U64 | null
+    validFromMs: U64 | null
+    validUntilMs: U64 | null
   }
   commandId: Bytes32 | null
 }
@@ -337,7 +316,8 @@ export type EscrowRedeemer =
 
 
 
-export interface ConsumedMarker { txId: Bytes32; factId: Bytes32; settledHeight: U64; batchIndex: number }
+/** The consuming fact's position in authored order is `(authorTimeMs, factId)`. */
+export interface ConsumedMarker { txId: Bytes32; factId: Bytes32; authorTimeMs: U64 }
 export interface SupplyRecord { resourceId: ResourceId; totalMinted: U256; totalBurned: U256; circulating: U256 }
 
 // Spec 06. Participation is carried separately from the signed transcript.
@@ -353,7 +333,7 @@ export interface CertifiedExportCore {
   readonly sourceLogId: Bytes32
   readonly sourceDomainId: string
   readonly sourceTopic: string
-  readonly sourceTable: 'objects' | 'outbox'
+  readonly sourceTable: 'objects'
   readonly claimType:
     | 'escrow-funded'
     | 'escrow-released'
@@ -408,7 +388,7 @@ export interface BilateralAgreementCore {
   readonly arbiter: Bytes32 | null
   readonly targetLogId: Bytes32
   readonly targetDomainId: string
-  readonly authorityHeight: U64
+  readonly authorityCutMs: U64
   readonly resourceId: Bytes32
   readonly amount: U256
   readonly deadlineMs: U64
@@ -505,7 +485,7 @@ export interface ClaimSubject {
   readonly programHash: Digest32
   readonly configHash: Digest32
   readonly bindingSealed: boolean
-  readonly authorityHeight: U64
+  readonly authorityCutMs: U64
   readonly authorityRoot: Digest32
   readonly stateOrValueRef: StateOrValueRef
 }
@@ -577,7 +557,7 @@ export type AvailabilityClaim =
   | {
       readonly kind: 'continuation-complete'
       readonly checkpointRoot: Digest32
-      readonly checkpointHeight: U64
+      readonly checkpointThroughMs: U64
       readonly verifiedTailCasClosure: true
     }
   | {
@@ -597,7 +577,7 @@ export type AvailabilityClaim =
         | {
             readonly subtype: 'publicly-reconstructible'
             readonly publicationLogId: Digest32
-            readonly publicationHeight: U64
+            readonly publicationMs: U64
             readonly dataAvailabilityRoot: Digest32
           }
     }
@@ -629,9 +609,9 @@ export type ComputationFact =
   | {
       readonly kind: 'checkpoint-trusted'
       readonly binding: ComputationBinding
-      readonly checkpointFormat: 'chronolog-checkpoint/v3'
+      readonly checkpointFormat: 'chronolog-log-checkpoint/v2'
       readonly checkpointRoot: Digest32
-      readonly checkpointHeight: U64
+      readonly checkpointThroughMs: U64
       readonly claimerPrincipalId: PrincipalId
       readonly claimerRole: 'owner' | 'admin'
       readonly tailFactsReplayed: U64
@@ -649,7 +629,6 @@ export type ComputationFact =
       readonly kind: 'challenged'
       readonly binding: ComputationBinding
       readonly status: 'challenge-window-open' | 'disputed' | 'uncontested-expired' | 'slashed'
-      readonly challengeWindowEndsHeight: U64
       readonly challengeWindowEndsMs: U64
       readonly disputeRef?: Digest32
     }
@@ -677,17 +656,15 @@ export interface OrderingEvidence {
   readonly mode: DomainOrderingMode
   readonly faultModel: FinalityFaultModel
   readonly contractHash: Digest32 | null
-  readonly height: U64 | null
   /** The final cut (author time) the ordering covers, when the input has one. */
   readonly throughMs: U64 | null
-  readonly authorityHeight: U64
+  readonly authorityCutMs: U64
   readonly authorityRoot: Digest32
   readonly statementHash: Digest32 | null
-  readonly recoveryFence: U64
   readonly closedEnvironment: boolean
   readonly stability: StabilityLevel
   readonly halted: boolean
-  readonly haltReason?: 'equivocation' | 'takeover-conflict'
+  readonly haltReason?: 'equivocation'
 }
 
 export type DisclosureEvidence =
@@ -708,11 +685,11 @@ export type FreshnessSource =
   | 'local-verification-only'
 
 export interface ReadBarrierObservation {
-  readonly kind: 'sync-round' | 'committee-ping' | 'authority-height'
+  readonly kind: 'sync-round' | 'committee-ping' | 'authority-cut'
   readonly barrierId: Digest32
   readonly barrierIssuedAtMs: U64
   readonly observedFrontierHash: Digest32
-  readonly observedHeight: U64 | null
+  readonly observedThroughMs: U64 | null
   readonly satisfiedAtMs: U64
 }
 
@@ -731,7 +708,7 @@ export interface LocalObservations {
   readonly availabilityDiagnostic: LocalAvailabilityDiagnostic
   readonly freshness: LocalFreshnessObservation
   readonly localHalt: {
-    readonly reason: 'equivocation' | 'takeover-conflict'
+    readonly reason: 'equivocation'
     readonly detectedAtMs: U64
   } | null
 }
@@ -796,15 +773,14 @@ export interface ClosedPolicyContext {
   readonly expectedSubject: ExpectedSubject
   readonly trustAnchors: PinnedTrustAnchors
   readonly committedTimeMs: U64
-  readonly committedHeight: U64
   readonly maxDependencyDepth: number
 }
 
 export interface ActiveReadBarrier {
-  readonly kind: 'sync-round' | 'committee-ping' | 'authority-height'
+  readonly kind: 'sync-round' | 'committee-ping' | 'authority-cut'
   readonly barrierId: Digest32
   readonly issuedAtMs: U64
-  readonly minRequiredHeight?: U64
+  readonly minRequiredThroughMs?: U64
 }
 
 export interface LocalPolicyContext {
@@ -925,7 +901,7 @@ function wireCapability(c: CapabilityPayload | null) {
   fixedBytes(c.capId)
   fixedBytes(c.revocationAnchor.authorityLogId)
   fixedBytes(c.revocationAnchor.revocationKey)
-  checkedUint(c.revocationAnchor.minAuthorityHeight)
+  checkedUint(c.revocationAnchor.minAuthorityCutMs)
   checkIndex(c.delegationDepth, 255)
   for (const n of Object.values(c.temporalBound)) if (n !== null) checkedUint(n)
   if ('resourceIds' in c.spec) c.spec.resourceIds.forEach(id => fixedBytes(id))
@@ -961,7 +937,7 @@ export function encodeVersionedObject(obj: VersionedObject): CborVal {
 }
 export function encodeIntentBody(body: IntentBody): CborVal {
   fixedBytes(body.logId)
-  checkedUint(body.authorityHeight)
+  checkedUint(body.authorityCutMs)
   if (body.commandId !== null) fixedBytes(body.commandId)
   body.requiredSigners.forEach(id => fixedBytes(id))
   body.consumedInputs.forEach(checkRef)
@@ -977,8 +953,8 @@ export function encodeIntentBody(body: IntentBody): CborVal {
   checkIndex(b.maxOutputs, 65535)
   checkIndex(b.maxDatumBytes)
   checkedUint(b.maxFuel)
-  if (b.validFromHeight !== null) checkedUint(b.validFromHeight)
-  if (b.validUntilHeight !== null) checkedUint(b.validUntilHeight)
+  if (b.validFromMs !== null) checkedUint(b.validFromMs)
+  if (b.validUntilMs !== null) checkedUint(b.validUntilMs)
   return toCbor({
     ...body,
     proposedOutputs: body.proposedOutputs.map(wireObject),
@@ -992,7 +968,7 @@ export function encodeAgreementCore(core: BilateralAgreementCore): CborVal {
   for (const id of [core.documentDigest, core.targetLogId, core.buyer, core.seller, core.resourceId]) fixedBytes(id)
   if (core.arbiter !== null) fixedBytes(core.arbiter)
   checkCas(core.documentRef)
-  checkedUint(core.authorityHeight)
+  checkedUint(core.authorityCutMs)
   checkedUint(core.deadlineMs)
   return toCbor({ ...core, amount: u256ToBytes(core.amount) })
 }
@@ -1015,24 +991,24 @@ export function encodeLedgerTopicState(state: LedgerTopicState): CborVal {
 export function encodeExecutionFrontier(e: ExecutionFrontier): CborVal {
   return toCbor([fixedBytes(e.inputFrontierHash), fixedBytes(e.domainStateRoot), checkedUint(e.statementFuelUsed)])
 }
+/**
+ * The `inputFrontierHash` preimage. A final cut enters through its certificate's ref only:
+ * `['final-cut', logId, domainId, orderingMode, contractHash, certificateRef, authorityLink,
+ * dependencies, closedEnvironment]`, so Lean treats the ref as an opaque 32-byte input.
+ */
 export function encodeInputFrontier(f: InputFrontier): CborVal {
   fixedBytes(f.logId)
+  checkedUint(f.authorityLink.authorityCutMs)
+  fixedBytes(f.authorityLink.authorityRoot)
+  if (f.kind === 'final-cut') {
+    if (f.contractHash !== null) fixedBytes(f.contractHash)
+    return toCbor(['final-cut', f.logId, f.domainId, f.orderingMode, f.contractHash, certificateRefBytes(f.certificate),
+      { authorityCutMs: f.authorityLink.authorityCutMs, authorityRoot: f.authorityLink.authorityRoot },
+      f.dependencies, f.closedEnvironment])
+  }
   fixedBytes(f.inputCommitment)
   checkedUint(f.factCount)
-  checkedUint(f.authorityLink.authorityHeight)
-  fixedBytes(f.authorityLink.authorityRoot)
   fixedBytes(f.authorityLink.authorityStatementHash)
-  if (f.kind !== 'provisional-overlay') {
-    fixedBytes(f.statementHash)
-    if (f.predecessorHash !== null) fixedBytes(f.predecessorHash)
-  }
-  if (f.kind === 'settlement-batch') {
-    fixedBytes(f.contractHash)
-    checkedUint(f.height)
-    checkedUint(f.epoch)
-    checkedUint(f.effectiveTimeMs)
-    if (f.orderingMode === 'settled-sequence' && f.throughMs !== null) throw new TypeError('SETTLED_SEQUENCE_FORBIDS_THROUGH_MS')
-  }
   return toCbor(f)
 }
 
@@ -1136,8 +1112,8 @@ const readCapSpec: Reader<CapabilityKind> = v => {
 }
 const readCapability = fields<CapabilityPayload>({
   capId: digest, spec: readCapSpec, delegationDepth: indexReader(255),
-  revocationAnchor: fields<RevocationAnchor>({ authorityLogId: digest, revocationKey: digest, minAuthorityHeight: u64 }),
-  temporalBound: fields<TemporalBound>({ validFromHeight: nullable(u64), expiresAtHeight: nullable(u64), expiresAtAuthorityHeight: nullable(u64) }),
+  revocationAnchor: fields<RevocationAnchor>({ authorityLogId: digest, revocationKey: digest, minAuthorityCutMs: u64 }),
+  temporalBound: fields<TemporalBound>({ validFromMs: nullable(u64), expiresAtMs: nullable(u64), expiresAtAuthorityCutMs: nullable(u64) }),
   quantitativeCap: nullable(fields<{ remaining: U256; maxPerTx: U256 }>({ remaining: amount, maxPerTx: amount })),
 })
 const commonObject = {
@@ -1156,7 +1132,7 @@ const readReadonlyRef: Reader<ReadOnlyRef> = v => str(asRecord(v).kind!) === 'ob
   ? fields({ kind: oneOf('object'), objectRef: readRef })(v)
   : fields({ kind: oneOf('certified-export'), certifiedExportId: digest })(v)
 const readBody = fields<IntentBody>({
-  logId: digest, domainId: str, authorityHeight: u64, commandId: nullable(digest),
+  logId: digest, domainId: str, authorityCutMs: u64, commandId: nullable(digest),
   requiredSigners: list(digest), consumedInputs: list(readRef), readOnlyRefs: list(readReadonlyRef),
   proposedOutputs: list(readOutput),
   resourceDeltas: list(fields<ResourceDelta>({
@@ -1167,12 +1143,12 @@ const readBody = fields<IntentBody>({
     redeemer: canonical, fuelLimit: u64,
   })),
   declaredBounds: fields<IntentBody['declaredBounds']>({
-    maxFuel: u64, maxDatumBytes: u32, maxOutputs: indexReader(65535), validFromHeight: nullable(u64), validUntilHeight: nullable(u64),
+    maxFuel: u64, maxDatumBytes: u32, maxOutputs: indexReader(65535), validFromMs: nullable(u64), validUntilMs: nullable(u64),
   }),
 })
 const readAgreement = fields<BilateralAgreementCore>({
   documentDigest: digest, documentRef: nullable(cas), buyer: digest, seller: digest, arbiter: nullable(digest),
-  targetLogId: digest, targetDomainId: str, authorityHeight: u64, resourceId: digest, amount, deadlineMs: u64,
+  targetLogId: digest, targetDomainId: str, authorityCutMs: u64, resourceId: digest, amount, deadlineMs: u64,
 })
 function readValue<T>(v: CborVal | Bytes, read: Reader<T>): T {
   return read(v instanceof Uint8Array ? decodeLedgerCbor(v) : v)
@@ -1183,11 +1159,6 @@ export const decodeTransitionIntent = (v: CborVal | Bytes) =>
   readValue(v, fields<TransitionIntent>({ body: readBody, signatures: list(signature) }))
 export const decodeSignedBilateralAgreement = (v: CborVal | Bytes) =>
   readValue(v, fields<SignedBilateralAgreement>({ core: readAgreement, agreementDigest: digest, buyerSig: signature, sellerSig: signature }))
-export const decodeOutboxRecord = (v: CborVal | Bytes) => readValue(v, fields<OutboxRecord>({
-  effectId: digest, txId: digest, logId: digest, domainId: str, settledHeight: u64, batchIndex: u32,
-  effectiveTimeMs: u64, effectKind: str, payload: canonical, payloadDigest: digest,
-}))
-
 export const decodeResourceDescriptor = (v: CborVal | Bytes) => readValue(v, fields<ResourceDescriptor>({
   resourceId: digest, kind: oneOf('fungible', 'non-fungible'), originLogId: digest, originDomainId: str,
   issuerPrincipalId: digest, salt: digest, displayDecimals: u32,
@@ -1198,5 +1169,5 @@ export const decodeSupplyRecord = (v: CborVal | Bytes) => readValue(v, fields<Su
   resourceId: digest, totalMinted: amount, totalBurned: amount, circulating: amount,
 }))
 export const decodeConsumedMarker = (v: CborVal | Bytes) => readValue(v, fields<ConsumedMarker>({
-  txId: digest, factId: digest, settledHeight: u64, batchIndex: u32,
+  txId: digest, factId: digest, authorTimeMs: u64,
 }))

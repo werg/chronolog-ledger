@@ -16,3 +16,22 @@ export const installMLDSA65Module = absent('installMLDSA65Module')
 export const mldsa65PublicKeyFromSeedSync = absent('mldsa65PublicKeyFromSeedSync')
 export const signMLDSA65Sync = absent('signMLDSA65Sync')
 export const verifyMLDSA65Sync = absent('verifyMLDSA65Sync')
+// The finality certificate (final-cut inputs) is evidence-only: the reducer admits no exports, so
+// it never hashes or verifies a certificate.
+export const AUTHORITY_DOMAIN = 'authority'
+export const LogAuthorityView = class { constructor() { absent('LogAuthorityView')() } }
+export const bytesToHex = absent('bytesToHex')
+export const hexToBytes = absent('hexToBytes')
+export const casRef = absent('casRef')
+export const parseCasRef = absent('parseCasRef')
+export const computeCasHash = absent('computeCasHash')
+export const computeFactId = absent('computeFactId')
+export const computeGenesisLogId = absent('computeGenesisLogId')
+export const decodeKernelCbor = absent('decodeKernelCbor')
+export const encodeKernelCbor = absent('encodeKernelCbor')
+export const decodeSignedFact = absent('decodeSignedFact')
+export const encodeSignedFact = absent('encodeSignedFact')
+export const verifySignedFact = absent('verifySignedFact')
+export const buildProllyTree = absent('buildProllyTree')
+export const prollyTreeRoot = absent('prollyTreeRoot')
+export const rangeProllyEntries = absent('rangeProllyEntries')

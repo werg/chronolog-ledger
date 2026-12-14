@@ -4,18 +4,20 @@ import {
   array, asRecord, bytes, decodeLedgerCbor, encodeLedgerCbor, expectTag, record, toCbor, type CborVal,
 } from './cbor.js'
 import {
-  compareBytes, effectId, effectPayloadDigest, equalBytes, fixedBytes, principalId, sha256, utf8,
+  compareBytes, equalBytes, fixedBytes, principalId, sha256, utf8,
 } from './ids.js'
 import { checkedUint, U64_MAX } from './u256.js'
 import { verifyProllyProof } from './state-tree.js'
+import { finalCutOf, type FinalCut, type VerifiedFinalCuts } from './final-cut.js'
+import { finalityCertificateRef } from './chronolog-finality/finality-certificate.js'
 import {
-  committeeConfigHash, decodeOutboxRecord, decodeVersionedObject, domainStateRoot, executionAttestationPreimage, executionFrontierHash,
+  committeeConfigHash, decodeVersionedObject, domainStateRoot, executionAttestationPreimage, executionFrontierHash,
   exportId, exportPayloadDigest, HostFaultError, inputFrontierHash,
   ledgerTopicDigest, settlementCommitPreimage, encodeExecutionFrontier,
   type AcceptancePolicy, type AvailabilityClaim, type Bytes32, type CertifiedExport, type ClaimBundle,
   type ClosedAcceptancePolicy, type ClosedPolicyContext, type ClosedVerifiedClaim, type CommitteeConfig,
   type ComputationBinding, type ComputationFact, type ExecutionFrontier, type LocalObservations,
-  type LocalPolicyContext, type PolicyContext, type PolicyVerdict, type ProofReceipt, type SettlementBatchInput,
+  type LocalPolicyContext, type PolicyContext, type PolicyVerdict, type ProofReceipt, type FinalCutInput,
   type SettlementQC, type SettlementSignable, type SignatureVerifier, type VerifiedClaim,
 } from './types.js'
 
@@ -117,10 +119,14 @@ function integrity(c: Claim, ctx: PolicyContext, root: boolean): string | undefi
   const { subject: s, coverage: f, execution: e } = b
   if (b.schema !== 'chronolog-claim-bundle/v1-draft' || !equalBytes(s.logId, f.logId) || s.domainId !== f.domainId)
     return 'SUBJECT_COVERAGE_MISMATCH'
-  if (s.authorityHeight !== f.authorityLink.authorityHeight || !equalBytes(s.authorityRoot, f.authorityLink.authorityRoot))
+  if (s.authorityCutMs !== f.authorityLink.authorityCutMs || !equalBytes(s.authorityRoot, f.authorityLink.authorityRoot))
     return 'AUTHORITY_CUT_MISMATCH'
+  let cut: FinalCut | null = null
+  if (f.kind === 'final-cut') {
+    try { cut = finalCutOf(f) } catch { return 'ORDERING_MISMATCH' }
+  }
   if (f.orderingMode !== o.mode ||
-      (f.kind === 'settlement-batch' && !same(s.contractHash, f.contractHash))) return 'ORDERING_MISMATCH'
+      (f.kind === 'final-cut' && !same(s.contractHash, f.contractHash))) return 'ORDERING_MISMATCH'
   if (!equalBytes(inputFrontierHash(f), c.inputFrontierHash) || (e && !equalBytes(e.inputFrontierHash, c.inputFrontierHash)))
     return 'EXECUTION_INPUT_MISMATCH'
   if (!same(e ? executionFrontierHash(e) : null, c.executionFrontierHash) ||
@@ -132,9 +138,9 @@ function integrity(c: Claim, ctx: PolicyContext, root: boolean): string | undefi
   if (expected.programHash && !same(expected.programHash, s.programHash)) return 'UNRECOGNIZED_PROGRAM_HASH'
   if (expected.configHash && !same(expected.configHash, s.configHash)) return 'UNRECOGNIZED_CONFIG_HASH'
   if (c.contradicted) return 'COMPUTATION_CONTRADICTED'
-  if (f.closedEnvironment !== o.closedEnvironment || o.authorityHeight !== s.authorityHeight ||
+  if (f.closedEnvironment !== o.closedEnvironment || o.authorityCutMs !== s.authorityCutMs ||
       !equalBytes(o.authorityRoot, s.authorityRoot) || !same(o.contractHash, s.contractHash) ||
-      (f.kind === 'settlement-batch' && (o.height !== f.height || !same(o.statementHash, f.statementHash))))
+      (cut && (o.throughMs !== cut.finalThroughMs || !same(o.statementHash, cut.statementHash))))
     return 'ORDERING_MISMATCH'
   if (b.dependencyCommitments.length !== b.requiredDependencies.length ||
       new Set(b.requiredDependencies.map(x => x.slotId)).size !== b.requiredDependencies.length ||
@@ -176,8 +182,7 @@ function matchesComputation(p: Extract<AcceptancePolicy, { kind: 'requireComputa
   if (fact.kind === 'challenged') {
     if (fact.status === 'slashed' || fact.status === 'disputed') return false
     return !p.requireUncontestedChallenge || (fact.status === 'uncontested-expired' &&
-      ('committedHeight' in ctx ? ctx.committedHeight >= fact.challengeWindowEndsHeight && ctx.committedTimeMs >= fact.challengeWindowEndsMs
-        : ctx.verifierClockMs >= fact.challengeWindowEndsMs))
+      ('committedTimeMs' in ctx ? ctx.committedTimeMs : ctx.verifierClockMs) >= fact.challengeWindowEndsMs)
   }
   return true
 }
@@ -252,7 +257,7 @@ function evaluate(rootPolicy: AcceptancePolicy, claim: Claim, ctx: PolicyContext
         const barrier = (ctx as LocalPolicyContext).activeReadBarrier
         if (p.requireReadBarrier && (!barrier || !f.readBarrier || f.readBarrier.kind !== barrier.kind ||
             !equalBytes(f.readBarrier.barrierId, barrier.barrierId) || f.readBarrier.satisfiedAtMs < barrier.issuedAtMs ||
-            (barrier.minRequiredHeight !== undefined && (o.height === null || o.height < barrier.minRequiredHeight)))) return wait('READ_BARRIER_STALE')
+            (barrier.minRequiredThroughMs !== undefined && (o.throughMs === null || o.throughMs < barrier.minRequiredThroughMs)))) return wait('READ_BARRIER_STALE')
         return accepted
       }
       case 'requireDependenciesSatisfy': {
@@ -370,15 +375,20 @@ export function decodeSettlementQC(raw: Uint8Array): SettlementQC {
   }
 }
 
-export function verifyInputQC(f: SettlementBatchInput, raw: Uint8Array, committee: CommitteeConfig, verifySignature?: SignatureVerifier): QCResult {
-  const { logId, domainId, contractHash, throughMs, statementHash, predecessorHash } = f
-  // A commit QC certifies a final cut; an input without one has nothing to certify
-  if (throughMs === null) return fail('qc:context_mismatch')
+/**
+ * A commit QC over a final cut: the signable's cut, statement hash and predecessor are the
+ * certificate's (`finalCutOf`). A bft-qc domain has a contract; an input without one has nothing to sign.
+ */
+export function verifyInputQC(f: FinalCutInput, raw: Uint8Array, committee: CommitteeConfig, verifySignature?: SignatureVerifier): QCResult {
+  const { logId, domainId, contractHash } = f
+  let cut: FinalCut
+  try { cut = finalCutOf(f) } catch { return fail('qc:context_mismatch') }
+  if (contractHash === null) return fail('qc:context_mismatch')
   return verifySettlementQC({
-    logId, domainId, contractHash, finalThroughMs: throughMs, statementHash, predecessorHash,
-    committeeConfigHash: committeeConfigHash(committee),
+    logId, domainId, contractHash, finalThroughMs: cut.finalThroughMs, statementHash: cut.statementHash,
+    predecessorHash: cut.predecessorHash, committeeConfigHash: committeeConfigHash(committee),
     inputFrontierHash: inputFrontierHash(f),
-  }, decodeSettlementQC(raw), committee, { logId, domainId, contractHash, throughMs, verifySignature })
+  }, decodeSettlementQC(raw), committee, { logId, domainId, contractHash, throughMs: cut.finalThroughMs, verifySignature })
 }
 
 export interface ReplayResult {
@@ -389,6 +399,12 @@ export interface ReplayResult {
 interface SourceVerifier {
   /** Pinned by the verifier, never obtained from the supplied bundle. */
   committee: CommitteeConfig
+  /**
+   * The bundle's finality certificates as Chronolog's verifier accepted them (`verifyFinalCuts`,
+   * async over the CAS holding them). A final-cut input whose certificate is missing here, or names
+   * another log, domain or authority cut, is refused.
+   */
+  finalCuts: VerifiedFinalCuts
   contractHash: Bytes32
   programHash: Bytes32
   configHash: Bytes32
@@ -426,36 +442,14 @@ function proofRecord(obj: CertifiedExport, ef: ExecutionFrontier, env: SourceVer
   if (!verifyProllyProof(h.topicsRoot, topicProof, { expectedDomain: 'domain/topics/v1', expectedKey: utf8(core.sourceTopic) }))
     return fail('export:bad_prolly_proof')
   if (!equalBytes(topicProof.valueBytes!, encodeLedgerCbor(bytes(ledgerTopicDigest(s))))) return fail('export:bad_opening_chain')
-  const root = core.sourceTable === 'objects' ? s[0] : s[6]
+  const root = s[0]
   if (!root || !verifyProllyProof(root, stateProof, { expectedDomain: 'ledger/' + core.sourceTable + '/v1', expectedKey: core.stateKey }))
     return fail('export:bad_prolly_proof')
   const value = decodeLedgerCbor(stateProof.valueBytes!)
   const r = asRecord(value)
   const field = (k: string) => expectTag(r[k], 'bytes').value
   let bound: Uint8Array
-  if (core.sourceTable === 'outbox') {
-    decodeOutboxRecord(value)
-    const payload = field('payload')
-    if (!equalBytes(field('logId'), core.sourceLogId) || !equalBytes(field('effectId'), core.stateKey) ||
-      !equalBytes(effectId(field('txId'), 0), core.stateKey) || !equalBytes(effectPayloadDigest(payload), field('payloadDigest')) ||
-      expectTag(r.domainId, 'text').value !== core.sourceDomainId ||
-      expectTag(r.batchIndex, 'uint').value > 0xffffffffn || r.settledHeight?.tag !== 'uint' || r.effectiveTimeMs?.tag !== 'uint')
-      return fail('export:core_binding_mismatch')
-    const kind = expectTag(r.effectKind, 'text').value
-    if (kind.replace('.', '-') !== core.claimType) return fail('export:core_binding_mismatch')
-    const fields = asRecord(decodeLedgerCbor(payload))
-    if (fields.exportId) bound = expectTag(fields.exportId, 'bytes').value
-    else {
-      // The standard escrow effect implies a public, non-expiring, multi-use export.
-      // Reconstruct that entire core so no audience or single-use bit can be substituted.
-      if ((kind !== 'escrow.released' && kind !== 'escrow.refunded') || Object.keys(fields).length !== 5)
-        return fail('export:core_binding_mismatch')
-      for (const k of ['escrowObjectId', 'agreementDigest', 'beneficiary', 'resourceId', 'amount'])
-        fixedBytes(expectTag(fields[k], 'bytes').value)
-      bound = exportId({ ...core, documentDigest: null, documentRef: null, targetAudience: null,
-        expiresAtMs: null, singleUse: false, payloadDigest: exportPayloadDigest(decodeLedgerCbor(payload)) })
-    }
-  } else {
+  {
     const object = decodeVersionedObject(value)
     if (!equalBytes(object.objectId, core.stateKey) || object.domainId !== core.sourceDomainId)
       return fail('export:core_binding_mismatch')
@@ -465,6 +459,15 @@ function proofRecord(obj: CertifiedExport, ef: ExecutionFrontier, env: SourceVer
   }
   if (!equalBytes(bound, obj.exportId) || (env.checkRecord && !env.checkRecord(value, obj))) return fail('export:core_binding_mismatch')
   return { ok: true, value }
+}
+
+/** Chronolog's verifier accepted `f`'s certificate, for `f`'s log, domain and authority cut. */
+function verifiedCut(f: FinalCutInput, verified: VerifiedFinalCuts): boolean {
+  const v = verified.get(finalityCertificateRef(f.certificate))
+  if (!v || !equalBytes(v.logId, f.logId) || v.domainId !== f.domainId) return false
+  // The authority domain's own cut is its authority cut
+  const authorityCut = v.authorityCutMs ?? (v.verdict.cut.lane === 'authored-order' ? BigInt(v.verdict.cut.finalThroughMs) : null)
+  return authorityCut === f.authorityLink.authorityCutMs
 }
 
 function explicitlyAttested(p: AcceptancePolicy): boolean {
@@ -478,7 +481,7 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
   let code = 'export:invalid_core_hash'
   try {
     const { core, claimBundle: b } = obj
-    if (core.format !== 'chronolog-certified-export/v1' || !['outbox', 'objects'].includes(core.sourceTable) ||
+    if (core.format !== 'chronolog-certified-export/v1' || core.sourceTable !== 'objects' ||
         !equalBytes(exportId(core), obj.exportId)) return fail(code)
     fixedBytes(core.sourceLogId); fixedBytes(core.payloadDigest)
     if (core.documentDigest !== null) fixedBytes(core.documentDigest)
@@ -496,27 +499,29 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
 
     code = 'export:unauthenticated_execution_root'
     const cf = b.artifacts.certifiedFrontier, e = b.execution, f = b.coverage, x = cf.execution
-    if (!e || !x || f.kind !== 'settlement-batch' || !same(x.executedInputFrontier, f) ||
+    if (!e || !x || f.kind !== 'final-cut' || !equalBytes(inputFrontierHash(x.executedInputFrontier), inputFrontierHash(f)) ||
         !same(x.executionFrontier, e) || !equalBytes(e.inputFrontierHash, inputFrontierHash(f))) return fail(code)
     if (!env.replay && x.executionCert.kind !== 'committee-exec-cert' && x.executionCert.kind !== 'validity-proof')
       return fail(code)
     const anchor = [...env.policyContext.trustAnchors.recognizedLogs.values()].find(a => equalBytes(a.logId, core.sourceLogId))
     const s = b.subject, ref = s.stateOrValueRef
     if (!anchor || !equalBytes(core.sourceLogId, f.logId) || f.domainId !== core.sourceDomainId ||
-        !equalBytes(f.contractHash, env.contractHash) ||
+        !same(f.contractHash, env.contractHash) ||
         !equalBytes(s.programHash, env.programHash) || !equalBytes(s.configHash, env.configHash) ||
         (anchor.pinnedAuthorityRoot && !equalBytes(anchor.pinnedAuthorityRoot, s.authorityRoot)) ||
         (anchor.pinnedCommitteeKeys && !same(anchor.pinnedCommitteeKeys, env.committee.members.map(m => m.pubKey))) ||
         ref.kind !== 'certified-export' || !equalBytes(ref.exportId, obj.exportId) ||
         !equalBytes(ref.claimedOutputDigest, core.payloadDigest)) return fail('export:invalid_claim_bundle')
     if (x.executedInputCert.kind !== 'committee-quorum' || cf.inputCert.kind !== 'committee-quorum') return fail('export:invalid_claim_bundle')
+    const cut = finalCutOf(f)
+    if (!verifiedCut(f, env.finalCuts)) return fail('export:invalid_claim_bundle')
     const commit = verifyInputQC(f, x.executedInputCert.quorumCertCbor, env.committee, env.verifySignature)
     if (!commit.ok) return fail('export:invalid_claim_bundle')
     const tip = cf.inputFrontier
-    if (tip.kind !== 'settlement-batch' || !equalBytes(tip.logId, f.logId) || tip.domainId !== f.domainId ||
-        !equalBytes(tip.contractHash, f.contractHash) ||
+    if (tip.kind !== 'final-cut' || !equalBytes(tip.logId, f.logId) || tip.domainId !== f.domainId ||
+        !same(tip.contractHash, f.contractHash) || !verifiedCut(tip, env.finalCuts) ||
         !verifyInputQC(tip, cf.inputCert.quorumCertCbor, env.committee, env.verifySignature).ok) return fail('export:invalid_claim_bundle')
-    if (!same(tip, f) && (tip.height <= f.height || !x.tipAncestry ||
+    if (!equalBytes(inputFrontierHash(tip), inputFrontierHash(f)) && (finalCutOf(tip).finalThroughMs <= cut.finalThroughMs || !x.tipAncestry ||
       !equalBytes(x.tipAncestry.fromInputFrontierHash, inputFrontierHash(f)) ||
       !equalBytes(x.tipAncestry.toInputFrontierHash, inputFrontierHash(tip)) || !env.verifyAncestry?.(b))) return fail('export:invalid_claim_bundle')
 
@@ -547,20 +552,20 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
     } else if (validity) {
       fact = validity
     } else {
-      if (cert.kind !== 'committee-exec-cert' || f.throughMs === null || cert.executedThroughMs !== f.throughMs ||
-          !explicitlyAttested(policy)) return fail(code)
       const { logId, domainId, contractHash } = f
+      if (cert.kind !== 'committee-exec-cert' || contractHash === null || cert.executedThroughMs !== cut.finalThroughMs ||
+          !explicitlyAttested(policy)) return fail(code)
       const config = committeeConfigHash(env.committee)
       const q = verifySettlementQC({
         logId, domainId, contractHash, committeeConfigHash: config, executedThroughMs: cert.executedThroughMs,
         executedInputFrontierHash: e.inputFrontierHash, executionFrontierHash: executionFrontierHash(e),
         domainStateRoot: e.domainStateRoot,
       }, decodeSettlementQC(cert.quorumCertCbor), env.committee, {
-        logId, domainId, contractHash, throughMs: f.throughMs, verifySignature: env.verifySignature,
+        logId, domainId, contractHash, throughMs: cut.finalThroughMs, verifySignature: env.verifySignature,
       })
       if (!q.ok) return fail(code)
       fact = { kind: 'committee-attested', binding, committeeId: config, attestedWeight: q.signedWeight,
-        totalWeight: q.totalWeight, executedThroughMs: cert.executedThroughMs, statementHash: f.statementHash }
+        totalWeight: q.totalWeight, executedThroughMs: cert.executedThroughMs, statementHash: cut.statementHash }
     }
     code = 'export:bad_opening_chain'
     const proof = proofRecord(obj, e, env)
@@ -576,9 +581,9 @@ export function verifyCertifiedExport(obj: CertifiedExport, policy: AcceptancePo
       contradicted: null, verifiedDisclosure: { kind: 'public' }, portableAvailabilityFacts,
       verifiedDependencies: env.verifiedDependencies ?? new Map(),
       verifiedOrdering: {
-        mode: f.orderingMode, contractHash: f.contractHash, height: f.height, throughMs: f.throughMs, statementHash: f.statementHash,
-        authorityHeight: f.authorityLink.authorityHeight, authorityRoot: f.authorityLink.authorityRoot,
-        recoveryFence: 0n, closedEnvironment: f.closedEnvironment,
+        mode: f.orderingMode, contractHash: f.contractHash, throughMs: cut.finalThroughMs, statementHash: cut.statementHash,
+        authorityCutMs: f.authorityLink.authorityCutMs, authorityRoot: f.authorityLink.authorityRoot,
+        closedEnvironment: f.closedEnvironment,
         stability: f.closedEnvironment ? 'prefix' : 'membership', halted: false,
         faultModel: { kind: 'bft-qc', committeeConfigHash: committeeConfigHash(env.committee),
           quorumWeight: commit.signedWeight, totalWeight: commit.totalWeight },

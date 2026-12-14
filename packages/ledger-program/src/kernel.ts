@@ -50,7 +50,7 @@ function sum(a: bigint, b: bigint) {
  * the transition's own: a principal id is the hash of its ML-DSA-65 key, so a key proves itself.
  */
 export interface LedgerAuthority {
-  authorityHeight: bigint
+  authorityCutMs: bigint
   keys: ReadonlyMap<string, Uint8Array>
   revokedPrincipals?: ReadonlySet<string>
   revokedCaps?: ReadonlySet<string>
@@ -73,10 +73,7 @@ export interface KernelConfig {
   exportVerifier?: Omit<Extract<ExportEnvironment, { closedEnvironment: true }>, 'targetLogId' | 'targetDomainId'>
 }
 export interface BatchContext extends KernelConfig, FactAttachments {
-  /** The transition's height: accepted ledger transitions before it, plus one. */
-  height: bigint
-  batchIndex: number
-  /** The fact's author time (Chronolog's effective time for the fact). */
+  /** The fact's author time (Chronolog's effective time for the fact); every time bound is inclusive against it. */
   effectiveTimeMs: bigint
   factId: Bytes32
   authority: LedgerAuthority
@@ -173,8 +170,8 @@ function syntax(state: LedgerState, intent: TransitionIntent, ctx: BatchContext)
   guardCodec(() => decodeIntentBody(encodeIntentBody(b)), 'profile:unsupported_feature')
   requireRule(equalBytes(b.logId, state.logId) && b.domainId === state.domainId, 'intent:wrong_domain')
   const limits = b.declaredBounds
-  requireRule((limits.validFromHeight === null || ctx.height >= limits.validFromHeight) &&
-    (limits.validUntilHeight === null || ctx.height <= limits.validUntilHeight), 'bounds:invalid_window')
+  requireRule((limits.validFromMs === null || ctx.effectiveTimeMs >= limits.validFromMs) &&
+    (limits.validUntilMs === null || ctx.effectiveTimeMs <= limits.validUntilMs), 'bounds:invalid_window')
   const datumLimit = Math.min(limits.maxDatumBytes, ctx.maxDatumBytes ?? MAX_DATUM_BYTES, MAX_DATUM_BYTES)
   requireRule(b.consumedInputs.length <= MAX_TX_INPUTS && b.readOnlyRefs.length <= MAX_TX_REFS &&
     b.proposedOutputs.length <= Math.min(MAX_TX_OUTPUTS, limits.maxOutputs) && b.resourceDeltas.length <= MAX_TX_DELTAS &&
@@ -204,7 +201,7 @@ function resolveKey(id: Bytes32, a: LedgerAuthority) {
 }
 function authenticate(intent: TransitionIntent, id: Bytes32, ctx: BatchContext) {
   const { body: b, signatures } = intent
-  requireRule(ctx.authority.authorityHeight === b.authorityHeight, 'auth:authority_height_mismatch')
+  requireRule(ctx.authority.authorityCutMs === b.authorityCutMs, 'auth:authority_cut_mismatch')
   const payload = signedMessage(sigPayload(b.logId, b.domainId, id))
   const verify = ctx.verifySignature
   const keys = b.requiredSigners.map(x => resolveKey(x, ctx.authority))
@@ -215,7 +212,7 @@ function authenticate(intent: TransitionIntent, id: Bytes32, ctx: BatchContext) 
   requireRule((ctx.agreements?.length ?? 0) <= MAX_TX_REFS, 'bounds:exceeded')
   for (const a of ctx.agreements ?? []) {
     const core = a.core
-    requireRule(core.authorityHeight === b.authorityHeight && equalBytes(core.targetLogId, b.logId) &&
+    requireRule(core.authorityCutMs === b.authorityCutMs && equalBytes(core.targetLogId, b.logId) &&
       core.targetDomainId === b.domainId && equalBytes(guardCodec(() => agreementDigest(core)), a.agreementDigest) &&
       a.buyerSig.length === 3309 && a.sellerSig.length === 3309 &&
       verify(resolveKey(core.buyer, ctx.authority), signedMessage(a.agreementDigest), a.buyerSig) &&
@@ -238,7 +235,7 @@ function readReferences(state: LedgerState, b: IntentBody, ctx: BatchContext) {
       }
       const result = verifyCertifiedExport(obj, ctx.exportPolicy, {
         ...ctx.exportVerifier, closedEnvironment: true, targetLogId: state.logId, targetDomainId: state.domainId,
-        policyContext: { ...ctx.exportVerifier.policyContext, committedHeight: ctx.height, committedTimeMs: ctx.effectiveTimeMs },
+        policyContext: { ...ctx.exportVerifier.policyContext, committedTimeMs: ctx.effectiveTimeMs },
       })
       if (!result.ok) throw new Rejection(result.code)
       exports.push(obj)
@@ -256,10 +253,10 @@ function authorize(b: IntentBody, inputs: VersionedObject[], refs: VersionedObje
   function exercise(o: VersionedObject, amount: bigint) {
     const c = o.capability!, t = c.temporalBound, a = c.revocationAnchor
     requireRule(held(o), 'capability:scope_violation')
-    requireRule((t.validFromHeight === null || ctx.height >= t.validFromHeight) &&
-      (t.expiresAtHeight === null || ctx.height <= t.expiresAtHeight) &&
-      (t.expiresAtAuthorityHeight === null || b.authorityHeight <= t.expiresAtAuthorityHeight), 'capability:expired')
-    requireRule(equalBytes(a.authorityLogId, b.logId) && b.authorityHeight >= a.minAuthorityHeight, 'capability:stale_authority')
+    requireRule((t.validFromMs === null || ctx.effectiveTimeMs >= t.validFromMs) &&
+      (t.expiresAtMs === null || ctx.effectiveTimeMs <= t.expiresAtMs) &&
+      (t.expiresAtAuthorityCutMs === null || b.authorityCutMs <= t.expiresAtAuthorityCutMs), 'capability:expired')
+    requireRule(equalBytes(a.authorityLogId, b.logId) && b.authorityCutMs >= a.minAuthorityCutMs, 'capability:stale_authority')
     requireRule(!ctx.authority.revokedCaps?.has(toHex(a.revocationKey)), 'capability:revoked')
     const key = toHex(c.capId), used = sum(uses.get(key) ?? 0n, amount)
     uses.set(key, used)
@@ -461,7 +458,7 @@ export function predicateContext(b: IntentBody, ctx: BatchContext, id: Bytes32, 
   return {
     target: { tag: target.kind === 'output' ? 'outputInit' : target.kind, idx: BigInt(target.index) },
     targetDatumVal, redeemerVal, txId: id, logId: b.logId, domainIdHash: hashText(b.domainId),
-    authorityHeight: b.authorityHeight, effectiveTimeMs: ctx.effectiveTimeMs, caps: ctx.authority.caps ?? [],
+    authorityCutMs: b.authorityCutMs, effectiveTimeMs: ctx.effectiveTimeMs, caps: ctx.authority.caps ?? [],
     inputs: inputs.map(o => objectView(o)), outputs: outputs.map((o, i) => objectView(o, b.proposedOutputs[i]!)),
     refInputs, signers: b.requiredSigners,
     resourceDeltas: b.resourceDeltas.map(d => decodeVal(ResourceDeltaView, toCbor({
@@ -470,8 +467,8 @@ export function predicateContext(b: IntentBody, ctx: BatchContext, id: Bytes32, 
     }))),
     certifiedExports: exports.map(x => {
       const f = x.claimBundle.coverage
-      requireRule(f.kind === 'settlement-batch', 'export:invalid_ref')
-      return decodeVal(ExportView, toCbor({ certifiedHeight: f.height, claimTypeHash: hashText(x.core.claimType),
+      requireRule(f.kind === 'final-cut' && f.certificate.cut.lane === 'authored-order', 'export:invalid_ref')
+      return decodeVal(ExportView, toCbor({ certifiedThroughMs: BigInt(f.certificate.cut.finalThroughMs), claimTypeHash: hashText(x.core.claimType),
         exportId: x.exportId, payloadDigest: x.core.payloadDigest, sourceDomainIdHash: hashText(x.core.sourceDomainId),
         sourceLogId: x.core.sourceLogId }))
     }),
@@ -565,12 +562,12 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
     const next = state.fork()
     for (const o of inputs) {
       next.objects.delete(toHex(o.objectId))
-      next.consumed.set(refKey(o), { txId: id, factId: ctx.factId, settledHeight: ctx.height, batchIndex: ctx.batchIndex })
+      next.consumed.set(refKey(o), { txId: id, factId: ctx.factId, authorTimeMs: ctx.effectiveTimeMs })
     }
     for (const o of outputs) next.objects.set(toHex(o.objectId), structuredClone(o))
     for (const [k, s] of supply) next.supply.set(k, s)
     for (const x of exports) if (x.core.singleUse) {
-      next.consumedExports.set(toHex(x.exportId), { consumedTxId: id, settledHeight: ctx.height,
+      next.consumedExports.set(toHex(x.exportId), { consumedTxId: id, consumedAtMs: ctx.effectiveTimeMs,
         sourceLogId: x.core.sourceLogId, sourceDomainId: x.core.sourceDomainId })
     }
     if (key) {
@@ -578,7 +575,6 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
       next.requests[toHex(key)] = receipt
       next.receipts[toHex(id)] = receipt
     }
-    next.height = Number(ctx.height)
     return { ok: true, state: next, txId: id, outputs, effects, fuelUsed }
   } catch (error) {
     if (!(error instanceof Rejection)) throw error

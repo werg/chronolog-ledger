@@ -97,6 +97,8 @@ const predicateLocked = new LedgerState(LOG_ID, 'escrow', genesisState({
   ...ledgerGenesis(agreement), objects: [...ledgerGenesis(agreement).objects!, lockedObject] }))
 const preStates = { genesis, transferred, funded, double, predicateLocked }
 type PreKind = keyof typeof preStates
+/** Accepted transitions behind each pre-state: the oracle numbers fact ids 16, 17, … by it. */
+const priorFacts: Record<PreKind, number> = { genesis: 0, transferred: 1, funded: 1, double: 1, predicateLocked: 0 }
 
 // ---- Vectors ----------------------------------------------------------------------------------
 
@@ -109,8 +111,8 @@ interface Vector {
   keys?: Uint8Array[]
   agreements?: SignedBilateralAgreement[]
   programs?: Program[]
-  /** Binding config fields other than the parity default (authority height 1, 120,000 fuel). */
-  config?: Partial<Pick<LedgerProgramConfig, 'authorityHeight' | 'revokedPrincipals'>>
+  /** Binding config fields other than the parity default (authority cut 1, 120,000 fuel). */
+  config?: Partial<Pick<LedgerProgramConfig, 'authorityCutMs' | 'revokedPrincipals'>>
   expected: { code: string; stage?: number; effects?: string[] }
   /** The oracle's outcome for the same transition, when the Lean model has the vector. */
   lean?: LeanRow
@@ -123,9 +125,9 @@ function resign(intent: TransitionIntent, edit: (b: TransitionIntent['body']) =>
 }
 const spend = (redeemer: Parameters<typeof makeSpend>[1], payee: OwnershipGuard, opts?: Parameters<typeof makeSpend>[3]) =>
   makeSpend(escrowRef, redeemer, payee, opts)
-/** GV-06's attempt: spend Alice's successor (version 1, 30 USD) to Bob at authority height `height`. */
-const successorSpend = (height: bigint) => resign(transfer, b => {
-  b.authorityHeight = height
+/** GV-06's attempt: spend Alice's successor (version 1, 30 USD) to Bob at authority cut `cutMs`. */
+const successorSpend = (cutMs: bigint) => resign(transfer, b => {
+  b.authorityCutMs = cutMs
   b.consumedInputs = [{ ...ALICE_REF, version: 1n }]
   b.proposedOutputs = [{ ...b.proposedOutputs[0]!, resources: [{ resourceId: b.proposedOutputs[0]!.resources[0]!.resourceId, fungibleAmount: 30n }] }]
 })
@@ -145,8 +147,8 @@ const VECTORS: Vector[] = [
   // Lean golden vectors and oracle escrow checks
   { id: 'GV-07 transfer', pre: 'genesis', intent: transfer, time: 200n, expected: ok(), lean: leanVector('GV-07') },
   { id: 'GV-08 duplicate consumption', pre: 'transferred', intent: transfer, time: 200n, expected: refused('object:already_consumed', 3), lean: leanVector('GV-08') },
-  { id: 'GV-06 key withdrawn at authority height 2', pre: 'transferred', intent: successorSpend(2n), time: 300n, keys: [BOB_PK],
-    config: { authorityHeight: '2' }, expected: refused('auth:unknown_principal', 2),
+  { id: 'GV-06 key withdrawn at authority cut 2', pre: 'transferred', intent: successorSpend(2n), time: 300n, keys: [BOB_PK],
+    config: { authorityCutMs: '2' }, expected: refused('auth:unknown_principal', 2),
     lean: { accepted: false, code: leanVector('GV-06').second[0], fuel: 0 } },
   { id: 'GV-09 escrow Init', pre: 'genesis', intent: init, time: 200n, agreements: ag, expected: ok(), lean: leanVector('GV-09') },
   { id: 'GV-10 escrow Release', pre: 'funded', intent: spend(release, toSeller), time: 300n, agreements: ag,
@@ -179,12 +181,12 @@ const VECTORS: Vector[] = [
     time: 200n, expected: refused('bounds:exceeded', 1) },
   { id: 'stage 2: signature over another transition', pre: 'genesis',
     intent: { body: transfer.body, signatures: makeTransfer(true).signatures }, time: 200n, expected: refused('auth:invalid_signature', 2) },
-  { id: 'stage 2: GV-06 successor spend with the key at authority height 2', pre: 'transferred', intent: successorSpend(2n), time: 300n,
-    config: { authorityHeight: '2' }, expected: ok() },
+  { id: 'stage 2: GV-06 successor spend with the key at authority cut 2', pre: 'transferred', intent: successorSpend(2n), time: 300n,
+    config: { authorityCutMs: '2' }, expected: ok() },
   { id: 'stage 2: GV-06 successor spend by a revoked principal', pre: 'transferred', intent: successorSpend(2n), time: 300n,
-    config: { authorityHeight: '2', revokedPrincipals: [toHex(ALICE)] }, expected: refused('auth:revoked', 2) },
-  { id: 'stage 2: successor spend pinned to another authority height', pre: 'transferred', intent: successorSpend(2n), time: 300n,
-    expected: refused('auth:authority_height_mismatch', 2) },
+    config: { authorityCutMs: '2', revokedPrincipals: [toHex(ALICE)] }, expected: refused('auth:revoked', 2) },
+  { id: 'stage 2: successor spend pinned to another authority cut', pre: 'transferred', intent: successorSpend(2n), time: 300n,
+    expected: refused('auth:authority_cut_mismatch', 2) },
   { id: 'stage 2: successor spend without the signer\'s key', pre: 'transferred', intent: successorSpend(1n), time: 300n, keys: [BOB_PK],
     expected: refused('auth:unknown_principal', 2) },
   { id: 'stage 2: successor spend with the signer\'s key', pre: 'transferred', intent: successorSpend(1n), time: 300n, expected: ok() },
@@ -211,15 +213,15 @@ const VECTORS: Vector[] = [
 const DEFAULT_KEYS = [ALICE_PK, BOB_PK]
 const configFor = (v: Vector, predicates: LedgerProgramConfig['predicates']): LedgerProgramConfig => ({
   format: LEDGER_PROGRAM_FORMAT, crl: 'cas:sha256-' + CRL_INTERPRETER_SHA256, predicates, logId: toHex(LOG_ID), domainId: 'escrow',
-  authorityHeight: '1', maxFuel: '120000', revokedPrincipals: [], revokedCaps: [], caps: [], ...v.config,
+  authorityCutMs: '1', maxFuel: '120000', revokedPrincipals: [], revokedCaps: [], caps: [], ...v.config,
 })
 /** The kernel context the reducer builds for `v` (reducer.ts), with the oracle's fact ids 16, 17. */
 function kernelContext(v: Vector, wasmInterpreter?: BatchContext['wasmInterpreter']): BatchContext {
-  const pre = preStates[v.pre], config = configFor(v, 'reference')
+  const config = configFor(v, 'reference')
   return batchContext({
-    height: BigInt(pre.height + 1), factId: fixed(16 + pre.height), effectiveTimeMs: v.time,
+    factId: fixed(16 + priorFacts[v.pre]), effectiveTimeMs: v.time,
     remainingStatementFuel: BigInt(config.maxFuel), agreements: v.agreements ?? [],
-    authority: { authorityHeight: BigInt(config.authorityHeight),
+    authority: { authorityCutMs: BigInt(config.authorityCutMs),
       keys: new Map((v.keys ?? DEFAULT_KEYS).map(k => [toHex(principalId(k)), k])),
       revokedPrincipals: new Set(config.revokedPrincipals), revokedCaps: new Set(), caps: [] },
     programs: new Map((v.programs ?? []).map(p => [toHex(programRef(p)[1]), p])),
@@ -244,7 +246,7 @@ function kernelOutcome(v: Vector, wasmInterpreter?: BatchContext['wasmInterprete
 function reducerOutcome(v: Vector, predicates: LedgerProgramConfig['predicates']): Outcome {
   const reducer = createLedgerReducer({ verifySignature: fixtureTextVerify, invokeJson: nodeInvokeJson })
   const pre = preStates[v.pre]
-  const r = reducer.reduce(pre.toJson(), { intent: 'transition', payload: payloadOf(v), factId: toHex(fixed(16 + pre.height)),
+  const r = reducer.reduce(pre.toJson(), { intent: 'transition', payload: payloadOf(v), factId: toHex(fixed(16 + priorFacts[v.pre])),
     authorTimestampMs: Number(v.time) }, { config: configFor(v, predicates), effectId: effectIdOf })
   if (r.ok) return { code: 'accepted', state: r.state }
   return { code: r.code, stage: Number(/^stage (\d)$/.exec(r.detail ?? '')?.[1]) }
@@ -256,7 +258,7 @@ const topicsOf = (s: LedgerStateJson | undefined) => s ? intentionsOf(s).map(i =
  * consumed markers name the fact, and effect ids derive from the request identity.
  */
 const replicaView = (s: LedgerStateJson) => ({
-  height: s.height, objects: s.objects, consumed: Object.keys(s.consumed), definitions: s.definitions, supply: s.supply,
+  objects: s.objects, consumed: Object.keys(s.consumed), definitions: s.definitions, supply: s.supply,
   consumedExports: s.consumedExports, requests: s.requests, receipts: s.receipts, intentions: intentionsOf(s),
 })
 
@@ -415,7 +417,7 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
     console.info('escrow predicate wasm instructions (page-log fact cap 1,000,000):', JSON.stringify(measured))
     // Deterministic under the pinned interpreter: every call exceeds the per-fact cap, so a page-log
     // binding runs `predicates: 'reference'` (reducer.ts TODO(upstream: a page-log fact fuel budget that admits a CRL wasm call)).
-    expect(measured).toEqual({ Init: 2_456_320, Release: 2_383_994, Refund: 2_369_414 })
+    expect(measured).toEqual({ Init: 2_456_702, Release: 2_384_376, Refund: 2_369_796 })
     for (const n of Object.values(measured)) expect(n).toBeGreaterThan(1_000_000)
   })
 })

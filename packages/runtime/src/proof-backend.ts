@@ -49,8 +49,6 @@ export interface LedgerStepStatement {
   readonly domainId: string
   readonly factId: Bytes32
   readonly txId: Bytes32
-  /** The transition's ledger height (accepted transitions before it, plus one). */
-  readonly height: bigint
   readonly preStateDigest: Bytes32
   readonly postStateDigest: Bytes32
   readonly statementFuelUsed: bigint
@@ -109,7 +107,7 @@ function copyStatement(s: LedgerStepStatement): LedgerStepStatement {
   }
   return {
     logId: bytes32(s.logId), domainId: s.domainId, factId: bytes32(s.factId), txId: bytes32(s.txId),
-    height: checkedUint(s.height), preStateDigest: bytes32(s.preStateDigest), postStateDigest: bytes32(s.postStateDigest),
+    preStateDigest: bytes32(s.preStateDigest), postStateDigest: bytes32(s.postStateDigest),
     statementFuelUsed: checkedUint(s.statementFuelUsed), interpreterDigest: bytes32(s.interpreterDigest), programRefs,
     effectsDigest: bytes32(s.effectsDigest), cut,
   }
@@ -118,14 +116,14 @@ function copyStatement(s: LedgerStepStatement): LedgerStepStatement {
 /**
  * The evidence framework's `ComputationBinding` for a ledger step. A page log has no settlement
  * contract (`contractHash: null`) and no settlement input frontier: the input
- * hash commits to the step's input instead (cut, fact, transaction, height and pre-state), and the
+ * hash commits to the step's input instead (cut, fact, transaction and pre-state), and the
  * execution frontier to the post-state and statement fuel. The program hash commits to the
  * interpreter and predicate pins; no dependency is required.
  */
 export function ledgerStepBinding(statement: LedgerStepStatement): ComputationBinding {
   const s = copyStatement(statement)
-  const inputFrontierHash = prefixedHash('chronolog-ledger/step-input/v1',
-    encode([s.cut, s.factId, s.txId, s.height, s.preStateDigest]))
+  const inputFrontierHash = prefixedHash('chronolog-ledger/step-input/v2',
+    encode([s.cut, s.factId, s.txId, s.preStateDigest]))
   return {
     logId: s.logId, domainId: s.domainId, contractHash: null,
     programHash: prefixedHash('chronolog-ledger/step-programs/v1', encode([s.interpreterDigest, s.programRefs])),
@@ -267,7 +265,7 @@ export function createReferenceStepProofBackend(options: ReferenceStepOptions): 
     if (!step.ok) throw new Rejection(step.code === 'predicate:fuel_exhausted' ? 'PROOF_FUEL_INVALID' : step.code)
     requireRule(step.effects.length === 1 && step.effects[0]!.topic === 'escrow.released', 'PROOF_STEP_INVALID')
     const statement: LedgerStepStatement = {
-      logId, domainId, factId: context.factId, txId: step.txId, height: context.height,
+      logId, domainId, factId: context.factId, txId: step.txId,
       preStateDigest: pre.stateDigest, postStateDigest: step.postStateDigest, statementFuelUsed: step.fuelUsed,
       interpreterDigest, programRefs: step.programRefs, effectsDigest: effectsDigest(step.effects), cut,
     }

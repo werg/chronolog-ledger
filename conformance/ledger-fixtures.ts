@@ -91,7 +91,7 @@ export function makeAgreement(deadlineMs = 500n): SignedBilateralAgreement {
     arbiter: null,
     targetLogId: LOG_ID,
     targetDomainId: 'escrow',
-    authorityHeight: 1n,
+    authorityCutMs: 1n,
     resourceId: USD,
     amount: 100n,
     deadlineMs,
@@ -105,19 +105,17 @@ export function makeAgreement(deadlineMs = 500n): SignedBilateralAgreement {
   }
 }
 
-/** The ledger authority at `height`: Alice's key is withdrawn when `includeAlice` is false. */
-export function makeAuthority(height = 1n, includeAlice = true): LedgerAuthority {
+/** The ledger authority at cut `cutMs`: Alice's key is withdrawn when `includeAlice` is false. */
+export function makeAuthority(cutMs = 1n, includeAlice = true): LedgerAuthority {
   const keys = new Map<string, Uint8Array>()
   if (includeAlice) keys.set(toHex(ALICE), ALICE_PK)
   keys.set(toHex(BOB), BOB_PK)
-  return { authorityHeight: height, keys }
+  return { authorityCutMs: cutMs, keys }
 }
 
 /** The Lean oracle's `config a time` (formal/lean/Oracle/Main.lean), as a kernel batch context. */
 export function batchContext(overrides: Partial<BatchContext> = {}): BatchContext {
   return {
-    height: 1n,
-    batchIndex: 0,
     factId: fixed(16),
     effectiveTimeMs: 200n,
     authority: makeAuthority(),
@@ -191,7 +189,7 @@ export function signIntent(body: IntentBody): TransitionIntent {
   return { body, signatures }
 }
 
-export function makeTransfer(withReceipt = false, authorityHeight = 1n, commandId: Uint8Array | null = null): TransitionIntent {
+export function makeTransfer(withReceipt = false, authorityCutMs = 1n, commandId: Uint8Array | null = null): TransitionIntent {
   const outs: ProposedObject[] = [
     {
       identity: { kind: 'fresh' },
@@ -222,7 +220,7 @@ export function makeTransfer(withReceipt = false, authorityHeight = 1n, commandI
   const body: IntentBody = {
     logId: LOG_ID,
     domainId: 'escrow',
-    authorityHeight,
+    authorityCutMs,
     commandId,
     requiredSigners: [ALICE],
     consumedInputs: [ALICE_REF],
@@ -234,8 +232,8 @@ export function makeTransfer(withReceipt = false, authorityHeight = 1n, commandI
       maxFuel: 0n,
       maxOutputs: 32,
       maxDatumBytes: 4096,
-      validFromHeight: null,
-      validUntilHeight: null,
+      validFromMs: null,
+      validUntilMs: null,
     },
   }
   return signIntent(body)
@@ -254,7 +252,7 @@ export function makeFund(a: SignedBilateralAgreement, input: ObjectRef = ALICE_R
   const body: IntentBody = {
     logId: LOG_ID,
     domainId: 'escrow',
-    authorityHeight: 1n,
+    authorityCutMs: 1n,
     commandId: null,
     requiredSigners: [ALICE],
     consumedInputs: [input],
@@ -280,8 +278,8 @@ export function makeFund(a: SignedBilateralAgreement, input: ObjectRef = ALICE_R
       maxFuel: 20000n,
       maxOutputs: 32,
       maxDatumBytes: 4096,
-      validFromHeight: null,
-      validUntilHeight: null,
+      validFromMs: null,
+      validUntilMs: null,
     },
   }
   return signIntent(body)
@@ -329,7 +327,7 @@ export function makeSpend(
   const body: IntentBody = {
     logId: LOG_ID,
     domainId: 'escrow',
-    authorityHeight: 1n,
+    authorityCutMs: 1n,
     commandId: null,
     requiredSigners: [opts.seller ? BOB : ALICE],
     consumedInputs: inputs,
@@ -341,8 +339,8 @@ export function makeSpend(
       maxFuel: 20000n * BigInt(redeemers.length),
       maxOutputs: 32,
       maxDatumBytes: 4096,
-      validFromHeight: null,
-      validUntilHeight: null,
+      validFromMs: null,
+      validUntilMs: null,
     },
   }
   return signIntent(body)

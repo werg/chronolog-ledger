@@ -25,13 +25,13 @@ const wasm = new CrlWasmInterpreter(new Uint8Array(readFileSync(artifact)), CRL_
 const DOMAIN = 'escrow'
 // Fixture signatures sign the digest bytes; the kernel hands the verifier their lowercase hex.
 const verifySignature: LedgerSignatureVerifier = (pk, text, sig) => fixtureVerify(pk, fromHex(text), sig)
-const authority: LedgerAuthority = { authorityHeight: 1n, keys: new Map([[toHex(ALICE), ALICE_PK], [toHex(BOB), BOB_PK]]) }
+const authority: LedgerAuthority = { authorityCutMs: 1n, keys: new Map([[toHex(ALICE), ALICE_PK], [toHex(BOB), BOB_PK]]) }
 const agreement = makeAgreement()
 const ctx: BatchContext = {
-  height: 1n, batchIndex: 0, factId: fixed(16), effectiveTimeMs: 200n, authority, remainingStatementFuel: 120000n,
+  factId: fixed(16), effectiveTimeMs: 200n, authority, remainingStatementFuel: 120000n,
   agreements: [agreement], verifySignature,
 }
-const next: BatchContext = { ...ctx, height: 2n, effectiveTimeMs: 300n, factId: fixed(17) }
+const next: BatchContext = { ...ctx, effectiveTimeMs: 300n, factId: fixed(17) }
 const init = makeFund(agreement)
 const fundedOutput = materializeOutputs(init.body)[0]!
 const escrowRef: ObjectRef = { objectId: fundedOutput.objectId, version: fundedOutput.version }
@@ -147,8 +147,8 @@ describe('stateless ledger verification', () => {
       capability: {
         capId: fixed(89), spec: { kind: 'MintCap', resourceIds: [USD] },
         quantitativeCap: null, delegationDepth: 0,
-        temporalBound: { validFromHeight: null, expiresAtHeight: null, expiresAtAuthorityHeight: null },
-        revocationAnchor: { authorityLogId: LOG_ID, revocationKey: fixed(90), minAuthorityHeight: 1n },
+        temporalBound: { validFromMs: null, expiresAtMs: null, expiresAtAuthorityCutMs: null },
+        revocationAnchor: { authorityLogId: LOG_ID, revocationKey: fixed(90), minAuthorityCutMs: 1n },
       },
     })
     const policy: Program = {

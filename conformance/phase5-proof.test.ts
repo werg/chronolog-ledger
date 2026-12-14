@@ -33,14 +33,14 @@ function releaseFixture(coins = 1) {
   const genesis = new LedgerState(p.logId, p.domainId, genesisState(escrowGenesis(p, coins)))
   const fundBody = escrowIntent(p, agreement, cash(0), { kind: 'Init' })
   const fund = escrowTransition(p, fundBody, agreement)
-  const authority = { authorityHeight: 1n, keys: new Map(fund.keys.map(k => [toHex(principalId(k)), k] as const)) }
-  const fundContext: BatchContext = { height: 1n, batchIndex: 0, factId: hash('fund fact'), effectiveTimeMs: 200n, authority,
+  const authority = { authorityCutMs: 1n, keys: new Map(fund.keys.map(k => [toHex(principalId(k)), k] as const)) }
+  const fundContext: BatchContext = { factId: hash('fund fact'), effectiveTimeMs: 200n, authority,
     remainingStatementFuel: 120000n, agreements: [agreement], verifySignature }
   const funded = executeTransition(genesis, fund.intent, fundContext)
   if (!funded.ok) throw new Error(funded.code)
   const release = escrowTransition(p, escrowIntent(p, agreement, outputRef(fundBody),
     { kind: 'Release', agreementSignedByBoth: true }), agreement)
-  const context = { ...fundContext, height: 2n, factId: hash('release fact'), effectiveTimeMs: 300n }
+  const context = { ...fundContext, factId: hash('release fact'), effectiveTimeMs: 300n }
   const expected = executeTransition(funded.state, release.intent, { ...context, wasmInterpreter: new CrlWasmInterpreter(wasmBytes) })
   if (!expected.ok) throw new Error(expected.code)
   const witness = generateTransitionWitness(funded.state, release.intent, context)
@@ -76,7 +76,7 @@ describe('Phase 5 A — one-step validity evidence (test-only soundness profiles
     expect(backend.prove(witness)).toEqual({ statement, receipt })
     expect(decodeTransitionWitness(encodeTransitionWitness(witness))).toEqual(witness)
     expect(statement).toEqual({
-      logId: p.logId, domainId: p.domainId, factId: context.factId, txId: expected.txId, height: 2n,
+      logId: p.logId, domainId: p.domainId, factId: context.factId, txId: expected.txId,
       preStateDigest: pins.preStateDigest, postStateDigest: ledgerStateDigest(expected.state),
       statementFuelUsed: expected.fuelUsed, interpreterDigest: fromHex(CRL_INTERPRETER_SHA256),
       programRefs: [ESCROW_V1_REF[1]], effectsDigest: effectsDigest(expected.effects),
@@ -107,7 +107,6 @@ describe('Phase 5 A — one-step validity evidence (test-only soundness profiles
       { ...statement, interpreterDigest: fixed(99) },
       { ...statement, factId: fixed(99) },
       { ...statement, txId: fixed(99) },
-      { ...statement, height: 3n },
       { ...statement, logId: fixed(99) },
       { ...statement, domainId: 'other' },
       { ...statement, cut: { ...statement.cut!, throughMs: 301n } },

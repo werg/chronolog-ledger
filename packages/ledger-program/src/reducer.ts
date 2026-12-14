@@ -31,8 +31,8 @@ export interface LedgerProgramConfig {
   readonly logId: string
   /** The ledger domain id intents name. */
   readonly domainId: string
-  /** The authority height intents and capabilities pin (decimal). Raised by rebinding. */
-  readonly authorityHeight: string
+  /** The authority cut (author-time ms) intents and capabilities pin (decimal). Raised by rebinding. */
+  readonly authorityCutMs: string
   /** Statement fuel a transition may declare (decimal); keep CRL fuel below Chronolog's per-fact limit. */
   readonly maxFuel: string
   readonly revokedPrincipals: readonly string[]
@@ -89,7 +89,7 @@ export function readConfig(value: unknown): LedgerProgramConfig {
       !Array.isArray(c.revokedCaps) || !c.revokedCaps.every(x => isHex(x, 32)) ||
       !Array.isArray(c.caps) || !c.caps.every(x => Array.isArray(x) && x.length === 2 && isHex(x[0], 32) && typeof x[1] === 'string'))
     throw new TypeError('config:invalid')
-  decimal(c.authorityHeight)
+  decimal(c.authorityCutMs)
   decimal(c.maxFuel)
   return c
 }
@@ -121,8 +121,10 @@ function decodePayload(raw: unknown) {
 
 /**
  * The ledger's page-log program: `reduce(state, tx, ctx)` runs one ledger transition (command
- * `transition`) through the kernel, with predicates evaluated by the pinned CRL interpreter through
- * `chronolog:wasm`. A refused transition leaves the state as it was (Chronolog records the refusal).
+ * `transition`) through the kernel. Predicates run on the reference CRL evaluator: a binding may ask for
+ * the pinned CRL interpreter through `chronolog:wasm` (`predicates: 'wasm'`), but `LedgerSession` binds
+ * `reference` until the fuel TODO on `LedgerProgramConfig.predicates` is resolved.
+ * A refused transition leaves the state as it was (Chronolog records the refusal).
  * A payout writes its effect intention under `ctx.effectId`; the same fact's `effects` part releases
  * it (`chronolog/effects`), and Chronolog hands it out once that release is final.
  */
@@ -138,10 +140,10 @@ export function createLedgerReducer(host: LedgerReducerHost) {
       }
       const ledger = new LedgerState(fromHex(config.logId), config.domainId, state as LedgerStateJson)
       const batch: BatchContext = {
-        height: BigInt(ledger.height + 1), batchIndex: 0, factId: fromHex(tx.factId),
+        factId: fromHex(tx.factId),
         effectiveTimeMs: BigInt(tx.authorTimestampMs), remainingStatementFuel: decimal(config.maxFuel),
         authority: {
-          authorityHeight: decimal(config.authorityHeight), keys: decoded.keys,
+          authorityCutMs: decimal(config.authorityCutMs), keys: decoded.keys,
           revokedPrincipals: new Set(config.revokedPrincipals), revokedCaps: new Set(config.revokedCaps),
           caps: config.caps.map(([p, tag]) => [fromHex(p), utf8(tag)] as const),
         },
@@ -172,7 +174,6 @@ export function createLedgerReducer(host: LedgerReducerHost) {
         case 'object': return s.objects[arg('objectId')] ?? null
         case 'supply': return s.supply[arg('resourceId')] ?? null
         case 'receipt': return s.receipts[arg('txId')] ?? null
-        case 'height': return s.height
         default: throw new TypeError('query:unknown')
       }
     },

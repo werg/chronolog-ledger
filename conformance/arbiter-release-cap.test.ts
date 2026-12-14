@@ -50,7 +50,7 @@ const CAP_REF: ObjectRef = { objectId: fixed(70), version: 0n }
 function arbiterAgreement(): SignedBilateralAgreement {
   const core: BilateralAgreementCore = {
     documentDigest: sha256(new TextEncoder().encode('doc_v1')), documentRef: null, buyer: ALICE, seller: BOB,
-    arbiter: CAROL, targetLogId: LOG_ID, targetDomainId: 'escrow', authorityHeight: 1n, resourceId: USD, amount: 100n,
+    arbiter: CAROL, targetLogId: LOG_ID, targetDomainId: 'escrow', authorityCutMs: 1n, resourceId: USD, amount: 100n,
     deadlineMs: 500n,
   }
   const digest = agreementDigest(core)
@@ -64,13 +64,16 @@ function releaseCap(target: Uint8Array | null, bound: Uint8Array | null, quantit
   return {
     capId: fixed(71), spec: { kind: 'ReleaseCap', targetObjectId: target, boundAgreementDigest: bound },
     quantitativeCap: quantity === null ? null : { remaining: quantity, maxPerTx: quantity },
-    temporalBound: { validFromHeight: null, expiresAtHeight: null, expiresAtAuthorityHeight: null },
-    revocationAnchor: { authorityLogId: LOG_ID, revocationKey: fixed(72), minAuthorityHeight: 1n },
+    temporalBound: { validFromMs: null, expiresAtMs: null, expiresAtAuthorityCutMs: null },
+    revocationAnchor: { authorityLogId: LOG_ID, revocationKey: fixed(72), minAuthorityCutMs: 1n },
     delegationDepth: 0,
   }
 }
 
-interface Case { name: string; cap: CapabilityPayload | null; buyerSigns?: boolean; deltaFirst?: boolean; code: string }
+interface Case {
+  name: string; cap: CapabilityPayload | null; buyerSigns?: boolean; deltaFirst?: boolean; code: string
+  validFromMs?: bigint; validUntilMs?: bigint; authorityCutMs?: bigint
+}
 const CASES: Case[] = [
   { name: 'granted', cap: releaseCap(escrowRef.objectId, agreement.agreementDigest, null), code: 'accepted' },
   { name: 'unbound', cap: releaseCap(null, null, null), code: 'accepted' },
@@ -84,8 +87,27 @@ const CASES: Case[] = [
   { name: 'buyer-quantitative', cap: releaseCap(null, null, 50n), buyerSigns: true, code: 'accepted' },
   { name: 'delta-cap-first', deltaFirst: true, code: 'capability:expired', cap: {
     ...releaseCap(null, null, null), spec: { kind: 'MintCap', resourceIds: [USD] },
-    temporalBound: { validFromHeight: null, expiresAtHeight: 1n, expiresAtAuthorityHeight: null } } },
+    temporalBound: { validFromMs: null, expiresAtMs: 1n, expiresAtAuthorityCutMs: null } } },
+  // O2 boundaries on the granted Release, authored at 300 against authority cut 1: every bound is
+  // inclusive; time bounds compare with the fact's effectiveTimeMs, cut bounds with the intent's cut.
+  ...O2_BOUNDARIES(releaseCap(escrowRef.objectId, agreement.agreementDigest, null)),
 ]
+function O2_BOUNDARIES(bound: CapabilityPayload): Case[] {
+  const temporal = (t: Partial<CapabilityPayload['temporalBound']>) => ({ ...bound, temporalBound: { ...bound.temporalBound, ...t } })
+  return [
+    { name: 'until-at', cap: bound, validUntilMs: 300n, code: 'accepted' },
+    { name: 'until-before', cap: bound, validUntilMs: 299n, code: 'bounds:invalid_window' },
+    { name: 'from-at', cap: bound, validFromMs: 300n, code: 'accepted' },
+    { name: 'from-after', cap: bound, validFromMs: 301n, code: 'bounds:invalid_window' },
+    { name: 'expires-at', cap: temporal({ expiresAtMs: 300n }), code: 'accepted' },
+    { name: 'expires-before', cap: temporal({ expiresAtMs: 299n }), code: 'capability:expired' },
+    { name: 'cut-expiry-at', cap: temporal({ expiresAtAuthorityCutMs: 1n }), code: 'accepted' },
+    { name: 'cut-expiry-below', cap: temporal({ expiresAtAuthorityCutMs: 0n }), code: 'capability:expired' },
+    { name: 'min-cut-above', cap: { ...bound, revocationAnchor: { ...bound.revocationAnchor, minAuthorityCutMs: 2n } },
+      code: 'capability:stale_authority' },
+    { name: 'cut-mismatch', cap: bound, authorityCutMs: 2n, code: 'auth:authority_cut_mismatch' },
+  ]
+}
 
 function capObject(cap: CapabilityPayload): VersionedObject {
   return {
@@ -103,7 +125,7 @@ function arbiterRelease(c: Case): TransitionIntent {
   const signers = c.buyerSigns ? [ALICE, CAROL] : [CAROL]
   signers.sort((a, b) => toHex(a).localeCompare(toHex(b)))
   return sign({
-    logId: LOG_ID, domainId: 'escrow', authorityHeight: 1n, commandId: null, requiredSigners: signers,
+    logId: LOG_ID, domainId: 'escrow', authorityCutMs: c.authorityCutMs ?? 1n, commandId: null, requiredSigners: signers,
     consumedInputs: [escrowRef],
     readOnlyRefs: [{ kind: 'object', objectRef: AGREEMENT_REF }, ...(c.cap ? [{ kind: 'object' as const, objectRef: CAP_REF }] : [])],
     proposedOutputs: [{ identity: { kind: 'fresh' }, ownership: { kind: 'ownedByPrincipal', principalId: BOB },
@@ -111,13 +133,14 @@ function arbiterRelease(c: Case): TransitionIntent {
     resourceDeltas: c.deltaFirst ? [{ resourceId: USD, fungibleAmount: 1n, direction: 'mint', authorizingCapRef: CAP_REF }] : [],
     redeemersByTarget: [{ target: { kind: 'input', index: 0 }, fuelLimit: 20000n, redeemer: encodeLedgerCbor(c.deltaFirst
       ? uint(7n) : encodeEscrowRedeemer({ kind: 'Release', agreementSignedByBoth: true })) }],
-    declaredBounds: { maxFuel: 20000n, maxOutputs: 32, maxDatumBytes: 4096, validFromHeight: null, validUntilHeight: null },
+    declaredBounds: { maxFuel: 20000n, maxOutputs: 32, maxDatumBytes: 4096, validFromMs: c.validFromMs ?? null,
+      validUntilMs: c.validUntilMs ?? null },
   })
 }
 
-const context = (time: bigint, height: bigint, factId: number, wasmInterpreter?: BatchContext['wasmInterpreter']) => batchContext({
-  height, factId: fixed(factId), effectiveTimeMs: time, agreements: [agreement],
-  authority: { authorityHeight: 1n, keys: KEYS, revokedPrincipals: new Set(), revokedCaps: new Set(), caps: [] },
+const context = (time: bigint, factId: number, wasmInterpreter?: BatchContext['wasmInterpreter']) => batchContext({
+  factId: fixed(factId), effectiveTimeMs: time, agreements: [agreement],
+  authority: { authorityCutMs: 1n, keys: KEYS, revokedPrincipals: new Set(), revokedCaps: new Set(), caps: [] },
   ...(wasmInterpreter ? { wasmInterpreter } : {}),
 })
 function accepted(r: TransitionResult): LedgerState {
@@ -127,10 +150,10 @@ function accepted(r: TransitionResult): LedgerState {
 function funded(cap: CapabilityPayload | null): LedgerState {
   const g = ledgerGenesis(agreement)
   const genesis = new LedgerState(LOG_ID, 'escrow', genesisState({ ...g, objects: [...g.objects!, ...(cap ? [capObject(cap)] : [])] }))
-  return accepted(executeTransition(genesis, init, context(200n, 1n, 16)))
+  return accepted(executeTransition(genesis, init, context(200n, 16)))
 }
 function kernel(c: Case, wasmInterpreter?: BatchContext['wasmInterpreter']) {
-  const r = executeTransition(funded(c.cap), arbiterRelease(c), context(300n, 2n, 17, wasmInterpreter))
+  const r = executeTransition(funded(c.cap), arbiterRelease(c), context(300n, 17, wasmInterpreter))
   return { code: r.ok ? 'accepted' : r.code, effects: r.ok ? r.effects.map(e => e.topic) : [] }
 }
 

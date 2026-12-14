@@ -2,8 +2,10 @@
  * The ledger on a Chronolog page log: a thin layer over `LogSession`. Chronolog orders the facts,
  * authenticates authors, folds, decides finality from anchors and checkpoints the log; the ledger
  * contributes one pinned program (the bundled transition kernel, `@chronolog-ledger/ledger-program`)
- * on its domain's `ledger` topic, the pinned CRL interpreter it calls through `chronolog:wasm`, and
- * the closed `chronolog/effects` program on the same domain for payouts.
+ * on its domain's `ledger` topic, and the closed `chronolog/effects` program on the same domain for
+ * payouts. Predicates run on the reference CRL evaluator (`predicates: 'reference'`): the pinned CRL
+ * interpreter through `chronolog:wasm` exceeds the per-fact fuel cap (see the fuel TODO on
+ * `LedgerProgramConfig.predicates`).
  *
  * Writes apply provisionally at once (`submit` returns the provisional outcome); finality is opt-in
  * (`status`, `readFinal`, `finalRelease`). Replicas sync peer to peer (`reconcilePeerSessions`).
@@ -269,7 +271,7 @@ export class LedgerSession {
   /** The program config a binding signs; `logId` defaults to the page log's id. */
   config(overrides: Partial<Omit<LedgerProgramConfig, 'format' | 'crl'>> = {}): LedgerProgramConfig {
     return { format: LEDGER_PROGRAM_FORMAT, crl: this.refs.interpreter, predicates: 'reference', logId: this.session.logId, domainId: this.domain,
-      authorityHeight: '1', maxFuel: '1000000', revokedPrincipals: [], revokedCaps: [], caps: [], ...overrides }
+      authorityCutMs: '1', maxFuel: '1000000', revokedPrincipals: [], revokedCaps: [], caps: [], ...overrides }
   }
 
   /**

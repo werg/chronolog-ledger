@@ -53,14 +53,14 @@ export const ResourceDeltaView = recordTy({
   amount: U256Ty, authorizingCapObjectId: Bytes32Ty, direction: variantTy({ Burn: UnitTy, Mint: UnitTy }), resourceId: Bytes32Ty,
 })
 export const ExportView = recordTy({
-  certifiedHeight: U64Ty, claimTypeHash: Bytes32Ty, exportId: Bytes32Ty, payloadDigest: Bytes32Ty,
+  certifiedThroughMs: U64Ty, claimTypeHash: Bytes32Ty, exportId: Bytes32Ty, payloadDigest: Bytes32Ty,
   sourceDomainIdHash: Bytes32Ty, sourceLogId: Bytes32Ty,
 })
 
 const contextTypes = {
   ctxTarget: TargetView, ctxInputs: vec(ObjectView, MAX_TX_INPUTS), ctxRefInputs: vec(ObjectView, MAX_TX_REFS),
   ctxOutputs: vec(OutputView, MAX_TX_OUTPUTS), ctxResourceDeltas: vec(ResourceDeltaView, MAX_TX_DELTAS),
-  ctxSigners: vec(Bytes32Ty, MAX_TX_SIGNERS), ctxEffectiveTimeMs: U64Ty, ctxAuthorityHeight: U64Ty,
+  ctxSigners: vec(Bytes32Ty, MAX_TX_SIGNERS), ctxEffectiveTimeMs: U64Ty, ctxAuthorityCutMs: U64Ty,
   ctxLogId: Bytes32Ty, ctxDomainIdHash: Bytes32Ty, ctxTxId: Bytes32Ty, ctxCertifiedExports: vec(ExportView, MAX_TX_EXPORTS),
 }
 type Binary = 'eq' | 'lt' | 'le' | 'and' | 'or' | 'addChecked' | 'subChecked' | 'mulChecked' | 'divFloor'
@@ -354,7 +354,7 @@ const operands: Record<Expr['tag'], readonly string[]> = {
   mulDivFloor: ['a', 'b', 'denom'], widenU64ToU256: ['e'], sha256: ['bytesE'],
   encodeCanonical: ['e'], decodeDatum: ['targetTy', 'bytesE'], ctxHasCap: ['principalE', 'capTagE'],
   ctxTarget: [], ctxRedeemer: [], ctxInputs: [], ctxRefInputs: [], ctxOutputs: [], ctxResourceDeltas: [],
-  ctxSigners: [], ctxEffectiveTimeMs: [], ctxAuthorityHeight: [], ctxLogId: [], ctxDomainIdHash: [],
+  ctxSigners: [], ctxEffectiveTimeMs: [], ctxAuthorityCutMs: [], ctxLogId: [], ctxDomainIdHash: [],
   ctxTxId: [], ctxCertifiedExports: [], accept: [], reject: ['code'],
 }
 function writeExpr(e: Expr, stream: CborVal[]) {

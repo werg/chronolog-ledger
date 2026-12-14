@@ -18,7 +18,7 @@ function nodeInvokeJson(_ref: string, exportName: string, input: unknown): unkno
 }
 const config: LedgerProgramConfig = {
   format: LEDGER_PROGRAM_FORMAT, crl: 'cas:sha256-' + '00'.repeat(32), predicates: 'wasm', logId: '01'.repeat(32), domainId: 'escrow',
-  authorityHeight: '1', maxFuel: '120000', revokedPrincipals: [], revokedCaps: [], caps: [],
+  authorityCutMs: '1', maxFuel: '120000', revokedPrincipals: [], revokedCaps: [], caps: [],
 }
 const reducer = createLedgerReducer({ verifySignature: () => true, invokeJson: nodeInvokeJson })
 const ctx = { config, effectId: (slot: string) => slot }

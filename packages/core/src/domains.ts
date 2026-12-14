@@ -1,10 +1,10 @@
 import {
-  AnchorBook, decideDomain, quorumOf, resolveSettlement, settlementPolicyProblem,
+  AnchorBook, decideDomain, resolveSettlement, settlementPolicyProblem,
   type AnchorStatement, type FactDecision, type SettlementPolicy,
 } from '@chronolog/peer-session'
 import { array, encodeLedgerCbor, text, uint } from './cbor.js'
 import { fixedBytes, sha256 } from './ids.js'
-import { committeeConfigHash, type Bytes32, type CommitteeConfig, type FinalityFaultModel } from './types.js'
+import { committeeConfigHash, type Bytes32, type CommitteeConfig } from './types.js'
 
 export { committeePolicy, notaryPolicy, signAnchorStatement, verifyAnchorStatement, anchorStatementHash } from '@chronolog/peer-session'
 export type { AnchorStatement, FactDecision, SettlementPolicy } from '@chronolog/peer-session'
@@ -111,7 +111,7 @@ export function domainDeclarationProblem(d: DomainDeclaration): string | null {
   if (d.lane !== 'authored-order' && d.lane !== 'settled-sequence') return 'lane'
   if (!d.finality || !Object.hasOwn(FINALITY_VERIFIER_PROGRAMS, d.finality.kind)) return 'finality'
   if (d.finality.kind === 'anchor-quorum' && anchorPolicyProblem(d.finality.policy)) return 'finality'
-  // Anchor finality decides a time cut; batch verifiers decide heights.
+  // Anchor finality decides an authored-order time cut; batch verifiers decide a settled-sequence position.
   const timeCut = d.finality.kind === 'none' || d.finality.kind === 'anchor-quorum'
   if ((d.lane === 'authored-order') !== timeCut && d.finality.kind !== 'none') return 'lane'
   if (privacyProblem(d.privacy)) return 'privacy'
@@ -160,13 +160,6 @@ export function encodeAnchorPolicy(p: AnchorPolicy): Uint8Array {
     uint(BigInt(r.slackMs)), uint(BigInt(r.intervalMs)), uint(BigInt(r.maxFutureSkewMs))]))
 }
 export const anchorPolicyHash = (p: AnchorPolicy): Bytes32 => sha256(encodeAnchorPolicy(p))
-
-/** The fault model of a cut decided under `policy`: the accepting signer count and the signer count. */
-export function anchorFaultModel(p: AnchorPolicy): FinalityFaultModel {
-  const r = resolved(p)
-  return { kind: 'anchor-quorum', policyHash: anchorPolicyHash(p),
-    quorumWeight: BigInt(quorumOf(r.quorum, r.keys.length)), totalWeight: BigInt(r.keys.length) }
-}
 
 export interface AnchorFinality {
   readonly decisions: ReadonlyMap<string, FactDecision>

@@ -14,8 +14,6 @@ import { MAX_DATUM_BYTES } from '@chronolog-ledger/crl-ref'
  */
 export interface LedgerStateJson {
   readonly format: typeof LEDGER_STATE_FORMAT
-  /** Accepted transitions so far: a transition executes at height `height + 1`. */
-  readonly height: number
   readonly objects: Readonly<Record<string, string>>
   readonly consumed: Readonly<Record<string, string>>
   readonly definitions: Readonly<Record<string, string>>
@@ -34,7 +32,7 @@ export const LEDGER_STATE_FORMAT = 'chronolog-ledger-state/v1'
 export interface Receipt { readonly txId: string; readonly outcomeDigest: string }
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | { readonly [key: string]: JsonValue }
 export interface EffectIntention { readonly id: string; readonly topic: string; readonly payload: JsonValue }
-export interface ExportMarker { consumedTxId: Bytes32; settledHeight: bigint; sourceLogId: Bytes32; sourceDomainId: string }
+export interface ExportMarker { consumedTxId: Bytes32; consumedAtMs: bigint; sourceLogId: Bytes32; sourceDomainId: string }
 
 const encode = (x: unknown) => encodeLedgerCbor(toCbor(x))
 const hex = (b: Uint8Array) => toHex(b)
@@ -98,7 +96,7 @@ const decodeExportMarker = (b: Uint8Array): ExportMarker => {
   const v = decodeLedgerCbor(b)
   const r = Object.fromEntries((v.tag === 'map' ? v.entries : []).map(([k, x]) => [k.tag === 'text' ? k.value : '', x]))
   const bytes = (x: typeof v | undefined) => x?.tag === 'bytes' ? x.value : new Uint8Array()
-  return { consumedTxId: bytes(r.consumedTxId), settledHeight: r.settledHeight?.tag === 'uint' ? r.settledHeight.value : 0n,
+  return { consumedTxId: bytes(r.consumedTxId), consumedAtMs: r.consumedAtMs?.tag === 'uint' ? r.consumedAtMs.value : 0n,
     sourceLogId: bytes(r.sourceLogId), sourceDomainId: r.sourceDomainId?.tag === 'text' ? r.sourceDomainId.value : '' }
 }
 
@@ -112,10 +110,9 @@ export class LedgerState {
   requests: Record<string, Receipt>
   receipts: Record<string, Receipt>
   intentions: Record<string, EffectIntention>
-  height: number
 
   constructor(readonly logId: Bytes32, readonly domainId: string, json: LedgerStateJson = emptyState()) {
-    if (json.format !== LEDGER_STATE_FORMAT || !Number.isSafeInteger(json.height) || json.height < 0)
+    if (json.format !== LEDGER_STATE_FORMAT)
       throw new TypeError('ledger state format')
     this.objects = new LazyTable(json.objects, b => decodeVersionedObject(b), objectBytes)
     this.consumed = new LazyTable(json.consumed, b => decodeConsumedMarker(b), encode)
@@ -125,13 +122,12 @@ export class LedgerState {
     this.requests = { ...json.requests }
     this.receipts = { ...json.receipts }
     this.intentions = { ...json.intentions }
-    this.height = json.height
   }
 
   fork(): LedgerState {
     const next = Object.create(LedgerState.prototype) as LedgerState
     Object.assign(next, {
-      logId: this.logId, domainId: this.domainId, height: this.height,
+      logId: this.logId, domainId: this.domainId,
       objects: this.objects.fork(), consumed: this.consumed.fork(), definitions: this.definitions.fork(),
       supply: this.supply.fork(), consumedExports: this.consumedExports.fork(),
       requests: { ...this.requests }, receipts: { ...this.receipts }, intentions: { ...this.intentions },
@@ -141,7 +137,7 @@ export class LedgerState {
 
   toJson(): LedgerStateJson {
     return {
-      format: LEDGER_STATE_FORMAT, height: this.height,
+      format: LEDGER_STATE_FORMAT,
       objects: this.objects.toJson(), consumed: this.consumed.toJson(), definitions: this.definitions.toJson(),
       supply: this.supply.toJson(), consumedExports: this.consumedExports.toJson(),
       requests: sorted(this.requests), receipts: sorted(this.receipts), intentions: sorted(this.intentions),
@@ -150,7 +146,7 @@ export class LedgerState {
 }
 
 export function emptyState(): LedgerStateJson {
-  return { format: LEDGER_STATE_FORMAT, height: 0, objects: {}, consumed: {}, definitions: {}, supply: {},
+  return { format: LEDGER_STATE_FORMAT, objects: {}, consumed: {}, definitions: {}, supply: {},
     consumedExports: {}, requests: {}, receipts: {}, intentions: {} }
 }
 

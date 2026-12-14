@@ -56,7 +56,7 @@ export function escrowGenesis(p: ReturnType<typeof escrowParties>, coins = 1): L
 
 export function signedAgreement(p: ReturnType<typeof escrowParties>, documentDigest: Bytes32, deadlineMs = 500n): SignedBilateralAgreement {
   const core: BilateralAgreementCore = { documentDigest, documentRef: ['cas', documentDigest], buyer: p.buyer,
-    seller: p.seller, arbiter: null, targetLogId: p.logId, targetDomainId: p.domainId, authorityHeight: 1n,
+    seller: p.seller, arbiter: null, targetLogId: p.logId, targetDomainId: p.domainId, authorityCutMs: 1n,
     resourceId: p.usd, amount: 100n, deadlineMs }
   const digest = agreementDigest(core)
   return { core, agreementDigest: digest, buyerSig: signAs(p.buyerKey, agreementMessage(digest)),
@@ -74,12 +74,12 @@ export function escrowIntent(p: ReturnType<typeof escrowParties>, agreement: Sig
     resources: [{ resourceId, fungibleAmount: amount }],
     datum: encodeLedgerCbor(init ? encodeEscrowDatum({ buyer, seller, arbiter, resourceId, amount, deadlineMs,
       agreementDigest: agreement.agreementDigest }) : nil) }
-  return { logId: p.logId, domainId: p.domainId, authorityHeight: agreement.core.authorityHeight,
+  return { logId: p.logId, domainId: p.domainId, authorityCutMs: agreement.core.authorityCutMs,
     requiredSigners: [signer === 'buyer' ? buyer : seller], consumedInputs: [input], readOnlyRefs: [], proposedOutputs: [output],
     resourceDeltas: [], commandId: null,
     redeemersByTarget: [{ target: { kind: init ? 'output' : 'input', index: 0 },
       redeemer: encodeLedgerCbor(encodeEscrowRedeemer(action)), fuelLimit: 20000n }],
-    declaredBounds: { maxFuel: 20000n, maxDatumBytes: 4096, maxOutputs: 32, validFromHeight: null, validUntilHeight: null } }
+    declaredBounds: { maxFuel: 20000n, maxDatumBytes: 4096, maxOutputs: 32, validFromMs: null, validUntilMs: null } }
 }
 export const outputRef = (body: IntentBody): ObjectRef => ({ objectId: freshObjectId(txId(body), 0), version: 0n })
 

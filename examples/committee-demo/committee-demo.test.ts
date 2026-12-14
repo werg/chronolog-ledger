@@ -87,7 +87,7 @@ describe('the weighted settlement QC is offline evidence', () => {
     expect(verify({ signable: forged, qc: qcBy(run.committee, forged, [major, (major + 1) % 4]) })).toEqual({ ok: false, code: 'evidence:state_mismatch' })
     // A checkpoint whose ledger topic was changed
     const { header, nodes } = decodeCheckpointBundle(run.evidence.checkpoint)
-    const topics = header.state.topics.map(([t, h, v]) => [t, h, t === 'ledger' ? { ...(v as object), height: 99 } : v] as const)
+    const topics = header.state.topics.map(([t, h, v]) => [t, h, t === 'ledger' ? { ...(v as object), altered: true } : v] as const)
     const altered = encodeCheckpointBundle({ header: { ...header, state: { ...header.state, topics } }, nodes, stateRoot: '00'.repeat(32) })
     expect(verify({ checkpoint: altered })).toEqual({ ok: false, code: 'evidence:checkpoint_mismatch' })
     expect(verify({ checkpoint: Uint8Array.of(1, 2, 3) })).toEqual({ ok: false, code: 'evidence:checkpoint_invalid' })

@@ -284,8 +284,7 @@ function verify(pre: LedgerPreState, w: TransitionWitness, intent: TransitionInt
     }
   } else check(!w.consumedExportProofs)
 
-  // Height is not part of the digest; the kernel takes the transition's height from `ctx`.
-  const json: LedgerStateJson = { format: LEDGER_STATE_FORMAT, height: 0, ...sparse, intentions: {} }
+  const json: LedgerStateJson = { format: LEDGER_STATE_FORMAT, ...sparse, intentions: {} }
   const state = new LedgerState(fixedBytes(pre.logId), pre.domainId, json)
   const programs = new Map<string, Program>()
   const required = predicates(state, intent)
@@ -316,7 +315,7 @@ function verify(pre: LedgerPreState, w: TransitionWitness, intent: TransitionInt
 }
 
 /**
- * Verify one transition against a trusted pre-state digest. The fact's context (height, time, fact
+ * Verify one transition against a trusted pre-state digest. The fact's context (author time, fact
  * id, authority, attachments) comes from the caller, as every replica derives it from the Chronolog
  * fact. No ambient store, network, or clock is consulted. Stage 0 is proof failure.
  */

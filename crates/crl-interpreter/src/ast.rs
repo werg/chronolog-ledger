@@ -236,7 +236,7 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 14] {
     );
     let export = Record(
         vec![
-            ("certifiedHeight", U64),
+            ("certifiedThroughMs", U64),
             ("claimTypeHash", Bytes32),
             ("exportId", Bytes32),
             ("payloadDigest", Bytes32),
@@ -489,7 +489,7 @@ impl<'a> Checker<'a> {
                     "ctxLogId" => 3,
                     "ctxDomainIdHash" => 4,
                     "ctxTxId" => 5,
-                    "ctxAuthorityHeight" => 6,
+                    "ctxAuthorityCutMs" => 6,
                     "ctxEffectiveTimeMs" => 7,
                     "ctxInputs" => 8,
                     "ctxRefInputs" => 9,

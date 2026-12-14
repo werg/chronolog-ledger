@@ -25,7 +25,7 @@ const binary = new Uint8Array(readFileSync(artifact))
 const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
 const agreement = makeAgreement()
 const ctx: BatchContext = batchContext({ agreements: [agreement] })
-const next = { ...ctx, height: 2n, effectiveTimeMs: 300n, factId: fixed(17) }
+const next = { ...ctx, effectiveTimeMs: 300n, factId: fixed(17) }
 const init = makeFund(agreement)
 const fundedOutput = materializeOutputs(init.body)[0]!
 const escrowRef: ObjectRef = { objectId: fundedOutput.objectId, version: fundedOutput.version }
@@ -230,8 +230,8 @@ describe('Phase 3 interpreter', () => {
       { tag: 'letBind', e1: { tag: 'emptyVec', elemTy: U64Ty, maxLen: 1 },
         body: test({ tag: 'eq', a: { tag: 'noneOf', innerTy: U64Ty },
           b: { tag: 'vecGet', vecE: { tag: 'var', idx: 0 }, idxE: small(U64_MAX) } }) },
-      match({ tag: 'someOf', e: { tag: 'ctxAuthorityHeight' } },
-        test({ tag: 'eq', a: { tag: 'var', idx: 0 }, b: small(ctx.authority.authorityHeight) })),
+      match({ tag: 'someOf', e: { tag: 'ctxAuthorityCutMs' } },
+        test({ tag: 'eq', a: { tag: 'var', idx: 0 }, b: small(ctx.authority.authorityCutMs) })),
       test({ tag: 'eq', a: { tag: 'sha256', bytesE: { tag: 'ctxTxId' } },
         b: { tag: 'litBytes32', b: sha256(c.view.txId) } }),
       test({ tag: 'eq', a: { tag: 'vecLen', vecE: { tag: 'ctxCertifiedExports' } }, b: small(0n) }),
