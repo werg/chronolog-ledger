@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { committeeConfigHash, committeeOf, sha256, utf8, type ImportedRow, type ObjectRef, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import { evalProgram, staticMaxSteps } from '@chronolog-ledger/crl-ref'
 import {
-  accountOf, approve, asset, Bridge, deposit, buildIntent, cancelVesting, carryMotion, claimVested, consent, defineAsset, makeOffer, makeOrder, motion, moveThat, offer, openVault, order, pay, payExit, payFromTreasury, returnDeposit, returnMotion,
+  accountOf, approve, asset, Bridge, deposit, buildIntent, cancelVesting, carryMotion, claimVested, consent, defineAsset, makeOffer, makeOrder, motion, moveThat, offer, office, officeOf, openVault, order, pay, payExit, payFromTreasury, returnDeposit, returnMotion,
   showState, spendTreasury, startClosing, takeClaim, takeOffer, takeOrder, treasury, treasuryOf, vault, vest, vesting, withdrawOffer, type IntentPlan,
 } from '@chronolog-ledger/kit'
 import { owned, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
@@ -18,7 +18,7 @@ type Case = [name: string, plan: IntentPlan, at: bigint, outcome: string]
 interface Run { ledger: TestLedger; state: TestLedger['state']; plan: Case; runs: number }
 /** One accepted plan and one refused plan for each way a kit object is spent. */
 function plans(): { ledger: TestLedger; cases: Case[] } {
-  const l = new TestLedger([alice, bob, carol], { programs: [vesting, treasury, motion, offer, order] })
+  const l = new TestLedger([alice, bob, carol], { programs: [vesting, treasury, office, motion, offer, order] })
   const usd = asset(TEST_LEDGER, a, { name: 'usd' }), eur = asset(TEST_LEDGER, b, { name: 'eur' })
   const $ = (amount: bigint): ResourceEntry => ({ resourceId: usd.resourceId, amount }), e = (amount: bigint): ResourceEntry => ({ resourceId: eur.resourceId, amount })
   const [money, more] = l.apply(defineAsset(usd, [{ to: a, entry: $(500n) }, { to: a, entry: $(60n) }])) as [VersionedObject, VersionedObject], [euros] = l.apply(defineAsset(eur, [{ to: b, entry: e(100n) }])) as [VersionedObject]
@@ -29,8 +29,11 @@ function plans(): { ledger: TestLedger; cases: Case[] } {
     moveThat(mt, [$(100n)]), makeOffer(ot, [$(100n)]), makeOrder(rt, 100n)] }) as [VersionedObject, VersionedObject, VersionedObject, VersionedObject, VersionedObject]
   l.apply(deposit(more, a))
   l.apply(pay({ from: a, to: accountOf(t), resourceId: usd.resourceId, amount: 60n }))
+  l.roles = [[a, 'administrator'], [c, 'administrator'], [b, 'writer']]
+  const [seat] = l.apply({ signers: [a], outputs: [officeOf({ role: 'administrator', threshold: 2n }, { resources: [] })] }) as [VersionedObject]
   const payOut = (...signers: Uint8Array[]) => payFromTreasury(t, [{ to: c, resourceId: usd.resourceId, amount: 45n }], signers)
   const spend = (...signers: Uint8Array[]): IntentPlan => ({ signers, inputs: [spendTreasury(t)], outputs: [{ ownership: owned(carol), resources: [$(100n)] }] })
+  const move = (...signers: Uint8Array[]): IntentPlan => ({ signers, inputs: [spendTreasury(seat)], outputs: [{ ...officeOf({ role: 'administrator', threshold: 1n }, {}), successorOf: seat }] })
   const carry = carryMotion(m, mt, [bob, carol].map(s => consent(TEST_LEDGER, m, s)), a), fill = takeOrder(r, rt, 10n, b, { from: [euros], change: [e(93n)] })
   // Approvals of paying Carol, on an intent that pays her or, in the second case, Bob
   const approved = (n: 1 | 2, ...who: (typeof bob)[]): IntentPlan => ({ ...spend(), outputs: [{ ownership: owned(n === 1 ? carol : bob), resources: [$(100n)] }],
@@ -41,6 +44,8 @@ function plans(): { ledger: TestLedger; cases: Case[] } {
     ['treasury', spend(a, c), 2000n, 'accepted'], ['treasury, one signer', spend(a), 2000n, 'predicate:rejected(1302)'],
     ['treasury, approved apart', approved(1, bob, carol), 2000n, 'accepted'], ['treasury, approved for something else', approved(2, bob, carol), 2000n, 'predicate:rejected(1302)'],
     ['treasury, from its account', payOut(a, c), 2000n, 'accepted'], ['treasury, from its account, one signer', payOut(c), 2000n, 'predicate:rejected(1302)'],
+    ['office', move(a, c), 2000n, 'accepted'], ['office, one without the role', move(a, b), 2000n, 'predicate:rejected(1323)'],
+    ['office, one approved apart', { ...move(c), statements: [approve(buildIntent(TEST_LEDGER, move(c)), alice)] }, 2000n, 'accepted'],
     ['motion', { ...carry, signers: [c] }, 2000n, 'accepted'], ['motion, one consent', { ...carry, statements: carry.statements!.slice(1), signers: [c] }, 2000n, 'predicate:rejected(1313)'],
     ['motion returned', returnMotion(m, mt, c), 4000n, 'accepted'], ['motion returned early', returnMotion(m, mt, c), 2000n, 'predicate:rejected(1315)'],
     ['offer', takeOffer(f, ot, b, { from: [euros], change: [e(60n)] }), 2000n, 'accepted'], ['offer, expired', takeOffer(f, ot, b, { from: [euros], change: [e(60n)] }), 4000n, 'predicate:rejected(1402)'],

@@ -28,6 +28,8 @@ export class TestLedger {
   readonly ref: LedgerRef
   /** The ledgers and committees this one's authority configured. */
   sources: readonly ImportSource[] = []
+  /** Who has which role on the log. */
+  roles: readonly (readonly [who: Uint8Array, role: string])[] = []
   now = 1000n
   state: LedgerState
   programs: 'open' | 'genesis' = 'genesis'
@@ -47,7 +49,8 @@ export class TestLedger {
   context(carried: { statements?: readonly SignedStatement[]; imports?: readonly LedgerImport[] } = {}, more: Partial<BatchContext> = {}): BatchContext {
     return { effectiveTimeMs: this.now, factId: sha256(utf8('fact-' + ++this.count)), remainingStatementFuel: 10_000_000n,
       authority: { authorityCutMs: this.ref.authorityCutMs, keys: new Map(this.signers.map(s => [toHex(s.principalId), s.publicKey])),
-        programs: this.programs, sources: this.sources },
+        programs: this.programs, sources: this.sources,
+        caps: this.roles.map(([who, role]) => [who, utf8(role)] as const) },
       verifySignature: verifyMLDSA65Sync, effectId: slot => toHex(sha256(utf8(slot))),
       statements: carried.statements ?? [], imports: carried.imports ?? [], ...more }
   }

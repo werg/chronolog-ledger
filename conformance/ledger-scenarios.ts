@@ -5,7 +5,7 @@ import {
 } from '@chronolog-ledger/core'
 import { Bytes32Ty, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
 import {
-  accountOf, and, buildIntent, capture, credit, deposit, escrow, ESCROW_RELEASE_SCOPE, hold, id, lockEscrow, no, not, or, placeHold, predicate, principalOf, reject, releaseExpired, rules, settleEscrow, signEscrowAgreement, signStatement, tx, u256, u64, yes,
+  accountOf, and, buildIntent, capture, credit, deposit, escrow, ESCROW_RELEASE_SCOPE, hold, id, lockEscrow, no, not, or, placeHold, predicate, principalOf, reject, releaseExpired, rules, settleEscrow, signEscrowAgreement, signStatement, approve, office, officeOf, spendTreasury, tx, u256, u64, yes,
   type Drawn, type EscrowAgreement, type Imported, type IntentPlan, type NamedUse, type NewOutput, type Signer,
 } from '@chronolog-ledger/kit'
 import { capability, owned } from '@chronolog-ledger/kit/testing'
@@ -962,7 +962,28 @@ export function actScenarios(): Scenario[] {
 }
 
 /** Every scenario with an expected outcome for each step. */
-export const vectors = (): Scenario[] => [...syntax(), ...references(), ...capabilities(), ...conservation(), ...accounts(), ...forged(), ...predicates(), ...decided(), ...imports(), ...escrows(), ...actScenarios()]
+/** Roles on the log: of those who sign the transition, or a statement it names, and of nobody else. */
+function roles(): Scenario[] {
+  const w = world(), role = 'administrator', { ownership, datum } = officeOf({ role, threshold: 2n }, {})
+  const seat = genesisObject('seat', { ownership, datum: datum!, resources: [w.cash(9n)] }), s = new Scenario('roles', { ...w.genesis, programs: [...w.genesis.programs, office],
+    objects: [...w.genesis.objects, seat] }, { caps: [[alice.principalId, role], [bob.principalId, role]] })
+  const spend = (...who: Signer[]): IntentPlan => ({ signers: who.map(x => x.principalId).sort(bySort), inputs: [spendTreasury(seat)], outputs: [to(dave, w.cash(9n))] })
+  const given = (...who: Signer[]) => who.map(x => approve(buildIntent(LEDGER, spend()), x)).sort((x, y) => bySort(statementDigest(x.core), statementDigest(y.core)))
+  const few = 'predicate:rejected(1323)@5'
+  s.run('nobody has the role', spend(alice, bob), few, { binding: { caps: [] } })
+  s.run('one of two, and one with another role', spend(alice, bob), few, { binding: { caps: [[alice.principalId, role], [bob.principalId, 'writer']] } })
+  s.run('one who has it and one who does not', spend(alice, carol), few)
+  s.run('one approval of two', { ...spend(carol), statements: given(alice) }, few)
+  s.run('someone as signer and approver', { ...spend(alice), statements: given(alice) }, few)
+  const enough = ([['two who sign', spend(alice, bob)], ['one signs, one approved', { ...spend(bob), statements: given(alice) }],
+    ['two approved, a third carries it', { ...spend(carol), statements: given(alice, bob) }]] as const).map(([name, plan]) => {
+    const x = s.branch(name)
+    x.run(name, plan)
+    return x
+  })
+  return [s, ...enough]
+}
+export const vectors = (): Scenario[] => [...syntax(), ...roles(), ...references(), ...capabilities(), ...conservation(), ...accounts(), ...forged(), ...predicates(), ...decided(), ...imports(), ...escrows(), ...actScenarios()]
 
 // ---- Generated transitions --------------------------------------------------------------------
 

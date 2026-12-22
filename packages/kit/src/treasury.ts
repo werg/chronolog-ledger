@@ -42,7 +42,7 @@ const readGroup = (d: Fields): Group => checkGroup({ threshold: int(d, 'threshol
 
 export const TREASURY_ERRORS: Readonly<Record<number, string>> = { 1301: 'treasury:wrong_action', 1302: 'treasury:not_enough_signers' }
 export const TREASURY_APPROVAL = statementType('chronolog-ledger/kit/treasury/approval/v1')
-const ApprovalTy = recordTy({ plan: Bytes32Ty })
+export const ApprovalTy = recordTy({ plan: Bytes32Ty })
 const approvedBy = (who: Term) => tx.statements.any(s => and(s.get('typeId').eq(id(TREASURY_APPROVAL)), s.get('signers').contains(who),
   s.get('payload').decode(ApprovalTy).has(a => a.get('plan').eq(tx.plan))))
 export const TreasuryDatumTy = recordTy({ members: MembersTy, threshold: U64Ty })

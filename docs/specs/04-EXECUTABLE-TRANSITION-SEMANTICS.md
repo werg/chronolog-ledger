@@ -743,7 +743,7 @@ All conformance gates align to **Spec 06's authoritative Phase 0–7 roadmap**. 
 * `effect-ids.test.ts`: request keys, Chronolog effect ids and the effects digest of `GV-10`'s release, against Lean, with the values pinned.
 * `phase5-proof.test.ts`: one-step validity evidence for any accepted transition, and each way a statement, receipt or witness can be wrong (TypeScript only).
 * `wasm-parity.test.ts`: the pinned artifact, the float-free and import-free checks, ABI refusals, `the escrow vectors and exact fuel cutoffs, checked arithmetic, SHA-256 blocks and canonical datum decoding against Lean and TypeScript.
-* `kit-parity.test.ts`: the kit's vesting, treasury, motion, offer and order predicates, accepted and refused, at their exact fuel and one step below it, against Lean, TypeScript and the pinned artifact (holds are in `wasm-parity`).
+* `kit-parity.test.ts`: the kit's vesting, treasury, office, motion, offer and order predicates, accepted and refused, at their exact fuel and one step below it, against Lean, TypeScript and the pinned artifact (holds are in `wasm-parity`).
 * `crl-arena.test.ts`: every checked program fits the arena on the largest context (measured margin), the encoded-program bound, and arena exhaustion as a deterministic refusal charged the whole fuel limit.
 * `prolly-parity.test.ts`: the tables tree's roots agree between `chronolog:prolly` in QuickJS and `@chronolog/peer-session` in Node, and its fuel per fact is pinned.
 

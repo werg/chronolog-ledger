@@ -20,10 +20,10 @@ function nodeInvokeJson(_ref: string, exportName: string, input: unknown): unkno
 }
 const config: LedgerProgramConfig = {
   format: LEDGER_PROGRAM_FORMAT, crl: 'cas:sha256-' + '00'.repeat(32), predicates: 'wasm', logId: '01'.repeat(32), domainId: 'ledger', programs: 'genesis',
-  authorityCutMs: '1', maxFuel: '120000', revokedPrincipals: [], caps: [], sources: [],
+  authorityCutMs: '1', maxFuel: '120000', revokedPrincipals: [], roles: [], sources: [],
 }
 const reducer = createLedgerReducer({ verifySignature: () => true, invokeJson: nodeInvokeJson })
-const ctx = { config, effectId: (slot: string) => slot }
+const ctx = { config, effectId: (slot: string) => slot, can: () => false }
 const tx = (payload: unknown, intent = 'transition') => ({ intent, payload, factId: '11'.repeat(32), authorTimestampMs: 200 })
 
 describe('ledger reducer', () => {
@@ -44,6 +44,12 @@ describe('ledger reducer', () => {
       expect(check(...bad)).toThrow('config:invalid')
     const { sources: _, ...without } = config
     expect(() => readConfig(without)).toThrow('config:invalid')
+  })
+
+  it('takes roles by name, sorted and each once', () => {
+    for (const roles of [[], ['administrator', 'escrow.arbiter', 'writer']]) expect(readConfig({ ...config, roles }).roles).toEqual(roles)
+    for (const roles of [undefined, ['writer', 'agent'], ['writer', 'writer'], ['Writer'], [''], ['x'.repeat(65)], [['01'.repeat(32), 'writer']], Array.from({ length: 17 }, (_, i) => 'r' + String.fromCharCode(97 + i))])
+      expect(() => readConfig({ ...config, roles })).toThrow('config:invalid')
   })
 
   it('answers the effects program its intention and nothing for an unknown id', () => {

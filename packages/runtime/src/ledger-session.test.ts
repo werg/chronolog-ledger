@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { admitAs, createLogIdentity, reconcilePeerSessions } from '@chronolog/peer-session'
 import { fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
-import { capture, deposit, ESCROW_REF, freshOutput, hold, keySigner, pay, placeHold, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
+import { accountOf, approve, buildIntent, capture, deposit, ESCROW_REF, freshOutput, hold, keySigner, office, officeOf, pay, payFromTreasury, placeHold, readOffice, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
 import { capability, owned, purchase } from '@chronolog-ledger/kit/testing'
 import { genesisState, type LedgerGenesis, type LedgerStateJson } from '@chronolog-ledger/ledger-program'
 import { LEDGER_BUILTINS, LEDGER_DOMAIN, transitionPayload, type LedgerSession } from './ledger-session.js'
@@ -160,6 +160,40 @@ describe('the ledger on a page log', () => {
     expect((await submit({ ...spend, uses }, 'spend-2', 220)).outcome).toBe('accepted')
     expect(await a.object(toHex(coin.objectId))).toBeNull()
   })
+})
+
+describe('an office on a page log', () => {
+  it('is used by whoever the log gives the role, until it takes the role away', async () => {
+    const clock = { t: 100 }, owner = createLogIdentity(), peer = createLogIdentity(), writer = createLogIdentity(), [alice, bob, carol] = [owner, peer, writer].map(keySigner) as [Signer, Signer, Signer]
+    const { genesis: log, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t, finality: { signers: { roles: ['owner'] }, slackMs: SLACK, intervalMs: 0 },
+      initialAuthority: [...admitAs(peer.publicKeyHex, 'admin'), ...admitAs(writer.publicKeyHex, 'writer')] })
+    const a = await openLedger({ genesis: log, identity: owner, now: () => clock.t }), b = await openLedger({ genesis: log, identity: peer, now: () => clock.t })
+    await a.session.ingestPeerFacts('authority', facts)
+    const ledger = { logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }, { usd, coins } = purchase(ledger, alice, bob)
+    await a.bind({ ...ledger, programs: [office], resources: [usd], objects: coins }, { config: a.config({ roles: ['administrator'] }) })
+    const signers = [alice, bob, carol], run = async (plan: IntentPlan) => {
+      clock.t += 10
+      return (await a.submit(signTransition(ledger, plan, signers), { commandId: 'at-' + clock.t })).outcome
+    }
+    const seat = officeOf({ role: 'administrator', threshold: 2n }, {}), opening: IntentPlan = { signers: [alice.principalId], outputs: [seat], commandId: new Uint8Array(32).fill(7) }
+    expect(await run(opening)).toBe('accepted')
+    const held = (await Promise.all((await a.objects()).map(id => a.object(id)))).find(o => o && readOffice(o))!
+    expect(await run(deposit(coins[0]!, alice.principalId))).toBe('accepted')
+    expect(await run(pay({ from: alice.principalId, to: accountOf(held), resourceId: usd.resourceId, amount: 90n }))).toBe('accepted')
+    const spend = (...who: Signer[]) => payFromTreasury(held, [{ to: carol.principalId, resourceId: usd.resourceId, amount: 30n }], who.map(s => s.principalId))
+    expect(await run(spend(alice, carol))).toBe('predicate:rejected(1323)')
+    expect(await run(spend(alice, bob))).toBe('accepted')
+    // Agreed apart, and carried out by someone who has another role
+    const apart = spend(carol), given = [alice, bob].map(s => approve(buildIntent(ledger, apart), s))
+    expect(await run({ ...apart, statements: given })).toBe('accepted')
+    const last = spend(carol), late = { ...last, statements: [alice, bob].map(s => approve(buildIntent(ledger, last), s)) }
+    clock.t += 10
+    expect(await a.session.submitAuthority([{ relation: 'revoke_device', principalHex: peer.publicKeyHex }])).toMatchObject({ ok: true })
+    expect(await run(late)).toBe('predicate:rejected(1323)')
+    expect(await run(spend(alice, bob))).toBe('predicate:rejected(1323)')
+    await reconcilePeerSessions(a.session, b.session)
+    expect(await b.read()).toEqual(await a.read())
+  }, 30_000)
 })
 
 describe('a ledger someone else bound', () => {

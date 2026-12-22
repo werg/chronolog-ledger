@@ -46,7 +46,9 @@ principalId = SHA-256("chronolog/principal/v1" || mldsa65PubKeyBytes[1952])   //
 ```
 A transition fact carries the ML-DSA-65 key of each signer (`TransitionPayload.keys`). A principal id is the hash of its key, so the key proves itself and needs no directory.
 
-The ledger's authority is the binding's signed config (`LedgerProgramConfig`, `packages/ledger-program/src/reducer.ts`): `authorityCutMs`, which intents must name; `revokedPrincipals`; the roles predicates see (`caps`); `maxFuel`; and whether transitions may add programs (`programs: 'open' | 'genesis'`, §1.3). Changing it is a rebind, a Chronolog authority act. TODO(upstream: shared authority model): read roles and revoked principals from the log's authority domain.
+The ledger's authority is the binding's signed config (`LedgerProgramConfig`, `packages/ledger-program/src/reducer.ts`): `authorityCutMs`, which intents must name; `revokedPrincipals`; the names of the roles predicates may ask about (`roles`); `maxFuel`; and whether transitions may add programs (`programs: 'open' | 'genesis'`, §1.3). Changing it is a rebind, a Chronolog authority act. Who has a role is not in the config. The reducer asks Chronolog's authority at the fact (`ctx.can`) for each principal that signs the transition or a statement it names, and gives predicates those pairs as `ctx.caps`, ordered by principal and role. Someone else's role is not visible: `CtxHasCap` is false for a principal that signed nothing. The kernel refuses a transition that lacks a signer's key, so its author cannot hide a role. More than 256 pairs are refused.
+
+The kit's `office` module builds on this: a treasury whose members are whoever has a role when the transition is made. Whoever can grant that role on the log decides about what the office holds. TODO(upstream): read revoked principals from the authority domain too.
 
 #### Resources
 ```text

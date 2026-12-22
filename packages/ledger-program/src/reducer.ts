@@ -32,10 +32,13 @@ export interface LedgerProgramConfig {
   readonly maxFuel: string
   readonly revokedPrincipals: readonly string[]
   /**
-   * Roles CRL predicates see (`ctxHasCap`): `[principal id hex, tag]`.
-   * TODO(upstream: shared authority model). Then read them from the log's authority (`ctx.can`).
+   * The roles on the log that CRL predicates may ask about (`ctxHasCap`), sorted, at most 16. Who has
+   * them is the log's authority's to say, at each fact (`rolesOf`). Chronolog 0.3.2 answers for its own
+   * names: `reader`, `member`, `writer`, `publisher`, `administrator` and `agent`; asking for any other
+   * is a program error, which refuses the fact.
+   * TODO(upstream: capabilities a log declares, such as `escrow.arbiter`, in `ctx.can`; Spec 00 §5).
    */
-  readonly caps: readonly (readonly [string, string])[]
+  readonly roles: readonly string[]
   /** `genesis`: the ledger runs only the predicates bound with it. `open`: a transition may add more. */
   readonly programs: 'open' | 'genesis'
   /** The ledgers and committees this log's authority believes (`ImportSource`). One ledger may have several, while its committee changes. */
@@ -47,7 +50,7 @@ export interface LedgerSourceConfig {
   readonly domainId: string
   readonly committee: string
 }
-export const LEDGER_PROGRAM_FORMAT = 'chronolog-ledger-program/v2'
+export const LEDGER_PROGRAM_FORMAT = 'chronolog-ledger-program/v3'
 
 /** One ledger transition, the payload of a `transition` command. Every value is hex CBOR. */
 export interface TransitionPayload {
@@ -69,6 +72,8 @@ export interface ReducerTx {
 export interface ReducerCtx {
   readonly config: unknown
   effectId(slot: string): string
+  /** Whether `actor` (a public key in hex) has `capability` on the log, by its authority at this fact. */
+  can(capability: string, actor: string): boolean
 }
 export type ReduceResult = { ok: true; state: LedgerStateJson } | { ok: false; code: string; detail?: string }
 
@@ -79,6 +84,7 @@ export interface LedgerReducerHost {
   readonly tables?: LedgerTablesBackend
 }
 
+const ROLE = /^[a-z][a-z0-9_.-]{0,63}$/
 const HEX = /^(?:[0-9a-f]{2})*$/
 const isHex = (v: unknown, bytes?: number): v is string =>
   typeof v === 'string' && HEX.test(v) && (bytes === undefined || v.length === bytes * 2)
@@ -92,7 +98,7 @@ export function readConfig(value: unknown): LedgerProgramConfig {
   if (c === null || typeof c !== 'object' || c.format !== LEDGER_PROGRAM_FORMAT || typeof c.crl !== 'string' ||
       !/^cas:sha256-[0-9a-f]{64}$/.test(c.crl) || (c.predicates !== 'wasm' && c.predicates !== 'reference') || (c.programs !== 'open' && c.programs !== 'genesis') || !isHex(c.logId, 32) || typeof c.domainId !== 'string' ||
       !Array.isArray(c.revokedPrincipals) || !c.revokedPrincipals.every(x => isHex(x, 32)) ||
-      !Array.isArray(c.caps) || !c.caps.every(x => Array.isArray(x) && x.length === 2 && isHex(x[0], 32) && typeof x[1] === 'string'))
+      !Array.isArray(c.roles) || c.roles.length > 16 || !c.roles.every((x, i) => typeof x === 'string' && ROLE.test(x) && (i === 0 || c.roles[i - 1]! < x)))
     throw new TypeError('config:invalid')
   decimal(c.authorityCutMs)
   decimal(c.maxFuel)
@@ -127,6 +133,19 @@ function decodePayload(raw: unknown) {
 }
 
 /**
+ * The roles of everyone whose signature the transition carries, by principal and role. The kernel
+ * refuses a transition that lacks one of their keys, so its author cannot leave a role out.
+ */
+function rolesOf(roles: readonly string[], { intent, statements, keys }: ReturnType<typeof decodePayload>, ctx: ReducerCtx): [Uint8Array, Uint8Array][] {
+  if (!roles.length) return []
+  const signers = new Map([intent.body.requiredSigners, ...statements.map(s => s.core.signers)].flat().map(who => [toHex(who), who]))
+  return [...signers].sort(([a], [b]) => a < b ? -1 : 1).flatMap(([hex, who]) => {
+    const key = keys.get(hex)
+    return key ? roles.filter(role => ctx.can(role, toHex(key))).map((role): [Uint8Array, Uint8Array] => [who, utf8(role)]) : []
+  })
+}
+
+/**
  * The ledger's page-log program: `reduce(state, tx, ctx)` runs one ledger transition (command
  * `transition`) through the kernel, its predicates on the evaluator the binding signs
  * (`LedgerProgramConfig.predicates`).
@@ -152,7 +171,7 @@ export function createLedgerReducer(host: LedgerReducerHost) {
         authority: {
           authorityCutMs: decimal(config.authorityCutMs), keys: decoded.keys,
           revokedPrincipals: new Set(config.revokedPrincipals),
-          caps: config.caps.map(([p, tag]) => [fromHex(p), utf8(tag)] as const), programs: config.programs,
+          caps: rolesOf(config.roles, decoded, ctx), programs: config.programs,
           sources: decoded.imports.length ? readSources(config.sources) : [],
         },
         statements: decoded.statements, imports: decoded.imports, effectId: slot => ctx.effectId(slot),

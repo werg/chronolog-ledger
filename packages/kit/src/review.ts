@@ -5,6 +5,7 @@ import { readMessage, readVault } from './bridge.js'
 import type { Guarding } from './codec.js'
 import { readEscrow } from './escrow.js'
 import { readOffer, readOrder } from './offers.js'
+import { readOffice } from './office.js'
 import { readMotion, readTreasury } from './treasury.js'
 import { readVesting } from './vesting.js'
 
@@ -14,7 +15,7 @@ import { readVesting } from './vesting.js'
  * it from. It reads the intent and the objects it names; whether the ledger accepts it is the
  * kernel's to say. An app should not offer to sign while there are `concerns` it cannot explain.
  */
-const readers = { escrow: readEscrow, hold: readHold, vesting: readVesting, treasury: readTreasury, motion: readMotion, offer: readOffer, order: readOrder,
+const readers = { escrow: readEscrow, hold: readHold, vesting: readVesting, treasury: readTreasury, motion: readMotion, office: readOffice, offer: readOffer, order: readOrder,
   /** A bridge's vault, and its deposits and exits. */
   vault: readVault, message: readMessage }
 export type ModuleTerms = { [K in keyof typeof readers]: { readonly module: K; readonly terms: NonNullable<ReturnType<(typeof readers)[K]>> } }[keyof typeof readers]

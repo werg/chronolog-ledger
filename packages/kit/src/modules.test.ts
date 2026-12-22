@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest'
 import type { ResourceEntry, VersionedObject } from '@chronolog-ledger/core'
 import {
   accountOf, allow, approve, asset, buildIntent, burn, cancelVesting, carryMotion, claimVested, consent, defineAsset, deposit, issue, makeOffer, makeOrder, motion, moveThat, payFromTreasury,
-  offer, order, orderPrice, passOn, pay, readMotion, readOffer, readOrder, readTreasury, readVesting, returnMotion, revoke, rootCapability, spendTreasury, swap, takeOffer, takeOrder, transfer,
-  treasury, treasuryOf, vest, vestedAt, vesting, withdrawOffer, type Group, type IntentPlan, type MotionTerms, type OrderTerms, type Signer, type VestingTerms,
+  offer, office, officeOf, order, orderPrice, passOn, pay, readMotion, readOffer, readOffice, readOrder, readTreasury, readVesting, returnMotion, revoke, rootCapability, spendTreasury, swap, takeOffer, takeOrder, transfer,
+  signStatement, treasury, TREASURY_APPROVAL, treasuryOf, vest, vestedAt, vesting, withdrawOffer, type Group, type IntentPlan, type MotionTerms, type OrderTerms, type Signer, type VestingTerms,
 } from './index.js'
 import { owned, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
@@ -13,7 +13,7 @@ const unit = (n: number) => new Uint8Array(32).fill(n)
 
 /** Alice has 1000 usd and three works, Bob 1000 eur; Alice may mint and burn usd. */
 function world() {
-  const l = new TestLedger([alice, bob, carol, dave], { programs: [vesting, treasury, motion, offer, order] })
+  const l = new TestLedger([alice, bob, carol, dave], { programs: [vesting, treasury, office, motion, offer, order] })
   const usd = asset(TEST_LEDGER, a, { name: 'usd' }), eur = asset(TEST_LEDGER, b, { name: 'eur', supply: 'fixed' })
   const art = asset(TEST_LEDGER, a, { name: 'art', kind: 'non-fungible', supply: 'fixed' })
   const $ = (amount: bigint): ResourceEntry => ({ resourceId: usd.resourceId, amount }), e = (amount: bigint): ResourceEntry => ({ resourceId: eur.resourceId, amount })
@@ -182,6 +182,32 @@ describe('shared money', () => {
     const given = [alice, bob].map(m => approve(buildIntent(TEST_LEDGER, change), m))
     expect(l.outcome({ ...change, outputs: [{ ...treasuryOf({ ...board, threshold: 1n }, {}), successorOf: seat }], statements: given })).toBe('predicate:rejected(1302)')
     expect(readTreasury(l.apply({ ...change, statements: given })[0]!)!.threshold).toBe(3n)
+  })
+  it('is held by a role, whoever has it at the time', () => {
+    const { l, usd, money } = world(), some = (to: Uint8Array, amount: bigint) => ({ to, resourceId: usd.resourceId, amount })
+    l.apply(deposit(money, a))
+    const terms = { role: 'administrator', threshold: 2n }, [seat] = l.apply({ signers: [a], outputs: [officeOf(terms, {})] }) as [VersionedObject]
+    expect(readOffice(seat)).toEqual(terms)
+    l.apply(pay({ from: a, ...some(accountOf(seat), 80n) }))
+    const plan = (...signers: Uint8Array[]) => payFromTreasury(seat, [some(d, 50n)], signers, new Uint8Array(32).fill(9))
+    const by = (...who: Signer[]) => who.map(m => approve(buildIntent(TEST_LEDGER, plan()), m)), outcome = (statements: ReturnType<typeof by>, ...signers: Uint8Array[]) => l.outcome({ ...plan(...signers), statements })
+    expect(outcome([], a, b)).toBe('predicate:rejected(1323)')
+    l.roles = [[a, 'administrator'], [b, 'administrator'], [c, 'writer']]
+    expect(outcome([], a, b)).toBe('accepted')
+    expect(outcome(by(alice, bob), d)).toBe('accepted')
+    expect(outcome(by(alice), b)).toBe('accepted')
+    // Too few, someone without the role, someone with another one
+    for (const [given, ...signers] of [[[], a], [by(alice), d], [by(alice, carol), d]] as const) expect(outcome([...given], ...signers)).toBe('predicate:rejected(1323)')
+    // Nobody counts twice: as signer and approver, or by two approvals
+    expect(outcome(by(alice), a)).toBe('predicate:rejected(1323)')
+    const twice = signStatement({ ...TEST_LEDGER, authorityCutMs: 0n }, TREASURY_APPROVAL, by(alice)[0]!.core.payload, [alice])
+    expect(outcome([...by(alice), twice], d)).toBe('predicate:rejected(1322)')
+    // The role counts when the transition is made, not when the approval was signed
+    const given = by(alice, bob)
+    l.roles = [[a, 'administrator'], [c, 'administrator']]
+    expect(outcome(given, d)).toBe('predicate:rejected(1323)')
+    expect(outcome([...given, ...by(carol)], d)).toBe('accepted')
+    for (const bad of [{ role: '', threshold: 1n }, { role: 'x'.repeat(65), threshold: 1n }, { role: 'writer', threshold: 0n }, { role: 'writer', threshold: 17n }]) expect(() => officeOf(bad, {})).toThrow('office')
   })
   it('carries a motion on consents signed apart, for that motion alone', () => {
     const { l, $, money } = world(), t: MotionTerms = { ...board, payee: d, returnTo: a, closesMs: 5000n }

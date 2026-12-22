@@ -193,7 +193,7 @@ export function kernelRows(s: Scenario, evaluator: 'reference' | 'wasm' = 'refer
 export const programConfig = (b: Binding, predicates: LedgerProgramConfig['predicates']): LedgerProgramConfig => ({
   format: LEDGER_PROGRAM_FORMAT, crl: 'cas:sha256-' + CRL_INTERPRETER_SHA256, predicates, logId: toHex(LEDGER.logId), domainId: LEDGER.domainId,
   authorityCutMs: b.cut.toString(), maxFuel: b.maxFuel.toString(), revokedPrincipals: b.revoked.map(toHex),
-  caps: b.caps.map(([p, role]) => [toHex(p), role]), programs: b.programs,
+  roles: [...new Set(b.caps.map(([, role]) => role))].sort(), programs: b.programs,
   sources: b.sources.map(s => ({ logId: toHex(s.logId), domainId: s.domainId, committee: toHex(s.committeeConfigHash) })) })
 export const stepPayload = (step: Step): TransitionPayload =>
   ({ intent: toHex(step.intent), keys: step.keys.map(toHex), statements: step.statements.map(toHex), imports: step.imports.map(x => toHex(x.bytes)) })
@@ -206,7 +206,8 @@ export function reducerRows(s: Scenario, predicates: LedgerProgramConfig['predic
   let state = s.start().toJson()
   return s.steps.map(step => {
     const r = reducer.reduce(state, { intent: 'transition', payload: stepPayload(step), factId: toHex(step.factId), authorTimestampMs: Number(step.time) },
-      { config: programConfig(step.binding, predicates), effectId: effectIdOf })
+      { config: programConfig(step.binding, predicates), effectId: effectIdOf,
+        can: (role, actor) => step.binding.caps.some(([p, r]) => r === role && equalBytes(p, principalId(fromHex(actor)))) })
     if (r.ok) state = r.state
     return { code: r.ok ? 'accepted' : refusal(r.code, r.detail), root: state.tables.slice('cas:sha256-'.length) }
   })

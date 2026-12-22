@@ -121,8 +121,8 @@ export const tx = {
   self: fromContext('ctxProgramRef'), imports: fromContext('ctxImports'), statements: fromContext('ctxStatements'), acts: fromContext('ctxActs'),
   /** The accounts the transition touches; the first are those withdrawn from, so `Withdrawal: i` judges `tx.accounts.at(i)`. */
   accounts: fromContext('ctxAccounts'),
-  /** Whether the log's authority gives `principal` the role. */
-  hasRole: (principal: Term, role: string) => new Term(Bool, s => ({ tag: 'ctxHasCap', principalE: principal.emit(s), capTagE: label(role).emit(s) })),
+  /** Whether `principal` signed the transition, or a statement it names, and has the role on the log now. False for a role the binding does not name. */
+  hasRole: (principal: Term, role: Term | string) => new Term(Bool, s => ({ tag: 'ctxHasCap', principalE: principal.emit(s), capTagE: (typeof role === 'string' ? label(role) : role).emit(s) })),
 } as const
 
 export const signedBy = (principal: Term) => tx.signers.contains(principal)

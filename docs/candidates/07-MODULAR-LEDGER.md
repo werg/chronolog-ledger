@@ -16,7 +16,7 @@
 | Privacy | public or a key group | disclosure through imports of single objects; hiding proofs |
 | Predicates | CRL in the pinned interpreter | further interpreters as registry entries |
 | Computation evidence | replay, checkpoint, step witness | a real proof backend |
-| Authority | the binding's `caps` | Chronolog grants through `ctx.can` (ask 5) |
+| Authority | roles by name, answered from Chronolog grants through `ctx.can` | capabilities a log declares, such as `escrow.arbiter` (ask 5) |
 
 ### Modules
 
@@ -30,6 +30,7 @@ Each module is a set of CRL predicates, intent builders, queries and Lean obliga
 | `escrow` | a sale under a signed agreement, with an optional arbiter | built |
 | `vesting` | cliff, linear release, cancellation, time locks | built |
 | `treasury` | joint accounts and boards by weight, which may hold capabilities; they act on signatures or on approvals of one exact transition signed apart; motions that hold money until enough members consent | built |
+| `office` | a treasury held by a role on the log instead of by named people: whoever has the role when the transition is made | built |
 | `offers` | swaps, offers, orders filled in parts | built |
 | `review`, `wallet` | what an intent gives, to whom, takes, locks and permits for one person; a key that signs only what its person approved after seeing it | built; `examples/page-demo` shows it |
 | `bridge` | vaults: an asset of one ledger used on another, such as a private L2, and brought back; a vault names the committee it believes and a limit, and pays out from the last signed state when the other ledger goes silent | built; a new committee needs a new vault |
