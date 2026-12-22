@@ -1,7 +1,7 @@
 import {
   compareBytes, equalBytes, freshObjectId, principalId, sigPayload, signMLDSA65Sync, statementDigest, txId,
   type Capability, type CapabilityUse, type IntentBody, type ObjectRef, type OwnershipGuard, type PredicateTarget, type ResourceDescriptor,
-  type ResourceEntry, type SignedStatement, type StatementCore, type TransitionIntent,
+  type ResourceEntry, type SignedStatement, type StatementCore, type TransitionIntent, type Withdrawal,
 } from '@chronolog-ledger/core'
 import { encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
 
@@ -15,6 +15,8 @@ export interface NewOutput {
   capability?: Capability | null
   /** The consumed object this output continues; a fresh object otherwise. */
   successorOf?: ObjectRef
+  /** Pay into the owner's accounts instead of making an object. */
+  toAccount?: boolean
   /** The guarded input this output settles. */
   allocatedTo?: ObjectRef
   /** For an output whose predicate runs when it is created. */
@@ -25,9 +27,12 @@ export interface Delta { entry: ResourceEntry; direction: 'mint' | 'burn'; capab
 export type NamedUse =
   | { capability: ObjectRef; spend: ObjectRef; resourceId: Uint8Array }
   | { capability: ObjectRef; act: ObjectRef; amount: bigint }
+  /** Take `resourceId` out of `withdraw`'s account. */
+  | { capability: ObjectRef; withdraw: Uint8Array; resourceId: Uint8Array }
 export interface IntentPlan {
   signers: readonly Uint8Array[]
   inputs?: readonly Guarded[]
+  withdrawals?: readonly Withdrawal[]
   refs?: readonly ObjectRef[]
   statements?: readonly SignedStatement[]
   uses?: readonly NamedUse[]
@@ -57,6 +62,7 @@ export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
     if (i < 0) throw new TypeError('intent: not an input')
     return i
   }
+  const withdrawals = [...(plan.withdrawals ?? [])].sort((a, b) => compareBytes(a.principalId, b.principalId) || compareBytes(a.resourceId, b.resourceId))
   const outputs = plan.outputs ?? [], deltas = plan.deltas ?? []
   const redeemersByTarget: IntentBody['redeemersByTarget'] = []
   const redeem = (kind: PredicateTarget['kind'], index: number, x: { redeemer?: Uint8Array; fuel?: bigint }) => {
@@ -66,16 +72,18 @@ export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
   outputs.forEach((x, i) => redeem('output', i, x))
   deltas.forEach((x, i) => redeem('resourceDelta', i, x))
   return {
-    ...ledger, requiredSigners: [...plan.signers].sort(compareBytes), consumedInputs: inputs.map(x => ref(x.object)),
+    ...ledger, requiredSigners: [...plan.signers].sort(compareBytes), consumedInputs: inputs.map(x => ref(x.object)), withdrawals,
     readOnlyRefs: [...(plan.refs ?? []).map(r => ({ kind: 'object' as const, objectRef: ref(r) })),
       ...(plan.statements ?? []).map(s => ({ kind: 'statement' as const, digest: statementDigest(s.core) }))],
     capabilityUses: (plan.uses ?? []).map((u): CapabilityUse => ({ capRef: ref(u.capability), use: 'spend' in u
       ? { kind: 'spend', inputIndex: inputIndex(u.spend), resourceId: u.resourceId }
+      : 'withdraw' in u ? { kind: 'withdraw',
+        withdrawalIndex: withdrawals.findIndex(w => equalBytes(w.principalId, u.withdraw) && equalBytes(w.resourceId, u.resourceId)) }
       : { kind: 'act', target: { kind: 'input', index: inputIndex(u.act) }, amount: u.amount } })),
     revocations: (plan.revoke ?? []).map(r => r.objectId).sort(compareBytes),
     programs: (plan.programs ?? []).map(encodeProgram), definitions: [...(plan.definitions ?? [])],
     proposedOutputs: outputs.map(o => ({
-      identity: o.successorOf ? { kind: 'successor', inputIndex: inputIndex(o.successorOf) } : { kind: 'fresh' },
+      identity: o.successorOf ? { kind: 'successor', inputIndex: inputIndex(o.successorOf) } : { kind: o.toAccount ? 'account' : 'fresh' },
       ownership: o.ownership, resources: [...(o.resources ?? [])].sort((a, b) => compareBytes(a.resourceId, b.resourceId)),
       datum: o.datum ?? NO_DATUM, capability: o.capability ?? null, allocatedTo: o.allocatedTo ? inputIndex(o.allocatedTo) : null })),
     resourceDeltas: deltas.map(d => ({ entry: d.entry, direction: d.direction, authorizingCapRef: d.capability && ref(d.capability) })),

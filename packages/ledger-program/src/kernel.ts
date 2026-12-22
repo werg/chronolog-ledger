@@ -8,6 +8,7 @@ import {
   decodeProgram, encodeTransitionContext, MAX_DATUM_BYTES, MAX_TX_DELTAS, MAX_TX_EXPORTS, MAX_TX_INPUTS, MAX_TX_OUTPUTS, MAX_TX_REFS,
   MAX_TX_SIGNERS, MAX_TX_STATEMENTS, programRef, runProgram, type Program, type TransitionContext,
 } from '@chronolog-ledger/crl-ref'
+import { checkAccountShapes, isPayment, MAX_TX_WITHDRAWALS, settleAccounts } from './accounts.js'
 import { authorize, checkCapabilityOutputs, checkCapabilityShape, Grants } from './capabilities.js'
 import { checkConservation, checkDescriptor } from './conservation.js'
 import { encode, guardCodec, refKey, Rejection, requireRule, sameRef, strictlySorted } from './rules.js'
@@ -73,30 +74,34 @@ export function readObject(state: LedgerState, ref: ObjectRef, consuming: boolea
   return o
 }
 
-function resolveDatum(value: CborVal, refs: readonly ObjectRef[]): CborVal {
+function resolveDatum(value: CborVal, refs: readonly (ObjectRef | null)[]): CborVal {
   if (value.tag === 'array') return array(value.items.map(x => resolveDatum(x, refs)))
   if (value.tag !== 'map') return value
   const kind = value.entries.find(([k]) => k.tag === 'text' && k.value === 'kind')?.[1]
   if (kind?.tag === 'text' && kind.value === 'outputOrdinal') {
     const index = asRecord(value).index
     requireRule(value.entries.length === 2 && index?.tag === 'uint' && index.value < BigInt(refs.length), 'intent:malformed_inputs')
-    return toCbor({ kind: 'existing', objectRef: refs[Number(index.value)]! })
+    const objectRef = refs[Number(index.value)]
+    requireRule(objectRef, 'intent:malformed_inputs')
+    return toCbor({ kind: 'existing', objectRef })
   }
   return { tag: 'map', entries: value.entries.map(([k, v]) => [resolveDatum(k, refs), resolveDatum(v, refs)]) }
 }
+/** The outputs as objects. A payment into accounts is shown to predicates like a fresh object, but no object is kept of it. */
 export function materializeOutputs(body: IntentBody, id = txId(body)): VersionedObject[] {
   const used = new Set<number>()
   const refs = body.proposedOutputs.map(({ identity }, j): ObjectRef => {
-    if (identity.kind === 'fresh') return { objectId: freshObjectId(id, j), version: 0n }
+    if (identity.kind !== 'successor') return { objectId: freshObjectId(id, j), version: 0n }
     const r = body.consumedInputs[identity.inputIndex]
     requireRule(r && !used.has(identity.inputIndex), 'intent:malformed_inputs')
     used.add(identity.inputIndex)
     requireRule(r.version < U64_MAX, 'object:version_overflow')
     return { objectId: r.objectId, version: r.version + 1n }
   })
+  const named = refs.map((r, j) => isPayment(body.proposedOutputs[j]!) ? null : r)
   return body.proposedOutputs.map((o, j) => ({
     ...refs[j]!, domainId: body.domainId, ownership: o.ownership, resources: o.resources, capability: o.capability,
-    datum: encodeLedgerCbor(resolveDatum(decodeLedgerCbor(o.datum), refs)),
+    datum: encodeLedgerCbor(resolveDatum(decodeLedgerCbor(o.datum), named)),
     provenance: { originLogId: body.logId, originDomainId: body.domainId, createdTxId: id },
   }))
 }
@@ -114,7 +119,7 @@ function syntax(state: LedgerState, intent: TransitionIntent, ctx: BatchContext)
     (lim.validUntilMs === null || ctx.effectiveTimeMs <= lim.validUntilMs), 'bounds:invalid_window')
   const datumLimit = Math.min(lim.maxDatumBytes, MAX_DATUM_BYTES)
   const count = (kind: string) => b.readOnlyRefs.filter(r => r.kind === kind).length
-  requireRule(b.consumedInputs.length <= MAX_TX_INPUTS && b.readOnlyRefs.length <= MAX_TX_REFS && b.resourceDeltas.length <= MAX_TX_DELTAS &&
+  requireRule(b.consumedInputs.length <= MAX_TX_INPUTS && b.withdrawals.length <= MAX_TX_WITHDRAWALS && b.readOnlyRefs.length <= MAX_TX_REFS && b.resourceDeltas.length <= MAX_TX_DELTAS &&
     b.proposedOutputs.length <= Math.min(MAX_TX_OUTPUTS, lim.maxOutputs) && b.requiredSigners.length <= MAX_TX_SIGNERS &&
     count('certified-export') <= MAX_TX_EXPORTS && count('statement') <= MAX_TX_STATEMENTS && b.capabilityUses.length <= MAX_TX_USES && b.revocations.length <= MAX_TX_REVOCATIONS &&
     b.definitions.length <= MAX_TX_DEFINITIONS && b.programs.length <= MAX_TX_PROGRAMS &&
@@ -125,6 +130,7 @@ function syntax(state: LedgerState, intent: TransitionIntent, ctx: BatchContext)
     b.requiredSigners.length === intent.signatures.length && strictlySorted(b.consumedInputs.map(r => r.objectId)) &&
     b.readOnlyRefs.every((r, i, all) => r.kind !== 'statement' || !all.some((x, j) => j < i && x.kind === 'statement' && equalBytes(x.digest, r.digest))),
   'intent:malformed_inputs')
+  checkAccountShapes(b)
   for (const o of b.proposedOutputs) {
     requireRule(o.ownership.kind !== 'sharedByPredicate' || o.ownership.domainId === b.domainId, 'intent:wrong_domain')
     if (!o.capability) continue
@@ -218,17 +224,19 @@ function consumption(b: IntentBody, id: Bytes32, input: VersionedObject, index: 
   const objectId = toHex(input.objectId), version = input.version.toString()
   const payload: EffectValue = {
     txId: toHex(id), objectId, version, predicate: toHex(guardProgram(input)!), datum: toHex(input.datum), redeemer: toHex(redeemer),
-    outputs: outputs.filter((_, j) => b.proposedOutputs[j]!.allocatedTo === index).map(o => ({
-      objectId: toHex(o.objectId), version: o.version.toString(),
+    outputs: outputs.flatMap((o, j) => b.proposedOutputs[j]!.allocatedTo !== index ? [] : [{
+      // A payment into an account left no object
+      ...(isPayment(b.proposedOutputs[j]!) ? { objectId: '', version: '' } : { objectId: toHex(o.objectId), version: o.version.toString() }),
       owner: o.ownership.kind === 'ownedByPrincipal' ? toHex(o.ownership.principalId) : '',
       resources: o.resources.map(r => ({ resourceId: toHex(r.resourceId), quantity: quantity(r).toString(), units: isUnits(r) ? r.units.map(toHex) : [] })),
-    })),
+    }]),
   }
   return { id: ctx.effectId(consumptionSlot(input)), topic: CONSUMED_TOPIC, payload }
 }
 
 export type TransitionResult =
   | { ok: false; code: string; stage: number; state: LedgerState; fuelUsed: bigint }
+  /** `outputs` follow the intent's; those paid into accounts are not objects of the ledger. */
   | { ok: true; state: LedgerState; txId: Bytes32; outputs: VersionedObject[]; effects: EffectIntention[]; fuelUsed: bigint }
 
 /** Pure six-stage transition. Host faults always escape the rejection path. */
@@ -273,6 +281,7 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
     const acts = authorize(b, inputs, refs, outputs, grants, ctx.effectiveTimeMs)
     stage = 4
     const conserved = checkConservation(state, b, inputs, definitions)
+    const balances = settleAccounts(state, b)
     checkCapabilityOutputs(b, inputs, refs, outputs, grants, ctx.effectiveTimeMs)
     stage = 5
     const required = requiredPredicates(b, inputs, r => definitions(r)?.policyPredicateRef?.[1] ?? null)
@@ -306,7 +315,8 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
       next.objects.delete(toHex(o.objectId))
       next.consumed.set(refKey(o), { txId: id, factId: ctx.factId, authorTimeMs: ctx.effectiveTimeMs })
     }
-    for (const o of outputs) next.objects.set(toHex(o.objectId), o)
+    outputs.forEach((o, j) => { if (!isPayment(b.proposedOutputs[j]!)) next.objects.set(toHex(o.objectId), o) })
+    for (const [k, a] of balances) if (a.balance > 0n) next.accounts.set(k, a); else next.accounts.delete(k)
     for (const [ref, p] of published) next.programs.set(ref, p)
     for (const d of b.definitions) next.definitions.set(toHex(d.resourceId), d)
     for (const [k, s] of conserved.supply) next.supply.set(k, s)

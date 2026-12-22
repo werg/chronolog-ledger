@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { encodeLedgerCbor, sha256, toCbor, toHex, utf8, type ResourceEntry } from '@chronolog-ledger/core'
 import { programRef, UnitTy, type Program } from '@chronolog-ledger/crl-ref'
-import { ESCROW_REF, type IntentPlan } from '@chronolog-ledger/kit'
+import { ESCROW_REF, pay, type IntentPlan } from '@chronolog-ledger/kit'
 import { capability, owned, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
-import { executeTransition, ledgerStateRoot, MissingTableNode, type BatchContext, type LedgerState } from '@chronolog-ledger/ledger-program'
+import { accountKey, executeTransition, ledgerStateRoot, MissingTableNode, type BatchContext, type LedgerState } from '@chronolog-ledger/ledger-program'
 import {
   CRL_INTERPRETER_SHA256, CrlWasmInterpreter, decodeLedgerWitness, encodeLedgerWitness, generateTransitionWitness, openWitness,
   verifyStep, witnessReads, witnessStateDigest, type LedgerPreState,
@@ -79,6 +79,19 @@ describe('stateless ledger verification', () => {
     expect(paid('Release')).toEqual([['ledger.consumed', [toHex(seller.principalId)]]])
     l.now = 600n
     expect(paid('Refund')).toEqual([['ledger.consumed', [toHex(buyer.principalId)]]])
+  })
+
+  it('replays a payment between accounts from a witness, and proves one balance or its absence alone', () => {
+    const payer = testSigner('payer'), payee = testSigner('payee'), ku = new TestLedger([payer]).descriptor(payer, 'ku')
+    const l = new TestLedger([payer, payee], { resources: [ku], accounts: [{ principalId: payer.principalId, resourceId: ku.resourceId, amount: 50n }] })
+    const send = (amount: bigint) => pay({ from: payer.principalId, to: payee.principalId, resourceId: ku.resourceId, amount })
+    step(l, send(20n))
+    expect(compareStep(l, send(31n))).toMatchObject({ ok: false, code: 'account:insufficient', stage: 4 })
+    const key = accountKey(payee.principalId, ku.resourceId), none = accountKey(payee.principalId, zero)
+    const w = witnessReads(l.state, t => { t.accounts.get(key); t.accounts.get(none) })
+    const opened = openWitness(preOf(l.state), decodeLedgerWitness(encodeLedgerWitness(w)))
+    expect(opened.accounts.get(key)).toEqual({ balance: 20n })
+    expect(opened.accounts.get(none)).toBeUndefined()
   })
 
   it('runs a mint policy from the witness, which holds the program as an entry of the tables', () => {

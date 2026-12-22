@@ -5,8 +5,8 @@ import {
   asRecord, decodeLedgerCbor, encodeLedgerCbor, expectTag, record, sha256, toCbor, toHex, U256_MAX, U64_MAX,
 } from '@chronolog-ledger/core'
 import { evalProgram, staticMaxSteps, Bool, recordTy, variantTy, U64Ty, type Expr } from '@chronolog-ledger/crl-ref'
-import { escrow, type IntentPlan } from '@chronolog-ledger/kit'
-import { capability, owned } from '@chronolog-ledger/kit/testing'
+import { capture, credit, escrow, hold, placeHold, releaseExpired, type IntentPlan } from '@chronolog-ledger/kit'
+import { capability, owned, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
 import {
   assertFloatFreeWasm, CRL_INTERPRETER_SHA256, CrlWasmInterpreter, encodeCrlProgram, encodeCrlRequest, encodeTransitionContext,
   loadDefaultCrlInterpreter, type WasmEvaluation,
@@ -180,6 +180,20 @@ describe('Phase 3 interpreter', () => {
     const settled = cases[2]!, exact = reference(settled).fuelUsed
     for (const limit of [0n, exact - 1n, exact]) cases.push({ ...settled, limit })
     expect(checkParity(cases).map(r => r.ok ? 'accept' : r.code)).toEqual([...expected, 'fuel:exhausted', 'fuel:exhausted', 'accept'])
+  })
+
+  it('matches Lean and TypeScript for holds paid into accounts', () => {
+    const payer = testSigner('payer'), payee = testSigner('payee'), probe = new TestLedger([payer, payee]), ku = probe.descriptor(payer, 'ku')
+    const l = new TestLedger([payer, payee], { programs: [hold], resources: [ku], accounts: [{ principalId: payer.principalId, resourceId: ku.resourceId, amount: 50n }] })
+    const terms = { payer: payer.principalId, payee: payee.principalId, expiresMs: 2000n }
+    const [box] = l.apply(placeHold({ from: payer.principalId, to: payee.principalId, resourceId: ku.resourceId, amount: 30n, expiresMs: 2000n }))
+    const taken = capture(box!, terms, 20n), back = releaseExpired(box!, terms, payee.principalId)
+    const kept: IntentPlan = { ...back, outputs: [{ ...credit(payee.principalId, ...box!.resources), allocatedTo: box! }] }
+    const cases = [...invocations(l, taken), ...invocations(l, { ...taken, signers: [payer.principalId] })]
+    l.now = 2000n
+    cases.push(...invocations(l, taken), ...invocations(l, back), ...invocations(l, kept))
+    expect(checkParity(cases).map(r => r.ok ? 'accept' : r.code)).toEqual(
+      ['accept', 'predicate:rejected(1102)', 'predicate:rejected(1103)', 'accept', 'predicate:rejected(1103)'])
   })
 
   it('matches checked arithmetic options, wide products, SHA blocks and canonical datum decoding', () => {

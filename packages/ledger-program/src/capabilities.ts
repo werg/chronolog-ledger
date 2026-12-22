@@ -75,7 +75,8 @@ export function checkCapabilityShape(c: Capability): void {
 const guarded = (o: VersionedObject) => o.ownership.kind === 'ownedByPredicate' || o.ownership.kind === 'sharedByPredicate'
 
 /**
- * Stage 3: every input is spent by its owner's signature, its predicate (stage 5) or named uses of
+ * Stage 3: every withdrawal has its account owner's signature or a named use of a SpendCap. Every
+ * input is spent by its owner's signature, its predicate (stage 5) or named uses of
  * SpendCaps; every mint and burn names its capability. Revokes, charges `grants` and returns the
  * acts predicates see. A capability is held by a signer who owns it, or by the predicate that guards
  * it when the transition consumes it.
@@ -97,17 +98,20 @@ export function authorize(b: IntentBody, inputs: readonly VersionedObject[], ref
     requireRule(o.resources.length > 0 && !o.capability, 'auth:missing_owner_signature')
     for (const r of o.resources) needed.set(i + '/' + toHex(r.resourceId), quantity(r))
   })
+  b.withdrawals.forEach((w, i) => { if (!signs(w.principalId)) needed.set('account/' + i, w.amount) })
   for (const { capRef, use } of b.capabilityUses) {
     const cap = find(capRef), s = cap.capability.spec
-    if (use.kind === 'spend') {
-      const key = use.inputIndex + '/' + toHex(use.resourceId), amount = needed.get(key)
+    if (use.kind !== 'act') {
+      const key = use.kind === 'spend' ? use.inputIndex + '/' + toHex(use.resourceId) : 'account/' + use.withdrawalIndex, amount = needed.get(key)
       requireRule(amount !== undefined, 'capability:unneeded_use')
-      const owner = inputs[use.inputIndex]!.ownership
+      const taken = use.kind === 'withdraw' ? b.withdrawals[use.withdrawalIndex]! : null
+      const owner = taken ? { kind: 'ownedByPrincipal' as const, principalId: taken.principalId } : inputs[(use as { inputIndex: number }).inputIndex]!.ownership
+      const resource = taken ? taken.resourceId : (use as { resourceId: Uint8Array }).resourceId
       requireRule(s.kind === 'SpendCap' && owner.kind === 'ownedByPrincipal' && equalBytes(s.grantor, owner.principalId) &&
-        contains(s.resourceIds, use.resourceId), 'capability:scope_violation')
+        contains(s.resourceIds, resource), 'capability:scope_violation')
       const to = s.allowedRecipients
-      requireRule(!to || (!b.resourceDeltas.some(d => equalBytes(d.entry.resourceId, use.resourceId)) &&
-        b.proposedOutputs.every(out => !out.resources.some(r => equalBytes(r.resourceId, use.resourceId)) ||
+      requireRule(!to || (!b.resourceDeltas.some(d => equalBytes(d.entry.resourceId, resource)) &&
+        b.proposedOutputs.every(out => !out.resources.some(r => equalBytes(r.resourceId, resource)) ||
           (out.ownership.kind === 'ownedByPrincipal' && (contains(to, out.ownership.principalId) || equalBytes(s.grantor, out.ownership.principalId))))),
       'capability:scope_violation')
       exercise(cap, amount)

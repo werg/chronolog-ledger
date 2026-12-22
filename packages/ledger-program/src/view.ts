@@ -48,7 +48,7 @@ const objectView = (o: VersionedObject): Val => decodeVal(ObjectView, record({ .
   createdTxId: o.provenance.createdTxId, originDomainIdHash: hashText(o.provenance.originDomainId), originLogId: o.provenance.originLogId }) }))
 const outputView = (o: VersionedObject, p: ProposedObject): Val => decodeVal(OutputView, record({ ...common(o),
   allocatedTo: toCbor(some(p.allocatedTo)),
-  identity: toCbor(p.identity.kind === 'fresh' ? ['Fresh', { _unit: true }] : ['Successor', p.identity.inputIndex]) }))
+  identity: toCbor(p.identity.kind === 'successor' ? ['Successor', p.identity.inputIndex] : ['Fresh', { _unit: true }]) }))
 
 /** The context one predicate invocation runs on. A datum or redeemer that is not of the program's types is refused. */
 export function predicateContext(t: Checked, target: PredicateTarget, program: Program, redeemer: Uint8Array): TransitionContext {

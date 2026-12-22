@@ -1,20 +1,22 @@
 import {
   decodeLedgerCbor, decodeVersionedObject, fixedBytes, isUnits, quantity, toHex,
-  type Bytes32, type ResourceDescriptor, type VersionedObject,
+  type Bytes32, type ResourceDescriptor, type ResourceEntry, type VersionedObject, type Withdrawal,
 } from '@chronolog-ledger/core'
 import { MAX_DATUM_BYTES, programRef, type Program } from '@chronolog-ledger/crl-ref'
+import { accountKey } from './accounts.js'
 import { checkCapabilityShape, rootRevoker } from './capabilities.js'
 import { checkDescriptor, checkEntries, unitKey } from './conservation.js'
 import { requireRule, sum } from './rules.js'
 import { emptyState, EMPTY_TABLES_ROOT, LedgerState, objectBytes, type LedgerStateJson, type LedgerTablesBackend } from './state.js'
 
-/** What a ledger starts from: the predicates it may run, resource definitions and objects. All optional. */
+/** What a ledger starts from: the predicates it may run, resource definitions, objects and account balances. All optional. */
 export interface LedgerGenesis {
   logId: Bytes32
   domainId: string
   programs?: readonly Program[]
   resources?: readonly ResourceDescriptor[]
   objects?: readonly VersionedObject[]
+  accounts?: readonly Withdrawal[]
 }
 
 /**
@@ -32,6 +34,19 @@ export function genesisState(genesis: LedgerGenesis): LedgerStateJson {
     state.definitions.set(id, d)
     state.supply.set(id, { resourceId: d.resourceId, totalMinted: 0n, totalBurned: 0n, circulating: 0n })
   }
+  function supplied(r: ResourceEntry) {
+    const id = toHex(r.resourceId), s = state.supply.get(id)!, max = state.definitions.get(id)!.maxSupply
+    s.circulating = s.totalMinted = sum(s.circulating, quantity(r))
+    requireRule(max === null || s.circulating <= max, 'conservation:cap_exceeded')
+    state.supply.set(id, s)
+  }
+  for (const { principalId, resourceId, amount } of genesis.accounts ?? []) {
+    const key = accountKey(fixedBytes(principalId), fixedBytes(resourceId)), entry: ResourceEntry = { resourceId, amount }
+    requireRule(!state.accounts.has(key), 'account:malformed')
+    checkEntries([entry], id => state.definitions.get(id))
+    supplied(entry)
+    state.accounts.set(key, { balance: amount })
+  }
   for (const o of genesis.objects ?? []) {
     const key = toHex(o.objectId), g = o.ownership
     requireRule(o.domainId === genesis.domainId && !state.objects.has(key) && o.version === 0n &&
@@ -47,10 +62,7 @@ export function genesisState(genesis: LedgerGenesis): LedgerStateJson {
     }
     checkEntries(o.resources, id => state.definitions.get(id))
     for (const r of o.resources) {
-      const id = toHex(r.resourceId), s = state.supply.get(id)!, max = state.definitions.get(id)!.maxSupply
-      s.circulating = s.totalMinted = sum(s.circulating, quantity(r))
-      requireRule(max === null || s.circulating <= max, 'conservation:cap_exceeded')
-      state.supply.set(id, s)
+      supplied(r)
       if (isUnits(r)) for (const u of r.units) {
         requireRule(!state.units.has(unitKey(r.resourceId, u)), 'conservation:unit_already_minted')
         state.units.set(unitKey(r.resourceId, u), { mintTxId: o.provenance.createdTxId })

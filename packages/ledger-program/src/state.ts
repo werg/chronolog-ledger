@@ -1,8 +1,8 @@
 import {
-  asRecord, bytes, decodeConsumedMarker, decodeGrantRecord, decodeLedgerCbor, decodeResourceDescriptor, decodeSupplyRecord, decodeUnitMarker,
-  decodeVersionedObject, encodeGrantRecord, encodeLedgerCbor, encodeResourceDescriptor, encodeSupplyRecord, encodeVersionedObject, expectTag,
+  asRecord, bytes, decodeAccountRecord, decodeConsumedMarker, decodeGrantRecord, decodeLedgerCbor, decodeResourceDescriptor, decodeSupplyRecord, decodeUnitMarker,
+  decodeVersionedObject, encodeAccountRecord, encodeGrantRecord, encodeLedgerCbor, encodeResourceDescriptor, encodeSupplyRecord, encodeVersionedObject, expectTag,
   fixedBytes, fromHex, toCbor, toHex,
-  type Bytes32, type CborVal, type ConsumedMarker, type GrantRecord, type ResourceDescriptor, type SupplyRecord, type UnitMarker, type VersionedObject,
+  type AccountRecord, type Bytes32, type CborVal, type ConsumedMarker, type GrantRecord, type ResourceDescriptor, type SupplyRecord, type UnitMarker, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { decodeProgram, encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
 
@@ -30,11 +30,11 @@ export const TABLES_DOMAIN = 'chronolog-ledger/tables/v1'
 /** The empty tables tree's root (pinned by conformance/prolly-parity.test.ts against both backends). */
 export const EMPTY_TABLES_ROOT = 'cas:sha256-c8d2a2faffac41f71f26c294b42fd997ce116a1c15dc9bcbf768baf30e05b840'
 /**
- * `objects`, `consumed`, `definitions` and `supply` hold value; `units` every non-fungible unit ever
+ * `objects`, `accounts`, `consumed`, `definitions` and `supply` hold value; `units` every non-fungible unit ever
  * minted; `grants` what is left of every capability ever issued; `programs` the predicates this ledger may run, by ref; `intentions` the effects accepted
  * transitions wrote, by Chronolog effect id, which `chronolog/effects` checks releases against.
  */
-export type TableName = 'objects' | 'consumed' | 'definitions' | 'supply' | 'units' | 'grants' | 'programs' | 'consumed-exports' |
+export type TableName = 'objects' | 'accounts' | 'consumed' | 'definitions' | 'supply' | 'units' | 'grants' | 'programs' | 'consumed-exports' |
   'requests' | 'receipts' | 'intentions'
 export const tableKey = (table: TableName, keyHex: string) => table + '/' + keyHex
 
@@ -126,10 +126,10 @@ export class LedgerTable<T> {
     this.cache.delete(key)
     return true
   }
-  /** The table's keys (lowercase hex), sorted. */
-  keys(): string[] {
+  /** The table's keys (lowercase hex) that start with `start`, sorted. */
+  keys(start = ''): string[] {
     const prefix = tableKey(this.name, '')
-    return this.view().keys(prefix).map(k => k.slice(prefix.length))
+    return this.view().keys(prefix + start).map(k => k.slice(prefix.length))
   }
   /** Bytes as stored: the canonical CBOR of the table value. */
   bytes(key: string): Uint8Array | undefined {
@@ -168,6 +168,8 @@ const decodeIntention = (b: Uint8Array): EffectIntention => {
 export class LedgerState {
   private view: TablesView
   readonly objects: LedgerTable<VersionedObject>
+  /** By principal and resource (`accountKey`). */
+  readonly accounts: LedgerTable<AccountRecord>
   readonly consumed: LedgerTable<ConsumedMarker>
   readonly definitions: LedgerTable<ResourceDescriptor>
   readonly supply: LedgerTable<SupplyRecord>
@@ -187,6 +189,7 @@ export class LedgerState {
     this.view = new TablesView(backend, json.tables, new Map(Object.entries(json.pending ?? {})))
     const view = () => this.view
     this.objects = new LedgerTable(view, 'objects', b => decodeVersionedObject(b), objectBytes)
+    this.accounts = new LedgerTable(view, 'accounts', b => decodeAccountRecord(b), a => encodeLedgerCbor(encodeAccountRecord(a)))
     this.consumed = new LedgerTable(view, 'consumed', b => decodeConsumedMarker(b), encode)
     this.definitions = new LedgerTable(view, 'definitions', b => decodeResourceDescriptor(b), descriptorBytes)
     this.supply = new LedgerTable(view, 'supply', b => decodeSupplyRecord(b), supplyBytes)

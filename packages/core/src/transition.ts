@@ -86,7 +86,8 @@ export interface VersionedObject {
   provenance: { originLogId: Bytes32; originDomainId: string; createdTxId: Bytes32 }
 }
 
-export type ProposedIdentity = { kind: 'fresh' } | { kind: 'successor'; inputIndex: number }
+/** A new object, the next version of a consumed one, or value paid into its owner's accounts: no object then. */
+export type ProposedIdentity = { kind: 'fresh' } | { kind: 'successor'; inputIndex: number } | { kind: 'account' }
 export interface ProposedObject {
   identity: ProposedIdentity
   ownership: OwnershipGuard
@@ -112,7 +113,10 @@ export interface CapabilityUse {
   use:
     | { kind: 'spend'; inputIndex: number; resourceId: Bytes32 }
     | { kind: 'act'; target: PredicateTarget; amount: U256 }
+    | { kind: 'withdraw'; withdrawalIndex: number }
 }
+/** Value taken out of a principal's account of a fungible resource. What is paid in is an output (`ProposedIdentity`). */
+export interface Withdrawal { principalId: Bytes32; resourceId: Bytes32; amount: U256 }
 export interface ResourceDelta {
   entry: ResourceEntry
   direction: 'mint' | 'burn'
@@ -127,6 +131,8 @@ export interface IntentBody {
   authorityCutMs: U64
   requiredSigners: Bytes32[]
   consumedInputs: ObjectRef[]
+  /** Sorted by principal, then resource; one for each account. */
+  withdrawals: Withdrawal[]
   readOnlyRefs: ReadOnlyRef[]
   capabilityUses: CapabilityUse[]
   /** Capabilities (object ids) revoked from this transition on, with everything delegated under them. */
@@ -181,6 +187,8 @@ export interface GrantRecord {
   period: U64
   usedInPeriod: U256
 }
+/** What a principal has of one fungible resource outside objects. An empty account has no record. */
+export interface AccountRecord { balance: U256 }
 /** A unit that was ever minted. The record outlives a burn, so the unit can never be minted again. */
 export interface UnitMarker { mintTxId: Bytes32 }
 
@@ -246,6 +254,7 @@ export const encodeSupplyRecord = (s: SupplyRecord): CborVal => toCbor({ resourc
   totalMinted: wireAmount(s.totalMinted), totalBurned: wireAmount(s.totalBurned), circulating: wireAmount(s.circulating) })
 export const encodeGrantRecord = (g: GrantRecord): CborVal => toCbor({ limits: wireLimits(g.limits), lineage: wireIds(g.lineage),
   revoker: wireId(g.revoker), revoked: g.revoked, used: wireAmount(g.used), period: checkedUint(g.period), usedInPeriod: wireAmount(g.usedInPeriod) })
+export const encodeAccountRecord = (a: AccountRecord): CborVal => toCbor({ balance: wireAmount(a.balance) })
 export const encodeCapability = (c: Capability): CborVal => toCbor(wireCapability(c))
 export const encodeVersionedObject = (o: VersionedObject): CborVal => toCbor({
   ...wireRef(o), domainId: o.domainId, ...wireContent(o),
@@ -257,15 +266,17 @@ export function encodeIntentBody(b: IntentBody): CborVal {
   return toCbor({
     logId: fixedBytes(b.logId), domainId: b.domainId, authorityCutMs: checkedUint(b.authorityCutMs),
     requiredSigners: wireIds(b.requiredSigners), consumedInputs: b.consumedInputs.map(wireRef),
+    withdrawals: b.withdrawals.map(w => ({ principalId: fixedBytes(w.principalId), resourceId: fixedBytes(w.resourceId), amount: wireAmount(w.amount) })),
     readOnlyRefs: b.readOnlyRefs.map(r => r.kind === 'object' ? { kind: r.kind, objectRef: wireRef(r.objectRef) }
       : r.kind === 'statement' ? { kind: r.kind, digest: fixedBytes(r.digest) }
       : { kind: r.kind, certifiedExportId: fixedBytes(r.certifiedExportId) }),
     capabilityUses: b.capabilityUses.map(({ capRef, use }) => ({ capRef: wireRef(capRef), use: use.kind === 'spend'
       ? { kind: use.kind, inputIndex: checkIndex(use.inputIndex), resourceId: fixedBytes(use.resourceId) }
+      : use.kind === 'withdraw' ? { kind: use.kind, withdrawalIndex: checkIndex(use.withdrawalIndex) }
       : { kind: use.kind, target: wireTarget(use.target), amount: wireAmount(use.amount) } })),
     revocations: wireIds(b.revocations), programs: b.programs, definitions: b.definitions.map(wireDescriptor),
     proposedOutputs: b.proposedOutputs.map(o => ({ ...wireContent(o),
-      identity: o.identity.kind === 'fresh' ? { kind: 'fresh' } : { kind: 'successor', inputIndex: checkIndex(o.identity.inputIndex) },
+      identity: o.identity.kind === 'successor' ? { kind: 'successor', inputIndex: checkIndex(o.identity.inputIndex) } : { kind: o.identity.kind },
       allocatedTo: o.allocatedTo === null ? null : checkIndex(o.allocatedTo) })),
     resourceDeltas: b.resourceDeltas.map(d => ({ entry: wireEntry(d.entry), direction: d.direction,
       authorizingCapRef: d.authorizingCapRef && wireRef(d.authorizingCapRef) })),
@@ -324,6 +335,7 @@ const readDescriptor = fields<ResourceDescriptor>({
 const readBody = fields<IntentBody>({
   logId: digest, domainId: str, authorityCutMs: u64, commandId: nullable(digest),
   requiredSigners: list(digest), consumedInputs: list(readRef),
+  withdrawals: list(fields<Withdrawal>({ principalId: digest, resourceId: digest, amount })),
   readOnlyRefs: list(byKind<ReadOnlyRef>({
     object: fields({ kind: oneOf('object'), objectRef: readRef }),
     'certified-export': fields({ kind: oneOf('certified-export'), certifiedExportId: digest }),
@@ -332,10 +344,11 @@ const readBody = fields<IntentBody>({
   capabilityUses: list(fields<CapabilityUse>({ capRef: readRef, use: byKind<CapabilityUse['use']>({
     spend: fields({ kind: oneOf('spend'), inputIndex: u32, resourceId: digest }),
     act: fields({ kind: oneOf('act'), target: readTarget, amount }),
+    withdraw: fields({ kind: oneOf('withdraw'), withdrawalIndex: u32 }),
   }) })),
   revocations: list(digest), programs: list(canonical), definitions: list(readDescriptor),
   proposedOutputs: list(fields<ProposedObject>({ ...content, allocatedTo: nullable(u32), identity: byKind<ProposedIdentity>({
-    fresh: fields({ kind: oneOf('fresh') }), successor: fields({ kind: oneOf('successor'), inputIndex: u32 }),
+    fresh: fields({ kind: oneOf('fresh') }), successor: fields({ kind: oneOf('successor'), inputIndex: u32 }), account: fields({ kind: oneOf('account') }),
   }) })),
   resourceDeltas: list(fields<ResourceDelta>({ entry: readEntry, direction: oneOf('mint', 'burn'), authorizingCapRef: nullable(readRef) })),
   redeemersByTarget: list(fields<TargetedRedeemer>({ target: readTarget, redeemer: canonical, fuelLimit: u64 })),
@@ -362,4 +375,5 @@ export const decodeSupplyRecord = (v: Encoded) => readValue(v, fields<SupplyReco
 export const decodeConsumedMarker = (v: Encoded) => readValue(v, fields<ConsumedMarker>({ txId: digest, factId: digest, authorTimeMs: u64 }))
 export const decodeGrantRecord = (v: Encoded) => readValue(v, fields<GrantRecord>({ limits: readLimits, lineage: list(digest),
   revoker: nullable(digest), revoked: flag, used: amount, period: u64, usedInPeriod: amount }))
+export const decodeAccountRecord = (v: Encoded) => readValue(v, fields<AccountRecord>({ balance: amount }))
 export const decodeUnitMarker = (v: Encoded) => readValue(v, fields<UnitMarker>({ mintTxId: digest }))

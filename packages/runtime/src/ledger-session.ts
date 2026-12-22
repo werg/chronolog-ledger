@@ -330,6 +330,13 @@ export class LedgerSession {
     return cbor === null ? null : decodeVersionedObject(fromHex(cbor))
   }
 
+  /** A principal's balances as this replica has folded them (provisional), by resource id. Ids are hex. */
+  async balances(principalId: string): Promise<Map<string, bigint>> {
+    this.requireRegistered()
+    const found = await this.session.query(this.domain, 'ledger', { query: 'balances', arguments: { principalId } }) as Record<string, string>
+    return new Map(Object.entries(found).map(([resource, n]) => [resource, BigInt(n)]))
+  }
+
   /** What is left of a capability this replica has folded (provisional), by its object id (hex), or null. */
   async grant(objectId: string): Promise<GrantRecord | null> {
     this.requireRegistered()

@@ -163,6 +163,13 @@ export function createLedgerReducer(host: LedgerReducerHost) {
         case 'programs': return ledger().programs.keys()
         case 'definition': return bytes(ledger().definitions.bytes(arg('resourceId')))
         case 'grant': return bytes(ledger().grants.bytes(arg('objectId')))
+        // One balance (decimal), or all of a principal's by resource id
+        case 'balance': return (ledger().accounts.get(arg('principalId') + arg('resourceId'))?.balance ?? 0n).toString()
+        case 'balances': {
+          const l = ledger(), who = arg('principalId')
+          if (who.length !== 64) throw new TypeError('query:argument')
+          return Object.fromEntries(l.accounts.keys(who).map(k => [k.slice(64), l.accounts.get(k)!.balance.toString()]))
+        }
         case 'supply': return bytes(ledger().supply.bytes(arg('resourceId')))
         case 'receipt': return ledger().receipts.get(arg('txId')) ?? null
         default: throw new TypeError('query:unknown')

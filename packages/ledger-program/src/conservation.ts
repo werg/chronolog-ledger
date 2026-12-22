@@ -32,8 +32,8 @@ export interface Conserved { supply: Map<string, SupplyRecord>; mintedUnits: str
 export const unitKey = (resource: Uint8Array, unit: Uint8Array) => toHex(resource) + toHex(unit)
 
 /**
- * Stage 4, independent of every predicate: for each fungible resource, consumed plus minted equals
- * created plus burned; for each unit, the same with every side at most one. Supply follows the
+ * Stage 4, independent of every predicate: for each fungible resource, consumed plus withdrawn plus
+ * minted equals created (payments into accounts included) plus burned; for each unit, the same with every side at most one. Supply follows the
  * deltas and stays within the definition. No unit is ever minted twice.
  */
 export function checkConservation(state: LedgerState, b: IntentBody, inputs: readonly VersionedObject[], definitions: Definitions): Conserved {
@@ -50,6 +50,11 @@ export function checkConservation(state: LedgerState, b: IntentBody, inputs: rea
   }
   for (const o of [...inputs, ...b.proposedOutputs]) checkEntries(o.resources, definitions)
   for (const o of inputs) for (const r of o.resources) add(left, r)
+  for (const w of b.withdrawals) {
+    const taken: ResourceEntry = { resourceId: w.resourceId, amount: w.amount }
+    checkEntries([taken], definitions)
+    add(left, taken)
+  }
   for (const o of b.proposedOutputs) for (const r of o.resources) add(right, r)
   for (const d of b.definitions) supply.set(toHex(d.resourceId), { resourceId: d.resourceId, totalMinted: 0n, totalBurned: 0n, circulating: 0n })
   for (const { entry, direction } of b.resourceDeltas) {

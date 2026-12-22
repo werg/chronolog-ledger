@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { admitAs, createLogIdentity, reconcilePeerSessions } from '@chronolog/peer-session'
 import { fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
-import { ESCROW_REF, freshOutput, keySigner, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
+import { capture, deposit, ESCROW_REF, freshOutput, hold, keySigner, pay, placeHold, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
 import { capability, owned, purchase } from '@chronolog-ledger/kit/testing'
 import { createLedgerLog, LEDGER_DOMAIN, LEDGER_GAS_LIMIT, LedgerSession, transitionPayload } from './ledger-session.js'
 import { requestEffectId } from './effect-identity.js'
@@ -22,7 +22,7 @@ async function setup(predicates: 'reference' | 'wasm' = 'wasm') {
   // One key per person: the log identity signs facts and intents
   const buyer = keySigner(owner), seller = keySigner(peer)
   const p = purchase({ logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }, buyer, seller, { coins: 2 })
-  await a.bind(p.genesis, { config: a.config({ predicates }) })
+  await a.bind({ ...p.genesis, programs: [...p.genesis.programs, hold] }, { config: a.config({ predicates }) })
   await reconcilePeerSessions(a.session, b.session)
   const deal = p.agree(sha256(utf8('Purchase one desk for 100 TEST_USD.')))
   // Each signer lists what it holds, then, once the window has passed, closes it (docs/FINALITY.md)
@@ -47,7 +47,7 @@ describe('the ledger on a page log', () => {
     // The genesis reads before any transition commits it to the tree
     expect(await a.object(toHex(p.coins[0]!.objectId))).toEqual(p.coins[0])
     expect(await a.objects()).toHaveLength(2)
-    expect(await a.session.query(LEDGER_DOMAIN, 'ledger', { query: 'programs' })).toEqual([toHex(ESCROW_REF[1])])
+    expect(await a.session.query(LEDGER_DOMAIN, 'ledger', { query: 'programs' })).toContain(toHex(ESCROW_REF[1]))
     const funded = await submit(lock, 'fund-1', 200)
     expect(funded, funded.detail).toMatchObject({ outcome: 'accepted', effects: [] })
     // Provisional at once: no wait for finality
@@ -120,6 +120,27 @@ describe('the ledger on a page log', () => {
       seen.push(((await a.intention(released.effects[0]!))!.payload as { outputs: { resources: object[] }[] }).outputs.map(o => o.resources.length))
     }
     expect(seen).toEqual([[1], [1]])
+  })
+
+  it('pays between accounts and settles a hold, final on both replicas', async () => {
+    const { p, a, b, submit, sign, settle } = await setup()
+    const usd = toHex(p.usd.resourceId), [buyer, seller] = [p.buyer, p.seller].map(s => toHex(s.principalId)) as [string, string]
+    const terms = { from: p.buyer.principalId, to: p.seller.principalId, resourceId: p.usd.resourceId }
+    expect((await submit(deposit(p.coins[0]!, p.buyer.principalId), 'deposit-1', 200)).outcome).toBe('accepted')
+    // Two payments signed before either was sent
+    const plans = [pay({ ...terms, amount: 10n }), pay({ ...terms, amount: 10n })]
+    for (const [i, plan] of plans.entries()) expect((await submit(plan, 'pay-' + i, 210 + i)).outcome).toBe('accepted')
+    expect((await submit(pay({ ...terms, amount: 81n }), 'pay-9', 220)).outcome).toBe('account:insufficient')
+    const place = placeHold({ ...terms, amount: 30n, expiresMs: 100_000n }), held = freshOutput(sign(place).intent.body, 0)
+    expect((await submit(place, 'hold-1', 230)).outcome).toBe('accepted')
+    const box = (await a.object(toHex(held.objectId)))!
+    expect((await submit(capture(box, { payer: terms.from, payee: terms.to, expiresMs: 100_000n }, 25n), 'capture-1', 240)).outcome).toBe('accepted')
+    await settle()
+    for (const s of [a, b]) {
+      expect(await s.balances(buyer)).toEqual(new Map([[usd, 55n]]))
+      expect(await s.balances(seller)).toEqual(new Map([[usd, 45n]]))
+      expect((await s.readFinal()).kind).toBe('final')
+    }
   })
 
   it('takes a capability grant and its use as ordinary facts', async () => {

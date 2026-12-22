@@ -4,7 +4,7 @@ import {
   type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
-  emptyState, executeTransition, genesisState, LedgerState, type BatchContext, type LedgerGenesis, type TransitionResult,
+  accountKey, emptyState, executeTransition, genesisState, LedgerState, type BatchContext, type LedgerGenesis, type TransitionResult,
 } from '@chronolog-ledger/ledger-program'
 import { escrow, lockEscrow, settleEscrow, signEscrowAgreement, type EscrowAgreement } from './escrow.js'
 import { buildIntent, keySigner, NO_DATUM, signIntent, type IntentPlan, type LedgerRef, type Signer } from './intent.js'
@@ -59,6 +59,9 @@ export class TestLedger {
     if (!result.ok) throw new Error(result.code)
     this.state = result.state
     return result.outputs
+  }
+  balance(who: Signer, resource: { resourceId: Uint8Array }): bigint {
+    return this.state.accounts.get(accountKey(who.principalId, resource.resourceId))?.balance ?? 0n
   }
   /** The refusal code of a plan, or `accepted`. */
   outcome(plan: IntentPlan): string {

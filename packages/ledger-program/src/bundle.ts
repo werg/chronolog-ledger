@@ -1,5 +1,6 @@
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
+import { EMPTY_TABLES_ROOT } from './state.js'
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 const root = here('../../../')
@@ -46,6 +47,28 @@ export async function bundleLedgerReducer(options: BundleOptions = {}): Promise<
 import { invokeJson } from 'chronolog:wasm'
 import * as prolly from 'chronolog:prolly'
 ${cryptoImport}
+const EMPTY_TABLES = '${EMPTY_TABLES_ROOT}'
+// The canonical CBOR of an effect intention (\`intentionBytes\`): bytes, text, arrays and maps
+function readIntention(hex) {
+  let at = 0
+  const byte = () => parseInt(hex.slice(at, at += 2), 16)
+  const read = () => {
+    const head = byte(), kind = head >> 5
+    let n = head & 31
+    if (n > 23) {
+      let left = 1 << (n - 24)
+      for (n = 0; left > 0; left--) n = n * 256 + byte()
+    }
+    if (kind === 2) return hex.slice(at, at += 2 * n)
+    if (kind === 3) return decodeURIComponent(hex.slice(at, at += 2 * n).replace(/../g, '%$&'))
+    if (kind === 4) { const items = []; while (n-- > 0) items.push(read()); return items }
+    if (kind !== 5) throw new TypeError('intention')
+    const map = {}
+    while (n-- > 0) { const key = read(); map[key] = read() }
+    return map
+  }
+  return read()
+}
 let reducer
 function kernel() {
   if (reducer === undefined) {
@@ -73,7 +96,9 @@ export default {
     if (input !== null && typeof input === 'object' && input.query === 'intention') {
       const id = input.arguments && input.arguments.effectId
       if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id)) throw new TypeError('query:argument')
-      return (state && Object.hasOwn(state.intentions, id) && state.intentions[id]) || null
+      // Nothing is written before the first transition, whose tree is the first one this replica holds
+      const entry = state.tables === EMPTY_TABLES ? null : prolly.get(state.tables, 'intentions/' + id)
+      return entry === null ? null : readIntention(entry)
     }
     return kernel().query(state, input)
   },

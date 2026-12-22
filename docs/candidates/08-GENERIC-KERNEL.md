@@ -16,6 +16,7 @@
 | 6 | Definitions at runtime | resources only from genesis |
 | 7 | Unique units | `resource:nft_deferred` |
 | 8 | Capability issue and delegation | capabilities only from genesis; `capability:delegation_deferred` |
+| 9 | Accounts | picking coins and making change; `chronolog/accounts` |
 
 ### 1.1 Signed statements
 
@@ -61,12 +62,25 @@ A resource entry holds either an `amount` or a sorted, non-empty list of 32-byte
 
 A transition id is accepted once: stage 1 refuses an id the table `receipts` holds. Consuming an input no longer has to carry that, so a mint, a revocation or an account payment that consumes nothing cannot be replayed. Equal payments differ by `commandId`.
 
+### 1.10 Accounts
+
+The table `accounts` maps a principal and a fungible resource to a balance. There is nothing to open: an account exists while it holds something. Objects and accounts are two places for the same resources, and one conservation check covers both.
+
+- **Out.** The intent lists `withdrawals { principalId, resourceId, amount }`, one for each account. The owner signs, or the intent names a `SpendCap` use, `withdraw { withdrawalIndex }`, which counts exactly the amount withdrawn. The balance must cover it before anything the same transition pays in.
+- **In.** An output with identity `account` adds its resources to its owner's balances and leaves no object. Everything that applies to outputs applies to it: conservation, allocation, a `SpendCap`'s allowed recipients. Predicates see it as a fresh output owned by a principal, so a module written for objects, escrow for example, pays into accounts unchanged. Its `objectId` in `ledger.consumed` is empty, and a datum may not refer to it.
+- **No conflicts.** A withdrawal names no version. Two payments signed at the same time from one account both apply if the balance covers both.
+- **Keys** are principal then resource, so a principal's balances are one range of the tree, and one balance is proved by one path.
+- **Predicates do not see withdrawals.** One that must bound what leaves accounts cannot be written yet. Accounts owned by a predicate, which a pooled L2 vault needs, are open too.
+
+A hold is a kit module, not a kernel feature (`packages/kit/src/accounts.ts`): an object guarded by a predicate that until its expiry obeys the payee, and after it can only return to the payer.
+
 ## 2. What must be proved again
 
 In Lean, for every accepted transition and any predicate:
-- fungible conservation and supply (as now), and one-to-one conservation of units;
+- fungible conservation and supply (as now, with withdrawals and payments into accounts), and one-to-one conservation of units;
 - no unit is minted twice in a domain's history;
 - no output is allocated to two inputs;
+- a balance falls only by a withdrawal its owner signed or a `SpendCap` of the owner's covers;
 - a delegated capability is no wider than its parent;
 - over any run of transitions, the total ever used under a capability, its descendants' uses included, is at most its `total`, and what is used in one period at most the period's `amount`;
 - no transition id is accepted twice over a run;
