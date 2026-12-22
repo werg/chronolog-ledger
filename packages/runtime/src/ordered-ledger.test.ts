@@ -1,0 +1,234 @@
+import { describe, expect, it } from 'vitest'
+import { sha256, toHex, utf8, verifyMLDSA65Sync } from '@chronolog-ledger/core'
+import { freshOutput, keySigner, signTransition } from '@chronolog-ledger/kit'
+import { purchase } from '@chronolog-ledger/kit/testing'
+import { accountKey, checkImport, proveBalance } from '@chronolog-ledger/ledger-program'
+import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
+import { isVerifiedEffectRelease } from '@chronolog/peer-session/effects'
+import { certifyState, createLogIdentity, finalState, installLedgerCheckpoint, LEDGER_DOMAIN, openLedger, sequenceCommittee, signAttestation } from './index.js'
+import { BFT, COMMITTEES, head, height, KINDS, ONE, openLog, setup, SLACK } from './ordered.fixture.js'
+
+/**
+ * The ledger on Chronolog's `settled-sequence` lane: what an order its members agree on is for. Every
+ * test runs with one orderer, a crash-tolerant and a Byzantine committee, as far as it applies.
+ */
+describe.each(KINDS)('a ledger ordered by $name', kind => {
+  it('settles one of two spends of one balance and refuses the other, the same everywhere', async () => {
+    const { net, clock, a, b, m, send, balance, says, from, to } = await setup(kind)
+    // Alice spends the same 100 twice at once, on two replicas that do not hear of each other
+    net.cut(b)
+    const carol = keySigner(createLogIdentity()).principalId, t = clock.t + 5
+    const first = await send(a, 100n, to, t), second = await send(b, 100n, carol, t)
+    expect([first.outcome, second.outcome]).toEqual(['accepted', 'accepted'])
+    for (const r of [a, ...m]) net.link(b, r)
+    await net.settle()
+    const verdicts = says(a, first.factId, second.factId)
+    expect(verdicts.map(v => v[1]).sort()).toEqual(['accepted', 'account:insufficient'])
+    for (const r of [a, b, ...m]) {
+      expect(says(r, first.factId, second.factId)).toEqual(verdicts)
+      expect(verdicts.map(v => v[0])).toEqual(['final', 'final'])
+      expect([await balance(r, from), await balance(r, to) + await balance(r, carol)]).toEqual([0n, 100n])
+      expect(head(r)).toBe(head(a))
+    }
+  })
+
+  it('lets nothing that arrives late displace what is final', async () => {
+    const { net, clock, a, b, m, send, balance, says, from, to } = await setup(kind)
+    // Bob's replica is away and holds an earlier spend of all of it
+    net.cut(b)
+    const carol = keySigner(createLogIdentity()).principalId
+    const early = await send(b, 100n, carol)
+    clock.t += 50
+    const later = await send(a, 60n)
+    await net.settle()
+    expect(says(a, later.factId)).toEqual([['final', 'accepted']])
+    const before = { height: height(a), order: a.session.finalCommands(LEDGER_DOMAIN).map(c => c.factId) }
+    for (const r of [a, ...m]) net.link(b, r)
+    await net.settle()
+    for (const r of [a, b, ...m]) {
+      expect(says(r, later.factId, early.factId)).toEqual([['final', 'accepted'], ['final', 'account:insufficient']])
+      expect([await balance(r, from), await balance(r, to), await balance(r, carol)]).toEqual([40n, 60n, 0n])
+      expect(r.session.finalCommands(LEDGER_DOMAIN).map(c => c.factId)).toEqual([...before.order, early.factId])
+    }
+    expect(height(a)).toBeGreaterThan(before.height)
+  })
+
+  it('refuses a fact older than the window everywhere, and what it would have changed stays', async () => {
+    const { net, clock, a, b, m, send, balance, from, to } = await setup(kind)
+    net.cut(b)
+    const old = await send(b, 100n)
+    await send(a, 1n)
+    await net.settle()
+    // Past the window (ten minutes) the members settle something else, which closes it
+    clock.t += 600_000 + 5_000
+    await send(a, 1n)
+    await net.settle()
+    for (const r of [a, ...m]) net.link(b, r)
+    await net.settle()
+    for (const r of [a, b, ...m]) {
+      expect(r.status(old.factId)).toBe('refused')
+      expect([await balance(r, from), await balance(r, to)]).toEqual([98n, 2n])
+    }
+  })
+
+  it('starts a new replica from a checkpoint and goes on with the same order', async () => {
+    const { net, clock, genesis, alice, a, b, send, balance, says, from, to } = await setup(kind)
+    for (const n of [1n, 2n, 3n]) await send(a, n)
+    await net.settle()
+    const fresh = await openLedger({ genesis, identity: createLogIdentity(), now: clock.now })
+    const { installed, refused } = await installLedgerCheckpoint(a, fresh, alice)
+    expect([installed, refused]).toEqual([[LEDGER_DOMAIN], []])
+    expect([await balance(fresh, from), await balance(fresh, to), head(fresh)]).toEqual([94n, 6n, head(a)])
+    net.link(fresh, b)
+    const next = await send(a, 4n)
+    await net.settle()
+    expect(says(fresh, next.factId)).toEqual([['final', 'accepted']])
+    expect([await balance(fresh, from), head(fresh)]).toEqual([90n, head(a)])
+  })
+})
+
+describe.each(KINDS)('what leaves a ledger ordered by $name', kind => {
+  it('releases an effect once its transition is settled, on every replica', async () => {
+    const { net, clock, alice, bob, a, all, ref, start } = await openLog(kind), buyer = keySigner(alice), seller = keySigner(bob)
+    const p = purchase(ref, buyer, seller, { deadlineMs: BigInt(clock.t + 60_000) }), deal = p.agree(sha256(utf8('One desk for 100.')))
+    await start(p.genesis)
+    const lock = signTransition(ref, p.lock(p.coins[0]!, deal), [buyer, seller]), escrow = freshOutput(lock.intent.body, 0)
+    const funded = await a.submit(lock, { commandId: 'fund', authorTimeMs: ++clock.t })
+    expect(funded.outcome, funded.detail).toBe('accepted')
+    const paid = await a.submit(signTransition(ref, p.settle(escrow, deal, 'Release'), [buyer, seller]), { commandId: 'release', authorTimeMs: ++clock.t })
+    expect(paid.outcome, paid.detail).toBe('accepted')
+    const [effect] = paid.effects
+    expect([effect !== undefined, await a.finalRelease(effect!)]).toEqual([true, null])
+    await net.settle()
+    for (const r of all) {
+      const release = await r.finalRelease(effect!)
+      expect(isVerifiedEffectRelease(release)).toBe(true)
+      expect(release!.record).toMatchObject({ effectId: effect, payload: { objectId: toHex(escrow.objectId) } })
+    }
+  })
+
+  it('lets its members attest the same state, bound to the last batch, and another ledger check it', async () => {
+    const { net, a, b, m, members, send, to, coin } = await setup(kind)
+    await send(a, 7n)
+    expect(await finalState(a, sequenceCommittee(a.session.finality(LEDGER_DOMAIN).sequence!.policy!))).toBeNull()
+    await net.settle()
+    const { policy, atMs } = a.session.finality(LEDGER_DOMAIN).sequence!, committee = sequenceCommittee(policy!)
+    const views = await Promise.all([a, b, ...m].map(r => finalState(r, committee)))
+    for (const v of views) expect(v!.attestation).toEqual(views[0]!.attestation)
+    const { attestation, state } = views[0]!, signatures = members.map(k => signAttestation(k, attestation))
+    expect([toHex(attestation.executedInputFrontierHash), attestation.executedThroughMs]).toEqual([head(a), BigInt(atMs!)])
+    const proof = await proveBalance(state, certifyState(committee, attestation, signatures), to, coin.resourceId)
+    expect(proof.row).toMatchObject({ balance: 7n })
+    expect(state.accounts.get(accountKey(to, coin.resourceId))!.balance).toBe(7n)
+    expect(() => checkImport(proof, verifyMLDSA65Sync)).not.toThrow()
+    // More than two thirds, always: most of a crash-tolerant committee orders the ledger and cannot speak for it
+    const few = await proveBalance(state, certifyState(committee, attestation, signatures.slice(0, Math.floor(members.length * 2 / 3))), to, coin.resourceId)
+    expect(() => checkImport(few, verifyMLDSA65Sync)).toThrow('qc:insufficient_weight')
+  })
+
+  // A vault that is closing takes only a later state, so of two states of one millisecond the newer could not
+  // answer the older. Chronolog lets two batches carry one time until 0.4.0: then the second test passes, and says so
+  const times: bigint[] = []
+  it('attests a state for each batch, also when no time passed between them', async () => {
+    const { net, a, send, clock } = await setup(kind)
+    const attested = async () => (await finalState(a, sequenceCommittee(a.session.finality(LEDGER_DOMAIN).sequence!.policy!)))!.attestation
+    await send(a, 1n)
+    await net.settle()
+    const older = await attested()
+    // The clock stands still, and a payment the authority is already final past is settled at once
+    const more = await send(a, 1n, undefined, clock.t - SLACK)
+    await net.settle(0)
+    const newer = await attested()
+    expect([a.status(more.factId), toHex(newer.domainStateRoot) === toHex(older.domainStateRoot)]).toEqual(['final', false])
+    times.push(older.executedThroughMs, newer.executedThroughMs)
+  })
+  it.fails('and never two of them at one time', () => {
+    expect(times[1]).toBeGreaterThan(times[0]!)
+  })
+})
+
+describe('one orderer that crashes', () => {
+  it('holds finality up while it is away and never settles a height twice when it is back', async () => {
+    const { net, a, b, m: [orderer], members, open, send, says } = await setup(ONE)
+    const one = await send(a, 1n)
+    await net.settle()
+    const settled = height(a)
+    await net.stop(orderer!)
+    const two = await send(a, 2n)
+    await net.settle()
+    for (const r of [a, b]) expect(says(r, one.factId, two.factId)).toEqual([['final', 'accepted'], ['provisional', 'accepted']])
+    const back = await open(members[0]!)
+    expect(height(back)).toBe(settled)
+    net.link(back, a)
+    await net.settle()
+    for (const r of [a, b, back]) {
+      expect(says(r, two.factId)).toEqual([['final', 'accepted']])
+      expect(r.session.finality(LEDGER_DOMAIN).sequence!.conflicts).toEqual([])
+    }
+  })
+})
+
+describe.each(COMMITTEES)('$name', kind => {
+  it('goes on without one member; back, it catches up and its vote counts again', async () => {
+    const { net, a, b, m, members, open, seat, send, says } = await setup(kind)
+    await send(a, 1n)
+    await net.settle()
+    const gone = m.length - 1, others = m.slice(0, gone)
+    await net.stop(m[gone]!)
+    const missed = []
+    for (const n of [2n, 3n]) { missed.push((await send(a, n)).factId); await net.settle() }
+    for (const r of [a, b, ...others]) expect(says(r, ...missed)).toEqual(missed.map(() => ['final', 'accepted']))
+    // The same key on a disk that survived: its replica and its votes
+    const back = await open(members[gone]!)
+    expect(height(back)).toBeLessThan(height(a))
+    for (const r of [a, b, ...others]) net.link(back, r)
+    await seat(back, members[gone]!, false)
+    await net.settle()
+    expect(says(back, ...missed)).toEqual(missed.map(() => ['final', 'accepted']))
+    // Another one stops: what is left is a quorum only with the member that came back
+    await net.stop(others[0]!)
+    const last = await send(a, 4n)
+    await net.settle()
+    await net.run(60_000, () => a.status(last.factId) === 'final')
+    for (const r of [a, b, back, ...others.slice(1)]) expect(says(r, last.factId)).toEqual([['final', 'accepted']])
+  })
+
+  it('settles nothing while too few are there, shows writes all the same, and settles them once enough are back', async () => {
+    const { net, a, b, m, members, open, seat, send, balance, says, to } = await setup(kind)
+    const away = kind === BFT ? [2, 3] : [1, 2]
+    for (const i of away) await net.stop(m[i]!)
+    const paid = await send(a, 5n)
+    await net.settle()
+    for (const r of [a, b]) {
+      expect(says(r, paid.factId)).toEqual([['provisional', 'accepted']])
+      expect(await balance(r, to)).toBe(5n)
+    }
+    const i = away[0]!, back = await open(members[i]!)
+    for (const r of [a, b, m[0]!]) net.link(back, r)
+    if (kind === BFT) net.link(back, m[1]!)
+    await seat(back, members[i]!, false)
+    await net.settle()
+    await net.run(60_000, () => a.status(paid.factId) === 'final')
+    for (const r of [a, b, back]) expect(says(r, paid.factId)).toEqual([['final', 'accepted']])
+  })
+
+  it('takes a member back that lost its replica but kept its votes: from a checkpoint', async () => {
+    const { net, genesis, clock, alice, a, b, m, members, seat, stores, send, says } = await setup(kind)
+    await send(a, 1n)
+    await net.settle()
+    const gone = m.length - 1, others = m.slice(0, gone)
+    await net.stop(m[gone]!)
+    for (const n of [2n, 3n]) { await send(a, n); await net.settle() }
+    const store = new MemoryBytesStore(), back = await openLedger({ genesis, identity: members[gone]!, now: clock.now, store })
+    stores.set(members[gone]!, { replica: store, votes: stores.get(members[gone]!)!.votes })
+    expect((await installLedgerCheckpoint(a, back, alice)).refused).toEqual([])
+    expect(head(back)).toBe(head(a))
+    for (const r of [a, b, ...others]) net.link(back, r)
+    await seat(back, members[gone]!, false)
+    await net.stop(others[0]!)
+    const last = await send(a, 4n)
+    await net.settle()
+    await net.run(60_000, () => a.status(last.factId) === 'final')
+    for (const r of [a, b, back, ...others.slice(1)]) expect(says(r, last.factId)).toEqual([['final', 'accepted']])
+  })
+})
