@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { toHex } from '@chronolog-ledger/core'
 import { executeTransition } from '@chronolog-ledger/ledger-program'
-import { effectRequestKey, effectsDigest, requestEffectId, type EffectRequest } from '@chronolog-ledger/runtime'
+import { effectRequestKey, effectsDigest, type EffectRequest } from '@chronolog-ledger/runtime'
+import { applicationEffectId } from '@chronolog/peer-session/effects'
 import { encode, kernelStep, leanRequest, oracle } from './ledger-fixtures.js'
 import { lockAndRelease } from './ledger-scenarios.js'
 
@@ -10,7 +11,7 @@ import { lockAndRelease } from './ledger-scenarios.js'
  * under, `applicationEffectId(request, slot, 0)`, so a statement names which effects may be released,
  * not only what they say. The Lean oracle (`crl-oracle effects-check`, formal/lean/ChronologLedger/
  * Effects.lean) computes the request key, the effect ids and `chronolog-ledger/effects/v3` over GV-10's
- * release with its own canonical CBOR and SHA-256; the kernel is given the runtime's `requestEffectId`.
+ * release with its own canonical CBOR and SHA-256; the kernel is given Chronolog's `applicationEffectId`.
  * Two requests differing only in commandId must give different ids and digests.
  */
 interface LeanRow { commandId: string; requestKey: string; slots: string[]; payloads: string[]; effectIds: string[]; effectsDigest: string }
@@ -22,7 +23,7 @@ const request = (commandId: string): EffectRequest =>
 function effects(r: EffectRequest) {
   const locked = kernelStep(s.start(), s.steps[0]!).result
   if (!locked.ok) throw new Error(locked.code)
-  const { intent, ctx } = kernelStep(locked.state, s.steps[1]!), slots: string[] = [], id = requestEffectId(r)
+  const { intent, ctx } = kernelStep(locked.state, s.steps[1]!), slots: string[] = [], id = (slot: string) => applicationEffectId(r, slot)
   const released = executeTransition(locked.state, intent, { ...ctx, effectId: slot => { slots.push(slot); return id(slot) } })
   if (!released.ok) throw new Error(released.code)
   return { slots, effects: released.effects }

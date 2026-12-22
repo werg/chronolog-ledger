@@ -4,9 +4,10 @@ import type { IntentPlan } from '@chronolog-ledger/kit'
 import { executeTransition, ledgerStateRoot, Rejection } from '@chronolog-ledger/ledger-program'
 import {
   createReferenceStepProofBackend, CRL_INTERPRETER_SHA256, CrlWasmInterpreter, decodeLedgerWitness, effectRequestKey, effectsDigest,
-  encodeLedgerWitness, generateTransitionWitness, LedgerProofBackendRegistry, ledgerProofPublicInputs, ledgerStepBinding, requestEffectId,
+  encodeLedgerWitness, generateTransitionWitness, LedgerProofBackendRegistry, ledgerProofPublicInputs, ledgerStepBinding,
   type EffectRequest, type LedgerProofBackend, type LedgerStepStatement, type ReferenceStepOptions,
 } from '@chronolog-ledger/runtime'
+import { applicationEffectId } from '@chronolog/peer-session/effects'
 import { binary, escrowLedger } from './interpreter-fixture.js'
 
 const bindingMismatch = { ok: false, code: 'CORROBORATION_BINDING_MISMATCH' }
@@ -19,7 +20,7 @@ function stepOf({ ledger }: ReturnType<typeof escrowLedger>, plan: IntentPlan, c
   const { logId, domainId } = ledger.ref, { effectId: _, ...context } = ledger.context(plan), intent = ledger.sign(plan)
   // The fact's Chronolog request: its effects' ids derive from it
   const request: EffectRequest = { logId: toHex(logId), topic: 'application', partition: 'public', author: 'ab'.repeat(32), commandId }
-  const ctx = { ...context, effectId: requestEffectId(request), wasmInterpreter: wasm }
+  const ctx = { ...context, effectId: (slot: string) => applicationEffectId(request, slot), wasmInterpreter: wasm }
   const expected = executeTransition(ledger.state, intent, ctx)
   if (!expected.ok) throw new Error(expected.code)
   const options: Options = { wasmBytes: binary, logId, domainId, intent, context, request, cut: { logId, domain: domainId, throughMs: ledger.now } }
@@ -115,7 +116,7 @@ describe('Phase 5 A — one-step validity evidence (test-only soundness profiles
     // The digest commits to each effect's id: the same intentions under another request differ
     const retried = { ...request, commandId: 'release-2' }
     const slot = expected.effects[0]!.payload as { objectId: string; version: string }
-    const under = (r: EffectRequest) => expected.effects.map(e => ({ ...e, id: requestEffectId(r)(slot.objectId + ':' + slot.version) }))
+    const under = (r: EffectRequest) => expected.effects.map(e => ({ ...e, id: applicationEffectId(r, slot.objectId + ':' + slot.version) }))
     expect(under(request)).toEqual(expected.effects)
     expect(toHex(effectsDigest(under(retried)))).not.toBe(toHex(effectsDigest(expected.effects)))
     // A verifier reading another request from the fact (author or commandId) refuses the proof
