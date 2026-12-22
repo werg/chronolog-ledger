@@ -1,7 +1,7 @@
 # 02 — Temporal Semantics
 
 **Status:** Active foundational specification (Pass 4, 2026-12-14).
-**Upstream baseline:** [00 — Chronolog Integration](00-CHRONOLOG-REFACTORS.md): sovereign domains on Chronolog 0.3.1.
+**Upstream baseline:** [00 — Chronolog Integration](00-CHRONOLOG-REFACTORS.md): sovereign domains on Chronolog 0.3.2.
 **Companion specifications:** [01 — Computation and Evidence](01-COMPUTATION-AND-EVIDENCE.md) · [03 — Resources and Authority](03-RESOURCES-AND-AUTHORITY.md) · [05 — Authenticated State and Witnesses](05-AUTHENTICATED-STATE-AND-WITNESSES.md) · [06 — Composition and Minimal Core](06-COMPOSITION-AND-MINIMAL-CORE.md)
 **Upstream references:** `peer-session/src/log-anchors.ts` (`AnchorStatement`, `AnchorBook`, `decideDomain`) · `peer-session/src/log-entries.ts` (`compareAuthored`) · `peer-session/src/log-session.ts` (`queryFinal`, `factStatus`, `refusalOf`, `interruptedFolds`) · `peer-session/src/log-session-checkpoint-format.ts` (`chronolog-checkpoint/v4`) · `kernel/src/domain-fold.ts` (`FoldInterruptedError`, `ProgramRejectedError`)
 

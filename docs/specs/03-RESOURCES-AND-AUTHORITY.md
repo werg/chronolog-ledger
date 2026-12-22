@@ -2,7 +2,7 @@
 
 **Status:** Active working draft, rewritten 2026-12-22 for a kernel that knows no module. No wire format is frozen ([Spec 06](06-COMPOSITION-AND-MINIMAL-CORE.md)).  
 **Central question:** *What constitutes ownership, exclusive consumption, conservation, bounded authority and economic forks?*  
-**Sole owner of** (per [Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)): `ResourceId`, `ResourceDescriptor`, `ResourceEntry`, `ObjectRef`, `OwnershipGuard`, `VersionedObject`, `Capability`, `GrantRecord`, `StatementCore`, `SignedStatement`, the contents of the ledger's eleven tables (Spec 05 owns their layout), `IntentBody`, `TransitionIntent`, the consumption effect, the conservation checker and the six-stage kernel. Other specs import these. Code types: `packages/core/src/transition.ts`.
+**Sole owner of** (per [Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)): `ResourceId`, `ResourceDescriptor`, `ResourceEntry`, `ObjectRef`, `OwnershipGuard`, `VersionedObject`, `Capability`, `GrantRecord`, `StatementCore`, `SignedStatement`, the contents of the ledger's twelve tables (Spec 05 owns their layout), `IntentBody`, `TransitionIntent`, the consumption effect, the conservation checker and the six-stage kernel. Other specs import these. Code types: `packages/core/src/transition.ts`.
 
 ---
 
@@ -92,11 +92,12 @@ A fresh output whose id is live or consumed is refused (`object:already_exists`)
 
 The ledger is one pinned program on a Chronolog page log: the bundled kernel, bound to the ledger domain's `ledger` topic. Chronolog orders facts, authenticates authors, folds, decides finality and checkpoints. The topic's JSON, `LedgerStateJson` (`packages/ledger-program/src/state.ts`; Spec `05` §2.1 owns its storage), names the format `chronolog-ledger-state/v3`, the tables root, and the genesis entries not yet in the tree (`pending`).
 
-**The eleven tables** share one Chronolog prolly tree. Spec `05` §2.2 owns the tree's layout; this spec owns what each table holds:
+**The twelve tables** share one Chronolog prolly tree. Spec `05` §2.2 owns the tree's layout; this spec owns what each table holds:
 
 | Table | Key | Value |
 | :--- | :--- | :--- |
 | `objects` | `objectId` | the live `VersionedObject` |
+| `accounts` | `principalId \|\| resourceId` | `AccountRecord { balance }`, above zero (below) |
 | `consumed` | `[objectId, version]` | `ConsumedMarker { txId, factId, authorTimeMs }` |
 | `definitions` | `resourceId` | `ResourceDescriptor` |
 | `supply` | `resourceId` | `SupplyRecord { resourceId, totalMinted, totalBurned, circulating }` |
@@ -108,7 +109,16 @@ The ledger is one pinned program on a Chronolog page log: the bundled kernel, bo
 | `receipts` | `txId` | `{ txId, outcomeDigest }` |
 | `intentions` | effect id | `{ id, topic, payload }` |
 
-The genesis (`genesisState`) fills them under the same rules as a transition: objects at version 0, value counted into supply, capabilities as roots, only programs it holds (`object:invalid_genesis` otherwise). After that only `objects` ever loses an entry. The ledger counts no heights: a transition's position is its fact's place in authored order, `(authorTimeMs, factId)`, and the time the kernel compares with every bound is the fact's author time (`effectiveTimeMs`).
+The genesis (`genesisState`) fills them under the same rules as a transition: objects at version 0, value counted into supply, capabilities as roots, only programs it holds (`object:invalid_genesis` otherwise). After that only `objects` and `accounts` ever lose an entry. The ledger counts no heights: a transition's position is its fact's place in authored order, `(authorTimeMs, factId)`, and the time the kernel compares with every bound is the fact's author time (`effectiveTimeMs`).
+
+**Accounts.** An account is what one principal has of one fungible resource outside objects. There is nothing to open: it exists while it holds something. Objects and accounts are two places for the same value, under one conservation check (§2.3).
+
+* **Out:** the intent lists `withdrawals`, at most one for each account. The owner signs, or a `withdraw` use of a `SpendCap` covers it and is charged exactly the amount (§1.5). The balance from before the transition must cover it (`account:insufficient`), so nothing can be spent that the same transition pays in.
+* **In:** an output with identity `account` adds its amounts to its owner's accounts and leaves no object. It is otherwise an output like any other: conserved, allocated, bound by a `SpendCap`'s recipients. Predicates see it as a fresh output owned by a principal, so a module written for objects pays into accounts unchanged.
+* **No conflicts:** a withdrawal names no version. Two payments signed at the same time from one account both apply if the balance covers both.
+* **Reading:** the keys of one principal are one range of the tree, and one path proves one balance.
+
+Predicates do not see withdrawals, and only principals have accounts. A predicate that must bound what leaves accounts, or a vault with a balance of its own, needs an addition to the context (Spec 04).
 
 **One commitment.** The 32 bytes of the tables root (`ledgerStateRoot`) are the `domainStateRoot` wherever a ledger state is named. Chronolog's checkpoint commits to the topic JSON, the JSON to the tables root, and the root to every entry. The kernel uses the tables through one interface with two backings, the `chronolog:prolly` builtin in the reducer and Chronolog's prolly in Node, which give identical roots.
 
@@ -121,7 +131,8 @@ Every consumption of an object guarded by a predicate writes one effect intentio
 
 ```text
 { txId, objectId, version, predicate, datum, redeemer,
-  outputs: [{ objectId, version, owner, resources: [{ resourceId, quantity, units }] }] }   // the outputs allocated to it (§2.4)
+  outputs: [{ objectId, version, owner, resources: [{ resourceId, quantity, units }] }] }   // the outputs allocated to it (§2.4);
+                                                       // objectId and version are empty for a payment into an account
 ```
 
 The kernel writes it from the accepted transition, so it is true whatever the predicate says about itself. A module's kit decodes it into its own terms, such as "released to the seller".
@@ -198,13 +209,13 @@ interface GrantRecord {               // table `grants`, by the capability's obj
 **Use.** Each use is named, in `capabilityUses` or as a delta's `authorizingCapRef`; the kernel never searches for a capability. Each is checked in this order:
 
 1. The object is an input or a read-only reference of the transition and carries a capability (`capability:not_found`).
-2. The capability covers the use: grantor, resource and recipients, or target and kind (`capability:scope_violation`). A `spend` use for an input that needs none is refused (`capability:unneeded_use`).
+2. The capability covers the use: grantor, resource and recipients, or target and kind (`capability:scope_violation`). A `spend` or `withdraw` use for something that needs none is refused (`capability:unneeded_use`).
 3. It is held: its owner signs, or it is guarded by a predicate and consumed here, so that the predicate decides (`capability:not_held`).
 4. Its time bounds and authority cut hold (`capability:expired`, `capability:stale_authority`).
 5. Neither it nor an ancestor is revoked (`capability:revoked`).
 6. The amount is above zero (`capability:zero_amount`).
 
-A unit counts as 1. An input whose owner does not sign and whose resources are not all covered is refused (`auth:missing_owner_signature`).
+A unit counts as 1. A `spend` use counts all the input holds of the resource, change that returns to the grantor included; a `withdraw` use counts exactly the withdrawal. A limit per period or transaction therefore belongs on an account. An input or withdrawal whose owner does not sign and which is not covered in full is refused (`auth:missing_owner_signature`).
 
 **Limits.** The uses of a transition are summed per record before any limit is checked, so splitting a use evades nothing. Each counts against the capability **and every ancestor**: an ancestor's limits bound everything below it, whatever its children say. With `n` the sum for a record, `n ≤ perTx`, `used + n ≤ total` and `usedInPeriod + n ≤ period.amount` must hold (`capability:quantitative_exceeded`). `used` counts only against a `total`, and `usedInPeriod` only against a `period`, so nobody can fill a counter that bounds nothing.
 
@@ -242,7 +253,7 @@ type ReadOnlyRef =
 type PredicateTarget = { kind: 'input' | 'output' | 'resourceDelta'; index: number }
 
 interface ProposedObject {
-  identity: { kind: 'fresh' } | { kind: 'successor'; inputIndex: number }
+  identity: { kind: 'fresh' } | { kind: 'successor'; inputIndex: number } | { kind: 'account' }   // §1.3
   ownership: OwnershipGuard
   resources: ResourceEntry[]
   datum: Uint8Array
@@ -252,8 +263,10 @@ interface ProposedObject {
 interface CapabilityUse {
   capRef: ObjectRef
   use: { kind: 'spend'; inputIndex: number; resourceId: Bytes32 }
+     | { kind: 'withdraw'; withdrawalIndex: number }
      | { kind: 'act'; target: PredicateTarget; amount: U256 }
 }
+interface Withdrawal { principalId: Bytes32; resourceId: Bytes32; amount: U256 }
 interface ResourceDelta {
   entry: ResourceEntry
   direction: 'mint' | 'burn'
@@ -265,6 +278,7 @@ interface IntentBody {
   authorityCutMs: U64
   requiredSigners: Bytes32[]          // sorted, unique
   consumedInputs: ObjectRef[]         // sorted by objectId, unique
+  withdrawals: Withdrawal[]           // sorted by principal, then resource, unique
   readOnlyRefs: ReadOnlyRef[]
   capabilityUses: CapabilityUse[]
   revocations: Bytes32[]              // sorted, unique
@@ -281,11 +295,11 @@ interface TransitionIntent { body: IntentBody; signatures: Uint8Array[] }   // o
 
 | Per transition | At most | Per transition | At most |
 | :--- | ---: | :--- | ---: |
-| inputs, references, outputs | 32 each | acts (`ActCap` uses) | 16 |
+| inputs, withdrawals, references, outputs | 32 each | acts (`ActCap` uses) | 16 |
 | signers, deltas, statements | 16 each | certified exports, definitions | 8 each |
 | capability uses, revocations | 32 each | programs | 4 |
 
-**Output references.** A datum map `{ kind: 'outputOrdinal', index }` names another output of the same intent. After `txId` it becomes `{ kind: 'existing', objectRef }` (`materializeOutputs`); any other shape, or an index out of range, is refused (`intent:malformed_inputs`).
+**Output references.** A datum map `{ kind: 'outputOrdinal', index }` names another output of the same intent. After `txId` it becomes `{ kind: 'existing', objectRef }` (`materializeOutputs`); any other shape, an index out of range, or an output paid into an account is refused (`intent:malformed_inputs`).
 
 #### Signed statements
 A statement is something principals signed outside the transaction: an agreement, a vote, a quote.
@@ -330,10 +344,12 @@ Stage 1  Syntax
   1d  counts, datum sizes, Σ fuelLimit <= maxFuel <= the binding's     bounds:exceeded
   1e  a signer or an input; signers, inputs, revocations sorted and
       unique; one signature per signer; no statement named twice       intent:malformed_inputs
-  1f  each output: shared domain, capability shape, a capability
+  1f  withdrawals sorted, unique, above zero; a payment into an
+      account has a principal, amounts, no datum, no capability         account:malformed
+  1g  each output: shared domain, capability shape, a capability
       carries no value       intent:wrong_domain | capability:malformed | capability:carries_value
-  1g  outputs materialize           intent:malformed_inputs | object:version_overflow | bounds:exceeded
-  1h  replay              intent:duplicate_already_committed | intent:command_id_conflict
+  1h  outputs materialize           intent:malformed_inputs | object:version_overflow | bounds:exceeded
+  1i  replay              intent:duplicate_already_committed | intent:command_id_conflict
 Stage 2  Signatures
   2a  authorityCutMs equals the binding's                              auth:authority_cut_mismatch
   2b  each signer's key hashes to it, is not revoked, and signed       auth:unknown_principal | auth:revoked | auth:invalid_signature
@@ -349,16 +365,17 @@ Stage 3  Reads and authority
   3f  new definitions (§1.2)                                           resource:* | predicate:unknown_program
   3g  each output's program is known and its allocation names a
       predicate-guarded input                                          predicate:unknown_program | intent:bad_allocation
-  3h  revocations, spend and act uses, owners, deltas, limits (§1.5)   capability:* | auth:missing_owner_signature
+  3h  revocations, spend, withdraw and act uses, owners, deltas, limits (§1.5)   capability:* | auth:missing_owner_signature
 Stage 4  Conservation, whatever any predicate says (§2.3)
   4a  value                                                            conservation:*
-  4b  each capability an output carries (§1.5, Issue)                  capability:*
+  4b  each withdrawal is covered by the balance before the transition   account:insufficient
+  4c  each capability an output carries (§1.5, Issue)                  capability:*
 Stage 5  Predicates
   5a  redeemers match the required list                                predicate:missing_redeemer | predicate:unexpected_redeemer
   5b  each in order: datum and redeemer types, context size, fuel,
       verdict                predicate:bad_datum | predicate:bad_redeemer | bounds:exceeded |
                              predicate:fuel_exhausted | predicate:rejected(<code>)
-Stage 6  Commit: inputs move from objects to consumed; outputs, programs, definitions, supply, units, grants,
+Stage 6  Commit: inputs move from objects to consumed; balances, outputs, programs, definitions, supply, units, grants,
          intentions, single-use exports, the receipt and the request are written.
 ```
 
@@ -375,7 +392,7 @@ Stage 6  Commit: inputs move from objects to consumed; outputs, programs, defini
 `checkConservation` (`packages/ledger-program/src/conservation.ts`) runs before any predicate and does not depend on one.
 
 1. **Entries** of inputs, outputs and deltas are sorted by resource, unique, defined, of the definition's kind, and not empty (`conservation:duplicate_resource`, `unsorted_resources`, `unknown_resource`, `wrong_kind`, `zero_dust`, `unsorted_units`).
-2. **Fungible:** for each resource $a$, in checked `U256` (`conservation:u256_overflow`), $C(a) + M(a) = O(a) + B(a)$: consumed plus minted equals created plus burned (`conservation:mismatch`).
+2. **Fungible:** for each resource $a$, in checked `U256` (`conservation:u256_overflow`), $C(a) + W(a) + M(a) = O(a) + B(a)$: consumed plus withdrawn plus minted equals created, payments into accounts included, plus burned (`conservation:mismatch`).
 3. **Units:** the same for each unit, with each side at most one (`conservation:duplicate_unit`).
 4. **Supply** follows the deltas. Burned never exceeds minted, circulating never exceeds `maxSupply` (`conservation:cap_exceeded`), and a `fixed` resource changes only where it is defined (`conservation:supply_fixed`).
 
@@ -488,7 +505,7 @@ interface MigrationDirective {
 
 ## 5. Wallet & UX Ergonomics (Account-Shaped Views over Versioned Objects)
 
-End-users expect simple balances ("You have 1,250 USD"), not manual UTXO management. This section is a design: no wallet exists in this repository. A wallet would layer account-shaped views on versioned objects with Chronolog's reactive view primitives (`createViewStore`, `createLiveView` in `@chronolog/peer-session`) over `LedgerSession` reads (`read`, `readFinal`, the reducer's `object`, `grant`, `supply` and `receipt` queries), preserving structural linearity underneath.
+The kernel's accounts (§1.3) already are simple balances: paying from one needs no coin selection, change or consolidation. Objects remain for value under a predicate, units, and value that must be spent as a whole. This section covers a wallet that shows both; it is a design: no wallet exists in this repository. A wallet would layer account-shaped views on versioned objects with Chronolog's reactive view primitives (`createViewStore`, `createLiveView` in `@chronolog/peer-session`) over `LedgerSession` reads (`read`, `readFinal`, the reducer's `object`, `grant`, `supply` and `receipt` queries), preserving structural linearity underneath.
 
 ### 5.1 Evidence-Partitioned Aggregated Balances
 

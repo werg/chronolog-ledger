@@ -1,7 +1,7 @@
 # 00 — Chronolog Integration: Sovereign Domains and Upstream Asks
 
 **Status:** Active foundational specification (Pass 5, 2026-12-22). It states what the ledger takes from Chronolog and what it still asks upstream.
-**Target upstream:** `@chronolog/peer-session` **0.3.1** from npm (Chronolog `ad53cdfe`). The ledger vendors nothing.
+**Target upstream:** `@chronolog/peer-session` **0.3.2** from npm (Chronolog `b4865819`). The ledger vendors nothing.
 **Design:** Chronolog `docs/SOVEREIGN_DOMAINS.md` and `docs/FINALITY.md`. Steps of that design Chronolog does not run yet are upstream asks in §5.
 **Executable parity:** `conformance/chronolog-package.test.ts` checks the installed package (§4).
 
@@ -41,9 +41,9 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 00** | `principalId`, the hash preimage registry (§2.2), the Strict Ledger CBOR profile (§2.3), the ledger's registration and `AnchorPolicy` (§3; the domain record is Chronolog's), the Chronolog primitives the ledger consumes (§4) and the upstream asks (§5). |
 | **Spec 01** | `ClaimBundle`, `VerifiedClaim`, `ClosedVerifiedClaim`, `FinalityFaultModel`, `PolicyContext` (`ClosedPolicyContext \| LocalPolicyContext`), `AvailabilityClaim`, `AcceptancePolicy` (`ClosedAcceptancePolicy`), closed vs. local policy evaluation. |
 | **Spec 02** | `InputFrontier` (`ProvisionalOverlayInput \| FinalCutInput`), `ExecutionFrontier`, `CertifiedFrontier`, `FinalCutAuthorityLink`, `CommittedAuthorityLink`, `CommittedDependencyLinks`, the ordering lanes as the ledger uses them. |
-| **Spec 03** | `ResourceId`, `ResourceDescriptor`, `ResourceEntry`, `ObjectRef`, `OwnershipGuard`, `VersionedObject`, `Capability`, `GrantRecord`, `StatementCore`, `SignedStatement`, the contents of the eleven ledger tables, `ProposedObject`, `IntentBody`, `TransitionIntent`, the consumption effect, the conservation checker and the six-stage kernel (`executeTransition`). |
+| **Spec 03** | `ResourceId`, `ResourceDescriptor`, `ResourceEntry`, `ObjectRef`, `OwnershipGuard`, `VersionedObject`, `Capability`, `GrantRecord`, `StatementCore`, `SignedStatement`, the contents of the twelve ledger tables, `ProposedObject`, `IntentBody`, `TransitionIntent`, the consumption effect, the conservation checker and the six-stage kernel (`executeTransition`). |
 | **Spec 04** | `CRL` AST and types, the context predicates see, the Lean evaluator, cost semantics, the `crl-interpreter.wasm` ABI, the extended `nanoda-lean4.wasm` checker, `chronolog-proof-cert/v2`. |
-| **Spec 05** | The ledger topic's storage (`LedgerStateJson`), the layout of the eleven ledger tables on one Chronolog prolly tree (keys, values, domain `chronolog-ledger/tables/v1`), the tables root as the ledger state commitment, the `LedgerWitness` (`chronolog-ledger-witness/v4`: the CAS nodes some reads touch), `verifyStep`, scaling targets. |
+| **Spec 05** | The ledger topic's storage (`LedgerStateJson`), the layout of the twelve ledger tables on one Chronolog prolly tree (keys, values, domain `chronolog-ledger/tables/v1`), the tables root as the ledger state commitment, the `LedgerWitness` (`chronolog-ledger-witness/v4`: the CAS nodes some reads touch), `verifyStep`, scaling targets. |
 | **Spec 06** | `CertifiedExport` (`CertifiedExportCore`, `ExportAudience`, `ExportCommitmentOpening`), the `bft-qc` evidence transcript (`CommitteeConfig`, `CommitSignable`, `ExecutionSignable`, `SettlementQC`), the Minimal Core demo, the Phase 0–7 roadmap, the 11 golden conformance vectors. |
 
 ### 2.2 Hash preimage registry
@@ -52,7 +52,7 @@ Two primitives are in use, both in `packages/core/src/ids.ts` over Chronolog's S
 
 * **Framed `hashDomain(key, payload)`** = `SHA-256(uint32be(len(tag)) ‖ utf8(tag) ‖ 0x00 ‖ payload)`, the same framing as Chronolog's `domainSeparatedBytes` (`packages/canonical/src/hash.ts`). Keys: `executionFrontier` → `chronolog/execution-frontier/v1`; `inputFrontier` → `chronolog/input-frontier/v1`.
   * `inputFrontierHash` of a `FinalCutInput` hashes the 9-element array `['final-cut', logId, domainId, orderingMode, contractHash, certificateRef, {authorityCutMs, authorityRoot}, dependencies, closedEnvironment]`, where `certificateRef` is the 32 bytes of `finalityCertificateRef(certificate)` (`encodeInputFrontier`, `packages/core/src/types.ts`). The certificate enters only through its ref; cut, predecessor, decided set and count are not in the preimage. A `ProvisionalOverlayInput` is encoded as its map ([Spec 02 §2.2](02-TEMPORAL-SEMANTICS.md)).
-* **The ledger tables tree.** The eleven ledger tables (Spec 03 §1.3) live in one order-keyed Chronolog prolly tree with domain string `chronolog-ledger/tables/v1` and Chronolog's default chunker (target 32, min 4, max 256). An entry's key is the UTF-8 string `<table>/<lowercase hex of the table key>`; its value is the UTF-8 string of the lowercase hex of the canonical CBOR value. Chronolog's prolly hashes (`chronolog-prolly-{entry,inner,node,boundary,empty}/v1`) and CAS hash (`computeCasHash`, framed under `chronolog/cas/v1`) apply unchanged; the ledger adds no tree hash of its own. The **tables root** is the 32-byte CAS hash of the tree's root header (`cas:sha256-<hex>`); the empty tree's is `c8d2a2faffac41f71f26c294b42fd997ce116a1c15dc9bcbf768baf30e05b840` (`EMPTY_TABLES_ROOT`, `packages/ledger-program/src/state.ts`). It is the ledger state commitment and the `domainStateRoot` of every `ExecutionFrontier`, witness, `LedgerStepStatement`, certified export and `ExecutionSignable` (Spec 05, Spec 06). `formal/lean/ChronologLedger/Prolly.lean` computes the same root, and `conformance/prolly-parity.test.ts` checks Node against the `chronolog:prolly` builtin.
+* **The ledger tables tree.** The twelve ledger tables (Spec 03 §1.3) live in one order-keyed Chronolog prolly tree with domain string `chronolog-ledger/tables/v1` and Chronolog's default chunker (target 32, min 4, max 256). An entry's key is the UTF-8 string `<table>/<lowercase hex of the table key>`; its value is the UTF-8 string of the lowercase hex of the canonical CBOR value. Chronolog's prolly hashes (`chronolog-prolly-{entry,inner,node,boundary,empty}/v1`) and CAS hash (`computeCasHash`, framed under `chronolog/cas/v1`) apply unchanged; the ledger adds no tree hash of its own. The **tables root** is the 32-byte CAS hash of the tree's root header (`cas:sha256-<hex>`); the empty tree's is `c8d2a2faffac41f71f26c294b42fd997ce116a1c15dc9bcbf768baf30e05b840` (`EMPTY_TABLES_ROOT`, `packages/ledger-program/src/state.ts`). It is the ledger state commitment and the `domainStateRoot` of every `ExecutionFrontier`, witness, `LedgerStepStatement`, certified export and `ExecutionSignable` (Spec 05, Spec 06). `formal/lean/ChronologLedger/Prolly.lean` computes the same root, and `conformance/prolly-parity.test.ts` checks Node against the `chronolog:prolly` builtin.
 * **ASCII-prefixed `prefixedHash(tag, ...parts)`** = `SHA-256(asciiTag ‖ parts)`. It is identical in Lean 4, Rust `no_std` and TypeScript. Every variable-length field is length-framed or self-delimiting CBOR, and the tags are prefix-free.
   * `principalId` = `SHA-256("chronolog/principal/v1" ‖ mldsa65PublicKey[1952])`. Chronolog main identifies principals by public-key hex; the port branch adds `principalIdSync` with this formula (§5.2).
   * `txId` uses `chronolog-ledger/tx/v2`. `ResourceId`, fresh `ObjectId`, `sigPayload`, `requestKey`, a statement's `typeId` and digest, `exportPayloadDigest` and `exportId` use `chronolog-ledger/{resource,obj,tx-sig,request,statement-type,statement,export-payload,export-core}/v1` (`ids.ts`, `transition.ts`, `types.ts`).
@@ -97,7 +97,7 @@ Rules:
 * **Fail closed.** A replica uses the ledger domain only while its registration is in force: `INTERPRETER_UNREGISTERED`, `INTERPRETER_UNLISTED` (not in the domain's `uses`), `INTERPRETER_UNSUPPORTED` (another ref or profile than this replica runs).
 * **Proof verifiers.** None is registered by the ledger yet. Proof backends are checked through `LedgerProofBackendRegistry` ([Spec 06 §2.4](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
-### 3.2 What runs on 0.3.1
+### 3.2 What runs on 0.3.2
 
 Chronolog runs the `authored-order` lane and the `anchor-quorum` verifier only (§5.1, ask 1).
 
@@ -126,7 +126,7 @@ The `anchor-quorum` verifier is Chronolog's anchor finality, used directly:
 
 ## 4. Chronolog Primitives the Ledger Consumes
 
-| Primitive | Chronolog 0.3.1 | Ledger use | Parity check |
+| Primitive | Chronolog 0.3.2 | Ledger use | Parity check |
 | :--- | :--- | :--- | :--- |
 | **Page fact** | `UnsignedFact` (`kernel/src/codec.ts`): record version `v: 1`, an ML-DSA-65 `author` key, a signed `authorTime`, `target` and `label`. Signed over `chronolog/fact/v1 ‖ payload`; `factId` = `SHA-256(payload ‖ signature)`. | A ledger fact carries one `TransitionIntent` as a command part. Its `factId` and `authorTime` are Chronolog's. | — |
 | **Authored order** | `compareAuthored`: `authorTime`, then `factId` (`peer-session/src/log-entries.ts`). Every domain uses it, the authority domain included. | The reducer sees facts in Chronolog's order; the ledger has no TS ordering code. Lean models the key (`authoredOrder`, `Frontiers.lean`). | — |
@@ -156,16 +156,17 @@ Not in Chronolog and not to be reintroduced: `ApplicationSpace`, `LogApplication
 4. **A byte-ABI wasm invoke that reports traps by kind.** `chronolog:wasm` should call an exported function with input bytes and return output bytes, metered, and say whether a trap was the module's own (arena exhaustion) or Chronolog's fuel or stack limit. The reducer could then call `eval_crl` and read `arena_status` instead of `eval_crl_json` over hex (`crl-call.ts`).
 5. **Scope capabilities from authority state.** Escrow roles such as `escrow.arbiter` should come from Chronolog grants through `ctx.can`, so the reducer derives the capabilities CRL sees (`ctxCaps`) from the authority cut instead of the binding config's `caps` (`reducer.ts`). Chronolog `docs/AUTHORITY_MODEL.md` §8 describes the shape; the work is mostly here.
 
-### 5.2 On Chronolog `main`, after 0.3.1
+### 5.2 On Chronolog `main`, after 0.3.2
 
 Used by the ledger once a release has them:
 
 | Item | Ledger use |
 | :--- | :--- |
-| `applicationEffectId` and `commandRequestKey` exported from `@chronolog/peer-session/effects` | Replace `packages/runtime/src/effect-identity.ts`. |
-| `readSessionEffects(session)`: verified effect releases on a `LogSession` without a host | `LedgerSession.finalRelease` returns a `VerifiedEffectRelease`. |
+| The `settled-sequence` lane: `sequencerPolicy`, `bftPolicy` (Malachite, weighted) and `crashQuorumPolicy` (Raft) as a domain's finality, `joinCommittee`, batch certificates | A ledger domain whose members agree on its order (ask 1). Such a domain needs an authority domain with a short slack to settle quickly. |
 
-### 5.3 Closed by 0.3.0
+### 5.3 Closed
+
+By 0.3.2: `applicationEffectId` and `commandRequestKey` in `@chronolog/peer-session/effects`; `readSessionEffects`, from which `LedgerSession.finalRelease` returns a `VerifiedEffectRelease`. By 0.3.0:
 
 Canonical exports; hostless `installCheckpoints` and `bindTopic`; per-domain `factFuel` and 10,000 wasm instructions per fuel; `verifyMLDSA65` over raw bytes; genesis domain records with the `domain_*` and `registry_entry` relations; the finality certificate; weighted anchors (`CR-7`); `forbidFloats` (the first part of `CR-6`). Still open from the older `CR` list: the extended `nanoda` checker (`CR-6`), which Phase 3 needs, and the proof-verifier registry in `@chronolog/verify` (`CR-8`), which Phase 5 needs.
 

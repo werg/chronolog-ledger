@@ -2,7 +2,7 @@
 
 **Status:** Active foundational specification; tables and witnesses revised 2026-12-22 for the kernel without modules.
 **Central question:** *What must a verifier possess to validate a ledger transition without the full ledger state?*
-**Upstream dependencies:** Chronolog's `chronolog:prolly` builtin and the prolly code of `@chronolog/peer-session` 0.3.1 (chunker, tree, `chronolog-prolly-proof/v1` proofs, `verifyProllyProof`). Node imports it from the package, so both backings run the same code.
+**Upstream dependencies:** Chronolog's `chronolog:prolly` builtin and the prolly code of `@chronolog/peer-session` 0.3.2 (chunker, tree, `chronolog-prolly-proof/v1` proofs, `verifyProllyProof`). Node imports it from the package, so both backings run the same code.
 **Companion specs:** [00](00-CHRONOLOG-REFACTORS.md) · [01](01-COMPUTATION-AND-EVIDENCE.md) · [02](02-TEMPORAL-SEMANTICS.md) · [03](03-RESOURCES-AND-AUTHORITY.md) · [04](04-EXECUTABLE-TRANSITION-SEMANTICS.md) · [06](06-COMPOSITION-AND-MINIMAL-CORE.md)
 
 > **Ownership ([Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)):**
@@ -15,7 +15,7 @@
 
 ## 1. Scope
 
-On a page log, Chronolog owns order, heads, finality and the log's state root. The ledger owns one topic's content: a small JSON state that names the root of one Chronolog prolly tree holding all eleven ledger tables (§2). That root is the ledger state commitment. There is one commitment chain, checkpoint `stateRoot` → topic state → tables root → entry. A witness is the CAS nodes some reads of the tables touch, the predicate programs among them, so a verifier holding only the pre-state root can re-run the kernel and recompute the post-state root (§3).
+On a page log, Chronolog owns order, heads, finality and the log's state root. The ledger owns one topic's content: a small JSON state that names the root of one Chronolog prolly tree holding all twelve ledger tables (§2). That root is the ledger state commitment. There is one commitment chain, checkpoint `stateRoot` → topic state → tables root → entry. A witness is the CAS nodes some reads of the tables touch, the predicate programs among them, so a verifier holding only the pre-state root can re-run the kernel and recompute the post-state root (§3).
 
 ---
 
@@ -39,11 +39,12 @@ There is no height: a transition's position is its fact's `(authorTime, factId)`
 
 ### 2.2 The tables tree
 
-All eleven tables live in one order-keyed prolly tree, domain `chronolog-ledger/tables/v1` (`TABLES_DOMAIN`), Chronolog's default chunker (`targetSize 32, minSize 4, maxSize 256`). An entry's key is `<table>/<lowercase hex of the key bytes>` and its value the lowercase hex of the table value's canonical Strict Ledger CBOR (`tableKey`, `state.ts`):
+All twelve tables live in one order-keyed prolly tree, domain `chronolog-ledger/tables/v1` (`TABLES_DOMAIN`), Chronolog's default chunker (`targetSize 32, minSize 4, maxSize 256`). An entry's key is `<table>/<lowercase hex of the key bytes>` and its value the lowercase hex of the table value's canonical Strict Ledger CBOR (`tableKey`, `state.ts`):
 
 | Table | Key bytes | Value (Strict Ledger CBOR) |
 |---|---|---|
 | `objects` | `objectId` (32 bytes) | `VersionedObject` (`encodeVersionedObject`) |
+| `accounts` | `principalId` ‖ `resourceId` (64 bytes, `accountKey`) | `AccountRecord` `{ balance }` as `bstr(32)`; no entry when the balance is 0 |
 | `consumed` | `encodeLedgerCbor([objectId, version])` (`consumedKey`, `rules.ts`) | `ConsumedMarker` `{ txId, factId, authorTimeMs }`; the consuming fact's position in authored order is `(authorTimeMs, factId)` |
 | `definitions` | `resourceId` | `ResourceDescriptor`, `maxSupply` as `bstr(32)` or null |
 | `supply` | `resourceId` | `SupplyRecord` `{ resourceId, totalMinted, totalBurned, circulating }`, each amount `bstr(32)` |
