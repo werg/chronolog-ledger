@@ -20,13 +20,15 @@ import {
 } from '@chronolog/peer-session/effects'
 import {
   decodeGrantRecord, decodeVersionedObject, encodeLedgerCbor, encodeLedgerImport, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex, sha256, sigPayload, toHex, txId,
-  type GrantRecord, type IntentBody, type LedgerImport, type SignedStatement, type TransitionIntent, type VersionedObject,
+  type GrantRecord, type IntentBody, type LedgerImport, type ResourceDescriptor, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
-  consumptionSlot, EMPTY_TABLES_ROOT, genesisState, isGenesisState, LEDGER_PROGRAM_FORMAT, LedgerState, prollyTablesBackend, readConfig,
+  consumptionSlot, EMPTY_TABLES_ROOT, genesisState, isGenesisState, LEDGER_PROGRAM_FORMAT, LedgerState, prollyTablesBackend, readConfig, tableKey,
   type EffectIntention,
   type LedgerGenesis, type LedgerProgramConfig, type LedgerStateJson, type TransitionPayload,
 } from '@chronolog-ledger/ledger-program'
+import { ObjectIndex, type ObjectFilter } from './object-index.js'
+import { readEntries } from './table-reads.js'
 import { LEDGER_DOMAIN } from './topics.js'
 import { CRL_INTERPRETER_REF } from './wasm-interpreter.js'
 
@@ -44,6 +46,7 @@ export const LEDGER_BUILTINS: Readonly<Record<string, string>> = Object.freeze(O
     return [name, version]
   })))
 
+export type { ObjectFilter } from './object-index.js'
 export { LEDGER_DOMAIN, ledgerPageTopics } from './topics.js'
 
 /** Content every replica's CAS must hold before it folds the ledger domain (`loadLedgerContent` in Node; a page ships it). */
@@ -135,12 +138,19 @@ const onPage = (app: LogApplicationSession): LedgerHost => ({
   },
 })
 
+/** A resource this ledger defines, and how much of it circulates. */
+export interface Asset { readonly definition: ResourceDescriptor; readonly circulating: bigint }
+/** A capability someone was given over another's belongings, and what is left of it. */
+export interface Allowance { readonly object: VersionedObject; readonly record: GrantRecord; readonly ended: boolean }
+
 export class LedgerSession {
   readonly session: LogSession
   readonly cas: ContentAddressedStore
+  private readonly index: ObjectIndex
   private constructor(private readonly host: LedgerHost, readonly domain: string, readonly refs: { readonly program: string; readonly interpreter: string }) {
     this.session = host.session
     this.cas = host.cas
+    this.index = new ObjectIndex(host.cas)
   }
 
   /**
@@ -285,7 +295,7 @@ export class LedgerSession {
     const part = { topic: 'ledger', command: 'transition', input: transitionPayload(transition) }
     const write = { commandId: options.commandId, ...(options.authorTimeMs !== undefined ? { authorTimeMs: options.authorTimeMs } : {}) }
     const after = await this.host.preview(part, write) as LedgerStateJson | null | undefined
-    const written = after ? this.intentionsOf(transition, after, options.commandId) : []
+    const written = after ? await this.intentionsOf(transition, after, options.commandId) : []
     const factId = await this.host.write([part, ...written.map(e => ({ topic: 'effects', command: 'release', input: { command: 'release', arguments: {
       effectId: e.id, payloadDigest: effectPayloadDigest(e.payload as never), destination: options.destination ?? 'payouts' } } }))], write)
     const outcome = this.outcome(factId) ?? { outcome: 'pending' }
@@ -293,16 +303,17 @@ export class LedgerSession {
   }
 
   /** The effect intentions `transition` wrote into `state`, read from this replica's CAS. */
-  private intentionsOf(transition: LedgerTransition, state: LedgerStateJson, commandId: string): EffectIntention[] {
-    const tables = this.tables(state)
+  private async intentionsOf(transition: LedgerTransition, state: LedgerStateJson, commandId: string): Promise<EffectIntention[]> {
     const privacy = domainPrivacyAt(this.session.authority!.latest().registers, this.domain, Number.MAX_SAFE_INTEGER)
     const label = privacy ? domainLabel({ privacy }) : 'public'
     const request = { logId: this.session.logId, topic: 'application', partition: label === 'public' ? label : `encrypted/${label}` as const,
       author: this.session.identity.publicKeyHex, commandId } as const
-    return transition.intent.body.consumedInputs.flatMap(r => tables.intentions.get(applicationEffectId(request, consumptionSlot(r))) ?? [])
+    const ids = transition.intent.body.consumedInputs.map(r => applicationEffectId(request, consumptionSlot(r)))
+    const { intentions } = await this.part(state, ids.map(id => tableKey('intentions', id)))
+    return ids.flatMap(id => intentions.get(id) ?? [])
   }
 
-  /** The tables of a ledger state this replica holds, read from its CAS. */
+  /** The tables of a ledger state whose content is in this replica's memory, such as one it just exported or folded. */
   tables(state: LedgerStateJson): LedgerState {
     return new LedgerState(fromHex(this.session.logId), this.domain, state, prollyTablesBackend(this.cas))
   }
@@ -319,10 +330,29 @@ export class LedgerSession {
     return await this.session.query(this.domain, 'ledger', null) as LedgerStateJson
   }
 
-  /** The ids (hex) of the ledger's live objects. */
-  async objects(): Promise<string[]> {
-    this.requireRegistered()
-    return await this.session.query(this.domain, 'ledger', { query: 'objects' }) as string[]
+  /** The ledger's live objects, or those that match `filter`, as this replica has folded them (provisional), by id. */
+  async objects(filter?: ObjectFilter): Promise<VersionedObject[]> { return this.index.find(await this.read(), filter) }
+
+  /**
+   * The allowances over what a principal, or an object's account, owns, and the powers to act for it,
+   * with what is left of each (provisional). `ended` ones, which were revoked or came from one that
+   * was, are of no use to anyone but still exist.
+   */
+  async allowances(grantor: Uint8Array): Promise<Allowance[]> {
+    const state = await this.read(), found = await this.index.find(state, { grantor }), chain = (o: VersionedObject) => [o.objectId, ...o.capability!.lineage]
+    const { grants } = await this.part(state, [...new Set(found.flatMap(chain).map(id => tableKey('grants', toHex(id))))])
+    return found.map(object => ({ object, record: grants.get(toHex(object.objectId))!, ended: chain(object).some(id => grants.get(toHex(id))!.revoked) }))
+  }
+
+  /** Every resource defined here, and how much of it there is (provisional). */
+  async assets(): Promise<Asset[]> {
+    const { definitions, supply } = await this.part(await this.read(), [tableKey('definitions', ''), tableKey('supply', '')])
+    return definitions.keys().map(id => ({ definition: definitions.get(id)!, circulating: supply.get(id)?.circulating ?? 0n }))
+  }
+
+  /** `state` with only the entries `wanted` (`readEntries`), all in memory. */
+  private async part(state: LedgerStateJson, wanted: readonly string[]): Promise<LedgerState> {
+    return this.tables({ format: state.format, tables: EMPTY_TABLES_ROOT, pending: await readEntries(this.cas, state, wanted) })
   }
 
   /** A live object by id (hex), or null. */

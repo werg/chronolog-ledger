@@ -5,7 +5,7 @@ import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
 import { adoptDesign, badge, el, emptyState, formatAbsolute, mountAppShell, mountFieldEditor, mountSheet, shortHash, toast } from '@tendriller/kit/ui/design';
 import {
-  asset, capture, defineAsset, formatAmount, fromHex, ledgerClient, parseAmount, pay, placeHold, principalId, readHold, releaseExpired, toHex,
+  asset, capture, defineAsset, formatAmount, fromHex, HOLD_REF, ledgerClient, parseAmount, pay, placeHold, principalId, readHold, releaseExpired, toHex,
 } from './ledger.mjs';
 
 const DECIMALS = 2;
@@ -29,7 +29,7 @@ async function load() {
   const money = status.ref && names.money, admin = session.can?.('admin') ?? false;
   if (!money) return { status, me, people, admin, money: null };
   const everyone = [...new Set([me, ...people.keys()])];
-  const [balances, objects] = await Promise.all([Promise.all(everyone.map(who => ledger.balances(fromHex(who)))), ledger.objects()]);
+  const [balances, objects] = await Promise.all([Promise.all(everyone.map(who => ledger.balances(fromHex(who)))), ledger.objects({ guard: HOLD_REF })]);
   const holds = objects.flatMap(object => {
     const terms = readHold(object), held = object.resources[0];
     return terms && held && toHex(held.resourceId) === money.resourceId ? [{ object, terms, amount: held.amount }] : [];

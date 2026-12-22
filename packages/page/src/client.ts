@@ -4,12 +4,13 @@
  */
 import type { IntentPlan, IntentReview } from '@chronolog-ledger/kit'
 import type { SubmitResult } from '@chronolog-ledger/runtime/page'
+export type { Allowance, Asset, ObjectFilter } from '@chronolog-ledger/runtime/page'
 import type { LedgerCalls, Proposal } from './worker.js'
 
 export * from '@chronolog-ledger/kit'
 export { fromHex, principalId, toHex } from '@chronolog-ledger/core'
 export { LEDGER_DOMAIN, ledgerPageTopics } from '@chronolog-ledger/runtime/topics'
-export type { Asset, LedgerCalls, LedgerStatus, Proposal, Signature } from './worker.js'
+export type { LedgerCalls, LedgerStatus, Proposal, Signature } from './worker.js'
 
 /** The session of a page (`openBrowserOwner(…).session`), as far as this needs it. */
 export interface PageSession {
@@ -19,7 +20,7 @@ export interface LedgerClient extends LedgerCalls {
   /** Propose a plan, show its review with `ask`, and submit it if the person agrees; null when they do not. */
   send(plan: IntentPlan, ask: (review: IntentReview, proposal: Proposal) => boolean | Promise<boolean>): Promise<SubmitResult | null>
 }
-const CALLS = ['status', 'setUp', 'assets', 'balances', 'objects', 'object', 'propose', 'approve', 'consider', 'sign', 'decline', 'fact'] as const satisfies readonly (keyof LedgerCalls)[]
+const CALLS = ['status', 'setUp', 'assets', 'balances', 'objects', 'allowances', 'object', 'propose', 'approve', 'consider', 'sign', 'decline', 'fact'] as const satisfies readonly (keyof LedgerCalls)[]
 
 export function ledgerClient(session: PageSession): LedgerClient {
   const calls = Object.fromEntries(CALLS.map(name => [name, (...args: unknown[]) => session.extensions.call('ledger.' + name, args)])) as unknown as LedgerCalls

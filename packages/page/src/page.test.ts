@@ -30,17 +30,17 @@ async function devices(...others: Identity[]) {
   const genesis = await createLog(host, { creator: owner, finality: notaryPolicy(host.info().anchorKeyHex, { slackMs: 1_500, intervalMs: 0 }),
     domains: [domain('app', ['notes'], true), domain(page.LEDGER_DOMAIN, Object.keys(page.ledgerPageTopics()), false)],
     initialAuthority: others.flatMap(o => admitAs(o.publicKeyHex, 'writer')) })
-  const open = async (identity: Identity, access: LogOwnerAccess = 'admin') => {
-    const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
+  const open = async (identity: Identity, access: LogOwnerAccess = 'admin', store = new MemoryBytesStore()) => {
+    const app = await LogApplicationSession.open({ genesis, host, identity, store, syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     await app.sync()
     const { port1, port2 } = new MessageChannel(), served = await extension({ app, identity })
     const stop = serveLogApplication(app, port1 as unknown as LogOwnerPort, { access, extensions: served as never })
     const tab = await connectLogApplication(port2 as unknown as LogOwnerPort)
     closing.push(() => app.close(), () => { stop(); served.close(); port1.close(); port2.close() })
-    return { app, ledger: page.ledgerClient(tab as unknown as Client.PageSession) }
+    return { app, store, ledger: page.ledgerClient(tab as unknown as Client.PageSession) }
   }
   const all = [await open(owner), ...await Promise.all(others.map(o => open(o)))]
-  return { all, open, sync: async () => { for (const { app } of [...all, all[0]!]) await app.sync() } }
+  return { all, open, identity: owner, sync: async () => { for (const { app } of [...all, all[0]!]) await app.sync() } }
 }
 
 describe('the ledger a page ships', () => {
@@ -66,8 +66,12 @@ describe('the ledger a page ships', () => {
     await expect(a!.ledger.approve(shown)).rejects.toMatchObject({ code: 'LEDGER_PROPOSAL_UNKNOWN' })
     const paid = await a!.ledger.send(pay, () => true)
     expect(paid, paid?.detail).toMatchObject({ outcome: 'accepted' })
+    await a!.ledger.send(page.allow({ from: owner.principalId, to: member.principalId, resourceIds: [points.resourceId], limits: { total: 5n } }), () => true)
     await sync()
     expect([await b!.ledger.balances(owner.principalId), await b!.ledger.balances(member.principalId)]).toEqual([new Map([[id, 70n]]), new Map([[id, 30n]])])
+    const [allowance] = await b!.ledger.allowances(owner.principalId)
+    expect(allowance).toMatchObject({ ended: false, record: { used: 0n, limits: { total: 5n } } })
+    expect([await b!.ledger.objects({ owner: member.principalId }), await b!.ledger.objects({ owner: owner.principalId }), await b!.ledger.allowances(member.principalId)]).toEqual([[allowance!.object], [], []])
     expect(await b!.ledger.assets()).toEqual([{ definition: points, circulating: 100n }])
     expect(await b!.ledger.fact(paid!.factId)).toEqual({ status: 'provisional', outcome: 'accepted' })
   })
@@ -91,6 +95,19 @@ describe('the ledger a page ships', () => {
     const other = await b!.ledger.consider((await a!.ledger.propose(part(x.principalId))).body)
     await expect(b!.ledger.sign(other.id)).rejects.toMatchObject({ code: 'LEDGER_NOT_A_SIGNER' })
     await expect(b!.ledger.approve((await b!.ledger.consider(mine.body)).id)).rejects.toMatchObject({ code: 'LEDGER_PROPOSAL_FOREIGN' })
+  })
+  it('reads and writes the same after the app was opened again', async () => {
+    const mine = await devices(), owner = mine.all[0]!, { ref, me: who } = await owner.ledger.setUp()
+    const assets = Array.from({ length: 13 }, (_, i) => page.asset(ref!, who.principalId, { name: 'asset ' + i }))
+    for (const a of assets) await owner.ledger.send(page.defineAsset(a, [{ to: who.principalId, entry: { resourceId: a.resourceId, amount: 9n } }]), () => true)
+    await owner.ledger.send(page.allow({ from: who.principalId, to: new Uint8Array(32).fill(7), resourceIds: [assets[0]!.resourceId], limits: { total: 5n } }), () => true)
+    const seen = async (l: typeof owner.ledger) => [await l.assets(), await l.objects(), await l.allowances(who.principalId)] as const, was = await seen(owner.ledger)
+    expect(was.map(x => x.length)).toEqual([13, 14, 1])
+    const again = await mine.open(mine.identity, 'admin', owner.store)
+    expect(await seen(again.ledger)).toEqual(was)
+    const coin = (await again.ledger.objects({ owner: who.principalId })).find(o => o.resources.length)
+    const spent = await again.ledger.send({ signers: [who.principalId], inputs: [{ object: coin! }], outputs: [page.credit(who.principalId, coin!.resources[0]!)] }, () => true)
+    expect(spent, spent?.detail).toMatchObject({ outcome: 'accepted' })
   })
   it('lets a tab that may only read see the ledger, and sign nothing', async () => {
     const reader = createLogIdentity(), { all: [a], open, sync } = await devices()

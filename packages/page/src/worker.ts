@@ -2,7 +2,7 @@ import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { equalBytes, fromHex, principalId, toHex, txId, type IntentBody, type ResourceDescriptor, type VersionedObject } from '@chronolog-ledger/core'
 import { buildIntent, escrow, hold, keySigner, motion, offer, order, office, person, treasury, vesting, Wallet, type Cosigner, type IntentPlan, type IntentReview, type LedgerRef, type Principal } from '@chronolog-ledger/kit'
 import type { LedgerGenesis } from '@chronolog-ledger/ledger-program'
-import { LedgerSession, type LedgerContent, type SubmitResult } from '@chronolog-ledger/runtime/page'
+import { LedgerSession, type Allowance, type Asset, type LedgerContent, type ObjectFilter, type SubmitResult } from '@chronolog-ledger/runtime/page'
 
 /** Every contract of the kit that needs no terms of its own; what a page's ledger runs when its owner names nothing else. */
 export const KIT_PROGRAMS = [escrow, hold, vesting, treasury, office, person, motion, offer, order] as const
@@ -19,7 +19,6 @@ export interface LedgerStatus {
   /** This device's own principal, which its key signs for. */
   readonly me: Principal
 }
-export interface Asset { readonly definition: ResourceDescriptor; readonly circulating: bigint }
 /** An intent waiting for its person. `id` is its transition id (hex), so a proposal names exactly what will be signed. */
 export interface Proposal { readonly id: string; readonly body: IntentBody; readonly review: IntentReview }
 /** Someone else's signature on the same intent, from their own `sign`. */
@@ -37,7 +36,10 @@ export interface LedgerCalls {
   assets(): Promise<Asset[]>
   /** What a principal's accounts hold, by resource id (hex). */
   balances(who: Uint8Array): Promise<Map<string, bigint>>
-  objects(): Promise<VersionedObject[]>
+  /** The live objects, or those someone's key owns, a contract holds, or that are capabilities over someone's belongings. */
+  objects(filter?: ObjectFilter): Promise<VersionedObject[]>
+  /** Who may spend from an account or act for its owner, and what is left of each allowance. */
+  allowances(grantor: Uint8Array): Promise<Allowance[]>
   object(id: string): Promise<VersionedObject | null>
   /** Draw up a plan as an intent and review it. `accounts` are other principals that are this person, such as the account their devices share. */
   propose(plan: IntentPlan, accounts?: readonly Uint8Array[]): Promise<Proposal>
@@ -53,7 +55,7 @@ export interface LedgerCalls {
 }
 export const PREFIX = 'ledger.'
 /** What each call needs of the tab: the owner's Worker may serve tabs that only read. */
-const ACCESS = { status: 'read', assets: 'read', balances: 'read', objects: 'read', object: 'read', fact: 'read',
+const ACCESS = { status: 'read', assets: 'read', balances: 'read', objects: 'read', allowances: 'read', object: 'read', fact: 'read',
   propose: 'write', approve: 'write', consider: 'write', sign: 'write', decline: 'write', setUp: 'admin' } as const satisfies Record<keyof LedgerCalls, string>
 /** Proposals nobody answered; the oldest go first. */
 const WAITING = 32
@@ -92,12 +94,10 @@ export function ledgerExtension(content: LedgerContent, options: { readonly doma
         await ledger.bind({ programs: KIT_PROGRAMS, ...genesis, logId: fromHex(logId), domainId })
         return calls.status()
       },
-      async assets() {
-        const { definitions, supply } = ledger.tables(await ledger.read())
-        return definitions.keys().map(id => ({ definition: definitions.get(id)!, circulating: supply.get(id)?.circulating ?? 0n }))
-      },
+      assets: () => ledger.assets(),
       balances: who => ledger.balances(toHex(who)),
-      objects: async () => (await Promise.all((await ledger.objects()).map(id => ledger.object(id)))).filter(o => o !== null),
+      objects: filter => ledger.objects(filter),
+      allowances: grantor => ledger.allowances(grantor),
       object: id => ledger.object(id),
       propose: async (plan, accounts) => wait(buildIntent(ledger.ref, plan), plan, accounts),
       consider: async (body, accounts) => wait(structuredClone(body), null, accounts),

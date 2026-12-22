@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { admitAs, createLogIdentity, reconcilePeerSessions } from '@chronolog/peer-session'
 import { fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
-import { accountOf, allow, approve, asPerson, changeNow, person, personOf, readPerson, revoke, buildIntent, capture, deposit, ESCROW_REF, freshOutput, hold, keySigner, office, officeOf, pay, asTreasury, payAll, placeHold, readOffice, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
+import { accountOf, allow, approve, asPerson, changeNow, person, PERSON_REF, personOf, readPerson, revoke, buildIntent, capture, deposit, ESCROW_REF, freshOutput, hold, keySigner, office, OFFICE_REF, officeOf, pay, asTreasury, payAll, placeHold, readOffice, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
 import { capability, owned, purchase } from '@chronolog-ledger/kit/testing'
 import { genesisState, type LedgerGenesis, type LedgerStateJson } from '@chronolog-ledger/ledger-program'
 import { LEDGER_BUILTINS, LEDGER_DOMAIN, transitionPayload, type LedgerSession } from './ledger-session.js'
@@ -177,7 +177,7 @@ describe('an office on a page log', () => {
     }
     const seat = officeOf({ role: 'administrator', threshold: 2n }, {}), opening: IntentPlan = { signers: [alice.principalId], outputs: [seat], commandId: new Uint8Array(32).fill(7) }
     expect(await run(opening)).toBe('accepted')
-    const held = (await Promise.all((await a.objects()).map(id => a.object(id)))).find(o => o && readOffice(o))!
+    const held = (await a.objects({ guard: OFFICE_REF })).find(readOffice)!
     expect(await run(deposit(coins[0]!, alice.principalId))).toBe('accepted')
     expect(await run(pay({ from: alice.principalId, to: accountOf(held), resourceId: usd.resourceId, amount: 90n }))).toBe('accepted')
     const spend = (...who: Signer[]) => payAll(asTreasury(held, who.map(s => s.principalId)), [{ to: carol.principalId, resourceId: usd.resourceId, amount: 30n }])
@@ -211,7 +211,7 @@ describe('one person on two devices', () => {
       await reconcilePeerSessions(a.session, b.session)
       return result.outcome
     }
-    const find = async (on: LedgerSession) => (await Promise.all((await on.objects()).map(id => on.object(id)))).find(o => o && readPerson(o))!
+    const find = async (on: LedgerSession) => (await on.objects({ guard: PERSON_REF })).find(o => readPerson(o)!.devices.length)!
     await reconcilePeerSessions(a.session, b.session)
     expect(await run(a, { signers: [p.principalId], outputs: [personOf({ devices: [p.principalId, l.principalId], waitMs: 5_000n, recovery: { threshold: 1n, members: [{ who: friend.principalId, weight: 1n }] } })] })).toBe('accepted')
     const mine = await find(b), account = accountOf(mine), entry = { resourceId: usd.resourceId, amount: 40n }
@@ -219,10 +219,13 @@ describe('one person on two devices', () => {
     expect(await run(b, pay({ from: asPerson(mine, l.principalId), to: l.principalId, ...entry }))).toBe('accepted')
     // The phone lets the laptop's own key draw on the account, and the laptop takes that back
     expect(await run(a, allow({ from: asPerson(mine, p.principalId), to: l.principalId, resourceIds: [usd.resourceId], limits: { total: 10n } }))).toBe('accepted')
-    const cap = (await Promise.all((await b.objects()).map(id => b.object(id)))).find(o => o?.capability)!
+    const cap = (await b.objects({ grantor: account }))[0]!
     const draw = () => pay({ from: account, to: l.principalId, resourceId: usd.resourceId, amount: 5n, allowance: { capability: cap, by: l.principalId } })
     expect(await run(b, draw())).toBe('accepted')
+    expect(await b.allowances(account)).toMatchObject([{ object: cap, ended: false, record: { used: 5n, limits: { total: 10n } } }])
     expect(await run(b, revoke(asPerson(mine, l.principalId), cap))).toBe('accepted')
+    expect(await a.allowances(account)).toMatchObject([{ object: cap, ended: true }])
+    expect(await a.allowances(p.principalId)).toEqual([])
     expect(await run(b, draw())).toBe('capability:revoked')
     expect(await run(b, changeNow(mine, { devices: [l.principalId] }, [l.principalId, friend.principalId]))).toBe('accepted')
     expect(await run(a, pay({ from: asPerson(await find(a), p.principalId), to: p.principalId, ...entry }))).toBe('predicate:rejected(1332)')
