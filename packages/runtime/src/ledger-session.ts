@@ -126,6 +126,9 @@ export interface LedgerSessionOptions {
   readonly content?: LedgerContent
 }
 
+/** The ledger an intent is for, and the authority cut it names. */
+export interface LedgerRef { readonly logId: Uint8Array; readonly domainId: string; readonly authorityCutMs: bigint }
+
 /** One signed ledger transition and what it brings with it. */
 export interface LedgerTransition {
   readonly intent: TransitionIntent
@@ -270,7 +273,7 @@ export class LedgerSession {
   private async act(what: string, assertions: readonly AuthorityAssertion[], content: readonly string[] = []) {
     if (this.session.host && content.length) await this.session.publishContent(content.map(ref => ref.slice('cas:sha256-'.length)))
     const result = await this.session.submitAuthority(assertions)
-    if (!result.ok) throw new Error(`${what} refused: ` + (result.reason ?? result.code))
+    if (!result.ok) throw new Error(`${what} refused: ${result.code}` + (result.reason ? `: ${result.reason}` : ''))
   }
 
   /**
@@ -314,6 +317,13 @@ export class LedgerSession {
       exportName: params.exportName ?? 'default', imports: {}, builtins: params.builtins ?? {},
       initialState: params.initialState ?? null, ...(params.config !== undefined ? { config: params.config } : {}) }], [module])
     return module
+  }
+
+  /** What an intent for this ledger names, by the binding in force. */
+  get ref(): LedgerRef {
+    this.requireRegistered()
+    const config = readConfig(this.session.authority!.latest().registers.bindings.get('ledger')!.config)
+    return { logId: fromHex(config.logId), domainId: config.domainId, authorityCutMs: BigInt(config.authorityCutMs) }
   }
 
   /** The program config a binding signs; `logId` defaults to the page log's id. */

@@ -1,0 +1,56 @@
+import { describe, expect, it } from 'vitest'
+import { type IntentBody, type VersionedObject } from '@chronolog-ledger/core'
+import { asset, buildIntent, defineAsset, offer, transfer, Wallet, type Approve, type IntentReview } from './index.js'
+import { owned, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
+import { executeTransition } from '@chronolog-ledger/ledger-program'
+
+const alice = testSigner('alice'), bob = testSigner('bob'), mallory = testSigner('mallory'), a = alice.principalId, b = bob.principalId
+function world() {
+  const l = new TestLedger([alice, bob, mallory], { programs: [offer] }), usd = asset(TEST_LEDGER, a, { name: 'usd' }), $ = (amount: bigint) => ({ resourceId: usd.resourceId, amount })
+  const [mine] = l.apply(defineAsset(usd, [{ to: a, entry: $(100n) }])) as [VersionedObject]
+  const submitted: string[] = []
+  const ledger = { ref: l.ref, object: async (id: string) => l.state.objects.get(id) ?? null,
+    submit: async (t: Parameters<Wallet<string>['ledger']['submit']>[0], { commandId }: { commandId: string }) => {
+      submitted.push(commandId)
+      const result = executeTransition(l.state, t.intent, l.context(t))
+      if (!result.ok) return result.code
+      l.state = result.state
+      return 'accepted'
+    } }
+  const wallet = (who: typeof alice, approve: Approve = () => true) => new Wallet(ledger, who, approve)
+  return { l, $, mine, submitted, wallet }
+}
+
+describe('a wallet', () => {
+  it('shows what an intent does before the key signs it, and sends nothing when its person declines', async () => {
+    const { $, mine, submitted, wallet } = world(), seen: IntentReview[] = []
+    const shy = wallet(alice, review => { seen.push(review); return false })
+    expect(await shy.send(transfer([mine], a, b, $(30n)))).toBeNull()
+    expect([seen[0]!.gives, submitted]).toEqual([[$(30n)], []])
+    expect(await wallet(alice).send(transfer([mine], a, b, $(30n)), { commandId: 'rent' })).toBe('accepted')
+    expect(submitted).toEqual(['rent'])
+  })
+  it('reviews what this device holds, not what it was told, and signs what it reviewed', async () => {
+    const { l, $, mine, wallet } = world()
+    // The caller claims the object holds less than it does
+    const plan = transfer([{ ...mine, resources: [$(30n)] }], a, b, $(30n)), told: IntentReview[] = []
+    expect(await wallet(alice, r => { told.push(r); return true }).send(plan)).toBe('conservation:mismatch')
+    expect(told[0]!.gives).toEqual([$(100n)])
+    // An app that changes the intent while the person is reading it gets a signature on what was shown
+    const body = buildIntent(l.ref, transfer([mine], a, b, $(1n))) as IntentBody & { proposedOutputs: { ownership: unknown }[] }
+    const signature = await wallet(alice, () => { body.proposedOutputs[0]!.ownership = owned(mallory); return true }).sign(body)
+    expect(signature).not.toBeNull()
+    expect(executeTransition(l.state, { body, signatures: [signature!] }, l.context())).toMatchObject({ ok: false, code: 'auth:invalid_signature' })
+  })
+  it('collects the signatures of others, each on their own review', async () => {
+    const { l, $, mine, wallet } = world(), eur = asset(TEST_LEDGER, b, { name: 'eur' })
+    const [theirs] = l.apply(defineAsset(eur, [{ to: b, entry: { resourceId: eur.resourceId, amount: 5n } }])) as [VersionedObject]
+    const swap = { signers: [a, b], inputs: [{ object: mine }, { object: theirs }],
+      outputs: [{ ownership: owned(bob), resources: [$(100n)] }, { ownership: owned(alice), resources: theirs.resources }] }
+    const views: IntentReview[] = [], bobs = wallet(bob, r => { views.push(r); return views.length > 1 })
+    const cosigner = { principalId: b, publicKey: bob.publicKey, sign: (body: IntentBody) => bobs.sign(body) }
+    expect(await wallet(alice).send(swap, { cosigners: [cosigner] })).toBeNull()
+    expect(await wallet(alice).send(swap, { cosigners: [cosigner] })).toBe('accepted')
+    expect([views[0]!.gives, views[0]!.receives]).toEqual([theirs.resources, [$(100n)]])
+  })
+})

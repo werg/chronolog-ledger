@@ -3,7 +3,7 @@ import { admitAs, createLogIdentity, notaryPolicy, readSessionEffects, type Doma
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { createLog, generateEpochKey, groupEpoch, LogApplicationSession, LogService } from '@chronolog/peer-session/log-service'
 import { fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
-import { freshOutput, keySigner, signTransition } from '@chronolog-ledger/kit'
+import { deposit, freshOutput, keySigner, pay, signTransition, Wallet, type IntentReview } from '@chronolog-ledger/kit'
 import { purchase } from '@chronolog-ledger/kit/testing'
 import { LEDGER_DOMAIN, ledgerPageTopics, LedgerSession } from './ledger-session.js'
 
@@ -30,7 +30,7 @@ async function page(sealed: boolean) {
   const a = await device(owner), b = await device(member)
   const p = purchase({ logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }, keySigner(owner), keySigner(member), { coins: 2, deadlineMs: BigInt(Date.now() + 3_600_000) })
   const sync = async () => { for (const { app } of [a, b, a]) await app.sync() }
-  return { a, b, p, sync, sign: (plan: Parameters<typeof signTransition>[1]) => signTransition(p.ledger, plan, [keySigner(owner), keySigner(member)]) }
+  return { a, b, p, sync, owner: keySigner(owner), member: keySigner(member), sign: (plan: Parameters<typeof signTransition>[1]) => signTransition(p.ledger, plan, [keySigner(owner), keySigner(member)]) }
 }
 
 describe('the ledger of an app\'s page', () => {
@@ -62,5 +62,21 @@ describe('the ledger of an app\'s page', () => {
     await sync(); await sync()
     expect([a, b].map(x => x.ledger.status(released.factId))).toEqual(['final', 'final'])
     expect(await a.ledger.finalRelease(released.effects[0]!)).toMatchObject({ record: { destination: 'payouts' } })
+  }, 60_000)
+
+  it('signs only what its person approved', async () => {
+    const { a, b, p, sync, owner, member } = await page(true)
+    await a.ledger.register()
+    await a.ledger.bind(p.genesis)
+    await sync()
+    const shown: IntentReview[] = [], answers = [true, true, false]
+    const wallet = new Wallet(a.ledger, owner, review => { shown.push(review); return answers.shift()! })
+    const { resourceId } = p.coins[1]!.resources[0]!, payment = pay({ from: owner.principalId, to: member.principalId, resourceId, amount: 30n })
+    expect((await wallet.send(deposit(p.coins[1]!, owner.principalId)))?.outcome).toBe('accepted')
+    expect((await wallet.send(payment))?.outcome).toBe('accepted')
+    expect(await wallet.send(payment)).toBeNull()
+    expect(shown.map(s => s.gives)).toEqual([[], [{ resourceId, amount: 30n }], [{ resourceId, amount: 30n }]])
+    await sync()
+    expect((await b.ledger.balances(toHex(member.principalId))).get(toHex(resourceId))).toBe(30n)
   }, 60_000)
 })
