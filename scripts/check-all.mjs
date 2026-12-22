@@ -47,13 +47,15 @@ const TLC_MODELS = [
 ]
 
 /** Theorems whose axioms are printed; each may use only these axioms. */
-const THEOREMS = ['state_conservation', 'escrow_spend_sound', 'escrow_pays_only_parties',
-  'transition_preserves_other_domains', 'fork_non_redemption', 'weighted_quorum_intersection']
+const THEOREMS = ['state_conservation', 'units_conserved', 'good_run', 'unit_minted_once', 'accepted_once', 'consumed_once',
+  'transition_stays_home', 'refused_unchanged', 'signers_signed', 'owners_authorize', 'allocation_unique', 'effects_exact',
+  'delegation_narrows', 'successor_unchanged', 'total_never_exceeded', 'period_never_exceeded', 'revocation_immediate',
+  'revoked_never_used', 'empty_sound', 'escrow_settles', 'step_cost_sound', 'fork_non_redemption', 'weighted_quorum_intersection']
 const ALLOWED_AXIOMS = new Set(['propext', 'Classical.choice', 'Quot.sound'])
 
 /** The three-way vector suites (Lean oracle, TS kernel with reference and WASM CRL, reducer in Node and QuickJS). */
 const VECTOR_SUITES = ['conformance/golden-vectors.test.ts', 'conformance/transition-parity.test.ts',
-  'conformance/arbiter-release-cap.test.ts', 'conformance/prolly-parity.test.ts', 'conformance/phase5-proof.test.ts',
+  'conformance/act-capability.test.ts', 'conformance/prolly-parity.test.ts', 'conformance/phase5-proof.test.ts',
   'conformance/effect-ids.test.ts', 'conformance/native-parity.test.ts']
 
 const env = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH ?? ''}` }
