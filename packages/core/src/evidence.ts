@@ -6,11 +6,12 @@ import {
 import {
   compareBytes, equalBytes, fixedBytes, fromHex, principalId, sha256, toHex, utf8,
 } from './ids.js'
+import { decodeVersionedObject } from './transition.js'
 import { checkedUint, U64_MAX } from './u256.js'
 import { finalityCertificateRef, verifyProllyProof } from '@chronolog/peer-session'
 import { finalCutOf, type FinalCut, type VerifiedFinalCuts } from './final-cut.js'
 import {
-  committeeConfigHash, decodeVersionedObject, executionAttestationPreimage, executionFrontierHash,
+  committeeConfigHash, executionAttestationPreimage, executionFrontierHash,
   exportId, exportPayloadDigest, HostFaultError, inputFrontierHash,
   settlementCommitPreimage, encodeExecutionFrontier,
   type AcceptancePolicy, type AvailabilityClaim, type Bytes32, type CertifiedExport, type ClaimBundle,

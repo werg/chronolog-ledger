@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest'
 import { bundleLedgerReducer } from './bundle.js'
 import { CRL_ARENA_EXHAUSTED, crlViaInvokeJson, encodeCrlRequest } from './crl-call.js'
 import { createLedgerReducer, LEDGER_PROGRAM_FORMAT, type LedgerProgramConfig } from './reducer.js'
-import { emptyState } from './state.js'
+import { emptyState, LedgerState, type EffectIntention } from './state.js'
+import './index.js'
 
 const binary = new Uint8Array(readFileSync(new URL('../../../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)))
 /** `chronolog:wasm` invokeJson on a fresh instance, as Chronolog calls it (unmetered here). */
@@ -17,8 +18,8 @@ function nodeInvokeJson(_ref: string, exportName: string, input: unknown): unkno
   return JSON.parse(new TextDecoder().decode(new Uint8Array(abi.memory.buffer, Number(out >> 32n), Number(out & 0xffffffffn))))
 }
 const config: LedgerProgramConfig = {
-  format: LEDGER_PROGRAM_FORMAT, crl: 'cas:sha256-' + '00'.repeat(32), predicates: 'wasm', logId: '01'.repeat(32), domainId: 'escrow',
-  authorityCutMs: '1', maxFuel: '120000', revokedPrincipals: [], revokedCaps: [], caps: [],
+  format: LEDGER_PROGRAM_FORMAT, crl: 'cas:sha256-' + '00'.repeat(32), predicates: 'wasm', logId: '01'.repeat(32), domainId: 'ledger', programs: 'genesis',
+  authorityCutMs: '1', maxFuel: '120000', revokedPrincipals: [], caps: [],
 }
 const reducer = createLedgerReducer({ verifySignature: () => true, invokeJson: nodeInvokeJson })
 const ctx = { config, effectId: (slot: string) => slot }
@@ -34,8 +35,11 @@ describe('ledger reducer', () => {
   })
 
   it('answers the effects program its intention and nothing for an unknown id', () => {
-    const state = { ...emptyState(), intentions: { ['ab'.repeat(32)]: { id: 'ab'.repeat(32), topic: 'escrow.released', payload: { amount: '1' } } } }
-    expect(reducer.query(state, { query: 'intention', arguments: { effectId: 'ab'.repeat(32) } })).toMatchObject({ topic: 'escrow.released' })
+    const written: EffectIntention = { id: 'ab'.repeat(32), topic: 'ledger.consumed', payload: { version: '0', outputs: [{ units: [] }] } }
+    const ledger = new LedgerState(new Uint8Array(32), 'ledger')
+    ledger.intentions.set(written.id, written)
+    const state = ledger.toJson()
+    expect(reducer.query(state, { query: 'intention', arguments: { effectId: 'ab'.repeat(32) } })).toEqual(written)
     expect(reducer.query(state, { query: 'intention', arguments: { effectId: 'cd'.repeat(32) } })).toBeNull()
     expect(() => reducer.query(state, { query: 'intention', arguments: { effectId: 'x' } })).toThrow('query:argument')
   })

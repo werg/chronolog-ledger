@@ -153,7 +153,7 @@ impl<'a> Ty<'a> {
 }
 
 // Order is the tuple from encodeTransitionContext, including exports before signers.
-fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 14] {
+fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 16] {
     let unit = Record(vec![("_unit", Bool)].into());
     let owner = Variant(
         vec![
@@ -184,7 +184,15 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 14] {
         ]
         .into(),
     );
-    let resources = Record(vec![("amount", U256), ("resourceId", Bytes32)].into()).vector(16);
+    let entry = Record(
+        vec![
+            ("amount", U256),
+            ("resourceId", Bytes32),
+            ("units", Bytes32.vector(16)),
+        ]
+        .into(),
+    );
+    let resources = entry.clone().vector(16);
     let provenance = Record(
         vec![
             ("createdTxId", Bytes32),
@@ -210,6 +218,7 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 14] {
     .vector(32);
     let outputs = Record(
         vec![
+            ("allocatedTo", U64.option()),
             ("datumBytes", Bytes(4096)),
             ("datumHash", Bytes32),
             ("hasCapability", Bool),
@@ -224,13 +233,12 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 14] {
     .vector(32);
     let delta = Record(
         vec![
-            ("amount", U256),
-            ("authorizingCapObjectId", Bytes32),
+            ("authorizingCapObjectId", Bytes32.option()),
             (
                 "direction",
                 Variant(vec![("Burn", unit.clone()), ("Mint", unit)].into()),
             ),
-            ("resourceId", Bytes32),
+            ("entry", entry),
         ]
         .into(),
     );
@@ -246,6 +254,27 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 14] {
         .into(),
     );
     let target = Variant(vec![("Input", U64), ("OutputInit", U64), ("ResourceDelta", U64)].into());
+    let statement = Record(
+        vec![
+            ("digest", Bytes32),
+            ("payload", Bytes(4096)),
+            ("signers", Bytes32.vector(16)),
+            ("typeId", Bytes32),
+        ]
+        .into(),
+    );
+    let act = Record(
+        vec![
+            ("amount", U256),
+            ("boundDigest", Bytes32.option()),
+            ("grantor", Bytes32),
+            ("holder", Bytes32.option()),
+            ("scope", Bytes(64)),
+            ("target", target.clone()),
+            ("targetObjectId", Bytes32.option()),
+        ]
+        .into(),
+    );
     [
         target,
         redeemer,
@@ -260,6 +289,8 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 14] {
         outputs,
         delta.vector(16),
         export.vector(8),
+        statement.vector(16),
+        act.vector(16),
         Bytes32.vector(16),
     ]
 }
@@ -278,7 +309,7 @@ struct Checker<'a> {
     stream: core::slice::Iter<'a, V>,
     nodes: usize,
     env: Vec<Ty<'a>>,
-    context: [Ty<'a>; 14],
+    context: [Ty<'a>; 16],
 }
 
 impl<'a> Checker<'a> {
@@ -496,7 +527,9 @@ impl<'a> Checker<'a> {
                     "ctxOutputs" => 10,
                     "ctxResourceDeltas" => 11,
                     "ctxCertifiedExports" => 12,
-                    "ctxSigners" => 13,
+                    "ctxStatements" => 13,
+                    "ctxActs" => 14,
+                    "ctxSigners" => 15,
                     _ => return Err(TYPE),
                 };
                 self.context[index].clone()
@@ -533,7 +566,7 @@ pub fn check_program<'a>(program: &'a V, ctx: &V) -> Result<Node<'a>> {
     let [fmt, V::Uint(1), datum, redeemer, stream] = program.items()? else {
         return Err(TYPE);
     };
-    ensure(fmt.string()? == "chronolog-crl-ast/v1")?;
+    ensure(fmt.string()? == "chronolog-crl-ast/v2")?;
     // MAX_ENCODED_PROGRAM_BYTES: untaken branches occupy the arena as request bytes and decoded tree.
     ensure(program.encode().len() <= 32768)?;
     let datum = Ty::read(datum)?;
@@ -547,11 +580,11 @@ pub fn check_program<'a>(program: &'a V, ctx: &V) -> Result<Node<'a>> {
     let root = checker.read(1, 0)?;
     ensure(root.ty == Outcome && checker.stream.next().is_none())?;
     let xs = ctx.items()?;
-    ensure(xs.len() == 15 && ctx.encode().len() <= 65536)?;
+    ensure(xs.len() == 17 && ctx.encode().len() <= 65536)?;
     for (t, x) in checker.context.iter().zip(xs) {
         t.validate(x)?;
     }
-    let caps = xs[14].items()?;
+    let caps = xs[16].items()?;
     ensure(caps.len() <= 256)?;
     for pair in caps {
         let [id, tag] = pair.items()? else {

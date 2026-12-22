@@ -1,4 +1,5 @@
-import ChronologLedger.Resources
+import ChronologLedger.Objects
+import ChronologLedger.Prolly
 
 /-!
 # Effect ids and the effects digest (O3)
@@ -11,6 +12,16 @@ for text keys that is the bytewise order of their encodings, which is ledger CBO
 `jsonToCbor` maps strings to text and safe integers to CBOR integers, so ledger CBOR encodes the
 same bytes.
 -/
+
+namespace ChronologLedger
+
+/-- One effect a transition writes, in kernel order. `slot` names it within its request. -/
+structure EffectIntent where
+  slot : String
+  topic : String
+  payload : CborVal
+
+end ChronologLedger
 
 namespace ChronologLedger.Effects
 

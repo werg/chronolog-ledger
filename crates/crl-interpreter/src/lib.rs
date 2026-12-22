@@ -114,7 +114,10 @@ fn request(req_ptr: u32, req_len: u32) -> Option<&'static [u8]> {
         if req_ptr == 0 || INPUT != (req_ptr, req_len) {
             None
         } else {
-            Some(slice::from_raw_parts(req_ptr as *const u8, req_len as usize))
+            Some(slice::from_raw_parts(
+                req_ptr as *const u8,
+                req_len as usize,
+            ))
         }
     }
 }

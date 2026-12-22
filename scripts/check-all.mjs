@@ -9,10 +9,13 @@
 // Steps: tools, typecheck, tests (with the three-way vectors required among them), Lean build and
 // axioms, WASM reproducibility, TLC over every model in formal/tla.
 //
-// Options: --workers=N (vitest and TLC workers, default 3).
+// Independent steps run side by side within one budget of worker threads; the tests wait for the Lean
+// build, whose oracle they run. The first failure stops everything still running.
+//
+// Options: --workers=N (the budget all steps share, 1 to 4, default 4).
 // Environment: CHRONOLOG_LEDGER_CACHE (default $XDG_CACHE_HOME/chronolog-ledger or ~/.cache/chronolog-ledger)
 // holds the pinned tla2tools.jar, fetched once and checked against its SHA-256 before every use.
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -20,7 +23,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const workers = Number((process.argv.find(a => a.startsWith('--workers=')) ?? '--workers=3').slice(10))
+const workers = Number((process.argv.find(a => a.startsWith('--workers=')) ?? '--workers=4').slice(10))
 if (!Number.isSafeInteger(workers) || workers < 1 || workers > 4) fail('--workers must be 1 to 4')
 
 /** The TLA+ tools: the last stable release, pinned by digest (the rolling v1.8.0 asset is rebuilt nightly). */
@@ -56,7 +59,9 @@ const VECTOR_SUITES = ['conformance/golden-vectors.test.ts', 'conformance/transi
 const env = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH ?? ''}` }
 const results = []
 
+const running = new Set()
 function fail(message) {
+  for (const child of running) try { process.kill(-child.pid, 'SIGKILL') } catch { /* already gone */ }
   console.error(`\ncheck:all FAILED: ${message}`)
   for (const r of results) console.error(`  ok  ${r}`)
   process.exit(1)
@@ -65,13 +70,44 @@ function ok(step, detail) {
   results.push(`${step}: ${detail}`)
   console.log(`\n== ${step}: ${detail}`)
 }
-function run(cmd, args, options = {}) {
-  console.log(`\n$ ${[cmd, ...args].join(' ')}`)
-  const r = spawnSync('nice', ['-n', '10', cmd, ...args], { cwd: options.cwd ?? root, env, encoding: 'utf8',
-    maxBuffer: 256 << 20, stdio: options.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit', timeout: options.timeoutMs })
-  if (r.error) fail(`${cmd}: ${r.error.message}`)
-  return { status: r.status, signal: r.signal, out: (r.stdout ?? '') + (r.stderr ?? '') }
+
+/** Commands share `workers` threads: each waits, in the order asked, until its own fit. */
+let free = workers
+const waiting = []
+function admit() {
+  while (waiting.length && waiting[0].threads <= free) {
+    const next = waiting.shift()
+    free -= next.threads
+    next.start()
+  }
 }
+/** Run a command in its own process group and return its status and output; the output is printed when it ends. */
+async function run(cmd, args, { threads = 1, cwd = root, timeoutMs = 3_600_000 } = {}) {
+  const want = Math.min(threads, workers)
+  await new Promise(start => { waiting.push({ threads: want, start }); admit() })
+  const began = Date.now()
+  try {
+    return await new Promise(resolve => {
+      const child = spawn('nice', ['-n', '10', cmd, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+      running.add(child)
+      const chunks = []
+      child.stdout.on('data', d => chunks.push(d))
+      child.stderr.on('data', d => chunks.push(d))
+      const timer = setTimeout(() => fail(`${cmd} ${args.join(' ')}: no result in ${timeoutMs / 1000} s`), timeoutMs)
+      child.on('error', error => fail(`${cmd}: ${error.message}`))
+      child.on('close', status => {
+        clearTimeout(timer)
+        running.delete(child)
+        const out = Buffer.concat(chunks).toString('utf8')
+        console.log(`\n$ ${[cmd, ...args].join(' ')}  (${Math.round((Date.now() - began) / 1000)} s)\n${out.split('\n').slice(-12).join('\n')}`)
+        resolve({ status, out })
+      })
+    })
+  } finally { free += want; admit() }
+}
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => fail(signal))
+process.on('uncaughtException', error => fail(error.stack ?? String(error)))
+process.on('unhandledRejection', error => fail(error?.stack ?? String(error)))
 function need(cmd, args, what) {
   const r = spawnSync(cmd, args, { env, encoding: 'utf8' })
   if (r.error || r.status !== 0) fail(`missing tool: ${what} (\`${cmd} ${args.join(' ')}\` failed)`)
@@ -93,125 +129,138 @@ if (!existsSync(join(root, 'node_modules'))) fail('node_modules missing: run `pn
 ok('tools', tools.join('; '))
 
 // --- typecheck ---------------------------------------------------------------------------------
-if (run('pnpm', ['-s', 'typecheck']).status !== 0) fail('typecheck')
-ok('typecheck', 'tsc --noEmit exit 0')
-
-// --- tests and the three-way vectors -----------------------------------------------------------
-const scratch = mkdtempSync(join(tmpdir(), 'check-all-'))
-try {
-  const report = join(scratch, 'vitest.json')
-  const t = run('pnpm', ['-s', 'exec', 'vitest', 'run', `--maxWorkers=${workers}`, '--reporter=default',
-    '--reporter=json', `--outputFile.json=${report}`])
-  if (!existsSync(report)) fail('vitest wrote no report')
-  const json = JSON.parse(readFileSync(report, 'utf8'))
-  const tests = json.testResults.flatMap(f => f.assertionResults.map(a => ({ file: f.name, ...a })))
-  const notPassed = tests.filter(a => a.status !== 'passed')
-  const emptyFiles = json.testResults.filter(f => f.assertionResults.length === 0).map(f => f.name)
-  const failedFiles = json.testResults.filter(f => f.status !== 'passed').map(f => `${f.name}: ${f.message ?? f.status}`)
-  if (t.status !== 0 || !json.success || failedFiles.length) fail(`tests failed\n  ${failedFiles.join('\n  ')}`)
-  if (notPassed.length) fail(`tests not run (${notPassed.length}): no skip, todo or pending counts as evidence\n  ` +
-    notPassed.map(a => `${a.status}: ${a.fullName}`).join('\n  '))
-  if (emptyFiles.length || tests.length === 0) fail(`empty test files: ${emptyFiles.join(', ') || '(no tests at all)'}`)
-  for (const suite of VECTOR_SUITES) {
-    const ran = tests.filter(a => a.file === join(root, suite))
-    if (ran.length === 0) fail(`three-way vector suite did not run: ${suite}`)
-  }
-  ok('tests', `${json.testResults.length} files, ${tests.length}/${tests.length} passed, none skipped; ` +
-    `vector suites ran: ${VECTOR_SUITES.map(s => s.slice(12, -8)).join(', ')}`)
-} finally { rmSync(scratch, { recursive: true, force: true }) }
+async function checkTypes() {
+  const r = await run('pnpm', ['-s', 'typecheck'])
+  if (r.status !== 0) fail(`typecheck\n${r.out.slice(-6000)}`)
+  ok('typecheck', 'tsc --noEmit exit 0')
+}
 
 // --- Lean --------------------------------------------------------------------------------------
-const lean = join(root, 'formal/lean')
-const build = run('lake', ['build'], { cwd: lean, capture: true })
-process.stdout.write(build.out.split('\n').slice(-5).join('\n') + '\n')
-if (build.status !== 0) fail(`lake build\n${build.out.slice(-4000)}`)
-const warnings = build.out.split('\n').filter(l => /\bwarning\b/i.test(l))
-if (warnings.length) fail(`lake build warnings:\n  ${warnings.join('\n  ')}`)
-const holes = []
-const walk = dir => {
-  for (const name of readdirSync(dir)) {
-    const path = join(dir, name)
-    if (name === '.lake') continue
-    if (statSync(path).isDirectory()) walk(path)
-    else if (name.endsWith('.lean')) {
-      // Comments may mention the words; code may not use them
-      const code = readFileSync(path, 'utf8').replace(/\/-[\s\S]*?-\//g, '').replace(/--.*$/gm, '')
-      for (const word of ['sorry', 'admit', 'native_decide']) if (new RegExp(`\\b${word}\\b`).test(code)) holes.push(`${path}: ${word}`)
+async function checkLean() {
+  const lean = join(root, 'formal/lean')
+  const build = await run('lake', ['build', 'ChronologLedger', 'crl-oracle'], { cwd: lean, threads: 2 })
+  if (build.status !== 0) fail(`lake build\n${build.out.slice(-4000)}`)
+  const warnings = build.out.split('\n').filter(l => /\bwarning\b/i.test(l))
+  if (warnings.length) fail(`lake build warnings:\n  ${warnings.join('\n  ')}`)
+  const holes = []
+  const walk = dir => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name)
+      if (name === '.lake') continue
+      if (statSync(path).isDirectory()) walk(path)
+      else if (name.endsWith('.lean')) {
+        // Comments may mention the words; code may not use them
+        const code = readFileSync(path, 'utf8').replace(/\/-[\s\S]*?-\//g, '').replace(/--.*$/gm, '')
+        for (const word of ['sorry', 'admit', 'native_decide']) if (new RegExp(`\\b${word}\\b`).test(code)) holes.push(`${path}: ${word}`)
+      }
     }
   }
+  walk(lean)
+  if (holes.length) fail(`Lean holes:\n  ${holes.join('\n  ')}`)
+  const axioms = await run('lake', ['env', 'lean', 'PrintAxioms.lean'], { cwd: lean })
+  if (axioms.status !== 0) fail(`#print axioms\n${axioms.out}`)
+  const printed = new Map()
+  for (const m of axioms.out.matchAll(/'ChronologLedger\.(\w+)' depends on axioms: \[([^\]]*)\]/g))
+    printed.set(m[1], m[2].split(',').map(s => s.trim()).filter(Boolean))
+  for (const m of axioms.out.matchAll(/'ChronologLedger\.(\w+)' does not depend on any axioms/g)) printed.set(m[1], [])
+  for (const theorem of THEOREMS) {
+    const used = printed.get(theorem)
+    if (!used) fail(`#print axioms printed nothing for ${theorem}:\n${axioms.out}`)
+    const extra = used.filter(a => !ALLOWED_AXIOMS.has(a))
+    if (extra.length) fail(`${theorem} uses ${extra.join(', ')}`)
+  }
+  ok('lean', `lake build 0 warnings, no sorry/admit/native_decide; axioms ⊆ {${[...ALLOWED_AXIOMS].join(', ')}} for ${THEOREMS.length} theorems`)
 }
-walk(lean)
-if (holes.length) fail(`Lean holes:\n  ${holes.join('\n  ')}`)
-const axioms = run('lake', ['env', 'lean', 'PrintAxioms.lean'], { cwd: lean, capture: true })
-if (axioms.status !== 0) fail(`#print axioms\n${axioms.out}`)
-const printed = new Map()
-for (const m of axioms.out.matchAll(/'ChronologLedger\.(\w+)' depends on axioms: \[([^\]]*)\]/g))
-  printed.set(m[1], m[2].split(',').map(s => s.trim()).filter(Boolean))
-for (const m of axioms.out.matchAll(/'ChronologLedger\.(\w+)' does not depend on any axioms/g)) printed.set(m[1], [])
-for (const theorem of THEOREMS) {
-  const used = printed.get(theorem)
-  if (!used) fail(`#print axioms printed nothing for ${theorem}:\n${axioms.out}`)
-  const extra = used.filter(a => !ALLOWED_AXIOMS.has(a))
-  if (extra.length) fail(`${theorem} uses ${extra.join(', ')}`)
+
+// --- tests and the three-way vectors, once the Lean oracle they run is built ----------------------
+const testWorkers = Math.min(2, workers)
+async function checkTests() {
+  const scratch = mkdtempSync(join(tmpdir(), 'check-all-'))
+  try {
+    const report = join(scratch, 'vitest.json')
+    const t = await run('pnpm', ['-s', 'exec', 'vitest', 'run', `--maxWorkers=${testWorkers}`, '--reporter=default',
+      '--reporter=json', `--outputFile.json=${report}`], { threads: testWorkers })
+    if (!existsSync(report)) fail(`vitest wrote no report\n${t.out.slice(-4000)}`)
+    const json = JSON.parse(readFileSync(report, 'utf8'))
+    const tests = json.testResults.flatMap(f => f.assertionResults.map(a => ({ file: f.name, ...a })))
+    const notPassed = tests.filter(a => a.status !== 'passed')
+    const emptyFiles = json.testResults.filter(f => f.assertionResults.length === 0).map(f => f.name)
+    const failedFiles = json.testResults.filter(f => f.status !== 'passed').map(f => `${f.name}: ${f.message ?? f.status}`)
+    if (t.status !== 0 || !json.success || failedFiles.length) fail(`tests failed\n  ${failedFiles.join('\n  ')}\n${t.out.slice(-6000)}`)
+    if (notPassed.length) fail(`tests not run (${notPassed.length}): no skip, todo or pending counts as evidence\n  ` +
+      notPassed.map(a => `${a.status}: ${a.fullName}`).join('\n  '))
+    if (emptyFiles.length || tests.length === 0) fail(`empty test files: ${emptyFiles.join(', ') || '(no tests at all)'}`)
+    for (const suite of VECTOR_SUITES) {
+      const ran = tests.filter(a => a.file === join(root, suite))
+      if (ran.length === 0) fail(`three-way vector suite did not run: ${suite}`)
+    }
+    ok('tests', `${json.testResults.length} files, ${tests.length}/${tests.length} passed, none skipped; ` +
+      `vector suites ran: ${VECTOR_SUITES.map(s => s.slice(12, -8)).join(', ')}`)
+  } finally { rmSync(scratch, { recursive: true, force: true }) }
 }
-ok('lean', `lake build 0 warnings, no sorry/admit/native_decide; axioms ⊆ {${[...ALLOWED_AXIOMS].join(', ')}} for ${THEOREMS.length} theorems`)
 
 // --- WASM --------------------------------------------------------------------------------------
-const wasm = run('scripts/check-crl-wasm.sh', [], { capture: true })
-process.stdout.write(wasm.out)
-if (wasm.status !== 0 || !/OK: reproducible and pinned/.test(wasm.out)) fail('wasm:check')
-ok('wasm', `reproducible and pinned (${/pinned\s+([0-9a-f]{64})/.exec(wasm.out)?.[1]})`)
+async function checkWasm() {
+  const wasm = await run('scripts/check-crl-wasm.sh', [])
+  if (wasm.status !== 0 || !/OK: reproducible and pinned/.test(wasm.out)) fail(`wasm:check\n${wasm.out}`)
+  ok('wasm', `reproducible and pinned (${/pinned\s+([0-9a-f]{64})/.exec(wasm.out)?.[1]})`)
+}
 
 // --- TLC ---------------------------------------------------------------------------------------
-const cache = process.env.CHRONOLOG_LEDGER_CACHE ?? join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'chronolog-ledger')
-const jar = join(cache, `tla2tools-${TLA_TOOLS.sha256.slice(0, 16)}.jar`)
-const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex')
-if (!existsSync(jar)) {
-  mkdirSync(cache, { recursive: true })
-  console.log(`\nfetching ${TLA_TOOLS.url}`)
-  const response = await fetch(TLA_TOOLS.url).catch(error => fail(`fetch tla2tools.jar: ${error.message}`))
-  if (!response.ok) fail(`fetch tla2tools.jar: HTTP ${response.status}`)
-  const bytes = new Uint8Array(await response.arrayBuffer())
-  const got = createHash('sha256').update(bytes).digest('hex')
-  if (got !== TLA_TOOLS.sha256) fail(`tla2tools.jar digest ${got}, pinned ${TLA_TOOLS.sha256}`)
-  writeFileSync(jar + '.part', bytes)
-  renameSync(jar + '.part', jar)
-}
-if (digest(jar) !== TLA_TOOLS.sha256) { rmSync(jar); fail(`cached ${jar} does not match the pinned digest; removed`) }
+async function checkModels() {
+  const cache = process.env.CHRONOLOG_LEDGER_CACHE ?? join(process.env.XDG_CACHE_HOME ?? join(homedir(), '.cache'), 'chronolog-ledger')
+  const jar = join(cache, `tla2tools-${TLA_TOOLS.sha256.slice(0, 16)}.jar`)
+  const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex')
+  if (!existsSync(jar)) {
+    mkdirSync(cache, { recursive: true })
+    console.log(`\nfetching ${TLA_TOOLS.url}`)
+    const response = await fetch(TLA_TOOLS.url).catch(error => fail(`fetch tla2tools.jar: ${error.message}`))
+    if (!response.ok) fail(`fetch tla2tools.jar: HTTP ${response.status}`)
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    const got = createHash('sha256').update(bytes).digest('hex')
+    if (got !== TLA_TOOLS.sha256) fail(`tla2tools.jar digest ${got}, pinned ${TLA_TOOLS.sha256}`)
+    writeFileSync(jar + '.part', bytes)
+    renameSync(jar + '.part', jar)
+  }
+  if (digest(jar) !== TLA_TOOLS.sha256) { rmSync(jar); fail(`cached ${jar} does not match the pinned digest; removed`) }
 
-const tla = join(root, 'formal/tla')
-const configs = readdirSync(tla).filter(f => f.endsWith('.cfg')).map(f => f.slice(0, -4)).sort()
-const unlisted = configs.filter(c => !TLC_MODELS.some(m => m.config === c))
-const missing = TLC_MODELS.filter(m => !configs.includes(m.config)).map(m => m.config)
-if (unlisted.length || missing.length) fail(`TLC models out of date: unlisted ${unlisted.join(', ') || '-'}; missing ${missing.join(', ') || '-'}`)
-const before = new Set(readdirSync(tla))
-const tlcResults = []
-try {
-  for (const m of TLC_MODELS) {
+  const tla = join(root, 'formal/tla')
+  const configs = readdirSync(tla).filter(f => f.endsWith('.cfg')).map(f => f.slice(0, -4)).sort()
+  const unlisted = configs.filter(c => !TLC_MODELS.some(m => m.config === c))
+  const missing = TLC_MODELS.filter(m => !configs.includes(m.config)).map(m => m.config)
+  if (unlisted.length || missing.length) fail(`TLC models out of date: unlisted ${unlisted.join(', ') || '-'}; missing ${missing.join(', ') || '-'}`)
+  const before = new Set(readdirSync(tla))
+  /** Run one model; returns its line for the summary. */
+  async function model(m) {
     const meta = mkdtempSync(join(tmpdir(), 'tlc-'))
     try {
       // One worker for an expected violation, so the counterexample found first is deterministic
-      const w = m.expect === 'ok' ? workers : 1
-      const r = run('java', ['-XX:+UseParallelGC', '-cp', jar, 'tlc2.TLC', '-workers', String(w), '-metadir', meta,
-        '-config', `${m.config}.cfg`, `${m.spec}.tla`], { cwd: tla, capture: true, timeoutMs: 3_600_000 })
+      const threads = m.expect === 'ok' ? Math.min(2, workers) : 1
+      const r = await run('java', ['-XX:+UseParallelGC', `-XX:ParallelGCThreads=${threads}`, '-cp', jar, 'tlc2.TLC', '-workers', String(threads),
+        '-metadir', meta, '-config', `${m.config}.cfg`, `${m.spec}.tla`], { cwd: tla, threads })
       const states = /(\d[\d,]*) distinct states found/.exec(r.out)?.[1] ?? '?'
       const violated = [...r.out.matchAll(/(?:Invariant|Action property|Temporal properties?) (\w+) (?:is|are|was) violated/g)].map(x => x[1])
       const clean = /Model checking completed\. No error has been found\./.test(r.out)
       if (m.expect === 'ok') {
         if (r.status !== 0 || !clean || violated.length) fail(`TLC ${m.config}: expected no error\n${r.out.slice(-3000)}`)
-        tlcResults.push(`${m.config} ok (${states} states)`)
-      } else {
-        if (clean || violated.length === 0 || !violated.every(v => m.expect.includes(v)))
-          fail(`TLC ${m.config}: expected a violation of ${m.expect.join(' or ')}, got ${violated.join(', ') || 'none'}\n${r.out.slice(-3000)}`)
-        tlcResults.push(`${m.config} violates ${violated.join(', ')} (expected)`)
+        return `${m.config} ok (${states} states)`
       }
+      if (clean || violated.length === 0 || !violated.every(v => m.expect.includes(v)))
+        fail(`TLC ${m.config}: expected a violation of ${m.expect.join(' or ')}, got ${violated.join(', ') || 'none'}\n${r.out.slice(-3000)}`)
+      return `${m.config} violates ${violated.join(', ')} (expected)`
     } finally { rmSync(meta, { recursive: true, force: true }) }
   }
-} finally {
-  // TLC may write trace specs next to the model; they are output, not sources
-  for (const f of readdirSync(tla)) if (!before.has(f)) rmSync(join(tla, f), { recursive: true, force: true })
-}
-ok('tlc', `tla2tools v1.7.4 (${TLA_TOOLS.sha256.slice(0, 12)}…): ${tlcResults.join('; ')}`)
+  let tlcResults
+  try { tlcResults = await Promise.all(TLC_MODELS.map(model)) } finally {
+    // TLC may write trace specs next to the model; they are output, not sources
+    for (const f of readdirSync(tla)) if (!before.has(f)) rmSync(join(tla, f), { recursive: true, force: true })
+  }
+  ok('tlc', `tla2tools v1.7.4 (${TLA_TOOLS.sha256.slice(0, 12)}…): ${tlcResults.join('; ')}`)
 
-console.log('\ncheck:all OK')
+  console.log('\ncheck:all OK')
+  for (const r of results) console.log(`  ok  ${r}`)
+}
+
+await Promise.all([checkTypes(), checkLean().then(checkTests), checkWasm(), checkModels()])
+console.log('\ncheck:all passed')
 for (const r of results) console.log(`  ok  ${r}`)

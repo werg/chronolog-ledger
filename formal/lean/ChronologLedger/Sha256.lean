@@ -2,11 +2,8 @@ import Std
 
 namespace ChronologLedger
 
-def bigEndian (width n : Nat) : ByteArray := Id.run do
-  let mut out := ByteArray.empty
-  for i in [:width] do
-    out := out.push ((n >>> (8 * (width - 1 - i))).toUInt8)
-  return out
+def bigEndian (width n : Nat) : ByteArray :=
+  ⟨((List.range width).map fun i => (n >>> (8 * (width - 1 - i))).toUInt8).toArray⟩
 
 def fromBigEndian (b : ByteArray) : Nat :=
   b.data.foldl (fun acc x => acc * 256 + x.toNat) 0

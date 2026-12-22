@@ -35,3 +35,6 @@ export function applicationEffectId(request: CommandRequestIdentity, slot: strin
   if (!text(slot, 256) || !Number.isSafeInteger(generation) || generation < 0) throw new Error('INTERPRETATION_INVALID:effect')
   return commitment('effect', map({ request: commandRequestKey(request), slot, generation: BigInt(generation) }))
 }
+
+/** `ctx.effectId` for a request, as a verifier without a session derives it (`BatchContext.effectId`). */
+export const requestEffectId = (request: CommandRequestIdentity) => (slot: string): string => applicationEffectId(request, slot)

@@ -3,7 +3,7 @@
  * authenticates authors, folds, decides finality from anchors and checkpoints the log; the ledger
  * contributes one pinned program (the bundled transition kernel, `@chronolog-ledger/ledger-program`)
  * on its domain's `ledger` topic, and the closed `chronolog/effects` program on the same domain for
- * payouts. Predicates run on the pinned CRL interpreter, which the log's registry names
+ * what settled transitions release to the outside. Predicates run on the pinned CRL interpreter, which the log's registry names
  * (`ledgerRegistration`) and the ledger domain lists in its `uses`.
  *
  * Writes apply provisionally at once (`submit` returns the provisional outcome); finality is opt-in
@@ -18,15 +18,16 @@ import {
 import { ContentAddressedStore, decodeCasNode, MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/kernel'
 import { EFFECTS_PROGRAM_REF, EFFECTS_PROGRAM_SOURCE, effectPayloadDigest } from '@chronolog/peer-session/effects'
 import {
-  encodeLedgerCbor, encodeSignedBilateralAgreement, encodeTransitionIntent, equalBytes, fromHex, sha256, sigPayload, toHex, txId,
-  type IntentBody, type SignedBilateralAgreement, type TransitionIntent,
+  decodeGrantRecord, decodeVersionedObject, encodeLedgerCbor, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex, sha256, sigPayload, toHex, txId,
+  type GrantRecord, type IntentBody, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
-import { encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
 import {
-  genesisState, LEDGER_PROGRAM_FORMAT,
+  consumptionSlot, genesisState, LEDGER_PROGRAM_FORMAT, LedgerState, prollyTablesBackend,
+  type EffectIntention,
   type LedgerGenesis, type LedgerProgramConfig, type LedgerStateJson, type TransitionPayload,
 } from '@chronolog-ledger/ledger-program'
 import { bundleLedgerReducer } from '../../ledger-program/src/bundle.js'
+import { requestEffectId } from './effect-identity.js'
 import { CRL_INTERPRETER_REF, CRL_INTERPRETER_SHA256 } from './wasm-interpreter.js'
 
 // Chronolog's peer API the ledger's callers use with a session, re-exported from the pinned build.
@@ -92,6 +93,9 @@ export interface LedgerLogOptions {
   readonly seal?: boolean
 }
 
+/** The ledger's domain when none is named. */
+export const LEDGER_DOMAIN = 'ledger'
+
 /** The registry name of the CRL interpreter, and the byte ABI it implements. */
 export const CRL_REGISTRY_NAME = 'crl'
 export const CRL_PROFILE = 'chronolog-ledger/crl/v1'
@@ -114,7 +118,7 @@ export function ledgerRegistration(domain: string, options: { readonly ref?: str
 
 /** A page log with one authored-order ledger domain holding the `ledger` and `effects` topics, and `domains`. */
 export function createLedgerLog(options: LedgerLogOptions) {
-  const domain = options.domain ?? 'escrow'
+  const domain = options.domain ?? LEDGER_DOMAIN
   return buildLogGenesis({ creator: options.creator, createdAtMs: options.createdAtMs, finality: options.finality,
     grants: options.grants ?? [],
     domains: [{ domain, topics: ['ledger', 'effects'], isDefaultDomain: true, factFuel: options.factFuel ?? LEDGER_FACT_FUEL,
@@ -134,22 +138,21 @@ export interface LedgerSessionOptions {
 /** One signed ledger transition and what it brings with it. */
 export interface LedgerTransition {
   readonly intent: TransitionIntent
-  /** ML-DSA-65 public keys of the required signers. */
+  /** ML-DSA-65 public keys of the required signers and the statements' signers. */
   readonly keys: readonly Uint8Array[]
-  readonly agreements?: readonly SignedBilateralAgreement[]
-  readonly programs?: readonly Program[]
+  /** The signed statements the intent names, in its order. */
+  readonly statements?: readonly SignedStatement[]
 }
 
 export function transitionPayload(t: LedgerTransition): TransitionPayload {
   return {
     intent: toHex(encodeLedgerCbor(encodeTransitionIntent(t.intent))),
     keys: t.keys.map(toHex),
-    ...(t.agreements?.length ? { agreements: t.agreements.map(a => toHex(encodeLedgerCbor(encodeSignedBilateralAgreement(a)))) } : {}),
-    ...(t.programs?.length ? { programs: t.programs.map(p => toHex(encodeProgram(p))) } : {}),
+    ...(t.statements?.length ? { statements: t.statements.map(s => toHex(encodeLedgerCbor(encodeSignedStatement(s)))) } : {}),
   }
 }
 
-/** The message a required signer signs for `body`: the 32-byte signature payload. Agreement parties sign the agreement digest itself. */
+/** The message a required signer signs for `body`: the 32-byte signature payload. A statement's signers sign its digest itself. */
 export const intentMessage = (body: IntentBody) => sigPayload(body.logId, body.domainId, txId(body))
 
 export interface SubmitResult {
@@ -165,7 +168,7 @@ export interface SubmitResult {
 export class LedgerSession {
   private constructor(readonly session: LogSession, readonly domain: string, readonly content: LedgerContent,
     readonly cas: ContentAddressedStore, readonly refs: { readonly program: string; readonly interpreter: string },
-    readonly genesis: DomainLogGenesis) {}
+    readonly genesis: DomainLogGenesis, private readonly author: string) {}
 
   /**
    * Why this replica must not follow the ledger domain, or null. Chronolog itself refuses a domain
@@ -205,7 +208,7 @@ export class LedgerSession {
    */
   static async open(options: LedgerSessionOptions): Promise<LedgerSession> {
     const content = options.content ?? await loadLedgerContent()
-    const domain = options.domain ?? 'escrow'
+    const domain = options.domain ?? LEDGER_DOMAIN
     const cas = new ContentAddressedStore({ store: new MemoryBytesStore() })
     const sandbox = new QuickJsSandbox({ builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }) })
     const session = new LogSession({ logId: options.genesis.logId, genesis: options.genesis, identity: options.identity,
@@ -215,7 +218,7 @@ export class LedgerSession {
     if ('cas:sha256-' + await cas.put(utf8(EFFECTS_PROGRAM_SOURCE), [], 'public') !== EFFECTS_PROGRAM_REF)
       throw new Error('effects program ref mismatch')
     return new LedgerSession(session, domain, content, cas,
-      { program: 'cas:sha256-' + program, interpreter: 'cas:sha256-' + interpreter }, options.genesis)
+      { program: 'cas:sha256-' + program, interpreter: 'cas:sha256-' + interpreter }, options.genesis, options.identity.publicKeyHex)
   }
 
   /**
@@ -241,7 +244,7 @@ export class LedgerSession {
   /** The program config a binding signs; `logId` defaults to the page log's id. */
   config(overrides: Partial<Omit<LedgerProgramConfig, 'format' | 'crl'>> = {}): LedgerProgramConfig {
     return { format: LEDGER_PROGRAM_FORMAT, crl: this.refs.interpreter, predicates: 'wasm', logId: this.session.logId, domainId: this.domain,
-      authorityCutMs: '1', maxFuel: '1000000', revokedPrincipals: [], revokedCaps: [], caps: [], ...overrides }
+      authorityCutMs: '1', maxFuel: '4000000', revokedPrincipals: [], caps: [], programs: 'genesis', ...overrides }
   }
 
   /**
@@ -264,23 +267,22 @@ export class LedgerSession {
   }
 
   /**
-   * Write one transition. The fact applies provisionally at once. If the transition intends payouts,
-   * the same fact carries an `effects` release for each (the author computes them by simulating the
-   * transition; the effects program refuses a release whose intention or digest does not match, which
-   * refuses the whole fact). `commandId` makes the request retryable and names its effect ids.
+   * Write one transition. The fact applies provisionally at once. For each guarded object it consumes,
+   * the same fact releases the effect the transition writes (the author reads them from a simulation;
+   * the effects program refuses a release whose intention or digest does not match, which refuses the
+   * whole fact). `commandId` makes the request retryable and names its effect ids.
    */
   async submit(transition: LedgerTransition, options: { commandId: string; authorTimeMs?: number; destination?: string }): Promise<SubmitResult> {
     this.requireRegistered()
     const input = transitionPayload(transition)
     const part = { topic: 'ledger', command: 'transition', input }
-    const before = await this.read()
     const sim = await this.session.simulateCommand({ domain: this.domain, parts: [part], commandId: options.commandId, gasLimit: LEDGER_GAS_LIMIT,
       ...(options.authorTimeMs !== undefined ? { authorTimeMs: options.authorTimeMs } : {}) } as never)
     const after = sim.topicStates.ledger as LedgerStateJson | null | undefined
-    const effects = after && sim.outcomes[0]?.status === 'accepted'
-      ? Object.keys(after.intentions).filter(id => !Object.hasOwn(before.intentions, id)) : []
-    const more = effects.map(id => ({ topic: 'effects', command: 'release', input: { command: 'release', arguments: {
-      effectId: id, payloadDigest: effectPayloadDigest(after!.intentions[id]!.payload as never), destination: options.destination ?? 'payouts' } } }))
+    const written = after && sim.outcomes[0]?.status === 'accepted' ? this.intentionsOf(transition, after, options.commandId) : []
+    const effects = written.map(e => e.id)
+    const more = written.map(e => ({ topic: 'effects', command: 'release', input: { command: 'release', arguments: {
+      effectId: e.id, payloadDigest: effectPayloadDigest(e.payload as never), destination: options.destination ?? 'payouts' } } }))
     const res = await this.session.authorCommand({ domain: this.domain, topic: 'ledger', command: 'transition', input, gasLimit: LEDGER_GAS_LIMIT,
       commandId: options.commandId, ...(options.authorTimeMs !== undefined ? { authorTimeMs: options.authorTimeMs } : {}),
       ...(more.length ? { more } : {}) })
@@ -289,6 +291,24 @@ export class LedgerSession {
     const refused = res.provisionalOutcomes.find(o => o.status !== 'accepted' && o.reason !== 'ATOMIC_FACT_ROLLED_BACK') ?? res.provisionalOutcomes[0]
     const reason = refused?.reason
     return { factId: res.factId, outcome: refusalCode(reason), ...(reason !== undefined ? { detail: reason } : {}), effects: [] }
+  }
+
+  /** The effect intentions `transition` wrote into `state`, read from this replica's CAS. */
+  private intentionsOf(transition: LedgerTransition, state: LedgerStateJson, commandId: string): EffectIntention[] {
+    const tables = this.tables(state)
+    const id = requestEffectId({ logId: this.session.logId, topic: 'application', partition: 'public', author: this.author, commandId })
+    return transition.intent.body.consumedInputs.flatMap(r => tables.intentions.get(id(consumptionSlot(r))) ?? [])
+  }
+
+  /** The tables of a ledger state this replica holds, read from its CAS. */
+  tables(state: LedgerStateJson): LedgerState {
+    return new LedgerState(fromHex(this.session.logId), this.domain, state, prollyTablesBackend(this.cas))
+  }
+
+  /** An effect intention this replica has folded (provisional), or null. */
+  async intention(effectId: string): Promise<EffectIntention | null> {
+    this.requireRegistered()
+    return await this.session.query(this.domain, 'ledger', { query: 'intention', arguments: { effectId } }) as EffectIntention | null
   }
 
   /** The ledger topic as this replica has folded it (provisional). */
@@ -303,11 +323,20 @@ export class LedgerSession {
     return await this.session.query(this.domain, 'ledger', { query: 'objects' }) as string[]
   }
 
-  /** A live object's canonical CBOR (hex), or null. */
-  async object(objectId: string): Promise<string | null> {
+  /** A live object by id (hex), or null. */
+  async object(objectId: string): Promise<VersionedObject | null> {
     this.requireRegistered()
-    return await this.session.query(this.domain, 'ledger', { query: 'object', arguments: { objectId } }) as string | null
+    const cbor = await this.session.query(this.domain, 'ledger', { query: 'object', arguments: { objectId } }) as string | null
+    return cbor === null ? null : decodeVersionedObject(fromHex(cbor))
   }
+
+  /** What is left of a capability this replica has folded (provisional), by its object id (hex), or null. */
+  async grant(objectId: string): Promise<GrantRecord | null> {
+    this.requireRegistered()
+    const cbor = await this.session.query(this.domain, 'ledger', { query: 'grant', arguments: { objectId } }) as string | null
+    return cbor === null ? null : decodeGrantRecord(fromHex(cbor))
+  }
+
   /**
    * The ledger topic at the domain's final cut, or `pending`. A final read checks the registration in
    * force at that cut too: a cut before the ledger was registered is not final for this replica

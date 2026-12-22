@@ -4,7 +4,8 @@ import {
   type CborVal,
 } from '../../core/src/index.js'
 import {
-  checkProgram, MAX_CAPS_SNAPSHOT, MAX_ENCODED_CONTEXT_BYTES, ObjectView, OutputView, ExportView,
+  checkProgram, MAX_CAPS_SNAPSHOT, MAX_ENCODED_CONTEXT_BYTES, ObjectView, OutputView, ExportView, StatementView, ActView,
+  MAX_TX_ACTS, MAX_TX_STATEMENTS,
   ResourceDeltaView, TargetView, type Expr, type Program, type Ty,
 } from './ast.js'
 export { staticMaxSteps } from './ast.js'
@@ -37,6 +38,8 @@ export interface TransitionContext {
   signers: readonly Uint8Array[]
   caps: readonly (readonly [Uint8Array, Uint8Array])[]
   certifiedExports: readonly Val[]
+  statements: readonly Val[]
+  acts: readonly Val[]
 }
 const none: Val = { tag: 'none' }
 const some = (value: Val): Val => ({ tag: 'some', value })
@@ -109,6 +112,7 @@ export function encodeTransitionContext(ctx: TransitionContext): Uint8Array {
   const views: [readonly Val[], Ty, number][] = [
     [ctx.inputs, ObjectView, 32], [ctx.refInputs, ObjectView, 32], [ctx.outputs, OutputView, 32],
     [ctx.resourceDeltas, ResourceDeltaView, 16], [ctx.certifiedExports, ExportView, 8],
+    [ctx.statements, StatementView, MAX_TX_STATEMENTS], [ctx.acts, ActView, MAX_TX_ACTS],
   ]
   if (ctx.signers.length > 16 || ctx.caps.length > MAX_CAPS_SNAPSHOT) invalid()
   const collections = views.map(([xs, t, n]) => {
@@ -272,6 +276,8 @@ function interpret(ctx: TransitionContext, env: readonly Val[], e: Expr, charge?
     case 'ctxSigners': return ok(vector(ctx.signers.map(digest)))
     case 'ctxResourceDeltas': return ok(vector(ctx.resourceDeltas))
     case 'ctxCertifiedExports': return ok(vector(ctx.certifiedExports))
+    case 'ctxStatements': return ok(vector(ctx.statements))
+    case 'ctxActs': return ok(vector(ctx.acts))
     case 'ctxEffectiveTimeMs': return ok(u64(ctx.effectiveTimeMs))
     case 'ctxAuthorityCutMs': return ok(u64(ctx.authorityCutMs))
     case 'ctxTxId': return ok(digest(ctx.txId))

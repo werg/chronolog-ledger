@@ -71,6 +71,8 @@ inductive Expr where
   | ctxDomainIdHash
   | ctxTxId
   | ctxCertifiedExports
+  | ctxStatements
+  | ctxActs
   -- Terminal Outcome
   | accept
   | reject          (code : UInt32)
@@ -82,7 +84,8 @@ structure Program where
   body : Expr
 
 def unitTy : Ty := .record [("_unit", .bool)]
-def resourceTy : Ty := .record [("amount", .u256), ("resourceId", .bytes32)]
+/-- `amount` is the number of units for a non-fungible resource; `units` is empty for a fungible one. -/
+def resourceTy : Ty := .record [("amount", .u256), ("resourceId", .bytes32), ("units", .vec .bytes32 16)]
 def ownershipTy : Ty := .variant [
   ("Immutable", unitTy),
   ("OwnedByPredicate", .record [("checkOnInit", .bool), ("paramsDigest", .bytes32), ("predicateRef", .bytes32)]),
@@ -96,17 +99,24 @@ def objectTy : Ty := .record [
   ("objectId", .bytes32), ("ownership", ownershipTy), ("provenance", provenanceTy),
   ("resources", .vec resourceTy 16), ("version", .u64)]
 def outputTy : Ty := .record [
-  ("datumBytes", .bytes 4096), ("datumHash", .bytes32), ("hasCapability", .bool),
+  ("allocatedTo", .option .u64), ("datumBytes", .bytes 4096), ("datumHash", .bytes32), ("hasCapability", .bool),
   ("identity", identityTy), ("objectId", .bytes32), ("ownership", ownershipTy),
   ("resources", .vec resourceTy 16), ("version", .u64)]
 def deltaTy : Ty := .record [
-  ("amount", .u256), ("authorizingCapObjectId", .bytes32),
-  ("direction", .variant [("Burn", unitTy), ("Mint", unitTy)]), ("resourceId", .bytes32)]
+  ("authorizingCapObjectId", .option .bytes32),
+  ("direction", .variant [("Burn", unitTy), ("Mint", unitTy)]), ("entry", resourceTy)]
+/-- A statement the intent names, every signature verified. -/
+def statementTy : Ty := .record [
+  ("digest", .bytes32), ("payload", .bytes 4096), ("signers", .vec .bytes32 16), ("typeId", .bytes32)]
+/-- One exercised use of an `ActCap`: `holder` is the signer holding it, or none when a predicate does. -/
+def actTy : Ty := .record [
+  ("amount", .u256), ("boundDigest", .option .bytes32), ("grantor", .bytes32), ("holder", .option .bytes32),
+  ("scope", .bytes 64), ("target", targetTy), ("targetObjectId", .option .bytes32)]
 def exportTy : Ty := .record [
   ("certifiedThroughMs", .u64), ("claimTypeHash", .bytes32), ("exportId", .bytes32),
   ("payloadDigest", .bytes32), ("sourceDomainIdHash", .bytes32), ("sourceLogId", .bytes32)]
 
-private def sameType : Nat → Ty → Ty → Bool
+def sameType : Nat → Ty → Ty → Bool
   | 0, _, _ => false
   | n+1, a, b =>
     match a, b with
@@ -120,7 +130,7 @@ private def sameType : Nat → Ty → Ty → Bool
 
 instance : BEq Ty := ⟨sameType 33⟩
 
-/-! The canonical program encoding (`chronolog-crl-ast/v1`, crl-ref `encodeProgram`): types are
+/-! The canonical program encoding (`chronolog-crl-ast/v2`, crl-ref `encodeProgram`): types are
     records keyed by `tag`, and the body is a pre-order stream of each node's tag followed by its
     operands in declaration order, child lists prefixed by their length. -/
 
@@ -192,6 +202,8 @@ def Expr.wire : Expr → List CborVal
   | .ctxDomainIdHash => [.text "ctxDomainIdHash"]
   | .ctxTxId => [.text "ctxTxId"]
   | .ctxCertifiedExports => [.text "ctxCertifiedExports"]
+  | .ctxStatements => [.text "ctxStatements"]
+  | .ctxActs => [.text "ctxActs"]
   | .accept => [.text "accept"]
   | .reject c => [.text "reject", .uint c.toNat]
 
@@ -201,7 +213,7 @@ def wireAll : List Expr → List CborVal
 end
 
 def Program.encode (p : Program) : Result ByteArray :=
-  encodeLedgerCbor (.array [.text "chronolog-crl-ast/v1", .uint p.version, p.datumTy.encode,
+  encodeLedgerCbor (.array [.text "chronolog-crl-ast/v2", .uint p.version, p.datumTy.encode,
     p.redeemerTy.encode, .array p.body.wire])
 
 /-- The program's Chronolog CAS leaf (the program bytes and no links), as crl-ref `programRef`:
@@ -215,7 +227,7 @@ structure TypeInfo where
   bytes : Nat
   valid : Bool
 
-private def infoAt : Nat → Ty → TypeInfo
+def infoAt : Nat → Ty → TypeInfo
   | 0, _ => ⟨33, 16385, false⟩
   | n+1, t =>
     let group : List (String × Ty) → Bool → TypeInfo := fun fs sumSize =>
@@ -257,22 +269,29 @@ structure Checked where
   folds : Nat
   scratch : Nat
 
+/-- A checked node. `scratch` is the arena the evaluator may need, by the formula of crl-ref
+    `analyze` and the Rust interpreter: strict operands coexist until their parent runs, alternatives
+    share space, and a fold reuses its step's arena and keeps the next accumulator. -/
 def node (e : Expr) (t : Ty) (xs : List Checked := []) : Checked :=
-  let loop := match e with | .fold .. => 1 | _ => 0
-  -- Strict operands coexist until their parent runs. Alternatives share space,
-  -- and a fold recycles its step frame after each accumulator replacement.
-  let scratch := match e, xs with
-    | .ite .., a :: bs | .matchOption .., a :: bs | .matchVariant .., a :: bs =>
-      a.scratch + (bs.map (·.scratch)).foldl max 0
-    | _, _ => (xs.map (·.scratch)).sum
-  let size := min 65536 (maxSerializedSize t)
-  ⟨e, t, xs, 1 + (xs.map (·.nodes)).sum, 1 + (xs.map (·.depth)).foldl max 0,
-    loop + (xs.map (·.folds)).foldl max 0, size + scratch⟩
+  let strict := (xs.map (·.scratch)).sum
+  let first := (xs.head?.map (·.scratch)).getD 0
+  let widest := (xs.tail.map (·.scratch)).foldl max 0
+  let scratch := match e with
+    | .ite .. | .matchOption .. | .matchVariant .. => first + widest
+    | .mkRecord .. => strict + maxSerializedSize t
+    | .encodeCanonical .. => strict + ((xs.head?.map (maxSerializedSize ·.ty)).getD 0)
+    | .decodeDatum u _ => strict + maxSerializedSize u
+    | .fold .. => strict + maxSerializedSize t
+    | _ => strict
+  let folds := match e, xs with
+    | .fold .., [v, i, step] => max (max v.folds i.folds) (step.folds + 1)
+    | _, _ => (xs.map (·.folds)).foldl max 0
+  ⟨e, t, xs, 1 + (xs.map (·.nodes)).sum, 1 + (xs.map (·.depth)).foldl max 0, folds, 32 + scratch⟩
 
-private def numeric (t : Ty) := t == .u64 || t == .u256
+def numeric (t : Ty) := t == .u64 || t == .u256
 
 set_option maxHeartbeats 800000 in
-private def inferNode (redeemer : Ty) (recCheck : List Ty → Expr → Option Checked)
+def inferNode (redeemer : Ty) (recCheck : List Ty → Expr → Option Checked)
     (env : List Ty) (e : Expr) : Option Checked := do
   let sub := recCheck env
   let leaf := fun t => some (node e t)
@@ -351,7 +370,7 @@ private def inferNode (redeemer : Ty) (recCheck : List Ty → Expr → Option Ch
     let a ← sub x
     let .vec t _ := a.ty | none
     let b ← sub i
-    guard (b.ty == .u64)
+    guard (b.ty == .u64 && checkType (.option t))
     return node e (.option t) [a, b]
   | .fold xs init body =>
     let a ← sub xs
@@ -401,10 +420,12 @@ private def inferNode (redeemer : Ty) (recCheck : List Ty → Expr → Option Ch
   | .ctxEffectiveTimeMs | .ctxAuthorityCutMs => leaf .u64
   | .ctxLogId | .ctxDomainIdHash | .ctxTxId => leaf .bytes32
   | .ctxCertifiedExports => leaf (.vec exportTy 8)
+  | .ctxStatements => leaf (.vec statementTy 16)
+  | .ctxActs => leaf (.vec actTy 16)
   | .accept | .reject _ => leaf .outcome
 
 /-- Structural recursion on the protocol's remaining syntax depth, independent of execution fuel. -/
-private def checkAt (redeemer : Ty) : Nat → List Ty → Expr → Option Checked
+def checkAt (redeemer : Ty) : Nat → List Ty → Expr → Option Checked
   | 0, _, _ => none
   | n+1, env, e => inferNode redeemer (checkAt redeemer n) env e
 

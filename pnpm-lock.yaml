@@ -29,6 +29,9 @@ importers:
       '@chronolog-ledger/crl-ref':
         specifier: workspace:*
         version: link:../packages/crl-ref
+      '@chronolog-ledger/kit':
+        specifier: workspace:*
+        version: link:../packages/kit
       '@chronolog-ledger/ledger-program':
         specifier: workspace:*
         version: link:../packages/ledger-program
@@ -47,6 +50,9 @@ importers:
       '@chronolog-ledger/crl-ref':
         specifier: workspace:*
         version: link:../../packages/crl-ref
+      '@chronolog-ledger/kit':
+        specifier: workspace:*
+        version: link:../../packages/kit
       '@chronolog-ledger/ledger-program':
         specifier: workspace:*
         version: link:../../packages/ledger-program
@@ -65,6 +71,9 @@ importers:
       '@chronolog-ledger/crl-ref':
         specifier: workspace:*
         version: link:../../packages/crl-ref
+      '@chronolog-ledger/kit':
+        specifier: workspace:*
+        version: link:../../packages/kit
       '@chronolog-ledger/ledger-program':
         specifier: workspace:*
         version: link:../../packages/ledger-program
@@ -86,6 +95,18 @@ importers:
       '@chronolog-ledger/core':
         specifier: workspace:*
         version: link:../core
+
+  packages/kit:
+    dependencies:
+      '@chronolog-ledger/core':
+        specifier: workspace:*
+        version: link:../core
+      '@chronolog-ledger/crl-ref':
+        specifier: workspace:*
+        version: link:../crl-ref
+      '@chronolog-ledger/ledger-program':
+        specifier: workspace:*
+        version: link:../ledger-program
 
   packages/ledger-program:
     dependencies:
@@ -117,6 +138,10 @@ importers:
       '@chronolog/peer-session':
         specifier: 0.3.1
         version: 0.3.1
+    devDependencies:
+      '@chronolog-ledger/kit':
+        specifier: workspace:*
+        version: link:../kit
 
 packages:
 

@@ -1,16 +1,12 @@
 import type { U256 } from './u256.js'
 import type { FinalityCertificate, ProllyProof } from '@chronolog/peer-session'
-import { array, asRecord, bytes, decodeLedgerCbor, expectTag, record, toCbor, encodeLedgerCbor, type CborVal } from './cbor.js'
-import { bytesToU256, checkedUint, u256ToBytes } from './u256.js'
-import { fixedBytes, hashDomain, prefixedHash, encodeUtf8LenPrefixed } from './ids.js'
+import { toCbor, encodeLedgerCbor, type CborVal } from './cbor.js'
+import { checkedUint } from './u256.js'
+import { fixedBytes, hashDomain, prefixedHash } from './ids.js'
 import { certificateRefBytes } from './final-cut.js'
 
 export type Bytes = Uint8Array
 export type CanonicalCborBytes = Bytes
-export type ResourceId = Bytes32
-export type ObjectId = Bytes32
-export interface ObjectRef { objectId: ObjectId; version: U64 }
-
 
 // Spec 02. A verified input is distinct from the commitment to that input.
 export type Digest32 = Uint8Array
@@ -18,12 +14,6 @@ export type Digest32 = Uint8Array
 export type PrincipalId = Digest32
 
 export type U64 = bigint
-
-
-
-
-
-
 
 export interface CommittedDependencyLinks {
   readonly localViews?: Readonly<Record<string, { readonly throughMs: U64; readonly viewRoot: Digest32 }>>
@@ -135,167 +125,12 @@ export type DomainOrderingMode =
   | 'authored-crdt'
   | 'settled-sequence'
 
-
-
 export class HostFaultError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options)
     this.name = 'HostFaultError'
   }
 }
-
-// Spec 03. All quantities are bigint in memory and bstr(32) on the wire.
-export interface ResourceDescriptor {
-  resourceId: Bytes32
-  kind: 'fungible' | 'non-fungible'
-  originLogId: Bytes32
-  originDomainId: string
-  issuerPrincipalId: Bytes32
-  salt: Bytes32
-  displayDecimals: number
-  supplyPolicy: 'fixed-genesis' | 'capability-controlled' | 'capped'
-  maxSupply: U256 | null
-  policyPredicateRef: CasRef | null
-  metadataDigest: Bytes32
-}
-export type OwnershipGuard =
-  | { kind: 'immutable' }
-  | { kind: 'ownedByPrincipal'; principalId: Bytes32 }
-  | {
-      kind: 'ownedByPredicate'
-      predicateRef: CasRef
-      paramsDigest: Bytes32
-      checkOnInit: boolean
-    }
-  | {
-      kind: 'sharedByPredicate'
-      domainId: string
-      predicateRef: CasRef
-      paramsDigest: Bytes32
-    }
-export interface ResourceEntry {
-  resourceId: Bytes32
-  fungibleAmount: U256
-}
-
-export interface VersionedObject {
-  objectId: Bytes32
-  version: U64
-  domainId: string
-  ownership: OwnershipGuard
-  resources: ResourceEntry[]
-  datum: CanonicalCborBytes
-  capability: CapabilityPayload | null
-  provenance: {
-    originLogId: Bytes32
-    originDomainId: string
-    createdTxId: Bytes32
-  }
-}
-export type CapabilityKind =
-  | { kind: 'MintCap'; resourceIds: Bytes32[] }
-  | { kind: 'BurnCap'; resourceIds: Bytes32[] }
-  | { kind: 'SpendCap'; grantorPrincipalId: Bytes32; resourceIds: Bytes32[]; allowedRecipients: Bytes32[] | null }
-  | { kind: 'ReleaseCap'; targetObjectId: Bytes32 | null; boundAgreementDigest: Bytes32 | null }
-export interface TemporalBound {
-  validFromMs: U64 | null
-  expiresAtMs: U64 | null
-  expiresAtAuthorityCutMs: U64 | null
-}
-
-export interface RevocationAnchor {
-  authorityLogId: Bytes32
-  revocationKey: Bytes32
-  minAuthorityCutMs: U64
-}
-
-export interface CapabilityPayload {
-  capId: Bytes32
-  spec: CapabilityKind
-  quantitativeCap: {
-    remaining: U256
-    maxPerTx: U256
-  } | null
-  temporalBound: TemporalBound
-  revocationAnchor: RevocationAnchor
-  delegationDepth: number
-}
-export type ProposedIdentity =
-  | { kind: 'fresh' }
-  | { kind: 'successor'; inputIndex: number }
-export interface ProposedObject {
-  identity: ProposedIdentity
-  ownership: OwnershipGuard
-  resources: ResourceEntry[]
-  datum: CanonicalCborBytes
-  capability: CapabilityPayload | null
-}
-
-export type ReadOnlyRef =
-  | { kind: 'object'; objectRef: ObjectRef }
-  | { kind: 'certified-export'; certifiedExportId: Bytes32 }
-
-export interface ResourceDelta {
-  resourceId: Bytes32
-  direction: 'mint' | 'burn'
-  fungibleAmount: U256
-  authorizingCapRef: ObjectRef
-}
-
-export type PredicateTarget =
-  | { kind: 'input'; index: number }
-  | { kind: 'output'; index: number }
-  | { kind: 'resourceDelta'; index: number }
-export interface TargetedRedeemer {
-  target: PredicateTarget
-  redeemer: CanonicalCborBytes
-  fuelLimit: U64
-}
-
-export interface IntentBody {
-  logId: Bytes32
-  domainId: string
-  authorityCutMs: U64
-  requiredSigners: Bytes32[]
-  consumedInputs: ObjectRef[]
-  readOnlyRefs: ReadOnlyRef[]
-  proposedOutputs: ProposedObject[]
-  resourceDeltas: ResourceDelta[]
-  redeemersByTarget: TargetedRedeemer[]
-  declaredBounds: {
-    maxFuel: U64
-    maxOutputs: number
-    maxDatumBytes: number
-    validFromMs: U64 | null
-    validUntilMs: U64 | null
-  }
-  commandId: Bytes32 | null
-}
-
-export interface TransitionIntent {
-  body: IntentBody
-  signatures: Bytes[]
-}
-export interface EscrowDatum {
-  agreementDigest: Bytes32
-  buyer: Bytes32
-  seller: Bytes32
-  arbiter: Bytes32 | null
-  resourceId: Bytes32
-  amount: U256
-  deadlineMs: U64
-}
-
-export type EscrowRedeemer =
-  | { kind: 'Init' }
-  | { kind: 'Release'; agreementSignedByBoth: boolean }
-  | { kind: 'Refund' }
-
-
-
-/** The consuming fact's position in authored order is `(authorTimeMs, factId)`. */
-export interface ConsumedMarker { txId: Bytes32; factId: Bytes32; authorTimeMs: U64 }
-export interface SupplyRecord { resourceId: ResourceId; totalMinted: U256; totalBurned: U256; circulating: U256 }
 
 // Spec 06. Participation is carried separately from the signed transcript.
 export type Bytes32 = Uint8Array
@@ -361,27 +196,6 @@ export interface SettlementQC {
   readonly signerBitmap: Uint8Array
   readonly signatures: readonly Uint8Array[]
 }
-export interface BilateralAgreementCore {
-  readonly documentDigest: Bytes32
-  readonly documentRef: CasRef | null
-  readonly buyer: Bytes32
-  readonly seller: Bytes32
-  readonly arbiter: Bytes32 | null
-  readonly targetLogId: Bytes32
-  readonly targetDomainId: string
-  readonly authorityCutMs: U64
-  readonly resourceId: Bytes32
-  readonly amount: U256
-  readonly deadlineMs: U64
-}
-
-export interface SignedBilateralAgreement {
-  readonly core: BilateralAgreementCore
-  readonly agreementDigest: Bytes32
-  readonly buyerSig: Uint8Array
-  readonly sellerSig: Uint8Array
-}
-
 export interface CommitSignable {
   readonly logId: Bytes32
   readonly domainId: string
@@ -864,102 +678,6 @@ export type AcceptancePolicy =
 export type PolicyContext = LocalPolicyContext | ClosedPolicyContext
 
 // Phase 0 uses text-keyed maps except where a spec explicitly assigns a tuple.
-function checkRef(r: ObjectRef) {
-  fixedBytes(r.objectId)
-  checkedUint(r.version)
-}
-function checkCas(ref: CasRef | null) {
-  if (ref === null) return
-  if (ref.length !== 2 || ref[0] !== 'cas') throw new TypeError('CasRef')
-  fixedBytes(ref[1])
-}
-function checkIndex(index: number, max = 0xffffffff) {
-  if (!Number.isInteger(index) || index < 0 || index > max) throw new RangeError('invalid index')
-}
-function wireCapability(c: CapabilityPayload | null) {
-  if (c === null) return null
-  fixedBytes(c.capId)
-  fixedBytes(c.revocationAnchor.authorityLogId)
-  fixedBytes(c.revocationAnchor.revocationKey)
-  checkedUint(c.revocationAnchor.minAuthorityCutMs)
-  checkIndex(c.delegationDepth, 255)
-  for (const n of Object.values(c.temporalBound)) if (n !== null) checkedUint(n)
-  if ('resourceIds' in c.spec) c.spec.resourceIds.forEach(id => fixedBytes(id))
-  if (c.spec.kind === 'SpendCap') {
-    fixedBytes(c.spec.grantorPrincipalId)
-    c.spec.allowedRecipients?.forEach(id => fixedBytes(id))
-  }
-  if (c.spec.kind === 'ReleaseCap') {
-    if (c.spec.targetObjectId !== null) fixedBytes(c.spec.targetObjectId)
-    if (c.spec.boundAgreementDigest !== null) fixedBytes(c.spec.boundAgreementDigest)
-  }
-  const q = c.quantitativeCap
-  return { ...c, quantitativeCap: q && { remaining: u256ToBytes(q.remaining), maxPerTx: u256ToBytes(q.maxPerTx) } }
-}
-function wireObject(obj: VersionedObject | ProposedObject) {
-  const g = obj.ownership
-  if (g.kind === 'ownedByPrincipal') fixedBytes(g.principalId)
-  if (g.kind === 'sharedByPredicate' || g.kind === 'ownedByPredicate') {
-    checkCas(g.predicateRef)
-    fixedBytes(g.paramsDigest)
-  }
-  if ('identity' in obj && obj.identity.kind === 'successor') checkIndex(obj.identity.inputIndex)
-  const resources = obj.resources.map(r => ({
-    ...r, resourceId: fixedBytes(r.resourceId), fungibleAmount: u256ToBytes(r.fungibleAmount),
-  }))
-  return { ...obj, resources, capability: wireCapability(obj.capability) }
-}
-export function encodeVersionedObject(obj: VersionedObject): CborVal {
-  checkRef(obj)
-  fixedBytes(obj.provenance.originLogId)
-  fixedBytes(obj.provenance.createdTxId)
-  return toCbor(wireObject(obj))
-}
-export function encodeIntentBody(body: IntentBody): CborVal {
-  fixedBytes(body.logId)
-  checkedUint(body.authorityCutMs)
-  if (body.commandId !== null) fixedBytes(body.commandId)
-  body.requiredSigners.forEach(id => fixedBytes(id))
-  body.consumedInputs.forEach(checkRef)
-  for (const r of body.readOnlyRefs) {
-    if (r.kind === 'object') checkRef(r.objectRef)
-    else fixedBytes(r.certifiedExportId)
-  }
-  for (const r of body.redeemersByTarget) {
-    checkIndex(r.target.index)
-    checkedUint(r.fuelLimit)
-  }
-  const b = body.declaredBounds
-  checkIndex(b.maxOutputs, 65535)
-  checkIndex(b.maxDatumBytes)
-  checkedUint(b.maxFuel)
-  if (b.validFromMs !== null) checkedUint(b.validFromMs)
-  if (b.validUntilMs !== null) checkedUint(b.validUntilMs)
-  return toCbor({
-    ...body,
-    proposedOutputs: body.proposedOutputs.map(wireObject),
-    resourceDeltas: body.resourceDeltas.map(d => {
-      checkRef(d.authorizingCapRef)
-      return { ...d, resourceId: fixedBytes(d.resourceId), fungibleAmount: u256ToBytes(d.fungibleAmount) }
-    }),
-  })
-}
-export function encodeAgreementCore(core: BilateralAgreementCore): CborVal {
-  for (const id of [core.documentDigest, core.targetLogId, core.buyer, core.seller, core.resourceId]) fixedBytes(id)
-  if (core.arbiter !== null) fixedBytes(core.arbiter)
-  checkCas(core.documentRef)
-  checkedUint(core.authorityCutMs)
-  checkedUint(core.deadlineMs)
-  return toCbor({ ...core, amount: u256ToBytes(core.amount) })
-}
-export function encodeEscrowDatum(d: EscrowDatum): CborVal {
-  for (const id of [d.agreementDigest, d.buyer, d.seller, d.resourceId]) fixedBytes(id)
-  return toCbor({ ...d, amount: u256ToBytes(d.amount), deadlineMs: checkedUint(d.deadlineMs),
-    arbiter: d.arbiter === null ? null : [1, fixedBytes(d.arbiter)] })
-}
-export function encodeEscrowRedeemer(r: EscrowRedeemer): CborVal {
-  return toCbor([r.kind, r.kind === 'Release' ? { agreementSignedByBoth: r.agreementSignedByBoth } : { _unit: true }])
-}
 export function encodeExecutionFrontier(e: ExecutionFrontier): CborVal {
   return toCbor([fixedBytes(e.inputFrontierHash), fixedBytes(e.domainStateRoot), checkedUint(e.statementFuelUsed)])
 }
@@ -986,158 +704,8 @@ export function encodeInputFrontier(f: InputFrontier): CborVal {
 
 export const executionFrontierHash = (e: ExecutionFrontier) => hashDomain('executionFrontier', encodeLedgerCbor(encodeExecutionFrontier(e)))
 export const inputFrontierHash = (f: InputFrontier) => hashDomain('inputFrontier', encodeLedgerCbor(encodeInputFrontier(f)))
-export const txId = (body: IntentBody) => prefixedHash('chronolog-ledger/tx/v1', encodeLedgerCbor(encodeIntentBody(body)))
-export const agreementDigest = (a: BilateralAgreementCore) =>
-  prefixedHash('chronolog-ledger/agreement/v1', encodeLedgerCbor(encodeAgreementCore(a)))
 export const exportPayloadDigest = (p: CborVal) => prefixedHash('chronolog-ledger/export-payload/v1', encodeLedgerCbor(p))
 export const exportId = (c: CertifiedExportCore) => prefixedHash('chronolog-ledger/export-core/v1', encodeLedgerCbor(toCbor(c)))
 export const committeeConfigHash = (c: CommitteeConfig) => prefixedHash('chronolog-ledger/committee/v1', encodeLedgerCbor(toCbor(c)))
 export const settlementCommitPreimage = (s: CommitSignable) => prefixedHash('chronolog-ledger/qc-commit/v2', encodeLedgerCbor(toCbor(s)))
 export const executionAttestationPreimage = (s: ExecutionSignable) => prefixedHash('chronolog-ledger/qc-exec/v2', encodeLedgerCbor(toCbor(s)))
-export function requestKey(body: IntentBody): Bytes32 | null {
-  return body.commandId === null ? null : prefixedHash('chronolog-ledger/request/v1', fixedBytes(body.logId),
-    encodeUtf8LenPrefixed(body.domainId), encodeLedgerCbor(array(body.requiredSigners.map(bytes))), fixedBytes(body.commandId))
-}
-
-export function encodeTransitionIntent(intent: TransitionIntent): CborVal {
-  return record({ body: encodeIntentBody(intent.body), signatures: array(intent.signatures.map(s => bytes(fixedBytes(s, 3309)))) })
-}
-export function encodeSignedBilateralAgreement(a: SignedBilateralAgreement): CborVal {
-  return record({ core: encodeAgreementCore(a.core), agreementDigest: bytes(fixedBytes(a.agreementDigest)),
-    buyerSig: bytes(fixedBytes(a.buyerSig, 3309)), sellerSig: bytes(fixedBytes(a.sellerSig, 3309)) })
-}
-
-// Schema readers reject extra fields as well as missing fields. In particular,
-// a principal guard carrying an additional predicate cannot be projected away.
-type Reader<T> = (v: CborVal) => T
-function fields<T extends object>(schema: { [K in keyof T]-?: Reader<T[K]> }): Reader<T> {
-  const keys = Object.keys(schema) as (keyof T & string)[]
-  return value => {
-    const r = asRecord(value)
-    if (Object.keys(r).length !== keys.length) throw new TypeError('unexpected field count')
-    const result = {} as T
-    for (const k of keys) {
-      if (!Object.hasOwn(r, k)) throw new TypeError('missing field ' + k)
-      result[k] = schema[k](r[k]!)
-    }
-    return result
-  }
-}
-function oneOf<const T extends readonly string[]>(...choices: T): Reader<T[number]> {
-  return v => {
-    const name = expectTag(v, 'text').value
-    if (!choices.includes(name)) throw new TypeError('unexpected tag')
-    return name
-  }
-}
-function nullable<T>(read: Reader<T>): Reader<T | null> {
-  return v => v.tag === 'null' ? null : read(v)
-}
-function list<T>(read: Reader<T>): Reader<T[]> {
-  return v => expectTag(v, 'array').items.map(read)
-}
-const raw: Reader<Bytes> = v => expectTag(v, 'bytes').value
-const digest: Reader<Bytes32> = v => fixedBytes(raw(v))
-const signature: Reader<Bytes> = v => fixedBytes(raw(v), 3309)
-const amount: Reader<U256> = v => bytesToU256(raw(v))
-const str: Reader<string> = v => expectTag(v, 'text').value
-const u64: Reader<U64> = v => checkedUint(expectTag(v, 'uint').value)
-const indexReader = (max: number): Reader<number> => v => {
-  const n = Number(u64(v))
-  checkIndex(n, max)
-  return n
-}
-const u32 = indexReader(0xffffffff)
-const canonical: Reader<Bytes> = v => {
-  const data = raw(v)
-  decodeLedgerCbor(data)
-  return data
-}
-const cas: Reader<CasRef> = v => {
-  const entries = expectTag(v, 'array').items
-  if (entries.length !== 2 || str(entries[0]!) !== 'cas') throw new TypeError('invalid CasRef')
-  return ['cas', digest(entries[1]!)]
-}
-const readRef = fields<ObjectRef>({ objectId: digest, version: u64 })
-const readOwnership: Reader<OwnershipGuard> = v => {
-  switch (str(asRecord(v).kind!)) {
-    case 'immutable': return fields({ kind: oneOf('immutable') })(v)
-    case 'ownedByPrincipal': return fields({ kind: oneOf('ownedByPrincipal'), principalId: digest })(v)
-    case 'ownedByPredicate': return fields({ kind: oneOf('ownedByPredicate'), predicateRef: cas, paramsDigest: digest,
-      checkOnInit: x => expectTag(x, 'bool').value })(v)
-    case 'sharedByPredicate': return fields({ kind: oneOf('sharedByPredicate'), predicateRef: cas, paramsDigest: digest, domainId: str })(v)
-    default: throw new TypeError('invalid ownership')
-  }
-}
-const readCapSpec: Reader<CapabilityKind> = v => {
-  switch (str(asRecord(v).kind!)) {
-    case 'MintCap': return fields({ kind: oneOf('MintCap'), resourceIds: list(digest) })(v)
-    case 'BurnCap': return fields({ kind: oneOf('BurnCap'), resourceIds: list(digest) })(v)
-    case 'SpendCap': return fields({ kind: oneOf('SpendCap'), grantorPrincipalId: digest, resourceIds: list(digest),
-      allowedRecipients: nullable(list(digest)) })(v)
-    case 'ReleaseCap': return fields({ kind: oneOf('ReleaseCap'), targetObjectId: nullable(digest),
-      boundAgreementDigest: nullable(digest) })(v)
-    default: throw new TypeError('unsupported capability')
-  }
-}
-const readCapability = fields<CapabilityPayload>({
-  capId: digest, spec: readCapSpec, delegationDepth: indexReader(255),
-  revocationAnchor: fields<RevocationAnchor>({ authorityLogId: digest, revocationKey: digest, minAuthorityCutMs: u64 }),
-  temporalBound: fields<TemporalBound>({ validFromMs: nullable(u64), expiresAtMs: nullable(u64), expiresAtAuthorityCutMs: nullable(u64) }),
-  quantitativeCap: nullable(fields<{ remaining: U256; maxPerTx: U256 }>({ remaining: amount, maxPerTx: amount })),
-})
-const commonObject = {
-  ownership: readOwnership, resources: list(fields<ResourceEntry>({ resourceId: digest, fungibleAmount: amount })),
-  datum: canonical, capability: nullable(readCapability),
-}
-const readObject = fields<VersionedObject>({
-  ...commonObject, objectId: digest, version: u64, domainId: str,
-  provenance: fields<VersionedObject['provenance']>({ originLogId: digest, originDomainId: str, createdTxId: digest }),
-})
-const readOutput = fields<ProposedObject>({
-  ...commonObject, identity: v => str(asRecord(v).kind!) === 'fresh'
-    ? fields({ kind: oneOf('fresh') })(v) : fields({ kind: oneOf('successor'), inputIndex: u32 })(v),
-})
-const readReadonlyRef: Reader<ReadOnlyRef> = v => str(asRecord(v).kind!) === 'object'
-  ? fields({ kind: oneOf('object'), objectRef: readRef })(v)
-  : fields({ kind: oneOf('certified-export'), certifiedExportId: digest })(v)
-const readBody = fields<IntentBody>({
-  logId: digest, domainId: str, authorityCutMs: u64, commandId: nullable(digest),
-  requiredSigners: list(digest), consumedInputs: list(readRef), readOnlyRefs: list(readReadonlyRef),
-  proposedOutputs: list(readOutput),
-  resourceDeltas: list(fields<ResourceDelta>({
-    resourceId: digest, direction: oneOf('mint', 'burn'), fungibleAmount: amount, authorizingCapRef: readRef,
-  })),
-  redeemersByTarget: list(fields<TargetedRedeemer>({
-    target: fields<{ kind: PredicateTarget['kind']; index: number }>({ kind: oneOf('input', 'output', 'resourceDelta'), index: u32 }),
-    redeemer: canonical, fuelLimit: u64,
-  })),
-  declaredBounds: fields<IntentBody['declaredBounds']>({
-    maxFuel: u64, maxDatumBytes: u32, maxOutputs: indexReader(65535), validFromMs: nullable(u64), validUntilMs: nullable(u64),
-  }),
-})
-const readAgreement = fields<BilateralAgreementCore>({
-  documentDigest: digest, documentRef: nullable(cas), buyer: digest, seller: digest, arbiter: nullable(digest),
-  targetLogId: digest, targetDomainId: str, authorityCutMs: u64, resourceId: digest, amount, deadlineMs: u64,
-})
-function readValue<T>(v: CborVal | Bytes, read: Reader<T>): T {
-  return read(v instanceof Uint8Array ? decodeLedgerCbor(v) : v)
-}
-export const decodeIntentBody = (v: CborVal | Bytes) => readValue(v, readBody)
-export const decodeVersionedObject = (v: CborVal | Bytes) => readValue(v, readObject)
-export const decodeTransitionIntent = (v: CborVal | Bytes) =>
-  readValue(v, fields<TransitionIntent>({ body: readBody, signatures: list(signature) }))
-export const decodeSignedBilateralAgreement = (v: CborVal | Bytes) =>
-  readValue(v, fields<SignedBilateralAgreement>({ core: readAgreement, agreementDigest: digest, buyerSig: signature, sellerSig: signature }))
-export const decodeResourceDescriptor = (v: CborVal | Bytes) => readValue(v, fields<ResourceDescriptor>({
-  resourceId: digest, kind: oneOf('fungible', 'non-fungible'), originLogId: digest, originDomainId: str,
-  issuerPrincipalId: digest, salt: digest, displayDecimals: u32,
-  supplyPolicy: oneOf('fixed-genesis', 'capability-controlled', 'capped'),
-  maxSupply: nullable(amount), policyPredicateRef: nullable(cas), metadataDigest: digest,
-}))
-export const decodeSupplyRecord = (v: CborVal | Bytes) => readValue(v, fields<SupplyRecord>({
-  resourceId: digest, totalMinted: amount, totalBurned: amount, circulating: amount,
-}))
-export const decodeConsumedMarker = (v: CborVal | Bytes) => readValue(v, fields<ConsumedMarker>({
-  txId: digest, factId: digest, authorTimeMs: u64,
-}))

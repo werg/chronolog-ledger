@@ -1,0 +1,15 @@
+{
+  "name": "@chronolog-ledger/kit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./*": "./src/*.ts"
+  },
+  "dependencies": {
+    "@chronolog-ledger/core": "workspace:*",
+    "@chronolog-ledger/crl-ref": "workspace:*",
+    "@chronolog-ledger/ledger-program": "workspace:*"
+  }
+}

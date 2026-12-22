@@ -11,5 +11,8 @@
     "@chronolog-ledger/crl-ref": "workspace:*",
     "@chronolog-ledger/ledger-program": "workspace:*",
     "@chronolog/peer-session": "0.3.1"
+  },
+  "devDependencies": {
+    "@chronolog-ledger/kit": "workspace:*"
   }
 }

@@ -1,11 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { concatBytes, principalId, sha256, toHex, txId, uint32be, utf8, verifyMLDSA65Sync } from '@chronolog-ledger/core'
-import { escrow_v1, materializeOutputs, predicateContext, readObject } from '@chronolog-ledger/ledger-program'
+import { concatBytes, principalId, sha256, toHex, uint32be, utf8, verifyMLDSA65Sync } from '@chronolog-ledger/core'
 import { assertFloatFreeWasm, CRL_INTERPRETER_REF, encodeCrlRequest } from '@chronolog-ledger/runtime'
 import { DEFAULT_RUNTIME_MANIFEST, mldsa65PublicKeyFromSeedSync, signMLDSA65Sync } from '@chronolog/peer-session'
 import { computeCasHash, instrumentWasmModule, WASM_FUEL_GLOBAL_EXPORT } from '@chronolog/peer-session/kernel'
-import { batchContext, makeAgreement, makeFund, makeGenesis } from './ledger-fixtures.js'
+import { escrowLedger, invocations } from './interpreter-fixture.js'
 
 /** What the ledger relies on in the published Chronolog package it pins (`@chronolog/peer-session`). */
 const PACKAGE = new URL('../packages/core/node_modules/@chronolog/peer-session/', import.meta.url)
@@ -56,13 +55,8 @@ describe('the pinned Chronolog package', () => {
     assertFloatFreeWasm(wasmBytes)
     expect(WebAssembly.Module.imports(new WebAssembly.Module(instrumented.bytes as Uint8Array<ArrayBuffer>))).toEqual([])
 
-    const agreement = makeAgreement()
-    const ctx = batchContext({ agreements: [agreement] })
-    const init = makeFund(agreement), b = init.body, r = b.redeemersByTarget[0]!
-    const state = makeGenesis(agreement)
-    const view = predicateContext(b, ctx, txId(b), b.consumedInputs.map(x => readObject(state, x, true)),
-      materializeOutputs(b), [], [], r.target, escrow_v1, r.redeemer, true)
-    const request = encodeCrlRequest(escrow_v1, view, r.redeemer, r.fuelLimit)
+    const world = escrowLedger(), { program, view, redeemer, limit } = invocations(world.ledger, world.lock)[0]!
+    const request = encodeCrlRequest(program, view, redeemer, limit)
 
     const run = (bytes: Uint8Array<ArrayBuffer>, fuel?: bigint) => {
       const exports = new WebAssembly.Instance(new WebAssembly.Module(bytes)).exports as Record<string, unknown> & {

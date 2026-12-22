@@ -1,47 +1,22 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
-  asRecord, decodeLedgerCbor, encodeLedgerCbor, expectTag, record, sha256, toCbor, toHex,
-  txId, U256_MAX, U64_MAX, type ObjectRef, type TransitionIntent,
+  asRecord, decodeLedgerCbor, encodeLedgerCbor, expectTag, record, sha256, toCbor, toHex, U256_MAX, U64_MAX,
 } from '@chronolog-ledger/core'
 import { evalProgram, staticMaxSteps, Bool, recordTy, variantTy, U64Ty, type Expr } from '@chronolog-ledger/crl-ref'
-import { escrow_v1 } from '@chronolog-ledger/ledger-program'
-import {
-  executeTransition, materializeOutputs, predicateContext, readObject, type BatchContext, type LedgerState,
-} from '@chronolog-ledger/ledger-program'
+import { escrow, type IntentPlan } from '@chronolog-ledger/kit'
+import { capability, owned } from '@chronolog-ledger/kit/testing'
 import {
   assertFloatFreeWasm, CRL_INTERPRETER_SHA256, CrlWasmInterpreter, encodeCrlProgram, encodeCrlRequest, encodeTransitionContext,
   loadDefaultCrlInterpreter, type WasmEvaluation,
 } from '@chronolog-ledger/runtime'
-import {
-  ALICE, BOB, batchContext, fixed, makeAgreement, makeFund, makeGenesis, makeSpend,
-} from './ledger-fixtures.js'
+import { binary, escrowLedger, invocations, type Invocation } from './interpreter-fixture.js'
 
-const artifact = new URL('../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)
-const binary = new Uint8Array(readFileSync(artifact))
 // The build must reproduce the committed digest; a self-computed pin would accept any binary.
 const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
-const agreement = makeAgreement()
-const ctx: BatchContext = batchContext({ agreements: [agreement] })
-const next = { ...ctx, effectiveTimeMs: 300n, factId: fixed(17) }
-const init = makeFund(agreement)
-const fundedOutput = materializeOutputs(init.body)[0]!
-const escrowRef: ObjectRef = { objectId: fundedOutput.objectId, version: fundedOutput.version }
-const release = { kind: 'Release', agreementSignedByBoth: false } as const
-const seller = { kind: 'ownedByPrincipal', principalId: BOB } as const
-const payout = makeSpend(escrowRef, release, seller)
-const refund = makeSpend(escrowRef, { kind: 'Refund' }, { kind: 'ownedByPrincipal', principalId: ALICE })
-
-function invocation(state: LedgerState, intent: TransitionIntent, batch: BatchContext) {
-  const b = intent.body, r = b.redeemersByTarget[0]!
-  const inputs = b.consumedInputs.map(ref => readObject(state, ref, true))
-  const view = predicateContext(b, batch, txId(b), inputs, materializeOutputs(b), [], [],
-    r.target, escrow_v1, r.redeemer, true)
-  return { view, redeemer: r.redeemer, limit: r.fuelLimit, program: escrow_v1 }
-}
-type Invocation = ReturnType<typeof invocation>
+const fixed = (n: number) => new Uint8Array(32).fill(n)
+const lockInvocation = (): Invocation => { const w = escrowLedger(); return invocations(w.ledger, w.lock)[0]! }
 
 function reference({ view, limit, program, redeemer }: Invocation): WasmEvaluation {
   const result = evalProgram(program, view, redeemer, limit)
@@ -49,8 +24,7 @@ function reference({ view, limit, program, redeemer }: Invocation): WasmEvaluati
   return result
 }
 
-// Interpret the same wire programs in Lean, including GV-11 and GV-12 whose
-// transaction-level guards can otherwise reject before invoking a predicate.
+// Interpret the same wire programs in Lean.
 function leanEvaluations(cases: Invocation[]): WasmEvaluation[] {
   const cwd = fileURLToPath(new URL('../formal/lean/', import.meta.url))
   const input = encodeLedgerCbor(toCbor(cases.map(c =>
@@ -103,7 +77,7 @@ describe('Phase 3 interpreter', () => {
     const module = new WebAssembly.Module(binary)
     expect(WebAssembly.Module.imports(module)).toEqual([])
     expect(() => new CrlWasmInterpreter(binary, fixed(0))).toThrow(/SHA-256/)
-    const c = invocation(makeGenesis(agreement), init, ctx)
+    const c = lockInvocation()
     for (const runner of [new CrlWasmInterpreter(module), await loadDefaultCrlInterpreter()]) {
       expect(runner.evalProgram(c.program, c.view, c.redeemer, c.limit)).toEqual(reference(c))
     }
@@ -130,7 +104,7 @@ describe('Phase 3 interpreter', () => {
       expect(expectTag(r.fuelUsed, 'uint').value).toBe(0n)
       return expectTag(r.code, 'text').value
     }
-    const c = invocation(makeGenesis(agreement), init, ctx)
+    const c = lockInvocation()
     const hex = toHex(encodeCrlRequest(c.program, c.view, c.redeemer, c.limit))
     // Uppercase digits, an odd digit count, a bare (unquoted) string and a JSON object are not requests.
     for (const bad of [hex.toUpperCase(), hex.slice(1)]) expect(code(jsonText(bad))).toBe('cbor:invalid')
@@ -159,8 +133,8 @@ describe('Phase 3 interpreter', () => {
     }
     expect(send(Uint8Array.of(0x18, 1))).toBe('cbor:invalid')
     expect(send(Uint8Array.of(0xa2, 0, 0, 0, 0))).toBe('cbor:invalid')
-    const c = invocation(makeGenesis(agreement), init, ctx)
-    const program = ['chronolog-crl-ast/v1', 1, escrow_v1.datumTy, escrow_v1.redeemerTy,
+    const c = lockInvocation()
+    const program = ['chronolog-crl-ast/v2', 1, escrow.datumTy, escrow.redeemerTy,
       ['ite', 'litBool', true, 'accept', 'var', 999]]
     // Type-checking precedes evaluation even on a raw call bypassing encodeProgram.
     const wire = asRecord(toCbor({ program, redeemer: c.redeemer, fuelLimit: 100 }))
@@ -173,34 +147,43 @@ describe('Phase 3 interpreter', () => {
     }
   })
 
-  it('matches Lean and TypeScript for GV-09 through GV-13 and exact fuel cutoffs', () => {
-    const genesis = makeGenesis(agreement)
-    const funded = executeTransition(genesis, init, ctx)
-    if (!funded.ok) throw new Error(funded.code)
-    const state = funded.state
-    const cases = [invocation(genesis, init, ctx), invocation(state, payout, next)]
-    for (const effectiveTimeMs of [499n, 500n, 501n]) {
-      for (const intent of [payout, refund]) cases.push(invocation(state, intent, { ...next, effectiveTimeMs }))
+  it('matches Lean and TypeScript for every way an escrow is locked and settled, and at exact fuel cutoffs', () => {
+    const { ledger: l, p, deal, lock, buyer, seller, arbiter, other } = escrowLedger()
+    const cases: Invocation[] = [], expected: string[] = []
+    const run = (plan: IntentPlan, ...outcomes: string[]) => {
+      const seen = invocations(l, plan)
+      expect(seen).toHaveLength(outcomes.length)
+      cases.push(...seen)
+      expected.push(...outcomes)
     }
-    const second = { objectId: fixed(50), version: 0n }
-    const double = state.fork()
-    double.objects.set(toHex(second.objectId), { ...fundedOutput, ...second })
-    cases.push(invocation(double, makeSpend(escrowRef, release, seller, { second }), next))
-    cases.push(invocation(state, makeSpend(escrowRef, release, {
-      kind: 'ownedByPredicate', predicateRef: ['cas',fixed(7)], paramsDigest: fixed(8), checkOnInit: false,
-    }), next))
-    const exact = reference(cases[1]!).fuelUsed
-    for (const limit of [0n, exact-1n, exact]) cases.push({ ...cases[1]!, limit })
-    const results = checkParity(cases)
-    expect(results.map(r => r.ok ? 'accept' : r.code)).toEqual([
-      'accept', 'accept', 'accept', 'predicate:rejected(1007)', 'predicate:rejected(1005)', 'accept',
-      'predicate:rejected(1005)', 'accept', 'predicate:rejected(1008)', 'predicate:rejected(1009)',
-      'fuel:exhausted', 'fuel:exhausted', 'accept',
-    ])
+    const no = (code: number) => `predicate:rejected(${code})`
+    run(lock, 'accept')
+    run({ ...lock, statements: [] }, no(1003))
+    const [box] = l.apply(lock), [second] = l.apply(p.lock(p.coins[1]!, deal))
+    const [cap] = l.apply({ signers: [arbiter.principalId], outputs: [{ ownership: owned(other), capability: capability(
+      { kind: 'ActCap', grantor: arbiter.principalId, scope: 'escrow.release', targetObjectId: null, boundDigest: null }) }] })
+    l.now = 300n
+    run(p.settle(box!, deal, 'Release', arbiter), 'accept')
+    run(p.settle(box!, deal, 'Release', seller), no(1006))
+    run({ ...p.settle(box!, deal, 'Release', other), refs: [cap!], uses: [{ capability: cap!, act: box!, amount: 100n }] }, 'accept')
+    run(p.settle(box!, deal, 'Refund', seller), 'accept')
+    for (const [now, release, refund] of [[499n, 'accept', no(1007)], [500n, no(1005), 'accept'], [501n, no(1005), 'accept']] as const) {
+      l.now = now
+      run(p.settle(box!, deal, 'Release'), release)
+      run(p.settle(box!, deal, 'Refund'), refund)
+    }
+    l.now = 300n
+    const a = p.settle(box!, deal, 'Release'), b = p.settle(second!, deal, 'Release')
+    const both: IntentPlan = { signers: [buyer.principalId], inputs: [...a.inputs!, ...b.inputs!], outputs: [...a.outputs!, ...b.outputs!] }
+    run(both, 'accept', 'accept')
+    run({ ...a, outputs: [{ ...a.outputs![0]!, ownership: owned(other) }] }, no(1008))
+    const settled = cases[2]!, exact = reference(settled).fuelUsed
+    for (const limit of [0n, exact - 1n, exact]) cases.push({ ...settled, limit })
+    expect(checkParity(cases).map(r => r.ok ? 'accept' : r.code)).toEqual([...expected, 'fuel:exhausted', 'fuel:exhausted', 'accept'])
   })
 
   it('matches checked arithmetic options, wide products, SHA blocks and canonical datum decoding', () => {
-    const c = invocation(makeGenesis(agreement), init, ctx)
+    const c = lockInvocation()
     const wide = (n: bigint): Expr => ({ tag: 'litU256', n })
     const small = (n: bigint): Expr => ({ tag: 'litU64', n })
     const accept: Expr = { tag: 'accept' }, reject: Expr = { tag: 'reject', code: 42 }
@@ -231,15 +214,15 @@ describe('Phase 3 interpreter', () => {
         body: test({ tag: 'eq', a: { tag: 'noneOf', innerTy: U64Ty },
           b: { tag: 'vecGet', vecE: { tag: 'var', idx: 0 }, idxE: small(U64_MAX) } }) },
       match({ tag: 'someOf', e: { tag: 'ctxAuthorityCutMs' } },
-        test({ tag: 'eq', a: { tag: 'var', idx: 0 }, b: small(ctx.authority.authorityCutMs) })),
+        test({ tag: 'eq', a: { tag: 'var', idx: 0 }, b: small(c.view.authorityCutMs) })),
       test({ tag: 'eq', a: { tag: 'sha256', bytesE: { tag: 'ctxTxId' } },
         b: { tag: 'litBytes32', b: sha256(c.view.txId) } }),
       test({ tag: 'eq', a: { tag: 'vecLen', vecE: { tag: 'ctxCertifiedExports' } }, b: small(0n) }),
-      test({ tag: 'ctxHasCap', principalE: { tag: 'litBytes32', b: ALICE },
+      test({ tag: 'ctxHasCap', principalE: { tag: 'litBytes32', b: fixed(1) },
         capTagE: { tag: 'litBytes', b: fixed(3), maxLen: 64 } }),
     ]
-    c.view.caps = [[ALICE, fixed(3)], [BOB, fixed(4)]]
-    const results = checkParity(bodies.map(body => ({ ...c, program: { ...escrow_v1, body } })))
+    c.view.caps = [[fixed(1), fixed(3)], [fixed(2), fixed(4)]]
+    const results = checkParity(bodies.map(body => ({ ...c, program: { ...escrow, body } })))
     expect(results.map(r => r.ok)).toEqual(bodies.map((_, i) => i >= 5))
   })
 })

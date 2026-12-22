@@ -1,15 +1,16 @@
 import {
-  addU256, decodeConsumedMarker, decodeLedgerCbor, decodeResourceDescriptor, decodeSupplyRecord, decodeVersionedObject,
-  encodeLedgerCbor, encodeVersionedObject, equalBytes, fixedBytes, fromHex, resourceId, toCbor, toHex, u256ToBytes,
-  type Bytes32, type ConsumedMarker, type ResourceDescriptor, type SupplyRecord, type VersionedObject,
+  asRecord, bytes, decodeConsumedMarker, decodeGrantRecord, decodeLedgerCbor, decodeResourceDescriptor, decodeSupplyRecord, decodeUnitMarker,
+  decodeVersionedObject, encodeGrantRecord, encodeLedgerCbor, encodeResourceDescriptor, encodeSupplyRecord, encodeVersionedObject, expectTag,
+  fixedBytes, fromHex, toCbor, toHex,
+  type Bytes32, type CborVal, type ConsumedMarker, type GrantRecord, type ResourceDescriptor, type SupplyRecord, type UnitMarker, type VersionedObject,
 } from '@chronolog-ledger/core'
-import { MAX_DATUM_BYTES } from '@chronolog-ledger/crl-ref'
+import { decodeProgram, encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
 
 /**
  * The ledger topic's state on a page log: the root of the ledger's tables, one order-keyed
- * Chronolog prolly tree (`chronolog:prolly` in the reducer, `@chronolog/prolly` in Node), and the
- * effect intentions `chronolog/effects` reads. The checkpoint stateRoot commits to this JSON, the
- * JSON to the tables root, and the root to every entry: one commitment chain.
+ * Chronolog prolly tree (`chronolog:prolly` in the reducer, `@chronolog/prolly` in Node). The
+ * checkpoint stateRoot commits to this JSON, the JSON to the tables root, and the root to every
+ * entry: one commitment chain.
  *
  * Every table entry is the key `<table>/<lowercase hex table key>` and the value the lowercase hex
  * of the table value's canonical ledger CBOR (`tableKey`). `pending` holds entries not yet in the
@@ -22,24 +23,25 @@ export interface LedgerStateJson {
   /** The tables root, `cas:sha256-<hex>`: the ledger's state commitment (`domainStateRoot`). */
   readonly tables: string
   readonly pending?: Readonly<Record<string, string>>
-  /**
-   * Effect intentions by Chronolog effect id (`ctx.effectId`), in the shape the closed
-   * `chronolog/effects` program reads (`{ id, topic, payload }`). The release decision lives in that
-   * program's topic, written in the same fact; this is the source half it checks against.
-   */
-  readonly intentions: Readonly<Record<string, EffectIntention>>
 }
-export const LEDGER_STATE_FORMAT = 'chronolog-ledger-state/v2'
+export const LEDGER_STATE_FORMAT = 'chronolog-ledger-state/v3'
 /** The prolly domain of the ledger tables tree (order-keyed, Chronolog's default chunker 32/4/256). */
 export const TABLES_DOMAIN = 'chronolog-ledger/tables/v1'
 /** The empty tables tree's root (pinned by conformance/prolly-parity.test.ts against both backends). */
 export const EMPTY_TABLES_ROOT = 'cas:sha256-c8d2a2faffac41f71f26c294b42fd997ce116a1c15dc9bcbf768baf30e05b840'
-export type TableName = 'objects' | 'consumed' | 'definitions' | 'supply' | 'consumed-exports' | 'requests' | 'receipts'
+/**
+ * `objects`, `consumed`, `definitions` and `supply` hold value; `units` every non-fungible unit ever
+ * minted; `grants` what is left of every capability ever issued; `programs` the predicates this ledger may run, by ref; `intentions` the effects accepted
+ * transitions wrote, by Chronolog effect id, which `chronolog/effects` checks releases against.
+ */
+export type TableName = 'objects' | 'consumed' | 'definitions' | 'supply' | 'units' | 'grants' | 'programs' | 'consumed-exports' |
+  'requests' | 'receipts' | 'intentions'
 export const tableKey = (table: TableName, keyHex: string) => table + '/' + keyHex
 
 export interface Receipt { readonly txId: string; readonly outcomeDigest: string }
-export type JsonValue = null | boolean | number | string | readonly JsonValue[] | { readonly [key: string]: JsonValue }
-export interface EffectIntention { readonly id: string; readonly topic: string; readonly payload: JsonValue }
+/** An effect payload: text, lists and maps of text, the same value in JSON and in ledger CBOR. */
+export type EffectValue = string | readonly EffectValue[] | { readonly [key: string]: EffectValue }
+export interface EffectIntention { readonly id: string; readonly topic: string; readonly payload: EffectValue }
 export interface ExportMarker { consumedTxId: Bytes32; consumedAtMs: bigint; sourceLogId: Bytes32; sourceDomainId: string }
 
 /** A mutation of the tables tree, as `chronolog:prolly`'s `mutate` takes it. */
@@ -138,28 +140,28 @@ export class LedgerTable<T> {
 }
 
 export const objectBytes = (o: VersionedObject) => encodeLedgerCbor(encodeVersionedObject(o))
-export function supplyBytes(r: SupplyRecord) {
-  return encode({ resourceId: r.resourceId, totalMinted: u256ToBytes(r.totalMinted), totalBurned: u256ToBytes(r.totalBurned),
-    circulating: u256ToBytes(r.circulating) })
-}
-export function descriptorBytes(d: ResourceDescriptor) {
-  return encode({ ...d, maxSupply: d.maxSupply === null ? null : u256ToBytes(d.maxSupply) })
-}
+export const supplyBytes = (r: SupplyRecord) => encodeLedgerCbor(encodeSupplyRecord(r))
+export const descriptorBytes = (d: ResourceDescriptor) => encodeLedgerCbor(encodeResourceDescriptor(d))
 export const receiptBytes = (r: Receipt) => encode({ txId: fromHex(r.txId), outcomeDigest: fromHex(r.outcomeDigest) })
-function fieldsOf(b: Uint8Array) {
-  const v = decodeLedgerCbor(b)
-  const r = Object.fromEntries((v.tag === 'map' ? v.entries : []).map(([k, x]) => [k.tag === 'text' ? k.value : '', x]))
-  const bytes = (x: typeof v | undefined) => x?.tag === 'bytes' ? x.value : new Uint8Array()
-  return { r, bytes }
-}
+const id32 = (v: CborVal | undefined) => fixedBytes(expectTag(v, 'bytes').value)
 const decodeExportMarker = (b: Uint8Array): ExportMarker => {
-  const { r, bytes } = fieldsOf(b)
-  return { consumedTxId: bytes(r.consumedTxId), consumedAtMs: r.consumedAtMs?.tag === 'uint' ? r.consumedAtMs.value : 0n,
-    sourceLogId: bytes(r.sourceLogId), sourceDomainId: r.sourceDomainId?.tag === 'text' ? r.sourceDomainId.value : '' }
+  const r = asRecord(decodeLedgerCbor(b))
+  return { consumedTxId: id32(r.consumedTxId), consumedAtMs: expectTag(r.consumedAtMs, 'uint').value,
+    sourceLogId: id32(r.sourceLogId), sourceDomainId: expectTag(r.sourceDomainId, 'text').value }
 }
 const decodeReceipt = (b: Uint8Array): Receipt => {
-  const { r, bytes } = fieldsOf(b)
-  return { txId: toHex(fixedBytes(bytes(r.txId))), outcomeDigest: toHex(fixedBytes(bytes(r.outcomeDigest))) }
+  const r = asRecord(decodeLedgerCbor(b))
+  return { txId: toHex(id32(r.txId)), outcomeDigest: toHex(id32(r.outcomeDigest)) }
+}
+function effectValue(v: CborVal | undefined): EffectValue {
+  if (v?.tag === 'text') return v.value
+  if (v?.tag === 'array') return v.items.map(effectValue)
+  return Object.fromEntries(Object.entries(asRecord(v!)).map(([k, x]) => [k, effectValue(x)]))
+}
+const intentionBytes = (e: EffectIntention) => encode({ id: fromHex(e.id), topic: e.topic, payload: e.payload })
+const decodeIntention = (b: Uint8Array): EffectIntention => {
+  const r = asRecord(decodeLedgerCbor(b))
+  return { id: toHex(id32(r.id)), topic: expectTag(r.topic, 'text').value, payload: effectValue(r.payload) }
 }
 
 /** The kernel's view of the ledger topic. Execution forks before writing any table. */
@@ -172,7 +174,10 @@ export class LedgerState {
   readonly consumedExports: LedgerTable<ExportMarker>
   readonly requests: LedgerTable<Receipt>
   readonly receipts: LedgerTable<Receipt>
-  intentions: Record<string, EffectIntention>
+  readonly units: LedgerTable<UnitMarker>
+  readonly grants: LedgerTable<GrantRecord>
+  readonly programs: LedgerTable<Program>
+  readonly intentions: LedgerTable<EffectIntention>
 
   constructor(readonly logId: Bytes32, readonly domainId: string, json: LedgerStateJson = emptyState(),
       backend: LedgerTablesBackend | undefined = defaultBackend) {
@@ -188,14 +193,17 @@ export class LedgerState {
     this.consumedExports = new LedgerTable(view, 'consumed-exports', decodeExportMarker, encode)
     this.requests = new LedgerTable(view, 'requests', decodeReceipt, receiptBytes)
     this.receipts = new LedgerTable(view, 'receipts', decodeReceipt, receiptBytes)
-    this.intentions = { ...json.intentions }
+    this.units = new LedgerTable(view, 'units', b => decodeUnitMarker(b), encode)
+    this.grants = new LedgerTable(view, 'grants', b => decodeGrantRecord(b), g => encodeLedgerCbor(encodeGrantRecord(g)))
+    this.programs = new LedgerTable(view, 'programs', b => decodeProgram(expectTag(decodeLedgerCbor(b), 'bytes').value),
+      p => encodeLedgerCbor(bytes(encodeProgram(p))))
+    this.intentions = new LedgerTable(view, 'intentions', decodeIntention, intentionBytes)
   }
 
   get backend(): LedgerTablesBackend { return this.view.backend }
 
   fork(): LedgerState {
-    const next = new LedgerState(this.logId, this.domainId, { format: LEDGER_STATE_FORMAT, tables: this.view.root,
-      intentions: this.intentions }, this.view.backend)
+    const next = new LedgerState(this.logId, this.domainId, { format: LEDGER_STATE_FORMAT, tables: this.view.root }, this.view.backend)
     next.view = this.view.fork()
     return next
   }
@@ -207,13 +215,8 @@ export class LedgerState {
   tablesRoot(): string { return this.view.commit() }
 
   toJson(): LedgerStateJson {
-    return { format: LEDGER_STATE_FORMAT, tables: this.tablesRoot(), intentions: sorted(this.intentions) }
+    return { format: LEDGER_STATE_FORMAT, tables: this.tablesRoot() }
   }
-}
-function sorted<V>(record: Readonly<Record<string, V>>): Record<string, V> {
-  const out: Record<string, V> = {}
-  for (const k of Object.keys(record).sort()) out[k] = record[k]!
-  return out
 }
 
 /** The ledger's state commitment: the 32 bytes of its tables root (`domainStateRoot` everywhere). */
@@ -222,66 +225,5 @@ export function ledgerStateRoot(state: LedgerState): Bytes32 {
 }
 
 export function emptyState(): LedgerStateJson {
-  return { format: LEDGER_STATE_FORMAT, tables: EMPTY_TABLES_ROOT, intentions: {} }
-}
-
-/** Genesis content of the ledger topic: objects and resource definitions the binding starts from. */
-export interface LedgerGenesis {
-  logId: Bytes32
-  domainId: string
-  objects?: readonly VersionedObject[]
-  resources?: readonly ResourceDescriptor[]
-}
-
-class GenesisError extends Error {}
-function genesisRule(condition: unknown, code: string): asserts condition {
-  if (!condition) throw new GenesisError(code)
-}
-
-/**
- * Validate genesis objects and resources and return the binding's initial ledger state. Run by the
- * binder before signing the `bind`; every replica folds from the signed initial state.
- */
-export function genesisState(genesis: LedgerGenesis): LedgerStateJson {
-  const state = new LedgerState(fixedBytes(genesis.logId), genesis.domainId, emptyState(), GENESIS_BACKEND)
-  for (const d of genesis.resources ?? []) {
-    genesisRule(d.kind === 'fungible', 'resource:nft_deferred')
-    const id = hex(d.resourceId)
-    genesisRule(!state.definitions.has(id) && equalBytes(d.resourceId,
-      resourceId(d.originLogId, d.originDomainId, d.issuerPrincipalId, d.salt)), 'resource:invalid_descriptor')
-    genesisRule((d.maxSupply !== null) === (d.supplyPolicy === 'capped'), 'resource:invalid_descriptor')
-    state.definitions.set(id, d)
-    state.supply.set(id, { resourceId: new Uint8Array(d.resourceId), totalMinted: 0n, totalBurned: 0n, circulating: 0n })
-  }
-  const caps = new Set<string>()
-  for (const o of genesis.objects ?? []) {
-    const key = hex(fixedBytes(o.objectId))
-    genesisRule(o.domainId === genesis.domainId && !state.objects.has(key) && o.version === 0n, 'object:invalid_genesis')
-    decodeLedgerCbor(o.datum, MAX_DATUM_BYTES)
-    decodeVersionedObject(objectBytes(o))
-    if (o.capability) {
-      const capId = hex(o.capability.capId)
-      genesisRule(!caps.has(capId), 'conservation:capability_mismatch')
-      caps.add(capId)
-    }
-    for (const r of o.resources) {
-      const id = hex(r.resourceId)
-      const s = state.supply.get(id)
-      genesisRule(s && r.fungibleAmount > 0n, 'conservation:unknown_resource')
-      s.circulating = s.totalMinted = addU256(s.circulating, r.fungibleAmount)
-      const max = state.definitions.get(id)!.maxSupply
-      genesisRule(max === null || s.circulating <= max, 'conservation:cap_exceeded')
-      state.supply.set(id, s)
-    }
-    state.objects.set(key, o)
-  }
-  return { ...emptyState(), pending: Object.fromEntries([...state.pendingEntries()].filter((e): e is [string, string] => e[1] !== null).sort(([a], [b]) => a < b ? -1 : 1)) }
-}
-
-/** Genesis builds its entries over the empty tree without reading or writing any store. */
-const GENESIS_BACKEND: LedgerTablesBackend = {
-  empty: () => EMPTY_TABLES_ROOT,
-  get: () => null,
-  mutate: () => { throw new TypeError('genesis tables are pending') },
-  range: () => [],
+  return { format: LEDGER_STATE_FORMAT, tables: EMPTY_TABLES_ROOT }
 }

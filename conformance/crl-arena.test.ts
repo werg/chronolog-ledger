@@ -1,13 +1,11 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { txId } from '@chronolog-ledger/core'
-import { checkProgram, evalProgram, MAX_ENCODED_PROGRAM_BYTES, ObjectView, staticMaxSteps, UnitTy, variantTy, recordTy, Bool, type Expr, type Program, type TransitionContext, type Val } from '@chronolog-ledger/crl-ref'
-import { escrow_v1 } from '@chronolog-ledger/ledger-program'
-import { materializeOutputs, predicateContext, readObject } from '@chronolog-ledger/ledger-program'
+import { checkProgram, evalProgram, MAX_ENCODED_PROGRAM_BYTES, MAX_TX_STATEMENTS, ObjectView, staticMaxSteps, UnitTy, variantTy, recordTy, Bool, type Expr, type Program, type TransitionContext, type Val } from '@chronolog-ledger/crl-ref'
+import { escrow } from '@chronolog-ledger/kit'
 import {
   CRL_ARENA_EXHAUSTED, CRL_INTERPRETER_SHA256, CrlWasmInterpreter, encodeCrlRequest, encodeTransitionContext,
 } from '@chronolog-ledger/runtime'
-import { batchContext, fixed, makeAgreement, makeFund, makeGenesis } from './ledger-fixtures.js'
+import { escrowLedger, invocations } from './interpreter-fixture.js'
 
 /** The interpreter's fixed arena (crates/crl-interpreter/src/lib.rs CAPACITY). */
 const ARENA_BYTES = 2816 * 1024
@@ -15,14 +13,10 @@ const binary = new Uint8Array(readFileSync(new URL(
   '../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)))
 const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
 
-const agreement = makeAgreement()
-const batch = batchContext({ agreements: [agreement] })
-const init = makeFund(agreement), state = makeGenesis(agreement)
-const body = init.body, r = body.redeemersByTarget[0]!
-const small = predicateContext(body, batch, txId(body), body.consumedInputs.map(ref => readObject(state, ref, true)),
-  materializeOutputs(body), [], [], r.target, escrow_v1, r.redeemer, true)
+const world = escrowLedger(), { view: small, redeemer } = invocations(world.ledger, world.lock)[0]!
+const fixed = (n: number) => new Uint8Array(32).fill(n)
 
-/** The GV-09 context with every collection at its maximum length and datums grown toward the 64 KiB limit. */
+/** The context of an escrow lock with every collection at its maximum length and datums grown toward the 64 KiB limit. */
 function largestContext(): TransitionContext {
   const withDatum = (v: Val, n: number): Val => {
     if (v.tag !== 'record') throw new Error('expected a record view')
@@ -31,7 +25,7 @@ function largestContext(): TransitionContext {
   const input = small.inputs[0]!, output = small.outputs[0]!
   for (let n = 4096; n > 0; n -= 16) {
     const ctx = { ...small, inputs: Array(32).fill(withDatum(input, n)), refInputs: Array(32).fill(withDatum(input, n)),
-      outputs: Array(32).fill(withDatum(output, n)), signers: Array(16).fill(fixed(5)) }
+      outputs: Array(32).fill(withDatum(output, n)), signers: Array(16).fill(fixed(5)), statements: Array(MAX_TX_STATEMENTS).fill(small.statements[0]!) }
     try { encodeTransitionContext(ctx); return ctx } catch { /* too large; shrink the datums */ }
   }
   throw new Error('no context fits')
@@ -39,7 +33,7 @@ function largestContext(): TransitionContext {
 const large = largestContext()
 
 const accept: Expr = { tag: 'accept' }, reject: Expr = { tag: 'reject', code: 1 }
-const program = (body: Expr): Program => ({ version: 1, datumTy: escrow_v1.datumTy, redeemerTy: escrow_v1.redeemerTy, body })
+const program = (body: Expr): Program => ({ version: 1, datumTy: escrow.datumTy, redeemerTy: escrow.redeemerTy, body })
 const and = (a: Expr, b: Expr): Expr => ({ tag: 'and', a, b })
 const tree = (depth: number): Expr => depth === 0 ? { tag: 'litBool', b: true } : and(tree(depth - 1), tree(depth - 1))
 /** A boolean tree of exactly `nodes` nodes (odd), with depth logarithmic in its size. */
@@ -76,7 +70,7 @@ const nestedFolds: Expr = { tag: 'ite', cond: { tag: 'eq', b: { tag: 'litBytes32
 
 /** Programs at the static limits: items, types, literal bytes and nested-fold scratch. */
 const extremes: [string, Program][] = [
-  ['escrow_v1', escrow_v1],
+  ['escrow', escrow],
   ['4096-node boolean tree', program({ tag: 'ite', cond: sized(4093), thenE: accept, elseE: reject })],
   ['type-heavy untaken branches', largest(n => program(typeHeavy(n)))],
   ['literal-heavy untaken branches', largest(n => program(literalBranches(n)))],
@@ -90,13 +84,13 @@ describe('CRL interpreter arena', () => {
       const bounds = checkProgram(p)
       for (const ctx of [small, large]) {
         const limit = staticMaxSteps(p)
-        const request = encodeCrlRequest(p, ctx, r.redeemer, limit)
-        const got = wasm.evalProgram(p, ctx, r.redeemer, limit)
+        const request = encodeCrlRequest(p, ctx, redeemer, limit)
+        const got = wasm.evalProgram(p, ctx, redeemer, limit)
         const { exhausted, highWaterBytes } = wasm.arenaStatus()
         console.log([label, ctx === large ? 'large' : 'small', 'request', request.length, 'scratch',
           bounds.maxScratchBytes, 'nodes', bounds.nodes, 'high-water', highWaterBytes, (highWaterBytes / ARENA_BYTES).toFixed(3)].join(' '))
         expect(exhausted).toBe(false)
-        expect(got).toEqual(evalProgram(p, ctx, r.redeemer, limit))
+        expect(got).toEqual(evalProgram(p, ctx, redeemer, limit))
         expect(highWaterBytes).toBeLessThan(ARENA_BYTES / 2)
       }
     }
@@ -107,13 +101,13 @@ describe('CRL interpreter arena', () => {
     expect(() => checkProgram(oversized)).toThrow(/program size/)
     expect(() => checkProgram(program(literalBranches(4)))).toThrow(/program size/)
     expect(checkProgram(program(literalBranches(3))).maxScratchBytes).toBeLessThan(MAX_ENCODED_PROGRAM_BYTES)
-    const reference = evalProgram(oversized, small, r.redeemer, 100000n)
+    const reference = evalProgram(oversized, small, redeemer, 100000n)
     expect(reference.ok).toBe(false)
-    expect(wasm.evalProgram(oversized, small, r.redeemer, 100000n)).toEqual(reference)
+    expect(wasm.evalProgram(oversized, small, redeemer, 100000n)).toEqual(reference)
   })
 
   it('turns arena exhaustion into a deterministic refusal charged the whole fuel limit', () => {
-    const request = encodeCrlRequest(escrow_v1, small, r.redeemer, 5000n)
+    const request = encodeCrlRequest(escrow, small, redeemer, 5000n)
     // A canonical CBOR array of 200,000 zeros: 200 KB on the wire, millions of bytes once decoded.
     const zeros = new Uint8Array(5 + 200000)
     zeros.set([0x9a, 0x00, 0x03, 0x0d, 0x40])
@@ -123,7 +117,7 @@ describe('CRL interpreter arena', () => {
       expect(wasm.evalRequest(garbage, 5000n)).toEqual(expected)
       expect(wasm.arenaStatus().exhausted).toBe(true)
       // The same instance then evaluates an ordinary request exactly as before.
-      expect(wasm.evalRequest(request, 5000n)).toEqual(evalProgram(escrow_v1, small, r.redeemer, 5000n))
+      expect(wasm.evalRequest(request, 5000n)).toEqual(evalProgram(escrow, small, redeemer, 5000n))
       expect(wasm.arenaStatus().exhausted).toBe(false)
     }
     const fresh = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)

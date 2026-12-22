@@ -13,6 +13,7 @@ export const MAX_FOLD_NESTING = 3, MAX_CAPS_SNAPSHOT = 256
 export const MAX_ENCODED_PROGRAM_BYTES = 32768
 export const MAX_TX_INPUTS = 32, MAX_TX_REFS = 32, MAX_TX_OUTPUTS = 32
 export const MAX_TX_DELTAS = 16, MAX_TX_SIGNERS = 16, MAX_TX_EXPORTS = 8
+export const MAX_TX_STATEMENTS = 16, MAX_TX_ACTS = 16, MAX_ENTRY_UNITS = 16
 
 export type Fields = readonly (readonly [string, Ty])[]
 export type Ty =
@@ -33,7 +34,8 @@ const ordered = (fields: Record<string, Ty>): Fields =>
 export const recordTy = (fields: Record<string, Ty>): Ty => ({ tag: 'record', fields: ordered(fields) })
 export const variantTy = (cases: Record<string, Ty>): Ty => ({ tag: 'variant', cases: ordered(cases) })
 export const UnitTy = recordTy({ _unit: Bool })
-export const ResourceEntryView = recordTy({ amount: U256Ty, resourceId: Bytes32Ty })
+/** `amount` is the number of units for a non-fungible resource; `units` is empty for a fungible one. */
+export const ResourceEntryView = recordTy({ amount: U256Ty, resourceId: Bytes32Ty, units: vec(Bytes32Ty, MAX_ENTRY_UNITS) })
 export const OwnershipView = variantTy({
   Immutable: UnitTy,
   OwnedByPredicate: recordTy({ checkOnInit: Bool, paramsDigest: Bytes32Ty, predicateRef: Bytes32Ty }),
@@ -48,20 +50,30 @@ const objectFields = {
   ownership: OwnershipView, resources: vec(ResourceEntryView, 16), version: U64Ty,
 }
 export const ObjectView = recordTy({ ...objectFields, provenance: ProvenanceView })
-export const OutputView = recordTy({ ...objectFields, identity: ProposedIdentityView })
+export const OutputView = recordTy({ ...objectFields, allocatedTo: option(U64Ty), identity: ProposedIdentityView })
 export const ResourceDeltaView = recordTy({
-  amount: U256Ty, authorizingCapObjectId: Bytes32Ty, direction: variantTy({ Burn: UnitTy, Mint: UnitTy }), resourceId: Bytes32Ty,
+  authorizingCapObjectId: option(Bytes32Ty), direction: variantTy({ Burn: UnitTy, Mint: UnitTy }), entry: ResourceEntryView,
+})
+/** A statement the intent names, every signature verified (`SignedStatement`). */
+export const StatementView = recordTy({
+  digest: Bytes32Ty, payload: bytesTy(MAX_DATUM_BYTES), signers: vec(Bytes32Ty, MAX_TX_SIGNERS), typeId: Bytes32Ty,
+})
+/** One exercised use of an `ActCap`: `holder` is the signer holding it, or none when a predicate does. */
+export const ActView = recordTy({
+  amount: U256Ty, boundDigest: option(Bytes32Ty), grantor: Bytes32Ty, holder: option(Bytes32Ty), scope: bytesTy(64), target: TargetView,
+  targetObjectId: option(Bytes32Ty),
 })
 export const ExportView = recordTy({
   certifiedThroughMs: U64Ty, claimTypeHash: Bytes32Ty, exportId: Bytes32Ty, payloadDigest: Bytes32Ty,
   sourceDomainIdHash: Bytes32Ty, sourceLogId: Bytes32Ty,
 })
 
-const contextTypes = {
+export const contextTypes = {
   ctxTarget: TargetView, ctxInputs: vec(ObjectView, MAX_TX_INPUTS), ctxRefInputs: vec(ObjectView, MAX_TX_REFS),
   ctxOutputs: vec(OutputView, MAX_TX_OUTPUTS), ctxResourceDeltas: vec(ResourceDeltaView, MAX_TX_DELTAS),
   ctxSigners: vec(Bytes32Ty, MAX_TX_SIGNERS), ctxEffectiveTimeMs: U64Ty, ctxAuthorityCutMs: U64Ty,
   ctxLogId: Bytes32Ty, ctxDomainIdHash: Bytes32Ty, ctxTxId: Bytes32Ty, ctxCertifiedExports: vec(ExportView, MAX_TX_EXPORTS),
+  ctxStatements: vec(StatementView, MAX_TX_STATEMENTS), ctxActs: vec(ActView, MAX_TX_ACTS),
 }
 type Binary = 'eq' | 'lt' | 'le' | 'and' | 'or' | 'addChecked' | 'subChecked' | 'mulChecked' | 'divFloor'
 export type Expr =
@@ -355,7 +367,7 @@ const operands: Record<Expr['tag'], readonly string[]> = {
   encodeCanonical: ['e'], decodeDatum: ['targetTy', 'bytesE'], ctxHasCap: ['principalE', 'capTagE'],
   ctxTarget: [], ctxRedeemer: [], ctxInputs: [], ctxRefInputs: [], ctxOutputs: [], ctxResourceDeltas: [],
   ctxSigners: [], ctxEffectiveTimeMs: [], ctxAuthorityCutMs: [], ctxLogId: [], ctxDomainIdHash: [],
-  ctxTxId: [], ctxCertifiedExports: [], accept: [], reject: ['code'],
+  ctxTxId: [], ctxCertifiedExports: [], ctxStatements: [], ctxActs: [], accept: [], reject: ['code'],
 }
 function writeExpr(e: Expr, stream: CborVal[]) {
   stream.push(text(e.tag))
@@ -378,7 +390,7 @@ export function encodeProgram(p: Program): Uint8Array {
 function wireProgram(p: Program): Uint8Array {
   const stream: CborVal[] = []
   writeExpr(p.body, stream)
-  return encodeLedgerCbor(array([text('chronolog-crl-ast/v1'), toCbor(p.version),
+  return encodeLedgerCbor(array([text('chronolog-crl-ast/v2'), toCbor(p.version),
     toCbor(p.datumTy), toCbor(p.redeemerTy), array(stream)]))
 }
 function readType(v: CborVal): Ty {
@@ -403,7 +415,7 @@ function readType(v: CborVal): Ty {
 }
 export function decodeProgram(data: Uint8Array): Program {
   const [fmt, version, datum, redeemer, body] = expectTag(decodeLedgerCbor(data), 'array').items
-  requireType(expectTag(fmt, 'text').value === 'chronolog-crl-ast/v1' && expectTag(version, 'uint').value === 1n)
+  requireType(expectTag(fmt, 'text').value === 'chronolog-crl-ast/v2' && expectTag(version, 'uint').value === 1n)
   const stream = expectTag(body, 'array').items
   let i = 0, count = 0
   const index = () => natural(Number(expectTag(stream[i++], 'uint').value))

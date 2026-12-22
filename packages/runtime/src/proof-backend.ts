@@ -1,15 +1,15 @@
 import {
-  checkedUint, compareBytes, decodeLedgerCbor, encodeLedgerCbor, equalBytes, executionFrontierHash, expectTag, fixedBytes, fromHex,
+  checkedUint, decodeLedgerCbor, encodeLedgerCbor, equalBytes, executionFrontierHash, expectTag, fixedBytes, fromHex,
   MAX_CBOR_BYTES, prefixedHash, sha256, toCbor, toHex, U64_MAX,
   type Bytes32, type ComputationBinding, type ComputationFact, type ProofBackendDescriptor, type ProofReceipt,
   type ProofSoundnessModel, type TransitionIntent,
 } from '@chronolog-ledger/core'
-import { ESCROW_V1_REF } from '@chronolog-ledger/ledger-program'
 import { Rejection, type BatchContext } from '@chronolog-ledger/ledger-program'
+import { requestEffectId } from './effect-identity.js'
 import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from './wasm-interpreter.js'
 import {
-  decodeTransitionWitness, effectRequestKey, effectsDigest, encodeTransitionWitness, verifyStep, witnessStateDigest,
-  type EffectRequest, type TransitionWitness,
+  decodeLedgerWitness, effectRequestKey, effectsDigest, encodeLedgerWitness, verifyStep, witnessStateDigest,
+  type EffectRequest, type LedgerWitness,
 } from './witness.js'
 
 type Failure = { readonly ok: false; readonly code: string }
@@ -43,7 +43,8 @@ export interface ChronologCut {
  * transaction `txId`) took the ledger tables from `preStateDigest` to `postStateDigest`
  * (`ledgerStateRoot`, the tables root), spent `statementFuelUsed` statement fuel and intended the effects digested
  * by `effectsDigest` under the Chronolog effect ids of request `effectRequestKey` (the fact's
- * `commandRequestKey`), with its predicates (`programRefs`) run by the CRL interpreter `interpreterDigest`.
+ * `commandRequestKey`), with its predicates run by the CRL interpreter `interpreterDigest`. Which programs
+ * those are, the pre-state decides: they are entries of its tables.
  * `cut` names the Chronolog final cut the fact is in, when the verifier needs one.
  */
 export interface LedgerStepStatement {
@@ -55,11 +56,9 @@ export interface LedgerStepStatement {
   readonly postStateDigest: Bytes32
   readonly statementFuelUsed: bigint
   readonly interpreterDigest: Bytes32
-  /** Sorted digests of the predicate programs the transition invoked (`escrow_v1` is `ESCROW_V1_REF`). */
-  readonly programRefs: readonly Bytes32[]
   /** The fact's Chronolog request (`commandRequestKey`): its effect ids derive from it and the slots. */
   readonly effectRequestKey: Bytes32
-  /** `effectsDigest(effects, request)`: each effect intention with the effect id it is released under. */
+  /** `effectsDigest(effects)`: each effect intention with the effect id it is released under. */
   readonly effectsDigest: Bytes32
   readonly cut: ChronologCut | null
 }
@@ -102,9 +101,7 @@ function copyDescriptor(d: ProofBackendDescriptor): ProofBackendDescriptor {
 const bytes32 = (x: Uint8Array) => new Uint8Array(fixedBytes(x))
 /** A validated copy carrying exactly the statement's fields. Throws TypeError or RangeError. */
 function copyStatement(s: LedgerStepStatement): LedgerStepStatement {
-  if (typeof s.domainId !== 'string' || !Array.isArray(s.programRefs)) throw new TypeError('ledger step statement')
-  const programRefs = s.programRefs.map(bytes32)
-  if (programRefs.some((r, i) => i > 0 && compareBytes(programRefs[i - 1]!, r) >= 0)) throw new TypeError('program refs unsorted')
+  if (typeof s.domainId !== 'string') throw new TypeError('ledger step statement')
   let cut: ChronologCut | null = null
   if (s.cut !== null) {
     if (typeof s.cut.domain !== 'string') throw new TypeError('ledger step cut')
@@ -113,7 +110,7 @@ function copyStatement(s: LedgerStepStatement): LedgerStepStatement {
   return {
     logId: bytes32(s.logId), domainId: s.domainId, factId: bytes32(s.factId), txId: bytes32(s.txId),
     preStateDigest: bytes32(s.preStateDigest), postStateDigest: bytes32(s.postStateDigest),
-    statementFuelUsed: checkedUint(s.statementFuelUsed), interpreterDigest: bytes32(s.interpreterDigest), programRefs,
+    statementFuelUsed: checkedUint(s.statementFuelUsed), interpreterDigest: bytes32(s.interpreterDigest),
     effectRequestKey: bytes32(s.effectRequestKey), effectsDigest: bytes32(s.effectsDigest), cut,
   }
 }
@@ -123,7 +120,7 @@ function copyStatement(s: LedgerStepStatement): LedgerStepStatement {
  * contract (`contractHash: null`) and no settlement input frontier: the input
  * hash commits to the step's input instead (cut, fact, transaction, pre-state and request), and the
  * execution frontier to the post-state and statement fuel. The program hash commits to the
- * interpreter and predicate pins; no dependency is required.
+ * interpreter; no dependency is required.
  */
 export function ledgerStepBinding(statement: LedgerStepStatement): ComputationBinding {
   const s = copyStatement(statement)
@@ -131,7 +128,7 @@ export function ledgerStepBinding(statement: LedgerStepStatement): ComputationBi
     encode([s.cut, s.factId, s.txId, s.preStateDigest, s.effectRequestKey]))
   return {
     logId: s.logId, domainId: s.domainId, contractHash: null,
-    programHash: prefixedHash('chronolog-ledger/step-programs/v1', encode([s.interpreterDigest, s.programRefs])),
+    programHash: prefixedHash('chronolog-ledger/step-program/v2', s.interpreterDigest),
     configHash: digest([]), inputFrontierHash,
     executionFrontierHash: executionFrontierHash({ inputFrontierHash, domainStateRoot: s.postStateDigest,
       statementFuelUsed: s.statementFuelUsed }),
@@ -217,7 +214,7 @@ export interface ReferenceStepOptions {
   readonly domainId: string
   /** The Chronolog fact's transition and the context every replica derives for it. */
   readonly intent: TransitionIntent
-  readonly context: Omit<BatchContext, 'wasmInterpreter' | 'programs'>
+  readonly context: Omit<BatchContext, 'wasmInterpreter' | 'effectId'>
   /** The fact's Chronolog request (log, partition, author, `commandId`), as every replica reads it from the fact. */
   readonly request: EffectRequest
   readonly cut?: ChronologCut | null
@@ -225,18 +222,18 @@ export interface ReferenceStepOptions {
   readonly simulatedSoundness: ProofSoundnessModel
 }
 
-/** TEST ONLY. A transparent witness and one WASM re-execution of escrow_v1 Release.
+/** TEST ONLY. A transparent witness and one WASM re-execution of the transition.
  * This is neither a STARK nor a qualified PQ backend. Never register for value movement.
  * Prover and verifier supply the same Chronolog fact (intent and context) independently. */
 export function createReferenceStepProofBackend(options: ReferenceStepOptions): LedgerProofBackend & {
-  prove(witness: TransitionWitness): { statement: LedgerStepStatement; receipt: ProofReceipt }
+  prove(witness: LedgerWitness): { statement: LedgerStepStatement; receipt: ProofReceipt }
 } {
   const { wasmBytes, domainId, simulatedSoundness } = options
   const logId = bytes32(options.logId), intent = structuredClone(options.intent), cut = options.cut ?? null
   const c = options.context
-  const context: Omit<BatchContext, 'wasmInterpreter' | 'programs'> = {
+  const context: Omit<BatchContext, 'wasmInterpreter' | 'effectId'> = {
     ...c, factId: bytes32(c.factId), authority: structuredClone(c.authority),
-    ...(c.agreements && { agreements: structuredClone(c.agreements) }),
+    ...(c.statements && { statements: structuredClone(c.statements) }),
   }
   const request: EffectRequest = { logId: options.request.logId, topic: options.request.topic,
     partition: options.request.partition, author: options.request.author, commandId: options.request.commandId }
@@ -247,12 +244,12 @@ export function createReferenceStepProofBackend(options: ReferenceStepOptions): 
   const interpreter = new CrlWasmInterpreter(wasmBytes, CRL_INTERPRETER_SHA256)
   const interpreterDigest = fromHex(CRL_INTERPRETER_SHA256)
   const descriptor: ProofBackendDescriptor = {
-    backendId: 'reference-escrow-release', securityProfile: 'test-only-witness-reexecution',
-    soundnessModel: simulatedSoundness, relationId: digest(['escrow_v1', 'Release', ESCROW_V1_REF[1]]),
-    verifierDigest: interpreterDigest.slice(), imageDigest: ESCROW_V1_REF[1].slice(),
+    backendId: 'reference-step', securityProfile: 'test-only-witness-reexecution',
+    soundnessModel: simulatedSoundness, relationId: digest(['chronolog-ledger/step/v4']),
+    verifierDigest: interpreterDigest.slice(), imageDigest: interpreterDigest.slice(),
   }
 
-  function run(witness: TransitionWitness, budget: bigint) {
+  function run(witness: LedgerWitness, budget: bigint) {
     requireRule(fuelValid(budget) && budget > 0n, 'PROOF_FUEL_INVALID')
     const pre = { logId, domainId, stateDigest: witnessStateDigest(witness) }
     // Cap WASM work independently of the statement limit committed by the execution being verified.
@@ -267,19 +264,18 @@ export function createReferenceStepProofBackend(options: ReferenceStepOptions): 
       },
     }
     let step: ReturnType<typeof verifyStep>
-    try { step = verifyStep(pre, witness, intent, { ...context, wasmInterpreter }) }
+    try { step = verifyStep(pre, witness, intent, { ...context, wasmInterpreter, effectId: requestEffectId(request) }) }
     catch (err) {
       if (budgetExceeded) throw new Rejection('PROOF_FUEL_INVALID')
       throw err
     }
     if (budgetExceeded) throw new Rejection('PROOF_FUEL_INVALID')
     if (!step.ok) throw new Rejection(step.code === 'predicate:fuel_exhausted' ? 'PROOF_FUEL_INVALID' : step.code)
-    requireRule(step.effects.length === 1 && step.effects[0]!.topic === 'escrow.released', 'PROOF_STEP_INVALID')
     const statement: LedgerStepStatement = {
       logId, domainId, factId: context.factId, txId: step.txId,
       preStateDigest: pre.stateDigest, postStateDigest: step.postStateDigest, statementFuelUsed: step.fuelUsed,
-      interpreterDigest, programRefs: step.programRefs, effectRequestKey: requestKey,
-      effectsDigest: effectsDigest(step.effects, request), cut,
+      interpreterDigest, effectRequestKey: requestKey,
+      effectsDigest: effectsDigest(step.effects), cut,
     }
     return { statement, inputs: ledgerProofPublicInputs(descriptor, statement), fuelUsed: step.fuelUsed }
   }
@@ -289,7 +285,7 @@ export function createReferenceStepProofBackend(options: ReferenceStepOptions): 
     prove(witness) {
       const { statement, inputs } = run(witness, U64_MAX)
       const publicJournalDigest = sha256(inputs)
-      const receiptCbor = encode([publicJournalDigest, encodeTransitionWitness(witness)])
+      const receiptCbor = encode([publicJournalDigest, encodeLedgerWitness(witness)])
       return { statement, receipt: { backendId: descriptor.backendId, relationId: descriptor.relationId.slice(),
         publicJournalDigest, receiptCbor, receiptDigest: sha256(receiptCbor) } }
     },
@@ -303,7 +299,7 @@ export function createReferenceStepProofBackend(options: ReferenceStepOptions): 
         const publicJournalDigest = sha256(publicInputs)
         if (!equalBytes(expectTag(tuple[0], 'bytes').value, publicJournalDigest) ||
             !equalBytes(receipt.publicJournalDigest, publicJournalDigest)) return fail(mismatch)
-        const witness = decodeTransitionWitness(expectTag(tuple[1], 'bytes').value)
+        const witness = decodeLedgerWitness(expectTag(tuple[1], 'bytes').value)
         const result = run(witness, fuelBudget)
         if (!equalBytes(result.inputs, publicInputs)) return fail(mismatch)
         return { ok: true, publicJournalDigest, fuelUsed: result.fuelUsed }

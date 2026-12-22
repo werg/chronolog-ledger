@@ -32,11 +32,13 @@ structure TransitionContext where
   signers : List PrincipalId
   caps : Table
   certifiedExports : List Val
+  statements : List Val
+  acts : List Val
 
 def someVal (v : Val) : Val := .array [.uint 1, v]
 def variantVal (name : String) (payload : Val) : Val := .array [.text name, payload]
 
-private def conformsAt : Nat → Ty → Val → Bool
+def conformsAt : Nat → Ty → Val → Bool
   | 0, _, _ => false
   | d+1, t, v =>
     match t, v with
@@ -60,7 +62,8 @@ def checkContext (p : Program) (c : TransitionContext) : Bool :=
     (.bytes32, .bytes c.txId), (.u64, .uint c.authorityCutMs), (.u64, .uint c.effectiveTimeMs),
     (.vec objectTy 32, .array c.inputs), (.vec objectTy 32, .array c.refInputs),
     (.vec outputTy 32, .array c.outputs), (.vec deltaTy 16, .array c.resourceDeltas),
-    (.vec .bytes32 16, byteStrings c.signers), (.vec exportTy 8, .array c.certifiedExports)]
+    (.vec .bytes32 16, byteStrings c.signers), (.vec exportTy 8, .array c.certifiedExports),
+    (.vec statementTy 16, .array c.statements), (.vec actTy 16, .array c.acts)]
   let caps := CborVal.array (c.caps.map fun (p, t) => byteStrings [p,t])
   vs.all (fun (t, v) => conforms t v) && c.caps.length ≤ 256 &&
     c.caps.all (fun (k,v) => k.size == 32 && v.size ≤ 64) &&
@@ -68,12 +71,12 @@ def checkContext (p : Program) (c : TransitionContext) : Bool :=
     | .ok b => b.size ≤ 65536
     | .error _ => false
 
-private def asNat : Val → Option Nat
+def asNat : Val → Option Nat
   | .uint n => some n
   | .bytes b => some (fromBigEndian b)
   | _ => none
 
-private def arith (op : Expr) (x y : Val) (denom : Val := .uint 1) : EvalResult :=
+def arith (op : Expr) (x y : Val) (denom : Val := .uint 1) : EvalResult :=
   match asNat x, asNat y, asNat denom with
   | some a, some b, some d =>
     let wide := match x with | .bytes _ => true | _ => false
@@ -92,12 +95,12 @@ private def arith (op : Expr) (x y : Val) (denom : Val := .uint 1) : EvalResult 
     | _ => .typeErr
   | _, _, _ => .typeErr
 
-private def getResult : Option Val → EvalResult
+def getResult : Option Val → EvalResult
   | some v => .ok v
   | none => .typeErr
 
 set_option maxHeartbeats 800000 in
-private def simple (ctx : TransitionContext) (env : Env) (op : Expr) (argTy : Ty) (args : List Val) :
+def simple (ctx : TransitionContext) (env : Env) (op : Expr) (argTy : Ty) (args : List Val) :
     EvalResult :=
   match op, args with
   | .litBool b, _ => .ok (.bool b)
@@ -127,6 +130,8 @@ private def simple (ctx : TransitionContext) (env : Env) (op : Expr) (argTy : Ty
   | .ctxSigners, _ => .ok (byteStrings ctx.signers)
   | .ctxResourceDeltas, _ => .ok (.array ctx.resourceDeltas)
   | .ctxCertifiedExports, _ => .ok (.array ctx.certifiedExports)
+  | .ctxStatements, _ => .ok (.array ctx.statements)
+  | .ctxActs, _ => .ok (.array ctx.acts)
   | .ctxEffectiveTimeMs, _ => .ok (.uint ctx.effectiveTimeMs)
   | .ctxAuthorityCutMs, _ => .ok (.uint ctx.authorityCutMs)
   | .ctxLogId, _ => .ok (.bytes ctx.logId)
@@ -168,11 +173,11 @@ structure Plan where
   limit : Nat
   run : TransitionContext → Env → Measured EvalResult limit
 
-private def argBound : List Plan → Nat
+def argBound : List Plan → Nat
   | [] => 0
   | a :: as => a.limit + argBound as
 
-private def evalArgs (ctx : TransitionContext) (env : Env) :
+def evalArgs (ctx : TransitionContext) (env : Env) :
     (ps : List Plan) → Measured (Option (List Val)) (argBound ps)
   | [] => .pureStep (some []) 0
   | a :: rest =>
@@ -180,17 +185,17 @@ private def evalArgs (ctx : TransitionContext) (env : Env) :
       | .ok v => (evalArgs ctx env rest).map (fun vs => vs.map (v :: ·))
       | _ => .skip none
 
-private def branchBound : List Plan → Nat
+def branchBound : List Plan → Nat
   | [] => 0
   | a :: as => max a.limit (branchBound as)
 
-private def evalBranch (ctx : TransitionContext) (env : Env) :
+def evalBranch (ctx : TransitionContext) (env : Env) :
     (ps : List Plan) → Nat → Measured EvalResult (branchBound ps)
   | [], _ => .skip .typeErr
   | a :: rest, 0 => (a.run ctx env).widen (Nat.le_max_left _ (branchBound rest))
   | a :: rest, i+1 => (evalBranch ctx env rest i).widen (Nat.le_max_right a.limit _)
 
-private def branch (op : Expr) (ty : Ty) (ps : List Plan) (ctx : TransitionContext)
+def branch (op : Expr) (ty : Ty) (ps : List Plan) (ctx : TransitionContext)
     (env : Env) (v : EvalResult) : Measured EvalResult (branchBound ps) :=
   match op, v with
   | .letBind .., .ok x => evalBranch ctx (x :: env) ps 0
@@ -206,7 +211,7 @@ private def branch (op : Expr) (ty : Ty) (ps : List Plan) (ctx : TransitionConte
   | .and .., .ok (.bool true) | .or .., .ok (.bool false) => evalBranch ctx env ps 0
   | _, _ => .skip .typeErr
 
-private def evalFold (ctx : TransitionContext) (env : Env) (step : Plan) :
+def evalFold (ctx : TransitionContext) (env : Env) (step : Plan) :
     (xs : List Val) → Val → Measured EvalResult (xs.length * (2 + step.limit))
   | [], acc => .skip (.ok acc)
   | x :: xs, acc =>
@@ -219,7 +224,7 @@ private def evalFold (ctx : TransitionContext) (env : Env) (step : Plan) :
       (Nat.add_comm k (xs.length * k)).trans (Nat.succ_mul xs.length k).symm
     (iter.thenDo rest).widen (Nat.le_of_eq total)
 
-private def foldPlan (n : Nat) (vec init step : Plan) : Plan :=
+def foldPlan (n : Nat) (vec init step : Plan) : Plan :=
   ⟨1 + (vec.limit + (init.limit + n * (2 + step.limit))), fun ctx env =>
     Measured.charge 1 ((vec.run ctx env).thenDo fun v =>
       (init.run ctx env).thenDo fun a =>
@@ -230,9 +235,9 @@ private def foldPlan (n : Nat) (vec init step : Plan) : Plan :=
           else .skip .typeErr
         | _, _ => .skip .typeErr)⟩
 
-private def shaWork (n : Nat) := ((n + 63) / 64 + 1) * 16
+def shaWork (n : Nat) := ((n + 63) / 64 + 1) * 16
 
-private def extraBound (op : Expr) (ty : Ty) : Nat :=
+def extraBound (op : Expr) (ty : Ty) : Nat :=
   match op with
   | .ctxHasCap .. => 256
   | .eq .. | .encodeCanonical .. => maxSerializedSize ty
@@ -240,14 +245,33 @@ private def extraBound (op : Expr) (ty : Ty) : Nat :=
   | .sha256 .. => if ty == .bytes32 then 16 else shaWork (maxSerializedSize ty)
   | _ => 0
 
+/-- Equality of values: the same atoms, and records by field whatever order their fields are in.
+    On values of one type this is equality of canonical encodings, which crl-ref and the Rust
+    interpreter compare. -/
+def valEq : Nat → Val → Val → Bool
+  | 0, _, _ => false
+  | d+1, a, b =>
+    match a, b with
+    | .uint x, .uint y => x == y
+    | .bytes x, .bytes y => x == y
+    | .text x, .text y => x == y
+    | .bool x, .bool y => x == y
+    | .null, .null => true
+    | .array xs, .array ys => xs.length == ys.length && (xs.zip ys).all fun (x, y) => valEq d x y
+    | .map xs, .map ys => xs.length == ys.length && xs.all fun (k, x) =>
+        match k with
+        | .text name => ((CborVal.map ys).field? name).any (valEq d x)
+        | _ => false
+    | _, _ => false
+
 /-- Equality work counts the bytes of the longer canonical operand. -/
 def valEqWork (a b : ByteArray) := max a.size b.size
 
-private def onBytes (limit : Nat) (bs : ByteArray) (result : EvalResult) : Measured EvalResult limit :=
+def onBytes (limit : Nat) (bs : ByteArray) (result : EvalResult) : Measured EvalResult limit :=
   if h : bs.size ≤ limit then ⟨result, bs.size, h⟩ else .skip .typeErr
 
 set_option maxHeartbeats 800000 in
-private def evalOp (ctx : TransitionContext) (env : Env) (op : Expr) (ty : Ty)
+def evalOp (ctx : TransitionContext) (env : Env) (op : Expr) (ty : Ty)
     (args : List Val) : Measured EvalResult (extraBound op ty) :=
   match op, args with
   | .eq .., [a,b] =>
@@ -255,7 +279,7 @@ private def evalOp (ctx : TransitionContext) (env : Env) (op : Expr) (ty : Ty)
     | .ok x, .ok y =>
       if hx : x.size ≤ maxSerializedSize ty then
         if hy : y.size ≤ maxSerializedSize ty then
-          ⟨.ok (.bool (x == y)), valEqWork x y, Nat.max_le_of_le_of_le hx hy⟩
+          ⟨.ok (.bool (valEq 33 a b)), valEqWork x y, Nat.max_le_of_le_of_le hx hy⟩
         else .skip .typeErr
       else .skip .typeErr
     | _, _ => .skip .typeErr
@@ -286,14 +310,14 @@ private def evalOp (ctx : TransitionContext) (env : Env) (op : Expr) (ty : Ty)
     else .skip .typeErr
   | other, xs => .skip (simple ctx env other ty xs)
 
-private def strictPlan (op : Expr) (ty : Ty) (ps : List Plan) : Plan :=
+def strictPlan (op : Expr) (ty : Ty) (ps : List Plan) : Plan :=
   let base := match op with | .mulDivFloor .. => 4 | _ => 1
   ⟨base + (argBound ps + extraBound op ty), fun ctx env =>
     Measured.charge base ((evalArgs ctx env ps).thenDo fun
       | some args => evalOp ctx env op ty args
       | none => .skip .typeErr)⟩
 
-private def buildPlan (op : Expr) (ty : Ty) (ps : List Plan) : Plan :=
+def buildPlan (op : Expr) (ty : Ty) (ps : List Plan) : Plan :=
   match op, ps with
   | .letBind .., a :: bs | .ite .., a :: bs | .matchOption .., a :: bs
   | .matchVariant .., a :: bs | .and .., a :: bs | .or .., a :: bs =>
@@ -307,7 +331,7 @@ private def buildPlan (op : Expr) (ty : Ty) (ps : List Plan) : Plan :=
 
 /-- Recursion decreases the checked tree height. Fold bodies are compiled once and
     iterated by structural recursion over the actual vector in evalFold. -/
-private def compileAt : Nat → Checked → Plan
+def compileAt : Nat → Checked → Plan
   | 0, _ => ⟨0, fun _ _ => .skip .typeErr⟩
   | n+1, x =>
     let ty := (x.children.head?.map (·.ty)).getD .outcome

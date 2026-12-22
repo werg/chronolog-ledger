@@ -1,222 +1,145 @@
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
+import { encodeLedgerCbor, sha256, toCbor, toHex, utf8, type ResourceEntry } from '@chronolog-ledger/core'
+import { programRef, UnitTy, type Program } from '@chronolog-ledger/crl-ref'
+import { ESCROW_REF, type IntentPlan } from '@chronolog-ledger/kit'
+import { capability, owned, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
+import { executeTransition, ledgerStateRoot, MissingTableNode, type BatchContext, type LedgerState } from '@chronolog-ledger/ledger-program'
 import {
-  encodeLedgerCbor, fromHex, nil, record, toCbor, toHex, bytes, bool, array, uint, sha256, u256ToBytes,
-  type ObjectRef, type ResourceDescriptor, type SignedBilateralAgreement, type TransitionIntent, type VersionedObject,
-} from '@chronolog-ledger/core'
-import { encodeProgram, programRef, UnitTy, type Program } from '@chronolog-ledger/crl-ref'
-import { ESCROW_V1_REF } from '@chronolog-ledger/ledger-program'
-import {
-  executeTransition, genesisState, LedgerState, ledgerStateRoot, materializeOutputs, readObject,
-  type BatchContext, type LedgerAuthority, type LedgerSignatureVerifier,
-} from '@chronolog-ledger/ledger-program'
-import {
-  CRL_INTERPRETER_SHA256, CrlWasmInterpreter, decodeTransitionWitness, encodeTransitionWitness, generateTransitionWitness,
-  verifyStep, witnessStateDigest, type LedgerPreState,
+  CRL_INTERPRETER_SHA256, CrlWasmInterpreter, decodeLedgerWitness, encodeLedgerWitness, generateTransitionWitness, openWitness,
+  verifyStep, witnessReads, witnessStateDigest, type LedgerPreState,
 } from '@chronolog-ledger/runtime'
-import {
-  AGREEMENT_REF, ALICE, ALICE_PK, ALICE_REF, BOB, BOB_PK, LOG_ID, USD, fixed, fixtureVerify, makeAgreement, makeFund,
-  makeSpend, makeTransfer, signIntent,
-} from './ledger-fixtures.js'
+import { binary, escrowLedger } from './interpreter-fixture.js'
 
-const artifact = new URL('../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)
 // The build must reproduce the committed digest; a self-computed pin would accept any binary.
-const wasm = new CrlWasmInterpreter(new Uint8Array(readFileSync(artifact)), CRL_INTERPRETER_SHA256)
-const DOMAIN = 'escrow'
-const verifySignature: LedgerSignatureVerifier = fixtureVerify
-const authority: LedgerAuthority = { authorityCutMs: 1n, keys: new Map([[toHex(ALICE), ALICE_PK], [toHex(BOB), BOB_PK]]) }
-const agreement = makeAgreement()
-const ctx: BatchContext = {
-  factId: fixed(16), effectiveTimeMs: 200n, authority, remainingStatementFuel: 120000n,
-  agreements: [agreement], verifySignature,
-}
-const next: BatchContext = { ...ctx, effectiveTimeMs: 300n, factId: fixed(17) }
-const init = makeFund(agreement)
-const fundedOutput = materializeOutputs(init.body)[0]!
-const escrowRef: ObjectRef = { objectId: fundedOutput.objectId, version: fundedOutput.version }
-const payout = makeSpend(escrowRef, { kind: 'Release', agreementSignedByBoth: false }, { kind: 'ownedByPrincipal', principalId: BOB })
-const refund = makeSpend(escrowRef, { kind: 'Refund' }, { kind: 'ownedByPrincipal', principalId: ALICE })
-const ESCROW = [ESCROW_V1_REF[1]]
-
-/** Alice's cash, the signed agreement as an immutable object, and capped USD. */
-function genesis(a: SignedBilateralAgreement): LedgerState {
-  const provenance = { originLogId: LOG_ID, originDomainId: DOMAIN, createdTxId: fixed(0) }
-  const cash: VersionedObject = { ...ALICE_REF, domainId: DOMAIN, ownership: { kind: 'ownedByPrincipal', principalId: ALICE },
-    resources: [{ resourceId: USD, fungibleAmount: 100n }], datum: encodeLedgerCbor(nil), capability: null, provenance }
-  const view = record({
-    agreementDigest: bytes(a.agreementDigest), amount: bytes(u256ToBytes(a.core.amount)),
-    arbiter: a.core.arbiter ? array([uint(1n), bytes(a.core.arbiter)]) : nil, buyer: bytes(a.core.buyer),
-    deadlineMs: uint(a.core.deadlineMs), domainIdHash: bytes(sha256(new TextEncoder().encode(a.core.targetDomainId))),
-    logId: bytes(a.core.targetLogId), resourceId: bytes(a.core.resourceId), seller: bytes(a.core.seller),
-    signedByBuyer: bool(true), signedBySeller: bool(true),
-  })
-  const ag: VersionedObject = { ...AGREEMENT_REF, domainId: DOMAIN, ownership: { kind: 'immutable' }, resources: [],
-    datum: encodeLedgerCbor(view), capability: null, provenance }
-  const usd: ResourceDescriptor = { resourceId: USD, kind: 'fungible', displayDecimals: 2, supplyPolicy: 'capped',
-    maxSupply: 1000000n, policyPredicateRef: null, originLogId: LOG_ID, originDomainId: DOMAIN, issuerPrincipalId: ALICE,
-    salt: fixed(9), metadataDigest: fixed(8) }
-  return new LedgerState(LOG_ID, DOMAIN, genesisState({ logId: LOG_ID, domainId: DOMAIN, objects: [cash, ag], resources: [usd] }))
-}
-
-const preOf = (state: LedgerState): LedgerPreState => ({ logId: LOG_ID, domainId: DOMAIN, stateDigest: ledgerStateRoot(state) })
+const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
+const zero = new Uint8Array(32)
+const preOf = (state: LedgerState): LedgerPreState => ({ logId: state.logId, domainId: state.domainId, stateDigest: ledgerStateRoot(state) })
 
 /** The kernel on the full state and `verifyStep` on the witness alone, by both evaluators, agree exactly. */
-function compareStep(state: LedgerState, intent: TransitionIntent, batch: BatchContext, programRefs: Uint8Array[] = []) {
+function compareStep(l: TestLedger, plan: IntentPlan) {
+  const state = l.state, intent = l.sign(plan), ctx: BatchContext = l.context(plan)
   const before = JSON.stringify(state.toJson())
-  const expected = executeTransition(state, intent, batch)
-  const w = generateTransitionWitness(state, intent, batch)
-  const raw = encodeTransitionWitness(w)
+  const expected = executeTransition(state, intent, ctx)
+  const w = generateTransitionWitness(state, intent, ctx), raw = encodeLedgerWitness(w)
   expect(JSON.stringify(state.toJson())).toBe(before)
-  expect(decodeTransitionWitness(raw)).toEqual(w)
+  expect(decodeLedgerWitness(raw)).toEqual(w)
   expect(witnessStateDigest(w)).toEqual(ledgerStateRoot(state))
   for (const wasmInterpreter of [undefined, wasm]) {
-    const result = verifyStep(preOf(state), structuredClone(w), intent, { ...batch, wasmInterpreter })
+    const result = verifyStep(preOf(state), structuredClone(w), intent, { ...ctx, ...(wasmInterpreter ? { wasmInterpreter } : {}) })
     if (!expected.ok) expect(result).toEqual({ ok: false, code: expected.code, stage: expected.stage })
     else expect(result).toEqual({ ok: true, postStateDigest: ledgerStateRoot(expected.state), txId: expected.txId,
-      effects: expected.effects, programRefs, fuelUsed: expected.fuelUsed, witnessBytes: raw.length })
+      effects: expected.effects, fuelUsed: expected.fuelUsed, witnessBytes: raw.length })
   }
   return expected
 }
+/** Compare, then keep the accepted state. */
+function step(l: TestLedger, plan: IntentPlan) {
+  const result = compareStep(l, plan)
+  if (!result.ok) throw new Error(result.code)
+  l.state = result.state
+  return result
+}
 
 describe('stateless ledger verification', () => {
-  it('preserves untouched leaves and coalesces successors across GV-07 and GV-08', () => {
-    const state = genesis(agreement), transfer = makeTransfer()
-    const first = compareStep(state, transfer, ctx)
-    if (!first.ok) throw new Error(first.code)
-    // The agreement object is untouched by the transfer and keeps its leaf.
-    expect(first.state.objects.bytes(toHex(AGREEMENT_REF.objectId))).toEqual(state.objects.bytes(toHex(AGREEMENT_REF.objectId)))
-    expect(compareStep(first.state, transfer, next)).toMatchObject({ ok: false, code: 'object:already_consumed' })
-    const command = makeTransfer(true, 1n, fixed(42))
-    const accepted = compareStep(state, command, ctx)
-    if (!accepted.ok) throw new Error(accepted.code)
-    expect(accepted.state.receipts.has(toHex(accepted.txId))).toBe(true)
-    expect(compareStep(accepted.state, command, next)).toMatchObject({
-      ok: false, code: 'intent:duplicate_already_committed',
-    })
+  it('leaves untouched entries as they were and refuses a consumed input and a repeated command from proven state', () => {
+    const { ledger: l, p, buyer, seller } = escrowLedger(), [coin, other] = p.coins
+    const kept = l.state.objects.bytes(toHex(other!.objectId))
+    const pay: IntentPlan = { signers: [buyer.principalId], inputs: [{ object: coin! }], outputs: [{ ownership: owned(seller), resources: coin!.resources }] }
+    const command: IntentPlan = { ...pay, commandId: sha256(utf8('pay-1')) }
+    const first = step(l, command)
+    expect(l.state.objects.bytes(toHex(other!.objectId))).toEqual(kept)
+    expect(l.state.receipts.has(toHex(first.txId))).toBe(true)
+    expect(compareStep(l, pay)).toMatchObject({ ok: false, code: 'object:already_consumed' })
+    expect(compareStep(l, command)).toMatchObject({ ok: false, code: 'intent:duplicate_already_committed', stage: 1 })
   })
 
-  it('preserves syntax and conservation rejection stages from proven state', () => {
-    const state = genesis(agreement)
-    const malformed = makeTransfer().body
-    malformed.proposedOutputs[1]!.identity = { kind: 'successor', inputIndex: 9 }
-    expect(compareStep(state, signIntent(malformed), ctx)).toMatchObject({
-      ok: false, code: 'intent:malformed_inputs', stage: 1,
-    })
-    const unknown = makeTransfer().body
-    unknown.proposedOutputs[0]!.resources[0]!.resourceId = fixed(77)
-    expect(compareStep(state, signIntent(unknown), ctx)).toMatchObject({
-      ok: false, code: 'conservation:unknown_resource', stage: 4,
-    })
-    const unbalanced = makeTransfer().body
-    unbalanced.proposedOutputs[0]!.resources[0]!.fungibleAmount = 71n
-    expect(compareStep(state, signIntent(unbalanced), ctx)).toMatchObject({
-      ok: false, code: 'conservation:fungible_mismatch', stage: 4,
-    })
+  it('refuses at the same stage and with the same code as the kernel', () => {
+    const { ledger: l, p, buyer, seller } = escrowLedger(), [coin] = p.coins
+    const pay = (r: ResourceEntry): IntentPlan => ({ signers: [buyer.principalId], inputs: [{ object: coin! }], outputs: [{ ownership: owned(seller), resources: [r] }] })
+    expect(compareStep(l, pay({ resourceId: p.usd.resourceId, amount: 101n }))).toMatchObject({ ok: false, code: 'conservation:mismatch' })
+    expect(compareStep(l, pay({ resourceId: zero, amount: 100n }))).toMatchObject({ ok: false, code: 'conservation:unknown_resource' })
+    expect(compareStep(l, { ...pay(coin!.resources[0]!), signers: [seller.principalId] })).toMatchObject({ ok: false, code: 'auth:missing_owner_signature' })
+    expect(compareStep(l, { ...pay(coin!.resources[0]!), signers: [seller.principalId, buyer.principalId], validUntilMs: 1n })).toMatchObject({ ok: false, code: 'bounds:invalid_window', stage: 1 })
   })
 
-  it('recomputes escrow state and payout intents for fund, release and refund', () => {
-    const first = compareStep(genesis(agreement), init, ctx, ESCROW)
-    if (!first.ok) throw new Error(first.code)
-    expect(first.effects).toEqual([])
-    expect(first.state.objects.has(toHex(escrowRef.objectId))).toBe(true)
-    const released = compareStep(first.state, payout, next, ESCROW)
-    if (!released.ok) throw new Error(released.code)
-    expect(released.effects).toEqual([{ slot: 'escrow:' + toHex(escrowRef.objectId) + ':0', topic: 'escrow.released',
-      payload: expect.objectContaining({ kind: 'escrow.released', beneficiary: toHex(BOB), amount: '100' }) }])
-    expect(released.state.objects.has(toHex(escrowRef.objectId))).toBe(false)
-    // A refund is the buyer's only after the deadline.
-    expect(compareStep(first.state, refund, next, ESCROW)).toMatchObject({
-      ok: false, stage: 5, code: 'escrow:refund_unauthorized_or_early',
-    })
-    const refunded = compareStep(first.state, refund, { ...next, effectiveTimeMs: 600n }, ESCROW)
-    expect(refunded.ok && refunded.effects.map(e => [e.topic, (e.payload as { beneficiary: string }).beneficiary]))
-      .toEqual([['escrow.refunded', toHex(ALICE)]])
-    const body = structuredClone(payout.body)
-    body.redeemersByTarget[0]!.fuelLimit = 1n
-    expect(compareStep(first.state, signIntent(body), next, ESCROW)).toMatchObject({
-      ok: false, stage: 5, code: 'predicate:fuel_exhausted',
-    })
-  })
-
-  it('replays a mint with a read-only capability and a closure-supplied policy program', () => {
-    const state = genesis(agreement)
-    const cap = { objectId: fixed(88), version: 0n }
-    state.objects.set(toHex(cap.objectId), {
-      ...readObject(state, ALICE_REF, false), ...cap, resources: [],
-      capability: {
-        capId: fixed(89), spec: { kind: 'MintCap', resourceIds: [USD] },
-        quantitativeCap: null, delegationDepth: 0,
-        temporalBound: { validFromMs: null, expiresAtMs: null, expiresAtAuthorityCutMs: null },
-        revocationAnchor: { authorityLogId: LOG_ID, revocationKey: fixed(90), minAuthorityCutMs: 1n },
-      },
-    })
-    const policy: Program = {
-      version: 1, datumTy: UnitTy, redeemerTy: UnitTy,
-      body: { tag: 'ite', cond: { tag: 'eq', a: { tag: 'vecLen', vecE: { tag: 'ctxResourceDeltas' } },
-        b: { tag: 'litU64', n: 1n } }, thenE: { tag: 'accept' }, elseE: { tag: 'reject', code: 1 } },
+  it('recomputes the state and effects of an escrow locked, released and refunded', () => {
+    const { ledger: l, p, deal, lock, seller, buyer } = escrowLedger()
+    const locked = step(l, lock), box = locked.outputs[0]!
+    expect(locked.effects).toEqual([])
+    l.now = 300n
+    expect(compareStep(l, p.settle(box, deal, 'Refund'))).toMatchObject({ ok: false, code: 'predicate:rejected(1007)' })
+    const starved = p.settle(box, deal, 'Release')
+    expect(compareStep(l, { ...starved, inputs: [{ ...starved.inputs![0]!, fuel: 1n }] })).toMatchObject({ ok: false, code: 'predicate:fuel_exhausted' })
+    const paid = (how: 'Release' | 'Refund') => {
+      const r = compareStep(l, p.settle(box, deal, how))
+      if (!r.ok) throw new Error(r.code)
+      expect(r.state.objects.has(toHex(box.objectId))).toBe(false)
+      return r.effects.map(e => [e.topic, (e.payload as { outputs: { owner: string }[] }).outputs.map(o => o.owner)])
     }
-    const ref = programRef(policy)
-    state.definitions.set(toHex(USD), { ...state.definitions.get(toHex(USD))!, policyPredicateRef: ref })
-    const body = makeTransfer().body
-    body.readOnlyRefs.push({ kind: 'object', objectRef: cap })
-    body.resourceDeltas.push({ resourceId: USD, direction: 'mint', fungibleAmount: 5n, authorizingCapRef: cap })
-    body.proposedOutputs[0]!.resources[0]!.fungibleAmount += 5n
-    body.declaredBounds.maxFuel = 50n
-    body.redeemersByTarget.push({ target: { kind: 'resourceDelta', index: 0 }, fuelLimit: 50n,
-      redeemer: encodeLedgerCbor(toCbor({ _unit: true })) })
-    const signed = signIntent(body)
-    const batch = { ...ctx, programs: new Map([[toHex(ref[1]), policy]]) }
-    const result = compareStep(state, signed, batch, [ref[1]])
-    if (!result.ok) throw new Error(result.code)
-    expect(result.state.supply.get(toHex(USD))!.circulating).toBe(105n)
-    // The verifier needs no program store: the witness carries the program its digest names.
-    const w = generateTransitionWitness(state, signed, batch)
-    expect(verifyStep(preOf(state), w, signed, { ...ctx, wasmInterpreter: wasm }))
-      .toMatchObject({ ok: true, postStateDigest: ledgerStateRoot(result.state) })
-    // Without the program the kernel refuses the fact, and a witness cannot stand in for it.
-    expect(executeTransition(state, signed, ctx)).toMatchObject({ ok: false, code: 'predicate:missing_program', stage: 5 })
-    expect(verifyStep(preOf(state), generateTransitionWitness(state, signed, ctx), signed, ctx))
-      .toEqual({ ok: false, code: 'WITNESS_INCOMPLETE', stage: 0 })
-    const other: Program = { ...policy, body: { tag: 'accept' } }
-    expect(verifyStep(preOf(state), { ...w, programs: [encodeProgram(other)] }, signed, ctx))
-      .toEqual({ ok: false, code: 'CAS_HASH_MISMATCH', stage: 0 })
+    expect(paid('Release')).toEqual([['ledger.consumed', [toHex(seller.principalId)]]])
+    l.now = 600n
+    expect(paid('Refund')).toEqual([['ledger.consumed', [toHex(buyer.principalId)]]])
+  })
+
+  it('runs a mint policy from the witness, which holds the program as an entry of the tables', () => {
+    const issuer = testSigner('issuer')
+    const policy: Program = { version: 1, datumTy: UnitTy, redeemerTy: UnitTy,
+      body: { tag: 'ite', cond: { tag: 'eq', a: { tag: 'vecLen', vecE: { tag: 'ctxResourceDeltas' } }, b: { tag: 'litU64', n: 1n } },
+        thenE: { tag: 'accept' }, elseE: { tag: 'reject', code: 1 } } }
+    const l = new TestLedger([issuer], { programs: [policy] }), unit = encodeLedgerCbor(toCbor({ _unit: true }))
+    const token = l.descriptor(issuer, 'token', { policyPredicateRef: programRef(policy) }), five: ResourceEntry = { resourceId: token.resourceId, amount: 5n }
+    const defined = step(l, { signers: [issuer.principalId], definitions: [token],
+      outputs: [{ ownership: owned(issuer), capability: capability({ kind: 'MintCap', resourceIds: [token.resourceId] }) }] })
+    const cap = defined.outputs[0]!
+    const mint: IntentPlan = { signers: [issuer.principalId], refs: [cap], deltas: [{ entry: five, direction: 'mint', capability: cap, redeemer: unit }],
+      outputs: [{ ownership: owned(issuer), resources: [five] }] }
+    const minted = compareStep(l, mint)
+    if (!minted.ok) throw new Error(minted.code)
+    expect(minted.state.supply.get(toHex(token.resourceId))!.circulating).toBe(5n)
+    expect(compareStep(l, { ...mint, deltas: [mint.deltas![0]!, mint.deltas![0]!], outputs: [{ ownership: owned(issuer), resources: [{ ...five, amount: 10n }] }] }))
+      .toMatchObject({ ok: false, code: 'predicate:rejected(1)' })
+  })
+
+  it('shows single entries, present or absent, under a root the reader trusts', () => {
+    const { ledger: l, p, lock } = escrowLedger()
+    step(l, lock)
+    const pre = preOf(l.state), coin = toHex(p.coins[1]!.objectId), spent = toHex(p.coins[0]!.objectId)
+    const w = witnessReads(l.state, t => { t.objects.get(coin); t.objects.get(spent) })
+    const opened = openWitness(pre, decodeLedgerWitness(encodeLedgerWitness(w)))
+    expect(opened.objects.get(coin)).toEqual(p.coins[1])
+    expect(opened.objects.get(spent)).toBeUndefined()
+    expect(() => openWitness(pre, { ...w, nodes: [] }).objects.get(coin)).toThrow(MissingTableNode)
+    expect(() => openWitness({ ...pre, stateDigest: zero }, w)).toThrow('ERR_PRESTATE_HEADER_MISMATCH')
+    expect(witnessReads(l.state, t => { t.programs.get(toHex(ESCROW_REF[1])) }).nodes.length).toBeGreaterThan(0)
   })
 
   it('fails closed on forged, missing, misbound and oversized proofs', () => {
-    const state = genesis(agreement), pre = preOf(state)
-    const w = generateTransitionWitness(state, init, ctx)
-    expect(verifyStep(pre, w, init, ctx)).toMatchObject({ ok: true })
-    expect(verifyStep({ ...pre, stateDigest: fixed(0) }, w, init, ctx))
-      .toEqual({ ok: false, code: 'ERR_PRESTATE_HEADER_MISMATCH', stage: 0 })
+    const { ledger: l, p, lock } = escrowLedger(), other = escrowLedger()
+    // Commit the genesis so that the tree has nodes, on two ledgers whose tables differ
+    step(l, { signers: [p.buyer.principalId], inputs: [{ object: p.coins[1]! }], outputs: [{ ownership: owned(p.seller), resources: p.coins[1]!.resources }] })
+    step(other.ledger, { signers: [p.buyer.principalId], inputs: [{ object: p.coins[1]! }], outputs: [{ ownership: owned(p.buyer), resources: p.coins[1]!.resources }] })
+    const intent = l.sign(lock), ctx = l.context(lock), pre = preOf(l.state)
+    const w = generateTransitionWitness(l.state, intent, ctx), theirs = generateTransitionWitness(other.ledger.state, intent, ctx)
+    const verify = (witness = w, trusted = pre, more: { maxWitnessBytes?: number } = {}) => verifyStep(trusted, witness, intent, { ...ctx, ...more })
+    expect(verify()).toMatchObject({ ok: true })
+    expect(verify(w, { ...pre, stateDigest: zero })).toEqual({ ok: false, code: 'ERR_PRESTATE_HEADER_MISMATCH', stage: 0 })
     // The tables do not commit to the ledger's identity: the verifier's own pins decide it.
-    expect(verifyStep({ ...pre, logId: fixed(2) }, w, init, ctx)).toMatchObject({ ok: false, code: 'intent:wrong_domain', stage: 1 })
-    expect(verifyStep({ ...pre, domainId: 'other' }, w, init, ctx)).toMatchObject({ ok: false, code: 'intent:wrong_domain', stage: 1 })
-    const size = encodeTransitionWitness(w).length
-    expect(verifyStep(pre, w, init, { ...ctx, maxWitnessBytes: size })).toMatchObject({ ok: true })
-    expect(verifyStep(pre, w, init, { ...ctx, maxWitnessBytes: size - 1 }))
-      .toEqual({ ok: false, code: 'WITNESS_BUDGET_EXCEEDED', stage: 0 })
+    expect(verify(w, { ...pre, logId: zero })).toMatchObject({ ok: false, code: 'intent:wrong_domain', stage: 1 })
+    expect(verify(w, { ...pre, domainId: 'other' })).toMatchObject({ ok: false, code: 'intent:wrong_domain', stage: 1 })
+    const size = encodeLedgerWitness(w).length
+    expect(verify(w, pre, { maxWitnessBytes: size })).toMatchObject({ ok: true })
+    expect(verify(w, pre, { maxWitnessBytes: size - 1 })).toEqual({ ok: false, code: 'WITNESS_BUDGET_EXCEEDED', stage: 0 })
 
     // Every node the transition reads is needed: one dropped or changed byte leaves the walk short
-    const otherState = generateTransitionWitness(genesis(makeAgreement(600n)), init, ctx)
-    const changed = structuredClone(w)
-    changed.nodes[0]!.bytes[changed.nodes[0]!.bytes.length - 1]! ^= 1
-    const forged = [
-      changed,
-      ...w.nodes.map((_, i) => ({ ...w, nodes: w.nodes.filter((_n, k) => k !== i) })),
-      { ...w, nodes: otherState.nodes }, { ...w, nodes: [] }, { ...w, programs: [] },
-    ]
-    for (const [i, f] of forged.entries()) {
-      expect(verifyStep(pre, f, init, ctx), 'forgery ' + i).toEqual({ ok: false, code: 'WITNESS_INCOMPLETE', stage: 0 })
-    }
-    // A program that is not the one its digest names is refused as such
-    expect(verifyStep(pre, { ...w, programs: [new Uint8Array([0x80])] }, init, ctx)).toEqual({ ok: false, code: 'CAS_HASH_MISMATCH', stage: 0 })
-    expect(verifyStep(pre, { ...w, root: otherState.root }, init, ctx))
-      .toEqual({ ok: false, code: 'ERR_PRESTATE_HEADER_MISMATCH', stage: 0 })
-    expect(verifyStep({ ...pre, stateDigest: otherState.root }, { ...w, root: otherState.root }, init, ctx))
-      .toEqual({ ok: false, code: 'WITNESS_INCOMPLETE', stage: 0 })
+    const changed = structuredClone(w), bytes = changed.nodes[0]!.bytes
+    bytes[bytes.length - 1]! ^= 1
+    const forged = [changed, ...w.nodes.map((_, i) => ({ ...w, nodes: w.nodes.filter((_n, k) => k !== i) })), { ...w, nodes: theirs.nodes }, { ...w, nodes: [] }]
+    for (const [i, f] of forged.entries()) expect(verify(f), 'forgery ' + i).toEqual({ ok: false, code: 'WITNESS_INCOMPLETE', stage: 0 })
+    expect(verify({ ...w, root: theirs.root })).toEqual({ ok: false, code: 'ERR_PRESTATE_HEADER_MISMATCH', stage: 0 })
+    expect(verify({ ...w, root: theirs.root }, { ...pre, stateDigest: theirs.root })).toEqual({ ok: false, code: 'WITNESS_INCOMPLETE', stage: 0 })
 
-    const raw = encodeTransitionWitness(w)
-    expect(() => decodeTransitionWitness(raw.slice(0, -1))).toThrow()
-    expect(() => decodeTransitionWitness(encodeLedgerCbor(toCbor({ ...w, format: 'chronolog-ledger-witness/v2' })))).toThrow(TypeError)
+    const raw = encodeLedgerWitness(w)
+    expect(() => decodeLedgerWitness(raw.slice(0, -1))).toThrow()
+    expect(() => decodeLedgerWitness(encodeLedgerCbor(toCbor({ ...w, format: 'chronolog-ledger-witness/v3' })))).toThrow(TypeError)
   })
 })

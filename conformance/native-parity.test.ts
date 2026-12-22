@@ -3,13 +3,12 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { encodeLedgerCbor, fromHex, record, toHex, txId, U64_MAX } from '@chronolog-ledger/core'
+import { encodeLedgerCbor, fromHex, record, toHex, U64_MAX } from '@chronolog-ledger/core'
 import { evalProgram, staticMaxSteps, type Expr, type Program } from '@chronolog-ledger/crl-ref'
-import { escrow_v1, materializeOutputs, predicateContext, readObject } from '@chronolog-ledger/ledger-program'
+import { escrow } from '@chronolog-ledger/kit'
 import { decodeCrlResponse, encodeCrlRequest } from '@chronolog-ledger/ledger-program'
 import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from '@chronolog-ledger/runtime'
-import { batchContext, makeAgreement, makeFund, makeGenesis } from './ledger-fixtures.js'
-import { binary, nodeInvokeJson } from './interpreter-fixture.js'
+import { binary, escrowLedger, invocations, nodeInvokeJson } from './interpreter-fixture.js'
 
 /**
  * `crates/crl-interpreter/core` built for this machine answers every request byte for byte as the pinned wasm
@@ -29,31 +28,28 @@ beforeAll(() => {
 const native = (requests: readonly Uint8Array[]) =>
   execFileSync(bin!, { input: requests.map(r => toHex(r) + '\n').join(''), encoding: 'utf8', maxBuffer: 64 << 20 }).trimEnd().split('\n')
 
-const agreement = makeAgreement(), init = makeFund(agreement), state = makeGenesis(agreement)
-const b = init.body, r = b.redeemersByTarget[0]!
-const view = predicateContext(b, batchContext({ agreements: [agreement] }), txId(b), b.consumedInputs.map(ref => readObject(state, ref, true)),
-  materializeOutputs(b), [], [], r.target, escrow_v1, r.redeemer, true)
-const withBody = (body: Expr): Program => ({ version: 1, datumTy: escrow_v1.datumTy, redeemerTy: escrow_v1.redeemerTy, body })
+const world = escrowLedger(), { view, redeemer } = invocations(world.ledger, world.lock)[0]!
+const withBody = (body: Expr): Program => ({ version: 1, datumTy: escrow.datumTy, redeemerTy: escrow.redeemerTy, body })
 
 describe('crl-core natively', () => {
   it('is compared with the pinned wasm build', () => { new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256) })
 
   it('decides escrow and constant programs at every kind of fuel limit as the wasm module and the reference do', () => {
-    const programs = [escrow_v1, withBody({ tag: 'accept' }), withBody({ tag: 'reject', code: 0xffff_ffff })]
-    const full = evalProgram(escrow_v1, view, r.redeemer, U64_MAX).fuelUsed
-    const limits = [0n, 1n, full / 2n, full - 1n, full, BigInt(staticMaxSteps(escrow_v1)), U64_MAX]
+    const programs = [escrow, withBody({ tag: 'accept' }), withBody({ tag: 'reject', code: 0xffff_ffff })]
+    const full = evalProgram(escrow, view, redeemer, U64_MAX).fuelUsed
+    const limits = [0n, 1n, full / 2n, full - 1n, full, BigInt(staticMaxSteps(escrow)), U64_MAX]
     const cases = programs.flatMap(program => limits.map(limit => ({ program, limit })))
-    const requests = cases.map(c => encodeCrlRequest(c.program, view, r.redeemer, c.limit))
+    const requests = cases.map(c => encodeCrlRequest(c.program, view, redeemer, c.limit))
     const answers = native(requests)
     expect(answers).toHaveLength(cases.length)
     cases.forEach((c, i) => {
       expect(answers[i], 'wasm ' + i).toBe(nodeInvokeJson('', 'eval_crl_json', toHex(requests[i]!)))
-      expect(decodeCrlResponse(fromHex(answers[i]!), c.limit), 'reference ' + i).toEqual(evalProgram(c.program, view, r.redeemer, c.limit))
+      expect(decodeCrlResponse(fromHex(answers[i]!), c.limit), 'reference ' + i).toEqual(evalProgram(c.program, view, redeemer, c.limit))
     })
   })
 
   it('refuses malformed requests alike: truncated, extended, bit-flipped and of the wrong shape', () => {
-    const good = encodeCrlRequest(escrow_v1, view, r.redeemer, U64_MAX)
+    const good = encodeCrlRequest(escrow, view, redeemer, U64_MAX)
     const requests = [new Uint8Array([0xa0]), new Uint8Array([0xff]), encodeLedgerCbor(record({})), good.slice(0, -1), Uint8Array.from([...good, 0])]
     // A flip anywhere: some are refused by the codec, some by the checker, some change the decision
     for (let i = 0; i < 200; i++) {

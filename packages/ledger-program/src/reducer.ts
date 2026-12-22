@@ -1,8 +1,7 @@
 import {
-  decodeLedgerCbor, decodeSignedBilateralAgreement, decodeTransitionIntent, fromHex, principalId, toHex, utf8,
-  type SignedBilateralAgreement, type TransitionIntent,
+  decodeLedgerCbor, decodeSignedStatement, decodeTransitionIntent, fromHex, principalId, toHex, utf8,
+  type SignedStatement, type TransitionIntent,
 } from '@chronolog-ledger/core'
-import { decodeProgram, programRef, type Program } from '@chronolog-ledger/crl-ref'
 import { crlViaInvokeJson, type InvokeJson } from './crl-call.js'
 import { executeTransition, type BatchContext, type LedgerSignatureVerifier } from './kernel.js'
 import { LedgerState, type LedgerStateJson, type LedgerTablesBackend } from './state.js'
@@ -32,24 +31,23 @@ export interface LedgerProgramConfig {
   /** Statement fuel a transition may declare (decimal); keep CRL fuel below Chronolog's per-fact limit. */
   readonly maxFuel: string
   readonly revokedPrincipals: readonly string[]
-  readonly revokedCaps: readonly string[]
   /**
-   * Scope capabilities CRL predicates see (`ctxCaps`): `[principal id hex, tag]`.
-   * TODO(upstream: shared authority model — escrow.arbiter via roles and ctx.can). Then derive ctxCaps
-   * from the authority instead of the binding config.
+   * Roles CRL predicates see (`ctxHasCap`): `[principal id hex, tag]`.
+   * TODO(upstream: shared authority model). Then read them from the log's authority (`ctx.can`).
    */
   readonly caps: readonly (readonly [string, string])[]
+  /** `genesis`: the ledger runs only the predicates bound with it. `open`: a transition may add more. */
+  readonly programs: 'open' | 'genesis'
 }
-export const LEDGER_PROGRAM_FORMAT = 'chronolog-ledger-program/v1'
+export const LEDGER_PROGRAM_FORMAT = 'chronolog-ledger-program/v2'
 
 /** One ledger transition, the payload of a `transition` command. Every value is hex CBOR. */
 export interface TransitionPayload {
   readonly intent: string
-  /** ML-DSA-65 public keys of the required signers (each principal id is the hash of its key). */
+  /** ML-DSA-65 public keys of the required signers and the statements' signers (each principal id is the hash of its key). */
   readonly keys: readonly string[]
-  readonly agreements?: readonly string[]
-  /** Programs of non-built-in predicates the transition invokes (`encodeProgram`). */
-  readonly programs?: readonly string[]
+  /** The signed statements the intent names, in its order. */
+  readonly statements?: readonly string[]
 }
 
 export interface ReducerTx {
@@ -82,9 +80,8 @@ const decimal = (v: unknown): bigint => {
 export function readConfig(value: unknown): LedgerProgramConfig {
   const c = value as LedgerProgramConfig
   if (c === null || typeof c !== 'object' || c.format !== LEDGER_PROGRAM_FORMAT || typeof c.crl !== 'string' ||
-      !/^cas:sha256-[0-9a-f]{64}$/.test(c.crl) || (c.predicates !== 'wasm' && c.predicates !== 'reference') || !isHex(c.logId, 32) || typeof c.domainId !== 'string' ||
+      !/^cas:sha256-[0-9a-f]{64}$/.test(c.crl) || (c.predicates !== 'wasm' && c.predicates !== 'reference') || (c.programs !== 'open' && c.programs !== 'genesis') || !isHex(c.logId, 32) || typeof c.domainId !== 'string' ||
       !Array.isArray(c.revokedPrincipals) || !c.revokedPrincipals.every(x => isHex(x, 32)) ||
-      !Array.isArray(c.revokedCaps) || !c.revokedCaps.every(x => isHex(x, 32)) ||
       !Array.isArray(c.caps) || !c.caps.every(x => Array.isArray(x) && x.length === 2 && isHex(x[0], 32) && typeof x[1] === 'string'))
     throw new TypeError('config:invalid')
   decimal(c.authorityCutMs)
@@ -96,20 +93,14 @@ class CodecRefusal extends Error {}
 function decodePayload(raw: unknown) {
   const p = raw as TransitionPayload
   if (p === null || typeof p !== 'object' || !isHex(p.intent) || !Array.isArray(p.keys) || !p.keys.every(k => isHex(k, 1952)) ||
-      (p.agreements !== undefined && !(Array.isArray(p.agreements) && p.agreements.every(a => isHex(a)))) ||
-      (p.programs !== undefined && !(Array.isArray(p.programs) && p.programs.every(a => isHex(a)))))
+      (p.statements !== undefined && !(Array.isArray(p.statements) && p.statements.every(a => isHex(a)))))
     throw new CodecRefusal()
   try {
     const intent: TransitionIntent = decodeTransitionIntent(decodeLedgerCbor(fromHex(p.intent)))
     const keys = new Map<string, Uint8Array>()
     for (const k of p.keys) { const key = fromHex(k); keys.set(toHex(principalId(key)), key) }
-    const agreements: SignedBilateralAgreement[] = (p.agreements ?? []).map(a => decodeSignedBilateralAgreement(decodeLedgerCbor(fromHex(a))))
-    const programs = new Map<string, Program>()
-    for (const raw of p.programs ?? []) {
-      const program = decodeProgram(fromHex(raw))
-      programs.set(toHex(programRef(program)[1]), program)
-    }
-    return { intent, keys, agreements, programs }
+    const statements: SignedStatement[] = (p.statements ?? []).map(a => decodeSignedStatement(fromHex(a)))
+    return { intent, keys, statements }
   } catch (error) {
     if (error instanceof RangeError || error instanceof TypeError || (error instanceof Error && /CBOR|CRL|codec/i.test(error.message)))
       throw new CodecRefusal()
@@ -122,8 +113,9 @@ function decodePayload(raw: unknown) {
  * `transition`) through the kernel, its predicates on the evaluator the binding signs
  * (`LedgerProgramConfig.predicates`).
  * A refused transition leaves the state as it was (Chronolog records the refusal).
- * A payout writes its effect intention under `ctx.effectId`; the same fact's `effects` part releases
- * it (`chronolog/effects`), and Chronolog hands it out once that release is final.
+ * Consuming a guarded object writes an effect intention under `ctx.effectId`; the same fact's
+ * `effects` part may release it (`chronolog/effects`), and Chronolog hands it out once that release
+ * is final.
  */
 export function createLedgerReducer(host: LedgerReducerHost) {
   return {
@@ -141,19 +133,15 @@ export function createLedgerReducer(host: LedgerReducerHost) {
         effectiveTimeMs: BigInt(tx.authorTimestampMs), remainingStatementFuel: decimal(config.maxFuel),
         authority: {
           authorityCutMs: decimal(config.authorityCutMs), keys: decoded.keys,
-          revokedPrincipals: new Set(config.revokedPrincipals), revokedCaps: new Set(config.revokedCaps),
-          caps: config.caps.map(([p, tag]) => [fromHex(p), utf8(tag)] as const),
+          revokedPrincipals: new Set(config.revokedPrincipals),
+          caps: config.caps.map(([p, tag]) => [fromHex(p), utf8(tag)] as const), programs: config.programs,
         },
-        agreements: decoded.agreements, programs: decoded.programs,
+        statements: decoded.statements, effectId: slot => ctx.effectId(slot),
         verifySignature: host.verifySignature,
         ...(config.predicates === 'wasm' ? { wasmInterpreter: crlViaInvokeJson(host.invokeJson, config.crl) } : {}),
       }
       const result = executeTransition(ledger, decoded.intent, batch)
       if (!result.ok) return { ok: false, code: result.code, detail: 'stage ' + result.stage }
-      for (const e of result.effects) {
-        const id = ctx.effectId(e.slot)
-        result.state.intentions[id] = { id, topic: e.topic, payload: e.payload }
-      }
       return { ok: true, state: result.state.toJson() }
     },
     query(state: unknown, input: unknown): unknown {
@@ -169,9 +157,12 @@ export function createLedgerReducer(host: LedgerReducerHost) {
       }
       switch (q.query) {
         // The effects program's source query: `{ id, topic, payload }` or null.
-        case 'intention': return s.intentions[arg('effectId')] ?? null
+        case 'intention': return ledger().intentions.get(arg('effectId')) ?? null
         case 'objects': return ledger().objects.keys()
         case 'object': return bytes(ledger().objects.bytes(arg('objectId')))
+        case 'programs': return ledger().programs.keys()
+        case 'definition': return bytes(ledger().definitions.bytes(arg('resourceId')))
+        case 'grant': return bytes(ledger().grants.bytes(arg('objectId')))
         case 'supply': return bytes(ledger().supply.bytes(arg('resourceId')))
         case 'receipt': return ledger().receipts.get(arg('txId')) ?? null
         default: throw new TypeError('query:unknown')

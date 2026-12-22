@@ -1,29 +1,27 @@
 import { describe, expect, it } from 'vitest'
 import { fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import {
-  CRL_INTERPRETER_REF, CRL_PROFILE, CRL_REGISTRY_NAME, escrowGenesis, escrowParties, installLedgerCheckpoint, LEDGER_FACT_FUEL, ledgerKey, LedgerSession, reconcilePeerSessions,
+  CRL_INTERPRETER_REF, CRL_PROFILE, CRL_REGISTRY_NAME, installLedgerCheckpoint, LEDGER_FACT_FUEL, LedgerSession, reconcilePeerSessions,
 } from '@chronolog-ledger/runtime'
+import { keySigner } from '@chronolog-ledger/kit'
+import { purchase } from '@chronolog-ledger/kit/testing'
 import { buildLogGenesis, registryAt, STANDARD_USES } from '@chronolog/peer-session'
 import {
-  aliceId, bobId, DOCUMENT_SOURCE, identity, documentDigest, draftAgreement, edit, fund, notaryId, notaryOnly, openPurchase,
-  ownersPolicy, readDocument, runEscrowDemo, spend,
+  aliceId, bobId, DOCUMENT_SOURCE, identity, documentDigest, draftAgreement, edit, fund, notaryId, notaryOnly, openPurchase, paidTo,
+  ownersPolicy, readDocument, runEscrowDemo, settleEscrowed,
 } from './escrow-demo.js'
 
 describe('escrow on a hostless page log', () => {
-  it.each(['Release', 'Refund'] as const)('%s: provisional at once with its payout released in the same fact, final on both replicas from the owners\' anchors', async branch => {
+  it.each(['Release', 'Refund'] as const)('%s: provisional at once with its effect released in the same fact, final on both replicas from the owners\' anchors', async branch => {
     const run = await runEscrowDemo(branch)
     const { world, agreement, document, provisional, final, intention, effectId } = run
-    // Alice's and Bob's log keys are their ledger keys
-    expect(aliceId.publicKeyHex).toBe(toHex(ledgerKey(1)))
-    expect(bobId.publicKeyHex).toBe(toHex(ledgerKey(2)))
     // The agreement signs the merged document both drafted; a later edit changed the document only
     expect(document.paragraphs.map(p => p.text)).toHaveLength(2)
-    expect(agreement.core.documentDigest).toEqual(documentDigest(document))
+    expect(agreement.deal.documentDigest).toEqual(documentDigest(document))
     expect(run.after.paragraphs.at(-1)).toMatchObject({ author: bobId.publicKeyHex, text: 'Please deliver on Friday.' })
     expect(provisional).toMatchObject({ status: 'provisional', finalRelease: null,
-      release: { effectId, destination: 'payouts', topic: branch === 'Release' ? 'escrow.released' : 'escrow.refunded' } })
-    expect(intention.payload).toMatchObject({ amount: '100',
-      beneficiary: toHex(branch === 'Release' ? world.p.seller : world.p.buyer) })
+      release: { effectId, destination: 'payouts', topic: 'ledger.consumed' } })
+    expect(paidTo(intention.payload)).toEqual([toHex((branch === 'Release' ? world.p.seller : world.p.buyer).principalId)])
     expect(final).toMatchObject({ alice: 'final', bob: 'final', release: { effectId, payload: intention.payload } })
     expect(final.state.kind).toBe('final')
     // The escrow is consumed and the payout belongs to the beneficiary, on both replicas
@@ -45,7 +43,7 @@ describe('escrow on a hostless page log', () => {
     await world.settle([world.alice])
     expect(world.alice.status(funded.result.factId)).toBe('provisional')
     expect((await world.alice.readFinal()).kind).toBe('pending')
-    expect(world.alice.session.finality('escrow').waitingOn).toEqual([bobId.publicKeyHex])
+    expect(world.alice.session.finality('ledger').waitingOn).toEqual([bobId.publicKeyHex])
     await world.settle()
     for (const r of [world.alice, world.bob]) expect(r.status(funded.result.factId)).toBe('final')
   })
@@ -53,14 +51,14 @@ describe('escrow on a hostless page log', () => {
   it('refunds only from the deadline on and releases only before it, leaving the escrow as it was', async () => {
     const world = await openPurchase()
     const { agreement } = await draftAgreement(world)
-    const { init, result } = await fund(world, agreement)
+    const { escrow, result } = await fund(world, agreement)
     expect(result.outcome).toBe('accepted')
-    expect(agreement.core.deadlineMs).toBe(500n)
+    expect(agreement.deal.deadlineMs).toBe(500n)
     const before = await world.alice.read()
-    expect(await spend(world, agreement, init, 'Refund', 499)).toMatchObject({ outcome: 'escrow:refund_unauthorized_or_early', effects: [] })
-    expect(await spend(world, agreement, init, 'Release', 500)).toMatchObject({ outcome: 'escrow:expired', effects: [] })
+    expect(await settleEscrowed(world, agreement, escrow, 'Refund', 499)).toMatchObject({ outcome: 'predicate:rejected(1007)', effects: [] })
+    expect(await settleEscrowed(world, agreement, escrow, 'Release', 500)).toMatchObject({ outcome: 'predicate:rejected(1005)', effects: [] })
     expect(await world.alice.read()).toEqual(before)
-    const refund = await spend(world, agreement, init, 'Refund', 500)
+    const refund = await settleEscrowed(world, agreement, escrow, 'Refund', 500)
     expect(refund).toMatchObject({ outcome: 'accepted' })
     expect(refund.effects).toHaveLength(1)
   })
@@ -69,11 +67,11 @@ describe('escrow on a hostless page log', () => {
     const world = await openPurchase()
     const { alice, bob } = world
     const { agreement } = await draftAgreement(world)
-    const { init } = await fund(world, agreement)
+    const { escrow } = await fund(world, agreement)
     await world.sync()
     // Concurrently: Alice's replica releases at 300; Bob's, not yet in sync, relays a refund Alice signed, at 500.
-    const release = await spend(world, agreement, init, 'Release', 300, alice)
-    const refund = await spend(world, agreement, init, 'Refund', 500, bob)
+    const release = await settleEscrowed(world, agreement, escrow, 'Release', 300, alice)
+    const refund = await settleEscrowed(world, agreement, escrow, 'Refund', 500, bob)
     expect(release.outcome).toBe('accepted')
     expect(refund.outcome).toBe('accepted')
     expect(await bob.provisionalRelease(refund.effects[0]!)).not.toBeNull()
@@ -86,7 +84,7 @@ describe('escrow on a hostless page log', () => {
     }
     expect(await bob.read()).toEqual(await alice.read())
     // A third spend on one replica is refused at once
-    expect(await spend(world, agreement, init, 'Refund', 600)).toMatchObject({ outcome: 'object:already_consumed', effects: [] })
+    expect(await settleEscrowed(world, agreement, escrow, 'Refund', 600)).toMatchObject({ outcome: 'object:already_consumed', effects: [] })
     await world.settle()
     for (const r of [alice, bob]) {
       expect(r.status(refund.factId)).toBe('final')
@@ -107,7 +105,7 @@ describe('escrow on a hostless page log', () => {
     expect(world.alice.status(funded.result.factId)).toBe('provisional')
     await world.settle([notary!])
     for (const r of world.replicas) expect(r.status(funded.result.factId)).toBe('final')
-    expect(world.alice.session.finality('escrow').policy).toMatchObject({ keys: [notaryId.publicKeyHex], quorum: 1 })
+    expect(world.alice.session.finality('ledger').policy).toMatchObject({ keys: [notaryId.publicKeyHex], quorum: 1 })
   })
 })
 
@@ -115,8 +113,8 @@ describe('checkpoints', () => {
   it('starts a fresh replica from an owner-signed checkpoint of the final escrow, and refuses one signed by a writer', async () => {
     const world = await openPurchase()
     const { agreement } = await draftAgreement(world)
-    const { init } = await fund(world, agreement)
-    const paid = await spend(world, agreement, init, 'Release', 300)
+    const { escrow } = await fund(world, agreement)
+    const paid = await settleEscrowed(world, agreement, escrow, 'Release', 300)
     await world.sync()
     await world.settle()
     expect(world.alice.status(paid.factId)).toBe('final')
@@ -127,12 +125,12 @@ describe('checkpoints', () => {
     }
     // Bob is a writer: his claim is not one a replica installs
     const refused = await installLedgerCheckpoint(world.alice, await open(), bobId)
-    expect(refused).toMatchObject({ installed: [], refused: [{ domain: 'escrow', reason: 'CHECKPOINT_CLAIMER_UNTRUSTED' }] })
+    expect(refused).toMatchObject({ installed: [], refused: [{ domain: 'ledger', reason: 'CHECKPOINT_CLAIMER_UNTRUSTED' }] })
     const carol = await open()
     const installed = await installLedgerCheckpoint(world.alice, carol, aliceId)
-    expect(installed).toMatchObject({ installed: ['escrow'], refused: [] })
-    expect(carol.session.heldFacts('escrow')).toBeNull()
-    expect(carol.session.checkpointBaseOf('escrow')?.throughMs).toBe(world.alice.session.finality('escrow').finalThroughMs)
+    expect(installed).toMatchObject({ installed: ['ledger'], refused: [] })
+    expect(carol.session.heldFacts('ledger')).toBeNull()
+    expect(carol.session.checkpointBaseOf('ledger')?.throughMs).toBe(world.alice.session.finality('ledger').finalThroughMs)
     const [mine, theirs] = [await world.alice.readFinal(), await carol.readFinal()]
     expect(theirs.kind === 'final' && theirs.value).toEqual(mine.kind === 'final' && mine.value)
     expect(await carol.finalRelease(paid.effects[0]!)).toEqual(await world.alice.finalRelease(paid.effects[0]!))
@@ -159,7 +157,7 @@ describe('the ledger on a sovereign domain', () => {
   it('states lane, finality, privacy and fuel in the genesis and registers its interpreter, sealed, for every replica', async () => {
     const world = await openPurchase()
     expect(world.genesis.domains).toMatchObject([
-      { domain: 'escrow', topics: ['ledger', 'effects'], isDefaultDomain: true, lane: 'authored-order', factFuel: LEDGER_FACT_FUEL,
+      { domain: 'ledger', topics: ['ledger', 'effects'], isDefaultDomain: true, lane: 'authored-order', factFuel: LEDGER_FACT_FUEL,
         finality: { verifier: 'anchor-quorum', policy: ownersPolicy }, privacy: { content: 'public' } },
       { domain: 'collab', topics: ['document'], isDefaultDomain: false, lane: 'authored-order' }])
     // By invitation only: nobody but the owner and whom they admit
@@ -170,14 +168,14 @@ describe('the ledger on a sovereign domain', () => {
       expect(registryAt(r.session.authority!.registersAt(now), CRL_REGISTRY_NAME, now))
         .toMatchObject({ registry: 'interpreter', ref: CRL_INTERPRETER_REF, profile: CRL_PROFILE })
       expect(r.session.authority!.isSealed('registry:crl', 'authority', now)).toBe(true)
-      expect(r.session.authority!.isSealed('uses', 'escrow', now)).toBe(true)
+      expect(r.session.authority!.isSealed('uses', 'ledger', now)).toBe(true)
     }
     await expect(world.alice.register({ ref: other })).rejects.toThrow('registration refused: AUTHORITY_SEALED')
   })
 
   it('refuses a genesis whose lane or finality verifier Chronolog does not implement', () => {
     const genesis = (domain: object) => () => buildLogGenesis({ creator: aliceId, createdAtMs: 100, finality: ownersPolicy,
-      domains: [{ domain: 'escrow', topics: ['ledger', 'effects'], ...domain }] })
+      domains: [{ domain: 'ledger', topics: ['ledger', 'effects'], ...domain }] })
     expect(genesis({})().genesis.domains[0]!.finality.verifier).toBe('anchor-quorum')
     expect(genesis({ lane: 'settled-sequence' })).toThrow('DOMAIN_LANE_UNSUPPORTED')
   })
@@ -206,7 +204,7 @@ describe('the ledger on a sovereign domain', () => {
       }
     }
     world.clock.t += 1
-    expect(await world.alice.session.submitAuthority([{ relation: 'domain_uses', domain: 'escrow', uses: STANDARD_USES }])).toMatchObject({ ok: true })
+    expect(await world.alice.session.submitAuthority([{ relation: 'domain_uses', domain: 'ledger', uses: STANDARD_USES }])).toMatchObject({ ok: true })
     await world.sync()
     for (const r of world.replicas) await failsClosed(r, 'INTERPRETER_UNLISTED')
   })
@@ -215,21 +213,20 @@ describe('the ledger on a sovereign domain', () => {
     const clock = { t: 100 }
     const { genesis, facts } = buildLogGenesis({ creator: aliceId, createdAtMs: clock.t, grants: [],
       finality: { signers: { keys: [aliceId.publicKeyHex] }, slackMs: 1000, intervalMs: 0 },
-      domains: [{ domain: 'escrow', topics: ['ledger', 'effects', 'document'], isDefaultDomain: true, factFuel: LEDGER_FACT_FUEL }] })
+      domains: [{ domain: 'ledger', topics: ['ledger', 'effects', 'document'], isDefaultDomain: true, factFuel: LEDGER_FACT_FUEL }] })
     const r = await LedgerSession.open({ genesis, identity: aliceId, now: () => clock.t })
     await r.session.ingestPeerFacts('authority', facts)
     await failsClosed(r, 'INTERPRETER_UNREGISTERED')
-    await r.bindModule({ domain: 'escrow', topic: 'document', source: DOCUMENT_SOURCE })
+    await r.bindModule({ domain: 'ledger', topic: 'document', source: DOCUMENT_SOURCE })
     clock.t += 1
-    await r.session.authorCommand({ domain: 'escrow', topic: 'document', command: 'append', input: { text: 'Before the ledger.' } })
+    await r.session.authorCommand({ domain: 'ledger', topic: 'document', command: 'append', input: { text: 'Before the ledger.' } })
     const settle = async () => { for (const ms of [0, 1010, 0]) { clock.t += ms; await r.session.publishAnchors() } }
     await settle()
-    const cut = r.session.finality('escrow').finalThroughMs!
+    const cut = r.session.finality('ledger').finalThroughMs!
     expect(cut).not.toBeNull()
     clock.t += 1
     await r.register()
-    const p = escrowParties(fromHex(genesis.logId))
-    await r.bind(escrowGenesis(p, 1))
+    await r.bind(purchase({ logId: fromHex(genesis.logId), domainId: 'ledger', authorityCutMs: 1n }, keySigner(aliceId), keySigner(bobId)).genesis)
     expect(r.registrationRefusal()).toBeNull()
     expect(r.registrationRefusal(cut)).toBe('INTERPRETER_UNREGISTERED')
     expect(await r.readFinal()).toEqual({ kind: 'pending', reason: 'unregistered-at-cut' })

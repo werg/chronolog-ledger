@@ -1,0 +1,98 @@
+import {
+  mldsa65PublicKeyFromSeedSync, resourceId, sha256, toHex, utf8, verifyMLDSA65Sync,
+  type Capability, type CapabilitySpec, type ObjectRef, type OwnershipGuard, type ResourceDescriptor, type ResourceEntry, type SignedStatement,
+  type TransitionIntent, type VersionedObject,
+} from '@chronolog-ledger/core'
+import {
+  emptyState, executeTransition, genesisState, LedgerState, type BatchContext, type LedgerGenesis, type TransitionResult,
+} from '@chronolog-ledger/ledger-program'
+import { escrow, lockEscrow, settleEscrow, signEscrowAgreement, type EscrowAgreement } from './escrow.js'
+import { buildIntent, keySigner, NO_DATUM, signIntent, type IntentPlan, type LedgerRef, type Signer } from './intent.js'
+
+/** A principal with a real ML-DSA-65 key from a fixed seed. For tests and examples only. */
+export function testSigner(name: string): Signer {
+  const seed = sha256(utf8('chronolog-ledger/test-signer/' + name))
+  return keySigner({ publicKey: mldsa65PublicKeyFromSeedSync(seed), signingSeed: seed })
+}
+export const owned = (who: Signer): OwnershipGuard => ({ kind: 'ownedByPrincipal', principalId: who.principalId })
+export function capability(spec: CapabilitySpec, more: Partial<Capability> = {}): Capability {
+  return { spec, limits: { total: null, perTx: null, period: null }, temporalBound: { validFromMs: null, expiresAtMs: null, expiresAtAuthorityCutMs: null }, minAuthorityCutMs: 0n,
+    delegationDepth: 0, lineage: [], ...more }
+}
+
+/** The ledger `TestLedger` is. */
+export const TEST_LEDGER: LedgerRef = { logId: sha256(utf8('test-log')), domainId: 'ledger', authorityCutMs: 1n }
+
+/** A ledger in memory that runs the kernel directly, one transition at a time. */
+export class TestLedger {
+  readonly ref = TEST_LEDGER
+  now = 1000n
+  state: LedgerState
+  programs: 'open' | 'genesis' = 'genesis'
+  private count = 0
+
+  constructor(readonly signers: readonly Signer[], genesis: Omit<LedgerGenesis, 'logId' | 'domainId'> = {}) {
+    this.state = new LedgerState(this.ref.logId, this.ref.domainId, { ...emptyState(), ...genesisState({ ...this.ref, ...genesis }) })
+  }
+  descriptor(issuer: Signer, name: string, more: Partial<ResourceDescriptor> = {}): ResourceDescriptor {
+    const salt = sha256(utf8(name))
+    return { resourceId: resourceId(this.ref.logId, this.ref.domainId, issuer.principalId, salt), kind: 'fungible', originLogId: this.ref.logId,
+      originDomainId: this.ref.domainId, issuerPrincipalId: issuer.principalId, salt, displayDecimals: 0, supplyPolicy: 'capability-controlled',
+      maxSupply: null, policyPredicateRef: null, metadataDigest: sha256(utf8(name)), ...more }
+  }
+  /** The context of one more fact, authored now. */
+  context(plan: Pick<IntentPlan, 'statements'> = {}, more: Partial<BatchContext> = {}): BatchContext {
+    return { effectiveTimeMs: this.now, factId: sha256(utf8('fact-' + ++this.count)), remainingStatementFuel: 10_000_000n,
+      authority: { authorityCutMs: this.ref.authorityCutMs, keys: new Map(this.signers.map(s => [toHex(s.principalId), s.publicKey])),
+        programs: this.programs },
+      verifySignature: verifyMLDSA65Sync, effectId: slot => toHex(sha256(utf8(slot))),
+      statements: plan.statements as SignedStatement[] | undefined ?? [], ...more }
+  }
+  sign(plan: IntentPlan): TransitionIntent { return signIntent(buildIntent(this.ref, plan), this.signers) }
+  /** Run a plan without keeping its result. */
+  try(plan: IntentPlan, more: Partial<BatchContext> = {}): TransitionResult {
+    return executeTransition(this.state, this.sign(plan), this.context(plan, more))
+  }
+  /** Run a plan, keep its state and return its outputs; throws the refusal code. */
+  apply(plan: IntentPlan): VersionedObject[] {
+    const result = this.try(plan)
+    if (!result.ok) throw new Error(result.code)
+    this.state = result.state
+    return result.outputs
+  }
+  /** The refusal code of a plan, or `accepted`. */
+  outcome(plan: IntentPlan): string {
+    const result = this.try(plan)
+    return result.ok ? 'accepted' : result.code
+  }
+}
+
+/** A ledger with one fixed-supply currency, `coins` objects of `amount` the buyer owns, and escrow purchases between two parties. */
+export function purchase(ledger: LedgerRef, buyer: Signer, seller: Signer, options: { coins?: number; amount?: bigint; deadlineMs?: bigint; arbiter?: Signer } = {}) {
+  const amount = options.amount ?? 100n, salt = sha256(utf8('TEST_USD'))
+  const usd: ResourceDescriptor = { resourceId: resourceId(ledger.logId, ledger.domainId, buyer.principalId, salt), kind: 'fungible', originLogId: ledger.logId,
+    originDomainId: ledger.domainId, issuerPrincipalId: buyer.principalId, salt, displayDecimals: 0, supplyPolicy: 'fixed', maxSupply: null,
+    policyPredicateRef: null, metadataDigest: sha256(utf8('Test dollars')) }
+  const asset: ResourceEntry = { resourceId: usd.resourceId, amount }
+  const coins = Array.from({ length: options.coins ?? 1 }, (_, i): VersionedObject => ({ objectId: sha256(utf8('coin ' + i)), version: 0n,
+    domainId: ledger.domainId, ownership: owned(buyer), resources: [asset], datum: NO_DATUM, capability: null,
+    provenance: { originLogId: ledger.logId, originDomainId: ledger.domainId, createdTxId: sha256(utf8('genesis')) } }))
+  return {
+    ledger, buyer, seller, usd, coins,
+    genesis: { logId: ledger.logId, domainId: ledger.domainId, programs: [escrow], resources: [usd], objects: coins } satisfies LedgerGenesis,
+    /** The terms over `documentDigest`, signed by both. */
+    agree(documentDigest: Uint8Array) {
+      const deal: EscrowAgreement = { buyer: buyer.principalId, seller: seller.principalId, arbiter: options.arbiter?.principalId ?? null, asset,
+        deadlineMs: options.deadlineMs ?? 500n, documentDigest }
+      return { deal, statement: signEscrowAgreement(ledger, deal, buyer, seller) }
+    },
+    lock: (coin: ObjectRef, { deal, statement }: SignedDeal): IntentPlan => ({ signers: [buyer.principalId], inputs: [{ object: coin }],
+      statements: [statement], outputs: [lockEscrow(ledger, deal, statement)] }),
+    settle(escrowed: ObjectRef, { deal }: SignedDeal, how: 'Release' | 'Refund', by: Signer = buyer): IntentPlan {
+      const { input, output } = settleEscrow(escrowed, deal, how)
+      return { signers: [by.principalId], inputs: [input], outputs: [output] }
+    },
+  }
+}
+export interface SignedDeal { deal: EscrowAgreement; statement: SignedStatement }
+export type Purchase = ReturnType<typeof purchase>
