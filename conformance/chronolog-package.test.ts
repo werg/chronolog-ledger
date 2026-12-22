@@ -8,8 +8,8 @@ import { escrowLedger, invocations } from './interpreter-fixture.js'
 
 /** What the ledger relies on in the published Chronolog package it pins (`@chronolog/peer-session`). */
 const PACKAGE = new URL('../packages/core/node_modules/@chronolog/peer-session/', import.meta.url)
-const VERSION = '0.3.1'
-const SOURCE = 'ad53cdfe1011a786367b5779a118616c53731f7e'
+const VERSION = '0.3.2'
+const SOURCE = 'b4865819f18b678736d03923632c0a0f81c10819'
 const REPOSITORY = new URL('../', import.meta.url)
 
 const wasmBytes = new Uint8Array(readFileSync(new URL(

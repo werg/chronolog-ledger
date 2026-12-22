@@ -22,7 +22,7 @@ describe('escrow on a hostless page log', () => {
     expect(provisional).toMatchObject({ status: 'provisional', finalRelease: null,
       release: { effectId, destination: 'payouts', topic: 'ledger.consumed' } })
     expect(paidTo(intention.payload)).toEqual([toHex((branch === 'Release' ? world.p.seller : world.p.buyer).principalId)])
-    expect(final).toMatchObject({ alice: 'final', bob: 'final', release: { effectId, payload: intention.payload } })
+    expect(final).toMatchObject({ alice: 'final', bob: 'final', release: { record: { effectId, payload: intention.payload } } })
     expect(final.state.kind).toBe('final')
     // The escrow is consumed and the payout belongs to the beneficiary, on both replicas
     const state = await world.bob.read()
@@ -133,7 +133,7 @@ describe('checkpoints', () => {
     expect(carol.session.checkpointBaseOf('ledger')?.throughMs).toBe(world.alice.session.finality('ledger').finalThroughMs)
     const [mine, theirs] = [await world.alice.readFinal(), await carol.readFinal()]
     expect(theirs.kind === 'final' && theirs.value).toEqual(mine.kind === 'final' && mine.value)
-    expect(await carol.finalRelease(paid.effects[0]!)).toEqual(await world.alice.finalRelease(paid.effects[0]!))
+    expect((await carol.finalRelease(paid.effects[0]!))!.record).toEqual((await world.alice.finalRelease(paid.effects[0]!))!.record)
     // Later facts reach it peer to peer
     await reconcilePeerSessions(world.alice.session, carol.session)
     expect(await carol.read()).toEqual(await world.alice.read())

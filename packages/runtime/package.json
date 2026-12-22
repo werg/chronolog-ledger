@@ -10,7 +10,7 @@
     "@chronolog-ledger/core": "workspace:*",
     "@chronolog-ledger/crl-ref": "workspace:*",
     "@chronolog-ledger/ledger-program": "workspace:*",
-    "@chronolog/peer-session": "0.3.1"
+    "@chronolog/peer-session": "0.3.2"
   },
   "devDependencies": {
     "@chronolog-ledger/kit": "workspace:*"

@@ -5,7 +5,7 @@ import {
   type ProofSoundnessModel, type TransitionIntent,
 } from '@chronolog-ledger/core'
 import { Rejection, type BatchContext } from '@chronolog-ledger/ledger-program'
-import { requestEffectId } from './effect-identity.js'
+import { applicationEffectId } from '@chronolog/peer-session/effects'
 import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from './wasm-interpreter.js'
 import {
   decodeLedgerWitness, effectRequestKey, effectsDigest, encodeLedgerWitness, verifyStep, witnessStateDigest,
@@ -264,7 +264,7 @@ export function createReferenceStepProofBackend(options: ReferenceStepOptions): 
       },
     }
     let step: ReturnType<typeof verifyStep>
-    try { step = verifyStep(pre, witness, intent, { ...context, wasmInterpreter, effectId: requestEffectId(request) }) }
+    try { step = verifyStep(pre, witness, intent, { ...context, wasmInterpreter, effectId: slot => applicationEffectId(request, slot) }) }
     catch (err) {
       if (budgetExceeded) throw new Rejection('PROOF_FUEL_INVALID')
       throw err

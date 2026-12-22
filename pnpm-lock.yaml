@@ -39,8 +39,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.3.1
-        version: 0.3.1
+        specifier: 0.3.2
+        version: 0.3.2
 
   examples/committee-demo:
     dependencies:
@@ -60,8 +60,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.3.1
-        version: 0.3.1
+        specifier: 0.3.2
+        version: 0.3.2
 
   examples/escrow-demo:
     dependencies:
@@ -81,14 +81,14 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.3.1
-        version: 0.3.1
+        specifier: 0.3.2
+        version: 0.3.2
 
   packages/core:
     dependencies:
       '@chronolog/peer-session':
-        specifier: 0.3.1
-        version: 0.3.1
+        specifier: 0.3.2
+        version: 0.3.2
 
   packages/crl-ref:
     dependencies:
@@ -117,8 +117,8 @@ importers:
         specifier: workspace:*
         version: link:../crl-ref
       '@chronolog/peer-session':
-        specifier: 0.3.1
-        version: 0.3.1
+        specifier: 0.3.2
+        version: 0.3.2
     devDependencies:
       esbuild:
         specifier: 0.28.2
@@ -136,8 +136,8 @@ importers:
         specifier: workspace:*
         version: link:../ledger-program
       '@chronolog/peer-session':
-        specifier: 0.3.1
-        version: 0.3.1
+        specifier: 0.3.2
+        version: 0.3.2
     devDependencies:
       '@chronolog-ledger/kit':
         specifier: workspace:*
@@ -145,8 +145,8 @@ importers:
 
 packages:
 
-  '@chronolog/peer-session@0.3.1':
-    resolution: {integrity: sha512-Dv2nHbvkamxYfrc2XL4teiTqmiWN/m2UAU8ms9EY8X4x0yHjBEEe82pvgnGBZdZc47YqUonxu96JzjK0Z5cPDg==}
+  '@chronolog/peer-session@0.3.2':
+    resolution: {integrity: sha512-1v7rKkDhrOoyj0FBm7tGvz9DgNiP28/ehUVOJHTF0urZ4jU8vUg0RlCKUWXwSkWpTqNkj5FnCK0Lcyr343/X3Q==}
     engines: {node: '>=22.15'}
 
   '@esbuild/aix-ppc64@0.28.2':
@@ -721,7 +721,7 @@ packages:
 
 snapshots:
 
-  '@chronolog/peer-session@0.3.1':
+  '@chronolog/peer-session@0.3.2':
     dependencies:
       '@jitl/quickjs-ng-wasmfile-release-sync': 0.32.0
       binaryen: 123.0.0

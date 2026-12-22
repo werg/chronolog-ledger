@@ -7,7 +7,7 @@ import {
   type BatchContext, type EffectIntention,
 } from '@chronolog-ledger/ledger-program'
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel'
-import { commandRequestKey } from './effect-identity.js'
+import { commandRequestKey } from '@chronolog/peer-session/effects'
 
 /**
  * Stateless verification of one ledger transition over the ledger's tables tree.
@@ -19,7 +19,7 @@ import { commandRequestKey } from './effect-identity.js'
  * the witness lacks is `WITNESS_INCOMPLETE`, never a host fault. Chronolog owns heads, order,
  * finality and the log's state root, so none of them is part of a witness; the caller supplies the
  * fact's context (`BatchContext`) as every replica derives it, `effectId` of the fact's request
- * included (`requestEffectId`). Verification returns the effect intentions the transition wrote.
+ * included (Chronolog's `applicationEffectId`). Verification returns the effect intentions the transition wrote.
  */
 const encode = (x: unknown) => encodeLedgerCbor(toCbor(x))
 const format = 'chronolog-ledger-witness/v4'

@@ -16,7 +16,9 @@ import {
   type AuthorityAssertion, type DomainLogGenesis, type DomainOptions, type SettlementPolicy,
 } from '@chronolog/peer-session'
 import { ContentAddressedStore, decodeCasNode, MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/kernel'
-import { EFFECTS_PROGRAM_REF, EFFECTS_PROGRAM_SOURCE, effectPayloadDigest } from '@chronolog/peer-session/effects'
+import {
+  applicationEffectId, EFFECTS_PROGRAM_REF, EFFECTS_PROGRAM_SOURCE, effectPayloadDigest, readSessionEffects, type VerifiedEffectRelease,
+} from '@chronolog/peer-session/effects'
 import {
   decodeGrantRecord, decodeVersionedObject, encodeLedgerCbor, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex, sha256, sigPayload, toHex, txId,
   type GrantRecord, type IntentBody, type SignedStatement, type TransitionIntent, type VersionedObject,
@@ -27,7 +29,6 @@ import {
   type LedgerGenesis, type LedgerProgramConfig, type LedgerStateJson, type TransitionPayload,
 } from '@chronolog-ledger/ledger-program'
 import { bundleLedgerReducer } from '../../ledger-program/src/bundle.js'
-import { requestEffectId } from './effect-identity.js'
 import { CRL_INTERPRETER_REF, CRL_INTERPRETER_SHA256 } from './wasm-interpreter.js'
 
 // Chronolog's peer API the ledger's callers use with a session, re-exported from the pinned build.
@@ -296,8 +297,8 @@ export class LedgerSession {
   /** The effect intentions `transition` wrote into `state`, read from this replica's CAS. */
   private intentionsOf(transition: LedgerTransition, state: LedgerStateJson, commandId: string): EffectIntention[] {
     const tables = this.tables(state)
-    const id = requestEffectId({ logId: this.session.logId, topic: 'application', partition: 'public', author: this.author, commandId })
-    return transition.intent.body.consumedInputs.flatMap(r => tables.intentions.get(id(consumptionSlot(r))) ?? [])
+    const request = { logId: this.session.logId, topic: 'application', partition: 'public', author: this.author, commandId } as const
+    return transition.intent.body.consumedInputs.flatMap(r => tables.intentions.get(applicationEffectId(request, consumptionSlot(r))) ?? [])
   }
 
   /** The tables of a ledger state this replica holds, read from its CAS. */
@@ -388,14 +389,13 @@ export class LedgerSession {
   refusal(factId: string) { return this.session.refusalOf(factId) }
 
   /**
-   * A payout's release record once it is final, else null. The read createSessionEffects makes for a
-   * LogApplicationSession, on a hostless LogSession.
-   * TODO(upstream: a release after 0.3.1 has readSessionEffects; then return its VerifiedEffectRelease).
+   * An effect's release once it is final, else null. Chronolog verifies it against this replica's own
+   * final prefix (`isVerifiedEffectRelease`), so whoever delivers the effect can demand one.
    */
-  async finalRelease(effectId: string): Promise<unknown> {
+  async finalRelease(effectId: string): Promise<VerifiedEffectRelease | null> {
     if (!this.registeredAtFinalCut()) return null
-    const read = await this.session.queryFinal(this.domain, 'effects', { query: 'release', arguments: { effectId } })
-    return read.kind === 'final' && read.binding.module === EFFECTS_PROGRAM_REF ? read.value : null
+    const read = await readSessionEffects(this.session).release(effectId)
+    return read.kind === 'released' ? read.release : null
   }
   async provisionalRelease(effectId: string): Promise<unknown> {
     this.requireRegistered()

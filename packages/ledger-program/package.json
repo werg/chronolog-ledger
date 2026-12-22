@@ -9,7 +9,7 @@
   "dependencies": {
     "@chronolog-ledger/core": "workspace:*",
     "@chronolog-ledger/crl-ref": "workspace:*",
-    "@chronolog/peer-session": "0.3.1"
+    "@chronolog/peer-session": "0.3.2"
   },
   "devDependencies": {
     "esbuild": "0.28.2"

@@ -4,7 +4,7 @@ import { fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { capture, deposit, ESCROW_REF, freshOutput, hold, keySigner, pay, placeHold, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
 import { capability, owned, purchase } from '@chronolog-ledger/kit/testing'
 import { createLedgerLog, LEDGER_DOMAIN, LEDGER_GAS_LIMIT, LedgerSession, transitionPayload } from './ledger-session.js'
-import { requestEffectId } from './effect-identity.js'
+import { applicationEffectId, isVerifiedEffectRelease } from '@chronolog/peer-session/effects'
 
 const SLACK = 1_000
 
@@ -58,7 +58,7 @@ describe('the ledger on a page log', () => {
     expect(released, released.detail).toMatchObject({ outcome: 'accepted' })
     // The id Chronolog's `ctx.effectId` gave the effect is the one a verifier without a session derives
     const request = { logId: a.session.logId, topic: 'application', partition: 'public', author: owner.publicKeyHex, commandId: 'release-1' } as const
-    expect(released.effects).toEqual([requestEffectId(request)(toHex(escrowed.objectId) + ':0')])
+    expect(released.effects).toEqual([applicationEffectId(request, toHex(escrowed.objectId) + ':0')])
     const effectId = released.effects[0]!
     const intention = await a.intention(effectId)
     expect(intention).toMatchObject({ id: effectId, topic: 'ledger.consumed', payload: { objectId: toHex(escrowed.objectId),
@@ -70,7 +70,9 @@ describe('the ledger on a page log', () => {
     for (const s of [a, b]) {
       expect(s.status(funded.factId)).toBe('final')
       expect(s.status(released.factId)).toBe('final')
-      expect(await s.finalRelease(effectId)).toMatchObject({ effectId, payload: intention!.payload })
+      const release = await s.finalRelease(effectId)
+      expect(isVerifiedEffectRelease(release)).toBe(true)
+      expect(release!.record).toMatchObject({ effectId, payload: intention!.payload })
       const final = await s.readFinal()
       expect(final.kind).toBe('final')
     }
@@ -97,8 +99,8 @@ describe('the ledger on a page log', () => {
     expect((await submit(lock, 'fund-1', 200)).outcome).toBe('accepted')
     const before = await a.read()
     const input = transitionPayload(sign(p.settle(escrowed, deal, 'Release')))
-    const effectId = requestEffectId({ logId: a.session.logId, topic: 'application', partition: 'public', author: owner.publicKeyHex,
-      commandId: 'release-1' })(toHex(escrowed.objectId) + ':0')
+    const effectId = applicationEffectId({ logId: a.session.logId, topic: 'application', partition: 'public', author: owner.publicKeyHex,
+      commandId: 'release-1' }, toHex(escrowed.objectId) + ':0')
     clock.t = 300
     const res = await a.session.authorCommand({ domain: LEDGER_DOMAIN, topic: 'ledger', command: 'transition', input, commandId: 'release-1',
       authorTimeMs: 300, gasLimit: LEDGER_GAS_LIMIT,
