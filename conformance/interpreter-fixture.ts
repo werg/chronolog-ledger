@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { encodeLedgerCbor, sha256, toCbor, utf8 } from '@chronolog-ledger/core'
@@ -44,7 +44,7 @@ export function escrowLedger() {
 }
 
 /** The same programs, on the wire, run by Lean's evaluator, in batches a ledger value can hold. */
-export function leanEvaluations(cases: Invocation[]): WasmEvaluation[] {
+export async function leanEvaluations(cases: Invocation[]): Promise<WasmEvaluation[]> {
   const batches: unknown[][] = []
   let size = Infinity
   for (const c of cases) {
@@ -53,12 +53,16 @@ export function leanEvaluations(cases: Invocation[]): WasmEvaluation[] {
     if (size > 1_000_000) { batches.push([]); size = program.length + view.length + 32 }
     batches.at(-1)!.push([program, view, c.limit])
   }
-  return batches.flatMap(leanBatch)
+  const out: WasmEvaluation[] = []
+  for (const batch of batches) out.push(...await leanBatch(batch))
+  return out
 }
-function leanBatch(batch: unknown[]): WasmEvaluation[] {
+// Waited for, not blocked on: a vitest worker that does not answer for a minute fails its run
+async function leanBatch(batch: unknown[]): Promise<WasmEvaluation[]> {
   const cwd = fileURLToPath(new URL('../formal/lean/', import.meta.url))
-  const output = execFileSync('lean', ['--run', 'Oracle/Parity.lean'], {
-    cwd, env: { ...process.env, LEAN_PATH: cwd + '.lake/build/lib/lean' }, input: encodeLedgerCbor(toCbor(batch)), encoding: 'utf8',
+  const output = await new Promise<string>((resolve, reject) => {
+    execFile('lean', ['--run', 'Oracle/Parity.lean'], { cwd, env: { ...process.env, LEAN_PATH: cwd + '.lake/build/lib/lean' }, encoding: 'utf8' },
+      (error, stdout) => { if (error) reject(error); else resolve(stdout) }).stdin!.end(encodeLedgerCbor(toCbor(batch)))
   })
   return output.trim().split('\n').map((line): WasmEvaluation => {
     const [code, n] = line.split(' ')

@@ -146,8 +146,8 @@ describe('kit predicates in Lean and on the pinned interpreter', () => {
       expect(same({ ...x, limit: fuelUsed - 1n }).ok).toBe(false)
     }
   })
-  it('decides all of them as Lean does, for the same fuel', () => {
+  it('decides all of them as Lean does, for the same fuel', async () => {
     expect(ran).toHaveLength(3 * all.reduce((n, x) => n + x.runs, 0))
-    expect(leanEvaluations(ran.map(r => r.x))).toEqual(ran.map(r => r.expected))
-  })
+    expect(await leanEvaluations(ran.map(r => r.x))).toEqual(ran.map(r => r.expected))
+  }, 240_000)
 })

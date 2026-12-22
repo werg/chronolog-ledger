@@ -39,8 +39,8 @@ function jsonAbi(data: Uint8Array): Uint8Array {
   return Uint8Array.from(hex.match(/../g) ?? [], h => parseInt(h, 16))
 }
 
-function checkParity(cases: Invocation[]) {
-  const lean = leanEvaluations(cases)
+async function checkParity(cases: Invocation[]) {
+  const lean = await leanEvaluations(cases)
   expect(lean).toHaveLength(cases.length)
   return cases.map((c,i) => {
     const expected = reference(c)
@@ -130,7 +130,7 @@ describe('Phase 3 interpreter', () => {
     }
   })
 
-  it('matches Lean and TypeScript for every way an escrow is locked and settled, and at exact fuel cutoffs', () => {
+  it('matches Lean and TypeScript for every way an escrow is locked and settled, and at exact fuel cutoffs', async () => {
     const { ledger: l, p, deal, lock, buyer, seller, arbiter, other } = escrowLedger()
     const cases: Invocation[] = [], expected: string[] = []
     const run = (plan: IntentPlan, ...outcomes: string[]) => {
@@ -162,10 +162,10 @@ describe('Phase 3 interpreter', () => {
     run({ ...a, outputs: [{ ...a.outputs![0]!, ownership: owned(other) }] }, no(1008))
     const settled = cases[2]!, exact = reference(settled).fuelUsed
     for (const limit of [0n, exact - 1n, exact]) cases.push({ ...settled, limit })
-    expect(checkParity(cases).map(r => r.ok ? 'accept' : r.code)).toEqual([...expected, 'fuel:exhausted', 'fuel:exhausted', 'accept'])
+    expect((await checkParity(cases)).map(r => r.ok ? 'accept' : r.code)).toEqual([...expected, 'fuel:exhausted', 'fuel:exhausted', 'accept'])
   })
 
-  it('matches Lean and TypeScript for holds paid into accounts', () => {
+  it('matches Lean and TypeScript for holds paid into accounts', async () => {
     const payer = testSigner('payer'), payee = testSigner('payee'), probe = new TestLedger([payer, payee]), ku = probe.descriptor(payer, 'ku')
     const l = new TestLedger([payer, payee], { programs: [hold], resources: [ku], accounts: [{ principalId: payer.principalId, resourceId: ku.resourceId, amount: 50n }] })
     const terms = { payer: payer.principalId, payee: payee.principalId, expiresMs: 2000n }
@@ -175,11 +175,11 @@ describe('Phase 3 interpreter', () => {
     const cases = [...invocations(l, taken), ...invocations(l, { ...taken, signers: [payer.principalId] })]
     l.now = 2000n
     cases.push(...invocations(l, taken), ...invocations(l, back), ...invocations(l, kept))
-    expect(checkParity(cases).map(r => r.ok ? 'accept' : r.code)).toEqual(
+    expect((await checkParity(cases)).map(r => r.ok ? 'accept' : r.code)).toEqual(
       ['accept', 'predicate:rejected(1102)', 'predicate:rejected(1103)', 'accept', 'predicate:rejected(1103)'])
   })
 
-  it('matches checked arithmetic options, wide products, SHA blocks and canonical datum decoding', () => {
+  it('matches checked arithmetic options, wide products, SHA blocks and canonical datum decoding', async () => {
     const c = lockInvocation()
     const wide = (n: bigint): Expr => ({ tag: 'litU256', n })
     const small = (n: bigint): Expr => ({ tag: 'litU64', n })
@@ -219,7 +219,7 @@ describe('Phase 3 interpreter', () => {
         capTagE: { tag: 'litBytes', b: fixed(3), maxLen: 64 } }),
     ]
     c.view.caps = [[fixed(1), fixed(3)], [fixed(2), fixed(4)]]
-    const results = checkParity(bodies.map(body => ({ ...c, program: { ...escrow, body } })))
+    const results = await checkParity(bodies.map(body => ({ ...c, program: { ...escrow, body } })))
     expect(results.map(r => r.ok)).toEqual(bodies.map((_, i) => i >= 5))
   })
 })
