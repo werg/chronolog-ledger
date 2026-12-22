@@ -16,8 +16,8 @@
  * collects their signatures. The QC is evidence for a reader outside the log: Carol checks it
  * offline with `verifySettlementQC`, re-deciding the cut from the anchor statements with
  * `decideAnchorFinality` and reading the settlement's effect, with the tree nodes that prove it, under
- * the ledger root the checkpoint and the QC name. It never feeds the fold or finality. As a domain finality verifier (`bft-qc`), a weighted committee
- * stays evidence only until upstream ships a settled-sequence lane.
+ * the ledger root the checkpoint and the QC name. It never feeds the fold or finality. For a ledger whose committee also agrees on
+ * its order, see `consensus` in `packages/runtime/src/profiles.ts`.
  */
 import { pathToFileURL } from 'node:url'
 import {

@@ -20,7 +20,7 @@ Distributed applications go wrong when they conflate different notions of time:
 3. **Conflated frontiers.** Mixing the input cut with execution output, hashing local diagnostics, or omitting a lagging execution certificate's own input cut gives replicas incompatible commitments.
 4. **Local effect dispatch decides validity.** Two replicas with the same facts but different local webhook histories disagree on what is final.
 
-Every domain folds in authored order `(authorTime, factId)`, and finality is Chronolog's anchor finality, decided by `decideDomain` ([Spec 00 §3.3](00-CHRONOLOG-REFACTORS.md)). There is no receipt-time order. The ledger has no fold engine of its own: Chronolog's fold runs each domain's pinned reducer, and results are authoritative through `queryFinal` and `factStatus` ([Spec 00 §3.2](00-CHRONOLOG-REFACTORS.md)).
+A domain folds in one of two orders ([§3](#3-ordering-lanes)): by its facts' own times `(authorTime, factId)`, final by Chronolog's anchors (`decideDomain`, [Spec 00 §3.3](00-CHRONOLOG-REFACTORS.md)), or as its members agreed, final by their batch certificates ([Spec 00 §3.4](00-CHRONOLOG-REFACTORS.md)). There is no receipt-time order. The ledger has no fold engine of its own: Chronolog's fold runs each domain's pinned reducer, and results are authoritative through `queryFinal` and `factStatus` ([Spec 00 §3.2](00-CHRONOLOG-REFACTORS.md)).
 
 This specification defines six temporal facts, what the ledger reducer receives per fact, the frontier and certification types the evidence framework uses, the ordering lanes as the ledger uses them, domain isolation, and the checkpoint and device-fault rules.
 
@@ -32,16 +32,16 @@ This specification defines six temporal facts, what the ledger reducer receives 
 |---|---|---|---|---|
 | **1** | **Authored time** | `authorTime` (`U64`); the reducer sees it as `tx.authorTimestampMs` | Fact author | Signed wall-clock time. Untrusted on its own. Once the fact is final, anchor finality bounds it to within `slackMs` of when the signers listed it. With `DomainPrivacy.authorTime = 'sealed'` it travels inside the envelope: blind signers list the envelope with no time, and readers decide with the real time. |
 | **2** | **Receipt time** | `receivedAtMs` (`U64`) | Receiving replica or relay | Observation time at one host. Not canonical across peers, never part of order or finality, never turned into a final cut. |
-| **3** | **Final position** | Position in authored order `(authorTime, factId)` at or below the domain's final cut `finalThroughMs` (`LogSession.finality(domain)`, the cut of a `queryFinal` result) | The domain's finality verifier: on main, `anchor-quorum` through `decideDomain` | Fixes which inputs are final and their order. Says nothing about execution or validity. |
-| **4** | **Execution position** | Index of the fact in the domain's fold | Chronolog's fold | Equals the final position for final facts. Above the cut it can shift when a fact with an earlier `authorTime` arrives. |
+| **3** | **Final position** | Position in authored order `(authorTime, factId)` at or below the domain's final cut `finalThroughMs` (`LogSession.finality(domain)`, the cut of a `queryFinal` result); on the `settled-sequence` lane, batch height and place in the batch | The domain's finality verifier: `anchor-quorum` through `decideDomain`, or a chain of batch certificates | Fixes which inputs are final and their order. Says nothing about execution or validity. |
+| **4** | **Execution position** | Index of the fact in the domain's fold | Chronolog's fold | Equals the final position for final facts. Above the cut it can shift when a fact with an earlier `authorTime` arrives or, on the `settled-sequence` lane, when a batch settles others first. |
 | **5** | **Effective application time** | `effectiveTimeMs` (`BatchContext.effectiveTimeMs`) / SQL `op_time()` (`U64`) | The fold | `effectiveTimeMs = authorTime`. The only clock reducers, CRL predicates and SQL (`datetime('now')`, `op_time()`) see, so all replicas compute the same deadlines, expiries and timelocks. |
 | **6** | **Stability** | `VerifiedClaim.verifiedOrdering.stability` (`provisional \| membership \| prefix`) and `faultModel` | A verifier evaluating a `ClaimBundle` against an `AcceptancePolicy` ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md)) | Not a timestamp and not a 1D finality rank. Says whether a fact's membership or executed meaning can still change. |
 
 ### 1.1 Separation rules
 
 1. **Receipt time is never order or finality.** A receipt timestamp or arrival cursor is never part of an `InputFrontier` and is never made into a final cut.
-2. **Only the finality verifier refuses a late fact.** A fact leaves the final prefix only when the verifier refuses it. Under anchor finality that is `late`: authored more than `slackMs` before enough signers listed it. The fold never drops a final fact because of its `authorTime`, and a refusal never changes once decided.
-3. **Authored time drives deadlines within the anchor bound.** `effectiveTimeMs` equals the signed `authorTime`. A fact authored more than `slackMs` before the signers list it is refused as `late`; one dated more than `maxFutureSkewMs` ahead is held. An author can shift a transaction's effective time by at most `slackMs`, so contracts choose escrow expiries, auction closes and timelocks with that margin.
+2. **Only the finality verifier refuses a late fact.** A fact leaves the final prefix only when the verifier refuses it. That is `late`: authored more than `slackMs` before enough signers listed it, or, on the `settled-sequence` lane, more than the window before a batch that left it out. The fold never drops a final fact because of its `authorTime`, and a refusal never changes once decided.
+3. **Authored time drives deadlines within the anchor bound.** `effectiveTimeMs` equals the signed `authorTime`. A fact authored more than `slackMs` before the signers list it is refused as `late`; one dated more than `maxFutureSkewMs` ahead is held. An author can shift a transaction's effective time by at most `slackMs`, so contracts choose escrow expiries, auction closes and timelocks with that margin. On the `settled-sequence` lane the margin is the policy's `windowMs`, ten minutes unless set, and effective times need not rise from one settled fact to the next.
 4. **Only the final cut closes authored time.** Seeing or receiving facts closes nothing. Authored time is closed through `finalThroughMs` once the verifier decides every fact up to it (§3.1). With finality `none` nothing is ever closed.
 5. **Input finality never implies execution validity.** A final fact may fold to a deterministic rejection or fuel exhaustion without changing its final position.
 6. **Local effect dispatch never decides validity.** Effects are the closed `chronolog/effects` program, released at finality by `createSessionEffects`. Whether a replica has delivered an effect is local state for idempotency and uncertain-outcome handling. It never affects an anchor decision, a verifier decision or a fold.
@@ -64,18 +64,18 @@ export type PrincipalId = Digest32
 export type U64 = bigint
 ```
 
-The ledger is one pinned program on its domain's `ledger` topic (`packages/ledger-program/src/reducer.ts`). Chronolog orders the domain's facts and calls `reduce(state, tx, ctx)` once for each `transition` part, in authored order:
+The ledger is one pinned program on its domain's `ledger` topic (`packages/ledger-program/src/reducer.ts`). Chronolog orders the domain's facts and calls `reduce(state, tx, ctx)` once for each `transition` part, in the domain's order:
 
 * `state`: the ledger topic's `LedgerStateJson` (`state.ts`): the root of the ledger's tables tree and the genesis entries not yet in it (`pending`, initial state only) ([Spec 05 §2.1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)).
 * `tx`: `{ intent, payload, factId, authorTimestampMs }`. `intent` is the command name (only `transition` is known; any other is refused `ledger:unknown_command`). `payload` is a `TransitionPayload`: the hex-CBOR `TransitionIntent`, the signers' ML-DSA-65 keys, and optionally signed agreements and the programs of non-built-in predicates. An undecodable payload is refused `codec:invalid_cbor`.
 * `ctx`: `{ config, effectId(slot) }`. `config` is the binding's signed `LedgerProgramConfig` (`format`, `crl`, `predicates`, `logId`, `domainId`, `authorityCutMs`, `maxFuel`, `revokedPrincipals`, `roles`, `programs`, `sources`). An invalid config throws; it is never a refusal.
 
-From these the reducer builds the kernel's `BatchContext` (`kernel.ts`): `factId`, `effectiveTimeMs = authorTimestampMs`, `remainingStatementFuel = config.maxFuel`, `authority = { authorityCutMs, keys, revokedPrincipals, caps, programs, sources }` (keys from the payload, everything else from the config), the payload's signed statements and imports, `effectId`, the host's signature verifier, and the pinned interpreter when `config.predicates = 'wasm'`. The context has no height or batch index: a fact's position is `(authorTime, factId)`. The kernel reads and writes the ledger tables through the `chronolog:prolly` builtin, starting from the root `state` names. A refused transition returns `{ ok: false, code }` and leaves the state as it was; Chronolog records the refusal.
+From these the reducer builds the kernel's `BatchContext` (`kernel.ts`): `factId`, `effectiveTimeMs = authorTimestampMs`, `remainingStatementFuel = config.maxFuel`, `authority = { authorityCutMs, keys, revokedPrincipals, caps, programs, sources }` (keys from the payload, everything else from the config), the payload's signed statements and imports, `effectId`, the host's signature verifier, and the pinned interpreter when `config.predicates = 'wasm'`. The context has no height or batch index: a fact's position is not told to it. The kernel reads and writes the ledger tables through the `chronolog:prolly` builtin, starting from the root `state` names. A refused transition returns `{ ok: false, code }` and leaves the state as it was; Chronolog records the refusal.
 
 The reducer runs the same way for provisional and final facts. It sees no final cut, anchor statement, authority-domain state or dependency cut: finality is read outside it (`factStatus`, `queryFinal`), and its authority is the binding config, which changes only by a rebind (a Chronolog authority act). Rules:
 
-1. **Per-fact folding in authored order.** Facts are folded one at a time in `(authorTime, factId)` order, as Chronolog's fold does. The ledger domain's record gives each fact 5,000,000 fuel (`LEDGER_FACT_FUEL`); the binding's `maxFuel` bounds CRL statement fuel inside it. The conformance suites pin what the tables and the predicates of an escrow cost of it. A multi-resource transaction is one fact with several parts ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)), so its atomicity comes from the fact: an `effects` release is a second part of the same fact.
-2. **Authored clock.** `effectiveTimeMs = tx.authorTimestampMs`, bounded by anchor finality (§1.1 rule 3).
+1. **Per-fact folding.** Facts are folded one at a time in the domain's order, as Chronolog's fold does. A batch is an order and not a transaction. The ledger domain's record gives each fact 5,000,000 fuel (`LEDGER_FACT_FUEL`); the binding's `maxFuel` bounds CRL statement fuel inside it. The conformance suites pin what the tables and the predicates of an escrow cost of it. A multi-resource transaction is one fact with several parts ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)), so its atomicity comes from the fact: an `effects` release is a second part of the same fact.
+2. **Authored clock.** `effectiveTimeMs = tx.authorTimestampMs`, bounded as §1.1 rule 3 says.
 
 ### 2.1 The three frontiers
 
@@ -85,7 +85,7 @@ Each domain `d` has three frontiers that advance independently:
 
 ```mermaid
 flowchart LR
-    CL["Chronolog page log<br/>(authored order, anchor finality)"] --> IF["1. InputFrontier(d)<br/>input cut<br/>(no execution claim)"]
+    CL["Chronolog page log<br/>(an order and its finality, §3)"] --> IF["1. InputFrontier(d)<br/>input cut<br/>(no execution claim)"]
     IF -->|"Chronolog's fold<br/>(pinned programs)"| EF["2. ExecutionFrontier(d)<br/>[inputFrontierHash, domainStateRoot, statementFuelUsed]<br/>(no local diagnostics)"]
     IF -->|"bft-qc commit QC"| CF["3. CertifiedFrontier(d)<br/>portable evidence<br/>(lagging execution binds its own InputFrontier)"]
     EF -->|"replay / execution QC /<br/>registered proof verifier"| CF
@@ -150,6 +150,8 @@ export interface FinalCutInput {
   readonly contractHash: Digest32 | null
   /** `chronolog-finality-certificate/v2`, validated by Chronolog's codec. */
   readonly certificate: FinalityCertificate
+  /** `settled-sequence` only: the last settled batch's `atMs`, the cut's time. */
+  readonly settledAtMs?: U64
   readonly authorityLink: FinalCutAuthorityLink
   readonly dependencies: CommittedDependencyLinks
   readonly closedEnvironment: boolean
@@ -166,14 +168,16 @@ export type DomainOrderingMode = 'authored-crdt' | 'settled-sequence'
 
 | `FinalCut` field | Source |
 |---|---|
-| `finalThroughMs` | `certificate.cut.finalThroughMs`; a cut of another lane throws `TypeError('final-cut:lane')` |
+| `finalThroughMs` | `certificate.cut.finalThroughMs`; on the `settled-sequence` lane the input's `settledAtMs` |
 | `inputCommitment` | the 32 bytes of `certificate.decided.accepted` |
 | `factCount` | `certificate.decided.count.accepted` |
 | `statementHash` | `finalityCertificateRef(certificate)` as 32 bytes (`certificateRefBytes`) |
 | `predecessorHash` | `certificate.start.verifierStateRoot` as 32 bytes, or null when `start` is null |
 | `authorityStatementHash` | `certificate.authority` as 32 bytes, or null for the authority domain's own certificate |
 
-`authorityLink` is not derived: it carries `authorityCutMs` and `authorityRoot`. `verifyFinalCuts(inputs, cas)` runs `verifyFinalityCertificate` on each input's certificate over the CAS and returns, by certificate ref, the log id its genesis names, the domain, the verdict and the authority certificate's cut. `verifyCertifiedExport` refuses a final cut whose certificate is not in that result with the same `logId`, `domainId` and `authorityCutMs` (`export:invalid_claim_bundle`); for the authority domain's own certificate the authority cut is its own cut. Nothing checks `authorityRoot` against authority state (§4.2).
+A `settled-sequence` certificate's cut is a height and a head. Its time stands only in the certificate's evidence, so the input says it as `settledAtMs`, and `verifyFinalCuts` reads the batch and gives the time it has. An input whose `orderingMode` is not its certificate's lane, or that has a `settledAtMs` where none belongs or lacks it, throws `TypeError('final-cut:lane')`.
+
+`authorityLink` is not derived: it carries `authorityCutMs` and `authorityRoot`. `verifyFinalCuts(inputs, cas)` runs `verifyFinalityCertificate` on each input's certificate over the CAS and returns, by certificate ref, the log id its genesis names, the domain, the verdict, the cut's time and the authority certificate's cut. `verifyCertifiedExport` refuses a final cut whose certificate is not in that result with the same `logId`, `domainId`, time and `authorityCutMs` (`export:invalid_claim_bundle`); for the authority domain's own certificate the authority cut is its own cut. Nothing checks `authorityRoot` against authority state (§4.2).
 
 **`inputFrontierHash`.** `hashDomain('inputFrontier', encodeLedgerCbor(encodeInputFrontier(f)))`, tag `chronolog/input-frontier/v1` (`types.ts`). A `provisional-overlay` input encodes as the map of its fields. A `final-cut` input encodes as a 9-element array:
 
@@ -189,7 +193,7 @@ export type DomainOrderingMode = 'authored-crdt' | 'settled-sequence'
 | 8 | `dependencies` | map; `localViews` and `foreignImports` appear only when present, so `{}` is the empty map |
 | 9 | `closedEnvironment` | bool |
 
-The certificate enters the hash only through its ref, so Lean treats the ref as an opaque 32-byte input and never encodes a certificate. The input carries no predecessor, cut, commitment or count. A bft-qc `CommitSignable` over a final cut takes `finalThroughMs`, `statementHash` and `predecessorHash` from `finalCutOf` (`verifyInputQC`, `evidence.ts`), with `inputFrontierHash` as above; an input with a null `contractHash` has no commit QC (`qc:context_mismatch`).
+The certificate enters the hash only through its ref, so Lean treats the ref as an opaque 32-byte input and never encodes a certificate. The input carries no predecessor, commitment or count. `settledAtMs` is not among these elements: the ref already fixes the batch, and an input that says another time is refused. A bft-qc `CommitSignable` over a final cut takes `finalThroughMs`, `statementHash` and `predecessorHash` from `finalCutOf` (`verifyInputQC`, `evidence.ts`), with `inputFrontierHash` as above; an input with a null `contractHash` has no commit QC (`qc:context_mismatch`).
 
 ### 2.3 `ExecutionFrontier`
 
@@ -270,11 +274,11 @@ A finality certificate is the input evidence of a `FinalCutInput`. A `committee-
 
 ## 3. Ordering Lanes
 
-A domain's lane comes from its declaration ([Spec 00 §3.1](00-CHRONOLOG-REFACTORS.md)): `'authored-order'` or `'settled-sequence'`. On main every domain is `'authored-order'`. `openLedger`, when given declarations, refuses one with any other lane (`LANE_UNSUPPORTED`); declarations are optional until Chronolog keeps them on the log's authority domain (TODO(upstream), `ledger-session.ts`).
+A domain's lane comes from its declaration ([Spec 00 §3.1](00-CHRONOLOG-REFACTORS.md)): `'authored-order'` or `'settled-sequence'`. A ledger can be on either; the presets that choose, and what each guarantees, are in [Spec 00 §3.4](00-CHRONOLOG-REFACTORS.md).
 
 ### 3.1 `'authored-order'`
 
-Collaborative documents, notes and chat use this lane, and on main so do economic domains, the authority domain and the effect outbox.
+Collaborative documents, notes and chat use this lane, the authority domain always does, and a ledger may.
 
 * **Sort key** (Chronolog's `compareAuthored`): `orderKey(fact) = (fact.authorTime, factId)`, where `factId = SHA-256(payload ‖ signature)`. The author plays no part. Lean's `authoredOrder` (`formal/lean/ChronologLedger/Frontiers.lean`) uses this key.
 * **Late-arriving facts.** When a fact arrives that sorts before already-folded facts above the final cut, the fold re-runs only the provisional suffix after it. The final prefix is never re-run. A fact authored at or before the cut that the signers did not list in time is refused with code `late` (`refusalOf(factId)`).
@@ -285,20 +289,27 @@ Collaborative documents, notes and chat use this lane, and on main so do economi
   * `'prefix'` only once it is accepted at or below `finalThroughMs`, its computation is verified, and every required `closedEnvironment` dependency is final and verified.
 * **Economic domains.** A ledger result counts once it is final: `queryFinal` returns `{kind: 'final', ...}` or `factStatus` reports the fact final. A replica runs the same facts provisionally, so a user sees a transfer or escrow step at once; finality confirms or refuses it later, and nothing in a normal path waits. With finality `none` no settlement is possible, and no other ledger can import from the domain. The ledger's authority is the binding config (§2.0); Chronolog's authority domain decides who may rebind it.
 
-### 3.2 `'settled-sequence'` (not on main)
+### 3.2 `'settled-sequence'`
 
-In this lane, order comes from evidence: a sequencer's signed batch or a committee certificate that orders a batch of fact ids at a height. The settled prefix is the concatenation of certified batches `1..H`, in certificate order. Nothing at or below `H` is reordered or dropped. Local writes still apply at once as a provisional tail in authored order, and a fact authored more than the declared window before the batch time is refused (`late`). A batch is an order, not a transaction: reducers see facts one at a time. Main does not have the lane ([Spec 00 §5.1](00-CHRONOLOG-REFACTORS.md), ask 5), so the ledger declares no `'settled-sequence'` domain and `LedgerSession` refuses a declaration of one (`LANE_UNSUPPORTED`).
+Here the order comes from evidence: batches of fact ids, one a height, each naming the one before it by digest and certified by the domain's orderer or committee. The settled prefix is batches `1..H` one after another. Nothing in it is reordered or dropped.
+
+* **Above it**, local and received writes apply at once as a provisional tail in authored order. A batch that settles others first can change what they come to, as with two spends of one balance: every replica then has the same one accepted and the other refused, whichever it had shown.
+* **Late facts.** A fact dated more than `windowMs` before a batch that left it out is refused (`late`). One dated later than that is simply settled by the next batch, after what is already there.
+* **Under the authority of its time.** A batch names the authority domain's final cut it was made under, and holds only facts dated at or before it.
+* **Stability** is as in §3.1, with "in a settled batch" for "at or below `finalThroughMs`".
+* **Two histories** can only come from a third or more of the committee's weight lying. A replica that sees both stops settling and says so (`waiting: {kind: 'conflict'}`, `LedgerSession.dispute`, [Spec 00 §3.4](00-CHRONOLOG-REFACTORS.md)).
 
 ### 3.3 Lane comparison
 
-| Property | `'authored-order'` (main) | `'settled-sequence'` (not on main) |
+| Property | `'authored-order'` | `'settled-sequence'` |
 |---|---|---|
-| **Order** | `(authorTime, factId)` | certificate order through `H`, then the authored-order tail |
+| **Order** | `(authorTime, factId)` | batch order through height `H`, then the authored-order tail |
 | **Finality** | final cut `finalThroughMs` from `decideDomain` | settled height `H` from the bound verifier |
 | **Late-authored offline fact** | shown at once; refused (`late`) if not listed within `slackMs`, otherwise folded at its authored position | refused (`late`) outside the batch-time window |
 | **`effectiveTimeMs`** | `authorTime`, bounded by `slackMs` | `authorTime`, bounded by the window |
 | **Re-runs final facts?** | never; provisional suffix only | never; provisional tail only |
-| **Workloads** | collaboration, authority, resource ledgers, escrows, effect outbox | sequenced or committee-ordered domains once upstream ships the lane |
+| **A payment is final** | once the slack has passed, and every fact before it is decided | with the batch it is in, about the authority domain's `slackMs` later |
+| **Workloads** | collaboration, authority, ledgers of people who know each other | ledgers where many pay at once, and L2s |
 
 ---
 
@@ -332,7 +343,7 @@ Page log L
  ├── domain "collab"     (authored-order, edits shown at once; final under the owners' anchors)
  │     └── doc_v1 (documentDigest D1) ──[later edit]──► doc_v2 (D2)
  │
- └── domain "escrow"     (authored-order, the ledger and effects topics; final under the owners' anchors)
+ └── domain "escrow"     (authored-order here, the ledger and effects topics; final under the owners' anchors)
        └── escrow E locked under a signed agreement statement -> digest = A1
            (binding documentDigest D1, documentRef, participants, terms, target log/domain)
            the ledger topic state is unchanged by collab edits

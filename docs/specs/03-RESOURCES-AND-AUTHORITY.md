@@ -453,7 +453,7 @@ An action on the wrong target is refused with 1001. The payout must be the outpu
 
 ## 3. Execution Order (`P0.9`)
 
-Every ledger domain is an `authored-order` page-log domain: transitions apply in the order Chronolog folds them, and count once in the domain's final prefix as decided by its declared finality verifier ([Spec 00 §3](00-CHRONOLOG-REFACTORS.md)).
+A ledger domain is a page-log domain on either lane ([Spec 02 §3](02-TEMPORAL-SEMANTICS.md)): transitions apply in the order Chronolog folds them, and count once in the domain's final prefix as decided by its declared finality verifier ([Spec 00 §3](00-CHRONOLOG-REFACTORS.md)).
 
 | Pattern | `OwnershipGuard` Touched | Agreement Mechanism |
 | :--- | :--- | :--- |
