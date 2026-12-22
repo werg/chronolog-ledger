@@ -1,5 +1,5 @@
 import { committeePolicy, notaryPolicy } from '@chronolog/peer-session'
-import type { LedgerLogOptions } from './ledger-session.js'
+import type { LedgerLogOptions } from './replica.js'
 
 /**
  * Presets for who makes a ledger final. Each is plain `createLedgerLog` settings to spread, and any

@@ -23,7 +23,7 @@ import { committeePolicy, equalBytes, fromHex, notaryPolicy, sha256, toHex, utf8
 import { freshOutput, keySigner, signTransition, type IntentPlan } from '@chronolog-ledger/kit'
 import { purchase, type SignedDeal } from '@chronolog-ledger/kit/testing'
 import {
-  admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, reconcilePeerSessions, type SubmitResult,
+  admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, openLedger, reconcilePeerSessions, type SubmitResult,
 } from '@chronolog-ledger/runtime'
 
 function ensure(condition: unknown, message: string): asserts condition {
@@ -93,7 +93,7 @@ export async function openPurchase(options: PurchaseOptions = {}) {
     domains: [{ domain: 'collab', topics: ['document'] }],
     ...(options.seal !== undefined ? { seal: options.seal } : {}),
     initialAuthority: admitAs(bobId.publicKeyHex, 'writer') })
-  const open = (who: LogIdentity) => LedgerSession.open({ genesis, identity: who, now: () => clock.t })
+  const open = (who: LogIdentity) => openLedger({ genesis, identity: who, now: () => clock.t })
   const alice = await open(aliceId), bob = await open(bobId)
   const others = await Promise.all(peers.map(open))
   const replicas = [alice, bob, ...others]

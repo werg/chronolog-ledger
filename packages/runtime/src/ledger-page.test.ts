@@ -5,6 +5,7 @@ import { createLog, generateEpochKey, groupEpoch, LogApplicationSession, LogServ
 import { fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { deposit, freshOutput, keySigner, pay, signTransition, Wallet, type IntentReview } from '@chronolog-ledger/kit'
 import { purchase } from '@chronolog-ledger/kit/testing'
+import { loadLedgerContent } from './content.js'
 import { LEDGER_DOMAIN, ledgerPageTopics, LedgerSession } from './ledger-session.js'
 
 const open: LogApplicationSession[] = []
@@ -25,7 +26,7 @@ async function page(sealed: boolean) {
     open.push(app)
     if (sealed) app.session.setGroupKey(group, 1, key)
     await app.sync()
-    return { app, ledger: await LedgerSession.on(app) }
+    return { app, ledger: await LedgerSession.on(app, { content: await loadLedgerContent() }) }
   }
   const a = await device(owner), b = await device(member)
   const p = purchase({ logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }, keySigner(owner), keySigner(member), { coins: 2, deadlineMs: BigInt(Date.now() + 3_600_000) })

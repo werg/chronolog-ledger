@@ -270,7 +270,7 @@ A finality certificate is the input evidence of a `FinalCutInput`. A `committee-
 
 ## 3. Ordering Lanes
 
-A domain's lane comes from its declaration ([Spec 00 §3.1](00-CHRONOLOG-REFACTORS.md)): `'authored-order'` or `'settled-sequence'`. On main every domain is `'authored-order'`. `LedgerSession.open`, when given declarations, refuses one with any other lane (`LANE_UNSUPPORTED`); declarations are optional until Chronolog keeps them on the log's authority domain (TODO(upstream), `ledger-session.ts`).
+A domain's lane comes from its declaration ([Spec 00 §3.1](00-CHRONOLOG-REFACTORS.md)): `'authored-order'` or `'settled-sequence'`. On main every domain is `'authored-order'`. `openLedger`, when given declarations, refuses one with any other lane (`LANE_UNSUPPORTED`); declarations are optional until Chronolog keeps them on the log's authority domain (TODO(upstream), `ledger-session.ts`).
 
 ### 3.1 `'authored-order'`
 
@@ -355,7 +355,7 @@ Page log L
 
 **One commitment chain.** A checkpoint's `stateRoot` commits the ledger topic's JSON (through its header), the JSON names the tables root, and the tables root commits every entry: checkpoint `stateRoot` → topic state → tables root → entry. A certified export can carry the checkpoint header JSON whose ledger-topic state names its tables root ([Spec 05 §2.3](05-AUTHENTICATED-STATE-AND-WITNESSES.md)).
 
-**Flow** (`packages/runtime/src/ledger-session.ts`). `LedgerSession.exportCheckpoint()` returns Chronolog's checkpoint bundle of the ledger domain's final fold. `installLedgerCheckpoint(source, target, signer)` has an owner or admin sign the claim over its root (`signCheckpointClaim`: `logId`, `domain`, `throughMs`, `stateRoot`), hands the target the authority domain's facts and anchors, and calls `installCheckpoints`, which verifies the claim and the signer's role at the cut. A claim signed by a writer is refused (`CHECKPOINT_CLAIMER_UNTRUSTED`). Later facts reach the new replica by `reconcilePeerSessions`; it folds only the tail. The replica needs no host. The bundle names the content its state references by root, and `installLedgerCheckpoint` copies that content once the claim is accepted, each node checked against its hash ([Spec 00 §3.2](00-CHRONOLOG-REFACTORS.md)).
+**Flow** (`packages/runtime/src/{ledger-session,replica}.ts`). `LedgerSession.exportCheckpoint()` returns Chronolog's checkpoint bundle of the ledger domain's final fold. `installLedgerCheckpoint(source, target, signer)` has an owner or admin sign the claim over its root (`signCheckpointClaim`: `logId`, `domain`, `throughMs`, `stateRoot`), hands the target the authority domain's facts and anchors, and calls `installCheckpoints`, which verifies the claim and the signer's role at the cut. A claim signed by a writer is refused (`CHECKPOINT_CLAIMER_UNTRUSTED`). Later facts reach the new replica by `reconcilePeerSessions`; it folds only the tail. The replica needs no host. The bundle names the content its state references by root, and `installLedgerCheckpoint` copies that content once the claim is accepted, each node checked against its hash ([Spec 00 §3.2](00-CHRONOLOG-REFACTORS.md)).
 
 **Rules the ledger relies on:**
 

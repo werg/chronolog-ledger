@@ -16,7 +16,7 @@ import { committeeOf, equalBytes, fromHex, toHex, type AnchorPolicy, type Commit
 import { asset, Bridge, freshOutput, keySigner, NO_DATUM, signTransition, transfer, type IntentPlan, type LedgerRef } from '@chronolog-ledger/kit'
 import { proveObject, type LedgerGenesis } from '@chronolog-ledger/ledger-program'
 import {
-  admitAs, certifyState, createLedgerLog, createLogIdentity, finalState, LEDGER_DOMAIN, LedgerSession, market, reconcilePeerSessions, signAttestation,
+  admitAs, certifyState, createLedgerLog, createLogIdentity, finalState, LEDGER_DOMAIN, LedgerSession, openLedger, market, reconcilePeerSessions, signAttestation,
 } from '@chronolog-ledger/runtime'
 
 function ensure(condition: unknown, message: string): asserts condition {
@@ -28,13 +28,13 @@ const committeeFrom = (seed: number) => Array.from({ length: 4 }, (_, i) => iden
 const SLACK_MS = 1_000
 
 /** One page log with a ledger, a replica for each of `parties` (the first owns the log) and each committee member. */
-async function openLedger(parties: readonly LogIdentity[], members: readonly LogIdentity[]) {
+async function demoLedger(parties: readonly LogIdentity[], members: readonly LogIdentity[]) {
   const clock = { t: 100 }, [owner, ...others] = parties
   const windows = { slackMs: SLACK_MS, intervalMs: 0 }, preset = market(members.map(m => ({ key: m.publicKeyHex })))
   const finality = { ...preset.ledgerFinality as AnchorPolicy, ...windows } as AnchorPolicy
   const { genesis, facts } = createLedgerLog({ creator: owner!, createdAtMs: clock.t, finality: { ...preset.finality as AnchorPolicy, ...windows } as AnchorPolicy,
     ledgerFinality: finality, initialAuthority: others.flatMap(o => admitAs(o.publicKeyHex, 'writer')) })
-  const replicas = await Promise.all([...parties, ...members].map(who => LedgerSession.open({ genesis, identity: who, now: () => clock.t })))
+  const replicas = await Promise.all([...parties, ...members].map(who => openLedger({ genesis, identity: who, now: () => clock.t })))
   const [first] = replicas as [LedgerSession]
   await first.session.ingestPeerFacts('authority', facts)
   const ref: LedgerRef = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }
@@ -86,7 +86,7 @@ async function openLedger(parties: readonly LogIdentity[], members: readonly Log
 
 export async function runBridgeDemo() {
   const alice = identity(1), bob = identity(2)
-  const home = await openLedger([alice, bob], committeeFrom(21)), away = await openLedger([bob, alice], committeeFrom(31))
+  const home = await demoLedger([alice, bob], committeeFrom(21)), away = await demoLedger([bob, alice], committeeFrom(31))
   const [a, b] = [keySigner(alice).principalId, keySigner(bob).principalId]
   const usd = asset(home.ref, a, { name: 'usd', supply: 'fixed' })
   // Both ledgers' ids are known before either is bound, so each can name the other

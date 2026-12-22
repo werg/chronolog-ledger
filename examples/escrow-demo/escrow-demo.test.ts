@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import {
-  CRL_INTERPRETER_REF, CRL_PROFILE, CRL_REGISTRY_NAME, installLedgerCheckpoint, LEDGER_FACT_FUEL, LedgerSession, reconcilePeerSessions,
+  CRL_INTERPRETER_REF, CRL_PROFILE, CRL_REGISTRY_NAME, installLedgerCheckpoint, LEDGER_FACT_FUEL, LedgerSession, openLedger, reconcilePeerSessions,
 } from '@chronolog-ledger/runtime'
 import { keySigner } from '@chronolog-ledger/kit'
 import { purchase } from '@chronolog-ledger/kit/testing'
@@ -119,7 +119,7 @@ describe('checkpoints', () => {
     await world.settle()
     expect(world.alice.status(paid.factId)).toBe('final')
     const open = async () => {
-      const replica = await LedgerSession.open({ genesis: world.genesis, identity: identity(3), now: () => world.clock.t })
+      const replica = await openLedger({ genesis: world.genesis, identity: identity(3), now: () => world.clock.t })
       await replica.putModule(DOCUMENT_SOURCE)
       return replica
     }
@@ -182,7 +182,7 @@ describe('the ledger on a sovereign domain', () => {
 
   it('fails closed on a replica without the authority facts, until they reach it peer to peer', async () => {
     const world = await openPurchase()
-    const fresh = await LedgerSession.open({ genesis: world.genesis, identity: identity(3), now: () => world.clock.t })
+    const fresh = await openLedger({ genesis: world.genesis, identity: identity(3), now: () => world.clock.t })
     await fresh.putModule(DOCUMENT_SOURCE)
     await failsClosed(fresh, 'INTERPRETER_UNREGISTERED')
     await reconcilePeerSessions(world.alice.session, fresh.session)
@@ -214,7 +214,7 @@ describe('the ledger on a sovereign domain', () => {
     const { genesis, facts } = buildLogGenesis({ creator: aliceId, createdAtMs: clock.t, grants: [],
       finality: { signers: { keys: [aliceId.publicKeyHex] }, slackMs: 1000, intervalMs: 0 },
       domains: [{ domain: 'ledger', topics: ['ledger', 'effects', 'document'], isDefaultDomain: true, factFuel: LEDGER_FACT_FUEL }] })
-    const r = await LedgerSession.open({ genesis, identity: aliceId, now: () => clock.t })
+    const r = await openLedger({ genesis, identity: aliceId, now: () => clock.t })
     await r.session.ingestPeerFacts('authority', facts)
     await failsClosed(r, 'INTERPRETER_UNREGISTERED')
     await r.bindModule({ domain: 'ledger', topic: 'document', source: DOCUMENT_SOURCE })

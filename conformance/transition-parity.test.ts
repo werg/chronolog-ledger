@@ -6,7 +6,7 @@ import { evalProgram } from '@chronolog-ledger/crl-ref'
 import {
   defaultTablesBackend, encodeCrlRequest, LedgerState, type LedgerStateJson, type LedgerTablesBackend,
 } from '@chronolog-ledger/ledger-program'
-import { createLedgerLog, LEDGER_FACT_FUEL, LedgerSession } from '@chronolog-ledger/runtime'
+import { createLedgerLog, LEDGER_FACT_FUEL, openLedger } from '@chronolog-ledger/runtime'
 import { createLogIdentity } from '@chronolog/peer-session'
 import { ContentAddressedStore, FuelMeter, MemoryBytesStore, WasmSandbox } from '@chronolog/peer-session/kernel'
 import { bundleLedgerReducer } from '../packages/ledger-program/src/bundle.js'
@@ -127,7 +127,7 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
     async function onPageLog(s: Scenario) {
       const clock = { t: 100 }, owner = createLogIdentity(), ran = { accepted: 0, refused: 0 }
       const { genesis, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t, finality: { signers: { roles: ['owner'] }, slackMs: 1000, intervalMs: 0 } })
-      const ledger = await LedgerSession.open({ genesis, identity: owner, now: () => clock.t, content: { program, interpreter: binary } })
+      const ledger = await openLedger({ genesis, identity: owner, now: () => clock.t, content: { program, interpreter: binary } })
       await ledger.session.ingestPeerFacts('authority', facts)
       // The scenario's log id and domain, as Lean runs it, though the page log's own differ. A replica
       // refuses such a binding (runtime/src/ledger-session.test.ts covers that), so this one is told not to look

@@ -3,7 +3,8 @@ import {
   settlementQC, signMLDSA65Sync, text, uint, type AnchorPolicy, type Bytes32, type CommitteeConfig, type ExecutionSignable,
 } from '@chronolog-ledger/core'
 import { ledgerStateRoot, type CertifiedState, type LedgerState, type LedgerStateJson } from '@chronolog-ledger/ledger-program'
-import { encodeCheckpointBundle, type LedgerSession } from './ledger-session.js'
+import { encodeCheckpointBundle } from '@chronolog/peer-session'
+import { type LedgerSession } from './ledger-session.js'
 
 /** A fact of the final cut as anchors list it. */
 export interface CutFact { readonly id: string; readonly authorTime: number }

@@ -1,6 +1,6 @@
 /**
  * The ledger on a Chronolog page log: a thin layer over `LogSession`, whether this process holds the
- * replica itself (`LedgerSession.open`) or an app's page does (`LedgerSession.on`, its application session). Chronolog orders the facts,
+ * replica itself (`openLedger`) or an app's page does (`LedgerSession.on`, its application session). Chronolog orders the facts,
  * authenticates authors, folds, decides finality from anchors and checkpoints the log; the ledger
  * contributes one pinned program (the bundled transition kernel, `@chronolog-ledger/ledger-program`)
  * on its domain's `ledger` topic, and the closed `chronolog/effects` program on the same domain for
@@ -11,11 +11,10 @@
  * (`status`, `readFinal`, `finalRelease`). Replicas sync peer to peer (`reconcilePeerSessions`).
  */
 import {
-  buildLogGenesis, createBuiltinRuntime, DEFAULT_RUNTIME_MANIFEST, domainLabel, domainPrivacyAt, domainUsesAt, encodeCheckpointBundle, LogSession, registryAt,
-  signCheckpointClaim, sqliteProvider, STANDARD_USES,
-  type AuthorityAssertion, type DomainLogGenesis, type DomainOptions, type LogApplicationSession, type SettlementPolicy,
+  DEFAULT_RUNTIME_MANIFEST, domainLabel, domainPrivacyAt, domainUsesAt, registryAt, STANDARD_USES,
+  type AuthorityAssertion, type DomainLogGenesis, type LogApplicationSession, type LogSession,
 } from '@chronolog/peer-session'
-import { ContentAddressedStore, decodeCasNode, MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/kernel'
+import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
 import {
   applicationEffectId, EFFECTS_PROGRAM_REF, EFFECTS_PROGRAM_SOURCE, effectPayloadDigest, readSessionEffects, type VerifiedEffectRelease,
 } from '@chronolog/peer-session/effects'
@@ -28,19 +27,11 @@ import {
   type EffectIntention,
   type LedgerGenesis, type LedgerProgramConfig, type LedgerStateJson, type TransitionPayload,
 } from '@chronolog-ledger/ledger-program'
-import { loadLedgerContent } from './content.js'
 import { CRL_INTERPRETER_REF } from './wasm-interpreter.js'
-
-// Chronolog's peer API the ledger's callers use with a session, re-exported from the pinned build.
-export {
-  admitAs, checkpointStateRoot, createLogIdentity, decodeCheckpointBundle, encodeCheckpointBundle, reconcilePeerSessions, signCheckpointClaim,
-  verifyCheckpointClaim, type AnchorStatement, type DomainLogGenesis, type DomainOptions, type LogCheckpointBundle, type SettlementPolicy,
-} from '@chronolog/peer-session'
 
 /** The ledger domain's `factFuel`: room for the largest transition with its predicates in wasm. CRL statement fuel (the binding's `maxFuel`) binds first. */
 export const LEDGER_FACT_FUEL = 5_000_000
 
-type LogIdentity = ConstructorParameters<typeof LogSession>[0]['identity']
 const utf8 = (s: string) => new TextEncoder().encode(s)
 
 /** Builtins the ledger binding enables, at the versions Chronolog's runtime manifest pins. */
@@ -52,29 +43,10 @@ export const LEDGER_BUILTINS: Readonly<Record<string, string>> = Object.freeze(O
     return [name, version]
   })))
 
-/** Content every replica's CAS must hold before it folds the ledger domain (`loadLedgerContent` in Node; a page ships both files). */
+/** Content every replica's CAS must hold before it folds the ledger domain (`loadLedgerContent` in Node; a page ships it). */
 export interface LedgerContent {
   readonly program: Uint8Array
   readonly interpreter: Uint8Array
-}
-
-export interface LedgerLogOptions {
-  readonly creator: LogIdentity
-  readonly createdAtMs: number
-  /** Who makes every domain final that names no `finality` of its own: owners or a committee, a notary as one option. */
-  readonly finality: SettlementPolicy
-  readonly domain?: string
-  /** Who makes the ledger domain final when it is not `finality`. */
-  readonly ledgerFinality?: SettlementPolicy
-  /** Most fuel one ledger fact may spend (default `LEDGER_FACT_FUEL`). */
-  readonly factFuel?: number
-  /** More domains of the same page log, such as an authored-order document domain. */
-  readonly domains?: readonly DomainOptions[]
-  readonly initialAuthority?: readonly AuthorityAssertion[]
-  /** What the page grants from its start besides the creator's ownership (default: nothing, by invitation only). */
-  readonly grants?: Parameters<typeof buildLogGenesis>[0]['grants']
-  /** Seal the interpreter entry and the ledger domain's `uses` at genesis (default true). */
-  readonly seal?: boolean
 }
 
 /** The ledger's domain when none is named. */
@@ -104,26 +76,6 @@ export function ledgerRegistration(domain: string, options: { readonly ref?: str
       { relation: 'seal' as const, action: `registry:${CRL_REGISTRY_NAME}` as const, resource: 'authority' },
       { relation: 'seal' as const, action: 'uses' as const, resource: domain }] : []),
   ]
-}
-
-/** A page log with one authored-order ledger domain holding the `ledger` and `effects` topics, and `domains`. */
-export function createLedgerLog(options: LedgerLogOptions) {
-  const domain = options.domain ?? LEDGER_DOMAIN
-  return buildLogGenesis({ creator: options.creator, createdAtMs: options.createdAtMs, finality: options.finality,
-    grants: options.grants ?? [],
-    domains: [{ domain, topics: ['ledger', 'effects'], isDefaultDomain: true, factFuel: options.factFuel ?? LEDGER_FACT_FUEL,
-      ...(options.ledgerFinality !== undefined ? { finality: options.ledgerFinality } : {}) },
-    ...(options.domains ?? []).map(d => ({ ...d, isDefaultDomain: false }))],
-    initialAuthority: [...ledgerRegistration(domain, { seal: options.seal ?? true }), ...(options.initialAuthority ?? [])] })
-}
-
-export interface LedgerSessionOptions {
-  readonly genesis: DomainLogGenesis
-  readonly identity: LogIdentity
-  readonly now?: () => number
-  readonly domain?: string
-  /** Default: `loadLedgerContent()`, which only Node has. */
-  readonly content?: LedgerContent
 }
 
 /** The ledger an intent is for, and the authority cut it names. */
@@ -162,10 +114,10 @@ export interface SubmitResult {
   readonly effects: readonly string[]
 }
 
-type Part = { readonly topic: string; readonly command: string; readonly input: unknown }
-type Write = { readonly commandId: string; readonly authorTimeMs?: number }
+export type Part = { readonly topic: string; readonly command: string; readonly input: unknown }
+export type Write = { readonly commandId: string; readonly authorTimeMs?: number }
 /** The replica a ledger runs on, and the only two things its kinds do differently. */
-interface LedgerHost {
+export interface LedgerHost {
   readonly session: LogSession
   readonly genesis: DomainLogGenesis
   readonly cas: ContentAddressedStore
@@ -174,18 +126,6 @@ interface LedgerHost {
   /** Author the parts as one fact and return its id once it is folded here, provisionally. */
   write(parts: readonly [Part, ...Part[]], write: Write): Promise<string>
 }
-
-/** A replica this process holds itself; its peers get the fact when someone reconciles. */
-const hostless = (session: LogSession, genesis: DomainLogGenesis, cas: ContentAddressedStore, domain: string): LedgerHost => ({
-  session, genesis, cas,
-  async preview(part, write) {
-    const { outcomes, topicStates } = await session.simulateCommand({ domain, parts: [part], ...write } as never)
-    return outcomes[0]?.status === 'accepted' ? topicStates[part.topic] : null
-  },
-  async write([first, ...more], write) {
-    return (await session.authorCommand({ domain, ...first, ...write, ...(more.length ? { more } : {}) })).factId
-  },
-})
 
 /** An app's session: its outbox keeps the write on the device and syncs it with the page's log service and peers. */
 const onPage = (app: LogApplicationSession): LedgerHost => ({
@@ -277,27 +217,17 @@ export class LedgerSession {
   }
 
   /**
-   * Open a replica. Its CAS is seeded with the program, interpreter and effects program: the peer
-   * fact protocol carries no CAS content.
-   * TODO(upstream: peer CAS fetch over the fact protocol; then fetch declared content from peers).
-   */
-  static async open(options: LedgerSessionOptions): Promise<LedgerSession> {
-    const domain = options.domain ?? LEDGER_DOMAIN
-    const cas = new ContentAddressedStore({ store: new MemoryBytesStore() })
-    const sandbox = new QuickJsSandbox({ builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }) })
-    const session = new LogSession({ logId: options.genesis.logId, genesis: options.genesis, identity: options.identity,
-      domains: options.genesis.domains, modules: { cas, sandbox }, ...(options.now !== undefined ? { now: options.now } : {}) })
-    return new LedgerSession(hostless(session, options.genesis, cas, domain), domain, await putContent(cas, options.content ?? await loadLedgerContent()))
-  }
-
-  /**
    * The ledger of an app's page. The page's log reserves a domain for it (`ledgerPageTopics`); an
    * owner then registers the interpreter and binds the ledger once (`register`, `bind`). Every
    * device needs the content: it is what its replica checks the binding against.
    */
-  static async on(app: LogApplicationSession, options: { readonly domain?: string; readonly content?: LedgerContent } = {}): Promise<LedgerSession> {
-    const content = options.content ?? await loadLedgerContent()
-    return new LedgerSession(onPage(app), options.domain ?? LEDGER_DOMAIN, await putContent(app.cas, content))
+  static on(app: LogApplicationSession, options: { readonly content: LedgerContent; readonly domain?: string }): Promise<LedgerSession> {
+    return LedgerSession.over(onPage(app), options)
+  }
+
+  /** The ledger of any replica; `openLedger` makes the ones this process holds itself. */
+  static async over(host: LedgerHost, options: { readonly content: LedgerContent; readonly domain?: string }): Promise<LedgerSession> {
+    return new LedgerSession(host, options.domain ?? LEDGER_DOMAIN, await putContent(host.cas, options.content))
   }
 
   /**
@@ -485,51 +415,6 @@ export class LedgerSession {
     return await this.session.exportCheckpoint(this.domain)
   }
 }
-
-/**
- * Start a fresh replica of the ledger domain from `source`'s checkpoint instead of its history:
- * `source` exports the domain's final fold (`exportCheckpoint`), `signer` (an owner or admin of the
- * log) signs the claim over its root (`signCheckpointClaim`), and the bundle (`encodeCheckpointBundle`)
- * goes to the new replica peer to peer, with the authority domain's facts and anchors it checks the
- * claim against. The new replica verifies the claim and the signer's role at the cut and installs
- * the base (`installCheckpoints`); later facts reach it by `reconcilePeerSessions` as usual.
- *
- * A public checkpoint names the content its state references (the ledger tables, the effects
- * program's SQLite pages) by root, for a reader to fetch from a host or a linked peer when it reads
- * it. Replicas here have neither, so the closure comes along once the claim is accepted, every node
- * checked against its hash.
- */
-export async function installLedgerCheckpoint(source: LedgerSession, target: LedgerSession,
-    signer: { readonly publicKey: Uint8Array; readonly signingSeed: Uint8Array }) {
-  const bundle = await source.exportCheckpoint()
-  if (!bundle) throw new Error('CHECKPOINT_NOT_FINAL')
-  const claim = signCheckpointClaim(signer, { logId: source.session.logId, domain: source.domain,
-    throughMs: bundle.header.throughMs, stateRoot: bundle.stateRoot })
-  const bytes = encodeCheckpointBundle(bundle)
-  const authority = source.session.heldFacts('authority')
-  if (!authority) throw new Error('CHECKPOINT_AUTHORITY_HISTORY_MISSING')
-  await target.session.ingestPeerFacts('authority', authority)
-  await target.session.ingestPeerAnchors('authority', source.session.anchorStatements('authority'))
-  // The target follows the domain only as the authority domain it just received registers it
-  target.requireRegistered()
-  target.requireRegistered(claim.throughMs)
-  const result = await target.session.installCheckpoints([{ checkpoint: { throughMs: claim.throughMs, stateRoot: claim.stateRoot, claim }, bundle: bytes }])
-  if (result.installed.includes(source.domain)) await copyContent(source.cas, target.cas, bundle.externalPublicRoots)
-  return { ...result, claim, bundle: bytes }
-}
-
-/**
- * Copy the public CAS nodes reachable from `roots`; `putManyVerified` refuses a node that is not its
- * hash. `collectSubgraph` leaves out what it lacks or what passes its bounds, so completeness is checked here.
- */
-async function copyContent(from: ContentAddressedStore, to: ContentAddressedStore, roots: readonly string[]) {
-  const nodes = await from.collectSubgraph(roots, { allowedPartition: 'public', maxNodes: CONTENT_MAX_NODES, maxBytes: CONTENT_MAX_BYTES })
-  const held = new Set(nodes.map(n => n.hash))
-  if (![...roots, ...nodes.flatMap(n => decodeCasNode(n.bytes).links)].every(h => held.has(h))) throw new Error('CHECKPOINT_CONTENT_INCOMPLETE')
-  await to.putManyVerified(nodes)
-}
-const CONTENT_MAX_NODES = 1 << 20
-const CONTENT_MAX_BYTES = 256 << 20
 
 async function putContent(cas: ContentAddressedStore, content: LedgerContent) {
   const program = await cas.put(content.program, [], 'public'), interpreter = await cas.put(content.interpreter, [], 'public')

@@ -4,7 +4,8 @@ import { fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { capture, deposit, ESCROW_REF, freshOutput, hold, keySigner, pay, placeHold, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
 import { capability, owned, purchase } from '@chronolog-ledger/kit/testing'
 import { genesisState, type LedgerGenesis, type LedgerStateJson } from '@chronolog-ledger/ledger-program'
-import { createLedgerLog, LEDGER_BUILTINS, LEDGER_DOMAIN, LedgerSession, transitionPayload } from './ledger-session.js'
+import { LEDGER_BUILTINS, LEDGER_DOMAIN, transitionPayload, type LedgerSession } from './ledger-session.js'
+import { createLedgerLog, openLedger } from './replica.js'
 import { applicationEffectId, isVerifiedEffectRelease } from '@chronolog/peer-session/effects'
 
 const SLACK = 1_000
@@ -17,8 +18,8 @@ async function setup(predicates: 'reference' | 'wasm' = 'wasm') {
   const { genesis, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t,
     finality: { signers: { roles: ['owner', 'admin'] }, slackMs: SLACK, intervalMs: 0 },
     initialAuthority: admitAs(peer.publicKeyHex, 'admin') })
-  const a = await LedgerSession.open({ genesis, identity: owner, now: () => clock.t })
-  const b = await LedgerSession.open({ genesis, identity: peer, now: () => clock.t })
+  const a = await openLedger({ genesis, identity: owner, now: () => clock.t })
+  const b = await openLedger({ genesis, identity: peer, now: () => clock.t })
   await a.session.ingestPeerFacts('authority', facts)
   // One key per person: the log identity signs facts and intents
   const buyer = keySigner(owner), seller = keySigner(peer)
@@ -167,7 +168,7 @@ describe('a ledger someone else bound', () => {
     const clock = { t: 100 }, owner = createLogIdentity(), peer = createLogIdentity()
     const { genesis: log, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t, finality: { signers: { roles: ['owner'] }, slackMs: SLACK, intervalMs: 0 },
       initialAuthority: admitAs(peer.publicKeyHex, 'writer') })
-    const a = await LedgerSession.open({ genesis: log, identity: owner, now: () => clock.t }), b = await LedgerSession.open({ genesis: log, identity: peer, now: () => clock.t })
+    const a = await openLedger({ genesis: log, identity: owner, now: () => clock.t }), b = await openLedger({ genesis: log, identity: peer, now: () => clock.t })
     await a.session.ingestPeerFacts('authority', facts)
     const { genesis } = purchase({ logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }, keySigner(owner), keySigner(peer), { coins: 2 })
     const state = genesisState(genesis)
