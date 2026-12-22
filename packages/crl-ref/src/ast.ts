@@ -43,7 +43,7 @@ export const OwnershipView = variantTy({
   SharedByPredicate: recordTy({ domainIdHash: Bytes32Ty, paramsDigest: Bytes32Ty, predicateRef: Bytes32Ty }),
 })
 export const ProposedIdentityView = variantTy({ Fresh: UnitTy, Successor: U64Ty })
-export const TargetView = variantTy({ Input: U64Ty, OutputInit: U64Ty, ResourceDelta: U64Ty, Withdrawal: U64Ty })
+export const TargetView = variantTy({ Grant: U64Ty, Input: U64Ty, OutputInit: U64Ty, ResourceDelta: U64Ty, Revocation: U64Ty, Withdrawal: U64Ty })
 export const ProvenanceView = recordTy({ createdTxId: Bytes32Ty, originDomainIdHash: Bytes32Ty, originLogId: Bytes32Ty })
 const objectFields = {
   datumBytes: bytesTy(MAX_DATUM_BYTES), datumHash: Bytes32Ty, hasCapability: Bool, objectId: Bytes32Ty,

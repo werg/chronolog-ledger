@@ -58,7 +58,7 @@ def startGrant (s : LedgerState) (o : VersionedObject) : Result Grants :=
     checkCapabilityShape c
     require (c.lineage = []) "object:invalid_genesis"
     let revoker ← rootRevoker s.definition? c.spec
-    .ok (put s.grants o.ref.objectId (issued c (some revoker)))
+    .ok (put s.grants o.ref.objectId (issued c revoker))
 
 def startObject (s : LedgerState) (o : VersionedObject) : Result LedgerState := do
   require (o.domainId = s.domainId ∧ s.object? o.ref.objectId = none ∧ o.ref.version = 0 ∧

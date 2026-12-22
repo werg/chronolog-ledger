@@ -207,7 +207,7 @@ Expr ::=
       -- bytesE : Bytes(N) -> Option(targetTy) (Strict Ledger CBOR decode + canonical round-trip check)
 
   -- Read-Only TransitionContext Inspection
-  | CtxTarget                                         -- -> TargetView (Input | OutputInit | ResourceDelta | Withdrawal)
+  | CtxTarget                                         -- -> TargetView (Grant | Input | OutputInit | ResourceDelta | Revocation | Withdrawal)
   | CtxRedeemer                                       -- -> program.redeemerTy (from TransitionContext.redeemerVal)
   | CtxInputs                                         -- -> Vec(ObjectView, 32)
   | CtxRefInputs                                      -- -> Vec(ObjectView, 32)
@@ -270,9 +270,11 @@ type ProposedIdentityView = Variant {
 
 -- Exact invocation target matching Spec 03 §2.2 RequiredPredicates (UTF-8 sorted tags)
 type TargetView = Variant {
+  Grant         : U64,      -- proposedOutputs[idx], a capability granted in the name of a guarded object
   Input         : U64,      -- consumedInputs[idx] (consume mode)
   OutputInit    : U64,      -- proposedOutputs[idx] (init mode)
   ResourceDelta : U64,      -- resourceDeltas[idx] (mint/burn policy mode)
+  Revocation    : U64,      -- revocations[idx], in the name of a guarded object
   Withdrawal    : U64,      -- withdrawals[idx], from the account of a guarded object
 }
 
@@ -369,6 +371,7 @@ The kernel builds the context (`predicateContext`, `packages/ledger-program/src/
 2. **`TargetView.OutputInit(outIdx)` (output-initialization mode):** the materialized `outputs[outIdx].datum`. Invoked whenever `proposedOutputs[outIdx].ownership` is `sharedByPredicate`, or `ownedByPredicate` with `checkOnInit === true` (Spec 03 §2.2). There is no consumed self object; the predicate inspects `CtxTarget` and `VecGet(CtxOutputs, outIdx)` to verify the new object's guard, resources, `hasCapability` and creation authorization (for example the escrow's `Lock`, §6).
 3. **`TargetView.ResourceDelta(deltaIdx)` (issuance/burn policy mode):** always `encodeLedgerCbor(UnitTy value)`; a policy program must declare `datumTy = UnitTy`. Invoked when the delta's `ResourceDescriptor.policyPredicateRef !== null`.
 4. **`TargetView.Withdrawal(idx)` (account mode):** the datum of the object whose account pays, whether the transition reads or consumes it. `CtxAccounts` begins with the withdrawals in the same order, so `VecGet(CtxAccounts, idx)` is the account it judges. Invoked once for each withdrawal from the account of a guarded object (Spec 03 §1.3).
+5. **`TargetView.Grant(outIdx)` and `TargetView.Revocation(idx)`:** the datum of the guarded object in whose name the capability is granted or revoked (Spec 03 §2.2).
 
 `CtxRefInputs` is the objects among the read-only references, for every predicate alike. `CtxStatements` and `CtxActs` hold only what the kernel has verified, so a predicate never checks a signature. `CtxHasCap` reads the roles in the binding config. A module decides what a statement type or a scope means; the kernel gives them no meaning. `CtxProgramRef` lets a program recognise its own guard on another object.
 

@@ -1,9 +1,9 @@
 import {
-  encodeCapability, encodeLedgerCbor, equalBytes, MAX_DELEGATION_DEPTH, MAX_SCOPE_BYTES, quantity, toHex, utf8,
-  type Capability, type CapabilitySpec, type GrantRecord, type IntentBody, type ResourceDescriptor, type PredicateTarget, type VersionedObject,
+  encodeCapability, encodeLedgerCbor, equalBytes, MAX_DELEGATION_DEPTH, MAX_SCOPE_BYTES, objectPrincipal, quantity, toHex, utf8,
+  type Capability, type CapabilitySpec, type GrantRecord, type IntentBody, type ResourceDescriptor, type PredicateTarget, type ProposedObject, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { MAX_TX_ACTS } from '@chronolog-ledger/crl-ref'
-import { isGuarded, type Touched } from './accounts.js'
+import { isGuarded, type ObjectOf, type Touched } from './accounts.js'
 import type { Definitions } from './conservation.js'
 import { contains, requireRule, sameRef, strictlySorted, sum } from './rules.js'
 
@@ -26,11 +26,11 @@ export class Grants {
     requireRule(g, 'capability:not_found')
     return g
   }
-  revoke(id: Uint8Array, signers: readonly Uint8Array[]): void {
+  /** `may` holds for the signers, and for the guarded objects whose predicates will be asked (`revokingObject`). */
+  revoke(id: Uint8Array, may: (principal: Uint8Array) => boolean): void {
     const g = this.record(id)
     requireRule(!g.revoked, 'capability:revoked')
-    requireRule([id, ...g.lineage].some(x => { const { revoker } = this.record(x); return revoker !== null && contains(signers, revoker) }),
-      'capability:revoker_unsigned')
+    requireRule([id, ...g.lineage].some(x => may(this.record(x).revoker)), 'capability:revoker_unsigned')
     this.changed.set(toHex(id), { ...g, revoked: true })
   }
   requireLive(o: Holder): void {
@@ -53,9 +53,25 @@ export class Grants {
       this.changed.set(id, { ...g, used, period: now, usedInPeriod })
     }
   }
-  issue(id: Uint8Array, c: Capability, revoker: Uint8Array | null): void {
+  issue(id: Uint8Array, c: Capability, revoker: Uint8Array): void {
     this.changed.set(toHex(id), { limits: c.limits, lineage: c.lineage, revoker, revoked: false, used: 0n, period: 0n, usedInPeriod: 0n })
   }
+}
+
+/**
+ * The object whose predicate answers for revoking `id`: the nearest that granted or passed on it or an
+ * ancestor. None when a signer may revoke it.
+ */
+export function revokingObject(table: { get(id: string): GrantRecord | undefined }, id: Uint8Array, signers: readonly Uint8Array[], objectOf: ObjectOf): VersionedObject | null {
+  const revokers = [id, ...table.get(toHex(id))?.lineage ?? []].flatMap(x => table.get(toHex(x))?.revoker ?? [])
+  if (revokers.some(r => contains(signers, r))) return null
+  for (const r of revokers) { const o = objectOf(r); if (o) return o }
+  return null
+}
+/** The object in whose name an output's capability is granted: a new root allowance or power to act, by its grantor's accounts. */
+export function grantingObject(o: ProposedObject, objectOf: ObjectOf): VersionedObject | null {
+  const c = o.capability
+  return c && o.identity.kind === 'fresh' && !c.lineage.length && 'grantor' in c.spec ? objectOf(c.spec.grantor) : null
 }
 
 const MAX_NAMED = 16
@@ -78,13 +94,14 @@ export function checkCapabilityShape(c: Capability): void {
  * Stage 3: every withdrawal has its account owner's signature, a named use of a SpendCap, or, from a
  * guarded object's account, that object read or consumed, so its predicate judges it (stage 5). Every
  * input is spent by its owner's signature, its predicate (stage 5) or named uses of
- * SpendCaps; every mint and burn names its capability. Revokes, charges `grants` and returns the
+ * SpendCaps; every mint and burn names its capability. A guarded object revokes as a signer does, and
+ * its predicate judges that too. Revokes, charges `grants` and returns the
  * acts predicates see. A capability is held by a signer who owns it, or by the predicate that guards
  * it when the transition consumes it.
  */
 export function authorize(b: IntentBody, inputs: readonly VersionedObject[], refs: readonly VersionedObject[],
-  outputs: readonly VersionedObject[], definitions: Definitions, accounts: readonly Touched[], grants: Grants, effectiveTimeMs: bigint): Act[] {
-  for (const id of b.revocations) grants.revoke(id, b.requiredSigners)
+  outputs: readonly VersionedObject[], definitions: Definitions, accounts: readonly Touched[], objectOf: ObjectOf, grants: Grants, effectiveTimeMs: bigint): Act[] {
+  for (const id of b.revocations) grants.revoke(id, who => contains(b.requiredSigners, who) || objectOf(who) !== null)
   const acts: Act[] = []
   const signs = (id: Uint8Array) => contains(b.requiredSigners, id)
   const find = (ref: { objectId: Uint8Array; version: bigint }) => {
@@ -121,7 +138,8 @@ export function authorize(b: IntentBody, inputs: readonly VersionedObject[], ref
     } else {
       const { target } = use
       const id = target.kind === 'input' ? inputs[target.index]?.objectId : target.kind === 'output' ? outputs[target.index]?.objectId
-        : target.kind === 'withdrawal' ? (target.index < b.withdrawals.length ? accounts[target.index]!.object?.objectId : undefined) : null
+        : target.kind === 'withdrawal' ? (target.index < b.withdrawals.length ? accounts[target.index]!.object?.objectId : undefined)
+        : target.kind === 'resourceDelta' ? null : undefined
       requireRule(id !== undefined && (target.kind !== 'resourceDelta' || target.index < b.resourceDeltas.length) && acts.length < MAX_TX_ACTS,
         'intent:malformed_inputs')
       requireRule(s.kind === 'ActCap' && (!s.targetObjectId || (id !== null && equalBytes(s.targetObjectId, id))), 'capability:scope_violation')
@@ -193,12 +211,12 @@ export function rootRevoker(s: CapabilitySpec, definition: (id: Uint8Array) => R
 
 /**
  * Stage 4's capability half. An output carries a capability only as the unchanged successor of a
- * consumed one, as a root its grantor signs (or, for minting and burning, in the defining transition
- * of its resources), or as a narrower child of one its holder names here. A child's limits are its
+ * consumed one, as a root its grantor signs or, when that is a guarded object read or consumed here,
+ * its predicate judges (for minting and burning, in the defining transition of the resources), or as a narrower child of one its holder names here. A child's limits are its
  * own: its uses count against its ancestors' too. Records every capability issued.
  */
 export function checkCapabilityOutputs(b: IntentBody, inputs: readonly VersionedObject[], refs: readonly VersionedObject[],
-  outputs: readonly VersionedObject[], grants: Grants, effectiveTimeMs: bigint): void {
+  outputs: readonly VersionedObject[], objectOf: ObjectOf, grants: Grants, effectiveTimeMs: bigint): void {
   b.proposedOutputs.forEach((out, i) => {
     const c = out.capability
     if (!c) return
@@ -207,7 +225,7 @@ export function checkCapabilityOutputs(b: IntentBody, inputs: readonly Versioned
       requireRule(p && equalBytes(encodeLedgerCbor(encodeCapability(c)), encodeLedgerCbor(encodeCapability(p))), 'capability:successor_mismatch')
     } else if (c.lineage.length === 0) {
       const revoker = rootRevoker(c.spec, id => b.definitions.find(d => equalBytes(d.resourceId, id)))
-      requireRule(contains(b.requiredSigners, revoker), 'capability:grantor_unsigned')
+      requireRule(contains(b.requiredSigners, revoker) || grantingObject(out, objectOf), 'capability:grantor_unsigned')
       grants.issue(outputs[i]!.objectId, c, revoker)
     } else {
       const parent = [...inputs, ...refs].find(o => equalBytes(o.objectId, c.lineage[c.lineage.length - 1]!)) as Holder | undefined
@@ -216,7 +234,8 @@ export function checkCapabilityOutputs(b: IntentBody, inputs: readonly Versioned
       requireUsable(parent, b, inputs, grants, effectiveTimeMs)
       requireRule(sameIds(c.lineage, [...p.lineage, parent.objectId]) && c.delegationDepth < p.delegationDepth && narrows(c.spec, p.spec) && within(c, p),
         'capability:not_attenuated')
-      grants.issue(outputs[i]!.objectId, c, parent.ownership.kind === 'ownedByPrincipal' ? parent.ownership.principalId : null)
+      // A guarded object passes on under the principal of its accounts, and can revoke by it
+      grants.issue(outputs[i]!.objectId, c, parent.ownership.kind === 'ownedByPrincipal' ? parent.ownership.principalId : objectPrincipal(parent.objectId))
     }
   })
 }

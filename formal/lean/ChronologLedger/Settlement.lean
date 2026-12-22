@@ -61,7 +61,7 @@ def Judged (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Acc
 /-- Every predicate a transition must satisfy ran and accepted. -/
 theorem required_judged {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (h : transition c s tx = .accepted a) {target : PredicateTarget} {ref : Digest32}
-    (required : (target, ref) ∈ requiredPredicates tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published)) :
+    (required : (target, ref) ∈ requiredPredicates s.grants tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published)) :
     Judged c s tx a target ref := by
   have st := accepted_stages h
   have targets := st.redeemersOk
@@ -114,15 +114,15 @@ theorem effects_exact {c : BatchContext} {s : LedgerState} {tx : TransitionInten
   intro t
   have st := accepted_stages h
   rw [(runPredicates_ok st.runOk).1]
-  have parts : requiredPredicates tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published) =
+  have parts : requiredPredicates s.grants tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published) =
       (guardedInputs a.authorized.loaded.inputs).map (fun g => (PredicateTarget.input g.1.2, g.2)) ++
-      (otherPredicates tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published)) := by
+      (otherPredicates s.grants tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published)) := by
     simp only [requiredPredicates, guardedInputs, List.map_filterMap, Option.map_map, Function.comp_def]
-  have others : ∀ rs : List TargetedRedeemer, ((otherPredicates tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published)).zip rs).flatMap
+  have others : ∀ rs : List TargetedRedeemer, ((otherPredicates s.grants tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published)).zip rs).flatMap
       (fun q => effectOf (checkedView c s tx.body a.prepared a.statements a.authorized) q.1.1 q.1.2 q.2.redeemer) = [] := by
     refine fun rs => flatMap_zip_none fun p hp i => ?_
     simp only [otherPredicates, List.mem_append, List.mem_filterMap] at hp
-    rcases hp with ⟨_, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, e⟩ <;>
+    rcases hp with ⟨_, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, e⟩ <;>
     · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp e
       simp
   rw [parts, zip_append_take, List.flatMap_append, others, List.append_nil, List.zip_map_left, List.flatMap_map,

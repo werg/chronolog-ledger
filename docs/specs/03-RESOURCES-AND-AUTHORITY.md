@@ -204,7 +204,7 @@ interface Capability {
   lineage: Bytes32[]                  // its ancestors' ids, the root first, the parent last
 }
 interface GrantRecord {               // table `grants`, by the capability's object id
-  limits; lineage; revoker: Bytes32 | null; revoked: boolean
+  limits; lineage; revoker: Bytes32; revoked: boolean
   used: U256; period: U64; usedInPeriod: U256
 }
 ```
@@ -232,10 +232,10 @@ A unit counts as 1. A `spend` use counts all the input holds of the resource, ch
 **Issue.** An output carries a capability only as one of these:
 
 * **A successor** of the input that carries it, unchanged (`capability:successor_mismatch`). This is how a capability changes hands.
-* **A root**, with an empty `lineage`: a `SpendCap` or `ActCap` when its grantor signs; a `MintCap` or `BurnCap` in the transition that defines all its resources, which share one issuer and are not `fixed` (`capability:grantor_unsigned`, `capability:not_issuable`). The genesis may hold roots too.
+* **A root**, with an empty `lineage`: a `SpendCap` or `ActCap` when its grantor signs or, if that is the principal of a guarded object's accounts, when the transition reads or consumes the object and its predicate accepts the grant (§2.2); a `MintCap` or `BurnCap` in the transition that defines all its resources, which share one issuer and are not `fixed` (`capability:grantor_unsigned`, `capability:not_issuable`). The genesis may hold roots too.
 * **A child** of a capability its holder names here and could use now, with `delegationDepth` smaller than the parent's (`capability:not_attenuated`). Its resources, recipients, target, digest and time bounds are no wider, and its `lineage` is the parent's followed by the parent's id. It may state any limits, since its uses count against the parent's too.
 
-**Revocation.** `IntentBody.revocations` lists capability ids. A signer must be the `revoker` of the id or of one of its ancestors (`capability:revoker_unsigned`): the grantor, the issuer, or the holder who delegated it (nobody, when a predicate held the parent). It takes effect before any use in the same transition, is permanent, and covers everything below the id.
+**Revocation.** `IntentBody.revocations` lists capability ids. A signer must be the `revoker` of the id or of one of its ancestors (`capability:revoker_unsigned`): the grantor, the issuer, or the holder who delegated it. A guarded object, as grantor or as holder of the parent, has the principal of its accounts there: it revokes when the transition reads or consumes it and its predicate accepts the revocation. It takes effect before any use in the same transition, is permanent, and covers everything below the id.
 
 ---
 
@@ -266,7 +266,7 @@ type ReadOnlyRef =
   | { kind: 'import'; importId: Bytes32; target: PredicateTarget } // Spec 06 §1.4
   | { kind: 'statement'; digest: Bytes32 }                        // below
 
-type PredicateTarget = { kind: 'input' | 'output' | 'resourceDelta' | 'withdrawal'; index: number }
+type PredicateTarget = { kind: 'input' | 'output' | 'resourceDelta' | 'withdrawal' | 'grant' | 'revocation'; index: number }
 
 interface ProposedObject {
   identity: { kind: 'fresh' } | { kind: 'successor'; inputIndex: number } | { kind: 'account' }   // §1.3
@@ -348,6 +348,10 @@ The kernel derives the list from state, outputs and definitions alone, in this o
 2. **Outputs** guarded by `sharedByPredicate`, or by `ownedByPredicate` with `checkOnInit`.
 3. **Resource deltas** whose resource has a `policyPredicateRef`.
 4. **Withdrawals** from an account of an object. The predicate is the object's, and so is the datum.
+5. **Grants**: fresh outputs with a root `SpendCap` or `ActCap` whose grantor is the principal of an object's accounts. The index is the output's.
+6. **Revocations** that no signer may make, by the nearest object in the line that may. The index is that in `revocations`.
+
+The last three are done in the name of a guarded object the transition reads or consumes. Its predicate is asked about each on its own, whatever else the transition does with the object: whoever may close a vault, or take what a contract owes them, cannot add an allowance over the rest. A predicate that does not know a target refuses it, as every kit module does. The view shows that an output carries a capability, not which; a module that grants should ask people who agree to the whole transition (`signedBy`, or a statement over the plan).
 
 `redeemersByTarget` must match that list position by position.
 
@@ -609,6 +613,8 @@ Lean 4.36, no Mathlib. The model is the kernel's five stages with the TypeScript
 | T3.1, every required signer signed, under a key not revoked | `signers_signed` (`Authorization.lean`) | proved |
 | T3.1, the owner of each owned input signs, or let every resource in it go through a `SpendCap` they granted | `owners_authorize` (`Authorization.lean`) | proved |
 | T3.1, the owner of each account withdrawn from signs, or is an object whose predicate accepted that withdrawal, or a `SpendCap` they granted covers exactly that withdrawal | `withdrawals_authorize` (`Authorization.lean`) | proved |
+| A new root allowance or power to act was signed for by its grantor, or accepted by the predicate of the object it is over; a revocation by one of those who granted or handed on the capability or an ancestor | `grants_by_leave`, `revocations_by_leave` (`Authorization.lean`) | proved |
+| After any run, an allowance over anyone's belongings permits no more than one the ledger started with or one granted by such leave | `allowances_by_leave` (`Authorization.lean`) | proved |
 | What an object gives up from its accounts is charged to nobody's capability | `object_draw_uncharged` (`Authorization.lean`) | proved |
 | T3.1, a balance falls only through such a withdrawal | `balance_falls_by_leave` (`Authorization.lean`) | proved |
 | A withdrawal is covered by the balance from before the transition, whatever the transition pays in | `withdrawals_covered` (`Authorization.lean`) | proved |

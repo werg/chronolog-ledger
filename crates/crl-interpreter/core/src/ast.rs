@@ -244,9 +244,11 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 19] {
     );
     let target = Variant(
         vec![
+            ("Grant", U64),
             ("Input", U64),
             ("OutputInit", U64),
             ("ResourceDelta", U64),
+            ("Revocation", U64),
             ("Withdrawal", U64),
         ]
         .into(),

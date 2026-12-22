@@ -282,13 +282,13 @@ theorem escrow_accepts {ctx : TransitionContext} {i : Nat} {pairs : List (Versio
   open Build EscrowProgram in
   have h : Res ctx escrowRedeemerTy [escrowRedeemerTy, escrowDatumTy] [ctx.redeemerVal, ctx.targetDatumVal]
       (.matchVariant (.var 0) [
-        .matchVariant .ctxTarget [.reject 1001, lock (bound 0) (bound 3) 4, .reject 1001, .reject 1001],
-        .matchVariant .ctxTarget [refund (bound 0) (bound 3) 4, .reject 1001, .reject 1001, .reject 1001],
-        .matchVariant .ctxTarget [release (bound 0) (bound 3) 4, .reject 1001, .reject 1001, .reject 1001]]) τ (.done .accept) := h
+        .matchVariant .ctxTarget [.reject 1001, .reject 1001, lock (bound 0) (bound 3) 4, .reject 1001, .reject 1001, .reject 1001],
+        .matchVariant .ctxTarget [.reject 1001, refund (bound 0) (bound 3) 4, .reject 1001, .reject 1001, .reject 1001, .reject 1001],
+        .matchVariant .ctxTarget [.reject 1001, release (bound 0) (bound 3) 4, .reject 1001, .reject 1001, .reject 1001, .reject 1001]]) τ (.done .accept) := h
   -- the arm that ran, and in it the arm for a consumed input
   have onInput : ∀ {t σ y} {arms : List Expr}, Res ctx escrowRedeemerTy [t, escrowRedeemerTy, escrowDatumTy]
       [y, ctx.redeemerVal, ctx.targetDatumVal] (.matchVariant .ctxTarget arms) σ (.done .accept) →
-      ∃ b υ, arms[0]? = some b ∧ Res ctx escrowRedeemerTy [.u64, t, escrowRedeemerTy, escrowDatumTy]
+      ∃ b υ, arms[1]? = some b ∧ Res ctx escrowRedeemerTy [.u64, t, escrowRedeemerTy, escrowDatumTy]
         [.uint i, y, ctx.redeemerVal, ctx.targetDatumVal] b υ (.done .accept) := by
     intro t σ y arms h
     obtain ⟨cs, k, tag, u, b, z, υ, hs, hk, hb, run⟩ := inv_matchVariant doneNe h
@@ -298,11 +298,8 @@ theorem escrow_accepts {ctx : TransitionContext} {i : Nat} {pairs : List (Versio
     obtain ⟨rfl, rfl⟩ := v
     cases ty
     match k, hk with
-    | 0, hk => cases hk; exact ⟨b, υ, hb, run⟩
-    | 1, hk => simp at hk
-    | 2, hk => simp at hk
-    | 3, hk => simp at hk
-    | k+4, hk => simp at hk
+    | 1, hk => cases hk; exact ⟨b, υ, hb, run⟩
+    | 0, hk | 2, hk | 3, hk | 4, hk | 5, hk | k+6, hk => simp at hk
   obtain ⟨cs, k, tag, u, b, y, σ, hs, hk, hb, run⟩ := inv_matchVariant doneNe h
   obtain ⟨ty, v⟩ := inv_var hs
   simp only [List.getElem?_cons_zero, Option.some.injEq] at ty v

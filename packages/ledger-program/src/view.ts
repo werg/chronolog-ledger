@@ -26,12 +26,15 @@ export interface Checked {
   accounts: readonly Touched[]
   /** Roles the log's authority grants: `[principal, tag]`. */
   caps: TransitionContext['caps']
+  /** The guarded object in whose name output `i`'s capability is granted, and revocation `i` made. */
+  grantors: readonly (VersionedObject | null)[]
+  revokers: readonly (VersionedObject | null)[]
 }
 
 const UNIT = record({ _unit: bool(true) })
 const hashText = (s: string) => sha256(utf8(s))
 const some = (v: unknown) => v === null ? null : [1, v]
-const TARGET = { input: 'Input', output: 'OutputInit', resourceDelta: 'ResourceDelta', withdrawal: 'Withdrawal' } as const
+const TARGET = { input: 'Input', output: 'OutputInit', resourceDelta: 'ResourceDelta', withdrawal: 'Withdrawal', grant: 'Grant', revocation: 'Revocation' } as const
 const wireTarget = (t: PredicateTarget) => [TARGET[t.kind], t.index]
 const entry = (r: ResourceEntry) => ({ amount: u256ToBytes(quantity(r)), resourceId: r.resourceId, units: isUnits(r) ? r.units : [] })
 function ownership(g: OwnershipGuard): CborVal {
@@ -65,7 +68,7 @@ function rowView(row: ImportedRow): CborVal {
 /** The context one predicate invocation runs on. A datum or redeemer that is not of the program's types is refused. */
 export function predicateContext(t: Checked, target: PredicateTarget, program: Program, ref: Uint8Array, redeemer: Uint8Array): TransitionContext {
   const { body: b } = t
-  const guarded = { input: t.inputs, output: t.outputs, resourceDelta: [], withdrawal: t.accounts.map(a => a.object) }[target.kind][target.index]
+  const guarded = { input: t.inputs, output: t.outputs, resourceDelta: [], withdrawal: t.accounts.map(a => a.object), grant: t.grantors, revocation: t.revokers }[target.kind][target.index]
   const datum = guarded ? guarded.datum : encode({ _unit: true })
   const targetDatumVal = decodeDatum(program.datumTy, datum)
   requireRule(targetDatumVal, 'predicate:bad_datum')

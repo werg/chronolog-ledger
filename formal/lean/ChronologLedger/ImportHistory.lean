@@ -125,7 +125,7 @@ theorem import_judged {c : BatchContext} {s : LedgerState} {tx : TransitionInten
     ∃ ref, Judged c s tx a u.target ref := by
   have actor := ((imports_read (accepted_stages h).readOk).2.2 u hu).2.2.1
   refine ⟨actor, ?_⟩
-  have run : ∀ {ref}, (u.target, ref) ∈ requiredPredicates tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published) →
+  have run : ∀ {ref}, (u.target, ref) ∈ requiredPredicates s.grants tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published) →
       ∃ ref, Judged c s tx a u.target ref := fun r => ⟨_, required_judged h r⟩
   cases ht : u.target with
   | output i => rw [ht] at actor; simp [importActor] at actor
@@ -148,6 +148,8 @@ theorem import_judged {c : BatchContext} {s : LedgerState} {tx : TransitionInten
     simp only [requiredPredicates, otherPredicates, List.mem_append, List.mem_filterMap]
     have known : (knownTo s tx.body a.authorized.published).definition d.entry.resourceId = some x := known
     exact .inr (.inr (.inl ⟨(d, i), List.mk_mem_zipIdx_iff_getElem?.mpr hd, by simp [known, policy]⟩))
+  | grant i => rw [ht] at actor; cases actor
+  | revocation i => rw [ht] at actor; cases actor
   | withdrawal i =>
     rw [ht] at actor run
     simp only [importActor, Option.bind_eq_some_iff, Option.map_eq_some_iff] at actor
@@ -157,7 +159,7 @@ theorem import_judged {c : BatchContext} {s : LedgerState} {tx : TransitionInten
     obtain ⟨ref, guard⟩ := Option.isSome_iff_exists.mp guard.1
     refine run (ref := ref) ?_
     simp only [requiredPredicates, otherPredicates, List.mem_append, List.mem_filterMap]
-    exact .inr (.inr (.inr ⟨(w, i), List.mk_mem_zipIdx_iff_getElem?.mpr hw, by simp [ho, guard]⟩))
+    exact .inr (.inr (.inr (.inl ⟨(w, i), List.mk_mem_zipIdx_iff_getElem?.mpr hw, by simp [ho, guard]⟩)))
 
 /-- Every import a run used, oldest transition first. -/
 def importedIn (txs : List Step) : List ImportUse := txs.flatMap (·.did.authorized.imports)

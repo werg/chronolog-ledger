@@ -164,7 +164,7 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
       }
       return ran
     }
-    it.each(['syntax, bytes', 'syntax', 'signatures', 'references', 'open to programs', 'capabilities', 'conservation', 'accounts', 'allowances', 'guarded value and accounts', 'accounts of objects', 'imports', 'imports that prove nothing', 'imports, by who acts on them', 'a supply its predicate decides', 'predicates',
+    it.each(['syntax, bytes', 'syntax', 'signatures', 'references', 'open to programs', 'capabilities', 'conservation', 'accounts', 'allowances', 'guarded value and accounts', 'accounts of objects', 'granted by objects', 'handed on by an object', 'imports', 'imports that prove nothing', 'imports, by who acts on them', 'a supply its predicate decides', 'predicates',
       'escrow, settled together', 'escrow of units', 'acts'])('%s', async name => {
       const s = VECTORS.find(x => x.name === name)!
       const ran = await onPageLog(s)
@@ -201,7 +201,7 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
     console.info('escrow predicate wasm instructions:', JSON.stringify(measured))
     // Deterministic under the pinned interpreter. Chronolog charges a fuel per 10,000 instructions, so
     // a predicate takes a few hundred of the ledger domain's `factFuel`.
-    expect(measured).toEqual({ Lock: 1_927_479, Release: 1_791_719, Refund: 1_784_756 })
+    expect(measured).toEqual({ Lock: 1_949_642, Release: 1_813_959, Refund: 1_806_996 })
     for (const n of Object.values(measured)) expect(n / 10_000).toBeLessThan(LEDGER_FACT_FUEL / 1000)
   })
 })

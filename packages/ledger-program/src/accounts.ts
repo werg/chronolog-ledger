@@ -14,15 +14,19 @@ export const isGuarded = (o: Pick<VersionedObject, 'ownership'>) => o.ownership.
  * object it belongs to if the transition reads or consumes that.
  */
 export interface Touched { owner: Uint8Array; resourceId: Uint8Array; object: VersionedObject | null; balance: bigint; takenOut: bigint; paidIn: bigint }
-/** Every account the transition touches: first each withdrawal's, in order, then the others in the order outputs first pay into them. */
-export function touchedAccounts(state: LedgerState, b: IntentBody, loaded: readonly VersionedObject[]): Touched[] {
-  const rows = new Map<string, Touched>()
+/** The guarded object that has accounts under a principal, among those the transition reads or consumes. Its predicate answers for that principal. */
+export type ObjectOf = (principal: Uint8Array) => VersionedObject | null
+export function objectsByPrincipal(loaded: readonly VersionedObject[]): ObjectOf {
   let objects: Map<string, VersionedObject> | undefined
+  return principal => (objects ??= new Map(loaded.filter(isGuarded).map(o => [toHex(objectPrincipal(o.objectId)), o]))).get(toHex(principal)) ?? null
+}
+/** Every account the transition touches: first each withdrawal's, in order, then the others in the order outputs first pay into them. */
+export function touchedAccounts(state: LedgerState, b: IntentBody, objectOf: ObjectOf): Touched[] {
+  const rows = new Map<string, Touched>()
   const touch = (owner: Uint8Array, resourceId: Uint8Array, takenOut: bigint, paidIn: bigint) => {
-    objects ??= new Map(loaded.filter(isGuarded).map(o => [toHex(objectPrincipal(o.objectId)), o]))
     const key = accountKey(owner, resourceId), row = rows.get(key)
     if (row) row.paidIn += paidIn
-    else rows.set(key, { owner, resourceId, object: objects.get(toHex(owner)) ?? null, balance: state.accounts.get(key)?.balance ?? 0n, takenOut, paidIn })
+    else rows.set(key, { owner, resourceId, object: objectOf(owner), balance: state.accounts.get(key)?.balance ?? 0n, takenOut, paidIn })
   }
   for (const w of b.withdrawals) touch(w.principalId, w.resourceId, w.amount, 0n)
   for (const o of b.proposedOutputs) if (isPayment(o) && o.ownership.kind === 'ownedByPrincipal')

@@ -119,10 +119,11 @@ def refund (d i : Term) : Term := rules [
 def body : Term :=
   let d := bound 0
   let wrong := fun _ : Term => reject 1001
+  -- `TargetView`: Grant, Input, OutputInit, ResourceDelta, Revocation, Withdrawal
   cases (bound 1) [
-    fun _ => cases (const .ctxTarget) [wrong, lock d, wrong, wrong],
-    fun _ => cases (const .ctxTarget) [refund d, wrong, wrong, wrong],
-    fun _ => cases (const .ctxTarget) [release d, wrong, wrong, wrong]]
+    fun _ => cases (const .ctxTarget) [wrong, wrong, lock d, wrong, wrong, wrong],
+    fun _ => cases (const .ctxTarget) [wrong, refund d, wrong, wrong, wrong, wrong],
+    fun _ => cases (const .ctxTarget) [wrong, release d, wrong, wrong, wrong, wrong]]
 
 end EscrowProgram
 

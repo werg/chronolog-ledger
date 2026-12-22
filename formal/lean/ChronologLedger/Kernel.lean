@@ -279,6 +279,7 @@ def importActor (b : IntentBody) (l : Loaded) (definition : ResourceId → Optio
   | .resourceDelta i => b.resourceDeltas[i]?.bind fun d =>
     ((definition d.entry.resourceId).bind (·.policyPredicateRef)).map fun _ => d.entry.resourceId
   | .withdrawal i => b.withdrawals[i]?.bind fun w => (owningObject l w.principalId).map fun _ => w.principalId
+  | .grant _ | .revocation _ => none
 
 /-- An import is used up for its actor alone, so nobody can use up what is meant for someone else. -/
 def useImport (s : LedgerState) (b : IntentBody) (l : Loaded) (definition : ResourceId → Option ResourceDescriptor)
@@ -363,17 +364,21 @@ def OwnershipGuard.onInit : OwnershipGuard → Option Digest32
   | .ownedByPredicate r _ true | .sharedByPredicate _ r _ => some r
   | _ => none
 
-/-- The predicates that judge something other than a consumption: of outputs, of deltas, then of
-    withdrawals from the accounts of objects. -/
-def otherPredicates (b : IntentBody) (l : Loaded) (k : Known) : List (PredicateTarget × Digest32) :=
+/-- The predicates that judge something other than a consumption: of outputs, of deltas, then of what is
+    done in the names of objects: withdrawals from their accounts, grants and revocations. -/
+def otherPredicates (g : Grants) (b : IntentBody) (l : Loaded) (k : Known) : List (PredicateTarget × Digest32) :=
   b.proposedOutputs.zipIdx.filterMap (fun (o, i) => o.ownership.onInit.map (PredicateTarget.output i, ·)) ++
   (b.resourceDeltas.zipIdx.filterMap (fun (d, i) =>
     ((k.definition d.entry.resourceId).bind (·.policyPredicateRef)).map (PredicateTarget.resourceDelta i, ·)) ++
-  b.withdrawals.zipIdx.filterMap fun (w, i) =>
-    ((owningObject l w.principalId).bind (·.ownership.program)).map (PredicateTarget.withdrawal i, ·))
+  (b.withdrawals.zipIdx.filterMap (fun (w, i) =>
+    ((owningObject l w.principalId).bind (·.ownership.program)).map (PredicateTarget.withdrawal i, ·)) ++
+  (b.proposedOutputs.zipIdx.filterMap (fun (o, i) =>
+    ((grantingObject l o).bind (·.ownership.program)).map (PredicateTarget.grant i, ·)) ++
+  b.revocations.zipIdx.filterMap fun (id, i) =>
+    ((revokingObject g b.requiredSigners l id).bind (·.ownership.program)).map (PredicateTarget.revocation i, ·))))
 /-- The predicates a transition must satisfy, from state and outputs alone: those of its inputs, then the others. -/
-def requiredPredicates (b : IntentBody) (l : Loaded) (k : Known) : List (PredicateTarget × Digest32) :=
-  l.inputs.zipIdx.filterMap (fun (o, i) => o.ownership.program.map (PredicateTarget.input i, ·)) ++ otherPredicates b l k
+def requiredPredicates (g : Grants) (b : IntentBody) (l : Loaded) (k : Known) : List (PredicateTarget × Digest32) :=
+  l.inputs.zipIdx.filterMap (fun (o, i) => o.ownership.program.map (PredicateTarget.input i, ·)) ++ otherPredicates g b l k
 
 def checkRedeemers (required : List (PredicateTarget × Digest32)) (rs : List TargetedRedeemer) : Result Unit := do
   require (required.length ≤ rs.length) "predicate:missing_redeemer"
@@ -488,7 +493,7 @@ inductive Outcome where
 
 def checkedView (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (statements : List (Digest32 × StatementCore))
     (a : Authorized) : CheckedTx :=
-  ⟨b, p.id, c.effectiveTimeMs, a.loaded, statements, a.imports, c.sources, a.authority.acts, s.accounts, c.caps⟩
+  ⟨b, p.id, c.effectiveTimeMs, a.loaded, statements, a.imports, c.sources, a.authority.acts, s.accounts, c.caps, s.grants⟩
 
 /-- The pure six-stage transition. A refused one writes nothing. -/
 def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Outcome :=
@@ -503,7 +508,7 @@ def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Ou
         | .error e => .rejected e 4 0
         | .ok (balance, accounts, grants) =>
           let k := knownTo s b a.published
-          let required := requiredPredicates b a.loaded k
+          let required := requiredPredicates s.grants b a.loaded k
           match checkRedeemers required b.redeemersByTarget with
           | .error e => .rejected e 5 0
           | .ok () => match runPredicates (checkedView c s b p statements a) k (required.zip b.redeemersByTarget) with

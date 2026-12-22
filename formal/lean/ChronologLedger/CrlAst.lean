@@ -95,7 +95,7 @@ def ownershipTy : Ty := .variant [
   ("OwnedByPrincipal", .bytes32),
   ("SharedByPredicate", .record [("domainIdHash", .bytes32), ("paramsDigest", .bytes32), ("predicateRef", .bytes32)])]
 def identityTy : Ty := .variant [("Fresh", unitTy), ("Successor", .u64)]
-def targetTy : Ty := .variant [("Input", .u64), ("OutputInit", .u64), ("ResourceDelta", .u64), ("Withdrawal", .u64)]
+def targetTy : Ty := .variant [("Grant", .u64), ("Input", .u64), ("OutputInit", .u64), ("ResourceDelta", .u64), ("Revocation", .u64), ("Withdrawal", .u64)]
 def provenanceTy : Ty := .record [("createdTxId", .bytes32), ("originDomainIdHash", .bytes32), ("originLogId", .bytes32)]
 def objectTy : Ty := .record [
   ("datumBytes", .bytes 4096), ("datumHash", .bytes32), ("hasCapability", .bool),

@@ -8,8 +8,8 @@ import {
   decodeProgram, encodeTransitionContext, MAX_DATUM_BYTES, MAX_TX_DELTAS, MAX_TX_IMPORTS, MAX_TX_INPUTS, MAX_TX_OUTPUTS, MAX_TX_REFS,
   MAX_TX_SIGNERS, MAX_TX_STATEMENTS, MAX_TX_WITHDRAWALS, MAX_TX_ACCOUNTS, programRef, runProgram, type Program, type TransitionContext,
 } from '@chronolog-ledger/crl-ref'
-import { checkAccountShapes, isGuarded, isPayment, settleAccounts, touchedAccounts, type Touched } from './accounts.js'
-import { authorize, checkCapabilityOutputs, checkCapabilityShape, Grants } from './capabilities.js'
+import { checkAccountShapes, isGuarded, isPayment, settleAccounts, touchedAccounts, objectsByPrincipal, type Touched } from './accounts.js'
+import { authorize, checkCapabilityOutputs, checkCapabilityShape, grantingObject, Grants, revokingObject } from './capabilities.js'
 import { checkConservation, checkDescriptor } from './conservation.js'
 import { checkImport, isConfigured } from './imports.js'
 import { encode, guardCodec, refKey, Rejection, requireRule, sameRef, strictlySorted } from './rules.js'
@@ -216,8 +216,9 @@ function importActor(target: PredicateTarget, b: IntentBody, inputs: readonly Ve
 }
 
 export interface RequiredPredicate { target: PredicateTarget; predicate: Uint8Array }
-/** The predicates a transition must satisfy, from state and outputs alone: inputs, outputs, deltas, then withdrawals from objects' accounts. */
-function requiredPredicates(b: IntentBody, inputs: readonly VersionedObject[], accounts: readonly Touched[], policyOf: (id: string) => Uint8Array | null): RequiredPredicate[] {
+/** The predicates a transition must satisfy, from state and outputs alone: inputs, outputs, deltas, then what is done in objects' names: withdrawals, grants and revocations. */
+function requiredPredicates(b: IntentBody, inputs: readonly VersionedObject[], accounts: readonly Touched[],
+  grantors: readonly (VersionedObject | null)[], revokers: readonly (VersionedObject | null)[], policyOf: (id: string) => Uint8Array | null): RequiredPredicate[] {
   const list: RequiredPredicate[] = []
   const add = (kind: PredicateTarget['kind'], index: number, predicate: Uint8Array | null) => {
     if (predicate) list.push({ target: { kind, index }, predicate })
@@ -228,6 +229,8 @@ function requiredPredicates(b: IntentBody, inputs: readonly VersionedObject[], a
   })
   b.resourceDeltas.forEach((d, i) => add('resourceDelta', i, policyOf(toHex(d.entry.resourceId))))
   b.withdrawals.forEach((_, i) => { const o = accounts[i]!.object; if (o) add('withdrawal', i, guardProgram(o)) })
+  grantors.forEach((o, i) => { if (o) add('grant', i, guardProgram(o)) })
+  revokers.forEach((o, i) => { if (o) add('revocation', i, guardProgram(o)) })
   return list
 }
 
@@ -270,7 +273,7 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
     stage = 3
     const inputs = b.consumedInputs.map(r => readObject(state, r, true))
     const { refs, imports } = readReferences(state, b, ctx)
-    const accounts = touchedAccounts(state, b, [...inputs, ...refs])
+    const objectOf = objectsByPrincipal([...inputs, ...refs]), accounts = touchedAccounts(state, b, objectOf)
     requireRule(accounts.length <= MAX_TX_ACCOUNTS, 'bounds:exceeded')
     const definitions = (r: string) => b.definitions.find(d => toHex(d.resourceId) === r) ?? state.definitions.get(r)
     const policyOf = (r: string) => definitions(r)?.policyPredicateRef?.[1] ?? null
@@ -306,19 +309,20 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
       requireRule(o.allocatedTo === null || (inputs[o.allocatedTo] && guardProgram(inputs[o.allocatedTo]!)), 'intent:bad_allocation')
     })
     const grants = new Grants(state.grants, ctx.effectiveTimeMs)
-    const acts = authorize(b, inputs, refs, outputs, definitions, accounts, grants, ctx.effectiveTimeMs)
+    const acts = authorize(b, inputs, refs, outputs, definitions, accounts, objectOf, grants, ctx.effectiveTimeMs)
     stage = 4
     const conserved = checkConservation(state, b, inputs, definitions)
     const balances = settleAccounts(accounts)
-    checkCapabilityOutputs(b, inputs, refs, outputs, grants, ctx.effectiveTimeMs)
+    checkCapabilityOutputs(b, inputs, refs, outputs, objectOf, grants, ctx.effectiveTimeMs)
     stage = 5
-    const required = requiredPredicates(b, inputs, accounts, policyOf)
+    const grantors = b.proposedOutputs.map(o => grantingObject(o, objectOf)), revokers = b.revocations.map(id => revokingObject(state.grants, id, b.requiredSigners, objectOf))
+    const required = requiredPredicates(b, inputs, accounts, grantors, revokers, policyOf)
     const redeemers = b.redeemersByTarget
     requireRule(redeemers.length >= required.length, 'predicate:missing_redeemer')
     requireRule(redeemers.length === required.length && required.every(({ target: t }, i) =>
       redeemers[i]!.target.kind === t.kind && redeemers[i]!.target.index === t.index), 'predicate:unexpected_redeemer')
     const view: Checked = { body: b, txId: id, planId: plan, effectiveTimeMs: ctx.effectiveTimeMs, inputs, outputs, refs, statements, imports, acts, accounts,
-      caps: ctx.authority.caps ?? [] }
+      caps: ctx.authority.caps ?? [], grantors, revokers }
     const effects: EffectIntention[] = []
     for (const [i, { target, predicate }] of required.entries()) {
       const { redeemer, fuelLimit } = redeemers[i]!

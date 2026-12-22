@@ -7,6 +7,8 @@ import { encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
 
 /** The ledger an intent is for, and the authority cut it names. */
 export interface LedgerRef { logId: Uint8Array; domainId: string; authorityCutMs: bigint }
+/** What a predicate is given to judge one thing by. */
+export interface Judged { redeemer?: Uint8Array; fuel?: bigint }
 export interface Guarded { object: ObjectRef; redeemer?: Uint8Array; fuel?: bigint }
 export interface NewOutput {
   ownership: OwnershipGuard
@@ -22,6 +24,8 @@ export interface NewOutput {
   /** For an output whose predicate runs when it is created. */
   redeemer?: Uint8Array
   fuel?: bigint
+  /** For a capability granted in the name of a guarded object (its `accountOf`), which the plan reads or consumes. */
+  grant?: Judged
 }
 export interface Delta { entry: ResourceEntry; direction: 'mint' | 'burn'; capability: ObjectRef | null; redeemer?: Uint8Array; fuel?: bigint }
 /** The withdrawal of `resourceId` from the account of `withdraw`. */
@@ -45,8 +49,8 @@ export interface IntentPlan {
   /** What other ledgers' states show; whoever acts on one can do so once. */
   imports?: readonly Imported[]
   uses?: readonly NamedUse[]
-  /** Capabilities to revoke, with everything delegated under them. */
-  revoke?: readonly ObjectRef[]
+  /** Capabilities to revoke, with everything delegated under them; one that a guarded object granted needs a redeemer, and that object. */
+  revoke?: readonly (ObjectRef & Judged)[]
   programs?: readonly Program[]
   definitions?: readonly ResourceDescriptor[]
   outputs?: readonly NewOutput[]
@@ -81,13 +85,16 @@ export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
     : 'withdraw' in x ? { kind: 'withdrawal', index: withdrawalIndex(x) } : { kind: 'input', index: inputIndex(x) }
   const outputs = plan.outputs ?? [], deltas = plan.deltas ?? []
   const redeemersByTarget: IntentBody['redeemersByTarget'] = []
-  const redeem = (kind: PredicateTarget['kind'], index: number, x: { redeemer?: Uint8Array; fuel?: bigint }) => {
+  const redeem = (kind: PredicateTarget['kind'], index: number, x: Judged) => {
     if (x.redeemer) redeemersByTarget.push({ target: { kind, index }, redeemer: x.redeemer, fuelLimit: x.fuel ?? DEFAULT_PREDICATE_FUEL })
   }
   inputs.forEach((x, i) => redeem('input', i, x))
   outputs.forEach((x, i) => redeem('output', i, x))
   deltas.forEach((x, i) => redeem('resourceDelta', i, x))
   withdrawals.forEach((x, i) => redeem('withdrawal', i, x))
+  outputs.forEach((x, i) => redeem('grant', i, x.grant ?? {}))
+  const revoke = [...(plan.revoke ?? [])].sort((a, b) => compareBytes(a.objectId, b.objectId))
+  revoke.forEach((x, i) => redeem('revocation', i, x))
   return {
     ...ledger, requiredSigners: [...plan.signers].sort(compareBytes), consumedInputs: inputs.map(x => ref(x.object)),
     withdrawals: withdrawals.map(({ principalId, resourceId, amount }) => ({ principalId, resourceId, amount })),
@@ -98,7 +105,7 @@ export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
       ? { kind: 'spend', inputIndex: inputIndex(u.spend), resourceId: u.resourceId }
       : 'withdraw' in u ? { kind: 'withdraw', withdrawalIndex: withdrawalIndex(u) }
       : { kind: 'act', target: target(u.act), amount: u.amount } })),
-    revocations: (plan.revoke ?? []).map(r => r.objectId).sort(compareBytes),
+    revocations: revoke.map(r => r.objectId),
     programs: (plan.programs ?? []).map(encodeProgram), definitions: [...(plan.definitions ?? [])],
     proposedOutputs: outputs.map(o => ({
       identity: o.successorOf ? { kind: 'successor', inputIndex: inputIndex(o.successorOf) } : { kind: o.toAccount ? 'account' : 'fresh' },

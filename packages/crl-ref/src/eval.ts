@@ -23,7 +23,7 @@ export type Val =
 export type Outcome = { tag: 'accept' } | { tag: 'reject'; code: number }
 export type EvalResult = { tag: 'ok'; value: Val } | { tag: 'done'; outcome: Outcome } | { tag: 'typeErr' }
 export interface TransitionContext {
-  target: { tag: 'input' | 'outputInit' | 'resourceDelta' | 'withdrawal'; idx: bigint }
+  target: { tag: 'input' | 'outputInit' | 'resourceDelta' | 'withdrawal' | 'grant' | 'revocation'; idx: bigint }
   redeemerVal: Val
   targetDatumVal: Val
   logId: Uint8Array
@@ -108,7 +108,7 @@ export function decodeDatum(t: Ty, raw: Uint8Array): Val | null {
   try { return decodeVal(t, decodeLedgerCbor(raw, 4096)) } catch { return null }
 }
 function targetValue(ctx: TransitionContext): Val {
-  const name = { input: 'Input', outputInit: 'OutputInit', resourceDelta: 'ResourceDelta', withdrawal: 'Withdrawal' }[ctx.target.tag]
+  const name = { input: 'Input', outputInit: 'OutputInit', resourceDelta: 'ResourceDelta', withdrawal: 'Withdrawal', grant: 'Grant', revocation: 'Revocation' }[ctx.target.tag]
   return decodeVal(TargetView, array([text(name), uint(ctx.target.idx)]))
 }
 

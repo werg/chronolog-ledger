@@ -108,8 +108,12 @@ export type ReadOnlyRef =
   | { kind: 'import'; importId: Bytes32; target: PredicateTarget }
   | { kind: 'statement'; digest: Bytes32 }
 
-/** What a predicate is run to judge; `withdrawal` is one from the account of a guarded object. */
-export type PredicateTarget = { kind: 'input' | 'output' | 'resourceDelta' | 'withdrawal'; index: number }
+/**
+ * What a predicate is run to judge. The last three are what is done in the name of a guarded object,
+ * under the principal of its accounts: a `withdrawal`, the `grant` of an output's capability, and the
+ * `revocation` of one.
+ */
+export type PredicateTarget = { kind: 'input' | 'output' | 'resourceDelta' | 'withdrawal' | 'grant' | 'revocation'; index: number }
 /** One named use of a capability. The kernel never searches for one. */
 export interface CapabilityUse {
   capRef: ObjectRef
@@ -187,7 +191,7 @@ export interface GrantRecord {
   limits: CapabilityLimits
   lineage: Bytes32[]
   /** Who may revoke it: its grantor, the issuer of its resources, or the holder who delegated it (null for a predicate). */
-  revoker: Bytes32 | null
+  revoker: Bytes32
   revoked: boolean
   /** Used so far; zero without a total. */
   used: U256
@@ -261,7 +265,7 @@ export const encodeResourceDescriptor = (d: ResourceDescriptor): CborVal => toCb
 export const encodeSupplyRecord = (s: SupplyRecord): CborVal => toCbor({ resourceId: fixedBytes(s.resourceId),
   totalMinted: wireAmount(s.totalMinted), totalBurned: wireAmount(s.totalBurned), circulating: wireAmount(s.circulating) })
 export const encodeGrantRecord = (g: GrantRecord): CborVal => toCbor({ limits: wireLimits(g.limits), lineage: wireIds(g.lineage),
-  revoker: wireId(g.revoker), revoked: g.revoked, used: wireAmount(g.used), period: checkedUint(g.period), usedInPeriod: wireAmount(g.usedInPeriod) })
+  revoker: fixedBytes(g.revoker), revoked: g.revoked, used: wireAmount(g.used), period: checkedUint(g.period), usedInPeriod: wireAmount(g.usedInPeriod) })
 export const encodeAccountRecord = (a: AccountRecord): CborVal => toCbor({ balance: wireAmount(a.balance) })
 export const encodeCapability = (c: Capability): CborVal => toCbor(wireCapability(c))
 export const encodeVersionedObject = (o: VersionedObject): CborVal => toCbor({
@@ -351,7 +355,7 @@ const readCapability = fields<Capability>({
   minAuthorityCutMs: u64, delegationDepth: indexUpTo(MAX_DELEGATION_DEPTH), lineage: list(digest),
 })
 const content = { ownership: readOwnership, resources: list(readEntry), datum: canonical, capability: nullable(readCapability) }
-const readTarget = fields<PredicateTarget>({ kind: oneOf('input', 'output', 'resourceDelta', 'withdrawal'), index: u32 })
+const readTarget = fields<PredicateTarget>({ kind: oneOf('input', 'output', 'resourceDelta', 'withdrawal', 'grant', 'revocation'), index: u32 })
 const readDescriptor = fields<ResourceDescriptor>({
   resourceId: digest, kind: oneOf('fungible', 'non-fungible'), originLogId: digest, originDomainId: str,
   issuerPrincipalId: digest, salt: digest, displayDecimals: u32, supplyPolicy: oneOf('fixed', 'capability-controlled', 'capped', 'predicate-controlled'),
@@ -399,6 +403,6 @@ export const decodeSupplyRecord = (v: Encoded) => readValue(v, fields<SupplyReco
 }))
 export const decodeConsumedMarker = (v: Encoded) => readValue(v, fields<ConsumedMarker>({ txId: digest, factId: digest, authorTimeMs: u64 }))
 export const decodeGrantRecord = (v: Encoded) => readValue(v, fields<GrantRecord>({ limits: readLimits, lineage: list(digest),
-  revoker: nullable(digest), revoked: flag, used: amount, period: u64, usedInPeriod: amount }))
+  revoker: digest, revoked: flag, used: amount, period: u64, usedInPeriod: amount }))
 export const decodeAccountRecord = (v: Encoded) => readValue(v, fields<AccountRecord>({ balance: amount }))
 export const decodeUnitMarker = (v: Encoded) => readValue(v, fields<UnitMarker>({ mintTxId: digest }))

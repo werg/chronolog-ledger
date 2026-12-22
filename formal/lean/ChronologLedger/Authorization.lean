@@ -145,7 +145,7 @@ private theorem settling_spend {b : IntentBody} {timeMs : Nat} {live : Grants} {
 /-- What an accepted stage 3 says of one need: a single use of a `SpendCap` closes it. -/
 private theorem need_closed {b : IntentBody} {timeMs : Nat} {g live : Grants} {l : Loaded} {a : Authority} {source : Source}
     {owner : PrincipalId} {r : ResourceId} {amount : Nat} {defs : ResourceId → Option ResourceDescriptor} (ok : authorize b timeMs defs g l = .ok a)
-    (revoked : steps (revoke b.requiredSigners) g b.revocations = .ok live)
+    (revoked : steps (revoke (speaks b.requiredSigners l)) g b.revocations = .ok live)
     (owned : source.owned b l = some (.ownedByPrincipal owner, r))
     (need : ∀ needed, collect (needsOf b) l.inputs.zipIdx = .ok needed →
       (∃ n ∈ needed.flatten ++ withdrawalNeeds b l, n.source = source) ∧
@@ -230,7 +230,7 @@ private theorem input_need {b : IntentBody} {l : Loaded} {needed : List (List Ne
     included. `live` is the grant table with this transition's revocations made. -/
 theorem owners_authorize {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (good : Good s)
     (h : transition c s tx = .accepted a) :
-    ∃ live, steps (revoke tx.body.requiredSigners) s.grants tx.body.revocations = .ok live ∧
+    ∃ live, steps (revoke (speaks tx.body.requiredSigners a.authorized.loaded)) s.grants tx.body.revocations = .ok live ∧
       ∀ i o p, a.authorized.loaded.inputs[i]? = some o → o.ownership = .ownedByPrincipal p →
         p ∈ tx.body.requiredSigners ∨ (o.capability = none ∧ o.resources ≠ [] ∧ ∀ e ∈ o.resources,
           Spent tx.body c.effectiveTimeMs live a.authorized.loaded a.authorized.authority.uses (.input i e.resourceId) p
@@ -275,11 +275,16 @@ theorem owners_authorize {c : BatchContext} {s : LedgerState} {tx : TransitionIn
   · obtain ⟨_, _, _, rfl⟩ := withdrawal_need mem
     cases same
 
+/-- `p` names the accounts of a guarded object this transition reads or consumes, and that object's
+    predicate accepted what is done at `target` in its name. -/
+def ObjectJudges (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (target : PredicateTarget) (p : PrincipalId) : Prop :=
+  ∃ o ∈ a.authorized.loaded.inputs ++ a.authorized.loaded.refs, objectPrincipal o.ref.objectId = p ∧
+    ∃ ref, o.ownership.program = some ref ∧ Judged c s tx a target ref
+
 /-- The account withdrawal `i` takes from belongs to a guarded object this transition reads or consumes,
     and that object's predicate accepted this very withdrawal. -/
 def ObjectAccepts (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (i : Nat) (p : PrincipalId) : Prop :=
-  ∃ o ∈ a.authorized.loaded.inputs ++ a.authorized.loaded.refs, objectPrincipal o.ref.objectId = p ∧
-    ∃ ref, o.ownership.program = some ref ∧ Judged c s tx a (.withdrawal i) ref
+  ObjectJudges c s tx a (.withdrawal i) p
 
 private theorem owning_accepts {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (h : transition c s tx = .accepted a) {i : Nat} {w : Withdrawal} (hw : tx.body.withdrawals[i]? = some w)
@@ -290,7 +295,7 @@ private theorem owning_accepts {c : BatchContext} {s : LedgerState} {tx : Transi
   obtain ⟨ref, guard⟩ := Option.isSome_iff_exists.mp this.1
   refine ⟨o, List.mem_of_find?_eq_some ho, this.2, ref, guard, required_judged h ?_⟩
   simp only [requiredPredicates, otherPredicates, List.mem_append, List.mem_filterMap]
-  exact .inr (.inr (.inr ⟨(w, i), List.mk_mem_zipIdx_iff_getElem?.mpr hw, by simp [ho, guard]⟩))
+  exact .inr (.inr (.inr (.inl ⟨(w, i), List.mk_mem_zipIdx_iff_getElem?.mpr hw, by simp [ho, guard]⟩)))
 
 private theorem accepts_owning {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {i : Nat} {p : PrincipalId}
     (h : ObjectAccepts c s tx a i p) : (owningObject a.authorized.loaded p).isSome = true := by
@@ -303,7 +308,7 @@ private theorem accepts_owning {c : BatchContext} {s : LedgerState} {tx : Transi
     and charged once, for exactly the amount withdrawn. -/
 theorem withdrawals_authorize {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (h : transition c s tx = .accepted a) :
-    ∃ live, steps (revoke tx.body.requiredSigners) s.grants tx.body.revocations = .ok live ∧
+    ∃ live, steps (revoke (speaks tx.body.requiredSigners a.authorized.loaded)) s.grants tx.body.revocations = .ok live ∧
       ∀ i w, tx.body.withdrawals[i]? = some w → w.principalId ∈ tx.body.requiredSigners ∨ ObjectAccepts c s tx a i w.principalId ∨
         Spent tx.body c.effectiveTimeMs live a.authorized.loaded a.authorized.authority.uses (.account i) w.principalId
           w.resourceId w.amount.val := by
@@ -351,6 +356,216 @@ theorem object_draw_uncharged {c : BatchContext} {s : LedgerState} {tx : Transit
       cases at_
       exact needs (.inr owns)
 
+/-! ## Grants and revocations -/
+
+private theorem owning_ok {l : Loaded} {p : PrincipalId} {o : VersionedObject} (h : owningObject l p = some o) :
+    o ∈ l.inputs ++ l.refs ∧ objectPrincipal o.ref.objectId = p ∧ ∃ ref, o.ownership.program = some ref := by
+  have this := List.find?_some h
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at this
+  exact ⟨List.mem_of_find?_eq_some h, this.2, Option.isSome_iff_exists.mp this.1⟩
+
+/-- `p` gave leave for what is done at `target`: by signing, or, being a guarded object, by its predicate. -/
+def Leave (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (target : PredicateTarget) (p : PrincipalId) : Prop :=
+  (∃ sig ∈ tx.signatures, Signed c (sigPayload s.logId s.domainId a.prepared.id) p sig) ∨ ObjectJudges c s tx a target p
+
+/-- **Nobody grants in another's name.** A new root allowance or power to act, on output `i` of an
+    accepted transition, was signed for by its grantor or, when the grantor is a guarded object, accepted
+    by that object's predicate, asked about this very output. Reading or consuming the object is not enough. -/
+theorem grants_by_leave {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (rooted : Rooted s)
+    (h : transition c s tx = .accepted a) {i : Nat} {o : ProposedObject} (ho : tx.body.proposedOutputs[i]? = some o)
+    (fresh : o.identity = .fresh) {cap : Capability} (hc : o.capability = some cap) (root : cap.lineage = [])
+    {p : PrincipalId} (grantor : cap.spec.grantor = some p) : Leave c s tx a (.grant i) p := by
+  rcases delegation_narrows rooted h (List.mem_of_getElem? ho) fresh hc with ⟨_, q, who, leave⟩ | ⟨_, parent, _, d⟩
+  · have same : q = p := by
+      cases spec : cap.spec <;> simp_all [CapabilitySpec.grantor, rootRevoker]
+    subst same
+    rcases leave with signed | granted
+    · exact .inl (signers_signed h _ signed)
+    · obtain ⟨x, hx⟩ := Option.isSome_iff_exists.mp granted
+      have own : owningObject a.authorized.loaded q = some x := by
+        simpa [grantingObject, hc, fresh, root, grantor] using hx
+      obtain ⟨mem, is, ref, guard⟩ := owning_ok own
+      refine .inr ⟨x, mem, is, ref, guard, required_judged h ?_⟩
+      simp only [requiredPredicates, otherPredicates, List.mem_append, List.mem_filterMap]
+      exact .inr (.inr (.inr (.inr (.inl ⟨(o, i), List.mk_mem_zipIdx_iff_getElem?.mpr ho, by simp [hx, guard]⟩))))
+  · rw [d.lineage] at root
+    simp at root
+
+private theorem refs_live {c : BatchContext} {s : LedgerState} {b : IntentBody} {made : List VersionedObject} {a : Authorized}
+    (h : readStage c s b made = .ok a) : ∀ o ∈ a.loaded.refs, o ∈ s.objects := by
+  simp only [readStage, bind_ok] at h
+  obtain ⟨_, _, refs, hr, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h⟩ := h
+  simp only [Except.ok.injEq] at h
+  subst h
+  refine steps_invariant (fun x : References => ∀ o ∈ x.objects, o ∈ s.objects) (fun x r y _ now e => ?_) (by simp) hr
+  unfold readReference at e
+  split at e
+  · simp only [Except.ok.injEq] at e; subst e; exact now
+  · simp only [bind_ok, Except.ok.injEq] at e
+    obtain ⟨_, _, o, ho, rfl⟩ := e
+    intro z hz
+    rcases List.mem_append.mp hz with hz | hz
+    · exact now z hz
+    · rw [List.mem_singleton.mp hz]; exact (live_mem ho).1
+  · split at e
+    · cases e
+    · simp only [bind_ok, Except.ok.injEq] at e
+      obtain ⟨_, _, _, _, _, _, rfl⟩ := e
+      exact now
+
+theorem CapabilitySpec.Narrows.refl (c : CapabilitySpec) : c.Narrows c := by
+  cases c <;> simp only [CapabilitySpec.Narrows, true_and]
+  · exact fun _ h => h
+  · exact fun _ h => h
+  · exact ⟨fun _ h => h, fun x h => ⟨x, h, fun _ h => h⟩⟩
+  · exact ⟨fun _ h => h, fun _ h => h⟩
+theorem CapabilitySpec.Narrows.trans {a b c : CapabilitySpec} (h : a.Narrows b) (k : b.Narrows c) : a.Narrows c := by
+  cases a <;> cases b <;> simp only [CapabilitySpec.Narrows] at h <;> cases c <;> simp only [CapabilitySpec.Narrows] at k ⊢
+  · exact fun r m => k r (h r m)
+  · exact fun r m => k r (h r m)
+  · refine ⟨fun r m => k.1 r (h.1 r m), h.2.1.trans k.2.1, fun x hx => ?_⟩
+    obtain ⟨y, hy, le⟩ := k.2.2 x hx
+    obtain ⟨z, hz, le'⟩ := h.2.2 y hy
+    exact ⟨z, hz, fun r m => le r (le' r m)⟩
+  · exact ⟨h.1.trans k.1, h.2.1.trans k.2.1, fun x hx => h.2.2.1 x (k.2.2.1 x hx), fun x hx => h.2.2.2 x (k.2.2.2 x hx)⟩
+theorem CapabilitySpec.Narrows.grantor {a b : CapabilitySpec} (h : a.Narrows b) : a.grantor = b.grantor := by
+  cases a <;> cases b <;> simp_all [CapabilitySpec.Narrows, CapabilitySpec.grantor]
+
+/-- A step of the run granted `top` as a new root, with `p`'s leave. -/
+def GrantedIn (txs : List Step) (top : Capability) (p : PrincipalId) : Prop :=
+  ∃ x ∈ txs, ∃ before, transition x.context before x.tx = .accepted x.did ∧ ∃ i o, x.tx.body.proposedOutputs[i]? = some o ∧
+    o.capability = some top ∧ top.lineage = [] ∧ Leave x.context before x.tx x.did (.grant i) p
+
+private theorem capability_from {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (rooted : Rooted s)
+    (h : transition c s tx = .accepted a) {o : VersionedObject} (ho : o ∈ a.next.objects) {cap : Capability}
+    (hc : o.capability = some cap) {p : PrincipalId} (grantor : cap.spec.grantor = some p) :
+    ∃ top, cap.spec.Narrows top.spec ∧ ((∃ x ∈ s.objects, x.capability = some top) ∨ GrantedIn [⟨c, tx, a⟩] top p) := by
+  have st := accepted_stages h
+  rw [st.nextIs] at ho
+  rcases List.mem_append.mp ho with new | old
+  · obtain ⟨_, _, made, _⟩ := syntax_ok st.syntaxOk
+    have reads := read_ok st.readOk
+    have live : ∀ x, x ∈ a.authorized.loaded.inputs ∨ x ∈ a.authorized.loaded.refs → x ∈ s.objects := by
+      rintro x (hx | hx)
+      · obtain ⟨_, _, e⟩ := collect_mem reads.inputs hx
+        exact (input_mem e).1
+      · exact refs_live st.readOk x hx
+    have mem := (kept_sublist _ _).subset new
+    simp only [materialize, bind_ok] at made
+    obtain ⟨refs, _, made⟩ := made
+    obtain ⟨⟨r, q⟩, hq, one⟩ := collect_mem made mem
+    simp only [materializeOne, bind_ok, Except.ok.injEq] at one
+    obtain ⟨_, _, rfl⟩ := one
+    have hq := (List.of_mem_zip hq).2
+    cases fresh : q.identity with
+    | account =>
+      obtain ⟨_, _, _, _, e⟩ := output_judged rooted h hq
+      dsimp only at hc
+      simp [checkCapabilityOutput, hc, fresh] at e
+    | successor i =>
+      obtain ⟨x, hx, e⟩ := successor_unchanged rooted h hq fresh hc
+      exact ⟨cap, .refl _, .inl ⟨x, live x (.inl (List.mem_of_getElem? hx)), e⟩⟩
+    | fresh =>
+      rcases delegation_narrows rooted h hq fresh hc with ⟨root, _⟩ | ⟨_, parent, _, d⟩
+      · obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hq
+        exact ⟨cap, .refl _, .inr ⟨_, List.mem_singleton.mpr rfl, s, h, i, q, hi, hc, root, grants_by_leave rooted h hi fresh hc root grantor⟩⟩
+      · exact ⟨parent.cap, d.narrower, .inl ⟨parent.object, live _ d.among, d.carries⟩⟩
+  · exact ⟨cap, .refl _, .inl ⟨o, (List.mem_filter.mp old).1, hc⟩⟩
+
+/-- **Every allowance goes back to its grantor's leave.** After any run, a live allowance or power to act
+    over `p`'s belongings permits no more than one that the run started with, or one that a transition of
+    the run granted as a root and `p` signed for or, `p` being the principal of a guarded object, that
+    object's predicate accepted. So taking part in a contract never yields an allowance over what it holds. -/
+theorem allowances_by_leave {s t : LedgerState} {txs : List Step} (run : Run s txs t) (rooted : Rooted s) {o : VersionedObject}
+    (ho : o ∈ t.objects) {cap : Capability} (hc : o.capability = some cap) {p : PrincipalId} (grantor : cap.spec.grantor = some p) :
+    ∃ top, cap.spec.Narrows top.spec ∧ ((∃ x ∈ s.objects, x.capability = some top) ∨ GrantedIn txs top p) := by
+  induction run with
+  | nil => exact ⟨cap, .refl _, .inl ⟨o, ho, hc⟩⟩
+  | step accepted _ _ ih =>
+    obtain ⟨top, le, ⟨x, hx, e⟩ | ⟨x, hx, rest⟩⟩ := ih (rooted_next rooted accepted) ho
+    · obtain ⟨first, le', from_⟩ := capability_from rooted accepted hx e (le.grantor ▸ grantor)
+      refine ⟨first, le.trans le', from_.imp id ?_⟩
+      rintro ⟨y, hy, rest⟩
+      exact ⟨y, List.mem_singleton.mp hy ▸ List.mem_cons_self, rest⟩
+    · exact ⟨top, le, .inr ⟨x, List.mem_cons_of_mem _ hx, rest⟩⟩
+
+private theorem revocable_ok {g : Grants} {may : PrincipalId → Bool} : ∀ {ids : List ObjectId}, revocable g may ids = .ok true →
+    ∃ id ∈ ids, ∃ x, look g id = some x ∧ may x.revoker = true
+  | [], h => by simp [revocable] at h
+  | id :: ids, h => by
+    simp only [revocable, bind_ok, row_ok] at h
+    obtain ⟨x, hx, h⟩ := h
+    split at h
+    · rename_i yes
+      exact ⟨id, List.mem_cons_self, x, hx, yes⟩
+    · obtain ⟨j, hj, rest⟩ := revocable_ok h
+      exact ⟨j, List.mem_cons_of_mem _ hj, rest⟩
+
+private theorem revokes_spoken {may : PrincipalId → Bool} : ∀ {ids : List ObjectId} {g h : Grants}, steps (revoke may) g ids = .ok h →
+    ∀ id ∈ ids, ∃ p ∈ revokersOf g id, may p = true
+  | [], _, _, _, _, m => by cases m
+  | i :: ids, g, h, e, id, m => by
+    simp only [steps, bind_ok] at e
+    obtain ⟨k, hk, rest⟩ := e
+    rcases List.mem_cons.mp m with rfl | m
+    · simp only [revoke, bind_ok, require_ok, row_ok] at hk
+      obtain ⟨x, hx, _, _, b, hb, _, yes, _⟩ := hk
+      subst yes
+      obtain ⟨j, hj, y, hy, may⟩ := revocable_ok hb
+      exact ⟨y.revoker, List.mem_filterMap.mpr ⟨j, by simpa [hx] using hj, by simp [hy]⟩, may⟩
+    · obtain ⟨p, hp, may⟩ := revokes_spoken rest id m
+      have kept := (revoke_kept hk).1
+      have back : ∀ j y, look k j = some y → ∃ x, look g j = some x ∧ x.lineage = y.lineage ∧ x.revoker = y.revoker := by
+        intro j y hy
+        cases old : look g j with
+        | none => rw [(kept j).1 old] at hy; cases hy
+        | some x =>
+          obtain ⟨r, hr, _⟩ := (kept j).2 x old
+          rw [hr] at hy
+          cases hy
+          exact ⟨x, rfl, rfl, rfl⟩
+      refine ⟨p, ?_, may⟩
+      simp only [revokersOf, List.mem_filterMap] at hp ⊢
+      obtain ⟨j, hj, hp⟩ := hp
+      obtain ⟨y, hy, hp⟩ := Option.map_eq_some_iff.mp hp
+      obtain ⟨x, hx, _, rv⟩ := back j y hy
+      refine ⟨j, ?_, by rw [hx]; exact congrArg some (rv.trans hp)⟩
+      cases row : look k id with
+      | none =>
+        rw [row] at hj
+        simp only [Option.map_none, Option.getD_none, List.mem_cons, List.not_mem_nil, or_false] at hj
+        exact List.mem_cons.mpr (.inl hj)
+      | some z =>
+        obtain ⟨w, hw, lin, _⟩ := back id z row
+        rw [row] at hj
+        rw [hw]
+        simpa [lin] using hj
+
+/-- **Nobody revokes in another's name.** Revocation `i` of an accepted transition was signed for by one of
+    those who granted or passed on that capability or an ancestor of it, or accepted by the predicate of a
+    guarded object that did. -/
+theorem revocations_by_leave {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
+    (h : transition c s tx = .accepted a) {i : Nat} {id : ObjectId} (hi : tx.body.revocations[i]? = some id) :
+    ∃ p ∈ revokersOf s.grants id, Leave c s tx a (.revocation i) p := by
+  obtain ⟨live, revoked, _, _⟩ := authorize_ok (read_authority (accepted_stages h).readOk)
+  obtain ⟨p, hp, may⟩ := revokes_spoken revoked id (List.mem_of_getElem? hi)
+  by_cases signs : ∃ q ∈ revokersOf s.grants id, q ∈ tx.body.requiredSigners
+  · obtain ⟨q, hq, signs⟩ := signs
+    exact ⟨q, hq, .inl (signers_signed h _ signs)⟩
+  · have owns : (owningObject a.authorized.loaded p).isSome = true := by
+      simp only [speaks, Bool.or_eq_true, decide_eq_true_eq] at may
+      exact may.resolve_left fun m => signs ⟨p, hp, m⟩
+    have some_ : ((revokersOf s.grants id).findSome? (owningObject a.authorized.loaded)).isSome = true :=
+      List.findSome?_isSome_iff.mpr ⟨p, hp, owns⟩
+    obtain ⟨x, hx⟩ := Option.isSome_iff_exists.mp some_
+    obtain ⟨q, hq, own⟩ := List.exists_of_findSome?_eq_some hx
+    obtain ⟨mem, is, ref, guard⟩ := owning_ok own
+    refine ⟨q, hq, .inr ⟨x, mem, is, ref, guard, required_judged h ?_⟩⟩
+    have object : revokingObject s.grants tx.body.requiredSigners a.authorized.loaded id = some x := by
+      rw [revokingObject, ite_eq_right signs]; exact hx
+    simp only [requiredPredicates, otherPredicates, List.mem_append, List.mem_filterMap]
+    exact .inr (.inr (.inr (.inr (.inr ⟨(id, i), List.mk_mem_zipIdx_iff_getElem?.mpr hi, by simp [object, guard]⟩))))
+
 /-! ## Balances -/
 
 /-- What an accepted transition pays into an account. -/
@@ -397,7 +612,7 @@ theorem balance_falls_by_leave {c : BatchContext} {s : LedgerState} {tx : Transi
     (h : transition c s tx = .accepted a) {k : AccountKey} (less : balanceOf a.next.accounts k < balanceOf s.accounts k) :
     ∃ i w, tx.body.withdrawals[i]? = some w ∧ w.account = k ∧ balanceOf s.accounts k ≤ balanceOf a.next.accounts k + w.amount.val ∧
       ((∃ sig ∈ tx.signatures, Signed c (sigPayload s.logId s.domainId a.prepared.id) k.1 sig) ∨ ObjectAccepts c s tx a i k.1 ∨
-        ∃ live, steps (revoke tx.body.requiredSigners) s.grants tx.body.revocations = .ok live ∧
+        ∃ live, steps (revoke (speaks tx.body.requiredSigners a.authorized.loaded)) s.grants tx.body.revocations = .ok live ∧
           Spent tx.body c.effectiveTimeMs live a.authorized.loaded a.authorized.authority.uses (.account i) k.1 k.2 w.amount.val) := by
   have moved := (accounts_exact h k).1
   obtain ⟨w, hw, e⟩ := withdrawnFrom_pos (ws := tx.body.withdrawals) (k := k) (by omega)

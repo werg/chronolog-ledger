@@ -230,7 +230,7 @@ export class CrlWasmInterpreter {
 /** SHA-256 of the release build of crates/crl-interpreter (Rust 1.94.1, wasm32-unknown-unknown,
  * `cargo build --release --locked`). Two clean builds reproduce it. Update it only with an
  * intentional interpreter change. */
-export const CRL_INTERPRETER_SHA256 = 'd34290e6e5282c3b07c54bc8fe34b945ca7d3be2a8bdd6fed491e1bd23b6b60e'
+export const CRL_INTERPRETER_SHA256 = '2fcd0359219f2c687c5e7b97412641588dd4e5fee1e1b1d76faecff4d9c8bb54'
 /** The same bytes as Chronolog content, without links (`computeCasHash`): what a log's registry and the ledger binding name. */
 export const CRL_INTERPRETER_REF = 'cas:sha256-de864039c6d5b6ef338106b1f39447aebe52dbbd3d1ef1e7508f5383e142c1ff'
 

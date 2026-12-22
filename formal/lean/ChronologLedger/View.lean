@@ -34,6 +34,8 @@ structure CheckedTx where
   accounts : Accounts
   /-- Roles the log's authority grants: `(principal, tag)`. -/
   caps : Table
+  /-- Capability rows before the transition: who can revoke what. -/
+  grants : Grants
 
 def unitVal : Val := fields [("_unit", .bool true)]
 def hashText (s : String) : Digest32 := sha256 s.toUTF8
@@ -77,6 +79,8 @@ def targetView : PredicateTarget → Val
   | .output i => variantVal "OutputInit" (.uint i)
   | .resourceDelta i => variantVal "ResourceDelta" (.uint i)
   | .withdrawal i => variantVal "Withdrawal" (.uint i)
+  | .grant i => variantVal "Grant" (.uint i)
+  | .revocation i => variantVal "Revocation" (.uint i)
 
 def statementView (s : Digest32 × StatementCore) : Val := fields [
   ("digest", .bytes s.1), ("payload", .bytes s.2.payload), ("signers", byteStrings s.2.signers), ("typeId", .bytes s.2.typeId)]
@@ -123,6 +127,12 @@ def targetDatum (t : CheckedTx) : PredicateTarget → Result ByteArray
     | none => .error "predicate:bad_datum"
   | .resourceDelta _ => encodeLedgerCbor unitVal
   | .withdrawal i => match t.body.withdrawals[i]?.bind fun w => owningObject t.loaded w.principalId with
+    | some o => .ok o.datum
+    | none => .error "predicate:bad_datum"
+  | .grant i => match t.body.proposedOutputs[i]?.bind (grantingObject t.loaded) with
+    | some o => .ok o.datum
+    | none => .error "predicate:bad_datum"
+  | .revocation i => match t.body.revocations[i]?.bind (revokingObject t.grants t.body.requiredSigners t.loaded) with
     | some o => .ok o.datum
     | none => .error "predicate:bad_datum"
 

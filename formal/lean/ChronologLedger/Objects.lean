@@ -176,7 +176,7 @@ structure GrantRecord where
   limits : Limits
   lineage : List ObjectId := []
   /-- Who may revoke it; none when a predicate held the parent it was delegated from. -/
-  revoker : Option PrincipalId
+  revoker : PrincipalId
   revoked : Bool := false
   used : Nat := 0
   /-- The latest period it was used in, and what was used in it. Zero without a period limit. -/
@@ -185,7 +185,7 @@ structure GrantRecord where
   deriving DecidableEq
 
 def GrantRecord.encode (g : GrantRecord) := fields [
-  ("limits", g.limits.encode), ("lineage", byteStrings g.lineage), ("revoker", nullable .bytes g.revoker),
+  ("limits", g.limits.encode), ("lineage", byteStrings g.lineage), ("revoker", .bytes g.revoker),
   ("revoked", .bool g.revoked), ("used", amountBytes g.used), ("period", .uint g.period),
   ("usedInPeriod", amountBytes g.usedInPeriod)]
 
@@ -242,6 +242,10 @@ inductive PredicateTarget where
   | resourceDelta (index : Nat)
   /-- A withdrawal from the account of a guarded object. -/
   | withdrawal (index : Nat)
+  /-- The capability of an output, granted in the name of a guarded object. -/
+  | grant (index : Nat)
+  /-- A revocation in the name of a guarded object. -/
+  | revocation (index : Nat)
   deriving DecidableEq
 
 def PredicateTarget.encode (t : PredicateTarget) :=
@@ -250,6 +254,8 @@ def PredicateTarget.encode (t : PredicateTarget) :=
     | .output i => ("output", i)
     | .resourceDelta i => ("resourceDelta", i)
     | .withdrawal i => ("withdrawal", i)
+    | .grant i => ("grant", i)
+    | .revocation i => ("revocation", i)
   fields [("kind", .text kind), ("index", .uint i)]
 
 inductive ReadOnlyRef where
@@ -557,6 +563,8 @@ def target (v : CborVal) : Result PredicateTarget := do
   | "output" => return .output i
   | "resourceDelta" => return .resourceDelta i
   | "withdrawal" => return .withdrawal i
+  | "grant" => return .grant i
+  | "revocation" => return .revocation i
   | _ => throw invalid
 
 def readOnlyRef (v : CborVal) : Result ReadOnlyRef := do
@@ -651,7 +659,7 @@ def grant (v : CborVal) : Result GrantRecord := do
   let [l, lin, who, dead, n, p, m] ← record ["limits", "lineage", "revoker", "revoked", "used", "period", "usedInPeriod"] v
     | throw invalid
   return {
-    limits := ← limits l, lineage := ← list digest lin, revoker := ← opt digest who, revoked := ← flag dead,
+    limits := ← limits l, lineage := ← list digest lin, revoker := ← digest who, revoked := ← flag dead,
     used := (← amount n).val, period := ← u64 p, usedInPeriod := (← amount m).val }
 
 /-- A transition as a fact carries it. -/

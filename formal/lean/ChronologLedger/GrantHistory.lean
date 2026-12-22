@@ -59,7 +59,7 @@ theorem kept_trans {a b c : Grants} (h : Kept a b) (k : Kept b c) : Kept a c := 
   obtain ⟨q, eq, hq⟩ := (k id).2 _ er
   exact ⟨q, eq, fun e => hq (hr e)⟩
 
-theorem revoke_kept {signers : List PrincipalId} {g h : Grants} {id : ObjectId} (e : revoke signers g id = .ok h) :
+theorem revoke_kept {may : PrincipalId → Bool} {g h : Grants} {id : ObjectId} (e : revoke may g id = .ok h) :
     Kept g h ∧ ∃ x, look h id = some x ∧ x.revoked = true := by
   simp only [revoke, bind_ok, require_ok, row_ok, Except.ok.injEq] at e
   obtain ⟨x, hx, _, _, _, _, _, _, rfl⟩ := e
@@ -76,11 +76,11 @@ theorem revoke_kept {signers : List PrincipalId} {g h : Grants} {id : ObjectId} 
       exact ⟨true, by rw [ite_eq_left rfl], fun _ => rfl⟩
     · exact ⟨y.revoked, by rw [ite_eq_right h]; exact hy, fun r => r⟩
 
-theorem revokes_kept {signers : List PrincipalId} {ids : List ObjectId} {g h : Grants} (e : steps (revoke signers) g ids = .ok h) :
+theorem revokes_kept {may : PrincipalId → Bool} {ids : List ObjectId} {g h : Grants} (e : steps (revoke may) g ids = .ok h) :
     Kept g h := steps_rel Kept kept_refl kept_trans (fun _ _ _ _ e => (revoke_kept e).1) e
 
-theorem revokes_listed {signers : List PrincipalId} : ∀ {ids : List ObjectId} {g h : Grants},
-    steps (revoke signers) g ids = .ok h → ∀ id ∈ ids, ∃ x, look h id = some x ∧ x.revoked = true
+theorem revokes_listed {may : PrincipalId → Bool} : ∀ {ids : List ObjectId} {g h : Grants},
+    steps (revoke may) g ids = .ok h → ∀ id ∈ ids, ∃ x, look h id = some x ∧ x.revoked = true
   | [], _, _, _, _, m => by cases m
   | i :: ids, g, h, e, id, m => by
     simp only [steps, bind_ok] at e
@@ -226,7 +226,7 @@ theorem authorizeDelta_live {b : IntentBody} {timeMs : Nat} {defs : ResourceId �
 /-- Stage 3's grants: revocations, then uses that read what they left, then their charges. -/
 theorem authorize_ok {b : IntentBody} {timeMs : Nat} {defs : ResourceId → Option ResourceDescriptor} {g : Grants} {l : Loaded} {a : Authority}
     (h : authorize b timeMs defs g l = .ok a) :
-    ∃ live, steps (revoke b.requiredSigners) g b.revocations = .ok live ∧ (∀ u ∈ a.uses, LiveUse live u) ∧
+    ∃ live, steps (revoke (speaks b.requiredSigners l)) g b.revocations = .ok live ∧ (∀ u ∈ a.uses, LiveUse live u) ∧
       settleUses timeMs a.uses live = .ok a.grants := by
   simp only [authorize, bind_ok, Except.ok.injEq] at h
   obtain ⟨live, hl, needed, _, s, hs, _, _, uses, hu, charged, hc, rfl⟩ := h
@@ -270,7 +270,7 @@ theorem findHeld_ok {l : Loaded} {p : VersionedObject → Bool} {h : Held} (e : 
 theorem capabilityOutput_ok {b : IntentBody} {timeMs : Nat} {l : Loaded} {g h : Grants} {x : ProposedObject × VersionedObject}
     (e : checkCapabilityOutput b timeMs l g x = .ok h) :
     h = g ∨ ∃ c who, x.1.capability = some c ∧ x.1.identity = .fresh ∧ h = put g x.2.ref.objectId (issued c who) ∧
-      (c.lineage = [] ∧ (∃ p ∈ who, p ∈ b.requiredSigners) ∨ ∃ parent, Delegated b timeMs l g c parent) := by
+      (c.lineage = [] ∧ (who ∈ b.requiredSigners ∨ (grantingObject l x.1).isSome = true) ∨ ∃ parent, Delegated b timeMs l g c parent) := by
   unfold checkCapabilityOutput at e
   split at e
   · simp only [Except.ok.injEq] at e; exact .inl e.symm
@@ -285,12 +285,12 @@ theorem capabilityOutput_ok {b : IntentBody} {timeMs : Nat} {l : Loaded} {g h : 
   · rename_i root
     simp only [bind_ok, require_ok, Except.ok.injEq] at e
     obtain ⟨p, _, _, signed, rfl⟩ := e
-    exact .inr ⟨c, some p, hc, fresh, rfl, .inl ⟨List.getLast?_eq_none_iff.mp root, p, rfl, signed⟩⟩
+    exact .inr ⟨c, p, hc, fresh, rfl, .inl ⟨List.getLast?_eq_none_iff.mp root, signed⟩⟩
   · rename_i last _
     simp only [bind_ok, require_ok, Except.ok.injEq] at e
     obtain ⟨parent, found, _, usable, _, ⟨lin, depth, narrow, within⟩, rfl⟩ := e
     obtain ⟨among, carries, _⟩ := findHeld_ok found
-    exact .inr ⟨c, parent.holder, hc, fresh, rfl, .inr ⟨parent, among, carries, usable, lin, depth, narrow, within⟩⟩
+    exact .inr ⟨c, parent.party, hc, fresh, rfl, .inr ⟨parent, among, carries, usable, lin, depth, narrow, within⟩⟩
 
 /-- Rows after issue: as before, or new under the id of a fresh output. -/
 def Extends (fresh : ObjectId → Prop) (g h : Grants) : Prop :=
@@ -698,14 +698,15 @@ theorem output_judged {c : BatchContext} {s : LedgerState} {tx : TransitionInten
       · rw [ite_eq_right same]; exact held id y hy) (fun _ _ h => h) (settle_grants st.settleOk) _ mem
   exact ⟨_, g, z, held, e⟩
 
-/-- **Delegation narrows.** A capability on a fresh output is a root signed for by a required signer,
+/-- **Delegation narrows.** A capability on a fresh output is a root signed for by its granter, or granted
+    by the guarded object it is an allowance of (whose predicate judged it, `grants_by_leave`),
     or the child of one this transition holds: usable, not revoked, deeper, and with scope, recipients
     and bounds that contain the child's. -/
 theorem delegation_narrows {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (rooted : Rooted s)
     (h : transition c s tx = .accepted a) {o : ProposedObject} (ho : o ∈ tx.body.proposedOutputs) (fresh : o.identity = .fresh)
     {cap : Capability} (hc : o.capability = some cap) :
-    (cap.lineage = [] ∧ ∃ p ∈ tx.body.requiredSigners,
-      rootRevoker (fun r => tx.body.definitions.find? (·.resourceId = r)) cap.spec = .ok p) ∨
+    (cap.lineage = [] ∧ ∃ p, rootRevoker (fun r => tx.body.definitions.find? (·.resourceId = r)) cap.spec = .ok p ∧
+      (p ∈ tx.body.requiredSigners ∨ (grantingObject a.authorized.loaded o).isSome = true)) ∨
     ∃ g parent, Holds a.authorized.authority.grants g ∧
       Delegated tx.body c.effectiveTimeMs a.authorized.loaded g cap parent := by
   obtain ⟨v, g, z, held, e⟩ := output_judged rooted h ho
@@ -715,7 +716,7 @@ theorem delegation_narrows {c : BatchContext} {s : LedgerState} {tx : Transition
   · rename_i root
     simp only [bind_ok, require_ok] at e
     obtain ⟨p, may, _, signed, _⟩ := e
-    exact .inl ⟨List.getLast?_eq_none_iff.mp root, p, signed, may⟩
+    exact .inl ⟨List.getLast?_eq_none_iff.mp root, p, may, signed⟩
   · simp only [bind_ok, require_ok, Except.ok.injEq] at e
     obtain ⟨parent, found, _, usable, _, ⟨lin, depth, narrow, within⟩, _⟩ := e
     obtain ⟨among, carries, _⟩ := findHeld_ok found
@@ -735,7 +736,7 @@ theorem successor_unchanged {c : BatchContext} {s : LedgerState} {tx : Transitio
 /-- What the revocations of a transition, or of one before it, leave revoked is not relied on. -/
 private theorem unused_when_revoked {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (rooted : Rooted s)
     (h : transition c s tx = .accepted a) {id : ObjectId}
-    (dead : ∀ live, steps (revoke tx.body.requiredSigners) s.grants tx.body.revocations = .ok live →
+    (dead : ∀ live, steps (revoke (speaks tx.body.requiredSigners a.authorized.loaded)) s.grants tx.body.revocations = .ok live →
       ∃ x, look live id = some x ∧ x.revoked = true) : Unused ⟨c, tx, a⟩ id := by
   have st := accepted_stages h
   obtain ⟨live, revoked, uses, settled⟩ := authorize_ok (read_authority st.readOk)

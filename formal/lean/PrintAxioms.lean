@@ -19,6 +19,9 @@ open ChronologLedger
 #print axioms signers_signed
 #print axioms owners_authorize
 #print axioms withdrawals_authorize
+#print axioms grants_by_leave
+#print axioms revocations_by_leave
+#print axioms allowances_by_leave
 #print axioms guarded_accepts
 #print axioms object_draw_uncharged
 #print axioms accounts_exact
