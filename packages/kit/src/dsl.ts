@@ -28,6 +28,12 @@ export class Term {
   mul(other: Term): Term { return binary('mulChecked', option(this.ty), this, other) }
   div(other: Term): Term { return binary('divFloor', option(this.ty), this, other) }
 
+  /** `this * by / over`, rounded down, over the exact product: none when `over` is 0 or the result does not fit. */
+  mulDiv(by: Term, over: Term): Term {
+    if (!sameType(this.ty, by.ty) || !sameType(this.ty, over.ty)) throw new TypeError('CRL: mulDiv of ' + this.ty.tag)
+    return new Term(option(this.ty), s => ({ tag: 'mulDivFloor', a: this.emit(s), b: by.emit(s), denom: over.emit(s) }))
+  }
+
   /** The value of an option, or `none`. */
   match(none: Term, some: (value: Term) => Term): Term {
     if (this.ty.tag !== 'option') throw new TypeError('CRL: match on ' + this.ty.tag)
@@ -129,6 +135,16 @@ export const holdsExactly = (object: Term, asset: Term) =>
 /** At least one output is allocated to input `index`, and every one that is passes `test`. */
 export const allocated = (index: Term, test: (output: Term) => Term) => and(
   tx.outputs.any(o => o.get('allocatedTo').is(index)), tx.outputs.every(o => or(not(o.get('allocatedTo').is(index)), test(o))))
+
+/** The object the predicate guards, as it is consumed at input `index`. */
+export const self = (index: Term, test: (object: Term) => Term) => tx.inputs.at(index).has(test)
+/** Whether `output` continues input `index` under the same guard and terms, with one asset and no capability. How much it holds is for the caller to judge. */
+export const continues = (output: Term, index: Term) => and(not(output.get('hasCapability')), output.get('resources').length().eq(u64(1n)),
+  output.get('identity').cases({ Successor: i => i.eq(index) }, no),
+  self(index, o => and(o.get('ownership').eq(output.get('ownership')), o.get('datumHash').eq(output.get('datumHash')))))
+/** How much an object or output holds of a resource: 0 when none. */
+export const held = (object: Term, resource: Term) =>
+  object.get('resources').fold(u256(0n), (r, n) => when(r.get('resourceId').eq(resource), r.get('amount'), n))
 
 /** A checked program: `body` receives the guarded object's datum and the redeemer. */
 export function predicate(datumTy: Ty, redeemerTy: Ty, body: (datum: Term, redeemer: Term) => Term): { program: Program; ref: ReturnType<typeof programRef> } {

@@ -1,0 +1,85 @@
+import {
+  compareBytes, isUnits, quantity, resourceId, sha256, toHex, utf8,
+  type Capability, type CapabilityLimits, type ObjectRef, type ResourceDescriptor, type ResourceEntry, type VersionedObject,
+} from '@chronolog-ledger/core'
+import type { IntentPlan, LedgerRef, NewOutput } from './intent.js'
+
+/**
+ * Assets: money, points, shares (amounts), and tickets, credentials, works (units). The issuer
+ * defines one and mints its first supply in one transition; later supply needs a capability issued
+ * in that same transition, so everyone can see from the definition on who may ever mint.
+ */
+export interface AssetTerms {
+  name: string
+  kind?: ResourceDescriptor['kind']
+  decimals?: number
+  /** `fixed`: never more than the first supply. A number: that much at most in circulation. Default: as its capabilities allow. */
+  supply?: 'fixed' | bigint
+  /** A predicate that judges every mint and burn. */
+  policy?: ResourceDescriptor['policyPredicateRef']
+  /** Hash of the terms or the picture the asset stands for; default, of its name. */
+  metadataDigest?: Uint8Array
+}
+export function asset(ledger: LedgerRef, issuer: Uint8Array, t: AssetTerms): ResourceDescriptor {
+  const salt = sha256(utf8(t.name)), limit = typeof t.supply === 'bigint' ? t.supply : null
+  return { resourceId: resourceId(ledger.logId, ledger.domainId, issuer, salt), kind: t.kind ?? 'fungible', originLogId: ledger.logId,
+    originDomainId: ledger.domainId, issuerPrincipalId: issuer, salt, displayDecimals: t.decimals ?? 0, maxSupply: limit,
+    supplyPolicy: t.supply === 'fixed' ? 'fixed' : limit === null ? 'capability-controlled' : 'capped',
+    policyPredicateRef: t.policy ?? null, metadataDigest: t.metadataDigest ?? salt }
+}
+
+export const NO_LIMITS: CapabilityLimits = { total: null, perTx: null, period: null }
+const FOREVER: Capability['temporalBound'] = { validFromMs: null, expiresAtMs: null, expiresAtAuthorityCutMs: null }
+/** A root capability; `more` narrows it. */
+export const rootCapability = (spec: Capability['spec'], more: Partial<Omit<Capability, 'spec' | 'lineage'>> = {}): Capability =>
+  ({ spec, limits: NO_LIMITS, temporalBound: FOREVER, minAuthorityCutMs: 0n, delegationDepth: 0, ...more, lineage: [] })
+
+const owner = (principalId: Uint8Array) => ({ kind: 'ownedByPrincipal' as const, principalId })
+export interface Grantee { to: Uint8Array; limits?: Partial<CapabilityLimits>; delegationDepth?: number }
+export interface Issue { to: Uint8Array; entry: ResourceEntry; toAccount?: boolean }
+const receive = (x: Issue): NewOutput => ({ ownership: owner(x.to), resources: [x.entry], ...(x.toAccount ? { toAccount: true } : {}) })
+/** One entry over all `issues`, as a delta counts it. */
+function total(issues: readonly Issue[]): ResourceEntry {
+  const [first] = issues
+  if (!first) throw new TypeError('asset: nothing to issue')
+  const units = issues.flatMap(x => isUnits(x.entry) ? x.entry.units : [])
+  return units.length ? { resourceId: first.entry.resourceId, units: sortIds(units) }
+    : { resourceId: first.entry.resourceId, amount: issues.reduce((n, x) => n + quantity(x.entry), 0n) }
+}
+export const sortIds = (ids: readonly Uint8Array[]) => [...ids].sort(compareBytes)
+
+/** Define an asset, mint its first supply and name who may mint or burn later. The issuer signs. */
+export function defineAsset(d: ResourceDescriptor, first: readonly Issue[], may: { mint?: Grantee; burn?: Grantee } = {}): IntentPlan {
+  const capability = (kind: 'MintCap' | 'BurnCap', g: Grantee | undefined): NewOutput[] => g ? [{ ownership: owner(g.to),
+    capability: rootCapability({ kind, resourceIds: [d.resourceId] }, { limits: { ...NO_LIMITS, ...g.limits }, delegationDepth: g.delegationDepth ?? 0 }) }] : []
+  return { signers: [d.issuerPrincipalId], definitions: [d],
+    deltas: first.length ? [{ entry: total(first), direction: 'mint', capability: null }] : [],
+    outputs: [...first.map(receive), ...capability('MintCap', may.mint), ...capability('BurnCap', may.burn)] }
+}
+/** Mint more, by a `MintCap` its holder `by` uses. Give equal issues distinct command ids. */
+export const issue = (cap: ObjectRef, by: Uint8Array, to: readonly Issue[], commandId?: Uint8Array): IntentPlan =>
+  ({ signers: [by], refs: [cap], deltas: [{ entry: total(to), direction: 'mint', capability: cap }], outputs: to.map(receive), commandId: commandId ?? null })
+/** Burn everything `object` holds of one asset, by a `BurnCap` its owner holds too. */
+export function burn(cap: ObjectRef, object: VersionedObject, by: Uint8Array): IntentPlan {
+  const [entry, ...others] = object.resources
+  if (!entry || others.length) throw new TypeError('asset: one resource expected')
+  return { signers: [by], inputs: [{ object }], refs: [cap], deltas: [{ entry, direction: 'burn', capability: cap }] }
+}
+/** Give `entry` out of `objects` that `from` owns; what is left stays with `from` in one object. */
+export function transfer(objects: readonly VersionedObject[], from: Uint8Array, to: Uint8Array, entry: ResourceEntry): IntentPlan {
+  const id = toHex(entry.resourceId), all = objects.flatMap(o => o.resources)
+  if (all.some(r => toHex(r.resourceId) !== id || isUnits(r) !== isUnits(entry))) throw new TypeError('asset: another resource')
+  let rest: ResourceEntry | null
+  if (isUnits(entry)) {
+    const given = new Set(entry.units.map(toHex)), have = all.flatMap(r => isUnits(r) ? r.units : [])
+    if (!entry.units.every(u => have.some(h => toHex(h) === toHex(u)))) throw new TypeError('asset: insufficient')
+    const left = have.filter(u => !given.has(toHex(u)))
+    rest = left.length ? { resourceId: entry.resourceId, units: sortIds(left) } : null
+  } else {
+    const left = all.reduce((n, r) => n + quantity(r), 0n) - entry.amount
+    if (left < 0n) throw new TypeError('asset: insufficient')
+    rest = left ? { resourceId: entry.resourceId, amount: left } : null
+  }
+  return { signers: [from], inputs: objects.map(object => ({ object })),
+    outputs: [{ ownership: owner(to), resources: [entry] }, ...(rest ? [{ ownership: owner(from), resources: [rest] }] : [])] }
+}

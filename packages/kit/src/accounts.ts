@@ -1,7 +1,8 @@
 import {
-  asRecord, decodeLedgerCbor, encodeLedgerCbor, equalBytes, expectTag, fixedBytes, toCbor, type ObjectRef, type ResourceEntry, type VersionedObject,
+  expectTag, fixedBytes, type ObjectRef, type ResourceEntry, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { Bytes32Ty, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
+import { guardedBy, readTerms, wire } from './codec.js'
 import { allocated, and, paysTo, predicate, reject, rules, signedBy, tx, when } from './dsl.js'
 import type { IntentPlan, NewOutput } from './intent.js'
 
@@ -55,22 +56,18 @@ export const { program: hold, ref: HOLD_REF } = predicate(HoldDatumTy, UnitTy, d
     rules([tx.inputs.at(i).has(held => allocated(i, o => and(paysTo(o, d.get('payer')), o.get('resources').eq(held.get('resources'))))), 1103])),
 }, reject(1101)))
 
-const datum = (t: HoldTerms) => encodeLedgerCbor(toCbor({ expiresMs: t.expiresMs, payee: t.payee, payer: t.payer }))
-const HOLD_KIND = new Uint8Array(32)
-const UNIT = encodeLedgerCbor(toCbor({ _unit: true }))
+const datum = (t: HoldTerms) => wire({ expiresMs: t.expiresMs, payee: t.payee, payer: t.payer })
+const UNIT = wire({ _unit: true })
 /** The terms of an object that is a hold, or null. The amount is what the object holds. */
 export function readHold(object: VersionedObject): HoldTerms | null {
-  const g = object.ownership
-  if (g.kind !== 'ownedByPredicate' || !equalBytes(g.predicateRef[1], HOLD_REF[1])) return null
-  try {
-    const d = asRecord(decodeLedgerCbor(object.datum)), id = (k: string) => fixedBytes(expectTag(d[k], 'bytes').value)
-    const t = { payer: id('payer'), payee: id('payee'), expiresMs: expectTag(d.expiresMs, 'uint').value }
-    return equalBytes(datum(t), object.datum) ? t : null
-  } catch { return null }
+  return readTerms(object, HOLD_REF, d => {
+    const id = (k: string) => fixedBytes(expectTag(d[k], 'bytes').value)
+    return { payer: id('payer'), payee: id('payee'), expiresMs: expectTag(d.expiresMs, 'uint').value }
+  }, datum)
 }
 /** Set `amount` of `from`'s account aside for `to`. */
 export const placeHold = (p: Payment & { expiresMs: bigint }): IntentPlan => take(p, { resources: [entry(p)],
-  ownership: { kind: 'ownedByPredicate', predicateRef: HOLD_REF, paramsDigest: HOLD_KIND, checkOnInit: false },
+  ownership: guardedBy(HOLD_REF),
   datum: datum({ payer: p.from, payee: p.to, expiresMs: p.expiresMs }) })
 /** The payee keeps `amount` of a hold; the rest returns to the payer. All returns with an amount of 0. */
 export function capture(object: VersionedObject, t: HoldTerms, amount: bigint): IntentPlan {
