@@ -29,6 +29,9 @@ importers:
       '@chronolog-ledger/kit':
         specifier: workspace:*
         version: link:../packages/kit
+      '@chronolog-ledger/ledger-program':
+        specifier: workspace:*
+        version: link:../packages/ledger-program
       '@chronolog-ledger/runtime':
         specifier: workspace:*
         version: link:../packages/runtime

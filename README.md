@@ -28,6 +28,7 @@ Rather than starting from a globally ordered blockchain and bolting applications
 | 04 | [04-EXECUTABLE-TRANSITION-SEMANTICS.md](docs/specs/04-EXECUTABLE-TRANSITION-SEMANTICS.md) | *What is the smallest total, formally verifiable machine (`CRL`)?* Owns `CRL` grammar/typing/evaluator/cost semantics, `crl-interpreter.wasm`, extended `nanoda` verification, and what predicates see; works out escrow as an example module. |
 | 05 | [05-AUTHENTICATED-STATE-AND-WITNESSES.md](docs/specs/05-AUTHENTICATED-STATE-AND-WITNESSES.md) | *What must a verifier possess at scale?* Owns the layout of the ledger tables on one Chronolog prolly tree, whose root is the ledger state commitment, the `LedgerWitness` (the CAS nodes some reads touch), `verifyStep`, and measured scaling budgets. |
 | 06 | [06-COMPOSITION-AND-MINIMAL-CORE.md](docs/specs/06-COMPOSITION-AND-MINIMAL-CORE.md) | *How do sovereign authorities compose, and what do we build first?* Owns `CertifiedExport` and how it carries finality evidence, the `bft-qc` evidence transcript (`SettlementQC`), the Minimal Core demos, the authoritative **Phase 0–7 roadmap**, and the **11 Phase 0 golden conformance vectors**. |
+| – | [COSTS.md](docs/specs/COSTS.md) | *What do a fold and a replica cost today?* Measured figures, and the scripts that give them (`bench/`). |
 
 ## Reviews & Candidate Research
 

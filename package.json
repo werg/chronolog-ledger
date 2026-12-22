@@ -15,6 +15,7 @@
     "lean:build": "cd formal/lean && lake build",
     "lean:oracle": "cd formal/lean && lake exe crl-oracle",
     "wasm:check": "scripts/check-crl-wasm.sh",
+    "bench:fold": "node --import tsx bench/fold.ts",
     "bench:transfers": "node --import tsx bench/transfers.ts",
     "check:all": "node scripts/check-all.mjs"
   },
