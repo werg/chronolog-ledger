@@ -33,7 +33,7 @@ const TLA_TOOLS = {
 }
 
 /**
- * Every model in formal/tla and its expected result. The two violations are upstream findings, since fixed there, the
+ * Every model in formal/tla and its expected result. The two violations of AnchorConsumption are upstream findings, since fixed there, the
  * models exist to show (docs/reviews/2026-12-14-review.md §2.4); expecting them keeps the models
  * from passing vacuously. A model file without an entry here fails the check.
  */
@@ -51,6 +51,24 @@ const TLC_MODELS = [
   { spec: 'ForcedInclusion', config: 'ForcedInclusion-one', expect: ['NoPhantom'] },
   { spec: 'ForcedInclusion', config: 'ForcedInclusion-quorum', expect: ['NothingLeftOut'] },
   { spec: 'ForcedInclusion', config: 'ForcedInclusion-liars', expect: ['NoPhantom'] },
+  // The authority in the ledger's own sequence, and recovery (docs/specs/09-LEAST-WORK.md): each violation leaves one rule out
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority', expect: 'ok' },
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority-honest', expect: 'ok' },
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority-outrun', expect: 'ok' },
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority-twice', expect: 'ok' },
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority-twicefork', expect: 'ok' },
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority-deadkey', expect: ['NeverDead'] },
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority-unseen', expect: ['SeenBefore'] },
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority-stale', expect: ['NothingStale'] },
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority-byheight', expect: ['NothingStale'] },
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority-twostarts', expect: ['OneStart'] },
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority-below', expect: ['HeadStays'] },
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority-far', expect: ['FinalStays'] },
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority-unreported', expect: ['ReportedStays'] },
+  { spec: 'SeatChange', config: 'SeatChange', expect: 'ok' },
+  { spec: 'SeatChange', config: 'SeatChange-present', expect: ['CanGoOn'] },
+  { spec: 'SeatChange', config: 'SeatChange-next', expect: ['NoTakeover'] },
+  { spec: 'SeatChange', config: 'SeatChange-new', expect: ['NoneDeadAdded'] },
 ]
 
 /** Theorems whose axioms are printed; each may use only these axioms. */
