@@ -110,9 +110,6 @@ importers:
       '@chronolog/peer-session':
         specifier: 0.3.2
         version: 0.3.2
-      '@chronolog/prolly':
-        specifier: 0.3.2
-        version: 0.3.2
 
   packages/crl-ref:
     dependencies:

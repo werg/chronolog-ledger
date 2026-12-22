@@ -44,13 +44,13 @@ describe('effect ids in the effects digest: Lean oracle, kernel and runtime', ()
     expect(one!.slots).toEqual([toHex(box.objectId) + ':0'])
     expect(one).toMatchObject({
       requestKey: 'dc4b056190eea7268f8820399a66cf08ae11626404425f1aea0238dabc92a889',
-      effectIds: ['55e755c64aed69e9452f138d35f93b969ab7945e03392d99674ac572d3fa720f'],
-      effectsDigest: '60f64409d52853cce9054e059927ba852fde01f63cf33a5ac133ddb07c58f31f',
+      effectIds: ['be9cb8ab69383f56a60633a1e3ae4e72af9a1a14cfc52dd1d4c3b167a8c4ee16'],
+      effectsDigest: '31eda56fb69d1536a7b78a2cea9670c957ff2e63027257a04bc3a38a49cb24b4',
     })
     expect(two).toMatchObject({
       requestKey: '199b698dda91c95628bc00d4a0c0718c60b6ef5f27003b782b5515ef9e3d6bb8',
-      effectIds: ['9488b8c5bef0f83b22e43f2b12f3c32176cbb4e93065fe1f5a4599138b2b9329'],
-      effectsDigest: '4b2030bf5548cdd3d585d654edc35ec4bd033a6e8289cc2e88bdcec950dc7a5a',
+      effectIds: ['5fe8d7347102eb583380a62d619e07fea12c6374fac24b7d3672f8e63a0e8198'],
+      effectsDigest: '9a86c46c7244a8e11233019f06d4792f5a79068b283e9374bca9d25379757b59',
     })
     expect(two!.requestKey).not.toBe(one!.requestKey)
     expect(two!.effectIds[0]).not.toBe(one!.effectIds[0])

@@ -68,6 +68,12 @@ def ProposedObject.credits (o : ProposedObject) : List (AccountKey × U256) :=
     | .units _ => none
   | _, _ => []
 
+/-- The accounts a transition touches: first each withdrawal's, in order, then the others in the order
+    outputs first pay into them. -/
+def touchedAccounts (b : IntentBody) : List AccountKey :=
+  (b.withdrawals.map (·.account) ++ (b.proposedOutputs.flatMap (·.credits)).map Prod.fst).eraseDups
+def maxAccounts : Nat := 64
+
 /-- The balances a transition leaves: withdrawals first, then payments. -/
 def settleAccounts (a : Accounts) (b : IntentBody) : Result Accounts := do
   let drawn ← steps withdraw a b.withdrawals

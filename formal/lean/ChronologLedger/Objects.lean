@@ -235,22 +235,13 @@ def ProposedObject.encode (o : ProposedObject) := fields [
   ("identity", o.identity.encode), ("ownership", o.ownership.encode), ("resources", .array (o.resources.map (·.encode))),
   ("datum", .bytes o.datum), ("capability", nullable Capability.encode o.capability), ("allocatedTo", nullable .uint o.allocatedTo)]
 
-inductive ReadOnlyRef where
-  | object (ref : ObjectRef)
-  /-- An object of another ledger, by its `importId`. -/
-  | imported (id : Digest32)
-  | statement (digest : Digest32)
-  deriving DecidableEq
-
-def ReadOnlyRef.encode : ReadOnlyRef → CborVal
-  | .object r => fields [("kind", .text "object"), ("objectRef", r.encode)]
-  | .imported id => fields [("kind", .text "import"), ("importId", .bytes id)]
-  | .statement d => fields [("kind", .text "statement"), ("digest", .bytes d)]
-
+/-- What a predicate is run to judge. -/
 inductive PredicateTarget where
   | input (index : Nat)
   | output (index : Nat)
   | resourceDelta (index : Nat)
+  /-- A withdrawal from the account of a guarded object. -/
+  | withdrawal (index : Nat)
   deriving DecidableEq
 
 def PredicateTarget.encode (t : PredicateTarget) :=
@@ -258,7 +249,20 @@ def PredicateTarget.encode (t : PredicateTarget) :=
     | .input i => ("input", i)
     | .output i => ("output", i)
     | .resourceDelta i => ("resourceDelta", i)
+    | .withdrawal i => ("withdrawal", i)
   fields [("kind", .text kind), ("index", .uint i)]
+
+inductive ReadOnlyRef where
+  | object (ref : ObjectRef)
+  /-- Something of another ledger's state, by its `importId`, for the predicate at `target` to act on. -/
+  | imported (id : Digest32) (target : PredicateTarget)
+  | statement (digest : Digest32)
+  deriving DecidableEq
+
+def ReadOnlyRef.encode : ReadOnlyRef → CborVal
+  | .object r => fields [("kind", .text "object"), ("objectRef", r.encode)]
+  | .imported id t => fields [("kind", .text "import"), ("importId", .bytes id), ("target", t.encode)]
+  | .statement d => fields [("kind", .text "statement"), ("digest", .bytes d)]
 
 inductive NamedUse where
   | spend (inputIndex : Nat) (resourceId : ResourceId)
@@ -545,19 +549,6 @@ def proposedObject (v : CborVal) : Result ProposedObject := do
     identity := ← identity i, ownership := ← ownership own, resources := ← list entry rs, datum := ← canonical dat,
     capability := ← opt capability c, allocatedTo := ← opt u32 a }
 
-def readOnlyRef (v : CborVal) : Result ReadOnlyRef := do
-  match ← kind v with
-  | "object" =>
-    let [_, r] ← record ["kind", "objectRef"] v | throw invalid
-    return .object (← objectRef r)
-  | "import" =>
-    let [_, d] ← record ["kind", "importId"] v | throw invalid
-    return .imported (← digest d)
-  | "statement" =>
-    let [_, d] ← record ["kind", "digest"] v | throw invalid
-    return .statement (← digest d)
-  | _ => throw invalid
-
 def target (v : CborVal) : Result PredicateTarget := do
   let [k, i] ← record ["kind", "index"] v | throw invalid
   let i ← u32 i
@@ -565,6 +556,20 @@ def target (v : CborVal) : Result PredicateTarget := do
   | "input" => return .input i
   | "output" => return .output i
   | "resourceDelta" => return .resourceDelta i
+  | "withdrawal" => return .withdrawal i
+  | _ => throw invalid
+
+def readOnlyRef (v : CborVal) : Result ReadOnlyRef := do
+  match ← kind v with
+  | "object" =>
+    let [_, r] ← record ["kind", "objectRef"] v | throw invalid
+    return .object (← objectRef r)
+  | "import" =>
+    let [_, d, t] ← record ["kind", "importId", "target"] v | throw invalid
+    return .imported (← digest d) (← target t)
+  | "statement" =>
+    let [_, d] ← record ["kind", "digest"] v | throw invalid
+    return .statement (← digest d)
   | _ => throw invalid
 
 def capabilityUse (v : CborVal) : Result CapabilityUse := do

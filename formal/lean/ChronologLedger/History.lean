@@ -22,10 +22,10 @@ structure Stages (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a
   authenticOk : authenticate c tx a.prepared.id = .ok a.statements
   readOk : readStage c s tx.body a.prepared.outputs = .ok a.authorized
   settleOk : settleStage c s tx.body a.authorized = .ok (a.balance, a.accounts, a.grants)
-  redeemersOk : checkRedeemers (requiredPredicates tx.body a.authorized.loaded.inputs (knownTo s tx.body a.authorized.published))
+  redeemersOk : checkRedeemers (requiredPredicates tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published))
     tx.body.redeemersByTarget = .ok ()
   runOk : runPredicates (checkedView c s tx.body a.prepared a.statements a.authorized) (knownTo s tx.body a.authorized.published)
-    ((requiredPredicates tx.body a.authorized.loaded.inputs (knownTo s tx.body a.authorized.published)).zip
+    ((requiredPredicates tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published)).zip
       tx.body.redeemersByTarget) = (a.fuel, .ok a.effects)
   nextIs : a.next = commit c s tx.body a.prepared a.authorized a.balance a.accounts a.grants a.effects
 
@@ -60,12 +60,13 @@ theorem refused_unchanged (c : BatchContext) (s : LedgerState) (tx : TransitionI
 theorem syntax_ok {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {p : Prepared}
     (h : syntaxStage c s tx = .ok p) :
     (tx.body.logId = s.logId ∧ tx.body.domainId = s.domainId) ∧ wellFormed tx ∧
-    materialize tx.body p.id = .ok p.outputs ∧ look s.receipts p.id = none ∧ checkAccountShapes tx.body = .ok () := by
-  simp only [syntaxStage, bind_ok, require_ok] at h
-  obtain ⟨_, _, _, _, id, _, _, home, _, _, _, _, _, formed, _, shapes, _, _, outputs, made, _, _, _, fresh, key, _, _, _, h⟩ := h
+    materialize tx.body p.id = .ok p.outputs ∧ look s.receipts p.plan = none ∧ checkAccountShapes tx.body = .ok () ∧
+    planId tx.body = .ok p.plan := by
+  simp only [syntaxStage, bind_ok, require_ok, recode_ok] at h
+  obtain ⟨_, _, _, _, id, _, _, home, _, _, _, _, _, formed, _, shapes, _, _, outputs, made, _, _, plan, planned, _, fresh, key, _, _, _, h⟩ := h
   simp only [Except.ok.injEq] at h
   subst h
-  exact ⟨home, formed, made, fresh, shapes⟩
+  exact ⟨home, formed, made, fresh, shapes, planned⟩
 
 theorem live_mem {s : LedgerState} {r : ObjectRef} {o : VersionedObject} (h : readLive s r = .ok o) :
     o ∈ s.objects ∧ o.ref = r := by
@@ -97,7 +98,7 @@ structure Reads (s : LedgerState) (b : IntentBody) (made : List VersionedObject)
 theorem read_ok {c : BatchContext} {s : LedgerState} {b : IntentBody} {outputs : List VersionedObject} {a : Authorized}
     (h : readStage c s b outputs = .ok a) : Reads s b outputs a := by
   simp only [readStage, bind_ok, require_ok, each_ok] at h
-  obtain ⟨inputs, hin, refs, _, _, _, _, spendable, _, created, published, _, _, defs, _, guards, _, _, h⟩ := h
+  obtain ⟨inputs, hin, refs, _, _, _, _, _, _, _, _, spendable, _, created, published, _, _, defs, _, guards, _, _, h⟩ := h
   simp only [Except.ok.injEq] at h
   subst h
   refine ⟨hin, spendable, rfl, created, fun d hd => ?_, fun o ho => ?_⟩
@@ -332,7 +333,7 @@ theorem accepted_moves {c : BatchContext} {s : LedgerState} {tx : TransitionInte
     congr 1
     exact kept_resources (!·.isPayment) (materialize_ok made).2.1
   · simp only [checkAccountShapes, bind_ok, require_ok] at shapes
-    exact shapes.choose_spec.2
+    exact shapes.1.choose_spec.2
 
 /-- **Conservation of the state.** For every fungible resource, what live objects and accounts hold
     after an accepted transition plus what it burned is what they held before plus what it minted. -/
@@ -634,7 +635,7 @@ theorem unit_minted_once {s t : LedgerState} {txs : List Step} (run : Run s txs 
 /-! ## Replay -/
 
 theorem receipts_kept {s t : LedgerState} {txs : List Step} (run : Run s txs t) {id : Digest32}
-    (h : (look s.receipts id).isSome = true) : ∀ x ∈ txs, x.did.prepared.id ≠ id := by
+    (h : (look s.receipts id).isSome = true) : ∀ x ∈ txs, x.did.prepared.plan ≠ id := by
   induction run with
   | nil => simp
   | @step c s t tx a rest accepted _ _ ih =>
@@ -653,20 +654,27 @@ theorem receipts_kept {s t : LedgerState} {txs : List Step} (run : Run s txs t) 
       · rfl
       · exact h
 
-/-- **No transition is accepted twice.** The ids of a run's transitions are distinct, and none is
-    one the ledger had a receipt for. -/
+/-- **No plan is accepted twice**, so no transition is. The plans of a run's transitions, each without
+    who signs it and what statements it relies on, are distinct, and none is one the ledger had a receipt
+    for. What members approved in statements therefore happens at most once, whoever carries it out. -/
 theorem accepted_once {s t : LedgerState} {txs : List Step} (run : Run s txs t) :
-    (txs.map (·.did.prepared.id)).Nodup ∧ ∀ x ∈ txs, look s.receipts x.did.prepared.id = none := by
-  refine ⟨?_, fun x hx => ?_⟩
+    (txs.map (·.did.prepared.plan)).Nodup ∧ ∀ x ∈ txs, planId x.tx.body = .ok x.did.prepared.plan ∧ look s.receipts x.did.prepared.plan = none := by
+  refine ⟨?_, fun x hx => ⟨?_, ?_⟩⟩
   · induction run with
     | nil => simp
     | @step c s t tx a rest accepted _ more ih =>
       refine List.nodup_cons.mpr ⟨fun mem => ?_, ih⟩
       obtain ⟨x, hx, e⟩ := List.mem_map.mp mem
-      refine receipts_kept more (id := a.prepared.id) ?_ x hx e
+      refine receipts_kept more (id := a.prepared.plan) ?_ x hx e
       rw [(accepted_stages accepted).nextIs]
       simp [commit, look_put]
-  · cases h : look s.receipts x.did.prepared.id with
+  · induction run with
+    | nil => cases hx
+    | step accepted _ _ ih =>
+      rcases List.mem_cons.mp hx with rfl | hx
+      · exact (syntax_ok (accepted_stages accepted).syntaxOk).2.2.2.2.2
+      · exact ih hx
+  · cases h : look s.receipts x.did.prepared.plan with
     | none => rfl
     | some r => exact absurd rfl (receipts_kept run (by simp [h]) x hx)
 

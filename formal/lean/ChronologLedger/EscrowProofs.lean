@@ -282,9 +282,9 @@ theorem escrow_accepts {ctx : TransitionContext} {i : Nat} {pairs : List (Versio
   open Build EscrowProgram in
   have h : Res ctx escrowRedeemerTy [escrowRedeemerTy, escrowDatumTy] [ctx.redeemerVal, ctx.targetDatumVal]
       (.matchVariant (.var 0) [
-        .matchVariant .ctxTarget [.reject 1001, lock (bound 0) (bound 3) 4, .reject 1001],
-        .matchVariant .ctxTarget [refund (bound 0) (bound 3) 4, .reject 1001, .reject 1001],
-        .matchVariant .ctxTarget [release (bound 0) (bound 3) 4, .reject 1001, .reject 1001]]) τ (.done .accept) := h
+        .matchVariant .ctxTarget [.reject 1001, lock (bound 0) (bound 3) 4, .reject 1001, .reject 1001],
+        .matchVariant .ctxTarget [refund (bound 0) (bound 3) 4, .reject 1001, .reject 1001, .reject 1001],
+        .matchVariant .ctxTarget [release (bound 0) (bound 3) 4, .reject 1001, .reject 1001, .reject 1001]]) τ (.done .accept) := h
   -- the arm that ran, and in it the arm for a consumed input
   have onInput : ∀ {t σ y} {arms : List Expr}, Res ctx escrowRedeemerTy [t, escrowRedeemerTy, escrowDatumTy]
       [y, ctx.redeemerVal, ctx.targetDatumVal] (.matchVariant .ctxTarget arms) σ (.done .accept) →
@@ -301,7 +301,8 @@ theorem escrow_accepts {ctx : TransitionContext} {i : Nat} {pairs : List (Versio
     | 0, hk => cases hk; exact ⟨b, υ, hb, run⟩
     | 1, hk => simp at hk
     | 2, hk => simp at hk
-    | k+3, hk => simp at hk
+    | 3, hk => simp at hk
+    | k+4, hk => simp at hk
   obtain ⟨cs, k, tag, u, b, y, σ, hs, hk, hb, run⟩ := inv_matchVariant doneNe h
   obtain ⟨ty, v⟩ := inv_var hs
   simp only [List.getElem?_cons_zero, Option.some.injEq] at ty v
@@ -371,8 +372,8 @@ structure Contextual (t : CheckedTx) (place : PredicateTarget) (arg : ByteArray)
   now : ctx.effectiveTimeMs = t.effectiveTimeMs
   signers : ctx.signers = t.body.requiredSigners
   outputs : ctx.outputs = (t.loaded.outputs.zip t.body.proposedOutputs).map fun (o, q) => outputView o q
-  /-- A predicate sees every withdrawal, what the account held before, and which input it belongs to. -/
-  withdrawals : ctx.withdrawals = t.body.withdrawals.map (withdrawalView t)
+  /-- A predicate sees every account the transition touches: what it held, what leaves and enters it, and whose it is. -/
+  accounts : ctx.accounts = (touchedAccounts t.body).map (accountView t)
 
 theorem predicateContext_ok {t : CheckedTx} {target : PredicateTarget} {p : Program} {ref : Digest32} {redeemer : ByteArray}
     {ctx : TransitionContext} (h : predicateContext t target p ref redeemer = .ok ctx) : Contextual t target redeemer ctx := by

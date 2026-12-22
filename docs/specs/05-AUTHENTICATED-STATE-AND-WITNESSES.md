@@ -52,9 +52,9 @@ All twelve tables live in one order-keyed prolly tree, domain `chronolog-ledger/
 | `grants` | the capability's `objectId` | `GrantRecord` (`encodeGrantRecord`) |
 | `programs` | the program digest (`programRef`) | the program's canonical bytes, as `bstr` |
 | `intentions` | the Chronolog effect id | `{ id, topic, payload }`; the payload holds only text, lists and maps of text |
-| `imports` | `importId` | `{ txId, atMs, sourceLogId, sourceDomainId }`; `atMs` is the using fact's authorTime |
+| `imports` | `actor \|\| importId` | `{ txId, atMs, sourceLogId, sourceDomainId }`; `atMs` is the using fact's authorTime |
 | `requests` | `requestKey(body)` | `{ txId, outcomeDigest }` |
-| `receipts` | `txId` | `{ txId, outcomeDigest }` |
+| `receipts` | `planId` | `{ txId, outcomeDigest }` |
 
 Every accepted transition writes a receipt, and one with a `commandId` a request too; `outcomeDigest = SHA-256(encodeLedgerCbor(['accepted', txId]))`. Lean's `tableEntries` models every table. A read of the empty tree (`EMPTY_TABLES_ROOT`) touches no CAS node, so a replica can query a freshly bound genesis read-only; the empty tree is created when the first writes commit (`TablesView`, `state.ts`).
 

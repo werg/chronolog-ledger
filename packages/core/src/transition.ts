@@ -104,10 +104,12 @@ export interface ProposedObject {
 
 export type ReadOnlyRef =
   | { kind: 'object'; objectRef: ObjectRef }
-  | { kind: 'import'; importId: Bytes32 }
+  /** Something of another ledger's state, for the predicate at `target` to act on. */
+  | { kind: 'import'; importId: Bytes32; target: PredicateTarget }
   | { kind: 'statement'; digest: Bytes32 }
 
-export type PredicateTarget = { kind: 'input' | 'output' | 'resourceDelta'; index: number }
+/** What a predicate is run to judge; `withdrawal` is one from the account of a guarded object. */
+export type PredicateTarget = { kind: 'input' | 'output' | 'resourceDelta' | 'withdrawal'; index: number }
 /** One named use of a capability. The kernel never searches for one. */
 export interface CapabilityUse {
   capRef: ObjectRef
@@ -118,7 +120,8 @@ export interface CapabilityUse {
 }
 /**
  * Value taken out of an account of a fungible resource. `principalId` is a principal, or the
- * `objectPrincipal` of a guarded object this transition consumes. What is paid in is an output
+ * `objectPrincipal` of a guarded object this transition reads or consumes, whose predicate then
+ * judges the withdrawal under a target of its own. What is paid in is an output
  * (`ProposedIdentity`).
  */
 export interface Withdrawal { principalId: Bytes32; resourceId: Bytes32; amount: U256 }
@@ -274,7 +277,7 @@ export function encodeIntentBody(b: IntentBody): CborVal {
     withdrawals: b.withdrawals.map(w => ({ principalId: fixedBytes(w.principalId), resourceId: fixedBytes(w.resourceId), amount: wireAmount(w.amount) })),
     readOnlyRefs: b.readOnlyRefs.map(r => r.kind === 'object' ? { kind: r.kind, objectRef: wireRef(r.objectRef) }
       : r.kind === 'statement' ? { kind: r.kind, digest: fixedBytes(r.digest) }
-      : { kind: r.kind, importId: fixedBytes(r.importId) }),
+      : { kind: r.kind, importId: fixedBytes(r.importId), target: wireTarget(r.target) }),
     capabilityUses: b.capabilityUses.map(({ capRef, use }) => ({ capRef: wireRef(capRef), use: use.kind === 'spend'
       ? { kind: use.kind, inputIndex: checkIndex(use.inputIndex), resourceId: fixedBytes(use.resourceId) }
       : use.kind === 'withdraw' ? { kind: use.kind, withdrawalIndex: checkIndex(use.withdrawalIndex) }
@@ -301,7 +304,7 @@ export const encodeSignedStatement = (s: SignedStatement): CborVal =>
 export const OBJECT_PRINCIPAL = 'chronolog-ledger/object-principal/v1'
 /**
  * The id under which a predicate-guarded object has accounts. Anyone can pay into them; only a
- * transition that consumes the object, so that its predicate accepts, takes out of them. A successor
+ * withdrawal its predicate accepts takes out of them, and the object need not be consumed. A successor
  * keeps the object's id and with it the accounts. The preimage is one CBOR map, not a prefixed one,
  * so a predicate can compute it (`principalOf` in the kit); it can never be a key's `principalId`.
  */
@@ -310,7 +313,9 @@ export const objectPrincipal = (objectId: Bytes32): Bytes32 => sha256(encodeLedg
 export const txId = (body: IntentBody) => prefixedHash('chronolog-ledger/tx/v2', encodeLedgerCbor(encodeIntentBody(body)))
 /**
  * The transition without who signs it and what statements it relies on. Someone can therefore agree
- * to exactly this transition in a statement, before it is known who else will.
+ * to exactly this transition in a statement, before it is known who else will. A ledger accepts a
+ * plan once, whoever signs it, so what was agreed to in this way happens at most once. Two equal
+ * plans that are both meant differ by their `commandId`.
  */
 export const planId = (body: IntentBody) => prefixedHash('chronolog-ledger/plan/v1',
   encodeLedgerCbor(encodeIntentBody({ ...body, requiredSigners: [], readOnlyRefs: body.readOnlyRefs.filter(r => r.kind !== 'statement') })))
@@ -346,7 +351,7 @@ const readCapability = fields<Capability>({
   minAuthorityCutMs: u64, delegationDepth: indexUpTo(MAX_DELEGATION_DEPTH), lineage: list(digest),
 })
 const content = { ownership: readOwnership, resources: list(readEntry), datum: canonical, capability: nullable(readCapability) }
-const readTarget = fields<PredicateTarget>({ kind: oneOf('input', 'output', 'resourceDelta'), index: u32 })
+const readTarget = fields<PredicateTarget>({ kind: oneOf('input', 'output', 'resourceDelta', 'withdrawal'), index: u32 })
 const readDescriptor = fields<ResourceDescriptor>({
   resourceId: digest, kind: oneOf('fungible', 'non-fungible'), originLogId: digest, originDomainId: str,
   issuerPrincipalId: digest, salt: digest, displayDecimals: u32, supplyPolicy: oneOf('fixed', 'capability-controlled', 'capped', 'predicate-controlled'),
@@ -358,7 +363,7 @@ const readBody = fields<IntentBody>({
   withdrawals: list(fields<Withdrawal>({ principalId: digest, resourceId: digest, amount })),
   readOnlyRefs: list(byKind<ReadOnlyRef>({
     object: fields({ kind: oneOf('object'), objectRef: readRef }),
-    import: fields({ kind: oneOf('import'), importId: digest }),
+    import: fields({ kind: oneOf('import'), importId: digest, target: readTarget }),
     statement: fields({ kind: oneOf('statement'), digest }),
   })),
   capabilityUses: list(fields<CapabilityUse>({ capRef: readRef, use: byKind<CapabilityUse['use']>({

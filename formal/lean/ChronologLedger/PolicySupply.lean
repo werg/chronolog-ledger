@@ -19,7 +19,7 @@ private theorem definitions_checked {c : BatchContext} {s : LedgerState} {tx : T
     (h : transition c s tx = .accepted a) : ∀ d ∈ tx.body.definitions, checkDescriptor d = .ok () := by
   have read := (accepted_stages h).readOk
   simp only [readStage, bind_ok, require_ok, each_ok] at read
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, defs, _⟩ := read
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, defs, _⟩ := read
   intro d hd
   obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hd
   have := defs (d, i) (List.mk_mem_zipIdx_iff_getElem?.mpr hi)
@@ -77,9 +77,7 @@ theorem genesis_described {g : Genesis} {s : LedgerState} (h : genesisState g = 
 /-- The policy predicate `ref` accepted the `i`-th mint or burn of an accepted transition, on a
     redeemer the signed intent gives it. -/
 def PolicyAccepted (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (i : Nat) (ref : Digest32) : Prop :=
-  ∃ r ∈ tx.body.redeemersByTarget, r.target = .resourceDelta i ∧
-    (runPredicate (checkedView c s tx.body a.prepared a.statements a.authorized) (knownTo s tx.body a.authorized.published)
-      ((.resourceDelta i, ref), r)).2 = .ok ()
+  Judged c s tx a (.resourceDelta i) ref
 
 private theorem quantity_none {r : ResourceId} {es : List ResourceEntry} (h : ∀ e ∈ es, e.resourceId ≠ r) : quantityOf r es = 0 := by
   rw [quantityOf_eq, absent_amount r h, absent_units r h]
@@ -159,20 +157,9 @@ theorem predicate_decides_supply {c : BatchContext} {s : LedgerState} {tx : Tran
   | none => exact absurd policy (checked.2.2.2 hp)
   | some ref =>
     refine ⟨ref, rfl, fun i m hm own => ?_, fun moved => ?_⟩
-    · have targets := st.redeemersOk
-      simp only [checkRedeemers, bind_ok, require_ok] at targets
-      obtain ⟨_, _, targets⟩ := targets
-      have required : (PredicateTarget.resourceDelta i, ref) ∈ requiredPredicates tx.body a.authorized.loaded.inputs
-          (knownTo s tx.body a.authorized.published) := by
-        simp only [requiredPredicates, List.mem_append, List.mem_filterMap]
-        exact .inr ⟨(m, i), List.mk_mem_zipIdx_iff_getElem?.mpr hm, by simp [own, known, hp]⟩
-      obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp required
-      have place : (tx.body.redeemersByTarget.map (·.target))[j]? = some (.resourceDelta i) := by
-        rw [targets, List.getElem?_map, hj]; rfl
-      rw [List.getElem?_map, Option.map_eq_some_iff] at place
-      obtain ⟨q, hq, target⟩ := place
-      exact ⟨q, List.mem_of_getElem? hq, target, (runPredicates_ok st.runOk).2 ((.resourceDelta i, ref), q)
-        (List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨hj, hq⟩))⟩
+    · refine required_judged h ?_
+      simp only [requiredPredicates, otherPredicates, List.mem_append, List.mem_filterMap]
+      exact .inr (.inr (.inl ⟨(m, i), List.mk_mem_zipIdx_iff_getElem?.mpr hm, by simp [own, known, hp]⟩))
     · obtain ⟨m, hm, own⟩ := supply_moved good h moved
       obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hm
       exact ⟨i, m, hi, own⟩

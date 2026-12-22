@@ -29,8 +29,9 @@ export const credit = (to: Uint8Array, ...resources: ResourceEntry[]): NewOutput
 
 /**
  * Whose accounts those of a guarded object are: pay it by `{ to: accountOf(object) }`, without
- * touching the object. Only a transition that consumes the object takes money out, if its predicate
- * lets it. A successor keeps them. When the object ends without one, what is left stays there for good.
+ * touching the object. Taking money out needs its predicate to accept the withdrawal; the object is
+ * only read for that. A successor keeps the accounts. When the object ends without one, what is left
+ * stays there for good.
  */
 export const accountOf = (object: Pick<ObjectRef, 'objectId'>) => objectPrincipal(object.objectId)
 

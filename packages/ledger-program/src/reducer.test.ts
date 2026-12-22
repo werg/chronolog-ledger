@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { bundleLedgerReducer } from './bundle.js'
 import { CRL_ARENA_EXHAUSTED, crlViaInvokeJson, encodeCrlRequest } from './crl-call.js'
-import { toHex } from '@chronolog-ledger/core'
+import { } from '@chronolog-ledger/core'
 import { createLedgerReducer, LEDGER_PROGRAM_FORMAT, readConfig, readSources, type LedgerProgramConfig } from './reducer.js'
 import { emptyState, LedgerState, type EffectIntention } from './state.js'
 import './index.js'
@@ -35,15 +35,13 @@ describe('ledger reducer', () => {
     expect(() => reducer.reduce(emptyState(), tx({}), { ...ctx, config: { ...config, maxFuel: '-1' } })).toThrow('config:decimal')
   })
 
-  it('takes only sources that name another ledger and a committee that can decide', () => {
-    const member = (n: number, weight = '1') => ({ key: n.toString(16).padStart(2, '0').repeat(1952), weight })
-    const source = { logId: '02'.repeat(32), domainId: 'ledger', committee: [member(3), member(1), member(2)] }
-    const check = (...sources: unknown[]) => () => readConfig({ ...config, sources })
-    expect(check(source, { ...source, domainId: 'other' })).not.toThrow()
-    const ids = readSources([source])[0]!.committee.members.map(m => toHex(m.principalId))
-    expect(ids).toEqual([...ids].sort())
-    for (const bad of [[source, source], [{ ...source, logId: config.logId }], [{ ...source, committee: [] }], [{ ...source, committee: [member(1), member(1)] }],
-      [{ ...source, committee: [member(1, '0')] }], [{ ...source, committee: [{ key: 'ab', weight: '1' }] }], [null]]) expect(check(...bad)).toThrow('config:invalid')
+  it('takes only sources that name another ledger and a committee, each once', () => {
+    const source = { logId: '02'.repeat(32), domainId: 'ledger', committee: '03'.repeat(32) }, check = (...sources: unknown[]) => () => readConfig({ ...config, sources })
+    // A ledger may be named with two committees, while one takes over from the other
+    expect(check(source, { ...source, domainId: 'other' }, { ...source, committee: '04'.repeat(32) })).not.toThrow()
+    expect(readSources([source])).toEqual([{ logId: new Uint8Array(32).fill(2), domainId: 'ledger', committeeConfigHash: new Uint8Array(32).fill(3) }])
+    for (const bad of [[source, source], [{ ...source, logId: config.logId }], [{ ...source, committee: [] }], [{ ...source, committee: 'ab' }], [null]])
+      expect(check(...bad)).toThrow('config:invalid')
     const { sources: _, ...without } = config
     expect(() => readConfig(without)).toThrow('config:invalid')
   })

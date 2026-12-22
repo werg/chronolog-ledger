@@ -75,7 +75,7 @@ inductive Expr where
   | ctxImports
   | ctxStatements
   | ctxActs
-  | ctxWithdrawals
+  | ctxAccounts
   -- Terminal Outcome
   | accept
   | reject          (code : UInt32)
@@ -95,7 +95,7 @@ def ownershipTy : Ty := .variant [
   ("OwnedByPrincipal", .bytes32),
   ("SharedByPredicate", .record [("domainIdHash", .bytes32), ("paramsDigest", .bytes32), ("predicateRef", .bytes32)])]
 def identityTy : Ty := .variant [("Fresh", unitTy), ("Successor", .u64)]
-def targetTy : Ty := .variant [("Input", .u64), ("OutputInit", .u64), ("ResourceDelta", .u64)]
+def targetTy : Ty := .variant [("Input", .u64), ("OutputInit", .u64), ("ResourceDelta", .u64), ("Withdrawal", .u64)]
 def provenanceTy : Ty := .record [("createdTxId", .bytes32), ("originDomainIdHash", .bytes32), ("originLogId", .bytes32)]
 def objectTy : Ty := .record [
   ("datumBytes", .bytes 4096), ("datumHash", .bytes32), ("hasCapability", .bool),
@@ -115,15 +115,21 @@ def statementTy : Ty := .record [
 def actTy : Ty := .record [
   ("amount", .u256), ("boundDigest", .option .bytes32), ("grantor", .bytes32), ("holder", .option .bytes32),
   ("scope", .bytes 64), ("target", targetTy), ("targetObjectId", .option .bytes32)]
-/-- What leaves one account: `balance` is what it held before the transition, `input` the consumed
-    object it belongs to, or none when a principal owns it. -/
-def withdrawalTy : Ty := .record [
-  ("amount", .u256), ("balance", .u256), ("input", .option .u64), ("owner", .bytes32), ("resourceId", .bytes32)]
-/-- An object of another ledger, which its committee attested as of `throughMs` of its log. -/
+/-- One account the transition touches: `balance` is what it held before, `takenOut` the withdrawal,
+    `paidIn` what the outputs add, `object` the object read or consumed here whose account it is. -/
+def accountTy : Ty := .record [
+  ("balance", .u256), ("object", .option .bytes32), ("owner", .bytes32), ("paidIn", .u256), ("resourceId", .bytes32),
+  ("takenOut", .u256)]
+/-- What an import shows of another ledger's state. -/
+def rowTy : Ty := .variant [
+  ("Account", .record [("balance", .u256), ("owner", .bytes32), ("resourceId", .bytes32)]),
+  ("Object", .record [("datumBytes", .bytes 4096), ("datumHash", .bytes32), ("hasCapability", .bool),
+    ("objectId", .bytes32), ("ownership", ownershipTy), ("resources", .vec resourceTy 16), ("version", .u64)]),
+  ("Unused", .record [("actor", .bytes32), ("importId", .bytes32)])]
+/-- Something of another ledger, which `committee` attested as of `throughMs` of its log. -/
 def importTy : Ty := .record [
-  ("datumBytes", .bytes 4096), ("datumHash", .bytes32), ("hasCapability", .bool), ("importId", .bytes32),
-  ("objectId", .bytes32), ("ownership", ownershipTy), ("resources", .vec resourceTy 16),
-  ("sourceDomainIdHash", .bytes32), ("sourceLogId", .bytes32), ("throughMs", .u64), ("version", .u64)]
+  ("committee", .bytes32), ("configured", .bool), ("importId", .bytes32), ("row", rowTy),
+  ("sourceDomainIdHash", .bytes32), ("sourceLogId", .bytes32), ("stateRoot", .bytes32), ("target", targetTy), ("throughMs", .u64)]
 
 def sameType : Nat → Ty → Ty → Bool
   | 0, _, _ => false
@@ -215,7 +221,7 @@ def Expr.wire : Expr → List CborVal
   | .ctxImports => [.text "ctxImports"]
   | .ctxStatements => [.text "ctxStatements"]
   | .ctxActs => [.text "ctxActs"]
-  | .ctxWithdrawals => [.text "ctxWithdrawals"]
+  | .ctxAccounts => [.text "ctxAccounts"]
   | .accept => [.text "accept"]
   | .reject c => [.text "reject", .uint c.toNat]
 
@@ -434,7 +440,7 @@ def inferNode (redeemer : Ty) (recCheck : List Ty → Expr → Option Checked)
   | .ctxImports => leaf (.vec importTy 8)
   | .ctxStatements => leaf (.vec statementTy 16)
   | .ctxActs => leaf (.vec actTy 16)
-  | .ctxWithdrawals => leaf (.vec withdrawalTy 32)
+  | .ctxAccounts => leaf (.vec accountTy 64)
   | .accept | .reject _ => leaf .outcome
 
 /-- Structural recursion on the protocol's remaining syntax depth, independent of execution fuel. -/

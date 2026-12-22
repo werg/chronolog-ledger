@@ -37,7 +37,7 @@ structure TransitionContext where
   imports : List Val
   statements : List Val
   acts : List Val
-  withdrawals : List Val
+  accounts : List Val
 
 def someVal (v : Val) : Val := .array [.uint 1, v]
 def variantVal (name : String) (payload : Val) : Val := .array [.text name, payload]
@@ -69,7 +69,7 @@ def checkContext (p : Program) (c : TransitionContext) : Bool :=
     (.vec outputTy 32, .array c.outputs), (.vec deltaTy 16, .array c.resourceDeltas),
     (.vec .bytes32 16, byteStrings c.signers), (.vec importTy 8, .array c.imports),
     (.vec statementTy 16, .array c.statements), (.vec actTy 16, .array c.acts),
-    (.vec withdrawalTy 32, .array c.withdrawals)]
+    (.vec accountTy 64, .array c.accounts)]
   let caps := CborVal.array (c.caps.map fun (p, t) => byteStrings [p,t])
   vs.all (fun (t, v) => conforms t v) && c.caps.length ≤ 256 &&
     c.caps.all (fun (k,v) => k.size == 32 && v.size ≤ 64) &&
@@ -138,7 +138,7 @@ def simple (ctx : TransitionContext) (env : Env) (op : Expr) (argTy : Ty) (args 
   | .ctxImports, _ => .ok (.array ctx.imports)
   | .ctxStatements, _ => .ok (.array ctx.statements)
   | .ctxActs, _ => .ok (.array ctx.acts)
-  | .ctxWithdrawals, _ => .ok (.array ctx.withdrawals)
+  | .ctxAccounts, _ => .ok (.array ctx.accounts)
   | .ctxEffectiveTimeMs, _ => .ok (.uint ctx.effectiveTimeMs)
   | .ctxAuthorityCutMs, _ => .ok (.uint ctx.authorityCutMs)
   | .ctxLogId, _ => .ok (.bytes ctx.logId)

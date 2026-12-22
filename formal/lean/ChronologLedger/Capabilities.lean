@@ -205,12 +205,12 @@ def needsOf (b : IntentBody) (x : VersionedObject × Nat) : Result (List Need) :
     else require (x.1.resources ≠ [] ∧ x.1.capability = none) "auth:missing_owner_signature" >>= fun _ =>
       .ok (x.1.resources.map fun r => ⟨.input x.2 r.resourceId, r.quantity⟩)
   | _ => .ok []
-/-- The consumed guarded object that has accounts under `p`, by its place among the inputs. -/
-def owningInput (l : Loaded) (p : PrincipalId) : Option Nat :=
-  l.inputs.findIdx? fun o => o.ownership.program.isSome && objectPrincipal o.ref.objectId = p
+/-- The guarded object, read or consumed, that has accounts under `p`. -/
+def owningObject (l : Loaded) (p : PrincipalId) : Option VersionedObject :=
+  (l.inputs ++ l.refs).find? fun o => o.ownership.program.isSome && objectPrincipal o.ref.objectId = p
 /-- Withdrawals neither the owner's signature nor, for an object's account, the object's own predicate answers for. -/
 def withdrawalNeeds (b : IntentBody) (l : Loaded) : List Need := b.withdrawals.zipIdx.flatMap fun (w, i) =>
-  if w.principalId ∈ b.requiredSigners ∨ (owningInput l w.principalId).isSome = true then [] else [⟨.account i, w.amount.val⟩]
+  if w.principalId ∈ b.requiredSigners ∨ (owningObject l w.principalId).isSome = true then [] else [⟨.account i, w.amount.val⟩]
 
 /-- Who owns what a source names, and of which resource. -/
 def Source.owned (b : IntentBody) (l : Loaded) : Source → Option (OwnershipGuard × ResourceId)
@@ -232,6 +232,7 @@ def targetObject (b : IntentBody) (l : Loaded) : PredicateTarget → Option (Opt
   | .input i => l.inputs[i]?.map (some ·.ref.objectId)
   | .output i => l.outputs[i]?.map (some ·.ref.objectId)
   | .resourceDelta i => if i < b.resourceDeltas.length then some none else none
+  | .withdrawal i => b.withdrawals[i]?.bind fun w => (owningObject l w.principalId).map (some ·.ref.objectId)
 
 def useSpend (b : IntentBody) (timeMs : Nat) (g : Grants) (l : Loaded) (s : AuthState) (h : Held) (source : Source) :
     Result AuthState :=
@@ -288,7 +289,7 @@ structure Authority where
   acts : List Act
 
 /-- Stage 3: every withdrawal has its account owner's signature, a named use of a `SpendCap` or, from a
-    guarded object's account, that object among the inputs, so that its predicate judges it (stage 5); every
+    guarded object's account, that object read or consumed, so that its predicate judges it (stage 5); every
     input is spent by its owner's signature, its predicate (stage 5) or named uses of `SpendCap`s; every mint
     and burn names its capability, but for the first supply of a definition and what a policy predicate decides. Revocations come before any use. -/
 def authorize (b : IntentBody) (timeMs : Nat) (definition : ResourceId → Option ResourceDescriptor) (g : Grants) (l : Loaded) :

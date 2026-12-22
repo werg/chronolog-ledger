@@ -52,34 +52,41 @@ theorem runPredicates_ok {t : CheckedTx} {k : Known} : ∀ {qs : List ((Predicat
     · rw [hq]
     · exact all x hx
 
-/-- The predicate of input `i`, which guards `o`, ran on this transition with the redeemer given for it,
-    and accepted. -/
+/-- The predicate `ref` ran on this transition for `target`, with the redeemer given for it, and accepted. -/
+def Judged (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (target : PredicateTarget) (ref : Digest32) : Prop :=
+  ∃ r ∈ tx.body.redeemersByTarget, r.target = target ∧
+    (runPredicate (checkedView c s tx.body a.prepared a.statements a.authorized) (knownTo s tx.body a.authorized.published)
+      ((target, ref), r)).2 = .ok ()
+
+/-- Every predicate a transition must satisfy ran and accepted. -/
+theorem required_judged {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
+    (h : transition c s tx = .accepted a) {target : PredicateTarget} {ref : Digest32}
+    (required : (target, ref) ∈ requiredPredicates tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published)) :
+    Judged c s tx a target ref := by
+  have st := accepted_stages h
+  have targets := st.redeemersOk
+  simp only [checkRedeemers, bind_ok, require_ok] at targets
+  obtain ⟨_, _, targets⟩ := targets
+  obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp required
+  have at_ : (tx.body.redeemersByTarget.map (·.target))[j]? = some target := by
+    rw [targets, List.getElem?_map, hj]; rfl
+  rw [List.getElem?_map, Option.map_eq_some_iff] at at_
+  obtain ⟨r, hr, same⟩ := at_
+  exact ⟨r, List.mem_of_getElem? hr, same, (runPredicates_ok st.runOk).2 ((target, ref), r)
+    (List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨hj, hr⟩))⟩
+
+/-- The predicate of input `i`, which guards `o`, accepted. -/
 def Accepts (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (i : Nat) (o : VersionedObject) : Prop :=
-  a.authorized.loaded.inputs[i]? = some o ∧ ∃ ref, o.ownership.program = some ref ∧
-    ∃ r ∈ tx.body.redeemersByTarget, r.target = .input i ∧
-      (runPredicate (checkedView c s tx.body a.prepared a.statements a.authorized) (knownTo s tx.body a.authorized.published)
-        ((.input i, ref), r)).2 = .ok ()
+  a.authorized.loaded.inputs[i]? = some o ∧ ∃ ref, o.ownership.program = some ref ∧ Judged c s tx a (.input i) ref
 
 /-- **A guarded input is consumed only if its predicate accepts**, whatever else the transition does. -/
 theorem guarded_accepts {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (h : transition c s tx = .accepted a) {i : Nat} {o : VersionedObject} (ho : a.authorized.loaded.inputs[i]? = some o)
     (guard : o.ownership.program.isSome = true) : Accepts c s tx a i o := by
-  have st := accepted_stages h
   obtain ⟨ref, guard⟩ := Option.isSome_iff_exists.mp guard
-  have targets := st.redeemersOk
-  simp only [checkRedeemers, bind_ok, require_ok] at targets
-  obtain ⟨_, _, targets⟩ := targets
-  have required : (PredicateTarget.input i, ref) ∈ requiredPredicates tx.body a.authorized.loaded.inputs
-      (knownTo s tx.body a.authorized.published) := by
-    simp only [requiredPredicates, List.mem_append, List.mem_filterMap]
-    exact .inl (.inl ⟨(o, i), List.mk_mem_zipIdx_iff_getElem?.mpr ho, by simp [guard]⟩)
-  obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp required
-  have at_ : (tx.body.redeemersByTarget.map (·.target))[j]? = some (.input i) := by
-    rw [targets, List.getElem?_map, hj]; rfl
-  rw [List.getElem?_map, Option.map_eq_some_iff] at at_
-  obtain ⟨r, hr, target⟩ := at_
-  exact ⟨ho, ref, guard, r, List.mem_of_getElem? hr, target, (runPredicates_ok st.runOk).2 ((.input i, ref), r)
-    (List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨hj, hr⟩))⟩
+  refine ⟨ho, ref, guard, required_judged h ?_⟩
+  simp only [requiredPredicates, List.mem_append, List.mem_filterMap]
+  exact .inl ⟨(o, i), List.mk_mem_zipIdx_iff_getElem?.mpr ho, by simp [guard]⟩
 
 /-- The guarded inputs of a transition with their index, predicate and redeemer. -/
 def guardedInputs (inputs : List VersionedObject) : List ((VersionedObject × Nat) × Digest32) :=
@@ -107,16 +114,15 @@ theorem effects_exact {c : BatchContext} {s : LedgerState} {tx : TransitionInten
   intro t
   have st := accepted_stages h
   rw [(runPredicates_ok st.runOk).1]
-  have parts : requiredPredicates tx.body a.authorized.loaded.inputs (knownTo s tx.body a.authorized.published) =
+  have parts : requiredPredicates tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published) =
       (guardedInputs a.authorized.loaded.inputs).map (fun g => (PredicateTarget.input g.1.2, g.2)) ++
-      (requiredPredicates tx.body [] (knownTo s tx.body a.authorized.published)) := by
-    simp only [requiredPredicates, guardedInputs, List.zipIdx_nil, List.filterMap_nil, List.nil_append, List.append_assoc,
-      List.map_filterMap, Option.map_map, Function.comp_def]
-  have others : ∀ rs : List TargetedRedeemer, ((requiredPredicates tx.body [] (knownTo s tx.body a.authorized.published)).zip rs).flatMap
+      (otherPredicates tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published)) := by
+    simp only [requiredPredicates, guardedInputs, List.map_filterMap, Option.map_map, Function.comp_def]
+  have others : ∀ rs : List TargetedRedeemer, ((otherPredicates tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published)).zip rs).flatMap
       (fun q => effectOf (checkedView c s tx.body a.prepared a.statements a.authorized) q.1.1 q.1.2 q.2.redeemer) = [] := by
     refine fun rs => flatMap_zip_none fun p hp i => ?_
-    simp only [requiredPredicates, List.zipIdx_nil, List.filterMap_nil, List.nil_append, List.mem_append, List.mem_filterMap] at hp
-    rcases hp with ⟨_, _, e⟩ | ⟨_, _, e⟩ <;>
+    simp only [otherPredicates, List.mem_append, List.mem_filterMap] at hp
+    rcases hp with ⟨_, _, e⟩ | ⟨_, _, e⟩ | ⟨_, _, e⟩ <;>
     · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp e
       simp
   rw [parts, zip_append_take, List.flatMap_append, others, List.append_nil, List.zip_map_left, List.flatMap_map,

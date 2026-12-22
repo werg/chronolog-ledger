@@ -103,16 +103,32 @@ def pair {α β : Type} (f : CborVal → Result α) (g : CborVal → Result β) 
   | .array [a, b] => do return (← f a, ← g b)
   | _ => throw "oracle:request"
 
-/-- A source as a config names it: the committee's keys and weights, in any order. -/
 def readSource (v : CborVal) : Result ImportSource := do
-  let .array [logId, domainId, members] := v | throw "oracle:source"
-  let members ← Read.list (pair Read.bytes Read.u64) members
-  return { logId := ← Read.digest logId, domainId := ← Read.text domainId, committee :=
-    (members.map fun (key, weight) => CommitteeMember.mk (principalId key) key weight).mergeSort fun a b => !bytesLT b.principalId a.principalId }
+  let .array [logId, domainId, committee] := v | throw "oracle:source"
+  return { logId := ← Read.digest logId, domainId := ← Read.text domainId, committeeConfigHash := ← Read.digest committee }
+
+def readMember (v : CborVal) : Result CommitteeMember := do
+  let [key, weight] ← Read.record ["pubKey", "weight"] v | throw Read.invalid
+  let key ← Read.bytes key
+  unless key.size == 1952 do throw Read.invalid
+  return ⟨principalId key, key, ← Read.u64 weight⟩
+
+def readRow (v : CborVal) : Result ImportedRow := do
+  match ← Read.kind v with
+  | "object" =>
+    let [_, o] ← Read.record ["kind", "object"] v | throw Read.invalid
+    return .object (← Read.versionedObject o)
+  | "account" =>
+    let [_, p, r, n] ← Read.record ["kind", "principalId", "resourceId", "balance"] v | throw Read.invalid
+    return .account (← Read.digest p, ← Read.digest r) (← Read.amount n)
+  | "unused" =>
+    let [_, a, i] ← Read.record ["kind", "actor", "importId"] v | throw Read.invalid
+    return .unused (← Read.digest a) (← Read.digest i)
+  | _ => throw Read.invalid
 
 /-- A carried import but for its `proof`, in whose place the kernel here opens the whole tree. -/
-def readImport (entries : List (ByteArray × ByteArray)) (v : CborVal) : Result ObjectImport := do
-  let [attestation, certificate, object, _] ← Read.record ["attestation", "certificate", "object", "proof"] v | throw Read.invalid
+def readImport (entries : List (ByteArray × ByteArray)) (v : CborVal) : Result LedgerImport := do
+  let [attestation, certificate, committee, row, _] ← Read.record ["attestation", "certificate", "committee", "row", "proof"] v | throw Read.invalid
   let [logId, domainId, contractHash, configHash, through, input, execution, root] ← Read.record ["logId", "domainId", "contractHash",
     "committeeConfigHash", "executedThroughMs", "executedInputFrontierHash", "executionFrontierHash", "domainStateRoot"] attestation
     | throw Read.invalid
@@ -125,7 +141,7 @@ def readImport (entries : List (ByteArray × ByteArray)) (v : CborVal) : Result 
     attestation := ⟨← Read.digest logId, ← Read.text domainId, ← Read.digest contractHash, ← Read.digest configHash, ← Read.u64 through,
       ← Read.digest input, ← Read.digest execution, ← Read.digest root⟩
     certificate := { qcKind := .execution, committeeConfigHash := ← Read.digest config, signerBitmap := ← Read.bytes bitmap, signatures }
-    object := ← Read.versionedObject object, entries }
+    committee := ← Read.list readMember committee, row := ← readRow row, entries }
 
 abbrev Tree := List (ByteArray × ByteArray)
 

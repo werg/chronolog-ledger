@@ -1,18 +1,18 @@
 import { expect, it } from 'vitest'
-import { isUnits, toHex } from '@chronolog-ledger/core'
-import { keySigner, signTransition } from '@chronolog-ledger/kit'
+import { toHex } from '@chronolog-ledger/core'
+import { keySigner, payExit, signTransition } from '@chronolog-ledger/kit'
 import { createLogIdentity } from '@chronolog-ledger/runtime'
 import { runBridgeDemo } from './bridge-demo.js'
 
-it('carries an asset to a ledger on another page log and back; the reserve covers what circulates there', async () => {
+it('carries an asset to a ledger on another page log and back, and out of it once that one is silent', async () => {
   const run = await runBridgeDemo(), alice = createLogIdentity({ signingSeed: new Uint8Array(32).fill(1) })
-  expect([run.reserve, run.wrapped, run.paid.resources]).toEqual([60n, 60n, [run.$(40n)]])
-  expect(run.again).toBe('import:already_used')
-  // A proof says who it pays, so the same message cannot pay Bob; and the home ledger believes only the other one's committee
-  const { home, bridge, there } = run, signer = keySigner(alice)
-  expect(toHex(there.attestation.logId)).toBe(home.first.session.logId)
-  const reserve = (await Promise.all((await home.first.objects()).map(async id => (await home.first.object(id))!))).find(o => bridge.reserveIn(o) > 0n)!
-  expect(reserve.resources.every(r => !isUnits(r))).toBe(true)
-  const forged = signTransition(home.ref, bridge.payOut(there, [reserve].map(o => ({ ...o, resources: [run.$(100n)] })), signer.principalId), [signer])
-  expect((await home.first.submit(forged, { commandId: 'forged', authorTimeMs: home.clock.t + 10 })).outcome).toBe('import:unknown_source')
+  // What the vault holds covers what circulates there, until everyone is out
+  expect([run.kept, run.claims]).toEqual([60n, 60n])
+  expect([run.again, run.early]).toEqual(['intent:duplicate_already_committed', 'predicate:rejected(1510)'])
+  expect([run.alice, run.bob, run.left]).toEqual([940n, 60n, 0n])
+  // The same exit pays nobody twice, even under another command
+  const { home, back, vault } = run, signer = keySigner(alice)
+  expect(toHex(back.attestation.logId)).toBe(run.away.first.session.logId)
+  const twice = signTransition(home.ref, { ...payExit(vault, back, signer.principalId), commandId: new Uint8Array(32).fill(1) }, [signer])
+  expect((await home.first.submit(twice, { commandId: 'twice', authorTimeMs: home.clock.t + 10 })).outcome).toBe('import:already_used')
 }, 240_000)

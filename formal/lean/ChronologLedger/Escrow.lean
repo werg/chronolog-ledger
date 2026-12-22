@@ -120,9 +120,9 @@ def body : Term :=
   let d := bound 0
   let wrong := fun _ : Term => reject 1001
   cases (bound 1) [
-    fun _ => cases (const .ctxTarget) [wrong, lock d, wrong],
-    fun _ => cases (const .ctxTarget) [refund d, wrong, wrong],
-    fun _ => cases (const .ctxTarget) [release d, wrong, wrong]]
+    fun _ => cases (const .ctxTarget) [wrong, lock d, wrong, wrong],
+    fun _ => cases (const .ctxTarget) [refund d, wrong, wrong, wrong],
+    fun _ => cases (const .ctxTarget) [release d, wrong, wrong, wrong]]
 
 end EscrowProgram
 

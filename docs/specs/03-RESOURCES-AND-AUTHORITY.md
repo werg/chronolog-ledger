@@ -104,24 +104,25 @@ The ledger is one pinned program on a Chronolog page log: the bundled kernel, bo
 | `units` | `resourceId \|\| unit` | `UnitMarker { mintTxId }` |
 | `grants` | capability `objectId` | `GrantRecord` (§1.5) |
 | `programs` | program digest | the canonical CRL program |
-| `imports` | `importId` | `ImportMarker { txId, atMs, sourceLogId, sourceDomainId }`: an object of another ledger, used up (Spec 06 §1.4) |
+| `imports` | `actor \|\| importId` | `ImportMarker { txId, atMs, sourceLogId, sourceDomainId }`: something of another ledger, used up by who acted on it (Spec 06 §1.4) |
 | `requests` | `requestKey` (§2.1) | `{ txId, outcomeDigest }` |
-| `receipts` | `txId` | `{ txId, outcomeDigest }` |
+| `receipts` | `planId` (§2.1) | `{ txId, outcomeDigest }` |
 | `intentions` | effect id | `{ id, topic, payload }` |
 
 The genesis (`genesisState`) fills them under the same rules as a transition: objects at version 0, value counted into supply, capabilities as roots, only programs it holds (`object:invalid_genesis` otherwise). After that only `objects` and `accounts` ever lose an entry. The ledger counts no heights: a transition's position is its fact's place in authored order, `(authorTimeMs, factId)`, and the time the kernel compares with every bound is the fact's author time (`effectiveTimeMs`).
 
 **Accounts.** An account is what one principal, or one object guarded by a predicate, has of one fungible resource outside objects. There is nothing to open: it exists while it holds something. Objects and accounts are two places for the same value, under one conservation check (§2.3).
 
-* **Out:** the intent lists `withdrawals`, at most one for each account. The owner signs, or is an object consumed here, or a `withdraw` use of a `SpendCap` covers it and is charged exactly the amount (§1.5). The balance from before the transition must cover it (`account:insufficient`), so nothing can be spent that the same transition pays in.
+* **Out:** the intent lists `withdrawals`, at most one for each account. The owner signs, or is an object read or consumed here whose predicate accepts the withdrawal, or a `withdraw` use of a `SpendCap` covers it and is charged exactly the amount (§1.5). The balance from before the transition must cover it (`account:insufficient`), so nothing can be spent that the same transition pays in.
 * **In:** an output with identity `account` adds its amounts to its owner's accounts and leaves no object. It is otherwise an output like any other: conserved, allocated, bound by a `SpendCap`'s recipients. Predicates see it as a fresh output owned by a principal, so a module written for objects pays into accounts unchanged.
 * **No conflicts:** a withdrawal names no version. Two payments signed at the same time from one account both apply if the balance covers both.
 * **Reading:** the keys of one principal are one range of the tree, and one path proves one balance.
 
 **Accounts of objects.** An object's accounts are those of the principal `objectPrincipal(objectId)`, a hash no key has (Spec 00 §2.2).
 
-* **In:** anyone pays in as into any account. The object is not touched, so payments neither conflict with each other nor void an approval of a transition that consumes it.
-* **Out:** a withdrawal needs the object among the consumed inputs, guarded by a predicate, and nothing else: no signature, no capability. The predicate then runs in any case and sees every withdrawal (`CtxWithdrawals`, Spec 04 §2.4). It must bound them: an object's account is only as safe as its predicate makes it. A module that does not look at withdrawals and accepts, say, anyone after a deadline, gives the account away.
+* **In:** anyone pays in as into any account. The object is not touched, so payments neither conflict with each other nor void an approval that names the object's version.
+* **Out:** a withdrawal needs the object, guarded by a predicate, among the references or the consumed inputs, and nothing else: no signature, no capability. The predicate runs once for each withdrawal, with the target `withdrawal` and a redeemer of its own, and sees every account the transition touches (`CtxAccounts`, Spec 04 §2.4). Taking value out is thus a permission apart from consuming the object: a module written without accounts in mind refuses the target and keeps what is paid in.
+* **At the same time:** when the object is only read, its version stays, so payouts from one object do not conflict with each other. Its predicate judges each by the balance before that transition. It cannot count what earlier ones took unless it records that in the object, which means consuming it.
 * **Going on:** a successor keeps the object's id and so its accounts. What is left when an object ends without a successor, and what is paid in afterwards, nobody can take out again.
 * An object owned by a principal has no accounts of its own. An object sent to an `objectPrincipal` is lost, for nobody signs for it.
 
@@ -260,10 +261,10 @@ Each required signer signs the 32 bytes of `sigPayload`. The signers are part of
 ```ts
 type ReadOnlyRef =
   | { kind: 'object'; objectRef: ObjectRef }
-  | { kind: 'import'; importId: Bytes32 }                          // Spec 06 §1.4
+  | { kind: 'import'; importId: Bytes32; target: PredicateTarget } // Spec 06 §1.4
   | { kind: 'statement'; digest: Bytes32 }                        // below
 
-type PredicateTarget = { kind: 'input' | 'output' | 'resourceDelta'; index: number }
+type PredicateTarget = { kind: 'input' | 'output' | 'resourceDelta' | 'withdrawal'; index: number }
 
 interface ProposedObject {
   identity: { kind: 'fresh' } | { kind: 'successor'; inputIndex: number } | { kind: 'account' }   // §1.3
@@ -311,6 +312,7 @@ interface TransitionIntent { body: IntentBody; signatures: Uint8Array[] }   // o
 | inputs, withdrawals, references, outputs | 32 each | acts (`ActCap` uses) | 16 |
 | signers, deltas, statements | 16 each | imports, definitions | 8 each |
 | capability uses, revocations | 32 each | programs | 4 |
+| accounts withdrawn from or paid into | 64 | | |
 
 **Output references.** A datum map `{ kind: 'outputOrdinal', index }` names another output of the same intent. After `txId` it becomes `{ kind: 'existing', objectRef }` (`materializeOutputs`); any other shape, an index out of range, or an output paid into an account is refused (`intent:malformed_inputs`).
 
@@ -329,8 +331,8 @@ digest = SHA-256("chronolog-ledger/statement/v1" || encodeLedgerCbor(StatementCo
 The fact carries statements and the intent names each by digest, so the transaction's signers commit to them. The kernel verifies log, domain, authority cut and every signature. What a type means is its module's business. A statement is not consumed: a module that must count one only once has to bind it to an object.
 
 #### Replay and retries
-* **A transition id is accepted once.** Stage 1 refuses an id the table `receipts` holds (`intent:duplicate_already_committed`), so a mint, a revocation or a payment under an allowance cannot be replayed although it may consume nothing. Signing again changes the fact id and not the `txId`.
-* **`commandId`** makes two otherwise equal transitions distinct, and one request unique: `requestKey = SHA-256("chronolog-ledger/request/v1" || logId || encodeUtf8LenPrefixed(domainId) || encodeLedgerCbor(requiredSigners) || commandId)`. A different transition under the same key is refused (`intent:command_id_conflict`), so a client that retries with other change outputs cannot pay twice.
+* **A plan is accepted once.** Stage 1 refuses a `planId` the table `receipts` holds (`intent:duplicate_already_committed`), so a mint, a revocation or a payment under an allowance cannot be replayed although it may consume nothing. The plan leaves out who signs the transition and which statements it relies on. So what members approved in statements happens once, whichever of them carries it out and with whichever approvals; were receipts kept per `txId`, a second member could pay the same bill again from a treasury that is only read.
+* **`commandId`** makes two otherwise equal plans distinct, and one request unique: `requestKey = SHA-256("chronolog-ledger/request/v1" || logId || encodeUtf8LenPrefixed(domainId) || encodeLedgerCbor(requiredSigners) || commandId)`. A different transition under the same key is refused (`intent:command_id_conflict`), so a client that retries with other change outputs cannot pay twice.
 * A transition needs at least one signer or input (`intent:malformed_inputs`).
 
 ---
@@ -343,6 +345,7 @@ The kernel derives the list from state, outputs and definitions alone, in this o
 1. **Inputs** guarded by a predicate.
 2. **Outputs** guarded by `sharedByPredicate`, or by `ownedByPredicate` with `checkOnInit`.
 3. **Resource deltas** whose resource has a `policyPredicateRef`.
+4. **Withdrawals** from an account of an object. The predicate is the object's, and so is the datum.
 
 `redeemersByTarget` must match that list position by position.
 
@@ -372,9 +375,12 @@ Stage 2  Signatures
 Stage 3  Reads and authority
   3a  inputs are unconsumed and live at their version                  object:already_consumed | object:not_found
   3b  references are live, not also inputs, not repeated               intent:malformed_inputs | object:not_found
-      each named import, in order: the one carried, unused, its
-      source named, its state certified, the object in that state      import:mismatch | import:already_used |
-                                                                       import:unknown_source | qc:* | import:not_in_state
+      each named import, in order: the one carried, its state
+      certified, its row in that state                                 import:mismatch | qc:* | import:not_in_state
+      no import carried that is not named                              import:mismatch
+      at most 64 accounts                                              bounds:exceeded
+      each named import, in order: a predicate acts on it, for whom
+      it is not used up                                                import:bad_target | import:already_used
   3c  no input is immutable                                            object:immutable_consumed
   3d  outputs: version, id not in use                                  object:invalid_version | object:already_exists
   3e  new programs                                                     predicate:programs_closed | predicate:invalid_program
@@ -399,7 +405,7 @@ Stage 6  Commit: inputs move from objects to consumed; balances, outputs, progra
 * A code from a predicate is `predicate:rejected(n)`; the module's kit names it.
 * Anything thrown that is not a rejection is a host fault. It escapes the kernel and is never recorded as a refusal.
 * `fuelUsed` is the statement fuel of the predicates run, on refusal too. Chronolog meters the fact's own fuel.
-* **Imports** are objects of other ledgers, believed on the word of the committee the binding's config names for each ([Spec 06 §1.4](06-COMPOSITION-AND-MINIMAL-CORE.md)). An import authorizes nothing by itself: predicates give it meaning.
+* **Imports** show something of another ledger's state, on the word of the committee that signed it ([Spec 06 §1.4](06-COMPOSITION-AND-MINIMAL-CORE.md)). An import authorizes nothing by itself: the predicate it names judges what it says and whether to believe that committee.
 
 ---
 
@@ -596,16 +602,16 @@ Lean 4.36, no Mathlib. The model is the kernel's five stages with the TypeScript
 | The ledger's invariant (one live object per id, one row per account, no unit held twice, supply records equal to what objects and accounts hold) holds after any run | `good_next`, `good_run` (`History.lean`) | proved |
 | T2, no object version is consumed twice in a run, nor one consumed before it | `consumed_once` (`History.lean`) | proved |
 | T2, no `immutable` object is consumed | `read_ok`, field `spendable` (`History.lean`) | proved |
-| T2, no transition id is accepted twice | `accepted_once` (`History.lean`) | proved |
+| T2, no plan is accepted twice, so no transition is | `accepted_once` (`History.lean`) | proved |
 | T2, distributed: two quorums share an honest signer | `weighted_quorum_intersection`, `weighted_quorum_honest` (`WeightedQuorum.lean`); the protocol in TLA+ | proved; model-checked |
 | T3.1, every required signer signed, under a key not revoked | `signers_signed` (`Authorization.lean`) | proved |
 | T3.1, the owner of each owned input signs, or let every resource in it go through a `SpendCap` they granted | `owners_authorize` (`Authorization.lean`) | proved |
-| T3.1, the owner of each account withdrawn from signs, or is a consumed object whose predicate accepted, or a `SpendCap` they granted covers exactly that withdrawal | `withdrawals_authorize` (`Authorization.lean`) | proved |
-| What a consumed object gives up is charged to nobody's capability | `object_draw_uncharged` (`Authorization.lean`) | proved |
+| T3.1, the owner of each account withdrawn from signs, or is an object whose predicate accepted that withdrawal, or a `SpendCap` they granted covers exactly that withdrawal | `withdrawals_authorize` (`Authorization.lean`) | proved |
+| What an object gives up from its accounts is charged to nobody's capability | `object_draw_uncharged` (`Authorization.lean`) | proved |
 | T3.1, a balance falls only through such a withdrawal | `balance_falls_by_leave` (`Authorization.lean`) | proved |
 | A withdrawal is covered by the balance from before the transition, whatever the transition pays in | `withdrawals_covered` (`Authorization.lean`) | proved |
 | A balance changes by exactly what is withdrawn from it and paid into it; no other account changes | `accounts_exact` (`Authorization.lean`) | proved |
-| T3.1, every required predicate accepted; a guarded input is consumed only if its own did | `runPredicates_ok`, `guarded_accepts` (`Settlement.lean`) | proved |
+| T3.1, every required predicate accepted; a guarded input is consumed only if its own did | `runPredicates_ok`, `required_judged`, `guarded_accepts` (`Settlement.lean`) | proved |
 | T3.2, a delegated capability permits nothing its parent does not; a successor carries its capability unchanged | `delegation_narrows`, `successor_unchanged` (`GrantHistory.lean`) | proved |
 | T3.3, use over a run is within `total`, and within a period's amount in each period, descendants included | `total_never_exceeded`, `period_never_exceeded` (`GrantHistory.lean`) | proved |
 | T3.3, what is withdrawn from accounts under a capability is within both, too | `withdrawals_within_limits` (`Authorization.lean`) | proved |
@@ -614,8 +620,9 @@ Lean 4.36, no Mathlib. The model is the kernel's five stages with the TypeScript
 | T3.6, a refused transition leaves the state as it was | `refused_unchanged` (`History.lean`) | proved |
 | A transition names its own ledger, and creates objects of that ledger only | `transition_stays_home` (`History.lean`) | proved |
 | T3, escrow: exact payment, whatever else the transition contains | `escrow_settles` (`EscrowProofs.lean`; Spec 04 §6.3) | proved |
-| Every import of an accepted transition is an entry of a state that more than two thirds of a pinned source's committee signed | `imports_attested` (`ImportHistory.lean`) | proved, with the state opened as a whole tree; that the prolly path the kernel checks implies such a tree is assumed |
-| No version of another ledger's object is imported twice in a run | `import_used_once` (`ImportHistory.lean`) | proved; it does not say who may use it (Spec 06 §1.4, known defect) |
+| Every import of an accepted transition is an entry of a state, or missing from one, that more than two thirds of the committee it names signed | `imports_attested` (`ImportHistory.lean`) | proved, with the state opened as a whole tree; that the prolly path the kernel checks implies such a tree is assumed |
+| Each import is used up only for the object, account owner or resource whose predicate it names, and that predicate accepted | `import_judged` (`ImportHistory.lean`) | proved |
+| Nobody acts twice on the same import in a run, whichever cut, committee or signatures proved it | `import_used_once` (`ImportHistory.lean`) | proved |
 | A `predicate-controlled` supply changes only through mints and burns its policy accepted | `predicate_decides_supply` (`PolicySupply.lean`) | proved |
 | T4, an export of another log is refused by a policy that pins this one | `fork_non_redemption` (`Theorems.lean`) | proved |
 | T4, `MigrationDirective` | none | open: a design without code |

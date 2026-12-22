@@ -12,14 +12,23 @@ namespace ChronologLedger
 
 open CRL
 
+/-- An import a transition uses: for whom it is used up, its `importId`, and the predicate that acts on it. -/
+structure ImportUse where
+  actor : Digest32
+  id : Digest32
+  target : PredicateTarget
+  carried : LedgerImport
+
 structure CheckedTx where
   body : IntentBody
   txId : Digest32
   effectiveTimeMs : Nat
   loaded : Loaded
   statements : List (Digest32 × StatementCore)
-  /-- Objects of other ledgers, each under its `importId`. -/
-  imports : List (Digest32 × ObjectImport)
+  /-- What it uses of other ledgers. -/
+  imports : List ImportUse
+  /-- The ledgers and committees the log's authority believes. -/
+  sources : List ImportSource
   acts : List Act
   /-- Balances before the transition. -/
   accounts : Accounts
@@ -67,6 +76,7 @@ def targetView : PredicateTarget → Val
   | .input i => variantVal "Input" (.uint i)
   | .output i => variantVal "OutputInit" (.uint i)
   | .resourceDelta i => variantVal "ResourceDelta" (.uint i)
+  | .withdrawal i => variantVal "Withdrawal" (.uint i)
 
 def statementView (s : Digest32 × StatementCore) : Val := fields [
   ("digest", .bytes s.1), ("payload", .bytes s.2.payload), ("signers", byteStrings s.2.signers), ("typeId", .bytes s.2.typeId)]
@@ -76,19 +86,25 @@ def actView (a : Act) : Val := fields [
   ("holder", optVal .bytes a.holder), ("scope", .bytes a.scope.toUTF8), ("target", targetView a.target),
   ("targetObjectId", optVal .bytes a.targetObjectId)]
 
-def withdrawalView (t : CheckedTx) (w : Withdrawal) : Val := fields [
-  ("amount", amountBytes w.amount.val), ("balance", amountBytes (balanceOf t.accounts w.account)),
-  ("input", optVal .uint (owningInput t.loaded w.principalId)), ("owner", .bytes w.principalId), ("resourceId", .bytes w.resourceId)]
+def accountView (t : CheckedTx) (k : AccountKey) : Val := fields [
+  ("balance", amountBytes (balanceOf t.accounts k)), ("object", optVal (fun o : VersionedObject => .bytes o.ref.objectId) (owningObject t.loaded k.1)),
+  ("owner", .bytes k.1), ("paidIn", amountBytes (paidInto (t.body.proposedOutputs.flatMap (·.credits)) k)), ("resourceId", .bytes k.2),
+  ("takenOut", amountBytes (withdrawnFrom t.body.withdrawals k))]
 
-/-- An object of another ledger, under the id of its import. -/
-def importView (x : Digest32 × ObjectImport) : Val :=
-  let o := x.2.object
-  let a := x.2.attestation
+def rowView : ImportedRow → Val
+  | .object o => variantVal "Object" (fields [
+      ("datumBytes", .bytes o.datum), ("datumHash", .bytes (sha256 o.datum)), ("hasCapability", .bool o.capability.isSome),
+      ("objectId", .bytes o.ref.objectId), ("ownership", ownershipView o.ownership),
+      ("resources", .array (o.resources.map entryView)), ("version", .uint o.ref.version)])
+  | .account k n => variantVal "Account" (fields [("balance", amountBytes n.val), ("owner", .bytes k.1), ("resourceId", .bytes k.2)])
+  | .unused a i => variantVal "Unused" (fields [("actor", .bytes a), ("importId", .bytes i)])
+
+def importView (sources : List ImportSource) (x : ImportUse) : Val :=
+  let a := x.carried.attestation
   fields [
-  ("datumBytes", .bytes o.datum), ("datumHash", .bytes (sha256 o.datum)), ("hasCapability", .bool o.capability.isSome),
-  ("importId", .bytes x.1), ("objectId", .bytes o.ref.objectId), ("ownership", ownershipView o.ownership),
-  ("resources", .array (o.resources.map entryView)), ("sourceDomainIdHash", .bytes (hashText a.domainId)),
-  ("sourceLogId", .bytes a.logId), ("throughMs", .uint a.executedThroughMs), ("version", .uint o.ref.version)]
+  ("committee", .bytes a.committeeConfigHash), ("configured", .bool (x.carried.configured sources)), ("importId", .bytes x.id),
+  ("row", rowView x.carried.row), ("sourceDomainIdHash", .bytes (hashText a.domainId)), ("sourceLogId", .bytes a.logId),
+  ("stateRoot", .bytes a.domainStateRoot), ("target", targetView x.target), ("throughMs", .uint a.executedThroughMs)]
 
 /-- A datum or redeemer as a value of the program's type, or a refusal. -/
 def typedDatum (t : Ty) (raw : ByteArray) (code : String) : Result Val := do
@@ -96,7 +112,8 @@ def typedDatum (t : Ty) (raw : ByteArray) (code : String) : Result Val := do
   require (raw.size ≤ 4096 ∧ conforms t v = true) code
   return v
 
-/-- The datum a target's predicate judges: its object's, or the unit for a supply change. -/
+/-- The datum a target's predicate judges: its object's, that of the object whose account is drawn on, or
+    the unit for a supply change. -/
 def targetDatum (t : CheckedTx) : PredicateTarget → Result ByteArray
   | .input i => match t.loaded.inputs[i]? with
     | some o => .ok o.datum
@@ -105,6 +122,9 @@ def targetDatum (t : CheckedTx) : PredicateTarget → Result ByteArray
     | some o => .ok o.datum
     | none => .error "predicate:bad_datum"
   | .resourceDelta _ => encodeLedgerCbor unitVal
+  | .withdrawal i => match t.body.withdrawals[i]?.bind fun w => owningObject t.loaded w.principalId with
+    | some o => .ok o.datum
+    | none => .error "predicate:bad_datum"
 
 /-- The context one predicate invocation runs on; `ref` is the digest of `p`. -/
 def predicateContext (t : CheckedTx) (target : PredicateTarget) (p : Program) (ref : Digest32) (redeemer : ByteArray) :
@@ -118,9 +138,9 @@ def predicateContext (t : CheckedTx) (target : PredicateTarget) (p : Program) (r
     txId := t.txId, planId := plan, programRef := ref, authorityCutMs := t.body.authorityCutMs, effectiveTimeMs := t.effectiveTimeMs,
     inputs := t.loaded.inputs.map objectView, refInputs := t.loaded.refs.map objectView,
     outputs := (t.loaded.outputs.zip t.body.proposedOutputs).map fun (o, q) => outputView o q,
-    resourceDeltas := t.body.resourceDeltas.map deltaView, signers := t.body.requiredSigners, caps := t.caps, imports := t.imports.map importView,
+    resourceDeltas := t.body.resourceDeltas.map deltaView, signers := t.body.requiredSigners, caps := t.caps, imports := t.imports.map (importView t.sources),
     statements := t.statements.map statementView, acts := t.acts.map actView,
-    withdrawals := t.body.withdrawals.map (withdrawalView t) }
+    accounts := (touchedAccounts t.body).map (accountView t) }
   require (checkContext p c = true) "bounds:exceeded"
   return c
 

@@ -19,8 +19,8 @@ import {
   applicationEffectId, EFFECTS_PROGRAM_REF, EFFECTS_PROGRAM_SOURCE, effectPayloadDigest, readSessionEffects, type VerifiedEffectRelease,
 } from '@chronolog/peer-session/effects'
 import {
-  decodeGrantRecord, decodeVersionedObject, encodeLedgerCbor, encodeObjectImport, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex, sha256, sigPayload, toHex, txId,
-  type GrantRecord, type IntentBody, type ObjectImport, type SignedStatement, type TransitionIntent, type VersionedObject,
+  decodeGrantRecord, decodeVersionedObject, encodeLedgerCbor, encodeLedgerImport, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex, sha256, sigPayload, toHex, txId,
+  type GrantRecord, type IntentBody, type LedgerImport, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
   consumptionSlot, EMPTY_TABLES_ROOT, genesisState, isGenesisState, LEDGER_PROGRAM_FORMAT, LedgerState, prollyTablesBackend, readConfig,
@@ -83,7 +83,7 @@ export interface LedgerTransition {
   /** The signed statements the intent names, in its order. */
   readonly statements?: readonly SignedStatement[]
   /** The objects of other ledgers the intent names, in its order. */
-  readonly imports?: readonly ObjectImport[]
+  readonly imports?: readonly LedgerImport[]
 }
 
 export function transitionPayload(t: LedgerTransition): TransitionPayload {
@@ -91,7 +91,7 @@ export function transitionPayload(t: LedgerTransition): TransitionPayload {
     intent: toHex(encodeLedgerCbor(encodeTransitionIntent(t.intent))),
     keys: t.keys.map(toHex),
     ...(t.statements?.length ? { statements: t.statements.map(s => toHex(encodeLedgerCbor(encodeSignedStatement(s)))) } : {}),
-    ...(t.imports?.length ? { imports: t.imports.map(x => toHex(encodeLedgerCbor(encodeObjectImport(x)))) } : {}),
+    ...(t.imports?.length ? { imports: t.imports.map(x => toHex(encodeLedgerCbor(encodeLedgerImport(x)))) } : {}),
   }
 }
 

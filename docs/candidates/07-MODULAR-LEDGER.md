@@ -32,7 +32,7 @@ Each module is a set of CRL predicates, intent builders, queries and Lean obliga
 | `treasury` | joint accounts and boards by weight, which may hold capabilities; they act on signatures or on approvals of one exact transition signed apart; motions that hold money until enough members consent | built |
 | `offers` | swaps, offers, orders filled in parts | built |
 | `review`, `wallet` | what an intent gives, takes, locks and permits for one person; a key that signs only what its person approved after seeing it | built; a page template that shows it is next |
-| `bridge` | an asset of one ledger used on another and brought back, each believing the committee it names for the other | built |
+| `bridge` | vaults: an asset of one ledger used on another, such as a private L2, and brought back; a vault names the committee it believes and a limit, and pays out from the last signed state when the other ledger goes silent | built; a new committee needs a new vault |
 | Fees, stake, slashing | all of it | Phase 6 audit |
 
 Who makes a ledger final is a preset of `@chronolog-ledger/runtime`: `personal` (a notary), `team` (owners), `market` (a weighted committee for the ledger, owners for the rest).

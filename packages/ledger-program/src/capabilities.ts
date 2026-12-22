@@ -3,7 +3,7 @@ import {
   type Capability, type CapabilitySpec, type GrantRecord, type IntentBody, type ResourceDescriptor, type PredicateTarget, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { MAX_TX_ACTS } from '@chronolog-ledger/crl-ref'
-import { isGuarded, type Drawn } from './accounts.js'
+import { isGuarded, type Touched } from './accounts.js'
 import type { Definitions } from './conservation.js'
 import { contains, requireRule, sameRef, strictlySorted, sum } from './rules.js'
 
@@ -76,14 +76,14 @@ export function checkCapabilityShape(c: Capability): void {
 
 /**
  * Stage 3: every withdrawal has its account owner's signature, a named use of a SpendCap, or, from a
- * guarded object's account, that object among the inputs, so its predicate judges it (stage 5). Every
+ * guarded object's account, that object read or consumed, so its predicate judges it (stage 5). Every
  * input is spent by its owner's signature, its predicate (stage 5) or named uses of
  * SpendCaps; every mint and burn names its capability. Revokes, charges `grants` and returns the
  * acts predicates see. A capability is held by a signer who owns it, or by the predicate that guards
  * it when the transition consumes it.
  */
 export function authorize(b: IntentBody, inputs: readonly VersionedObject[], refs: readonly VersionedObject[],
-  outputs: readonly VersionedObject[], definitions: Definitions, drawn: readonly Drawn[], grants: Grants, effectiveTimeMs: bigint): Act[] {
+  outputs: readonly VersionedObject[], definitions: Definitions, accounts: readonly Touched[], grants: Grants, effectiveTimeMs: bigint): Act[] {
   for (const id of b.revocations) grants.revoke(id, b.requiredSigners)
   const acts: Act[] = []
   const signs = (id: Uint8Array) => contains(b.requiredSigners, id)
@@ -99,7 +99,8 @@ export function authorize(b: IntentBody, inputs: readonly VersionedObject[], ref
     requireRule(o.resources.length > 0 && !o.capability, 'auth:missing_owner_signature')
     for (const r of o.resources) needed.set(i + '/' + toHex(r.resourceId), quantity(r))
   })
-  drawn.forEach(({ withdrawal: w, input }, i) => { if (input === null && !signs(w.principalId)) needed.set('account/' + i, w.amount) })
+  // The first accounts are those withdrawn from, in the intent's order
+  b.withdrawals.forEach((w, i) => { if (!accounts[i]!.object && !signs(w.principalId)) needed.set('account/' + i, w.amount) })
   for (const { capRef, use } of b.capabilityUses) {
     const cap = find(capRef), s = cap.capability.spec
     if (use.kind !== 'act') {
@@ -119,7 +120,8 @@ export function authorize(b: IntentBody, inputs: readonly VersionedObject[], ref
       needed.delete(key)
     } else {
       const { target } = use
-      const id = target.kind === 'input' ? inputs[target.index]?.objectId : target.kind === 'output' ? outputs[target.index]?.objectId : null
+      const id = target.kind === 'input' ? inputs[target.index]?.objectId : target.kind === 'output' ? outputs[target.index]?.objectId
+        : target.kind === 'withdrawal' ? (target.index < b.withdrawals.length ? accounts[target.index]!.object?.objectId : undefined) : null
       requireRule(id !== undefined && (target.kind !== 'resourceDelta' || target.index < b.resourceDeltas.length) && acts.length < MAX_TX_ACTS,
         'intent:malformed_inputs')
       requireRule(s.kind === 'ActCap' && (!s.targetObjectId || (id !== null && equalBytes(s.targetObjectId, id))), 'capability:scope_violation')

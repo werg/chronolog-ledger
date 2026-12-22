@@ -166,10 +166,15 @@ describe('shared money', () => {
     // A payment into it does not move the treasury, so the approvals stand
     l.apply(give(5n))
     expect(l.outcome(plan)).toBe('predicate:rejected(1302)')
-    expect(l.outcome({ ...plan, inputs: [], outputs: plan.outputs!.slice(1) })).toBe('auth:missing_owner_signature')
-    const [next] = l.apply({ ...plan, statements: given })
+    expect(l.outcome({ ...plan, refs: [] })).toBe('auth:missing_owner_signature')
+    // Nor does paying someone else in the meantime
+    l.apply(payFromTreasury(fund, [some(a, 1n)], [a, b]))
+    l.apply({ ...plan, statements: given })
     expect([dave, bob].map(who => l.balance(who, usd))).toEqual([50n, 20n])
-    expect([16n, 15n].map(n => l.outcome(payFromTreasury(next!, [some(d, n)], [a, b])))).toEqual(['account:insufficient', 'accepted'])
+    // What was approved happens once, whoever carries it and with whichever approvals
+    for (const more of [{}, { signers: [b] }, { signers: [a, c] }, { statements: [...given, approve(buildIntent(TEST_LEDGER, plan), bob)] }])
+      expect(l.outcome({ ...plan, statements: given, ...more })).toBe('intent:duplicate_already_committed')
+    expect([15n, 14n].map(n => l.outcome(payFromTreasury(fund, [some(d, n)], [a, b])))).toEqual(['account:insufficient', 'accepted'])
   })
   it('lets members approve powers and rules, not only payments', () => {
     const { l, put } = world(), seat = put(treasuryOf(board, {}), 0n)

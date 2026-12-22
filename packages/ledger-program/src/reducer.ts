@@ -1,6 +1,6 @@
 import {
-  compareBytes, decodeLedgerCbor, decodeObjectImport, decodeSignedStatement, decodeTransitionIntent, fromHex, principalId, toHex, utf8, validateCommitteeConfig,
-  type ImportSource, type ObjectImport, type SignedStatement, type TransitionIntent,
+  compareBytes, decodeLedgerCbor, decodeLedgerImport, decodeSignedStatement, decodeTransitionIntent, fromHex, principalId, toHex, utf8, validateCommitteeConfig,
+  type ImportSource, type LedgerImport, type SignedStatement, type TransitionIntent,
 } from '@chronolog-ledger/core'
 import { crlViaInvokeJson, type InvokeJson } from './crl-call.js'
 import { executeTransition, type BatchContext, type LedgerSignatureVerifier } from './kernel.js'
@@ -38,14 +38,14 @@ export interface LedgerProgramConfig {
   readonly caps: readonly (readonly [string, string])[]
   /** `genesis`: the ledger runs only the predicates bound with it. `open`: a transition may add more. */
   readonly programs: 'open' | 'genesis'
-  /** The ledgers whose objects this one accepts, each with the committee it believes. */
+  /** The ledgers and committees this log's authority believes (`ImportSource`). One ledger may have several, while its committee changes. */
   readonly sources: readonly LedgerSourceConfig[]
 }
-/** `ImportSource` as JSON: the source ledger's log (hex) and domain, and its committee by key (hex) and weight (decimal), in any order. */
+/** `ImportSource` as JSON: the source's log (hex) and domain, and its `committeeConfigHash` (hex). */
 export interface LedgerSourceConfig {
   readonly logId: string
   readonly domainId: string
-  readonly committee: readonly { readonly key: string; readonly weight: string }[]
+  readonly committee: string
 }
 export const LEDGER_PROGRAM_FORMAT = 'chronolog-ledger-program/v2'
 
@@ -56,7 +56,7 @@ export interface TransitionPayload {
   readonly keys: readonly string[]
   /** The signed statements the intent names, in its order. */
   readonly statements?: readonly string[]
-  /** The objects of other ledgers the intent names (`ObjectImport`), in its order. */
+  /** The objects of other ledgers the intent names (`LedgerImport`), in its order. */
   readonly imports?: readonly string[]
 }
 
@@ -97,19 +97,13 @@ export function readConfig(value: unknown): LedgerProgramConfig {
   decimal(c.authorityCutMs)
   decimal(c.maxFuel)
   if (!Array.isArray(c.sources)) throw new TypeError('config:invalid')
-  const sources = readSources(c.sources)
-  if (sources.some((s, i) => sources.some((x, j) => j < i && x.domainId === s.domainId && toHex(x.logId) === toHex(s.logId)) ||
-      (toHex(s.logId) === c.logId && s.domainId === c.domainId))) throw new TypeError('config:invalid')
+  const sources = readSources(c.sources).map(x => toHex(x.logId) + toHex(x.committeeConfigHash) + x.domainId)
+  if (new Set(sources).size !== sources.length || c.sources.some(x => x.logId === c.logId && x.domainId === c.domainId)) throw new TypeError('config:invalid')
   return c
 }
-/** The sources of a config, their committees in the order certificates index them. */
 export const readSources = (sources: LedgerProgramConfig['sources']): ImportSource[] => sources.map(s => {
-  if (s === null || typeof s !== 'object' || !isHex(s.logId, 32) || typeof s.domainId !== 'string' || !Array.isArray(s.committee) ||
-      !s.committee.every(m => isHex(m?.key, 1952))) throw new TypeError('config:invalid')
-  const members = s.committee.map(m => ({ pubKey: fromHex(m.key), principalId: principalId(fromHex(m.key)), weight: decimal(m.weight) }))
-    .sort((a, b) => compareBytes(a.principalId, b.principalId))
-  if (!validateCommitteeConfig({ members }).ok) throw new TypeError('config:invalid')
-  return { logId: fromHex(s.logId), domainId: s.domainId, committee: { members } }
+  if (s === null || typeof s !== 'object' || !isHex(s.logId, 32) || typeof s.domainId !== 'string' || !isHex(s.committee, 32)) throw new TypeError('config:invalid')
+  return { logId: fromHex(s.logId), domainId: s.domainId, committeeConfigHash: fromHex(s.committee) }
 })
 
 class CodecRefusal extends Error {}
@@ -123,7 +117,7 @@ function decodePayload(raw: unknown) {
     const keys = new Map<string, Uint8Array>()
     for (const k of p.keys) { const key = fromHex(k); keys.set(toHex(principalId(key)), key) }
     const statements: SignedStatement[] = (p.statements ?? []).map(a => decodeSignedStatement(fromHex(a)))
-    const imports: ObjectImport[] = (p.imports ?? []).map(x => decodeObjectImport(fromHex(x)))
+    const imports: LedgerImport[] = (p.imports ?? []).map(x => decodeLedgerImport(fromHex(x)))
     return { intent, keys, statements, imports }
   } catch (error) {
     if (error instanceof RangeError || error instanceof TypeError || (error instanceof Error && /CBOR|CRL|codec/i.test(error.message)))
@@ -196,7 +190,7 @@ export function createLedgerReducer(host: LedgerReducerHost) {
           return Object.fromEntries(l.accounts.keys(who).map(k => [k.slice(64), l.accounts.get(k)!.balance.toString()]))
         }
         case 'supply': return bytes(ledger().supply.bytes(arg('resourceId')))
-        case 'receipt': return ledger().receipts.get(arg('txId')) ?? null
+        case 'receipt': return ledger().receipts.get(arg('planId')) ?? null
         default: throw new TypeError('query:unknown')
       }
     },

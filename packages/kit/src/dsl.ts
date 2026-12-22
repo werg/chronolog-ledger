@@ -1,6 +1,6 @@
-import { equalBytes, encodeLedgerCbor, OBJECT_PRINCIPAL, toCbor, utf8 } from '@chronolog-ledger/core'
+import { equalBytes, encodeLedgerCbor, IMPORT, OBJECT_PRINCIPAL, toCbor, utf8 } from '@chronolog-ledger/core'
 import {
-  Bool, Bytes32Ty, bytesTy, checkProgram, contextTypes, maxSerializedSize, option, OutcomeTy, programRef, recordTy, U256Ty, U64Ty,
+  Bool, Bytes32Ty, bytesTy, checkProgram, contextTypes, ImportNameTy, maxSerializedSize, option, OutcomeTy, programRef, recordTy, U256Ty, U64Ty,
   type Expr, type Program, type Ty,
 } from '@chronolog-ledger/crl-ref'
 
@@ -119,7 +119,8 @@ export const tx = {
   authorityCut: fromContext('ctxAuthorityCutMs'), logId: fromContext('ctxLogId'), domain: fromContext('ctxDomainIdHash'), id: fromContext('ctxTxId'), plan: fromContext('ctxPlanId'),
   /** The digest of this very predicate. */
   self: fromContext('ctxProgramRef'), imports: fromContext('ctxImports'), statements: fromContext('ctxStatements'), acts: fromContext('ctxActs'),
-  withdrawals: fromContext('ctxWithdrawals'),
+  /** The accounts the transition touches; the first are those withdrawn from, so `Withdrawal: i` judges `tx.accounts.at(i)`. */
+  accounts: fromContext('ctxAccounts'),
   /** Whether the log's authority gives `principal` the role. */
   hasRole: (principal: Term, role: string) => new Term(Bool, s => ({ tag: 'ctxHasCap', principalE: principal.emit(s), capTagE: label(role).emit(s) })),
 } as const
@@ -144,12 +145,38 @@ export const self = (index: Term, test: (object: Term) => Term) => tx.inputs.at(
 export const continues = (output: Term, index: Term) => and(not(output.get('hasCapability')), output.get('resources').length().eq(u64(1n)),
   output.get('identity').cases({ Successor: i => i.eq(index) }, no),
   self(index, o => and(o.get('ownership').eq(output.get('ownership')), o.get('datumHash').eq(output.get('datumHash')))))
+/** A record of `ty` made of these fields. */
+export function recordOf(ty: Ty, fields: Readonly<Record<string, Term>>): Term {
+  if (ty.tag !== 'record' || Object.keys(fields).length !== ty.fields.length) throw new TypeError('CRL: recordOf fields')
+  const terms = ty.fields.map(([name, t]) => typed(fields[name], t, name))
+  return new Term(ty, s => ({ tag: 'mkRecord', ty, fields: terms.map(x => x.emit(s)) }))
+}
+/** One case of a variant. */
+export function variantOf(ty: Ty, name: string, payload: Term): Term {
+  const tagIdx = ty.tag === 'variant' ? ty.cases.findIndex(([k]) => k === name) : -1
+  if (ty.tag !== 'variant' || tagIdx < 0) throw new TypeError('CRL: no case ' + name)
+  const value = typed(payload, ty.cases[tagIdx]![1], name)
+  return new Term(ty, s => ({ tag: 'mkVariant', variantTy: ty, tagIdx, payloadE: value.emit(s) }))
+}
+function typed(x: Term | undefined, ty: Ty, name: string): Term {
+  if (!x || !sameType(x.ty, ty)) throw new TypeError('CRL: type of ' + name)
+  return x
+}
+export const someOf = (value: Term) => new Term(option(value.ty), s => ({ tag: 'someOf', e: value.emit(s) }))
+export const noneOf = (innerTy: Ty) => new Term(option(innerTy), () => ({ tag: 'noneOf', innerTy }))
+/** The SHA-256 of a value's canonical encoding. */
+export const digestOf = (value: Term) => new Term(bytesTy(maxSerializedSize(value.ty)), s => ({ tag: 'encodeCanonical', e: value.emit(s) })).sha256()
 const ObjectPrincipalTy = recordTy({ [OBJECT_PRINCIPAL]: Bytes32Ty })
 /** The owner of the accounts of the object `objectId` names (`objectPrincipal`), to require a payment into them by. */
-export const principalOf = (objectId: Term) => new Term(bytesTy(maxSerializedSize(ObjectPrincipalTy)), s => ({ tag: 'encodeCanonical',
-  e: { tag: 'mkRecord', ty: ObjectPrincipalTy, fields: [objectId.emit(s)] } })).sha256()
-/** `test` holds for every withdrawal from the accounts of the object consumed at input `index`. A predicate that guards an account must bound these. */
-export const draws = (index: Term, test: (withdrawal: Term) => Term) => tx.withdrawals.every(w => or(not(w.get('input').is(index)), test(w)))
+export const principalOf = (objectId: Term) => digestOf(recordOf(ObjectPrincipalTy, { [OBJECT_PRINCIPAL]: objectId }))
+const ImportIdTy = recordTy({ [IMPORT]: ImportNameTy })
+/** The `importId` of version 0 of an object of a ledger, such as a message, which has no other version. */
+export const objectImportId = (sourceLogId: Term, sourceDomainIdHash: Term, objectId: Term) => {
+  const rowTy = (ImportNameTy as Extract<Ty, { tag: 'record' }>).fields.find(([k]) => k === 'row')![1]
+  const nameTy = (rowTy as Extract<Ty, { tag: 'variant' }>).cases.find(([k]) => k === 'Object')![1]
+  return digestOf(recordOf(ImportIdTy, { [IMPORT]: recordOf(ImportNameTy, { sourceLogId, sourceDomainIdHash,
+    row: variantOf(rowTy, 'Object', recordOf(nameTy, { objectId, version: u64(0n) })) }) }))
+}
 /** How much an object or output holds of a resource: 0 when none. */
 export const held = (object: Term, resource: Term) =>
   object.get('resources').fold(u256(0n), (r, n) => when(r.get('resourceId').eq(resource), r.get('amount'), n))

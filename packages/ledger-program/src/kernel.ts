@@ -1,19 +1,19 @@
 import {
-  array, asRecord, decodeIntentBody, decodeLedgerCbor, encodeIntentBody, encodeLedgerCbor, equalBytes, freshObjectId, HostFaultError, importIdOf,
+  array, asRecord, decodeIntentBody, decodeLedgerCbor, encodeIntentBody, encodeLedgerCbor, equalBytes, freshObjectId, HostFaultError, importIdOf, planId,
   isUnits, principalId, quantity, requestKey, sha256, sigPayload, statementDigest, toCbor, toHex, txId, U64_MAX,
-  type Bytes32, type CborVal, type ImportSource, type IntentBody, type ObjectImport,
+  type Bytes32, type CborVal, type ImportSource, type IntentBody, type LedgerImport,
   type ObjectRef, type PredicateTarget, type ProposedObject, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
   decodeProgram, encodeTransitionContext, MAX_DATUM_BYTES, MAX_TX_DELTAS, MAX_TX_IMPORTS, MAX_TX_INPUTS, MAX_TX_OUTPUTS, MAX_TX_REFS,
-  MAX_TX_SIGNERS, MAX_TX_STATEMENTS, MAX_TX_WITHDRAWALS, programRef, runProgram, type Program, type TransitionContext,
+  MAX_TX_SIGNERS, MAX_TX_STATEMENTS, MAX_TX_WITHDRAWALS, MAX_TX_ACCOUNTS, programRef, runProgram, type Program, type TransitionContext,
 } from '@chronolog-ledger/crl-ref'
-import { checkAccountShapes, drawnAccounts, isPayment, settleAccounts } from './accounts.js'
+import { checkAccountShapes, isGuarded, isPayment, settleAccounts, touchedAccounts, type Touched } from './accounts.js'
 import { authorize, checkCapabilityOutputs, checkCapabilityShape, Grants } from './capabilities.js'
 import { checkConservation, checkDescriptor } from './conservation.js'
-import { checkImport } from './imports.js'
+import { checkImport, isConfigured } from './imports.js'
 import { encode, guardCodec, refKey, Rejection, requireRule, sameRef, strictlySorted } from './rules.js'
-import type { EffectIntention, EffectValue, LedgerState } from './state.js'
+import { importKey, type EffectIntention, type EffectValue, type LedgerState } from './state.js'
 import { predicateContext, type Checked } from './view.js'
 
 /**
@@ -36,7 +36,7 @@ export interface LedgerAuthority {
   caps?: TransitionContext['caps']
   /** Whether transitions may add programs, or the ledger runs only those of its genesis. */
   programs: 'open' | 'genesis'
-  /** The ledgers whose objects this one accepts (`ObjectImport`); none when absent. */
+  /** The ledgers and committees whose imports count as `configured`; none when absent. */
   sources?: readonly ImportSource[]
 }
 /**
@@ -60,8 +60,8 @@ export interface BatchContext {
   wasmInterpreter?: PredicateRunner
   /** Signed statements the fact carries; the intent names each by digest. */
   statements?: readonly SignedStatement[]
-  /** Objects of other ledgers the fact carries; the intent names each by `importId`, in order. */
-  imports?: readonly ObjectImport[]
+  /** What the fact carries of other ledgers; the intent names each by `importId`, in order. */
+  imports?: readonly LedgerImport[]
 }
 
 const MAX_TX_USES = 32, MAX_TX_REVOCATIONS = 32, MAX_TX_DEFINITIONS = 8, MAX_TX_PROGRAMS = 4
@@ -144,12 +144,14 @@ function syntax(state: LedgerState, intent: TransitionIntent, ctx: BatchContext)
   }
   const outputs = guardCodec(() => materializeOutputs(b, id), 'intent:malformed_inputs')
   requireRule(outputs.every(o => o.datum.length <= datumLimit), 'bounds:exceeded')
-  // What consumes nothing can otherwise be replayed: a payment under an allowance, a mint, a revocation
-  requireRule(!state.receipts.has(toHex(id)), 'intent:duplicate_already_committed')
+  // A plan happens once, whoever signs it and whatever statements it relies on. What consumes nothing could
+  // otherwise be replayed: a payment under an allowance, a mint, or one that approvals of the plan let anyone carry out
+  const plan = planId(b)
+  requireRule(!state.receipts.has(toHex(plan)), 'intent:duplicate_already_committed')
   const key = requestKey(b)
   const receipt = key && state.requests.get(toHex(key))
   requireRule(!receipt, 'intent:command_id_conflict')
-  return { id, outputs, key }
+  return { id, plan, outputs, key }
 }
 
 /** Stage 2: every signature the transition relies on, its own and those of the statements it names. */
@@ -189,18 +191,33 @@ function readReferences(state: LedgerState, b: IntentBody, ctx: BatchContext) {
     } else if (r.kind === 'import') {
       const x = carried[imports.length]
       requireRule(x && equalBytes(guardCodec(() => importIdOf(x)), r.importId), 'import:mismatch')
-      requireRule(!state.imports.has(toHex(r.importId)), 'import:already_used')
-      checkImport(x, ctx.authority.sources ?? [], ctx.verifySignature)
-      imports.push({ importId: r.importId, from: x })
+      checkImport(x, ctx.verifySignature)
+      imports.push({ importId: r.importId, target: r.target, from: x, configured: isConfigured(x, ctx.authority.sources ?? []) })
     }
   }
   requireRule(imports.length === carried.length, 'import:mismatch')
   return { refs, imports }
 }
 
+/**
+ * Who acts on an import: the object, the owner of its accounts, or the resource, whose predicate runs
+ * for the import's target. It is used up for them alone, so nobody can use up what is meant for
+ * someone else, and it works once for each. An output cannot act on one: every new object would be
+ * someone new.
+ */
+function importActor(target: PredicateTarget, b: IntentBody, inputs: readonly VersionedObject[], accounts: readonly Touched[],
+  policyOf: (id: string) => Uint8Array | null): Bytes32 {
+  const { kind, index } = target
+  const o = kind === 'input' ? inputs[index] : kind === 'withdrawal' && index < b.withdrawals.length ? accounts[index]!.object : null
+  if (o && isGuarded(o)) return kind === 'input' ? o.objectId : accounts[index]!.owner
+  const resource = kind === 'resourceDelta' ? b.resourceDeltas[index]?.entry.resourceId : undefined
+  requireRule(resource && policyOf(toHex(resource)), 'import:bad_target')
+  return resource
+}
+
 export interface RequiredPredicate { target: PredicateTarget; predicate: Uint8Array }
-/** The predicates a transition must satisfy, from state and outputs alone: inputs, outputs, then deltas. */
-function requiredPredicates(b: IntentBody, inputs: readonly VersionedObject[], policyOf: (id: string) => Uint8Array | null): RequiredPredicate[] {
+/** The predicates a transition must satisfy, from state and outputs alone: inputs, outputs, deltas, then withdrawals from objects' accounts. */
+function requiredPredicates(b: IntentBody, inputs: readonly VersionedObject[], accounts: readonly Touched[], policyOf: (id: string) => Uint8Array | null): RequiredPredicate[] {
   const list: RequiredPredicate[] = []
   const add = (kind: PredicateTarget['kind'], index: number, predicate: Uint8Array | null) => {
     if (predicate) list.push({ target: { kind, index }, predicate })
@@ -210,6 +227,7 @@ function requiredPredicates(b: IntentBody, inputs: readonly VersionedObject[], p
     if (o.ownership.kind !== 'ownedByPredicate' || o.ownership.checkOnInit) add('output', i, guardProgram(o))
   })
   b.resourceDeltas.forEach((d, i) => add('resourceDelta', i, policyOf(toHex(d.entry.resourceId))))
+  b.withdrawals.forEach((_, i) => { const o = accounts[i]!.object; if (o) add('withdrawal', i, guardProgram(o)) })
   return list
 }
 
@@ -246,12 +264,21 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
   let stage = 1, fuelUsed = 0n
   try {
     const b = intent.body
-    const { id, outputs, key } = syntax(state, intent, ctx)
+    const { id, plan, outputs, key } = syntax(state, intent, ctx)
     stage = 2
     const statements = authenticate(intent, id, ctx)
     stage = 3
     const inputs = b.consumedInputs.map(r => readObject(state, r, true))
     const { refs, imports } = readReferences(state, b, ctx)
+    const accounts = touchedAccounts(state, b, [...inputs, ...refs])
+    requireRule(accounts.length <= MAX_TX_ACCOUNTS, 'bounds:exceeded')
+    const definitions = (r: string) => b.definitions.find(d => toHex(d.resourceId) === r) ?? state.definitions.get(r)
+    const policyOf = (r: string) => definitions(r)?.policyPredicateRef?.[1] ?? null
+    const usedImports = imports.map(x => {
+      const key = importKey(importActor(x.target, b, inputs, accounts, policyOf), x.importId)
+      requireRule(!state.imports.has(key), 'import:already_used')
+      return key
+    })
     requireRule(inputs.every(o => o.ownership.kind !== 'immutable'), 'object:immutable_consumed')
     for (const o of outputs) {
       requireRule(o.ownership.kind !== 'immutable' || o.version === 0n, 'object:invalid_version')
@@ -272,7 +299,6 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
         'resource:already_defined')
       requireRule(!d.policyPredicateRef || known(d.policyPredicateRef[1]), 'predicate:unknown_program')
     })
-    const definitions = (r: string) => b.definitions.find(d => toHex(d.resourceId) === r) ?? state.definitions.get(r)
     b.proposedOutputs.forEach(o => {
       const guard = guardProgram(o)
       // An output guarded by a program the ledger lacks could never be spent
@@ -280,19 +306,18 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
       requireRule(o.allocatedTo === null || (inputs[o.allocatedTo] && guardProgram(inputs[o.allocatedTo]!)), 'intent:bad_allocation')
     })
     const grants = new Grants(state.grants, ctx.effectiveTimeMs)
-    const drawn = drawnAccounts(state, b, inputs)
-    const acts = authorize(b, inputs, refs, outputs, definitions, drawn, grants, ctx.effectiveTimeMs)
+    const acts = authorize(b, inputs, refs, outputs, definitions, accounts, grants, ctx.effectiveTimeMs)
     stage = 4
     const conserved = checkConservation(state, b, inputs, definitions)
-    const balances = settleAccounts(state, b, drawn)
+    const balances = settleAccounts(accounts)
     checkCapabilityOutputs(b, inputs, refs, outputs, grants, ctx.effectiveTimeMs)
     stage = 5
-    const required = requiredPredicates(b, inputs, r => definitions(r)?.policyPredicateRef?.[1] ?? null)
+    const required = requiredPredicates(b, inputs, accounts, policyOf)
     const redeemers = b.redeemersByTarget
     requireRule(redeemers.length >= required.length, 'predicate:missing_redeemer')
     requireRule(redeemers.length === required.length && required.every(({ target: t }, i) =>
       redeemers[i]!.target.kind === t.kind && redeemers[i]!.target.index === t.index), 'predicate:unexpected_redeemer')
-    const view: Checked = { body: b, txId: id, effectiveTimeMs: ctx.effectiveTimeMs, inputs, outputs, refs, statements, imports, acts, drawn,
+    const view: Checked = { body: b, txId: id, planId: plan, effectiveTimeMs: ctx.effectiveTimeMs, inputs, outputs, refs, statements, imports, acts, accounts,
       caps: ctx.authority.caps ?? [] }
     const effects: EffectIntention[] = []
     for (const [i, { target, predicate }] of required.entries()) {
@@ -326,10 +351,10 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
     for (const u of conserved.mintedUnits) next.units.set(u, { mintTxId: id })
     for (const [k, g] of grants.changed) next.grants.set(k, g)
     for (const e of effects) next.intentions.set(e.id, e)
-    for (const { importId, from: { attestation: a } } of imports)
-      next.imports.set(toHex(importId), { txId: id, atMs: ctx.effectiveTimeMs, sourceLogId: a.logId, sourceDomainId: a.domainId })
+    for (const [i, { from: { attestation: a } }] of imports.entries())
+      next.imports.set(usedImports[i]!, { txId: id, atMs: ctx.effectiveTimeMs, sourceLogId: a.logId, sourceDomainId: a.domainId })
     const receipt = { txId: toHex(id), outcomeDigest: toHex(sha256(encode(['accepted', id]))) }
-    next.receipts.set(toHex(id), receipt)
+    next.receipts.set(toHex(plan), receipt)
     if (key) next.requests.set(toHex(key), receipt)
     return { ok: true, state: next, txId: id, outputs, effects, fuelUsed }
   } catch (error) {

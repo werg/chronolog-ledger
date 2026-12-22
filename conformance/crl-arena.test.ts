@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { checkProgram, evalProgram, MAX_ENCODED_PROGRAM_BYTES, MAX_TX_STATEMENTS, MAX_TX_WITHDRAWALS, ObjectView, staticMaxSteps, UnitTy, variantTy, recordTy, Bool, type Expr, type Program, type TransitionContext, type Val } from '@chronolog-ledger/crl-ref'
+import { checkProgram, evalProgram, MAX_ENCODED_PROGRAM_BYTES, MAX_TX_STATEMENTS, MAX_TX_ACCOUNTS, ObjectView, staticMaxSteps, UnitTy, variantTy, recordTy, Bool, type Expr, type Program, type TransitionContext, type Val } from '@chronolog-ledger/crl-ref'
 import { escrow } from '@chronolog-ledger/kit'
 import {
   CRL_ARENA_EXHAUSTED, CRL_INTERPRETER_SHA256, CrlWasmInterpreter, encodeCrlRequest, encodeTransitionContext,
@@ -16,23 +16,30 @@ const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
 const world = escrowLedger(), { view: small, redeemer } = invocations(world.ledger, world.lock)[0]!
 const fixed = (n: number) => new Uint8Array(32).fill(n)
 
-/** The context of an escrow lock with every collection at its maximum length and datums grown toward the 64 KiB limit. */
-function largestContext(): TransitionContext {
+/**
+ * Contexts of an escrow lock filled to the 64 KiB limit. Not every collection fits at its maximum
+ * length at once: one has 32 of every object and as many accounts as fit, the other 64 accounts and as
+ * many objects as fit. Then the datums grow into what is left.
+ */
+function largestContexts(): TransitionContext[] {
   const withDatum = (v: Val, n: number): Val => {
     if (v.tag !== 'record') throw new Error('expected a record view')
     return { ...v, fields: v.fields.map((f, i) => v.names[i] === 'datumBytes' ? { tag: 'bytes', b: new Uint8Array(n).fill(7) } : f) }
   }
   const input = small.inputs[0]!, output = small.outputs[0]!
-  const u256 = (n: bigint): Val => ({ tag: 'u256', n }), id = (n: number): Val => ({ tag: 'bytes32', b: fixed(n) })
-  const withdrawal: Val = { tag: 'record', names: ['amount', 'balance', 'input', 'owner', 'resourceId'], fields: [u256(2n ** 256n - 1n), u256(2n ** 256n - 1n), { tag: 'some', value: { tag: 'u64', n: 31n } }, id(8), id(9)] }
-  for (let n = 4096; n > 0; n -= 16) {
-    const ctx = { ...small, inputs: Array(32).fill(withDatum(input, n)), refInputs: Array(32).fill(withDatum(input, n)),
-      outputs: Array(32).fill(withDatum(output, n)), signers: Array(16).fill(fixed(5)), statements: Array(MAX_TX_STATEMENTS).fill(small.statements[0]!), withdrawals: Array(MAX_TX_WITHDRAWALS).fill(withdrawal) }
-    try { encodeTransitionContext(ctx); return ctx } catch { /* too large; shrink the datums */ }
+  const id = (n: number): Val => ({ tag: 'bytes32', b: fixed(n) }), max: Val = { tag: 'u256', n: 2n ** 256n - 1n }
+  const account: Val = { tag: 'record', names: ['balance', 'object', 'owner', 'paidIn', 'resourceId', 'takenOut'], fields: [max, { tag: 'some', value: id(7) }, id(8), max, id(9), max] }
+  const filled = (objects: number, accounts: number, datum: number): TransitionContext => ({ ...small, inputs: Array(objects).fill(withDatum(input, datum)), refInputs: Array(objects).fill(withDatum(input, datum)),
+    outputs: Array(objects).fill(withDatum(output, datum)), signers: Array(16).fill(fixed(5)), statements: Array(MAX_TX_STATEMENTS).fill(small.statements[0]!), accounts: Array(accounts).fill(account) })
+  const fits = (ctx: TransitionContext) => { try { encodeTransitionContext(ctx); return true } catch { return false } }
+  const most = (make: (n: number) => TransitionContext, from: number, by = 1) => {
+    for (let n = from; n > 0; n -= by) if (fits(make(n))) return n
+    throw new Error('no context fits')
   }
-  throw new Error('no context fits')
+  const accounts = most(n => filled(32, n, 0), MAX_TX_ACCOUNTS), objects = most(n => filled(n, MAX_TX_ACCOUNTS, 0), 32)
+  return ([[32, accounts], [objects, MAX_TX_ACCOUNTS]] as const).map(([o, a]) => filled(o, a, most(n => filled(o, a, n), 4096)))
 }
-const large = largestContext()
+const large = largestContexts()
 
 const accept: Expr = { tag: 'accept' }, reject: Expr = { tag: 'reject', code: 1 }
 const program = (body: Expr): Program => ({ version: 1, datumTy: escrow.datumTy, redeemerTy: escrow.redeemerTy, body })
@@ -81,15 +88,15 @@ const extremes: [string, Program][] = [
 
 describe('CRL interpreter arena', () => {
   it('keeps every checked program within the arena on the largest context, with the measured margin', () => {
-    expect(encodeTransitionContext(large).length).toBeGreaterThan(60000)
+    for (const ctx of large) expect(encodeTransitionContext(ctx).length).toBeGreaterThan(65_000)
     for (const [label, p] of extremes) {
       const bounds = checkProgram(p)
-      for (const ctx of [small, large]) {
+      for (const ctx of [small, ...large]) {
         const limit = staticMaxSteps(p)
         const request = encodeCrlRequest(p, ctx, redeemer, limit)
         const got = wasm.evalProgram(p, ctx, redeemer, limit)
         const { exhausted, highWaterBytes } = wasm.arenaStatus()
-        console.log([label, ctx === large ? 'large' : 'small', 'request', request.length, 'scratch',
+        console.log([label, ctx === small ? 'small' : `large, ${ctx.accounts.length} accounts`, 'request', request.length, 'scratch',
           bounds.maxScratchBytes, 'nodes', bounds.nodes, 'high-water', highWaterBytes, (highWaterBytes / ARENA_BYTES).toFixed(3)].join(' '))
         expect(exhausted).toBe(false)
         expect(got).toEqual(evalProgram(p, ctx, redeemer, limit))

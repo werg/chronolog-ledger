@@ -1,6 +1,6 @@
 import {
   compareBytes, equalBytes, freshObjectId, importIdOf, principalId, sigPayload, signMLDSA65Sync, statementDigest, txId,
-  type Capability, type CapabilityUse, type IntentBody, type ObjectImport, type ObjectRef, type OwnershipGuard, type PredicateTarget, type ResourceDescriptor,
+  type Capability, type CapabilityUse, type IntentBody, type LedgerImport, type ObjectRef, type OwnershipGuard, type PredicateTarget, type ResourceDescriptor,
   type ResourceEntry, type SignedStatement, type StatementCore, type TransitionIntent, type Withdrawal,
 } from '@chronolog-ledger/core'
 import { encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
@@ -24,19 +24,26 @@ export interface NewOutput {
   fuel?: bigint
 }
 export interface Delta { entry: ResourceEntry; direction: 'mint' | 'burn'; capability: ObjectRef | null; redeemer?: Uint8Array; fuel?: bigint }
+/** The withdrawal of `resourceId` from the account of `withdraw`. */
+export interface From { withdraw: Uint8Array; resourceId: Uint8Array }
+/** A withdrawal; one from the account of a guarded object needs a redeemer, and the object as an input or a ref. */
+export interface Drawn extends Withdrawal { redeemer?: Uint8Array; fuel?: bigint }
+/** An import and whose predicate acts on it: a consumed object's, that of the object whose account pays, or that of a mint's or burn's resource (by its place in `deltas`). */
+export interface Imported { from: LedgerImport; to: ObjectRef | From | { delta: number } }
 export type NamedUse =
   | { capability: ObjectRef; spend: ObjectRef; resourceId: Uint8Array }
-  | { capability: ObjectRef; act: ObjectRef; amount: bigint }
+  /** Act on an object that is consumed, or on a withdrawal from its account. */
+  | { capability: ObjectRef; act: ObjectRef | From; amount: bigint }
   /** Take `resourceId` out of `withdraw`'s account. */
   | { capability: ObjectRef; withdraw: Uint8Array; resourceId: Uint8Array }
 export interface IntentPlan {
   signers: readonly Uint8Array[]
   inputs?: readonly Guarded[]
-  withdrawals?: readonly Withdrawal[]
+  withdrawals?: readonly Drawn[]
   refs?: readonly ObjectRef[]
   statements?: readonly SignedStatement[]
-  /** Objects of other ledgers to act on; each can be used once. */
-  imports?: readonly ObjectImport[]
+  /** What other ledgers' states show; whoever acts on one can do so once. */
+  imports?: readonly Imported[]
   uses?: readonly NamedUse[]
   /** Capabilities to revoke, with everything delegated under them. */
   revoke?: readonly ObjectRef[]
@@ -65,6 +72,13 @@ export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
     return i
   }
   const withdrawals = [...(plan.withdrawals ?? [])].sort((a, b) => compareBytes(a.principalId, b.principalId) || compareBytes(a.resourceId, b.resourceId))
+  const withdrawalIndex = (f: From) => {
+    const i = withdrawals.findIndex(w => equalBytes(w.principalId, f.withdraw) && equalBytes(w.resourceId, f.resourceId))
+    if (i < 0) throw new TypeError('intent: not withdrawn from')
+    return i
+  }
+  const target = (x: Imported['to']): PredicateTarget => 'delta' in x ? { kind: 'resourceDelta', index: x.delta }
+    : 'withdraw' in x ? { kind: 'withdrawal', index: withdrawalIndex(x) } : { kind: 'input', index: inputIndex(x) }
   const outputs = plan.outputs ?? [], deltas = plan.deltas ?? []
   const redeemersByTarget: IntentBody['redeemersByTarget'] = []
   const redeem = (kind: PredicateTarget['kind'], index: number, x: { redeemer?: Uint8Array; fuel?: bigint }) => {
@@ -73,16 +87,17 @@ export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
   inputs.forEach((x, i) => redeem('input', i, x))
   outputs.forEach((x, i) => redeem('output', i, x))
   deltas.forEach((x, i) => redeem('resourceDelta', i, x))
+  withdrawals.forEach((x, i) => redeem('withdrawal', i, x))
   return {
-    ...ledger, requiredSigners: [...plan.signers].sort(compareBytes), consumedInputs: inputs.map(x => ref(x.object)), withdrawals,
+    ...ledger, requiredSigners: [...plan.signers].sort(compareBytes), consumedInputs: inputs.map(x => ref(x.object)),
+    withdrawals: withdrawals.map(({ principalId, resourceId, amount }) => ({ principalId, resourceId, amount })),
     readOnlyRefs: [...(plan.refs ?? []).map(r => ({ kind: 'object' as const, objectRef: ref(r) })),
       ...(plan.statements ?? []).map(s => ({ kind: 'statement' as const, digest: statementDigest(s.core) })),
-      ...(plan.imports ?? []).map(x => ({ kind: 'import' as const, importId: importIdOf(x) }))],
+      ...(plan.imports ?? []).map(x => ({ kind: 'import' as const, importId: importIdOf(x.from), target: target(x.to) }))],
     capabilityUses: (plan.uses ?? []).map((u): CapabilityUse => ({ capRef: ref(u.capability), use: 'spend' in u
       ? { kind: 'spend', inputIndex: inputIndex(u.spend), resourceId: u.resourceId }
-      : 'withdraw' in u ? { kind: 'withdraw',
-        withdrawalIndex: withdrawals.findIndex(w => equalBytes(w.principalId, u.withdraw) && equalBytes(w.resourceId, u.resourceId)) }
-      : { kind: 'act', target: { kind: 'input', index: inputIndex(u.act) }, amount: u.amount } })),
+      : 'withdraw' in u ? { kind: 'withdraw', withdrawalIndex: withdrawalIndex(u) }
+      : { kind: 'act', target: target(u.act), amount: u.amount } })),
     revocations: (plan.revoke ?? []).map(r => r.objectId).sort(compareBytes),
     programs: (plan.programs ?? []).map(encodeProgram), definitions: [...(plan.definitions ?? [])],
     proposedOutputs: outputs.map(o => ({
@@ -124,7 +139,7 @@ export function signTransition(ledger: LedgerRef, plan: IntentPlan, signers: rea
     if (!p) throw new TypeError('intent: missing key')
     return p.publicKey
   })
-  return { intent, keys, statements, imports: plan.imports ?? [] }
+  return { intent, keys, statements, imports: (plan.imports ?? []).map(x => x.from) }
 }
 export function signStatement(ledger: LedgerRef, typeId: Uint8Array, payload: Uint8Array, signers: readonly Signer[]): SignedStatement {
   const core: StatementCore = { ...ledger, typeId, payload, signers: signers.map(s => s.principalId).sort(compareBytes) }

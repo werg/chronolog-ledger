@@ -13,7 +13,7 @@ export const MAX_FOLD_NESTING = 3, MAX_CAPS_SNAPSHOT = 256
 export const MAX_ENCODED_PROGRAM_BYTES = 32768
 export const MAX_TX_INPUTS = 32, MAX_TX_REFS = 32, MAX_TX_OUTPUTS = 32
 export const MAX_TX_DELTAS = 16, MAX_TX_SIGNERS = 16, MAX_TX_IMPORTS = 8
-export const MAX_TX_STATEMENTS = 16, MAX_TX_ACTS = 16, MAX_TX_WITHDRAWALS = 32, MAX_ENTRY_UNITS = 16
+export const MAX_TX_STATEMENTS = 16, MAX_TX_ACTS = 16, MAX_TX_WITHDRAWALS = 32, MAX_TX_ACCOUNTS = 64, MAX_ENTRY_UNITS = 16
 
 export type Fields = readonly (readonly [string, Ty])[]
 export type Ty =
@@ -43,7 +43,7 @@ export const OwnershipView = variantTy({
   SharedByPredicate: recordTy({ domainIdHash: Bytes32Ty, paramsDigest: Bytes32Ty, predicateRef: Bytes32Ty }),
 })
 export const ProposedIdentityView = variantTy({ Fresh: UnitTy, Successor: U64Ty })
-export const TargetView = variantTy({ Input: U64Ty, OutputInit: U64Ty, ResourceDelta: U64Ty })
+export const TargetView = variantTy({ Input: U64Ty, OutputInit: U64Ty, ResourceDelta: U64Ty, Withdrawal: U64Ty })
 export const ProvenanceView = recordTy({ createdTxId: Bytes32Ty, originDomainIdHash: Bytes32Ty, originLogId: Bytes32Ty })
 const objectFields = {
   datumBytes: bytesTy(MAX_DATUM_BYTES), datumHash: Bytes32Ty, hasCapability: Bool, objectId: Bytes32Ty,
@@ -64,12 +64,24 @@ export const ActView = recordTy({
   targetObjectId: option(Bytes32Ty),
 })
 /**
- * What leaves one account. `balance` is what the account held before the transition; `input` is the
- * consumed object whose account it is, or none when a principal owns it.
+ * One account the transition touches. `balance` is what it held before, `takenOut` the withdrawal,
+ * `paidIn` what the outputs add; `object` is the object read or consumed here whose account it is.
  */
-export const WithdrawalView = recordTy({ amount: U256Ty, balance: U256Ty, input: option(U64Ty), owner: Bytes32Ty, resourceId: Bytes32Ty })
-/** An object of another ledger (`ObjectImport`), which its committee attested as of `throughMs` of its log. */
-export const ImportView = recordTy({ ...objectFields, importId: Bytes32Ty, sourceDomainIdHash: Bytes32Ty, sourceLogId: Bytes32Ty, throughMs: U64Ty })
+export const AccountView = recordTy({ balance: U256Ty, object: option(Bytes32Ty), owner: Bytes32Ty, paidIn: U256Ty, resourceId: Bytes32Ty, takenOut: U256Ty })
+/** What an import is called by (`importId`): its row without what the row says. */
+export const ImportNameTy = recordTy({ row: variantTy({ Account: recordTy({ owner: Bytes32Ty, resourceId: Bytes32Ty, throughMs: U64Ty }),
+  Object: recordTy({ objectId: Bytes32Ty, version: U64Ty }), Unused: recordTy({ actor: Bytes32Ty, importId: Bytes32Ty }) }),
+  sourceDomainIdHash: Bytes32Ty, sourceLogId: Bytes32Ty })
+/**
+ * Something of another ledger (`LedgerImport`), as a committee attested it in the state `stateRoot` at
+ * `throughMs` of that log. Only the predicate at `target` acts on it, and it must refuse an import it
+ * does not act on, since the transition uses it up. Any committee can attest anything: a predicate
+ * that acts on an import must require either `committee` or `configured`.
+ */
+export const ImportView = recordTy({ committee: Bytes32Ty, configured: Bool, importId: Bytes32Ty, row: variantTy({
+  Account: recordTy({ balance: U256Ty, owner: Bytes32Ty, resourceId: Bytes32Ty }), Object: recordTy(objectFields),
+  Unused: recordTy({ actor: Bytes32Ty, importId: Bytes32Ty }) }),
+  sourceDomainIdHash: Bytes32Ty, sourceLogId: Bytes32Ty, stateRoot: Bytes32Ty, target: TargetView, throughMs: U64Ty })
 
 export const contextTypes = {
   ctxTarget: TargetView, ctxInputs: vec(ObjectView, MAX_TX_INPUTS), ctxRefInputs: vec(ObjectView, MAX_TX_REFS),
@@ -77,7 +89,7 @@ export const contextTypes = {
   ctxSigners: vec(Bytes32Ty, MAX_TX_SIGNERS), ctxEffectiveTimeMs: U64Ty, ctxAuthorityCutMs: U64Ty,
   ctxLogId: Bytes32Ty, ctxDomainIdHash: Bytes32Ty, ctxTxId: Bytes32Ty, ctxPlanId: Bytes32Ty, ctxProgramRef: Bytes32Ty, ctxImports: vec(ImportView, MAX_TX_IMPORTS),
   ctxStatements: vec(StatementView, MAX_TX_STATEMENTS), ctxActs: vec(ActView, MAX_TX_ACTS),
-  ctxWithdrawals: vec(WithdrawalView, MAX_TX_WITHDRAWALS),
+  ctxAccounts: vec(AccountView, MAX_TX_ACCOUNTS),
 }
 type Binary = 'eq' | 'lt' | 'le' | 'and' | 'or' | 'addChecked' | 'subChecked' | 'mulChecked' | 'divFloor'
 export type Expr =
@@ -371,7 +383,7 @@ const operands: Record<Expr['tag'], readonly string[]> = {
   encodeCanonical: ['e'], decodeDatum: ['targetTy', 'bytesE'], ctxHasCap: ['principalE', 'capTagE'],
   ctxTarget: [], ctxRedeemer: [], ctxInputs: [], ctxRefInputs: [], ctxOutputs: [], ctxResourceDeltas: [],
   ctxSigners: [], ctxEffectiveTimeMs: [], ctxAuthorityCutMs: [], ctxLogId: [], ctxDomainIdHash: [],
-  ctxTxId: [], ctxPlanId: [], ctxProgramRef: [], ctxImports: [], ctxStatements: [], ctxActs: [], ctxWithdrawals: [], accept: [], reject: ['code'],
+  ctxTxId: [], ctxPlanId: [], ctxProgramRef: [], ctxImports: [], ctxStatements: [], ctxActs: [], ctxAccounts: [], accept: [], reject: ['code'],
 }
 function writeExpr(e: Expr, stream: CborVal[]) {
   stream.push(text(e.tag))

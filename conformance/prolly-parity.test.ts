@@ -120,8 +120,8 @@ describe("the ledger kernel's tables in Node and in the chronolog:prolly builtin
       expect(result.value).toEqual(roots)
       // The GV-09 and GV-10 tables roots, as Lean computes them, pinned so that both cannot drift together (Spec 06 §5)
       expect(roots.slice(1)).toEqual(leanRows([s])[0]!.map(r => 'cas:sha256-' + r.root))
-      expect(roots.slice(1)).toEqual(['cas:sha256-4bad1a14b2d70bf981daba727b3803fc919b0ad692cd70d81c70299d7344af5a',
-        'cas:sha256-396017808ba4dd0bdba6046ad506798c58ef0e51cac0a4f542ecb7d2eef1a871'])
+      expect(roots.slice(1)).toEqual(['cas:sha256-f17dafc50ad2575a96ed20722c7bfe53ae8b266f7d04d9e96bb761ce07d90e56',
+        'cas:sha256-8db3f984b6f93f121bb29ff03915c33dd2b5ae2b8a4d608450150638a0585770'])
     } finally { sandbox.dispose() }
   })
 

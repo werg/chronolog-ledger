@@ -12,7 +12,7 @@ Rather than starting from a globally ordered blockchain and bolting applications
 
 ## Core Architectural Direction
 
-* **Universal Distributed Computing (Path A):** Personal local-first collaborative logs, federated org domains, and public settled domains share one authenticated log, evidence, and verification model, connected across sovereign boundaries by **imports**: single objects, proven under a state the other ledger's committee signed.
+* **Universal Distributed Computing (Path A):** Personal local-first collaborative logs, federated org domains, and public settled domains share one authenticated log, evidence, and verification model, connected across sovereign boundaries by **imports**: single objects, balances or absences, proven under a state the other ledger's committee signed.
 * **Resource-Oriented Economic Core (Path B):** Versioned capability objects / extended-UTXO resources validated by transaction-level composition and a predicate-independent Universal Conservation Checker—executing in authored order on an economic domain and authoritative at its final cut.
 * **Tiny Total Directly-Interpreted Contract Language (`CRL`):** A small, syntactically total, first-order transition language specified and proved in Lean 4, executed inside one fixed, float-free WASM interpreter portable across Node.js, browsers, and Cloudflare Workers (`workerd`), with exact proposition proofs to be checked on-log by an extended `nanoda-lean4.wasm` (Phase 3).
 * **Strictly Post-Quantum End-to-End:** ML-DSA-65 (FIPS 204), ML-KEM-768 (FIPS 203), SHA-256, and transparent hash-based proof backends registered in the proof-verifier registry, where Chronolog's sequence verifier is to be the first entry (further backends in Phase 5).

@@ -1,7 +1,7 @@
 import { equalBytes, isUnits, toHex, type Capability, type IntentBody, type ObjectRef, type OwnershipGuard, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import { accountOf, readHold } from './accounts.js'
 import { sortIds } from './assets.js'
-import type { Bridge, Message } from './bridge.js'
+import { readMessage, readVault } from './bridge.js'
 import type { Guarding } from './codec.js'
 import { readEscrow } from './escrow.js'
 import { readOffer, readOrder } from './offers.js'
@@ -14,24 +14,21 @@ import { readVesting } from './vesting.js'
  * it from. It reads the intent and the objects it names; whether the ledger accepts it is the
  * kernel's to say. An app should not offer to sign while there are `concerns` it cannot explain.
  */
-const readers = { escrow: readEscrow, hold: readHold, vesting: readVesting, treasury: readTreasury, motion: readMotion, offer: readOffer, order: readOrder }
+const readers = { escrow: readEscrow, hold: readHold, vesting: readVesting, treasury: readTreasury, motion: readMotion, offer: readOffer, order: readOrder,
+  /** A bridge's vault, and its deposits and exits. */
+  vault: readVault, message: readMessage }
 export type ModuleTerms = { [K in keyof typeof readers]: { readonly module: K; readonly terms: NonNullable<ReturnType<(typeof readers)[K]>> } }[keyof typeof readers]
-  /** An object of a bridge: a message, or money in its reserve when `message` is null. */
-  | { readonly module: 'bridge'; readonly terms: { readonly bridge: Bridge; readonly message: Message | null } }
-/** The kit module that guards an object or output and its terms; null when the kit knows neither. A bridge is known by its terms, so an app names those it uses. */
-export function recognize(object: Guarding, bridges: readonly Bridge[] = []): ModuleTerms | null {
+/** The kit module that guards an object or output and its terms; null when the kit knows neither. */
+export function recognize(object: Guarding): ModuleTerms | null {
   for (const [module, read] of Object.entries(readers)) {
     const terms = read(object)
     if (terms) return { module, terms } as ModuleTerms
-  }
-  for (const bridge of bridges) {
-    if (bridge.guards(object)) return { module: 'bridge', terms: { bridge, message: bridge.readMessage(object) } }
   }
   return null
 }
 
 export type Concern =
-  /** An object the intent consumes is not known here, so what it holds is missing from this review. */
+  /** An object the intent consumes, or an account it takes from, is not known here, so this review is missing something. */
   | { readonly kind: 'unknown-input'; readonly objectId: string }
   /** Value goes under rules the kit cannot read. */
   | { readonly kind: 'unknown-guard'; readonly output: number }
@@ -49,7 +46,7 @@ export interface IntentReview {
   /** What leaves this person, net of what returns to them, from objects and accounts. */
   readonly gives: readonly ResourceEntry[]
   readonly receives: readonly ResourceEntry[]
-  /** Guarded objects the transition spends, which their signature may be deciding. */
+  /** Guarded objects the transition spends, or whose accounts it takes from; their signature may be deciding that. */
   readonly settles: readonly GuardedPart[]
   /** What the transition puts under a module's rules. */
   readonly locks: readonly GuardedPart[]
@@ -58,13 +55,12 @@ export interface IntentReview {
   /** Ids (hex) of capabilities it revokes, and digests (hex) of statements it relies on. */
   readonly revokes: readonly string[]
   readonly statements: readonly string[]
-  /** Ids (hex) of the objects of other ledgers it uses up. */
+  /** Ids (hex) of what it uses of other ledgers. */
   readonly imports: readonly string[]
   readonly concerns: readonly Concern[]
 }
 
-export function reviewIntent(body: IntentBody, who: Uint8Array, find: (ref: ObjectRef) => VersionedObject | null | undefined,
-    bridges: readonly Bridge[] = []): IntentReview {
+export function reviewIntent(body: IntentBody, who: Uint8Array, find: (ref: ObjectRef) => VersionedObject | null | undefined): IntentReview {
   const amounts = new Map<string, bigint>(), units = new Map<string, Map<string, number>>(), ids = new Map<string, Uint8Array>(), concerns: Concern[] = []
   const count = (r: ResourceEntry, sign: 1 | -1) => {
     const k = toHex(r.resourceId)
@@ -77,20 +73,35 @@ export function reviewIntent(body: IntentBody, who: Uint8Array, find: (ref: Obje
   const mine = (o: OwnershipGuard) => o.kind === 'ownedByPrincipal' && equalBytes(o.principalId, who)
   const guarded = (o: OwnershipGuard) => o.kind === 'ownedByPredicate' || o.kind === 'sharedByPredicate'
   const settles: GuardedPart[] = [], locks: GuardedPart[] = []
-  for (const ref of body.consumedInputs) {
+  const known = (ref: ObjectRef) => {
     const o = find(ref)
-    if (!o || !equalBytes(o.objectId, ref.objectId) || o.version !== ref.version) concerns.push({ kind: 'unknown-input', objectId: toHex(ref.objectId) })
-    else if (mine(o.ownership)) o.resources.forEach(r => count(r, -1))
+    if (o && equalBytes(o.objectId, ref.objectId) && o.version === ref.version) return o
+    concerns.push({ kind: 'unknown-input', objectId: toHex(ref.objectId) })
+    return null
+  }
+  const drawn = (o: VersionedObject) => {
+    const owner = accountOf(o)
+    return body.withdrawals.filter(w => equalBytes(w.principalId, owner)).map(({ resourceId, amount }) => ({ resourceId, amount }))
+  }
+  for (const ref of body.consumedInputs) {
+    const o = known(ref)
+    if (!o) continue
+    if (mine(o.ownership)) o.resources.forEach(r => count(r, -1))
     else if (guarded(o.ownership)) {
-      const owner = accountOf(o), draws = body.withdrawals.filter(w => equalBytes(w.principalId, owner)).map(({ resourceId, amount }) => ({ resourceId, amount }))
-      settles.push({ resources: o.resources, rules: recognize(o, bridges), ...draws.length ? { draws } : {} })
+      const draws = drawn(o)
+      settles.push({ resources: o.resources, rules: recognize(o), ...draws.length ? { draws } : {} })
     }
+  }
+  // Objects that are only read: what matters of one is what leaves its accounts. Predicates judge those withdrawals, so each has a redeemer
+  if (body.redeemersByTarget.some(r => r.target.kind === 'withdrawal')) for (const r of body.readOnlyRefs) {
+    const o = r.kind === 'object' ? known(r.objectRef) : null, draws = o && guarded(o.ownership) ? drawn(o) : []
+    if (o && draws.length) settles.push({ resources: [], rules: recognize(o), draws })
   }
   for (const w of body.withdrawals) if (equalBytes(w.principalId, who)) count({ resourceId: w.resourceId, amount: w.amount }, -1)
   const powers = body.proposedOutputs.flatMap((o, output) => {
     if (mine(o.ownership)) o.resources.forEach(r => count(r, 1))
     else if (guarded(o.ownership)) {
-      const rules = recognize(o, bridges)
+      const rules = recognize(o)
       if (!rules) concerns.push({ kind: 'unknown-guard', output })
       locks.push({ resources: o.resources, rules })
     } else if (o.ownership.kind === 'immutable' && o.resources.length) concerns.push({ kind: 'frozen', output })

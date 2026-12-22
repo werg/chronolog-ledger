@@ -43,13 +43,22 @@ export function escrowLedger() {
   return { ledger, p, deal, buyer, seller, arbiter, other, lock: p.lock(p.coins[0]!, deal) }
 }
 
-/** The same programs, on the wire, run by Lean's evaluator. */
+/** The same programs, on the wire, run by Lean's evaluator, in batches a ledger value can hold. */
 export function leanEvaluations(cases: Invocation[]): WasmEvaluation[] {
+  const batches: unknown[][] = []
+  let size = Infinity
+  for (const c of cases) {
+    const program = encodeCrlProgram(c.program), view = encodeTransitionContext(c.view)
+    size += program.length + view.length + 32
+    if (size > 1_000_000) { batches.push([]); size = program.length + view.length + 32 }
+    batches.at(-1)!.push([program, view, c.limit])
+  }
+  return batches.flatMap(leanBatch)
+}
+function leanBatch(batch: unknown[]): WasmEvaluation[] {
   const cwd = fileURLToPath(new URL('../formal/lean/', import.meta.url))
-  const input = encodeLedgerCbor(toCbor(cases.map(c =>
-    [encodeCrlProgram(c.program), encodeTransitionContext(c.view), c.limit])))
   const output = execFileSync('lean', ['--run', 'Oracle/Parity.lean'], {
-    cwd, env: { ...process.env, LEAN_PATH: cwd + '.lake/build/lib/lean' }, input, encoding: 'utf8',
+    cwd, env: { ...process.env, LEAN_PATH: cwd + '.lake/build/lib/lean' }, input: encodeLedgerCbor(toCbor(batch)), encoding: 'utf8',
   })
   return output.trim().split('\n').map((line): WasmEvaluation => {
     const [code, n] = line.split(' ')

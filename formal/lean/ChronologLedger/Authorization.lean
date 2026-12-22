@@ -275,33 +275,36 @@ theorem owners_authorize {c : BatchContext} {s : LedgerState} {tx : TransitionIn
   · obtain ⟨_, _, _, rfl⟩ := withdrawal_need mem
     cases same
 
-/-- The account under `p` belongs to a guarded object this transition consumes, and that object's
-    predicate, which sees every withdrawal, accepted. -/
-def ObjectAccepts (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (p : PrincipalId) : Prop :=
-  ∃ i o, objectPrincipal o.ref.objectId = p ∧ Accepts c s tx a i o
+/-- The account withdrawal `i` takes from belongs to a guarded object this transition reads or consumes,
+    and that object's predicate accepted this very withdrawal. -/
+def ObjectAccepts (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (i : Nat) (p : PrincipalId) : Prop :=
+  ∃ o ∈ a.authorized.loaded.inputs ++ a.authorized.loaded.refs, objectPrincipal o.ref.objectId = p ∧
+    ∃ ref, o.ownership.program = some ref ∧ Judged c s tx a (.withdrawal i) ref
 
 private theorem owning_accepts {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
-    (h : transition c s tx = .accepted a) {p : PrincipalId} (owns : (owningInput a.authorized.loaded p).isSome = true) :
-    ObjectAccepts c s tx a p := by
-  obtain ⟨i, hi⟩ := Option.isSome_iff_exists.mp owns
-  obtain ⟨lt, this, _⟩ := List.findIdx?_eq_some_iff_getElem.mp hi
+    (h : transition c s tx = .accepted a) {i : Nat} {w : Withdrawal} (hw : tx.body.withdrawals[i]? = some w)
+    (owns : (owningObject a.authorized.loaded w.principalId).isSome = true) : ObjectAccepts c s tx a i w.principalId := by
+  obtain ⟨o, ho⟩ := Option.isSome_iff_exists.mp owns
+  have this := List.find?_some ho
   simp only [Bool.and_eq_true, decide_eq_true_eq] at this
-  exact ⟨i, a.authorized.loaded.inputs[i], this.2, guarded_accepts h (List.getElem?_eq_getElem lt) this.1⟩
+  obtain ⟨ref, guard⟩ := Option.isSome_iff_exists.mp this.1
+  refine ⟨o, List.mem_of_find?_eq_some ho, this.2, ref, guard, required_judged h ?_⟩
+  simp only [requiredPredicates, otherPredicates, List.mem_append, List.mem_filterMap]
+  exact .inr (.inr (.inr ⟨(w, i), List.mk_mem_zipIdx_iff_getElem?.mpr hw, by simp [ho, guard]⟩))
 
-private theorem accepts_owning {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {p : PrincipalId}
-    (h : ObjectAccepts c s tx a p) : (owningInput a.authorized.loaded p).isSome = true := by
-  obtain ⟨i, o, own, ho, _, guard, _⟩ := h
-  rw [owningInput, List.findIdx?_isSome, List.any_eq_true]
-  exact ⟨o, List.mem_of_getElem? ho, by simp [guard, own]⟩
+private theorem accepts_owning {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {i : Nat} {p : PrincipalId}
+    (h : ObjectAccepts c s tx a i p) : (owningObject a.authorized.loaded p).isSome = true := by
+  obtain ⟨o, mem, own, ref, guard, _⟩ := h
+  exact List.find?_isSome.mpr ⟨o, mem, by simp [guard, own]⟩
 
 /-- **An account is drawn on only by its owner's leave.** In any accepted transition, the owner of each
-    account withdrawn from is a required signer, or is a guarded object the transition consumes, whose
-    predicate accepted, or a `SpendCap` of that owner, over that resource, was used for the withdrawal
+    account withdrawn from is a required signer, or is a guarded object the transition reads or consumes,
+    whose predicate accepted that withdrawal, or a `SpendCap` of that owner, over that resource, was used for the withdrawal
     and charged once, for exactly the amount withdrawn. -/
 theorem withdrawals_authorize {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (h : transition c s tx = .accepted a) :
     ∃ live, steps (revoke tx.body.requiredSigners) s.grants tx.body.revocations = .ok live ∧
-      ∀ i w, tx.body.withdrawals[i]? = some w → w.principalId ∈ tx.body.requiredSigners ∨ ObjectAccepts c s tx a w.principalId ∨
+      ∀ i w, tx.body.withdrawals[i]? = some w → w.principalId ∈ tx.body.requiredSigners ∨ ObjectAccepts c s tx a i w.principalId ∨
         Spent tx.body c.effectiveTimeMs live a.authorized.loaded a.authorized.authority.uses (.account i) w.principalId
           w.resourceId w.amount.val := by
   have ok := read_authority (accepted_stages h).readOk
@@ -309,8 +312,8 @@ theorem withdrawals_authorize {c : BatchContext} {s : LedgerState} {tx : Transit
   refine ⟨live, hl, fun i w hw => ?_⟩
   by_cases signs : w.principalId ∈ tx.body.requiredSigners
   · exact .inl signs
-  by_cases owns : (owningInput a.authorized.loaded w.principalId).isSome = true
-  · exact .inr (.inl (owning_accepts h owns))
+  by_cases owns : (owningObject a.authorized.loaded w.principalId).isSome = true
+  · exact .inr (.inl (owning_accepts h hw owns))
   refine .inr (.inr <| need_closed ok hl (by simp [Source.owned, hw]) fun needed hn => ⟨⟨⟨.account i, w.amount.val⟩, ?_, rfl⟩, fun n mem same => ?_⟩)
   · refine List.mem_append_right _ (List.mem_flatMap.mpr ⟨(w, i), List.mk_mem_zipIdx_iff_getElem?.mpr hw, ?_⟩)
     simp [signs, owns]
@@ -324,11 +327,11 @@ theorem withdrawals_authorize {c : BatchContext} {s : LedgerState} {tx : Transit
       cases hw'
       rfl
 
-/-- **Nobody's capability pays for what an object gives up**: a withdrawal from a consumed guarded
-    object's account is charged to no `SpendCap`. -/
+/-- **Nobody's capability pays for what an object gives up**: a withdrawal from the account of a guarded
+    object the transition reads or consumes is charged to no `SpendCap`. -/
 theorem object_draw_uncharged {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (h : transition c s tx = .accepted a) {i : Nat} {w : Withdrawal} (hw : tx.body.withdrawals[i]? = some w)
-    (owns : (owningInput a.authorized.loaded w.principalId).isSome = true) :
+    (owns : (owningObject a.authorized.loaded w.principalId).isSome = true) :
     a.authorized.authority.uses.filter (·.purpose = .spend (.account i)) = [] := by
   refine unneeded_unused (read_authority (accepted_stages h).readOk) fun needed hn n mem same => ?_
   rcases List.mem_append.mp mem with mem | mem
@@ -382,7 +385,7 @@ theorem withdrawals_covered {c : BatchContext} {s : LedgerState} {tx : Transitio
     balanceOf a.next.accounts w.account = (balanceOf s.accounts w.account - w.amount.val) + paidTo tx.body w.account := by
   have st := accepted_stages h
   have moved := settleAccounts_ok (settle_ok st.settleOk).2 w.account
-  rw [withdrawnFrom_one (withdrawals_nodup (syntax_ok st.syntaxOk).2.2.2.2) hw] at moved
+  rw [withdrawnFrom_one (withdrawals_nodup (syntax_ok st.syntaxOk).2.2.2.2.1) hw] at moved
   have next : a.next.accounts = a.accounts := by rw [st.nextIs]; rfl
   rw [next, paidTo]
   omega
@@ -393,7 +396,7 @@ theorem withdrawals_covered {c : BatchContext} {s : LedgerState} {tx : Transitio
 theorem balance_falls_by_leave {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (h : transition c s tx = .accepted a) {k : AccountKey} (less : balanceOf a.next.accounts k < balanceOf s.accounts k) :
     ∃ i w, tx.body.withdrawals[i]? = some w ∧ w.account = k ∧ balanceOf s.accounts k ≤ balanceOf a.next.accounts k + w.amount.val ∧
-      ((∃ sig ∈ tx.signatures, Signed c (sigPayload s.logId s.domainId a.prepared.id) k.1 sig) ∨ ObjectAccepts c s tx a k.1 ∨
+      ((∃ sig ∈ tx.signatures, Signed c (sigPayload s.logId s.domainId a.prepared.id) k.1 sig) ∨ ObjectAccepts c s tx a i k.1 ∨
         ∃ live, steps (revoke tx.body.requiredSigners) s.grants tx.body.revocations = .ok live ∧
           Spent tx.body c.effectiveTimeMs live a.authorized.loaded a.authorized.authority.uses (.account i) k.1 k.2 w.amount.val) := by
   have moved := (accounts_exact h k).1

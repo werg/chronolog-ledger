@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { encodeLedgerCbor, sha256, toCbor, toHex, utf8, type ResourceEntry } from '@chronolog-ledger/core'
+import { encodeLedgerCbor, planId, sha256, toCbor, toHex, utf8, type ResourceEntry } from '@chronolog-ledger/core'
 import { programRef, UnitTy, type Program } from '@chronolog-ledger/crl-ref'
 import { ESCROW_REF, pay, type IntentPlan } from '@chronolog-ledger/kit'
 import { capability, owned, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
@@ -17,7 +17,7 @@ const preOf = (state: LedgerState): LedgerPreState => ({ logId: state.logId, dom
 
 /** The kernel on the full state and `verifyStep` on the witness alone, by both evaluators, agree exactly. */
 function compareStep(l: TestLedger, plan: IntentPlan) {
-  const state = l.state, intent = l.sign(plan), ctx: BatchContext = l.context(plan)
+  const state = l.state, intent = l.sign(plan), ctx: BatchContext = l.context({ statements: plan.statements ?? [] })
   const before = JSON.stringify(state.toJson())
   const expected = executeTransition(state, intent, ctx)
   const w = generateTransitionWitness(state, intent, ctx), raw = encodeLedgerWitness(w)
@@ -48,7 +48,7 @@ describe('stateless ledger verification', () => {
     const command: IntentPlan = { ...pay, commandId: sha256(utf8('pay-1')) }
     const first = step(l, command)
     expect(l.state.objects.bytes(toHex(other!.objectId))).toEqual(kept)
-    expect(l.state.receipts.has(toHex(first.txId))).toBe(true)
+    expect(l.state.receipts.has(toHex(planId(l.sign(command).body)))).toBe(true)
     expect(compareStep(l, pay)).toMatchObject({ ok: false, code: 'object:already_consumed' })
     expect(compareStep(l, command)).toMatchObject({ ok: false, code: 'intent:duplicate_already_committed', stage: 1 })
   })
@@ -131,7 +131,7 @@ describe('stateless ledger verification', () => {
     // Commit the genesis so that the tree has nodes, on two ledgers whose tables differ
     step(l, { signers: [p.buyer.principalId], inputs: [{ object: p.coins[1]! }], outputs: [{ ownership: owned(p.seller), resources: p.coins[1]!.resources }] })
     step(other.ledger, { signers: [p.buyer.principalId], inputs: [{ object: p.coins[1]! }], outputs: [{ ownership: owned(p.buyer), resources: p.coins[1]!.resources }] })
-    const intent = l.sign(lock), ctx = l.context(lock), pre = preOf(l.state)
+    const intent = l.sign(lock), ctx = l.context({ statements: lock.statements ?? [] }), pre = preOf(l.state)
     const w = generateTransitionWitness(l.state, intent, ctx), theirs = generateTransitionWitness(other.ledger.state, intent, ctx)
     const verify = (witness = w, trusted = pre, more: { maxWitnessBytes?: number } = {}) => verifyStep(trusted, witness, intent, { ...ctx, ...more })
     expect(verify()).toMatchObject({ ok: true })

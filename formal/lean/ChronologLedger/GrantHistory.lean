@@ -336,7 +336,7 @@ theorem read_authority {c : BatchContext} {s : LedgerState} {b : IntentBody} {ou
     (h : readStage c s b outputs = .ok a) :
     authorize b c.effectiveTimeMs (knownTo s b a.published).definition s.grants a.loaded = .ok a.authority := by
   simp only [readStage, bind_ok, require_ok] at h
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h, e⟩ := h
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h, e⟩ := h
   simp only [Except.ok.injEq] at e
   subst e
   exact h

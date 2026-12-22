@@ -37,6 +37,8 @@ export const EMPTY_TABLES_ROOT = 'cas:sha256-c8d2a2faffac41f71f26c294b42fd997ce1
 export type TableName = 'objects' | 'accounts' | 'consumed' | 'definitions' | 'supply' | 'units' | 'grants' | 'programs' | 'imports' |
   'requests' | 'receipts' | 'intentions'
 export const tableKey = (table: TableName, keyHex: string) => table + '/' + keyHex
+/** The key of an import used up for `actor`: the object, the owner of its accounts, or the resource whose predicate acted on it. */
+export const importKey = (actor: Uint8Array, id: Uint8Array) => toHex(actor) + toHex(id)
 
 export interface Receipt { readonly txId: string; readonly outcomeDigest: string }
 /** An effect payload: text, lists and maps of text, the same value in JSON and in ledger CBOR. */
@@ -173,7 +175,7 @@ export class LedgerState {
   readonly consumed: LedgerTable<ConsumedMarker>
   readonly definitions: LedgerTable<ResourceDescriptor>
   readonly supply: LedgerTable<SupplyRecord>
-  /** The objects of other ledgers this one has acted on, by `importId`. */
+  /** What this ledger has acted on of others, by who acted and `importId` (`importKey`). */
   readonly imports: LedgerTable<ImportMarker>
   readonly requests: LedgerTable<Receipt>
   readonly receipts: LedgerTable<Receipt>

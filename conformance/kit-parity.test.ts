@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import type { ResourceEntry, VersionedObject } from '@chronolog-ledger/core'
+import { committeeConfigHash, committeeOf, sha256, utf8, type ImportedRow, type ObjectRef, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import { evalProgram, staticMaxSteps } from '@chronolog-ledger/crl-ref'
 import {
-  accountOf, approve, asset, deposit, buildIntent, cancelVesting, carryMotion, claimVested, consent, defineAsset, makeOffer, makeOrder, motion, moveThat, offer, order, pay, payFromTreasury, returnMotion,
-  spendTreasury, takeOffer, takeOrder, treasury, treasuryOf, vest, vesting, withdrawOffer, type IntentPlan,
+  accountOf, approve, asset, Bridge, deposit, buildIntent, cancelVesting, carryMotion, claimVested, consent, defineAsset, makeOffer, makeOrder, motion, moveThat, offer, openVault, order, pay, payExit, payFromTreasury, returnDeposit, returnMotion,
+  showState, spendTreasury, startClosing, takeClaim, takeOffer, takeOrder, treasury, treasuryOf, vault, vest, vesting, withdrawOffer, type IntentPlan,
 } from '@chronolog-ledger/kit'
 import { owned, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
 import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from '@chronolog-ledger/runtime'
@@ -13,8 +13,11 @@ const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
 const alice = testSigner('alice'), bob = testSigner('bob'), carol = testSigner('carol')
 const [a, b, c] = [alice, bob, carol].map(s => s.principalId) as [Uint8Array, Uint8Array, Uint8Array]
 
+type Case = [name: string, plan: IntentPlan, at: bigint, outcome: string]
+/** `runs` is how many predicates the plan runs: two when it consumes an object and creates or draws on another. */
+interface Run { ledger: TestLedger; state: TestLedger['state']; plan: Case; runs: number }
 /** One accepted plan and one refused plan for each way a kit object is spent. */
-function plans(): { ledger: TestLedger; cases: [name: string, plan: IntentPlan, at: bigint, outcome: string][] } {
+function plans(): { ledger: TestLedger; cases: Case[] } {
   const l = new TestLedger([alice, bob, carol], { programs: [vesting, treasury, motion, offer, order] })
   const usd = asset(TEST_LEDGER, a, { name: 'usd' }), eur = asset(TEST_LEDGER, b, { name: 'eur' })
   const $ = (amount: bigint): ResourceEntry => ({ resourceId: usd.resourceId, amount }), e = (amount: bigint): ResourceEntry => ({ resourceId: eur.resourceId, amount })
@@ -46,8 +49,44 @@ function plans(): { ledger: TestLedger; cases: [name: string, plan: IntentPlan, 
   ] }
 }
 
+/** The same for a vault and the claims on it, and the state of the ledger each plan is for. */
+async function vaultPlans(): Promise<Run[]> {
+  const members = [1, 2, 3, 4].map(n => testSigner('member ' + n)), committee = committeeOf(members), trust = committeeConfigHash(committee), wait = 3_600_000n
+  const there = { logId: sha256(utf8('other-log')), domainId: 'market', issuer: c, name: 'usd from home' }, usd = asset(TEST_LEDGER, a, { name: 'usd' })
+  const home = new TestLedger([alice, bob, carol], { programs: [vault] }), cases: Run[] = []
+  const add = (ledger: TestLedger, name: string, plan: IntentPlan, outcome = 'accepted', runs = 1) => { cases.push({ ledger, state: ledger.state, plan: [name, plan, ledger.now, outcome], runs }); return plan }
+  const shows = (l: TestLedger, what: ObjectRef | ImportedRow) => l.export(what, committee, members)
+  home.apply(defineAsset(usd, [{ to: a, entry: { resourceId: usd.resourceId, amount: 1000n }, toAccount: true }]))
+  const [open] = home.apply(add(home, 'vault opened', openVault({ resourceId: usd.resourceId, away: there, trust, limit: 500n, waitMs: wait }, a))) as [VersionedObject]
+  const bridge = new Bridge({ home: { ...TEST_LEDGER, resourceId: usd.resourceId, vault: open.objectId }, away: there, trust }), claim = bridge.claim.resourceId
+  const away = new TestLedger([alice, bob, carol], { programs: [vault, bridge.policy.program], resources: [bridge.claim] }, { ...there, authorityCutMs: 1n })
+  add(home, 'deposit over the limit', bridge.deposit(open, { from: a, to: b, amount: 501n }), 'predicate:rejected(1505)')
+  const [first] = home.apply(add(home, 'deposit', bridge.deposit(open, { from: a, to: b, amount: 100n }))) as [VersionedObject]
+  const receive = bridge.receive(await shows(home, first), c)
+  add(away, 'claims minted for another', { ...receive, outputs: [{ ...receive.outputs![0]!, ownership: owned(carol) }] }, 'predicate:rejected(1508)')
+  away.apply(add(away, 'claims minted', receive))
+  const [leaving] = away.apply(bridge.exit({ from: b, to: b, amount: 30n })) as [VersionedObject], [late] = home.apply(bridge.deposit(open, { from: a, to: c, amount: 40n })) as [VersionedObject]
+  const exit = await shows(away, leaving), held = await shows(away, { kind: 'account', principalId: b, resourceId: claim, balance: 70n })
+  add(home, 'exit paid', payExit(open, exit, c))
+  add(home, 'exit paid to another', { ...payExit(open, exit, c), outputs: [{ ...payExit(open, exit, c).outputs![0]!, ownership: owned(carol) }] }, 'predicate:rejected(1508)')
+  home.now += 50n
+  add(home, 'closing begun by someone else', { ...startClosing(open, held, b, home.now), signers: [c] }, 'predicate:rejected(1511)')
+  const [closing] = home.apply(add(home, 'closing begun', startClosing(open, held, b, home.now), 'accepted', 2)) as [VersionedObject]
+  add(home, 'claim taken early', takeClaim(closing, held, b), 'predicate:rejected(1510)')
+  away.now += 10n
+  const [shown] = home.apply(add(home, 'a later state shown', showState(closing, await shows(away, bridge.unminted(late)), c), 'accepted', 2)) as [VersionedObject]
+  add(home, 'an earlier state shown', showState(shown, exit, c), 'predicate:rejected(1511)')
+  home.now += wait
+  add(home, 'claim taken', takeClaim(shown, await shows(away, { kind: 'account', principalId: b, resourceId: claim, balance: 70n }), b))
+  add(home, 'claim taken by the state before', takeClaim(shown, held, b), 'predicate:rejected(1508)')
+  add(home, 'deposit returned', returnDeposit(shown, late, await shows(away, bridge.unminted(late)), c), 'accepted', 2)
+  return cases
+}
+const vaults = await vaultPlans()
+
 describe('kit predicates in Lean and on the pinned interpreter', () => {
   const { ledger, cases } = plans()
+  const all: Run[] = [...cases.map(plan => ({ ledger, state: ledger.state, plan, runs: 1 })), ...vaults]
   // Every run below, for one call of Lean's evaluator at the end
   const ran: { x: Invocation; expected: ReturnType<typeof evalProgram> }[] = []
   const same = (x: Invocation) => {
@@ -57,17 +96,20 @@ describe('kit predicates in Lean and on the pinned interpreter', () => {
     ran.push({ x, expected })
     return expected
   }
-  it.each(cases)('decides alike, and at exact fuel limits: %s', (_name, plan, at, outcome) => {
+  it.each(all.map(x => [x.plan[0], x] as const))('decides alike, and at exact fuel limits: %s', (_name, { ledger, state, plan: [, plan, at, outcome], runs }) => {
     ledger.now = at
+    ledger.state = state
     expect(ledger.outcome(plan)).toBe(outcome)
     const seen = invocations(ledger, plan)
-    expect(seen).toHaveLength(1)
-    const { fuelUsed } = same(seen[0]!)
-    expect(same({ ...seen[0]!, limit: fuelUsed }).fuelUsed).toBe(fuelUsed)
-    expect(same({ ...seen[0]!, limit: fuelUsed - 1n }).ok).toBe(false)
+    expect(seen).toHaveLength(runs)
+    for (const x of seen) {
+      const { fuelUsed } = same(x)
+      expect(same({ ...x, limit: fuelUsed }).fuelUsed).toBe(fuelUsed)
+      expect(same({ ...x, limit: fuelUsed - 1n }).ok).toBe(false)
+    }
   })
   it('decides all of them as Lean does, for the same fuel', () => {
-    expect(ran).toHaveLength(3 * cases.length)
+    expect(ran).toHaveLength(3 * all.reduce((n, x) => n + x.runs, 0))
     expect(leanEvaluations(ran.map(r => r.x))).toEqual(ran.map(r => r.expected))
   })
 })

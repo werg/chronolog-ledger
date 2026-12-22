@@ -242,23 +242,66 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 19] {
         ]
         .into(),
     );
-    let import = Record(
+    let target = Variant(
         vec![
-            ("datumBytes", Bytes(4096)),
-            ("datumHash", Bytes32),
-            ("hasCapability", Bool),
-            ("importId", Bytes32),
-            ("objectId", Bytes32),
-            ("ownership", owner),
-            ("resources", resources),
-            ("sourceDomainIdHash", Bytes32),
-            ("sourceLogId", Bytes32),
-            ("throughMs", U64),
-            ("version", U64),
+            ("Input", U64),
+            ("OutputInit", U64),
+            ("ResourceDelta", U64),
+            ("Withdrawal", U64),
         ]
         .into(),
     );
-    let target = Variant(vec![("Input", U64), ("OutputInit", U64), ("ResourceDelta", U64)].into());
+    let import = Record(
+        vec![
+            ("committee", Bytes32),
+            ("configured", Bool),
+            ("importId", Bytes32),
+            (
+                "row",
+                Variant(
+                    vec![
+                        (
+                            "Account",
+                            Record(
+                                vec![
+                                    ("balance", U256),
+                                    ("owner", Bytes32),
+                                    ("resourceId", Bytes32),
+                                ]
+                                .into(),
+                            ),
+                        ),
+                        (
+                            "Object",
+                            Record(
+                                vec![
+                                    ("datumBytes", Bytes(4096)),
+                                    ("datumHash", Bytes32),
+                                    ("hasCapability", Bool),
+                                    ("objectId", Bytes32),
+                                    ("ownership", owner),
+                                    ("resources", resources),
+                                    ("version", U64),
+                                ]
+                                .into(),
+                            ),
+                        ),
+                        (
+                            "Unused",
+                            Record(vec![("actor", Bytes32), ("importId", Bytes32)].into()),
+                        ),
+                    ]
+                    .into(),
+                ),
+            ),
+            ("sourceDomainIdHash", Bytes32),
+            ("sourceLogId", Bytes32),
+            ("stateRoot", Bytes32),
+            ("target", target.clone()),
+            ("throughMs", U64),
+        ]
+        .into(),
+    );
     let statement = Record(
         vec![
             ("digest", Bytes32),
@@ -280,13 +323,14 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 19] {
         ]
         .into(),
     );
-    let withdrawal = Record(
+    let account = Record(
         vec![
-            ("amount", U256),
             ("balance", U256),
-            ("input", U64.option()),
+            ("object", Bytes32.option()),
             ("owner", Bytes32),
+            ("paidIn", U256),
             ("resourceId", Bytes32),
+            ("takenOut", U256),
         ]
         .into(),
     );
@@ -308,7 +352,7 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 19] {
         import.vector(8),
         statement.vector(16),
         act.vector(16),
-        withdrawal.vector(32),
+        account.vector(64),
         Bytes32.vector(16),
     ]
 }
@@ -549,7 +593,7 @@ impl<'a> Checker<'a> {
                     "ctxImports" => 14,
                     "ctxStatements" => 15,
                     "ctxActs" => 16,
-                    "ctxWithdrawals" => 17,
+                    "ctxAccounts" => 17,
                     "ctxSigners" => 18,
                     _ => return Err(TYPE),
                 };

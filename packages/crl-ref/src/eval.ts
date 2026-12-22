@@ -5,7 +5,7 @@ import {
 } from '../../core/src/index.js'
 import {
   checkProgram, MAX_CAPS_SNAPSHOT, MAX_ENCODED_CONTEXT_BYTES, ObjectView, OutputView, ImportView, StatementView, ActView,
-  MAX_TX_ACTS, MAX_TX_STATEMENTS, MAX_TX_WITHDRAWALS, WithdrawalView,
+  MAX_TX_ACTS, MAX_TX_STATEMENTS, MAX_TX_ACCOUNTS, AccountView,
   ResourceDeltaView, TargetView, type Expr, type Program, type Ty,
 } from './ast.js'
 export { staticMaxSteps } from './ast.js'
@@ -23,7 +23,7 @@ export type Val =
 export type Outcome = { tag: 'accept' } | { tag: 'reject'; code: number }
 export type EvalResult = { tag: 'ok'; value: Val } | { tag: 'done'; outcome: Outcome } | { tag: 'typeErr' }
 export interface TransitionContext {
-  target: { tag: 'input' | 'outputInit' | 'resourceDelta'; idx: bigint }
+  target: { tag: 'input' | 'outputInit' | 'resourceDelta' | 'withdrawal'; idx: bigint }
   redeemerVal: Val
   targetDatumVal: Val
   logId: Uint8Array
@@ -43,7 +43,7 @@ export interface TransitionContext {
   imports: readonly Val[]
   statements: readonly Val[]
   acts: readonly Val[]
-  withdrawals: readonly Val[]
+  accounts: readonly Val[]
 }
 const none: Val = { tag: 'none' }
 const some = (value: Val): Val => ({ tag: 'some', value })
@@ -108,7 +108,7 @@ export function decodeDatum(t: Ty, raw: Uint8Array): Val | null {
   try { return decodeVal(t, decodeLedgerCbor(raw, 4096)) } catch { return null }
 }
 function targetValue(ctx: TransitionContext): Val {
-  const name = { input: 'Input', outputInit: 'OutputInit', resourceDelta: 'ResourceDelta' }[ctx.target.tag]
+  const name = { input: 'Input', outputInit: 'OutputInit', resourceDelta: 'ResourceDelta', withdrawal: 'Withdrawal' }[ctx.target.tag]
   return decodeVal(TargetView, array([text(name), uint(ctx.target.idx)]))
 }
 
@@ -117,7 +117,7 @@ export function encodeTransitionContext(ctx: TransitionContext): Uint8Array {
     [ctx.inputs, ObjectView, 32], [ctx.refInputs, ObjectView, 32], [ctx.outputs, OutputView, 32],
     [ctx.resourceDeltas, ResourceDeltaView, 16], [ctx.imports, ImportView, 8],
     [ctx.statements, StatementView, MAX_TX_STATEMENTS], [ctx.acts, ActView, MAX_TX_ACTS],
-    [ctx.withdrawals, WithdrawalView, MAX_TX_WITHDRAWALS],
+    [ctx.accounts, AccountView, MAX_TX_ACCOUNTS],
   ]
   if (ctx.signers.length > 16 || ctx.caps.length > MAX_CAPS_SNAPSHOT) invalid()
   const collections = views.map(([xs, t, n]) => {
@@ -283,7 +283,7 @@ function interpret(ctx: TransitionContext, env: readonly Val[], e: Expr, charge?
     case 'ctxImports': return ok(vector(ctx.imports))
     case 'ctxStatements': return ok(vector(ctx.statements))
     case 'ctxActs': return ok(vector(ctx.acts))
-    case 'ctxWithdrawals': return ok(vector(ctx.withdrawals))
+    case 'ctxAccounts': return ok(vector(ctx.accounts))
     case 'ctxEffectiveTimeMs': return ok(u64(ctx.effectiveTimeMs))
     case 'ctxAuthorityCutMs': return ok(u64(ctx.authorityCutMs))
     case 'ctxTxId': return ok(digest(ctx.txId))

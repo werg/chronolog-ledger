@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
-  decodeObjectImport, decodeSignedStatement, decodeTransitionIntent, encodeLedgerCbor, encodeResourceDescriptor, encodeSignedStatement, encodeTransitionIntent, encodeVersionedObject,
+  decodeLedgerImport, decodeSignedStatement, decodeTransitionIntent, encodeLedgerCbor, encodeResourceDescriptor, encodeSignedStatement, encodeTransitionIntent, encodeVersionedObject,
   equalBytes, fromHex, principalId, resourceId, sha256, toCbor, toHex, u256ToBytes, utf8,
   type ImportSource, type IntentBody, type ResourceDescriptor, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
@@ -102,7 +102,7 @@ const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
 
 /** What the reducer decodes before the kernel runs. */
 const decodeStep = (step: Step) => ({ intent: decodeTransitionIntent(step.intent), statements: step.statements.map(s => decodeSignedStatement(s)),
-  imports: step.imports.map(x => decodeObjectImport(x.bytes)) })
+  imports: step.imports.map(x => decodeLedgerImport(x.bytes)) })
 export function kernelStep(state: LedgerState, step: Step, evaluator: 'reference' | 'wasm' = 'reference') {
   const { binding: b } = step, { intent, statements, imports } = decodeStep(step)
   const ctx: BatchContext = { effectiveTimeMs: step.time, factId: step.factId, remainingStatementFuel: b.maxFuel, verifySignature: fixtureVerify,
@@ -194,7 +194,7 @@ export const programConfig = (b: Binding, predicates: LedgerProgramConfig['predi
   format: LEDGER_PROGRAM_FORMAT, crl: 'cas:sha256-' + CRL_INTERPRETER_SHA256, predicates, logId: toHex(LEDGER.logId), domainId: LEDGER.domainId,
   authorityCutMs: b.cut.toString(), maxFuel: b.maxFuel.toString(), revokedPrincipals: b.revoked.map(toHex),
   caps: b.caps.map(([p, role]) => [toHex(p), role]), programs: b.programs,
-  sources: b.sources.map(s => ({ logId: toHex(s.logId), domainId: s.domainId, committee: s.committee.members.map(m => ({ key: toHex(m.pubKey), weight: m.weight.toString() })) })) })
+  sources: b.sources.map(s => ({ logId: toHex(s.logId), domainId: s.domainId, committee: toHex(s.committeeConfigHash) })) })
 export const stepPayload = (step: Step): TransitionPayload =>
   ({ intent: toHex(step.intent), keys: step.keys.map(toHex), statements: step.statements.map(toHex), imports: step.imports.map(x => toHex(x.bytes)) })
 /** What a reducer's refusal says: its detail names the stage, or the transition did not decode. */
@@ -221,7 +221,7 @@ export function oracle(args: readonly string[], lines: readonly Uint8Array[] = [
 /** A scenario as the oracle reads it (formal/lean/Oracle/Main.lean `readRequest`). */
 export function leanRequest(s: Scenario): Uint8Array {
   const keys = SIGNERS.map(x => x.publicKey), shared = keys.map(toHex).join()
-  const sources = (all: readonly ImportSource[]) => all.map(x => [x.logId, x.domainId, x.committee.members.map(m => [m.pubKey, m.weight])])
+  const sources = (all: readonly ImportSource[]) => all.map(x => [x.logId, x.domainId, x.committeeConfigHash])
   const trees = [...new Set(s.steps.flatMap(x => x.imports.map(i => i.entries)))]
   return encode([LEDGER.logId, LEDGER.domainId, keys, sources(s.binding.sources), trees.map(t => t.map(([k, v]) => [utf8(k), utf8(v)])), Object.entries(s.entries()).map(([k, v]) => [k, fromHex(v)]),
     s.steps.map(x => [x.intent, x.time, x.factId, x.binding.cut, x.keys.map(toHex).join() === shared ? null : x.keys, x.binding.revoked,

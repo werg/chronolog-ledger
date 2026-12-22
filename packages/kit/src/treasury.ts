@@ -12,7 +12,7 @@ import { signStatement, type IntentPlan, type LedgerRef, type NewOutput, type Si
  * transition or approved it beforehand: a joint account, a multi-signature wallet, a board. Its
  * money is best kept in its account (`accountOf`): anyone pays in without moving the treasury. An
  * approval names one exact transition, whatever it does: pay, mint, delegate, change the members.
- * It is void once the treasury has moved. A motion asks a group to pay someone: the money waits
+ * It works once, and is void once the treasury has moved. A motion asks a group to pay someone: the money waits
  * in it, members sign their consent whenever they like, each on their own device, and once enough
  * have, anyone may carry it out. After `closesMs` it can only go back.
  *
@@ -46,8 +46,10 @@ const ApprovalTy = recordTy({ plan: Bytes32Ty })
 const approvedBy = (who: Term) => tx.statements.any(s => and(s.get('typeId').eq(id(TREASURY_APPROVAL)), s.get('signers').contains(who),
   s.get('payload').decode(ApprovalTy).has(a => a.get('plan').eq(tx.plan))))
 export const TreasuryDatumTy = recordTy({ members: MembersTy, threshold: U64Ty })
-export const { program: treasury, ref: TREASURY_REF } = predicate(TreasuryDatumTy, UnitTy, d => tx.target.cases({
-  Input: () => rules([d.get('threshold').le(weigh(d.get('members'), who => or(signedBy(who), approvedBy(who)))), 1302]) }, reject(1301)))
+export const { program: treasury, ref: TREASURY_REF } = predicate(TreasuryDatumTy, UnitTy, d => {
+  const agreed = rules([d.get('threshold').le(weigh(d.get('members'), who => or(signedBy(who), approvedBy(who)))), 1302])
+  return tx.target.cases({ Input: () => agreed, Withdrawal: () => agreed }, reject(1301))
+})
 const treasuryDatum = (g: Group) => wire({ members: wireMembers(g), threshold: g.threshold })
 /** An output only the group can spend. It may hold a capability: then the group is its holder. */
 export const treasuryOf = (g: Group, holds: Pick<NewOutput, 'resources' | 'capability'>): NewOutput =>
@@ -61,7 +63,8 @@ export const approve = (body: IntentBody, member: Signer): SignedStatement => si
 /** The input that spends a treasury; members of enough weight must sign the plan or have approved it. */
 export const spendTreasury = (object: ObjectRef) => ({ object, redeemer: wire({ _unit: true }) })
 /**
- * Pay out of a treasury's account; the treasury goes on with all it holds. `signers` are members, or
+ * Pay out of a treasury's account. The treasury itself is only read, so payouts do not wait for each
+ * other and approvals of other plans stay good. `signers` are members, or
  * whoever carries it out once members of enough weight approved it (`approve`).
  */
 export function payFromTreasury(object: VersionedObject, payments: readonly { to: Uint8Array; resourceId: Uint8Array; amount: bigint }[],
@@ -71,9 +74,8 @@ export function payFromTreasury(object: VersionedObject, payments: readonly { to
     const k = toHex(resourceId)
     totals.set(k, { principalId: accountOf(object), resourceId, amount: (totals.get(k)?.amount ?? 0n) + amount })
   }
-  return { signers, commandId, inputs: [spendTreasury(object)], withdrawals: [...totals.values()], outputs: [
-    { ownership: object.ownership, datum: object.datum, resources: object.resources, capability: object.capability, successorOf: object },
-    ...payments.map(({ to, resourceId, amount }) => credit(to, { resourceId, amount }))] }
+  return { signers, commandId, refs: [object], withdrawals: [...totals.values()].map(w => ({ ...w, redeemer: wire({ _unit: true }) })),
+    outputs: payments.map(({ to, resourceId, amount }) => credit(to, { resourceId, amount })) }
 }
 
 export interface MotionTerms extends Group { payee: Uint8Array; returnTo: Uint8Array; closesMs: bigint }

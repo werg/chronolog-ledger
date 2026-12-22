@@ -14,7 +14,7 @@ def raw : CborVal → Result ByteArray
 def context (v : CborVal) : Result TransitionContext := do
   let .array [target, redeemerVal, targetDatumVal, .bytes logId, .bytes domainIdHash, .bytes txId, .bytes planId, .bytes programRef,
     .uint authorityCutMs, .uint effectiveTimeMs, .array inputs, .array refInputs, .array outputs,
-    .array resourceDeltas, .array imports, .array statements, .array acts, .array withdrawals, .array ids, .array pairs] := v
+    .array resourceDeltas, .array imports, .array statements, .array acts, .array accounts, .array ids, .array pairs] := v
     | throw "context"
   let caps ← pairs.mapM fun pair => do
     let .array [.bytes id, .bytes tag] := pair | throw "cap"
@@ -23,7 +23,7 @@ def context (v : CborVal) : Result TransitionContext := do
   return {
     target, redeemerVal, targetDatumVal, logId, domainIdHash, txId, planId, programRef, authorityCutMs,
     effectiveTimeMs, inputs, refInputs, outputs, resourceDeltas, imports,
-    statements, acts, withdrawals, signers, caps
+    statements, acts, accounts, signers, caps
   }
 
 def evaluate (request : CborVal) : Result String := do

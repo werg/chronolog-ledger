@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { decodeConsumedMarker, decodeObjectImport, decodeSignedStatement, decodeTransitionIntent, fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
+import { decodeConsumedMarker, decodeLedgerImport, decodeSignedStatement, decodeTransitionIntent, fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { evalProgram } from '@chronolog-ledger/crl-ref'
 import {
   defaultTablesBackend, encodeCrlRequest, LedgerState, type LedgerStateJson, type LedgerTablesBackend,
@@ -145,7 +145,7 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
         clock.t = authorTimeMs
         if (code === 'accepted') {
           const r = await ledger.submit({ intent: decodeTransitionIntent(step.intent), keys: step.keys, statements: step.statements.map(x => decodeSignedStatement(x)),
-            imports: step.imports.map(x => decodeObjectImport(x.bytes)) },
+            imports: step.imports.map(x => decodeLedgerImport(x.bytes)) },
             { commandId: 'step-' + i, authorTimeMs })
           expect(at + ': ' + (r.detail ?? r.outcome)).toBe(at + ': accepted')
           const { result } = kernelStep(state, step)
@@ -164,7 +164,7 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
       }
       return ran
     }
-    it.each(['syntax, bytes', 'syntax', 'signatures', 'references', 'open to programs', 'capabilities', 'conservation', 'accounts', 'allowances', 'guarded value and accounts', 'accounts of objects', 'imports', 'a supply its predicate decides', 'predicates',
+    it.each(['syntax, bytes', 'syntax', 'signatures', 'references', 'open to programs', 'capabilities', 'conservation', 'accounts', 'allowances', 'guarded value and accounts', 'accounts of objects', 'imports', 'imports that prove nothing', 'imports, by who acts on them', 'a supply its predicate decides', 'predicates',
       'escrow, settled together', 'escrow of units', 'acts'])('%s', async name => {
       const s = VECTORS.find(x => x.name === name)!
       const ran = await onPageLog(s)
@@ -201,7 +201,7 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
     console.info('escrow predicate wasm instructions:', JSON.stringify(measured))
     // Deterministic under the pinned interpreter. Chronolog charges a fuel per 10,000 instructions, so
     // a predicate takes a few hundred of the ledger domain's `factFuel`.
-    expect(measured).toEqual({ Lock: 1_913_242, Release: 1_777_730, Refund: 1_770_761 })
+    expect(measured).toEqual({ Lock: 1_927_479, Release: 1_791_719, Refund: 1_784_756 })
     for (const n of Object.values(measured)) expect(n / 10_000).toBeLessThan(LEDGER_FACT_FUEL / 1000)
   })
 })
