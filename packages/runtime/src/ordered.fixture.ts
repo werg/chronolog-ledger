@@ -20,8 +20,8 @@ export const CRASH: Kind = { name: 'a crash-tolerant committee of 3', members: 3
 export const byzantine = (...weights: number[]): Kind => ({ name: `a Byzantine committee of ${weights.length}`, members: weights.length, seats: true,
   profile: keys => consensus(keys.map((key, i) => ({ key, weight: weights[i]! })), TIMES) })
 export const BFT = byzantine(1, 1, 1, 1)
-/** The same on a log whose authority its owner makes final, and not the members. */
-export const OWNED: Kind = { ...BFT, profile: (keys, owner) => ({ ...BFT.profile(keys, owner), authorityFinality: notaryPolicy(owner, TIMES) }) }
+/** The same on a log that its owner governs, and whose authority it makes final: the members only order the ledger. */
+export const OWNED: Kind = { ...BFT, profile: (keys, owner) => ({ ...BFT.profile(keys, owner), authorityFinality: notaryPolicy(owner, TIMES), voters: [] }) }
 export const KINDS = [ONE, CRASH, BFT], COMMITTEES = [CRASH, BFT]
 
 const networks: LedgerNetwork[] = []

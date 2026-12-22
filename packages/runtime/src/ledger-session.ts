@@ -12,7 +12,7 @@
  * (`status`, `readFinal`, `finalRelease`). Replicas sync peer to peer (`reconcilePeerSessions`).
  */
 import {
-  DEFAULT_RUNTIME_MANIFEST, domainLabel, domainPrivacyAt, domainUsesAt, isSequencePolicy, registryAt, sequenceBatchDigest, STANDARD_USES,
+  DEFAULT_RUNTIME_MANIFEST, domainLabel, domainPrivacyAt, domainUsesAt, isSequencePolicy, proposalIdOf, registryAt, sequenceBatchDigest, STANDARD_USES,
   type AuthorityAssertion, type DomainLogGenesis, type LogApplicationSession, type LogSession,
 } from '@chronolog/peer-session'
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
@@ -31,10 +31,14 @@ import {
 import { ObjectIndex, type ObjectFilter } from './object-index.js'
 import { readEntries } from './table-reads.js'
 import { LEDGER_DOMAIN } from './topics.js'
+import { handToVoters } from './voters.js'
 import { CRL_INTERPRETER_REF } from './wasm-interpreter.js'
 
 /** The ledger domain's `factFuel`: room for the largest transition with its predicates in wasm. CRL statement fuel (the binding's `maxFuel`) binds first. */
 export const LEDGER_FACT_FUEL = 5_000_000
+
+/** How long a proposal waits for the voters unless it says otherwise. */
+const PROPOSAL_MS = 7 * 24 * 60 * 60 * 1000
 
 const utf8 = (s: string) => new TextEncoder().encode(s)
 
@@ -286,7 +290,8 @@ export class LedgerSession {
 
   /**
    * Bind the ledger program (initial state from `genesis`) and the effects program, and seal both
-   * bindings. An authority act: the caller needs `bind` (owner or admin).
+   * bindings. An authority act: the caller needs `bind` (owner or admin). Where the log names voters
+   * (`LedgerLogOptions.voters`) the same act hands it to them, and it is the last the owner does alone.
    */
   async bind(genesis: LedgerGenesis, options: { config?: LedgerProgramConfig; destinations?: readonly string[] } = {}) {
     const config = options.config ?? this.config()
@@ -299,7 +304,23 @@ export class LedgerSession {
       { relation: 'bind', domain: this.domain, topic: 'effects', module: EFFECTS_PROGRAM_REF, exportName: 'effects', imports: {},
         builtins: LEDGER_BUILTINS, initialState: {}, config: effects },
       { relation: 'seal', action: 'bind', resource: 'effects' },
+      ...handToVoters(this.session.authority!.latest().registers),
     ], [this.refs.program, this.refs.interpreter, EFFECTS_PROGRAM_REF, EMPTY_TABLES_ROOT])
+  }
+
+  /**
+   * Propose acts that need the voters (`VOTERS`), as one of them: they apply together, once more than
+   * two thirds agree. Returns what `endorse` takes.
+   */
+  async propose(assertions: readonly AuthorityAssertion[], options: { readonly forMs?: number } = {}): Promise<string> {
+    const nonce = toHex(crypto.getRandomValues(new Uint8Array(16)))
+    await this.act('proposal', [{ relation: 'propose', nonce, expiresAtMs: this.session.nowMs() + (options.forMs ?? PROPOSAL_MS), assertions }])
+    return proposalIdOf(this.session.logId, nonce, assertions)
+  }
+
+  /** Agree to a proposal, as one of the voters. The one that completes the number puts it into force. */
+  endorse(proposalId: string): Promise<void> {
+    return this.act('endorsement', [{ relation: 'endorse', proposalId }])
   }
 
   /**

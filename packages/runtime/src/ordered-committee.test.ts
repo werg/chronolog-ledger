@@ -5,7 +5,7 @@ import {
   type LogSession, type MemberEquivocation, type SequenceBatch, type SequenceCertificate,
 } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
-import { createLogIdentity, finalState, LEDGER_DOMAIN, openLedger, sequenceCommittee, type LedgerSession } from './index.js'
+import { changeVoters, createLogIdentity, finalState, LEDGER_DOMAIN, openLedger, sequenceCommittee, type LedgerSession } from './index.js'
 import { BFT, byzantine, conflicts, head, height, openLog, OWNED, setup, TIMES, type Identity } from './ordered.fixture.js'
 
 /**
@@ -232,8 +232,8 @@ describe('when members with a third of the weight or more lie', () => {
 })
 
 describe('a committee of which too many are gone for good', () => {
-  it.each([['its owner makes the authority final', OWNED, true], ['its members make the authority final', BFT, false]] as const)(
-    'is replaced by the owner only on a log where %s', async (_, kind, replaced) => {
+  it.each([['its owner governs', OWNED, true], ['its members govern', BFT, false]] as const)(
+    'is replaced by the owner only on a log that %s', async (_, kind, replaced) => {
       const { net, clock, members, m, a, b, send } = await setup(kind)
       await send(a, 1n)
       await net.settle()
@@ -242,7 +242,7 @@ describe('a committee of which too many are gone for good', () => {
       await net.settle()
       clock.t += 10
       expect(await a.session.submitAuthority([{ relation: 'domain_finality', domain: LEDGER_DOMAIN,
-        verifier: { verifier: 'bft-qc', policy: bftPolicy(members.slice(0, 2).map(k => k.publicKeyHex), { intervalMs: 0, start: { height: height(a), head: head(a) } }) } }])).toMatchObject({ ok: true })
+        verifier: { verifier: 'bft-qc', policy: bftPolicy(members.slice(0, 2).map(k => k.publicKeyHex), { intervalMs: 0, start: { height: height(a), head: head(a) } }) } }])).toMatchObject(replaced ? { ok: true } : { ok: false, code: 'AUTHORITY_QUORUM_REQUIRED' })
       for (let i = 0; i < 3; i++) await net.settle()
       await net.run(60_000, () => b.status(paid.factId) === 'final')
       expect([a, b, m[0]!, m[1]!].map(r => r.status(paid.factId))).toEqual(Array(4).fill(replaced ? 'final' : 'provisional'))
@@ -256,11 +256,16 @@ it.fails('a committee hands over all it does, the authority too, and the old mem
   for (const [i, r] of others.entries()) await seat(r, more[i]!)
   await net.settle()
   clock.t += 10
-  const at = clock.t, authority = (r: LedgerSession) => r.session.finality('authority').finalThroughMs ?? 0
-  expect(await a.session.submitAuthority([
+  const authority = (r: LedgerSession) => r.session.finality('authority').finalThroughMs ?? 0
+  const handover = await m[0]!.propose([
+    ...changeVoters(a.session.authority!.latest().registers, keys),
     { relation: 'domain_finality', domain: LEDGER_DOMAIN, verifier: { verifier: 'bft-qc', policy: bftPolicy(keys, { intervalMs: 0 }) } },
     { relation: 'domain_finality', domain: 'authority', verifier: { verifier: 'anchor-quorum', policy: committeePolicy(keys, 3, TIMES) } },
-  ])).toMatchObject({ ok: true })
+  ])
+  for (const r of m.slice(1, 3)) { await net.settle(); await r.endorse(handover) }
+  // Final past the handover itself: that takes the new members
+  clock.t += 10
+  const at = clock.t
   for (let i = 0; i < 3; i++) await net.settle()
   for (const r of m) { await net.stop(r); net.cut(r) }
   await net.settle()

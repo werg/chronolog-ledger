@@ -12,7 +12,7 @@ import type { LedgerLogOptions } from './replica.js'
  * they have it, and nothing that comes later goes before it. The same members then make the log's
  * authority final, so the ledger waits for no one else; the page's other domains stay with its owners.
  */
-export type LedgerProfile = Pick<LedgerLogOptions, 'finality' | 'ledgerFinality' | 'authorityFinality'>
+export type LedgerProfile = Pick<LedgerLogOptions, 'finality' | 'ledgerFinality' | 'authorityFinality' | 'voters'>
 
 /** One service or device everyone trusts (its public key, hex) makes everything final. */
 export const personal = (notary: string): LedgerProfile => ({ finality: notaryPolicy(notary) })
@@ -27,11 +27,12 @@ export interface CommitteeMember { readonly key: string; readonly weight?: numbe
  * members weighing less than a third in all may show different replicas different things without two
  * replicas deciding differently. The page's other domains stay with its owners. This is the preset
  * for value shared by people who do not trust one another. It refuses a committee that a single
- * member could break: fewer than four members, or one weighing a third or more.
+ * member could break: fewer than four members, or one weighing a third or more. Nobody governs such a
+ * ledger alone, its owner included (`LedgerLogOptions.voters`).
  */
 export function market(members: readonly CommitteeMember[]): LedgerProfile {
   const { signers, quorum } = byzantine(members)
-  return { finality: OWNERS, ledgerFinality: committeePolicy(signers, quorum) }
+  return { finality: OWNERS, ledgerFinality: committeePolicy(signers, quorum), voters: members.map(m => m.key) }
 }
 function byzantine(members: readonly CommitteeMember[]) {
   const signers = distinct(members), total = signers.reduce((n, m) => n + m.weight, 0), tolerated = Math.floor((total - 1) / 3)
@@ -75,9 +76,10 @@ export function replicated(members: readonly string[], options: OrderingTimes = 
 /**
  * Members who need not trust one another order the ledger: `market`'s committee, on the ordered lane.
  * It takes more than two thirds of the weight to settle anything, and members weighing less than a
- * third in all can neither stop it nor have two replicas settle different things.
+ * third in all can neither stop it nor have two replicas settle different things. The members also
+ * govern it, as in `market`.
  */
 export function consensus(members: readonly CommitteeMember[], options: OrderingTimes = {}): LedgerProfile {
   const { signers, quorum } = byzantine(members), { authority, batches } = times(options)
-  return { finality: OWNERS, authorityFinality: committeePolicy(signers, quorum, authority), ledgerFinality: bftPolicy(signers, batches) }
+  return { finality: OWNERS, authorityFinality: committeePolicy(signers, quorum, authority), ledgerFinality: bftPolicy(signers, batches), voters: members.map(m => m.key) }
 }

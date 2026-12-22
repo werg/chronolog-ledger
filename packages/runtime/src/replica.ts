@@ -16,6 +16,8 @@ export {
   verifyCheckpointClaim, type AnchorStatement, type DomainLogGenesis, type DomainOptions, type LogCheckpointBundle, type SequencePolicy, type SettlementPolicy,
 } from '@chronolog/peer-session'
 
+import { voterGroup } from './voters.js'
+
 type LogIdentity = ConstructorParameters<typeof LogSession>[0]['identity']
 
 export interface LedgerLogOptions {
@@ -36,6 +38,13 @@ export interface LedgerLogOptions {
    * ledger's members, with a short window (`slackMs`).
    */
   readonly authorityFinality?: SettlementPolicy
+  /**
+   * Devices (public keys, hex) that govern the log together once the ledger is bound (`bind`): from
+   * then on more than two thirds of them, counted by person, must agree to another committee, another
+   * program, other rules, more or fewer voters, and to who enters or leaves the log (`GATED`). The
+   * owner alone can do none of it. Default: the owner governs. They act by `propose` and `endorse`.
+   */
+  readonly voters?: readonly string[]
   /** Most fuel one ledger fact may spend (default `LEDGER_FACT_FUEL`). */
   readonly factFuel?: number
   /** More domains of the same page log, such as an authored-order document domain. */
@@ -57,8 +66,11 @@ export function createLedgerLog(options: LedgerLogOptions) {
     domains: [{ domain, topics: ['ledger', 'effects'], isDefaultDomain: true, factFuel: options.factFuel ?? LEDGER_FACT_FUEL,
       finality: ledgerFinality },
     ...(options.domains ?? []).map(d => ({ finality: options.finality, ...d, isDefaultDomain: false }))],
-    initialAuthority: [...ledgerRegistration(domain, { uses, seal: options.seal ?? true }), ...(options.initialAuthority ?? [])] })
+    initialAuthority: [...ledgerRegistration(domain, { uses, seal: options.seal ?? true }), ...(options.initialAuthority ?? []),
+      ...voterGroup(options.voters ?? [])] })
 }
+
+
 
 export interface LedgerSessionOptions {
   readonly genesis: DomainLogGenesis
@@ -146,4 +158,3 @@ async function copyContent(from: ContentAddressedStore, to: ContentAddressedStor
 }
 const CONTENT_MAX_NODES = 1 << 20
 const CONTENT_MAX_BYTES = 256 << 20
-

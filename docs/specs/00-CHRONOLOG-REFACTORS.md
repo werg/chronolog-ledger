@@ -146,9 +146,11 @@ On the `settled-sequence` lane the ledger's members put its facts into batches, 
 **Who makes the authority domain final is a choice of its own** (`authorityFinality`), and each answer has its price:
 
 * **The members** (what the presets do). No one but the committee can stop the ledger, the owner included. But a committee that lost too many members for good cannot be replaced: naming another one is an act on the authority domain, which the same members would have to make final.
-* **The owner**, or another key or group: `{...consensus(members), authorityFinality: notaryPolicy(owner)}`. A committee that is gone or in dispute can be replaced. But the ledger settles nothing while that key is away, since batches wait for the authority domain's final cut: whoever holds it can stop the ledger, though not change what is final.
+* **The owner**, or another key or group: `{...consensus(members), authorityFinality: notaryPolicy(owner), voters: []}`. A committee that is gone or in dispute can be replaced. But the ledger settles nothing while that key is away, since batches wait for the authority domain's final cut: whoever holds it can stop the ledger, though not change what is final.
 
-**Changing the committee.** `domain_finality` for the ledger domain names the next one. The old members run on until a batch has settled under an authority cut past that act; from then on the new ones order. With vaults on other ledgers the order of the steps matters, and Spec 06 §1.4 gives it. Until Chronolog 0.4.0 only the ordering may move, never who makes the authority domain final (§5.1, ask 2): with the presets, the old members have to go on signing the authority domain.
+**Who may name another committee** is `voters` (Spec 10 §2). Under `consensus` and `market` the members themselves, by more than two thirds, and no owner alone. With `voters: []` the owner alone: then the members order the ledger, but whoever holds the owner's key can replace them.
+
+**Changing the committee.** `domain_finality` for the ledger domain names the next one; where the voters govern, `LedgerSession.propose` it with `changeVoters`. The old members run on until a batch has settled under an authority cut past that act; from then on the new ones order. With vaults on other ledgers the order of the steps matters, and Spec 06 §1.4 gives it. Until Chronolog 0.4.0 only the ordering may move, never who makes the authority domain final (§5.1, ask 2): with the presets, the old members have to go on signing the authority domain.
 
 ---
 
