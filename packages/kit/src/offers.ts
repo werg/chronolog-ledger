@@ -2,7 +2,7 @@ import {
   asRecord, bytesToU256, expectTag, fixedBytes, isUnits, quantity, u256ToBytes, type ResourceEntry, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { Bytes32Ty, recordTy, ResourceEntryView, U256Ty, U64Ty, UnitTy, variantTy } from '@chronolog-ledger/crl-ref'
-import { action, guardedBy, readTerms, wire } from './codec.js'
+import { action, guardedBy, readTerms, wire, type Guarding } from './codec.js'
 import { allocated, and, continues, held, holdsExactly, paysTo, predicate, reject, rules, signedBy, tx, u256, when, type Term } from './dsl.js'
 import type { IntentPlan, NewOutput } from './intent.js'
 
@@ -45,7 +45,7 @@ const owner = (principalId: Uint8Array) => ({ kind: 'ownedByPrincipal' as const,
 const offerDatum = (t: OfferTerms) => wire({ expiresMs: t.expiresMs, maker: t.maker, price: wireEntry(t.price) })
 /** The output that offers `goods` for a price. */
 export const makeOffer = (t: OfferTerms, goods: ResourceEntry[]): NewOutput => ({ ownership: guardedBy(OFFER_REF), datum: offerDatum(t), resources: goods })
-export const readOffer = (object: VersionedObject): OfferTerms | null => readTerms(object, OFFER_REF, d => {
+export const readOffer = (object: Guarding): OfferTerms | null => readTerms(object, OFFER_REF, d => {
   const p = asRecord(d.price!), units = expectTag(p.units, 'array').items.map(u => fixedBytes(expectTag(u, 'bytes').value))
   return { maker: id(d, 'maker'), expiresMs: expectTag(d.expiresMs, 'uint').value,
     price: units.length ? { resourceId: id(p, 'resourceId'), units } : { resourceId: id(p, 'resourceId'), amount: bytesToU256(id(p, 'amount')) } }
@@ -65,7 +65,7 @@ export function makeOrder(t: OrderTerms, amount: bigint): NewOutput {
   if (t.num <= 0n || t.den <= 0n) throw new TypeError('order: rate')
   return { ownership: guardedBy(ORDER_REF), datum: orderDatum(t), resources: [{ resourceId: t.sells, amount }] }
 }
-export const readOrder = (object: VersionedObject): OrderTerms | null => readTerms(object, ORDER_REF, d => ({ maker: id(d, 'maker'), sells: id(d, 'sells'),
+export const readOrder = (object: Guarding): OrderTerms | null => readTerms(object, ORDER_REF, d => ({ maker: id(d, 'maker'), sells: id(d, 'sells'),
   payIn: id(d, 'payIn'), num: bytesToU256(id(d, 'num')), den: bytesToU256(id(d, 'den')), expiresMs: expectTag(d.expiresMs, 'uint').value }), orderDatum)
 /** What `amount` of an order costs. */
 export const orderPrice = (t: OrderTerms, amount: bigint) => (amount * t.num + t.den - 1n) / t.den

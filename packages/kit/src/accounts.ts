@@ -2,7 +2,7 @@ import {
   expectTag, fixedBytes, type ObjectRef, type ResourceEntry, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { Bytes32Ty, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
-import { guardedBy, readTerms, wire } from './codec.js'
+import { guardedBy, readTerms, wire, type Guarding } from './codec.js'
 import { allocated, and, paysTo, predicate, reject, rules, signedBy, tx, when } from './dsl.js'
 import type { IntentPlan, NewOutput } from './intent.js'
 
@@ -59,7 +59,7 @@ export const { program: hold, ref: HOLD_REF } = predicate(HoldDatumTy, UnitTy, d
 const datum = (t: HoldTerms) => wire({ expiresMs: t.expiresMs, payee: t.payee, payer: t.payer })
 const UNIT = wire({ _unit: true })
 /** The terms of an object that is a hold, or null. The amount is what the object holds. */
-export function readHold(object: VersionedObject): HoldTerms | null {
+export function readHold(object: Guarding): HoldTerms | null {
   return readTerms(object, HOLD_REF, d => {
     const id = (k: string) => fixedBytes(expectTag(d[k], 'bytes').value)
     return { payer: id('payer'), payee: id('payee'), expiresMs: expectTag(d.expiresMs, 'uint').value }

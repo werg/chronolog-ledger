@@ -1,6 +1,6 @@
 import { expectTag, fixedBytes, u256ToBytes, bytesToU256, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import { Bytes32Ty, option, recordTy, U256Ty, U64Ty, UnitTy, variantTy } from '@chronolog-ledger/crl-ref'
-import { action, guardedBy, readTerms, wire } from './codec.js'
+import { action, guardedBy, readTerms, wire, type Guarding } from './codec.js'
 import { and, allocated, continues, held, or, paysTo, predicate, reject, rules, self, signedBy, tx, u256, when, yes, type Term } from './dsl.js'
 import type { IntentPlan, NewOutput } from './intent.js'
 
@@ -46,7 +46,7 @@ export function vest(t: VestingTerms): NewOutput {
   if (!(t.total > 0n && t.startMs <= t.cliffMs && t.cliffMs <= t.endMs)) throw new TypeError('vesting: terms')
   return { ownership: guardedBy(VESTING_REF), datum: datum(t), resources: [{ resourceId: t.resourceId, amount: t.total }] }
 }
-export const readVesting = (object: VersionedObject): VestingTerms | null => readTerms(object, VESTING_REF, d => {
+export const readVesting = (object: Guarding): VestingTerms | null => readTerms(object, VESTING_REF, d => {
   const id = (k: string) => fixedBytes(expectTag(d[k], 'bytes').value), at = (k: string) => expectTag(d[k], 'uint').value, c = d.canceller!
   return { beneficiary: id('beneficiary'), canceller: c.tag === 'null' ? null : fixedBytes(expectTag(expectTag(c, 'array').items[1], 'bytes').value),
     resourceId: id('resourceId'), total: bytesToU256(id('total')), startMs: at('startMs'), cliffMs: at('cliffMs'), endMs: at('endMs') }

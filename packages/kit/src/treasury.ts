@@ -1,6 +1,6 @@
 import { compareBytes, equalBytes, expectTag, fixedBytes, asRecord, type ObjectRef, type ResourceEntry, type SignedStatement, type VersionedObject, statementType } from '@chronolog-ledger/core'
 import { Bytes32Ty, recordTy, U64Ty, UnitTy, vec, variantTy } from '@chronolog-ledger/crl-ref'
-import { action, guardedBy, readTerms, wire } from './codec.js'
+import { action, guardedBy, readTerms, wire, type Guarding } from './codec.js'
 import {
   allocated, and, id, or, paysTo, predicate, reject, rules, self, signedBy, tx, u64, when, type Term,
 } from './dsl.js'
@@ -44,7 +44,7 @@ const treasuryDatum = (g: Group) => wire({ members: wireMembers(g), threshold: g
 /** An output only the group can spend. It may hold a capability: then the group is its holder. */
 export const treasuryOf = (g: Group, holds: Pick<NewOutput, 'resources' | 'capability'>): NewOutput =>
   ({ ...holds, ownership: guardedBy(TREASURY_REF), datum: treasuryDatum(checkGroup(g)) })
-export const readTreasury = (object: VersionedObject): Group | null => readTerms(object, TREASURY_REF, readGroup, treasuryDatum)
+export const readTreasury = (object: Guarding): Group | null => readTerms(object, TREASURY_REF, readGroup, treasuryDatum)
 /** The input that spends a treasury; members of enough weight must be among the plan's signers. */
 export const spendTreasury = (object: ObjectRef) => ({ object, redeemer: wire({ _unit: true }) })
 
@@ -71,7 +71,7 @@ const motionDatum = (t: MotionTerms) => wire({ closesMs: t.closesMs, members: wi
 /** The output that puts money to a motion. */
 export const moveThat = (t: MotionTerms, resources: ResourceEntry[]): NewOutput =>
   ({ ownership: guardedBy(MOTION_REF), datum: motionDatum({ ...t, ...checkGroup(t) }), resources })
-export const readMotion = (object: VersionedObject): MotionTerms | null => readTerms(object, MOTION_REF, d =>
+export const readMotion = (object: Guarding): MotionTerms | null => readTerms(object, MOTION_REF, d =>
   ({ ...readGroup(d), closesMs: int(d, 'closesMs'), payee: id32(d, 'payee'), returnTo: id32(d, 'returnTo') }), motionDatum)
 /** A member's consent, for this motion only. It cannot be taken back. */
 export const consent = (ledger: LedgerRef, object: ObjectRef, member: Signer): SignedStatement =>

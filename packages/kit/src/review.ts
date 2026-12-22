@@ -1,0 +1,91 @@
+import { equalBytes, isUnits, toHex, type Capability, type IntentBody, type ObjectRef, type OwnershipGuard, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
+import { readHold } from './accounts.js'
+import { sortIds } from './assets.js'
+import type { Guarding } from './codec.js'
+import { readEscrow } from './escrow.js'
+import { readOffer, readOrder } from './offers.js'
+import { readMotion, readTreasury } from './treasury.js'
+import { readVesting } from './vesting.js'
+
+/**
+ * What an intent does to one person, to show before their key signs it. A page has no signing prompt
+ * of its own, so an app must call this on the intent it is about to sign, not on the plan it built
+ * it from. It reads the intent and the objects it names; whether the ledger accepts it is the
+ * kernel's to say. An app should not offer to sign while there are `concerns` it cannot explain.
+ */
+const readers = { escrow: readEscrow, hold: readHold, vesting: readVesting, treasury: readTreasury, motion: readMotion, offer: readOffer, order: readOrder }
+export type ModuleTerms = { [K in keyof typeof readers]: { readonly module: K; readonly terms: NonNullable<ReturnType<(typeof readers)[K]>> } }[keyof typeof readers]
+/** The kit module that guards an object or output and its terms; null when the kit knows neither. */
+export function recognize(object: Guarding): ModuleTerms | null {
+  for (const [module, read] of Object.entries(readers)) {
+    const terms = read(object)
+    if (terms) return { module, terms } as ModuleTerms
+  }
+  return null
+}
+
+export type Concern =
+  /** An object the intent consumes is not known here, so what it holds is missing from this review. */
+  | { readonly kind: 'unknown-input'; readonly objectId: string }
+  /** Value goes under rules the kit cannot read. */
+  | { readonly kind: 'unknown-guard'; readonly output: number }
+  /** Value goes where nobody can ever spend it. */
+  | { readonly kind: 'frozen'; readonly output: number }
+  /** Someone gets to spend this person's assets, or act for them, without a limit on how much. */
+  | { readonly kind: 'unlimited-power'; readonly output: number }
+export interface GuardedPart { readonly resources: readonly ResourceEntry[]; readonly rules: ModuleTerms | null }
+export interface IntentReview {
+  /** What leaves this person, net of what returns to them, from objects and accounts. */
+  readonly gives: readonly ResourceEntry[]
+  readonly receives: readonly ResourceEntry[]
+  /** Guarded objects the transition spends, which their signature may be deciding. */
+  readonly settles: readonly GuardedPart[]
+  /** What the transition puts under a module's rules. */
+  readonly locks: readonly GuardedPart[]
+  /** Capabilities the transition issues, and to whom. */
+  readonly powers: readonly { readonly capability: Capability; readonly holder: OwnershipGuard }[]
+  /** Ids (hex) of capabilities it revokes, and digests (hex) of statements it relies on. */
+  readonly revokes: readonly string[]
+  readonly statements: readonly string[]
+  readonly concerns: readonly Concern[]
+}
+
+export function reviewIntent(body: IntentBody, who: Uint8Array, find: (ref: ObjectRef) => VersionedObject | null | undefined): IntentReview {
+  const amounts = new Map<string, bigint>(), units = new Map<string, Map<string, number>>(), ids = new Map<string, Uint8Array>(), concerns: Concern[] = []
+  const count = (r: ResourceEntry, sign: 1 | -1) => {
+    const k = toHex(r.resourceId)
+    ids.set(k, r.resourceId)
+    if (!isUnits(r)) return void amounts.set(k, (amounts.get(k) ?? 0n) + BigInt(sign) * r.amount)
+    const held = units.get(k) ?? new Map<string, number>()
+    for (const u of r.units) { ids.set(toHex(u), u); held.set(toHex(u), (held.get(toHex(u)) ?? 0) + sign) }
+    units.set(k, held)
+  }
+  const mine = (o: OwnershipGuard) => o.kind === 'ownedByPrincipal' && equalBytes(o.principalId, who)
+  const guarded = (o: OwnershipGuard) => o.kind === 'ownedByPredicate' || o.kind === 'sharedByPredicate'
+  const settles: GuardedPart[] = [], locks: GuardedPart[] = []
+  for (const ref of body.consumedInputs) {
+    const o = find(ref)
+    if (!o || !equalBytes(o.objectId, ref.objectId) || o.version !== ref.version) concerns.push({ kind: 'unknown-input', objectId: toHex(ref.objectId) })
+    else if (mine(o.ownership)) o.resources.forEach(r => count(r, -1))
+    else if (guarded(o.ownership)) settles.push({ resources: o.resources, rules: recognize(o) })
+  }
+  for (const w of body.withdrawals) if (equalBytes(w.principalId, who)) count({ resourceId: w.resourceId, amount: w.amount }, -1)
+  const powers = body.proposedOutputs.flatMap((o, output) => {
+    if (mine(o.ownership)) o.resources.forEach(r => count(r, 1))
+    else if (guarded(o.ownership)) {
+      const rules = recognize(o)
+      if (!rules) concerns.push({ kind: 'unknown-guard', output })
+      locks.push({ resources: o.resources, rules })
+    } else if (o.ownership.kind === 'immutable' && o.resources.length) concerns.push({ kind: 'frozen', output })
+    const c = o.capability
+    if (!c) return []
+    const { spec, limits } = c
+    if ('grantor' in spec && equalBytes(spec.grantor, who) && !c.lineage.length && limits.total === null && limits.period === null) concerns.push({ kind: 'unlimited-power', output })
+    return [{ capability: c, holder: o.ownership }]
+  })
+  const net = (sign: 1 | -1): ResourceEntry[] => [
+    ...[...amounts].filter(([, n]) => n * BigInt(sign) > 0n).map(([k, n]) => ({ resourceId: ids.get(k)!, amount: n * BigInt(sign) })),
+    ...[...units].map(([k, held]) => ({ resourceId: ids.get(k)!, units: sortIds([...held].filter(([, n]) => n * sign > 0).map(([u]) => ids.get(u)!)) })).filter(r => r.units.length)]
+  return { gives: net(-1), receives: net(1), settles, locks, powers, revokes: body.revocations.map(toHex),
+    statements: body.readOnlyRefs.flatMap(r => r.kind === 'statement' ? [toHex(r.digest)] : []), concerns }
+}

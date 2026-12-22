@@ -1,8 +1,9 @@
 import {
-  encodeLedgerCbor, isUnits, quantity, statementDigest, statementType, toCbor, u256ToBytes,
+  asRecord, bytesToU256, encodeLedgerCbor, expectTag, fixedBytes, isUnits, quantity, statementDigest, statementType, toCbor, u256ToBytes,
   type ObjectRef, type ResourceEntry, type SignedStatement,
 } from '@chronolog-ledger/core'
 import { Bytes32Ty, option, recordTy, ResourceEntryView, U64Ty, UnitTy, variantTy } from '@chronolog-ledger/crl-ref'
+import { readTerms, type Guarding } from './codec.js'
 import { actsFor, allocated, and, holdsExactly, id, no, not, paysTo, predicate, reject, rules, signedBy, tx, u256, u64, or, type Term } from './dsl.js'
 import { signStatement, type Guarded, type LedgerRef, type NewOutput, type Signer } from './intent.js'
 
@@ -64,10 +65,18 @@ const action = (name: 'Lock' | 'Release' | 'Refund') => encodeLedgerCbor(toCbor(
 
 export const signEscrowAgreement = (ledger: LedgerRef, a: EscrowAgreement, buyer: Signer, seller: Signer): SignedStatement =>
   signStatement(ledger, ESCROW_AGREEMENT, encodeLedgerCbor(toCbor({ ...wireTerms(a), documentDigest: a.documentDigest })), [buyer, seller])
+const escrowDatum = (t: EscrowTerms & { agreement: Uint8Array }) => encodeLedgerCbor(toCbor({ ...wireTerms(t), agreement: t.agreement }))
+/** The terms of an object or output that is an escrow, with the digest of its agreement, or null. */
+export const readEscrow = (object: Guarding): (EscrowTerms & { agreement: Uint8Array }) | null => readTerms(object, ESCROW_REF, d => {
+  const id = (k: string, from = d) => fixedBytes(expectTag(from[k], 'bytes').value), a = asRecord(d.asset!), arbiter = d.arbiter!
+  const units = expectTag(a.units, 'array').items.map(u => fixedBytes(expectTag(u, 'bytes').value)), resourceId = id('resourceId', a)
+  return { buyer: id('buyer'), seller: id('seller'), arbiter: arbiter.tag === 'null' ? null : fixedBytes(expectTag(expectTag(arbiter, 'array').items[1], 'bytes').value),
+    asset: units.length ? { resourceId, units } : { resourceId, amount: bytesToU256(id('amount', a)) }, deadlineMs: expectTag(d.deadlineMs, 'uint').value, agreement: id('agreement') }
+}, escrowDatum)
 /** The output that locks the asset; the intent must name the agreement among its statements. */
 export const lockEscrow = (ledger: LedgerRef, t: EscrowTerms, agreement: SignedStatement): NewOutput => ({
   ownership: { kind: 'sharedByPredicate', domainId: ledger.domainId, predicateRef: ESCROW_REF, paramsDigest: ESCROW_AGREEMENT },
-  resources: [t.asset], datum: encodeLedgerCbor(toCbor({ ...wireTerms(t), agreement: statementDigest(agreement.core) })), redeemer: action('Lock'),
+  resources: [t.asset], datum: escrowDatum({ ...t, agreement: statementDigest(agreement.core) }), redeemer: action('Lock'),
 })
 /** Settle one escrow: its input and the payout allocated to it. */
 export function settleEscrow(object: ObjectRef, t: EscrowTerms, how: 'Release' | 'Refund'): { input: Guarded; output: NewOutput } {

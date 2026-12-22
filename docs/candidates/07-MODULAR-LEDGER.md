@@ -31,6 +31,7 @@ Each module is a set of CRL predicates, intent builders, queries and Lean obliga
 | `vesting` | cliff, linear release, cancellation, time locks | built |
 | `treasury` | joint accounts and boards by weight, which may hold capabilities; motions carried by consents signed apart | built |
 | `offers` | swaps, offers, orders filled in parts | built |
+| `review` | what an intent gives, takes, locks and permits for one person, to show before their key signs | built; no page shows it yet |
 | Votes that decide something other than a payment | motions on any act | a motion covers payments only |
 | Certified exports between logs | `CertifiedExport`, finality certificates | admission in the reducer (Phase 4) |
 | Fees, stake, slashing | all of it | Phase 6 audit |
