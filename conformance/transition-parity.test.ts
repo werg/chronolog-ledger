@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { decodeConsumedMarker, decodeSignedStatement, decodeTransitionIntent, fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { evalProgram } from '@chronolog-ledger/crl-ref'
 import {
@@ -131,7 +131,9 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
       const { genesis, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t, finality: { signers: { roles: ['owner'] }, slackMs: 1000, intervalMs: 0 } })
       const ledger = await LedgerSession.open({ genesis, identity: owner, now: () => clock.t, content: { program, interpreter: binary } })
       await ledger.session.ingestPeerFacts('authority', facts)
-      // The scenario's log id and domain, though the page log's own differ
+      // The scenario's log id and domain, as Lean runs it, though the page log's own differ. A replica
+      // refuses such a binding (runtime/src/ledger-session.test.ts covers that), so this one is told not to look
+      vi.spyOn(ledger, 'registrationRefusal').mockReturnValue(null)
       const { format: _format, crl: _crl, ...config } = programConfig(s.binding, 'wasm')
       await ledger.bind({ ...LEDGER, ...s.genesis }, { config: ledger.config(config) })
       let state = s.start()
