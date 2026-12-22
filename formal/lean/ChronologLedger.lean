@@ -35,4 +35,5 @@ import ChronologLedger.VaultRules
 import ChronologLedger.VaultPays
 import ChronologLedger.VaultProofs
 import ChronologLedger.WeightedQuorum
+import ChronologLedger.Inclusion
 import ChronologLedger.Theorems

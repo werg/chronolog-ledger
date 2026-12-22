@@ -60,3 +60,6 @@ open ChronologLedger
 #print axioms step_cost_sound
 #print axioms fork_non_redemption
 #print axioms weighted_quorum_intersection
+#print axioms demanded_is_held
+#print axioms held_is_demanded
+#print axioms demanded_fit

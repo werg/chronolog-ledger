@@ -44,6 +44,13 @@ const TLC_MODELS = [
   { spec: 'AnchorConsumption', config: 'AnchorConsumption-member', expect: 'ok' },
   { spec: 'AnchorConsumption', config: 'AnchorConsumption-mutant', expect: ['FullViewAgreement', 'DecisionAgreement'] },
   { spec: 'AnchorConsumption', config: 'AnchorConsumption-rawcut', expect: ['CutMonotone'] },
+  { spec: 'ForcedInclusion', config: 'ForcedInclusion', expect: 'ok' },
+  { spec: 'ForcedInclusion', config: 'ForcedInclusion-weights', expect: 'ok' },
+  { spec: 'ForcedInclusion', config: 'ForcedInclusion-change', expect: 'ok' },
+  { spec: 'ForcedInclusion', config: 'ForcedInclusion-next', expect: ['NothingLeftOut'] },
+  { spec: 'ForcedInclusion', config: 'ForcedInclusion-one', expect: ['NoPhantom'] },
+  { spec: 'ForcedInclusion', config: 'ForcedInclusion-quorum', expect: ['NothingLeftOut'] },
+  { spec: 'ForcedInclusion', config: 'ForcedInclusion-liars', expect: ['NoPhantom'] },
 ]
 
 /** Theorems whose axioms are printed; each may use only these axioms. */
@@ -56,7 +63,8 @@ const THEOREMS = ['state_conservation', 'units_conserved', 'run_conservation', '
   'vault_pays', 'paid_once', 'vault_covers', 'deposit_backed', 'exit_burned', 'handover_announced', 'announced_stays', 'vault_changes',
   'peer_changes', 'era_grows', 'peers_descend', 'vaults_descend', 'final_state_stays', 'final_pays', 'claim_paid_once', 'genesis_installed',
   'vault_grants_nothing', 'never_lent', 'only_backed',
-  'step_cost_sound', 'fork_non_redemption', 'weighted_quorum_intersection']
+  'step_cost_sound', 'fork_non_redemption', 'weighted_quorum_intersection',
+  'demanded_is_held', 'held_is_demanded', 'demanded_fit']
 const ALLOWED_AXIOMS = new Set(['propext', 'Classical.choice', 'Quot.sound'])
 
 /** The three-way vector suites (Lean oracle, TS kernel with reference and WASM CRL, reducer in Node and QuickJS). */
