@@ -1,0 +1,69 @@
+# 07 — A Modular, À-la-Carte Ledger
+
+**Status:** Candidate sketch, 2026-12-22. [Spec 06 §4](../specs/06-COMPOSITION-AND-MINIMAL-CORE.md) stays the schedule; the last section maps this sketch onto its phases.
+
+**Goal.** Anyone building a page or a service picks the ledger features they need, module by module and domain by domain, from a two-person escrow to a public settlement domain, without running a chain.
+
+## 1. Two kinds of choice
+
+**What a domain does** is a set of modules on the resource core. **How a domain is agreed, kept private and proved** is a set of slots in its Chronolog record. They are independent: the same token module works under one notary or a committee.
+
+### Slots of a domain
+
+| Slot | Works now | Needs work |
+| :-- | :-- | :-- |
+| Finality | none, one notary, owners, a weighted committee | `bft-qc`, `crash-quorum`, `sequencer`, `optimistic`, `zk-validity` (upstream lane, Spec 00 §5.1 ask 1) |
+| Privacy | public or a key group | disclosure through certified exports; hiding proofs |
+| Predicates | CRL in the pinned interpreter | further interpreters as registry entries |
+| Computation evidence | replay, checkpoint, step witness | a real proof backend |
+| Authority | the binding's `caps` | Chronolog grants through `ctx.can` (ask 5) |
+
+### Modules
+
+Each module is a set of CRL predicates, intent builders, queries and Lean obligations over the same objects, conservation checker and transaction pipeline. A module never adds a second balance or signature system.
+
+| Module | Rests on | Blocked by |
+| :-- | :-- | :-- |
+| Fungible assets: issue, transfer, burn | the kernel | nothing |
+| Escrow | `escrow_v1` | nothing (exists) |
+| Vesting, time locks, subscriptions | CRL with effective time | nothing |
+| Multi-party approval, treasuries | capabilities, `ctx.can` | ask 5 |
+| Allowances, delegated spending | `DelegateCap` | the attenuation proof (Spec 06 §4.4) |
+| Unique assets, credentials, tickets | `immutable` and `owned` objects | 1-to-1 conservation (`FM-1` general) |
+| Atomic swaps, order matching | several parties in one transition | multi-escrow allocation (Phase 2) |
+| Votes and treasuries they control | votes as objects, Chronolog grants | the two modules above it |
+| Certified exports between logs | `CertifiedExport`, finality certificates | admission in the reducer (Phase 4) |
+| Fees, stake, slashing | all of it | Phase 6 audit |
+
+## 2. Shape
+
+1. **The kernel stays one pinned program.** Splitting it would give each combination of features its own conservation argument.
+2. **Modules are data plus thin code.** A predicate is content-addressed CRL, so a log pins exactly the modules it allows. The binding config gains one field, `modules`: the allowed predicate refs. A transition naming another predicate is refused. An empty log therefore ships without escrow, tokens or anything else.
+3. **One npm subpath per module** (`@chronolog-ledger/kit/escrow`, …), each exporting its predicates, builders, queries and command schemas. Unused modules cost nothing.
+4. **A domain that holds shared value defaults to a weighted committee.** The other profiles are chosen explicitly. The upstream `settled-sequence` lane, which adds consensus on the order itself, is the first upstream priority; author-time order stays available and unchanged.
+5. **Profiles are named presets, not products:** `personal` (notary, private group), `team` (owners), `market` (weighted committee, public), `settlement` (batch lane, once it exists). A profile expands to plain settings that can be changed one at a time.
+
+## 3. On Tendriller pages
+
+A page's `domain.mjs` exports `imports` and `topics`. The ledger should ship `ledgerImports`, `ledgerTopics` and the command schemas, as chronolog-browser does with `browserImports` and `browserTopics`. Three points need design, not only packaging:
+
+- **Consent.** Pages have no per-transaction signing prompt. Ledger intents carry their own signatures, so the ledger needs a review step that shows the decoded transition before the key signs.
+- **Offline time.** Under a page's default notary, a write that reaches no signer within 5 minutes is refused as `late`. A page holding value must show that window, or choose `owners` before its log exists.
+- **One domain per fact.** A write is atomic within one domain. Anything across domains or logs goes through certified exports, never through a hopeful pair of writes.
+
+`LedgerSession` wraps a hostless `LogSession`; pages use `LogApplicationSession`. The first step is one ledger API over both.
+
+## 4. Order of work
+
+| Step | Result | Phase in Spec 06 |
+| :-- | :-- | :-- |
+| 1. `modules` in the binding config; escrow becomes the first kit module; fungible assets the second | À-la-carte in fact, with no new economics | 1–2 |
+| 2. One API over page and hostless sessions; a contrib template with the review step | A ledger on a Tendriller page | 2 |
+| 3. Capabilities from Chronolog grants | Approvals and treasuries | 2 |
+| 4. Multi-escrow allocation; swaps | Trading between parties | 2 |
+| 5. Exports accepted on finality certificates | Value and facts across logs | 4 |
+| 6. Upstream `settled-sequence` lane, then `sequencer` and `bft-qc` | Public domains with chosen consensus | after ask 1 |
+| 7. One proof backend for one bounded transition | Validity-proven domains | 5 |
+| 8. Fees, stake, slashing; then rollups and shared sequencing | Open economic networks | 6–7 |
+
+Steps 1 and 2 depend on nothing upstream. Step 6 is the one large upstream project; Chronolog already carries unwired Malachite and Raft cores for it.
