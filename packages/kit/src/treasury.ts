@@ -1,9 +1,9 @@
-import { compareBytes, equalBytes, toHex, expectTag, fixedBytes, asRecord, planId, type IntentBody, type ObjectRef, type ResourceEntry, type SignedStatement, type VersionedObject, statementType } from '@chronolog-ledger/core'
+import { compareBytes, equalBytes, expectTag, fixedBytes, asRecord, planId, type IntentBody, type ObjectRef, type ResourceEntry, type SignedStatement, type VersionedObject, statementType } from '@chronolog-ledger/core'
 import { Bytes32Ty, recordTy, U64Ty, UnitTy, vec, variantTy } from '@chronolog-ledger/crl-ref'
-import { accountOf, credit, newCommandId } from './accounts.js'
+import type { OnBehalf } from './accounts.js'
 import { action, guardedBy, readTerms, wire, type Guarding } from './codec.js'
 import {
-  allocated, and, id, or, paysTo, predicate, reject, rules, self, signedBy, tx, u64, when, type Term,
+  allocated, and, id, inItsName, or, paysTo, predicate, reject, rules, self, signedBy, tx, u64, when, type Term,
 } from './dsl.js'
 import { signStatement, type IntentPlan, type LedgerRef, type NewOutput, type Signer } from './intent.js'
 
@@ -11,7 +11,7 @@ import { signStatement, type IntentPlan, type LedgerRef, type NewOutput, type Si
  * Shared money and shared powers. A treasury is spent when members of enough weight sign the
  * transition or approved it beforehand: a joint account, a multi-signature wallet, a board. Its
  * money is best kept in its account (`accountOf`): anyone pays in without moving the treasury. An
- * approval names one exact transition, whatever it does: pay, mint, delegate, change the members.
+ * approval names one exact transition, whatever it does: pay, grant an allowance, mint, change the members.
  * It works once, and is void once the treasury has moved. A motion asks a group to pay someone: the money waits
  * in it, members sign their consent whenever they like, each on their own device, and once enough
  * have, anyone may carry it out. After `closesMs` it can only go back.
@@ -23,9 +23,9 @@ export interface Member { who: Uint8Array; weight: bigint }
 export interface Group { members: readonly Member[]; threshold: bigint }
 export const MAX_MEMBERS = 16
 
-const MembersTy = vec(recordTy({ weight: U64Ty, who: Bytes32Ty }), MAX_MEMBERS)
+export const MembersTy = vec(recordTy({ weight: U64Ty, who: Bytes32Ty }), MAX_MEMBERS)
 /** The weight of the members `test` holds for. */
-const weigh = (members: Term, test: (who: Term) => Term) => members.fold(u64(0n), (m, sum) =>
+export const weigh = (members: Term, test: (who: Term) => Term) => members.fold(u64(0n), (m, sum) =>
   when(test(m.get('who')), sum.add(m.get('weight')).match(sum, x => x), sum))
 /** Sorted, unique, every weight positive, and a threshold the members can reach. */
 export function checkGroup(g: Group): Group {
@@ -34,21 +34,22 @@ export function checkGroup(g: Group): Group {
       g.threshold <= 0n || g.threshold > sum || sum >= 1n << 63n) throw new TypeError('group: members')
   return { members, threshold: g.threshold }
 }
-const wireMembers = (g: Group) => g.members.map(m => ({ weight: m.weight, who: m.who }))
+export const wireMembers = (g: Group) => g.members.map(m => ({ weight: m.weight, who: m.who }))
 type Fields = ReturnType<typeof asRecord>
 const id32 = (d: Fields, k: string) => fixedBytes(expectTag(d[k], 'bytes').value), int = (d: Fields, k: string) => expectTag(d[k], 'uint').value
-const readGroup = (d: Fields): Group => checkGroup({ threshold: int(d, 'threshold'),
+export const readGroup = (d: Fields): Group => checkGroup({ threshold: int(d, 'threshold'),
   members: expectTag(d.members, 'array').items.map(m => ({ who: id32(asRecord(m), 'who'), weight: int(asRecord(m), 'weight') })) })
 
 export const TREASURY_ERRORS: Readonly<Record<number, string>> = { 1301: 'treasury:wrong_action', 1302: 'treasury:not_enough_signers' }
 export const TREASURY_APPROVAL = statementType('chronolog-ledger/kit/treasury/approval/v1')
 export const ApprovalTy = recordTy({ plan: Bytes32Ty })
-const approvedBy = (who: Term) => tx.statements.any(s => and(s.get('typeId').eq(id(TREASURY_APPROVAL)), s.get('signers').contains(who),
+/** Whether `who` approved this very plan apart (`approve`). */
+export const approvedBy = (who: Term) => tx.statements.any(s => and(s.get('typeId').eq(id(TREASURY_APPROVAL)), s.get('signers').contains(who),
   s.get('payload').decode(ApprovalTy).has(a => a.get('plan').eq(tx.plan))))
 export const TreasuryDatumTy = recordTy({ members: MembersTy, threshold: U64Ty })
 export const { program: treasury, ref: TREASURY_REF } = predicate(TreasuryDatumTy, UnitTy, d => {
   const agreed = rules([d.get('threshold').le(weigh(d.get('members'), who => or(signedBy(who), approvedBy(who)))), 1302])
-  return tx.target.cases({ Input: () => agreed, Withdrawal: () => agreed }, reject(1301))
+  return tx.target.cases(inItsName(agreed), reject(1301))
 })
 const treasuryDatum = (g: Group) => wire({ members: wireMembers(g), threshold: g.threshold })
 /** An output only the group can spend. It may hold a capability: then the group is its holder. */
@@ -63,20 +64,12 @@ export const approve = (body: IntentBody, member: Signer): SignedStatement => si
 /** The input that spends a treasury; members of enough weight must sign the plan or have approved it. */
 export const spendTreasury = (object: ObjectRef) => ({ object, redeemer: wire({ _unit: true }) })
 /**
- * Pay out of a treasury's account. The treasury itself is only read, so payouts do not wait for each
- * other and approvals of other plans stay good. `signers` are members, or
- * whoever carries it out once members of enough weight approved it (`approve`).
+ * What a treasury does without being spent: `pay` or `payAll` out of its account, `allow` someone to,
+ * `revoke` that. It is only read, so payouts do not wait for each other and approvals of other plans
+ * stay good. `signers` are members, or whoever carries it out once members of enough weight approved
+ * it (`approve`).
  */
-export function payFromTreasury(object: VersionedObject, payments: readonly { to: Uint8Array; resourceId: Uint8Array; amount: bigint }[],
-  signers: readonly Uint8Array[], commandId = newCommandId()): IntentPlan {
-  const totals = new Map<string, { principalId: Uint8Array; resourceId: Uint8Array; amount: bigint }>()
-  for (const { resourceId, amount } of payments) {
-    const k = toHex(resourceId)
-    totals.set(k, { principalId: accountOf(object), resourceId, amount: (totals.get(k)?.amount ?? 0n) + amount })
-  }
-  return { signers, commandId, refs: [object], withdrawals: [...totals.values()].map(w => ({ ...w, redeemer: wire({ _unit: true }) })),
-    outputs: payments.map(({ to, resourceId, amount }) => credit(to, { resourceId, amount })) }
-}
+export const asTreasury = (object: ObjectRef, signers: readonly Uint8Array[]): OnBehalf => ({ object, redeemer: wire({ _unit: true }), signers })
 
 export interface MotionTerms extends Group { payee: Uint8Array; returnTo: Uint8Array; closesMs: bigint }
 export const MOTION_CONSENT = statementType('chronolog-ledger/kit/motion/consent/v1')

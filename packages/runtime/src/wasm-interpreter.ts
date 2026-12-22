@@ -232,7 +232,7 @@ export class CrlWasmInterpreter {
  * intentional interpreter change. */
 export const CRL_INTERPRETER_SHA256 = '2fcd0359219f2c687c5e7b97412641588dd4e5fee1e1b1d76faecff4d9c8bb54'
 /** The same bytes as Chronolog content, without links (`computeCasHash`): what a log's registry and the ledger binding name. */
-export const CRL_INTERPRETER_REF = 'cas:sha256-de864039c6d5b6ef338106b1f39447aebe52dbbd3d1ef1e7508f5383e142c1ff'
+export const CRL_INTERPRETER_REF = 'cas:sha256-47b74abb4a30bd56bffb9fc048e5165486a327dd33aa0af4f9e7e7c195ceb295'
 
 export async function loadDefaultCrlInterpreter(wasmPathOrBytes?: string | URL | Source, expectedSha256?: Pin) {
   if (wasmPathOrBytes === undefined) expectedSha256 ??= CRL_INTERPRETER_SHA256

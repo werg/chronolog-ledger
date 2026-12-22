@@ -1,7 +1,7 @@
 import { expectTag, utf8 } from '@chronolog-ledger/core'
 import { bytesTy, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
 import { guardedBy, readTerms, wire, type Guarding } from './codec.js'
-import { and, id, not, or, predicate, reject, rules, signedBy, tx, u64, when, type Term } from './dsl.js'
+import { and, id, inItsName, not, or, predicate, reject, rules, signedBy, tx, u64, when, type Term } from './dsl.js'
 import type { NewOutput } from './intent.js'
 import { ApprovalTy, TREASURY_APPROVAL } from './treasury.js'
 
@@ -12,7 +12,7 @@ import { ApprovalTy, TREASURY_APPROVAL } from './treasury.js'
  * can act from then on, and someone who loses it, or whose device is revoked, cannot. Whoever can
  * grant the role therefore decides about what the office holds.
  *
- * It is used like a treasury: `spendTreasury`, `payFromTreasury`, `accountOf`, and `approve` for
+ * It is used like a treasury: `spendTreasury`, `asTreasury`, `accountOf`, and `approve` for
  * those who agree apart. The role is judged when the transition is made, not when an approval was
  * signed. The binding must name the role (`LedgerProgramConfig.roles`), or nobody has it.
  */
@@ -32,7 +32,7 @@ export const { program: office, ref: OFFICE_REF } = predicate(OfficeDatumTy, Uni
     // Everyone counts once, so nobody may be named by two approvals
     [tx.statements.every(s => or(not(approval(s)), count(tx.statements, u64(0n), t => and(approval(t), signerOf(t).eq(signerOf(s)))).eq(u64(1n)))), 1322],
     [d.get('threshold').le(count(tx.statements, count(tx.signers, u64(0n), holds), approved)), 1323])
-  return tx.target.cases({ Input: () => agreed, Withdrawal: () => agreed }, reject(1321))
+  return tx.target.cases(inItsName(agreed), reject(1321))
 })
 
 const officeDatum = (t: OfficeTerms) => wire({ role: utf8(t.role), threshold: t.threshold })

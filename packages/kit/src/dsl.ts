@@ -119,12 +119,14 @@ export const tx = {
   authorityCut: fromContext('ctxAuthorityCutMs'), logId: fromContext('ctxLogId'), domain: fromContext('ctxDomainIdHash'), id: fromContext('ctxTxId'), plan: fromContext('ctxPlanId'),
   /** The digest of this very predicate. */
   self: fromContext('ctxProgramRef'), imports: fromContext('ctxImports'), statements: fromContext('ctxStatements'), acts: fromContext('ctxActs'),
-  /** The accounts the transition touches; the first are those withdrawn from, so `Withdrawal: i` judges `tx.accounts.at(i)`. */
+  /** The accounts the transition touches; the first are those withdrawn from, so `Withdrawal: i` judges `tx.accounts.at(i)`. `Grant: i` judges the capability of `tx.outputs.at(i)`. */
   accounts: fromContext('ctxAccounts'),
   /** Whether `principal` signed the transition, or a statement it names, and has the role on the log now. False for a role the binding does not name. */
   hasRole: (principal: Term, role: Term | string) => new Term(Bool, s => ({ tag: 'ctxHasCap', principalE: principal.emit(s), capTagE: (typeof role === 'string' ? label(role) : role).emit(s) })),
 } as const
 
+/** Branches of `tx.target.cases` for all that is done with an object or in its name: spending it, drawing on its accounts, granting and revoking. */
+export const inItsName = (judged: Term) => ({ Input: () => judged, Withdrawal: () => judged, Grant: () => judged, Revocation: () => judged })
 export const signedBy = (principal: Term) => tx.signers.contains(principal)
 /** `principal` signed, or someone used an `ActCap` that `principal` granted for `scope` on `target` and `amount`. */
 export const actsFor = (principal: Term, scope: string, amount: Term, bound: Term) => or(signedBy(principal), tx.acts.any(a => and(

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { committeeConfigHash, committeeOf, sha256, utf8, type ImportedRow, type ObjectRef, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import { evalProgram, staticMaxSteps } from '@chronolog-ledger/crl-ref'
 import {
-  accountOf, announceHandover, approve, asset, Bridge, deposit, buildIntent, cancelVesting, carryMotion, claimVested, consent, defineAsset, followHandover, HANDOVER_ROLE, makeOffer, makeOrder, motion, moveThat, offer, office, officeOf, openVault, order, pay, payExit, payFromTreasury, returnDeposit, returnMotion,
+  accountOf, announceHandover, approve, asset, Bridge, deposit, buildIntent, cancelVesting, carryMotion, claimVested, consent, defineAsset, followHandover, HANDOVER_ROLE, makeOffer, makeOrder, motion, moveThat, allow, asPerson, changePerson, finishRecovery, person, personOf, revoke, startRecovery, offer, office, officeOf, openVault, order, pay, payExit, asTreasury, payAll, returnDeposit, returnMotion,
   showState, spendTreasury, startClosing, takeClaim, takeOffer, takeOrder, treasury, treasuryOf, vault, vest, vesting, withdrawOffer, type IntentPlan,
 } from '@chronolog-ledger/kit'
 import { owned, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
@@ -18,7 +18,7 @@ type Case = [name: string, plan: IntentPlan, at: bigint, outcome: string]
 interface Run { ledger: TestLedger; state: TestLedger['state']; plan: Case; runs: number }
 /** One accepted plan and one refused plan for each way a kit object is spent. */
 function plans(): { ledger: TestLedger; cases: Case[] } {
-  const l = new TestLedger([alice, bob, carol], { programs: [vesting, treasury, office, motion, offer, order] })
+  const l = new TestLedger([alice, bob, carol], { programs: [vesting, treasury, office, person, motion, offer, order] })
   const usd = asset(TEST_LEDGER, a, { name: 'usd' }), eur = asset(TEST_LEDGER, b, { name: 'eur' })
   const $ = (amount: bigint): ResourceEntry => ({ resourceId: usd.resourceId, amount }), e = (amount: bigint): ResourceEntry => ({ resourceId: eur.resourceId, amount })
   const [money, more] = l.apply(defineAsset(usd, [{ to: a, entry: $(500n) }, { to: a, entry: $(60n) }])) as [VersionedObject, VersionedObject], [euros] = l.apply(defineAsset(eur, [{ to: b, entry: e(100n) }])) as [VersionedObject]
@@ -31,7 +31,11 @@ function plans(): { ledger: TestLedger; cases: Case[] } {
   l.apply(pay({ from: a, to: accountOf(t), resourceId: usd.resourceId, amount: 60n }))
   l.roles = [[a, 'administrator'], [c, 'administrator'], [b, 'writer']]
   const [seat] = l.apply({ signers: [a], outputs: [officeOf({ role: 'administrator', threshold: 2n }, { resources: [] })] }) as [VersionedObject]
-  const payOut = (...signers: Uint8Array[]) => payFromTreasury(t, [{ to: c, resourceId: usd.resourceId, amount: 45n }], signers)
+  const [self] = l.apply({ signers: [a], outputs: [personOf({ devices: [a, b], recovery: { threshold: 1n, members: [{ who: c, weight: 1n }], waitMs: 500n } })] }) as [VersionedObject]
+  l.apply(pay({ from: asTreasury(t, [a, b]), to: accountOf(self), resourceId: usd.resourceId, amount: 1n }))
+  const purse = (who: Uint8Array) => allow({ from: asPerson(self, who), to: c, resourceIds: [usd.resourceId], limits: { total: 1n } }), spare = allow({ from: asTreasury(t, [a, c]), to: b, resourceIds: [usd.resourceId] })
+  const [given] = l.apply(purse(a)) as [VersionedObject], [lost] = l.apply(startRecovery(self, [c], 2600n, [c])) as [VersionedObject]
+  const payOut = (...signers: Uint8Array[]) => payAll(asTreasury(t, signers), [{ to: c, resourceId: usd.resourceId, amount: 45n }])
   const spend = (...signers: Uint8Array[]): IntentPlan => ({ signers, inputs: [spendTreasury(t)], outputs: [{ ownership: owned(carol), resources: [$(100n)] }] })
   const move = (...signers: Uint8Array[]): IntentPlan => ({ signers, inputs: [spendTreasury(seat)], outputs: [{ ...officeOf({ role: 'administrator', threshold: 1n }, {}), successorOf: seat }] })
   const carry = carryMotion(m, mt, [bob, carol].map(s => consent(TEST_LEDGER, m, s)), a), fill = takeOrder(r, rt, 10n, b, { from: [euros], change: [e(93n)] })
@@ -46,6 +50,13 @@ function plans(): { ledger: TestLedger; cases: Case[] } {
     ['treasury, from its account', payOut(a, c), 2000n, 'accepted'], ['treasury, from its account, one signer', payOut(c), 2000n, 'predicate:rejected(1302)'],
     ['office', move(a, c), 2000n, 'accepted'], ['office, one without the role', move(a, b), 2000n, 'predicate:rejected(1323)'],
     ['office, one approved apart', { ...move(c), statements: [approve(buildIntent(TEST_LEDGER, move(c)), alice)] }, 2000n, 'accepted'],
+    ['treasury, an allowance', spare, 2000n, 'accepted'], ['treasury, an allowance by one signer', { ...spare, signers: [a] }, 2000n, 'predicate:rejected(1302)'],
+    ['person, a device pays', pay({ from: asPerson(lost, b), to: c, resourceId: usd.resourceId, amount: 1n }), 2000n, 'accepted'],
+    ['person, another allowance', { ...allow({ from: asPerson(lost, b), to: b, resourceIds: [usd.resourceId] }) }, 2000n, 'accepted'], ['person, an allowance by someone else', allow({ from: asPerson(lost, c), to: b, resourceIds: [usd.resourceId] }), 2000n, 'predicate:rejected(1332)'],
+    ['person, allowance revoked', revoke(asPerson(lost, b), given), 2000n, 'accepted'], ['person, allowance revoked by someone else', revoke(asPerson(lost, c), given), 2000n, 'predicate:rejected(1332)'],
+    ['person, recovery stopped', changePerson(lost, {}, a), 2700n, 'accepted'], ['person, recovery begun again', startRecovery(lost, [c], 2500n, [c]), 2000n, 'accepted'],
+    ['person, recovery begun by a device', startRecovery(lost, [c], 2500n, [a]), 2000n, 'predicate:rejected(1333)'], ['person, recovery begun with too short a wait', startRecovery(lost, [c], 2499n, [c]), 2000n, 'predicate:rejected(1334)'],
+    ['person, recovery finished', finishRecovery(lost, a), 2600n, 'accepted'], ['person, recovery finished early', finishRecovery(lost, a), 2599n, 'predicate:rejected(1334)'],
     ['motion', { ...carry, signers: [c] }, 2000n, 'accepted'], ['motion, one consent', { ...carry, statements: carry.statements!.slice(1), signers: [c] }, 2000n, 'predicate:rejected(1313)'],
     ['motion returned', returnMotion(m, mt, c), 4000n, 'accepted'], ['motion returned early', returnMotion(m, mt, c), 2000n, 'predicate:rejected(1315)'],
     ['offer', takeOffer(f, ot, b, { from: [euros], change: [e(60n)] }), 2000n, 'accepted'], ['offer, expired', takeOffer(f, ot, b, { from: [euros], change: [e(60n)] }), 4000n, 'predicate:rejected(1402)'],

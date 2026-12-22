@@ -1,11 +1,11 @@
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { equalBytes, fromHex, principalId, toHex, txId, type IntentBody, type ResourceDescriptor, type VersionedObject } from '@chronolog-ledger/core'
-import { buildIntent, escrow, hold, keySigner, motion, offer, order, treasury, vesting, Wallet, type Cosigner, type IntentPlan, type IntentReview, type LedgerRef, type Principal } from '@chronolog-ledger/kit'
+import { buildIntent, escrow, hold, keySigner, motion, offer, order, office, person, treasury, vesting, Wallet, type Cosigner, type IntentPlan, type IntentReview, type LedgerRef, type Principal } from '@chronolog-ledger/kit'
 import type { LedgerGenesis } from '@chronolog-ledger/ledger-program'
 import { LedgerSession, type LedgerContent, type SubmitResult } from '@chronolog-ledger/runtime/page'
 
 /** Every contract of the kit that needs no terms of its own; what a page's ledger runs when its owner names nothing else. */
-export const KIT_PROGRAMS = [escrow, hold, vesting, treasury, motion, offer, order] as const
+export const KIT_PROGRAMS = [escrow, hold, vesting, treasury, office, person, motion, offer, order] as const
 
 /** What the page's Worker hands an extension (Tendriller's `worker-extensions.mjs`): the session it owns and the device's key. */
 export interface WorkerContext {
@@ -39,12 +39,12 @@ export interface LedgerCalls {
   balances(who: Uint8Array): Promise<Map<string, bigint>>
   objects(): Promise<VersionedObject[]>
   object(id: string): Promise<VersionedObject | null>
-  /** Draw up a plan as an intent and review it. */
-  propose(plan: IntentPlan): Promise<Proposal>
+  /** Draw up a plan as an intent and review it. `accounts` are other principals that are this person, such as the account their devices share. */
+  propose(plan: IntentPlan, accounts?: readonly Uint8Array[]): Promise<Proposal>
   /** Sign a proposal and submit it. One that others sign too needs their signatures. */
   approve(id: string, others?: readonly Signature[]): Promise<SubmitResult>
   /** Review an intent someone else drew up, to sign it for them. */
-  consider(body: IntentBody): Promise<Proposal>
+  consider(body: IntentBody, accounts?: readonly Uint8Array[]): Promise<Proposal>
   /** Sign a proposal without submitting it. */
   sign(id: string): Promise<Signature>
   decline(id: string): Promise<void>
@@ -67,9 +67,9 @@ export function ledgerExtension(content: LedgerContent, options: { readonly doma
     const waiting = new Map<string, { readonly body: IntentBody; readonly plan: IntentPlan | null }>()
     const me: Principal = { principalId: signer.principalId, publicKey: signer.publicKey }
     // The key signs only the intent that was reviewed, even if the ledger's config changed meanwhile
-    const wallet = (id: string) => new Wallet(ledger, signer, (_, body) => toHex(txId(body)) === id)
-    const wait = async (body: IntentBody, plan: IntentPlan | null): Promise<Proposal> => {
-      const id = toHex(txId(body)), review = await wallet(id).review(body)
+    const wallet = (id: string, accounts?: readonly Uint8Array[]) => new Wallet(ledger, signer, (_, body) => toHex(txId(body)) === id, accounts)
+    const wait = async (body: IntentBody, plan: IntentPlan | null, accounts?: readonly Uint8Array[]): Promise<Proposal> => {
+      const id = toHex(txId(body)), review = await wallet(id, accounts).review(body)
       waiting.set(id, { body, plan })
       for (const old of [...waiting.keys()].slice(0, -WAITING)) waiting.delete(old)
       return { id, body, review }
@@ -99,8 +99,8 @@ export function ledgerExtension(content: LedgerContent, options: { readonly doma
       balances: who => ledger.balances(toHex(who)),
       objects: async () => (await Promise.all((await ledger.objects()).map(id => ledger.object(id)))).filter(o => o !== null),
       object: id => ledger.object(id),
-      propose: async plan => wait(buildIntent(ledger.ref, plan), plan),
-      consider: async body => wait(structuredClone(body), null),
+      propose: async (plan, accounts) => wait(buildIntent(ledger.ref, plan), plan, accounts),
+      consider: async (body, accounts) => wait(structuredClone(body), null, accounts),
       async approve(id, others = []) {
         const { plan, body } = take(id)
         if (!plan) throw refused('LEDGER_PROPOSAL_FOREIGN', 'Whoever drew this intent up submits it')

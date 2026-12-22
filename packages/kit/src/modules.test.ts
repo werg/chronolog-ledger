@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ResourceEntry, VersionedObject } from '@chronolog-ledger/core'
 import {
-  accountOf, allow, approve, asset, buildIntent, burn, cancelVesting, carryMotion, claimVested, consent, defineAsset, deposit, issue, makeOffer, makeOrder, motion, moveThat, payFromTreasury,
+  accountOf, allow, approve, asset, buildIntent, burn, cancelVesting, carryMotion, claimVested, consent, defineAsset, deposit, issue, makeOffer, makeOrder, motion, moveThat, asTreasury, payAll,
   offer, office, officeOf, order, orderPrice, passOn, pay, readMotion, readOffer, readOffice, readOrder, readTreasury, readVesting, returnMotion, revoke, rootCapability, spendTreasury, swap, takeOffer, takeOrder, transfer,
   signStatement, treasury, TREASURY_APPROVAL, treasuryOf, vest, vestedAt, vesting, withdrawOffer, type Group, type IntentPlan, type MotionTerms, type OrderTerms, type Signer, type VestingTerms,
 } from './index.js'
@@ -162,19 +162,19 @@ describe('shared money', () => {
     l.apply(deposit(money, a))
     const [fund] = l.apply({ signers: [a], outputs: [treasuryOf(board, {})] }) as [VersionedObject], give = (n: bigint) => pay({ from: a, ...some(accountOf(fund), n) })
     l.apply(give(80n))
-    const plan = payFromTreasury(fund, [some(d, 50n), some(b, 20n)], [d]), given = [alice, carol].map(m => approve(buildIntent(TEST_LEDGER, plan), m))
+    const plan = payAll(asTreasury(fund, [d]), [some(d, 50n), some(b, 20n)]), given = [alice, carol].map(m => approve(buildIntent(TEST_LEDGER, plan), m))
     // A payment into it does not move the treasury, so the approvals stand
     l.apply(give(5n))
     expect(l.outcome(plan)).toBe('predicate:rejected(1302)')
     expect(l.outcome({ ...plan, refs: [] })).toBe('auth:missing_owner_signature')
     // Nor does paying someone else in the meantime
-    l.apply(payFromTreasury(fund, [some(a, 1n)], [a, b]))
+    l.apply(payAll(asTreasury(fund, [a, b]), [some(a, 1n)]))
     l.apply({ ...plan, statements: given })
     expect([dave, bob].map(who => l.balance(who, usd))).toEqual([50n, 20n])
     // What was approved happens once, whoever carries it and with whichever approvals
     for (const more of [{}, { signers: [b] }, { signers: [a, c] }, { statements: [...given, approve(buildIntent(TEST_LEDGER, plan), bob)] }])
       expect(l.outcome({ ...plan, statements: given, ...more })).toBe('intent:duplicate_already_committed')
-    expect([15n, 14n].map(n => l.outcome(payFromTreasury(fund, [some(d, n)], [a, b])))).toEqual(['account:insufficient', 'accepted'])
+    expect([15n, 14n].map(n => l.outcome(payAll(asTreasury(fund, [a, b]), [some(d, n)])))).toEqual(['account:insufficient', 'accepted'])
   })
   it('lets members approve powers and rules, not only payments', () => {
     const { l, put } = world(), seat = put(treasuryOf(board, {}), 0n)
@@ -189,7 +189,7 @@ describe('shared money', () => {
     const terms = { role: 'administrator', threshold: 2n }, [seat] = l.apply({ signers: [a], outputs: [officeOf(terms, {})] }) as [VersionedObject]
     expect(readOffice(seat)).toEqual(terms)
     l.apply(pay({ from: a, ...some(accountOf(seat), 80n) }))
-    const plan = (...signers: Uint8Array[]) => payFromTreasury(seat, [some(d, 50n)], signers, new Uint8Array(32).fill(9))
+    const plan = (...signers: Uint8Array[]) => payAll(asTreasury(seat, signers), [some(d, 50n)], new Uint8Array(32).fill(9))
     const by = (...who: Signer[]) => who.map(m => approve(buildIntent(TEST_LEDGER, plan()), m)), outcome = (statements: ReturnType<typeof by>, ...signers: Uint8Array[]) => l.outcome({ ...plan(...signers), statements })
     expect(outcome([], a, b)).toBe('predicate:rejected(1323)')
     l.roles = [[a, 'administrator'], [b, 'administrator'], [c, 'writer']]

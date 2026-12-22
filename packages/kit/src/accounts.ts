@@ -1,10 +1,22 @@
 import {
-  expectTag, fixedBytes, objectPrincipal, type ObjectRef, type ResourceEntry, type VersionedObject,
+  expectTag, fixedBytes, objectPrincipal, toHex, type ObjectRef, type ResourceEntry, type VersionedObject, type Withdrawal,
 } from '@chronolog-ledger/core'
 import { Bytes32Ty, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
 import { guardedBy, readTerms, wire, type Guarding } from './codec.js'
 import { allocated, and, paysTo, predicate, reject, rules, signedBy, tx, when } from './dsl.js'
 import type { IntentPlan, NewOutput } from './intent.js'
+
+/**
+ * A guarded object that something is done in the name of: its accounts pay, or it grants or revokes.
+ * It is only read; its predicate judges by `redeemer`. The module that guards it makes this:
+ * `asPerson`, `asTreasury`.
+ */
+export interface OnBehalf { object: ObjectRef; redeemer: Uint8Array; signers: readonly Uint8Array[] }
+/** Whose accounts pay and who grants: a principal, who signs, or a guarded object. */
+export type Party = Uint8Array | OnBehalf
+/** What a plan needs to act for `p`: the principal, who signs, what is read, and what its predicate is given. */
+export const actFor = (p: Party) => 'object' in p ? { who: accountOf(p.object), signers: p.signers, refs: [p.object], judged: { redeemer: p.redeemer } }
+  : { who: p, signers: [p], refs: [], judged: {} }
 
 /**
  * Money in accounts: balances by principal and resource, kept by the kernel. Payments from one
@@ -13,7 +25,7 @@ import type { IntentPlan, NewOutput } from './intent.js'
  * retry the same one.
  */
 export interface Payment {
-  from: Uint8Array
+  from: Party
   to: Uint8Array
   resourceId: Uint8Array
   amount: bigint
@@ -30,19 +42,29 @@ export const credit = (to: Uint8Array, ...resources: ResourceEntry[]): NewOutput
 /**
  * Whose accounts those of a guarded object are: pay it by `{ to: accountOf(object) }`, without
  * touching the object. Taking money out needs its predicate to accept the withdrawal; the object is
- * only read for that. A successor keeps the accounts. When the object ends without one, what is left
+ * only read for that (`Party`). A successor keeps the accounts. When the object ends without one, what is left
  * stays there for good.
  */
 export const accountOf = (object: Pick<ObjectRef, 'objectId'>) => objectPrincipal(object.objectId)
 
 function take(p: Omit<Payment, 'to'>, output: NewOutput): IntentPlan {
-  const a = p.allowance
-  return { signers: [a ? a.by : p.from], commandId: p.commandId ?? newCommandId(), outputs: [output],
-    withdrawals: [{ principalId: p.from, resourceId: p.resourceId, amount: p.amount }],
-    ...(a ? { refs: [a.capability], uses: [{ capability: a.capability, withdraw: p.from, resourceId: p.resourceId }] } : {}) }
+  const a = p.allowance, { who, signers, refs, judged } = actFor(p.from), from = { principalId: who, resourceId: p.resourceId, amount: p.amount }
+  return { commandId: p.commandId ?? newCommandId(), outputs: [output], ...(a
+    ? { signers: [a.by], refs: [a.capability], withdrawals: [from], uses: [{ capability: a.capability, withdraw: who, resourceId: p.resourceId }] }
+    : { signers, refs, withdrawals: [{ ...from, ...judged }] }) }
 }
 /** From one account to another. */
 export const pay = (p: Payment): IntentPlan => take(p, credit(p.to, entry(p)))
+/** Several payments out of one account, all or none. */
+export function payAll(from: Party, payments: readonly { to: Uint8Array; resourceId: Uint8Array; amount: bigint }[], commandId = newCommandId()): IntentPlan {
+  const { who, signers, refs, judged } = actFor(from), totals = new Map<string, Withdrawal>()
+  for (const { resourceId, amount } of payments) {
+    const k = toHex(resourceId)
+    totals.set(k, { principalId: who, resourceId, amount: (totals.get(k)?.amount ?? 0n) + amount })
+  }
+  return { signers, commandId, refs, withdrawals: [...totals.values()].map(w => ({ ...w, ...judged })),
+    outputs: payments.map(({ to, resourceId, amount }) => credit(to, { resourceId, amount })) }
+}
 /** From an account into an object `to` owns. */
 export const payOut = (p: Payment): IntentPlan => take(p, { ownership: owner(p.to), resources: [entry(p)] })
 /** All an object of `from`'s holds, into the account of `to`. */
@@ -76,7 +98,7 @@ export function readHold(object: Guarding): HoldTerms | null {
 /** Set `amount` of `from`'s account aside for `to`. */
 export const placeHold = (p: Payment & { expiresMs: bigint }): IntentPlan => take(p, { resources: [entry(p)],
   ownership: guardedBy(HOLD_REF),
-  datum: datum({ payer: p.from, payee: p.to, expiresMs: p.expiresMs }) })
+  datum: datum({ payer: actFor(p.from).who, payee: p.to, expiresMs: p.expiresMs }) })
 /** The payee keeps `amount` of a hold; the rest returns to the payer. All returns with an amount of 0. */
 export function capture(object: VersionedObject, t: HoldTerms, amount: bigint): IntentPlan {
   const [held] = object.resources

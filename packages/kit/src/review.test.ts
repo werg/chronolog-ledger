@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ResourceEntry, VersionedObject } from '@chronolog-ledger/core'
-import { accountOf, allow, asset, buildIntent, credit, defineAsset, makeOffer, offer, pay, payFromTreasury, recognize, reviewIntent, takeOffer, transfer, treasury, treasuryOf, vest, vesting, type IntentPlan } from './index.js'
+import { accountOf, allow, asset, buildIntent, credit, defineAsset, makeOffer, offer, pay, asTreasury, payAll, recognize, reviewIntent, takeOffer, transfer, treasury, treasuryOf, vest, vesting, type IntentPlan } from './index.js'
 import { owned, purchase, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 import { sha256, utf8 } from '@chronolog-ledger/core'
 
@@ -36,7 +36,7 @@ describe('review before signing', () => {
     const { l, $, usd, known, review } = world(), [fund] = l.apply({ signers: [a], outputs: [treasuryOf({ threshold: 1n, members: [{ who: a, weight: 1n }] }, {})] }) as [VersionedObject]
     known.push(fund)
     expect(review(pay({ from: a, to: accountOf(fund), resourceId: usd.resourceId, amount: 7n })).gives).toEqual([$(7n)])
-    const out = payFromTreasury(fund, [{ to: b, resourceId: usd.resourceId, amount: 5n }], [a])
+    const out = payAll(asTreasury(fund, [a]), [{ to: b, resourceId: usd.resourceId, amount: 5n }])
     expect(review(out)).toMatchObject({ gives: [], receives: [], settles: [{ rules: { module: 'treasury' }, draws: [$(5n)] }], concerns: [] })
     expect(review(out, b).receives).toEqual([$(5n)])
   })

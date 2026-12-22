@@ -20,13 +20,15 @@ export type Approve = (review: IntentReview, body: IntentBody) => boolean | Prom
  * not from what the caller says they are. An app's page has no signing prompt of its own; this is it.
  */
 export class Wallet<Result> {
-  constructor(readonly ledger: WalletLedger<Result>, private readonly signer: Signer, private readonly approve: Approve) {}
+  constructor(readonly ledger: WalletLedger<Result>, private readonly signer: Signer, private readonly approve: Approve,
+    /** Other principals that are this person, such as the account their devices share. */
+    private readonly accounts: readonly Uint8Array[] = []) {}
 
   get principalId(): Uint8Array { return this.signer.principalId }
 
   async review(body: IntentBody): Promise<IntentReview> {
     const held = new Map(await Promise.all([...body.consumedInputs, ...body.readOnlyRefs.flatMap(r => r.kind === 'object' ? [r.objectRef] : [])].map(async r => [toHex(r.objectId), await this.ledger.object(toHex(r.objectId))] as const)))
-    return reviewIntent(body, this.principalId, (r: ObjectRef) => held.get(toHex(r.objectId)))
+    return reviewIntent(body, [this.principalId, ...this.accounts], (r: ObjectRef) => held.get(toHex(r.objectId)))
   }
 
   /** This person's signature on an intent, such as one that others drew up and sign too; null when they decline. */

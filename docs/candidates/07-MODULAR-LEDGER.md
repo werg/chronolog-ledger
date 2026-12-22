@@ -26,11 +26,12 @@ Each module is a set of CRL predicates, intent builders, queries and Lean obliga
 | :-- | :-- | :-- |
 | `assets` | define, issue, transfer, burn; amounts or units; supply that is fixed, capped, or decided by capabilities or by a predicate | built |
 | `accounts` | balances, payments, holds with partial capture | built |
-| `allowances` | spending limits in total, per transaction and per period, for named recipients, passed on and revoked | built; limits belong on accounts, since spending an object is charged all it holds |
+| `allowances` | spending limits in total, per transaction and per period, for named recipients, passed on and revoked; granted by a person, or in the name of a treasury, an office or a person's shared account | built; limits belong on accounts, since spending an object is charged all it holds |
 | `escrow` | a sale under a signed agreement, with an optional arbiter | built |
 | `vesting` | cliff, linear release, cancellation, time locks | built |
 | `treasury` | joint accounts and boards by weight, which may hold capabilities; they act on signatures or on approvals of one exact transition signed apart; motions that hold money until enough members consent | built |
 | `office` | a treasury held by a role on the log instead of by named people: whoever has the role when the transition is made | built |
+| `person` | one account for a person with several devices: any device pays, grants, revokes, adds or removes devices; the address stays; people they chose can bring in new devices after a wait that any device can stop | built |
 | `offers` | swaps, offers, orders filled in parts | built |
 | `review`, `wallet` | what an intent gives, to whom, takes, locks and permits for one person; a key that signs only what its person approved after seeing it | built; `examples/page-demo` shows it |
 | `bridge` | vaults: an asset of one ledger used on another, such as a private L2, and brought back; a vault names the committee it believes and a limit, and pays out from the last signed state when the other ledger goes silent | built; a new committee needs a new vault |
@@ -58,7 +59,7 @@ A page's `domain.mjs` exports `imports` and `topics`. It adds `ledgerPageTopics(
 
 What a page must know:
 
-- **An account belongs to a device's key, not to a person.** Someone with a phone and a laptop has two accounts. Until there is an account of a person's devices, one device can let another spend for it (`allow`).
+- **A key is a device's; an account can be a person's.** Each device has a key of its own, so someone with a phone and a laptop has two principals. The `person` module gives them one account that either device acts for. Others pay `accountOf` of it. A page passes that address as `accounts` when it proposes something, so that the review counts the money as the person's own. A contract that asks for a signature still names one device's key, unless it takes a power to act (`empower`).
 - **The review is the page's to show.** Page code and Worker come from the same publisher, so a page that shows one thing and approves another can. The review protects against mistakes and other people's intents, not against the page.
 - **Size.** The Worker file is 1.2 MB (330 KB compressed), about half of it a second copy of Chronolog, because a Worker's file cannot share the page's modules (Spec 00 §5).
 - **`factFuel`.** A page made by Tendriller gives the domain 1,000,000, which holds ordinary transitions (about 50,000) but not the largest the kernel allows.
