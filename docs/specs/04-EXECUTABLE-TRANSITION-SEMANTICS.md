@@ -125,13 +125,14 @@ maxSerializedSize(Vec(T, maxLen)) = 5 + maxLen * maxSerializedSize(T)
 | `MAX_ENCODED_CONTEXT_BYTES` | `65,536` (64 KiB) | `encodeTransitionContext` in both engines; Spec 03 Stage 5b (`bounds:exceeded`) | Hard cap on the serialized `TransitionContext`. |
 | `MAX_SCRATCH_BYTES` | `1,048,576` (1 MiB) | `checkProgram` (`staticMaxScratchBytes`) | Keeps evaluation scratch inside the interpreter's fixed 2.75 MiB arena (module memory capped at 4 MiB). |
 | `MAX_ENCODED_PROGRAM_BYTES` | `32,768` (32 KiB) | `checkProgram` (TS), `check_program` (WASM), the Lean parity oracle's wire reader | Untaken branches cost no scratch but still occupy the arena as request bytes and decoded tree. Without this bound, a checked 2.7 MB program with 320 untaken literal branches was accepted by Lean and TypeScript and exhausted the WASM arena. |
-| Arena exhaustion | refusal `resource:arena_exhausted`, charged the whole fuel limit | `CrlWasmInterpreter` (`arena_status` export); `crlViaInvokeJson` (an `unreachable` trap from `chronolog:wasm`) | The allocator is a pure function of the request bytes, so exhaustion is deterministic under the pinned module and is never a `HostFaultError`. In the kernel it is a `predicate:fuel_exhausted` refusal. Measured worst case for checked programs on a 64 KiB context: 44.5 % of the 2.75 MiB arena (`conformance/crl-arena.test.ts`); this is measured, not proved. |
+| Arena exhaustion | refusal `resource:arena_exhausted`, charged the whole fuel limit | `CrlWasmInterpreter` (`arena_status` export); `crlViaInvokeJson` (an `unreachable` trap from `chronolog:wasm`) | The allocator is a pure function of the request bytes, so exhaustion is deterministic under the pinned module and is never a `HostFaultError`. In the kernel it is a `predicate:fuel_exhausted` refusal. Measured worst case for checked programs on a 64 KiB context: 45.8 % of the 2.75 MiB arena (`conformance/crl-arena.test.ts`); this is measured, not proved. |
 | `MAX_AST_NODES` | `4,096` | `checkProgram` | Bounds AST size and `nanoda-lean4.wasm` export size. |
 | `MAX_AST_DEPTH` | `64` | `checkProgram` | Guarantees bounded stack depth in `crl-interpreter.wasm`. |
 | `MAX_FOLD_NESTING` | `3` | `checkProgram` | Prevents super-polynomial abstract step blowup. |
 | `MAX_TX_INPUTS` / `MAX_TX_REFS` / `MAX_TX_OUTPUTS` | `32` / `32` / `32` | Spec 03 Stage 1d & `TransitionContext` | Bounds transaction vectors. |
-| `MAX_TX_DELTAS` / `MAX_TX_SIGNERS` / `MAX_TX_EXPORTS` | `16` / `16` / `8` | Spec 03 Stage 1d & `TransitionContext` | Bounds resource deltas, ML-DSA-65 signers, and admitted exports. |
+| `MAX_TX_DELTAS` / `MAX_TX_SIGNERS` / `MAX_TX_IMPORTS` | `16` / `16` / `8` | Spec 03 Stage 1d & `TransitionContext` | Bounds resource deltas, ML-DSA-65 signers, and imports. |
 | `MAX_TX_STATEMENTS` / `MAX_TX_ACTS` | `16` / `16` | Spec 03 Stages 1d and 3h | Bounds signed statements and uses of `ActCap`s. |
+| `MAX_TX_WITHDRAWALS` | `32` | Spec 03 Stage 1d & `TransitionContext` | Bounds withdrawals from accounts. |
 | `MAX_ENTRY_UNITS` | `16` | Spec 03 Stage 4a | Units in one resource entry. More would push `ObjectView` past `MAX_SERIALIZED_TYPE_BYTES`; an object holds more units in several objects. |
 | `MAX_CAPS_SNAPSHOT` | `256` | `encodeTransitionContext`; `staticMaxSteps` of `CtxHasCap` | Bounds `ctx.caps`. |
 
@@ -219,9 +220,11 @@ Expr ::=
   | CtxDomainIdHash                                   -- -> Bytes32
   | CtxTxId                                           -- -> Bytes32
   | CtxPlanId                                         -- -> Bytes32 (Spec 03 §2.1)
-  | CtxCertifiedExports                               -- -> Vec(ExportView, 8)
+  | CtxProgramRef                                     -- -> Bytes32 (the digest of the program being run)
+  | CtxImports                                        -- -> Vec(ImportView, 8)
   | CtxStatements                                     -- -> Vec(StatementView, 16)
   | CtxActs                                           -- -> Vec(ActView, 16)
+  | CtxWithdrawals                                    -- -> Vec(WithdrawalView, 32)
 
   -- Terminal Outcome (ONLY valid at type OutcomeTy)
   | Accept                                            -- -> OutcomeTy
@@ -325,13 +328,22 @@ type ActView = Record {
   targetObjectId : Option(Bytes32),
 }
 
-type ExportView = Record {
-  certifiedThroughMs : U64,      -- coverage.certificate.cut.finalThroughMs of the export's final-cut coverage (authored-order lane)
-  claimTypeHash      : Bytes32,
-  exportId           : Bytes32,
-  payloadDigest      : Bytes32,
+-- One withdrawal of the transition, in the intent's order (Spec 03 §1.3)
+type WithdrawalView = Record {
+  amount     : U256,
+  balance    : U256,          -- what the account held before the transition
+  input      : Option(U64),   -- the consumed input whose account this is; none for a principal's
+  owner      : Bytes32,       -- the principal, or the input's `objectPrincipal`
+  resourceId : Bytes32,
+}
+
+-- An object of another ledger, as its committee attested it (Spec 06 §1.4): an ObjectView's fields and
+type ImportView = Record {
+  ...ObjectView,
+  importId           : Bytes32,
   sourceDomainIdHash : Bytes32,
   sourceLogId        : Bytes32,
+  throughMs          : U64,      -- the cut of the source's log it was attested at
 }
 ```
 
@@ -345,7 +357,7 @@ The kernel builds the context (`predicateContext`, `packages/ledger-program/src/
 2. **`TargetView.OutputInit(outIdx)` (output-initialization mode):** the materialized `outputs[outIdx].datum`. Invoked whenever `proposedOutputs[outIdx].ownership` is `sharedByPredicate`, or `ownedByPredicate` with `checkOnInit === true` (Spec 03 §2.2). There is no consumed self object; the predicate inspects `CtxTarget` and `VecGet(CtxOutputs, outIdx)` to verify the new object's guard, resources, `hasCapability` and creation authorization (for example the escrow's `Lock`, §6).
 3. **`TargetView.ResourceDelta(deltaIdx)` (issuance/burn policy mode):** always `encodeLedgerCbor(UnitTy value)`; a policy program must declare `datumTy = UnitTy`. Invoked when the delta's `ResourceDescriptor.policyPredicateRef !== null`.
 
-`CtxRefInputs` is the objects among the read-only references, for every predicate alike. `CtxStatements` and `CtxActs` hold only what the kernel has verified, so a predicate never checks a signature. `CtxHasCap` reads the roles in the binding config. A module decides what a statement type or a scope means; the kernel gives them no meaning.
+`CtxRefInputs` is the objects among the read-only references, for every predicate alike. `CtxStatements` and `CtxActs` hold only what the kernel has verified, so a predicate never checks a signature. `CtxHasCap` reads the roles in the binding config. A module decides what a statement type or a scope means; the kernel gives them no meaning. `CtxProgramRef` lets a program recognise its own guard on another object.
 
 At the interpreter boundary (`evalProgram` with a redeemer, and `crl-interpreter.wasm`), the request carries the redeemer bytes as well as `redeemerVal`; the interpreter refuses (`type:mismatch`) unless the bytes are the canonical encoding of `redeemerVal`, and checks the program and context types before charging any step.
 
@@ -356,7 +368,7 @@ To keep the formal core small, parallelizable, and immune to reentrancy:
 1. **No synchronous mutable subcalls** — multi-party workflows compose at the `TransitionIntent` level, where every state-derived predicate inspects the exact same frozen post-hash `TransitionContext`.
 2. **No mutable callbacks or read-only reentrancy** — predicates never observe partially mutated state.
 3. **No dynamic code loading or higher-order closures** — every predicate is a closed `CRL` AST pinned by `programRef` in CAS.
-4. **No ambient state reads** — predicates read only `TransitionContext` (`inputs`, `refInputs`, `outputs`, `resourceDeltas`, `certifiedExports`, `statements`, `acts`, `signers`, and `caps`).
+4. **No ambient state reads** — predicates read only `TransitionContext` (`inputs`, `refInputs`, `outputs`, `resourceDeltas`, `imports`, `statements`, `acts`, `withdrawals`, `signers`, and `caps`).
 5. **No unbounded recursion or `while` loops** — every iteration is a `Fold` over a finite `Vec(T, maxLen)`.
 
 ---
@@ -372,7 +384,7 @@ To keep the formal core small, parallelizable, and immune to reentrancy:
 ### 3.2 Lean 4 Model and Cost Semantics (`formal/lean/ChronologLedger/`)
 
 * `CrlAst.lean` declares `Ty` and `Expr` with exactly the constructors of §2.1 and §2.3 (lowerCamelCase: `litBool` … `reject`), `Program { version, datumTy, redeemerTy, body }`, the views of §2.4 (`objectTy`, `outputTy`, `targetTy`, …), `checkType`, `checkProgram`, and the canonical program encoding (`Program.encode`, `chronolog-crl-ast/v2`) with its CAS leaf digest `Program.ref` (the same digest as crl-ref's `programRef`).
-* `CrlEval.lean`: a value is its schema-checked canonical CBOR tree (`Val := CborVal`). `TransitionContext` has the fields `target`, `redeemerVal`, `targetDatumVal`, `logId`, `domainIdHash`, `txId`, `authorityCutMs`, `effectiveTimeMs`, `inputs`, `refInputs`, `outputs`, `resourceDeltas`, `signers`, `caps`, `certifiedExports` (the same fields as crl-ref's `TransitionContext`). `evalProgram p ctx` returns `.typeErr` unless `checkProgram p` succeeds and `checkContext p ctx` holds, then evaluates under `[ctx.redeemerVal, ctx.targetDatumVal]`.
+* `CrlEval.lean`: a value is its schema-checked canonical CBOR tree (`Val := CborVal`). `TransitionContext` has the fields `target`, `redeemerVal`, `targetDatumVal`, `logId`, `domainIdHash`, `txId`, `planId`, `programRef`, `authorityCutMs`, `effectiveTimeMs`, `inputs`, `refInputs`, `outputs`, `resourceDeltas`, `signers`, `caps`, `imports` (the same fields as crl-ref's `TransitionContext`). `evalProgram p ctx` returns `.typeErr` unless `checkProgram p` succeeds and `checkContext p ctx` holds, then evaluates under `[ctx.redeemerVal, ctx.targetDatumVal]`.
 * `Escrow.lean`: the escrow as an ordinary program, node for node the tree the kit builds (`packages/kit/src/escrow.ts`); `golden-vectors.test.ts` compares its bytes and its reference with `ESCROW_REF`. `CrlSound.lean` reads accepted programs back, and `EscrowProofs.lean` proves what a settled escrow paid (§6.3).
 
 Not proved: type safety (that a checked program on a checked context never returns `.typeErr`) and the scratch bound. Both are obligations.
@@ -387,7 +399,8 @@ def stepCostExpr (ctx : TransitionContext) (env : List Val) : Expr → Nat
   | .var _ | .noneOf _ | .emptyVec _ _ | .accept | .reject _
   | .ctxTarget | .ctxRedeemer | .ctxInputs | .ctxRefInputs | .ctxOutputs
   | .ctxResourceDeltas | .ctxSigners | .ctxEffectiveTimeMs | .ctxAuthorityCutMs
-  | .ctxLogId | .ctxDomainIdHash | .ctxTxId | .ctxPlanId | .ctxCertifiedExports => 1
+  | .ctxLogId | .ctxDomainIdHash | .ctxTxId | .ctxPlanId | .ctxProgramRef | .ctxImports
+  | .ctxStatements | .ctxActs | .ctxWithdrawals => 1
   | .letBind e1 body =>
       let c1 := stepCostExpr ctx env e1
       match evalExpr ctx env e1 with
@@ -711,8 +724,8 @@ The contract-proof obligations below are the Phase 3 design for on-log checking 
 
 All conformance gates align to **Spec 06's authoritative Phase 0–7 roadmap**. The suites that exercise `CRL` today (`conformance/`, Node only):
 
-* `transition-parity.test.ts`: every vector and 1,000 generated transitions through Lean, the kernel with the reference and the WASM evaluator, and the Node reducer, and fourteen scenarios through the bundled reducer in QuickJS on a page log. Lean and the kernel agree on code, stage, statement fuel, effects and tables root; the Node reducer on code, stage and root; the page log on code, stage and every table entry apart from Chronolog's own fact and effect ids. A vector exists for every refusal code in the kernel's source except two that need a verified export, which `golden-vectors` has. Every genesis the vectors use starts from the root Lean's `genesisState` gives, and 22 bad ones are refused with Lean's code.
-* `golden-vectors.test.ts`: the 11 vectors of Spec 06 §5, with canonical bytes, transaction ids, object ids, the escrow program and the statement digest compared with Lean; and an export read once, again, and twice in one transition.
+* `transition-parity.test.ts`: every vector and 1,000 generated transitions through Lean, the kernel with the reference and the WASM evaluator, and the Node reducer, and fourteen scenarios through the bundled reducer in QuickJS on a page log. Lean and the kernel agree on code, stage, statement fuel, effects and tables root; the Node reducer on code, stage and root; the page log on code, stage and every table entry apart from Chronolog's own fact and effect ids. A vector exists for every refusal code in the kernel's source. Every genesis the vectors use starts from the root Lean's `genesisState` gives, and 22 bad ones are refused with Lean's code.
+* `golden-vectors.test.ts`: the 11 vectors of Spec 06 §5, with canonical bytes, transaction ids, object ids, the escrow program and the statement digest compared with Lean.
 * `act-capability.test.ts`: an arbiter's `ActCap`: scope, target, bound digest, total, delegation and revocation, through Lean, the kernel and the Node reducer.
 * `effect-ids.test.ts`: request keys, Chronolog effect ids and the effects digest of `GV-10`'s release, against Lean, with the values pinned.
 * `phase5-proof.test.ts`: one-step validity evidence for any accepted transition, and each way a statement, receipt or witness can be wrong (TypeScript only).

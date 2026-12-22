@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { ResourceEntry, VersionedObject } from '@chronolog-ledger/core'
-import { allow, asset, buildIntent, credit, defineAsset, makeOffer, offer, pay, recognize, reviewIntent, takeOffer, transfer, vest, vesting, type IntentPlan } from './index.js'
+import { accountOf, allow, asset, buildIntent, credit, defineAsset, makeOffer, offer, pay, payFromTreasury, recognize, reviewIntent, takeOffer, transfer, treasury, treasuryOf, vest, vesting, type IntentPlan } from './index.js'
 import { owned, purchase, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 import { sha256, utf8 } from '@chronolog-ledger/core'
 
 const alice = testSigner('alice'), bob = testSigner('bob'), a = alice.principalId, b = bob.principalId
 function world() {
-  const l = new TestLedger([alice, bob], { programs: [offer, vesting] })
+  const l = new TestLedger([alice, bob], { programs: [offer, vesting, treasury] })
   const usd = asset(TEST_LEDGER, a, { name: 'usd' }), art = asset(TEST_LEDGER, b, { name: 'art', kind: 'non-fungible' })
   const $ = (amount: bigint): ResourceEntry => ({ resourceId: usd.resourceId, amount }), works = (...ns: number[]): ResourceEntry => ({ resourceId: art.resourceId, units: ns.map(n => new Uint8Array(32).fill(n)) })
   const [money] = l.apply(defineAsset(usd, [{ to: a, entry: $(100n) }])) as [VersionedObject], [pieces] = l.apply(defineAsset(art, [{ to: b, entry: works(1, 2) }])) as [VersionedObject]
@@ -31,6 +31,14 @@ describe('review before signing', () => {
     const [up] = l.apply(put) as [VersionedObject]
     known.push(up)
     expect(review(takeOffer(up, t, a, { from: [money], change: [$(40n)] }))).toMatchObject({ gives: [$(60n)], receives: [works(1, 2)], settles: [{ rules: { module: 'offer' } }] })
+  })
+  it('shows what comes out of a treasury\'s account', () => {
+    const { l, $, usd, known, review } = world(), [fund] = l.apply({ signers: [a], outputs: [treasuryOf({ threshold: 1n, members: [{ who: a, weight: 1n }] }, {})] }) as [VersionedObject]
+    known.push(fund)
+    expect(review(pay({ from: a, to: accountOf(fund), resourceId: usd.resourceId, amount: 7n })).gives).toEqual([$(7n)])
+    const out = payFromTreasury(fund, [{ to: b, resourceId: usd.resourceId, amount: 5n }], [a])
+    expect(review(out)).toMatchObject({ gives: [], receives: [], settles: [{ rules: { module: 'treasury' }, draws: [$(5n)] }], concerns: [] })
+    expect(review(out, b).receives).toEqual([$(5n)])
   })
   it('reads an escrow and refuses to name altered terms', () => {
     const p = purchase(TEST_LEDGER, alice, bob), deal = p.agree(sha256(utf8('a desk'))), lock = p.lock(p.coins[0]!, deal).outputs![0]!

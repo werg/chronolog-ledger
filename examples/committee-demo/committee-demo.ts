@@ -21,14 +21,13 @@
  */
 import { pathToFileURL } from 'node:url'
 import {
-  array, committeeConfigHash, committeePolicy, compareBytes, decideAnchorFinality, decodeSettlementQC, encodeLedgerCbor,
-  equalBytes, executionAttestationPreimage, fixedBytes, fromHex, prefixedHash, principalId, signMLDSA65Sync, text, toCbor, toHex, uint, verifySettlementQC,
-  type AnchorPolicy, type Bytes32, type CommitteeConfig, type ExecutionSignable, type SettlementQC,
+  committeeOf, committeePolicy, decideAnchorFinality, decodeSettlementQC, encodeLedgerCbor, equalBytes, fromHex, toCbor, toHex, verifySettlementQC,
+  type AnchorPolicy, type CommitteeConfig, type ExecutionSignable, type SettlementQC,
 } from '@chronolog-ledger/core'
-import { ledgerStateRoot, type EffectIntention, type LedgerStateJson } from '@chronolog-ledger/ledger-program'
+import type { EffectIntention, LedgerStateJson } from '@chronolog-ledger/ledger-program'
 import {
-  checkpointStateRoot, decodeCheckpointBundle, encodeCheckpointBundle, openWitness, witnessReads,
-  type AnchorStatement, type LedgerSession, type LedgerWitness,
+  certifyState, checkpointStateRoot, cutHash, decodeCheckpointBundle, finalState, openWitness, signAttestation, witnessReads,
+  type AnchorStatement, type AttestationSignature, type CutFact, type LedgerWitness,
 } from '@chronolog-ledger/runtime'
 import { draftAgreement, fund, identity, openPurchase, paidTo, settleEscrowed, SLACK_MS } from '../escrow-demo/escrow-demo.js'
 
@@ -44,9 +43,8 @@ export const memberIdentities = (n: number) => Array.from({ length: n }, (_, i) 
 
 /** The committee as the QC verifier pins it: members sorted by principal id, `weights` in that order. */
 export function roster(weights: readonly bigint[]): CommitteeConfig {
-  const keys = memberIdentities(weights.length).map(m => ({ pubKey: m.publicKey, principalId: principalId(m.publicKey) }))
-    .sort((a, b) => compareBytes(a.principalId, b.principalId))
-  return { members: keys.map((k, i) => ({ ...k, weight: weights[i]! })) }
+  const { members } = committeeOf(memberIdentities(weights.length))
+  return { members: members.map((m, i) => ({ ...m, weight: weights[i]! })) }
 }
 
 /**
@@ -58,33 +56,6 @@ export function committeeFinality(committee: CommitteeConfig) {
   const total = committee.members.reduce((w, m) => w + m.weight, 0n)
   return committeePolicy(committee.members.map(m => ({ key: toHex(m.pubKey), weight: Number(m.weight) })), Number(2n * total / 3n) + 1,
     { slackMs: SLACK_MS, intervalMs: 0 }) as AnchorPolicy
-}
-
-/**
- * A `SettlementQC` from the members `sign` answers for (copied from the deleted runtime
- * certificates.ts: the bitmap over `committee.members` order and one signature per set bit).
- */
-export function encodeQuorumCertificate(committee: CommitteeConfig, qcKind: SettlementQC['qcKind'],
-    sign: (principal: Bytes32) => Uint8Array | undefined): Uint8Array {
-  const signerBitmap = new Uint8Array(Math.ceil(committee.members.length / 8))
-  const signatures: Uint8Array[] = []
-  committee.members.forEach(({ principalId: id }, i) => {
-    const signature = sign(new Uint8Array(id))
-    if (signature) {
-      signerBitmap[i >> 3] = signerBitmap[i >> 3]! | (1 << (i & 7))
-      signatures.push(fixedBytes(signature, 3309))
-    }
-  })
-  return encodeLedgerCbor(toCbor({ format: 'chronolog-settlement-qc/v1', qcKind, committeeConfigHash: committeeConfigHash(committee),
-    signerBitmap, signatures } satisfies SettlementQC))
-}
-
-/** A fact of the final cut as anchors list it. */
-export interface CutFact { readonly id: string; readonly authorTime: number }
-/** The final cut as one hash: log, domain, cut time and the accepted facts at or before it, in authored order. */
-export function cutHash(logId: string, domain: string, throughMs: number, facts: readonly CutFact[]): Bytes32 {
-  return prefixedHash('chronolog-ledger/page-log-cut/v1', encodeLedgerCbor(array([text(logId), text(domain), uint(BigInt(throughMs)),
-    array(facts.map(f => array([text(f.id), uint(BigInt(f.authorTime))])))])))
 }
 
 /** What a reader pins before reading the evidence: the log, the domain, its anchor policy, the committee and the ledger binding. */
@@ -107,23 +78,6 @@ export interface ExecutionEvidence {
   /** Effects the reader asks about, and the ledger tree nodes that show them under the state's root. */
   readonly effectIds: readonly string[]
   readonly witness: LedgerWitness
-}
-
-/** The signable a member derives from its own replica's final fold, or null while nothing is final. */
-export async function executionSignable(replica: LedgerSession, pins: CarolPins): Promise<{ signable: ExecutionSignable; checkpoint: Uint8Array; facts: CutFact[] } | null> {
-  const bundle = await replica.exportCheckpoint()
-  const final = await replica.readFinal()
-  if (!bundle || final.kind !== 'final' || final.cut.throughMs !== bundle.header.throughMs) return null
-  const s = replica.session
-  const facts = s.peerItems(pins.domain).map(i => ({ id: i.id, authorTime: i.timestamp }))
-  const decided = decideAnchorFinality({ logId: pins.logId, domain: pins.domain, policy: pins.policy, statements: s.anchorStatements(pins.domain), facts })
-  if (!decided.ok || decided.value.finalThroughMs !== final.cut.throughMs) return null
-  const state = replica.tables(final.value as LedgerStateJson)
-  return { checkpoint: encodeCheckpointBundle(bundle), facts, signable: {
-    logId: fromHex(pins.logId), domainId: pins.domain, contractHash: fromHex(final.binding.programHash),
-    committeeConfigHash: committeeConfigHash(pins.committee), executedThroughMs: BigInt(final.cut.throughMs),
-    executedInputFrontierHash: cutHash(pins.logId, pins.domain, final.cut.throughMs, decided.value.finalFacts),
-    executionFrontierHash: fromHex(bundle.stateRoot), domainStateRoot: ledgerStateRoot(state) } }
 }
 
 const encodedSignable = (s: ExecutionSignable) => toHex(encodeLedgerCbor(toCbor(s)))
@@ -192,29 +146,24 @@ export async function runCommitteeDemo(weights: readonly bigint[] = equalWeights
   const pins: CarolPins = { logId: world.genesis.logId, domain: 'ledger', policy, committee, programHash: binding.programHash }
 
   // Each member derives the signable from its own replica; members whose view matches sign it.
-  const views = await Promise.all(replicas.map(r => executionSignable(r, pins)))
+  const views = await Promise.all(replicas.map(r => finalState(r, committee, policy)))
   const proposal = views[0]
   ensure(proposal, 'no final view')
-  const agreeing = new Set(views.flatMap((v, i) => v && encodedSignable(v.signable) === encodedSignable(proposal.signable) ? [i] : []))
+  const agreeing = new Set(views.flatMap((v, i) => v && encodedSignable(v.attestation) === encodedSignable(proposal.attestation) ? [i] : []))
   const total = committee.members.reduce((w, m) => w + m.weight, 0n)
   let weight = 0n
-  const signers = new Set<string>()
+  const signatures: AttestationSignature[] = []
   for (const m of committee.members) {
     if (3n * weight > 2n * total) break
     const i = members.findIndex(id => equalBytes(id.publicKey, m.pubKey))
     if (!agreeing.has(i)) continue
-    signers.add(toHex(m.principalId))
+    signatures.push(signAttestation(members[i]!, proposal.attestation))
     weight += m.weight
   }
-  const qc = encodeQuorumCertificate(committee, 'execution', id => {
-    const m = members.find(x => equalBytes(principalId(x.publicKey), id))!
-    return signers.has(toHex(id)) ? signMLDSA65Sync(m.signingSeed, executionAttestationPreimage(proposal.signable)) : undefined
-  })
-  const final = await replicas[0]!.readFinal()
-  ensure(final.kind === 'final', 'no final state')
+  const qc = encodeLedgerCbor(toCbor(certifyState(committee, proposal.attestation, signatures).certificate))
   const evidence: ExecutionEvidence = { statements: replicas[0]!.session.anchorStatements('ledger'), facts: proposal.facts,
-    checkpoint: proposal.checkpoint, signable: proposal.signable, qc, effectIds: paid.effects,
-    witness: witnessReads(replicas[0]!.tables(final.value as LedgerStateJson), state => paid.effects.forEach(id => state.intentions.get(id))) }
+    checkpoint: proposal.checkpoint, signable: proposal.attestation, qc, effectIds: paid.effects,
+    witness: witnessReads(proposal.state, state => paid.effects.forEach(id => state.intentions.get(id))) }
   const carol = verifyAttestedState(evidence, pins)
   if (!carol.ok) throw new Error(carol.code)
   ensure(paidTo(carol.effects[0]!.payload).join() === toHex(world.p.seller.principalId), 'payout missing from the attested state')

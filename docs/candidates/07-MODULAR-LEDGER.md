@@ -13,7 +13,7 @@
 | Slot | Works now | Needs work |
 | :-- | :-- | :-- |
 | Finality | none, one notary, owners, a weighted committee | `bft-qc`, `crash-quorum`, `sequencer`, `optimistic`, `zk-validity` (upstream lane, Spec 00 §5.1 ask 1) |
-| Privacy | public or a key group | disclosure through certified exports; hiding proofs |
+| Privacy | public or a key group | disclosure through imports of single objects; hiding proofs |
 | Predicates | CRL in the pinned interpreter | further interpreters as registry entries |
 | Computation evidence | replay, checkpoint, step witness | a real proof backend |
 | Authority | the binding's `caps` | Chronolog grants through `ctx.can` (ask 5) |
@@ -24,7 +24,7 @@ Each module is a set of CRL predicates, intent builders, queries and Lean obliga
 
 | Module (`@chronolog-ledger/kit/…`) | What it gives | Status |
 | :-- | :-- | :-- |
-| `assets` | define, issue, transfer, burn; amounts or units; fixed, capped or capability-controlled supply | built |
+| `assets` | define, issue, transfer, burn; amounts or units; supply that is fixed, capped, or decided by capabilities or by a predicate | built |
 | `accounts` | balances, payments, holds with partial capture | built |
 | `allowances` | spending limits in total, per transaction and per period, for named recipients, passed on and revoked | built; limits belong on accounts, since spending an object is charged all it holds |
 | `escrow` | a sale under a signed agreement, with an optional arbiter | built |
@@ -32,7 +32,7 @@ Each module is a set of CRL predicates, intent builders, queries and Lean obliga
 | `treasury` | joint accounts and boards by weight, which may hold capabilities; they act on signatures or on approvals of one exact transition signed apart; motions that hold money until enough members consent | built |
 | `offers` | swaps, offers, orders filled in parts | built |
 | `review` | what an intent gives, takes, locks and permits for one person, to show before their key signs | built; no page shows it yet |
-| Certified exports between logs | `CertifiedExport`, finality certificates | admission in the reducer (Phase 4) |
+| `bridge` | an asset of one ledger used on another and brought back, each believing the committee it names for the other | built |
 | Fees, stake, slashing | all of it | Phase 6 audit |
 
 Who makes a ledger final is a preset of `@chronolog-ledger/runtime`: `personal` (a notary), `team` (owners), `market` (a weighted committee for the ledger, owners for the rest).
@@ -51,7 +51,7 @@ A page's `domain.mjs` exports `imports` and `topics`. The ledger should ship `le
 
 - **Consent.** Pages have no per-transaction signing prompt. Ledger intents carry their own signatures, so the ledger needs a review step that shows the decoded transition before the key signs.
 - **Offline time.** Under a page's default notary, a write that reaches no signer within 5 minutes is refused as `late`. A page holding value must show that window, or choose `owners` before its log exists.
-- **One domain per fact.** A write is atomic within one domain. Anything across domains or logs goes through certified exports, never through a hopeful pair of writes.
+- **One domain per fact.** A write is atomic within one domain. Anything across domains or logs goes through imports, never through a hopeful pair of writes.
 
 `LedgerSession` wraps a hostless `LogSession`; pages use `LogApplicationSession`. The first step is one ledger API over both.
 

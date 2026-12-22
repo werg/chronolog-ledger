@@ -78,7 +78,7 @@ theorem genesis_described {g : Genesis} {s : LedgerState} (h : genesisState g = 
     redeemer the signed intent gives it. -/
 def PolicyAccepted (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (i : Nat) (ref : Digest32) : Prop :=
   ∃ r ∈ tx.body.redeemersByTarget, r.target = .resourceDelta i ∧
-    (runPredicate (checkedView c tx.body a.prepared a.statements a.authorized) (knownTo s tx.body a.authorized.published)
+    (runPredicate (checkedView c s tx.body a.prepared a.statements a.authorized) (knownTo s tx.body a.authorized.published)
       ((.resourceDelta i, ref), r)).2 = .ok ()
 
 private theorem quantity_none {r : ResourceId} {es : List ResourceEntry} (h : ∀ e ∈ es, e.resourceId ≠ r) : quantityOf r es = 0 := by

@@ -1,11 +1,11 @@
 import {
-  committeeConfigHash, encodeLedgerCbor, encodeObjectImport, executionAttestationPreimage, resourceId, toHex, utf8,
+  committeeConfigHash, committeeOf, encodeLedgerCbor, encodeObjectImport, executionAttestationPreimage, resourceId, settlementQC, toHex, utf8,
   type ExecutionSignable, type ImportSource, type ObjectImport, type ResourceDescriptor, type SettlementQC, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { genesisState, LedgerState, ledgerStateRoot, prollyTablesBackend, tableKey, type LedgerGenesis } from '@chronolog-ledger/ledger-program'
 import type { Signer } from '@chronolog-ledger/kit'
 import { proveProllyLookup } from '@chronolog/peer-session'
-import { bySort, descriptor, fixed, genesisObject } from './ledger-fixtures.js'
+import { descriptor, fixed, genesisObject } from './ledger-fixtures.js'
 
 /** An import as a fact carries it, and every entry of the state it is from: Lean opens the whole tree where the kernel reads a path. */
 export interface Carried {
@@ -30,9 +30,8 @@ export class SourceLedger {
   readonly source: ImportSource
   private readonly signers: readonly Signer[]
   constructor(readonly logId: Uint8Array, readonly domainId: string, committee: readonly (readonly [Signer, bigint])[]) {
-    const members = [...committee].sort(([a], [b]) => bySort(a.principalId, b.principalId))
-    this.signers = members.map(([s]) => s)
-    this.source = { logId, domainId, committee: { members: members.map(([s, weight]) => ({ principalId: s.principalId, pubKey: s.publicKey, weight })) } }
+    this.signers = committee.map(([s]) => s)
+    this.source = { logId, domainId, committee: committeeOf(committee.map(([{ publicKey }, weight]) => ({ publicKey, weight }))) }
   }
   object(name: string, more: Partial<VersionedObject> & Pick<VersionedObject, 'ownership'>): VersionedObject {
     return genesisObject(name, { domainId: this.domainId, provenance: { originLogId: this.logId, originDomainId: this.domainId, createdTxId: fixed(0) }, ...more })
@@ -56,11 +55,9 @@ export class SourceLedger {
     return { carry: (object, o = {}) => {
       const attestation: ExecutionSignable = { logId, domainId, contractHash: fixed(21), committeeConfigHash: config, executedThroughMs: throughMs,
         executedInputFrontierHash: fixed(22), executionFrontierHash: fixed(23), domainStateRoot: root, ...o.attestation }
-      const by = this.signers.filter(s => (o.by ?? this.signers).includes(s)), bitmap = new Uint8Array(Math.ceil(this.signers.length / 8))
-      this.signers.forEach((s, i) => { if (by.includes(s)) bitmap[i >> 3]! |= 1 << (i & 7) })
-      const certificate: SettlementQC = { format: 'chronolog-settlement-qc/v1', qcKind: 'execution', committeeConfigHash: config, signerBitmap: bitmap,
-        signatures: by.map(s => s.sign(executionAttestationPreimage(attestation))) }
-      const value: ObjectImport = { attestation, certificate: { ...certificate, ...o.certificate?.(certificate) } as SettlementQC,
+      const signers = o.by ?? this.signers, preimage = executionAttestationPreimage(attestation)
+      const certificate = settlementQC(committee, 'execution', m => signers.find(s => s.publicKey === m.pubKey)?.sign(preimage))
+      const value: ObjectImport = { attestation, certificate: { ...certificate, ...o.certificate?.(certificate) },
         object: o.as ?? object, proof: proofs.get(toHex(object.objectId))! }
       return { value, bytes: encodeLedgerCbor(encodeObjectImport(value)), entries }
     } }

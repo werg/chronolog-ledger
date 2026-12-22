@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { checkProgram, evalProgram, MAX_ENCODED_PROGRAM_BYTES, MAX_TX_STATEMENTS, ObjectView, staticMaxSteps, UnitTy, variantTy, recordTy, Bool, type Expr, type Program, type TransitionContext, type Val } from '@chronolog-ledger/crl-ref'
+import { checkProgram, evalProgram, MAX_ENCODED_PROGRAM_BYTES, MAX_TX_STATEMENTS, MAX_TX_WITHDRAWALS, ObjectView, staticMaxSteps, UnitTy, variantTy, recordTy, Bool, type Expr, type Program, type TransitionContext, type Val } from '@chronolog-ledger/crl-ref'
 import { escrow } from '@chronolog-ledger/kit'
 import {
   CRL_ARENA_EXHAUSTED, CRL_INTERPRETER_SHA256, CrlWasmInterpreter, encodeCrlRequest, encodeTransitionContext,
@@ -23,9 +23,11 @@ function largestContext(): TransitionContext {
     return { ...v, fields: v.fields.map((f, i) => v.names[i] === 'datumBytes' ? { tag: 'bytes', b: new Uint8Array(n).fill(7) } : f) }
   }
   const input = small.inputs[0]!, output = small.outputs[0]!
+  const u256 = (n: bigint): Val => ({ tag: 'u256', n }), id = (n: number): Val => ({ tag: 'bytes32', b: fixed(n) })
+  const withdrawal: Val = { tag: 'record', names: ['amount', 'balance', 'input', 'owner', 'resourceId'], fields: [u256(2n ** 256n - 1n), u256(2n ** 256n - 1n), { tag: 'some', value: { tag: 'u64', n: 31n } }, id(8), id(9)] }
   for (let n = 4096; n > 0; n -= 16) {
     const ctx = { ...small, inputs: Array(32).fill(withDatum(input, n)), refInputs: Array(32).fill(withDatum(input, n)),
-      outputs: Array(32).fill(withDatum(output, n)), signers: Array(16).fill(fixed(5)), statements: Array(MAX_TX_STATEMENTS).fill(small.statements[0]!) }
+      outputs: Array(32).fill(withDatum(output, n)), signers: Array(16).fill(fixed(5)), statements: Array(MAX_TX_STATEMENTS).fill(small.statements[0]!), withdrawals: Array(MAX_TX_WITHDRAWALS).fill(withdrawal) }
     try { encodeTransitionContext(ctx); return ctx } catch { /* too large; shrink the datums */ }
   }
   throw new Error('no context fits')

@@ -121,6 +121,7 @@ def readExpr : Nat → Parser Expr
     | "ctxImports" => return .ctxImports
     | "ctxStatements" => return .ctxStatements
     | "ctxActs" => return .ctxActs
+    | "ctxWithdrawals" => return .ctxWithdrawals
     | "ctxSigners" => return .ctxSigners
     | "ctxHasCap" => return .ctxHasCap (← child) (← child)
     | "accept" => return .accept

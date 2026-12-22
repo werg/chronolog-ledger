@@ -1,10 +1,10 @@
 import {
-  mldsa65PublicKeyFromSeedSync, resourceId, sha256, toHex, utf8, verifyMLDSA65Sync,
-  type Capability, type CapabilitySpec, type ObjectRef, type OwnershipGuard, type ResourceDescriptor, type ResourceEntry, type SignedStatement,
+  committeeConfigHash, equalBytes, executionAttestationPreimage, mldsa65PublicKeyFromSeedSync, resourceId, settlementQC, sha256, toHex, utf8, verifyMLDSA65Sync,
+  type Capability, type CapabilitySpec, type CommitteeConfig, type ExecutionSignable, type ImportSource, type ObjectImport, type ObjectRef, type OwnershipGuard, type ResourceDescriptor, type ResourceEntry, type SignedStatement,
   type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
-  accountKey, emptyState, executeTransition, genesisState, LedgerState, type BatchContext, type LedgerGenesis, type TransitionResult,
+  accountKey, emptyState, executeTransition, genesisState, LedgerState, ledgerStateRoot, proveObject, type BatchContext, type LedgerGenesis, type TransitionResult,
 } from '@chronolog-ledger/ledger-program'
 import { escrow, lockEscrow, settleEscrow, signEscrowAgreement, type EscrowAgreement } from './escrow.js'
 import { buildIntent, keySigner, NO_DATUM, signIntent, type IntentPlan, type LedgerRef, type Signer } from './intent.js'
@@ -25,13 +25,16 @@ export const TEST_LEDGER: LedgerRef = { logId: sha256(utf8('test-log')), domainI
 
 /** A ledger in memory that runs the kernel directly, one transition at a time. */
 export class TestLedger {
-  readonly ref = TEST_LEDGER
+  readonly ref: LedgerRef
+  /** The ledgers whose objects this one accepts. */
+  sources: readonly ImportSource[] = []
   now = 1000n
   state: LedgerState
   programs: 'open' | 'genesis' = 'genesis'
   private count = 0
 
-  constructor(readonly signers: readonly Signer[], genesis: Omit<LedgerGenesis, 'logId' | 'domainId'> = {}) {
+  constructor(readonly signers: readonly Signer[], genesis: Omit<LedgerGenesis, 'logId' | 'domainId'> = {}, ref: LedgerRef = TEST_LEDGER) {
+    this.ref = ref
     this.state = new LedgerState(this.ref.logId, this.ref.domainId, { ...emptyState(), ...genesisState({ ...this.ref, ...genesis }) })
   }
   descriptor(issuer: Signer, name: string, more: Partial<ResourceDescriptor> = {}): ResourceDescriptor {
@@ -41,12 +44,12 @@ export class TestLedger {
       maxSupply: null, policyPredicateRef: null, metadataDigest: sha256(utf8(name)), ...more }
   }
   /** The context of one more fact, authored now. */
-  context(plan: Pick<IntentPlan, 'statements'> = {}, more: Partial<BatchContext> = {}): BatchContext {
+  context(plan: Pick<IntentPlan, 'statements' | 'imports'> = {}, more: Partial<BatchContext> = {}): BatchContext {
     return { effectiveTimeMs: this.now, factId: sha256(utf8('fact-' + ++this.count)), remainingStatementFuel: 10_000_000n,
       authority: { authorityCutMs: this.ref.authorityCutMs, keys: new Map(this.signers.map(s => [toHex(s.principalId), s.publicKey])),
-        programs: this.programs },
+        programs: this.programs, sources: this.sources },
       verifySignature: verifyMLDSA65Sync, effectId: slot => toHex(sha256(utf8(slot))),
-      statements: plan.statements as SignedStatement[] | undefined ?? [], ...more }
+      statements: plan.statements as SignedStatement[] | undefined ?? [], imports: plan.imports ?? [], ...more }
   }
   sign(plan: IntentPlan): TransitionIntent { return signIntent(buildIntent(this.ref, plan), this.signers) }
   /** Run a plan without keeping its result. */
@@ -59,6 +62,14 @@ export class TestLedger {
     if (!result.ok) throw new Error(result.code)
     this.state = result.state
     return result.outputs
+  }
+  /** An object of this ledger as another one may import it, its state attested by `committee` with the keys of `signers`. */
+  async export(object: ObjectRef, committee: CommitteeConfig, signers: readonly Signer[], more: Partial<ExecutionSignable> = {}): Promise<ObjectImport> {
+    const none = new Uint8Array(32), attestation: ExecutionSignable = { logId: this.ref.logId, domainId: this.ref.domainId, contractHash: none,
+      committeeConfigHash: committeeConfigHash(committee), executedThroughMs: this.now, executedInputFrontierHash: none, executionFrontierHash: none,
+      domainStateRoot: ledgerStateRoot(this.state), ...more }
+    const certificate = settlementQC(committee, 'execution', m => signers.find(s => equalBytes(s.principalId, m.principalId))?.sign(executionAttestationPreimage(attestation)))
+    return await proveObject(this.state, { attestation, certificate }, object.objectId)
   }
   balance(who: Signer, resource: { resourceId: Uint8Array }): bigint {
     return this.state.accounts.get(accountKey(who.principalId, resource.resourceId))?.balance ?? 0n

@@ -200,7 +200,7 @@ impl Machine<'_> {
             "ctxHasCap" => {
                 let id = self.run(&args[0])?;
                 let tag = self.run(&args[1])?;
-                let caps = self.ctx[18].items()?;
+                let caps = self.ctx[19].items()?;
                 self.charge(caps.len() as u64)?;
                 let pair = V::array(vec![id, tag]);
                 Ok(V::Bool(caps.contains(&pair)))

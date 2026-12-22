@@ -1,4 +1,4 @@
-import ChronologLedger.Capabilities
+import ChronologLedger.Accounts
 import ChronologLedger.CrlCodec
 import ChronologLedger.Imports
 
@@ -21,6 +21,8 @@ structure CheckedTx where
   /-- Objects of other ledgers, each under its `importId`. -/
   imports : List (Digest32 × ObjectImport)
   acts : List Act
+  /-- Balances before the transition. -/
+  accounts : Accounts
   /-- Roles the log's authority grants: `(principal, tag)`. -/
   caps : Table
 
@@ -74,6 +76,10 @@ def actView (a : Act) : Val := fields [
   ("holder", optVal .bytes a.holder), ("scope", .bytes a.scope.toUTF8), ("target", targetView a.target),
   ("targetObjectId", optVal .bytes a.targetObjectId)]
 
+def withdrawalView (t : CheckedTx) (w : Withdrawal) : Val := fields [
+  ("amount", amountBytes w.amount.val), ("balance", amountBytes (balanceOf t.accounts w.account)),
+  ("input", optVal .uint (owningInput t.loaded w.principalId)), ("owner", .bytes w.principalId), ("resourceId", .bytes w.resourceId)]
+
 /-- An object of another ledger, under the id of its import. -/
 def importView (x : Digest32 × ObjectImport) : Val :=
   let o := x.2.object
@@ -113,7 +119,8 @@ def predicateContext (t : CheckedTx) (target : PredicateTarget) (p : Program) (r
     inputs := t.loaded.inputs.map objectView, refInputs := t.loaded.refs.map objectView,
     outputs := (t.loaded.outputs.zip t.body.proposedOutputs).map fun (o, q) => outputView o q,
     resourceDeltas := t.body.resourceDeltas.map deltaView, signers := t.body.requiredSigners, caps := t.caps, imports := t.imports.map importView,
-    statements := t.statements.map statementView, acts := t.acts.map actView }
+    statements := t.statements.map statementView, acts := t.acts.map actView,
+    withdrawals := t.body.withdrawals.map (withdrawalView t) }
   require (checkContext p c = true) "bounds:exceeded"
   return c
 

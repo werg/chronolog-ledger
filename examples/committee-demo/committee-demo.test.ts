@@ -1,12 +1,12 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import {
-  decodeSettlementQC, encodeLedgerCbor, executionAttestationPreimage, principalId, signMLDSA65Sync, toCbor, toHex, U64_MAX,
+  committeeConfigHash, decodeSettlementQC, encodeLedgerCbor, executionAttestationPreimage, principalId, settlementQC, signMLDSA65Sync, toCbor, toHex, U64_MAX,
   validateCommitteeConfig, verifySettlementQC, type CommitteeConfig, type ExecutionSignable, type SettlementQC,
 } from '@chronolog-ledger/core'
 import { decodeCheckpointBundle, encodeCheckpointBundle } from '@chronolog-ledger/runtime'
 import { draftAgreement, fund, openPurchase, paidTo } from '../escrow-demo/escrow-demo.js'
 import {
-  asymmetric, committeeFinality, encodeQuorumCertificate, equalWeights, memberIdentities, roster, runCommitteeDemo,
+  asymmetric, committeeFinality, equalWeights, memberIdentities, roster, runCommitteeDemo,
   verifyAttestedState, type ExecutionEvidence,
 } from './committee-demo.js'
 
@@ -15,11 +15,11 @@ const raw = (value: unknown) => encodeLedgerCbor(toCbor(value))
 function qcBy(committee: CommitteeConfig, s: ExecutionSignable, indices: readonly number[], kind: SettlementQC['qcKind'] = 'execution') {
   const ids = memberIdentities(committee.members.length)
   const chosen = new Set(indices.map(i => principalId(committee.members[i]!.pubKey).join()))
-  return encodeQuorumCertificate(committee, kind, id => {
+  return raw(settlementQC(committee, kind, ({ principalId: id }) => {
     if (!chosen.has(id.join())) return undefined
     const m = ids.find(x => principalId(x.publicKey).join() === id.join())!
     return signMLDSA65Sync(m.signingSeed, executionAttestationPreimage(s))
-  })
+  }))
 }
 
 describe('a committee as the ledger domain\'s finality signers', () => {
@@ -31,7 +31,7 @@ describe('a committee as the ledger domain\'s finality signers', () => {
     expect([...policy.keys].sort()).toEqual(run.members.map(m => m.publicKeyHex).sort())
     // The document domain stays final by the owners' anchors
     expect(run.world.alice.session.finality('collab').policy?.keys).toHaveLength(2)
-    const signables = run.views.map(v => v && raw(v.signable))
+    const signables = run.views.map(v => v && raw(v.attestation))
     for (const s of signables) expect(s).toEqual(signables[0])
     expect(run.carol).toMatchObject({ ok: true, signedWeight: 3n, totalWeight: 4n })
     expect(decodeSettlementQC(run.evidence.qc).signatures).toHaveLength(3)
@@ -122,7 +122,7 @@ describe('the weighted settlement QC is offline evidence', () => {
     // Three equal weights summing to exactly U64_MAX: two of them are exactly two thirds, not more
     const third = U64_MAX / 3n
     const committee = roster([third, third, third])
-    const s = { ...run.evidence.signable, committeeConfigHash: decodeSettlementQC(encodeQuorumCertificate(committee, 'execution', () => undefined)).committeeConfigHash }
+    const s = { ...run.evidence.signable, committeeConfigHash: committeeConfigHash(committee) }
     const ctx = { logId: s.logId, domainId: s.domainId, contractHash: s.contractHash, throughMs: s.executedThroughMs }
     expect(verifySettlementQC(s, decodeSettlementQC(qcBy(committee, s, [0, 2])), committee, ctx)).toEqual({ ok: false, code: 'qc:insufficient_weight' })
     expect(verifySettlementQC(s, decodeSettlementQC(qcBy(committee, s, [0, 1, 2])), committee, ctx)).toMatchObject({ ok: true, totalWeight: U64_MAX })

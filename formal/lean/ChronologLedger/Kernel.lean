@@ -457,9 +457,9 @@ inductive Outcome where
   | accepted (a : Accepted)
   | rejected (code : String) (stage fuel : Nat)
 
-def checkedView (c : BatchContext) (b : IntentBody) (p : Prepared) (statements : List (Digest32 × StatementCore))
+def checkedView (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (statements : List (Digest32 × StatementCore))
     (a : Authorized) : CheckedTx :=
-  ⟨b, p.id, c.effectiveTimeMs, a.loaded, statements, a.imports, a.authority.acts, c.caps⟩
+  ⟨b, p.id, c.effectiveTimeMs, a.loaded, statements, a.imports, a.authority.acts, s.accounts, c.caps⟩
 
 /-- The pure six-stage transition. A refused one writes nothing. -/
 def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Outcome :=
@@ -477,7 +477,7 @@ def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Ou
           let required := requiredPredicates b a.loaded.inputs k
           match checkRedeemers required b.redeemersByTarget with
           | .error e => .rejected e 5 0
-          | .ok () => match runPredicates (checkedView c b p statements a) k (required.zip b.redeemersByTarget) with
+          | .ok () => match runPredicates (checkedView c s b p statements a) k (required.zip b.redeemersByTarget) with
             | (n, .error e) => .rejected e 5 n
             | (n, .ok effects) => .accepted ⟨commit c s b p a balance accounts grants effects, n, p, statements, a, balance, accounts, grants, effects⟩
 

@@ -18,6 +18,8 @@ open ChronologLedger
 #print axioms signers_signed
 #print axioms owners_authorize
 #print axioms withdrawals_authorize
+#print axioms guarded_accepts
+#print axioms object_draw_uncharged
 #print axioms accounts_exact
 #print axioms balance_falls_by_leave
 #print axioms withdrawals_covered

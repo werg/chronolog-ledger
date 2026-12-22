@@ -153,7 +153,7 @@ impl<'a> Ty<'a> {
 }
 
 // Order is the tuple from encodeTransitionContext, including imports before signers.
-fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 18] {
+fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 19] {
     let unit = Record(vec![("_unit", Bool)].into());
     let owner = Variant(
         vec![
@@ -280,6 +280,16 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 18] {
         ]
         .into(),
     );
+    let withdrawal = Record(
+        vec![
+            ("amount", U256),
+            ("balance", U256),
+            ("input", U64.option()),
+            ("owner", Bytes32),
+            ("resourceId", Bytes32),
+        ]
+        .into(),
+    );
     [
         target,
         redeemer,
@@ -298,6 +308,7 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 18] {
         import.vector(8),
         statement.vector(16),
         act.vector(16),
+        withdrawal.vector(32),
         Bytes32.vector(16),
     ]
 }
@@ -316,7 +327,7 @@ struct Checker<'a> {
     stream: core::slice::Iter<'a, V>,
     nodes: usize,
     env: Vec<Ty<'a>>,
-    context: [Ty<'a>; 18],
+    context: [Ty<'a>; 19],
 }
 
 impl<'a> Checker<'a> {
@@ -538,7 +549,8 @@ impl<'a> Checker<'a> {
                     "ctxImports" => 14,
                     "ctxStatements" => 15,
                     "ctxActs" => 16,
-                    "ctxSigners" => 17,
+                    "ctxWithdrawals" => 17,
+                    "ctxSigners" => 18,
                     _ => return Err(TYPE),
                 };
                 self.context[index].clone()
@@ -589,11 +601,11 @@ pub fn check_program<'a>(program: &'a V, ctx: &V) -> Result<Node<'a>> {
     let root = checker.read(1, 0)?;
     ensure(root.ty == Outcome && checker.stream.next().is_none())?;
     let xs = ctx.items()?;
-    ensure(xs.len() == 19 && ctx.encode().len() <= 65536)?;
+    ensure(xs.len() == 20 && ctx.encode().len() <= 65536)?;
     for (t, x) in checker.context.iter().zip(xs) {
         t.validate(x)?;
     }
-    let caps = xs[18].items()?;
+    let caps = xs[19].items()?;
     ensure(caps.len() <= 256)?;
     for pair in caps {
         let [id, tag] = pair.items()? else {

@@ -99,6 +99,23 @@ export function verifySettlementQC(s: SettlementSignable, qc: SettlementQC, comm
   return { ok: true, signedWeight, totalWeight, indices }
 }
 
+/** A certificate of the members `sign` answers for, one ML-DSA-65 signature per bit of the bitmap over `committee.members`. */
+export function settlementQC(committee: CommitteeConfig, qcKind: SettlementQC['qcKind'],
+    sign: (member: CommitteeConfig['members'][number]) => Uint8Array | undefined): SettlementQC {
+  const signerBitmap = new Uint8Array(Math.ceil(committee.members.length / 8)), signatures: Uint8Array[] = []
+  committee.members.forEach((m, i) => {
+    const signature = sign(m)
+    if (!signature) return
+    signerBitmap[i >> 3]! |= 1 << (i & 7)
+    signatures.push(fixedBytes(signature, 3309))
+  })
+  return { format: 'chronolog-settlement-qc/v1', qcKind, committeeConfigHash: committeeConfigHash(committee), signerBitmap, signatures }
+}
+/** A committee of `members`, in the order certificates index them. */
+export const committeeOf = (members: readonly { readonly publicKey: Uint8Array; readonly weight?: bigint }[]): CommitteeConfig => ({
+  members: members.map(m => ({ pubKey: m.publicKey, principalId: principalId(m.publicKey), weight: m.weight ?? 1n }))
+    .sort((a, b) => compareBytes(a.principalId, b.principalId)) })
+
 type Claim = ClosedVerifiedClaim | VerifiedClaim
 const encoded = (v: unknown) => encodeLedgerCbor(toCbor(v))
 const same = (a: unknown, b: unknown) => equalBytes(encoded(a), encoded(b))

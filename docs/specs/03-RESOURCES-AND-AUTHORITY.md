@@ -62,7 +62,7 @@ interface ResourceDescriptor {
   issuerPrincipalId: Bytes32
   salt: Bytes32
   displayDecimals: number            // display only; 0 for a non-fungible resource
-  supplyPolicy: 'fixed' | 'capability-controlled' | 'capped'
+  supplyPolicy: 'fixed' | 'capability-controlled' | 'capped' | 'predicate-controlled'   // the last: policyPredicateRef alone decides mints and burns, without a capability
   maxSupply: U256 | null             // set exactly when 'capped'; bounds what circulates
   policyPredicateRef: CasRef | null  // a predicate that judges every mint and burn
   metadataDigest: Bytes32
@@ -104,21 +104,26 @@ The ledger is one pinned program on a Chronolog page log: the bundled kernel, bo
 | `units` | `resourceId \|\| unit` | `UnitMarker { mintTxId }` |
 | `grants` | capability `objectId` | `GrantRecord` (§1.5) |
 | `programs` | program digest | the canonical CRL program |
-| `consumed-exports` | `exportId` | `ExportMarker { consumedTxId, consumedAtMs, sourceLogId, sourceDomainId }` |
+| `imports` | `importId` | `ImportMarker { txId, atMs, sourceLogId, sourceDomainId }`: an object of another ledger, used up (Spec 06 §1.4) |
 | `requests` | `requestKey` (§2.1) | `{ txId, outcomeDigest }` |
 | `receipts` | `txId` | `{ txId, outcomeDigest }` |
 | `intentions` | effect id | `{ id, topic, payload }` |
 
 The genesis (`genesisState`) fills them under the same rules as a transition: objects at version 0, value counted into supply, capabilities as roots, only programs it holds (`object:invalid_genesis` otherwise). After that only `objects` and `accounts` ever lose an entry. The ledger counts no heights: a transition's position is its fact's place in authored order, `(authorTimeMs, factId)`, and the time the kernel compares with every bound is the fact's author time (`effectiveTimeMs`).
 
-**Accounts.** An account is what one principal has of one fungible resource outside objects. There is nothing to open: it exists while it holds something. Objects and accounts are two places for the same value, under one conservation check (§2.3).
+**Accounts.** An account is what one principal, or one object guarded by a predicate, has of one fungible resource outside objects. There is nothing to open: it exists while it holds something. Objects and accounts are two places for the same value, under one conservation check (§2.3).
 
-* **Out:** the intent lists `withdrawals`, at most one for each account. The owner signs, or a `withdraw` use of a `SpendCap` covers it and is charged exactly the amount (§1.5). The balance from before the transition must cover it (`account:insufficient`), so nothing can be spent that the same transition pays in.
+* **Out:** the intent lists `withdrawals`, at most one for each account. The owner signs, or is an object consumed here, or a `withdraw` use of a `SpendCap` covers it and is charged exactly the amount (§1.5). The balance from before the transition must cover it (`account:insufficient`), so nothing can be spent that the same transition pays in.
 * **In:** an output with identity `account` adds its amounts to its owner's accounts and leaves no object. It is otherwise an output like any other: conserved, allocated, bound by a `SpendCap`'s recipients. Predicates see it as a fresh output owned by a principal, so a module written for objects pays into accounts unchanged.
 * **No conflicts:** a withdrawal names no version. Two payments signed at the same time from one account both apply if the balance covers both.
 * **Reading:** the keys of one principal are one range of the tree, and one path proves one balance.
 
-Predicates do not see withdrawals, and only principals have accounts. A predicate that must bound what leaves accounts, or a vault with a balance of its own, needs an addition to the context (Spec 04).
+**Accounts of objects.** An object's accounts are those of the principal `objectPrincipal(objectId)`, a hash no key has (Spec 00 §2.2).
+
+* **In:** anyone pays in as into any account. The object is not touched, so payments neither conflict with each other nor void an approval of a transition that consumes it.
+* **Out:** a withdrawal needs the object among the consumed inputs, guarded by a predicate, and nothing else: no signature, no capability. The predicate then runs in any case and sees every withdrawal (`CtxWithdrawals`, Spec 04 §2.4). It must bound them: an object's account is only as safe as its predicate makes it. A module that does not look at withdrawals and accepts, say, anyone after a deadline, gives the account away.
+* **Going on:** a successor keeps the object's id and so its accounts. What is left when an object ends without a successor, and what is paid in afterwards, nobody can take out again.
+* An object owned by a principal has no accounts of its own. An object sent to an `objectPrincipal` is lost, for nobody signs for it.
 
 **One commitment.** The 32 bytes of the tables root (`ledgerStateRoot`) are the `domainStateRoot` wherever a ledger state is named. Chronolog's checkpoint commits to the topic JSON, the JSON to the tables root, and the root to every entry. The kernel uses the tables through one interface with two backings, the `chronolog:prolly` builtin in the reducer and Chronolog's prolly in Node, which give identical roots.
 
@@ -209,13 +214,13 @@ interface GrantRecord {               // table `grants`, by the capability's obj
 **Use.** Each use is named, in `capabilityUses` or as a delta's `authorizingCapRef`; the kernel never searches for a capability. Each is checked in this order:
 
 1. The object is an input or a read-only reference of the transition and carries a capability (`capability:not_found`).
-2. The capability covers the use: grantor, resource and recipients, or target and kind (`capability:scope_violation`). A `spend` or `withdraw` use for something that needs none is refused (`capability:unneeded_use`).
+2. The capability covers the use: grantor, resource and recipients, or target and kind (`capability:scope_violation`). A `spend` or `withdraw` use for something that needs none, such as a withdrawal from the account of an object consumed here, is refused (`capability:unneeded_use`).
 3. It is held: its owner signs, or it is guarded by a predicate and consumed here, so that the predicate decides (`capability:not_held`).
 4. Its time bounds and authority cut hold (`capability:expired`, `capability:stale_authority`).
 5. Neither it nor an ancestor is revoked (`capability:revoked`).
 6. The amount is above zero (`capability:zero_amount`).
 
-A unit counts as 1. A `spend` use counts all the input holds of the resource, change that returns to the grantor included; a `withdraw` use counts exactly the withdrawal. A limit per period or transaction therefore belongs on an account. An input or withdrawal whose owner does not sign and which is not covered in full is refused (`auth:missing_owner_signature`).
+A unit counts as 1. A `spend` use counts all the input holds of the resource, change that returns to the grantor included; a `withdraw` use counts exactly the withdrawal. A limit per period or transaction therefore belongs on an account. An input or withdrawal whose owner does not sign, nor is an object consumed here (§1.3), and which is not covered in full is refused (`auth:missing_owner_signature`).
 
 **Limits.** The uses of a transition are summed per record before any limit is checked, so splitting a use evades nothing. Each counts against the capability **and every ancestor**: an ancestor's limits bound everything below it, whatever its children say. With `n` the sum for a record, `n ≤ perTx`, `used + n ≤ total` and `usedInPeriod + n ≤ period.amount` must hold (`capability:quantitative_exceeded`). `used` counts only against a `total`, and `usedInPeriod` only against a `period`, so nobody can fill a counter that bounds nothing.
 
@@ -255,7 +260,7 @@ Each required signer signs the 32 bytes of `sigPayload`. The signers are part of
 ```ts
 type ReadOnlyRef =
   | { kind: 'object'; objectRef: ObjectRef }
-  | { kind: 'certified-export'; certifiedExportId: Bytes32 }      // Spec 06
+  | { kind: 'import'; importId: Bytes32 }                          // Spec 06 §1.4
   | { kind: 'statement'; digest: Bytes32 }                        // below
 
 type PredicateTarget = { kind: 'input' | 'output' | 'resourceDelta'; index: number }
@@ -304,7 +309,7 @@ interface TransitionIntent { body: IntentBody; signatures: Uint8Array[] }   // o
 | Per transition | At most | Per transition | At most |
 | :--- | ---: | :--- | ---: |
 | inputs, withdrawals, references, outputs | 32 each | acts (`ActCap` uses) | 16 |
-| signers, deltas, statements | 16 each | certified exports, definitions | 8 each |
+| signers, deltas, statements | 16 each | imports, definitions | 8 each |
 | capability uses, revocations | 32 each | programs | 4 |
 
 **Output references.** A datum map `{ kind: 'outputOrdinal', index }` names another output of the same intent. After `txId` it becomes `{ kind: 'existing', objectRef }` (`materializeOutputs`); any other shape, an index out of range, or an output paid into an account is refused (`intent:malformed_inputs`).
@@ -351,7 +356,7 @@ Stage 1  Syntax
   1c  validFromMs <= effectiveTimeMs <= validUntilMs                   bounds:invalid_window
   1d  counts, datum sizes, Σ fuelLimit <= maxFuel <= the binding's     bounds:exceeded
   1e  a signer or an input; signers, inputs, revocations sorted and
-      unique; one signature per signer; no statement named twice       intent:malformed_inputs
+      unique; one signature per signer; no statement or import twice  intent:malformed_inputs
   1f  withdrawals sorted, unique, above zero; a payment into an
       account has a principal, amounts, no datum, no capability         account:malformed
   1g  each output: shared domain, capability shape, a capability
@@ -366,7 +371,10 @@ Stage 2  Signatures
                                                                        statement:future_authority | statement:malformed
 Stage 3  Reads and authority
   3a  inputs are unconsumed and live at their version                  object:already_consumed | object:not_found
-  3b  references are live, not also inputs, not repeated; exports      intent:malformed_inputs | object:not_found | export:*
+  3b  references are live, not also inputs, not repeated               intent:malformed_inputs | object:not_found
+      each named import, in order: the one carried, unused, its
+      source named, its state certified, the object in that state      import:mismatch | import:already_used |
+                                                                       import:unknown_source | qc:* | import:not_in_state
   3c  no input is immutable                                            object:immutable_consumed
   3d  outputs: version, id not in use                                  object:invalid_version | object:already_exists
   3e  new programs                                                     predicate:programs_closed | predicate:invalid_program
@@ -384,14 +392,14 @@ Stage 5  Predicates
       verdict                predicate:bad_datum | predicate:bad_redeemer | bounds:exceeded |
                              predicate:fuel_exhausted | predicate:rejected(<code>)
 Stage 6  Commit: inputs move from objects to consumed; balances, outputs, programs, definitions, supply, units, grants,
-         intentions, single-use exports, the receipt and the request are written.
+         intentions, used imports, the receipt and the request are written.
 ```
 
 * Every predicate of a transition sees the same immutable context. There are no calls, no callbacks and no writes, so there is no reentrancy.
 * A code from a predicate is `predicate:rejected(n)`; the module's kit names it.
 * Anything thrown that is not a rejection is a host fault. It escapes the kernel and is never recorded as a refusal.
 * `fuelUsed` is the statement fuel of the predicates run, on refusal too. Chronolog meters the fact's own fuel.
-* **Certified exports** are not admitted on a page log yet: the reducer supplies no policy or verifier, so an export reference is refused (`export:invalid_ref`). With both, 3b admits it through `verifyCertifiedExport`, and 5b requires its coverage to be a final cut of an `authored-order` domain.
+* **Imports** are objects of other ledgers, believed on the word of the committee the binding's config names for each ([Spec 06 §1.4](06-COMPOSITION-AND-MINIMAL-CORE.md)). An import authorizes nothing by itself: predicates give it meaning.
 
 ---
 
@@ -492,7 +500,7 @@ interface MigrationDirective {
   toGenesisHash: Bytes32;                     // Must match fork origin committing cutoffFrontier & the carried state below
   carriedState: {
     tablesRoot: Bytes32;                      // Ledger tables root at cutoffFrontier (§1.3): live objects including open
-                                              // escrows & capabilities, consumed markers, consumed exports, definitions, supply
+                                              // escrows & capabilities, consumed markers, used imports, definitions, supply
   };
   effectiveAtAuthorityCutMs: U64;
   authoritySignatures: Array<{ principalId: Bytes32; mldsa65Sig: Bytes }>;
@@ -501,7 +509,7 @@ interface MigrationDirective {
 
 **Continuity Invariant:** A `RedemptionAuthority` accepts `MigrationDirective` ONLY if:
 1. `toGenesisHash` initializes `toDomainId`'s genesis ledger topic state with `carriedState.tablesRoot`, equal to `cutoffFrontier`'s `domainStateRoot`, and with the parent topic state's effect intentions not yet released at `cutoffFrontier` (the topic JSON, §1.3; no separate digest is defined);
-2. No redemption, `exportId` or `(objectId, version)` already in the `consumed-exports` or `consumed` table under `carriedState.tablesRoot` can be honored again on `toLogId`;
+2. No redemption, `importId` or `(objectId, version)` already in the `imports` or `consumed` table under `carriedState.tablesRoot` can be honored again on `toLogId`;
 3. Open escrows and unreleased effects at `cutoffFrontier` remain live and enforceable on `toLogId`;
 4. Recognition of any transition on `fromLogId` strictly after `cutoffFrontier` is permanently terminated.
 
@@ -592,11 +600,12 @@ Lean 4.36, no Mathlib. The model is the kernel's five stages with the TypeScript
 | T2, distributed: two quorums share an honest signer | `weighted_quorum_intersection`, `weighted_quorum_honest` (`WeightedQuorum.lean`); the protocol in TLA+ | proved; model-checked |
 | T3.1, every required signer signed, under a key not revoked | `signers_signed` (`Authorization.lean`) | proved |
 | T3.1, the owner of each owned input signs, or let every resource in it go through a `SpendCap` they granted | `owners_authorize` (`Authorization.lean`) | proved |
-| T3.1, the owner of each account withdrawn from signs, or a `SpendCap` they granted covers exactly that withdrawal | `withdrawals_authorize` (`Authorization.lean`) | proved |
+| T3.1, the owner of each account withdrawn from signs, or is a consumed object whose predicate accepted, or a `SpendCap` they granted covers exactly that withdrawal | `withdrawals_authorize` (`Authorization.lean`) | proved |
+| What a consumed object gives up is charged to nobody's capability | `object_draw_uncharged` (`Authorization.lean`) | proved |
 | T3.1, a balance falls only through such a withdrawal | `balance_falls_by_leave` (`Authorization.lean`) | proved |
 | A withdrawal is covered by the balance from before the transition, whatever the transition pays in | `withdrawals_covered` (`Authorization.lean`) | proved |
 | A balance changes by exactly what is withdrawn from it and paid into it; no other account changes | `accounts_exact` (`Authorization.lean`) | proved |
-| T3.1, every required predicate accepted | `runPredicates_ok` (`Settlement.lean`) | proved |
+| T3.1, every required predicate accepted; a guarded input is consumed only if its own did | `runPredicates_ok`, `guarded_accepts` (`Settlement.lean`) | proved |
 | T3.2, a delegated capability permits nothing its parent does not; a successor carries its capability unchanged | `delegation_narrows`, `successor_unchanged` (`GrantHistory.lean`) | proved |
 | T3.3, use over a run is within `total`, and within a period's amount in each period, descendants included | `total_never_exceeded`, `period_never_exceeded` (`GrantHistory.lean`) | proved |
 | T3.3, what is withdrawn from accounts under a capability is within both, too | `withdrawals_within_limits` (`Authorization.lean`) | proved |

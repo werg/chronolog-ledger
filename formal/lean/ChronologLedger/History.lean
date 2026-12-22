@@ -24,7 +24,7 @@ structure Stages (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a
   settleOk : settleStage c s tx.body a.authorized = .ok (a.balance, a.accounts, a.grants)
   redeemersOk : checkRedeemers (requiredPredicates tx.body a.authorized.loaded.inputs (knownTo s tx.body a.authorized.published))
     tx.body.redeemersByTarget = .ok ()
-  runOk : runPredicates (checkedView c tx.body a.prepared a.statements a.authorized) (knownTo s tx.body a.authorized.published)
+  runOk : runPredicates (checkedView c s tx.body a.prepared a.statements a.authorized) (knownTo s tx.body a.authorized.published)
     ((requiredPredicates tx.body a.authorized.loaded.inputs (knownTo s tx.body a.authorized.published)).zip
       tx.body.redeemersByTarget) = (a.fuel, .ok a.effects)
   nextIs : a.next = commit c s tx.body a.prepared a.authorized a.balance a.accounts a.grants a.effects

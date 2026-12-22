@@ -371,12 +371,14 @@ structure Contextual (t : CheckedTx) (place : PredicateTarget) (arg : ByteArray)
   now : ctx.effectiveTimeMs = t.effectiveTimeMs
   signers : ctx.signers = t.body.requiredSigners
   outputs : ctx.outputs = (t.loaded.outputs.zip t.body.proposedOutputs).map fun (o, q) => outputView o q
+  /-- A predicate sees every withdrawal, what the account held before, and which input it belongs to. -/
+  withdrawals : ctx.withdrawals = t.body.withdrawals.map (withdrawalView t)
 
 theorem predicateContext_ok {t : CheckedTx} {target : PredicateTarget} {p : Program} {ref : Digest32} {redeemer : ByteArray}
     {ctx : TransitionContext} (h : predicateContext t target p ref redeemer = .ok ctx) : Contextual t target redeemer ctx := by
   simp only [predicateContext, bind_ok, require_ok, pure_ok, Except.ok.injEq] at h
   obtain ⟨raw, hraw, d, hd, r, hr, _, _, _, _, rfl⟩ := h
-  exact ⟨rfl, ⟨raw, hraw, typedDatum_ok hd⟩, typedDatum_ok hr, rfl, rfl, rfl⟩
+  exact ⟨rfl, ⟨raw, hraw, typedDatum_ok hd⟩, typedDatum_ok hr, rfl, rfl, rfl, rfl⟩
 
 /-- An accepted predicate ran to `accept` on the context of its target. -/
 theorem runPredicate_ok {t : CheckedTx} {k : Known} {target : PredicateTarget} {ref : Digest32} {r : TargetedRedeemer} {p : Program}
@@ -411,22 +413,8 @@ theorem escrow_settles {c : BatchContext} {s : LedgerState} {tx : TransitionInte
       (∃ r ∈ tx.body.redeemersByTarget, r.target = .input i ∧ decodeLedgerCbor r.redeemer = .ok redeemer) ∧
       EscrowSettled c.effectiveTimeMs tx.body.requiredSigners d redeemer
         (SettledTo tx.body a.authorized.loaded.outputs i d) := by
-  have st := accepted_stages h
-  have targets := st.redeemersOk
-  simp only [checkRedeemers, bind_ok, require_ok] at targets
-  obtain ⟨_, _, targets⟩ := targets
-  -- the predicate of input i, and the redeemer at its place
-  have required : (PredicateTarget.input i, ref) ∈ requiredPredicates tx.body a.authorized.loaded.inputs
-      (knownTo s tx.body a.authorized.published) := by
-    simp only [requiredPredicates, List.mem_append, List.mem_filterMap]
-    exact .inl (.inl ⟨(o, i), List.mk_mem_zipIdx_iff_getElem?.mpr ho, by simp [guard]⟩)
-  obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp required
-  have at_ : (tx.body.redeemersByTarget.map (·.target))[j]? = some (.input i) := by
-    rw [targets, List.getElem?_map, hj]; rfl
-  rw [List.getElem?_map, Option.map_eq_some_iff] at at_
-  obtain ⟨r, hr, target⟩ := at_
-  have ran := (runPredicates_ok st.runOk).2 ((.input i, ref), r)
-    (List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨hj, hr⟩))
+  obtain ⟨_, ref', guard', r, hr, target, ran⟩ := guarded_accepts h ho (by simp [guard])
+  obtain rfl : ref' = ref := by simpa [guard] using guard'.symm
   obtain ⟨ctx, e, hctx, he, run⟩ := runPredicate_ok known ran
   have view := predicateContext_ok hctx
   obtain ⟨raw, hraw, hd⟩ := view.datum
@@ -437,7 +425,7 @@ theorem escrow_settles {c : BatchContext} {s : LedgerState} {tx : TransitionInte
   obtain ⟨τ, res⟩ := program_res he run
   have settled := escrow_accepts view.target view.outputs res
   rw [view.now, view.signers] at settled
-  refine ⟨ctx.targetDatumVal, ctx.redeemerVal, hd, ⟨r, List.mem_of_getElem? hr, target, view.redeemer⟩, ?_⟩
+  refine ⟨ctx.targetDatumVal, ctx.redeemerVal, hd, ⟨r, hr, target, view.redeemer⟩, ?_⟩
   have outs : ∀ role, ((∃ x ∈ a.authorized.loaded.outputs.zip tx.body.proposedOutputs, x.2.allocatedTo = some i) ∧
       ∀ x ∈ a.authorized.loaded.outputs.zip tx.body.proposedOutputs, x.2.allocatedTo = some i →
         PaidTo ctx.targetDatumVal role x.1) → SettledTo tx.body a.authorized.loaded.outputs i ctx.targetDatumVal role := by

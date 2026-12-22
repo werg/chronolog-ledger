@@ -183,6 +183,12 @@ def resourceId (logId : Digest32) (domainId : String) (issuer salt : Digest32) :
 def freshObjectId (tx : Digest32) (index : Nat) : Digest32 :=
   prefixedHash "chronolog-ledger/obj/v1" (tx ++ uint32be index)
 
+/-- The id under which a predicate-guarded object has accounts (`objectPrincipal`): the hash of the CBOR
+    map from the tag to the object's id. A predicate can compute it, and since no other preimage of an
+    id starts with a map, it is never a key's principal id. -/
+def objectPrincipal (objectId : Digest32) : Digest32 :=
+  sha256 (⟨#[0xa1, 0x78, 36]⟩ ++ "chronolog-ledger/object-principal/v1".toUTF8 ++ ⟨#[0x58, 32]⟩ ++ objectId)
+
 def exportPayloadDigest := prefixedCbor "chronolog-ledger/export-payload/v1"
 def exportId := prefixedCbor "chronolog-ledger/export-core/v1"
 def settlementCommitPreimage := prefixedCbor "chronolog-ledger/qc-commit/v2"

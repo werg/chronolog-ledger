@@ -1,5 +1,5 @@
 import {
-  expectTag, fixedBytes, type ObjectRef, type ResourceEntry, type VersionedObject,
+  expectTag, fixedBytes, objectPrincipal, type ObjectRef, type ResourceEntry, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { Bytes32Ty, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
 import { guardedBy, readTerms, wire, type Guarding } from './codec.js'
@@ -26,6 +26,13 @@ const entry = (p: { resourceId: Uint8Array; amount: bigint }): ResourceEntry => 
 const owner = (principalId: Uint8Array) => ({ kind: 'ownedByPrincipal' as const, principalId })
 /** An output that adds to an account. Any module can settle into one by it: `{ ...output, toAccount: true }`. */
 export const credit = (to: Uint8Array, ...resources: ResourceEntry[]): NewOutput => ({ ownership: owner(to), resources, toAccount: true })
+
+/**
+ * Whose accounts those of a guarded object are: pay it by `{ to: accountOf(object) }`, without
+ * touching the object. Only a transition that consumes the object takes money out, if its predicate
+ * lets it. A successor keeps them. When the object ends without one, what is left stays there for good.
+ */
+export const accountOf = (object: Pick<ObjectRef, 'objectId'>) => objectPrincipal(object.objectId)
 
 function take(p: Omit<Payment, 'to'>, output: NewOutput): IntentPlan {
   const a = p.allowance
