@@ -19,7 +19,7 @@ beforeAll(async () => {
     page = await import(/* @vite-ignore */ join(dir, 'ledger.mjs')) as typeof Client
     extension = (await import(/* @vite-ignore */ join(dir, 'worker-extensions.mjs')) as { default: typeof extension }).default
   } finally { await rm(dir, { recursive: true }) }
-})
+}, 120_000) // building the two files takes over 10 s on a busy machine
 const closing: (() => unknown)[] = []
 afterEach(async () => { for (const close of closing.splice(0).reverse()) await close() })
 
