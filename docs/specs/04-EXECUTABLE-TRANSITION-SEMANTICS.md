@@ -125,7 +125,7 @@ maxSerializedSize(Vec(T, maxLen)) = 5 + maxLen * maxSerializedSize(T)
 | `MAX_ENCODED_CONTEXT_BYTES` | `65,536` (64 KiB) | `encodeTransitionContext` in both engines; Spec 03 Stage 5b (`bounds:exceeded`) | Hard cap on the serialized `TransitionContext`. |
 | `MAX_SCRATCH_BYTES` | `1,048,576` (1 MiB) | `checkProgram` (`staticMaxScratchBytes`) | Keeps evaluation scratch inside the interpreter's fixed 2.75 MiB arena (module memory capped at 4 MiB). |
 | `MAX_ENCODED_PROGRAM_BYTES` | `32,768` (32 KiB) | `checkProgram` (TS), `check_program` (WASM), the Lean parity oracle's wire reader | Untaken branches cost no scratch but still occupy the arena as request bytes and decoded tree. Without this bound, a checked 2.7 MB program with 320 untaken literal branches was accepted by Lean and TypeScript and exhausted the WASM arena. |
-| Arena exhaustion | refusal `resource:arena_exhausted`, charged the whole fuel limit | `CrlWasmInterpreter` (`arena_status` export); `crlViaInvokeJson` (an `unreachable` trap from `chronolog:wasm`) | The allocator is a pure function of the request bytes, so exhaustion is deterministic under the pinned module and is never a `HostFaultError`. In the kernel it is a `predicate:fuel_exhausted` refusal. Measured worst case for checked programs on a 64 KiB context: 44.5 % of the 2.75 MiB arena (`conformance/crl-arena.test.ts`); this is measured, not proved. |
+| Arena exhaustion | refusal `resource:arena_exhausted`, charged the whole fuel limit | `CrlWasmInterpreter` (`arena_status` export); `crlViaInvokeJson` (an `unreachable` trap from `chronolog:wasm`) | The allocator is a pure function of the request bytes, so exhaustion is deterministic under the pinned module and is never a `HostFaultError`. In the kernel it is a `predicate:fuel_exhausted` refusal. Measured worst case for checked programs on a 64 KiB context: 45.8 % of the 2.75 MiB arena (`conformance/crl-arena.test.ts`); this is measured, not proved. |
 | `MAX_AST_NODES` | `4,096` | `checkProgram` | Bounds AST size and `nanoda-lean4.wasm` export size. |
 | `MAX_AST_DEPTH` | `64` | `checkProgram` | Guarantees bounded stack depth in `crl-interpreter.wasm`. |
 | `MAX_FOLD_NESTING` | `3` | `checkProgram` | Prevents super-polynomial abstract step blowup. |
@@ -398,7 +398,8 @@ def stepCostExpr (ctx : TransitionContext) (env : List Val) : Expr → Nat
   | .var _ | .noneOf _ | .emptyVec _ _ | .accept | .reject _
   | .ctxTarget | .ctxRedeemer | .ctxInputs | .ctxRefInputs | .ctxOutputs
   | .ctxResourceDeltas | .ctxSigners | .ctxEffectiveTimeMs | .ctxAuthorityCutMs
-  | .ctxLogId | .ctxDomainIdHash | .ctxTxId | .ctxPlanId | .ctxCertifiedExports => 1
+  | .ctxLogId | .ctxDomainIdHash | .ctxTxId | .ctxPlanId | .ctxCertifiedExports
+  | .ctxStatements | .ctxActs | .ctxWithdrawals => 1
   | .letBind e1 body =>
       let c1 := stepCostExpr ctx env e1
       match evalExpr ctx env e1 with
