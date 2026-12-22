@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./page": "./src/ledger-session.ts"
+    "./page": "./src/ledger-session.ts",
+    "./topics": "./src/topics.ts"
   },
   "dependencies": {
     "@chronolog-ledger/core": "workspace:*",

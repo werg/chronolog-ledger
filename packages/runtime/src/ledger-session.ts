@@ -27,6 +27,7 @@ import {
   type EffectIntention,
   type LedgerGenesis, type LedgerProgramConfig, type LedgerStateJson, type TransitionPayload,
 } from '@chronolog-ledger/ledger-program'
+import { LEDGER_DOMAIN } from './topics.js'
 import { CRL_INTERPRETER_REF } from './wasm-interpreter.js'
 
 /** The ledger domain's `factFuel`: room for the largest transition with its predicates in wasm. CRL statement fuel (the binding's `maxFuel`) binds first. */
@@ -43,20 +44,13 @@ export const LEDGER_BUILTINS: Readonly<Record<string, string>> = Object.freeze(O
     return [name, version]
   })))
 
+export { LEDGER_DOMAIN, ledgerPageTopics } from './topics.js'
+
 /** Content every replica's CAS must hold before it folds the ledger domain (`loadLedgerContent` in Node; a page ships it). */
 export interface LedgerContent {
   readonly program: Uint8Array
   readonly interpreter: Uint8Array
 }
-
-/** The ledger's domain when none is named. */
-export const LEDGER_DOMAIN = 'ledger'
-
-/**
- * The ledger's topics as a page declares them in its `domain.mjs`: a domain of their own, bound by the
- * ledger itself once the log exists (its genesis names the log, so the page cannot bind them).
- */
-export const ledgerPageTopics = (domain = LEDGER_DOMAIN) => ({ ledger: { module: null, domain }, effects: { module: null, domain } })
 
 /** The registry name of the CRL interpreter, and the byte ABI it implements. */
 export const CRL_REGISTRY_NAME = 'crl'

@@ -151,6 +151,27 @@ importers:
         specifier: 0.28.2
         version: 0.28.2
 
+  packages/page:
+    dependencies:
+      '@chronolog-ledger/core':
+        specifier: workspace:*
+        version: link:../core
+      '@chronolog-ledger/kit':
+        specifier: workspace:*
+        version: link:../kit
+      '@chronolog-ledger/ledger-program':
+        specifier: workspace:*
+        version: link:../ledger-program
+      '@chronolog-ledger/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@chronolog/peer-session':
+        specifier: 0.3.2
+        version: 0.3.2
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+
   packages/runtime:
     dependencies:
       '@chronolog-ledger/core':

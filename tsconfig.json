@@ -10,6 +10,10 @@
       "@chronolog-ledger/ledger-program": ["./packages/ledger-program/src/index.ts"],
       "@chronolog-ledger/kit/testing": ["./packages/kit/src/testing.ts"],
       "@chronolog-ledger/kit": ["./packages/kit/src/index.ts"],
+      "@chronolog-ledger/runtime/page": ["./packages/runtime/src/ledger-session.ts"],
+      "@chronolog-ledger/runtime/topics": ["./packages/runtime/src/topics.ts"],
+      "@chronolog-ledger/page/*": ["./packages/page/src/*.ts"],
+      "@chronolog-ledger/page": ["./packages/page/src/client.ts"],
       "@chronolog-ledger/runtime": ["./packages/runtime/src/index.ts"]
     }
   },

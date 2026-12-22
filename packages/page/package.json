@@ -1,0 +1,19 @@
+{
+  "name": "@chronolog-ledger/page",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/client.ts",
+    "./worker": "./src/worker.ts",
+    "./build": "./src/build.ts"
+  },
+  "dependencies": {
+    "@chronolog-ledger/core": "workspace:*",
+    "@chronolog-ledger/kit": "workspace:*",
+    "@chronolog-ledger/ledger-program": "workspace:*",
+    "@chronolog-ledger/runtime": "workspace:*",
+    "@chronolog/peer-session": "0.3.2",
+    "esbuild": "0.28.2"
+  }
+}

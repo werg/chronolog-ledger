@@ -1,0 +1,129 @@
+import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
+import { equalBytes, fromHex, principalId, toHex, txId, type IntentBody, type ResourceDescriptor, type VersionedObject } from '@chronolog-ledger/core'
+import { buildIntent, escrow, hold, keySigner, motion, offer, order, treasury, vesting, Wallet, type Cosigner, type IntentPlan, type IntentReview, type LedgerRef, type Principal } from '@chronolog-ledger/kit'
+import type { LedgerGenesis } from '@chronolog-ledger/ledger-program'
+import { LedgerSession, type LedgerContent, type SubmitResult } from '@chronolog-ledger/runtime/page'
+
+/** Every contract of the kit that needs no terms of its own; what a page's ledger runs when its owner names nothing else. */
+export const KIT_PROGRAMS = [escrow, hold, vesting, treasury, motion, offer, order] as const
+
+/** What the page's Worker hands an extension (Tendriller's `worker-extensions.mjs`): the session it owns and the device's key. */
+export interface WorkerContext {
+  readonly app: LogApplicationSession
+  readonly identity: Parameters<typeof keySigner>[0]
+}
+/** The ledger on this device. `refusal` says why there is none to use; its owner sets it up when that is `INTERPRETER_UNREGISTERED`. */
+export interface LedgerStatus {
+  readonly refusal: string | null
+  readonly ref: LedgerRef | null
+  /** This device's own principal, which its key signs for. */
+  readonly me: Principal
+}
+export interface Asset { readonly definition: ResourceDescriptor; readonly circulating: bigint }
+/** An intent waiting for its person. `id` is its transition id (hex), so a proposal names exactly what will be signed. */
+export interface Proposal { readonly id: string; readonly body: IntentBody; readonly review: IntentReview }
+/** Someone else's signature on the same intent, from their own `sign`. */
+export interface Signature { readonly publicKey: Uint8Array; readonly signature: Uint8Array }
+
+/**
+ * The calls the Worker answers, by name. Values cross by structured clone, so amounts are bigints
+ * and ids bytes as everywhere else. The page never holds the key: `propose` answers with the review
+ * of the intent, and only `approve` with that proposal's id signs that same intent, once.
+ */
+export interface LedgerCalls {
+  status(): Promise<LedgerStatus>
+  /** The page's owner makes the ledger, once: its first resources, objects and accounts, and the contracts it will ever run. */
+  setUp(genesis?: Omit<LedgerGenesis, 'logId' | 'domainId'>): Promise<LedgerStatus>
+  assets(): Promise<Asset[]>
+  /** What a principal's accounts hold, by resource id (hex). */
+  balances(who: Uint8Array): Promise<Map<string, bigint>>
+  objects(): Promise<VersionedObject[]>
+  object(id: string): Promise<VersionedObject | null>
+  /** Draw up a plan as an intent and review it. */
+  propose(plan: IntentPlan): Promise<Proposal>
+  /** Sign a proposal and submit it. One that others sign too needs their signatures. */
+  approve(id: string, others?: readonly Signature[]): Promise<SubmitResult>
+  /** Review an intent someone else drew up, to sign it for them. */
+  consider(body: IntentBody): Promise<Proposal>
+  /** Sign a proposal without submitting it. */
+  sign(id: string): Promise<Signature>
+  decline(id: string): Promise<void>
+  /** Whether a written transition still stands and is final. */
+  fact(factId: string): Promise<{ readonly status: string; readonly outcome: string | null }>
+}
+export const PREFIX = 'ledger.'
+/** What each call needs of the tab: the owner's Worker may serve tabs that only read. */
+const ACCESS = { status: 'read', assets: 'read', balances: 'read', objects: 'read', object: 'read', fact: 'read',
+  propose: 'write', approve: 'write', consider: 'write', sign: 'write', decline: 'write', setUp: 'admin' } as const satisfies Record<keyof LedgerCalls, string>
+/** Proposals nobody answered; the oldest go first. */
+const WAITING = 32
+
+const refused = (code: string, message: string) => Object.assign(new Error(message), { code })
+
+/** The ledger as methods a page's Worker serves: `export default ledgerExtension(content)` is a whole `worker-extensions.mjs`. */
+export function ledgerExtension(content: LedgerContent, options: { readonly domain?: string } = {}) {
+  return async ({ app, identity }: WorkerContext) => {
+    const ledger = await LedgerSession.on(app, { content, ...options }), signer = keySigner(identity)
+    const waiting = new Map<string, { readonly body: IntentBody; readonly plan: IntentPlan | null }>()
+    const me: Principal = { principalId: signer.principalId, publicKey: signer.publicKey }
+    // The key signs only the intent that was reviewed, even if the ledger's config changed meanwhile
+    const wallet = (id: string) => new Wallet(ledger, signer, (_, body) => toHex(txId(body)) === id)
+    const wait = async (body: IntentBody, plan: IntentPlan | null): Promise<Proposal> => {
+      const id = toHex(txId(body)), review = await wallet(id).review(body)
+      waiting.set(id, { body, plan })
+      for (const old of [...waiting.keys()].slice(0, -WAITING)) waiting.delete(old)
+      return { id, body, review }
+    }
+    const take = (id: string) => {
+      const p = waiting.get(id)
+      if (!p) throw refused('LEDGER_PROPOSAL_UNKNOWN', 'This proposal was answered already or is too old')
+      waiting.delete(id)
+      return p
+    }
+    const calls: LedgerCalls = {
+      async status() {
+        const refusal = ledger.registrationRefusal()
+        return { refusal, ref: refusal === null ? ledger.ref : null, me }
+      },
+      async setUp(genesis = {}) {
+        if (ledger.registrationRefusal() === null) throw refused('LEDGER_EXISTS', 'This page has a ledger already')
+        await ledger.register()
+        const { logId, domainId } = ledger.config()
+        await ledger.bind({ programs: KIT_PROGRAMS, ...genesis, logId: fromHex(logId), domainId })
+        return calls.status()
+      },
+      async assets() {
+        const { definitions, supply } = ledger.tables(await ledger.read())
+        return definitions.keys().map(id => ({ definition: definitions.get(id)!, circulating: supply.get(id)?.circulating ?? 0n }))
+      },
+      balances: who => ledger.balances(toHex(who)),
+      objects: async () => (await Promise.all((await ledger.objects()).map(id => ledger.object(id)))).filter(o => o !== null),
+      object: id => ledger.object(id),
+      propose: async plan => wait(buildIntent(ledger.ref, plan), plan),
+      consider: async body => wait(structuredClone(body), null),
+      async approve(id, others = []) {
+        const { plan, body } = take(id)
+        if (!plan) throw refused('LEDGER_PROPOSAL_FOREIGN', 'Whoever drew this intent up submits it')
+        const cosigners: Cosigner[] = others.map(o => ({ principalId: principalId(o.publicKey), publicKey: o.publicKey, sign: async () => o.signature }))
+        try {
+          // The transition's id is its command id: approving it again after a failure is the same request
+          const result = await wallet(id).send(plan, { commandId: id, cosigners })
+          if (!result) throw refused('LEDGER_PROPOSAL_CHANGED', 'The ledger changed since this was reviewed; propose it again')
+          return result
+        } catch (error) {
+          if ((error as { code?: unknown }).code !== 'LEDGER_PROPOSAL_CHANGED') waiting.set(id, { plan, body })
+          throw error
+        }
+      },
+      async sign(id) {
+        const { body } = take(id)
+        if (!body.requiredSigners.some(x => equalBytes(x, me.principalId))) throw refused('LEDGER_NOT_A_SIGNER', 'This intent does not need your signature')
+        return { publicKey: me.publicKey, signature: (await wallet(id).sign(body))! }
+      },
+      async decline(id) { waiting.delete(id) },
+      async fact(factId) { return { status: ledger.status(factId), outcome: ledger.outcome(factId)?.outcome ?? null } },
+    }
+    const named = <T>(of: Readonly<Record<string, T>>) => Object.fromEntries(Object.entries(of).map(([name, x]) => [PREFIX + name, x]))
+    return { methods: named({ ...calls }), access: named<string>(ACCESS), close: () => waiting.clear() }
+  }
+}
