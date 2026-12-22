@@ -52,7 +52,11 @@ const THEOREMS = ['state_conservation', 'units_conserved', 'run_conservation', '
   'predicate_decides_supply', 'genesis_described', 'described_run', 'signers_signed', 'owners_authorize', 'withdrawals_authorize', 'guarded_accepts', 'object_draw_uncharged', 'accounts_exact',
   'balance_falls_by_leave', 'withdrawals_covered', 'withdrawals_within_limits', 'allocation_unique', 'effects_exact',
   'delegation_narrows', 'successor_unchanged', 'total_never_exceeded', 'period_never_exceeded', 'revocation_immediate',
-  'revoked_never_used', 'genesis_sound', 'escrow_settles', 'step_cost_sound', 'fork_non_redemption', 'weighted_quorum_intersection']
+  'revoked_never_used', 'genesis_sound', 'escrow_settles',
+  'vault_pays', 'paid_once', 'vault_covers', 'deposit_backed', 'exit_burned', 'handover_announced', 'announced_stays', 'vault_changes',
+  'peer_changes', 'era_grows', 'peers_descend', 'vaults_descend', 'final_state_stays', 'final_pays', 'claim_paid_once', 'genesis_installed',
+  'vault_grants_nothing', 'never_lent', 'only_backed',
+  'step_cost_sound', 'fork_non_redemption', 'weighted_quorum_intersection']
 const ALLOWED_AXIOMS = new Set(['propext', 'Classical.choice', 'Quot.sound'])
 
 /** The three-way vector suites (Lean oracle, TS kernel with reference and WASM CRL, reducer in Node and QuickJS). */
@@ -164,9 +168,9 @@ async function checkLean() {
   const axioms = await run('lake', ['env', 'lean', 'PrintAxioms.lean'], { cwd: lean })
   if (axioms.status !== 0) fail(`#print axioms\n${axioms.out}`)
   const printed = new Map()
-  for (const m of axioms.out.matchAll(/'ChronologLedger\.(\w+)' depends on axioms: \[([^\]]*)\]/g))
+  for (const m of axioms.out.matchAll(/'ChronologLedger\.(?:Bridge\.)?(\w+)' depends on axioms: \[([^\]]*)\]/g))
     printed.set(m[1], m[2].split(',').map(s => s.trim()).filter(Boolean))
-  for (const m of axioms.out.matchAll(/'ChronologLedger\.(\w+)' does not depend on any axioms/g)) printed.set(m[1], [])
+  for (const m of axioms.out.matchAll(/'ChronologLedger\.(?:Bridge\.)?(\w+)' does not depend on any axioms/g)) printed.set(m[1], [])
   for (const theorem of THEOREMS) {
     const used = printed.get(theorem)
     if (!used) fail(`#print axioms printed nothing for ${theorem}:\n${axioms.out}`)

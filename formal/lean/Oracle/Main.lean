@@ -251,6 +251,8 @@ def describeStatement (raw : ByteArray) : Result JsonFields := do
 def escrowRef : Result JsonFields := do
   return [("ref", hx (← escrow.ref)), ("program", hx (← escrow.encode)), ("agreementType", hx escrowAgreementType)]
 
+def vaultRef : Result JsonFields := do return [("ref", hx (← vaultGuard.ref)), ("program", hx (← vaultGuard.encode))]
+
 /-- O3: the effect ids and effects digest of the request's last transition under
     `{logId: 11×32, topic: application, partition: public, author: ab×32, commandId}`. -/
 def effectsCheck (r : Request) : Result (List String) := do
@@ -377,6 +379,7 @@ def command (args : List String) : Result (List String) := do
   match args with
   | ["principal", pk] => return [json (← principal (← fromHex pk))]
   | ["escrow-ref"] => return [json (← escrowRef)]
+  | ["vault-ref"] => return [json (← vaultRef)]
   | ["prolly-check"] => pure prollyCheck
   | ["weighted-qc"] =>
     return [json [("bitmaps", json (([14,1,3,19] : List Nat).map fun b =>

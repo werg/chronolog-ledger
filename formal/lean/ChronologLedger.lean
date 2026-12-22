@@ -28,5 +28,11 @@ import ChronologLedger.Settlement
 import ChronologLedger.PolicySupply
 import ChronologLedger.Escrow
 import ChronologLedger.EscrowProofs
+import ChronologLedger.Vault
+import ChronologLedger.CrlTerms
+import ChronologLedger.VaultData
+import ChronologLedger.VaultRules
+import ChronologLedger.VaultPays
+import ChronologLedger.VaultProofs
 import ChronologLedger.WeightedQuorum
 import ChronologLedger.Theorems

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { committeeConfigHash, committeeOf, sha256, u256ToBytes, utf8, type ExecutionSignable, type ImportedRow, type LedgerImport, type ObjectRef, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import {
-  accountOf, announceHandover, asset, Bridge, buildIntent, credit, defineAsset, followHandover, HANDOVER_ROLE, openVault, pay, payExit, payOut, readMessage, readPeer, readVault, returnDeposit, reviewIntent, showState, startClosing,
+  accountOf, allow, announceHandover, asset, Bridge, buildIntent, credit, defineAsset, empower, followHandover, HANDOVER_ROLE, openVault, pay, payExit, payOut, readMessage, readPeer, readVault, returnDeposit, reviewIntent, showState, startClosing,
   takeClaim, VAULT_REF, vault as guard, type IntentPlan, type LedgerRef, type NewOutput,
 } from './index.js'
 import { wire } from './codec.js'
@@ -439,6 +439,29 @@ describe('a ledger whose committee changes', () => {
     expect(again(payExit(vault(), most, b))).toBe('account:insufficient')
     home.apply(payExit(vault(), all, b))
     expect(again(payExit(vault(), await by(away, exit(1n), others), b))).toBe('account:insufficient')
+  })
+  it('lets nobody have an allowance over what it holds, alone or along with something it accepts', async () => {
+    const { home, away, vault, usd, sent, exit, announce, holds, kept } = changing()
+    await sent()
+    const from = () => ({ object: vault(), redeemer: UNIT, signers: [b] }), terms = { to: b, resourceIds: [usd.resourceId] }
+    const grants = () => [allow({ ...terms, from: from() }), empower({ from: from(), to: b, scope: 'any' })]
+    const leaving = await by(away, exit(10n, b), members), handover = await by(away, announce(away, 0n, members, others), members)
+    const good = () => [payExit(vault(), leaving, b), followHandover(vault(), handover, b)]
+    const closing = startClosing(vault(), await by(away, holds(b), members), b, home.now)
+    for (const plan of [...good(), closing]) {
+      expect(home.outcome(plan)).toBe('accepted')
+      for (const g of grants()) expect(home.outcome({ ...plan, outputs: [...plan.outputs ?? [], ...g.outputs!] })).toBe(no(1501))
+    }
+    for (const g of grants()) {
+      expect(home.outcome(g)).toBe(no(1501))
+      expect(home.outcome({ ...g, refs: [] })).toBe('capability:grantor_unsigned')
+    }
+    // Nor once it is closing, or has closed for good
+    home.apply(closing)
+    for (const g of grants()) expect(home.outcome(g)).toBe(no(1501))
+    home.now += WAIT
+    for (const g of grants()) expect(home.outcome(g)).toBe(no(1501))
+    expect(kept()).toBe(100n)
   })
   it('has its deposits believed away by the same rules', async () => {
     const { home, away, bridge, peer, receive, deposit, announce, usd } = changing(), first = deposit(10n), message = announce(home, 0n, members, others)

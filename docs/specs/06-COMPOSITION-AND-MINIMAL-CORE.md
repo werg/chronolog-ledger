@@ -156,7 +156,15 @@ interface ImportSource { logId: Bytes32; domainId: string; committeeConfigHash: 
   * Until the message is carried, a vault believes the old committee. So carry it at once, and keep the old keys safe until every vault has it. A vault with `trust: null` goes by its log's configured sources and follows no message.
 * **What that asks for.** Someone who keeps the last signed state has to look at home once every `waitMs`, or an outdated one can win. Claims held by contracts away cannot be taken out this way. The way out is for a ledger that stopped: a committee that goes on signing can keep opening the vault while it leaves someone's exit out.
 
-Lean proves the kernel's part (`imports_attested`, `import_judged`, `import_used_once`, `withdrawals_authorize`, `predicate_decides_supply`; Spec 03 §6.3) and does not model the module yet. Its predicates run alike in Lean, TypeScript and the pinned interpreter (`conformance/kit-parity.test.ts`).
+Lean proves the kernel's part (`imports_attested`, `import_judged`, `import_used_once`, `withdrawals_authorize`, `predicate_decides_supply`; Spec 03 §6.3). For the module it proves what its guard guarantees, about the very program the kit ships (`VaultProofs.lean`, listed in Spec 03 §6.3; `conformance/golden-vectors.test.ts` compares the program):
+
+* A payout rests on a certified exit from a state the vault believes, or, once closing has run out, on the final state. Nothing is paid for twice, and nothing beyond what the vault's account holds is paid.
+* Nobody ever gets an allowance over a vault's accounts, since the guard refuses every grant in its name. So nothing leaves them in another way.
+* A deposit is announced once, for what was paid in, within the limit.
+* While a vault closes, only a later state replaces the one shown. Once closing has run out, nothing changes the vault.
+* Whom a vault or a peer believes changes only by a handover its believed committee certified, one at a time. Every peer descends from one in the genesis, every vault from one there or from an opening.
+
+The proofs do not cover the policy that mints the claim on the other ledger. A vault with `trust: null` believes any committee its log's authority configures, so its payouts are only as safe as that authority. Its predicates run alike in Lean, TypeScript and the pinned interpreter (`conformance/kit-parity.test.ts`).
 
 ### 1.5 Taxonomy of cross-authority trust relationships
 
@@ -561,6 +569,8 @@ The same suite checks SHA-256 against Node's `crypto`, refuses float and non-can
 │   │   │                               # Objects, Rules, Order, Capabilities, Conservation, View, Kernel: the transition
 │   │   │                               # Accounting, History, GrantHistory, Authorization, Settlement: its proofs
 │   │   │                               # Escrow, EscrowProofs: the escrow module
+│   │   │                               # Vault, VaultData, VaultRules, VaultPays, VaultProofs: the vault module
+│   │   │                               # CrlTerms: what a program's terms say when they hold
 │   │   │                               # Effects, Frontiers, Evidence, SettlementQc, WeightedQuorum, Theorems: evidence
 │   │   └── Oracle/                     # Main.lean, Parity.lean: `lake exe crl-oracle`
 │   └── tla/                            # MixedDomainIsolation (FM-5), AnchorConsumption (weighted anchors)

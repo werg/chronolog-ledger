@@ -628,6 +628,14 @@ Lean 4.36, no Mathlib. The model is the kernel's five stages with the TypeScript
 | T3.6, a refused transition leaves the state as it was | `refused_unchanged` (`History.lean`) | proved |
 | A transition names its own ledger, and creates objects of that ledger only | `transition_stays_home` (`History.lean`) | proved |
 | T3, escrow: exact payment, whatever else the transition contains | `escrow_settles` (`EscrowProofs.lean`; Spec 04 §6.3) | proved |
+| Vault, payouts: money leaves only for a believed exit, or by the final state once closing has run out, and pays whom the exit or deposit names; nothing else moves with it | `vault_pays`, over a run `final_pays` (`VaultProofs.lean`; Spec 06 §1.4) | proved |
+| Vault, no other way out: the guard accepts no grant or revocation; nobody ever has an allowance over a vault's accounts, and every withdrawal from them is one the row above describes | `vault_grants_nothing`, over a run `never_lent`, `only_backed` (`VaultProofs.lean`) | proved |
+| Vault, once: no two payouts in a run rest on the same row of the other ledger or the same deposit; after closing, an account there is paid at most once, exactly what the final state says it holds | `paid_once`, `claim_paid_once` (`VaultProofs.lean`) | proved |
+| Vault, cover: what an account paid out and still holds is what it held and took in | `vault_covers` (`VaultProofs.lean`) | proved |
+| Vault, messages: a deposit is announced once, for what was paid in, within the limit; an exit for no more than was burned; a handover only by someone with the role; exits and handovers are never consumed | `deposit_backed`, `exit_burned`, `handover_announced`, `announced_stays` (`VaultProofs.lean`) | proved |
+| Vault, closing: only a later state replaces the one shown; once closing has run out, no transition changes the vault | `vault_changes`, `final_state_stays` (`VaultProofs.lean`) | proved |
+| Vault, committees: whom a vault or peer believes changes only by a handover its believed committee certified, and `era` grows by one with each | `vault_changes`, `peer_changes`, `era_grows` (`VaultProofs.lean`) | proved |
+| Vault, origin: every live peer descends from one at the start of the run, every live vault from one there or an opening in the run | `peers_descend`, `vaults_descend` (`VaultProofs.lean`) | proved |
 | Every import of an accepted transition is an entry of a state, or missing from one, that more than two thirds of the committee it names signed | `imports_attested` (`ImportHistory.lean`) | proved, with the state opened as a whole tree; that the prolly path the kernel checks implies such a tree is assumed |
 | Each import is used up only for the object, account owner or resource whose predicate it names, and that predicate accepted | `import_judged` (`ImportHistory.lean`) | proved |
 | Nobody acts twice on the same import in a run, whichever cut, committee or signatures proved it | `import_used_once` (`ImportHistory.lean`) | proved |
@@ -638,7 +646,8 @@ Lean 4.36, no Mathlib. The model is the kernel's five stages with the TypeScript
 
 Assumed, not proved:
 
-* **Hashes.** `good_run` and what follows from it assume that the ids one transition derives for its own fresh outputs differ (`NoFreshCollision`). `escrow_settles` assumes that the ledger's program under the guard's reference is the escrow program.
+* **Hashes.** `good_run` and what follows from it assume that the ids one transition derives for its own fresh outputs differ (`NoFreshCollision`). `escrow_settles` assumes that the ledger's program under the guard's reference is the escrow program. The vault theorems assume that of the vault program at the start (`Installed`, which `genesis_installed` gives for a genesis), and that no other program published has its hash (`Genuine`). `claim_paid_once` also assumes that no two domain names among the imports share a hash. `never_lent` and `only_backed` assume that no other object a transition loads, and no key, hashes to the principal of the vault's accounts, and that no allowance over them exists at the start (`Apart`, `Unlent`).
+* **Time.** `final_state_stays` and what rests on it assume that transitions after closing ran out are not dated before that. The Lean model takes each transition's time from its context.
 * **Signatures.** The verifier is a parameter, so a theorem says that a signature verified, not that it cannot be forged.
 * **The starting state.** The run theorems assume `Good`, and for capabilities `Rooted` and `Bounded`, of the first state. `genesis_sound` gives all three for a state `genesisState` made, and each accepted transition keeps them. A replica follows a ledger only if the initial state its binding signs is one `genesisState` makes (`isGenesisState`, checked by `LedgerSession.registrationRefusal`), so whoever binds a ledger cannot start it with value nobody issued. `isGenesisState` itself is tested, not modelled in Lean.
 
