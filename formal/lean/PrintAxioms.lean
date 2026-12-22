@@ -10,6 +10,11 @@ open ChronologLedger
 #print axioms consumed_once
 #print axioms transition_stays_home
 #print axioms refused_unchanged
+#print axioms imports_attested
+#print axioms import_used_once
+#print axioms predicate_decides_supply
+#print axioms genesis_described
+#print axioms described_run
 #print axioms signers_signed
 #print axioms owners_authorize
 #print axioms withdrawals_authorize

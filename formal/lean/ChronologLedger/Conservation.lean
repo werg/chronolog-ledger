@@ -32,7 +32,8 @@ def maxEntryUnits : Nat := 16
 /-- The rules a definition meets wherever it comes from. -/
 def checkDescriptor (d : ResourceDescriptor) : Result Unit :=
   require (d.resourceId = resourceId d.originLogId d.originDomainId d.issuerPrincipalId d.salt ∧
-    d.maxSupply.isSome = decide (d.supplyPolicy = .capped) ∧ (d.fungible = true ∨ d.displayDecimals = 0))
+    d.maxSupply.isSome = decide (d.supplyPolicy = .capped) ∧ (d.fungible = true ∨ d.displayDecimals = 0) ∧
+    (d.policyPredicateRef = none → d.supplyPolicy ≠ .predicateControlled))
     "resource:invalid_descriptor"
 
 def checkEntry (defs : Definitions) (previous : Option ResourceEntry) (e : ResourceEntry) : Result Unit := do

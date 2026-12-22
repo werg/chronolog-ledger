@@ -266,12 +266,13 @@ def CapabilitySpec.Covers (d : ResourceDelta) : CapabilitySpec → Prop
 instance (d : ResourceDelta) (s : CapabilitySpec) : Decidable (s.Covers d) := by
   unfold CapabilitySpec.Covers; split <;> infer_instance
 
-def authorizeDelta (b : IntentBody) (timeMs : Nat) (g : Grants) (l : Loaded) (uses : List Use) (d : ResourceDelta) :
-    Result (List Use) :=
+def authorizeDelta (b : IntentBody) (timeMs : Nat) (definition : ResourceId → Option ResourceDescriptor) (g : Grants) (l : Loaded)
+    (uses : List Use) (d : ResourceDelta) : Result (List Use) :=
   match d.authorizingCapRef with
   | none =>
-    -- The issuer signs a definition; its first supply needs no capability
-    require (d.mint = true ∧ ∃ x ∈ b.definitions, x.resourceId = d.entry.resourceId) "capability:not_found" >>= fun _ => .ok uses
+    -- The issuer signs a definition; its first supply needs no capability, nor does a supply its predicate decides
+    require ((d.mint = true ∧ ∃ x ∈ b.definitions, x.resourceId = d.entry.resourceId) ∨
+      ∃ x ∈ definition d.entry.resourceId, x.supplyPolicy = .predicateControlled) "capability:not_found" >>= fun _ => .ok uses
   | some r => do
     let h ← findCap l r
     require (h.cap.spec.Covers d) "capability:scope_violation"
@@ -283,13 +284,15 @@ structure Authority where
   acts : List Act
 
 /-- Stage 3: every withdrawal has its account owner's signature or a named use of a `SpendCap`; every
-    input is spent by its owner's signature, its predicate (stage 5) or named uses of `SpendCap`s; every mint and burn names its capability. Revocations come before any use. -/
-def authorize (b : IntentBody) (timeMs : Nat) (g : Grants) (l : Loaded) : Result Authority := do
+    input is spent by its owner's signature, its predicate (stage 5) or named uses of `SpendCap`s; every mint
+    and burn names its capability, but for the first supply of a definition and what a policy predicate decides. Revocations come before any use. -/
+def authorize (b : IntentBody) (timeMs : Nat) (definition : ResourceId → Option ResourceDescriptor) (g : Grants) (l : Loaded) :
+    Result Authority := do
   let live ← steps (revoke b.requiredSigners) g b.revocations
   let needed ← collect (needsOf b) l.inputs.zipIdx
   let s ← steps (useCapability b timeMs live l) ⟨needed.flatten ++ withdrawalNeeds b, [], []⟩ b.capabilityUses
   require (s.needed.isEmpty = true) "auth:missing_owner_signature"
-  let uses ← steps (authorizeDelta b timeMs live l) s.uses b.resourceDeltas
+  let uses ← steps (authorizeDelta b timeMs definition live l) s.uses b.resourceDeltas
   let charged ← settleUses timeMs uses live
   .ok ⟨charged, uses, s.acts⟩
 

@@ -1,4 +1,4 @@
-import ChronologLedger.Objects
+import ChronologLedger.Rules
 import ChronologLedger.Prolly
 import ChronologLedger.Evidence
 
@@ -18,7 +18,7 @@ def committeeConfigHash (members : CommitteeConfig) :=
 
 inductive QcKind where
   | commit | execution
-  deriving BEq
+  deriving DecidableEq
 
 /-- `throughMs` is the final cut a commit QC certifies, or the executed cut an execution QC attests. -/
 structure QcContext where
@@ -26,11 +26,13 @@ structure QcContext where
   domainId : String
   contractHash : Digest32
   throughMs : Nat
-  deriving BEq
+  deriving DecidableEq
 
 inductive Signable where
   | commit (statementHash inputHash : Digest32) (predecessorHash : Root)
-  | execution (frontier : ExecutionFrontier)
+  /-- What a committee attests of its ledger after executing a cut: the hashes of the input and
+      execution frontiers, and the tables root. -/
+  | execution (inputHash executionHash stateRoot : Digest32)
 
 def Signable.kind : Signable → QcKind
   | .commit .. => .commit
@@ -46,11 +48,10 @@ def signableDigest (c : QcContext) (cfg : Digest32) (s : Signable) : Result Dige
     settlementCommitPreimage (fields (common ++ [("finalThroughMs", .uint c.throughMs),
       ("statementHash", .bytes stmt), ("inputFrontierHash", .bytes input),
       ("predecessorHash", nullable .bytes prev)]))
-  | .execution e =>
-    let hash ← executionFrontierHash e
+  | .execution input execution root =>
     executionAttestationPreimage (fields (common ++ [("executedThroughMs", .uint c.throughMs),
-      ("executedInputFrontierHash", .bytes e.inputFrontierHash),
-      ("executionFrontierHash", .bytes hash), ("domainStateRoot", .bytes e.domainStateRoot)]))
+      ("executedInputFrontierHash", .bytes input),
+      ("executionFrontierHash", .bytes execution), ("domainStateRoot", .bytes root)]))
 
 structure SettlementQC where
   format : String := "chronolog-settlement-qc/v1"
@@ -83,25 +84,35 @@ def weightedQuorum (weights bitmap : List Nat) : Bool :=
   canonicalBitmap weights.length bitmap && weights.all (· > 0) &&
     quorum (signedWeight weights bitmap) weights.sum
 
-def verifySettlementQC (verify : VerifySignature) (s : Signable) (q : SettlementQC)
+/-- A committee: its members in the order of their ids, which certificates index, each with an
+    ML-DSA-65 key and a positive weight. -/
+def validCommittee (members : CommitteeConfig) : Prop :=
+  0 < members.length ∧ sortedIds (members.map (·.principalId)) ∧
+  ∀ m ∈ members, m.pubKey.size = 1952 ∧ principalId m.pubKey = m.principalId ∧ 0 < m.weight ∧ m.weight < 2^64
+instance (members : CommitteeConfig) : Decidable (validCommittee members) := by unfold validCommittee; infer_instance
+
+/-- The members a bitmap selects, in order. -/
+def signersOf (members : CommitteeConfig) (bitmap : List Nat) : CommitteeConfig :=
+  (members.zipIdx.filter fun (_, i) => signedBit bitmap i).map Prod.fst
+
+/-- `named` is the committee configuration the signed statement names. -/
+def verifySettlementQC (verify : VerifySignature) (s : Signable) (named : Digest32) (q : SettlementQC)
     (members : CommitteeConfig) (actual expected : QcContext) : Result Unit := do
-  unless actual == expected && q.format == "chronolog-settlement-qc/v1" && q.qcKind == s.kind &&
-      actual.logId.size == 32 && actual.contractHash.size == 32 do throw "qc:context_mismatch"
-  unless !members.isEmpty && strictlySorted bytesLT (members.map (·.principalId)) &&
-      members.all (fun m => m.weight > 0 && m.weight < 2^64 && m.pubKey.size == 1952 &&
-        principalId m.pubKey == m.principalId) do throw "qc:invalid_committee"
+  require (validCommittee members) "qc:invalid_config"
+  require ((members.map (·.weight)).sum < 2^64) "qc:weight_overflow"
+  require (q.format = "chronolog-settlement-qc/v1") "qc:invalid_config"
   let cfg ← committeeConfigHash members
-  if q.committeeConfigHash != cfg then throw "qc:committee_mismatch"
-  let bs := q.signerBitmap.toList.map UInt8.toNat
-  if bs.length != (members.length + 7) / 8 then throw "qc:bitmap_length"
-  unless canonicalBitmap members.length bs do throw "qc:nonzero_bitmap_padding"
-  let selected := (members.zipIdx.filter fun (_, i) => signedBit bs i).map Prod.fst
-  if selected.length != q.signatures.length then throw "qc:sig_count_mismatch"
-  if q.signatures.any (·.size != 3309) then throw "qc:invalid_sig_length"
-  unless weightedQuorum (members.map (·.weight)) bs do throw "qc:insufficient_weight"
-  let msg ← signableDigest actual cfg s
-  for (m, sig) in selected.zip q.signatures do
-    unless verify m.pubKey msg sig do throw "qc:invalid_signature"
+  require (actual = expected ∧ q.qcKind = s.kind ∧ named = cfg ∧ q.committeeConfigHash = cfg ∧
+    actual.logId.size = 32 ∧ actual.contractHash.size = 32) "qc:context_mismatch"
+  let bits := q.signerBitmap.toList.map UInt8.toNat
+  require (bits.length = (members.length + 7) / 8) "qc:bitmap_length"
+  require (canonicalBitmap members.length bits = true) "qc:nonzero_bitmap_padding"
+  let signers := signersOf members bits
+  require (signers.length = q.signatures.length) "qc:sig_count_mismatch"
+  require (∀ g ∈ q.signatures, g.size = 3309) "qc:invalid_sig_length"
+  require (weightedQuorum (members.map (·.weight)) bits = true) "qc:insufficient_weight"
+  let message ← signableDigest actual cfg s
+  each (fun p => require (verify p.1.pubKey message p.2 = true) "qc:invalid_signature") (signers.zip q.signatures)
 
 structure ExportAudience where
   targetLogId : Root
@@ -161,7 +172,7 @@ structure ExportPolicy where
 private def verifyOpening (x : CertifiedExport) (e : ExecutionFrontier) : Result Unit := do
   let o := x.opening
   let c := x.core
-  unless (← Prolly.root o.entries) == e.domainStateRoot do throw "export:bad_opening_chain"
+  unless (← Prolly.root o.entries) == e.domainStateRoot && decide (o.entries.map Prod.fst).Nodup do throw "export:bad_opening_chain"
   let obj := o.record
   -- The tree holds the record under `objects/<stateKey>`, as the TypeScript inclusion proof's
   -- expected key; the record then binds the core's state key and source domain.
@@ -199,13 +210,13 @@ def verifyCertifiedExport (p : ExportPolicy) (x : CertifiedExport) : Result Assu
       b.dependencyCommitments == b.requiredDependencies.map (·.commitment) do throw "export:invalid_claim_bundle"
   -- The commit QC is evidence about the finality certificate: its cut and its reference.
   let actual : QcContext := ⟨i.logId, i.domainId, contractHash, throughMs⟩
-  verifySettlementQC p.verify (.commit certificateRef ih predecessor) x.commitQC p.committee actual p.source
+  verifySettlementQC p.verify (.commit certificateRef ih predecessor) x.commitQC.committeeConfigHash x.commitQC p.committee actual p.source
   let replayed := p.replay.any fun replay =>
     match replay i with | .ok computed => computed == e | .error _ => false
   let assurance ← if replayed then pure Assurance.localReplay else do
     let some (executedThroughMs, qc) := x.executionQC | throw "export:unauthenticated_execution_root"
     unless p.allowExecutionQC && executedThroughMs == throughMs do throw "export:unauthenticated_execution_root"
-    verifySettlementQC p.verify (.execution e) qc p.committee actual p.source
+    verifySettlementQC p.verify (.execution e.inputFrontierHash (← executionFrontierHash e) e.domainStateRoot) qc.committeeConfigHash qc p.committee actual p.source
     pure Assurance.committeeAttested
   verifyOpening x e
   let bitmap := x.executionQC.map fun pair => pair.2.signerBitmap.toList.map UInt8.toNat

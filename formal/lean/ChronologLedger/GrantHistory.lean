@@ -212,8 +212,8 @@ theorem useCapability_live {b : IntentBody} {timeMs : Nat} {g : Grants} {l : Loa
       exact exercise_live eu all
     · simp at e
 
-theorem authorizeDelta_live {b : IntentBody} {timeMs : Nat} {g : Grants} {l : Loaded} {uses next : List Use} {d : ResourceDelta}
-    (e : authorizeDelta b timeMs g l uses d = .ok next) (all : ∀ u ∈ uses, LiveUse g u) : ∀ u ∈ next, LiveUse g u := by
+theorem authorizeDelta_live {b : IntentBody} {timeMs : Nat} {defs : ResourceId → Option ResourceDescriptor} {g : Grants} {l : Loaded}
+    {uses next : List Use} {d : ResourceDelta} (e : authorizeDelta b timeMs defs g l uses d = .ok next) (all : ∀ u ∈ uses, LiveUse g u) : ∀ u ∈ next, LiveUse g u := by
   unfold authorizeDelta at e
   split at e
   · simp only [bind_ok, Except.ok.injEq] at e
@@ -224,8 +224,8 @@ theorem authorizeDelta_live {b : IntentBody} {timeMs : Nat} {g : Grants} {l : Lo
     exact exercise_live e all
 
 /-- Stage 3's grants: revocations, then uses that read what they left, then their charges. -/
-theorem authorize_ok {b : IntentBody} {timeMs : Nat} {g : Grants} {l : Loaded} {a : Authority}
-    (h : authorize b timeMs g l = .ok a) :
+theorem authorize_ok {b : IntentBody} {timeMs : Nat} {defs : ResourceId → Option ResourceDescriptor} {g : Grants} {l : Loaded} {a : Authority}
+    (h : authorize b timeMs defs g l = .ok a) :
     ∃ live, steps (revoke b.requiredSigners) g b.revocations = .ok live ∧ (∀ u ∈ a.uses, LiveUse live u) ∧
       settleUses timeMs a.uses live = .ok a.grants := by
   simp only [authorize, bind_ok, Except.ok.injEq] at h
@@ -333,9 +333,10 @@ theorem settle_grants {c : BatchContext} {s : LedgerState} {b : IntentBody} {a :
   exact h
 
 theorem read_authority {c : BatchContext} {s : LedgerState} {b : IntentBody} {outputs : List VersionedObject} {a : Authorized}
-    (h : readStage c s b outputs = .ok a) : authorize b c.effectiveTimeMs s.grants a.loaded = .ok a.authority := by
+    (h : readStage c s b outputs = .ok a) :
+    authorize b c.effectiveTimeMs (knownTo s b a.published).definition s.grants a.loaded = .ok a.authority := by
   simp only [readStage, bind_ok, require_ok] at h
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h, e⟩ := h
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, h, e⟩ := h
   simp only [Except.ok.injEq] at e
   subst e
   exact h

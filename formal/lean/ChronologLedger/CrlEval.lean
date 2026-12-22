@@ -24,6 +24,8 @@ structure TransitionContext where
   domainIdHash : Digest32
   txId : Digest32
   planId : Digest32
+  /-- The digest of the running program itself. -/
+  programRef : Digest32
   authorityCutMs : Nat
   effectiveTimeMs : Nat
   inputs : List Val
@@ -32,7 +34,7 @@ structure TransitionContext where
   resourceDeltas : List Val
   signers : List PrincipalId
   caps : Table
-  certifiedExports : List Val
+  imports : List Val
   statements : List Val
   acts : List Val
 
@@ -60,10 +62,11 @@ def conforms := conformsAt 33
 def checkContext (p : Program) (c : TransitionContext) : Bool :=
   let vs : List (Ty × Val) := [(targetTy, c.target), (p.redeemerTy, c.redeemerVal),
     (p.datumTy, c.targetDatumVal), (.bytes32, .bytes c.logId), (.bytes32, .bytes c.domainIdHash),
-    (.bytes32, .bytes c.txId), (.bytes32, .bytes c.planId), (.u64, .uint c.authorityCutMs), (.u64, .uint c.effectiveTimeMs),
+    (.bytes32, .bytes c.txId), (.bytes32, .bytes c.planId), (.bytes32, .bytes c.programRef),
+    (.u64, .uint c.authorityCutMs), (.u64, .uint c.effectiveTimeMs),
     (.vec objectTy 32, .array c.inputs), (.vec objectTy 32, .array c.refInputs),
     (.vec outputTy 32, .array c.outputs), (.vec deltaTy 16, .array c.resourceDeltas),
-    (.vec .bytes32 16, byteStrings c.signers), (.vec exportTy 8, .array c.certifiedExports),
+    (.vec .bytes32 16, byteStrings c.signers), (.vec importTy 8, .array c.imports),
     (.vec statementTy 16, .array c.statements), (.vec actTy 16, .array c.acts)]
   let caps := CborVal.array (c.caps.map fun (p, t) => byteStrings [p,t])
   vs.all (fun (t, v) => conforms t v) && c.caps.length ≤ 256 &&
@@ -130,7 +133,7 @@ def simple (ctx : TransitionContext) (env : Env) (op : Expr) (argTy : Ty) (args 
   | .ctxOutputs, _ => .ok (.array ctx.outputs)
   | .ctxSigners, _ => .ok (byteStrings ctx.signers)
   | .ctxResourceDeltas, _ => .ok (.array ctx.resourceDeltas)
-  | .ctxCertifiedExports, _ => .ok (.array ctx.certifiedExports)
+  | .ctxImports, _ => .ok (.array ctx.imports)
   | .ctxStatements, _ => .ok (.array ctx.statements)
   | .ctxActs, _ => .ok (.array ctx.acts)
   | .ctxEffectiveTimeMs, _ => .ok (.uint ctx.effectiveTimeMs)
@@ -139,6 +142,7 @@ def simple (ctx : TransitionContext) (env : Env) (op : Expr) (argTy : Ty) (args 
   | .ctxDomainIdHash, _ => .ok (.bytes ctx.domainIdHash)
   | .ctxTxId, _ => .ok (.bytes ctx.txId)
   | .ctxPlanId, _ => .ok (.bytes ctx.planId)
+  | .ctxProgramRef, _ => .ok (.bytes ctx.programRef)
   | .accept, _ => .done .accept
   | .reject code, _ => .done (.reject code)
   | _, [x,y] => arith op x y

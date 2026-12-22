@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
-import { decodeConsumedMarker, decodeSignedStatement, decodeTransitionIntent, fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+import { decodeConsumedMarker, decodeObjectImport, decodeSignedStatement, decodeTransitionIntent, fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { evalProgram } from '@chronolog-ledger/crl-ref'
 import {
   defaultTablesBackend, encodeCrlRequest, LedgerState, type LedgerStateJson, type LedgerTablesBackend,
@@ -71,14 +71,12 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
   }, 60_000)
 
   it('has a vector for every refusal the kernel can give', () => {
-    const sources = ['kernel', 'accounts', 'capabilities', 'conservation', 'view', 'rules'].map(f =>
+    const sources = ['kernel', 'accounts', 'capabilities', 'conservation', 'imports', 'view', 'rules'].map(f =>
       readFileSync(new URL(`../packages/ledger-program/src/${f}.ts`, import.meta.url), 'utf8')).join('\n')
     const codes = new Set([...sources.matchAll(/'([a-z]+:[a-z0-9_]+)'/g)].map(m => m[1]!))
     const covered = new Set(VECTORS.flatMap(s => s.steps.map(x => x.expected!.split('@')[0]!)))
     const without = [...codes].filter(c => !covered.has(c)).sort()
-    expect(without).toEqual([
-      // Need a verified export, which no page log fact carries yet (golden-vectors GV-18 has both, from the kernel and Lean)
-      'export:already_consumed', 'export:duplicate_in_tx'])
+    expect(without).toEqual([])
   })
 
   it('starts a ledger alike in Lean and the kernel, and refuses the same geneses', () => {
@@ -131,7 +129,9 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
       const { genesis, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t, finality: { signers: { roles: ['owner'] }, slackMs: 1000, intervalMs: 0 } })
       const ledger = await LedgerSession.open({ genesis, identity: owner, now: () => clock.t, content: { program, interpreter: binary } })
       await ledger.session.ingestPeerFacts('authority', facts)
-      // The scenario's log id and domain, though the page log's own differ
+      // The scenario's log id and domain, as Lean runs it, though the page log's own differ. A replica
+      // refuses such a binding (runtime/src/ledger-session.test.ts covers that), so this one is told not to look
+      vi.spyOn(ledger, 'registrationRefusal').mockReturnValue(null)
       const { format: _format, crl: _crl, ...config } = programConfig(s.binding, 'wasm')
       await ledger.bind({ ...LEDGER, ...s.genesis }, { config: ledger.config(config) })
       let state = s.start()
@@ -144,7 +144,8 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
         }
         clock.t = authorTimeMs
         if (code === 'accepted') {
-          const r = await ledger.submit({ intent: decodeTransitionIntent(step.intent), keys: step.keys, statements: step.statements.map(x => decodeSignedStatement(x)) },
+          const r = await ledger.submit({ intent: decodeTransitionIntent(step.intent), keys: step.keys, statements: step.statements.map(x => decodeSignedStatement(x)),
+            imports: step.imports.map(x => decodeObjectImport(x.bytes)) },
             { commandId: 'step-' + i, authorTimeMs })
           expect(at + ': ' + (r.detail ?? r.outcome)).toBe(at + ': accepted')
           const { result } = kernelStep(state, step)
@@ -163,7 +164,7 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
       }
       return ran
     }
-    it.each(['syntax, bytes', 'syntax', 'signatures', 'references', 'open to programs', 'capabilities', 'conservation', 'accounts', 'allowances', 'guarded value and accounts', 'predicates',
+    it.each(['syntax, bytes', 'syntax', 'signatures', 'references', 'open to programs', 'capabilities', 'conservation', 'accounts', 'allowances', 'guarded value and accounts', 'imports', 'a supply its predicate decides', 'predicates',
       'escrow, settled together', 'escrow of units', 'acts'])('%s', async name => {
       const s = VECTORS.find(x => x.name === name)!
       const ran = await onPageLog(s)
@@ -200,7 +201,7 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
     console.info('escrow predicate wasm instructions:', JSON.stringify(measured))
     // Deterministic under the pinned interpreter. Chronolog charges a fuel per 10,000 instructions, so
     // a predicate takes a few hundred of the ledger domain's `factFuel`.
-    expect(measured).toEqual({ Lock: 1_904_131, Release: 1_768_223, Refund: 1_761_354 })
+    expect(measured).toEqual({ Lock: 1_910_212, Release: 1_774_600, Refund: 1_767_445 })
     for (const n of Object.values(measured)) expect(n / 10_000).toBeLessThan(LEDGER_FACT_FUEL / 1000)
   })
 })

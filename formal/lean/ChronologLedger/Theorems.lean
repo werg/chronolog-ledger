@@ -1,5 +1,6 @@
 import ChronologLedger.WeightedQuorum
 import ChronologLedger.CrlEval
+import ChronologLedger.Imports
 
 /-! # Evaluation cost and certified exports -/
 
@@ -31,23 +32,6 @@ theorem unless_ok {α β : Type} {c : Prop} [Decidable c] {e : String} {k : α �
   · rw [ite_eq_left hc] at h; exact ⟨hc, h⟩
   · rw [ite_eq_right hc] at h; cases h
 
-private theorem qc_log_of_beq {a b : QcContext} (h : (a == b) = true) : a.logId = b.logId := by
-  cases a; cases b
-  simp only [BEq.beq] at h
-  unfold instBEqQcContext.beq at h
-  simp only [Bool.and_eq_true, beq_iff_eq] at h
-  exact h.1
-
-theorem verifySettlementQC_context (verify : VerifySignature) (s : Signable) (q : SettlementQC)
-    (members : CommitteeConfig) (actual expected : QcContext)
-    (h : verifySettlementQC verify s q members actual expected = .ok ()) :
-    actual.logId = expected.logId := by
-  unfold verifySettlementQC at h
-  simp only [throw, throwThe, MonadExceptOf.throw, pure, Except.pure] at h
-  obtain ⟨ok, _⟩ := unless_ok h
-  simp only [Bool.and_eq_true] at ok
-  exact qc_log_of_beq ok.1.1.1.1
-
 set_option hygiene false in
 local macro "export_tail" : tactic => `(tactic| (
   obtain ⟨_, h⟩ := ite_error_bind_ok h
@@ -70,7 +54,7 @@ local macro "export_tail" : tactic => `(tactic| (
         obtain ⟨_, _, h⟩ := bind_split h
         obtain ⟨cond, h⟩ := unless_ok h
         obtain ⟨_, hqc, _⟩ := bind_split h
-        have ctxLog := verifySettlementQC_context _ _ _ _ _ _ hqc
+        have ctxLog := congrArg QcContext.logId (verifySettlementQC_ok hqc).1
         simp only [Bool.and_eq_true, beq_iff_eq] at cond
         have source := cond.1.1.1.1.1.1.1.1.1.1.1.1
         have subject := cond.1.1.1.1.1.1.1.1.1.1.2

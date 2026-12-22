@@ -71,7 +71,8 @@ inductive Expr where
   | ctxDomainIdHash
   | ctxTxId
   | ctxPlanId
-  | ctxCertifiedExports
+  | ctxProgramRef
+  | ctxImports
   | ctxStatements
   | ctxActs
   -- Terminal Outcome
@@ -113,9 +114,11 @@ def statementTy : Ty := .record [
 def actTy : Ty := .record [
   ("amount", .u256), ("boundDigest", .option .bytes32), ("grantor", .bytes32), ("holder", .option .bytes32),
   ("scope", .bytes 64), ("target", targetTy), ("targetObjectId", .option .bytes32)]
-def exportTy : Ty := .record [
-  ("certifiedThroughMs", .u64), ("claimTypeHash", .bytes32), ("exportId", .bytes32),
-  ("payloadDigest", .bytes32), ("sourceDomainIdHash", .bytes32), ("sourceLogId", .bytes32)]
+/-- An object of another ledger, which its committee attested as of `throughMs` of its log. -/
+def importTy : Ty := .record [
+  ("datumBytes", .bytes 4096), ("datumHash", .bytes32), ("hasCapability", .bool), ("importId", .bytes32),
+  ("objectId", .bytes32), ("ownership", ownershipTy), ("resources", .vec resourceTy 16),
+  ("sourceDomainIdHash", .bytes32), ("sourceLogId", .bytes32), ("throughMs", .u64), ("version", .u64)]
 
 def sameType : Nat → Ty → Ty → Bool
   | 0, _, _ => false
@@ -203,7 +206,8 @@ def Expr.wire : Expr → List CborVal
   | .ctxDomainIdHash => [.text "ctxDomainIdHash"]
   | .ctxTxId => [.text "ctxTxId"]
   | .ctxPlanId => [.text "ctxPlanId"]
-  | .ctxCertifiedExports => [.text "ctxCertifiedExports"]
+  | .ctxProgramRef => [.text "ctxProgramRef"]
+  | .ctxImports => [.text "ctxImports"]
   | .ctxStatements => [.text "ctxStatements"]
   | .ctxActs => [.text "ctxActs"]
   | .accept => [.text "accept"]
@@ -420,8 +424,8 @@ def inferNode (redeemer : Ty) (recCheck : List Ty → Expr → Option Checked)
   | .ctxResourceDeltas => leaf (.vec deltaTy 16)
   | .ctxSigners => leaf (.vec .bytes32 16)
   | .ctxEffectiveTimeMs | .ctxAuthorityCutMs => leaf .u64
-  | .ctxLogId | .ctxDomainIdHash | .ctxTxId | .ctxPlanId => leaf .bytes32
-  | .ctxCertifiedExports => leaf (.vec exportTy 8)
+  | .ctxLogId | .ctxDomainIdHash | .ctxTxId | .ctxPlanId | .ctxProgramRef => leaf .bytes32
+  | .ctxImports => leaf (.vec importTy 8)
   | .ctxStatements => leaf (.vec statementTy 16)
   | .ctxActs => leaf (.vec actTy 16)
   | .accept | .reject _ => leaf .outcome

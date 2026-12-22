@@ -73,6 +73,9 @@ structure Step where
   openPrograms : Bool
   maxFuel : Nat
   statements : List ByteArray
+  sources : List ImportSource
+  /-- Each carried import's bytes, and the entries of the state it is from (`Imports.lean`). -/
+  imports : List (ByteArray × List (ByteArray × ByteArray))
 
 structure Request where
   state : LedgerState
@@ -100,20 +103,53 @@ def pair {α β : Type} (f : CborVal → Result α) (g : CborVal → Result β) 
   | .array [a, b] => do return (← f a, ← g b)
   | _ => throw "oracle:request"
 
-def readStep (keys : List ByteArray) (v : CborVal) : Result Step := do
-  let .array [intent, time, fact, cut, own, revoked, caps, programs, fuel, statements] := v | throw "oracle:step"
+/-- A source as a config names it: the committee's keys and weights, in any order. -/
+def readSource (v : CborVal) : Result ImportSource := do
+  let .array [logId, domainId, members] := v | throw "oracle:source"
+  let members ← Read.list (pair Read.bytes Read.u64) members
+  return { logId := ← Read.digest logId, domainId := ← Read.text domainId, committee :=
+    (members.map fun (key, weight) => CommitteeMember.mk (principalId key) key weight).mergeSort fun a b => !bytesLT b.principalId a.principalId }
+
+/-- A carried import but for its `proof`, in whose place the kernel here opens the whole tree. -/
+def readImport (entries : List (ByteArray × ByteArray)) (v : CborVal) : Result ObjectImport := do
+  let [attestation, certificate, object, _] ← Read.record ["attestation", "certificate", "object", "proof"] v | throw Read.invalid
+  let [logId, domainId, contractHash, configHash, through, input, execution, root] ← Read.record ["logId", "domainId", "contractHash",
+    "committeeConfigHash", "executedThroughMs", "executedInputFrontierHash", "executionFrontierHash", "domainStateRoot"] attestation
+    | throw Read.invalid
+  let [format, kind, config, bitmap, signatures] ← Read.record ["format", "qcKind", "committeeConfigHash", "signerBitmap", "signatures"]
+    certificate | throw Read.invalid
+  unless (← Read.text format) == "chronolog-settlement-qc/v1" && (← Read.text kind) == "execution" do throw Read.invalid
+  let signatures ← Read.list Read.bytes signatures
+  unless signatures.all (·.size == 3309) do throw Read.invalid
+  return {
+    attestation := ⟨← Read.digest logId, ← Read.text domainId, ← Read.digest contractHash, ← Read.digest configHash, ← Read.u64 through,
+      ← Read.digest input, ← Read.digest execution, ← Read.digest root⟩
+    certificate := { qcKind := .execution, committeeConfigHash := ← Read.digest config, signerBitmap := ← Read.bytes bitmap, signatures }
+    object := ← Read.versionedObject object, entries }
+
+abbrev Tree := List (ByteArray × ByteArray)
+
+/-- `trees` are the states of other ledgers; an import names its own by position. -/
+def readStep (keys : List ByteArray) (sources : List ImportSource) (trees : List Tree) (v : CborVal) : Result Step := do
+  let .array [intent, time, fact, cut, own, revoked, caps, programs, fuel, statements, from_, imports] := v | throw "oracle:step"
   return {
     intent := ← Read.bytes intent, effectiveTimeMs := ← Read.u64 time, factId := ← Read.digest fact,
     authorityCutMs := ← Read.u64 cut, keys := (← Read.opt (Read.list Read.bytes) own).getD keys,
     revokedPrincipals := ← Read.list Read.digest revoked, caps := ← Read.list (pair Read.digest Read.bytes) caps,
-    openPrograms := ← Read.flag programs, maxFuel := ← Read.u64 fuel, statements := ← Read.list Read.bytes statements }
+    openPrograms := ← Read.flag programs, maxFuel := ← Read.u64 fuel, statements := ← Read.list Read.bytes statements,
+    sources := (← Read.opt (Read.list readSource) from_).getD sources,
+    imports := ← Read.list (pair Read.bytes fun i => do
+      let some tree := trees[← Read.u64 i]? | throw "oracle:tree"
+      return tree) imports }
 
 def readRequest (raw : ByteArray) : Result Request := do
-  let .array [logId, domainId, keys, entries, steps] ← decodeLedgerCbor raw | throw "oracle:request"
+  let .array [logId, domainId, keys, sources, trees, entries, steps] ← decodeLedgerCbor raw | throw "oracle:request"
   let keys ← Read.list Read.bytes keys
+  let sources ← Read.list readSource sources
+  let trees ← Read.list (Read.list (pair Read.bytes Read.bytes)) trees
   let entries ← Read.list (pair Read.text Read.bytes) entries
   let state ← entries.foldlM (fun s (k, v) => readEntry s k v) { logId := ← Read.digest logId, domainId := ← Read.text domainId }
-  return ⟨state, ← Read.list (readStep keys) steps⟩
+  return ⟨state, ← Read.list (readStep keys sources trees) steps⟩
 
 /-- What a binder gives `genesisState`. -/
 def readGenesis (raw : ByteArray) : Result Genesis := do
@@ -140,10 +176,12 @@ def slotId (slot : String) : Digest32 := sha256 slot.toUTF8
 def decodeStep (x : Step) : Result (TransitionIntent × BatchContext) := do
   let intent ← decodeAs Read.transitionIntent x.intent
   let statements ← x.statements.mapM (decodeAs Read.statement)
+  let imports ← x.imports.mapM fun (raw, entries) => decodeAs (readImport entries) raw
   return (intent, {
     effectiveTimeMs := x.effectiveTimeMs, factId := x.factId, authorityCutMs := x.authorityCutMs,
     keys := x.keys.map fun k => (principalId k, k), revokedPrincipals := x.revokedPrincipals, caps := x.caps,
-    openPrograms := x.openPrograms, remainingFuel := x.maxFuel, verify := fixtureVerify, effectId := slotId, statements })
+    openPrograms := x.openPrograms, remainingFuel := x.maxFuel, verify := fixtureVerify, effectId := slotId, statements,
+    sources := x.sources, imports })
 
 /-- One step's outcome, and the state after it. An intent that does not decode never reaches the kernel. -/
 def runStep (s : LedgerState) (x : Step) : Result (LedgerState × String) := do
@@ -244,7 +282,7 @@ def commitCertificate (i : InputFrontier) : Result (QcContext × SettlementQC) :
     signerBitmap := ByteArray.empty.push 7
     signatures := (committee.take 3).map fun m => fixtureSignature m.pubKey digest
   }
-  verifySettlementQC fixtureVerify signable q committee ctx ctx
+  verifySettlementQC fixtureVerify signable cfg q committee ctx ctx
   return (ctx, q)
 
 /-- An export of the record at `fixed 40` from the state the request's last transition leaves. The
@@ -254,9 +292,7 @@ def commitCertificate (i : InputFrontier) : Result (QcContext × SettlementQC) :
     breaks one binding: `honest` (accepted), `domain` (record domainId "other"), `object` (record
     objectId `fixed 41` stored under the state key), `no-export-id` (datum without exportId), each
     export:core_binding_mismatch, and `absent` (the record left out of the tree:
-    export:bad_prolly_proof).
-    `reads`: transitions that read the honest export, which is for one use: `once`, `again` after
-    that, and `twice` in one transition. -/
+    export:bad_prolly_proof). -/
 def exportCheck (r : Request) : Result JsonFields := do
   let (txs, a) ← runAccepted r
   let some tx := txs.getLast? | throw "oracle:no_steps"
@@ -302,25 +338,7 @@ def exportCheck (r : Request) : Result JsonFields := do
     pure (status (verifyCertifiedExport policy x))
   let openings ← ["honest", "domain", "object", "no-export-id", "absent"].mapM fun name =>
     return (name, quote (← attempt name true))
-  let (x, policy) ← evidence "honest" true
-  let read := fun (s : LedgerState) (n : UInt8) (refs : List ReadOnlyRef) => do
-    let reader := key 1
-    let b : IntentBody := {
-      logId := s.logId, domainId := s.domainId, authorityCutMs := 1, requiredSigners := [principalId reader], consumedInputs := [],
-      readOnlyRefs := refs, proposedOutputs := [], declaredBounds := ⟨0, 0, 0, none, none⟩, commandId := some (fixed n) }
-    let c : BatchContext := {
-      effectiveTimeMs := 400, factId := fixed n, authorityCutMs := 1, keys := [(principalId reader, reader)], remainingFuel := 0,
-      verify := fixtureVerify, effectId := slotId, exports := [x], verifyExport := some fun x => do let _ ← verifyCertifiedExport policy x }
-    pure (transition c s ⟨b, [fixtureSignature reader (sigPayload s.logId s.domainId (← txId b))]⟩)
-  let answer : Outcome → LedgerState × String
-    | .accepted a => (a.next, "accepted")
-    | .rejected code stage _ => (s, code ++ "@" ++ toString stage)
-  let ref := ReadOnlyRef.certifiedExport x.exportId
-  let (after, once) := answer (← read s 1 [ref])
-  let (_, again) := answer (← read after 2 [ref])
-  let (_, twice) := answer (← read s 3 [ref, ref])
-  return [("code", quote (← attempt "honest" false)), ("actualRoot", hx (← tablesRoot s)), ("txId", hx id), ("openings", json openings),
-    ("reads", json [("once", quote once), ("again", quote again), ("twice", quote twice)])]
+  return [("code", quote (← attempt "honest" false)), ("actualRoot", hx (← tablesRoot s)), ("txId", hx id), ("openings", json openings)]
 
 def qcFields (weights bitmap : List Nat) : JsonFields :=
   let ok := weightedQuorum weights bitmap
