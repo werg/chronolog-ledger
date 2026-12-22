@@ -74,6 +74,7 @@ inductive Expr where
   | ctxCertifiedExports
   | ctxStatements
   | ctxActs
+  | ctxWithdrawals
   -- Terminal Outcome
   | accept
   | reject          (code : UInt32)
@@ -113,6 +114,10 @@ def statementTy : Ty := .record [
 def actTy : Ty := .record [
   ("amount", .u256), ("boundDigest", .option .bytes32), ("grantor", .bytes32), ("holder", .option .bytes32),
   ("scope", .bytes 64), ("target", targetTy), ("targetObjectId", .option .bytes32)]
+/-- What leaves one account: `balance` is what it held before the transition, `input` the consumed
+    object it belongs to, or none when a principal owns it. -/
+def withdrawalTy : Ty := .record [
+  ("amount", .u256), ("balance", .u256), ("input", .option .u64), ("owner", .bytes32), ("resourceId", .bytes32)]
 def exportTy : Ty := .record [
   ("certifiedThroughMs", .u64), ("claimTypeHash", .bytes32), ("exportId", .bytes32),
   ("payloadDigest", .bytes32), ("sourceDomainIdHash", .bytes32), ("sourceLogId", .bytes32)]
@@ -206,6 +211,7 @@ def Expr.wire : Expr → List CborVal
   | .ctxCertifiedExports => [.text "ctxCertifiedExports"]
   | .ctxStatements => [.text "ctxStatements"]
   | .ctxActs => [.text "ctxActs"]
+  | .ctxWithdrawals => [.text "ctxWithdrawals"]
   | .accept => [.text "accept"]
   | .reject c => [.text "reject", .uint c.toNat]
 
@@ -424,6 +430,7 @@ def inferNode (redeemer : Ty) (recCheck : List Ty → Expr → Option Checked)
   | .ctxCertifiedExports => leaf (.vec exportTy 8)
   | .ctxStatements => leaf (.vec statementTy 16)
   | .ctxActs => leaf (.vec actTy 16)
+  | .ctxWithdrawals => leaf (.vec withdrawalTy 32)
   | .accept | .reject _ => leaf .outcome
 
 /-- Structural recursion on the protocol's remaining syntax depth, independent of execution fuel. -/

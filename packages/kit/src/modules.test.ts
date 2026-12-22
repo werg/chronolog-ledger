@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ResourceEntry, VersionedObject } from '@chronolog-ledger/core'
 import {
-  allow, approve, asset, buildIntent, burn, cancelVesting, carryMotion, claimVested, consent, defineAsset, deposit, issue, makeOffer, makeOrder, motion, moveThat,
+  accountOf, allow, approve, asset, buildIntent, burn, cancelVesting, carryMotion, claimVested, consent, defineAsset, deposit, issue, makeOffer, makeOrder, motion, moveThat, payFromTreasury,
   offer, order, orderPrice, passOn, pay, readMotion, readOffer, readOrder, readTreasury, readVesting, returnMotion, revoke, rootCapability, spendTreasury, swap, takeOffer, takeOrder, transfer,
   treasury, treasuryOf, vest, vestedAt, vesting, withdrawOffer, type Group, type IntentPlan, type MotionTerms, type OrderTerms, type Signer, type VestingTerms,
 } from './index.js'
@@ -156,6 +156,20 @@ describe('shared money', () => {
     const [again] = l.apply({ signers: [a, b], inputs: [spendTreasury(fund)], outputs: [{ ownership: fund.ownership, datum: fund.datum, resources: [$(100n)], successorOf: fund }] })
     expect(l.outcome({ ...plan(dave), statements: given })).toBe('object:already_consumed')
     expect(l.outcome({ ...plan(dave), inputs: [spendTreasury(again!)], statements: given })).toBe('predicate:rejected(1302)')
+  })
+  it('keeps its money in its account, where anyone pays in while members decide', () => {
+    const { l, usd, money } = world(), some = (to: Uint8Array, amount: bigint) => ({ to, resourceId: usd.resourceId, amount })
+    l.apply(deposit(money, a))
+    const [fund] = l.apply({ signers: [a], outputs: [treasuryOf(board, {})] }) as [VersionedObject], give = (n: bigint) => pay({ from: a, ...some(accountOf(fund), n) })
+    l.apply(give(80n))
+    const plan = payFromTreasury(fund, [some(d, 50n), some(b, 20n)], [d]), given = [alice, carol].map(m => approve(buildIntent(TEST_LEDGER, plan), m))
+    // A payment into it does not move the treasury, so the approvals stand
+    l.apply(give(5n))
+    expect(l.outcome(plan)).toBe('predicate:rejected(1302)')
+    expect(l.outcome({ ...plan, inputs: [], outputs: plan.outputs!.slice(1) })).toBe('auth:missing_owner_signature')
+    const [next] = l.apply({ ...plan, statements: given })
+    expect([dave, bob].map(who => l.balance(who, usd))).toEqual([50n, 20n])
+    expect([16n, 15n].map(n => l.outcome(payFromTreasury(next!, [some(d, n)], [a, b])))).toEqual(['account:insufficient', 'accepted'])
   })
   it('lets members approve powers and rules, not only payments', () => {
     const { l, put } = world(), seat = put(treasuryOf(board, {}), 0n)

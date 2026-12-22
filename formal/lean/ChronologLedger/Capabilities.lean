@@ -205,8 +205,12 @@ def needsOf (b : IntentBody) (x : VersionedObject × Nat) : Result (List Need) :
     else require (x.1.resources ≠ [] ∧ x.1.capability = none) "auth:missing_owner_signature" >>= fun _ =>
       .ok (x.1.resources.map fun r => ⟨.input x.2 r.resourceId, r.quantity⟩)
   | _ => .ok []
-def withdrawalNeeds (b : IntentBody) : List Need := b.withdrawals.zipIdx.flatMap fun (w, i) =>
-  if w.principalId ∈ b.requiredSigners then [] else [⟨.account i, w.amount.val⟩]
+/-- The consumed guarded object that has accounts under `p`, by its place among the inputs. -/
+def owningInput (l : Loaded) (p : PrincipalId) : Option Nat :=
+  l.inputs.findIdx? fun o => o.ownership.program.isSome && objectPrincipal o.ref.objectId = p
+/-- Withdrawals neither the owner's signature nor, for an object's account, the object's own predicate answers for. -/
+def withdrawalNeeds (b : IntentBody) (l : Loaded) : List Need := b.withdrawals.zipIdx.flatMap fun (w, i) =>
+  if w.principalId ∈ b.requiredSigners ∨ (owningInput l w.principalId).isSome = true then [] else [⟨.account i, w.amount.val⟩]
 
 /-- Who owns what a source names, and of which resource. -/
 def Source.owned (b : IntentBody) (l : Loaded) : Source → Option (OwnershipGuard × ResourceId)
@@ -282,12 +286,13 @@ structure Authority where
   uses : List Use
   acts : List Act
 
-/-- Stage 3: every withdrawal has its account owner's signature or a named use of a `SpendCap`; every
+/-- Stage 3: every withdrawal has its account owner's signature, a named use of a `SpendCap` or, from a
+    guarded object's account, that object among the inputs, so that its predicate judges it (stage 5); every
     input is spent by its owner's signature, its predicate (stage 5) or named uses of `SpendCap`s; every mint and burn names its capability. Revocations come before any use. -/
 def authorize (b : IntentBody) (timeMs : Nat) (g : Grants) (l : Loaded) : Result Authority := do
   let live ← steps (revoke b.requiredSigners) g b.revocations
   let needed ← collect (needsOf b) l.inputs.zipIdx
-  let s ← steps (useCapability b timeMs live l) ⟨needed.flatten ++ withdrawalNeeds b, [], []⟩ b.capabilityUses
+  let s ← steps (useCapability b timeMs live l) ⟨needed.flatten ++ withdrawalNeeds b l, [], []⟩ b.capabilityUses
   require (s.needed.isEmpty = true) "auth:missing_owner_signature"
   let uses ← steps (authorizeDelta b timeMs live l) s.uses b.resourceDeltas
   let charged ← settleUses timeMs uses live

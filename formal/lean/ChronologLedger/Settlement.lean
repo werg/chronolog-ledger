@@ -52,6 +52,35 @@ theorem runPredicates_ok {t : CheckedTx} {k : Known} : ∀ {qs : List ((Predicat
     · rw [hq]
     · exact all x hx
 
+/-- The predicate of input `i`, which guards `o`, ran on this transition with the redeemer given for it,
+    and accepted. -/
+def Accepts (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (i : Nat) (o : VersionedObject) : Prop :=
+  a.authorized.loaded.inputs[i]? = some o ∧ ∃ ref, o.ownership.program = some ref ∧
+    ∃ r ∈ tx.body.redeemersByTarget, r.target = .input i ∧
+      (runPredicate (checkedView c s tx.body a.prepared a.statements a.authorized) (knownTo s tx.body a.authorized.published)
+        ((.input i, ref), r)).2 = .ok ()
+
+/-- **A guarded input is consumed only if its predicate accepts**, whatever else the transition does. -/
+theorem guarded_accepts {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
+    (h : transition c s tx = .accepted a) {i : Nat} {o : VersionedObject} (ho : a.authorized.loaded.inputs[i]? = some o)
+    (guard : o.ownership.program.isSome = true) : Accepts c s tx a i o := by
+  have st := accepted_stages h
+  obtain ⟨ref, guard⟩ := Option.isSome_iff_exists.mp guard
+  have targets := st.redeemersOk
+  simp only [checkRedeemers, bind_ok, require_ok] at targets
+  obtain ⟨_, _, targets⟩ := targets
+  have required : (PredicateTarget.input i, ref) ∈ requiredPredicates tx.body a.authorized.loaded.inputs
+      (knownTo s tx.body a.authorized.published) := by
+    simp only [requiredPredicates, List.mem_append, List.mem_filterMap]
+    exact .inl (.inl ⟨(o, i), List.mk_mem_zipIdx_iff_getElem?.mpr ho, by simp [guard]⟩)
+  obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp required
+  have at_ : (tx.body.redeemersByTarget.map (·.target))[j]? = some (.input i) := by
+    rw [targets, List.getElem?_map, hj]; rfl
+  rw [List.getElem?_map, Option.map_eq_some_iff] at at_
+  obtain ⟨r, hr, target⟩ := at_
+  exact ⟨ho, ref, guard, r, List.mem_of_getElem? hr, target, (runPredicates_ok st.runOk).2 ((.input i, ref), r)
+    (List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨hj, hr⟩))⟩
+
 /-- The guarded inputs of a transition with their index, predicate and redeemer. -/
 def guardedInputs (inputs : List VersionedObject) : List ((VersionedObject × Nat) × Digest32) :=
   inputs.zipIdx.filterMap fun x => x.1.ownership.program.map (x, ·)
@@ -72,7 +101,7 @@ private theorem flatMap_zip_none {t : CheckedTx} : ∀ {ps : List (PredicateTarg
     the outputs allocated to it; nothing else writes one. -/
 theorem effects_exact {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (h : transition c s tx = .accepted a) :
-    let t := checkedView c tx.body a.prepared a.statements a.authorized
+    let t := checkedView c s tx.body a.prepared a.statements a.authorized
     a.effects = ((guardedInputs a.authorized.loaded.inputs).zip tx.body.redeemersByTarget).map fun q =>
       consumption t q.1.1.1 q.1.1.2 q.1.2 q.2.redeemer := by
   intro t
@@ -84,7 +113,7 @@ theorem effects_exact {c : BatchContext} {s : LedgerState} {tx : TransitionInten
     simp only [requiredPredicates, guardedInputs, List.zipIdx_nil, List.filterMap_nil, List.nil_append, List.append_assoc,
       List.map_filterMap, Option.map_map, Function.comp_def]
   have others : ∀ rs : List TargetedRedeemer, ((requiredPredicates tx.body [] (knownTo s tx.body a.authorized.published)).zip rs).flatMap
-      (fun q => effectOf (checkedView c tx.body a.prepared a.statements a.authorized) q.1.1 q.1.2 q.2.redeemer) = [] := by
+      (fun q => effectOf (checkedView c s tx.body a.prepared a.statements a.authorized) q.1.1 q.1.2 q.2.redeemer) = [] := by
     refine fun rs => flatMap_zip_none fun p hp i => ?_
     simp only [requiredPredicates, List.zipIdx_nil, List.filterMap_nil, List.nil_append, List.mem_append, List.mem_filterMap] at hp
     rcases hp with ⟨_, _, e⟩ | ⟨_, _, e⟩ <;>
