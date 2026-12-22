@@ -1,6 +1,7 @@
 import { equalBytes, isUnits, toHex, type Capability, type IntentBody, type ObjectRef, type OwnershipGuard, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import { readHold } from './accounts.js'
 import { sortIds } from './assets.js'
+import type { Bridge, Message } from './bridge.js'
 import type { Guarding } from './codec.js'
 import { readEscrow } from './escrow.js'
 import { readOffer, readOrder } from './offers.js'
@@ -15,11 +16,16 @@ import { readVesting } from './vesting.js'
  */
 const readers = { escrow: readEscrow, hold: readHold, vesting: readVesting, treasury: readTreasury, motion: readMotion, offer: readOffer, order: readOrder }
 export type ModuleTerms = { [K in keyof typeof readers]: { readonly module: K; readonly terms: NonNullable<ReturnType<(typeof readers)[K]>> } }[keyof typeof readers]
-/** The kit module that guards an object or output and its terms; null when the kit knows neither. */
-export function recognize(object: Guarding): ModuleTerms | null {
+  /** An object of a bridge: a message, or money in its reserve when `message` is null. */
+  | { readonly module: 'bridge'; readonly terms: { readonly bridge: Bridge; readonly message: Message | null } }
+/** The kit module that guards an object or output and its terms; null when the kit knows neither. A bridge is known by its terms, so an app names those it uses. */
+export function recognize(object: Guarding, bridges: readonly Bridge[] = []): ModuleTerms | null {
   for (const [module, read] of Object.entries(readers)) {
     const terms = read(object)
     if (terms) return { module, terms } as ModuleTerms
+  }
+  for (const bridge of bridges) {
+    if (bridge.guards(object)) return { module: 'bridge', terms: { bridge, message: bridge.readMessage(object) } }
   }
   return null
 }
@@ -47,10 +53,13 @@ export interface IntentReview {
   /** Ids (hex) of capabilities it revokes, and digests (hex) of statements it relies on. */
   readonly revokes: readonly string[]
   readonly statements: readonly string[]
+  /** Ids (hex) of the objects of other ledgers it uses up. */
+  readonly imports: readonly string[]
   readonly concerns: readonly Concern[]
 }
 
-export function reviewIntent(body: IntentBody, who: Uint8Array, find: (ref: ObjectRef) => VersionedObject | null | undefined): IntentReview {
+export function reviewIntent(body: IntentBody, who: Uint8Array, find: (ref: ObjectRef) => VersionedObject | null | undefined,
+    bridges: readonly Bridge[] = []): IntentReview {
   const amounts = new Map<string, bigint>(), units = new Map<string, Map<string, number>>(), ids = new Map<string, Uint8Array>(), concerns: Concern[] = []
   const count = (r: ResourceEntry, sign: 1 | -1) => {
     const k = toHex(r.resourceId)
@@ -67,13 +76,13 @@ export function reviewIntent(body: IntentBody, who: Uint8Array, find: (ref: Obje
     const o = find(ref)
     if (!o || !equalBytes(o.objectId, ref.objectId) || o.version !== ref.version) concerns.push({ kind: 'unknown-input', objectId: toHex(ref.objectId) })
     else if (mine(o.ownership)) o.resources.forEach(r => count(r, -1))
-    else if (guarded(o.ownership)) settles.push({ resources: o.resources, rules: recognize(o) })
+    else if (guarded(o.ownership)) settles.push({ resources: o.resources, rules: recognize(o, bridges) })
   }
   for (const w of body.withdrawals) if (equalBytes(w.principalId, who)) count({ resourceId: w.resourceId, amount: w.amount }, -1)
   const powers = body.proposedOutputs.flatMap((o, output) => {
     if (mine(o.ownership)) o.resources.forEach(r => count(r, 1))
     else if (guarded(o.ownership)) {
-      const rules = recognize(o)
+      const rules = recognize(o, bridges)
       if (!rules) concerns.push({ kind: 'unknown-guard', output })
       locks.push({ resources: o.resources, rules })
     } else if (o.ownership.kind === 'immutable' && o.resources.length) concerns.push({ kind: 'frozen', output })
@@ -87,5 +96,6 @@ export function reviewIntent(body: IntentBody, who: Uint8Array, find: (ref: Obje
     ...[...amounts].filter(([, n]) => n * BigInt(sign) > 0n).map(([k, n]) => ({ resourceId: ids.get(k)!, amount: n * BigInt(sign) })),
     ...[...units].map(([k, held]) => ({ resourceId: ids.get(k)!, units: sortIds([...held].filter(([, n]) => n * sign > 0).map(([u]) => ids.get(u)!)) })).filter(r => r.units.length)]
   return { gives: net(-1), receives: net(1), settles, locks, powers, revokes: body.revocations.map(toHex),
-    statements: body.readOnlyRefs.flatMap(r => r.kind === 'statement' ? [toHex(r.digest)] : []), concerns }
+    statements: body.readOnlyRefs.flatMap(r => r.kind === 'statement' ? [toHex(r.digest)] : []),
+    imports: body.readOnlyRefs.flatMap(r => r.kind === 'import' ? [toHex(r.importId)] : []), concerns }
 }

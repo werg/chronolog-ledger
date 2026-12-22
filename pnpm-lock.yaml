@@ -42,6 +42,27 @@ importers:
         specifier: 0.3.2
         version: 0.3.2
 
+  examples/bridge-demo:
+    dependencies:
+      '@chronolog-ledger/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@chronolog-ledger/crl-ref':
+        specifier: workspace:*
+        version: link:../../packages/crl-ref
+      '@chronolog-ledger/kit':
+        specifier: workspace:*
+        version: link:../../packages/kit
+      '@chronolog-ledger/ledger-program':
+        specifier: workspace:*
+        version: link:../../packages/ledger-program
+      '@chronolog-ledger/runtime':
+        specifier: workspace:*
+        version: link:../../packages/runtime
+      '@chronolog/peer-session':
+        specifier: 0.3.2
+        version: 0.3.2
+
   examples/committee-demo:
     dependencies:
       '@chronolog-ledger/core':

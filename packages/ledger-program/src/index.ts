@@ -10,6 +10,7 @@ export * from './imports.js'
 export * from './rules.js'
 export * from './view.js'
 export * from './node-tables.js'
+export * from './prove.js'
 import { setDefaultTablesBackend } from './state.js'
 import { prollyTablesBackend } from './node-tables.js'
 
