@@ -1,17 +1,18 @@
 import {
   computeGenesisLogId, decodeKernelCbor, finalityCertificateRef, hexToBytes, parseCasRef, readFinalityCertificate, verifyFinalityCertificate,
-  type DomainLogGenesis, type FinalityCertificate, type FinalityVerdict,
+  type DomainLogGenesis, type FinalityCertificate, type FinalityVerdict, type SequenceCertificate,
 } from '@chronolog/peer-session'
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
 import type { Bytes32, FinalCutInput } from './types.js'
 
 /**
  * What a `FinalCutInput` states, every value derived from its Chronolog finality certificate and
- * stored nowhere else (Spec 02). Only the authored-order lane is a final cut here: a certificate of
- * another lane throws `TypeError('final-cut:lane')`.
+ * stored nowhere else (Spec 02), except the time of a `settled-sequence` cut (`settledAtMs`). An input
+ * whose ordering mode is not its certificate's lane, or that states such a time where none belongs,
+ * throws `TypeError('final-cut:lane')`.
  */
 export interface FinalCut {
-  /** `certificate.cut.finalThroughMs`. */
+  /** `certificate.cut.finalThroughMs`, or on the `settled-sequence` lane the last settled batch's time. */
   readonly finalThroughMs: bigint
   /** `finalityCertificateRef(certificate)`, as 32 bytes. */
   readonly statementHash: Bytes32
@@ -32,10 +33,10 @@ export function certificateRefBytes(certificate: FinalityCertificate): Bytes32 {
 }
 
 export function finalCutOf(f: FinalCutInput): FinalCut {
-  const c = f.certificate
-  if (c.cut.lane !== 'authored-order') throw new TypeError('final-cut:lane')
+  const c = f.certificate, sequence = c.cut.lane === 'settled-sequence'
+  if (f.orderingMode !== (sequence ? 'settled-sequence' : 'authored-crdt') || (f.settledAtMs !== undefined) !== sequence) throw new TypeError('final-cut:lane')
   return {
-    finalThroughMs: BigInt(c.cut.finalThroughMs),
+    finalThroughMs: c.cut.lane === 'authored-order' ? BigInt(c.cut.finalThroughMs) : f.settledAtMs!,
     statementHash: certificateRefBytes(c),
     predecessorHash: c.start === null ? null : refBytes(c.start.verifierStateRoot),
     inputCommitment: refBytes(c.decided.accepted),
@@ -49,6 +50,8 @@ export interface VerifiedFinalCut {
   readonly logId: Bytes32
   readonly domainId: string
   readonly verdict: FinalityVerdict
+  /** The cut's time: `finalThroughMs`, or on the `settled-sequence` lane the last settled batch's. */
+  readonly throughMs: bigint
   /** The authority certificate's cut (author-time ms), or null when the certificate is the authority domain's. */
   readonly authorityCutMs: bigint | null
 }
@@ -77,7 +80,18 @@ export async function verifyFinalCuts(inputs: Iterable<FinalCutInput>, cas: Cont
       if (cut.lane !== 'authored-order') throw new Error('FINALITY_CERTIFICATE_UNSUPPORTED:settled-sequence')
       authorityCutMs = BigInt(cut.finalThroughMs)
     }
-    out.set(ref, { logId, domainId: f.certificate.domain, verdict, authorityCutMs })
+    out.set(ref, { logId, domainId: f.certificate.domain, verdict, throughMs: await cutTime(f.certificate, cas), authorityCutMs })
   }
   return out
+}
+
+/** The time of a verified certificate's cut. */
+async function cutTime({ cut, evidence }: FinalityCertificate, cas: ContentAddressedStore): Promise<bigint> {
+  if (cut.lane === 'authored-order') return BigInt(cut.finalThroughMs)
+  for (const ref of [...evidence].reverse()) {
+    const node = await cas.get(parseCasRef(ref), 'any')
+    const batch = node && (decodeKernelCbor(node.bytes) as SequenceCertificate).batch
+    if (batch?.height === cut.height) return BigInt(batch.atMs)
+  }
+  throw new Error('FINALITY_CERTIFICATE_INVALID:missing-evidence')
 }

@@ -476,10 +476,10 @@ function proofRecord(obj: CertifiedExport, ef: ExecutionFrontier, env: SourceVer
   return { ok: true, value }
 }
 
-/** Chronolog's verifier accepted `f`'s certificate, for `f`'s log, domain and authority cut. */
+/** Chronolog's verifier accepted `f`'s certificate, for `f`'s log, domain, time and authority cut. */
 function verifiedCut(f: FinalCutInput, verified: VerifiedFinalCuts): boolean {
   const v = verified.get(finalityCertificateRef(f.certificate))
-  if (!v || !equalBytes(v.logId, f.logId) || v.domainId !== f.domainId) return false
+  if (!v || !equalBytes(v.logId, f.logId) || v.domainId !== f.domainId || finalCutOf(f).finalThroughMs !== v.throughMs) return false
   // The authority domain's own cut is its authority cut
   const authorityCut = v.authorityCutMs ?? (v.verdict.cut.lane === 'authored-order' ? BigInt(v.verdict.cut.finalThroughMs) : null)
   return authorityCut === f.authorityLink.authorityCutMs

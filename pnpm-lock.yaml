@@ -186,6 +186,9 @@ importers:
       '@chronolog-ledger/ledger-program':
         specifier: workspace:*
         version: link:../ledger-program
+      '@chronolog/materializer':
+        specifier: 0.3.3
+        version: 0.3.3
       '@chronolog/peer-session':
         specifier: 0.3.3
         version: 0.3.3
@@ -195,6 +198,10 @@ importers:
         version: link:../kit
 
 packages:
+
+  '@chronolog/materializer@0.3.3':
+    resolution: {integrity: sha512-0OYNq32xmlEmoZrEXV0A6WqXGsX2YC+tQthC1eH677gUV/837WKFcBDrwTp/oU3y1GDQ/6DEHkJbMt3Tx3jKcw==}
+    engines: {node: '>=22.15'}
 
   '@chronolog/peer-session@0.3.3':
     resolution: {integrity: sha512-cWF7K4URIj0dmmYTwhN5C87ZSzyd4+t1gAQ5TiqS3OBXFDX9E1uY6xBNKCWe9/na8mHCj8cqvXjspwcOH9S3aw==}
@@ -775,6 +782,12 @@ packages:
     hasBin: true
 
 snapshots:
+
+  '@chronolog/materializer@0.3.3':
+    dependencies:
+      '@jitl/quickjs-ng-wasmfile-release-sync': 0.32.0
+      binaryen: 123.0.0
+      quickjs-emscripten-core: 0.32.0
 
   '@chronolog/peer-session@0.3.3':
     dependencies:

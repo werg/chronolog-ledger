@@ -54,9 +54,10 @@ export interface FinalCutAuthorityLink {
 /**
  * A domain's final cut, as Chronolog's finality certificate (`chronolog-finality-certificate/v2`)
  * states it. The input has no cut or decided set of its own; everything is derived, never stored
- * twice (see `finalCutOf`): the cut is `certificate.cut.finalThroughMs` (authored-order lane only),
+ * twice (see `finalCutOf`): the cut is `certificate.cut.finalThroughMs`,
  * the input commitment the accepted set's root, the fact count its count, the statement hash the
  * certificate's ref, the predecessor its `start`, and the authority statement its `authority` ref.
+ * On the `settled-sequence` lane a certificate's cut is a height, so the input says that batch's time.
  */
 export interface FinalCutInput {
   readonly kind: 'final-cut'
@@ -65,6 +66,12 @@ export interface FinalCutInput {
   readonly orderingMode: 'authored-crdt' | 'settled-sequence'
   readonly contractHash: Digest32 | null
   readonly certificate: FinalityCertificate
+  /**
+   * `settled-sequence` only: the last settled batch's `atMs`, which is the cut's time. The certificate
+   * holds it in its evidence and not in its cut; `verifyFinalCuts` reads it there and an input that
+   * says another is refused.
+   */
+  readonly settledAtMs?: U64
   readonly authorityLink: FinalCutAuthorityLink
   readonly dependencies: CommittedDependencyLinks
   readonly closedEnvironment: boolean

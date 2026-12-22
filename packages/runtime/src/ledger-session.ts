@@ -1,7 +1,8 @@
 /**
  * The ledger on a Chronolog page log: a thin layer over `LogSession`, whether this process holds the
  * replica itself (`openLedger`) or an app's page does (`LedgerSession.on`, its application session). Chronolog orders the facts,
- * authenticates authors, folds, decides finality from anchors and checkpoints the log; the ledger
+ * authenticates authors, folds, decides finality (from anchors, or by the domain's certified batches)
+ * and checkpoints the log; the ledger
  * contributes one pinned program (the bundled transition kernel, `@chronolog-ledger/ledger-program`)
  * on its domain's `ledger` topic, and the closed `chronolog/effects` program on the same domain for
  * what settled transitions release to the outside. Predicates run on the pinned CRL interpreter, which the log's registry names
@@ -11,7 +12,7 @@
  * (`status`, `readFinal`, `finalRelease`). Replicas sync peer to peer (`reconcilePeerSessions`).
  */
 import {
-  DEFAULT_RUNTIME_MANIFEST, domainLabel, domainPrivacyAt, domainUsesAt, registryAt, STANDARD_USES,
+  DEFAULT_RUNTIME_MANIFEST, domainLabel, domainPrivacyAt, domainUsesAt, isSequencePolicy, registryAt, sequenceBatchDigest, STANDARD_USES,
   type AuthorityAssertion, type DomainLogGenesis, type LogApplicationSession, type LogSession,
 } from '@chronolog/peer-session'
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
@@ -63,7 +64,8 @@ export const CRL_PROFILE = 'chronolog-ledger/crl/v1'
  * What a log's authority domain states so a ledger can run in `domain`: the CRL interpreter as a
  * registry entry, and the entry among the programs the domain uses. With `seal`, nobody changes
  * either afterwards. Part of the genesis authority (`createLedgerLog`), or an owner's act on an
- * existing log (`LedgerSession.register`).
+ * existing log (`LedgerSession.register`). `uses` is what the domain used so far: it must keep naming
+ * the verifier that makes the domain final.
  */
 export function ledgerRegistration(domain: string, options: { readonly ref?: string; readonly uses?: readonly string[]; readonly seal?: boolean } = {}): AuthorityAssertion[] {
   return [
@@ -109,6 +111,21 @@ export interface SubmitResult {
   readonly detail?: string
   /** Effect ids the transition intends and the same fact releases (to `destination`). */
   readonly effects: readonly string[]
+}
+
+/**
+ * Two histories of one ledger, each certified by its committee. It takes members with a third of the
+ * weight or more who lie (on a crash-tolerant committee or with one orderer, a single one).
+ */
+export interface Dispute {
+  /** False while the log's governance has not said which history goes on. True once it named the other one: this replica must start again with an empty store. */
+  readonly lost: boolean
+  /** The first batch the histories differ in. */
+  readonly fromHeight: number
+  /** The members (keys, hex) who signed both; the two certificates that prove it are in `session.finality(domain).sequence.conflicts`. */
+  readonly signers: readonly string[]
+  /** What this replica had shown as final since then, and with which outcome. None of it is final now. */
+  readonly facts: readonly { readonly factId: string; readonly outcome: string }[]
 }
 
 export type Part = { readonly topic: string; readonly command: string; readonly input: unknown }
@@ -210,7 +227,8 @@ export class LedgerSession {
 
   /** Register the ledger's interpreter on a log not made by `createLedgerLog` (`ledgerRegistration`; needs `govern`). */
   async register(options: Parameters<typeof ledgerRegistration>[1] = {}) {
-    await this.act('registration', ledgerRegistration(this.domain, { ref: this.refs.interpreter, ...options }))
+    const uses = this.session.authority && domainUsesAt(this.session.authority.latest().registers, this.domain, Number.MAX_SAFE_INTEGER)
+    await this.act('registration', ledgerRegistration(this.domain, { ref: this.refs.interpreter, ...(uses ? { uses } : {}), ...options }))
   }
 
   /** An authority act. Where the log has a service, that must hold what the act names first. */
@@ -379,35 +397,65 @@ export class LedgerSession {
   /**
    * The ledger topic at the domain's final cut, or `pending`. A final read checks the registration in
    * force at that cut too: a cut before the ledger was registered is not final for this replica
-   * (`pending`, reason `unregistered-at-cut`).
+   * (`pending`, reason `unregistered-at-cut`), and nothing is while the history is disputed (`dispute`).
    */
-  async readFinal(): Promise<Awaited<ReturnType<LogSession['queryFinal']>> | { readonly kind: 'pending'; readonly reason: 'unregistered-at-cut' }> {
+  async readFinal(): Promise<Awaited<ReturnType<LogSession['queryFinal']>> | { readonly kind: 'pending'; readonly reason: 'unregistered-at-cut' | 'disputed' }> {
     if (!this.registeredAtFinalCut()) return { kind: 'pending', reason: 'unregistered-at-cut' }
+    if (this.dispute()) return { kind: 'pending', reason: 'disputed' }
     return await this.session.queryFinal(this.domain, 'ledger', null)
   }
-  /** A fact's standing; a decision at a final cut from before the registration is only `provisional`. */
+  /** A fact's standing; a decision at a final cut from before the registration, or a disputed one, is only `provisional`. */
   status(factId: string): ReturnType<LogSession['factStatus']> {
     const registered = this.registeredAtFinalCut()
     const status = this.session.factStatus(this.domain, factId)
-    return !registered && (status === 'final' || status === 'accepted') ? 'provisional' : status
+    if (status !== 'final' && status !== 'accepted') return status
+    return registered && !this.dispute()?.facts.some(f => f.factId === factId) ? status : 'provisional'
+  }
+  /**
+   * Whether the committee certified another history than the one this replica settled, or null (as
+   * always while members with less than a third of the weight lie). An app tells its person: what
+   * `facts` names was shown as final and is not. While there is a dispute nothing new turns final here.
+   */
+  dispute(): Dispute | null {
+    const { session, domain } = this, sequence = session.finality(domain).sequence
+    const kind = sequence?.waiting?.kind
+    if (!sequence || (kind !== 'conflict' && kind !== 'start')) return null
+    const start = session.authority?.latest().registers.domainFinality.get(domain)
+      ?.flatMap(({ verifier: { policy } }) => isSequencePolicy(policy) && policy.start ? [policy.start] : []).at(-1)
+    const lost = kind === 'start'
+    const held = new Map([...session.sequenceCertificates(domain), ...sequence.conflicts.flatMap(c => [c.a, c.b])]
+      .map(c => [sequenceBatchDigest(session.logId, domain, c.batch), c.batch]))
+    const back = function* (head: string | undefined) { for (let b = held.get(head!); b; b = held.get(head)) { yield [head!, b] as const; head = b.prev } }
+    // What governance decided earlier is decided
+    const open = sequence.conflicts.filter(c => lost || !start || c.height > start.height)
+    const from = Math.min(...open.map(c => c.height), ...(lost && start ? [start.height] : []))
+    const theirs = new Set(lost ? [...back(start?.head)].map(([digest]) => digest) : []), mine = []
+    for (const [digest, batch] of back(sequence.head)) {
+      if (batch.height < from || theirs.has(digest)) break
+      mine.unshift(batch)
+    }
+    return { lost, fromHeight: mine[0]?.height ?? from, signers: [...new Set(open.flatMap(c => c.signers))].sort(),
+      facts: mine.flatMap(b => b.ids).map(factId => ({ factId, outcome: this.outcome(factId)?.outcome ?? 'refused' })) }
   }
   /**
    * Whether the domain's final cut is one this replica follows: `requireRegistered` now, then the
    * registration in force at the cut. Another interpreter in force there throws; none makes the cut
-   * not final here (false).
+   * not final here (false). On the `settled-sequence` lane what is settled folds under the authority
+   * its last batch names, which can be later than the time before which nothing more can enter.
    */
   private registeredAtFinalCut(): boolean {
     this.requireRegistered()
-    const cut = this.session.finality(this.domain).finalThroughMs
-    if (cut === null) return true
-    const refusal = this.registrationRefusal(cut)
+    const { finalThroughMs, sequence } = this.session.finality(this.domain)
+    if (finalThroughMs === null) return true
+    const refusal = this.registrationRefusal(Math.max(finalThroughMs, sequence?.authorityMs ?? finalThroughMs))
     if (refusal === null) return true
     if (refusal === 'INTERPRETER_UNSUPPORTED') throw new Error(refusal)
     return false
   }
   /**
    * A ledger fact's outcome on this replica now: `accepted` or the refusal code, final once
-   * `status(factId)` is `final`; until then an earlier-authored fact arriving later can change it.
+   * `status(factId)` is `final`; until then an earlier-authored fact arriving later can change it, or
+   * on the `settled-sequence` lane a batch that settles others before it.
    */
   outcome(factId: string): { readonly outcome: string; readonly detail?: string } | undefined {
     this.requireRegistered()
@@ -424,7 +472,7 @@ export class LedgerSession {
    * final prefix (`isVerifiedEffectRelease`), so whoever delivers the effect can demand one.
    */
   async finalRelease(effectId: string): Promise<VerifiedEffectRelease | null> {
-    if (!this.registeredAtFinalCut()) return null
+    if (!this.registeredAtFinalCut() || this.dispute()) return null
     const read = await readSessionEffects(this.session).release(effectId)
     return read.kind === 'released' ? read.release : null
   }
@@ -435,12 +483,13 @@ export class LedgerSession {
 
   /** Chronolog's checkpoint of the ledger domain (`chronolog-checkpoint/v4`). */
   async exportCheckpoint() {
-    if (!this.registeredAtFinalCut()) return null
+    if (!this.registeredAtFinalCut() || this.dispute()) return null
     return await this.session.exportCheckpoint(this.domain)
   }
 }
 
-async function putContent(cas: ContentAddressedStore, content: LedgerContent) {
+/** Put what every replica needs to fold the ledger into `cas`. */
+export async function putContent(cas: ContentAddressedStore, content: LedgerContent) {
   const program = await cas.put(content.program, [], 'public'), interpreter = await cas.put(content.interpreter, [], 'public')
   if ('cas:sha256-' + await cas.put(utf8(EFFECTS_PROGRAM_SOURCE), [], 'public') !== EFFECTS_PROGRAM_REF) throw new Error('effects program ref mismatch')
   // A binding's initial state names the empty tables tree

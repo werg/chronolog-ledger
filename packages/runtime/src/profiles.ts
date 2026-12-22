@@ -1,12 +1,18 @@
-import { committeePolicy, notaryPolicy } from '@chronolog/peer-session'
+import { bftPolicy, committeePolicy, crashQuorumPolicy, notaryPolicy, sequencerPolicy } from '@chronolog/peer-session'
 import type { LedgerLogOptions } from './replica.js'
 
 /**
  * Presets for who makes a ledger final. Each is plain `createLedgerLog` settings to spread, and any
  * one of them can be replaced: `createLedgerLog({ creator, createdAtMs, ...market(members) })`.
  * Writes show at once under every preset; these decide only what turns them final.
+ *
+ * `personal`, `team` and `market` keep the ledger in the order of its facts' own times and wait out a
+ * window for facts that are late. `ordered`, `replicated` and `consensus` put it on Chronolog's
+ * `settled-sequence` lane: its members order it themselves, so a payment is final about a second after
+ * they have it, and nothing that comes later goes before it. The same members then make the log's
+ * authority final, so the ledger waits for no one else; the page's other domains stay with its owners.
  */
-export type LedgerProfile = Pick<LedgerLogOptions, 'finality' | 'ledgerFinality'>
+export type LedgerProfile = Pick<LedgerLogOptions, 'finality' | 'ledgerFinality' | 'authorityFinality'>
 
 /** One service or device everyone trusts (its public key, hex) makes everything final. */
 export const personal = (notary: string): LedgerProfile => ({ finality: notaryPolicy(notary) })
@@ -24,9 +30,54 @@ export interface CommitteeMember { readonly key: string; readonly weight?: numbe
  * member could break: fewer than four members, or one weighing a third or more.
  */
 export function market(members: readonly CommitteeMember[]): LedgerProfile {
-  const signers = members.map(m => ({ key: m.key, weight: m.weight ?? 1 })), total = signers.reduce((n, m) => n + m.weight, 0)
-  const tolerated = Math.floor((total - 1) / 3)
-  if (new Set(signers.map(m => m.key)).size !== signers.length) throw new Error('COMMITTEE_INVALID: a member is listed twice')
+  const { signers, quorum } = byzantine(members)
+  return { finality: OWNERS, ledgerFinality: committeePolicy(signers, quorum) }
+}
+function byzantine(members: readonly CommitteeMember[]) {
+  const signers = distinct(members), total = signers.reduce((n, m) => n + m.weight, 0), tolerated = Math.floor((total - 1) / 3)
   if (signers.length < 4 || signers.some(m => m.weight > tolerated)) throw new Error('COMMITTEE_INVALID: one member could break it')
-  return { finality: OWNERS, ledgerFinality: committeePolicy(signers, Math.floor(2 * total / 3) + 1) }
+  return { signers, quorum: Math.floor(2 * total / 3) + 1 }
+}
+function distinct(members: readonly CommitteeMember[]) {
+  if (new Set(members.map(m => m.key)).size !== members.length) throw new Error('COMMITTEE_INVALID: a member is listed twice')
+  return members.map(m => ({ key: m.key, weight: m.weight ?? 1 }))
+}
+
+/** How long the members of an ordered ledger wait, in ms. */
+export interface OrderingTimes {
+  /**
+   * How late a change of the log's authority (a role, a grant) may reach the members and still count.
+   * Every payment waits this long too, since it settles only under an authority that can no longer change.
+   */
+  readonly slackMs?: number
+  /** The least time between two batches. */
+  readonly intervalMs?: number
+}
+const times = ({ slackMs = 1_000, intervalMs = 250 }: OrderingTimes) => ({ authority: { slackMs, intervalMs }, batches: { intervalMs, maxFutureSkewMs: 2_000 } })
+// `maxFutureSkewMs`: a member that dates its batch ahead holds the next one up until then, and Chronolog's own bound is a minute
+
+/** One service or device everyone trusts orders the ledger. While it is away nothing turns final. */
+export function ordered(orderer: string, options: OrderingTimes = {}): LedgerProfile {
+  const { authority, batches } = times({ slackMs: 400, ...options })
+  return { finality: OWNERS, authorityFinality: notaryPolicy(orderer, authority), ledgerFinality: sequencerPolicy(orderer, batches) }
+}
+
+/**
+ * Several machines of people who trust one another order the ledger, and it goes on while most of them
+ * run. A member that lies can break it. Members count alike: this order knows no weights.
+ */
+export function replicated(members: readonly string[], options: OrderingTimes = {}): LedgerProfile {
+  const signers = distinct(members.map(key => ({ key }))), { authority, batches } = times(options)
+  if (signers.length < 3) throw new Error('COMMITTEE_INVALID: one member away would stop it')
+  return { finality: OWNERS, authorityFinality: committeePolicy(signers, 'majority', authority), ledgerFinality: crashQuorumPolicy(members, batches) }
+}
+
+/**
+ * Members who need not trust one another order the ledger: `market`'s committee, on the ordered lane.
+ * It takes more than two thirds of the weight to settle anything, and members weighing less than a
+ * third in all can neither stop it nor have two replicas settle different things.
+ */
+export function consensus(members: readonly CommitteeMember[], options: OrderingTimes = {}): LedgerProfile {
+  const { signers, quorum } = byzantine(members), { authority, batches } = times(options)
+  return { finality: OWNERS, authorityFinality: committeePolicy(signers, quorum, authority), ledgerFinality: bftPolicy(signers, batches) }
 }

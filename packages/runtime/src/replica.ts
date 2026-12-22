@@ -3,17 +3,17 @@
  * hostless replicas and starting one from a checkpoint.
  */
 import {
-  buildLogGenesis, createBuiltinRuntime, encodeCheckpointBundle, LogSession, signCheckpointClaim, sqliteProvider,
-  type AuthorityAssertion, type DomainLogGenesis, type DomainOptions, type SettlementPolicy,
+  buildLogGenesis, createBuiltinRuntime, encodeCheckpointBundle, isSequencePolicy, LogSession, signCheckpointClaim, sqliteProvider, STANDARD_USES,
+  type AuthorityAssertion, type DomainLogGenesis, type DomainOptions, type SequencePolicy, type SettlementPolicy,
 } from '@chronolog/peer-session'
-import { ContentAddressedStore, decodeCasNode, MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/kernel'
+import { ContentAddressedStore, decodeCasNode, MemoryBytesStore, QuickJsSandbox, type BytesStore } from '@chronolog/peer-session/kernel'
 import { loadLedgerContent } from './content.js'
-import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerRegistration, LedgerSession, type LedgerContent, type LedgerHost } from './ledger-session.js'
+import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerRegistration, LedgerSession, putContent, type LedgerContent, type LedgerHost } from './ledger-session.js'
 
 // Chronolog's peer API the ledger's callers use with a session, re-exported from the pinned build.
 export {
   admitAs, checkpointStateRoot, createLogIdentity, decodeCheckpointBundle, encodeCheckpointBundle, reconcilePeerSessions, signCheckpointClaim,
-  verifyCheckpointClaim, type AnchorStatement, type DomainLogGenesis, type DomainOptions, type LogCheckpointBundle, type SettlementPolicy,
+  verifyCheckpointClaim, type AnchorStatement, type DomainLogGenesis, type DomainOptions, type LogCheckpointBundle, type SequencePolicy, type SettlementPolicy,
 } from '@chronolog/peer-session'
 
 type LogIdentity = ConstructorParameters<typeof LogSession>[0]['identity']
@@ -24,8 +24,18 @@ export interface LedgerLogOptions {
   /** Who makes every domain final that names no `finality` of its own: owners or a committee, a notary as one option. */
   readonly finality: SettlementPolicy
   readonly domain?: string
-  /** Who makes the ledger domain final when it is not `finality`. */
-  readonly ledgerFinality?: SettlementPolicy
+  /**
+   * Who makes the ledger domain final when it is not `finality`. A `SequencePolicy` (`sequencerPolicy`,
+   * `bftPolicy`, `crashQuorumPolicy`) also puts the domain on the `settled-sequence` lane: its order is
+   * then the one its members certify and no longer the order of the facts' own times.
+   */
+  readonly ledgerFinality?: SettlementPolicy | SequencePolicy
+  /**
+   * Who makes the log's authority domain final when it is not `finality`. Nothing settles on the
+   * `settled-sequence` lane before the authority is final past it, so there these should be the
+   * ledger's members, with a short window (`slackMs`).
+   */
+  readonly authorityFinality?: SettlementPolicy
   /** Most fuel one ledger fact may spend (default `LEDGER_FACT_FUEL`). */
   readonly factFuel?: number
   /** More domains of the same page log, such as an authored-order document domain. */
@@ -37,15 +47,17 @@ export interface LedgerLogOptions {
   readonly seal?: boolean
 }
 
-/** A page log with one authored-order ledger domain holding the `ledger` and `effects` topics, and `domains`. */
+/** A page log with one ledger domain holding the `ledger` and `effects` topics, and `domains`. */
 export function createLedgerLog(options: LedgerLogOptions) {
-  const domain = options.domain ?? LEDGER_DOMAIN
-  return buildLogGenesis({ creator: options.creator, createdAtMs: options.createdAtMs, finality: options.finality,
+  const domain = options.domain ?? LEDGER_DOMAIN, ledgerFinality = options.ledgerFinality ?? options.finality
+  const uses = isSequencePolicy(ledgerFinality) ? [...STANDARD_USES, ledgerFinality.kind] : STANDARD_USES
+  // Chronolog gives the authority the policy that domains without one have, so each domain names its own
+  return buildLogGenesis({ creator: options.creator, createdAtMs: options.createdAtMs, finality: options.authorityFinality ?? options.finality,
     grants: options.grants ?? [],
     domains: [{ domain, topics: ['ledger', 'effects'], isDefaultDomain: true, factFuel: options.factFuel ?? LEDGER_FACT_FUEL,
-      ...(options.ledgerFinality !== undefined ? { finality: options.ledgerFinality } : {}) },
-    ...(options.domains ?? []).map(d => ({ ...d, isDefaultDomain: false }))],
-    initialAuthority: [...ledgerRegistration(domain, { seal: options.seal ?? true }), ...(options.initialAuthority ?? [])] })
+      finality: ledgerFinality },
+    ...(options.domains ?? []).map(d => ({ finality: options.finality, ...d, isDefaultDomain: false }))],
+    initialAuthority: [...ledgerRegistration(domain, { uses, seal: options.seal ?? true }), ...(options.initialAuthority ?? [])] })
 }
 
 export interface LedgerSessionOptions {
@@ -55,6 +67,8 @@ export interface LedgerSessionOptions {
   readonly domain?: string
   /** Default: `loadLedgerContent()`. */
   readonly content?: LedgerContent
+  /** Where the replica keeps what it holds, to go on from there when it is opened again (default: only in memory). */
+  readonly store?: BytesStore
 }
 
 /** A replica this process holds itself; its peers get the fact when someone reconciles. */
@@ -77,11 +91,15 @@ const hostless = (session: LogSession, genesis: DomainLogGenesis, cas: ContentAd
  */
 export async function openLedger(options: LedgerSessionOptions): Promise<LedgerSession> {
   const domain = options.domain ?? LEDGER_DOMAIN
-  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() })
+  const cas = new ContentAddressedStore({ store: options.store ?? new MemoryBytesStore() })
+  // The content goes in first: a replica opened again folds what it holds at once
+  const content = options.content ?? await loadLedgerContent()
+  await putContent(cas, content)
   const sandbox = new QuickJsSandbox({ builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }) })
-  const session = new LogSession({ logId: options.genesis.logId, genesis: options.genesis, identity: options.identity,
-    domains: options.genesis.domains, modules: { cas, sandbox }, ...(options.now !== undefined ? { now: options.now } : {}) })
-  return LedgerSession.over(hostless(session, options.genesis, cas, domain), { domain, content: options.content ?? await loadLedgerContent() })
+  const session = await LogSession.open({ logId: options.genesis.logId, genesis: options.genesis, identity: options.identity,
+    domains: options.genesis.domains, modules: { cas, sandbox }, ...(options.now !== undefined ? { now: options.now } : {}),
+    ...(options.store !== undefined ? { store: options.store } : {}) })
+  return LedgerSession.over(hostless(session, options.genesis, cas, domain), { domain, content })
 }
 
 /**
@@ -110,7 +128,7 @@ export async function installLedgerCheckpoint(source: LedgerSession, target: Led
   await target.session.ingestPeerAnchors('authority', source.session.anchorStatements('authority'))
   // The target follows the domain only as the authority domain it just received registers it
   target.requireRegistered()
-  target.requireRegistered(claim.throughMs)
+  target.requireRegistered(Math.max(claim.throughMs, bundle.header.sequence?.authorityMs ?? claim.throughMs))
   const result = await target.session.installCheckpoints([{ checkpoint: { throughMs: claim.throughMs, stateRoot: claim.stateRoot, claim }, bundle: bytes }])
   if (result.installed.includes(source.domain)) await copyContent(source.cas, target.cas, bundle.externalPublicRoots)
   return { ...result, claim, bundle: bytes }

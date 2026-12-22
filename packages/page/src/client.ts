@@ -20,7 +20,7 @@ export interface LedgerClient extends LedgerCalls {
   /** Propose a plan, show its review with `ask`, and submit it if the person agrees; null when they do not. */
   send(plan: IntentPlan, ask: (review: IntentReview, proposal: Proposal) => boolean | Promise<boolean>): Promise<SubmitResult | null>
 }
-const CALLS = ['status', 'setUp', 'assets', 'balances', 'objects', 'allowances', 'object', 'propose', 'approve', 'consider', 'sign', 'decline', 'fact'] as const satisfies readonly (keyof LedgerCalls)[]
+const CALLS = ['status', 'setUp', 'assets', 'balances', 'objects', 'allowances', 'object', 'propose', 'approve', 'consider', 'sign', 'decline', 'fact', 'dispute'] as const satisfies readonly (keyof LedgerCalls)[]
 
 export function ledgerClient(session: PageSession): LedgerClient {
   const calls = Object.fromEntries(CALLS.map(name => [name, (...args: unknown[]) => session.extensions.call('ledger.' + name, args)])) as unknown as LedgerCalls

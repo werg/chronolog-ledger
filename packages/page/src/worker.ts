@@ -2,7 +2,7 @@ import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { equalBytes, fromHex, principalId, toHex, txId, type IntentBody, type ResourceDescriptor, type VersionedObject } from '@chronolog-ledger/core'
 import { buildIntent, escrow, hold, keySigner, motion, offer, order, office, person, treasury, vesting, Wallet, type Cosigner, type IntentPlan, type IntentReview, type LedgerRef, type Principal } from '@chronolog-ledger/kit'
 import type { LedgerGenesis } from '@chronolog-ledger/ledger-program'
-import { LedgerSession, type Allowance, type Asset, type LedgerContent, type ObjectFilter, type SubmitResult } from '@chronolog-ledger/runtime/page'
+import { LedgerSession, type Allowance, type Asset, type Dispute, type LedgerContent, type ObjectFilter, type SubmitResult } from '@chronolog-ledger/runtime/page'
 
 /** Every contract of the kit that needs no terms of its own; what a page's ledger runs when its owner names nothing else. */
 export const KIT_PROGRAMS = [escrow, hold, vesting, treasury, office, person, motion, offer, order] as const
@@ -52,10 +52,12 @@ export interface LedgerCalls {
   decline(id: string): Promise<void>
   /** Whether a written transition still stands and is final. */
   fact(factId: string): Promise<{ readonly status: string; readonly outcome: string | null }>
+  /** What was shown as final here and is not, because the ledger's committee certified two histories; null when it did not. */
+  dispute(): Promise<Dispute | null>
 }
 export const PREFIX = 'ledger.'
 /** What each call needs of the tab: the owner's Worker may serve tabs that only read. */
-const ACCESS = { status: 'read', assets: 'read', balances: 'read', objects: 'read', allowances: 'read', object: 'read', fact: 'read',
+const ACCESS = { status: 'read', assets: 'read', balances: 'read', objects: 'read', allowances: 'read', object: 'read', fact: 'read', dispute: 'read',
   propose: 'write', approve: 'write', consider: 'write', sign: 'write', decline: 'write', setUp: 'admin' } as const satisfies Record<keyof LedgerCalls, string>
 /** Proposals nobody answered; the oldest go first. */
 const WAITING = 32
@@ -122,6 +124,7 @@ export function ledgerExtension(content: LedgerContent, options: { readonly doma
       },
       async decline(id) { waiting.delete(id) },
       async fact(factId) { return { status: ledger.status(factId), outcome: ledger.outcome(factId)?.outcome ?? null } },
+      async dispute() { return ledger.dispute() },
     }
     const named = <T>(of: Readonly<Record<string, T>>) => Object.fromEntries(Object.entries(of).map(([name, x]) => [PREFIX + name, x]))
     return { methods: named({ ...calls }), access: named<string>(ACCESS), close: () => waiting.clear() }
