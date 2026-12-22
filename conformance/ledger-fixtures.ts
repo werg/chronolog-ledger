@@ -106,7 +106,7 @@ const decodeStep = (step: Step) => ({ intent: decodeTransitionIntent(step.intent
 export function kernelStep(state: LedgerState, step: Step, evaluator: 'reference' | 'wasm' = 'reference') {
   const { binding: b } = step, { intent, statements, imports } = decodeStep(step)
   const ctx: BatchContext = { effectiveTimeMs: step.time, factId: step.factId, remainingStatementFuel: b.maxFuel, verifySignature: fixtureVerify,
-    authority: { authorityCutMs: b.cut, keys: new Map(step.keys.map(k => [toHex(principalId(k)), k])), revokedPrincipals: new Set(b.revoked.map(toHex)),
+    authority: { authorityCutMs: b.cut, keys: step.keys, revokedPrincipals: new Set(b.revoked.map(toHex)),
       caps: b.caps.map(([p, role]) => [p, utf8(role)] as const), programs: b.programs, sources: b.sources },
     statements, imports, effectId: effectIdOf, ...(evaluator === 'wasm' ? { wasmInterpreter: wasm } : {}) }
   return { result: executeTransition(state, intent, ctx), intent, ctx }

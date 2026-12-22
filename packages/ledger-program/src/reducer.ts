@@ -120,8 +120,7 @@ function decodePayload(raw: unknown) {
     throw new CodecRefusal()
   try {
     const intent: TransitionIntent = decodeTransitionIntent(decodeLedgerCbor(fromHex(p.intent)))
-    const keys = new Map<string, Uint8Array>()
-    for (const k of p.keys) { const key = fromHex(k); keys.set(toHex(principalId(key)), key) }
+    const keys = p.keys.map(fromHex)
     const statements: SignedStatement[] = (p.statements ?? []).map(a => decodeSignedStatement(fromHex(a)))
     const imports: LedgerImport[] = (p.imports ?? []).map(x => decodeLedgerImport(fromHex(x)))
     return { intent, keys, statements, imports }
@@ -138,9 +137,10 @@ function decodePayload(raw: unknown) {
  */
 function rolesOf(roles: readonly string[], { intent, statements, keys }: ReturnType<typeof decodePayload>, ctx: ReducerCtx): [Uint8Array, Uint8Array][] {
   if (!roles.length) return []
+  const byId = new Map(keys.map(k => [toHex(principalId(k)), k]))
   const signers = new Map([intent.body.requiredSigners, ...statements.map(s => s.core.signers)].flat().map(who => [toHex(who), who]))
   return [...signers].sort(([a], [b]) => a < b ? -1 : 1).flatMap(([hex, who]) => {
-    const key = keys.get(hex)
+    const key = byId.get(hex)
     return key ? roles.filter(role => ctx.can(role, toHex(key))).map((role): [Uint8Array, Uint8Array] => [who, utf8(role)]) : []
   })
 }

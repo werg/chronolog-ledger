@@ -30,7 +30,7 @@ import { predicateContext, type Checked } from './view.js'
  */
 export interface LedgerAuthority {
   authorityCutMs: bigint
-  keys: ReadonlyMap<string, Uint8Array>
+  keys: readonly Uint8Array[]
   revokedPrincipals?: ReadonlySet<string>
   /** Roles predicates see (`ctxHasCap`). */
   caps?: TransitionContext['caps']
@@ -158,9 +158,10 @@ function syntax(state: LedgerState, intent: TransitionIntent, ctx: BatchContext)
 function authenticate(intent: TransitionIntent, id: Bytes32, ctx: BatchContext): Checked['statements'] {
   const { body: b, signatures } = intent, a = ctx.authority
   requireRule(a.authorityCutMs === b.authorityCutMs, 'auth:authority_cut_mismatch')
+  const keys = new Map(a.keys.flatMap(k => k.length === 1952 ? [[toHex(principalId(k)), k]] : []))
   function check(who: Bytes32, message: Uint8Array, sig: Uint8Array) {
-    const key = a.keys.get(toHex(who))
-    requireRule(key && key.length === 1952 && equalBytes(principalId(key), who), 'auth:unknown_principal')
+    const key = keys.get(toHex(who))
+    requireRule(key, 'auth:unknown_principal')
     requireRule(!a.revokedPrincipals?.has(toHex(who)), 'auth:revoked')
     requireRule(sig.length === 3309 && ctx.verifySignature(key, message, sig), 'auth:invalid_signature')
   }

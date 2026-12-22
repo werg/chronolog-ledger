@@ -48,7 +48,7 @@ export class TestLedger {
   /** The context of one more fact, authored now. */
   context(carried: { statements?: readonly SignedStatement[]; imports?: readonly LedgerImport[] } = {}, more: Partial<BatchContext> = {}): BatchContext {
     return { effectiveTimeMs: this.now, factId: sha256(utf8('fact-' + ++this.count)), remainingStatementFuel: 10_000_000n,
-      authority: { authorityCutMs: this.ref.authorityCutMs, keys: new Map(this.signers.map(s => [toHex(s.principalId), s.publicKey])),
+      authority: { authorityCutMs: this.ref.authorityCutMs, keys: this.signers.map(s => s.publicKey),
         programs: this.programs, sources: this.sources,
         caps: this.roles.map(([who, role]) => [who, utf8(role)] as const) },
       verifySignature: verifyMLDSA65Sync, effectId: slot => toHex(sha256(utf8(slot))),

@@ -180,7 +180,10 @@ function value(t: Ty): Ty {
   requireType(t.tag !== 'outcome', 'outcome used as data')
   return t
 }
+/** Types of one tag alone are the same by it; encoding both to compare them was most of a check's time. */
+const PLAIN: ReadonlySet<Ty['tag']> = new Set(['outcome', 'bool', 'u64', 'u256', 'bytes32'])
 function same(a: Ty, b: Ty): Ty {
+  if (a === b || (a.tag === b.tag && PLAIN.has(a.tag))) return a
   requireType(a.tag === b.tag && equalBytes(encodeLedgerCbor(toCbor(a)), encodeLedgerCbor(toCbor(b))))
   return a
 }
@@ -351,14 +354,17 @@ function analyze(p: Program, root: Expr, initial: readonly Ty[]) {
 export function checkExpr(env: readonly Ty[], p: Program, expr: Expr): Ty {
   return analyze(p, expr, env).ty
 }
-export function checkProgram(p: Program): ProgramBounds {
+export function checkProgram(p: Program): ProgramBounds { return checkedProgram(p).bounds }
+/** What the check found, and the bytes it measured. */
+function checkedProgram(p: Program): { bounds: ProgramBounds; wire: Uint8Array } {
   requireType(p.version === 1, 'version')
   value(checkType(p.datumTy)); value(checkType(p.redeemerTy))
   const { ty, bounds } = analyze(p, p.body, [p.redeemerTy, p.datumTy])
   same(ty, OutcomeTy)
   requireType(bounds.maxScratchBytes <= MAX_SCRATCH_BYTES, 'scratch limit')
-  requireType(wireProgram(p).length <= MAX_ENCODED_PROGRAM_BYTES, 'program size')
-  return bounds
+  const wire = wireProgram(p)
+  requireType(wire.length <= MAX_ENCODED_PROGRAM_BYTES, 'program size')
+  return { bounds, wire }
 }
 export const staticMaxScratchBytes = (p: Program) => checkProgram(p).maxScratchBytes
 export function staticMaxSteps(p: Program): bigint
@@ -400,8 +406,7 @@ function writeExpr(e: Expr, stream: CborVal[]) {
   }
 }
 export function encodeProgram(p: Program): Uint8Array {
-  checkProgram(p)
-  return wireProgram(p)
+  return checkedProgram(p).wire
 }
 function wireProgram(p: Program): Uint8Array {
   const stream: CborVal[] = []
