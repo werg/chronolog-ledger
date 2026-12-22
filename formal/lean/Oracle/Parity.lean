@@ -12,17 +12,17 @@ def raw : CborVal → Result ByteArray
   | _ => .error "expected bytes"
 
 def context (v : CborVal) : Result TransitionContext := do
-  let .array [target, redeemerVal, targetDatumVal, .bytes logId, .bytes domainIdHash, .bytes txId, .bytes planId,
+  let .array [target, redeemerVal, targetDatumVal, .bytes logId, .bytes domainIdHash, .bytes txId, .bytes planId, .bytes programRef,
     .uint authorityCutMs, .uint effectiveTimeMs, .array inputs, .array refInputs, .array outputs,
-    .array resourceDeltas, .array certifiedExports, .array statements, .array acts, .array withdrawals, .array ids, .array pairs] := v
+    .array resourceDeltas, .array imports, .array statements, .array acts, .array withdrawals, .array ids, .array pairs] := v
     | throw "context"
   let caps ← pairs.mapM fun pair => do
     let .array [.bytes id, .bytes tag] := pair | throw "cap"
     pure (id, tag)
   let signers ← ids.mapM raw
   return {
-    target, redeemerVal, targetDatumVal, logId, domainIdHash, txId, planId, authorityCutMs,
-    effectiveTimeMs, inputs, refInputs, outputs, resourceDeltas, certifiedExports,
+    target, redeemerVal, targetDatumVal, logId, domainIdHash, txId, planId, programRef, authorityCutMs,
+    effectiveTimeMs, inputs, refInputs, outputs, resourceDeltas, imports,
     statements, acts, withdrawals, signers, caps
   }
 

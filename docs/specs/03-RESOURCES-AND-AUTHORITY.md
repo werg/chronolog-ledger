@@ -62,7 +62,7 @@ interface ResourceDescriptor {
   issuerPrincipalId: Bytes32
   salt: Bytes32
   displayDecimals: number            // display only; 0 for a non-fungible resource
-  supplyPolicy: 'fixed' | 'capability-controlled' | 'capped' | 'predicate-controlled'   // the last: policyPredicateRef alone decides mints and burns, without a capability
+  supplyPolicy: 'fixed' | 'capability-controlled' | 'capped' | 'predicate-controlled'   // the last: policyPredicateRef decides every mint and burn; no capability is needed, but one that is named must allow it
   maxSupply: U256 | null             // set exactly when 'capped'; bounds what circulates
   policyPredicateRef: CasRef | null  // a predicate that judges every mint and burn
   metadataDigest: Bytes32

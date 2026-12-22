@@ -6,9 +6,8 @@ import { requireRule } from './rules.js'
 import { objectBytes, tableKey, TABLES_DOMAIN } from './state.js'
 
 /**
- * Check an import against the sources this ledger pins,. Its source's committee
- * signed the state it names with more than two thirds of its weight, and the object is an entry of
- * that state's tables. What the committee signed is all this ledger knows of the other one: it does
+ * Check an import against the sources this ledger pins: its source's committee signed the state it
+ * names with more than two thirds of its weight, and the object is an entry of that state's tables. What the committee signed is all this ledger knows of the other one: it does
  * not replay it, and a committee that signs a false state is believed.
  */
 export function checkImport(x: ObjectImport, sources: readonly ImportSource[], verifySignature: SignatureVerifier): void {

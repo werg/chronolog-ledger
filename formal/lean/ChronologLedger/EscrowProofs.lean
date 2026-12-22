@@ -374,16 +374,16 @@ structure Contextual (t : CheckedTx) (place : PredicateTarget) (arg : ByteArray)
   /-- A predicate sees every withdrawal, what the account held before, and which input it belongs to. -/
   withdrawals : ctx.withdrawals = t.body.withdrawals.map (withdrawalView t)
 
-theorem predicateContext_ok {t : CheckedTx} {target : PredicateTarget} {p : Program} {redeemer : ByteArray}
-    {ctx : TransitionContext} (h : predicateContext t target p redeemer = .ok ctx) : Contextual t target redeemer ctx := by
+theorem predicateContext_ok {t : CheckedTx} {target : PredicateTarget} {p : Program} {ref : Digest32} {redeemer : ByteArray}
+    {ctx : TransitionContext} (h : predicateContext t target p ref redeemer = .ok ctx) : Contextual t target redeemer ctx := by
   simp only [predicateContext, bind_ok, require_ok, pure_ok, Except.ok.injEq] at h
-  obtain ⟨raw, hraw, d, hd, r, hr, _, _, _, _, _, _, rfl⟩ := h
+  obtain ⟨raw, hraw, d, hd, r, hr, _, _, _, _, rfl⟩ := h
   exact ⟨rfl, ⟨raw, hraw, typedDatum_ok hd⟩, typedDatum_ok hr, rfl, rfl, rfl, rfl⟩
 
 /-- An accepted predicate ran to `accept` on the context of its target. -/
 theorem runPredicate_ok {t : CheckedTx} {k : Known} {target : PredicateTarget} {ref : Digest32} {r : TargetedRedeemer} {p : Program}
     (known : k.program ref = some p) (h : (runPredicate t k ((target, ref), r)).2 = .ok ()) :
-    ∃ ctx e, predicateContext t target p r.redeemer = .ok ctx ∧ checkProgram p = some e ∧
+    ∃ ctx e, predicateContext t target p ref r.redeemer = .ok ctx ∧ checkProgram p = some e ∧
       ((plan e).run ctx [ctx.redeemerVal, ctx.targetDatumVal]).value = .done .accept := by
   simp only [runPredicate, known] at h
   split at h

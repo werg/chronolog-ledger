@@ -1,16 +1,17 @@
 import {
-  freshObjectId, fromHex, sha256, statementDigest, statementType, toHex, txId, U64_MAX, utf8,
+  committeeConfigHash, freshObjectId, fromHex, sha256, statementDigest, statementType, toHex, txId, U64_MAX, utf8,
   type Capability, type CapabilitySpec, type IntentBody, type OwnershipGuard, type ResourceEntry, type SignedStatement, type VersionedObject,
   type Withdrawal,
 } from '@chronolog-ledger/core'
 import { Bytes32Ty, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
 import {
-  accountOf, and, buildIntent, capture, credit, deposit, draws, escrow, ESCROW_RELEASE_SCOPE, hold, lockEscrow, no, placeHold, predicate, principalOf, reject, releaseExpired, rules, self, settleEscrow, signEscrowAgreement, signStatement, tx,
+  accountOf, and, buildIntent, capture, credit, deposit, draws, escrow, ESCROW_RELEASE_SCOPE, hold, id, lockEscrow, no, not, placeHold, predicate, principalOf, reject, releaseExpired, rules, self, settleEscrow, signEscrowAgreement, signStatement, tx, u64, yes,
   type EscrowAgreement, type IntentPlan, type NamedUse, type NewOutput, type Signer,
 } from '@chronolog-ledger/kit'
 import { capability, owned } from '@chronolog-ledger/kit/testing'
 import { descriptorBytes, tableKey, type LedgerGenesis } from '@chronolog-ledger/ledger-program'
-import { alice, bob, bySort, carol, dave, descriptor, encode, fixed, genesisObject, LEDGER, Scenario, SIGNERS } from './ledger-fixtures.js'
+import { SourceLedger, type AttestedState, type Carried, type CarryOptions } from './source-ledger.js'
+import { alice, bob, bySort, carol, dave, descriptor, encode, fixed, fixtureSigner, genesisObject, LEDGER, Scenario, SIGNERS, type StepOptions } from './ledger-fixtures.js'
 
 /**
  * The transitions the parity suites run through every engine: each refusal a stage can give beside a
@@ -202,6 +203,7 @@ function references(): Scenario[] {
   define('capped without a cap', invalid, { ...euro, supplyPolicy: 'capped' }, bob)
   define('a cap without capped', invalid, { ...euro, maxSupply: 1n }, bob)
   define('units with decimals', invalid, { ...euro, kind: 'non-fungible', displayDecimals: 2 }, bob)
+  define('a supply for a predicate to decide, and no predicate', invalid, { ...euro, supplyPolicy: 'predicate-controlled' }, bob)
   define('of another log', invalid, { ...euro, originLogId: fixed(2) }, bob)
   define('of another domain', invalid, { ...euro, originDomainId: 'other' }, bob)
   define('not signed by its issuer', 'resource:issuer_unsigned@3', euro)
@@ -554,6 +556,7 @@ export function refusedGeneses(): [name: string, code: string, genesis: Scenario
   return [
     ['a resource twice', 'resource:already_defined', { ...g, resources: [w.usd, w.usd] }],
     ['a capped resource without a cap', 'resource:invalid_descriptor', { ...g, resources: [{ ...w.usd, supplyPolicy: 'capped' }] }],
+    ['a supply for a predicate to decide, and no predicate', 'resource:invalid_descriptor', { ...g, resources: [{ ...w.usd, supplyPolicy: 'predicate-controlled' }] }],
     ['a policy the ledger lacks', 'predicate:unknown_program', { ...g, programs: [] }],
     ['an account twice', 'account:malformed', accounts(account(alice, w.usd, 1n), account(alice, w.usd, 1n))],
     ['an account of nothing', 'conservation:zero_dust', accounts(account(alice, w.usd, 0n))],
@@ -609,6 +612,154 @@ function predicates(): Scenario[] {
   full.run('all of them read', open(1n, { refs: books }), 'bounds:exceeded@5')
   full.run('ten of them read', open(1n, { refs: books.slice(0, 10) }))
   return [s, full]
+}
+
+/** A supply under `predicate-controlled`: no capability, and the policy predicate judges every mint and burn. */
+function decided(): Scenario[] {
+  const w = world(), points = descriptor(alice, 'points', { supplyPolicy: 'predicate-controlled', policyPredicateRef: counting.ref })
+  const some = (amount: bigint): ResourceEntry => ({ resourceId: points.resourceId, amount })
+  const mint = genesisObject('points mint', { ownership: owned(bob), capability: capability({ kind: 'MintCap', resourceIds: [points.resourceId] },
+    { limits: { total: 5n, perTx: null, period: null } }) })
+  const s = new Scenario('a supply its predicate decides', { ...w.genesis, resources: [...w.genesis.resources, points], objects: [...w.genesis.objects, mint] })
+  const change = (direction: 'mint' | 'burn', amount: bigint, count: bigint, more: Partial<IntentPlan> = {}, extra = {}): IntentPlan => ({ signers: [dave.principalId],
+    deltas: [{ entry: some(amount), direction, capability: null, redeemer: encode(count), ...extra }], ...more })
+  s.run('a mint it refuses', change('mint', 9n, 2n, { outputs: [to(dave, some(9n))] }), 'predicate:rejected(7)@5')
+  s.run('a mint without its answer', change('mint', 9n, 1n, { outputs: [to(dave, some(9n))] }), 'predicate:missing_redeemer@5', { edit: b => { b.redeemersByTarget = [] } })
+  const [coin] = s.run('a mint by anyone', change('mint', 9n, 1n, { outputs: [to(dave, some(9n))] })) as [VersionedObject]
+  s.run('a mint that leaves nothing behind', change('mint', 9n, 0n), 'conservation:mismatch@4')
+  s.run('two mints, the second refused', { signers: [dave.principalId], outputs: [to(dave, some(3n))],
+    deltas: [1n, 2n].map(n => ({ entry: some(n), direction: 'mint' as const, capability: null, redeemer: encode(n) })) }, 'predicate:rejected(7)@5')
+  s.run('a burn it refuses', change('burn', 4n, 2n, { inputs: [{ object: coin }], outputs: [to(dave, some(5n))] }), 'predicate:rejected(7)@5')
+  const [left] = s.run('a burn', change('burn', 4n, 1n, { inputs: [{ object: coin }], outputs: [to(dave, some(5n))] })) as [VersionedObject]
+  s.run('a burn of another\'s', change('burn', 5n, 0n, { signers: [carol.principalId], inputs: [{ object: left }] }), 'auth:missing_owner_signature@3')
+  s.run('a burn of all that is left', change('burn', 5n, 0n, { inputs: [{ object: left }] }))
+  // A capability may still be named, and binds; the predicate decides all the same
+  const named = (amount: bigint, count: bigint) => change('mint', amount, count, { signers: [bob.principalId], refs: [mint], outputs: [to(bob, some(amount))] }, { capability: mint })
+  s.run('under a capability, refused', named(3n, 2n), 'predicate:rejected(7)@5')
+  s.run('over a capability', named(6n, 1n), 'capability:quantitative_exceeded@3')
+  s.run('under a capability', named(3n, 1n))
+  // A policy predicate alone does not lift the need for a capability
+  const governed: ResourceEntry = { resourceId: w.governed.resourceId, amount: 3n }
+  s.run('a governed mint without its capability', { signers: [alice.principalId], outputs: [to(alice, governed)],
+    deltas: [{ entry: governed, direction: 'mint', capability: null, redeemer: encode(1n) }] }, 'capability:not_found@3')
+  const own = descriptor(carol, 'own', { supplyPolicy: 'predicate-controlled', policyPredicateRef: counting.ref }), first = { resourceId: own.resourceId, amount: 7n }
+  const start = (count: bigint): IntentPlan => ({ signers: [carol.principalId], definitions: [own], outputs: [to(carol, first)],
+    deltas: [{ entry: first, direction: 'mint', capability: null, redeemer: encode(count) }] })
+  s.run('a first supply it refuses', start(2n), 'predicate:rejected(7)@5')
+  s.run('a first supply', start(1n))
+  return [s]
+}
+
+const [warden, clerk, teller, porter, miller, hand, boy] = [11, 12, 13, 14, 15, 16, 17].map(fixtureSigner) as [Signer, Signer, Signer, Signer, Signer, Signer, Signer]
+/** Two ledgers to import from: four members of one weight, and one of two thirds beside two of a sixth. */
+const vault = new SourceLedger(fixed(6), 'vault', [[warden, 1n], [clerk, 1n], [teller, 1n], [porter, 1n]])
+const mill = new SourceLedger(fixed(7), 'mill', [[miller, 4n], [hand, 1n], [boy, 1n]])
+
+/**
+ * A resource minted against value kept under this very predicate on the vault's ledger. The redeemer
+ * says which import: the delta mints exactly what that object holds. A burn is free.
+ */
+export const wrapping = predicate(UnitTy, U64Ty, (_datum, index) => rules(
+  [tx.target.cases({ ResourceDelta: i => tx.deltas.at(i).has(d => d.get('direction').cases({ Burn: () => yes, Mint: () => tx.imports.at(index).has(x => and(
+    x.get('sourceLogId').eq(id(vault.logId)), x.get('sourceDomainIdHash').eq(id(sha256(utf8(vault.domainId)))), not(x.get('hasCapability')), x.get('throughMs').le(tx.now),
+    x.get('ownership').cases({ OwnedByPredicate: p => p.get('predicateRef').eq(tx.self) }, no),
+    x.get('resources').at(u64(0n)).has(r => r.get('amount').eq(d.get('entry').get('amount'))))) })) }, no), 9]))
+const wrapped = descriptor(alice, 'wrapped', { supplyPolicy: 'predicate-controlled', policyPredicateRef: wrapping.ref })
+
+const silver = vault.descriptor(warden, 'silver'), kept: OwnershipGuard = { kind: 'ownedByPredicate', predicateRef: wrapping.ref, paramsDigest: fixed(8), checkOnInit: true }
+const keptBox = (name: string, amount: bigint) => vault.object(name, { ownership: kept, datum: UNIT, resources: [{ resourceId: silver.resourceId, amount }] })
+const box40 = keptBox('box', 40n), box25 = keptBox('another box', 25n), sack = vault.object('sack', { ownership: owned(alice), resources: [{ resourceId: silver.resourceId, amount: 40n }] })
+const pass = vault.object('pass', { ownership: owned(alice), capability: capability({ kind: 'ActCap', grantor: bob.principalId, scope: 'enter', targetObjectId: null, boundDigest: null }) })
+const flour = mill.object('flour', { ownership: { kind: 'immutable' }, datum: encode({ says: 'ground' }) }), wheat = mill.object('wheat', { ownership: owned(bob), datum: encode([1n, 2n]) })
+const banked = { programs: [wrapping.program], resources: [silver] }
+/** The vault at 100 and, with a box more and another gone, at 900; the mill at 500. */
+const [early, later, milled] = await Promise.all([vault.state({ ...banked, objects: [box40, sack, pass] }, 100n), vault.state({ ...banked, objects: [box40, box25, pass] }, 900n),
+  mill.state({ objects: [flour, wheat] }, 500n)])
+
+/** A ledger that pins both sources, and what others hold there. */
+const importing = () => {
+  const w = world()
+  return { ...w, genesis: { ...w.genesis, programs: [...w.genesis.programs, wrapping.program], resources: [...w.genesis.resources, wrapped] } }
+}
+const SOURCES = [vault.source, mill.source]
+/** `plan` with the imports it names, in order, and the fact that carries them. */
+const carrying = (plan: IntentPlan, ...carried: Carried[]): [IntentPlan, StepOptions] => [{ ...plan, imports: carried.map(x => x.value) }, { imports: carried }]
+
+/** Imports: what of another ledger a transition may use, and once. */
+function imports(): Scenario[] {
+  const w = importing(), s = new Scenario('imports', w.genesis, { sources: SOURCES })
+  const wrap = (amount: bigint, index = 0n): IntentPlan => ({ signers: [dave.principalId], outputs: [to(dave, { resourceId: wrapped.resourceId, amount })],
+    deltas: [{ entry: { resourceId: wrapped.resourceId, amount }, direction: 'mint', capability: null, redeemer: encode(index) }] })
+  const use = (at: Scenario, name: string, plan: IntentPlan, expected: string, carried: Carried[], o: StepOptions = {}) => {
+    const [named, fact] = carrying(plan, ...carried)
+    return at.run(name, named, expected, { ...fact, ...o })
+  }
+  const box = early.carry(box40), no = (name: string, code: string, state: AttestedState, o: CarryOptions, object = box40) =>
+    use(s, name, wrap(40n), code + '@3', [state.carry(object, o)])
+
+  use(s, 'named and not carried', wrap(40n), 'import:mismatch@3', [box], { imports: [] })
+  s.run('carried and not named', wrap(40n), 'import:mismatch@3', { imports: [box] })
+  use(s, 'one more than is named', wrap(40n), 'import:mismatch@3', [box], { imports: [box, milled.carry(flour)] })
+  use(s, 'another in its place', wrap(40n), 'import:mismatch@3', [box], { imports: [later.carry(box25)] })
+  use(s, 'two in the other order', wrap(40n), 'import:mismatch@3', [box, milled.carry(flour)], { imports: [milled.carry(flour), box] })
+  use(s, 'one import twice', wrap(40n), 'intent:malformed_inputs@1', [box, box])
+  use(s, 'one import twice, from two cuts', wrap(40n), 'intent:malformed_inputs@1', [box, later.carry(box40)])
+  use(s, 'one that does not decode', wrap(40n), 'codec:invalid_cbor@0', [box], { imports: [{ ...box, bytes: encode([]) }] })
+
+  const unknown = 'import:unknown_source'
+  no('from a log nobody pinned', unknown, early, { attestation: { logId: fixed(5) } })
+  no('from a domain nobody pinned', unknown, early, { attestation: { domainId: 'cellar' } })
+  no('from the log of one source and the domain of another', unknown, early, { attestation: { domainId: mill.domainId } })
+  no('an object of another domain', unknown, early, { as: { ...box40, domainId: 'cellar' } })
+  use(s, 'where no source is pinned', wrap(40n), unknown + '@3', [box], { binding: { sources: [] } })
+
+  const context = 'qc:context_mismatch', other = committeeConfigHash(mill.source.committee)
+  no('a certificate of another committee', context, early, { certificate: () => ({ committeeConfigHash: other }) })
+  no('a statement for another committee', context, early, { attestation: { committeeConfigHash: other } })
+  no('no bitmap', 'qc:bitmap_length', early, { certificate: () => ({ signerBitmap: new Uint8Array() }) })
+  no('a bitmap a byte too long', 'qc:bitmap_length', early, { certificate: c => ({ signerBitmap: Uint8Array.from([...c.signerBitmap, 0]) }) })
+  no('a bit for a fifth member', 'qc:nonzero_bitmap_padding', early, { certificate: () => ({ signerBitmap: Uint8Array.of(0x1f) }) })
+  no('a signature short', 'qc:sig_count_mismatch', early, { certificate: c => ({ signatures: c.signatures.slice(1) }) })
+  no('a signature too many', 'qc:sig_count_mismatch', early, { certificate: c => ({ signatures: [...c.signatures, c.signatures[0]!] }) })
+  no('two members of four', 'qc:insufficient_weight', early, { by: [warden, porter] })
+  no('nobody', 'qc:insufficient_weight', early, { by: [] })
+  no('exactly two thirds', 'qc:insufficient_weight', milled, { by: [miller] }, flour)
+  no('a third in two members', 'qc:insufficient_weight', milled, { by: [hand, boy] }, flour)
+  const forged = 'qc:invalid_signature'
+  no('a changed signature', forged, early, { certificate: c => ({ signatures: c.signatures.map((x, i) => i === 3 ? Uint8Array.from(x, (b, j) => j === 0 ? b ^ 1 : b) : x) }) })
+  no('signatures in another order', forged, early, { certificate: c => ({ signatures: [...c.signatures].reverse() }) })
+  no('signatures of another state', forged, early, { certificate: () => ({ signatures: later.carry(box40).value.certificate.signatures }) })
+
+  const absent = 'import:not_in_state'
+  no('an object that holds more', absent, early, { as: { ...box40, resources: [{ resourceId: silver.resourceId, amount: 400n }] } })
+  no('an object at its next version', absent, early, { as: { ...box40, version: 1n } })
+  no('an object in place of another', absent, later, { as: sack }, box25)
+  // The box is in that state, but the path leads to another: Lean, which opens whole trees, is given none
+  use(s, 'an object by the path of another', wrap(40n), absent + '@3', [{ ...later.carry(box25, { as: box40 }), entries: [] }])
+  no('an object the state no longer has', absent, early, { attestation: { domainStateRoot: later.carry(box40).value.attestation.domainStateRoot } }, sack)
+  s.run('a reference that is not there, before a bad import', { ...wrap(40n), refs: [{ objectId: fixed(99), version: 0n }], imports: [early.carry(box40, { by: [] }).value] }, 'object:not_found@3',
+    { imports: [early.carry(box40, { by: [] })] })
+
+  const refused = 'predicate:rejected(9)@5'
+  use(s, 'minted for more than is kept', wrap(41n), refused, [box])
+  use(s, 'minted against what nobody keeps', wrap(40n), refused, [early.carry(sack)])
+  use(s, 'minted against another ledger', wrap(40n), refused, [milled.carry(flour)])
+  use(s, 'minted against an import that is not there', wrap(40n, 1n), refused, [box])
+  use(s, 'minted against a state to come', wrap(40n), refused, [later.carry(box40)], { time: 899n })
+  s.run('minted against nothing', wrap(40n), refused)
+
+  const [coin] = use(s, 'minted against the box', wrap(40n), 'accepted', [early.carry(box40, { by: [warden, clerk, porter] })]) as [VersionedObject]
+  // The same intent names the box whichever cut proves it, so another transition for it needs another command
+  use(s, 'the same transition, on a later cut', wrap(40n), 'intent:duplicate_already_committed@1', [later.carry(box40)])
+  const again = { ...wrap(40n), commandId: fixed(41) }
+  use(s, 'the box again', again, 'import:already_used@3', [box])
+  use(s, 'the box again, from a later cut under other signatures', again, 'import:already_used@3', [later.carry(box40, { by: [clerk, teller, porter] })])
+  use(s, 'the box again, beside another', wrap(25n), 'import:already_used@3', [later.carry(box25), box])
+  use(s, 'the other box, read with a note and beside flour', { ...wrap(25n, 1n), refs: [w.note] }, 'accepted', [milled.carry(flour, { by: [miller, boy] }), later.carry(box25)])
+  use(s, 'the flour again', nothing, 'import:already_used@3', [milled.carry(flour)])
+  s.run('burned again', { signers: [dave.principalId], inputs: [{ object: coin }], deltas: [{ entry: coin.resources[0]!, direction: 'burn', capability: null, redeemer: encode(0n) }] })
+  use(s, 'a capability of the vault gives nothing here', { ...nothing, outputs: [to(alice)] }, 'accepted', [later.carry(pass)])
+  return [s]
 }
 
 /** Escrow between Alice and Bob with Carol as arbiter: GV-09 to and every refusal of the program. */
@@ -740,7 +891,7 @@ export function actScenarios(): Scenario[] {
 }
 
 /** Every scenario with an expected outcome for each step. */
-export const vectors = (): Scenario[] => [...syntax(), ...references(), ...capabilities(), ...conservation(), ...accounts(), ...forged(), ...predicates(), ...escrows(), ...actScenarios()]
+export const vectors = (): Scenario[] => [...syntax(), ...references(), ...capabilities(), ...conservation(), ...accounts(), ...forged(), ...predicates(), ...decided(), ...imports(), ...escrows(), ...actScenarios()]
 
 // ---- Generated transitions --------------------------------------------------------------------
 
@@ -767,23 +918,36 @@ export function generated(seed: number, length: number): Scenario {
   const allowance = (from: Signer, to: Signer, total: bigint) => genesisObject(`allowance ${total}`, { ownership: owned(to), capability: capability(
     { kind: 'SpendCap', grantor: from.principalId, resourceIds: [b.usd.resourceId], allowedRecipients: null },
     { delegationDepth: 1, limits: { total, perTx: null, period: { lengthMs: 1000n, amount: 60n } } }) })
-  const w = { ...b, genesis: { ...b.genesis, objects: [...b.genesis.objects, allowance(alice, bob, 150n), allowance(carol, dave, 90n)],
+  const w = { ...b, genesis: { ...b.genesis, programs: [...b.genesis.programs, wrapping.program], resources: [...b.genesis.resources, wrapped],
+    objects: [...b.genesis.objects, allowance(alice, bob, 150n), allowance(carol, dave, 90n)],
     accounts: [...b.genesis.accounts, { principalId: accountOf(b.locked), resourceId: b.usd.resourceId, amount: 40n }] } }
-  const s = new Scenario('generated ' + seed, w.genesis, { programs: r.chance(0.5) ? 'open' : 'genesis', revoked: r.chance(0.08) ? [dave.principalId] : [] })
+  const s = new Scenario('generated ' + seed, w.genesis, { sources: SOURCES, programs: r.chance(0.5) ? 'open' : 'genesis', revoked: r.chance(0.08) ? [dave.principalId] : [] })
   let live: VersionedObject[] = [...w.genesis.objects]
-  const minted = { unit: 10 }, past: IntentPlan[] = []
+  const minted = { unit: 10 }, past: IntentPlan[] = [], abroad = random(seed + 0x10000), pool = importable()
   for (let i = 0; i < length; i++) {
-    const plan = past.length && r.chance(0.04) ? r.pick(past) : generatedPlan(r, w, live, s.state.accounts.keys().map(k => ({ principalId: fromHex(k.slice(0, 64)), resourceId: fromHex(k.slice(64)),
-      amount: s.state.accounts.get(k)!.balance })), minted)
+    const plan = past.length && r.chance(0.04) ? r.pick(past) : withImports(abroad, pool, generatedPlan(r, w, live, s.state.accounts.keys().map(k => ({ principalId: fromHex(k.slice(0, 64)), resourceId: fromHex(k.slice(64)),
+      amount: s.state.accounts.get(k)!.balance })), minted))
     const edit = r.chance(0.12) ? change(r) : undefined, before = s.state
     s.now += BigInt(r.below(300))
-    const outputs = s.run('step', plan, null, edit ? { edit } : {})
+    const outputs = s.run('step', plan, null, { ...(edit ? { edit } : {}),
+      imports: abroad.chance(0.05) ? abroad.some(pool, 2) : (plan.imports ?? []).map(x => pool.find(c => c.value === x)!) })
     if (s.state === before) continue
     past.push(plan)
     // What the transition consumed is what the edited body says, which the state knows best
     live = [...live.filter(o => s.state.objects.get(toHex(o.objectId))?.version === o.version), ...outputs]
   }
   return s
+}
+/** What a generated fact may carry: value kept for this ledger at two cuts, other objects, and one nobody certified. */
+const importable = (): Carried[] => [early.carry(box40), later.carry(box40, { by: [clerk, teller, porter] }), later.carry(box25), early.carry(sack), later.carry(pass),
+  milled.carry(flour, { by: [miller, boy] }), milled.carry(wheat), early.carry(sack, { by: [clerk] })]
+/** Now and then a plan names imports, and may mint against the first or the second of them. */
+function withImports(r: Random, pool: readonly Carried[], plan: IntentPlan): IntentPlan {
+  const named = r.chance(0.2) ? r.some(pool, 2).map(c => c.value) : []
+  if (!named.length) return plan
+  const entry = { resourceId: wrapped.resourceId, amount: r.pick([40n, 40n, 25n]) }
+  return { ...plan, imports: named, ...(r.chance(0.6) ? { outputs: [...plan.outputs ?? [], to(r.pick(SIGNERS), entry)],
+    deltas: [...plan.deltas ?? [], { entry, direction: 'mint', capability: null, redeemer: encode(BigInt(r.below(2))) }] } : {}) }
 }
 const ownerOf = (o: VersionedObject) => o.ownership.kind === 'ownedByPrincipal' ? o.ownership.principalId : null
 const isGuarded = (o: VersionedObject) => o.ownership.kind === 'ownedByPredicate' || o.ownership.kind === 'sharedByPredicate'

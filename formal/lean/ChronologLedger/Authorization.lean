@@ -96,8 +96,8 @@ private theorem useAct_ok {b : IntentBody} {timeMs : Nat} {g : Grants} {l : Load
     exact ⟨rfl, (exercise_adds used).2⟩
   · simp at e
 
-private theorem delta_ok {b : IntentBody} {timeMs : Nat} {g : Grants} {l : Loaded} {uses next : List Use} {d : ResourceDelta} {source : Source}
-    (e : authorizeDelta b timeMs g l uses d = .ok next) :
+private theorem delta_ok {b : IntentBody} {timeMs : Nat} {defs : ResourceId → Option ResourceDescriptor} {g : Grants} {l : Loaded}
+    {uses next : List Use} {d : ResourceDelta} {source : Source} (e : authorizeDelta b timeMs defs g l uses d = .ok next) :
     next.filter (·.purpose = .spend source) = uses.filter (·.purpose = .spend source) := by
   unfold authorizeDelta at e
   split at e
@@ -144,7 +144,7 @@ private theorem settling_spend {b : IntentBody} {timeMs : Nat} {live : Grants} {
 
 /-- What an accepted stage 3 says of one need: a single use of a `SpendCap` closes it. -/
 private theorem need_closed {b : IntentBody} {timeMs : Nat} {g live : Grants} {l : Loaded} {a : Authority} {source : Source}
-    {owner : PrincipalId} {r : ResourceId} {amount : Nat} (ok : authorize b timeMs g l = .ok a)
+    {owner : PrincipalId} {r : ResourceId} {amount : Nat} {defs : ResourceId → Option ResourceDescriptor} (ok : authorize b timeMs defs g l = .ok a)
     (revoked : steps (revoke b.requiredSigners) g b.revocations = .ok live)
     (owned : source.owned b l = some (.ownedByPrincipal owner, r))
     (need : ∀ needed, collect (needsOf b) l.inputs.zipIdx = .ok needed →
@@ -173,8 +173,8 @@ private theorem need_closed {b : IntentBody} {timeMs : Nat} {g live : Grants} {l
     simpa only [Spent, rest] using spent
 
 /-- What nothing needs is not used: a use of a `SpendCap` for it is refused. -/
-private theorem unneeded_unused {b : IntentBody} {timeMs : Nat} {g : Grants} {l : Loaded} {a : Authority} {source : Source}
-    (ok : authorize b timeMs g l = .ok a)
+private theorem unneeded_unused {b : IntentBody} {timeMs : Nat} {defs : ResourceId → Option ResourceDescriptor} {g : Grants} {l : Loaded} {a : Authority} {source : Source}
+    (ok : authorize b timeMs defs g l = .ok a)
     (free : ∀ needed, collect (needsOf b) l.inputs.zipIdx = .ok needed →
       ∀ n ∈ needed.flatten ++ withdrawalNeeds b l, n.source ≠ source) :
     a.uses.filter (·.purpose = .spend source) = [] := by

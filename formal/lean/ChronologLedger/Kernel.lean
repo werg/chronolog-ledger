@@ -30,9 +30,10 @@ structure ConsumedMarker where
   factId : Digest32
   authorTimeMs : Nat
 
-structure ExportMarker where
-  consumedTxId : Digest32
-  consumedAtMs : Nat
+/-- An import used up: the transition that used it, when, and the ledger it came from. -/
+structure ImportRecord where
+  txId : Digest32
+  atMs : Nat
   sourceLogId : Digest32
   sourceDomainId : String
 
@@ -50,7 +51,8 @@ structure LedgerState where
   /-- What is left of every capability ever issued, by its object id. -/
   grants : Grants := []
   programs : List (Digest32 × Program) := []
-  consumedExports : List (Digest32 × ExportMarker) := []
+  /-- Every import ever used, by its `importId`. -/
+  imports : List (Digest32 × ImportRecord) := []
   requests : List (Digest32 × Receipt) := []
   receipts : List (Digest32 × Receipt) := []
   intentions : List Intention := []
@@ -70,9 +72,10 @@ structure BatchContext where
   /-- Chronolog's effect id for a slot of this request. -/
   effectId : String → Digest32
   statements : List SignedStatement := []
-  exports : List CertifiedExport := []
-  /-- `verifyCertifiedExport` under the ledger's export policy, when it has one. -/
-  verifyExport : Option (CertifiedExport → Result Unit) := none
+  /-- The ledgers whose objects this one accepts. -/
+  sources : List ImportSource := []
+  /-- The objects of other ledgers the fact carries, in the order the intent names them. -/
+  imports : List ObjectImport := []
 
 /-! ## Stage 1: syntax -/
 
@@ -81,7 +84,7 @@ def maxRefs : Nat := 32
 def maxOutputs : Nat := 32
 def maxDeltas : Nat := 16
 def maxSigners : Nat := 16
-def maxExports : Nat := 8
+def maxImports : Nat := 8
 def maxStatements : Nat := 16
 def maxUses : Nat := 32
 def maxRevocations : Nat := 32
@@ -93,8 +96,8 @@ def maxDatumBytes : Nat := 4096
 def IntentBody.statementDigests (b : IntentBody) : List Digest32 := b.readOnlyRefs.filterMap fun
   | .statement d => some d
   | _ => none
-def IntentBody.exportIds (b : IntentBody) : List Digest32 := b.readOnlyRefs.filterMap fun
-  | .certifiedExport d => some d
+def IntentBody.importIds (b : IntentBody) : List Digest32 := b.readOnlyRefs.filterMap fun
+  | .imported d => some d
   | _ => none
 
 /-- The reference output `j` gets: a fresh id, or its input's next version. -/
@@ -146,7 +149,7 @@ def materialize (b : IntentBody) (id : Digest32) : Result (List VersionedObject)
 def withinBounds (c : BatchContext) (b : IntentBody) : Prop :=
   b.consumedInputs.length ≤ maxInputs ∧ b.withdrawals.length ≤ maxWithdrawals ∧ b.readOnlyRefs.length ≤ maxRefs ∧ b.resourceDeltas.length ≤ maxDeltas ∧
   b.proposedOutputs.length ≤ min maxOutputs b.declaredBounds.maxOutputs ∧ b.requiredSigners.length ≤ maxSigners ∧
-  b.exportIds.length ≤ maxExports ∧ b.statementDigests.length ≤ maxStatements ∧ b.capabilityUses.length ≤ maxUses ∧ b.revocations.length ≤ maxRevocations ∧
+  b.importIds.length ≤ maxImports ∧ b.statementDigests.length ≤ maxStatements ∧ b.capabilityUses.length ≤ maxUses ∧ b.revocations.length ≤ maxRevocations ∧
   b.definitions.length ≤ maxDefinitions ∧ b.programs.length ≤ maxPrograms ∧
   (∀ o ∈ b.proposedOutputs, o.datum.size ≤ min b.declaredBounds.maxDatumBytes maxDatumBytes ∧
     o.resources.length ≤ maxObjectResources) ∧
@@ -159,7 +162,7 @@ def wellFormed (tx : TransitionIntent) : Prop :=
   0 < tx.body.requiredSigners.length + tx.body.consumedInputs.length ∧ sortedIds tx.body.requiredSigners ∧
   sortedIds tx.body.revocations ∧
   tx.body.requiredSigners.length = tx.signatures.length ∧ sortedIds (tx.body.consumedInputs.map (·.objectId)) ∧
-  tx.body.statementDigests.Nodup
+  tx.body.statementDigests.Nodup ∧ tx.body.importIds.Nodup
 instance (tx : TransitionIntent) : Decidable (wellFormed tx) := by unfold wellFormed; infer_instance
 
 def checkOutputShape (b : IntentBody) (o : ProposedObject) : Result Unit := do
@@ -243,7 +246,8 @@ def readInput (s : LedgerState) (r : ObjectRef) : Result VersionedObject := do
 
 structure References where
   objects : List VersionedObject := []
-  exports : List CertifiedExport := []
+  /-- The imports read so far, each under the id the intent names. -/
+  imports : List (Digest32 × ObjectImport) := []
 
 def readReference (c : BatchContext) (s : LedgerState) (b : IntentBody) (a : References) : ReadOnlyRef → Result References
   | .statement _ => .ok a
@@ -251,14 +255,15 @@ def readReference (c : BatchContext) (s : LedgerState) (b : IntentBody) (a : Ref
     require (r ∉ b.consumedInputs ∧ ∀ o ∈ a.objects, o.ref ≠ r) "intent:malformed_inputs"
     let o ← readLive s r
     .ok { a with objects := a.objects ++ [o] }
-  | .certifiedExport id =>
-    match c.exports.find? (·.exportId = id), c.verifyExport with
-    | some x, some verify => do
-      require (∀ e ∈ a.exports, e.exportId ≠ id) "export:duplicate_in_tx"
-      require (x.core.singleUse = true → id ∉ s.consumedExports.map Prod.fst) "export:already_consumed"
-      verify x
-      .ok { a with exports := a.exports ++ [x] }
-    | _, _ => .error "export:invalid_ref"
+  | .imported id =>
+    match c.imports[a.imports.length]? with
+    | none => .error "import:mismatch"
+    | some x => do
+      let named ← recode Read.invalid x.id
+      require (named = id) "import:mismatch"
+      require (id ∉ s.imports.map Prod.fst) "import:already_used"
+      checkImport c.verify c.sources x
+      .ok { a with imports := a.imports ++ [(id, x)] }
 
 def checkNewOutput (s : LedgerState) (o : VersionedObject) : Result Unit := do
   require (o.ownership = .immutable → o.ref.version = 0) "object:invalid_version"
@@ -296,7 +301,8 @@ def checkOutputGuard (k : Known) (inputs : List VersionedObject) (o : ProposedOb
 
 structure Authorized where
   loaded : Loaded
-  exports : List CertifiedExport
+  /-- The imports, each under its id. -/
+  imports : List (Digest32 × ObjectImport)
   published : List (Digest32 × Program)
   /-- The uses, the acts among them, and `grants` with revocations and charges applied. -/
   authority : Authority
@@ -304,6 +310,7 @@ structure Authorized where
 def readStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (outputs : List VersionedObject) : Result Authorized := do
   let inputs ← collect (readInput s) b.consumedInputs
   let refs ← steps (readReference c s b) {} b.readOnlyRefs
+  require (refs.imports.length = c.imports.length) "import:mismatch"
   require (∀ o ∈ inputs, o.ownership ≠ .immutable) "object:immutable_consumed"
   each (checkNewOutput s) outputs
   let published ← collect (publish c) b.programs
@@ -311,8 +318,8 @@ def readStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (outputs : L
   each (checkDefinition s b k) b.definitions.zipIdx
   each (checkOutputGuard k inputs) b.proposedOutputs
   let loaded : Loaded := ⟨inputs, refs.objects, outputs⟩
-  let authority ← authorize b c.effectiveTimeMs s.grants loaded
-  .ok ⟨loaded, refs.exports, published, authority⟩
+  let authority ← authorize b c.effectiveTimeMs k.definition s.grants loaded
+  .ok ⟨loaded, refs.imports, published, authority⟩
 
 /-! ## Stage 4: conservation, accounts and capability outputs -/
 
@@ -383,7 +390,7 @@ def effectOf (t : CheckedTx) (target : PredicateTarget) (predicate : Digest32) (
 def runPredicate (t : CheckedTx) (k : Known) (q : (PredicateTarget × Digest32) × TargetedRedeemer) : Nat × Result Unit :=
   match k.program q.1.2 with
   | none => (0, .error "predicate:unknown_program")
-  | some p => match predicateContext t q.1.1 p q.2.redeemer, checkProgram p with
+  | some p => match predicateContext t q.1.1 p q.1.2 q.2.redeemer, checkProgram p with
     | .error e, _ => (0, .error e)
     | _, none => (0, .error "predicate:invalid_program")
     | .ok ctx, some e =>
@@ -424,8 +431,7 @@ def commit (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) 
   units := balance.minted.map (·, p.id) ++ s.units
   grants := grants
   programs := a.published.foldl (fun t (r, q) => put t r q) s.programs
-  consumedExports := (a.exports.filter (·.core.singleUse)).map (fun x =>
-    (x.exportId, ⟨p.id, c.effectiveTimeMs, x.core.sourceLogId, x.core.sourceDomainId⟩)) ++ s.consumedExports
+  imports := a.imports.map (fun (id, x) => (id, ⟨p.id, c.effectiveTimeMs, x.attestation.logId, x.attestation.domainId⟩)) ++ s.imports
   requests := match p.key with
     | some k => put s.requests k (receiptFor p.id)
     | none => s.requests
@@ -453,7 +459,7 @@ inductive Outcome where
 
 def checkedView (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (statements : List (Digest32 × StatementCore))
     (a : Authorized) : CheckedTx :=
-  ⟨b, p.id, c.effectiveTimeMs, a.loaded, statements, a.exports, a.authority.acts, s.accounts, c.caps⟩
+  ⟨b, p.id, c.effectiveTimeMs, a.loaded, statements, a.imports, a.authority.acts, s.accounts, c.caps⟩
 
 /-- The pure six-stage transition. A refused one writes nothing. -/
 def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Outcome :=
@@ -506,8 +512,8 @@ def tableEntries (s : LedgerState) : Result (List (ByteArray × ByteArray)) := d
     ("supply", s.supply.map fun x => (x.resourceId, x.encode)),
     ("units", s.units.map fun ((r, u), id) => (r ++ u, fields [("mintTxId", .bytes id)])),
     ("grants", s.grants.map fun (id, g) => (id, g.encode)), ("programs", programs),
-    ("consumed-exports", s.consumedExports.map fun (id, m) => (id, fields [("consumedTxId", .bytes m.consumedTxId),
-      ("consumedAtMs", .uint m.consumedAtMs), ("sourceLogId", .bytes m.sourceLogId), ("sourceDomainId", .text m.sourceDomainId)])),
+    ("imports", s.imports.map fun (id, m) => (id, fields [("txId", .bytes m.txId), ("atMs", .uint m.atMs),
+      ("sourceLogId", .bytes m.sourceLogId), ("sourceDomainId", .text m.sourceDomainId)])),
     ("requests", s.requests.map fun (k, r) => (k, receipt r)), ("receipts", s.receipts.map fun (k, r) => (k, receipt r)),
     ("intentions", s.intentions.map fun i => (i.id, fields [("id", .bytes i.id), ("topic", .text i.topic), ("payload", i.payload)]))
     ].mapM fun (name, rows) => table name rows

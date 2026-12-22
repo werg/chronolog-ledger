@@ -52,12 +52,15 @@ def ResourceEntry.encode (e : ResourceEntry) : CborVal := fields [("resourceId",
 
 inductive SupplyPolicy where
   | fixed | capabilityControlled | capped
+  /-- The policy predicate alone decides every mint and burn: none needs a capability. -/
+  | predicateControlled
   deriving DecidableEq
 
 def SupplyPolicy.name : SupplyPolicy → String
   | .fixed => "fixed"
   | .capabilityControlled => "capability-controlled"
   | .capped => "capped"
+  | .predicateControlled => "predicate-controlled"
 
 structure ResourceDescriptor where
   resourceId : ResourceId
@@ -234,13 +237,14 @@ def ProposedObject.encode (o : ProposedObject) := fields [
 
 inductive ReadOnlyRef where
   | object (ref : ObjectRef)
-  | certifiedExport (id : Digest32)
+  /-- An object of another ledger, by its `importId`. -/
+  | imported (id : Digest32)
   | statement (digest : Digest32)
   deriving DecidableEq
 
 def ReadOnlyRef.encode : ReadOnlyRef → CborVal
   | .object r => fields [("kind", .text "object"), ("objectRef", r.encode)]
-  | .certifiedExport id => fields [("kind", .text "certified-export"), ("certifiedExportId", .bytes id)]
+  | .imported id => fields [("kind", .text "import"), ("importId", .bytes id)]
   | .statement d => fields [("kind", .text "statement"), ("digest", .bytes d)]
 
 inductive PredicateTarget where
@@ -546,9 +550,9 @@ def readOnlyRef (v : CborVal) : Result ReadOnlyRef := do
   | "object" =>
     let [_, r] ← record ["kind", "objectRef"] v | throw invalid
     return .object (← objectRef r)
-  | "certified-export" =>
-    let [_, d] ← record ["kind", "certifiedExportId"] v | throw invalid
-    return .certifiedExport (← digest d)
+  | "import" =>
+    let [_, d] ← record ["kind", "importId"] v | throw invalid
+    return .imported (← digest d)
   | "statement" =>
     let [_, d] ← record ["kind", "digest"] v | throw invalid
     return .statement (← digest d)
@@ -594,6 +598,7 @@ def descriptor (v : CborVal) : Result ResourceDescriptor := do
     | "fixed" => pure SupplyPolicy.fixed
     | "capability-controlled" => pure .capabilityControlled
     | "capped" => pure .capped
+    | "predicate-controlled" => pure .predicateControlled
     | _ => throw invalid
   return {
     resourceId := ← digest r, fungible, originLogId := ← digest l, originDomainId := ← text dom,

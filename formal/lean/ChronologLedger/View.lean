@@ -1,6 +1,6 @@
 import ChronologLedger.Accounts
 import ChronologLedger.CrlCodec
-import ChronologLedger.SettlementQc
+import ChronologLedger.Imports
 
 /-!
 # What a predicate sees of a transition (Spec 04, `view.ts`)
@@ -18,7 +18,8 @@ structure CheckedTx where
   effectiveTimeMs : Nat
   loaded : Loaded
   statements : List (Digest32 × StatementCore)
-  exports : List CertifiedExport
+  /-- Objects of other ledgers, each under its `importId`. -/
+  imports : List (Digest32 × ObjectImport)
   acts : List Act
   /-- Balances before the transition. -/
   accounts : Accounts
@@ -79,13 +80,15 @@ def withdrawalView (t : CheckedTx) (w : Withdrawal) : Val := fields [
   ("amount", amountBytes w.amount.val), ("balance", amountBytes (balanceOf t.accounts w.account)),
   ("input", optVal .uint (owningInput t.loaded w.principalId)), ("owner", .bytes w.principalId), ("resourceId", .bytes w.resourceId)]
 
-def exportView (x : CertifiedExport) : Result Val :=
-  match x.claimBundle.coverage.kind with
-  | .finalCut _ _ through _ => .ok (fields [
-      ("certifiedThroughMs", .uint through), ("claimTypeHash", .bytes (hashText x.core.claimType)),
-      ("exportId", .bytes x.exportId), ("payloadDigest", .bytes x.core.payloadDigest),
-      ("sourceDomainIdHash", .bytes (hashText x.core.sourceDomainId)), ("sourceLogId", .bytes x.core.sourceLogId)])
-  | _ => .error "export:invalid_ref"
+/-- An object of another ledger, under the id of its import. -/
+def importView (x : Digest32 × ObjectImport) : Val :=
+  let o := x.2.object
+  let a := x.2.attestation
+  fields [
+  ("datumBytes", .bytes o.datum), ("datumHash", .bytes (sha256 o.datum)), ("hasCapability", .bool o.capability.isSome),
+  ("importId", .bytes x.1), ("objectId", .bytes o.ref.objectId), ("ownership", ownershipView o.ownership),
+  ("resources", .array (o.resources.map entryView)), ("sourceDomainIdHash", .bytes (hashText a.domainId)),
+  ("sourceLogId", .bytes a.logId), ("throughMs", .uint a.executedThroughMs), ("version", .uint o.ref.version)]
 
 /-- A datum or redeemer as a value of the program's type, or a refusal. -/
 def typedDatum (t : Ty) (raw : ByteArray) (code : String) : Result Val := do
@@ -103,20 +106,19 @@ def targetDatum (t : CheckedTx) : PredicateTarget → Result ByteArray
     | none => .error "predicate:bad_datum"
   | .resourceDelta _ => encodeLedgerCbor unitVal
 
-/-- The context one predicate invocation runs on. -/
-def predicateContext (t : CheckedTx) (target : PredicateTarget) (p : Program) (redeemer : ByteArray) :
+/-- The context one predicate invocation runs on; `ref` is the digest of `p`. -/
+def predicateContext (t : CheckedTx) (target : PredicateTarget) (p : Program) (ref : Digest32) (redeemer : ByteArray) :
     Result TransitionContext := do
   let datum ← targetDatum t target
   let targetDatumVal ← typedDatum p.datumTy datum "predicate:bad_datum"
   let redeemerVal ← typedDatum p.redeemerTy redeemer "predicate:bad_redeemer"
-  let certifiedExports ← collect exportView t.exports
   let plan ← planId t.body
   let c : TransitionContext := {
     target := targetView target, redeemerVal, targetDatumVal, logId := t.body.logId, domainIdHash := hashText t.body.domainId,
-    txId := t.txId, planId := plan, authorityCutMs := t.body.authorityCutMs, effectiveTimeMs := t.effectiveTimeMs,
+    txId := t.txId, planId := plan, programRef := ref, authorityCutMs := t.body.authorityCutMs, effectiveTimeMs := t.effectiveTimeMs,
     inputs := t.loaded.inputs.map objectView, refInputs := t.loaded.refs.map objectView,
     outputs := (t.loaded.outputs.zip t.body.proposedOutputs).map fun (o, q) => outputView o q,
-    resourceDeltas := t.body.resourceDeltas.map deltaView, signers := t.body.requiredSigners, caps := t.caps, certifiedExports,
+    resourceDeltas := t.body.resourceDeltas.map deltaView, signers := t.body.requiredSigners, caps := t.caps, imports := t.imports.map importView,
     statements := t.statements.map statementView, acts := t.acts.map actView,
     withdrawals := t.body.withdrawals.map (withdrawalView t) }
   require (checkContext p c = true) "bounds:exceeded"

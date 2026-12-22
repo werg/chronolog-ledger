@@ -97,7 +97,7 @@ structure Reads (s : LedgerState) (b : IntentBody) (made : List VersionedObject)
 theorem read_ok {c : BatchContext} {s : LedgerState} {b : IntentBody} {outputs : List VersionedObject} {a : Authorized}
     (h : readStage c s b outputs = .ok a) : Reads s b outputs a := by
   simp only [readStage, bind_ok, require_ok, each_ok] at h
-  obtain ⟨inputs, hin, refs, _, _, spendable, _, created, published, _, _, defs, _, guards, _, _, h⟩ := h
+  obtain ⟨inputs, hin, refs, _, _, _, _, spendable, _, created, published, _, _, defs, _, guards, _, _, h⟩ := h
   simp only [Except.ok.injEq] at h
   subst h
   refine ⟨hin, spendable, rfl, created, fun d hd => ?_, fun o ho => ?_⟩
@@ -412,7 +412,7 @@ private theorem unitKeys_nodup {es : List ResourceEntry} (h : ∀ r, (unitsOf r 
       obtain ⟨u, hu, rfl⟩ := List.mem_map.mp hx
       exact here.2.2 u hu u (mem_unitKeys.mp hy) rfl
 
-private theorem supplyOf_replaced (new old : List SupplyRecord) (r : ResourceId) :
+theorem supplyOf_replaced (new old : List SupplyRecord) (r : ResourceId) :
     supplyOf (new ++ old.filter fun x => x.resourceId ∉ new.map (·.resourceId)) r = (supplyOf new r).or (supplyOf old r) := by
   simp only [supplyOf, List.find?_append]
   cases h : new.find? (fun x => x.resourceId = r) with
@@ -430,7 +430,7 @@ private theorem supplyOf_replaced (new old : List SupplyRecord) (r : ResourceId)
       exact this
     · simp [hx]
 
-private theorem supplyOf_new (ds : List ResourceDescriptor) (r : ResourceId) :
+theorem supplyOf_new (ds : List ResourceDescriptor) (r : ResourceId) :
     supplyOf (ds.map fun d => ({ resourceId := d.resourceId } : SupplyRecord)) r =
       if ∃ d ∈ ds, d.resourceId = r then some { resourceId := r } else none := by
   induction ds with
