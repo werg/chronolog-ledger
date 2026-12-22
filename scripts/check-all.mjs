@@ -240,7 +240,8 @@ async function checkModels() {
       const threads = m.expect === 'ok' ? Math.min(2, workers) : 1
       const r = await run('java', ['-XX:+UseParallelGC', `-XX:ParallelGCThreads=${threads}`, '-cp', jar, 'tlc2.TLC', '-workers', String(threads),
         '-metadir', meta, '-config', `${m.config}.cfg`, `${m.spec}.tla`], { cwd: tla, threads })
-      const states = /(\d[\d,]*) distinct states found/.exec(r.out)?.[1] ?? '?'
+      // TLC counts in every progress line too; the last count is the model's
+      const states = [...r.out.matchAll(/(\d[\d,]*) distinct states found/g)].at(-1)?.[1] ?? '?'
       const violated = [...r.out.matchAll(/(?:Invariant|Action property|Temporal properties?) (\w+) (?:is|are|was) violated/g)].map(x => x[1])
       const clean = /Model checking completed\. No error has been found\./.test(r.out)
       if (m.expect === 'ok') {
