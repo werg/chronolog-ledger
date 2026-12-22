@@ -21,6 +21,7 @@
   "include": [
     "packages/*/src/**/*.ts",
     "conformance/**/*.ts",
+    "bench/**/*.ts",
     "examples/**/*.ts"
   ]
 }

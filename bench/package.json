@@ -1,0 +1,12 @@
+{
+  "name": "@chronolog-ledger/bench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@chronolog-ledger/core": "workspace:*",
+    "@chronolog-ledger/kit": "workspace:*",
+    "@chronolog-ledger/runtime": "workspace:*",
+    "@chronolog/peer-session": "0.3.3"
+  }
+}

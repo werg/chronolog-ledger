@@ -21,6 +21,21 @@ importers:
         specifier: ^3.2.4
         version: 3.2.7(@types/node@22.20.8)(tsx@4.23.16)
 
+  bench:
+    dependencies:
+      '@chronolog-ledger/core':
+        specifier: workspace:*
+        version: link:../packages/core
+      '@chronolog-ledger/kit':
+        specifier: workspace:*
+        version: link:../packages/kit
+      '@chronolog-ledger/runtime':
+        specifier: workspace:*
+        version: link:../packages/runtime
+      '@chronolog/peer-session':
+        specifier: 0.3.3
+        version: 0.3.3
+
   conformance:
     dependencies:
       '@chronolog-ledger/core':
