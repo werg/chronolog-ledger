@@ -265,9 +265,6 @@ async function checkModels() {
     for (const f of readdirSync(tla)) if (!before.has(f)) rmSync(join(tla, f), { recursive: true, force: true })
   }
   ok('tlc', `tla2tools v1.7.4 (${TLA_TOOLS.sha256.slice(0, 12)}…): ${tlcResults.join('; ')}`)
-
-  console.log('\ncheck:all OK')
-  for (const r of results) console.log(`  ok  ${r}`)
 }
 
 await Promise.all([checkTypes(), checkLean().then(checkTests), checkWasm(), checkModels()])
