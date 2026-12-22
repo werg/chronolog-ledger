@@ -110,6 +110,7 @@ def readExpr : Nat → Parser Expr
     | "ctxLogId" => return .ctxLogId
     | "ctxDomainIdHash" => return .ctxDomainIdHash
     | "ctxTxId" => return .ctxTxId
+    | "ctxPlanId" => return .ctxPlanId
     | "ctxAuthorityCutMs" => return .ctxAuthorityCutMs
     | "ctxEffectiveTimeMs" => return .ctxEffectiveTimeMs
     | "ctxInputs" => return .ctxInputs

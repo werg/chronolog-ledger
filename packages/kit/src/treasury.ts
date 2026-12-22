@@ -1,4 +1,4 @@
-import { compareBytes, equalBytes, expectTag, fixedBytes, asRecord, type ObjectRef, type ResourceEntry, type SignedStatement, type VersionedObject, statementType } from '@chronolog-ledger/core'
+import { compareBytes, equalBytes, expectTag, fixedBytes, asRecord, planId, type IntentBody, type ObjectRef, type ResourceEntry, type SignedStatement, type VersionedObject, statementType } from '@chronolog-ledger/core'
 import { Bytes32Ty, recordTy, U64Ty, UnitTy, vec, variantTy } from '@chronolog-ledger/crl-ref'
 import { action, guardedBy, readTerms, wire, type Guarding } from './codec.js'
 import {
@@ -7,8 +7,10 @@ import {
 import { signStatement, type IntentPlan, type LedgerRef, type NewOutput, type Signer } from './intent.js'
 
 /**
- * Shared money. A treasury is spent when members of enough weight sign the transition: a joint
- * account, a multi-signature wallet, a board. A motion asks a group to pay someone: the money waits
+ * Shared money and shared powers. A treasury is spent when members of enough weight sign the
+ * transition or approved it beforehand: a joint account, a multi-signature wallet, a board. An
+ * approval names one exact transition, whatever it does: pay, mint, delegate, change the members.
+ * It is void once the treasury has moved. A motion asks a group to pay someone: the money waits
  * in it, members sign their consent whenever they like, each on their own device, and once enough
  * have, anyone may carry it out. After `closesMs` it can only go back.
  *
@@ -37,15 +39,24 @@ const readGroup = (d: Fields): Group => checkGroup({ threshold: int(d, 'threshol
   members: expectTag(d.members, 'array').items.map(m => ({ who: id32(asRecord(m), 'who'), weight: int(asRecord(m), 'weight') })) })
 
 export const TREASURY_ERRORS: Readonly<Record<number, string>> = { 1301: 'treasury:wrong_action', 1302: 'treasury:not_enough_signers' }
+export const TREASURY_APPROVAL = statementType('chronolog-ledger/kit/treasury/approval/v1')
+const ApprovalTy = recordTy({ plan: Bytes32Ty })
+const approvedBy = (who: Term) => tx.statements.any(s => and(s.get('typeId').eq(id(TREASURY_APPROVAL)), s.get('signers').contains(who),
+  s.get('payload').decode(ApprovalTy).has(a => a.get('plan').eq(tx.plan))))
 export const TreasuryDatumTy = recordTy({ members: MembersTy, threshold: U64Ty })
 export const { program: treasury, ref: TREASURY_REF } = predicate(TreasuryDatumTy, UnitTy, d => tx.target.cases({
-  Input: () => rules([d.get('threshold').le(weigh(d.get('members'), signedBy)), 1302]) }, reject(1301)))
+  Input: () => rules([d.get('threshold').le(weigh(d.get('members'), who => or(signedBy(who), approvedBy(who)))), 1302]) }, reject(1301)))
 const treasuryDatum = (g: Group) => wire({ members: wireMembers(g), threshold: g.threshold })
 /** An output only the group can spend. It may hold a capability: then the group is its holder. */
 export const treasuryOf = (g: Group, holds: Pick<NewOutput, 'resources' | 'capability'>): NewOutput =>
   ({ ...holds, ownership: guardedBy(TREASURY_REF), datum: treasuryDatum(checkGroup(g)) })
 export const readTreasury = (object: Guarding): Group | null => readTerms(object, TREASURY_REF, readGroup, treasuryDatum)
-/** The input that spends a treasury; members of enough weight must be among the plan's signers. */
+/**
+ * A member's approval of `body`, whoever else signs or approves it. Show them `reviewIntent` of the
+ * same body first. The final intent is that body with the approvals among its statements.
+ */
+export const approve = (body: IntentBody, member: Signer): SignedStatement => signStatement(body, TREASURY_APPROVAL, wire({ plan: planId(body) }), [member])
+/** The input that spends a treasury; members of enough weight must sign the plan or have approved it. */
 export const spendTreasury = (object: ObjectRef) => ({ object, redeemer: wire({ _unit: true }) })
 
 export interface MotionTerms extends Group { payee: Uint8Array; returnTo: Uint8Array; closesMs: bigint }

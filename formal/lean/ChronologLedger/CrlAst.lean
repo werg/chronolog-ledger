@@ -70,6 +70,7 @@ inductive Expr where
   | ctxLogId
   | ctxDomainIdHash
   | ctxTxId
+  | ctxPlanId
   | ctxCertifiedExports
   | ctxStatements
   | ctxActs
@@ -201,6 +202,7 @@ def Expr.wire : Expr → List CborVal
   | .ctxLogId => [.text "ctxLogId"]
   | .ctxDomainIdHash => [.text "ctxDomainIdHash"]
   | .ctxTxId => [.text "ctxTxId"]
+  | .ctxPlanId => [.text "ctxPlanId"]
   | .ctxCertifiedExports => [.text "ctxCertifiedExports"]
   | .ctxStatements => [.text "ctxStatements"]
   | .ctxActs => [.text "ctxActs"]
@@ -418,7 +420,7 @@ def inferNode (redeemer : Ty) (recCheck : List Ty → Expr → Option Checked)
   | .ctxResourceDeltas => leaf (.vec deltaTy 16)
   | .ctxSigners => leaf (.vec .bytes32 16)
   | .ctxEffectiveTimeMs | .ctxAuthorityCutMs => leaf .u64
-  | .ctxLogId | .ctxDomainIdHash | .ctxTxId => leaf .bytes32
+  | .ctxLogId | .ctxDomainIdHash | .ctxTxId | .ctxPlanId => leaf .bytes32
   | .ctxCertifiedExports => leaf (.vec exportTy 8)
   | .ctxStatements => leaf (.vec statementTy 16)
   | .ctxActs => leaf (.vec actTy 16)

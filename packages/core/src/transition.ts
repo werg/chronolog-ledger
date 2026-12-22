@@ -294,6 +294,12 @@ export const encodeSignedStatement = (s: SignedStatement): CborVal =>
   record({ core: encodeStatementCore(s.core), signatures: array(s.signatures.map(x => bytes(fixedBytes(x, 3309)))) })
 
 export const txId = (body: IntentBody) => prefixedHash('chronolog-ledger/tx/v2', encodeLedgerCbor(encodeIntentBody(body)))
+/**
+ * The transition without who signs it and what statements it relies on. Someone can therefore agree
+ * to exactly this transition in a statement, before it is known who else will.
+ */
+export const planId = (body: IntentBody) => prefixedHash('chronolog-ledger/plan/v1',
+  encodeLedgerCbor(encodeIntentBody({ ...body, requiredSigners: [], readOnlyRefs: body.readOnlyRefs.filter(r => r.kind !== 'statement') })))
 export const statementType = (name: string) => prefixedHash('chronolog-ledger/statement-type/v1', encodeUtf8LenPrefixed(name))
 export const statementDigest = (core: StatementCore) =>
   prefixedHash('chronolog-ledger/statement/v1', encodeLedgerCbor(encodeStatementCore(core)))

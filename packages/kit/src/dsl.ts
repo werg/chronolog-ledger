@@ -116,7 +116,7 @@ const fromContext = (tag: keyof typeof contextTypes) => new Term(contextTypes[ta
 export const tx = {
   target: fromContext('ctxTarget'), inputs: fromContext('ctxInputs'), refs: fromContext('ctxRefInputs'), outputs: fromContext('ctxOutputs'),
   deltas: fromContext('ctxResourceDeltas'), signers: fromContext('ctxSigners'), now: fromContext('ctxEffectiveTimeMs'),
-  authorityCut: fromContext('ctxAuthorityCutMs'), logId: fromContext('ctxLogId'), domain: fromContext('ctxDomainIdHash'), id: fromContext('ctxTxId'),
+  authorityCut: fromContext('ctxAuthorityCutMs'), logId: fromContext('ctxLogId'), domain: fromContext('ctxDomainIdHash'), id: fromContext('ctxTxId'), plan: fromContext('ctxPlanId'),
   exports: fromContext('ctxCertifiedExports'), statements: fromContext('ctxStatements'), acts: fromContext('ctxActs'),
   /** Whether the log's authority gives `principal` the role. */
   hasRole: (principal: Term, role: string) => new Term(Bool, s => ({ tag: 'ctxHasCap', principalE: principal.emit(s), capTagE: label(role).emit(s) })),

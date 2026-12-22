@@ -242,6 +242,14 @@ txId       = SHA-256("chronolog-ledger/tx/v2" || encodeLedgerCbor(IntentBody))
 sigPayload = SHA-256("chronolog-ledger/tx-sig/v1" || logId[32] || encodeUtf8LenPrefixed(domainId) || txId[32])
 ```
 
+`planId` names the same transition without who signs it and what statements it relies on:
+
+```text
+planId     = SHA-256("chronolog-ledger/plan/v1" || encodeLedgerCbor(IntentBody with requiredSigners = [] and no statement references))
+```
+
+A statement cannot name the `txId` of a transition that relies on it, since the body names the statement. It can name the `planId`, which predicates see (`CtxPlanId`). People can thus agree to one exact transition, whatever it does, each on their own device and before it is known who else will. The kit's `treasury` counts such approvals like signatures.
+
 Each required signer signs the 32 bytes of `sigPayload`. The signers are part of the body, so nobody can change the set a predicate sees.
 
 ```ts

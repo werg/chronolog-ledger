@@ -12,7 +12,7 @@ def raw : CborVal → Result ByteArray
   | _ => .error "expected bytes"
 
 def context (v : CborVal) : Result TransitionContext := do
-  let .array [target, redeemerVal, targetDatumVal, .bytes logId, .bytes domainIdHash, .bytes txId,
+  let .array [target, redeemerVal, targetDatumVal, .bytes logId, .bytes domainIdHash, .bytes txId, .bytes planId,
     .uint authorityCutMs, .uint effectiveTimeMs, .array inputs, .array refInputs, .array outputs,
     .array resourceDeltas, .array certifiedExports, .array statements, .array acts, .array ids, .array pairs] := v
     | throw "context"
@@ -21,7 +21,7 @@ def context (v : CborVal) : Result TransitionContext := do
     pure (id, tag)
   let signers ← ids.mapM raw
   return {
-    target, redeemerVal, targetDatumVal, logId, domainIdHash, txId, authorityCutMs,
+    target, redeemerVal, targetDatumVal, logId, domainIdHash, txId, planId, authorityCutMs,
     effectiveTimeMs, inputs, refInputs, outputs, resourceDeltas, certifiedExports,
     statements, acts, signers, caps
   }

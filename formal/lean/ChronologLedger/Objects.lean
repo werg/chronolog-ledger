@@ -350,6 +350,15 @@ def encodeStatementCore (s : StatementCore) := fields [
   ("typeId", .bytes s.typeId), ("signers", byteStrings s.signers), ("payload", .bytes s.payload)]
 
 def txId (b : IntentBody) := prefixedCbor "chronolog-ledger/tx/v2" (encodeIntentBody b)
+/-- The transition without who signs it and what statements it relies on, for someone to agree to in a statement. -/
+def planId (b : IntentBody) := prefixedCbor "chronolog-ledger/plan/v1" (encodeIntentBody { b with
+  requiredSigners := [], readOnlyRefs := b.readOnlyRefs.filter fun | .statement _ => false | _ => true })
+/-- Neither the signers nor the statements of a transition change its plan. -/
+theorem planId_unsigned (b : IntentBody) (signers : List PrincipalId) (digests : List Digest32) :
+    planId { b with requiredSigners := signers, readOnlyRefs := b.readOnlyRefs ++ digests.map .statement } = planId b := by
+  have none (p : ReadOnlyRef → Bool) (h : ∀ d, p (.statement d) = false) : (digests.map ReadOnlyRef.statement).filter p = [] := by
+    simp [List.filter_eq_nil_iff, h]
+  simp [planId, List.filter_append, none]
 def statementDigest (s : StatementCore) := prefixedCbor "chronolog-ledger/statement/v1" (encodeStatementCore s)
 def statementType (name : String) : Digest32 := prefixedHash "chronolog-ledger/statement-type/v1" (framedString name)
 

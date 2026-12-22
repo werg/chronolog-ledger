@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { ResourceEntry, VersionedObject } from '@chronolog-ledger/core'
 import { evalProgram, staticMaxSteps } from '@chronolog-ledger/crl-ref'
 import {
-  asset, cancelVesting, carryMotion, claimVested, consent, defineAsset, makeOffer, makeOrder, motion, moveThat, offer, order, returnMotion,
+  approve, asset, buildIntent, cancelVesting, carryMotion, claimVested, consent, defineAsset, makeOffer, makeOrder, motion, moveThat, offer, order, returnMotion,
   spendTreasury, takeOffer, takeOrder, treasury, treasuryOf, vest, vesting, withdrawOffer, type IntentPlan,
 } from '@chronolog-ledger/kit'
 import { owned, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
@@ -26,10 +26,14 @@ function plans(): { ledger: TestLedger; cases: [name: string, plan: IntentPlan, 
     moveThat(mt, [$(100n)]), makeOffer(ot, [$(100n)]), makeOrder(rt, 100n)] }) as [VersionedObject, VersionedObject, VersionedObject, VersionedObject, VersionedObject]
   const spend = (...signers: Uint8Array[]): IntentPlan => ({ signers, inputs: [spendTreasury(t)], outputs: [{ ownership: owned(carol), resources: [$(100n)] }] })
   const carry = carryMotion(m, mt, [bob, carol].map(s => consent(TEST_LEDGER, m, s)), a), fill = takeOrder(r, rt, 10n, b, { from: [euros], change: [e(93n)] })
+  // Approvals of paying Carol, on an intent that pays her or, in the second case, Bob
+  const approved = (n: 1 | 2, ...who: (typeof bob)[]): IntentPlan => ({ ...spend(), outputs: [{ ownership: owned(n === 1 ? carol : bob), resources: [$(100n)] }],
+    statements: who.map(m => approve(buildIntent(TEST_LEDGER, spend()), m)) })
   return { ledger: l, cases: [
     ['vesting claim', claimVested(v, vt, 2333n), 2333n, 'accepted'], ['vesting claim, another signer', { ...claimVested(v, vt, 2333n), signers: [c] }, 2333n, 'predicate:rejected(1202)'],
     ['vesting cancel', cancelVesting(v, vt, 2500n), 2500n, 'accepted'], ['vesting cancel, another signer', { ...cancelVesting(v, vt, 2500n), signers: [c] }, 2500n, 'predicate:rejected(1204)'],
     ['treasury', spend(a, c), 2000n, 'accepted'], ['treasury, one signer', spend(a), 2000n, 'predicate:rejected(1302)'],
+    ['treasury, approved apart', approved(1, bob, carol), 2000n, 'accepted'], ['treasury, approved for something else', approved(2, bob, carol), 2000n, 'predicate:rejected(1302)'],
     ['motion', { ...carry, signers: [c] }, 2000n, 'accepted'], ['motion, one consent', { ...carry, statements: carry.statements!.slice(1), signers: [c] }, 2000n, 'predicate:rejected(1313)'],
     ['motion returned', returnMotion(m, mt, c), 4000n, 'accepted'], ['motion returned early', returnMotion(m, mt, c), 2000n, 'predicate:rejected(1315)'],
     ['offer', takeOffer(f, ot, b, { from: [euros], change: [e(60n)] }), 2000n, 'accepted'], ['offer, expired', takeOffer(f, ot, b, { from: [euros], change: [e(60n)] }), 4000n, 'predicate:rejected(1402)'],

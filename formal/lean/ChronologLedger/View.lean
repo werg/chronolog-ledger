@@ -103,9 +103,10 @@ def predicateContext (t : CheckedTx) (target : PredicateTarget) (p : Program) (r
   let targetDatumVal ← typedDatum p.datumTy datum "predicate:bad_datum"
   let redeemerVal ← typedDatum p.redeemerTy redeemer "predicate:bad_redeemer"
   let certifiedExports ← collect exportView t.exports
+  let plan ← planId t.body
   let c : TransitionContext := {
     target := targetView target, redeemerVal, targetDatumVal, logId := t.body.logId, domainIdHash := hashText t.body.domainId,
-    txId := t.txId, authorityCutMs := t.body.authorityCutMs, effectiveTimeMs := t.effectiveTimeMs,
+    txId := t.txId, planId := plan, authorityCutMs := t.body.authorityCutMs, effectiveTimeMs := t.effectiveTimeMs,
     inputs := t.loaded.inputs.map objectView, refInputs := t.loaded.refs.map objectView,
     outputs := (t.loaded.outputs.zip t.body.proposedOutputs).map fun (o, q) => outputView o q,
     resourceDeltas := t.body.resourceDeltas.map deltaView, signers := t.body.requiredSigners, caps := t.caps, certifiedExports,

@@ -23,6 +23,7 @@ structure TransitionContext where
   logId : Digest32
   domainIdHash : Digest32
   txId : Digest32
+  planId : Digest32
   authorityCutMs : Nat
   effectiveTimeMs : Nat
   inputs : List Val
@@ -59,7 +60,7 @@ def conforms := conformsAt 33
 def checkContext (p : Program) (c : TransitionContext) : Bool :=
   let vs : List (Ty × Val) := [(targetTy, c.target), (p.redeemerTy, c.redeemerVal),
     (p.datumTy, c.targetDatumVal), (.bytes32, .bytes c.logId), (.bytes32, .bytes c.domainIdHash),
-    (.bytes32, .bytes c.txId), (.u64, .uint c.authorityCutMs), (.u64, .uint c.effectiveTimeMs),
+    (.bytes32, .bytes c.txId), (.bytes32, .bytes c.planId), (.u64, .uint c.authorityCutMs), (.u64, .uint c.effectiveTimeMs),
     (.vec objectTy 32, .array c.inputs), (.vec objectTy 32, .array c.refInputs),
     (.vec outputTy 32, .array c.outputs), (.vec deltaTy 16, .array c.resourceDeltas),
     (.vec .bytes32 16, byteStrings c.signers), (.vec exportTy 8, .array c.certifiedExports),
@@ -137,6 +138,7 @@ def simple (ctx : TransitionContext) (env : Env) (op : Expr) (argTy : Ty) (args 
   | .ctxLogId, _ => .ok (.bytes ctx.logId)
   | .ctxDomainIdHash, _ => .ok (.bytes ctx.domainIdHash)
   | .ctxTxId, _ => .ok (.bytes ctx.txId)
+  | .ctxPlanId, _ => .ok (.bytes ctx.planId)
   | .accept, _ => .done .accept
   | .reject code, _ => .done (.reject code)
   | _, [x,y] => arith op x y

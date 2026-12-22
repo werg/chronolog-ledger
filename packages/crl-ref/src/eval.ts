@@ -29,6 +29,7 @@ export interface TransitionContext {
   logId: Uint8Array
   domainIdHash: Uint8Array
   txId: Uint8Array
+  planId: Uint8Array
   authorityCutMs: bigint
   effectiveTimeMs: bigint
   inputs: readonly Val[]
@@ -125,7 +126,7 @@ export function encodeTransitionContext(ctx: TransitionContext): Uint8Array {
   })
   return encodeLedgerCbor(array([
     encodeVal(targetValue(ctx)), encodeVal(ctx.redeemerVal), encodeVal(ctx.targetDatumVal),
-    ...[ctx.logId, ctx.domainIdHash, ctx.txId].map(b => bytes(fixedBytes(b))),
+    ...[ctx.logId, ctx.domainIdHash, ctx.txId, ctx.planId].map(b => bytes(fixedBytes(b))),
     uint(ctx.authorityCutMs), uint(ctx.effectiveTimeMs), ...collections,
     array(ctx.signers.map(id => bytes(fixedBytes(id)))),
     array(ctx.caps.map(([id, tag]) => {
@@ -281,6 +282,7 @@ function interpret(ctx: TransitionContext, env: readonly Val[], e: Expr, charge?
     case 'ctxEffectiveTimeMs': return ok(u64(ctx.effectiveTimeMs))
     case 'ctxAuthorityCutMs': return ok(u64(ctx.authorityCutMs))
     case 'ctxTxId': return ok(digest(ctx.txId))
+    case 'ctxPlanId': return ok(digest(ctx.planId))
     case 'ctxDomainIdHash': return ok(digest(ctx.domainIdHash))
     case 'ctxLogId': return ok(digest(ctx.logId))
     case 'ctxHasCap': {

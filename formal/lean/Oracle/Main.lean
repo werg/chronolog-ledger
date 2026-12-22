@@ -166,7 +166,7 @@ def describeTx (raw : ByteArray) : Result JsonFields := do
   let b ← decodeAs Read.intentBody raw
   let id ← txId b
   let outputs ← materialize b id
-  return [("cbor", hx (← encodeLedgerCbor (encodeIntentBody b))), ("txId", hx id), ("sigPayload", hx (sigPayload b.logId b.domainId id)),
+  return [("cbor", hx (← encodeLedgerCbor (encodeIntentBody b))), ("txId", hx id), ("planId", hx (← planId b)), ("sigPayload", hx (sigPayload b.logId b.domainId id)),
     ("requestKey", ((← requestKey b).map hx).getD "null"),
     ("objectIds", hexList (outputs.map (·.ref.objectId))), ("versions", array (outputs.map fun o => quote (toString o.ref.version))),
     ("objects", hexList (← outputs.mapM fun o => encodeLedgerCbor o.encode))]

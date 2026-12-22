@@ -1,5 +1,5 @@
 import {
-  quantity, isUnits, record, sha256, bytes, bool, text, toCbor, uint, u256ToBytes, utf8,
+  planId, quantity, isUnits, record, sha256, bytes, bool, text, toCbor, uint, u256ToBytes, utf8,
   type CborVal, type CertifiedExport, type IntentBody, type OwnershipGuard, type PredicateTarget, type ProposedObject,
   type ResourceEntry, type SignedStatement, type VersionedObject,
 } from '@chronolog-ledger/core'
@@ -60,7 +60,7 @@ export function predicateContext(t: Checked, target: PredicateTarget, program: P
   requireRule(redeemerVal, 'predicate:bad_redeemer')
   return {
     target: { tag: target.kind === 'output' ? 'outputInit' : target.kind, idx: BigInt(target.index) },
-    targetDatumVal, redeemerVal, txId: t.txId, logId: b.logId, domainIdHash: hashText(b.domainId),
+    targetDatumVal, redeemerVal, txId: t.txId, planId: planId(b), logId: b.logId, domainIdHash: hashText(b.domainId),
     authorityCutMs: b.authorityCutMs, effectiveTimeMs: t.effectiveTimeMs, caps: t.caps, signers: b.requiredSigners,
     inputs: t.inputs.map(objectView), refInputs: t.refs.map(objectView), outputs: t.outputs.map((o, i) => outputView(o, b.proposedOutputs[i]!)),
     resourceDeltas: b.resourceDeltas.map(d => decodeVal(ResourceDeltaView, toCbor({

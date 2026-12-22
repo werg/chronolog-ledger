@@ -218,6 +218,7 @@ Expr ::=
   | CtxLogId                                          -- -> Bytes32
   | CtxDomainIdHash                                   -- -> Bytes32
   | CtxTxId                                           -- -> Bytes32
+  | CtxPlanId                                         -- -> Bytes32 (Spec 03 §2.1)
   | CtxCertifiedExports                               -- -> Vec(ExportView, 8)
   | CtxStatements                                     -- -> Vec(StatementView, 16)
   | CtxActs                                           -- -> Vec(ActView, 16)
@@ -386,7 +387,7 @@ def stepCostExpr (ctx : TransitionContext) (env : List Val) : Expr → Nat
   | .var _ | .noneOf _ | .emptyVec _ _ | .accept | .reject _
   | .ctxTarget | .ctxRedeemer | .ctxInputs | .ctxRefInputs | .ctxOutputs
   | .ctxResourceDeltas | .ctxSigners | .ctxEffectiveTimeMs | .ctxAuthorityCutMs
-  | .ctxLogId | .ctxDomainIdHash | .ctxTxId | .ctxCertifiedExports => 1
+  | .ctxLogId | .ctxDomainIdHash | .ctxTxId | .ctxPlanId | .ctxCertifiedExports => 1
   | .letBind e1 body =>
       let c1 := stepCostExpr ctx env e1
       match evalExpr ctx env e1 with

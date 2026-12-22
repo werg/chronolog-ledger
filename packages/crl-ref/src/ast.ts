@@ -72,7 +72,7 @@ export const contextTypes = {
   ctxTarget: TargetView, ctxInputs: vec(ObjectView, MAX_TX_INPUTS), ctxRefInputs: vec(ObjectView, MAX_TX_REFS),
   ctxOutputs: vec(OutputView, MAX_TX_OUTPUTS), ctxResourceDeltas: vec(ResourceDeltaView, MAX_TX_DELTAS),
   ctxSigners: vec(Bytes32Ty, MAX_TX_SIGNERS), ctxEffectiveTimeMs: U64Ty, ctxAuthorityCutMs: U64Ty,
-  ctxLogId: Bytes32Ty, ctxDomainIdHash: Bytes32Ty, ctxTxId: Bytes32Ty, ctxCertifiedExports: vec(ExportView, MAX_TX_EXPORTS),
+  ctxLogId: Bytes32Ty, ctxDomainIdHash: Bytes32Ty, ctxTxId: Bytes32Ty, ctxPlanId: Bytes32Ty, ctxCertifiedExports: vec(ExportView, MAX_TX_EXPORTS),
   ctxStatements: vec(StatementView, MAX_TX_STATEMENTS), ctxActs: vec(ActView, MAX_TX_ACTS),
 }
 type Binary = 'eq' | 'lt' | 'le' | 'and' | 'or' | 'addChecked' | 'subChecked' | 'mulChecked' | 'divFloor'
@@ -367,7 +367,7 @@ const operands: Record<Expr['tag'], readonly string[]> = {
   encodeCanonical: ['e'], decodeDatum: ['targetTy', 'bytesE'], ctxHasCap: ['principalE', 'capTagE'],
   ctxTarget: [], ctxRedeemer: [], ctxInputs: [], ctxRefInputs: [], ctxOutputs: [], ctxResourceDeltas: [],
   ctxSigners: [], ctxEffectiveTimeMs: [], ctxAuthorityCutMs: [], ctxLogId: [], ctxDomainIdHash: [],
-  ctxTxId: [], ctxCertifiedExports: [], ctxStatements: [], ctxActs: [], accept: [], reject: ['code'],
+  ctxTxId: [], ctxPlanId: [], ctxCertifiedExports: [], ctxStatements: [], ctxActs: [], accept: [], reject: ['code'],
 }
 function writeExpr(e: Expr, stream: CborVal[]) {
   stream.push(text(e.tag))

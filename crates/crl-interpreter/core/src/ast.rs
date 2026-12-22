@@ -153,7 +153,7 @@ impl<'a> Ty<'a> {
 }
 
 // Order is the tuple from encodeTransitionContext, including exports before signers.
-fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 16] {
+fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 17] {
     let unit = Record(vec![("_unit", Bool)].into());
     let owner = Variant(
         vec![
@@ -282,6 +282,7 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 16] {
         Bytes32,
         Bytes32,
         Bytes32,
+        Bytes32,
         U64,
         U64,
         objects.clone(),
@@ -309,7 +310,7 @@ struct Checker<'a> {
     stream: core::slice::Iter<'a, V>,
     nodes: usize,
     env: Vec<Ty<'a>>,
-    context: [Ty<'a>; 16],
+    context: [Ty<'a>; 17],
 }
 
 impl<'a> Checker<'a> {
@@ -520,16 +521,17 @@ impl<'a> Checker<'a> {
                     "ctxLogId" => 3,
                     "ctxDomainIdHash" => 4,
                     "ctxTxId" => 5,
-                    "ctxAuthorityCutMs" => 6,
-                    "ctxEffectiveTimeMs" => 7,
-                    "ctxInputs" => 8,
-                    "ctxRefInputs" => 9,
-                    "ctxOutputs" => 10,
-                    "ctxResourceDeltas" => 11,
-                    "ctxCertifiedExports" => 12,
-                    "ctxStatements" => 13,
-                    "ctxActs" => 14,
-                    "ctxSigners" => 15,
+                    "ctxPlanId" => 6,
+                    "ctxAuthorityCutMs" => 7,
+                    "ctxEffectiveTimeMs" => 8,
+                    "ctxInputs" => 9,
+                    "ctxRefInputs" => 10,
+                    "ctxOutputs" => 11,
+                    "ctxResourceDeltas" => 12,
+                    "ctxCertifiedExports" => 13,
+                    "ctxStatements" => 14,
+                    "ctxActs" => 15,
+                    "ctxSigners" => 16,
                     _ => return Err(TYPE),
                 };
                 self.context[index].clone()
@@ -580,11 +582,11 @@ pub fn check_program<'a>(program: &'a V, ctx: &V) -> Result<Node<'a>> {
     let root = checker.read(1, 0)?;
     ensure(root.ty == Outcome && checker.stream.next().is_none())?;
     let xs = ctx.items()?;
-    ensure(xs.len() == 17 && ctx.encode().len() <= 65536)?;
+    ensure(xs.len() == 18 && ctx.encode().len() <= 65536)?;
     for (t, x) in checker.context.iter().zip(xs) {
         t.validate(x)?;
     }
-    let caps = xs[16].items()?;
+    let caps = xs[17].items()?;
     ensure(caps.len() <= 256)?;
     for pair in caps {
         let [id, tag] = pair.items()? else {

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { ResourceEntry, VersionedObject } from '@chronolog-ledger/core'
 import {
-  allow, asset, burn, cancelVesting, carryMotion, claimVested, consent, defineAsset, deposit, issue, makeOffer, makeOrder, motion, moveThat, offer, order, orderPrice,
-  passOn, pay, readMotion, readOffer, readOrder, readTreasury, readVesting, returnMotion, revoke, rootCapability, spendTreasury, swap, takeOffer, takeOrder, transfer,
-  treasury, treasuryOf, vest, vestedAt, vesting, withdrawOffer, type Group, type IntentPlan, type MotionTerms, type OrderTerms, type VestingTerms,
+  allow, approve, asset, buildIntent, burn, cancelVesting, carryMotion, claimVested, consent, defineAsset, deposit, issue, makeOffer, makeOrder, motion, moveThat,
+  offer, order, orderPrice, passOn, pay, readMotion, readOffer, readOrder, readTreasury, readVesting, returnMotion, revoke, rootCapability, spendTreasury, swap, takeOffer, takeOrder, transfer,
+  treasury, treasuryOf, vest, vestedAt, vesting, withdrawOffer, type Group, type IntentPlan, type MotionTerms, type OrderTerms, type Signer, type VestingTerms,
 } from './index.js'
 import { owned, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
@@ -136,6 +136,33 @@ describe('shared money', () => {
     const make = (...signers: Uint8Array[]): IntentPlan => ({ signers, inputs: [spendTreasury(mint!)], deltas: [{ entry: g(5n), direction: 'mint', capability: mint! }],
       outputs: [{ ownership: owned(alice), resources: [g(5n)] }, { ownership: mint!.ownership, datum: mint!.datum, capability: mint!.capability, successorOf: mint! }] })
     expect([l.outcome(make(d)), l.outcome(make(a, b))]).toEqual(['predicate:rejected(1302)', 'accepted'])
+  })
+  it('does exactly what enough members approved apart, whoever carries it out', () => {
+    const { l, $, put } = world(), fund = put(treasuryOf(board, { resources: [$(100n)] }), 100n)
+    const plan = (to: typeof dave, amount = 100n): IntentPlan => ({ signers: [d], inputs: [spendTreasury(fund)],
+      outputs: [{ ownership: owned(to), resources: [$(amount)] }, ...amount < 100n ? [{ ownership: owned(alice), resources: [$(100n - amount)] }] : []] })
+    const by = (p: IntentPlan, ...who: Signer[]) => who.map(m => approve(buildIntent(TEST_LEDGER, p), m)), given = by(plan(dave), alice, carol)
+    // Neither the signers nor the approvals change what was approved
+    expect(l.outcome({ ...plan(dave), statements: given })).toBe('accepted')
+    expect(l.outcome({ ...plan(dave), signers: [], statements: given })).toBe('accepted')
+    expect(l.outcome({ ...plan(dave), signers: [b], statements: by(plan(dave), alice) })).toBe('accepted')
+    // Too few, one member twice, someone who is no member
+    expect(l.outcome({ ...plan(dave), statements: by(plan(dave), alice) })).toBe('predicate:rejected(1302)')
+    expect(l.outcome({ ...plan(dave), signers: [a], statements: by(plan(dave), alice) })).toBe('predicate:rejected(1302)')
+    expect(l.outcome({ ...plan(dave), statements: by(plan(dave), alice, dave) })).toBe('predicate:rejected(1302)')
+    // Any other transition: another payee, another split, another time limit
+    for (const other of [plan(bob), plan(dave, 99n), { ...plan(dave), validUntilMs: 9000n }]) expect(l.outcome({ ...other, statements: given })).toBe('predicate:rejected(1302)')
+    // A treasury that moved leaves its approvals void
+    const [again] = l.apply({ signers: [a, b], inputs: [spendTreasury(fund)], outputs: [{ ownership: fund.ownership, datum: fund.datum, resources: [$(100n)], successorOf: fund }] })
+    expect(l.outcome({ ...plan(dave), statements: given })).toBe('object:already_consumed')
+    expect(l.outcome({ ...plan(dave), inputs: [spendTreasury(again!)], statements: given })).toBe('predicate:rejected(1302)')
+  })
+  it('lets members approve powers and rules, not only payments', () => {
+    const { l, put } = world(), seat = put(treasuryOf(board, {}), 0n)
+    const change: IntentPlan = { signers: [], inputs: [spendTreasury(seat)], outputs: [{ ...treasuryOf({ ...board, threshold: 3n }, {}), successorOf: seat }] }
+    const given = [alice, bob].map(m => approve(buildIntent(TEST_LEDGER, change), m))
+    expect(l.outcome({ ...change, outputs: [{ ...treasuryOf({ ...board, threshold: 1n }, {}), successorOf: seat }], statements: given })).toBe('predicate:rejected(1302)')
+    expect(readTreasury(l.apply({ ...change, statements: given })[0]!)!.threshold).toBe(3n)
   })
   it('carries a motion on consents signed apart, for that motion alone', () => {
     const { l, $, money } = world(), t: MotionTerms = { ...board, payee: d, returnTo: a, closesMs: 5000n }
