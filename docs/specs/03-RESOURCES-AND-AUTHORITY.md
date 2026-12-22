@@ -1,8 +1,8 @@
 # 03 — Resources and Authority
 
-**Status:** Active Foundational Specification (Working Draft — Pass 2, addressing all P0/P1/P2 findings from [2026-12-13-gpt-astra-6.3-review-pass2.md](../reviews/2026-12-13-gpt-astra-6.3-review-pass2.md); no wire tags are frozen prior to Phase 0 Lean 4 + TypeScript golden conformance vectors)  
-**Central Question:** *What constitutes ownership, exclusive consumption, conservation, bounded authority, sound escrow settlement, and economic forks?*  
-**Sole Canonical Owner Of (per [Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)):** `ResourceId`, `ResourceDescriptor`, `ObjectRef`, `OwnershipGuard`, `VersionedObject`, `CapabilityPayload`, the contents of the ledger's seven tables (the topic's storage, `LedgerStateJson`, and the tree layout are Spec 05's), `ConsumedMarker`, `ExportMarker`, `SupplyRecord`, `IntentBody`, `ProposedIdentity`, `ProposedObject`, `TransitionIntent`, `EscrowDatum`, `EscrowRedeemer`, the Universal Conservation Checker, and the six-stage transition kernel (`executeTransition`, `packages/ledger-program/src/kernel.ts`). All other specifications (`01`, `02`, `04`, `05`, `06`) MUST import these schemas rather than redefining them. Code types live in `packages/core/src/types.ts`.
+**Status:** Active working draft, rewritten 2026-12-22 for a kernel that knows no module. No wire format is frozen ([Spec 06](06-COMPOSITION-AND-MINIMAL-CORE.md)).  
+**Central question:** *What constitutes ownership, exclusive consumption, conservation, bounded authority and economic forks?*  
+**Sole owner of** (per [Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)): `ResourceId`, `ResourceDescriptor`, `ResourceEntry`, `ObjectRef`, `OwnershipGuard`, `VersionedObject`, `Capability`, `GrantRecord`, `StatementCore`, `SignedStatement`, the contents of the ledger's eleven tables (Spec 05 owns their layout), `IntentBody`, `TransitionIntent`, the consumption effect, the conservation checker and the six-stage kernel. Other specs import these. Code types: `packages/core/src/transition.ts`.
 
 ---
 
@@ -28,609 +28,381 @@ A **hybrid versioned capability-object / extended-UTXO model** aligns natively w
 
 ---
 
-### 1.2 Phase 0–1 Profile Scope, Strict Ledger CBOR & Canonical Identifiers (`P0.2`, `P0.8`)
+### 1.2 Encoding, Principals & Resources
 
-All canonical ledger structures in this specification use the closed **Strict Ledger CBOR** profile (`encodeLedgerCbor` / `decodeLedgerCbor`, [Spec 00 §2.3](00-CHRONOLOG-REFACTORS.md)) and the **Normative Hash Preimage Registry** ([Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md)):
+All ledger structures use **Strict Ledger CBOR** (`encodeLedgerCbor` / `decodeLedgerCbor`, [Spec 00 §2.3](00-CHRONOLOG-REFACTORS.md)) and the hash preimage registry ([Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md)):
 
-* **RFC 8949 Deterministic CBOR:** Definite lengths only, shortest integer encodings, unique sorted map keys, canonical round-trip equality check on decode, max depth `32`, zero floating-point types (`f16`/`f32`/`f64` or tagged floats rejected).
-* **Universal `U256` fungible representation (`P0.8`):** Every fungible resource quantity across Specs `03`, `04`, `05`, and `06` is an exact unsigned 256-bit integer **`U256`**, encoded canonically as **`bstr(32)` unsigned big-endian** (no leading-zero stripping; exact 32 bytes everywhere). Every `U64` is decoded strictly as exact `bigint` (`0 .. 2^64 - 1`).
-* **Binary primitives:** `PrincipalId`, `ObjectId`, `ResourceId`, `txId`, and digests are `bstr(32)`. ML-DSA-65 public keys are `bstr(1952)`; signatures are `bstr(3309)`. `CasRef` is the explicitly typed 2-element CBOR array `['cas', bstr(32)]` (rendered as `cas:sha256-<64-hex>` at JS/JSON boundaries). The ledger tables root is such a reference (§1.3).
-* **Length-prefixed UTF-8 helper:** `encodeUtf8LenPrefixed(s) = uint32be(utf8ByteLen(s)) || utf8(s)`.
+* **Deterministic CBOR (RFC 8949):** definite lengths, shortest integers, unique sorted map keys, a round-trip equality check on decode, depth at most 32, no floats.
+* **Quantities are `U256`**, encoded as `bstr(32)`, unsigned big-endian, without stripping zeros. Every `U64` is an exact `bigint`.
+* **Identifiers** (`PrincipalId`, `ObjectId`, `ResourceId`, `txId`, digests) are `bstr(32)`. ML-DSA-65 keys are `bstr(1952)`, signatures `bstr(3309)`. A `CasRef` is `['cas', bstr(32)]`, written `cas:sha256-<64 hex>` in JSON.
+* `encodeUtf8LenPrefixed(s) = uint32be(utf8ByteLen(s)) || utf8(s)`.
+* **Nothing unknown is ignored.** A decoder refuses a missing, extra or malformed field; the kernel never drops or shortens a field that carries value or authority.
 
-#### Explicit Phase 0–1 vs. Deferred Feature Profile (`P0.8`)
+Types and codecs are in `packages/core/src/transition.ts`. No ledger is deployed, so formats change without migration until the wire freeze of [Spec 06](06-COMPOSITION-AND-MINIMAL-CORE.md).
 
-To keep Phase 0–1 formally verifiable and bit-identical across Lean 4, TypeScript, and `crl-interpreter.wasm` without sacrificing forward-compatible schema layout:
-
-| Feature | Phase 0–1 Status | Canonical Commitment / Runtime Rule |
-| :--- | :--- | :--- |
-| **Fungible `U256` resources** | **Active** | Strictly positive `U256` (`>= 1`); zero-amount entries reject (`conservation:zero_dust`). |
-| **`OwnershipGuard` (4 canonical variants)** | **Active** | `immutable`, `ownedByPrincipal`, `ownedByPredicate`, `sharedByPredicate` (§1.4). |
-| **Ordered execution (final prefix of an authored-order domain)** | **Active** | Applies to **both** owned and shared objects (§3). |
-| **Canonical `escrow_v1` restricted profile** | **Active** | Single-escrow shape + unencumbered payout + payout effect (§2.4). |
-| **Single-level capabilities (`MintCap`/`BurnCap`/`SpendCap`/`ReleaseCap`)** | **Active** | Aggregate per-tx `U256` accounting; `delegationDepth = 0` (§1.5). |
-| **Payout effects** | **Active** | An effect intention in the ledger topic, released by the closed `chronolog/effects` program in the same fact (§1.3). |
-| **Non-fungible tokens (`kind: 'non-fungible'`)** | **Deferred past Phase 0–1** | No minted-NFT table exists. Any NFT descriptor/entry/delta deterministically rejects (`resource:nft_deferred`). |
-| **Generalized `DelegateCap`** | **Deferred past Phase 0–1** | Any `DelegateCap` or `delegationDepth > 0` deterministically rejects (`capability:delegation_deferred`) until the formal scope-attenuation lattice is proven. |
-
-> **Fail-Closed Projection Rule (`P0.8`):** Restricted evaluators (Phase 0–1 kernel and `crl-interpreter.wasm` ABI) MUST deterministically reject any unsupported or deferred object shape (`profile:unsupported_feature`, `resource:nft_deferred`, `capability:delegation_deferred`). They MUST NEVER silently drop, truncate, or erase authority-bearing or resource-bearing fields.
-
-#### Principal Identity (`CR-3`, `P0.4`)
+#### Principals and the ledger's authority
 ```text
 principalId = SHA-256("chronolog/principal/v1" || mldsa65PubKeyBytes[1952])   // bstr(32)
 ```
-Consistent with [Spec 00 §5.2 `CR-3`](00-CHRONOLOG-REFACTORS.md): resource ownership, capability holders and escrow participants use 32-byte `principalId`s (`principalId` in `packages/core/src/ids.ts`). A transition fact carries the full 1,952-byte ML-DSA-65 key of each required signer (`TransitionPayload.keys`, `packages/ledger-program/src/reducer.ts`); because a principal id is the hash of its key, the key proves itself and needs no directory lookup. The ledger authority is the binding's signed config (`LedgerProgramConfig`): it pins `authorityCutMs`, the authority domain's final cut (author time, ms) that intents must name, lists revoked principals and capabilities, names the scope capabilities CRL predicates see (`caps`) and caps declared statement fuel (`maxFuel`). Changing it is a rebind, a Chronolog authority act. TODO(upstream: shared authority model): read keys, roles and revocations from the log's authority domain instead of the binding config.
+A transition fact carries the ML-DSA-65 key of each signer (`TransitionPayload.keys`). A principal id is the hash of its key, so the key proves itself and needs no directory.
 
-#### Resource Identity (`ResourceId`, Normative Preimage)
+The ledger's authority is the binding's signed config (`LedgerProgramConfig`, `packages/ledger-program/src/reducer.ts`): `authorityCutMs`, which intents must name; `revokedPrincipals`; the roles predicates see (`caps`); `maxFuel`; and whether transitions may add programs (`programs: 'open' | 'genesis'`, §1.3). Changing it is a rebind, a Chronolog authority act. TODO(upstream: shared authority model): read roles and revoked principals from the log's authority domain.
+
+#### Resources
 ```text
-ResourceId = SHA-256(
-  "chronolog-ledger/resource/v1"
-  || originLogId[32]                         // genesis/branch hash of origin log
-  || encodeUtf8LenPrefixed(originDomainId)   // uint32be(len) || utf8(originDomainId)
-  || issuerPrincipalId[32]
-  || salt[32]                                // issuer-chosen uniqueness salt
-)                                            // bstr(32)
+ResourceId = SHA-256("chronolog-ledger/resource/v1" || originLogId[32] || encodeUtf8LenPrefixed(originDomainId)
+                     || issuerPrincipalId[32] || salt[32])                    // bstr(32)
 ```
-
-A `ResourceId` is anchored by an immutable `ResourceDescriptor` in the ledger's `definitions` table. Descriptors enter only through the binding's genesis (`genesisState`, `packages/ledger-program/src/state.ts`), which refuses a non-fungible kind (`resource:nft_deferred`), a `resourceId` that does not match the preimage above or repeats (`resource:invalid_descriptor`), and `maxSupply` set other than exactly when `supplyPolicy === 'capped'` (`resource:invalid_descriptor`):
-
 ```ts
-// packages/core/src/types.ts
 interface ResourceDescriptor {
-  resourceId: Bytes32;
-  kind: 'fungible' | 'non-fungible';    // Phase 0–1 accepts ONLY 'fungible'; 'non-fungible' rejects (resource:nft_deferred)
-  originLogId: Bytes32;
-  originDomainId: string;
-  issuerPrincipalId: Bytes32;
-  salt: Bytes32;
-  displayDecimals: number;              // u8 UI display hint only; kernel operates on atomic U256 integers
-  supplyPolicy: 'fixed-genesis' | 'capability-controlled' | 'capped';
-  maxSupply: U256 | null;               // Required non-null when supplyPolicy === 'capped'; null otherwise
-  policyPredicateRef: CasRef | null;    // Optional CRL predicate governing mint/burn deltas for this resource
-  metadataDigest: Bytes32;              // CAS digest of off-kernel display/legal metadata
+  resourceId: Bytes32
+  kind: 'fungible' | 'non-fungible'
+  originLogId: Bytes32
+  originDomainId: string
+  issuerPrincipalId: Bytes32
+  salt: Bytes32
+  displayDecimals: number            // display only; 0 for a non-fungible resource
+  supplyPolicy: 'fixed' | 'capability-controlled' | 'capped'
+  maxSupply: U256 | null             // set exactly when 'capped'; bounds what circulates
+  policyPredicateRef: CasRef | null  // a predicate that judges every mint and burn
+  metadataDigest: Bytes32
 }
+type ResourceEntry =
+  | { resourceId: Bytes32; amount: U256 }       // fungible, > 0
+  | { resourceId: Bytes32; units: Bytes32[] }   // non-fungible: 1 to 16 ids, sorted, unique
 ```
 
-* **Fungible units (active Phase 0–1):** Strictly positive `U256` (`amount >= 1`). Any zero-valued resource entry rejects deterministically (`conservation:zero_dust`).
-* **Non-fungible token IDs (deferred past Phase 0–1):** Reserved canonical derivation for future activation:
-  ```text
-  TokenId = SHA-256("chronolog-ledger/nft/v1" || resourceId[32] || mintTxId[32] || uint32be(mintOrdinal))
-  ```
-  with historical uniqueness to be tracked in a minted-NFT table, which does not exist today.
+A resource is defined in the genesis or by a transition (`IntentBody.definitions`). A transition's definition must name this log and domain, match its preimage (`resource:invalid_descriptor`), be signed by the issuer (`resource:issuer_unsigned`), be new (`resource:already_defined`), and use a policy predicate the ledger has (`predicate:unknown_program`).
 
-#### Object Identity & Version (`ObjectId`, `ObjectVersion`)
-Every live object in a domain is uniquely addressed by `ObjectRef = { objectId: Bytes32, version: u64 }`:
+* **First supply.** The defining transition may mint without a capability, since the issuer signs it. It is also the only transition that can create a `MintCap` or `BurnCap` for the resource (§1.5).
+* **`fixed`:** only the defining transition mints, nothing burns, and no such capability exists (`conservation:supply_fixed`, `capability:not_issuable`).
+* **Units** are 32-byte ids the minter chooses. The table `units` records every unit ever minted, so one that was burned can never be minted again (`conservation:unit_already_minted`).
 
-1. **Fresh UTXO Form (`ProposedIdentity = { kind: 'fresh' }`):**
-   * Derived strictly *after* `txId` is computed from the unsigned `IntentBody` (§2.1 — zero circularity):
-     ```text
-     objectId = SHA-256("chronolog-ledger/obj/v1" || txId[32] || uint32be(outputIndex))   // bstr(32)
-     version  = 0n
-     ```
-   * Consuming `(objectId, 0n)` permanently records it in the `consumed` table and retires it.
-2. **Versioned Successor Form (`ProposedIdentity = { kind: 'successor', inputIndex: u32 }`):**
-   * Retains `objectId = consumedInputs[inputIndex].objectId` and strictly increments `version = consumedInputs[inputIndex].version + 1n` (checked `u64`; overflow at `2^64 - 1` rejects with `object:version_overflow`).
-   * At most one proposed output in a transaction may name a given `inputIndex` (injective successor continuity; otherwise `intent:malformed_inputs`).
+#### Objects
+A live object is addressed by `ObjectRef = { objectId, version }`:
 
-An output whose `(objectId, version)` is already consumed, or a fresh output whose `objectId` is live, is refused (`object:already_exists`); an `immutable` output must have version `0` (`object:invalid_version`).
+1. **Fresh** output `j`: `objectId = SHA-256("chronolog-ledger/obj/v1" || txId[32] || uint32be(j))`, version `0`.
+2. **Successor** of input `i`: the input's `objectId`, version plus one (`object:version_overflow` at 2^64 − 1). At most one output succeeds an input (`intent:malformed_inputs`).
 
-Both forms obey one uniform consumption invariant: **no `(objectId, version)` pair may ever be consumed more than once in any valid domain history.**
+A fresh output whose id is live or consumed is refused (`object:already_exists`); an `immutable` output must be fresh (`object:invalid_version`). **No `(objectId, version)` is ever consumed twice in a domain's history.**
 
 ---
 
-### 1.3 Ledger State on a Page Log: the Tables Tree and Payout Effects (`P0.1`, `P0.17`)
+### 1.3 Ledger State on a Page Log: Tables, Programs & Effects
 
-The ledger runs as one pinned program on a Chronolog page log: the bundled transition kernel (`bundleLedgerReducer`, `packages/ledger-program/src/bundle.ts`) bound to the ledger domain's `ledger` topic. Chronolog orders facts, authenticates authors, folds, decides finality and checkpoints the log; the ledger contributes only the topic's content. That content is small JSON, `LedgerStateJson` (`packages/ledger-program/src/state.ts`; Spec `05` §2.1 owns its storage): the format `chronolog-ledger-state/v2`, the tables root `tables` (`cas:sha256-<hex>`), the genesis entries not yet in the tree (`pending`), and the effect intentions (`intentions`, payout effects below).
+The ledger is one pinned program on a Chronolog page log: the bundled kernel, bound to the ledger domain's `ledger` topic. Chronolog orders facts, authenticates authors, folds, decides finality and checkpoints. The topic's JSON, `LedgerStateJson` (`packages/ledger-program/src/state.ts`; Spec `05` §2.1 owns its storage), names the format `chronolog-ledger-state/v3`, the tables root, and the genesis entries not yet in the tree (`pending`).
 
-**The seven tables.** `tables` is the root of one order-keyed Chronolog prolly tree that holds all seven ledger tables. Each entry is keyed by its table name and table key and holds the record's canonical Strict Ledger CBOR. Spec `05` §2.2 owns the tree layout: the key and value strings, the domain, the chunker and the node encodings. This specification owns what each table holds:
+**The eleven tables** share one Chronolog prolly tree. Spec `05` §2.2 owns the tree's layout; this spec owns what each table holds:
 
-| Table | Table key | Value |
+| Table | Key | Value |
 | :--- | :--- | :--- |
-| `objects` | `objectId` | `VersionedObject` (`encodeVersionedObject`) |
-| `consumed` | `encodeLedgerCbor([objectId, version])` (`consumedKey`, `kernel.ts`) | `ConsumedMarker` |
-| `definitions` | `resourceId` | `ResourceDescriptor` (`maxSupply` as `bstr(32)` or `null`) |
-| `supply` | `resourceId` | `SupplyRecord` (each `U256` as `bstr(32)`) |
-| `consumed-exports` | `exportId` | `ExportMarker` |
+| `objects` | `objectId` | the live `VersionedObject` |
+| `consumed` | `[objectId, version]` | `ConsumedMarker { txId, factId, authorTimeMs }` |
+| `definitions` | `resourceId` | `ResourceDescriptor` |
+| `supply` | `resourceId` | `SupplyRecord { resourceId, totalMinted, totalBurned, circulating }` |
+| `units` | `resourceId \|\| unit` | `UnitMarker { mintTxId }` |
+| `grants` | capability `objectId` | `GrantRecord` (§1.5) |
+| `programs` | program digest | the canonical CRL program |
+| `consumed-exports` | `exportId` | `ExportMarker { consumedTxId, consumedAtMs, sourceLogId, sourceDomainId }` |
 | `requests` | `requestKey` (§2.1) | `{ txId, outcomeDigest }` |
 | `receipts` | `txId` | `{ txId, outcomeDigest }` |
+| `intentions` | effect id | `{ id, topic, payload }` |
 
-`intentions` stay in the JSON beside the tree: they are the source half the closed `chronolog/effects` program reads (payout effects below). `genesisState` (`state.ts`) returns the binding's genesis objects, definitions and supply records as `pending` entries over the empty tree, so a replica's CAS needs no genesis nodes; the first accepted transition commits them.
+The genesis (`genesisState`) fills them under the same rules as a transition: objects at version 0, value counted into supply, capabilities as roots, only programs it holds (`object:invalid_genesis` otherwise). After that only `objects` ever loses an entry. The ledger counts no heights: a transition's position is its fact's place in authored order, `(authorTimeMs, factId)`, and the time the kernel compares with every bound is the fact's author time (`effectiveTimeMs`).
 
-The ledger counts no heights. A transition's position is its fact's place in the domain's authored order, `(authorTimeMs, factId)`, and the time the kernel compares with bounds and deadlines is the fact's author time (`effectiveTimeMs`).
+**One commitment.** The 32 bytes of the tables root (`ledgerStateRoot`) are the `domainStateRoot` wherever a ledger state is named. Chronolog's checkpoint commits to the topic JSON, the JSON to the tables root, and the root to every entry. The kernel uses the tables through one interface with two backings, the `chronolog:prolly` builtin in the reducer and Chronolog's prolly in Node, which give identical roots.
 
-```ts
-// packages/core/src/types.ts
-interface ConsumedMarker { txId: Bytes32; factId: Bytes32; authorTimeMs: U64 }   // the consuming fact
-interface SupplyRecord { resourceId: ResourceId; totalMinted: U256; totalBurned: U256; circulating: U256 }
-// packages/ledger-program/src/state.ts
-interface ExportMarker { consumedTxId: Bytes32; consumedAtMs: bigint; sourceLogId: Bytes32; sourceDomainId: string }
+**Programs.** A predicate is a content-addressed CRL program. The ledger runs only programs in its `programs` table: those of the genesis and, when the binding says `open`, those a transition adds (`IntentBody.programs`; otherwise `predicate:programs_closed`). An output guarded by a program the ledger lacks is refused (`predicate:unknown_program`), because nobody could ever spend it. The owners of a log thereby choose exactly which modules it runs.
+
+**Witnesses** (`chronolog-ledger-witness/v4`) hold the tree nodes a transition reads, its programs among them. Spec `05` owns them.
+
+#### Effects
+Every consumption of an object guarded by a predicate writes one effect intention, and nothing else does. Its topic is `ledger.consumed`, its slot `<objectId hex>:<version>` (`consumptionSlot`), and its payload
+
+```text
+{ txId, objectId, version, predicate, datum, redeemer,
+  outputs: [{ objectId, version, owner, resources: [{ resourceId, quantity, units }] }] }   // the outputs allocated to it (§2.4)
 ```
 
-`ConsumedMarker.authorTimeMs` and `ExportMarker.consumedAtMs` are the consuming fact's author time. The kernel writes an `ExportMarker` only for a single-use export it admitted; on a page log it admits none (§2.2), so `consumed-exports` stays empty there. The Lean model (`LedgerState`, `tableEntries`, `Resources.lean`) has the other six tables and computes the same root (`tablesRoot`), which the golden and transition-parity vectors compare.
+The kernel writes it from the accepted transition, so it is true whatever the predicate says about itself. A module's kit decodes it into its own terms, such as "released to the seller".
 
-**The ledger state commitment** is the tables root: the 32 bytes of the CAS hash of the tree's root header (`ledgerStateRoot`, `state.ts`; `cas:sha256-<hex>` in the JSON). It is the `domainStateRoot` wherever a ledger state is named: `ExecutionFrontier`, transition witnesses, `LedgerStepStatement` pre- and post-state, certified exports, and the committee's `ExecutionSignable.domainStateRoot` (Specs `05`, `06`). There is one commitment chain: the checkpoint `stateRoot` commits to the topic JSON, the JSON names the tables root, and the tables root commits to every entry. A tree with no entries still has a root header (`EMPTY_TABLES_ROOT`, Spec `05`).
-
-**Two backings, one root.** The kernel reads and writes the tables through one interface (`LedgerTablesBackend`, `state.ts`) with two backings: the `chronolog:prolly` builtin inside the QuickJS reducer, and Chronolog's prolly as `@chronolog/peer-session` exports it, over a memory CAS, in Node (`prollyTablesBackend`, `packages/ledger-program/src/node-tables.ts`; kernel tests, witnesses, Lean parity). Both produce byte-identical roots (`conformance/prolly-parity.test.ts`). The fold charges prolly calls to the fact's fuel: funding an escrow takes 9 table calls and 50 fuel, releasing it 8 calls and 44 fuel, against the 5,000,000 fuel of a ledger fact (`conformance/prolly-parity.test.ts`).
-
-**Witnesses and openings.** A transition witness (`chronolog-ledger-witness/v3`, `packages/runtime/src/witness.ts`) is the CAS nodes of the tables tree that the transition reads, plus the predicate programs it runs. A verifier seeds a memory CAS with exactly those nodes, re-runs the kernel from the trusted pre-root and compares the post-root; a missing node is `WITNESS_INCOMPLETE`, never a host fault. A single entry (an object version, a certified export's source object) opens with a `chronolog-prolly-proof/v1` inclusion or absence proof under the tables root (`verifyProllyProof`, `@chronolog/peer-session`; Spec `05`).
-
-#### Payout effects (`P0.17`)
-
-A transition that pays out (an accepted `escrow_v1` `Release` or `Refund`, §2.4) returns an `EffectIntent { slot, topic, payload }` (`kernel.ts`). The reducer stores it as `intentions[ctx.effectId(slot)] = { id, topic, payload }`; Chronolog derives the effect id from the request identity and the slot (`escrow:<escrowObjectId hex>:<version>`), so a retried request names the same effect. `topic` is `escrow.released` or `escrow.refunded`; `payload` is JSON `{ kind, txId, escrowObjectId, agreementDigest, beneficiary, resourceId, amount }` (hex digests, decimal amount).
-
-The release is a second part of the same fact: `LedgerSession.submit` (`packages/runtime/src/ledger-session.ts`) simulates the transition, then authors one fact holding the `ledger` transition and one `effects` `release` per new intention (`effectId`, `payloadDigest`, `destination`). The closed `chronolog/effects` program, bound on the same domain, refuses a release whose intention or digest does not match, which refuses the whole fact. Chronolog hands a release out once it is final (`LedgerSession.finalRelease`). Local delivery state never affects the ledger. TODO(upstream: `createSessionEffects` over a hostless `LogSession`; `finalRelease` then returns its `VerifiedEffectRelease`).
-
-The ledger has no outbox table: a payout's record is its effect intention, and a certified export's source table is always `objects` (Spec `06`).
+Chronolog derives the effect id from the request and the slot, so a retry names the same effect. `LedgerSession.submit` puts a `release` for each new intention into the same fact; the closed `chronolog/effects` program refuses a release whose intention or digest does not match, and with it the whole fact. Chronolog hands a release out once it is final. Local delivery never affects the ledger.
 
 ---
 
-### 1.4 Unified `OwnershipGuard` & `VersionedObject` (`P0.7`, `P0.8`)
+### 1.4 `OwnershipGuard` & `VersionedObject`
 
-To eliminate dual-authority ambiguity and guarantee that ordinary beneficiary payouts are genuinely unencumbered (`P0.6`, `P0.7`), every `VersionedObject` has **exactly one** canonical `OwnershipGuard` — there is **no** separate top-level `predicateRef` field on `VersionedObject`:
+Every object has exactly one guard:
 
 ```ts
-// packages/core/src/types.ts (no separate top-level predicateRef)
 type OwnershipGuard =
   | { kind: 'immutable' }
   | { kind: 'ownedByPrincipal'; principalId: Bytes32 }
-  | {
-      kind: 'ownedByPredicate';
-      predicateRef: CasRef;       // CAS hash of canonical CRL program (Spec 04)
-      paramsDigest: Bytes32;      // Binds immutable predicate configuration
-      checkOnInit: boolean;       // If true, predicateRef MUST also accept when this object is created
-    }
-  | {
-      kind: 'sharedByPredicate';
-      domainId: string;           // Contested multi-party economic domain (authored order, final prefix)
-      predicateRef: CasRef;       // CAS hash of canonical CRL program (Spec 04); checked on BOTH init & consume
-      paramsDigest: Bytes32;
-    };
-
-interface ResourceEntry {
-  resourceId: Bytes32;
-  fungibleAmount: U256;           // Strictly > 0 (bstr(32) unsigned big-endian); active in Phase 0–1
-  // nonFungibleIds?: Bytes32[]   // Reserved & deferred past Phase 0–1 (rejects with resource:nft_deferred)
-}
+  | { kind: 'ownedByPredicate'; predicateRef: CasRef; paramsDigest: Bytes32; checkOnInit: boolean }
+  | { kind: 'sharedByPredicate'; domainId: string; predicateRef: CasRef; paramsDigest: Bytes32 }
 
 interface VersionedObject {
-  objectId: Bytes32;
-  version: u64;
-  domainId: string;
-  ownership: OwnershipGuard;
-  resources: ResourceEntry[];     // Canonically sorted by resourceId, strictly unique resourceId, amount > 0
-  datum: CanonicalCborBytes;      // Strict Ledger CBOR, size <= min(declaredBounds.maxDatumBytes, 4096)
-  capability: CapabilityPayload | null; // Non-null iff this object carries a bounded Capability (§1.5)
-  provenance: {
-    originLogId: Bytes32;
-    originDomainId: string;
-    createdTxId: Bytes32;
-  };
+  objectId: Bytes32
+  version: U64
+  domainId: string
+  ownership: OwnershipGuard
+  resources: ResourceEntry[]          // sorted by resourceId, unique, at most 16
+  datum: Uint8Array                   // Strict Ledger CBOR, at most 4096 bytes
+  capability: Capability | null       // §1.5; an object with one holds no resources
+  provenance: { originLogId: Bytes32; originDomainId: string; createdTxId: Bytes32 }
 }
 ```
 
-#### Exact Authorization Semantics of Each `OwnershipGuard`
+1. **`immutable`**: read by reference, never consumed (`object:immutable_consumed`).
+2. **`ownedByPrincipal`**: consumed with the owner's signature, or, for an object that holds resources and no capability, with one named `spend` use of a `SpendCap` for each resource (§1.5). It has no predicate, so whoever is paid this way can spend the payment with their signature alone.
+3. **`ownedByPredicate`**: consumed when the predicate accepts. With `checkOnInit`, the predicate also judges its creation.
+4. **`sharedByPredicate`**: the predicate judges both creation and consumption. `domainId` must be the intent's (`intent:wrong_domain`).
 
-1. **`immutable`** — *Read-only definitions, bilateral agreement records, and immutable receipts.*
-   * Created at `version = 0n`, never permitted in `consumedInputs` (`object:immutable_consumed`).
-   * Referenced via `readOnlyRefs` with zero mutation.
-2. **`ownedByPrincipal(principalId)`** — *Unencumbered, freely spendable value objects and personal capabilities.*
-   * Carries **no** predicate whatsoever.
-   * Consuming `(objectId, version)` requires **either** `principalId ∈ IntentBody.requiredSigners` (with a valid ML-DSA-65 signature over `sigPayload`) **or**, for each resource it holds, a `SpendCap` with `grantorPrincipalId = principalId` that names the resource, is held by a required signer, and whose `allowedRecipients` (if not `null`) cover every output carrying that resource while no resource delta names it; the cap is exercised for the resource's amount (§1.5). An input with no resources or carrying a capability cannot be spent through a `SpendCap` (`auth:missing_owner_signature`).
-   * **Unencumbered Payout Guarantee (`P0.6`):** Because `ownedByPrincipal(bob)` has no hidden predicate slot, any output created with `ownership = { kind: 'ownedByPrincipal', principalId: bob }` is guaranteed spendable by Bob's ML-DSA-65 signature alone.
-3. **`ownedByPredicate(predicateRef, paramsDigest, checkOnInit)`** — *Predicate-guarded single-party or bilaterally governed objects.*
-   * Consuming ALWAYS requires `predicateRef` to return `Accept` in Stage 5.
-   * Creating an output with `checkOnInit === true` ALWAYS requires `predicateRef` to return `Accept` in init mode in Stage 5.
-4. **`sharedByPredicate(domainId, predicateRef, paramsDigest)`** — *Contested multi-party objects (escrows, registries, pools, supply trackers).*
-   * `domainId` MUST equal the intent's `domainId` when the object is created (`profile:unsupported_feature`).
-   * Creating an output ALWAYS requires `predicateRef` to return `Accept` in **init** mode; consuming ALWAYS requires `predicateRef` to return `Accept` in **consume** mode.
-   * Any authorization by principals or roles (buyer, seller, arbiter) is checked inside `predicateRef` against `CtxSigners` (the intent's `requiredSigners`) and `CtxHasCap` (the scope capabilities in the binding config plus any `ReleaseCap` grant, §2.4).
-
-#### Ownership Transition Matrix
-| Transition | Allowed? | Required Validation |
-| :--- | :--- | :--- |
-| `ownedByPrincipal` → `ownedByPrincipal` | Yes | Owner ML-DSA-65 signature (or valid `SpendCap`) |
-| `ownedByPrincipal` → `immutable` | Yes | Owner auth (irreversible) |
-| `ownedByPrincipal` → `ownedByPredicate` / `sharedByPredicate` | Yes | Owner auth + output predicate `Init` check (mandatory for `sharedByPredicate` and `checkOnInit: true`) |
-| `ownedByPredicate` / `sharedByPredicate` → any | Conditional | Input predicate `Consume` check + any required output `Init` check + payout allocation (§2.4) |
-| `immutable` → *any* | **Forbidden** | Permanently rejected (`object:immutable_consumed`) |
+| Transition | Requires |
+| :--- | :--- |
+| `ownedByPrincipal` → any | the owner's signature or `SpendCap` uses, and the new guard's predicate where it judges creation |
+| `ownedByPredicate` / `sharedByPredicate` → any | the consumed guard's predicate, and the new guard's where it judges creation |
+| `immutable` → any | never |
 
 ---
 
-### 1.5 `Capability` Objects & Aggregate Quantitative Bounds (`P0.7`, `P0.8`)
+### 1.5 Capabilities
 
-Authority in `chronolog-ledger` is explicit, bounded, and object-carried—never an ambient global permission on a caller address.
+Authority is explicit, bounded and carried by an object; no address has ambient permission.
 
 ```ts
-// packages/core/src/types.ts (DelegateCap deferred past Phase 0–1)
-type CapabilityKind =
-  | { kind: 'MintCap'; resourceIds: Bytes32[] }
-  | { kind: 'BurnCap'; resourceIds: Bytes32[] }
-  | { kind: 'SpendCap'; grantorPrincipalId: Bytes32; resourceIds: Bytes32[]; allowedRecipients: Bytes32[] | null }
-  | { kind: 'ReleaseCap'; targetObjectId: Bytes32 | null; boundAgreementDigest: Bytes32 | null };
+type CapabilitySpec =
+  | { kind: 'MintCap' | 'BurnCap'; resourceIds: Bytes32[] }
+  | { kind: 'SpendCap'; grantor: Bytes32; resourceIds: Bytes32[]; allowedRecipients: Bytes32[] | null }
+  | { kind: 'ActCap'; grantor: Bytes32; scope: string; targetObjectId: Bytes32 | null; boundDigest: Bytes32 | null }
 
-interface TemporalBound {
-  validFromMs: U64 | null;              // earliest fact author time (effectiveTimeMs) at which the cap may be exercised (inclusive)
-  expiresAtMs: U64 | null;              // latest such author time (inclusive)
-  expiresAtAuthorityCutMs: U64 | null;  // highest intent authorityCutMs (inclusive)
+interface Capability {
+  spec: CapabilitySpec
+  limits: { total: U256 | null; perTx: U256 | null; period: { lengthMs: U64; amount: U256 } | null }
+  temporalBound: { validFromMs: U64 | null; expiresAtMs: U64 | null; expiresAtAuthorityCutMs: U64 | null }   // inclusive
+  minAuthorityCutMs: U64
+  delegationDepth: number             // levels that may still be delegated below it, at most 8
+  lineage: Bytes32[]                  // its ancestors' ids, the root first, the parent last
 }
-
-interface RevocationAnchor {
-  authorityLogId: Bytes32;              // must equal the intent's logId
-  revocationKey: Bytes32;               // revoked when listed in the binding config's revokedCaps
-  minAuthorityCutMs: U64;               // intent authorityCutMs must be >= this
-}
-
-interface CapabilityPayload {
-  capId: Bytes32;
-  spec: CapabilityKind;
-  quantitativeCap: {
-    remaining: U256;
-    maxPerTx: U256;
-  } | null;
-  temporalBound: TemporalBound;
-  revocationAnchor: RevocationAnchor;
-  delegationDepth: number;              // u8; MUST be 0 (> 0 rejects with capability:delegation_deferred)
+interface GrantRecord {               // table `grants`, by the capability's object id
+  limits; lineage; revoker: Bytes32 | null; revoked: boolean
+  used: U256; period: U64; usedInPeriod: U256
 }
 ```
 
-**Exercising a capability** (`exercise` in `authorize`, `kernel.ts`; `exercise` in `Resources.lean`). A capability object may be a consumed input or a read-only reference. Uses are exercised one at a time, as they are met: each resource of each `ownedByPrincipal` input whose owner does not sign (input order, then resource order), then each resource delta, then the `ReleaseCap` grant (§2.4); the first refusal decides the code. Each exercise checks, in order:
+* A **`SpendCap`** lets its holder spend what the grantor owns. With `allowedRecipients`, every output that carries the resource must belong to one of them or to the grantor, and the transition may not mint or burn it.
+* An **`ActCap`** lets its holder act for the grantor within `scope`. The kernel knows no scope: it checks the use and shows it to the predicates, which decide what it is worth.
 
-1. The capability object is `ownedByPrincipal` by a required signer (`capability:scope_violation`).
-2. `validFromMs <= effectiveTimeMs <= expiresAtMs` and the intent's `authorityCutMs <= expiresAtAuthorityCutMs`, each bound skipped when `null` (`capability:expired`).
-3. `revocationAnchor.authorityLogId` equals the intent's `logId` and `authorityCutMs >= minAuthorityCutMs` (`capability:stale_authority`).
-4. `revocationKey` is not in the binding config's `revokedCaps` (`capability:revoked`).
-5. The amount exercised is greater than 0 (`capability:zero_amount`).
-6. The aggregate rule below, when `quantitativeCap !== null`.
+**Identity.** A capability is identified by its object id, which a successor keeps. The object says who holds it; its grant record, written at issue and never removed, says what is left of it. A use only reads the object, so two uses signed at the same time do not conflict.
 
-**Zero-amount uses (O12).** A use of a capability for an amount of 0 (a `SpendCap` over a 0-amount resource entry, a `MintCap` or `BurnCap` for a 0-amount delta, a `ReleaseCap` grant for a 0 escrow amount) is refused, whatever the cap's `quantitativeCap`. Such a use never enters `totalUsedInTx`, so a quantitatively capped capability exercised for 0 is not consumed and need not be: before this rule, the same use through a capped cap held as a read-only ref refused with `capability:missing_consumed_cap` while one through a consumed or uncapped cap reached Stage 4 (`conservation:zero_dust`). The check comes after steps 1–4 because those decide whether the signer may use the capability at all, independent of what the use is for; a holder of an expired, stale, revoked or unheld cap learns that, whatever amount it names. It comes before step 6 because the aggregate rule accounts amounts, and a refused use has none to account. The Lean model (`exercise`, `Resources.lean`) runs the same steps in the same order on the same uses; `conformance/arbiter-release-cap.test.ts` runs the zero and smallest-positive cases through the Lean oracle (`crl-oracle cap-check`) and the kernel with both CRL engines.
+**Use.** Each use is named, in `capabilityUses` or as a delta's `authorizingCapRef`; the kernel never searches for a capability. Each is checked in this order:
 
-A capability object consumed without being exercised is not checked by these steps; only its continuation is (§1.5 aggregate rule, Stage 4). A `SpendCap` is exercised for each resource of an input it authorizes (§1.4); a `MintCap` or `BurnCap` for each resource delta whose `authorizingCapRef` names it (the cap must have the delta's direction and name its resource, else `capability:scope_violation`); a `ReleaseCap` as in §2.4.
+1. The object is an input or a read-only reference of the transition and carries a capability (`capability:not_found`).
+2. The capability covers the use: grantor, resource and recipients, or target and kind (`capability:scope_violation`). A `spend` use for an input that needs none is refused (`capability:unneeded_use`).
+3. It is held: its owner signs, or it is guarded by a predicate and consumed here, so that the predicate decides (`capability:not_held`).
+4. Its time bounds and authority cut hold (`capability:expired`, `capability:stale_authority`).
+5. Neither it nor an ancestor is revoked (`capability:revoked`).
+6. The amount is above zero (`capability:zero_amount`).
 
-#### Aggregate Quantitative Bounds Rule (`P0.7`)
+A unit counts as 1. An input whose owner does not sign and whose resources are not all covered is refused (`auth:missing_owner_signature`).
 
-Checking `delta.amount <= cap.maxPerTx` on each individual `ResourceDelta` or spend is **unsound** (two deltas of `40` under a cap with `maxPerTx = 50, remaining = 100` would pass individually while spending `80 > 50`). Therefore, Stage 3 & Stage 4 MUST enforce **transaction-wide aggregation per `capId`**:
+**Limits.** The uses of a transition are summed per record before any limit is checked, so splitting a use evades nothing. Each counts against the capability **and every ancestor**: an ancestor's limits bound everything below it, whatever its children say. With `n` the sum for a record, `n ≤ perTx`, `used + n ≤ total` and `usedInPeriod + n ≤ period.amount` must hold (`capability:quantitative_exceeded`). `used` counts only against a `total`, and `usedInPeriod` only against a `period`, so nobody can fill a counter that bounds nothing.
 
-1. Compute the exact checked `U256` aggregate across **all** uses of `capId` in the transaction:
-   $$\text{totalUsedInTx}(\text{capId}) = \sum_{\substack{d \in \text{resourceDeltas} \\ d.\text{authorizingCapRef} \to \text{capId}}} \text{deltaAmount}(d) \;+\; \sum_{\substack{s \in \text{spendUses}(\text{capId})}} s.\text{amount}$$
-   (Any overflow rejects with `conservation:u256_overflow`.)
-2. If `cap.quantitativeCap !== null` and `totalUsedInTx(capId) > 0`:
-   * The capability object **MUST** appear in `consumedInputs` (never merely `readOnlyRefs`), rejecting otherwise with `capability:missing_consumed_cap`.
-   * Enforce **both**:
-     $$\text{totalUsedInTx}(\text{capId}) \le \text{cap.quantitativeCap.maxPerTx} \quad\land\quad \text{totalUsedInTx}(\text{capId}) \le \text{cap.quantitativeCap.remaining}$$
-     Reject violations with `capability:quantitative_exceeded`.
-   * Compute `residual = cap.quantitativeCap.remaining - totalUsedInTx(capId)`. If `residual > 0`, the capability's successor output (`identity: { kind: 'successor', inputIndex }` of the capability input) may carry the same `capId` with identical `spec`, `temporalBound`, `revocationAnchor`, `maxPerTx <= parent.maxPerTx`, and `0 < remaining <= residual`. If `residual === 0`, no output may carry `capId` (the capability retires). A consumed capability that no output continues retires, whatever its residual; an uncapped one may likewise be consumed without a successor. A successor of an uncapped capability must stay uncapped. Violations reject in Stage 4 with `conservation:capability_mismatch`, checked after fungible conservation (`checkConservation`, `kernel.ts`; `checkCapabilityOutputs`, `Resources.lean`), output by output.
-3. **No Fabrication:** In Phase 0–1, no `TransitionIntent` may mint a brand-new `CapabilityPayload` out of thin air; capabilities exist only from the binding's genesis (`genesisState` refuses a repeated `capId`, `conservation:capability_mismatch`) or as residual continuations of consumed capabilities. Generalized `DelegateCap` attenuation (`child ⊑ parent`) is explicitly deferred past Phase 0–1 (`capability:delegation_deferred`).
+**Periods.** A transition's period is `effectiveTimeMs / lengthMs`, rounded down. A later period than the record's starts a new count; an earlier one is refused (`capability:period_closed`). A spent period therefore cannot be reopened by dating a fact earlier. Dating one ahead spends the next period's amount and closes the current period. Within the finality window around a boundary, a spender may choose between the two periods.
+
+**Issue.** An output carries a capability only as one of these:
+
+* **A successor** of the input that carries it, unchanged (`capability:successor_mismatch`). This is how a capability changes hands.
+* **A root**, with an empty `lineage`: a `SpendCap` or `ActCap` when its grantor signs; a `MintCap` or `BurnCap` in the transition that defines all its resources, which share one issuer and are not `fixed` (`capability:grantor_unsigned`, `capability:not_issuable`). The genesis may hold roots too.
+* **A child** of a capability its holder names here and could use now, with `delegationDepth` smaller than the parent's (`capability:not_attenuated`). Its resources, recipients, target, digest and time bounds are no wider, and its `lineage` is the parent's followed by the parent's id. It may state any limits, since its uses count against the parent's too.
+
+**Revocation.** `IntentBody.revocations` lists capability ids. A signer must be the `revoker` of the id or of one of its ancestors (`capability:revoker_unsigned`): the grantor, the issuer, or the holder who delegated it (nobody, when a predicate held the parent). It takes effect before any use in the same transition, is permanent, and covers everything below the id.
 
 ---
 
-## 2. Transaction-Level Composition, Non-Circular Identity & Authoritative Pipeline
+## 2. The Transition
 
-### 2.1 Non-Circular `IntentBody` → `txId` → Materialized Outputs (`P0.7`)
+### 2.1 Non-Circular `IntentBody` → `txId` → Outputs
 
-Hashing `proposedOutputs` that already embed `objectId = H(txId || outputIndex)` is circular (`P0.7`). Likewise, stripping all signer identities before hashing would allow an attacker to alter the signer set visible to predicates. Therefore, `chronolog-ledger` strictly separates **signable `IntentBody`**, **signed `TransitionIntent`**, and **materialized post-hash objects**:
+An output's id depends on `txId`, so what is signed names outputs by position and never by id:
 
 ```text
-IntentBody (Strict Ledger CBOR; includes ordered requiredSigners & ProposedIdentity / outputOrdinal refs)
-    │
-    ▼  SHA-256("chronolog-ledger/tx/v1" || encodeLedgerCbor(IntentBody))
-  txId (bstr(32))
-    │
-    ├─► sigPayload = SHA-256("chronolog-ledger/tx-sig/v1" || logId[32] || encodeUtf8LenPrefixed(domainId) || txId[32])
-    │   (signed by every principal in IntentBody.requiredSigners -> TransitionIntent.signatures)
-    │
-    └─► Deterministic Post-Hash Materialization (zero circularity):
-          • Fresh output j     -> objectId = SHA-256("chronolog-ledger/obj/v1" || txId[32] || uint32be(j)), version = 0n
-          • Successor output j -> objectId = consumedInputs[inputIndex].objectId, version = prev.version + 1n
-          • Resolve all { kind: 'outputOrdinal', index } cross-references in output datums
-          • Derive provenance.createdTxId = txId, effect slots, and receipts
+txId       = SHA-256("chronolog-ledger/tx/v2" || encodeLedgerCbor(IntentBody))
+sigPayload = SHA-256("chronolog-ledger/tx-sig/v1" || logId[32] || encodeUtf8LenPrefixed(domainId) || txId[32])
 ```
 
-`txId`, `sigPayload`, `freshObjectId` and `agreementDigest` are in `packages/core/src/ids.ts` and `types.ts`. A required signer signs the 32 raw bytes of `sigPayload`; agreement parties sign the 32 raw bytes of `agreementDigest`.
-
-#### Exact Canonical Schemas (Sole Owner: Spec 03)
+Each required signer signs the 32 bytes of `sigPayload`. The signers are part of the body, so nobody can change the set a predicate sees.
 
 ```ts
-// packages/core/src/types.ts
-type ProposedIdentity =
-  | { kind: 'fresh' }
-  | { kind: 'successor'; inputIndex: number }; // u32 index into IntentBody.consumedInputs
+type ReadOnlyRef =
+  | { kind: 'object'; objectRef: ObjectRef }
+  | { kind: 'certified-export'; certifiedExportId: Bytes32 }      // Spec 06
+  | { kind: 'statement'; digest: Bytes32 }                        // below
+
+type PredicateTarget = { kind: 'input' | 'output' | 'resourceDelta'; index: number }
 
 interface ProposedObject {
-  identity: ProposedIdentity;
-  ownership: OwnershipGuard;
-  resources: ResourceEntry[];          // Canonically sorted by resourceId, strictly positive U256, unique
-  datum: CanonicalCborBytes;           // Strict Ledger CBOR (may contain output references, below)
-  capability: CapabilityPayload | null;
+  identity: { kind: 'fresh' } | { kind: 'successor'; inputIndex: number }
+  ownership: OwnershipGuard
+  resources: ResourceEntry[]
+  datum: Uint8Array
+  capability: Capability | null
+  allocatedTo: number | null          // the predicate-guarded input this output settles (§2.4)
 }
-
-type ReadOnlyRef =
-  | { kind: 'object'; objectRef: ObjectRef }                 // must be live and not also consumed
-  | { kind: 'certified-export'; certifiedExportId: Bytes32 }; // Spec 06 exportId; refused on a page log (§2.2)
-
+interface CapabilityUse {
+  capRef: ObjectRef
+  use: { kind: 'spend'; inputIndex: number; resourceId: Bytes32 }
+     | { kind: 'act'; target: PredicateTarget; amount: U256 }
+}
 interface ResourceDelta {
-  resourceId: Bytes32;
-  direction: 'mint' | 'burn';
-  fungibleAmount: U256;                // Strictly > 0 (bstr(32))
-  authorizingCapRef: ObjectRef;        // A consumed input if quantitatively capped, else a consumed input or read-only ref
+  entry: ResourceEntry
+  direction: 'mint' | 'burn'
+  authorizingCapRef: ObjectRef | null // null only for a mint of a resource defined here
 }
-
-type PredicateTarget =
-  | { kind: 'input'; index: number }          // u32 index into consumedInputs
-  | { kind: 'output'; index: number }         // u32 index into proposedOutputs
-  | { kind: 'resourceDelta'; index: number }; // u32 index into resourceDeltas
-
-interface TargetedRedeemer {
-  target: PredicateTarget;             // In RequiredPredicates order (inputs, outputs, deltas, each by index); Stage 5b
-  redeemer: CanonicalCborBytes;        // Caller-supplied witness/action payload
-  fuelLimit: u64;                      // Allocated slice of declaredBounds.maxFuel
-}
-
 interface IntentBody {
-  logId: Bytes32;                      // Target log identity (prevents cross-log / fork replay)
-  domainId: string;                    // Target ledger domain; must equal the binding's domainId
-  authorityCutMs: U64;                 // Authority domain's final cut (author time, ms); must equal the binding config's authorityCutMs
-  requiredSigners: Bytes32[];          // Strictly sorted, unique PrincipalIds (fixes signer set in unsigned body!)
-  consumedInputs: ObjectRef[];         // Strictly sorted by (objectId, version), unique
-  readOnlyRefs: ReadOnlyRef[];         // Non-consumed supporting objects (capabilities, records)
-  proposedOutputs: ProposedObject[];   // Ordered successor / fresh objects
-  resourceDeltas: ResourceDelta[];     // Explicit authorized mints & burns (empty for pure transfers)
-  redeemersByTarget: TargetedRedeemer[]; // ONLY redeemers — NEVER caller-selected predicate code!
-  declaredBounds: {
-    maxFuel: u64;                      // CRL statement fuel; >= Σ fuelLimit and <= the binding config's maxFuel
-    maxOutputs: number;                // u16
-    maxDatumBytes: number;             // u32
-    validFromMs: U64 | null;           // the fact's effectiveTimeMs must be >= this (inclusive)
-    validUntilMs: U64 | null;          // and <= this (inclusive)
-  };
-  commandId: Bytes32 | null;           // Optional logical retry / deduplication identifier
+  logId: Bytes32
+  domainId: string
+  authorityCutMs: U64
+  requiredSigners: Bytes32[]          // sorted, unique
+  consumedInputs: ObjectRef[]         // sorted by objectId, unique
+  readOnlyRefs: ReadOnlyRef[]
+  capabilityUses: CapabilityUse[]
+  revocations: Bytes32[]              // sorted, unique
+  programs: Uint8Array[]
+  definitions: ResourceDescriptor[]
+  proposedOutputs: ProposedObject[]
+  resourceDeltas: ResourceDelta[]
+  redeemersByTarget: { target: PredicateTarget; redeemer: Uint8Array; fuelLimit: U64 }[]
+  declaredBounds: { maxFuel: U64; maxOutputs: number; maxDatumBytes: number; validFromMs: U64 | null; validUntilMs: U64 | null }
+  commandId: Bytes32 | null
 }
-
-interface TransitionIntent {
-  body: IntentBody;
-  signatures: Bytes[];                 // Positional 1:1 ML-DSA-65 signatures (bstr(3309)) matching body.requiredSigners
-}
+interface TransitionIntent { body: IntentBody; signatures: Uint8Array[] }   // one per required signer, in order
 ```
 
-**Output references in datums.** A datum map `{ kind: 'outputOrdinal', index }` names another output of the same intent; `materializeOutputs` (`kernel.ts`) replaces it after `txId` with `{ kind: 'existing', objectRef }`. A map `{ kind: 'existing', objectRef: { objectId, version } }` is kept as is. Any other shape of either map, or an ordinal out of range, refuses with `intent:malformed_inputs`. There is no TypeScript type for these maps.
+| Per transition | At most | Per transition | At most |
+| :--- | ---: | :--- | ---: |
+| inputs, references, outputs | 32 each | acts (`ActCap` uses) | 16 |
+| signers, deltas, statements | 16 each | certified exports, definitions | 8 each |
+| capability uses, revocations | 32 each | programs | 4 |
 
-#### Retry Identity & Duplicate-Command Semantics (Aligned with Chronolog's `computeIntentId`, `packages/kernel/src/codec.ts`)
+**Output references.** A datum map `{ kind: 'outputOrdinal', index }` names another output of the same intent. After `txId` it becomes `{ kind: 'existing', objectRef }` (`materializeOutputs`); any other shape, or an index out of range, is refused (`intent:malformed_inputs`).
 
-In upstream Chronolog, hedged ML-DSA-65 signatures mean re-signing the exact same `UnsignedFact` produces a different outer `factId = SHA-256(unsignedFactBytes || signature)`, whereas the semantic `intentId` (`computeIntentId`) is independent of randomized signatures, outer notice headers, and relay evidence wrappers. `TransitionIntent` preserves the exact same separation:
-
-1. **`txId` is signature-independent:** Two submissions of the identical `IntentBody` with freshly hedged ML-DSA-65 signatures have different outer `factId`s but the **exact same `txId`**, deterministic output `ObjectId`s, and the same payout effect slots (§1.3).
-2. **Double-execution impossibility:** Once `txId` commits, every `r ∈ body.consumedInputs` is recorded in the `consumed` table. Any re-submission of the same `IntentBody` fails consumption exclusivity (`object:already_consumed`) unless matched first by `commandId` deduplication below.
-3. **Explicit `commandId` idempotency (the ledger's `requests` and `receipts` tables):**
-   * When `body.commandId !== null`, the canonical request key is `requestKey = SHA-256("chronolog-ledger/request/v1" || logId[32] || encodeUtf8LenPrefixed(domainId) || encodeLedgerCbor(body.requiredSigners) || commandId[32])` (`requestKey`, `types.ts`).
-   * On accepted commit, the kernel records `requests[requestKey] = receipts[txId] = { txId, outcomeDigest }` with `outcomeDigest = SHA-256(encodeLedgerCbor(['accepted', txId]))`.
-   * A later intent with the same `requestKey` and the **same `txId`** is refused in Stage 1 with `intent:duplicate_already_committed` (no state change; the original receipt stands).
-   * A later intent with the same `requestKey` and a **different `txId`** is refused in Stage 1 with `intent:command_id_conflict` (preventing accidental double-spend from a retried client submitting mutated change outputs under the same `commandId`).
-   * This is separate from Chronolog's own `commandId` on the fact, which `LedgerSession.submit` also sets and which names the payout effect ids (§1.3).
-
----
-
-### 2.2 State-Derived Required Predicates & Authoritative 6-Stage Execution Pipeline (`P0.7`, `§4.4`)
-
-#### State-Derived Predicate Rule (Zero Caller-Selected Predicates)
-
-Callers **NEVER** choose which predicates execute. Before Stage 5 runs, the kernel deterministically derives the exact sorted list `RequiredPredicates(S, tx)` solely from authenticated state, proposed output ownership, and `ResourceDescriptor`s:
-
-1. **Consumed inputs (`kind: 'input'`):** For each `i ∈ [0, consumedInputs.length)`, if `S.objects[consumedInputs[i].objectId].ownership` is `ownedByPredicate` or `sharedByPredicate`, require `(target: { kind: 'input', index: i }, predicateRef: obj.ownership.predicateRef, mode: 'consume')`.
-2. **Proposed outputs (`kind: 'output'`):** For each `j ∈ [0, proposedOutputs.length)`, if `proposedOutputs[j].ownership` is `sharedByPredicate`, OR `ownedByPredicate` with `checkOnInit === true`, require `(target: { kind: 'output', index: j }, predicateRef: out.ownership.predicateRef, mode: 'init')`.
-3. **Resource deltas (`kind: 'resourceDelta'`):** For each `k ∈ [0, resourceDeltas.length)`, if `S.definitions[resourceDeltas[k].resourceId].policyPredicateRef !== null`, require `(target: { kind: 'resourceDelta', index: k }, predicateRef: def.policyPredicateRef, mode: delta.direction)`.
-
-The kernel (`requiredPredicates`, `kernel.ts`) lists them in that order: inputs, then outputs, then deltas. `redeemersByTarget` must match that list position by position: duplicate targets, too few or too many redeemers, or a target out of place are refused. Because `predicateRef` comes exclusively from authenticated state/output/descriptor records, predicate substitution is structurally impossible. The program for `escrow_v1` is built in (`ESCROW_V1_REF`, `packages/ledger-program/src/escrow.ts`); any other program must be carried in the fact (`TransitionPayload.programs`) and is found by its `programRef`.
-
-#### The Six-Stage Transition Kernel & Canonical Rejection Precedence
-
-`executeTransition(state, intent, ctx)` (`packages/ledger-program/src/kernel.ts`) is the single execution specification, run by the page-log reducer on every replica and imported by Specs `04` and `05`. The first failing check in the order below determines the rejection code; the reducer reports it as `{ ok: false, code, detail: 'stage N' }`. The Lean model (`formal/lean/ChronologLedger/Resources.lean`, `transition`) and the oracle check the same order (`conformance/transition-parity.test.ts`, `conformance/golden-vectors.test.ts`).
-
-```text
-TransitionIntent + fact attachments (keys, agreements, programs) + binding config + ledger state
-  │
-  ├─ Stage 1: Codec, Profile, Domain, Bounds & Identity (syntax)
-  │    1a. Output datums and redeemers decode; txId computes             -> codec:invalid_cbor
-  │    1b. Profile of every proposed output: delegationDepth == 0,
-  │        no DelegateCap; capability kind is Spend/Release/Mint/Burn;
-  │        no NFT entries; <= 16 resources; guard has exactly its
-  │        kind's fields; sharedByPredicate.domainId == intent domain   -> capability:delegation_deferred | profile:unsupported_feature |
-  │                                                                        resource:nft_deferred | bounds:exceeded
-  │    1c. Deltas: no NFT entries, direction mint|burn; intent re-encodes -> resource:nft_deferred | profile:unsupported_feature
-  │    1d. logId and domainId equal the binding's                         -> intent:wrong_domain
-  │    1e. Time window (validFromMs <= effectiveTimeMs <= validUntilMs)   -> bounds:invalid_window
-  │    1f. Vector counts (Spec 04 §2.2), datum sizes, Σ fuelLimit <=
-  │        maxFuel <= binding maxFuel                                     -> bounds:exceeded
-  │    1g. Sorted unique requiredSigners and consumedInputs; one
-  │        signature per signer                                           -> intent:malformed_inputs
-  │    1h. Materialize outputs: successor index valid and injective,
-  │        output references valid; successor version < U64_MAX;
-  │        resolved datum size                                            -> intent:malformed_inputs | object:version_overflow | bounds:exceeded
-  │    1i. commandId lookup in requests                                   -> intent:duplicate_already_committed | intent:command_id_conflict
-  │
-  ├─ Stage 2: Authority & Signatures (authenticate)
-  │    2a. intent authorityCutMs == binding authorityCutMs                -> auth:authority_cut_mismatch
-  │    2b. Each required signer's key is in the fact and hashes to it;
-  │        signer not in revokedPrincipals                                -> auth:unknown_principal | auth:revoked
-  │    2c. ML-DSA-65 signature over the hex text of sigPayload            -> auth:invalid_signature
-  │    2d. Attached agreements (<= 32): authorityCutMs, target log and
-  │        domain, agreementDigest, then the buyer's and the seller's
-  │        key (as 2b) and signature                                      -> bounds:exceeded | auth:unknown_principal | auth:revoked |
-  │                                                                        escrow:agreement_unverified
-  │
-  ├─ Stage 3: Existence, Ownership Class, Capabilities (read, authorize)
-  │    3a. Every consumed input unconsumed and live at its version        -> object:already_consumed | object:not_found
-  │    3b. Every object readOnlyRef live and not also consumed; every
-  │        export ref admitted (refused on a page log, see below)         -> intent:malformed_inputs | object:not_found | export:invalid_ref |
-  │                                                                        export:already_consumed | export:duplicate_in_tx | export verifier code
-  │    3c. No consumed input is immutable                                 -> object:immutable_consumed
-  │    3d. Outputs: immutable at version 0; not already consumed or live  -> object:invalid_version | object:already_exists
-  │    3e. Owner authorization of every ownedByPrincipal input (§1.4),
-  │        then every MintCap/BurnCap delta, then the ReleaseCap grant
-  │        (§2.4); each exercise per §1.5                                 -> auth:missing_owner_signature | capability:scope_violation |
-  │                                                                        capability:expired | capability:stale_authority | capability:revoked |
-  │                                                                        capability:zero_amount |
-  │                                                                        capability:missing_consumed_cap | capability:quantitative_exceeded |
-  │                                                                        conservation:u256_overflow | predicate:bad_redeemer | predicate:bad_datum
-  │
-  ├─ Stage 4: Universal Conservation Check (predicate-independent, §2.3)
-  │    4a. Entries of inputs and outputs, then of each delta: > 0,
-  │        unique, sorted, registered                                     -> conservation:zero_dust | conservation:duplicate_resource |
-  │                                                                        conservation:unsorted_resources | conservation:unknown_resource
-  │    4b. No delta on a fixed-genesis resource; checked U256 supply sums;
-  │        burned <= minted; circulating <= maxSupply                     -> conservation:cap_exceeded | conservation:u256_overflow |
-  │                                                                        conservation:fungible_mismatch
-  │    4c. C(a) + M(a) === O(a) + B(a) for every resource                 -> conservation:fungible_mismatch
-  │    4d. Capability successors: residual conservation, no fabrication   -> conservation:capability_mismatch
-  │
-  ├─ Stage 5: Predicates & Payout
-  │    5a. No output guarded by escrow_v1 is ownedByPredicate             -> escrow:invalid_escrow_output
-  │    5b. redeemersByTarget matches RequiredPredicates(S, tx)            -> predicate:duplicate_redeemer | predicate:missing_redeemer |
-  │                                                                        predicate:unexpected_redeemer
-  │    5c. For each required predicate in order: program present; target
-  │        datum and redeemer decode; each admitted export has final-cut
-  │        coverage; context encodes (<= 64 KiB); evaluate under
-  │        fuelLimit (Spec 04)                                            -> predicate:missing_program | predicate:bad_datum | predicate:bad_redeemer |
-  │                                                                        export:invalid_ref | bounds:exceeded | predicate:fuel_exhausted |
-  │                                                                        escrow:<code> (escrow_v1) | predicate:rejected(<code>)
-  │    5d. Accepted escrow_v1 input: payout ownedByPrincipal(beneficiary)
-  │        without capability, exact resource and amount; emit the payout
-  │        effect (§1.3)                                                  -> escrow:encumbered_payout_rejected | escrow:exact_payout_mismatch
-  │
-  └─ Stage 6: Commit
-       • Delete consumed inputs from objects; write a ConsumedMarker (txId, factId, authorTimeMs) for each;
-         insert outputs; write changed SupplyRecords; write an ExportMarker (consumedAtMs) for each
-         single-use export; write the request and receipt. The new tables root becomes the topic
-         state's `tables`; the reducer then writes the effect intentions (§1.3).
-       • Any rejection in Stages 1–5 returns the input state unchanged.
-       • Any other exception (HostFaultError, a program digest mismatch, an unexpected interpreter
-         response) is rethrown: it is a host fault, never a rejection.
-```
-
-Notes on the order as the code has it:
-
-* Signatures (Stage 2) are checked before any state read (Stage 3).
-* The restricted escrow shape is decided by `escrow_v1` itself (codes 1008–1010, §2.4); the kernel re-checks the payout after acceptance (5d).
-* `TransitionResult.fuelUsed` is the CRL statement fuel of the predicates run, on a rejection as well as on acceptance: a refusal in Stage 5 reports the fuel its predicates consumed up to the refusal. The page-log reducer does not report it; Chronolog meters the fact's own fuel.
-* There is no lane check in the kernel. Chronolog refuses a domain whose record names a lane other than `authored-order` (`DOMAIN_LANE_UNSUPPORTED`). See [Spec 00 §3](00-CHRONOLOG-REFACTORS.md).
-* **Export refs.** The reducer supplies no export policy or verifier, so every `certified-export` read-only ref is refused with `export:invalid_ref` (3b); `verifyCertifiedExport` works only as off-log evidence (Spec `06`). Open item. When a policy and verifier are supplied, Stage 3b admits an export through `verifyCertifiedExport`, and Stage 5c, when it builds a predicate context, requires each admitted export's coverage to be a `final-cut` input whose certificate cut is on the `authored-order` lane (`export:invalid_ref` otherwise); `ExportView.certifiedThroughMs` is that cut's `finalThroughMs` (`predicateContext`, `kernel.ts`; Spec `04` §2.4). A transition with no required predicate never makes that check.
-
-
-**Why Mutable Reentrancy Is Eliminated by Construction:** Every predicate in Stage 5c inspects the **exact same immutable materialized `TransitionContext`**. Predicates have no write syscalls, no contract-to-contract calls, no mutable callbacks, and no access to partially mutated state.
-
----
-
-### 2.3 The Universal Conservation Checker
-
-The Universal Conservation Checker (`checkConservation`, `kernel.ts`) executes **unconditionally in Stage 4**, before any predicate runs and independent of `CRL` predicate code.
-
-For any `TransitionIntent` `tx` evaluated against authenticated live state `S`:
-
-1. **Existence & Single-Consumption Exclusivity (enforced in Stages 1 and 3, relied on here):**
-   * All refs in `tx.body.consumedInputs` are pairwise distinct, absent from the `consumed` table, live in `objects` at exact `(objectId, version)`, and not `immutable`.
-   * Successor outputs (`{ kind: 'successor', inputIndex }`) map injectively to consumed inputs with `version' = version + 1n`.
-2. **Exact Fungible Conservation (per `ResourceId` $a$, active Phase 0–1):**
-   Let:
-   * $C(a) = \sum_{o \in \text{consumedInputs}} \text{amount}(o, a)$
-   * $O(a) = \sum_{o \in \text{proposedOutputs}} \text{amount}(o, a)$
-   * $M(a) = \sum_{d \in \text{mintDeltas}(a)} d.\text{fungibleAmount}$ (backed by authorized `MintCap`s verified under **aggregate** per-cap `totalUsedInTx` in Stage 3; the resource's `SupplyRecord` is updated and `circulating <= maxSupply` checked when `maxSupply !== null`; no delta is allowed on a `fixed-genesis` resource, `conservation:cap_exceeded`)
-   * $B(a) = \sum_{d \in \text{burnDeltas}(a)} d.\text{fungibleAmount}$ (backed by authorized `BurnCap`s verified under **aggregate** per-cap `totalUsedInTx` in Stage 3)
-
-   All additions use **checked `U256`** arithmetic (any overflow rejects with `conservation:u256_overflow`). For every `ResourceId` $a$ occurring in inputs, outputs, or deltas:
-   $$C(a) + M(a) = O(a) + B(a)$$
-   Any mismatch rejects with `conservation:fungible_mismatch`. Any entry with `fungibleAmount === 0` rejects with `conservation:zero_dust`.
-3. **Capability Quantitative Conservation:**
-   * For every quantitatively capped `Capability` `c` exercised with aggregate `totalUsedInTx(c.capId) > 0`, `c` MUST be consumed and any successor residual capability `c'` MUST satisfy `totalUsedInTx(c.capId) + c'.remaining <= c.remaining` (checked `U256`). Unconsumed or fabricated capabilities reject with `conservation:capability_mismatch`.
-4. **Non-Fungible 1-to-1 Preservation (deferred past Phase 0–1):**
-   When NFTs are activated in a future profile, the checker enforces exact disjoint set preservation $(N_{\text{in}}(a) \setminus N_{\text{burn}}(a)) \cup N_{\text{mint}}(a) = N_{\text{out}}(a)$ with a minted-NFT table proving every minted `TokenId` new.
-
----
-
-### 2.4 Canonical Escrow Lifecycle, Schema & Double-Satisfaction Elimination (`P0.6`)
-
-To eliminate cross-spec drift between Specs `03`, `04`, and `06` AND close the multi-escrow double-satisfaction attack (`P0.6`), Spec `03` defines the **one canonical `EscrowDatum` and `EscrowRedeemer`** imported identically by Specs `04` and `06`:
+#### Signed statements
+A statement is something principals signed outside the transaction: an agreement, a vote, a quote.
 
 ```ts
-// packages/core/src/types.ts (CRL types EscrowDatumTy / EscrowRedeemerTy in packages/ledger-program/src/escrow.ts)
-interface EscrowDatum {
-  agreementDigest: Bytes32;       // SHA-256("chronolog-ledger/agreement/v1" || encodeLedgerCbor(BilateralAgreementCore))
-  buyer: Bytes32;                 // PrincipalId (bstr(32))
-  seller: Bytes32;                // PrincipalId (bstr(32))
-  arbiter: Bytes32 | null;        // Option<PrincipalId>: bstr(32) or null
-  resourceId: Bytes32;            // Exact ResourceId locked in this escrow (bstr(32))
-  amount: U256;                   // Exact U256 locked amount (bstr(32); must equal object balance)
-  deadlineMs: u64;                // Deadline compared strictly against the fact's effectiveTimeMs
-}
-
-type EscrowRedeemer =
-  | { kind: 'Init' }
-  | { kind: 'Release'; agreementSignedByBoth: boolean }
-  | { kind: 'Refund' };
+interface StatementCore { logId: Bytes32; domainId: string; authorityCutMs: U64; typeId: Bytes32; signers: Bytes32[]; payload: Uint8Array }
+interface SignedStatement { core: StatementCore; signatures: Uint8Array[] }
+```
+```text
+typeId = SHA-256("chronolog-ledger/statement-type/v1" || encodeUtf8LenPrefixed(name))
+digest = SHA-256("chronolog-ledger/statement/v1" || encodeLedgerCbor(StatementCore))      // signed by every signer
 ```
 
-#### Canonical Three-Transition Escrow Lifecycle
+The fact carries statements and the intent names each by digest, so the transaction's signers commit to them. The kernel verifies log, domain, authority cut and every signature. What a type means is its module's business. A statement is not consumed: a module that must count one only once has to bind it to an object.
 
-`escrow_v1` is the built-in CRL program in `packages/ledger-program/src/escrow.ts` (its `programRef` is `ESCROW_V1_REF`; Spec `04` §6 gives its text). Its rejection codes map to kernel codes through `ESCROW_ERRORS`: 1001 `escrow:wrong_target_mode`, 1002 `escrow:invalid_init_params`, 1003 `escrow:agreement_unverified`, 1004 `escrow:invalid_escrow_output`, 1005 `escrow:expired`, 1006 `escrow:release_unauthorized`, 1007 `escrow:refund_unauthorized_or_early`, 1008 `escrow:restricted_shape_violation`, 1009 `escrow:encumbered_payout_rejected`, 1010 `escrow:exact_payout_mismatch`.
+#### Replay and retries
+* **A transition id is accepted once.** Stage 1 refuses an id the table `receipts` holds (`intent:duplicate_already_committed`), so a mint, a revocation or a payment under an allowance cannot be replayed although it may consume nothing. Signing again changes the fact id and not the `txId`.
+* **`commandId`** makes two otherwise equal transitions distinct, and one request unique: `requestKey = SHA-256("chronolog-ledger/request/v1" || logId || encodeUtf8LenPrefixed(domainId) || encodeLedgerCbor(requiredSigners) || commandId)`. A different transition under the same key is refused (`intent:command_id_conflict`), so a client that retries with other change outputs cannot pay twice.
+* A transition needs at least one signer or input (`intent:malformed_inputs`).
 
-**The agreement.** The signed `BilateralAgreementCore` (Spec `06`) travels in the fact (`TransitionPayload.agreements`). Stage 2d verifies it: its `authorityCutMs`, `targetLogId` and `targetDomainId` match the intent, `agreementDigest` recomputes, and the buyer's and seller's ML-DSA-65 signatures over the digest's hex text verify under keys carried in the fact (`escrow:agreement_unverified`; a missing or revoked key refuses as in Stage 2b). Only verified agreements reach `escrow_v1`, as its `CtxRefInputs` (`agreementView`, `kernel.ts`), each with `signedByBuyer = signedBySeller = true`. `escrow_v1` never sees object `readOnlyRefs`, so an immutable datum cannot assert its own signatures.
+---
 
-1. **Funding (`Init`):**
-   * Creates an output with `ownership = { kind: 'sharedByPredicate', domainId, predicateRef: ESCROW_V1_REF, paramsDigest }`, `datum = encodeLedgerCbor(EscrowDatum)`, and exact single resource entry `(datum.resourceId, datum.amount)`.
-   * Because `sharedByPredicate` unconditionally requires init validation (§2.2), the kernel derives `{ kind: 'output', index: j }` → `escrow_v1`, and the intent must carry `redeemer = { kind: 'Init' }` for it.
-   * `escrow_v1` checks on `Init`, in order:
-     * `amount != 0`, `buyer != seller`, `effectiveTimeMs < deadlineMs`, and `buyer ∈ requiredSigners` (else 1002);
-     * a verified agreement matching the datum's `agreementDigest`, `buyer`, `seller`, `arbiter`, `resourceId`, `amount` and `deadlineMs`, and the intent's `logId` and domain (else 1003);
-     * the target output is `sharedByPredicate` in this domain, holds **exactly** `[(datum.resourceId, datum.amount)]`, and carries no capability (else 1004).
-   * An escrow-guarded output that is `ownedByPredicate` is refused by the kernel before any predicate runs (Stage 5a, `escrow:invalid_escrow_output`).
-2. **Release (`Release { agreementSignedByBoth }`):**
-   * Consumes the escrow object.
-   * Requires **`effectiveTimeMs < deadlineMs`** (else 1005).
-   * Requires authorization (else 1006), either:
-     * **buyer:** `buyer ∈ requiredSigners`, and if `agreementSignedByBoth` also `seller ∈ requiredSigners` or a matching verified agreement; or
-     * **arbiter:** `datum.arbiter !== null`, `agreementSignedByBoth`, `arbiter ∈ requiredSigners`, `CtxHasCap(arbiter, "scope:arbiter")`, and a matching verified agreement.
-   * Designates `beneficiary = datum.seller`.
-3. **Refund (`Refund`):**
-   * Consumes the escrow object.
-   * Requires **`effectiveTimeMs >= deadlineMs`** **or** `seller ∈ requiredSigners` (voluntary seller cancellation before expiry) (else 1007).
-   * Designates `beneficiary = datum.buyer`.
+### 2.2 Required Predicates & the Six Stages
 
-An `Init` redeemer on an input target, or a `Release`/`Refund` redeemer on an output target, is refused with 1001. `effectiveTimeMs` is the fact's author time (`ReducerTx.authorTimestampMs`; Spec `02`).
+#### Callers never choose predicates
+The kernel derives the list from state, outputs and definitions alone, in this order:
 
-#### `ReleaseCap`: establishing the arbiter's scope (`authorize`, `kernel.ts`)
+1. **Inputs** guarded by a predicate.
+2. **Outputs** guarded by `sharedByPredicate`, or by `ownedByPredicate` with `checkOnInit`.
+3. **Resource deltas** whose resource has a `policyPredicateRef`.
 
-`CtxHasCap(arbiter, "scope:arbiter")` holds when the binding config's `caps` list `(arbiter, "scope:arbiter")`, or through a `ReleaseCap` grant. The grant applies to a transition with exactly one consumed input, guarded by `escrow_v1`, whose redeemer (`input` 0) is `Release`, where the escrow's arbiter is a required signer and the buyer is not, and the config does not already grant the scope. The kernel then takes the first `ReleaseCap` among the transition's capability objects (consumed inputs, then read-only refs) that is owned (`ownedByPrincipal`) by the arbiter, with `targetObjectId` `null` or equal to the escrow's `objectId` and `boundAgreementDigest` `null` or equal to the datum's `agreementDigest`. It exercises that cap for the escrowed `amount` (§1.5) and adds `(arbiter, "scope:arbiter")` to the context's caps for this transition's predicates. The grant cannot supply the arbiter's signature or the agreement; `escrow_v1`'s arbiter branch still requires both. Because an escrow spend has one input, a quantitatively capped `ReleaseCap` can only be a read-only ref and refuses with `capability:missing_consumed_cap`. `conformance/arbiter-release-cap.test.ts` runs every case through the Lean oracle (`arbiterGrant`, `Resources.lean`) and the kernel with both CRL engines. TODO(upstream: shared authority model): replace this rule with `escrow.arbiter` granted through roles and `ctx.can`, and derive `CtxHasCap` from the log's authority instead of the binding config.
+`redeemersByTarget` must match that list position by position.
 
-#### Eliminating the Double-Satisfaction Bug (`P0.6`)
+#### The six stages
+`executeTransition(state, intent, ctx)` (`packages/ledger-program/src/kernel.ts`) is the single execution specification. The first check that fails decides the code; the reducer reports it with its stage, and the state stays as it was. The kernel knows no module.
 
-Scanning all transaction outputs independently inside each consumed escrow's predicate allows two 100 USD escrows payable to Bob to both validate against a single 100 USD output to Bob while stealing the remaining 100 USD (`P0.6`). Paying Bob into a predicate-encumbered output that Bob cannot spend violates payout finality. `chronolog-ledger` closes **both**:
+```text
+Stage 1  Syntax
+  1a  the body re-encodes and decodes exactly                          codec:invalid_cbor
+  1b  logId and domainId are this ledger's                             intent:wrong_domain
+  1c  validFromMs <= effectiveTimeMs <= validUntilMs                   bounds:invalid_window
+  1d  counts, datum sizes, Σ fuelLimit <= maxFuel <= the binding's     bounds:exceeded
+  1e  a signer or an input; signers, inputs, revocations sorted and
+      unique; one signature per signer; no statement named twice       intent:malformed_inputs
+  1f  each output: shared domain, capability shape, a capability
+      carries no value       intent:wrong_domain | capability:malformed | capability:carries_value
+  1g  outputs materialize           intent:malformed_inputs | object:version_overflow | bounds:exceeded
+  1h  replay              intent:duplicate_already_committed | intent:command_id_conflict
+Stage 2  Signatures
+  2a  authorityCutMs equals the binding's                              auth:authority_cut_mismatch
+  2b  each signer's key hashes to it, is not revoked, and signed       auth:unknown_principal | auth:revoked | auth:invalid_signature
+  2c  each named statement, in order: digest, log and domain, an
+      authority cut not above the intent's, shape, then 2b per signer  statement:mismatch | statement:wrong_domain |
+                                                                       statement:future_authority | statement:malformed
+Stage 3  Reads and authority
+  3a  inputs are unconsumed and live at their version                  object:already_consumed | object:not_found
+  3b  references are live, not also inputs, not repeated; exports      intent:malformed_inputs | object:not_found | export:*
+  3c  no input is immutable                                            object:immutable_consumed
+  3d  outputs: version, id not in use                                  object:invalid_version | object:already_exists
+  3e  new programs                                                     predicate:programs_closed | predicate:invalid_program
+  3f  new definitions (§1.2)                                           resource:* | predicate:unknown_program
+  3g  each output's program is known and its allocation names a
+      predicate-guarded input                                          predicate:unknown_program | intent:bad_allocation
+  3h  revocations, spend and act uses, owners, deltas, limits (§1.5)   capability:* | auth:missing_owner_signature
+Stage 4  Conservation, whatever any predicate says (§2.3)
+  4a  value                                                            conservation:*
+  4b  each capability an output carries (§1.5, Issue)                  capability:*
+Stage 5  Predicates
+  5a  redeemers match the required list                                predicate:missing_redeemer | predicate:unexpected_redeemer
+  5b  each in order: datum and redeemer types, context size, fuel,
+      verdict                predicate:bad_datum | predicate:bad_redeemer | bounds:exceeded |
+                             predicate:fuel_exhausted | predicate:rejected(<code>)
+Stage 6  Commit: inputs move from objects to consumed; outputs, programs, definitions, supply, units, grants,
+         intentions, single-use exports, the receipt and the request are written.
+```
 
-1. **Phase 0–1 Restricted Escrow Profile (mandatory for `escrow_v1`):**
-   Every transition consuming an `escrow_v1` object must satisfy:
-   * **exactly 1 consumed input** (the escrow), **0** resource deltas and **exactly 1 proposed output** (`escrow_v1`, 1008 `escrow:restricted_shape_violation`);
-   * **strictly unencumbered beneficiary ownership:** the output is `{ kind: 'ownedByPrincipal', principalId: beneficiary }` with no capability (`escrow_v1`, 1009 `escrow:encumbered_payout_rejected`; the kernel checks it again after acceptance, Stage 5d);
-   * **exact resource and amount:** the output's resources are `[{ resourceId: datum.resourceId, fungibleAmount: datum.amount }]` (`escrow_v1`, 1010; kernel Stage 5d, `escrow:exact_payout_mismatch`);
-   * **payout effect:** the kernel emits the payout effect intention (`escrow.released` or `escrow.refunded`, §1.3), released in the same fact.
+* Every predicate of a transition sees the same immutable context. There are no calls, no callbacks and no writes, so there is no reentrancy.
+* A code from a predicate is `predicate:rejected(n)`; the module's kit names it.
+* Anything thrown that is not a rejection is a host fault. It escapes the kernel and is never recorded as a refusal.
+* `fuelUsed` is the statement fuel of the predicates run, on refusal too. Chronolog meters the fact's own fuel.
+* **Certified exports** are not admitted on a page log yet: the reducer supplies no policy or verifier, so an export reference is refused (`export:invalid_ref`). With both, 3b admits it through `verifyCertifiedExport`, and 5b requires its coverage to be a final cut of an `authored-order` domain.
 
-   *Result:* **two escrows, one payout** is rejected (`escrow:restricted_shape_violation`, `GV-11`), and a **locked beneficiary output** is rejected (`escrow:encumbered_payout_rejected`, `GV-12`). Both are golden vectors ([Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+---
 
-2. **General Multi-Escrow Composition (Phase 2+, no code):**
-   When composing multiple escrows or combining escrows with fee/change outputs in one `TransitionIntent`, predicates MUST NOT rely on global output sums alone. Stage 5 would enforce **injective transaction-level payout allocation** via one of two equivalent kernel-checked mechanisms:
-   * **Injective Output Assignment:** Each predicate redeemer specifies `payoutOutputIndex: u32`; the kernel verifies pairwise distinctness across all predicates in the transaction and verifies that `proposedOutputs[payoutOutputIndex]` has `ownership = ownedByPrincipal(beneficiary)` and carries at least `(resourceId, amount)`; **OR**
-   * **Aggregated Kernel Obligation Check:** Each predicate emits declarative `PayoutObligation = { beneficiary, resourceId, amount }` requirements; the kernel aggregates them across the whole transaction and enforces (checked `U256`):
-     $$\forall (b, r):\quad \sum_{\text{obl}(b, r)} \text{obl}.\text{amount} \;\le\; \sum_{\substack{o \in \text{proposedOutputs} \\ o.\text{ownership} = \text{ownedByPrincipal}(b)}} \text{amount}(o, r)$$
-     counting **strictly unencumbered** `ownedByPrincipal(b)` outputs only. Any shortfall rejects with `allocation:insufficient_unencumbered_payout`.
+### 2.3 The Conservation Checker
 
-#### Worked Non-Circular Escrow Funding Example (Phase 0–1)
+`checkConservation` (`packages/ledger-program/src/conservation.ts`) runs before any predicate and does not depend on one.
 
-Alice (Buyer) and Bob (Seller) sign a bilateral agreement (`agreementDigest = D_agreement`, Spec `06`) for `1,000 USD` with arbiter Carol and deadline `T_deadline`. Alice funds the escrow in one fact carrying the `TransitionIntent`, Alice's key, and the signed agreement:
+1. **Entries** of inputs, outputs and deltas are sorted by resource, unique, defined, of the definition's kind, and not empty (`conservation:duplicate_resource`, `unsorted_resources`, `unknown_resource`, `wrong_kind`, `zero_dust`, `unsorted_units`).
+2. **Fungible:** for each resource $a$, in checked `U256` (`conservation:u256_overflow`), $C(a) + M(a) = O(a) + B(a)$: consumed plus minted equals created plus burned (`conservation:mismatch`).
+3. **Units:** the same for each unit, with each side at most one (`conservation:duplicate_unit`).
+4. **Supply** follows the deltas. Burned never exceeds minted, circulating never exceeds `maxSupply` (`conservation:cap_exceeded`), and a `fixed` resource changes only where it is defined (`conservation:supply_fixed`).
 
-* **`IntentBody.requiredSigners`:** `[Alice]`
-* **`IntentBody.consumedInputs`:** `[coin_A]` (`ownedByPrincipal(Alice)`, `1,050 USD`)
-* **`IntentBody.readOnlyRefs`:** `[]` (a ref to an immutable agreement record may be added, as the conformance fixtures do; `escrow_v1` does not read it)
-* **`IntentBody.proposedOutputs`:**
-  1. `output[0]`: `identity: { kind: 'fresh' }`, `ownership: { kind: 'sharedByPredicate', domainId: 'escrow', predicateRef: ESCROW_V1_REF, paramsDigest }`, `resources: [{ resourceId: USD, fungibleAmount: 1000 }]`, `datum: EscrowDatum({ agreementDigest: D_agreement, buyer: Alice, seller: Bob, arbiter: Carol, resourceId: USD, amount: 1000, deadlineMs: T_deadline })`.
-  2. `output[1]`: `identity: { kind: 'fresh' }`, `ownership: { kind: 'ownedByPrincipal', principalId: Alice }`, `resources: [{ resourceId: USD, fungibleAmount: 50 }]` (unencumbered change).
-  3. `output[2]`: `identity: { kind: 'fresh' }`, `ownership: { kind: 'immutable' }`, `resources: []`, `datum: { kind: 'EscrowFundedReceipt', escrowRef: { kind: 'outputOrdinal', index: 0 }, agreementDigest: D_agreement, amount: 1000 }`. *(The ordinal is resolved after `txId`.)*
-* **`IntentBody.redeemersByTarget`:**
-  * `[{ target: { kind: 'output', index: 0 }, redeemer: { kind: 'Init' }, fuelLimit: ... }]` — matching the single kernel-derived required predicate (`output[0]`'s `sharedByPredicate(..., escrow_v1)`).
-* **Post-Hash Materialization:** The kernel computes `txId`, derives `escrowObjectId = SHA-256("chronolog-ledger/obj/v1" || txId || uint32be(0))`, resolves `output[2].datum.escrowRef` to `(escrowObjectId, 0n)`, verifies Stage 4 conservation (`1,050 = 1,000 + 50`) and Stage 5 `escrow_v1(Init)`, and commits in Stage 6.
+---
+
+### 2.4 Output Allocation, and Escrow as a Module
+
+#### One output settles at most one input
+If each escrow looked for its payout among all outputs, two escrows of 100 owed to Bob could both accept the same 100. So every output has `allocatedTo`: one predicate-guarded input, or none. A predicate counts only the outputs allocated to its own input, and since an output names at most one, no payment is ever counted twice. Any number of escrows, swaps and ordinary inputs may then share a transition. Predicates still see every output, for rules that concern them all.
+
+#### Escrow
+Escrow is a predicate in `@chronolog-ledger/kit` (`packages/kit/src/escrow.ts`), built only from the mechanisms above. [Spec 04 §6](04-EXECUTABLE-TRANSITION-SEMANTICS.md) works it out.
+
+```ts
+interface EscrowTerms { buyer: Bytes32; seller: Bytes32; arbiter: Bytes32 | null; asset: ResourceEntry; deadlineMs: U64 }
+interface EscrowAgreement extends EscrowTerms { documentDigest: Bytes32 }   // the payload of the signed statement
+```
+
+The object is `sharedByPredicate`. Its datum is the terms and the digest of the agreement, a statement of type `chronolog-ledger/kit/escrow/agreement/v1` signed by buyer and seller.
+
+| Action | Requires | Pays |
+| :--- | :--- | :--- |
+| `Lock` | an asset, distinct parties, before the deadline, the buyer's signature (1002); the agreement with equal terms (1003); a fresh shared object holding exactly the asset (1004) | — |
+| `Release` | before the deadline (1005); the buyer signs, or the arbiter does, or someone uses an `ActCap` the arbiter granted with scope `escrow.release` (1006) | the seller, exactly the asset (1008) |
+| `Refund` | from the deadline on, or the seller signs (1007) | the buyer, exactly the asset (1008) |
+
+An action on the wrong target is refused with 1001. The payout must be the outputs allocated to the escrow, `ownedByPrincipal` by the payee and without a capability. The arbiter decides by the authority the signed agreement gives them; no binding config is involved.
 
 ---
 
@@ -681,7 +453,7 @@ Identities 1 and 2 are in code (§1.2, §1.3). Identities 3–5 are roles a veri
 
 #### Working Schema for `MigrationDirective` & Consumed-Claim Continuity (`§4.4`)
 
-An Authorized Migration needs more than a `cutoffFrontier`: if previously honored redemptions, consumed `(objectId, version)` markers, consumed foreign `exportId`s, open escrows or unreleased payout effects were dropped at migration, historical claims could be replayed on the successor log or open obligations silently orphaned. Therefore `MigrationDirective` explicitly commits **consumed-claim and obligation continuity**:
+An Authorized Migration needs more than a `cutoffFrontier`: if previously honored redemptions, consumed `(objectId, version)` markers, consumed foreign `exportId`s, open escrows or unreleased effects were dropped at migration, historical claims could be replayed on the successor log or open obligations silently orphaned. Therefore `MigrationDirective` explicitly commits **consumed-claim and obligation continuity**:
 
 ```ts
 // Design (Phase 1–2): no code type
@@ -705,7 +477,7 @@ interface MigrationDirective {
 **Continuity Invariant:** A `RedemptionAuthority` accepts `MigrationDirective` ONLY if:
 1. `toGenesisHash` initializes `toDomainId`'s genesis ledger topic state with `carriedState.tablesRoot`, equal to `cutoffFrontier`'s `domainStateRoot`, and with the parent topic state's effect intentions not yet released at `cutoffFrontier` (the topic JSON, §1.3; no separate digest is defined);
 2. No redemption, `exportId` or `(objectId, version)` already in the `consumed-exports` or `consumed` table under `carriedState.tablesRoot` can be honored again on `toLogId`;
-3. Open escrows and unreleased payout effects at `cutoffFrontier` remain live and enforceable on `toLogId`;
+3. Open escrows and unreleased effects at `cutoffFrontier` remain live and enforceable on `toLogId`;
 4. Recognition of any transition on `fromLogId` strictly after `cutoffFrontier` is permanently terminated.
 
 ### 4.4 Normative Fork Non-Redemption Rule
@@ -716,7 +488,7 @@ interface MigrationDirective {
 
 ## 5. Wallet & UX Ergonomics (Account-Shaped Views over Versioned Objects)
 
-End-users expect simple balances ("You have 1,250 USD"), not manual UTXO management. This section is a design: no wallet exists in this repository. A wallet would layer account-shaped views on versioned objects with Chronolog's reactive view primitives (`createViewStore`, `createLiveView` in `@chronolog/peer-session`) over `LedgerSession` reads (`read`, `readFinal`, the reducer's `object`, `supply` and `receipt` queries), preserving structural linearity underneath.
+End-users expect simple balances ("You have 1,250 USD"), not manual UTXO management. This section is a design: no wallet exists in this repository. A wallet would layer account-shaped views on versioned objects with Chronolog's reactive view primitives (`createViewStore`, `createLiveView` in `@chronolog/peer-session`) over `LedgerSession` reads (`read`, `readFinal`, the reducer's `object`, `grant`, `supply` and `receipt` queries), preserving structural linearity underneath.
 
 ### 5.1 Evidence-Partitioned Aggregated Balances
 
@@ -738,7 +510,7 @@ For a transfer or an escrow funding, a wallet would:
 2. **Parallel Offline Preparation:**
    * Maintaining a small pool of disjoint unencumbered coin objects (e.g., 2–4 objects) allows a phone and laptop to author concurrent `IntentBody`s offline without nonce collisions; all resulting transitions become final in the domain's final prefix without conflicting on inputs.
 3. **Non-Circular Construction & Local Dry-Run:**
-   * The wallet constructs `IntentBody` (with `requiredSigners`, `ProposedIdentity`, `outputOrdinal` refs, and `redeemersByTarget`), computes `txId` and `sigPayload`, and signs the hex text of `sigPayload` once with ML-DSA-65 (§2.1). `LedgerSession.submit` already simulates the fact on the replica's current state before authoring it (`simulateCommand`), which runs the same kernel and reports a deterministic rejection; it uses that simulation to find the payout effects the fact must release.
+   * The wallet constructs `IntentBody` (with `requiredSigners`, `ProposedIdentity`, `outputOrdinal` refs, and `redeemersByTarget`), computes `txId` and `sigPayload`, and signs the 32 bytes of `sigPayload` once with ML-DSA-65 (§2.1). `LedgerSession.submit` already simulates the fact on the replica's current state before authoring it (`simulateCommand`), which runs the same kernel and reports a deterministic rejection; it uses that simulation to find the effects the fact must release.
 
 ### 5.3 Background Object Consolidation & Dust Hygiene
 
@@ -749,60 +521,39 @@ For a transfer or an escrow funding, a wallet would:
 
 ## 6. Formal Verification Obligations (Lean 4 & TLA+)
 
-Every safety invariant in this specification maps to a machine-checked proof obligation aligned with **[Spec 06's authoritative Phase 0–7 roadmap](06-COMPOSITION-AND-MINIMAL-CORE.md)**: **Lean 4** proves deterministic state-transition, conservation, authorization, escrow payout-allocation, and fork-isolation theorems over the executable reference semantics (Spec `04`), while **TLA+** proves distributed concurrency, quorum-intersection, and equivocation-accountability properties across asynchronous Byzantine replicas.
+Lean 4 proves properties of the deterministic transition over the executable model; TLA+ proves properties of replicas and quorums. Phases are those of [Spec 06](06-COMPOSITION-AND-MINIMAL-CORE.md).
 
 ### 6.1 Core Theorems
 
-Theorems are stated over the Lean ledger transition `transition run c S tx` (`Resources.lean`), which returns `.accepted S' flows fuel` or `.rejected S code fuel` for a predicate interpreter `run` and a `BatchContext` `c`.
+All are stated for every predicate interpreter, so none depends on what a predicate does.
 
-#### Theorem 1 — Universal Conservation (`Lean 4`)
-> **Statement:** For every well-formed ledger state `S` (the tables of §1.3), every predicate interpreter `run`, every `BatchContext` `c`, every `TransitionIntent` `tx`, and every `ResourceId` `a`: if `transition run c S tx = .accepted S' flows fuel` then:
-> 1. *(Fungible `U256`, Phase 0–1)* $\text{totalFungible}(S', a) + \text{authorizedBurn}(tx, a) = \text{totalFungible}(S, a) + \text{authorizedMint}(tx, a)$ in exact $\mathbb{N}$ (with every intermediate sum proven `< 2^{256}`).
-> 2. *(Predicate Independence)* Property (1) holds universally for **all** `CRL` predicate ASTs `p` without any assumption on `p`'s semantics.
-> 3. *(Non-Fungible, deferred to NFT activation phase)* Exact 1-to-1 `TokenId` set preservation against a minted-NFT table.
+**T1, conservation.** For every accepted transition and fungible resource, live objects before plus mints equal live objects after plus burns. For every unit, the same with each side at most one. No unit is minted twice in a domain's history.
 
-#### Theorem 2 — Unique Consumption / No Double-Spend (`Lean 4` + `TLA+`)
-> **Statement (Local — Lean 4, Phase 0–1):** For every valid domain transition trace $S_0 \xrightarrow{tx_1} S_1 \dots \xrightarrow{tx_n} S_n$, if `(objectId, version) ∈ tx_i.body.consumedInputs` and `(objectId, version) ∈ tx_j.body.consumedInputs`, then $i = j$. Furthermore, no `immutable` object ever appears in `consumedInputs` of an accepted transition.
->
-> **Statement (Distributed — TLA+, Phase 4):** Under the domain's anchor policy with quorum $q$ of total weight $W$ and faulty weight $f$ with $2q > W + f$ (`AnchorFinality.tla` upstream; the weighted-anchor consumption model is `formal/tla/AnchorConsumption.tla`), no two honest replicas hold conflicting final prefixes, and therefore no `(objectId, version)` is ever consumed by distinct transactions `tx_1 ≠ tx_2` across honest replicas.
+**T2, single use.** Over any run of transitions, no `(objectId, version)` is consumed twice, no `immutable` object is consumed, and no transition id is accepted twice. *Distributed (TLA+):* under an anchor policy with quorum $q$, total weight $W$ and faulty weight $f$ with $2q > W + f$, no two honest replicas hold conflicting final prefixes (`AnchorFinality.tla` upstream, `formal/tla/AnchorConsumption.tla`), so none consumes one version in two transactions.
 
-#### Theorem 3 — State-Derived Authorization, Aggregate Capability Bounds, Sound Escrow Allocation & Atomic Rollback (`Lean 4`)
-> **Statement (Phase 0–1):**
-> 1. *(Unified Ownership & State-Derived Predicates)* If `transition run c S tx = .accepted S' flows fuel`, then: (a) every consumed `ownedByPrincipal(p)` is authorized by `p ∈ requiredSigners` (a valid ML-DSA-65 signature over the hex text of `sigPayload`) or a valid unrevoked `SpendCap`; (b) every predicate in kernel-derived `RequiredPredicates(S, tx)` (consumed `ownedByPredicate`/`sharedByPredicate`, initialized `sharedByPredicate` or `checkOnInit` outputs, and resource-policy predicates) was invoked with its exact state-derived `predicateRef` and returned `Accept`; and (c) no unexpected/missing/duplicate redeemer was accepted.
-> 2. *(Aggregate Capability Bounds)* For every exercised capability `c`, the transaction-wide sum `totalUsedInTx(c.capId)` satisfies `totalUsedInTx <= min(c.maxPerTx, c.remaining)` and `totalUsedInTx + residual <= c.remaining`.
-> 3. *(Sound Escrow Payout Allocation — `P0.6`)* Under the Phase 0–1 restricted escrow profile, every accepted `escrow_v1` `Release` (requires `effectiveTimeMs < deadlineMs` and buyer/arbiter auth) or `Refund` (requires `effectiveTimeMs >= deadlineMs` or seller auth) produces **exactly one unencumbered `ownedByPrincipal(beneficiary)` output** of exact `(resourceId, amount)` and one payout effect intention (§1.3). In particular, **two escrows sharing one payout** and **encumbered beneficiary outputs** are provably rejected. *(In Phase 2+, general composition satisfies the transaction-level injective / aggregated unencumbered payout inequality.)*
-> 4. *(Deterministic Rollback & Fault Isolation)* `transition` is a pure total function with canonical rejection precedence (§2.2). Whenever it returns `.rejected S'' code fuel`, `S''` is `S`. Host faults are raised outside `transition` and never produce a rejection.
+**T3, authority.** For every accepted transition:
+1. Each `ownedByPrincipal` input is authorized by its owner's signature or by uses of `SpendCap`s for each of its resources, and each required predicate accepted.
+2. A delegated capability permits nothing its parent does not.
+3. Over any run, the total used under a capability with a `total`, its descendants' uses included, is at most that `total`, and the use in one period at most the period's amount.
+4. Once a capability is revoked, no later transition uses it or anything below it.
+5. No output is allocated to two inputs, and the effects are exactly the guarded consumptions.
+6. A rejected transition returns the input state.
 
-#### Theorem 4 — Fork Non-Redemption & Post-Migration Claim Continuity (`Lean 4`)
-> **Statement (Phase 1–2):** Let `P` be a `RedemptionAuthority` acceptance policy recognizing `(parentId, domainId, genesis_parent)`, and let `branchId ≠ parentId` be any unrestricted Chronolog fork. No `CertifiedExport` produced solely under `branchId` satisfies `P` unless an authenticated `MigrationDirective` explicitly transitions `P` to `(branchId, cutoffFrontier, carriedState)`—in which case (a) no post-`cutoffFrontier` transition on `parentId` satisfies `P`, (b) no previously honored redemption or consumed object in the `consumed` or `consumed-exports` table under `carriedState.tablesRoot` can be replayed on `branchId`, and (c) all open escrows and unreleased payout effects at `cutoffFrontier` remain enforceable on `branchId`.
->
-> The first sentence is `fork_non_redemption` (§6.3). Clauses (a)–(c) are design: `MigrationDirective` has no code.
+**T3, escrow.** An accepted release pays exactly the asset to the seller and an accepted refund exactly the asset to the buyer, whatever else the transition contains.
 
-### 6.2 Verification Matrix (Aligned with Spec 06 Phase 0–7 Roadmap)
+**T4, forks.** No `CertifiedExport` produced only under `branchId ≠ parentId` satisfies a policy that recognizes `parentId`, unless an authenticated `MigrationDirective` moves the policy (§4.3). Then nothing on `parentId` after the cutoff satisfies it, nothing consumed before the cutoff can be replayed, and open obligations stay enforceable. The directive is a design without code.
 
-| Theorem | Scope | Tool | Key Assumptions | Target Phase (Spec 06) |
-| :--- | :--- | :--- | :--- | :--- |
-| **T1 — Universal Conservation** | Single-domain transitions (all predicates, `U256`) | Lean 4 | Checked `U256` arithmetic; Strict Ledger CBOR | **Phase 0–1** |
-| **T2a — Local Unique Consumption** | Single-domain trace | Lean 4 | Ledger table map correctness | **Phase 0–1** |
-| **T3 — Auth, Aggregate Caps, Escrow & Rollback** | Single-domain transitions (`escrow_v1`, golden vectors) | Lean 4 | Binding-pinned authority cut, unforgeable ML-DSA-65, total `CRL` evaluator | **Phase 0–1** |
-| **T4 — Fork Non-Redemption & Migration Continuity** | Cross-branch & `MigrationDirective` | Lean 4 | Collision-resistant SHA-256 `logId` binding in `CertifiedExport` | **Phase 1–2** |
-| **T2b — Distributed Final-Prefix Exclusivity** | Anchor quorum (`2q > W + f`) | TLA+ | `AnchorFinality.tla` (upstream), `formal/tla/AnchorConsumption.tla`, unforgeable ML-DSA-65 | **Phase 4** |
+### 6.2 Verification Matrix
 
-### 6.3 Mechanization Status (`formal/lean`, 2026-12-14)
+| Theorem | Tool | Assumes | Phase |
+| :--- | :--- | :--- | :--- |
+| T1, T2 (local), T3 | Lean 4 | Strict Ledger CBOR; unforgeable ML-DSA-65; the total CRL evaluator | 0–2 |
+| T4 | Lean 4 | collision-resistant SHA-256 | 1–2 |
+| T2 (distributed) | TLA+ | `2q > W + f`; unforgeable ML-DSA-65 | 4 |
 
-This table records what the Lean model proves today. A row that is not listed as proved is still an obligation.
+### 6.3 Mechanization Status (`formal/lean`)
 
-| Obligation | Lean statement | Status |
-| :--- | :--- | :--- |
-| T1 (1)+(2) state-level conservation, for every predicate interpreter | `state_conservation` (`Conservation.lean`): `objectSum r next.objects + burns = objectSum r s.objects + mints`, where the mint and burn lists are the transaction's own deltas | **Proved.** The theorem quantifies over every `PredicateInterpreter`. Its one hypothesis is the state invariant `UniqueRefs s.objects`: each `ObjectRef` names at most one live object. Preservation of that invariant by `transition` is **not yet proved**. The duplicate-free consumed-input fact it needs is derived from `precheck` (`precheck_nodup`). |
-| T1 accounting record balances | `conservedResource`, `conservation_holds` | Proved. These only restate the stage 4 check on the returned `Flows` record. `state_conservation` is the theorem that binds that record to the committed state. |
-| T2a single-step consumption | `unique_consumption`, `consumed_retry_rollback` | One step only. The trace-level statement is not proved. |
-| T3 (3) escrow allocation | `escrow_spend_sound`, `escrow_pays_only_parties`, `escrow_init_input_rejected` (`EscrowLedger.lean`); the kernel-guard lemmas `escrow_no_double_satisfaction`, `escrow_no_locked_payout`, `escrow_deadline_boundary` | **Proved over `transition (escrowInterpreter pinned)`**, under `UniqueRefs s.objects`. Spending a predicate-guarded input requires the pinned predicate ref, an accepting run of the checked `escrow_v1` program, and the escrow decision: a release before the deadline pays the seller exactly the escrowed resource; a refund after the deadline (or with the seller's signature) pays the buyer. `Init` against a consumed input is rejected by evaluating the checked program itself. Release authorization (buyer or arbiter) is still enforced only by the CRL program. |
-| Domain non-interference | `transition_preserves_other_domains` | Proved: a transition leaves the objects of every other domain unchanged (under `UniqueRefs`). It replaces `collab_edit_noninterference`, which held by definition. |
-| T3 (1), (2), (4) authorization, capability bounds, rollback | `transition_rejected_state` | Rollback is proved: a rejected `transition` returns the input state. Authorization and capability bounds are not proved; the `ReleaseCap` grant (`arbiterGrant`, `Resources.lean`) is modelled and checked against the kernel case by case (`conformance/arbiter-release-cap.test.ts`), not proved. |
-| T4 fork non-redemption | `fork_non_redemption`, `export_source_pinned` | Proved for `verifyCertifiedExport` under any admission policy: an export whose source log differs from the policy's pinned log is never redeemed. Migration continuity is not modelled. |
-| Quorum intersection | `weighted_quorum_intersection`, `weighted_quorum_honest`, `weighted_accept_refuse_overlap`, `qc_quorums_intersect`, `qc_quorums_share_honest` (`WeightedQuorum.lean`) | Proved in general for weighted rosters: two quorums of weight ≥ q with `W + f < 2q` overlap in weight > f and share an honest member of positive weight; accepting at weight ≥ q and refusing at vetoing weight > W − q cannot both happen without a member doing both. `weighted_quorum_4111` remains as an instance. |
-| CRL cost bound | `step_cost_sound` | Proved by construction. `Measured` carries the bound in its type, and the evaluator's value and step count come from the same run. |
+LEAN_STATUS
 
 ---
 
@@ -810,7 +561,7 @@ This table records what the Lean model proves today. A row that is not listed as
 
 * **Upstream Chronolog & Registry ([00-CHRONOLOG-REFACTORS.md](00-CHRONOLOG-REFACTORS.md)):** Imports the hash preimage registry (§2.2), the Strict Ledger CBOR profile (§2.3), the domain declaration (§3.1), anchor finality (§3.3), and from the port-branch items (§5.2) `CR-3`'s `principalIdSync` (32-byte `principalId`) and `CR-7` (weighted anchors). The ledger does not use `CR-2`: its commitment is the tables root inside its topic state.
 * **Evidence ([01-COMPUTATION-AND-EVIDENCE.md](01-COMPUTATION-AND-EVIDENCE.md)):** Wallet confirmation states and `RedemptionAuthority` recognition are expressed solely as per-domain `AcceptancePolicy` evaluations over `VerifiedClaim` / `ClaimBundle`.
-* **Time & Recovery ([02-TEMPORAL-SEMANTICS.md](02-TEMPORAL-SEMANTICS.md)):** `EscrowDatum.deadlineMs` is compared with the fact's `effectiveTimeMs` (its signed author time); the authority cut (`authorityCutMs`) is the one the binding config pins; intent and capability windows compare author time, inclusive; local dispatch state never affects finality (`P0.17`).
-* **Execution ([04-EXECUTABLE-TRANSITION-SEMANTICS.md](04-EXECUTABLE-TRANSITION-SEMANTICS.md)):** Imports `U256`, `OwnershipGuard`, `IntentBody`, `EscrowDatum`, `EscrowRedeemer`, and the six-stage kernel (§2.2) from Spec `03`, and defines the `CRL` AST, both predicate engines (reference evaluator and `crl-interpreter.wasm`), exact cost semantics, and the Phase 3 `nanoda-lean4.wasm` verifier design.
-* **State & Witnesses ([05-AUTHENTICATED-STATE-AND-WITNESSES.md](05-AUTHENTICATED-STATE-AND-WITNESSES.md)):** Imports the contents of the seven tables (§1.3), `VersionedObject`, `ConsumedMarker`, `ExportMarker` and `SupplyRecord` from Spec `03`, and defines the topic's storage (`LedgerStateJson`), the tables tree layout and node encodings, single-entry proofs, and transition witnesses matching the Stage 1–6 kernel.
-* **Composition ([06-COMPOSITION-AND-MINIMAL-CORE.md](06-COMPOSITION-AND-MINIMAL-CORE.md)):** Imports `EscrowDatum`, `EscrowRedeemer`, the payout effect (§1.3), and `MigrationDirective` from Spec `03`, defines `CertifiedExport` and the authoritative Phase 0–7 roadmap, and exercises this model in the **11 golden conformance vectors** (`conformance/golden-vectors.test.ts`, including *two escrows, one payout → rejected* and *locked beneficiary output → rejected*).
+* **Time & Recovery ([02-TEMPORAL-SEMANTICS.md](02-TEMPORAL-SEMANTICS.md)):** Every bound, deadline and period compares with the fact's `effectiveTimeMs` (its signed author time). The authority cut is the one the binding config pins. Local dispatch never affects finality.
+* **Execution ([04-EXECUTABLE-TRANSITION-SEMANTICS.md](04-EXECUTABLE-TRANSITION-SEMANTICS.md)):** Imports the types above, and defines the CRL language, the context predicates see, both engines, their exact cost, and the escrow example.
+* **State & Witnesses ([05-AUTHENTICATED-STATE-AND-WITNESSES.md](05-AUTHENTICATED-STATE-AND-WITNESSES.md)):** Imports the contents of the tables (§1.3), and defines the topic's storage, the tree, proofs and witnesses.
+* **Composition ([06-COMPOSITION-AND-MINIMAL-CORE.md](06-COMPOSITION-AND-MINIMAL-CORE.md)):** Imports the consumption effect (§1.3), statements (§2.1) and `MigrationDirective` (§4.3), and defines `CertifiedExport`, the golden vectors and the roadmap.

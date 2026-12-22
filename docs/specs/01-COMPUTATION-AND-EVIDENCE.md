@@ -90,7 +90,7 @@ import type {
 Canonical digests follow [Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md):
 - `inputFrontierHash = hashDomain('inputFrontier', encodeLedgerCbor(encodeInputFrontier(inputFrontier)))`. For a `FinalCutInput` the preimage is the 9-element array `['final-cut', logId, domainId, orderingMode, contractHash, certificateRef, { authorityCutMs, authorityRoot }, dependencies, closedEnvironment]`, where `certificateRef` is the 32 bytes of `finalityCertificateRef(certificate)`; a `ProvisionalOverlayInput` is encoded as its map.
 - A `FinalCutInput` stores nothing its Chronolog finality certificate (`chronolog-finality-certificate/v2`) already holds. `finalCutOf(input)` (`final-cut.ts`) derives the values used below and throws `TypeError('final-cut:lane')` for a certificate not on the `authored-order` lane: `finalThroughMs = certificate.cut.finalThroughMs`, `statementHash` = `finalityCertificateRef(certificate)`, `predecessorHash` = `certificate.start.verifierStateRoot` (null from the genesis), `inputCommitment` = the root `certificate.decided.accepted`, `factCount = certificate.decided.count.accepted`, and `authorityStatementHash` = the ref `certificate.authority` (null for the authority domain). `authorityLink.authorityCutMs` must equal the cut of the authority certificate (the certificate's own cut for the authority domain); `verifyCertifiedExport` checks this against `env.finalCuts` (Spec 02).
-- `domainStateRoot` is the ledger's **tables root**: the 32-byte CAS hash of the root header of the one order-keyed Chronolog prolly tree (domain `chronolog-ledger/tables/v1`) holding all seven ledger tables under keys `<table>/<lowercase hex key>` (Spec 05). The same value appears in `ExecutionFrontier`, `StateOrValueRef`, witnesses, `LedgerStepStatement` and certified exports.
+- `domainStateRoot` is the ledger's **tables root**: the 32-byte CAS hash of the root header of the one order-keyed Chronolog prolly tree (domain `chronolog-ledger/tables/v1`) holding all eleven ledger tables under keys `<table>/<lowercase hex key>` (Spec 05). The same value appears in `ExecutionFrontier`, `StateOrValueRef`, witnesses, `LedgerStepStatement` and certified exports.
 - `executionFrontierHash = hashDomain('executionFrontier', encodeLedgerCbor(encodeExecutionFrontier(executionFrontier)))`
 
 ### 2.2 Exact Subject Identity, Availability Classes & Layer 1 (`ClaimBundle`) (`P0.11`)
@@ -226,7 +226,7 @@ export interface ProofReceipt {
 export interface VerificationArtifacts {
   /** Spec 02 CertifiedFrontier authenticating coverage, optional lagging execution + tipAncestry. */
   readonly certifiedFrontier: CertifiedFrontier
-  /** Optional opening of `stateOrValueRef`: a Chronolog `chronolog-prolly-proof/v1` inclusion/absence proof under the tables root, or a `chronolog-ledger-witness/v3` TransitionWitness (the recorded CAS nodes the transition reads, plus the programs). Not read by any verifier at HEAD. */
+  /** Optional opening of `stateOrValueRef`: a Chronolog `chronolog-prolly-proof/v1` inclusion/absence proof under the tables root, or a `chronolog-ledger-witness/v4` LedgerWitness (the CAS nodes the reads touch). Not read by any verifier at HEAD. */
   readonly stateWitnessCbor?: Uint8Array
   /** Optional validity proof receipts from registered backends corroborating this exact execution & output. */
   readonly proofReceipts?: readonly ProofReceipt[]
@@ -288,7 +288,7 @@ export type AvailabilityClaim =
   | {
       /**
        * Verifier holds a minimal authenticated witness (e.g. @chronolog/prolly proof,
-       * CertifiedExport witness, or TransitionWitness) sufficient to verify this specific ClaimSubject.
+       * CertifiedExport witness, or LedgerWitness) sufficient to verify this specific ClaimSubject.
        */
       readonly kind: 'claim-witness-complete'
       readonly witnessDigest: Digest32

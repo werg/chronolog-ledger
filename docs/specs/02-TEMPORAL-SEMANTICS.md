@@ -66,15 +66,15 @@ export type U64 = bigint
 
 The ledger is one pinned program on its domain's `ledger` topic (`packages/ledger-program/src/reducer.ts`). Chronolog orders the domain's facts and calls `reduce(state, tx, ctx)` once for each `transition` part, in authored order:
 
-* `state`: the ledger topic's `LedgerStateJson` (`state.ts`): the root of the ledger's tables tree, the genesis entries not yet in the tree (`pending`, initial state only) and the effect intentions ([Spec 05 §2.1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)).
+* `state`: the ledger topic's `LedgerStateJson` (`state.ts`): the root of the ledger's tables tree and the genesis entries not yet in it (`pending`, initial state only) ([Spec 05 §2.1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)).
 * `tx`: `{ intent, payload, factId, authorTimestampMs }`. `intent` is the command name (only `transition` is known; any other is refused `ledger:unknown_command`). `payload` is a `TransitionPayload`: the hex-CBOR `TransitionIntent`, the signers' ML-DSA-65 keys, and optionally signed agreements and the programs of non-built-in predicates. An undecodable payload is refused `codec:invalid_cbor`.
-* `ctx`: `{ config, effectId(slot) }`. `config` is the binding's signed `LedgerProgramConfig` (`format`, `crl`, `predicates`, `logId`, `domainId`, `authorityCutMs`, `maxFuel`, `revokedPrincipals`, `revokedCaps`, `caps`). An invalid config throws; it is never a refusal.
+* `ctx`: `{ config, effectId(slot) }`. `config` is the binding's signed `LedgerProgramConfig` (`format`, `crl`, `predicates`, `logId`, `domainId`, `authorityCutMs`, `maxFuel`, `revokedPrincipals`, `caps`, `programs`). An invalid config throws; it is never a refusal.
 
-From these the reducer builds the kernel's `BatchContext` (`kernel.ts`): `factId`, `effectiveTimeMs = authorTimestampMs`, `remainingStatementFuel = config.maxFuel`, `authority = { authorityCutMs, keys, revokedPrincipals, revokedCaps, caps }` (keys from the payload, everything else from the config), the payload's agreements and programs, the host's signature verifier, and the pinned interpreter when `config.predicates = 'wasm'`. The context has no height or batch index: a fact's position is `(authorTime, factId)`. The kernel reads and writes the ledger tables through the `chronolog:prolly` builtin, starting from the root `state` names. A refused transition returns `{ ok: false, code }` and leaves the state as it was; Chronolog records the refusal.
+From these the reducer builds the kernel's `BatchContext` (`kernel.ts`): `factId`, `effectiveTimeMs = authorTimestampMs`, `remainingStatementFuel = config.maxFuel`, `authority = { authorityCutMs, keys, revokedPrincipals, caps, programs }` (keys from the payload, everything else from the config), the payload's signed statements, `effectId`, the host's signature verifier, and the pinned interpreter when `config.predicates = 'wasm'`. The context has no height or batch index: a fact's position is `(authorTime, factId)`. The kernel reads and writes the ledger tables through the `chronolog:prolly` builtin, starting from the root `state` names. A refused transition returns `{ ok: false, code }` and leaves the state as it was; Chronolog records the refusal.
 
 The reducer runs the same way for provisional and final facts. It sees no final cut, anchor statement, authority-domain state or dependency cut: finality is read outside it (`factStatus`, `queryFinal`), and its authority is the binding config, which changes only by a rebind (a Chronolog authority act). Rules:
 
-1. **Per-fact folding in authored order.** Facts are folded one at a time in `(authorTime, factId)` order, as Chronolog's fold does. The ledger domain's record gives each fact 5,000,000 fuel (`LEDGER_FACT_FUEL`); the binding's `maxFuel` bounds CRL statement fuel inside it. The tables' `chronolog:prolly` calls cost 50 fuel for an escrow funding and 44 for its release (`conformance/prolly-parity.test.ts`), and an escrow predicate in the pinned interpreter about 250 ([Spec 00 §3.2](00-CHRONOLOG-REFACTORS.md)). A multi-resource transaction is one fact with several parts ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)), so its atomicity comes from the fact: a payout's `effects` release is a second part of the same fact.
+1. **Per-fact folding in authored order.** Facts are folded one at a time in `(authorTime, factId)` order, as Chronolog's fold does. The ledger domain's record gives each fact 5,000,000 fuel (`LEDGER_FACT_FUEL`); the binding's `maxFuel` bounds CRL statement fuel inside it. The conformance suites pin what the tables and the predicates of an escrow cost of it. A multi-resource transaction is one fact with several parts ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)), so its atomicity comes from the fact: an `effects` release is a second part of the same fact.
 2. **Authored clock.** `effectiveTimeMs = tx.authorTimestampMs`, bounded by anchor finality (§1.1 rule 3).
 
 ### 2.1 The three frontiers
@@ -308,7 +308,7 @@ In this lane, order comes from evidence: a sequencer's signed batch or a committ
 
 1. **Disjoint folds.** Every domain of a page log (the authority domain, a document domain such as `collab`, the ledger domain, or an encrypted key-group domain) has its own fold and its own final cut.
 2. **Single-domain writes.** A fact writes topics of one domain; Chronolog refuses one whose parts touch topics of more than one domain (`CROSS_DOMAIN_WRITE`).
-3. **Read isolation.** A non-default domain reads only its own topics; an ambient read of another domain raises Chronolog's `FlowRuleViolationError`. Cross-domain reliance is explicit and pinned by digest inside the fact payload (for example `agreementDigest`, §4.3).
+3. **Read isolation.** A non-default domain reads only its own topics; an ambient read of another domain raises Chronolog's `FlowRuleViolationError`. Cross-domain reliance is explicit and pinned by digest inside the fact payload (for example an agreement's digest, §4.3).
 
 ### 4.2 Authority
 
@@ -316,7 +316,7 @@ On a page log the ledger's authority is the binding's signed `LedgerProgramConfi
 
 1. **Pinned authority cut.** An intent names `authorityCutMs`, the authority domain's final cut it is authorized against; the kernel refuses it unless it equals the config's `authorityCutMs` (`auth:authority_cut_mismatch`). A signed agreement's `authorityCutMs` is checked the same way. A rebind raises the cut.
 2. **Keys prove themselves.** A signer's principal id is the hash of the ML-DSA-65 key the payload carries, so no key directory is read.
-3. **Revocations and scope caps** come from the config's `revokedPrincipals`, `revokedCaps` and `caps` ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)).
+3. **Revoked principals and roles** come from the config's `revokedPrincipals` and `caps`. Capabilities are revoked by transitions and recorded in the ledger's `grants` table ([Spec 03 §1.5](03-RESOURCES-AND-AUTHORITY.md)).
 4. **No retroactive change.** A rebind is a later fact. Chronolog never re-runs the final prefix, so a final fact keeps the outcome it had under the config it was folded with.
 
 Authority links (`FinalCutAuthorityLink` on a final cut, `CommittedAuthorityLink` on a provisional overlay, §2.2) appear only in evidence. The integrity check refuses a claim whose subject and coverage name a different `authorityCutMs` or `authorityRoot` (`AUTHORITY_CUT_MISMATCH`); `verifyCertifiedExport` refuses a final cut whose `authorityCutMs` is not its authority certificate's cut, and a subject whose `authorityRoot` differs from a recognized log's `pinnedAuthorityRoot` (`export:invalid_claim_bundle`). Nothing checks `authorityRoot` against the authority domain's state: that needs the shared authority model and domain declarations on the authority domain, both TODO(upstream) ([Spec 00 §5](00-CHRONOLOG-REFACTORS.md), [Spec 03](03-RESOURCES-AND-AUTHORITY.md)).
@@ -333,7 +333,7 @@ Page log L
  │     └── doc_v1 (documentDigest D1) ──[later edit]──► doc_v2 (D2)
  │
  └── domain "escrow"     (authored-order, the ledger and effects topics; final under the owners' anchors)
-       └── escrow E funded with a signed BilateralAgreementCore -> agreementDigest = A1
+       └── escrow E locked under a signed agreement statement -> digest = A1
            (binding documentDigest D1, documentRef, participants, terms, target log/domain)
            the ledger topic state is unchanged by collab edits
 ```
@@ -341,9 +341,9 @@ Page log L
 **Invariance rule:**
 
 1. A transition in the ledger domain never takes a live read dependency on a `collab` topic.
-2. To bind an economic transition to collaborative content without claiming prefix stability for a revisable document, the funding transition embeds `agreementDigest = SHA-256("chronolog-ledger/agreement/v1" || encodeLedgerCbor(BilateralAgreementCore))`, signed by the participants. It binds the immutable `documentDigest` / `documentRef` of `doc_v1`, the participants, the target `(logId, domainId)`, the asset, the terms and the authority cut (`authorityCutMs`).
+2. To bind an economic transition to collaborative content without claiming prefix stability for a revisable document, the locking transition names a signed statement (Spec 03 §2.1), the escrow agreement. It binds the immutable `documentDigest` of `doc_v1`, the participants, the target `(logId, domainId)`, the asset, the terms and the authority cut (`authorityCutMs`).
 3. Any later or late-arriving edit in `collab`, even one backdated before the escrow's funding, changes only `collab`'s fold.
-4. The ledger topic state and the escrow's check against `agreementDigest` stay bit-for-bit unchanged (`TS-05`).
+4. The ledger topic state and the escrow's check against the agreement stay bit-for-bit unchanged (`TS-05`).
 
 ---
 
@@ -396,7 +396,7 @@ A device fault never becomes a committed rejection; otherwise replicas with diff
      (e : Fact) (hTarget : targetDomain e = collab) :
      executionFrontier (applyFact L e) resources = executionFrontier L resources
    ```
-   *A write, a re-run of the provisional suffix or a late backdated edit in `collab` leaves the ledger domain's state and an escrow's `agreementDigest` binding unchanged.*
+   *A write, a re-run of the provisional suffix or a late backdated edit in `collab` leaves the ledger domain's state and an escrow's agreement binding unchanged.*
 
 3. **`checkpoint_continuation_equivalence`** *(not yet mechanized)*
    ```lean
@@ -427,7 +427,7 @@ Acceptance targets. The last column names the test that covers each today; a tar
 | **TS-01** | **Late-authored fact in an economic domain** | Anchor policy with `slackMs = 50`; fact `F` with `authorTime = 100`. (a) Signers list `F` in statements dated ≤ `150`: `F` is shown provisionally before the cut reaches it, is accepted, folds at its authored position and sees `effectiveTimeMs === 100n`. (b) `n − q + 1` signers first list it only after their statements dated ≥ `150`: `F` is refused with code `late`, never enters the final prefix, and its provisional effect is withdrawn as an ordinary rejection. | none |
 | **TS-02** | **Authored order** | Two transitions on one escrow, `F_later` (`authorTime = 500`) and `F_earlier` (`authorTime = 100`), received in either order: `F_earlier` folds first on every replica; equal times tie-break by `factId`. | partial: `examples/escrow-demo/escrow-demo.test.ts` (concurrent double spend converges on the earlier spend) |
 | **TS-03** | **Client clock manipulation bounded on economic expiry** | Escrow deadline `t = 1000`, `slackMs = 50`. A release signed at real time `1100` but backdated to `authorTime = 900`, first listed after the signers' statements dated ≥ `950`, is refused with code `late` and the escrow is not released. A release with honest `authorTime = 1050` folds and is rejected with `escrow:expired`. | partial: `examples/escrow-demo/escrow-demo.test.ts` (release at the deadline refused `escrow:expired`); the `late` half has none |
-| **TS-05** | **Mixed-domain document-digest invariance** | In one page log (`collab`, `escrow`), fund an escrow bound to a signed `BilateralAgreementCore` committing `doc_v1`. Inject a backdated offline edit into `collab` above its final cut. `collab`'s document changes; the ledger topic state and the escrow check are bit-for-bit unchanged. | partial: `examples/escrow-demo/escrow-demo.test.ts` via `runEscrowDemo` (a later, not backdated, edit leaves the ledger state unchanged) |
+| **TS-05** | **Mixed-domain document-digest invariance** | In one page log (`collab`, `ledger`), lock an escrow bound to a signed agreement statement committing `doc_v1`. Inject a backdated offline edit into `collab` above its final cut. `collab`'s document changes; the ledger topic state and the escrow check are bit-for-bit unchanged. | partial: `examples/escrow-demo/escrow-demo.test.ts` via `runEscrowDemo` (a later, not backdated, edit leaves the ledger state unchanged) |
 | **TS-07** | **Checkpoint cold boot** | Install a Chronolog checkpoint of the ledger domain at final cut `T`, then fold tail facts. (a) The new replica's final state equals the source's and full replay's. (b) A claim signed by a writer is refused (`CHECKPOINT_CLAIMER_UNTRUSTED`). (c) The new replica holds no history before `T`. | partial: `examples/escrow-demo/escrow-demo.test.ts` (`checkpoints`: (a) against the source, (b), (c)); comparison with full replay has none |
 | **TS-09** | **Lagging execution certificate** | A `CertifiedFrontier` with `inputFrontier` at `T_in` and `execution` at `T_exec < T_in` verifies when `executedInputFrontier` is at `T_exec` and `tipAncestry` links `T_exec` to `T_in`. It fails when `executedInputFrontier` is missing, its hash differs from `executionFrontier.inputFrontierHash`, or `tipAncestry` does not connect the two. `executionFrontierHash` is the same with or without local diagnostics. | none |
 | **TS-10** | **Receipt vs. anchor closure** | Every peer receives the facts while the signers publish nothing: stability stays `'provisional'` and writes still show at once. Let the signers move the cut to `finalThroughMs`, then inject a backdated edit `<= finalThroughMs`: it is refused with code `late` (`refusalOf`), and facts below the cut turn final. With finality `none`, nothing ever becomes final. | partial: `examples/escrow-demo/escrow-demo.test.ts` and `examples/committee-demo/committee-demo.test.ts` (provisional until enough signers anchor, then final); the `late` and `none` halves have none |
