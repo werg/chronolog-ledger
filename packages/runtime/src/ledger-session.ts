@@ -1,5 +1,6 @@
 /**
- * The ledger on a Chronolog page log: a thin layer over `LogSession`. Chronolog orders the facts,
+ * The ledger on a Chronolog page log: a thin layer over `LogSession`, whether this process holds the
+ * replica itself (`LedgerSession.open`) or an app's page does (`LedgerSession.on`, its application session). Chronolog orders the facts,
  * authenticates authors, folds, decides finality from anchors and checkpoints the log; the ledger
  * contributes one pinned program (the bundled transition kernel, `@chronolog-ledger/ledger-program`)
  * on its domain's `ledger` topic, and the closed `chronolog/effects` program on the same domain for
@@ -9,11 +10,10 @@
  * Writes apply provisionally at once (`submit` returns the provisional outcome); finality is opt-in
  * (`status`, `readFinal`, `finalRelease`). Replicas sync peer to peer (`reconcilePeerSessions`).
  */
-import { readFile } from 'node:fs/promises'
 import {
-  buildLogGenesis, createBuiltinRuntime, DEFAULT_RUNTIME_MANIFEST, domainUsesAt, encodeCheckpointBundle, LogSession, registryAt,
+  buildLogGenesis, createBuiltinRuntime, DEFAULT_RUNTIME_MANIFEST, domainLabel, domainPrivacyAt, domainUsesAt, encodeCheckpointBundle, LogSession, registryAt,
   signCheckpointClaim, sqliteProvider, STANDARD_USES,
-  type AuthorityAssertion, type DomainLogGenesis, type DomainOptions, type SettlementPolicy,
+  type AuthorityAssertion, type DomainLogGenesis, type DomainOptions, type LogApplicationSession, type SettlementPolicy,
 } from '@chronolog/peer-session'
 import { ContentAddressedStore, decodeCasNode, MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/kernel'
 import {
@@ -24,12 +24,12 @@ import {
   type GrantRecord, type IntentBody, type ObjectImport, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
-  consumptionSlot, genesisState, isGenesisState, LEDGER_PROGRAM_FORMAT, LedgerState, prollyTablesBackend, readConfig,
+  consumptionSlot, EMPTY_TABLES_ROOT, genesisState, isGenesisState, LEDGER_PROGRAM_FORMAT, LedgerState, prollyTablesBackend, readConfig,
   type EffectIntention,
   type LedgerGenesis, type LedgerProgramConfig, type LedgerStateJson, type TransitionPayload,
 } from '@chronolog-ledger/ledger-program'
-import { bundleLedgerReducer } from '../../ledger-program/src/bundle.js'
-import { CRL_INTERPRETER_REF, CRL_INTERPRETER_SHA256 } from './wasm-interpreter.js'
+import { loadLedgerContent } from './content.js'
+import { CRL_INTERPRETER_REF } from './wasm-interpreter.js'
 
 // Chronolog's peer API the ledger's callers use with a session, re-exported from the pinned build.
 export {
@@ -37,13 +37,8 @@ export {
   verifyCheckpointClaim, type AnchorStatement, type DomainLogGenesis, type DomainOptions, type LogCheckpointBundle, type SettlementPolicy,
 } from '@chronolog/peer-session'
 
-/**
- * The gas limit a ledger fact asks for. Chronolog caps a fact at its domain's `factFuel` whatever it
- * asks (`LEDGER_FACT_FUEL` here); CRL statement fuel (the binding's `maxFuel`) binds first.
- */
-export const LEDGER_GAS_LIMIT = 5_000_000
-/** The ledger domain's `factFuel`: room for the largest transition with its predicates in wasm. */
-export const LEDGER_FACT_FUEL = LEDGER_GAS_LIMIT
+/** The ledger domain's `factFuel`: room for the largest transition with its predicates in wasm. CRL statement fuel (the binding's `maxFuel`) binds first. */
+export const LEDGER_FACT_FUEL = 5_000_000
 
 type LogIdentity = ConstructorParameters<typeof LogSession>[0]['identity']
 const utf8 = (s: string) => new TextEncoder().encode(s)
@@ -57,22 +52,10 @@ export const LEDGER_BUILTINS: Readonly<Record<string, string>> = Object.freeze(O
     return [name, version]
   })))
 
-/** Content every replica's CAS must hold before it folds the ledger domain. */
+/** Content every replica's CAS must hold before it folds the ledger domain (`loadLedgerContent` in Node; a page ships both files). */
 export interface LedgerContent {
   readonly program: Uint8Array
   readonly interpreter: Uint8Array
-}
-
-let defaultContent: Promise<LedgerContent> | undefined
-/** The production reducer bundle and the pinned interpreter (Node: built and read from the tree). */
-export function loadLedgerContent(): Promise<LedgerContent> {
-  defaultContent ??= (async () => {
-    const interpreter = new Uint8Array(await readFile(new URL(
-      '../../../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)))
-    if (toHex(sha256(interpreter)) !== CRL_INTERPRETER_SHA256) throw new Error('CRL interpreter digest mismatch')
-    return { program: utf8(await bundleLedgerReducer()), interpreter }
-  })()
-  return defaultContent
 }
 
 export interface LedgerLogOptions {
@@ -96,6 +79,12 @@ export interface LedgerLogOptions {
 
 /** The ledger's domain when none is named. */
 export const LEDGER_DOMAIN = 'ledger'
+
+/**
+ * The ledger's topics as a page declares them in its `domain.mjs`: a domain of their own, bound by the
+ * ledger itself once the log exists (its genesis names the log, so the page cannot bind them).
+ */
+export const ledgerPageTopics = (domain = LEDGER_DOMAIN) => ({ ledger: { module: null, domain }, effects: { module: null, domain } })
 
 /** The registry name of the CRL interpreter, and the byte ABI it implements. */
 export const CRL_REGISTRY_NAME = 'crl'
@@ -133,6 +122,7 @@ export interface LedgerSessionOptions {
   readonly identity: LogIdentity
   readonly now?: () => number
   readonly domain?: string
+  /** Default: `loadLedgerContent()`, which only Node has. */
   readonly content?: LedgerContent
 }
 
@@ -161,7 +151,7 @@ export const intentMessage = (body: IntentBody) => sigPayload(body.logId, body.d
 
 export interface SubmitResult {
   readonly factId: string
-  /** `accepted` or the refusal code, provisionally: final once `status(factId)` is `final`. */
+  /** `accepted` or the refusal code, provisionally: final once `status(factId)` is `final`. `pending` while this replica lacks something the fact needs. */
   readonly outcome: string
   /** Chronolog's full refusal reason, when refused. */
   readonly detail?: string
@@ -169,10 +159,52 @@ export interface SubmitResult {
   readonly effects: readonly string[]
 }
 
+type Part = { readonly topic: string; readonly command: string; readonly input: unknown }
+type Write = { readonly commandId: string; readonly authorTimeMs?: number }
+/** The replica a ledger runs on, and the only two things its kinds do differently. */
+interface LedgerHost {
+  readonly session: LogSession
+  readonly genesis: DomainLogGenesis
+  readonly cas: ContentAddressedStore
+  /** The ledger topic's state if `part` were written now, or null when it would be refused. */
+  preview(part: Part, write: Write): Promise<unknown>
+  /** Author the parts as one fact and return its id once it is folded here, provisionally. */
+  write(parts: readonly [Part, ...Part[]], write: Write): Promise<string>
+}
+
+/** A replica this process holds itself; its peers get the fact when someone reconciles. */
+const hostless = (session: LogSession, genesis: DomainLogGenesis, cas: ContentAddressedStore, domain: string): LedgerHost => ({
+  session, genesis, cas,
+  async preview(part, write) {
+    const { outcomes, topicStates } = await session.simulateCommand({ domain, parts: [part], ...write } as never)
+    return outcomes[0]?.status === 'accepted' ? topicStates[part.topic] : null
+  },
+  async write([first, ...more], write) {
+    return (await session.authorCommand({ domain, ...first, ...write, ...(more.length ? { more } : {}) })).factId
+  },
+})
+
+/** An app's session: its outbox keeps the write on the device and syncs it with the page's log service and peers. */
+const onPage = (app: LogApplicationSession): LedgerHost => ({
+  session: app.session, genesis: app.genesis, cas: app.cas,
+  async preview(part, { commandId, ...at }) {
+    const { outcomes, states } = await app.simulate({ updates: [part], operationId: commandId, ...at })
+    return outcomes[0]?.outcome === 'accepted' ? states[part.topic] : null
+  },
+  async write(parts, { commandId, ...at }) {
+    const operation = await app.submit({ updates: parts, operationId: commandId, ...at })
+    await operation.materialized()
+    return operation.id
+  },
+})
+
 export class LedgerSession {
-  private constructor(readonly session: LogSession, readonly domain: string, readonly content: LedgerContent,
-    readonly cas: ContentAddressedStore, readonly refs: { readonly program: string; readonly interpreter: string },
-    readonly genesis: DomainLogGenesis, private readonly author: string) {}
+  readonly session: LogSession
+  readonly cas: ContentAddressedStore
+  private constructor(private readonly host: LedgerHost, readonly domain: string, readonly refs: { readonly program: string; readonly interpreter: string }) {
+    this.session = host.session
+    this.cas = host.cas
+  }
 
   /**
    * Why this replica must not follow the ledger domain, or null. Chronolog itself refuses a domain
@@ -203,7 +235,7 @@ export class LedgerSession {
   private bindingRefusals(authority: NonNullable<LogSession['authority']>) {
     if (this.judged?.version === authority.version) return this.judged.refusals
     const refusals: { fromMs: number; refusal: string }[] = [], seen = new Set<string>()
-    const times = new Set([...authority.facts().values()].flatMap(f => f.authorTime ?? [])).add(authority.base?.throughMs ?? this.genesis.createdAtMs)
+    const times = new Set([...authority.facts().values()].flatMap(f => f.authorTime ?? [])).add(authority.base?.throughMs ?? this.host.genesis.createdAtMs)
     for (const fromMs of [...times].sort((a, b) => a - b)) {
       const binding = authority.bindings(fromMs).get('ledger')
       if (!binding || seen.has(binding.revision + binding.programHash)) continue
@@ -231,8 +263,14 @@ export class LedgerSession {
 
   /** Register the ledger's interpreter on a log not made by `createLedgerLog` (`ledgerRegistration`; needs `govern`). */
   async register(options: Parameters<typeof ledgerRegistration>[1] = {}) {
-    const result = await this.session.submitAuthority(ledgerRegistration(this.domain, { ref: this.refs.interpreter, ...options }))
-    if (!result.ok) throw new Error('registration refused: ' + result.code)
+    await this.act('registration', ledgerRegistration(this.domain, { ref: this.refs.interpreter, ...options }))
+  }
+
+  /** An authority act. Where the log has a service, that must hold what the act names first. */
+  private async act(what: string, assertions: readonly AuthorityAssertion[], content: readonly string[] = []) {
+    if (this.session.host && content.length) await this.session.publishContent(content.map(ref => ref.slice('cas:sha256-'.length)))
+    const result = await this.session.submitAuthority(assertions)
+    if (!result.ok) throw new Error(`${what} refused: ` + (result.reason ?? result.code))
   }
 
   /**
@@ -241,18 +279,22 @@ export class LedgerSession {
    * TODO(upstream: peer CAS fetch over the fact protocol; then fetch declared content from peers).
    */
   static async open(options: LedgerSessionOptions): Promise<LedgerSession> {
-    const content = options.content ?? await loadLedgerContent()
     const domain = options.domain ?? LEDGER_DOMAIN
     const cas = new ContentAddressedStore({ store: new MemoryBytesStore() })
     const sandbox = new QuickJsSandbox({ builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }) })
     const session = new LogSession({ logId: options.genesis.logId, genesis: options.genesis, identity: options.identity,
       domains: options.genesis.domains, modules: { cas, sandbox }, ...(options.now !== undefined ? { now: options.now } : {}) })
-    const program = await cas.put(content.program, [], 'public')
-    const interpreter = await cas.put(content.interpreter, [], 'public')
-    if ('cas:sha256-' + await cas.put(utf8(EFFECTS_PROGRAM_SOURCE), [], 'public') !== EFFECTS_PROGRAM_REF)
-      throw new Error('effects program ref mismatch')
-    return new LedgerSession(session, domain, content, cas,
-      { program: 'cas:sha256-' + program, interpreter: 'cas:sha256-' + interpreter }, options.genesis, options.identity.publicKeyHex)
+    return new LedgerSession(hostless(session, options.genesis, cas, domain), domain, await putContent(cas, options.content ?? await loadLedgerContent()))
+  }
+
+  /**
+   * The ledger of an app's page. The page's log reserves a domain for it (`ledgerPageTopics`); an
+   * owner then registers the interpreter and binds the ledger once (`register`, `bind`). Every
+   * device needs the content: it is what its replica checks the binding against.
+   */
+  static async on(app: LogApplicationSession, options: { readonly domain?: string; readonly content?: LedgerContent } = {}): Promise<LedgerSession> {
+    const content = options.content ?? await loadLedgerContent()
+    return new LedgerSession(onPage(app), options.domain ?? LEDGER_DOMAIN, await putContent(app.cas, content))
   }
 
   /**
@@ -268,10 +310,9 @@ export class LedgerSession {
   async bindModule(params: { domain: string; topic: string; source: string; exportName?: string; initialState?: unknown;
       config?: unknown; builtins?: Readonly<Record<string, string>> }): Promise<string> {
     const module = await this.putModule(params.source)
-    const result = await this.session.submitAuthority([{ relation: 'bind', domain: params.domain, topic: params.topic, module,
+    await this.act('bind', [{ relation: 'bind', domain: params.domain, topic: params.topic, module,
       exportName: params.exportName ?? 'default', imports: {}, builtins: params.builtins ?? {},
-      initialState: params.initialState ?? null, ...(params.config !== undefined ? { config: params.config } : {}) }] as never)
-    if (!result.ok) throw new Error('bind refused: ' + JSON.stringify(result).slice(0, 200))
+      initialState: params.initialState ?? null, ...(params.config !== undefined ? { config: params.config } : {}) }], [module])
     return module
   }
 
@@ -290,14 +331,13 @@ export class LedgerSession {
     if (!equalBytes(fromHex(config.logId), genesis.logId) || config.domainId !== genesis.domainId) throw new Error('ledger genesis does not match its config')
     const effects = { format: 'chronolog-effect-program/v1', source: { topic: 'ledger', query: 'intention' },
       capability: 'writer', destinations: [...(options.destinations ?? ['payouts'])].sort() }
-    const result = await this.session.submitAuthority([
+    await this.act('ledger bind', [
       { relation: 'bind', domain: this.domain, topic: 'ledger', module: this.refs.program, exportName: 'default', imports: {},
         builtins: LEDGER_BUILTINS, initialState: genesisState(genesis), config },
       { relation: 'bind', domain: this.domain, topic: 'effects', module: EFFECTS_PROGRAM_REF, exportName: 'effects', imports: {},
         builtins: LEDGER_BUILTINS, initialState: {}, config: effects },
       { relation: 'seal', action: 'bind', resource: 'effects' },
-    ] as never)
-    if (!result.ok) throw new Error('ledger bind refused: ' + JSON.stringify(result).slice(0, 200))
+    ], [this.refs.program, this.refs.interpreter, EFFECTS_PROGRAM_REF, EMPTY_TABLES_ROOT])
   }
 
   /**
@@ -308,29 +348,23 @@ export class LedgerSession {
    */
   async submit(transition: LedgerTransition, options: { commandId: string; authorTimeMs?: number; destination?: string }): Promise<SubmitResult> {
     this.requireRegistered()
-    const input = transitionPayload(transition)
-    const part = { topic: 'ledger', command: 'transition', input }
-    const sim = await this.session.simulateCommand({ domain: this.domain, parts: [part], commandId: options.commandId, gasLimit: LEDGER_GAS_LIMIT,
-      ...(options.authorTimeMs !== undefined ? { authorTimeMs: options.authorTimeMs } : {}) } as never)
-    const after = sim.topicStates.ledger as LedgerStateJson | null | undefined
-    const written = after && sim.outcomes[0]?.status === 'accepted' ? this.intentionsOf(transition, after, options.commandId) : []
-    const effects = written.map(e => e.id)
-    const more = written.map(e => ({ topic: 'effects', command: 'release', input: { command: 'release', arguments: {
-      effectId: e.id, payloadDigest: effectPayloadDigest(e.payload as never), destination: options.destination ?? 'payouts' } } }))
-    const res = await this.session.authorCommand({ domain: this.domain, topic: 'ledger', command: 'transition', input, gasLimit: LEDGER_GAS_LIMIT,
-      commandId: options.commandId, ...(options.authorTimeMs !== undefined ? { authorTimeMs: options.authorTimeMs } : {}),
-      ...(more.length ? { more } : {}) })
-    if (res.provisionalOutcomes.every(o => o.status === 'accepted')) return { factId: res.factId, outcome: 'accepted', effects }
-    // The refused part's reason (the others report ATOMIC_FACT_ROLLED_BACK)
-    const refused = res.provisionalOutcomes.find(o => o.status !== 'accepted' && o.reason !== 'ATOMIC_FACT_ROLLED_BACK') ?? res.provisionalOutcomes[0]
-    const reason = refused?.reason
-    return { factId: res.factId, outcome: refusalCode(reason), ...(reason !== undefined ? { detail: reason } : {}), effects: [] }
+    const part = { topic: 'ledger', command: 'transition', input: transitionPayload(transition) }
+    const write = { commandId: options.commandId, ...(options.authorTimeMs !== undefined ? { authorTimeMs: options.authorTimeMs } : {}) }
+    const after = await this.host.preview(part, write) as LedgerStateJson | null | undefined
+    const written = after ? this.intentionsOf(transition, after, options.commandId) : []
+    const factId = await this.host.write([part, ...written.map(e => ({ topic: 'effects', command: 'release', input: { command: 'release', arguments: {
+      effectId: e.id, payloadDigest: effectPayloadDigest(e.payload as never), destination: options.destination ?? 'payouts' } } }))], write)
+    const outcome = this.outcome(factId) ?? { outcome: 'pending' }
+    return { factId, ...outcome, effects: outcome.outcome === 'accepted' ? written.map(e => e.id) : [] }
   }
 
   /** The effect intentions `transition` wrote into `state`, read from this replica's CAS. */
   private intentionsOf(transition: LedgerTransition, state: LedgerStateJson, commandId: string): EffectIntention[] {
     const tables = this.tables(state)
-    const request = { logId: this.session.logId, topic: 'application', partition: 'public', author: this.author, commandId } as const
+    const privacy = domainPrivacyAt(this.session.authority!.latest().registers, this.domain, Number.MAX_SAFE_INTEGER)
+    const label = privacy ? domainLabel({ privacy }) : 'public'
+    const request = { logId: this.session.logId, topic: 'application', partition: label === 'public' ? label : `encrypted/${label}` as const,
+      author: this.session.identity.publicKeyHex, commandId } as const
     return transition.intent.body.consumedInputs.flatMap(r => tables.intentions.get(applicationEffectId(request, consumptionSlot(r))) ?? [])
   }
 
@@ -486,6 +520,14 @@ async function copyContent(from: ContentAddressedStore, to: ContentAddressedStor
 }
 const CONTENT_MAX_NODES = 1 << 20
 const CONTENT_MAX_BYTES = 256 << 20
+
+async function putContent(cas: ContentAddressedStore, content: LedgerContent) {
+  const program = await cas.put(content.program, [], 'public'), interpreter = await cas.put(content.interpreter, [], 'public')
+  if ('cas:sha256-' + await cas.put(utf8(EFFECTS_PROGRAM_SOURCE), [], 'public') !== EFFECTS_PROGRAM_REF) throw new Error('effects program ref mismatch')
+  // A binding's initial state names the empty tables tree
+  prollyTablesBackend(cas).empty()
+  return { program: 'cas:sha256-' + program, interpreter: 'cas:sha256-' + interpreter }
+}
 
 /** The program's refusal code from Chronolog's outcome reason (`<code>` or `<code>: <detail>`). */
 function refusalCode(reason: string | undefined): string {

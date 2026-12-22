@@ -6,6 +6,9 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "browser": {
+    "./src/content.ts": false
+  },
   "dependencies": {
     "@chronolog-ledger/core": "workspace:*",
     "@chronolog-ledger/crl-ref": "workspace:*",

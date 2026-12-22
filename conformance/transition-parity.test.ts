@@ -6,7 +6,7 @@ import { evalProgram } from '@chronolog-ledger/crl-ref'
 import {
   defaultTablesBackend, encodeCrlRequest, LedgerState, type LedgerStateJson, type LedgerTablesBackend,
 } from '@chronolog-ledger/ledger-program'
-import { createLedgerLog, LEDGER_FACT_FUEL, LEDGER_GAS_LIMIT, LedgerSession } from '@chronolog-ledger/runtime'
+import { createLedgerLog, LEDGER_FACT_FUEL, LedgerSession } from '@chronolog-ledger/runtime'
 import { createLogIdentity } from '@chronolog/peer-session'
 import { ContentAddressedStore, FuelMeter, MemoryBytesStore, WasmSandbox } from '@chronolog/peer-session/kernel'
 import { bundleLedgerReducer } from '../packages/ledger-program/src/bundle.js'
@@ -156,7 +156,7 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
           expect(entries(await ledger.read(), ledger.tables(await ledger.read()).backend), at).toEqual(entries(state.toJson(), defaultTablesBackend()))
           ran.accepted++
         } else {
-          const { outcomes: [o] } = await ledger.session.simulateCommand({ domain: ledger.domain, commandId: 'step-' + i, gasLimit: LEDGER_GAS_LIMIT, authorTimeMs,
+          const { outcomes: [o] } = await ledger.session.simulateCommand({ domain: ledger.domain, commandId: 'step-' + i, authorTimeMs,
             parts: [{ topic: 'ledger', command: 'transition', input: stepPayload(step) }] } as never)
           const [, refused, detail] = /^(.*?)(?:: (stage \d))?$/.exec(o?.reason ?? String(o?.status))!
           expect(at + ': ' + refusal(refused!, detail)).toBe(at + ': ' + code)

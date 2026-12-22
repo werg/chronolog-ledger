@@ -4,7 +4,7 @@ import { fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { capture, deposit, ESCROW_REF, freshOutput, hold, keySigner, pay, placeHold, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
 import { capability, owned, purchase } from '@chronolog-ledger/kit/testing'
 import { genesisState, type LedgerGenesis, type LedgerStateJson } from '@chronolog-ledger/ledger-program'
-import { createLedgerLog, LEDGER_BUILTINS, LEDGER_DOMAIN, LEDGER_GAS_LIMIT, LedgerSession, transitionPayload } from './ledger-session.js'
+import { createLedgerLog, LEDGER_BUILTINS, LEDGER_DOMAIN, LedgerSession, transitionPayload } from './ledger-session.js'
 import { applicationEffectId, isVerifiedEffectRelease } from '@chronolog/peer-session/effects'
 
 const SLACK = 1_000
@@ -104,7 +104,7 @@ describe('the ledger on a page log', () => {
       commandId: 'release-1' }, toHex(escrowed.objectId) + ':0')
     clock.t = 300
     const res = await a.session.authorCommand({ domain: LEDGER_DOMAIN, topic: 'ledger', command: 'transition', input, commandId: 'release-1',
-      authorTimeMs: 300, gasLimit: LEDGER_GAS_LIMIT,
+      authorTimeMs: 300,
       more: [{ topic: 'effects', command: 'release', input: { command: 'release', arguments: { effectId, payloadDigest: 'ab'.repeat(32), destination: 'payouts' } } }] })
     expect(res.provisionalOutcomes.map(o => o.reason ?? o.status)).toEqual(['ATOMIC_FACT_ROLLED_BACK', 'effect_payload_mismatch'])
     expect(await a.read()).toEqual(before)
