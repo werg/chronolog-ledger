@@ -4,7 +4,7 @@ import {
   array, bytes, certificateRefBytes, committeeConfigHash, decodeLedgerCbor, encodeIntentBody, encodeLedgerCbor, encodeSignedStatement,
   encodeVersionedObject, evaluateLocalAcceptancePolicy, executionAttestationPreimage, executionFrontierHash, exportId, exportPayloadDigest,
   inputFrontierHash, POLICY_COMMITTEE_ATTESTED, POLICY_FINAL_PREFIX, principalId, settlementCommitPreimage, sha256, sigPayload, statementDigest,
-  toCbor, toHex, txId, utf8, verifyCertifiedExport, verifyFinalCuts, verifyInputQC, verifySettlementQC,
+  toCbor, toHex, planId, txId, utf8, verifyCertifiedExport, verifyFinalCuts, verifyInputQC, verifySettlementQC,
   type AcceptancePolicy, type CertifiedExport, type ClaimBundle, type ClosedPolicyContext, type ClosedVerifiedClaim, type CommitteeConfig,
   type DependencySlot, type ExecutionFrontier, type FinalCutInput, type IntentBody, type LocalObservations, type OwnershipGuard, type SettlementQC,
   type VerifiedClaim, type VersionedObject,
@@ -35,14 +35,14 @@ function decided(s: Scenario) {
   expect(named(s, leanRows([s])[0]!)).toEqual(named(s, rows.map(asLean)))
   return rows
 }
-interface LeanTx { cbor: string; txId: string; sigPayload: string; requestKey: string | null; objectIds: string[]; versions: string[]; objects: string[] }
+interface LeanTx { cbor: string; txId: string; planId: string; sigPayload: string; requestKey: string | null; objectIds: string[]; versions: string[]; objects: string[] }
 /** The kernel's bytes and ids of a transition body, compared with Lean's. */
 function sameTx(body: IntentBody) {
   const cbor = encodeLedgerCbor(encodeIntentBody(body)), id = txId(body), outputs = materializeOutputs(body, id)
   const [lean] = oracle(['tx'], [cbor]) as [LeanTx]
-  expect({ cbor: toHex(cbor), txId: toHex(id), sigPayload: toHex(sigPayload(body.logId, body.domainId, id)), objectIds: outputs.map(o => toHex(o.objectId)),
+  expect({ cbor: toHex(cbor), txId: toHex(id), planId: toHex(planId(body)), sigPayload: toHex(sigPayload(body.logId, body.domainId, id)), objectIds: outputs.map(o => toHex(o.objectId)),
     versions: outputs.map(o => o.version.toString()), objects: outputs.map(o => toHex(encodeLedgerCbor(encodeVersionedObject(o)))) })
-    .toEqual({ cbor: lean.cbor, txId: lean.txId, sigPayload: lean.sigPayload, objectIds: lean.objectIds, versions: lean.versions, objects: lean.objects })
+    .toEqual({ cbor: lean.cbor, txId: lean.txId, planId: lean.planId, sigPayload: lean.sigPayload, objectIds: lean.objectIds, versions: lean.versions, objects: lean.objects })
   return { id, outputs }
 }
 
