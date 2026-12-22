@@ -47,10 +47,11 @@ const TLC_MODELS = [
 ]
 
 /** Theorems whose axioms are printed; each may use only these axioms. */
-const THEOREMS = ['state_conservation', 'units_conserved', 'good_run', 'unit_minted_once', 'accepted_once', 'consumed_once',
-  'transition_stays_home', 'refused_unchanged', 'signers_signed', 'owners_authorize', 'allocation_unique', 'effects_exact',
+const THEOREMS = ['state_conservation', 'units_conserved', 'run_conservation', 'good_run', 'unit_minted_once', 'accepted_once', 'consumed_once',
+  'transition_stays_home', 'refused_unchanged', 'signers_signed', 'owners_authorize', 'withdrawals_authorize', 'accounts_exact',
+  'balance_falls_by_leave', 'withdrawals_covered', 'withdrawals_within_limits', 'allocation_unique', 'effects_exact',
   'delegation_narrows', 'successor_unchanged', 'total_never_exceeded', 'period_never_exceeded', 'revocation_immediate',
-  'revoked_never_used', 'empty_sound', 'escrow_settles', 'step_cost_sound', 'fork_non_redemption', 'weighted_quorum_intersection']
+  'revoked_never_used', 'genesis_sound', 'escrow_settles', 'step_cost_sound', 'fork_non_redemption', 'weighted_quorum_intersection']
 const ALLOWED_AXIOMS = new Set(['propext', 'Classical.choice', 'Quot.sound'])
 
 /** The three-way vector suites (Lean oracle, TS kernel with reference and WASM CRL, reducer in Node and QuickJS). */

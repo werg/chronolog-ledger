@@ -45,8 +45,9 @@ def objectView (o : VersionedObject) : Val := fields [
     ("originLogId", .bytes o.originLogId)]),
   ("resources", .array (o.resources.map entryView)), ("version", .uint o.ref.version)]
 
+/-- A payment into an account looks like a fresh object. -/
 def identityView : ProposedIdentity → Val
-  | .fresh => variantVal "Fresh" unitVal
+  | .fresh | .account => variantVal "Fresh" unitVal
   | .successor i => variantVal "Successor" (.uint i)
 
 def outputView (o : VersionedObject) (p : ProposedObject) : Val := fields [

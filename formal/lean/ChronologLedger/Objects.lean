@@ -205,14 +205,18 @@ def VersionedObject.encode (o : VersionedObject) := fields [
   ("provenance", fields [("originLogId", .bytes o.originLogId), ("originDomainId", .text o.originDomainId),
     ("createdTxId", .bytes o.createdTxId)])]
 
+/-- What an output becomes: a new object, the next version of a consumed one, or value paid into its
+    owner's accounts, which leaves no object. -/
 inductive ProposedIdentity where
   | fresh
   | successor (inputIndex : Nat)
+  | account
   deriving DecidableEq
 
 def ProposedIdentity.encode : ProposedIdentity → CborVal
   | .fresh => fields [("kind", .text "fresh")]
   | .successor i => fields [("kind", .text "successor"), ("inputIndex", .uint i)]
+  | .account => fields [("kind", .text "account")]
 
 structure ProposedObject where
   identity : ProposedIdentity := .fresh
@@ -255,6 +259,7 @@ def PredicateTarget.encode (t : PredicateTarget) :=
 inductive NamedUse where
   | spend (inputIndex : Nat) (resourceId : ResourceId)
   | act (target : PredicateTarget) (amount : U256)
+  | withdraw (withdrawalIndex : Nat)
   deriving DecidableEq
 
 /-- One named use of a capability. The kernel never searches for one. -/
@@ -265,7 +270,24 @@ structure CapabilityUse where
 
 def CapabilityUse.encode (u : CapabilityUse) := fields [("capRef", u.capRef.encode), ("use", match u.use with
   | .spend i r => fields [("kind", .text "spend"), ("inputIndex", .uint i), ("resourceId", .bytes r)]
-  | .act t n => fields [("kind", .text "act"), ("target", t.encode), ("amount", amountBytes n.val)])]
+  | .act t n => fields [("kind", .text "act"), ("target", t.encode), ("amount", amountBytes n.val)]
+  | .withdraw i => fields [("kind", .text "withdraw"), ("withdrawalIndex", .uint i)])]
+
+/-- What names an account: a principal and a fungible resource. -/
+abbrev AccountKey := PrincipalId × ResourceId
+
+/-- Value taken out of an account. What is paid into one is an output (`ProposedIdentity.account`). -/
+structure Withdrawal where
+  principalId : PrincipalId
+  resourceId : ResourceId
+  amount : U256
+  deriving DecidableEq
+
+def Withdrawal.encode (w : Withdrawal) := fields [
+  ("principalId", .bytes w.principalId), ("resourceId", .bytes w.resourceId), ("amount", amountBytes w.amount.val)]
+def Withdrawal.account (w : Withdrawal) : AccountKey := (w.principalId, w.resourceId)
+/-- A withdrawal as an entry of the balance it goes into. -/
+def Withdrawal.entry (w : Withdrawal) : ResourceEntry := ⟨w.resourceId, .amount w.amount⟩
 
 structure ResourceDelta where
   entry : ResourceEntry
@@ -304,6 +326,8 @@ structure IntentBody where
   authorityCutMs : Nat
   requiredSigners : List PrincipalId
   consumedInputs : List ObjectRef
+  /-- Sorted by principal, then resource; one for each account. -/
+  withdrawals : List Withdrawal := []
   readOnlyRefs : List ReadOnlyRef := []
   capabilityUses : List CapabilityUse := []
   /-- Capabilities revoked, by object id, before anything is used. -/
@@ -321,6 +345,7 @@ structure IntentBody where
 def encodeIntentBody (b : IntentBody) := fields [
   ("logId", .bytes b.logId), ("domainId", .text b.domainId), ("authorityCutMs", .uint b.authorityCutMs),
   ("requiredSigners", byteStrings b.requiredSigners), ("consumedInputs", .array (b.consumedInputs.map (·.encode))),
+  ("withdrawals", .array (b.withdrawals.map (·.encode))),
   ("readOnlyRefs", .array (b.readOnlyRefs.map (·.encode))), ("capabilityUses", .array (b.capabilityUses.map (·.encode))),
   ("revocations", byteStrings b.revocations), ("programs", byteStrings b.programs), ("definitions", .array (b.definitions.map (·.encode))),
   ("proposedOutputs", .array (b.proposedOutputs.map (·.encode))),
@@ -504,6 +529,9 @@ def identity (v : CborVal) : Result ProposedIdentity := do
   | "successor" =>
     let [_, i] ← record ["kind", "inputIndex"] v | throw invalid
     return .successor (← u32 i)
+  | "account" =>
+    let _ ← record ["kind"] v
+    return .account
   | _ => throw invalid
 
 def proposedObject (v : CborVal) : Result ProposedObject := do
@@ -544,8 +572,15 @@ def capabilityUse (v : CborVal) : Result CapabilityUse := do
     | "act" =>
       let [_, t, n] ← record ["kind", "target", "amount"] u | throw invalid
       pure (NamedUse.act (← target t) (← amount n))
+    | "withdraw" =>
+      let [_, i] ← record ["kind", "withdrawalIndex"] u | throw invalid
+      pure (NamedUse.withdraw (← u32 i))
     | _ => throw invalid
   return ⟨← objectRef r, use⟩
+
+def withdrawal (v : CborVal) : Result Withdrawal := do
+  let [p, r, n] ← record ["principalId", "resourceId", "amount"] v | throw invalid
+  return ⟨← digest p, ← digest r, ← amount n⟩
 
 def descriptor (v : CborVal) : Result ResourceDescriptor := do
   let [r, k, l, dom, iss, salt, dec, pol, mx, pred, about] ← record ["resourceId", "kind", "originLogId", "originDomainId",
@@ -582,12 +617,12 @@ def bounds (v : CborVal) : Result DeclaredBounds := do
   return ⟨← u64 f, ← upTo 65535 o, ← u32 d, ← opt u64 a, ← opt u64 z⟩
 
 def intentBody (v : CborVal) : Result IntentBody := do
-  let [l, dom, cut, sig, ins, refs, uses, revs, progs, defs, outs, deltas, reds, bnd, cmd] ← record ["logId", "domainId",
-    "authorityCutMs", "requiredSigners", "consumedInputs", "readOnlyRefs", "capabilityUses", "revocations", "programs", "definitions",
+  let [l, dom, cut, sig, ins, takes, refs, uses, revs, progs, defs, outs, deltas, reds, bnd, cmd] ← record ["logId", "domainId",
+    "authorityCutMs", "requiredSigners", "consumedInputs", "withdrawals", "readOnlyRefs", "capabilityUses", "revocations", "programs", "definitions",
     "proposedOutputs", "resourceDeltas", "redeemersByTarget", "declaredBounds", "commandId"] v | throw invalid
   return {
     logId := ← digest l, domainId := ← text dom, authorityCutMs := ← u64 cut, requiredSigners := ← list digest sig,
-    consumedInputs := ← list objectRef ins, readOnlyRefs := ← list readOnlyRef refs, capabilityUses := ← list capabilityUse uses,
+    consumedInputs := ← list objectRef ins, withdrawals := ← list withdrawal takes, readOnlyRefs := ← list readOnlyRef refs, capabilityUses := ← list capabilityUse uses,
     revocations := ← list digest revs, programs := ← list canonical progs, definitions := ← list descriptor defs, proposedOutputs := ← list proposedObject outs,
     resourceDeltas := ← list delta deltas, redeemersByTarget := ← list redeemer reds, declaredBounds := ← bounds bnd,
     commandId := ← opt digest cmd }

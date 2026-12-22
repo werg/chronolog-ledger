@@ -5,8 +5,8 @@ import ChronologLedger.Accounting
 # What every accepted transition keeps, and what a history of them keeps
 
 For any predicate programs and any signature verifier. `Good` is the ledger's invariant: one live
-object per id, no unit held twice or unrecorded, every unit recorded once, and supply records that
-say what live objects hold. Every accepted transition keeps it (`good_next`), so it holds after any
+object per id, one row for each account, no unit held twice or unrecorded, every unit recorded once,
+and supply records that say what objects and accounts hold. Every accepted transition keeps it (`good_next`), so it holds after any
 run of them; `unit_minted_once` is what that says of a whole history.
 
 The one hypothesis on hashing is `NoFreshCollision`: the ids one transition derives for its own fresh
@@ -21,13 +21,13 @@ structure Stages (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a
   syntaxOk : syntaxStage c s tx = .ok a.prepared
   authenticOk : authenticate c tx a.prepared.id = .ok a.statements
   readOk : readStage c s tx.body a.prepared.outputs = .ok a.authorized
-  settleOk : settleStage c s tx.body a.authorized = .ok (a.balance, a.grants)
+  settleOk : settleStage c s tx.body a.authorized = .ok (a.balance, a.accounts, a.grants)
   redeemersOk : checkRedeemers (requiredPredicates tx.body a.authorized.loaded.inputs (knownTo s tx.body a.authorized.published))
     tx.body.redeemersByTarget = .ok ()
   runOk : runPredicates (checkedView c tx.body a.prepared a.statements a.authorized) (knownTo s tx.body a.authorized.published)
     ((requiredPredicates tx.body a.authorized.loaded.inputs (knownTo s tx.body a.authorized.published)).zip
       tx.body.redeemersByTarget) = (a.fuel, .ok a.effects)
-  nextIs : a.next = commit c s tx.body a.prepared a.authorized a.balance a.grants a.effects
+  nextIs : a.next = commit c s tx.body a.prepared a.authorized a.balance a.accounts a.grants a.effects
 
 theorem accepted_stages {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (h : transition c s tx = .accepted a) : Stages c s tx a := by
@@ -60,12 +60,12 @@ theorem refused_unchanged (c : BatchContext) (s : LedgerState) (tx : TransitionI
 theorem syntax_ok {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {p : Prepared}
     (h : syntaxStage c s tx = .ok p) :
     (tx.body.logId = s.logId ∧ tx.body.domainId = s.domainId) ∧ wellFormed tx ∧
-    materialize tx.body p.id = .ok p.outputs ∧ look s.receipts p.id = none := by
+    materialize tx.body p.id = .ok p.outputs ∧ look s.receipts p.id = none ∧ checkAccountShapes tx.body = .ok () := by
   simp only [syntaxStage, bind_ok, require_ok] at h
-  obtain ⟨_, _, _, _, id, _, _, home, _, _, _, _, _, formed, _, _, outputs, made, _, _, _, fresh, key, _, _, _, h⟩ := h
+  obtain ⟨_, _, _, _, id, _, _, home, _, _, _, _, _, formed, _, shapes, _, _, outputs, made, _, _, _, fresh, key, _, _, _, h⟩ := h
   simp only [Except.ok.injEq] at h
   subst h
-  exact ⟨home, formed, made, fresh⟩
+  exact ⟨home, formed, made, fresh, shapes⟩
 
 theorem live_mem {s : LedgerState} {r : ObjectRef} {o : VersionedObject} (h : readLive s r = .ok o) :
     o ∈ s.objects ∧ o.ref = r := by
@@ -120,22 +120,22 @@ theorem materialize_ok {b : IntentBody} {id : Digest32} {outputs : List Versione
   simp only [materialize, bind_ok] at h
   obtain ⟨refs, hrefs, h⟩ := h
   have len : refs.length = b.proposedOutputs.length := by simpa using collect_length hrefs
-  have one : ∀ p o, materializeOne b id refs p = .ok o → o.ref = p.1 ∧ o.resources = p.2.resources ∧
+  have one : ∀ named p o, materializeOne b id named p = .ok o → o.ref = p.1 ∧ o.resources = p.2.resources ∧
       o.ownership = p.2.ownership ∧ o.domainId = b.domainId ∧ o.originLogId = b.logId ∧ o.originDomainId = b.domainId ∧
       o.createdTxId = id := by
-    intro p o ho
+    intro named p o ho
     simp only [materializeOne, bind_ok, Except.ok.injEq] at ho
     obtain ⟨_, _, rfl⟩ := ho
     exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  have r1 := collect_map (·.ref) Prod.fst (fun p o e => (one p o e).1) h
-  have r2 := collect_map (·.resources) (·.2.resources) (fun p o e => (one p o e).2.1) h
-  have r3 := collect_map (·.ownership) (·.2.ownership) (fun p o e => (one p o e).2.2.1) h
+  have r1 := collect_map (·.ref) Prod.fst (fun p o e => (one _ p o e).1) h
+  have r2 := collect_map (·.resources) (·.2.resources) (fun p o e => (one _ p o e).2.1) h
+  have r3 := collect_map (·.ownership) (·.2.ownership) (fun p o e => (one _ p o e).2.2.1) h
   rw [List.map_fst_zip (by omega)] at r1
   refine ⟨r1 ▸ hrefs, r2.trans ?_, r3.trans ?_, fun o ho => ?_⟩
   · exact (List.map_map (f := Prod.snd) (g := ProposedObject.resources)).symm.trans (by rw [List.map_snd_zip (by omega)])
   · exact (List.map_map (f := Prod.snd) (g := ProposedObject.ownership)).symm.trans (by rw [List.map_snd_zip (by omega)])
   · obtain ⟨p, _, e⟩ := collect_mem h ho
-    exact (one p o e).2.2.2
+    exact (one _ p o e).2.2.2
 
 /-- The ids this transition derives for its fresh outputs differ. -/
 def NoFreshCollision (b : IntentBody) (id : Digest32) : Prop :=
@@ -144,13 +144,17 @@ def NoFreshCollision (b : IntentBody) (id : Digest32) : Prop :=
 /-- What an output reference is: a fresh id at version 0, or an input's id at its next version. -/
 theorem outputRef_ok {b : IntentBody} {id : Digest32} {p : ProposedObject} {j : Nat} {r : ObjectRef}
     (h : outputRef b id (p, j) = .ok r) :
-    (p.identity = .fresh ∧ r = ⟨freshObjectId id j, 0⟩) ∨
+    ((∀ i, p.identity ≠ .successor i) ∧ r = ⟨freshObjectId id j, 0⟩) ∨
     ∃ i q, p.identity = .successor i ∧ b.consumedInputs[i]? = some q ∧ r = ⟨q.objectId, q.version + 1⟩ ∧
       ∀ o ∈ b.proposedOutputs.take j, o.identity ≠ .successor i := by
   unfold outputRef at h
   split at h
-  · simp only [Except.ok.injEq] at h
-    exact .inl ⟨by assumption, h.symm⟩
+  · rename_i hp
+    simp only [Except.ok.injEq] at h
+    exact .inl ⟨fun i e => (by rw [e] at hp; cases hp), h.symm⟩
+  · rename_i hp
+    simp only [Except.ok.injEq] at h
+    exact .inl ⟨fun i e => (by rw [e] at hp; cases hp), h.symm⟩
   · rename_i i hi
     split at h
     · simp at h
@@ -213,8 +217,8 @@ theorem output_ids_nodup {s : LedgerState} {b : IntentBody} {id : Digest32} {out
 
 /-! ## Objects in and out -/
 
-/-- Everything live objects hold. -/
-def LedgerState.held (s : LedgerState) : List ResourceEntry := s.objects.flatMap (·.resources)
+/-- Everything live objects and accounts hold. -/
+def LedgerState.held (s : LedgerState) : List ResourceEntry := s.objects.flatMap (·.resources) ++ accountEntries s.accounts
 /-- The live objects a transition does not consume. -/
 def untouched (s : LedgerState) (b : IntentBody) : List VersionedObject :=
   s.objects.filter fun o => o.ref.objectId ∉ b.consumedInputs.map (·.objectId)
@@ -261,46 +265,91 @@ theorem inputs_perm {s : LedgerState} (unique : (s.objects.map (·.ref.objectId)
     refine ih.trans (((List.Perm.refl rest).append out).trans ?_)
     exact List.perm_middle
 
+private theorem kept_resources (q : ProposedObject → Bool) : ∀ {os : List VersionedObject} {ps : List ProposedObject},
+    os.map (·.resources) = ps.map (·.resources) →
+    (((os.zip ps).filter (q ·.2)).map Prod.fst).flatMap (·.resources) = (ps.filter q).flatMap (·.resources)
+  | [], [], _ => rfl
+  | [], _ :: _, h => by simp at h
+  | _ :: _, [], h => by simp at h
+  | o :: os, p :: ps, h => by
+    simp only [List.map_cons, List.cons.injEq] at h
+    have ih := kept_resources q h.2
+    by_cases hq : q p = true
+    · rw [List.zip_cons_cons, List.filter_cons_of_pos (by simpa using hq), List.filter_cons_of_pos hq]
+      simp only [List.map_cons, List.flatMap_cons, h.1, ih]
+    · rw [List.zip_cons_cons, List.filter_cons_of_neg (by simpa using hq), List.filter_cons_of_neg hq]
+      exact ih
+
+/-- The objects a transition makes are among its outputs, in order. -/
+theorem kept_sublist (b : IntentBody) (outputs : List VersionedObject) : (keptOutputs b outputs).Sublist outputs := by
+  refine (List.filter_sublist.map Prod.fst).trans ?_
+  generalize b.proposedOutputs = ps
+  induction outputs generalizing ps with
+  | nil => simp
+  | cons o os ih =>
+    cases ps with
+    | nil => simp
+    | cons p ps => exact (ih ps).cons_cons o
+
+/-- Every output but a payment is kept as an object. -/
+theorem kept_mem {b : IntentBody} {outputs : List VersionedObject} {x : ProposedObject × VersionedObject}
+    (h : x ∈ b.proposedOutputs.zip outputs) (object : x.1.isPayment = false) : x.2 ∈ keptOutputs b outputs := by
+  obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp h
+  obtain ⟨hp, ho⟩ := List.getElem?_zip_eq_some.mp hj
+  exact List.mem_map.mpr ⟨(x.2, x.1), List.mem_filter.mpr
+    ⟨List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨ho, hp⟩), by simp [object]⟩, rfl⟩
+
 /-- What holds of any accepted transition from a state with one live object per id. -/
 structure Moves (s : LedgerState) (tx : TransitionIntent) (a : Accepted) : Prop where
-  before : s.held.Perm (a.authorized.loaded.inputs.flatMap (·.resources) ++ (untouched s tx.body).flatMap (·.resources))
-  after : a.next.held = tx.body.proposedOutputs.flatMap (·.resources) ++ (untouched s tx.body).flatMap (·.resources)
+  before : (s.objects.flatMap (·.resources)).Perm
+    (a.authorized.loaded.inputs.flatMap (·.resources) ++ (untouched s tx.body).flatMap (·.resources))
+  after : a.next.objects.flatMap (·.resources) =
+    (tx.body.proposedOutputs.filter (!·.isPayment)).flatMap (·.resources) ++ (untouched s tx.body).flatMap (·.resources)
+  shapes : ∀ o ∈ tx.body.proposedOutputs, o.isPayment = true → paymentShape o
+  accounts : settleAccounts s.accounts tx.body = .ok a.next.accounts
   conserves : Conserves (s.ledgered (knownTo s tx.body a.authorized.published)) tx.body
-    (a.authorized.loaded.inputs.flatMap (·.resources)) (tx.body.proposedOutputs.flatMap (·.resources)) a.balance
+    (a.authorized.loaded.inputs.flatMap (·.resources) ++ tx.body.withdrawals.map (·.entry))
+    (tx.body.proposedOutputs.flatMap (·.resources)) a.balance
 
-theorem settle_ok {c : BatchContext} {s : LedgerState} {b : IntentBody} {a : Authorized} {z : Balance} {g : Grants}
-    (h : settleStage c s b a = .ok (z, g)) :
-    checkConservation (s.ledgered (knownTo s b a.published)) b a.loaded.inputs = .ok z := by
+theorem settle_ok {c : BatchContext} {s : LedgerState} {b : IntentBody} {a : Authorized} {z : Balance} {q : Accounts} {g : Grants}
+    (h : settleStage c s b a = .ok (z, q, g)) :
+    checkConservation (s.ledgered (knownTo s b a.published)) b a.loaded.inputs = .ok z ∧ settleAccounts s.accounts b = .ok q := by
   simp only [settleStage, bind_ok, Except.ok.injEq, Prod.mk.injEq] at h
-  obtain ⟨_, h, _, _, rfl, _⟩ := h
-  exact h
+  obtain ⟨_, h, _, h', _, _, rfl, rfl, _⟩ := h
+  exact ⟨h, h'⟩
 
 theorem accepted_moves {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (unique : (s.objects.map (·.ref.objectId)).Nodup) (h : transition c s tx = .accepted a) : Moves s tx a := by
   have st := accepted_stages h
-  obtain ⟨_, formed, made, _⟩ := syntax_ok st.syntaxOk
+  obtain ⟨_, formed, made, _, shapes⟩ := syntax_ok st.syntaxOk
   have reads := read_ok st.readOk
   have perm := inputs_perm unique (sortedIds_nodup formed.2.2.2.2.1) reads.inputs
-  refine ⟨?_, ?_, checkConservation_ok (settle_ok st.settleOk)⟩
+  refine ⟨?_, ?_, ?_, by rw [st.nextIs]; exact (settle_ok st.settleOk).2, checkConservation_ok (settle_ok st.settleOk).1⟩
   · have := perm.flatMap_right (·.resources)
     rwa [List.flatMap_append] at this
   · rw [st.nextIs]
-    simp only [LedgerState.held, commit, List.flatMap_append, untouched]
-    rw [List.flatMap_def, (materialize_ok made).2.1, ← List.flatMap_def]
+    simp only [commit, List.flatMap_append, untouched]
+    congr 1
+    exact kept_resources (!·.isPayment) (materialize_ok made).2.1
+  · simp only [checkAccountShapes, bind_ok, require_ok] at shapes
+    exact shapes.choose_spec.2
 
-/-- **Conservation of the state.** For every fungible resource, what live objects hold after an
-    accepted transition plus what it burned is what they held before plus what it minted. -/
+/-- **Conservation of the state.** For every fungible resource, what live objects and accounts hold
+    after an accepted transition plus what it burned is what they held before plus what it minted. -/
 theorem state_conservation {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
-    (unique : (s.objects.map (·.ref.objectId)).Nodup) (h : transition c s tx = .accepted a) (r : ResourceId) :
+    (unique : (s.objects.map (·.ref.objectId)).Nodup) (tidy : Tidy s.accounts) (h : transition c s tx = .accepted a)
+    (r : ResourceId) :
     amountOf r a.next.held + amountOf r (burnsOf tx.body.resourceDeltas) =
       amountOf r s.held + amountOf r (mintsOf tx.body.resourceDeltas) := by
   have m := accepted_moves unique h
   have eq := (m.conserves.amounts r).1
-  rw [m.after, amountOf_perm r m.before, amountOf_append, amountOf_append]
+  have moved := (settleAccounts_amount tidy m.accounts r).2
+  have split := (outputs_split m.shapes r).1
+  simp only [LedgerState.held, amountOf_append, m.after, amountOf_perm r m.before] at eq ⊢
   omega
 
 /-- **Units are conserved one to one.** The units live objects hold after, with those burned, are
-    exactly those held before, with those minted. -/
+    exactly those held before, with those minted; accounts hold none. -/
 theorem units_conserved {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (unique : (s.objects.map (·.ref.objectId)).Nodup) (h : transition c s tx = .accepted a) (r : ResourceId) :
     (unitsOf r a.next.held ++ unitsOf r (burnsOf tx.body.resourceDeltas)).Perm
@@ -308,8 +357,14 @@ theorem units_conserved {c : BatchContext} {s : LedgerState} {tx : TransitionInt
   have m := accepted_moves unique h
   have eq := (m.conserves.units r).1
   have before := unitsOf_perm r m.before
-  rw [m.after]
-  rw [unitsOf_append] at before ⊢
+  have none : unitsOf r (tx.body.withdrawals.map (·.entry)) = [] := by
+    simp only [unitsOf, List.flatMap_eq_nil_iff, List.mem_map]
+    rintro e ⟨w, _, rfl⟩
+    by_cases e : w.resourceId = r
+    · exact ite_eq_left e
+    · exact ite_eq_right e
+  simp only [LedgerState.held, unitsOf_append, accounts_no_units, List.append_nil, none, m.after] at eq before ⊢
+  rw [(outputs_split m.shapes r).2] at eq
   refine List.perm_iff_count.mpr fun u => ?_
   have e1 := eq.count_eq u
   have e2 := before.count_eq u
@@ -325,13 +380,17 @@ def LedgerState.supplyRecord (s : LedgerState) (r : ResourceId) : SupplyRecord :
 structure Good (s : LedgerState) : Prop where
   /-- One live object per id. -/
   ids : (s.objects.map (·.ref.objectId)).Nodup
+  /-- An object names each resource it holds once. -/
+  entries : ∀ o ∈ s.objects, (o.resources.map (·.resourceId)).Nodup
+  /-- One row for each account that holds something, and no other. -/
+  accounts : Tidy s.accounts
   /-- No unit is held twice. -/
   units : ∀ r, (unitsOf r s.held).Nodup
   /-- Every unit held was recorded when it was minted. -/
   recorded : ∀ r, ∀ u ∈ unitsOf r s.held, (r, u) ∈ s.units.map Prod.fst
   /-- No unit was recorded twice. -/
   once : (s.units.map Prod.fst).Nodup
-  /-- What circulates is what was minted and not burned, and is what live objects hold. -/
+  /-- What circulates is what was minted and not burned, and is what live objects and accounts hold. -/
   supply : ∀ r, (s.supplyRecord r).totalBurned + (s.supplyRecord r).circulating = (s.supplyRecord r).totalMinted ∧
     (s.supplyRecord r).circulating = quantityOf r s.held
   defined : ∀ r, (supplyOf s.supply r).isSome = true → ∃ d ∈ s.definitions, d.resourceId = r
@@ -401,15 +460,18 @@ theorem good_next {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {
   have unitsNext : a.next.units.map Prod.fst = a.balance.minted ++ s.units.map Prod.fst := by
     rw [st.nextIs]; simp [commit, List.map_map, Function.comp_def]
   have mints : a.balance.minted = unitKeys (mintsOf tx.body.resourceDeltas) := k.minted
-  refine ⟨?_, fun r => ?_, fun r u hu => ?_, ?_, fun r => ?_, fun r hr => ?_⟩
+  refine ⟨?_, fun o ho => ?_, (settleAccounts_amount good.accounts m.accounts (ByteArray.empty)).1, fun r => ?_, fun r u hu => ?_, ?_,
+    fun r => ?_, fun r hr => ?_⟩
   · -- ids: the outputs' among themselves, and against what stays
     rw [st.nextIs]
     simp only [commit, List.map_append]
-    refine List.nodup_append.mpr ⟨output_ids_nodup made reads.created live inputIds hash,
+    have kept := kept_sublist tx.body a.prepared.outputs
+    refine List.nodup_append.mpr ⟨(kept.map _).nodup (output_ids_nodup made reads.created live inputIds hash),
       (List.filter_sublist.map _).nodup good.ids, ?_⟩
     intro x hx y hy eq
     subst eq
     obtain ⟨o, ho, rfl⟩ := List.mem_map.mp hx
+    have ho := kept.subset ho
     obtain ⟨z, hz, e⟩ := List.mem_map.mp hy
     obtain ⟨hz, notInput⟩ := List.mem_filter.mp hz
     have refs := (materialize_ok made).1
@@ -424,6 +486,15 @@ theorem good_next {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {
     · refine absurd ?_ (of_decide_eq_true notInput)
       rw [e, er]
       exact List.mem_map.mpr ⟨q, List.mem_of_getElem? hq, rfl⟩
+  · rw [st.nextIs] at ho
+    simp only [commit, List.mem_append] at ho
+    rcases ho with new | old
+    · have mem := List.mem_map_of_mem (f := (·.resources)) ((kept_sublist _ _).subset new)
+      rw [(materialize_ok made).2.1] at mem
+      obtain ⟨q, hq, e⟩ := List.mem_map.mp mem
+      rw [← e]
+      exact k.entries q hq
+    · exact good.entries o (List.mem_filter.mp old).1
   · -- units: what is created, burned and left is what was held and minted
     have all : (unitsOf r s.held ++ unitsOf r (mintsOf tx.body.resourceDeltas)).Nodup := by
       refine List.nodup_append.mpr ⟨good.units r, (List.nodup_append.mp (k.units r).2).2.1, ?_⟩
@@ -443,7 +514,7 @@ theorem good_next {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {
     subst eq
     exact k.unrecorded x hx hy
   · -- supply: the record moves by what was minted and burned, and so does what is held
-    have eqAmount := state_conservation good.ids h r
+    have eqAmount := state_conservation good.ids good.accounts h r
     have eqUnits := (units_conserved good.ids h r).length_eq
     simp only [List.length_append] at eqUnits
     have moved : quantityOf r a.next.held + quantityOf r (burnsOf tx.body.resourceDeltas) =
@@ -522,6 +593,19 @@ theorem good_run {s t : LedgerState} {txs : List Step} (run : Run s txs t) (good
   | nil => exact good
   | step accepted hash _ ih => exact ih (good_next good accepted hash)
 
+/-- **Conservation over a history.** For every fungible resource, what objects and accounts hold after
+    a run, plus everything it burned, is what they held before it plus everything it minted. -/
+theorem run_conservation {s t : LedgerState} {txs : List Step} (run : Run s txs t) (good : Good s) (r : ResourceId) :
+    amountOf r t.held + amountOf r (txs.flatMap fun x => burnsOf x.tx.body.resourceDeltas) =
+      amountOf r s.held + amountOf r (txs.flatMap fun x => mintsOf x.tx.body.resourceDeltas) := by
+  induction run with
+  | nil => simp [amountOf]
+  | step accepted hash _ ih =>
+    have one := state_conservation good.ids good.accounts accepted r
+    have more := ih (good_next good accepted hash)
+    simp only [List.flatMap_cons, amountOf_append]
+    omega
+
 /-- Every unit a run mints, oldest transition first. -/
 def mintedIn (txs : List Step) : List (ResourceId × Digest32) :=
   txs.flatMap fun x => unitKeys (mintsOf x.tx.body.resourceDeltas)
@@ -555,7 +639,7 @@ theorem receipts_kept {s t : LedgerState} {txs : List Step} (run : Run s txs t) 
   | nil => simp
   | @step c s t tx a rest accepted _ _ ih =>
     have st := accepted_stages accepted
-    have unseen := (syntax_ok st.syntaxOk).2.2.2
+    have unseen := (syntax_ok st.syntaxOk).2.2.2.1
     intro x hx
     rcases List.mem_cons.mp hx with rfl | hx
     · intro e

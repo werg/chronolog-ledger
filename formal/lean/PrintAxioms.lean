@@ -3,6 +3,7 @@ import ChronologLedger
 open ChronologLedger
 #print axioms state_conservation
 #print axioms units_conserved
+#print axioms run_conservation
 #print axioms good_run
 #print axioms unit_minted_once
 #print axioms accepted_once
@@ -11,6 +12,11 @@ open ChronologLedger
 #print axioms refused_unchanged
 #print axioms signers_signed
 #print axioms owners_authorize
+#print axioms withdrawals_authorize
+#print axioms accounts_exact
+#print axioms balance_falls_by_leave
+#print axioms withdrawals_covered
+#print axioms withdrawals_within_limits
 #print axioms allocation_unique
 #print axioms effects_exact
 #print axioms delegation_narrows
@@ -19,7 +25,7 @@ open ChronologLedger
 #print axioms period_never_exceeded
 #print axioms revocation_immediate
 #print axioms revoked_never_used
-#print axioms empty_sound
+#print axioms genesis_sound
 #print axioms escrow_settles
 #print axioms step_cost_sound
 #print axioms fork_non_redemption

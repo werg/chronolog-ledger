@@ -116,6 +116,16 @@ theorem mem_unitKeys {es : List ResourceEntry} {r : ResourceId} {u : Digest32} :
   · rintro ⟨e, he, h, hu⟩
     exact ⟨e, he, u, hu, h, rfl⟩
 
+theorem takeOuts_ok {l : Ledgered} : ∀ {ws : List Withdrawal} {side next : List ResourceEntry},
+    steps (takeOut l) side ws = .ok next → next = side ++ ws.map (·.entry) ∧ (Sound side → Sound next)
+  | [], side, next, h => by simp only [steps, Except.ok.injEq] at h; subst h; simp
+  | w :: ws, side, next, h => by
+    simp only [steps, bind_ok, takeOut] at h
+    obtain ⟨m, ⟨_, _, hm⟩, rest⟩ := h
+    obtain ⟨rfl, s1⟩ := addSide_ok hm
+    obtain ⟨rfl, s2⟩ := takeOuts_ok rest
+    exact ⟨by simp, fun s => s2 (s1 s)⟩
+
 theorem supplyOf_put (records : List SupplyRecord) (s : SupplyRecord) (r : ResourceId) :
     supplyOf (putSupply records s) r = if s.resourceId = r then some s else supplyOf records r := by
   induction records with
@@ -282,6 +292,31 @@ theorem balanced_all {left right : List ResourceEntry} (h : Balanced left right)
     have nr : ∀ e ∈ right, e.resourceId ≠ r := fun e he => none e (List.mem_append_right _ he)
     simp [absent_amount r nl, absent_amount r nr, absent_units r nl, absent_units r nr]
 
+/-- An object's entries name each resource once. -/
+theorem checkEntries_nodup {defs : Definitions} {es : List ResourceEntry} (h : checkEntries defs es = .ok ()) :
+    (es.map (·.resourceId)).Nodup := by
+  have chain : ∀ (p : Option ResourceEntry) (es : List ResourceEntry),
+      (∀ x ∈ (p :: es.map some).zip es, checkEntry defs x.1 x.2 = .ok ()) →
+      (∀ q ∈ p, ∀ e ∈ es.head?, bytesLT q.resourceId e.resourceId = true) ∧ sortedIds (es.map (·.resourceId)) := by
+    intro p es
+    induction es generalizing p with
+    | nil => intro _; exact ⟨by simp, rfl⟩
+    | cons e es ih =>
+      intro all
+      have one := all (p, e) (by simp)
+      simp only [checkEntry, bind_ok, require_ok] at one
+      obtain ⟨_, _, _, lt, _⟩ := one
+      obtain ⟨next, sorted⟩ := ih (some e) fun x hx => all x (by
+        rw [List.map_cons, List.zip_cons_cons]; exact List.mem_cons_of_mem _ hx)
+      refine ⟨fun q hq x hx => by simp only [List.head?_cons, Option.mem_def, Option.some.injEq] at hx; exact hx ▸ lt q hq, ?_⟩
+      cases es with
+      | nil => simp [sortedIds, strictlySorted]
+      | cons f fs =>
+        have := next e rfl f (by simp)
+        simp only [sortedIds, List.map_cons, strictlySorted, List.zip_cons_cons, List.tail_cons, List.all_cons, this, Bool.true_and] at sorted ⊢
+        exact sorted
+  exact sortedIds_nodup (chain none es (each_ok.mp h)).2
+
 /-- What an accepted stage 4 says of what came in, what went out and the supply. -/
 structure Conserves (l : Ledgered) (b : IntentBody) (consumed created : List ResourceEntry) (z : Balance) : Prop where
   /-- Fungible: consumed plus minted is created plus burned, and nothing wrapped around. -/
@@ -305,6 +340,8 @@ structure Conserves (l : Ledgered) (b : IntentBody) (consumed created : List Res
   unchanged : ∀ r, supplyOf z.supply r = none →
     quantityOf r (mintsOf b.resourceDeltas) = 0 ∧ quantityOf r (burnsOf b.resourceDeltas) = 0 ∧
     ∀ d ∈ b.definitions, d.resourceId ≠ r
+  /-- Each output names a resource once. -/
+  entries : ∀ o ∈ b.proposedOutputs, (o.resources.map (·.resourceId)).Nodup
   written : ∀ r, (supplyOf z.supply r).isSome = true →
     (∃ d ∈ b.definitions, d.resourceId = r) ∨ (l.definitions r).isSome = true
 
@@ -338,17 +375,20 @@ private theorem quantity_absent {r : ResourceId} {es : List ResourceEntry} (h : 
 
 theorem checkConservation_ok {l : Ledgered} {b : IntentBody} {inputs : List VersionedObject} {z : Balance}
     (h : checkConservation l b inputs = .ok z) :
-    Conserves l b (inputs.flatMap (·.resources)) (b.proposedOutputs.flatMap (·.resources)) z := by
+    Conserves l b (inputs.flatMap (·.resources) ++ b.withdrawals.map (·.entry)) (b.proposedOutputs.flatMap (·.resources)) z := by
   simp only [checkConservation, bind_ok, require_ok, pure_ok, Except.ok.injEq] at h
-  obtain ⟨_, _, _, _, left, hl, right, hr, a, ha, supply, hs, _, balanced, rfl⟩ := h
+  obtain ⟨_, _, _, checked, consumed, hl, left, hw, right, hr, a, ha, supply, hs, _, balanced, rfl⟩ := h
   obtain ⟨rfl, sl⟩ := addSides_ok hl
+  obtain ⟨rfl, sw⟩ := takeOuts_ok hw
   obtain ⟨rfl, _⟩ := addSides_ok hr
   obtain ⟨moved, soundLeft, _⟩ := applyDeltas_ok ha
-  have sound := soundLeft (sl sound_nil)
+  have sound := soundLeft (sw (sl sound_nil))
   have hleft := moved.left
   have hright := moved.right
   simp only [List.nil_append] at hleft hright
-  refine ⟨fun r => ?_, fun r => ?_, by simpa using moved.minted, ?_, fun r s hsr => ?_, fun r hnone => ?_, fun r hsome => ?_⟩
+  generalize inputs.flatMap (·.resources) ++ b.withdrawals.map (·.entry) = consumed at hleft ⊢
+  refine ⟨fun r => ?_, fun r => ?_, by simpa using moved.minted, ?_, fun r s hsr => ?_, fun r hnone => ?_,
+    fun o ho => checkEntries_nodup (each_ok.mp checked o ho), fun r hsome => ?_⟩
   · have eq := (balanced_all balanced r).1
     have small := (sound r).1
     rw [hleft, amountOf_append] at small

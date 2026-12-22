@@ -1,5 +1,5 @@
 import ChronologLedger.View
-import ChronologLedger.Conservation
+import ChronologLedger.Accounts
 import ChronologLedger.Effects
 
 /-!
@@ -36,11 +36,12 @@ structure ExportMarker where
   sourceLogId : Digest32
   sourceDomainId : String
 
-/-- The ledger's eleven tables. -/
+/-- The ledger's twelve tables. -/
 structure LedgerState where
   logId : Digest32
   domainId : String
   objects : List VersionedObject := []
+  accounts : Accounts := []
   consumed : List (ObjectRef × ConsumedMarker) := []
   definitions : List ResourceDescriptor := []
   supply : List SupplyRecord := []
@@ -99,7 +100,7 @@ def IntentBody.exportIds (b : IntentBody) : List Digest32 := b.readOnlyRefs.filt
 /-- The reference output `j` gets: a fresh id, or its input's next version. -/
 def outputRef (b : IntentBody) (id : Digest32) (p : ProposedObject × Nat) : Result ObjectRef := do
   match p.1.identity with
-  | .fresh => .ok ⟨freshObjectId id p.2, 0⟩
+  | .fresh | .account => .ok ⟨freshObjectId id p.2, 0⟩
   | .successor i =>
     match b.consumedInputs[i]? with
     | none => .error "intent:malformed_inputs"
@@ -108,8 +109,9 @@ def outputRef (b : IntentBody) (id : Digest32) (p : ProposedObject × Nat) : Res
       require (r.version + 1 < 2^64) "object:version_overflow"
       .ok ⟨r.objectId, r.version + 1⟩
 
-/-- Replace each `{kind: outputOrdinal, index}` in a datum by the reference of that output. -/
-def resolveDatum (refs : List ObjectRef) : Nat → CborVal → Result CborVal
+/-- Replace each `{kind: outputOrdinal, index}` in a datum by the reference of that output. A payment
+    into an account leaves no object to refer to. -/
+def resolveDatum (refs : List (Option ObjectRef)) : Nat → CborVal → Result CborVal
   | 0, _ => .error "intent:malformed_inputs"
   | d+1, v =>
     match v with
@@ -119,15 +121,15 @@ def resolveDatum (refs : List ObjectRef) : Nat → CborVal → Result CborVal
       | some (.text "outputOrdinal") =>
         match v.field? "index" with
         | some (.uint i) => match refs[i]? with
-          | some r => if kvs.length = 2 then .ok (fields [("kind", .text "existing"), ("objectRef", r.encode)])
+          | some (some r) => if kvs.length = 2 then .ok (fields [("kind", .text "existing"), ("objectRef", r.encode)])
               else .error "intent:malformed_inputs"
-          | none => .error "intent:malformed_inputs"
+          | _ => .error "intent:malformed_inputs"
         | _ => .error "intent:malformed_inputs"
       | _ => (collect (fun (p : CborVal × CborVal) => do
           return (← resolveDatum refs d p.1, ← resolveDatum refs d p.2)) kvs).map .map
     | other => .ok other
 
-def materializeOne (b : IntentBody) (id : Digest32) (refs : List ObjectRef) (p : ObjectRef × ProposedObject) :
+def materializeOne (b : IntentBody) (id : Digest32) (refs : List (Option ObjectRef)) (p : ObjectRef × ProposedObject) :
     Result VersionedObject := do
   let datum ← recode "intent:malformed_inputs" (do
     encodeLedgerCbor (← resolveDatum refs 34 (← decodeLedgerCbor p.2.datum)))
@@ -135,12 +137,14 @@ def materializeOne (b : IntentBody) (id : Digest32) (refs : List ObjectRef) (p :
     ref := p.1, domainId := b.domainId, ownership := p.2.ownership, resources := p.2.resources, datum,
     capability := p.2.capability, originLogId := b.logId, originDomainId := b.domainId, createdTxId := id }
 
+/-- The outputs as objects. A payment is shown to predicates like a fresh object, but none is kept of it. -/
 def materialize (b : IntentBody) (id : Digest32) : Result (List VersionedObject) := do
   let refs ← collect (outputRef b id) b.proposedOutputs.zipIdx
-  collect (materializeOne b id refs) (refs.zip b.proposedOutputs)
+  let named := (refs.zip b.proposedOutputs).map fun (r, o) => if o.isPayment then none else some r
+  collect (materializeOne b id named) (refs.zip b.proposedOutputs)
 
 def withinBounds (c : BatchContext) (b : IntentBody) : Prop :=
-  b.consumedInputs.length ≤ maxInputs ∧ b.readOnlyRefs.length ≤ maxRefs ∧ b.resourceDeltas.length ≤ maxDeltas ∧
+  b.consumedInputs.length ≤ maxInputs ∧ b.withdrawals.length ≤ maxWithdrawals ∧ b.readOnlyRefs.length ≤ maxRefs ∧ b.resourceDeltas.length ≤ maxDeltas ∧
   b.proposedOutputs.length ≤ min maxOutputs b.declaredBounds.maxOutputs ∧ b.requiredSigners.length ≤ maxSigners ∧
   b.exportIds.length ≤ maxExports ∧ b.statementDigests.length ≤ maxStatements ∧ b.capabilityUses.length ≤ maxUses ∧ b.revocations.length ≤ maxRevocations ∧
   b.definitions.length ≤ maxDefinitions ∧ b.programs.length ≤ maxPrograms ∧
@@ -182,6 +186,7 @@ def syntaxStage (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : R
     ∀ t ∈ b.declaredBounds.validUntilMs, c.effectiveTimeMs ≤ t) "bounds:invalid_window"
   require (withinBounds c b) "bounds:exceeded"
   require (wellFormed tx) "intent:malformed_inputs"
+  checkAccountShapes b
   each (checkOutputShape b) b.proposedOutputs
   let outputs ← materialize b id
   require (∀ o ∈ outputs, o.datum.size ≤ min b.declaredBounds.maxDatumBytes maxDatumBytes) "bounds:exceeded"
@@ -309,14 +314,15 @@ def readStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (outputs : L
   let authority ← authorize b c.effectiveTimeMs s.grants loaded
   .ok ⟨loaded, refs.exports, published, authority⟩
 
-/-! ## Stage 4: conservation and capability outputs -/
+/-! ## Stage 4: conservation, accounts and capability outputs -/
 
 def LedgerState.ledgered (s : LedgerState) (k : Known) : Ledgered := ⟨k.definition, s.supply, s.units.map Prod.fst⟩
 
-def settleStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (a : Authorized) : Result (Balance × Grants) := do
+def settleStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (a : Authorized) : Result (Balance × Accounts × Grants) := do
   let balance ← checkConservation (s.ledgered (knownTo s b a.published)) b a.loaded.inputs
+  let accounts ← settleAccounts s.accounts b
   let grants ← checkCapabilityOutputs b c.effectiveTimeMs a.loaded a.authority.grants
-  .ok (balance, grants)
+  .ok (balance, accounts, grants)
 
 /-! ## Stage 5: predicates -/
 
@@ -343,15 +349,21 @@ def consumptionSlot (r : ObjectRef) : String := Prolly.lowerHex r.objectId ++ ":
 
 private def hexText (b : ByteArray) : CborVal := .text (Prolly.lowerHex b)
 
-def paidView (o : VersionedObject) : CborVal := fields [
-  ("objectId", hexText o.ref.objectId), ("version", .text (toString o.ref.version)),
+/-- One settled output, as its proposal made it: a payment into an account left no object. -/
+def paidView (x : VersionedObject × ProposedObject) : CborVal :=
+  let o := x.1
+  fields [
+  ("objectId", if x.2.isPayment then .text "" else hexText o.ref.objectId),
+  ("version", .text (if x.2.isPayment then "" else toString o.ref.version)),
   ("owner", match o.ownership with | .ownedByPrincipal p => hexText p | _ => .text ""),
   ("resources", .array (o.resources.map fun r => fields [("resourceId", hexText r.resourceId),
     ("quantity", .text (toString r.quantity)), ("units", .array (r.unitIds.map hexText))]))]
 
-/-- The outputs that settle input `i`. -/
+/-- The outputs that settle input `i`, each with its proposal. -/
+def allocatedPairs (b : IntentBody) (outputs : List VersionedObject) (i : Nat) : List (VersionedObject × ProposedObject) :=
+  (outputs.zip b.proposedOutputs).filter (·.2.allocatedTo = some i)
 def allocatedOutputs (b : IntentBody) (outputs : List VersionedObject) (i : Nat) : List VersionedObject :=
-  ((outputs.zip b.proposedOutputs).filter (·.2.allocatedTo = some i)).map Prod.fst
+  (allocatedPairs b outputs i).map Prod.fst
 
 /-- What a guarded consumption did, from the accepted transition itself. -/
 def consumption (t : CheckedTx) (o : VersionedObject) (i : Nat) (predicate : Digest32) (redeemer : ByteArray) : EffectIntent where
@@ -359,7 +371,7 @@ def consumption (t : CheckedTx) (o : VersionedObject) (i : Nat) (predicate : Dig
   topic := consumedTopic
   payload := fields [("txId", hexText t.txId), ("objectId", hexText o.ref.objectId), ("version", .text (toString o.ref.version)),
     ("predicate", hexText predicate), ("datum", hexText o.datum), ("redeemer", hexText redeemer),
-    ("outputs", .array ((allocatedOutputs t.body t.loaded.outputs i).map paidView))]
+    ("outputs", .array ((allocatedPairs t.body t.loaded.outputs i).map paidView))]
 
 /-- The effect one satisfied predicate leaves: a consumption for an input, nothing otherwise. -/
 def effectOf (t : CheckedTx) (target : PredicateTarget) (predicate : Digest32) (redeemer : ByteArray) : List EffectIntent :=
@@ -396,11 +408,16 @@ def runPredicates (t : CheckedTx) (k : Known) : List ((PredicateTarget × Digest
 def receiptFor (id : Digest32) : Receipt :=
   ⟨id, match encodeLedgerCbor (.array [.text "accepted", .bytes id]) with | .ok b => sha256 b | .error _ => ByteArray.empty⟩
 
+/-- The outputs that are objects: all but the payments into accounts. -/
+def keptOutputs (b : IntentBody) (outputs : List VersionedObject) : List VersionedObject :=
+  ((outputs.zip b.proposedOutputs).filter (!·.2.isPayment)).map Prod.fst
+
 def commit (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (a : Authorized) (balance : Balance)
-    (grants : Grants) (effects : List EffectIntent) : LedgerState where
+    (accounts : Accounts) (grants : Grants) (effects : List EffectIntent) : LedgerState where
   logId := s.logId
   domainId := s.domainId
-  objects := p.outputs ++ s.objects.filter fun o => o.ref.objectId ∉ b.consumedInputs.map (·.objectId)
+  objects := keptOutputs b p.outputs ++ s.objects.filter fun o => o.ref.objectId ∉ b.consumedInputs.map (·.objectId)
+  accounts := accounts
   consumed := b.consumedInputs.map (·, ⟨p.id, c.factId, c.effectiveTimeMs⟩) ++ s.consumed
   definitions := b.definitions ++ s.definitions
   supply := balance.supply ++ s.supply.filter fun x => x.resourceId ∉ balance.supply.map (·.resourceId)
@@ -426,6 +443,7 @@ structure Accepted where
   statements : List (Digest32 × StatementCore)
   authorized : Authorized
   balance : Balance
+  accounts : Accounts
   grants : Grants
   effects : List EffectIntent
 
@@ -448,14 +466,14 @@ def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Ou
       | .error e => .rejected e 3 0
       | .ok a => match settleStage c s b a with
         | .error e => .rejected e 4 0
-        | .ok (balance, grants) =>
+        | .ok (balance, accounts, grants) =>
           let k := knownTo s b a.published
           let required := requiredPredicates b a.loaded.inputs k
           match checkRedeemers required b.redeemersByTarget with
           | .error e => .rejected e 5 0
           | .ok () => match runPredicates (checkedView c b p statements a) k (required.zip b.redeemersByTarget) with
             | (n, .error e) => .rejected e 5 n
-            | (n, .ok effects) => .accepted ⟨commit c s b p a balance grants effects, n, p, statements, a, balance, grants, effects⟩
+            | (n, .ok effects) => .accepted ⟨commit c s b p a balance accounts grants effects, n, p, statements, a, balance, accounts, grants, effects⟩
 
 /-- The state after a transition, accepted or not. -/
 def Outcome.state (s : LedgerState) : Outcome → LedgerState
@@ -473,7 +491,7 @@ def Outcome.fuel : Outcome → Nat
 
 /-! ## The state commitment -/
 
-/-- The ledger's eleven tables as entries of the one prolly tree (`state.ts`). -/
+/-- The ledger's twelve tables as entries of the one prolly tree (`state.ts`). -/
 def tableEntries (s : LedgerState) : Result (List (ByteArray × ByteArray)) := do
   let table := fun (name : String) (rows : List (ByteArray × CborVal)) =>
     rows.mapM fun (k, v) => do return Prolly.entry name k (← encodeLedgerCbor v)
@@ -482,7 +500,8 @@ def tableEntries (s : LedgerState) : Result (List (ByteArray × ByteArray)) := d
     return (← encodeLedgerCbor (.array [.bytes r.objectId, .uint r.version]),
       fields [("txId", .bytes m.txId), ("factId", .bytes m.factId), ("authorTimeMs", .uint m.authorTimeMs)])
   let programs ← s.programs.mapM fun (r, p) => do return (r, CborVal.bytes (← p.encode))
-  let tables ← [("objects", s.objects.map fun o => (o.ref.objectId, o.encode)), ("consumed", consumed),
+  let tables ← [("objects", s.objects.map fun o => (o.ref.objectId, o.encode)),
+    ("accounts", s.accounts.map fun ((p, r), n) => (p ++ r, fields [("balance", amountBytes n.val)])), ("consumed", consumed),
     ("definitions", s.definitions.map fun d => (d.resourceId, d.encode)),
     ("supply", s.supply.map fun x => (x.resourceId, x.encode)),
     ("units", s.units.map fun ((r, u), id) => (r ++ u, fields [("mintTxId", .bytes id)])),

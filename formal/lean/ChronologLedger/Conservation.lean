@@ -3,7 +3,8 @@ import ChronologLedger.Rules
 /-!
 # Stage 4: conservation, independent of every predicate (`conservation.ts`)
 
-For each fungible resource, consumed plus minted equals created plus burned; for each unit, the same
+For each fungible resource, consumed plus withdrawn plus minted equals created plus burned, where
+what is created includes payments into accounts; for each unit, the same
 with every side at most one. Supply follows the deltas and stays within the definition. No unit is
 ever minted twice.
 
@@ -117,10 +118,16 @@ def Balanced (left right : List ResourceEntry) : Prop :=
     ∀ u ∈ e.unitIds, (unitsOf e.resourceId left).count u = (unitsOf e.resourceId right).count u
 instance (l r : List ResourceEntry) : Decidable (Balanced l r) := by unfold Balanced; infer_instance
 
+/-- A withdrawal counts as an entry consumed. -/
+def takeOut (l : Ledgered) (left : List ResourceEntry) (w : Withdrawal) : Result (List ResourceEntry) := do
+  checkEntries l.definitions [w.entry]
+  addSide left w.entry
+
 def checkConservation (l : Ledgered) (b : IntentBody) (inputs : List VersionedObject) : Result Balance := do
   each (fun o : VersionedObject => checkEntries l.definitions o.resources) inputs
   each (fun o : ProposedObject => checkEntries l.definitions o.resources) b.proposedOutputs
-  let left ← steps addSide [] (inputs.flatMap (·.resources))
+  let consumed ← steps addSide [] (inputs.flatMap (·.resources))
+  let left ← steps (takeOut l) consumed b.withdrawals
   let right ← steps addSide [] (b.proposedOutputs.flatMap (·.resources))
   let start : List SupplyRecord := b.definitions.map fun d => { resourceId := d.resourceId }
   let a ← steps (applyDelta l b) ⟨left, right, start, []⟩ b.resourceDeltas
