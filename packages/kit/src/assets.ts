@@ -28,6 +28,20 @@ export function asset(ledger: LedgerRef, issuer: Uint8Array, t: AssetTerms): Res
     policyPredicateRef: t.policy ?? null, metadataDigest: t.metadataDigest ?? salt }
 }
 
+/** An amount as people write it, `12.5`, for an asset of so many decimals. */
+export function formatAmount(amount: bigint, decimals: number): string {
+  const digits = (amount < 0n ? -amount : amount).toString().padStart(decimals + 1, '0'), at = digits.length - decimals
+  const part = digits.slice(at).replace(/0+$/, '')
+  return (amount < 0n ? '-' : '') + digits.slice(0, at) + (part && '.' + part)
+}
+/** What a person typed as an amount, exactly; null unless it is one, above zero and with no more decimals than the asset has. */
+export function parseAmount(text: string, decimals: number): bigint | null {
+  const m = /^(\d{1,60})(?:\.(\d+))?$/.exec(text.trim()), part = m?.[2] ?? ''
+  if (!m || part.length > decimals) return null
+  const n = BigInt(m[1]! + part.padEnd(decimals, '0'))
+  return n > 0n ? n : null
+}
+
 export const NO_LIMITS: CapabilityLimits = { total: null, perTx: null, period: null }
 const FOREVER: Capability['temporalBound'] = { validFromMs: null, expiresAtMs: null, expiresAtAuthorityCutMs: null }
 /** A root capability; `more` narrows it. */

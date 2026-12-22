@@ -1,0 +1,26 @@
+{
+  "format": "tendriller-template/v1",
+  "name": "group-money",
+  "version": "0.1.0",
+  "title": "Group money",
+  "description": "A group's own money on its own page: issue it, pay each other, set amounts aside until a date.",
+  "icon": "🪙",
+  "tags": ["ledger", "money", "group"],
+  "choose": [
+    "points, credits or a currency for a group, club or game",
+    "keeping track of who owes what with payments that cannot be spent twice"
+  ],
+  "params": {
+    "title": {
+      "type": "string",
+      "maxLength": 200,
+      "default": "Group money",
+      "description": "Heading shown in the page header"
+    }
+  },
+  "page": {
+    "name": "{{title}}",
+    "icon": "🪙",
+    "themeColor": "#0f766e"
+  }
+}

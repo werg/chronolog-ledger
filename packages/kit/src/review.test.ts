@@ -18,11 +18,11 @@ function world() {
 describe('review before signing', () => {
   it('shows each side what they give and get, net of change', () => {
     const { $, money, review, works, pieces } = world(), plan = transfer([money], a, b, $(30n))
-    expect(review(plan)).toMatchObject({ gives: [$(30n)], receives: [], concerns: [] })
-    expect(review(plan, b)).toMatchObject({ gives: [], receives: [$(30n)] })
+    expect(review(plan)).toMatchObject({ gives: [$(30n)], receives: [], pays: [{ to: b, resources: [$(30n)] }], concerns: [] })
+    expect(review(plan, b)).toMatchObject({ gives: [], receives: [$(30n)], pays: [{ to: a, resources: [$(70n)] }] })
     expect(review(transfer([pieces], b, a, works(2)), b).gives).toEqual([works(2)])
-    expect(review(pay({ from: a, to: b, resourceId: $(0n).resourceId, amount: 7n })).gives).toEqual([$(7n)])
-    expect(review({ signers: [a], inputs: [{ object: money }], outputs: [credit(a, $(100n))] })).toMatchObject({ gives: [], receives: [] })
+    expect(review(pay({ from: a, to: b, resourceId: $(0n).resourceId, amount: 7n }))).toMatchObject({ gives: [$(7n)], pays: [{ to: b, resources: [$(7n)] }] })
+    expect(review({ signers: [a], inputs: [{ object: money }], outputs: [credit(a, $(100n))] })).toMatchObject({ gives: [], receives: [], pays: [] })
   })
   it('names the rules value goes under and comes out of', () => {
     const { l, $, works, money, pieces, known, review } = world(), t = { maker: b, price: $(60n), expiresMs: 5000n }

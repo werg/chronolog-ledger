@@ -31,7 +31,7 @@ Each module is a set of CRL predicates, intent builders, queries and Lean obliga
 | `vesting` | cliff, linear release, cancellation, time locks | built |
 | `treasury` | joint accounts and boards by weight, which may hold capabilities; they act on signatures or on approvals of one exact transition signed apart; motions that hold money until enough members consent | built |
 | `offers` | swaps, offers, orders filled in parts | built |
-| `review`, `wallet` | what an intent gives, takes, locks and permits for one person; a key that signs only what its person approved after seeing it | built; a page template that shows it is next |
+| `review`, `wallet` | what an intent gives, to whom, takes, locks and permits for one person; a key that signs only what its person approved after seeing it | built; `examples/page-demo` shows it |
 | `bridge` | vaults: an asset of one ledger used on another, such as a private L2, and brought back; a vault names the committee it believes and a limit, and pays out from the last signed state when the other ledger goes silent | built; a new committee needs a new vault |
 | Fees, stake, slashing | all of it | Phase 6 audit |
 
@@ -53,7 +53,14 @@ A page's `domain.mjs` exports `imports` and `topics`. It adds `ledgerPageTopics(
 - **Offline time.** Under a page's default notary, a write that reaches no signer within 5 minutes is refused as `late`. A page holding value must show that window, or choose `owners` before its log exists.
 - **One domain per fact.** A write is atomic within one domain. Anything across domains or logs goes through imports, never through a hopeful pair of writes.
 
-Open: the page's Worker owns the session and page code holds a proxy, so the ledger and wallet run in the Worker and need a small channel to the page; a bundle of the reducer, the interpreter and this client for pages to ship; a page made by Tendriller gives the domain the default `factFuel` (1,000,000), which holds ordinary transitions (about 50,000) but not the largest the kernel allows.
+`@chronolog-ledger/page` builds the two files a page ships. `worker-extensions.mjs` runs in the page's Worker: session, reducer, pinned interpreter and wallet, complete in one file (Tendriller copies it as it is, and an encrypted page runs it from a blob). `ledger.mjs` is for the page's own code: a client and the kit. The key stays in the Worker. The page calls `propose` with a plan and gets back the review of the intent; `approve` with that intent's id signs that intent and no other. `examples/page-demo` is a whole page, a group's own money, and its `browser.mjs` runs it on a local Tendriller host with two browsers.
+
+What a page must know:
+
+- **An account belongs to a device's key, not to a person.** Someone with a phone and a laptop has two accounts. Until there is an account of a person's devices, one device can let another spend for it (`allow`).
+- **The review is the page's to show.** Page code and Worker come from the same publisher, so a page that shows one thing and approves another can. The review protects against mistakes and other people's intents, not against the page.
+- **Size.** The Worker file is 1.2 MB (330 KB compressed), about half of it a second copy of Chronolog, because a Worker's file cannot share the page's modules (Spec 00 §5).
+- **`factFuel`.** A page made by Tendriller gives the domain 1,000,000, which holds ordinary transitions (about 50,000) but not the largest the kernel allows.
 
 ## 4. Order of work
 

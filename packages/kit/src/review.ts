@@ -46,6 +46,8 @@ export interface IntentReview {
   /** What leaves this person, net of what returns to them, from objects and accounts. */
   readonly gives: readonly ResourceEntry[]
   readonly receives: readonly ResourceEntry[]
+  /** What others get, one entry an output, whoever it comes from. An account may be a contract's (`accountOf`). */
+  readonly pays: readonly { readonly to: Uint8Array; readonly resources: readonly ResourceEntry[] }[]
   /** Guarded objects the transition spends, or whose accounts it takes from; their signature may be deciding that. */
   readonly settles: readonly GuardedPart[]
   /** What the transition puts under a module's rules. */
@@ -72,7 +74,7 @@ export function reviewIntent(body: IntentBody, who: Uint8Array, find: (ref: Obje
   }
   const mine = (o: OwnershipGuard) => o.kind === 'ownedByPrincipal' && equalBytes(o.principalId, who)
   const guarded = (o: OwnershipGuard) => o.kind === 'ownedByPredicate' || o.kind === 'sharedByPredicate'
-  const settles: GuardedPart[] = [], locks: GuardedPart[] = []
+  const settles: GuardedPart[] = [], locks: GuardedPart[] = [], pays: { to: Uint8Array; resources: readonly ResourceEntry[] }[] = []
   const known = (ref: ObjectRef) => {
     const o = find(ref)
     if (o && equalBytes(o.objectId, ref.objectId) && o.version === ref.version) return o
@@ -100,7 +102,9 @@ export function reviewIntent(body: IntentBody, who: Uint8Array, find: (ref: Obje
   for (const w of body.withdrawals) if (equalBytes(w.principalId, who)) count({ resourceId: w.resourceId, amount: w.amount }, -1)
   const powers = body.proposedOutputs.flatMap((o, output) => {
     if (mine(o.ownership)) o.resources.forEach(r => count(r, 1))
-    else if (guarded(o.ownership)) {
+    else if (o.ownership.kind === 'ownedByPrincipal') {
+      if (o.resources.length) pays.push({ to: o.ownership.principalId, resources: o.resources })
+    } else if (guarded(o.ownership)) {
       const rules = recognize(o)
       if (!rules) concerns.push({ kind: 'unknown-guard', output })
       locks.push({ resources: o.resources, rules })
@@ -114,7 +118,7 @@ export function reviewIntent(body: IntentBody, who: Uint8Array, find: (ref: Obje
   const net = (sign: 1 | -1): ResourceEntry[] => [
     ...[...amounts].filter(([, n]) => n * BigInt(sign) > 0n).map(([k, n]) => ({ resourceId: ids.get(k)!, amount: n * BigInt(sign) })),
     ...[...units].map(([k, held]) => ({ resourceId: ids.get(k)!, units: sortIds([...held].filter(([, n]) => n * sign > 0).map(([u]) => ids.get(u)!)) })).filter(r => r.units.length)]
-  return { gives: net(-1), receives: net(1), settles, locks, powers, revokes: body.revocations.map(toHex),
+  return { gives: net(-1), receives: net(1), pays, settles, locks, powers, revokes: body.revocations.map(toHex),
     statements: body.readOnlyRefs.flatMap(r => r.kind === 'statement' ? [toHex(r.digest)] : []),
     imports: body.readOnlyRefs.flatMap(r => r.kind === 'import' ? [toHex(r.importId)] : []), concerns }
 }

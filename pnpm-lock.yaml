@@ -105,6 +105,12 @@ importers:
         specifier: 0.3.2
         version: 0.3.2
 
+  examples/page-demo:
+    dependencies:
+      '@chronolog-ledger/page':
+        specifier: workspace:*
+        version: link:../../packages/page
+
   packages/core:
     dependencies:
       '@chronolog/peer-session':

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { type IntentBody, type VersionedObject } from '@chronolog-ledger/core'
-import { asset, buildIntent, defineAsset, offer, transfer, Wallet, type Approve, type IntentReview } from './index.js'
+import { asset, buildIntent, defineAsset, formatAmount, offer, parseAmount, transfer, Wallet, type Approve, type IntentReview } from './index.js'
 import { owned, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 import { executeTransition } from '@chronolog-ledger/ledger-program'
 
@@ -53,4 +53,12 @@ describe('a wallet', () => {
     expect(await wallet(alice).send(swap, { cosigners: [cosigner] })).toBe('accepted')
     expect([views[0]!.gives, views[0]!.receives]).toEqual([theirs.resources, [$(100n)]])
   })
+})
+
+it('reads and writes amounts as people do, exactly', () => {
+  for (const [text, decimals, amount] of [['12.5', 2, 1250n], ['0.01', 2, 1n], ['7', 0, 7n], ['12345678901234567890.000000000000000001', 18, 12345678901234567890000000000000000001n]] as const) {
+    expect([parseAmount(` ${text} `, decimals), formatAmount(amount, decimals)]).toEqual([amount, text])
+  }
+  for (const bad of ['', '0', '0.00', '-1', '1.', '.5', '1e3', '1,5', '1.005', '١', 'NaN']) expect(parseAmount(bad, 2), bad).toBeNull()
+  expect([formatAmount(100n, 2), formatAmount(0n, 2), formatAmount(-150n, 2)]).toEqual(['1', '0', '-1.5'])
 })
