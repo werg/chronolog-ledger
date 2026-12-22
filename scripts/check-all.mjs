@@ -30,7 +30,7 @@ const TLA_TOOLS = {
 }
 
 /**
- * Every model in formal/tla and its expected result. The two violations are upstream findings the
+ * Every model in formal/tla and its expected result. The two violations are upstream findings, since fixed there, the
  * models exist to show (docs/reviews/2026-12-14-review.md §2.4); expecting them keeps the models
  * from passing vacuously. A model file without an entry here fails the check.
  */
@@ -51,7 +51,7 @@ const ALLOWED_AXIOMS = new Set(['propext', 'Classical.choice', 'Quot.sound'])
 /** The three-way vector suites (Lean oracle, TS kernel with reference and WASM CRL, reducer in Node and QuickJS). */
 const VECTOR_SUITES = ['conformance/golden-vectors.test.ts', 'conformance/transition-parity.test.ts',
   'conformance/arbiter-release-cap.test.ts', 'conformance/prolly-parity.test.ts', 'conformance/phase5-proof.test.ts',
-  'conformance/effect-ids.test.ts']
+  'conformance/effect-ids.test.ts', 'conformance/native-parity.test.ts']
 
 const env = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH ?? ''}` }
 const results = []

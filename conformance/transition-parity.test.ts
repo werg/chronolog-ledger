@@ -14,22 +14,22 @@ import {
   type BatchContext, type LedgerProgramConfig, type LedgerTablesBackend, type LedgerStateJson, type TransitionResult,
 } from '@chronolog-ledger/ledger-program'
 import {
-  CRL_INTERPRETER_SHA256, CrlWasmInterpreter, createLedgerLog, LEDGER_GAS_LIMIT, LedgerSession, transitionPayload,
+  CRL_INTERPRETER_SHA256, CrlWasmInterpreter, createLedgerLog, LEDGER_FACT_FUEL, LEDGER_GAS_LIMIT, LedgerSession, transitionPayload,
 } from '@chronolog-ledger/runtime'
 import { bundleLedgerReducer } from '../packages/ledger-program/src/bundle.js'
 import * as PeerSession from '@chronolog/peer-session'
 import * as PeerKernel from '@chronolog/peer-session/kernel'
 import {
-  ALICE, ALICE_PK, ALICE_REF, BOB, BOB_PK, fixed, fixtureSign, fixtureTextVerify, LOG_ID, SHARED_ESCROW, batchContext,
+  ALICE, ALICE_PK, ALICE_REF, BOB, BOB_PK, fixed, fixtureSign, fixtureLedgerVerify, LOG_ID, SHARED_ESCROW, batchContext,
   ledgerGenesis, makeAgreement, makeFund, makeGenesis, makeSpend, makeTransfer, signIntent,
 } from './ledger-fixtures.js'
+import { binary, nodeInvokeJson } from './interpreter-fixture.js'
 
 /**
  * Three-way parity on ledger transitions: the Lean oracle (formal/lean/Oracle/Main.lean), the kernel
  * (`executeTransition`) with the reference CRL evaluator and with the pinned wasm interpreter, and the
  * production reducer, both in Node (`createLedgerReducer`, `predicates: 'reference'` and `'wasm'`) and
- * bundled in Chronolog's QuickJS sandbox on a hostless LogSession (`predicates: 'reference'`: a
- * page-log fact's 1,000,000 fuel cannot hold a wasm CRL call for escrow, measured below).
+ * bundled in Chronolog's QuickJS sandbox on a hostless LogSession (`predicates: 'wasm'`, as page logs run it).
  *
  * Signatures are the Lean fixture double; the bundle verifies them through fixture-crypto.mjs.
  */
@@ -41,19 +41,7 @@ const vectors = new Map(oracle('all-vectors').map(r => [r.id as string, r]))
 const leanVector = (id: string) => vectors.get(id) as LeanRow & Record<string, any>
 const escrowCheck = (...args: string[]) => oracle('escrow-check', ...args)[0] as LeanRow
 
-const binary = new Uint8Array(readFileSync(new URL('../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)))
 const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
-
-/** `chronolog:wasm` invokeJson on a fresh instance, as Chronolog calls it (unmetered here). */
-function nodeInvokeJson(_ref: string, exportName: string, input: unknown): unknown {
-  const abi = new WebAssembly.Instance(new WebAssembly.Module(binary)).exports as unknown as
-    { memory: WebAssembly.Memory; alloc(n: number): number } & Record<string, (p: number, n: number) => bigint>
-  const data = new TextEncoder().encode(JSON.stringify(input))
-  const ptr = abi.alloc(data.length)
-  new Uint8Array(abi.memory.buffer, ptr, data.length).set(data)
-  const out = abi[exportName]!(ptr, data.length)
-  return JSON.parse(new TextDecoder().decode(new Uint8Array(abi.memory.buffer, Number(out >> 32n), Number(out & 0xffffffffn))))
-}
 
 // ---- Pre-states -------------------------------------------------------------------------------
 
@@ -244,7 +232,7 @@ function kernelOutcome(v: Vector, wasmInterpreter?: BatchContext['wasmInterprete
   return { code: 'accepted', state: r.state.toJson(), fuel: r.fuelUsed }
 }
 function reducerOutcome(v: Vector, predicates: LedgerProgramConfig['predicates']): Outcome {
-  const reducer = createLedgerReducer({ verifySignature: fixtureTextVerify, invokeJson: nodeInvokeJson })
+  const reducer = createLedgerReducer({ verifySignature: fixtureLedgerVerify, invokeJson: nodeInvokeJson })
   const pre = preStates[v.pre]
   const r = reducer.reduce(pre.toJson(), { intent: 'transition', payload: payloadOf(v), factId: toHex(fixed(16 + priorFacts[v.pre])),
     authorTimestampMs: Number(v.time) }, { config: configFor(v, predicates), effectId: effectIdOf })
@@ -273,16 +261,15 @@ let bundle: Uint8Array
 async function sandboxLedger(objects: readonly VersionedObject[]): Promise<SandboxLedger> {
   const peer = PeerSession
   const clock = { t: 100 }
-  const owner = peer.createLogIdentity({ accountId: 'parity' })
+  const owner = peer.createLogIdentity()
   const { genesis: log, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t,
-    settlement: { signers: { roles: ['owner'] }, slackMs: 1000, intervalMs: 0 } })
+    finality: { signers: { roles: ['owner'] }, slackMs: 1000, intervalMs: 0 } })
   const ledger = await LedgerSession.open({ genesis: log, identity: owner, now: () => clock.t,
     content: { program: bundle, interpreter: binary } })
   await ledger.session.ingestPeerFacts('authority', facts)
-  await ledger.declare()
   // The oracle's log id and domain, though the page log's own id differs
   await ledger.bind({ ...ledgerGenesis(agreement), objects }, { config: ledger.config({ logId: toHex(LOG_ID), domainId: 'escrow',
-    predicates: 'reference', maxFuel: '120000' }) })
+    predicates: 'wasm', maxFuel: '120000' }) })
   let n = 0
   return {
     tables: prollyTablesBackend(ledger.cas),
@@ -311,15 +298,15 @@ async function sandboxLedger(objects: readonly VersionedObject[]): Promise<Sandb
 describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reducer (Node and QuickJS)', () => {
   it('runs the fixture signature double identically in the bundle module and the kernel verifier', async () => {
     const { verifyMLDSA65 } = await import(new URL('./fixture-crypto.mjs', import.meta.url).href) as
-      { verifyMLDSA65(pk: string, message: string, sig: string): boolean }
+      { verifyMLDSA65(pk: string, message: Uint8Array, sig: string): boolean }
     const digest = sha256(utf8('digest')), sig = fixtureSign(ALICE_PK, digest)
     for (const [pk, message, s, expected] of [
-      [ALICE_PK, toHex(digest), sig, true], [BOB_PK, toHex(digest), sig, false],
-      [ALICE_PK, toHex(sha256(utf8('other'))), sig, false], [ALICE_PK, toHex(digest).toUpperCase(), sig, false],
-      [ALICE_PK, toHex(digest), Uint8Array.from(sig, (b, i) => i === 40 ? 1 : b), false],
+      [ALICE_PK, digest, sig, true], [BOB_PK, digest, sig, false],
+      [ALICE_PK, sha256(utf8('other')), sig, false], [ALICE_PK, digest.slice(1), sig, false],
+      [ALICE_PK, digest, Uint8Array.from(sig, (b, i) => i === 40 ? 1 : b), false],
     ] as const) {
       expect(verifyMLDSA65(toHex(pk), message, toHex(s))).toBe(expected)
-      expect(fixtureTextVerify(pk, message, s)).toBe(expected)
+      expect(fixtureLedgerVerify(pk, message, s)).toBe(expected)
     }
   })
 
@@ -394,7 +381,7 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
     }, 120_000)
   })
 
-  it('measures the escrow predicates\' wasm instructions against a page-log fact\'s 1,000,000 fuel', async () => {
+  it('measures what the escrow predicates cost a page-log fact in wasm', async () => {
     const kernel = PeerKernel
     const cas = new kernel.ContentAddressedStore({ store: new kernel.MemoryBytesStore() })
     const hash = await cas.put(binary, [], 'public')
@@ -409,19 +396,27 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
     for (const [label, id] of [['Init', 'GV-09 escrow Init'], ['Release', 'GV-10 escrow Release'], ['Refund', 'GV-13 Refund at 500']]) {
       const c = invocation(id!)
       const fuel = new kernel.FuelMeter(1e9)
-      const out = sandbox.invokeJson(hash, 'eval_crl_json', toHex(encodeCrlRequest(escrow_v1, c.view, c.redeemer, c.limit)), {
+      const call = () => sandbox.invokeJson(hash, 'eval_crl_json', toHex(encodeCrlRequest(escrow_v1, c.view, c.redeemer, c.limit)), {
         cas, readPartition: 'any', writePartition: 'public', readOnly: false, maxMemoryBytes: 256 << 20, fuel,
         onMissingCas: (h: string) => { throw new Error('missing CAS ' + h) },
       })
+      // A large module compiles off the call, which then runs again (`PendingWasmCompileError`)
+      let out: unknown
+      try { out = call() } catch (error) {
+        const pending = error as { code?: string; compile?: () => Promise<void> }
+        if (pending.code !== 'PENDING_WASM_COMPILE') throw error
+        await pending.compile!()
+        out = call()
+      }
       // The metered call answers what the reference evaluator answers
       expect(toHex(fromHex(out as string))).toBe(nodeInvokeJson('', 'eval_crl_json', toHex(encodeCrlRequest(escrow_v1, c.view, c.redeemer, c.limit))))
       expect(evalProgram(escrow_v1, c.view, c.redeemer, c.limit).ok, label).toBe(true)
       measured[label!] = fuel.usage().wasmOps
     }
-    console.info('escrow predicate wasm instructions (page-log fact cap 1,000,000):', JSON.stringify(measured))
-    // Deterministic under the pinned interpreter: every call exceeds the per-fact cap, so a page-log
-    // binding runs `predicates: 'reference'` (reducer.ts TODO(upstream: a page-log fact fuel budget that admits a CRL wasm call)).
-    expect(measured).toEqual({ Init: 2_456_702, Release: 2_384_376, Refund: 2_369_796 })
-    for (const n of Object.values(measured)) expect(n).toBeGreaterThan(1_000_000)
+    console.info('escrow predicate wasm instructions:', JSON.stringify(measured))
+    // Deterministic under the pinned interpreter. Chronolog charges a fuel per 10,000 instructions, so
+    // a predicate takes a few hundred of the ledger domain's `factFuel`.
+    expect(measured).toEqual({ Init: 2_554_982, Release: 2_479_400, Refund: 2_464_487 })
+    for (const n of Object.values(measured)) expect(n / 10_000).toBeLessThan(LEDGER_FACT_FUEL / 1000)
   })
 })

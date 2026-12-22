@@ -6,7 +6,6 @@
     "declarationMap": false,
     "paths": {
       "@chronolog-ledger/core": ["./packages/core/src/index.ts"],
-      "@chronolog-ledger/core/finality": ["./packages/core/src/chronolog-finality/finality-certificate.ts"],
       "@chronolog-ledger/crl-ref": ["./packages/crl-ref/src/index.ts"],
       "@chronolog-ledger/ledger-program": ["./packages/ledger-program/src/index.ts"],
       "@chronolog-ledger/runtime": ["./packages/runtime/src/index.ts"]

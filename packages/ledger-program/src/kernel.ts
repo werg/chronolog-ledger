@@ -60,8 +60,11 @@ export interface FactAttachments {
   agreements?: readonly SignedBilateralAgreement[]
   exports?: readonly CertifiedExport[]
 }
-/** Verify an ML-DSA-65 signature over the text `message` (lowercase hex of the signed digest). */
-export type LedgerSignatureVerifier = (publicKey: Uint8Array, message: string, signature: Uint8Array) => boolean
+/**
+ * Verify an ML-DSA-65 signature over `message`, always a 32-byte domain-separated digest: a required
+ * signer signs `sigPayload(logId, domainId, txId)`, each agreement party `agreementDigest`.
+ */
+export type LedgerSignatureVerifier = (publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array) => boolean
 export interface KernelConfig {
   wasmInterpreter?: {
     runProgram(p: Program, ctx: TransitionContext, redeemer: Uint8Array, limit: bigint): ReturnType<typeof runProgram>
@@ -80,19 +83,6 @@ export interface BatchContext extends KernelConfig, FactAttachments {
   remainingStatementFuel: bigint
 }
 
-/**
- * The one place the ledger's signature preimage is defined. A required signer signs the UTF-8 bytes
- * of `signedMessage(sigPayload(logId, domainId, txId))`, and each agreement party the UTF-8 bytes of
- * `signedMessage(agreementDigest)`: the 64-character lowercase hex text of the 32-byte digest, with no
- * prefix (ML-DSA-65 under Chronolog's `chronolog/ML-DSA-65/v1` context, as `chronolog:crypto` verifies).
- * The digests themselves (sigPayload, agreementDigest) are unchanged; only the bytes signed over them
- * are their hex text instead of the raw 32 bytes. Lean and the golden vectors pin the digests, which
- * did not change; the Lean-parity fixtures sign raw digest bytes with a SHA-256 test double and verify
- * through `fromHex(message)`, stated where they do it.
- * TODO(upstream: chronolog:crypto verifyMLDSA65 over Uint8Array messages; QuickJS's dump turns a
- * Uint8Array into an object). Then sign the raw digest bytes again: a deliberate preimage change.
- */
-export const signedMessage = (digest: Uint8Array) => toHex(digest)
 /** Read a live object; a consuming read refuses one already consumed. */
 export function readObject(state: LedgerState, ref: ObjectRef, consuming: boolean): VersionedObject {
   if (consuming && state.consumed.has(refKey(ref))) throw new Rejection('object:already_consumed')
@@ -202,7 +192,7 @@ function resolveKey(id: Bytes32, a: LedgerAuthority) {
 function authenticate(intent: TransitionIntent, id: Bytes32, ctx: BatchContext) {
   const { body: b, signatures } = intent
   requireRule(ctx.authority.authorityCutMs === b.authorityCutMs, 'auth:authority_cut_mismatch')
-  const payload = signedMessage(sigPayload(b.logId, b.domainId, id))
+  const payload = sigPayload(b.logId, b.domainId, id)
   const verify = ctx.verifySignature
   const keys = b.requiredSigners.map(x => resolveKey(x, ctx.authority))
   for (const [i, key] of keys.entries()) {
@@ -215,8 +205,8 @@ function authenticate(intent: TransitionIntent, id: Bytes32, ctx: BatchContext) 
     requireRule(core.authorityCutMs === b.authorityCutMs && equalBytes(core.targetLogId, b.logId) &&
       core.targetDomainId === b.domainId && equalBytes(guardCodec(() => agreementDigest(core)), a.agreementDigest) &&
       a.buyerSig.length === 3309 && a.sellerSig.length === 3309 &&
-      verify(resolveKey(core.buyer, ctx.authority), signedMessage(a.agreementDigest), a.buyerSig) &&
-      verify(resolveKey(core.seller, ctx.authority), signedMessage(a.agreementDigest), a.sellerSig), 'escrow:agreement_unverified')
+      verify(resolveKey(core.buyer, ctx.authority), a.agreementDigest, a.buyerSig) &&
+      verify(resolveKey(core.seller, ctx.authority), a.agreementDigest, a.sellerSig), 'escrow:agreement_unverified')
   }
 }
 

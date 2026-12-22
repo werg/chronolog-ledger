@@ -1,7 +1,15 @@
+# `core` sits under the workspace root so that Cargo names it by a relative path: an absolute one
+# would enter the symbol hashes and make the pinned artifact depend on the checkout directory.
+[workspace]
+members = ["core"]
+
 [package]
 name = "crl-interpreter"
 version = "0.1.0"
 edition = "2021"
+
+[dependencies]
+crl-core = { path = "core" }
 
 [lib]
 crate-type = ["cdylib"]

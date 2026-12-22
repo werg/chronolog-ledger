@@ -1,9 +1,9 @@
 # 02 — Temporal Semantics
 
 **Status:** Active foundational specification (Pass 4, 2026-12-14).
-**Upstream baseline:** [00 — Chronolog Integration](00-CHRONOLOG-REFACTORS.md): sovereign domains on Chronolog main `a20f857a`.
+**Upstream baseline:** [00 — Chronolog Integration](00-CHRONOLOG-REFACTORS.md): sovereign domains on Chronolog 0.3.1.
 **Companion specifications:** [01 — Computation and Evidence](01-COMPUTATION-AND-EVIDENCE.md) · [03 — Resources and Authority](03-RESOURCES-AND-AUTHORITY.md) · [05 — Authenticated State and Witnesses](05-AUTHENTICATED-STATE-AND-WITNESSES.md) · [06 — Composition and Minimal Core](06-COMPOSITION-AND-MINIMAL-CORE.md)
-**Upstream references:** `peer-session/src/log-anchors.ts` (`AnchorStatement`, `AnchorBook`, `decideDomain`) · `peer-session/src/log-entries.ts` (`compareAuthored`) · `peer-session/src/log-session.ts` (`queryFinal`, `factStatus`, `refusalOf`, `interruptedFolds`) · `peer-session/src/log-session-checkpoint-format.ts` (`chronolog-log-checkpoint/v2`) · `kernel/src/domain-fold.ts` (`FoldInterruptedError`, `ProgramRejectedError`)
+**Upstream references:** `peer-session/src/log-anchors.ts` (`AnchorStatement`, `AnchorBook`, `decideDomain`) · `peer-session/src/log-entries.ts` (`compareAuthored`) · `peer-session/src/log-session.ts` (`queryFinal`, `factStatus`, `refusalOf`, `interruptedFolds`) · `peer-session/src/log-session-checkpoint-format.ts` (`chronolog-checkpoint/v4`) · `kernel/src/domain-fold.ts` (`FoldInterruptedError`, `ProgramRejectedError`)
 
 > **Ownership ([Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)):** this document owns `CommittedDependencyLinks`, `CommittedAuthorityLink`, `FinalCutAuthorityLink`, `InputFrontier` (`ProvisionalOverlayInput`, `FinalCutInput`), `ExecutionFrontier`, `InputCertification`, `ExecutionCertification`, `InputAncestryProof`, `CertifiedFrontier` and `DomainOrderingMode` (all in `packages/core/src/types.ts`), states what the ledger reducer receives per fact, and states how the ledger uses the ordering lanes of a domain declaration. Specs 01, 03, 05 and 06 import these definitions.
 >
@@ -20,7 +20,7 @@ Distributed applications go wrong when they conflate different notions of time:
 3. **Conflated frontiers.** Mixing the input cut with execution output, hashing local diagnostics, or omitting a lagging execution certificate's own input cut gives replicas incompatible commitments.
 4. **Local effect dispatch decides validity.** Two replicas with the same facts but different local webhook histories disagree on what is final.
 
-On Chronolog main (`a20f857a`) every domain folds in authored order `(authorTime, factId)`, and finality is Chronolog's anchor finality, decided by `decideDomain` ([Spec 00 §3.3](00-CHRONOLOG-REFACTORS.md)). There is no receipt-time order. The ledger has no fold engine of its own: Chronolog's fold runs each domain's pinned reducer, and results are authoritative through `queryFinal` and `factStatus` ([Spec 00 §3.2](00-CHRONOLOG-REFACTORS.md)).
+Every domain folds in authored order `(authorTime, factId)`, and finality is Chronolog's anchor finality, decided by `decideDomain` ([Spec 00 §3.3](00-CHRONOLOG-REFACTORS.md)). There is no receipt-time order. The ledger has no fold engine of its own: Chronolog's fold runs each domain's pinned reducer, and results are authoritative through `queryFinal` and `factStatus` ([Spec 00 §3.2](00-CHRONOLOG-REFACTORS.md)).
 
 This specification defines six temporal facts, what the ledger reducer receives per fact, the frontier and certification types the evidence framework uses, the ordering lanes as the ledger uses them, domain isolation, and the checkpoint and device-fault rules.
 
@@ -74,7 +74,7 @@ From these the reducer builds the kernel's `BatchContext` (`kernel.ts`): `factId
 
 The reducer runs the same way for provisional and final facts. It sees no final cut, anchor statement, authority-domain state or dependency cut: finality is read outside it (`factStatus`, `queryFinal`), and its authority is the binding config, which changes only by a rebind (a Chronolog authority act). Rules:
 
-1. **Per-fact folding in authored order.** Facts are folded one at a time in `(authorTime, factId)` order, as Chronolog's fold does. At `a20f857a` the page-log fold caps every fact at 1,000,000 fuel; the binding's `maxFuel` bounds CRL statement fuel inside it. The tables' `chronolog:prolly` calls cost 50 fuel for an escrow funding and 44 for its release (`conformance/prolly-parity.test.ts`). `LedgerSession` binds `predicates: 'reference'`: under the fold's cost schedule (`DEFAULT_COST_SCHEDULE.wasmOps = 1`) each wasm instruction costs one fuel, and the escrow predicate takes 2,456,702 (Init), 2,384,376 (Release) and 2,369,796 (Refund) instructions of the pinned interpreter (`CRL_INTERPRETER_SHA256` `f4cb3a9f…`; `conformance/transition-parity.test.ts`): TODO(upstream), `reducer.ts`. A multi-resource transaction is one fact with several parts ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)), so its atomicity comes from the fact: a payout's `effects` release is a second part of the same fact.
+1. **Per-fact folding in authored order.** Facts are folded one at a time in `(authorTime, factId)` order, as Chronolog's fold does. The ledger domain's record gives each fact 5,000,000 fuel (`LEDGER_FACT_FUEL`); the binding's `maxFuel` bounds CRL statement fuel inside it. The tables' `chronolog:prolly` calls cost 50 fuel for an escrow funding and 44 for its release (`conformance/prolly-parity.test.ts`), and an escrow predicate in the pinned interpreter about 250 ([Spec 00 §3.2](00-CHRONOLOG-REFACTORS.md)). A multi-resource transaction is one fact with several parts ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)), so its atomicity comes from the fact: a payout's `effects` release is a second part of the same fact.
 2. **Authored clock.** `effectiveTimeMs = tx.authorTimestampMs`, bounded by anchor finality (§1.1 rule 3).
 
 ### 2.1 The three frontiers
@@ -148,7 +148,7 @@ export interface FinalCutInput {
   readonly domainId: string
   readonly orderingMode: 'authored-crdt' | 'settled-sequence'
   readonly contractHash: Digest32 | null
-  /** `chronolog-finality-certificate/v1`, validated by the vendored codec. */
+  /** `chronolog-finality-certificate/v2`, validated by Chronolog's codec. */
   readonly certificate: FinalityCertificate
   readonly authorityLink: FinalCutAuthorityLink
   readonly dependencies: CommittedDependencyLinks
@@ -162,7 +162,7 @@ export type DomainOrderingMode = 'authored-crdt' | 'settled-sequence'
 
 `orderingMode` uses `DomainOrderingMode` names. The domain declaration names lanes with `OrderingLane` (`'authored-order' | 'settled-sequence'`, `packages/core/src/domains.ts`; [Spec 00 §3.1](00-CHRONOLOG-REFACTORS.md)): `'authored-crdt'` is the frontier name for the `'authored-order'` lane.
 
-**The finality certificate.** `FinalityCertificate` (`chronolog-finality-certificate/v1`, Chronolog `packages/peer-session/src/finality-certificate.ts` at `542bbc31`, not yet on main) carries the genesis, the domain, the authority domain's certificate ref (`authority`, null only for the authority domain itself), the cut, the binding segments, evidence refs, the held facts (a prolly map), `start` (null from the genesis), `decided.accepted` and `decided.refused` (prolly sets of fact ids, with counts) and `end.verifierStateRoot`. The ledger vendors the whole file, verifier included (`verifyFinalityCertificate`), into `packages/core/src/chronolog-finality/finality-certificate.ts`, byte-identical from its format constant on (`conformance/chronolog-main-parity.test.ts`): TODO(upstream: finality certificate on main and exported from `@chronolog/peer-session`). `finalCutOf` (`packages/core/src/final-cut.ts`) derives every other value of the final cut from the certificate; none is stored in the input:
+**The finality certificate.** `FinalityCertificate` (`chronolog-finality-certificate/v2`, from `@chronolog/peer-session`) carries the genesis, the domain, the authority domain's certificate ref (`authority`, null only for the authority domain itself), the cut, the binding segments, evidence refs, the held facts (a prolly map), `start` (null from the genesis), `decided.accepted` and `decided.refused` (prolly sets of fact ids, with counts) and `end.verifierStateRoot`. `finalCutOf` (`packages/core/src/final-cut.ts`) derives every other value of the final cut from the certificate; none is stored in the input:
 
 | `FinalCut` field | Source |
 |---|---|
@@ -351,15 +351,15 @@ Page log L
 
 ### 5.1 Checkpoints
 
-**Format.** The ledger has no checkpoint format of its own. It uses Chronolog's `chronolog-log-checkpoint/v2` (a final fold through `throughMs`) and needs no `chronolog-checkpoint/v3` ([Spec 00 §5.2](00-CHRONOLOG-REFACTORS.md), `CR-3`).
+**Format.** The ledger has no checkpoint format of its own. It uses Chronolog's `chronolog-checkpoint/v4` (a final fold through `throughMs`).
 
-**One commitment chain.** A checkpoint's `stateRoot` commits the ledger topic's JSON (through the v2 header), the JSON names the tables root, and the tables root commits every entry: checkpoint `stateRoot` → topic state → tables root → entry. A certified export can carry the checkpoint header JSON whose ledger-topic state names its tables root ([Spec 05 §2.3](05-AUTHENTICATED-STATE-AND-WITNESSES.md)).
+**One commitment chain.** A checkpoint's `stateRoot` commits the ledger topic's JSON (through its header), the JSON names the tables root, and the tables root commits every entry: checkpoint `stateRoot` → topic state → tables root → entry. A certified export can carry the checkpoint header JSON whose ledger-topic state names its tables root ([Spec 05 §2.3](05-AUTHENTICATED-STATE-AND-WITNESSES.md)).
 
-**Flow** (`packages/runtime/src/ledger-session.ts`). `LedgerSession.exportCheckpoint()` returns Chronolog's checkpoint bundle of the ledger domain's final fold. `installLedgerCheckpoint(source, target, signer)` has an owner or admin sign the claim over its root (`signCheckpointClaim`: `logId`, `domain`, `throughMs`, `stateRoot`), hands the target the authority domain's facts and anchors, and calls `installCheckpoints`, which verifies the claim and the signer's role at the cut. A claim signed by a writer is refused (`CHECKPOINT_CLAIMER_UNTRUSTED`). Later facts reach the new replica by `reconcilePeerSessions`; it folds only the tail. At `a20f857a` `installCheckpoints` refuses a session without a host, so `openCheckpointReplica` opens the new replica with an in-process `LogService` that holds and relays nothing: TODO(upstream: hostless installCheckpoints and bindTopic).
+**Flow** (`packages/runtime/src/ledger-session.ts`). `LedgerSession.exportCheckpoint()` returns Chronolog's checkpoint bundle of the ledger domain's final fold. `installLedgerCheckpoint(source, target, signer)` has an owner or admin sign the claim over its root (`signCheckpointClaim`: `logId`, `domain`, `throughMs`, `stateRoot`), hands the target the authority domain's facts and anchors, and calls `installCheckpoints`, which verifies the claim and the signer's role at the cut. A claim signed by a writer is refused (`CHECKPOINT_CLAIMER_UNTRUSTED`). Later facts reach the new replica by `reconcilePeerSessions`; it folds only the tail. The replica needs no host. The bundle names the content its state references by root, and `installLedgerCheckpoint` copies that content once the claim is accepted, each node checked against its hash ([Spec 00 §3.2](00-CHRONOLOG-REFACTORS.md)).
 
 **Rules the ledger relies on:**
 
-1. **Honest classification.** In a `ClaimBundle`, an owner- or admin-signed checkpoint gives `checkpoint-trusted` computation and `continuation-complete` availability ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md)). It is never promoted to `local-replay`, `committee-attested` or `validity-proven`. A higher-assurance policy asks for a validity proof from a registered backend, `bft-qc` execution evidence, or full replay. `LedgerSession` itself reports no computation class; per-domain evidence on a session is Chronolog `CR-5`.
+1. **Honest classification.** In a `ClaimBundle`, an owner- or admin-signed checkpoint gives `checkpoint-trusted` computation and `continuation-complete` availability ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md)). It is never promoted to `local-replay`, `committee-attested` or `validity-proven`. A higher-assurance policy asks for a validity proof from a registered backend, `bft-qc` execution evidence, or full replay. `LedgerSession` itself reports no computation class; per-domain evidence is Chronolog's `evidenceForDomain`, on application sessions.
 2. **Clean tail.** Every tail fact after a checkpoint at final cut `T` has `authorTime > T`: a fact authored at or before `T` is either in the checkpointed prefix or refused (`late`).
 3. **Full replay is opt-in.** Chronolog's application sessions start from an owner- or admin-claimed checkpoint by default and replay from genesis only with `checkpoints.trust = 'none'`. `LedgerSession` installs checkpoints only through `installLedgerCheckpoint`.
 

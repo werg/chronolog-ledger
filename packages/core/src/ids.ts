@@ -1,12 +1,8 @@
-import { sha256 as nobleSha256 } from '@noble/hashes/sha2'
-import { bytesToHex, concatBytes, hexToBytes, utf8 } from './chronolog-canonical/bytes.js'
+import { bytesToHex, concatBytes, hexToBytes, sha256Sync, utf8 } from '@chronolog/peer-session/canonical'
 
-/**
- * Ledger identifiers and hash domains. SHA-256 is @noble/hashes 1.8.0 (the dependency and version
- * Chronolog uses); byte helpers are Chronolog's canonical ones.
- */
-export { compareBytes, concatBytes, equalBytes, utf8 } from './chronolog-canonical/bytes.js'
-export const sha256 = (data: Uint8Array): Uint8Array => nobleSha256(data)
+/** Ledger identifiers and hash domains, over Chronolog's SHA-256 and byte helpers. */
+export { compareBytes, concatBytes, equalBytes, utf8 } from '@chronolog/peer-session/canonical'
+export const sha256 = (data: Uint8Array): Uint8Array => sha256Sync(data)
 export const toHex = (a: Uint8Array): string => bytesToHex(a)
 export const fromHex = (hex: string): Uint8Array => hexToBytes(hex)
 

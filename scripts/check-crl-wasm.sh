@@ -15,7 +15,7 @@ trap 'rm -rf "$work"' EXIT
 build() {
   local dir="$work/$1/crl-interpreter"
   mkdir -p "$dir"
-  cp -r "$crate/Cargo.toml" "$crate/Cargo.lock" "$crate/rust-toolchain.toml" "$crate/.cargo" "$crate/src" "$dir/"
+  cp -r "$crate/Cargo.toml" "$crate/Cargo.lock" "$crate/rust-toolchain.toml" "$crate/.cargo" "$crate/src" "$crate/core" "$dir/"
   (cd "$dir" && nice -n 10 cargo build --quiet --locked --release --target wasm32-unknown-unknown)
   sha256sum "$dir/target/wasm32-unknown-unknown/release/crl_interpreter.wasm" | cut -d' ' -f1
 }

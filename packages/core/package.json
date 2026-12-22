@@ -4,11 +4,9 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts",
-    "./finality": "./src/chronolog-finality/finality-certificate.ts"
+    ".": "./src/index.ts"
   },
   "dependencies": {
-    "@chronolog/peer-session": "file:../../vendor/chronolog/chronolog-peer-session-a20f857a.tgz",
-    "@noble/hashes": "1.8.0"
+    "@chronolog/peer-session": "0.3.1"
   }
 }

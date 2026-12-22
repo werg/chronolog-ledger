@@ -12,19 +12,18 @@
  * once. Finality is opt-in and comes, by default, from the owners' anchors: both Alice and Bob
  * (`committeePolicy([alice, bob], 'all')`) must list a fact before its window closes. A notary is
  * one other policy (`finality: 'notary'`), a single signer the parties choose; a committee is
- * another (examples/committee-demo). Alice, the log's owner, records how every domain is ordered
- * and made final in the authority domain right after genesis and seals the records
- * (packages/core/src/domains.ts, `LedgerSession.declare`); every replica follows a domain only as
- * its record states, and refuses one that is unrecorded, contradicts the genesis, or names a
- * finality verifier it does not implement.
+ * another (examples/committee-demo). The genesis states how each domain is ordered and made final
+ * and registers the ledger's CRL interpreter, sealed (`createLedgerLog`); Chronolog refuses a domain
+ * whose lane or verifier it does not implement, and a ledger replica refuses a log whose registered
+ * interpreter is not the one it runs.
  */
 import { pathToFileURL } from 'node:url'
 import {
   committeePolicy, fromHex, notaryPolicy, sha256, toHex, utf8,
-  type AnchorPolicy, type DomainRecord, type RegistryEntry, type SignedBilateralAgreement,
+  type AnchorPolicy, type SignedBilateralAgreement,
 } from '@chronolog-ledger/core'
 import {
-  cash, createLedgerLog, createLogIdentity, genesisDomainRecords, reconcilePeerSessions, escrowGenesis, escrowIntent, escrowParties, escrowTransition,
+  admitAs, cash, createLedgerLog, createLogIdentity, reconcilePeerSessions, escrowGenesis, escrowIntent, escrowParties, escrowTransition,
   LedgerSession, outputRef, signedAgreement, type SubmitResult,
 } from '@chronolog-ledger/runtime'
 
@@ -34,9 +33,9 @@ function ensure(condition: unknown, message: string): asserts condition {
 
 type LogIdentity = ReturnType<typeof createLogIdentity>
 /** Page-log identities from fixed seeds: Alice's and Bob's log keys are their ledger keys (`ledgerKey(1)`, `ledgerKey(2)`). */
-export const identity = (seed: number, accountId: string): LogIdentity =>
-  createLogIdentity({ signingSeed: new Uint8Array(32).fill(seed), accountId })
-export const aliceId = identity(1, 'alice'), bobId = identity(2, 'bob'), notaryId = identity(9, 'notary')
+export const identity = (seed: number): LogIdentity =>
+  createLogIdentity({ signingSeed: new Uint8Array(32).fill(seed) })
+export const aliceId = identity(1), bobId = identity(2), notaryId = identity(9)
 
 /** How long after a fact's author time its signers may still list it. */
 export const SLACK_MS = 1_000
@@ -77,37 +76,30 @@ export interface PurchaseOptions {
   /** Replicas besides Alice's and Bob's (the notary, committee members). */
   readonly peers?: readonly LogIdentity[]
   readonly coins?: number
-  /** The domain records Alice states in the authority domain (default: the genesis's honest ones); `[]` states none. */
-  readonly records?: readonly DomainRecord[]
-  /** The registry entries Alice states with the records (default: the pinned CRL interpreter's). */
-  readonly registry?: readonly RegistryEntry[]
-  /** Whether Alice seals the records and entries (default true). */
+  /** Whether the genesis seals the interpreter's registration (default true). */
   readonly seal?: boolean
 }
 
 /**
- * A page log with the `escrow` and `collab` domains, one replica each for Alice, Bob and `peers`, the
- * domain records stated and sealed, and the ledger, effects and document programs bound by Alice (owner). Clocks start low (author times
- * before the log's `createdAtMs` never finalize).
+ * A page log with the `escrow` and `collab` domains, one replica each for Alice, Bob and `peers`, and
+ * the ledger, effects and document programs bound by Alice (owner).
  */
 export async function openPurchase(options: PurchaseOptions = {}) {
   const clock = { t: 100 }
   const policy = options.finality === 'notary' ? notaryOnly : ownersPolicy
   const escrowPolicy = options.escrowPolicy ?? policy
   const peers = [...(options.peers ?? []), ...(options.finality === 'notary' && !options.peers?.length ? [notaryId] : [])]
-  const { genesis, facts } = createLedgerLog({ creator: aliceId, createdAtMs: clock.t, settlement: policy,
-    ...(escrowPolicy !== policy ? { ledgerSettlement: escrowPolicy } : {}),
-    domains: [{ domain: 'collab', label: 'public', isDefaultDomain: false, topics: ['document'] }],
-    initialAuthority: [{ relation: 'admit', principalHex: bobId.publicKeyHex, role: 'writer' }] })
+  const { genesis, facts } = createLedgerLog({ creator: aliceId, createdAtMs: clock.t, finality: policy,
+    ...(escrowPolicy !== policy ? { ledgerFinality: escrowPolicy } : {}),
+    domains: [{ domain: 'collab', topics: ['document'] }],
+    ...(options.seal !== undefined ? { seal: options.seal } : {}),
+    initialAuthority: admitAs(bobId.publicKeyHex, 'writer') })
   const open = (who: LogIdentity) => LedgerSession.open({ genesis, identity: who, now: () => clock.t })
   const alice = await open(aliceId), bob = await open(bobId)
   const others = await Promise.all(peers.map(open))
   const replicas = [alice, bob, ...others]
   for (const r of replicas) await r.putModule(DOCUMENT_SOURCE)
   await alice.session.ingestPeerFacts('authority', facts)
-  const records = options.records ?? genesisDomainRecords(genesis)
-  if (records.length || options.registry?.length) await alice.declare(records, { seal: options.seal ?? true,
-    ...(options.registry ? { registry: options.registry } : {}) })
   const p = escrowParties(fromHex(genesis.logId))
   await alice.bind(escrowGenesis(p, options.coins ?? 1))
   await alice.bindModule({ domain: 'collab', topic: 'document', source: DOCUMENT_SOURCE })
@@ -125,7 +117,7 @@ export async function openPurchase(options: PurchaseOptions = {}) {
   }
   /** Opt-in finality: run anchor rounds until the windows of everything held have closed. */
   const settle = async (signers = replicas) => { await round(0, signers); await round(SLACK_MS + 10, signers); await round(0, signers) }
-  return { clock, genesis, records, alice, bob, others, replicas, p, policy, escrowPolicy, sync, round, settle }
+  return { clock, genesis, facts, alice, bob, others, replicas, p, policy, escrowPolicy, sync, round, settle }
 }
 export type Purchase = Awaited<ReturnType<typeof openPurchase>>
 

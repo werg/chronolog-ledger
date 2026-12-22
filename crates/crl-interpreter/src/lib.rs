@@ -2,29 +2,12 @@
 
 extern crate alloc;
 
-mod ast;
-mod cbor;
-mod eval;
-mod sha256;
-mod u256;
-
-use alloc::{string::String, vec};
-use cbor::V;
+use alloc::vec;
 use core::{
     alloc::{GlobalAlloc, Layout},
     ptr, slice,
 };
-
-const INVALID: &str = "cbor:invalid";
-const TYPE: &str = "type:mismatch";
-type Result<T> = core::result::Result<T, &'static str>;
-fn ensure(condition: bool) -> Result<()> {
-    if condition {
-        Ok(())
-    } else {
-        Err(TYPE)
-    }
-}
+use crl_core::respond;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -126,39 +109,6 @@ pub extern "C" fn alloc(len: u32) -> u32 {
     }
 }
 
-fn invoke(input: &[u8], used: &mut u64) -> Result<V> {
-    let req = cbor::decode(input)?;
-    ensure(req.fields()?.len() == 4)?;
-    let ctx = req.field("context")?;
-    let program = ast::check_program(req.field("program")?, ctx)?;
-    let redeemer = req.field("redeemer")?.raw()?;
-    if redeemer.len() > 4096 {
-        return Err(INVALID);
-    }
-    let values = ctx.items()?;
-    ensure(cbor::decode(redeemer)? == values[1])?;
-    eval::evaluate(&program, values, req.field("fuelLimit")?.num()?, used)
-}
-
-fn rejection(mut n: u64) -> V {
-    let mut s = String::from("predicate:rejected(");
-    let mut digits = [0; 10];
-    let mut i = digits.len();
-    loop {
-        i -= 1;
-        digits[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    for d in &digits[i..] {
-        s.push(*d as char);
-    }
-    s.push(')');
-    V::text(&s)
-}
-
 fn request(req_ptr: u32, req_len: u32) -> Option<&'static [u8]> {
     unsafe {
         if req_ptr == 0 || INPUT != (req_ptr, req_len) {
@@ -167,27 +117,6 @@ fn request(req_ptr: u32, req_len: u32) -> Option<&'static [u8]> {
             Some(slice::from_raw_parts(req_ptr as *const u8, req_len as usize))
         }
     }
-}
-
-fn respond(input: Option<&[u8]>) -> alloc::vec::Vec<u8> {
-    let mut used = 0;
-    let outcome = match input {
-        None => Err(INVALID),
-        Some(bytes) => invoke(bytes, &mut used),
-    };
-    let (result, code) = match outcome {
-        Ok(V::Null) => (V::map(vec![(V::text("tag"), V::text("accept"))]), V::Null),
-        Ok(V::Uint(n)) => (V::Null, rejection(n)),
-        Ok(_) => (V::Null, V::text(TYPE)),
-        Err(code) => (V::Null, V::text(code)),
-    };
-    V::map(vec![
-        (V::text("ok"), V::Bool(code == V::Null)),
-        (V::text("result"), result),
-        (V::text("code"), code),
-        (V::text("fuelUsed"), V::Uint(used)),
-    ])
-    .encode()
 }
 
 fn pack(out: alloc::vec::Vec<u8>) -> u64 {

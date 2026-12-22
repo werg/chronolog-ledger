@@ -21,7 +21,7 @@ def AuthorityLink.encode (a : AuthorityLink) := fields [
   ("authorityRoot", .bytes a.authorityRoot)]
 
 /-- A domain's input frontier. A final cut carries Chronolog's finality certificate
-    (`chronolog-finality-certificate/v1`), which Lean names only by its 32-byte reference: the
+    (`chronolog-finality-certificate/v2`), which Lean names only by its 32-byte reference: the
     cut `finalThroughMs`, the decided set's root and count (`inputCommitment`, `factCount`) and the
     predecessor are values the TypeScript side derives from the certificate, and Lean takes them
     as inputs. -/

@@ -54,6 +54,7 @@ describe('ledger reducer', () => {
     const [x, y] = await Promise.all([bundleLedgerReducer(), bundleLedgerReducer()])
     expect(x).toBe(y)
     expect(x).toMatch(/^\/\/ chronolog-ledger reducer/)
-    expect(x.match(/^import .* from 'chronolog:(wasm|crypto)'$/gm)).toHaveLength(2)
+    const imports = [...x.matchAll(/^import .* from ["']([^"']+)["'];?$/gm)].map(m => m[1])
+    expect(imports.sort()).toEqual(['chronolog:crypto', 'chronolog:prolly', 'chronolog:wasm'])
   }, 30_000)
 })

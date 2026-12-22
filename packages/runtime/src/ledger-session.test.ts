@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createLogIdentity, reconcilePeerSessions } from '@chronolog/peer-session'
+import { admitAs, createLogIdentity, reconcilePeerSessions } from '@chronolog/peer-session'
 import { fromHex, toHex } from '@chronolog-ledger/core'
 import { createLedgerLog, LEDGER_GAS_LIMIT, LedgerSession, transitionPayload } from './ledger-session.js'
 import { effectIds } from './witness.js'
@@ -9,19 +9,17 @@ import {
 
 const SLACK = 1_000
 
-async function setup(predicates: 'reference' | 'wasm' = 'reference') {
+async function setup(predicates: 'reference' | 'wasm' = 'wasm') {
   const clock = { t: 100 }
-  const owner = createLogIdentity({ accountId: 'alice' })
-  const peer = createLogIdentity({ accountId: 'bob' })
+  const owner = createLogIdentity()
+  const peer = createLogIdentity()
   // Trust model: the ledger domain is final when both owners' anchors close a window; no notary.
   const { genesis, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t,
-    settlement: { signers: { roles: ['owner', 'admin'] }, slackMs: SLACK, intervalMs: 0 },
-    initialAuthority: [{ relation: 'admit', principalHex: peer.publicKeyHex, role: 'admin' }] })
+    finality: { signers: { roles: ['owner', 'admin'] }, slackMs: SLACK, intervalMs: 0 },
+    initialAuthority: admitAs(peer.publicKeyHex, 'admin') })
   const a = await LedgerSession.open({ genesis, identity: owner, now: () => clock.t })
   const b = await LedgerSession.open({ genesis, identity: peer, now: () => clock.t })
   await a.session.ingestPeerFacts('authority', facts)
-  // The owner records how each domain is run, in the authority domain, and seals the records
-  await a.declare(undefined, { seal: true })
   const p = escrowParties(fromHex(genesis.logId))
   await a.bind(escrowGenesis(p, 2), { config: a.config({ predicates }) })
   await reconcilePeerSessions(a.session, b.session)
@@ -120,15 +118,22 @@ describe('the ledger on a page log', () => {
     expect(await a.provisionalRelease(effectId!)).toBeNull()
   })
 
-  // Why page-log bindings run `predicates: 'reference'` (reducer.ts, TODO(upstream: a page-log fact
-  // fuel budget that admits a CRL wasm call)). When this starts accepting, drop the interim.
-  it('refuses an escrow funded through the pinned wasm CRL: one fuel per instruction exceeds the per-fact budget', async () => {
-    const { clock, a, p, agreement } = await setup('wasm')
-    const init = escrowIntent(p, agreement, cash(0), { kind: 'Init' })
-    clock.t = 200
-    const funded = await a.submit(escrowTransition(p, init, agreement), { commandId: 'fund-1', authorTimeMs: 200 })
-    expect(funded.outcome).toBe('vm:fuel_exhausted')
-    expect(funded.detail).toContain('budget 1000000 exceeded')
-    expect(await a.object(toHex(outputRef(init).objectId))).toBeNull()
+  it('decides an escrow alike on the pinned wasm interpreter (the default) and the reference evaluator', async () => {
+    const states = []
+    for (const predicates of ['wasm', 'reference'] as const) {
+      const { clock, a, p, agreement } = await setup(predicates)
+      const init = escrowIntent(p, agreement, cash(0), { kind: 'Init' })
+      clock.t = 200
+      expect((await a.submit(escrowTransition(p, init, agreement), { commandId: 'fund-1', authorTimeMs: 200 })).outcome).toBe('accepted')
+      // Refund before the deadline: the predicate refuses, with the same code on both
+      const early = escrowIntent(p, agreement, outputRef(init), { kind: 'Refund' })
+      clock.t = 300
+      expect((await a.submit(escrowTransition(p, early, agreement), { commandId: 'early-1', authorTimeMs: 300 })).outcome)
+        .toBe('escrow:refund_unauthorized_or_early')
+      const release = escrowIntent(p, agreement, outputRef(init), { kind: 'Release', agreementSignedByBoth: true })
+      expect((await a.submit(escrowTransition(p, release, agreement), { commandId: 'release-1', authorTimeMs: 301 })).outcome).toBe('accepted')
+      states.push(Object.values((await a.read()).intentions).map(i => (i.payload as { amount: string }).amount))
+    }
+    expect(states).toEqual([['100'], ['100']])
   })
 })

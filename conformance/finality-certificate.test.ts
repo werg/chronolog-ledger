@@ -3,16 +3,16 @@ import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session
 import {
   decodeFinalityCertificate, encodeFinalityCertificate, putDecidedSet, readDecidedSet,
   verifyFinalityCertificate, type FinalityCertificate,
-} from '@chronolog-ledger/core/finality'
+} from '@chronolog/peer-session'
 import { certify, finalLog } from './finality-fixture.js'
 
 /**
- * The vendored finality certificate (542bbc31) over the vendored runtime (a20f857a): a hostless log
+ * Chronolog's finality certificate over a hostless log
  * whose owner and admin sign anchors; the certificate one replica makes from its held facts and
  * statements verifies from its CAS alone and decides what the replica decided, and a tampered
  * decided set is refused.
  */
-describe('the vendored finality certificate', () => {
+describe('the finality certificate', () => {
   it('verifies a certificate made from a replica, with the replica\'s decisions; a tampered decided set is refused', async () => {
     const { genesis, replica, written } = await finalLog()
     const cas = new ContentAddressedStore({ store: new MemoryBytesStore() })

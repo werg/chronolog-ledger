@@ -1,15 +1,14 @@
 import { expect } from 'vitest'
 import {
-  AUTHORITY_DOMAIN, buildLogGenesis, createLogIdentity, LogSession, reconcilePeerSessions,
+  admitAs, AUTHORITY_DOMAIN, buildLogGenesis, certifyDomain, createLogIdentity, LogSession, reconcilePeerSessions,
   type DomainLogGenesis, type DomainProgram, type SettlementPolicy,
 } from '@chronolog/peer-session'
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
 import { sha256, toHex, utf8 } from '@chronolog-ledger/core'
-import { certifyDomain } from '@chronolog-ledger/core/finality'
 
 /**
  * A hostless page log whose owner and admin sign anchors, with two facts on domain `escrow` final
- * at both replicas, and the finality certificate (chronolog-finality-certificate/v1) a replica makes
+ * at both replicas, and the finality certificate (chronolog-finality-certificate/v2) a replica makes
  * from its held facts and anchor statements.
  */
 const LIST: DomainProgram = {
@@ -21,11 +20,11 @@ const POLICY = { signers: { roles: ['owner', 'admin'] }, slackMs: SLACK, interva
 
 export async function finalLog() {
   const clock = { t: 10_000 }
-  const owner = createLogIdentity({ accountId: 'owner' }), admin = createLogIdentity({ accountId: 'admin' })
+  const owner = createLogIdentity(), admin = createLogIdentity()
   const { genesis, facts } = buildLogGenesis({
-    creator: owner, createdAtMs: clock.t, settlement: POLICY,
-    domains: [{ domain: 'escrow', label: 'public', isDefaultDomain: true, topics: ['list'] }],
-    initialAuthority: [{ relation: 'admit', principalHex: admin.publicKeyHex, role: 'admin' }],
+    creator: owner, createdAtMs: clock.t, finality: POLICY,
+    domains: [{ domain: 'escrow', isDefaultDomain: true, topics: ['list'] }],
+    initialAuthority: admitAs(admin.publicKeyHex, 'admin'),
   })
   const open = (identity: ReturnType<typeof createLogIdentity>) => new LogSession({
     logId: genesis.logId, genesis, identity, domains: genesis.domains, programs: [LIST],

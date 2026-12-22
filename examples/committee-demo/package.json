@@ -8,6 +8,6 @@
     "@chronolog-ledger/crl-ref": "workspace:*",
     "@chronolog-ledger/ledger-program": "workspace:*",
     "@chronolog-ledger/runtime": "workspace:*",
-    "@chronolog/peer-session": "file:../../vendor/chronolog/chronolog-peer-session-a20f857a.tgz"
+    "@chronolog/peer-session": "0.3.1"
   }
 }

@@ -21,8 +21,7 @@ const wasmBytes = new Uint8Array(readFileSync(new URL(
   '../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)))
 const bindingMismatch = { ok: false, code: 'CORROBORATION_BINDING_MISMATCH' }
 const fixed = (b: number) => new Uint8Array(32).fill(b)
-// Real ML-DSA-65 signatures over the kernel's text message (lowercase hex of the signed digest).
-const verifySignature: LedgerSignatureVerifier = (pk, text, sig) => verifyMLDSA65Sync(pk, utf8(text), sig)
+const verifySignature: LedgerSignatureVerifier = verifyMLDSA65Sync
 
 /**
  * A funded escrow on a ledger topic and the Chronolog fact releasing it. The verifier of the proof

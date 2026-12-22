@@ -12,7 +12,7 @@ import {
 } from '@chronolog-ledger/core'
 import { ESCROW_V1_REF } from '@chronolog-ledger/ledger-program'
 import type { LedgerGenesis } from '@chronolog-ledger/ledger-program'
-import { agreementMessage, intentMessage, type LedgerTransition } from './ledger-session.js'
+import { intentMessage, type LedgerTransition } from './ledger-session.js'
 
 export const hash = (s: string) => sha256(utf8(s))
 const seeds = new Map<string, Uint8Array>()
@@ -59,8 +59,8 @@ export function signedAgreement(p: ReturnType<typeof escrowParties>, documentDig
     seller: p.seller, arbiter: null, targetLogId: p.logId, targetDomainId: p.domainId, authorityCutMs: 1n,
     resourceId: p.usd, amount: 100n, deadlineMs }
   const digest = agreementDigest(core)
-  return { core, agreementDigest: digest, buyerSig: signAs(p.buyerKey, agreementMessage(digest)),
-    sellerSig: signAs(p.sellerKey, agreementMessage(digest)) }
+  return { core, agreementDigest: digest, buyerSig: signAs(p.buyerKey, digest),
+    sellerSig: signAs(p.sellerKey, digest) }
 }
 
 export function escrowIntent(p: ReturnType<typeof escrowParties>, agreement: SignedBilateralAgreement, input: ObjectRef,

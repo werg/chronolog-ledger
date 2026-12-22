@@ -6,7 +6,7 @@
  * hostless page log, replicas sync peer to peer, Chronolog orders and folds, every write applies
  * provisionally at once. The difference is who makes the `escrow` domain final: a fixed committee
  * of members, each running their own replica, whose anchor statements decide the final cut under
- * `committeePolicy(members, 'majority')` (Chronolog's anchor finality; the documents domain and the
+ * `committeeFinality(roster)`: the same weights and the same more-than-two-thirds quorum as the QC (Chronolog's anchor finality; the documents domain and the
  * authority domain stay final by the owners' anchors). Nothing about the committee runs inside the
  * fold: no member orders, sequences or votes on facts.
  *
@@ -17,8 +17,7 @@
  * offline with `verifySettlementQC`, re-deciding the cut from the anchor statements with
  * `decideAnchorFinality` and reading the payout from the checkpoint whose root the QC signs. It
  * never feeds the fold or finality. As a domain finality verifier (`bft-qc`), a weighted committee
- * stays evidence only until upstream ships a settled-sequence lane and a pluggable verifier; weighted
- * anchors are Chronolog's CR-7, not yet upstream, so the anchor quorum counts members, not weight.
+ * stays evidence only until upstream ships a settled-sequence lane.
  */
 import { pathToFileURL } from 'node:url'
 import {
@@ -40,7 +39,7 @@ export const asymmetric = [4n, 1n, 1n, 1n] as const
 export const equalWeights = (n: number) => Array<bigint>(n).fill(1n)
 
 /** Members' page-log identities: fixed seeds 11, 12, ... (the keys they sign anchors and QCs with). */
-export const memberIdentities = (n: number) => Array.from({ length: n }, (_, i) => identity(11 + i, 'member-' + i))
+export const memberIdentities = (n: number) => Array.from({ length: n }, (_, i) => identity(11 + i))
 
 /** The committee as the QC verifier pins it: members sorted by principal id, `weights` in that order. */
 export function roster(weights: readonly bigint[]): CommitteeConfig {
@@ -49,9 +48,16 @@ export function roster(weights: readonly bigint[]): CommitteeConfig {
   return { members: keys.map((k, i) => ({ ...k, weight: weights[i]! })) }
 }
 
-/** The escrow domain's finality: a majority of the members' anchors. */
-export const committeeFinality = (n: number) =>
-  committeePolicy(memberIdentities(n).map(m => m.publicKeyHex), 'majority', { slackMs: SLACK_MS, intervalMs: 0 }) as AnchorPolicy
+/**
+ * The escrow domain's finality: anchors of more than two thirds of the roster's weight. Chronolog
+ * tolerates `floor((W - 1) / 3)` of equivocating weight, so a fact is refused only by a weight that
+ * leaves no quorum for it even then.
+ */
+export function committeeFinality(committee: CommitteeConfig) {
+  const total = committee.members.reduce((w, m) => w + m.weight, 0n)
+  return committeePolicy(committee.members.map(m => ({ key: toHex(m.pubKey), weight: Number(m.weight) })), Number(2n * total / 3n) + 1,
+    { slackMs: SLACK_MS, intervalMs: 0 }) as AnchorPolicy
+}
 
 /**
  * A `SettlementQC` from the members `sign` answers for (copied from the deleted runtime
@@ -155,7 +161,7 @@ export function verifyAttestedState(evidence: ExecutionEvidence, pins: CarolPins
 export async function runCommitteeDemo(weights: readonly bigint[] = equalWeights(4)) {
   const members = memberIdentities(weights.length)
   const committee = roster(weights)
-  const policy = committeeFinality(weights.length)
+  const policy = committeeFinality(committee)
   const world = await openPurchase({ escrowPolicy: policy, peers: members })
   const replicas = world.others
   const { agreement } = await draftAgreement(world)

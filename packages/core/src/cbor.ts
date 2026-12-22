@@ -1,10 +1,7 @@
-// Chronolog's canonical CBOR encoder, through a byte-identical copy of @chronolog/canonical at a20f857a
-// (conformance/chronolog-main-parity.test.ts compares the copy with the pinned git objects).
-// TODO(upstream: export @chronolog/canonical from the vendored tarball; then import it and delete ./chronolog-canonical).
+// The ledger profile over Chronolog's canonical CBOR encoder.
 import {
-  assertCanonicalCbor, DEFAULT_DECODE_LIMITS, encodeCanonicalCbor, type CborMapKey, type CborValue,
-} from './chronolog-canonical/cbor.js'
-import { CanonicalError } from './chronolog-canonical/errors.js'
+  assertCanonicalCbor, CanonicalError, DEFAULT_DECODE_LIMITS, encodeCanonicalCbor, type CborMapKey, type CborValue,
+} from '@chronolog/peer-session/canonical'
 import { checkedUint, U64_MAX } from './u256.js'
 
 export type CborVal =

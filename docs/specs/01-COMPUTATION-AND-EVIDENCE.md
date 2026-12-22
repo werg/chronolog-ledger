@@ -1,7 +1,7 @@
 # 01 — Computation, Agreement Dimensions & Claim Evidence
 
 **Status:** Active foundational specification (Pass 4, 2026-12-14).  
-**Upstream Baseline:** [00 — Chronolog Integration](00-CHRONOLOG-REFACTORS.md) on Chronolog main `a20f857a`. Each domain declares its finality verifier in the `authority` domain (Spec 00 §3.1). On main every domain uses `none` or `anchor-quorum`: Chronolog's anchor finality, decided by `decideDomain` from the declared signers' anchor statements (Spec 00 §3.3). `bft-qc` (a weighted committee's `SettlementQC` and execution QC over a final cut) is offline evidence only (Spec 00 §3.2). Nothing depends on a trusted notary (a notary is one anchor policy option). Applications never wait for finality in normal paths; every final view in this spec is an opt-in.  
+**Upstream Baseline:** [00 — Chronolog Integration](00-CHRONOLOG-REFACTORS.md) on Chronolog 0.3.1. Each domain's record names its finality verifier (Spec 00 §3.1). Every domain uses `none` or `anchor-quorum`: Chronolog's anchor finality, decided by `decideDomain` from the declared signers' anchor statements (Spec 00 §3.3). `bft-qc` (a weighted committee's `SettlementQC` and execution QC over a final cut) is offline evidence only (Spec 00 §3.2). Nothing depends on a trusted notary (a notary is one anchor policy option). Applications never wait for finality in normal paths; every final view in this spec is an opt-in.  
 **Companion Specifications:** [02 — Temporal Semantics](02-TEMPORAL-SEMANTICS.md) · [03 — Resources and Authority](03-RESOURCES-AND-AUTHORITY.md) · [05 — Authenticated State and Witnesses](05-AUTHENTICATED-STATE-AND-WITNESSES.md) · [06 — Composition and Minimal Core](06-COMPOSITION-AND-MINIMAL-CORE.md)  
 **Primary Implementation Targets:** `@chronolog/verify` (the proof-verifier registry, Spec 00 §5.2 `CR-8`), `@chronolog/peer-session` (`log-session.ts`, `log-anchors.ts`, `log-application.ts`, `live-view.ts`, `effect-release.ts`). Ledger side: `packages/core/src/types.ts` (every type below), `packages/core/src/evidence.ts` (evaluators, presets, `verifyCertifiedExport`), `packages/core/src/local-claim.ts` (the `VerifiedClaim` handle), `packages/core/src/final-cut.ts` (`finalCutOf`, `verifyFinalCuts`), `packages/core/src/domains.ts` (`FinalityVerifier`, `anchorPolicyHash`, `decideAnchorFinality`).
 
@@ -81,7 +81,7 @@ import type {
   FinalCutAuthorityLink,     // { authorityCutMs, authorityRoot } (FinalCutInput.authorityLink)
   CommittedDependencyLinks,  // { localViews?: { [name]: { throughMs, viewRoot } }, foreignImports?: { [name]: { logId, domainId, finalThroughMs, statementHash, domainStateRoot } } }
   InputFrontier,             // ProvisionalOverlayInput | FinalCutInput
-  FinalCutInput,             // { kind: 'final-cut', logId, domainId, orderingMode, contractHash: Digest32 | null, certificate: FinalityCertificate (vendored, packages/core/src/chronolog-finality/), authorityLink: FinalCutAuthorityLink, dependencies, closedEnvironment }
+  FinalCutInput,             // { kind: 'final-cut', logId, domainId, orderingMode, contractHash: Digest32 | null, certificate: FinalityCertificate (Chronolog's), authorityLink: FinalCutAuthorityLink, dependencies, closedEnvironment }
   ExecutionFrontier,         // { inputFrontierHash, domainStateRoot, statementFuelUsed }, encoded as that 3-element array
   CertifiedFrontier,         // { inputFrontier, inputCert, execution?: { executedInputFrontier, executedInputCert, executionFrontier, executionCert, tipAncestry? } }
 } from './02-temporal-semantics'
@@ -89,7 +89,7 @@ import type {
 
 Canonical digests follow [Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md):
 - `inputFrontierHash = hashDomain('inputFrontier', encodeLedgerCbor(encodeInputFrontier(inputFrontier)))`. For a `FinalCutInput` the preimage is the 9-element array `['final-cut', logId, domainId, orderingMode, contractHash, certificateRef, { authorityCutMs, authorityRoot }, dependencies, closedEnvironment]`, where `certificateRef` is the 32 bytes of `finalityCertificateRef(certificate)`; a `ProvisionalOverlayInput` is encoded as its map.
-- A `FinalCutInput` stores nothing its Chronolog finality certificate (`chronolog-finality-certificate/v1`) already holds. `finalCutOf(input)` (`final-cut.ts`) derives the values used below and throws `TypeError('final-cut:lane')` for a certificate not on the `authored-order` lane: `finalThroughMs = certificate.cut.finalThroughMs`, `statementHash` = `finalityCertificateRef(certificate)`, `predecessorHash` = `certificate.start.verifierStateRoot` (null from the genesis), `inputCommitment` = the root `certificate.decided.accepted`, `factCount = certificate.decided.count.accepted`, and `authorityStatementHash` = the ref `certificate.authority` (null for the authority domain). `authorityLink.authorityCutMs` must equal the cut of the authority certificate (the certificate's own cut for the authority domain); `verifyCertifiedExport` checks this against `env.finalCuts` (Spec 02).
+- A `FinalCutInput` stores nothing its Chronolog finality certificate (`chronolog-finality-certificate/v2`) already holds. `finalCutOf(input)` (`final-cut.ts`) derives the values used below and throws `TypeError('final-cut:lane')` for a certificate not on the `authored-order` lane: `finalThroughMs = certificate.cut.finalThroughMs`, `statementHash` = `finalityCertificateRef(certificate)`, `predecessorHash` = `certificate.start.verifierStateRoot` (null from the genesis), `inputCommitment` = the root `certificate.decided.accepted`, `factCount = certificate.decided.count.accepted`, and `authorityStatementHash` = the ref `certificate.authority` (null for the authority domain). `authorityLink.authorityCutMs` must equal the cut of the authority certificate (the certificate's own cut for the authority domain); `verifyCertifiedExport` checks this against `env.finalCuts` (Spec 02).
 - `domainStateRoot` is the ledger's **tables root**: the 32-byte CAS hash of the root header of the one order-keyed Chronolog prolly tree (domain `chronolog-ledger/tables/v1`) holding all seven ledger tables under keys `<table>/<lowercase hex key>` (Spec 05). The same value appears in `ExecutionFrontier`, `StateOrValueRef`, witnesses, `LedgerStepStatement` and certified exports.
 - `executionFrontierHash = hashDomain('executionFrontier', encodeLedgerCbor(encodeExecutionFrontier(executionFrontier)))`
 
@@ -350,7 +350,7 @@ export type ComputationFact =
       readonly kind: 'checkpoint-trusted'
       readonly binding: ComputationBinding
       /** Verified Chronolog checkpoint (its stateRoot commits to the ledger topic state, hence the tables root) + locally folded tail. NEVER committee-certified execution! */
-      readonly checkpointFormat: 'chronolog-log-checkpoint/v2'
+      readonly checkpointFormat: 'chronolog-checkpoint/v4'
       readonly checkpointRoot: Digest32
       readonly checkpointThroughMs: U64
       readonly claimerPrincipalId: PrincipalId
@@ -900,7 +900,7 @@ This section is the upstream `CR-5` design (Phase 2, Spec 00 §5.2). None of `St
 
 ## 4. Integration with Chronolog's Domain Core (`CR-5`, `CR-8`)
 
-`LogSession` and `LogApplicationSession` are the single upstream runtime. Ordering evidence comes from the domain's finality verifier; on main that is anchor finality (`decideDomain`, `AnchorBook` in `log-anchors.ts`). Every final-view API in this table is an opt-in: ordinary reads and writes use the provisional overlay and never wait. The "Today's Mechanism" column matches the vendored `@chronolog/peer-session` `0.2.1-ga20f857a` types; the right-hand column is the `CR-5` design, none of which exists upstream yet (no `evidenceForDomain`, `satisfiesDomain` or `queryFinal` options). On the ledger side, `domains.ts` has `anchorPolicyHash(policy)` and `decideAnchorFinality` (Chronolog's `AnchorBook` and `decideDomain` applied offline), but no ledger code builds `OrderingEvidence` from an anchor cut; the only `OrderingEvidence` the ledger builds is the `bft-qc` one in `verifyCertifiedExport`.
+`LogSession` and `LogApplicationSession` are the single upstream runtime. Ordering evidence comes from the domain's finality verifier; today that is anchor finality (`decideDomain`, `AnchorBook` in `log-anchors.ts`). Every final-view API in this table is an opt-in: ordinary reads and writes use the provisional overlay and never wait. Chronolog 0.3.1 reports per-domain read evidence as `evidenceForDomain(domain)` on a read view of an application session; the right-hand column goes further (`satisfiesDomain`, `queryFinal` options) and none of that exists upstream. On the ledger side, `domains.ts` has `anchorPolicyHash(policy)` and `decideAnchorFinality` (Chronolog's `AnchorBook` and `decideDomain` applied offline), but no ledger code builds `OrderingEvidence` from an anchor cut; the only `OrderingEvidence` the ledger builds is the `bft-qc` one in `verifyCertifiedExport`.
 
 ### 4.1 Exact Per-Domain / Per-Topic API Mapping (`§3.2`, `§4.2`)
 

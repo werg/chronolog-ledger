@@ -23,8 +23,7 @@ const artifact = new URL('../crates/crl-interpreter/target/wasm32-unknown-unknow
 // The build must reproduce the committed digest; a self-computed pin would accept any binary.
 const wasm = new CrlWasmInterpreter(new Uint8Array(readFileSync(artifact)), CRL_INTERPRETER_SHA256)
 const DOMAIN = 'escrow'
-// Fixture signatures sign the digest bytes; the kernel hands the verifier their lowercase hex.
-const verifySignature: LedgerSignatureVerifier = (pk, text, sig) => fixtureVerify(pk, fromHex(text), sig)
+const verifySignature: LedgerSignatureVerifier = fixtureVerify
 const authority: LedgerAuthority = { authorityCutMs: 1n, keys: new Map([[toHex(ALICE), ALICE_PK], [toHex(BOB), BOB_PK]]) }
 const agreement = makeAgreement()
 const ctx: BatchContext = {

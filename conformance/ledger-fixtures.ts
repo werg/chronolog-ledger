@@ -58,13 +58,8 @@ export function fixtureSign(pk: Uint8Array, msg: Uint8Array): Uint8Array {
 }
 export const fixtureVerify = (pk: Uint8Array, msg: Uint8Array, sig: Uint8Array): boolean =>
   pk.length === 1952 && sig.length === 3309 && equalBytes(fixtureSign(pk, msg), sig)
-/**
- * The kernel's verifier over the same test double. The kernel hands the verifier the TEXT it signs
- * (`signedMessage(digest)`, lowercase hex); the Lean fixtures sign the raw digest bytes, so the
- * double verifies over `fromHex(message)`. `fixture-crypto.mjs` is the same relation for the bundle.
- */
-export const fixtureTextVerify: LedgerSignatureVerifier = (pk, message, sig) =>
-  /^(?:[0-9a-f]{2})+$/.test(message) && fixtureVerify(pk, fromHex(message), sig)
+/** The kernel's verifier over the same test double. `fixture-crypto.mjs` is the same relation for the bundle. */
+export const fixtureLedgerVerify: LedgerSignatureVerifier = fixtureVerify
 
 export const LOG_ID = fixed(1)
 export const CONTRACT_HASH = fixed(21)
@@ -120,7 +115,7 @@ export function batchContext(overrides: Partial<BatchContext> = {}): BatchContex
     effectiveTimeMs: 200n,
     authority: makeAuthority(),
     remainingStatementFuel: 120000n,
-    verifySignature: fixtureTextVerify,
+    verifySignature: fixtureLedgerVerify,
     ...overrides,
   }
 }

@@ -81,7 +81,7 @@ import {
 } from './ledger-fixtures.js'
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { hexToBytes, proveProllyLookup } from '@chronolog/peer-session'
-import { readFinalityCertificate } from '@chronolog-ledger/core/finality'
+import { readFinalityCertificate } from '@chronolog/peer-session'
 import { certify, finalLog } from './finality-fixture.js'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))

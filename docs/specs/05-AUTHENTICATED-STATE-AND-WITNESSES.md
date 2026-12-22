@@ -2,7 +2,7 @@
 
 **Status:** Active foundational specification (Pass 4, 2026-12-14).
 **Central question:** *What must a verifier possess to validate a ledger transition without the full ledger state?*
-**Upstream dependencies:** Chronolog's `chronolog:prolly` builtin and the prolly code of `@chronolog/peer-session` at `a20f857a` (`vendor/chronolog/chronolog-peer-session-a20f857a.tgz`: chunker, tree, `chronolog-prolly-proof/v1` proofs, `verifyProllyProof`). Node imports it from the tarball, so both backings run the same code.
+**Upstream dependencies:** Chronolog's `chronolog:prolly` builtin and the prolly code of `@chronolog/peer-session` 0.3.1 (chunker, tree, `chronolog-prolly-proof/v1` proofs, `verifyProllyProof`). Node imports it from the package, so both backings run the same code.
 **Companion specs:** [00](00-CHRONOLOG-REFACTORS.md) · [01](01-COMPUTATION-AND-EVIDENCE.md) · [02](02-TEMPORAL-SEMANTICS.md) · [03](03-RESOURCES-AND-AUTHORITY.md) · [04](04-EXECUTABLE-TRANSITION-SEMANTICS.md) · [06](06-COMPOSITION-AND-MINIMAL-CORE.md)
 
 > **Ownership ([Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)):**
@@ -56,7 +56,7 @@ All seven tables live in one order-keyed prolly tree, domain `chronolog-ledger/t
 
 `requests` and `receipts` are written only for an intent with a `commandId`; `outcomeDigest = SHA-256(encodeLedgerCbor(['accepted', txId]))`. Effect intentions are in no table (§2.1). Lean's `tableEntries` (`Resources.lean`) models every table except `consumed-exports`: no Lean transition redeems a certified export, so that table would always be empty. A read of the empty tree (`EMPTY_TABLES_ROOT`) touches no CAS node, so a replica can query a freshly bound genesis read-only; the empty tree is created when the first writes commit (`TablesView`, `state.ts`).
 
-**Two backings, one root.** In the QuickJS reducer the backing is the `chronolog:prolly` builtin, which takes and returns strings and stores `utf8(key) → utf8(value)`. In Node (kernel, witness, tests) it is `prollyTablesBackend` (`node-tables.ts`) over a CAS, calling the tarball's `createEmptyProllyTreeSync`, `getProllyEntrySync`, `mutateProllyTreeSync` and `rangeProllyEntriesSync`; a node the CAS lacks throws `MissingTableNode`. `conformance/prolly-parity.test.ts` checks that both give the same roots, for synthetic entries and root for root after genesis, GV-09 funding and GV-10 release. Chronolog charges fuel per CAS node a call reads or writes: an escrow funding costs 50 fuel (9 calls) and its release 44 (8 calls), against the page-log fold's 1,000,000 per fact (same test).
+**Two backings, one root.** In the QuickJS reducer the backing is the `chronolog:prolly` builtin, which takes and returns strings and stores `utf8(key) → utf8(value)`. In Node (kernel, witness, tests) it is `prollyTablesBackend` (`node-tables.ts`) over a CAS, calling the package's `createEmptyProllyTreeSync`, `getProllyEntrySync`, `mutateProllyTreeSync` and `rangeProllyEntriesSync`; a node the CAS lacks throws `MissingTableNode`. `conformance/prolly-parity.test.ts` checks that both give the same roots, for synthetic entries and root for root after genesis, GV-09 funding and GV-10 release. Chronolog charges fuel per CAS node a call reads or writes: an escrow funding costs 50 fuel (9 calls) and its release 44 (8 calls), against the ledger domain's 5,000,000 per fact (same test).
 
 ### 2.3 The ledger state commitment and the export opening
 
@@ -72,7 +72,7 @@ All seven tables live in one order-keyed prolly tree, domain `chronolog-ledger/t
 
 ### 2.4 The tree encoding
 
-As implemented by the tarball's `packages/prolly/src/chunker.ts` and Lean's `Prolly.lean`. Hex is lowercase; `be32` is 4-byte big-endian; CBOR is canonical (map keys sorted by their encoded bytes, so shorter keys first).
+As implemented by Chronolog's `packages/prolly/src/chunker.ts` and Lean's `Prolly.lean`. Hex is lowercase; `be32` is 4-byte big-endian; CBOR is canonical (map keys sorted by their encoded bytes, so shorter keys first).
 
 **Entries.**
 
@@ -132,7 +132,7 @@ Empty root header bytes:
 a9646b696e6464726f6f74646e6f64654065636f756e740066646f6d61696e781a6368726f6e6f6c6f672d6c65646765722f7461626c65732f763166666f726d617478186368726f6e6f6c6f672d70726f6c6c792d6e6f64652f76316668656967687400676368756e6b657283182004190100676b65794d6f64656b6f726465722d6b657965646a6d65726b6c65526f6f74582007e3838c3b1896c92021dfe26e0394095ae5ea477e85a4e8fbd7149e21d91dfc
 ```
 
-Lean's `#guard`s check the empty, n = 3, n = 40 and n = 58 roots (and n = 58's height) at build; `conformance/prolly-parity.test.ts` computes all seven with the tarball's prolly and runs `crl-oracle prolly-check` (one JSON line per vector: `vector`, `root`, `height`, `matches`), and pins every root and height (`maxsize` height 1). The golden vectors compare tables roots between the TS kernel and the Lean oracle (`conformance/golden-vectors.test.ts`, GV-07 to GV-12). The GV-07 post-state root is `dc6c24b48f898c7b01745fa5a9caa81db06591511e26eb9c16cd7c1d6b47ddee` (GV-08 leaves it unchanged); `prolly-parity.test.ts` pins GV-09 `79fbba16e5ca0d369f33d747d5c74a7ececdf86881fa9d2f43aa98ac23e09b40` and GV-10 `c870ca51918c4e8d72c5219b57645a3d3b394f405e974b0a744eae1eb44cb69d`.
+Lean's `#guard`s check the empty, n = 3, n = 40 and n = 58 roots (and n = 58's height) at build; `conformance/prolly-parity.test.ts` computes all seven with Chronolog's prolly and runs `crl-oracle prolly-check` (one JSON line per vector: `vector`, `root`, `height`, `matches`), and pins every root and height (`maxsize` height 1). The golden vectors compare tables roots between the TS kernel and the Lean oracle (`conformance/golden-vectors.test.ts`, GV-07 to GV-12). The GV-07 post-state root is `dc6c24b48f898c7b01745fa5a9caa81db06591511e26eb9c16cd7c1d6b47ddee` (GV-08 leaves it unchanged); `prolly-parity.test.ts` pins GV-09 `79fbba16e5ca0d369f33d747d5c74a7ececdf86881fa9d2f43aa98ac23e09b40` and GV-10 `c870ca51918c4e8d72c5219b57645a3d3b394f405e974b0a744eae1eb44cb69d`.
 
 The `inputFrontierHash` of a final cut, which names no tables root, is defined in [Spec 02 §2.2](02-TEMPORAL-SEMANTICS.md).
 

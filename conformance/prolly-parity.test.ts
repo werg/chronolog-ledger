@@ -148,7 +148,7 @@ export default {
 }`
 
 describe('the tables\' prolly fuel per fact', () => {
-  it('funds and releases an escrow well inside a page-log fact\'s 1,000,000 fuel', async () => {
+  it('funds and releases an escrow well inside a ledger fact\'s fuel', async () => {
     type Call = { op: 'get'; root: string; key: string } | { op: 'mutate'; root: string; ops: TableOp[] }
     const node = prollyTablesBackend()
     let calls: Call[] = []
@@ -200,7 +200,7 @@ describe('the tables\' prolly fuel per fact', () => {
         fund: { calls: fundCalls.length, fuel: await fuelOf(fundCalls) - baseline },
         release: { calls: releaseCalls.length, fuel: await fuelOf(releaseCalls) - baseline },
       }
-      console.info('tables prolly fuel per fact (page-log fact cap 1,000,000):', JSON.stringify(measured))
+      console.info('tables prolly fuel per fact (fact budget 5,000,000):', JSON.stringify(measured))
       // Deterministic: one fuel per prolly node read or written (plus one per 32 KiB) and per QuickJS tick
       expect(measured).toEqual({ fund: { calls: 9, fuel: 50 }, release: { calls: 8, fuel: 44 } })
     } finally { sandbox.dispose() }
@@ -208,13 +208,13 @@ describe('the tables\' prolly fuel per fact', () => {
 })
 
 /**
- * The published tree vectors (Spec 05 §2.4): the tarball's prolly, Lean's `Prolly.lean`
+ * The published tree vectors (Spec 05 §2.4): the package's prolly, Lean's `Prolly.lean`
  * (`crl-oracle prolly-check`) and the pinned roots agree. Entry i of an n-entry vector is
  * `objects/<h("key"+i)>` -> `h("value"+i)`, h = hex SHA-256 of the UTF-8 string; `maxsize` keeps the
  * first 300 keys that are no level-0 boundary, the j-th kept key valued `h("value"+j)`, so its leaf
  * closes at maxSize.
  */
-describe('tree vectors: tarball prolly, Lean Prolly.lean and the pinned roots', () => {
+describe('tree vectors: package prolly, Lean Prolly.lean and the pinned roots', () => {
   const sha = (s: string) => createHash('sha256').update(s).digest('hex')
   const vector = (n: number) => Array.from({ length: n }, (_, i) => ({ key: utf8('objects/' + sha('key' + i)), value: utf8(sha('value' + i)) }))
   function maxsize() {
@@ -235,7 +235,7 @@ describe('tree vectors: tarball prolly, Lean Prolly.lean and the pinned roots', 
     maxsize: ['31cb090a81dc9deb8507dc728c2d8cf754c3111757cd5a3f06acf0fbd177a4ee', 1, maxsize],
   }
 
-  it('computes every pinned root with the tarball prolly', () => {
+  it('computes every pinned root with the package prolly', () => {
     for (const [name, [root, , entries]] of Object.entries(PINNED))
       expect(prollyTreeRoot(entries(), { keyMode: 'order-keyed', domain: DOMAIN }), name).toBe(root)
     expect(EMPTY_TABLES_ROOT).toBe('cas:sha256-' + PINNED.empty![0])

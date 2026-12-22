@@ -1,11 +1,8 @@
 import {
-  computeGenesisLogId, decodeKernelCbor, hexToBytes, parseCasRef, type DomainLogGenesis,
+  computeGenesisLogId, decodeKernelCbor, finalityCertificateRef, hexToBytes, parseCasRef, readFinalityCertificate, verifyFinalityCertificate,
+  type DomainLogGenesis, type FinalityCertificate, type FinalityVerdict,
 } from '@chronolog/peer-session'
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
-import {
-  finalityCertificateRef, readFinalityCertificate, verifyFinalityCertificate,
-  type FinalityCertificate, type FinalityVerdict,
-} from './chronolog-finality/finality-certificate.js'
 import type { Bytes32, FinalCutInput } from './types.js'
 
 /**

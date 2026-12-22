@@ -23,11 +23,11 @@ function qcBy(committee: CommitteeConfig, s: ExecutionSignable, indices: readonl
 }
 
 describe('a committee as the escrow domain\'s finality signers', () => {
-  it('finalizes the escrow by a majority of the members\' anchors; every member derives the same signable and Carol verifies the QC offline', async () => {
+  it('finalizes the escrow by more than two thirds of the members\' anchors; every member derives the same signable and Carol verifies the QC offline', async () => {
     const run = await runCommitteeDemo(equalWeights(4))
     expect(run.provisional).toBe('provisional')
     const policy = run.world.alice.session.finality('escrow').policy!
-    expect(policy.quorum).toBe('majority')
+    expect(policy.quorum).toBe(3)
     expect([...policy.keys].sort()).toEqual(run.members.map(m => m.publicKeyHex).sort())
     // The document domain stays final by the owners' anchors
     expect(run.world.alice.session.finality('collab').policy?.keys).toHaveLength(2)
@@ -37,17 +37,17 @@ describe('a committee as the escrow domain\'s finality signers', () => {
     expect(decodeSettlementQC(run.evidence.qc).signatures).toHaveLength(3)
   }, 120_000)
 
-  it('stays provisional with a minority of members anchoring and the owners\' anchors do not count; final once a majority has', async () => {
+  it('stays provisional with two of four members anchoring and the owners\' anchors do not count; final once three have', async () => {
     const members = memberIdentities(4)
-    const world = await openPurchase({ escrowPolicy: committeeFinality(4), peers: members })
+    const world = await openPurchase({ escrowPolicy: committeeFinality(roster(equalWeights(4))), peers: members })
     const { agreement } = await draftAgreement(world)
     const funded = await fund(world, agreement)
     await world.sync()
     const [m0, m1, m2] = world.others
     await world.settle([world.alice, world.bob, m0!, m1!])
     expect(world.alice.status(funded.result.factId)).toBe('provisional')
-    // Two members can veto every fact they did not list, so the cut moves up to the funding, not past it
-    expect(world.alice.session.finality('escrow').finalThroughMs).toBeLessThan(200)
+    // Two of four are no quorum, to accept a fact or to refuse one, so there is no final cut at all
+    expect(world.alice.session.finality('escrow').finalThroughMs).toBeNull()
     await world.settle([m2!])
     for (const r of world.replicas) expect(r.status(funded.result.factId)).toBe('final')
   }, 120_000)

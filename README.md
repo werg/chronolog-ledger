@@ -5,9 +5,9 @@ A distributed computing and selective-consensus economic ledger designed to sit 
 Rather than starting from a globally ordered blockchain and bolting applications on top, `chronolog-ledger` starts from the opposite direction: **independently meaningful distributed computations that explicitly state and verify the minimum agreement, disclosure, availability, and resource discipline they require.**
 
 > **Project status (pre-launch):** nothing is publicly launched; the specs describe what the code does and the planned phases ([Spec 06 §4.1](docs/specs/06-COMPOSITION-AND-MINIMAL-CORE.md) lists what exists). Specifically:
-> * The ledger runs on Chronolog main (vendored, pinned) as a pinned reducer on a hostless page log (`packages/ledger-program`, `packages/runtime/src/ledger-session.ts`). Its state commitment is the root of one Chronolog prolly tree holding the ledger tables; a domain's final cut is stated by Chronolog's finality certificate, vendored from `542bbc31` until main has it. Every domain folds in authored order, with finality from Chronolog's anchor finality (`decideDomain`). Each domain declares its ordering lane, finality verifier, privacy and registries; a replica checks the declarations it is given against the page-log genesis. The items still needed upstream are listed in Spec 00 §5.
+> * The ledger runs on Chronolog 0.3.1 (`@chronolog/peer-session` from npm) as a pinned reducer on a hostless page log (`packages/ledger-program`, `packages/runtime/src/ledger-session.ts`). Its state commitment is the root of one Chronolog prolly tree holding the ledger tables; a domain's final cut is stated by Chronolog's finality certificate. Every domain folds in authored order, with finality from Chronolog's anchor finality (`decideDomain`). Each domain's record states its lane, finality verifier, privacy and programs; the ledger registers its interpreter there, and a replica refuses a domain without it. The items still needed upstream are listed in Spec 00 §5.
 > * Economic transitions apply provisionally at once in authored order and are authoritative once the domain's final cut covers them.
-> * The `CRL` reference evaluator (`packages/crl-ref`) and interpreter (`crates/crl-interpreter`, `crl-interpreter.wasm`) exist; page-log bindings use the reference evaluator until a fact's fuel budget admits a wasm call. The extended `nanoda-lean4.wasm` proposition/AST checker is Phase 3 work.
+> * The `CRL` reference evaluator (`packages/crl-ref`) and interpreter (`crates/crl-interpreter`, `crl-interpreter.wasm`) agree with the Lean model; ledger bindings run the interpreter. The extended `nanoda-lean4.wasm` proposition/AST checker is Phase 3 work.
 > * Checkpoint-first boot from a Chronolog checkpoint is an explicit trust-bounded optimization, strictly distinct from independently replayed or validity-proven execution.
 
 ## Core Architectural Direction
@@ -21,7 +21,7 @@ Rather than starting from a globally ordered blockchain and bolting applications
 
 | # | Specification | Central Question & Owned Canonical Schemas |
 | :--- | :--- | :--- |
-| 00 | [00-CHRONOLOG-REFACTORS.md](docs/specs/00-CHRONOLOG-REFACTORS.md) | *What does the ledger take from Chronolog, and what does it still need?* Owns the domain declaration (lane, finality verifier, privacy, registries), the hash preimage registry and the Strict Ledger CBOR profile; lists the Chronolog primitives used and the upstream asks. |
+| 00 | [00-CHRONOLOG-REFACTORS.md](docs/specs/00-CHRONOLOG-REFACTORS.md) | *What does the ledger take from Chronolog, and what does it still need?* Owns the ledger's registration in a domain, the hash preimage registry and the Strict Ledger CBOR profile; lists the Chronolog primitives used and the upstream asks. |
 | 01 | [01-COMPUTATION-AND-EVIDENCE.md](docs/specs/01-COMPUTATION-AND-EVIDENCE.md) | *What has been computed, agreed upon, and verified?* Owns `ClaimBundle`, `VerifiedClaim`, `PolicyContext`, `AcceptancePolicy`, and closed vs. local evaluation. |
 | 02 | [02-TEMPORAL-SEMANTICS.md](docs/specs/02-TEMPORAL-SEMANTICS.md) | *How do time, ordering, execution, stability, recovery, and checkpoints interact?* Owns `InputFrontier` (`FinalCutInput`), `ExecutionFrontier` and `CertifiedFrontier`; checkpoints are Chronolog's. |
 | 03 | [03-RESOURCES-AND-AUTHORITY.md](docs/specs/03-RESOURCES-AND-AUTHORITY.md) | *What constitutes ownership, exclusive consumption, conservation, delegation, and economic forks?* Owns `ResourceId`, `VersionedObject`, `IntentBody`/`TransitionIntent` and `EscrowDatum`/`EscrowRedeemer`. |
@@ -33,4 +33,6 @@ Rather than starting from a globally ordered blockchain and bolting applications
 
 * **Pass-1 Architectural Review:** [2026-12-13-gpt-astra-6.3-review.md](docs/reviews/2026-12-13-gpt-astra-6.3-review.md)
 * **Pass-2 Architectural Review:** [2026-12-13-gpt-astra-6.3-review-pass2.md](docs/reviews/2026-12-13-gpt-astra-6.3-review-pass2.md)
+* **Latest review (port to Chronolog 0.3.1):** [2026-12-22-review.md](docs/reviews/2026-12-22-review.md)
+* **Where this goes next:** [07-MODULAR-LEDGER.md](docs/candidates/07-MODULAR-LEDGER.md), a sketch of a modular, à-la-carte ledger; [RATTLE.md](docs/RATTLE.md), verifying the interpreter's Rust source
 * **Candidate Design Archive (later phases — PoS economics, fees, FOCIL, encrypted mempools, PQ STARK circuits, rollups, Mainnet):** [`docs/candidates/`](docs/candidates/README.md)

@@ -20,10 +20,11 @@ export interface BundleOptions {
  *
  * The module's top level only defines functions: the kernel (core, CRL, transition) is an IIFE run on
  * the first `reduce` or kernel query. Another program's `ctx.query` (the effects program reading an
- * intention) loads this module on a nested QuickJS stack of 8 KiB, too small to evaluate the
- * kernel's module initialisers; the `intention` query needs none of them.
- * TODO(upstream: run a nested ctx.query with the caller's QuickJS stack budget; then bundle the
- * kernel as an ordinary ES module).
+ * intention) loads this module on a nested QuickJS stack of an eighth of its length, at most 32 KiB
+ * (`quickjsNestedStackBytes`): 20 KiB here, too small to evaluate the kernel's module initialisers
+ * (`Maximum call stack size exceeded`). The `intention` query needs none of them.
+ * TODO(upstream: a nested ctx.query stack that admits any module the outer budget admits; then bundle
+ * the kernel as an ordinary ES module).
  */
 export async function bundleLedgerReducer(options: BundleOptions = {}): Promise<string> {
   const shim = here('./sandbox-shim.ts')
@@ -31,7 +32,9 @@ export async function bundleLedgerReducer(options: BundleOptions = {}): Promise<
     entryPoints: [here('./kernel-entry.ts')], absWorkingDir: root, bundle: true, write: false, format: 'iife',
     globalName: '__ledgerKernel', platform: 'neutral', target: 'es2022', legalComments: 'none', charset: 'utf8',
     treeShaking: true, mainFields: ['module', 'main'], conditions: ['import'], logLevel: 'silent',
-    alias: { '@chronolog/peer-session/kernel': shim, '@chronolog/peer-session': shim },
+    // Canonical CBOR, SHA-256 and byte helpers (`/canonical`) are pure and run in the sandbox; the
+    // rest of the package is host-only.
+    plugins: [{ name: 'host-only', setup: b => { b.onResolve({ filter: /^@chronolog\/peer-session(\/kernel)?$/ }, () => ({ path: shim })) } }],
   })
   if (result.outputFiles.length !== 1) throw new Error('ledger reducer bundle: expected one output')
   const kernel = result.outputFiles[0]!.text

@@ -1,8 +1,7 @@
 // TEST DOUBLE, not a signature: the Lean oracle's fixture relation (formal/lean/Oracle/Main.lean
 // `fixtureSignature`, conformance/ledger-fixtures.ts `fixtureSign`) in the shape of
 // `chronolog:crypto`'s verifyMLDSA65(publicKeyHex, message, signatureHex). A signature is
-// SHA-256(publicKey || digest) followed by zeros, where `message` is the kernel's signed text, the
-// lowercase hex of the digest. Only `bundleLedgerReducer({ cryptoModule })` in the Lean-parity tests
+// SHA-256(publicKey || digest) followed by zeros, where `message` is the 32-byte digest. Only `bundleLedgerReducer({ cryptoModule })` in the Lean-parity tests
 // loads this file, so the production reducer can run on the oracle's fixture keys. It is inlined into
 // the bundle's top level: no imports, and every helper name starts with `fixture`.
 
@@ -57,7 +56,7 @@ function fixtureHexBytes(hex) {
 }
 
 export const verifyMLDSA65 = (publicKeyHex, message, signatureHex) => {
-  const pk = fixtureHexBytes(publicKeyHex), msg = fixtureHexBytes(message), sig = fixtureHexBytes(signatureHex)
+  const pk = fixtureHexBytes(publicKeyHex), msg = message instanceof Uint8Array ? message : null, sig = fixtureHexBytes(signatureHex)
   if (!pk || !msg || !sig || msg.length === 0 || pk.length !== 1952 || sig.length !== 3309) return false
   const preimage = new Uint8Array(pk.length + msg.length)
   preimage.set(pk)

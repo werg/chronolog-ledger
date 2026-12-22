@@ -3,7 +3,7 @@ import ChronologLedger.Cbor
 /-!
 # Chronolog's prolly tree root
 
-The ledger tables live in one order-keyed Chronolog prolly tree (`@chronolog/prolly` at a20f857a,
+The ledger tables live in one order-keyed Chronolog prolly tree (`@chronolog/prolly` in 0.3.0,
 equal to the `chronolog:prolly` builtin): domain `chronolog-ledger/tables/v1`, chunker
 (32, 4, 256). This module computes its root, the CAS hash of the root header, from the entries.
 The ledger's state commitment (`domainStateRoot`) is that root. The theorems over `transition`

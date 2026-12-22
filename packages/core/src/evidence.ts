@@ -7,9 +7,8 @@ import {
   compareBytes, equalBytes, fixedBytes, fromHex, principalId, sha256, toHex, utf8,
 } from './ids.js'
 import { checkedUint, U64_MAX } from './u256.js'
-import { verifyProllyProof } from '@chronolog/peer-session'
+import { finalityCertificateRef, verifyProllyProof } from '@chronolog/peer-session'
 import { finalCutOf, type FinalCut, type VerifiedFinalCuts } from './final-cut.js'
-import { finalityCertificateRef } from './chronolog-finality/finality-certificate.js'
 import {
   committeeConfigHash, decodeVersionedObject, executionAttestationPreimage, executionFrontierHash,
   exportId, exportPayloadDigest, HostFaultError, inputFrontierHash,

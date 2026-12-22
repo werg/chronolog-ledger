@@ -19,13 +19,8 @@ export interface LedgerProgramConfig {
    * Which evaluator runs CRL predicates. Both are deterministic and agree with the Lean model on
    * outcome and statement fuel (`conformance/transition-parity.test.ts`); the choice is signed.
    * - `wasm`: the pinned interpreter `crl` through `chronolog:wasm`.
-   * - `reference`: the ledger's reference evaluator (`@chronolog-ledger/crl-ref` eval.ts) in the reducer.
-   * TODO(upstream: a page-log fact fuel budget that admits a CRL wasm call). At a20f857a the page-log
-   * fold meters with the kernel's `DEFAULT_COST_SCHEDULE`, whose `wasmOps` weight 1 overrides the
-   * sandbox's unscheduled 10,000 instructions per fuel: each wasm instruction costs one fuel against
-   * a fixed 1,000,000 per fact (log-session.ts `fuelBudget`). The escrow Init predicate alone takes
-   * ~2.46M interpreter instructions (`vm:fuel_exhausted`, ledger-session.test.ts), so `LedgerSession`
-   * binds `reference` until that budget or weight changes (or is set per domain).
+   * - `reference`: the ledger's reference evaluator (`@chronolog-ledger/crl-ref` eval.ts) in the reducer,
+   *   for comparison and debugging.
    */
   readonly predicates: 'wasm' | 'reference'
   /** The ledger log id intents name (hex): the page log's id for a ledger bound by `LedgerSession`. */
@@ -124,9 +119,8 @@ function decodePayload(raw: unknown) {
 
 /**
  * The ledger's page-log program: `reduce(state, tx, ctx)` runs one ledger transition (command
- * `transition`) through the kernel. Predicates run on the reference CRL evaluator: a binding may ask for
- * the pinned CRL interpreter through `chronolog:wasm` (`predicates: 'wasm'`), but `LedgerSession` binds
- * `reference` until the fuel TODO on `LedgerProgramConfig.predicates` is resolved.
+ * `transition`) through the kernel, its predicates on the evaluator the binding signs
+ * (`LedgerProgramConfig.predicates`).
  * A refused transition leaves the state as it was (Chronolog records the refusal).
  * A payout writes its effect intention under `ctx.effectId`; the same fact's `effects` part releases
  * it (`chronolog/effects`), and Chronolog hands it out once that release is final.

@@ -9,7 +9,7 @@ import {
   requiredPredicates, type BatchContext, type EffectIntent,
 } from '@chronolog-ledger/ledger-program'
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel'
-import { applicationEffectId, commandRequestKey } from '@chronolog/peer-session'
+import { applicationEffectId, commandRequestKey } from './effect-identity.js'
 
 /**
  * Stateless verification of one ledger transition over the ledger's tables tree.

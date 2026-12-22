@@ -1,6 +1,5 @@
 import type { U256 } from './u256.js'
-import type { ProllyProof } from '@chronolog/peer-session'
-import type { FinalityCertificate } from './chronolog-finality/finality-certificate.js'
+import type { FinalityCertificate, ProllyProof } from '@chronolog/peer-session'
 import { array, asRecord, bytes, decodeLedgerCbor, expectTag, record, toCbor, encodeLedgerCbor, type CborVal } from './cbor.js'
 import { bytesToU256, checkedUint, u256ToBytes } from './u256.js'
 import { fixedBytes, hashDomain, prefixedHash, encodeUtf8LenPrefixed } from './ids.js'
@@ -63,7 +62,7 @@ export interface FinalCutAuthorityLink {
 }
 
 /**
- * A domain's final cut, as Chronolog's finality certificate (`chronolog-finality-certificate/v1`)
+ * A domain's final cut, as Chronolog's finality certificate (`chronolog-finality-certificate/v2`)
  * states it. The input has no cut or decided set of its own; everything is derived, never stored
  * twice (see `finalCutOf`): the cut is `certificate.cut.finalThroughMs` (authored-order lane only),
  * the input commitment the accepted set's root, the fact count its count, the statement hash the
@@ -591,7 +590,7 @@ export type ComputationFact =
   | {
       readonly kind: 'checkpoint-trusted'
       readonly binding: ComputationBinding
-      readonly checkpointFormat: 'chronolog-log-checkpoint/v2'
+      readonly checkpointFormat: 'chronolog-checkpoint/v4'
       readonly checkpointRoot: Digest32
       readonly checkpointThroughMs: U64
       readonly claimerPrincipalId: PrincipalId
