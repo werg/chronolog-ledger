@@ -1,342 +1,226 @@
+import { execFileSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
 import {
-  sha256,
-  toHex,
-  equalBytes,
-  principalId,
-  resourceId,
-  sigPayload,
-  txId,
-  agreementDigest,
-  encodeLedgerCbor,
-  encodeEscrowDatum,
-  encodeEscrowRedeemer,
-  record,
-  bytes,
-  text,
-  uint,
-  nil,
-  bool,
-  array,
-  u256ToBytes,
-  fromHex,
-  type IntentBody,
-  type TransitionIntent,
-  type ProposedObject,
-  type VersionedObject,
-  type ObjectRef,
-  type OwnershipGuard,
-  type SignedBilateralAgreement,
-  type BilateralAgreementCore,
-  type EscrowRedeemer,
-  type ResourceDescriptor,
+  decodeSignedStatement, decodeTransitionIntent, encodeLedgerCbor, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex,
+  principalId, resourceId, sha256, toCbor, toHex, utf8,
+  type IntentBody, type ResourceDescriptor, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
-import { ESCROW_V1_REF } from '@chronolog-ledger/ledger-program'
+import { buildIntent, NO_DATUM, signIntent, type IntentPlan, type LedgerRef, type Signer } from '@chronolog-ledger/kit'
 import {
-  genesisState,
-  LedgerState,
-  type BatchContext,
-  type LedgerAuthority,
-  type LedgerGenesis,
-  type LedgerSignatureVerifier,
+  createLedgerReducer, executeTransition, genesisState, LEDGER_PROGRAM_FORMAT, LedgerState, ledgerStateRoot,
+  type BatchContext, type EffectIntention, type LedgerGenesis, type LedgerProgramConfig, type LedgerSignatureVerifier, type TransitionPayload,
 } from '@chronolog-ledger/ledger-program'
+import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from '@chronolog-ledger/runtime'
+import { binary, nodeInvokeJson } from './interpreter-fixture.js'
 
+/**
+ * What the Lean parity suites share. A `Scenario` is a ledger genesis and the transitions run on it,
+ * one after another; a refused one leaves the state as it was. Every engine gets the same bytes: the
+ * Lean oracle (`leanRows`), the kernel with either evaluator (`kernelRows`) and the reducer
+ * (`reducerRows`; `transition-parity.test.ts` also runs it in Chronolog's QuickJS sandbox).
+ */
 export const repeated = (n: number, b: number) => new Uint8Array(n).fill(b)
 export const fixed = (b: number) => repeated(32, b)
 export const key = (b: number) => repeated(1952, b)
 
-// TEST DOUBLE, not a signature. The golden vectors compare TypeScript against the Lean oracle
-// (formal/lean/Oracle/Main.lean), which has no ML-DSA implementation, so both sides use this
-// SHA-256 relation to produce identical signed bytes. Use it only in Lean-parity vectors; every other
-// ledger test signs with real ML-DSA-65 keys (examples/escrow-demo `key` and `sign`).
+// TEST DOUBLE, not a signature. The Lean oracle has no ML-DSA-65, so both sides use this SHA-256
+// relation to produce identical signed bytes. Use it only against the oracle; every other ledger
+// test signs with real keys (`@chronolog-ledger/kit/testing` `testSigner`).
 export function fixtureSign(pk: Uint8Array, msg: Uint8Array): Uint8Array {
-  const combined = new Uint8Array(pk.length + msg.length)
-  combined.set(pk, 0)
-  combined.set(msg, pk.length)
   const sig = new Uint8Array(3309)
-  sig.set(sha256(combined), 0)
+  sig.set(sha256(Uint8Array.from([...pk, ...msg])), 0)
   return sig
 }
-export const fixtureVerify = (pk: Uint8Array, msg: Uint8Array, sig: Uint8Array): boolean =>
+/** `fixture-crypto.mjs` is the same relation for the bundled reducer. */
+export const fixtureVerify: LedgerSignatureVerifier = (pk, msg, sig) =>
   pk.length === 1952 && sig.length === 3309 && equalBytes(fixtureSign(pk, msg), sig)
-/** The kernel's verifier over the same test double. `fixture-crypto.mjs` is the same relation for the bundle. */
-export const fixtureLedgerVerify: LedgerSignatureVerifier = fixtureVerify
 
-export const LOG_ID = fixed(1)
-export const CONTRACT_HASH = fixed(21)
-export const ALICE_PK = key(1)
-export const BOB_PK = key(2)
-export const ALICE = principalId(ALICE_PK)
-export const BOB = principalId(BOB_PK)
-export const USD = resourceId(LOG_ID, 'escrow', ALICE, fixed(9))
-export const ALICE_REF: ObjectRef = { objectId: fixed(12), version: 0n }
-export const AGREEMENT_REF: ObjectRef = { objectId: fixed(13), version: 0n }
-export const SHARED_ESCROW: OwnershipGuard = {
-  kind: 'sharedByPredicate',
-  domainId: 'escrow',
-  predicateRef: ESCROW_V1_REF,
-  paramsDigest: fixed(11),
+export const fixtureSigner = (n: number): Signer => ({ publicKey: key(n), principalId: principalId(key(n)), sign: d => fixtureSign(key(n), d) })
+export const [alice, bob, carol, dave] = [1, 2, 3, 4].map(fixtureSigner) as [Signer, Signer, Signer, Signer]
+export const SIGNERS: readonly Signer[] = [alice, bob, carol, dave]
+export const LEDGER: LedgerRef = { logId: fixed(1), domainId: 'escrow', authorityCutMs: 1n }
+
+export const encode = (x: unknown) => encodeLedgerCbor(toCbor(x))
+export const bySort = (a: Uint8Array, b: Uint8Array) => toHex(a) < toHex(b) ? -1 : 1
+export function descriptor(issuer: Signer, name: string, more: Partial<ResourceDescriptor> = {}): ResourceDescriptor {
+  const salt = sha256(utf8(name))
+  return { resourceId: resourceId(LEDGER.logId, LEDGER.domainId, issuer.principalId, salt), kind: 'fungible', originLogId: LEDGER.logId,
+    originDomainId: LEDGER.domainId, issuerPrincipalId: issuer.principalId, salt, displayDecimals: 0, supplyPolicy: 'capability-controlled',
+    maxSupply: null, policyPredicateRef: null, metadataDigest: sha256(utf8(name)), ...more }
+}
+export const genesisObject = (name: string, more: Partial<VersionedObject> & Pick<VersionedObject, 'ownership'>): VersionedObject => ({
+  objectId: sha256(utf8('object ' + name)), version: 0n, domainId: LEDGER.domainId, resources: [], datum: NO_DATUM, capability: null,
+  provenance: { originLogId: LEDGER.logId, originDomainId: LEDGER.domainId, createdTxId: fixed(0) }, ...more })
+
+/** What a ledger's binding signs, as far as a transition can tell. */
+export interface Binding {
+  cut: bigint
+  revoked: readonly Uint8Array[]
+  caps: readonly (readonly [Uint8Array, string])[]
+  programs: 'open' | 'genesis'
+  maxFuel: bigint
+}
+const BINDING: Binding = { cut: 1n, revoked: [], caps: [], programs: 'genesis', maxFuel: 1_000_000n }
+
+export interface StepOptions {
+  /** The fact's author time; `Scenario.now` when absent. */
+  time?: bigint
+  /** The ledger rebound for this transition only. */
+  binding?: Partial<Binding>
+  keys?: readonly Uint8Array[]
+  /** Statements the fact carries in place of those the plan names. */
+  statements?: readonly (SignedStatement | Uint8Array)[]
+  /** Change the body before it is signed. */
+  edit?: (body: IntentBody) => void
+  /** Change the signed transition. */
+  tamper?: (intent: TransitionIntent) => TransitionIntent
+}
+export interface Step {
+  name: string
+  /** `accepted`, or `<code>@<stage>`; stage 0 is a transition that does not decode. Null in a generated scenario. */
+  expected: string | null
+  /** The transition's canonical bytes, and its statements'. */
+  intent: Uint8Array
+  statements: readonly Uint8Array[]
+  keys: readonly Uint8Array[]
+  time: bigint
+  factId: Uint8Array
+  binding: Binding
+  /** Whether a page log bound as the scenario is can hold it: later than everything accepted, under the same binding. */
+  onLog: boolean
+}
+export interface Row { code: string; root: string; fuel: bigint; effects: readonly EffectIntention[] }
+
+export const effectIdOf = (slot: string) => toHex(sha256(utf8(slot)))
+const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
+
+/** What the reducer decodes before the kernel runs. */
+const decodeStep = (step: Step) => ({ intent: decodeTransitionIntent(step.intent), statements: step.statements.map(s => decodeSignedStatement(s)) })
+export function kernelStep(state: LedgerState, step: Step, evaluator: 'reference' | 'wasm' = 'reference') {
+  const { binding: b } = step, { intent, statements } = decodeStep(step)
+  const ctx: BatchContext = { effectiveTimeMs: step.time, factId: step.factId, remainingStatementFuel: b.maxFuel, verifySignature: fixtureVerify,
+    authority: { authorityCutMs: b.cut, keys: new Map(step.keys.map(k => [toHex(principalId(k)), k])), revokedPrincipals: new Set(b.revoked.map(toHex)),
+      caps: b.caps.map(([p, role]) => [p, utf8(role)] as const), programs: b.programs },
+    statements, effectId: effectIdOf, ...(evaluator === 'wasm' ? { wasmInterpreter: wasm } : {}) }
+  return { result: executeTransition(state, intent, ctx), intent, ctx }
 }
 
-export function makeAgreement(deadlineMs = 500n): SignedBilateralAgreement {
-  const core: BilateralAgreementCore = {
-    documentDigest: sha256(new TextEncoder().encode('doc_v1')),
-    documentRef: null,
-    buyer: ALICE,
-    seller: BOB,
-    arbiter: null,
-    targetLogId: LOG_ID,
-    targetDomainId: 'escrow',
-    authorityCutMs: 1n,
-    resourceId: USD,
-    amount: 100n,
-    deadlineMs,
+export class Scenario {
+  readonly steps: Step[] = []
+  readonly binding: Binding
+  state: LedgerState
+  now = 1000n
+  private last = 0n
+
+  constructor(readonly name: string, readonly genesis: Omit<LedgerGenesis, 'logId' | 'domainId'>, binding: Partial<Binding> = {}) {
+    this.binding = { ...BINDING, ...binding }
+    this.state = this.start()
   }
-  const digest = agreementDigest(core)
-  return {
-    core,
-    agreementDigest: digest,
-    buyerSig: fixtureSign(ALICE_PK, digest),
-    sellerSig: fixtureSign(BOB_PK, digest),
+  start(): LedgerState { return new LedgerState(LEDGER.logId, LEDGER.domainId, genesisState({ ...LEDGER, ...this.genesis })) }
+  /** The same ledger with the same past, to go another way from here. */
+  branch(name: string): Scenario {
+    const s = new Scenario(this.name + ', ' + name, this.genesis, this.binding)
+    s.steps.push(...this.steps)
+    s.state = this.state
+    s.now = this.now
+    s.last = this.last
+    return s
+  }
+  signed(plan: IntentPlan, o: StepOptions = {}): TransitionIntent {
+    const body = buildIntent(LEDGER, plan)
+    o.edit?.(body)
+    const intent = signIntent(body, SIGNERS)
+    return o.tamper ? o.tamper(intent) : intent
+  }
+  /** Add a transition and run it. Returns its outputs, none when it is refused. */
+  run(name: string, plan: IntentPlan, expected: string | null = 'accepted', o: StepOptions = {}): VersionedObject[] {
+    const statements = (o.statements ?? plan.statements ?? []).map(s => s instanceof Uint8Array ? s : encodeLedgerCbor(encodeSignedStatement(s)))
+    return this.add(name, encodeLedgerCbor(encodeTransitionIntent(this.signed(plan, o))), statements, expected, o)
+  }
+  /** Add a transition from its bytes. */
+  add(name: string, intent: Uint8Array, statements: readonly Uint8Array[], expected: string | null, o: StepOptions = {}): VersionedObject[] {
+    const time = o.time ?? this.now
+    const step: Step = { name, expected, intent, statements, time, factId: sha256(utf8(this.name + ' ' + this.steps.length)),
+      keys: o.keys ?? SIGNERS.map(s => s.publicKey), binding: { ...this.binding, ...o.binding }, onLog: !o.binding && time > this.last }
+    this.steps.push(step)
+    let outcome: ReturnType<typeof kernelStep>['result']
+    try { outcome = kernelStep(this.state, step).result } catch (error) {
+      if (expected?.endsWith('@0') && isCodecError(error)) return []
+      throw error
+    }
+    if (!outcome.ok) {
+      // Later steps name what this one was to create
+      if (expected === 'accepted') throw new Error(`${this.name}: ${name}: ${outcome.code}@${outcome.stage}`)
+      return []
+    }
+    this.state = outcome.state
+    this.last = time
+    if (time >= this.now) this.now = time + 1n
+    return outcome.outputs
   }
 }
+const isCodecError = (error: unknown) => error instanceof RangeError || error instanceof TypeError
 
-/** The ledger authority at cut `cutMs`: Alice's key is withdrawn when `includeAlice` is false. */
-export function makeAuthority(cutMs = 1n, includeAlice = true): LedgerAuthority {
-  const keys = new Map<string, Uint8Array>()
-  if (includeAlice) keys.set(toHex(ALICE), ALICE_PK)
-  keys.set(toHex(BOB), BOB_PK)
-  return { authorityCutMs: cutMs, keys }
-}
+// ---- Engines ----------------------------------------------------------------------------------
 
-/** The Lean oracle's `config a time` (formal/lean/Oracle/Main.lean), as a kernel batch context. */
-export function batchContext(overrides: Partial<BatchContext> = {}): BatchContext {
-  return {
-    factId: fixed(16),
-    effectiveTimeMs: 200n,
-    authority: makeAuthority(),
-    remainingStatementFuel: 120000n,
-    verifySignature: fixtureLedgerVerify,
-    ...overrides,
-  }
-}
-
-/** The Lean oracle's `genesis a`: Alice's 100 USD cash object and the immutable agreement view. */
-export function ledgerGenesis(a: SignedBilateralAgreement): LedgerGenesis {
-  const cash: VersionedObject = {
-    objectId: ALICE_REF.objectId,
-    version: ALICE_REF.version,
-    domainId: 'escrow',
-    ownership: { kind: 'ownedByPrincipal', principalId: ALICE },
-    resources: [{ resourceId: USD, fungibleAmount: 100n }],
-    datum: encodeLedgerCbor(nil),
-    capability: null,
-    provenance: { originLogId: LOG_ID, originDomainId: 'escrow', createdTxId: fixed(0) },
-  }
-  const agView = record({
-    agreementDigest: bytes(a.agreementDigest),
-    amount: bytes(u256ToBytes(a.core.amount)),
-    arbiter: a.core.arbiter ? array([uint(1n), bytes(a.core.arbiter)]) : nil,
-    buyer: bytes(a.core.buyer),
-    deadlineMs: uint(a.core.deadlineMs),
-    domainIdHash: bytes(sha256(new TextEncoder().encode(a.core.targetDomainId))),
-    logId: bytes(a.core.targetLogId),
-    resourceId: bytes(a.core.resourceId),
-    seller: bytes(a.core.seller),
-    signedByBuyer: bool(true),
-    signedBySeller: bool(true),
+const rootOf = (s: LedgerState) => toHex(ledgerStateRoot(s))
+/** Every step's outcome in the kernel, with the predicates on `evaluator`. */
+export function kernelRows(s: Scenario, evaluator: 'reference' | 'wasm' = 'reference'): Row[] {
+  let state = s.start()
+  return s.steps.map((step): Row => {
+    let result: ReturnType<typeof kernelStep>['result']
+    try { result = kernelStep(state, step, evaluator).result } catch (error) {
+      if (!isCodecError(error)) throw error
+      return { code: 'codec:invalid_cbor@0', root: rootOf(state), fuel: 0n, effects: [] }
+    }
+    if (result.ok) state = result.state
+    return { code: result.ok ? 'accepted' : result.code + '@' + result.stage, root: rootOf(state), fuel: result.fuelUsed,
+      effects: result.ok ? result.effects : [] }
   })
-  const ag: VersionedObject = {
-    objectId: AGREEMENT_REF.objectId,
-    version: AGREEMENT_REF.version,
-    domainId: 'escrow',
-    ownership: { kind: 'immutable' },
-    resources: [],
-    datum: encodeLedgerCbor(agView),
-    capability: null,
-    provenance: { originLogId: LOG_ID, originDomainId: 'escrow', createdTxId: fixed(0) },
-  }
-  const desc: ResourceDescriptor = {
-    resourceId: USD,
-    kind: 'fungible',
-    displayDecimals: 0,
-    supplyPolicy: 'fixed-genesis',
-    maxSupply: null,
-    policyPredicateRef: null,
-    originLogId: LOG_ID,
-    originDomainId: 'escrow',
-    issuerPrincipalId: ALICE,
-    salt: fixed(9),
-    metadataDigest: fixed(8),
-  }
-  return { logId: LOG_ID, domainId: 'escrow', objects: [cash, ag], resources: [desc] }
 }
 
-export function makeGenesis(a: SignedBilateralAgreement): LedgerState {
-  return new LedgerState(LOG_ID, 'escrow', genesisState(ledgerGenesis(a)))
+export const programConfig = (b: Binding, predicates: LedgerProgramConfig['predicates']): LedgerProgramConfig => ({
+  format: LEDGER_PROGRAM_FORMAT, crl: 'cas:sha256-' + CRL_INTERPRETER_SHA256, predicates, logId: toHex(LEDGER.logId), domainId: LEDGER.domainId,
+  authorityCutMs: b.cut.toString(), maxFuel: b.maxFuel.toString(), revokedPrincipals: b.revoked.map(toHex),
+  caps: b.caps.map(([p, role]) => [toHex(p), role]), programs: b.programs })
+export const stepPayload = (step: Step): TransitionPayload =>
+  ({ intent: toHex(step.intent), keys: step.keys.map(toHex), statements: step.statements.map(toHex) })
+/** What a reducer's refusal says: its detail names the stage, or the transition did not decode. */
+export const refusal = (code: string, detail?: string) => code + '@' + (/^stage (\d)$/.exec(detail ?? '')?.[1] ?? '0')
+
+/** Every step's outcome in the production reducer, in Node. The root covers the effects: they are entries of the tables. */
+export function reducerRows(s: Scenario, predicates: LedgerProgramConfig['predicates']): Pick<Row, 'code' | 'root'>[] {
+  const reducer = createLedgerReducer({ verifySignature: fixtureVerify, invokeJson: nodeInvokeJson })
+  let state = s.start().toJson()
+  return s.steps.map(step => {
+    const r = reducer.reduce(state, { intent: 'transition', payload: stepPayload(step), factId: toHex(step.factId), authorTimestampMs: Number(step.time) },
+      { config: programConfig(step.binding, predicates), effectId: effectIdOf })
+    if (r.ok) state = r.state
+    return { code: r.ok ? 'accepted' : refusal(r.code, r.detail), root: state.tables.slice('cas:sha256-'.length) }
+  })
 }
 
-export function signIntent(body: IntentBody): TransitionIntent {
-  const id = txId(body)
-  const msg = sigPayload(body.logId, body.domainId, id)
-  const signatures = body.requiredSigners.map(p =>
-    fixtureSign(equalBytes(p, ALICE) ? ALICE_PK : BOB_PK, msg),
-  )
-  return { body, signatures }
+const ORACLE_BIN = fileURLToPath(new URL('../formal/lean/.lake/build/bin/crl-oracle', import.meta.url))
+/** Run the Lean oracle; every line it prints is JSON. `lines` go to its standard input. */
+export function oracle(args: readonly string[], lines: readonly Uint8Array[] = []): unknown[] {
+  return execFileSync(ORACLE_BIN, args, { encoding: 'utf8', maxBuffer: 256 << 20, input: lines.map(l => toHex(l) + '\n').join('') })
+    .trimEnd().split('\n').map(l => JSON.parse(l) as unknown)
 }
-
-export function makeTransfer(withReceipt = false, authorityCutMs = 1n, commandId: Uint8Array | null = null): TransitionIntent {
-  const outs: ProposedObject[] = [
-    {
-      identity: { kind: 'fresh' },
-      ownership: { kind: 'ownedByPrincipal', principalId: BOB },
-      resources: [{ resourceId: USD, fungibleAmount: 70n }],
-      datum: encodeLedgerCbor(nil),
-      capability: null,
-    },
-    {
-      identity: { kind: 'successor', inputIndex: 0 },
-      ownership: { kind: 'ownedByPrincipal', principalId: ALICE },
-      resources: [{ resourceId: USD, fungibleAmount: 30n }],
-      datum: encodeLedgerCbor(nil),
-      capability: null,
-    },
-  ]
-  if (withReceipt) {
-    outs.push({
-      identity: { kind: 'fresh' },
-      ownership: { kind: 'immutable' },
-      resources: [],
-      datum: encodeLedgerCbor(
-        record({ payment: record({ kind: text('outputOrdinal'), index: uint(0n) }) }),
-      ),
-      capability: null,
-    })
-  }
-  const body: IntentBody = {
-    logId: LOG_ID,
-    domainId: 'escrow',
-    authorityCutMs,
-    commandId,
-    requiredSigners: [ALICE],
-    consumedInputs: [ALICE_REF],
-    readOnlyRefs: [],
-    proposedOutputs: outs,
-    resourceDeltas: [],
-    redeemersByTarget: [],
-    declaredBounds: {
-      maxFuel: 0n,
-      maxOutputs: 32,
-      maxDatumBytes: 4096,
-      validFromMs: null,
-      validUntilMs: null,
-    },
-  }
-  return signIntent(body)
+/** A scenario as the oracle reads it (formal/lean/Oracle/Main.lean `readRequest`). */
+export function leanRequest(s: Scenario): Uint8Array {
+  const keys = SIGNERS.map(x => x.publicKey), shared = keys.map(toHex).join()
+  return encode([LEDGER.logId, LEDGER.domainId, keys, Object.entries(genesisState({ ...LEDGER, ...s.genesis }).pending ?? {}).map(([k, v]) => [k, fromHex(v)]),
+    s.steps.map(x => [x.intent, x.time, x.factId, x.binding.cut, x.keys.map(toHex).join() === shared ? null : x.keys, x.binding.revoked,
+      x.binding.caps.map(([p, role]) => [p, utf8(role)]), x.binding.programs === 'open', x.binding.maxFuel, x.statements])])
 }
-
-export function makeFund(a: SignedBilateralAgreement, input: ObjectRef = ALICE_REF): TransitionIntent {
-  const escrowDatum = {
-    agreementDigest: a.agreementDigest,
-    buyer: a.core.buyer,
-    seller: a.core.seller,
-    arbiter: a.core.arbiter,
-    resourceId: a.core.resourceId,
-    amount: a.core.amount,
-    deadlineMs: a.core.deadlineMs,
-  }
-  const body: IntentBody = {
-    logId: LOG_ID,
-    domainId: 'escrow',
-    authorityCutMs: 1n,
-    commandId: null,
-    requiredSigners: [ALICE],
-    consumedInputs: [input],
-    readOnlyRefs: [{ kind: 'object', objectRef: AGREEMENT_REF }],
-    proposedOutputs: [
-      {
-        identity: { kind: 'fresh' },
-        ownership: SHARED_ESCROW,
-        resources: [{ resourceId: USD, fungibleAmount: 100n }],
-        datum: encodeLedgerCbor(encodeEscrowDatum(escrowDatum)),
-        capability: null,
-      },
-    ],
-    resourceDeltas: [],
-    redeemersByTarget: [
-      {
-        target: { kind: 'output', index: 0 },
-        redeemer: encodeLedgerCbor(encodeEscrowRedeemer({ kind: 'Init' })),
-        fuelLimit: 20000n,
-      },
-    ],
-    declaredBounds: {
-      maxFuel: 20000n,
-      maxOutputs: 32,
-      maxDatumBytes: 4096,
-      validFromMs: null,
-      validUntilMs: null,
-    },
-  }
-  return signIntent(body)
+interface LeanRow { code: string; stage: number; fuel: number; root: string; effects: { id: string; slot: string; topic: string; payload: string }[] }
+/** Every step's outcome in Lean, for each scenario. Effect payloads are their canonical bytes in hex. */
+export function leanRows(scenarios: readonly Scenario[]) {
+  return (oracle(['run'], scenarios.map(leanRequest)) as LeanRow[][]).map(rows => rows.map(r => ({
+    code: r.code === 'accepted' ? r.code : r.code + '@' + r.stage, root: r.root, fuel: BigInt(r.fuel),
+    effects: r.effects.map(({ id, topic, payload }) => ({ id, topic, payload })) })))
 }
-
-export function makeSpend(
-  input: ObjectRef,
-  redeemer: EscrowRedeemer,
-  payee: OwnershipGuard,
-  opts: { seller?: boolean; second?: ObjectRef } = {},
-): TransitionIntent {
-  const inputs = opts.second ? [input, opts.second] : [input]
-  inputs.sort((a, b) => toHex(a.objectId).localeCompare(toHex(b.objectId)))
-  const outs: ProposedObject[] = [
-    {
-      identity: { kind: 'fresh' },
-      ownership: payee,
-      resources: [{ resourceId: USD, fungibleAmount: 100n }],
-      datum: encodeLedgerCbor(nil),
-      capability: null,
-    },
-  ]
-  if (opts.second) {
-    outs.push({
-      identity: { kind: 'fresh' },
-      ownership: { kind: 'ownedByPrincipal', principalId: fixed(99) },
-      resources: [{ resourceId: USD, fungibleAmount: 100n }],
-      datum: encodeLedgerCbor(nil),
-      capability: null,
-    })
-  }
-  const rBytes = encodeLedgerCbor(encodeEscrowRedeemer(redeemer))
-  const redeemers: IntentBody['redeemersByTarget'] = inputs.map((_, i) => ({
-    target: { kind: 'input', index: i },
-    redeemer: rBytes,
-    fuelLimit: 20000n,
-  }))
-  if (payee.kind === 'sharedByPredicate') {
-    redeemers.push({
-      target: { kind: 'output', index: 0 },
-      redeemer: encodeLedgerCbor(encodeEscrowRedeemer({ kind: 'Init' })),
-      fuelLimit: 20000n,
-    })
-  }
-  const body: IntentBody = {
-    logId: LOG_ID,
-    domainId: 'escrow',
-    authorityCutMs: 1n,
-    commandId: null,
-    requiredSigners: [opts.seller ? BOB : ALICE],
-    consumedInputs: inputs,
-    readOnlyRefs: [],
-    proposedOutputs: outs,
-    resourceDeltas: [],
-    redeemersByTarget: redeemers,
-    declaredBounds: {
-      maxFuel: 20000n * BigInt(redeemers.length),
-      maxOutputs: 32,
-      maxDatumBytes: 4096,
-      validFromMs: null,
-      validUntilMs: null,
-    },
-  }
-  return signIntent(body)
-}
+/** A kernel row in the form `leanRows` gives. */
+export const asLean = (r: Row) => ({ ...r, effects: r.effects.map(e => ({ id: e.id, topic: e.topic, payload: toHex(encode(e.payload)) })) })
+/** Rows under their steps' names, so a difference says where it is. */
+export const named = <T>(s: Scenario, rows: readonly T[]) => rows.map((row, i) => ({ step: `${s.name}: ${i} ${s.steps[i]?.name}`, ...row }))

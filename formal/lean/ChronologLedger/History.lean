@@ -85,10 +85,11 @@ theorem input_mem {s : LedgerState} {r : ObjectRef} {o : VersionedObject} (h : r
   obtain ⟨_, fresh, h⟩ := h
   exact ⟨(live_mem h).1, (live_mem h).2, fresh⟩
 
-structure Reads (s : LedgerState) (b : IntentBody) (outputs : List VersionedObject) (a : Authorized) : Prop where
+structure Reads (s : LedgerState) (b : IntentBody) (made : List VersionedObject) (a : Authorized) : Prop where
   inputs : collect (readInput s) b.consumedInputs = .ok a.loaded.inputs
-  outputs : a.loaded.outputs = outputs
-  created : ∀ o ∈ outputs, checkNewOutput s o = .ok ()
+  spendable : ∀ o ∈ a.loaded.inputs, o.ownership ≠ .immutable
+  outputs : a.loaded.outputs = made
+  created : ∀ o ∈ made, checkNewOutput s o = .ok ()
   defined : ∀ d ∈ b.definitions, ∀ x ∈ s.definitions, x.resourceId ≠ d.resourceId
   guards : ∀ o ∈ b.proposedOutputs, ∀ i ∈ o.allocatedTo,
     ((a.loaded.inputs[i]?).bind (·.ownership.program)).isSome = true
@@ -96,10 +97,10 @@ structure Reads (s : LedgerState) (b : IntentBody) (outputs : List VersionedObje
 theorem read_ok {c : BatchContext} {s : LedgerState} {b : IntentBody} {outputs : List VersionedObject} {a : Authorized}
     (h : readStage c s b outputs = .ok a) : Reads s b outputs a := by
   simp only [readStage, bind_ok, require_ok, each_ok] at h
-  obtain ⟨inputs, hin, refs, _, _, _, _, created, published, _, _, defs, _, guards, _, _, h⟩ := h
+  obtain ⟨inputs, hin, refs, _, _, spendable, _, created, published, _, _, defs, _, guards, _, _, h⟩ := h
   simp only [Except.ok.injEq] at h
   subst h
-  refine ⟨hin, rfl, created, fun d hd => ?_, fun o ho => ?_⟩
+  refine ⟨hin, spendable, rfl, created, fun d hd => ?_, fun o ho => ?_⟩
   · obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hd
     have := defs (d, i) (List.mk_mem_zipIdx_iff_getElem?.mpr hi)
     simp only [checkDefinition, bind_ok, require_ok] at this
@@ -131,8 +132,8 @@ theorem materialize_ok {b : IntentBody} {id : Digest32} {outputs : List Versione
   have r3 := collect_map (·.ownership) (·.2.ownership) (fun p o e => (one p o e).2.2.1) h
   rw [List.map_fst_zip (by omega)] at r1
   refine ⟨r1 ▸ hrefs, r2.trans ?_, r3.trans ?_, fun o ho => ?_⟩
-  · rw [← List.map_map (f := Prod.snd) (g := (·.resources)), List.map_snd_zip (by omega)]
-  · rw [← List.map_map (f := Prod.snd) (g := (·.ownership)), List.map_snd_zip (by omega)]
+  · exact (List.map_map (f := Prod.snd) (g := ProposedObject.resources)).symm.trans (by rw [List.map_snd_zip (by omega)])
+  · exact (List.map_map (f := Prod.snd) (g := ProposedObject.ownership)).symm.trans (by rw [List.map_snd_zip (by omega)])
   · obtain ⟨p, _, e⟩ := collect_mem h ho
     exact (one p o e).2.2.2
 
@@ -239,7 +240,7 @@ theorem inputs_perm {s : LedgerState} (unique : (s.objects.map (·.ref.objectId)
   | [], inputs, _, h => by
     simp only [collect, Except.ok.injEq] at h
     subst h
-    simp
+    rw [List.nil_append, List.filter_eq_self.mpr (by simp)]
   | r :: refs, inputs, nodup, h => by
     simp only [List.map_cons, List.nodup_cons] at nodup
     simp only [collect, bind_ok, Except.ok.injEq] at h
@@ -379,7 +380,7 @@ private theorem supplyOf_new (ds : List ResourceDescriptor) (r : ResourceId) :
     simp only [supplyOf] at ih
     by_cases h : d.resourceId = r
     · subst h; simp [supplyOf]
-    · simp [supplyOf, List.find?_cons, h, ih]
+    · simp [supplyOf, h, ih]
 
 /-- **Every accepted transition keeps the invariant**, whatever its predicates are. -/
 theorem good_next {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (good : Good s)
@@ -422,7 +423,7 @@ theorem good_next {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {
       exact none z hz (by simpa using e)
     · refine absurd ?_ (of_decide_eq_true notInput)
       rw [e, er]
-      exact List.mem_map_of_mem (List.mem_of_getElem? hq)
+      exact List.mem_map.mpr ⟨q, List.mem_of_getElem? hq, rfl⟩
   · -- units: what is created, burned and left is what was held and minted
     have all : (unitsOf r s.held ++ unitsOf r (mintsOf tx.body.resourceDeltas)).Nodup := by
       refine List.nodup_append.mpr ⟨good.units r, (List.nodup_append.mp (k.units r).2).2.1, ?_⟩
@@ -483,7 +484,6 @@ theorem good_next {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {
           simp only [new, ↓reduceIte, Option.none_or]
           omega
       rw [same]
-      simp only at tm tb
       exact ⟨circ, by omega⟩
   · rw [st.nextIs] at hr ⊢
     simp only [commit, supplyOf_replaced] at hr ⊢
@@ -585,6 +585,34 @@ theorem accepted_once {s t : LedgerState} {txs : List Step} (run : Run s txs t) 
   · cases h : look s.receipts x.did.prepared.id with
     | none => rfl
     | some r => exact absurd rfl (receipts_kept run (by simp [h]) x hx)
+
+/-- **No object version is consumed twice.** Over any run, the references consumed are distinct, and
+    none was consumed before. -/
+theorem consumed_once {s t : LedgerState} {txs : List Step} (run : Run s txs t) :
+    (txs.flatMap (·.tx.body.consumedInputs)).Nodup ∧ ∀ q ∈ txs.flatMap (·.tx.body.consumedInputs), ¬s.isConsumed q := by
+  induction run with
+  | nil => simp
+  | @step c s t tx a rest accepted _ _ ih =>
+    have st := accepted_stages accepted
+    have formed := (syntax_ok st.syntaxOk).2.1
+    have fresh : ∀ q ∈ tx.body.consumedInputs, ¬s.isConsumed q := by
+      intro q hq
+      obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hq
+      obtain ⟨_, _, ho⟩ := collect_get (read_ok st.readOk).inputs hi
+      simp only [readInput, bind_ok, require_ok] at ho
+      exact ho.choose_spec.1
+    have later : ∀ q, a.next.isConsumed q ↔ q ∈ tx.body.consumedInputs ∨ s.isConsumed q := by
+      intro q
+      rw [st.nextIs]
+      simp [LedgerState.isConsumed, commit]
+    simp only [List.flatMap_cons]
+    refine ⟨List.nodup_append.mpr ⟨?_, ih.1, ?_⟩, fun q hq => ?_⟩
+    · exact List.Pairwise.of_map _ (fun _ _ ne eq => ne (congrArg _ eq)) (sortedIds_nodup formed.2.2.2.2.1)
+    · intro x hx y hy eq
+      exact ih.2 y hy ((later y).mpr (.inl (eq ▸ hx)))
+    · rcases List.mem_append.mp hq with here | after
+      · exact fresh q here
+      · exact fun gone => ih.2 q after ((later q).mpr (.inr gone))
 
 /-! ## Domains -/
 

@@ -82,7 +82,7 @@ CONSTANTS
 
 Signers == {Big} \cup Small
 Weight(s) == IF s = Big THEN 4 ELSE 1
-SumW(S) == 4 * Cardinality(S \cap {Big}) + Cardinality(S \ {Big})   \* the sum of Weight over S
+SumW(S) == Cardinality(S) + (IF Big \in S THEN 3 ELSE 0)   \* the sum of Weight over S
 W == SumW(Signers)
 \* The weight a set of vetoing (or sealing) signers counts for
 VetoW(S) == IF VetoByMember THEN Cardinality(S) ELSE SumW(S)
@@ -177,10 +177,10 @@ Sealed(r, t) == VetoW({s \in Signers : LastSeen(r, s) >= t + Slack}) >= RefuseAt
 Complete(r, t) == \A f \in Facts : AT[f] <= t =>
   /\ (Decided(r, f) \/ (~Listed(r, f) /\ f \notin held[r]))
   /\ (Listed(r, f) => f \in held[r])
-FinalAt(r, t) == \A u \in 1..t : Sealed(r, u) /\ Complete(r, u)
-\* Chronolog's final cut (0: none)
-FT(r) == LET ok == {t \in 1..Tmax : FinalAt(r, t)} IN
-         IF ok = {} THEN 0 ELSE CHOOSE t \in ok : t + 1 \notin ok
+\* Chronolog's final cut (0: none): the times are final from 1 on without a gap
+RECURSIVE FTFrom(_, _)
+FTFrom(r, t) == IF t < Tmax /\ Sealed(r, t + 1) /\ Complete(r, t + 1) THEN FTFrom(r, t + 1) ELSE t
+FT(r) == FTFrom(r, 0)
 
 RECURSIVE AuthoredSeq(_)
 AuthoredSeq(S) == IF S = {} THEN <<>>
@@ -195,10 +195,9 @@ PrefixAt(r, t) == AuthoredSeq({f \in AcceptedSet(r) : AT[f] <= t})
 \* executes the accepted facts through that cut. The other variables' next
 \* values are fixed before it.
 Fold(r) ==
-  LET ft == FT(r)'
-      c == IF Ratchet /\ cut[r] > ft THEN cut[r] ELSE ft
-  IN /\ cut' = [cut EXCEPT ![r] = c]
-     /\ exec' = [exec EXCEPT ![r] = AuthoredSeq({f \in AcceptedSet(r)' : AT[f] <= c})]
+  \E ft \in {FT(r)'} : \E c \in {IF Ratchet /\ cut[r] > ft THEN cut[r] ELSE ft} :
+     /\ cut' = [cut EXCEPT ![r] = c]
+     /\ \E final \in {{f \in Facts : AT[f] <= c /\ Accepted(r, f)'}} : exec' = [exec EXCEPT ![r] = AuthoredSeq(final)]
 
 \* Replica r receives a fact, or the next statement of its fork of a chain
 Hold(r, f) ==

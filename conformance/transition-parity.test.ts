@@ -1,405 +1,173 @@
-import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { beforeAll, describe, expect, it } from 'vitest'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { decodeConsumedMarker, decodeSignedStatement, decodeTransitionIntent, fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
+import { evalProgram } from '@chronolog-ledger/crl-ref'
 import {
-  decodeConsumedMarker, encodeLedgerCbor, fromHex, nil, principalId, sha256, toCbor, toHex, txId, utf8,
-  type ObjectRef, type OwnershipGuard, type SignedBilateralAgreement, type TransitionIntent, type VersionedObject,
-} from '@chronolog-ledger/core'
-import { evalProgram, programRef, UnitTy, type Program } from '@chronolog-ledger/crl-ref'
-import { escrow_v1 } from '@chronolog-ledger/ledger-program'
-import {
-  createLedgerReducer, encodeCrlRequest, executeTransition, genesisState, LEDGER_PROGRAM_FORMAT,
-  defaultTablesBackend, prollyTablesBackend, LedgerState, materializeOutputs, predicateContext, readObject,
-  type BatchContext, type LedgerProgramConfig, type LedgerTablesBackend, type LedgerStateJson, type TransitionResult,
+  defaultTablesBackend, encodeCrlRequest, LedgerState, type LedgerStateJson, type LedgerTablesBackend,
 } from '@chronolog-ledger/ledger-program'
-import {
-  CRL_INTERPRETER_SHA256, CrlWasmInterpreter, createLedgerLog, LEDGER_FACT_FUEL, LEDGER_GAS_LIMIT, LedgerSession, transitionPayload,
-} from '@chronolog-ledger/runtime'
+import { createLedgerLog, LEDGER_FACT_FUEL, LEDGER_GAS_LIMIT, LedgerSession } from '@chronolog-ledger/runtime'
+import { createLogIdentity } from '@chronolog/peer-session'
+import { ContentAddressedStore, FuelMeter, MemoryBytesStore, WasmSandbox } from '@chronolog/peer-session/kernel'
 import { bundleLedgerReducer } from '../packages/ledger-program/src/bundle.js'
-import * as PeerSession from '@chronolog/peer-session'
-import * as PeerKernel from '@chronolog/peer-session/kernel'
+import { binary, escrowLedger, invocations, nodeInvokeJson, type Invocation } from './interpreter-fixture.js'
 import {
-  ALICE, ALICE_PK, ALICE_REF, BOB, BOB_PK, fixed, fixtureSign, fixtureLedgerVerify, LOG_ID, SHARED_ESCROW, batchContext,
-  ledgerGenesis, makeAgreement, makeFund, makeGenesis, makeSpend, makeTransfer, signIntent,
+  alice, asLean, bob, fixtureSign, fixtureVerify, kernelRows, kernelStep, leanRows, LEDGER, named, programConfig, reducerRows, refusal, stepPayload,
+  type Row, type Scenario,
 } from './ledger-fixtures.js'
-import { binary, nodeInvokeJson } from './interpreter-fixture.js'
+import { generated, vectors } from './ledger-scenarios.js'
 
 /**
  * Three-way parity on ledger transitions: the Lean oracle (formal/lean/Oracle/Main.lean), the kernel
- * (`executeTransition`) with the reference CRL evaluator and with the pinned wasm interpreter, and the
- * production reducer, both in Node (`createLedgerReducer`, `predicates: 'reference'` and `'wasm'`) and
- * bundled in Chronolog's QuickJS sandbox on a hostless LogSession (`predicates: 'wasm'`, as page logs run it).
- *
- * Signatures are the Lean fixture double; the bundle verifies them through fixture-crypto.mjs.
+ * with the reference CRL evaluator and with the pinned wasm interpreter, and the production reducer,
+ * in Node and bundled in Chronolog's QuickJS sandbox on a hostless page log. They get the same bytes
+ * and agree on outcome, code, stage, statement fuel, effects and the tables root after every step.
  */
-const ORACLE_BIN = fileURLToPath(new URL('../formal/lean/.lake/build/bin/crl-oracle', import.meta.url))
-type LeanRow = { accepted: boolean; code: string; fuel: number; effects?: string[]; tablesRoot?: string }
-const oracle = (...args: string[]): Record<string, any>[] =>
-  execFileSync(ORACLE_BIN, args, { encoding: 'utf8' }).trim().split('\n').map(l => JSON.parse(l))
-const vectors = new Map(oracle('all-vectors').map(r => [r.id as string, r]))
-const leanVector = (id: string) => vectors.get(id) as LeanRow & Record<string, any>
-const escrowCheck = (...args: string[]) => oracle('escrow-check', ...args)[0] as LeanRow
+const crypto = new URL('./fixture-crypto.mjs', import.meta.url)
+const VECTORS = vectors()
+/** Generated scenarios, a few to a test: a worker that computes for a minute without a pause fails its run. */
+const BATCHES = 10, SEEDS = 4, STEPS = 25
 
-const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
-
-// ---- Pre-states -------------------------------------------------------------------------------
-
-const agreement = makeAgreement(500n)
-const transfer = makeTransfer(false)
-const init = makeFund(agreement)
-const escrowOutput = materializeOutputs(init.body)[0]!
-const escrowRef: ObjectRef = { objectId: escrowOutput.objectId, version: 0n }
-const secondRef: ObjectRef = { objectId: fixed(50), version: 0n }
-const release = { kind: 'Release', agreementSignedByBoth: false } as const
-const toSeller: OwnershipGuard = { kind: 'ownedByPrincipal', principalId: BOB }
-const toBuyer: OwnershipGuard = { kind: 'ownedByPrincipal', principalId: ALICE }
-const lockedGuard: OwnershipGuard = { kind: 'ownedByPredicate', predicateRef: ['cas', fixed(7)], paramsDigest: fixed(8), checkOnInit: false }
-const unitBytes = encodeLedgerCbor(toCbor({ _unit: true }))
-
-/** A non-built-in predicate: accept a spend with exactly one output, else reject with code 7. */
-const onePayout: Program = {
-  version: 1, datumTy: UnitTy, redeemerTy: UnitTy,
-  body: { tag: 'ite', cond: { tag: 'eq', a: { tag: 'vecLen', vecE: { tag: 'ctxOutputs' } }, b: { tag: 'litU64', n: 1n } },
-    thenE: { tag: 'accept' }, elseE: { tag: 'reject', code: 7 } },
-}
-const lockedObject: VersionedObject = {
-  objectId: fixed(60), version: 0n, domainId: 'escrow', resources: [], datum: unitBytes, capability: null,
-  ownership: { kind: 'ownedByPredicate', predicateRef: programRef(onePayout), paramsDigest: fixed(8), checkOnInit: false },
-  provenance: { originLogId: LOG_ID, originDomainId: 'escrow', createdTxId: fixed(0) },
+const known = new WeakMap<Scenario, Row[]>()
+/** The kernel's rows with the reference evaluator, computed once for each scenario. */
+function reference(s: Scenario): Row[] {
+  let rows = known.get(s)
+  if (!rows) known.set(s, rows = kernelRows(s))
+  return rows
 }
 
-const genesis = makeGenesis(agreement)
-function accepted(r: TransitionResult): LedgerState {
-  if (!r.ok) throw new Error(r.code)
-  return r.state
+function sameEverywhere(s: Scenario) {
+  expect(named(s, kernelRows(s, 'wasm'))).toEqual(named(s, reference(s)))
+  const rows = named(s, reference(s).map(({ code, root }) => ({ code, root })))
+  for (const predicates of ['reference', 'wasm'] as const) expect(named(s, reducerRows(s, predicates)), predicates).toEqual(rows)
+  return reference(s)
 }
-const leanCtx = (overrides: Partial<BatchContext> = {}) => batchContext({ agreements: [agreement], ...overrides })
-const transferred = accepted(executeTransition(genesis, transfer, batchContext()))
-const funded = accepted(executeTransition(genesis, init, leanCtx()))
-/** GV-11's pre-state, as the oracle builds it: a second escrow object and the supply it implies. */
-const double = funded.fork()
-double.objects.set(toHex(secondRef.objectId), { ...double.objects.get(toHex(escrowRef.objectId))!, ...secondRef })
-double.supply.set(toHex(agreement.core.resourceId), { resourceId: agreement.core.resourceId, totalMinted: 200n, totalBurned: 0n, circulating: 200n })
-const predicateLocked = new LedgerState(LOG_ID, 'escrow', genesisState({
-  ...ledgerGenesis(agreement), objects: [...ledgerGenesis(agreement).objects!, lockedObject] }))
-const preStates = { genesis, transferred, funded, double, predicateLocked }
-type PreKind = keyof typeof preStates
-/** Accepted transitions behind each pre-state: the oracle numbers fact ids 16, 17, … by it. */
-const priorFacts: Record<PreKind, number> = { genesis: 0, transferred: 1, funded: 1, double: 1, predicateLocked: 0 }
-
-// ---- Vectors ----------------------------------------------------------------------------------
-
-interface Vector {
-  id: string
-  pre: PreKind
-  intent: TransitionIntent
-  time: bigint
-  /** ML-DSA-65 (here: fixture) keys the transition carries. */
-  keys?: Uint8Array[]
-  agreements?: SignedBilateralAgreement[]
-  programs?: Program[]
-  /** Binding config fields other than the parity default (authority cut 1, 120,000 fuel). */
-  config?: Partial<Pick<LedgerProgramConfig, 'authorityCutMs' | 'revokedPrincipals'>>
-  expected: { code: string; stage?: number; effects?: string[] }
-  /** The oracle's outcome for the same transition, when the Lean model has the vector. */
-  lean?: LeanRow
+function sameInLean(scenarios: readonly Scenario[]) {
+  const lean = leanRows(scenarios)
+  expect(lean).toHaveLength(scenarios.length)
+  scenarios.forEach((s, i) => expect(named(s, lean[i]!)).toEqual(named(s, reference(s).map(asLean))))
 }
 
-function resign(intent: TransitionIntent, edit: (b: TransitionIntent['body']) => void): TransitionIntent {
-  const body = structuredClone(intent.body)
-  edit(body)
-  return signIntent(body)
-}
-const spend = (redeemer: Parameters<typeof makeSpend>[1], payee: OwnershipGuard, opts?: Parameters<typeof makeSpend>[3]) =>
-  makeSpend(escrowRef, redeemer, payee, opts)
-/** GV-06's attempt: spend Alice's successor (version 1, 30 USD) to Bob at authority cut `cutMs`. */
-const successorSpend = (cutMs: bigint) => resign(transfer, b => {
-  b.authorityCutMs = cutMs
-  b.consumedInputs = [{ ...ALICE_REF, version: 1n }]
-  b.proposedOutputs = [{ ...b.proposedOutputs[0]!, resources: [{ resourceId: b.proposedOutputs[0]!.resources[0]!.resourceId, fungibleAmount: 30n }] }]
-})
-const lockedSpend = (outputs: number) => signIntent({
-  ...structuredClone(transfer.body), consumedInputs: [{ objectId: lockedObject.objectId, version: 0n }],
-  proposedOutputs: Array.from({ length: outputs }, () => ({ identity: { kind: 'fresh' as const }, ownership: toBuyer,
-    resources: [], datum: encodeLedgerCbor(nil), capability: null })),
-  redeemersByTarget: [{ target: { kind: 'input', index: 0 }, redeemer: unitBytes, fuelLimit: 100n }],
-  declaredBounds: { ...transfer.body.declaredBounds, maxFuel: 100n },
-})
-const ag = [agreement]
-const ok = (effects: string[] = []) => ({ code: 'accepted', effects })
-const refused = (code: string, stage: number) => ({ code, stage })
-const gv13 = leanVector('GV-13').cases as { time: number; release: LeanRow; refund: LeanRow }[]
-
-const VECTORS: Vector[] = [
-  // Lean golden vectors and oracle escrow checks
-  { id: 'GV-07 transfer', pre: 'genesis', intent: transfer, time: 200n, expected: ok(), lean: leanVector('GV-07') },
-  { id: 'GV-08 duplicate consumption', pre: 'transferred', intent: transfer, time: 200n, expected: refused('object:already_consumed', 3), lean: leanVector('GV-08') },
-  { id: 'GV-06 key withdrawn at authority cut 2', pre: 'transferred', intent: successorSpend(2n), time: 300n, keys: [BOB_PK],
-    config: { authorityCutMs: '2' }, expected: refused('auth:unknown_principal', 2),
-    lean: { accepted: false, code: leanVector('GV-06').second[0], fuel: 0 } },
-  { id: 'GV-09 escrow Init', pre: 'genesis', intent: init, time: 200n, agreements: ag, expected: ok(), lean: leanVector('GV-09') },
-  { id: 'GV-10 escrow Release', pre: 'funded', intent: spend(release, toSeller), time: 300n, agreements: ag,
-    expected: ok(['escrow.released']), lean: leanVector('GV-10') },
-  { id: 'GV-11 two escrows, one payout', pre: 'double', intent: spend(release, toSeller, { second: secondRef }), time: 300n, agreements: ag,
-    expected: refused('escrow:restricted_shape_violation', 5), lean: leanVector('GV-11') },
-  { id: 'GV-12 predicate-locked payout', pre: 'funded', intent: spend(release, lockedGuard), time: 300n, agreements: ag,
-    expected: refused('escrow:encumbered_payout_rejected', 5), lean: leanVector('GV-12') },
-  { id: 'GV-12 shared-escrow payout', pre: 'funded', intent: spend(release, SHARED_ESCROW), time: 300n, agreements: ag,
-    expected: refused('escrow:encumbered_payout_rejected', 5), lean: escrowCheck('Release', '300', '500', 'shared') },
-  { id: 'GV-12 immutable payout', pre: 'funded', intent: spend(release, { kind: 'immutable' }), time: 300n, agreements: ag,
-    expected: refused('escrow:encumbered_payout_rejected', 5), lean: escrowCheck('Release', '300', '500', 'immutable') },
-  ...gv13.flatMap(({ time, release: rel, refund }): Vector[] => [
-    { id: `GV-13 Release at ${time}`, pre: 'funded', intent: spend(release, toSeller), time: BigInt(time), agreements: ag,
-      expected: time < 500 ? ok(['escrow.released']) : refused('escrow:expired', 5), lean: rel },
-    { id: `GV-13 Refund at ${time}`, pre: 'funded', intent: spend({ kind: 'Refund' }, toBuyer), time: BigInt(time), agreements: ag,
-      expected: time >= 500 ? ok(['escrow.refunded']) : refused('escrow:refund_unauthorized_or_early', 5), lean: refund },
-  ]),
-  { id: 'Release signed by the seller', pre: 'funded', intent: spend(release, toSeller, { seller: true }), time: 300n, agreements: ag,
-    expected: refused('escrow:release_unauthorized', 5), lean: escrowCheck('Release', '300', '500', 'seller') },
-  { id: 'Refund signed by the seller before the deadline', pre: 'funded', intent: spend({ kind: 'Refund' }, toBuyer, { seller: true }),
-    time: 300n, agreements: ag, expected: ok(['escrow.refunded']), lean: escrowCheck('Refund', '300', '500', 'seller') },
-
-  // Kernel stages the Lean oracle has no vector for: TypeScript, wasm and both reducers only
-  { id: 'stage 1: wrong domain', pre: 'genesis', intent: resign(transfer, b => { b.domainId = 'other' }), time: 200n,
-    expected: refused('intent:wrong_domain', 1) },
-  { id: 'stage 1: declared fuel at the binding limit', pre: 'genesis', intent: resign(transfer, b => { b.declaredBounds.maxFuel = 120000n }),
-    time: 200n, expected: ok() },
-  { id: 'stage 1: declared fuel over the binding limit', pre: 'genesis', intent: resign(transfer, b => { b.declaredBounds.maxFuel = 120001n }),
-    time: 200n, expected: refused('bounds:exceeded', 1) },
-  { id: 'stage 2: signature over another transition', pre: 'genesis',
-    intent: { body: transfer.body, signatures: makeTransfer(true).signatures }, time: 200n, expected: refused('auth:invalid_signature', 2) },
-  { id: 'stage 2: GV-06 successor spend with the key at authority cut 2', pre: 'transferred', intent: successorSpend(2n), time: 300n,
-    config: { authorityCutMs: '2' }, expected: ok() },
-  { id: 'stage 2: GV-06 successor spend by a revoked principal', pre: 'transferred', intent: successorSpend(2n), time: 300n,
-    config: { authorityCutMs: '2', revokedPrincipals: [toHex(ALICE)] }, expected: refused('auth:revoked', 2) },
-  { id: 'stage 2: successor spend pinned to another authority cut', pre: 'transferred', intent: successorSpend(2n), time: 300n,
-    expected: refused('auth:authority_cut_mismatch', 2) },
-  { id: 'stage 2: successor spend without the signer\'s key', pre: 'transferred', intent: successorSpend(1n), time: 300n, keys: [BOB_PK],
-    expected: refused('auth:unknown_principal', 2) },
-  { id: 'stage 2: successor spend with the signer\'s key', pre: 'transferred', intent: successorSpend(1n), time: 300n, expected: ok() },
-  { id: 'stage 2: Init with a forged seller signature', pre: 'genesis', intent: init, time: 200n,
-    agreements: [{ ...agreement, sellerSig: fixtureSign(BOB_PK, fixed(3)) }], expected: refused('escrow:agreement_unverified', 2) },
-  { id: 'stage 3: input version not live', pre: 'genesis', intent: resign(transfer, b => { b.consumedInputs = [{ ...ALICE_REF, version: 1n }] }),
-    time: 200n, expected: refused('object:not_found', 3) },
-  { id: 'stage 4: outputs exceed inputs', pre: 'genesis',
-    intent: resign(transfer, b => { b.proposedOutputs[1]!.resources[0]!.fungibleAmount = 31n }), time: 200n,
-    expected: refused('conservation:fungible_mismatch', 4) },
-  { id: 'stage 5: predicate program carried by the transition', pre: 'predicateLocked', intent: lockedSpend(1), time: 200n,
-    programs: [onePayout], expected: ok() },
-  { id: 'stage 5: predicate program missing', pre: 'predicateLocked', intent: lockedSpend(1), time: 200n,
-    expected: refused('predicate:missing_program', 5) },
-  { id: 'stage 5: carried predicate rejects', pre: 'predicateLocked', intent: lockedSpend(2), time: 200n,
-    programs: [onePayout], expected: refused('predicate:rejected(7)', 5) },
-  { id: 'stage 5: Release out of fuel', pre: 'funded', time: 300n, agreements: ag,
-    intent: resign(spend(release, toSeller), b => { b.redeemersByTarget[0]!.fuelLimit = 1n }),
-    expected: refused('predicate:fuel_exhausted', 5) },
-]
-
-// ---- Engines ----------------------------------------------------------------------------------
-
-const DEFAULT_KEYS = [ALICE_PK, BOB_PK]
-const configFor = (v: Vector, predicates: LedgerProgramConfig['predicates']): LedgerProgramConfig => ({
-  format: LEDGER_PROGRAM_FORMAT, crl: 'cas:sha256-' + CRL_INTERPRETER_SHA256, predicates, logId: toHex(LOG_ID), domainId: 'escrow',
-  authorityCutMs: '1', maxFuel: '120000', revokedPrincipals: [], revokedCaps: [], caps: [], ...v.config,
-})
-/** The kernel context the reducer builds for `v` (reducer.ts), with the oracle's fact ids 16, 17. */
-function kernelContext(v: Vector, wasmInterpreter?: BatchContext['wasmInterpreter']): BatchContext {
-  const config = configFor(v, 'reference')
-  return batchContext({
-    factId: fixed(16 + priorFacts[v.pre]), effectiveTimeMs: v.time,
-    remainingStatementFuel: BigInt(config.maxFuel), agreements: v.agreements ?? [],
-    authority: { authorityCutMs: BigInt(config.authorityCutMs),
-      keys: new Map((v.keys ?? DEFAULT_KEYS).map(k => [toHex(principalId(k)), k])),
-      revokedPrincipals: new Set(config.revokedPrincipals), revokedCaps: new Set(), caps: [] },
-    programs: new Map((v.programs ?? []).map(p => [toHex(programRef(p)[1]), p])),
-    ...(wasmInterpreter ? { wasmInterpreter } : {}),
-  })
-}
-const payloadOf = (v: Vector) => transitionPayload({ intent: v.intent, keys: v.keys ?? DEFAULT_KEYS,
-  agreements: v.agreements ?? [], programs: v.programs ?? [] })
-const effectIdOf = (slot: string) => toHex(sha256(utf8(slot)))
-
-interface Outcome { code: string; stage?: number; state?: LedgerStateJson; fuel?: bigint }
-function kernelOutcome(v: Vector, wasmInterpreter?: BatchContext['wasmInterpreter']): Outcome {
-  const r = executeTransition(preStates[v.pre], v.intent, kernelContext(v, wasmInterpreter))
-  if (!r.ok) {
-    expect(r.state, v.id + ': a refusal leaves the state').toBe(preStates[v.pre])
-    return { code: r.code, stage: r.stage, fuel: r.fuelUsed }
-  }
-  // The reducer writes each effect intention under Chronolog's effect id for its slot
-  for (const e of r.effects) r.state.intentions[effectIdOf(e.slot)] = { id: effectIdOf(e.slot), topic: e.topic, payload: e.payload }
-  return { code: 'accepted', state: r.state.toJson(), fuel: r.fuelUsed }
-}
-function reducerOutcome(v: Vector, predicates: LedgerProgramConfig['predicates']): Outcome {
-  const reducer = createLedgerReducer({ verifySignature: fixtureLedgerVerify, invokeJson: nodeInvokeJson })
-  const pre = preStates[v.pre]
-  const r = reducer.reduce(pre.toJson(), { intent: 'transition', payload: payloadOf(v), factId: toHex(fixed(16 + priorFacts[v.pre])),
-    authorTimestampMs: Number(v.time) }, { config: configFor(v, predicates), effectId: effectIdOf })
-  if (r.ok) return { code: 'accepted', state: r.state }
-  return { code: r.code, stage: Number(/^stage (\d)$/.exec(r.detail ?? '')?.[1]) }
-}
-const intentionsOf = (s: LedgerStateJson) => Object.values(s.intentions).map(i => ({ topic: i.topic, payload: i.payload }))
-const topicsOf = (s: LedgerStateJson | undefined) => s ? intentionsOf(s).map(i => i.topic) : []
-/**
- * The ledger tables a replica must agree on whatever Chronolog's fact id and effect ids are:
- * every entry of the tables tree, with each consumed marker's factId left out, and the intentions.
- */
-const replicaView = (s: LedgerStateJson, backend: LedgerTablesBackend) => (expect(backend.range(s.tables, 'objects/').length).toBeGreaterThan(0), {
-  entries: backend.range(s.tables, '').map(({ key, value }) => {
-    if (!key.startsWith('consumed/')) return [key, value]
-    const { factId: _factId, ...marker } = decodeConsumedMarker(fromHex(value))
-    return [key, marker]
-  }),
-  intentions: intentionsOf(s),
-})
-
-// ---- The QuickJS sandbox on a page log --------------------------------------------------------
-
-interface SandboxLedger { simulate(v: Vector): Promise<Outcome>; author(v: Vector): Promise<void>; tables: LedgerTablesBackend }
-let bundle: Uint8Array
-async function sandboxLedger(objects: readonly VersionedObject[]): Promise<SandboxLedger> {
-  const peer = PeerSession
-  const clock = { t: 100 }
-  const owner = peer.createLogIdentity()
-  const { genesis: log, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t,
-    finality: { signers: { roles: ['owner'] }, slackMs: 1000, intervalMs: 0 } })
-  const ledger = await LedgerSession.open({ genesis: log, identity: owner, now: () => clock.t,
-    content: { program: bundle, interpreter: binary } })
-  await ledger.session.ingestPeerFacts('authority', facts)
-  // The oracle's log id and domain, though the page log's own id differs
-  await ledger.bind({ ...ledgerGenesis(agreement), objects }, { config: ledger.config({ logId: toHex(LOG_ID), domainId: 'escrow',
-    predicates: 'wasm', maxFuel: '120000' }) })
-  let n = 0
-  return {
-    tables: prollyTablesBackend(ledger.cas),
-    async simulate(v) {
-      clock.t = Number(v.time)
-      const part = { topic: 'ledger', command: 'transition', input: payloadOf(v) }
-      const sim = await ledger.session.simulateCommand({ domain: 'escrow', parts: [part], commandId: 'parity-' + n++,
-        gasLimit: LEDGER_GAS_LIMIT, authorTimeMs: Number(v.time) } as never)
-      const [o] = sim.outcomes
-      if (o?.status === 'accepted') return { code: 'accepted', state: sim.topicStates.ledger as LedgerStateJson }
-      const reason = o?.reason ?? String(o?.status)
-      const match = /^(.*?): stage (\d)$/.exec(reason)
-      return match ? { code: match[1]!, stage: Number(match[2]) } : { code: reason }
-    },
-    async author(v) {
-      clock.t = Number(v.time)
-      const r = await ledger.submit({ intent: v.intent, keys: v.keys ?? DEFAULT_KEYS, agreements: v.agreements ?? [] },
-        { commandId: 'author-' + n++, authorTimeMs: Number(v.time) })
-      expect(r.outcome, r.detail).toBe('accepted')
-    },
-  }
-}
-
-// ---- Tests ------------------------------------------------------------------------------------
+// These tests compute without a pause; vitest's worker answers its host only when the event loop turns
+afterEach(() => new Promise<void>(done => { setImmediate(done) }))
 
 describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reducer (Node and QuickJS)', () => {
   it('runs the fixture signature double identically in the bundle module and the kernel verifier', async () => {
-    const { verifyMLDSA65 } = await import(new URL('./fixture-crypto.mjs', import.meta.url).href) as
-      { verifyMLDSA65(pk: string, message: Uint8Array, sig: string): boolean }
-    const digest = sha256(utf8('digest')), sig = fixtureSign(ALICE_PK, digest)
+    const { verifyMLDSA65 } = await import(crypto.href) as { verifyMLDSA65(pk: string, message: Uint8Array, sig: string): boolean }
+    const digest = sha256(utf8('digest')), sig = fixtureSign(alice.publicKey, digest)
     for (const [pk, message, s, expected] of [
-      [ALICE_PK, digest, sig, true], [BOB_PK, digest, sig, false],
-      [ALICE_PK, sha256(utf8('other')), sig, false], [ALICE_PK, digest.slice(1), sig, false],
-      [ALICE_PK, digest, Uint8Array.from(sig, (b, i) => i === 40 ? 1 : b), false],
+      [alice.publicKey, digest, sig, true], [bob.publicKey, digest, sig, false],
+      [alice.publicKey, sha256(utf8('other')), sig, false], [alice.publicKey, digest.slice(1), sig, false],
+      [alice.publicKey, digest, Uint8Array.from(sig, (b, i) => i === 40 ? 1 : b), false],
     ] as const) {
       expect(verifyMLDSA65(toHex(pk), message, toHex(s))).toBe(expected)
-      expect(fixtureLedgerVerify(pk, message, s)).toBe(expected)
+      expect(fixtureVerify(pk, message, s)).toBe(expected)
     }
   })
 
-  it('agrees with the Lean oracle on every vector it has, in outcome, effects and fuel', () => {
-    for (const v of VECTORS.filter(x => x.lean)) {
-      const lean = v.lean!, ts = kernelOutcome(v)
-      expect({ id: v.id, code: ts.code }).toEqual({ id: v.id, code: lean.code })
-      expect(lean.accepted, v.id).toBe(ts.code === 'accepted')
-      if (lean.effects) expect(topicsOf(ts.state), v.id).toEqual(lean.effects)
-      // Spec 04 stage 5: a refused predicate charges the statement fuel it consumed, so GV-11/GV-12
-      // (escrow_v1 rejects 1008/1009) charge the predicate's steps on both sides.
-      expect({ id: v.id, fuel: ts.fuel }).toEqual({ id: v.id, fuel: BigInt(lean.fuel) })
-      // The tables root after the transition (the pre-state's, when refused), as the oracle computes it
-      if (lean.tablesRoot !== undefined)
-        expect({ id: v.id, root: ts.state?.tables ?? preStates[v.pre].tablesRoot() }).toEqual({ id: v.id, root: 'cas:sha256-' + lean.tablesRoot })
-    }
+  it.each(VECTORS.map(s => [s.name, s] as const))('decides as written, in every engine: %s', (_name, s) => {
+    expect(named(s, sameEverywhere(s).map(({ code }) => ({ code })))).toEqual(named(s, s.steps.map(x => ({ code: x.expected }))))
+    sameInLean([s])
+  }, 60_000)
+
+  it('has a vector for every refusal the kernel can give', () => {
+    const sources = ['kernel', 'capabilities', 'conservation', 'view', 'rules'].map(f =>
+      readFileSync(new URL(`../packages/ledger-program/src/${f}.ts`, import.meta.url), 'utf8')).join('\n')
+    const codes = new Set([...sources.matchAll(/'([a-z]+:[a-z0-9_]+)'/g)].map(m => m[1]!))
+    const covered = new Set(VECTORS.flatMap(s => s.steps.map(x => x.expected!.split('@')[0]!)))
+    const without = [...codes].filter(c => !covered.has(c)).sort()
+    expect(without).toEqual([
+      // No capability is ever issued over a fixed supply (`capability:not_issuable`), and only a definition's own mint needs none
+      'conservation:supply_fixed',
+      // Need a verified export, which no page log fact carries yet (golden-vectors GV-18 covers the verifier)
+      'export:already_consumed', 'export:duplicate_in_tx'])
   })
 
-  it('decides every vector alike in the kernel with the reference and wasm CRL and in the Node reducer with either', () => {
-    for (const v of VECTORS) {
-      const reference = kernelOutcome(v)
-      expect({ id: v.id, code: reference.code, stage: reference.stage }).toEqual({ id: v.id, code: v.expected.code, stage: v.expected.stage })
-      if (v.expected.effects) expect(topicsOf(reference.state), v.id).toEqual(v.expected.effects)
-      const viaWasm = kernelOutcome(v, wasm)
-      expect(viaWasm, v.id + ' (kernel, wasm CRL)').toEqual(reference)
-      for (const predicates of ['reference', 'wasm'] as const) {
-        const { fuel: _fuel, ...expected } = reference
-        expect(reducerOutcome(v, predicates), `${v.id} (Node reducer, ${predicates})`).toEqual(expected)
-      }
-    }
-  })
-
-  describe('the bundled reducer in Chronolog\'s QuickJS sandbox (predicates: reference)', () => {
-    beforeAll(async () => {
-      bundle = utf8(await bundleLedgerReducer({ cryptoModule: fileURLToPath(new URL('./fixture-crypto.mjs', import.meta.url)) }))
+  describe('generated transitions', () => {
+    const codes: string[] = []
+    it.each(Array.from({ length: BATCHES }, (_, i) => i))('are decided alike in every engine: batch %i', batch => {
+      const scenarios = Array.from({ length: SEEDS }, (_, i) => generated(batch * SEEDS + i, STEPS))
+      codes.push(...scenarios.flatMap(sameEverywhere).map(r => r.code))
+      sameInLean(scenarios)
     }, 60_000)
+    it('are accepted in good part, and refused in many ways', () => {
+      expect(codes).toHaveLength(BATCHES * SEEDS * STEPS)
+      expect(codes.filter(c => c === 'accepted').length).toBeGreaterThan(codes.length / 3)
+      expect(new Set(codes).size).toBeGreaterThan(20)
+    })
+  })
 
-    /** Simulate each vector on the page log and compare with the kernel on the same pre-state. */
-    async function check(ledger: SandboxLedger, pre: PreKind, sameTables: boolean) {
-      const run = VECTORS.filter(v => v.pre === pre && !v.config)
-      expect(run.length).toBeGreaterThan(0)
-      for (const v of run) {
-        const got = await ledger.simulate(v), want = kernelOutcome(v)
-        expect({ id: v.id, code: got.code, stage: got.stage }).toEqual({ id: v.id, code: want.code, stage: want.stage })
-        if (v.lean) expect(got.code, v.id).toBe(v.lean.code)
-        if (want.state && sameTables) expect(replicaView(got.state!, ledger.tables), v.id).toEqual(replicaView(want.state, defaultTablesBackend()))
-        if (want.state) expect(intentionsOf(got.state!), v.id).toEqual(intentionsOf(want.state))
+  describe('the bundled reducer in Chronolog\'s QuickJS sandbox', () => {
+    let program: Uint8Array
+    beforeAll(async () => { program = utf8(await bundleLedgerReducer({ cryptoModule: fileURLToPath(crypto) })) }, 60_000)
+
+    /** The entries a replica must agree on whatever Chronolog's fact ids and effect ids are. */
+    function entries(state: LedgerStateJson, tables: LedgerTablesBackend) {
+      const all = tables.range(state.tables, ''), ledger = new LedgerState(LEDGER.logId, LEDGER.domainId, state, tables)
+      return {
+        intentions: all.filter(e => e.key.startsWith('intentions/')).map(e => ledger.intentions.get(e.key.slice('intentions/'.length))!)
+          .map(({ topic, payload }) => JSON.stringify([topic, payload])).sort(),
+        tables: all.filter(e => !e.key.startsWith('intentions/')).map(({ key, value }) => {
+          if (!key.startsWith('consumed/')) return [key, value]
+          const { factId: _factId, ...marker } = decodeConsumedMarker(fromHex(value))
+          return [key, marker]
+        }),
       }
-      return run.length
     }
-
-    it('from the oracle genesis, then after funding the escrow', async () => {
-      const ledger = await sandboxLedger(ledgerGenesis(agreement).objects!)
-      const genesisRuns = await check(ledger, 'genesis', true)
-      await ledger.author(VECTORS.find(v => v.id === 'GV-09 escrow Init')!)
-      const fundedRuns = await check(ledger, 'funded', true)
-      expect(genesisRuns + fundedRuns).toBeGreaterThanOrEqual(20)
+    /** Author what the scenario accepts on a page log and simulate what it refuses. Returns how many of each. */
+    async function onPageLog(s: Scenario) {
+      const clock = { t: 100 }, owner = createLogIdentity(), ran = { accepted: 0, refused: 0 }
+      const { genesis, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t, finality: { signers: { roles: ['owner'] }, slackMs: 1000, intervalMs: 0 } })
+      const ledger = await LedgerSession.open({ genesis, identity: owner, now: () => clock.t, content: { program, interpreter: binary } })
+      await ledger.session.ingestPeerFacts('authority', facts)
+      // The scenario's log id and domain, though the page log's own differ
+      const { format: _format, crl: _crl, ...config } = programConfig(s.binding, 'wasm')
+      await ledger.bind({ ...LEDGER, ...s.genesis }, { config: ledger.config(config) })
+      let state = s.start()
+      const want = reference(s)
+      for (const [i, step] of s.steps.entries()) {
+        const at = `${s.name}: ${i} ${step.name}`, { code } = want[i]!, authorTimeMs = Number(step.time)
+        if (!step.onLog) {
+          if (code === 'accepted') throw new Error(at + ': the scenario goes on where a page log cannot')
+          continue
+        }
+        clock.t = authorTimeMs
+        if (code === 'accepted') {
+          const r = await ledger.submit({ intent: decodeTransitionIntent(step.intent), keys: step.keys, statements: step.statements.map(x => decodeSignedStatement(x)) },
+            { commandId: 'step-' + i, authorTimeMs })
+          expect(at + ': ' + (r.detail ?? r.outcome)).toBe(at + ': accepted')
+          const { result } = kernelStep(state, step)
+          if (!result.ok) throw new Error(at)
+          state = result.state
+          expect(r.effects).toHaveLength(result.effects.length)
+          expect(entries(await ledger.read(), ledger.tables(await ledger.read()).backend), at).toEqual(entries(state.toJson(), defaultTablesBackend()))
+          ran.accepted++
+        } else {
+          const { outcomes: [o] } = await ledger.session.simulateCommand({ domain: ledger.domain, commandId: 'step-' + i, gasLimit: LEDGER_GAS_LIMIT, authorTimeMs,
+            parts: [{ topic: 'ledger', command: 'transition', input: stepPayload(step) }] } as never)
+          const [, refused, detail] = /^(.*?)(?:: (stage \d))?$/.exec(o?.reason ?? String(o?.status))!
+          expect(at + ': ' + refusal(refused!, detail)).toBe(at + ': ' + code)
+          ran.refused++
+        }
+      }
+      return ran
+    }
+    it.each(['syntax, bytes', 'syntax', 'signatures', 'references', 'open to programs', 'capabilities', 'conservation', 'predicates',
+      'escrow, settled together', 'escrow of units', 'acts'])('%s', async name => {
+      const s = VECTORS.find(x => x.name === name)!
+      const ran = await onPageLog(s)
+      expect(ran.accepted + ran.refused).toBe(s.steps.filter(x => x.onLog).length)
+      if (name !== 'syntax, bytes') expect(ran.accepted).toBeGreaterThan(0)
     }, 240_000)
-
-    it('after the GV-07 transfer', async () => {
-      const ledger = await sandboxLedger(ledgerGenesis(agreement).objects!)
-      await ledger.author(VECTORS.find(v => v.id === 'GV-07 transfer')!)
-      await check(ledger, 'transferred', true)
-    }, 120_000)
-
-    it('on two escrows and a predicate-locked object held at genesis', async () => {
-      // The page log's genesis holds GV-11's objects directly (its tables differ from the kernel's pre-states)
-      const second = { ...escrowOutput, ...secondRef }
-      const ledger = await sandboxLedger([ledgerGenesis(agreement).objects![1]!, escrowOutput, second, lockedObject])
-      await check(ledger, 'double', false)
-      await check(ledger, 'predicateLocked', false)
-    }, 120_000)
   })
 
   it('measures what the escrow predicates cost a page-log fact in wasm', async () => {
-    const kernel = PeerKernel
-    const cas = new kernel.ContentAddressedStore({ store: new kernel.MemoryBytesStore() })
-    const hash = await cas.put(binary, [], 'public')
-    const sandbox = new kernel.WasmSandbox()
-    const invocation = (id: string) => {
-      const v = VECTORS.find(x => x.id === id)!, b = v.intent.body, r = b.redeemersByTarget[0]!, pre = preStates[v.pre]
-      const view = predicateContext(b, kernelContext(v), txId(b), b.consumedInputs.map(ref => readObject(pre, ref, true)),
-        materializeOutputs(b), [], [], r.target, escrow_v1, r.redeemer, true)
-      return { view, redeemer: r.redeemer, limit: r.fuelLimit }
-    }
-    const measured: Record<string, number> = {}
-    for (const [label, id] of [['Init', 'GV-09 escrow Init'], ['Release', 'GV-10 escrow Release'], ['Refund', 'GV-13 Refund at 500']]) {
-      const c = invocation(id!)
-      const fuel = new kernel.FuelMeter(1e9)
-      const call = () => sandbox.invokeJson(hash, 'eval_crl_json', toHex(encodeCrlRequest(escrow_v1, c.view, c.redeemer, c.limit)), {
-        cas, readPartition: 'any', writePartition: 'public', readOnly: false, maxMemoryBytes: 256 << 20, fuel,
-        onMissingCas: (h: string) => { throw new Error('missing CAS ' + h) },
-      })
+    const cas = new ContentAddressedStore({ store: new MemoryBytesStore() }), hash = await cas.put(binary, [], 'public'), sandbox = new WasmSandbox()
+    const { ledger, p, deal, lock } = escrowLedger(), measured: Record<string, number> = {}
+    async function measure(name: string, { program, view, redeemer, limit }: Invocation) {
+      const fuel = new FuelMeter(1e9), request = toHex(encodeCrlRequest(program, view, redeemer, limit))
+      const call = () => sandbox.invokeJson(hash, 'eval_crl_json', request, { cas, readPartition: 'any', writePartition: 'public', readOnly: false,
+        maxMemoryBytes: 256 << 20, fuel, onMissingCas: (h: string) => { throw new Error('missing CAS ' + h) } })
       // A large module compiles off the call, which then runs again (`PendingWasmCompileError`)
       let out: unknown
       try { out = call() } catch (error) {
@@ -409,14 +177,19 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
         out = call()
       }
       // The metered call answers what the reference evaluator answers
-      expect(toHex(fromHex(out as string))).toBe(nodeInvokeJson('', 'eval_crl_json', toHex(encodeCrlRequest(escrow_v1, c.view, c.redeemer, c.limit))))
-      expect(evalProgram(escrow_v1, c.view, c.redeemer, c.limit).ok, label).toBe(true)
-      measured[label!] = fuel.usage().wasmOps
+      expect(out).toBe(nodeInvokeJson('', 'eval_crl_json', request))
+      expect(evalProgram(program, view, redeemer, limit).ok, name).toBe(true)
+      measured[name] = fuel.usage().wasmOps
     }
+    await measure('Lock', invocations(ledger, lock)[0]!)
+    const [box] = ledger.apply(lock)
+    await measure('Release', invocations(ledger, p.settle(box!, deal, 'Release'))[0]!)
+    ledger.now = 500n
+    await measure('Refund', invocations(ledger, p.settle(box!, deal, 'Refund'))[0]!)
     console.info('escrow predicate wasm instructions:', JSON.stringify(measured))
     // Deterministic under the pinned interpreter. Chronolog charges a fuel per 10,000 instructions, so
     // a predicate takes a few hundred of the ledger domain's `factFuel`.
-    expect(measured).toEqual({ Init: 2_554_982, Release: 2_479_400, Refund: 2_464_487 })
+    expect(measured).toEqual({ Lock: 1_900_942, Release: 1_765_180, Refund: 1_758_025 })
     for (const n of Object.values(measured)) expect(n / 10_000).toBeLessThan(LEDGER_FACT_FUEL / 1000)
   })
 })

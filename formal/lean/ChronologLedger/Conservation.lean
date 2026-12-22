@@ -96,7 +96,8 @@ def applyDelta (l : Ledgered) (b : IntentBody) (a : Balance) (d : ResourceDelta)
     require (s.totalMinted + e.quantity < 2^256) "conservation:u256_overflow"
     require (∀ u ∈ e.unitIds, (r, u) ∉ l.units) "conservation:unit_already_minted"
     let left ← addSide a.left e
-    return { a with left, supply := putSupply a.supply { s with resourceId := r, totalMinted := s.totalMinted + e.quantity },
+    return { a with
+      left, supply := putSupply a.supply { s with resourceId := r, totalMinted := s.totalMinted + e.quantity },
       minted := a.minted ++ e.unitIds.map (r, ·) }
   else
     require (s.totalBurned + e.quantity < 2^256) "conservation:u256_overflow"

@@ -38,7 +38,7 @@ theorem uncharged {uses : List Use} {id : ObjectId} (h : id ∉ uses.flatMap Use
     simp only [List.flatMap_cons, List.mem_append, not_or] at h
     have := ih h.2
     simp only [chargedTo, List.map_cons, List.sum_cons] at this ⊢
-    rw [this, List.count_eq_zero.mpr h.1]
+    rw [this, List.count_eq_zero.mpr h.1, Nat.mul_zero]
 
 /-! ## Rows through a transition -/
 
@@ -619,7 +619,7 @@ theorem period_never_exceeded {s t : LedgerState} {txs : List Step} (run : Run s
     {id : ObjectId} {g : GrantRecord} (hg : look t.grants id = some g) {p : PeriodLimit} (hp : g.limits.period = some p) (k : Nat) :
     usedOver (fun x => x.context.effectiveTimeMs / p.lengthMs = k) txs id ≤ p.amount.val :=
   from_issue (fun l => l.period = some p)
-    (fun run rooted r hr hl within => period_from_row run rooted hr hl (within.2 p hl) k)
+    (fun run rooted _ hr hl within => period_from_row run rooted hr hl (within.2 p hl) k)
     run rooted bounded hg hp
 
 /-- Every accepted transition leaves rows within their limits. -/
@@ -801,5 +801,22 @@ theorem revoked_never_used {s t : LedgerState} {txs : List Step} (run : Run s tx
       exact ⟨_, hq, mono dead⟩
     · obtain ⟨y, hy, st⟩ := (grants_step rooted accepted id).1 r hr
       exact ih (rooted_next rooted accepted) hy (st.revoked dead) x hx
+
+/-! ## Where a history starts -/
+
+/-- **An empty ledger satisfies every hypothesis** of the theorems over runs, so they hold of whatever
+    is defined, minted and issued on it. A genesis that starts with objects has to satisfy them itself. -/
+theorem empty_sound (logId : Digest32) (domainId : String) :
+    let s : LedgerState := { logId, domainId }
+    Good s ∧ Rooted s ∧ Bounded s := by
+  refine ⟨⟨List.nodup_nil, fun r => ?_, fun r u hu => ?_, List.nodup_nil, fun r => ?_, fun r hr => ?_⟩, ⟨fun id h => ?_, fun o h => ?_⟩,
+    fun id r h => ?_⟩
+  · simp [LedgerState.held, unitsOf]
+  · simp [LedgerState.held, unitsOf] at hu
+  · simp [LedgerState.supplyRecord, supplyOf, LedgerState.held, quantityOf]
+  · simp [supplyOf] at hr
+  · simp [look] at h
+  · cases h
+  · simp [look] at h
 
 end ChronologLedger

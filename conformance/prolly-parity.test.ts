@@ -6,13 +6,9 @@ import { ContentAddressedStore, MemoryBytesStore, QuickJsSandbox } from '@chrono
 import { createBuiltinRuntime, sqliteProvider } from '@chronolog/peer-session'
 import { utf8 } from '@chronolog-ledger/core'
 import { createEmptyProllyTreeSync, isProllyBoundary, mutateProllyTreeSync, prollyTreeRoot } from '@chronolog/peer-session'
-import {
-  EMPTY_TABLES_ROOT, executeTransition, genesisState, LedgerState, materializeOutputs, prollyTablesBackend,
-  type LedgerTablesBackend, type TableOp,
-} from '@chronolog-ledger/ledger-program'
-import {
-  batchContext, BOB, fixed, ledgerGenesis, LOG_ID, makeAgreement, makeFund, makeGenesis, makeSpend,
-} from './ledger-fixtures.js'
+import { EMPTY_TABLES_ROOT, genesisState, LedgerState, prollyTablesBackend, type LedgerTablesBackend, type TableOp } from '@chronolog-ledger/ledger-program'
+import { kernelStep, leanRows, LEDGER, type Step } from './ledger-fixtures.js'
+import { lockAndRelease } from './ledger-scenarios.js'
 
 /**
  * @chronolog/prolly as @chronolog/peer-session exports it to Node and Chronolog's `chronolog:prolly`
@@ -91,25 +87,24 @@ export default {
   },
 }`
 
+/** The state an accepted step leaves. */
+function after(state: LedgerState, step: Step): LedgerState {
+  const { result } = kernelStep(state, step)
+  if (!result.ok) throw new Error(step.name + ': ' + result.code)
+  return result.state
+}
+
 describe("the ledger kernel's tables in Node and in the chronolog:prolly builtin", () => {
-  it('agree root for root after the same transitions (genesis, GV-09 fund, GV-10 release)', async () => {
-    const a = makeAgreement(500n), ctx = batchContext({ agreements: [a] })
-    const genesis = makeGenesis(a)
-    const batch = (s: LedgerState) => [...s.pendingEntries()].sort(([x], [y]) => x < y ? -1 : 1)
-    const batches = [batch(genesis)]
-    const roots = [genesis.tablesRoot()]
-    const init = makeFund(a)
-    const funded = executeTransition(genesis, init, ctx)
-    if (!funded.ok) throw new Error(funded.code)
-    batches.push(batch(funded.state))
-    roots.push(funded.state.tablesRoot())
-    const o = materializeOutputs(init.body)[0]!
-    const released = executeTransition(funded.state, makeSpend({ objectId: o.objectId, version: o.version },
-      { kind: 'Release', agreementSignedByBoth: false }, { kind: 'ownedByPrincipal', principalId: BOB }),
-      { ...ctx, effectiveTimeMs: 300n, factId: fixed(17) })
-    if (!released.ok) throw new Error(released.code)
-    batches.push(batch(released.state))
-    roots.push(released.state.tablesRoot())
+  it('agree root for root after the same transitions (genesis, GV-09 lock, GV-10 release)', async () => {
+    const { s } = lockAndRelease()
+    const batch = (state: LedgerState) => [...state.pendingEntries()].sort(([x], [y]) => x < y ? -1 : 1)
+    let state = s.start()
+    const batches = [batch(state)], roots = [state.tablesRoot()]
+    for (const step of s.steps) {
+      state = after(state, step)
+      batches.push(batch(state))
+      roots.push(state.tablesRoot())
+    }
     const cas = new ContentAddressedStore({ store: new MemoryBytesStore() })
     const module = 'cas:sha256-' + await cas.put(utf8(REPLAY_SOURCE), [], 'public')
     const sandbox = new QuickJsSandbox({ builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }) })
@@ -123,12 +118,10 @@ describe("the ledger kernel's tables in Node and in the chronolog:prolly builtin
       } as Parameters<QuickJsSandbox['invoke']>[0])
       if (!result.ok) throw new Error(result.code + ' ' + result.detail)
       expect(result.value).toEqual(roots)
-      // The GV-09 and GV-10 tables roots, pinned so that Lean and TS cannot drift together (Spec 06 §5)
-      expect(roots.slice(1)).toEqual(['cas:sha256-79fbba16e5ca0d369f33d747d5c74a7ececdf86881fa9d2f43aa98ac23e09b40',
-        'cas:sha256-c870ca51918c4e8d72c5219b57645a3d3b394f405e974b0a744eae1eb44cb69d'])
-      // The Lean oracle's GV-09 and GV-10 tables roots
-      expect(roots.slice(1)).toEqual(['cas:sha256-79fbba16e5ca0d369f33d747d5c74a7ececdf86881fa9d2f43aa98ac23e09b40',
-        'cas:sha256-c870ca51918c4e8d72c5219b57645a3d3b394f405e974b0a744eae1eb44cb69d'])
+      // The GV-09 and GV-10 tables roots, as Lean computes them, pinned so that both cannot drift together (Spec 06 §5)
+      expect(roots.slice(1)).toEqual(leanRows([s])[0]!.map(r => 'cas:sha256-' + r.root))
+      expect(roots.slice(1)).toEqual(['cas:sha256-e178cde8b8f237226a415468eb18d1bd59921ef6e00c5bf5758ea8aea59ad686',
+        'cas:sha256-0b0288871352b4b837591687cab804019c8f488ff1b968a0f1dbfe4402f53338'])
     } finally { sandbox.dispose() }
   })
 
@@ -148,7 +141,7 @@ export default {
 }`
 
 describe('the tables\' prolly fuel per fact', () => {
-  it('funds and releases an escrow well inside a ledger fact\'s fuel', async () => {
+  it('locks and releases an escrow well inside a ledger fact\'s fuel', async () => {
     type Call = { op: 'get'; root: string; key: string } | { op: 'mutate'; root: string; ops: TableOp[] }
     const node = prollyTablesBackend()
     let calls: Call[] = []
@@ -158,24 +151,16 @@ describe('the tables\' prolly fuel per fact', () => {
       mutate: (root, ops) => { calls.push({ op: 'mutate', root, ops: [...ops] }); return node.mutate(root, ops) },
       range: (root, prefix) => node.range(root, prefix),
     }
-    const a = makeAgreement(500n), ctx = batchContext({ agreements: [a] })
-    const at = (s: LedgerState) => new LedgerState(LOG_ID, 'escrow', s.toJson(), recorder)
-    const genesis = new LedgerState(LOG_ID, 'escrow', genesisState(ledgerGenesis(a)), recorder)
-    genesis.tablesRoot()
-    calls = []
-    const init = makeFund(a)
-    const funded = executeTransition(at(genesis), init, ctx)
-    if (!funded.ok) throw new Error(funded.code)
-    funded.state.tablesRoot()
-    const fundCalls = calls
-    calls = []
-    const o = materializeOutputs(init.body)[0]!
-    const released = executeTransition(at(funded.state), makeSpend({ objectId: o.objectId, version: o.version },
-      { kind: 'Release', agreementSignedByBoth: false }, { kind: 'ownedByPrincipal', principalId: BOB }),
-      { ...ctx, effectiveTimeMs: 300n, factId: fixed(17) })
-    if (!released.ok) throw new Error(released.code)
-    released.state.tablesRoot()
-    const releaseCalls = calls
+    const at = (state: LedgerState) => new LedgerState(LEDGER.logId, LEDGER.domainId, state.toJson(), recorder)
+    const { s } = lockAndRelease()
+    let state = new LedgerState(LEDGER.logId, LEDGER.domainId, genesisState({ ...LEDGER, ...s.genesis }), recorder)
+    state.tablesRoot()
+    const [lockCalls, releaseCalls] = s.steps.map(step => {
+      calls = []
+      state = after(at(state), step)
+      state.tablesRoot()
+      return calls
+    }) as [Call[], Call[]]
 
     const cas = node.cas
     const module = 'cas:sha256-' + await cas.put(utf8(CALLS_SOURCE), [], 'public')
@@ -197,12 +182,12 @@ describe('the tables\' prolly fuel per fact', () => {
     try {
       const baseline = await fuelOf([])
       const measured = {
-        fund: { calls: fundCalls.length, fuel: await fuelOf(fundCalls) - baseline },
+        lock: { calls: lockCalls.length, fuel: await fuelOf(lockCalls) - baseline },
         release: { calls: releaseCalls.length, fuel: await fuelOf(releaseCalls) - baseline },
       }
       console.info('tables prolly fuel per fact (fact budget 5,000,000):', JSON.stringify(measured))
       // Deterministic: one fuel per prolly node read or written (plus one per 32 KiB) and per QuickJS tick
-      expect(measured).toEqual({ fund: { calls: 9, fuel: 50 }, release: { calls: 8, fuel: 44 } })
+      expect(measured).toEqual({ lock: { calls: 10, fuel: 69 }, release: { calls: 9, fuel: 65 } })
     } finally { sandbox.dispose() }
   }, 120_000)
 })
