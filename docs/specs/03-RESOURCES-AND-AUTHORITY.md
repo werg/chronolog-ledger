@@ -62,7 +62,7 @@ interface ResourceDescriptor {
   issuerPrincipalId: Bytes32
   salt: Bytes32
   displayDecimals: number            // display only; 0 for a non-fungible resource
-  supplyPolicy: 'fixed' | 'capability-controlled' | 'capped'
+  supplyPolicy: 'fixed' | 'capability-controlled' | 'capped' | 'predicate-controlled'   // the last: policyPredicateRef alone decides mints and burns, without a capability
   maxSupply: U256 | null             // set exactly when 'capped'; bounds what circulates
   policyPredicateRef: CasRef | null  // a predicate that judges every mint and burn
   metadataDigest: Bytes32
@@ -104,7 +104,7 @@ The ledger is one pinned program on a Chronolog page log: the bundled kernel, bo
 | `units` | `resourceId \|\| unit` | `UnitMarker { mintTxId }` |
 | `grants` | capability `objectId` | `GrantRecord` (§1.5) |
 | `programs` | program digest | the canonical CRL program |
-| `consumed-exports` | `exportId` | `ExportMarker { consumedTxId, consumedAtMs, sourceLogId, sourceDomainId }` |
+| `imports` | `importId` | `ImportMarker { txId, atMs, sourceLogId, sourceDomainId }`: an object of another ledger, used up (Spec 06 §1.4) |
 | `requests` | `requestKey` (§2.1) | `{ txId, outcomeDigest }` |
 | `receipts` | `txId` | `{ txId, outcomeDigest }` |
 | `intentions` | effect id | `{ id, topic, payload }` |
@@ -255,7 +255,7 @@ Each required signer signs the 32 bytes of `sigPayload`. The signers are part of
 ```ts
 type ReadOnlyRef =
   | { kind: 'object'; objectRef: ObjectRef }
-  | { kind: 'certified-export'; certifiedExportId: Bytes32 }      // Spec 06
+  | { kind: 'import'; importId: Bytes32 }                          // Spec 06 §1.4
   | { kind: 'statement'; digest: Bytes32 }                        // below
 
 type PredicateTarget = { kind: 'input' | 'output' | 'resourceDelta'; index: number }
@@ -304,7 +304,7 @@ interface TransitionIntent { body: IntentBody; signatures: Uint8Array[] }   // o
 | Per transition | At most | Per transition | At most |
 | :--- | ---: | :--- | ---: |
 | inputs, withdrawals, references, outputs | 32 each | acts (`ActCap` uses) | 16 |
-| signers, deltas, statements | 16 each | certified exports, definitions | 8 each |
+| signers, deltas, statements | 16 each | imports, definitions | 8 each |
 | capability uses, revocations | 32 each | programs | 4 |
 
 **Output references.** A datum map `{ kind: 'outputOrdinal', index }` names another output of the same intent. After `txId` it becomes `{ kind: 'existing', objectRef }` (`materializeOutputs`); any other shape, an index out of range, or an output paid into an account is refused (`intent:malformed_inputs`).
@@ -351,7 +351,7 @@ Stage 1  Syntax
   1c  validFromMs <= effectiveTimeMs <= validUntilMs                   bounds:invalid_window
   1d  counts, datum sizes, Σ fuelLimit <= maxFuel <= the binding's     bounds:exceeded
   1e  a signer or an input; signers, inputs, revocations sorted and
-      unique; one signature per signer; no statement named twice       intent:malformed_inputs
+      unique; one signature per signer; no statement or import twice  intent:malformed_inputs
   1f  withdrawals sorted, unique, above zero; a payment into an
       account has a principal, amounts, no datum, no capability         account:malformed
   1g  each output: shared domain, capability shape, a capability
@@ -366,7 +366,10 @@ Stage 2  Signatures
                                                                        statement:future_authority | statement:malformed
 Stage 3  Reads and authority
   3a  inputs are unconsumed and live at their version                  object:already_consumed | object:not_found
-  3b  references are live, not also inputs, not repeated; exports      intent:malformed_inputs | object:not_found | export:*
+  3b  references are live, not also inputs, not repeated               intent:malformed_inputs | object:not_found
+      each named import, in order: the one carried, unused, its
+      source named, its state certified, the object in that state      import:mismatch | import:already_used |
+                                                                       import:unknown_source | qc:* | import:not_in_state
   3c  no input is immutable                                            object:immutable_consumed
   3d  outputs: version, id not in use                                  object:invalid_version | object:already_exists
   3e  new programs                                                     predicate:programs_closed | predicate:invalid_program
@@ -384,14 +387,14 @@ Stage 5  Predicates
       verdict                predicate:bad_datum | predicate:bad_redeemer | bounds:exceeded |
                              predicate:fuel_exhausted | predicate:rejected(<code>)
 Stage 6  Commit: inputs move from objects to consumed; balances, outputs, programs, definitions, supply, units, grants,
-         intentions, single-use exports, the receipt and the request are written.
+         intentions, used imports, the receipt and the request are written.
 ```
 
 * Every predicate of a transition sees the same immutable context. There are no calls, no callbacks and no writes, so there is no reentrancy.
 * A code from a predicate is `predicate:rejected(n)`; the module's kit names it.
 * Anything thrown that is not a rejection is a host fault. It escapes the kernel and is never recorded as a refusal.
 * `fuelUsed` is the statement fuel of the predicates run, on refusal too. Chronolog meters the fact's own fuel.
-* **Certified exports** are not admitted on a page log yet: the reducer supplies no policy or verifier, so an export reference is refused (`export:invalid_ref`). With both, 3b admits it through `verifyCertifiedExport`, and 5b requires its coverage to be a final cut of an `authored-order` domain.
+* **Imports** are objects of other ledgers, believed on the word of the committee the binding's config names for each ([Spec 06 §1.4](06-COMPOSITION-AND-MINIMAL-CORE.md)). An import authorizes nothing by itself: predicates give it meaning.
 
 ---
 
@@ -492,7 +495,7 @@ interface MigrationDirective {
   toGenesisHash: Bytes32;                     // Must match fork origin committing cutoffFrontier & the carried state below
   carriedState: {
     tablesRoot: Bytes32;                      // Ledger tables root at cutoffFrontier (§1.3): live objects including open
-                                              // escrows & capabilities, consumed markers, consumed exports, definitions, supply
+                                              // escrows & capabilities, consumed markers, used imports, definitions, supply
   };
   effectiveAtAuthorityCutMs: U64;
   authoritySignatures: Array<{ principalId: Bytes32; mldsa65Sig: Bytes }>;
@@ -501,7 +504,7 @@ interface MigrationDirective {
 
 **Continuity Invariant:** A `RedemptionAuthority` accepts `MigrationDirective` ONLY if:
 1. `toGenesisHash` initializes `toDomainId`'s genesis ledger topic state with `carriedState.tablesRoot`, equal to `cutoffFrontier`'s `domainStateRoot`, and with the parent topic state's effect intentions not yet released at `cutoffFrontier` (the topic JSON, §1.3; no separate digest is defined);
-2. No redemption, `exportId` or `(objectId, version)` already in the `consumed-exports` or `consumed` table under `carriedState.tablesRoot` can be honored again on `toLogId`;
+2. No redemption, `importId` or `(objectId, version)` already in the `imports` or `consumed` table under `carriedState.tablesRoot` can be honored again on `toLogId`;
 3. Open escrows and unreleased effects at `cutoffFrontier` remain live and enforceable on `toLogId`;
 4. Recognition of any transition on `fromLogId` strictly after `cutoffFrontier` is permanently terminated.
 

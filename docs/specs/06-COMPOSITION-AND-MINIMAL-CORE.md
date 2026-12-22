@@ -5,7 +5,7 @@
 **Companion Specifications:** [`00-CHRONOLOG-REFACTORS.md`](00-CHRONOLOG-REFACTORS.md) · [`01-COMPUTATION-AND-EVIDENCE.md`](01-COMPUTATION-AND-EVIDENCE.md) · [`02-TEMPORAL-SEMANTICS.md`](02-TEMPORAL-SEMANTICS.md) · [`03-RESOURCES-AND-AUTHORITY.md`](03-RESOURCES-AND-AUTHORITY.md) · [`04-EXECUTABLE-TRANSITION-SEMANTICS.md`](04-EXECUTABLE-TRANSITION-SEMANTICS.md) · [`05-AUTHENTICATED-STATE-AND-WITNESSES.md`](05-AUTHENTICATED-STATE-AND-WITNESSES.md)  
 **Upstream Foundations (Chronolog 0.3.2):** `docs/SHARING.md` · `docs/FINALITY.md` and `peer-session/src/log-anchors.ts` (anchor finality) · [proofs/sequence/README.md](file:///home/werg/chronolog/proofs/sequence/README.md) · `chronolog/effects`
 
-> **Ownership ([Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)):** this document owns `ExportAudience`, `CertifiedExportCore`, `ExportCommitmentOpening`, `CertifiedExport` and `verifyCertifiedExport` (§1), the `bft-qc` evidence transcript (`CommitteeMember`, `CommitteeConfig`, `CommitSignable`, `ExecutionSignable`, `SettlementQC`, `committeeConfigHash`, `verifySettlementQC`; §2), the Minimal Core demonstration (§3), the Phase 0–7 roadmap (§4), the 11 golden conformance vectors (§5) and the repository layout (§6). The code types are in `packages/core/src/types.ts`; the verifiers in `packages/core/src/evidence.ts`.
+> **Ownership ([Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)):** this document owns `ExportAudience`, `CertifiedExportCore`, `ExportCommitmentOpening`, `CertifiedExport` and `verifyCertifiedExport` (§1.2–§1.3), `ObjectImport`, `ImportSource` and `importId` (§1.4), the `bft-qc` evidence transcript (`CommitteeMember`, `CommitteeConfig`, `CommitSignable`, `ExecutionSignable`, `SettlementQC`, `committeeConfigHash`, `verifySettlementQC`; §2), the Minimal Core demonstration (§3), the Phase 0–7 roadmap (§4), the 11 golden conformance vectors (§5) and the repository layout (§6). The code types are in `packages/core/src/types.ts`; the verifiers in `packages/core/src/evidence.ts`.
 >
 > **Imported schemas:** the domain record, `VerifierBinding` and `AnchorPolicy` from [Spec 00 §3](00-CHRONOLOG-REFACTORS.md). `InputFrontier` (`FinalCutInput`), `ExecutionFrontier` and `CertifiedFrontier` from [Spec 02](02-TEMPORAL-SEMANTICS.md); checkpoints are Chronolog's `chronolog-checkpoint/v4`. `VersionedObject`, `OwnershipGuard`, `SignedStatement`, `IntentBody`, `TransitionIntent`, the escrow module and the staged execution pipeline from [Spec 03](03-RESOURCES-AND-AUTHORITY.md). `ClaimBundle`, `VerifiedClaim`, `ClosedVerifiedClaim`, `FinalityFaultModel`, `PolicyContext`, `AvailabilityClaim` and `AcceptancePolicy` from [Spec 01](01-COMPUTATION-AND-EVIDENCE.md). `CRL`, `crl-interpreter.wasm`, `nanoda-lean4.wasm`, and `chronolog-proof-cert/v2` from [Spec 04](04-EXECUTABLE-TRANSITION-SEMANTICS.md). The ledger tables tree and its root, `LedgerWitness` and `verifyStep` from [Spec 05](05-AUTHENTICATED-STATE-AND-WITNESSES.md). `ProllyProof` (`chronolog-prolly-proof/v1`) and `verifyProllyProof` from Chronolog (`@chronolog/peer-session`); the finality certificate (`FinalityCertificate`, `verifyFinalityCertificate`) likewise (Spec 00 §3.3).
 >
@@ -15,9 +15,9 @@
 
 ## 1. Composition Across Sovereign Authorities — Narrow Certified Exports
 
-**Status.** `verifyCertifiedExport` is evidence only. The page-log reducer refuses every `certified-export` read-only reference with `export:invalid_ref`, because it gives the kernel no exports and no export policy (`packages/ledger-program/src/reducer.ts`). A bundle's coverage is a `FinalCutInput`, which carries the source domain's Chronolog finality certificate; the verifier refuses a cut whose certificate Chronolog's verifier did not accept (`env.finalCuts`, from `verifyFinalCuts`). Both input certifications must still be `bft-qc` commit QCs (`committee-quorum`), and the claim's ordering fault model is the commit QC's. Accepting an export on its finality certificate alone, without a commit QC, and admitting exports in the page-log flow, are open items.
+**Status.** One ledger acts on another through **imports** (§1.4): an object of a source ledger, proven under a state that ledger's committee signed. The page-log reducer checks them, and `examples/bridge-demo` moves an asset between two page logs and back. `CertifiedExport` (§1.2–§1.3) is the richer evidence a reader outside a log can check, with replay, validity proofs and finality certificates; `verifyCertifiedExport` is asynchronous in its inputs (`verifyFinalCuts` reads a CAS), so it cannot run in a reducer and the kernel does not use it. Open: imports whose source is proven by a finality certificate or a validity proof rather than believed from its committee, and proofs that an object is absent.
 
-### 1.1 Why narrow certified exports beat general foreign-state interpretation
+### 1.1 Why narrow, proven objects beat general foreign-state interpretation
 
 Chronolog's verified sharing ([SHARING.md](file:///home/werg/chronolog/docs/SHARING.md)) rests on four principles:
 
@@ -28,12 +28,12 @@ Chronolog's verified sharing ([SHARING.md](file:///home/werg/chronolog/docs/SHAR
 
 Letting reducers in log `B` read or interpret arbitrary state of log `A` is the wrong abstraction:
 
-| Failure mode of general foreign-state interpretation | Narrow `CertifiedExport` |
+| Failure mode of general foreign-state interpretation | One proven object |
 | :--- | :--- |
-| **Execution-engine coupling:** `B` must host `A`'s reducer runtime, fuel rules and schema versions. | `B` verifies a fixed-format export, a Chronolog prolly proof of one entry under the source's tables root, and a `ClaimBundle`. No foreign reducer runs. |
+| **Execution-engine coupling:** `B` must host `A`'s reducer runtime, fuel rules and schema versions. | `B` checks signatures over a state and a Chronolog prolly proof of one entry under its tables root. No foreign reducer runs. |
 | **Witness and disclosure bloat:** a foreign query can disclose whole histories. | One self-contained statement with an inclusion proof for one table entry. |
-| **Prefix-stability violation:** ambient foreign observations change after the consumer settles. | Exports enter only as explicit input bytes of a fact. |
-| **Blurred authority:** implicit reads hide whose governance and recovery rules the consumer trusted. | Every export passes an explicit destination `AcceptancePolicy` (§1.4). |
+| **Prefix-stability violation:** ambient foreign observations change after the consumer settles. | Foreign objects enter only as explicit input bytes of a fact. |
+| **Blurred authority:** implicit reads hide whose governance and recovery rules the consumer trusted. | The destination's signed config names each source and the committee it believes (§1.4); evidence outside a log passes an explicit `AcceptancePolicy` (§1.3). |
 
 Representative claim types (`CertifiedExportCore.claimType`): `escrow-funded`, `escrow-released`, `escrow-refunded`, `resource-locked`, `transition-accepted`, or a namespaced custom string.
 
@@ -112,16 +112,29 @@ A `HostFaultError` is rethrown. A `TypeError` or `RangeError` from malformed inp
 
 Exports open only `objects` entries; effects are intentions released by `chronolog/effects` (Spec 00 §3.2), which is the ledger's outbox.
 
-### 1.4 Consumed-export markers and the two verification environments
+### 1.4 Imports: acting on an object of another ledger
 
-The kernel (`executeTransition`, `packages/ledger-program/src/kernel.ts`) admits a `certified-export` read-only reference only when its context supplies the export (`exports`), a `ClosedAcceptancePolicy` (`exportPolicy`) and an `exportVerifier` (a closed `ExportEnvironment` without the target, so its `finalCuts` are verified beforehand); otherwise `export:invalid_ref`. It runs `verifyCertifiedExport` with the ledger's own log and domain as target and the fact's effective time as `committedTimeMs`, and refuses with the verifier's code. For a `singleUse` export it refuses one already in the `consumedExports` table (`export:already_consumed`) or referenced twice in one transaction (`export:duplicate_in_tx`), and on commit inserts `exportId → {consumedTxId, consumedAtMs, sourceLogId, sourceDomainId}` (`ExportMarker`, tree key `consumed-exports/<hex exportId>`, `consumedAtMs` = the consuming fact's `authorTime`). Multi-use exports record nothing. The page-log reducer supplies none of the three, so on a page log every export reference is refused.
+```ts
+interface ObjectImport {                    // carried by the fact, in the payload's `imports`
+  attestation: ExecutionSignable            // the state the source's committee signed: log, domain, cut, tables root (§2)
+  certificate: SettlementQC                 // `execution` kind, more than two thirds of the committee's weight
+  object: VersionedObject                   // the object, whole
+  proof: { rootHeader; entry }              // Chronolog's prolly inclusion proof of `objects/<hex objectId>` under that root
+}
+interface ImportSource { logId: Bytes32; domainId: string; committee: CommitteeConfig }
+```
 
-| Property | Closed admission (`closedEnvironment: true`) | Local verification |
-| :--- | :--- | :--- |
-| **Where it runs** | In the kernel, for a transition carrying export references. | On a device or in an offline verifier. |
-| **Inputs** | The export and its `ClaimBundle`, the pinned policy and `exportVerifier` pins, and a `ClosedPolicyContext` whose `committedTimeMs` is the transition's effective time (its fact's `authorTime`). | A `LocalPolicyContext` (`expectedSubject`, `trustAnchors`, `verifierClockMs`, optional `activeReadBarrier`) and optional `LocalObservations` (availability, freshness, local halt). |
-| **Forbidden** | Local clocks, network queries, cache presence, dispatch state, unpinned registries. | Persisting a local snapshot as a verified handle, or feeding local observations back into closed execution. |
-| **Replay** | The same bytes give the same outcome on every replica. | Re-evaluates as clocks, availability or anchors change. |
+* **Sources.** The ledger binding's signed config lists them (`LedgerProgramConfig.sources`), so adding one, or changing its committee, is a Chronolog authority act. A source is another log or another domain; a config that names one twice, names the ledger itself, or has a committee that cannot decide is invalid.
+* **Identity.** `importId = SHA-256("chronolog-ledger/import/v1" ‖ logId ‖ len ‖ domainId ‖ CBOR([objectId, version]))`: one version of one object, whichever cut, signatures or path prove it. An intent names it in `readOnlyRefs` as `{kind: 'import', importId}`, so signers agree to the object and not to who carries the proof.
+* **Check** (`checkImport`, Spec 03 stage 3b), synchronous in the reducer: the source is one of the config's (`import:unknown_source`), the certificate verifies for its committee (`qc:*`), and the object is an entry of the attested root (`import:not_in_state`).
+* **Once.** An import is used up by the transition that names it: the `imports` table records `importId → {txId, atMs, sourceLogId, sourceDomainId}` and a second use is `import:already_used`. Something to be read many times is a signed statement instead.
+* **What a predicate sees** (`ctxImports`, Spec 04 §2.4): the object as it sees any other, its source, and the cut of the source's log it was attested at.
+
+**Trust.** The destination believes the source's committee, whose members sign only what they folded themselves (`finalState`), and the source log's authority, including its genesis and any later rebind. It replays nothing: members with more than two thirds of the weight can sign a false state, and the destination will act on it. The attestation carries the source binding's program hash for a reader, but a config does not pin it, because two ledgers that name each other could then never both be bound. A source that wants to be relied on seals its binding.
+
+**The committee's part** is `packages/runtime/src/attest.ts`: `finalState` derives the attestation from a member's own final fold, `signAttestation` signs it, `certifyState` collects signatures; `proveObject` opens the state. Members need no protocol among themselves: at one final cut they derive the same bytes. Their signatures and proofs may travel by any path.
+
+**The bridge** (`Bridge`, `packages/kit/src/bridge.ts`) is a module over this and nothing more. At home an asset goes into a reserve together with a permanent message object saying how much and to whom; away, importing the message mints a wrapped asset (`predicate-controlled` supply, Spec 03 §1.2) for exactly that person; burning it leaves a message that pays out of the reserve at home. The guard judges each message when it is made: at home the reserve grew by its amount in the same transition, away that amount was burned. So what circulates away, and messages under way, never exceed the reserve, as long as both committees are honest. Lean does not model the module yet.
 
 ### 1.5 Taxonomy of cross-authority trust relationships
 
@@ -129,7 +142,7 @@ Shared codecs do not collapse distinct trust architectures. Every integration st
 
 | Relationship | Ultimate settlement authority | Boundaries | Data availability | Economic recognition |
 | :--- | :--- | :--- | :--- | :--- |
-| **Sovereign Peer** | The peer's own governance and declared finality. | All four independent of the consumer. | Consumer needs the export bytes and verified execution evidence; history retention is the source's. | Through the destination `AcceptancePolicy`; single-use rights need destination consumed markers. |
+| **Sovereign Peer** | The peer's own governance and declared finality. | All four independent of the consumer. | Consumer needs the export bytes and verified execution evidence; history retention is the source's. | The destination names the peer as a source; an import is used once (§1.4). |
 | **Rollup** *(Phase 7)* | Parent-enforced validity, ordering and settlement. | Child constrained by the parent's verifier; the parent enforces exit. | Complete child batch data on the parent. | A checkpoint on a parent is only an anchor; rollup status needs parent-enforced validity and unilateral exit. |
 | **Validium** *(Phase 7)* | Parent-enforced validity plus external DA. | Parent enforces validity proofs; DA and disclosure stay off-parent. | External DA committee or local possession. | Carries the DA dependency in `AvailabilityClaim` (`externally-retained`). |
 | **Private Side Log** | The side log's encrypted authority and key-group model. | Confidentiality boundary (encrypted key-group domains). | Group members retain private history. | Interacts with public domains through selective-disclosure exports. |
@@ -411,7 +424,7 @@ No offline bundle size is claimed before Phase 3–4 measurement. Benchmarks sep
 | **Ordered resource kernel, and escrow as a module** | **Phase 1** | — |
 | **Policy Lean proofs, `ClaimBundle`/`VerifiedClaim`/`AcceptancePolicy`, effects through `chronolog/effects`, Chronolog checkpoints, mixed-evidence UI** | **Phase 2** | ask 3 |
 | **`crl-interpreter.wasm` called from the economic reducer, extended `nanoda-lean4.wasm` (`chronolog-proof-cert/v2`), stateless `LedgerWitness` (`verifyStep`)** | **Phase 3** | `CR-6`, `CR-8`; ask 4 |
-| **Fixed committee anchor policy (`n = 4, 7, 13`), `bft-qc` offline evidence with the `[4,1,1,1]` vector, Carol offline verification (Options A and B), exports in the page-log flow** | **Phase 4** | — |
+| **Fixed committee anchor policy (`n = 4, 7, 13`), `bft-qc` offline evidence with the `[4,1,1,1]` vector, Carol offline verification (Options A and B), imports between ledgers** | **Phase 4** | — |
 | **Substantive proof-backend qualification and benchmarks** | **Phase 5** | `CR-8` |
 | **Domains on the `settled-sequence` lane (`bft-qc`, `sequencer` verifiers)** | After upstream ships the lane | ask 1 |
 | **Stake-weighted economic consensus, fee markets, slashing** | **Phase 6** | — |
@@ -424,7 +437,7 @@ No offline bundle size is claimed before Phase 3–4 measurement. Benchmarks sep
 * Phase 1: the kernel (`executeTransition`, Spec 03), which knows no module, on a page log through `LedgerSession`; escrow as a module of `@chronolog-ledger/kit`.
 * Phase 2: `ClaimBundle` / `AcceptancePolicy` evaluation (`evidence.ts`); effects through `chronolog/effects` in the same fact; Chronolog checkpoint export and install (`installLedgerCheckpoint`). No mixed-evidence UI.
 * Phase 3: `crates/crl-interpreter` and its wasm build, called through `chronolog:wasm` by every binding (`predicates: 'wasm'`); three-way transition parity Lean / reference / wasm on the vectors (`conformance/transition-parity.test.ts`); `LedgerWitness` and `verifyStep` (`packages/runtime/src/witness.ts`, `conformance/witness.test.ts`). No `nanoda` checker and no fuzz campaign.
-* Phase 4: a fixed committee anchor policy with `n = 4` and offline QC evidence with `[4, 1, 1, 1]` (`examples/committee-demo`); `verifyCertifiedExport` as evidence only, over Chronolog finality certificates (`verifyFinalCuts`, `conformance/finality-certificate.test.ts`); consumed-export markers in the kernel.
+* Phase 4: a fixed committee anchor policy with `n = 4` and offline QC evidence with `[4, 1, 1, 1]` (`examples/committee-demo`); `verifyCertifiedExport` as evidence only, over Chronolog finality certificates (`verifyFinalCuts`, `conformance/finality-certificate.test.ts`); imports in the page-log flow and the `bridge` module (`examples/bridge-demo`). Committees of 7 and 13 are not exercised.
 * Phase 5: `LedgerProofBackendRegistry` with a test-only backend (`conformance/phase5-proof.test.ts`).
 * TLA+: `formal/tla/MixedDomainIsolation.tla` (escrow facts pin an authority cut: `CutPinnedAuthoritySafety`, `DocumentBinding`, `CollabRewindZeroImpactOnResources`) and `formal/tla/AnchorConsumption.tla` (weighted-anchor consumption).
 
@@ -436,7 +449,7 @@ No offline bundle size is claimed before Phase 3–4 measurement. Benchmarks sep
 | **Phase 1 — Restricted Ordered Resource Prototype** | Resource kernel on an authored-order page-log domain; fungible amounts and unique units; capabilities with limits, delegation and revocation; signed statements; output allocation; the escrow module; the conservation checker; a refused transition leaves the state unchanged. | — | `FM-1` *(restricted)*, `FM-2a`, `FM-3` *(restricted)*, `FM-4` | Zero-`sorry` Lean proofs for restricted `FM-1`/`FM-2a`/`FM-3`/`FM-4`; full and witness-based (`verifyStep`) execution parity; host faults raise `HostFaultError`, never a rejection code. |
 | **Phase 2 — Mixed Domains & Policy Integration** | `collab` and `ledger` as authored-order domains of one page log; the economic reducer as a pinned QuickJS module (`packages/ledger-program`); `ClaimBundle`/`VerifiedClaim`/`AcceptancePolicy` + policy Lean proofs; a mixed-evidence UI; effects through `chronolog/effects`; Chronolog checkpoint restore; the further modules of the kit. | ask 3 | `FM-1`/`FM-3` *(general)*, `FM-5`, `FM-6`, policy theorems | Late offline edits leave the escrow unchanged (`examples/escrow-demo`), checkpoint install from an owner-signed claim, and `MixedDomainIsolation.tla` green; `tendriller` suite green. |
 | **Phase 3 — Portable WASM, Extended `nanoda` & Stateless Witnesses** | Float-free `#![no_std]` Rust `crates/crl-interpreter/` (`crl-interpreter.wasm`) called by the economic reducer through `chronolog:wasm`; `LedgerWitness` (the CAS nodes a transition reads; `verifyStep` seeds a memory CAS, re-runs the kernel from the pre-root and compares the post-root; a missing node is `WITNESS_INCOMPLETE`; Spec 05); `chronolog-proof-cert/v2` checked by extended `nanoda-lean4.wasm`; static WASM CI on Node 24, Chromium and `workerd`. | `CR-6`, `CR-8`; ask 4 | `FM-7` | Bit-identical execution and proof checking across Node 24, Chromium and `workerd`; `FM-7` three-way parity (Lean 4, TS reference, `crl-interpreter.wasm`) on ≥100k fuzz cases; measured witness distributions (min/p50/p95/max) on the 100k-object / 10k-principal workload. |
-| **Phase 4 — Fixed Committee & Minimal Core Demo** | Fixed ML-DSA-65 committee anchor policy (`n = 4, 7, 13`) for `ledger`; `bft-qc` evidence (`SettlementQC`, execution QC) checked offline, with the `[4, 1, 1, 1]` vector; `CertifiedExport` admitted in the page-log flow with consumed markers; the escrow and committee demos and Carol's offline verifier (Options A and B). | — | `FM-2b`, `FM-8` *(all 8 complete)* | `[4, 1, 1, 1]` green for `verifySettlementQC` and for `decideDomain`; fault-injection and equivocation tests green; wire, CPU and storage benchmarks over 10k final-cut advances recorded; Carol verifies offline on Node, Chromium and `workerd` (Options A and B, rejecting `GV-18`); `pnpm test` green here and the `chronolog` and `tendriller` suites green. |
+| **Phase 4 — Fixed Committee & Minimal Core Demo** | Fixed ML-DSA-65 committee anchor policy (`n = 4, 7, 13`) for `ledger`; `bft-qc` evidence (`SettlementQC`, execution QC) checked offline, with the `[4, 1, 1, 1]` vector; imports of attested objects in the page-log flow, each used once; the escrow and committee demos and Carol's offline verifier (Options A and B). | — | `FM-2b`, `FM-8` *(all 8 complete)* | `[4, 1, 1, 1]` green for `verifySettlementQC` and for `decideDomain`; fault-injection and equivocation tests green; wire, CPU and storage benchmarks over 10k final-cut advances recorded; Carol verifies offline on Node, Chromium and `workerd` (Options A and B, rejecting `GV-18`); `pnpm test` green here and the `chronolog` and `tendriller` suites green. |
 | **Phase 5 — PQ Proof Experiments (`CR-8`)** | Register a real backend for one bounded `CRL` resource transition; benchmark prover/verifier latency, receipt bytes and memory on Node, Chromium and `workerd` against the `proofs/sequence/` baseline (~224 KB, 90–302 ms); evaluate Plonky3 / WHIR and periodic quorum compression. | `CR-8` | Circuit soundness spec | Practical verifier latency and memory on all 3 runtimes **and** an independently reviewed QROM + BHT security argument for one fixed parameter set before value movement. |
 | **Phase 6 — Economic Consensus** | Stake-weighted validator sets (weighted anchors), fee policies, objective slashing accounting, weak-subjectivity light-client model, governed validator changes (a rotated domain record, Spec 00 §3.1). | ask 1 | Validator-change and weak-subjectivity TLA+ | Independent economic and security audit and formal safety/liveness review of validator changes, fee separation and weak-subjectivity bounds. |
 | **Phase 7 — Mesh, Shared Sequencer & Rollups (Path C)** | Cross-domain value movement protocols, parent-enforced rollup transition verification, public batch DA obligations, unilateral exit/redemption enforcement, optional validium profiles. | — | Cross-domain conservation and exit proofs | Formally stated availability, validity/dispute and unilateral exit obligations verified end to end without trusted bridge operators. |
@@ -452,7 +465,7 @@ No offline bundle size is claimed before Phase 3–4 measurement. Benchmarks sep
 | **`FM-5`** | **Prefix stability & mixed-domain non-interference** | TLA+ + Lean 4 | Ph 2 | *(Single-domain final-cut stability in Phase 1.)* | `collab` edits never alter `ledger` (`MixedDomainIsolation.tla`; `transition_stays_home` in Lean). Effect release reads only final state. |
 | **`FM-6`** | **Checkpoint continuation equivalence** | Lean 4 | Ph 2 | — | Installing a verified Chronolog checkpoint at final cut `T` and folding the tail gives the same ledger state as replay from genesis, classified `checkpoint-trusted` / `continuation-complete`. |
 | **`FM-7`** | **3-way execution equivalence** | Lean 4 + differential CI | Ph 3 | *(Lean 4 ↔ TS parity on the golden vectors in Phase 0.)* | `crates/crl-interpreter` (`crl-interpreter.wasm` on Node 24, Chromium, `workerd`) and `@chronolog-ledger/crl-ref` match Lean 4 `CRL.evalProgram` and exact cumulative cost on all golden vectors + ≥100k fuzz cases; extended `nanoda-lean4.wasm` verifies pinned semantics, the extracted AST and policy-supplied propositions. |
-| **`FM-8`** | **Fork non-redemption & migration continuity** | Lean 4 | Ph 4 *(core theorem in Ph 2)* | — | An unrestricted fork (`branchId ≠ parentId`) never satisfies a parent `RedemptionAuthority` policy without a verified migration directive (Spec 03 §4.3) that carries consumed objects, consumed exports and open escrows. |
+| **`FM-8`** | **Fork non-redemption & migration continuity** | Lean 4 | Ph 4 *(core theorem in Ph 2)* | — | An unrestricted fork (`branchId ≠ parentId`) never satisfies a parent `RedemptionAuthority` policy without a verified migration directive (Spec 03 §4.3) that carries consumed objects, used imports and open escrows. |
 
 ### 4.4 Explicit non-goals (deferred to `docs/candidates/`)
 
@@ -504,7 +517,7 @@ The same suite checks SHA-256 against Node's `crypto`, refuses float and non-can
 `chronolog-ledger` is a separate repository pinned to a Chronolog release from npm (Spec 00):
 
 * **Upstream (`/home/werg/chronolog`):** page logs and authored order, anchor finality (`AnchorBook`, `decideDomain`, `SettlementPolicy`), canonical CBOR, ML-DSA-65, checkpoints, `chronolog/effects`, `chronolog:wasm`, the zk sequence verifier (Spec 00 §4), plus the asks of Spec 00 §5.
-* **Downstream (`/home/werg/chronolog-ledger`):** the interpreter's registration; the resource and capability model; the kit's modules; the ledger CBOR profile and preimages; `CRL` and `crates/crl-interpreter`; the economic reducer program; the conservation checker; `CertifiedExport`; `ClaimBundle`/`AcceptancePolicy`; `bft-qc` evidence checks; the proof-verifier registry; Lean 4 / TLA+ models (`FM-1`–`FM-8`); the golden vector harness; the demos.
+* **Downstream (`/home/werg/chronolog-ledger`):** the interpreter's registration; the resource and capability model; the kit's modules; the ledger CBOR profile and preimages; `CRL` and `crates/crl-interpreter`; the economic reducer program; the conservation checker; imports between ledgers; `CertifiedExport`; `ClaimBundle`/`AcceptancePolicy`; `bft-qc` evidence checks; the proof-verifier registry; Lean 4 / TLA+ models (`FM-1`–`FM-8`); the golden vector harness; the demos.
 
 ### 6.2 Directory layout
 
@@ -535,17 +548,18 @@ The same suite checks SHA-256 against Node's `crypto`, refuses float and non-can
 ├── packages/
 │   ├── core/                           # Ledger CBOR, preimages, domain declarations and anchor
 │   │                                   # finality adapters, types, ClaimBundle/AcceptancePolicy, verifyCertifiedExport,
-│   │                                   # verifySettlementQC, final-cut.ts (finalCutOf, verifyFinalCuts),
+│   │                                   # verifySettlementQC, imports.ts, final-cut.ts (finalCutOf, verifyFinalCuts),
 │   ├── crl-ref/                        # CRL AST and reference evaluator (ast.ts, eval.ts)
 │   ├── ledger-program/                 # The pinned reducer: kernel, capabilities, conservation, state (tables tree),
 │   │                                   # view (what predicates see), node-tables.ts (Node's prolly backing), bundle
 │   ├── kit/                            # Modules and the language to write them: dsl, intent, escrow; testing helpers
-│   └── runtime/                        # LedgerSession on a page log, the wasm interpreter host, witnesses,
+│   └── runtime/                        # LedgerSession on a page log, the wasm interpreter host, attest.ts, witnesses,
 │                                       # the proof-backend registry
 ├── conformance/                        # Golden vectors, transition parity, capabilities, the Chronolog
 │                                       # package, native parity, prolly parity, finality certificates, WASM parity, CRL arena,
 │                                       # witnesses, Phase 5 proofs
 └── examples/
     ├── escrow-demo/                    # The purchase escrow on a hostless page log
-    └── committee-demo/                 # Committee anchors and Carol's offline QC check
+    ├── committee-demo/                 # Committee anchors and Carol's offline QC check
+    └── bridge-demo/                    # An asset on another ledger's page log and back
 ```

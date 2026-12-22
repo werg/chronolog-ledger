@@ -52,11 +52,11 @@ All twelve tables live in one order-keyed prolly tree, domain `chronolog-ledger/
 | `grants` | the capability's `objectId` | `GrantRecord` (`encodeGrantRecord`) |
 | `programs` | the program digest (`programRef`) | the program's canonical bytes, as `bstr` |
 | `intentions` | the Chronolog effect id | `{ id, topic, payload }`; the payload holds only text, lists and maps of text |
-| `consumed-exports` | `exportId` | `{ consumedTxId, consumedAtMs, sourceLogId, sourceDomainId }`; `consumedAtMs` is the consuming fact's authorTime |
+| `imports` | `importId` | `{ txId, atMs, sourceLogId, sourceDomainId }`; `atMs` is the using fact's authorTime |
 | `requests` | `requestKey(body)` | `{ txId, outcomeDigest }` |
 | `receipts` | `txId` | `{ txId, outcomeDigest }` |
 
-Every accepted transition writes a receipt, and one with a `commandId` a request too; `outcomeDigest = SHA-256(encodeLedgerCbor(['accepted', txId]))`. Lean's `tableEntries` models every table except `consumed-exports`: no Lean transition redeems a certified export, so that table would always be empty. A read of the empty tree (`EMPTY_TABLES_ROOT`) touches no CAS node, so a replica can query a freshly bound genesis read-only; the empty tree is created when the first writes commit (`TablesView`, `state.ts`).
+Every accepted transition writes a receipt, and one with a `commandId` a request too; `outcomeDigest = SHA-256(encodeLedgerCbor(['accepted', txId]))`. Lean's `tableEntries` models every table. A read of the empty tree (`EMPTY_TABLES_ROOT`) touches no CAS node, so a replica can query a freshly bound genesis read-only; the empty tree is created when the first writes commit (`TablesView`, `state.ts`).
 
 **Two backings, one root.** In the QuickJS reducer the backing is the `chronolog:prolly` builtin, which takes and returns strings and stores `utf8(key) → utf8(value)`. In Node (kernel, witness, tests) it is `prollyTablesBackend` (`node-tables.ts`) over a CAS, calling the package's `createEmptyProllyTreeSync`, `getProllyEntrySync`, `mutateProllyTreeSync` and `rangeProllyEntriesSync`; a node the CAS lacks throws `MissingTableNode`. `conformance/prolly-parity.test.ts` checks that both give the same roots, for synthetic entries and root for root along an escrow. Chronolog charges fuel per CAS node a call reads or writes, against the ledger domain's 5,000,000 per fact; the same test pins what an escrow costs.
 
