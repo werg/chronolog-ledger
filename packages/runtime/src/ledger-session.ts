@@ -312,7 +312,10 @@ export class LedgerSession {
     this.requireRegistered()
     const part = { topic: 'ledger', command: 'transition', input: transitionPayload(transition) }
     const write = { commandId: options.commandId, ...(options.authorTimeMs !== undefined ? { authorTimeMs: options.authorTimeMs } : {}) }
-    const after = await this.host.preview(part, write) as LedgerStateJson | null | undefined
+    // One fact holds the transition and a release of every effect it writes, so these must be known first: that
+    // is all the simulation is for. The fold judges the fact either way. Only the predicate of a consumed
+    // object writes effects; what decides a grant, a revocation, a withdrawal or a supply cannot.
+    const after = transition.intent.body.consumedInputs.length ? await this.host.preview(part, write) as LedgerStateJson | null | undefined : null
     const written = after ? await this.intentionsOf(transition, after, options.commandId) : []
     const factId = await this.host.write([part, ...written.map(e => ({ topic: 'effects', command: 'release', input: { command: 'release', arguments: {
       effectId: e.id, payloadDigest: effectPayloadDigest(e.payload as never), destination: options.destination ?? 'payouts' } } }))], write)

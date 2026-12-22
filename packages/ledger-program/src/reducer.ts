@@ -85,9 +85,9 @@ export interface LedgerReducerHost {
 }
 
 const ROLE = /^[a-z][a-z0-9_.-]{0,63}$/
-const HEX = /^(?:[0-9a-f]{2})*$/
-const isHex = (v: unknown, bytes?: number): v is string =>
-  typeof v === 'string' && HEX.test(v) && (bytes === undefined || v.length === bytes * 2)
+const NOT_HEX = /[^0-9a-f]/
+export const isHex = (v: unknown, bytes?: number): v is string =>
+  typeof v === 'string' && v.length % 2 === 0 && (bytes === undefined || v.length === bytes * 2) && !NOT_HEX.test(v)
 const decimal = (v: unknown): bigint => {
   if (typeof v !== 'string' || !/^(?:0|[1-9][0-9]{0,19})$/.test(v)) throw new TypeError('config:decimal')
   return BigInt(v)

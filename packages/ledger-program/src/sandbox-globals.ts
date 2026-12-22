@@ -2,7 +2,7 @@
 // any other module of the bundle (first import of `entry.ts`). Pure and deterministic.
 const g = globalThis as Record<string, unknown>
 
-class Utf8Encoder {
+export class Utf8Encoder {
   readonly encoding = 'utf-8'
   encode(s = ''): Uint8Array {
     const out: number[] = []
@@ -19,12 +19,17 @@ class Utf8Encoder {
 }
 
 /** Strict UTF-8 decoding (`fatal: true` semantics): malformed input throws TypeError. */
-class Utf8Decoder {
+export class Utf8Decoder {
   readonly encoding = 'utf-8'
   constructor(_label = 'utf-8', private readonly options: { fatal?: boolean } = {}) {}
   decode(input: Uint8Array = new Uint8Array()): string {
     const b = input instanceof Uint8Array ? input : new Uint8Array(input as ArrayBufferLike)
     let s = ''
+    // Hex, names and keys are ASCII: one call for many characters
+    if (b.every(x => x < 0x80)) {
+      for (let i = 0; i < b.length; i += 4096) s += String.fromCharCode.apply(null, b.subarray(i, i + 4096) as unknown as number[])
+      return s
+    }
     const bad = () => { if (this.options.fatal) throw new TypeError('invalid utf-8'); return 0xfffd }
     for (let i = 0; i < b.length;) {
       const x = b[i]!

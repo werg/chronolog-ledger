@@ -123,9 +123,13 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
         }),
       }
     }
-    /** Author what the scenario accepts on a page log and simulate what it refuses. Returns how many of each. */
+    /**
+     * Author what the scenario accepts on a page log and simulate what it refuses. Returns how many of each.
+     * `submit` simulates a transition first only when it consumes an object, to release the effects that
+     * writes. Every other accepted transition is simulated here too, which must find none.
+     */
     async function onPageLog(s: Scenario) {
-      const clock = { t: 100 }, owner = createLogIdentity(), ran = { accepted: 0, refused: 0 }
+      const clock = { t: 100 }, owner = createLogIdentity(), ran = { accepted: 0, refused: 0, unsimulated: [] as string[] }
       const { genesis, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t, finality: { signers: { roles: ['owner'] }, slackMs: 1000, intervalMs: 0 } })
       const ledger = await openLedger({ genesis, identity: owner, now: () => clock.t, content: { program, interpreter: binary } })
       await ledger.session.ingestPeerFacts('authority', facts)
@@ -144,6 +148,15 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
         }
         clock.t = authorTimeMs
         if (code === 'accepted') {
+          const { body } = decodeTransitionIntent(step.intent)
+          if (!body.consumedInputs.length) {
+            const { outcomes, topicStates } = await ledger.session.simulateCommand({ domain: ledger.domain, commandId: 'step-' + i, authorTimeMs,
+              parts: [{ topic: 'ledger', command: 'transition', input: stepPayload(step) }] } as never)
+            expect(outcomes[0]!.status, at).toBe('accepted')
+            const effects = (s: LedgerStateJson) => [...ledger.tables(s).intentions.keys()].sort()
+            expect(effects(topicStates.ledger as unknown as LedgerStateJson), at).toEqual(effects(await ledger.read()))
+            ran.unsimulated.push(...new Set(body.redeemersByTarget.map(r => r.target.kind)))
+          }
           const r = await ledger.submit({ intent: decodeTransitionIntent(step.intent), keys: step.keys, statements: step.statements.map(x => decodeSignedStatement(x)),
             imports: step.imports.map(x => decodeLedgerImport(x.bytes)) },
             { commandId: 'step-' + i, authorTimeMs })
@@ -170,7 +183,17 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
       const ran = await onPageLog(s)
       expect(ran.accepted + ran.refused).toBe(s.steps.filter(x => x.onLog).length)
       if (name !== 'syntax, bytes') expect(ran.accepted).toBeGreaterThan(0)
+      ran.unsimulated.forEach(kind => unsimulated.add(kind))
     }, 240_000)
+    const unsimulated = new Set<string>()
+    it.each([0, 1, 2, 3])('generated %i', async seed => {
+      const s = generated(seed, STEPS), ran = await onPageLog(s)
+      expect(ran.accepted + ran.refused).toBe(s.steps.filter(x => x.onLog).length)
+      ran.unsimulated.forEach(kind => unsimulated.add(kind))
+    }, 240_000)
+    it('ran predicates of every other kind in transitions that consume nothing', () => {
+      expect([...unsimulated].sort()).toEqual(['grant', 'output', 'resourceDelta', 'revocation', 'withdrawal'])
+    })
   })
 
   it('measures what the escrow predicates cost a page-log fact in wasm', async () => {
