@@ -12,10 +12,14 @@ export const voterGroup = (keys: readonly string[]): AuthorityAssertion[] => {
 export const votersNeeded = (n: number): number => Math.floor(2 * n / 3) + 1
 
 /**
- * What only the voters may do together: the rules and the committee (`govern`), the programs (`bind`),
- * and who belongs to the log (`admit`). Whoever could put a member out alone could stop that member's payments.
+ * What only the voters may do together (Spec 10 §2 goes through all that an owner holds):
+ * - `govern`: the rules, the committee, the voters; `bind`: the programs; `seal`: freezing any of these for good;
+ * - `admit`: letting keys in and out of the log and its groups;
+ * - `write`: giving or taking the right to pay. Grants are judged by what the role holds, not by `admit`;
+ * - `moderate`: banning a member, and withdrawing a payment that is not final.
+ * Whoever held one of the last three alone could stop a member's payments.
  */
-export const GATED = ['admit', 'bind', 'govern'] as const
+export const GATED = ['admit', 'bind', 'govern', 'moderate', 'seal', 'write'] as const
 
 /**
  * The act that hands a log to its voters; nothing where it has none, or they govern it already. A person

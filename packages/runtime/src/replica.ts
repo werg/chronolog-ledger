@@ -41,7 +41,7 @@ export interface LedgerLogOptions {
   /**
    * Devices (public keys, hex) that govern the log together once the ledger is bound (`bind`): from
    * then on more than two thirds of them, counted by person, must agree to another committee, another
-   * program, other rules, more or fewer voters, and to who enters or leaves the log (`GATED`). The
+   * program, other rules, more or fewer voters, and to who enters the log, writes or leaves (`GATED`). The
    * owner alone can do none of it. Default: the owner governs. They act by `propose` and `endorse`.
    */
   readonly voters?: readonly string[]

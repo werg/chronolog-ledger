@@ -34,9 +34,28 @@ No protocol does better than a third when messages may be late for any length of
 
 - another committee, other rules, more or fewer voters (`govern`);
 - another program (`bind`);
-- who enters the log and who is put out (`admit`). Whoever could put a member out alone could stop that member's payments.
+- who enters the log and who is put out (`admit`), and who may write (`write`);
+- banning a member, or withdrawing a payment that is not final (`moderate`);
+- freezing any of this for good (`seal`).
+
+Whoever held the right to put out, silence or ban a member alone could stop that member's payments.
 
 One voter proposes, the others endorse, and the one who completes the number puts it into force (`LedgerSession.propose`, `endorse`). `changeVoters` gives the acts for a new set of voters, so that voters, number and committee change together. Several devices of one account count once. The voters are named as device keys, so a host that attests a device of its own for somebody's account adds no voter.
+
+`voters.test.ts` tries each of these as the owner. What is left to the owner alone, and why it stops no payment:
+
+| Left | Why |
+| :-- | :-- |
+| `read`: roles that only read, or also deliver keys | Who writes keeps `read` through the role that writes. It cannot be gated, since every member needs it for its own name and keys |
+| `courier`: starting a key epoch | Only private domains have keys, and the ledger's is not one. A private ledger must first answer how one courier is kept from starting a key and giving it to nobody |
+| `anchor`: signing finality | Counts only where a domain names owners as its signers. The ledger and the authority name the members |
+| `decide`: vouching for an execution | Lets a replica skip a computation. Replicas of the ledger run every payment themselves |
+| Withdrawing an invitation the voters gave | Chronolog judges it without the quorum (Spec 00 §5.1, ask 12). It keeps newcomers out until the voters give another one, and touches no member |
+| Its own account and key | It pays like anybody else, and the voters cannot remove the creator's key |
+
+- *A newcomer* joins by an invitation the voters agreed to, and pays (tested). Nobody has to agree again.
+- *A flood* is not met by banning, which now takes the voters. A host limits what it takes in per key, and members share out the room by person (section 3).
+- *A withdrawal* must not stop a payment at all, whoever signs it (spec 09, section 3). Until Chronolog refuses it (ask 12), the voters together could withdraw one that is not final.
 
 Limits of what is built:
 
@@ -77,6 +96,7 @@ Whether a batch is valid follows from the batch and the chain alone. What else a
 
 **No excuses**
 
+- *A withdrawal* is none (spec 09, section 3).
 - *The date.* A batch dated before a demanded entry is invalid. An honest member lists nothing its own clock says is not due. Running out is judged by batch *h*, so a proposer that dates *h* + 1 late cannot drop an entry. It can make it run out, but only within the time a batch may be ahead of the members' clocks (2 s), and the entry then stands in the batch as run out at that time.
 - *A full batch.* A list is limited three ways, for the whole log together: in entries, in bytes, and in steps of work, counted by the most each entry may spend. What is demanded is at most three times each limit (`demanded_fit`, for any of the three), and a batch has room for three lists by every measure. Otherwise large or expensive entries could demand a batch that nobody may make, and the ledger would stand still. One entry fits on a list by itself, or it is no entry. Today a batch holds 4,096 entries, so a list can hold 1,024.
 - *A flood.* A list holds each person's oldest entry before anybody's second. Let *k* be how many entries of the largest size fit on a list. With no more people than *k* everybody's oldest is on every honest list. With more, turns go round: the accounts of the log in a fixed order, starting at place *h*·*k*. Every member knows that order from the chain, and nobody can choose it. With *n* accounts everybody has a sure place at least once in *n*/*k* heights, rounded up. An open network cannot promise that, since one person there can be a thousand. A ledger open to the public has both: half of a list is for the members' turns, half for the turns of all other accounts, where a flood is held back only by what an account costs.

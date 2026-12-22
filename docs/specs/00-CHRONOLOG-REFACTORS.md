@@ -196,7 +196,10 @@ Not in Chronolog and not to be reintroduced: `ApplicationSpace`, `LogApplication
     * *Replacing a key.* The account's own present key, or a device the account had before, asks for it. It counts after a wait, and any other device of the account can cancel it meanwhile. The guardians' `recovery_request`, `cancel_recovery` and `recover` have this shape, but there a host's attestation of the account is enough to ask. Here it must not be.
     * *A change of the committee* counts only with a quorum of the present one, a quorum of the next one and every new seat (Spec 09, `SeatChange.tla`). `quorum` proposals give the first of the three.
 11. **What the next batch must contain** (Spec 10 §3): a member's list beside its precommit, the certificate's hash in the header, and the rule in `SequenceCommittee`. With Spec 09's header, so that the format changes once.
-12. **A quorum's approvers leave only through the quorum.** Adding an approver needs a proposal, but whoever holds `admit` can take one out alone, down to the threshold, and then every one left has a veto. The ledger gates `admit` as well (`GATED` in `voters.ts`), which also closes this. A log that leaves `admit` with its admins has the gap.
+12. **Where a quorum's gate leaks, and withdrawals.**
+    * *Approvers leave only through the quorum.* Adding one needs a proposal, but whoever holds `admit` can take one out alone, down to the threshold, and then every one left has a veto.
+    * *A gated `admit` should gate grants and invitations.* `checkGrant` asks for `admit` without the gate, so `grant`, `revoke_grant`, `invite` and `revoke_invite` pass for any role that holds nothing gated, and the last for every role. The ledger therefore gates `write` too (`GATED` in `voters.ts`), which leaves roles that only read and the withdrawal of an invitation.
+    * *`withdraw` should be refused where a domain is ordered.* 0.4.0 refuses it only on logs with a domain whose batches name its state (`stateBefore`, `AUTHORITY_WITHDRAW_STATE_SIGNED`). The ledger's `consensus` does not set that yet, so it is not covered. A withdrawal can stop a payment that is not final under every ordering policy.
 
 ### 5.2 On Chronolog `main`, after 0.3.3
 

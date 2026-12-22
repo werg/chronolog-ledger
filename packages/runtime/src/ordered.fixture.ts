@@ -60,8 +60,8 @@ export async function openLog(kind: Kind, more = 0) {
 }
 
 /** `openLog` with 100 coins at alice. */
-export async function setup(kind: Kind, seats?: (m: readonly LedgerSession[]) => LedgerSession[]) {
-  const log = await openLog(kind), { alice, bob, ref, clock, m } = log
+export async function setup(kind: Kind, seats?: (m: readonly LedgerSession[]) => LedgerSession[], more = 0) {
+  const log = await openLog(kind, more), { alice, bob, ref, clock, m } = log
   const [from, to] = [keySigner(alice), keySigner(bob)], coin = asset(ref, from.principalId, { name: 'coin', supply: 'fixed' })
   await log.start({ resources: [coin], accounts: [{ principalId: from.principalId, resourceId: coin.resourceId, amount: 100n }] }, seats?.(m))
   let count = 0
