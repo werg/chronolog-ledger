@@ -29,7 +29,8 @@ theorem look_put {κ α : Type} [DecidableEq κ] (t : List (κ × α)) (k : κ) 
       by_cases hx : x.1 = j
       · simp [hx, Ne.symm h]
       · simp [hx]
-    simp [look, put, h, List.find?_cons, this]
+    simp only [look, put, ite_eq_right h]
+    rw [List.find?_cons_of_neg (by simpa using h), this]
 
 abbrev Grants := List (ObjectId × GrantRecord)
 

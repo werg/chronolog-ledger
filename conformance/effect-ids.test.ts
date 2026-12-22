@@ -1,64 +1,55 @@
-import { execFileSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { encodeLedgerCbor, toCbor, toHex, type ObjectRef } from '@chronolog-ledger/core'
-import { executeTransition, materializeOutputs, type TransitionResult } from '@chronolog-ledger/ledger-program'
-import { effectIds, effectRequestKey, effectsDigest, type EffectRequest } from '@chronolog-ledger/runtime'
-import { BOB, batchContext, fixed, makeAgreement, makeFund, makeGenesis, makeSpend } from './ledger-fixtures.js'
+import { toHex } from '@chronolog-ledger/core'
+import { executeTransition } from '@chronolog-ledger/ledger-program'
+import { effectRequestKey, effectsDigest, requestEffectId, type EffectRequest } from '@chronolog-ledger/runtime'
+import { encode, kernelStep, leanRequest, oracle } from './ledger-fixtures.js'
+import { lockAndRelease } from './ledger-scenarios.js'
 
 /**
  * O3: a proof statement's effects digest binds the Chronolog effect id each intention is released
  * under, `applicationEffectId(request, slot, 0)`, so a statement names which effects may be released,
  * not only what they say. The Lean oracle (`crl-oracle effects-check`, formal/lean/ChronologLedger/
- * Effects.lean) computes the request key, the effect ids and `chronolog-ledger/effects/v2` over GV-10's
- * release with its own canonical CBOR and SHA-256; the runtime computes them with Chronolog's
- * `commandRequestKey` and `applicationEffectId`. Two requests differing only in commandId must give
- * different ids and digests.
+ * Effects.lean) computes the request key, the effect ids and `chronolog-ledger/effects/v3` over GV-10's
+ * release with its own canonical CBOR and SHA-256; the kernel is given the runtime's `requestEffectId`.
+ * Two requests differing only in commandId must give different ids and digests.
  */
-const ORACLE_BIN = fileURLToPath(new URL('../formal/lean/.lake/build/bin/crl-oracle', import.meta.url))
-type LeanRow = { commandId: string; requestKey: string; slots: string[]; payloads: string[]; effectIds: string[]; effectsDigest: string }
-const lean = (execFileSync(ORACLE_BIN, ['effects-check'], { encoding: 'utf8' }).trim().split('\n').map(l => JSON.parse(l))) as LeanRow[]
-
-function accepted(r: TransitionResult) {
-  if (!r.ok) throw new Error(r.code)
-  return r
-}
-const agreement = makeAgreement(500n)
-const init = makeFund(agreement)
-const escrowRef: ObjectRef = { objectId: materializeOutputs(init.body)[0]!.objectId, version: 0n }
-const funded = accepted(executeTransition(makeGenesis(agreement), init, batchContext({ agreements: [agreement] }))).state
-const released = accepted(executeTransition(funded,
-  makeSpend(escrowRef, { kind: 'Release', agreementSignedByBoth: false }, { kind: 'ownedByPrincipal', principalId: BOB }),
-  batchContext({ agreements: [agreement], effectiveTimeMs: 300n, factId: fixed(17) })))
+interface LeanRow { commandId: string; requestKey: string; slots: string[]; payloads: string[]; effectIds: string[]; effectsDigest: string }
+const { s, box } = lockAndRelease()
+const lean = oracle(['effects-check'], [leanRequest(s)]) as LeanRow[]
 const request = (commandId: string): EffectRequest =>
   ({ logId: '11'.repeat(32), topic: 'application', partition: 'public', author: 'ab'.repeat(32), commandId })
+/** GV-10's effects as the kernel writes them for one request. */
+function effects(r: EffectRequest) {
+  const locked = kernelStep(s.start(), s.steps[0]!).result
+  if (!locked.ok) throw new Error(locked.code)
+  const { intent, ctx } = kernelStep(locked.state, s.steps[1]!), slots: string[] = [], id = requestEffectId(r)
+  const released = executeTransition(locked.state, intent, { ...ctx, effectId: slot => { slots.push(slot); return id(slot) } })
+  if (!released.ok) throw new Error(released.code)
+  return { slots, effects: released.effects }
+}
 
-describe('effect ids in the effects digest: Lean oracle and runtime', () => {
+describe('effect ids in the effects digest: Lean oracle, kernel and runtime', () => {
   it('computes the request key, effect ids and effects digest of GV-10\'s release alike', () => {
     expect(lean.map(r => r.commandId)).toEqual(['release-1', 'release-2'])
     for (const row of lean) {
-      const r = request(row.commandId)
-      expect(released.effects.map(e => e.slot), row.commandId).toEqual(row.slots)
-      expect(released.effects.map(e => toHex(encodeLedgerCbor(toCbor(e.payload)))), row.commandId).toEqual(row.payloads)
-      expect({ id: row.commandId, requestKey: toHex(effectRequestKey(r)) }).toEqual({ id: row.commandId, requestKey: row.requestKey })
-      expect({ id: row.commandId, effectIds: effectIds(released.effects, r) }).toEqual({ id: row.commandId, effectIds: row.effectIds })
-      expect({ id: row.commandId, effectsDigest: toHex(effectsDigest(released.effects, r)) })
-        .toEqual({ id: row.commandId, effectsDigest: row.effectsDigest })
+      const r = request(row.commandId), { slots, effects: written } = effects(r)
+      expect({ commandId: row.commandId, requestKey: toHex(effectRequestKey(r)), slots, payloads: written.map(e => toHex(encode(e.payload))),
+        effectIds: written.map(e => e.id), effectsDigest: toHex(effectsDigest(written)) }).toEqual(row)
     }
   })
 
   it('pins the values, and separates requests that differ only in commandId', () => {
     const [one, two] = lean
+    expect(one!.slots).toEqual([toHex(box.objectId) + ':0'])
     expect(one).toMatchObject({
       requestKey: 'dc4b056190eea7268f8820399a66cf08ae11626404425f1aea0238dabc92a889',
-      slots: ['escrow:b944d92af83ef8245705f2d74dca95eed16c7b4adea160da39935070c1e3db3b:0'],
-      effectIds: ['144415077e08184d16b72daf53e8555b81e163b869af5d747f44b82bd397a608'],
-      effectsDigest: '28d683ffe070199feedb3a774fe548d32a548fe87eb21da27497c4aa290eba89',
+      effectIds: ['42b0a74c16f19a47788bf03c72478aed7f45a6dfe82dd0f7862d8a560db32256'],
+      effectsDigest: '08dc370af6110e8f468a4a16fd6ec7107370d895e9856588cb0f9959a8942e8a',
     })
     expect(two).toMatchObject({
       requestKey: '199b698dda91c95628bc00d4a0c0718c60b6ef5f27003b782b5515ef9e3d6bb8',
-      effectIds: ['7faf1029881ed0f28a49d94e2c960319187df7738802f8176e526172e66a50a1'],
-      effectsDigest: 'eacf97a25e8d24effb27f7fe73205f1087ab83c4bb1c9022a75e852e842086c5',
+      effectIds: ['d279264a946390b5e0119038199709f1ba27cac3dfc6c0ecb328b6f65383bef7'],
+      effectsDigest: '420aaae9dfc5004a6c06099569adc02687925293f29eb2a43065623b735120a3',
     })
     expect(two!.requestKey).not.toBe(one!.requestKey)
     expect(two!.effectIds[0]).not.toBe(one!.effectIds[0])

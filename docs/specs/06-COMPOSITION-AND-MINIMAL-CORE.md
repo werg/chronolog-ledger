@@ -368,7 +368,7 @@ The agreement is a signed statement of the escrow module (Spec 03 §2.1, §2.4):
 
 #### Step 3 — A late document edit
 
-Bob appends a paragraph at 230. The document digest changes; the ledger state Alice reads (`alice.read()`) stays byte-for-byte the same JSON, tables root included. Escrow state depends only on ledger facts (`transition_preserves_other_domains` in Lean; `MixedDomainIsolation.tla`).
+Bob appends a paragraph at 230. The document digest changes; the ledger state Alice reads (`alice.read()`) stays byte-for-byte the same JSON, tables root included. Escrow state depends only on ledger facts (`transition_stays_home` in Lean; `MixedDomainIsolation.tla`).
 
 #### Step 4 — Release or Refund
 
@@ -449,7 +449,7 @@ No offline bundle size is claimed before Phase 3–4 measurement. Benchmarks sep
 | **`FM-2`** | **Unique resource consumption** | Lean 4 + TLA+ | Ph 1 (`FM-2a`) / Ph 4 (`FM-2b`) | **`FM-2a`:** no `(ObjectId, version)` consumed twice in a domain's accepted transitions; no `immutable` object consumed. | **`FM-2b`:** exclusivity under the domain's finality verifier: anchor quorums with `2q > W + f` (`AnchorFinality.tla` upstream; `formal/tla/AnchorConsumption.tla` for weighted anchors), and `bft-qc` with `f < W/3` once the `settled-sequence` lane exists. |
 | **`FM-3`** | **Authorization & allocation** | Lean 4 | Ph 1 / Ph 2 | State-derived required predicates, one `OwnershipGuard`, capability limits over any run, attenuation, revocation, one allocation per output, and the escrow module's payout, whatever else its transition contains (Spec 03 T3). | Closed vs. local `AcceptancePolicy` soundness (Spec 01). |
 | **`FM-4`** | **Deterministic rejection & fault isolation** | Lean 4 | Ph 1 | A pure total staged `step` with canonical rejection precedence: every rejection leaves the ledger state unchanged; missing content is a fault outside `step` and never a rejection code. | — |
-| **`FM-5`** | **Prefix stability & mixed-domain non-interference** | TLA+ + Lean 4 | Ph 2 | *(Single-domain final-cut stability in Phase 1.)* | `collab` edits never alter `ledger` (`MixedDomainIsolation.tla`; `transition_preserves_other_domains` in Lean). Effect release reads only final state. |
+| **`FM-5`** | **Prefix stability & mixed-domain non-interference** | TLA+ + Lean 4 | Ph 2 | *(Single-domain final-cut stability in Phase 1.)* | `collab` edits never alter `ledger` (`MixedDomainIsolation.tla`; `transition_stays_home` in Lean). Effect release reads only final state. |
 | **`FM-6`** | **Checkpoint continuation equivalence** | Lean 4 | Ph 2 | — | Installing a verified Chronolog checkpoint at final cut `T` and folding the tail gives the same ledger state as replay from genesis, classified `checkpoint-trusted` / `continuation-complete`. |
 | **`FM-7`** | **3-way execution equivalence** | Lean 4 + differential CI | Ph 3 | *(Lean 4 ↔ TS parity on the golden vectors in Phase 0.)* | `crates/crl-interpreter` (`crl-interpreter.wasm` on Node 24, Chromium, `workerd`) and `@chronolog-ledger/crl-ref` match Lean 4 `CRL.evalProgram` and exact cumulative cost on all golden vectors + ≥100k fuzz cases; extended `nanoda-lean4.wasm` verifies pinned semantics, the extracted AST and policy-supplied propositions. |
 | **`FM-8`** | **Fork non-redemption & migration continuity** | Lean 4 | Ph 4 *(core theorem in Ph 2)* | — | An unrestricted fork (`branchId ≠ parentId`) never satisfies a parent `RedemptionAuthority` policy without a verified migration directive (Spec 03 §4.3) that carries consumed objects, consumed exports and open escrows. |
@@ -477,13 +477,13 @@ Everything below is excluded from Phases 0–4 and kept as candidate research in
 
 ## 5. Phase 0 Golden Conformance Vectors (11 Vectors)
 
-No wire tag, CBOR schema, preimage tag or opcode numbering in Specs `00`–`06` freezes until the Lean 4 evaluator (`formal/lean/`, `lake exe crl-oracle all-vectors`) and the TypeScript evaluators give **bit-identical** bytes, digests, outcomes and rejection codes on all **11 golden vectors** (`conformance/golden-vectors.test.ts`). Vector IDs are stable; a deleted vector's ID is not reused (`GV-03`, `GV-04`, `GV-05`, `GV-14`, `GV-15`, `GV-16`, `GV-17` are deleted). From `GV-07` on, every transition vector also compares the ledger's tables root (§2.2 of Spec 00) with the one Lean computes: after the transition, and before it where the vector names a pre-state.
+No wire tag, CBOR schema, preimage tag or opcode numbering in Specs `00`–`06` freezes until the Lean 4 evaluator (`formal/lean/`, `lake exe crl-oracle`) and the TypeScript evaluators give **bit-identical** bytes, digests, outcomes and rejection codes on all **11 golden vectors** (`conformance/golden-vectors.test.ts`). Vector IDs are stable; a deleted vector's ID is not reused (`GV-03`, `GV-04`, `GV-05`, `GV-14`, `GV-15`, `GV-16`, `GV-17` are deleted). From `GV-07` on, every transition vector also compares the ledger's tables root (§2.2 of Spec 00) with the one Lean computes: after the transition, and before it where the vector names a pre-state.
 
 | ID | Golden vector | Scenario | Required behavior (equal to the Lean oracle) |
 | :--- | :--- | :--- | :--- |
 | **`GV-01`** | **Principal derivation** | The fixture ML-DSA-65 public key of Alice | The 32-byte `SHA-256("chronolog/principal/v1" ‖ pubKey[1952])`. |
 | **`GV-02`** | **Canonical transaction** | A transfer of Alice's 100 `TEST_USD`: a fresh 70 to Bob, a successor 30 to Alice, and an immutable receipt whose datum names `outputOrdinal` 0 | Identical `IntentBody` CBOR, `txId`, `sigPayload`, materialized `ObjectId`s and versions. |
-| **`GV-06`** | **Authority cut and revocation** | The GV-07 transfer pinned to a first authority cut; then a spend of Alice's successor pinned to a later cut, where Alice's key is withdrawn | First accepted; second refused at stage 2 with `auth:unknown_principal`. Neighbours (TS only): with the key present, accepted; with Alice in the binding's `revokedPrincipals`, `auth:revoked`; naming the first cut while the binding is at the later one, `auth:authority_cut_mismatch`. |
+| **`GV-06`** | **Authority cut and revocation** | The GV-07 transfer pinned to a first authority cut; then a spend of Alice's successor pinned to a later cut, where Alice's key is withdrawn | First accepted; second refused at stage 2 with `auth:unknown_principal`. Neighbours: with the key present, accepted; with Alice in the binding's `revokedPrincipals`, `auth:revoked`; naming the first cut while the binding is at the later one, `auth:authority_cut_mismatch`. |
 | **`GV-07`** | **Valid transfer** | 100 `TEST_USD` of Alice's to 70 for Bob (fresh) and 30 for Alice (successor) | Accepted with the same statement fuel and tables root. |
 | **`GV-08`** | **Duplicate consumption** | A different transfer of the same input; the same transfer again | `object:already_consumed`; `intent:duplicate_already_committed`. The state is unchanged and the tables root equals GV-07's. |
 | **`GV-09`** | **Escrow lock** | Locking 100 `TEST_USD` under a signed agreement (deadline 500) | Accepted; identical `txId`, escrow `ObjectId`, statement digest and tables root. |
@@ -521,7 +521,12 @@ The same suite checks SHA-256 against Node's `crypto`, refuses float and non-can
 ├── formal/
 │   ├── lean/                           # Lean 4 project
 │   │   ├── lakefile.toml               # library ChronologLedger + exe crl-oracle
-│   │   ├── ChronologLedger/            # LEANFILES
+│   │   ├── ChronologLedger/            # Sha256, Cbor, Prolly: hashes, strict CBOR, the tables tree
+│   │   │                               # CrlAst, CrlEval, CrlCodec, CrlSound: the predicate language
+│   │   │                               # Objects, Rules, Order, Capabilities, Conservation, View, Kernel: the transition
+│   │   │                               # Accounting, History, GrantHistory, Authorization, Settlement: its proofs
+│   │   │                               # Escrow, EscrowProofs: the escrow module
+│   │   │                               # Effects, Frontiers, Evidence, SettlementQc, WeightedQuorum, Theorems: evidence
 │   │   └── Oracle/                     # Main.lean, Parity.lean: `lake exe crl-oracle`
 │   └── tla/                            # MixedDomainIsolation (FM-5), AnchorConsumption (weighted anchors)
 ├── crates/

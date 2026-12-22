@@ -134,6 +134,14 @@ def CborVal.field? (v : CborVal) (name : String) : Option CborVal :=
 
 abbrev U256 := Fin (2^256)
 
+/-- What holds of an optional value is decided by looking at it. Without this, `∀ n ∈ limit, …` over an
+    `Option U256` would take the instance for `∀ n : Fin k` and try every one of the 2^256. -/
+instance (priority := high) decideOption {α : Type} (o : Option α) (p : α → Prop) [DecidablePred p] :
+    Decidable (∀ a, a ∈ o → p a) :=
+  match o with
+  | none => .isTrue fun _ h => nomatch h
+  | some x => if h : p x then .isTrue fun _ e => Option.some.inj e ▸ h else .isFalse fun all => h (all x rfl)
+
 def checkedU256 (n : Nat) : Option U256 :=
   if h : n < 2^256 then some ⟨n, h⟩ else none
 

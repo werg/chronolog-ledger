@@ -53,11 +53,11 @@ def hexBytes (s : String) : ByteArray :=
   ByteArray.mk ((List.range (cs.length / 2)).map fun i =>
     UInt8.ofNat (nibble (cs.getD (2 * i) '0') * 16 + nibble (cs.getD (2 * i + 1) '0'))).toArray
 
-/-- `SHA-256("chronolog-ledger/effects/v2" ‖ CBOR [[bytes effectId, slot, topic, payload], …])`, the
-    effects in kernel order. -/
+/-- `SHA-256("chronolog-ledger/effects/v3" ‖ CBOR [[bytes effectId, topic, payload], …])`, the
+    effects in kernel order (`packages/runtime/src/witness.ts` `effectsDigest`). -/
 def effectsDigest (r : Request) (effects : List EffectIntent) : Result Digest32 := do
   let rows ← effects.mapM fun e => do
-    return CborVal.array [.bytes (hexBytes (← effectId r e.slot)), .text e.slot, .text e.topic, e.payload]
-  prefixedCbor "chronolog-ledger/effects/v2" (.array rows)
+    return CborVal.array [.bytes (hexBytes (← effectId r e.slot)), .text e.topic, e.payload]
+  prefixedCbor "chronolog-ledger/effects/v3" (.array rows)
 
 end ChronologLedger.Effects

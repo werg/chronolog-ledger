@@ -377,7 +377,7 @@ A device fault never becomes a committed rejection; otherwise replicas with diff
 
 ### 6.1 Lean 4 obligations
 
-> **Status (2026-12-14): none of the theorems below is mechanized yet; none of the names exists in `formal/lean`.** The closest proved statement is `transition_preserves_other_domains` (`formal/lean/ChronologLedger/Theorems.lean`): any transition for one domain, accepted or rejected, leaves the live objects of every other domain unchanged and in order. It is a special case of item 2. Spec 03 §6.3 lists the status of the resource theorems.
+> **Status (2026-12-22): none of the theorems below is mechanized yet; none of the names exists in `formal/lean`.** The closest proved statement is `transition_stays_home` (`formal/lean/ChronologLedger/History.lean`): an accepted transition names the ledger it is applied to, and every object it creates belongs to that ledger. It is a special case of item 2. Spec 03 §6.3 lists the status of the resource theorems.
 
 1. **`final_prefix_stability`** *(not yet mechanized)*
    ```lean
@@ -389,7 +389,7 @@ A device fault never becomes a committed rejection; otherwise replicas with diff
    ```
    *Appending valid final facts never changes the state after an earlier final fact or its committed receipt.*
 
-2. **`domain_isolation_noninterference`** *(not yet mechanized; see `transition_preserves_other_domains`)*
+2. **`domain_isolation_noninterference`** *(not yet mechanized; see `transition_stays_home`)*
    ```lean
    theorem domain_isolation_noninterference
      (L : Log) (collab resources : DomainId) (hNe : collab ≠ resources)

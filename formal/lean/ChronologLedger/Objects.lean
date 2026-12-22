@@ -473,7 +473,8 @@ def capability (v : CborVal) : Result Capability := do
   let [s, l, t, m, d, lin] ← record ["spec", "limits", "temporalBound", "minAuthorityCutMs", "delegationDepth", "lineage"] v
     | throw invalid
   let [f, e, a] ← record ["validFromMs", "expiresAtMs", "expiresAtAuthorityCutMs"] t | throw invalid
-  return { spec := ← spec s, limits := ← limits l, validFromMs := ← opt u64 f, expiresAtMs := ← opt u64 e,
+  return {
+    spec := ← spec s, limits := ← limits l, validFromMs := ← opt u64 f, expiresAtMs := ← opt u64 e,
     expiresAtAuthorityCutMs := ← opt u64 a, minAuthorityCutMs := ← u64 m, delegationDepth := ← upTo 8 d,
     lineage := ← list digest lin }
 
@@ -481,7 +482,8 @@ def versionedObject (v : CborVal) : Result VersionedObject := do
   let [i, n, dom, own, rs, dat, c, p] ← record
     ["objectId", "version", "domainId", "ownership", "resources", "datum", "capability", "provenance"] v | throw invalid
   let [l, d, t] ← record ["originLogId", "originDomainId", "createdTxId"] p | throw invalid
-  return { ref := ⟨← digest i, ← u64 n⟩, domainId := ← text dom, ownership := ← ownership own, resources := ← list entry rs,
+  return {
+    ref := ⟨← digest i, ← u64 n⟩, domainId := ← text dom, ownership := ← ownership own, resources := ← list entry rs,
     datum := ← canonical dat, capability := ← opt capability c, originLogId := ← digest l, originDomainId := ← text d,
     createdTxId := ← digest t }
 
@@ -498,7 +500,8 @@ def identity (v : CborVal) : Result ProposedIdentity := do
 def proposedObject (v : CborVal) : Result ProposedObject := do
   let [i, own, rs, dat, c, a] ← record ["identity", "ownership", "resources", "datum", "capability", "allocatedTo"] v
     | throw invalid
-  return { identity := ← identity i, ownership := ← ownership own, resources := ← list entry rs, datum := ← canonical dat,
+  return {
+    identity := ← identity i, ownership := ← ownership own, resources := ← list entry rs, datum := ← canonical dat,
     capability := ← opt capability c, allocatedTo := ← opt u32 a }
 
 def readOnlyRef (v : CborVal) : Result ReadOnlyRef := do
@@ -536,7 +539,7 @@ def capabilityUse (v : CborVal) : Result CapabilityUse := do
   return ⟨← objectRef r, use⟩
 
 def descriptor (v : CborVal) : Result ResourceDescriptor := do
-  let [r, k, l, dom, iss, salt, dec, pol, mx, pred, meta] ← record ["resourceId", "kind", "originLogId", "originDomainId",
+  let [r, k, l, dom, iss, salt, dec, pol, mx, pred, about] ← record ["resourceId", "kind", "originLogId", "originDomainId",
     "issuerPrincipalId", "salt", "displayDecimals", "supplyPolicy", "maxSupply", "policyPredicateRef", "metadataDigest"] v
     | throw invalid
   let fungible ← match ← text k with
@@ -548,9 +551,10 @@ def descriptor (v : CborVal) : Result ResourceDescriptor := do
     | "capability-controlled" => pure .capabilityControlled
     | "capped" => pure .capped
     | _ => throw invalid
-  return { resourceId := ← digest r, fungible, originLogId := ← digest l, originDomainId := ← text dom,
+  return {
+    resourceId := ← digest r, fungible, originLogId := ← digest l, originDomainId := ← text dom,
     issuerPrincipalId := ← digest iss, salt := ← digest salt, displayDecimals := ← u32 dec, supplyPolicy,
-    maxSupply := ← opt amount mx, policyPredicateRef := ← opt cas pred, metadataDigest := ← digest meta }
+    maxSupply := ← opt amount mx, policyPredicateRef := ← opt cas pred, metadataDigest := ← digest about }
 
 def delta (v : CborVal) : Result ResourceDelta := do
   let [e, d, r] ← record ["entry", "direction", "authorizingCapRef"] v | throw invalid
@@ -572,7 +576,8 @@ def intentBody (v : CborVal) : Result IntentBody := do
   let [l, dom, cut, sig, ins, refs, uses, revs, progs, defs, outs, deltas, reds, bnd, cmd] ← record ["logId", "domainId",
     "authorityCutMs", "requiredSigners", "consumedInputs", "readOnlyRefs", "capabilityUses", "revocations", "programs", "definitions",
     "proposedOutputs", "resourceDeltas", "redeemersByTarget", "declaredBounds", "commandId"] v | throw invalid
-  return { logId := ← digest l, domainId := ← text dom, authorityCutMs := ← u64 cut, requiredSigners := ← list digest sig,
+  return {
+    logId := ← digest l, domainId := ← text dom, authorityCutMs := ← u64 cut, requiredSigners := ← list digest sig,
     consumedInputs := ← list objectRef ins, readOnlyRefs := ← list readOnlyRef refs, capabilityUses := ← list capabilityUse uses,
     revocations := ← list digest revs, programs := ← list canonical progs, definitions := ← list descriptor defs, proposedOutputs := ← list proposedObject outs,
     resourceDeltas := ← list delta deltas, redeemersByTarget := ← list redeemer reds, declaredBounds := ← bounds bnd,
@@ -591,7 +596,8 @@ def statement (v : CborVal) : Result SignedStatement := do
 def grant (v : CborVal) : Result GrantRecord := do
   let [l, lin, who, dead, n, p, m] ← record ["limits", "lineage", "revoker", "revoked", "used", "period", "usedInPeriod"] v
     | throw invalid
-  return { limits := ← limits l, lineage := ← list digest lin, revoker := ← opt digest who, revoked := ← flag dead,
+  return {
+    limits := ← limits l, lineage := ← list digest lin, revoker := ← opt digest who, revoked := ← flag dead,
     used := (← amount n).val, period := ← u64 p, usedInPeriod := (← amount m).val }
 
 /-- A transition as a fact carries it. -/

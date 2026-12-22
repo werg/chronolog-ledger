@@ -83,24 +83,24 @@ theorem effects_exact {c : BatchContext} {s : LedgerState} {tx : TransitionInten
       (requiredPredicates tx.body [] (knownTo s tx.body a.authorized.published)) := by
     simp only [requiredPredicates, guardedInputs, List.zipIdx_nil, List.filterMap_nil, List.nil_append, List.append_assoc,
       List.map_filterMap, Option.map_map, Function.comp_def]
-  rw [parts, zip_append_take, List.flatMap_append, flatMap_zip_none, List.append_nil, List.zip_map_left,
-    List.flatMap_map]
-  · rw [← List.flatMap_singleton' (((guardedInputs a.authorized.loaded.inputs).zip tx.body.redeemersByTarget).map _),
-      List.flatMap_map]
-    apply flatMap_congr_mem
-    intro q hq
-    have g := (List.of_mem_zip hq).1
-    simp only [guardedInputs, List.mem_filterMap] at g
-    obtain ⟨⟨o, i⟩, mem, e⟩ := g
-    obtain ⟨_, _, e⟩ := Option.map_eq_some_iff.mp e
-    have at_ : a.authorized.loaded.inputs[q.1.1.2]? = some q.1.1.1 := by
-      rw [← e]
-      exact List.mk_mem_zipIdx_iff_getElem?.mp mem
-    simp [effectOf, t, checkedView, at_]
-  · intro p hp i
+  have others : ∀ rs : List TargetedRedeemer, ((requiredPredicates tx.body [] (knownTo s tx.body a.authorized.published)).zip rs).flatMap
+      (fun q => effectOf (checkedView c tx.body a.prepared a.statements a.authorized) q.1.1 q.1.2 q.2.redeemer) = [] := by
+    refine fun rs => flatMap_zip_none fun p hp i => ?_
     simp only [requiredPredicates, List.zipIdx_nil, List.filterMap_nil, List.nil_append, List.mem_append, List.mem_filterMap] at hp
     rcases hp with ⟨_, _, e⟩ | ⟨_, _, e⟩ <;>
     · obtain ⟨_, _, rfl⟩ := Option.map_eq_some_iff.mp e
       simp
+  rw [parts, zip_append_take, List.flatMap_append, others, List.append_nil, List.zip_map_left, List.flatMap_map,
+    ← List.flatMap_singleton' (((guardedInputs a.authorized.loaded.inputs).zip tx.body.redeemersByTarget).map _), List.flatMap_map]
+  apply flatMap_congr_mem
+  intro q hq
+  have g := (List.of_mem_zip hq).1
+  simp only [guardedInputs, List.mem_filterMap] at g
+  obtain ⟨⟨o, i⟩, mem, e⟩ := g
+  obtain ⟨_, _, e⟩ := Option.map_eq_some_iff.mp e
+  have at_ : a.authorized.loaded.inputs[q.1.1.2]? = some q.1.1.1 := by
+    rw [← e]
+    exact List.mk_mem_zipIdx_iff_getElem?.mp mem
+  simp [effectOf, t, checkedView, at_]
 
 end ChronologLedger

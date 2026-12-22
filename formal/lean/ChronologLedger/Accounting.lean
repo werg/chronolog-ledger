@@ -81,9 +81,9 @@ theorem addSide_ok {side next : List ResourceEntry} {e : ResourceEntry} (h : add
   by_cases hr : e.resourceId = r
   · subst hr
     refine ⟨small, List.nodup_append.mpr ⟨(sound _).2, by simpa [unitsOf] using nodup, ?_⟩⟩
-    intro a ha b hb e
+    intro a ha b hb same
     have hb' : b ∈ e.unitIds := by simpa [unitsOf] using hb
-    exact fresh b hb' (e ▸ ha)
+    exact fresh b hb' (same ▸ ha)
   · have none : ∀ x ∈ [e], x.resourceId ≠ r := by simpa using hr
     rw [absent_amount r none, absent_units r none]
     simpa using sound r
@@ -124,11 +124,11 @@ theorem supplyOf_put (records : List SupplyRecord) (s : SupplyRecord) (r : Resou
     simp only [supplyOf] at ih
     simp only [putSupply, supplyOf]
     by_cases h : x.resourceId = s.resourceId
-    · by_cases hr : s.resourceId = r <;> simp [h, hr, List.find?_cons]
+    · by_cases hr : s.resourceId = r <;> simp [h, hr]
     · by_cases hr : s.resourceId = r
       · have : x.resourceId ≠ r := fun e => h (e.trans hr.symm)
-        simp [h, hr, this, List.find?_cons, ih]
-      · by_cases hx : x.resourceId = r <;> simp [h, hr, hx, List.find?_cons, ih]
+        rw [ite_eq_right h, List.find?_cons_of_neg (by simpa using this), ih, ite_eq_left hr, ite_eq_left hr]
+      · rw [ite_eq_right h, List.find?_cons, List.find?_cons, ih, ite_eq_right hr, ite_eq_right hr]
 
 /-- How far a run of deltas has come from the balance it started at. -/
 structure Moved (l : Ledgered) (start a : Balance) (ds : List ResourceDelta) : Prop where
@@ -190,10 +190,10 @@ theorem applyDelta_ok {l : Ledgered} {b : IntentBody} {a z : Balance} {d : Resou
       · subst hr; simp
       · simp [hr]
     · intro r
-      simp only [currentSupply, supplyOf_put, burnsOf, hm]
+      simp only [currentSupply, supplyOf_put]
       by_cases hr : d.entry.resourceId = r
-      · subst hr; simp [quantityOf]
-      · simp [hr, quantityOf]
+      · subst hr; simp [burnsOf, hm, quantityOf]
+      · simp [burnsOf, hm, hr, quantityOf]
   | false =>
     simp only [hm, Bool.false_eq_true, ↓reduceIte, bind_ok, require_ok, pure_ok, Except.ok.injEq] at h
     obtain ⟨_, _, right, hrr, rfl⟩ := h
@@ -209,10 +209,10 @@ theorem applyDelta_ok {l : Ledgered} {b : IntentBody} {a z : Balance} {d : Resou
       · exact .inr ⟨d, by simp, by assumption⟩
       · exact .inl hr
     · intro r
-      simp only [currentSupply, supplyOf_put, mintsOf, hm]
+      simp only [currentSupply, supplyOf_put]
       by_cases hr : d.entry.resourceId = r
-      · subst hr; simp [quantityOf]
-      · simp [hr, quantityOf]
+      · subst hr; simp [mintsOf, hm, quantityOf]
+      · simp [mintsOf, hm, hr, quantityOf]
     · intro r
       simp only [currentSupply, supplyOf_put, burnsOf, hm, List.filter_cons, List.filter_nil, Bool.not_false, ↓reduceIte,
         List.map_cons, List.map_nil, quantity_single]

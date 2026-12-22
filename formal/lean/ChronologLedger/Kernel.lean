@@ -131,7 +131,8 @@ def materializeOne (b : IntentBody) (id : Digest32) (refs : List ObjectRef) (p :
     Result VersionedObject := do
   let datum ← recode "intent:malformed_inputs" (do
     encodeLedgerCbor (← resolveDatum refs 34 (← decodeLedgerCbor p.2.datum)))
-  .ok { ref := p.1, domainId := b.domainId, ownership := p.2.ownership, resources := p.2.resources, datum,
+  .ok {
+    ref := p.1, domainId := b.domainId, ownership := p.2.ownership, resources := p.2.resources, datum,
     capability := p.2.capability, originLogId := b.logId, originDomainId := b.domainId, createdTxId := id }
 
 def materialize (b : IntentBody) (id : Digest32) : Result (List VersionedObject) := do
