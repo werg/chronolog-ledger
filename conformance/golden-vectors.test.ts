@@ -197,6 +197,10 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
     const laterQc: SettlementQC = { ...qcOf(0x03, [0, 1]), signatures: [0, 1].map(i => fixtureSign(keys[i]!, settlementCommitPreimage(laterCut))) }
     expect(verifySettlementQC(laterCut, laterQc, committee, { ...ctx, throughMs: 2n }).ok).toBe(true)
     expect(verifySettlementQC(laterCut, laterQc, committee, ctx)).toEqual({ ok: false, code: 'qc:context_mismatch' })
+    // What a transition's codec refuses first, for whoever holds a certificate that was never encoded
+    const good = qcOf(0x03, [0, 1])
+    expect(verifySettlementQC(signable, { ...good, format: 'chronolog-settlement-qc/v2' as never }, committee, ctx)).toEqual({ ok: false, code: 'qc:invalid_config' })
+    expect(verifySettlementQC(signable, { ...good, signatures: [good.signatures[0]!, good.signatures[1]!.slice(1)] }, committee, ctx)).toEqual({ ok: false, code: 'qc:invalid_sig_length' })
 
     const leanQc = (oracle(['weighted-qc']) as [{ bitmaps: Record<string, { accepted: boolean }> }])[0]
     expect(leanQc.bitmaps['0e']!.accepted).toBe(false)

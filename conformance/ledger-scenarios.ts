@@ -815,6 +815,9 @@ function imports(): Scenario[] {
   use(s, 'one import twice', wrap(40n), 'intent:malformed_inputs@1', [box, box])
   use(s, 'one import twice, from two cuts', wrap(40n), 'intent:malformed_inputs@1', [box, later.carry(box40)])
   use(s, 'one that does not decode', wrap(40n), 'codec:invalid_cbor@0', [box], { imports: [{ ...box, bytes: encode([]) }] })
+  // The codec refuses these before the certificate check does
+  for (const [name, certificate] of [['another format', () => ({ format: 'chronolog-settlement-qc/v2' as never })], ['a signature a byte short', c => ({ signatures: c.signatures.map((x, i) => i === 1 ? x.slice(1) : x) })]] as [string, CarryOptions['certificate']][])
+    use(s, 'one whose certificate has ' + name, wrap(40n), 'codec:invalid_cbor@0', [box], { imports: [{ ...box, bytes: early.carry(box40, { certificate }).bytes }] })
 
   // What an import must prove, before anyone looks at what it says
   const p = new Scenario('imports that prove nothing', w.genesis, { sources: SOURCES })
@@ -825,6 +828,12 @@ function imports(): Scenario[] {
   no('a statement for another committee', context, early, { attestation: { committeeConfigHash: other } })
   no('another committee in place of the one that signed', context, early, { committee: mill.committee })
   no('a committee with nobody in it', 'qc:invalid_config', early, { committee: { members: [] } })
+  const { members } = vault.committee, but = (i: number, change: Partial<typeof members[number]>) => ({ members: members.map((m, j) => j === i ? { ...m, ...change } : m) })
+  no('members in another order', 'qc:invalid_config', early, { committee: { members: [...members].reverse() } })
+  no('one member twice', 'qc:invalid_config', early, { committee: { members: [members[0]!, ...members] } })
+  no('a member without weight', 'qc:invalid_config', early, { committee: but(1, { weight: 0n }) })
+  no('a member under another key', 'qc:invalid_config', early, { committee: but(1, { pubKey: members[2]!.pubKey }) })
+  no('more weight than a u64 holds', 'qc:weight_overflow', early, { committee: but(1, { weight: (1n << 64n) - 1n }) })
   no('no bitmap', 'qc:bitmap_length', early, { certificate: () => ({ signerBitmap: new Uint8Array() }) })
   no('a bitmap a byte too long', 'qc:bitmap_length', early, { certificate: c => ({ signerBitmap: Uint8Array.from([...c.signerBitmap, 0]) }) })
   no('a bit for a fifth member', 'qc:nonzero_bitmap_padding', early, { certificate: () => ({ signerBitmap: Uint8Array.of(0x1f) }) })
