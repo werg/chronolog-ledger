@@ -34,7 +34,7 @@ export interface ResourceDescriptor {
   salt: Bytes32
   displayDecimals: number
   /** `fixed`: only the defining transition mints. `capped`: `maxSupply` bounds what circulates.
-   * `predicate-controlled`: the policy predicate alone decides every mint and burn, with no capability. */
+   * `predicate-controlled`: the policy predicate alone decides every mint and burn; none needs a capability, but one that is named must allow it. */
   supplyPolicy: 'fixed' | 'capability-controlled' | 'capped' | 'predicate-controlled'
   maxSupply: U256 | null
   policyPredicateRef: CasRef | null
