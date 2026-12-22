@@ -4,9 +4,10 @@ import {
   type ResourceEntry, type SignedStatement, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
-  ActView, decodeDatum, decodeVal, ExportView, ObjectView, OutputView, ResourceDeltaView, StatementView,
+  ActView, decodeDatum, decodeVal, ExportView, ObjectView, OutputView, ResourceDeltaView, StatementView, WithdrawalView,
   type Program, type TransitionContext, type Val,
 } from '@chronolog-ledger/crl-ref'
+import type { Drawn } from './accounts.js'
 import type { Act } from './capabilities.js'
 import { encode, requireRule } from './rules.js'
 
@@ -21,6 +22,7 @@ export interface Checked {
   statements: readonly { digest: Uint8Array; statement: SignedStatement }[]
   exports: readonly CertifiedExport[]
   acts: readonly Act[]
+  drawn: readonly Drawn[]
   /** Roles the log's authority grants: `[principal, tag]`. */
   caps: TransitionContext['caps']
 }
@@ -80,5 +82,7 @@ export function predicateContext(t: Checked, target: PredicateTarget, program: P
       return decodeVal(ActView, toCbor({ amount: u256ToBytes(a.amount), boundDigest: some(s.boundDigest), grantor: s.grantor,
         holder: some(a.holder), scope: utf8(s.scope), target: [TARGET[a.target.kind], a.target.index], targetObjectId: some(s.targetObjectId) }))
     }),
+    withdrawals: t.drawn.map(({ withdrawal: w, input, balance }) => decodeVal(WithdrawalView, toCbor({ amount: u256ToBytes(w.amount),
+      balance: u256ToBytes(balance), input: some(input), owner: w.principalId, resourceId: w.resourceId }))),
   }
 }

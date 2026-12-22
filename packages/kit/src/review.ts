@@ -1,5 +1,5 @@
 import { equalBytes, isUnits, toHex, type Capability, type IntentBody, type ObjectRef, type OwnershipGuard, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
-import { readHold } from './accounts.js'
+import { accountOf, readHold } from './accounts.js'
 import { sortIds } from './assets.js'
 import type { Guarding } from './codec.js'
 import { readEscrow } from './escrow.js'
@@ -33,7 +33,12 @@ export type Concern =
   | { readonly kind: 'frozen'; readonly output: number }
   /** Someone gets to spend this person's assets, or act for them, without a limit on how much. */
   | { readonly kind: 'unlimited-power'; readonly output: number }
-export interface GuardedPart { readonly resources: readonly ResourceEntry[]; readonly rules: ModuleTerms | null }
+export interface GuardedPart {
+  readonly resources: readonly ResourceEntry[]
+  readonly rules: ModuleTerms | null
+  /** What the transition takes out of the object's own accounts; absent when nothing. */
+  readonly draws?: readonly ResourceEntry[]
+}
 export interface IntentReview {
   /** What leaves this person, net of what returns to them, from objects and accounts. */
   readonly gives: readonly ResourceEntry[]
@@ -67,7 +72,10 @@ export function reviewIntent(body: IntentBody, who: Uint8Array, find: (ref: Obje
     const o = find(ref)
     if (!o || !equalBytes(o.objectId, ref.objectId) || o.version !== ref.version) concerns.push({ kind: 'unknown-input', objectId: toHex(ref.objectId) })
     else if (mine(o.ownership)) o.resources.forEach(r => count(r, -1))
-    else if (guarded(o.ownership)) settles.push({ resources: o.resources, rules: recognize(o) })
+    else if (guarded(o.ownership)) {
+      const owner = accountOf(o), draws = body.withdrawals.filter(w => equalBytes(w.principalId, owner)).map(({ resourceId, amount }) => ({ resourceId, amount }))
+      settles.push({ resources: o.resources, rules: recognize(o), ...draws.length ? { draws } : {} })
+    }
   }
   for (const w of body.withdrawals) if (equalBytes(w.principalId, who)) count({ resourceId: w.resourceId, amount: w.amount }, -1)
   const powers = body.proposedOutputs.flatMap((o, output) => {

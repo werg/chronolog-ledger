@@ -1,5 +1,5 @@
 import { array, bytes, encodeLedgerCbor, record, toCbor, type CborVal } from './cbor.js'
-import { encodeUtf8LenPrefixed, fixedBytes, prefixedHash } from './ids.js'
+import { encodeUtf8LenPrefixed, fixedBytes, prefixedHash, sha256 } from './ids.js'
 import {
   amount, byKind, canonical, casRef, checkIndex, digest, fields, flag, indexUpTo, list, nullable, oneOf, readValue,
   signature, str, u32, u64, type Reader,
@@ -115,7 +115,11 @@ export interface CapabilityUse {
     | { kind: 'act'; target: PredicateTarget; amount: U256 }
     | { kind: 'withdraw'; withdrawalIndex: number }
 }
-/** Value taken out of a principal's account of a fungible resource. What is paid in is an output (`ProposedIdentity`). */
+/**
+ * Value taken out of an account of a fungible resource. `principalId` is a principal, or the
+ * `objectPrincipal` of a guarded object this transition consumes. What is paid in is an output
+ * (`ProposedIdentity`).
+ */
 export interface Withdrawal { principalId: Bytes32; resourceId: Bytes32; amount: U256 }
 export interface ResourceDelta {
   entry: ResourceEntry
@@ -187,7 +191,7 @@ export interface GrantRecord {
   period: U64
   usedInPeriod: U256
 }
-/** What a principal has of one fungible resource outside objects. An empty account has no record. */
+/** What a principal, or a guarded object, has of one fungible resource outside objects. An empty account has no record. */
 export interface AccountRecord { balance: U256 }
 /** A unit that was ever minted. The record outlives a burn, so the unit can never be minted again. */
 export interface UnitMarker { mintTxId: Bytes32 }
@@ -292,6 +296,15 @@ export const encodeStatementCore = (s: StatementCore): CborVal => toCbor({ logId
   authorityCutMs: checkedUint(s.authorityCutMs), typeId: fixedBytes(s.typeId), signers: wireIds(s.signers), payload: s.payload })
 export const encodeSignedStatement = (s: SignedStatement): CborVal =>
   record({ core: encodeStatementCore(s.core), signatures: array(s.signatures.map(x => bytes(fixedBytes(x, 3309)))) })
+
+export const OBJECT_PRINCIPAL = 'chronolog-ledger/object-principal/v1'
+/**
+ * The id under which a predicate-guarded object has accounts. Anyone can pay into them; only a
+ * transition that consumes the object, so that its predicate accepts, takes out of them. A successor
+ * keeps the object's id and with it the accounts. The preimage is one CBOR map, not a prefixed one,
+ * so a predicate can compute it (`principalOf` in the kit); it can never be a key's `principalId`.
+ */
+export const objectPrincipal = (objectId: Bytes32): Bytes32 => sha256(encodeLedgerCbor(record({ [OBJECT_PRINCIPAL]: bytes(fixedBytes(objectId)) })))
 
 export const txId = (body: IntentBody) => prefixedHash('chronolog-ledger/tx/v2', encodeLedgerCbor(encodeIntentBody(body)))
 /**

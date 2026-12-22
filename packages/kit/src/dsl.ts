@@ -1,6 +1,6 @@
-import { equalBytes, encodeLedgerCbor, toCbor, utf8 } from '@chronolog-ledger/core'
+import { equalBytes, encodeLedgerCbor, OBJECT_PRINCIPAL, toCbor, utf8 } from '@chronolog-ledger/core'
 import {
-  Bool, Bytes32Ty, bytesTy, checkProgram, contextTypes, option, OutcomeTy, programRef, U256Ty, U64Ty,
+  Bool, Bytes32Ty, bytesTy, checkProgram, contextTypes, maxSerializedSize, option, OutcomeTy, programRef, recordTy, U256Ty, U64Ty,
   type Expr, type Program, type Ty,
 } from '@chronolog-ledger/crl-ref'
 
@@ -118,6 +118,7 @@ export const tx = {
   deltas: fromContext('ctxResourceDeltas'), signers: fromContext('ctxSigners'), now: fromContext('ctxEffectiveTimeMs'),
   authorityCut: fromContext('ctxAuthorityCutMs'), logId: fromContext('ctxLogId'), domain: fromContext('ctxDomainIdHash'), id: fromContext('ctxTxId'), plan: fromContext('ctxPlanId'),
   exports: fromContext('ctxCertifiedExports'), statements: fromContext('ctxStatements'), acts: fromContext('ctxActs'),
+  withdrawals: fromContext('ctxWithdrawals'),
   /** Whether the log's authority gives `principal` the role. */
   hasRole: (principal: Term, role: string) => new Term(Bool, s => ({ tag: 'ctxHasCap', principalE: principal.emit(s), capTagE: label(role).emit(s) })),
 } as const
@@ -142,6 +143,12 @@ export const self = (index: Term, test: (object: Term) => Term) => tx.inputs.at(
 export const continues = (output: Term, index: Term) => and(not(output.get('hasCapability')), output.get('resources').length().eq(u64(1n)),
   output.get('identity').cases({ Successor: i => i.eq(index) }, no),
   self(index, o => and(o.get('ownership').eq(output.get('ownership')), o.get('datumHash').eq(output.get('datumHash')))))
+const ObjectPrincipalTy = recordTy({ [OBJECT_PRINCIPAL]: Bytes32Ty })
+/** The owner of the accounts of the object `objectId` names (`objectPrincipal`), to require a payment into them by. */
+export const principalOf = (objectId: Term) => new Term(bytesTy(maxSerializedSize(ObjectPrincipalTy)), s => ({ tag: 'encodeCanonical',
+  e: { tag: 'mkRecord', ty: ObjectPrincipalTy, fields: [objectId.emit(s)] } })).sha256()
+/** `test` holds for every withdrawal from the accounts of the object consumed at input `index`. A predicate that guards an account must bound these. */
+export const draws = (index: Term, test: (withdrawal: Term) => Term) => tx.withdrawals.every(w => or(not(w.get('input').is(index)), test(w)))
 /** How much an object or output holds of a resource: 0 when none. */
 export const held = (object: Term, resource: Term) =>
   object.get('resources').fold(u256(0n), (r, n) => when(r.get('resourceId').eq(resource), r.get('amount'), n))

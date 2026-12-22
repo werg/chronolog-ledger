@@ -6,9 +6,9 @@ import {
 } from '@chronolog-ledger/core'
 import {
   decodeProgram, encodeTransitionContext, MAX_DATUM_BYTES, MAX_TX_DELTAS, MAX_TX_EXPORTS, MAX_TX_INPUTS, MAX_TX_OUTPUTS, MAX_TX_REFS,
-  MAX_TX_SIGNERS, MAX_TX_STATEMENTS, programRef, runProgram, type Program, type TransitionContext,
+  MAX_TX_SIGNERS, MAX_TX_STATEMENTS, MAX_TX_WITHDRAWALS, programRef, runProgram, type Program, type TransitionContext,
 } from '@chronolog-ledger/crl-ref'
-import { checkAccountShapes, isPayment, MAX_TX_WITHDRAWALS, settleAccounts } from './accounts.js'
+import { checkAccountShapes, drawnAccounts, isPayment, settleAccounts } from './accounts.js'
 import { authorize, checkCapabilityOutputs, checkCapabilityShape, Grants } from './capabilities.js'
 import { checkConservation, checkDescriptor } from './conservation.js'
 import { encode, guardCodec, refKey, Rejection, requireRule, sameRef, strictlySorted } from './rules.js'
@@ -280,10 +280,11 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
       requireRule(o.allocatedTo === null || (inputs[o.allocatedTo] && guardProgram(inputs[o.allocatedTo]!)), 'intent:bad_allocation')
     })
     const grants = new Grants(state.grants, ctx.effectiveTimeMs)
-    const acts = authorize(b, inputs, refs, outputs, grants, ctx.effectiveTimeMs)
+    const drawn = drawnAccounts(state, b, inputs)
+    const acts = authorize(b, inputs, refs, outputs, drawn, grants, ctx.effectiveTimeMs)
     stage = 4
     const conserved = checkConservation(state, b, inputs, definitions)
-    const balances = settleAccounts(state, b)
+    const balances = settleAccounts(state, b, drawn)
     checkCapabilityOutputs(b, inputs, refs, outputs, grants, ctx.effectiveTimeMs)
     stage = 5
     const required = requiredPredicates(b, inputs, r => definitions(r)?.policyPredicateRef?.[1] ?? null)
@@ -291,7 +292,7 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
     requireRule(redeemers.length >= required.length, 'predicate:missing_redeemer')
     requireRule(redeemers.length === required.length && required.every(({ target: t }, i) =>
       redeemers[i]!.target.kind === t.kind && redeemers[i]!.target.index === t.index), 'predicate:unexpected_redeemer')
-    const view: Checked = { body: b, txId: id, effectiveTimeMs: ctx.effectiveTimeMs, inputs, outputs, refs, statements, exports, acts,
+    const view: Checked = { body: b, txId: id, effectiveTimeMs: ctx.effectiveTimeMs, inputs, outputs, refs, statements, exports, acts, drawn,
       caps: ctx.authority.caps ?? [] }
     const effects: EffectIntention[] = []
     for (const [i, { target, predicate }] of required.entries()) {

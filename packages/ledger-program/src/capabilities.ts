@@ -3,6 +3,7 @@ import {
   type Capability, type CapabilitySpec, type GrantRecord, type IntentBody, type ResourceDescriptor, type PredicateTarget, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { MAX_TX_ACTS } from '@chronolog-ledger/crl-ref'
+import { isGuarded, type Drawn } from './accounts.js'
 import { contains, requireRule, sameRef, strictlySorted, sum } from './rules.js'
 
 /** An exercised `ActCap`, as predicates see it. */
@@ -72,17 +73,16 @@ export function checkCapabilityShape(c: Capability): void {
     requireRule(s.allowedRecipients.length <= MAX_NAMED && strictlySorted(s.allowedRecipients), ok)
 }
 
-const guarded = (o: VersionedObject) => o.ownership.kind === 'ownedByPredicate' || o.ownership.kind === 'sharedByPredicate'
-
 /**
- * Stage 3: every withdrawal has its account owner's signature or a named use of a SpendCap. Every
+ * Stage 3: every withdrawal has its account owner's signature, a named use of a SpendCap, or, from a
+ * guarded object's account, that object among the inputs, so its predicate judges it (stage 5). Every
  * input is spent by its owner's signature, its predicate (stage 5) or named uses of
  * SpendCaps; every mint and burn names its capability. Revokes, charges `grants` and returns the
  * acts predicates see. A capability is held by a signer who owns it, or by the predicate that guards
  * it when the transition consumes it.
  */
 export function authorize(b: IntentBody, inputs: readonly VersionedObject[], refs: readonly VersionedObject[],
-  outputs: readonly VersionedObject[], grants: Grants, effectiveTimeMs: bigint): Act[] {
+  outputs: readonly VersionedObject[], drawn: readonly Drawn[], grants: Grants, effectiveTimeMs: bigint): Act[] {
   for (const id of b.revocations) grants.revoke(id, b.requiredSigners)
   const acts: Act[] = []
   const signs = (id: Uint8Array) => contains(b.requiredSigners, id)
@@ -98,7 +98,7 @@ export function authorize(b: IntentBody, inputs: readonly VersionedObject[], ref
     requireRule(o.resources.length > 0 && !o.capability, 'auth:missing_owner_signature')
     for (const r of o.resources) needed.set(i + '/' + toHex(r.resourceId), quantity(r))
   })
-  b.withdrawals.forEach((w, i) => { if (!signs(w.principalId)) needed.set('account/' + i, w.amount) })
+  drawn.forEach(({ withdrawal: w, input }, i) => { if (input === null && !signs(w.principalId)) needed.set('account/' + i, w.amount) })
   for (const { capRef, use } of b.capabilityUses) {
     const cap = find(capRef), s = cap.capability.spec
     if (use.kind !== 'act') {
@@ -145,7 +145,7 @@ export function authorize(b: IntentBody, inputs: readonly VersionedObject[], ref
 /** Held, within its time and authority bounds, and not revoked, nor any ancestor of it. */
 function requireUsable(o: Holder, b: IntentBody, inputs: readonly VersionedObject[], grants: Grants, effectiveTimeMs: bigint) {
   const c = o.capability, t = c.temporalBound
-  requireRule(o.ownership.kind === 'ownedByPrincipal' ? contains(b.requiredSigners, o.ownership.principalId) : guarded(o) && inputs.includes(o),
+  requireRule(o.ownership.kind === 'ownedByPrincipal' ? contains(b.requiredSigners, o.ownership.principalId) : isGuarded(o) && inputs.includes(o),
     'capability:not_held')
   requireRule((t.validFromMs === null || effectiveTimeMs >= t.validFromMs) && (t.expiresAtMs === null || effectiveTimeMs <= t.expiresAtMs) &&
     (t.expiresAtAuthorityCutMs === null || b.authorityCutMs <= t.expiresAtAuthorityCutMs), 'capability:expired')

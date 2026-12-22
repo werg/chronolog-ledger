@@ -132,6 +132,7 @@ maxSerializedSize(Vec(T, maxLen)) = 5 + maxLen * maxSerializedSize(T)
 | `MAX_TX_INPUTS` / `MAX_TX_REFS` / `MAX_TX_OUTPUTS` | `32` / `32` / `32` | Spec 03 Stage 1d & `TransitionContext` | Bounds transaction vectors. |
 | `MAX_TX_DELTAS` / `MAX_TX_SIGNERS` / `MAX_TX_EXPORTS` | `16` / `16` / `8` | Spec 03 Stage 1d & `TransitionContext` | Bounds resource deltas, ML-DSA-65 signers, and admitted exports. |
 | `MAX_TX_STATEMENTS` / `MAX_TX_ACTS` | `16` / `16` | Spec 03 Stages 1d and 3h | Bounds signed statements and uses of `ActCap`s. |
+| `MAX_TX_WITHDRAWALS` | `32` | Spec 03 Stage 1d & `TransitionContext` | Bounds withdrawals from accounts. |
 | `MAX_ENTRY_UNITS` | `16` | Spec 03 Stage 4a | Units in one resource entry. More would push `ObjectView` past `MAX_SERIALIZED_TYPE_BYTES`; an object holds more units in several objects. |
 | `MAX_CAPS_SNAPSHOT` | `256` | `encodeTransitionContext`; `staticMaxSteps` of `CtxHasCap` | Bounds `ctx.caps`. |
 
@@ -222,6 +223,7 @@ Expr ::=
   | CtxCertifiedExports                               -- -> Vec(ExportView, 8)
   | CtxStatements                                     -- -> Vec(StatementView, 16)
   | CtxActs                                           -- -> Vec(ActView, 16)
+  | CtxWithdrawals                                    -- -> Vec(WithdrawalView, 32)
 
   -- Terminal Outcome (ONLY valid at type OutcomeTy)
   | Accept                                            -- -> OutcomeTy
@@ -325,6 +327,15 @@ type ActView = Record {
   targetObjectId : Option(Bytes32),
 }
 
+-- One withdrawal of the transition, in the intent's order (Spec 03 §1.3)
+type WithdrawalView = Record {
+  amount     : U256,
+  balance    : U256,          -- what the account held before the transition
+  input      : Option(U64),   -- the consumed input whose account this is; none for a principal's
+  owner      : Bytes32,       -- the principal, or the input's `objectPrincipal`
+  resourceId : Bytes32,
+}
+
 type ExportView = Record {
   certifiedThroughMs : U64,      -- coverage.certificate.cut.finalThroughMs of the export's final-cut coverage (authored-order lane)
   claimTypeHash      : Bytes32,
@@ -356,7 +367,7 @@ To keep the formal core small, parallelizable, and immune to reentrancy:
 1. **No synchronous mutable subcalls** — multi-party workflows compose at the `TransitionIntent` level, where every state-derived predicate inspects the exact same frozen post-hash `TransitionContext`.
 2. **No mutable callbacks or read-only reentrancy** — predicates never observe partially mutated state.
 3. **No dynamic code loading or higher-order closures** — every predicate is a closed `CRL` AST pinned by `programRef` in CAS.
-4. **No ambient state reads** — predicates read only `TransitionContext` (`inputs`, `refInputs`, `outputs`, `resourceDeltas`, `certifiedExports`, `statements`, `acts`, `signers`, and `caps`).
+4. **No ambient state reads** — predicates read only `TransitionContext` (`inputs`, `refInputs`, `outputs`, `resourceDeltas`, `certifiedExports`, `statements`, `acts`, `withdrawals`, `signers`, and `caps`).
 5. **No unbounded recursion or `while` loops** — every iteration is a `Fold` over a finite `Vec(T, maxLen)`.
 
 ---

@@ -13,7 +13,7 @@ export const MAX_FOLD_NESTING = 3, MAX_CAPS_SNAPSHOT = 256
 export const MAX_ENCODED_PROGRAM_BYTES = 32768
 export const MAX_TX_INPUTS = 32, MAX_TX_REFS = 32, MAX_TX_OUTPUTS = 32
 export const MAX_TX_DELTAS = 16, MAX_TX_SIGNERS = 16, MAX_TX_EXPORTS = 8
-export const MAX_TX_STATEMENTS = 16, MAX_TX_ACTS = 16, MAX_ENTRY_UNITS = 16
+export const MAX_TX_STATEMENTS = 16, MAX_TX_ACTS = 16, MAX_TX_WITHDRAWALS = 32, MAX_ENTRY_UNITS = 16
 
 export type Fields = readonly (readonly [string, Ty])[]
 export type Ty =
@@ -63,6 +63,11 @@ export const ActView = recordTy({
   amount: U256Ty, boundDigest: option(Bytes32Ty), grantor: Bytes32Ty, holder: option(Bytes32Ty), scope: bytesTy(64), target: TargetView,
   targetObjectId: option(Bytes32Ty),
 })
+/**
+ * What leaves one account. `balance` is what the account held before the transition; `input` is the
+ * consumed object whose account it is, or none when a principal owns it.
+ */
+export const WithdrawalView = recordTy({ amount: U256Ty, balance: U256Ty, input: option(U64Ty), owner: Bytes32Ty, resourceId: Bytes32Ty })
 export const ExportView = recordTy({
   certifiedThroughMs: U64Ty, claimTypeHash: Bytes32Ty, exportId: Bytes32Ty, payloadDigest: Bytes32Ty,
   sourceDomainIdHash: Bytes32Ty, sourceLogId: Bytes32Ty,
@@ -74,6 +79,7 @@ export const contextTypes = {
   ctxSigners: vec(Bytes32Ty, MAX_TX_SIGNERS), ctxEffectiveTimeMs: U64Ty, ctxAuthorityCutMs: U64Ty,
   ctxLogId: Bytes32Ty, ctxDomainIdHash: Bytes32Ty, ctxTxId: Bytes32Ty, ctxPlanId: Bytes32Ty, ctxCertifiedExports: vec(ExportView, MAX_TX_EXPORTS),
   ctxStatements: vec(StatementView, MAX_TX_STATEMENTS), ctxActs: vec(ActView, MAX_TX_ACTS),
+  ctxWithdrawals: vec(WithdrawalView, MAX_TX_WITHDRAWALS),
 }
 type Binary = 'eq' | 'lt' | 'le' | 'and' | 'or' | 'addChecked' | 'subChecked' | 'mulChecked' | 'divFloor'
 export type Expr =
@@ -367,7 +373,7 @@ const operands: Record<Expr['tag'], readonly string[]> = {
   encodeCanonical: ['e'], decodeDatum: ['targetTy', 'bytesE'], ctxHasCap: ['principalE', 'capTagE'],
   ctxTarget: [], ctxRedeemer: [], ctxInputs: [], ctxRefInputs: [], ctxOutputs: [], ctxResourceDeltas: [],
   ctxSigners: [], ctxEffectiveTimeMs: [], ctxAuthorityCutMs: [], ctxLogId: [], ctxDomainIdHash: [],
-  ctxTxId: [], ctxPlanId: [], ctxCertifiedExports: [], ctxStatements: [], ctxActs: [], accept: [], reject: ['code'],
+  ctxTxId: [], ctxPlanId: [], ctxCertifiedExports: [], ctxStatements: [], ctxActs: [], ctxWithdrawals: [], accept: [], reject: ['code'],
 }
 function writeExpr(e: Expr, stream: CborVal[]) {
   stream.push(text(e.tag))

@@ -1,5 +1,6 @@
-import { compareBytes, equalBytes, expectTag, fixedBytes, asRecord, planId, type IntentBody, type ObjectRef, type ResourceEntry, type SignedStatement, type VersionedObject, statementType } from '@chronolog-ledger/core'
+import { compareBytes, equalBytes, toHex, expectTag, fixedBytes, asRecord, planId, type IntentBody, type ObjectRef, type ResourceEntry, type SignedStatement, type VersionedObject, statementType } from '@chronolog-ledger/core'
 import { Bytes32Ty, recordTy, U64Ty, UnitTy, vec, variantTy } from '@chronolog-ledger/crl-ref'
+import { accountOf, credit, newCommandId } from './accounts.js'
 import { action, guardedBy, readTerms, wire, type Guarding } from './codec.js'
 import {
   allocated, and, id, or, paysTo, predicate, reject, rules, self, signedBy, tx, u64, when, type Term,
@@ -8,7 +9,8 @@ import { signStatement, type IntentPlan, type LedgerRef, type NewOutput, type Si
 
 /**
  * Shared money and shared powers. A treasury is spent when members of enough weight sign the
- * transition or approved it beforehand: a joint account, a multi-signature wallet, a board. An
+ * transition or approved it beforehand: a joint account, a multi-signature wallet, a board. Its
+ * money is best kept in its account (`accountOf`): anyone pays in without moving the treasury. An
  * approval names one exact transition, whatever it does: pay, mint, delegate, change the members.
  * It is void once the treasury has moved. A motion asks a group to pay someone: the money waits
  * in it, members sign their consent whenever they like, each on their own device, and once enough
@@ -58,6 +60,21 @@ export const readTreasury = (object: Guarding): Group | null => readTerms(object
 export const approve = (body: IntentBody, member: Signer): SignedStatement => signStatement(body, TREASURY_APPROVAL, wire({ plan: planId(body) }), [member])
 /** The input that spends a treasury; members of enough weight must sign the plan or have approved it. */
 export const spendTreasury = (object: ObjectRef) => ({ object, redeemer: wire({ _unit: true }) })
+/**
+ * Pay out of a treasury's account; the treasury goes on with all it holds. `signers` are members, or
+ * whoever carries it out once members of enough weight approved it (`approve`).
+ */
+export function payFromTreasury(object: VersionedObject, payments: readonly { to: Uint8Array; resourceId: Uint8Array; amount: bigint }[],
+  signers: readonly Uint8Array[], commandId = newCommandId()): IntentPlan {
+  const totals = new Map<string, { principalId: Uint8Array; resourceId: Uint8Array; amount: bigint }>()
+  for (const { resourceId, amount } of payments) {
+    const k = toHex(resourceId)
+    totals.set(k, { principalId: accountOf(object), resourceId, amount: (totals.get(k)?.amount ?? 0n) + amount })
+  }
+  return { signers, commandId, inputs: [spendTreasury(object)], withdrawals: [...totals.values()], outputs: [
+    { ownership: object.ownership, datum: object.datum, resources: object.resources, capability: object.capability, successorOf: object },
+    ...payments.map(({ to, resourceId, amount }) => credit(to, { resourceId, amount }))] }
+}
 
 export interface MotionTerms extends Group { payee: Uint8Array; returnTo: Uint8Array; closesMs: bigint }
 export const MOTION_CONSENT = statementType('chronolog-ledger/kit/motion/consent/v1')

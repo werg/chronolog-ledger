@@ -3,9 +3,9 @@ import {
   type Capability, type CapabilitySpec, type IntentBody, type OwnershipGuard, type ResourceEntry, type SignedStatement, type VersionedObject,
   type Withdrawal,
 } from '@chronolog-ledger/core'
-import { U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
+import { Bytes32Ty, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
 import {
-  buildIntent, capture, credit, deposit, escrow, ESCROW_RELEASE_SCOPE, hold, lockEscrow, placeHold, predicate, releaseExpired, rules, settleEscrow, signEscrowAgreement, signStatement, tx,
+  accountOf, and, buildIntent, capture, credit, deposit, draws, escrow, ESCROW_RELEASE_SCOPE, hold, lockEscrow, no, placeHold, predicate, principalOf, reject, releaseExpired, rules, self, settleEscrow, signEscrowAgreement, signStatement, tx,
   type EscrowAgreement, type IntentPlan, type NamedUse, type NewOutput, type Signer,
 } from '@chronolog-ledger/kit'
 import { capability, owned } from '@chronolog-ledger/kit/testing'
@@ -24,6 +24,14 @@ const spec = statementType('chronolog-ledger/conformance/note/v1')
 
 /** A predicate that is no part of any feature: accept when the transition has as many outputs as the redeemer says. */
 export const counting = predicate(UnitTy, U64Ty, (_datum, count) => rules([tx.outputs.length().eq(count), 7]))
+/**
+ * A pot that gives away half of what it has at a time, and nothing of anyone else's in the same
+ * transition. It reads every field a predicate sees of a withdrawal.
+ */
+export const halving = predicate(Bytes32Ty, UnitTy, resource => tx.target.cases({ Input: i => rules(
+  [draws(i, w => and(w.get('resourceId').eq(resource), w.get('amount').add(w.get('amount')).has(twice => twice.le(w.get('balance'))))), 21],
+  [tx.withdrawals.every(w => and(w.get('input').is(i), self(i, o => principalOf(o.get('objectId')).eq(w.get('owner'))))), 22],
+  [tx.outputs.any(o => and(o.get('identity').cases({ Successor: k => k.eq(i) }, no), self(i, x => x.get('ownership').eq(o.get('ownership'))))), 23]) }, reject(20)))
 export const gate: Extract<OwnershipGuard, { kind: 'ownedByPredicate' }> = { kind: 'ownedByPredicate', predicateRef: counting.ref, paramsDigest: fixed(8), checkOnInit: true }
 
 /** Alice issues money, art, a capped and a governed resource and holds the capabilities over them; Bob holds gold. */
@@ -492,7 +500,38 @@ function accounts(): Scenario[] {
   g.now = 3000n
   g.run('captured late', capture(two, terms, 40n), 'predicate:rejected(1103)@5')
   g.run('returned by anyone', releaseExpired(two, terms, dave.principalId))
-  return [s, m, g]
+
+  // Accounts of guarded objects: who pays in needs nothing of the object, who takes out consumes it
+  const pot = genesisObject('pot', { ownership: { ...gate, predicateRef: halving.ref, checkOnInit: false }, datum: encode(w.usd.resourceId) })
+  const drawFrom = (o: { objectId: Uint8Array }, n: bigint, r = w.usd): Withdrawal => ({ principalId: accountOf(o), resourceId: r.resourceId, amount: n })
+  const o = new Scenario('accounts of objects', { ...w.genesis, programs: [...w.genesis.programs, halving.program], objects: [...w.genesis.objects, pot],
+    accounts: [...w.genesis.accounts, drawFrom(w.locked, 9n), drawFrom(w.money, 9n)] })
+  const top = (n: bigint): IntentPlan => ({ ...send(n), outputs: [credit(accountOf(pot), w.cash(n))] })
+  const again = (x: VersionedObject): NewOutput => ({ ownership: x.ownership, datum: x.datum, successorOf: x })
+  const half = (x: VersionedObject, n: bigint, more: Partial<IntentPlan> = {}): IntentPlan => ({ signers: [], commandId: command(), inputs: [{ object: x, redeemer: UNIT }], withdrawals: [drawFrom(x, n)],
+    outputs: [again(x), into(dave, w.cash(n))], ...more })
+  o.run('paid into', top(40n))
+  o.run('paid into again, the object as it was', top(20n))
+  o.run('taken without the object', half(pot, 30n, { signers: [dave.principalId], inputs: [], outputs: [into(dave, w.cash(30n))] }), 'auth:missing_owner_signature@3')
+  o.run('taken with another object', { ...half(pot, 5n), inputs: [{ object: w.locked, redeemer: encode(1n) }], outputs: [into(dave, w.cash(10n))] }, 'auth:missing_owner_signature@3')
+  o.run('taken under the object\'s own id', half(pot, 30n, { withdrawals: [{ ...drawFrom(pot, 30n), principalId: pot.objectId }] }), 'auth:missing_owner_signature@3')
+  o.run('more than half', half(pot, 31n), 'predicate:rejected(21)@5')
+  o.run('more than there is', half(pot, 61n), 'account:insufficient@4')
+  o.run('without going on', half(pot, 30n, { outputs: [into(dave, w.cash(30n))] }), 'predicate:rejected(23)@5')
+  o.run('beside someone else\'s', half(pot, 30n, { signers: [alice.principalId], withdrawals: [drawFrom(pot, 30n), account(alice, w.usd, 1n)], outputs: [again(pot), into(dave, w.cash(31n))] }), 'predicate:rejected(22)@5')
+  const [kept] = o.run('half of it', half(pot, 30n)) as [VersionedObject]
+  o.run('by the version before', half(pot, 1n), 'object:already_consumed@3')
+  o.run('half of the rest', half(kept, 15n))
+  // A principal's own object has no accounts: its owner owns them
+  o.run('from the account of an object a person owns', { signers: [alice.principalId], commandId: command(), inputs: [{ object: w.money }], withdrawals: [drawFrom(w.money, 9n)], outputs: [to(alice, w.cash(109n))] }, 'auth:missing_owner_signature@3')
+  const opened: IntentPlan = { signers: [], inputs: [{ object: w.locked, redeemer: encode(1n) }], withdrawals: [drawFrom(w.locked, 9n)], outputs: [into(carol, w.cash(14n))] }
+  o.run('refused by its predicate', { ...opened, inputs: [{ object: w.locked, redeemer: encode(2n) }] }, 'predicate:rejected(7)@5')
+  const [mine] = o.run('an allowance of Alice\'s', { signers: [alice.principalId], outputs: [{ ownership: owned(bob), capability: capability({ kind: 'SpendCap', grantor: alice.principalId, resourceIds: [w.usd.resourceId], allowedRecipients: null }) }] }) as [VersionedObject]
+  o.run('with an allowance nobody needs', { ...opened, signers: [bob.principalId], refs: [mine], uses: [{ capability: mine, withdraw: accountOf(w.locked), resourceId: w.usd.resourceId }] }, 'capability:unneeded_use@3')
+  o.run('what the object and its account hold', opened)
+  o.run('paid in after the object ended', { ...send(1n), outputs: [credit(accountOf(w.locked), w.cash(1n))] })
+  o.run('and gone for good', { ...half(w.locked, 1n), inputs: [{ object: w.locked, redeemer: encode(2n) }] }, 'object:already_consumed@3')
+  return [s, m, g, o]
 }
 
 /** A supply its definition fixes, though the ledger holds a capability to mint it: no transition and no `genesisState` leaves both. */
@@ -728,7 +767,8 @@ export function generated(seed: number, length: number): Scenario {
   const allowance = (from: Signer, to: Signer, total: bigint) => genesisObject(`allowance ${total}`, { ownership: owned(to), capability: capability(
     { kind: 'SpendCap', grantor: from.principalId, resourceIds: [b.usd.resourceId], allowedRecipients: null },
     { delegationDepth: 1, limits: { total, perTx: null, period: { lengthMs: 1000n, amount: 60n } } }) })
-  const w = { ...b, genesis: { ...b.genesis, objects: [...b.genesis.objects, allowance(alice, bob, 150n), allowance(carol, dave, 90n)] } }
+  const w = { ...b, genesis: { ...b.genesis, objects: [...b.genesis.objects, allowance(alice, bob, 150n), allowance(carol, dave, 90n)],
+    accounts: [...b.genesis.accounts, { principalId: accountOf(b.locked), resourceId: b.usd.resourceId, amount: 40n }] } }
   const s = new Scenario('generated ' + seed, w.genesis, { programs: r.chance(0.5) ? 'open' : 'genesis', revoked: r.chance(0.08) ? [dave.principalId] : [] })
   let live: VersionedObject[] = [...w.genesis.objects]
   const minted = { unit: 10 }, past: IntentPlan[] = []
@@ -748,10 +788,15 @@ export function generated(seed: number, length: number): Scenario {
 const ownerOf = (o: VersionedObject) => o.ownership.kind === 'ownedByPrincipal' ? o.ownership.principalId : null
 const isGuarded = (o: VersionedObject) => o.ownership.kind === 'ownedByPredicate' || o.ownership.kind === 'sharedByPredicate'
 function generatedPlan(r: Random, w: World, live: readonly VersionedObject[], balances: readonly Withdrawal[], minted: { unit: number }): IntentPlan {
-  const caps = live.filter(o => o.capability), signers = new Map<string, Uint8Array>(), sign = (p: Uint8Array | null) => { if (p && r.chance(0.95)) signers.set(toHex(p), p) }
+  const caps = live.filter(o => o.capability), signers = new Map<string, Uint8Array>(), sign = (p: Uint8Array | null) => { if (p && SIGNERS.some(s => toHex(s.principalId) === toHex(p)) && r.chance(0.95)) signers.set(toHex(p), p) }
   const inputs = r.some(live.filter(o => !o.capability && o.ownership.kind !== 'immutable'), 3)
   // Mostly within what the account holds, and one more now and then
   const withdrawals = (r.chance(0.5) ? r.some(balances, 2) : []).map(b => ({ ...b, amount: r.chance(0.08) ? b.amount + 1n : 1n + BigInt(r.below(Number(b.amount))) }))
+  // An object's account is drawn on by consuming the object, but for a slip now and then
+  for (const x of withdrawals) {
+    const owner = live.find(o => isGuarded(o) && toHex(accountOf(o)) === toHex(x.principalId))
+    if (owner && !inputs.includes(owner) && r.chance(0.9)) inputs.push(owner)
+  }
   const refs = new Map<string, VersionedObject>(), read = (o: VersionedObject) => { refs.set(toHex(o.objectId), o); return o }
   const amounts = new Map<string, { id: Uint8Array; n: bigint }>(), loose: { id: Uint8Array; unit: Uint8Array }[] = []
   const add = (e: ResourceEntry, sign: 1n | -1n = 1n) => {
@@ -813,10 +858,14 @@ function generatedPlan(r: Random, w: World, live: readonly VersionedObject[], ba
     if (entry && 'units' in entry) { entry.units.push(unit); entry.units.sort(bySort) } else p.push({ resourceId: id, units: [unit] })
   }
   const guardedInput = inputs.find(isGuarded), successors = inputs.filter(o => !isGuarded(o))
+  const guardedLive = live.filter(isGuarded), ongoing = inputs.filter(isGuarded)
   const outputs: NewOutput[] = parts.map(resources => {
     const who = r.pick(SIGNERS), out: NewOutput = r.chance(0.15) ? counted<NewOutput>({ ownership: gate, datum: UNIT, resources }) : { ownership: owned(who), resources }
     if (r.chance(0.15) && successors.length) out.successorOf = successors.pop()!
-    else if (!out.datum && r.chance(resources.length && !resources.some(e => 'units' in e) ? 0.4 : 0.03)) out.toAccount = true
+    else if (!out.datum && r.chance(resources.length && !resources.some(e => 'units' in e) ? 0.4 : 0.03)) {
+      out.toAccount = true
+      if (guardedLive.length && r.chance(0.3)) out.ownership = { kind: 'ownedByPrincipal', principalId: accountOf(r.pick(guardedLive)) }
+    } else if (out.datum && ongoing.length && r.chance(0.6)) out.successorOf = ongoing.pop()!
     if (guardedInput && r.chance(0.4)) out.allocatedTo = guardedInput
     return out
   })

@@ -1,12 +1,13 @@
 import ChronologLedger.GrantHistory
+import ChronologLedger.Settlement
 
 /-!
 # Who authorizes an accepted transition
 
 Every required signer signed it, and everything it takes from a principal, an input they own or a
 withdrawal from an account of theirs, was given up by that principal: by signing, or through a
-`SpendCap` they granted, charged once for exactly what was taken. So a balance falls only by its
-owner's leave, and a capability's limits bound what is withdrawn under it.
+`SpendCap` they granted, charged once for exactly what was taken. An object has
+accounts too; its predicate gives them up. So a balance falls only by its owner's leave, and a capability's limits bound what is withdrawn under it.
 -/
 
 namespace ChronologLedger
@@ -147,14 +148,14 @@ private theorem need_closed {b : IntentBody} {timeMs : Nat} {g live : Grants} {l
     (revoked : steps (revoke b.requiredSigners) g b.revocations = .ok live)
     (owned : source.owned b l = some (.ownedByPrincipal owner, r))
     (need : ∀ needed, collect (needsOf b) l.inputs.zipIdx = .ok needed →
-      (∃ n ∈ needed.flatten ++ withdrawalNeeds b, n.source = source) ∧
-      ∀ n ∈ needed.flatten ++ withdrawalNeeds b, n.source = source → n.amount = amount) :
+      (∃ n ∈ needed.flatten ++ withdrawalNeeds b l, n.source = source) ∧
+      ∀ n ∈ needed.flatten ++ withdrawalNeeds b l, n.source = source → n.amount = amount) :
     Spent b timeMs live l a.uses source owner r amount := by
   simp only [authorize, bind_ok, require_ok, Except.ok.injEq] at ok
   obtain ⟨live', hl, needed, hn, z, hz, _, done, uses, hu, _, _, rfl⟩ := ok
   rw [revoked] at hl
   cases hl
-  have start : Settling b timeMs live l source owner r amount ⟨needed.flatten ++ withdrawalNeeds b, [], []⟩ :=
+  have start : Settling b timeMs live l source owner r amount ⟨needed.flatten ++ withdrawalNeeds b l, [], []⟩ :=
     .inl ⟨(need needed hn).1, (need needed hn).2, rfl⟩
   have last := steps_invariant (Settling b timeMs live l source owner r amount) (fun s u t hu now step => by
     simp only [useCapability, bind_ok] at step
@@ -171,7 +172,35 @@ private theorem need_closed {b : IntentBody} {timeMs : Nat} {g live : Grants} {l
       (fun _ => rfl) (fun h k => k.trans h) (fun _ _ _ _ e => delta_ok e) hu
     simpa only [Spent, rest] using spent
 
-private theorem withdrawal_need {b : IntentBody} {n : Need} (h : n ∈ withdrawalNeeds b) :
+/-- What nothing needs is not used: a use of a `SpendCap` for it is refused. -/
+private theorem unneeded_unused {b : IntentBody} {timeMs : Nat} {g : Grants} {l : Loaded} {a : Authority} {source : Source}
+    (ok : authorize b timeMs g l = .ok a)
+    (free : ∀ needed, collect (needsOf b) l.inputs.zipIdx = .ok needed →
+      ∀ n ∈ needed.flatten ++ withdrawalNeeds b l, n.source ≠ source) :
+    a.uses.filter (·.purpose = .spend source) = [] := by
+  simp only [authorize, bind_ok, require_ok, Except.ok.injEq] at ok
+  obtain ⟨live, _, needed, hn, z, hz, _, _, uses, hu, _, _, rfl⟩ := ok
+  have last := steps_invariant (fun s : AuthState => (∀ n ∈ s.needed, n.source ≠ source) ∧ s.uses.filter (·.purpose = .spend source) = [])
+    (fun s u t _ now step => by
+      have spend : ∀ {h : Held} {at_ : Source}, useSpend b timeMs live l s h at_ = .ok t →
+          (∀ n ∈ t.needed, n.source ≠ source) ∧ t.uses.filter (·.purpose = .spend source) = [] := by
+        intro h at_ step
+        obtain ⟨left, need, _, _, _, _, mem, named, _, _, _, _, _, added⟩ := useSpend_ok step
+        have other : at_ ≠ source := named ▸ now.1 need mem
+        refine ⟨fun n hn => ?_, (other_purpose (p := .spend source) added (by simpa using other)).trans now.2⟩
+        rw [left, List.mem_filter] at hn
+        exact now.1 n hn.1
+      simp only [useCapability, bind_ok] at step
+      obtain ⟨h, _, step⟩ := step
+      split at step
+      · exact spend step
+      · exact spend step
+      · obtain ⟨left, added⟩ := useAct_ok step
+        exact ⟨left ▸ now.1, (other_purpose (p := .spend source) added (by simp)).trans now.2⟩) ⟨free needed hn, rfl⟩ hz
+  exact (steps_rel (fun x y : List Use => y.filter (·.purpose = .spend source) = x.filter (·.purpose = .spend source))
+    (fun _ => rfl) (fun h k => k.trans h) (fun _ _ _ _ e => delta_ok e) hu).trans last.2
+
+private theorem withdrawal_need {b : IntentBody} {l : Loaded} {n : Need} (h : n ∈ withdrawalNeeds b l) :
     ∃ i w, b.withdrawals[i]? = some w ∧ n = ⟨.account i, w.amount.val⟩ := by
   simp only [withdrawalNeeds, List.mem_flatMap] at h
   obtain ⟨⟨w, i⟩, mem, h⟩ := h
@@ -246,13 +275,33 @@ theorem owners_authorize {c : BatchContext} {s : LedgerState} {tx : TransitionIn
   · obtain ⟨_, _, _, rfl⟩ := withdrawal_need mem
     cases same
 
+/-- The account under `p` belongs to a guarded object this transition consumes, and that object's
+    predicate, which sees every withdrawal, accepted. -/
+def ObjectAccepts (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (p : PrincipalId) : Prop :=
+  ∃ i o, objectPrincipal o.ref.objectId = p ∧ Accepts c s tx a i o
+
+private theorem owning_accepts {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
+    (h : transition c s tx = .accepted a) {p : PrincipalId} (owns : (owningInput a.authorized.loaded p).isSome = true) :
+    ObjectAccepts c s tx a p := by
+  obtain ⟨i, hi⟩ := Option.isSome_iff_exists.mp owns
+  obtain ⟨lt, this, _⟩ := List.findIdx?_eq_some_iff_getElem.mp hi
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at this
+  exact ⟨i, a.authorized.loaded.inputs[i], this.2, guarded_accepts h (List.getElem?_eq_getElem lt) this.1⟩
+
+private theorem accepts_owning {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {p : PrincipalId}
+    (h : ObjectAccepts c s tx a p) : (owningInput a.authorized.loaded p).isSome = true := by
+  obtain ⟨i, o, own, ho, _, guard, _⟩ := h
+  rw [owningInput, List.findIdx?_isSome, List.any_eq_true]
+  exact ⟨o, List.mem_of_getElem? ho, by simp [guard, own]⟩
+
 /-- **An account is drawn on only by its owner's leave.** In any accepted transition, the owner of each
-    account withdrawn from is a required signer, or a `SpendCap` of that owner, over that resource, was
-    used for the withdrawal and charged once, for exactly the amount withdrawn. -/
+    account withdrawn from is a required signer, or is a guarded object the transition consumes, whose
+    predicate accepted, or a `SpendCap` of that owner, over that resource, was used for the withdrawal
+    and charged once, for exactly the amount withdrawn. -/
 theorem withdrawals_authorize {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (h : transition c s tx = .accepted a) :
     ∃ live, steps (revoke tx.body.requiredSigners) s.grants tx.body.revocations = .ok live ∧
-      ∀ i w, tx.body.withdrawals[i]? = some w → w.principalId ∈ tx.body.requiredSigners ∨
+      ∀ i w, tx.body.withdrawals[i]? = some w → w.principalId ∈ tx.body.requiredSigners ∨ ObjectAccepts c s tx a w.principalId ∨
         Spent tx.body c.effectiveTimeMs live a.authorized.loaded a.authorized.authority.uses (.account i) w.principalId
           w.resourceId w.amount.val := by
   have ok := read_authority (accepted_stages h).readOk
@@ -260,9 +309,11 @@ theorem withdrawals_authorize {c : BatchContext} {s : LedgerState} {tx : Transit
   refine ⟨live, hl, fun i w hw => ?_⟩
   by_cases signs : w.principalId ∈ tx.body.requiredSigners
   · exact .inl signs
-  refine .inr (need_closed ok hl (by simp [Source.owned, hw]) fun needed hn => ⟨⟨⟨.account i, w.amount.val⟩, ?_, rfl⟩, fun n mem same => ?_⟩)
+  by_cases owns : (owningInput a.authorized.loaded w.principalId).isSome = true
+  · exact .inr (.inl (owning_accepts h owns))
+  refine .inr (.inr <| need_closed ok hl (by simp [Source.owned, hw]) fun needed hn => ⟨⟨⟨.account i, w.amount.val⟩, ?_, rfl⟩, fun n mem same => ?_⟩)
   · refine List.mem_append_right _ (List.mem_flatMap.mpr ⟨(w, i), List.mk_mem_zipIdx_iff_getElem?.mpr hw, ?_⟩)
-    simp [signs]
+    simp [signs, owns]
   · rcases List.mem_append.mp mem with mem | mem
     · obtain ⟨_, _, _, _, _, rfl⟩ := input_need hn mem
       cases same
@@ -272,6 +323,30 @@ theorem withdrawals_authorize {c : BatchContext} {s : LedgerState} {tx : Transit
       rw [hw] at hw'
       cases hw'
       rfl
+
+/-- **Nobody's capability pays for what an object gives up**: a withdrawal from a consumed guarded
+    object's account is charged to no `SpendCap`. -/
+theorem object_draw_uncharged {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
+    (h : transition c s tx = .accepted a) {i : Nat} {w : Withdrawal} (hw : tx.body.withdrawals[i]? = some w)
+    (owns : (owningInput a.authorized.loaded w.principalId).isSome = true) :
+    a.authorized.authority.uses.filter (·.purpose = .spend (.account i)) = [] := by
+  refine unneeded_unused (read_authority (accepted_stages h).readOk) fun needed hn n mem same => ?_
+  rcases List.mem_append.mp mem with mem | mem
+  · obtain ⟨_, _, _, _, _, rfl⟩ := input_need hn mem
+    cases same
+  · simp only [withdrawalNeeds, List.mem_flatMap] at mem
+    obtain ⟨⟨w', j⟩, at_, mem⟩ := mem
+    dsimp only at mem
+    split at mem
+    · cases mem
+    · rename_i needs
+      simp only [List.mem_singleton] at mem
+      subst mem
+      simp only [Source.account.injEq] at same
+      subst same
+      rw [List.mk_mem_zipIdx_iff_getElem?, hw] at at_
+      cases at_
+      exact needs (.inr owns)
 
 /-! ## Balances -/
 
@@ -313,11 +388,12 @@ theorem withdrawals_covered {c : BatchContext} {s : LedgerState} {tx : Transitio
   omega
 
 /-- **A balance falls only by its owner's leave**: through a withdrawal from that account of at least
-    the difference, which its owner signed, or a `SpendCap` of the owner's covers and is charged for. -/
+    the difference, which its owner signed, which the predicate of the object it belongs to accepted, or
+    which a `SpendCap` of the owner's covers and is charged for. -/
 theorem balance_falls_by_leave {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (h : transition c s tx = .accepted a) {k : AccountKey} (less : balanceOf a.next.accounts k < balanceOf s.accounts k) :
     ∃ i w, tx.body.withdrawals[i]? = some w ∧ w.account = k ∧ balanceOf s.accounts k ≤ balanceOf a.next.accounts k + w.amount.val ∧
-      ((∃ sig ∈ tx.signatures, Signed c (sigPayload s.logId s.domainId a.prepared.id) k.1 sig) ∨
+      ((∃ sig ∈ tx.signatures, Signed c (sigPayload s.logId s.domainId a.prepared.id) k.1 sig) ∨ ObjectAccepts c s tx a k.1 ∨
         ∃ live, steps (revoke tx.body.requiredSigners) s.grants tx.body.revocations = .ok live ∧
           Spent tx.body c.effectiveTimeMs live a.authorized.loaded a.authorized.authority.uses (.account i) k.1 k.2 w.amount.val) := by
   have moved := (accounts_exact h k).1
@@ -328,9 +404,10 @@ theorem balance_falls_by_leave {c : BatchContext} {s : LedgerState} {tx : Transi
   refine ⟨i, w, hi, e, by omega, ?_⟩
   subst e
   obtain ⟨live, hl, all⟩ := withdrawals_authorize h
-  rcases all i w hi with signs | spent
+  rcases all i w hi with signs | owns | spent
   · exact .inl (signers_signed h _ signs)
-  · exact .inr ⟨live, hl, spent⟩
+  · exact .inr (.inl owns)
+  · exact .inr (.inr ⟨live, hl, spent⟩)
 
 /-! ## Withdrawals under a capability, over a history -/
 
@@ -396,8 +473,13 @@ theorem withdrawn_used {c : BatchContext} {s : LedgerState} {tx : TransitionInte
   split
   · rename_i cond
     obtain ⟨unsigned, u, hu, purpose, charged⟩ := cond
-    rcases all i w (List.mk_mem_zipIdx_iff_getElem?.mp hx) with signs | ⟨_, _, _, held, _, _, _, _, _, _, _, one⟩
+    have hw := List.mk_mem_zipIdx_iff_getElem?.mp hx
+    rcases all i w hw with signs | object | ⟨_, _, _, held, _, _, _, _, _, _, _, one⟩
     · exact absurd signs unsigned
+    · have mem : u ∈ a.authorized.authority.uses.filter (·.purpose = .spend (.account i)) :=
+        List.mem_filter.mpr ⟨hu, by simp [purpose]⟩
+      rw [object_draw_uncharged h hw (accepts_owning object)] at mem
+      cases mem
     · have mem : u ∈ a.authorized.authority.uses.filter (·.purpose = .spend (.account i)) :=
         List.mem_filter.mpr ⟨hu, by simp [purpose]⟩
       rw [one, List.mem_singleton] at mem
