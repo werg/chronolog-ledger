@@ -127,27 +127,59 @@ theorem typedDatum_conforms {t : Ty} {raw : ByteArray} {code : String} {v : Val}
   obtain ⟨_, h, _, ⟨_, ok⟩, rfl⟩ := h
   exact ⟨h, ok⟩
 
+theorem conforms_each {d n : Nat} {t : Ty} {xs : List Val} (h : conformsAt (d+1) (.vec t n) (.array xs) = true) :
+    xs.length ≤ n ∧ ∀ x ∈ xs, conformsAt d t x = true := by
+  simpa only [conformsAt, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] using h
+
+/-- What the kernel shows of an entry says how much it is in 32 bytes. -/
+theorem shown_small {d : Nat} {o : VersionedObject} (ok : conformsAt (d+5) objectTy (objectView o) = true) : ∀ e ∈ o.resources, e.quantity < 2 ^ 256 := by
+  intro e he
+  obtain ⟨y, hy, ok⟩ := conforms_field ok (name := "resources") (t := .vec resourceTy 16) (by simp)
+  have : y = .array (o.resources.map entryView) := by simpa [objectView, fields, CborVal.field?] using hy.symm
+  subst this
+  obtain ⟨z, hz, ok⟩ := conforms_field ((conforms_each ok).2 _ (List.mem_map.mpr ⟨e, he, rfl⟩)) (name := "units") (t := .vec .bytes32 16) (by simp)
+  have : z = byteStrings e.unitIds := by simpa [entryView, fields, CborVal.field?] using hz.symm
+  subst this
+  have few := (conforms_each ok).1
+  rw [List.length_map] at few
+  cases holds : e.holding with
+  | amount n => simp [ResourceEntry.quantity, holds]
+  | units us =>
+    have : us.length ≤ 16 := by simpa [ResourceEntry.unitIds, holds] using few
+    simp only [ResourceEntry.quantity, holds]
+    omega
+
+/-- Where a program judged, it ran on what the kernel shows, and accepted. -/
+theorem ran_sees {p : Program} (known : (knownTo s tx.body a.authorized.published).program ref = some p) {place : PredicateTarget}
+    (j : Judged c s tx a place ref) :
+    ∃ ctx raw τ, Sees (seen c s tx a) place ref ctx ∧ targetDatum (seen c s tx a) place = .ok raw ∧ decodeLedgerCbor raw = .ok ctx.targetDatumVal ∧
+      conforms p.datumTy ctx.targetDatumVal = true ∧ (∀ o ∈ a.authorized.loaded.inputs, ∀ e ∈ o.resources, e.quantity < 2 ^ 256) ∧
+      Res ctx p.redeemerTy [p.redeemerTy, p.datumTy] [ctx.redeemerVal, ctx.targetDatumVal] p.body τ (.done .accept) := by
+  obtain ⟨r, _, _, ran⟩ := j
+  obtain ⟨ctx, e, hctx, he, run⟩ := runPredicate_ok known ran
+  obtain ⟨τ, res⟩ := program_res he run
+  simp only [predicateContext, bind_ok, require_ok, pure_ok, Except.ok.injEq] at hctx
+  obtain ⟨raw, hraw, d, hd, r', hr', _, _, _, bounded, made⟩ := hctx
+  obtain ⟨dec, ok⟩ := typedDatum_conforms hd
+  simp only [checkContext, List.all_cons, Bool.and_eq_true] at bounded
+  have now := bounded.1.1.1.2.2.2.2.2.2.2.2.2.1
+  have inputs := bounded.1.1.1.2.2.2.2.2.2.2.2.2.2.1
+  refine ⟨ctx, raw, τ, ?_, hraw, by rw [← made]; exact dec, by rw [← made]; exact ok, fun o ho => shown_small (d := 27) ?_, res⟩
+  · subst made
+    exact ⟨rfl, rfl, rfl, by simpa [conforms, conformsAt] using now, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · exact (conforms_each (d := 32) inputs).2 _ (List.mem_map.mpr ⟨o, ho, rfl⟩)
+
 /-- Where the guard judged, it ran on what the kernel shows, and accepted. -/
 theorem judged_sees (here : Installed ref s) (genuine : Genuine ref a) {place : PredicateTarget} (j : Judged c s tx a place ref) :
     ∃ ctx raw τ, Sees (seen c s tx a) place ref ctx ∧ targetDatum (seen c s tx a) place = .ok raw ∧ decodeLedgerCbor raw = .ok ctx.targetDatumVal ∧
       conforms bridgeDatumTy ctx.targetDatumVal = true ∧
       Res ctx unitTy [unitTy, bridgeDatumTy] [ctx.redeemerVal, ctx.targetDatumVal] (VaultProgram.body 2) τ (.done .accept) := by
-  obtain ⟨r, _, _, ran⟩ := j
   cases known : (knownTo s tx.body a.authorized.published).program ref with
-  | none => simp [runPredicate, known] at ran
+  | none => obtain ⟨r, _, _, ran⟩ := j; simp [runPredicate, known] at ran
   | some p =>
     obtain rfl := known_guard here genuine known
-    obtain ⟨ctx, e, hctx, he, run⟩ := runPredicate_ok known ran
-    obtain ⟨τ, res⟩ := program_res he run
-    simp only [predicateContext, bind_ok, require_ok, pure_ok, Except.ok.injEq] at hctx
-    obtain ⟨raw, hraw, d, hd, r', hr', _, _, _, bounded, made⟩ := hctx
-    obtain ⟨dec, ok⟩ := typedDatum_conforms hd
-    refine ⟨ctx, raw, τ, ?_, hraw, by rw [← made]; exact dec, by rw [← made]; exact ok, res⟩
-    subst made
-    refine ⟨rfl, rfl, rfl, ?_, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-    simp only [checkContext, List.all_cons, Bool.and_eq_true] at bounded
-    have now := bounded.1.1.1.2.2.2.2.2.2.2.2.2.1
-    simpa [conforms, conformsAt] using now
+    obtain ⟨ctx, raw, τ, sees, hraw, dec, ok, _, res⟩ := ran_sees known j
+    exact ⟨ctx, raw, τ, sees, hraw, dec, ok, res⟩
 
 /-! ## What a transition loads -/
 

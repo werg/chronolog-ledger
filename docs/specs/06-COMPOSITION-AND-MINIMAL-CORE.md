@@ -578,6 +578,7 @@ The same suite checks SHA-256 against Node's `crypto`, refuses float and non-can
 │   │   │                               # Accounting, History, GrantHistory, Authorization, Settlement: its proofs
 │   │   │                               # Escrow, EscrowProofs: the escrow module
 │   │   │                               # Vault, VaultData, VaultRules, VaultPays, VaultProofs: the vault module
+│   │   │                               # Vesting, VestingProofs: the vesting module
 │   │   │                               # CrlTerms: what a program's terms say when they hold
 │   │   │                               # Effects, Frontiers, Evidence, SettlementQc, WeightedQuorum, Theorems: evidence
 │   │   └── Oracle/                     # Main.lean, Parity.lean: `lake exe crl-oracle`

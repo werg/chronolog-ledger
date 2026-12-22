@@ -38,6 +38,8 @@ open ChronologLedger
 #print axioms revoked_never_used
 #print axioms genesis_sound
 #print axioms escrow_settles
+#print axioms VestingProgram.vesting_keeps
+#print axioms unvested_falls
 #print axioms Bridge.vault_pays
 #print axioms Bridge.paid_once
 #print axioms Bridge.vault_covers
