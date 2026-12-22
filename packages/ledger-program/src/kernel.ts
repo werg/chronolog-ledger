@@ -62,7 +62,9 @@ export interface BatchContext {
   exportVerifier?: Omit<Extract<ExportEnvironment, { closedEnvironment: true }>, 'targetLogId' | 'targetDomainId'>
 }
 
-const MAX_TX_USES = 32, MAX_TX_REVOCATIONS = 32, MAX_TX_DEFINITIONS = 8, MAX_TX_PROGRAMS = 4, MAX_OBJECT_RESOURCES = 16
+const MAX_TX_USES = 32, MAX_TX_REVOCATIONS = 32, MAX_TX_DEFINITIONS = 8, MAX_TX_PROGRAMS = 4
+/** What one object may hold: as many entries as a predicate can be shown. */
+export const MAX_OBJECT_RESOURCES = 16
 const guardProgram = (o: VersionedObject | ProposedObject) =>
   o.ownership.kind === 'ownedByPredicate' || o.ownership.kind === 'sharedByPredicate' ? o.ownership.predicateRef[1] : null
 

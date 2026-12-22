@@ -1,5 +1,3 @@
-import { execFileSync } from 'node:child_process'
-import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
   asRecord, decodeLedgerCbor, encodeLedgerCbor, expectTag, record, sha256, toCbor, toHex, U256_MAX, U64_MAX,
@@ -11,7 +9,7 @@ import {
   assertFloatFreeWasm, CRL_INTERPRETER_SHA256, CrlWasmInterpreter, encodeCrlProgram, encodeCrlRequest, encodeTransitionContext,
   loadDefaultCrlInterpreter, type WasmEvaluation,
 } from '@chronolog-ledger/runtime'
-import { binary, escrowLedger, invocations, type Invocation } from './interpreter-fixture.js'
+import { binary, escrowLedger, invocations, leanEvaluations, type Invocation } from './interpreter-fixture.js'
 
 // The build must reproduce the committed digest; a self-computed pin would accept any binary.
 const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
@@ -22,21 +20,6 @@ function reference({ view, limit, program, redeemer }: Invocation): WasmEvaluati
   const result = evalProgram(program, view, redeemer, limit)
   expect(result.fuelUsed).toBeLessThanOrEqual(staticMaxSteps(program))
   return result
-}
-
-// Interpret the same wire programs in Lean.
-function leanEvaluations(cases: Invocation[]): WasmEvaluation[] {
-  const cwd = fileURLToPath(new URL('../formal/lean/', import.meta.url))
-  const input = encodeLedgerCbor(toCbor(cases.map(c =>
-    [encodeCrlProgram(c.program), encodeTransitionContext(c.view), c.limit])))
-  const output = execFileSync('lean', ['--run', 'Oracle/Parity.lean'], {
-    cwd, env: { ...process.env, LEAN_PATH: cwd + '.lake/build/lib/lean' }, input, encoding: 'utf8',
-  })
-  return output.trim().split('\n').map((line): WasmEvaluation => {
-    const [code, n] = line.split(' ')
-    const fuelUsed = BigInt(n!)
-    return code === 'accept' ? { ok: true, value: { tag: 'accept' }, fuelUsed } : { ok: false, code: code!, fuelUsed }
-  })
 }
 
 type RawAbi = { memory: WebAssembly.Memory; alloc(n: number): number; eval_crl(p: number, n: number): bigint; eval_crl_json(p: number, n: number): bigint }

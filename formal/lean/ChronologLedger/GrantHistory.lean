@@ -176,8 +176,8 @@ theorem usable_live {b : IntentBody} {timeMs : Nat} {g : Grants} {h : Held} (e :
   obtain ⟨_, _, _, _, _, _, e⟩ := e
   exact live_ok e
 
-theorem exercise_live {b : IntentBody} {timeMs : Nat} {g : Grants} {uses next : List Use} {h : Held} {n : Nat}
-    (e : exercise b timeMs g uses h n = .ok next) (all : ∀ u ∈ uses, LiveUse g u) : ∀ u ∈ next, LiveUse g u := by
+theorem exercise_live {b : IntentBody} {timeMs : Nat} {g : Grants} {uses next : List Use} {h : Held} {p : Purpose} {n : Nat}
+    (e : exercise b timeMs g uses h p n = .ok next) (all : ∀ u ∈ uses, LiveUse g u) : ∀ u ∈ next, LiveUse g u := by
   simp only [exercise, bind_ok, Except.ok.injEq] at e
   obtain ⟨_, usable, _, _, _, _, rfl⟩ := e
   intro u hu
@@ -187,18 +187,23 @@ theorem exercise_live {b : IntentBody} {timeMs : Nat} {g : Grants} {uses next : 
     subst hu
     exact usable_live usable
 
+theorem useSpend_live {b : IntentBody} {timeMs : Nat} {g : Grants} {l : Loaded} {s t : AuthState} {h : Held} {source : Source}
+    (e : useSpend b timeMs g l s h source = .ok t) (all : ∀ u ∈ s.uses, LiveUse g u) : ∀ u ∈ t.uses, LiveUse g u := by
+  unfold useSpend at e
+  split at e
+  · simp only [bind_ok, Except.ok.injEq] at e
+    obtain ⟨_, _, _, _, uses, eu, rfl⟩ := e
+    exact exercise_live eu all
+  · simp at e
+  · simp at e
+
 theorem useCapability_live {b : IntentBody} {timeMs : Nat} {g : Grants} {l : Loaded} {s t : AuthState} {u : CapabilityUse}
     (e : useCapability b timeMs g l s u = .ok t) (all : ∀ u ∈ s.uses, LiveUse g u) : ∀ u ∈ t.uses, LiveUse g u := by
   simp only [useCapability, bind_ok] at e
   obtain ⟨h, _, e⟩ := e
   split at e
-  · unfold useSpend at e
-    split at e
-    · simp only [bind_ok, Except.ok.injEq] at e
-      obtain ⟨_, _, _, _, uses, eu, rfl⟩ := e
-      exact exercise_live eu all
-    · simp at e
-    · simp at e
+  · exact useSpend_live e all
+  · exact useSpend_live e all
   · simp only [useAct, bind_ok] at e
     obtain ⟨_, _, e⟩ := e
     split at e
@@ -274,6 +279,7 @@ theorem capabilityOutput_ok {b : IntentBody} {timeMs : Nat} {l : Loaded} {g h : 
   · simp only [bind_ok, Except.ok.injEq] at e
     obtain ⟨_, _, rfl⟩ := e
     exact .inl rfl
+  · cases e
   rename_i fresh
   split at e
   · rename_i root
@@ -319,11 +325,11 @@ structure Rooted (s : LedgerState) : Prop where
   rows : ∀ id, (look s.grants id).isSome = true → Taken s id
   aged : ∀ o ∈ s.objects, o.ref.version ≠ 0 → s.isConsumed ⟨o.ref.objectId, 0⟩
 
-theorem settle_grants {c : BatchContext} {s : LedgerState} {b : IntentBody} {a : Authorized} {z : Balance} {g : Grants}
-    (h : settleStage c s b a = .ok (z, g)) :
+theorem settle_grants {c : BatchContext} {s : LedgerState} {b : IntentBody} {a : Authorized} {z : Balance} {q : Accounts} {g : Grants}
+    (h : settleStage c s b a = .ok (z, q, g)) :
     checkCapabilityOutputs b c.effectiveTimeMs a.loaded a.authority.grants = .ok g := by
   simp only [settleStage, bind_ok, Except.ok.injEq, Prod.mk.injEq] at h
-  obtain ⟨_, _, _, h, _, rfl⟩ := h
+  obtain ⟨_, _, _, _, _, h, _, _, rfl⟩ := h
   exact h
 
 theorem read_authority {c : BatchContext} {s : LedgerState} {b : IntentBody} {outputs : List VersionedObject} {a : Authorized}
@@ -453,18 +459,18 @@ theorem rooted_next {c : BatchContext} {s : LedgerState} {tx : TransitionIntent}
       have before := ((settle_rows settled id).1 unused).trans ((revokes_kept revoked id).1 old)
       have next : a.next.grants = a.grants := by rw [st.nextIs]; rfl
       rw [next] at hid
-      rcases outputs_extend (settle_grants st.settleOk) id with e | ⟨⟨z, hz, _, rfl⟩, _⟩
+      rcases outputs_extend (settle_grants st.settleOk) id with e | ⟨⟨z, hz, fresh, rfl⟩, _⟩
       · rw [e, before] at hid; cases hid
       · rw [reads.outputs] at hz
         left
         rw [st.nextIs]
         simp only [LedgerState.object?, commit, List.find?_isSome, List.mem_append]
-        exact ⟨z.2, .inl (List.of_mem_zip hz).2, by simp⟩
+        exact ⟨z.2, .inl (kept_mem hz (by simp [ProposedObject.isPayment, fresh])), by simp⟩
   · have next := st.nextIs
     rw [next] at ho
     simp only [commit, List.mem_append, List.mem_filter] at ho
     rcases ho with new | ⟨old, _⟩
-    · obtain ⟨⟨p, j⟩, _, e⟩ := collect_mem (materialize_ok made).1 (List.mem_map_of_mem new)
+    · obtain ⟨⟨p, j⟩, _, e⟩ := collect_mem (materialize_ok made).1 (List.mem_map_of_mem ((kept_sublist _ _).subset new))
       rcases outputRef_ok e with ⟨_, e⟩ | ⟨i, q, _, hq, e, _⟩
       · rw [e] at past; exact absurd rfl past
       · -- a successor: its input's id was live, so it is taken, and it is consumed now
@@ -805,15 +811,17 @@ theorem revoked_never_used {s t : LedgerState} {txs : List Step} (run : Run s tx
 /-! ## Where a history starts -/
 
 /-- **An empty ledger satisfies every hypothesis** of the theorems over runs, so they hold of whatever
-    is defined, minted and issued on it. A genesis that starts with objects has to satisfy them itself. -/
+    is defined, minted and issued on it. `genesis_sound` says the same of any other start. -/
 theorem empty_sound (logId : Digest32) (domainId : String) :
     let s : LedgerState := { logId, domainId }
     Good s ∧ Rooted s ∧ Bounded s := by
-  refine ⟨⟨List.nodup_nil, fun r => ?_, fun r u hu => ?_, List.nodup_nil, fun r => ?_, fun r hr => ?_⟩, ⟨fun id h => ?_, fun o h => ?_⟩,
+  refine ⟨⟨List.nodup_nil, fun o h => ?_, ⟨List.nodup_nil, fun x h => ?_⟩, fun r => ?_, fun r u hu => ?_, List.nodup_nil, fun r => ?_, fun r hr => ?_⟩, ⟨fun id h => ?_, fun o h => ?_⟩,
     fun id r h => ?_⟩
-  · simp [LedgerState.held, unitsOf]
-  · simp [LedgerState.held, unitsOf] at hu
-  · simp [LedgerState.supplyRecord, supplyOf, LedgerState.held, quantityOf]
+  · cases h
+  · cases h
+  · simp [LedgerState.held, accountEntries, unitsOf]
+  · simp [LedgerState.held, accountEntries, unitsOf] at hu
+  · simp [LedgerState.supplyRecord, supplyOf, LedgerState.held, accountEntries, quantityOf]
   · simp [supplyOf] at hr
   · simp [look] at h
   · cases h

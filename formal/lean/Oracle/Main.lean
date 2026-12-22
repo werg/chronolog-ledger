@@ -84,6 +84,9 @@ def readEntry (s : LedgerState) (key : String) (raw : ByteArray) : Result Ledger
   let k ← fromHex k
   match table with
   | "objects" => return { s with objects := (← decodeAs Read.versionedObject raw) :: s.objects }
+  | "accounts" =>
+    let [n] ← decodeAs (Read.record ["balance"]) raw | throw "oracle:entry"
+    return { s with accounts := ((k.extract 0 32, k.extract 32 64), ← Read.amount n) :: s.accounts }
   | "definitions" => return { s with definitions := (← decodeAs Read.descriptor raw) :: s.definitions }
   | "supply" => return { s with supply := (← decodeAs Read.supply raw) :: s.supply }
   | "grants" => return { s with grants := (k, ← decodeAs Read.grant raw) :: s.grants }
@@ -111,6 +114,22 @@ def readRequest (raw : ByteArray) : Result Request := do
   let entries ← Read.list (pair Read.text Read.bytes) entries
   let state ← entries.foldlM (fun s (k, v) => readEntry s k v) { logId := ← Read.digest logId, domainId := ← Read.text domainId }
   return ⟨state, ← Read.list (readStep keys) steps⟩
+
+/-- What a binder gives `genesisState`. -/
+def readGenesis (raw : ByteArray) : Result Genesis := do
+  let .array [logId, domainId, programs, resources, accounts, objects] ← decodeLedgerCbor raw | throw "oracle:genesis"
+  let nested {α : Type} (read : CborVal → Result α) := Read.list fun v => do decodeAs read (← Read.bytes v)
+  return {
+    logId := ← Read.digest logId, domainId := ← Read.text domainId
+    programs := ← Read.list (fun v => do CRL.decodeProgram (← Read.bytes v)) programs
+    resources := ← nested Read.descriptor resources, accounts := ← Read.list Read.withdrawal accounts
+    objects := ← nested Read.versionedObject objects }
+
+/-- The root of the state a genesis starts from, or why it is refused. -/
+def startLedger (raw : ByteArray) : Result String := do
+  match genesisState (← readGenesis raw) with
+  | .ok s => return json [("code", quote "accepted"), ("root", hx (← tablesRoot s))]
+  | .error e => return json [("code", quote e)]
 
 /-! ## Running them -/
 
@@ -235,7 +254,9 @@ def commitCertificate (i : InputFrontier) : Result (QcContext × SettlementQC) :
     breaks one binding: `honest` (accepted), `domain` (record domainId "other"), `object` (record
     objectId `fixed 41` stored under the state key), `no-export-id` (datum without exportId), each
     export:core_binding_mismatch, and `absent` (the record left out of the tree:
-    export:bad_prolly_proof). -/
+    export:bad_prolly_proof).
+    `reads`: transitions that read the honest export, which is for one use: `once`, `again` after
+    that, and `twice` in one transition. -/
 def exportCheck (r : Request) : Result JsonFields := do
   let (txs, a) ← runAccepted r
   let some tx := txs.getLast? | throw "oracle:no_steps"
@@ -246,14 +267,14 @@ def exportCheck (r : Request) : Result JsonFields := do
   let payload := fields [("txId", .bytes id)]
   let stateKey := fixed 40
   let core : CertifiedExportCore := ⟨s.logId, s.domainId, "ledger", "escrow-released",
-    some (fixed 44), none, ← exportPayloadDigest payload, none, none, stateKey, false⟩
+    some (fixed 44), none, ← exportPayloadDigest payload, none, none, stateKey, true⟩
   let exported ← exportId (encodeExportCore core)
   let record : VersionedObject := {
     ref := ⟨stateKey, 0⟩, domainId := s.domainId, ownership := .immutable, resources := [],
     datum := ← encodeLedgerCbor (fields [("exportId", .bytes exported)]),
     originLogId := s.logId, originDomainId := s.domainId, createdTxId := id }
   let base ← tableEntries s
-  let attempt := fun (name : String) (replay : Bool) => do
+  let evidence := fun (name : String) (replay : Bool) => do
     let r := match name with
       | "domain" => { record with domainId := "other" }
       | "object" => { record with ref := ⟨fixed 41, 0⟩ }
@@ -275,10 +296,31 @@ def exportCheck (r : Request) : Result JsonFields := do
       source := ctx, committee, verify := fixtureVerify, allowExecutionQC := true,
       replay := if replay then some fun i => executionFor i root a.fuel else none,
       destinationLog := fixed 31, destinationDomain := "import", referenceTimeMs := 300 }
+    pure (x, policy)
+  let attempt := fun (name : String) (replay : Bool) => do
+    let (x, policy) ← evidence name replay
     pure (status (verifyCertifiedExport policy x))
   let openings ← ["honest", "domain", "object", "no-export-id", "absent"].mapM fun name =>
     return (name, quote (← attempt name true))
-  return [("code", quote (← attempt "honest" false)), ("actualRoot", hx (← tablesRoot s)), ("txId", hx id), ("openings", json openings)]
+  let (x, policy) ← evidence "honest" true
+  let read := fun (s : LedgerState) (n : UInt8) (refs : List ReadOnlyRef) => do
+    let reader := key 1
+    let b : IntentBody := {
+      logId := s.logId, domainId := s.domainId, authorityCutMs := 1, requiredSigners := [principalId reader], consumedInputs := [],
+      readOnlyRefs := refs, proposedOutputs := [], declaredBounds := ⟨0, 0, 0, none, none⟩, commandId := some (fixed n) }
+    let c : BatchContext := {
+      effectiveTimeMs := 400, factId := fixed n, authorityCutMs := 1, keys := [(principalId reader, reader)], remainingFuel := 0,
+      verify := fixtureVerify, effectId := slotId, exports := [x], verifyExport := some fun x => do let _ ← verifyCertifiedExport policy x }
+    pure (transition c s ⟨b, [fixtureSignature reader (sigPayload s.logId s.domainId (← txId b))]⟩)
+  let answer : Outcome → LedgerState × String
+    | .accepted a => (a.next, "accepted")
+    | .rejected code stage _ => (s, code ++ "@" ++ toString stage)
+  let ref := ReadOnlyRef.certifiedExport x.exportId
+  let (after, once) := answer (← read s 1 [ref])
+  let (_, again) := answer (← read after 2 [ref])
+  let (_, twice) := answer (← read s 3 [ref, ref])
+  return [("code", quote (← attempt "honest" false)), ("actualRoot", hx (← tablesRoot s)), ("txId", hx id), ("openings", json openings),
+    ("reads", json [("once", quote once), ("again", quote again), ("twice", quote twice)])]
 
 def qcFields (weights bitmap : List Nat) : JsonFields :=
   let ok := weightedQuorum weights bitmap
@@ -314,6 +356,7 @@ def command (args : List String) : Result (List String) := do
 def lineCommand (name : String) (raw : ByteArray) : Result (List String) := do
   match name with
   | "run" => return [← runRequest (← readRequest raw)]
+  | "genesis" => return [← startLedger raw]
   | "tx" => return [json (← describeTx raw)]
   | "statement" => return [json (← describeStatement raw)]
   | "effects-check" => effectsCheck (← readRequest raw)
@@ -332,7 +375,7 @@ def finish : Result (List String) → IO UInt32
 
 def main (args : List String) : IO UInt32 := do
   let [name] := args | finish (Oracle.command args)
-  unless ["run", "tx", "statement", "effects-check", "export-check"].contains name do return ← finish (Oracle.command args)
+  unless ["run", "genesis", "tx", "statement", "effects-check", "export-check"].contains name do return ← finish (Oracle.command args)
   let input ← (← IO.getStdin).readToEnd
   for line in (input.splitOn "\n").filter (· ≠ "") do
     let code ← finish (do Oracle.lineCommand name (← Oracle.fromHex line))

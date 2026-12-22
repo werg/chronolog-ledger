@@ -574,19 +574,24 @@ Lean 4.36, no Mathlib. The model is the kernel's five stages with the TypeScript
 
 | Obligation | Lean name (file) | Status |
 | :--- | :--- | :--- |
-| T1, amounts: held after + burned = held before + minted | `state_conservation` (`History.lean`) | proved |
+| T1, amounts, in objects and accounts together: held after + burned = held before + minted | `state_conservation`, over a run `run_conservation` (`History.lean`) | proved |
 | T1, units: the same as a permutation of unit ids | `units_conserved` (`History.lean`) | proved |
 | T1, no unit is minted twice in a run, nor one already recorded | `unit_minted_once` (`History.lean`) | proved |
-| The ledger's invariant (one live object per id, no unit held twice, supply records equal to what is held) holds after any run | `good_next`, `good_run` (`History.lean`) | proved |
+| The ledger's invariant (one live object per id, one row per account, no unit held twice, supply records equal to what objects and accounts hold) holds after any run | `good_next`, `good_run` (`History.lean`) | proved |
 | T2, no object version is consumed twice in a run, nor one consumed before it | `consumed_once` (`History.lean`) | proved |
 | T2, no `immutable` object is consumed | `read_ok`, field `spendable` (`History.lean`) | proved |
 | T2, no transition id is accepted twice | `accepted_once` (`History.lean`) | proved |
 | T2, distributed: two quorums share an honest signer | `weighted_quorum_intersection`, `weighted_quorum_honest` (`WeightedQuorum.lean`); the protocol in TLA+ | proved; model-checked |
 | T3.1, every required signer signed, under a key not revoked | `signers_signed` (`Authorization.lean`) | proved |
 | T3.1, the owner of each owned input signs, or let every resource in it go through a `SpendCap` they granted | `owners_authorize` (`Authorization.lean`) | proved |
+| T3.1, the owner of each account withdrawn from signs, or a `SpendCap` they granted covers exactly that withdrawal | `withdrawals_authorize` (`Authorization.lean`) | proved |
+| T3.1, a balance falls only through such a withdrawal | `balance_falls_by_leave` (`Authorization.lean`) | proved |
+| A withdrawal is covered by the balance from before the transition, whatever the transition pays in | `withdrawals_covered` (`Authorization.lean`) | proved |
+| A balance changes by exactly what is withdrawn from it and paid into it; no other account changes | `accounts_exact` (`Authorization.lean`) | proved |
 | T3.1, every required predicate accepted | `runPredicates_ok` (`Settlement.lean`) | proved |
 | T3.2, a delegated capability permits nothing its parent does not; a successor carries its capability unchanged | `delegation_narrows`, `successor_unchanged` (`GrantHistory.lean`) | proved |
 | T3.3, use over a run is within `total`, and within a period's amount in each period, descendants included | `total_never_exceeded`, `period_never_exceeded` (`GrantHistory.lean`) | proved |
+| T3.3, what is withdrawn from accounts under a capability is within both, too | `withdrawals_within_limits` (`Authorization.lean`) | proved |
 | T3.4, a revocation holds within its own transition and ever after, for all below it | `revocation_immediate`, `revoked_never_used` (`GrantHistory.lean`) | proved |
 | T3.5, an output is allocated to at most one input, which a predicate guards; the effects are exactly the guarded consumptions | `allocation_unique`, `effects_exact` (`Settlement.lean`) | proved |
 | T3.6, a refused transition leaves the state as it was | `refused_unchanged` (`History.lean`) | proved |
@@ -594,13 +599,13 @@ Lean 4.36, no Mathlib. The model is the kernel's five stages with the TypeScript
 | T3, escrow: exact payment, whatever else the transition contains | `escrow_settles` (`EscrowProofs.lean`; Spec 04 §6.3) | proved |
 | T4, an export of another log is refused by a policy that pins this one | `fork_non_redemption` (`Theorems.lean`) | proved |
 | T4, `MigrationDirective` | none | open: a design without code |
-| A genesis that starts with objects satisfies the invariants the run theorems start from | `empty_sound` (`GrantHistory.lean`) covers the empty ledger only | open |
+| Every genesis `genesisState` accepts, with programs, resources, accounts and objects, satisfies the invariants the run theorems start from | `genesis_sound` (`Genesis.lean`) | proved |
 
 Assumed, not proved:
 
 * **Hashes.** `good_run` and what follows from it assume that the ids one transition derives for its own fresh outputs differ (`NoFreshCollision`). `escrow_settles` assumes that the ledger's program under the guard's reference is the escrow program.
 * **Signatures.** The verifier is a parameter, so a theorem says that a signature verified, not that it cannot be forged.
-* **The starting state.** The run theorems assume `Good`, and for capabilities `Rooted` and `Bounded`, of the first state. Each accepted transition keeps all three.
+* **The starting state.** The run theorems assume `Good`, and for capabilities `Rooted` and `Bounded`, of the first state. `genesis_sound` gives all three for a state `genesisState` made, and each accepted transition keeps them. A replica folds from the initial state the binding signs and does not run `genesisState` on it, so a binder who signs another state is outside the theorems.
 
 ---
 

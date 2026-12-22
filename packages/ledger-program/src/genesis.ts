@@ -6,6 +6,7 @@ import { MAX_DATUM_BYTES, programRef, type Program } from '@chronolog-ledger/crl
 import { accountKey } from './accounts.js'
 import { checkCapabilityShape, rootRevoker } from './capabilities.js'
 import { checkDescriptor, checkEntries, unitKey } from './conservation.js'
+import { MAX_OBJECT_RESOURCES } from './kernel.js'
 import { requireRule, sum } from './rules.js'
 import { emptyState, EMPTY_TABLES_ROOT, LedgerState, objectBytes, type LedgerStateJson, type LedgerTablesBackend } from './state.js'
 
@@ -50,7 +51,8 @@ export function genesisState(genesis: LedgerGenesis): LedgerStateJson {
   for (const o of genesis.objects ?? []) {
     const key = toHex(o.objectId), g = o.ownership
     requireRule(o.domainId === genesis.domainId && !state.objects.has(key) && o.version === 0n &&
-      (g.kind !== 'sharedByPredicate' || g.domainId === genesis.domainId) && (!o.capability || o.resources.length === 0), 'object:invalid_genesis')
+      (g.kind !== 'sharedByPredicate' || g.domainId === genesis.domainId) && (!o.capability || o.resources.length === 0) &&
+      o.resources.length <= MAX_OBJECT_RESOURCES, 'object:invalid_genesis')
     if (g.kind === 'ownedByPredicate' || g.kind === 'sharedByPredicate') requireRule(state.programs.has(toHex(g.predicateRef[1])), 'predicate:unknown_program')
     decodeLedgerCbor(o.datum, MAX_DATUM_BYTES)
     decodeVersionedObject(objectBytes(o))

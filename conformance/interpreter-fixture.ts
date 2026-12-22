@@ -1,8 +1,11 @@
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { sha256, utf8 } from '@chronolog-ledger/core'
+import { fileURLToPath } from 'node:url'
+import { encodeLedgerCbor, sha256, toCbor, utf8 } from '@chronolog-ledger/core'
 import { runProgram, type Program, type TransitionContext } from '@chronolog-ledger/crl-ref'
 import type { IntentPlan, Signer } from '@chronolog-ledger/kit'
 import { purchase, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
+import { encodeCrlProgram, encodeTransitionContext, type WasmEvaluation } from '@chronolog-ledger/runtime'
 
 /** The in-tree build of the CRL interpreter; suites pin it by constructing `CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)`. */
 export const binary = new Uint8Array(readFileSync(new URL('../crates/crl-interpreter/target/wasm32-unknown-unknown/release/crl_interpreter.wasm', import.meta.url)))
@@ -38,4 +41,19 @@ export function escrowLedger() {
   const deal = p.agree(sha256(utf8('Purchase one desk for 100 TEST_USD.')))
   ledger.now = 200n
   return { ledger, p, deal, buyer, seller, arbiter, other, lock: p.lock(p.coins[0]!, deal) }
+}
+
+/** The same programs, on the wire, run by Lean's evaluator. */
+export function leanEvaluations(cases: Invocation[]): WasmEvaluation[] {
+  const cwd = fileURLToPath(new URL('../formal/lean/', import.meta.url))
+  const input = encodeLedgerCbor(toCbor(cases.map(c =>
+    [encodeCrlProgram(c.program), encodeTransitionContext(c.view), c.limit])))
+  const output = execFileSync('lean', ['--run', 'Oracle/Parity.lean'], {
+    cwd, env: { ...process.env, LEAN_PATH: cwd + '.lake/build/lib/lean' }, input, encoding: 'utf8',
+  })
+  return output.trim().split('\n').map((line): WasmEvaluation => {
+    const [code, n] = line.split(' ')
+    const fuelUsed = BigInt(n!)
+    return code === 'accept' ? { ok: true, value: { tag: 'accept' }, fuelUsed } : { ok: false, code: code!, fuelUsed }
+  })
 }

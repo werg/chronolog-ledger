@@ -34,8 +34,22 @@ theorem look_put {κ α : Type} [DecidableEq κ] (t : List (κ × α)) (k : κ) 
 
 abbrev Grants := List (ObjectId × GrantRecord)
 
-/-- One use of a capability: how much, and everything it is charged to. -/
+/-- What a `SpendCap` lets go of: one resource of an input, or one withdrawal. -/
+inductive Source where
+  | input (inputIndex : Nat) (resourceId : ResourceId)
+  | account (withdrawalIndex : Nat)
+  deriving DecidableEq
+
+/-- What a use of a capability was for. -/
+inductive Purpose where
+  | spend (source : Source)
+  | act (target : PredicateTarget)
+  | delta
+  deriving DecidableEq
+
+/-- One use of a capability: what for, how much, and everything it is charged to. -/
 structure Use where
+  purpose : Purpose
   cap : ObjectId
   lineage : List ObjectId
   amount : Nat
@@ -165,17 +179,17 @@ def requireUsable (b : IntentBody) (timeMs : Nat) (g : Grants) (h : Held) : Resu
   requireLive g h.charged
 
 /-- Use `amount` of a capability. A use of nothing is refused. -/
-def exercise (b : IntentBody) (timeMs : Nat) (g : Grants) (uses : List Use) (h : Held) (amount : Nat) : Result (List Use) := do
+def exercise (b : IntentBody) (timeMs : Nat) (g : Grants) (uses : List Use) (h : Held) (purpose : Purpose) (amount : Nat) :
+    Result (List Use) := do
   requireUsable b timeMs g h
   require (0 < amount) "capability:zero_amount"
-  let next := uses ++ [⟨h.object.ref.objectId, h.cap.lineage, amount⟩]
+  let next := uses ++ [⟨purpose, h.object.ref.objectId, h.cap.lineage, amount⟩]
   require (∀ id ∈ h.charged, chargedTo next id < 2^256) "conservation:u256_overflow"
   .ok next
 
-/-- One resource of an input whose owner does not sign: it needs a named spend use. -/
+/-- Something whose owner does not sign: it needs a named use of a `SpendCap`, for all of it. -/
 structure Need where
-  inputIndex : Nat
-  resourceId : ResourceId
+  source : Source
   amount : Nat
 
 structure AuthState where
@@ -189,8 +203,15 @@ def needsOf (b : IntentBody) (x : VersionedObject × Nat) : Result (List Need) :
   | .ownedByPrincipal p =>
     if p ∈ b.requiredSigners then .ok []
     else require (x.1.resources ≠ [] ∧ x.1.capability = none) "auth:missing_owner_signature" >>= fun _ =>
-      .ok (x.1.resources.map fun r => ⟨x.2, r.resourceId, r.quantity⟩)
+      .ok (x.1.resources.map fun r => ⟨.input x.2 r.resourceId, r.quantity⟩)
   | _ => .ok []
+def withdrawalNeeds (b : IntentBody) : List Need := b.withdrawals.zipIdx.flatMap fun (w, i) =>
+  if w.principalId ∈ b.requiredSigners then [] else [⟨.account i, w.amount.val⟩]
+
+/-- Who owns what a source names, and of which resource. -/
+def Source.owned (b : IntentBody) (l : Loaded) : Source → Option (OwnershipGuard × ResourceId)
+  | .input i r => l.inputs[i]?.map (·.ownership, r)
+  | .account i => b.withdrawals[i]?.map fun w => (.ownedByPrincipal w.principalId, w.resourceId)
 
 /-- Whether an output belongs to a named recipient or the grantor. -/
 def ownedWithin (grantor : PrincipalId) (to : List PrincipalId) (o : ProposedObject) : Prop :=
@@ -208,15 +229,15 @@ def targetObject (b : IntentBody) (l : Loaded) : PredicateTarget → Option (Opt
   | .output i => l.outputs[i]?.map (some ·.ref.objectId)
   | .resourceDelta i => if i < b.resourceDeltas.length then some none else none
 
-def useSpend (b : IntentBody) (timeMs : Nat) (g : Grants) (l : Loaded) (s : AuthState) (h : Held) (i : Nat) (r : ResourceId) :
+def useSpend (b : IntentBody) (timeMs : Nat) (g : Grants) (l : Loaded) (s : AuthState) (h : Held) (source : Source) :
     Result AuthState :=
-  match s.needed.find? (fun n => n.inputIndex = i ∧ n.resourceId = r), l.inputs[i]?, h.cap.spec with
-  | some need, some owner, .spend grantor ids to => do
-    require (owner.ownership = .ownedByPrincipal grantor ∧ r ∈ ids) "capability:scope_violation"
+  match s.needed.find? (·.source = source), source.owned b l, h.cap.spec with
+  | some need, some (owner, r), .spend grantor ids to => do
+    require (owner = .ownedByPrincipal grantor ∧ r ∈ ids) "capability:scope_violation"
     require (∀ rs ∈ to, (∀ d ∈ b.resourceDeltas, d.entry.resourceId ≠ r) ∧
       ∀ o ∈ b.proposedOutputs, (∀ e ∈ o.resources, e.resourceId ≠ r) ∨ ownedWithin grantor rs o) "capability:scope_violation"
-    let uses ← exercise b timeMs g s.uses h need.amount
-    .ok { s with uses, needed := s.needed.filter fun n => ¬(n.inputIndex = i ∧ n.resourceId = r) }
+    let uses ← exercise b timeMs g s.uses h (.spend source) need.amount
+    .ok { s with uses, needed := s.needed.filter (·.source ≠ source) }
   | some _, some _, _ => .error "capability:scope_violation"
   | _, _, _ => .error "capability:unneeded_use"
 
@@ -226,14 +247,15 @@ def useAct (b : IntentBody) (timeMs : Nat) (g : Grants) (l : Loaded) (s : AuthSt
   match h.cap.spec with
   | .act grantor scope named bound => do
     require (∀ t ∈ named, targetObject b l target = some (some t)) "capability:scope_violation"
-    let uses ← exercise b timeMs g s.uses h amount.val
+    let uses ← exercise b timeMs g s.uses h (.act target) amount.val
     .ok { s with uses, acts := s.acts ++ [⟨grantor, scope, named, bound, h.holder, target, amount⟩] }
   | _ => .error "capability:scope_violation"
 
 def useCapability (b : IntentBody) (timeMs : Nat) (g : Grants) (l : Loaded) (s : AuthState) (u : CapabilityUse) :
     Result AuthState :=
   findCap l u.capRef >>= fun h => match u.use with
-    | .spend i r => useSpend b timeMs g l s h i r
+    | .spend i r => useSpend b timeMs g l s h (.input i r)
+    | .withdraw i => useSpend b timeMs g l s h (.account i)
     | .act target amount => useAct b timeMs g l s h target amount
 
 /-- Whether a capability covers minting (or burning) a resource. -/
@@ -253,19 +275,19 @@ def authorizeDelta (b : IntentBody) (timeMs : Nat) (g : Grants) (l : Loaded) (us
   | some r => do
     let h ← findCap l r
     require (h.cap.spec.Covers d) "capability:scope_violation"
-    exercise b timeMs g uses h d.entry.quantity
+    exercise b timeMs g uses h .delta d.entry.quantity
 
 structure Authority where
   grants : Grants
   uses : List Use
   acts : List Act
 
-/-- Stage 3: every input is spent by its owner's signature, its predicate (stage 5) or named uses of
-    `SpendCap`s; every mint and burn names its capability. Revocations come before any use. -/
+/-- Stage 3: every withdrawal has its account owner's signature or a named use of a `SpendCap`; every
+    input is spent by its owner's signature, its predicate (stage 5) or named uses of `SpendCap`s; every mint and burn names its capability. Revocations come before any use. -/
 def authorize (b : IntentBody) (timeMs : Nat) (g : Grants) (l : Loaded) : Result Authority := do
   let live ← steps (revoke b.requiredSigners) g b.revocations
   let needed ← collect (needsOf b) l.inputs.zipIdx
-  let s ← steps (useCapability b timeMs live l) ⟨needed.flatten, [], []⟩ b.capabilityUses
+  let s ← steps (useCapability b timeMs live l) ⟨needed.flatten ++ withdrawalNeeds b, [], []⟩ b.capabilityUses
   require (s.needed.isEmpty = true) "auth:missing_owner_signature"
   let uses ← steps (authorizeDelta b timeMs live l) s.uses b.resourceDeltas
   let charged ← settleUses timeMs uses live
@@ -313,6 +335,7 @@ def checkCapabilityOutput (b : IntentBody) (timeMs : Nat) (l : Loaded) (g : Gran
     match x.1.identity with
     | .successor i =>
       require (∃ parent ∈ l.inputs[i]?, parent.capability = some c) "capability:successor_mismatch" >>= fun _ => .ok g
+    | .account => .error "account:malformed" -- refused in stage 1
     | .fresh =>
       match c.lineage.getLast? with
       | none => do

@@ -10,9 +10,9 @@ import {
   type VerifiedClaim, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { checkProgram, encodeProgram, staticMaxSteps } from '@chronolog-ledger/crl-ref'
-import { buildIntent, escrow, ESCROW_AGREEMENT, ESCROW_REF, type IntentPlan, type NewOutput } from '@chronolog-ledger/kit'
+import { buildIntent, escrow, ESCROW_AGREEMENT, ESCROW_REF, signIntent, type IntentPlan, type NewOutput } from '@chronolog-ledger/kit'
 import { owned } from '@chronolog-ledger/kit/testing'
-import { ledgerStateRoot, materializeOutputs } from '@chronolog-ledger/ledger-program'
+import { executeTransition, ledgerStateRoot, materializeOutputs } from '@chronolog-ledger/ledger-program'
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { hexToBytes, proveProllyLookup, readFinalityCertificate } from '@chronolog/peer-session'
 import { certify, finalLog } from './finality-fixture.js'
@@ -148,7 +148,7 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
 
   it('GV-18 & [4, 1, 1, 1] Weighted BFT QC: Rejects unrelated execution root & enforces weighted thresholds', async () => {
     const { s: scenario, deal, agreement } = lockAndRelease()
-    const [lean18] = oracle(['export-check'], [leanRequest(scenario)]) as [{ code: string; actualRoot: string; txId: string; openings: Record<string, string> }]
+    const [lean18] = oracle(['export-check'], [leanRequest(scenario)]) as [{ code: string; actualRoot: string; txId: string; openings: Record<string, string>; reads: Record<string, string> }]
     expect(lean18.code).toBe('export:unauthenticated_execution_root')
 
     const keys = [key(11), key(12), key(13), key(14)]
@@ -241,7 +241,7 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
       payloadDigest: exportPayloadDigest(payload),
       targetAudience: null,
       expiresAtMs: null,
-      singleUse: false,
+      singleUse: true,
     }
     const expId = exportId(core)
     // The exported record: an immutable object whose datum names the export
@@ -508,6 +508,18 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
     expect(openings).toEqual({ honest: 'accepted', domain: 'export:core_binding_mismatch', object: 'export:core_binding_mismatch',
       'no-export-id': 'export:core_binding_mismatch', absent: 'export:bad_prolly_proof' })
     expect(await openingCode(null)).toBe('export:wrong_proof_kind')
+    // The kernel reads it under the same policy: once, not again, and not twice in one transition
+    const reading = (from: typeof state, n: number, times: number) => {
+      const body = buildIntent(LEDGER, { signers: [alice.principalId], commandId: fixed(n) }), { ctx } = kernelStep(from, releaseStep!)
+      body.readOnlyRefs = Array.from({ length: times }, () => ({ kind: 'certified-export', certifiedExportId: expId }))
+      return executeTransition(from, signIntent(body, SIGNERS), { ...ctx, effectiveTimeMs: 400n, factId: fixed(n), statements: [], exports: [realExportNoExecQc],
+        exportPolicy: POLICY_FINAL_PREFIX, exportVerifier: { ...baseEnv, replay } })
+    }
+    const outcome = (r: ReturnType<typeof reading>) => r.ok ? 'accepted' : `${r.code}@${r.stage}`
+    const once = reading(released.state, 1, 1)
+    if (!once.ok) throw new Error(once.code)
+    expect({ once: outcome(once), again: outcome(reading(once.state, 2, 1)), twice: outcome(reading(released.state, 3, 2)) }).toEqual(lean18.reads)
+    expect(lean18.reads).toEqual({ once: 'accepted', again: 'export:already_consumed@3', twice: 'export:duplicate_in_tx@3' })
     const agreementCore = { ...realExportNoExecQc.core, stateKey: w.note.objectId }
     expect(verifyCertifiedExport({ ...realExportNoExecQc, core: agreementCore, exportId: exportId(agreementCore),
       opening: { stateProof: otherProof } }, POLICY_FINAL_PREFIX, { ...baseEnv, replay }))

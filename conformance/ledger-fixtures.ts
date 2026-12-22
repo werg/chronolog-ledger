@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
-  decodeSignedStatement, decodeTransitionIntent, encodeLedgerCbor, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex,
-  principalId, resourceId, sha256, toCbor, toHex, utf8,
+  decodeSignedStatement, decodeTransitionIntent, encodeLedgerCbor, encodeResourceDescriptor, encodeSignedStatement, encodeTransitionIntent, encodeVersionedObject,
+  equalBytes, fromHex, principalId, resourceId, sha256, toCbor, toHex, u256ToBytes, utf8,
   type IntentBody, type ResourceDescriptor, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
+import { encodeProgram } from '@chronolog-ledger/crl-ref'
 import { buildIntent, NO_DATUM, signIntent, type IntentPlan, type LedgerRef, type Signer } from '@chronolog-ledger/kit'
 import {
-  createLedgerReducer, executeTransition, genesisState, LEDGER_PROGRAM_FORMAT, LedgerState, ledgerStateRoot,
+  createLedgerReducer, emptyState, executeTransition, genesisState, LEDGER_PROGRAM_FORMAT, LedgerState, ledgerStateRoot,
   type BatchContext, type EffectIntention, type LedgerGenesis, type LedgerProgramConfig, type LedgerSignatureVerifier, type TransitionPayload,
 } from '@chronolog-ledger/ledger-program'
 import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from '@chronolog-ledger/runtime'
@@ -112,14 +113,18 @@ export class Scenario {
   now = 1000n
   private last = 0n
 
-  constructor(readonly name: string, readonly genesis: Omit<LedgerGenesis, 'logId' | 'domainId'>, binding: Partial<Binding> = {}) {
+  /** `amended` replaces entries of the initial state after `genesisState` made it, as only a binder who skips its checks can. */
+  constructor(readonly name: string, readonly genesis: Omit<LedgerGenesis, 'logId' | 'domainId'>, binding: Partial<Binding> = {},
+    readonly amended: Readonly<Record<string, string>> = {}) {
     this.binding = { ...BINDING, ...binding }
     this.state = this.start()
   }
-  start(): LedgerState { return new LedgerState(LEDGER.logId, LEDGER.domainId, genesisState({ ...LEDGER, ...this.genesis })) }
+  /** The initial state's entries, as the binder signs them. */
+  entries(): Record<string, string> { return { ...genesisState({ ...LEDGER, ...this.genesis }).pending, ...this.amended } }
+  start(): LedgerState { return new LedgerState(LEDGER.logId, LEDGER.domainId, { ...emptyState(), pending: this.entries() }) }
   /** The same ledger with the same past, to go another way from here. */
   branch(name: string): Scenario {
-    const s = new Scenario(this.name + ', ' + name, this.genesis, this.binding)
+    const s = new Scenario(this.name + ', ' + name, this.genesis, this.binding, this.amended)
     s.steps.push(...this.steps)
     s.state = this.state
     s.now = this.now
@@ -209,9 +214,24 @@ export function oracle(args: readonly string[], lines: readonly Uint8Array[] = [
 /** A scenario as the oracle reads it (formal/lean/Oracle/Main.lean `readRequest`). */
 export function leanRequest(s: Scenario): Uint8Array {
   const keys = SIGNERS.map(x => x.publicKey), shared = keys.map(toHex).join()
-  return encode([LEDGER.logId, LEDGER.domainId, keys, Object.entries(genesisState({ ...LEDGER, ...s.genesis }).pending ?? {}).map(([k, v]) => [k, fromHex(v)]),
+  return encode([LEDGER.logId, LEDGER.domainId, keys, Object.entries(s.entries()).map(([k, v]) => [k, fromHex(v)]),
     s.steps.map(x => [x.intent, x.time, x.factId, x.binding.cut, x.keys.map(toHex).join() === shared ? null : x.keys, x.binding.revoked,
       x.binding.caps.map(([p, role]) => [p, utf8(role)]), x.binding.programs === 'open', x.binding.maxFuel, x.statements])])
+}
+/** What Lean's `genesisState` makes of each genesis: the root it starts from, or the refusal. */
+export function leanGenesis(all: readonly Scenario['genesis'][]) {
+  return oracle(['genesis'], all.map(g => encode([LEDGER.logId, LEDGER.domainId, (g.programs ?? []).map(encodeProgram),
+    (g.resources ?? []).map(d => encodeLedgerCbor(encodeResourceDescriptor(d))),
+    (g.accounts ?? []).map(a => ({ ...a, amount: u256ToBytes(a.amount) })), (g.objects ?? []).map(o => encodeLedgerCbor(encodeVersionedObject(o)))]))) as { code: string; root?: string }[]
+}
+/** The same of the kernel's. */
+export function kernelGenesis(g: Scenario['genesis']): { code: string; root?: string } {
+  try {
+    return { code: 'accepted', root: rootOf(new LedgerState(LEDGER.logId, LEDGER.domainId, genesisState({ ...LEDGER, ...g }))) }
+  } catch (error) {
+    if (error instanceof Error && error.name === 'Rejection') return { code: error.message }
+    throw error
+  }
 }
 interface LeanRow { code: string; stage: number; fuel: number; root: string; effects: { id: string; slot: string; topic: string; payload: string }[] }
 /** Every step's outcome in Lean, for each scenario. Effect payloads are their canonical bytes in hex. */

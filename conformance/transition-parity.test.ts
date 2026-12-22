@@ -12,10 +12,10 @@ import { ContentAddressedStore, FuelMeter, MemoryBytesStore, WasmSandbox } from 
 import { bundleLedgerReducer } from '../packages/ledger-program/src/bundle.js'
 import { binary, escrowLedger, invocations, nodeInvokeJson, type Invocation } from './interpreter-fixture.js'
 import {
-  alice, asLean, bob, fixtureSign, fixtureVerify, kernelRows, kernelStep, leanRows, LEDGER, named, programConfig, reducerRows, refusal, stepPayload,
+  alice, asLean, bob, fixtureSign, fixtureVerify, kernelGenesis, kernelRows, kernelStep, leanGenesis, leanRows, LEDGER, named, programConfig, reducerRows, refusal, stepPayload,
   type Row, type Scenario,
 } from './ledger-fixtures.js'
-import { generated, vectors } from './ledger-scenarios.js'
+import { generated, refusedGeneses, vectors } from './ledger-scenarios.js'
 
 /**
  * Three-way parity on ledger transitions: the Lean oracle (formal/lean/Oracle/Main.lean), the kernel
@@ -71,16 +71,27 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
   }, 60_000)
 
   it('has a vector for every refusal the kernel can give', () => {
-    const sources = ['kernel', 'capabilities', 'conservation', 'view', 'rules'].map(f =>
+    const sources = ['kernel', 'accounts', 'capabilities', 'conservation', 'view', 'rules'].map(f =>
       readFileSync(new URL(`../packages/ledger-program/src/${f}.ts`, import.meta.url), 'utf8')).join('\n')
     const codes = new Set([...sources.matchAll(/'([a-z]+:[a-z0-9_]+)'/g)].map(m => m[1]!))
     const covered = new Set(VECTORS.flatMap(s => s.steps.map(x => x.expected!.split('@')[0]!)))
     const without = [...codes].filter(c => !covered.has(c)).sort()
     expect(without).toEqual([
-      // No capability is ever issued over a fixed supply (`capability:not_issuable`), and only a definition's own mint needs none
-      'conservation:supply_fixed',
-      // Need a verified export, which no page log fact carries yet (golden-vectors GV-18 covers the verifier)
+      // Need a verified export, which no page log fact carries yet (golden-vectors GV-18 has both, from the kernel and Lean)
       'export:already_consumed', 'export:duplicate_in_tx'])
+  })
+
+  it('starts a ledger alike in Lean and the kernel, and refuses the same geneses', () => {
+    const geneses = [...new Set(VECTORS.map(s => s.genesis))], refused = refusedGeneses()
+    const lean = leanGenesis([...geneses, ...refused.map(([, , g]) => g)])
+    geneses.forEach((g, i) => {
+      expect(kernelGenesis(g).code).toBe('accepted')
+      expect(lean[i]).toEqual(kernelGenesis(g))
+    })
+    refused.forEach(([name, code, g], i) => {
+      expect({ name, ...kernelGenesis(g) }).toEqual({ name, code })
+      expect({ name, ...lean[geneses.length + i]! }).toEqual({ name, code })
+    })
   })
 
   describe('generated transitions', () => {
@@ -152,7 +163,7 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
       }
       return ran
     }
-    it.each(['syntax, bytes', 'syntax', 'signatures', 'references', 'open to programs', 'capabilities', 'conservation', 'predicates',
+    it.each(['syntax, bytes', 'syntax', 'signatures', 'references', 'open to programs', 'capabilities', 'conservation', 'accounts', 'allowances', 'guarded value and accounts', 'predicates',
       'escrow, settled together', 'escrow of units', 'acts'])('%s', async name => {
       const s = VECTORS.find(x => x.name === name)!
       const ran = await onPageLog(s)

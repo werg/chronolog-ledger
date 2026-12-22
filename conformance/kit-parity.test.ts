@@ -7,7 +7,7 @@ import {
 } from '@chronolog-ledger/kit'
 import { owned, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
 import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from '@chronolog-ledger/runtime'
-import { binary, invocations, type Invocation } from './interpreter-fixture.js'
+import { binary, invocations, leanEvaluations, type Invocation } from './interpreter-fixture.js'
 
 const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
 const alice = testSigner('alice'), bob = testSigner('bob'), carol = testSigner('carol')
@@ -38,12 +38,15 @@ function plans(): { ledger: TestLedger; cases: [name: string, plan: IntentPlan, 
   ] }
 }
 
-describe('kit predicates on the pinned interpreter', () => {
+describe('kit predicates in Lean and on the pinned interpreter', () => {
   const { ledger, cases } = plans()
+  // Every run below, for one call of Lean's evaluator at the end
+  const ran: { x: Invocation; expected: ReturnType<typeof evalProgram> }[] = []
   const same = (x: Invocation) => {
     const expected = evalProgram(x.program, x.view, x.redeemer, x.limit)
     expect(wasm.evalProgram(x.program, x.view, x.redeemer, x.limit)).toEqual(expected)
     expect(expected.fuelUsed).toBeLessThanOrEqual(staticMaxSteps(x.program))
+    ran.push({ x, expected })
     return expected
   }
   it.each(cases)('decides alike, and at exact fuel limits: %s', (_name, plan, at, outcome) => {
@@ -54,5 +57,9 @@ describe('kit predicates on the pinned interpreter', () => {
     const { fuelUsed } = same(seen[0]!)
     expect(same({ ...seen[0]!, limit: fuelUsed }).fuelUsed).toBe(fuelUsed)
     expect(same({ ...seen[0]!, limit: fuelUsed - 1n }).ok).toBe(false)
+  })
+  it('decides all of them as Lean does, for the same fuel', () => {
+    expect(ran).toHaveLength(3 * cases.length)
+    expect(leanEvaluations(ran.map(r => r.x))).toEqual(ran.map(r => r.expected))
   })
 })
