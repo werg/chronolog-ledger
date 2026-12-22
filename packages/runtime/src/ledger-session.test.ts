@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { admitAs, createLogIdentity, reconcilePeerSessions } from '@chronolog/peer-session'
 import { fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
-import { accountOf, allow, approve, asPerson, changePerson, person, personOf, readPerson, revoke, buildIntent, capture, deposit, ESCROW_REF, freshOutput, hold, keySigner, office, officeOf, pay, asTreasury, payAll, placeHold, readOffice, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
+import { accountOf, allow, approve, asPerson, changeNow, person, personOf, readPerson, revoke, buildIntent, capture, deposit, ESCROW_REF, freshOutput, hold, keySigner, office, officeOf, pay, asTreasury, payAll, placeHold, readOffice, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
 import { capability, owned, purchase } from '@chronolog-ledger/kit/testing'
 import { genesisState, type LedgerGenesis, type LedgerStateJson } from '@chronolog-ledger/ledger-program'
 import { LEDGER_BUILTINS, LEDGER_DOMAIN, transitionPayload, type LedgerSession } from './ledger-session.js'
@@ -198,7 +198,7 @@ describe('an office on a page log', () => {
 
 describe('one person on two devices', () => {
   it('acts from each, on the same money, and either undoes what the other did', async () => {
-    const clock = { t: 100 }, phone = createLogIdentity(), laptop = createLogIdentity(), [p, l] = [phone, laptop].map(keySigner) as [Signer, Signer]
+    const clock = { t: 100 }, phone = createLogIdentity(), laptop = createLogIdentity(), [p, l, friend] = [phone, laptop, createLogIdentity()].map(keySigner) as [Signer, Signer, Signer]
     const { genesis: log, facts } = createLedgerLog({ creator: phone, createdAtMs: clock.t, finality: { signers: { roles: ['owner'] }, slackMs: SLACK, intervalMs: 0 }, initialAuthority: admitAs(laptop.publicKeyHex, 'admin') })
     const a = await openLedger({ genesis: log, identity: phone, now: () => clock.t }), b = await openLedger({ genesis: log, identity: laptop, now: () => clock.t })
     await a.session.ingestPeerFacts('authority', facts)
@@ -207,13 +207,13 @@ describe('one person on two devices', () => {
     let sent = 0
     const run = async (on: LedgerSession, plan: IntentPlan) => {
       clock.t += 10
-      const result = await on.submit(signTransition(ledger, plan, [p, l]), { commandId: 'device-' + ++sent })
+      const result = await on.submit(signTransition(ledger, plan, [p, l, friend]), { commandId: 'device-' + ++sent })
       await reconcilePeerSessions(a.session, b.session)
       return result.outcome
     }
     const find = async (on: LedgerSession) => (await Promise.all((await on.objects()).map(id => on.object(id)))).find(o => o && readPerson(o))!
     await reconcilePeerSessions(a.session, b.session)
-    expect(await run(a, { signers: [p.principalId], outputs: [personOf({ devices: [p.principalId, l.principalId] })] })).toBe('accepted')
+    expect(await run(a, { signers: [p.principalId], outputs: [personOf({ devices: [p.principalId, l.principalId], waitMs: 5_000n, recovery: { threshold: 1n, members: [{ who: friend.principalId, weight: 1n }] } })] })).toBe('accepted')
     const mine = await find(b), account = accountOf(mine), entry = { resourceId: usd.resourceId, amount: 40n }
     expect(await run(a, deposit(coins[0]!, p.principalId, account))).toBe('accepted')
     expect(await run(b, pay({ from: asPerson(mine, l.principalId), to: l.principalId, ...entry }))).toBe('accepted')
@@ -224,7 +224,7 @@ describe('one person on two devices', () => {
     expect(await run(b, draw())).toBe('accepted')
     expect(await run(b, revoke(asPerson(mine, l.principalId), cap))).toBe('accepted')
     expect(await run(b, draw())).toBe('capability:revoked')
-    expect(await run(b, changePerson(mine, { devices: [l.principalId] }, l.principalId))).toBe('accepted')
+    expect(await run(b, changeNow(mine, { devices: [l.principalId] }, [l.principalId, friend.principalId]))).toBe('accepted')
     expect(await run(a, pay({ from: asPerson(await find(a), p.principalId), to: p.principalId, ...entry }))).toBe('predicate:rejected(1332)')
     expect(await a.balances(toHex(account))).toEqual(await b.balances(toHex(account)))
     expect(await b.read()).toEqual(await a.read())
