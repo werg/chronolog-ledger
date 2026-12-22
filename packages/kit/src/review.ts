@@ -1,7 +1,7 @@
 import { equalBytes, isUnits, toHex, type Capability, type IntentBody, type ObjectRef, type OwnershipGuard, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import { accountOf, readHold } from './accounts.js'
 import { sortIds } from './assets.js'
-import { readMessage, readVault } from './bridge.js'
+import { readMessage, readPeer, readVault } from './bridge.js'
 import type { Guarding } from './codec.js'
 import { readEscrow } from './escrow.js'
 import { readOffer, readOrder } from './offers.js'
@@ -16,8 +16,8 @@ import { readVesting } from './vesting.js'
  * kernel's to say. An app should not offer to sign while there are `concerns` it cannot explain.
  */
 const readers = { escrow: readEscrow, hold: readHold, vesting: readVesting, treasury: readTreasury, motion: readMotion, office: readOffice, offer: readOffer, order: readOrder,
-  /** A bridge's vault, and its deposits and exits. */
-  vault: readVault, message: readMessage }
+  /** A bridge's vault, what it knows of the other ledger away from there, and deposits, exits and handovers. */
+  vault: readVault, peer: readPeer, message: readMessage }
 export type ModuleTerms = { [K in keyof typeof readers]: { readonly module: K; readonly terms: NonNullable<ReturnType<(typeof readers)[K]>> } }[keyof typeof readers]
 /** The kit module that guards an object or output and its terms; null when the kit knows neither. */
 export function recognize(object: Guarding): ModuleTerms | null {

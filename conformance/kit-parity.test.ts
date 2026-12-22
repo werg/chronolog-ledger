@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { committeeConfigHash, committeeOf, sha256, utf8, type ImportedRow, type ObjectRef, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import { evalProgram, staticMaxSteps } from '@chronolog-ledger/crl-ref'
 import {
-  accountOf, approve, asset, Bridge, deposit, buildIntent, cancelVesting, carryMotion, claimVested, consent, defineAsset, makeOffer, makeOrder, motion, moveThat, offer, office, officeOf, openVault, order, pay, payExit, payFromTreasury, returnDeposit, returnMotion,
+  accountOf, announceHandover, approve, asset, Bridge, deposit, buildIntent, cancelVesting, carryMotion, claimVested, consent, defineAsset, followHandover, HANDOVER_ROLE, makeOffer, makeOrder, motion, moveThat, offer, office, officeOf, openVault, order, pay, payExit, payFromTreasury, returnDeposit, returnMotion,
   showState, spendTreasury, startClosing, takeClaim, takeOffer, takeOrder, treasury, treasuryOf, vault, vest, vesting, withdrawOffer, type IntentPlan,
 } from '@chronolog-ledger/kit'
 import { owned, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
@@ -64,10 +64,10 @@ async function vaultPlans(): Promise<Run[]> {
   home.apply(defineAsset(usd, [{ to: a, entry: { resourceId: usd.resourceId, amount: 1000n }, toAccount: true }]))
   const [open] = home.apply(add(home, 'vault opened', openVault({ resourceId: usd.resourceId, away: there, trust, limit: 500n, waitMs: wait }, a))) as [VersionedObject]
   const bridge = new Bridge({ home: { ...TEST_LEDGER, resourceId: usd.resourceId, vault: open.objectId }, away: there, trust }), claim = bridge.claim.resourceId
-  const away = new TestLedger([alice, bob, carol], { programs: [vault, bridge.policy.program], resources: [bridge.claim] }, { ...there, authorityCutMs: 1n })
+  const away = new TestLedger([alice, bob, carol], { programs: [vault, bridge.policy.program], resources: [bridge.claim], objects: [bridge.peer] }, { ...there, authorityCutMs: 1n })
   add(home, 'deposit over the limit', bridge.deposit(open, { from: a, to: b, amount: 501n }), 'predicate:rejected(1505)')
   const [first] = home.apply(add(home, 'deposit', bridge.deposit(open, { from: a, to: b, amount: 100n }))) as [VersionedObject]
-  const receive = bridge.receive(await shows(home, first), c)
+  const receive = bridge.receive(bridge.peer, await shows(home, first), c)
   add(away, 'claims minted for another', { ...receive, outputs: [{ ...receive.outputs![0]!, ownership: owned(carol) }] }, 'predicate:rejected(1508)')
   away.apply(add(away, 'claims minted', receive))
   const [leaving] = away.apply(bridge.exit({ from: b, to: b, amount: 30n })) as [VersionedObject], [late] = home.apply(bridge.deposit(open, { from: a, to: c, amount: 40n })) as [VersionedObject]
@@ -75,6 +75,7 @@ async function vaultPlans(): Promise<Run[]> {
   add(home, 'exit paid', payExit(open, exit, c))
   add(home, 'exit paid to another', { ...payExit(open, exit, c), outputs: [{ ...payExit(open, exit, c).outputs![0]!, ownership: owned(carol) }] }, 'predicate:rejected(1508)')
   home.now += 50n
+  const openState = home.state
   add(home, 'closing begun by someone else', { ...startClosing(open, held, b, home.now), signers: [c] }, 'predicate:rejected(1511)')
   const [closing] = home.apply(add(home, 'closing begun', startClosing(open, held, b, home.now), 'accepted', 2)) as [VersionedObject]
   add(home, 'claim taken early', takeClaim(closing, held, b), 'predicate:rejected(1510)')
@@ -85,6 +86,25 @@ async function vaultPlans(): Promise<Run[]> {
   add(home, 'claim taken', takeClaim(shown, await shows(away, { kind: 'account', principalId: b, resourceId: claim, balance: 70n }), b))
   add(home, 'claim taken by the state before', takeClaim(shown, held, b), 'predicate:rejected(1508)')
   add(home, 'deposit returned', returnDeposit(shown, late, await shows(away, bridge.unminted(late)), c), 'accepted', 2)
+
+  // Each ledger's committee is followed by another, with the vault open and, from the state it was in, closing
+  const heirs = [5, 6, 7, 8].map(n => testSigner('member ' + n)), next = committeeOf(heirs), m = { era: 0n, from: trust, to: committeeConfigHash(next) }
+  home.now -= wait
+  away.now += 10n
+  home.roles = away.roles = [[c, HANDOVER_ROLE]]
+  add(away, 'handover announced by someone else', announceHandover(m, b), 'predicate:rejected(1512)')
+  const [away1] = away.apply(add(away, 'handover announced', announceHandover(m, c))) as [VersionedObject], told = await shows(away, away1)
+  add(home, 'handover while closing', followHandover(shown, told, b), 'accepted', 2)
+  home.state = openState
+  add(home, 'handover signed by the new committee', followHandover(open, await away.export(away1, next, heirs), b), 'predicate:rejected(1511)')
+  const [followed] = home.apply(add(home, 'handover', followHandover(open, told, b), 'accepted', 2)) as [VersionedObject]
+  add(home, 'exit paid by the state announcing the handover', payExit(followed, await shows(away, leaving), c))
+  away.now += 10n
+  add(home, 'exit proven by the old committee', payExit(followed, await shows(away, leaving), c), 'predicate:rejected(1508)')
+  add(home, 'exit proven by the new committee', payExit(followed, await away.export(leaving, next, heirs), c))
+  add(home, 'closing begun with a deposit', startClosing(followed, { deposit: late }, a, home.now), 'accepted', 2)
+  const [home1] = home.apply(announceHandover(m, c)) as [VersionedObject]
+  add(away, 'peer handover', followHandover(bridge.peer, await shows(home, home1), b), 'accepted', 2)
   return cases
 }
 const vaults = await vaultPlans()

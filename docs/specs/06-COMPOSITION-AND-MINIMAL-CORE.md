@@ -15,7 +15,7 @@
 
 ## 1. Composition Across Sovereign Authorities — Narrow Certified Exports
 
-**Status.** One ledger acts on another through **imports** (§1.4): an object, a balance or an absence, proven under a state that ledger's committee signed. The page-log reducer checks them, and `examples/bridge-demo` moves an asset between two page logs, back, and out of one that went silent. `CertifiedExport` (§1.2–§1.3) is the richer evidence a reader outside a log can check, with replay, validity proofs and finality certificates; `verifyCertifiedExport` is asynchronous in its inputs (`verifyFinalCuts` reads a CAS), so it cannot run in a reducer and the kernel does not use it. Open: imports whose source is proven by a finality certificate or a validity proof rather than believed from its committee.
+**Status.** One ledger acts on another through **imports** (§1.4): an object, a balance or an absence, proven under a state that ledger's committee signed. The page-log reducer checks them, and `examples/bridge-demo` moves an asset between two page logs, back, through a change of the other's committee, and out once that one went silent. `CertifiedExport` (§1.2–§1.3) is the richer evidence a reader outside a log can check, with replay, validity proofs and finality certificates; `verifyCertifiedExport` is asynchronous in its inputs (`verifyFinalCuts` reads a CAS), so it cannot run in a reducer and the kernel does not use it. Open: imports whose source is proven by a finality certificate or a validity proof rather than believed from its committee.
 
 ### 1.1 Why narrow, proven objects beat general foreign-state interpretation
 
@@ -141,10 +141,20 @@ interface ImportSource { logId: Bytes32; domainId: string; committeeConfigHash: 
 
 **Vaults** (`packages/kit/src/bridge.ts`) are a module over this and nothing more. They let an asset of one ledger be used on another, such as a public ledger's money on a private one (an L2).
 
-* **In.** A vault object at home keeps deposits in its account. Its terms name the other ledger, the committee it believes about it, and a limit. A deposit leaves a message object saying how much and for whom; importing that away mints as much of a claim for exactly that person (`predicate-controlled` supply, Spec 03 §1.2).
+* **In.** A vault object at home keeps deposits in its account. Its terms hold a limit and what it knows of the other ledger (`Peer`): its log and domain, the committee it believes, how many handovers led to that one, and the state that announced the last (`base`). A deposit leaves a message object saying how much and for whom; importing that away mints as much of a claim for exactly that person (`predicate-controlled` supply, Spec 03 §1.2). The other ledger keeps the same record about home, as one object of its genesis whose id the claim's policy names. Nobody can make a second one, which would still believe a committee that had handed over.
 * **Out.** Burning claims leaves a message away that pays out of the vault at home. Deposits and payouts only read the vault, so any number go on at the same time. The guard judges each message when it is made: at home the vault grew by its amount in the same transition, away that amount was burned. Claims and messages under way thus never exceed what the vault holds, as long as both committees are honest. A false committee can take what is in the vaults that trust it, up to their limits, and nothing else.
 * **Without the other ledger.** When it goes silent, whoever holds a claim there starts closing the vault with the last signed state they know; if no state was ever signed, a depositor starts it. For `waitMs` anyone may show a later state. One from after closing began opens the vault again; otherwise the latest shown is final. Then claims in that state, the exits it holds and deposits it had not minted are paid from the vault, each against a proof, with nobody's cooperation.
-* **What that asks for.** Someone who keeps the last signed state has to look at home once every `waitMs`, or an outdated one can win. Claims held by contracts away cannot be taken out this way. A vault keeps its committee for good, so a changed committee needs a new vault.
+* **Another committee.** A ledger's committee can change while vaults and claims stay where they are.
+  1. An administrator of its log announces which committee follows, in a message object on that ledger (`announceHandover`). Administrators can bind the ledger anew anyway, so this gives them nothing more. The binding must name the role; a sealed binding that does not name it never hands over.
+  2. The committee signs a state that holds the message, and nothing after it.
+  3. Anyone carries the proof to each vault and peer that knows the ledger (`followHandover`). The guard checks that the committee it believes signed the state, that the message names that committee, and that its number is the count of handovers so far.
+* **What the old committee's word is worth then.** Only what its last noted state says. The vault keeps that state's root and time as `base`, and otherwise believes the new committee, about later states. So leaked keys of the old one prove nothing: no exit, no later state while closing, no second handover. A message that was passed over cannot be used later, even if the same committee returns, because its number has passed.
+  * An exit the old committee had proven but nobody had carried is proven again, from `base` or by the new committee. Its `importId` names the message and not who proved it, so it is still paid once.
+  * While a vault is closing, a handover also shows its state. That state must be the one shown last or a later one. If it is from after closing began, the vault opens; otherwise closing goes on, and the new committee has the rest of the time to show it is alive.
+  * If the new committee never signs, `base` is a state everyone can start closing with, a depositor too. The way out then works as if the ledger had stopped there.
+  * Once a vault has noted a state, a proof from exactly that state counts whoever signed it, since its root fixes all that is in it.
+  * Until the message is carried, a vault believes the old committee. So carry it at once, and keep the old keys safe until every vault has it. A vault with `trust: null` goes by its log's configured sources and follows no message.
+* **What that asks for.** Someone who keeps the last signed state has to look at home once every `waitMs`, or an outdated one can win. Claims held by contracts away cannot be taken out this way. The way out is for a ledger that stopped: a committee that goes on signing can keep opening the vault while it leaves someone's exit out.
 
 Lean proves the kernel's part (`imports_attested`, `import_judged`, `import_used_once`, `withdrawals_authorize`, `predicate_decides_supply`; Spec 03 §6.3) and does not model the module yet. Its predicates run alike in Lean, TypeScript and the pinned interpreter (`conformance/kit-parity.test.ts`).
 
@@ -573,5 +583,5 @@ The same suite checks SHA-256 against Node's `crypto`, refuses float and non-can
 └── examples/
     ├── escrow-demo/                    # The purchase escrow on a hostless page log
     ├── committee-demo/                 # Committee anchors and Carol's offline QC check
-    └── bridge-demo/                    # An asset on another ledger's page log, back, and out of a silent one
+    └── bridge-demo/                    # An asset on another ledger's page log, back, and out of a silent one, with a change of committee
 ```
