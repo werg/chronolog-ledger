@@ -194,7 +194,8 @@ try {
       const w = m.expect === 'ok' ? workers : 1
       const r = run('java', ['-XX:+UseParallelGC', '-cp', jar, 'tlc2.TLC', '-workers', String(w), '-metadir', meta,
         '-config', `${m.config}.cfg`, `${m.spec}.tla`], { cwd: tla, capture: true, timeoutMs: 3_600_000 })
-      const states = /(\d[\d,]*) distinct states found/.exec(r.out)?.[1] ?? '?'
+      // TLC counts in every progress line too; the last count is the model's
+      const states = [...r.out.matchAll(/(\d[\d,]*) distinct states found/g)].at(-1)?.[1] ?? '?'
       const violated = [...r.out.matchAll(/(?:Invariant|Action property|Temporal properties?) (\w+) (?:is|are|was) violated/g)].map(x => x[1])
       const clean = /Model checking completed\. No error has been found\./.test(r.out)
       if (m.expect === 'ok') {
