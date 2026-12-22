@@ -3,7 +3,8 @@ import { admitAs, createLogIdentity, reconcilePeerSessions } from '@chronolog/pe
 import { fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { capture, deposit, ESCROW_REF, freshOutput, hold, keySigner, pay, placeHold, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
 import { capability, owned, purchase } from '@chronolog-ledger/kit/testing'
-import { createLedgerLog, LEDGER_DOMAIN, LEDGER_GAS_LIMIT, LedgerSession, transitionPayload } from './ledger-session.js'
+import { genesisState, type LedgerGenesis, type LedgerStateJson } from '@chronolog-ledger/ledger-program'
+import { createLedgerLog, LEDGER_BUILTINS, LEDGER_DOMAIN, LEDGER_GAS_LIMIT, LedgerSession, transitionPayload } from './ledger-session.js'
 import { applicationEffectId, isVerifiedEffectRelease } from '@chronolog/peer-session/effects'
 
 const SLACK = 1_000
@@ -157,5 +158,66 @@ describe('the ledger on a page log', () => {
     const uses = [{ capability: cap, spend: coin, resourceId: p.usd.resourceId }]
     expect((await submit({ ...spend, uses }, 'spend-2', 220)).outcome).toBe('accepted')
     expect(await a.object(toHex(coin.objectId))).toBeNull()
+  })
+})
+
+describe('a ledger someone else bound', () => {
+  /** Its owner binds the ledger topic as `bind` states; a member receives that and judges it. */
+  async function bound(change: (of: { ledger: LedgerSession; genesis: LedgerGenesis; state: LedgerStateJson }) => Record<string, unknown>) {
+    const clock = { t: 100 }, owner = createLogIdentity(), peer = createLogIdentity()
+    const { genesis: log, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t, finality: { signers: { roles: ['owner'] }, slackMs: SLACK, intervalMs: 0 },
+      initialAuthority: admitAs(peer.publicKeyHex, 'writer') })
+    const a = await LedgerSession.open({ genesis: log, identity: owner, now: () => clock.t }), b = await LedgerSession.open({ genesis: log, identity: peer, now: () => clock.t })
+    await a.session.ingestPeerFacts('authority', facts)
+    const { genesis } = purchase({ logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }, keySigner(owner), keySigner(peer), { coins: 2 })
+    const state = genesisState(genesis)
+    const act = async (assertion: Record<string, unknown>) => {
+      clock.t += 1
+      expect(await a.session.submitAuthority([{ topic: 'ledger', module: a.refs.program, exportName: 'default', imports: {}, builtins: LEDGER_BUILTINS,
+        config: a.config(), ...assertion }] as never)).toMatchObject({ ok: true })
+      await reconcilePeerSessions(a.session, b.session)
+    }
+    await act({ relation: 'bind', domain: LEDGER_DOMAIN, initialState: state, ...change({ ledger: a, genesis, state }) })
+    return { a, b, act, state }
+  }
+  const entries = (state: LedgerStateJson, table: string) => Object.keys(state.pending!).filter(k => k.startsWith(table + '/'))
+  const with_ = (state: LedgerStateJson, more: Record<string, string>) => ({ initialState: { ...state, pending: { ...state.pending, ...more } } })
+
+  it('is followed when its genesis is one the rules make', async () => {
+    const { a, b } = await bound(() => ({}))
+    expect([a.registrationRefusal(), b.registrationRefusal()]).toEqual([null, null])
+    expect(await b.objects()).toHaveLength(2)
+  })
+  it.each<[string, Parameters<typeof bound>[0], string]>([
+    ['more in accounts than was issued', ({ state }) => {
+      const resource = entries(state, 'supply')[0]!.slice('supply/'.length)
+      return with_(state, { ['accounts/' + '11'.repeat(32) + resource]: 'a16762616c616e63655820' + '00'.repeat(31) + '05' })
+    }, 'LEDGER_GENESIS_INVALID'],
+    ['a supply that differs from what is held', ({ state }) => {
+      const key = entries(state, 'supply')[0]!, value = state.pending![key]!
+      return with_(state, { [key]: value.replace(/..$/, x => x === '00' ? '01' : '00') })
+    }, 'LEDGER_GENESIS_INVALID'],
+    ['a transition already marked as done', ({ state }) => with_(state, { ['receipts/' + '22'.repeat(32)]: 'a0' }), 'LEDGER_GENESIS_INVALID'],
+    ['tables that are only named by their root', ({ state }) => ({ initialState: { format: state.format, tables: 'cas:sha256-' + '33'.repeat(32) } }), 'LEDGER_GENESIS_INVALID'],
+    ['the config of another log', ({ ledger }) => ({ config: ledger.config({ logId: '44'.repeat(32) }) }), 'LEDGER_CONFIG_INVALID'],
+    ['another program', () => ({ module: 'cas:sha256-' + '55'.repeat(32) }), 'LEDGER_PROGRAM_UNSUPPORTED'],
+  ])('is refused by every replica: %s', async (_name, change, refusal) => {
+    const { a, b } = await bound(change)
+    for (const r of [a, b]) {
+      expect(r.registrationRefusal()).toBe(refusal)
+      await expect(r.read()).rejects.toThrow(refusal)
+    }
+  })
+  it('stays refused after its binding is replaced by a sound one, and a raised authority cut is no reason to refuse', async () => {
+    const forged = await bound(({ state }) => with_(state, { ['receipts/' + '22'.repeat(32)]: 'a0' }))
+    const rebind = async (w: typeof forged, more: Record<string, unknown>) => {
+      const { programHash, revision } = w.a.session.authority!.bindings(Number.MAX_SAFE_INTEGER).get('ledger')!
+      await w.act({ relation: 'rebind', from: { programHash, revision }, ...more })
+    }
+    await rebind(forged, { config: forged.a.config({ authorityCutMs: '2' }), initialState: forged.state })
+    expect(forged.b.registrationRefusal()).toBe('LEDGER_GENESIS_INVALID')
+    const sound = await bound(() => ({}))
+    await rebind(sound, { config: sound.a.config({ authorityCutMs: '2' }) })
+    expect(sound.b.registrationRefusal()).toBeNull()
   })
 })

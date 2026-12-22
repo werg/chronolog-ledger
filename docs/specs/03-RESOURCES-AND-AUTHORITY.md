@@ -613,7 +613,7 @@ Assumed, not proved:
 
 * **Hashes.** `good_run` and what follows from it assume that the ids one transition derives for its own fresh outputs differ (`NoFreshCollision`). `escrow_settles` assumes that the ledger's program under the guard's reference is the escrow program.
 * **Signatures.** The verifier is a parameter, so a theorem says that a signature verified, not that it cannot be forged.
-* **The starting state.** The run theorems assume `Good`, and for capabilities `Rooted` and `Bounded`, of the first state. `genesis_sound` gives all three for a state `genesisState` made, and each accepted transition keeps them. A replica folds from the initial state the binding signs and does not run `genesisState` on it, so a binder who signs another state is outside the theorems.
+* **The starting state.** The run theorems assume `Good`, and for capabilities `Rooted` and `Bounded`, of the first state. `genesis_sound` gives all three for a state `genesisState` made, and each accepted transition keeps them. A replica follows a ledger only if the initial state its binding signs is one `genesisState` makes (`isGenesisState`, checked by `LedgerSession.registrationRefusal`), so whoever binds a ledger cannot start it with value nobody issued. `isGenesisState` itself is tested, not modelled in Lean.
 
 ---
 

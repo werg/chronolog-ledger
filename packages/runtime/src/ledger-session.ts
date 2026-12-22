@@ -24,7 +24,7 @@ import {
   type GrantRecord, type IntentBody, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
-  consumptionSlot, genesisState, LEDGER_PROGRAM_FORMAT, LedgerState, prollyTablesBackend,
+  consumptionSlot, genesisState, isGenesisState, LEDGER_PROGRAM_FORMAT, LedgerState, prollyTablesBackend, readConfig,
   type EffectIntention,
   type LedgerGenesis, type LedgerProgramConfig, type LedgerStateJson, type TransitionPayload,
 } from '@chronolog-ledger/ledger-program'
@@ -174,10 +174,14 @@ export class LedgerSession {
   /**
    * Why this replica must not follow the ledger domain, or null. Chronolog itself refuses a domain
    * whose lane or finality verifier it does not implement; what is left is the ledger's: the log's
-   * registry must name the interpreter this replica runs, and the domain must list it. Checked on
-   * what the authority domain holds now, or held at `cutMs`. A replica without the authority facts
-   * refuses too: it never follows a domain unchecked. Codes: `INTERPRETER_UNREGISTERED`,
-   * `INTERPRETER_UNLISTED`, `INTERPRETER_UNSUPPORTED`.
+   * registry must name the interpreter this replica runs, the domain must list it, and the `ledger`
+   * topic must be, and always have been, bound to this ledger program for this log and domain, from
+   * a genesis the program's own rules accept. Whoever may bind can therefore start a ledger, but not
+   * one with value nobody issued. Checked on what the authority domain holds now, or held at `cutMs`.
+   * A replica without the authority facts refuses too: it never follows a domain unchecked. One that
+   * started from an authority checkpoint checks the bindings from there on. Codes:
+   * `INTERPRETER_UNREGISTERED`, `INTERPRETER_UNLISTED`, `INTERPRETER_UNSUPPORTED`,
+   * `LEDGER_PROGRAM_UNSUPPORTED`, `LEDGER_CONFIG_INVALID`, `LEDGER_GENESIS_INVALID`.
    */
   registrationRefusal(cutMs?: number): string | null {
     const authority = this.session.authority
@@ -187,7 +191,33 @@ export class LedgerSession {
     const entry = registryAt(registers, CRL_REGISTRY_NAME, at)
     if (entry === undefined || entry.registry !== 'interpreter') return 'INTERPRETER_UNREGISTERED'
     if (!domainUsesAt(registers, this.domain, at)?.includes(CRL_REGISTRY_NAME)) return 'INTERPRETER_UNLISTED'
-    return entry.ref === this.refs.interpreter && entry.profile === CRL_PROFILE ? null : 'INTERPRETER_UNSUPPORTED'
+    if (entry.ref !== this.refs.interpreter || entry.profile !== CRL_PROFILE) return 'INTERPRETER_UNSUPPORTED'
+    return this.bindingRefusals(authority).find(b => b.fromMs <= at)?.refusal ?? null
+  }
+
+  private judged: { readonly version: number; readonly refusals: readonly { readonly fromMs: number; readonly refusal: string }[] } | undefined
+  /** Every binding of the ledger topic in the authority domain's history that this replica refuses, oldest first. */
+  private bindingRefusals(authority: NonNullable<LogSession['authority']>) {
+    if (this.judged?.version === authority.version) return this.judged.refusals
+    const refusals: { fromMs: number; refusal: string }[] = [], seen = new Set<string>()
+    const times = new Set([...authority.facts().values()].flatMap(f => f.authorTime ?? [])).add(authority.base?.throughMs ?? this.genesis.createdAtMs)
+    for (const fromMs of [...times].sort((a, b) => a - b)) {
+      const binding = authority.bindings(fromMs).get('ledger')
+      if (!binding || seen.has(binding.revision + binding.programHash)) continue
+      seen.add(binding.revision + binding.programHash)
+      const refusal = this.bindingRefusal(binding)
+      if (refusal) refusals.push({ fromMs, refusal })
+    }
+    this.judged = { version: authority.version, refusals }
+    return refusals
+  }
+  private bindingRefusal(b: { readonly domain: string; readonly module: string; readonly exportName: string; readonly initialState: unknown; readonly config?: unknown }): string | null {
+    if (b.domain !== this.domain || b.module !== this.refs.program || b.exportName !== 'default') return 'LEDGER_PROGRAM_UNSUPPORTED'
+    try {
+      const c = readConfig(b.config)
+      if (c.logId !== this.session.logId || c.domainId !== this.domain || c.crl !== this.refs.interpreter) return 'LEDGER_CONFIG_INVALID'
+    } catch { return 'LEDGER_CONFIG_INVALID' }
+    return isGenesisState(b.initialState, fromHex(this.session.logId), this.domain) ? null : 'LEDGER_GENESIS_INVALID'
   }
 
   /** Throw the refusal unless this replica can follow the ledger domain (at `cutMs`). */

@@ -94,7 +94,7 @@ What the ledger adds is a **registration** (`ledgerRegistration(domain)`, `packa
 Rules:
 
 * **Consensus is chosen per domain.** `createLedgerLog({finality, ledgerFinality})` gives the ledger domain its own signers. External engines only produce evidence; the pinned verifier the record names decides.
-* **Fail closed.** A replica uses the ledger domain only while its registration is in force: `INTERPRETER_UNREGISTERED`, `INTERPRETER_UNLISTED` (not in the domain's `uses`), `INTERPRETER_UNSUPPORTED` (another ref or profile than this replica runs).
+* **Fail closed.** A replica uses the ledger domain only while its registration is in force: `INTERPRETER_UNREGISTERED`, `INTERPRETER_UNLISTED` (not in the domain's `uses`), `INTERPRETER_UNSUPPORTED` (another ref or profile than this replica runs). Nor does it follow one whose `ledger` topic was ever bound to another program (`LEDGER_PROGRAM_UNSUPPORTED`), to a config for another log, domain or interpreter (`LEDGER_CONFIG_INVALID`), or from an initial state no genesis makes (`LEDGER_GENESIS_INVALID`); replacing such a binding does not mend it.
 * **Proof verifiers.** None is registered by the ledger yet. Proof backends are checked through `LedgerProofBackendRegistry` ([Spec 06 §2.4](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
 ### 3.2 What runs on 0.3.2

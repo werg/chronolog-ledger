@@ -1,5 +1,5 @@
 import {
-  decodeLedgerCbor, decodeVersionedObject, fixedBytes, isUnits, quantity, toHex,
+  decodeLedgerCbor, decodeVersionedObject, fixedBytes, fromHex, isUnits, quantity, toHex,
   type Bytes32, type ResourceDescriptor, type ResourceEntry, type VersionedObject, type Withdrawal,
 } from '@chronolog-ledger/core'
 import { MAX_DATUM_BYTES, programRef, type Program } from '@chronolog-ledger/crl-ref'
@@ -21,8 +21,8 @@ export interface LedgerGenesis {
 }
 
 /**
- * Validate a genesis and return the binding's initial ledger state. Run by the binder before signing
- * the `bind`; every replica folds from the signed initial state.
+ * Validate a genesis and return the binding's initial ledger state. The binder runs it before signing
+ * the `bind`; every replica checks the signed state with `isGenesisState`.
  */
 export function genesisState(genesis: LedgerGenesis): LedgerStateJson {
   const state = new LedgerState(fixedBytes(genesis.logId), genesis.domainId, emptyState(), PENDING_ONLY)
@@ -74,6 +74,22 @@ export function genesisState(genesis: LedgerGenesis): LedgerStateJson {
   }
   const pending = [...state.pendingEntries()].filter((e): e is [string, string] => e[1] !== null).sort(([a], [b]) => a < b ? -1 : 1)
   return { ...emptyState(), pending: Object.fromEntries(pending) }
+}
+
+/**
+ * Whether `state` is what `genesisState` makes of some genesis of this ledger: the one it describes,
+ * validated and built again. Anything else could hold value nobody issued.
+ */
+export function isGenesisState(state: unknown, logId: Bytes32, domainId: string): boolean {
+  try {
+    const { tables, pending = {}, ...rest } = state as LedgerStateJson
+    if (tables !== EMPTY_TABLES_ROOT || Object.keys(rest).length !== 1) return false
+    const s = new LedgerState(logId, domainId, state as LedgerStateJson, PENDING_ONLY)
+    const all = <T>(t: { keys(): string[]; get(k: string): T | undefined }) => t.keys().map(k => t.get(k)!)
+    const again = genesisState({ logId, domainId, programs: all(s.programs), resources: all(s.definitions), objects: all(s.objects),
+      accounts: s.accounts.keys().map(k => ({ principalId: fromHex(k.slice(0, 64)), resourceId: fromHex(k.slice(64)), amount: s.accounts.get(k)!.balance })) }).pending!
+    return Object.keys(pending).length === Object.keys(again).length && Object.entries(again).every(([k, v]) => pending[k] === v)
+  } catch { return false }
 }
 
 /** Genesis builds its entries over the empty tree without reading or writing any store. */
