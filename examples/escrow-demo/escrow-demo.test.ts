@@ -173,11 +173,13 @@ describe('the ledger on a sovereign domain', () => {
     await expect(world.alice.register({ ref: other })).rejects.toThrow('registration refused: AUTHORITY_SEALED')
   })
 
-  it('refuses a genesis whose lane or finality verifier Chronolog does not implement', () => {
+  it('refuses a genesis whose lane Chronolog does not implement, or whose finality is for another lane', () => {
     const genesis = (domain: object) => () => buildLogGenesis({ creator: aliceId, createdAtMs: 100, finality: ownersPolicy,
       domains: [{ domain: 'ledger', topics: ['ledger', 'effects'], ...domain }] })
     expect(genesis({})().genesis.domains[0]!.finality.verifier).toBe('anchor-quorum')
-    expect(genesis({ lane: 'settled-sequence' })).toThrow('DOMAIN_LANE_UNSUPPORTED')
+    expect(genesis({ lane: 'other' })).toThrow('DOMAIN_LANE_INVALID')
+    // A lane settled in batches takes a policy that signs batches, not the owner's that closes a cut
+    expect(genesis({ lane: 'settled-sequence' })).toThrow('DOMAIN_LANE_FINALITY_MISMATCH')
   })
 
   it('fails closed on a replica without the authority facts, until they reach it peer to peer', async () => {

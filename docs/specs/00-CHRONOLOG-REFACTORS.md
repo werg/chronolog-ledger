@@ -1,7 +1,7 @@
 # 00 — Chronolog Integration: Sovereign Domains and Upstream Asks
 
 **Status:** Active foundational specification (Pass 5, 2026-12-22). It states what the ledger takes from Chronolog and what it still asks upstream.
-**Target upstream:** `@chronolog/peer-session` **0.3.2** from npm (Chronolog `b4865819`). The ledger vendors nothing.
+**Target upstream:** `@chronolog/peer-session` **0.3.3** from npm (Chronolog `5c2ba645`). The ledger vendors nothing.
 **Design:** Chronolog `docs/SOVEREIGN_DOMAINS.md` and `docs/FINALITY.md`. Steps of that design Chronolog does not run yet are upstream asks in §5.
 **Executable parity:** `conformance/chronolog-package.test.ts` checks the installed package (§4).
 
@@ -98,7 +98,7 @@ Rules:
 * **Fail closed.** A replica uses the ledger domain only while its registration is in force: `INTERPRETER_UNREGISTERED`, `INTERPRETER_UNLISTED` (not in the domain's `uses`), `INTERPRETER_UNSUPPORTED` (another ref or profile than this replica runs). Nor does it follow one whose `ledger` topic was ever bound to another program (`LEDGER_PROGRAM_UNSUPPORTED`), to a config for another log, domain or interpreter (`LEDGER_CONFIG_INVALID`), or from an initial state no genesis makes (`LEDGER_GENESIS_INVALID`); replacing such a binding does not mend it.
 * **Proof verifiers.** None is registered by the ledger yet. Proof backends are checked through `LedgerProofBackendRegistry` ([Spec 06 §2.4](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
-### 3.2 What runs on 0.3.2
+### 3.2 What runs on 0.3.3
 
 Chronolog runs the `authored-order` lane and the `anchor-quorum` verifier only (§5.1, ask 1).
 
@@ -127,7 +127,7 @@ The `anchor-quorum` verifier is Chronolog's anchor finality, used directly:
 
 ## 4. Chronolog Primitives the Ledger Consumes
 
-| Primitive | Chronolog 0.3.2 | Ledger use | Parity check |
+| Primitive | Chronolog 0.3.3 | Ledger use | Parity check |
 | :--- | :--- | :--- | :--- |
 | **Page fact** | `UnsignedFact` (`kernel/src/codec.ts`): record version `v: 1`, an ML-DSA-65 `author` key, a signed `authorTime`, `target` and `label`. Signed over `chronolog/fact/v1 ‖ payload`; `factId` = `SHA-256(payload ‖ signature)`. | A ledger fact carries one `TransitionIntent` as a command part. Its `factId` and `authorTime` are Chronolog's. | — |
 | **Authored order** | `compareAuthored`: `authorTime`, then `factId` (`peer-session/src/log-entries.ts`). Every domain uses it, the authority domain included. | The reducer sees facts in Chronolog's order; the ledger has no TS ordering code. Lean models the key (`authoredOrder`, `Frontiers.lean`). | — |

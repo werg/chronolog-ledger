@@ -7,6 +7,6 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@chronolog/peer-session": "0.3.2"
+    "@chronolog/peer-session": "0.3.3"
   }
 }

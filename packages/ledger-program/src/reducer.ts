@@ -33,7 +33,7 @@ export interface LedgerProgramConfig {
   readonly revokedPrincipals: readonly string[]
   /**
    * The roles on the log that CRL predicates may ask about (`ctxHasCap`), sorted, at most 16. Who has
-   * them is the log's authority's to say, at each fact (`rolesOf`). Chronolog 0.3.2 answers for its own
+   * them is the log's authority's to say, at each fact (`rolesOf`). Chronolog 0.3.3 answers for its own
    * names: `reader`, `member`, `writer`, `publisher`, `administrator` and `agent`; asking for any other
    * is a program error, which refuses the fact.
    * TODO(upstream: capabilities a log declares, such as `escrow.arbiter`, in `ctx.can`; Spec 00 §5).

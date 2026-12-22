@@ -1,9 +1,9 @@
 # 06 — Composition Across Sovereign Authorities, The Minimal Core & Roadmap
 
-**Status:** Active foundational specification (Pass 5, 2026-12-22, on Chronolog 0.3.2).  
+**Status:** Active foundational specification (Pass 5, 2026-12-22, on Chronolog 0.3.3).  
 **Central Question:** *Under what conditions may one authority rely on another, how does finality evidence travel with an export, what does the Minimal Core demonstration show, and what are the Phase 0–7 roadmap and the golden vector suite?*  
 **Companion Specifications:** [`00-CHRONOLOG-REFACTORS.md`](00-CHRONOLOG-REFACTORS.md) · [`01-COMPUTATION-AND-EVIDENCE.md`](01-COMPUTATION-AND-EVIDENCE.md) · [`02-TEMPORAL-SEMANTICS.md`](02-TEMPORAL-SEMANTICS.md) · [`03-RESOURCES-AND-AUTHORITY.md`](03-RESOURCES-AND-AUTHORITY.md) · [`04-EXECUTABLE-TRANSITION-SEMANTICS.md`](04-EXECUTABLE-TRANSITION-SEMANTICS.md) · [`05-AUTHENTICATED-STATE-AND-WITNESSES.md`](05-AUTHENTICATED-STATE-AND-WITNESSES.md)  
-**Upstream Foundations (Chronolog 0.3.2):** `docs/SHARING.md` · `docs/FINALITY.md` and `peer-session/src/log-anchors.ts` (anchor finality) · [proofs/sequence/README.md](file:///home/werg/chronolog/proofs/sequence/README.md) · `chronolog/effects`
+**Upstream Foundations (Chronolog 0.3.3):** `docs/SHARING.md` · `docs/FINALITY.md` and `peer-session/src/log-anchors.ts` (anchor finality) · [proofs/sequence/README.md](file:///home/werg/chronolog/proofs/sequence/README.md) · `chronolog/effects`
 
 > **Ownership ([Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)):** this document owns `ExportAudience`, `CertifiedExportCore`, `ExportCommitmentOpening`, `CertifiedExport` and `verifyCertifiedExport` (§1.2–§1.3), `LedgerImport`, `ImportSource` and `importId` (§1.4), the `bft-qc` evidence transcript (`CommitteeMember`, `CommitteeConfig`, `CommitSignable`, `ExecutionSignable`, `SettlementQC`, `committeeConfigHash`, `verifySettlementQC`; §2), the Minimal Core demonstration (§3), the Phase 0–7 roadmap (§4), the 11 golden conformance vectors (§5) and the repository layout (§6). The code types are in `packages/core/src/types.ts`; the verifiers in `packages/core/src/evidence.ts`.
 >

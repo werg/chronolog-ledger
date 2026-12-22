@@ -8,8 +8,8 @@ import { escrowLedger, invocations } from './interpreter-fixture.js'
 
 /** What the ledger relies on in the published Chronolog package it pins (`@chronolog/peer-session`). */
 const PACKAGE = new URL('../packages/core/node_modules/@chronolog/peer-session/', import.meta.url)
-const VERSION = '0.3.2'
-const SOURCE = 'b4865819f18b678736d03923632c0a0f81c10819'
+const VERSION = '0.3.3'
+const SOURCE = '5c2ba6451dd804b828d21fb80606a1ce37563479'
 const REPOSITORY = new URL('../', import.meta.url)
 
 const wasmBytes = new Uint8Array(readFileSync(new URL(
@@ -22,7 +22,7 @@ describe('the pinned Chronolog package', () => {
   it('is the release every workspace package pins, built from a clean tree', () => {
     expect(JSON.parse(readFileSync(new URL('package.json', PACKAGE), 'utf8')).version).toBe(VERSION)
     expect(JSON.parse(readFileSync(new URL('provenance.json', PACKAGE), 'utf8'))).toMatchObject({ source: SOURCE, dirty: false })
-    for (const pkg of ['packages/core', 'packages/ledger-program', 'packages/runtime', 'conformance', 'examples/escrow-demo', 'examples/committee-demo'])
+    for (const pkg of ['packages/core', 'packages/ledger-program', 'packages/runtime', 'conformance', 'packages/page', 'examples/escrow-demo', 'examples/committee-demo', 'examples/bridge-demo'])
       expect(JSON.parse(readFileSync(new URL(pkg + '/package.json', REPOSITORY), 'utf8')).dependencies['@chronolog/peer-session'], pkg).toBe(VERSION)
   })
 

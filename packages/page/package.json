@@ -13,7 +13,7 @@
     "@chronolog-ledger/kit": "workspace:*",
     "@chronolog-ledger/ledger-program": "workspace:*",
     "@chronolog-ledger/runtime": "workspace:*",
-    "@chronolog/peer-session": "0.3.2",
+    "@chronolog/peer-session": "0.3.3",
     "esbuild": "0.28.2"
   }
 }
