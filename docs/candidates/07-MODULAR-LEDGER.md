@@ -31,7 +31,7 @@ Each module is a set of CRL predicates, intent builders, queries and Lean obliga
 | `vesting` | cliff, linear release, cancellation, time locks | built |
 | `treasury` | joint accounts and boards by weight, which may hold capabilities; they act on signatures or on approvals of one exact transition signed apart; motions that hold money until enough members consent | built |
 | `offers` | swaps, offers, orders filled in parts | built |
-| `review` | what an intent gives, takes, locks and permits for one person, to show before their key signs | built; no page shows it yet |
+| `review`, `wallet` | what an intent gives, takes, locks and permits for one person; a key that signs only what its person approved after seeing it | built; a page template that shows it is next |
 | `bridge` | an asset of one ledger used on another and brought back, each believing the committee it names for the other | built |
 | Fees, stake, slashing | all of it | Phase 6 audit |
 
@@ -47,13 +47,13 @@ Who makes a ledger final is a preset of `@chronolog-ledger/runtime`: `personal` 
 
 ## 3. On Tendriller pages
 
-A page's `domain.mjs` exports `imports` and `topics`. The ledger should ship `ledgerImports`, `ledgerTopics` and the command schemas, as chronolog-browser does with `browserImports` and `browserTopics`. Three points need design, not only packaging:
+A page's `domain.mjs` exports `imports` and `topics`. It adds `ledgerPageTopics()` to `topics`, which reserves a domain of the page's log for the ledger without binding it: a ledger's genesis names its log, so an owner binds it once the log exists. `LedgerSession.on(app)` runs the ledger on the page's own application session, on public and encrypted pages alike, and writes go through the page's outbox. Three points shaped it:
 
-- **Consent.** Pages have no per-transaction signing prompt. Ledger intents carry their own signatures, so the ledger needs a review step that shows the decoded transition before the key signs.
+- **Consent.** Pages have no per-transaction signing prompt. Ledger intents carry their own signatures, and a `Wallet` signs one only after its person approved the review of that very intent.
 - **Offline time.** Under a page's default notary, a write that reaches no signer within 5 minutes is refused as `late`. A page holding value must show that window, or choose `owners` before its log exists.
 - **One domain per fact.** A write is atomic within one domain. Anything across domains or logs goes through imports, never through a hopeful pair of writes.
 
-`LedgerSession` wraps a hostless `LogSession`; pages use `LogApplicationSession`. The first step is one ledger API over both.
+Open: the page's Worker owns the session and page code holds a proxy, so the ledger and wallet run in the Worker and need a small channel to the page; a bundle of the reducer, the interpreter and this client for pages to ship; a page made by Tendriller gives the domain the default `factFuel` (1,000,000), which holds ordinary transitions (about 50,000) but not the largest the kernel allows.
 
 ## 4. Order of work
 

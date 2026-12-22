@@ -614,6 +614,9 @@ Lean 4.36, no Mathlib. The model is the kernel's five stages with the TypeScript
 | T3.6, a refused transition leaves the state as it was | `refused_unchanged` (`History.lean`) | proved |
 | A transition names its own ledger, and creates objects of that ledger only | `transition_stays_home` (`History.lean`) | proved |
 | T3, escrow: exact payment, whatever else the transition contains | `escrow_settles` (`EscrowProofs.lean`; Spec 04 §6.3) | proved |
+| Every import of an accepted transition is an entry of a state that more than two thirds of a pinned source's committee signed | `imports_attested` (`ImportHistory.lean`) | proved, with the state opened as a whole tree; that the prolly path the kernel checks implies such a tree is assumed |
+| No version of another ledger's object is imported twice in a run | `import_used_once` (`ImportHistory.lean`) | proved; it does not say who may use it (Spec 06 §1.4, known defect) |
+| A `predicate-controlled` supply changes only through mints and burns its policy accepted | `predicate_decides_supply` (`PolicySupply.lean`) | proved |
 | T4, an export of another log is refused by a policy that pins this one | `fork_non_redemption` (`Theorems.lean`) | proved |
 | T4, `MigrationDirective` | none | open: a design without code |
 | Every genesis `genesisState` accepts, with programs, resources, accounts and objects, satisfies the invariants the run theorems start from | `genesis_sound` (`Genesis.lean`) | proved |
