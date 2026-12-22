@@ -117,7 +117,8 @@ export const tx = {
   target: fromContext('ctxTarget'), inputs: fromContext('ctxInputs'), refs: fromContext('ctxRefInputs'), outputs: fromContext('ctxOutputs'),
   deltas: fromContext('ctxResourceDeltas'), signers: fromContext('ctxSigners'), now: fromContext('ctxEffectiveTimeMs'),
   authorityCut: fromContext('ctxAuthorityCutMs'), logId: fromContext('ctxLogId'), domain: fromContext('ctxDomainIdHash'), id: fromContext('ctxTxId'), plan: fromContext('ctxPlanId'),
-  exports: fromContext('ctxCertifiedExports'), statements: fromContext('ctxStatements'), acts: fromContext('ctxActs'),
+  /** The digest of this very predicate. */
+  self: fromContext('ctxProgramRef'), imports: fromContext('ctxImports'), statements: fromContext('ctxStatements'), acts: fromContext('ctxActs'),
   /** Whether the log's authority gives `principal` the role. */
   hasRole: (principal: Term, role: string) => new Term(Bool, s => ({ tag: 'ctxHasCap', principalE: principal.emit(s), capTagE: label(role).emit(s) })),
 } as const

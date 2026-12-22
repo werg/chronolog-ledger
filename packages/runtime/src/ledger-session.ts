@@ -20,8 +20,8 @@ import {
   applicationEffectId, EFFECTS_PROGRAM_REF, EFFECTS_PROGRAM_SOURCE, effectPayloadDigest, readSessionEffects, type VerifiedEffectRelease,
 } from '@chronolog/peer-session/effects'
 import {
-  decodeGrantRecord, decodeVersionedObject, encodeLedgerCbor, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex, sha256, sigPayload, toHex, txId,
-  type GrantRecord, type IntentBody, type SignedStatement, type TransitionIntent, type VersionedObject,
+  decodeGrantRecord, decodeVersionedObject, encodeLedgerCbor, encodeObjectImport, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex, sha256, sigPayload, toHex, txId,
+  type GrantRecord, type IntentBody, type ObjectImport, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
   consumptionSlot, genesisState, isGenesisState, LEDGER_PROGRAM_FORMAT, LedgerState, prollyTablesBackend, readConfig,
@@ -143,6 +143,8 @@ export interface LedgerTransition {
   readonly keys: readonly Uint8Array[]
   /** The signed statements the intent names, in its order. */
   readonly statements?: readonly SignedStatement[]
+  /** The objects of other ledgers the intent names, in its order. */
+  readonly imports?: readonly ObjectImport[]
 }
 
 export function transitionPayload(t: LedgerTransition): TransitionPayload {
@@ -150,6 +152,7 @@ export function transitionPayload(t: LedgerTransition): TransitionPayload {
     intent: toHex(encodeLedgerCbor(encodeTransitionIntent(t.intent))),
     keys: t.keys.map(toHex),
     ...(t.statements?.length ? { statements: t.statements.map(s => toHex(encodeLedgerCbor(encodeSignedStatement(s)))) } : {}),
+    ...(t.imports?.length ? { imports: t.imports.map(x => toHex(encodeLedgerCbor(encodeObjectImport(x)))) } : {}),
   }
 }
 
@@ -275,7 +278,7 @@ export class LedgerSession {
   /** The program config a binding signs; `logId` defaults to the page log's id. */
   config(overrides: Partial<Omit<LedgerProgramConfig, 'format' | 'crl'>> = {}): LedgerProgramConfig {
     return { format: LEDGER_PROGRAM_FORMAT, crl: this.refs.interpreter, predicates: 'wasm', logId: this.session.logId, domainId: this.domain,
-      authorityCutMs: '1', maxFuel: '4000000', revokedPrincipals: [], caps: [], programs: 'genesis', ...overrides }
+      authorityCutMs: '1', maxFuel: '4000000', revokedPrincipals: [], caps: [], programs: 'genesis', sources: [], ...overrides }
   }
 
   /**

@@ -214,7 +214,7 @@ describe('Phase 3 interpreter', () => {
         test({ tag: 'eq', a: { tag: 'var', idx: 0 }, b: small(c.view.authorityCutMs) })),
       test({ tag: 'eq', a: { tag: 'sha256', bytesE: { tag: 'ctxTxId' } },
         b: { tag: 'litBytes32', b: sha256(c.view.txId) } }),
-      test({ tag: 'eq', a: { tag: 'vecLen', vecE: { tag: 'ctxCertifiedExports' } }, b: small(0n) }),
+      test({ tag: 'eq', a: { tag: 'vecLen', vecE: { tag: 'ctxImports' } }, b: small(0n) }),
       test({ tag: 'ctxHasCap', principalE: { tag: 'litBytes32', b: fixed(1) },
         capTagE: { tag: 'litBytes', b: fixed(3), maxLen: 64 } }),
     ]

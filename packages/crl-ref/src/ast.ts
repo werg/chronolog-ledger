@@ -12,7 +12,7 @@ export const MAX_FOLD_NESTING = 3, MAX_CAPS_SNAPSHOT = 256
  * interpreter's fixed arena. Untaken branches cost no scratch but still occupy the request. */
 export const MAX_ENCODED_PROGRAM_BYTES = 32768
 export const MAX_TX_INPUTS = 32, MAX_TX_REFS = 32, MAX_TX_OUTPUTS = 32
-export const MAX_TX_DELTAS = 16, MAX_TX_SIGNERS = 16, MAX_TX_EXPORTS = 8
+export const MAX_TX_DELTAS = 16, MAX_TX_SIGNERS = 16, MAX_TX_IMPORTS = 8
 export const MAX_TX_STATEMENTS = 16, MAX_TX_ACTS = 16, MAX_ENTRY_UNITS = 16
 
 export type Fields = readonly (readonly [string, Ty])[]
@@ -63,16 +63,14 @@ export const ActView = recordTy({
   amount: U256Ty, boundDigest: option(Bytes32Ty), grantor: Bytes32Ty, holder: option(Bytes32Ty), scope: bytesTy(64), target: TargetView,
   targetObjectId: option(Bytes32Ty),
 })
-export const ExportView = recordTy({
-  certifiedThroughMs: U64Ty, claimTypeHash: Bytes32Ty, exportId: Bytes32Ty, payloadDigest: Bytes32Ty,
-  sourceDomainIdHash: Bytes32Ty, sourceLogId: Bytes32Ty,
-})
+/** An object of another ledger (`ObjectImport`), which its committee attested as of `throughMs` of its log. */
+export const ImportView = recordTy({ ...objectFields, importId: Bytes32Ty, sourceDomainIdHash: Bytes32Ty, sourceLogId: Bytes32Ty, throughMs: U64Ty })
 
 export const contextTypes = {
   ctxTarget: TargetView, ctxInputs: vec(ObjectView, MAX_TX_INPUTS), ctxRefInputs: vec(ObjectView, MAX_TX_REFS),
   ctxOutputs: vec(OutputView, MAX_TX_OUTPUTS), ctxResourceDeltas: vec(ResourceDeltaView, MAX_TX_DELTAS),
   ctxSigners: vec(Bytes32Ty, MAX_TX_SIGNERS), ctxEffectiveTimeMs: U64Ty, ctxAuthorityCutMs: U64Ty,
-  ctxLogId: Bytes32Ty, ctxDomainIdHash: Bytes32Ty, ctxTxId: Bytes32Ty, ctxPlanId: Bytes32Ty, ctxCertifiedExports: vec(ExportView, MAX_TX_EXPORTS),
+  ctxLogId: Bytes32Ty, ctxDomainIdHash: Bytes32Ty, ctxTxId: Bytes32Ty, ctxPlanId: Bytes32Ty, ctxProgramRef: Bytes32Ty, ctxImports: vec(ImportView, MAX_TX_IMPORTS),
   ctxStatements: vec(StatementView, MAX_TX_STATEMENTS), ctxActs: vec(ActView, MAX_TX_ACTS),
 }
 type Binary = 'eq' | 'lt' | 'le' | 'and' | 'or' | 'addChecked' | 'subChecked' | 'mulChecked' | 'divFloor'
@@ -367,7 +365,7 @@ const operands: Record<Expr['tag'], readonly string[]> = {
   encodeCanonical: ['e'], decodeDatum: ['targetTy', 'bytesE'], ctxHasCap: ['principalE', 'capTagE'],
   ctxTarget: [], ctxRedeemer: [], ctxInputs: [], ctxRefInputs: [], ctxOutputs: [], ctxResourceDeltas: [],
   ctxSigners: [], ctxEffectiveTimeMs: [], ctxAuthorityCutMs: [], ctxLogId: [], ctxDomainIdHash: [],
-  ctxTxId: [], ctxPlanId: [], ctxCertifiedExports: [], ctxStatements: [], ctxActs: [], accept: [], reject: ['code'],
+  ctxTxId: [], ctxPlanId: [], ctxProgramRef: [], ctxImports: [], ctxStatements: [], ctxActs: [], accept: [], reject: ['code'],
 }
 function writeExpr(e: Expr, stream: CborVal[]) {
   stream.push(text(e.tag))

@@ -34,7 +34,7 @@ export const EMPTY_TABLES_ROOT = 'cas:sha256-c8d2a2faffac41f71f26c294b42fd997ce1
  * minted; `grants` what is left of every capability ever issued; `programs` the predicates this ledger may run, by ref; `intentions` the effects accepted
  * transitions wrote, by Chronolog effect id, which `chronolog/effects` checks releases against.
  */
-export type TableName = 'objects' | 'accounts' | 'consumed' | 'definitions' | 'supply' | 'units' | 'grants' | 'programs' | 'consumed-exports' |
+export type TableName = 'objects' | 'accounts' | 'consumed' | 'definitions' | 'supply' | 'units' | 'grants' | 'programs' | 'imports' |
   'requests' | 'receipts' | 'intentions'
 export const tableKey = (table: TableName, keyHex: string) => table + '/' + keyHex
 
@@ -42,7 +42,7 @@ export interface Receipt { readonly txId: string; readonly outcomeDigest: string
 /** An effect payload: text, lists and maps of text, the same value in JSON and in ledger CBOR. */
 export type EffectValue = string | readonly EffectValue[] | { readonly [key: string]: EffectValue }
 export interface EffectIntention { readonly id: string; readonly topic: string; readonly payload: EffectValue }
-export interface ExportMarker { consumedTxId: Bytes32; consumedAtMs: bigint; sourceLogId: Bytes32; sourceDomainId: string }
+export interface ImportMarker { txId: Bytes32; atMs: bigint; sourceLogId: Bytes32; sourceDomainId: string }
 
 /** A mutation of the tables tree, as `chronolog:prolly`'s `mutate` takes it. */
 export type TableOp = { readonly type: 'set'; readonly key: string; readonly value: string } | { readonly type: 'delete'; readonly key: string }
@@ -144,9 +144,9 @@ export const supplyBytes = (r: SupplyRecord) => encodeLedgerCbor(encodeSupplyRec
 export const descriptorBytes = (d: ResourceDescriptor) => encodeLedgerCbor(encodeResourceDescriptor(d))
 export const receiptBytes = (r: Receipt) => encode({ txId: fromHex(r.txId), outcomeDigest: fromHex(r.outcomeDigest) })
 const id32 = (v: CborVal | undefined) => fixedBytes(expectTag(v, 'bytes').value)
-const decodeExportMarker = (b: Uint8Array): ExportMarker => {
+const decodeImportMarker = (b: Uint8Array): ImportMarker => {
   const r = asRecord(decodeLedgerCbor(b))
-  return { consumedTxId: id32(r.consumedTxId), consumedAtMs: expectTag(r.consumedAtMs, 'uint').value,
+  return { txId: id32(r.txId), atMs: expectTag(r.atMs, 'uint').value,
     sourceLogId: id32(r.sourceLogId), sourceDomainId: expectTag(r.sourceDomainId, 'text').value }
 }
 const decodeReceipt = (b: Uint8Array): Receipt => {
@@ -173,7 +173,8 @@ export class LedgerState {
   readonly consumed: LedgerTable<ConsumedMarker>
   readonly definitions: LedgerTable<ResourceDescriptor>
   readonly supply: LedgerTable<SupplyRecord>
-  readonly consumedExports: LedgerTable<ExportMarker>
+  /** The objects of other ledgers this one has acted on, by `importId`. */
+  readonly imports: LedgerTable<ImportMarker>
   readonly requests: LedgerTable<Receipt>
   readonly receipts: LedgerTable<Receipt>
   readonly units: LedgerTable<UnitMarker>
@@ -193,7 +194,7 @@ export class LedgerState {
     this.consumed = new LedgerTable(view, 'consumed', b => decodeConsumedMarker(b), encode)
     this.definitions = new LedgerTable(view, 'definitions', b => decodeResourceDescriptor(b), descriptorBytes)
     this.supply = new LedgerTable(view, 'supply', b => decodeSupplyRecord(b), supplyBytes)
-    this.consumedExports = new LedgerTable(view, 'consumed-exports', decodeExportMarker, encode)
+    this.imports = new LedgerTable(view, 'imports', decodeImportMarker, encode)
     this.requests = new LedgerTable(view, 'requests', decodeReceipt, receiptBytes)
     this.receipts = new LedgerTable(view, 'receipts', decodeReceipt, receiptBytes)
     this.units = new LedgerTable(view, 'units', b => decodeUnitMarker(b), encode)

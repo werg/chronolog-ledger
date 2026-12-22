@@ -19,7 +19,7 @@ function nodeInvokeJson(_ref: string, exportName: string, input: unknown): unkno
 }
 const config: LedgerProgramConfig = {
   format: LEDGER_PROGRAM_FORMAT, crl: 'cas:sha256-' + '00'.repeat(32), predicates: 'wasm', logId: '01'.repeat(32), domainId: 'ledger', programs: 'genesis',
-  authorityCutMs: '1', maxFuel: '120000', revokedPrincipals: [], caps: [],
+  authorityCutMs: '1', maxFuel: '120000', revokedPrincipals: [], caps: [], sources: [],
 }
 const reducer = createLedgerReducer({ verifySignature: () => true, invokeJson: nodeInvokeJson })
 const ctx = { config, effectId: (slot: string) => slot }

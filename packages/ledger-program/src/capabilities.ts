@@ -3,6 +3,7 @@ import {
   type Capability, type CapabilitySpec, type GrantRecord, type IntentBody, type ResourceDescriptor, type PredicateTarget, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { MAX_TX_ACTS } from '@chronolog-ledger/crl-ref'
+import type { Definitions } from './conservation.js'
 import { contains, requireRule, sameRef, strictlySorted, sum } from './rules.js'
 
 /** An exercised `ActCap`, as predicates see it. */
@@ -82,7 +83,7 @@ const guarded = (o: VersionedObject) => o.ownership.kind === 'ownedByPredicate' 
  * it when the transition consumes it.
  */
 export function authorize(b: IntentBody, inputs: readonly VersionedObject[], refs: readonly VersionedObject[],
-  outputs: readonly VersionedObject[], grants: Grants, effectiveTimeMs: bigint): Act[] {
+  outputs: readonly VersionedObject[], definitions: Definitions, grants: Grants, effectiveTimeMs: bigint): Act[] {
   for (const id of b.revocations) grants.revoke(id, b.requiredSigners)
   const acts: Act[] = []
   const signs = (id: Uint8Array) => contains(b.requiredSigners, id)
@@ -130,8 +131,9 @@ export function authorize(b: IntentBody, inputs: readonly VersionedObject[], ref
   requireRule(needed.size === 0, 'auth:missing_owner_signature')
   for (const d of b.resourceDeltas) {
     if (d.authorizingCapRef === null) {
-      // The issuer signs a definition; its first supply needs no capability
-      requireRule(d.direction === 'mint' && b.definitions.some(x => equalBytes(x.resourceId, d.entry.resourceId)), 'capability:not_found')
+      // The issuer signs a definition; its first supply needs no capability, nor does a supply its predicate decides
+      requireRule((d.direction === 'mint' && b.definitions.some(x => equalBytes(x.resourceId, d.entry.resourceId))) ||
+        definitions(toHex(d.entry.resourceId))?.supplyPolicy === 'predicate-controlled', 'capability:not_found')
       continue
     }
     const cap = find(d.authorizingCapRef), s = cap.capability.spec

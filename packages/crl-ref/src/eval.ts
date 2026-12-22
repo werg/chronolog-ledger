@@ -4,7 +4,7 @@ import {
   type CborVal,
 } from '../../core/src/index.js'
 import {
-  checkProgram, MAX_CAPS_SNAPSHOT, MAX_ENCODED_CONTEXT_BYTES, ObjectView, OutputView, ExportView, StatementView, ActView,
+  checkProgram, MAX_CAPS_SNAPSHOT, MAX_ENCODED_CONTEXT_BYTES, ObjectView, OutputView, ImportView, StatementView, ActView,
   MAX_TX_ACTS, MAX_TX_STATEMENTS,
   ResourceDeltaView, TargetView, type Expr, type Program, type Ty,
 } from './ast.js'
@@ -30,6 +30,8 @@ export interface TransitionContext {
   domainIdHash: Uint8Array
   txId: Uint8Array
   planId: Uint8Array
+  /** The digest of the program being run: how a predicate knows the objects it guards. */
+  programRef: Uint8Array
   authorityCutMs: bigint
   effectiveTimeMs: bigint
   inputs: readonly Val[]
@@ -38,7 +40,7 @@ export interface TransitionContext {
   resourceDeltas: readonly Val[]
   signers: readonly Uint8Array[]
   caps: readonly (readonly [Uint8Array, Uint8Array])[]
-  certifiedExports: readonly Val[]
+  imports: readonly Val[]
   statements: readonly Val[]
   acts: readonly Val[]
 }
@@ -112,7 +114,7 @@ function targetValue(ctx: TransitionContext): Val {
 export function encodeTransitionContext(ctx: TransitionContext): Uint8Array {
   const views: [readonly Val[], Ty, number][] = [
     [ctx.inputs, ObjectView, 32], [ctx.refInputs, ObjectView, 32], [ctx.outputs, OutputView, 32],
-    [ctx.resourceDeltas, ResourceDeltaView, 16], [ctx.certifiedExports, ExportView, 8],
+    [ctx.resourceDeltas, ResourceDeltaView, 16], [ctx.imports, ImportView, 8],
     [ctx.statements, StatementView, MAX_TX_STATEMENTS], [ctx.acts, ActView, MAX_TX_ACTS],
   ]
   if (ctx.signers.length > 16 || ctx.caps.length > MAX_CAPS_SNAPSHOT) invalid()
@@ -126,7 +128,7 @@ export function encodeTransitionContext(ctx: TransitionContext): Uint8Array {
   })
   return encodeLedgerCbor(array([
     encodeVal(targetValue(ctx)), encodeVal(ctx.redeemerVal), encodeVal(ctx.targetDatumVal),
-    ...[ctx.logId, ctx.domainIdHash, ctx.txId, ctx.planId].map(b => bytes(fixedBytes(b))),
+    ...[ctx.logId, ctx.domainIdHash, ctx.txId, ctx.planId, ctx.programRef].map(b => bytes(fixedBytes(b))),
     uint(ctx.authorityCutMs), uint(ctx.effectiveTimeMs), ...collections,
     array(ctx.signers.map(id => bytes(fixedBytes(id)))),
     array(ctx.caps.map(([id, tag]) => {
@@ -276,13 +278,14 @@ function interpret(ctx: TransitionContext, env: readonly Val[], e: Expr, charge?
     case 'ctxOutputs': return ok(vector(ctx.outputs))
     case 'ctxSigners': return ok(vector(ctx.signers.map(digest)))
     case 'ctxResourceDeltas': return ok(vector(ctx.resourceDeltas))
-    case 'ctxCertifiedExports': return ok(vector(ctx.certifiedExports))
+    case 'ctxImports': return ok(vector(ctx.imports))
     case 'ctxStatements': return ok(vector(ctx.statements))
     case 'ctxActs': return ok(vector(ctx.acts))
     case 'ctxEffectiveTimeMs': return ok(u64(ctx.effectiveTimeMs))
     case 'ctxAuthorityCutMs': return ok(u64(ctx.authorityCutMs))
     case 'ctxTxId': return ok(digest(ctx.txId))
     case 'ctxPlanId': return ok(digest(ctx.planId))
+    case 'ctxProgramRef': return ok(digest(ctx.programRef))
     case 'ctxDomainIdHash': return ok(digest(ctx.domainIdHash))
     case 'ctxLogId': return ok(digest(ctx.logId))
     case 'ctxHasCap': {

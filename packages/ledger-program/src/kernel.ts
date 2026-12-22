@@ -1,16 +1,17 @@
 import {
-  array, asRecord, decodeIntentBody, decodeLedgerCbor, encodeIntentBody, encodeLedgerCbor, equalBytes, freshObjectId, HostFaultError,
-  isUnits, principalId, quantity, requestKey, sha256, sigPayload, statementDigest, toCbor, toHex, txId, U64_MAX, verifyCertifiedExport,
-  type Bytes32, type CborVal, type CertifiedExport, type ClosedAcceptancePolicy, type ExportEnvironment, type IntentBody,
+  array, asRecord, decodeIntentBody, decodeLedgerCbor, encodeIntentBody, encodeLedgerCbor, equalBytes, freshObjectId, HostFaultError, importIdOf,
+  isUnits, principalId, quantity, requestKey, sha256, sigPayload, statementDigest, toCbor, toHex, txId, U64_MAX,
+  type Bytes32, type CborVal, type ImportSource, type IntentBody, type ObjectImport,
   type ObjectRef, type PredicateTarget, type ProposedObject, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
-  decodeProgram, encodeTransitionContext, MAX_DATUM_BYTES, MAX_TX_DELTAS, MAX_TX_EXPORTS, MAX_TX_INPUTS, MAX_TX_OUTPUTS, MAX_TX_REFS,
+  decodeProgram, encodeTransitionContext, MAX_DATUM_BYTES, MAX_TX_DELTAS, MAX_TX_IMPORTS, MAX_TX_INPUTS, MAX_TX_OUTPUTS, MAX_TX_REFS,
   MAX_TX_SIGNERS, MAX_TX_STATEMENTS, programRef, runProgram, type Program, type TransitionContext,
 } from '@chronolog-ledger/crl-ref'
 import { checkAccountShapes, isPayment, MAX_TX_WITHDRAWALS, settleAccounts } from './accounts.js'
 import { authorize, checkCapabilityOutputs, checkCapabilityShape, Grants } from './capabilities.js'
 import { checkConservation, checkDescriptor } from './conservation.js'
+import { checkImport } from './imports.js'
 import { encode, guardCodec, refKey, Rejection, requireRule, sameRef, strictlySorted } from './rules.js'
 import type { EffectIntention, EffectValue, LedgerState } from './state.js'
 import { predicateContext, type Checked } from './view.js'
@@ -35,6 +36,8 @@ export interface LedgerAuthority {
   caps?: TransitionContext['caps']
   /** Whether transitions may add programs, or the ledger runs only those of its genesis. */
   programs: 'open' | 'genesis'
+  /** The ledgers whose objects this one accepts (`ObjectImport`); none when absent. */
+  sources?: readonly ImportSource[]
 }
 /**
  * Verify an ML-DSA-65 signature over `message`, always a 32-byte domain-separated digest: a required
@@ -57,9 +60,8 @@ export interface BatchContext {
   wasmInterpreter?: PredicateRunner
   /** Signed statements the fact carries; the intent names each by digest. */
   statements?: readonly SignedStatement[]
-  exports?: readonly CertifiedExport[]
-  exportPolicy?: ClosedAcceptancePolicy
-  exportVerifier?: Omit<Extract<ExportEnvironment, { closedEnvironment: true }>, 'targetLogId' | 'targetDomainId'>
+  /** Objects of other ledgers the fact carries; the intent names each by `importId`, in order. */
+  imports?: readonly ObjectImport[]
 }
 
 const MAX_TX_USES = 32, MAX_TX_REVOCATIONS = 32, MAX_TX_DEFINITIONS = 8, MAX_TX_PROGRAMS = 4
@@ -123,14 +125,15 @@ function syntax(state: LedgerState, intent: TransitionIntent, ctx: BatchContext)
   const count = (kind: string) => b.readOnlyRefs.filter(r => r.kind === kind).length
   requireRule(b.consumedInputs.length <= MAX_TX_INPUTS && b.withdrawals.length <= MAX_TX_WITHDRAWALS && b.readOnlyRefs.length <= MAX_TX_REFS && b.resourceDeltas.length <= MAX_TX_DELTAS &&
     b.proposedOutputs.length <= Math.min(MAX_TX_OUTPUTS, lim.maxOutputs) && b.requiredSigners.length <= MAX_TX_SIGNERS &&
-    count('certified-export') <= MAX_TX_EXPORTS && count('statement') <= MAX_TX_STATEMENTS && b.capabilityUses.length <= MAX_TX_USES && b.revocations.length <= MAX_TX_REVOCATIONS &&
+    count('import') <= MAX_TX_IMPORTS && count('statement') <= MAX_TX_STATEMENTS && b.capabilityUses.length <= MAX_TX_USES && b.revocations.length <= MAX_TX_REVOCATIONS &&
     b.definitions.length <= MAX_TX_DEFINITIONS && b.programs.length <= MAX_TX_PROGRAMS &&
     b.proposedOutputs.every(o => o.datum.length <= datumLimit && o.resources.length <= MAX_OBJECT_RESOURCES) &&
     b.redeemersByTarget.reduce((n, r) => n + r.fuelLimit, 0n) <= lim.maxFuel && lim.maxFuel <= ctx.remainingStatementFuel, 'bounds:exceeded')
   // A transition with neither signer nor input would be anyone's, and repeatable
   requireRule(b.requiredSigners.length + b.consumedInputs.length > 0 && strictlySorted(b.requiredSigners) && strictlySorted(b.revocations) &&
     b.requiredSigners.length === intent.signatures.length && strictlySorted(b.consumedInputs.map(r => r.objectId)) &&
-    b.readOnlyRefs.every((r, i, all) => r.kind !== 'statement' || !all.some((x, j) => j < i && x.kind === 'statement' && equalBytes(x.digest, r.digest))),
+    b.readOnlyRefs.every((r, i, all) => r.kind === 'object' || !all.some((x, j) => j < i &&
+      (r.kind === 'statement' ? x.kind === r.kind && equalBytes(x.digest, r.digest) : x.kind === r.kind && equalBytes(x.importId, r.importId)))),
   'intent:malformed_inputs')
   checkAccountShapes(b)
   for (const o of b.proposedOutputs) {
@@ -178,24 +181,21 @@ function authenticate(intent: TransitionIntent, id: Bytes32, ctx: BatchContext):
 
 /** Stage 3: what the transition reads and consumes. */
 function readReferences(state: LedgerState, b: IntentBody, ctx: BatchContext) {
-  const refs: VersionedObject[] = [], exports: CertifiedExport[] = []
+  const refs: VersionedObject[] = [], carried = ctx.imports ?? [], imports: Checked['imports'][number][] = []
   for (const r of b.readOnlyRefs) {
     if (r.kind === 'object') {
       requireRule(!b.consumedInputs.some(i => sameRef(i, r.objectRef)) && !refs.some(o => sameRef(o, r.objectRef)), 'intent:malformed_inputs')
       refs.push(readObject(state, r.objectRef, false))
-    } else if (r.kind === 'certified-export') {
-      const x = ctx.exports?.find(e => equalBytes(e.exportId, r.certifiedExportId))
-      requireRule(x && ctx.exportPolicy && ctx.exportVerifier, 'export:invalid_ref')
-      requireRule(!exports.some(e => equalBytes(e.exportId, x.exportId)), 'export:duplicate_in_tx')
-      requireRule(!x.core.singleUse || !state.consumedExports.has(toHex(x.exportId)), 'export:already_consumed')
-      const result = verifyCertifiedExport(x, ctx.exportPolicy, { ...ctx.exportVerifier, closedEnvironment: true,
-        targetLogId: state.logId, targetDomainId: state.domainId,
-        policyContext: { ...ctx.exportVerifier.policyContext, committedTimeMs: ctx.effectiveTimeMs } })
-      if (!result.ok) throw new Rejection(result.code)
-      exports.push(x)
+    } else if (r.kind === 'import') {
+      const x = carried[imports.length]
+      requireRule(x && equalBytes(guardCodec(() => importIdOf(x)), r.importId), 'import:mismatch')
+      requireRule(!state.imports.has(toHex(r.importId)), 'import:already_used')
+      checkImport(x, ctx.authority.sources ?? [], ctx.verifySignature)
+      imports.push({ importId: r.importId, from: x })
     }
   }
-  return { refs, exports }
+  requireRule(imports.length === carried.length, 'import:mismatch')
+  return { refs, imports }
 }
 
 export interface RequiredPredicate { target: PredicateTarget; predicate: Uint8Array }
@@ -251,7 +251,7 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
     const statements = authenticate(intent, id, ctx)
     stage = 3
     const inputs = b.consumedInputs.map(r => readObject(state, r, true))
-    const { refs, exports } = readReferences(state, b, ctx)
+    const { refs, imports } = readReferences(state, b, ctx)
     requireRule(inputs.every(o => o.ownership.kind !== 'immutable'), 'object:immutable_consumed')
     for (const o of outputs) {
       requireRule(o.ownership.kind !== 'immutable' || o.version === 0n, 'object:invalid_version')
@@ -280,7 +280,7 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
       requireRule(o.allocatedTo === null || (inputs[o.allocatedTo] && guardProgram(inputs[o.allocatedTo]!)), 'intent:bad_allocation')
     })
     const grants = new Grants(state.grants, ctx.effectiveTimeMs)
-    const acts = authorize(b, inputs, refs, outputs, grants, ctx.effectiveTimeMs)
+    const acts = authorize(b, inputs, refs, outputs, definitions, grants, ctx.effectiveTimeMs)
     stage = 4
     const conserved = checkConservation(state, b, inputs, definitions)
     const balances = settleAccounts(state, b)
@@ -291,7 +291,7 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
     requireRule(redeemers.length >= required.length, 'predicate:missing_redeemer')
     requireRule(redeemers.length === required.length && required.every(({ target: t }, i) =>
       redeemers[i]!.target.kind === t.kind && redeemers[i]!.target.index === t.index), 'predicate:unexpected_redeemer')
-    const view: Checked = { body: b, txId: id, effectiveTimeMs: ctx.effectiveTimeMs, inputs, outputs, refs, statements, exports, acts,
+    const view: Checked = { body: b, txId: id, effectiveTimeMs: ctx.effectiveTimeMs, inputs, outputs, refs, statements, imports, acts,
       caps: ctx.authority.caps ?? [] }
     const effects: EffectIntention[] = []
     for (const [i, { target, predicate }] of required.entries()) {
@@ -300,7 +300,7 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
       requireRule(program, 'predicate:unknown_program')
       if (!equalBytes(programRef(program)[1], predicate)) throw new HostFaultError('program digest mismatch')
       const { result, steps } = guardCodec(() => {
-        const context = predicateContext(view, target, program, redeemer)
+        const context = predicateContext(view, target, program, predicate, redeemer)
         encodeTransitionContext(context)
         return ctx.wasmInterpreter ? ctx.wasmInterpreter.runProgram(program, context, redeemer, fuelLimit) : runProgram(program, context, fuelLimit)
       }, 'bounds:exceeded')
@@ -325,10 +325,8 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
     for (const u of conserved.mintedUnits) next.units.set(u, { mintTxId: id })
     for (const [k, g] of grants.changed) next.grants.set(k, g)
     for (const e of effects) next.intentions.set(e.id, e)
-    for (const x of exports) if (x.core.singleUse) {
-      next.consumedExports.set(toHex(x.exportId), { consumedTxId: id, consumedAtMs: ctx.effectiveTimeMs,
-        sourceLogId: x.core.sourceLogId, sourceDomainId: x.core.sourceDomainId })
-    }
+    for (const { importId, from: { attestation: a } } of imports)
+      next.imports.set(toHex(importId), { txId: id, atMs: ctx.effectiveTimeMs, sourceLogId: a.logId, sourceDomainId: a.domainId })
     const receipt = { txId: toHex(id), outcomeDigest: toHex(sha256(encode(['accepted', id]))) }
     next.receipts.set(toHex(id), receipt)
     if (key) next.requests.set(toHex(key), receipt)

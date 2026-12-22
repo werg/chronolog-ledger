@@ -187,7 +187,7 @@ export function kernelRows(s: Scenario, evaluator: 'reference' | 'wasm' = 'refer
 export const programConfig = (b: Binding, predicates: LedgerProgramConfig['predicates']): LedgerProgramConfig => ({
   format: LEDGER_PROGRAM_FORMAT, crl: 'cas:sha256-' + CRL_INTERPRETER_SHA256, predicates, logId: toHex(LEDGER.logId), domainId: LEDGER.domainId,
   authorityCutMs: b.cut.toString(), maxFuel: b.maxFuel.toString(), revokedPrincipals: b.revoked.map(toHex),
-  caps: b.caps.map(([p, role]) => [toHex(p), role]), programs: b.programs })
+  caps: b.caps.map(([p, role]) => [toHex(p), role]), programs: b.programs, sources: [] })
 export const stepPayload = (step: Step): TransitionPayload =>
   ({ intent: toHex(step.intent), keys: step.keys.map(toHex), statements: step.statements.map(toHex) })
 /** What a reducer's refusal says: its detail names the stage, or the transition did not decode. */

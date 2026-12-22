@@ -84,7 +84,7 @@ function syntax(): Scenario[] {
   bad('33 inputs', 'bounds:exceeded@1', b => { b.consumedInputs = some(33).map(objectId => ({ objectId, version: 0n })) })
   bad('33 references', 'bounds:exceeded@1', b => { b.readOnlyRefs = some(33).map(objectId => ({ kind: 'object', objectRef: { objectId, version: 0n } })) })
   bad('17 statements', 'bounds:exceeded@1', b => { b.readOnlyRefs = some(17).map(digest => ({ kind: 'statement', digest })) })
-  bad('9 exports', 'bounds:exceeded@1', b => { b.readOnlyRefs = some(9).map(certifiedExportId => ({ kind: 'certified-export', certifiedExportId })) })
+  bad('9 imports', 'bounds:exceeded@1', b => { b.readOnlyRefs = some(9).map(importId => ({ kind: 'import', importId })) })
   bad('33 outputs', 'bounds:exceeded@1', b => { b.declaredBounds.maxOutputs = 99; b.proposedOutputs = times(33, () => b.proposedOutputs[0]!) })
   bad('17 deltas', 'bounds:exceeded@1', b => { b.resourceDeltas = times(17, () => ({ entry: w.cash(1n), direction: 'mint', authorizingCapRef: null })) })
   bad('33 uses', 'bounds:exceeded@1', b => {
@@ -177,7 +177,7 @@ function references(): Scenario[] {
   s.run('no such reference', { ...good, refs: [{ objectId: fixed(99), version: 0n }] }, 'object:not_found@3')
   s.run('an input also referenced', { ...good, refs: [w.money] }, 'intent:malformed_inputs@3')
   s.run('a reference twice', { ...good, refs: [w.note, w.note] }, 'intent:malformed_inputs@3')
-  s.run('an export the fact does not carry', good, 'export:invalid_ref@3', { edit: b => { b.readOnlyRefs = [{ kind: 'certified-export', certifiedExportId: fixed(5) }] } })
+  s.run('an import the fact does not carry', good, 'import:mismatch@3', { edit: b => { b.readOnlyRefs = [{ kind: 'import', importId: fixed(5) }] } })
   s.run('an immutable object consumed', { ...nothing, inputs: [{ object: w.note }] }, 'object:immutable_consumed@3')
   s.run('an immutable successor', { ...good, outputs: [{ ownership: { kind: 'immutable' }, successorOf: w.money, resources: [w.cash(100n)] }] }, 'object:invalid_version@3')
   s.run('another\'s object', { ...good, signers: [bob.principalId] }, 'auth:missing_owner_signature@3')

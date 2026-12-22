@@ -33,8 +33,9 @@ export interface ResourceDescriptor {
   issuerPrincipalId: Bytes32
   salt: Bytes32
   displayDecimals: number
-  /** `fixed`: only the defining transition mints. `capped`: `maxSupply` bounds what circulates. */
-  supplyPolicy: 'fixed' | 'capability-controlled' | 'capped'
+  /** `fixed`: only the defining transition mints. `capped`: `maxSupply` bounds what circulates.
+   * `predicate-controlled`: the policy predicate alone decides every mint and burn, with no capability. */
+  supplyPolicy: 'fixed' | 'capability-controlled' | 'capped' | 'predicate-controlled'
   maxSupply: U256 | null
   policyPredicateRef: CasRef | null
   metadataDigest: Bytes32
@@ -103,7 +104,7 @@ export interface ProposedObject {
 
 export type ReadOnlyRef =
   | { kind: 'object'; objectRef: ObjectRef }
-  | { kind: 'certified-export'; certifiedExportId: Bytes32 }
+  | { kind: 'import'; importId: Bytes32 }
   | { kind: 'statement'; digest: Bytes32 }
 
 export type PredicateTarget = { kind: 'input' | 'output' | 'resourceDelta'; index: number }
@@ -269,7 +270,7 @@ export function encodeIntentBody(b: IntentBody): CborVal {
     withdrawals: b.withdrawals.map(w => ({ principalId: fixedBytes(w.principalId), resourceId: fixedBytes(w.resourceId), amount: wireAmount(w.amount) })),
     readOnlyRefs: b.readOnlyRefs.map(r => r.kind === 'object' ? { kind: r.kind, objectRef: wireRef(r.objectRef) }
       : r.kind === 'statement' ? { kind: r.kind, digest: fixedBytes(r.digest) }
-      : { kind: r.kind, certifiedExportId: fixedBytes(r.certifiedExportId) }),
+      : { kind: r.kind, importId: fixedBytes(r.importId) }),
     capabilityUses: b.capabilityUses.map(({ capRef, use }) => ({ capRef: wireRef(capRef), use: use.kind === 'spend'
       ? { kind: use.kind, inputIndex: checkIndex(use.inputIndex), resourceId: fixedBytes(use.resourceId) }
       : use.kind === 'withdraw' ? { kind: use.kind, withdrawalIndex: checkIndex(use.withdrawalIndex) }
@@ -335,7 +336,7 @@ const content = { ownership: readOwnership, resources: list(readEntry), datum: c
 const readTarget = fields<PredicateTarget>({ kind: oneOf('input', 'output', 'resourceDelta'), index: u32 })
 const readDescriptor = fields<ResourceDescriptor>({
   resourceId: digest, kind: oneOf('fungible', 'non-fungible'), originLogId: digest, originDomainId: str,
-  issuerPrincipalId: digest, salt: digest, displayDecimals: u32, supplyPolicy: oneOf('fixed', 'capability-controlled', 'capped'),
+  issuerPrincipalId: digest, salt: digest, displayDecimals: u32, supplyPolicy: oneOf('fixed', 'capability-controlled', 'capped', 'predicate-controlled'),
   maxSupply: nullable(amount), policyPredicateRef: nullable(casRef), metadataDigest: digest,
 })
 const readBody = fields<IntentBody>({
@@ -344,7 +345,7 @@ const readBody = fields<IntentBody>({
   withdrawals: list(fields<Withdrawal>({ principalId: digest, resourceId: digest, amount })),
   readOnlyRefs: list(byKind<ReadOnlyRef>({
     object: fields({ kind: oneOf('object'), objectRef: readRef }),
-    'certified-export': fields({ kind: oneOf('certified-export'), certifiedExportId: digest }),
+    import: fields({ kind: oneOf('import'), importId: digest }),
     statement: fields({ kind: oneOf('statement'), digest }),
   })),
   capabilityUses: list(fields<CapabilityUse>({ capRef: readRef, use: byKind<CapabilityUse['use']>({

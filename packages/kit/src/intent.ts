@@ -1,6 +1,6 @@
 import {
-  compareBytes, equalBytes, freshObjectId, principalId, sigPayload, signMLDSA65Sync, statementDigest, txId,
-  type Capability, type CapabilityUse, type IntentBody, type ObjectRef, type OwnershipGuard, type PredicateTarget, type ResourceDescriptor,
+  compareBytes, equalBytes, freshObjectId, importIdOf, principalId, sigPayload, signMLDSA65Sync, statementDigest, txId,
+  type Capability, type CapabilityUse, type IntentBody, type ObjectImport, type ObjectRef, type OwnershipGuard, type PredicateTarget, type ResourceDescriptor,
   type ResourceEntry, type SignedStatement, type StatementCore, type TransitionIntent, type Withdrawal,
 } from '@chronolog-ledger/core'
 import { encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
@@ -35,6 +35,8 @@ export interface IntentPlan {
   withdrawals?: readonly Withdrawal[]
   refs?: readonly ObjectRef[]
   statements?: readonly SignedStatement[]
+  /** Objects of other ledgers to act on; each can be used once. */
+  imports?: readonly ObjectImport[]
   uses?: readonly NamedUse[]
   /** Capabilities to revoke, with everything delegated under them. */
   revoke?: readonly ObjectRef[]
@@ -74,7 +76,8 @@ export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
   return {
     ...ledger, requiredSigners: [...plan.signers].sort(compareBytes), consumedInputs: inputs.map(x => ref(x.object)), withdrawals,
     readOnlyRefs: [...(plan.refs ?? []).map(r => ({ kind: 'object' as const, objectRef: ref(r) })),
-      ...(plan.statements ?? []).map(s => ({ kind: 'statement' as const, digest: statementDigest(s.core) }))],
+      ...(plan.statements ?? []).map(s => ({ kind: 'statement' as const, digest: statementDigest(s.core) })),
+      ...(plan.imports ?? []).map(x => ({ kind: 'import' as const, importId: importIdOf(x) }))],
     capabilityUses: (plan.uses ?? []).map((u): CapabilityUse => ({ capRef: ref(u.capability), use: 'spend' in u
       ? { kind: 'spend', inputIndex: inputIndex(u.spend), resourceId: u.resourceId }
       : 'withdraw' in u ? { kind: 'withdraw',
@@ -121,7 +124,7 @@ export function signTransition(ledger: LedgerRef, plan: IntentPlan, signers: rea
     if (!p) throw new TypeError('intent: missing key')
     return p.publicKey
   })
-  return { intent, keys, statements }
+  return { intent, keys, statements, imports: plan.imports ?? [] }
 }
 export function signStatement(ledger: LedgerRef, typeId: Uint8Array, payload: Uint8Array, signers: readonly Signer[]): SignedStatement {
   const core: StatementCore = { ...ledger, typeId, payload, signers: signers.map(s => s.principalId).sort(compareBytes) }

@@ -10,7 +10,7 @@ import type { LedgerState } from './state.js'
 export function checkDescriptor(d: ResourceDescriptor): void {
   requireRule(equalBytes(d.resourceId, resourceId(d.originLogId, d.originDomainId, d.issuerPrincipalId, d.salt)) &&
     (d.maxSupply !== null) === (d.supplyPolicy === 'capped') && (d.kind === 'fungible' || d.displayDecimals === 0) &&
-    (d.policyPredicateRef === null || d.policyPredicateRef[1].length === 32), 'resource:invalid_descriptor')
+    (d.policyPredicateRef === null ? d.supplyPolicy !== 'predicate-controlled' : d.policyPredicateRef[1].length === 32), 'resource:invalid_descriptor')
 }
 export type Definitions = (id: string) => ResourceDescriptor | undefined
 

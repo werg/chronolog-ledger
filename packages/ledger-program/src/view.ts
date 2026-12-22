@@ -1,10 +1,10 @@
 import {
   planId, quantity, isUnits, record, sha256, bytes, bool, text, toCbor, uint, u256ToBytes, utf8,
-  type CborVal, type CertifiedExport, type IntentBody, type OwnershipGuard, type PredicateTarget, type ProposedObject,
+  type CborVal, type IntentBody, type ObjectImport, type OwnershipGuard, type PredicateTarget, type ProposedObject,
   type ResourceEntry, type SignedStatement, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
-  ActView, decodeDatum, decodeVal, ExportView, ObjectView, OutputView, ResourceDeltaView, StatementView,
+  ActView, decodeDatum, decodeVal, ImportView, ObjectView, OutputView, ResourceDeltaView, StatementView,
   type Program, type TransitionContext, type Val,
 } from '@chronolog-ledger/crl-ref'
 import type { Act } from './capabilities.js'
@@ -19,7 +19,7 @@ export interface Checked {
   outputs: readonly VersionedObject[]
   refs: readonly VersionedObject[]
   statements: readonly { digest: Uint8Array; statement: SignedStatement }[]
-  exports: readonly CertifiedExport[]
+  imports: readonly { importId: Uint8Array; from: ObjectImport }[]
   acts: readonly Act[]
   /** Roles the log's authority grants: `[principal, tag]`. */
   caps: TransitionContext['caps']
@@ -51,7 +51,7 @@ const outputView = (o: VersionedObject, p: ProposedObject): Val => decodeVal(Out
   identity: toCbor(p.identity.kind === 'successor' ? ['Successor', p.identity.inputIndex] : ['Fresh', { _unit: true }]) }))
 
 /** The context one predicate invocation runs on. A datum or redeemer that is not of the program's types is refused. */
-export function predicateContext(t: Checked, target: PredicateTarget, program: Program, redeemer: Uint8Array): TransitionContext {
+export function predicateContext(t: Checked, target: PredicateTarget, program: Program, ref: Uint8Array, redeemer: Uint8Array): TransitionContext {
   const { body: b } = t
   const datum = target.kind === 'input' ? t.inputs[target.index]!.datum : target.kind === 'output' ? t.outputs[target.index]!.datum : encode({ _unit: true })
   const targetDatumVal = decodeDatum(program.datumTy, datum)
@@ -60,18 +60,14 @@ export function predicateContext(t: Checked, target: PredicateTarget, program: P
   requireRule(redeemerVal, 'predicate:bad_redeemer')
   return {
     target: { tag: target.kind === 'output' ? 'outputInit' : target.kind, idx: BigInt(target.index) },
-    targetDatumVal, redeemerVal, txId: t.txId, planId: planId(b), logId: b.logId, domainIdHash: hashText(b.domainId),
+    targetDatumVal, redeemerVal, txId: t.txId, planId: planId(b), programRef: ref, logId: b.logId, domainIdHash: hashText(b.domainId),
     authorityCutMs: b.authorityCutMs, effectiveTimeMs: t.effectiveTimeMs, caps: t.caps, signers: b.requiredSigners,
     inputs: t.inputs.map(objectView), refInputs: t.refs.map(objectView), outputs: t.outputs.map((o, i) => outputView(o, b.proposedOutputs[i]!)),
     resourceDeltas: b.resourceDeltas.map(d => decodeVal(ResourceDeltaView, toCbor({
       authorizingCapObjectId: some(d.authorizingCapRef && d.authorizingCapRef.objectId),
       direction: [d.direction === 'mint' ? 'Mint' : 'Burn', { _unit: true }], entry: entry(d.entry) }))),
-    certifiedExports: t.exports.map(x => {
-      const c = x.claimBundle.coverage
-      requireRule(c.kind === 'final-cut' && c.certificate.cut.lane === 'authored-order', 'export:invalid_ref')
-      return decodeVal(ExportView, toCbor({ certifiedThroughMs: BigInt(c.certificate.cut.finalThroughMs), claimTypeHash: hashText(x.core.claimType),
-        exportId: x.exportId, payloadDigest: x.core.payloadDigest, sourceDomainIdHash: hashText(x.core.sourceDomainId), sourceLogId: x.core.sourceLogId }))
-    }),
+    imports: t.imports.map(({ importId, from: { object, attestation: a } }) => decodeVal(ImportView, record({ ...common(object),
+      importId: bytes(importId), sourceDomainIdHash: bytes(hashText(a.domainId)), sourceLogId: bytes(a.logId), throughMs: uint(a.executedThroughMs) }))),
     statements: t.statements.map(({ digest, statement: { core } }) =>
       decodeVal(StatementView, toCbor({ digest, payload: core.payload, signers: core.signers, typeId: core.typeId }))),
     acts: t.acts.map(a => {

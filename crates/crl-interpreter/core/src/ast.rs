@@ -152,8 +152,8 @@ impl<'a> Ty<'a> {
     }
 }
 
-// Order is the tuple from encodeTransitionContext, including exports before signers.
-fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 17] {
+// Order is the tuple from encodeTransitionContext, including imports before signers.
+fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 18] {
     let unit = Record(vec![("_unit", Bool)].into());
     let owner = Variant(
         vec![
@@ -224,8 +224,8 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 17] {
             ("hasCapability", Bool),
             ("identity", identity),
             ("objectId", Bytes32),
-            ("ownership", owner),
-            ("resources", resources),
+            ("ownership", owner.clone()),
+            ("resources", resources.clone()),
             ("version", U64),
         ]
         .into(),
@@ -242,14 +242,19 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 17] {
         ]
         .into(),
     );
-    let export = Record(
+    let import = Record(
         vec![
-            ("certifiedThroughMs", U64),
-            ("claimTypeHash", Bytes32),
-            ("exportId", Bytes32),
-            ("payloadDigest", Bytes32),
+            ("datumBytes", Bytes(4096)),
+            ("datumHash", Bytes32),
+            ("hasCapability", Bool),
+            ("importId", Bytes32),
+            ("objectId", Bytes32),
+            ("ownership", owner),
+            ("resources", resources),
             ("sourceDomainIdHash", Bytes32),
             ("sourceLogId", Bytes32),
+            ("throughMs", U64),
+            ("version", U64),
         ]
         .into(),
     );
@@ -283,13 +288,14 @@ fn context_types<'a>(datum: Ty<'a>, redeemer: Ty<'a>) -> [Ty<'a>; 17] {
         Bytes32,
         Bytes32,
         Bytes32,
+        Bytes32,
         U64,
         U64,
         objects.clone(),
         objects,
         outputs,
         delta.vector(16),
-        export.vector(8),
+        import.vector(8),
         statement.vector(16),
         act.vector(16),
         Bytes32.vector(16),
@@ -310,7 +316,7 @@ struct Checker<'a> {
     stream: core::slice::Iter<'a, V>,
     nodes: usize,
     env: Vec<Ty<'a>>,
-    context: [Ty<'a>; 17],
+    context: [Ty<'a>; 18],
 }
 
 impl<'a> Checker<'a> {
@@ -522,16 +528,17 @@ impl<'a> Checker<'a> {
                     "ctxDomainIdHash" => 4,
                     "ctxTxId" => 5,
                     "ctxPlanId" => 6,
-                    "ctxAuthorityCutMs" => 7,
-                    "ctxEffectiveTimeMs" => 8,
-                    "ctxInputs" => 9,
-                    "ctxRefInputs" => 10,
-                    "ctxOutputs" => 11,
-                    "ctxResourceDeltas" => 12,
-                    "ctxCertifiedExports" => 13,
-                    "ctxStatements" => 14,
-                    "ctxActs" => 15,
-                    "ctxSigners" => 16,
+                    "ctxProgramRef" => 7,
+                    "ctxAuthorityCutMs" => 8,
+                    "ctxEffectiveTimeMs" => 9,
+                    "ctxInputs" => 10,
+                    "ctxRefInputs" => 11,
+                    "ctxOutputs" => 12,
+                    "ctxResourceDeltas" => 13,
+                    "ctxImports" => 14,
+                    "ctxStatements" => 15,
+                    "ctxActs" => 16,
+                    "ctxSigners" => 17,
                     _ => return Err(TYPE),
                 };
                 self.context[index].clone()
@@ -582,11 +589,11 @@ pub fn check_program<'a>(program: &'a V, ctx: &V) -> Result<Node<'a>> {
     let root = checker.read(1, 0)?;
     ensure(root.ty == Outcome && checker.stream.next().is_none())?;
     let xs = ctx.items()?;
-    ensure(xs.len() == 18 && ctx.encode().len() <= 65536)?;
+    ensure(xs.len() == 19 && ctx.encode().len() <= 65536)?;
     for (t, x) in checker.context.iter().zip(xs) {
         t.validate(x)?;
     }
-    let caps = xs[17].items()?;
+    let caps = xs[18].items()?;
     ensure(caps.len() <= 256)?;
     for pair in caps {
         let [id, tag] = pair.items()? else {
