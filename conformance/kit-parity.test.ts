@@ -1,0 +1,58 @@
+import { describe, expect, it } from 'vitest'
+import type { ResourceEntry, VersionedObject } from '@chronolog-ledger/core'
+import { evalProgram, staticMaxSteps } from '@chronolog-ledger/crl-ref'
+import {
+  asset, cancelVesting, carryMotion, claimVested, consent, defineAsset, makeOffer, makeOrder, motion, moveThat, offer, order, returnMotion,
+  spendTreasury, takeOffer, takeOrder, treasury, treasuryOf, vest, vesting, withdrawOffer, type IntentPlan,
+} from '@chronolog-ledger/kit'
+import { owned, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
+import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from '@chronolog-ledger/runtime'
+import { binary, invocations, type Invocation } from './interpreter-fixture.js'
+
+const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
+const alice = testSigner('alice'), bob = testSigner('bob'), carol = testSigner('carol')
+const [a, b, c] = [alice, bob, carol].map(s => s.principalId) as [Uint8Array, Uint8Array, Uint8Array]
+
+/** One accepted plan and one refused plan for each way a kit object is spent. */
+function plans(): { ledger: TestLedger; cases: [name: string, plan: IntentPlan, at: bigint, outcome: string][] } {
+  const l = new TestLedger([alice, bob, carol], { programs: [vesting, treasury, motion, offer, order] })
+  const usd = asset(TEST_LEDGER, a, { name: 'usd' }), eur = asset(TEST_LEDGER, b, { name: 'eur' })
+  const $ = (amount: bigint): ResourceEntry => ({ resourceId: usd.resourceId, amount }), e = (amount: bigint): ResourceEntry => ({ resourceId: eur.resourceId, amount })
+  const [money] = l.apply(defineAsset(usd, [{ to: a, entry: $(500n) }])) as [VersionedObject], [euros] = l.apply(defineAsset(eur, [{ to: b, entry: e(100n) }])) as [VersionedObject]
+  const vt = { beneficiary: b, canceller: a, resourceId: usd.resourceId, total: 100n, startMs: 2000n, cliffMs: 2100n, endMs: 3000n }
+  const group = { threshold: 2n, members: [a, b, c].map(who => ({ who, weight: 1n })) }, mt = { ...group, payee: b, returnTo: a, closesMs: 4000n }
+  const ot = { maker: a, price: e(40n), expiresMs: 4000n }, rt = { maker: a, sells: usd.resourceId, payIn: eur.resourceId, num: 2n, den: 3n, expiresMs: 4000n }
+  const [v, t, m, f, r] = l.apply({ signers: [a], inputs: [{ object: money }], outputs: [vest(vt), treasuryOf(group, { resources: [$(100n)] }),
+    moveThat(mt, [$(100n)]), makeOffer(ot, [$(100n)]), makeOrder(rt, 100n)] }) as [VersionedObject, VersionedObject, VersionedObject, VersionedObject, VersionedObject]
+  const spend = (...signers: Uint8Array[]): IntentPlan => ({ signers, inputs: [spendTreasury(t)], outputs: [{ ownership: owned(carol), resources: [$(100n)] }] })
+  const carry = carryMotion(m, mt, [bob, carol].map(s => consent(TEST_LEDGER, m, s)), a), fill = takeOrder(r, rt, 10n, b, { from: [euros], change: [e(93n)] })
+  return { ledger: l, cases: [
+    ['vesting claim', claimVested(v, vt, 2333n), 2333n, 'accepted'], ['vesting claim, another signer', { ...claimVested(v, vt, 2333n), signers: [c] }, 2333n, 'predicate:rejected(1202)'],
+    ['vesting cancel', cancelVesting(v, vt, 2500n), 2500n, 'accepted'], ['vesting cancel, another signer', { ...cancelVesting(v, vt, 2500n), signers: [c] }, 2500n, 'predicate:rejected(1204)'],
+    ['treasury', spend(a, c), 2000n, 'accepted'], ['treasury, one signer', spend(a), 2000n, 'predicate:rejected(1302)'],
+    ['motion', { ...carry, signers: [c] }, 2000n, 'accepted'], ['motion, one consent', { ...carry, statements: carry.statements!.slice(1), signers: [c] }, 2000n, 'predicate:rejected(1313)'],
+    ['motion returned', returnMotion(m, mt, c), 4000n, 'accepted'], ['motion returned early', returnMotion(m, mt, c), 2000n, 'predicate:rejected(1315)'],
+    ['offer', takeOffer(f, ot, b, { from: [euros], change: [e(60n)] }), 2000n, 'accepted'], ['offer, expired', takeOffer(f, ot, b, { from: [euros], change: [e(60n)] }), 4000n, 'predicate:rejected(1402)'],
+    ['offer withdrawn', withdrawOffer(f, a), 4000n, 'accepted'], ['order in part', fill, 2000n, 'accepted'],
+    ['order, short', { ...fill, outputs: [{ ...fill.outputs![0]!, resources: [e(6n)] }, ...fill.outputs!.slice(1, -1), { ownership: owned(bob), resources: [e(94n)] }] }, 2000n, 'predicate:rejected(1403)'],
+  ] }
+}
+
+describe('kit predicates on the pinned interpreter', () => {
+  const { ledger, cases } = plans()
+  const same = (x: Invocation) => {
+    const expected = evalProgram(x.program, x.view, x.redeemer, x.limit)
+    expect(wasm.evalProgram(x.program, x.view, x.redeemer, x.limit)).toEqual(expected)
+    expect(expected.fuelUsed).toBeLessThanOrEqual(staticMaxSteps(x.program))
+    return expected
+  }
+  it.each(cases)('decides alike, and at exact fuel limits: %s', (_name, plan, at, outcome) => {
+    ledger.now = at
+    expect(ledger.outcome(plan)).toBe(outcome)
+    const seen = invocations(ledger, plan)
+    expect(seen).toHaveLength(1)
+    const { fuelUsed } = same(seen[0]!)
+    expect(same({ ...seen[0]!, limit: fuelUsed }).fuelUsed).toBe(fuelUsed)
+    expect(same({ ...seen[0]!, limit: fuelUsed - 1n }).ok).toBe(false)
+  })
+})

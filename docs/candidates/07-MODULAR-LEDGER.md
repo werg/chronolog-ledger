@@ -22,18 +22,20 @@
 
 Each module is a set of CRL predicates, intent builders, queries and Lean obligations over the same objects, conservation checker and transaction pipeline. A module never adds a second balance or signature system.
 
-| Module | Rests on | Blocked by |
+| Module (`@chronolog-ledger/kit/…`) | What it gives | Status |
 | :-- | :-- | :-- |
-| Fungible assets: issue, transfer, burn | the kernel | nothing |
-| Escrow | `escrow_v1` | nothing (exists) |
-| Vesting, time locks, subscriptions | CRL with effective time | nothing |
-| Multi-party approval, treasuries | capabilities, `ctx.can` | ask 5 |
-| Allowances, delegated spending | `DelegateCap` | the attenuation proof (Spec 06 §4.4) |
-| Unique assets, credentials, tickets | `immutable` and `owned` objects | 1-to-1 conservation (`FM-1` general) |
-| Atomic swaps, order matching | several parties in one transition | multi-escrow allocation (Phase 2) |
-| Votes and treasuries they control | votes as objects, Chronolog grants | the two modules above it |
+| `assets` | define, issue, transfer, burn; amounts or units; fixed, capped or capability-controlled supply | built |
+| `accounts` | balances, payments, holds with partial capture | built |
+| `allowances` | spending limits in total, per transaction and per period, for named recipients, passed on and revoked | built; limits belong on accounts, since spending an object is charged all it holds |
+| `escrow` | a sale under a signed agreement, with an optional arbiter | built |
+| `vesting` | cliff, linear release, cancellation, time locks | built |
+| `treasury` | joint accounts and boards by weight, which may hold capabilities; motions carried by consents signed apart | built |
+| `offers` | swaps, offers, orders filled in parts | built |
+| Votes that decide something other than a payment | motions on any act | a motion covers payments only |
 | Certified exports between logs | `CertifiedExport`, finality certificates | admission in the reducer (Phase 4) |
 | Fees, stake, slashing | all of it | Phase 6 audit |
+
+Who makes a ledger final is a preset of `@chronolog-ledger/runtime`: `personal` (a notary), `team` (owners), `market` (a weighted committee for the ledger, owners for the rest).
 
 ## 2. Shape
 
