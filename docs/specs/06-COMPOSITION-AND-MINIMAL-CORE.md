@@ -579,6 +579,7 @@ The same suite checks SHA-256 against Node's `crypto`, refuses float and non-can
 │   │   │                               # Escrow, EscrowProofs: the escrow module
 │   │   │                               # Vault, VaultData, VaultRules, VaultPays, VaultProofs: the vault module
 │   │   │                               # Vesting, VestingProofs, Treasury, TreasuryProofs: the vesting, treasury and motion modules
+│   │   │                               # Offers, OfferProofs, Office, OfficeProofs: offers, orders and offices
 │   │   │                               # KitTerms: what the kit's helpers say when they hold
 │   │   │                               # CrlTerms: what a program's terms say when they hold
 │   │   │                               # Effects, Frontiers, Evidence, SettlementQc, WeightedQuorum, Theorems: evidence

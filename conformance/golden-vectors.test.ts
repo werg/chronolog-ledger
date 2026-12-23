@@ -10,7 +10,7 @@ import {
   type VerifiedClaim, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { checkProgram, encodeProgram, staticMaxSteps } from '@chronolog-ledger/crl-ref'
-import { buildIntent, escrow, ESCROW_AGREEMENT, ESCROW_REF, motion, MOTION_REF, signIntent, treasury, TREASURY_REF, vault, VAULT_REF, vesting, VESTING_REF, type IntentPlan, type NewOutput } from '@chronolog-ledger/kit'
+import { buildIntent, escrow, ESCROW_AGREEMENT, ESCROW_REF, motion, MOTION_REF, offer, OFFER_REF, office, OFFICE_REF, order, ORDER_REF, signIntent, treasury, TREASURY_REF, vault, VAULT_REF, vesting, VESTING_REF, type IntentPlan, type NewOutput } from '@chronolog-ledger/kit'
 import { owned } from '@chronolog-ledger/kit/testing'
 import { executeTransition, ledgerStateRoot, materializeOutputs } from '@chronolog-ledger/ledger-program'
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel'
@@ -107,7 +107,8 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
   it('GV-09 & GV-10: the escrow program and its agreement, a lock and a release', () => {
     expect(oracle(['escrow-ref'])).toEqual([{ ref: toHex(ESCROW_REF[1]), program: toHex(encodeProgram(escrow)), agreementType: toHex(ESCROW_AGREEMENT) }])
     // So are the other programs the Lean library proves something about
-    for (const [name, ref, program] of [['vault', VAULT_REF, vault], ['vesting', VESTING_REF, vesting], ['treasury', TREASURY_REF, treasury], ['motion', MOTION_REF, motion]] as const) {
+    for (const [name, ref, program] of [['vault', VAULT_REF, vault], ['vesting', VESTING_REF, vesting], ['treasury', TREASURY_REF, treasury], ['motion', MOTION_REF, motion],
+      ['offer', OFFER_REF, offer], ['order', ORDER_REF, order], ['office', OFFICE_REF, office]] as const) {
       expect(oracle([name + '-ref']), name).toEqual([{ ref: toHex(ref[1]), program: toHex(encodeProgram(program)) }])
     }
     const { s, lock, box, agreement, settle } = lockAndRelease()

@@ -39,6 +39,10 @@ import ChronologLedger.KitTerms
 import ChronologLedger.VestingProofs
 import ChronologLedger.Treasury
 import ChronologLedger.TreasuryProofs
+import ChronologLedger.Offers
+import ChronologLedger.OfferProofs
+import ChronologLedger.Office
+import ChronologLedger.OfficeProofs
 import ChronologLedger.WeightedQuorum
 import ChronologLedger.Inclusion
 import ChronologLedger.Theorems

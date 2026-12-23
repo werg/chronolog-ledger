@@ -43,6 +43,9 @@ open ChronologLedger
 #print axioms statements_signed
 #print axioms TreasuryProgram.treasury_agrees
 #print axioms TreasuryProgram.motion_settles
+#print axioms OfferProgram.offer_pays
+#print axioms OfferProgram.order_pays
+#print axioms OfficeProgram.office_agrees
 #print axioms Bridge.vault_pays
 #print axioms Bridge.paid_once
 #print axioms Bridge.vault_covers
