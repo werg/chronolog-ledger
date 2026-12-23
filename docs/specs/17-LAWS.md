@@ -166,16 +166,17 @@ If every tightening waits, a hole stays open while the pot is emptied. Three mea
 
 *Example:* my stall holds 100 apples. Its rule: "apples leave only if at least 2 ku for each come into my account, no more than 50 a day, until Friday. I can take everything back at any time."
 
-**A market is a resource with laws about such programs.** It says how players may act towards each other, and each brings their own logic. Its laws might be: a rule reads no other offers, it always ends, it gives the same answer to everybody, and what it promised it gives. My rule is admitted once it is proved to keep them. After that nobody has to look at it again, and the market has not seen what I want by it.
+**A market is a resource with laws about such programs.** It says how players may act towards each other, and each brings their own logic. Its laws might be: a rule always answers yes or no, *more money is never worse* (what I sell for 20 I also sell for 25), and *a payment for another stall changes nothing*. That a rule does not see who asks, nor other offers, needs no proof: it is not given them. Whether to give it who asks is the market's choice, since without it nobody can offer regulars less. My rule is admitted once it is proved to keep them. After that nobody has to look at it again, and the market has not seen what I want by it.
 
 - **A trade** is one entry over the stalls of both sides and the market. It counts only if all agree. Three or more can trade in a ring the same way. What I get goes into my account as an addition, which makes nobody wait.
-- **Each payment names the one stall it is for,** and counts for no other. Otherwise somebody with two stalls, each "2 for each into my account", would be paid once and give twice.
+- **Each payment names the one stall it is for,** and counts for no other. Otherwise somebody with two stalls, each "2 for each into my account", would be paid once and give twice. **An entry uses each stall once, with the total that leaves it.** The kernel sees to that.
 - *Whoever enters it pays for the work,* also if it is refused. If my rule fails or reaches its limit, that is a no, and nothing of mine changes.
 - **I can lose what lies in the stall and no more,** whatever fault my rule has. If strangers could act straight on my account, they could take places in its order, and my own payments would have to wait for them. Whoever wants it all the same gives the stall a permission with a limit ([15-ONE-WAY-FOR-EACH-THING.md](15-ONE-WAY-FOR-EACH-THING.md) §3).
 - *The price is that the money is set aside.* One stall can carry several offers over the same money.
 - **Whoever enters it takes the worst for me that my rule allows.** If I take 2 and somebody else gives 3, the one between goes to whoever puts the entry together, unless the market's laws say otherwise.
 - *My rule is public,* since others have to be able to run it.
 - *Consent without money,* such as taking on a task or voting by a rule, is the same: the stall holds a permission to act for me in that one matter.
+- *More money is never worse* is what lets two rules meet in the middle. A program that tries the seller's rule at the low price and the buyer's at the high one, and proposes the price between, is proved to find one that both accept. It knows nothing of the two rules but the market's laws. **So programs are proved against laws and not against each other.**
 - *The code that finds who fits with whom* need not be trusted by anybody. The worst it can do is find nothing, or keep a difference that nobody claimed.
 
 ## 9. Allowances of machines
@@ -190,5 +191,6 @@ The predicate that guards an object, the one asked when an object is made (`chec
 
 - **Rattle or Rust with Lean.** To be compared on the same two examples: a pot with shares, and an auction whose law is "it does not matter who made a bid", since that one speaks of two runs. The auction is proved in Rust with Lean, and written in Rattle. *Equal bids need a lot,* a number the kernel draws once all bids are in; how it is drawn is open.
 - How hard such proofs are for people's agents to find. If most programs cannot be proved in reasonable time, the checked requirements of section 2 carry most of the load.
-- Whether a program that uses two resources can break by both laws together what each keeps alone, and whether two resources may rest on each other's way out. A resource may rely only on ways out of resources made before it, **also when its laws change**. Without the second half, 1,200 of 2,000 random histories ended in a circle (from the trial).
+- **How laws of several resources go together.** The way that held in the trial: each resource states *what it reads*, as a law about two runs ("a payment for another stall changes nothing"). Then what they read is apart, each is proved alone, and for any number of stalls all that leaves is paid for. Nobody has to look at the whole. That is proved for stalls. Whether it carries over to resources that have to read the same thing is open.
+- **Whether two resources may rest on each other's way out.** A resource may rely only on ways out of resources made before it, *also when its laws change*. Without the second half, 1,200 of 2,000 random histories ended in a circle (from the trial).
 - How shares held for some time are shown by named rows alone (section 7).
