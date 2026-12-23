@@ -64,11 +64,11 @@ What the third one replaces:
 
 **A message to another log is a row too,** `out/<receiver>/<id>`, like an open job. Whoever takes it leaves a mark with that id, as `once` does, and a path to that mark under a final root lets the sender take the row away. There are no running numbers: they would make all entries for one receiver wait for each other.
 
-**A message with value has no end, unless the sender writes one.** It can always be taken, nobody loses money by being late, and its mark stays for good.
+**A message with value has no end.** It can always be taken, nobody loses money by being late, and its mark stays for good. One without value may have an end, and `once` covers it.
 
-- *With an end:* what wasn't taken comes back to the sender, by a proof that the mark is not there. **That proof has to rest on a state from after the end and before the receiver drops its marks.** "Any state after the end" would let somebody take the message, wait until the mark is gone, and have the money back as well. So the receiver keeps the mark for a set time beyond the end, and the state says until when.
-- *Claimed by the end is in time.* A claim that waits (Spec 06) has its mark from the first day. If the claim fails, the mark goes, and the money can come back.
-- *Hidden messages with value* aren't offered. There nobody can tell which row was taken.
+- *Turned down: an end after which the money comes back, by a proof that there is no mark.* The receiver drops marks after the end. So a message that was taken would look like one that wasn't, and the money would be there twice.
+- *What is lost by that:* the sender can't take back what nobody takes. Whoever it was meant for can send it back. If the other log stops for good, the way out of a vault has to help (Spec 06 §1.4).
+- *Hidden messages with value* aren't offered. There nobody can tell which row was taken, so none could ever go.
 
 **`consumed` goes together with the old imports.** Until then a vault rests on it: home has to tell a used deposit from an invented one. With messages, home holds the hash of each deposit or it does not. **So messages come in the same release as the new layout.**
 
