@@ -1,5 +1,5 @@
 import { array, asRecord, bytes, encodeLedgerCbor, expectTag, record, text, toCbor, uint, type CborVal } from './cbor.js'
-import { encodeUtf8LenPrefixed, equalBytes, fixedBytes, prefixedHash, sha256, toHex, utf8 } from './ids.js'
+import { equalBytes, fixedBytes, prefixedHash, sha256, utf8 } from './ids.js'
 import { decodeLedgerImport, encodeLedgerImport, type ImportSource, type LedgerImport } from './imports.js'
 import { digest, domainId, fields, list, nullable, oneOf, raw, readPart, readValue, str, u64, type Reader } from './reader.js'
 import { decodeSignedStatement, decodeTransitionIntent, encodeSignedStatement, encodeTransitionIntent, type SignedStatement, type TransitionIntent } from './transition.js'

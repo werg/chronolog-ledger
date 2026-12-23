@@ -47,19 +47,15 @@ def unitVal : Val := fields [("_unit", .bool true)]
 def hashText (s : String) : Digest32 := sha256 s.toUTF8
 def optVal {α : Type} (f : α → Val) (x : Option α) : Val := (x.map fun a => someVal (f a)).getD .null
 
-def ownershipView : OwnershipGuard → Val
-  | .immutable => variantVal "Immutable" unitVal
-  | .ownedByPrincipal p => variantVal "OwnedByPrincipal" (.bytes p)
-  | .ownedByPredicate r d check => variantVal "OwnedByPredicate" (fields [
-      ("checkOnInit", .bool check), ("paramsDigest", .bytes d), ("predicateRef", .bytes r)])
-  | .sharedByPredicate dom r d => variantVal "SharedByPredicate" (fields [
-      ("domainIdHash", .bytes (hashText dom)), ("paramsDigest", .bytes d), ("predicateRef", .bytes r)])
+def ownershipView : Ownership → Val
+  | .nobody => variantVal "Nobody" unitVal
+  | .person p => variantVal "Person" (.bytes p)
+  | .program r => variantVal "Program" (.bytes r)
 
 def objectView (o : VersionedObject) : Val := fields [
   ("datumBytes", .bytes o.datum), ("datumHash", .bytes (sha256 o.datum)), ("hasCapability", .bool o.capability.isSome),
   ("objectId", .bytes o.ref.objectId), ("ownership", ownershipView o.ownership),
-  ("provenance", fields [("createdTxId", .bytes o.createdTxId), ("originDomainIdHash", .bytes (hashText o.originDomainId)),
-    ("originLogId", .bytes o.originLogId)]), ("version", .uint o.ref.version)]
+  ("version", .uint o.ref.version)]
 
 def identityView : ProposedIdentity → Val
   | .fresh => variantVal "Fresh" unitVal
@@ -88,7 +84,7 @@ def takeView (sources : List RowSource) (rows : Rows.State) (x : RowTake × Go) 
 
 def targetView : PredicateTarget → Val
   | .input i => variantVal "Input" (.uint i)
-  | .output i => variantVal "OutputInit" (.uint i)
+  | .output i => variantVal "Output" (.uint i)
   | .take i => variantVal "Take" (.uint i)
   | .supply i => variantVal "Supply" (.uint i)
   | .grant i => variantVal "Grant" (.uint i)
@@ -112,9 +108,7 @@ def accountView (t : CheckedTx) (k : AccountKey) : Val :=
   ("takenOut", amountBytes (takenOut t.body t.takes k))]
 
 def rowView : ImportedRow → Val
-  | .object o => variantVal "Object" (fields [
-      ("datumBytes", .bytes o.datum), ("datumHash", .bytes (sha256 o.datum)), ("hasCapability", .bool o.capability.isSome),
-      ("objectId", .bytes o.ref.objectId), ("ownership", ownershipView o.ownership), ("version", .uint o.ref.version)])
+  | .object o => variantVal "Object" (objectView o)
   | .account k n => variantVal "Account" (fields [("balance", amountBytes n), ("owner", .bytes k.1), ("resourceId", .bytes k.2)])
   | .unused a i => variantVal "Unused" (fields [("actor", .bytes a), ("importId", .bytes i)])
 

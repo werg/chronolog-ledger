@@ -6,7 +6,7 @@ use crate::ids::{sha256, Amount, Id};
 use crate::imports::{ImportedRow, LedgerImport};
 use crate::rows::{Go, Row, Source, Take, To};
 use crate::supply::Supply;
-use crate::types::{CapabilitySpec, Identity, IntentBody, OwnershipGuard, ProposedObject, StatementCore, Target, TargetKind, VersionedObject};
+use crate::types::{CapabilitySpec, Identity, IntentBody, Ownership, ProposedObject, StatementCore, Target, TargetKind, VersionedObject};
 use alloc::rc::Rc;
 use crl_core::{Context, Val, Views};
 
@@ -111,19 +111,14 @@ fn take_view(t: &Go, written: &Take, source: &Source, row: &Row) -> Val {
         "to": to,
     }
 }
-fn ownership(g: &OwnershipGuard) -> Val {
+fn ownership(g: &Ownership) -> Val {
     match g {
-        OwnershipGuard::Immutable {} => case(0, Val::unit()),
-        OwnershipGuard::Predicate { check_on_init, params, program } => {
-            case(1, record! { "checkOnInit": Val::Bool(*check_on_init), "paramsDigest": id(params), "predicateRef": id(&program.0), })
-        }
-        OwnershipGuard::Principal { principal } => case(2, id(principal)),
-        OwnershipGuard::Shared { domain_id, params, program } => {
-            case(3, record! { "domainIdHash": text_hash(domain_id), "paramsDigest": id(params), "predicateRef": id(&program.0), })
-        }
+        Ownership::Nobody {} => case(0, Val::unit()),
+        Ownership::Person { id: who } => case(1, id(who)),
+        Ownership::Program { id: which } => case(2, id(which)),
     }
 }
-/// What an object, an output and an imported object show alike.
+/// What an object and an output show alike.
 struct Common {
     datum: Val,
     datum_hash: Val,
@@ -143,16 +138,13 @@ fn common(o: &VersionedObject) -> Common {
     }
 }
 fn object_view(o: &VersionedObject) -> Val {
-    let (c, p) = (common(o), &o.provenance);
-    let provenance =
-        record! { "createdTxId": id(&p.created_tx), "originDomainIdHash": text_hash(&p.origin_domain_id), "originLogId": id(&p.origin_log_id), };
+    let c = common(o);
     record! {
         "datumBytes": c.datum,
         "datumHash": c.datum_hash,
         "hasCapability": c.has_capability,
         "objectId": c.object_id,
         "ownership": c.ownership,
-        "provenance": provenance,
         "version": c.version,
     }
 }
@@ -177,18 +169,7 @@ fn row_view(row: &ImportedRow) -> Val {
         ImportedRow::Account { balance, resource_id, principal } => {
             case(0, record! { "balance": amount(balance), "owner": id(principal), "resourceId": id(resource_id), })
         }
-        ImportedRow::Object { object } => {
-            let c = common(object);
-            let object = record! {
-                "datumBytes": c.datum,
-                "datumHash": c.datum_hash,
-                "hasCapability": c.has_capability,
-                "objectId": c.object_id,
-                "ownership": c.ownership,
-                "version": c.version,
-            };
-            case(1, object)
-        }
+        ImportedRow::Object { object } => case(1, object_view(object)),
         ImportedRow::Unused { actor, import_id } => case(2, record! { "actor": id(actor), "importId": id(import_id), }),
     }
 }

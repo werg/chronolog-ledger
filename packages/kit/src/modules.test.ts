@@ -4,7 +4,7 @@ import {
   accountOf, approve, asset, asTreasury, buildIntent, burn, cancelVesting, changeMembers, claimVested, consent, countApprovals, carryMotion, defineAsset, genesisTreasury, issue, MAX_TRIES, motion, moveThat, passOn, pay, payAll, readMotion, readTreasury, readVesting,
   returnMotion, revoke, rootCapability, spendTreasury, treasury, treasuryOf, vest, vestedAt, vesting, type Approval, type Group, type IntentPlan, type MotionTerms, type NewOutput, type Signer, type VestingTerms,
 } from './index.js'
-import { wire } from './codec.js'
+import { UNIT, wire } from './codec.js'
 import { draft, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
 const alice = testSigner('alice'), bob = testSigner('bob'), carol = testSigner('carol'), dave = testSigner('dave')
@@ -73,7 +73,7 @@ describe('shared money', () => {
     const gold = asset(TEST_LEDGER, d, { name: 'gold' }), right = rootCapability(d, { kind: 'MintCap', resourceIds: [gold.resourceId] })
     const [mint] = l.apply({ signers: [d], definitions: [gold], outputs: [treasuryOf(board, { capability: right })] }) as [VersionedObject]
     const make = (...signers: Uint8Array[]): IntentPlan => ({ signers, inputs: [spendTreasury(mint)], takes: [{ from: { supply: gold.resourceId }, amount: 5n, to: a, mint }],
-      outputs: [{ ownership: mint.ownership, datum: mint.datum, capability: mint.capability, successorOf: mint }] })
+      outputs: [{ ownership: mint.ownership, datum: mint.datum, capability: mint.capability, successorOf: mint, redeemer: UNIT }] })
     expect([l.outcome(make(d)), l.outcome(make(a, b))]).toEqual(['predicate:rejected(1302)', 'accepted'])
   })
   it('is read with its members in any order, as a genesis may have to name them', () => {
@@ -138,7 +138,6 @@ describe('shared money', () => {
     // The genesis' only objects, by their numbers, made by what the ledger's id alone says
     const made = genesisId(TEST_LEDGER.logId, TEST_LEDGER.domainId), objects = [...l.state.objects.keys()].map(id => l.state.objects.get(id)!)
     expect(objects.map(o => toHex(o.objectId)).sort()).toEqual([0, 1].map(i => toHex(freshObjectId(made, i))).sort())
-    expect(objects.map(o => toHex(o.provenance.createdTxId))).toEqual([toHex(made), toHex(made)])
     const held = (account: Uint8Array) => l.state.objects.get([...l.state.objects.keys()].find(k => toHex(accountOf(l.state.objects.get(k)!)) === toHex(account))!)!
     const limits = { perTx: 50n, period: { lengthMs: day, amount: 80n } }
     const right = (from: VersionedObject, signers: Uint8Array[], more = {}) => passOn(from, asTreasury(from, signers), d, { limits, expiresAtMs: 10n * day, ...more })

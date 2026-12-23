@@ -10,7 +10,7 @@ use crate::state::{pair, ref_key, refuse, require, Add, Balance, Code, Fault, Ho
 use crate::supply::{self, check_descriptor, strictly_sorted, Definitions};
 use crate::topics::{How, Named};
 use crate::types::{
-    ConsumedMarker, HeldRef, Identity, ImportMarker, IntentBody, ObjectRef, Once, OwnershipGuard, Provenance, ReadOnlyRef, SignedStatement,
+    ConsumedMarker, HeldRef, Identity, ImportMarker, IntentBody, ObjectRef, Once, Ownership, ReadOnlyRef, Redeemer, SignedStatement,
     StatementCore, Target, TargetKind, TransitionIntent, UnitMarker, VersionedObject, ONCE_PERIOD,
 };
 use crate::value::V;
@@ -135,7 +135,7 @@ fn resolve(value: &V, refs: &[ObjectRef], depth: usize) -> Rule<V> {
 pub fn ref_of_output(b: &IntentBody, tx: &Id, j: usize) -> Rule<ObjectRef> {
     match b.outputs[j].identity {
         Identity::Successor { input } => {
-            let r = b.inputs.get(input as usize).or_refuse("intent:malformed_inputs")?;
+            let r = &b.inputs.get(input as usize).or_refuse("intent:malformed_inputs")?.object;
             Ok(ObjectRef { object_id: r.object_id, version: r.version.checked_add(1).or_refuse("object:version_overflow")? })
         }
         _ => Ok(ObjectRef { object_id: IntentBody::fresh_id(tx, j), version: 0 }),
@@ -164,29 +164,26 @@ pub fn materialize(b: &IntentBody, tx: &Id) -> Rule<Vec<VersionedObject>> {
         Ok(VersionedObject {
             datum: datum(&o.datum)?,
             version: r.version,
-            domain_id: b.domain_id.clone(),
             object_id: r.object_id,
             ownership: o.ownership.clone(),
             capability: o.capability.clone(),
-            provenance: Provenance { created_tx: *tx, origin_log_id: b.log_id, origin_domain_id: b.domain_id.clone() },
         })
     });
     objects.collect()
 }
 
-/// Stage 1: the intent is well formed, for this ledger, and in its window and bounds.
+/// Stage 1: the intent is well formed, for this ledger, and in its window.
 pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64) -> Rule<()> {
-    let (b, bounds) = (&intent.body, &intent.body.bounds);
+    let b = &intent.body;
     require(b.log_id == *state.log_id && &*b.domain_id == state.domain_id, "intent:wrong_domain")?;
-    let current = bounds.valid_from_ms.is_none_or(|n| call.effective_time_ms >= n) && bounds.valid_until_ms.is_none_or(|n| call.effective_time_ms <= n);
+    let current = b.valid_from_ms.is_none_or(|n| call.effective_time_ms >= n) && b.valid_until_ms.is_none_or(|n| call.effective_time_ms <= n);
     require(current, "bounds:invalid_window")?;
-    let max_datum = max_datum(b);
     check_once(b, call.effective_time_ms)?;
     let refs = |f: fn(&ReadOnlyRef) -> bool| b.refs.iter().filter(|r| f(r)).count();
     let steps = work::steps(b);
     let fits = b.inputs.len() <= MAX_INPUTS
         && b.refs.len() <= MAX_REFS
-        && b.outputs.len() <= MAX_OUTPUTS.min(bounds.max_outputs as usize)
+        && b.outputs.len() <= MAX_OUTPUTS
         && b.signers.len() <= MAX_SIGNERS
         && refs(|r| matches!(r, ReadOnlyRef::Import { .. })) <= MAX_IMPORTS
         && refs(|r| matches!(r, ReadOnlyRef::Statement { .. })) <= MAX_STATEMENTS
@@ -198,9 +195,7 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
         && b.rows.len() <= rows::MAX_ROWS
         && b.takes.len() <= rows::MAX_TAKES
         && b.wants.len() <= rows::MAX_WANTS
-        && b.outputs.iter().all(|o| o.datum.len() <= max_datum)
-        && steps <= bounds.max_fuel as u128
-        && bounds.max_fuel <= call.authority.max_fuel
+        && b.outputs.iter().all(|o| o.datum.len() <= MAX_DATUM_BYTES)
         && count as u128 + steps <= call.authority.max_fuel as u128;
     require(fits, "bounds:exceeded")?;
     let repeated = |i: usize, r: &ReadOnlyRef| {
@@ -214,28 +209,22 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
         && strictly_sorted(&b.guards)
         && b.revocations.windows(2).all(|w| w[0].id < w[1].id)
         && b.signers.len() == intent.signatures.len()
-        && b.inputs.windows(2).all(|w| w[0].object_id < w[1].object_id)
+        && b.inputs.windows(2).all(|w| w[0].object.object_id < w[1].object.object_id)
         && !b.refs.iter().enumerate().any(|(i, r)| repeated(i, r));
     require(formed, "intent:malformed_inputs")?;
     rows::check_shapes(b)?;
     for o in &b.outputs {
-        if let OwnershipGuard::Shared { domain_id, .. } = &o.ownership {
-            require(*domain_id == b.domain_id, "intent:wrong_domain")?;
-        }
         if let Some(c) = &o.capability {
             check_shape(c)?;
         }
     }
     Ok(())
 }
-fn max_datum(b: &IntentBody) -> usize {
-    MAX_DATUM_BYTES.min(b.bounds.max_datum_bytes as usize)
-}
 /// How long it can be tried follows from the id of what it carries out, for whoever signs that again takes over the whole id.
 fn check_once(b: &IntentBody, now_ms: u64) -> Rule<()> {
     let Some(until) = b.once.until() else { return Ok(()) };
     let ends = u64::from(until) * 60_000;
-    require(b.bounds.valid_until_ms.is_some_and(|n| n <= ends), "once:window")?;
+    require(b.valid_until_ms.is_some_and(|n| n <= ends), "once:window")?;
     require(u64::from(until) <= now_ms / 60_000 + u64::from(ONCE_PERIOD), "once:too_far")
 }
 /// Still stage 1: it was not carried out before, whoever signed it then and whatever statements it relied on. What consumes nothing could otherwise be
@@ -311,7 +300,7 @@ fn read_references<'a>(state: &State, b: &'a IntentBody, call: &Call<'a>, host: 
         match r {
             ReadOnlyRef::Object { object } => {
                 let same = |id: &Id, version| *id == object.object_id && version == object.version;
-                let twice = b.inputs.iter().any(|r| same(&r.object_id, r.version)) || refs.iter().any(|o| same(&o.object_id, o.version));
+                let twice = b.inputs.iter().any(|x| same(&x.object.object_id, x.object.version)) || refs.iter().any(|o| same(&o.object_id, o.version));
                 require(!twice, "intent:malformed_inputs")?;
                 refs.push(read_object(state, object, false)?);
             }
@@ -349,7 +338,7 @@ fn import_actor(target: &Target, takes: &[Go], inputs: &[VersionedObject], guard
         }
         TargetKind::Supply => {
             if let Some(of) = takes.get(i).and_then(Go::supply) {
-                if definitions.policy(&of.resource_id)?.is_some() {
+                if definitions.program(&of.resource_id)?.is_some() {
                     return Ok((Topic::Supply(of.resource_id), of.resource_id));
                 }
             }
@@ -365,6 +354,7 @@ struct Required<'a> {
     index: usize,
     program: Id,
     object: Option<&'a VersionedObject>,
+    redeemer: &'a Redeemer,
 }
 /// The programs a ledger may run: those the transition adds, then those it has.
 struct Known<'a> {
@@ -452,7 +442,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     let Named { tx_id, programs: brought, uses, .. } = call.named;
     let tx_id = *tx_id;
     let outputs = materialize(b, &tx_id)?;
-    require(outputs.iter().all(|o| o.datum.len() <= max_datum(b)), "bounds:exceeded")?;
+    require(outputs.iter().all(|o| o.datum.len() <= MAX_DATUM_BYTES), "bounds:exceeded")?;
     // From here on only rows that were counted are read. So the outcome rests on nothing but the values of these rows
     let counted = size::count(state, b, call.named, call.checkable.then_some(call.bytes))?;
     let state = &State { tables: &counted, ..*state };
@@ -462,13 +452,13 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     let statements = authenticate(intent, &tx_id, call, host)?;
 
     *stage = 3;
-    let inputs = b.inputs.iter().map(|r| read_object(state, r, true)).collect::<Rule<Vec<_>>>()?;
+    let inputs = b.inputs.iter().map(|x| read_object(state, &x.object, true)).collect::<Rule<Vec<_>>>()?;
     let (refs, imports) = read_references(state, b, call, host)?;
     let guarded = Guarded::new(inputs.iter().chain(&refs));
-    require(!inputs.iter().any(|o| o.ownership == OwnershipGuard::Immutable {}), "object:immutable_consumed")?;
+    require(!inputs.iter().any(|o| o.ownership == Ownership::Nobody {}), "object:immutable_consumed")?;
     // That nothing new has the id of something else needs no look: it is made from this transaction, and `once` lets that happen a single time
     for o in &outputs {
-        require(o.ownership != OwnershipGuard::Immutable {} || o.version == 0, "object:invalid_version")?;
+        require(o.ownership != Ownership::Nobody {} || o.version == 0, "object:invalid_version")?;
     }
     let views = Views::default();
     let definitions = Definitions::new(&b.definitions, *state);
@@ -484,8 +474,8 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
         require(b.signers.contains(&d.issuer), "resource:issuer_unsigned")?;
         let twice = definitions.brought()[..i].iter().any(|(x, _)| x == id);
         require(!state.has(Topic::Asset(*id), Table::Definitions, &[])? && !twice, "resource:already_defined")?;
-        if let Some(p) = &d.policy {
-            require(programs.has(&p.0)?, "predicate:unknown_program")?;
+        if let Some(p) = &d.program {
+            require(programs.has(p)?, "predicate:unknown_program")?;
         }
     }
     for o in &b.outputs {
@@ -525,9 +515,6 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
 
     *stage = 5;
     let required = required(&parts, state)?;
-    require(b.redeemers.len() >= required.len(), "predicate:missing_redeemer")?;
-    let same = b.redeemers.iter().zip(&required).all(|(r, q)| r.target.kind == q.kind && r.target.index as usize == q.index);
-    require(b.redeemers.len() == required.len() && same, "predicate:unexpected_redeemer")?;
     // Nobody can use up what somebody else may want to carry out
     let decides = |r: &Required| r.object.is_some_and(|o| object_principal(&o.object_id) == b.once.at);
     require(b.signers.contains(&b.once.at) || required.iter().any(decides), "once:not_by_its_account")?;
@@ -552,21 +539,22 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
         // What a predicate cannot be shown: another ledger's committee may sign an object larger than one may be here
         let shared = context(&views, &all);
         let nothing = [0xa1, 0x65, b'_', b'u', b'n', b'i', b't', 0xf5];
-        for (q, r) in required.iter().zip(&b.redeemers) {
+        for q in &required {
+            let r = q.redeemer;
             let bytes = programs.get(&q.program)?.or_refuse("predicate:unknown_program")?;
             let program = Program::read(&views, &bytes).ok().filter(|_| content_ref(&bytes) == q.program);
             let program = program.ok_or(Stop::Fault(Fault::State("programs")))?;
             // A resource's policy answers for no object
             let datum = program.datum(q.object.map_or(&nothing, |o| &o.datum)).or_refuse("predicate:bad_datum")?;
-            let redeemer = program.redeemer(&r.redeemer).or_refuse("predicate:bad_redeemer")?;
-            let context = shared.as_ref().and_then(|s| s.of(&views, target_view(&r.target), q.program, redeemer, datum)).or_refuse("bounds:exceeded")?;
+            let redeemer = program.redeemer(&r.value).or_refuse("predicate:bad_redeemer")?;
+            let context = shared.as_ref().and_then(|s| s.of(&views, target_view(&Target { kind: q.kind, index: q.index as u32 }), q.program, redeemer, datum)).or_refuse("bounds:exceeded")?;
             let (verdict, steps) = crl_core::run(&program, &context, r.fuel_limit).ok_or(Stop::Fault(Fault::State("programs")))?;
             *fuel += steps;
             match verdict {
                 Verdict::OutOfFuel => return refuse("predicate:fuel_exhausted"),
                 Verdict::Reject(code) => return Err(Stop::Refused(format!("predicate:rejected({code})").into())),
                 Verdict::Accept => {
-                    let effect = consumption(&tx_id, q, &r.redeemer, &Dealt { takes: &takes, landed: &landed }, call);
+                    let effect = consumption(&tx_id, q, &r.value, &Dealt { takes: &takes, landed: &landed }, call);
                     effects.extend(effect.zip(q.object).map(|(e, o)| (o.held().topic(), e)));
                 }
             }
@@ -644,26 +632,42 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
 }
 
 /// The predicates a transition must satisfy, from state, outputs and takes alone: inputs, outputs, the takes said by an object, those that make or
-/// destroy some of an asset that has a program, then what else is done in objects' names: grants and revocations.
+/// destroy some of an asset that has a program, then what else is done in objects' names: grants and revocations. Each finds its redeemer beside what it
+/// judges, and none stands where nobody asks for it.
 fn required<'a>(parts: &Parts<'a>, state: &State) -> Rule<Vec<Required<'a>>> {
     let b = parts.body;
-    let of = |kind, index, object: Option<&'a VersionedObject>| {
-        object.and_then(|o| Some(Required { kind, index, program: *o.ownership.program()?, object }))
-    };
     let mut all = Vec::new();
-    all.extend(parts.inputs.iter().enumerate().filter_map(|(i, o)| of(TargetKind::Input, i, Some(o))));
-    let checked = |o: &VersionedObject| !matches!(o.ownership, OwnershipGuard::Predicate { check_on_init: false, .. });
-    all.extend(parts.outputs.iter().enumerate().filter(|(_, o)| checked(o)).filter_map(|(i, o)| of(TargetKind::Output, i, Some(o))));
-    all.extend(parts.takes.iter().enumerate().filter_map(|(i, t)| of(TargetKind::Take, i, parts.guarded.by(&t.by))));
-    for (index, t) in parts.takes.iter().enumerate() {
-        if let Some(supply) = t.supply() {
-            let policy = parts.definitions.policy(&supply.resource_id)?;
-            all.extend(policy.map(|program| Required { kind: TargetKind::Supply, index, program, object: None }));
+    let mut place = |kind, index, program: Option<Id>, object: Option<&'a VersionedObject>, redeemer: &'a Option<Redeemer>| {
+        match (program, redeemer) {
+            (Some(program), Some(redeemer)) => all.push(Required { kind, index, program, object, redeemer }),
+            (Some(_), None) => return refuse("predicate:missing_redeemer"),
+            (None, Some(_)) => return refuse("predicate:unexpected_redeemer"),
+            (None, None) => {}
         }
+        Ok(())
+    };
+    let its = |object: Option<&'a VersionedObject>| object.and_then(|o| o.ownership.program().copied());
+    for (i, (o, x)) in parts.inputs.iter().zip(&b.inputs).enumerate() {
+        place(TargetKind::Input, i, its(Some(o)), Some(o), &x.redeemer)?;
     }
-    all.extend(b.outputs.iter().enumerate().filter_map(|(i, o)| of(TargetKind::Grant, i, granting_object(o, parts.guarded))));
+    for (i, (o, x)) in parts.outputs.iter().zip(&b.outputs).enumerate() {
+        place(TargetKind::Output, i, its(Some(o)), Some(o), &x.redeemer)?;
+    }
+    for (i, (t, x)) in parts.takes.iter().zip(&b.takes).enumerate() {
+        let object = parts.guarded.by(&t.by);
+        place(TargetKind::Take, i, its(object), object, &x.redeemer)?;
+    }
+    for (i, (t, x)) in parts.takes.iter().zip(&b.takes).enumerate() {
+        let program = t.supply().map_or(Ok(None), |of| parts.definitions.program(&of.resource_id))?;
+        place(TargetKind::Supply, i, program, None, &x.supply)?;
+    }
+    for (i, o) in b.outputs.iter().enumerate() {
+        let object = granting_object(o, parts.guarded);
+        place(TargetKind::Grant, i, its(object), object, &o.grant)?;
+    }
     for (i, r) in b.revocations.iter().enumerate() {
-        all.extend(of(TargetKind::Revocation, i, revoking_object(state, r, &b.signers, parts.guarded)?));
+        let object = revoking_object(state, r, &b.signers, parts.guarded)?;
+        place(TargetKind::Revocation, i, its(object), object, &r.redeemer)?;
     }
     Ok(all)
 }

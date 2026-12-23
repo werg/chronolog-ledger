@@ -1,6 +1,6 @@
 import { equalBytes, encodeLedgerCbor, IMPORT, OBJECT_PRINCIPAL, toCbor, utf8 } from '@chronolog-ledger/core'
 import {
-  Bool, Bytes32Ty, bytesTy, checkProgram, contextTypes, ImportNameTy, maxSerializedSize, option, OutcomeTy, programRef, recordTy, U256Ty, U64Ty,
+  Bool, Bytes32Ty, bytesTy, checkProgram, contextTypes, ImportNameTy, maxSerializedSize, option, OutcomeTy, programId, recordTy, U256Ty, U64Ty,
   type Expr, type Program, type Ty,
 } from '@chronolog-ledger/crl-ref'
 
@@ -176,6 +176,11 @@ export const leaves = (account: Term, test: (left: Term) => Term) =>
 /** Input `index` ends with nothing of `resource` left in its account. What is left of an object that is gone is nobody's. */
 export const emptied = (index: Term, resource: Term) => self(index, o => accountIn(o.get('objectId'), resource, a => leaves(a, n => n.eq(u256(0n)))))
 
+/** Whether an object lies under this program, which then let it in. */
+export const guardedIn = (o: Term, guard: Term) => o.get('ownership').cases({ Program: p => p.eq(guard) }, no)
+export const isFresh = (o: Term) => o.get('identity').cases({ Fresh: () => yes }, no)
+/** Whether it holds no capability. */
+export const bare = (o: Term) => not(o.get('hasCapability'))
 /** The object the predicate guards, as it is consumed at input `index`. */
 export const self = (index: Term, test: (object: Term) => Term) => tx.inputs.at(index).has(test)
 /** An output with this datum continues input `index` under the same guard, and holds a capability only if that did. */
@@ -221,8 +226,8 @@ export const total = (xs: Term, of: (x: Term) => Term) => xs.fold(someOf(u256(0n
 /** How many of a vector `test` holds for, beside `from`. None is long enough for that to run out. */
 export const count = (xs: Term, test: (x: Term) => Term, from = u64(0n)) => xs.fold(from, (x, n) => when(test(x), n.add(u64(1n)).match(n, more => more), n))
 /** A checked program: `body` receives the guarded object's datum and the redeemer. */
-export function predicate(datumTy: Ty, redeemerTy: Ty, body: (datum: Term, redeemer: Term) => Term): { program: Program; ref: ReturnType<typeof programRef> } {
+export function predicate(datumTy: Ty, redeemerTy: Ty, body: (datum: Term, redeemer: Term) => Term): { program: Program; ref: ReturnType<typeof programId> } {
   const program: Program = { version: 1, datumTy, redeemerTy, body: body(bound(datumTy, 0), bound(redeemerTy, 1)).emit(2) }
   checkProgram(program)
-  return { program, ref: programRef(program) }
+  return { program, ref: programId(program) }
 }

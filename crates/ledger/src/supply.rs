@@ -2,7 +2,7 @@
 use crate::ids::{asset_principal, unit_id, Amount, Id};
 use crate::rows::{Go, Row, To};
 use crate::state::{require, Fault, OrRefuse, Rule, State, Stop, Table, Topic};
-use crate::types::{Definition, ResourceKind, SupplyPolicy, SupplyRecord};
+use crate::types::{Definition, MintedBy, ResourceKind, SupplyRecord};
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
 use core::cell::RefCell;
 
@@ -42,16 +42,14 @@ impl<'a> Definitions<'a> {
         Ok(d)
     }
     /// The program that decides whenever some of an asset is made or destroyed.
-    pub fn policy(&self, id: &Id) -> Rule<Option<Id>> {
-        Ok(self.get(id)?.and_then(|d| d.policy).map(|p| p.0))
+    pub fn program(&self, id: &Id) -> Rule<Option<Id>> {
+        Ok(self.get(id)?.and_then(|d| d.program))
     }
 }
 
 /// The rules a definition meets wherever it comes from, a transition or the genesis.
 pub fn check_descriptor(d: &Definition) -> Rule<()> {
-    let ok = d.max_supply.is_some() == (d.supply_policy == SupplyPolicy::Capped)
-        && (d.kind == ResourceKind::Fungible || d.display_decimals == 0)
-        && (d.policy.is_some() || d.supply_policy != SupplyPolicy::Predicate);
+    let ok = (d.kind == ResourceKind::Fungible || d.display_decimals == 0) && (d.program.is_some() || d.minted_by != MintedBy::Program);
     require(ok, "resource:invalid_descriptor")
 }
 
@@ -71,7 +69,7 @@ impl Supply {
 pub fn unmade(state: &State, definitions: &Definitions, of: &Supply) -> Rule<Row> {
     let id = &of.resource_id;
     let d = check(definitions, of)?;
-    require(d.supply_policy != SupplyPolicy::Fixed || definitions.is_new(id), "supply:fixed")?;
+    require(d.minted_by != MintedBy::Nobody || definitions.is_new(id), "supply:fixed")?;
     let n = match &of.unit {
         Some(unit) => u128::from(!state.has(Topic::Supply(*id), Table::Units, unit)?),
         None => u128::MAX - record(state, definitions, id)?.circulating.low(),

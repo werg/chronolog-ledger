@@ -27,7 +27,7 @@ def maxRows : Nat := 32
 def maxTakes : Nat := 32
 def maxWants : Nat := 16
 /-- Whether output `i` makes a contract. Nobody else can be named before they are there. -/
-def IntentBody.makes (b : IntentBody) (i : Nat) : Bool := (b.proposedOutputs[i]?.bind (·.ownership.program)).isSome
+def IntentBody.makes (b : IntentBody) (i : Nat) : Bool := (b.proposedOutputs[i]?.bind (·.ownership.program?)).isSome
 /-- That terms name only contracts that there will be. -/
 def IntentBody.namesMade (b : IntentBody) (c : Rows.Cond) : Prop :=
   (∀ p ∈ c.by_, ∀ i ∈ placeOutput p, b.makes i = true) ∧ ∀ p ∈ c.only, ∀ i ∈ placeOutput p, b.makes i = true

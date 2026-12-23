@@ -1,7 +1,7 @@
 import {
   array, asRecord, bytes, bytesToU256, checkedU256, checkedUint, compareBytes, concatBytes,
   decodeLedgerCbor, encodeLedgerCbor, encodeUtf8LenPrefixed, equalBytes, expectTag, fixedBytes,
-  sha256, text, toCbor, u256ToBytes, utf8, type CasRef, type CborVal,
+  sha256, text, toCbor, u256ToBytes, utf8, type CborVal,
 } from '../../core/src/index.js'
 
 export const MAX_TYPE_DEPTH = 8, MAX_SERIALIZED_TYPE_BYTES = 16384, MAX_DATUM_BYTES = 4096
@@ -34,20 +34,14 @@ const ordered = (fields: Record<string, Ty>): Fields =>
 export const recordTy = (fields: Record<string, Ty>): Ty => ({ tag: 'record', fields: ordered(fields) })
 export const variantTy = (cases: Record<string, Ty>): Ty => ({ tag: 'variant', cases: ordered(cases) })
 export const UnitTy = recordTy({ _unit: Bool })
-export const OwnershipView = variantTy({
-  Immutable: UnitTy,
-  OwnedByPredicate: recordTy({ checkOnInit: Bool, paramsDigest: Bytes32Ty, predicateRef: Bytes32Ty }),
-  OwnedByPrincipal: Bytes32Ty,
-  SharedByPredicate: recordTy({ domainIdHash: Bytes32Ty, paramsDigest: Bytes32Ty, predicateRef: Bytes32Ty }),
-})
+export const OwnershipView = variantTy({ Nobody: UnitTy, Person: Bytes32Ty, Program: Bytes32Ty })
 export const ProposedIdentityView = variantTy({ Fresh: UnitTy, Successor: U64Ty })
-export const TargetView = variantTy({ Grant: U64Ty, Input: U64Ty, OutputInit: U64Ty, Revocation: U64Ty, Supply: U64Ty, Take: U64Ty })
-export const ProvenanceView = recordTy({ createdTxId: Bytes32Ty, originDomainIdHash: Bytes32Ty, originLogId: Bytes32Ty })
+export const TargetView = variantTy({ Grant: U64Ty, Input: U64Ty, Output: U64Ty, Revocation: U64Ty, Supply: U64Ty, Take: U64Ty })
 const objectFields = {
   datumBytes: bytesTy(MAX_DATUM_BYTES), datumHash: Bytes32Ty, hasCapability: Bool, objectId: Bytes32Ty,
   ownership: OwnershipView, version: U64Ty,
 }
-export const ObjectView = recordTy({ ...objectFields, provenance: ProvenanceView })
+export const ObjectView = recordTy(objectFields)
 export const OutputView = recordTy({ ...objectFields, identity: ProposedIdentityView })
 /** A supply that a take makes something from or gives something back to. `unit`: that of a collection. */
 export const SupplyView = recordTy({ resourceId: Bytes32Ty, unit: option(Bytes32Ty) })
@@ -473,7 +467,7 @@ export function decodeProgram(data: Uint8Array): Program {
 }
 
 /** Chronolog CAS leaf containing the program and an empty link list. */
-export function programRef(p: Program): CasRef {
+export function programId(p: Program): Uint8Array {
   const node = encodeLedgerCbor(array([bytes(encodeProgram(p)), array([])]))
-  return ['cas', sha256(concatBytes(encodeUtf8LenPrefixed('chronolog/cas/v1'), Uint8Array.of(0), node))]
+  return sha256(concatBytes(encodeUtf8LenPrefixed('chronolog/cas/v1'), Uint8Array.of(0), node))
 }

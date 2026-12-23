@@ -1,8 +1,8 @@
 import { expectTag, fixedBytes, u256ToBytes, bytesToU256 } from '@chronolog-ledger/core'
 import { Bytes32Ty, option, recordTy, U256Ty, U64Ty, UnitTy, variantTy } from '@chronolog-ledger/crl-ref'
 import { accountOf, pay, type Party } from './accounts.js'
-import { action, guardedBy, readTerms, wire, type Guarding } from './codec.js'
-import { accountIn, and, emptied, givenBy, givesAsItEnds, goesTo, leaves, or, predicate, reject, rules, self, signedBy, tx, u256, when, yes, type Term } from './dsl.js'
+import { action, readTerms, under, wire, type Guarding } from './codec.js'
+import { accept, accountIn, and, emptied, givenBy, givesAsItEnds, goesTo, leaves, or, predicate, reject, rules, self, signedBy, tx, u256, when, yes, type Term } from './dsl.js'
 import type { Held, IntentPlan } from './intent.js'
 
 /**
@@ -48,14 +48,14 @@ const ends = (d: Term, i: Term) => rules([unvested(d).eq(zero), 1203], [emptied(
 export const { program: vesting, ref: VESTING_REF } = predicate(VestingDatumTy, VestingRedeemerTy, (d, act) => tx.target.cases({
   Take: i => tx.takes.at(i).match(reject(1201), t => act.cases({ Claim: () => claim(d, t),
     Cancel: () => rules([d.get('canceller').has(signedBy), 1204], [givesAsItEnds(i), 1206]) })),
-  Input: i => act.cases({ Claim: () => ends(d, i), Cancel: () => cancel(d, i) }) }, reject(1201)))
+  Input: i => act.cases({ Claim: () => ends(d, i), Cancel: () => cancel(d, i) }), Output: () => accept }, reject(1201)))
 
 const datum = (t: VestingTerms) => wire({ beneficiary: t.beneficiary, canceller: t.canceller && [1, t.canceller], cliffMs: t.cliffMs, endMs: t.endMs,
   resourceId: t.resourceId, startMs: t.startMs, total: u256ToBytes(t.total) })
 /** Lock `total` of `from`'s on these terms. Output 0 is the vesting; whatever else is paid into its account vests with it at the end. */
 export function vest(from: Party, t: VestingTerms): IntentPlan {
   if (!(t.total > 0n && t.startMs <= t.cliffMs && t.cliffMs <= t.endMs)) throw new TypeError('vesting: terms')
-  return { ...pay({ from, to: { output: 0 }, resourceId: t.resourceId, amount: t.total }), outputs: [{ ownership: guardedBy(VESTING_REF), datum: datum(t) }] }
+  return { ...pay({ from, to: { output: 0 }, resourceId: t.resourceId, amount: t.total }), outputs: [under(VESTING_REF, datum(t), action('Claim'))] }
 }
 export const readVesting = (object: Guarding): VestingTerms | null => readTerms(object, VESTING_REF, d => {
   const id = (k: string) => fixedBytes(expectTag(d[k], 'bytes').value), at = (k: string) => expectTag(d[k], 'uint').value, c = d.canceller!

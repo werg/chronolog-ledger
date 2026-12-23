@@ -63,11 +63,6 @@ export const canonical: Reader<Uint8Array> = v => {
   decodeLedgerCbor(data)
   return data
 }
-export const casRef: Reader<readonly ['cas', Uint8Array]> = v => {
-  const entries = expectTag(v, 'array').items
-  if (entries.length !== 2 || str(entries[0]) !== 'cas') throw new TypeError('invalid CasRef')
-  return ['cas', digest(entries[1]!)]
-}
 export const readValue = <T>(v: CborVal | Uint8Array, read: Reader<T>): T =>
   read(v instanceof Uint8Array ? decodeLedgerCbor(v) : v)
 /** One transition, statement, import or piece of evidence. */

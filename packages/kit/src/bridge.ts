@@ -1,13 +1,13 @@
 import {
-  asRecord, described, equalBytes, expectTag, fixedBytes, freshObjectId, genesisId, importId, sha256, u256ToBytes, utf8,
+  asRecord, described, equalBytes, expectTag, freshObjectId, genesisId, importId, sha256, u256ToBytes, utf8,
   type CborVal, type LedgerImport, type ObjectRef, type ResourceDescriptor, type SignedStatement, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { Bytes32Ty, option, recordTy, U256Ty, U64Ty, UnitTy, variantTy, type Program, type Ty } from '@chronolog-ledger/crl-ref'
 import { accountOf, pay } from './accounts.js'
 import { asset, burn, issue } from './assets.js'
-import { amountOf, id32, int, judgedBy, none, optional, optionOf, readJudged, UNIT, wire, type Guarding } from './codec.js'
+import { amountOf, id32, int, guardedBy, optional, optionOf, readJudged, UNIT, wire, type Guarding } from './codec.js'
 import {
-  accountIn, and, count, destroyed, destroys, goesTo, id, inWhoseName, made, no, noneOf, not, objectImportId, or, predicate, recordOf, reject, rules, signedBy, someOf, supplies, tx, u256, u64, when, yes, type Term,
+  accountIn, and, bare, count, destroyed, destroys, goesTo, guardedIn, id, inWhoseName, isFresh, made, no, noneOf, not, objectImportId, or, predicate, recordOf, reject, rules, signedBy, someOf, supplies, tx, u256, u64, when, yes, type Term,
 } from './dsl.js'
 import { handover, HANDOVER_FUEL, readHandover, StateTy } from './handover.js'
 import type { Held, IntentPlan, NewOutput } from './intent.js'
@@ -110,11 +110,8 @@ const VaultTy = recordTy({ asset: Bytes32Ty, away: PeerTy, claim: option(Bytes32
 export const BridgeDatumTy = variantTy({ Deposit: DepositTy, Exit: ExitTy, Peer: PeerTy, Vault: VaultTy })
 
 const zero = u256(0n), none64 = u64(0n), one = u64(1n)
-/** Whether the bridge guards an object and judged its creation: only then does its datum mean anything. */
-const guardedIn = (o: Term, guard: Term) => o.get('ownership').cases({ OwnedByPredicate: g => and(g.get('predicateRef').eq(guard), g.get('checkOnInit')) }, no)
 const says = (o: Term, kind: 'Deposit' | 'Exit' | 'Peer' | 'Vault', guard: Term, test: (x: Term) => Term) =>
   and(guardedIn(o, guard), o.get('datumBytes').decode(BridgeDatumTy).has(d => d.cases({ [kind]: test }, no)))
-const bare = (o: Term) => not(o.get('hasCapability'))
 /** The transition's one import, for this very predicate to act on. */
 const theImport = (test: (x: Term) => Term) => and(tx.imports.length().eq(one), tx.imports.at(none64).has(x => and(x.get('target').eq(tx.target), test(x))))
 const objectIn = (x: Term, test: (o: Term) => Term) => x.get('row').cases({ Object: test }, no)
@@ -156,7 +153,6 @@ const opened = (o: Term, v: Term) => rules([and(bare(o), zero.lt(v.get('limit'))
   and(isFresh(o), v.get('closing').isNone(), v.get('claim').isNone(), v.get('away').get('base').isNone()), goesOn(o, 'Vault'))), 1503])
 /** Anyone may make a peer that believes whom they like. A policy goes by one alone, named by its id, so another says nothing to it, such as one that still believes a committee that handed over. */
 const met = (o: Term, p: Term) => rules([and(bare(o), or(and(isFresh(o), p.get('base').isNone()), goesOn(o, 'Peer'))), 1503])
-const isFresh = (o: Term) => o.get('identity').cases({ Fresh: () => yes }, no)
 const goesOn = (o: Term, kind: 'Peer' | 'Vault') => o.get('identity').cases({ Successor: i => tx.inputs.at(i).has(p => says(p, kind, tx.self, () => yes)) }, no)
 
 const before = (v: Term, c: Term) => c.get('sinceMs').add(v.get('waitMs')).match(yes, end => tx.now.lt(end))
@@ -207,7 +203,7 @@ export const { program: vault, ref: VAULT_REF } = predicate(BridgeDatumTy, UnitT
   Input: i => d.cases({ Vault: v => moves(i, v),
     Peer: p => handed(i, p, reject(1511), h => becomes(i, (_own, e) => e.cases({ Peer: q => handedOver(h, p, q) }, no))),
     Deposit: m => rules([tx.accounts.any(a => and(a.get('object').is(m.get('vault')), zero.lt(a.get('takenOut')))), 1501]) }, reject(1501)),
-  OutputInit: i => tx.outputs.at(i).match(reject(1501), o => d.cases({ Deposit: m => announced(o, zero.lt(m.get('amount')), deposited(m)),
+  Output: i => tx.outputs.at(i).match(reject(1501), o => d.cases({ Deposit: m => announced(o, zero.lt(m.get('amount')), deposited(m)),
     Exit: m => announced(o, zero.lt(m.get('amount')), rules([burned(m), 1505])),
     Peer: p => met(o, p), Vault: v => opened(o, v) })),
   Take: i => tx.takes.at(i).match(reject(1501), t => inWhoseName(t).match(reject(1501), own => d.cases({ Vault: v => pays(v, own, t) }, reject(1501)))),
@@ -225,8 +221,8 @@ export interface MessageKind {
 export type Payee = Uint8Array | { readonly ticket: Uint8Array }
 /** The claim's policy: minted against a deposit into the vault, for whom it names, by a transition that does nothing else; burned only with an exit message for that vault. */
 function claimPolicy({ home, away, peer }: BridgeTerms, messages: MessageKind) {
-  const guard = id(VAULT_REF[1]), forVault = (m: Term) => m.get('vault').eq(id(home.vault))
-  const isMessage = (o: Term, kind: 'Deposit' | 'Exit', test: (m: Term) => Term) => and(guardedIn(o, id(messages.ref[1])), o.get('datumBytes').decode(messages.datumTy).has(d => d.cases({ [kind]: test }, no)))
+  const guard = id(VAULT_REF), forVault = (m: Term) => m.get('vault').eq(id(home.vault))
+  const isMessage = (o: Term, kind: 'Deposit' | 'Exit', test: (m: Term) => Term) => and(guardedIn(o, id(messages.ref)), o.get('datumBytes').decode(messages.datumTy).has(d => d.cases({ [kind]: test }, no)))
   const met = (test: (p: Term) => Term) => tx.refs.any(r => and(r.get('objectId').eq(id(peer)), says(r, 'Peer', guard, test)))
   return predicate(UnitTy, UnitTy, () => tx.target.cases({ Supply: i => tx.takes.at(i).match(reject(1501), t => {
     const amount = t.get('amount'), claim = t.get('resourceId')
@@ -239,7 +235,7 @@ function claimPolicy({ home, away, peer }: BridgeTerms, messages: MessageKind) {
   }) }, reject(1501)))
 }
 
-const guarded = judgedBy(VAULT_REF)
+const guarded = guardedBy(VAULT_REF)
 const wirePeer = (p: Peer) => ({ base: optional(p.base), domain: p.domainIdHash, era: p.era, log: p.logId, trust: p.trust })
 const peerDatum = (p: Peer) => wire(['Peer', wirePeer(p)])
 const vaultDatum = (v: VaultTerms) => wire(['Vault', { asset: v.resourceId, away: wirePeer(v.away), claim: optional(v.claim), founder: v.founder,
@@ -276,7 +272,7 @@ export function readMessage(o: Guarding): Message | null {
 /** The claim of a bridge, with the policy that decides its supply: everyone who knows the terms gets the same. */
 function claimOf(terms: BridgeTerms, messages: MessageKind) {
   const { away } = terms, policy = claimPolicy(terms, messages), { resourceId: _, ...plain } = asset(away, away.issuer, { name: away.name, ...(away.decimals === undefined ? {} : { decimals: away.decimals }) })
-  return { policy, claim: described({ ...plain, supplyPolicy: 'predicate-controlled', policyPredicateRef: policy.ref }) }
+  return { policy, claim: described({ ...plain, mintedBy: 'program', program: policy.ref }) }
 }
 const peerOn = (side: Side, trust: Uint8Array, era = 0n): Peer => ({ logId: side.logId, domainIdHash: sha256(utf8(side.domainId)), trust, era, base: null })
 /** What an away ledger is told of a home: the committee `trust` it believes, and how many handovers led to that, 0 when left out. */
@@ -285,9 +281,7 @@ export interface Meets { readonly home: Side; readonly trust: Uint8Array; readon
 export const openPeer = ({ home, trust, era }: Meets, by: Uint8Array): IntentPlan => ({ signers: [by], outputs: [{ ownership: guarded, datum: peerDatum(peerOn(home, trust, era)), redeemer: UNIT }] })
 /** The same as object number `at` of a ledger's genesis, whose id is known before anything else is. */
 export function peerObject(away: Side, at: number, { home, trust, era }: Meets): VersionedObject {
-  const createdTxId = genesisId(away.logId, away.domainId)
-  return { objectId: freshObjectId(createdTxId, at), version: 0n, domainId: away.domainId, ownership: guarded, datum: peerDatum(peerOn(home, trust, era)), capability: null,
-    provenance: { originLogId: away.logId, originDomainId: away.domainId, createdTxId } }
+  return { objectId: freshObjectId(genesisId(away.logId, away.domainId), at), version: 0n, ownership: guarded, datum: peerDatum(peerOn(home, trust, era)), capability: null }
 }
 /**
  * Open a vault at home, for claims on a ledger that need not exist yet: only its log's id has to be
@@ -362,7 +356,7 @@ const SIGNED: MessageKind = { ref: VAULT_REF, datumTy: BridgeDatumTy, deposit: m
 /** What the away ledger needs of one bridge, from its terms alone: everyone who knows them gets the same policy and the same claim. */
 export class Bridge {
   /** Decides the claim's supply; the away ledger must know it, and `vault`. */
-  readonly policy: { readonly program: Program; readonly ref: readonly ['cas', Uint8Array] }
+  readonly policy: { readonly program: Program; readonly ref: Uint8Array }
   /** The claim, to define on the away ledger. */
   readonly claim: ResourceDescriptor
   constructor(readonly terms: BridgeTerms, readonly messages: MessageKind = SIGNED) {

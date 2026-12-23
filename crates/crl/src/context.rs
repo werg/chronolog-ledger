@@ -44,18 +44,12 @@ fn views(t: &mut Types<'static>) -> Read<[Ty; VALUES]> {
     let (datum, scope) = (t.of(Shape::Bytes(4096))?, t.of(Shape::Bytes(64))?);
     let (some_id, some_u256, ids) = (t.of(Shape::Option(id))?, t.of(Shape::Option(u256))?, t.of(Shape::Vec(id, 16))?);
     let unit = record(t, &[("_unit", flag)])?;
-    let private = record(t, &[("checkOnInit", flag), ("paramsDigest", id), ("predicateRef", id)])?;
-    let shared = record(t, &[("domainIdHash", id), ("paramsDigest", id), ("predicateRef", id)])?;
-    let owner = variant(
-        t,
-        &[("Immutable", unit), ("OwnedByPredicate", private), ("OwnedByPrincipal", id), ("SharedByPredicate", shared)],
-    )?;
-    let provenance = record(t, &[("createdTxId", id), ("originDomainIdHash", id), ("originLogId", id)])?;
+    let owner = variant(t, &[("Nobody", unit), ("Person", id), ("Program", id)])?;
     let identity = variant(t, &[("Fresh", unit), ("Successor", u64)])?;
     let supply = record(t, &[("resourceId", id), ("unit", some_id)])?;
     let laid = record(t, &[("owner", id), ("rowId", id)])?;
     let (from, to) = (variant(t, &[("Balance", id), ("Row", laid), ("Supply", supply)])?, variant(t, &[("One", id), ("Supply", supply)])?);
-    let target = ["Grant", "Input", "OutputInit", "Revocation", "Supply", "Take"].map(|kind| (kind, u64));
+    let target = ["Grant", "Input", "Output", "Revocation", "Supply", "Take"].map(|kind| (kind, u64));
     let target = variant(t, &target)?;
 
     let object = [
@@ -64,7 +58,6 @@ fn views(t: &mut Types<'static>) -> Read<[Ty; VALUES]> {
         ("hasCapability", flag),
         ("objectId", id),
         ("ownership", owner),
-        ("provenance", provenance),
         ("version", u64),
     ];
     let output = [
@@ -76,10 +69,9 @@ fn views(t: &mut Types<'static>) -> Read<[Ty; VALUES]> {
         ("ownership", owner),
         ("version", u64),
     ];
-    let imported: Vec<_> = object.into_iter().filter(|f| f.0 != "provenance").collect();
     let row = [
         ("Account", record(t, &[("balance", u256), ("owner", id), ("resourceId", id)])?),
-        ("Object", record(t, &imported)?),
+        ("Object", record(t, &object)?),
         ("Unused", record(t, &[("actor", id), ("importId", id)])?),
     ];
     let import = [

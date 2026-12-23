@@ -28,12 +28,12 @@ fn work(b: &IntentBody, bytes: usize) -> u64 {
     let rows = b.rows.len() + b.takes.len() + b.wants.len() + b.definitions.len() + refs(|r| matches!(r, ReadOnlyRef::Import { .. }));
     let objects = refs(|r| matches!(r, ReadOnlyRef::Object { .. }));
     let objects = objects + b.inputs.len() + b.outputs.len() + b.uses.len() + b.revocations.len();
-    let predicates = b.redeemers.len() + b.programs.len();
+    let predicates = b.redeemers().count() + b.programs.len();
     TRANSITION + BYTE * bytes as u64 + ROW * rows as u64 + OBJECT * objects as u64 + PREDICATE * predicates as u64
 }
 /// The most steps its predicates may take.
 pub fn steps(b: &IntentBody) -> u128 {
-    b.redeemers.iter().map(|r| r.fuel_limit as u128).sum()
+    b.redeemers().map(|r| r.fuel_limit as u128).sum()
 }
 
 /// What stands under `name`, if these bytes are a value and that a map.

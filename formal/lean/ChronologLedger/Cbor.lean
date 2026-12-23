@@ -33,7 +33,6 @@ def lowerHex (b : ByteArray) : String :=
   let digit := fun (n : Nat) => Char.ofNat (if n < 10 then 48 + n else 87 + n)
   String.ofList (b.toList.flatMap fun x => [digit (x.toNat / 16), digit (x.toNat % 16)])
 
-def casRef (h : Digest32) : CborVal := .array [.text "cas", .bytes h]
 def byteStrings (xs : List ByteArray) : CborVal := .array (xs.map .bytes)
 
 def headBytes (major n : Nat) : ByteArray :=

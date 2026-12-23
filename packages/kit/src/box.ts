@@ -1,8 +1,8 @@
 import { expectTag, fixedBytes } from '@chronolog-ledger/core'
 import { Bytes32Ty, recordTy, UnitTy } from '@chronolog-ledger/crl-ref'
 import { accountOf, payAll, type Party, type Sum } from './accounts.js'
-import { guardedBy, readTerms, UNIT, wire, type Guarding } from './codec.js'
-import { and, no, predicate, reject, rules, tx, yes } from './dsl.js'
+import { readTerms, under, UNIT, wire, type Guarding } from './codec.js'
+import { accept, and, no, predicate, reject, rules, tx, yes } from './dsl.js'
 import type { Held, IntentPlan } from './intent.js'
 
 /**
@@ -19,12 +19,12 @@ export const { program: box, ref: BOX_REF } = predicate(BoxDatumTy, UnitTy, d =>
   // The kernel asks whoever has it for each take from their account
   const shown = tx.takes.any(t => and(t.get('resourceId').eq(d.get('key')), t.get('from').cases({ Balance: () => yes }, no)))
   const opens = rules([shown, 1402])
-  return tx.target.cases({ Take: () => opens, Grant: () => opens, Revocation: () => opens }, reject(1401))
+  return tx.target.cases({ Take: () => opens, Grant: () => opens, Revocation: () => opens, Output: () => accept }, reject(1401))
 })
 const boxDatum = (t: BoxTerms) => wire({ key: t.key })
 /** Put `sums` of `from`'s in a box that the unit `key` opens (`unitOf`). Output 0 is the box, and anybody can add to its account. */
 export const boxUp = (from: Party, key: Sum, sums: readonly Sum[]): IntentPlan =>
-  ({ ...payAll(from, sums.map(s => ({ ...s, to: { output: 0 } }))), outputs: [{ ownership: guardedBy(BOX_REF), datum: boxDatum({ key: key.resourceId }) }] })
+  ({ ...payAll(from, sums.map(s => ({ ...s, to: { output: 0 } }))), outputs: [under(BOX_REF, boxDatum({ key: key.resourceId }))] })
 export const readBox = (object: Guarding): BoxTerms | null => readTerms(object, BOX_REF, d => ({ key: fixedBytes(expectTag(d.key, 'bytes').value) }), boxDatum)
 /** Take `sums` out of a box, by whoever has its key; they keep the key. */
 export const openBox = (object: Held, t: BoxTerms, sums: readonly Sum[], by: Uint8Array): IntentPlan => ({ signers: [by], refs: [object], takes: [

@@ -3,8 +3,8 @@ import {
 } from '@chronolog-ledger/core'
 import { Bytes32Ty, option, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
 import { accountOf, type Sum } from './accounts.js'
-import { readTerms, UNIT, type Guarding } from './codec.js'
-import { accountIn, actsFor, and, emptied, goesTo, id, no, not, or, predicate, reject, rules, signedBy, SumTy, tx, u256, u64, when, type Term } from './dsl.js'
+import { readTerms, under, UNIT, type Guarding } from './codec.js'
+import { accountIn, actsFor, and, emptied, goesTo, id, isFresh, not, or, predicate, reject, rules, signedBy, SumTy, tx, u256, when, type Term } from './dsl.js'
 import { signStatement, type Held, type IntentPlan, type LedgerRef, type Signer } from './intent.js'
 
 /**
@@ -41,8 +41,7 @@ const agreed = (d: Term) => tx.statements.any(s => and(s.get('digest').eq(d.get(
 const lock = (d: Term, index: Term) => rules(
   [and(u256(0n).lt(d.get('asset').get('amount')), d.get('buyer').ne(d.get('seller')), tx.now.lt(d.get('deadlineMs')), signedBy(d.get('buyer'))), 1002],
   [agreed(d), 1003],
-  [tx.outputs.at(index).has(o => and(not(o.get('hasCapability')), accountIn(o.get('objectId'), d.get('asset').get('resourceId'), a => d.get('asset').get('amount').le(a.get('paidIn'))),
-    o.get('ownership').cases({ SharedByPredicate: () => o.get('version').eq(u64(0n)) }, no))), 1004])
+  [tx.outputs.at(index).has(o => and(not(o.get('hasCapability')), accountIn(o.get('objectId'), d.get('asset').get('resourceId'), a => d.get('asset').get('amount').le(a.get('paidIn'))), isFresh(o))), 1004])
 /** The seller gets some of it before the deadline when the buyer or the arbiter says so; the buyer afterwards, or when the seller says so. Nobody else gets any. */
 const settles = (d: Term, t: Term) => when(goesTo(t, d.get('seller')),
   rules([tx.now.lt(d.get('deadlineMs')), 1005],
@@ -50,7 +49,7 @@ const settles = (d: Term, t: Term) => when(goesTo(t, d.get('seller')),
   when(goesTo(t, d.get('buyer')), rules([or(d.get('deadlineMs').le(tx.now), signedBy(d.get('seller'))), 1007]), reject(1008)))
 
 export const { program: escrow, ref: ESCROW_REF } = predicate(EscrowDatumTy, UnitTy, d => tx.target.cases({
-  OutputInit: i => lock(d, i),
+  Output: i => lock(d, i),
   Take: i => tx.takes.at(i).match(reject(1001), t => settles(d, t)),
   Input: i => rules([emptied(i, d.get('asset').get('resourceId')), 1009]),
 }, reject(1001)))
@@ -67,10 +66,9 @@ export const readEscrow = (object: Guarding): (EscrowTerms & { agreement: Uint8A
     asset: { resourceId: id('resourceId', a), amount: bytesToU256(id('amount', a)) }, deadlineMs: expectTag(d.deadlineMs, 'uint').value, agreement: id('agreement') }
 }, escrowDatum)
 /** Lock the asset. Output 0 is the escrow. */
-export const lockEscrow = (ledger: LedgerRef, t: EscrowTerms, agreement: SignedStatement): IntentPlan => ({ signers: [t.buyer], statements: [agreement],
+export const lockEscrow = (t: EscrowTerms, agreement: SignedStatement): IntentPlan => ({ signers: [t.buyer], statements: [agreement],
   takes: [{ from: { owner: t.buyer, resourceId: t.asset.resourceId }, amount: t.asset.amount, to: { output: 0 } }],
-  outputs: [{ ownership: { kind: 'sharedByPredicate', domainId: ledger.domainId, predicateRef: ESCROW_REF, paramsDigest: ESCROW_AGREEMENT },
-    datum: escrowDatum({ ...t, agreement: statementDigest(agreement.core) }), redeemer: UNIT }] })
+  outputs: [under(ESCROW_REF, escrowDatum({ ...t, agreement: statementDigest(agreement.core) }))] })
 /**
  * Settle an escrow, or with `amount` a part of it. Who signs is for whoever makes the plan: `signers` are the buyer, the seller or the arbiter, or whoever has
  * the arbiter's right to (`empower`). With all of it gone, so is the escrow.

@@ -10,7 +10,7 @@ use crate::kernel::MAX_DATUM_BYTES;
 use crate::state::{require, Balance, Fault, OrRefuse, Rows, Rule, State, Stop, Table, Topic};
 use crate::supply::{self, check_descriptor, Definitions, Supply, NO_SUPPLY};
 use crate::types::{
-    Capability, CapabilitySpec, Definition, OwnershipGuard, ProgramRef, Provenance, ResourceKind, SupplyPolicy, UnitMarker, VersionedObject,
+    Capability, CapabilitySpec, Definition, MintedBy, Ownership, ResourceKind, UnitMarker, VersionedObject,
 };
 use alloc::{rc::Rc, vec::Vec};
 
@@ -40,18 +40,18 @@ record! {
 }
 record! { GenesisObject {
     datum: Value = "datum",
-    ownership: OwnershipGuard = "ownership",
+    ownership: Ownership = "ownership",
     capability: Option<Capability> = "capability",
 } }
 record! { GenesisResource {
     kind: ResourceKind = "kind",
     salt: Id = "salt",
     issuer: Id = "issuer",
+    program: Option<Id> = "program",
+    minted_by: MintedBy = "mintedBy",
     max_supply: Option<Amount> = "maxSupply",
-    supply_policy: SupplyPolicy = "supplyPolicy",
     metadata_digest: Id = "metadataDigest",
     display_decimals: u32 = "displayDecimals",
-    policy: Option<ProgramRef> = "policyPredicateRef",
 } }
 /// The parts of a genesis as they are written, names and all.
 struct Written<'a> {
@@ -167,16 +167,13 @@ fn read_genesis(place: &Place, genesis: &[u8]) -> Read<Genesis> {
     let resources: Vec<Definition> = names.all::<GenesisResource>(&w.resources)?.into_iter().map(|d| place.define(d)).collect();
     names.resources = resources.iter().map(Definition::id).collect();
     let accounts = names.all::<GenesisAccount>(&w.accounts)?;
-    let provenance = Provenance { created_tx: id, origin_log_id: place.log_id, origin_domain_id: place.domain_id.clone() };
     let object = |(o, object_id): (GenesisObject, &Id)| {
         let mut o = VersionedObject {
             datum: o.datum.0,
             version: 0,
-            domain_id: place.domain_id.clone(),
             object_id: *object_id,
             ownership: o.ownership,
             capability: o.capability,
-            provenance: provenance.clone(),
         };
         o.sort();
         o
@@ -192,11 +189,11 @@ impl Place {
             kind: d.kind,
             salt: d.salt,
             issuer: d.issuer,
+            program: d.program,
+            minted_by: d.minted_by,
             max_supply: d.max_supply,
-            supply_policy: d.supply_policy,
             metadata_digest: d.metadata_digest,
             display_decimals: d.display_decimals,
-            policy: d.policy,
         }
     }
 }
@@ -252,8 +249,6 @@ impl Start<'_> {
         Ok(())
     }
     fn object(&mut self, o: &VersionedObject) -> Rule<()> {
-        let elsewhere = matches!(&o.ownership, OwnershipGuard::Shared { domain_id, .. } if *domain_id != self.genesis.domain_id);
-        require(!elsewhere, "object:invalid_genesis")?;
         if let Some(p) = o.ownership.program() {
             require(self.state().has(Topic::Program(*p), Table::Programs, &[])?, "predicate:unknown_program")?;
         }
@@ -283,8 +278,8 @@ pub fn start(place: &Place, genesis: &[u8]) -> Rule<Rows> {
         let (asset, supply) = (Topic::Asset(d.id()), Topic::Supply(d.id()));
         check_descriptor(d)?;
         require(!s.state().has(asset, Table::Definitions, &[])?, "resource:already_defined")?;
-        if let Some(p) = &d.policy {
-            require(s.state().has(Topic::Program(p.0), Table::Programs, &[])?, "predicate:unknown_program")?;
+        if let Some(p) = &d.program {
+            require(s.state().has(Topic::Program(*p), Table::Programs, &[])?, "predicate:unknown_program")?;
         }
         s.put(asset, Table::Definitions, &[], d);
         s.put(supply, Table::Supply, &[], &NO_SUPPLY);

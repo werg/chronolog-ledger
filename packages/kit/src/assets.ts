@@ -18,7 +18,7 @@ export interface AssetTerms {
   /** `fixed`: never more than the first supply. A number: that much at most in circulation. Default: as its capabilities allow. */
   supply?: 'fixed' | bigint
   /** A predicate that judges every mint and burn. */
-  policy?: ResourceDescriptor['policyPredicateRef']
+  policy?: Uint8Array
   /** Hash of the terms or the picture the asset stands for; default, of its name. */
   metadataDigest?: Uint8Array
 }
@@ -26,8 +26,7 @@ export function asset(ledger: LedgerId, issuer: Uint8Array, t: AssetTerms): Reso
   const salt = sha256(utf8(t.name)), limit = typeof t.supply === 'bigint' ? t.supply : null
   return described({ kind: t.kind ?? 'fungible', originLogId: ledger.logId,
     originDomainId: ledger.domainId, issuerPrincipalId: issuer, salt, displayDecimals: t.decimals ?? 0, maxSupply: limit,
-    supplyPolicy: t.supply === 'fixed' ? 'fixed' : limit === null ? 'capability-controlled' : 'capped',
-    policyPredicateRef: t.policy ?? null, metadataDigest: t.metadataDigest ?? salt })
+    mintedBy: t.supply === 'fixed' ? 'nobody' : 'issuer', program: t.policy ?? null, metadataDigest: t.metadataDigest ?? salt })
 }
 
 /** An amount as people write it, `12.5`, for an asset of so many decimals. */
@@ -50,7 +49,7 @@ const FOREVER: Capability['temporalBound'] = { validFromMs: null, expiresAtMs: n
 export const rootCapability = (giver: Uint8Array, spec: Capability['spec'], more: Partial<Omit<Capability, 'spec' | 'giver' | 'lineage'>> = {}): Capability =>
   ({ spec, giver, limits: NO_LIMITS, temporalBound: FOREVER, minAuthorityCutMs: 0n, delegationDepth: 0, ...more, lineage: [] })
 
-const owner = (principalId: Uint8Array) => ({ kind: 'ownedByPrincipal' as const, principalId })
+const owner = (principalId: Uint8Array) => ({ kind: 'person' as const, principalId })
 export interface Grantee { to: Uint8Array; limits?: Partial<CapabilityLimits>; delegationDepth?: number }
 /** So much of an asset, or one unit of a collection. */
 export type Quantity = { readonly amount: bigint } | { readonly unit: Uint8Array }
@@ -59,10 +58,10 @@ export const sortIds = (ids: readonly Uint8Array[]) => [...ids].sort(compareByte
 const supplied = (resourceId: Uint8Array, q: Quantity) => 'unit' in q ? { supply: resourceId, unit: q.unit } : { supply: resourceId }
 const howMuch = (q: Quantity) => 'unit' in q ? 1n : q.amount
 /** The program that has to agree when this is made or destroyed, for a plan's `guards`. */
-export const policyOf = (d: Pick<ResourceDescriptor, 'policyPredicateRef'>): Uint8Array[] => d.policyPredicateRef ? [d.policyPredicateRef[1]] : []
+export const policyOf = (d: Pick<ResourceDescriptor, 'program'>): Uint8Array[] => d.program ? [d.program] : []
 /** An asset, and what its program judges by if it has one. */
-export interface Judgeable { asset: Pick<ResourceDescriptor, 'resourceId' | 'policyPredicateRef'>; policy?: Judged }
-const asked = ({ asset, policy }: Judgeable) => ({ guards: policyOf(asset), judged: asset.policyPredicateRef ? { policy: policy ?? { redeemer: UNIT } } : {} })
+export interface Judgeable { asset: Pick<ResourceDescriptor, 'resourceId' | 'program'>; policy?: Judged }
+const asked = ({ asset, policy }: Judgeable) => ({ guards: policyOf(asset), judged: asset.program ? { policy: policy ?? { redeemer: UNIT } } : {} })
 const make = (x: Judgeable, to: readonly Issue[], mint?: Cap): Taking[] =>
   to.map(t => ({ from: supplied(x.asset.resourceId, t), amount: howMuch(t), to: t.to, ...mint && { mint }, ...asked(x).judged }))
 

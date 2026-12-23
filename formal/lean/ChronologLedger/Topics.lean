@@ -86,7 +86,7 @@ def outputUses (b : IntentBody) (tx : Digest32) (x : ProposedObject × Nat) : Us
 
 /-- The programs it names: of its own definitions and outputs, and those whose word it needs for what is there already. -/
 def IntentBody.namedPrograms (b : IntentBody) : List Digest32 :=
-  b.definitions.filterMap (·.policyPredicateRef) ++ b.proposedOutputs.filterMap (·.ownership.program) ++ b.guards
+  b.definitions.filterMap (·.program) ++ b.proposedOutputs.filterMap (·.ownership.program?) ++ b.guards
 
 /-- The id of the row that take `i` of a transaction lays. -/
 def rowId (tx : Digest32) (i : Nat) : Digest32 := prefixedHash "chronolog-ledger/row/v1" (tx ++ uint32be i)

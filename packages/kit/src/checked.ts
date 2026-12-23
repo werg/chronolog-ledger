@@ -2,11 +2,11 @@ import { asRecord, equalBytes, expectTag, rulesHash, sha256, u256ToBytes, utf8, 
 import { UnitTy, type Ty } from '@chronolog-ledger/crl-ref'
 import { accountOf } from './accounts.js'
 import { Bridge, burned, paidInto, type BridgeTerms, type MessageKind, type Side } from './bridge.js'
-import { amountOf, id32, int, judgedBy, none, optional, optionOf, readJudged, UNIT, wire, type Guarding } from './codec.js'
+import { amountOf, id32, int, guardedBy, none, optional, optionOf, readJudged, UNIT, wire, type Guarding } from './codec.js'
 import type { Held, IntentPlan } from './intent.js'
-import { and, count, goesTo, id, inWhoseName, no, not, objectImportId, or, predicate, recordOf, reject, rules, signedBy, tx, u256, u64, when, yes, type Term } from './dsl.js'
+import { and, bare, count, goesTo, guardedIn, id, inWhoseName, isFresh, no, not, objectImportId, or, predicate, recordOf, reject, rules, signedBy, tx, u256, u64, when, yes, type Term } from './dsl.js'
 import { handover, HANDOVER_FUEL, readHandover } from './handover.js'
-import { bare, guardedIn, isFresh, near, NOTES_REF, NotesDatumTy, passed, ticketTo } from './notes.js'
+import { near, NOTES_REF, NotesDatumTy, passed, ticketTo } from './notes.js'
 import {
   CheckedDatumTy, postBond, POSTS_REF, PostsDatumTy, readAway, readCheckedTerms, readPost, TipTy, wireAway, wireTerms, type CheckedAway, type CheckedTerms,
 } from './posts.js'
@@ -15,8 +15,8 @@ import {
 export const LEAST_MS = 3_600_000n
 const zero = u256(0n), none64 = u64(0n), one = u64(1n)
 const says = (o: Term, kind: 'Deposit' | 'Exit' | 'Vault', test: (x: Term) => Term) => and(guardedIn(o, tx.self), o.get('datumBytes').decode(CheckedDatumTy).has(d => d.cases({ [kind]: test }, no)))
-const isPost = (o: Term, test: (p: Term) => Term) => and(guardedIn(o, id(POSTS_REF[1])), o.get('datumBytes').decode(PostsDatumTy).has(d => d.cases({ Post: test }, no)))
-const isTicket = (o: Term, test: (k: Term) => Term) => and(guardedIn(o, id(NOTES_REF[1])), o.get('datumBytes').decode(NotesDatumTy).has(d => d.cases({ Ticket: test }, no)))
+const isPost = (o: Term, test: (p: Term) => Term) => and(guardedIn(o, id(POSTS_REF)), o.get('datumBytes').decode(PostsDatumTy).has(d => d.cases({ Post: test }, no)))
+const isTicket = (o: Term, test: (k: Term) => Term) => and(guardedIn(o, id(NOTES_REF)), o.get('datumBytes').decode(NotesDatumTy).has(d => d.cases({ Ticket: test }, no)))
 /** The transition's one import, for this very predicate to act on, shown from the last state that stood. Its root says all that is in it, so who signed the proof is no matter. */
 const inTip = (v: Term, test: (row: Term) => Term) => and(tx.imports.length().eq(one), tx.imports.at(none64).has(x => and(x.get('target').eq(tx.target),
   x.get('sourceLogId').eq(v.get('away').get('log')), x.get('sourceDomainIdHash').eq(v.get('away').get('domain')),
@@ -86,7 +86,7 @@ export const { program: checkedVault, ref: CHECKED_VAULT_REF } = predicate(Check
       o.get('datumBytes').decode(CheckedDatumTy).has(e => e.cases({ Vault: test }, no)))), 1511])
       return handover({ contract: own.get('objectId'), trust: v.get('away').get('trust'), era: v.get('away').get('era') }, becomes(w => moves(own.get('objectId'), v, w)), h => becomes(w => follows(h, v, w))) },
     Deposit: m => rules([tx.accounts.any(a => and(a.get('object').is(m.get('vault')), zero.lt(a.get('takenOut')))), 1501]) }, reject(1501))),
-  OutputInit: i => tx.outputs.at(i).match(reject(1501), o => d.cases({ Deposit: m => message(o, m, deposited(m)), Exit: m => message(o, m, burned(m)), Vault: v => opened(o, v) })),
+  Output: i => tx.outputs.at(i).match(reject(1501), o => d.cases({ Deposit: m => message(o, m, deposited(m)), Exit: m => message(o, m, burned(m)), Vault: v => opened(o, v) })),
   Take: i => tx.takes.at(i).match(reject(1501), t => inWhoseName(t).match(reject(1501), own => d.cases({ Vault: v => pays(v, own, t) }, reject(1501)))),
 }, reject(1501)))
 
@@ -108,7 +108,7 @@ export interface CheckedVaultTerms {
 const DAY = 86_400_000n
 /** Times that leave people days to look and to answer. */
 export const CHECKED_TIMES = { askMs: 3n * DAY, answerMs: DAY, finalMs: 5n * DAY, closeMs: 10n * DAY, includeMs: DAY }
-const guarded = judgedBy(CHECKED_VAULT_REF)
+const guarded = guardedBy(CHECKED_VAULT_REF)
 const datumOf = (v: CheckedVaultTerms) => wire(['Vault', { ...v, away: wireAway(v.away), claim: optional(v.claim), closing: optional(v.closing), limit: u256ToBytes(v.limit), terms: wireTerms(v.terms), tip: optional(v.tip) }])
 /** The terms of a vault that checks the other ledger; null for any other object, one that trusts its committee (`readVault`) included. */
 export function readCheckedVault(o: Guarding): CheckedVaultTerms | null {

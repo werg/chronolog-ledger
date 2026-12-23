@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { committeeConfigHash, committeeOf, encodeBalance, encodeLedgerCbor, encodeSupplyRecord, MAX_COMMITTEE, settlementQC, sha256, toHex, u256ToBytes, utf8, type ExecutionSignable, type ImportedRow, type LedgerImport, type ObjectRef, type VersionedObject } from '@chronolog-ledger/core'
 import {
-  accountOf, allow, asset, beginVault, Bridge, defineAsset, empower, followHandover, forDays, HANDOVER, openPeer, openVault, pay, payExit, peerObject, policyOf, readMessage, readPeer, readVault, returnDeposit, reviewIntent, rootCapability, showState, signHandover, signStatement, startClosing,
+  accountOf, allow, asset, beginVault, Bridge, defineAsset, empower, followHandover, forDays, openPeer, openVault, pay, payExit, peerObject, policyOf, readMessage, readPeer, readVault, returnDeposit, reviewIntent, rootCapability, showState, signHandover, signStatement, startClosing,
   takeClaim, VAULT_REF, vault as guard, type Handover, type IntentPlan, type LedgerRef, type NewOutput, type BridgeTerms,
 } from './index.js'
 import { balanceKey, topic } from '@chronolog-ledger/ledger-program/world'
-import { wire } from './codec.js'
+import { under, wire } from './codec.js'
 import { draft, owned, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
 const [alice, bob, carol] = ['alice', 'bob', 'carol'].map(testSigner) as [ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>]
@@ -64,7 +64,7 @@ describe('a vault for another ledger', () => {
     expect(home.outcome(payExit(vault(), x, a))).toBe('import:already_used')
   })
   it('uses a message once, whichever later state proves it, and only where it was meant', async () => {
-    const { bridge, home, away, shows, sent, usd, receive } = world(), { message, x } = await sent()
+    const { home, away, shows, sent, usd, receive } = world(), { message, x } = await sent()
     expect(away.outcome(receive(x, a))).toBe('import:already_used')
     home.now += 50n
     home.apply(pay({ from: a, to: c, resourceId: usd.resourceId, amount: 1n }))
@@ -152,10 +152,9 @@ describe('a vault for another ledger', () => {
   })
   it('believes no object that only looks like a message or a vault', async () => {
     const { bridge, home, away, shows, deposit, vault, open, receive } = world(), message = deposit(100n), good = receive(await shows(home, message), c)
-    const plain = (ownership: NewOutput['ownership']): NewOutput => ({ datum: message.datum, ownership })
-    const unjudged: NewOutput['ownership'] = { kind: 'ownedByPredicate', predicateRef: VAULT_REF, paramsDigest: new Uint8Array(32), checkOnInit: false }
-    for (const fake of home.apply({ signers: [a], outputs: [plain(unjudged), plain({ kind: 'immutable' })] }))
-      expect(away.outcome({ ...good, imports: [{ from: await shows(home, fake), to: { supply: 0 } }] })).toBe('predicate:rejected(1506)')
+    expect(home.outcome({ signers: [a], outputs: [under(VAULT_REF, message.datum)] })).toBe('predicate:rejected(1509)')
+    const [fake] = home.apply({ signers: [a], outputs: [{ datum: message.datum, ownership: { kind: 'nobody' } }] })
+    expect(away.outcome({ ...good, imports: [{ from: await shows(home, fake!), to: { supply: 0 } }] })).toBe('predicate:rejected(1506)')
     // Nor is a vault opened closing, or by turning something else into one
     const vaultWith = (more: object, base: object | null = null) => home.outcome({ signers: [a], outputs: [{ ...open.outputs![0]!, datum: wire(['Vault', { asset: a, claim: null, closing: null, founder: a,
       away: { base: base && [1, base], domain: a, era: 0n, log: a, trust: a }, limit: u256ToBytes(1n), waitMs: 0n, ...more }]) }] })
@@ -239,7 +238,7 @@ describe('a bridge between two ledgers that already run', () => {
     expect(home.outcome(payExit(mine, await shows(away, wrong), c))).toBe('predicate:rejected(1508)')
   })
   it('goes by the peer it named and by no other, whatever that says', async () => {
-    const { home, away, peer, terms, open, define, shows } = running(), opened = open(), bridge = new Bridge(terms(opened)), [vault] = home.apply(beginVault(opened, bridge.claim.resourceId)) as [VersionedObject]
+    const { home, away, peer, terms, open, define } = running(), opened = open(), bridge = new Bridge(terms(opened)), [vault] = home.apply(beginVault(opened, bridge.claim.resourceId)) as [VersionedObject]
     define(bridge)
     // Mallory's committee signs a deposit that never was, and an object of the very same form believes it
     const forged = home.apply(bridge.deposit(vault, { from: a, to: b, amount: 1n }))[0]!, x = await home.export(forged, stranger, others)

@@ -28,7 +28,7 @@ function answers(requests: readonly Uint8Array[]): Answer[] {
 }
 /** What the escrow's program sees as the buyer releases it: each value by its place (`crates/crl/src/context.rs`). */
 const { box, w } = lockAndRelease(), word = (n: bigint) => u256ToBytes(n), unit = { _unit: true }, account = accountOf(box), of = w.usd.resourceId
-const context: CborVal = { tag: 'array', items: [toCbor(['Take', 0n]), toCbor(unit), decodeLedgerCbor(box.datum), ...[fixed(1), sha256(utf8('ledger')), fixed(2), fixed(3), ESCROW_REF[1], 0n, 300n, [], [], [],
+const context: CborVal = { tag: 'array', items: [toCbor(['Take', 0n]), toCbor(unit), decodeLedgerCbor(box.datum), ...[fixed(1), sha256(utf8('ledger')), fixed(2), fixed(3), ESCROW_REF, 0n, 300n, [], [], [],
   [{ amount: word(100n), by: account, from: ['Balance', of], laidHash: null, resourceId: of, to: ['One', bob.principalId] }], [], [], [],
   [{ balance: [1n, word(100n)], object: [1n, box.objectId], owner: account, paidIn: word(0n), resourceId: of, takenOut: word(100n) }], [alice.principalId], []].map(toCbor)] }
 const request = (program: Program, limit = U64_MAX) => encodeLedgerCbor(record({ program: decodeLedgerCbor(encodeProgram(program)), context, redeemer: toCbor(encodeLedgerCbor(toCbor(unit))), fuelLimit: toCbor(limit) }))

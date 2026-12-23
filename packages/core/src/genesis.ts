@@ -1,7 +1,7 @@
 import { encodeLedgerCbor, MAX_CBOR_BYTES, MAX_CBOR_DEPTH, text, toCbor } from './cbor.js'
 import { compareBytes, concatBytes } from './ids.js'
 import type { Capability, ResourceDescriptor } from './transition.js'
-import type { Bytes32, CasRef } from './types.js'
+import type { Bytes32 } from './types.js'
 import { u256ToBytes, type U256 } from './u256.js'
 
 /**
@@ -28,16 +28,14 @@ type Named<T> = T extends Uint8Array ? T | GenesisName : T extends readonly (inf
 export interface GenesisForm {
   /** Programs in their canonical bytes. */
   readonly programs?: readonly Uint8Array[]
-  readonly resources?: readonly (Named<Pick<ResourceDescriptor, 'salt' | 'metadataDigest'>> & { readonly issuer: Id; readonly policyPredicateRef: CasRef | null }
-    & Pick<ResourceDescriptor, 'kind' | 'displayDecimals' | 'maxSupply' | 'supplyPolicy'>)[]
+  readonly resources?: readonly (Named<Pick<ResourceDescriptor, 'salt' | 'metadataDigest'>> & { readonly issuer: Id }
+    & Pick<ResourceDescriptor, 'kind' | 'displayDecimals' | 'maxSupply' | 'mintedBy' | 'program'>)[]
   /** So much of an asset, or one `unit` of a collection. */
   readonly accounts?: readonly { readonly owner: Id; readonly resourceId: Id; readonly amount: U256; readonly unit?: Id | null }[]
   readonly objects?: readonly {
     /** A value and not its bytes, so that names can stand in it. Amounts in it are 32 bytes. */
     readonly datum: unknown
-    readonly ownership: { readonly kind: 'immutable' } | { readonly kind: 'ownedByPrincipal'; readonly principalId: Id }
-      | { readonly kind: 'ownedByPredicate'; readonly predicateRef: CasRef; readonly paramsDigest: Id; readonly checkOnInit: boolean }
-      | { readonly kind: 'sharedByPredicate'; readonly domainId: GenesisName | string; readonly predicateRef: CasRef; readonly paramsDigest: Id }
+    readonly ownership: { readonly kind: 'nobody' } | { readonly kind: 'person'; readonly principalId: Id } | { readonly kind: 'program'; readonly programId: Bytes32 }
     readonly capability?: Named<Capability> | null
   }[]
 }

@@ -39,17 +39,16 @@ def CapRef.encode (r : CapRef) := fields [("objectId", .bytes r.objectId), ("ver
 
 def amountBytes (a : Nat) := CborVal.bytes (bigEndian 32 a)
 
-inductive SupplyPolicy where
-  | fixed | capabilityControlled | capped
-  /-- The policy predicate alone decides whenever some is made or destroyed: that needs no capability. -/
-  | predicateControlled
+/-- Who may make more of an asset: only the transition that defines it; its issuer, and whoever has their right to
+    (`CapabilitySpec.mint`); or whoever its program lets, which needs no capability. -/
+inductive MintedBy where
+  | nobody | issuer | program
   deriving DecidableEq
 
-def SupplyPolicy.name : SupplyPolicy → String
-  | .fixed => "fixed"
-  | .capabilityControlled => "capability-controlled"
-  | .capped => "capped"
-  | .predicateControlled => "predicate-controlled"
+def MintedBy.name : MintedBy → String
+  | .nobody => "nobody"
+  | .issuer => "issuer"
+  | .program => "program"
 
 structure ResourceDescriptor where
   fungible : Bool
@@ -58,9 +57,11 @@ structure ResourceDescriptor where
   issuerPrincipalId : PrincipalId
   salt : Digest32
   displayDecimals : Nat
-  supplyPolicy : SupplyPolicy
+  mintedBy : MintedBy
+  /-- Asked whenever some of it is made or destroyed, whoever mints. -/
+  program : Option Digest32
+  /-- The most of it there may be at a time. -/
   maxSupply : Option U256
-  policyPredicateRef : Option Digest32
   metadataDigest : Digest32
   deriving DecidableEq
 
@@ -68,8 +69,8 @@ def ResourceDescriptor.encode (d : ResourceDescriptor) := fields [
   ("kind", .text (if d.fungible then "fungible" else "non-fungible")),
   ("originLogId", .bytes d.originLogId), ("originDomainId", .text d.originDomainId),
   ("issuerPrincipalId", .bytes d.issuerPrincipalId), ("salt", .bytes d.salt), ("displayDecimals", .uint d.displayDecimals),
-  ("supplyPolicy", .text d.supplyPolicy.name), ("maxSupply", nullable (fun n : U256 => amountBytes n.val) d.maxSupply),
-  ("policyPredicateRef", nullable casRef d.policyPredicateRef), ("metadataDigest", .bytes d.metadataDigest)]
+  ("mintedBy", .text d.mintedBy.name), ("program", nullable .bytes d.program), ("maxSupply", nullable (fun n : U256 => amountBytes n.val) d.maxSupply),
+  ("metadataDigest", .bytes d.metadataDigest)]
 
 /-- An asset is called by all that is said of it (Spec 14 §3), so that no other definition can take its place. -/
 def ResourceDescriptor.resourceId (d : ResourceDescriptor) : ResourceId :=
@@ -86,36 +87,34 @@ def SupplyRecord.encode (s : SupplyRecord) := fields [
   ("totalMinted", amountBytes s.totalMinted),
   ("totalBurned", amountBytes s.totalBurned), ("circulating", amountBytes s.circulating)]
 
-inductive OwnershipGuard where
-  | immutable
-  | ownedByPrincipal (principalId : PrincipalId)
-  | ownedByPredicate (predicateRef paramsDigest : Digest32) (checkOnInit : Bool)
-  | sharedByPredicate (domainId : String) (predicateRef paramsDigest : Digest32)
+/-- Who has an object. Nobody: it stays as it is for good. A program: it is asked when the object is made, when it is
+    consumed, and about what leaves its accounts. -/
+inductive Ownership where
+  | nobody
+  | person (principalId : PrincipalId)
+  | program (programId : Digest32)
   deriving DecidableEq
 
-def OwnershipGuard.encode : OwnershipGuard → CborVal
-  | .immutable => fields [("kind", .text "immutable")]
-  | .ownedByPrincipal p => fields [("kind", .text "ownedByPrincipal"), ("principalId", .bytes p)]
-  | .ownedByPredicate r d check => fields [("kind", .text "ownedByPredicate"), ("predicateRef", casRef r),
-      ("paramsDigest", .bytes d), ("checkOnInit", .bool check)]
-  | .sharedByPredicate dom r d => fields [("kind", .text "sharedByPredicate"), ("domainId", .text dom),
-      ("predicateRef", casRef r), ("paramsDigest", .bytes d)]
+def Ownership.encode : Ownership → CborVal
+  | .nobody => fields [("kind", .text "nobody")]
+  | .person p => fields [("kind", .text "person"), ("principalId", .bytes p)]
+  | .program r => fields [("kind", .text "program"), ("programId", .bytes r)]
 
-/-- The predicate that guards an object, if one does. -/
-def OwnershipGuard.program : OwnershipGuard → Option Digest32
-  | .ownedByPredicate r _ _ | .sharedByPredicate _ r _ => some r
+/-- The program that guards an object, if one does. -/
+def Ownership.program? : Ownership → Option Digest32
+  | .program r => some r
   | _ => none
 
 /-- The person who has it, if one does. -/
-def OwnershipGuard.person : OwnershipGuard → Option PrincipalId
-  | .ownedByPrincipal p => some p
+def Ownership.person? : Ownership → Option PrincipalId
+  | .person p => some p
   | _ => none
 
 /-- With whom an object lies that is owned like this: with its owner, with itself if a program guards it, or with nobody. -/
-def OwnershipGuard.holder (object : ObjectId) : OwnershipGuard → Option PrincipalId
-  | .immutable => none
-  | .ownedByPrincipal p => some p
-  | .ownedByPredicate .. | .sharedByPredicate .. => some (objectPrincipal object)
+def Ownership.holder (object : ObjectId) : Ownership → Option PrincipalId
+  | .nobody => none
+  | .person p => some p
+  | .program _ => some (objectPrincipal object)
 
 inductive CapabilitySpec where
   /-- Speak for these assets where some is made of them. Whoever has something may destroy it. -/
@@ -191,24 +190,26 @@ def GrantRecord.encode (g : GrantRecord) := fields [
 
 structure VersionedObject where
   ref : ObjectRef
-  domainId : String
-  ownership : OwnershipGuard
+  ownership : Ownership
   datum : ByteArray
   capability : Option Capability := none
-  originLogId : Digest32
-  originDomainId : String
-  createdTxId : Digest32
   deriving DecidableEq
 
 def VersionedObject.encode (o : VersionedObject) := fields [
-  ("objectId", .bytes o.ref.objectId), ("version", .uint o.ref.version), ("domainId", .text o.domainId),
+  ("objectId", .bytes o.ref.objectId), ("version", .uint o.ref.version),
   ("ownership", o.ownership.encode), ("datum", .bytes o.datum),
-  ("capability", nullable Capability.encode o.capability),
-  ("provenance", fields [("originLogId", .bytes o.originLogId), ("originDomainId", .text o.originDomainId),
-    ("createdTxId", .bytes o.createdTxId)])]
+  ("capability", nullable Capability.encode o.capability)]
 
 /-- The object and with whom it lies. -/
 def VersionedObject.held (o : VersionedObject) : HeldRef := { o.ref with holder := o.ownership.holder o.ref.objectId }
+
+/-- What a program is given to judge one thing by, and the most steps it may take. It stands beside that thing, and nowhere
+    without need. -/
+structure Redeemer where
+  value : ByteArray
+  fuelLimit : Nat
+  deriving DecidableEq
+def Redeemer.encode (r : Redeemer) := fields [("value", .bytes r.value), ("fuelLimit", .uint r.fuelLimit)]
 
 /-- What an output becomes: a new object, or the next version of a consumed one. -/
 inductive ProposedIdentity where
@@ -222,14 +223,19 @@ def ProposedIdentity.encode : ProposedIdentity → CborVal
 
 structure ProposedObject where
   identity : ProposedIdentity := .fresh
-  ownership : OwnershipGuard
+  ownership : Ownership
   datum : ByteArray
   capability : Option Capability := none
+  /-- For the program it is made under. -/
+  redeemer : Option Redeemer := none
+  /-- For the program of the object that grants the capability. -/
+  grant : Option Redeemer := none
   deriving DecidableEq
 
 def ProposedObject.encode (o : ProposedObject) := fields [
   ("identity", o.identity.encode), ("ownership", o.ownership.encode),
-  ("datum", .bytes o.datum), ("capability", nullable Capability.encode o.capability)]
+  ("datum", .bytes o.datum), ("capability", nullable Capability.encode o.capability),
+  ("redeemer", nullable Redeemer.encode o.redeemer), ("grant", nullable Redeemer.encode o.grant)]
 
 /-- What a predicate is run to judge. -/
 inductive PredicateTarget where
@@ -287,32 +293,13 @@ def CapabilityUse.encode (u : CapabilityUse) := fields [("capRef", u.capRef.enco
 structure Revocation where
   id : ObjectId
   giver : PrincipalId
+  redeemer : Option Redeemer := none
   deriving DecidableEq
-def Revocation.encode (r : Revocation) := fields [("id", .bytes r.id), ("giver", .bytes r.giver)]
+def Revocation.encode (r : Revocation) := fields [("id", .bytes r.id), ("giver", .bytes r.giver),
+  ("redeemer", nullable Redeemer.encode r.redeemer)]
 
 /-- What names an account: a principal, and what lies there: an asset that is counted, or a unit of a collection. -/
 abbrev AccountKey := PrincipalId × ResourceId
-
-structure TargetedRedeemer where
-  target : PredicateTarget
-  redeemer : ByteArray
-  fuelLimit : Nat
-  deriving DecidableEq
-
-def TargetedRedeemer.encode (r : TargetedRedeemer) := fields [
-  ("target", r.target.encode), ("redeemer", .bytes r.redeemer), ("fuelLimit", .uint r.fuelLimit)]
-
-structure DeclaredBounds where
-  maxFuel : Nat
-  maxOutputs : Nat := 32
-  maxDatumBytes : Nat := 4096
-  validFromMs : Option Nat := none
-  validUntilMs : Option Nat := none
-  deriving DecidableEq
-
-def DeclaredBounds.encode (b : DeclaredBounds) := fields [
-  ("maxFuel", .uint b.maxFuel), ("maxOutputs", .uint b.maxOutputs), ("maxDatumBytes", .uint b.maxDatumBytes),
-  ("validFromMs", nullable .uint b.validFromMs), ("validUntilMs", nullable .uint b.validUntilMs)]
 
 /-- What is carried out at most once, whoever signs it and however often: an intention, and the account where its mark
     lies (Spec 14 §3). The first 4 bytes of `id` say until which minute it can be carried out at all. -/
@@ -396,9 +383,14 @@ structure RowTake where
   by_ : PrincipalId
   to_ : Goes
   laid : Option Laying
+  /-- For the program of the contract that says so. -/
+  redeemer : Option Redeemer := none
+  /-- For the program of the asset, where some of it is made or destroyed. -/
+  supply : Option Redeemer := none
   deriving DecidableEq
 def RowTake.encode (t : RowTake) : CborVal := fields [("row", .uint t.row), ("amount", amountBytes t.amount.val), ("by", .bytes t.by_),
-  ("to", t.to_.encode), ("laid", nullable Laying.encode t.laid)]
+  ("to", t.to_.encode), ("laid", nullable Laying.encode t.laid),
+  ("redeemer", nullable Redeemer.encode t.redeemer), ("supply", nullable Redeemer.encode t.supply)]
 /-- What somebody has to get from others in all, beside what their rows say. -/
 structure RowWant where
   to_ : PrincipalId
@@ -412,10 +404,19 @@ def RowWant.encode (w : RowWant) : CborVal := fields [("to", .bytes w.to_), ("of
 def encodeRow (r : Rows.Row) : CborVal := fields [("owner", .bytes (principalOf r.owner)), ("resourceId", .bytes (resourceOf r.what)),
   ("amount", amountBytes r.n), ("laid", (Laying.mk r.toCond r.form).encode)]
 
+/-- An object that is used up. -/
+structure Input extends HeldRef where
+  redeemer : Option Redeemer := none
+  deriving DecidableEq
+def Input.encode (x : Input) : CborVal := fields [("object", x.toHeldRef.encode), ("redeemer", nullable Redeemer.encode x.redeemer)]
+
 structure IntentBody where
   logId : Digest32
   domainId : String
   authorityCutMs : Nat
+  /-- Nothing in it counts before the one or after the other. -/
+  validFromMs : Option Nat := none
+  validUntilMs : Option Nat := none
   once : Once
   requiredSigners : List PrincipalId
   /-- The rows that `takes` take from, each once. In the bytes they are called `rows`. -/
@@ -426,7 +427,7 @@ structure IntentBody where
   /-- The programs whose word is needed for what is there already. Which these are does not follow from the rest, so
       whoever writes the transaction looks it up. Sorted. -/
   guards : List Digest32 := []
-  consumedInputs : List HeldRef
+  consumedInputs : List Input
   readOnlyRefs : List ReadOnlyRef := []
   capabilityUses : List CapabilityUse := []
   /-- Capabilities revoked, by object id, before anything is used. -/
@@ -435,19 +436,16 @@ structure IntentBody where
   programs : List ByteArray := []
   definitions : List ResourceDescriptor := []
   proposedOutputs : List ProposedObject
-  redeemersByTarget : List TargetedRedeemer := []
-  declaredBounds : DeclaredBounds
   deriving DecidableEq
 
 def encodeIntentBody (b : IntentBody) := fields [
   ("logId", .bytes b.logId), ("domainId", .text b.domainId), ("authorityCutMs", .uint b.authorityCutMs),
+  ("validFromMs", nullable .uint b.validFromMs), ("validUntilMs", nullable .uint b.validUntilMs),
   ("rows", .array (b.sources.map (·.encode))), ("takes", .array (b.takes.map (·.encode))), ("wants", .array (b.wants.map (·.encode))),
   ("once", b.once.encode), ("requiredSigners", byteStrings b.requiredSigners), ("guards", byteStrings b.guards), ("consumedInputs", .array (b.consumedInputs.map (·.encode))),
   ("readOnlyRefs", .array (b.readOnlyRefs.map (·.encode))), ("capabilityUses", .array (b.capabilityUses.map (·.encode))),
   ("revocations", .array (b.revocations.map (·.encode))), ("programs", byteStrings b.programs), ("definitions", .array (b.definitions.map (·.encode))),
-  ("proposedOutputs", .array (b.proposedOutputs.map (·.encode))),
-  ("redeemersByTarget", .array (b.redeemersByTarget.map (·.encode))),
-  ("declaredBounds", b.declaredBounds.encode)]
+  ("proposedOutputs", .array (b.proposedOutputs.map (·.encode)))]
 
 structure TransitionIntent where
   body : IntentBody
@@ -552,9 +550,6 @@ def canonical (v : CborVal) : Result ByteArray := do
   match decodeLedgerCbor b with
   | .ok _ => return b
   | .error _ => throw invalid
-def cas : CborVal → Result Digest32
-  | .array [.text "cas", d] => digest d
-  | _ => .error invalid
 def kind (v : CborVal) : Result String :=
   match v.field? "kind" with
   | some k => text k
@@ -564,9 +559,16 @@ def objectRef (v : CborVal) : Result ObjectRef := do
   let [i, n] ← record ["objectId", "version"] v | throw invalid
   return ⟨← digest i, ← u64 n⟩
 
+def redeemer (v : CborVal) : Result Redeemer := do
+  let [r, f] ← record ["value", "fuelLimit"] v | throw invalid
+  return ⟨← canonical r, ← u64 f⟩
+
 def heldRef (v : CborVal) : Result HeldRef := do
   let [i, n, h] ← record ["objectId", "version", "holder"] v | throw invalid
   return ⟨⟨← digest i, ← u64 n⟩, ← opt digest h⟩
+def input (v : CborVal) : Result Input := do
+  let [o, r] ← record ["object", "redeemer"] v | throw invalid
+  return { toHeldRef := ← heldRef o, redeemer := ← opt redeemer r }
 def capRef (v : CborVal) : Result CapRef := do
   let [i, n, g] ← record ["objectId", "version", "giver"] v | throw invalid
   return ⟨⟨← digest i, ← u64 n⟩, ← digest g⟩
@@ -574,23 +576,20 @@ def once (v : CborVal) : Result Once := do
   let [a, i] ← record ["at", "id"] v | throw invalid
   return ⟨← digest a, ← digest i⟩
 def revocation (v : CborVal) : Result Revocation := do
-  let [i, g] ← record ["id", "giver"] v | throw invalid
-  return ⟨← digest i, ← digest g⟩
+  let [i, g, r] ← record ["id", "giver", "redeemer"] v | throw invalid
+  return ⟨← digest i, ← digest g, ← opt redeemer r⟩
 
-def ownership (v : CborVal) : Result OwnershipGuard := do
+def ownership (v : CborVal) : Result Ownership := do
   match ← kind v with
-  | "immutable" =>
+  | "nobody" =>
     let _ ← record ["kind"] v
-    return .immutable
-  | "ownedByPrincipal" =>
+    return .nobody
+  | "person" =>
     let [_, p] ← record ["kind", "principalId"] v | throw invalid
-    return .ownedByPrincipal (← digest p)
-  | "ownedByPredicate" =>
-    let [_, r, d, c] ← record ["kind", "predicateRef", "paramsDigest", "checkOnInit"] v | throw invalid
-    return .ownedByPredicate (← cas r) (← digest d) (← flag c)
-  | "sharedByPredicate" =>
-    let [_, dom, r, d] ← record ["kind", "domainId", "predicateRef", "paramsDigest"] v | throw invalid
-    return .sharedByPredicate (← domainId dom) (← cas r) (← digest d)
+    return .person (← digest p)
+  | "program" =>
+    let [_, r] ← record ["kind", "programId"] v | throw invalid
+    return .program (← digest r)
   | _ => throw invalid
 
 def spec (v : CborVal) : Result CapabilitySpec := do
@@ -620,13 +619,8 @@ def capability (v : CborVal) : Result Capability := do
     lineage := ← list digest lin }
 
 def versionedObject (v : CborVal) : Result VersionedObject := do
-  let [i, n, dom, own, dat, c, p] ← record
-    ["objectId", "version", "domainId", "ownership", "datum", "capability", "provenance"] v | throw invalid
-  let [l, d, t] ← record ["originLogId", "originDomainId", "createdTxId"] p | throw invalid
-  return {
-    ref := ⟨← digest i, ← u64 n⟩, domainId := ← domainId dom, ownership := ← ownership own,
-    datum := ← canonical dat, capability := ← opt capability c, originLogId := ← digest l, originDomainId := ← domainId d,
-    createdTxId := ← digest t }
+  let [i, n, own, dat, c] ← record ["objectId", "version", "ownership", "datum", "capability"] v | throw invalid
+  return { ref := ⟨← digest i, ← u64 n⟩, ownership := ← ownership own, datum := ← canonical dat, capability := ← opt capability c }
 
 def identity (v : CborVal) : Result ProposedIdentity := do
   match ← kind v with
@@ -639,8 +633,10 @@ def identity (v : CborVal) : Result ProposedIdentity := do
   | _ => throw invalid
 
 def proposedObject (v : CborVal) : Result ProposedObject := do
-  let [i, own, dat, c] ← record ["identity", "ownership", "datum", "capability"] v | throw invalid
-  return { identity := ← identity i, ownership := ← ownership own, datum := ← canonical dat, capability := ← opt capability c }
+  let [i, own, dat, c, r, g] ← record ["identity", "ownership", "datum", "capability", "redeemer", "grant"] v | throw invalid
+  return {
+    identity := ← identity i, ownership := ← ownership own, datum := ← canonical dat, capability := ← opt capability c,
+    redeemer := ← opt redeemer r, grant := ← opt redeemer g }
 
 def target (v : CborVal) : Result PredicateTarget := do
   let [k, i] ← record ["kind", "index"] v | throw invalid
@@ -681,30 +677,21 @@ def capabilityUse (v : CborVal) : Result CapabilityUse := do
 
 def descriptor (v : CborVal) : Result ResourceDescriptor := do
   let [k, l, dom, iss, salt, dec, pol, mx, pred, about] ← record ["kind", "originLogId", "originDomainId",
-    "issuerPrincipalId", "salt", "displayDecimals", "supplyPolicy", "maxSupply", "policyPredicateRef", "metadataDigest"] v
+    "issuerPrincipalId", "salt", "displayDecimals", "mintedBy", "maxSupply", "program", "metadataDigest"] v
     | throw invalid
   let fungible ← match ← text k with
     | "fungible" => pure true
     | "non-fungible" => pure false
     | _ => throw invalid
-  let supplyPolicy ← match ← text pol with
-    | "fixed" => pure SupplyPolicy.fixed
-    | "capability-controlled" => pure .capabilityControlled
-    | "capped" => pure .capped
-    | "predicate-controlled" => pure .predicateControlled
+  let mintedBy ← match ← text pol with
+    | "nobody" => pure MintedBy.nobody
+    | "issuer" => pure .issuer
+    | "program" => pure .program
     | _ => throw invalid
   return {
     fungible, originLogId := ← digest l, originDomainId := ← domainId dom,
-    issuerPrincipalId := ← digest iss, salt := ← digest salt, displayDecimals := ← u32 dec, supplyPolicy,
-    maxSupply := ← opt amount mx, policyPredicateRef := ← opt cas pred, metadataDigest := ← digest about }
-
-def redeemer (v : CborVal) : Result TargetedRedeemer := do
-  let [t, r, f] ← record ["target", "redeemer", "fuelLimit"] v | throw invalid
-  return ⟨← target t, ← canonical r, ← u64 f⟩
-
-def bounds (v : CborVal) : Result DeclaredBounds := do
-  let [f, o, d, a, z] ← record ["maxFuel", "maxOutputs", "maxDatumBytes", "validFromMs", "validUntilMs"] v | throw invalid
-  return ⟨← u64 f, ← upTo 65535 o, ← u32 d, ← opt u64 a, ← opt u64 z⟩
+    issuerPrincipalId := ← digest iss, salt := ← digest salt, displayDecimals := ← u32 dec, mintedBy,
+    maxSupply := ← opt amount mx, program := ← opt digest pred, metadataDigest := ← digest about }
 
 def named (v : CborVal) : Result Rows.Place := do
   match ← kind v with
@@ -755,22 +742,21 @@ def goes (v : CborVal) : Result Goes := do
   | "supply" => return .supply (← supplyOf v)
   | _ => throw invalid
 def rowTake (v : CborVal) : Result RowTake := do
-  let [r, n, b, t, l] ← record ["row", "amount", "by", "to", "laid"] v | throw invalid
-  return ⟨← u32 r, ← amount n, ← digest b, ← goes t, ← opt laying l⟩
+  let [r, n, b, t, l, own, asset] ← record ["row", "amount", "by", "to", "laid", "redeemer", "supply"] v | throw invalid
+  return ⟨← u32 r, ← amount n, ← digest b, ← goes t, ← opt laying l, ← opt redeemer own, ← opt redeemer asset⟩
 def rowWant (v : CborVal) : Result RowWant := do
   let [t, o, n, f] ← record ["to", "of", "amount", "form"] v | throw invalid
   return ⟨← digest t, ← digest o, ← amount n, ← opt terms f⟩
 
 def intentBody (v : CborVal) : Result IntentBody := do
-  let [rs, ts, ws, l, dom, cut, o, sig, gs, ins, refs, uses, revs, progs, defs, outs, reds, bnd] ← record ["rows", "takes", "wants", "logId", "domainId",
+  let [rs, ts, ws, l, dom, cut, o, sig, gs, ins, refs, uses, revs, progs, defs, outs, a, z] ← record ["rows", "takes", "wants", "logId", "domainId",
     "authorityCutMs", "once", "requiredSigners", "guards", "consumedInputs", "readOnlyRefs", "capabilityUses", "revocations", "programs", "definitions",
-    "proposedOutputs", "redeemersByTarget", "declaredBounds"] v | throw invalid
+    "proposedOutputs", "validFromMs", "validUntilMs"] v | throw invalid
   return {
     sources := ← list rowSource rs, takes := ← list rowTake ts, wants := ← list rowWant ws,
-    logId := ← digest l, domainId := ← domainId dom, authorityCutMs := ← u64 cut, once := ← once o, requiredSigners := ← list digest sig,
-    guards := ← list digest gs, consumedInputs := ← list heldRef ins, readOnlyRefs := ← list readOnlyRef refs, capabilityUses := ← list capabilityUse uses,
-    revocations := ← list revocation revs, programs := ← list canonical progs, definitions := ← list descriptor defs, proposedOutputs := ← list proposedObject outs,
-    redeemersByTarget := ← list redeemer reds, declaredBounds := ← bounds bnd }
+    logId := ← digest l, domainId := ← domainId dom, authorityCutMs := ← u64 cut, validFromMs := ← opt u64 a, validUntilMs := ← opt u64 z, once := ← once o, requiredSigners := ← list digest sig,
+    guards := ← list digest gs, consumedInputs := ← list input ins, readOnlyRefs := ← list readOnlyRef refs, capabilityUses := ← list capabilityUse uses,
+    revocations := ← list revocation revs, programs := ← list canonical progs, definitions := ← list descriptor defs, proposedOutputs := ← list proposedObject outs }
 
 def signature (v : CborVal) : Result ByteArray := do
   let b ← bytes v

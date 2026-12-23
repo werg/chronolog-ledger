@@ -64,8 +64,8 @@ impl Uses {
         };
         let account = |id: &Id| Topic::Account(*id);
         note(account(&b.once.at), How::Write);
-        for r in &b.inputs {
-            note(r.topic(), How::Write);
+        for x in &b.inputs {
+            note(x.object.topic(), How::Write);
         }
         for r in &b.refs {
             match r {
@@ -109,7 +109,7 @@ impl Uses {
         for id in brought {
             note(Topic::Program(*id), How::Add);
         }
-        let named = b.definitions.iter().filter_map(|d| d.policy).map(|p| p.0).chain(b.outputs.iter().filter_map(|o| o.ownership.program().copied()));
+        let named = b.definitions.iter().filter_map(|d| d.program).chain(b.outputs.iter().filter_map(|o| o.ownership.program().copied()));
         for id in named.chain(b.guards.iter().copied()).filter(|id| !brought.contains(id)) {
             note(Topic::Program(id), How::Read);
         }
@@ -121,7 +121,7 @@ impl Uses {
         for (j, o) in b.outputs.iter().enumerate() {
             let Ok(r) = ref_of_output(b, tx, j) else { continue };
             let to = o.ownership.holder(&r.object_id).map_or(Topic::Object(r.object_id), Topic::Account);
-            let stays = matches!(o.identity, Identity::Successor { input } if b.inputs.get(input as usize).is_some_and(|r| r.topic() == to));
+            let stays = matches!(o.identity, Identity::Successor { input } if b.inputs.get(input as usize).is_some_and(|x| x.object.topic() == to));
             if !stays {
                 note(to, How::Add);
             }

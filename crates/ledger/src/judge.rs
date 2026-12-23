@@ -165,8 +165,8 @@ impl<H: Host> Judge<'_, H> {
                     return Ok(false);
                 }
                 let t: Transaction = decode(transaction).or_refuse("codec:invalid_cbor")?;
-                let bounds = &t.intent.body.bounds;
-                transaction_hash(transaction) == *input && bounds.valid_from_ms.is_none() && bounds.valid_until_ms.is_none()
+                let b = &t.intent.body;
+                transaction_hash(transaction) == *input && b.valid_from_ms.is_none() && b.valid_until_ms.is_none()
             }
             (Finding::Data(claim), Evidence::Data { steps }) => {
                 let leaves: Vec<StepLeaf> =

@@ -2,11 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 import { committeeConfigHash, committeeOf, equalBytes, sha256, toHex, utf8, type ImportedRow, type LedgerImport, type ObjectRef, type VersionedObject } from '@chronolog-ledger/core'
 import { type LedgerState } from '@chronolog-ledger/ledger-program/world'
 import {
-  accountOf, asset, beginVault, Bridge, defineAsset, emptied, followHandover, goesTo, openVault, payExit, peerObject, predicate, readHandover, readMessage, readVault, reject, returnDeposit, rules, showState, signHandover,
-  startClosing, takeClaim, tx, vault as guard, type IntentPlan, type NewOutput, type Signer,
+  accept, accountOf, asset, beginVault, Bridge, defineAsset, emptied, followHandover, goesTo, openVault, payExit, peerObject, predicate, readHandover, readMessage, readVault, reject, returnDeposit, rules, showState, signHandover,
+  startClosing, takeClaim, tx, vault as guard, type IntentPlan, type Signer,
 } from './index.js'
 import { Bytes32Ty, recordTy, UnitTy } from '@chronolog-ledger/crl-ref'
-import { judgedBy, UNIT, wire } from './codec.js'
+import { under, UNIT, wire } from './codec.js'
 import { drawnBytes, merged, MS, SEED, several, trying } from './meeting.js'
 import { TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
@@ -15,13 +15,13 @@ const [members, others] = [[1, 2, 3, 4], [5, 6, 7, 8]].map(g => g.map(n => testS
 const L2 = { logId: sha256(utf8('other-log')), domainId: 'market', issuer: c, name: 'usd from home' }, WAIT = 3_600_000n
 /** Something that anybody can end, and which pays all it has to one account when it does. */
 const debt = predicate(recordTy({ asset: Bytes32Ty, to: Bytes32Ty }), UnitTy, d => tx.target.cases({ Take: i => tx.takes.at(i).match(reject(1), t => rules([goesTo(t, d.get('to')), 2])),
-  Input: i => rules([emptied(i, d.get('asset')), 3]) }, reject(1)))
+  Input: i => rules([emptied(i, d.get('asset')), 3]), Output: () => accept }, reject(1)))
 const hex = (o: ObjectRef) => toHex(o.objectId), attempt = <T>(f: () => T): T[] => { try { return [f()] } catch { return [] } }
 
 describe('whatever meets in one transition', () => {
   it('leaves a signed vault as it should be', async () => {
     vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation(drawnBytes)
-    const everyone = [alice, bob, carol, mallory, ...members, ...others], usd = asset(TEST_LEDGER, a, { name: 'usd' }), $ = (amount: bigint) => ({ resourceId: usd.resourceId, amount })
+    const everyone = [alice, bob, carol, mallory, ...members, ...others], usd = asset(TEST_LEDGER, a, { name: 'usd' })
     const home = new TestLedger(everyone, { programs: [guard, debt.program] }), run = trying(home)
     home.apply(defineAsset(usd, [a, m].map(to => ({ to, amount: 1000n }))))
     const open = () => home.apply(openVault({ resourceId: usd.resourceId, away: L2, trust, limit: 500n, waitMs: WAIT }, c))[0]!, opened = [open(), open()], peer = peerObject(L2, 0, { home: TEST_LEDGER, trust })
@@ -36,7 +36,7 @@ describe('whatever meets in one transition', () => {
     const [more] = home.apply(bridges[1].deposit(second, { from: a, to: b, amount: 7n })) as [VersionedObject]
     away.apply(bridges[1].receive(peer, await home.export(more, committee, members), b))
     const [exit] = away.apply(bridge.exit({ from: b, to: a, amount: 20n })) as [VersionedObject]
-    const debts = [first, second].map(v => home.apply({ signers: [a], takes: [{ from: { owner: a, resourceId: usd.resourceId }, amount: 30n, to: { output: 0 } }], outputs: [{ ownership: { ...judgedBy(debt.ref), checkOnInit: false } as NewOutput['ownership'], datum: wire({ asset: usd.resourceId, to: accountOf(v) }) }] })[0]!)
+    const debts = [first, second].map(v => home.apply({ signers: [a], takes: [{ from: { owner: a, resourceId: usd.resourceId }, amount: 30n, to: { output: 0 } }], outputs: [{ ...under(debt.ref, wire({ asset: usd.resourceId, to: accountOf(v) })) }] })[0]!)
     const settled = (o: VersionedObject, v: VersionedObject): IntentPlan => ({ signers: [m], inputs: [{ object: o, redeemer: UNIT }], takes: [{ from: { owner: accountOf(o), resourceId: usd.resourceId }, amount: 30n, to: accountOf(v), redeemer: UNIT }] })
     const rows = { exit, bobs: { kind: 'account', principalId: b, resourceId: claim, balance: 80n }, others: { kind: 'account', principalId: b, resourceId: bridges[1].claim.resourceId, balance: 7n }, unminted: bridge.unminted(late) } as const
     type Shown = Record<keyof typeof rows, LedgerImport>

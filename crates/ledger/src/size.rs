@@ -154,7 +154,7 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<us
     sum.row(account(&b.once.at), table, &b.once.id)?;
     let objects = || {
         let refs = b.refs.iter().filter_map(|r| if let ReadOnlyRef::Object { object } = r { Some(object) } else { None });
-        b.inputs.iter().map(|r| (r, true)).chain(refs.map(|r| (r, false)))
+        b.inputs.iter().map(|x| (&x.object, true)).chain(refs.map(|r| (r, false)))
     };
     for (r, input) in objects() {
         sum.row(r.topic(), Table::Objects, &r.object_id)?;
@@ -266,10 +266,10 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<us
     // The programs that decide over what is minted, burned, defined or put under a guard
     for Supply { resource_id, .. } in supplies(b) {
         let own = b.definitions.iter().find(|own| own.id() == resource_id);
-        let policy = own.map_or_else(|| Ok(state.definition(&resource_id)?.and_then(|d| d.policy)), |d| Ok(d.policy))?;
-        programs.extend(policy.map(|p| p.0));
+        let policy = own.map_or_else(|| Ok(state.definition(&resource_id)?.and_then(|d| d.program)), |d| Ok(d.program))?;
+        programs.extend(policy);
     }
-    programs.extend(b.definitions.iter().filter_map(|d| d.policy).map(|p| p.0));
+    programs.extend(b.definitions.iter().filter_map(|d| d.program));
     programs.extend(b.outputs.iter().filter_map(|o| o.ownership.program()).copied());
     for program in programs {
         let topic = Topic::Program(program);
@@ -283,7 +283,7 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<us
 fn actor(target: &Target, b: &IntentBody) -> Option<(Topic, Id)> {
     let i = target.index as usize;
     match target.kind {
-        TargetKind::Input => b.inputs.get(i).map(|r| (r.topic(), r.object_id)),
+        TargetKind::Input => b.inputs.get(i).map(|x| (x.object.topic(), x.object.object_id)),
         TargetKind::Supply => {
             let t = b.takes.get(i)?;
             let of = b.rows.get(t.row as usize).and_then(Source::supply).or(t.to.supply())?;

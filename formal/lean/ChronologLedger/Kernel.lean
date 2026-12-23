@@ -163,27 +163,25 @@ def resolveDatum (refs : List ObjectRef) : Nat → CborVal → Result CborVal
           return (← resolveDatum refs d p.1, ← resolveDatum refs d p.2)) kvs).map .map
     | other => .ok other
 
-def materializeOne (b : IntentBody) (id : Digest32) (refs : List ObjectRef) (p : ObjectRef × ProposedObject) :
+def materializeOne (refs : List ObjectRef) (p : ObjectRef × ProposedObject) :
     Result VersionedObject := do
   let datum ← recode "intent:malformed_inputs" (do
     encodeLedgerCbor (← resolveDatum refs 34 (← decodeLedgerCbor p.2.datum)))
   .ok {
-    ref := p.1, domainId := b.domainId, ownership := p.2.ownership, datum,
-    capability := p.2.capability, originLogId := b.logId, originDomainId := b.domainId, createdTxId := id }
+    ref := p.1, ownership := p.2.ownership, datum, capability := p.2.capability }
 
 /-- The outputs as objects. -/
 def materialize (b : IntentBody) (id : Digest32) : Result (List VersionedObject) := do
   let refs ← collect (outputRef b id) b.proposedOutputs.zipIdx
-  collect (materializeOne b id refs) (refs.zip b.proposedOutputs)
+  collect (materializeOne refs) (refs.zip b.proposedOutputs)
 
 def withinBounds (c : BatchContext) (b : IntentBody) : Prop :=
   b.consumedInputs.length ≤ maxInputs ∧ b.readOnlyRefs.length ≤ maxRefs ∧
-  b.proposedOutputs.length ≤ min maxOutputs b.declaredBounds.maxOutputs ∧ b.requiredSigners.length ≤ maxSigners ∧
+  b.proposedOutputs.length ≤ maxOutputs ∧ b.requiredSigners.length ≤ maxSigners ∧
   b.namedImports.length ≤ maxImports ∧ b.statementDigests.length ≤ maxStatements ∧ b.capabilityUses.length ≤ maxUses ∧ b.revocations.length ≤ maxRevocations ∧
   b.definitions.length ≤ maxDefinitions ∧ b.programs.length ≤ maxPrograms ∧ b.guards.length ≤ maxGuards ∧
   b.sources.length ≤ maxRows ∧ b.takes.length ≤ maxTakes ∧ b.wants.length ≤ maxWants ∧
-  (∀ o ∈ b.proposedOutputs, o.datum.size ≤ min b.declaredBounds.maxDatumBytes maxDatumBytes) ∧
-  b.steps ≤ b.declaredBounds.maxFuel ∧ b.declaredBounds.maxFuel ≤ c.remainingFuel ∧ c.count b + b.steps ≤ c.remainingFuel
+  (∀ o ∈ b.proposedOutputs, o.datum.size ≤ maxDatumBytes) ∧ c.count b + b.steps ≤ c.remainingFuel
 instance (c : BatchContext) (b : IntentBody) : Decidable (withinBounds c b) := by unfold withinBounds; infer_instance
 
 /-- Every list that is a set is strictly sorted or free of repetition. That a transition is never anyone's follows from
@@ -194,8 +192,7 @@ def wellFormed (tx : TransitionIntent) : Prop :=
   tx.body.statementDigests.Nodup ∧ (tx.body.namedImports.map Prod.fst).Nodup
 instance (tx : TransitionIntent) : Decidable (wellFormed tx) := by unfold wellFormed; infer_instance
 
-def checkOutputShape (b : IntentBody) (o : ProposedObject) : Result Unit := do
-  require (∀ dom ∈ (match o.ownership with | .sharedByPredicate d _ _ => some d | _ => none), dom = b.domainId) "intent:wrong_domain"
+def checkOutputShape (o : ProposedObject) : Result Unit :=
   match o.capability with
   | none => .ok ()
   | some c => checkCapabilityShape c
@@ -210,7 +207,7 @@ def checkOnce (b : IntentBody) (nowMs : Nat) : Result Unit :=
   match b.once.until_ with
   | none => .ok ()
   | some n => do
-    require (∃ t ∈ b.declaredBounds.validUntilMs, t ≤ n * 60000) "once:window"
+    require (∃ t ∈ b.validUntilMs, t ≤ n * 60000) "once:window"
     require (n ≤ nowMs / 60000 + oncePeriod) "once:too_far"
 
 /-- The half of the marks where this one lies, and its period, if the mark goes some time. -/
@@ -235,9 +232,9 @@ def LedgerState.mark (s : LedgerState) (o : Once) (tx : Digest32) : LedgerState 
 /-- The programs whose word a transition needs for what is there already, as far as the state tells: those that guard what
     it consumes, whatever version of it lies there, and those that decide over what it makes or destroys. -/
 def LedgerState.deciding (s : LedgerState) (b : IntentBody) : List Digest32 :=
-  b.consumedInputs.filterMap (fun r => (s.objects.find? fun o => o.ref.objectId = r.objectId ∧ o.held.topic = r.topic).bind (·.ownership.program)) ++
+  b.consumedInputs.filterMap (fun r => (s.objects.find? fun o => o.ref.objectId = r.objectId ∧ o.held.topic = r.topic).bind (·.ownership.program?)) ++
   b.supplies.filterMap fun x =>
-    ((b.definitions ++ s.definitions).find? (·.resourceId = x.resourceId)).bind (·.policyPredicateRef)
+    ((b.definitions ++ s.definitions).find? (·.resourceId = x.resourceId)).bind (·.program)
 
 structure Prepared where
   id : Digest32
@@ -251,15 +248,15 @@ def syntaxStage (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : R
   let _ ← decodeAs Read.intentBody bytes
   let id ← recode Read.invalid (txId b)
   require (b.logId = s.logId ∧ b.domainId = s.domainId) "intent:wrong_domain"
-  require ((∀ t ∈ b.declaredBounds.validFromMs, t ≤ c.effectiveTimeMs) ∧
-    ∀ t ∈ b.declaredBounds.validUntilMs, c.effectiveTimeMs ≤ t) "bounds:invalid_window"
+  require ((∀ t ∈ b.validFromMs, t ≤ c.effectiveTimeMs) ∧
+    ∀ t ∈ b.validUntilMs, c.effectiveTimeMs ≤ t) "bounds:invalid_window"
   checkOnce b c.effectiveTimeMs
   require (withinBounds c b) "bounds:exceeded"
   require (wellFormed tx) "intent:malformed_inputs"
   checkRowShapes b
-  each (checkOutputShape b) b.proposedOutputs
+  each checkOutputShape b.proposedOutputs
   let outputs ← materialize b id
-  require (∀ o ∈ outputs, o.datum.size ≤ min b.declaredBounds.maxDatumBytes maxDatumBytes) "bounds:exceeded"
+  require (∀ o ∈ outputs, o.datum.size ≤ maxDatumBytes) "bounds:exceeded"
   let uses := topicsOf b id c.looks
   -- Which program decides about what is there is all that its author has to say of their own
   require (∀ p ∈ s.deciding b, (uses.how (.program p)).isSome = true) "topic:not_named"
@@ -311,7 +308,8 @@ def readLive (s : LedgerState) (r : HeldRef) : Result VersionedObject :=
   | none => .error "object:not_found"
 
 /-- Read an object to consume it: one already consumed is refused as such. -/
-def readInput (s : LedgerState) (r : HeldRef) : Result VersionedObject := do
+def readInput (s : LedgerState) (x : Input) : Result VersionedObject := do
+  let r := x.toHeldRef
   require (¬s.isConsumed r) "object:already_consumed"
   readLive s r
 
@@ -341,10 +339,10 @@ def readReference (c : BatchContext) (s : LedgerState) (b : IntentBody) (a : Ref
     two: a vault can begin to close by the same state that then pays. An output cannot act on one: every new object would
     be someone new. -/
 def importActor (ts : List Go) (l : Loaded) (definition : ResourceId → Option ResourceDescriptor) : PredicateTarget → Option (Topic × Digest32)
-  | .input i => l.inputs[i]?.bind fun o => if o.ownership.program.isSome then some (o.held.topic, o.ref.objectId) else none
+  | .input i => l.inputs[i]?.bind fun o => if o.ownership.program?.isSome then some (o.held.topic, o.ref.objectId) else none
   | .output _ => none
   | .supply i => (ts[i]?.bind (·.supply)).bind fun x =>
-    ((definition x.resourceId).bind (·.policyPredicateRef)).map fun _ => (.supply x.resourceId, x.resourceId)
+    ((definition x.resourceId).bind (·.program)).map fun _ => (.supply x.resourceId, x.resourceId)
   | .take i => ts[i]?.bind fun t => (owningObject l t.by_).map fun _ => (.account t.by_, t.by_)
   | .grant _ | .revocation _ => none
 
@@ -360,7 +358,7 @@ def useImport (s : LedgerState) (ts : List Go) (l : Loaded) (definition : Resour
 /-- That nothing new has the id of something else needs no look: it is made from this transaction, and `once` lets that
     happen a single time. -/
 def checkNewOutput (o : VersionedObject) : Result Unit :=
-  require (o.ownership = .immutable → o.ref.version = 0) "object:invalid_version"
+  require (o.ownership = .nobody → o.ref.version = 0) "object:invalid_version"
 
 def publish (c : BatchContext) (raw : ByteArray) : Result (Digest32 × Program) := do
   require (c.openPrograms = true) "predicate:programs_closed"
@@ -384,11 +382,11 @@ def checkDefinition (s : LedgerState) (b : IntentBody) (k : Known) (p : Resource
   require (d.issuerPrincipalId ∈ b.requiredSigners) "resource:issuer_unsigned"
   require ((∀ x ∈ s.definitions, x.resourceId ≠ d.resourceId) ∧ ∀ x ∈ b.definitions.take p.2, x.resourceId ≠ d.resourceId)
     "resource:already_defined"
-  require (∀ r ∈ d.policyPredicateRef, (k.program r).isSome = true) "predicate:unknown_program"
+  require (∀ r ∈ d.program, (k.program r).isSome = true) "predicate:unknown_program"
 
 /-- An output guarded by a program the ledger lacks could never be spent. -/
 def checkOutputGuard (k : Known) (o : ProposedObject) : Result Unit :=
-  require (∀ r ∈ o.ownership.program, (k.program r).isSome = true) "predicate:unknown_program"
+  require (∀ r ∈ o.ownership.program?, (k.program r).isSome = true) "predicate:unknown_program"
 
 structure Authorized where
   loaded : Loaded
@@ -406,7 +404,7 @@ def readStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (outputs : L
   let inputs ← collect (readInput s) b.consumedInputs
   let refs ← steps (readReference c s b) {} b.readOnlyRefs
   require (refs.imports.length = c.imports.length) "import:mismatch"
-  require (∀ o ∈ inputs, o.ownership ≠ .immutable) "object:immutable_consumed"
+  require (∀ o ∈ inputs, o.ownership ≠ .nobody) "object:immutable_consumed"
   each checkNewOutput outputs
   let published ← collect (publish c) b.programs
   let k := knownTo s b published
@@ -436,34 +434,38 @@ def settleStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (a : Autho
 
 /-! ## Stage 5: predicates -/
 
-/-- Whether creating an output runs its predicate. -/
-def OwnershipGuard.onInit : OwnershipGuard → Option Digest32
-  | .ownedByPredicate r _ true | .sharedByPredicate _ r _ => some r
-  | _ => none
+/-- Something that a program is asked about, with what it is given for that. -/
+structure Asked where
+  target : PredicateTarget
+  program : Digest32
+  redeemer : Redeemer
 
-/-- The predicates that judge something other than a consumption: of outputs, of the takes that an object says, of those that
-    make or destroy some of an asset that has one, then of what else is done in the names of objects: grants and revocations. -/
-def otherPredicates (g : Grants) (b : IntentBody) (l : Loaded) (ts : List Go) (k : Known) : List (PredicateTarget × Digest32) :=
-  b.proposedOutputs.zipIdx.filterMap (fun (o, i) => o.ownership.onInit.map (PredicateTarget.output i, ·)) ++
-  (ts.zipIdx.filterMap (fun (t, i) =>
-    ((owningObject l t.by_).bind (·.ownership.program)).map (PredicateTarget.take i, ·)) ++
-  (ts.zipIdx.filterMap (fun (t, i) =>
-    (t.supply.bind fun x => (k.definition x.resourceId).bind (·.policyPredicateRef)).map (PredicateTarget.supply i, ·)) ++
-  (b.proposedOutputs.zipIdx.filterMap (fun (o, i) =>
-    ((grantingObject l o).bind (·.ownership.program)).map (PredicateTarget.grant i, ·)) ++
-  b.revocations.zipIdx.filterMap fun (r, i) =>
-    ((revokingObject g b.requiredSigners l r).bind (·.ownership.program)).map (PredicateTarget.revocation i, ·))))
-/-- The predicates a transition must satisfy, from state, outputs and takes alone: those of its inputs, then the others. -/
-def requiredPredicates (g : Grants) (b : IntentBody) (l : Loaded) (ts : List Go) (k : Known) : List (PredicateTarget × Digest32) :=
-  l.inputs.zipIdx.filterMap (fun (o, i) => o.ownership.program.map (PredicateTarget.input i, ·)) ++ otherPredicates g b l ts k
+/-- Everything a program could be asked about, with the program that is and the redeemer that stands beside it: what is
+    consumed, what is made, takes that an object says, those that make or destroy some of an asset, then what else is done in
+    the names of objects: grants and revocations. -/
+def askedPlaces (g : Grants) (b : IntentBody) (l : Loaded) (ts : List Go) (k : Known) : List (PredicateTarget × Option Digest32 × Option Redeemer) :=
+  let its (o : Option VersionedObject) := o.bind (·.ownership.program?)
+  (l.inputs.zip b.consumedInputs).zipIdx.map (fun ((o, x), i) => (.input i, o.ownership.program?, x.redeemer)) ++
+  b.proposedOutputs.zipIdx.map (fun (o, i) => (.output i, o.ownership.program?, o.redeemer)) ++
+  (ts.zip b.takes).zipIdx.map (fun ((t, x), i) => (.take i, its (owningObject l t.by_), x.redeemer)) ++
+  (ts.zip b.takes).zipIdx.map (fun ((t, x), i) => (.supply i, t.supply.bind fun of_ => (k.definition of_.resourceId).bind (·.program), x.supply)) ++
+  b.proposedOutputs.zipIdx.map (fun (o, i) => (.grant i, its (grantingObject l o), o.grant)) ++
+  b.revocations.zipIdx.map (fun (r, i) => (.revocation i, its (revokingObject g b.requiredSigners l r), r.redeemer))
 
-def checkRedeemers (required : List (PredicateTarget × Digest32)) (rs : List TargetedRedeemer) : Result Unit := do
-  require (required.length ≤ rs.length) "predicate:missing_redeemer"
-  require (rs.map (·.target) = required.map Prod.fst) "predicate:unexpected_redeemer"
+def ask : PredicateTarget × Option Digest32 × Option Redeemer → Result (Option Asked)
+  | (target, some program, some redeemer) => .ok (some ⟨target, program, redeemer⟩)
+  | (_, some _, none) => .error "predicate:missing_redeemer"
+  | (_, none, some _) => .error "predicate:unexpected_redeemer"
+  | (_, none, none) => .ok none
+
+/-- What a transition's programs are asked, from state, outputs and takes alone. A redeemer stands where one is needed and
+    nowhere else. -/
+def requiredPredicates (g : Grants) (b : IntentBody) (l : Loaded) (ts : List Go) (k : Known) : Result (List Asked) := do
+  return (← collect ask (askedPlaces g b l ts k)).filterMap id
 
 /-- Whether a contract that takes part is the one in whose name something is carried out. -/
-def answersFor (g : Grants) (b : IntentBody) (l : Loaded) (ts : List Go) : PredicateTarget × Digest32 → Bool := fun (target, _) =>
-  let object := match target with
+def answersFor (g : Grants) (b : IntentBody) (l : Loaded) (ts : List Go) (q : Asked) : Bool :=
+  let object := match q.target with
     | .input i => l.inputs[i]?
     | .output i => l.outputs[i]?
     | .supply _ => none
@@ -497,30 +499,30 @@ def effectOf (t : CheckedTx) (target : PredicateTarget) (predicate : Digest32) (
   | _ => []
 
 /-- One predicate: the fuel it is charged, and whether it accepts. -/
-def runPredicate (t : CheckedTx) (k : Known) (uses : Uses) (q : (PredicateTarget × Digest32) × TargetedRedeemer) : Nat × Result Unit :=
+def runPredicate (t : CheckedTx) (k : Known) (uses : Uses) (q : Asked) : Nat × Result Unit :=
   -- That of an object which is only read is asked for no sooner than here, for it may have nothing to say
-  if uses.how (.program q.1.2) = none then (0, .error "topic:not_named") else
-  match k.program q.1.2 with
+  if uses.how (.program q.program) = none then (0, .error "topic:not_named") else
+  match k.program q.program with
   | none => (0, .error "predicate:unknown_program")
-  | some p => match predicateContext t q.1.1 p q.1.2 q.2.redeemer, checkProgram p with
+  | some p => match predicateContext t q.target p q.program q.redeemer.value, checkProgram p with
     | .error e, _ => (0, .error e)
     | _, none => (0, .error "predicate:invalid_program")
     | .ok ctx, some e =>
       let run := (plan e).run ctx [ctx.redeemerVal, ctx.targetDatumVal]
-      if q.2.fuelLimit < run.steps then (q.2.fuelLimit, .error "predicate:fuel_exhausted")
+      if q.redeemer.fuelLimit < run.steps then (q.redeemer.fuelLimit, .error "predicate:fuel_exhausted")
       else match run.value with
         | .done .accept => (run.steps, .ok ())
         | .done (.reject code) => (run.steps, .error ("predicate:rejected(" ++ toString code ++ ")"))
         | _ => (run.steps, .error "predicate:type_error")
 
 /-- Run the required predicates in order. The first failure fixes the charged fuel. -/
-def runPredicates (t : CheckedTx) (k : Known) (uses : Uses) : List ((PredicateTarget × Digest32) × TargetedRedeemer) → Nat × Result (List (Topic × EffectIntent))
+def runPredicates (t : CheckedTx) (k : Known) (uses : Uses) : List Asked → Nat × Result (List (Topic × EffectIntent))
   | [] => (0, .ok [])
   | q :: rest => match runPredicate t k uses q with
     | (n, .error e) => (n, .error e)
     | (n, .ok ()) => match runPredicates t k uses rest with
       | (m, .error e) => (n + m, .error e)
-      | (m, .ok effects) => (n + m, .ok (effectOf t q.1.1 q.1.2 q.2.redeemer ++ effects))
+      | (m, .ok effects) => (n + m, .ok (effectOf t q.target q.program q.redeemer.value ++ effects))
 
 /-- The findings among the statements, by their payloads. -/
 def findingsOf (statements : List (Digest32 × StatementCore)) : List ByteArray :=
@@ -544,7 +546,7 @@ def commit (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) 
     objects := p.outputs ++ s.objects.filter fun o => o.ref.objectId ∉ b.consumedInputs.map (·.objectId)
     accounts := settleAccounts s.accounts b a.rows a.takes
     laid := settleRows s.laid b p.id x.after
-    consumed := b.consumedInputs.map (fun r => (r, ⟨p.id, c.factId, c.effectiveTimeMs, ((s.object? r.objectId).map objectHash).getD ByteArray.empty⟩)) ++ s.consumed
+    consumed := b.consumedInputs.map (fun r => (r.toHeldRef, ⟨p.id, c.factId, c.effectiveTimeMs, ((s.object? r.objectId).map objectHash).getD ByteArray.empty⟩)) ++ s.consumed
     definitions := b.definitions ++ s.definitions
     supply := x.supply ++ s.supply.filter fun r => r.resourceId ∉ x.supply.map (·.resourceId)
     units := (madeUnits a.takes).map (·, p.id) ++ s.units
@@ -591,13 +593,12 @@ def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Ou
         | .error e => .rejected e 4 count
         | .ok x =>
           let k := knownTo s b a.published
-          let required := requiredPredicates s.grants b a.loaded a.takes k
-          match checkRedeemers required b.redeemersByTarget with
+          match requiredPredicates s.grants b a.loaded a.takes k with
           | .error e => .rejected e 5 count
-          | .ok () =>
+          | .ok required =>
             -- Nobody can use up what somebody else may want to carry out
             if ¬(b.once.at_ ∈ b.requiredSigners ∨ required.any (answersFor s.grants b a.loaded a.takes) = true) then .rejected "once:not_by_its_account" 5 count else
-            match runPredicates (checkedView c s b p statements a) k p.uses (required.zip b.redeemersByTarget) with
+            match runPredicates (checkedView c s b p statements a) k p.uses required with
             | (n, .error e) => .rejected e 5 (count + n)
             | (n, .ok effects) => match checkFindings c s statements with
               | .error e => .rejected e 5 (count + n)

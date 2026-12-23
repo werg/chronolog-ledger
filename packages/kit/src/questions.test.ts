@@ -22,7 +22,7 @@ it('tells what a ledger holds, by the program every replica runs', () => {
     { kind: 'object', holder: alice.principalId, objectId: deed.objectId }, { kind: 'object', holder: bob.principalId, objectId: deed.objectId }, { kind: 'once', once },
     { kind: 'unit', unit, resourceId: art.resourceId }, { kind: 'unit', unit: nobody, resourceId: art.resourceId })).toEqual([50n, 0n, 1n, deed, null, { txId: txId(t.intent.body), known: true }, { mintTxId: txId(t.intent.body) }, null])
   expect(ask({ kind: 'resource', resourceId: usd.resourceId })[0]).toEqual({ definition: usd, supply: { totalMinted: 150n, totalBurned: 0n, circulating: 150n } })
-  expect(ask({ kind: 'program', bytes: true, program: ESCROW_REF[1] }, { kind: 'program', bytes: false, program: ESCROW_REF[1] }, { kind: 'program', bytes: true, program: nobody }, { kind: 'program', bytes: false, program: nobody }))
+  expect(ask({ kind: 'program', bytes: true, program: ESCROW_REF }, { kind: 'program', bytes: false, program: ESCROW_REF }, { kind: 'program', bytes: true, program: nobody }, { kind: 'program', bytes: false, program: nobody }))
     .toEqual([encodeProgram(escrow), true, null, false])
   expect(ask({ kind: 'limits' })[0]).toMatchObject({ maxFuel: l.ref.maxFuel, open: false, checkable: false, bounds: { inputs: 32n, partBytes: 1_048_576n } })
 
@@ -41,7 +41,7 @@ it('tells what a ledger holds, by the program every replica runs', () => {
 
   // An object that was used up, and what a contract wrote when it was settled
   const deal: EscrowAgreement = { buyer: alice.principalId, seller: bob.principalId, arbiter: carol.principalId, asset: cash(100n), deadlineMs: 2000n, documentDigest: sha256(utf8('contract')) }, agreement = signEscrowAgreement(l.ref, deal, alice, bob)
-  const [box] = l.apply({ ...lockEscrow(l.ref, deal, agreement), inputs: [{ object: deed }] }) as [VersionedObject]
+  const [box] = l.apply({ ...lockEscrow(deal, agreement), inputs: [{ object: deed }] }) as [VersionedObject]
   expect(ask({ kind: 'object', holder: heldRef(box).holder, objectId: box.objectId }, { kind: 'object', holder: alice.principalId, objectId: deed.objectId })).toEqual([box, null])
   expect(ask({ kind: 'consumed', objectRef: heldRef(deed) })[0]!.object).toEqual(sha256(encodeLedgerCbor(encodeVersionedObject(deed))))
   l.apply(settleEscrow(box, deal, 'Release', [alice.principalId]))

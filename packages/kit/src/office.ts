@@ -1,7 +1,7 @@
 import { expectTag, utf8 } from '@chronolog-ledger/core'
 import { bytesTy, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
-import { guardedBy, readTerms, wire, type Guarding } from './codec.js'
-import { and, count, id, inItsName, not, or, predicate, reject, rules, signedBy, tx, u64, type Term } from './dsl.js'
+import { readTerms, under, wire, type Guarding } from './codec.js'
+import { accept, and, count, id, inItsName, not, or, predicate, reject, rules, signedBy, tx, u64, type Term } from './dsl.js'
 import type { NewOutput } from './intent.js'
 import { ApprovalTy, TREASURY_APPROVAL } from './treasury.js'
 
@@ -31,7 +31,7 @@ export const { program: office, ref: OFFICE_REF } = predicate(OfficeDatumTy, Uni
     // Everyone counts once, so nobody may be named by two approvals
     [tx.statements.every(s => or(not(approval(s)), count(tx.statements, t => and(approval(t), signerOf(t).eq(signerOf(s)))).eq(u64(1n)))), 1322],
     [d.get('threshold').le(count(tx.statements, approved, count(tx.signers, holds))), 1323])
-  return tx.target.cases(inItsName(agreed), reject(1321))
+  return tx.target.cases({ ...inItsName(agreed), Output: () => accept }, reject(1321))
 })
 
 const officeDatum = (t: OfficeTerms) => wire({ role: utf8(t.role), threshold: t.threshold })
@@ -41,5 +41,5 @@ function checkOffice(t: OfficeTerms): OfficeTerms {
 }
 /** An output that holders of `role` can spend. It may hold a capability: then the office is its holder. */
 export const officeOf = (t: OfficeTerms, holds: Pick<NewOutput, 'capability'> = {}): NewOutput =>
-  ({ ...holds, ownership: guardedBy(OFFICE_REF), datum: officeDatum(checkOffice(t)) })
+  ({ ...holds, ...under(OFFICE_REF, officeDatum(checkOffice(t))) })
 export const readOffice = (object: Guarding): OfficeTerms | null => readTerms(object, OFFICE_REF, d => checkOffice({ role: new TextDecoder('utf-8', { fatal: true }).decode(expectTag(d.role, 'bytes').value), threshold: expectTag(d.threshold, 'uint').value }), officeDatum)

@@ -14,8 +14,7 @@ abbrev Definitions := ResourceId → Option ResourceDescriptor
 
 /-- The rules a definition meets wherever it comes from. -/
 def checkDescriptor (d : ResourceDescriptor) : Result Unit :=
-  require (d.maxSupply.isSome = decide (d.supplyPolicy = .capped) ∧ (d.fungible = true ∨ d.displayDecimals = 0) ∧
-    (d.policyPredicateRef = none → d.supplyPolicy ≠ .predicateControlled))
+  require ((d.fungible = true ∨ d.displayDecimals = 0) ∧ (d.program = none → d.mintedBy ≠ .program))
     "resource:invalid_descriptor"
 
 /-- What is read of the state. -/
@@ -42,7 +41,7 @@ def checkSupply (defs : Definitions) (x : SupplyOf) : Result ResourceDescriptor 
 /-- The row that a take makes something from: all that isn't there yet. Whether there may be as much, `settleSupply` says. -/
 def unmade (l : Ledgered) (b : IntentBody) (x : SupplyOf) : Result Rows.Row := do
   let d ← checkSupply l.definitions x
-  require (d.supplyPolicy = .fixed → ∃ d ∈ b.definitions, d.resourceId = x.resourceId) "supply:fixed"
+  require (d.mintedBy = .nobody → ∃ d ∈ b.definitions, d.resourceId = x.resourceId) "supply:fixed"
   let n := match x.unit with
     | some u => if (x.resourceId, u) ∈ l.units then 0 else 1
     | none => maxCirculating - 1 - (l.current x.resourceId).circulating

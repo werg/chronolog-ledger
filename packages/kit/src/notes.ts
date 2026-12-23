@@ -1,7 +1,7 @@
 import { encodeTransaction, FINDING, fixedBytes, transactionHash, type Transaction, type VersionedObject } from '@chronolog-ledger/core'
 import { Bytes32Ty, recordTy, U64Ty, UnitTy, variantTy } from '@chronolog-ledger/crl-ref'
-import { and, id, no, not, or, predicate, reject, rules, signedBy, tx, u256, u64, when, yes, type Term } from './dsl.js'
-import { id32, int, judgedBy, readJudged, UNIT, wire, type Guarding } from './codec.js'
+import { and, bare, guardedIn, id, isFresh, no, or, predicate, reject, rules, signedBy, tx, u256, u64, yes, type Term } from './dsl.js'
+import { id32, int, guardedBy, readJudged, UNIT, wire, type Guarding } from './codec.js'
 import type { Sum } from './accounts.js'
 import type { Held, IntentPlan, NewOutput } from './intent.js'
 
@@ -26,9 +26,6 @@ const SLACK = u64(NEAR_MS)
 export const near = (at: Term) => and(at.add(SLACK).has(t => tx.now.le(t)), tx.now.add(SLACK).has(t => at.le(t)))
 /** Whether `ms` have gone by since `at`. */
 export const passed = (at: Term, ms: Term) => at.add(ms).has(t => t.le(tx.now))
-export const guardedIn = (o: Term, guard: Term) => o.get('ownership').cases({ OwnedByPredicate: g => and(g.get('predicateRef').eq(guard), g.get('checkOnInit')) }, no)
-export const isFresh = (o: Term) => o.get('identity').cases({ Fresh: () => yes }, no)
-export const bare = (o: Term) => not(o.get('hasCapability'))
 
 const RequestTy = recordTy({ atMs: U64Ty, input: Bytes32Ty, vault: Bytes32Ty })
 const TicketTy = recordTy({ holder: Bytes32Ty, vault: Bytes32Ty })
@@ -43,12 +40,12 @@ const passedOn = (i: Term, k: Term) => rules([and(
 /** Guards requests and tickets. A request stays. */
 export const { program: notes, ref: NOTES_REF } = predicate(NotesDatumTy, UnitTy, d => tx.target.cases({
   Input: i => d.cases({ Ticket: k => passedOn(i, k) }, reject(1600)),
-  OutputInit: i => tx.outputs.at(i).match(reject(1600), o => rules([and(bare(o), d.cases({ Request: m => and(isFresh(o), near(m.get('atMs')), found('Carried', x => x.eq(m.get('input')))),
+  Output: i => tx.outputs.at(i).match(reject(1600), o => rules([and(bare(o), d.cases({ Request: m => and(isFresh(o), near(m.get('atMs')), found('Carried', x => x.eq(m.get('input')))),
     Ticket: () => or(isFresh(o), o.get('identity').cases({ Successor: j => tx.inputs.at(j).has(b => isTicket(b, () => yes)) }, no)) })), 1604])),
 }, reject(1600)))
-export const isRequest = (o: Term, test: (m: Term) => Term) => and(guardedIn(o, id(NOTES_REF[1])), o.get('datumBytes').decode(NotesDatumTy).has(d => d.cases({ Request: test }, no)))
+export const isRequest = (o: Term, test: (m: Term) => Term) => and(guardedIn(o, id(NOTES_REF)), o.get('datumBytes').decode(NotesDatumTy).has(d => d.cases({ Request: test }, no)))
 
-const guarded = judgedBy(NOTES_REF)
+const guarded = guardedBy(NOTES_REF)
 export type Note =
   | { readonly kind: 'request'; readonly vault: Uint8Array; readonly input: Uint8Array; readonly atMs: bigint }
   | { readonly kind: 'ticket'; readonly vault: Uint8Array; readonly holder: Uint8Array }

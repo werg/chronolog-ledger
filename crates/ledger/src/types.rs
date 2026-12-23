@@ -1,27 +1,11 @@
 //! Spec 03's types: objects, resources, capabilities, signed statements and the intent a transition's
 //! signers sign. The kernel knows no module; a module is a predicate over these types.
-use crate::cbor::{encode, head, write_text, Canonical, Cbor, Malformed, Read, Reader};
+use crate::cbor::{encode, Canonical, Cbor, Malformed, Read, Reader};
 use crate::ids::{fresh_object_id, object_principal, prefixed, Amount, DomainId, Id, Signature};
 use crate::rows::{Source, Take, Want};
 use crate::state::{Table, Topic};
 use crate::{choice, names, record};
 use alloc::{rc::Rc, vec::Vec};
-
-/// A program, by its content address.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProgramRef(pub Id);
-impl Cbor for ProgramRef {
-    fn read(r: &mut Reader) -> Read<Self> {
-        r.tuple(2)?;
-        r.key("cas")?;
-        Ok(Self(Cbor::read(r)?))
-    }
-    fn write(&self, out: &mut Vec<u8>) {
-        head(out, 4, 2);
-        write_text(out, "cas");
-        self.0.write(out);
-    }
-}
 
 record! { ObjectRef { version: u64 = "version", object_id: Id = "objectId", } }
 record! {
@@ -38,26 +22,30 @@ impl HeldRef {
 }
 
 names! { ResourceKind { Fungible = "fungible", NonFungible = "non-fungible", } }
-names! { SupplyPolicy {
-    /// Only the defining transition mints.
-    Fixed = "fixed",
-    Capability = "capability-controlled",
-    /// `max_supply` bounds what circulates.
-    Capped = "capped",
-    /// The policy predicate alone decides every mint and burn. None needs a capability, but one that is named must allow it.
-    Predicate = "predicate-controlled",
-} }
+names! {
+    /// Who may make more of an asset. Its program, if it has one, is asked in any case.
+    MintedBy {
+        /// Only the transition that defines it.
+        Nobody = "nobody",
+        /// Its issuer, and whoever has their right to (`CapabilitySpec::Mint`).
+        Issuer = "issuer",
+        /// Whoever its program lets. None needs a capability, but one that is named must allow it.
+        Program = "program",
+    }
+}
 record! { Definition {
     kind: ResourceKind = "kind",
     salt: Id = "salt",
+    /// Asked whenever some of it is made or destroyed.
+    program: Option<Id> = "program",
+    minted_by: MintedBy = "mintedBy",
+    /// The most of it there may be at a time.
     max_supply: Option<Amount> = "maxSupply",
     origin_log_id: Id = "originLogId",
-    supply_policy: SupplyPolicy = "supplyPolicy",
     metadata_digest: Id = "metadataDigest",
     origin_domain_id: DomainId = "originDomainId",
     display_decimals: u32 = "displayDecimals",
     issuer: Id = "issuerPrincipalId",
-    policy: Option<ProgramRef> = "policyPredicateRef",
 } }
 impl Definition {
     /// An asset is called by all that is said of it, so nobody can put another in its place.
@@ -71,32 +59,30 @@ record! { SupplyRecord {
     total_minted: Amount = "totalMinted",
 } }
 
-choice! { OwnershipGuard {
-    Immutable = "immutable" {},
-    Principal = "ownedByPrincipal" { principal: Id = "principalId" },
-    Predicate = "ownedByPredicate" { check_on_init: bool = "checkOnInit", params: Id = "paramsDigest", program: ProgramRef = "predicateRef" },
-    Shared = "sharedByPredicate" { domain_id: DomainId = "domainId", params: Id = "paramsDigest", program: ProgramRef = "predicateRef" },
-} }
-impl OwnershipGuard {
-    /// The program that decides about the object: when it is consumed, and what leaves its accounts.
+choice! {
+    /// Who has an object. Nobody: it stays as it is for good. A program: it is asked when the object is made, when it is consumed, and about what
+    /// leaves its accounts. So everything that lies under a program was let in by it, but for what was there from the start.
+    Ownership { Nobody = "nobody" {}, Person = "person" { id: Id = "principalId" }, Program = "program" { id: Id = "programId" }, }
+}
+impl Ownership {
     pub fn program(&self) -> Option<&Id> {
         match self {
-            Self::Predicate { program, .. } | Self::Shared { program, .. } => Some(&program.0),
+            Self::Program { id } => Some(id),
             _ => None,
         }
     }
     pub fn principal(&self) -> Option<&Id> {
         match self {
-            Self::Principal { principal } => Some(principal),
+            Self::Person { id } => Some(id),
             _ => None,
         }
     }
     /// With whom an object lies that is owned like this (`HeldRef::holder`).
     pub fn holder(&self, object: &Id) -> Option<Id> {
         match self {
-            Self::Immutable {} => None,
-            Self::Principal { principal } => Some(*principal),
-            Self::Predicate { .. } | Self::Shared { .. } => Some(object_principal(object)),
+            Self::Nobody {} => None,
+            Self::Person { id } => Some(*id),
+            Self::Program { .. } => Some(object_principal(object)),
         }
     }
 }
@@ -161,15 +147,12 @@ record! {
         min_cut_ms: u64 = "minAuthorityCutMs",
     }
 }
-record! { Provenance { created_tx: Id = "createdTxId", origin_log_id: Id = "originLogId", origin_domain_id: DomainId = "originDomainId", } }
 record! { VersionedObject {
     datum: Canonical = "datum",
     version: u64 = "version",
-    domain_id: DomainId = "domainId",
     object_id: Id = "objectId",
-    ownership: OwnershipGuard = "ownership",
+    ownership: Ownership = "ownership",
     capability: Option<Capability> = "capability",
-    provenance: Provenance = "provenance",
 } }
 impl VersionedObject {
     pub fn reference(&self) -> ObjectRef {
@@ -184,10 +167,18 @@ choice! {
     /// A new object, or the next version of a consumed one.
     Identity { Fresh = "fresh" {}, Successor = "successor" { input: u32 = "inputIndex" }, }
 }
+record! {
+    /// What a program is given to judge one thing by, and the most steps it may take. It stands beside that thing, and nowhere without need.
+    Redeemer { value: Canonical = "value", fuel_limit: u64 = "fuelLimit", }
+}
+record! { Input { object: HeldRef = "object", redeemer: Option<Redeemer> = "redeemer", } }
 record! { ProposedObject {
     datum: Canonical = "datum",
+    /// For the program of the object that grants the capability.
+    grant: Option<Redeemer> = "grant",
     identity: Identity = "identity",
-    ownership: OwnershipGuard = "ownership",
+    redeemer: Option<Redeemer> = "redeemer",
+    ownership: Ownership = "ownership",
     capability: Option<Capability> = "capability",
 } }
 
@@ -218,15 +209,7 @@ record! {
     /// One named use of a capability. The kernel never searches for one.
     CapabilityUse { what: Use = "use", capability: CapRef = "capRef", }
 }
-record! { Revocation { id: Id = "id", giver: Id = "giver", } }
-record! { TargetedRedeemer { target: Target = "target", redeemer: Canonical = "redeemer", fuel_limit: u64 = "fuelLimit", } }
-record! { Bounds {
-    max_fuel: u64 = "maxFuel",
-    max_outputs: u16 = "maxOutputs",
-    valid_from_ms: Option<u64> = "validFromMs",
-    valid_until_ms: Option<u64> = "validUntilMs",
-    max_datum_bytes: u32 = "maxDatumBytes",
-} }
+record! { Revocation { id: Id = "id", giver: Id = "giver", redeemer: Option<Redeemer> = "redeemer", } }
 /// A length of time that marks of what was carried out lie together for, in minutes: 32 days. Nothing can be tried for longer.
 pub const ONCE_PERIOD: u32 = 32 * 24 * 60;
 record! {
@@ -264,14 +247,14 @@ record! { IntentBody {
     definitions: Vec<Definition> = "definitions",
     /// Capabilities revoked from this transition on, with everything delegated under them.
     revocations: Vec<Revocation> = "revocations",
+    valid_from_ms: Option<u64> = "validFromMs",
     refs: Vec<ReadOnlyRef> = "readOnlyRefs",
+    valid_until_ms: Option<u64> = "validUntilMs",
     cut_ms: u64 = "authorityCutMs",
     uses: Vec<CapabilityUse> = "capabilityUses",
-    inputs: Vec<HeldRef> = "consumedInputs",
-    bounds: Bounds = "declaredBounds",
+    inputs: Vec<Input> = "consumedInputs",
     outputs: Vec<ProposedObject> = "proposedOutputs",
     signers: Vec<Id> = "requiredSigners",
-    redeemers: Vec<TargetedRedeemer> = "redeemersByTarget",
 } }
 record! { TransitionIntent { body: IntentBody = "body", signatures: Vec<Signature> = "signatures", } }
 
@@ -316,6 +299,12 @@ record! {
 record! { ImportMarker { at_ms: u64 = "atMs", tx_id: Id = "txId", source_log_id: Id = "sourceLogId", source_domain_id: DomainId = "sourceDomainId", } }
 
 impl IntentBody {
+    /// What programs are given to judge by, in no order that matters.
+    pub fn redeemers(&self) -> impl Iterator<Item = &Redeemer> + '_ {
+        let (inputs, outputs) = (self.inputs.iter().filter_map(|x| x.redeemer.as_ref()), self.outputs.iter().flat_map(|o| [&o.redeemer, &o.grant]).flatten());
+        let (takes, revoked) = (self.takes.iter().flat_map(|t| [&t.redeemer, &t.supply]).flatten(), self.revocations.iter().filter_map(|r| r.redeemer.as_ref()));
+        inputs.chain(outputs).chain(takes).chain(revoked)
+    }
     pub fn tx_id(&self) -> Id {
         prefixed("chronolog-ledger/tx/v2", &encode(self))
     }

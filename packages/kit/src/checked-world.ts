@@ -1,5 +1,5 @@
 import {
-  committeeConfigHash, committeeOf, encodeBalance, equalBytes, sha256, stepsRoot, toHex, utf8, type Claim, type CommitteeConfig, type ObjectRef, type VersionedObject,
+  committeeConfigHash, committeeOf, encodeBalance, equalBytes, sha256, stepsRoot, toHex, utf8, type Claim, type CommitteeConfig, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { balanceKey, stepLeaf, type History } from '@chronolog-ledger/ledger-program/world'
 import {

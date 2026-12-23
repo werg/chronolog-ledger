@@ -46,7 +46,7 @@ export class SourceLedger {
     this.source = { logId, domainId, committeeConfigHash: committeeConfigHash(this.committee) }
   }
   object(name: string, more: Partial<VersionedObject> & Pick<VersionedObject, 'ownership'>): VersionedObject {
-    return genesisObject(name, { domainId: this.domainId, provenance: { originLogId: this.logId, originDomainId: this.domainId, createdTxId: fixed(0) }, ...more })
+    return genesisObject(name, { ...more })
   }
   descriptor(issuer: Signer, name: string): ResourceDescriptor {
     const d = descriptor(issuer, name)

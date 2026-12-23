@@ -1,9 +1,9 @@
 import {
   array, asRecord, bytes, committeeConfigHash, committeeOf, decodeVersionedObject, encodeLedgerCbor, encodeLedgerImport, encodeVersionedObject, equalBytes, executionAttestationPreimage, fromHex, heldRef, importIdOf, record, settlementQC, sha256, toCbor, U64_MAX, uint, utf8,
-  type CapabilitySpec, type CborVal, type ExecutionSignable, type ImportedRow, type LedgerImport, type OwnershipGuard, type VersionedObject,
+  type CapabilitySpec, type CborVal, type ExecutionSignable, type ImportedRow, type LedgerImport, type Ownership, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { Bool, Bytes32Ty, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
-import { digestOf, id, predicate, recordOf, rules, tx, type IntentPlan, type Term } from '@chronolog-ledger/kit'
+import { digestOf, guardedBy, id, predicate, recordOf, rules, tx, type IntentPlan, type Term } from '@chronolog-ledger/kit'
 import { capability, owned } from '@chronolog-ledger/kit/testing'
 import { alice, bob, by, bySort, descriptor, encode, fixed, fixtureSigner, genesisObject, LEDGER, make, random, Scenario, shown, type Random } from './ledger-fixtures.js'
 import { objectKey, type Row } from '@chronolog-ledger/ledger-program/world'
@@ -35,9 +35,7 @@ const telling = predicate(UnitTy, Bytes32Ty, (_, digest) => rules([tx.imports.fo
 
 // The same digest, made here
 const digest = (x: unknown) => sha256(encode(x)), both = (a: Uint8Array, b: Uint8Array) => digest({ a, b }), word = (n: bigint) => fromHex(n.toString(16).padStart(64, '0'))
-const guard = (g: OwnershipGuard) => g.kind === 'immutable' ? ['Immutable', { _unit: true }] : g.kind === 'ownedByPrincipal' ? ['OwnedByPrincipal', g.principalId]
-  : g.kind === 'ownedByPredicate' ? ['OwnedByPredicate', { checkOnInit: g.checkOnInit, paramsDigest: g.paramsDigest, predicateRef: g.predicateRef[1] }]
-    : ['SharedByPredicate', { domainIdHash: sha256(utf8(g.domainId)), paramsDigest: g.paramsDigest, predicateRef: g.predicateRef[1] }]
+const guard = (g: Ownership) => g.kind === 'nobody' ? ['Nobody', { _unit: true }] : g.kind === 'person' ? ['Person', g.principalId] : ['Program', g.programId]
 function digestOfRow(x: ImportedRow): Uint8Array {
   if (x.kind === 'account') return digest({ balance: word(x.balance), owner: x.principalId, resourceId: x.resourceId })
   if (x.kind === 'unused') return digest({ actor: x.actor, importId: x.importId })
@@ -53,7 +51,7 @@ const digestOfAll = (all: readonly LedgerImport[], configured: (x: LedgerImport)
 // ---- Rows with any part of them changed ----
 
 const EDGES = [0n, 1n, 8n, 9n, 16n, 17n, 23n, 24n, 255n, 256n, 2n ** 31n, 2n ** 32n - 1n, 2n ** 32n, 2n ** 53n, 2n ** 63n, U64_MAX]
-const TEXTS = ['', 'a', 'escrow', 'mint', 'object', 'ownedByPrincipal', 'ownedByPredicate', 'sharedByPredicate', 'immutable', 'MintCap', 'ActCap', 'amount', 'datum', '__proto__', 'constructor',
+const TEXTS = ['', 'a', 'escrow', 'mint', 'object', 'person', 'program', 'nobody', 'MintCap', 'ActCap', 'amount', 'datum', '__proto__', 'constructor',
   'é', '\u{10ffff}', '\u0000', 'x'.repeat(65), 'x'.repeat(10_000)]
 const nested = (n: number): CborVal => times(n, i => i).reduce<CborVal>(x => array([x]), uint(1n))
 const bytesLike = (r: Random, b: Uint8Array) => r.pick([() => new Uint8Array(), () => b.slice(1), () => Uint8Array.from([...b, 0]), () => new Uint8Array(b.length).fill(255), () => new Uint8Array(b.length),
@@ -81,27 +79,25 @@ function changed(r: Random, x: CborVal): CborVal {
     }
   }
 }
-function oddObject(r: Random, name: string, more: Pick<VersionedObject, 'domainId' | 'provenance'>): VersionedObject {
-  const ref: OwnershipGuard & { kind: 'ownedByPredicate' } = { kind: 'ownedByPredicate', predicateRef: telling.ref, paramsDigest: fixed(8), checkOnInit: true }
+function oddObject(r: Random, name: string): VersionedObject {
   const ids = (n: number) => times(n, i => fixed(20 + i)), limits = { total: 5n, perTx: r.chance(0.5) ? 1n : null, period: r.chance(0.5) ? { lengthMs: 1000n, amount: 3n } : null }
-  return genesisObject(name, { version: r.pick([0n, 0n, 3n, U64_MAX]), ownership: r.pick([owned(alice), { kind: 'immutable' as const }, ref, { kind: 'sharedByPredicate' as const, domainId: 'x', paramsDigest: fixed(9), predicateRef: telling.ref }]),
+  return genesisObject(name, { version: r.pick([0n, 0n, 3n, U64_MAX]), ownership: r.pick([owned(alice), { kind: 'nobody' as const }, guardedBy(telling.ref)]),
     datum: r.pick([encode(1n), encode(new Uint8Array(4093)), encode(new Uint8Array(r.pick([4094, 70_000]))), encode({ says: 'ground' })]),
     capability: r.chance(0.5) ? null : capability(bob, r.pick<CapabilitySpec>([{ kind: 'MintCap', resourceIds: ids(r.pick([0, 2, 16, 17, 40])) },
-      { kind: 'ActCap', grantor: bob.principalId, scope: 'enter', targetObjectId: null, boundDigest: fixed(4) }]), { lineage: ids(r.pick([0, 1, 2, 8, 9, 100])), limits }), ...more })
+      { kind: 'ActCap', grantor: bob.principalId, scope: 'enter', targetObjectId: null, boundDigest: fixed(4) }]), { lineage: ids(r.pick([0, 1, 2, 8, 9, 100])), limits }) })
 }
 
 /** One ledger with one state and as many rows of it as a transition may import, each as a fact carries it. */
 function abroad(r: Random): { carried: Carried[]; source: { logId: Uint8Array; domainId: string; committeeConfigHash: Uint8Array } } {
   const logId = fixed(r.pick([1, 31, 32])), domainId = r.pick(['mint', 'mint', 'escrow', ...TEXTS]), signers = times(r.pick([1, 1, 2, 3, 4, 58]), i => fixtureSigner(100 + i))
   const committee = committeeOf(signers.map(({ publicKey }) => ({ publicKey, weight: r.pick([1n, 1n, 7n, 2n ** 57n]) })))
-  const provenance = { originLogId: logId, originDomainId: r.pick([domainId, 'elsewhere']), createdTxId: fixed(0) }
   const rows = times(r.pick([1, 1, 2, 8]), (i): { typed: ImportedRow; wire: CborVal | null; place: ReturnType<typeof placeOf> } => {
     if (r.chance(0.15)) {
       const typed: ImportedRow = r.chance(0.5) ? { kind: 'unused', actor: fixed(40 + i), importId: fixed(r.below(255)) } : { kind: 'account', principalId: fixed(40 + i), resourceId: fixed(41), balance: r.pick([1n, 2n ** 64n, 2n ** 128n - 1n]) }
       // No state can hold more than 2^128 − 1 of anything, but an import can say it does
       return { typed: typed.kind === 'account' && r.chance(0.4) ? { ...typed, balance: r.pick([2n ** 128n, 2n ** 128n + typed.balance, 2n ** 256n - 1n]) } : typed, wire: null, place: placeOf(typed) }
     }
-    const base = oddObject(r, 'odd ' + i, { domainId, provenance })
+    const base = oddObject(r, 'odd ' + i)
     let object = encodeVersionedObject(base)
     for (let n = r.pick([0, 0, 1, 1, 2, 3]); n > 0; n--) {
       const next = changed(r, object)
@@ -131,11 +127,11 @@ function abroad(r: Random): { carried: Carried[]; source: { logId: Uint8Array; d
 export function oddImports(seed: number): Scenario {
   // No ledger may be bound to trust itself, or a domain whose name is none, so what comes from there is always a stranger's
   const r = random(seed), { carried, source } = abroad(r), itself = source.domainId === LEDGER.domainId && equalBytes(source.logId, LEDGER.logId), trusted = r.chance(0.5) && !itself && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(source.domainId)
-  const tokens = times(8, i => descriptor(alice, 'token ' + i, { supplyPolicy: 'predicate-controlled', policyPredicateRef: telling.ref })).sort((a, b) => bySort(a.resourceId, b.resourceId))
+  const tokens = times(8, i => descriptor(alice, 'token ' + i, { mintedBy: 'program', program: telling.ref })).sort((a, b) => bySort(a.resourceId, b.resourceId))
   const s = new Scenario('odd imports ' + seed, { programs: [telling.program], resources: tokens }, { sources: trusted ? [source] : [] })
   const mint = (name: string, all: readonly Carried[]) => {
     const policy = { redeemer: encode(digestOfAll(all.map(x => x.value), () => trusted)) }
-    const plan: IntentPlan = { ...by(alice), imports: all.map((x, supply) => ({ from: x.value, to: { supply } })), takes: tokens.slice(0, all.length).map(d => make(d, 1n, alice, { policy })), guards: [telling.ref[1]] }
+    const plan: IntentPlan = { ...by(alice), imports: all.map((x, supply) => ({ from: x.value, to: { supply } })), takes: tokens.slice(0, all.length).map(d => make(d, 1n, alice, { policy })), guards: [telling.ref] }
     s.run(name, plan, null, { imports: all })
   }
   if (carried.length > 1 && r.chance(0.7)) mint('all rows', carried)

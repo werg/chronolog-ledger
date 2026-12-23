@@ -5,7 +5,7 @@ use crate::rows::Go;
 use crate::state::{refuse, require, Fault, OrRefuse, Rule, State, Stop};
 use crate::supply::{strictly_sorted, Definitions};
 use crate::types::{
-    CapRef, Capability, CapabilitySpec, Definition, GrantRecord, Identity, IntentBody, ProposedObject, Revocation, SupplyPolicy, Target, TargetKind,
+    CapRef, Capability, CapabilitySpec, Definition, GrantRecord, Identity, IntentBody, ProposedObject, Revocation, MintedBy, Target, TargetKind,
     Use, VersionedObject, MAX_DELEGATION_DEPTH,
 };
 use alloc::{rc::Rc, vec::Vec};
@@ -70,7 +70,7 @@ impl<'a> Grants<'a> {
         }
     }
     /// `may` holds for the signers, and for the guarded objects whose predicates will be asked.
-    fn revoke(&mut self, Revocation { id, giver }: &Revocation, may: impl Fn(&Id) -> bool) -> Rule<()> {
+    fn revoke(&mut self, Revocation { id, giver, .. }: &Revocation, may: impl Fn(&Id) -> bool) -> Rule<()> {
         let g = self.record(&(*giver, *id))?;
         require(!g.revoked, "capability:revoked")?;
         let mut allowed = false;
@@ -155,7 +155,7 @@ pub fn issued(c: &Capability, revoker: Id) -> GrantRecord {
 
 /// The object whose predicate answers for revoking `id`: the nearest that granted or passed on it or an
 /// ancestor. None when a signer may revoke it.
-pub fn revoking_object<'a>(state: &State, Revocation { id, giver }: &Revocation, signers: &[Id], guarded: &Guarded<'a>) -> Rule<Option<&'a VersionedObject>> {
+pub fn revoking_object<'a>(state: &State, Revocation { id, giver, .. }: &Revocation, signers: &[Id], guarded: &Guarded<'a>) -> Rule<Option<&'a VersionedObject>> {
     let own = state.grant(giver, id)?;
     let mut revokers: Vec<Id> = own.iter().map(|g| g.revoker).collect();
     for x in own.iter().flat_map(|g| &g.lineage) {
@@ -247,7 +247,7 @@ impl<'a> Parts<'a> {
             let asset = t.mints.map(|of| of.resource_id).filter(|id| t.by == asset_principal(id));
             require(asset.is_some() || self.signs(&t.by) || self.guarded.by(&t.by).is_some(), "row:not_signed")?;
             if let Some(id) = asset {
-                let free = self.definitions.is_new(&id) || self.definitions.get(&id)?.is_some_and(|d| d.supply_policy == SupplyPolicy::Predicate);
+                let free = self.definitions.is_new(&id) || self.definitions.get(&id)?.is_some_and(|d| d.minted_by == MintedBy::Program);
                 needed.push((i, id, free));
             }
         }
@@ -351,7 +351,7 @@ pub fn root_revoker(s: &CapabilitySpec, definition: impl Fn(&Id) -> Rule<Option<
     let mut issuer = None;
     for id in s.resources() {
         let d = definition(id)?.or_refuse("capability:not_issuable")?;
-        require(d.supply_policy != SupplyPolicy::Fixed && *issuer.get_or_insert(d.issuer) == d.issuer, "capability:not_issuable")?;
+        require(d.minted_by != MintedBy::Nobody && *issuer.get_or_insert(d.issuer) == d.issuer, "capability:not_issuable")?;
     }
     issuer.or_refuse("capability:not_issuable")
 }

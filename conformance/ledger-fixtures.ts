@@ -56,12 +56,11 @@ export const encode = (x: unknown) => encodeLedgerCbor(toCbor(x))
 export const bySort = (a: Uint8Array, b: Uint8Array) => toHex(a) < toHex(b) ? -1 : 1
 export function descriptor(issuer: Signer, name: string, more: Partial<ResourceDescriptor> = {}): ResourceDescriptor {
   return described({ kind: 'fungible', originLogId: LEDGER.logId,
-    originDomainId: LEDGER.domainId, issuerPrincipalId: issuer.principalId, salt: sha256(utf8(name)), displayDecimals: 0, supplyPolicy: 'capability-controlled',
-    maxSupply: null, policyPredicateRef: null, metadataDigest: sha256(utf8(name)), ...more })
+    originDomainId: LEDGER.domainId, issuerPrincipalId: issuer.principalId, salt: sha256(utf8(name)), displayDecimals: 0, mintedBy: 'issuer',
+    program: null, maxSupply: null, metadataDigest: sha256(utf8(name)), ...more })
 }
 export const genesisObject = (name: string, more: Partial<VersionedObject> & Pick<VersionedObject, 'ownership'>): VersionedObject => ({
-  objectId: sha256(utf8('object ' + name)), version: 0n, domainId: LEDGER.domainId, datum: NO_DATUM, capability: null,
-  provenance: { originLogId: LEDGER.logId, originDomainId: LEDGER.domainId, createdTxId: fixed(0) }, ...more })
+  objectId: sha256(utf8('object ' + name)), version: 0n, datum: NO_DATUM, capability: null, ...more })
 
 export type { Start }
 const cbor = encodeLedgerCbor

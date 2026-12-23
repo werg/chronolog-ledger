@@ -154,15 +154,15 @@ def findCap (l : Loaded) (r : CapRef) : Result Held := do
 /-- Held by a signer who owns it, or by the predicate that guards it when the transition consumes it. -/
 def Held.ByParty (b : IntentBody) (h : Held) : Prop :=
   match h.object.ownership with
-  | .ownedByPrincipal p => p ∈ b.requiredSigners
-  | .immutable => False
+  | .person p => p ∈ b.requiredSigners
+  | .nobody => False
   | _ => h.consumed = true
 instance (b : IntentBody) (h : Held) : Decidable (h.ByParty b) := by
   unfold Held.ByParty; split <;> infer_instance
 
 def Held.holder (h : Held) : Option PrincipalId :=
   match h.object.ownership with
-  | .ownedByPrincipal p => some p
+  | .person p => some p
   | _ => none
 /-- The ids a use of it is charged to. -/
 def Held.charged (h : Held) : List Granted := (h.object.ref.objectId :: h.cap.lineage).map (h.cap.giver, ·)
@@ -170,7 +170,7 @@ def Held.charged (h : Held) : List Granted := (h.object.ref.objectId :: h.cap.li
 /-- Who passes it on, and can revoke what they passed on: its owner, or the object that holds it under the principal of its accounts. -/
 def Held.party (h : Held) : PrincipalId :=
   match h.object.ownership with
-  | .ownedByPrincipal p => p
+  | .person p => p
   | _ => objectPrincipal h.object.ref.objectId
 
 /-- Held, within its time and authority bounds, and not revoked, nor any ancestor of it. -/
@@ -205,7 +205,7 @@ structure AuthState where
 
 /-- The guarded object, read or consumed, that has accounts under `p`. -/
 def owningObject (l : Loaded) (p : PrincipalId) : Option VersionedObject :=
-  (l.inputs ++ l.refs).find? fun o => o.ownership.program.isSome && objectPrincipal o.ref.objectId = p
+  (l.inputs ++ l.refs).find? fun o => o.ownership.program?.isSome && objectPrincipal o.ref.objectId = p
 /-- Who may grant and revoke under `p`: a signer, or a guarded object, whose predicate then judges it (stage 5). -/
 def speaks (signers : List PrincipalId) (l : Loaded) (p : PrincipalId) : Bool :=
   decide (p ∈ signers) || (owningObject l p).isSome
@@ -230,7 +230,7 @@ def Go.byAsset (t : Go) : Option ResourceId :=
 /-- What has to be allowed for takes to make something. -/
 def needsOf (b : IntentBody) (definition : ResourceId → Option ResourceDescriptor) (ts : List Go) : List Need :=
   ts.zipIdx.filterMap fun (t, i) => t.byAsset.map fun r => ⟨i, r, t.amount.val,
-    decide (∃ d ∈ b.definitions, d.resourceId = r) || (definition r).any (·.supplyPolicy = .predicateControlled)⟩
+    decide (∃ d ∈ b.definitions, d.resourceId = r) || (definition r).any (·.mintedBy = .program)⟩
 
 def maxActs : Nat := 16
 
@@ -286,7 +286,7 @@ instance (b : IntentBody) (l : Loaded) (t : Go) : Decidable (said b l t) := by u
 def authorize (b : IntentBody) (timeMs : Nat) (definition : ResourceId → Option ResourceDescriptor) (g : Grants) (l : Loaded) (ts : List Go) :
     Result Authority := do
   let live ← steps (revoke (speaks b.requiredSigners l)) g b.revocations
-  require (∀ o ∈ l.inputs, ∀ p ∈ o.ownership.person, p ∈ b.requiredSigners) "auth:missing_owner_signature"
+  require (∀ o ∈ l.inputs, ∀ p ∈ o.ownership.person?, p ∈ b.requiredSigners) "auth:missing_owner_signature"
   require (∀ t ∈ ts, said b l t) "row:not_signed"
   let s ← steps (useCapability b timeMs live l ts) ⟨needsOf b definition ts, [], []⟩ b.capabilityUses
   require (∀ n ∈ s.needed, n.free = true) "supply:not_allowed"
@@ -313,7 +313,7 @@ instance (c p : Capability) : Decidable (c.Within p) := by unfold Capability.Wit
 def issuerOf (definition : ResourceId → Option ResourceDescriptor) (ids : List ResourceId) : Result PrincipalId :=
   match ids.head?.bind definition with
   | none => .error "capability:not_issuable"
-  | some first => require (∀ r ∈ ids, ∃ d ∈ definition r, d.supplyPolicy ≠ .fixed ∧ d.issuerPrincipalId = first.issuerPrincipalId)
+  | some first => require (∀ r ∈ ids, ∃ d ∈ definition r, d.mintedBy ≠ .nobody ∧ d.issuerPrincipalId = first.issuerPrincipalId)
       "capability:not_issuable" >>= fun _ => .ok first.issuerPrincipalId
 
 /-- Who may issue, and later revoke, a root capability. -/

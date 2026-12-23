@@ -38,7 +38,7 @@ def startProgram (s : LedgerState) (p : Program) : Result LedgerState := do
 def startResource (s : LedgerState) (d : ResourceDescriptor) : Result LedgerState := do
   checkDescriptor d
   require (∀ x ∈ s.definitions, x.resourceId ≠ d.resourceId) "resource:already_defined"
-  require (∀ r ∈ d.policyPredicateRef, (s.programs.lookup r).isSome = true) "predicate:unknown_program"
+  require (∀ r ∈ d.program, (s.programs.lookup r).isSome = true) "predicate:unknown_program"
   .ok { s with definitions := d :: s.definitions, supply := { resourceId := d.resourceId } :: s.supply }
 
 def StartAccount.key (a : StartAccount) : AccountKey := (a.owner, a.supply.what)
@@ -73,9 +73,8 @@ def startGrant (s : LedgerState) (o : VersionedObject) : Result Grants :=
     .ok (put s.grants (c.giver, o.ref.objectId) (issued c revoker))
 
 def startObject (s : LedgerState) (o : VersionedObject) : Result LedgerState := do
-  require (o.domainId = s.domainId ∧ s.object? o.ref.objectId = none ∧ o.ref.version = 0 ∧
-    (∀ dom ∈ (match o.ownership with | .sharedByPredicate d _ _ => some d | _ => none), dom = s.domainId)) "object:invalid_genesis"
-  require (∀ r ∈ o.ownership.program, (s.programs.lookup r).isSome = true) "predicate:unknown_program"
+  require (s.object? o.ref.objectId = none ∧ o.ref.version = 0) "object:invalid_genesis"
+  require (∀ r ∈ o.ownership.program?, (s.programs.lookup r).isSome = true) "predicate:unknown_program"
   let _ ← decodeLedgerCbor o.datum
   require (o.datum.size ≤ maxDatumBytes) "codec:byte_limit"
   let bytes ← encodeLedgerCbor o.encode

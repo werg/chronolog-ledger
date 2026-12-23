@@ -21,9 +21,9 @@ function shapes(): Scenario {
   s.lay('a take of nothing', { ...send, takes: [give(alice, w.usd, 0n, bob)] }, malformed)
   s.lay('a take of more than there can be', { ...send, takes: [give(alice, w.usd, 1n << 128n, bob)] }, malformed)
   s.lay('a take from no row', send, malformed, b => { b.takes[0]!.row = 1 })
-  const guard = { kind: 'ownedByPredicate' as const, predicateRef: counting.ref, paramsDigest: fixed(8), checkOnInit: false }, contract = [{ ownership: guard }], output = { kind: 'output' as const, index: 0 }
+  const guard = { kind: 'program' as const, programId: counting.ref }, contract = [{ ownership: guard, datum: encode({ _unit: true }), redeemer: encode(1n) }], output = { kind: 'output' as const, index: 0 }
   s.lay('to a contract that is not made here', { ...send, takes: [{ ...give(alice, w.usd, 10n, bob), to: { output: 0 } }] }, malformed)
-  s.lay('to an output that somebody owns', { ...send, takes: [{ ...give(alice, w.usd, 10n, bob), to: { output: 0 } }], outputs: [{ ownership: { kind: 'ownedByPrincipal', principalId: bob.principalId } }] }, malformed)
+  s.lay('to an output that somebody owns', { ...send, takes: [{ ...give(alice, w.usd, 10n, bob), to: { output: 0 } }], outputs: [{ ownership: { kind: 'person', principalId: bob.principalId } }] }, malformed)
   s.lay('named in terms, and not made here', sale({ by: output }), malformed)
   s.lay('named in a form, which is written before anybody makes it', { ...sale({}), outputs: contract, takes: [give(alice, w.usd, 10n, alice, { terms: terms(w.gold, 1n), form: terms(w.gold, 1n, { only: output }) })] }, malformed)
   s.lay('named in a want', { ...send, outputs: contract, wants: [{ to: bob.principalId, of: w.usd.resourceId, amount: 1n, form: terms(w.gold, 1n, { by: output }) }] }, malformed)
@@ -151,8 +151,8 @@ function holds(): Scenario {
 /** Terms that name a contract made in the same deal: it lets go what lies there, by its program. */
 function trust(): Scenario {
   const w = world(), s = new Scenario('in the hands of a contract', w.genesis), { usd, gold } = w
-  const guard = { kind: 'ownedByPredicate' as const, predicateRef: counting.ref, paramsDigest: fixed(8), checkOnInit: false }
-  const [row] = s.lay('laid', { ...by(alice), outputs: [{ ownership: guard, datum: encode({ _unit: true }) }], takes: [give(alice, usd, 10n, alice, { terms: terms(gold, 0n, { by: { kind: 'output', index: 0 }, bound: true }), form: null })] }) as [Uint8Array]
+  const guard = { kind: 'program' as const, programId: counting.ref }
+  const [row] = s.lay('laid', { ...by(alice), outputs: [{ ownership: guard, datum: encode({ _unit: true }), redeemer: encode(1n) }], takes: [give(alice, usd, 10n, alice, { terms: terms(gold, 0n, { by: { kind: 'output', index: 0 }, bound: true }), form: null })] }) as [Uint8Array]
   const { terms: t } = s.lying(row)!.laid
   if (t.by?.kind !== 'one') throw new Error('not filled in')
   const named = t.by.principalId, object = s.outputs[0]!

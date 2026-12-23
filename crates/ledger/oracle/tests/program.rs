@@ -31,14 +31,14 @@ fn place(private: usize) -> Place {
 fn asset(place: &Place) -> Id {
     let domain = DomainId::new(&place.domain).unwrap();
     let definition = Definition {
-        kind: ResourceKind::Fungible, salt: [1; 32], max_supply: None, origin_log_id: place.log, supply_policy: SupplyPolicy::Fixed, metadata_digest: [0; 32],
-        origin_domain_id: domain, display_decimals: 2, issuer: who(0), policy: None,
+        kind: ResourceKind::Fungible, salt: [1; 32], program: None, minted_by: MintedBy::Nobody, max_supply: None, origin_log_id: place.log, metadata_digest: [0; 32],
+        origin_domain_id: domain, display_decimals: 2, issuer: who(0),
     };
     definition.id()
 }
 fn genesis() -> Vec<u8> {
-    let resource = Map::new().text("kind", "fungible").bytes("salt", &[1; 32]).bytes("issuer", &who(0)).put("maxSupply", |out| out.push(0xf6));
-    let resource = resource.text("supplyPolicy", "fixed").bytes("metadataDigest", &[0; 32]).number("displayDecimals", 2).put("policyPredicateRef", |out| out.push(0xf6));
+    let resource = Map::new().text("kind", "fungible").bytes("salt", &[1; 32]).bytes("issuer", &who(0)).put("program", |out| out.push(0xf6));
+    let resource = resource.text("mintedBy", "nobody").put("maxSupply", |out| out.push(0xf6)).bytes("metadataDigest", &[0; 32]).number("displayDecimals", 2);
     // What stands for the first resource
     let name = |out: &mut Vec<u8>| {
         out.extend([0xda, 0x4c, 0x45, 0x44, 0x47, 0x82]);
@@ -96,16 +96,16 @@ impl Plan {
     }
 }
 fn output(identity: Identity, owner: usize, datum: Canonical) -> ProposedObject {
-    ProposedObject { datum, identity, ownership: OwnershipGuard::Principal { principal: who(owner) }, capability: None }
+    ProposedObject { datum, grant: None, identity, redeemer: None, ownership: Ownership::Person { id: who(owner) }, capability: None }
 }
 fn transaction(place: &Place, p: Plan) -> Transaction {
     let by = who(p.signer);
-    let (rows, takes) = p.pay.map(|Pay(from, to, n, laid)| (from, Take { by, to: Goes::One { id: who(to) }, row: 0, laid, n: Amount::of(n) })).into_iter().unzip();
+    let (rows, takes) = p.pay.map(|Pay(from, to, n, laid)| (from, Take { by, to: Goes::One { id: who(to) }, row: 0, laid, n: Amount::of(n), supply: None, redeemer: None })).into_iter().unzip();
     let body = IntentBody {
         log_id: place.log, domain_id: DomainId::new(&place.domain).unwrap(), once: Once { at: who(p.signer), id: p.once }, guards: vec![], programs: vec![], definitions: vec![], revocations: vec![],
-        rows, takes, wants: vec![], refs: vec![], cut_ms: 0, uses: vec![], inputs: p.inputs,
-        bounds: Bounds { max_fuel: 1_000_000, max_outputs: 32, valid_from_ms: None, valid_until_ms: p.until, max_datum_bytes: 4096 },
-        outputs: p.outputs, signers: vec![who(p.signer)], redeemers: vec![],
+        rows, takes, wants: vec![], refs: vec![], cut_ms: 0, uses: vec![], valid_from_ms: None, valid_until_ms: p.until,
+        inputs: p.inputs.into_iter().map(|object| Input { object, redeemer: None }).collect(),
+        outputs: p.outputs, signers: vec![who(p.signer)],
     };
     let key = person(p.signer);
     let signature = sign(&key, &signed_payload(&body.log_id, &body.domain_id, &body.tx_id()));
@@ -172,8 +172,8 @@ fn history(random: &mut Random, place: &Place, count: usize) -> Vec<Fact> {
         } else if t.intent.body.takes.iter().any(|t| t.laid.is_some()) {
             lying.push((row_id(&tx, 0), amount));
         } else if !t.intent.body.outputs.is_empty() {
-            let id = t.intent.body.inputs.first().map_or(IntentBody::fresh_id(&tx, 0), |r| r.object_id);
-            let version = t.intent.body.inputs.first().map_or(0, |r| r.version + 1);
+            let id = t.intent.body.inputs.first().map_or(IntentBody::fresh_id(&tx, 0), |x| x.object.object_id);
+            let version = t.intent.body.inputs.first().map_or(0, |x| x.object.version + 1);
             objects.push((HeldRef { holder: Some(who(to)), version, object_id: id }, to));
         }
         let payload = if random.below(20) == 0 { vec![0xff; 30] } else { payload(&t) };

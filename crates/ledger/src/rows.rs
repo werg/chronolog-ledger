@@ -8,7 +8,7 @@ use crate::ids::{asset_principal, object_principal, Amount, Id};
 use crate::kernel::ref_of_output;
 use crate::state::{require, OrRefuse, Rule, State};
 use crate::supply::{self, Definitions, Supply};
-use crate::types::IntentBody;
+use crate::types::{IntentBody, Redeemer};
 use crate::{choice, record};
 use alloc::{collections::BTreeMap, vec::Vec};
 
@@ -135,6 +135,10 @@ record! {
         /// What is attached to it there. Only the owner of the row it comes from may say this.
         laid: Option<Laid> = "laid",
         n: Amount = "amount",
+        /// For the program of the asset, where some of it is made or destroyed.
+        supply: Option<Redeemer> = "supply",
+        /// For the contract's program.
+        redeemer: Option<Redeemer> = "redeemer",
     }
 }
 record! {

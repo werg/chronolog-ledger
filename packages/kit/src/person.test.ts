@@ -86,7 +86,7 @@ describe('a person with several devices', () => {
     const { ledger, $, alice, usd } = world(), agreement = { buyer: b, seller: c, arbiter: accountOf(alice), asset: $(20n), deadlineMs: 9000n, documentDigest: new Uint8Array(32) }
     ledger.apply(pay({ from: asPerson(alice, p), to: b, resourceId: usd.resourceId, amount: 20n }))
     const agreed = signEscrowAgreement(TEST_LEDGER, agreement, bob, carol)
-    const [box] = ledger.apply(lockEscrow(TEST_LEDGER, agreement, agreed)) as [VersionedObject], release = settleEscrow(box, agreement, 'Release', [l])
+    const [box] = ledger.apply(lockEscrow(agreement, agreed)) as [VersionedObject], release = settleEscrow(box, agreement, 'Release', [l])
     expect(ledger.outcome(release)).toBe('predicate:rejected(1006)')
     const [power] = ledger.apply(empower({ from: asPerson(alice, p), to: l, scope: 'escrow.release', target: box.objectId })) as [VersionedObject]
     expect(ledger.outcome({ ...release, refs: [power], uses: [{ capability: power, act: { take: 0 }, amount: 20n }] })).toBe('accepted')
@@ -95,7 +95,7 @@ describe('a person with several devices', () => {
     const { ledger } = world(), eur = asset(TEST_LEDGER, d, { name: 'eur' }), right = rootCapability(d, { kind: 'MintCap', resourceIds: [eur.resourceId] })
     const [rich] = ledger.apply({ signers: [d], definitions: [eur], outputs: [personOf({ devices: [p], recovery: friends, waitMs }, { capability: right })] }) as [VersionedObject], { input, output } = usePerson(rich)
     const plan = (o: NewOutput, by = p): IntentPlan => ({ signers: [by], inputs: [input], outputs: [o], takes: [{ from: { supply: eur.resourceId }, amount: 10n, to: b, mint: rich }] })
-    expect([plan(output), plan(output, b), plan({ ...output, datum: personOf({ devices: [b], waitMs }).datum! }), plan({ ...output, ownership: owned(phone) }), { ...plan(output), outputs: [] }].map(x => ledger.outcome(x)))
+    expect([plan(output), plan(output, b), plan({ ...output, datum: personOf({ devices: [b], waitMs }).datum! }), plan({ ownership: owned(phone), datum: output.datum!, capability: right, successorOf: rich }), { ...plan(output), outputs: [] }].map(x => ledger.outcome(x)))
       .toEqual(['accepted', notDevice, wrongNext, wrongNext, wrongNext])
     // Whoever only changes the rules leaves what it holds
     const next = proposeChange(rich, { devices: [t] }, ledger.now + waitMs, [b, c])
@@ -145,8 +145,9 @@ describe('a person who lost every device', () => {
     // Other rules at once, another guard, a new object instead of this one, or none
     expect(outcome({ datum: personOf({ devices: [t], recovery: friends, waitMs }).datum! })).toBe(wrongNext)
     expect(outcome({ datum: proposeChange({ ...alice, datum: personOf({ devices: [p, l], waitMs }).datum! }, { devices: [t] }, ledger.now + waitMs, []).outputs![0]!.datum! })).toBe(wrongNext)
-    expect(outcome({ ownership: owned(bob) })).toBe(wrongNext)
-    expect(ledger.outcome({ ...good, outputs: [{ ownership: next.ownership, datum: next.datum! }] })).toBe(wrongNext)
+    expect(ledger.outcome({ ...good, outputs: [{ ownership: owned(bob), datum: next.datum!, successorOf: alice }] })).toBe(wrongNext)
+    const { successorOf: _, ...fresh } = next
+    expect(ledger.outcome({ ...good, outputs: [fresh] })).toBe(wrongNext)
     expect(outcome(null)).toBe(wrongNext)
     // Money of the account, or an allowance over it, in the same transition
     const taking: IntentPlan = { ...good, takes: [{ from: { owner: accountOf(alice), resourceId: usd.resourceId }, amount: 5n, to: b, redeemer: proposing }] }

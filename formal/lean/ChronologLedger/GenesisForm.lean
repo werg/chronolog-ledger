@@ -140,22 +140,20 @@ def account (v : CborVal) : Result StartAccount := do
 /-- A definition, read as the rules read one once what follows is added. -/
 def resource (p : Place) (v : CborVal) : Result ResourceDescriptor := do
   let [k, s, i, m, pol, about, dec, pred] ← Read.record
-    ["kind", "salt", "issuer", "maxSupply", "supplyPolicy", "metadataDigest", "displayDecimals", "policyPredicateRef"] v | throw Read.invalid
+    ["kind", "salt", "issuer", "maxSupply", "mintedBy", "metadataDigest", "displayDecimals", "program"] v | throw Read.invalid
   Read.descriptor <| fields [("kind", k),
     ("originLogId", .bytes p.logId), ("originDomainId", .text p.domainId), ("issuerPrincipalId", i), ("salt", s), ("displayDecimals", dec),
-    ("supplyPolicy", pol), ("maxSupply", m), ("policyPredicateRef", pred), ("metadataDigest", about)]
+    ("mintedBy", pol), ("maxSupply", m), ("program", pred), ("metadataDigest", about)]
 
 def sorted (xs : List ByteArray) : List ByteArray := xs.mergeSort fun a b => !bytesLT b a
 def sortSpec : CapabilitySpec → CapabilitySpec
   | .mint ids => .mint (sorted ids)
   | .act g s t b => .act g s t b
 
-def object (p : Place) (id : Digest32) (v : CborVal) : Result VersionedObject := do
+def object (id : Digest32) (v : CborVal) : Result VersionedObject := do
   let [d, o, c] ← Read.record ["datum", "ownership", "capability"] v | throw Read.invalid
   let capability := (← Read.opt Read.capability c).map fun c => { c with spec := sortSpec c.spec }
-  return {
-    ref := ⟨id, 0⟩, domainId := p.domainId, ownership := ← Read.ownership o, datum := ← encodeLedgerCbor d, capability,
-    originLogId := p.logId, originDomainId := p.domainId, createdTxId := p.genesis }
+  return { ref := ⟨id, 0⟩, ownership := ← Read.ownership o, datum := ← encodeLedgerCbor d, capability }
 
 /-- What `raw` says for a ledger at `p`, but for its programs, which are any values here. -/
 def readGenesis (p : Place) (raw : ByteArray) : Result (Genesis × List ByteArray) := do
@@ -165,7 +163,7 @@ def readGenesis (p : Place) (raw : ByteArray) : Result (Genesis × List ByteArra
   let resources ← w.resources.mapM (part (named p ids []) (resource p))
   let name := named p ids (resources.map (·.resourceId))
   let accounts ← w.accounts.mapM (part name account)
-  let objects ← (w.objects.zip ids).mapM fun (x, id) => part name (object p id) x
+  let objects ← (w.objects.zip ids).mapM fun (x, id) => part name (object id) x
   return ({ logId := p.logId, domainId := p.domainId, resources, accounts, objects },
     ← w.programs.mapM fun x => do Read.bytes (← decodeLedgerCbor x))
 

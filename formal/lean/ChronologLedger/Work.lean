@@ -36,11 +36,16 @@ def IntentBody.named (b : IntentBody) : Nat :=
   b.consumedInputs.length + b.proposedOutputs.length + b.capabilityUses.length + b.revocations.length +
   b.readOnlyRefs.countP fun | .object _ => true | _ => false
 
+/-- Every redeemer, wherever it stands. -/
+def IntentBody.redeemers (b : IntentBody) : List Redeemer :=
+  b.consumedInputs.filterMap (·.redeemer) ++ b.takes.flatMap (fun t => t.redeemer.toList ++ t.supply.toList) ++
+  b.proposedOutputs.flatMap (fun o => o.redeemer.toList ++ o.grant.toList) ++ b.revocations.filterMap (·.redeemer)
+
 /-- The work of a transition that brings `bytes`, without the steps of its predicates and without evidence. -/
 def IntentBody.work (b : IntentBody) (bytes : Nat) : Nat :=
-  transitionWork + byteWork * bytes + rowWork * b.rows + objectWork * b.named + predicateWork * (b.redeemersByTarget.length + b.programs.length)
+  transitionWork + byteWork * bytes + rowWork * b.rows + objectWork * b.named + predicateWork * (b.redeemers.length + b.programs.length)
 /-- The most steps its predicates may take. -/
-def IntentBody.steps (b : IntentBody) : Nat := (b.redeemersByTarget.map (·.fuelLimit)).sum
+def IntentBody.steps (b : IntentBody) : Nat := (b.redeemers.map (·.fuelLimit)).sum
 
 /-- Whether evidence shows a step or a refusal: whoever is shown it runs it. -/
 def showsStep (evidence : ByteArray) : Bool := match decodeLedgerCbor evidence with

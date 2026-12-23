@@ -88,16 +88,12 @@ structure Program where
 
 def unitTy : Ty := .record [("_unit", .bool)]
 def ownershipTy : Ty := .variant [
-  ("Immutable", unitTy),
-  ("OwnedByPredicate", .record [("checkOnInit", .bool), ("paramsDigest", .bytes32), ("predicateRef", .bytes32)]),
-  ("OwnedByPrincipal", .bytes32),
-  ("SharedByPredicate", .record [("domainIdHash", .bytes32), ("paramsDigest", .bytes32), ("predicateRef", .bytes32)])]
+  ("Nobody", unitTy), ("Person", .bytes32), ("Program", .bytes32)]
 def identityTy : Ty := .variant [("Fresh", unitTy), ("Successor", .u64)]
-def targetTy : Ty := .variant [("Grant", .u64), ("Input", .u64), ("OutputInit", .u64), ("Revocation", .u64), ("Supply", .u64), ("Take", .u64)]
-def provenanceTy : Ty := .record [("createdTxId", .bytes32), ("originDomainIdHash", .bytes32), ("originLogId", .bytes32)]
+def targetTy : Ty := .variant [("Grant", .u64), ("Input", .u64), ("Output", .u64), ("Revocation", .u64), ("Supply", .u64), ("Take", .u64)]
 def objectTy : Ty := .record [
   ("datumBytes", .bytes 4096), ("datumHash", .bytes32), ("hasCapability", .bool),
-  ("objectId", .bytes32), ("ownership", ownershipTy), ("provenance", provenanceTy), ("version", .u64)]
+  ("objectId", .bytes32), ("ownership", ownershipTy), ("version", .u64)]
 def outputTy : Ty := .record [
   ("datumBytes", .bytes 4096), ("datumHash", .bytes32), ("hasCapability", .bool),
   ("identity", identityTy), ("objectId", .bytes32), ("ownership", ownershipTy), ("version", .u64)]
@@ -125,8 +121,7 @@ def accountTy : Ty := .record [
 /-- What an import shows of another ledger's state. -/
 def rowTy : Ty := .variant [
   ("Account", .record [("balance", .u256), ("owner", .bytes32), ("resourceId", .bytes32)]),
-  ("Object", .record [("datumBytes", .bytes 4096), ("datumHash", .bytes32), ("hasCapability", .bool),
-    ("objectId", .bytes32), ("ownership", ownershipTy), ("version", .u64)]),
+  ("Object", objectTy),
   ("Unused", .record [("actor", .bytes32), ("importId", .bytes32)])]
 /-- Something of another ledger, which `committee` attested as of `throughMs` of its log. -/
 def importTy : Ty := .record [

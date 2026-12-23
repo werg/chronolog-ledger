@@ -51,7 +51,7 @@ it('finds what an honest member shows, and nothing else that is one value away f
   const signed = await w.signed(claim.to, claim.throughMs), own = w.history
   const { claim: lied, shown } = await lie(w)
   const carried = (transaction: Uint8Array): ShownFinding => ({ finding: { kind: 'carried', input: transactionHash(transaction) }, evidence: { kind: 'carried', transaction } })
-  const bounded = { ...t, intent: { ...t.intent, body: { ...t.intent.body, declaredBounds: { ...t.intent.body.declaredBounds, validUntilMs: 9n ** 17n } } } }
+  const bounded = { ...t, intent: { ...t.intent, body: { ...t.intent.body, validUntilMs: 9n ** 17n } } }
   const account = await w.home.export({ kind: 'account', principalId: alice.principalId, resourceId: usd.resourceId, balance: w.has(alice) }, committee, members)
   const cases: [string, ShownFinding, boolean][] = [
     ['the first step', own.showStep(claim, 0), true], ['the second step', own.showStep(claim, 1), true], ['all steps', own.showData(claim), true],

@@ -1,8 +1,8 @@
-import { compareBytes, equalBytes, expectTag, fixedBytes, asRecord, freshObjectId, genesisId, planId, principalId, statementDigest, toHex, verifyMLDSA65Sync, type Capability, type IntentBody, type SignedStatement, type VersionedObject, statementType } from '@chronolog-ledger/core'
+import { compareBytes, expectTag, fixedBytes, asRecord, freshObjectId, genesisId, planId, principalId, statementDigest, toHex, verifyMLDSA65Sync, type Capability, type IntentBody, type SignedStatement, type VersionedObject, statementType } from '@chronolog-ledger/core'
 import { Bytes32Ty, recordTy, U64Ty, UnitTy, vec } from '@chronolog-ledger/crl-ref'
 import { accountOf, payAll, type OnBehalf, type Party, type Sum } from './accounts.js'
-import { guardedBy, readTerms, UNIT, wire, type Guarding } from './codec.js'
-import { and, goesTo, id, inItsName, or, predicate, principalOf, reject, rules, signedBy, total, tx, u256, u64, when, type Term } from './dsl.js'
+import { readTerms, under, UNIT, wire, type Guarding } from './codec.js'
+import { accept, and, goesTo, id, inItsName, or, predicate, principalOf, reject, rules, signedBy, total, tx, u256, when, type Term } from './dsl.js'
 import { signStatement, type Cap, type Held, type IntentPlan, type LedgerId, type LedgerRef, type NewOutput, type Signer } from './intent.js'
 
 /**
@@ -50,12 +50,12 @@ export const approvedBy = (who: Term) => tx.statements.any(s => and(s.get('typeI
 export const TreasuryDatumTy = recordTy({ members: MembersTy, threshold: U64Ty })
 export const { program: treasury, ref: TREASURY_REF } = predicate(TreasuryDatumTy, UnitTy, d => {
   const agreed = rules([outweighs(d, who => or(signedBy(who), approvedBy(who))), 1302])
-  return tx.target.cases(inItsName(agreed), reject(1301))
+  return tx.target.cases({ ...inItsName(agreed), Output: () => accept }, reject(1301))
 })
 const treasuryDatum = (g: Group) => wire({ members: wireMembers(g), threshold: g.threshold })
 /** An output only the group can spend. It may hold a capability: then the group is its holder. */
 export const treasuryOf = (g: Group, holds: Pick<NewOutput, 'capability'> = {}): NewOutput =>
-  ({ ...holds, ownership: guardedBy(TREASURY_REF), datum: treasuryDatum(checkGroup(g)) })
+  ({ ...holds, ...under(TREASURY_REF, treasuryDatum(checkGroup(g))) })
 export const readTreasury = (object: Guarding): Group | null => readTerms(object, TREASURY_REF, readGroup, treasuryDatum)
 /**
  * A member's approval of `body`, whoever else signs or approves it. Show them `reviewIntent` of the
@@ -113,11 +113,10 @@ export function countApprovals(body: IntentBody, group: Group, given: readonly A
  * single key made it, and its members alone can mint, burn, and end the rights to.
  */
 export function genesisTreasury(ledger: LedgerId, index: number): { account: Uint8Array; found(g: Group, capability?: Capability): VersionedObject } {
-  const createdTxId = genesisId(ledger.logId, ledger.domainId), objectId = freshObjectId(createdTxId, index)
+  const objectId = freshObjectId(genesisId(ledger.logId, ledger.domainId), index)
   return { account: accountOf({ objectId }), found(g, capability) {
     const { ownership, datum } = treasuryOf(g)
-    return { objectId, version: 0n, domainId: ledger.domainId, ownership, datum: datum!, capability: capability ?? null,
-      provenance: { originLogId: ledger.logId, originDomainId: ledger.domainId, createdTxId } }
+    return { objectId, version: 0n, ownership, datum: datum!, capability: capability ?? null }
   } }
 }
 
@@ -134,12 +133,12 @@ const carry = (d: Term, t: Term) => rules([tx.now.lt(d.get('closesMs')), 1312], 
 const giveBack = (d: Term) => rules([or(d.get('closesMs').le(tx.now), signedBy(d.get('payee'))), 1315])
 /** Whatever lies in its account goes to the payee or back, and nowhere else. It stays when it is empty, as members may have agreed to more than one payment. */
 export const { program: motion, ref: MOTION_REF } = predicate(MotionDatumTy, UnitTy, d => tx.target.cases({
-  Take: i => tx.takes.at(i).match(reject(1311), t => when(goesTo(t, d.get('payee')), carry(d, t), when(goesTo(t, d.get('returnTo')), giveBack(d), reject(1314)))) }, reject(1311)))
+  Take: i => tx.takes.at(i).match(reject(1311), t => when(goesTo(t, d.get('payee')), carry(d, t), when(goesTo(t, d.get('returnTo')), giveBack(d), reject(1314)))), Output: () => accept }, reject(1311)))
 
 const motionDatum = (t: MotionTerms) => wire({ closesMs: t.closesMs, members: wireMembers(t), payee: t.payee, returnTo: t.returnTo, threshold: t.threshold })
 /** Put money of `from`'s to a motion. Output 0 is the motion, and anybody can add to its account. */
 export const moveThat = (from: Party, t: MotionTerms, sums: readonly Sum[]): IntentPlan =>
-  ({ ...payAll(from, sums.map(s => ({ ...s, to: { output: 0 } }))), outputs: [{ ownership: guardedBy(MOTION_REF), datum: motionDatum({ ...t, ...checkGroup(t) }) }] })
+  ({ ...payAll(from, sums.map(s => ({ ...s, to: { output: 0 } }))), outputs: [under(MOTION_REF, motionDatum({ ...t, ...checkGroup(t) }))] })
 export const readMotion = (object: Guarding): MotionTerms | null => readTerms(object, MOTION_REF, d =>
   ({ ...readGroup(d), closesMs: int(d, 'closesMs'), payee: id32(d, 'payee'), returnTo: id32(d, 'returnTo') }), motionDatum)
 /** A member's consent, for this motion only and all that is put to it. It cannot be taken back. */

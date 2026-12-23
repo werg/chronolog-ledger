@@ -1,6 +1,6 @@
 import {
   assetPrincipal, compareBytes, encodeEvidence, encodeFinding, encodePayload, encodeTransaction, equalBytes, FINDING, freshObjectId, heldRef, importIdOf, objectPrincipal, onceUntil, principalId, sigPayload, signMLDSA65Sync, statementDigest, toHex, txId,
-  type Capability, type CapabilityUse, type CapRef, type Evidence, type Finding, type Goes, type IntentBody, type Laying, type LedgerImport, type ObjectRef, type Once, type OwnershipGuard, type PredicateTarget, type ResourceDescriptor,
+  type Capability, type CapabilityUse, type CapRef, type Evidence, type Finding, type Goes, type IntentBody, type Laying, type LedgerImport, type ObjectRef, type Once, type Ownership, type PredicateTarget, type Redeemer, type ResourceDescriptor,
   type RowSource, type RowWant, type SignedStatement, type StatementCore, type SupplyOf, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
@@ -18,12 +18,12 @@ export type Held = Pick<VersionedObject, 'objectId' | 'version' | 'ownership'>
 export type Cap = Pick<VersionedObject, 'objectId' | 'version' | 'capability'>
 export interface Guarded { object: Held; redeemer?: Uint8Array; fuel?: bigint }
 export interface NewOutput {
-  ownership: OwnershipGuard
+  ownership: Ownership
   datum?: Uint8Array
   capability?: Capability | null
   /** The consumed object this output continues; a fresh object otherwise. */
   successorOf?: ObjectRef
-  /** For an output whose predicate runs when it is created. */
+  /** For the program that is to have it. */
   redeemer?: Uint8Array
   fuel?: bigint
   /** For a capability granted in the name of a guarded object (its `accountOf`), which the plan reads or consumes. */
@@ -117,13 +117,12 @@ function guardsOf(plan: IntentPlan): Uint8Array[] {
   // Anybody up the line can revoke, and only the ledger knows who that is
   const revokes = (plan.revoke ?? []).some(c => c.redeemer)
   const asked = [...(plan.inputs ?? []).map(x => x.object), ...(plan.refs ?? []).filter(o => revokes || names.has(toHex(objectPrincipal(o.objectId))))]
-  const all = [...asked.flatMap(o => 'predicateRef' in o.ownership ? [o.ownership.predicateRef[1]] : []), ...(plan.guards ?? [])]
+  const all = [...asked.flatMap(o => o.ownership.kind === 'program' ? [o.ownership.programId] : []), ...(plan.guards ?? [])]
   return all.sort(compareBytes).filter((x, i) => !i || !equalBytes(x, all[i - 1]!))
 }
 
 /**
- * The canonical intent of a plan: inputs and signers sorted, objects named by index, a redeemer in
- * its place for every predicate the kernel will require. The kernel decides; this only arranges.
+ * The canonical intent of a plan: inputs and signers sorted, objects named by index. The kernel decides; this only arranges.
  */
 export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
   const once = onceOf(plan), until = onceUntil(once.id)
@@ -142,34 +141,23 @@ export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
     if (!who) throw new TypeError('intent: nobody says who takes')
     return who
   }
-  const redeemersByTarget: IntentBody['redeemersByTarget'] = []
-  const redeem = (kind: PredicateTarget['kind'], index: number, x: Judged) => {
-    if (x.redeemer) redeemersByTarget.push({ target: { kind, index }, redeemer: x.redeemer, fuelLimit: x.fuel ?? DEFAULT_PREDICATE_FUEL })
-  }
-  inputs.forEach((x, i) => redeem('input', i, x))
-  outputs.forEach((x, i) => redeem('output', i, x))
-  takes.forEach((x, i) => redeem('take', i, x))
-  takes.forEach((x, i) => redeem('supply', i, x.policy ?? {}))
-  outputs.forEach((x, i) => redeem('grant', i, x.grant ?? {}))
+  const judged = (x: Judged | undefined): Redeemer | null => x?.redeemer ? { value: x.redeemer, fuelLimit: x.fuel ?? DEFAULT_PREDICATE_FUEL } : null
   const revoke = [...(plan.revoke ?? [])].sort((a, b) => compareBytes(a.objectId, b.objectId))
-  revoke.forEach((x, i) => redeem('revocation', i, x))
   return {
-    once, logId: ledger.logId, domainId: ledger.domainId, authorityCutMs: ledger.authorityCutMs, requiredSigners: [...plan.signers].sort(compareBytes),
-    rows, takes: takes.map(t => ({ row: names.indexOf(nameOf(t.from)), amount: t.amount, by: word(t), to: goesTo(t.to), laid: t.laid ?? null })), wants: [...(plan.wants ?? [])],
-    consumedInputs: inputs.map(x => heldRef(x.object)), guards: guardsOf(plan),
+    once, logId: ledger.logId, domainId: ledger.domainId, authorityCutMs: ledger.authorityCutMs,
+    validFromMs: plan.validFromMs ?? null, validUntilMs: plan.validUntilMs ?? (until === null ? null : BigInt(until) * 60_000n), requiredSigners: [...plan.signers].sort(compareBytes),
+    rows, takes: takes.map(t => ({ row: names.indexOf(nameOf(t.from)), amount: t.amount, by: word(t), to: goesTo(t.to), laid: t.laid ?? null, redeemer: judged(t), supply: judged(t.policy) })), wants: [...(plan.wants ?? [])],
+    consumedInputs: inputs.map(x => ({ object: heldRef(x.object), redeemer: judged(x) })), guards: guardsOf(plan),
     readOnlyRefs: [...(plan.refs ?? []).map(r => ({ kind: 'object' as const, objectRef: heldRef(r) })),
       ...allStatements(ledger, plan).map(s => ({ kind: 'statement' as const, digest: statementDigest(s.core) })),
       ...(plan.imports ?? []).map(x => ({ kind: 'import' as const, importId: importIdOf(x.from), target: target(x.to) }))],
     capabilityUses: [...takes.flatMap((t, takeIndex): CapabilityUse[] => t.mint ? [{ capRef: capRef(t.mint), use: { kind: 'mint', takeIndex } }] : []),
       ...(plan.uses ?? []).map((u): CapabilityUse => ({ capRef: capRef(u.capability), use: { kind: 'act', target: target(u.act), amount: u.amount } }))],
-    revocations: revoke.map(r => { const { objectId, giver } = capRef(r); return { id: objectId, giver } }),
+    revocations: revoke.map(r => { const { objectId, giver } = capRef(r); return { id: objectId, giver, redeemer: judged(r) } }),
     programs: (plan.programs ?? []).map(encodeProgram), definitions: [...(plan.definitions ?? [])],
     proposedOutputs: outputs.map(o => ({
       identity: o.successorOf ? { kind: 'successor', inputIndex: inputIndex(o.successorOf) } : { kind: 'fresh' },
-      ownership: o.ownership, datum: o.datum ?? NO_DATUM, capability: o.capability ?? null })),
-    redeemersByTarget,
-    declaredBounds: { maxFuel: redeemersByTarget.reduce((n, r) => n + r.fuelLimit, 0n), maxOutputs: outputs.length, maxDatumBytes: 4096,
-      validFromMs: plan.validFromMs ?? null, validUntilMs: plan.validUntilMs ?? (until === null ? null : BigInt(until) * 60_000n) },
+      ownership: o.ownership, datum: o.datum ?? NO_DATUM, capability: o.capability ?? null, redeemer: judged(o), grant: judged(o.grant) })),
   }
 }
 

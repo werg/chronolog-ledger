@@ -85,10 +85,8 @@ def ExecutionAttestation.context (a : ExecutionAttestation) : QcContext :=
 
 /-- Where in the source's state a row is, and its value there, none for what is missing. An account with nothing in it
     has no row, and only a resource can say that it used nothing: a contract's marks go with its other rows. -/
-def ImportedRow.entry (domainId : String) : ImportedRow → Result (String × ByteArray × Option Row)
-  | .object o => do
-    require (o.domainId = domainId) "import:not_in_state"
-    return (o.held.topic.name, Slot.objects.key o.ref.objectId, some (.bytes (← encodeLedgerCbor o.encode)))
+def ImportedRow.entry : ImportedRow → Result (String × ByteArray × Option Row)
+  | .object o => do return (o.held.topic.name, Slot.objects.key o.ref.objectId, some (.bytes (← encodeLedgerCbor o.encode)))
   | .account k n => do
     require (0 < n ∧ n < 2^128) "import:not_in_state"
     return ((Topic.account k.1).name, Slot.balances.key k.2, some (.bytes (balanceRow n)))
@@ -96,7 +94,7 @@ def ImportedRow.entry (domainId : String) : ImportedRow → Result (String × By
 
 /-- Check what an import carries of the place of its row. -/
 def LedgerImport.shown (commits : Commitment) (x : LedgerImport) : Result Unit := do
-  let (topic, key, value) ← x.row.entry x.attestation.domainId
+  let (topic, key, value) ← x.row.entry
   commits.shows x.attestation.domainStateRoot topic key value x.proof
 
 /-- Its committee signed the state it names, and the row holds there. Whether to believe that

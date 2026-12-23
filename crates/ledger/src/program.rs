@@ -178,9 +178,9 @@ impl Ledger {
         let seen = Seen { topics, wanted: RefCell::new(BTreeSet::new()) };
         let state = self.state(&seen);
         let mut rows = size::named_rows(&state, &t.intent.body, &x.named);
-        for r in &t.intent.body.inputs {
-            if state.object(r)?.is_some_and(|o| o.ownership.program().is_some()) {
-                rows.push((r.topic(), Table::Intentions, effect_id(&fact.request, &consumption_slot(&r.object())).to_vec()));
+        for x in &t.intent.body.inputs {
+            if state.object(&x.object)?.is_some_and(|o| o.ownership.program().is_some()) {
+                rows.push((x.object.topic(), Table::Intentions, effect_id(&fact.request, &consumption_slot(&x.object.object())).to_vec()));
             }
         }
         // Where nobody looks what is there, nothing is needed either

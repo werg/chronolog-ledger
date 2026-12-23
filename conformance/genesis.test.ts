@@ -23,11 +23,11 @@ const program = encodeProgram(counting.program), policy = counting.ref
 type Resource = NonNullable<GenesisForm['resources']>[number]
 type Thing = NonNullable<GenesisForm['objects']>[number]
 const asset = (name: string, more: Partial<Resource> = {}): Resource => ({ salt: sha256(utf8(name)), issuer: alice.principalId, kind: 'fungible', displayDecimals: 0,
-  supplyPolicy: 'capability-controlled', maxSupply: null, policyPredicateRef: null, metadataDigest: sha256(utf8(name)), ...more })
-const thing = (more: Partial<Thing> = {}): Thing => ({ datum: null, ownership: { kind: 'ownedByPrincipal', principalId: N.creator }, ...more })
+  mintedBy: 'issuer', program: null, maxSupply: null, metadataDigest: sha256(utf8(name)), ...more })
+const thing = (more: Partial<Thing> = {}): Thing => ({ datum: null, ownership: { kind: 'person', principalId: N.creator }, ...more })
 const unlimited = { giver: alice.principalId, limits: { total: null, perTx: null, period: null }, temporalBound: { validFromMs: null, expiresAtMs: null, expiresAtAuthorityCutMs: null },
   minAuthorityCutMs: 0n, delegationDepth: 0, lineage: [] }
-const guarded = { kind: 'sharedByPredicate', domainId: N.domain, predicateRef: policy, paramsDigest: fixed(8) } as const
+const guarded = { kind: 'program', programId: policy } as const
 
 /** A treasury that issues its own coin, with every name there is. */
 const TREASURY: GenesisForm = {
@@ -91,18 +91,15 @@ describe('a genesis', () => {
     const at = (domainId: string) => () => one({}, { ...HERE, domainId })
     for (const good of ['x'.repeat(128), '0', 'A.b_c:d-e']) expect(at(good)().code).toBe('accepted')
     for (const bad of ['x'.repeat(129), '', '.a', '-a', ':a', '_a', 'a/b', 'a b', 'ä', 'a\n']) expect(at(bad), JSON.stringify(bad)).toThrow()
-    const shared = (domainId: string) => code({ programs: [program], objects: [thing({ ownership: { ...guarded, domainId } })] })
-    expect([shared('escrow'), shared('other'), shared('x'.repeat(128)), shared('x'.repeat(129)), shared('a/b')])
-      .toEqual(['accepted', 'object:invalid_genesis', 'object:invalid_genesis', 'genesis:malformed', 'genesis:malformed'])
     // The reader in TypeScript, on the same edge
     const described = (originDomainId: string) => () => decodeResourceDescriptor(toCbor({ kind: 'fungible', originLogId: fixed(1), originDomainId, issuerPrincipalId: fixed(1), salt: fixed(1),
-      displayDecimals: 0, supplyPolicy: 'fixed', maxSupply: null, policyPredicateRef: null, metadataDigest: fixed(1) }))
+      displayDecimals: 0, mintedBy: 'nobody', program: null, maxSupply: null, metadataDigest: fixed(1) }))
     expect(described('x'.repeat(128))).not.toThrow()
     expect(described('x'.repeat(129))).toThrow('domain id')
   })
 
   it('is refused where a rule is broken', () => {
-    const usd = asset('usd'), capped = asset('capped', { supplyPolicy: 'capped', maxSupply: 50n }), gold = asset('gold', { supplyPolicy: 'fixed' }), art = asset('art', { kind: 'non-fungible' })
+    const usd = asset('usd'), capped = asset('capped', { mintedBy: 'issuer', maxSupply: 50n }), gold = asset('gold', { mintedBy: 'nobody' }), art = asset('art', { kind: 'non-fungible' })
     const base = { programs: [program], resources: [usd, capped, gold, art] }, invalid = 'object:invalid_genesis'
     const account = (i: number, amount: bigint, owner = alice.principalId) => ({ owner, resourceId: N.resource(i), amount })
     const cap = (spec: object, more: object = {}) => thing({ capability: { ...unlimited, spec, ...more } as never })
@@ -111,9 +108,8 @@ describe('a genesis', () => {
     const cases: [string, string, GenesisForm][] = [
       ['a program that is none', 'predicate:invalid_program', { programs: [encode('x')] }],
       ['a resource twice', 'resource:already_defined', { resources: [usd, usd] }],
-      ['a capped resource without a cap', 'resource:invalid_descriptor', { resources: [{ ...usd, supplyPolicy: 'capped' }] }],
-      ['a supply for a predicate to decide, and no predicate', 'resource:invalid_descriptor', { resources: [{ ...usd, supplyPolicy: 'predicate-controlled' }] }],
-      ['a policy the ledger lacks', 'predicate:unknown_program', { resources: [{ ...usd, supplyPolicy: 'predicate-controlled', policyPredicateRef: policy }] }],
+      ['a supply for a predicate to decide, and no predicate', 'resource:invalid_descriptor', { resources: [{ ...usd, mintedBy: 'program' }] }],
+      ['a policy the ledger lacks', 'predicate:unknown_program', { resources: [{ ...usd, mintedBy: 'program', program: policy }] }],
       ['an account twice', 'account:malformed', { ...base, accounts: [account(0, 1n), account(0, 1n)] }],
       ['an account of nothing', 'account:malformed', { ...base, accounts: [account(0, 0n)] }],
       ['an account of a collection', 'supply:wrong_kind', { ...base, accounts: [account(3, 1n)] }],

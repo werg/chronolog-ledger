@@ -2,7 +2,7 @@ import {
   encodeEvidence, encodeFinding, encodeLedgerCbor, encodeTransitionIntent, FINDING, rowId, sha256, stepInputHash, stepsRoot, txId, utf8,
   type Capability, type Claim, type IntentBody, type RowTerms, type SignedStatement, type VersionedObject,
 } from '@chronolog-ledger/core'
-import { bytesTy, encodeProgram, programRef, recordTy, U64Ty, UnitTy, vec, Bool, ObjectView, type Expr, type Program, type Ty } from '@chronolog-ledger/crl-ref'
+import { bytesTy, encodeProgram, programId, recordTy, U64Ty, UnitTy, vec, Bool, OutputView, type Expr, type Program, type Ty } from '@chronolog-ledger/crl-ref'
 import { accountOf, allow, asTreasury, pay, signStatement, treasury, treasuryOf, type IntentPlan, type NewOutput } from '@chronolog-ledger/kit'
 import { capability, owned } from '@chronolog-ledger/kit/testing'
 import { alice, bob, by, bySort, bytesOf, descriptor, encode, fixed, fixtureSigner, genesisObject, give, has, LEDGER, make, makeUnit, Scenario, SIGNERS } from './ledger-fixtures.js'
@@ -34,7 +34,7 @@ function forever(loops: number, first: readonly Expr[], op: (made: (i: number) =
 /** Writes and hashes something of each object that is made, for each that is read, for each that is used up. */
 const eachOfEach: Program = (() => {
   const over = (tag: 'ctxInputs' | 'ctxRefInputs' | 'ctxOutputs', initE: Expr, stepBody: Expr): Expr => ({ tag: 'fold', vecE: { tag }, initE, stepBody })
-  const field = ObjectView.tag === 'record' ? ObjectView.fields.findIndex(([name]) => name === 'provenance') : -1
+  const field = OutputView.tag === 'record' ? OutputView.fields.findIndex(([name]) => name === 'ownership') : -1
   const hash: Expr = { tag: 'sha256', bytesE: { tag: 'encodeCanonical', e: { tag: 'getField', recE: v(0), fieldIdx: field } } }
   return program({ tag: 'ite', cond: { tag: 'eq', a: over('ctxInputs', { tag: 'litBytes32', b: fixed(0) }, over('ctxRefInputs', v(1), over('ctxOutputs', v(1), hash))), b: { tag: 'litBytes32', b: fixed(0) } }, thenE: { tag: 'reject', code: 1 }, elseE: accept })
 })()
@@ -72,16 +72,16 @@ const checks: readonly (readonly [string, Program])[] = [
   ['a program of long names', filled(i => same(none(wide(U64Ty, 100 + i))))],
 ]
 function programs(loops: number): Scenario[] {
-  const of = (ref: ReturnType<typeof programRef>, fuel: bigint): NewOutput => ({ ownership: { kind: 'ownedByPredicate', predicateRef: ref, paramsDigest: fixed(1), checkOnInit: true }, datum: UNIT, redeemer: UNIT, fuel })
+  const of = (ref: ReturnType<typeof programId>, fuel: bigint): NewOutput => ({ ownership: { kind: 'program', programId: ref }, datum: UNIT, redeemer: UNIT, fuel })
   const run = steps(loops).map(([name, p]) => {
     const s = new Scenario(name, { programs: [p] }, { maxFuel: MAX_FUEL })
-    s.run('until the fuel is gone', { ...nothing, outputs: [of(programRef(p), loops === 3 ? 3_900_000n : 10_000n)] }, null)
+    s.run('until the fuel is gone', { ...nothing, outputs: [of(programId(p), loops === 3 ? 3_900_000n : 10_000n)] }, null)
     return s
   })
   const check = checks.map(([name, p]) => {
     const s = new Scenario(name, { programs: [p] }, { maxFuel: MAX_FUEL, programs: 'open' })
-    s.run('run once', { ...nothing, outputs: [of(programRef(p), 10n)] }, null)
-    s.run('run for each of 32 outputs', { ...nothing, outputs: times(32, () => of(programRef(p), 10n)) }, null)
+    s.run('run once', { ...nothing, outputs: [of(programId(p), 10n)] }, null)
+    s.run('run for each of 32 outputs', { ...nothing, outputs: times(32, () => of(programId(p), 10n)) }, null)
     s.run('added once more', { ...nothing, programs: [p] }, null)
     return s
   })
@@ -92,7 +92,7 @@ function programs(loops: number): Scenario[] {
 function rows(): Scenario[] {
   const money = times(16, i => descriptor(alice, 'money ' + i)), datum = encode(new Uint8Array(4093)), full = (name: string) => genesisObject(name, { ownership: owned(alice), datum })
   const objects = times(64, i => full('full ' + i)), small = times(64, i => genesisObject('small ' + i, { ownership: owned(alice) }))
-  const bytesDatum = program(accept, bytesTy(4096)), guarded = times(32, i => genesisObject('guarded ' + i, { ownership: { kind: 'ownedByPredicate', predicateRef: programRef(bytesDatum), paramsDigest: fixed(1), checkOnInit: false }, datum: encode(new Uint8Array(1150)) }))
+  const bytesDatum = program(accept, bytesTy(4096)), guarded = times(32, i => genesisObject('guarded ' + i, { ownership: { kind: 'program', programId: programId(bytesDatum) }, datum: encode(new Uint8Array(1150)) }))
   const s = new Scenario('rows', { resources: money, objects: [...objects, ...guarded, ...small], accounts: [alice, bob].flatMap(p => money.map(d => has(p, d, 100n))), programs: [bytesDatum, eachOfEach] }, { maxFuel: MAX_FUEL })
   const plain = (more: Partial<NewOutput> = {}): NewOutput => ({ ownership: owned(bob), ...more })
   const branch = (name: string, plan: IntentPlan, edit?: Parameters<Scenario['run']>[3]) => { const b = s.branch(name); b.run(name, plan, null, edit); return b }
@@ -104,7 +104,7 @@ function rows(): Scenario[] {
     branch('32 objects moved and 32 read', { ...moved, refs: objects.slice(32) }),
     branch('32 objects gone on with', { ...moved, outputs: times(32, i => plain({ datum, ownership: owned(alice), successorOf: objects[i]! })) }),
     branch('32 predicates that see 32 guarded objects', { ...nothing, inputs: guarded.slice(0, 32).map(object => ({ object, redeemer: UNIT, fuel: 5n })), outputs: [] }),
-    branch('each of 32 objects made, for each of 32 read, for each of 32 used up', { ...nothing, inputs: small.slice(32).map(object => ({ object })), refs: small.slice(0, 32), outputs: times(32, i => plain(i ? {} : { ownership: { kind: 'ownedByPredicate', predicateRef: programRef(eachOfEach), paramsDigest: fixed(1), checkOnInit: true }, datum: UNIT, redeemer: UNIT, fuel: 2_900_000n })) }),
+    branch('each of 32 objects made, for each of 32 read, for each of 32 used up', { ...nothing, inputs: small.slice(32).map(object => ({ object })), refs: small.slice(0, 32), outputs: times(32, i => plain(i ? {} : { ownership: { kind: 'program', programId: programId(eachOfEach) }, datum: UNIT, redeemer: UNIT, fuel: 2_900_000n })) }),
     branch('64 accounts', { ...by(alice, bob), takes: times(32, i => give([alice, bob][i % 2]!, money[i >> 1]!, 1n, ids('someone', 32)[i]!)) }),
     branch('32 takes from one account to one other', { ...by(alice), takes: times(32, () => give(alice, money[0]!, 1n, bob)) }),
     branch('one more than it has, at the last of 32', { ...by(alice), takes: times(32, i => give(alice, money[0]!, i < 31 ? 3n : 8n, bob)) }),
@@ -180,7 +180,7 @@ function bytes(): Scenario[] {
   const spoiled = data.slice(); spoiled[spoiled.length - 1]! ^= 0x40
   const raw = (name: string, intent: Uint8Array, statements: Uint8Array[] = []) => { const b = s.branch(name); b.add(name, intent, statements, 'codec:invalid_cbor@0'); return b }
   const tooMany = (name: string, edit: NonNullable<NonNullable<Parameters<Scenario['run']>[3]>['edit']>) => { const b = s.branch(name); b.run(name, { ...nothing, outputs: [{ ownership: owned(alice) }] }, null, { edit }); return b }
-  const deep = (n: number, inner: unknown): unknown => n === 0 ? inner : [deep(n - 1, inner)], nest = encode(times(130, () => deep(30, []))).slice(0, 4096)
+  const deep = (n: number, inner: unknown): unknown => n === 0 ? inner : [deep(n - 1, inner)]
   const long = signStatement(LEDGER, fixed(5), encode(new Uint8Array(4000)), [alice])
   return [
     show('a mebibyte of steps, shown', { kind: 'data', claim: claim(BigInt(leaves.length), root) }, data),
@@ -190,10 +190,10 @@ function bytes(): Scenario[] {
     raw('a mebibyte that is no intent', encode(times(MIB / 9 | 0, () => 2n ** 60n)).slice(0, MIB)),
     raw('a mebibyte that is no statement', encodeLedgerCbor(encodeTransitionIntent(s.signed({ ...nothing, outputs: [{ ownership: owned(alice) }] }))), [encode(new Uint8Array(MIB - 5))]),
     (() => { const b = s.branch('a mebibyte of signers'); b.run('a mebibyte of signers', nothing, null, { tamper: i => ({ ...i, body: { ...i.body, requiredSigners: close(MIB / 34 - 200 | 0) } }) }); return b })(),
-    tooMany('a mebibyte of inputs', b => { b.consumedInputs = close(MIB / 110 | 0).map(objectId => ({ holder: fixed(1), objectId, version: 0n })) }),
-    tooMany('a mebibyte of revocations', b => { b.revocations = close(MIB / 80 | 0).map(id => ({ id, giver: fixed(1) })) }),
-    tooMany('a mebibyte of redeemers', b => { b.redeemersByTarget = times(MIB / 120 | 0, index => ({ target: { kind: 'input' as const, index }, redeemer: UNIT, fuelLimit: 0n })) }),
-    tooMany('a mebibyte of one output', b => { b.declaredBounds.maxDatumBytes = 1 << 20; b.proposedOutputs[0]!.datum = encode(new Uint8Array(MIB - 9000)) }),
+    tooMany('a mebibyte of inputs', b => { b.consumedInputs = close(MIB / 130 | 0).map(objectId => ({ object: { holder: fixed(1), objectId, version: 0n }, redeemer: null })) }),
+    tooMany('a mebibyte of revocations', b => { b.revocations = close(MIB / 90 | 0).map(id => ({ id, giver: fixed(1), redeemer: null })) }),
+    tooMany('a mebibyte of redeemers', b => { b.consumedInputs = close(MIB / 160 | 0).map(objectId => ({ object: { holder: fixed(1), objectId, version: 0n }, redeemer: { value: UNIT, fuelLimit: 0n } })) }),
+    tooMany('a mebibyte of one output', b => { b.proposedOutputs[0]!.datum = encode(new Uint8Array(MIB - 9000)) }),
     tooMany('the deepest datums', b => { b.proposedOutputs = times(32, () => ({ ...b.proposedOutputs[0]!, datum: encode(times(120, () => deep(29, []))) })) }),
     (() => { const b = s.branch('16 statements'); b.run('16 statements', { ...nothing, statements: times(16, i => signStatement(LEDGER, fixed(i), encode(new Uint8Array(4000)), SIGNERS)), outputs: [{ ownership: owned(alice) }] }, null); return b })(),
     (() => { const b = s.branch('statements of a mebibyte'); b.run('statements of a mebibyte', { ...nothing, statements: [{ ...long, core: { ...long.core, payload: encode(new Uint8Array(MIB - 9000)) } }], outputs: [{ ownership: owned(alice) }] }, null); return b })(),
@@ -204,9 +204,9 @@ function bytes(): Scenario[] {
 const members = times(58, i => [fixtureSigner(100 + i), 1n] as [ReturnType<typeof fixtureSigner>, bigint]), abroad = new SourceLedger(fixed(31), 'abroad', members)
 const boxes = times(8, i => abroad.object('box ' + i, { ownership: owned(alice), datum: encode(new Uint8Array(4093)) })), attested = abroad.state({ objects: [...boxes, ...times(300, i => abroad.object('other ' + i, { ownership: owned(bob) }))] }, 5n)
 function imports(): Scenario[] {
-  const any = program(accept), wrapped = times(8, i => descriptor(alice, 'wrapped ' + i, { supplyPolicy: 'predicate-controlled', policyPredicateRef: programRef(any) }))
+  const any = program(accept), wrapped = times(8, i => descriptor(alice, 'wrapped ' + i, { mintedBy: 'program', program: programId(any) }))
   const s = new Scenario('imports', { programs: [any], resources: wrapped }, { maxFuel: MAX_FUEL, sources: [abroad.source] })
-  const plan = (n: number): IntentPlan => ({ ...nothing, guards: [programRef(any)[1]], imports: boxes.slice(0, n).map((o, i) => ({ from: attested.carry(o).value, to: { supply: i } })),
+  const plan = (n: number): IntentPlan => ({ ...nothing, guards: [programId(any)], imports: boxes.slice(0, n).map((o, i) => ({ from: attested.carry(o).value, to: { supply: i } })),
     takes: wrapped.slice(0, n).map(d => make(d, 1n, alice, { policy: { redeemer: UNIT, fuel: 5_000n } })) })
   return [1, 8].map(n => { const b = s.branch(n + ' imports'); b.run(n + ' imports of the largest committee', plan(n), null, { imports: boxes.slice(0, n).map(o => attested.carry(o)) }); return b })
 }
@@ -231,7 +231,7 @@ export function brim(): Scenario[] {
   // How many rounds: as many as leave a datum of 1 to 4 KB to make up
   const p = program({ tag: 'ite', cond: { tag: 'and', a: rounds(169, 30), b: rounds(17, 1) }, thenE: accept, elseE: { tag: 'reject', code: 1 } }, bytesTy(4096))
   const s = new Scenario('to the brim', { programs: [p] }, { maxFuel: MAX_FUEL })
-  const plan = (fuel: bigint, fill: number): IntentPlan => ({ ...nothing, outputs: [{ ownership: { kind: 'ownedByPredicate', predicateRef: programRef(p), paramsDigest: fixed(1), checkOnInit: true }, datum: encode(new Uint8Array(fill)), redeemer: UNIT, fuel }] })
+  const plan = (fuel: bigint, fill: number): IntentPlan => ({ ...nothing, outputs: [{ ownership: { kind: 'program', programId: programId(p) }, datum: encode(new Uint8Array(fill)), redeemer: UNIT, fuel }] })
   const probe = s.branch('probe'); probe.run('probe', plan(3_935_000n, 256), null)
   const used = probe.last!.fuel, before = 2_000n + BigInt(bytesOf(probe.steps[0]!)) + 10_000n + 40_000n, steps = used - before, fill = 256 + Number(MAX_FUEL - used)
   const at = (name: string, fuel: bigint, expected: string) => { const b = s.branch(name); b.run(name, plan(fuel, fill), expected); return b }

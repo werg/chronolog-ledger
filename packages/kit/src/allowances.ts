@@ -23,7 +23,7 @@ export interface GrantTerms {
 export interface AllowanceTerms extends GrantTerms { from: OnBehalf; resourceId: Uint8Array; recipient?: Uint8Array }
 /** Leave to act for `from` where a contract asks for `scope`, on the object `target` and the agreement `bound` only, if given. */
 export interface PowerTerms extends GrantTerms { scope: string; target?: Uint8Array; bound?: Uint8Array }
-const owner = (principalId: Uint8Array) => ({ kind: 'ownedByPrincipal' as const, principalId })
+const owner = (principalId: Uint8Array) => ({ kind: 'person' as const, principalId })
 function grant(t: GrantTerms, spec: (grantor: Uint8Array) => Capability['spec']): IntentPlan {
   const { who, signers, refs, judged, once } = actFor(t.from)
   return { ...once && { once }, signers, refs, outputs: [{ ownership: owner(t.to), grant: judged,
@@ -60,7 +60,7 @@ export function passOn(parent: VersionedObject, holder: Party, to: Uint8Array, n
     outputs: [{ ownership: owner(to), capability: { ...c, spec: narrower.spec ?? c.spec,
       limits: { ...NO_LIMITS, ...narrower.limits }, delegationDepth: narrower.delegationDepth ?? 0, lineage: [...c.lineage, parent.objectId],
       temporalBound: { ...c.temporalBound, expiresAtMs: narrower.expiresAtMs ?? c.temporalBound.expiresAtMs } } },
-    ...(guarded ? [{ ownership, datum, capability: c, successorOf: parent }] : [])],
+    ...(guarded ? [{ ownership, datum, capability: c, successorOf: parent, ...judged }] : [])],
     revoke: (narrower.ends ?? []).map(c => ({ ...c, ...judged })) }
 }
 /** End capabilities and everything passed on from them, by who granted or passed them on. */

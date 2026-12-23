@@ -5,8 +5,8 @@ import {
 } from '@chronolog-ledger/core'
 import { consumedKey, firstFalseStep, objectKey, verifying, type LedgerState, type RowKey } from '@chronolog-ledger/ledger-program/world'
 import {
-  accountOf, answer, ask, begin, closeChecked, followCheckedHandover, openCheckedVault, openTicket, pay, payCheckedExit, post, postable, posts, readCheckedVault, readNote, readPost, request, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
-  takeCheckedClaim, vault, type IntentPlan, type Shown, type Signer,
+  accountOf, answer, ask, begin, closeChecked, followCheckedHandover, openCheckedVault, openTicket, pay, payCheckedExit, post, postable, readCheckedVault, readNote, readPost, request, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
+  takeCheckedClaim, type IntentPlan, type Shown, type Signer,
 } from './index.js'
 import { UNIT } from './codec.js'
 import { alice, bob, carol, code, committee, DAY, heirs, HOUR, keeper, L2, lie, mallory, members, NOT_NOW, poster, TERMS, trading, trust, usd, world } from './checked-world.js'
@@ -293,7 +293,7 @@ describe('a checked vault', () => {
         expect(code(w.home, answer(q, p, { ...honest, evidence: { ...evidence, ...bad } }, poster.principalId, w.home.now))).toBe('finding:not_found')
     })
     it('no object it once had for one that said something else', async () => {
-      const { w } = await trading(), hers = { kind: 'ownedByPrincipal' as const, principalId: mallory.principalId }
+      const { w } = await trading(), hers = { kind: 'person' as const, principalId: mallory.principalId }
       const [thing] = w.home.apply({ signers: [mallory.principalId], outputs: [{ ownership: hers }] }) as [VersionedObject]
       w.home.apply({ signers: [mallory.principalId], inputs: [{ object: thing }], outputs: [{ ownership: hers }] })
       // The home quorum signs a state in which an object, long used up, is a deposit of 500

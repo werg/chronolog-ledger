@@ -19,7 +19,7 @@ interface Tx { cbor: string; txId: string; planId: string; sigPayload: string; o
 function same(body: IntentBody): Tx {
   const cbor = encodeLedgerCbor(encodeIntentBody(body)), id = txId(body), [tx] = oracle(['tx'], [cbor]) as [Tx]
   expect(tx).toMatchObject({ cbor: toHex(cbor), txId: toHex(id), planId: toHex(planId(body)), sigPayload: toHex(sigPayload(body.logId, body.domainId, id)),
-    objectIds: body.proposedOutputs.map(({ identity: i }, n) => toHex(i.kind === 'successor' ? body.consumedInputs[i.inputIndex]!.objectId : freshObjectId(id, n))) })
+    objectIds: body.proposedOutputs.map(({ identity: i }, n) => toHex(i.kind === 'successor' ? body.consumedInputs[i.inputIndex]!.object.objectId : freshObjectId(id, n))) })
   return tx
 }
 
@@ -34,7 +34,7 @@ it('names somebody by the hash of their public key', () => {
 })
 it('reckons the bytes and ids of a transition, and those of what it makes', () => {
   const w = world(), plan: IntentPlan = { signers: [alice.principalId], inputs: [{ object: w.deed }], takes: [give(alice, w.usd, 70n, bob)], outputs: [{ ownership: owned(bob) }, { ownership: owned(alice), successorOf: w.deed },
-    { ownership: { kind: 'immutable' }, datum: encode({ outputOrdinal: 0 }) }] }
+    { ownership: { kind: 'nobody' }, datum: encode({ outputOrdinal: 0 }) }] }
   const tx = same(draft(LEDGER, plan))
   expect(tx.versions).toEqual(['0', '1', '0'])
   expect(tx.objectIds[1]).toBe(toHex(w.deed.objectId))
@@ -44,12 +44,12 @@ it('reckons the bytes and ids of a transition, and those of what it makes', () =
   expect(oracle(['statement'], [encodeLedgerCbor(encodeSignedStatement(agreement))])).toEqual([{ digest: toHex(statementDigest(agreement.core)) }])
 })
 it('has the programs of which Lean proves something', () => {
-  expect(oracle(['escrow-ref'])).toEqual([{ ref: toHex(ESCROW_REF[1]), program: toHex(encodeProgram(escrow)), agreementType: toHex(ESCROW_AGREEMENT) }])
+  expect(oracle(['escrow-ref'])).toEqual([{ ref: toHex(ESCROW_REF), program: toHex(encodeProgram(escrow)), agreementType: toHex(ESCROW_AGREEMENT) }])
   const all = [['vault', VAULT_REF, vault], ['vesting', VESTING_REF, vesting], ['treasury', TREASURY_REF, treasury], ['motion', MOTION_REF, motion], ['office', OFFICE_REF, office], ['box', BOX_REF, box],
     ['person', PERSON_REF, person]] as const
   // Those of posts and checked vaults name others (`CheckedProofs.lean`)
-  const [checked] = oracle(['checked-refs', toHex(NOTES_REF[1])]) as [{ posts: string; checkedVault: string }], named = { posts, checkedVault }
-  const other = [...all.filter(([name, ref, program]) => { const [lean] = oracle([name + '-ref']) as [{ ref: string; program: string }]; return lean.ref !== toHex(ref[1]) || lean.program !== toHex(encodeProgram(program)) }).map(([name]) => name),
+  const [checked] = oracle(['checked-refs', toHex(NOTES_REF)]) as [{ posts: string; checkedVault: string }], named = { posts, checkedVault }
+  const other = [...all.filter(([name, ref, program]) => { const [lean] = oracle([name + '-ref']) as [{ ref: string; program: string }]; return lean.ref !== toHex(ref) || lean.program !== toHex(encodeProgram(program)) }).map(([name]) => name),
     ...(['posts', 'checkedVault'] as const).filter(name => checked[name] !== toHex(encodeProgram(named[name])))]
   // TODO These have changed with the topics, and their proofs are among those left out (`CheckAxioms.lean`). Until Lean has them again nothing is proved of what the kit ships
   expect(other).toEqual(['vault', 'treasury', 'motion', 'person', 'posts', 'checkedVault'])

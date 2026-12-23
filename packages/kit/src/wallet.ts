@@ -32,7 +32,7 @@ export class Wallet<Result> {
   get principalId(): Uint8Array { return this.signer.principalId }
 
   async review(body: IntentBody): Promise<IntentReview> {
-    const held = new Map(await Promise.all([...body.consumedInputs, ...body.readOnlyRefs.flatMap(r => r.kind === 'object' ? [r.objectRef] : [])].map(async r => [toHex(r.objectId), await this.ledger.object(r)] as const)))
+    const held = new Map(await Promise.all([...body.consumedInputs.map(x => x.object), ...body.readOnlyRefs.flatMap(r => r.kind === 'object' ? [r.objectRef] : [])].map(async r => [toHex(r.objectId), await this.ledger.object(r)] as const)))
     const lying = new Map(await Promise.all(body.rows.flatMap(r => r.kind === 'row' ? [toHex(r.rowId)] : []).map(async id => [id, await this.ledger.row(id)] as const)))
     return reviewIntent(body, [this.principalId, ...this.accounts], { object: (r: ObjectRef) => held.get(toHex(r.objectId)), row: id => lying.get(toHex(id)) })
   }

@@ -2,10 +2,10 @@ import {
   CHECKABLE_FUEL, committeeConfigHash, described, encodeBalance, encodeGrantRecord, encodeLedgerCbor, encodeResourceDescriptor, encodeSupplyRecord, encodeTransaction, encodeVersionedObject, equalBytes,
   executionAttestationPreimage, heldRef, mldsa65PublicKeyFromSeedSync, onceId, settlementQC, sha256, toCbor, toHex, utf8,
   type Capability, type CapabilitySpec, type CommitteeConfig, type ExecutionSignable, type ImportSource, type IntentBody, type ImportedRow, type LedgerConfig, type LedgerImport, type LedgerRules, type ObjectRef,
-  type OwnershipGuard, type ResourceDescriptor, type SignedStatement, type Transaction, type VersionedObject,
+  type Ownership, type ResourceDescriptor, type SignedStatement, type Transaction, type VersionedObject,
   suppliedAsset,
 } from '@chronolog-ledger/core'
-import { encodeProgram, programRef, type Program } from '@chronolog-ledger/crl-ref'
+import { encodeProgram, programId, type Program } from '@chronolog-ledger/crl-ref'
 import { balanceKey, boundOf, History, LedgerState, objectKey, outputsOf, proveRow, rulesOf, topic, type Outcome, type Row } from '@chronolog-ledger/ledger-program/world'
 import type { Sum } from './accounts.js'
 import { escrow, lockEscrow, settleEscrow, signEscrowAgreement, type EscrowAgreement } from './escrow.js'
@@ -16,7 +16,7 @@ export function testSigner(name: string): Signer {
   const seed = sha256(utf8('chronolog-ledger/test-signer/' + name))
   return keySigner({ publicKey: mldsa65PublicKeyFromSeedSync(seed), signingSeed: seed })
 }
-export const owned = (who: Signer): OwnershipGuard => ({ kind: 'ownedByPrincipal', principalId: who.principalId })
+export const owned = (who: Signer): Ownership => ({ kind: 'person', principalId: who.principalId })
 /** `giver`: who grants it, or the issuer of what it mints. */
 export function capability(giver: Pick<Signer, 'principalId'>, spec: CapabilitySpec, more: Partial<Capability> = {}): Capability {
   return { spec, giver: giver.principalId, limits: { total: null, perTx: null, period: null }, temporalBound: { validFromMs: null, expiresAtMs: null, expiresAtAuthorityCutMs: null }, minAuthorityCutMs: 0n,
@@ -37,7 +37,7 @@ export function startRows({ programs = [], resources = [], objects = [], account
   const supply = new Map(resources.map(d => [toHex(d.resourceId), 0n])), add = (id: Uint8Array, n: bigint) => { supply.set(toHex(id), (supply.get(toHex(id)) ?? 0n) + n) }
   for (const a of accounts) add(a.resourceId, a.amount)
   return [
-    ...programs.map((p): Row => [topic('program', programRef(p)[1]), 'programs', NO_KEY, encodeProgram(p)]),
+    ...programs.map((p): Row => [topic('program', programId(p)), 'programs', NO_KEY, encodeProgram(p)]),
     ...resources.map((d): Row => [topic('asset', d.resourceId), 'definitions', NO_KEY, encodeLedgerCbor(encodeResourceDescriptor(d))]),
     ...resources.map(({ resourceId }): Row => { const n = supply.get(toHex(resourceId))!; return [topic('supply', resourceId), 'supply', NO_KEY, encodeLedgerCbor(encodeSupplyRecord({ totalMinted: n, totalBurned: 0n, circulating: n }))] }),
     ...accounts.map((a): Row => [...balanceKey(a.owner, suppliedAsset({ resourceId: a.resourceId, unit: a.unit ?? null })), encodeBalance(a.amount)]),
@@ -68,7 +68,7 @@ export class TestLedger {
   }
   descriptor(issuer: Signer, name: string, more: Partial<ResourceDescriptor> = {}): ResourceDescriptor {
     return described({ kind: 'fungible', originLogId: this.ref.logId, originDomainId: this.ref.domainId, issuerPrincipalId: issuer.principalId, salt: sha256(utf8(name)),
-      displayDecimals: 0, supplyPolicy: 'capability-controlled', maxSupply: null, policyPredicateRef: null, metadataDigest: sha256(utf8(name)), ...more })
+      displayDecimals: 0, mintedBy: 'issuer', program: null, maxSupply: null, metadataDigest: sha256(utf8(name)), ...more })
   }
   /** Its history, when others check it (`checkable`). */
   history: History | null = null
@@ -137,8 +137,8 @@ export const draft = (ledger: LedgerRef, plan: IntentPlan): IntentBody => buildI
 export function purchase<L extends LedgerRef>(ledger: L, buyer: Signer, seller: Signer, options: { purchases?: number; amount?: bigint; deadlineMs?: bigint; arbiter?: Signer } = {}) {
   const amount = options.amount ?? 100n, salt = sha256(utf8('TEST_USD'))
   const usd = described({ kind: 'fungible', originLogId: ledger.logId,
-    originDomainId: ledger.domainId, issuerPrincipalId: buyer.principalId, salt, displayDecimals: 0, supplyPolicy: 'fixed', maxSupply: null,
-    policyPredicateRef: null, metadataDigest: sha256(utf8('Test dollars')) })
+    originDomainId: ledger.domainId, issuerPrincipalId: buyer.principalId, salt, displayDecimals: 0, mintedBy: 'nobody', program: null, maxSupply: null,
+    metadataDigest: sha256(utf8('Test dollars')) })
   const asset: Sum = { resourceId: usd.resourceId, amount }
   return {
     ledger, buyer, seller, usd,
@@ -149,7 +149,7 @@ export function purchase<L extends LedgerRef>(ledger: L, buyer: Signer, seller: 
         deadlineMs: options.deadlineMs ?? 500n, documentDigest }
       return { deal, statement: signEscrowAgreement(ledger, deal, buyer, seller) }
     },
-    lock: ({ deal, statement }: SignedDeal): IntentPlan => lockEscrow(ledger, deal, statement),
+    lock: ({ deal, statement }: SignedDeal): IntentPlan => lockEscrow(deal, statement),
     settle: (escrowed: Held, { deal }: SignedDeal, how: 'Release' | 'Refund', by: Signer = buyer): IntentPlan => settleEscrow(escrowed, deal, how, [by.principalId]),
   }
 }

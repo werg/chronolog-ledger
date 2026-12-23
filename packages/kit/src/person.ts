@@ -1,8 +1,8 @@
 import { asRecord, compareBytes, equalBytes, expectTag, fixedBytes, type CborVal, type VersionedObject } from '@chronolog-ledger/core'
 import { Bytes32Ty, option, recordTy, U64Ty, UnitTy, variantTy, vec } from '@chronolog-ledger/crl-ref'
 import type { OnBehalf } from './accounts.js'
-import { action, guardedBy, readTerms, wire, type Guarding } from './codec.js'
-import { and, goesOn, inItsName, or, predicate, reject, rules, signedBy, tx, yes, type Term } from './dsl.js'
+import { action, readTerms, under, wire, type Guarding } from './codec.js'
+import { accept, and, goesOn, inItsName, or, predicate, reject, rules, signedBy, tx, yes, type Term } from './dsl.js'
 import type { Guarded, Held, IntentPlan, NewOutput } from './intent.js'
 import { approvedBy, checkGroup, MembersTy, outweighs, wireMembers, type Group } from './treasury.js'
 
@@ -59,7 +59,7 @@ export const { program: person, ref: PERSON_REF } = predicate(PersonDatumTy, Per
   const now = d.get('rules'), wrong = reject(1331), device = now.get('devices').any(agrees)
   const chosen = outweighs(now, agrees)
   const kept = (n: Term) => n.get('rules').eq(now), settled = (n: Term) => n.get('pending').isNone(), someone = (r: Term) => r.get('devices').any(() => yes)
-  return tx.target.cases({ ...inItsName(act.cases({ Use: () => rules([device, 1332]) }, wrong)), Input: i => act.cases({
+  return tx.target.cases({ Output: () => accept, ...inItsName(act.cases({ Use: () => rules([device, 1332]) }, wrong)), Input: i => act.cases({
     Use: () => rules([device, 1332], [goes(i, n => n.eq(d)), 1335]),
     Add: () => rules([device, 1332], [goes(i, n => and(n.get('pending').eq(d.get('pending')), n.get('rules').get('members').eq(now.get('members')),
       n.get('rules').get('threshold').eq(now.get('threshold')), n.get('rules').get('waitMs').eq(now.get('waitMs')), now.get('devices').every(x => n.get('rules').get('devices').contains(x)))), 1335]),
@@ -82,7 +82,7 @@ function checkRules(r: PersonRules): PersonRules {
   return { devices, recovery: r.recovery && checkGroup(r.recovery), waitMs: r.waitMs }
 }
 type Holds = Pick<NewOutput, 'capability'>
-const output = (t: PersonTerms, holds: Holds): NewOutput => ({ ...holds, ownership: guardedBy(PERSON_REF), datum: personDatum(t) })
+const output = (t: PersonTerms, holds: Holds): NewOutput => ({ ...holds, ...under(PERSON_REF, personDatum(t), action('Use')) })
 /** An output that is a person's account. Money is paid to its `accountOf`. */
 export const personOf = (r: Omit<PersonRules, 'recovery'> & { recovery?: Group | null }, holds: Holds = {}): NewOutput =>
   output({ ...checkRules({ ...r, recovery: r.recovery ?? null }), pending: null }, holds)

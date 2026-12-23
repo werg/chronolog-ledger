@@ -94,11 +94,10 @@ impl LedgerImport {
     pub fn check(&self, host: &impl Host) -> Rule<()> {
         let a = &self.attestation;
         verify(a, &self.certificate, &self.committee, host)?;
-        let here = !matches!(&self.row, ImportedRow::Object { object } if object.domain_id != a.domain_id);
         let small = !matches!(&self.row, ImportedRow::Account { balance, .. } if !balance.is_u128() || *balance == Amount::ZERO);
         let (key, value) = self.entry();
         let shown = proves(&a.state_root, &key, value.as_deref(), &self.proof);
-        require(here && small && shown, "import:not_in_state")
+        require(small && shown, "import:not_in_state")
     }
     /// Whether the log's authority names its ledger and committee.
     pub fn is_configured(&self, sources: &[ImportSource]) -> bool {

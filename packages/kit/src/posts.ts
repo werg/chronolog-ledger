@@ -1,10 +1,10 @@
 import { asRecord, expectTag, equalBytes as same, objectPrincipal, u256ToBytes, type CborVal, type Claim, type LedgerImport, type ObjectRef, type VersionedObject } from '@chronolog-ledger/core'
-import { Bool, Bytes32Ty, option, recordTy, U256Ty, U64Ty, UnitTy, variantTy, vec } from '@chronolog-ledger/crl-ref'
-import { accountIn, and, givenBy, givesAsItEnds, no, not, or, predicate, principalOf, reject, rules, signedBy, tx, u256, u64, when, yes, type Term } from './dsl.js'
+import { Bool, Bytes32Ty, option, recordTy, U256Ty, U64Ty, UnitTy, variantTy } from '@chronolog-ledger/crl-ref'
+import { accountIn, and, givenBy, givesAsItEnds, guardedIn, isFresh, no, not, or, predicate, principalOf, reject, rules, signedBy, tx, u256, u64, when, yes, type Term } from './dsl.js'
 import { accountOf } from './accounts.js'
-import { amountOf, id32, int, judgedBy, optional, optionOf, readJudged, UNIT, wire, type Guarding } from './codec.js'
+import { amountOf, id32, int, guardedBy, optional, optionOf, readJudged, UNIT, wire, type Guarding } from './codec.js'
 import type { Held, IntentPlan, Shown, Taking } from './intent.js'
-import { ClaimTy, found, guardedIn, isFresh, isRequest, near, passed } from './notes.js'
+import { ClaimTy, found, isRequest, near, passed } from './notes.js'
 
 /**
  * What a checked vault (`checked.ts`) goes by, and what may be asked about it, all at home (Spec 07).
@@ -109,7 +109,7 @@ export const { program: posts, ref: POSTS_REF } = predicate(PostsDatumTy, UnitTy
   Take: i => rules([givesAsItEnds(i), 1600]),
   Input: i => tx.inputs.at(i).match(reject(1600), o => d.cases({ Post: p => settledPost(i, o.get('objectId'), p), Question: q => settledQuestion(i, q) })),
   // What a post goes on as is for the one it was to judge
-  OutputInit: i => tx.outputs.at(i).match(reject(1600), o => d.cases({ Post: p => when(isFresh(o), posted(o, p), rules([o.get('identity').cases({ Successor: j => tx.inputs.at(j).has(b => says(b, 'Post', () => yes)) }, no), 1600])),
+  Output: i => tx.outputs.at(i).match(reject(1600), o => d.cases({ Post: p => when(isFresh(o), posted(o, p), rules([o.get('identity').cases({ Successor: j => tx.inputs.at(j).has(b => says(b, 'Post', () => yes)) }, no), 1600])),
     Question: q => rules([isFresh(o), 1600], [asked(o, q), 1603]) })),
 }, reject(1600)))
 
@@ -191,7 +191,7 @@ const theirs = <T>(x: T | null): T => {
   return x
 }
 
-const guarded = judgedBy(POSTS_REF)
+const guarded = guardedBy(POSTS_REF)
 /** A payment that input `of` leaves; none when it is nothing. */
 const leave = (of: Pick<ObjectRef, 'objectId'>, to: Uint8Array, resourceId: Uint8Array, amount: bigint): Taking[] => amount === 0n ? [] : [{ from: { owner: accountOf(of), resourceId }, amount, to, redeemer: UNIT }]
 /** What somebody puts up for the object that output 0 makes. */

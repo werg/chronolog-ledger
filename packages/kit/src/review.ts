@@ -1,4 +1,4 @@
-import { equalBytes, objectPrincipal, suppliedAsset, toHex, txId, freshObjectId, type Capability, type IntentBody, type LaidRow, type Laying, type ObjectRef, type OwnershipGuard, type RowTake, type VersionedObject } from '@chronolog-ledger/core'
+import { equalBytes, objectPrincipal, suppliedAsset, toHex, txId, freshObjectId, type Capability, type IntentBody, type LaidRow, type Laying, type ObjectRef, type Ownership, type RowTake, type VersionedObject } from '@chronolog-ledger/core'
 import { accountOf, type Sum } from './accounts.js'
 import { readBox } from './box.js'
 import { readMessage, readPeer, readVault } from './bridge.js'
@@ -65,7 +65,7 @@ export interface IntentReview {
   readonly makes: readonly Sum[]
   readonly destroys: readonly Sum[]
   /** Capabilities the transition issues, and to whom. */
-  readonly powers: readonly { readonly capability: Capability; readonly holder: OwnershipGuard }[]
+  readonly powers: readonly { readonly capability: Capability; readonly holder: Ownership }[]
   /** Ids (hex) of capabilities it revokes, and digests (hex) of statements it relies on. */
   readonly revokes: readonly string[]
   readonly statements: readonly string[]
@@ -81,7 +81,7 @@ export interface Known {
 
 /** Whether a capability is a new power over what is `p`'s. */
 const grantorOf = (c: Capability | null, p: Uint8Array) => c !== null && !c.lineage.length && 'grantor' in c.spec && equalBytes(c.spec.grantor, p)
-const guarded = (o: OwnershipGuard) => o.kind === 'ownedByPredicate' || o.kind === 'sharedByPredicate'
+const guarded = (o: Ownership) => o.kind === 'program'
 
 /** `who` is the person: their key, and any other principal that is theirs, such as the account of a `person` they are a device of. */
 export function reviewIntent(body: IntentBody, who: Uint8Array | readonly Uint8Array[], find: Known): IntentReview {
@@ -96,7 +96,7 @@ export function reviewIntent(body: IntentBody, who: Uint8Array | readonly Uint8A
     if (!row) concerns.push({ kind: 'unknown-row', rowId: toHex(r.rowId) })
     return row ?? null
   })
-  const made = (i: number) => objectPrincipal(freshOf(i)), freshOf = (i: number) => { const { identity } = body.proposedOutputs[i]!; return identity.kind === 'successor' ? body.consumedInputs[identity.inputIndex]!.objectId : freshObjectId(tx, i) }
+  const made = (i: number) => objectPrincipal(freshOf(i)), freshOf = (i: number) => { const { identity } = body.proposedOutputs[i]!; return identity.kind === 'successor' ? body.consumedInputs[identity.inputIndex]!.object.objectId : freshObjectId(tx, i) }
   /** Everything that moves, with whom it leaves and whom it reaches; null for a supply, or a row that isn't known here. */
   const moves = body.takes.flatMap((t: RowTake, i) => {
     const row = rows[t.row]
@@ -121,14 +121,14 @@ export function reviewIntent(body: IntentBody, who: Uint8Array | readonly Uint8A
   }
   const drawn = (p: Uint8Array) => moves.flatMap(m => equalBytes(body.takes[m.i]!.by, p) ? [m.sum] : [])
   const objects: Uint8Array[] = []
-  for (const ref of body.consumedInputs) {
+  for (const { object: ref } of body.consumedInputs) {
     const o = known(ref)
     if (!o || !guarded(o.ownership)) continue
     objects.push(accountOf(o))
     settles.push({ rules: recognize(o), sums: drawn(accountOf(o)) })
   }
   // Objects that are only read: what matters of one is what leaves its accounts, and who gets a power over them. Predicates judge that, so each has a redeemer
-  if (body.redeemersByTarget.some(r => r.target.kind === 'take' || r.target.kind === 'grant')) for (const r of body.readOnlyRefs) {
+  if (body.takes.some(t => t.redeemer) || body.proposedOutputs.some(o => o.grant)) for (const r of body.readOnlyRefs) {
     const o = r.kind === 'object' ? known(r.objectRef) : null
     if (!o || !guarded(o.ownership)) continue
     const owner = accountOf(o), sums = drawn(owner)

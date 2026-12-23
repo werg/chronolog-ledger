@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { committeeConfigHash, committeeOf, equalBytes, toHex, type Claim, type VersionedObject } from '@chronolog-ledger/core'
+import { committeeOf, equalBytes, toHex, type Claim, type VersionedObject } from '@chronolog-ledger/core'
 import { type LedgerState } from '@chronolog-ledger/ledger-program/world'
 import {
   accountOf, answer, ask, begin, CheckedBridge, closeChecked, followCheckedHandover, openCheckedVault, openTicket, payCheckedExit, post, postable, readCheckedVault, readHandover, readNote, readPost, readQuestion, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
@@ -7,7 +7,7 @@ import {
 } from './index.js'
 import { NEAR_MS } from './notes.js'
 import { alice, bob, carol, heirs, L2, lie, mallory, members, people, poster, TERMS, trading, trust, usd } from './checked-world.js'
-import { below, drawnBytes, merged, MS, SEED, several, trying } from './meeting.js'
+import { drawnBytes, merged, MS, SEED, several, trying } from './meeting.js'
 import { TEST_LEDGER } from './testing.js'
 
 interface Move { readonly name: string; readonly plan: IntentPlan }
