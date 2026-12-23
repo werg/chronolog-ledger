@@ -17,9 +17,20 @@ The ledger and Chronolog have grown several mechanisms for the same job. This pa
 | It takes effect later, unless stopped | notice for the rules, a person's slow change | **one waiting act** (section 3) |
 | Several agree | voters' proposals, a treasury's approvals, helpers, recovery, renewal of presence | **an entry that carries the others' signatures** |
 | From one ledger to another | effects and outbox, imports, certificates, handovers, `Unused` | **a message**, shown by a path (Chronolog's `ANSWERS_PLAN.md`) |
-| Something outside the ledger is set off, such as a payout | an intention, and a `release` in the same entry with a destination | **the final outcome itself.** It covers what the entry set off, and whoever carries it out goes by the contract and the accounts in it. It doesn't go by a time limit alone while something somebody is owed hangs on it. A destination of its own goes: only whoever entered it had chosen that, and the other signers hadn't signed it |
+| Something outside the ledger is set off, such as a payout | an intention, and a `release` in the same entry with a destination | **an open job: a row** (below) |
 | "Domain D had root R at time T" | finality certificate, settlement certificate, checkpoint claim, point | **a vote that names the root** |
 | Who decides what is final | notary, committee, members present | **one program** with settings (section 4) |
+
+**An open job is a row,** written by the entry that sets it off and laid with whoever carries it out: `{ id, from: the contract, what }`. There is no release beside it. It goes when they enter "done", for as many as they like in one entry.
+
+- *Only the contract makes one, and names who carries it out.* So whoever enters a transaction can't choose where it goes. Before, they did, and the other signers hadn't signed it.
+- *Only if there is something to do outside.* Today every consumed object with a contract writes an intention, also when a payment stays within the ledger. Those would be rows that nobody ever takes away. Whoever wants to know what happened reads the history.
+- *It is there until it's done,* without a time limit. A checkpoint carries it and a path shows it, so a service that was off for a week finds it, and `history` need not keep contents for this. If a service stays away for good, its open jobs stand there for all to see, and hold up nobody.
+- *It counts once it's final,* read like any other row of the final state. Where topics are settled one by one, the entry has to be final in every topic it writes.
+- *It is an add:* its id follows from the entry, so no two of them conflict, and none comes back once it's gone.
+- *Whoever causes it pays for the row,* and its size has a limit.
+- *Twice outside:* a service that stops between paying and saying "done" finds the job again. So it hands the row's id on to whatever it calls, or looks there first. No ledger can take that off its hands.
+- *Where money hangs on it,* that is a row with conditions ([17-LAWS.md](17-LAWS.md) §2): if the service does nothing until a day, the owner has it back. "Done" is only the service's word.
 
 ## 2. Nothing happens twice
 
