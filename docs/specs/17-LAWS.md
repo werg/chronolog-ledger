@@ -202,7 +202,7 @@ An auction house proves that the highest bid wins. **If it doesn't, people are s
 
 ### An example: a fund that others trade for
 
-People pay into a fund. Whoever qualifies submits a trading strategy, which gets some of the money for a time, may buy approved assets alone, and in the end all of it is back in the fund's own asset. *Decided on 2026-12-23 after a7236's trial. The laws of all pools above and those of `risk` are proved in the model. The proof about the Rust program is being made.*
+People pay into a fund. Whoever qualifies submits a trading strategy, which gets some of the money for a time, may buy approved assets alone, and in the end all of it is back in the fund's own asset. *Decided on 2026-12-23 after a7236's trial. The laws of all pools above and those of `risk` are proved about the Rust program itself (`experiments/laws/rust/pool` on `laws-trials`, `aaf224d`; run again for this page: translated anew, no hole, only Lean's three usual axioms). What this rests on besides: that Charon and Aeneas translate the Rust rightly, and the compiler. It is a trial and not part of the ledger yet.*
 
 **A mandate is an ordinary pool with a topic of its own, and its shares belong to the fund.** The strategy proposes trades and never owns anything.
 
