@@ -1,66 +1,54 @@
 //! What the Lean oracle answers (`formal/lean/Oracle/Main.lean`), answered by the ledger's rules in Rust, in
 //! the same words: the suites give both the same lines and compare the answers.
-use ledger::value::V;
-use ledger::cbor::{decode, decode_part, encode, whole, Cbor, Malformed, MAX_PART_BYTES, Read, Reader};
+use ledger::cbor::{decode, encode, whole, Cbor, Malformed, Read, Reader};
+use ledger::findings::Home;
 use ledger::genesis::{start, Place};
-use ledger::ids::{hex, sha256, signed_payload, DomainId, Id, PublicKey};
-use ledger::imports::{ImportSource, LedgerImport};
-use ledger::judge::{finding_holds, Bench, Limited};
-use ledger::kernel::{materialize, transition, Authority, Call, Findings, Outcome, Programs};
-use ledger::state::{apply, Fault, Host, Key, Rows, Rule, State, Stop, Table, Tables, Writes};
-use ledger::work;
-use ledger::types::{IntentBody, SignedStatement, TransitionIntent};
-use std::{fmt::Write, rc::Rc};
+use ledger::ids::{effect_id, hex, sha256, signed_payload, DomainId, Id};
+use ledger::imports::ImportSource;
+use ledger::judge::{finding_holds, Fact};
+use ledger::kernel::{materialize, transition, Authority, Call, Findings, Intention, Outcome, Programs};
+use ledger::messages::stage;
+use ledger::program::{bound, open_payload, Checkable, Config, ConfigFormat};
+use ledger::state::{Host, Key, Rows, Rule, State, Stop, Table, Tables, Verdict, Writes};
+use ledger::tree::Tree;
+use ledger::types::{IntentBody, SignedStatement, VersionedObject};
+use ledger::value::V;
+use std::rc::Rc;
 
+pub mod host;
 pub mod programs;
-mod prolly;
-#[cfg(target_arch = "wasm32")]
-mod meter;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
 /// The suites' double of a signature, the same relation as Lean's: they have no keys to sign with.
 struct Double;
 impl Host for Double {
-    fn verify(&self, key: &[u8], message: &Id, signature: &[u8]) -> bool {
+    fn verify(&self, key: &[u8], message: &Id, signature: &[u8]) -> Rule<bool> {
         let (hash, rest) = signature.split_at(32);
-        hash == sha256(&[key, message].concat()) && rest.iter().all(|b| *b == 0)
+        Ok(hash == sha256(&[key, message].concat()) && rest.iter().all(|b| *b == 0))
     }
-    fn proves(&self, root: &Id, row: &Key, value: Option<&[u8]>, proof: &[u8]) -> bool {
-        prolly::proves(root, row, value, proof)
-    }
-}
-/// `run` has no other ledger's interpreter and no witness, so no finding that takes running anything holds.
-impl Bench for Double {
-    fn interpreter(&self) -> Id {
-        [0; 32]
-    }
-    fn witnessed<'a>(&'a self, _: &Id, _: &[u8]) -> Rule<Box<dyn Limited + 'a>> {
-        Err(Stop::Fault(Fault::State("witness")))
+    /// Nobody can be asked here, so no finding that takes another program holds.
+    fn judge(&self, _: &Id, _: &[u8]) -> Rule<Option<Verdict>> {
+        Ok(None)
     }
 }
 
 struct Step {
-    intent: Rc<[u8]>,
-    at_ms: u64,
-    fact_id: Id,
+    payload: Rc<[u8]>,
+    fact: Fact,
     cut_ms: u64,
-    keys: Option<Vec<Rc<[u8]>>>,
     revoked: Vec<Id>,
     roles: Vec<(Id, Rc<[u8]>)>,
     open: bool,
     max_fuel: u64,
-    statements: Vec<Rc<[u8]>>,
-    sources: Option<Vec<ImportSource>>,
-    imports: Vec<Rc<[u8]>>,
-    evidence: Vec<Rc<[u8]>>,
+    sources: Vec<ImportSource>,
 }
 struct Request {
     log_id: Id,
     domain_id: DomainId,
-    keys: Vec<Rc<[u8]>>,
-    sources: Vec<ImportSource>,
-    rows: Rows,
+    /// Whether its steps can be shown to others.
+    checkable: bool,
+    tree: Tree,
     steps: Vec<Step>,
 }
 fn list<T>(r: &mut Reader, mut read: impl FnMut(&mut Reader) -> Read<T>) -> Read<Vec<T>> {
@@ -70,150 +58,156 @@ fn source(r: &mut Reader) -> Read<ImportSource> {
     r.tuple(3)?;
     Ok(ImportSource { log_id: Cbor::read(r)?, domain_id: Cbor::read(r)?, committee: Cbor::read(r)? })
 }
-fn unhex(text: &[u8]) -> Option<Vec<u8>> {
+pub fn unhex(text: &[u8]) -> Option<Vec<u8>> {
     let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
     text.chunks(2).map(|two| Some(digit(two[0])? << 4 | digit(*two.get(1)?)?)).collect()
 }
 fn row(r: &mut Reader) -> Read<(Key, Vec<u8>)> {
-    r.tuple(2)?;
-    let (table, key) = r.text()?.split_once('/').ok_or(Malformed)?;
-    let table = *Table::ALL.iter().find(|t| t.name() == table).ok_or(Malformed)?;
-    Ok(((table, unhex(key.as_bytes()).ok_or(Malformed)?), r.bytes()?.to_vec()))
+    r.tuple(3)?;
+    let name = r.text()?;
+    let table = *Table::ALL.iter().find(|t| t.name() == name).ok_or(Malformed)?;
+    Ok(((table, r.bytes()?.to_vec()), r.bytes()?.to_vec()))
 }
 fn step(r: &mut Reader) -> Read<Step> {
-    r.tuple(13)?;
+    r.tuple(10)?;
     let role = |r: &mut Reader| {
         r.tuple(2)?;
         Ok((Cbor::read(r)?, Cbor::read(r)?))
     };
     Ok(Step {
-        intent: Cbor::read(r)?,
-        at_ms: Cbor::read(r)?,
-        fact_id: Cbor::read(r)?,
+        payload: Cbor::read(r)?,
+        fact: Fact { at_ms: Cbor::read(r)?, id: Cbor::read(r)?, request: Cbor::read(r)? },
         cut_ms: Cbor::read(r)?,
-        keys: Cbor::read(r)?,
         revoked: Cbor::read(r)?,
         roles: list(r, role)?,
         open: Cbor::read(r)?,
         max_fuel: Cbor::read(r)?,
-        statements: Cbor::read(r)?,
-        sources: r.some().then(|| list(r, source)).transpose()?,
-        imports: Cbor::read(r)?,
-        evidence: Cbor::read(r)?,
+        sources: list(r, source)?,
     })
 }
 fn request(r: &mut Reader) -> Read<Request> {
-    r.tuple(6)?;
-    Ok(Request {
-        log_id: Cbor::read(r)?,
-        domain_id: Cbor::read(r)?,
-        keys: Cbor::read(r)?,
-        sources: list(r, source)?,
-        rows: list(r, row)?.into_iter().collect(),
-        steps: list(r, step)?,
-    })
+    r.tuple(5)?;
+    let (log_id, domain_id, checkable) = (Cbor::read(r)?, Cbor::read(r)?, Cbor::read(r)?);
+    let tree = Tree::of(&list(r, row)?.into_iter().collect::<Rows>(), None).map_err(|_| Malformed)?;
+    Ok(Request { log_id, domain_id, checkable, tree, steps: list(r, step)? })
 }
 
-struct Effect {
-    id: Id,
-    slot: String,
-    topic: &'static str,
-    payload: Vec<u8>,
-}
 struct Answer {
     code: String,
     stage: u8,
     fuel: u64,
-    effects: Vec<Effect>,
+    effects: Vec<Intention>,
+    outputs: Vec<VersionedObject>,
 }
 fn refused(code: &str, stage: u8, fuel: u64) -> Answer {
-    Answer { code: code.into(), stage, fuel, effects: vec![] }
+    Answer { code: code.into(), stage, fuel, effects: vec![], outputs: vec![] }
 }
-/// The keys a step brings, and how many bytes it is beside evidence.
-fn brought<'a>(q: &'a Request, s: &'a Step) -> (&'a [Rc<[u8]>], usize) {
-    let keys = s.keys.as_ref().unwrap_or(&q.keys);
-    (keys, [&s.statements, &s.imports, keys].into_iter().flatten().map(|b| b.len()).sum::<usize>() + s.intent.len())
-}
-/// The most it can count, told from its bytes.
-fn bound(q: &Request, at: usize) -> u64 {
-    let s = &q.steps[at];
-    work::bound(s.max_fuel, &s.intent, brought(q, s).1, &s.evidence)
-}
-/// Run a step on the rows and write what it leaves; none for a fault, which no request of the suites causes, and
+/// Runs a step on the state and writes what it leaves; none for a fault, which no request of the suites causes, and
 /// for a step that counts more than its bytes said.
-fn run(q: &mut Request, at: usize) -> Option<Answer> {
-    let (answer, writes) = judge(q, at, &Double)?;
-    if answer.fuel > bound(q, at) {
+fn run(q: &mut Request, s: &Step) -> Option<Answer> {
+    let (answer, writes) = judge(q, s)?;
+    if answer.fuel > bound(s.max_fuel, &s.payload) {
         return None;
     }
-    apply(&mut q.rows, writes);
+    q.tree.write(writes).ok()?;
+    q.tree.commit(false).ok()?;
     Some(answer)
 }
 /// What a step comes to, and what it would write.
-fn judge(q: &Request, at: usize, host: &impl Bench) -> Option<(Answer, Writes)> {
-    let refused = |code: &str, stage, fuel| (refused(code, stage, fuel), Writes::new());
-    let s = &q.steps[at];
-    let (given, bytes) = brought(q, s);
-    // What costs too much by its bytes alone is not decoded
-    let weight = work::of_bytes(bytes, &s.evidence);
-    if weight > s.max_fuel {
-        return Some(refused("bounds:exceeded", 0, weight));
-    }
-    let malformed = || Some(refused("codec:invalid_cbor", 0, weight));
-    let all = |xs: &[Rc<[u8]>]| -> Read<Vec<SignedStatement>> { xs.iter().map(|b| decode_part(b)).collect() };
-    let imports: Read<Vec<LedgerImport>> = s.imports.iter().map(|b| decode_part(b)).collect();
-    let (Ok(intent), Ok(statements), Ok(imports)) = (decode_part::<TransitionIntent>(&s.intent), all(&s.statements), imports) else {
-        return malformed();
+fn judge(q: &Request, s: &Step) -> Option<(Answer, Writes)> {
+    let x = match open_payload(s.max_fuel, &s.payload) {
+        Ok(x) => x,
+        Err((code, fuel)) => return Some((refused(code, 0, fuel), Writes::new())),
     };
-    if s.evidence.iter().any(|e| e.len() > MAX_PART_BYTES) {
-        return malformed();
-    }
-    // A key of another length is nobody's
-    let keys: Vec<PublicKey> = given.iter().filter_map(|k| decode(&encode(k)).ok()).collect();
-    let holds = |finding: &[u8], evidence: &[u8], here: &State| finding_holds(finding, evidence, here, host);
+    let holds = |finding: &[u8], evidence: &[u8], here: &State| finding_holds(finding, evidence, here, &Double);
     let call = Call {
-        at_ms: s.at_ms,
-        fact_id: s.fact_id,
+        effective_time_ms: s.fact.at_ms,
+        fact_id: s.fact.id,
         authority: Authority {
             cut_ms: s.cut_ms,
-            keys: &keys,
+            keys: &x.transaction.keys,
             revoked: &s.revoked,
             roles: &s.roles,
             programs: if s.open { Programs::Open } else { Programs::Genesis },
-            sources: s.sources.as_ref().unwrap_or(&q.sources),
+            sources: &s.sources,
             max_fuel: s.max_fuel,
         },
-        effect_id: &|slot| sha256(slot.as_bytes()),
-        statements: &statements,
-        imports: &imports,
-        bytes,
-        findings: Some(Findings { evidence: &s.evidence, holds: &holds }),
+        effect_id: &|slot| effect_id(&s.fact.request, slot),
+        statements: &x.transaction.statements,
+        imports: &x.transaction.imports,
+        bytes: x.bytes,
+        checkable: q.checkable,
+        findings: Some(Findings { evidence: &x.evidence, holds: &holds }),
         vouches: None,
     };
-    let state = State { log_id: &q.log_id, domain_id: &q.domain_id, tables: &q.rows };
-    Some(match transition(&state, &intent, &call, host).ok()? {
-        Outcome::Refused { code, stage, fuel } => refused(&code, stage, fuel),
-        Outcome::Accepted(a) => {
-            let effects = a.effects.into_iter().map(|e| Effect { id: e.id, slot: e.slot, topic: e.topic, payload: e.payload });
-            (Answer { code: "accepted".into(), stage: 6, fuel: a.fuel, effects: effects.collect() }, a.writes)
-        }
+    let state = State { log_id: &q.log_id, domain_id: &q.domain_id, tables: &q.tree };
+    Some(match transition(&state, &x.transaction.intent, &call, &Double).ok()? {
+        Outcome::Refused { code, stage, fuel } => (refused(&code, stage, fuel), Writes::new()),
+        Outcome::Accepted(a) => (Answer { code: "accepted".into(), stage: 6, fuel: a.fuel, effects: a.effects, outputs: a.outputs }, a.writes),
     })
+}
+fn written(q: &Request, a: &Answer) -> String {
+    let effects: Vec<String> = a.effects.iter().map(effect).collect();
+    format!("{{\"code\":\"{}\",\"stage\":{},\"fuel\":{},\"root\":\"{}\",\"effects\":[{}]}}", a.code, a.stage, a.fuel, hex(&q.tree.root()), effects.join(","))
 }
 fn answer_run(raw: &[u8]) -> Option<String> {
     let mut q = whole(raw, request).ok()?;
-    let mut out = String::from("[");
-    for at in 0..q.steps.len() {
-        let a = run(&mut q, at)?;
-        let effects: Vec<String> = a.effects.iter().map(effect).collect();
-        let sep = if at == 0 { "" } else { "," };
-        let root = hex(&prolly::root(&q.rows));
-        let effects = effects.join(",");
-        write!(out, "{sep}{{\"code\":\"{}\",\"stage\":{},\"fuel\":{},\"root\":\"{root}\",\"effects\":[{effects}]}}", a.code, a.stage, a.fuel).ok()?;
-    }
-    out.push(']');
-    Some(out)
+    let steps = std::mem::take(&mut q.steps);
+    let all: Option<Vec<String>> = steps.iter().map(|s| run(&mut q, s).map(|a| written(&q, &a))).collect();
+    Some(format!("[{}]", all?.join(",")))
 }
-fn effect(e: &Effect) -> String {
+
+/// A ledger that takes one step after another, for whoever makes up the next one from what the last one left.
+pub struct Session(Request);
+impl Session {
+    /// Asked with a request, as `run` is.
+    pub fn open(raw: &[u8]) -> Option<Self> {
+        whole(raw, request).ok().map(Self)
+    }
+    /// One step more, and with its outcome the objects it made.
+    pub fn step(&mut self, raw: &[u8]) -> Option<String> {
+        let s = whole(raw, step).ok()?;
+        let a = run(&mut self.0, &s)?;
+        let row = written(&self.0, &a);
+        Some(format!("{},\"outputs\":{}}}", &row[..row.len() - 1], hexes(a.outputs.iter().map(encode))))
+    }
+    pub fn row(&self, table: &str, key: &[u8]) -> Option<Vec<u8>> {
+        let table = Table::ALL.iter().find(|t| t.name() == table)?;
+        self.0.tree.get(*table, key).ok()?
+    }
+}
+
+/// The same steps through the messages of the program, as a host sends them: every message with its answer, in hex. A request with roles, revoked
+/// keys or a cut has none, since the program has no such thing.
+fn answer_transcript(raw: &[u8]) -> Option<String> {
+    let mut q = whole(raw, request).ok()?;
+    let steps = std::mem::take(&mut q.steps);
+    let mut shelf = host::Shelf::default();
+    let mut host = host::Host::default();
+    let mut root = host.put(&mut shelf, &mut q.tree);
+    host.said = Some(Vec::new());
+    let mut since = 0;
+    for s in &steps {
+        if s.cut_ms != 0 || !s.revoked.is_empty() || !s.roles.is_empty() || s.fact.at_ms < since {
+            return Some("[]".into());
+        }
+        since = s.fact.at_ms;
+        let home = q.checkable.then(|| Checkable { home: Home { log_id: [0; 32], domain_id: q.domain_id.clone() } });
+        let programs = if s.open { Programs::Open } else { Programs::Genesis };
+        let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, sources: s.sources.clone(), programs, checkable: home });
+        let place = host::Place { log: q.log_id, domain: q.domain_id.to_string(), creator: vec![], module: [0; 32], config, keys: vec![] };
+        let fact = host::Fact { id: s.fact.id, request: s.fact.request, at_ms: s.fact.at_ms, payload: s.payload.to_vec() };
+        let done = host.run(&mut shelf, &place, &root, &[fact], "none");
+        let own = run(&mut q, s)?;
+        let judged = &done.judged[0];
+        let same = judged.code == own.code && judged.stage == stage(own.stage) && judged.fuel == own.fuel && done.root == q.tree.root();
+        assert!(same, "the program says {judged:?} with the root {}, the rules {}", hex(&done.root), written(&q, &own));
+        root = done.root;
+    }
+    let said: Vec<String> = host.said.iter().flatten().map(|(message, answer)| format!("[\"{}\",\"{}\"]", hex(message), hex(answer))).collect();
+    Some(format!("[{}]", said.join(",")))
+}
+fn effect(e: &Intention) -> String {
     format!("{{\"id\":\"{}\",\"slot\":\"{}\",\"topic\":\"{}\",\"payload\":\"{}\"}}", hex(&e.id), e.slot, e.topic, hex(&e.payload))
 }
 
@@ -226,10 +220,31 @@ fn answer_genesis(raw: &[u8]) -> Option<String> {
     }
     let (place, genesis) = whole(raw, read).ok()?;
     match start(&place, &genesis) {
-        Ok(rows) => Some(format!("{{\"code\":\"accepted\",\"root\":\"{}\"}}", hex(&prolly::root(&rows)))),
+        Ok(rows) => Some(format!("{{\"code\":\"accepted\",\"root\":\"{}\"}}", hex(&Tree::of(&rows, None).ok()?.root()))),
         Err(Stop::Refused(code)) => Some(format!("{{\"code\":\"{code}\"}}")),
         Err(Stop::Fault(_)) => None,
     }
+}
+
+/// The root of a state with these rows, and what shows each of these places in it, or that nothing is there.
+fn answer_prove(raw: &[u8]) -> Option<String> {
+    fn key(r: &mut Reader) -> Read<Key> {
+        r.tuple(2)?;
+        let name = r.text()?;
+        Ok((*Table::ALL.iter().find(|t| t.name() == name).ok_or(Malformed)?, r.bytes()?.to_vec()))
+    }
+    let (rows, keys) = whole(raw, |r| {
+        r.tuple(2)?;
+        Ok((list(r, row)?, list(r, key)?))
+    }).ok()?;
+    let mut tree = Tree::of(&rows.into_iter().collect::<Rows>(), None).ok()?;
+    let proofs: Option<Vec<Vec<u8>>> = keys.iter().map(|(table, key)| {
+        let before = tree.at();
+        tree.record();
+        tree.get(*table, key).ok()?;
+        Some(tree.witness(before, false).ok()?.0)
+    }).collect();
+    Some(format!("{{\"root\":\"{}\",\"proofs\":{}}}", hex(&tree.root()), hexes(proofs?.into_iter())))
 }
 
 fn hexes<'a>(all: impl Iterator<Item = Vec<u8>> + 'a) -> String {
@@ -258,89 +273,16 @@ fn answer_statement(raw: &[u8]) -> Option<String> {
     let s: SignedStatement = decode(raw).ok()?;
     Some(format!("{{\"digest\":\"{}\"}}", hex(&s.core.digest())))
 }
-fn answer_proof(raw: &[u8]) -> Option<String> {
-    let v = V::decode(raw).ok()?;
-    let [root, key, value, proof] = v.items().ok()? else { return None };
-    let value = if *value == V::Null { None } else { Some(value.raw().ok()?.to_vec()) };
-    let root = root.raw().ok()?.try_into().ok()?;
-    Some(prolly::check(&root, key.raw().ok()?, value, proof.raw().ok()?).unwrap_or(false).to_string())
-}
-
-/// Another ledger's states, whole and each under the hash of the witness that stands for it, and the
-/// signatures that are good: what `finding` judges by.
-struct Shown {
-    crl: Id,
-    states: Vec<(Id, Rows)>,
-    signed: Vec<Id>,
-}
-impl Host for Shown {
-    fn verify(&self, key: &[u8], message: &Id, signature: &[u8]) -> bool {
-        self.signed.contains(&sha256(&[key, message, signature].concat()))
-    }
-    fn proves(&self, root: &Id, row: &Key, value: Option<&[u8]>, proof: &[u8]) -> bool {
-        prolly::proves(root, row, value, proof)
-    }
-}
-/// The state with a root, whole; none when the witness has no such state, which shows when it is read.
-struct Whole<'a>(Option<&'a Rows>);
-impl<'a> Whole<'a> {
-    fn rows(&self) -> Rule<&'a Rows> {
-        self.0.ok_or(Stop::Fault(Fault::State("witness")))
-    }
-}
-impl Tables for Whole<'_> {
-    fn get(&self, table: Table, key: &[u8]) -> Rule<Option<Vec<u8>>> {
-        Tables::get(self.rows()?, table, key)
-    }
-}
-impl Limited for Whole<'_> {
-    // Whole states have no nodes to count
-    fn limit(&mut self, _: usize) {}
-    fn after(&self, writes: &Writes) -> Rule<Id> {
-        let mut rows = self.rows()?.clone();
-        apply(&mut rows, writes.clone());
-        Ok(prolly::root(&rows))
-    }
-}
-impl Bench for Shown {
-    fn interpreter(&self) -> Id {
-        self.crl
-    }
-    fn witnessed<'a>(&'a self, root: &Id, witness: &[u8]) -> Rule<Box<dyn Limited + 'a>> {
-        let mut held = self.states.iter().filter(|(hash, _)| *hash == sha256(witness)).map(|(_, rows)| rows).peekable();
-        held.peek().ok_or(Stop::Fault(Fault::State("witness")))?;
-        Ok(Box::new(Whole(held.find(|rows| prolly::root(rows) == *root))))
-    }
-}
-/// Whether the ledger with these rows finds what it is told, on that evidence.
-fn answer_finding(raw: &[u8]) -> Option<String> {
-    let read = |r: &mut Reader| -> Read<bool> {
-        r.tuple(8)?;
-        let (log_id, domain_id): (Id, Rc<str>) = (Cbor::read(r)?, Cbor::read(r)?);
-        let here: Rows = list(r, row)?.into_iter().collect();
-        let crl = Cbor::read(r)?;
-        let state = |r: &mut Reader| {
-            r.tuple(2)?;
-            Ok((Cbor::read(r)?, list(r, row)?.into_iter().collect()))
-        };
-        let bench = Shown { crl, states: list(r, state)?, signed: Cbor::read(r)? };
-        let (finding, evidence) = (r.bytes()?, r.bytes()?);
-        let here = State { log_id: &log_id, domain_id: &domain_id, tables: &here };
-        finding_holds(finding, evidence, &here, &bench).map_err(|_| Malformed)
-    };
-    whole(raw, read).ok().map(|holds| holds.to_string())
-}
-
 /// One line's answer; none for a line that is no request.
 pub fn answer(command: &str, line: &[u8]) -> Option<String> {
     let raw = unhex(line)?;
     match command {
         "run" => answer_run(&raw),
+        "transcript" => answer_transcript(&raw),
         "genesis" => answer_genesis(&raw),
+        "prove" => answer_prove(&raw),
         "tx" => answer_tx(&raw),
         "statement" => answer_statement(&raw),
-        "proof-check" => answer_proof(&raw),
-        "finding" => answer_finding(&raw),
         "crl-request" => {
             let v = V::decode(&raw).ok()?;
             let [seed, base] = v.items().ok()? else { return None };

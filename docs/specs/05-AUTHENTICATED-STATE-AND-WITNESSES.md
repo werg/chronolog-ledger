@@ -175,11 +175,11 @@ A genesis has at most 16 MiB. A test starts the same one in many logs, and the k
 | `consumed` | `objectId`, `version` | its marker |
 | `balance` | `owner`, `resourceId` | an amount, 0 without a row |
 | `resource` | `resourceId` | `{ definition, supply }` |
-| `grant` | `objectId`, `atMs` | `{ grants, left }`: its record and then its ancestors' from the nearest up, and the most a transaction at that time could still use of it under all their limits, `null` if there is none |
+| `grant` | `objectId`, `timeMs` | `{ grants, left }`: its record and then its ancestors' from the nearest up, and the most a transaction at that time could still use of it under all their limits, `null` if there is none |
 | `request` | `signers`, `commandId` | the receipt of the transaction that had it |
 | `receipt` | `planId` | its receipt |
 | `import` | `actor`, `importId` | its marker |
-| `program` | `ref`, `bytes` (whether to send them) | the bytes, or true |
+| `program` | `program`, its reference, and `bytes`, whether to send them | the bytes, or true |
 | `intention` | `effectId` | the intention |
 | `unit` | `resourceId`, `unit` | its marker |
 | `limits` | | what a transaction must keep: `maxFuel`, whether programs are `open`, whether the ledger is `checkable`, and the rules' own bounds by name |

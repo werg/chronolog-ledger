@@ -14,7 +14,7 @@ use crate::types::{
 };
 use crate::value::V;
 use crate::view::{context, target_view, Checked, Imported};
-use crate::{cbor::Canonical, names, work};
+use crate::{cbor::Canonical, names, size, work};
 use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
 use crl_core::{Program, Verdict, Views};
 
@@ -57,8 +57,10 @@ pub struct Findings<'a> {
     pub holds: &'a dyn Fn(&[u8], &[u8], &State) -> Rule<bool>,
 }
 pub struct Call<'a> {
-    /// The fact's author time; every time bound is inclusive against it.
-    pub at_ms: u64,
+    /// The one time that counts: whatever begins or runs out is compared with it, inclusively, and with no other. Whoever runs the rules says which it is,
+    /// and it never goes back from one entry to the next (Spec 11 §2). It is never a field of the transaction, or an old date would bring back
+    /// what has run out.
+    pub effective_time_ms: u64,
     pub fact_id: Id,
     pub authority: Authority<'a>,
     /// Chronolog's id of the effect in a slot of this request.
@@ -70,6 +72,8 @@ pub struct Call<'a> {
     pub findings: Option<Findings<'a>>,
     /// How many bytes the fact brings beside evidence: the intent, the keys, the statements and the imports.
     pub bytes: usize,
+    /// Whether this ledger's steps can be shown to others, so that their size is bounded.
+    pub checkable: bool,
     /// Another word on what an import shows, for a ledger that can tell by itself.
     pub vouches: Option<&'a dyn Fn(&LedgerImport) -> Rule<bool>>,
 }
@@ -122,21 +126,27 @@ fn resolve(value: &V, refs: &[Option<ObjectRef>], depth: usize) -> Rule<V> {
         _ => Ok(value.clone()),
     }
 }
+/// What output `j` makes, by its place: the next version of an input, or something new.
+pub fn ref_of_output(b: &IntentBody, tx: &Id, j: usize) -> Rule<ObjectRef> {
+    match b.outputs[j].identity {
+        Identity::Successor { input } => {
+            let r = b.inputs.get(input as usize).or_refuse("intent:malformed_inputs")?;
+            Ok(ObjectRef { object_id: r.object_id, version: r.version.checked_add(1).or_refuse("object:version_overflow")? })
+        }
+        _ => Ok(ObjectRef { object_id: IntentBody::fresh_id(tx, j), version: 0 }),
+    }
+}
 /// The outputs as objects. A payment into accounts is shown to predicates like a fresh object, but no object
 /// is kept of it.
 pub fn materialize(b: &IntentBody, tx: &Id) -> Rule<Vec<VersionedObject>> {
     let mut used = [false; MAX_INPUTS];
     let mut refs = Vec::with_capacity(b.outputs.len());
     for (j, o) in b.outputs.iter().enumerate() {
-        refs.push(match o.identity {
-            Identity::Successor { input } => {
-                let r = b.inputs.get(input as usize).or_refuse("intent:malformed_inputs")?;
-                let used = used.get_mut(input as usize).or_refuse("intent:malformed_inputs")?;
-                require(!core::mem::replace(used, true), "intent:malformed_inputs")?;
-                ObjectRef { object_id: r.object_id, version: r.version.checked_add(1).or_refuse("object:version_overflow")? }
-            }
-            _ => ObjectRef { object_id: IntentBody::fresh_id(tx, j), version: 0 },
-        });
+        if let Identity::Successor { input } = o.identity {
+            let used = used.get_mut(input as usize).filter(|_| (input as usize) < b.inputs.len()).or_refuse("intent:malformed_inputs")?;
+            require(!core::mem::replace(used, true), "intent:malformed_inputs")?;
+        }
+        refs.push(ref_of_output(b, tx, j)?);
     }
     let named: Vec<_> = refs.iter().zip(&b.outputs).map(|(r, o)| (!o.is_payment()).then(|| r.clone())).collect();
     let datum = |d: &Canonical| -> Rule<Canonical> {
@@ -163,17 +173,15 @@ pub fn materialize(b: &IntentBody, tx: &Id) -> Rule<Vec<VersionedObject>> {
 }
 
 /// What an intent is called, and what it makes.
-struct Shape {
-    tx_id: Id,
-    plan_id: Id,
-    request: Option<Id>,
+pub struct Shape {
+    pub tx_id: Id,
     outputs: Vec<VersionedObject>,
 }
-/// Stage 1: the intent is well formed, for this ledger, in its window and bounds, and not a repeat.
-fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64) -> Rule<Shape> {
+/// Stage 1: the intent is well formed, for this ledger, and in its window and bounds.
+pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64) -> Rule<Shape> {
     let (b, bounds) = (&intent.body, &intent.body.bounds);
     require(b.log_id == *state.log_id && &*b.domain_id == state.domain_id, "intent:wrong_domain")?;
-    let current = bounds.valid_from_ms.is_none_or(|n| call.at_ms >= n) && bounds.valid_until_ms.is_none_or(|n| call.at_ms <= n);
+    let current = bounds.valid_from_ms.is_none_or(|n| call.effective_time_ms >= n) && bounds.valid_until_ms.is_none_or(|n| call.effective_time_ms <= n);
     require(current, "bounds:invalid_window")?;
     let max_datum = MAX_DATUM_BYTES.min(bounds.max_datum_bytes as usize);
     let refs = |f: fn(&ReadOnlyRef) -> bool| b.refs.iter().filter(|r| f(r)).count();
@@ -223,15 +231,17 @@ fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64) -> 
     let tx_id = b.tx_id();
     let outputs = materialize(b, &tx_id)?;
     require(outputs.iter().all(|o| o.datum.len() <= max_datum), "bounds:exceeded")?;
-    // A plan happens once, whoever signs it and whatever statements it relies on. What consumes nothing could
-    // otherwise be replayed: a payment under an allowance, a mint, or one that approvals let anyone carry out
-    let plan_id = b.plan_id();
+    Ok(Shape { tx_id, outputs })
+}
+/// Still stage 1: it is not a repeat. A plan happens once, whoever signs it and whatever statements it relies on. What consumes nothing could
+/// otherwise be replayed: a payment under an allowance, a mint, or one that approvals let anyone carry out.
+fn is_new(state: &State, b: &IntentBody) -> Rule<(Id, Option<Id>)> {
+    let (plan_id, request) = (b.plan_id(), b.request_key());
     require(state.receipt(&plan_id)?.is_none(), "intent:duplicate_already_committed")?;
-    let request = b.request_key();
     if let Some(key) = &request {
         require(!state.has(Table::Requests, key)?, "intent:command_id_conflict")?;
     }
-    Ok(Shape { tx_id, plan_id, request, outputs })
+    Ok((plan_id, request))
 }
 
 fn is_finding(core: &StatementCore) -> bool {
@@ -245,7 +255,7 @@ fn authenticate<'a>(intent: &TransitionIntent, tx: &Id, call: &Call<'a>, host: &
     let check = |who: &Id, message: &Id, signature: &Signature| {
         let (_, key) = keys.iter().find(|(id, _)| id == who).or_refuse("auth:unknown_principal")?;
         require(!a.revoked.contains(who), "auth:revoked")?;
-        require(host.verify(key, message, signature), "auth:invalid_signature")
+        require(host.verify(key, message, signature)?, "auth:invalid_signature")
     };
     let payload = signed_payload(&b.log_id, &b.domain_id, tx);
     for (who, signature) in b.signers.iter().zip(&intent.signatures) {
@@ -413,7 +423,12 @@ pub fn transition(state: &State, intent: &TransitionIntent, call: &Call, host: &
 }
 fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, stage: &mut u8, fuel: &mut u64) -> Rule<Accepted> {
     let b = &intent.body;
-    let Shape { tx_id, plan_id, request, outputs } = syntax(state, intent, call, *fuel)?;
+    require(!call.checkable || call.bytes <= size::BOUND, "bounds:not_checkable")?;
+    let Shape { tx_id, outputs } = syntax(state, intent, call, *fuel)?;
+    // From here on only rows that were counted are read. So the outcome rests on nothing but the values of these rows
+    let counted = size::count(state, b, &tx_id, call.checkable.then_some(call.bytes))?;
+    let state = &State { tables: &counted, ..*state };
+    let (plan_id, request) = is_new(state, b)?;
 
     *stage = 2;
     let statements = authenticate(intent, &tx_id, call, host)?;
@@ -432,10 +447,11 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
         used_imports.push(key);
     }
     require(!inputs.iter().any(|o| o.ownership == OwnershipGuard::Immutable {}), "object:immutable_consumed")?;
-    for o in &outputs {
+    // What is paid into an account is no object
+    for (o, _) in outputs.iter().zip(&b.outputs).filter(|(_, p)| !p.is_payment()) {
         require(o.ownership != OwnershipGuard::Immutable {} || o.version == 0, "object:invalid_version")?;
-        let taken = o.version == 0 && (state.has(Table::Objects, &o.object_id)? || state.consumed(&o.reference())?.is_some());
-        require(!taken, "object:already_exists")?;
+        let taken = |table| Ok(o.version == 0 && state.has(table, &o.object_id)?);
+        require(!taken(Table::Objects)? && !(o.capability.is_some() && taken(Table::Grants)?), "object:already_exists")?;
     }
     let views = Views::default();
     let mut programs = Known { published: Vec::new(), state: *state };
@@ -462,7 +478,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
         let to_guarded = |i: u32| inputs.get(i as usize).is_some_and(|o| o.ownership.program().is_some());
         require(o.allocated_to.is_none_or(to_guarded), "intent:bad_allocation")?;
     }
-    let mut grants = Grants::new(*state, call.at_ms);
+    let mut grants = Grants::new(*state, call.effective_time_ms);
     let parts = Parts {
         body: b,
         inputs: &inputs,
@@ -471,7 +487,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
         accounts: &accounts,
         guarded: &guarded,
         definitions: &definitions,
-        at_ms: call.at_ms,
+        effective_time_ms: call.effective_time_ms,
     };
     let acts = parts.authorize(&mut grants)?;
 
@@ -491,7 +507,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
             body: b,
             tx_id,
             plan_id,
-            at_ms: call.at_ms,
+            effective_time_ms: call.effective_time_ms,
             inputs: &inputs,
             outputs: &outputs,
             refs: &refs,
@@ -528,7 +544,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     for o in &inputs {
         writes.insert((Table::Objects, o.object_id.to_vec()), None);
         let object = sha256(&crate::cbor::encode(o));
-        put(&mut writes, Table::Consumed, &ref_key(&o.reference()), &ConsumedMarker { tx_id, object, fact_id: call.fact_id, at_ms: call.at_ms });
+        put(&mut writes, Table::Consumed, &ref_key(&o.reference()), &ConsumedMarker { tx_id, object, fact_id: call.fact_id, at_ms: call.effective_time_ms });
     }
     for (o, _) in outputs.iter().zip(&b.outputs).filter(|(_, p)| !p.is_payment()) {
         put(&mut writes, Table::Objects, &o.object_id, o);
@@ -542,7 +558,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
         }
     }
     for (id, p) in &programs.published {
-        put(&mut writes, Table::Programs, id, p);
+        writes.insert((Table::Programs, id.to_vec()), Some(p.to_vec()));
     }
     for d in &b.definitions {
         put(&mut writes, Table::Definitions, &d.resource_id, d);
@@ -561,7 +577,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     }
     for (x, key) in imports.iter().zip(&used_imports) {
         let a = &x.from.attestation;
-        let marker = ImportMarker { at_ms: call.at_ms, tx_id, source_log_id: a.log_id, source_domain_id: a.domain_id.clone() };
+        let marker = ImportMarker { at_ms: call.effective_time_ms, tx_id, source_log_id: a.log_id, source_domain_id: a.domain_id.clone() };
         put(&mut writes, Table::Imports, key, &marker);
     }
     let receipt = Receipt { tx_id, outcome: sha256(&V::array(vec![V::text("accepted"), V::bytes(&tx_id)]).encode()) };
@@ -569,6 +585,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     if let Some(key) = &request {
         put(&mut writes, Table::Requests, key, &receipt);
     }
+    counted.covers(writes.keys())?;
     Ok(Accepted { tx_id, outputs, effects, fuel: *fuel, writes })
 }
 

@@ -1,36 +1,22 @@
 //! What one ledger can establish itself about another by running its rules (Spec 07): that steps lead from
 //! one state to another, or that a state refuses a transaction.
 use crate::cbor::{encode, head, write_text, Cbor, Malformed, Read, Reader};
-use crate::ids::{effect_id, prefixed, sha256, DomainId, Id, PublicKey};
-use crate::imports::{ImportSource, LedgerImport};
-use crate::kernel::Programs;
+use crate::ids::{prefixed, sha256, DomainId, Id, PublicKey};
+use crate::imports::LedgerImport;
 use crate::types::{SignedStatement, TransitionIntent};
-use crate::{choice, names, record};
+use crate::{choice, record};
 use alloc::{rc::Rc, vec::Vec};
 
-names! {
-    /// What the kernel accepts and writes, by name: a ledger shows only steps of rules that name its own.
-    Kernel { V1 = "chronolog-ledger/kernel/v1", }
-}
-record! { RoleHolder { role: Rc<str> = "role", principal: Id = "principalId", } }
 record! { Home { log_id: Id = "logId", domain_id: DomainId = "domainId", } }
 record! {
     /// All that decides what a transaction does on a ledger, but for the transaction and the state.
     LedgerRules {
-        /// The hash of the pinned CRL interpreter.
-        crl: Id = "crl",
-        /// The ledger with the vault. Only objects are imported from it: that is all it can tell of its own past.
-        home: Home = "home",
         log_id: Id = "logId",
-        kernel: Kernel = "kernel",
-        /// Who has which role. The log's own authority is not asked.
-        holders: Vec<RoleHolder> = "holders",
-        max_fuel: u64 = "maxFuel",
-        sources: Vec<ImportSource> = "sources",
+        /// As the ledger's binding has it.
+        config: Rc<[u8]> = "config",
+        /// The content hash of its program.
+        module: Id = "module",
         domain_id: DomainId = "domainId",
-        programs: Programs = "programs",
-        cut_ms: u64 = "authorityCutMs",
-        revoked: Vec<Id> = "revokedPrincipals",
     }
 }
 /// What a vault knows a ledger's rules by.
@@ -52,37 +38,31 @@ pub fn transaction_hash(encoded: &[u8]) -> Id {
 }
 
 record! {
-    /// One accepted transaction of a ledger's history, with what the kernel is told of its fact. Author,
-    /// command and partition are the request its effects are named by.
+    /// One accepted transaction of a ledger's history, with what its program was told of the fact.
     StepInput {
         at_ms: u64 = "atMs",
-        author: Rc<str> = "author",
         fact_id: Id = "factId",
-        command_id: Rc<str> = "commandId",
-        partition: Rc<str> = "partition",
+        /// Chronolog's name of the request, from which come those of its effects.
+        request: Id = "request",
         transaction: Rc<[u8]> = "transaction",
-    }
-}
-impl StepInput {
-    pub fn effect_id(&self, log: &Id, slot: &str) -> Id {
-        effect_id(log, &self.partition, &self.author, &self.command_id, slot)
     }
 }
 pub fn step_input_hash(encoded: &[u8]) -> Id {
     prefixed("chronolog-ledger/step-input/v1", encoded)
 }
 
-/// A step as a claim commits to it: the hash of its input, the root after it, and the latest time any step
-/// had by then.
+/// A step as a claim commits to it: the hash of its input, the root after it, its time, and in a
+/// private ledger the hash of its edit's keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepLeaf {
     pub input: Id,
     pub after: Id,
     pub clock_ms: u64,
+    pub keys: Option<Id>,
 }
 const NOTHING: Id = [0; 32];
 fn leaf_hash(l: &StepLeaf) -> Id {
-    prefixed("chronolog-ledger/step/v1", &[&l.input[..], &l.after[..], &encode(&l.clock_ms)[..]].concat())
+    prefixed("chronolog-ledger/step/v1", &[&l.input[..], &l.after[..], &encode(&l.clock_ms)[..], &encode(&l.keys)[..]].concat())
 }
 fn node_hash(a: &Id, b: &Id) -> Id {
     prefixed("chronolog-ledger/steps/v1", &[*a, *b].concat())
@@ -109,8 +89,8 @@ pub fn is_step(root: &Id, count: u64, index: u64, leaf: &StepLeaf, path: &[Id]) 
 
 record! {
     /// That `count` steps, committed to by `steps`, lead by `rules` from the state `from` to the state `to`,
-    /// which a committee signed as the one at `through_ms`. `from_ms` and `to_ms` are the latest time any step
-    /// had by either, which is what the times of later steps go by: a committee can sign a state long after
+    /// which a committee signed as the one at `through_ms`. `from_ms` and `to_ms` are the times of the last step
+    /// by either, which is what the times of later steps go by: a committee can sign a state long after
     /// its last step, and that must not shut out what people do meanwhile.
     Claim {
         to: Id = "to",
@@ -176,11 +156,11 @@ impl Cbor for Finding {
     }
 }
 
-record! { ShownStep { after: Id = "after", input: Rc<[u8]> = "input", clock_ms: u64 = "clockMs", } }
-record! { Before { path: Vec<Id> = "path", after: Id = "after", input: Id = "input", clock_ms: u64 = "clockMs", } }
+record! { ShownStep { after: Id = "after", input: Rc<[u8]> = "input", clock_ms: u64 = "clockMs", keys: Option<Id> = "keysHash", } }
+record! { Before { path: Vec<Id> = "path", after: Id = "after", input: Id = "input", clock_ms: u64 = "clockMs", keys: Option<Id> = "keysHash", } }
 choice! {
-    /// What convinces the kernel of a finding. A `witness` holds what of a state running a transaction reads;
-    /// only the tables know its form.
+    /// What convinces the kernel of a finding. A `witness` is what the ledger's own program takes as evidence
+    /// for the step (Spec 11 §4), and only that knows its form.
     Evidence {
         Carried = "carried" { transaction: Rc<[u8]> = "transaction" },
         Data = "data" { steps: Vec<ShownStep> = "steps" },
@@ -190,7 +170,8 @@ choice! {
         /// `before` is the step before, absent for the first.
         Step = "step" {
             path: Vec<Id> = "path", after: Id = "after", input: Rc<[u8]> = "input", rules: Rc<[u8]> = "rules",
-            before: Option<Before> = "before", clock_ms: u64 = "clockMs", witness: Rc<[u8]> = "witness"
+            before: Option<Before> = "before", clock_ms: u64 = "clockMs", witness: Rc<[u8]> = "witness",
+            edit_keys: Option<Rc<[u8]>> = "editKeys", keys: Option<Id> = "keysHash"
         },
     }
 }

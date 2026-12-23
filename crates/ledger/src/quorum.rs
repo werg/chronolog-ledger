@@ -1,7 +1,7 @@
 //! A committee's certificate over the state of a ledger it executed.
 use crate::cbor::{encode, head, write_text, Cbor, Read, Reader};
 use crate::ids::{field_hash, prefixed, principal_id, DomainId, Id, PublicKey, Signature};
-use crate::state::Host;
+use crate::state::{refuse, require, Host, Rule};
 use crate::{names, record};
 use alloc::{rc::Rc, vec::Vec};
 
@@ -63,8 +63,21 @@ pub fn committee_hash(members: &[Member]) -> Id {
     })
 }
 
-/// Whether members with more than two thirds of the weight signed the attestation; else why not.
-pub fn verify(a: &Attestation, c: &Certificate, members: &[Member], host: &impl Host) -> Result<(), &'static str> {
+/// Refused unless members with more than two thirds of the weight signed the attestation.
+pub fn verify(a: &Attestation, c: &Certificate, members: &[Member], host: &impl Host) -> Rule<()> {
+    let signing = signing(a, c, members).or_else(refuse)?;
+    let message = message(a);
+    for (m, s) in signing.iter().zip(&c.signatures) {
+        require(host.verify(&m.key, &message, s)?, "qc:invalid_signature")?;
+    }
+    Ok(())
+}
+/// What members sign.
+pub fn message(a: &Attestation) -> Id {
+    prefixed("chronolog-ledger/qc-exec/v2", &encode(a))
+}
+/// Those who are said to have signed, more than two thirds of the weight; else why it is no certificate.
+pub fn signing<'a>(a: &Attestation, c: &Certificate, members: &'a [Member]) -> Result<Vec<&'a Member>, &'static str> {
     if members.is_empty() {
         return Err("qc:invalid_config");
     }
@@ -98,9 +111,5 @@ pub fn verify(a: &Attestation, c: &Certificate, members: &[Member], host: &impl 
     if signed * 3 <= total as u128 * 2 {
         return Err("qc:insufficient_weight");
     }
-    let message = prefixed("chronolog-ledger/qc-exec/v2", &encode(a));
-    if !signing.iter().zip(&c.signatures).all(|(m, s)| host.verify(&m.key, &message, s)) {
-        return Err("qc:invalid_signature");
-    }
-    Ok(())
+    Ok(signing)
 }

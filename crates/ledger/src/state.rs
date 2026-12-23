@@ -24,6 +24,15 @@ pub enum Fault {
     State(&'static str),
     /// Part of the tables that is not at hand.
     Missing(Id),
+    /// Whoever runs this has to find out something first: whether a signature is good, or what another program says.
+    Asked,
+    /// None of the state's keys opens the part with this digest.
+    Key(Id),
+    /// What is to be shown tells the places of other rows, and nobody allowed that.
+    Neighbours,
+    /// Time went back from one entry to the next.
+    Time,
+    Memory,
 }
 pub type Rule<T> = Result<T, Stop>;
 pub fn refuse<T>(code: &'static str) -> Rule<T> {
@@ -89,6 +98,10 @@ pub type Writes = BTreeMap<Key, Option<Vec<u8>>>;
 
 pub trait Tables {
     fn get(&self, table: Table, key: &[u8]) -> Rule<Option<Vec<u8>>>;
+    /// How long the row is, without reading more of it than that takes.
+    fn size_of(&self, table: Table, key: &[u8]) -> Rule<Option<usize>> {
+        Ok(self.get(table, key)?.map(|row| row.len()))
+    }
 }
 /// Rows held in memory.
 pub type Rows = BTreeMap<Key, Vec<u8>>;
@@ -109,12 +122,24 @@ pub fn put(rows: &mut Writes, table: Table, key: &[u8], row: &impl Cbor) {
     rows.insert((table, key.to_vec()), Some(encode(row)));
 }
 
+/// What a judged step comes to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// This is no evidence for that step.
+    None,
+    /// It shows too little.
+    Short,
+    /// The keys that the step's signer committed to do not fit it.
+    Keys,
+    Outcome { code: alloc::string::String, stage: alloc::string::String, fuel: u64, root: Id },
+}
+
 /// What the rules ask of whoever runs them.
 pub trait Host {
-    /// ML-DSA-65 over a 32-byte digest.
-    fn verify(&self, key: &[u8], message: &Id, signature: &[u8]) -> bool;
-    /// Whether `proof` shows that in tables with this root the row is `value`, or that there is none.
-    fn proves(&self, root: &Id, row: &Key, value: Option<&[u8]>, proof: &[u8]) -> bool;
+    /// ML-DSA-65 over a 32-byte digest. `Fault::Asked` if whoever knows has to be asked first.
+    fn verify(&self, key: &[u8], message: &Id, signature: &[u8]) -> Rule<bool>;
+    /// What the program with this content hash says to a `judge` message (Spec 11 §4); none if it gives no verdict.
+    fn judge(&self, module: &Id, message: &[u8]) -> Rule<Option<Verdict>>;
 }
 
 /// Two ids in one key.
@@ -143,7 +168,7 @@ impl State<'_> {
         row.map(|b| decode(&b).map_err(|_| Stop::Fault(Fault::State(table.name())))).transpose()
     }
     pub fn has(&self, table: Table, key: &[u8]) -> Rule<bool> {
-        Ok(self.tables.get(table, key)?.is_some())
+        Ok(self.tables.size_of(table, key)?.is_some())
     }
     pub fn object(&self, id: &Id) -> Rule<Option<VersionedObject>> {
         self.read(Table::Objects, id)
@@ -166,8 +191,8 @@ impl State<'_> {
     pub fn receipt(&self, plan: &Id) -> Rule<Option<Receipt>> {
         self.read(Table::Receipts, plan)
     }
-    /// A program's canonical bytes.
+    /// A program's canonical bytes, which are its row as they are.
     pub fn program(&self, id: &Id) -> Rule<Option<Rc<[u8]>>> {
-        self.read(Table::Programs, id)
+        Ok(self.tables.get(Table::Programs, id)?.map(Rc::from))
     }
 }

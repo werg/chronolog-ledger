@@ -1,14 +1,12 @@
 import {
-  array, asRecord, bytes, committeeConfigHash, committeeOf, decodeVersionedObject, encodeLedgerCbor, encodeLedgerImport, encodeVersionedObject, equalBytes, executionAttestationPreimage, fromHex, importIdOf, record, settlementQC, sha256, toCbor, toHex, U64_MAX, uint, utf8,
+  array, asRecord, bytes, committeeConfigHash, committeeOf, decodeVersionedObject, encodeLedgerCbor, encodeLedgerImport, encodeVersionedObject, equalBytes, executionAttestationPreimage, fromHex, importIdOf, record, settlementQC, sha256, toCbor, U64_MAX, uint, utf8,
   type CborVal, type ExecutionSignable, type ImportedRow, type LedgerImport, type OwnershipGuard, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { Bool, Bytes32Ty, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
 import { digestOf, id, predicate, recordOf, rules, tx, type IntentPlan, type Term } from '@chronolog-ledger/kit'
 import { capability, owned } from '@chronolog-ledger/kit/testing'
-import { emptyState, LedgerState, ledgerStateRoot, prollyTablesBackend, rowEntry, tableKey } from '@chronolog-ledger/ledger-program'
-import { encodeProllyProof, proveProllyLookup } from '@chronolog/prolly'
-import { alice, bob, bySort, descriptor, encode, fixed, fixtureSigner, genesisObject, LEDGER, random, Scenario, type Random } from './ledger-fixtures.js'
-import type { Carried } from './source-ledger.js'
+import { alice, bob, bySort, descriptor, encode, fixed, fixtureSigner, genesisObject, LEDGER, random, Scenario, shown, type Random, type TableRow } from './ledger-fixtures.js'
+import { placeOf, type Carried } from './source-ledger.js'
 
 /**
  * Imports no honest ledger would show. What an import says was checked by its own ledger's rules, or by
@@ -94,14 +92,14 @@ function oddObject(r: Random, name: string, more: Pick<VersionedObject, 'domainI
 }
 
 /** One ledger with one state and as many rows of it as a transition may import, each as a fact carries it. */
-async function abroad(r: Random): Promise<{ carried: Carried[]; source: { logId: Uint8Array; domainId: string; committeeConfigHash: Uint8Array } }> {
+function abroad(r: Random): { carried: Carried[]; source: { logId: Uint8Array; domainId: string; committeeConfigHash: Uint8Array } } {
   const logId = fixed(r.pick([1, 31, 32])), domainId = r.pick(['mint', 'mint', 'escrow', ...TEXTS]), signers = times(r.pick([1, 1, 2, 3, 4, 58]), i => fixtureSigner(100 + i))
   const committee = committeeOf(signers.map(({ publicKey }) => ({ publicKey, weight: r.pick([1n, 1n, 7n, 2n ** 57n]) })))
   const provenance = { originLogId: logId, originDomainId: r.pick([domainId, 'elsewhere']), createdTxId: fixed(0) }
-  const rows = times(r.pick([1, 1, 2, 8]), (i): { typed: ImportedRow; wire: CborVal | null; key: string; value: Uint8Array | null } => {
+  const rows = times(r.pick([1, 1, 2, 8]), (i): { typed: ImportedRow; wire: CborVal | null; place: ReturnType<typeof placeOf> } => {
     if (r.chance(0.15)) {
       const typed: ImportedRow = r.chance(0.5) ? { kind: 'unused', actor: fixed(40 + i), importId: fixed(r.below(255)) } : { kind: 'account', principalId: fixed(40 + i), resourceId: fixed(41), balance: r.pick([1n, 2n ** 128n, 2n ** 256n - 1n]) }
-      return { typed, wire: null, ...rowEntry(typed) }
+      return { typed, wire: null, place: placeOf(typed) }
     }
     const base = oddObject(r, 'odd ' + i, { domainId, provenance })
     let object = encodeVersionedObject(base)
@@ -116,25 +114,24 @@ async function abroad(r: Random): Promise<{ carried: Carried[]; source: { logId:
     const named = { ...base, objectId: objectId?.tag === 'bytes' && objectId.value.length === 32 ? objectId.value : base.objectId, version: version?.tag === 'uint' ? version.value : base.version }
     let whole = named
     try { whole = decodeVersionedObject(object) } catch { /* no engine reads it either */ }
-    return { typed: { kind: 'object', object: whole }, wire: object, key: tableKey('objects', toHex(named.objectId)), value }
-  }).filter((x, i, all) => all.findIndex(y => y.key === x.key) === i)
-  // Never empty, or there would be no root to prove an absence under
-  const backend = prollyTablesBackend(), state = new LedgerState(logId, domainId, { ...emptyState(), pending: Object.fromEntries([['objects/' + 'ff'.repeat(32), '00'], ...rows.flatMap(x => x.value ? [[x.key, toHex(x.value)]] : [])] as [string, string][]) }, backend)
+    return { typed: { kind: 'object', object: whole }, wire: object, place: ['objects', named.objectId, value] }
+  }).filter((x, i, all) => all.findIndex(y => y.place[0] === x.place[0] && equalBytes(y.place[1], x.place[1])) === i)
+  const { root, proofs } = shown(rows.flatMap(({ place: [table, key, value] }): TableRow[] => value ? [[table, key, value]] : []), rows.map(({ place: [table, key] }) => [table, key]))
   const attestation: ExecutionSignable = { logId, domainId, contractHash: fixed(21), committeeConfigHash: committeeConfigHash(committee), executedThroughMs: r.pick([0n, 5n, 2n ** 53n, U64_MAX]),
-    executedInputFrontierHash: fixed(22), executionFrontierHash: fixed(23), domainStateRoot: ledgerStateRoot(state) }
+    executedInputFrontierHash: fixed(22), executionFrontierHash: fixed(23), domainStateRoot: root }
   const certificate = settlementQC(committee, 'execution', m => signers.find(s => s.publicKey === m.pubKey)?.sign(executionAttestationPreimage(attestation)))
-  const carried = await Promise.all(rows.map(async ({ typed, wire, key }) => {
-    const value: LedgerImport = { attestation, certificate, committee, row: typed, proof: encodeProllyProof(await proveProllyLookup(backend.cas, toHex(attestation.domainStateRoot), utf8(key))) }
+  const carried = rows.map(({ typed, wire }, i) => {
+    const value: LedgerImport = { attestation, certificate, committee, row: typed, proof: proofs[i]! }
     const { row, ...rest } = asRecord(encodeLedgerImport(value.row.kind === 'object' ? { ...value, row: { kind: 'unused', actor: fixed(0), importId: fixed(0) } } : value))
     return { value, bytes: encodeLedgerCbor(record({ ...rest, row: wire === null ? row! : record({ kind: toCbor('object'), object: wire }) })) }
-  }))
+  })
   return { carried, source: { logId, domainId, committeeConfigHash: attestation.committeeConfigHash } }
 }
 
 /** Mints that each stand on one import of a ledger made up from `seed`. The predicate accepts when it sees what is there. */
-export async function oddImports(seed: number): Promise<Scenario> {
+export function oddImports(seed: number): Scenario {
   // No ledger may be bound to trust itself, so what comes from there is always a stranger's
-  const r = random(seed), { carried, source } = await abroad(r), itself = source.domainId === LEDGER.domainId && equalBytes(source.logId, LEDGER.logId), trusted = r.chance(0.5) && !itself
+  const r = random(seed), { carried, source } = abroad(r), itself = source.domainId === LEDGER.domainId && equalBytes(source.logId, LEDGER.logId), trusted = r.chance(0.5) && !itself
   const tokens = times(8, i => descriptor(alice, 'token ' + i, { supplyPolicy: 'predicate-controlled', policyPredicateRef: telling.ref })).sort((a, b) => bySort(a.resourceId, b.resourceId))
   const s = new Scenario('odd imports ' + seed, { programs: [telling.program], resources: tokens }, { sources: trusted ? [source] : [] })
   const mint = (name: string, all: readonly Carried[]) => {

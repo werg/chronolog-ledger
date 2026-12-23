@@ -86,7 +86,7 @@ A live object is addressed by `ObjectRef = { objectId, version }`:
 1. **Fresh** output `j`: `objectId = SHA-256("chronolog-ledger/obj/v1" || txId[32] || uint32be(j))`, version `0`.
 2. **Successor** of input `i`: the input's `objectId`, version plus one (`object:version_overflow` at 2^64 − 1). At most one output succeeds an input (`intent:malformed_inputs`).
 
-A fresh output whose id is live or consumed is refused (`object:already_exists`); an `immutable` output must be fresh (`object:invalid_version`). **No `(objectId, version)` is ever consumed twice in a domain's history.**
+A fresh output whose id is live is refused, or for a capability one that ever was (`object:already_exists`); an `immutable` output must be fresh (`object:invalid_version`). **No `(objectId, version)` is ever consumed twice in a domain's history.**
 
 ---
 

@@ -5,7 +5,7 @@ import {
 import { bytesTy, encodeProgram, programRef, recordTy, U64Ty, UnitTy, vec, Bool, type Expr, type Program, type Ty } from '@chronolog-ledger/crl-ref'
 import { signStatement, type IntentPlan, type NewOutput } from '@chronolog-ledger/kit'
 import { capability, owned } from '@chronolog-ledger/kit/testing'
-import { alice, bob, bySort, bytesOf, carol, dave, descriptor, encode, fixed, fixtureSigner, genesisObject, kernelRows, LEDGER, Scenario, SIGNERS } from './ledger-fixtures.js'
+import { alice, bob, bySort, bytesOf, carol, dave, descriptor, encode, fixed, fixtureSigner, genesisObject, LEDGER, Scenario, SIGNERS } from './ledger-fixtures.js'
 import { SourceLedger } from './source-ledger.js'
 
 /**
@@ -175,7 +175,7 @@ function bytes(): Scenario[] {
 // ---- Other ledgers ----
 /** Eight mints, each against what a committee as large as one may be has signed, and only their proofs to tell. */
 const members = times(58, i => [fixtureSigner(100 + i), 1n] as [ReturnType<typeof fixtureSigner>, bigint]), abroad = new SourceLedger(fixed(31), 'abroad', members)
-const boxes = times(8, i => abroad.object('box ' + i, { ownership: owned(alice), datum: encode(new Uint8Array(4093)) })), attested = await abroad.state({ objects: [...boxes, ...times(300, i => abroad.object('other ' + i, { ownership: owned(bob) }))] }, 5n)
+const boxes = times(8, i => abroad.object('box ' + i, { ownership: owned(alice), datum: encode(new Uint8Array(4093)) })), attested = abroad.state({ objects: [...boxes, ...times(300, i => abroad.object('other ' + i, { ownership: owned(bob) }))] }, 5n)
 function imports(): Scenario[] {
   const any = program(accept), wrapped = times(8, i => descriptor(alice, 'wrapped ' + i, { supplyPolicy: 'predicate-controlled', policyPredicateRef: programRef(any) }))
   const s = new Scenario('imports', { programs: [any], resources: wrapped }, { maxFuel: MAX_FUEL, sources: [abroad.source] })
@@ -207,7 +207,7 @@ export function brim(): Scenario[] {
   const s = new Scenario('to the brim', { programs: [p] }, { maxFuel: MAX_FUEL })
   const plan = (fuel: bigint, fill: number): IntentPlan => ({ ...nothing, outputs: [{ ownership: { kind: 'ownedByPredicate', predicateRef: programRef(p), paramsDigest: fixed(1), checkOnInit: true }, datum: encode(new Uint8Array(fill)), redeemer: UNIT, fuel }] })
   const probe = s.branch('probe'); probe.run('probe', plan(3_935_000n, 256), null)
-  const used = kernelRows(probe)[0]!.fuel, before = 2_000n + BigInt(bytesOf(probe.steps[0]!)) + 10_000n + 40_000n, steps = used - before, fill = 256 + Number(MAX_FUEL - used)
+  const used = probe.last!.fuel, before = 2_000n + BigInt(bytesOf(probe.steps[0]!)) + 10_000n + 40_000n, steps = used - before, fill = 256 + Number(MAX_FUEL - used)
   const at = (name: string, fuel: bigint, expected: string) => { const b = s.branch(name); b.run(name, plan(fuel, fill), expected); return b }
   return [at('exactly what it may count', steps, 'accepted'), at('a step short of its end', steps - 1n, 'predicate:fuel_exhausted@5'), at('one more than it may count', steps + 1n, 'bounds:exceeded@1')]
 }

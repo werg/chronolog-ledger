@@ -1,0 +1,11 @@
+[package]
+name = "ledger-module"
+version = "0.1.0"
+edition = "2021"
+description = "The ledger as the batch program that a log runs"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ledger = { path = ".." }

@@ -296,7 +296,7 @@ pub fn start(place: &Place, genesis: &[u8]) -> Rule<Rows> {
     let views = crl_core::Views::default();
     for p in &genesis.programs {
         require(crl_core::is_program(&views, p), "predicate:invalid_program")?;
-        s.put(Table::Programs, &content_ref(p), &p.shared());
+        s.rows.insert((Table::Programs, content_ref(p).to_vec()), p.to_vec());
     }
     for d in &genesis.resources {
         let id = &d.resource_id;

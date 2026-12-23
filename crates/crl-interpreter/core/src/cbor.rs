@@ -24,6 +24,10 @@ pub fn ensure(so: bool) -> Read<()> {
 /// Read all of `bytes` by `read`.
 pub fn whole<'a, T>(bytes: &'a [u8], read: impl FnOnce(&mut Reader<'a>) -> Read<T>) -> Read<T> {
     ensure(bytes.len() <= MAX_BYTES)?;
+    all_of(bytes, read)
+}
+/// The same without a limit, for a message whose parts have limits of their own.
+pub fn all_of<'a, T>(bytes: &'a [u8], read: impl FnOnce(&mut Reader<'a>) -> Read<T>) -> Read<T> {
     let mut r = Reader { rest: bytes };
     let x = read(&mut r)?;
     ensure(r.rest.is_empty())?;

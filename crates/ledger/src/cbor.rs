@@ -5,7 +5,7 @@
 use alloc::{rc::Rc, vec::Vec};
 use core::ops::Deref;
 
-pub use crl_core::cbor::{ensure, head, place, whole, write_bytes, write_text, Malformed, Read, Reader, MAX_DEPTH};
+pub use crl_core::cbor::{all_of, ensure, head, place, whole, write_bytes, write_text, Malformed, Read, Reader, MAX_DEPTH};
 
 /// One transition, statement, import or piece of evidence.
 pub const MAX_PART_BYTES: usize = 1024 * 1024;

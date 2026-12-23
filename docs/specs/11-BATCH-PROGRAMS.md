@@ -44,7 +44,7 @@ These fields come up again and again:
 | `root` | The state's root |
 | `keys` | For a private state, and only for one: a list of `{ number, secret, inside }`, rising by number, from 1 to 2^32 − 1. They are the two keys of the place where the topic stands in the domain's tree (32 bytes each), one entry for each number the state has been written under. An entry above `stateKey` is not used |
 | `stateKey` | With `keys`: the number under which this call writes. The batch's header names it. The module takes it as given |
-| `fact` | `{ id, request, author, atMs, payload }`. `id` has 32 bytes. `request` is the 32-byte hash by which Chronolog names the request (log, topic, partition, author and command id, or the intent id without one): what the ids of its effects are made from. `author` is the public key that signed the fact, and is left out if nobody did. `payload` is the bytes as they were signed |
+| `fact` | `{ id, request, author, atMs, payload }`. `id` has 32 bytes. `atMs` is the time that counts, and the program never hears of another: on a batch lane the one `now` of the batch, in timestamp order the fact's own time. Whatever runs out is compared with it, or an old date would bring back what has run out. `request` is the 32-byte hash by which Chronolog names the request (log, topic, partition, author and command id, or the intent id without one): what the ids of its effects are made from. `author` is the public key that signed the fact, and is left out if nobody did. `payload` is the bytes as they were signed |
 
 An instance works for one `place` and one set of keys, and is thrown away with them. The module puts a key in no answer, but for the keys of a single edit where they were asked for (`evidence`).
 
@@ -55,7 +55,7 @@ An instance works for one `place` and one set of keys, and is thrown away with t
 | `about` | None | `about` |
 | `bound` | `config`, `payloads` | `bounds` |
 | `start` | `config`, `place`, `genesis` (bytes), `keys`, `stateKey` | `done`, or `refused` |
-| `run` | `config`, `place`, `root`, `keys`, `stateKey`, `facts`, `trace`, `neighbours` | `done` |
+| `run` | `config`, `place`, `root`, `keys`, `stateKey`, `sinceMs`, `facts`, `trace`, `neighbours`. `sinceMs` is the `atMs` of the fact before the first one of this run, whatever its outcome (accepted, refused or `program:work_limit`), and 0 if there was none | `done` |
 | `judge` | `config`, `place`, `root`, `fact`, `evidence`, `editKeys`, `committed` (§4) | `verdict` |
 | `query` | `config`, `place`, `root`, `keys`, `interface` (text), `ask` (bytes) | `answer` |
 | `changes` | `config`, `place`, `from` (a root, or left out for an empty state), `to`, `keys`, `interface` | `rows`, several times |
@@ -79,7 +79,7 @@ An instance works for one `place` and one set of keys, and is thrown away with t
 | `answer` | `bytes` |
 | `rows` | `rows`, and `last`: whether these were the last. `emptied` lists tables in which everything went at once, before the rows of this answer; those rows are not listed one by one. Otherwise `next` asks for more |
 | `refused` | `code`. The program does not take this genesis or this state. Every device comes to the same |
-| `fault` | `code`, and with `key` a `digest`. Nothing was decided and nobody may record it as an outcome |
+| `fault` | `code`, and with `key` a `digest`. Nothing was decided and nobody may record it as an outcome. `time` says that a fact's `atMs` is before that of the fact ahead of it, or before `sinceMs`: the host's order is wrong. It is no refusal of the fact, since whoever is shown that step alone could not come to the same |
 
 **An outcome** has `accepted` or a refusal as `code`, the `stage` at which it was decided, the `fuel` the program counted (§5), and an `answer` to the author as bytes.
 

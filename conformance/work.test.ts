@@ -66,9 +66,9 @@ it('takes no more for what it counts than the guard leaves room for', { timeout:
 })
 
 it('decides them alike in the kernel, in Lean and in Rust', { timeout: 600_000 }, async () => {
-  const bad = badTransactions(2), lean = leanRows(bad)
-  for (const [i, s] of bad.entries()) {
-    expect(named(s, lean[i]!)).toEqual(named(s, kernelRows(s).map(asLean)))
+  // One at a time: a worker that computes for a minute without a pause fails its run
+  for (const s of badTransactions(2)) {
+    expect(named(s, leanRows([s])[0]!)).toEqual(named(s, kernelRows(s).map(asLean)))
     await new Promise<void>(done => { setImmediate(done) })
   }
 })

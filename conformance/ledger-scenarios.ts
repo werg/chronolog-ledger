@@ -1,5 +1,5 @@
 import {
-  bytes as cborBytes, encodeFinding, encodeLedgerCbor, encodeLedgerImport, encodeSignedStatement, encodeTransitionIntent, FINDING, freshObjectId, fromHex, MAX_PART_BYTES, record, sha256, statementDigest, statementType, toHex, txId, U64_MAX, utf8,
+  bytes as cborBytes, encodeFinding, encodeLedgerCbor, encodeLedgerImport, encodeResourceDescriptor, encodeTransitionIntent, FINDING, freshObjectId, fromHex, MAX_PART_BYTES, record, sha256, statementDigest, statementType, toHex, txId, U64_MAX, utf8,
   type Capability, type CapabilitySpec, type ImportedRow, type IntentBody, type ObjectRef, type PredicateTarget, type OwnershipGuard, type ResourceEntry, type SignedStatement, type VersionedObject,
   type Withdrawal,
 } from '@chronolog-ledger/core'
@@ -9,9 +9,8 @@ import {
   type Drawn, type EscrowAgreement, type Imported, type Judged, type IntentPlan, type NamedUse, type NewOutput, type Signer,
 } from '@chronolog-ledger/kit'
 import { capability, owned } from '@chronolog-ledger/kit/testing'
-import { descriptorBytes, tableKey, type LedgerGenesis } from '@chronolog-ledger/ledger-program'
 import { SourceLedger, type AttestedState, type Carried, type CarryOptions } from './source-ledger.js'
-import { alice, bob, bySort, bytesOf, carol, dave, descriptor, encode, fixed, fixtureSigner, genesisObject, LEDGER, random, Scenario, SIGNERS, type Random, type StepOptions } from './ledger-fixtures.js'
+import { alice, bob, bySort, bytesOf, carol, dave, descriptor, encode, fixed, fixtureSigner, genesisObject, LEDGER, random, Scenario, SIGNERS, type Random, type Start, type StepOptions } from './ledger-fixtures.js'
 
 /**
  * The transitions the parity suites run through every engine: each refusal a stage can give beside a
@@ -53,7 +52,7 @@ export function world() {
   const note = genesisObject('note', { ownership: { kind: 'immutable' }, datum: encode({ says: 'hello' }) })
   const locked = genesisObject('locked', { ownership: gate, datum: UNIT, resources: [cash(5n)] })
   const genesis = { programs: [escrow, counting.program], resources: [usd, art, capped, governed, gold],
-    objects: [money, more, works, bar, mint, burn, note, locked] } satisfies Partial<LedgerGenesis>
+    objects: [money, more, works, bar, mint, burn, note, locked] } satisfies Start
   return { usd, art, capped, governed, gold, cash, pieces, money, more, works, bar, mint, burn, note, locked, genesis }
 }
 type World = ReturnType<typeof world>
@@ -187,7 +186,7 @@ function syntax(): Scenario[] {
   says('a statement with a changed signature', 'auth:invalid_signature@2', { ...st, signatures: st.signatures.map(flip) })
   says('a statement of a revoked principal', 'auth:revoked@2', statement(['yes'], [dave]))
   a.run('a statement whose signer has no key here', { ...good, statements: [st] }, 'auth:unknown_principal@2', { keys: [alice.publicKey] })
-  a.run('two statements, one under an earlier authority', { ...good, statements: [st, statement(['before'], [carol], { authorityCutMs: 0n })] })
+  a.run('two statements', { ...good, statements: [st, statement(['before'], [carol])] })
   return [raw, s, a]
 }
 
@@ -246,7 +245,8 @@ function references(): Scenario[] {
   const clash = new Scenario('a taken id', { ...w.genesis, objects: [taken] })
   clash.run('an object where one is', nothing, 'object:already_exists@3')
   clash.run('that object moved', { signers: [bob.principalId], inputs: [{ object: taken }], outputs: [to(carol)] })
-  clash.run('an object where one was', nothing, 'object:already_exists@3')
+  // No ledger comes to this but by such a genesis: the id is made from the transaction, and that happens once
+  clash.run('an object where one was', nothing)
 
   // GV-06: Alice's key is withdrawn at a later authority cut
   const cuts = new Scenario('authority cuts', w.genesis), at2 = (b: IntentBody) => { b.authorityCutMs = 2n }
@@ -345,7 +345,8 @@ function capabilities(): Scenario[] {
   const bound = { validFromMs: null, expiresAtMs: null, expiresAtAuthorityCutMs: null }, expired = 'capability:expired@3'
   p.run('not valid yet', spending(timed({ temporalBound: { ...bound, validFromMs: 5000n } }, 'for later'), carol), expired)
   p.run('no longer valid', spending(timed({ temporalBound: { ...bound, expiresAtMs: 1000n } }, 'for before'), carol), expired)
-  p.run('past its authority cut', spending(timed({ temporalBound: { ...bound, expiresAtAuthorityCutMs: 0n } }, 'for an earlier authority'), carol), expired)
+  const earlier = timed({ temporalBound: { ...bound, expiresAtAuthorityCutMs: 0n } }, 'for an earlier authority'), later = p.branch('under a later authority')
+  later.run('past its authority cut', spending(earlier, carol), expired, { edit: b => { b.authorityCutMs = 1n }, binding: { cut: 1n } })
   p.run('before the authority it asks for', spending(timed({ minAuthorityCutMs: 2n }, 'for a later authority'), carol), 'capability:stale_authority@3')
   const bounded = timed({ temporalBound: { ...bound, expiresAtMs: 5000n }, delegationDepth: 1 }, 'for a while')
   p.run('delegated for longer', { signers: [bob.principalId], refs: [bounded], outputs: [child(bounded, dave, { temporalBound: bound })] }, wide)
@@ -365,7 +366,7 @@ function capabilities(): Scenario[] {
   t.run('dated back into the one before', issue(1n), 'capability:period_closed@3', { time: 1999n })
   t.run('over the total in a later one', issue(51n), exceeded, { time: 9000n })
   t.run('the rest of the total', issue(50n), 'accepted', { time: 9000n })
-  return [s, byBob, p, t]
+  return [s, byBob, p, later, t]
 }
 
 /** Stage 4: amounts, units and supply. */
@@ -640,7 +641,7 @@ function forged(): Scenario[] {
   const w = world(), open = { ...w.gold, supplyPolicy: 'capability-controlled' as const }
   const press = genesisObject('press', { ownership: owned(bob), capability: capability({ kind: 'MintCap', resourceIds: [w.gold.resourceId] }) })
   // A resource's id does not commit to its supply policy, so the two definitions have one key
-  const s = new Scenario('a fixed supply with a mint', { resources: [open], objects: [press] }, {}, { [tableKey('definitions', toHex(w.gold.resourceId))]: toHex(descriptorBytes(w.gold)) })
+  const s = new Scenario('a fixed supply with a mint', { resources: [open], objects: [press] }, {}, [['definitions', w.gold.resourceId, encodeLedgerCbor(encodeResourceDescriptor(w.gold))]])
   const entry = { resourceId: w.gold.resourceId, amount: 1n }
   s.run('minted', { signers: [bob.principalId], refs: [press], deltas: [{ entry, direction: 'mint', capability: press }], outputs: [to(bob, entry)] }, 'conservation:supply_fixed@4')
   return [s]
@@ -702,18 +703,23 @@ function encodings(): Scenario[] {
     s.run(name, plan, code, options)
   }
   const part = new Scenario('parts of 1 MiB', w.genesis, { sources: SOURCES }), fill = (n: number) => encodeLedgerCbor(cborBytes(new Uint8Array(n)))
-  /** `make(n)` for the `n` that gives it exactly `size` bytes. */
-  const sized = <T>(size: number, make: (n: number) => T, bytes: (x: T) => Uint8Array) => make(size - (bytes(make(MAX_PART_BYTES >> 1)).length - (MAX_PART_BYTES >> 1)))
+  /** `add(to, n)` for the `n` with which the transaction it adds has exactly `size` bytes. */
+  const filled = (size: number, add: (to: Scenario, n: number) => void) => {
+    const probe = part.branch('probe'), n = MAX_PART_BYTES >> 1
+    add(probe, n)
+    add(part, n + size - bytesOf(probe.steps.at(-1)!))
+  }
+  const box = early.carry(box40)
   for (const [more, over] of [[0, false], [1, true]] as const) {
     const size = MAX_PART_BYTES + more, is = over ? 'over' : 'at', code = (within: string) => over ? refused : within
     // Nothing here is any good but its size, which a stage after the codec's shows
-    const padded = (n: number) => part.signed(good, { edit: b => { b.redeemersByTarget = [{ target: { kind: 'input', index: 0 }, redeemer: fill(n), fuelLimit: 0n }] } })
-    part.add(`a transition ${is} the limit`, encodeLedgerCbor(encodeTransitionIntent(sized(size, padded, x => encodeLedgerCbor(encodeTransitionIntent(x))))), [], code('predicate:unexpected_redeemer@5'))
-    const st = sized(size, n => signStatement(LEDGER, spec, fill(n), [alice]), x => encodeLedgerCbor(encodeSignedStatement(x)))
-    part.run(`a statement ${is} the limit`, { ...good, statements: [st] }, code('statement:malformed@2'))
-    part.run(`evidence ${is} the limit`, { ...good, statements: [signStatement(LEDGER, FINDING, encode(['yes']), [])] }, code('finding:not_found@5'), { evidence: [sized(size, fill, x => x)] })
-    const box = early.carry(box40), heavy = sized(size, n => encodeLedgerCbor(encodeLedgerImport({ ...box.value, proof: new Uint8Array(n) })), x => x)
-    part.run(`an import ${is} the limit`, good, code('import:mismatch@3'), { imports: [{ value: box.value, bytes: heavy }] })
+    filled(size, (to, n) => to.run(`an intent ${is} the limit`, good, code('predicate:unexpected_redeemer@5'),
+      { edit: b => { b.redeemersByTarget = [{ target: { kind: 'input', index: 0 }, redeemer: fill(n), fuelLimit: 0n }] } }))
+    filled(size, (to, n) => to.run(`a statement ${is} the limit`, { ...good, statements: [signStatement(LEDGER, spec, fill(n), [alice])] }, code('statement:malformed@2')))
+    filled(size, (to, n) => to.run(`an import ${is} the limit`, good, code('import:mismatch@3'), { imports: [{ value: box.value, bytes: encodeLedgerCbor(encodeLedgerImport({ ...box.value, proof: new Uint8Array(n) })) }] }))
+    // Evidence has the limit for itself, each piece of it
+    const evidence = fill(size - (fill(size).length - size))
+    part.run(`evidence ${is} the limit`, { ...good, statements: [signStatement(LEDGER, FINDING, encode(['yes']), [])] }, code('finding:not_found@5'), { evidence: [evidence] })
   }
   return [s, part]
 }
@@ -826,11 +832,11 @@ const unusedName = (n: number): ImportedRow => ({ kind: 'unused', actor: silver.
 const manySacks = Array.from({ length: 17 }, (_, i) => fixed(100 + i))
 const outsized = ([['of 17 resources', { resources: manySacks.map(resourceId => ({ resourceId, amount: 1n })) }], ['of 17 units', { resources: [{ resourceId: fixed(1), units: manySacks }] }],
   ['with a datum of 4,097 bytes', { datum: encode(new Uint8Array(4094)) }]] as [string, Partial<VersionedObject>][]).map(([name, more]) => [name, mill.object(name, { ownership: owned(alice), ...more })] as const)
-const [early, later, milled, posing] = await Promise.all([
+const [early, later, milled, posing] = [
   vault.state({ ...banked, objects: [box40, sack, pass], accounts: [silverOf(clerk, 7n)] }, 100n, { used: [unusedName(61)], unused: [unusedName(60), unusedName(62)] }),
   vault.state({ ...banked, objects: [box40, box25, pass], accounts: [silverOf(clerk, 7n)] }, 900n),
   mill.state({ objects: [flour, wheat] }, 500n, { odd: outsized.map(([, object]) => ({ kind: 'object', object })) }),
-  new SourceLedger(vault.logId, vault.domainId, [[hand, 1n], [boy, 1n]]).state({ ...banked, objects: [box40, box25] }, 100n)])
+  new SourceLedger(vault.logId, vault.domainId, [[hand, 1n], [boy, 1n]]).state({ ...banked, objects: [box40, box25] }, 100n)] as const
 const clerks = { kind: 'account' as const, principalId: clerk.principalId, resourceId: silver.resourceId, balance: 7n }
 
 /** A ledger that configures both sources, a resource minted against one of them, and a desk with 30 in its account. */
@@ -1124,27 +1130,27 @@ function counted(): Scenario[] {
   at('a program', { ...plain, programs: [halving.program] }, { binding: { programs: 'open' } }, bytes => 2_000n + bytes + 10_000n + 40_000n, [over, 'predicate:programs_closed@3'])
   at('a revocation', { signers: [alice.principalId], revoke: [w.mint], outputs: [to(alice)] }, {}, bytes => 2_000n + bytes + 10_000n * 2n, [over, 'accepted'])
   at('no more than its bytes', plain, {}, bytes => bytes, ['bounds:exceeded@0', over])
-  // Whoever is shown a step runs it, so it costs what the step may cost by its own word, but never more than a checkable ledger allows
+  // Whoever is shown a step runs it, so it costs the most that a step of a checkable ledger may
   const shows = (name: string, evidence: Uint8Array, shown: bigint, [under, enough] = [over, 'finding:not_found@5'] as [string, string]) =>
     at(name, { ...plain, statements: [{ core: { ...LEDGER, typeId: FINDING, signers: [], payload: encodeFinding({ kind: 'carried', input: fixed(1) }) }, signatures: [] }] }, { evidence: [evidence] },
       bytes => 2_000n + bytes + 10_000n + 3n * BigInt(evidence.length) + shown, [under, enough])
   const other = (fuel: bigint, edit?: (b: IntentBody) => void) => encodeLedgerCbor(record({ intent: encodeTransitionIntent(s.signed({ signers: [alice.principalId], inputs: [{ object: w.locked, redeemer: encode(1n), fuel }], outputs: [] }, edit ? { edit } : {})) }))
   const step = (t: Uint8Array) => encode({ kind: 'step', input: encode({ transaction: t }) }), refused = (t: Uint8Array) => encode({ kind: 'refused', transaction: t })
-  const small = other(7_000n), worth = 2_000n + BigInt(small.length) + 10_000n + 40_000n + 7_000n
+  // Whatever it says of itself: reading that would be work before anything is counted
+  const small = other(7_000n), worth = 4_000_000n
   shows('evidence that is nothing', encode(new Uint8Array(1000)), 0n)
   shows('a step shown', step(small), worth)
   shows('a refusal shown', refused(small), worth)
-  shows('a step that asks for more than any may', step(other(U64_MAX)), 4_000_000n)
-  shows('a refusal of what asks for more than any may', refused(other(9_000_000n)), 4_000_000n)
+  shows('a step that asks for more than any may', step(other(U64_MAX)), worth)
   shows('another kind of evidence that carries one', encode({ kind: 'carried', transaction: small }), 0n)
-  shows('a step whose transaction is none', step(small.slice(0, -1)), 0n)
-  shows('a step without its input', encode({ kind: 'step', transaction: small }), 0n)
+  shows('a step whose transaction is none', step(small.slice(0, -1)), worth)
+  shows('a step without its input', encode({ kind: 'step', transaction: small }), worth)
   // What cannot be read counts its bytes, and nothing of what they may say
   const broken = s.branch('unreadable'), intent = encodeLedgerCbor(encodeTransitionIntent(s.signed(plain)))
   broken.add('a byte short', intent.slice(0, -1), [], 'codec:invalid_cbor@0')
-  const keys = broken.steps[0]!.keys.reduce((n, k) => n + k.length, 0)
-  broken.add('at the limit', intent.slice(0, -1), [], 'codec:invalid_cbor@0', { binding: { maxFuel: BigInt(intent.length - 1 + keys) } })
-  broken.add('over the limit', intent.slice(0, -1), [], 'bounds:exceeded@0', { binding: { maxFuel: BigInt(intent.length - 2 + keys) } })
+  const size = BigInt(bytesOf(broken.steps[0]!))
+  broken.add('at the limit', intent.slice(0, -1), [], 'codec:invalid_cbor@0', { binding: { maxFuel: size } })
+  broken.add('over the limit', intent.slice(0, -1), [], 'bounds:exceeded@0', { binding: { maxFuel: size - 1n } })
   return [...out, broken]
 }
 
@@ -1189,16 +1195,15 @@ export function generated(seed: number, length: number): Scenario {
   let live: VersionedObject[] = [...w.genesis.objects]
   const minted = { unit: 10 }, past: IntentPlan[] = [], abroad = random(seed + 0x10000), pool = importable()
   for (let i = 0; i < length; i++) {
-    const plan = past.length && r.chance(0.04) ? r.pick(past) : withImports(abroad, pool, generatedPlan(r, w, live, s.state.accounts.keys().map(k => ({ principalId: fromHex(k.slice(0, 64)), resourceId: fromHex(k.slice(64)),
-      amount: s.state.accounts.get(k)!.balance })), minted))
-    const edit = r.chance(0.12) ? change(r) : undefined, before = s.state
+    const plan = past.length && r.chance(0.04) ? r.pick(past) : withImports(abroad, pool, generatedPlan(r, w, live, s.accounts(), minted))
+    const edit = r.chance(0.12) ? change(r) : undefined
     s.now += BigInt(r.below(300))
     const outputs = s.run('step', plan, null, { ...(edit ? { edit } : {}),
       imports: abroad.chance(0.05) ? abroad.some(pool, 2) : (plan.imports ?? []).map(x => pool.find(c => c.value === x.from)!) })
-    if (s.state === before) continue
+    if (s.last?.code !== 'accepted') continue
     past.push(plan)
     // What the transition consumed is what the edited body says, which the state knows best
-    live = [...live.filter(o => s.state.objects.get(toHex(o.objectId))?.version === o.version), ...outputs]
+    live = [...live.filter(o => s.has(o)), ...outputs]
   }
   return s
 }

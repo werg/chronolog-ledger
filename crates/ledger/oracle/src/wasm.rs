@@ -1,60 +1,71 @@
-//! The same as a module for Chronolog's sandbox (`WasmSandbox.invokeJson`): `"<command> <hex line>"` in, the
-//! answer out, or null for what is no request.
+//! The same as a module, for suites that make up each step from what the last one left: a ledger that is kept open between two calls.
+use crate::Session;
 use std::cell::RefCell;
 
+#[derive(Default)]
+struct Held {
+    input: Vec<u8>,
+    output: Vec<u8>,
+    ledgers: Vec<Option<Session>>,
+}
 thread_local! {
-    // The host writes the request into it, between two calls
-    static INPUT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+    static HELD: RefCell<Held> = RefCell::default();
+}
+impl Held {
+    fn give(&mut self, output: Option<Vec<u8>>) -> u64 {
+        self.output = output.unwrap_or_default();
+        (self.output.as_ptr() as u64) << 32 | self.output.len() as u64
+    }
 }
 
 #[no_mangle]
 pub extern "C" fn alloc(len: u32) -> *mut u8 {
-    INPUT.with_borrow_mut(|input| {
-        *input = vec![0; len as usize];
-        input.as_mut_ptr()
+    HELD.with_borrow_mut(|h| {
+        h.input = vec![0; len as usize];
+        h.input.as_mut_ptr()
+    })
+}
+/// The line that `ledger-oracle` answers to a command and a request: `alloc` holds both, with a space between, the request in hex.
+#[no_mangle]
+pub extern "C" fn answer() -> u64 {
+    HELD.with_borrow_mut(|h| {
+        let input = std::mem::take(&mut h.input);
+        let cut = input.iter().position(|b| *b == b' ').unwrap_or(input.len());
+        let command = std::str::from_utf8(&input[..cut]).unwrap_or_default();
+        let line = crate::answer(command, input.get(cut + 1..).unwrap_or_default());
+        h.give(line.map(String::into_bytes))
+    })
+}
+/// The number of a ledger that starts as the request in `alloc` says, or -1.
+#[no_mangle]
+pub extern "C" fn open() -> i32 {
+    HELD.with_borrow_mut(|h| {
+        let Some(session) = Session::open(&std::mem::take(&mut h.input)) else { return -1 };
+        h.ledgers.push(Some(session));
+        h.ledgers.len() as i32 - 1
     })
 }
 #[no_mangle]
-pub extern "C" fn answer(_: u32, _: u32) -> u64 {
-    let input = INPUT.take();
-    let request = std::str::from_utf8(&input).ok().and_then(|text| text.trim_matches('"').split_once(' '));
-    let out = request.and_then(|(command, line)| crate::answer(command, line.as_bytes())).unwrap_or("null".into());
-    let out = out.into_bytes().leak();
-    (out.as_ptr() as u64) << 32 | out.len() as u64
+pub extern "C" fn close(ledger: u32) {
+    HELD.with_borrow_mut(|h| h.ledgers[ledger as usize] = None);
 }
-
-thread_local! {
-    static WORK: RefCell<Option<crate::meter::Work>> = const { RefCell::new(None) };
-}
-/// Take the `run` request in hex that was written to `alloc`. 1 when it is one.
+/// Runs the step in `alloc`. Nothing for what is no step.
 #[no_mangle]
-pub extern "C" fn work_open() -> u32 {
-    let work = INPUT.with_borrow(|line| crate::meter::Work::open(line));
-    let good = work.is_some();
-    WORK.set(work);
-    good as u32
+pub extern "C" fn step(ledger: u32) -> u64 {
+    HELD.with_borrow_mut(|h| {
+        let input = std::mem::take(&mut h.input);
+        let row = h.ledgers[ledger as usize].as_mut().and_then(|s| s.step(&input));
+        h.give(row.map(String::into_bytes))
+    })
 }
+/// The row that `table/key` in `alloc` names, the key in plain bytes. Nothing if there is none.
 #[no_mangle]
-pub extern "C" fn work_ready() -> u32 {
-    WORK.with_borrow_mut(|w| w.as_mut().is_some_and(|w| w.ready()) as u32)
-}
-/// What is metered, as is the next.
-#[no_mangle]
-pub extern "C" fn work_bound() -> u64 {
-    WORK.with_borrow(|w| w.as_ref().unwrap().bound())
-}
-#[no_mangle]
-pub extern "C" fn work_judge() {
-    WORK.with_borrow_mut(|w| w.as_mut().unwrap().judge())
-}
-/// The fuel its rules counted.
-#[no_mangle]
-pub extern "C" fn work_fuel() -> u64 {
-    WORK.with_borrow(|w| w.as_ref().unwrap().last.as_ref().unwrap().fuel)
-}
-/// `code@stage`
-#[no_mangle]
-pub extern "C" fn work_code() -> u64 {
-    let code = WORK.with_borrow(|w| w.as_ref().unwrap().last.as_ref().map(|a| format!("{}@{}", a.code, a.stage))).unwrap().into_bytes().leak();
-    (code.as_ptr() as u64) << 32 | code.len() as u64
+pub extern "C" fn row(ledger: u32) -> u64 {
+    HELD.with_borrow_mut(|h| {
+        let input = std::mem::take(&mut h.input);
+        let cut = input.iter().position(|b| *b == b'/').unwrap_or(input.len());
+        let table = std::str::from_utf8(&input[..cut]).unwrap_or_default();
+        let row = h.ledgers[ledger as usize].as_ref().and_then(|s| s.row(table, input.get(cut + 1..)?));
+        h.give(row)
+    })
 }

@@ -1,0 +1,365 @@
+//! The ledger behind its messages, as a host runs it: whatever is loaded, forgotten, given wrongly or cut into batches, the outcomes and the states are the same,
+//! and they are those of the rules on plain rows.
+use ledger_oracle::host::{self, fault, kind, sign, Fact, Host, Place, Random, Shelf};
+use ledger::cbor::{decode, encode, write_text, Canonical, Cbor};
+use ledger::findings::Transaction;
+use ledger::ids::{hex, principal_id, resource_id, sha256, signed_payload, Amount, DomainId, Id, PublicKey};
+use ledger::messages::{Fields, Map};
+use ledger::program::Payload;
+use ledger::state::{Rows, State, Table};
+use ledger::tree::{StateKeys, Tree};
+use ledger::types::*;
+use std::collections::BTreeMap;
+
+const PEOPLE: usize = 24;
+fn person(n: usize) -> PublicKey {
+    let mut key = vec![n as u8; 1952];
+    key[0] = 200;
+    decode(&encode(&std::rc::Rc::<[u8]>::from(key))).unwrap()
+}
+fn who(n: usize) -> Id {
+    principal_id(&person(n))
+}
+fn config() -> Map {
+    Map::new().text("format", "chronolog-ledger/config/1").number("maxFuel", 4_000_000).list("sources", &[0u8; 0], |_, _| {}).text("programs", "open").put("checkable", |out| out.push(0xf6))
+}
+fn place(private: usize) -> Place {
+    let key = |n: usize| (n as u32, sha256(&[n as u8, 1]), sha256(&[n as u8, 2]));
+    Place { log: [9; 32], domain: "money".into(), creator: person(0).to_vec(), module: [5; 32], config: config().encode(), keys: (1..=private).map(key).collect() }
+}
+fn asset(place: &Place) -> Id {
+    resource_id(&place.log, &place.domain, &who(0), &[1; 32])
+}
+fn genesis() -> Vec<u8> {
+    let resource = Map::new().text("kind", "fungible").bytes("salt", &[1; 32]).bytes("issuer", &who(0)).put("maxSupply", |out| out.push(0xf6));
+    let resource = resource.text("supplyPolicy", "fixed").bytes("metadataDigest", &[0; 32]).number("displayDecimals", 2).put("policyPredicateRef", |out| out.push(0xf6));
+    // What stands for the first resource
+    let name = |out: &mut Vec<u8>| {
+        out.extend([0xda, 0x4c, 0x45, 0x44, 0x47, 0x82]);
+        write_text(out, "resource");
+        out.push(0);
+    };
+    let accounts: Vec<usize> = (0..PEOPLE - 4).collect();
+    Map::new().list("objects", &[0u8; 0], |_, _| {}).list("programs", &[0u8; 0], |_, _| {}).list("resources", &[resource.encode()], |r, out| out.extend(r))
+        .list("accounts", &accounts, |n, out| Map::new().bytes("owner", &who(*n)).value("amount", &Amount::of(1_000_000)).put("resourceId", name).write(out))
+        .encode()
+}
+
+fn nothing() -> Canonical {
+    Canonical::new([0xf6][..].into()).unwrap()
+}
+struct Plan {
+    withdrawals: Vec<Withdrawal>,
+    inputs: Vec<ObjectRef>,
+    outputs: Vec<ProposedObject>,
+    signer: usize,
+    command: Option<Id>,
+    until: Option<u64>,
+    refs: Vec<ReadOnlyRef>,
+    uses: Vec<CapabilityUse>,
+}
+impl Plan {
+    fn by(signer: usize, command: Id) -> Self {
+        Self { withdrawals: vec![], inputs: vec![], outputs: vec![], signer, command: Some(command), until: None, refs: vec![], uses: vec![] }
+    }
+}
+fn output(identity: Identity, owner: usize, resource: Id, amount: u64, datum: Canonical) -> ProposedObject {
+    let resources = vec![ResourceEntry { resource_id: resource, held: Held::Amount(Amount::of(amount)) }];
+    ProposedObject { datum, identity, ownership: OwnershipGuard::Principal { principal: who(owner) }, resources, capability: None, allocated_to: None }
+}
+fn transaction(place: &Place, p: Plan) -> Transaction {
+    let body = IntentBody {
+        log_id: place.log, domain_id: DomainId::new(&place.domain).unwrap(), programs: vec![], command_id: p.command, definitions: vec![], revocations: vec![],
+        withdrawals: p.withdrawals, refs: p.refs, cut_ms: 0, uses: p.uses, inputs: p.inputs,
+        bounds: Bounds { max_fuel: 1_000_000, max_outputs: 32, valid_from_ms: None, valid_until_ms: p.until, max_datum_bytes: 4096 },
+        deltas: vec![], outputs: p.outputs, signers: vec![who(p.signer)], redeemers: vec![],
+    };
+    let key = person(p.signer);
+    let signature = sign(&key, &signed_payload(&body.log_id, &body.domain_id, &body.tx_id()));
+    let signatures = vec![decode(&encode(&std::rc::Rc::<[u8]>::from(signature))).unwrap()];
+    Transaction { keys: vec![key], intent: TransitionIntent { body, signatures }, imports: vec![], statements: vec![] }
+}
+fn payload(t: &Transaction) -> Vec<u8> {
+    encode(&Payload { evidence: vec![], transaction: encode(t).into() })
+}
+/// So many transactions of one ledger, some of which are refused, and what is there after them on plain rows.
+fn history(random: &mut Random, place: &Place, count: usize) -> Vec<Fact> {
+    let gold = asset(place);
+    let mut objects: Vec<(ObjectRef, usize, u64)> = Vec::new();
+    (0..count).map(|at| {
+        let (from, to, amount) = (random.below(PEOPLE - 4), random.below(PEOPLE), 1 + random.below(5_000) as u64);
+        let take = |amount| vec![Withdrawal { amount: Amount::of(amount), resource_id: gold, principal: who(from) }];
+        let choice = random.below(10);
+        let mut plan = Plan::by(from, random.id());
+        match choice {
+            // An object, sometimes a long one
+            5 | 6 => {
+                let datum: std::rc::Rc<[u8]> = vec![at as u8; if at % 2 == 0 { 40 } else { 4000 }].into();
+                plan.withdrawals = take(amount);
+                plan.outputs = vec![output(Identity::Fresh {}, to, gold, amount, Canonical::new(encode(&datum).into()).unwrap())];
+            }
+            // Which goes on, or into an account
+            7 | 8 if !objects.is_empty() => {
+                let (r, owner, amount) = objects.swap_remove(random.below(objects.len()));
+                plan.signer = owner;
+                plan.inputs = vec![r];
+                let identity = if choice == 7 { Identity::Successor { input: 0 } } else { Identity::Account {} };
+                plan.outputs = vec![output(identity, to, gold, amount, nothing())];
+            }
+            // More than there is
+            9 => {
+                plan.withdrawals = take(u64::MAX);
+                plan.outputs = vec![output(Identity::Account {}, to, gold, u64::MAX, nothing())];
+            }
+            _ => {
+                plan.withdrawals = take(amount);
+                plan.outputs = vec![output(Identity::Account {}, to, gold, amount, nothing())];
+            }
+        }
+        let mut t = transaction(place, plan);
+        let tx = t.intent.body.tx_id();
+        if random.below(12) == 0 {
+            t.intent.signatures = vec![decode(&encode(&std::rc::Rc::<[u8]>::from(vec![1; 3309]))).unwrap()];
+        } else if let Some(o) = t.intent.body.outputs.iter().find(|o| !o.is_payment()) {
+            let id = t.intent.body.inputs.first().map_or(IntentBody::fresh_id(&tx, 0), |r| r.object_id);
+            let version = t.intent.body.inputs.first().map_or(0, |r| r.version + 1);
+            objects.push((ObjectRef { version, object_id: id }, to, match o.resources[0].held { Held::Amount(n) => u64::from_be_bytes(n.0[24..].try_into().unwrap()), Held::Units(_) => 0 }));
+        }
+        let payload = if random.below(20) == 0 { vec![0xff; 30] } else { payload(&t) };
+        Fact { id: random.id(), request: random.id(), at_ms: 1_000 + at as u64, payload }
+    }).collect()
+}
+
+/// Every row of a state, from the program itself.
+fn rows_of(host: &mut Host, shelf: &Shelf, place: &Place, root: &Id) -> BTreeMap<String, host::Table> {
+    let mut tables = BTreeMap::new();
+    host.follow(shelf, place, None, root, &mut tables);
+    tables.retain(|_, t| !t.is_empty());
+    tables
+}
+
+#[test]
+fn cuts_and_copies_change_nothing() {
+    for (seed, private) in [(1, 0), (2, 1), (3, 0), (4, 2)] {
+        let mut random = Random(seed * 7_919);
+        let place = place(private);
+        let mut shelf = Shelf::default();
+        let mut one = Host::default();
+        let first = one.start(&mut shelf, &place, &genesis()).root;
+        let facts = history(&mut random, &place, 120);
+        // One by one, on an instance that stays
+        let (mut root, mut roots, mut outcomes) = (first, vec![first], vec![]);
+        for fact in &facts {
+            let done = one.run(&mut shelf, &place, &root, std::slice::from_ref(fact), "none");
+            root = done.root;
+            roots.push(root);
+            outcomes.extend(done.judged);
+        }
+        let codes: std::collections::BTreeSet<&str> = outcomes.iter().map(|o| &o.code[..]).collect();
+        assert!(codes.contains("accepted") && codes.contains("account:insufficient") && codes.contains("codec:invalid_cbor") && codes.len() >= 4, "{codes:?}");
+        // Cut at random, each part on an instance that knows nothing, and that is given wrong nodes now and then
+        for round in 0..4 {
+            let (mut at, mut root) = (0, first);
+            while at < facts.len() {
+                let to = (at + 1 + random.below(50)).min(facts.len());
+                let mut cold = Host::default();
+                cold.mistakes = (round % 2 == 1).then_some(5);
+                let done = cold.run(&mut shelf, &place, &root, &facts[at..to], if round == 2 { "roots" } else { "none" });
+                assert_eq!(done.judged, outcomes[at..to]);
+                assert_eq!(hex(&done.root), hex(&roots[to]), "seed {seed}, {at} to {to}");
+                if round == 2 {
+                    assert_eq!(done.trace.iter().map(|t| t.root).collect::<Vec<_>>(), roots[at + 1..=to]);
+                }
+                (at, root) = (to, done.root);
+            }
+        }
+        // The rules on plain rows, whose root is made anew
+        let tables = rows_of(&mut Host::default(), &shelf, &place, &root);
+        let mut rows = Rows::new();
+        for (name, table) in &tables {
+            let table_of = *Table::ALL.iter().find(|t| t.name() == name).unwrap();
+            for (key, (value, _)) in table {
+                let mut f = Fields::open(value).unwrap();
+                f.raw("key").unwrap();
+                rows.insert((table_of, key.clone()), f.raw("row").unwrap().to_vec());
+            }
+        }
+        let keys = place.keys.last().map(|last| StateKeys {
+            all: place.keys.iter().map(|(n, secret, inside)| (*n, chronolog_tree::layout::Key { secret: *secret, inside: *inside })).collect(),
+            write: last.0,
+        });
+        // In a private state each edit gives the places it touched other secrets, so only a public one can be made anew
+        if private == 0 {
+            assert_eq!(Tree::of(&rows, keys.as_ref()).unwrap().root(), root);
+        }
+        let state = State { log_id: &place.log, domain_id: &place.domain, tables: &rows };
+        let money: u64 = (0..PEOPLE).filter_map(|n| state.balance(&who(n), &asset(&place)).unwrap()).map(|a| u64::from_be_bytes(a.balance.0[24..].try_into().unwrap())).sum();
+        let held: u64 = tables.get("objects").into_iter().flatten().map(|(id, _)| {
+            let o = state.object(id[..].try_into().unwrap()).unwrap().unwrap();
+            u64::from_be_bytes(o.resources[0].quantity().0[24..].try_into().unwrap())
+        }).sum();
+        assert_eq!(money + held, 1_000_000 * (PEOPLE as u64 - 4));
+    }
+}
+
+#[test]
+fn a_device_follows_the_state() {
+    for private in [0, 2] {
+        let mut random = Random(77 + private as u64);
+        let place = place(private);
+        let (mut shelf, mut one) = (Shelf::default(), Host::default());
+        let mut roots = vec![one.start(&mut shelf, &place, &genesis()).root];
+        for part in history(&mut random, &place, 200).chunks(20) {
+            let root = *roots.last().unwrap();
+            roots.push(one.run(&mut shelf, &place, &root, part, "none").root);
+        }
+        for _ in 0..12 {
+            let (a, b) = (random.below(roots.len()), random.below(roots.len()));
+            let mut tables = rows_of(&mut Host::default(), &shelf, &place, &roots[a]);
+            let (rows, _) = Host::default().follow(&shelf, &place, Some(&roots[a]), &roots[b], &mut tables);
+            assert!(rows > 0 || a == b);
+            tables.retain(|_, t| !t.is_empty());
+            assert!(tables == rows_of(&mut Host::default(), &shelf, &place, &roots[b]));
+        }
+        // What it is told is filed under whoever it concerns
+        let tables = rows_of(&mut one, &shelf, &place, roots.last().unwrap());
+        let accounts = &tables["accounts"];
+        assert!(accounts.iter().all(|(key, (_, labels))| labels["owner"][0][..] == key[..32] && labels["asset"] == [asset(&place)]));
+        assert!(tables["objects"].values().all(|(_, labels)| labels["asset"] == [asset(&place)] && labels.contains_key("owner")));
+        // And the same is answered when it is asked
+        let ask = |out: &mut Vec<u8>, n: &usize| Map::of("balance").bytes("owner", &who(*n)).bytes("resourceId", &asset(&place)).write(out);
+        let people: Vec<usize> = (0..PEOPLE).collect();
+        let mut questions = Vec::new();
+        ledger::cbor::head(&mut questions, 4, people.len() as u64 + 2);
+        people.iter().for_each(|n| ask(&mut questions, n));
+        Map::of("limits").write(&mut questions);
+        Map::of("object").bytes("objectId", &[1; 32]).write(&mut questions);
+        let answers = Host::default().query(&shelf, &place, roots.last().unwrap(), &questions);
+        let mut said = Vec::new();
+        ledger::cbor::whole(&answers, |r| {
+            assert_eq!(r.array()?, people.len() as u64 + 2);
+            for _ in &people {
+                said.push(Amount::read(r)?);
+            }
+            assert_eq!(r.any()?[0] >> 5, 5);
+            assert!(!r.some());
+            Ok(())
+        }).unwrap();
+        for (n, amount) in people.iter().zip(said) {
+            let row = accounts.get(&[who(*n), asset(&place)].concat());
+            assert_eq!(row.is_none(), amount == Amount::ZERO);
+            assert!(row.is_none_or(|(value, _)| value.windows(32).any(|w| w == amount.0)));
+        }
+    }
+}
+
+#[test]
+fn whoever_is_shown_a_step_finds_the_same() {
+    for private in [0, 2] {
+        let mut random = Random(5 + private as u64);
+        let place = place(private);
+        let (mut shelf, mut one) = (Shelf::default(), Host::default());
+        let mut root = one.start(&mut shelf, &place, &genesis()).root;
+        let facts = history(&mut random, &place, 100);
+        let plain = Host::default().run(&mut shelf, &place, &root, &facts, "none");
+        let done = Host::default().run(&mut shelf, &place, &root, &facts, "evidence");
+        assert_eq!((done.root, &done.judged), (plain.root, &plain.judged));
+        for ((fact, judged), t) in facts.iter().zip(&done.judged).zip(&done.trace) {
+            let (witness, keys) = (t.witness.as_ref().unwrap(), t.keys.as_deref());
+            let accepted = judged.code == "accepted";
+            assert_eq!(t.edit_keys.is_some(), private > 0 && accepted, "{}", judged.code);
+            // A judge is somebody with nothing of the state
+            let judge = |evidence: &[u8], keys: Option<&[u8]>, committed: Option<&Id>| Host::default().judge(&Shelf::default(), &place, &root, fact, evidence, keys, committed);
+            let says = |answer: &[u8]| Fields::open(answer).map(|mut f| { f.text("kind").unwrap(); f.text("says").unwrap().to_owned() }).unwrap();
+            let answer = judge(witness, keys, t.edit_keys.as_ref());
+            assert_eq!(says(&answer), "outcome");
+            let mut f = Fields::open(&answer).unwrap();
+            assert_eq!((f.text("code").unwrap(), f.text("stage").unwrap(), f.get::<u64>("fuel").unwrap(), f.get::<Id>("root").unwrap()), (&judged.code[..], &judged.stage[..], judged.fuel, t.root));
+            if accepted && private > 0 {
+                assert_eq!(says(&judge(witness, None, None)), "none", "no keys");
+                assert_eq!(says(&judge(witness, keys, Some(&[1; 32]))), "none", "others were committed to");
+            }
+            // Something else in its place gives no other outcome
+            for _ in 0..6 {
+                let mut other = witness.clone();
+                let at = random.below(other.len());
+                other[at] ^= 1 << random.below(8);
+                let answer = judge(&other, keys, t.edit_keys.as_ref());
+                match says(&answer).as_str() {
+                    "none" | "short" => {}
+                    "outcome" => {
+                        let mut f = Fields::open(&answer).unwrap();
+                        assert_eq!((f.text("code").unwrap(), f.get::<Id>("root").unwrap()), (&judged.code[..], t.root));
+                    }
+                    other => panic!("{other}"),
+                }
+            }
+            root = t.root;
+        }
+    }
+}
+
+#[test]
+fn what_no_host_sends_is_a_fault() {
+    let (place, mut shelf) = (place(0), Shelf::default());
+    let root = Host::default().start(&mut shelf, &place, &genesis()).root;
+    let code = |message: Vec<u8>| fault(&Host::default().send(&shelf, &message));
+    assert_eq!(code(vec![]), "message");
+    assert_eq!(code(Map::of("other").encode()), "message");
+    assert_eq!(code(Map::of("next").encode()), "message");
+    assert_eq!(code(Map::of("more").encode()), "message");
+    assert_eq!(code(Map::of("about").number("more", 1).encode()), "message");
+    let wrong = Place { config: Map::new().encode(), ..place.clone() };
+    assert_eq!(code(wrong.message("start", true, true).bytes("genesis", &genesis()).encode()), "config");
+    let ask = |name: &str, ask: &[u8]| place.message("query", true, false).bytes("root", &root).text("interface", name).bytes("ask", ask).encode();
+    assert_eq!(code(ask("ledger/read/2", &[0x80])), "interface");
+    assert_eq!(code(ask("ledger/read/1", &[0x81, 0xa0])), "interface");
+    assert_eq!(kind(&Host::default().send(&shelf, &ask("ledger/read/1", &[0x80]))), "answer");
+    assert_eq!(kind(&Host::default().send(&shelf, &place.message("start", true, true).bytes("genesis", &[0xa0]).encode())), "refused");
+    // Keys for a public state are none of its own, and the other way round
+    let keyed = Place { keys: vec![(1, [1; 32], [2; 32])], ..place.clone() };
+    let answer = Host::default().send(&shelf, &keyed.message("changes", true, false).bytes("to", &root).text("interface", "ledger/rows/1").encode());
+    assert!(["fault", "rows"].contains(&&kind(&answer)[..]) && kind(&answer) == "fault", "{:?}", String::from_utf8_lossy(&answer));
+}
+
+#[test]
+fn what_has_run_out_stays_so() {
+    let (place, mut shelf, mut random) = (place(0), Shelf::default(), Random(3));
+    let gold = asset(&place);
+    let mut one = Host::default();
+    let first = one.start(&mut shelf, &place, &genesis()).root;
+    let fact = |random: &mut Random, at_ms, plan: Plan| Fact { id: random.id(), request: random.id(), at_ms, payload: payload(&transaction(&place, plan)) };
+    let pays = |plan: Plan, from: usize| Plan {
+        withdrawals: vec![Withdrawal { amount: Amount::of(5), resource_id: gold, principal: who(from) }],
+        outputs: vec![output(Identity::Account {}, 3, gold, 5, nothing())],
+        ..plan
+    };
+    // A payment, up to its end and after it, whatever date anybody wrote
+    for (now, code) in [(100, "accepted"), (101, "bounds:invalid_window")] {
+        let fact = fact(&mut random, now, Plan { until: Some(100), ..pays(Plan::by(1, [now as u8; 32]), 1) });
+        assert_eq!(one.run(&mut shelf, &place, &first, &[fact], "none").judged[0].code, code);
+    }
+    // The same for a right to spend from somebody else's account
+    let spec = CapabilitySpec::Spend { grantor: who(1), resources: vec![gold], recipients: None };
+    let temporal = TemporalBound { expires_at_ms: Some(200), valid_from_ms: None, expires_at_cut_ms: None };
+    let capability = Capability { spec, limits: Limits { per_tx: None, total: None, period: None }, lineage: vec![], temporal, depth: Levels(0), min_cut_ms: 0 };
+    let ownership = OwnershipGuard::Principal { principal: who(2) };
+    let grant = ProposedObject { datum: nothing(), identity: Identity::Fresh {}, ownership, resources: vec![], capability: Some(capability), allocated_to: None };
+    let grant = transaction(&place, Plan { outputs: vec![grant], ..Plan::by(1, [50; 32]) });
+    let held = ObjectRef { version: 0, object_id: IntentBody::fresh_id(&grant.intent.body.tx_id(), 0) };
+    let granted = one.run(&mut shelf, &place, &first, &[Fact { id: random.id(), request: random.id(), at_ms: 150, payload: payload(&grant) }], "none");
+    assert_eq!(granted.judged[0].code, "accepted");
+    for (now, code) in [(200, "accepted"), (201, "capability:expired")] {
+        let uses = vec![CapabilityUse { what: Use::Withdraw { withdrawal: 0 }, capability: held.clone() }];
+        let plan = Plan { refs: vec![ReadOnlyRef::Object { object: held.clone() }], uses, ..pays(Plan::by(2, [now as u8; 32]), 1) };
+        let fact = fact(&mut random, now, plan);
+        assert_eq!(one.run(&mut shelf, &place, &granted.root, &[fact], "none").judged[0].code, code);
+    }
+    // And no entry comes before the one ahead of it
+    let mut facts = |times: &[u64]| times.iter().map(|t| fact(&mut random, *t, pays(Plan::by(1, [*t as u8; 32]), 1))).collect::<Vec<_>>();
+    for (since, times, good) in [(5, &[5, 5, 9][..], true), (5, &[4], false), (0, &[7, 6], false), (0, &[], true)] {
+        let message = place.message("run", true, true).number("sinceMs", since).bytes("root", &first).list("facts", &facts(times), Fact::write).text("trace", "none");
+        let answer = one.send(&shelf, &message.encode());
+        assert!(if good { kind(&answer) == "ready" } else { fault(&answer) == "time" });
+    }
+}

@@ -4,9 +4,9 @@ import Oracle.Tree
 /-!
 # The conformance oracle
 
-It decides what the tests send it: a request is a ledger's genesis entries and the transitions to
-run on it, each with its context, as canonical CBOR in hex, one per line of standard input. The
-TypeScript kernel and the reducer get the same bytes (`conformance/ledger-fixtures.ts` `leanRows`).
+It decides what the tests send it: a request is a ledger's rows and the facts to run on them, each with its
+context, as canonical CBOR in hex, one per line of standard input. The rules in Rust get the same bytes
+(`conformance/ledger-fixtures.ts`).
 -/
 
 open ChronologLedger
@@ -62,44 +62,39 @@ def fixtureVerify : VerifySignature := fun pk msg sig => fixtureSignature pk msg
 
 /-! ## Requests -/
 
-/-- One transition to run, with what the reducer gives it. -/
+/-- A fact to run, with what its ledger's rules say. -/
 structure Step where
-  intent : ByteArray
-  effectiveTimeMs : Nat
+  payload : ByteArray
+  atMs : Nat
   factId : Digest32
+  /-- Chronolog's name of the request, from which come those of its effects. -/
+  request : Digest32
   authorityCutMs : Nat
-  keys : List ByteArray
   revokedPrincipals : List PrincipalId
-  caps : Table
+  roles : Table
   openPrograms : Bool
   maxFuel : Nat
-  statements : List ByteArray
   sources : List ImportSource
-  /-- Each carried import's bytes. -/
-  imports : List ByteArray
-  evidence : List ByteArray
 
 structure Request where
   state : LedgerState
   steps : List Step
 
-/-- A ledger table entry (`state.ts` `tableKey`) into the state. A genesis holds only these tables. -/
-def readEntry (s : LedgerState) (key : String) (raw : ByteArray) : Result LedgerState := do
-  let [table, k] := key.splitOn "/" | throw "oracle:entry"
-  let k ← fromHex k
+/-- A row into the state. What a ledger starts from holds only these tables. -/
+def readRowInto (s : LedgerState) (table : String) (k raw : ByteArray) : Result LedgerState := do
   match table with
   | "objects" => return { s with objects := (← decodeAs Read.versionedObject raw) :: s.objects }
   | "accounts" =>
-    let [n] ← decodeAs (Read.record ["balance"]) raw | throw "oracle:entry"
+    let [n] ← decodeAs (Read.record ["balance"]) raw | throw "oracle:row"
     return { s with accounts := ((k.extract 0 32, k.extract 32 64), ← Read.amount n) :: s.accounts }
   | "definitions" => return { s with definitions := (← decodeAs Read.descriptor raw) :: s.definitions }
   | "supply" => return { s with supply := (← decodeAs Read.supply raw) :: s.supply }
   | "grants" => return { s with grants := (k, ← decodeAs Read.grant raw) :: s.grants }
   | "units" =>
-    let [mint] ← decodeAs (Read.record ["mintTxId"]) raw | throw "oracle:entry"
+    let [mint] ← decodeAs (Read.record ["mintTxId"]) raw | throw "oracle:row"
     return { s with units := ((k.extract 0 32, k.extract 32 64), ← Read.digest mint) :: s.units }
-  | "programs" => return { s with programs := (k, ← CRL.decodeProgram (← decodeAs Read.bytes raw)) :: s.programs }
-  | _ => throw "oracle:entry"
+  | "programs" => return { s with programs := (k, ← CRL.decodeProgram raw) :: s.programs }
+  | _ => throw "oracle:row"
 
 def pair {α β : Type} (f : CborVal → Result α) (g : CborVal → Result β) : CborVal → Result (α × β)
   | .array [a, b] => do return (← f a, ← g b)
@@ -144,23 +139,25 @@ def readImport (v : CborVal) : Result LedgerImport := do
     certificate := { qcKind := .execution, committeeConfigHash := ← Read.digest config, signerBitmap := ← Read.bytes bitmap, signatures }
     committee := ← Read.list readMember committee, row := ← readRow row, proof := ← Read.bytes proof }
 
-def readStep (keys : List ByteArray) (sources : List ImportSource) (v : CborVal) : Result Step := do
-  let .array [intent, time, fact, cut, own, revoked, caps, programs, fuel, statements, from_, imports, evidence] := v | throw "oracle:step"
+def readStep (v : CborVal) : Result Step := do
+  let .array [payload, at_, fact, request, cut, revoked, roles, programs, fuel, sources] := v | throw "oracle:step"
   return {
-    intent := ← Read.bytes intent, effectiveTimeMs := ← Read.u64 time, factId := ← Read.digest fact,
-    authorityCutMs := ← Read.u64 cut, keys := (← Read.opt (Read.list Read.bytes) own).getD keys,
-    revokedPrincipals := ← Read.list Read.digest revoked, caps := ← Read.list (pair Read.digest Read.bytes) caps,
-    openPrograms := ← Read.flag programs, maxFuel := ← Read.u64 fuel, statements := ← Read.list Read.bytes statements,
-    sources := (← Read.opt (Read.list readSource) from_).getD sources,
-    imports := ← Read.list Read.bytes imports, evidence := ← Read.list Read.bytes evidence }
+    payload := ← Read.bytes payload, atMs := ← Read.u64 at_, factId := ← Read.digest fact, request := ← Read.digest request,
+    authorityCutMs := ← Read.u64 cut, revokedPrincipals := ← Read.list Read.digest revoked, roles := ← Read.list (pair Read.digest Read.bytes) roles,
+    openPrograms := ← Read.flag programs, maxFuel := ← Read.u64 fuel, sources := ← Read.list readSource sources }
 
 def readRequest (raw : ByteArray) : Result Request := do
-  let .array [logId, domainId, keys, sources, entries, steps] ← decodeLedgerCbor raw | throw "oracle:request"
-  let keys ← Read.list Read.bytes keys
-  let sources ← Read.list readSource sources
-  let entries ← Read.list (pair Read.text Read.bytes) entries
-  let state ← entries.foldlM (fun s (k, v) => readEntry s k v) { logId := ← Read.digest logId, domainId := ← Read.domainId domainId }
-  return ⟨state, ← Read.list (readStep keys sources) steps⟩
+  let .array [logId, domainId, checkable, rows, steps] ← decodeLedgerCbor raw | throw "oracle:request"
+  -- The size of a step is not in these rules yet, so they cannot say what such a ledger refuses
+  if ← Read.flag checkable then throw "oracle:checkable"
+  let .array rows := rows | throw "oracle:request"
+  let state ← rows.foldlM (fun s row => do
+    let .array [table, k, v] := row | throw "oracle:row"
+    readRowInto s (← Read.text table) (← Read.bytes k) (← Read.bytes v)) { logId := ← Read.digest logId, domainId := ← Read.domainId domainId }
+  return ⟨state, ← Read.list readStep steps⟩
+
+/-- How the state of a ledger is committed to: Chronolog's tree, with room for any witness that fits in an import. -/
+def tree : Commitment := StateTree.commitment StateTrees.wide
 
 /-- The root of the state that a ledger starts from, or why its genesis is refused. Asked with the log's id, the
     domain, the creator's principal and the genesis as it is written. -/
@@ -168,38 +165,63 @@ def answerGenesis (raw : ByteArray) : Result String := do
   let .array [logId, domainId, creator, genesis] ← decodeLedgerCbor raw | throw "oracle:genesis"
   let place : Place := ⟨← Read.digest logId, ← Read.domainId domainId, ← Read.digest creator⟩
   match startLedger place (← Read.bytes genesis) with
-  | .ok s => return json [("code", quote "accepted"), ("root", hx (← s.root Prolly.commitment))]
+  | .ok s => return json [("code", quote "accepted"), ("root", hx (← s.root tree))]
   | .error e => return json [("code", quote e)]
 
 /-! ## Running them -/
 
-/-- The suites' effect id: the hash of the slot, for Chronolog's (`Effects.lean`, `effects-check`). -/
-def slotId (slot : String) : Digest32 := sha256 slot.toUTF8
+/-- Chronolog's id of the effect that a request writes in a slot (`Effects.effectId`, from the request's name). -/
+def Step.effectId (x : Step) (slot : String) : Digest32 :=
+  match Effects.commit "effect" (fields [("request", .text (hex x.request)), ("slot", .text slot), ("generation", .uint 0)]) with
+  | .ok id => Effects.hexBytes id
+  | .error _ => ByteArray.empty
 
-/-- What the fact brings beside evidence. -/
-def Step.bytes (x : Step) : Nat := x.intent.size + ((x.keys ++ x.statements ++ x.imports).map (·.size)).sum
+/-- What a fact brings: its transaction, the bytes of that, and what is to show the findings among its statements. -/
+structure Brought where
+  transaction : Transaction
+  bytes : Nat
+  evidence : List ByteArray
 
-/-- Whether the reducer can read what comes with the intent. -/
-def Step.whole (x : Step) : Bool :=
-  (x.statements.mapM (decodePart Read.statement)).isOk && (x.imports.mapM (decodePart readImport)).isOk && x.evidence.all (·.size ≤ maxPartBytes)
-def Step.context (x : Step) : BatchContext := {
-  effectiveTimeMs := x.effectiveTimeMs, factId := x.factId, authorityCutMs := x.authorityCutMs,
-  keys := x.keys.map fun k => (principalId k, k), revokedPrincipals := x.revokedPrincipals, caps := x.caps,
-  openPrograms := x.openPrograms, remainingFuel := x.maxFuel, verify := fixtureVerify, effectId := slotId,
-  statements := ((x.statements.mapM (decodePart Read.statement)).toOption).getD [],
-  sources := x.sources, imports := ((x.imports.mapM (decodePart readImport)).toOption).getD [],
-  findings := some ⟨x.evidence, fun _ _ _ => false⟩, bytes := x.bytes }
+def readTransaction (v : CborVal) : Result Transaction := do
+  let [intent, keys, statements, imports] ← Read.record ["intent", "keys", "statements", "imports"] v | throw Read.invalid
+  let keys ← Read.list Read.bytes keys
+  unless keys.all (·.size == 1952) do throw Read.invalid
+  return ⟨← Read.transitionIntent intent, keys, ← Read.list Read.statement statements, ← Read.list readImport imports⟩
+
+/-- Opens the payload. What costs too much by its bytes alone is not read, and what cannot be read counts its bytes. -/
+def Step.open_ (x : Step) : Except (String × Nat) Brought :=
+  let raw := decodeLedgerCbor x.payload >>= fun v => do
+    let [t, evidence] ← Read.record ["transaction", "evidence"] v | throw Read.invalid
+    return (← Read.bytes t, ← Read.list Read.bytes evidence)
+  let bytes := match raw with
+    | .ok (t, evidence) => bytesCost t.size evidence
+    | .error _ => bytesCost x.payload.size []
+  if x.maxFuel < bytes then .error ("bounds:exceeded", bytes)
+  else match raw >>= fun (t, evidence) => do
+      unless evidence.length ≤ maxStatements && evidence.all (·.size ≤ maxPartBytes) do throw Read.invalid
+      return { transaction := ← decodePart readTransaction t, bytes := t.size, evidence : Brought } with
+    | .ok b => .ok b
+    | .error _ => .error (Read.invalid, bytes)
+
+def Step.context (x : Step) (b : Brought) : BatchContext := {
+  effectiveTimeMs := x.atMs, factId := x.factId, authorityCutMs := x.authorityCutMs,
+  keys := b.transaction.keys.map fun k => (principalId k, k), revokedPrincipals := x.revokedPrincipals, caps := x.roles,
+  openPrograms := x.openPrograms, remainingFuel := x.maxFuel, verify := fixtureVerify, commits := tree, effectId := x.effectId,
+  statements := b.transaction.statements, sources := x.sources, imports := b.transaction.imports,
+  findings := some ⟨b.evidence, fun _ _ _ => false⟩, bytes := b.bytes }
 
 /-- One step's outcome, and the state after it. -/
 def runStep (s : LedgerState) (x : Step) : Result (LedgerState × String) := do
   let row (s : LedgerState) (code : String) (stage fuel : Nat) (effects : List EffectIntent) : Result (LedgerState × String) := do
     let written ← effects.mapM fun e => do
-      return json [("id", hx (slotId e.slot)), ("slot", quote e.slot), ("topic", quote e.topic), ("payload", hx (← encodeLedgerCbor e.payload))]
-    pure (s, json [("code", quote code), ("stage", toString stage), ("fuel", toString fuel), ("root", hx (← s.root Prolly.commitment)),
+      return json [("id", hx (x.effectId e.slot)), ("slot", quote e.slot), ("topic", quote e.topic), ("payload", hx (← encodeLedgerCbor e.payload))]
+    pure (s, json [("code", quote code), ("stage", toString stage), ("fuel", toString fuel), ("root", hx (← s.root tree)),
       ("effects", array written)])
-  match receive x.context s x.intent x.whole with
-  | .rejected code stage fuel => row s code stage fuel []
-  | .accepted a => row a.next "accepted" 6 a.fuel a.effects
+  match x.open_ with
+  | .error (code, bytes) => row s code 0 bytes []
+  | .ok b => match transition (x.context b) s b.transaction.intent with
+    | .rejected code stage fuel => row s code stage fuel []
+    | .accepted a => row a.next "accepted" 6 a.fuel a.effects
 
 def runRequest (r : Request) : Result String := do
   let (_, rows) ← r.steps.foldlM (fun (s, rows) x => do
@@ -210,11 +232,11 @@ def runRequest (r : Request) : Result String := do
 /-- A request whose every step is accepted: its transitions and what the last one did. -/
 def runAccepted (r : Request) : Result (List TransitionIntent × Accepted) := do
   let (_, txs, last) ← r.steps.foldlM (fun (s, txs, _) x => do
-    require x.whole Read.invalid
-    let intent ← decodePart Read.transitionIntent x.intent
-    match transition x.context s intent with
-    | .accepted a => pure (a.next, txs ++ [intent], some a)
-    | .rejected code _ _ => throw code) (r.state, ([] : List TransitionIntent), (none : Option Accepted))
+    match x.open_ with
+    | .error (code, _) => throw code
+    | .ok b => match transition (x.context b) s b.transaction.intent with
+      | .accepted a => pure (a.next, txs ++ [b.transaction.intent], some a)
+      | .rejected code _ _ => throw code) (r.state, ([] : List TransitionIntent), (none : Option Accepted))
   let some a := last | throw "oracle:no_steps"
   return (txs, a)
 

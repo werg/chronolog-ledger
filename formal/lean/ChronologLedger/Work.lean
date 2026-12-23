@@ -43,29 +43,16 @@ def IntentBody.work (b : IntentBody) (bytes : Nat) : Nat :=
 /-- The most steps its predicates may take. -/
 def IntentBody.steps (b : IntentBody) : Nat := (b.redeemersByTarget.map (·.fuelLimit)).sum
 
-/-- The transaction that evidence shows a step of, or a refusal: whoever is shown it runs it. -/
-def shownTransaction (evidence : ByteArray) : Option ByteArray :=
-  let part := fun (raw : ByteArray) (name : String) => match decodeLedgerCbor raw with
-    | .ok v => match v.field? name with
-      | some (.bytes b) => some b
-      | _ => none
-    | .error _ => none
-  match decodeLedgerCbor evidence with
-  | .error _ => none
-  | .ok v => match v.field? "kind", v.field? "input", v.field? "transaction" with
-    | some (.text "step"), some (.bytes input), _ => part input "transaction"
-    | some (.text "refused"), _, some (.bytes t) => some t
-    | _, _, _ => none
-/-- What a piece of evidence costs: its bytes, and what the step it shows may take by its own word. A
-    ledger whose steps can be shown lets none take more than `maxCheckable`, and refuses what asks for more. -/
+/-- Whether evidence shows a step or a refusal: whoever is shown it runs it. -/
+def showsStep (evidence : ByteArray) : Bool := match decodeLedgerCbor evidence with
+  | .ok v => match v.field? "kind" with
+    | some (.text kind) => kind == "step" || kind == "refused"
+    | _ => false
+  | .error _ => false
+/-- What a piece of evidence costs: its bytes, and the most that the step it shows may take. That is always the same:
+    this ledger cannot count a transaction whose form it need not know, and must not believe another program's count. -/
 def evidenceCost (evidence : ByteArray) : Nat :=
-  evidenceWork * evidence.size + match shownTransaction evidence with
-    | none => 0
-    | some t => match decodeLedgerCbor t with
-      | .error _ => 0
-      | .ok v => match (v.field? "intent").map Read.transitionIntent with
-        | some (.ok x) => min maxCheckable (x.body.work t.size + x.body.steps)
-        | _ => 0
+  evidenceWork * evidence.size + if showsStep evidence then maxCheckable else 0
 
 /-- What bytes alone cost, all a transition brings: over the ledger's limit with it, it is not even decoded. -/
 def bytesCost (bytes : Nat) (evidence : List ByteArray) : Nat := byteWork * bytes + evidenceWork * (evidence.map (·.size)).sum

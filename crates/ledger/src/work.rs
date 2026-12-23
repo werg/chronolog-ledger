@@ -4,7 +4,7 @@
 //! One unit is one step of a predicate. Every part whose size the sender chooses has a price, each for its
 //! dearest kind, so that no transition takes a replica much longer than its count says. How much longer is
 //! measured (`conformance/work.test.ts`).
-use crate::cbor::{decode, decode_part, whole};
+use crate::cbor::{decode_part, whole};
 use crate::judge::CHECKABLE_FUEL;
 use crate::types::{IntentBody, ReadOnlyRef, TransitionIntent};
 use alloc::rc::Rc;
@@ -55,25 +55,13 @@ fn field<'a>(bytes: &'a [u8], name: &str) -> Option<&'a [u8]> {
     })
     .ok()?
 }
-fn bytes_field<'a>(bytes: &'a [u8], name: &str) -> Option<&'a [u8]> {
-    whole(field(bytes, name)?, |r| r.bytes()).ok()
-}
-/// The transaction that evidence shows a step of, or a refusal: whoever is shown it runs it.
-fn shown(evidence: &[u8]) -> Option<&[u8]> {
-    match whole(field(evidence, "kind")?, |r| r.text()).ok()? {
-        "step" => bytes_field(bytes_field(evidence, "input")?, "transaction"),
-        "refused" => bytes_field(evidence, "transaction"),
-        _ => None,
-    }
-}
-/// What the step it shows may take by its own word. A ledger whose steps can be shown lets none take more
-/// than `CHECKABLE_FUEL`, and refuses what asks for more.
+/// What it takes beside its bytes to run the step it shows. It is always the same: this ledger cannot count a transaction whose form it need not
+/// know, and must not believe another program's count (Spec 12 §8).
 fn shown_cost(evidence: &[u8]) -> u64 {
-    let asked = shown(evidence).and_then(|t| {
-        let x: TransitionIntent = decode(field(t, "intent")?).ok()?;
-        Some(work(&x.body, t.len()) as u128 + steps(&x.body))
-    });
-    u64::try_from(asked.unwrap_or(0)).map_or(CHECKABLE_FUEL, |n| n.min(CHECKABLE_FUEL))
+    match field(evidence, "kind").and_then(|kind| whole(kind, |r| r.text()).ok()) {
+        Some("step" | "refused") => CHECKABLE_FUEL,
+        _ => 0,
+    }
 }
 
 /// What the bytes alone cost: a transition over the ledger's limit with them is not even decoded. `bytes` is

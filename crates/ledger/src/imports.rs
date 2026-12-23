@@ -5,7 +5,8 @@
 use crate::cbor::{encode, head, write_text, Cbor};
 use crate::ids::{field_hash, sha256, Amount, DomainId, Id};
 use crate::quorum::{verify, Attestation, Certificate, Member};
-use crate::state::{pair, require, Host, Key, Rule, Stop, Table};
+use crate::state::{pair, require, Host, Key, Rule, Table};
+use crate::tree::proves;
 use crate::types::{AccountRecord, VersionedObject};
 use crate::{choice, record};
 use alloc::{rc::Rc, vec::Vec};
@@ -92,10 +93,10 @@ impl LedgerImport {
     /// or missing from them. Who the committee is is not judged here: the predicate it is for sees that.
     pub fn check(&self, host: &impl Host) -> Rule<()> {
         let a = &self.attestation;
-        verify(a, &self.certificate, &self.committee, host).map_err(|code| Stop::Refused(code.into()))?;
+        verify(a, &self.certificate, &self.committee, host)?;
         let here = !matches!(&self.row, ImportedRow::Object { object } if object.domain_id != a.domain_id);
         let (key, value) = self.entry();
-        require(here && host.proves(&a.state_root, &key, value.as_deref(), &self.proof), "import:not_in_state")
+        require(here && proves(&a.state_root, &key, value.as_deref(), &self.proof), "import:not_in_state")
     }
     /// Whether the log's authority names its ledger and committee.
     pub fn is_configured(&self, sources: &[ImportSource]) -> bool {

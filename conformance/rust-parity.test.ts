@@ -1,22 +1,45 @@
-import { expect, it } from 'vitest'
-import { leanRequest, named, type Scenario } from './ledger-fixtures.js'
+import { afterEach, expect, it } from 'vitest'
+import { fromHex, toHex } from '@chronolog-ledger/core'
+import { named, rustRows, type Scenario } from './ledger-fixtures.js'
 import { generated, vectors } from './ledger-scenarios.js'
-import { metered, native } from './rust-oracle.js'
+import { inModule, native, Program } from './rust-oracle.js'
 
 /**
- * The rules in Rust decide the same natively and as the module a replica runs, metered and without SIMD.
- * That they decide as Lean does is checked wherever a suite asks the Lean oracle (`oracle` in
- * `ledger-fixtures.ts`), on every scenario of `transition-parity.test.ts` among them.
+ * The program a replica runs is a WebAssembly module, and what is compared with Lean is the same Rust built for this
+ * machine. So both get the same messages here, and every answer has to be the same to the byte: what the module asks
+ * for, the outcomes, the roots and the new nodes. That the rules decide as Lean does is checked wherever a suite asks
+ * for `leanRows`.
  */
-it.each([['every vector', vectors], ['generated transitions', () => Array.from({ length: 8 }, (_, i) => generated(i, 25))]] as [string, () => Scenario[]][])(
-  'decides alike natively and in the sandbox: %s', async (_, make) => {
-    const scenarios = make(), lines = scenarios.map(leanRequest), expected = native('run', lines), sandbox = await metered()
-    scenarios.forEach((s, i) => {
-      const { answer, fuel } = sandbox.ask('run', lines[i]!)
-      expect(fuel).toBeGreaterThan(0)
-      expect(named(s, answer as object[])).toEqual(named(s, JSON.parse(expected[i]!) as object[]))
-    })
-  }, 240_000)
-it('gives a request it cannot read no answer', async () => {
-  expect((await metered()).ask('run', new Uint8Array([0xa0])).answer).toBe(null)
+const cases: [string, () => Scenario[]][] = [['every vector', vectors], ['generated transitions', () => Array.from({ length: 8 }, (_, i) => generated(i, 25))]]
+
+// These tests compute without a pause; vitest's worker answers its host only when the event loop turns
+const pause = () => new Promise<void>(done => { setImmediate(done) })
+afterEach(pause)
+
+it.each(cases)('answers every message alike natively and as a module: %s', async (_, make) => {
+  // The program knows no authority beside the ledger's own config, and is never told of a time before the last one
+  const scenarios = make().filter(s => s.steps.every(({ time, binding: b }, i) => b.cut === 0n && !b.revoked.length && !b.caps.length && time >= (s.steps[i - 1]?.time ?? 0n)))
+  let messages = 0
+  for (const s of scenarios) {
+    const talk = JSON.parse(native('transcript', [s.request()])[0]!) as [string, string][], program = new Program()
+    expect(talk.length, s.name).toBeGreaterThan(0)
+    talk.forEach(([message, answer], i) => { expect(toHex(program.call(fromHex(message))), `${s.name}: message ${i}`).toBe(answer) })
+    messages += talk.length
+    await pause()
+  }
+  expect(messages).toBeGreaterThan(100)
+}, 240_000)
+
+it.each(cases)('decides alike natively and as a module: %s', async (_, make) => {
+  const scenarios = make(), expected = rustRows(scenarios)
+  for (const [i, s] of scenarios.entries()) {
+    expect(named(s, expected[i]!.map(({ code }, j) => ({ code: s.steps[j]!.expected === null ? null : code })))).toEqual(named(s, s.steps.map(x => ({ code: x.expected }))))
+    const rows = inModule('run', s.request()) as { code: string; stage: number; root: string }[]
+    expect(named(s, rows.map(({ code, stage, root }) => ({ code: code === 'accepted' ? code : `${code}@${stage}`, root })))).toEqual(named(s, expected[i]!.map(({ code, root }) => ({ code, root }))))
+    await pause()
+  }
+}, 240_000)
+
+it('gives a request it cannot read no answer', () => {
+  expect(inModule('run', new Uint8Array([0xa0]))).toBe(null)
 })

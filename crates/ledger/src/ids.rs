@@ -73,36 +73,21 @@ pub fn content_ref(bytes: &[u8]) -> Id {
     head(&mut node, 4, 0);
     Preimage::new("").framed("chronolog/cas/v1").raw(&[0]).raw(&node).hash()
 }
-/// Chronolog's id of the effect a request writes in a slot.
-pub fn effect_id(log: &Id, partition: &str, author: &str, command: &str, slot: &str) -> Id {
-    let commit = |kind: &str, value: &dyn Fn(&mut Vec<u8>)| {
-        let mut out = Vec::new();
-        head(&mut out, 5, 2);
-        write_text(&mut out, "kind");
-        write_text(&mut out, kind);
-        write_text(&mut out, "value");
-        value(&mut out);
-        Preimage::new("").framed("chronolog/interpretation/v1").raw(&[0]).raw(&out).hash()
-    };
-    let fields = |out: &mut Vec<u8>, all: &[(&str, &str)]| {
-        head(out, 5, all.len() as u64);
-        for (k, v) in all {
-            write_text(out, k);
-            write_text(out, v);
-        }
-    };
-    let request = commit("request", &|out| {
-        fields(out, &[("logId", &hex(log)), ("topic", "application"), ("author", author), ("commandId", command), ("partition", partition)])
-    });
-    commit("effect", &|out| {
-        head(out, 5, 3);
-        write_text(out, "slot");
-        write_text(out, slot);
-        write_text(out, "request");
-        write_text(out, &hex(&request));
-        write_text(out, "generation");
-        head(out, 0, 0);
-    })
+/// Chronolog's id of the effect that a request writes in a slot. `request` is its hash there.
+pub fn effect_id(request: &Id, slot: &str) -> Id {
+    let mut out = Vec::new();
+    head(&mut out, 5, 2);
+    write_text(&mut out, "kind");
+    write_text(&mut out, "effect");
+    write_text(&mut out, "value");
+    head(&mut out, 5, 3);
+    write_text(&mut out, "slot");
+    write_text(&mut out, slot);
+    write_text(&mut out, "request");
+    write_text(&mut out, &hex(request));
+    write_text(&mut out, "generation");
+    head(&mut out, 0, 0);
+    Preimage::new("").framed("chronolog/interpretation/v1").raw(&[0]).raw(&out).hash()
 }
 pub fn hex(b: &[u8]) -> alloc::string::String {
     b.iter().flat_map(|b| [b >> 4, b & 15]).map(|n| char::from_digit(n as u32, 16).unwrap_or('0')).collect()

@@ -41,13 +41,13 @@ impl<'a> Holder<'a> {
 /// against the capability and every ancestor, summed over the transition before the check.
 pub struct Grants<'a> {
     state: State<'a>,
-    at_ms: u64,
+    effective_time_ms: u64,
     pub changed: Vec<(Id, GrantRecord)>,
     charges: Vec<(Id, Amount)>,
 }
 impl<'a> Grants<'a> {
-    pub fn new(state: State<'a>, at_ms: u64) -> Self {
-        Self { state, at_ms, changed: Vec::new(), charges: Vec::new() }
+    pub fn new(state: State<'a>, effective_time_ms: u64) -> Self {
+        Self { state, effective_time_ms, changed: Vec::new(), charges: Vec::new() }
     }
     fn record(&self, id: &Id) -> Rule<GrantRecord> {
         match self.changed.iter().find(|(x, _)| x == id) {
@@ -99,7 +99,7 @@ impl<'a> Grants<'a> {
             // Counted only against a total: whoever acts names any amount, and must not fill a counter nothing bounds
             g.used = if g.limits.total.is_some() { sum(g.used, amount)? } else { Amount::ZERO };
             let now = match &g.limits.period {
-                Some(p) => self.at_ms.checked_div(p.length_ms).ok_or(Stop::Fault(Fault::State("grants")))?,
+                Some(p) => self.effective_time_ms.checked_div(p.length_ms).ok_or(Stop::Fault(Fault::State("grants")))?,
                 None => 0,
             };
             require(now >= g.period, "capability:period_closed")?;
@@ -117,6 +117,20 @@ impl<'a> Grants<'a> {
     fn issue(&mut self, id: &Id, c: &Capability, revoker: Id) {
         self.change(id, issued(c, revoker));
     }
+}
+/// The most that one transaction at this time can still use of a capability, whose records these are with those of its ancestors. None without a limit.
+pub fn left(line: &[GrantRecord], at_ms: u64) -> Option<Amount> {
+    let of = |g: &GrantRecord| {
+        let rest = |limit: Amount, used| limit.minus(used).unwrap_or(Amount::ZERO);
+        let period = g.limits.period.as_ref().map(|p| match at_ms.checked_div(p.length_ms) {
+            Some(now) if now > g.period => p.amount,
+            Some(now) if now == g.period => rest(p.amount, g.used_in_period),
+            _ => Amount::ZERO,
+        });
+        let gone = g.revoked.then_some(Amount::ZERO);
+        [gone, g.limits.per_tx, g.limits.total.map(|n| rest(n, g.used)), period].into_iter().flatten().min()
+    };
+    line.iter().filter_map(of).min()
 }
 /// The record of a capability nobody has used.
 pub fn issued(c: &Capability, revoker: Id) -> GrantRecord {
@@ -191,7 +205,7 @@ pub struct Parts<'a> {
     pub accounts: &'a [Touched<'a>],
     pub guarded: &'a Guarded<'a>,
     pub definitions: &'a Definitions<'a>,
-    pub at_ms: u64,
+    pub effective_time_ms: u64,
 }
 impl<'a> Parts<'a> {
     fn signs(&self, id: &Id) -> bool {
@@ -209,8 +223,8 @@ impl<'a> Parts<'a> {
             None => o.object.ownership.program().is_some() && self.inputs.iter().any(|x| x.object_id == o.object.object_id),
         };
         require(held, "capability:not_held")?;
-        let current = t.valid_from_ms.is_none_or(|n| self.at_ms >= n)
-            && t.expires_at_ms.is_none_or(|n| self.at_ms <= n)
+        let current = t.valid_from_ms.is_none_or(|n| self.effective_time_ms >= n)
+            && t.expires_at_ms.is_none_or(|n| self.effective_time_ms <= n)
             && t.expires_at_cut_ms.is_none_or(|n| cut <= n);
         require(current, "capability:expired")?;
         require(cut >= c.min_cut_ms, "capability:stale_authority")?;

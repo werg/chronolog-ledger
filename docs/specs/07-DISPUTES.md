@@ -262,7 +262,7 @@ What is not in Lean is the way from there to a habit: that whoever looks at leas
 
 **Also assumed**
 
-1. *Home works:* its replicas run the program as written, and its order becomes final. **Whoever decides home's finality can keep a question or a strike out,** and is trusted for that. A move that arrives late with an earlier time still counts as long as home's cut is open, so `askMs` and `answerMs` must be far longer than home's slack (ten minutes) and than people are offline.
+1. *Home works:* its replicas run the program as written, and its order becomes final. **Whoever decides home's finality can keep a question or a strike out,** and is trusted for that. A move that arrives late with an earlier time still counts as long as home's cut is open, so `askMs` and `answerMs` must be far longer than home's slack (ten minutes) and than people are offline. The author of a post, a question or a request writes its time, and the contract takes one within ten minutes of home's. So a deadline that starts from there can be up to ten minutes earlier or later than people think.
 2. Nobody finds a collision of SHA-256, and ML-DSA-65 signatures are not forged.
 3. The depositors checked the genesis and the rules.
 
