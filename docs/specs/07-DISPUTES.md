@@ -407,7 +407,7 @@ What a fact says when it is missing is never listed as a fact.
 
 | | Rule | The attack it is against |
 |---|---|---|
-| 1 | Each person's *K*, and each contract's, falls and rises by just what the body or the deposit says, plus the fee to where fees go. Nobody else's changes | Somebody signs "100 to Bob", and new rules credit the thief. Also units out of nothing, balances in a table the reader does not name, and coins held as objects moved without a signature |
+| 1 | Each person's *K*, and each contract's, falls and rises by just what the body or the deposit says, plus the fee, from whom it may be taken (below) to where fees go. Nobody else's changes | Somebody signs "100 to Bob", and new rules credit the thief. Also units out of nothing, balances in a table the reader does not name, and coins held as objects moved without a signature |
 | 2 | What falls was signed by a device of that person that may pay, or taken by a permission they gave, by no more than it has left | Money taken without its owner |
 | 3 | A deposit taken is one that home holds, of that amount, credited to whom it names. The fact that it was taken was not there, and never goes | An invented deposit, one used twice, or one credited to somebody else |
 | 4 | An exit arises only from a body or a permission's use that names it, with its amount and to whom. It never changes or goes | Another payee put into an exit, at once or while it waits to be paid |
@@ -419,7 +419,10 @@ What a fact says when it is missing is never listed as a fact.
 * **If a body is refused, nothing changes** but the fee and the mark that it was tried. The rules may refuse what they like. They cannot carry out half of it.
 * **Rule 8 is checked by home already** for the state as a whole: its time is not after the post's, and no step is after the state's (§4). It stands here since rules 5 and 6 rest on it, and home must check it for each step itself, whatever the rules say.
 * **Home reads what was signed itself.** Signed bytes mean what they meant under the rules they were signed for, never what later rules make of them. Home knows two forms: the plain payment and the general one. A release of home can add another, and the away ledger can use it from then on. Otherwise new rules could take a signature under something else for a payment.
-* **Fees:** the ceiling for a plain payment ([Spec 14 §3](14-TOPICS.md)) stands in the vault's terms, and in the general form its own highest fee. A ledger without a ceiling cannot be followed.
+* **Fees: from whom, how much, and how often.**
+  - *From whom.* If the body is carried out, from the payer it names, who has signed it too, and otherwise from its sender. If it is refused, always from its sender ([Spec 13 §8.4](13-people.md)). From nobody else, also not from somebody whose permission it would have used.
+  - *How much.* No more than the ceiling. For a plain payment ([Spec 14 §3](14-TOPICS.md)) that stands in the vault's terms, and the general form names its own. A ledger without a ceiling cannot be followed.
+  - *How often.* Once for each number. A step may take a fee only if it also moves the number of the sender's device up to that of the entry. A refusal that moves no number is free. Otherwise new rules could "refuse" one signed body again and again, each time for the fee, until the account is empty.
 * **Permissions:** home looks at amount, asset, who and until when. It does not know the contract that holds one.
 * **Contracts decide only *whether*.** The body names every output, so a contract can let it through or refuse it, and nothing goes elsewhere. New rules could still let through what a contract would refuse. That is the risk in §8.1.
 * **Not covered:** a device's daily limit. New rules could let a stolen phone pay more in a day than its owner allowed, up to everything it may pay from.
