@@ -125,26 +125,28 @@ A smallest amount for each asset would not help: anybody can define an asset of 
 ## 4. The plain payment
 
 ```text
-transaction = 01 ‖ payment (224) ‖ card (192) ‖ signature (3,280)          3,697 bytes
+transaction = 01 ‖ payment (236) ‖ card (192) ‖ signature (3,280)          3,709 bytes
 ```
 
 | Bytes of the payment | What they hold |
 |---|---|
 | 0–31 | the payee's id, a person or a contract |
-| 32–63 | the asset's id |
-| 64–95 | the entry before it from this device (section 4.1) |
-| 96–111 | the amount, above 0 |
-| 112–117 | the author's time, in ms |
-| 118–119 | for how many minutes from then it may be carried out |
+| 32–47 | the amount, above 0 |
+| 48–53 | the author's time, in ms |
+| 54–85 | the asset's id |
+| 86–117 | the entry before it from this device (section 4.1) |
+| 118–119 | for how many minutes from its time it may be carried out |
 | 120–123 | the device's running number, and in the highest bit whether it may cost the fee |
-| 124–127 | a random salt |
-| 128–159 | a memo or a claim |
-| 160–191 | `once.id`. Its place is the payer's account |
-| 192–223 | the hash of the rules it was signed for: program and config |
+| 124–139 | a random salt |
+| 140–171 | `once.id`. Its place is the payer's account |
+| 172–203 | a memo or a claim |
+| 204–235 | the hash of the rules it was signed for: program and config |
 
-*Agreed, and changed here once the proofs' side has said whether the places suit it:* the salt gets 16 bytes at 124–139 and what follows moves by 12, so the payment has 236 bytes and the transaction 3,709. The id of a request follows from its name (Spec 13 §10), so without the salt somebody outside who is shown a payment's id could test guesses about all of it. The general form gets 16 random bytes in its body for the same reason, since the ids of new objects follow from it. Its sender keeps a salt of their own beside number and date, because those who sign along know the body's.
+**The order serves later proofs over many payments.** An entry's payload is `01`, payment and card, and with the frame of its hash 10 bytes stand before the payment. So the blocks of 64 bytes end after the time, and after the entry before. No field that is compared with the state crosses one; only the memo does. All 438 bytes take 7 blocks, as many as the form before this one (calculated; what it saves a proof isn't measured).
 
-The payer is in the card, and the account for fees follows from the ledger's rules. The payment names those openly, and its id is hashed with log and domain only. So one that was signed for old rules can still be recognised, and by default it is carried out ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §6). Where it is not, it is refused free of charge and stays a link in its device's chain. An offline device cannot avoid that. The card names its two limits with whole asset ids, so it grows from 128 to 192 bytes. All in all 160 bytes more than in Spec 13.
+**The salt does two things.** Nobody with a say in the content can prepare two payments that one signature fits. And whoever is shown a payment's id from a private ledger can't test guesses about what is in it, though the id of its request follows from a name (Spec 13 §10). The rules cannot see whether a salt is random, so making it is the kit's duty, and a caller can't set it.
+
+The payer is in the card, and the account for fees follows from the ledger's rules. The payment names those openly, and its id is hashed with log and domain only. So one that was signed for old rules can still be recognised, and by default it is carried out ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §6). Where it is not, it is refused free of charge and stays a link in its device's chain. An offline device cannot avoid that. The card names its two limits with whole asset ids, so it grows from 128 to 192 bytes.
 
 *May it cost something?* A late entry of the payer's own can use up what was free, and a payment sent as free would then cost money. Without the bit it is refused instead.
 

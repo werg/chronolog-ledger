@@ -270,6 +270,7 @@ out     =  own − max(0, back − others),    and never below 0
 | `authorityCutMs` | gone |
 | `rules` | new. `H("chronolog-ledger/rules/v1", module hash, SHA-256(config bytes))`. A price stands in the config, so it is part of what is signed |
 | `once` | new, in place of `commandId`: `{ at, id }` as in Spec 14 §3. `at` is a person whose signature is there, or a contract whose answer takes the id. The first 4 bytes of `id` say until when it can be tried at all, or `ff ff ff ff` for good (§10) |
+| `salt` | new. 16 random bytes, from whoever draws up the body. All who sign or approve it sign them along, since they are in `txId` and `planId`. The ids of new objects follow from `txId`, and without the salt whoever is shown one could test guesses about the whole body |
 | `payer` | new. `null`, or the person who pays the fee in place of the sender (§8.4). They are one of `requiredSigners` |
 | `people` | new. `null`, or one act (§4.1) |
 | `freezes` | new. 0 to 8 acts of freezing or releasing (§12), sorted by owner and asset |
@@ -300,7 +301,7 @@ A `StatementCore` loses `authorityCutMs`, and its `signers` are persons. A capab
 So everybody signs with their own card, and nobody who passes something on can choose between two cards with the same key.
 
 - **Another signer signs everything that has an effect:** `once`, the rules, the payer, the time bounds, and all else in the body or, by a statement, in the plan. They don't know yet who will enter it. The sender adds only their number, the date and the entry before. If two of the signers each enter the same body, the mark of `once` lets it happen once.
-- **A salt of 4 or more random bytes** is in everything a daily key signs. A daily signature depends on only 180 bits of its message, and somebody who has a say in the content could otherwise look beforehand for two contents that agree in them.
+- **16 random bytes of the sender's own** are in everything a daily key signs, in the general form beside the number and the date. A daily signature depends on only 180 bits of its message, and somebody who has a say in the content could otherwise look beforehand for two contents that agree in them. Those who sign the body along know its `salt`, so that one is not enough here.
 
 **A signature is right** if:
 
@@ -381,10 +382,10 @@ With five helpers of whom three are enough, nobody knows beforehand which three 
 
 ### 6.6 The plain payment
 
-One person pays another in one asset, signed with the daily key. That is nearly all that happens in a ledger, so it has a fixed form: 3,697 bytes, with 224 of them for the payment, 192 for the card and 3,280 for the signature. **Its fields, its place in the device's chain and its topics are in Spec 14 §4.** It stands in `Payload.transaction`, like any other, and `evidence` is the empty list.
+One person pays another in one asset, signed with the daily key. That is nearly all that happens in a ledger, so it has a fixed form: 3,709 bytes, with 236 of them for the payment, 192 for the card and 3,280 for the signature. **Its fields, its place in the device's chain and its topics are in Spec 14 §4.** It stands in `Payload.transaction`, like any other, and `evidence` is the empty list.
 
 - **What is signed is the entry's id.** It covers payment and card, with log, domain and person. So the same keys in the cards of two people never give one signature that counts for both.
-- **The salt has one use:** whoever has a say in the content, such as a payee who names the claim, cannot prepare two payments that one signature fits, because they don't know the salt beforehand. **It hides nothing** as long as it has four bytes, which are guessed in seconds. *Agreed for the next layout:* 16 bytes, which also keep the content from being guessed where the id of a payment in a private ledger is shown outside (Spec 14 §4).
+- **What the salt is for** stands in Spec 14 §4.
 - **No transaction can be read in both forms.** The general form is a CBOR map, whose first byte is never `01`. In CBOR `01` is a whole number that ends there.
 
 **It is carried out if all of this holds, and otherwise refused for free, with nothing written.** There is one stage. **The order counts, from top to bottom and within a row from left to right**, so that everybody refuses with the same code.
@@ -578,7 +579,12 @@ once.id = end ‖ the first 28 bytes of the id that Chronolog gives the request:
 
 **Nothing secret is in it.** So every device of a person comes to the same id, also a new one after all others were lost. *What that costs:* whoever may read the ledger can test whether somebody's request had a certain name. They see who paid whom and how much anyway. **Where the name would tell more than that, whoever writes the bill puts 16 random bytes into it**, and all the payer's devices get them with the bill. The kit does so unless an app says otherwise. Whoever cannot read the ledger learns nothing, since every transaction has a salt and what they may be shown rests on that.
 
-*Payments that hide who pays* need more: with a plain hash, whoever knows a person and guesses a name could see from the mark that they paid. There the mark has to come out of the proof, made with the person's secret (Chronolog's `PROOFS_BY_DESIGN.md` §3.2). Those payments are not specified yet.
+*Payments that hide who pays* need more: with a plain hash, whoever knows a person and guesses a name could see from the mark that they paid. There the mark has to come out of the proof, made with the person's secret (Chronolog's `PROOFS_BY_DESIGN.md` §3.2). Those payments are not specified yet. What is known of them:
+
+- *Their marks lie apart,* in a map that only an entry with a valid proof can write to. In the payer's topic a mark would name the payer. And nobody can check that a plain `once.id` is the hash of a name: in a shared map, whoever sees a hidden payment on its way could use up its mark with a payment of their own.
+- *They need a form of their own,* since the card and the entry before give the payer away.
+- *The secret behind the mark must not change with a device,* or the same bill could be paid twice. Chronolog keeps the person's first secret in a log for this.
+- *The end can be read,* so it has to be one of a few set times.
 
 The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 4 bytes, in minutes (Spec 14 §3).
 
