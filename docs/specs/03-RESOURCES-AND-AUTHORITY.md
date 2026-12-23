@@ -100,7 +100,7 @@ The ledger is one pinned program on a Chronolog page log: the bundled kernel, bo
 | :--- | :--- | :--- |
 | `objects` | `objectId` | the live `VersionedObject` |
 | `accounts` | `principalId \|\| resourceId` | `AccountRecord { balance }`, above zero (below) |
-| `consumed` | `[objectId, version]` | `ConsumedMarker { txId, factId, authorTimeMs }` |
+| `consumed` | `[objectId, version]` | `ConsumedMarker { txId, factId, authorTimeMs, object }`; `object` is the hash of what it said, by which the ledger can still tell later (Spec 07 §4) |
 | `definitions` | `resourceId` | `ResourceDescriptor` |
 | `supply` | `resourceId` | `SupplyRecord { resourceId, totalMinted, totalBurned, circulating }` |
 | `units` | `resourceId \|\| unit` | `UnitMarker { mintTxId }` |
@@ -332,6 +332,8 @@ digest = SHA-256("chronolog-ledger/statement/v1" || encodeLedgerCbor(StatementCo
 
 The fact carries statements and the intent names each by digest, so the transaction's signers commit to them. The kernel verifies log, domain, authority cut and every signature. What a type means is its module's business. A statement is not consumed: a module that must count one only once has to bind it to an object.
 
+One type needs no signer, and may have none: a **finding** (`chronolog-ledger/finding/v1`), which the ledger establishes itself on evidence the fact carries beside it (Spec 07 §3).
+
 #### Replay and retries
 * **A plan is accepted once.** Stage 1 refuses a `planId` the table `receipts` holds (`intent:duplicate_already_committed`), so a mint, a revocation or a payment under an allowance cannot be replayed although it may consume nothing. The plan leaves out who signs the transition and which statements it relies on. So what members approved in statements happens once, whichever of them carries it out and with whichever approvals; were receipts kept per `txId`, a second member could pay the same bill again from a treasury that is only read.
 * **`commandId`** makes two otherwise equal plans distinct, and one request unique: `requestKey = SHA-256("chronolog-ledger/request/v1" || logId || encodeUtf8LenPrefixed(domainId) || encodeLedgerCbor(requiredSigners) || commandId)`. A different transition under the same key is refused (`intent:command_id_conflict`), so a client that retries with other change outputs cannot pay twice.
@@ -387,6 +389,7 @@ Stage 3  Reads and authority
       at most 64 accounts                                              bounds:exceeded
       each named import, in order: a predicate acts on it, for whom
       it is not used up                                                import:bad_target | import:already_used
+      in a re-run for a vault: it is so at home (Spec 07)                import:not_so
   3c  no input is immutable                                            object:immutable_consumed
   3d  outputs: version, id not in use                                  object:invalid_version | object:already_exists
   3e  new programs                                                     predicate:programs_closed | predicate:invalid_program
@@ -403,6 +406,7 @@ Stage 5  Predicates
   5b  each in order: datum and redeemer types, context size, fuel,
       verdict                predicate:bad_datum | predicate:bad_redeemer | bounds:exceeded |
                              predicate:fuel_exhausted | predicate:rejected(<code>)
+  5c  each finding among the statements, by its evidence (Spec 07)      finding:mismatch | finding:not_found
 Stage 6  Commit: inputs move from objects to consumed; balances, outputs, programs, definitions, supply, units, grants,
          intentions, used imports, the receipt and the request are written.
 ```
@@ -429,7 +433,7 @@ Stage 6  Commit: inputs move from objects to consumed; balances, outputs, progra
 ### 2.4 Output Allocation, and Escrow as a Module
 
 #### One output settles at most one input
-If each escrow looked for its payout among all outputs, two escrows of 100 owed to Bob could both accept the same 100. So every output has `allocatedTo`: one predicate-guarded input, or none. A predicate counts only the outputs allocated to its own input, and since an output names at most one, no payment is ever counted twice. Any number of escrows, swaps and ordinary inputs may then share a transition. Predicates still see every output, for rules that concern them all.
+If each escrow looked for its payout among all outputs, two escrows of 100 owed to Bob could both accept the same 100. So every output has `allocatedTo`: one predicate-guarded input, or none. A predicate counts only the outputs allocated to its own input, and since an output names at most one, no payment is ever counted twice. A guard that counts what comes into an *account* sees the sum and not the outputs, so it must ask that no output is allocated at all, or it counts what another guard's input owes there (`settlesNothing` in the kit). Any number of escrows, swaps and ordinary inputs may then share a transition. Predicates still see every output, for rules that concern them all.
 
 #### Escrow
 Escrow is a predicate in `@chronolog-ledger/kit` (`packages/kit/src/escrow.ts`), built only from the mechanisms above. [Spec 04 §6](04-EXECUTABLE-TRANSITION-SEMANTICS.md) works it out.
@@ -641,10 +645,11 @@ Lean 4.36, no Mathlib. The model is the kernel's five stages with the TypeScript
 | Vault, no other way out: the guard accepts no grant or revocation; nobody ever has an allowance over a vault's accounts, and every withdrawal from them is one the row above describes | `vault_grants_nothing`, over a run `never_lent`, `only_backed` (`VaultProofs.lean`) | proved |
 | Vault, once: no two payouts in a run rest on the same row of the other ledger or the same deposit; after closing, an account there is paid at most once, exactly what the final state says it holds | `paid_once`, `claim_paid_once` (`VaultProofs.lean`) | proved |
 | Vault, cover: what an account paid out and still holds is what it held and took in | `vault_covers` (`VaultProofs.lean`) | proved |
-| Vault, messages: a deposit is announced once, for what was paid in, within the limit; an exit for no more than was burned; a handover only by someone with the role; exits and handovers are never consumed | `deposit_backed`, `exit_burned`, `handover_announced`, `announced_stays` (`VaultProofs.lean`) | proved |
+| Vault, messages: a deposit is announced once, for what was paid in, within the limit, and never for what something else owed the vault; an exit for no more than was burned; a handover only by someone with the role; exits and handovers are never consumed | `deposit_backed`, `exit_burned`, `handover_announced`, `announced_stays` (`VaultProofs.lean`) | proved |
 | Vault, closing: only a later state replaces the one shown; once closing has run out, no transition changes the vault | `vault_changes`, `final_state_stays` (`VaultProofs.lean`) | proved |
 | Vault, committees: whom a vault or peer believes changes only by a handover its believed committee certified, and `era` grows by one with each | `vault_changes`, `peer_changes`, `era_grows` (`VaultProofs.lean`) | proved |
 | Vault, origin: every live peer descends from one at the start of the run, every live vault from one there or an opening in the run | `peers_descend`, `vaults_descend` (`VaultProofs.lean`) | proved |
+| Checked vault: with someone watching, every payout is of a row in a state the other ledger's rules lead to from where its founder began, a question about a request is answered only by a state that refuses it, and no vault goes by a post before its time | `pays_by_the_rules`, `stood_true`, `omitted_refused`, `stood_in_time` (`CheckedProofs.lean`), over `claim_true`, `false_claim`, `refused_by_rules`, `found_itself`, `so_was_held` (`Disputes.lean`); Spec 07 §11 says what they assume | proved |
 | Every import of an accepted transition is an entry of a state, or missing from one, that more than two thirds of the committee it names signed | `imports_attested` (`ImportHistory.lean`) | proved, with the state opened as a whole tree; that the prolly path the kernel checks implies such a tree is assumed |
 | Each import is used up only for the object, account owner or resource whose predicate it names, and that predicate accepted | `import_judged` (`ImportHistory.lean`) | proved |
 | Nobody acts twice on the same import in a run, whichever cut, committee or signatures proved it | `import_used_once` (`ImportHistory.lean`) | proved |

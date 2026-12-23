@@ -45,7 +45,7 @@ All twelve tables live in one order-keyed prolly tree, domain `chronolog-ledger/
 |---|---|---|
 | `objects` | `objectId` (32 bytes) | `VersionedObject` (`encodeVersionedObject`) |
 | `accounts` | `principalId` ‖ `resourceId` (64 bytes, `accountKey`) | `AccountRecord` `{ balance }` as `bstr(32)`; no entry when the balance is 0 |
-| `consumed` | `encodeLedgerCbor([objectId, version])` (`consumedKey`, `rules.ts`) | `ConsumedMarker` `{ txId, factId, authorTimeMs }`; the consuming fact's position in authored order is `(authorTimeMs, factId)` |
+| `consumed` | `encodeLedgerCbor([objectId, version])` (`consumedKey`, `rules.ts`) | `ConsumedMarker` `{ txId, factId, authorTimeMs, object }`; the consuming fact's position in authored order is `(authorTimeMs, factId)` |
 | `definitions` | `resourceId` | `ResourceDescriptor`, `maxSupply` as `bstr(32)` or null |
 | `supply` | `resourceId` | `SupplyRecord` `{ resourceId, totalMinted, totalBurned, circulating }`, each amount `bstr(32)` |
 | `units` | `resourceId` ‖ unit (64 bytes) | `{ mintTxId }` |
@@ -58,7 +58,7 @@ All twelve tables live in one order-keyed prolly tree, domain `chronolog-ledger/
 
 Every accepted transition writes a receipt, and one with a `commandId` a request too; `outcomeDigest = SHA-256(encodeLedgerCbor(['accepted', txId]))`. Lean's `tableEntries` models every table. A read of the empty tree (`EMPTY_TABLES_ROOT`) touches no CAS node, so a replica can query a freshly bound genesis read-only; the empty tree is created when the first writes commit (`TablesView`, `state.ts`).
 
-**Two backings, one root.** In the QuickJS reducer the backing is the `chronolog:prolly` builtin, which takes and returns strings and stores `utf8(key) → utf8(value)`. In Node (kernel, witness, tests) it is `prollyTablesBackend` (`node-tables.ts`) over a CAS, calling the package's `createEmptyProllyTreeSync`, `getProllyEntrySync`, `mutateProllyTreeSync` and `rangeProllyEntriesSync`; a node the CAS lacks throws `MissingTableNode`. `conformance/prolly-parity.test.ts` checks that both give the same roots, for synthetic entries and root for root along an escrow. Chronolog charges fuel per CAS node a call reads or writes, against the ledger domain's 5,000,000 per fact; the same test pins what an escrow costs.
+**Two backings, one root.** In the QuickJS reducer the backing is the `chronolog:prolly` builtin, which takes and returns strings and stores `utf8(key) → utf8(value)`. In Node (kernel, witness, tests) it is `prollyTablesBackend` (`node-tables.ts`) over a CAS, calling the package's `createEmptyProllyTreeSync`, `getProllyEntrySync`, `mutateProllyTreeSync` and `rangeProllyEntriesSync`; a node the CAS lacks throws `MissingTableNode`. `conformance/prolly-parity.test.ts` checks that both give the same roots, for synthetic entries and root for root along an escrow. Chronolog charges fuel per CAS node a call reads or writes, against the ledger domain's 5,000,000 per fact; the same test pins what an escrow costs. A ledger that vaults elsewhere check (Spec 07) computes its trees inside the reducer instead, with the package's code over the nodes the host hands out (`tablesOver`, `witness-tables.ts`), as whoever runs a step of it again does over a witness: so both read, and count, the same nodes.
 
 ### 2.3 The ledger state commitment and the export opening
 
