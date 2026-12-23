@@ -115,7 +115,7 @@ If every step of a claim holds, `claim.to` is reachable from `claim.from` by the
 
 A change of the program ([Spec 12](12-CHANGING-THE-PROGRAM.md)) changes the rules, and a claim has one set of rules. So a claim ends where a change takes effect, and the next one begins there, under the new rules. A claim up to the last root under the old rules can be made before the change and after it. What the vault does then is in §8.
 
-**If the new program reads the tables as they are** (`same`), nothing comes between the two claims. The root before is the root it starts from.
+**If the new program reads the tables as they are** (`same`), nothing comes between the two claims. The root before is the root it starts from. Only if it brings another reader, the facts are compared first (§8.2).
 
 **If it converts them** (`converts`), the first leaves of the new claim are the conversion. It goes topic by topic, sorted by name, and each topic in pieces. A piece is a step like any other: it is shown, asked about and struck in the same way.
 
@@ -354,9 +354,9 @@ A vault names the kernel, the interpreter and the config it was opened for. `con
 |---|---|---|
 | No more is paid out than came in | A vault pays from its own account | Built |
 | No payout before its state has stood, and the vault's terms, times and bonds stay | They are the vault's, and no rules of the away ledger touch them | Built |
-| No claim arises without a deposit | Home compares the supply of the claim before and after each step it is shown | To be built |
-| A person's balance falls only with their signature, or by an allowance they gave | Home looks at the balance, the person and their devices before and after each step it is shown, by a check of its own | To be built |
-| A conversion changes no balance, person or device | The same check, for each piece (§3.2) | To be built |
+| No claim arises without a deposit | Home compares the facts before and after each step it is shown | To be built |
+| A person's balance falls only with their signature, or by an allowance they gave | The same | To be built |
+| A change of the rules changes no balance, person or device | The facts before and after are compared, in pieces | To be built |
 
 The last three are home's own check (§8.2). A step that fails it cannot be shown, its post falls, and the vault closes by the last state that stood.
 
@@ -377,42 +377,67 @@ The last three are home's own check (§8.2). A step that fails it cannot be show
 
 > **To be built and proved, before any checked vault is released.** By reasoning so far.
 
-After home has run a shown step with the away ledger's rules, it looks at the rows the step changed, by code of its own. The rules name nothing here and cannot switch it off. It runs for every step and not only after a change, and whoever watches a vault runs the same code. It is the ledger's own code for persons, devices and balances, not a second way of writing it down: the danger is a committee's rules, and not this code.
+After home has run a shown step with the away ledger's rules, it compares the **facts** before and after, by code of its own. The rules cannot switch that off. It runs for every step and not only after a change, and whoever watches a vault runs the same code.
 
-**What it reads.** *K* is the vault's claim on the away ledger. Every row lies in the topic and in the form named here.
+**Facts are fixed, bytes are not.** Each set of rules brings a small module of its own, the *reader*, so that a release can still change how anything is laid out. It has two functions, and home trusts neither:
 
-| Row | Topic | Form |
+- `read(topic, key, row)`: the facts in this one row.
+- `place(name)`: the topic and the key at which a fact stands.
+
+Both see nothing else, are deterministic and have a fixed limit. If one fails or gives nonsense, the step cannot be shown. **Home takes a fact only from the row that `place` names for it.** So no fact can stand twice, and what is missing can be shown to be missing. A reader may lie about what its rules mean by a row. It gains nothing by that: whatever it calls a balance can still only fall with its owner's signature, and only what it calls a balance is ever paid at home.
+
+| Fact | Name | What it says | If it is missing |
+|---|---|---|---|
+| Balance | person or contract, asset | amount | 0 |
+| Object | id | holder, assets and amounts in it | there is none |
+| Person | id | devices, helpers with weights, threshold, waiting time, the waiting change | one device, the first key |
+| Device | person, main key | the hash of its card, the last running number; or that it was removed | the first key: all rights, number 0. Any other: it is none |
+| Permission | id | who gave it, asset, what is left, holder, until when | there is none |
+| Carried out | account, id of the intention | that it was | it was not |
+| Deposit taken | id of the message | that it was | it was not |
+| Exit | id of the message | vault, amount, to whom | there is none |
+
+What a fact says when it is missing is never listed as a fact.
+
+**What a step has to satisfy.** *K* is the vault's claim on the away ledger. "Signed" goes by the state before.
+
+| | Rule | The attack it is against |
 |---|---|---|
-| Balance of *K* | `account/<id>` | [Spec 13](13-people.md) §2.3, 64 bytes |
-| The person | `account/<id>` | Spec 13 §2.1 |
-| A device | `account/<id>` | Spec 13 §2.2, 64 bytes, and the card of 192 beside it |
-| A permission to spend *K*, with what is left of it | `account/<id>` of who gave it | [Spec 03](03-RESOURCES-AND-AUTHORITY.md) §1.5 |
-| What was carried out (`once`) | `account/<id>` named in the body | [Spec 14](14-TOPICS.md) §3 |
-| An object that holds *K* | the topic of its holder | Spec 03 §1.4 |
-| How much of *K* circulates | `supply/<K>` | Spec 14 §2 |
+| 1 | Over the rows the step changed, balances and objects hold as much of *K* after it as before, plus deposits taken, less new exits | Units out of nothing. Also balances in a table the reader does not name, and exits made from there |
+| 2 | A deposit taken is one that home holds, of that amount. The fact that it was taken was not there, and never goes | An invented deposit, or one used twice |
+| 3 | An exit arises only by rule 1, and never changes or goes | Another payee put into an exit that waits to be paid |
+| 4 | A person's *K* falls by no more than what a body they signed names, with a device that may pay, plus the fee; or what a permission they gave has left | Money taken without its owner |
+| 5 | The device's number moves up to that of the entry, or the intention was not yet carried out and now is. That mark goes only once the last minute named in its id is past | A true payment carried out again |
+| 6 | A person or a device changes only by an act that [Spec 13](13-people.md) §4 allows, `finish` of a waiting change included, whose time has come | A device of the committee's put in, which then signs the exit |
+| 7 | A permission arises only from a body its giver signed. What is left of it never grows, and falls by what it is used for | A permission nobody gave |
 
-**What it refuses, and against which attack**
+* **Home reads what was signed itself.** Signed bytes mean what they meant under the rules they were signed for, never what later rules make of them. Home knows two forms: the plain payment and the general one. A release of home can add another, and the away ledger can use it from then on. Otherwise new rules could take a signature under something else for a payment.
+* **Fees:** the ceiling for a plain payment ([Spec 14 §3](14-TOPICS.md)) stands in the vault's terms, and in the general form its own highest fee. A ledger without a ceiling cannot be followed.
+* **Permissions:** home looks at amount, asset, who and until when. It does not know the contract that holds one.
+* **Contracts:** rules 1, 2, 3 and 5 hold for their accounts and objects. To whom something goes from there is the contract's word alone.
+* **Not covered:** a device's daily limit. New rules could let a stolen phone pay more in a day than its owner allowed, up to everything it may pay from.
 
-| | The step is refused unless | The attack |
-|---|---|---|
-| 1 | what lies in the rows of *K* it touched is the same before and after, plus deposits taken in, less exits made; and `supply/<K>` moved by just that | Units out of nothing, paid out at home |
-| 2 | each deposit taken in is one that home holds, and is taken in once | A deposit invented, or used twice |
-| 3 | each exit is matched by *K* that left a row of the table above | Balances kept in a new table that home cannot read, and paid out from there |
-| 4 | a person's *K* falls by no more than a body names that they signed with a device that may do so in the state before, or by a permission they gave, by no more than what is left of it | Money taken without the owner. Also a signature for something else, read as a payment by the new rules |
-| 5 | the device's running number moves up to just the number in the entry, or the mark in `once` was not there and is now | A true payment carried out again |
-| 6 | a person or a device changes only by an act that Spec 13 §4 allows in the state before | A key of the committee's put in as somebody's device, which then signs the exit itself |
-| 7 | a permission arises only from a body that its giver signed, and what is left of it never grows | A permission nobody gave |
-| 8 | a piece of a conversion (§3.2) leaves every row of the table above as it is, byte for byte | The same thefts, done by the conversion |
+**When the rules change,** the facts must be the same before and after. That is shown even if the tables stay as they are (`same`), unless the reader is the same module, by its hash. Otherwise the old bytes under a new reader would say something else. There are two passes, each in pieces of bounded size along the keys of one state that no longer changes, each piece starting where the one before it ended (§3.2):
 
-* **A row that is gone counts as 0,** and one of these rows in an unreadable form is refused. Rows of other kinds are nothing to home.
-* **Accounts and objects of contracts** fall under 1, 2, 3, 5 and 8. What leaves them and to whom goes by the contract alone.
-* **The forms are not fixed for all time.** What is fixed is the list that home's program can read. A release of home can add one, such as a device with another kind of signature. The away ledger may use it once home knows it. A release of the away ledger alone cannot change any of them if its vaults are to go along.
+1. *Along the old state.* For each fact in a row, the new state holds the same fact in the row that the new `place` names. The facts are counted.
+2. *Along the new state.* The facts are only counted.
 
-**To be proved,** for *any* rules, also ones that anybody made up: if every step from a state that stood to a later one passes this check, then
+**The two numbers must be equal.** Every old fact is in the new state, no fact is counted twice since each has one name and one row, and there are as many new ones as old ones. So they are the same facts, and none was added. The second pass opens nothing in the old state. A piece carries the number so far, as it carries the place to go on from.
 
-1. more of *K* was never paid out than was paid in;
-2. whoever signed nothing, gave no permission and has no change waiting or helpers has at least as much of *K* in the later state as in the earlier one, and the same devices;
-3. a conversion changes none of that for anybody.
+* No fact is spread over several rows. A reader sees one row, so it could not say such a fact.
+* A row under a name that `place` does not give for it holds no fact, in either pass.
+* A row that only a client reads, or a contract's data, is no fact. The conversion may do with it what it likes, and that is the risk of §8.1.
+
+**A proof for all rows at once** can take the place of both passes later, for rules that bring one.
+
+**To be proved,** for *any* rules and *any* reader, also ones that somebody made up to steal: if every step and every change from a state that stood to a later one passes this check, then
+
+1. exits and all that is left in balances and objects never come to more of *K* than the deposits taken;
+2. whoever signed nothing, gave no permission, and has no helpers and no waiting change, has at least as much of *K* in the later state as in the earlier one, and the same devices;
+3. each signed body took effect at most once;
+4. two passes with equal numbers mean the same facts.
+
+**Open:** the marks of what was carried out lie in two halves by time, and the older one is emptied with one write ([Spec 14 §3](14-TOPICS.md)). Then a step does not show each mark that goes. So a half needs a fact of its own with the last minute of all marks in it, and rule 5 asks that this is past.
 
 ## 9. Privacy
 
