@@ -20,11 +20,14 @@ A **place** is one row of the state: a table and a key. A transaction does one o
 | **write** | what is there afterwards is new | read, write, add |
 | **add** | a number there grows, and nothing depends on how large it was | read, write. **Not with another add** |
 
-**The list is known before the transaction runs.** The module works it out from the signed bytes alone. An object is named with its version and hash, so what is in it is fixed by that, and with it what it leads to. If it is not there as named, the transaction is refused, and that too rests only on places in the list.
+**The list is known before the transaction runs, from the signed bytes alone.** No state is needed for it, so every device has the same list, also one that is behind.
 
-- *Reading anything outside the list is a fault of the module*, in every ledger and on every device. That way the list is always complete.
-- *A place whose content a device does not have is asked for.* It is never a refusal. Otherwise what a device happens to hold would decide the outcome.
+- Most of it stands in the body anyway: accounts, objects, definitions, permissions.
+- What only follows from the *content* of an object that is named, **the transaction names itself**: the program that guards it, the assets in it, the ancestors of a permission, the account of its holder. A reference gives an object's id and version and not its content, so without that the list would depend on what a device already has. `proofs.places` holds them, sorted, next to `proofs.accounts` (Spec 13 §6.3). The payer signs them, so no carrier can change them, and the author's device fills them in.
+- **Reading outside the list refuses the transaction** (`place:not_named`), with nothing changed, on every device alike. It is not a fault of the device: then one odd entry would stop everybody for good. A test build stops loudly there.
+- *A place whose content a device does not have is asked for.* That is never a refusal. Otherwise what a device happens to hold would decide the outcome.
 - *No rule reads a whole table*, counts its rows, or asks for the next free number.
+- A program that cannot say what it touches says **all**. Then everything after it waits, and runs again. No transaction of the ledger does. `assumes` on the whole topic counts as all, and a ledger does not offer it.
 
 **A refused transaction has its list too.** Money that comes late can make a refused payment possible, so it has to run again like any other.
 
@@ -101,7 +104,7 @@ transaction = 01 ‖ payment (160) ‖ card (192) ‖ signature (3,280)         
 
 The payer is in the card, and the account for fees follows from the ledger's rules, which are in the key the payment is hashed with. The card names its two limits with whole asset ids, so it grows from 128 to 192 bytes. All in all 96 bytes more than with numbers.
 
-## 5. Running side by side
+## 5. Running side by side, and again
 
 **The result is always that of running everything one by one in the ledger's order.** What the places decide is only what has to wait, and what has to run again:
 
@@ -109,6 +112,10 @@ The payer is in the card, and the account for fees follows from the ledger's rul
 - An add asks nothing about the old balance, but the new root still needs it. So what is kept of a transaction that need not run again is "+10", and not the new balance.
 - An add takes effect at its own place in the order. If the payee spends from the same account later in the same batch or window, that payment comes after it and sees the money.
 - If one comes late, those after it run again that conflict with it, and those that conflict with a place which then came out differently. All others stay as they are.
+
+- **Another program or config** makes everything after it run again.
+- For each entry a run gives what it added, also for a refused one that pays a fee.
+- **The root after a single step** is made only once the entry is final, when nothing can come before it any more. A late entry changes every later root even where no outcome changes. Nobody signs a step that is not final (Spec 07).
 
 How much that saves depends on the ledger. Estimated from 0.16 ms for each payment, measured without the signature check on a prototype of the Rust rules: with a window of 5 s one late payment costs up to 8 ms today at 10 payments a second, 80 ms at 100 and 0.8 s at 1,000. So speed counts only in large ledgers. Sections 6 and 7 matter in all of them.
 
@@ -137,7 +144,7 @@ In a large group a drawn part of the validators decides about an entry (Spec 10)
 
 **In Chronolog**
 
-- A program can say, for a command, which places of its topic it touches. The fold then goes by topic *and* place. A program that says nothing keeps the whole topic as its one place. Any program with a large state can use this, not only the ledger.
+- A program can say, for a command, which places of its topic it touches (`touches`: reads, writes, adds, or all). It is asked with the bytes of the command and nothing else. The fold then goes by topic *and* place. A program that says nothing keeps the whole topic as its one place. Any program with a large state can use this, not only the ledger.
 - A place can be addressed like a topic: `ledger/account/<id>`, `ledger/object/<id>`. Views and subscriptions take such a name. A device that shows one account need not follow the others.
 - **Places come into being by being used.** Nobody with a special right has to make them, no more than a process under `proc-tree/`.
 
@@ -159,6 +166,7 @@ In a large group a drawn part of the validators decides about an entry (Spec 10)
 | 04 | which balances a contract sees |
 | 13 §2 | `balances`, `freezes`, `assets`, `devices` and `uses` as maps; `accounts` and `numbers` go |
 | 13 §4, §5 | acts name devices by the hash of their card, `change.remove` too, and limits name assets by id. Today a number that moves lets a limit hold for another asset, or removes the laptop instead of the stolen phone |
+| 13 §6.3 | `proofs.places`. The numbers in `proofs.accounts` go |
 | 13 §6.6 | the form of section 4 |
 | 13 §8.2 | the price for opening goes |
 | 13 §8.5 | `charges0` and `charges1` become `charges`, by day |
@@ -176,7 +184,7 @@ In a large group a drawn part of the validators decides about an entry (Spec 10)
 **Tests**
 
 - Random transactions, refused ones among them, with entries that come late: the result is that of a full run from the start, in state, outcomes and fuel.
-- A module that reads outside its list is stopped.
+- A transaction that leaves out a place it needs is refused alike everywhere, whatever a device holds.
 
 ## 10. What it costs, and what was turned down
 
