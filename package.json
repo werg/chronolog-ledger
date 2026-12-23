@@ -14,7 +14,7 @@
     "test:conformance": "vitest run conformance/",
     "lean:build": "cd formal/lean && lake build",
     "lean:oracle": "cd formal/lean && lake exe crl-oracle",
-    "wasm:check": "scripts/check-crl-wasm.sh",
+    "wasm:check": "scripts/check-module.sh",
     "package": "node --import tsx scripts/package.ts",
     "bench:fold": "node --import tsx bench/fold.ts",
     "bench:transfers": "node --import tsx bench/transfers.ts",

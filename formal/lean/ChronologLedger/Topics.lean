@@ -1,5 +1,4 @@
 import ChronologLedger.Rules
-import ChronologLedger.Prolly
 
 /-!
 # The topics of a ledger, and what a transaction does to each (Spec 14 §2 and §3)
@@ -23,12 +22,12 @@ inductive Topic where
   deriving DecidableEq
 
 def Topic.name : Topic → String
-  | .account id => "account/" ++ Prolly.lowerHex id
-  | .asset id => "asset/" ++ Prolly.lowerHex id
-  | .object id => "object/" ++ Prolly.lowerHex id
-  | .program id => "program/" ++ Prolly.lowerHex id
-  | .row id => "row/" ++ Prolly.lowerHex id
-  | .supply id => "supply/" ++ Prolly.lowerHex id
+  | .account id => "account/" ++ lowerHex id
+  | .asset id => "asset/" ++ lowerHex id
+  | .object id => "object/" ++ lowerHex id
+  | .program id => "program/" ++ lowerHex id
+  | .row id => "row/" ++ lowerHex id
+  | .supply id => "supply/" ++ lowerHex id
 
 /-- Where an object lies. -/
 def HeldRef.topic (r : HeldRef) : Topic := match r.holder with
@@ -58,7 +57,7 @@ def Uses.how (all : Uses) (t : Topic) : Option How := (all.find? (·.1 = t)).map
 def Uses.sees (all : Uses) (t : Topic) : Bool := all.how t = some .read || all.how t = some .write
 
 /-- A program's name: the hash of its bytes as Chronolog stores them. -/
-def programName (raw : ByteArray) : Digest32 := match Prolly.casHash raw [] with
+def programName (raw : ByteArray) : Digest32 := match storedHash raw with
   | .ok id => id
   | .error _ => ByteArray.empty
 

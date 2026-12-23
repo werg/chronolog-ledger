@@ -236,11 +236,8 @@ def Program.encode (p : Program) : Result ByteArray :=
   encodeLedgerCbor (.array [.text "chronolog-crl-ast/v2", .uint p.version, p.datumTy.encode,
     p.redeemerTy.encode, .array p.body.wire])
 
-/-- The program's Chronolog CAS leaf (the program bytes and no links), as crl-ref `programRef`:
-    the digest an ownership guard's `predicateRef` names. -/
-def Program.ref (p : Program) : Result Digest32 := do
-  let node ← encodeLedgerCbor (.array [.bytes (← p.encode), .array []])
-  return sha256 ((framedString "chronolog/cas/v1").push 0 ++ node)
+/-- The program's name, as crl-ref `programRef`: the digest an ownership guard's `predicateRef` names. -/
+def Program.ref (p : Program) : Result Digest32 := do storedHash (← p.encode)
 
 structure TypeInfo where
   depth : Nat

@@ -1,5 +1,4 @@
 import ChronologLedger.Rules
-import ChronologLedger.Prolly
 
 namespace ChronologLedger
 

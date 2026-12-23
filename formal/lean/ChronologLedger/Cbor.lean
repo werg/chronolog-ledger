@@ -28,6 +28,11 @@ def fields (xs : List (String × CborVal)) : CborVal :=
 def nullable {α : Type} (f : α → CborVal) (x : Option α) : CborVal :=
   (x.map f).getD .null
 
+/-- Bytes as text, two small letters or digits each. -/
+def lowerHex (b : ByteArray) : String :=
+  let digit := fun (n : Nat) => Char.ofNat (if n < 10 then 48 + n else 87 + n)
+  String.ofList (b.toList.flatMap fun x => [digit (x.toNat / 16), digit (x.toNat % 16)])
+
 def casRef (h : Digest32) : CborVal := .array [.text "cas", .bytes h]
 def byteStrings (xs : List ByteArray) : CborVal := .array (xs.map .bytes)
 
@@ -232,6 +237,10 @@ def mulDivU256 (a b d : U256) :=
   if d.val == 0 then none else checkedU256 (a.val * b.val / d.val)
 
 def framedString (s : String) := uint32be s.toUTF8.size ++ s.toUTF8
+
+/-- The hash under which Chronolog stores bytes that name nothing else. -/
+def storedHash (raw : ByteArray) : Result Digest32 :=
+  (encodeLedgerCbor (.array [.bytes raw, .array []])).map fun node => sha256 ((framedString "chronolog/cas/v1").push 0 ++ node)
 
 def prefixedHash (tag : String) (payload : ByteArray) : Digest32 := sha256 (tag.toUTF8 ++ payload)
 

@@ -1,4 +1,3 @@
-export * from './wasm-interpreter.js'
 export * from './ledger-session.js'
 export * from './content.js'
 export * from './replica.js'

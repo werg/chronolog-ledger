@@ -10,7 +10,7 @@ open ChronologLedger hiding Use
 
 /-- What the specs rely on. A name that is gone does not compile. -/
 def mainTheorems : List Name := [
-  ``signed_one_way, ``fork_non_redemption, ``Prolly.proof_sound, ``StateTree.one_answer, ``StateTree.read_sound,
+  ``signed_one_way, ``fork_non_redemption, ``StateTree.one_answer, ``StateTree.read_sound,
   ``StateTree.answer_or_missing, ``StateTree.whole_answers, ``StateTree.edit_sound, ``StateTree.refusal_sound,
   ``StateTree.one_next, ``StateTree.built_state, ``StateTree.edited_state, ``StateTree.one_root_one_state,
   ``StateTree.one_content_one_root, ``StateTree.map_rebuilt, ``StateTree.edits_any_order, ``StateTree.treeOf_veiled,
@@ -27,7 +27,6 @@ def mainTheorems : List Name := [
 def leftOut : List (Name × String) := [
   (`Accounting, "Of each asset, what goes in and what is minted equals what comes out and what is burned, below 2^256; no unit is there twice or minted twice; the supply record moves by just that."),
   (`AccountsSound, "An accepted transition changes balances by its withdrawals and payments and by nothing else."),
-  (`ProllyRows, "A path in the old tables' tree shows the row it says. Goes with that tree."),
   (`StateTreeRows, "A path in the state's tree shows the row it says, or that there is none (`row_sound`)."),
   (`History, "The ledger's invariant holds after every accepted transition, so after any run of them (`good_next`): one live object to an id, one row to an account, records that say what is held. A unit is minted once (`unit_minted_once`)."),
   (`ImportHistory, "Just the imports a fact carries are used, each signed by the committee it names, each judged by the program it is for (`imports_attested`, `import_judged`), and none twice (`import_used_once`)."),

@@ -1,7 +1,6 @@
 import Oracle.Calls
 import Oracle.Contracts
 import Oracle.Tree
-import ChronologLedger.ProllyPath
 
 /-!
 # The conformance oracle
@@ -284,25 +283,10 @@ def qcFields (weights bitmap : List Nat) : JsonFields :=
   [("signedWeight", toString (signedWeight weights bitmap)), ("totalWeight", toString weights.sum),
     ("accepted", toString ok), ("code", quote code)]
 
-/-- One line per tree vector: the root and height Lean computes, and whether both match the
-    published ones. -/
-def prollyCheck : List String := Prolly.vectors.map fun (name, entries, expected, expectedHeight) =>
-  let actual := Prolly.rootHex entries
-  let height := Prolly.height entries
-  json [("vector", quote name), ("root", quote actual), ("height", toString height),
-    ("matches", toString (actual == expected && height == expectedHeight))]
-
-/-- Whether a proof shows that the entry of a key in the tree with a root is a value, or that none is. -/
-def proofVerdict (raw : ByteArray) : Result Bool := do
-  let .array [root, key, value, proof] ← decodeLedgerCbor raw | throw "oracle:request"
-  let (root, key, value, proof) := (← Read.digest root, ← Read.bytes key, ← Read.opt Read.bytes value, ← Read.bytes proof)
-  return (Prolly.readProof proof >>= Prolly.checkProof root key value).toBool
-
 /-- What takes only arguments. -/
 def command (args : List String) : Result (List String) := do
   match args with
   | ["principal", pk] => return [json (← principal (← fromHex pk))]
-  | ["prolly-check"] => pure prollyCheck
   | ["weighted-qc"] =>
     return [json [("bitmaps", json (([14,1,3,19] : List Nat).map fun b =>
       (hex (ByteArray.empty.push b.toUInt8), json (qcFields [4,1,1,1] [b]))))]]
@@ -320,7 +304,6 @@ def lineCommand (name : String) (raw : ByteArray) : Result (List String) := do
   | "statement" => return [json (← describeStatement raw)]
   | "crl" => let (code, fuel) := Calls.answer raw; return [json [("code", quote code), ("fuel", toString fuel)]]
   | "effects-check" => effectsCheck (← readRequest raw)
-  | "proof-check" => return [toString (← proofVerdict raw)]
   | "tree-root" | "tree-get" | "tree-edit" => return [← StateTrees.request name raw]
   | _ => throw "invalid_command"
 

@@ -3,11 +3,11 @@ import { expect, it } from 'vitest'
 import { decodeLedgerCbor, encodeIntentBody, encodeLedgerCbor, encodeSignedStatement, freshObjectId, planId, principalId, sha256, sigPayload, statementDigest, toHex, txId, utf8, type IntentBody } from '@chronolog-ledger/core'
 import { checkProgram, encodeProgram } from '@chronolog-ledger/crl-ref'
 import {
-  checkedVault, escrow, ESCROW_AGREEMENT, ESCROW_REF, hold, HOLD_REF, motion, MOTION_REF, NOTES_REF, offer, OFFER_REF, office, OFFICE_REF, order, ORDER_REF, person, PERSON_REF, posts, treasury, TREASURY_REF, vault, VAULT_REF, vesting,
+  box, BOX_REF, checkedVault, escrow, ESCROW_AGREEMENT, ESCROW_REF, motion, MOTION_REF, NOTES_REF, office, OFFICE_REF, person, PERSON_REF, posts, treasury, TREASURY_REF, vault, VAULT_REF, vesting,
   VESTING_REF, type IntentPlan,
 } from '@chronolog-ledger/kit'
 import { draft, owned } from '@chronolog-ledger/kit/testing'
-import { alice, bob, encode, LEDGER, oracle, SIGNERS } from './ledger-fixtures.js'
+import { alice, bob, encode, give, LEDGER, oracle, SIGNERS } from './ledger-fixtures.js'
 import { lockAndRelease, world } from './ledger-scenarios.js'
 
 /**
@@ -33,11 +33,11 @@ it('names somebody by the hash of their public key', () => {
   expect(principalId(alice.publicKey)).toEqual(sha256(Uint8Array.from([...utf8('chronolog/principal/v1'), ...alice.publicKey])))
 })
 it('reckons the bytes and ids of a transition, and those of what it makes', () => {
-  const w = world(), plan: IntentPlan = { signers: [alice.principalId], inputs: [{ object: w.money }], outputs: [{ ownership: owned(bob), resources: [w.cash(70n)] }, { ownership: owned(alice), successorOf: w.money, resources: [w.cash(30n)] },
+  const w = world(), plan: IntentPlan = { signers: [alice.principalId], inputs: [{ object: w.deed }], takes: [give(alice, w.usd, 70n, bob)], outputs: [{ ownership: owned(bob) }, { ownership: owned(alice), successorOf: w.deed },
     { ownership: { kind: 'immutable' }, datum: encode({ outputOrdinal: 0 }) }] }
   const tx = same(draft(LEDGER, plan))
   expect(tx.versions).toEqual(['0', '1', '0'])
-  expect(tx.objectIds[1]).toBe(toHex(w.money.objectId))
+  expect(tx.objectIds[1]).toBe(toHex(w.deed.objectId))
   const { lock, box, agreement, settle } = lockAndRelease()
   same(draft(LEDGER, lock))
   same(draft(LEDGER, settle(box, 'Release', alice)))
@@ -45,8 +45,8 @@ it('reckons the bytes and ids of a transition, and those of what it makes', () =
 })
 it('has the programs of which Lean proves something', () => {
   expect(oracle(['escrow-ref'])).toEqual([{ ref: toHex(ESCROW_REF[1]), program: toHex(encodeProgram(escrow)), agreementType: toHex(ESCROW_AGREEMENT) }])
-  const all = [['vault', VAULT_REF, vault], ['vesting', VESTING_REF, vesting], ['treasury', TREASURY_REF, treasury], ['motion', MOTION_REF, motion], ['offer', OFFER_REF, offer], ['order', ORDER_REF, order], ['office', OFFICE_REF, office],
-    ['hold', HOLD_REF, hold], ['person', PERSON_REF, person]] as const
+  const all = [['vault', VAULT_REF, vault], ['vesting', VESTING_REF, vesting], ['treasury', TREASURY_REF, treasury], ['motion', MOTION_REF, motion], ['office', OFFICE_REF, office], ['box', BOX_REF, box],
+    ['person', PERSON_REF, person]] as const
   // Those of posts and checked vaults name others (`CheckedProofs.lean`)
   const [checked] = oracle(['checked-refs', toHex(NOTES_REF[1])]) as [{ posts: string; checkedVault: string }], named = { posts, checkedVault }
   const other = [...all.filter(([name, ref, program]) => { const [lean] = oracle([name + '-ref']) as [{ ref: string; program: string }]; return lean.ref !== toHex(ref[1]) || lean.program !== toHex(encodeProgram(program)) }).map(([name]) => name),

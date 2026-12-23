@@ -1,5 +1,4 @@
 import ChronologLedger.Objects
-import ChronologLedger.Prolly
 
 /-!
 # Effect ids (O3)
@@ -27,7 +26,7 @@ namespace ChronologLedger.Effects
 /-- `interpretationCommitment(kind, value)`, as lowercase hex. -/
 def commit (kind : String) (value : CborVal) : Result String := do
   let bytes ← encodeLedgerCbor (fields [("kind", .text kind), ("value", value)])
-  return Prolly.lowerHex (sha256 ((framedString "chronolog/interpretation/v1").push 0 ++ bytes))
+  return lowerHex (sha256 ((framedString "chronolog/interpretation/v1").push 0 ++ bytes))
 
 /-- Chronolog's command request identity: all five fields are strings (`topic` is `application`;
     `partition` is `public` or `encrypted/<group>`). -/

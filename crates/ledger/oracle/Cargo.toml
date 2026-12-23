@@ -9,5 +9,5 @@ crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 chronolog-tree = { path = "../../../../tree-cut/rust/core/tree" }
-crl-core = { path = "../../crl-interpreter/core" }
+crl-core = { path = "../../crl" }
 ledger = { path = ".." }

@@ -474,9 +474,9 @@ def answersFor (g : Grants) (b : IntentBody) (l : Loaded) (ts : List Go) : Predi
 
 def consumedTopic : String := "ledger.consumed"
 /-- The slot of the effect a guarded consumption writes. -/
-def consumptionSlot (r : ObjectRef) : String := Prolly.lowerHex r.objectId ++ ":" ++ toString r.version
+def consumptionSlot (r : ObjectRef) : String := lowerHex r.objectId ++ ":" ++ toString r.version
 
-private def hexText (b : ByteArray) : CborVal := .text (Prolly.lowerHex b)
+private def hexText (b : ByteArray) : CborVal := .text (lowerHex b)
 
 /-- What a guarded consumption did, from the accepted transition itself: what was taken on the object's word, and for whom.
     Nobody has what was destroyed. -/

@@ -1,12 +1,11 @@
 import {
-  committeeConfigHash, described, encodeBalance, encodeGrantRecord, encodeLedgerCbor, encodeResourceDescriptor, encodeSupplyRecord, encodeTransaction, encodeVersionedObject, equalBytes,
+  CHECKABLE_FUEL, committeeConfigHash, described, encodeBalance, encodeGrantRecord, encodeLedgerCbor, encodeResourceDescriptor, encodeSupplyRecord, encodeTransaction, encodeVersionedObject, equalBytes,
   executionAttestationPreimage, heldRef, mldsa65PublicKeyFromSeedSync, onceId, settlementQC, sha256, toCbor, toHex, utf8,
   type Capability, type CapabilitySpec, type CommitteeConfig, type ExecutionSignable, type ImportSource, type IntentBody, type ImportedRow, type LedgerConfig, type LedgerImport, type LedgerRules, type ObjectRef,
   type OwnershipGuard, type ResourceDescriptor, type SignedStatement, type Transaction, type VersionedObject,
   suppliedAsset,
 } from '@chronolog-ledger/core'
 import { encodeProgram, programRef, type Program } from '@chronolog-ledger/crl-ref'
-import { CHECKABLE_FUEL } from '@chronolog-ledger/ledger-program/work'
 import { balanceKey, boundOf, History, LedgerState, objectKey, outputsOf, proveRow, rulesOf, topic, type Outcome, type Row } from '@chronolog-ledger/ledger-program/world'
 import type { Sum } from './accounts.js'
 import { escrow, lockEscrow, settleEscrow, signEscrowAgreement, type EscrowAgreement } from './escrow.js'

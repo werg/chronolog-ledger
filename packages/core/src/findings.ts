@@ -19,6 +19,8 @@ export interface LedgerConfig {
   /** For a ledger whose steps can be shown to others: the one with the vault. Only objects are imported from it, since that is all it can tell of its own past. */
   readonly checkable: { readonly home: { readonly logId: Bytes32; readonly domainId: string } } | null
 }
+/** The most fuel the rules of such a ledger may allow (`judge.rs`): home runs a step shown to it within one fact, next to what its own contracts take. */
+export const CHECKABLE_FUEL = 4_000_000n
 const CONFIG = 'chronolog-ledger/config/1'
 const id32 = (b: Bytes32) => bytes(fixedBytes(b))
 export const encodeLedgerConfig = (c: LedgerConfig): Uint8Array => encodeLedgerCbor(record({ format: text(CONFIG), maxFuel: uint(c.maxFuel), programs: text(c.programs),

@@ -82,7 +82,7 @@ inductive Evidence where
 structure Judge where
   verify : VerifySignature
   /-- How the ledgers whose steps are checked commit to their states. -/
-  commits : Commitment := Prolly.commitment
+  commits : Commitment
   evidence : ByteArray → Option Evidence
   /-- The state with this root that a witness opens as far as a run reads it. -/
   opened : ByteArray → Digest32 → Option LedgerState

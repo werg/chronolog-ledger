@@ -18,7 +18,7 @@ namespace Oracle.StateTrees
 open ChronologLedger ChronologLedger.StateTree
 open Lean (Json)
 
-def digits (b : ByteArray) : String := Prolly.lowerHex b
+def digits (b : ByteArray) : String := lowerHex b
 def text (s : String) : String := "\"" ++ s ++ "\""
 
 def fromHex (s : String) : Result ByteArray := do
