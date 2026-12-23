@@ -97,22 +97,6 @@ theorem is_mulDiv {x y z : ByteArray} (ha : Is ctx red Δ a .u256 (.bytes x)) (h
   simp only [arith, asNat, ↓reduceIte, small, beq_iff_eq, some_, EvalResult.ok.injEq] at e
   exact e.symm
 
-theorem fromBigEndian_lt {b : ByteArray} {n : Nat} (size : b.size = n) : fromBigEndian b < 256 ^ n := by
-  have folds : ∀ (xs : List UInt8) (acc : Nat), xs.foldl (fun acc x => acc * 256 + x.toNat) acc < (acc + 1) * 256 ^ xs.length := by
-    intro xs
-    induction xs with
-    | nil => intro acc; simp
-    | cons x xs ih =>
-      intro acc
-      have := ih (acc * 256 + x.toNat)
-      have lt := x.toNat_lt
-      refine Nat.lt_of_lt_of_le this ?_
-      rw [List.length_cons, Nat.pow_succ, Nat.mul_comm (256 ^ _) 256, ← Nat.mul_assoc]
-      exact Nat.mul_le_mul_right _ (by omega)
-  unfold fromBigEndian
-  rw [← Array.foldl_toList]
-  simpa [← size] using folds b.data.toList 0
-
 end ChronologLedger.CRL
 
 namespace ChronologLedger.Kit

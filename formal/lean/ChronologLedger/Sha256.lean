@@ -32,6 +32,24 @@ theorem fromBigEndian_bigEndian (width n : Nat) : fromBigEndian (bigEndian width
   rw [← Array.foldl_toList]
   simpa using folds width 0
 
+theorem fromBigEndian_lt {b : ByteArray} {n : Nat} (size : b.size = n) : fromBigEndian b < 256 ^ n := by
+  have folds : ∀ (xs : List UInt8) (acc : Nat), xs.foldl (fun acc x => acc * 256 + x.toNat) acc < (acc + 1) * 256 ^ xs.length := by
+    intro xs
+    induction xs with
+    | nil => intro acc; simp
+    | cons x xs ih =>
+      intro acc
+      have := ih (acc * 256 + x.toNat)
+      have lt := x.toNat_lt
+      refine Nat.lt_of_lt_of_le this ?_
+      rw [List.length_cons, Nat.pow_succ, Nat.mul_comm (256 ^ _) 256, ← Nat.mul_assoc]
+      exact Nat.mul_le_mul_right _ (by omega)
+  unfold fromBigEndian
+  rw [← Array.foldl_toList]
+  simpa [← size] using folds b.data.toList 0
+
+theorem bigEndian_size (width n : Nat) : (bigEndian width n).size = width := by simp [bigEndian, ByteArray.size]
+
 def uint32be (n : Nat) : ByteArray := bigEndian 4 n
 
 private def roundConstants : Array UInt32 := #[
@@ -96,5 +114,22 @@ def sha256 (input : ByteArray) : ByteArray := Id.run do
   for i in [:padded.size / 64] do
     state := compress state padded (64 * i)
   return state.foldl (fun acc w => acc ++ uint32be w.toNat) ByteArray.empty
+
+theorem sha256_size (input : ByteArray) : (sha256 input).size = 32 := by
+  have words : ∀ (l : List UInt32) (acc : ByteArray), (l.foldl (fun acc w => acc ++ uint32be w.toNat) acc).size = acc.size + 4 * l.length := by
+    intro l
+    induction l with
+    | nil => intro _; rfl
+    | cons w l ih => intro acc; rw [List.foldl_cons, ih, ByteArray.size_append, uint32be, bigEndian_size, List.length_cons]; omega
+  have rounds : ∀ (padded : ByteArray) (l : List Nat) (s : Array UInt32), s.size = 8 →
+      (l.foldl (fun s i => compress s padded (64 * i)) s).size = 8 := by
+    intro padded l
+    induction l with
+    | nil => intro _ h; exact h
+    | cons i l ih => intro s _; exact ih _ (by unfold compress; rfl)
+  unfold sha256
+  simp only [Std.Legacy.Range.forIn_eq_forIn_range', List.forIn_pure_yield_eq_foldl, Id.run_bind, Id.run_pure]
+  rw [← Array.foldl_toList, words]
+  rw [Array.length_toList, rounds _ _ _ rfl]; rfl
 
 end ChronologLedger
