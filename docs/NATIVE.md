@@ -23,7 +23,7 @@ The ledger is meant to be a topic of a log like any other, with rules that are c
 A page cannot bind the ledger today because its genesis and config name the log, which does not exist yet when the page is written. So:
 
 - **The host tells the module where it runs**: log id, domain and the log's creator come with `start` and `run`, and are never in the binding. Then the same binding is right in every log. Identities stay different from log to log, since the module puts the log id into them itself.
-- **A genesis can say "the creator"** in place of a key, wherever it names an owner. The module fills in the key at `start`.
+- **A genesis can say "the creator" or "the account of genesis object *i*"** wherever it names a principal: owner, issuer, grantor. The module fills both in at `start`. The second is for an asset that no single key can mint: its issuer is the account of a treasury that is itself in the genesis, and that account's number depends on the log. Nothing is circular, since a genesis object's id follows from log, domain and *i* alone (Spec 03 §1.2), and not from what the object holds.
 - The page's `domain.mjs` then has all of it, and creating the page creates the ledger:
 
 ```js
@@ -75,6 +75,8 @@ It is designed: Chronolog's `docs/PROVEN_LOGS.md` (branch `proven-logs`), with o
 | `ImportSource` in the config | A source. The ledger's config or a vault's terms hold its hash |
 | Which import was used (`consumed`) | `once` at the source |
 | Claims, steps, findings (spec 07) | Kept. A claim that stood is the evidence `stood` |
+
+**The ledger's root is the digest at its topic's place in the domain's tree** (Spec 05). An answer goes from the domain's root over `topic/<name>` and the table to the row, and nothing is copied or hashed twice. Evidence for a disputed step starts at the ledger's root, so the size of a step (Spec 07 §7.2) stays as it is. The two maps above it make an answer longer, and an answer is part of the transaction that brings it, so its bytes count there.
 
 **A log without batches** has a place in it too. A header says for each domain through which time its facts are decided. Where the authors' order counts, that is all the signers agree on, and the state root is then signed by a member's device, or by the signers if they fold. So an anchor is a header that says `through` and orders nothing. A reader sees one form, and the source says whose signature on the root is enough. Until such a root exists there is no answer, only a wait.
 
