@@ -20,6 +20,8 @@ Rather than starting from a globally ordered blockchain and bolting applications
 
 ## Active Foundational Specifications (`docs/specs/`)
 
+**Where the design is heading:** [docs/CORE.md](docs/CORE.md) puts the base on one page, in six ideas. It is a proposal, nothing of it is built, and until it is agreed the specs hold.
+
 | # | Specification | Central Question & Owned Canonical Schemas |
 | :--- | :--- | :--- |
 | 00 | [00-CHRONOLOG-REFACTORS.md](docs/specs/00-CHRONOLOG-REFACTORS.md) | *What does the ledger take from Chronolog, and what does it still need?* Owns the ledger's registration in a domain, the hash preimage registry and the Strict Ledger CBOR profile; lists the Chronolog primitives used and the upstream asks. |
