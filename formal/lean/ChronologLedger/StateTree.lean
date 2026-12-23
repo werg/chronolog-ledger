@@ -502,6 +502,11 @@ def Edits.put (e : Edits) : List ByteArray → Option Edits → Read Edits
     return .inside (if steps.any (·.1 = step) then steps.map fun p => if p.1 = step then (step, new) else p else steps ++ [(step, new)])
   | _ :: _, some _ => .error (.edit "one place is changed twice")
 
+/-- One change alone. -/
+def Edits.alone (e : Edits) : List ByteArray → Edits
+  | [] => e
+  | step :: rest => .inside [(step, e.alone rest)]
+
 /-- The order edits are looked at in: by path, step by step, bytewise. -/
 def pathKey (path : List ByteArray) : List (List UInt8) := path.map (·.data.toList)
 def pathLE (a b : List ByteArray) : Bool := decide (pathKey a ≤ pathKey b)

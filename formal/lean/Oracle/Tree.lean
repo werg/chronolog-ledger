@@ -138,11 +138,51 @@ def met (root : Digest32) (witness : ByteArray) (state : Tree) : Bool :=
     state.good && state.whole && state.digest blake == root
       && hashes.all fun (h, x) => h != digits emptyDigest && (first[h]?.any fun y => decide (y.1 = x.1) && y.2 == x.2)
 
+/-- The keys of an edit as they are hashed, read back. -/
+def keysFrom (b : ByteArray) : Except String (List EditKey) := do
+  let size := fun (i : Nat) => fromLittleEndian (b.extract i (i + 4))
+  let rec path : Nat → Nat → List ByteArray → List ByteArray × Nat
+    | 0, i, out => (out.reverse, i)
+    | n + 1, i, out => path n (i + 4 + size i) (b.extract (i + 4) (i + 4 + size i) :: out)
+  let rec go : Nat → Nat → List EditKey → Except String (List EditKey)
+    | 0, _, _ => throw "too many keys"
+    | fuel + 1, i, out => if b.size ≤ i then .ok out.reverse else
+      let (steps, i) := path (size i) (i + 4) []
+      let (secret, inside) := (b.extract (i + 1) (i + 33), b.extract (i + 33) (i + 65))
+      if b[i]? = some 1 then go fuel (i + 33) (⟨steps, secret, none⟩ :: out) else go fuel (i + 65) (⟨steps, secret, some inside⟩ :: out)
+  go (b.size + 1) 0 []
+def keysOf? (j : Json) : Except String (Option (List EditKey)) := match j.getObjVal? "keys" with
+  | .ok _ => do return some (← keysFrom (← bin j "keys"))
+  | .error _ => .ok none
+def secretsBy (keys : Option (List EditKey)) : Option Secrets := keys.map (keySecrets none none)
+def sameKeys (a b : List EditKey) : Bool := a.length == b.length && (a.zip b).all fun (a, b) => a.path == b.path && a.secret == b.secret && a.inside == b.inside
+
+def whatFrom (j : Json) : What := match bin j "state", bin j "record" with
+  | .ok b, _ => .value b
+  | _, .ok b => .record b
+  | _, _ => .gone
+/-- A set of edits. One of them that is none is refused before any state is looked at. -/
+def editsFrom (j : Json) (name := "edits") : Except String (Read (List (List ByteArray × Edits))) := do
+  let all ← (← items j name).mapM fun e => do return (← pathFrom e, whatFrom e)
+  return all.mapM fun (p, w) => editOf p w
+
+/-- Whether a map shows other entries than those asked for: a key is missing, put in or taken away, and there are
+    more entries than were asked for and there. -/
+partial def showsOthers (t : Tree) (asked : List (List ByteArray × Bool)) : Bool := match t.bare with
+  | .top k n _ =>
+    let steps := (asked.filterMap fun (p, _) => p.head?).eraseDups
+    let there := steps.filterMap fun s => match t.member blake s with | .ok (some v) => some (s, v) | _ => none
+    let last := fun (s : ByteArray) => asked.any fun (p, gone) => p == [s] && gone
+    let changed := steps.length != there.length || there.any fun (s, _) => last s
+    (k = .map && changed && there.length < n) || there.any fun (s, v) => showsOthers v (asked.filterMap fun (p, g) => if p.head? = some s then some (p.drop 1, g) else none)
+  | _ => false
+
 def vectors (j : Json) : Check Unit := do
   same "format" ((← str j "format") == format)
   let uses ← j.getObjVal? "uses"
   for (u, name) in [(Use.value, "value"), (.piece, "piece"), (.record, "record"), (.top, "top"),
-      (.leaf, "mapLeaf"), (.inner, "mapInner"), (.pair, "listInner"), (.key, "key"), (.secret, "secret")] do
+      (.leaf, "mapLeaf"), (.inner, "mapInner"), (.pair, "listInner"), (.key, "key"), (.inside, "inside"), (.secret, "secret"),
+      (.salt, "salt"), (.blind, "blind"), (.editKeys, "editKeys")] do
     same s!"uses {name}" ((← bin uses name) == u.hashKey)
   -- The two uses that no state has: what an unnamed member of a log shows
   for name in ["commitment", "tag"] do
@@ -169,20 +209,35 @@ def vectors (j : Json) : Check Unit := do
     let (n, root) := (← nat t "count", ← bin t "root")
     same s!"top {i}" (blake (.top kind n root) == (← bin t "digest"))
   for r in ← items j "records" do same "record" (blake (.record (← bin r "bytes")) == (← bin r "digest"))
-  let secrets := stateSecrets (← bin j "stateKey")
-  let states ← items j "states"
+  let stateKey ← bin j "stateKey"
+  let secrets := stateSecrets stateKey
+  -- Each with the value 1
+  let one := Tree.value (ByteArray.empty.push 1)
+  for (p, i) in (← items j "places").zipIdx do
+    -- Both ways to read a whole number: as an item, and as a member of a map
+    let keys := (← pathFrom p).foldl (fun (ks : List (Digest32 × Digest32)) step =>
+        ks.flatMap fun (_, inside) => (blake (.key step) :: ((stepIndex step).map itemPlace).toList).map fun place => (blake (.secret (inside ++ place)), blake (.inside (inside ++ place))))
+      [(blake (.secret stateKey), blake (.inside stateKey))]
+    let (secret, salt) := (← bin p "secret", ← bin p "salt")
+    same s!"place {i}" (keys.any fun k => k.1 == secret && k.2.data == ((bin p "inside").toOption.getD ByteArray.empty).data)
+    same s!"place {i} blind" (blake (.salt secret (one.digest blake)) == salt && (Tree.blind salt one).digest blake == (← bin p "blind"))
+  let sizes := fun (name : String) => do return (← items j name).zipIdx
   let mut sample := Val.plain ByteArray.empty
-  for (s, i) in states.zipIdx do
-    let .ok v := readVal (← bin s "state") | throw s!"state {i} does not read"
-    let (plain, salted) := (treeOf blake v none, treeOf blake v (some secrets))
-    same s!"state {i}" (rootOf plain == some (← bin s "digest"))
-    same s!"state {i} has the shape of a state" (match plain, salted with | .ok a, .ok b => a.good && b.good && a.whole && b.whole | _, _ => false)
-    sample := v
+  for name in ["states", "deepStates"] do
+    for (s, i) in ← sizes name do
+      let .ok v := readVal (← bin s "state") | throw s!"{name} {i} does not read"
+      let (plain, hidden) := (treeOf blake v none, treeOf blake v (some secrets))
+      same s!"{name} {i}" (rootOf plain == some (← bin s "digest"))
+      same s!"{name} {i} in private" (rootOf hidden == some (← bin s "private"))
+      same s!"{name} {i} has the shape of a state" (match plain, hidden with | .ok a, .ok b => a.good && b.good && a.whole && b.whole | _, _ => false)
+      if name == "states" then sample := v
+  for (s, i) in ← sizes "refusedStates" do same s!"refused state {i}: {← str s "why"}" (match readVal (← bin s "state") with | .error (.value _) => true | _ => false)
   for (p, i) in (← items j "proofs").zipIdx do
     let (root, proof, path) := (← bin p "root", ← bin p "proof", ← pathFrom p)
-    let salted := proof[0]? == some 1
-    let .ok whole := treeOf blake sample (if salted then some secrets else none) | throw "the sample"
+    let hidden ← p.getObjValAs? Bool "private"
+    let .ok whole := treeOf blake sample (if hidden then some secrets else none) | throw "the sample"
     same s!"proof {i} in the same bytes" (witnessFor whole (fun t => unit (t.at blake path)) == proof)
+    same s!"proof {i} neighbours" (!hidden || showsOthers whole [(path, false)] == (← p.getObjValAs? Bool "neighbours"))
     let answer ← p.getObjVal? "answer"
     let got := getAt root proof path
     same s!"proof {i}" (match got with
@@ -201,22 +256,92 @@ def vectors (j : Json) : Check Unit := do
     for at_ in (List.range proof.size).filter (· % (1 + proof.size / 40) == 0) do
       let bad := proof.set! at_ (proof.get! at_ ^^^ 1)
       same s!"proof {i} changed at {at_}" (refusedOf (openWitness root bad wide) && refusedOf (openWitness root (proof.extract 0 at_) wide))
-  for (c, i) in (← items j "changes").zipIdx do
-    let salted := (← c.getObjValAs? Bool "salted")
-    let secrets := if salted then some secrets else none
-    let .ok whole := treeOf blake sample secrets | throw "the sample"
-    let edits ← (← items c "edits").mapM fun e => do
-      let what ← match bin e "state" with
-        | .ok b => pure (What.value b)
-        | .error _ => pure .gone
-      match editOf (← pathFrom e) what with
-      | .ok e => pure e
-      | .error _ => throw "an edit"
-    let (root, witness, after) := (← bin c "root", ← bin c "witness", ← bin c "after")
-    same s!"change {i} meets what the theorems ask" (met root witness whole)
-    same s!"change {i} on the whole" (rootOf (whole.edited blake edits secrets) == some after)
-    same s!"change {i} in the same bytes" (witnessFor whole (fun t => unit (t.edited blake edits secrets)) == witness)
-    same s!"change {i} through the witness" (rootOf (do (← openWitness root witness wide).edited blake edits secrets) == some after)
+  for (s, i) in ← sizes "shown" do
+    let value ← bin s "value"
+    same s!"shown {i}: {← str s "why"}" (match getAt (← bin s "root") (← bin s "proof") (← pathFrom s) with
+      | .ok (some t) => (match t.bare with | .value b => b == value | _ => false)
+      | _ => false)
+  for name in ["changes", "smallChanges"] do
+    for (c, i) in ← sizes name do
+      let hidden ← c.getObjValAs? Bool "private"
+      let (root, witness, after) := (← bin c "root", ← bin c "witness", ← bin c "after")
+      let .ok edits ← editsFrom c | throw "an edit"
+      let given ← keysOf? c
+      if name == "changes" then
+        let .ok whole := treeOf blake sample (if hidden then some secrets else none) | throw "the sample"
+        same s!"{name} {i} meets what the theorems ask" (met root witness whole)
+        same s!"{name} {i} on the whole" (rootOf (whole.edited blake edits (if hidden then some secrets else none)) == some after)
+        same s!"{name} {i} in the same bytes" (witnessFor whole (fun t => unit (t.edited blake edits (if hidden then some secrets else none))) == witness)
+        same s!"{name} {i} neighbours" (!hidden || showsOthers whole (edits.map fun (p, e) => (p, match e with | .gone => true | _ => false)) == (← c.getObjValAs? Bool "neighbours"))
+      same s!"{name} {i} through the witness" (rootOf (do (← openWitness root witness wide).edited blake edits (if hidden then some secrets else none)) == some after)
+      if let some keys := given then
+        same s!"{name} {i} with its keys" (rootOf (do (← openWitness root witness wide).edited blake edits (secretsBy given)) == some after)
+        same s!"{name} {i} keys" (match (do (← openWitness root witness wide).keysOfEdit edits stateKey : Read _) with | .ok made => sameKeys made keys | _ => false)
+        same s!"{name} {i} hash of the keys" (keysHash keys == (← bin c "keysHash"))
+  let stateOf := fun (x : Json) (secrets : Option Secrets) => (do
+    let .ok v := readVal (← bin x "state") | throw "a state does not read"
+    let .ok t := treeOf blake v secrets | throw "a state"
+    return t : Except String Tree)
+  let wrong ← j.getObjVal? "wrongKey"
+  for name in ["right", "wrong"] do
+    let one ← wrong.getObjVal? name
+    let .ok edits ← editsFrom wrong | throw "an edit"
+    let keys ← keysOf? one
+    same s!"the {name} key" (rootOf ((← stateOf wrong (some secrets)).edited blake edits (secretsBy keys)) == some (← bin one "after"))
+    same s!"the {name} key's hash" (keys.map keysHash == some (← bin one "keysHash"))
+  let editRefused := fun {α : Type} (x : Read α) => match x with | .error (.edit _) => true | _ => false
+  for x in ← items j "refusedKeys" do
+    let .ok edits ← editsFrom x | throw "an edit"
+    let t ← stateOf x (if ← x.getObjValAs? Bool "private" then some secrets else none)
+    same s!"refused keys: {← str x "why"}" (editRefused (t.edited blake edits (secretsBy (← keysOf? x))))
+  for x in ← items j "refusedEdits" do
+    let edits ← editsFrom x
+    for s in [none, some secrets] do
+      let t ← stateOf x s
+      same s!"refused edit: {← str x "why"}" (editRefused (do t.edited blake (← edits) s))
+  let covered ← j.getObjVal? "covered"
+  let (hidden, open_) := (← stateOf covered (some secrets), ← stateOf covered none)
+  same "covered root" (hidden.digest blake == (← bin covered "root") && open_.digest blake == (← bin covered "publicRoot"))
+  let says := fun (x : Read Bool) (yes : Bool) => match x with | .ok b => b == yes | _ => false
+  for c in ← items covered "cases" do
+    let why ← str c "why"
+    let .ok edits ← editsFrom c | throw "an edit"
+    let (witness, root) := (← bin c "witness", hidden.digest blake)
+    same s!"covered, {why}: witness" (witnessFor hidden (fun t => unit (t.covered blake edits (some secrets))) == witness)
+    let refused ← c.getObjValAs? Bool "refused"
+    same s!"covered, {why}: refused" (match hidden.edited blake edits (some secrets) with | .ok _ => !refused | .error (.edit _) => refused | _ => false)
+    let .ok w := openWitness root witness wide | throw s!"covered, {why}: the witness does not open"
+    for b in ← items c "by" do
+      let keys ← keysOf? b
+      let yes ← b.getObjValAs? Bool "covered"
+      let by_ ← str b "why"
+      same s!"covered, {why}, {by_}" (says (w.covered blake edits (secretsBy keys)) yes && says (hidden.covered blake edits (secretsBy keys)) yes)
+      -- "Yes" says that a refusal is that of the public edit
+      if yes then same s!"covered, {why}, {by_}: as in public" (match open_.edited blake edits none, hidden.edited blake edits (secretsBy keys) with
+        | .ok a, .ok b => a.digest blake == b.strip.digest blake
+        | .error (.edit a), .error (.edit b) => a == b
+        | _, _ => false)
+      if by_ == "all" then same s!"covered, {why}: the keys" (match w.keysOfEdit edits stateKey, keys with | .ok made, some keys => sameKeys made keys | _, _ => false)
+    let pub ← c.getObjVal? "public"
+    same s!"covered, {why}: public witness" (witnessFor open_ (fun t => unit (t.covered blake edits none)) == (← bin pub "witness"))
+    same s!"covered, {why}: public" (says (open_.covered blake edits none) (← pub.getObjValAs? Bool "without") && says (open_.covered blake edits (some secrets)) (← pub.getObjValAs? Bool "with"))
+  let closed ← covered.getObjVal? "closed"
+  let .ok edits ← editsFrom closed | throw "an edit"
+  let .ok w := openWitness (hidden.digest blake) (← bin closed "witness") wide | throw "covered: the closed one does not open"
+  for (b, i) in ← (do return (← items closed "by").zipIdx) do same s!"covered, closed {i}" (missingOf (w.covered blake edits (secretsBy (← keysOf? b))))
+  let random ← j.getObjVal? "randomEdits"
+  let (hidden, open_) := (← stateOf random (some secrets), ← stateOf random none)
+  for (c, i) in (← items random "cases").zipIdx do
+    let .ok edits ← editsFrom c | throw "an edit"
+    let keys ← keysOf? c
+    let after := (bin c "after").toOption
+    let hash ← bin c "keysHash"
+    let got := hidden.edited blake edits (secretsBy keys)
+    same s!"random edit {i}" (match got, after with | .ok t, some r => t.digest blake == r | .error (.edit _), none => true | _, _ => false)
+    same s!"random edit {i} with the state key" (rootOf (hidden.edited blake edits (some secrets)) == after)
+    same s!"random edit {i} in public" ((open_.edited blake edits none).toBool == after.isSome)
+    same s!"random edit {i} is covered" (says (hidden.covered blake edits (secretsBy keys)) true)
+    same s!"random edit {i} keys" (match hidden.keysOfEdit edits stateKey, keys with | .ok made, some keys => sameKeys made keys && keysHash made == hash | _, _ => false)
   for m in ← items j "missing" do same s!"missing: {← str m "why"}" (missingOf (getAt (← bin m "root") (← bin m "proof") (← pathFrom m)))
   for r in ← items j "refused" do same s!"refused: {← str r "why"}" (refusedOf (openWitness (← bin r "root") (← bin r "proof") wide))
 

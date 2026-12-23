@@ -1,6 +1,7 @@
 /**
  * The state tree in Lean (`formal/lean/ChronologLedger/StateTree.lean`) against Chronolog's own vectors: roots, proofs in
- * the same bytes, changes on the whole tree and through a witness, and what must be refused.
+ * the same bytes, changes on the whole tree and through a witness, private states, the keys of an edit and whether they
+ * cover it, and what must be refused.
  * `vectors/state-tree-v1.json` is Chronolog's `packages/state-tree/vectors/tree-v1.json`.
  */
 import { execFileSync } from 'node:child_process'
@@ -12,5 +13,5 @@ it('Lean agrees with every vector of the state tree', () => {
   const vectors = fileURLToPath(new URL('./vectors/state-tree-v1.json', import.meta.url))
   const { checked, wrong } = JSON.parse(execFileSync(oracle, ['tree-check', vectors], { encoding: 'utf8' })) as { checked: number; wrong: string[] }
   expect(wrong).toEqual([])
-  expect(checked).toBe(1907)
+  expect(checked).toBe(2768)
 }, 60_000)
