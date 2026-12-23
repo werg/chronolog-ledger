@@ -33,7 +33,7 @@ Everything of one person lies in their topic, `account/<id>` (Spec 14 §2). An o
 
 | Row | Its place in the topic | Row, greatest size | Who can change it |
 |---|---|---:|---|
-| The person | one | CBOR, 2,701 | the person's keys, by the acts of §4 |
+| The person | one | CBOR, 2,709 | the person's keys, by the acts of §4 |
 | A device | the id of its main key | record, 64 | the device by what it enters, the person by changing it |
 | A balance | the asset's id | 17 | anyone can pay in |
 
@@ -50,14 +50,14 @@ What else lies there (objects, permissions, the marks of `once`, what was used o
   threshold: u32,                                      0 if there are no helpers, else 1 to the sum of the weights
   waitMs:    0..34,560,000,000,                        at most 400 days, 7 days unless the person says otherwise
   asks:      { passkey, code, half },                  for each null, or { madeMs, waits: null | { step: Id, sinceMs } } (§4.3)
-  former:    [ { list: Id, untilMs } ],                0 to 2 lists that both proofs can still go back to (§4.5)
+  former:    [ { list: Id, untilMs, by: 1..3 } ],      0 to 2 lists that can still be gone back to, and what made the step after (§4.5)
   paid:      bool,                                     whether the next step is paid for already (§4.7)
   seat:      null | Id }                               the commitment to the person's secrets (§10)
 ```
 
 - **No row** means: this person has one device, the first key, with all rights and no limit, and no proofs. That holds for every id, so nobody has to register.
 - **At least one standing device, always.** So more than half of the devices is a key that every person has.
-- In the largest case the row has 2,701 bytes (calculated).
+- In the largest case the row has 2,709 bytes (calculated).
 
 ### 2.2 The devices
 
@@ -177,8 +177,9 @@ yes  = { person: Id, key: bytes[1952], signature: bytes[3309] }       sorted by 
 ### 4.3 Asking with one key
 
 1. `ask` puts the step's hash and the time of the entry into `asks`, under the key that stands behind it. The step has to be possible at this moment.
-2. **One waits for each of the three keys,** side by side. A second one under the same key is refused while the first waits (`person:waits_already`), or a thief could begin the wait anew for ever. If the owner's own key was used by a thief, the owner stops that, or asks with another key.
-3. **`madeMs` has to be later than that of the last ask under this key,** which stays in the row after a stop. Otherwise anybody could enter an old one again.
+2. **One waits for each of the three keys,** side by side. A second one under the same key is refused while the first waits (`person:waits_already`), or a thief could begin the wait anew for ever. A yes can't be taken back with the same key either: whoever has a copy of the passkey could then cancel the owner's ask.
+   - **An ask behind which stand a device and one of the three keys ends all others.** Those are the ones who could stop them anyway. In two acts, the thief's next ask would get in between.
+3. **`madeMs` has to be later than that of the last ask under this key, and not later than the entry's own date.** The last one stays in the row after a stop, and goes with the next step. Without the first, anybody could enter a stopped ask again. Without the second, a thief asks once with a date in a thousand years, and the owner can never ask with that key again.
 4. When `waitMs` is over, **anybody enters the `step`, without any yes.** So a recovery doesn't depend on the lost device. If the step is no longer possible, it is refused, and only one that goes through takes a place in the person's topic.
 5. `stop` needs one standing device and one of the three keys. For a person with one device that is the device alone.
 
@@ -204,16 +205,21 @@ A thief with the unlocked phone and the passkey makes a step at once. Two things
 
 **A step can't raise what may be spent in a day.** For each asset, the limits of all devices after it add up to no more than before. Only two ways lead higher: **both proofs, at once,** or the wait. *Without this* a thief with two keys empties the account in the first minute, and going back is of no use.
 
-- **No ask is ripe while a place in `former` is taken.** Otherwise the thief would set the wait to nothing by their step, and then raise the limits by asking.
+> **As long as a step can still be gone back over, no limit rises and no wait gets shorter, whoever asks for it.**
+
+Otherwise the thief's first step names a new passkey and a new code, both their own. With these "both proofs" the second step raises the limits at once, a minute later. (Found by a1d003 on 2026-12-23: in the search the owner lost 100 instead of 1.)
+
 - No limit counts as endless, also for the assets that a card with the 32 doesn't name.
 - What those who go have spent today passes to those who come, in the list's order. So a new device doesn't open a second day.
 - The old cards come with the entry, since the state holds only their hashes. One that isn't there counts as nothing. The person's devices keep them (§10).
 
-**Both proofs go back over it.** Of two steps after the same list the first in the ledger's order counts, and one by both proofs still goes over it as long as the first is younger than the wait of the list before.
+**Whoever has more keys than made it goes back over it,** as long as it is younger than the wait of the list before. Passkey and code together count for more than any other two. So two keys go over a step that one made after its wait, and both proofs go over one that a thief made with the phone and the passkey. Otherwise the first of two steps after the same list counts, in the ledger's order.
 
-- For that `former` keeps the hash of each list that a weaker step replaced, and the entry brings that list. `after` names the step that had made it. All steps since are void.
+- *Why not both proofs alone:* the owner has the laptop and the passkey, the thief the paper code. The owner misses the week, and the thief's step goes through. This way the owner gets it back in the second week.
+- For that `former` keeps the hash of each list that such a step replaced, and `by` what made the step. The entry brings that list, and its keys are the ones that count. `after` names the step that had made it. All steps since are void.
+- Going back may raise limits too, if no older place is taken.
 - **Payments made meanwhile stay.** Devices that were removed come back with fresh keys, since a mark is for good.
-- **There are two places. When both are taken, a further step by weaker keys is refused** until one runs out (`person:full`). If the oldest gave way, a thief could make three steps and push the owner's list out. (Searched: with two places and the oldest giving way the owner does worse in 26 of 384 cases; with refusing, one and two places are never worse than any number.) A step by both proofs takes no place, since nothing goes over it.
+- **There are two places. When both are taken, a further step by weaker keys is refused** until one runs out (`person:full`). If the oldest gave way, a thief could make three steps and push the owner's list out. (Searched: with two places and the oldest giving way the owner does worse in 26 of 384 cases; with refusing, one and two places are never worse than any number.) A step by both proofs takes no place. *The number is one parameter in Chronolog's rule,* the same for accounts and ledgers, and is set there.
 - *The price:* somebody without the code can make two steps in one wait and no more.
 
 ### 4.6 The running number, and renewing a device
@@ -250,7 +256,7 @@ A thief with the unlocked phone and the passkey makes a step at once. Two things
 | The thief has | They can | They cannot | What ends it |
 |---|---|---|---|
 | A card device | spend its limit each day | anything about the list | Any standing device removes it, at once |
-| One standing device of several | spend its limit each day; switch the others off; remove card devices | raise a limit, make or ask for a step, stop one alone | Any other device switches it off, at once. Two keys take it off the list |
+| One standing device of several | spend its limit each day; switch the others off; remove card devices | raise a limit, make or ask for a step alone, stop one alone | Any other device switches it off, at once. Two keys take it off the list |
 | The only device | the same; ask for a step, and stop one | hurry it | Passkey and code, at once. One of them, after the wait, if the thief doesn't stop it |
 | A device and the passkey, two keys if it is the only one | make a step at once, and throw the owner's devices out | spend more in a day than all devices could before | Passkey and code go back over it, within the wait |
 | The passkey or the code alone | ask, and wait | anything at once; stop anything | A device with any key stops it |
@@ -882,11 +888,11 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 | `person:nothing_to_do` | the act would change nothing | act |
 | `person:nobody_left` | no standing device would be left | act |
 | `person:nothing_waits` | a `stop`, or a `step` without enough yeses, and nothing waits for it | act |
-| `person:other_step` | `after` is neither the last step nor one that both proofs can go back to | act |
+| `person:other_step` | `after` is neither the last step nor one that these keys can go back to | act |
 | `person:waits_already` | an `ask` while another waits under the same key, or not later than the last one | act |
 | `person:full` | a step by weaker keys while both places in `former` are taken | act |
-| `person:raises_limits` | a step at once without both proofs that lets more be spent in a day, or a card beyond its device's own | act |
-| `person:too_soon` | a `step` by one key before its wait is over, or while a place in `former` is taken | act |
+| `person:raises_limits` | a step at once without both proofs, or any step while a place in `former` is taken, that lets more be spent in a day or shortens the wait; or a card beyond its device's own | act |
+| `person:too_soon` | a `step` by one key before its wait is over | act |
 | `person:off` | a device that is switched off pays, lays, grants or acts | pay for the sender, else two |
 | `once:ended` | the end in `once.id` is over, or more than 32 days ahead | pay |
 | `once:used` | there is a mark for `once.id` | two, in a plain payment free |
@@ -916,7 +922,7 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 
 1. **A stolen device that may only pay.** It pays up to its limit and no more: over midnight, with two assets, by refused transactions with a price, with a permission the person holds, through an own object, by signing in a transaction that somebody else enters, with somebody else's money coming back to the person in the same transaction. **It renews ten times in a day**, with the assets of its limits swapped, with one left out and named again later, with a higher limit, with the same daily key. It tries to give away an object with data, to use up the ids of coming bills, to add a device, give a permission, sign beside a contract, sign a statement. One change device removes it at once. With no change device left, the helpers do, and it cannot stop that.
 2. **A stolen standing device,** as one of three, one of two, and the only one; alone, with the passkey, with the code. It switches the others off, and is switched off by one of those. It adds a card beyond its own limit, a second one, and one it never enters: refused. It tries to raise a limit by a step, by a card, by going out and coming in anew, and by a standing order it leaves behind. After each: spent in a day is at most what all devices could before. It empties the account, and the owner still gets it off the list.
-   **Two keys against both proofs:** the thief makes one, two and three steps; the owner goes back on the last day of the wait, and a day too late.
+   **Two keys against both proofs:** the thief makes one, two and three steps; the owner goes back on the last day of the wait, and a day too late. **Their first step names proofs of their own,** and the next one tries to raise the limits or shorten the wait: refused. An ask dated a thousand years ahead: refused.
 3. **A stolen helper**, alone and up to the threshold, with the passkey and with the paper code: the paper and the helpers are one key. One helper tries to count twice, by a second device or by a second place: counted once. A replaced helper signs: counts for nothing.
 4. **What a removed device sends:** a payment, a statement, a yes, an ask, a renewal, a seat, as the sender and as another signer, and what it signed before. All refused. The same entry with its place before the removal stands. Its main key is added again: refused. It renews at the same moment as it is removed, in both orders: it is out. **What waits** is over after any step. An old `ask`, `stop`, `off` or `step` is entered again by a stranger, after a stop, after a step, and after the device was switched on again: refused, and free.
 5. **A replay**: on another ledger, in another domain, after a change of config, by another sender, for another person who has the same main key and the same daily key in a card, and the same entry twice.
@@ -947,7 +953,7 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 **In Lean:**
 
 1. A device without `act` and with limits costs at most its limits for each UTC day, fees included, whoever enters what it signs and however often it renews. No act it signs changes the list of keys, except that it may renew itself (`person_acts` and `person_stays` of today, carried over and added to).
-2. A standing device comes or goes only by two keys, or by one whose wait is over. **What all devices together can spend in a day never rises but by both proofs or the wait,** whatever steps, cards and renewals come in between. Whoever switches a device off, no order of switching lets it pay again before the next step.
+2. A standing device comes or goes only by two keys, or by one whose wait is over. **What all devices together can spend in a day never rises but by both proofs or the wait, and never while a step can still be gone back over,** whatever steps, cards and renewals come in between. Whoever switches a device off, no order of switching lets it pay again before the next step.
 3. Once a person has a row there always is one, and the first key does nothing beyond its card. A main key that was removed never counts again for this person. Adopting keeps both.
 4. Money leaves an account only by a device of its owner, a permission, a contract that owns it, or a fee its owner signed. Conservation holds with fees. What a frozen holder has of the asset, in their account and in all live objects they hold, never becomes less, a fee included. An asset whose id says that it cannot be frozen is never frozen for anybody.
 5. An entry is charged at most once, only its sender or a payer who signed the body pays, and exactly what its bytes cost under the rules it names.
@@ -955,7 +961,7 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 7. An entry counts at most once, and for no other person than the one in its card. No two entries of one device that count have the same running number, and so none use the same daily number of a card.
 8. While a mark stays, no request happens twice under any of its ids, and only somebody who signed, or a contract that ran, has the mark. No try is accepted once a mark for it may be gone.
 9. Whoever counts as a signer has signed exactly this body, in one of the two ways of §6.3.
-10. Every person's row always has a standing device. A list that both proofs can go back to stays so until its time is over, whatever others enter.
+10. Every person's row always has a standing device. A list that can be gone back to stays so until its time is over, whatever others enter.
 11. `renew` never gives more for the day than was left.
 12. What the finding `Refused` finds, `pay` refuses. For an entry that touches only the sender's own balances and own objects, nothing that others do makes `pay` refuse it, but for time, a change of rules, a freeze, and whoever has a permission or a device of the sender's. A later entry of the same device can.
 13. The size rule of Spec 07 §7.2 with the rows of §2.
@@ -1042,6 +1048,6 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 - Chronolog's account group has to follow the account's list of devices, and the devices have to carry each removal into every ledger (§10). That is a piece of work of its own, on the client's side.
 - **Two of three keys on one phone** is the weak point that no rule closes: the only device, unlocked, with its passkey. The limit bounds the loss, and the code gets the rest back within the wait.
 - *Being searched or still to be:* three and more places in `former`, and the sum of the limits against the thief of §4.5.
-- **The bytes of a step (§9.1)** wait for the paths of the new tree. Until they are there, nobody should rely on the largest cases fitting into 524,288 bytes: the person's row alone grew from 1,367 to 2,701 bytes.
+- **The bytes of a step (§9.1)** wait for the paths of the new tree. Until they are there, nobody should rely on the largest cases fitting into 524,288 bytes: the person's row alone grew from 1,367 to 2,709 bytes.
 - **Starting values**, to be set anew once something is measured: 16 refused free acts a key and day (§8.4), 3,000 units for a mark that is for good and the other units of §9.2, renewing 768 numbers after the start (§4.6), 7 days for the wait.
 - What a plain payment costs to prove with its device, limit, fee and `once` has to be measured with the prototypes (`PROOFS_BY_DESIGN.md` §8).
