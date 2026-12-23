@@ -1,86 +1,102 @@
 ---- MODULE ClaimWaits ----
 \* A claim on another log's money waits in the log that pays (docs/specs/06-COMPOSITION-AND-MINIMAL-CORE.md).
 \*
-\* The claim shows an entry in a batch of the other log, under one of its steps. That log's orderer can be
-\* replaced once, by step 1, and either orderer's key can be stolen. A thief shows a branch that its
-\* own log's people don't have. The paying log counts by its own dates, and takes two objections: the step, and
-\* two different batches of one height under the same step. Somebody who follows both logs brings them within Watch.
-\* The entry can be in the other log's chain under step 0 and missing under step 1: it was given up.
+\* The claim shows an entry in a batch of the other log. The paying log counts by its own dates since when it holds
+\* that batch, and treats it as a device treats a batch it holds:
+\*  - A later step that changes who orders the other log begins the wait anew, but only if it is shown within Limit.
+\*    A step that keeps the orderer changes nothing.
+\*  - A chain under the last step the paying log took, with another batch in that place, ends the claim. It can
+\*    be made anew once the other log has the entry in its chain again.
+\* The owner of the other log may be hostile and make steps without end, and its orderers may sign anything. Time is
+\* counted from the claim. Somebody who follows both logs shows a step, and then the chain under it, within Watch each.
 EXTENDS Integers
 
-CONSTANTS MaxNow, Wait, Watch,
-  Fault  \* "none", or the rule that is left out
+CONSTANTS Wait, Watch,
+  Limit,  \* the waiting time of the other log, as its list had it when the vault was opened
+  Fault   \* "none", or the rule that is left out
 
 VARIABLES
-  now,
-  in0, in1,  \* whether the entry is in the other log's own chain, under each step
-  stolen,    \* the steps whose orderer's key is stolen
-  stepAt,    \* when the other log changed its orderer (-1: not yet)
-  told,      \* the last step the paying log was shown
-  state,     \* "none", "waits", "held" or "paid"
-  under,     \* the step the claim shows its entry under
-  since,     \* from when it waits
-  shownAt,   \* when it was shown under that step
-  waits,     \* how often its wait began
-  wrong      \* it was paid, and somebody had the time to object
+  age,     \* how long the paying log has held the batch
+  wait,    \* how long the claim has waited since its wait last began
+  state,   \* "waits", "paid" or "ended"
+  real,    \* whether the batch is in the chain that the other log's people hold
+  fresh,   \* how long there has been a change of orderer that the paying log wasn't shown (-1: there is none)
+  gone,    \* how long somebody has had a chain to show that the batch isn't in (-1: nobody has one)
+  bystep,  \* that chain could be shown only once the paying log had taken a step
+  taken,   \* the paying log took a change of orderer
+  left,    \* the batch was once not in the other log's chain, or an orderer signed a second one
+  wrong    \* it was paid, though somebody could show in time that the batch isn't in the chain
 
-vars == <<now, in0, in1, stolen, stepAt, told, state, under, since, shownAt, waits, wrong>>
+vars == <<age, wait, state, real, fresh, gone, bystep, taken, left, wrong>>
+Oldest == Limit + Wait + Watch + 1
+Up(x, m) == IF x < 0 \/ x >= m THEN x ELSE x + 1
 
+\* A thief can show a batch that the other log's people don't have. They have another one in its place
 Init ==
-  /\ now = 0 /\ in0 \in BOOLEAN /\ in1 \in BOOLEAN /\ stolen \in SUBSET {0, 1}
-  /\ stepAt = -1 /\ told = 0 /\ state = "none" /\ under = 0 /\ since = 0 /\ shownAt = 0 /\ waits = 0 /\ wrong = FALSE
+  /\ age = 0 /\ wait = 0 /\ state = "waits" /\ real \in BOOLEAN /\ fresh = -1
+  /\ gone = (IF real THEN -1 ELSE 0) /\ bystep = FALSE /\ taken = FALSE /\ left = ~real /\ wrong = FALSE
 
-In(t) == IF t = 0 THEN in0 ELSE in1
-Real == IF stepAt >= 0 THEN 1 ELSE 0
-Later(a, b) == IF a > b THEN a ELSE b
+InTime == age <= Limit \/ Fault = "nolimit"
 
-\* What somebody who follows both logs has to object to, and since when
-FalseBranch == ~In(under)
-OldStep == told < Real /\ ~in1
+\* Time stands still for whoever still has to show something, and for a payout that is due
 Tick ==
-  /\ now < MaxNow
-  /\ (state = "waits" /\ FalseBranch /\ Fault # "onebatch") => now < shownAt + Watch
-  /\ (state = "waits" /\ OldStep /\ Fault # "nostep") => now < Later(shownAt, stepAt) + Watch
-  /\ now' = now + 1
-  /\ UNCHANGED <<in0, in1, stolen, stepAt, told, state, under, since, shownAt, waits, wrong>>
+  /\ state = "waits" /\ wait < Wait
+  /\ fresh >= Watch => ~InTime
+  /\ gone >= Watch => Fault \in {"noend", "lateend"}
+  /\ age' = Up(age, Oldest) /\ wait' = Up(wait, Wait)
+  /\ fresh' = Up(fresh, Watch) /\ gone' = Up(gone, Wait)
+  /\ UNCHANGED <<state, real, bystep, taken, left, wrong>>
 
-Step ==
-  /\ stepAt = -1 /\ stepAt' = now
-  /\ UNCHANGED <<now, in0, in1, stolen, told, state, under, since, shownAt, waits, wrong>>
+\* The owner names another orderer, whose chain has the batch or not. A chain under that step is of use only once the
+\* paying log has taken it
+Change ==
+  /\ state = "waits" /\ real' \in BOOLEAN
+  /\ fresh' = (IF fresh = -1 THEN 0 ELSE fresh) /\ left' = (left \/ ~real')
+  /\ UNCHANGED <<age, wait, state, gone, bystep, taken, wrong>>
 
-\* Under a step the paying log has not gone past. Showing it under a later step brings the step along
-Show(t) ==
-  /\ t <= Real /\ t >= told
-  /\ In(t) \/ t \in stolen
-  /\ state = "none" \/ (state \in {"waits", "held"} /\ (t > under \/ (Fault = "within" /\ t = under)))
-  /\ told' = t /\ under' = t /\ shownAt' = now /\ state' = "waits"
-  /\ since' = IF Fault = "goeson" /\ waits > 0 THEN since ELSE now
-  /\ waits' = waits + 1
-  /\ UNCHANGED <<now, in0, in1, stolen, stepAt, wrong>>
+\* The owner changes something else about who decides
+Keep ==
+  /\ state = "waits"
+  /\ wait' = (IF Fault = "every" THEN 0 ELSE wait)
+  /\ UNCHANGED <<age, state, real, fresh, gone, bystep, taken, left, wrong>>
 
-ObjectStep ==
-  /\ told < Real /\ told' = Real
-  /\ state' = IF state = "waits" THEN "held" ELSE state
-  /\ UNCHANGED <<now, in0, in1, stolen, stepAt, under, since, shownAt, waits, wrong>>
+\* The batch falls away without another orderer, which can be shown at once: the orderer signs a second one in its
+\* place, or goes on from before it under a step that keeps the orderer, or a stronger step takes the place of the
+\* one the batch was made under
+Lie ==
+  /\ state = "waits" /\ gone = -1
+  /\ gone' = 0 /\ bystep' = FALSE /\ left' = TRUE
+  /\ UNCHANGED <<age, wait, state, real, fresh, taken, wrong>>
 
-\* A thief can also make a second batch to hold up a true claim
-ObjectTwo ==
-  /\ state = "waits" /\ (~In(under) \/ under \in stolen)
-  /\ state' = "held"
-  /\ UNCHANGED <<now, in0, in1, stolen, stepAt, told, under, since, shownAt, waits, wrong>>
+ShowStep ==
+  /\ state = "waits" /\ fresh >= 0 /\ InTime
+  /\ fresh' = -1 /\ taken' = TRUE /\ wait' = (IF Fault = "goeson" THEN wait ELSE 0)
+  /\ gone' = (IF real THEN -1 ELSE 0) /\ bystep' = ~real
+  /\ UNCHANGED <<age, state, real, left, wrong>>
+
+ShowChain ==
+  /\ state = "waits" /\ gone >= 0 /\ Fault # "noend" /\ (Fault = "lateend" => age <= Limit)
+  /\ state' = "ended"
+  /\ UNCHANGED <<age, wait, real, fresh, gone, bystep, taken, left, wrong>>
 
 Pay ==
-  /\ state = "waits" /\ now - since >= Wait
+  /\ state = "waits" /\ wait >= Wait
   /\ state' = "paid"
-  /\ wrong' = (~In(under) \/ (under < Real /\ ~in1 /\ now - stepAt > Watch))
-  /\ UNCHANGED <<now, in0, in1, stolen, stepAt, told, under, since, shownAt, waits>>
+  /\ wrong' = (gone >= Wait \/ (gone >= 0 /\ bystep))
+  /\ UNCHANGED <<age, wait, real, fresh, gone, bystep, taken, left>>
 
-Next == Tick \/ Step \/ (\E t \in {0, 1} : Show(t)) \/ ObjectStep \/ ObjectTwo \/ Pay
+Next == Tick \/ Change \/ Keep \/ Lie \/ ShowStep \/ ShowChain \/ Pay
+\* Nobody has to hurry but the clock, the payout and those who follow both logs. The owner may act without end
+Spec == Init /\ [][Next]_vars /\ WF_vars(Tick) /\ WF_vars(Pay) /\ WF_vars(ShowStep) /\ WF_vars(ShowChain)
 
-\* Nothing is paid that somebody had the time to object to
+\* Nothing is paid that somebody could have shown to be missing for a whole wait, or that a step the paying log took
+\* has left out. What happens just before the payout can come too late
 OnlyTrue == ~wrong
-\* The wait begins once for each step and never within one, so nobody puts a payout off with objections alone
-OncePerStep == waits <= told + 1
-\* A true claim whose steps' keys are safe is held up by nothing but a step
-OnlyAStepHolds == (state = "held" /\ in0 /\ in1 /\ stolen = {}) => told > under
+\* However many steps the owner makes, the claim ends, and by a time known when it is made
+Ends == <>(state # "waits")
+EndsInTime == state = "waits" => age <= Limit + Wait
+\* Only a change of orderer costs a claimant time
+KeepingCostsNothing == ~taken => wait = (IF age < Wait THEN age ELSE Wait)
+\* A claim whose batch stays in the other log's chain is never refused, whatever steps the owner makes
+OnlyTheOtherLogRefuses == state = "ended" => left
 ====
