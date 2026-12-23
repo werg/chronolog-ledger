@@ -252,14 +252,14 @@ Someone must do this at least once every `askMs`, and come back after `answerMs`
 
 **What the vault rests on, plainly.** Whenever a post claims something false, one person must ask, within `askMs` after its time began, about a step of it that nobody can show, and somebody must strike the post with that question before `finalMs` is over. A post's time begins when it is made, and once more when all its steps are shown. If that fails once, for one false post, everything in the vault can be taken, just as from a signed vault. No proof and no bond replaces that person. A group that cannot name who it is has a signed vault with a delay.
 
-In Lean this assumption is `Watched`, and it is about time alone: when a post is used up whose time has run for `finalMs`, and some step of its claim cannot be shown, then someone used up a question about such a step *before those `finalMs` were over*, and not by taking it back. It says nothing of what a vault does. That no vault goes by a post earlier is proved, not assumed (`stood_in_time`).
+In Lean this assumption is `Watched`, and it is about time alone: when a post is used up whose time has run for `finalMs`, and for some step of its claim nobody has evidence, then someone used up a question about such a step *before those `finalMs` were over*, and not by taking it back. It says nothing of what a vault does. That no vault goes by a post earlier is proved, not assumed (`stood_in_time`).
 
 What is not in Lean is the way from there to a habit: that whoever looks at least once every `askMs`, asks at once and strikes after `answerMs`, keeps that promise. It follows from `askMs + 2·answerMs ≤ finalMs` and from the guards letting such a question and such a strike through, which is tested.
 
 **Also assumed**
 
 1. *Home works:* its replicas run the program as written, and its order becomes final. **Whoever decides home's finality can keep a question or a strike out,** and is trusted for that. A move that arrives late with an earlier time still counts as long as home's cut is open, so `askMs` and `answerMs` must be far longer than home's slack (ten minutes) and than people are offline.
-2. SHA-256 has no collisions, and ML-DSA-65 signatures are not forged.
+2. Nobody finds a collision of SHA-256, and ML-DSA-65 signatures are not forged.
 3. The depositors checked the genesis and the rules.
 
 **Not assumed:** anything of the away committee; that posters or other askers are honest; that home's committee signs only true states about deposits.
@@ -272,7 +272,7 @@ About the very programs the kit ships (`Checked.lean`; `conformance/golden-vecto
 
 | Theorem | Says |
 |---|---|
-| `claim_true`, `false_claim` (`Disputes.lean`) | If every step of a claim can be shown, the rules lead where it says. If they do not, there is a step nobody can show |
+| `claim_true`, `false_claim` (`Disputes.lean`) | If somebody has evidence for every step of a claim, the rules lead where it says. If they do not, there is a step nobody has evidence for |
 | `refused_by_rules` | What `Refused` finds, the rules refuse, or the transaction is too large, or takes from home what home cannot look up |
 | `found_itself` | A finding a predicate sees was found by this ledger, on evidence, and signed by nobody |
 | `so_was_held` | An object of its own that a ledger lets pass, one of its states held |
@@ -283,7 +283,9 @@ About the very programs the kit ships (`Checked.lean`; `conformance/golden-vecto
 | `pays_by_the_rules` | Every payout is of a row in such a state |
 | `omitted_refused` | A question about a request that was answered in time was answered by a state that refuses it |
 
-**They assume** `Watched`; that this ledger runs its rules and looks for findings itself, and the programs under the kit's references are the kit's (`Fair`); that the steps tree's hash has no collisions (`Judge.Apart`); that home starts with no posts, no tips and nothing used up (`Begins`); and that fresh ids do not collide.
+**They assume** `Watched`; that this ledger runs its rules and looks for findings itself, and the programs under the kit's references are the kit's (`Fair`); that the hash has no collision among what is hashed in checking the evidence somebody has (`Judge.Apart`); that home starts with no posts, no tips and nothing used up (`Begins`); and that fresh ids do not collide.
+
+**What somebody has.** Every hash has collisions, since it makes 32 bytes of inputs of any length. So a theorem that assumed there are none would say nothing about any ledger. What is meant is that nobody finds one. In Lean a judge comes with a set of evidence, `known`, and both "can be shown" and the assumption about the hash speak of that set alone. The theorems hold for every such set, so it may be all the evidence anybody ever came up with, after seeing the claims and everything before.
 
 **Not proved:**
 

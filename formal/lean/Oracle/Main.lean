@@ -1,4 +1,5 @@
 import ChronologLedger
+import Oracle.Tree
 
 /-!
 # The conformance oracle
@@ -174,7 +175,7 @@ def readGenesis (raw : ByteArray) : Result Genesis := do
 /-- The root of the state a genesis starts from, or why it is refused. -/
 def startLedger (raw : ByteArray) : Result String := do
   match genesisState (← readGenesis raw) with
-  | .ok s => return json [("code", quote "accepted"), ("root", hx (← tablesRoot s))]
+  | .ok s => return json [("code", quote "accepted"), ("root", hx (← s.root Prolly.commitment))]
   | .error e => return json [("code", quote e)]
 
 /-! ## Running them -/
@@ -199,7 +200,7 @@ def runStep (s : LedgerState) (x : Step) : Result (LedgerState × String) := do
   let row (s : LedgerState) (code : String) (stage fuel : Nat) (effects : List EffectIntent) : Result (LedgerState × String) := do
     let written ← effects.mapM fun e => do
       return json [("id", hx (slotId e.slot)), ("slot", quote e.slot), ("topic", quote e.topic), ("payload", hx (← encodeLedgerCbor e.payload))]
-    pure (s, json [("code", quote code), ("stage", toString stage), ("fuel", toString fuel), ("root", hx (← tablesRoot s)),
+    pure (s, json [("code", quote code), ("stage", toString stage), ("fuel", toString fuel), ("root", hx (← s.root Prolly.commitment)),
       ("effects", array written)])
   match decodeStep x with
   | .error _ => row s Read.invalid 0 0 []
@@ -328,7 +329,7 @@ def exportCheck (r : Request) : Result JsonFields := do
     ref := ⟨stateKey, 0⟩, domainId := s.domainId, ownership := .immutable, resources := [],
     datum := ← encodeLedgerCbor (fields [("exportId", .bytes exported)]),
     originLogId := s.logId, originDomainId := s.domainId, createdTxId := id }
-  let base ← tableEntries s
+  let base ← Prolly.tableEntries (← s.tables)
   let evidence := fun (name : String) (replay : Bool) => do
     let r := match name with
       | "domain" => { record with domainId := "other" }
@@ -357,7 +358,7 @@ def exportCheck (r : Request) : Result JsonFields := do
     pure (status (verifyCertifiedExport policy x))
   let openings ← ["honest", "domain", "object", "no-export-id", "absent"].mapM fun name =>
     return (name, quote (← attempt name true))
-  return [("code", quote (← attempt "honest" false)), ("actualRoot", hx (← tablesRoot s)), ("txId", hx id), ("openings", json openings)]
+  return [("code", quote (← attempt "honest" false)), ("actualRoot", hx (← s.root Prolly.commitment)), ("txId", hx id), ("openings", json openings)]
 
 def qcFields (weights bitmap : List Nat) : JsonFields :=
   let ok := weightedQuorum weights bitmap
@@ -414,6 +415,7 @@ def lineCommand (name : String) (raw : ByteArray) : Result (List String) := do
   | "statement" => return [json (← describeStatement raw)]
   | "effects-check" => effectsCheck (← readRequest raw)
   | "proof-check" => return [toString (← proofVerdict raw)]
+  | "tree-root" | "tree-get" | "tree-edit" => return [← StateTrees.request name raw]
   | "export-check" => return [json (← exportCheck (← readRequest raw))]
   | _ => throw "invalid_command"
 
@@ -428,8 +430,10 @@ def finish : Result (List String) → IO UInt32
     return 1
 
 def main (args : List String) : IO UInt32 := do
+  if let ["tree-check", file] := args then return ← finish (.ok [Oracle.StateTrees.check (← IO.FS.readFile file)])
+  if let ["tree-cases", file] := args then return ← finish (.ok [Oracle.StateTrees.cases (← IO.FS.readFile file)])
   let [name] := args | finish (Oracle.command args)
-  unless ["run", "genesis", "tx", "statement", "effects-check", "proof-check", "export-check"].contains name do return ← finish (Oracle.command args)
+  unless ["run", "genesis", "tx", "statement", "effects-check", "proof-check", "export-check", "tree-root", "tree-get", "tree-edit"].contains name do return ← finish (Oracle.command args)
   let input ← (← IO.getStdin).readToEnd
   for line in (input.splitOn "\n").filter (· ≠ "") do
     let code ← finish (do Oracle.lineCommand name (← Oracle.fromHex line))

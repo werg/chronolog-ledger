@@ -291,7 +291,7 @@ theorem vault_pays (here : Installed ref s) (genuine : Genuine ref a) (h : trans
     {o : VersionedObject} (owns : owningObject a.authorized.loaded w.principalId = some o) (guard : o.ownership.program = some ref) :
     ∃ v, Terms o v ∧ w.resourceId = v.asset ∧ tx.body.resourceDeltas = [] ∧ tx.body.withdrawals = [w] ∧
       Backed (seen c s tx a) (.withdrawal i) ref o.ref.objectId v w.amount.val ∧
-      ∀ u ∈ a.authorized.imports, Attested c.verify u.carried := by
+      ∀ u ∈ a.authorized.imports, Attested c.verify c.commits u.carried := by
   have judged : Judged c s tx a (.withdrawal i) ref := required_judged h (by
     simp only [requiredPredicates, otherPredicates, List.mem_append, List.mem_filterMap]
     exact .inr (.inr (.inr (.inl ⟨(w, i), List.mk_mem_zipIdx_iff_getElem?.mpr hw, by simp [owns, guard]⟩))))
@@ -450,7 +450,7 @@ theorem becomes_next (h : transition c s tx = .accepted a) {i : Nat} {o : Versio
 theorem vault_changes (here : Installed ref s) (genuine : Genuine ref a) (h : transition c s tx = .accepted a) {i : Nat} {o : VersionedObject} {v : Vault}
     (ho : a.authorized.loaded.inputs[i]? = some o) (is : IsVault ref o v) :
     ∃ o' w, o' ∈ a.next.objects ∧ o'.ref = ⟨o.ref.objectId, o.ref.version + 1⟩ ∧ IsVault ref o' w ∧
-      VaultMoves (seen c s tx a) (.input i) ref o.ref.objectId v w ∧ ∀ u ∈ a.authorized.imports, Attested c.verify u.carried := by
+      VaultMoves (seen c s tx a) (.input i) ref o.ref.objectId v w ∧ ∀ u ∈ a.authorized.imports, Attested c.verify c.commits u.carried := by
   obtain ⟨guard, y, dec, isV⟩ := is
   obtain ⟨d, dec', consumed⟩ := consumed_by here genuine h ho guard
   rw [dec] at dec'
@@ -981,13 +981,16 @@ theorem claim_paid_once {ref : Digest32} {s t : LedgerState} {txs : List Step} (
   rw [show u.carried.attestation.executedThroughMs = u'.carried.attestation.executedThroughMs from through]
 
 /-- What ties the principal of `vault`'s accounts to the vault, in one step. The principal is the hash of
-    the vault's id: no other object read or consumed has it, and nobody signs with a key that hashes to
-    it. And if an object with that id is made here, it is made as a vault. -/
+    the vault's id: no other object read or consumed has it, and the key this step's context has for it, if
+    any, does not hash to it. And if an object with that id is made here, it is made as a vault. -/
 structure Apart (ref vault : Digest32) (x : Step) : Prop where
   named : ∀ o ∈ x.did.authorized.loaded.inputs ++ x.did.authorized.loaded.refs, objectPrincipal o.ref.objectId = objectPrincipal vault →
     o.ref.objectId = vault
-  unkeyed : ∀ message sig, ¬ Signed x.context message (objectPrincipal vault) sig
+  unkeyed : ∀ key, x.context.keys.lookup (objectPrincipal vault) = some key → principalId key ≠ objectPrincipal vault
   made : ∀ o ∈ x.did.authorized.loaded.outputs, o.ref.objectId = vault → o.ref.version = 0 → ∃ v, IsVault ref o v
+
+theorem Apart.unsigned {ref vault : Digest32} {x : Step} (apart : Apart ref vault x) {message : Digest32} {sig : ByteArray} : ¬ Signed x.context message (objectPrincipal vault) sig := fun ⟨key, at_, same, _⟩ =>
+  apart.unkeyed key at_ same
 
 /-- Whatever has the id is a vault, and there is no allowance over its accounts. -/
 structure Unlent (ref vault : Digest32) (s : LedgerState) : Prop where
@@ -1055,7 +1058,7 @@ theorem unlent_next (here : Installed ref s) (genuine : Genuine ref a) (good : G
     | fresh =>
       rcases delegation_narrows rooted h (List.mem_of_getElem? hq) is same with ⟨root, _⟩ | ⟨_, parent, _, d⟩
       · rcases grants_by_leave rooted h hq is same root grantor with ⟨sig, _, signed⟩ | judges
-        · exact apart.unkeyed _ _ signed
+        · exact apart.unsigned signed
         · exact (vault_grants_nothing here genuine j).1 (judges_vault h unlent apart judges)
       · exact unlent.none parent.object (loaded_live h (List.mem_append.mpr d.among)) _ d.carries (d.narrower.grantor ▸ grantor)
 
@@ -1082,7 +1085,7 @@ theorem only_backed {s t : LedgerState} {txs : List Step} (run : Run s txs t) {r
     ∃ before, transition x.context before x.tx = .accepted x.did ∧ ∃ o ∈ before.objects, ∃ v, IsVault ref o v ∧ o.ref.objectId = vault ∧
       w.resourceId = v.asset ∧ x.tx.body.withdrawals = [w] ∧ x.tx.body.resourceDeltas = [] ∧
       Backed (seen x.context before x.tx x.did) (.withdrawal i) ref vault v w.amount.val ∧
-      ∀ u ∈ x.did.authorized.imports, Attested x.context.verify u.carried := by
+      ∀ u ∈ x.did.authorized.imports, Attested x.context.verify x.context.commits u.carried := by
   induction run with
   | nil => cases hx
   | @step c s _ tx a rest accepted hash _ ih =>
@@ -1092,7 +1095,7 @@ theorem only_backed {s t : LedgerState} {txs : List Step} (run : Run s txs t) {r
       obtain ⟨live, _, ways⟩ := withdrawals_authorize accepted
       rcases ways i w hw with signs | accepts | ⟨_, _, _, h, _, _, found, spec, _⟩
       · obtain ⟨_, _, signed⟩ := signers_signed accepted _ signs
-        exact (apart.unkeyed _ _ (from_ ▸ signed)).elim
+        exact (apart.unsigned (from_ ▸ signed)).elim
       · obtain ⟨x, mem, own, ref', guard, _⟩ := accepts
         obtain ⟨o, owns⟩ := Option.isSome_iff_exists.mp (List.find?_isSome.mpr ⟨x, mem, by simp [guard, own]⟩ :
           (owningObject a.authorized.loaded w.principalId).isSome = true)

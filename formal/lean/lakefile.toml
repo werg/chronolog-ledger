@@ -1,9 +1,18 @@
 name = "chronolog-ledger"
 version = "0.1.0"
-defaultTargets = ["ChronologLedger", "crl-oracle"]
+defaultTargets = ["ChronologLedger", "Checks", "crl-oracle"]
 
 [[lean_lib]]
 name = "ChronologLedger"
+# The examples in Checks run the library, hashes included
+precompileModules = true
+
+[[lean_lib]]
+name = "Checks"
+
+[[lean_lib]]
+name = "Oracle"
+roots = ["Oracle.Tree"]
 
 [[lean_exe]]
 name = "crl-oracle"

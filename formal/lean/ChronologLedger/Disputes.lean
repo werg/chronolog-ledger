@@ -8,10 +8,10 @@ What a ledger finds itself about another: that a step follows that ledger's rule
 it refuses a transaction. The rules are run by the same `transition` this ledger runs its own by.
 
 What a finding is worth: `step_ran`, `refused_by_rules`. A claim every step of which can be shown is
-true (`claim_true`), so of a false claim some step cannot be, and one honest member can ask for it.
+true (`claim_true`), so for some step of a false claim nobody has evidence, and one honest member can ask for it.
 
 `Judge` holds what is not modelled here: how evidence is read, the hashes things are known by, the
-signature check, the size bound. A witness is the whole state it opens, or nothing: bytes that lack a
+signature check, the size bound, and which evidence anybody ever comes up with (`known`). A witness is the whole state it opens, or nothing: bytes that lack a
 node the run reads open nothing.
 -/
 
@@ -87,10 +87,12 @@ inductive Evidence where
 
 structure Judge where
   verify : VerifySignature
+  /-- How the ledgers whose steps are checked commit to their states. -/
+  commits : Commitment := Prolly.commitment
   evidence : ByteArray → Option Evidence
   /-- The state with this root that a witness opens as far as a run reads it. -/
   opened : ByteArray → Digest32 → Option LedgerState
-  opened_root : ∀ {w r s}, opened w r = some s → tablesRoot s = .ok r
+  opened_root : ∀ {w r s}, opened w r = some s → s.root commits = .ok r
   /-- Whether a transaction, with all it reads of a state, is within the size bound. -/
   fits : LedgerState → Transaction → Bool
   /-- What the other findings ask. -/
@@ -101,11 +103,11 @@ structure Judge where
   leaf : Leaf → Digest32
   node : Digest32 → Digest32 → Digest32
   effectId : Rules → StepInput → String → Digest32
-
-/-- What the hashes are trusted for: two steps never have one name, nor two pairs of nodes. -/
-structure Judge.Apart (j : Judge) : Prop where
-  leaf : ∀ {a b}, j.leaf a = j.leaf b → a = b
-  node : ∀ {a b c d}, j.node a b = j.node c d → a = c ∧ b = d
+  /-- The evidence for the step at a place that anybody comes up with. Every hash has collisions, but that says nothing as
+      long as nobody has one: so what can be shown, and what the hash is trusted for, is asked of this evidence alone.
+      The theorems hold for every such set. So it may be all that was ever handed in or could have been, by people who
+      had seen the claims and everything before. -/
+  known : Nat → StepEvidence → Prop
 
 /-! ## Running another ledger's rules -/
 
@@ -119,6 +121,7 @@ def Rules.context (r : Rules) (j : Judge) (t : Transaction) (atMs : Nat) (factId
   openPrograms := r.openPrograms
   remainingFuel := r.maxFuel
   verify := j.verify
+  commits := j.commits
   effectId := effectId
   statements := t.statements
   sources := r.sources
@@ -160,6 +163,24 @@ def Judge.climb (j : Judge) : Nat → List Digest32 → Digest32 → Digest32
 def Judge.isStep (j : Judge) (root : Digest32) (count index : Nat) (leaf : Leaf) (path : List Digest32) : Bool :=
   index < count ∧ path.length ≤ 63 ∧ count ≤ 2 ^ path.length ∧ (0 < path.length → 2 ^ (path.length - 1) < count) ∧ j.climb index path (j.leaf leaf) = root
 
+/-- The pairs `climb` names on its way. -/
+def Judge.along (j : Judge) : Nat → List Digest32 → Digest32 → List (Digest32 × Digest32)
+  | _, [], _ => []
+  | i, s :: path, x => (if i % 2 = 1 then (s, x) else (x, s)) :: j.along (i / 2) path (if i % 2 = 1 then j.node s x else j.node x s)
+
+def StepEvidence.leaf (e : StepEvidence) (j : Judge) : Leaf := ⟨j.nameInput e.input, e.after, e.clockMs⟩
+/-- What is hashed in checking the evidence for step `i`: leaves and pairs of nodes. -/
+def StepEvidence.leaves (e : StepEvidence) (j : Judge) : List Leaf := e.leaf j :: (e.before.map Prod.fst).toList
+def StepEvidence.nodes (e : StepEvidence) (j : Judge) (i : Nat) : List (Digest32 × Digest32) := j.along i e.path (j.leaf (e.leaf j)) ++ match e.before with
+  | some (l, path) => j.along (i - 1) path (j.leaf l)
+  | none => []
+
+/-- The hash that names steps and nodes has no collision among what is hashed in checking the evidence somebody has:
+    `NoCollision`, as for a state's tree, but that how steps are hashed is not modelled here. -/
+structure Judge.Apart (j : Judge) : Prop where
+  leaf : ∀ {i i' e e'}, j.known i e → j.known i' e' → ∀ a ∈ e.leaves j, ∀ b ∈ e'.leaves j, j.leaf a = j.leaf b → a = b
+  node : ∀ {i i' e e'}, j.known i e → j.known i' e' → ∀ a ∈ e.nodes j i, ∀ b ∈ e'.nodes j i', j.node a.1 a.2 = j.node b.1 b.2 → a = b
+
 /-! ## What holds -/
 
 def slackMs : Nat := 3600000
@@ -173,7 +194,7 @@ def Judge.stepHolds (j : Judge) (c : Claim) (index : Nat) (e : StepEvidence) (he
   let start : Digest32 × Nat := match e.before with
     | some (l, _) => (l.after, l.clockMs)
     | none => (c.start, c.startMs)
-  j.isStep c.steps c.count index ⟨j.nameInput e.input, e.after, e.clockMs⟩ e.path &&
+  j.isStep c.steps c.count index (e.leaf j) e.path &&
   (match index, e.before with
     | 0, none => true
     | i+1, some (l, path) => j.isStep c.steps c.count i l path
@@ -185,7 +206,7 @@ def Judge.stepHolds (j : Judge) (c : Claim) (index : Nat) (e : StepEvidence) (he
   | none => false
   | some s => match runByRules j e.rules s e.input.transaction (e.rules.context j e.input.transaction e.input.atMs e.input.factId (j.effectId e.rules e.input) (isSo here)) with
     | .rejected .. => false
-    | .accepted a => match tablesRoot a.next with
+    | .accepted a => match a.next.root j.commits with
       | .ok root => root = e.after
       | .error _ => false
 
@@ -231,8 +252,8 @@ def Judge.holds (j : Judge) (here : LedgerState) (finding evidence : ByteArray) 
     have been told of other ledgers. This is the ledger's own run: nothing in it asks a home. -/
 def Ran (j : Judge) (So : LedgerImport → Prop) (rules : Digest32) (x y : Digest32 × Nat) : Prop :=
   ∃ (r : Rules) (i : StepInput) (s : LedgerState) (a : Accepted), j.nameRules r = rules ∧ s.logId = r.logId ∧ s.domainId = r.domainId ∧
-    tablesRoot s = .ok x.1 ∧ transition (r.context j i.transaction i.atMs i.factId (j.effectId r i) fun _ => true) s i.transaction.intent = .accepted a ∧
-    tablesRoot a.next = .ok y.1 ∧ x.2 ≤ i.atMs + slackMs ∧ y.2 = latest x.2 i.atMs ∧ ∀ m ∈ i.transaction.imports, So m
+    s.root j.commits = .ok x.1 ∧ transition (r.context j i.transaction i.atMs i.factId (j.effectId r i) fun _ => true) s i.transaction.intent = .accepted a ∧
+    a.next.root j.commits = .ok y.1 ∧ x.2 ≤ i.atMs + slackMs ∧ y.2 = latest x.2 i.atMs ∧ ∀ m ∈ i.transaction.imports, So m
 
 /-- Steps by the rules, one after the other. -/
 inductive Lead (j : Judge) (So : LedgerImport → Prop) (rules : Digest32) (x : Digest32 × Nat) : Digest32 × Nat → Prop
@@ -244,13 +265,13 @@ theorem Lead.trans {j : Judge} {So : LedgerImport → Prop} {rules : Digest32} {
   | start => exact a
   | more _ next ih => exact .more ih next
 
-/-- What `finding` says is so could be shown in the state `here`, which tells truly what it held. -/
+/-- Somebody can show step `i` of the claim to a ledger, whose state `here` tells truly what it held. -/
 def Shown (j : Judge) (So : LedgerImport → Prop) (c : Claim) (i : Nat) : Prop :=
-  ∃ (e : StepEvidence) (here : LedgerState), j.stepHolds c i e here = true ∧ ∀ x, isSo here x = true → So x
+  ∃ (e : StepEvidence) (here : LedgerState), j.known i e ∧ j.stepHolds c i e here = true ∧ ∀ x, isSo here x = true → So x
 
 /-- The rules refuse that transaction in that state: in the kernel, or because no home could check it, too much as it reads or taking from home what home cannot look up. -/
 def Refuses (j : Judge) (So : LedgerImport → Bool → Prop) (rules root : Digest32) (atMs : Nat) (input : Digest32) : Prop :=
-  ∃ (r : Rules) (t : Transaction) (s : LedgerState), j.nameRules r = rules ∧ j.nameTransaction t = input ∧ s.logId = r.logId ∧ s.domainId = r.domainId ∧ tablesRoot s = .ok root ∧
+  ∃ (r : Rules) (t : Transaction) (s : LedgerState), j.nameRules r = rules ∧ j.nameTransaction t = input ∧ s.logId = r.logId ∧ s.domainId = r.domainId ∧ s.root j.commits = .ok root ∧
     (j.fits s t = false ∨ (∃ x ∈ t.imports, r.takes x = false) ∨
       ∃ vouches, (∀ x, So x (vouches x)) ∧ ∃ code stage fuel, transition (r.context j t atMs input (fun _ => input) vouches) s t.intent = .rejected code stage fuel)
 
@@ -301,13 +322,19 @@ theorem lax_transition {c : BatchContext} {s : LedgerState} {tx : TransitionInte
 
 /-! ### Steps -/
 
-theorem climb_once {j : Judge} (apart : j.Apart) : ∀ {p q : List Digest32} {i : Nat} {x y : Digest32}, p.length = q.length → j.climb i p x = j.climb i q y → x = y
-  | [], [], _, _, _, _, h => h
-  | a :: p, b :: q, i, x, y, len, h => by
-    have := climb_once apart (by simpa using len) (show j.climb (i / 2) p _ = j.climb (i / 2) q _ from h)
+theorem climb_once {j : Judge} : ∀ {p q : List Digest32} {i : Nat} {x y : Digest32}, (∀ a ∈ j.along i p x, ∀ b ∈ j.along i q y, j.node a.1 a.2 = j.node b.1 b.2 → a = b) →
+    p.length = q.length → j.climb i p x = j.climb i q y → x = y
+  | [], [], _, _, _, _, _, h => h
+  | a :: p, b :: q, i, x, y, apart, len, h => by
+    have := climb_once (fun m hm n hn => apart m (List.mem_cons_of_mem _ hm) n (List.mem_cons_of_mem _ hn)) (by simpa using len) (show j.climb (i / 2) p _ = j.climb (i / 2) q _ from h)
+    have one := apart _ List.mem_cons_self _ List.mem_cons_self
     split at this
-    · exact (apart.node this).2
-    · exact (apart.node this).1
+    · rename_i odd
+      simp only [odd, ↓reduceIte] at one
+      exact (Prod.mk.inj (one this)).2
+    · rename_i even
+      simp only [even, ↓reduceIte] at one
+      exact (Prod.mk.inj (one this)).1
 
 private theorem height_once {n m k : Nat} (hn : k ≤ 2 ^ n) (hm : k ≤ 2 ^ m) (ln : 0 < n → 2 ^ (n - 1) < k) (lm : 0 < m → 2 ^ (m - 1) < k) : n = m := by
   have one : ∀ {a b : Nat}, k ≤ 2 ^ a → (0 < b → 2 ^ (b - 1) < k) → b ≤ a := fun {a b} ha hb => by
@@ -318,11 +345,17 @@ private theorem height_once {n m k : Nat} (hn : k ≤ 2 ^ n) (hm : k ≤ 2 ^ m) 
     · exact ge
   exact Nat.le_antisymm (one hm ln) (one hn lm)
 
+/-- `l` is step `i` of the claim, by evidence somebody has. -/
+def Judge.Commits (j : Judge) (c : Claim) (i : Nat) (l : Leaf) : Prop :=
+  ∃ (path : List Digest32) (k : Nat) (e : StepEvidence), j.known k e ∧ j.isStep c.steps c.count i l path = true ∧ l ∈ e.leaves j ∧ ∀ n ∈ j.along i path (j.leaf l), n ∈ e.nodes j k
+
 /-- A claim commits to one step at each place. -/
-theorem isStep_once {j : Judge} (apart : j.Apart) {root : Digest32} {n i : Nat} {l l' : Leaf} {p p' : List Digest32} (h : j.isStep root n i l p = true) (h' : j.isStep root n i l' p' = true) :
-    l = l' := by
+theorem commits_once {j : Judge} (apart : j.Apart) {c : Claim} {i : Nat} {l l' : Leaf} (h : j.Commits c i l) (h' : j.Commits c i l') : l = l' := by
+  obtain ⟨p, k, e, known, h, mem, within⟩ := h
+  obtain ⟨p', k', e', known', h', mem', within'⟩ := h'
   simp only [Judge.isStep, decide_eq_true_eq] at h h'
-  exact apart.leaf (climb_once apart (height_once h.2.2.1 h'.2.2.1 h.2.2.2.1 h'.2.2.2.1) (h.2.2.2.2.trans h'.2.2.2.2.symm))
+  exact apart.leaf known known' _ mem _ mem' (climb_once (fun a ha b hb => apart.node known known' a (within a ha) b (within' b hb))
+    (height_once h.2.2.1 h'.2.2.1 h.2.2.2.1 h'.2.2.2.1) (h.2.2.2.2.trans h'.2.2.2.2.symm))
 
 theorem runByRules_ok {j : Judge} {r : Rules} {s : LedgerState} {t : Transaction} {c : BatchContext} {a : Accepted} (h : runByRules j r s t c = .accepted a) :
     transition c s t.intent = .accepted a := by
@@ -334,21 +367,21 @@ theorem runByRules_ok {j : Judge} {r : Rules} {s : LedgerState} {t : Transaction
   · cases h
 
 theorem stateAt_ok {j : Judge} {r : Rules} {root : Digest32} {w : ByteArray} {s : LedgerState} (h : j.stateAt r root w = some s) :
-    s.logId = r.logId ∧ s.domainId = r.domainId ∧ tablesRoot s = .ok root := by
+    s.logId = r.logId ∧ s.domainId = r.domainId ∧ s.root j.commits = .ok root := by
   simp only [Judge.stateAt, Option.map_eq_some_iff] at h
   obtain ⟨s', opened, rfl⟩ := h
-  exact ⟨rfl, rfl, show tablesRoot s' = _ from j.opened_root opened⟩
+  exact ⟨rfl, rfl, show s'.root j.commits = _ from j.opened_root opened⟩
 
 /-- **A shown step ran**: from where the step before it in the claim ended, or from the claim's start, to
     where the claim says it did, by the rules the claim names. -/
 theorem step_ran {j : Judge} {So : LedgerImport → Prop} {c : Claim} {i : Nat} (h : Shown j So c i) :
-    ∃ (l : Leaf) (p : List Digest32), j.isStep c.steps c.count i l p = true ∧ (i + 1 = c.count → (l.after, l.clockMs) = (c.to, c.toMs)) ∧
+    ∃ (l : Leaf), j.Commits c i l ∧ (i + 1 = c.count → (l.after, l.clockMs) = (c.to, c.toMs)) ∧
       ((i = 0 ∧ Ran j So c.rules (c.start, c.startMs) (l.after, l.clockMs)) ∨
-        ∃ k b q, i = k + 1 ∧ j.isStep c.steps c.count k b q = true ∧ Ran j So c.rules (b.after, b.clockMs) (l.after, l.clockMs)) := by
-  obtain ⟨e, here, h, so⟩ := h
+        ∃ k b, i = k + 1 ∧ j.Commits c k b ∧ Ran j So c.rules (b.after, b.clockMs) (l.after, l.clockMs)) := by
+  obtain ⟨e, here, known, h, so⟩ := h
   simp only [Judge.stepHolds, Bool.and_eq_true, decide_eq_true_eq] at h
   obtain ⟨⟨⟨⟨⟨isStep, before⟩, times⟩, last⟩, rules⟩, run⟩ := h
-  refine ⟨_, _, isStep, fun e' => Prod.ext (last e').1 (last e').2, ?_⟩
+  refine ⟨e.leaf j, ⟨_, i, e, known, isStep, List.mem_cons_self, fun n hn => List.mem_append_left _ hn⟩, fun e' => Prod.ext (last e').1 (last e').2, ?_⟩
   split at run
   · cases run
   rename_i s opened
@@ -381,34 +414,36 @@ theorem step_ran {j : Judge} {So : LedgerImport → Prop} {c : Claim} {i : Nat} 
     rw [hb] at before done
     cases i with
     | zero => simp at before
-    | succ k => exact .inr ⟨k, b.1, b.2, rfl, before, done _ rfl⟩
+    | succ k => exact .inr ⟨k, b.1, rfl, ⟨b.2, k + 1, e, known, before, by simp [StepEvidence.leaves, hb], fun n hn => by
+        simp only [StepEvidence.nodes, hb]
+        exact List.mem_append_right _ hn⟩, done _ rfl⟩
 
 /-- **A claim every step of which can be shown is true**: its steps lead by its rules from its first state to its last. -/
 theorem claim_true {j : Judge} (apart : j.Apart) {So : LedgerImport → Prop} {c : Claim} (empty : c.count = 0 → (c.start, c.startMs) = (c.to, c.toMs))
     (all : ∀ i < c.count, Shown j So c i) : Lead j So c.rules (c.start, c.startMs) (c.to, c.toMs) := by
-  have upTo : ∀ n, n < c.count → ∃ l p, j.isStep c.steps c.count n l p = true ∧ (n + 1 = c.count → (l.after, l.clockMs) = (c.to, c.toMs)) ∧
+  have upTo : ∀ n, n < c.count → ∃ l, j.Commits c n l ∧ (n + 1 = c.count → (l.after, l.clockMs) = (c.to, c.toMs)) ∧
       Lead j So c.rules (c.start, c.startMs) (l.after, l.clockMs) := fun n => by
     induction n with
     | zero =>
       intro lt
-      obtain ⟨l, p, is, last, ⟨_, ran⟩ | ⟨k, _, _, e, _⟩⟩ := step_ran (all 0 lt)
-      · exact ⟨l, p, is, last, .more .start ran⟩
+      obtain ⟨l, is, last, ⟨_, ran⟩ | ⟨k, _, e, _⟩⟩ := step_ran (all 0 lt)
+      · exact ⟨l, is, last, .more .start ran⟩
       · omega
     | succ n ih =>
       intro lt
-      obtain ⟨b, q, isB, _, sofar⟩ := ih (by omega)
-      obtain ⟨l, p, is, last, ⟨e, _⟩ | ⟨k, b', q', e, isB', ran⟩⟩ := step_ran (all (n + 1) lt)
+      obtain ⟨b, isB, _, sofar⟩ := ih (by omega)
+      obtain ⟨l, is, last, ⟨e, _⟩ | ⟨k, b', e, isB', ran⟩⟩ := step_ran (all (n + 1) lt)
       · omega
       · obtain rfl : n = k := by omega
-        obtain rfl := isStep_once apart isB isB'
-        exact ⟨l, p, is, last, .more sofar ran⟩
+        obtain rfl := commits_once apart isB isB'
+        exact ⟨l, is, last, .more sofar ran⟩
   rcases Nat.eq_zero_or_pos c.count with zero | pos
   · rw [← empty zero]; exact .start
-  · obtain ⟨l, _, _, last, lead⟩ := upTo (c.count - 1) (by omega)
+  · obtain ⟨l, _, last, lead⟩ := upTo (c.count - 1) (by omega)
     rw [← last (by omega)]
     exact lead
 
-/-- **Of a false claim, some step cannot be shown.** So who has the history always has something to ask. -/
+/-- **Of a false claim, there is a step for which nobody has evidence.** So who has the history always has something to ask. -/
 theorem false_claim {j : Judge} (apart : j.Apart) {So : LedgerImport → Prop} {c : Claim} (empty : c.count = 0 → (c.start, c.startMs) = (c.to, c.toMs))
     (lie : ¬ Lead j So c.rules (c.start, c.startMs) (c.to, c.toMs)) : ∃ i < c.count, ¬ Shown j So c i :=
   Classical.byContradiction fun none_ => lie (claim_true apart empty fun i lt => Classical.byContradiction fun no => none_ ⟨i, lt, no⟩)
@@ -459,14 +494,14 @@ theorem readClaim_is {v : CborVal} {c : Claim} (h : c.Is v) : readClaim v = some
 /-- What the judge holds of a payload a predicate reads as a step. -/
 theorem holds_step {j : Judge} {here : LedgerState} {raw ev : ByteArray} {x : CborVal} {c : Claim} {i : Nat} (h : j.holds here raw ev = true)
     (dec : decodeLedgerCbor raw = .ok (.array [.text "Step", x])) (isC : FieldIs x "claim" c.Is) (isI : FieldIs x "index" (NatIs i)) :
-    ∃ e, j.stepHolds c i e here = true := by
+    ∃ e, readFinding (.array [.text "Step", x]) = some (.step c i) ∧ j.evidence ev = some (.step e) ∧ j.stepHolds c i e here = true := by
   obtain ⟨y, hy, isC⟩ := isC
   have : readFinding (.array [.text "Step", x]) = some (.step c i) := by simp [readFinding, hy, readClaim_is isC, readNat_is isI]
   simp only [Judge.holds, dec, this] at h
   split at h
-  · rename_i e' _ same _
+  · rename_i e' _ same reads
     cases same
-    exact ⟨_, h⟩
+    exact ⟨_, this, reads, h⟩
   · rename_i same _; cases same
   · rename_i same _; cases same
   · cases h
@@ -490,7 +525,7 @@ theorem holds_refused {j : Judge} {here : LedgerState} {raw ev : ByteArray} {x :
 /-- **What an accepted transition says this ledger found, it found**: nobody can sign it instead. -/
 theorem found_itself {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a) {x : Digest32 × StatementCore}
     (hx : x ∈ a.statements) (type : x.2.typeId = findingType) :
-    x.2.signers = [] ∧ ∃ f ev, c.findings = some f ∧ ev ∈ f.evidence ∧ f.holds s x.2.payload ev = true := by
+    x.2.signers = [] ∧ ∃ f ev, c.findings = some f ∧ (x.2.payload, ev) ∈ (findingsOf a.statements).zip f.evidence ∧ f.holds s x.2.payload ev = true := by
   have st := accepted_stages h
   have form : (if x.2.typeId = findingType then x.2.signers = [] ∧ c.findings.isSome else x.2.signers ≠ []) := by
     have := st.authenticOk
@@ -509,7 +544,8 @@ theorem found_itself {c : BatchContext} {s : LedgerState} {tx : TransitionIntent
   have mem : x.2.payload ∈ findingsOf a.statements := List.mem_map.mpr ⟨x, List.mem_filter.mpr ⟨hx, by simpa using type⟩, rfl⟩
   obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp mem
   have lt := (List.getElem?_eq_some_iff.mp hi).1
-  exact ⟨f, f.evidence[i]'(len ▸ lt), hf, List.getElem_mem _, all (x.2.payload, _) (List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨hi, List.getElem?_eq_getElem _⟩))⟩
+  have pair : (x.2.payload, f.evidence[i]'(len ▸ lt)) ∈ (findingsOf a.statements).zip f.evidence := List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨hi, List.getElem?_eq_getElem _⟩)
+  exact ⟨f, _, hf, pair, all _ pair⟩
 
 /-! ## What a ledger can tell of its past -/
 

@@ -77,6 +77,8 @@ structure BatchContext where
   openPrograms : Bool := false
   remainingFuel : Nat
   verify : VerifySignature
+  /-- How the state of a ledger is committed to, this one's and those imports are of. -/
+  commits : Commitment := Prolly.commitment
   /-- Chronolog's effect id for a slot of this request. -/
   effectId : String → Digest32
   statements : List SignedStatement := []
@@ -279,7 +281,7 @@ def readReference (c : BatchContext) (s : LedgerState) (b : IntentBody) (a : Ref
     | some x => do
       let named ← recode Read.invalid x.id
       require (named = id) "import:mismatch"
-      checkImport c.verify x
+      checkImport c.verify c.commits x
       require (c.vouches x = true) "import:not_so"
       .ok { a with imports := a.imports ++ [((id, target), x)] }
 
@@ -560,29 +562,24 @@ def Outcome.fuel : Outcome → Nat
 
 /-! ## The state commitment -/
 
-/-- The ledger's twelve tables as entries of the one prolly tree (`state.ts`). -/
-def tableEntries (s : LedgerState) : Result (List (ByteArray × ByteArray)) := do
-  let table := fun (name : String) (rows : List (ByteArray × CborVal)) =>
-    rows.mapM fun (k, v) => do return Prolly.entry name k (← encodeLedgerCbor v)
+/-- The ledger's twelve tables as rows of bytes (`state.ts`): each table, also an empty one, once. -/
+def LedgerState.tables (s : LedgerState) : Result Tables := do
+  let table := fun (name : String) (rows : List (ByteArray × CborVal)) => do
+    return (name, ← rows.mapM fun (k, v) => do return (k, ← encodeLedgerCbor v))
   let receipt := fun (r : Receipt) => fields [("txId", .bytes r.txId), ("outcomeDigest", .bytes r.outcomeDigest)]
   let consumed ← s.consumed.mapM fun (r, m) => do
     return (← encodeLedgerCbor (.array [.bytes r.objectId, .uint r.version]),
       fields [("txId", .bytes m.txId), ("factId", .bytes m.factId), ("authorTimeMs", .uint m.authorTimeMs), ("object", .bytes m.object)])
-  let programs ← s.programs.mapM fun (r, p) => do return (r, CborVal.bytes (← p.encode))
-  let tables ← [("objects", s.objects.map fun o => (o.ref.objectId, o.encode)),
-    ("accounts", s.accounts.map fun ((p, r), n) => (p ++ r, fields [("balance", amountBytes n.val)])), ("consumed", consumed),
-    ("definitions", s.definitions.map fun d => (d.resourceId, d.encode)),
-    ("supply", s.supply.map fun x => (x.resourceId, x.encode)),
-    ("units", s.units.map fun ((r, u), id) => (r ++ u, fields [("mintTxId", .bytes id)])),
-    ("grants", s.grants.map fun (id, g) => (id, g.encode)), ("programs", programs),
-    ("imports", s.imports.map fun ((actor, id), m) => (actor ++ id, fields [("txId", .bytes m.txId), ("atMs", .uint m.atMs),
+  return [← table "accounts" (s.accounts.map fun ((p, r), n) => (p ++ r, fields [("balance", amountBytes n.val)])), ← table "consumed" consumed,
+    ← table "definitions" (s.definitions.map fun d => (d.resourceId, d.encode)), ← table "grants" (s.grants.map fun (id, g) => (id, g.encode)),
+    ← table "imports" (s.imports.map fun ((actor, id), m) => (actor ++ id, fields [("txId", .bytes m.txId), ("atMs", .uint m.atMs),
       ("sourceLogId", .bytes m.sourceLogId), ("sourceDomainId", .text m.sourceDomainId)])),
-    ("requests", s.requests.map fun (k, r) => (k, receipt r)), ("receipts", s.receipts.map fun (k, r) => (k, receipt r)),
-    ("intentions", s.intentions.map fun i => (i.id, fields [("id", .bytes i.id), ("topic", .text i.topic), ("payload", i.payload)]))
-    ].mapM fun (name, rows) => table name rows
-  return tables.flatten
+    ← table "intentions" (s.intentions.map fun i => (i.id, fields [("id", .bytes i.id), ("topic", .text i.topic), ("payload", i.payload)])),
+    ← table "objects" (s.objects.map fun o => (o.ref.objectId, o.encode)), ("programs", ← s.programs.mapM fun (r, p) => do return (r, ← p.encode)),
+    ← table "receipts" (s.receipts.map fun (k, r) => (k, receipt r)), ← table "requests" (s.requests.map fun (k, r) => (k, receipt r)),
+    ← table "supply" (s.supply.map fun x => (x.resourceId, x.encode)), ← table "units" (s.units.map fun ((r, u), id) => (r ++ u, fields [("mintTxId", .bytes id)]))]
 
-/-- The ledger's state commitment, `domainStateRoot` everywhere: the root of its tables' tree. -/
-def tablesRoot (s : LedgerState) : Result Digest32 := do Prolly.root (← tableEntries s)
+/-- A ledger's state commitment, `domainStateRoot` everywhere: the root of its tables. -/
+def LedgerState.root (commits : Commitment) (s : LedgerState) : Result Digest32 := do commits.rootOf (← s.tables)
 
 end ChronologLedger

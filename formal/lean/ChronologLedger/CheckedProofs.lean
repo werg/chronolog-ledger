@@ -10,13 +10,14 @@ founder said it starts (`stood_true`), and every payout is of a row in such a st
 
 What it rests on:
 
-- `Watched`: of a post whose claim is false, someone asks for a step nobody can show, and strikes the
+- `Watched`: of a post whose claim is false, someone asks for a step nobody has evidence for, and strikes the
   post when no answer came, before the post has lain there for `finalMs`. No vault goes by it earlier
   (`stood_in_time`), and each of the two guards sees to that alone (`vault_waits`, `post_waits`). A false
   claim always has such a step (`false_claim`); that the guards let the post be struck is tested, not proved.
 - `Fair`: this ledger runs its rules and looks for what a transition says it found; the programs under
   the three references are, and stay, the kit's; no object is named by 32 zero bytes.
-- `Judge.Apart`: the hash that names the steps of a claim has no collisions.
+- `Judge.Apart`: the hash that names the steps of a claim has no collision among what is hashed in checking the
+  evidence somebody has.
 
 A committee of the other ledger appears nowhere, nor does the committee that signed the import a payout uses.
 -/
@@ -338,16 +339,22 @@ def Settled (j : Judge) (So : LedgerImport → Prop) (c : Claim) : Asks → Prop
   | .omitted input => Refuses j (fun x yes => yes = true → So x) c.rules c.to c.throughMs input
   | .step i => Shown j So c i
 
+/-- If this is a finding that a step ran, and evidence for it, then somebody came up with that evidence. -/
+def Brings (j : Judge) (finding evidence : ByteArray) : Prop :=
+  ∀ v c i e, decodeLedgerCbor finding = .ok v → readFinding v = some (.step c i) → j.evidence evidence = some (.step e) → j.known i e
+
 /-- What each step of a run is trusted for. -/
 structure Fair (r : Refs) (j : Judge) (x : Step) : Prop where
   posts : Spares r.postsProgram r.posts x.did
   vault : Spares r.vaultProgram r.vault x.did
   /-- This ledger looks for what a transition says it found. -/
   judges : ∀ f, x.context.findings = some f → f.holds = j.holds
+  /-- The evidence it brings for a step is among what the judge calls known. -/
+  brings : ∀ f, x.context.findings = some f → ∀ p ∈ (findingsOf x.did.statements).zip f.evidence, Brings j p.1 p.2
   named : ∀ o ∈ x.did.authorized.loaded.outputs, o.ref.objectId ≠ CheckedProgram.noPost
 
 theorem answer_settled {j : Judge} {So : LedgerImport → Prop} {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a)
-    (judges : ∀ f, c.findings = some f → f.holds = j.holds) (so : ∀ x, isSo s x = true → So x) {claim : Claim} {q : Asks} (answer : Answer (seen c s tx a) claim q) :
+    (judges : ∀ f, c.findings = some f → f.holds = j.holds) (brings : ∀ f, c.findings = some f → ∀ p ∈ (findingsOf a.statements).zip f.evidence, Brings j p.1 p.2) (so : ∀ x, isSo s x = true → So x) {claim : Claim} {q : Asks} (answer : Answer (seen c s tx a) claim q) :
     Settled j So claim q := by
   cases q with
   | data => trivial
@@ -359,10 +366,10 @@ theorem answer_settled {j : Judge} {So : LedgerImport → Prop} {c : BatchContex
     exact refused_by_rules (So := fun x yes => yes = true → So x) so holds
   | step i =>
     obtain ⟨x, mem, type, _, y, dec, h1, h2⟩ := answer
-    obtain ⟨_, f, ev, hf, _, holds⟩ := found_itself h mem type
+    obtain ⟨_, f, ev, hf, pair, holds⟩ := found_itself h mem type
     rw [judges f hf] at holds
-    obtain ⟨e, holds⟩ := holds_step holds dec h1 h2
-    exact ⟨e, s, holds, so⟩
+    obtain ⟨e, reads, is, holds⟩ := holds_step holds dec h1 h2
+    exact ⟨e, s, brings f hf _ pair _ _ _ _ dec reads is, holds, so⟩
 
 /-! ## Over a history -/
 
@@ -380,7 +387,7 @@ def Stands (r : Refs) (x : Step) (id : Digest32) : Prop :=
   ∃ o ∈ x.did.authorized.loaded.outputs, ∃ w S, IsCheckedVault r.vault o w ∧ w.tip = some S ∧ S.post = id
 
 /-- **Someone watches.** It is about time alone, and says nothing of what a vault does. When the time of a post
-    is up, `finalMs` after it began to run, and some step of its claim cannot be shown, then before that
+    is up, `finalMs` after it began to run, and for some step of its claim nobody has evidence, then before that
     time was up someone used up a question that asks for such a step, and not by taking it back. (The guard
     takes such a question only within `askMs`, and has it used up only once the answer is overdue.) -/
 def Watched (r : Refs) (j : Judge) (So : LedgerImport → Prop) (done : List Step) (x : Step) : Prop :=
@@ -660,7 +667,7 @@ theorem inv_next (inv : Inv r j So first done s) (apart : j.Apart) (h : transiti
       obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hb
       cases question_consumed kp sp h hi isQ with
       | answered o p mem isP about answer =>
-        refine .inr (.inl (keep ⟨s, inv.here, o, refs_live h o mem, p, isP, about, answer_settled h fair.judges (fun x yes => so x ?_) answer⟩))
+        refine .inr (.inl (keep ⟨s, inv.here, o, refs_live h o mem, p, isP, about, answer_settled h fair.judges fair.brings (fun x yes => so x ?_) answer⟩))
         exact fun log domain => so_was_held inv.marked inv.here yes (log.trans inv.self.1.symm) (domain.trans inv.self.2.symm)
       | struck o p mem isP about none_ => exact .inr (.inr (about ▸ struck_dead kp sp inv.versions h mem isP none_))
       | shown data => exact .inl data
@@ -735,7 +742,7 @@ theorem pays_by_the_rules (k : Checks r j first txs t) {x : Step} (hx : x ∈ tx
     (owns : owningObject x.did.authorized.loaded w.principalId = some o) (guard : GuardedBy r.vault o.ownership) :
     ∃ m v S u start, IsCheckedVault r.vault o v ∧ v.tip = some S ∧
       Began r (statesOf first txs) o.ref.objectId start ∧ Lead j (Was first.logId first.domainId (statesOf first txs)) v.away.rules start (S.root, S.clockMs) ∧
-      OfTip (seen x.context m x.tx x.did) (.withdrawal i) v S u ∧ Attested x.context.verify u.carried ∧
+      OfTip (seen x.context m x.tx x.did) (.withdrawal i) v S u ∧ Attested x.context.verify x.context.commits u.carried ∧
       CheckedBacked (seen x.context m x.tx x.did) r.notes r.vault o.ref.objectId v w.amount.val u := by
   obtain ⟨pre, rest, at_⟩ := List.append_of_mem hx
   obtain ⟨m, inv, h⟩ := k.at at_
