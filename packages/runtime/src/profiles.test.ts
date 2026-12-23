@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
+import { sequenceMembers, type SequencePolicy } from '@chronolog/peer-session'
 import { consensus, createLogIdentity, createLedgerLog, market, ordered, personal, replicated, team, type LedgerProfile, type OrderingTimes } from './index.js'
 
 const ids = Array.from({ length: 5 }, (_, i) => createLogIdentity({ signingSeed: new Uint8Array(32).fill(i + 1) }))
-const keys = ids.map(i => i.publicKeyHex)
+const keys = ids.map(i => i.publicKeyHex), orders = ids.map((_, i) => createLogIdentity({ signingSeed: new Uint8Array(32).fill(i + 101) }).publicKeyHex)
+const orderers = keys.map((key, i) => ({ key, orders: orders[i]! }))
 const domainsOf = (p: LedgerProfile) => createLedgerLog({ creator: ids[0]!, createdAtMs: 1000, ...p, domains: [{ domain: 'notes', topics: ['notes'] }] }).genesis.domains
 
 describe('ledger presets', () => {
@@ -25,9 +27,9 @@ describe('ledger presets', () => {
   })
   it('sets how late a payment may come, under every agreed order, and never shorter than its own wait', () => {
     const profiles = [
-      (o?: OrderingTimes) => ordered(keys[0]!, o),
-      (o?: OrderingTimes) => replicated(keys.slice(0, 3), o),
-      (o?: OrderingTimes) => consensus(keys.slice(0, 4).map(key => ({ key })), o)
+      (o?: OrderingTimes) => ordered(orderers[0]!, o),
+      (o?: OrderingTimes) => replicated(orderers.slice(0, 3), o),
+      (o?: OrderingTimes) => consensus(orderers.slice(0, 4), o)
     ]
     for (const profile of profiles) {
       expect(profile().ledgerFinality).toMatchObject({ windowMs: 600_000 })
@@ -36,11 +38,18 @@ describe('ledger presets', () => {
       expect(() => profile({ slackMs: 5_000, windowMs: 5_000 })).toThrow('ORDERING_TIMES_INVALID')
     }
   })
+  it('lets members order with a key that is no device\'s, and count by the same weights with both', () => {
+    const { ledgerFinality, authorityFinality, voters } = consensus(orderers.slice(0, 4).map((m, i) => ({ ...m, weight: i ? 3 : 4 })))
+    expect(new Set(sequenceMembers(ledgerFinality as SequencePolicy).map(m => `${m.key}/${m.weight}`))).toEqual(new Set(orders.slice(0, 4).map((k, i) => `${k}/${i ? 3 : 4}`)))
+    expect(JSON.stringify(authorityFinality)).toContain(keys[0]!)
+    expect(voters).toEqual(keys.slice(0, 4))
+    expect(() => domainsOf(ordered({ key: keys[0]!, orders: keys[0]! }))).toThrow('ORDERING_KEY_IN_USE')
+  })
   it('lets any two of three close the authority of a ledger with one orderer', () => {
-    const profile = ordered(keys[0]!, { keepers: [keys[1]!, keys[2]!] })
+    const profile = ordered(orderers[0]!, { keepers: [keys[1]!, keys[2]!] })
     expect(profile.authorityFinality).toMatchObject({ quorum: 2 })
     expect(JSON.stringify(profile.ledgerFinality)).not.toContain(keys[1]!)
     expect(() => domainsOf(profile)).not.toThrow()
-    expect(() => ordered(keys[0]!, { keepers: [keys[0]!, keys[1]!] })).toThrow('COMMITTEE_INVALID')
+    expect(() => ordered(orderers[0]!, { keepers: [keys[0]!, keys[1]!] })).toThrow('COMMITTEE_INVALID')
   })
 })

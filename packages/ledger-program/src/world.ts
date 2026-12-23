@@ -1,11 +1,10 @@
 import { readFileSync } from 'node:fs'
 import {
-  asRecord, concatBytes, decodeGrantRecord, decodeLaidRow, decodeLedgerCbor, decodeSupplyRecord, decodeVersionedObject, encodeLedgerCbor, encodeLedgerConfig, encodeLedgerRules, encodePayload, encodeStepInput, encodeTransaction, equalBytes, MAX_CBOR_BYTES,
-  decodeAnswers, decodeBalance, decodeMarked, encodeQuestions, decodeLedgerConfig, decodeStepInput, encodeVersionedObject, decodeTransaction, expectTag, freshObjectId, heldRef, holderOf, markPlace, rulesHash, sha256, stepInputHash, stepPath, stepsRoot, toCbor, toHex, transactionHash, txId, verifyMLDSA65Sync,
-  type Above, type Bytes32, type CborVal, type Claim, type CommitteeConfig, type Evidence, type ExecutionSignable, type Finding, type GrantRecord, type HeldRef, type ImportedRow, type LaidRow, type LedgerConfig,
-  type LedgerImport, type LedgerRules, type Question, type SettlementQC, type SignatureVerifier, type StepInput, type StepLeaf, type SupplyRecord, type Transaction, type Mark, type VersionedObject,
+  asRecord, balanceKey, decodeAnswers, decodeBalance, decodeMarked, decodeGrantRecord, decodeLaidRow, decodeLedgerCbor, decodeLedgerConfig, decodeStepInput, decodeSupplyRecord, decodeTransaction, decodeVersionedObject, encodeLedgerCbor, encodeLedgerConfig, encodeLedgerRules, encodePayload, encodeQuestions, encodeStepInput, encodeTransaction, encodeVersionedObject, equalBytes, expectTag, freshObjectId, heldRef, holderOf, importedKey, markKey, MAX_CBOR_BYTES, objectKey, rowKey, rulesHash, sha256, stepInputHash, stepPath, stepsRoot, toCbor, toHex, topic, transactionHash, txId, usedKey, verifyMLDSA65Sync,
+  type Above, type Bytes32, type CborVal, type CertifiedState, type Claim, type Evidence, type Finding, type GrantRecord, type HeldRef, type ImportedRow, type LaidRow, type LedgerConfig, type LedgerImport, type LedgerRules, type Question, type RowKey, type SignatureVerifier, type StepInput, type StepLeaf, type SupplyRecord, type Transaction, type VersionedObject,
 } from '@chronolog-ledger/core'
-import { buildModules, put, taken, type Exports } from './rust.js'
+import { buildModules } from './rust.js'
+import { put, taken, type Exports } from './wasm.js'
 
 /**
  * Ledgers in memory for suites and demos: the program that replicas run, called as they call it (`crates/ledger/oracle/src/world.rs`).
@@ -46,21 +45,9 @@ const plain = (v: CborVal): unknown => v.tag === 'map' ? Object.fromEntries(Obje
 
 /** The program by the hash that rules name it with here. Any other is one nobody has. */
 export const MODULE = new Uint8Array(32).fill(7)
-export type RowKey = readonly [topic: string, table: string, key: Uint8Array]
+export { balanceKey, markKey, objectKey, rowKey, topic, usedKey }
+export type { CertifiedState, RowKey }
 export type Row = readonly [...RowKey, row: Uint8Array]
-export const topic = (kind: 'account' | 'asset' | 'object' | 'program' | 'row' | 'supply', id: Uint8Array) => kind + '/' + toHex(id)
-/** The place of an object. */
-export const objectKey = (r: HeldRef): RowKey => [r.holder ? topic('account', r.holder) : topic('object', r.objectId), 'objects', r.objectId]
-/** The place of a mark. */
-export function markKey(topic: string, mark: Mark): RowKey {
-  const { table, key } = markPlace(mark)
-  return [topic, table, key]
-}
-/** The place of the one that says it was used up. */
-export const usedKey = (r: HeldRef): RowKey => markKey(objectKey(r)[0], { kind: 'used', objectId: r.objectId, version: r.version })
-/** The place of a row that was laid. */
-export const rowKey = (id: Uint8Array): RowKey => [topic('row', id), 'rows', new Uint8Array()]
-export const balanceKey = (who: Uint8Array, asset: Uint8Array): RowKey => [topic('account', who), 'balances', asset]
 
 /** One state of a ledger. */
 export class LedgerState {
@@ -150,11 +137,9 @@ export function outputsOf(t: Transaction, state: LedgerState): VersionedObject[]
   })
 }
 
-/** A state of a ledger and its committee's signatures over it: what every import from that state shares. */
-export interface CertifiedState { readonly attestation: ExecutionSignable; readonly certificate: SettlementQC; readonly committee: CommitteeConfig }
 /** A row of a certified state, or that it is missing there, ready to use on another ledger. */
 export function proveRow(state: LedgerState, certified: CertifiedState, row: ImportedRow): LedgerImport {
-  const key = row.kind === 'object' ? objectKey(heldRef(row.object)) : row.kind === 'account' ? balanceKey(row.principalId, row.resourceId) : markKey(topic('supply', row.actor), { kind: 'import', actor: row.actor, importId: row.importId })
+  const key = importedKey(row)
   if ((state.row(key) !== null) === (row.kind === 'unused')) throw new Error(row.kind === 'unused' ? 'ROW_IN_STATE' : 'ROW_NOT_IN_STATE')
   return { ...certified, row, proof: state.prove(key) }
 }

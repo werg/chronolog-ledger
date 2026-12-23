@@ -3,9 +3,9 @@ import { loadPublicConfiguration } from '@tendriller/kit/helpers/boot-fetch';
 import { browserProfileId } from '@tendriller/kit/helpers/browser-profile';
 import { openPageStorage } from '@tendriller/kit/helpers/page-storage';
 import { mountDevices } from '@tendriller/kit/helpers/devices-view';
-import { adoptDesign, badge, el, emptyState, formatAbsolute, mountAppShell, mountFieldEditor, mountSheet, shortHash, toast } from '@tendriller/kit/ui/design';
+import { adoptDesign, badge, el, emptyState, mountAppShell, mountFieldEditor, mountSheet, shortHash, toast } from '@tendriller/kit/ui/design';
 import {
-  asset, capture, defineAsset, formatAmount, fromHex, HOLD_REF, ledgerClient, parseAmount, pay, placeHold, principalId, readHold, releaseExpired, toHex,
+  asset, capture, DAY_MS, defineAsset, formatAmount, fromHex, handBack, hold, ledgerClient, parseAmount, pay, principalId, toHex, untilDay,
 } from './ledger.mjs';
 
 const DECIMALS = 2;
@@ -29,11 +29,13 @@ async function load() {
   const money = status.ref && names.money, admin = session.can?.('admin') ?? false;
   if (!money) return { status, me, people, admin, money: null };
   const everyone = [...new Set([me, ...people.keys()])];
-  const [balances, objects] = await Promise.all([Promise.all(everyone.map(who => ledger.balances(fromHex(who)))), ledger.objects({ guard: HOLD_REF })]);
-  const holds = objects.flatMap(object => {
-    const terms = readHold(object), held = object.resources[0];
-    return terms && held && toHex(held.resourceId) === money.resourceId ? [{ object, terms, amount: held.amount }] : [];
-  }).filter(h => [h.terms.payer, h.terms.payee].some(p => toHex(p) === me));
+  const asset = fromHex(money.resourceId);
+  const [balances, mine, forMe] = await Promise.all([Promise.all(everyone.map(who => ledger.balances(fromHex(who)))),
+    ledger.rows({ owner: fromHex(me), asset }), ledger.rows({ named: fromHex(me), asset })]);
+  const holds = [...new Map([...mine, ...forMe])].flatMap(([id, row]) => {
+    const { by, until } = row.laid.terms;
+    return by?.kind === 'one' && until.kind === 'day' ? [{ rowId: fromHex(id), row, payer: toHex(row.owner), payee: toHex(by.principalId), endsMs: Number(until.number * DAY_MS) }] : [];
+  });
   return { status, me, people, admin, money, holds, balances: new Map(everyone.map((who, i) => [who, balances[i].get(money.resourceId) ?? 0n])) };
 }
 /** An error in words for the person, which a form shows as it is. */
@@ -44,23 +46,28 @@ async function write(name, input) {
   if (result?.outcome && result.outcome !== 'accepted') throw says(`This was refused: ${result.rejectionCode ?? result.outcome}`);
 }
 const nameOf = who => (who === view.me ? 'You' : view.people.get(who) ?? shortHash(who));
+/** Days are the same everywhere: they begin and end by UTC. */
+const formatDay = ms => new Date(ms).toLocaleDateString(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
 const amountOf = n => `${formatAmount(n, DECIMALS)} ${view.money?.name ?? ''}`.trim();
 
 const POWERS = { MintCap: 'issue more of it', BurnCap: 'take some of it out of circulation', SpendCap: 'spend from an account' };
 
 // ── nothing is signed before its person has seen this
 function describe(review, currency) {
-  const lines = [], amount = r => ('amount' in r ? `${formatAmount(r.amount, DECIMALS)} ${currency}` : `${r.units.length} items`);
-  const guarded = part => (part.rules?.module === 'hold'
-    ? `${part.resources.map(amount).join(', ')} set aside by ${nameOf(toHex(part.rules.terms.payer))} for ${nameOf(toHex(part.rules.terms.payee))} until ${formatAbsolute(Number(part.rules.terms.expiresMs))}`
-    : `${part.resources.map(amount).join(', ')} under rules this page does not know`);
+  const lines = [], amount = r => `${formatAmount(r.amount, DECIMALS)} ${currency}`;
+  const until = ({ kind, number }) => (kind === 'days' ? `for ${number} days` : `until ${formatDay(Number(number * DAY_MS))}`);
+  const laid = part => (part.laid.terms.by?.kind === 'one' ? `${amount(part)} for ${nameOf(toHex(part.laid.terms.by.principalId))} ${until(part.laid.terms.until)}` : `${amount(part)} under terms this page does not know`);
+  const guarded = part => `${part.sums.map(amount).join(', ')} under rules this page does not know`;
   for (const r of review.gives) lines.push(`Your account goes down by ${amount(r)}.`);
-  for (const p of review.pays) lines.push(`${nameOf(toHex(p.to))} gets ${p.resources.map(amount).join(', ')}.`);
+  for (const p of review.pays) lines.push(`${nameOf(toHex(p.to))} gets ${amount(p)}.`);
   for (const r of review.receives) lines.push(`Your account goes up by ${amount(r)}.`);
-  for (const p of review.locks) lines.push(`Sets aside: ${guarded(p)}.`);
+  for (const p of review.lays) lines.push(`Sets aside: ${laid(p)}.`);
+  for (const p of review.locks) lines.push(`Puts away: ${guarded(p)}.`);
+  for (const r of review.makes) lines.push(`Issues ${amount(r)}.`);
+  for (const r of review.destroys) lines.push(`Takes ${amount(r)} out of circulation.`);
   for (const p of review.settles) lines.push(`Ends: ${guarded(p)}.`);
   for (const p of review.powers) {
-    const who = p.holder.kind === 'ownedByPrincipal' ? toHex(p.holder.principalId) : null;
+    const who = p.holder.kind === 'person' ? toHex(p.holder.principalId) : null;
     lines.push(`${who === view.me ? 'You get' : `${who ? nameOf(who) : 'Someone'} gets`} the right to ${POWERS[p.capability.spec.kind] ?? 'act on this ledger'}.`);
   }
   if (review.concerns.length) lines.push(`Not understood: ${review.concerns.map(c => c.kind).join(', ')}.`);
@@ -78,7 +85,7 @@ function ask(what, currency) {
     dialog.showModal();
   });
 }
-const REASONS = { 'account:insufficient': 'The account does not hold that much.' };
+const REASONS = { 'row:too_little': 'The account does not hold that much.' };
 async function send(plan, what, currency = view.money.name) {
   const result = await ledger.send(plan, ask(what, currency));
   if (!result) return false;
@@ -97,14 +104,14 @@ const paySheet = mountSheet({ path: '/pay', title: 'Pay', render(_id, body) {
   const editor = mountFieldEditor(body, { submitLabel: 'Continue', value: { until: '' }, fields: [
     { name: 'to', label: 'To', type: 'choice', required: true, options: others() },
     { name: 'amount', label: 'Amount', required: true, placeholder: '12.50' },
-    { name: 'until', label: 'Only set aside until', type: 'datetime', hint: 'Until then the other person decides what to keep of it. After that you can take it back.' },
+    { name: 'until', label: 'Only set aside until', type: 'date', hint: 'Before that day the other person decides what to keep of it. From then on it is yours again.' },
   ], async onSubmit(values) {
-    const amount = typedAmount(values.amount), expiresMs = values.until ? new Date(values.until).getTime() : null;
-    if (expiresMs !== null && !(expiresMs > Date.now())) throw says('Choose a time that is still to come.');
-    const payment = { from: fromHex(view.me), to: fromHex(values.to), resourceId: fromHex(view.money.resourceId), amount };
-    const done = await send(expiresMs === null ? pay(payment) : placeHold({ ...payment, expiresMs: BigInt(expiresMs) }),
-      expiresMs === null ? `Pay ${nameOf(values.to)} ${amountOf(amount)}.` : `Set ${amountOf(amount)} aside for ${nameOf(values.to)}.`);
-    if (done) { paySheet.close(); toast(expiresMs === null ? 'Paid' : 'Set aside'); }
+    const amount = typedAmount(values.amount), until = values.until ? Date.parse(values.until) : null;
+    if (until !== null && !(until > Date.now())) throw says('Choose a day that is still to come.');
+    const from = fromHex(view.me), to = fromHex(values.to), sum = { resourceId: fromHex(view.money.resourceId), amount };
+    const done = await send(until === null ? pay({ from, to, ...sum }) : hold({ from, to, sum, until: untilDay(BigInt(until)) }),
+      until === null ? `Pay ${nameOf(values.to)} ${amountOf(amount)}.` : `Set ${amountOf(amount)} aside for ${nameOf(values.to)}.`);
+    if (done) { paySheet.close(); toast(until === null ? 'Paid' : 'Set aside'); }
   } });
   return () => editor.destroy();
 } });
@@ -121,6 +128,12 @@ function nameForm() {
     async onSubmit({ name }) { await write('introduce', { name: String(name).trim() }); await render(); } });
   return box;
 }
+/** The rules of the ledger, which its log names from then on. Only whoever sets it up loads them from here. */
+const program = async () => {
+  const file = await fetch(new URL('./ledger.wasm', import.meta.url));
+  if (!file.ok) throw says('The ledger\'s program could not be loaded. Try again.');
+  return new Uint8Array(await file.arrayBuffer());
+};
 function setUpForm() {
   const box = el('section', el('h2', 'Set up the group\'s money'), el('p.ds-muted', 'You issue it: the first amount goes into your account. You can keep the right to issue more, and everyone can see whether you did.'));
   mountFieldEditor(box, { submitLabel: 'Continue', value: { more: true }, fields: [
@@ -129,24 +142,24 @@ function setUpForm() {
     { name: 'more', label: 'Keep the right to issue more', type: 'toggle' },
   ], async onSubmit(values) {
     const amount = typedAmount(values.amount), name = String(values.name).trim();
-    const status = view.status.ref ? view.status : await ledger.setUp(), me = status.me.principalId;
+    const status = view.status.ref ? view.status : await ledger.setUp(await program()), me = status.me.principalId;
     const money = asset(status.ref, me, { name, decimals: DECIMALS, ...(values.more ? {} : { supply: 'fixed' }) });
     const known = (await ledger.assets()).some(a => toHex(a.definition.resourceId) === toHex(money.resourceId));
-    if (!known && !(await send(defineAsset(money, [{ to: me, entry: { resourceId: money.resourceId, amount }, toAccount: true }], values.more ? { mint: { to: me } } : {}),
+    if (!known && !(await send(defineAsset(money, [{ to: me, amount }], values.more ? { mint: { to: me } } : {}),
       `Issue ${formatAmount(amount, DECIMALS)} ${name}.`, name))) return;
     await write('money', { resourceId: toHex(money.resourceId), name });
     await render();
   } });
   return box;
 }
-function holdRow({ object, terms, amount }) {
-  const mine = toHex(terms.payer) === view.me, expired = Number(terms.expiresMs) <= Date.now();
+function holdRow({ payer, payee, endsMs, ...held }) {
+  const { amount } = held.row, mine = payer === view.me, me = fromHex(view.me), ended = endsMs <= Date.now();
   const act = (label, plan, what) => el('button.ds-btn.secondary.sm', { type: 'button', onclick: attempt(async () => { if (await send(plan(), what)) toast('Done'); }) }, label);
-  return el('li', el('span', mine ? `For ${nameOf(toHex(terms.payee))}` : `From ${nameOf(toHex(terms.payer))}`, el('br'), el('small.ds-muted', `until ${formatAbsolute(Number(terms.expiresMs))}`)),
-    el('b', amountOf(amount)), expired ? badge('Expired', 'warn') : null,
-    expired ? act('Return it', () => releaseExpired(object, terms, fromHex(view.me)), `Return ${amountOf(amount)} to ${nameOf(toHex(terms.payer))}.`)
-      : mine ? null : el('span.actions', act('Keep it', () => capture(object, terms, amount), `Keep the ${amountOf(amount)} set aside for you.`),
-        act('Give it back', () => capture(object, terms, 0n), `Give back the ${amountOf(amount)} set aside for you.`)));
+  return el('li', el('span', mine ? `For ${nameOf(payee)}` : `From ${nameOf(payer)}`, el('br'), el('small.ds-muted', `until ${formatDay(endsMs)}`)),
+    el('b', amountOf(amount)), ended ? badge('Ended', 'warn') : null,
+    mine ? (ended ? act('Take it back', () => handBack(held, me), `Take ${amountOf(amount)} back into your account.`) : null)
+      : ended ? null : el('span.actions', act('Keep it', () => capture(held, me, amount), `Keep the ${amountOf(amount)} set aside for you.`),
+        act('Give it back', () => handBack(held, me), `Give back the ${amountOf(amount)} set aside for you.`)));
 }
 let drawing = null;
 async function render() {
@@ -181,7 +194,7 @@ async function draw() {
   if (step === 'wait') return void main.replaceChildren(el('p.ds-muted', 'The page\'s owner has not set up the money yet.'));
   // Nothing is written when time runs out, so the page has to look again by itself
   clearTimeout(expiry);
-  const next = Math.min(...view.holds.map(h => Number(h.terms.expiresMs) - Date.now()).filter(ms => ms > 0));
+  const next = Math.min(...view.holds.map(h => h.endsMs - Date.now()).filter(ms => ms > 0));
   if (next < 2 ** 31) expiry = setTimeout(() => void render(), next + 50);
   main.replaceChildren(...[
     el('section.balance', el('small', 'Your balance'), el('strong', { dataset: { balance: 'me' } }, amountOf(view.balances.get(view.me)))),

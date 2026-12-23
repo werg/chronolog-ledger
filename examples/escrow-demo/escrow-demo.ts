@@ -5,26 +5,26 @@
  * Trust model. Alice (buyer) and Bob (seller) each run their own replica of one page log; replicas
  * sync peer to peer (`reconcilePeerSessions`) and no host stores, relays, orders or finalizes
  * anything. The log has two authored-order domains: `collab`, where both draft the purchase
- * agreement as a plain pinned JS topic, and `ledger`, where the ledger program (the transition
- * kernel, `@chronolog-ledger/ledger-program`) holds the money and the closed `chronolog/effects`
- * program releases what a settlement did in the same fact as the transition that decides it. The
- * escrow itself is a module of the kit (`@chronolog-ledger/kit`), a predicate this ledger's genesis holds. Chronolog orders
+ * agreement as a plain pinned JS topic, and `ledger`, where the ledger program
+ * (`@chronolog-ledger/ledger-program`, a WebAssembly module the owner binds) holds the money. The
+ * escrow itself is a module of the kit (`@chronolog-ledger/kit`), a predicate this ledger's genesis holds. What a
+ * settlement owes the outside, such as a parcel to send, stands in the ledger's state with the transition that
+ * decides it; a service acts on it once it is final (`finalEffect`). Chronolog orders
  * the facts, authenticates authors, folds and checkpoints; every write applies provisionally at
  * once. Finality is opt-in and comes, by default, from the owners' anchors: both Alice and Bob
  * (`committeePolicy([alice, bob], 'all')`) must list a fact before its window closes. A notary is
  * one other policy (`finality: 'notary'`), a single signer the parties choose; a committee is
  * another (examples/committee-demo). The genesis states how each domain is ordered and made final
- * and registers the ledger's CRL interpreter, sealed (`createLedgerLog`); Chronolog refuses a domain
- * whose lane or verifier it does not implement, and a ledger replica refuses a log whose registered
- * interpreter is not the one it runs.
+ * (`createLedgerLog`).
  */
 import { pathToFileURL } from 'node:url'
-import { committeePolicy, equalBytes, fromHex, notaryPolicy, sha256, toHex, utf8, type AnchorPolicy, type ObjectRef } from '@chronolog-ledger/core'
-import { freshOutput, keySigner, signTransition, type IntentPlan } from '@chronolog-ledger/kit'
+import { asRecord, committeePolicy, equalBytes, expectTag, fromHex, notaryPolicy, sha256, toHex, utf8, type AnchorPolicy } from '@chronolog-ledger/core'
+import { freshOutput, keySigner, newOnce, signTransition, type Held, type IntentPlan } from '@chronolog-ledger/kit'
 import { purchase, type SignedDeal } from '@chronolog-ledger/kit/testing'
 import {
-  admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, openLedger, reconcilePeerSessions, type SubmitResult,
+  admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, loadLedgerProgram, openLedger, reconcilePeerSessions, type Intention, type SubmitResult,
 } from '@chronolog-ledger/runtime'
+import { genesisOf } from '@chronolog-ledger/runtime/testing'
 
 function ensure(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -74,14 +74,11 @@ export interface PurchaseOptions {
   readonly ledgerPolicy?: AnchorPolicy
   /** Replicas besides Alice's and Bob's (the notary, committee members). */
   readonly peers?: readonly LogIdentity[]
-  readonly coins?: number
-  /** Whether the genesis seals the interpreter's registration (default true). */
-  readonly seal?: boolean
 }
 
 /**
  * A page log with the `ledger` and `collab` domains, one replica each for Alice, Bob and `peers`, and
- * the ledger, effects and document programs bound by Alice (owner).
+ * the ledger and the document program bound by Alice (owner).
  */
 export async function openPurchase(options: PurchaseOptions = {}) {
   const clock = { t: 100 }
@@ -91,17 +88,17 @@ export async function openPurchase(options: PurchaseOptions = {}) {
   const { genesis, facts } = createLedgerLog({ creator: aliceId, createdAtMs: clock.t, finality: policy,
     ...(ledgerPolicy !== policy ? { ledgerFinality: ledgerPolicy } : {}),
     domains: [{ domain: 'collab', topics: ['document'] }],
-    ...(options.seal !== undefined ? { seal: options.seal } : {}),
     initialAuthority: admitAs(bobId.publicKeyHex, 'writer') })
-  const open = (who: LogIdentity) => openLedger({ genesis, identity: who, now: () => clock.t })
+  const document = utf8(DOCUMENT_SOURCE), program = await loadLedgerProgram()
+  const open = (who: LogIdentity) => openLedger({ genesis, identity: who, now: () => clock.t, content: [document, program] })
   const alice = await open(aliceId), bob = await open(bobId)
   const others = await Promise.all(peers.map(open))
   const replicas = [alice, bob, ...others]
-  for (const r of replicas) await r.putModule(DOCUMENT_SOURCE)
   await alice.session.ingestPeerFacts('authority', facts)
-  const p = purchase({ logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }, keySigner(aliceId), keySigner(bobId), { coins: options.coins ?? 1 })
-  await alice.bind(p.genesis)
-  await alice.bindModule({ domain: 'collab', topic: 'document', source: DOCUMENT_SOURCE })
+  const p = purchase({ logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 0n, maxFuel: 10_000_000n }, keySigner(aliceId), keySigner(bobId))
+  await alice.bind(program, genesisOf(p.start))
+  const bound = await alice.session.submitAuthority([{ relation: 'bind', domain: 'collab', topics: ['document'], module: await alice.putContent(document), exportName: 'default', imports: {}, builtins: {}, initialState: null }])
+  ensure(bound.ok, 'document refused')
   /** Every replica exchanges facts and anchor statements with Alice's, then back: peers, no host. */
   const sync = async () => {
     for (const r of replicas.slice(1)) await reconcilePeerSessions(alice.session, r.session)
@@ -116,7 +113,7 @@ export async function openPurchase(options: PurchaseOptions = {}) {
   }
   /** Opt-in finality: run anchor rounds until the windows of everything held have closed. */
   const settle = async (signers = replicas) => { await round(0, signers); await round(SLACK_MS + 10, signers); await round(0, signers) }
-  return { clock, genesis, facts, alice, bob, others, replicas, p, policy, ledgerPolicy, sync, round, settle }
+  return { clock, genesis, facts, open, alice, bob, others, replicas, p, policy, ledgerPolicy, sync, round, settle }
 }
 export type Purchase = Awaited<ReturnType<typeof openPurchase>>
 
@@ -145,33 +142,39 @@ export async function draftAgreement(world: Purchase): Promise<{ agreement: Sign
   return { agreement: p.agree(documentDigest(document)), document }
 }
 
-const signed = (world: Purchase, plan: IntentPlan) => signTransition(world.p.ledger, plan, [world.p.buyer, world.p.seller])
+const signed = (world: Purchase, plan: IntentPlan) => signTransition(world.p.ledger, { ...plan, once: { id: newOnce(undefined, world.clock.t), ...plan.once } }, [world.p.buyer, world.p.seller])
 
-/** Lock Alice's first coin in escrow (on Alice's replica, at 200). */
+/** Lock Alice's money in escrow (on Alice's replica, at 200). */
 export async function fund(world: Purchase, agreement: SignedDeal, authorTimeMs = 200) {
-  const transition = signed(world, world.p.lock(world.p.coins[0]!, agreement))
+  const transition = signed(world, world.p.lock(agreement))
   world.clock.t = Math.max(world.clock.t, authorTimeMs)
   const result = await world.alice.submit(transition, { commandId: 'fund-1', authorTimeMs })
   return { escrow: freshOutput(transition.intent.body, 0), result }
 }
 
 /** Settle the escrow: Release to Bob or Refund to Alice from the deadline on; Alice signs either. */
-export async function settleEscrowed(world: Purchase, agreement: SignedDeal, escrow: ObjectRef, branch: 'Release' | 'Refund', authorTimeMs: number,
+export async function settleEscrowed(world: Purchase, agreement: SignedDeal, escrow: Held, branch: 'Release' | 'Refund', authorTimeMs: number,
     on: LedgerSession = world.alice): Promise<SubmitResult> {
   world.clock.t = Math.max(world.clock.t, authorTimeMs)
   return on.submit(signed(world, world.p.settle(escrow, agreement, branch)), { commandId: branch.toLowerCase() + '-' + authorTimeMs, authorTimeMs })
 }
 
 /** Who a settlement paid, from the effect it wrote. */
-export const paidTo = (payload: unknown) => (payload as { outputs: { owner: string }[] }).outputs.map(o => o.owner)
+export const paidTo = ({ payload }: Intention): string[] =>
+  expectTag(asRecord(payload).takes!, 'array').items.map(t => expectTag(asRecord(t).owner!, 'text').value)
+/** All of a replica's ledger in one hash. */
+export function ledgerRoot({ session }: LedgerSession): string {
+  const snapshot = session.captureSnapshot()
+  try { return snapshot.stateRoot } finally { session.releaseSnapshot(snapshot.pinId) }
+}
 
 export async function runEscrowDemo(branch: 'Release' | 'Refund' = 'Release') {
   const world = await openPurchase()
   const { alice, bob, p } = world
   const { agreement, document } = await draftAgreement(world)
   const funded = await fund(world, agreement)
-  ensure(funded.result.outcome === 'accepted', funded.result.detail ?? 'funding refused')
-  const escrowBefore = await alice.read()
+  ensure(funded.result.outcome === 'accepted', funded.result.outcome)
+  const { escrow } = funded, before = await alice.object(escrow)
 
   // A later edit changes the document, not the agreement it was signed over, nor the escrow.
   world.clock.t = 230
@@ -179,33 +182,31 @@ export async function runEscrowDemo(branch: 'Release' | 'Refund' = 'Release') {
   await world.sync()
   const after = await readDocument(alice)
   ensure(!equalBytes(documentDigest(after), agreement.deal.documentDigest), 'late edit lost')
-  ensure(JSON.stringify(await alice.read()) === JSON.stringify(escrowBefore), 'escrow state changed by a document edit')
+  ensure(before !== null && equalBytes((await alice.object(escrow))!.datum, before.datum), 'escrow changed by a document edit')
 
-  // Release before the deadline, or refund at it: provisional at once, its effect released in the same fact.
-  const paid = await settleEscrowed(world, agreement, funded.escrow, branch, branch === 'Release' ? 300 : Number(agreement.deal.deadlineMs))
-  ensure(paid.outcome === 'accepted' && paid.effects.length === 1, paid.detail ?? 'no effect')
-  const effectId = paid.effects[0]!
-  const intention = (await alice.intention(effectId))!
-  const provisional = { status: alice.status(paid.factId), release: await alice.provisionalRelease(effectId),
-    finalRelease: await alice.finalRelease(effectId), payload: intention.payload }
-  ensure(provisional.status === 'provisional' && provisional.release && provisional.finalRelease === null, 'expected a provisional payout')
+  // Release before the deadline, or refund at it: provisional at once, and with it what it owes the outside.
+  const paid = await settleEscrowed(world, agreement, escrow, branch, branch === 'Release' ? 300 : Number(agreement.deal.deadlineMs))
+  ensure(paid.outcome === 'accepted' && paid.effects.length === 1, paid.outcome)
+  const effect = paid.effects[0]!, [intention] = await alice.read({ kind: 'intention', ...effect })
+  ensure(intention, 'no effect')
+  const provisional = { status: alice.status(paid.factId), final: await alice.finalEffect(effect) }
+  ensure(provisional.status === 'provisional' && provisional.final === null, 'expected a provisional payout')
 
   // Later, when the owners' anchors close the window: final on both replicas.
   await world.sync()
   await world.settle()
-  const final = { alice: alice.status(paid.factId), bob: bob.status(paid.factId),
-    release: await bob.finalRelease(effectId), state: await bob.readFinal() }
-  ensure(final.alice === 'final' && final.bob === 'final' && final.release, 'payout not final')
-  ensure(JSON.stringify(await alice.read()) === JSON.stringify(await bob.read()), 'replicas diverged')
+  const final = { alice: alice.status(paid.factId), bob: bob.status(paid.factId), effect: await bob.finalEffect(effect) }
+  ensure(final.alice === 'final' && final.bob === 'final' && final.effect, 'payout not final')
+  ensure(ledgerRoot(alice) === ledgerRoot(bob), 'replicas diverged')
   const beneficiary = branch === 'Release' ? p.seller : p.buyer
-  ensure(paidTo(intention.payload).join() === toHex(beneficiary.principalId), 'wrong beneficiary')
-  return { world, agreement, document, after, funded, paid, effectId, intention, provisional, final }
+  ensure(paidTo(intention).join() === toHex(beneficiary.principalId), 'wrong beneficiary')
+  return { world, agreement, document, after, funded, paid, effect, intention, provisional, final }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   for (const branch of ['Release', 'Refund'] as const) {
     const run = await runEscrowDemo(branch)
-    console.log(branch, 'paid', paidTo(run.intention.payload)[0]!.slice(0, 16), 'effect', run.effectId.slice(0, 16),
+    console.log(branch, 'paid', paidTo(run.intention)[0]!.slice(0, 16), 'effect', toHex(run.effect.effectId).slice(0, 16),
       'provisional:', run.provisional.status, 'then final:', run.final.alice, run.final.bob)
   }
   process.exit(0)

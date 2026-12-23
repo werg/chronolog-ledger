@@ -32,6 +32,8 @@ export interface ExecutionSignable {
   readonly domainStateRoot: Bytes32
 }
 
+/** A state of a ledger and its committee's signatures over it: what every import from that state shares. */
+export interface CertifiedState { readonly attestation: ExecutionSignable; readonly certificate: SettlementQC; readonly committee: CommitteeConfig }
 export type SignatureVerifier = (publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array) => boolean
 
 export const COMMITTEE = 'chronolog-ledger/committee/v2'

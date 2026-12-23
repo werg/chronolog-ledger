@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
 import { fromHex, toHex } from '@chronolog-ledger/core'
-import { put, taken, type Exports } from '@chronolog-ledger/ledger-program/rust'
+import { put, taken, type Exports } from '@chronolog-ledger/ledger-program/wasm'
 import { instrumentWasmModule, WASM_FUEL_GLOBAL_EXPORT } from '@chronolog/peer-session/kernel'
 import { badTransactions, brim } from './bad-transactions.js'
 import { rustRows, type Scenario } from './ledger-fixtures.js'

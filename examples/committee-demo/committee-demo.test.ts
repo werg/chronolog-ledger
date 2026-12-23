@@ -3,9 +3,9 @@ import {
   committeeConfigHash, decodeSettlementQC, encodeLedgerCbor, executionAttestationPreimage, principalId, settlementQC, signMLDSA65Sync, toCbor, toHex, U64_MAX,
   validateCommitteeConfig, verifySettlementQC, type CommitteeConfig, type ExecutionSignable, type SettlementQC,
 } from '@chronolog-ledger/core'
-import { decodeCheckpointBundle, encodeCheckpointBundle, exportRecord, finalState, replayRecord } from '@chronolog-ledger/runtime'
+import { exportRecord, finalState, replayRecord } from '@chronolog-ledger/runtime'
 import { decodeKernelCbor, encodeKernelCbor } from '@chronolog/peer-session'
-import { draftAgreement, fund, openPurchase, paidTo } from '../escrow-demo/escrow-demo.js'
+import { draftAgreement, fund, openPurchase } from '../escrow-demo/escrow-demo.js'
 import {
   asymmetric, committeeFinality, equalWeights, memberIdentities, roster, runCommitteeDemo,
   verifyAttestedState, type ExecutionEvidence,
@@ -37,11 +37,11 @@ describe('a committee as the ledger domain\'s finality signers', () => {
     expect(run.carol).toMatchObject({ ok: true, signedWeight: 3n, totalWeight: 4n })
     expect(decodeSettlementQC(run.evidence.qc).signatures).toHaveLength(3)
     // Whoever believes no member runs the record and comes to the state they signed; without the anchors nothing is final
-    const { logId } = run.world.genesis, record = exportRecord(run.world.alice), replayed = await replayRecord(record, { logId })
-    expect(raw((await finalState(replayed, run.committee, run.policy))!.attestation)).toEqual(signables[0])
+    const { logId } = run.world.genesis, record = await exportRecord(run.world.alice), replayed = await replayRecord(record, { logId })
+    expect(raw((await finalState(replayed, run.committee))!.attestation)).toEqual(signables[0])
     const read = decodeKernelCbor(record) as { domains: { ledger: object } }
     const bare = await replayRecord(encodeKernelCbor({ ...read, domains: { ...read.domains, ledger: { ...read.domains.ledger, anchors: [] } } }), { logId })
-    expect(await finalState(bare, run.committee, run.policy)).toBeNull()
+    expect(await finalState(bare, run.committee)).toBeNull()
   }, 120_000)
 
   it('stays provisional with two of four members anchoring and the owners\' anchors do not count; final once three have', async () => {
@@ -69,12 +69,13 @@ describe('the weighted settlement QC is offline evidence', () => {
     expect(run.carol).toMatchObject({ ok: true, signedWeight: 5n, totalWeight: 7n })
     const qc = decodeSettlementQC(run.evidence.qc)
     expect(qc.signatures).toHaveLength(2)
-    expect(run.carol.effects.map(e => [e.id, e.topic, paidTo(e.payload)])).toEqual([[run.paid.effects[0], 'ledger.consumed', [toHex(run.world.p.seller.principalId)]]])
-    // The effect stands on the tree's nodes: another id, a missing node or a changed one prove nothing
-    const { nodes } = run.evidence, [node, ...others] = nodes, changed = node!.bytes.slice()
+    // The effect stands on its proof: for another effect, with another row or changed itself it proves nothing
+    const [shown] = run.evidence.effects, { effect, row, proof } = shown!, changed = proof.slice(), other = row.slice()
     changed[changed.length - 1]! ^= 1
-    for (const bad of [others, [{ ...node!, bytes: changed }, ...others]]) expect(verify({ nodes: bad })).toEqual({ ok: false, code: 'evidence:nodes_missing' })
-    expect(verify({ effectIds: ['ab'.repeat(32)] })).toMatchObject({ ok: false })
+    other[other.length - 1]! ^= 1
+    expect(verify({ effects: [{ effect, row, proof: changed }] })).toMatchObject({ ok: false })
+    expect(verify({ effects: [{ effect, row: other, proof }] })).toEqual({ ok: false, code: 'evidence:effect_missing' })
+    expect(verify({ effects: [{ effect: { ...effect, effectId: new Uint8Array(32) }, row, proof }] })).toMatchObject({ ok: false })
     const check = (value: SettlementQC) => verify({ qc: raw(value) })
     expect(check({ ...qc, signerBitmap: Uint8Array.of(qc.signerBitmap[0]! | 0x10) })).toEqual({ ok: false, code: 'qc:nonzero_bitmap_padding' })
     expect(check({ ...qc, signatures: qc.signatures.slice(1) })).toEqual({ ok: false, code: 'qc:sig_count_mismatch' })
@@ -91,18 +92,13 @@ describe('the weighted settlement QC is offline evidence', () => {
     expect(verify({ qc: qcBy(committee, s, [major, minors[0]!]) })).toMatchObject({ ok: true, signedWeight: 5n })
   })
 
-  it('rejects a forged state, a checkpoint of another fold, a cut the anchors do not make final, and another subject', () => {
+  it('rejects a state the members did not sign, a cut the anchors do not make final, and another subject', () => {
     const s = run.evidence.signable
-    // A state digest the checkpoint does not hold, signed by a quorum: the checkpoint decides
+    // Another root under the same signatures, and one that a quorum signed but the effect is not in
     const forged = { ...s, domainStateRoot: new Uint8Array(32).fill(7) }
     const major = run.committee.members.findIndex(m => m.weight === 4n)
-    expect(verify({ signable: forged, qc: qcBy(run.committee, forged, [major, (major + 1) % 4]) })).toEqual({ ok: false, code: 'evidence:state_mismatch' })
-    // A checkpoint whose ledger topic was changed
-    const { header, nodes } = decodeCheckpointBundle(run.evidence.checkpoint)
-    const topics = header.state.topics.map(([t, h, v]) => [t, h, t === 'ledger' ? { ...(v as object), altered: true } : v] as const)
-    const altered = encodeCheckpointBundle({ header: { ...header, state: { ...header.state, topics } }, nodes, stateRoot: '00'.repeat(32) })
-    expect(verify({ checkpoint: altered })).toEqual({ ok: false, code: 'evidence:checkpoint_mismatch' })
-    expect(verify({ checkpoint: Uint8Array.of(1, 2, 3) })).toEqual({ ok: false, code: 'evidence:checkpoint_invalid' })
+    expect(verify({ signable: forged })).toEqual({ ok: false, code: 'qc:invalid_signature' })
+    expect(verify({ signable: forged, qc: qcBy(run.committee, forged, [major, (major + 1) % 4]) })).toMatchObject({ ok: false, code: expect.stringMatching(/^evidence:/) })
     // Anchors of two members only: the majority cut is not final
     const keep = new Set(run.members.slice(0, 2).map(m => m.publicKeyHex))
     expect(verify({ statements: run.evidence.statements.filter(st => keep.has(st.signer)) })).toEqual({ ok: false, code: 'evidence:cut_mismatch' })

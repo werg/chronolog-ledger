@@ -1,324 +1,234 @@
 import { describe, expect, it } from 'vitest'
 import { admitAs, createLogIdentity, reconcilePeerSessions } from '@chronolog/peer-session'
-import { encodeLedgerCbor, fromHex, sha256, text, toHex, utf8, type LedgerImport } from '@chronolog-ledger/core'
-import { accountOf, allow, approve, asPerson, changeNow, person, PERSON_REF, personOf, readPerson, revoke, buildIntent, capture, deposit, ESCROW_REF, freshOutput, hold, keySigner, office, OFFICE_REF, officeOf, pay, asTreasury, payAll, placeHold, readOffice, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
-import { capability, owned, purchase } from '@chronolog-ledger/kit/testing'
-import { genesisState, type LedgerGenesis, type LedgerStateJson } from '@chronolog-ledger/ledger-program'
-import { LEDGER_BUILTINS, LEDGER_DOMAIN, transitionPayload, type LedgerSession } from './ledger-session.js'
+import { effectId, encodeGenesis, encodeLedgerCbor, fromHex, sha256, text, toHex, utf8, type LedgerImport } from '@chronolog-ledger/core'
+import {
+  accountOf, addDevices, allow, asPerson, asset, capture, changeNow, defineAsset, forDays, freshOutput, hold, keySigner, onceFor, pay, person, PERSON_REF, personOf, readPerson, revoke, setAside, signTransition, takeFrom,
+  type IntentPlan, type LedgerTerms, type Signer,
+} from '@chronolog-ledger/kit'
+import { purchase } from '@chronolog-ledger/kit/testing'
+import { loadLedgerProgram } from './content.js'
+import { LEDGER_DOMAIN, transitionPayload, type LedgerSession } from './ledger-session.js'
+import { onceNo } from './ordered.fixture.js'
 import { createLedgerLog, openLedger } from './replica.js'
-import { applicationEffectId, isVerifiedEffectRelease } from '@chronolog/peer-session/effects'
+import { genesisOf } from './testing.js'
 
 const SLACK = 1_000
+type Genesis = Parameters<LedgerSession['bind']>[1]
 
-async function setup(predicates: 'reference' | 'wasm' = 'wasm') {
-  const clock = { t: 100 }
-  const owner = createLogIdentity()
-  const peer = createLogIdentity()
-  // Trust model: the ledger domain is final when both owners' anchors close a window; no notary.
-  const { genesis, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t,
-    finality: { signers: { roles: ['owner', 'admin'] }, slackMs: SLACK, intervalMs: 0 },
+/** A log of an owner and an admin, whose anchors make it final together: no notary. Both hold a replica; nothing is bound yet. */
+async function log() {
+  const clock = { t: 100_000 }, now = () => clock.t, owner = createLogIdentity(), peer = createLogIdentity()
+  const { genesis, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t, finality: { signers: { roles: ['owner', 'admin'] }, slackMs: SLACK, intervalMs: 0 },
     initialAuthority: admitAs(peer.publicKeyHex, 'admin') })
-  const a = await openLedger({ genesis, identity: owner, now: () => clock.t })
-  const b = await openLedger({ genesis, identity: peer, now: () => clock.t })
+  const a = await openLedger({ genesis, identity: owner, now }), b = await openLedger({ genesis, identity: peer, now })
   await a.session.ingestPeerFacts('authority', facts)
-  // One key per person: the log identity signs facts and intents
-  const buyer = keySigner(owner), seller = keySigner(peer)
-  const p = purchase({ logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }, buyer, seller, { coins: 2 })
-  await a.bind({ ...p.genesis, programs: [...p.genesis.programs, hold] }, { config: a.config({ predicates }) })
-  await reconcilePeerSessions(a.session, b.session)
-  const deal = p.agree(sha256(utf8('Purchase one desk for 100 TEST_USD.')))
+  const ref: LedgerTerms = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 0n, maxFuel: 10_000_000n }
+  // One key per person: the log identity signs entries and intents
+  const alice = keySigner(owner), bob = keySigner(peer), sync = () => reconcilePeerSessions(a.session, b.session)
   // Each signer lists what it holds, then, once the window has passed, closes it (docs/FINALITY.md)
   const round = async (ms: number) => {
     clock.t += ms
     for (const s of [a, b]) await s.session.publishAnchors()
-    await reconcilePeerSessions(a.session, b.session)
+    await sync()
   }
   const settle = async () => { await round(0); await round(SLACK + 10); await round(0) }
-  const sign = (plan: IntentPlan, others: readonly Signer[] = []) => signTransition(p.ledger, plan, [buyer, seller, ...others])
-  const submit = (plan: IntentPlan, commandId: string, authorTimeMs: number) => {
-    clock.t = Math.max(clock.t, authorTimeMs)
-    return a.submit(sign(plan), { commandId, authorTimeMs })
+  const bind = async (genesis: Exclude<Genesis, undefined>) => {
+    const program = await loadLedgerProgram()
+    // Nothing here brings a replica content: that takes a link or a service
+    for (const content of [program, genesis instanceof Uint8Array ? genesis : encodeGenesis(genesis)]) await b.putContent(content)
+    await a.bind(program, genesis)
+    await sync()
   }
-  const lock = p.lock(p.coins[0]!, deal), escrowed = freshOutput(sign(lock).intent.body, 0)
-  return { clock, a, b, p, deal, settle, owner, sign, submit, lock, escrowed }
+  let count = 0
+  const sign = (plan: IntentPlan, others: readonly Signer[] = []) => signTransition(ref, { ...plan, once: { id: onceNo(++count), ...plan.once } }, [alice, bob, ...others])
+  const submit = (on: LedgerSession, transition: ReturnType<typeof sign>) => on.submit(transition, { commandId: toHex(transition.intent.body.once.id), authorTimeMs: ++clock.t })
+  const run = (plan: IntentPlan, on = a, others: readonly Signer[] = []) => submit(on, sign(plan, others))
+  return { clock, a, b, ref, alice, bob, owner, bind, sync, settle, sign, submit, run }
+}
+const root = (l: LedgerSession): string => {
+  const s = l.session.captureSnapshot()
+  try { return s.stateRoot } finally { l.session.releaseSnapshot(s.pinId) }
+}
+
+/** Alice has 200 dollars; she and Bob agreed on a purchase for 100. */
+async function setup() {
+  const w = await log(), p = purchase(w.ref, w.alice, w.bob, { purchases: 2, deadlineMs: BigInt(w.clock.t + 60_000) })
+  await w.bind(genesisOf(p.start))
+  const deal = p.agree(sha256(utf8('Purchase one desk for 100 TEST_USD.'))), fund = w.sign(p.lock(deal)), escrowed = freshOutput(fund.intent.body, 0)
+  return { ...w, p, deal, fund, escrowed, usd: toHex(p.usd.resourceId) }
 }
 
 describe('the ledger on a page log', () => {
-  it('funds and releases an escrow provisionally, releases its effect in the same fact, and turns final on both replicas', async () => {
-    const { a, b, p, deal, settle, owner, submit, lock, escrowed } = await setup()
-    // The genesis reads before any transition commits it to the tree
-    expect(await a.object(toHex(p.coins[0]!.objectId))).toEqual(p.coins[0])
-    expect(await a.objects()).toHaveLength(2)
-    expect(await a.session.query(LEDGER_DOMAIN, 'ledger', { query: 'programs' })).toContain(toHex(ESCROW_REF[1]))
-    const funded = await submit(lock, 'fund-1', 200)
-    expect(funded, funded.detail).toMatchObject({ outcome: 'accepted', effects: [] })
+  it('funds and releases an escrow at once, and turns final on both replicas with what it owes the outside', async () => {
+    const { a, b, p, deal, settle, sync, submit, run, fund, escrowed, usd } = await setup()
+    for (const l of [a, b]) expect([await l.refusal(), await l.balances(p.buyer.principalId)]).toEqual([null, new Map([[usd, 200n]])])
+    const funded = await submit(a, fund)
+    expect(funded).toMatchObject({ outcome: 'accepted', effects: [] })
     // Provisional at once: no wait for finality
     expect(a.status(funded.factId)).toBe('provisional')
-    expect(await a.object(toHex(escrowed.objectId))).toMatchObject({ ownership: { kind: 'sharedByPredicate' }, resources: [deal.deal.asset] })
-
-    const released = await submit(p.settle(escrowed, deal, 'Release'), 'release-1', 300)
-    expect(released, released.detail).toMatchObject({ outcome: 'accepted' })
-    // The id Chronolog's `ctx.effectId` gave the effect is the one a verifier without a session derives
-    const request = { logId: a.session.logId, topic: 'application', partition: 'public', author: owner.publicKeyHex, commandId: 'release-1' } as const
-    expect(released.effects).toEqual([applicationEffectId(request, toHex(escrowed.objectId) + ':0')])
-    const effectId = released.effects[0]!
-    const intention = await a.intention(effectId)
-    expect(intention).toMatchObject({ id: effectId, topic: 'ledger.consumed', payload: { objectId: toHex(escrowed.objectId),
-      outputs: [{ owner: toHex(p.seller.principalId), resources: [{ quantity: '100' }] }] } })
-    expect(await a.provisionalRelease(effectId)).toMatchObject({ effectId, destination: 'payouts', topic: 'ledger.consumed' })
-    expect(await a.finalRelease(effectId)).toBeNull()
+    expect((await a.balances(accountOf(escrowed))).get(usd)).toBe(100n)
+    const released = await run(p.settle(escrowed, deal, 'Release'))
+    expect(released).toMatchObject({ outcome: 'accepted', effects: [{ holder: accountOf(escrowed) }] })
+    const [effect] = released.effects
+    // Whoever knows the entry's request can say the id without a session
+    expect(effect!.effectId).toEqual(effectId(fromHex(a.session.requestOf(LEDGER_DOMAIN, released.factId)!), { objectId: escrowed.objectId, version: 0n }))
+    expect((await a.read({ kind: 'intention', ...effect! }))[0]).toMatchObject({ id: effect!.effectId })
+    expect(await a.finalEffect(effect!)).toBeNull()
+    expect((await a.readFinal({ kind: 'balance', owner: p.seller.principalId, resourceId: p.usd.resourceId })).kind).toBe('pending')
 
     await settle()
-    for (const s of [a, b]) {
-      expect(s.status(funded.factId)).toBe('final')
-      expect(s.status(released.factId)).toBe('final')
-      const release = await s.finalRelease(effectId)
-      expect(isVerifiedEffectRelease(release)).toBe(true)
-      expect(release!.record).toMatchObject({ effectId, payload: intention!.payload })
-      const final = await s.readFinal()
-      expect(final.kind).toBe('final')
+    for (const l of [a, b]) {
+      expect([funded, released].map(r => l.status(r.factId))).toEqual(['final', 'final'])
+      expect(await l.finalEffect(effect!)).toEqual((await a.read({ kind: 'intention', ...effect! }))[0])
+      expect(await l.readFinal({ kind: 'balance', owner: p.seller.principalId, resourceId: p.usd.resourceId })).toMatchObject({ kind: 'final', answers: [100n] })
     }
-    expect(await b.read()).toEqual(await a.read())
+    await sync()
+    expect(root(b)).toBe(root(a))
   })
 
-  it('refuses a second spend of a consumed escrow and a forged signature, leaving the state as it was', async () => {
-    const { clock, a, p, deal, sign, submit, lock, escrowed } = await setup()
-    expect((await submit(lock, 'fund-1', 200)).outcome).toBe('accepted')
-    expect((await submit(p.settle(escrowed, deal, 'Release'), 'release-1', 300)).outcome).toBe('accepted')
-    const before = await a.read()
-    expect(await submit(p.settle(escrowed, deal, 'Refund'), 'refund-1', 600)).toMatchObject({ outcome: 'object:already_consumed', effects: [] })
-
-    // A second coin, the buyer's signature replaced by one of the seller's
-    const other = sign(p.lock(p.coins[1]!, deal)), theirs = sign({ ...p.lock(p.coins[1]!, deal), signers: [p.seller.principalId] })
-    clock.t = 700
-    expect((await a.submit({ ...other, intent: { ...other.intent, signatures: theirs.intent.signatures } }, { commandId: 'fund-2', authorTimeMs: 700 })).outcome)
-      .toBe('auth:invalid_signature')
-    expect(await a.read()).toEqual(before)
-  })
-
-  it('refuses the whole fact when its release names the wrong payload, so no effect is decided without its transition', async () => {
-    const { clock, a, p, deal, owner, sign, submit, lock, escrowed } = await setup()
-    expect((await submit(lock, 'fund-1', 200)).outcome).toBe('accepted')
-    const before = await a.read()
-    const input = transitionPayload(sign(p.settle(escrowed, deal, 'Release')))
-    const effectId = applicationEffectId({ logId: a.session.logId, topic: 'application', partition: 'public', author: owner.publicKeyHex,
-      commandId: 'release-1' }, toHex(escrowed.objectId) + ':0')
-    clock.t = 300
-    const res = await a.session.authorCommand({ domain: LEDGER_DOMAIN, topic: 'ledger', command: 'transition', input, commandId: 'release-1',
-      authorTimeMs: 300,
-      more: [{ topic: 'effects', command: 'release', input: { command: 'release', arguments: { effectId, payloadDigest: 'ab'.repeat(32), destination: 'payouts' } } }] })
-    expect(res.provisionalOutcomes.map(o => o.reason ?? o.status)).toEqual(['ATOMIC_FACT_ROLLED_BACK', 'effect_payload_mismatch'])
-    expect(await a.read()).toEqual(before)
-    expect(await a.provisionalRelease(effectId)).toBeNull()
+  it('refuses a second use of an escrow and a forged signature, leaving the state as it was', async () => {
+    const { a, p, deal, sign, submit, run, fund, escrowed } = await setup()
+    expect((await submit(a, fund)).outcome).toBe('accepted')
+    expect((await run(p.settle(escrowed, deal, 'Release'))).outcome).toBe('accepted')
+    const before = await a.balances(p.buyer.principalId)
+    expect(await run(p.settle(escrowed, deal, 'Refund'))).toMatchObject({ outcome: 'object:already_consumed', effects: [] })
+    // The buyer's signature replaced by one of the seller's
+    const other = sign(p.lock(deal)), theirs = sign({ signers: [p.seller.principalId] })
+    expect((await submit(a, { ...other, intent: { ...other.intent, signatures: theirs.intent.signatures } })).outcome).toBe('auth:invalid_signature')
+    // The same intention twice is one
+    expect((await a.submit(fund, { commandId: 'again' })).outcome).toBe('once:done')
+    expect(await a.balances(p.buyer.principalId)).toEqual(before)
   })
 
   it('writes no intent, statement, import or evidence that every replica would refuse for its size', async () => {
-    const { p, sign, lock } = await setup()
-    const t = sign(lock), statement = t.statements![0]!, most = 1024 * 1024
-    const at = (n: number) => ({ ...t, evidence: [new Uint8Array(n)] })
-    expect(transitionPayload(at(most)).evidence![0]).toHaveLength(2 * most)
-    const large = encodeLedgerCbor(text('x'.repeat(most)))
-    const id = new Uint8Array(32), imported: LedgerImport = { attestation: { logId: id, domainId: 'l', contractHash: id, committeeConfigHash: id, executedThroughMs: 0n, executedInputFrontierHash: id, executionFrontierHash: id, domainStateRoot: id },
-      certificate: { format: 'chronolog-settlement-qc/v1', qcKind: 'execution', committeeConfigHash: id, signerBitmap: id, signatures: [] }, committee: { members: [] }, row: { kind: 'object', object: p.coins[0]! }, proof: large }
-    const body = { ...t.intent.body, redeemersByTarget: [{ target: { kind: 'input' as const, index: 0 }, redeemer: large, fuelLimit: 0n }] }
-    for (const over of [at(most + 1), { ...t, intent: { ...t.intent, body } }, { ...t, statements: [{ ...statement, core: { ...statement.core, payload: large } }] },
-      { ...t, imports: [imported] }]) expect(() => transitionPayload(over)).toThrow('LEDGER_PART_TOO_LARGE:')
+    const { a, fund: t } = await setup(), statement = t.statements[0]!, most = 1024 * 1024, large = encodeLedgerCbor(text('x'.repeat(most))), id = new Uint8Array(32)
+    const imported: LedgerImport = { attestation: { logId: id, domainId: 'l', contractHash: id, committeeConfigHash: id, executedThroughMs: 0n, domainStateRoot: id },
+      certificate: { format: 'chronolog-settlement-qc/v1', qcKind: 'execution', committeeConfigHash: id, signerBitmap: id, signatures: [] }, committee: { members: [] },
+      row: { kind: 'account', principalId: id, resourceId: id, balance: 1n }, proof: large }
+    expect(transitionPayload({ ...t, evidence: [new Uint8Array(most)] }).length).toBeGreaterThan(most)
+    const before = a.session.provisionalCommands(LEDGER_DOMAIN).length
+    for (const over of [{ ...t, evidence: [new Uint8Array(most + 1)] }, { ...t, statements: [{ ...statement, core: { ...statement.core, payload: large } }] }, { ...t, imports: [imported] }]) {
+      await expect(a.submit(over, { commandId: 'large' })).rejects.toThrow('LEDGER_PART_TOO_LARGE:')
+    }
+    expect(a.session.provisionalCommands(LEDGER_DOMAIN)).toHaveLength(before)
   })
 
-  it('decides an escrow alike on the pinned wasm interpreter (the default) and the reference evaluator', async () => {
-    const seen = []
-    for (const predicates of ['wasm', 'reference'] as const) {
-      const { a, p, deal, submit, lock, escrowed } = await setup(predicates)
-      expect((await submit(lock, 'fund-1', 200)).outcome).toBe('accepted')
-      // Refund before the deadline: the predicate refuses, with the same code on both
-      expect((await submit(p.settle(escrowed, deal, 'Refund'), 'early-1', 300)).outcome).toBe('predicate:rejected(1007)')
-      const released = await submit(p.settle(escrowed, deal, 'Release'), 'release-1', 301)
-      expect(released.outcome).toBe('accepted')
-      seen.push(((await a.intention(released.effects[0]!))!.payload as { outputs: { resources: object[] }[] }).outputs.map(o => o.resources.length))
-    }
-    expect(seen).toEqual([[1], [1]])
+  it('tells what a payload can count, also one that is no transaction', async () => {
+    const { a, fund } = await setup(), payload = transitionPayload(fund), { maxFuel } = await a.terms()
+    const bound = await a.bound(payload)
+    expect(bound > 0n && bound <= maxFuel).toBe(true)
+    expect(await a.bound(new Uint8Array(5))).toBe(5n)
   })
 
   it('pays between accounts and settles a hold, final on both replicas', async () => {
-    const { p, a, b, submit, sign, settle } = await setup()
-    const usd = toHex(p.usd.resourceId), [buyer, seller] = [p.buyer, p.seller].map(s => toHex(s.principalId)) as [string, string]
-    const terms = { from: p.buyer.principalId, to: p.seller.principalId, resourceId: p.usd.resourceId }
-    expect((await submit(deposit(p.coins[0]!, p.buyer.principalId), 'deposit-1', 200)).outcome).toBe('accepted')
+    const { p, a, b, sign, submit, run, settle, usd } = await setup(), [from, to] = [p.buyer.principalId, p.seller.principalId], sum = (amount: bigint) => ({ resourceId: p.usd.resourceId, amount })
     // Two payments signed before either was sent
-    const plans = [pay({ ...terms, amount: 10n }), pay({ ...terms, amount: 10n })]
-    for (const [i, plan] of plans.entries()) expect((await submit(plan, 'pay-' + i, 210 + i)).outcome).toBe('accepted')
-    expect((await submit(pay({ ...terms, amount: 81n }), 'pay-9', 220)).outcome).toBe('account:insufficient')
-    const place = placeHold({ ...terms, amount: 30n, expiresMs: 100_000n }), held = freshOutput(sign(place).intent.body, 0)
-    expect((await submit(place, 'hold-1', 230)).outcome).toBe('accepted')
-    const box = (await a.object(toHex(held.objectId)))!
-    expect((await submit(capture(box, { payer: terms.from, payee: terms.to, expiresMs: 100_000n }, 25n), 'capture-1', 240)).outcome).toBe('accepted')
+    const signed = [10n, 10n].map(n => sign(pay({ from, to, ...sum(n) })))
+    for (const t of signed) expect((await submit(a, t)).outcome).toBe('accepted')
+    expect((await run(pay({ from, to, ...sum(181n) }))).outcome).toBe('row:too_little')
+    expect((await run({ ...pay({ from, to, ...sum(1n) }), signers: [to] })).outcome).toBe('row:not_signed')
+    expect((await run(hold({ from, to, sum: sum(30n), until: forDays(3) }))).outcome).toBe('accepted')
+    const [[rowId, row]] = await a.rows({ owner: from }) as unknown as [[string, NonNullable<Awaited<ReturnType<LedgerSession['row']>>>]]
+    expect([row, await a.rows({ named: to }), (await a.balances(from)).get(usd)]).toEqual([await a.row(rowId), new Map([[rowId, row]]), 150n])
+    expect((await run(capture({ rowId: fromHex(rowId), row }, to, 25n))).outcome).toBe('accepted')
+    expect([await a.row(rowId), (await a.rows()).size]).toEqual([null, 0])
     await settle()
-    for (const s of [a, b]) {
-      expect(await s.balances(buyer)).toEqual(new Map([[usd, 55n]]))
-      expect(await s.balances(seller)).toEqual(new Map([[usd, 45n]]))
-      expect((await s.readFinal()).kind).toBe('final')
-    }
+    for (const l of [a, b]) expect([(await l.balances(from)).get(usd), (await l.balances(to)).get(usd)]).toEqual([155n, 45n])
   })
 
-  it('takes a capability grant and its use as ordinary facts', async () => {
-    const { p, a, submit, sign } = await setup()
-    const grant: IntentPlan = { signers: [p.buyer.principalId], outputs: [{ ownership: owned(p.seller), capability: capability(
-      { kind: 'SpendCap', grantor: p.buyer.principalId, resourceIds: [p.usd.resourceId], allowedRecipients: null }) }] }
-    const cap = freshOutput(sign(grant).intent.body, 0), coin = p.coins[0]!
-    expect((await submit(grant, 'grant-1', 200)).outcome).toBe('accepted')
-    const spend: IntentPlan = { signers: [p.seller.principalId], inputs: [{ object: coin }], refs: [cap],
-      outputs: [{ ownership: owned(p.seller), resources: coin.resources }] }
-    expect((await submit(spend, 'spend-1', 210)).outcome).toBe('auth:missing_owner_signature')
-    const uses = [{ capability: cap, spend: coin, resourceId: p.usd.resourceId }]
-    expect((await submit({ ...spend, uses }, 'spend-2', 220)).outcome).toBe('accepted')
-    expect(await a.object(toHex(coin.objectId))).toBeNull()
-  })
-})
-
-describe('an office on a page log', () => {
-  it('is used by whoever the log gives the role, until it takes the role away', async () => {
-    const clock = { t: 100 }, owner = createLogIdentity(), peer = createLogIdentity(), writer = createLogIdentity(), [alice, bob, carol] = [owner, peer, writer].map(keySigner) as [Signer, Signer, Signer]
-    const { genesis: log, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t, finality: { signers: { roles: ['owner'] }, slackMs: SLACK, intervalMs: 0 },
-      initialAuthority: [...admitAs(peer.publicKeyHex, 'admin'), ...admitAs(writer.publicKeyHex, 'writer')] })
-    const a = await openLedger({ genesis: log, identity: owner, now: () => clock.t }), b = await openLedger({ genesis: log, identity: peer, now: () => clock.t })
-    await a.session.ingestPeerFacts('authority', facts)
-    const ledger = { logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }, { usd, coins } = purchase(ledger, alice, bob)
-    await a.bind({ ...ledger, programs: [office], resources: [usd], objects: coins }, { config: a.config({ roles: ['administrator'] }) })
-    const signers = [alice, bob, carol], run = async (plan: IntentPlan) => {
-      clock.t += 10
-      return (await a.submit(signTransition(ledger, plan, signers), { commandId: 'at-' + clock.t })).outcome
+  it('finds what was given, by whom, and what is defined', async () => {
+    const { p, a, b, sync, run, alice, bob } = await setup(), points = asset((await a.terms()), bob.principalId, { name: 'points' })
+    expect((await run(defineAsset(points, [{ to: alice.principalId, amount: 7n }], { mint: { to: alice.principalId } }))).outcome).toBe('accepted')
+    expect((await run(setAside({ from: alice.principalId, sum: { resourceId: points.resourceId, amount: 5n }, by: bob.principalId, until: forDays(2) }))).outcome).toBe('accepted')
+    await sync()
+    for (const l of [a, b]) {
+      expect((await l.assets()).sort((x, y) => Number(x.supply.circulating - y.supply.circulating))).toMatchObject([{ definition: points, supply: { circulating: 7n } }, { definition: p.usd, supply: { circulating: 200n } }])
+      expect((await l.objects({ asset: points.resourceId })).map(o => o.capability!.spec.kind)).toEqual(['MintCap'])
+      expect((await l.rows({ asset: points.resourceId })).size).toBe(1)
+      expect((await l.rows({ asset: p.usd.resourceId })).size).toBe(0)
     }
-    const seat = officeOf({ role: 'administrator', threshold: 2n }, {}), opening: IntentPlan = { signers: [alice.principalId], outputs: [seat], commandId: new Uint8Array(32).fill(7) }
-    expect(await run(opening)).toBe('accepted')
-    const held = (await a.objects({ guard: OFFICE_REF })).find(readOffice)!
-    expect(await run(deposit(coins[0]!, alice.principalId))).toBe('accepted')
-    expect(await run(pay({ from: alice.principalId, to: accountOf(held), resourceId: usd.resourceId, amount: 90n }))).toBe('accepted')
-    const spend = (...who: Signer[]) => payAll(asTreasury(held, who.map(s => s.principalId)), [{ to: carol.principalId, resourceId: usd.resourceId, amount: 30n }])
-    expect(await run(spend(alice, carol))).toBe('predicate:rejected(1323)')
-    expect(await run(spend(alice, bob))).toBe('accepted')
-    // Agreed apart, and carried out by someone who has another role
-    const apart = spend(carol), given = [alice, bob].map(s => approve(buildIntent(ledger, apart), s))
-    expect(await run({ ...apart, statements: given })).toBe('accepted')
-    const last = spend(carol), late = { ...last, statements: [alice, bob].map(s => approve(buildIntent(ledger, last), s)) }
-    clock.t += 10
-    expect(await a.session.submitAuthority([{ relation: 'revoke_device', principalHex: peer.publicKeyHex }])).toMatchObject({ ok: true })
-    expect(await run(late)).toBe('predicate:rejected(1323)')
-    expect(await run(spend(alice, bob))).toBe('predicate:rejected(1323)')
-    await reconcilePeerSessions(a.session, b.session)
-    expect(await b.read()).toEqual(await a.read())
-  }, 30_000)
-})
+    const [[rowId, row]] = await b.rows({ named: bob.principalId }) as unknown as [[string, NonNullable<Awaited<ReturnType<LedgerSession['row']>>>]]
+    expect((await run(takeFrom({ rowId: fromHex(rowId), row }, 5n, bob.principalId), b)).outcome).toBe('accepted')
+    expect((await b.balances(bob.principalId)).get(toHex(points.resourceId))).toBe(5n)
+    // What only one device has is on the other's tables too, once it hears of it
+    expect((await a.balances(bob.principalId)).size).toBe(0)
+    await sync()
+    expect((await a.balances(bob.principalId)).get(toHex(points.resourceId))).toBe(5n)
+  })
 
-describe('a genesis too large for a fact', () => {
-  it('is refused before anybody signs it', async () => {
-    const owner = createLogIdentity(), alice = keySigner(owner), { genesis: log, facts } = createLedgerLog({ creator: owner, createdAtMs: 100, finality: { signers: { roles: ['owner'] }, slackMs: SLACK, intervalMs: 0 } })
-    const a = await openLedger({ genesis: log, identity: owner, now: () => 100 })
-    await a.session.ingestPeerFacts('authority', facts)
-    const ledger = { logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }, { usd, coins } = purchase(ledger, alice, alice)
-    // Its rows take twice their bytes: 240 objects of 4 KB
-    const objects = Array.from({ length: 240 }, (_, i) => ({ ...coins[0]!, objectId: sha256(utf8('large ' + i)), resources: [], datum: encodeLedgerCbor(text('x'.repeat(4000))) }))
-    await expect(a.bind({ ...ledger, resources: [usd], objects })).rejects.toThrow(/^LEDGER_GENESIS_TOO_LARGE:/)
-    // Nothing was bound, so a smaller one still can be
-    await a.bind({ ...ledger, resources: [usd], objects: objects.slice(0, 2) })
-    expect(await a.objects()).toHaveLength(2)
-  }, 30_000)
+  it('pays one invoice once, whichever device pays it', async () => {
+    const { p, a, b, sync, run } = await setup(), bill = { ...pay({ from: p.buyer.principalId, to: p.seller.principalId, resourceId: p.usd.resourceId, amount: 40n }), once: { id: onceFor(utf8('invoice 7')) } }
+    const both = [await run(bill, a), await run(bill, b)]
+    expect(both.map(r => r.outcome)).toEqual(['accepted', 'accepted'])
+    await sync()
+    for (const l of [a, b]) {
+      expect(both.map(r => l.outcome(r.factId))).toEqual(['accepted', 'once:done'])
+      expect((await l.balances(p.seller.principalId)).get(toHex(p.usd.resourceId))).toBe(40n)
+    }
+  })
 })
 
 describe('one person on two devices', () => {
   it('acts from each, on the same money, and either undoes what the other did', async () => {
-    const clock = { t: 100 }, phone = createLogIdentity(), laptop = createLogIdentity(), [p, l, friend] = [phone, laptop, createLogIdentity()].map(keySigner) as [Signer, Signer, Signer]
-    const { genesis: log, facts } = createLedgerLog({ creator: phone, createdAtMs: clock.t, finality: { signers: { roles: ['owner'] }, slackMs: SLACK, intervalMs: 0 }, initialAuthority: admitAs(laptop.publicKeyHex, 'admin') })
-    const a = await openLedger({ genesis: log, identity: phone, now: () => clock.t }), b = await openLedger({ genesis: log, identity: laptop, now: () => clock.t })
-    await a.session.ingestPeerFacts('authority', facts)
-    const ledger = { logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }, { usd, coins } = purchase(ledger, p, l)
-    await a.bind({ ...ledger, programs: [person], resources: [usd], objects: coins }, { config: a.config() })
-    let sent = 0
-    const run = async (on: LedgerSession, plan: IntentPlan) => {
-      clock.t += 10
-      const result = await on.submit(signTransition(ledger, plan, [p, l, friend]), { commandId: 'device-' + ++sent })
-      await reconcilePeerSessions(a.session, b.session)
-      return result.outcome
-    }
-    const find = async (on: LedgerSession) => (await on.objects({ guard: PERSON_REF })).find(o => readPerson(o)!.devices.length)!
-    await reconcilePeerSessions(a.session, b.session)
-    expect(await run(a, { signers: [p.principalId], outputs: [personOf({ devices: [p.principalId, l.principalId], waitMs: 5_000n, recovery: { threshold: 1n, members: [{ who: friend.principalId, weight: 1n }] } })] })).toBe('accepted')
+    const w = await log(), { a, b, clock, alice: phone, bob: laptop } = w, friend = keySigner(createLogIdentity()), [p, l] = [phone.principalId, laptop.principalId]
+    const usd = asset(w.ref, p, { name: 'usd', supply: 'fixed' })
+    await w.bind(genesisOf({ programs: [person], resources: [usd], accounts: [{ owner: p, resourceId: usd.resourceId, amount: 100n }] }))
+    const run = async (on: LedgerSession, plan: IntentPlan) => { const { outcome } = await w.run(plan, on, [friend]); await w.sync(); return outcome }
+    const find = async (on: LedgerSession) => (await on.objects({ program: PERSON_REF })).find(o => readPerson(o))!
+    expect(await run(a, { signers: [p], outputs: [personOf({ devices: [p], waitMs: 5_000n, recovery: { threshold: 1n, members: [{ who: friend.principalId, weight: 1n }] } })] })).toBe('accepted')
+    expect(await run(a, addDevices(await find(a), [l], p))).toBe('accepted')
     const mine = await find(b), account = accountOf(mine), entry = { resourceId: usd.resourceId, amount: 40n }
-    expect(await run(a, deposit(coins[0]!, p.principalId, account))).toBe('accepted')
-    expect(await run(b, pay({ from: asPerson(mine, l.principalId), to: l.principalId, ...entry }))).toBe('accepted')
+    expect(await run(a, pay({ from: p, to: account, ...entry, amount: 100n }))).toBe('accepted')
+    expect(await run(b, pay({ from: asPerson(mine, l), to: l, ...entry }))).toBe('accepted')
     // The phone lets the laptop's own key draw on the account, and the laptop takes that back
-    expect(await run(a, allow({ from: asPerson(mine, p.principalId), to: l.principalId, resourceIds: [usd.resourceId], limits: { total: 10n } }))).toBe('accepted')
-    const cap = (await b.objects({ grantor: account }))[0]!
-    const draw = () => pay({ from: account, to: l.principalId, resourceId: usd.resourceId, amount: 5n, allowance: { capability: cap, by: l.principalId } })
+    expect(await run(a, allow({ from: asPerson(mine, p), to: l, resourceId: usd.resourceId, limits: { total: 10n } }))).toBe('accepted')
+    const [cap] = await b.objects({ grantor: account })
+    const draw = () => pay({ from: { ...asPerson(mine, l), signers: [] }, to: l, resourceId: usd.resourceId, amount: 5n, allowance: { capability: cap!, by: l } })
     expect(await run(b, draw())).toBe('accepted')
-    expect(await b.allowances(account)).toMatchObject([{ object: cap, ended: false, record: { used: 5n, limits: { total: 10n } } }])
-    expect(await run(b, revoke(asPerson(mine, l.principalId), cap))).toBe('accepted')
+    expect(await b.allowances(account)).toMatchObject([{ object: cap, ended: false, left: 5n, record: { used: 5n, limits: { total: 10n } } }])
+    expect(await run(b, revoke(asPerson(mine, l), cap!))).toBe('accepted')
     expect(await a.allowances(account)).toMatchObject([{ object: cap, ended: true }])
-    expect(await a.allowances(p.principalId)).toEqual([])
+    expect(await a.allowances(p)).toEqual([])
     expect(await run(b, draw())).toBe('capability:revoked')
-    expect(await run(b, changeNow(mine, { devices: [l.principalId] }, [l.principalId, friend.principalId]))).toBe('accepted')
-    expect(await run(a, pay({ from: asPerson(await find(a), p.principalId), to: p.principalId, ...entry }))).toBe('predicate:rejected(1332)')
-    expect(await a.balances(toHex(account))).toEqual(await b.balances(toHex(account)))
-    expect(await b.read()).toEqual(await a.read())
+    clock.t += 10
+    expect(await run(b, changeNow(mine, { devices: [l] }, [l, friend.principalId]))).toBe('accepted')
+    expect(await run(a, pay({ from: asPerson(await find(a), p), to: p, ...entry }))).toBe('predicate:rejected(1332)')
+    expect(await a.balances(account)).toEqual(await b.balances(account))
+    expect(root(b)).toBe(root(a))
   }, 30_000)
 })
 
-describe('a ledger someone else bound', () => {
-  /** Its owner binds the ledger topic as `bind` states; a member receives that and judges it. */
-  async function bound(change: (of: { ledger: LedgerSession; genesis: LedgerGenesis; state: LedgerStateJson }) => Record<string, unknown>) {
-    const clock = { t: 100 }, owner = createLogIdentity(), peer = createLogIdentity()
-    const { genesis: log, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t, finality: { signers: { roles: ['owner'] }, slackMs: SLACK, intervalMs: 0 },
-      initialAuthority: admitAs(peer.publicKeyHex, 'writer') })
-    const a = await openLedger({ genesis: log, identity: owner, now: () => clock.t }), b = await openLedger({ genesis: log, identity: peer, now: () => clock.t })
-    await a.session.ingestPeerFacts('authority', facts)
-    const { genesis } = purchase({ logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }, keySigner(owner), keySigner(peer), { coins: 2 })
-    const state = genesisState(genesis)
-    const act = async (assertion: Record<string, unknown>) => {
-      clock.t += 1
-      expect(await a.session.submitAuthority([{ topic: 'ledger', module: a.refs.program, exportName: 'default', imports: {}, builtins: LEDGER_BUILTINS,
-        config: a.config(), ...assertion }] as never)).toMatchObject({ ok: true })
-      await reconcilePeerSessions(a.session, b.session)
+describe('a ledger that a log binds', () => {
+  it('is none until then, and says so', async () => {
+    const { a, b, ref, alice, sign, submit } = await log()
+    for (const l of [a, b]) {
+      expect([l.binding, await l.refusal()]).toEqual([null, 'LEDGER_UNBOUND'])
+      await expect(l.read({ kind: 'limits' })).rejects.toMatchObject({ code: 'LEDGER_UNBOUND' })
+      await expect(l.objects()).rejects.toMatchObject({ code: 'LEDGER_UNBOUND' })
     }
-    await act({ relation: 'bind', domain: LEDGER_DOMAIN, initialState: state, ...change({ ledger: a, genesis, state }) })
-    return { a, b, act, state }
-  }
-  const entries = (state: LedgerStateJson, table: string) => Object.keys(state.pending!).filter(k => k.startsWith(table + '/'))
-  const with_ = (state: LedgerStateJson, more: Record<string, string>) => ({ initialState: { ...state, pending: { ...state.pending, ...more } } })
+    expect(ref.logId).toEqual(fromHex(a.session.logId))
+    await expect(submit(a, sign({ signers: [alice.principalId] }))).rejects.toMatchObject({ code: 'LEDGER_UNBOUND' })
+  })
 
-  it('is followed when its genesis is one the rules make', async () => {
-    const { a, b } = await bound(() => ({}))
-    expect([a.registrationRefusal(), b.registrationRefusal()]).toEqual([null, null])
-    expect(await b.objects()).toHaveLength(2)
+  it('has the same bytes for its genesis in every log', async () => {
+    const at = async () => { const w = await log(); await w.bind({}); return w.b.binding!.initialState }
+    expect(await at()).toBe(await at())
   })
-  it.each<[string, Parameters<typeof bound>[0], string]>([
-    ['more in accounts than was issued', ({ state }) => {
-      const resource = entries(state, 'supply')[0]!.slice('supply/'.length)
-      return with_(state, { ['accounts/' + '11'.repeat(32) + resource]: 'a16762616c616e63655820' + '00'.repeat(31) + '05' })
-    }, 'LEDGER_GENESIS_INVALID'],
-    ['a supply that differs from what is held', ({ state }) => {
-      const key = entries(state, 'supply')[0]!, value = state.pending![key]!
-      return with_(state, { [key]: value.replace(/..$/, x => x === '00' ? '01' : '00') })
-    }, 'LEDGER_GENESIS_INVALID'],
-    ['a transition already marked as done', ({ state }) => with_(state, { ['receipts/' + '22'.repeat(32)]: 'a0' }), 'LEDGER_GENESIS_INVALID'],
-    ['tables that are only named by their root', ({ state }) => ({ initialState: { format: state.format, tables: 'cas:sha256-' + '33'.repeat(32) } }), 'LEDGER_GENESIS_INVALID'],
-    ['the config of another log', ({ ledger }) => ({ config: ledger.config({ logId: '44'.repeat(32) }) }), 'LEDGER_CONFIG_INVALID'],
-    ['another program', () => ({ module: 'cas:sha256-' + '55'.repeat(32) }), 'LEDGER_PROGRAM_UNSUPPORTED'],
-  ])('is refused by every replica: %s', async (_name, change, refusal) => {
-    const { a, b } = await bound(change)
-    for (const r of [a, b]) {
-      expect(r.registrationRefusal()).toBe(refusal)
-      await expect(r.read()).rejects.toThrow(refusal)
-    }
+
+  it('starts from nothing that its rules refuse, on any replica', async () => {
+    const { a, b, bind, ref, alice } = await log(), usd = asset(ref, alice.principalId, { name: 'usd', supply: 'fixed' })
+    await bind(encodeLedgerCbor(text('no genesis'))).catch(() => {})
+    for (const l of [a, b]) await expect(l.balances(usd.resourceId)).rejects.toThrow('genesis:malformed')
   })
-  it('stays refused after its binding is replaced by a sound one, and a raised authority cut is no reason to refuse', async () => {
-    const forged = await bound(({ state }) => with_(state, { ['receipts/' + '22'.repeat(32)]: 'a0' }))
-    const rebind = async (w: typeof forged, more: Record<string, unknown>) => {
-      const { programHash, revision } = w.a.session.authority!.bindings(Number.MAX_SAFE_INTEGER).get('ledger')!
-      await w.act({ relation: 'rebind', from: { programHash, revision }, ...more })
-    }
-    await rebind(forged, { config: forged.a.config({ authorityCutMs: '2' }), initialState: forged.state })
-    expect(forged.b.registrationRefusal()).toBe('LEDGER_GENESIS_INVALID')
-    const sound = await bound(() => ({}))
-    await rebind(sound, { config: sound.a.config({ authorityCutMs: '2' }) })
-    expect(sound.b.registrationRefusal()).toBeNull()
+
+  it('goes on by other rules with the state it has', async () => {
+    const { a, b, p, clock, bind: _, sync, run, settle } = await setup(), before = await a.balances(p.buyer.principalId)
+    expect((await a.terms()).maxFuel).toBe(10_000_000n)
+    clock.t += 10
+    expect(await a.session.submitAuthority([await a.change({ config: { maxFuel: 5_000_000n } })])).toMatchObject({ ok: true })
+    await sync()
+    await settle()
+    for (const l of [a, b]) expect([(await l.terms()).maxFuel, l.config.maxFuel, await l.balances(p.buyer.principalId)]).toEqual([5_000_000n, 5_000_000n, before])
+    expect((await run(pay({ from: p.buyer.principalId, to: p.seller.principalId, resourceId: p.usd.resourceId, amount: 1n }), b)).outcome).toBe('accepted')
   })
 })

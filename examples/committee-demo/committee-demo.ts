@@ -11,27 +11,22 @@
  * fold: no member orders, sequences or votes on facts.
  *
  * After the cut is final, members who folded the same final state sign one `ExecutionSignable` over
- * the final cut (its time and fact ids), Chronolog's checkpoint root of that fold and the ledger's
- * state digest (`ledgerStateRoot`); a weighted `SettlementQC` (more than two thirds of the weight)
- * collects their signatures. The QC is evidence for a reader outside the log: Carol checks it
- * offline with `verifySettlementQC`, re-deciding the cut from the anchor statements with
- * `decideAnchorFinality` and reading the settlement's effect, with the tree nodes that prove it, under
- * the ledger root the checkpoint and the QC name. It never feeds the fold or finality. For a ledger whose committee also agrees on
+ * it: the ledger, the program in force, the cut's time and the state's root. A weighted `SettlementQC`
+ * (more than two thirds of the weight) collects their signatures. The QC is evidence for a reader
+ * outside the log: Carol checks it offline with `verifySettlementQC`, decides from the anchor
+ * statements that nothing before that time can still change (`decideAnchorFinality`), and reads what the
+ * settlement owes the outside with the proof that it stands in the state the members signed. It never
+ * feeds the fold or finality. For a ledger whose committee also agrees on
  * its order, see `consensus` in `packages/runtime/src/profiles.ts`.
  */
 import { pathToFileURL } from 'node:url'
 import {
-  committeeOf, committeePolicy, decideAnchorFinality, decodeSettlementQC, encodeLedgerCbor, equalBytes, fromHex, toCbor, toHex, verifySettlementQC,
-  type AnchorPolicy, type CommitteeConfig, type ExecutionSignable, type SettlementQC,
+  committeeOf, committeePolicy, decideAnchorFinality, decodeSettlementQC, encodeLedgerCbor, equalBytes, fromHex, toCbor, toHex, topic, verifySettlementQC,
+  type AnchorPolicy, type CommitteeConfig, type ExecutionSignable, type RowKey, type SettlementQC,
 } from '@chronolog-ledger/core'
-import {
-  LEDGER_STATE_FORMAT, LedgerState, recordReads, witnessTables, type EffectIntention, type LedgerStateJson, type WitnessNode,
-} from '@chronolog-ledger/ledger-program'
-import {
-  certifyState, checkpointStateRoot, cutHash, decodeCheckpointBundle, finalState, signAttestation,
-  type AnchorStatement, type AttestationSignature, type CutFact,
-} from '@chronolog-ledger/runtime'
-import { draftAgreement, fund, identity, openPurchase, paidTo, settleEscrowed, SLACK_MS } from '../escrow-demo/escrow-demo.js'
+import { certifyState, finalState, signAttestation, type AnchorStatement, type AttestationSignature, type EffectRef } from '@chronolog-ledger/runtime'
+import { check } from '@chronolog/state-tree'
+import { draftAgreement, fund, identity, openPurchase, settleEscrowed, SLACK_MS } from '../escrow-demo/escrow-demo.js'
 
 function ensure(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -70,27 +65,27 @@ export interface CarolPins {
   readonly programHash: string
 }
 
-/** Everything a member hands Carol: anchors, the domain's facts (id, author time), the checkpoint and the QC. */
+/** A fact as the anchors name it. */
+export interface CutFact { readonly id: string; readonly authorTime: number }
+/** Everything a member hands Carol: anchors, the domain's facts (id, author time), the QC over the state, and what she asked about with its proof. */
 export interface ExecutionEvidence {
   readonly statements: readonly AnchorStatement[]
   readonly facts: readonly CutFact[]
-  readonly checkpoint: Uint8Array
   readonly signable: ExecutionSignable
   readonly qc: Uint8Array
-  /** Effects the reader asks about, and the ledger tree nodes that show them under the state's root. */
-  readonly effectIds: readonly string[]
-  readonly nodes: readonly WitnessNode[]
+  readonly effects: readonly { readonly effect: EffectRef; readonly row: Uint8Array; readonly proof: Uint8Array }[]
 }
+/** Where a contract's effect stands in a ledger's state. */
+export const effectKey = ({ holder, effectId }: EffectRef): RowKey => [topic('account', holder), 'intentions', effectId]
 
 const encodedSignable = (s: ExecutionSignable) => toHex(encodeLedgerCbor(toCbor(s)))
 
 /**
- * Carol, offline: re-decide the cut from the anchors under the pinned policy, check the checkpoint
- * is that cut's fold and the ledger state digest its ledger topic's, check the weighted QC over the
- * signable, and read the effects from the tree nodes under that state's root.
+ * Carol, offline: re-decide the cut from the anchors under the pinned policy, check the weighted QC over
+ * the signable, and that each effect stands under the root it names.
  */
 export function verifyAttestedState(evidence: ExecutionEvidence, pins: CarolPins):
-    { ok: true; signedWeight: bigint; totalWeight: bigint; throughMs: number; effects: EffectIntention[] } | { ok: false; code: string } {
+    { ok: true; signedWeight: bigint; totalWeight: bigint; throughMs: number } | { ok: false; code: string } {
   const s = evidence.signable
   if (!equalBytes(s.logId, fromHex(pins.logId)) || s.domainId !== pins.domain || toHex(s.contractHash) !== pins.programHash)
     return { ok: false, code: 'evidence:subject_mismatch' }
@@ -98,33 +93,19 @@ export function verifyAttestedState(evidence: ExecutionEvidence, pins: CarolPins
     statements: evidence.statements, facts: evidence.facts })
   if (!decided.ok) return { ok: false, code: decided.code }
   const throughMs = decided.value.finalThroughMs
-  if (throughMs === null || BigInt(throughMs) !== s.executedThroughMs ||
-      !equalBytes(cutHash(pins.logId, pins.domain, throughMs, decided.value.finalFacts), s.executedInputFrontierHash))
-    return { ok: false, code: 'evidence:cut_mismatch' }
-  let header
-  try { ({ header } = decodeCheckpointBundle(evidence.checkpoint)) } catch { return { ok: false, code: 'evidence:checkpoint_invalid' } }
-  if (header.logId !== pins.logId || header.domain !== pins.domain || header.throughMs !== throughMs ||
-      toHex(s.executionFrontierHash) !== checkpointStateRoot(header)) return { ok: false, code: 'evidence:checkpoint_mismatch' }
-  const ledger = header.state.topics.find(([topic]) => topic === 'ledger')
-  if (!ledger || ledger[1] === null) return { ok: false, code: 'evidence:checkpoint_mismatch' }
-  // A final ledger state is its tables root and nothing pending
-  const { tables, pending } = ledger[2] as LedgerStateJson
-  if (pending !== undefined || tables !== 'cas:sha256-' + toHex(s.domainStateRoot)) return { ok: false, code: 'evidence:state_mismatch' }
+  if (throughMs === null || BigInt(throughMs) !== s.executedThroughMs) return { ok: false, code: 'evidence:cut_mismatch' }
   let qc: SettlementQC
   try { qc = decodeSettlementQC(evidence.qc) } catch { return { ok: false, code: 'qc:malformed' } }
   const result = verifySettlementQC(s, qc, pins.committee, { logId: s.logId, domainId: pins.domain, contractHash: fromHex(pins.programHash),
     throughMs: s.executedThroughMs })
   if (!result.ok) return result
-  const effects: EffectIntention[] = []
-  try {
-    const state = new LedgerState(s.logId, pins.domain, { format: LEDGER_STATE_FORMAT, tables }, witnessTables(evidence.nodes))
-    for (const id of evidence.effectIds) {
-      const effect = state.intentions.get(id)
-      if (!effect) return { ok: false, code: 'evidence:effect_missing' }
-      effects.push(effect)
-    }
-  } catch { return { ok: false, code: 'evidence:nodes_missing' } }
-  return { ok: true, signedWeight: result.signedWeight, totalWeight: result.totalWeight, throughMs, effects }
+  for (const { effect, row, proof } of evidence.effects) {
+    try {
+      const shown = check(s.domainStateRoot, effectKey(effect), proof)
+      if (shown.found !== 'value' || !(shown.value instanceof Uint8Array) || !equalBytes(shown.value, row)) return { ok: false, code: 'evidence:effect_missing' }
+    } catch { return { ok: false, code: 'evidence:proof_invalid' } }
+  }
+  return { ok: true, signedWeight: result.signedWeight, totalWeight: result.totalWeight, throughMs }
 }
 
 export async function runCommitteeDemo(weights: readonly bigint[] = equalWeights(4)) {
@@ -135,20 +116,20 @@ export async function runCommitteeDemo(weights: readonly bigint[] = equalWeights
   const replicas = world.others
   const { agreement } = await draftAgreement(world)
   const funded = await fund(world, agreement)
-  ensure(funded.result.outcome === 'accepted', funded.result.detail ?? 'funding refused')
+  ensure(funded.result.outcome === 'accepted', funded.result.outcome)
   const paid = await settleEscrowed(world, agreement, funded.escrow, 'Release', 300)
-  ensure(paid.outcome === 'accepted' && paid.effects.length === 1, paid.detail ?? 'release refused')
+  ensure(paid.outcome === 'accepted' && paid.effects.length === 1, paid.outcome)
   const provisional = world.alice.status(paid.factId)
 
   // Finality: the members' anchors (and the owners' for the authority and document domains)
   await world.sync()
   await world.settle()
   for (const r of world.replicas) ensure(r.status(paid.factId) === 'final', 'payout not final')
-  const binding = world.alice.session.bindings().find(b => b.domain === 'ledger' && b.topic === 'ledger')!
+  const binding = world.alice.binding!
   const pins: CarolPins = { logId: world.genesis.logId, domain: 'ledger', policy, committee, programHash: binding.programHash }
 
   // Each member derives the signable from its own replica; members whose view matches sign it.
-  const views = await Promise.all(replicas.map(r => finalState(r, committee, policy)))
+  const views = await Promise.all(replicas.map(r => finalState(r, committee)))
   const proposal = views[0]
   ensure(proposal, 'no final view')
   const agreeing = new Set(views.flatMap((v, i) => v && encodedSignable(v.attestation) === encodedSignable(proposal.attestation) ? [i] : []))
@@ -163,13 +144,17 @@ export async function runCommitteeDemo(weights: readonly bigint[] = equalWeights
     weight += m.weight
   }
   const qc = encodeLedgerCbor(toCbor(certifyState(committee, proposal.attestation, signatures).certificate))
-  const evidence: ExecutionEvidence = { statements: replicas[0]!.session.anchorStatements('ledger'), facts: proposal.facts,
-    checkpoint: proposal.checkpoint, signable: proposal.attestation, qc, effectIds: paid.effects,
-    nodes: recordReads(proposal.state, state => paid.effects.forEach(id => state.intentions.get(id))) }
+  const [member] = replicas, effects = []
+  for (const effect of paid.effects) {
+    const { witness: proof } = await member!.session.prove('ledger', effectKey(effect), proposal.state), shown = check(proposal.attestation.domainStateRoot, effectKey(effect), proof)
+    ensure(shown.found === 'value' && shown.value instanceof Uint8Array, 'payout missing from the attested state')
+    effects.push({ effect, row: shown.value, proof })
+  }
+  const evidence: ExecutionEvidence = { statements: member!.session.anchorStatements('ledger'), facts: member!.session.peerItems('ledger').map(i => ({ id: i.id, authorTime: i.timestamp })),
+    signable: proposal.attestation, qc, effects }
   const carol = verifyAttestedState(evidence, pins)
   if (!carol.ok) throw new Error(carol.code)
-  ensure(paidTo(carol.effects[0]!.payload).join() === toHex(world.p.seller.principalId), 'payout missing from the attested state')
-  const sizes = { members: weights.length, qc: qc.length, checkpoint: proposal.checkpoint.length,
+  const sizes = { members: weights.length, qc: qc.length, proof: effects.reduce((n, e) => n + e.proof.length, 0),
     anchors: evidence.statements.length, signedWeight: carol.signedWeight, totalWeight: carol.totalWeight }
   return { world, members, committee, policy, pins, funded, paid, provisional, views, evidence, carol, sizes }
 }

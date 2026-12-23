@@ -3,12 +3,13 @@
  * hostless replicas and starting one from a checkpoint.
  */
 import {
-  buildLogGenesis, createBuiltinRuntime, encodeCheckpointBundle, isSequencePolicy, LogSession, signCheckpointClaim, sqliteProvider,
+  buildLogGenesis, createBuiltinRuntime, encodeCheckpointBundle, isSequencePolicy, LogSession, putGenesis, SEQUENCE_REGISTRY, signCheckpointClaim, STANDARD_USES,
   type AuthorityAssertion, type DomainLogGenesis, type DomainOptions, type SequencePolicy, type SettlementPolicy,
 } from '@chronolog/peer-session'
-import { ContentAddressedStore, decodeCasNode, MemoryBytesStore, QuickJsSandbox, type BytesStore } from '@chronolog/peer-session/kernel'
-import { loadLedgerContent } from './content.js'
-import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerRegistration, LedgerSession, putContent, type LedgerContent, type LedgerHost } from './ledger-session.js'
+import { ContentAddressedStore, MemoryBytesStore, QuickJsSandbox, type BytesStore } from '@chronolog/peer-session/kernel'
+import { LedgerSession, TRANSITION, type LedgerHost } from './ledger-session.js'
+import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, LEDGER_TOPICS } from './topics.js'
+import { voterGroup } from './voters.js'
 
 // Chronolog's peer API the ledger's callers use with a session, re-exported from the pinned build.
 export {
@@ -16,9 +17,8 @@ export {
   verifyCheckpointClaim, type AnchorStatement, type DomainLogGenesis, type DomainOptions, type LogCheckpointBundle, type SequencePolicy, type SettlementPolicy,
 } from '@chronolog/peer-session'
 
-import { voterGroup } from './voters.js'
-
-type LogIdentity = ConstructorParameters<typeof LogSession>[0]['identity']
+type SessionOptions = ConstructorParameters<typeof LogSession>[0]
+type LogIdentity = SessionOptions['identity']
 
 export interface LedgerLogOptions {
   readonly creator: LogIdentity
@@ -45,71 +45,64 @@ export interface LedgerLogOptions {
    * owner alone can do none of it. Default: the owner governs. They act by `propose` and `endorse`.
    */
   readonly voters?: readonly string[]
-  /** Most fuel one ledger fact may spend (default `LEDGER_FACT_FUEL`). */
-  readonly factFuel?: number
+  /**
+   * Whose keys change who orders and who governs, by a step of the log (Chronolog's AUTHORITY_MODEL §2.11). Default: the creator's device alone,
+   * which is not enough for one. An owner names a passkey or a recovery code beside it, or nobody can ever replace a lost orderer.
+   */
+  readonly signers?: Parameters<typeof buildLogGenesis>[0]['signers']
   /** More domains of the same page log, such as an authored-order document domain. */
   readonly domains?: readonly DomainOptions[]
   readonly initialAuthority?: readonly AuthorityAssertion[]
   /** What the page grants from its start besides the creator's ownership (default: nothing, by invitation only). */
   readonly grants?: Parameters<typeof buildLogGenesis>[0]['grants']
-  /** Seal the interpreter entry and the ledger domain's `uses` at genesis (default true). */
-  readonly seal?: boolean
 }
 
-/** A page log with one ledger domain holding the `ledger` and `effects` topics, and `domains`. */
+/** A page log with one domain for a ledger, which its owner binds next (`LedgerSession.bind`), and `domains`. */
 export function createLedgerLog(options: LedgerLogOptions) {
-  const domain = options.domain ?? LEDGER_DOMAIN, ledgerFinality = options.ledgerFinality ?? options.finality
-  // Chronolog's genesis registers the order the ledger starts with, and only that one
-  const registered = isSequencePolicy(ledgerFinality) ? [ledgerFinality.kind] : []
+  const finality = options.ledgerFinality ?? options.finality, orders = [...SEQUENCE_REGISTRY]
+  // Chronolog's genesis registers the order that the ledger starts with, and only that one. With all of them it can go over to another later: one orderer to a committee
+  const others = orders.filter(([name]) => !(isSequencePolicy(finality) && finality.kind === name)).map(([name, entry]) => ({ relation: 'registry_entry' as const, name, ...entry }))
   // Chronolog gives the authority the policy that domains without one have, so each domain names its own
   return buildLogGenesis({ creator: options.creator, createdAtMs: options.createdAtMs, finality: options.authorityFinality ?? options.finality,
-    grants: options.grants ?? [],
-    domains: [{ domain, topics: ['ledger', 'effects'], isDefaultDomain: true, factFuel: options.factFuel ?? LEDGER_FACT_FUEL,
-      finality: ledgerFinality },
-    ...(options.domains ?? []).map(d => ({ finality: options.finality, ...d, isDefaultDomain: false }))],
-    initialAuthority: [...ledgerRegistration(domain, { registered, seal: options.seal ?? true }), ...(options.initialAuthority ?? []),
-      ...voterGroup(options.voters ?? [])] })
+    grants: options.grants ?? [], ...(options.signers && { signers: options.signers }),
+    domains: [{ domain: options.domain ?? LEDGER_DOMAIN, topics: LEDGER_TOPICS, isDefaultDomain: true, finality, factFuel: LEDGER_FACT_FUEL, uses: [...STANDARD_USES, ...orders.map(([name]) => name)].sort() },
+      ...(options.domains ?? []).map(d => ({ finality: options.finality, ...d, isDefaultDomain: false }))],
+    initialAuthority: [...others, ...(options.initialAuthority ?? []), ...voterGroup(options.voters ?? [])] })
 }
 
 export interface LedgerSessionOptions {
   readonly genesis: DomainLogGenesis
   readonly identity: LogIdentity
+  /** For whoever orders the ledger: the key that does it and nothing else (`Orderer.orders`), and the journal of all it signed. Without a journal it cannot take a seat (`takeSeat`). */
+  readonly orderingKey?: SessionOptions['orderingKey']
+  readonly signing?: SessionOptions['signing']
   readonly now?: () => number
   readonly domain?: string
-  /** Default: `loadLedgerContent()`. */
-  readonly content?: LedgerContent
   /** Where the replica keeps what it holds, to go on from there when it is opened again (default: only in memory). */
   readonly store?: BytesStore
+  /** Content this replica is given with it, such as the ledger's program and its genesis. What it lacks it asks linked peers for, and waits with the entries until it has it. */
+  readonly content?: readonly Uint8Array[]
 }
 
-/** A replica this process holds itself; its peers get the fact when someone reconciles. */
+/** A replica this process holds itself; its peers get the entry when someone reconciles. */
 const hostless = (session: LogSession, genesis: DomainLogGenesis, cas: ContentAddressedStore, domain: string): LedgerHost => ({
   session, genesis, cas,
-  async preview(part, write) {
-    const { outcomes, topicStates } = await session.simulateCommand({ domain, parts: [part], ...write } as never)
-    return outcomes[0]?.status === 'accepted' ? topicStates[part.topic] : null
-  },
-  async write([first, ...more], write) {
-    return (await session.authorCommand({ domain, ...first, ...write, ...(more.length ? { more } : {}) })).factId
+  async write(topic, input, write) {
+    const { factId } = await session.authorCommand({ domain, topic, command: TRANSITION, input, ...write })
+    await session.foldsHeld()
+    return factId
   },
 })
 
-/**
- * Open a replica. Its CAS is seeded with the program, interpreter and effects program: the peer
- * fact protocol carries no CAS content.
- * TODO(upstream: peer CAS fetch over the fact protocol; then fetch declared content from peers).
- */
-export async function openLedger(options: LedgerSessionOptions): Promise<LedgerSession> {
-  const domain = options.domain ?? LEDGER_DOMAIN
+/** Open a replica. */
+export async function openLedger({ genesis, identity, domain = LEDGER_DOMAIN, content = [], ...options }: LedgerSessionOptions): Promise<LedgerSession> {
   const cas = new ContentAddressedStore({ store: options.store ?? new MemoryBytesStore() })
   // The content goes in first: a replica opened again folds what it holds at once
-  const content = options.content ?? await loadLedgerContent()
-  await putContent(cas, content)
-  const sandbox = new QuickJsSandbox({ builtins: createBuiltinRuntime({ providers: [sqliteProvider()] }) })
-  const session = await LogSession.open({ logId: options.genesis.logId, genesis: options.genesis, identity: options.identity,
-    domains: options.genesis.domains, modules: { cas, sandbox }, ...(options.now !== undefined ? { now: options.now } : {}),
-    ...(options.store !== undefined ? { store: options.store } : {}) })
-  return LedgerSession.over(hostless(session, options.genesis, cas, domain), { domain, content })
+  for (const bytes of content) await putGenesis(cas, bytes)
+  const { now, store, orderingKey, signing } = options
+  const session = await LogSession.open({ logId: genesis.logId, genesis, identity, domains: genesis.domains, modules: { cas, sandbox: new QuickJsSandbox({ builtins: createBuiltinRuntime({}) }) },
+    ...(now && { now }), ...(store && { store }), ...(orderingKey && { orderingKey }), ...(signing && { signing }) })
+  return LedgerSession.over(hostless(session, genesis, cas, domain), { domain })
 }
 
 /**
@@ -120,10 +113,8 @@ export async function openLedger(options: LedgerSessionOptions): Promise<LedgerS
  * claim against. The new replica verifies the claim and the signer's role at the cut and installs
  * the base (`installCheckpoints`); later facts reach it by `reconcilePeerSessions` as usual.
  *
- * A public checkpoint names the content its state references (the ledger tables, the effects
- * program's SQLite pages) by root, for a reader to fetch from a host or a linked peer when it reads
- * it. Replicas here have neither, so the closure comes along once the claim is accepted, every node
- * checked against its hash.
+ * A checkpoint names its state by the root, and a reader fetches the parts it looks at, and the program that the log
+ * binds, from a host or a linked peer. So the new replica needs a link to one that has them (`PeerFactLink`), or `content` to begin with.
  */
 export async function installLedgerCheckpoint(source: LedgerSession, target: LedgerSession,
     signer: { readonly publicKey: Uint8Array; readonly signingSeed: Uint8Array }) {
@@ -132,27 +123,11 @@ export async function installLedgerCheckpoint(source: LedgerSession, target: Led
   const claim = signCheckpointClaim(signer, { logId: source.session.logId, domain: source.domain,
     throughMs: bundle.header.throughMs, stateRoot: bundle.stateRoot })
   const bytes = encodeCheckpointBundle(bundle)
+  await source.session.holdEarlier('authority')
   const authority = source.session.heldFacts('authority')
   if (!authority) throw new Error('CHECKPOINT_AUTHORITY_HISTORY_MISSING')
   await target.session.ingestPeerFacts('authority', authority)
   await target.session.ingestPeerAnchors('authority', source.session.anchorStatements('authority'))
-  // The target follows the domain only as the authority domain it just received registers it
-  target.requireRegistered()
-  target.requireRegistered(Math.max(claim.throughMs, bundle.header.sequence?.authorityMs ?? claim.throughMs))
   const result = await target.session.installCheckpoints([{ checkpoint: { throughMs: claim.throughMs, stateRoot: claim.stateRoot, claim }, bundle: bytes }])
-  if (result.installed.includes(source.domain)) await copyContent(source.cas, target.cas, bundle.externalPublicRoots)
   return { ...result, claim, bundle: bytes }
 }
-
-/**
- * Copy the public CAS nodes reachable from `roots`; `putManyVerified` refuses a node that is not its
- * hash. `collectSubgraph` leaves out what it lacks or what passes its bounds, so completeness is checked here.
- */
-async function copyContent(from: ContentAddressedStore, to: ContentAddressedStore, roots: readonly string[]) {
-  const nodes = await from.collectSubgraph(roots, { allowedPartition: 'public', maxNodes: CONTENT_MAX_NODES, maxBytes: CONTENT_MAX_BYTES })
-  const held = new Set(nodes.map(n => n.hash))
-  if (![...roots, ...nodes.flatMap(n => decodeCasNode(n.bytes).links)].every(h => held.has(h))) throw new Error('CHECKPOINT_CONTENT_INCOMPLETE')
-  await to.putManyVerified(nodes)
-}
-const CONTENT_MAX_NODES = 1 << 20
-const CONTENT_MAX_BYTES = 256 << 20

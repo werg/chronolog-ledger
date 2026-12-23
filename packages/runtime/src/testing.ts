@@ -3,8 +3,18 @@
  * between them that can be cut, over a clock that moves only when told to.
  */
 import { PeerFactLink } from '@chronolog/peer-session'
+import type { GenesisForm, ResourceDescriptor } from '@chronolog-ledger/core'
+import { encodeProgram } from '@chronolog-ledger/crl-ref'
+import type { Start } from '@chronolog-ledger/kit/testing'
 import { takeSeat, type Seat, type SeatOptions } from './committee.js'
 import type { LedgerSession } from './ledger-session.js'
+
+/** What a genesis says of an asset; its id follows from this and the log. */
+export const inGenesis = ({ issuerPrincipalId, kind, salt, displayDecimals, mintedBy, maxSupply, program, metadataDigest }: ResourceDescriptor): NonNullable<GenesisForm['resources']>[number] =>
+  ({ issuer: issuerPrincipalId, kind, salt, displayDecimals, mintedBy, maxSupply, program, metadataDigest })
+/** The genesis of a ledger that a `TestLedger` starts like, but for its objects. */
+export const genesisOf = ({ programs = [], resources = [], accounts = [] }: Omit<Start, 'objects'>): GenesisForm =>
+  ({ programs: programs.map(encodeProgram), resources: resources.map(inGenesis), accounts })
 
 /** One end of a reliable in-process lane; a frame arrives `delayMs` after it was sent, in order. */
 export class FrameLane {
@@ -98,8 +108,8 @@ export class LedgerNetwork {
     })
   }
 
-  async seat(replica: LedgerSession, options: Omit<SeatOptions, 'owner' | 'clock'>): Promise<Seat> {
-    const seat = await takeSeat(replica, { owner: 'test', clock: this.clock, ...options })
+  async seat(replica: LedgerSession, options: Omit<SeatOptions, 'clock'> = {}): Promise<Seat> {
+    const seat = await takeSeat(replica, { clock: this.clock, ...options })
     this.seats.set(replica, seat)
     return seat
   }
@@ -146,6 +156,8 @@ export class LedgerNetwork {
     await this.exchange()
     this.clock.t += windowMs
     await this.exchange()
+    // What fell due while the clock jumped
+    await this.run(0)
     await this.run(20_000, () => [...this.seats.values()].every(s => s.status().committee?.phase !== 'deciding'))
     await this.quiet()
   }

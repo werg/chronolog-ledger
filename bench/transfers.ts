@@ -32,8 +32,8 @@ class Replica {
   private readonly waiting = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>()
   private next = 0
   readonly ready: Promise<void>
-  constructor(readonly identity: Identity, data: Omit<ReplicaData, 'identity'>) {
-    this.worker = new Worker(new URL('./replica.ts', import.meta.url), { workerData: { ...data, identity }, execArgv: ['--import', 'tsx'] })
+  constructor(readonly identity: Identity, orders: Identity | null, data: Omit<ReplicaData, 'identity' | 'orders'>) {
+    this.worker = new Worker(new URL('./replica.ts', import.meta.url), { workerData: { ...data, identity, orders }, execArgv: ['--import', 'tsx'] })
     this.ready = new Promise((resolve, reject) => {
       this.worker.on('error', reject)
       this.worker.on('message', (m: { ready?: true; problem?: string; id: number; value?: unknown; error?: string }) => {
@@ -63,12 +63,11 @@ const GENESIS = 40_000
 
 async function measure(members: number, accounts: number) {
   const [owner, ...rest] = Array.from({ length: members + 1 }, () => createLogIdentity()) as [Identity, ...Identity[]]
-  const keys = rest.map(k => k.publicKeyHex), payers = Array.from({ length: 64 }, () => createLogIdentity())
-  const profile = members === 1 ? ordered(keys[0]!) : args.crash ? replicated(keys) : consensus(keys.map(key => ({ key })))
-  // The first payment puts the whole genesis into the tree, which takes more fuel than a fact usually has
-  const { genesis, facts } = createLedgerLog({ creator: owner, createdAtMs: Date.now() - 10_000, factFuel: 100_000_000, ...profile,
+  const orders = rest.map(() => createLogIdentity()), keys = rest.map((k, i) => ({ key: k.publicKeyHex, orders: orders[i]!.publicKeyHex })), payers = Array.from({ length: 64 }, () => createLogIdentity())
+  const profile = members === 1 ? ordered(keys[0]!) : args.crash ? replicated(keys) : consensus(keys)
+  const { genesis, facts } = createLedgerLog({ creator: owner, createdAtMs: Date.now() - 10_000, ...profile,
     initialAuthority: rest.flatMap(k => admitAs(k.publicKeyHex, 'writer')) })
-  const replicas = [owner, ...rest].map(identity => new Replica(identity, { genesis, authority: facts, payers })), [reader, ...writers] = replicas as [Replica, ...Replica[]]
+  const replicas = [owner, ...rest].map((identity, i) => new Replica(identity, orders[i - 1] ?? null, { genesis, authority: facts, payers })), [reader, ...writers] = replicas as [Replica, ...Replica[]]
   try {
     await Promise.all(replicas.map(r => r.ready))
     const bound = await reader.call<ReplicaData['authority']>({ do: 'bind', accounts: Math.min(accounts, GENESIS) })
@@ -79,7 +78,7 @@ async function measure(members: number, accounts: number) {
     }
     for (const [i, a] of replicas.entries()) for (const b of replicas.slice(i + 1)) await link(a, b)
     const statuses = () => Promise.all(replicas.map(r => r.call<Status>({ do: 'status' })))
-    while (!(await statuses()).every(s => s.registered)) await pause(100)
+    while (!(await statuses()).every(s => s.bound)) await pause(100)
     await Promise.all(writers.map(r => r.call({ do: 'seat' })))
     let from = 0
     /** `count` payments through `through`, and meanwhile `during`. */

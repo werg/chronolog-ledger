@@ -1,33 +1,17 @@
-import { readFile } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { joinCommittee, type CommitteeMember as Seat, type CommitteeMemberOptions } from '@chronolog/peer-session'
-import { PROTOCOL_ENGINE_MANIFESTS } from '@chronolog/materializer/protocol-artifacts'
-import { createWasiProtocolEngine } from '@chronolog/materializer/protocol-wasi'
+import { loadCommitteeEngine } from '@chronolog/peer-session/native'
 import type { LedgerSession } from './ledger-session.js'
 
 export type SeatOptions = Omit<CommitteeMemberOptions, 'domain' | 'engine'>
 export type { Seat }
 
 /**
- * Take this replica's seat in the committee that orders its ledger (`replicated`, `consensus`), and in
- * every later one its key is in. `store` keeps what the member voted for: it must outlast the process,
- * because a member that forgets could vote twice at one height. `create` starts it, once per key.
- * A single orderer has no seat: it settles by `runMember` alone. Node only.
+ * Take the seat of this replica's ordering key in the committee that orders its ledger (`replicated`, `consensus`), and in
+ * every later one that key is in. What it votes for stands in the replica's journal first (`LedgerSessionOptions.signing`), which must outlast the
+ * process: a member that forgets could vote twice at one height. A single orderer has no seat: it settles by `runMember` alone. Node only.
  */
-export const takeSeat = (ledger: LedgerSession, options: SeatOptions): Promise<Seat> =>
-  joinCommittee(ledger.session, { ...options, domain: ledger.domain, engine: committeeEngine })
-
-const engines = new Map<string, ReturnType<typeof createWasiProtocolEngine>>()
-/** Chronolog's consensus engine (Malachite or Raft in one wasm), checked against its pinned manifest. */
-function committeeEngine(kind: 'bft-qc' | 'crash-quorum') {
-  let engine = engines.get(kind)
-  if (!engine) {
-    engine = readFile(createRequire(import.meta.url).resolve('@chronolog/materializer/engine.wasm'))
-      .then(bytes => createWasiProtocolEngine({ bytes: new Uint8Array(bytes), manifest: PROTOCOL_ENGINE_MANIFESTS[kind === 'bft-qc' ? 'bft' : 'raft'] }))
-    engines.set(kind, engine)
-  }
-  return engine
-}
+export const takeSeat = (ledger: LedgerSession, options: SeatOptions = {}): Promise<Seat> =>
+  joinCommittee(ledger.session, { ...options, domain: ledger.domain, engine: loadCommitteeEngine })
 
 /**
  * Do what this replica owes as a signer or orderer whenever it falls due: list and close facts

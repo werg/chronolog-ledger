@@ -6,7 +6,6 @@
   "exports": {
     ".": "./src/index.ts",
     "./kit": "./src/kit.ts",
-    "./program": "./src/program.ts",
     "./node": "./src/node.ts",
     "./page": "./src/page.ts",
     "./worker": "./src/worker.ts",

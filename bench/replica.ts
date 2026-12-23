@@ -1,9 +1,10 @@
 /** One replica of the benchmark's ledger, in a thread of its own: a member of the committee, or someone who only reads. */
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
 import { fromHex, sha256, utf8 } from '@chronolog-ledger/core'
-import { asset, keySigner, pay, payAll, signTransition } from '@chronolog-ledger/kit'
-import { LEDGER_DOMAIN, openLedger, runMember, takeSeat, type DomainLogGenesis, type LedgerSession, type LedgerTransition } from '@chronolog-ledger/runtime'
-import { createLogIdentity, isSequencePolicy, PeerFactLink } from '@chronolog/peer-session'
+import { asset, keySigner, newOnce, pay, payAll, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
+import { LEDGER_DOMAIN, loadLedgerProgram, openLedger, runMember, takeSeat, type DomainLogGenesis, type LedgerSession, type LedgerTransition } from '@chronolog-ledger/runtime'
+import { genesisOf } from '@chronolog-ledger/runtime/testing'
+import { createLogIdentity, isSequencePolicy, PeerFactLink, ProtocolStepJournal } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 
 export type Identity = ReturnType<typeof createLogIdentity>
@@ -11,6 +12,8 @@ export interface ReplicaData {
   readonly genesis: DomainLogGenesis
   readonly authority: Parameters<LedgerSession['session']['ingestPeerFacts']>[1]
   readonly identity: Identity
+  /** For a member: the key it orders with. */
+  readonly orders: Identity | null
   /** The people who pay. */
   readonly payers: readonly Identity[]
 }
@@ -29,15 +32,18 @@ export type Command =
   | { readonly do: 'status' }
 /** A payment on the replica that wrote it: when it was due and when it had an outcome. Wall-clock ms. */
 export interface Paid { readonly factId: string; readonly due: number; readonly accepted: number }
-export interface Status { readonly registered: boolean; readonly height: number; readonly conflicts: number; readonly cpuMs: number }
+export interface Status { readonly bound: boolean; readonly height: number; readonly conflicts: number; readonly cpuMs: number }
 
-const { genesis, authority, identity, payers } = workerData as ReplicaData
-/** What outlasts the process: the replica, and what the member voted for. */
-const store = new MemoryBytesStore(), votes = new MemoryBytesStore()
-let ledger = await openLedger({ genesis, identity, store })
+const { genesis, authority, identity, orders, payers } = workerData as ReplicaData
+/** What outlasts the process: the replica, and what the member signed. */
+const store = new MemoryBytesStore(), signed = new MemoryBytesStore(), program = await loadLedgerProgram()
+const open = async (first: boolean) => openLedger({ genesis, identity, store, content: [program], ...(orders && { orderingKey: orders,
+  signing: await ProtocolStepJournal.open({ store: signed, logId: genesis.logId, signer: orders.publicKeyHex, owner: 'bench', ...(first && { create: true as const }) }) }) })
+let ledger = await open(true)
 await ledger.session.ingestPeerFacts('authority', authority)
-const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }
+const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 0n, maxFuel: 10_000_000n }
 const signers = payers.map(keySigner), coin = asset(ref, sha256(utf8('issuer')), { name: 'coin', supply: 'fixed' })
+const sign = (plan: IntentPlan, by: Signer) => signTransition(ref, { ...plan, once: { id: newOnce(), ...plan.once } }, [by])
 const stranger = (i: number) => sha256(utf8('account ' + i))
 const problem = (error: unknown) => { parentPort!.postMessage({ problem: String((error as Error)?.stack ?? error) }) }
 const now = () => performance.timeOrigin + performance.now()
@@ -48,7 +54,7 @@ const finalAt = new Map<string, number>(), waiting = new Set<string>(), idle: ((
 const look = (ids: Iterable<string>) => {
   const at = now()
   for (const id of ids) if (ledger.session.factStatus(LEDGER_DOMAIN, id) === 'final' && ledger.status(id) === 'final') {
-    const outcome = ledger.outcome(id)?.outcome
+    const outcome = ledger.outcome(id)
     if (outcome !== 'accepted') problem(new Error('refused at the end: ' + outcome))
     waiting.delete(id)
     finalAt.set(id, at)
@@ -83,15 +89,15 @@ function lane(port: MessagePort) {
 
 const links = new Map<string, AbortController>()
 /** Take the member's seat and do what it owes, until the returned function is called. */
-async function serve(create: boolean) {
+async function serve() {
   const policy = ledger.session.finality(LEDGER_DOMAIN).sequence?.policy
-  const seat = policy && isSequencePolicy(policy) && policy.kind !== 'sequencer' ? await takeSeat(ledger, { store: votes, owner: 'bench', ...(create ? { create } : {}) }) : null
+  const seat = policy && isSequencePolicy(policy) && policy.kind !== 'sequencer' ? await takeSeat(ledger) : null
   const stop = runMember(ledger, { onError: problem })
   return async () => { await stop(); await seat?.close() }
 }
 let leave: (() => Promise<void>) | undefined
 
-let signed: LedgerTransition[] = [], written = 0
+let ahead: LedgerTransition[] = [], written = 0
 const commands = {
   async link({ key, port }: Extract<Command, { do: 'link' }>) {
     links.get(key)?.abort()
@@ -107,7 +113,7 @@ const commands = {
     if (initiator) for (const { domain } of session.peerDomains()) link.reconcile(domain)
   },
   async delay({ ms }: Extract<Command, { do: 'delay' }>) { delayMs = ms },
-  async seat() { leave = await serve(true) },
+  async seat() { leave = await serve() },
   /** The member's process dies: its links and its seat are gone, and what it had in memory. */
   async stop() {
     for (const link of links.values()) link.abort()
@@ -116,14 +122,15 @@ const commands = {
     await ledger.session.close()
   },
   async restart() {
-    ledger = await openLedger({ genesis, identity, store })
+    ledger = await open(false)
     watch()
-    leave = await serve(false)
+    leave = await serve()
   },
   async bind({ accounts }: Extract<Command, { do: 'bind' }>): Promise<ReplicaData['authority']> {
-    await ledger.bind({ ...ref, resources: [coin], accounts: [
-      ...signers.map(s => ({ principalId: s.principalId, resourceId: coin.resourceId, amount: 1_000_000n })),
-      ...Array.from({ length: accounts - signers.length }, (_, i) => ({ principalId: stranger(i), resourceId: coin.resourceId, amount: 1n }))] })
+    const { resourceId } = coin
+    await ledger.bind(program, genesisOf({ resources: [coin], accounts: [
+      ...signers.map(s => ({ owner: s.principalId, resourceId, amount: 1_000_000n })),
+      ...Array.from({ length: accounts - signers.length }, (_, i) => ({ owner: stranger(i), resourceId, amount: 1n }))] }))
     return ledger.session.heldFacts('authority')!
   },
   /** Take the binding by hand: a large genesis is more than the peer protocol carries. */
@@ -132,8 +139,8 @@ const commands = {
   async fill({ from, to }: Extract<Command, { do: 'fill' }>) {
     for (let i = from; i < to; i += 32) {
       const by = signers[i / 32 % signers.length | 0]!
-      const { factId, outcome } = await ledger.submit(signTransition(ref, payAll(by.principalId, Array.from({ length: Math.min(32, to - i) }, (_, j) =>
-        ({ to: stranger(i + j), resourceId: coin.resourceId, amount: 1n }))), [by]), { commandId: 'fill-' + i })
+      const { factId, outcome } = await ledger.submit(sign(payAll(by.principalId, Array.from({ length: Math.min(32, to - i) }, (_, j) =>
+        ({ to: stranger(i + j), resourceId: coin.resourceId, amount: 1n }))), by), { commandId: 'fill-' + i })
       if (outcome !== 'accepted') throw new Error('filling refused: ' + outcome)
       look([factId])
       if (waiting.size >= 64) await allFinal(); else await turn()
@@ -143,16 +150,16 @@ const commands = {
   /** Payments this replica will write, signed ahead: people sign on devices of their own. Returns what one took. */
   async sign({ from, count, step }: Extract<Command, { do: 'sign' }>) {
     const start = now()
-    signed = Array.from({ length: count }, (_, i) => {
+    ahead = Array.from({ length: count }, (_, i) => {
       const n = from + i * step, by = signers[n % signers.length]!
-      return signTransition(ref, pay({ from: by.principalId, to: stranger(n), resourceId: coin.resourceId, amount: 1n }), [by])
+      return sign(pay({ from: by.principalId, to: stranger(n), resourceId: coin.resourceId, amount: 1n }), by)
     })
     return (now() - start) / count
   },
   /** Write them, one each `everyMs` from `start` on, or with 0 one after another; returns once all are final here. */
   async pay({ start, everyMs }: Extract<Command, { do: 'pay' }>): Promise<Paid[]> {
     const paid: Paid[] = []
-    for (const [i, transition] of signed.entries()) {
+    for (const [i, transition] of ahead.entries()) {
       const due = everyMs ? start + i * everyMs : Math.max(start, now())
       if (due > now()) await new Promise(resolve => setTimeout(resolve, due - now()))
       const { factId, outcome } = await ledger.submit(transition, { commandId: `pay-${written++}` })
@@ -172,8 +179,8 @@ const commands = {
     return ids.map(id => finalAt.get(id)!)
   },
   async status(): Promise<Status> {
-    const { sequence } = ledger.session.finality(LEDGER_DOMAIN), { user, system } = process.threadCpuUsage(), registered = ledger.registrationRefusal() === null
-    return { registered, height: sequence?.height ?? 0, conflicts: sequence?.conflicts.length ?? 0, cpuMs: (user + system) / 1000 }
+    const { sequence } = ledger.session.finality(LEDGER_DOMAIN), { user, system } = process.threadCpuUsage(), bound = ledger.binding !== null
+    return { bound, height: sequence?.height ?? 0, conflicts: sequence?.conflicts.length ?? 0, cpuMs: (user + system) / 1000 }
   },
 }
 parentPort!.on('message', ({ id, ...command }: Command & { id: number }) => {

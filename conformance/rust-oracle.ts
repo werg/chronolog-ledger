@@ -2,7 +2,8 @@ import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { toHex } from '@chronolog-ledger/core'
-import { build, buildModules, CRATE, put, taken, type Exports } from '@chronolog-ledger/ledger-program/rust'
+import { build, buildModules, CRATE } from '@chronolog-ledger/ledger-program/rust'
+import { put, taken, type Exports } from '@chronolog-ledger/ledger-program/wasm'
 import { oracle as open } from '@chronolog-ledger/ledger-program/world'
 
 /**

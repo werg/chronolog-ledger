@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { build } from 'esbuild'
 import ts from 'typescript'
-import { loadLedgerContent } from '@chronolog-ledger/runtime'
+import { buildModules } from '@chronolog-ledger/ledger-program/rust'
 
 const root = fileURLToPath(new URL('..', import.meta.url)), source = join(root, 'packages/ledger')
 const { values } = parseArgs({ options: { output: { type: 'string', default: join(root, 'artifacts/package') } } })
@@ -41,10 +41,12 @@ await mkdir(join(out, 'content'), { recursive: true })
 const bundled = await build({
   entryPoints: Object.fromEntries(names.map(n => [entry(n), join(source, manifest.exports[n])])), outdir: out, absWorkingDir: root,
   bundle: true, splitting: true, format: 'esm', platform: 'neutral', target: 'es2022', conditions: ['import'], mainFields: ['module', 'main'],
-  outExtension: { '.js': '.mjs' }, chunkNames: 'chunks/[name]-[hash]', legalComments: 'inline', charset: 'utf8', metafile: true, logLevel: 'silent',
-  external: ['node:*', '@chronolog/peer-session', '@chronolog/materializer', '@chronolog/prolly'],
+  // Beside the entries, so that `content/` is at the same place for each
+  outExtension: { '.js': '.mjs' }, chunkNames: '[name]-[hash]', legalComments: 'inline', charset: 'utf8', metafile: true, logLevel: 'silent',
+  external: ['node:*', '@chronolog/peer-session', '@chronolog/materializer'],
   plugins: [{ name: 'shipped-content', setup: b => {
-    b.onResolve({ filter: /^\.\/content\.js$/ }, ({ resolveDir }) => resolveDir === join(root, 'packages/runtime/src') ? { path: join(resolveDir, 'content.packaged.ts') } : undefined)
+    const shipped = join(root, 'packages/ledger-program/src/rust.packaged.ts')
+    b.onResolve({ filter: /^\.\/rust\.js$|^@chronolog-ledger\/ledger-program\/rust$/ }, () => ({ path: shipped }))
   } }],
 })
 const outputs = bundled.metafile.outputs, dependencies: Record<string, string> = {}
@@ -54,21 +56,21 @@ for (const { path, external } of Object.values(outputs).flatMap(o => o.imports))
   need(version, `imports ${path}, which no package here depends on`)
   dependencies[name] = version!
 }
-/** Everything but `./node` runs in a browser. */
+/** What needs Node: replicas without a page, and ledgers in memory for tests. Everything else runs in a browser. */
+const NODE = ['./node', './testing']
 const reach = (path: string, seen = new Set<string>()): Set<string> => {
   if (!seen.has(path)) { seen.add(path); for (const i of outputs[path]?.imports ?? []) reach(i.path, seen) }
   return seen
 }
-for (const name of names.filter(n => n !== './node')) {
+for (const name of names.filter(n => !NODE.includes(n))) {
   const path = Object.keys(outputs).find(o => outputs[o]!.entryPoint === relative(root, join(source, manifest.exports[name])))!
   const node = [...reach(path)].filter(i => i.startsWith('node:'))
   need(!node.length, `${name} needs ${node.join(', ')}, which a page does not have`)
 }
 
 // --- what a log takes as it is ----------------------------------------------------------------------------
-const content = await loadLedgerContent()
-await writeFile(join(out, 'content/ledger-program.mjs'), content.program)
-await writeFile(join(out, 'content/crl_interpreter.wasm'), content.interpreter)
+const modules = ['ledger-module', 'ledger-oracle']
+for (const [i, path] of buildModules(...modules).entries()) await cp(path, join(out, `content/${modules[i]}.wasm`))
 
 // --- types ------------------------------------------------------------------------------------------------
 const config = ts.parseJsonConfigFileContent(ts.readConfigFile(join(root, 'tsconfig.json'), ts.sys.readFile).config, ts.sys, root)
@@ -94,7 +96,8 @@ const { name, version, description } = manifest
 await writeFile(join(out, 'package.json'), JSON.stringify({ name, version, description, license: 'MIT', type: 'module',
   repository: { type: 'git', url: 'git+https://github.com/werg/chronolog-ledger.git' }, engines: { node: '>=22' },
   exports: { ...Object.fromEntries(names.map(n => [n, { types: `./types/ledger/src/${entry(n)}.d.ts`, default: `./${entry(n)}.mjs` }])),
-    './content/ledger-program.mjs': './content/ledger-program.mjs', './content/crl_interpreter.wasm': './content/crl_interpreter.wasm', './package.json': './package.json' },
+    // What a new ledger's log names as its program; a page's own files take it from here
+    './ledger.wasm': './content/ledger-module.wasm', './package.json': './package.json' },
   dependencies: Object.fromEntries(Object.entries(dependencies).sort(([a], [b]) => a < b ? -1 : 1)) }, null, 2) + '\n')
 const [packed] = JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--offline', '--pack-destination', output], { cwd: out, encoding: 'utf8' })) as [{ filename: string; size: number; unpackedSize: number; entryCount: number }]
 const archive = join(output, packed.filename)

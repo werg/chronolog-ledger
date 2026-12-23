@@ -131,17 +131,17 @@ try {
   });
   await step(guest, 'guest receives', () => guest.locator('[data-balance=me]', { hasText: '12.5 points' }).waitFor({ timeout: 60_000 }));
   await guest.screenshot({ path: shots + '/guest.png' });
-  const setAside = (amount, ms) => step(owner, 'owner sets aside ' + amount, async () => {
+  const day = n => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+  const setAside = amount => step(owner, 'owner sets aside ' + amount, async () => {
     await owner.getByRole('button', { name: 'Pay someone' }).click();
     await owner.locator('.ds-sheet[open] input[type=radio]').first().check({ force: true });
     await owner.getByLabel('Amount').fill(amount);
-    const until = new Date(Date.now() + ms - new Date().getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
-    await owner.getByLabel('Only set aside until').fill(until);
+    await owner.getByLabel('Only set aside until').fill(day(2));
     await owner.getByRole('button', { name: 'Continue' }).click();
     await owner.getByRole('dialog', { name: 'Check before you sign' }).waitFor();
     await owner.getByRole('button', { name: 'Sign' }).click();
   });
-  await setAside('100', 3_600_000);
+  await setAside('100');
   await step(owner, 'it left the account', () => owner.locator('[data-balance=me]', { hasText: '887.5 points' }).waitFor({ timeout: 30_000 }));
   await step(guest, 'guest keeps it', async () => {
     await guest.getByRole('button', { name: 'Keep it' }).waitFor({ timeout: 30_000 });
@@ -151,10 +151,10 @@ try {
     await guest.getByRole('button', { name: 'Sign' }).click();
     await guest.locator('[data-balance=me]', { hasText: '112.5 points' }).waitFor({ timeout: 30_000 });
   });
-  await setAside('50', 8_000);
-  await step(owner, 'and takes back what expired', async () => {
-    await owner.getByRole('button', { name: 'Return it' }).click({ timeout: 40_000 });
-    await owner.getByRole('button', { name: 'Sign' }).click();
+  await setAside('50');
+  await step(guest, 'and gives back what they do not want', async () => {
+    await guest.getByRole('button', { name: 'Give it back' }).click({ timeout: 30_000 });
+    await guest.getByRole('button', { name: 'Sign' }).click();
     await owner.locator('[data-balance=me]', { hasText: '887.5 points' }).waitFor({ timeout: 30_000 });
   });
   await step(owner, 'too much is refused in words', async () => {

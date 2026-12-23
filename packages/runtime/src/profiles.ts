@@ -22,6 +22,8 @@ export const team = (): LedgerProfile => ({ finality: OWNERS })
 const OWNERS = { signers: { roles: ['owner', 'admin'] }, quorum: 'majority' } as const
 
 export interface CommitteeMember { readonly key: string; readonly weight?: number }
+/** Whoever orders a ledger has two keys: their device's, by which the log knows them, and one that orders and does nothing else (`LedgerSessionOptions.orderingKey`). Both in hex. */
+export interface Orderer { readonly key: string; readonly orders: string }
 /**
  * The ledger is made final by members holding more than two thirds of the committee's weight;
  * members weighing less than a third in all may show different replicas different things without two
@@ -34,6 +36,8 @@ export function market(members: readonly CommitteeMember[]): LedgerProfile {
   const { signers, quorum } = byzantine(members)
   return { finality: OWNERS, ledgerFinality: committeePolicy(signers, quorum), voters: members.map(m => m.key) }
 }
+/** The same members by the keys they order with. */
+const ordering = <T extends Orderer>(members: readonly T[]) => members.map(({ orders, ...m }) => ({ ...m, key: orders }))
 function byzantine(members: readonly CommitteeMember[]) {
   const signers = distinct(members), total = signers.reduce((n, m) => n + m.weight, 0), tolerated = Math.floor((total - 1) / 3)
   if (signers.length < 4 || signers.some(m => m.weight > tolerated)) throw new Error('COMMITTEE_INVALID: one member could break it')
@@ -71,20 +75,20 @@ function times({ slackMs = 1_000, intervalMs = 250, windowMs = 600_000 }: Orderi
  * two `keepers` (a second machine, and a key the owner keeps offline) any two of the three close the log's
  * authority, so that another orderer can be named when this one is lost. Without them its loss is the end.
  */
-export function ordered(orderer: string, { keepers, ...options }: OrderingTimes & { readonly keepers?: readonly [string, string] } = {}): LedgerProfile {
+export function ordered(orderer: Orderer, { keepers, ...options }: OrderingTimes & { readonly keepers?: readonly [string, string] } = {}): LedgerProfile {
   const { authority, batches } = times({ slackMs: 400, ...options })
-  return { finality: OWNERS, authorityFinality: keepers ? committeePolicy(distinct([orderer, ...keepers].map(key => ({ key }))), 2, authority) : notaryPolicy(orderer, authority),
-    ledgerFinality: sequencerPolicy(orderer, batches) }
+  return { finality: OWNERS, authorityFinality: keepers ? committeePolicy(distinct([orderer.key, ...keepers].map(key => ({ key }))), 2, authority) : notaryPolicy(orderer.key, authority),
+    ledgerFinality: sequencerPolicy(orderer.orders, batches) }
 }
 
 /**
  * Several machines of people who trust one another order the ledger, and it goes on while most of them
  * run. A member that lies can break it. Members count alike: this order knows no weights.
  */
-export function replicated(members: readonly string[], options: OrderingTimes = {}): LedgerProfile {
-  const signers = distinct(members.map(key => ({ key }))), { authority, batches } = times(options)
+export function replicated(members: readonly Orderer[], options: OrderingTimes = {}): LedgerProfile {
+  const signers = distinct(members.map(({ key }) => ({ key }))), { authority, batches } = times(options)
   if (signers.length < 3) throw new Error('COMMITTEE_INVALID: one member away would stop it')
-  return { finality: OWNERS, authorityFinality: committeePolicy(signers, 'majority', authority), ledgerFinality: crashQuorumPolicy(members, batches) }
+  return { finality: OWNERS, authorityFinality: committeePolicy(signers, 'majority', authority), ledgerFinality: crashQuorumPolicy(distinct(ordering(members)).map(m => m.key), batches) }
 }
 
 /**
@@ -93,7 +97,7 @@ export function replicated(members: readonly string[], options: OrderingTimes = 
  * third in all can neither stop it nor have two replicas settle different things. The members also
  * govern it, as in `market`.
  */
-export function consensus(members: readonly CommitteeMember[], options: OrderingTimes = {}): LedgerProfile {
+export function consensus(members: readonly (Orderer & CommitteeMember)[], options: OrderingTimes = {}): LedgerProfile {
   const { signers, quorum } = byzantine(members), { authority, batches } = times(options)
-  return { finality: OWNERS, authorityFinality: committeePolicy(signers, quorum, authority), ledgerFinality: bftPolicy(signers, batches), voters: members.map(m => m.key) }
+  return { finality: OWNERS, authorityFinality: committeePolicy(signers, quorum, authority), ledgerFinality: bftPolicy(distinct(ordering(members)), batches), voters: members.map(m => m.key) }
 }
