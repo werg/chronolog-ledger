@@ -1,6 +1,6 @@
 # 07 — Disputes: a Vault That Need Not Trust the Other Ledger's Committee
 
-**Status:** Built and proved. **A checked vault must not hold real money** before two things: a review by someone outside this project, and a state tree that meets the condition of §7.2, which is open.
+**Status:** Built and proved. **A checked vault must not hold real money** before two things: a review by someone outside this project, and the rule of §7.2 on the size of a step, which is written and not built.
 **Central question:** *A vault holds one ledger's money for use on another. How can it pay only what the other ledger's own rules produced, even if everyone who signs for that ledger lies?*
 **Companion specs:** [04](04-EXECUTABLE-TRANSITION-SEMANTICS.md) (the kernel) · [05 §3](05-AUTHENTICATED-STATE-AND-WITNESSES.md) (witnesses) · [06 §1.4](06-COMPOSITION-AND-MINIMAL-CORE.md) (imports and vaults)
 
@@ -167,7 +167,9 @@ A post puts up 2×`bond`, a question 2×`fee`, in the vault's asset. `fee` can b
 
 ## 7. Size and cost
 
-**The bound.** On a checkable ledger a transaction and all the tree nodes it reads, those its writes read included, may take 512 KiB together (`CHECKABLE_BYTES`). One that takes more is refused (`bounds:not_checkable`), on the away ledger and in the re-run at home alike. It may declare at most 4,000,000 statement fuel (`CHECKABLE_FUEL`).
+**The bound.** On a checkable ledger a step may have a size of 512 KiB (`CHECKABLE_BYTES`). Its size is counted by the rule of §7.2 and not measured. A larger one is refused (`bounds:not_checkable`), on the away ledger and in the re-run at home alike. It may declare at most 4,000,000 statement fuel (`CHECKABLE_FUEL`).
+
+> **Not built yet.** The kernels still add up the tree nodes a step really reads, in the old tree. The table below was measured with that. The rule of §7.2 comes with the state tree and replaces it.
 
 **Measured** through the real reducer in Chronolog's QuickJS sandbox, on a machine with a load of about 20 (`conformance/dispute-cost.test.ts`):
 
@@ -190,29 +192,90 @@ The last three were measured later, at a load of about 30.
 ### 7.1 What a step that is too large means
 
 * A poster cannot show it, so a post with such a step falls when asked. An honest ledger never has one, since it refused it.
-* A *request* for a transaction that is too large, with what it reads, counts as refused. If it did not, someone could request one that no honest ledger can take, and every honest post would fall. One that is over the bound by itself cannot be requested at all: an answer has to bring it again together with the rules, and for a large enough one that fits nowhere.
+* A *request* for a transaction that is too large counts as refused. If it did not, someone could request one that no honest ledger can take, and every honest post would fall. One that is over the bound by the transaction and the rows it names cannot be requested at all (`carried`): that much can be counted anywhere, without the away ledger's state.
+* The refusal can be shown like any other. Its witness has what was read until then, which is never more than the bound and one short value (at most 4,099 bytes). A home takes no longer one.
 
-### 7.2 Open before real money: a request can be made too large by others
+### 7.2 The size of a step
 
-**The attack.** Somebody asks at home for their exit. The committee sees which rows it will touch, and fills the tree around them with rows of its own. The exit now reads more than 512 KiB, every state truthfully refuses it, and the committee can leave it out for ever while its posts stand. It gains nothing by that, but the money is stuck. The owner of the exit can ask for another one with other keys, and the committee can fill the tree again.
+**What it must not depend on.** Somebody asks at home for their exit, and the committee fills the tree around the rows it will touch. If the size were what the step really reads, the exit could be pushed over the bound. Every state would truthfully refuse it, and the money would be stuck. A tree of bounded depth does not prevent that by itself: a step may touch more than 1,000 rows, and at the greatest depth 512 KiB hold about 58.
 
-**What it takes.** An exit touches nine keys and inserts three rows (the exit, a receipt, a request), and brings 66 KB of programs and 6.5 KB of its own. In a tree of 5,000 rows one insertion reads:
+**The rule.** So a step counts as what it could take at most, whatever others keep beside its rows:
 
-| Rows placed right behind it | Leaves of up to 256 (today) | Leaves of up to 64 |
-|---:|---:|---:|
-| none | 14 KB | 14 KB |
-| 256 | 50 KB | 52 KB |
-| 512 | 87 KB | 89 KB |
-| 1,024 | 160 KB | 164 KB |
-| 2,048 | 305 KB | 313 KB |
+```text
+size = bytes of the transaction + C + for each row: 9,030 + its value
+```
 
-So some 3,600 rows behind one key are enough, by extrapolation.
+* **A row** is one key of one table that the step reads or writes, counted once however often it is used.
+* **9,030** is the most one row can take beside its value: 8,908 for a path of 256 levels with what stands at its end (Chronolog's `docs/STATE_TREE.md` §8.7), and 122 for the key of its place, which a private ledger hands over with the step (§8.8 there: a path of two steps, of at most 12 and 65 bytes, and one secret). A public ledger counts the same.
+* **C** is the same for every step: the way to the twelve tables, whose names nobody can add to, with their keys. In a private ledger the first step that touches a table after a member was put out needs two keys for it, the one before and the one since, and `C` has room for both in every step. It is fixed with the layout of the tables (Spec 05).
+* **The value** of an object or a program is the one that is there, with nothing for one that is missing. A program the transaction brings itself is the exception: its row counts no value, whether or not the ledger has it already. Its bytes are counted once, in the transaction; the rules take them from there, and the tree does not open a value that is only overwritten. In every other table it is the greatest a row of that table can have, also if there is none. Those rows are small, and many of them others can change: a payment comes into an account, somebody else mints, or uses a capability with the same ancestor. An intention counts nothing, since its key is new with every fact.
 
-**A handover away** has less room still: signed by all of 58 members it takes 326 KB by itself, signed by 39 of them, which is enough, 222 KB. That leaves room for some 1,000 such rows, or 1,700, by the same extrapolation. Whoever fills the tree there can keep the away ledger from following a new committee of home's. That steals nothing, since home checks its own objects itself (§4). But no deposit the new committee signs for is minted there, and it goes back only when the vault closes.
+**Which rows.** Those the transaction names, and those that follow from the objects it names.
 
-**A smaller limit on leaves or keys is no bound.** The tree cuts leaves where a key's hash says so, or else when a leaf is full. An insertion into a run of keys whose hashes never say so moves every cut behind it, however small the leaves are. 31 of 32 keys are of that kind, so such rows are easy to make. Shorter keys only help by a constant.
+*The rows of the first kind follow from the transaction's form alone.* They count whether or not what they are for turns out valid: an import counts also with a target that cannot use it, and a program also if its bytes are none. Otherwise one implementation would refuse the target and another the size. Two imports are two rows, also if they lead to the same key, since the key needs a valid target. Programs are told apart by the hash of their bytes. *This needs two vectors near the bound: an import with a target that cannot use it, and a program that is none.*
 
-**The condition.** The state tree must bound how many nodes one insertion touches, whatever keys others chose. Then: *the largest request that `Carried` accepts always fits into the bound, whatever others put into the tree.* Until that holds, and until somebody outside this project has reviewed all this, a checked vault must not hold real money.
+1. its receipt and its request; its objects, and the markers of the versions it consumes or refers to; its accounts; the definition of each resource in its outputs, withdrawals, mints and burns (a resource that only a capability names does not count: the rules look for those among the definitions the transaction brings); what it defines, publishes, mints, and uses of imports; supply for each resource it mints, burns or defines (a definition alone writes an empty supply); the grant of each capability it issues or revokes;
+2. for each object, input or reference: the definition of each resource in it, the program that guards it, and the grants of its capability and of all its ancestors; for each *input* with a guard, one row in `intentions`; for each capability revoked, the grants of its ancestors;
+3. the programs that guard its outputs, and the policy program of each resource it mints, burns or defines. For a resource that is only passed on, the definition is read and its program is not.
+
+The rules can read no other row: one that was not counted is a fault, on every implementation, and never a silent read.
+
+**When it is refused.** Everybody has to refuse at the same point, with the same code, and before it costs much:
+
+1. the transaction alone, by its bytes;
+2. its form and the limits on its parts (`bounds:exceeded`, `intent:malformed_inputs`, and so on), without looking at any row;
+3. all rows of the first kind, with the greatest values, before anything is read;
+4. the inputs and then the references, in the order of the transaction. Each adds its value and then the rows of the second kind that follow from it; then the revocations, in order;
+5. the definitions, which name the programs that decide over their resources, and then the programs, each in the order in which it was counted.
+
+After each addition a sum over the bound is refused. The tree tells how long a long value is before its bytes are read. Only then come receipts, signatures, versions and all the rest. So a signature is never checked for a step that is too large.
+
+**An object counts at the value that is there,** which may be of another version than the one the transaction names. Somebody else can use a shared or guarded object first and leave a larger one, up to about 14 KB. The step is then refused as too large and not as out of date. It is refused either way, and since size comes before version, everybody gives the same code. *This needs a vector.*
+
+**What follows.** To be proved in Lean, over the sum alone and over the tree:
+
+* the honest witness of a step, with its keys, is never larger than its size without the transaction;
+* the size does not depend on any row the step does not touch;
+* if two states agree on the rows that are counted, the step has the same outcome in both. This finds any row the list above forgets;
+* for a transaction that could be accepted, the size is the same in every state. **So nobody but its author decides whether a request fits.**
+
+The last one holds only if nobody can turn a missing row into a larger one while the transaction stays acceptable. For each row whose value is the one that is there:
+
+| Row | While it is missing | Once it is there |
+|---|---|---|
+| An input or a reference | refused (`object:not_found`) | fixed by its version; with another version, refused |
+| A new object | counts nothing | refused (`object:already_exists`). Its id comes from the transaction, so nobody else can bring that about (Spec 03 §1.2) |
+| A program that guards an input or a reference, or decides over a resource the ledger has that is minted or burned | cannot be: it was there before them, and no program is ever removed | fixed by its hash |
+| A program that guards an output, or decides over a resource the transaction defines, and that it does not bring | refused (`predicate:unknown_program`) | fixed by its hash |
+| A program the transaction brings | counts no value | counts no value. Publishing it again is not refused, so without the exception others could make the transaction larger by publishing the same program first. *This needs a vector* |
+
+Which rows follow from an object is fixed too: its resources, its guard and the ancestors of its capability (at most 8, from its issue on) belong to its version, and a definition never changes. A revoked capability keeps its ancestors.
+
+**Long values.** A row of more than 4,096 bytes, such as a program or a full object, stands in the witness with its length and root only. Its bytes come beside the witness and are checked against both (Spec 11, `judge`). They are the value in the sum.
+
+**What fits.** Counted at 8,908 a row and without `C`, from the rows and values real steps had in the tests of the kit; none of these comes near the bound by 122 more a row:
+
+| Step | Rows | Size |
+|---|---:|---:|
+| The bound | | 524,288 |
+| Home's committee handed over away, all 58 sign | 5 | 400,142 |
+| The way out of a silent ledger | 12 | 166,915 |
+| An order filled in part | 15 | 144,017 |
+| A claim on the vault, with an import | 9 | 140,677 |
+| An exit by burning a claim | 9 | 121,554 |
+| A payment | 6 | 59,876 |
+
+The rows are those the steps really wrote and read, intentions among them. The batches below have no guarded input, so they write none. An input with a guard is three rows: its object, its marker and its intention.
+
+None of the 428 accepted transactions in the suites of the kit's contracts is over the bound, nor any of 458 steps in those of the vaults. Large batches are what comes near it. The kernels still make lookups that go with this rule (Spec 03 §1.2): a payment looks for an object it never makes, and a new object looks for a marker it cannot have. Calculated at 9,030 a row, for one currency paid from one account:
+
+| In one step | Fit with today's lookups | Fit without them | Size of the most without them |
+|---|---:|---:|---:|
+| Payments to new people | 17 | 32, the most there may be | about 330 KB |
+| New objects | 26 | 32, the most there may be | about 330 KB |
+| New units | about 45 | about 45 | about 510 KB |
+
+**Before real money.** Until this rule is built, tested and proved, and until somebody outside this project has reviewed all this, a checked vault must not hold real money.
 
 ## 8. Versions, and changes of the rules
 
@@ -230,6 +293,8 @@ A vault's rules never change. They name the kernel, the interpreter and the conf
 
 * **Without a dispute,** home sees roots, times, the number of steps, exits, and requests someone chose to make. Nothing else.
 * **A step's answer** shows that whole transaction: who signed, what moved, to whom. Its witness also shows the rows it touched and, for their neighbours in the tree, account ids and hashes of values. A balance is easy to guess from its hash. Account ids should therefore be random and different on each ledger.
+* **Putting a member out** gives a private ledger a new state key for what is written once the group's next key is in use, and leaves its root as it is. Since the root then depends on that key, it is in use only after a quorum of those who sign roots has said that they hold it. Otherwise one member could start a key, give it to nobody, and stop the ledger. Each place keeps the key it was last written under. If everything were blinded anew instead, the root would change without a transaction. Home could not tell that from a false step without being shown the whole ledger, so removing one member would close the vault for everybody. A former member can still test guesses at what they already saw, and at nothing written since. *Being built with the state tree, not there yet.*
+* **Who has an account.** With the state tree a neighbour is no longer an id but the hash of its key, and in a private ledger its value stands under a blind. That hides receipts, requests and markers, whose keys nobody can guess. It does not hide `accounts`: the key is a principal and a resource, so whoever is shown a step that opens an account, and knows both, can test whether a neighbour is that person's account in that resource. The same goes for `definitions`, `supply` and `programs`, which say less. No blind helps against it, since the place itself is the hash. Only ids that nobody outside knows do.
 * **All steps** shows everything since the state the post starts from.
 * **Who may cause that.** A vault's terms may name a `gate`: a key that must sign every question. The members of a private ledger share it, for example derived from the key their log is encrypted with. A member who forces a disclosure could have published the same things themselves. The gate never changes, since a member who could replace it could lock out the honest one; so somebody who left can still ask, at the price of the fees.
 * With no gate, anyone with the fees can ask. That suits a public away ledger.
@@ -264,7 +329,7 @@ What is not in Lean is the way from there to a habit: that whoever looks at leas
 
 **Not assumed:** anything of the away committee; that posters or other askers are honest; that home's committee signs only true states about deposits.
 
-**Not guaranteed:** that a payment away is not dropped before a state with it stood (§5); that an exit can always be forced (§7.2); and that posts are made. Without posts the vault closes by its tip.
+**Not guaranteed:** that a payment away is not dropped before a state with it stood (§5); that an exit can always be forced, until the rule of §7.2 is built; and that posts are made. Without posts the vault closes by its tip.
 
 ### 11.1 Proved
 
@@ -373,7 +438,7 @@ A guard judges one input or output, but a transition may hold many. Where a guar
 | 24 | Strike a post and let it go on as another | The guard of the post itself forbids a successor, too | Audit |
 | 25 | Make a watcher take its own missing nodes for a false step, so that it asks in vain | `firstFalseStep` tells the two apart | Audit |
 | 26 | Hide a fault of the host behind "not in that state" | An import's proof is refused only for an error of its own decoding; others are thrown on | Audit |
-| 27 | Fill the tree around somebody's rows, so that their request is too large | **Open:** §7.2 | Audit |
+| 27 | Fill the tree around somebody's rows, so that their request is too large | **Open until built:** a step counts as what it could take at most, so neighbours do not count (§7.2) | Audit |
 | 28 | Have the voters change the rules, so that everyone's money can only leave by an old state | Nobody proposes or agrees unawares (§8) | Audit |
 | 29 | Post a false state, and use the post up, by showing its (false) steps or by striking it oneself, in the very transition in which the vault goes by it, long before its time | The vault looks at the post's time itself, and a post that is struck or shown lets no vault go by it. Before, each guard relied on the other | Review |
 | 30 | Count the half of a bond or fee that goes to nobody as one's own deposit, and so lose nothing by rows 6 and 23 | A deposit is refused if anything paid in the transition settles something else. The signed vault had the same gap for whatever another contract owed it | Audit |

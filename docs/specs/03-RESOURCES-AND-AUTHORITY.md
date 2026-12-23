@@ -88,6 +88,13 @@ A live object is addressed by `ObjectRef = { objectId, version }`:
 
 A fresh output whose id is live or consumed is refused (`object:already_exists`); an `immutable` output must be fresh (`object:invalid_version`). **No `(objectId, version)` is ever consumed twice in a domain's history.**
 
+> **Decided, not built yet.** It is built together with the size of a step (Spec 07 §7.2), and saves a row of every new object there. Until then the kernels look into `consumed` too, and a genesis may choose its ids.
+>
+> * **A genesis counts as a transaction.** `genesisId = SHA-256("chronolog-ledger/genesis/v1" || logId[32] || encodeUtf8LenPrefixed(domainId))`, its object `i` has the id `freshObjectId(genesisId, i)`, and `createdTxId` is `genesisId`. The ids of a genesis with `n` objects are exactly those for 0 to `n − 1`, in any order (`object:invalid_genesis`). The domain is in it because one log can hold several ledgers, whose objects, and the accounts of guarded ones, would otherwise share ids. So one rule gives every id.
+> * **A fresh output is refused if its id is live.** Its row in `objects` is written anyway, so this costs nothing. `consumed` is not looked into. A payment into an account makes no object and looks into neither.
+> * **A new capability is refused if `grants` has a row under its id** (`object:already_exists`). That row is written anyway too.
+> * **Why that is enough.** Every id is the hash of a transaction, or of the genesis, and a place in it. If no two different strings hashed in the ledger's history have the same SHA-256, an id can only come back with the same transaction, which its receipt refuses. That no version is consumed twice does not rest on this: what is consumed is always looked up in `consumed`.
+
 ---
 
 ### 1.3 Ledger State on a Page Log: Tables, Programs & Effects
@@ -111,7 +118,7 @@ The ledger is one pinned program on a Chronolog page log: the bundled kernel, bo
 | `receipts` | `planId` (§2.1) | `{ txId, outcomeDigest }` |
 | `intentions` | effect id | `{ id, topic, payload }` |
 
-The genesis (`genesisState`) fills them under the same rules as a transition: objects at version 0, value counted into supply, capabilities as roots, only programs it holds (`object:invalid_genesis` otherwise). After that only `objects` and `accounts` ever lose an entry. The ledger counts no heights: a transition's position is its fact's place in authored order, `(authorTimeMs, factId)`, and the time the kernel compares with every bound is the fact's author time (`effectiveTimeMs`).
+The genesis (`genesisState`) fills them under the same rules as a transition: objects at version 0, value counted into supply, capabilities as roots, only programs it holds (`object:invalid_genesis` otherwise). After that only `objects` and `accounts` ever lose an entry. A receipt is what keeps a transaction, and with it the ids it makes (§1.2), from coming back. So whoever adds a way to remove receipts may remove one only when its transaction can never be accepted again. The ledger counts no heights: a transition's position is its fact's place in authored order, `(authorTimeMs, factId)`, and the time the kernel compares with every bound is the fact's author time (`effectiveTimeMs`).
 
 **Accounts.** An account is what one principal, or one object guarded by a predicate, has of one fungible resource outside objects. There is nothing to open: it exists while it holds something. Objects and accounts are two places for the same value, under one conservation check (§2.3).
 

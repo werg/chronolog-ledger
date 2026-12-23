@@ -16,6 +16,8 @@ beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), 'ledger-page-')), files = await buildPageFiles()
   try {
     for (const [name, text] of Object.entries(files)) await writeFile(join(dir, name), text)
+    // Every visit loads them. With Chronolog's process compiler in it the first was 15 MB
+    expect(files['worker-extensions.mjs'].length).toBeLessThan(5_000_000)
     page = await import(/* @vite-ignore */ join(dir, 'ledger.mjs')) as typeof Client
     extension = (await import(/* @vite-ignore */ join(dir, 'worker-extensions.mjs')) as { default: typeof extension }).default
   } finally { await rm(dir, { recursive: true }) }
