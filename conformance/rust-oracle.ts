@@ -13,10 +13,10 @@ import { oracle as open } from '@chronolog-ledger/ledger-program/world'
 build('-p', 'ledger-oracle')
 export const [MODULE] = buildModules('ledger-module', 'ledger-oracle')
 
-/** The commands that Lean answers too. */
-export const RUST_COMMANDS = ['run', 'genesis', 'tx', 'statement'] as const
-/** `transcript` runs the facts through the program's messages, `prove` shows rows of a state, and `crl-request` makes a request up (`programs.rs`). */
-export type RustCommand = typeof RUST_COMMANDS[number] | 'transcript' | 'company' | 'prove' | 'crl-request'
+/** The commands that Lean answers too; `crl` is a program by itself. */
+export const RUST_COMMANDS = ['run', 'genesis', 'tx', 'statement', 'crl'] as const
+/** `transcript` runs the facts through the program's messages, `shown` has each judged by its evidence alone, `prove` shows rows of a state, and `crl-request` makes a request up (`programs.rs`). */
+export type RustCommand = typeof RUST_COMMANDS[number] | 'transcript' | 'shown' | 'company' | 'prove' | 'crl-request'
 /** A folder that gets every request the suites ask, a file for each command (`scripts/ledger-faults.mjs`). */
 const record = process.env.LEDGER_ORACLE_RECORD
 export function native(command: RustCommand, lines: readonly Uint8Array[]): string[] {
@@ -29,6 +29,8 @@ const oracle = open(), utf8 = (s: string) => new TextEncoder().encode(s), text =
 /** All that a host and the program say to each other over each step, message and answer. None if the program cannot be told what the steps say of time or roles. */
 export type Talk = readonly (readonly [message: string, answer: string])[]
 export const transcript = (request: Uint8Array) => JSON.parse(native('transcript', [request])[0]!) as Talk[]
+/** The same of a program that is shown each step and has nothing else. It stops there if that is not what became of the step; none for what cannot be shown. */
+export const shownTo = (request: Uint8Array) => JSON.parse(native('shown', [request])[0]!) as Talk[]
 /** The same for several ledgers that share a host and a program, which keep what they learned from those before. */
 export const inCompany = (requests: readonly Uint8Array[]) => native('company', requests).map(l => JSON.parse(l) as Talk[])
 /** What `native` answers, from the module. Null for what is no request. */

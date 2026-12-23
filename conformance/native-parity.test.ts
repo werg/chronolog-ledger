@@ -1,102 +1,89 @@
 import { execFileSync } from 'node:child_process'
-import { homedir } from 'node:os'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { beforeAll, describe, expect, it } from 'vitest'
-import { asRecord, decodeLedgerCbor, encodeLedgerCbor, fromHex, record, toCbor, toHex, U64_MAX } from '@chronolog-ledger/core'
-import { evalProgram, staticMaxSteps, type Expr, type Program } from '@chronolog-ledger/crl-ref'
+import { readFileSync } from 'node:fs'
+import { describe, expect, it } from 'vitest'
+import { asRecord, decodeLedgerCbor, encodeLedgerCbor, fromHex, record, sha256, toCbor, toHex, U64_MAX } from '@chronolog-ledger/core'
+import { Bool, encodeProgram, recordTy, U64Ty, variantTy, type Expr, type Program } from '@chronolog-ledger/crl-ref'
 import { escrow } from '@chronolog-ledger/kit'
-import { decodeCrlResponse, encodeCrlRequest } from '@chronolog-ledger/ledger-program'
-import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from '@chronolog-ledger/runtime'
-import { binary, escrowLedger, invocations, leanAnswers, nodeInvokeJson, type EncodedCase } from './interpreter-fixture.js'
-import { native as rules } from './rust-oracle.js'
+import { fixed, oracle } from './ledger-fixtures.js'
+import { inModule, native } from './rust-oracle.js'
 
 /**
- * `crates/crl-interpreter/core` built for this machine answers every request byte for byte as the pinned wasm
- * module built from the same source, and as the reference evaluator decides it.
+ * A program by itself: the evaluator (`crates/crl-interpreter/core`) built for this machine and for the program a replica runs, and Lean's, give the same
+ * answer in the same number of steps, to sound requests and to any others.
  *
- * `CRL_NATIVE_BIN` runs another build in its place: any program that reads one hex request per line
- * and writes one hex response per line, such as crl-core compiled by Rattle (docs/RATTLE.md).
+ * `CRL_NATIVE_BIN` puts another build beside them: any program that reads one request a line in hex and writes one response a line, such as crl-core
+ * compiled by Rattle (docs/RATTLE.md).
  */
-const crate = fileURLToPath(new URL('../crates/crl-interpreter/', import.meta.url))
-let bin = process.env.CRL_NATIVE_BIN
-beforeAll(() => {
-  if (bin) return
-  execFileSync('cargo', ['build', '--quiet', '--locked', '--release', '-p', 'crl-core', '--example', 'answer'],
-    { cwd: crate, env: { ...process.env, PATH: join(homedir(), '.cargo/bin') + ':' + process.env.PATH } })
-  bin = crate + 'target/release/examples/answer'
-}, 60_000)
-const native = (requests: readonly Uint8Array[]) =>
-  execFileSync(bin!, { input: requests.map(r => toHex(r) + '\n').join(''), encoding: 'utf8', maxBuffer: 64 << 20 }).trimEnd().split('\n')
-
-const world = escrowLedger(), { view, redeemer } = invocations(world.ledger, world.lock)[0]!
+const call = JSON.parse(readFileSync(new URL('./vectors/escrow-call.json', import.meta.url), 'utf8')) as { context: string; redeemer: string }
+interface Answer { code: string; fuel: number }
+const other = process.env.CRL_NATIVE_BIN
+function answers(requests: readonly Uint8Array[]): Answer[] {
+  // Lean and the build for this machine, which `oracle` compares
+  const said = oracle(['crl'], requests) as Answer[]
+  requests.forEach((q, i) => { expect(inModule('crl', q), 'module, ' + i).toEqual(said[i]) })
+  if (other) execFileSync(other, { input: requests.map(q => toHex(q) + '\n').join(''), encoding: 'utf8', maxBuffer: 64 << 20 }).trimEnd().split('\n').forEach((line, i) => {
+    const { code, fuelUsed } = asRecord(decodeLedgerCbor(fromHex(line))), text = code!.tag === 'text' ? code!.value : 'accept'
+    expect({ code: /^(cbor:invalid|type:mismatch)$/.test(text) ? 'refused' : text, fuel: fuelUsed!.tag === 'uint' ? Number(fuelUsed!.value) : null }, 'other, ' + i).toEqual(said[i])
+  })
+  return said
+}
+const request = (program: Program, limit = U64_MAX) => encodeLedgerCbor(record({ program: decodeLedgerCbor(encodeProgram(program)), context: decodeLedgerCbor(fromHex(call.context)), redeemer: toCbor(fromHex(call.redeemer)), fuelLimit: toCbor(limit) }))
 const withBody = (body: Expr): Program => ({ version: 1, datumTy: escrow.datumTy, redeemerTy: escrow.redeemerTy, body })
+const accept: Expr = { tag: 'accept' }, no: Expr = { tag: 'reject', code: 42 }
 
-describe('crl-core natively', () => {
-  it('is compared with the pinned wasm build', () => { new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256) })
-
-  it('decides escrow and constant programs at every kind of fuel limit as the wasm module and the reference do', () => {
-    const programs = [escrow, withBody({ tag: 'accept' }), withBody({ tag: 'reject', code: 0xffff_ffff })]
-    const full = evalProgram(escrow, view, redeemer, U64_MAX).fuelUsed
-    const limits = [0n, 1n, full / 2n, full - 1n, full, BigInt(staticMaxSteps(escrow)), U64_MAX]
-    const cases = programs.flatMap(program => limits.map(limit => ({ program, limit })))
-    const requests = cases.map(c => encodeCrlRequest(c.program, view, redeemer, c.limit))
-    const answers = native(requests)
-    expect(answers).toHaveLength(cases.length)
-    cases.forEach((c, i) => {
-      expect(answers[i], 'wasm ' + i).toBe(nodeInvokeJson('', 'eval_crl_json', toHex(requests[i]!)))
-      expect(decodeCrlResponse(fromHex(answers[i]!), c.limit), 'reference ' + i).toEqual(evalProgram(c.program, view, redeemer, c.limit))
-    })
+describe('a program by itself', () => {
+  it('ends at the same step under any limit', () => {
+    const [{ code, fuel }] = answers([request(escrow)]) as [Answer]
+    expect(code).toBe('accept')
+    const full = BigInt(fuel), limits = [0n, 1n, full / 2n, full - 1n, full, full + 1n]
+    expect(answers(limits.map(n => request(escrow, n)))).toEqual(limits.map(n => n < full ? { code: 'fuel:exhausted', fuel: Number(n) } : { code, fuel }))
+    expect(answers([accept, { tag: 'reject', code: 0xffff_ffff } as Expr].map(body => request(withBody(body)))).map(a => a.code)).toEqual(['accept', 'predicate:rejected(4294967295)'])
   })
 
-  it('refuses a number in a program past 2^32 - 1, though this machine could hold it', () => {
+  it('reckons as it should at the edges', () => {
+    const wide = (n: bigint): Expr => ({ tag: 'litU256', n }), small = (n: bigint): Expr => ({ tag: 'litU64', n }), v0: Expr = { tag: 'var', idx: 0 }, MOST = 2n ** 256n - 1n
+    const test = (cond: Expr): Expr => ({ tag: 'ite', cond, thenE: accept, elseE: no }), is = (a: Expr, b: Expr) => test({ tag: 'eq', a, b })
+    const some = (scrutinee: Expr, someBody: Expr = accept): Expr => ({ tag: 'matchOption', scrutinee, noneE: no, someBody })
+    const bytes = (b: Uint8Array): Expr => ({ tag: 'litBytes', b, maxLen: b.length }), long = new Uint8Array(65).fill(7), pair = recordTy({ aa: U64Ty, b: Bool }), either = variantTy({ Right: U64Ty, Wrong: Bool })
+    const none: Expr[] = [{ tag: 'addChecked', a: wide(MOST), b: wide(1n) }, { tag: 'mulChecked', a: small(U64_MAX), b: small(2n) }, { tag: 'subChecked', a: wide(0n), b: wide(1n) }, { tag: 'divFloor', a: wide(1n), b: wide(0n) },
+      // 1 in two bytes
+      { tag: 'decodeDatum', targetTy: U64Ty, bytesE: bytes(Uint8Array.of(24, 1)) }]
+    const yes: Expr[] = [
+      some({ tag: 'mulDivFloor', a: wide(MOST), b: wide(MOST), denom: wide(MOST) }, is(v0, wide(MOST))),
+      is({ tag: 'sha256', bytesE: bytes(long) }, { tag: 'litBytes32', b: sha256(long) }),
+      some({ tag: 'decodeDatum', targetTy: U64Ty, bytesE: { tag: 'encodeCanonical', e: small(U64_MAX) } }, is({ tag: 'widenU64ToU256', e: v0 }, wide(U64_MAX))),
+      { tag: 'matchVariant', scrutinee: { tag: 'mkVariant', variantTy: either, tagIdx: 0, payloadE: { tag: 'getField', fieldIdx: 0, recE: { tag: 'mkRecord', ty: pair, fields: [small(17n), { tag: 'litBool', b: false }] } } }, branches: [is(v0, small(17n)), no] },
+      { tag: 'letBind', e1: { tag: 'emptyVec', elemTy: U64Ty, maxLen: 1 }, body: is({ tag: 'noneOf', innerTy: U64Ty }, { tag: 'vecGet', vecE: v0, idxE: small(U64_MAX) }) },
+      is({ tag: 'vecLen', vecE: { tag: 'ctxImports' } }, small(0n)),
+      { tag: 'ite', cond: { tag: 'ctxHasCap', principalE: { tag: 'litBytes32', b: fixed(1) }, capTagE: { tag: 'litBytes', b: fixed(3), maxLen: 64 } }, thenE: no, elseE: accept },
+    ]
+    expect(answers([...none.map(e => some(e)), ...yes].map(body => request(withBody(body)))).map(a => a.code)).toEqual([...none.map(() => 'predicate:rejected(42)'), ...yes.map(() => 'accept')])
+  })
+
+  it('is refused if it holds a number past 2^32 - 1, though a machine could hold that', () => {
     // The encoder refuses such a program, so the largest one is made larger by hand
-    const good = toHex(encodeCrlRequest(withBody({ tag: 'reject', code: 0xffff_ffff }), view, redeemer, U64_MAX)), largest = '1affffffff'
+    const good = toHex(request(withBody({ tag: 'reject', code: 0xffff_ffff }), 100n)), largest = '1affffffff'
     expect(good.split(largest)).toHaveLength(2)
-    for (const more of ['1b0000000100000000', '1bffffffffffffffff']) {
-      const request = fromHex(good.replace(largest, more)), [answer] = native([request])
-      expect(answer).toBe(nodeInvokeJson('', 'eval_crl_json', toHex(request)))
-      expect(decodeCrlResponse(fromHex(answer!), U64_MAX)).toMatchObject({ ok: false })
-    }
+    expect(answers(['1b0000000100000000', '1bffffffffffffffff'].map(more => fromHex(good.replace(largest, more))))).toEqual([{ code: 'refused', fuel: 0 }, { code: 'refused', fuel: 0 }])
   })
 
-  it('refuses malformed requests alike: truncated, extended, bit-flipped and of the wrong shape', () => {
-    const good = encodeCrlRequest(escrow, view, redeemer, U64_MAX)
-    const requests = [new Uint8Array([0xa0]), new Uint8Array([0xff]), encodeLedgerCbor(record({})), good.slice(0, -1), Uint8Array.from([...good, 0])]
-    // A flip anywhere: some are refused by the codec, some by the checker, some change the decision
-    for (let i = 0; i < 200; i++) {
-      const at = Math.floor(i * good.length / 200), flipped = new Uint8Array(good)
-      flipped[at] = flipped[at]! ^ (1 << (i % 8))
-      requests.push(flipped)
-    }
-    const answers = native(requests)
-    requests.forEach((q, i) => expect(answers[i], 'request ' + i).toBe(nodeInvokeJson('', 'eval_crl_json', toHex(q))))
-    expect(new Set(answers).size).toBeGreaterThan(2)
+  it('is refused alike when cut short, made longer or of another shape, and decided alike after any one bit', () => {
+    const good = request(escrow), odd = [new Uint8Array([0xa0]), new Uint8Array([0xff]), good.slice(0, -1), Uint8Array.from([...good, 0]), Uint8Array.of(0x18, 1), Uint8Array.of(0xa2, 0, 0, 0, 0)]
+    expect(new Set(answers(odd).map(a => a.code))).toEqual(new Set(['refused']))
+    const flipped = Array.from({ length: 400 }, (_, i) => { const at = Math.floor(i * good.length / 400), q = good.slice(); q[at]! ^= 1 << i % 8; return q })
+    expect(new Set(answers(flipped).map(a => a.code)).size).toBeGreaterThan(2)
   })
-  // Random types and bodies, numbers at their edges, and sound requests with one thing changed
-  // (`crates/ledger/oracle/src/programs.rs`). `CRL_SEEDS=1000000:50000` starts at another number and makes more.
-  it('decides programs nobody would write as the wasm module and Lean do, to the last step', async () => {
-    const [first, count] = (process.env.CRL_SEEDS ?? '1:4000').split(':').map(Number) as [number, number]
-    const base = encodeCrlRequest(escrow, view, redeemer, U64_MAX)
-    const requests = rules('crl-request', Array.from({ length: count }, (_, i) => encodeLedgerCbor(toCbor([BigInt(first + i), base])))).map(fromHex)
-    const answers = native(requests), decided = answers.map(a => decodeCrlResponse(fromHex(a), U64_MAX))
-    requests.forEach((q, i) => expect(answers[i], 'seed ' + (first + i)).toBe(nodeInvokeJson('', 'eval_crl_json', toHex(q))))
-    // Lean's evaluator takes the parts of a request, and nothing beside its context says the redeemer again
-    const asked: [number, EncodedCase][] = []
-    requests.forEach((q, i) => {
-      try {
-        const { program, context, redeemer, fuelLimit } = asRecord(decodeLedgerCbor(q))
-        const given = context?.tag === 'array' ? context.items[1] : undefined
-        if (!program || !context || !given || fuelLimit?.tag !== 'uint' || redeemer?.tag !== 'bytes' || toHex(redeemer.value) !== toHex(encodeLedgerCbor(given))) return
-        asked.push([i, [encodeLedgerCbor(program), encodeLedgerCbor(context), fuelLimit.value]])
-      } catch { /* no request at all */ }
-    })
-    const lean = await leanAnswers(asked.map(([, c]) => c))
-    asked.forEach(([i], j) => expect(decided[i], 'Lean, seed ' + (first + i)).toEqual(lean[j]))
-    const seen: Record<string, number> = {}
-    for (const d of decided) { const k = d.ok ? 'accept' : d.code.split('(')[0]!; seen[k] = (seen[k] ?? 0) + 1 }
-    console.info('programs made up', JSON.stringify(seen), 'of', count, 'put to Lean', asked.length)
-    expect(asked.length).toBeGreaterThan(count * 0.8)
-    for (const k of ['accept', 'predicate:rejected', 'fuel:exhausted', 'type:mismatch']) expect(seen[k], k).toBeGreaterThan(count / 100)
+
+  // Random types and bodies, numbers at their edges, and sound requests with one thing changed (`crates/ledger/oracle/src/programs.rs`).
+  // `CRL_SEEDS=1000000:50000` starts at another number and makes more.
+  it('is decided alike to the last step though nobody would write it', async () => {
+    const [first, count] = (process.env.CRL_SEEDS ?? '1:4000').split(':').map(Number) as [number, number], base = request(escrow), seen: Record<string, number> = {}
+    for (let at = 0; at < count; at += 500) {
+      const seeds = Array.from({ length: Math.min(500, count - at) }, (_, i) => first + at + i)
+      for (const { code } of answers(native('crl-request', seeds.map(seed => encodeLedgerCbor(toCbor([BigInt(seed), base])))).map(fromHex))) { const k = code.split('(')[0]!; seen[k] = (seen[k] ?? 0) + 1 }
+      await new Promise<void>(done => { setImmediate(done) })
+    }
+    console.info('programs made up', JSON.stringify(seen), 'of', count)
+    for (const k of ['accept', 'predicate:rejected', 'fuel:exhausted', 'refused']) expect(seen[k], k).toBeGreaterThan(count / 100)
   }, 240_000)
 })

@@ -19,13 +19,38 @@ def mainTheorems : List Name := [
   ``StateTree.one_private_state, ``StateTree.private_verdict, ``CRL.step_cost_sound, ``weighted_quorum_intersection,
   ``demanded_is_held, ``held_is_demanded, ``demanded_fit]
 
-/-- Files that are not part of the library, so nothing in them counts as proved. They hold theorems on the rules before the
-    topics (Spec 14), and do not compile over those there are now; `Checks/Ledger.lean` applies them. -/
-def leftOut : List Name := [
-  `Accounting, `AccountsSound, `ProllyRows, `StateTreeRows, `History, `ImportHistory, `GrantHistory, `GenesisSound,
-  `Authorization, `Settlement, `PolicySupply, `EscrowProofs, `VaultData, `HandoverRules, `VaultRules, `VaultPays,
-  `VaultProofs, `KitTerms, `VestingProofs, `TreasuryProofs, `OfferProofs, `OfficeProofs, `HoldProofs, `PersonProofs,
-  `Disputes, `CheckedData, `CheckedRules, `CheckedProofs]
+/-- Files that are not part of the library, so nothing in them counts as proved, each with what it promises. They hold theorems on the rules
+    before the topics (Spec 14), and do not compile over those there are now; `Checks/Ledger.lean` applies them. Whoever takes one away
+    says what keeps its promise from then on. -/
+def leftOut : List (Name × String) := [
+  (`Accounting, "Of each asset, what goes in and what is minted equals what comes out and what is burned, below 2^256; no unit is there twice or minted twice; the supply record moves by just that."),
+  (`AccountsSound, "An accepted transition changes balances by its withdrawals and payments and by nothing else."),
+  (`ProllyRows, "A path in the old tables' tree shows the row it says. Goes with that tree."),
+  (`StateTreeRows, "A path in the state's tree shows the row it says, or that there is none (`row_sound`)."),
+  (`History, "The ledger's invariant holds after every accepted transition, so after any run of them (`good_next`): one live object to an id, one row to an account, records that say what is held. A unit is minted once (`unit_minted_once`)."),
+  (`ImportHistory, "Just the imports a fact carries are used, each signed by the committee it names, each judged by the program it is for (`imports_attested`, `import_judged`), and none twice (`import_used_once`)."),
+  (`GrantHistory, "Whatever happens, uses under a capability and all that descend from it stay within its total and within each period's amount; a revoked one does nothing more; no child is wider than its parent."),
+  (`GenesisSound, "What a ledger starts from meets the invariant."),
+  (`Authorization, "Whatever is taken from somebody, they gave up: they signed, or it is charged once to an allowance they granted. A balance falls only by its owner's leave (`withdrawals_authorize`)."),
+  (`Settlement, "An output settles one guarded input at most; the effects are the guarded inputs used up, in order; nothing counts more than the ledger allows (`fuel_bounded`)."),
+  (`PolicySupply, "Supply that a program decides moves only in transitions in which that program accepted every mint and burn (`predicate_decides_supply`)."),
+  (`EscrowProofs, "An escrow is released before its deadline, to the seller, or refunded after it or with the seller's signature, to the buyer; always all of it."),
+  (`VaultData, "For the proofs of vaults: what the guard's data are, each value one way."),
+  (`HandoverRules, "A guard believes another committee only when more than two thirds of the one before signed for it (`accepts_handover`)."),
+  (`VaultRules, "For the proofs of vaults: what each rule of the guard means of a transition."),
+  (`VaultPays, "For the proofs of vaults: the same for payouts, messages and all other places."),
+  (`VaultProofs, "A vault pays only for what the other ledger's committee signed, nothing twice (`paid_once`), and no more than was paid in (`vault_covers`); a deposit is announced once and is backed; a closed vault's last state stays, and pays each holder once."),
+  (`KitTerms, "For the proofs of the kit's programs: what its helpers mean of a transition."),
+  (`VestingProofs, "What has not vested stays until it does; when it is called off, what has vested goes to whom it is for."),
+  (`TreasuryProofs, "Nothing is done with a treasury unless members of enough weight agreed to that very transition (`treasury_agrees`); a motion's money goes to its payee in time with enough consent, or back, all of it."),
+  (`OfferProofs, "An offer or order is taken only before it expires and for its price, or at least its rate for the part sold; else only its maker takes it back."),
+  (`OfficeProofs, "Nothing is done in an office's name unless enough different people with its role agreed to that very transition (`office_agrees`)."),
+  (`HoldProofs, "Until a hold expires its payee signs; afterwards all of it goes back to the payer (`hold_settles`)."),
+  (`PersonProofs, "Only a device acts for a person (`person_acts`); nobody loses a device to somebody who stole only another: that takes a device and those chosen for recovery, or the full wait (`person_stays`)."),
+  (`Disputes, "A finding that a step follows another ledger's rules, or that a state of it refuses a transaction, is true (`step_ran`, `refused_by_rules`); a claim each of whose steps can be shown is true (`claim_true`), so one honest member sees through a false one."),
+  (`CheckedData, "For the proofs of checked vaults: what the guards' data are, and every way they come, change and go."),
+  (`CheckedRules, "For the proofs of checked vaults: the guards allow no other way."),
+  (`CheckedProofs, "With nobody's signature believed: a checked vault pays only by states that the other ledger's rules lead to (`pays_by_the_rules`), if one honest member watches.")]
 
 def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
@@ -34,8 +59,8 @@ run_meta do
   for path in ← System.FilePath.walkDir "ChronologLedger" do
     if path.extension == some "lean" then
       let name := (path.withExtension "").components.foldl (init := Name.anonymous) .str
-      unless env.header.moduleNames.contains name || leftOut.any (`ChronologLedger ++ · == name) do throwError "{path} is not imported by ChronologLedger.lean"
-      if env.header.moduleNames.contains name && leftOut.any (`ChronologLedger ++ · == name) then throwError "{path} is imported, and on the list of those left out"
+      unless env.header.moduleNames.contains name || leftOut.any (`ChronologLedger ++ ·.1 == name) do throwError "{path} is not imported by ChronologLedger.lean"
+      if env.header.moduleNames.contains name && leftOut.any (`ChronologLedger ++ ·.1 == name) then throwError "{path} is imported, and on the list of those left out"
   let ours := env.constants.map₁.toList.filter fun (name, _) =>
     match env.getModuleIdxFor? name with
     | some i => (`ChronologLedger).isPrefixOf env.header.moduleNames[i.toNat]!

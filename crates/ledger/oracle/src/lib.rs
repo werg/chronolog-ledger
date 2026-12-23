@@ -1,14 +1,15 @@
 //! What the Lean oracle answers (`formal/lean/Oracle/Main.lean`), answered by the ledger's rules in Rust, in
 //! the same words: the suites give both the same lines and compare the answers.
-use ledger::cbor::{decode, encode, whole, Cbor, Malformed, Read, Reader};
-use ledger::findings::Home;
+use ledger::cbor::{decode, decode_part, encode, whole, Cbor, Malformed, Read, Reader};
+use ledger::findings::{Home, LedgerRules, TopicRoot, Transaction};
 use ledger::genesis::{start, Place};
 use ledger::ids::{effect_id, hex, sha256, signed_payload, DomainId, Id};
 use ledger::imports::ImportSource;
 use ledger::judge::{finding_holds, Fact};
 use ledger::kernel::{materialize, transition, Authority, Call, Findings, Intention, Outcome, Programs};
-use ledger::messages::{read_verdict, stage};
-use ledger::program::{bound, open_payload, Checkable, Config, ConfigFormat};
+use ledger::messages::{judge_message, read_verdict, stage, Shown};
+use ledger::program::{bound, open_payload, Checkable, Config, ConfigFormat, Payload};
+use ledger::size::BOUND;
 use ledger::held::{Given, Topics};
 use ledger::state::{Host, Key, Rows, Rule, State, Stop, Table, Tables, Topic, Verdict, Writes};
 use ledger::types::{IntentBody, SignedStatement, VersionedObject};
@@ -249,7 +250,11 @@ impl Session {
 /// The same steps through the messages of the program, as a host sends them: for each step every message with its answer, in hex, and before the others the
 /// one that asks what the step can count. A request with roles, revoked keys or a cut has none, since the program has no such thing.
 fn answer_transcript(raw: &[u8]) -> Option<String> {
-    transcript(&mut host::Host::among_others(double), &mut host::Shelf::default(), raw)
+    transcript(&mut host::Host::among_others(double), &mut host::Shelf::default(), raw, false)
+}
+/// The same of whoever is shown each step, accepted or not, and judges it by what is shown alone.
+fn answer_shown(raw: &[u8]) -> Option<String> {
+    transcript(&mut host::Host::among_others(double), &mut host::Shelf::default(), raw, true)
 }
 thread_local! {
     static KEPT: RefCell<(host::Host, host::Shelf)> = RefCell::new((host::Host::among_others(double), host::Shelf::default()));
@@ -258,10 +263,10 @@ thread_local! {
 fn answer_company(raw: &[u8]) -> Option<String> {
     KEPT.with(|kept| {
         let (host, shelf) = &mut *kept.borrow_mut();
-        transcript(host, shelf, raw)
+        transcript(host, shelf, raw, false)
     })
 }
-fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8]) -> Option<String> {
+fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown: bool) -> Option<String> {
     let mut q = whole(raw, request).ok()?;
     let steps = std::mem::take(&mut q.steps);
     // Before the program hears anything: what it kept of a talk that nobody gets would change the next one
@@ -283,13 +288,35 @@ fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8]) -> Opt
         let fact = host::Fact { id: s.fact.id, request: s.fact.request, at_ms: s.fact.at_ms, payload: s.payload.to_vec() };
         host.said = Some(Vec::new());
         let most = host.bound(&place, &[&fact.payload])[0].0;
-        let done = host.run(shelf, &place, &state, &[fact], host::Wants::default());
+        let mut done = host.run(shelf, &place, &state, &[fact], host::Wants { trace: shown.then_some("evidence"), ..host::Wants::default() });
         let own = run(&mut q, s)?;
         let judged = &done.judged[0];
         let same = judged.fuel <= most && judged.code == own.code && judged.stage == stage(own.stage) && judged.fuel == own.fuel && done.state == q.state.roots.iter().map(|(topic, root)| (topic.name(), *root)).collect::<host::State>();
         assert!(same, "the program says {judged:?} with {} topics, the rules {}", done.state.len(), written(&q, &own));
+        let mut talk = host.said.take()?;
+        if shown {
+            let topics: Vec<TopicRoot> = done.topics.iter().map(|name| TopicRoot { name: name[..].into(), root: state.get(name).copied() }).collect();
+            let rules = LedgerRules { log_id: q.log_id, domain_id: q.domain_id.clone(), config: place.config.into(), module: place.module };
+            let witness = done.trace.remove(0).witness.unwrap_or_default();
+            // What nobody would run at home: evidence, which no such step has, what cannot be read, and what is over the bound
+            let brought = decode::<Payload>(&s.payload).ok().filter(|p| p.evidence.is_empty() && p.transaction.len() <= BOUND && witness.len() <= BOUND);
+            talk = match brought.filter(|p| decode_part::<Transaction>(&p.transaction).is_ok()) {
+                None => Vec::new(),
+                Some(step) => {
+                    let (mut other, nothing) = (host::Host::with(double), host::Shelf::default());
+                    other.said = Some(Vec::new());
+                    let mut answer = other.send(&nothing, &judge_message(&rules, &topics, &step.transaction, &s.fact, &Shown { witness: &witness, edit_keys: None, committed: None }));
+                    if host::kind(&answer) == "ready" {
+                        answer = other.next(&nothing);
+                    }
+                    let verdict = read_verdict(&answer).ok()?;
+                    assert!(matches!(&verdict, Verdict::Outcome { code, fuel, .. } if **code == *judged.code && *fuel == judged.fuel), "shown as {verdict:?}, run as {judged:?}");
+                    other.said?
+                }
+            };
+        }
         state = done.state;
-        let talk: Vec<String> = host.said.take()?.iter().map(|(message, answer)| format!("[\"{}\",\"{}\"]", hex(message), hex(answer))).collect();
+        let talk: Vec<String> = talk.iter().map(|(message, answer)| format!("[\"{}\",\"{}\"]", hex(message), hex(answer))).collect();
         said.push(format!("[{}]", talk.join(",")));
     }
     Some(format!("[{}]", said.join(",")))
@@ -376,17 +403,30 @@ fn answer_statement(raw: &[u8]) -> Option<String> {
     let s: SignedStatement = decode(raw).ok()?;
     Some(format!("{{\"digest\":\"{}\"}}", hex(&s.core.digest())))
 }
+/// A program by itself: what it says and in how many steps. Why a request is refused before the first one is not for anybody to know.
+fn answer_call(raw: &[u8]) -> String {
+    let said = V::decode(&crl_core::respond(Some(raw))).expect("an answer");
+    let (code, fuel) = (said.field("code").expect("a code"), said.field("fuelUsed").and_then(V::num).expect("steps"));
+    let code = match code.string() {
+        Ok("cbor:invalid" | "type:mismatch") => "refused",
+        Ok(code) => code,
+        Err(_) => "accept",
+    };
+    format!("{{\"code\":\"{code}\",\"fuel\":{fuel}}}")
+}
 /// One line's answer; none for a line that is no request.
 pub fn answer(command: &str, line: &[u8]) -> Option<String> {
     let raw = unhex(line)?;
     match command {
         "run" => answer_run(&raw),
         "transcript" => answer_transcript(&raw),
+        "shown" => answer_shown(&raw),
         "company" => answer_company(&raw),
         "genesis" => answer_genesis(&raw),
         "prove" => answer_prove(&raw),
         "tx" => answer_tx(&raw),
         "statement" => answer_statement(&raw),
+        "crl" => Some(answer_call(&raw)),
         "crl-request" => {
             let v = V::decode(&raw).ok()?;
             let [seed, base] = v.items().ok()? else { return None };

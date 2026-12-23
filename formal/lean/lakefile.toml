@@ -12,7 +12,7 @@ name = "Checks"
 
 [[lean_lib]]
 name = "Oracle"
-roots = ["Oracle.Tree"]
+roots = ["Oracle.Calls", "Oracle.Tree"]
 
 [[lean_exe]]
 name = "crl-oracle"

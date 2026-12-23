@@ -1,4 +1,5 @@
 import ChronologLedger
+import Oracle.Calls
 import Oracle.Tree
 
 /-!
@@ -339,6 +340,7 @@ def lineCommand (name : String) (raw : ByteArray) : Result (List String) := do
   | "genesis" => return [← answerGenesis raw]
   | "tx" => return [json (← describeTx raw)]
   | "statement" => return [json (← describeStatement raw)]
+  | "crl" => let (code, fuel) := Calls.answer raw; return [json [("code", quote code), ("fuel", toString fuel)]]
   | "effects-check" => effectsCheck (← readRequest raw)
   | "proof-check" => return [toString (← proofVerdict raw)]
   | "tree-root" | "tree-get" | "tree-edit" => return [← StateTrees.request name raw]
@@ -358,7 +360,7 @@ def main (args : List String) : IO UInt32 := do
   if let ["tree-check", file] := args then return ← finish (.ok [Oracle.StateTrees.check (← IO.FS.readFile file)])
   if let ["tree-cases", file] := args then return ← finish (.ok [Oracle.StateTrees.cases (← IO.FS.readFile file)])
   let [name] := args | finish (Oracle.command args)
-  unless ["run", "genesis", "tx", "statement", "effects-check", "proof-check", "tree-root", "tree-get", "tree-edit"].contains name do return ← finish (Oracle.command args)
+  unless ["run", "genesis", "tx", "statement", "crl", "effects-check", "proof-check", "tree-root", "tree-get", "tree-edit"].contains name do return ← finish (Oracle.command args)
   let input ← (← IO.getStdin).readToEnd
   for line in (input.splitOn "\n").filter (· ≠ "") do
     let code ← finish (do Oracle.lineCommand name (← Oracle.fromHex line))
