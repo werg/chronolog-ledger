@@ -43,15 +43,6 @@ theorem inv_mulDiv {a b d : Expr} (h : Ev ctx red Γ ρ (.mulDivFloor a b d) τ 
   obtain ⟨y, z, u, hy, hz, hu, e⟩ := strict3 hv okNe
   exact ⟨p.ty, q.ty, o.ty, y, z, u, ⟨n, m, p, hp, rfl, hy⟩, ⟨n, m, q, hq, rfl, hz⟩, ⟨n, m, o, ho, rfl, hu⟩, ht.symm, e⟩
 
-theorem inv_wide {a : Expr} (h : Ev ctx red Γ ρ (.widenU64ToU256 a) τ v) : ∃ σ k, Ev ctx red Γ ρ a σ (.uint k) ∧ τ = .u256 ∧ v = .bytes (bigEndian 32 k) := by
-  obtain ⟨n, m, x, hc, ht, hv⟩ := layer h okNe
-  simp only [inferNode, Option.bind_eq_bind, Option.bind_eq_some_iff, guard_some, pure, Option.some.injEq] at hc
-  obtain ⟨p, hp, _, _, rfl⟩ := hc
-  obtain ⟨y, hy, e⟩ := strict1 hv okNe
-  cases y with
-  | uint k => exact ⟨_, k, ⟨n, m, p, hp, rfl, hy⟩, ht.symm, (EvalResult.ok.inj e).symm⟩
-  | _ => cases e
-
 theorem inv_let {a b : Expr} {r : EvalResult} (ne : r ≠ .typeErr) (h : Res ctx red Γ ρ (.letBind a b) τ r) :
     ∃ σ x, Ev ctx red Γ ρ a σ x ∧ Res ctx red (σ :: Γ) (x :: ρ) b τ r := by
   obtain ⟨n, m, x, hc, ht, hv⟩ := layer h ne
@@ -82,10 +73,6 @@ theorem is_sub {p q : Nat} (small : p < 2 ^ 64) (ha : Is ctx red Δ a .u64 (.uin
   simp only [arith, asNat, Bool.false_eq_true, ↓reduceIte, fits, EvalResult.ok.injEq] at e
   exact e.symm
 
-theorem is_wide {k : Nat} (ha : Is ctx red Δ a .u64 (.uint k)) : Is ctx red Δ (wide a) .u256 (.bytes (bigEndian 32 k)) := fun Δ' _ _ g => by
-  obtain ⟨_, _, gx, rfl, rfl⟩ := inv_wide g
-  cases (ha Δ' _ _ gx).2
-  exact ⟨rfl, rfl⟩
 
 /-- A difference of amounts. -/
 theorem is_sub_amounts {x y : ByteArray} (ha : Is ctx red Δ a .u256 (.bytes x)) (hb : Is ctx red Δ b σ (.bytes y)) (small : fromBigEndian x < 2 ^ 256) :

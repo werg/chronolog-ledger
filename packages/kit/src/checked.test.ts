@@ -5,11 +5,11 @@ import {
 } from '@chronolog-ledger/core'
 import { accountKey, CHECKABLE_BYTES, findingHolds, firstFalseStep, History, ledgerStateRoot, objectBytes, refKey, runByRules, tablesOver } from '@chronolog-ledger/ledger-program'
 import {
-  announceHandover, answer, ask, closeChecked, credit, openCheckedVault, openTicket, pay, payCheckedExit, post, postable, posts, readNote, readPost, request, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
+  answer, ask, begin, closeChecked, credit, followCheckedHandover, openCheckedVault, openTicket, pay, payCheckedExit, post, postable, posts, readCheckedVault, readNote, readPost, request, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
   takeCheckedClaim, vault, type IntentPlan, type Shown, type Signer,
 } from './index.js'
 import { UNIT } from './codec.js'
-import { alice, bob, carol, code, committee, DAY, HOUR, keeper, L2, lie, mallory, members, NOT_NOW, poster, TERMS, trading, trust, usd, world } from './checked-world.js'
+import { alice, bob, carol, code, committee, DAY, heirs, HOUR, keeper, L2, lie, mallory, members, NOT_NOW, poster, TERMS, trading, trust, usd, world } from './checked-world.js'
 import { signStatement } from './intent.js'
 import { merged } from './meeting.js'
 import { TEST_HOST, TEST_LEDGER, testSigner } from './testing.js'
@@ -476,14 +476,50 @@ describe('a checked vault', () => {
     })
   })
 
-  it('follows a handover the last state that stood announces, and then no post the old committee signed', async () => {
-    const w = world(), old = await w.post({ ...w.claim(), count: 0n, steps: new Uint8Array(32) }), to = committeeConfigHash(committeeOf(members.slice(1)))
-    // Rules that name an administrator
-    w.away.roles = [[carol.principalId, 'administrator']]
-    expect(() => w.away.apply(announceHandover({ era: 0n, from: trust, to }, carol.principalId))).toThrow('predicate:rejected(1512)')
-    const held = new History({ ...w.rules, holders: [{ principalId: carol.principalId, role: 'administrator' }] }, w.away.state, w.away.now, TEST_HOST, () => w.home.state)
-    expect(held.add(w.away.transaction(announceHandover({ era: 0n, from: trust, to }, carol.principalId)), { atMs: w.away.now, factId: trust, author: 'aa', commandId: 'c', partition: 'public' }).ok).toBe(true)
-    expect(readPost(old)!.away.era).toBe(0n)
+  it('follows the committee that its own hands over to, and then no post the old one signed', async () => {
+    const { w, exit } = await trading(), old = await w.post(), q = w.ask(old, { step: 0n }), { tip } = w.terms
+    w.vault = w.home.apply(followCheckedHandover(w.vault, w.hands(0n, members.slice(0, 3)), bob.principalId))[0]!
+    expect(w.terms).toMatchObject({ away: { trust: committeeConfigHash(committeeOf(heirs)), era: 1n }, tip, closing: null })
+    // What was asked about its post can still be answered, or whoever posted would lose by the handover
+    w.home.apply(answer(q, old, w.history.showStep(readPost(old)!.claim, 0), poster.principalId, w.home.now))
+    // What the old one signed is posted no more, nor does what was posted already stand; its bond goes back
+    await expect(w.post()).rejects.toThrow('finding:not_found')
+    w.wait(TERMS.finalMs)
+    expect(code(w.home, stand(w.vault, old, bob.principalId))).toBe('predicate:rejected(1511)')
+    w.wait(TERMS.answerMs)
+    w.home.apply(takeBack(old))
+    expect(w.has(poster)).toBe(1000n + TERMS.fee)
+    const c = w.claim(), next = w.home.apply(post(postable(w.vault), c, await w.signed(c.to, c.throughMs, committeeOf(heirs), heirs), poster.principalId, w.home.now))[0]!
+    w.wait(TERMS.finalMs)
+    w.stand(next)
+    w.home.apply(payCheckedExit(w.vault, await w.show(exit), carol.principalId))
+    expect(w.has(bob)).toBe(100n)
+    // Once each, and only by who is believed now
+    const tries = (said: ReturnType<typeof w.hands>) => code(w.home, { ...followCheckedHandover(w.vault, said, bob.principalId), commandId: trust })
+    expect([w.hands(0n, members), w.hands(1n, members), w.hands(1n, members, committeeOf(heirs)), w.hands(1n, heirs, committeeOf(heirs), committee)].map(tries)).toEqual([...Array(3).fill('predicate:rejected(1512)'), 'accepted'])
+  })
+  it('is handed over by nobody alone, nor led anywhere by who opened it', async () => {
+    const { w } = await trading(), [one] = members as [Signer], own = committeeOf([one])
+    // Whoever has every role there is on both ledgers, is a member, or founded the vault
+    w.home.roles = w.away.roles = [one, carol].map(who => [who.principalId, 'administrator'] as const)
+    const tries = (said: ReturnType<typeof w.hands>) => code(w.home, followCheckedHandover(w.vault, said, one.principalId))
+    expect([w.hands(0n, [one], committee, own), w.hands(0n, [carol], committee, own), w.hands(0n, [one], own, own), w.hands(0n, members.slice(0, 2), committee, own),
+      w.hands(0n, members, committee, own, w.bridge.peer.objectId)].map(tries)).toEqual(Array(5).fill('predicate:rejected(1512)'))
+    // Its founder said once where the ledger starts, before anything could be put in, and cannot say it again
+    expect(code(w.home, begin(w.vault, trust, w.home.now))).toBe('predicate:rejected(1511)')
+    // And a handover changes nothing but who is believed
+    const plan = followCheckedHandover(w.vault, w.hands(0n, members), bob.principalId), wrong = begin(w.vault, trust, w.home.now)
+    expect([code(w.home, plan), code(w.home, { ...plan, outputs: wrong.outputs! })]).toEqual(['accepted', 'predicate:rejected(1511)'])
+  })
+  it('is handed over while it closes, which goes on, and not once it has closed', async () => {
+    const { w, deposit } = await trading()
+    w.wait(TERMS.closeMs)
+    w.vault = w.home.apply(closeChecked(w.vault, { deposit }, alice.principalId, w.home.now))[0]!
+    const plan = () => followCheckedHandover(w.vault, w.hands(0n, members), bob.principalId), { closing } = w.terms
+    const after = w.home.try(plan())
+    expect(after.ok && readCheckedVault(after.outputs[0]!)!.closing).toBe(closing)
+    w.wait(TERMS.closeMs)
+    expect(code(w.home, plan())).toBe('predicate:rejected(1511)')
   })
 
   it('cannot be opened so that nobody could ask, answer or leave', () => {

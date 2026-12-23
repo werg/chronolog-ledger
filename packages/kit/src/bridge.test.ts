@@ -1,28 +1,31 @@
 import { describe, expect, it } from 'vitest'
-import { committeeConfigHash, committeeOf, sha256, u256ToBytes, utf8, type ExecutionSignable, type ImportedRow, type LedgerImport, type ObjectRef, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
+import { committeeConfigHash, committeeOf, MAX_COMMITTEE, settlementQC, sha256, u256ToBytes, utf8, type ExecutionSignable, type ImportedRow, type LedgerImport, type ObjectRef, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import {
-  accountOf, allow, announceHandover, asset, Bridge, buildIntent, credit, defineAsset, empower, followHandover, HANDOVER_ROLE, hold, openVault, pay, payExit, payOut, placeHold, readHold, readMessage, readPeer, readVault, releaseExpired, returnDeposit, reviewIntent, showState, startClosing,
-  takeClaim, VAULT_REF, vault as guard, type IntentPlan, type LedgerRef, type NewOutput,
+  accountOf, allow, asset, Bridge, buildIntent, credit, defineAsset, empower, followHandover, HANDOVER, hold, openVault, pay, payExit, payOut, placeHold, readHold, readMessage, readPeer, readVault, releaseExpired, returnDeposit, reviewIntent, showState, signHandover, signStatement, startClosing,
+  takeClaim, VAULT_REF, vault as guard, type Handover, type IntentPlan, type LedgerRef, type NewOutput,
 } from './index.js'
+import { ledgerStateRoot } from '@chronolog-ledger/ledger-program'
 import { wire } from './codec.js'
 import { owned, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
 const [alice, bob, carol] = ['alice', 'bob', 'carol'].map(testSigner) as [ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>]
 const members = [1, 2, 3, 4].map(n => testSigner('member ' + n)), committee = committeeOf(members), trust = committeeConfigHash(committee)
-const others = [5, 6, 7, 8].map(n => testSigner('member ' + n)), stranger = committeeOf(others)
+const others = [5, 6, 7, 8].map(n => testSigner('member ' + n)), stranger = committeeOf(others), third = [9, 10, 11, 12].map(n => testSigner('member ' + n))
+/** Everyone whose keys the ledgers here know. */
+const everyone = [alice, bob, carol, ...members, ...others, ...third]
 const [a, b, c] = [alice, bob, carol].map(s => s.principalId) as [Uint8Array, Uint8Array, Uint8Array]
 const L2 = { logId: sha256(utf8('other-log')), domainId: 'market', issuer: c, name: 'usd from home' }, AWAY: LedgerRef = { logId: L2.logId, domainId: L2.domainId, authorityCutMs: 1n }
 const UNIT = wire({ _unit: true }), WAIT = 3_600_000n, ANOTHER = sha256(utf8('another command'))
 
 /** Alice has 1000 usd in her account at home, where a vault for the other ledger is open. */
-function world(more: { limit?: bigint; trusts?: Uint8Array | null } = {}) {
-  const usd = asset(TEST_LEDGER, a, { name: 'usd' }), trusts = more.trusts === undefined ? trust : more.trusts
-  const home = new TestLedger([alice, bob, carol], { programs: [guard, hold] })
+function world(more: { limit?: bigint } = {}) {
+  const usd = asset(TEST_LEDGER, a, { name: 'usd' })
+  const home = new TestLedger(everyone, { programs: [guard, hold] })
   home.apply(defineAsset(usd, [{ to: a, entry: { resourceId: usd.resourceId, amount: 1000n }, toAccount: true }]))
-  const open = openVault({ resourceId: usd.resourceId, away: L2, trust: trusts, limit: more.limit ?? 500n, waitMs: WAIT }, c)
+  const open = openVault({ resourceId: usd.resourceId, away: L2, trust, limit: more.limit ?? 500n, waitMs: WAIT }, c)
   const [first] = home.apply(open) as [VersionedObject]
-  const bridge = new Bridge({ home: { ...TEST_LEDGER, resourceId: usd.resourceId, vault: first.objectId }, away: L2, trust: trusts })
-  const away = new TestLedger([alice, bob, carol], { programs: [guard, bridge.policy.program], resources: [bridge.claim], objects: [bridge.peer] }, AWAY)
+  const bridge = new Bridge({ home: { ...TEST_LEDGER, resourceId: usd.resourceId, vault: first.objectId }, away: L2, trust })
+  const away = new TestLedger(everyone, { programs: [guard, bridge.policy.program], resources: [bridge.claim], objects: [bridge.peer] }, AWAY)
   const peer = () => away.state.objects.get(Buffer.from(bridge.peer.objectId).toString('hex'))!, receive = (x: LedgerImport, by: Uint8Array) => bridge.receive(peer(), x, by)
   const $ = (amount: bigint): ResourceEntry => ({ resourceId: usd.resourceId, amount }), w = (amount: bigint): ResourceEntry => ({ resourceId: bridge.claim.resourceId, amount })
   const shows = (l: TestLedger, what: ObjectRef | ImportedRow, at: Partial<ExecutionSignable> = {}) => l.export(what, committee, members.slice(0, 3), at)
@@ -92,11 +95,11 @@ describe('a vault for another ledger', () => {
     expect(plan(object({ version: 1n }))).toBe('import:not_in_state')
     expect(plan({ ...good, proof: x.proof })).toBe('import:not_in_state')
   })
-  it('can go by the committees its log configured instead', async () => {
-    const { bridge, home, away, shows, deposit, receive } = world({ trusts: null }), x = await shows(home, deposit(50n))
-    expect(away.outcome(receive(x, c))).toBe('predicate:rejected(1506)')
-    away.sources = [{ ...TEST_LEDGER, committeeConfigHash: trust }]
-    expect(away.outcome(receive(x, c))).toBe('accepted')
+  it('takes no word of whoever configures its log for who signs', async () => {
+    const { home, away, deposit, receive } = world()
+    // Whoever may bind the away ledger can name any committee there: that makes imports `configured`, and the bridge does not ask for it
+    away.sources = [{ ...TEST_LEDGER, committeeConfigHash: committeeConfigHash(stranger) }]
+    expect(away.outcome(receive(await home.export(deposit(50n), stranger, others), c))).toBe('predicate:rejected(1506)')
   })
   it('lets nobody announce what did not happen', async () => {
     const { bridge, home, away, vault, $, w, sent } = world(), plan = bridge.deposit(vault(), { from: a, to: b, amount: 100n })
@@ -156,7 +159,7 @@ describe('a vault for another ledger', () => {
       expect(away.outcome({ ...good, imports: [{ from: await shows(home, fake), to: { delta: 0 } }] })).toBe('predicate:rejected(1506)')
     // Nor is a vault opened closing, or by turning something else into one
     const vaultWith = (more: object, base: object | null = null) => home.outcome({ signers: [a], outputs: [{ ...open.outputs![0]!, datum: wire(['Vault', { asset: a, claim: a, closing: null,
-      away: { base: base && [1, base], domain: a, era: 0n, log: a, trust: null }, limit: u256ToBytes(1n), waitMs: 0n, ...more }]) }] })
+      away: { base: base && [1, base], domain: a, era: 0n, log: a, trust: a }, limit: u256ToBytes(1n), waitMs: 0n, ...more }]) }] })
     expect(vaultWith({})).toBe('accepted')
     // or with a state noted that nobody vouched for
     expect([vaultWith({ closing: [1, { sinceMs: 0n, state: null }] }), vaultWith({}, { root: a, throughMs: 5n })]).toEqual(Array(2).fill('predicate:rejected(1503)'))
@@ -275,35 +278,36 @@ describe('the way out of a ledger that went silent', () => {
 
 describe('a ledger whose committee changes', () => {
   type Group = typeof members
-  const third = [9, 10, 11, 12].map(n => testSigner('member ' + n)), hash = (g: Group) => committeeConfigHash(committeeOf(g))
+  const hash = (g: Group) => committeeConfigHash(committeeOf(g)), three = (g: Group) => g.slice(0, 3)
   const by = (l: TestLedger, what: ObjectRef | ImportedRow, g: Group, at?: Partial<ExecutionSignable>) => l.export(what, committeeOf(g), g, at)
   const no = (code: number) => `predicate:rejected(${code})`
-  /** Carol is an administrator of both logs. */
-  function changing(more: Parameters<typeof world>[0] = {}) {
-    const w = world(more)
-    w.home.roles = w.away.roles = [[c, HANDOVER_ROLE]]
-    const announce = (l: TestLedger, era: bigint, from: Group, to: Group) => l.apply(announceHandover({ era, from: hash(from), to: hash(to) }, c))[0]!
-    /** The away ledger's committee `from` signs that `to` follows it, and the vault follows. */
-    const change = async (era: bigint, from: Group, to: Group) => {
-      const message = announce(w.away, era, from, to), x = await by(w.away, message, from)
-      w.home.apply(followHandover(w.vault(), x, b))
+  const stateOf = (l: TestLedger, throughMs = l.now) => ({ root: ledgerStateRoot(l.state), throughMs })
+  function changing() {
+    const w = world()
+    /** The away ledger's committee `from` signs that `to` follows it for the vault, and that the away ledger's state now is the last it stands by. */
+    const hands = (era: bigint, from: Group, to: Group, more: Partial<Handover> = {}, signers = three(from), ref: LedgerRef = TEST_LEDGER) =>
+      signHandover(ref, { contract: w.vault().objectId, era, from: committeeOf(from), last: stateOf(w.away), to: committeeOf(to), ...more }, signers)
+    const change = (era: bigint, from: Group, to: Group) => {
+      const said = hands(era, from, to)
+      w.home.apply(followHandover(w.vault(), said, b))
       w.away.now += 10n
-      return { message, x }
+      return said
     }
     const holds = (who: Uint8Array): ImportedRow => ({ kind: 'account', principalId: who, resourceId: w.bridge.claim.resourceId, balance: w.away.balance([alice, bob, carol].find(s => s.principalId === who)!, w.bridge.claim) })
     const nothing = (i: number): ImportedRow => ({ kind: 'unused', actor: sha256(Uint8Array.of(i)), importId: sha256(Uint8Array.of(i)) })
-    return { ...w, announce, change, holds, nothing, again: (plan: IntentPlan) => w.home.outcome({ ...plan, commandId: ANOTHER }) }
+    const tries = (said: ReturnType<typeof hands>) => w.home.outcome({ ...followHandover(w.vault(), said, a), commandId: ANOTHER })
+    return { ...w, hands, change, holds, nothing, tries, again: (plan: IntentPlan) => w.home.outcome({ ...plan, commandId: ANOTHER }) }
   }
 
   it('keeps its vault, which from then on believes the new committee alone', async () => {
-    const { home, away, vault, usd, sent, exit, change, holds, again, kept, announce } = changing()
+    const { home, away, vault, usd, sent, exit, change, holds, again, kept } = changing()
     await sent()
     const [paid, proven] = [exit(10n, b, a), exit(20n, b, a)], old = [await by(away, paid, members), await by(away, proven, members)] as const
     home.apply(payExit(vault(), old[0], b))
     away.now += 10n
-    const { x } = await change(0n, members, others), v = vault()
-    expect(readVault(v)).toMatchObject({ away: { trust: hash(others), era: 1n, base: { root: x.attestation.domainStateRoot, throughMs: x.attestation.executedThroughMs } }, closing: null })
-    expect(readMessage(x.row.kind === 'object' ? x.row.object : v)).toEqual({ kind: 'handover', era: 0n, from: trust, to: hash(others) })
+    const last = stateOf(away)
+    change(0n, members, others)
+    expect(readVault(vault())).toMatchObject({ away: { trust: hash(others), era: 1n, base: last }, closing: null })
     // What the old committee had proven, or signs now, counts no more
     const now = exit(5n)
     expect([old[1], await by(away, now, members), await by(away, now, third)].map(y => home.outcome(payExit(vault(), y, b)))).toEqual(Array(3).fill(no(1508)))
@@ -316,113 +320,147 @@ describe('a ledger whose committee changes', () => {
     expect([kept(), home.balance(alice, usd)]).toEqual([70n, 930n])
     // The new one can hand over in turn
     away.now += 10n
-    const next = await by(away, announce(away, 1n, others, third), others)
-    home.apply(followHandover(vault(), next, a))
+    change(1n, others, third)
     expect(readVault(vault())!.away).toMatchObject({ trust: hash(third), era: 2n })
   })
-  it('pays an exit from the state that announced the handover, whoever is silent since', async () => {
-    const { home, away, vault, sent, exit, announce, usd } = changing()
+  it('pays an exit from the state the handover names, whoever is silent since', async () => {
+    const { home, away, vault, sent, exit, hands, usd } = changing()
     await sent()
-    const leaving = exit(20n, b, a), message = announce(away, 0n, members, others)
-    const [x, y] = [await by(away, message, members), await by(away, leaving, members)]
-    home.apply(followHandover(vault(), x, c))
+    const leaving = exit(20n, b, a), y = await by(away, leaving, members)
+    home.apply(followHandover(vault(), hands(0n, members, others), c))
     home.apply(payExit(vault(), y, c))
     expect(home.balance(alice, usd)).toBe(920n)
   })
   it('cannot be won back by the old committee, nor handed over a second time', async () => {
-    const { home, away, vault, sent, announce, change, again } = changing()
+    const { away, vault, sent, hands, change, tries } = changing()
     await sent()
-    // Announced and then thought better of: the vault never gets to see it
-    const passedOver = announce(away, 0n, members, third), { x, message } = await change(0n, members, others)
-    const tries = async (who: Group) => {
-      const made = [announce(away, 0n, members, third), announce(away, 1n, members, third), announce(away, 1n, others, members), passedOver, message]
-      return await Promise.all(made.map(async m => again(followHandover(vault(), await by(away, m, who), a))))
-    }
-    expect(await tries(members)).toEqual([no(1511), no(1511), no(1511), no(1511), 'import:already_used'])
+    // Signed and then thought better of: the vault never gets to see it
+    const passedOver = hands(0n, members, third), said = change(0n, members, others)
+    const all = () => [passedOver, said, hands(0n, members, third), hands(1n, members, third), hands(1n, others, third, {}, members), hands(1n, others, members)].map(tries)
     // The new committee's word is needed, for the next in turn, by its own name
-    expect(await tries(others)).toEqual([no(1511), no(1511), 'accepted', no(1511), 'import:already_used'])
-    expect(again(followHandover(vault(), x, a))).toBe('import:already_used')
+    expect(all()).toEqual([...Array(5).fill(no(1512)), 'accepted'])
     // Believed again by a handover of its own, the first committee is not bound to what it passed over
-    away.now += 10n
-    await change(1n, others, members)
-    expect(await tries(members)).toEqual([no(1511), no(1511), no(1511), no(1511), 'import:already_used'])
-    // A state from before the last handover is not news either
-    expect(home.outcome(followHandover(vault(), await by(away, announce(away, 2n, members, third), members, { executedThroughMs: 5n }), a))).toBe(no(1511))
-    await change(2n, members, third)
+    change(1n, others, members)
+    expect([passedOver, said, hands(1n, members, third)].map(tries)).toEqual(Array(3).fill(no(1512)))
+    // Nor can it name a state from before the last handover; the very same one, when nothing happened since, it can
+    const { base } = readVault(vault())!.away
+    expect([hands(2n, members, third, { last: stateOf(away, 5n) }), hands(2n, members, third, { last: base! })].map(tries)).toEqual([no(1511), 'accepted'])
+    change(2n, members, third)
     expect(readVault(vault())!.away).toMatchObject({ trust: hash(third), era: 3n })
   })
-  it('changes nothing else, and only as announced', async () => {
-    const { home, away, vault, announce, sent, exit } = changing()
+  it('changes nothing else, and only as signed', async () => {
+    const { home, away, vault, hands, sent, exit } = changing()
     await sent()
-    const x = await by(away, announce(away, 0n, members, others), members), plan = followHandover(vault(), x, a), v = readVault(vault())!, w = readVault({ ...vault(), datum: plan.outputs![0]!.datum! })!
+    const said = hands(0n, members, others), plan = followHandover(vault(), said, a), v = readVault(vault())!, w = readVault({ ...vault(), datum: plan.outputs![0]!.datum! })!
     const to = (away: object, more = {}) => {
       const p = { ...w.away, ...away }, base = p.base && [1, p.base]
       return home.outcome({ ...plan, outputs: [{ ...plan.outputs![0]!, datum: wire(['Vault', { asset: v.resourceId, claim: v.claim, closing: null, limit: u256ToBytes(v.limit), waitMs: v.waitMs,
-        away: { base, domain: p.domainIdHash, era: p.era, log: p.logId, trust: p.trust && [1, p.trust] }, ...more }]) }] })
+        away: { base, domain: p.domainIdHash, era: p.era, log: p.logId, trust: p.trust }, ...more }]) }] })
     }
     expect(to({})).toBe('accepted')
-    expect([to({ trust: hash(third) }), to({ trust: null }), to({ era: 2n }), to({ base: null }), to({ base: { root: a, throughMs: 1n } }), to({ logId: a }), to({}, { limit: u256ToBytes(999n) }),
-      to({}, { waitMs: 1n }), to({}, { closing: [1, { sinceMs: home.now, state: null }] })]).toEqual(Array(9).fill(no(1511)))
-    // Nor without the proof, by another message, or by one that others signed
-    expect([home.outcome({ ...plan, imports: [] }), home.outcome({ ...plan, imports: [{ from: await by(away, exit(1n), members), to: vault() }] }), home.outcome(followHandover(vault(), await by(away, x.row.kind === 'object' ? x.row.object : vault(), others), a))]).toEqual(Array(3).fill(no(1511)))
-    // A vault that goes by its log's authority is not handed over
-    const free = changing({ trusts: null })
-    free.home.sources = [{ ...AWAY, committeeConfigHash: trust }]
-    expect(free.home.outcome(followHandover(free.vault(), await by(free.away, free.announce(free.away, 0n, members, others), members), a))).toBe(no(1511))
+    expect([to({ trust: hash(third) }), to({ era: 2n }), to({ base: null }), to({ base: { root: a, throughMs: 1n } }), to({ logId: a }), to({}, { limit: u256ToBytes(999n) }),
+      to({}, { waitMs: 1n }), to({}, { closing: [1, { sinceMs: home.now, state: null }] })]).toEqual(Array(8).fill(no(1511)))
+    // Nor without the statement, by some other one, or by a proof of the away ledger's state
+    expect([home.outcome({ ...plan, statements: [] }), home.outcome({ ...plan, statements: [signStatement(TEST_LEDGER, a, UNIT, members)] }),
+      home.outcome({ ...plan, statements: [], imports: [{ from: await by(away, exit(1n), members), to: vault() }] })]).toEqual(Array(3).fill(no(1511)))
   })
-  it('is announced only by an administrator of the ledger', async () => {
-    const { home, away, vault } = changing(), m = { era: 0n, from: trust, to: hash(others) }
-    expect([announceHandover(m, c), announceHandover(m, b), announceHandover({ ...m, to: trust }, c)].map(p => away.outcome(p))).toEqual(['accepted', no(1512), no(1503)])
-    away.roles = []
-    expect(away.outcome(announceHandover(m, c))).toBe(no(1512))
-    // An object that says the same and was not judged is none
-    const [told] = announceHandover(m, b).outputs!, [fake] = away.apply({ signers: [b], outputs: [{ datum: told!.datum!, ownership: { kind: 'immutable' } }] })
-    const proof = await by(away, fake!, members), as = { ...proof, row: { kind: 'object' as const, object: { ...fake!, ownership: told!.ownership } } }
-    expect(home.outcome({ ...followHandover(vault(), as, a), imports: [{ from: proof, to: vault() }] })).toBe(no(1511))
+  it('needs more than two thirds of the weight that hands over, however it is put together', async () => {
+    const { home, vault, hands, tries, sent } = changing()
+    await sent()
+    const each = (who: Group, more = {}) => who.flatMap(m => hands(0n, members, others, more, [m]))
+    // Together or one by one; a member who signs twice counts once
+    expect([hands(0n, members, others), hands(0n, members, others, {}, members), each(three(members)), [...hands(0n, members, others, {}, members.slice(0, 2)), ...hands(0n, members, others, {}, members.slice(1, 3))]].map(tries)).toEqual(Array(4).fill('accepted'))
+    expect([hands(0n, members, others, {}, members.slice(0, 2)), each(members.slice(0, 2)), [...hands(0n, members, others, {}, members.slice(0, 2)), ...each(members.slice(0, 2))],
+      // Strangers' signatures weigh nothing, and those under something else are not for this
+      hands(0n, members, others, {}, [...members.slice(0, 2), ...others, carol]),
+      ].map(tries)).toEqual(Array(4).fill(no(1512)))
+    const mixed = [...each(members.slice(0, 2)), ...each(members.slice(2), { to: committeeOf(third) })]
+    expect(home.outcome({ ...followHandover(vault(), hands(0n, members, others), a), statements: mixed })).toBe(no(1511))
+    // By weight, not by heads: 5 of 7 are enough, 4 are not
+    const heavy = committeeOf([{ ...members[0]!, weight: 4n }, ...members.slice(1).map(m => ({ ...m, weight: 1n }))]), x = changing()
+    const [open] = x.home.apply(openVault({ resourceId: x.usd.resourceId, away: L2, trust: committeeConfigHash(heavy), limit: 9n, waitMs: WAIT }, c)) as [VersionedObject]
+    const signed = (who: Group) => x.home.outcome(followHandover(open, x.hands(0n, members, others, { contract: open.objectId, from: heavy }, who), a))
+    expect([signed(members.slice(0, 1)), signed(members.slice(1)), signed(members.slice(0, 2))]).toEqual([no(1512), no(1512), 'accepted'])
+  })
+  it('can hand over with as many members as a committee may have, and none is made with more', () => {
+    const { home, usd, hands } = changing(), many = Array.from({ length: MAX_COMMITTEE }, (_, i) => testSigner('one of many ' + i)), from = committeeOf(many)
+    home.signers.push(...many)
+    const [open] = home.apply(openVault({ resourceId: usd.resourceId, away: L2, trust: committeeConfigHash(from), limit: 9n, waitMs: WAIT }, c)) as [VersionedObject]
+    const signed = (n: number) => home.outcome(followHandover(open, hands(0n, many, others, { contract: open.objectId, from }, many.slice(0, n)), a))
+    expect([signed(38), signed(39), signed(58)]).toEqual([no(1512), 'accepted', 'accepted'])
+    // Not when it wants to hand over, but when it is made, or put together by hand and asked for its first signature
+    const none = 'one of more than 58 could never hand over'
+    expect(() => committeeOf([...many, alice])).toThrow(none)
+    expect(() => settlementQC({ members: [...from.members, ...from.members] }, 'execution', () => undefined)).toThrow(none)
+  }, 60_000)
+  it('hands over to the wrong hands by nobody alone', async () => {
+    const { home, away, vault, bridge, usd, sent, exit, hands, tries, kept, w } = changing(), [one] = members as [Group[number]]
+    await sent()
+    // A member, or somebody who has every role on both ledgers, wants the vault for a committee of their own
+    home.roles = away.roles = [[one.principalId, 'administrator'], [c, 'administrator']]
+    const mine = [one], own = committeeOf(mine)
+    const says = (more: Partial<Handover>, signers: Group = mine) => hands(0n, members, mine, more, signers)
+    expect([says({}), says({}, [carol]), says({ from: own }), says({ from: own }, [carol]),
+      // with the members' names, but weights of their own choice; with names left out; or for their own name often
+      says({ from: { members: committeeOf(members).members.map(m => ({ ...m, weight: m.principalId === one.principalId ? 100n : 1n })) } }),
+      says({ from: { members: committeeOf(members).members.slice(0, 1) } }), says({ from: { members: Array(4).fill(own.members[0]) } })].map(tries)).toEqual(Array(7).fill(no(1512)))
+    // The committee's word for another vault, for another turn, or for another ledger does not serve either
+    const v = vault(), on = (said: ReturnType<typeof hands>) => home.outcome(followHandover(v, said, a)), ours = { contract: v.objectId }
+    const [other] = home.apply({ ...openVault({ resourceId: usd.resourceId, away: L2, trust, limit: 9n, waitMs: WAIT }, c), commandId: ANOTHER }) as [VersionedObject]
+    expect([hands(0n, members, mine, { contract: other.objectId }), hands(1n, members, mine, ours)].map(on)).toEqual(Array(2).fill(no(1512)))
+    expect(on(hands(0n, members, mine, ours, three(members), AWAY))).toBe('statement:wrong_domain')
+    // Two that are for different vaults do not go in one transition by one statement
+    const both = followHandover(v, hands(0n, members, others, ours), a), second = followHandover(other, hands(0n, members, others, { contract: other.objectId }), a)
+    expect(home.outcome({ ...both, inputs: [...both.inputs!, ...second.inputs!], outputs: [...both.outputs!, ...second.outputs!] })).toBe(no(1512))
+    // Without a statement the vault takes nothing from them: not a state they sign, nor themselves as who opened it or issues the claim
+    const stolen = await by(away, exit(100n, b, one.principalId), mine)
+    expect([home.outcome(payExit(v, stolen, one.principalId)), home.outcome(startClosing(v, stolen, one.principalId, home.now))]).toEqual([no(1508), no(1511)])
+    expect(away.outcome({ signers: [c], deltas: [{ entry: w(5n), direction: 'mint', capability: null, redeemer: UNIT }], outputs: [credit(c, w(5n))] })).toBe(no(1506))
+    expect(away.outcome({ signers: [c], outputs: [{ ownership: bridge.peer.ownership, datum: bridge.peer.datum, redeemer: UNIT }] })).toBe(no(1503))
+    expect(kept()).toBe(100n)
   })
   it('hands over while a vault is closing without an older state winning', async () => {
-    const { home, away, vault, sent, holds, nothing, announce } = changing()
+    const { home, away, vault, sent, holds, nothing, hands, tries } = changing()
     await sent()
-    const early = await by(away, announce(away, 0n, members, others), members)
+    const early = hands(0n, members, others)
     away.now += 10n
-    const last = await by(away, holds(b), members), same = await by(away, early.row.kind === 'object' ? early.row.object : vault(), members)
+    const last = await by(away, holds(b), members), same = hands(0n, members, others)
     home.now += 50n
     home.apply(startClosing(vault(), last, b, home.now))
     const closing = readVault(vault())!.closing!, before = home.state
-    expect(home.outcome(followHandover(vault(), early, a))).toBe(no(1511))
-    // Everything the old committee signed after the announcement holds it as well, the state shown among it
+    // One that names an older state than the one shown is refused, one that names the state shown is not
+    expect(tries(early)).toBe(no(1511))
     home.apply(followHandover(vault(), same, a))
     expect(readVault(vault())).toMatchObject({ away: { trust: hash(others), base: closing.state }, closing })
     away.now += 1n
     expect(home.outcome(showState(vault(), await by(away, nothing(1), members), a))).toBe(no(1511))
     home.apply(showState(vault(), await by(away, nothing(1), others), a))
     expect(readVault(vault())!.closing!.state!.throughMs).toBe(away.now)
-    // A later state with the announcement takes the place of the one shown; from after closing began, it opens the vault
+    // A later state takes the place of the one shown; from after closing began, it opens the vault
     home.state = before
-    const more = announce(away, 0n, members, third)
-    home.apply(followHandover(vault(), await by(away, more, members), a))
+    home.apply(followHandover(vault(), hands(0n, members, third), a))
     expect(readVault(vault())!.closing).toMatchObject({ sinceMs: closing.sinceMs, state: { throughMs: away.now } })
     home.state = before
     away.now = home.now + 5n
-    const alive = await by(away, more, members)
+    const alive = hands(0n, members, third)
     home.apply(followHandover(vault(), alive, a))
     expect(readVault(vault())).toMatchObject({ away: { trust: hash(third) }, closing: null })
     // Too late, once the time is up
     home.state = before
     home.now += WAIT
-    expect(home.outcome(followHandover(vault(), alive, a))).toBe(no(1511))
+    expect(tries(alive)).toBe(no(1511))
   })
   it('leaves the way out when it hands over to a committee that never answers', async () => {
-    const { home, away, vault, usd, sent, holds, nothing, announce, deposit, kept, bridge, again } = changing()
+    const { home, away, vault, usd, sent, holds, nothing, hands, deposit, kept, bridge, again } = changing()
     await sent()
-    const nobody = third, message = announce(away, 0n, members, nobody), late = deposit(40n, c)
-    const [x, bobs, missing] = [await by(away, message, members), await by(away, holds(b), members), await by(away, bridge.unminted(late), members)]
-    home.apply(followHandover(vault(), x, a))
+    const nobody = third, late = deposit(40n, c)
+    const [bobs, missing] = [await by(away, holds(b), members), await by(away, bridge.unminted(late), members)]
+    home.apply(followHandover(vault(), hands(0n, members, nobody), a))
     // The old committee signs what suits it; that is not shown
     away.now += 50n
     const { base } = readVault(vault())!.away, before = home.state
     expect(home.outcome(startClosing(vault(), await by(away, holds(b), members), b, home.now))).toBe(no(1511))
-    // Bob starts with the state of the announcement, and so can Alice, who only has a deposit under way
+    // Bob starts with the state the handover names, and so can Alice, who only has a deposit under way
     home.apply(startClosing(vault(), bobs, b, home.now))
     const { closing } = readVault(vault())!
     expect(closing!.state).toEqual(base)
@@ -439,7 +477,7 @@ describe('a ledger whose committee changes', () => {
   it('takes no more than what is in the vault, whatever a committee signs', async () => {
     const { home, away, bridge, vault, sent, exit, change, again } = changing()
     await sent()
-    await change(0n, members, others)
+    change(0n, members, others)
     // A committee that signs a state nobody reached: claims from nowhere, and an exit of them
     away.state.accounts.set(Buffer.from(b).toString('hex') + Buffer.from(bridge.claim.resourceId).toString('hex'), { balance: 10_000n })
     away.state.supply.set(Buffer.from(bridge.claim.resourceId).toString('hex'), { resourceId: bridge.claim.resourceId, totalMinted: 10_000n, totalBurned: 0n, circulating: 10_000n })
@@ -449,11 +487,11 @@ describe('a ledger whose committee changes', () => {
     expect(again(payExit(vault(), await by(away, exit(1n), others), b))).toBe('account:insufficient')
   })
   it('lets nobody have an allowance over what it holds, alone or along with something it accepts', async () => {
-    const { home, away, vault, usd, sent, exit, announce, holds, kept } = changing()
+    const { home, away, vault, usd, sent, exit, hands, holds, kept } = changing()
     await sent()
     const from = () => ({ object: vault(), redeemer: UNIT, signers: [b] }), terms = { to: b, resourceIds: [usd.resourceId] }
     const grants = () => [allow({ ...terms, from: from() }), empower({ from: from(), to: b, scope: 'any' })]
-    const leaving = await by(away, exit(10n, b), members), handover = await by(away, announce(away, 0n, members, others), members)
+    const leaving = await by(away, exit(10n, b), members), handover = hands(0n, members, others)
     const good = () => [payExit(vault(), leaving, b), followHandover(vault(), handover, b)]
     const closing = startClosing(vault(), await by(away, holds(b), members), b, home.now)
     for (const plan of [...good(), closing]) {
@@ -472,15 +510,18 @@ describe('a ledger whose committee changes', () => {
     expect(kept()).toBe(100n)
   })
   it('has its deposits believed away by the same rules', async () => {
-    const { home, away, bridge, peer, receive, deposit, announce, usd } = changing(), first = deposit(10n), message = announce(home, 0n, members, others)
-    const [proven, told, early] = [await by(home, first, members), await by(home, message, members), await by(home, deposit(20n), members)]
+    const { home, away, bridge, peer, receive, deposit, hands, usd } = changing(), first = deposit(10n)
+    // The home ledger's committee hands over too, for the peer away and on that ledger
+    const told = (era: bigint, from: Group, to: Group, signers = three(from)) => hands(era, from, to, { contract: bridge.peer.objectId, last: stateOf(home) }, signers, AWAY), last = stateOf(home), said = told(0n, members, others)
+    const [proven, early] = [await by(home, first, members), await by(home, deposit(20n), members)]
     away.apply(receive(proven, b))
-    away.apply(followHandover(peer(), told, b))
-    expect(readPeer(peer())).toEqual({ logId: TEST_LEDGER.logId, domainIdHash: sha256(utf8(TEST_LEDGER.domainId)), trust: hash(others), era: 1n, base: { root: told.attestation.domainStateRoot, throughMs: home.now } })
+    expect(away.outcome(followHandover(peer(), told(0n, members, others, members.slice(0, 2)), b))).toBe(no(1512))
+    away.apply(followHandover(peer(), said, b))
+    expect(readPeer(peer())).toEqual({ logId: TEST_LEDGER.logId, domainIdHash: sha256(utf8(TEST_LEDGER.domainId)), trust: hash(others), era: 1n, base: last })
     home.now += 10n
     const later = deposit(30n), outcomes = (xs: LedgerImport[]) => xs.map(y => away.outcome({ ...receive(y, b), commandId: ANOTHER }))
     expect(outcomes([early, await by(home, later, members), await by(home, later, others), await by(home, first, others)])).toEqual([no(1506), no(1506), 'accepted', 'import:already_used'])
-    expect(away.outcome(followHandover(peer(), await by(home, announce(home, 1n, members, third), members), b))).toBe(no(1511))
+    expect(away.outcome(followHandover(peer(), told(1n, members, third), b))).toBe(no(1512))
     // Without the peer as it is now, or by one somebody made, nothing is minted
     const x = await by(home, later, members), fresh = { ownership: bridge.peer.ownership, datum: bridge.peer.datum, redeemer: UNIT }
     expect(away.outcome({ ...receive(x, b), refs: [] })).toBe(no(1506))
@@ -491,11 +532,9 @@ describe('a ledger whose committee changes', () => {
     expect(away.outcome({ signers: [c], inputs: [{ object: peer(), redeemer: UNIT }] })).toBe(no(1511))
     expect(home.balance(alice, usd)).toBe(940n)
   })
-  it('is explained before it is signed', async () => {
-    const { away, vault, announce, peer } = changing(), x = await by(away, announce(away, 0n, members, others), members), object = vault()
-    const said = reviewIntent(buildIntent(AWAY, announceHandover({ era: 0n, from: trust, to: hash(others) }, c)), c, () => null)
-    expect(said).toMatchObject({ concerns: [], gives: [], locks: [{ rules: { module: 'message', terms: { kind: 'handover', era: 0n } } }] })
-    expect(reviewIntent(buildIntent(TEST_LEDGER, followHandover(object, x, b)), b, () => object)).toMatchObject({ gives: [], receives: [], concerns: [],
+  it('is explained before it is signed', () => {
+    const { vault, hands, peer } = changing(), object = vault()
+    expect(reviewIntent(buildIntent(TEST_LEDGER, followHandover(object, hands(0n, members, others), b)), b, () => object)).toMatchObject({ gives: [], receives: [], concerns: [],
       locks: [{ rules: { module: 'vault', terms: { away: { trust: hash(others) } } } }] })
     expect(readPeer(peer())).toMatchObject({ trust, era: 0n, base: null })
   })

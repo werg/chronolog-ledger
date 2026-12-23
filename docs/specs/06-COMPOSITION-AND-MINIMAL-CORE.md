@@ -141,27 +141,34 @@ interface ImportSource { logId: Bytes32; domainId: string; committeeConfigHash: 
 
 **Vaults** (`packages/kit/src/bridge.ts`) are a module over this and nothing more. They let an asset of one ledger be used on another, such as a public ledger's money on a private one (an L2). These are *signed* vaults, which trust the other ledger's committee; [Spec 07 §1](07-DISPUTES.md) says when to choose one that does not.
 
-* **In.** A vault object at home keeps deposits in its account. Its terms hold a limit and what it knows of the other ledger (`Peer`): its log and domain, the committee it believes, how many handovers led to that one, and the state that announced the last (`base`). A deposit leaves a message object saying how much and for whom; importing that away mints as much of a claim for exactly that person (`predicate-controlled` supply, Spec 03 §1.2). The other ledger keeps the same record about home, as one object of its genesis whose id the claim's policy names. Nobody can make a second one, which would still believe a committee that had handed over.
+* **In.** A vault object at home keeps deposits in its account. Its terms hold a limit and what it knows of the other ledger (`Peer`): its log and domain, the committee it believes, how many handovers led to that one, and the state the last one named (`base`). A deposit leaves a message object saying how much and for whom; importing that away mints as much of a claim for exactly that person (`predicate-controlled` supply, Spec 03 §1.2). The other ledger keeps the same record about home, as one object of its genesis whose id the claim's policy names. Nobody can make a second one, which would still believe a committee that had handed over.
 * **Out.** Burning claims leaves a message away that pays out of the vault at home. Deposits and payouts only read the vault, so any number go on at the same time. The guard judges each message when it is made: at home the vault grew by its amount in the same transition, and by nothing that another contract owed it; away that amount was burned. Claims and messages under way thus never exceed what the vault holds, as long as both committees are honest. A false committee can take what is in the vaults that trust it, up to their limits, and nothing else.
 * **Without the other ledger.** When it goes silent, whoever holds a claim there starts closing the vault with the last signed state they know; if no state was ever signed, a depositor starts it. For `waitMs` anyone may show a later state. One from after closing began opens the vault again; otherwise the latest shown is final. Then claims in that state, the exits it holds and deposits it had not minted are paid from the vault, each against a proof, with nobody's cooperation.
 * **Another committee.** A ledger's committee can change while vaults and claims stay where they are.
-  1. An administrator of its log announces which committee follows, in a message object on that ledger (`announceHandover`). Administrators can bind the ledger anew anyway, so this gives them nothing more. The binding must name the role; a sealed binding that does not name it never hands over.
-  2. The committee signs a state that holds the message, and nothing after it.
-  3. Anyone carries the proof to each vault and peer that knows the ledger (`followHandover`). The guard checks that the committee it believes signed the state, that the message names that committee, and that its number is the count of handovers so far.
-* **What the old committee's word is worth then.** Only what its last noted state says. The vault keeps that state's root and time as `base`, and otherwise believes the new committee, about later states. So leaked keys of the old one prove nothing: no exit, no later state while closing, no second handover. A message that was passed over cannot be used later, even if the same committee returns, because its number has passed.
+  1. The committee that leaves signs so (`signHandover`): a statement for the ledger the contract is on. It names the contract, how many handovers that has followed, the committee that signs, member by member with its weights, the last state it stands by, and the committee that follows.
+  2. Anyone carries it there (`followHandover`). The guard recomputes the hash of the committee it believes from the list, and counts the weight of those who signed. It takes more than two thirds, the same as for a state.
+  * Nothing else will do. No role on either log, no owner and no single key can hand over, nor can the next committee by itself. The other ledger's log has no say in it.
+  * One statement is good for one contract, once. Each vault and each peer has its own.
+  * A member signs one handover for each contract and number. Of two that were both signed, whoever carries one first decides.
+  * A committee has 58 members at most, as many as fit in one statement. A larger one could never hand over, so it is refused where it is made (`committeeOf`), when it signs, and wherever its signatures are checked (`qc:too_many_members`). A ledger may have more members than that: then some of them sign its states.
+* **What the old committee's word is worth then.** Only the state its handover names. The vault keeps that state's root and time as `base`, and otherwise believes the new committee, about later states. So leaked keys of the old one prove nothing: no exit, no later state while closing, no second handover. A handover that was passed over cannot be used later, even if the same committee returns, because its number has passed.
   * An exit the old committee had proven but nobody had carried is proven again, from `base` or by the new committee. Its `importId` names the message and not who proved it, so it is still paid once.
   * While a vault is closing, a handover also shows its state. That state must be the one shown last or a later one. If it is from after closing began, the vault opens; otherwise closing goes on, and the new committee has the rest of the time to show it is alive.
   * If the new committee never signs, `base` is a state everyone can start closing with, a depositor too. The way out then works as if the ledger had stopped there.
   * Once a vault has noted a state, a proof from exactly that state counts whoever signed it, since its root fixes all that is in it.
   * When the same committee also **orders** the ledger (Spec 00 §3.4), the operator goes in this order:
-    1. Write `announceHandover` on the ledger and wait until it is settled.
-    2. Have the old committee sign a state that holds the message. From here on it signs no other state.
-    3. Carry that state to every vault and peer at once (`followHandover`).
+    1. Have the old committee sign a last state. From here on it signs no other.
+    2. Have its members sign the handover for every vault and peer that knows the ledger, each naming that state.
+    3. Carry them all at once (`followHandover`).
     4. Give the new members replicas and seats, then name them in a `domain_finality` for the ledger domain. The old members run on until a batch has settled under an authority cut past that act.
     5. From then on the new members order the ledger and sign its states. A proof made by the old ones is refused at the vaults (`predicate:rejected`), so leaked keys are worth nothing there; keep them safe until every vault has followed.
 
     `packages/runtime/src/ordered-bridge.test.ts` runs these steps. **Do not change who makes the authority domain final on Chronolog up to 0.3.3: the log would never be final again** (Spec 00 §5.1, ask 2). Until 0.4.0 the old members keep signing the authority domain, or it is final by a key that stays.
-  * Until the message is carried, a vault believes the old committee. So carry it at once, and keep the old keys safe until every vault has it. A vault with `trust: null` goes by its log's configured sources and follows no message.
+  * Until a handover is carried, a vault believes the old committee. So carry it at once, and keep the old keys safe until every vault has it.
+* **A committee that has lost its keys cannot hand over**, once a third of the weight or more is gone. Nobody can do it for them. A way around the signatures would be a way for somebody to take the vault.
+  * What is left is the way out. A signed vault closes by the last state the committee signed later than `base`, if anyone kept it, and otherwise by `base` itself. So keep the last signed state, not only the exits. Deposits the final state had not minted go back to whoever made them.
+  * If nothing was signed since the vault was opened or handed over, whatever happened on the other ledger since then is lost to the vault.
+  * A recovery quorum, named when the vault is opened, could one day name the next committee instead ([Spec 09](09-LEAST-WORK.md)). There is none yet.
 * **What that asks for.** Someone who keeps the last signed state has to look at home once every `waitMs`, or an outdated one can win. Claims held by contracts away cannot be taken out this way. The way out is for a ledger that stopped: a committee that goes on signing can keep opening the vault while it leaves someone's exit out.
 
 Lean proves the kernel's part (`imports_attested`, `import_judged`, `import_used_once`, `withdrawals_authorize`, `predicate_decides_supply`; Spec 03 §6.3). For the module it proves what its guard guarantees, about the very program the kit ships (`VaultProofs.lean`, listed in Spec 03 §6.3; `conformance/golden-vectors.test.ts` compares the program):
@@ -169,10 +176,26 @@ Lean proves the kernel's part (`imports_attested`, `import_judged`, `import_used
 * A payout rests on a certified exit from a state the vault believes, or, once closing has run out, on the final state. Nothing is paid for twice, and nothing beyond what the vault's account holds is paid.
 * Nobody ever gets an allowance over a vault's accounts, since the guard refuses every grant in its name. So nothing leaves them in another way.
 * A deposit is announced once, for what was paid in, within the limit.
-* While a vault closes, only a later state replaces the one shown. Once closing has run out, nothing changes the vault.
-* Whom a vault or a peer believes changes only by a handover its believed committee certified, one at a time. Every peer descends from one in the genesis, every vault from one there or from an opening.
+* While a vault closes, only a later state replaces the one shown, or a handover names the same one. Once closing has run out, nothing changes the vault.
+* Whom a vault or a peer believes changes only by a handover for it, signed with their keys by members of more than two thirds of the weight of the committee it believed. Each counts once, in its turn. Every peer descends from one in the genesis, every vault from one there or from an opening.
 
-The proofs do not cover the policy that mints the claim on the other ledger. A vault with `trust: null` believes any committee its log's authority configures, so its payouts are only as safe as that authority. Its predicates run alike in Lean, TypeScript and the pinned interpreter (`conformance/kit-parity.test.ts`).
+The proofs do not cover the policy that mints the claim on the other ledger. The predicates run alike in Lean, TypeScript and the pinned interpreter (`conformance/kit-parity.test.ts`).
+
+**What one person can do alone** with a vault, by what they hold. Each was tried as an attack on the signed vault (`bridge.test.ts`) and the checked one (`checked.test.ts`), unless it says otherwise.
+
+| Who | Can | Cannot |
+|---|---|---|
+| One member of the other ledger's committee, or as many as hold two thirds or less | Nothing | Sign a state or a handover: not with their weight written larger, their name listed twice, others left out, or signatures from another vault, number or ledger |
+| Any role on either log, an administrator's too | Nothing | Hand over. No guard here asks for a role |
+| A member of the next committee | Nothing before it is handed over | Hand over to themselves |
+| Whoever opened a vault | Say once where a checked vault begins, which depositors compare (Spec 07 §6) | Begin it again, or change anything |
+| Whoever issued the asset, or made the claim's policy | Nothing | Pay out, mint claims nobody paid for |
+| Whoever makes an object that looks like a peer, a vault or a message | Nothing | Have it believed: only what the guard judged when it was made counts, and peers come from the genesis alone |
+| Whoever writes the list of sources in home's binding | Say which committees contracts of their own should go by | Have a vault or peer believe one |
+| Whoever alone holds the key of a `gate` (Spec 07 §9) | Keep back every question, so that a false post stands. So every member has to have it | Take anything without a committee that signs the false state |
+| The owner of a ledger without voters | Bind its program anew, on either side. Away: write a state that says what they like, which an honest committee then signs, and empty a *signed* vault. At home: replace the guards | Have a *checked* vault go by other rules than it was opened with (Spec 07 §8). *Under voters nobody can do this alone (`voters.test.ts`)* |
+| Whoever may revoke keys at home | Keep someone's transactions out | Take what is theirs. *By the kernel (`auth:revoked`), not tried here* |
+| One orderer, or one who ends the ledger domain away | Stop it, or leave somebody out | Keep anyone from the way out. An exit that never got into a signed state needs a request at home, and a checked vault (Spec 07 §5) |
 
 ### 1.5 Taxonomy of cross-authority trust relationships
 

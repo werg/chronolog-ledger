@@ -277,8 +277,9 @@ inductive CheckedMoves (t : CheckedTx) (postsRef vault : Digest32) (v : CheckedV
       (waited : since + v.terms.finalMs ≤ t.effectiveTimeMs) (mem : r ∈ t.loaded.inputs) (is : IsPost postsRef r p) (about : p.vault = vault) (away : p.away = v.away)
       (last : v.tip = some s) (next : s.post = p.base) :
       CheckedMoves t postsRef vault v { v with closing := closing, tip := some ⟨p.claim.toMs, r.ref.objectId, p.claim.to, p.claim.throughMs⟩ }
-  /-- The other ledger's next committee: its rules and its name stay. -/
-  | follows (away : Away) (same : away.rules = v.away.rules ∧ away.log = v.away.log ∧ away.domain = v.away.domain) : CheckedMoves t postsRef vault v { v with away := away }
+  /-- The other ledger's next committee, by a handover of the one believed. The ledger and its rules stay. -/
+  | follows (h : Handover) (says : HandsOver t.statements vault v.away.trust v.away.era h) :
+      CheckedMoves t postsRef vault v { v with away := { v.away with trust := h.to, era := v.away.era + 1 } }
   | closes (since : Nat) (isOpen : v.closing = none) : CheckedMoves t postsRef vault v { v with closing := some since }
 
 /-- What the guard of a checked vault lets be made, as far as a vault is: new, with no state yet, or the next version of one. -/

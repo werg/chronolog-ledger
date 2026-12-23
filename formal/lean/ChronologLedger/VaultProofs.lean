@@ -19,9 +19,9 @@ are hashes of programs, so this is where collision resistance enters.
 - **Deposits.** `deposit_backed`: a deposit is announced once, for what was paid in, within the limit.
 - **Closing.** `vault_changes`: every way a vault changes. `final_state_stays`: once closing has run out,
   nothing changes it any more. `claim_paid_once`: then a holder is paid what the final state says, once.
-- **Committees.** `peer_changes`, `era_grows`: whom a vault or a peer believes changes only by the
-  next handover its believed committee certified, one at a time. `peers_descend`, `vaults_descend`: they
-  come from nowhere else.
+- **Committees.** `peer_changes`, `handover_signed`: whom a vault or a peer believes changes only by a
+  handover that more than two thirds of the committee it believed signed, for it alone. `era_grows`: each
+  counts once. `peers_descend`, `vaults_descend`: they come from nowhere else.
 
 What the vault's *asset account* takes in is not the guard's to say: anyone can pay into any account.
 Such a payment is announced to nobody, and counts for the limit of later deposits.
@@ -132,10 +132,6 @@ theorem typedDatum_conforms {t : Ty} {raw : ByteArray} {code : String} {v : Val}
   simp only [typedDatum, bind_ok, recode_ok, require_ok, pure_ok, Except.ok.injEq] at h
   obtain ⟨_, h, _, ⟨_, ok⟩, rfl⟩ := h
   exact ⟨h, ok⟩
-
-theorem conforms_each {d n : Nat} {t : Ty} {xs : List Val} (h : conformsAt (d+1) (.vec t n) (.array xs) = true) :
-    xs.length ≤ n ∧ ∀ x ∈ xs, conformsAt d t x = true := by
-  simpa only [conformsAt, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] using h
 
 /-- What the kernel shows of an entry says how much it is in 32 bytes. -/
 theorem shown_small {d : Nat} {fs : List (String × Ty)} {x : Val} {es : List ResourceEntry} (ok : conformsAt (d+5) (.record fs) x = true)
@@ -450,7 +446,7 @@ theorem becomes_next (h : transition c s tx = .accepted a) {i : Nat} {o : Versio
 /-- **Every way a vault changes.** An accepted transition that consumes a vault makes its next version, under
     the same guard, with terms that `VaultMoves` allows. So its asset, claim, limit and waiting time stay;
     the state shown while closing gives way only to a later one, or, in a handover, to itself; and whom
-    it believes changes only by a handover. The states these rest on are certified. -/
+    it believes changes only by a handover (`handover_signed`). The states shown are certified. -/
 theorem vault_changes (here : Installed ref s) (genuine : Genuine ref a) (h : transition c s tx = .accepted a) {i : Nat} {o : VersionedObject} {v : Vault}
     (ho : a.authorized.loaded.inputs[i]? = some o) (is : IsVault ref o v) :
     ∃ o' w, o' ∈ a.next.objects ∧ o'.ref = ⟨o.ref.objectId, o.ref.version + 1⟩ ∧ IsVault ref o' w ∧
@@ -468,12 +464,11 @@ theorem vault_changes (here : Installed ref s) (genuine : Genuine ref a) (h : tr
     exact ⟨o', w, live, e, ⟨guard', z, dec, isW⟩, moves, fun u hu => ((imports_attested h).2.2 u hu).2.1⟩
   | _ => simp [variantVal] at hd
 
-/-- **A peer changes only by the next handover.** Consuming it makes its next version, which believes the
-    committee that the one it believed certified as the next. -/
+/-- **A peer changes only by the next handover**, by the committee it believed, for it. -/
 theorem peer_changes (here : Installed ref s) (genuine : Genuine ref a) (h : transition c s tx = .accepted a) {i : Nat} {o : VersionedObject} {p : Peer}
     (ho : a.authorized.loaded.inputs[i]? = some o) (is : IsPeer ref o p) :
-    ∃ o' q u, o' ∈ a.next.objects ∧ o'.ref = ⟨o.ref.objectId, o.ref.version + 1⟩ ∧ IsPeer ref o' q ∧
-      ActsOn (seen c s tx a) (.input i) u ∧ HandedOver c.sources ref p u q ∧ Attested c.verify u.carried := by
+    ∃ o' q H, o' ∈ a.next.objects ∧ o'.ref = ⟨o.ref.objectId, o.ref.version + 1⟩ ∧ IsPeer ref o' q ∧
+      HandsOver a.statements o.ref.objectId p.trust p.era H ∧ HandedOver p H q := by
   obtain ⟨guard, y, dec, isP⟩ := is
   obtain ⟨d, dec', consumed⟩ := consumed_by here genuine h ho guard
   rw [dec] at dec'
@@ -483,15 +478,27 @@ theorem peer_changes (here : Installed ref s) (genuine : Genuine ref a) (h : tra
   | peer p' is' becomes =>
     obtain ⟨_, rfl⟩ := variantVal_inj hd
     obtain rfl := Peer.once isP is'
-    obtain ⟨_, o', _, _, _, live, e, guard', x, dec, z, q, u, rfl, isQ, acts, handed⟩ := becomes_next h ho becomes guard
-    refine ⟨o', q, u, live, e, ⟨guard', z, dec, isQ⟩, acts, handed, ((imports_attested h).2.2 u ?_).2.1⟩
-    have : a.authorized.imports = [u] := acts.1
-    simp [this]
+    obtain ⟨_, o', _, _, _, live, e, guard', x, dec, z, q, H, rfl, isQ, says, handed⟩ := becomes_next h ho becomes guard
+    exact ⟨o', q, H, live, e, ⟨guard', z, dec, isQ⟩, says, handed⟩
   | _ => simp [variantVal] at hd
 
-/-- **Exits and handovers stay as they were announced**: no transition consumes one. -/
+/-- **Who stands behind a handover**: of the committee that `trust` is the hash of, members of more than two
+    thirds of the weight, each with a signature over a statement for this ledger that says it, by a key
+    whose hash is the member's id. So nobody with less than that can hand over, whatever else they are. -/
+theorem handover_signed (h : transition c s tx = .accepted a) {contract trust : Digest32} {era : Nat} {H : Handover}
+    (by_ : HandsOver a.statements contract trust era H) : committeeHash H.members = .ok trust ∧
+      ∃ signers : List (PrincipalId × Nat), signers.Sublist H.members ∧ (H.members.map (·.2)).sum * 2 < (signers.map (·.2)).sum * 3 ∧
+        ∀ m ∈ signers, ∃ x ∈ a.statements, statementDigest x.2 = .ok x.1 ∧ x.2.logId = tx.body.logId ∧ x.2.domainId = tx.body.domainId ∧
+          x.2.typeId = handoverType ∧ (∃ y, decodeLedgerCbor x.2.payload = .ok y ∧ H.Is y) ∧ ∃ sig, Signed c x.1 m.1 sig := by
+  obtain ⟨_, _, named, signers, some_, most, each_⟩ := by_
+  refine ⟨named, signers, some_, most, fun m hm => ?_⟩
+  obtain ⟨x, hx, kind, who, says⟩ := each_ m hm
+  obtain ⟨digest, log, domain, signed⟩ := statements_signed h x hx
+  exact ⟨x, hx, digest, log, domain, kind, says, signed _ who⟩
+
+/-- **Exits stay as they were announced**: no transition consumes one. -/
 theorem announced_stays (here : Installed ref s) (genuine : Genuine ref a) (good : Good s) (h : transition c s tx = .accepted a) {o : VersionedObject} (live : o ∈ s.objects)
-    (is : (∃ m, IsExit ref o m) ∨ ∃ m, IsHandover ref o m) : o ∈ a.next.objects := by
+    {m : Exit} (is : IsExit ref o m) : o ∈ a.next.objects := by
   rw [(accepted_stages h).nextIs]
   refine List.mem_append_right _ (List.mem_filter.mpr ⟨live, ?_⟩)
   simp only [decide_eq_true_eq]
@@ -501,12 +508,12 @@ theorem announced_stays (here : Installed ref s) (genuine : Genuine ref a) (good
   obtain ⟨o', ho', read⟩ := collect_get (read_ok (accepted_stages h).readOk).inputs hi
   obtain ⟨live', rfl, _⟩ := input_mem read
   obtain rfl := one_live good live' live same
-  rcases is with ⟨m, guard, y, dec, _⟩ | ⟨m, guard, y, dec, _⟩ <;>
-  · obtain ⟨d, dec', consumed⟩ := consumed_by here genuine h ho' guard
-    rw [dec] at dec'
-    cases Except.ok.inj dec'
-    generalize hd : variantVal _ y = d at consumed
-    cases consumed <;> simp [variantVal] at hd
+  obtain ⟨guard, y, dec, _⟩ := is
+  obtain ⟨d, dec', consumed⟩ := consumed_by here genuine h ho' guard
+  rw [dec] at dec'
+  cases Except.ok.inj dec'
+  generalize hd : variantVal _ y = d at consumed
+  cases consumed <;> simp [variantVal] at hd
 
 /-! ## No allowances -/
 
@@ -581,20 +588,6 @@ theorem exit_burned (here : Installed ref s) (genuine : Genuine ref a) (h : tran
     exact ⟨some_, burned, alone⟩
   | _ => simp [variantVal] at hd
 
-/-- **Only who has the role announces a handover**: someone who signed, and to whom the log's authority
-    gives it. -/
-theorem handover_announced (here : Installed ref s) (genuine : Genuine ref a) (h : transition c s tx = .accepted a) {j : Nat} {o : VersionedObject}
-    {q : ProposedObject} {m : Handover} (ho : (a.authorized.loaded.outputs.zip tx.body.proposedOutputs)[j]? = some (o, q)) (is : IsHandover ref o m) :
-    ∃ who ∈ tx.body.requiredSigners, (who, VaultProgram.handoverRole.toUTF8) ∈ c.caps := by
-  obtain ⟨guard, y, dec, _⟩ := is
-  obtain ⟨d, dec', created⟩ := created_by here genuine h ho guard
-  rw [dec] at dec'
-  cases Except.ok.inj dec'
-  generalize hd : variantVal "Handover" y = d at created
-  cases created with
-  | handover m' is' alone changes by_ => exact by_
-  | _ => simp [variantVal] at hd
-
 /-! ## Where vaults and peers come from -/
 
 /-- The object an output continues, if it is the next version of one: that object, as an input. -/
@@ -615,7 +608,7 @@ theorem continued (h : transition c s tx = .accepted a) {j : Nat} {o : Versioned
 theorem peer_before (here : Installed ref s) (genuine : Genuine ref a) (h : transition c s tx = .accepted a) (good : Good a.next) {o : VersionedObject} {q : Peer}
     (live : o ∈ a.next.objects) (is : IsPeer ref o q) :
     o ∈ s.objects ∨ ∃ own ∈ s.objects, ∃ p, IsPeer ref own p ∧ own.ref.objectId = o.ref.objectId ∧
-      ∃ u ∈ a.authorized.imports, HandedOver c.sources ref p u q ∧ Attested c.verify u.carried := by
+      ∃ H, HandsOver a.statements own.ref.objectId p.trust p.era H ∧ HandedOver p H q := by
   rcases next_object h live with old | ⟨j, qo, ho⟩
   · exact .inl old
   refine .inr ?_
@@ -635,13 +628,12 @@ theorem peer_before (here : Installed ref s) (genuine : Genuine ref a) (h : tran
     | peer p isP' _ =>
       obtain ⟨_, rfl⟩ := variantVal_inj hz
       have isOwn : IsPeer ref own p := ⟨guard', z, decz, isP'⟩
-      obtain ⟨o', q', u, live', e, is', acts, handed, attested⟩ := peer_changes here genuine h hown isOwn
+      obtain ⟨o', q', H, live', e, is', says, handed⟩ := peer_changes here genuine h hown isOwn
       obtain rfl := one_live good live live' (by rw [same, e])
       obtain rfl : q = q' := by
         obtain ⟨_, _, x, y⟩ := says_once is is'
         exact Peer.once x y
-      have : a.authorized.imports = [u] := acts.1
-      exact ⟨own, before, p, isOwn, same.symm, u, by simp [this], handed, attested⟩
+      exact ⟨own, before, p, isOwn, same.symm, H, says, handed⟩
     | _ => simp [variantVal] at hz
   | _ => simp [variantVal] at hd
 
@@ -813,92 +805,97 @@ theorem vault_covers {s t : LedgerState} {txs : List Step} (run : Run s txs t) (
     simp only [List.map_cons, List.sum_cons]
     omega
 
-/-- The committees `p` was handed to, one handover each, until `q`. Each is one that the committee
-    believed until then certified (`HandedOver`, `Attested`). -/
-inductive Handed (ref : Digest32) : Peer → List ImportUse → Peer → Prop
-  | nil (p : Peer) : Handed ref p [] p
-  | cons {sources : List ImportSource} {verify : VerifySignature} {p q r : Peer} {u : ImportUse} {us : List ImportUse}
-      (handed : HandedOver sources ref p u q) (attested : Attested verify u.carried) (more : Handed ref q us r) : Handed ref p (u :: us) r
+/-- The committees that `contract`, which believed as `p` says, was handed to, until `q`: in each step, the
+    committee believed until then says who follows (`HandsOver`, `handover_signed`). -/
+inductive Handed (contract : Digest32) : Peer → List (Step × Handover) → Peer → Prop
+  | nil (p : Peer) : Handed contract p [] p
+  | cons {x : Step} {h : Handover} {p q r : Peer} {hs : List (Step × Handover)} (says : HandsOver x.did.statements contract p.trust p.era h)
+      (handed : HandedOver p h q) (more : Handed contract q hs r) : Handed contract p ((x, h) :: hs) r
 
 /-- **`era` counts the handovers**: it grows by exactly one with each, and never falls. The ledger believed
     stays the same one. -/
-theorem era_grows {ref : Digest32} {p q : Peer} {us : List ImportUse} (h : Handed ref p us q) :
-    q.era = p.era + us.length ∧ q.log = p.log ∧ q.domain = p.domain := by
+theorem era_grows {contract : Digest32} {p q : Peer} {hs : List (Step × Handover)} (h : Handed contract p hs q) :
+    q.era = p.era + hs.length ∧ q.log = p.log ∧ q.domain = p.domain := by
   induction h with
   | nil => simp
-  | cons handed _ _ ih =>
-    obtain ⟨_, _, _, _, _, _, _, _, rfl⟩ := handed
+  | cons _ handed _ ih =>
+    obtain ⟨_, rfl⟩ := handed
     obtain ⟨era, log, domain⟩ := ih
     exact ⟨by simp only [era, List.length_cons]; omega, log, domain⟩
 
-/-- What of a vault's terms never changes, and whom it believes after the handovers `us`. -/
-structure Descends (ref : Digest32) (v : Vault) (us : List ImportUse) (w : Vault) : Prop where
+/-- **A handover counts once, and in its turn**: each names the contract, and the number of those before it. -/
+theorem handed_in_turn {contract : Digest32} {p q : Peer} {hs : List (Step × Handover)} (h : Handed contract p hs q) :
+    hs.map (·.2.era) = List.range' p.era hs.length ∧ ∀ x ∈ hs, x.2.contract = contract := by
+  induction h with
+  | nil => simp
+  | cons says handed _ ih =>
+    obtain ⟨_, rfl⟩ := handed
+    refine ⟨by simp [List.range'_succ, says.now, ih.1], fun x hx => ?_⟩
+    rcases List.mem_cons.mp hx with rfl | hx
+    · exact says.here
+    · exact ih.2 x hx
+
+/-- What of a vault's terms never changes, and whom it believes after the handovers `hs`. -/
+structure Descends (vault : Digest32) (v : Vault) (hs : List (Step × Handover)) (w : Vault) : Prop where
   asset : w.asset = v.asset
   claim : w.claim = v.claim
   limit : w.limit = v.limit
   waitMs : w.waitMs = v.waitMs
-  away : Handed ref v.away us w.away
+  away : Handed vault v.away hs w.away
 
-theorem Descends.refl {ref : Digest32} (v : Vault) : Descends ref v [] v := ⟨rfl, rfl, rfl, rfl, .nil _⟩
+theorem Descends.refl {vault : Digest32} (v : Vault) : Descends vault v [] v := ⟨rfl, rfl, rfl, rfl, .nil _⟩
 
-/-- A change of a vault is at most one handover, which its transition's one import shows. -/
-theorem moves_descend {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a)
-    {place : PredicateTarget} {ref vault : Digest32} {v m w : Vault} {us : List ImportUse} (moves : VaultMoves (seen c s tx a) place ref vault v m)
-    (more : Descends ref m us w) : ∃ now, (∀ u ∈ now, u ∈ a.authorized.imports) ∧ Descends ref v (now ++ us) w := by
+/-- A change of a vault is at most one handover. -/
+theorem moves_descend {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
+    {place : PredicateTarget} {ref vault : Digest32} {v m w : Vault} {hs : List (Step × Handover)} (moves : VaultMoves (seen c s tx a) place ref vault v m)
+    (more : Descends vault m hs w) : ∃ now, (∀ x ∈ now, x.1 = ⟨c, tx, a⟩) ∧ Descends vault v (now ++ hs) w := by
   obtain ⟨h1, h2, h3, h4, away⟩ := more
   cases moves with
   | close | shown => exact ⟨[], by simp, h1, h2, h3, h4, away⟩
-  | handover u q after acts handed =>
-    have mem : u ∈ a.authorized.imports := by
-      have : a.authorized.imports = [u] := acts.1
-      simp [this]
-    exact ⟨[u], by simpa using mem, h1, h2, h3, h4, .cons handed ((imports_attested h).2.2 u mem).2.1 away⟩
+  | handover h q after says handed => exact ⟨[(⟨c, tx, a⟩, h)], by simp, h1, h2, h3, h4, .cons says handed away⟩
 
 /-- **A peer comes only from a peer.** Over any run, every live peer was one at the start, under the same
-    id, and believes now whom the handovers shown in the run led to. So a ledger's peers are those its
-    genesis made. -/
+    id, and believes now whom the handovers said to it in the run led to. So a ledger's peers are those
+    its genesis made. -/
 theorem peers_descend {ref : Digest32} {s t : LedgerState} {txs : List Step} (run : Run s txs t) (here : Installed ref s) (genuine : ∀ x ∈ txs, Genuine ref x.did) (good : Good s)
     {o : VersionedObject} {q : Peer} (live : o ∈ t.objects) (is : IsPeer ref o q) :
-    ∃ own ∈ s.objects, ∃ p us, IsPeer ref own p ∧ own.ref.objectId = o.ref.objectId ∧ Handed ref p us q ∧ ∀ u ∈ us, u ∈ importedIn txs := by
+    ∃ own ∈ s.objects, ∃ p hs, IsPeer ref own p ∧ own.ref.objectId = o.ref.objectId ∧ Handed o.ref.objectId p hs q ∧ ∀ x ∈ hs, x.1 ∈ txs := by
   induction run with
   | nil => exact ⟨o, live, q, [], is, rfl, .nil _, by simp⟩
   | step accepted hash _ ih =>
     have good' := good_next good accepted hash
-    obtain ⟨m, liveM, p, us, isM, same, handed, shown⟩ := ih (installed_next here (genuine _ List.mem_cons_self) accepted)
+    obtain ⟨m, liveM, p, hs, isM, same, handed, did⟩ := ih (installed_next here (genuine _ List.mem_cons_self) accepted)
       (fun x hx => genuine x (List.mem_cons_of_mem _ hx)) good' live
-    simp only [importedIn, List.flatMap_cons, List.mem_append]
-    rcases peer_before here (genuine _ List.mem_cons_self) accepted good' liveM isM with old | ⟨own, before, p', isOwn, same', u, hu, one, attested⟩
-    · exact ⟨m, old, p, us, isM, same, handed, fun u hu => .inr (shown u hu)⟩
-    · refine ⟨own, before, p', u :: us, isOwn, same'.trans same, .cons one attested handed, fun x hx => ?_⟩
+    rcases peer_before here (genuine _ List.mem_cons_self) accepted good' liveM isM with old | ⟨own, before, p', isOwn, same', H, says, one⟩
+    · exact ⟨m, old, p, hs, isM, same, handed, fun x hx => List.mem_cons_of_mem _ (did x hx)⟩
+    · refine ⟨own, before, p', (⟨_, _, _⟩, H) :: hs, isOwn, same'.trans same, .cons ((same'.trans same) ▸ says) one handed, fun x hx => ?_⟩
       rcases List.mem_cons.mp hx with rfl | hx
-      · exact .inl hu
-      · exact .inr (shown x hx)
+      · exact List.mem_cons_self
+      · exact List.mem_cons_of_mem _ (did x hx)
 
 /-- **A vault comes from a vault, or was opened.** Over any run, every live vault either was one at the
     start, or was made in the run: new, open, and with no state noted. Since then its asset, claim, limit
-    and waiting time are the same, and it believes whom the handovers shown in the run led to. -/
+    and waiting time are the same, and it believes whom the handovers said to it in the run led to. -/
 theorem vaults_descend {ref : Digest32} {s t : LedgerState} {txs : List Step} (run : Run s txs t) (here : Installed ref s) (genuine : ∀ x ∈ txs, Genuine ref x.did) (good : Good s)
     {o : VersionedObject} {w : Vault} (live : o ∈ t.objects) (is : IsVault ref o w) :
-    ∃ own v us, IsVault ref own v ∧ own.ref.objectId = o.ref.objectId ∧ Descends ref v us w ∧ (∀ u ∈ us, u ∈ importedIn txs) ∧
+    ∃ own v hs, IsVault ref own v ∧ own.ref.objectId = o.ref.objectId ∧ Descends o.ref.objectId v hs w ∧ (∀ x ∈ hs, x.1 ∈ txs) ∧
       (own ∈ s.objects ∨ (own.ref.version = 0 ∧ (∃ x ∈ txs, own ∈ x.did.authorized.loaded.outputs) ∧ v.closing = none ∧ v.away.base = none)) := by
   induction run with
   | nil => exact ⟨o, w, [], is, rfl, .refl w, by simp, .inl live⟩
   | step accepted hash _ ih =>
     have good' := good_next good accepted hash
-    obtain ⟨m, v, us, isM, same, descends, shown, origin⟩ := ih (installed_next here (genuine _ List.mem_cons_self) accepted)
+    obtain ⟨m, v, hs, isM, same, descends, did, origin⟩ := ih (installed_next here (genuine _ List.mem_cons_self) accepted)
       (fun x hx => genuine x (List.mem_cons_of_mem _ hx)) good' live
-    simp only [importedIn, List.flatMap_cons, List.mem_append]
-    have later : ∀ {P : ImportUse → Prop}, ∀ u ∈ us, P u ∨ u ∈ importedIn _ := fun u hu => .inr (shown u hu)
     rcases origin with liveM | ⟨zero, ⟨x, hx, made⟩, isOpen, unnoted⟩
     · rcases vault_before here (genuine _ List.mem_cons_self) accepted good' liveM isM with old | ⟨own, before, v', isOwn, same', i, moves⟩ | ⟨zero, made, isOpen, unnoted⟩
-      · exact ⟨m, v, us, isM, same, descends, later, .inl old⟩
-      · obtain ⟨now, shownNow, all⟩ := moves_descend accepted moves descends
-        refine ⟨own, v', now ++ us, isOwn, same'.trans same, all, fun u hu => ?_, .inl before⟩
-        rcases List.mem_append.mp hu with hu | hu
-        · exact .inl (shownNow u hu)
-        · exact later u hu
-      · exact ⟨m, v, us, isM, same, descends, later, .inr ⟨zero, ⟨_, List.mem_cons_self, made⟩, isOpen, unnoted⟩⟩
-    · exact ⟨m, v, us, isM, same, descends, later, .inr ⟨zero, ⟨x, List.mem_cons_of_mem _ hx, made⟩, isOpen, unnoted⟩⟩
+      · exact ⟨m, v, hs, isM, same, descends, fun x hx => List.mem_cons_of_mem _ (did x hx), .inl old⟩
+      · obtain ⟨now, didNow, all⟩ := moves_descend ((same'.trans same) ▸ moves) descends
+        refine ⟨own, v', now ++ hs, isOwn, same'.trans same, all, fun x hx => ?_, .inl before⟩
+        rcases List.mem_append.mp hx with hx | hx
+        · rw [didNow x hx]; exact List.mem_cons_self
+        · exact List.mem_cons_of_mem _ (did x hx)
+      · exact ⟨m, v, hs, isM, same, descends, fun x hx => List.mem_cons_of_mem _ (did x hx), .inr ⟨zero, ⟨_, List.mem_cons_self, made⟩, isOpen, unnoted⟩⟩
+    · exact ⟨m, v, hs, isM, same, descends, fun x hx => List.mem_cons_of_mem _ (did x hx), .inr ⟨zero, ⟨x, List.mem_cons_of_mem _ hx, made⟩, isOpen, unnoted⟩⟩
 
 /-- **The final state stays.** Once closing has run out, no later transition changes the vault: the very
     same object is live ever after. `late` says that the times of later transitions are not before the

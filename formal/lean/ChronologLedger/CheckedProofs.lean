@@ -30,10 +30,9 @@ open Disputes
 structure Refs where
   notes : Digest32
   posts : Digest32
-  bridge : Digest32
   vault : Digest32
 def Refs.postsProgram (r : Refs) : Program := postsGuard r.notes
-def Refs.vaultProgram (r : Refs) : Program := checkedVaultGuard r.notes r.posts r.bridge
+def Refs.vaultProgram (r : Refs) : Program := checkedVaultGuard r.notes r.posts
 
 /-! ## Objects over a history -/
 
@@ -545,7 +544,7 @@ theorem inv_next (inv : Inv r j So first done s) (apart : j.Apart) (h : transiti
         obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp mem
         have liveB := (inputs_live h hi).1
         exact .inr (.inr ⟨own, liveOwn, id, v, S', isOwn, last, rfl, b, liveB, p, isB, rfl, rfl, about, away, next, inv.stood apart watched liveB mem isB from_ (terms ▸ waited)⟩)
-      | follows away same => exact .inl ⟨own, liveOwn, id, v, isOwn, tip, same.1.symm⟩
+      | follows => exact .inl ⟨own, liveOwn, id, v, isOwn, tip, rfl⟩
       | closes since isOpen => exact .inl ⟨own, liveOwn, id, v, isOwn, tip, rfl⟩
   have starts' : ∀ id x y, Began r (statesOf first (done ++ [Step.mk c tx a])) id x → Began r (statesOf first (done ++ [Step.mk c tx a])) id y → x = y := by
     -- A start said now is the one said before, or the first.

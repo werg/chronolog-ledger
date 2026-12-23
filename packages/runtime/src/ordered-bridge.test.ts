@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { committeeConfigHash, committeeOf, equalBytes, toHex, type CommitteeConfig, type LedgerImport } from '@chronolog-ledger/core'
-import { accountOf, announceHandover, asset, Bridge, followHandover, freshOutput, HANDOVER_ROLE, keySigner, openVault, payExit, signTransition, vault as guard, type IntentPlan } from '@chronolog-ledger/kit'
+import { accountOf, asset, Bridge, followHandover, freshOutput, keySigner, openVault, payExit, signHandover, signTransition, vault as guard, type IntentPlan } from '@chronolog-ledger/kit'
 import { proveObject } from '@chronolog-ledger/ledger-program'
 import { bftPolicy, certificateSigners } from '@chronolog/peer-session'
 import { certifyState, finalState, LEDGER_DOMAIN, signAttestation, type LedgerSession } from './index.js'
@@ -9,8 +9,8 @@ import { head, ONE, openLog, OWNED, type Identity } from './ordered.fixture.js'
 type Log = Awaited<ReturnType<typeof openLog>>
 let count = 0
 /** `who` writes a plan on their replica of `log`; the outcome, and output 0 once it is accepted. */
-async function write({ clock, ref, alice, a, b }: Log, who: Identity, plan: IntentPlan) {
-  const transition = signTransition(ref, plan, [keySigner(who)])
+async function write({ clock, ref, alice, a, b }: Log, who: Identity, plan: IntentPlan, others: readonly Identity[] = []) {
+  const transition = signTransition(ref, plan, [keySigner(who)], others.map(keySigner))
   const { outcome } = await (who === alice ? a : b).submit(transition, { commandId: `w-${++count}`, authorTimeMs: ++clock.t })
   return { outcome, id: outcome === 'accepted' && plan.outputs?.length ? freshOutput(transition.intent.body, 0).objectId : new Uint8Array() }
 }
@@ -31,20 +31,20 @@ it('changes its committee on the log and for a vault on another ledger, which th
   const opened = await write(home, home.alice, openVault({ resourceId: usd.resourceId, away: there, trust: trust(old), limit: 500n, waitMs: 3_600_000n }, mine))
   const vault = async () => (await home.a.object(toHex(opened.id)))!, kept = async () => (await home.a.balances(toHex(accountOf(await vault())))).get(toHex(usd.resourceId))
   const bridge = new Bridge({ home: { ...home.ref, resourceId: usd.resourceId, vault: opened.id }, away: there, trust: trust(committeeOf(home.members)) })
-  await away.start({ programs: [guard, bridge.policy.program], resources: [bridge.claim], objects: [bridge.peer] }, away.m, [HANDOVER_ROLE])
+  await away.start({ programs: [guard, bridge.policy.program], resources: [bridge.claim], objects: [bridge.peer] }, away.m)
 
   const sent = await write(home, home.alice, bridge.deposit(await vault(), { from: mine, to: bob, amount: 100n }))
   await home.net.settle()
   const arrival = await prove(home.m, home.members, sent.id)
   expect((await write(away, away.bob, bridge.receive((await away.b.object(toHex(bridge.peer.objectId)))!, arrival, bob))).outcome).toBe('accepted')
 
-  // 1. An administrator announces who follows, and the old committee settles and signs that. It signs no state after it
-  const announced = await write(away, away.alice, announceHandover({ era: 0n, from: trust(old), to: trust(young) }, admin))
-  expect(announced.outcome).toBe('accepted')
+  // 1. The old committee settles, and signs who follows it, for this vault, with the last state it stands by. It signs no state after that
   await away.net.settle()
-  const handover = await prove(away.m, away.members, announced.id)
-  // 2. The proof goes to the vault
-  expect((await write(home, home.alice, followHandover(await vault(), handover, mine))).outcome).toBe('accepted')
+  const final = await finalState(away.a, old), { domainStateRoot: root, executedThroughMs: throughMs } = final!.attestation
+  const hands = (era: bigint, by: readonly Identity[]) => signHandover(home.ref, { contract: opened.id, era, from: old, last: { root, throughMs }, to: young }, by.map(keySigner))
+  // 2. That goes to the vault. The administrator of the other log, whom it orders by, can say no such thing
+  expect((await write(home, home.alice, followHandover(await vault(), hands(0n, [away.alice]), mine), [away.alice])).outcome).toBe('predicate:rejected(1512)')
+  expect((await write(home, home.alice, followHandover(await vault(), hands(0n, away.members), mine), away.members)).outcome).toBe('accepted')
   // 3. The log names who orders the ledger from now on. The new members are seated before that
   for (const [i, r] of successors.entries()) await away.seat(r, next[i]!)
   const keys = next.map(k => k.publicKeyHex)

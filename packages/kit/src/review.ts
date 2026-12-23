@@ -17,7 +17,7 @@ import { readVesting } from './vesting.js'
  * kernel's to say. An app should not offer to sign while there are `concerns` it cannot explain.
  */
 const readers = { escrow: readEscrow, hold: readHold, vesting: readVesting, treasury: readTreasury, motion: readMotion, office: readOffice, person: readPerson, offer: readOffer, order: readOrder,
-  /** A bridge's vault, what it knows of the other ledger away from there, and deposits, exits and handovers. */
+  /** A bridge's vault, what it knows of the other ledger away from there, and deposits and exits. */
   vault: readVault, peer: readPeer, message: readMessage }
 export type ModuleTerms = { [K in keyof typeof readers]: { readonly module: K; readonly terms: NonNullable<ReturnType<(typeof readers)[K]>> } }[keyof typeof readers]
 /** The kit module that guards an object or output and its terms; null when the kit knows neither. */

@@ -39,7 +39,7 @@ export class TestLedger {
   programs: 'open' | 'genesis' = 'genesis'
   private count = 0
 
-  constructor(readonly signers: readonly Signer[], genesis: Omit<LedgerGenesis, 'logId' | 'domainId'> = {}, ref: LedgerRef = TEST_LEDGER) {
+  constructor(readonly signers: Signer[], genesis: Omit<LedgerGenesis, 'logId' | 'domainId'> = {}, ref: LedgerRef = TEST_LEDGER) {
     this.ref = ref
     this.state = new LedgerState(this.ref.logId, this.ref.domainId, { ...emptyState(), ...genesisState({ ...this.ref, ...genesis }) })
   }

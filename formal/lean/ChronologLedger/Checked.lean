@@ -8,7 +8,7 @@ references, which `conformance/golden-vectors.test.ts` compares with the kit's, 
 theorems of `CheckedProofs.lean` speak about are the ones the kit ships.
 
 Each names others by reference: posts name the guard of requests and tickets (`notes.ts`), the vault
-names that guard, the posts' and the bridge's. Here those references are arguments.
+names that guard and the posts'. Here those references are arguments.
 -/
 
 namespace ChronologLedger
@@ -180,14 +180,17 @@ def stands (postsRef : Digest32) (own v w : Term) : Term := any inputs fun p => 
       (2, fun x => matchOpt (get v 2) (isNone x) fun since => ite (le since (get c 5)) (isNone x) (is x since))]]
 def begins (v w : Term) : Term := all [isNone (get v 6), signedBy (get v 3),
   changes 7 v w [(6, fun x => has x fun s => all [eq (get s 1) (digest noPost), near (get s 3), near (get s 0)])]]
-def followsNext (vaultRef : Digest32) (v w : Term) : Term := inTip v fun row => cases row (only 3 1 fun o => and2 (guardedIn (get o 4) (digest vaultRef))
-  (has (decode bridgeDatumTy (get o 0)) fun d => cases d (only 5 2 fun m => all [eq (get m 0) (get (get v 0) 1), eq (get m 1) (get (get v 0) 4),
-    changes 7 v w [(0, fun x => changes 5 (get v 0) x [(1, fun n => is (add (get m 0) (u64 1)) n), (4, fun n => eq n (get m 2))])]])))
+/-- The next committee, by a handover of the one believed; the state it names does not matter here, since a post of it has to stand. -/
+def follows (h v w : Term) : Term := and2 (not (closed v)) (changes 7 v w [(0, fun x => changes 5 (get v 0) x [(1, fun n => is (add (get h 1) (u64 1)) n), (4, fun n => eq n (get h 4))])])
 def closes (own v w : Term) : Term := all [isNone (get v 2), has (get v 6) fun s => passed (get s 3) (get (get v 5) 4), changes 7 v w [(2, fun x => has x near)],
   or2 (and2 (eq (len imports) (u64 0)) (any refs fun r => vaultSays (get r 0) (get r 4) 0 fun m => and2 (eq (get m 3) own) (signedBy (get m 1))))
     (inTip v fun row => cases row (only 3 0 fun a => and2 (eq (get a 2) (get v 1)) (signedBy (get a 1))))]
-def moves (postsRef vaultRef : Digest32) (own v w : Term) : Term :=
-  and2 (not (closed v)) (or2 (begins v w) (or2 (stands postsRef own v w) (or2 (followsNext vaultRef v w) (closes own v w))))
+def moves (postsRef : Digest32) (own v w : Term) : Term :=
+  and2 (not (closed v)) (or2 (begins v w) (or2 (stands postsRef own v w) (closes own v w)))
+
+/-- The same vault under the same guard, but for what `test` allows. -/
+def becomes (i own : Term) (test : Term → Term) : Term := rules [(any outputs fun o => all [succeeds o i, eq (get o 6) (get own 4),
+  has (decode checkedDatumTy (get o 1)) fun e => cases e (only 3 2 test)], 1511)]
 
 def pays (notesRef : Digest32) (v vault a : Term) : Term :=
   let amount := get a 5
@@ -208,7 +211,7 @@ def pays (notesRef : Digest32) (v vault a : Term) : Term :=
     (or2 (isNone (get v 2)) (closed v), 1510),
     (or2 (inTip v exit) (and2 (closed v) (or2 (inTip v claimed) returned)), 1508)]
 
-def checkedVault (notesRef postsRef vaultRef : Digest32) : Term :=
+def checkedVault (notesRef postsRef : Digest32) : Term :=
   let d := bound 0
   let wrong := fun _ : Term => reject 1501
   cases (const .ctxTarget) [
@@ -216,8 +219,7 @@ def checkedVault (notesRef postsRef vaultRef : Digest32) : Term :=
     fun i => matchOpt (at_ inputs i) (reject 1501) fun own => cases d [
       fun m => rules [(any accounts fun a => and2 (is (get a 1) (get m 3)) (lt (u256 0) (get a 5)), 1501)],
       wrong,
-      fun v => rules [(any outputs fun o => all [succeeds o i, eq (get o 6) (get own 4),
-        has (decode checkedDatumTy (get o 1)) fun e => cases e (only 3 2 fun w => moves postsRef vaultRef (get own 3) v w)], 1511)]],
+      fun v => handover (get own 3) (get (get v 0) 4) (get (get v 0) 1) (becomes i own fun w => moves postsRef (get own 3) v w) fun h => becomes i own (follows h v)],
     fun i => matchOpt (at_ outputs i) (reject 1501) fun o => cases d [fun m => message o m (deposited m), fun m => message o m (burned m), opened o],
     wrong, wrong,
     fun i => matchOpt (at_ accounts i) (reject 1501) fun a => matchOpt (get a 1) (reject 1501) fun own => cases d [wrong, wrong, fun v => pays notesRef v own a]]
@@ -225,7 +227,7 @@ def checkedVault (notesRef postsRef vaultRef : Digest32) : Term :=
 end CheckedProgram
 
 def postsGuard (notesRef : Digest32) : Program := { datumTy := postsDatumTy, redeemerTy := unitTy, body := CheckedProgram.posts notesRef 2 }
-def checkedVaultGuard (notesRef postsRef vaultRef : Digest32) : Program :=
-  { datumTy := checkedDatumTy, redeemerTy := unitTy, body := CheckedProgram.checkedVault notesRef postsRef vaultRef 2 }
+def checkedVaultGuard (notesRef postsRef : Digest32) : Program :=
+  { datumTy := checkedDatumTy, redeemerTy := unitTy, body := CheckedProgram.checkedVault notesRef postsRef 2 }
 
 end ChronologLedger

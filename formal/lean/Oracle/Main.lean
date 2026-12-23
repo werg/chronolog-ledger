@@ -250,7 +250,7 @@ def programRef (p : CRL.Program) : Result JsonFields := do return [("ref", hx (�
 /-- The guards of posts and of checked vaults, given that of requests and tickets. -/
 def checkedRefs (notesRef : Digest32) : Result JsonFields := do
   let posts := postsGuard notesRef
-  let vault := checkedVaultGuard notesRef (← posts.ref) (← vaultGuard.ref)
+  let vault := checkedVaultGuard notesRef (← posts.ref)
   return [("posts", hx (← posts.encode)), ("checkedVault", hx (← vault.encode))]
 
 /-- O3: the effect ids and effects digest of the request's last transition under

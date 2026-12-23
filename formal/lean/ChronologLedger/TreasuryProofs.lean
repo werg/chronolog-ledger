@@ -24,18 +24,7 @@ structure Member where
   weight : Nat
 def Member.Is (m : Member) (x : Val) : Prop := FieldIs x "who" (BytesIs m.who) ∧ FieldIs x "weight" (NatIs m.weight)
 
-def ListIs {α : Type} (P : α → Val → Prop) : List α → List Val → Prop
-  | [], [] => True
-  | a :: as, x :: xs => P a x ∧ ListIs P as xs
-  | _, _ => False
 def MembersAre (ms : List Member) (x : Val) : Prop := ∃ xs, x = .array xs ∧ ListIs Member.Is ms xs
-
-theorem read_list {α : Type} {P : α → Val → Prop} : ∀ {xs : List Val}, (∀ x ∈ xs, ∃ a, P a x) → ∃ as, ListIs P as xs
-  | [], _ => ⟨[], trivial⟩
-  | x :: xs, h => by
-    obtain ⟨a, ha⟩ := h x List.mem_cons_self
-    obtain ⟨as, has⟩ := read_list fun y hy => h y (List.mem_cons_of_mem _ hy)
-    exact ⟨a :: as, ha, has⟩
 
 theorem read_members {d : Nat} {x : Val} (h : conformsAt (d+3) membersTy x = true) : ∃ ms, MembersAre ms x := by
   cases x with

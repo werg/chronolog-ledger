@@ -43,7 +43,7 @@ def Returns (t : CheckedTx) (place : PredicateTarget) (ref vault : Digest32) (v 
     a claim in that state, or a deposit that state had not taken up. -/
 def Backed (t : CheckedTx) (place : PredicateTarget) (ref vault : Digest32) (v : Vault) (amount : Nat) : Prop :=
   match v.closing with
-  | none => t.loaded.inputs = [] ∧ ∃ u, ActsOn t place u ∧ Believed t.sources v.away u ∧ PaysExit t ref vault v amount u
+  | none => t.loaded.inputs = [] ∧ ∃ u, ActsOn t place u ∧ Believed v.away u ∧ PaysExit t ref vault v amount u
   | some c => v.ends c ≤ t.effectiveTimeMs ∧
     ((t.loaded.inputs = [] ∧ ∃ u, c.state = some (Noted.of u) ∧ ActsOn t place u ∧ OfLedger v.away u ∧
         (PaysExit t ref vault v amount u ∨ PaysClaim t v amount u)) ∨
@@ -92,9 +92,6 @@ inductive Created (t : CheckedTx) (ref : Digest32) (o : VersionedObject) (q : Pr
   /-- An exit says no more than what the transition burned of the claim. -/
   | exit {y : Val} (m : Exit) (is : m.Is y) (alone : Alone.Message t ref o q) (some_ : 0 < m.amount)
       (burned : m.amount ≤ quantityOf m.claim (burnsOf t.body.resourceDeltas)) : Created t ref o q (variantVal "Exit" y)
-  /-- Someone to whom the log's authority gives the role announces a handover. -/
-  | handover {y : Val} (m : Handover) (is : m.Is y) (alone : Alone.Message t ref o q) (changes : m.old ≠ m.new)
-      (by_ : ∃ who ∈ t.body.requiredSigners, (who, handoverRole.toUTF8) ∈ t.caps) : Created t ref o q (variantVal "Handover" y)
   /-- A peer comes only from a peer. -/
   | peer {y : Val} (from_ : Continues t ref q "Peer") : Created t ref o q (variantVal "Peer" y)
   /-- A vault comes from a vault, or is opened: new, not closing, and with no state noted. -/
@@ -102,13 +99,13 @@ inductive Created (t : CheckedTx) (ref : Digest32) (o : VersionedObject) (q : Pr
       (from_ : ((∀ j, q.identity ≠ .successor j) ∧ v.closing = none ∧ v.away.base = none) ∨ Continues t ref q "Vault") :
       Created t ref o q (variantVal "Vault" y)
 
-/-- Everything the guard lets be consumed, by its datum. Exits and handovers stay. -/
+/-- Everything the guard lets be consumed, by its datum. Exits stay. -/
 inductive Consumed (t : CheckedTx) (i : Nat) (ref : Digest32) : Val → Prop
   /-- A deposit message goes only when its vault pays out. -/
   | deposit {y : Val} (m : Deposit) (is : m.Is y) (paid : ∃ k ∈ touchedAccounts t.body, k.1 = objectPrincipal m.vault ∧
       withdrawnFrom t.body.withdrawals k % 2 ^ 256 ≠ 0) : Consumed t i ref (variantVal "Deposit" y)
-  | peer {y : Val} (p : Peer) (is : p.Is y) (becomes : Becomes t i fun _ x => ∃ z q u, x = variantVal "Peer" z ∧ Peer.Is q z ∧
-      ActsOn t (.input i) u ∧ HandedOver t.sources ref p u q) : Consumed t i ref (variantVal "Peer" y)
+  | peer {y : Val} (p : Peer) (is : p.Is y) (becomes : Becomes t i fun own x => ∃ z q h, x = variantVal "Peer" z ∧ Peer.Is q z ∧
+      HandsOver t.statements own.ref.objectId p.trust p.era h ∧ HandedOver p h q) : Consumed t i ref (variantVal "Peer" y)
   | vault {y : Val} (v : Vault) (is : v.Is y) (becomes : Becomes t i fun own x => ∃ z w, x = variantVal "Vault" z ∧ Vault.Is w z ∧
       VaultMoves t (.input i) ref own.ref.objectId v w) : Consumed t i ref (variantVal "Vault" y)
 
@@ -490,7 +487,7 @@ theorem holds_isFresh (ho : Is ctx red Δ a outputTy (outputView o q)) (h : Hold
   simp [identityView, variantVal] at e
 
 theorem holds_goesOn (s : Sees t place ref ctx) {k : Nat} {tag : String} {τ : Ty}
-    (case : [("Deposit", depositTy), ("Exit", exitTy), ("Handover", handoverTy), ("Peer", peerTy), ("Vault", vaultTy)][k]? = some (tag, τ))
+    (case : [("Deposit", depositTy), ("Exit", exitTy), ("Peer", peerTy), ("Vault", vaultTy)][k]? = some (tag, τ))
     (ho : Is ctx red Δ a outputTy (outputView o q)) (h : Holds ctx red Δ (goesOn a k)) : Continues t ref q tag := by
   obtain ⟨x, e, h⟩ := holds_only (is_get (i := 4) ho rfl (v := identityView q.identity) (by shows)) (k := 1) (name := "Successor") rfl h
   cases hq : q.identity with
@@ -550,14 +547,14 @@ theorem accepts_deposited (s : Sees t place ref ctx) {m : Deposit} (hd : Is ctx 
   obtain ⟨_, i3, n3⟩ := is_field (i := 3) hd rfl isM.2.2.2
   obtain ⟨_, i0, n0⟩ := is_field (i := 0) hd rfl isM.1
   cases n3
-  have open_ : Holds ctx red Δ (any refs fun r => and2 (eq (get r 3) (get d 3)) (objectSays r 4 fun v => isNone (get v 3))) := open_
+  have open_ : Holds ctx red Δ (any refs fun r => and2 (eq (get r 3) (get d 3)) (objectSays r 3 fun v => isNone (get v 3))) := open_
   refine ⟨holds_settlesNothing s free, ?_, ?_⟩
   · obtain ⟨y, hy, p, h⟩ := holds_any is_refs open_
     rw [s.refs] at hy
     obtain ⟨o, ho, rfl⟩ := List.mem_map.mp hy
     obtain ⟨here, h⟩ := holds_and2 h
     have inO := is_bound (ctx := ctx) (red := red) (Δ := p :: Δ) (p := (objectTy, objectView o))
-    obtain ⟨guarded, y, dec, ok, under, h⟩ := holds_objectSays s inO (k := 4) rfl h
+    obtain ⟨guarded, y, dec, ok, under, h⟩ := holds_objectSays s inO (k := 3) rfl h
     obtain ⟨v, isV⟩ := Vault.read (d := 26) ok
     have inV := is_bound (ctx := ctx) (red := red) (Δ := under :: (objectTy, objectView o) :: p :: Δ) (p := (vaultTy, y))
     obtain ⟨_, c, isC⟩ := is_field (i := 3) inV rfl isV.2.2.2.2.2
@@ -567,14 +564,14 @@ theorem accepts_deposited (s : Sees t place ref ctx) {m : Deposit} (hd : Is ctx 
     cases hc : v.closing with
     | none => rfl
     | some _ => rw [hc] at isC; obtain ⟨_, e, _⟩ := isC; cases e
-  · have paid : Holds ctx red Δ (any refs fun r => and2 (eq (get r 3) (get d 3)) (objectSays r 4 fun v => any accounts fun a => all [is (get a 1) (get d 3),
+  · have paid : Holds ctx red Δ (any refs fun r => and2 (eq (get r 3) (get d 3)) (objectSays r 3 fun v => any accounts fun a => all [is (get a 1) (get d 3),
       eq (get a 4) (get v 0), eq (get a 5) (u256 0), eq (get a 3) (get d 0), has (add (get a 0) (get d 0)) fun n => le n (get v 4)])) := paid
     obtain ⟨y, hy, p, h⟩ := holds_any is_refs paid
     rw [s.refs] at hy
     obtain ⟨o, ho, rfl⟩ := List.mem_map.mp hy
     obtain ⟨here, h⟩ := holds_and2 h
     have inO := is_bound (ctx := ctx) (red := red) (Δ := p :: Δ) (p := (objectTy, objectView o))
-    obtain ⟨guarded, y, dec, ok, under, h⟩ := holds_objectSays s inO (k := 4) rfl h
+    obtain ⟨guarded, y, dec, ok, under, h⟩ := holds_objectSays s inO (k := 3) rfl h
     obtain ⟨v, isV⟩ := Vault.read (d := 26) ok
     have inV := is_bound (ctx := ctx) (red := red) (Δ := under :: (objectTy, objectView o) :: p :: Δ) (p := (vaultTy, y))
     obtain ⟨_, asset, rfl⟩ := is_field (i := 0) inV rfl isV.1
@@ -704,16 +701,16 @@ theorem accepts_input {i : Nat} (s : Sees t (.input i) ref ctx) : Consumed t i r
     have := holds_lt is_u256 (is_get (i := 5) (v := amountBytes (withdrawnFrom t.body.withdrawals a)) (is_bound (p := (accountTy, accountView t a))) rfl (by shows))
       (asNat_u256 0) (asNat_u256 _) some_
     omega
-  | 1, _, harm | 2, _, harm => cases harm; exact (no_reject run).elim
-  | 3, hk, harm =>
+  | 1, _, harm => cases harm; exact (no_reject run).elim
+  | 2, hk, harm =>
     cases hk; cases harm
     obtain ⟨p, isP⟩ := Peer.read (d := 28) (conforms_case (d := 32) ok rfl)
     exact .peer p isP (accepts_peerMoves s hi.push is_bound isP run)
-  | 4, hk, harm =>
+  | 3, hk, harm =>
     cases hk; cases harm
     obtain ⟨v, isV⟩ := Vault.read (d := 26) (conforms_case (d := 32) ok rfl)
     exact .vault v isV (accepts_moves s hi.push is_bound isV run)
-  | k+5, hk, _ => simp at hk
+  | k+4, hk, _ => simp at hk
 
 /-- **Creating** something the guard judges. -/
 theorem accepts_output {i : Nat} (s : Sees t (.output i) ref ctx) :
@@ -756,30 +753,14 @@ theorem accepts_output {i : Nat} (s : Sees t (.output i) ref ctx) :
       exact .exit m isM alone (holds_lt is_u256 i0 (asNat_u256 0) (amount_known n0) some_) (accepts_burned s is_bound isM truth)
     | 2, hk, harm =>
       cases hk; cases harm
-      obtain ⟨m, isM⟩ := Handover.read (d := 30) (conforms_case (d := 32) ok rfl)
-      have inM := is_bound (ctx := ctx) (red := unitTy) (p := (handoverTy, y))
-        (Δ := [(outputTy, outputView o q), (.u64, .uint i), (unitTy, ctx.redeemerVal), (bridgeDatumTy, ctx.targetDatumVal)])
-      obtain ⟨alone, differ, truth⟩ := accepts_announced s hO.push run
-      refine .handover m isM alone (fun same => ?_) ?_
-      · obtain ⟨_, i1, n1⟩ := is_field (i := 1) inM rfl isM.2.1
-        obtain ⟨_, i2, n2⟩ := is_field (i := 2) inM rfl isM.2.2
-        cases n1; cases n2
-        have := fails_eq i1 i2 (holds_not differ)
-        simp [valEq, same] at this
-      · have truth : Holds ctx unitTy _ (any (const .ctxSigners) fun who => hasRole who handoverRole) := accepts_rules truth
-        obtain ⟨x, hx, p, h⟩ := holds_any (xs := ctx.signers.map .bytes) is_signers truth
-        obtain ⟨who, hw, rfl⟩ := List.mem_map.mp hx
-        exact ⟨who, s.signers ▸ hw, s.caps ▸ holds_hasRole is_bound h⟩
-    | 3, hk, harm =>
-      cases hk; cases harm
       obtain ⟨_, from_⟩ := holds_and2 (accepts_rules run)
       exact .peer (holds_goesOn s rfl hO.push from_)
-    | 4, hk, harm =>
+    | 3, hk, harm =>
       cases hk; cases harm
       obtain ⟨v, isV⟩ := Vault.read (d := 26) (conforms_case (d := 32) ok rfl)
       obtain ⟨some_, from_⟩ := accepts_opened s hO.push is_bound isV run
       exact .vault v isV some_ from_
-    | k+5, hk, _ => simp at hk
+    | k+4, hk, _ => simp at hk
 
 /-- **Withdrawing** from an account the guard answers for: only a vault's. -/
 theorem accepts_withdrawal {i : Nat} (s : Sees t (.withdrawal i) ref ctx) (pairs : t.loaded.outputs.length = t.body.proposedOutputs.length)
@@ -813,14 +794,14 @@ theorem accepts_withdrawal {i : Nat} (s : Sees t (.withdrawal i) ref ctx) (pairs
         (Δ := [(accountTy, accountView t a), (.u64, .uint i), (unitTy, ctx.redeemerVal), (bridgeDatumTy, ctx.targetDatumVal)])
       obtain ⟨k, name, σ, y, arm, e, hk', harm, run⟩ := gives_cases doneNe hd h
       match k, hk', harm with
-      | 0, _, harm | 1, _, harm | 2, _, harm | 3, _, harm => cases harm; exact (no_reject run).elim
-      | 4, hk', harm =>
+      | 0, _, harm | 1, _, harm | 2, _, harm => cases harm; exact (no_reject run).elim
+      | 3, hk', harm =>
         cases hk'; cases harm
         rw [e] at ok
         obtain ⟨v, isV⟩ := Vault.read (d := 26) (conforms_case (d := 32) ok rfl)
         obtain ⟨alone, backed⟩ := accepts_pays s pairs (small a) is_bound isV hO.push hA.push2 run
         exact ⟨a, o, v, y, rfl, ho, e, isV, alone, backed⟩
-      | k+5, hk', _ => simp at hk'
+      | k+4, hk', _ => simp at hk'
 
 omit ok in
 /-- **Granting** in its name: never. -/

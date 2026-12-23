@@ -22,7 +22,6 @@ namespace Build
 def sub (a b : Term) : Term := fun s => .subChecked (a s) (b s)
 /-- `a * b / d` over the exact product, rounded down: none when `d` is 0 or the result does not fit. -/
 def mulDiv (a b d : Term) : Term := fun s => .mulDivFloor (a s) (b s) (d s)
-def wide (a : Term) : Term := fun s => .widenU64ToU256 (a s)
 /-- Evaluate once and use the value under `body`. -/
 def letIn (a : Term) (body : Term → Term) : Term := fun s => .letBind (a s) (body (bound s) (s + 1))
 /-- Whether output `o` continues input `i` under the same guard and terms, with one asset and no capability. -/

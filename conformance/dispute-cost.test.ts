@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { CRL_INTERPRETER_SHA256, LEDGER_BUILTINS, LEDGER_FACT_FUEL, transitionPayload } from '@chronolog-ledger/runtime'
-import { credit, predicate, rules, tx, u64, type IntentPlan, type Signer, type Term } from '@chronolog-ledger/kit'
+import { Bridge, credit, followHandover, predicate, rules, signHandover, tx, u64, vault, type IntentPlan, type Signer, type Term } from '@chronolog-ledger/kit'
 import { UnitTy } from '@chronolog-ledger/crl-ref'
 import { guardedBy, UNIT } from '../packages/kit/src/codec.js'
 import { signTransition } from '../packages/kit/src/intent.js'
 import { purchase, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
-import { decodeStepInput, encodeEvidence, fromHex, sha256, toHex, utf8, type LedgerRules, type StepInput, type VersionedObject } from '@chronolog-ledger/core'
+import { committeeConfigHash, committeeOf, decodeStepInput, encodeEvidence, fromHex, MAX_COMMITTEE, sha256, toHex, utf8, type LedgerRules, type StepInput, type VersionedObject } from '@chronolog-ledger/core'
 import { CHECKABLE_FUEL, defaultTablesBackend, LEDGER_PROGRAM_FORMAT, ledgerStateRoot, type LedgerProgramConfig, type LedgerStateJson } from '@chronolog-ledger/ledger-program'
 import { createBuiltinRuntime, sqliteProvider } from '@chronolog/peer-session'
 import { QuickJsSandbox, type ContentAddressedStore } from '@chronolog/peer-session/kernel'
@@ -37,6 +37,8 @@ async function reduce(l: TestLedger, state: LedgerStateJson, plan: IntentPlan, c
 const checkable = (l: TestLedger, home: TestLedger) => configOf(l, { checkable: { holders: [], home: { logId: toHex(home.ref.logId), domainId: home.ref.domainId } } })
 /** The least fuel a fact has anywhere: on one of Tendriller's pages. */
 const LEAST_FUEL = 1_000_000
+/** What it costs `home` to be shown a finding. */
+const found = (home: TestLedger, f: NonNullable<IntentPlan['findings']>[number]) => reduce(home, home.state.toJson(), { signers: [bob.principalId], findings: [f], outputs: [] }, configOf(home))
 /** Runs `plan` on `away` there, and then has a home be shown that step. */
 async function shown(name: string, away: TestLedger, plan: IntentPlan, more: Partial<LedgerRules> = {}) {
   const home = new TestLedger([alice, bob], {}, { ...TEST_LEDGER, logId: sha256(utf8('home')) })
@@ -45,7 +47,7 @@ async function shown(name: string, away: TestLedger, plan: IntentPlan, more: Par
   away.apply(plan)
   const h = away.history!, there = await reduce(away, before, plan, checkable(away, home), decodeStepInput(h.steps[0]!.input))
   const claim = h.claim(0, 1, away.now), step = h.showStep(claim, 0)
-  const here = await reduce(home, home.state.toJson(), { signers: [bob.principalId], findings: [step], outputs: [] }, configOf(home))
+  const here = await found(home, step)
   const { outcome, tables, ...cost } = there
   console.info(name, JSON.stringify({ statementFuel: Number(ran.fuelUsed), evidence: encodeEvidence(step.evidence).length, there: cost, here: { ms: here.ms, usage: here.usage, payload: here.payload, outcome: here.outcome } }))
   expect([outcome, tables]).toEqual(['accepted', 'cas:sha256-' + toHex(ledgerStateRoot(away.state))])
@@ -93,6 +95,31 @@ describe('what a disputed step costs', () => {
       const { fuel, here } = await shown('fuel ' + n, l, { signers: [alice.principalId], inputs: [{ object, redeemer: UNIT, fuel: 4_000_000n }], outputs: Array.from({ length: n }, () => plain) } as never)
       // All that a step may run fits twice, at 10,000 instructions a fuel: home's own contracts need some too
       expect(here.usage!.wasmOps! / 1e4 / fuel * Number(CHECKABLE_FUEL) * 2).toBeLessThan(LEAST_FUEL)
+    }
+  }, 600_000)
+  it('whatever may be asked about the largest committee: its handover as a step, one that is refused, and a state it signed', async () => {
+    const [many, strangers] = ['one of many ', 'stranger '].map(s => Array.from({ length: MAX_COMMITTEE }, (_, i) => testSigner(s + i))) as [Signer[], Signer[]], from = committeeOf(many), everyone = [alice, bob, ...many, ...strangers]
+    const bridge = new Bridge({ home: { ...TEST_LEDGER, logId: sha256(utf8('home')), resourceId: id(0, 'usd'), vault: id(0, 'vault') }, away: { ...TEST_LEDGER, issuer: alice.principalId, name: 'claim' }, trust: committeeConfigHash(from) })
+    const ledger = () => new TestLedger(everyone, { programs: [vault], objects: [bridge.peer] })
+    const hands = (signers: Signer[]) => followHandover(bridge.peer, signHandover(TEST_LEDGER, { contract: bridge.peer.objectId, era: 0n, from, last: { root: id(0, 'root'), throughMs: 1n }, to: committeeOf(strangers) }, signers), bob.principalId)
+    const fits = (fuel: number, here: { usage?: { wasmOps?: number } }) => expect(here.usage!.wasmOps! / 1e4 / fuel * Number(CHECKABLE_FUEL) * 2).toBeLessThan(LEAST_FUEL)
+    const { fuel, here } = await shown('a handover all ' + MAX_COMMITTEE + ' sign', ledger(), hands(many))
+    fits(fuel, here)
+    // Requested, and refused only when all of it was looked at: one signature too few is a member's, the rest are strangers'
+    const l = ledger(), home = new TestLedger(everyone, {}, { ...TEST_LEDGER, logId: sha256(utf8('home')) })
+    l.checkable(home, { crl: fromHex(crl.slice(-64)), maxFuel: 4_000_000n })
+    l.apply({ signers: [bob.principalId], outputs: [{ ownership: { kind: 'ownedByPrincipal', principalId: bob.principalId } }] } as never)
+    const plan = hands([...many.slice(0, 38), ...strangers.slice(0, 20)])
+    expect(l.outcome(plan)).toBe('predicate:rejected(1512)')
+    const refused = l.history!.showRefused(l.history!.claim(0, 1, l.now), l.transaction(plan))
+    const { attestation, certificate, committee } = await l.export(bridge.peer, from, many)
+    const signed = { finding: { kind: 'signed', log: l.ref.logId, domain: sha256(utf8(l.ref.domainId)), committee: attestation.committeeConfigHash, root: attestation.domainStateRoot, throughMs: attestation.executedThroughMs },
+      evidence: { kind: 'signed', certified: { attestation, certificate, committee } } } as const
+    for (const [name, f] of [['that handover refused', refused], ['a state all sign', signed]] as const) {
+      const r = await found(home, f)
+      console.info(name, JSON.stringify({ evidence: encodeEvidence(f.evidence).length, here: { ms: r.ms, usage: r.usage, payload: r.payload, outcome: r.outcome } }))
+      expect(r.outcome).toBe('accepted')
+      expect(r.usage!.wasmOps! / 1e4 * 2).toBeLessThan(LEAST_FUEL)
     }
   }, 600_000)
 })

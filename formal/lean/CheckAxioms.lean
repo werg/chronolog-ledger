@@ -18,7 +18,7 @@ def mainTheorems : List Name := [
   ``TreasuryProgram.treasury_agrees, ``TreasuryProgram.motion_settles, ``OfferProgram.offer_pays,
   ``OfferProgram.order_pays, ``OfficeProgram.office_agrees, ``HoldProgram.hold_settles, ``PersonProgram.person_acts,
   ``PersonProgram.person_stays, ``Bridge.vault_pays, ``Bridge.paid_once, ``Bridge.vault_covers,
-  ``Bridge.deposit_backed, ``Bridge.exit_burned, ``Bridge.handover_announced,
+  ``Bridge.deposit_backed, ``Bridge.exit_burned, ``Bridge.handover_signed, ``Bridge.handed_in_turn,
   ``Bridge.announced_stays, ``Bridge.vault_changes, ``Bridge.peer_changes, ``Bridge.era_grows,
   ``Bridge.peers_descend, ``Bridge.vaults_descend, ``Bridge.final_state_stays, ``Bridge.final_pays,
   ``Bridge.claim_paid_once, ``Bridge.genesis_installed, ``Bridge.vault_grants_nothing, ``Bridge.never_lent,

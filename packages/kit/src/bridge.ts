@@ -1,14 +1,15 @@
 import {
   asRecord, equalBytes, expectTag, fixedBytes, importId, isUnits, prefixedHash, sha256, u256ToBytes, utf8,
-  type CborVal, type LedgerImport, type ObjectRef, type ResourceDescriptor, type ResourceEntry, type VersionedObject,
+  type CborVal, type LedgerImport, type ObjectRef, type ResourceDescriptor, type ResourceEntry, type SignedStatement, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { Bytes32Ty, option, recordTy, U256Ty, U64Ty, UnitTy, variantTy, type Program, type Ty } from '@chronolog-ledger/crl-ref'
 import { accountOf, credit, newCommandId } from './accounts.js'
 import { asset } from './assets.js'
 import { amountOf, id32, int, judgedBy, none, optional, optionOf, readJudged, UNIT, wire, type Guarding } from './codec.js'
 import {
-  and, held, id, no, noneOf, not, objectImportId, or, paysTo, predicate, recordOf, reject, rules, settlesNothing, signedBy, someOf, tx, u256, u64, when, yes, type Term,
+  and, held, id, no, noneOf, not, objectImportId, or, paysTo, predicate, recordOf, reject, rules, settlesNothing, signedBy, someOf, total, tx, u256, u64, when, yes, type Term,
 } from './dsl.js'
+import { handover, HANDOVER_FUEL, readHandover, StateTy } from './handover.js'
 import type { IntentPlan, NewOutput } from './intent.js'
 
 /**
@@ -21,25 +22,25 @@ import type { IntentPlan, NewOutput } from './intent.js'
  * only whom it names, once. Deposits and payouts only read the vault, so they do not wait for each other.
  *
  * Each side keeps what it knows of the other ledger (`Peer`): at home in the vault, away in an object
- * of its own. That names the one committee it believes, or with `trust: null` whichever its own log's
- * authority configured. A committee that signs a false state can take what is in the vaults that trust
- * it, and nothing else.
+ * of its own. That names the one committee it believes. A committee that signs a false state can take
+ * what is in the vaults that trust it, and nothing else.
  *
- * A committee is followed by another when an administrator of its log announces that
- * (`announceHandover`) and the committee signs a state that holds the announcement. Anyone carries
- * the proof to each contract that knows the ledger (`followHandover`). From then on that contract
- * believes the new committee, and of the old one's word it keeps a single state, the one that held the
- * announcement (`base`). So nothing else the old committee ever signed or will sign counts, even with
- * its keys leaked: exits it had proven are proven again, from that state or by the new committee, and
- * none is paid twice. Announcements are numbered, so one that was passed over cannot be used later.
- * If the new committee never signs anything, `base` is what the way out goes by.
- * - The old committee should sign nothing after the state with the announcement, and it is believed
- *   until that is carried over: do so at once.
+ * A committee is followed by another when more than two thirds of its weight sign so, for each contract
+ * that knows the ledger (`signHandover`). Anyone carries that there (`followHandover`). From then on the
+ * contract believes the new committee, and of the old one's word it keeps a single state, the last one
+ * the handover names (`base`). So nothing else the old committee ever signed or will sign counts, even
+ * with its keys leaked: exits it had proven are proven again, from that state or by the new committee,
+ * and none is paid twice. Handovers are numbered, so one that was passed over cannot be used later. If
+ * the new committee never signs anything, `base` is what the way out goes by.
+ * - The old committee should sign no state after the one it names, and it is believed until the
+ *   handover is carried over: do so at once.
+ * - A committee that has lost its keys cannot hand over. Nobody else can for it, so that no one else can
+ *   take the vault either; the last state it signed is what the way out goes by.
  *
  * The way out. When the away ledger goes silent, whoever has a claim there, or made a deposit, can
  * start closing the vault with the last state they know. For `waitMs` anyone may show a later one. A
  * state from after closing began shows the ledger is alive and opens the vault again; without one, the
- * state shown last is final. A handover meanwhile shows its own state. Then the owners of claims in it are paid, so are the exits it holds, and
+ * state shown last is final. A handover meanwhile shows the state it names. Then the owners of claims in it are paid, so are the exits it holds, and
  * deposits it had not minted go back. Nobody needs the other ledger for that, only a copy of its last
  * signed state. What this asks for:
  * - someone who keeps that state must look at home once every `waitMs`, or an outdated one can win;
@@ -54,8 +55,8 @@ export interface BridgeTerms {
   /** The asset, the ledger it is issued on, and the vault there. Amounts only, no units. */
   readonly home: Side & { readonly resourceId: Uint8Array; readonly vault: Uint8Array }
   readonly away: AwaySide
-  /** The hash of the committee the away ledger believes about home at first; null for any its authority configured. */
-  readonly trust: Uint8Array | null
+  /** The hash of the committee the away ledger believes about home at first. */
+  readonly trust: Uint8Array
   /** How many handovers led to that committee; 0 when left out. */
   readonly era?: bigint
 }
@@ -65,11 +66,11 @@ export interface ShownState { readonly root: Uint8Array; readonly throughMs: big
 export interface Peer {
   readonly logId: Uint8Array
   readonly domainIdHash: Uint8Array
-  /** The hash of the committee it believes; null for any this log's authority configured, which then no handover changes. */
-  readonly trust: Uint8Array | null
+  /** The hash of the committee it believes. */
+  readonly trust: Uint8Array
   /** How many handovers led to that committee: the number of the next one. */
   readonly era: bigint
-  /** The state that announced the last handover; null before the first. The committee is believed about later states only. */
+  /** The state the last handover named; null before the first. The committee is believed about later states only. */
   readonly base: ShownState | null
 }
 export interface VaultTerms {
@@ -85,31 +86,24 @@ export interface VaultTerms {
 export type Message =
   | { readonly kind: 'deposit'; readonly vault: Uint8Array; readonly from: Uint8Array; readonly to: Uint8Array; readonly amount: bigint }
   | { readonly kind: 'exit'; readonly vault: Uint8Array; readonly claim: Uint8Array; readonly to: Uint8Array; readonly amount: bigint }
-  /** This ledger's committee `from` is followed by `to`, both hashes: handover number `era`, counted from 0. */
-  | { readonly kind: 'handover'; readonly era: bigint; readonly from: Uint8Array; readonly to: Uint8Array }
 export const BRIDGE_ERRORS: Readonly<Record<number, string>> = {
   1501: 'bridge:wrong_action', 1502: 'bridge:wrong_ledger', 1503: 'bridge:malformed', 1504: 'bridge:one_message', 1505: 'bridge:unbacked',
-  1506: 'bridge:no_message', 1507: 'bridge:wrong_amount', 1508: 'bridge:wrong_payout', 1509: 'bridge:not_open', 1510: 'bridge:not_closed', 1511: 'bridge:bad_change', 1512: 'bridge:not_administrator' }
+  1506: 'bridge:no_message', 1507: 'bridge:wrong_amount', 1508: 'bridge:wrong_payout', 1509: 'bridge:not_open', 1510: 'bridge:not_closed', 1511: 'bridge:bad_change', 1512: 'bridge:bad_handover' }
 /** How far the time closing began may be from that of the transition that begins it. */
 export const CLOSING_SLACK_MS = 600_000n
-/** Who announces a handover: a role of the log's own authority, which can bind the ledger anew anyway. The binding must name it (`LedgerProgramConfig.roles`). */
-export const HANDOVER_ROLE = 'administrator'
 
 const DepositTy = recordTy({ amount: U256Ty, from: Bytes32Ty, to: Bytes32Ty, vault: Bytes32Ty })
 const ExitTy = recordTy({ amount: U256Ty, claim: Bytes32Ty, to: Bytes32Ty, vault: Bytes32Ty })
-const HandoverTy = recordTy({ era: U64Ty, from: Bytes32Ty, to: Bytes32Ty })
-const StateTy = recordTy({ root: Bytes32Ty, throughMs: U64Ty })
-const PeerTy = recordTy({ base: option(StateTy), domain: Bytes32Ty, era: U64Ty, log: Bytes32Ty, trust: option(Bytes32Ty) })
+const PeerTy = recordTy({ base: option(StateTy), domain: Bytes32Ty, era: U64Ty, log: Bytes32Ty, trust: Bytes32Ty })
 const ClosingTy = recordTy({ sinceMs: U64Ty, state: option(StateTy) })
 const VaultTy = recordTy({ asset: Bytes32Ty, away: PeerTy, claim: Bytes32Ty, closing: option(ClosingTy), limit: U256Ty, waitMs: U64Ty })
-export const BridgeDatumTy = variantTy({ Deposit: DepositTy, Exit: ExitTy, Handover: HandoverTy, Peer: PeerTy, Vault: VaultTy })
+export const BridgeDatumTy = variantTy({ Deposit: DepositTy, Exit: ExitTy, Peer: PeerTy, Vault: VaultTy })
 
 const zero = u256(0n), none64 = u64(0n), one = u64(1n)
 /** Whether the bridge guards an object and judged its creation: only then does its datum mean anything. */
 const guardedIn = (o: Term, guard: Term) => o.get('ownership').cases({ OwnedByPredicate: g => and(g.get('predicateRef').eq(guard), g.get('checkOnInit')) }, no)
-const says = (o: Term, kind: 'Deposit' | 'Exit' | 'Handover' | 'Peer' | 'Vault', guard: Term, test: (x: Term) => Term) =>
+const says = (o: Term, kind: 'Deposit' | 'Exit' | 'Peer' | 'Vault', guard: Term, test: (x: Term) => Term) =>
   and(guardedIn(o, guard), o.get('datumBytes').decode(BridgeDatumTy).has(d => d.cases({ [kind]: test }, no)))
-const total = (xs: Term, of: (x: Term) => Term) => xs.fold(zero, (x, n) => n.add(of(x)).match(n, sum => sum))
 const count = (xs: Term, test: (x: Term) => Term) => xs.fold(none64, (x, n) => when(test(x), n.add(one).match(n, m => m), n))
 const bare = (o: Term) => and(o.get('resources').length().eq(none64), not(o.get('hasCapability')))
 const change = (direction: 'Mint' | 'Burn', resource: Term) => total(tx.deltas, d => when(
@@ -125,19 +119,21 @@ const source = (x: Term, p: Term) => and(x.get('sourceLogId').eq(p.get('log')), 
 const from = (x: Term, p: Term, s: Term) => and(source(x, p), s.eq(stateOf(x)))
 /** What counts about another ledger: what the committee believed now signed after `base`, and `base` itself. */
 const known = (x: Term, p: Term) => and(source(x, p), or(p.get('base').is(stateOf(x)), and(
-  p.get('trust').match(x.get('configured'), c => x.get('committee').eq(c)), p.get('base').match(yes, s => s.get('throughMs').lt(x.get('throughMs'))))))
-/** `x` holds the next handover, signed by the committee that hands over, and `q` is `p` after it. */
-const handedOver = (x: Term, p: Term, q: Term) => and(known(x, p), p.get('trust').is(x.get('committee')), objectIn(x, o => says(o, 'Handover', tx.self, m => and(
-  m.get('era').eq(p.get('era')), m.get('from').eq(x.get('committee')), p.get('era').add(one).has(era => q.eq(recordOf(PeerTy,
-    { base: someOf(stateOf(x)), domain: p.get('domain'), era, log: p.get('log'), trust: someOf(m.get('to')) })))))))
+  x.get('committee').eq(p.get('trust')), p.get('base').match(yes, s => s.get('throughMs').lt(x.get('throughMs'))))))
+/** Whether `s` is a later state than the one noted, or none was. */
+const later = (noted: Term, s: Term) => noted.match(yes, n => n.get('throughMs').lt(s.get('throughMs')))
+const notEarlier = (noted: Term, s: Term) => or(noted.is(s), later(noted, s))
+/** `q` is what `p` becomes by the handover `h`, whose state is no older than the one noted. */
+const handedOver = (h: Term, p: Term, q: Term) => and(notEarlier(p.get('base'), h.get('last')), p.get('era').add(one).has(era => q.eq(recordOf(PeerTy,
+  { base: someOf(h.get('last')), domain: p.get('domain'), era, log: p.get('log'), trust: h.get('to') }))))
+const handed = (i: Term, p: Term, otherwise: Term, then: (h: Term) => Term) => tx.inputs.at(i).match(reject(1501), own =>
+  handover({ contract: own.get('objectId'), trust: p.get('trust'), era: p.get('era') }, otherwise, then))
 
 /** A message is true when it is made: as much was paid into an open vault, or as much of the claim was burned. */
 const deposited = (m: Term) => rules([tx.refs.any(r => and(r.get('objectId').eq(m.get('vault')), says(r, 'Vault', tx.self, v => v.get('closing').isNone()))), 1509],
   [and(settlesNothing, tx.refs.any(r => and(r.get('objectId').eq(m.get('vault')), says(r, 'Vault', tx.self, v => tx.accounts.any(a => and(a.get('object').is(m.get('vault')),
     a.get('resourceId').eq(v.get('asset')), a.get('takenOut').eq(zero), a.get('paidIn').eq(m.get('amount')),
     a.get('balance').add(m.get('amount')).has(n => n.le(v.get('limit'))))))))), 1505])
-/** Whoever may bind this ledger anew says who signs for it next. Its committee signs the state with that in it, or it is worth nothing elsewhere. */
-const announcedBy = rules([tx.signers.any(who => tx.hasRole(who, HANDOVER_ROLE)), 1512])
 const burned = (m: Term) => rules([and(change('Mint', m.get('claim')).eq(zero), change('Burn', m.get('claim')).eq(m.get('amount'))), 1505])
 const announced = (o: Term, sound: Term, truth: Term) => when(
   not(and(bare(o), sound, o.get('identity').cases({ Fresh: () => yes }, no))), reject(1503),
@@ -155,23 +151,21 @@ const mayClose = (v: Term, vault: Term, c: Term) => or(
   theImport(x => and(known(x, v.get('away')), c.get('state').is(stateOf(x)),
     x.get('row').cases({ Account: a => and(a.get('resourceId').eq(v.get('claim')), signedBy(a.get('owner'))) }, no))))
 const near = (at: Term) => and(at.add(u64(CLOSING_SLACK_MS)).has(t => tx.now.le(t)), tx.now.add(u64(CLOSING_SLACK_MS)).has(t => at.le(t)))
-const later = (was: Term, x: Term) => was.get('state').match(yes, s => s.get('throughMs').lt(x.get('throughMs')))
 /** A later state from before closing began takes the place of the last one shown; one from after that opens the vault. */
-const afterShowing = (was: Term, x: Term) => when(and(later(was, x), was.get('sinceMs').le(x.get('throughMs'))), noneOf(ClosingTy),
-  someOf(recordOf(ClosingTy, { sinceMs: was.get('sinceMs'), state: someOf(stateOf(x)) })))
+const afterShowing = (was: Term, s: Term) => when(and(later(was.get('state'), s), was.get('sinceMs').le(s.get('throughMs'))), noneOf(ClosingTy),
+  someOf(recordOf(ClosingTy, { sinceMs: was.get('sinceMs'), state: someOf(s) })))
 const shown = (v: Term, was: Term, becomes: Term) =>
-  and(before(v, was), theImport(x => and(known(x, v.get('away')), later(was, x), becomes.eq(afterShowing(was, x)))))
+  and(before(v, was), theImport(x => and(known(x, v.get('away')), later(was.get('state'), stateOf(x)), becomes.eq(afterShowing(was, stateOf(x))))))
 /** A handover, open or closing: then no older a state than the one shown last, and while there is time. */
-const follows = (v: Term, w: Term) => theImport(x => and(handedOver(x, v.get('away'), w.get('away')), v.get('closing').match(w.get('closing').isNone(),
-  was => and(before(v, was), or(was.get('state').is(stateOf(x)), later(was, x)), w.get('closing').eq(afterShowing(was, x))))))
+const follows = (h: Term, v: Term, w: Term) => and(handedOver(h, v.get('away'), w.get('away')), v.get('closing').match(w.get('closing').isNone(),
+  was => and(before(v, was), notEarlier(was.get('state'), h.get('last')), w.get('closing').eq(afterShowing(was, h.get('last'))))))
 /** What an object becomes: the same under the same guard, but for what `test` allows. */
 const becomes = (i: Term, test: (own: Term, d: Term) => Term) => rules([tx.inputs.at(i).has(own => tx.outputs.any(o => and(
   o.get('identity').cases({ Successor: j => j.eq(i) }, no), o.get('ownership').eq(own.get('ownership')), o.get('datumBytes').decode(BridgeDatumTy).has(d => test(own, d))))), 1511])
-const moves = (i: Term, v: Term) => becomes(i, (own, d) => d.cases({ Vault: w => and(
-  ...(['asset', 'claim', 'limit', 'waitMs'] as const).map(k => w.get(k).eq(v.get(k))),
-  when(w.get('away').eq(v.get('away')),
-    v.get('closing').match(w.get('closing').has(c => and(near(c.get('sinceMs')), mayClose(v, own.get('objectId'), c))), was => shown(v, was, w.get('closing'))),
-    follows(v, w))) }, no))
+const sameTerms = (v: Term, w: Term) => and(...(['asset', 'claim', 'limit', 'waitMs'] as const).map(k => w.get(k).eq(v.get(k))))
+const moves = (i: Term, v: Term) => handed(i, v.get('away'), becomes(i, (own, d) => d.cases({ Vault: w => and(sameTerms(v, w), w.get('away').eq(v.get('away')),
+  v.get('closing').match(w.get('closing').has(c => and(near(c.get('sinceMs')), mayClose(v, own.get('objectId'), c))), was => shown(v, was, w.get('closing')))) }, no)),
+h => becomes(i, (_own, d) => d.cases({ Vault: w => and(sameTerms(v, w), follows(h, v, w)) }, no)))
 
 /** What a transition that takes money out of the vault must look like, whoever it pays: it does nothing else. */
 const pays = (v: Term, vault: Term, a: Term) => {
@@ -196,11 +190,11 @@ const pays = (v: Term, vault: Term, a: Term) => {
 /** Guards vaults, peers and messages; the same program on every ledger, whatever the terms. */
 export const { program: vault, ref: VAULT_REF } = predicate(BridgeDatumTy, UnitTy, d => tx.target.cases({
   Input: i => d.cases({ Vault: v => moves(i, v),
-    Peer: p => becomes(i, (_own, e) => e.cases({ Peer: q => theImport(x => handedOver(x, p, q)) }, no)),
+    Peer: p => handed(i, p, reject(1511), h => becomes(i, (_own, e) => e.cases({ Peer: q => handedOver(h, p, q) }, no))),
     Deposit: m => rules([tx.accounts.any(a => and(a.get('object').is(m.get('vault')), zero.lt(a.get('takenOut')))), 1501]) }, reject(1501)),
   // Nobody makes a peer: genesis holds it, or anyone could make one that still believes a committee that handed over
   OutputInit: i => tx.outputs.at(i).match(reject(1501), o => d.cases({ Deposit: m => announced(o, zero.lt(m.get('amount')), deposited(m)),
-    Exit: m => announced(o, zero.lt(m.get('amount')), burned(m)), Handover: m => announced(o, m.get('from').ne(m.get('to')), announcedBy),
+    Exit: m => announced(o, zero.lt(m.get('amount')), burned(m)),
     Peer: () => rules([and(bare(o), goesOn(o, 'Peer')), 1503]), Vault: v => opened(o, v) })),
   Withdrawal: i => tx.accounts.at(i).match(reject(1501), a => a.get('object').match(reject(1501), own => d.cases({ Vault: v => pays(v, own, a) }, reject(1501)))),
 }, reject(1501)))
@@ -231,17 +225,17 @@ function claimPolicy(home: BridgeTerms['home'], away: Side, claim: Uint8Array, p
 }
 
 const guarded = judgedBy(VAULT_REF)
-const wirePeer = (p: Peer) => ({ base: optional(p.base), domain: p.domainIdHash, era: p.era, log: p.logId, trust: optional(p.trust) })
+const wirePeer = (p: Peer) => ({ base: optional(p.base), domain: p.domainIdHash, era: p.era, log: p.logId, trust: p.trust })
 const peerDatum = (p: Peer) => wire(['Peer', wirePeer(p)])
 const vaultDatum = (v: VaultTerms) => wire(['Vault', { asset: v.resourceId, away: wirePeer(v.away), claim: v.claim,
   closing: optional(v.closing && { sinceMs: v.closing.sinceMs, state: optional(v.closing.state) }), limit: u256ToBytes(v.limit), waitMs: v.waitMs }])
-const messageDatum = ({ kind, ...m }: Message) => wire([{ deposit: 'Deposit', exit: 'Exit', handover: 'Handover' }[kind], 'amount' in m ? { ...m, amount: u256ToBytes(m.amount) } : m])
+const messageDatum = ({ kind, ...m }: Message) => wire([{ deposit: 'Deposit', exit: 'Exit' }[kind], { ...m, amount: u256ToBytes(m.amount) }])
 const message = (m: Message): NewOutput => ({ ownership: guarded, datum: messageDatum(m), redeemer: UNIT })
 
 const readDatum = (o: Guarding) => readJudged(o, VAULT_REF)
 const readState = (x: CborVal): ShownState => ({ root: id32(asRecord(x), 'root'), throughMs: int(asRecord(x), 'throughMs') })
 const peerOf = (f: Record<string, CborVal>): Peer => ({ logId: id32(f, 'log'), domainIdHash: id32(f, 'domain'), era: int(f, 'era'),
-  trust: optionOf(f.trust, x => fixedBytes(expectTag(x, 'bytes').value)), base: optionOf(f.base, readState) })
+  trust: id32(f, 'trust'), base: optionOf(f.base, readState) })
 /** What an object other than a vault knows of another ledger; null for any other object. */
 export function readPeer(o: Guarding): Peer | null {
   const d = readDatum(o)
@@ -260,21 +254,20 @@ export function readMessage(o: Guarding): Message | null {
   const d = readDatum(o)
   if (!d || d.name === 'Vault' || d.name === 'Peer') return null
   const f = d.fields
-  if (d.name === 'Handover') return { kind: 'handover', era: int(f, 'era'), from: id32(f, 'from'), to: id32(f, 'to') }
   const base = { vault: id32(f, 'vault'), to: id32(f, 'to'), amount: amountOf(f, 'amount') }
   return d.name === 'Deposit' ? { kind: 'deposit', ...base, from: id32(f, 'from') } : { kind: 'exit', ...base, claim: id32(f, 'claim') }
 }
 
 export const claimAsset = (away: AwaySide): ResourceDescriptor =>
   asset({ ...away, authorityCutMs: 0n }, away.issuer, { name: away.name, ...(away.decimals === undefined ? {} : { decimals: away.decimals }) })
-const peer = (side: Side, trust: Uint8Array | null, era = 0n): Peer => ({ logId: side.logId, domainIdHash: sha256(utf8(side.domainId)), trust, era, base: null })
+const peer = (side: Side, trust: Uint8Array, era = 0n): Peer => ({ logId: side.logId, domainIdHash: sha256(utf8(side.domainId)), trust, era, base: null })
 /**
  * Open a vault at home, for claims on a ledger that need not exist yet: only its log's id has to be
  * known. Output 0 is the vault; its id goes into the `Bridge` that ledger is then bound with. A
  * deposit is only as good as that ledger's genesis, so depositors check it has the bridge's policy and
  * its peer. `era` is how many handovers led to the committee `trust`, 0 when left out.
  */
-export function openVault(t: { resourceId: Uint8Array; away: AwaySide; trust: Uint8Array | null; era?: bigint; limit: bigint; waitMs: bigint }, by: Uint8Array, commandId = newCommandId()): IntentPlan {
+export function openVault(t: { resourceId: Uint8Array; away: AwaySide; trust: Uint8Array; era?: bigint; limit: bigint; waitMs: bigint }, by: Uint8Array, commandId = newCommandId()): IntentPlan {
   const terms: VaultTerms = { resourceId: t.resourceId, claim: claimAsset(t.away).resourceId, away: peer(t.away, t.trust, t.era),
     limit: t.limit, waitMs: t.waitMs, closing: null }
   return { signers: [by], commandId, outputs: [{ ownership: guarded, datum: vaultDatum(terms), redeemer: UNIT }] }
@@ -286,8 +279,8 @@ const termsOf = (o: Guarding): VaultTerms => {
 }
 const draw = (object: VersionedObject, terms: VaultTerms, amount: bigint) => ({ principalId: accountOf(object), resourceId: terms.resourceId, amount, redeemer: UNIT })
 const forAccount = (object: VersionedObject, terms: VaultTerms) => ({ withdraw: accountOf(object), resourceId: terms.resourceId })
-const next = (object: VersionedObject, terms: VaultTerms | Peer, more: Partial<IntentPlan>, signers: readonly Uint8Array[]): IntentPlan => ({ signers, ...more,
-  inputs: [{ object, redeemer: UNIT }], outputs: [{ ownership: object.ownership, datum: 'era' in terms ? peerDatum(terms) : vaultDatum(terms), successorOf: object, redeemer: UNIT }] })
+const next = (object: VersionedObject, terms: VaultTerms | Peer, more: Partial<IntentPlan>, signers: readonly Uint8Array[], fuel?: bigint): IntentPlan => ({ signers, ...more,
+  inputs: [{ object, redeemer: UNIT, ...(fuel && { fuel }) }], outputs: [{ ownership: object.ownership, datum: 'era' in terms ? peerDatum(terms) : vaultDatum(terms), successorOf: object, redeemer: UNIT }] })
 
 /** Pay what an exit message of the away ledger announces, out of the vault, to whom it names. `by` only carries it. */
 export function payExit(object: VersionedObject, x: LedgerImport, by: Uint8Array): IntentPlan {
@@ -302,21 +295,12 @@ export function startClosing(object: VersionedObject, shows: LedgerImport | { de
   return 'deposit' in shows ? next(object, closing(terms.away.base), { refs: [shows.deposit] }, [by])
     : next(object, closing(shownBy(shows)), { imports: [{ from: shows, to: object }] }, [by])
 }
-/**
- * On a ledger whose committee changes: say who follows it. `by` has `HANDOVER_ROLE` there, and `era`
- * is how many handovers there were before. Output 0 is the message to carry, by a state the committee
- * `from` signs, to every vault and peer that knows this ledger (`followHandover`).
- */
-export const announceHandover = (m: { era: bigint; from: Uint8Array; to: Uint8Array }, by: Uint8Array, commandId = newCommandId()): IntentPlan =>
-  ({ signers: [by], commandId, outputs: [message({ kind: 'handover', ...m })] })
-/** Have a vault, or a bridge's peer, believe the committee that `x` announces. `by` only carries it. While a vault is closing this shows it a state too. */
-export function followHandover(object: VersionedObject, x: LedgerImport, by: Uint8Array): IntentPlan {
-  const m = x.row.kind === 'object' ? readMessage(x.row.object) : null
-  if (m?.kind !== 'handover') throw new TypeError('bridge: not a handover')
-  const after = (p: Peer): Peer => ({ ...p, trust: m.to, era: p.era + 1n, base: shownBy(x) }), known = readPeer(object), more = { imports: [{ from: x, to: object }] }
-  if (known) return next(object, after(known), more, [by])
+/** Have a vault, or a bridge's peer, believe the committee that the one it believes hands over to (`signHandover`). `by` only carries it. While a vault is closing this shows it a state too. */
+export function followHandover(object: VersionedObject, statements: readonly SignedStatement[], by: Uint8Array): IntentPlan {
+  const { to, last } = readHandover(statements), after = (p: Peer): Peer => ({ ...p, trust: to, era: p.era + 1n, base: last }), known = readPeer(object)
+  if (known) return next(object, after(known), { statements }, [by], HANDOVER_FUEL)
   const terms = termsOf(object)
-  return next(object, { ...terms, away: after(terms.away), closing: terms.closing && closingAfter(terms.closing, shownBy(x)) }, more, [by])
+  return next(object, { ...terms, away: after(terms.away), closing: terms.closing && closingAfter(terms.closing, last) }, { statements }, [by], HANDOVER_FUEL)
 }
 const shownBy = ({ attestation: a }: LedgerImport): ShownState => ({ root: a.domainStateRoot, throughMs: a.executedThroughMs })
 const closingAfter = (was: NonNullable<VaultTerms['closing']>, state: ShownState): VaultTerms['closing'] =>

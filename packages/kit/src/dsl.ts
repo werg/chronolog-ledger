@@ -184,6 +184,8 @@ export const objectImportId = (sourceLogId: Term, sourceDomainIdHash: Term, obje
   return digestOf(recordOf(ImportIdTy, { [IMPORT]: recordOf(ImportNameTy, { sourceLogId, sourceDomainIdHash,
     row: variantOf(rowTy, 'Object', recordOf(nameTy, { objectId, version: u64(0n) })) }) }))
 }
+/** The sum of `of` over a vector. What would not fit in a u256 is left out: no sum of amounts that exist comes near. */
+export const total = (xs: Term, of: (x: Term) => Term) => xs.fold(u256(0n), (x, n) => n.add(of(x)).match(n, sum => sum))
 /** How much an object or output holds of a resource: 0 when none. */
 export const held = (object: Term, resource: Term) =>
   object.get('resources').fold(u256(0n), (r, n) => when(r.get('resourceId').eq(resource), r.get('amount'), n))

@@ -360,7 +360,7 @@ theorem holds_next (s : Sees t place ref ctx) {a : Term} {o : VersionedObject} {
 /-! ## The vault -/
 
 section vault
-variable {a own v w x : Term} {vv wv : Val} {V W : CheckedVault} {vault : Digest32} {postsRef vaultRef notesRef : Digest32}
+variable {a own v w x : Term} {vv wv : Val} {V W : CheckedVault} {vault : Digest32} {postsRef notesRef : Digest32}
 
 theorem holds_vaultSays (s : Sees t place ref ctx) {raw own : Term} {bs : ByteArray} {g : OwnershipGuard} {k : Nat} {tag : String} {σ τ : Ty} {test : Term → Term}
     (hr : Is ctx red Δ raw σ (.bytes bs)) (ho : Is ctx red Δ own ownershipTy (ownershipView g))
@@ -420,7 +420,7 @@ theorem holds_inTip (s : Sees t place ref ctx) (hv : Is ctx red Δ v checkedVaul
     (holds_eq_bytes i2 (is_get (i := 6) hx.push rfl (by shows)) root).symm, (holds_eq_uint i3 (is_get (i := 8) hx.push rfl (by shows)) through).symm⟩, h⟩
 
 theorem holds_moves (s : Sees t place ref ctx) (ho : Is ctx red Δ own .bytes32 (.bytes vault)) (hv : Is ctx red Δ v checkedVaultTy vv) (isV : V.Is vv)
-    (hw : Is ctx red Δ w checkedVaultTy wv) (isW : W.Is wv) (h : Holds ctx red Δ (moves postsRef vaultRef own v w)) : CheckedMoves t postsRef vault V W := by
+    (hw : Is ctx red Δ w checkedVaultTy wv) (isW : W.Is wv) (h : Holds ctx red Δ (moves postsRef own v w)) : CheckedMoves t postsRef vault V W := by
   obtain ⟨_, h⟩ := holds_and2 h
   obtain ⟨_, vtip, isVT⟩ := is_field (i := 6) hv rfl isV.2.2.2.2.2
   obtain ⟨_, wtip, isWT⟩ := is_field (i := 6) hw rfl isW.2.2.2.2.2
@@ -481,47 +481,57 @@ theorem holds_moves (s : Sees t place ref ctx) (ho : Is ctx red Δ own .bytes32 
     rw [e]
     exact .stands r P S _ since ⟨guarded, y, dec, from_⟩ (same_field CheckedTerms.agrees hq hv' rfl rfl isP.2.2.2.2 isV.2.2.2.2.1 terms) (holds_passed s at_ final late) mem ⟨guarded, y, dec, isP⟩ (holds_eq_bytes i8 (ho.inside [_, _, _, _]) about) (same_field Away.agrees hq hv' rfl rfl isP.1 isV.1 away) eS
       (same_field agrees_bytes is_bound hq.push rfl rfl isS.2.1 isP.2.1 post)
-  rcases holds_or2 h with h | h
-  · obtain ⟨S, u, _, _, h⟩ := holds_inTip s hv isV h
-    have hx := is_bound (ctx := ctx) (red := red) (Δ := Δ) (p := (importTy, importView t.sources u))
-    obtain ⟨o, _, h⟩ := holds_objectIn hx h
-    obtain ⟨_, h⟩ := holds_and2 h
-    obtain ⟨x, _, _, h⟩ := holds_decode (is_get (i := 0) (v := .bytes o.datum) is_bound rfl (by simp [rowObject, fields, CborVal.field?])) h
-    obtain ⟨m, _, h⟩ := holds_only is_bound (k := 2) (name := "Handover") rfl h
-    obtain ⟨_, _, h⟩ := holds_all h
-    have h := holds_all (ts := [_, _, _, _, _, _, _]) h
-    obtain ⟨h0, h1, h2, h3, _, h5, h6⟩ := h
-    have h0 := holds_all (ts := [_, _, _, _, _]) h0
-    obtain ⟨a0, _, a2, a3, _⟩ := h0
-    have hv' := hv.inside [(handoverTy, m), (bridgeDatumTy, x), (rowObjectTy, rowObject o), (importTy, importView t.sources u)]
-    have hw' := hw.inside [(handoverTy, m), (bridgeDatumTy, x), (rowObjectTy, rowObject o), (importTy, importView t.sources u)]
-    obtain ⟨_, hva, isVA⟩ := is_field (i := 0) hv' rfl isV.1
-    obtain ⟨_, hwa, isWA⟩ := is_field (i := 0) hw' rfl isW.1
-    have e : W = { V with away := W.away } := CheckedVault.ext rfl (same_field agrees_bytes hw' hv' rfl rfl isW.2.1 isV.2.1 h1)
-      (same_field (agrees_opt agrees_nat) hw' hv' rfl rfl isW.2.2.1 isV.2.2.1 h2) (same_field agrees_bytes hw' hv' rfl rfl isW.2.2.2.1 isV.2.2.2.1 h3)
-      (same_field CheckedTerms.agrees hw' hv' rfl rfl isW.2.2.2.2.1 isV.2.2.2.2.1 h5) (same_field (agrees_opt Tip.agrees) hw' hv' rfl rfl isW.2.2.2.2.2 isV.2.2.2.2.2 h6)
-    rw [e]
-    exact .follows _ ⟨same_field agrees_bytes hwa hva rfl rfl isWA.2.2.2.1 isVA.2.2.2.1 a3, same_field agrees_bytes hwa hva rfl rfl isWA.2.2.1 isVA.2.2.1 a2,
-      same_field agrees_bytes hwa hva rfl rfl isWA.1 isVA.1 a0⟩
-  · obtain ⟨new, _, h, _⟩ := holds_all h
-    have h := holds_all (ts := [_, _, _, _, _, _, _]) h
-    obtain ⟨h0, h1, h2, h3, _, h5, h6⟩ := h
-    obtain ⟨_, vc, isVC⟩ := is_field (i := 2) hv rfl isV.2.2.1
-    obtain ⟨_, wc, isWC⟩ := is_field (i := 2) hw rfl isW.2.2.1
-    cases holds_isNone vc new
-    obtain ⟨z, rfl, _⟩ := holds_has wc h2
-    obtain ⟨n, eN, _⟩ := opt_some isWC
-    obtain rfl : W = { V with closing := some n } := CheckedVault.ext (same_field Away.agrees hw hv rfl rfl isW.1 isV.1 h0) (same_field agrees_bytes hw hv rfl rfl isW.2.1 isV.2.1 h1)
-      eN (same_field agrees_bytes hw hv rfl rfl isW.2.2.2.1 isV.2.2.2.1 h3) (same_field CheckedTerms.agrees hw hv rfl rfl isW.2.2.2.2.1 isV.2.2.2.2.1 h5)
-      (same_field (agrees_opt Tip.agrees) hw hv rfl rfl isW.2.2.2.2.2 isV.2.2.2.2.2 h6)
-    exact .closes n (opt_none isVC)
+  obtain ⟨new, _, h, _⟩ := holds_all h
+  have h := holds_all (ts := [_, _, _, _, _, _, _]) h
+  obtain ⟨h0, h1, h2, h3, _, h5, h6⟩ := h
+  obtain ⟨_, vc, isVC⟩ := is_field (i := 2) hv rfl isV.2.2.1
+  obtain ⟨_, wc, isWC⟩ := is_field (i := 2) hw rfl isW.2.2.1
+  cases holds_isNone vc new
+  obtain ⟨z, rfl, _⟩ := holds_has wc h2
+  obtain ⟨n, eN, _⟩ := opt_some isWC
+  obtain rfl : W = { V with closing := some n } := CheckedVault.ext (same_field Away.agrees hw hv rfl rfl isW.1 isV.1 h0) (same_field agrees_bytes hw hv rfl rfl isW.2.1 isV.2.1 h1)
+    eN (same_field agrees_bytes hw hv rfl rfl isW.2.2.2.1 isV.2.2.2.1 h3) (same_field CheckedTerms.agrees hw hv rfl rfl isW.2.2.2.2.1 isV.2.2.2.2.1 h5)
+    (same_field (agrees_opt Tip.agrees) hw hv rfl rfl isW.2.2.2.2.2 isV.2.2.2.2.2 h6)
+  exact .closes n (opt_none isVC)
 
-/-- What a consumed vault becomes: `Becomes` with a move. -/
-theorem accepts_vaultMoves (s : Sees t place ref ctx) {i own v : Term} {n : Nat} {o : VersionedObject} (hi : Is ctx red Δ i .u64 (.uint n)) (hown : t.loaded.inputs[n]? = some o)
-    (ho : Is ctx red Δ own objectTy (objectView o)) (hv : Is ctx red Δ v checkedVaultTy vv) (isV : V.Is vv)
-    (h : Holds ctx red Δ (any outputs fun x => all [succeeds x i, eq (get x 6) (get own 4),
-        has (decode checkedDatumTy (get x 1)) fun e => cases e (only 3 2 fun w => moves postsRef vaultRef (get own 3) v w)])) :
-    Becomes t n fun own x => ∃ y W, x = variantVal "Vault" y ∧ CheckedVault.Is W y ∧ CheckedMoves t postsRef own.ref.objectId V W := by
+/-- What a vault becomes by a handover. -/
+theorem holds_checkedFollows {h : Term} {H : Handover} {hv' : Val} (hh : Is ctx red Δ h handoverTy hv') (isH : H.Is hv') (says : HandsOver t.statements vault V.away.trust V.away.era H)
+    (hv : Is ctx red Δ v checkedVaultTy vv) (isV : V.Is vv) (hw : Is ctx red Δ w checkedVaultTy wv) (isW : W.Is wv) (g : Holds ctx red Δ (CheckedProgram.follows h v w)) :
+    CheckedMoves t postsRef vault V W := by
+  obtain ⟨_, g⟩ := holds_and2 g
+  have g := holds_all (ts := [_, _, _, _, _, _, _]) g
+  obtain ⟨g0, g1, g2, g3, _, g5, g6⟩ := g
+  obtain ⟨a0, a1, a2, a3, a4⟩ := holds_all (ts := [_, _, _, _, _]) g0
+  obtain ⟨_, hva, isVA⟩ := is_field (i := 0) hv rfl isV.1
+  obtain ⟨_, hwa, isWA⟩ := is_field (i := 0) hw rfl isW.1
+  obtain ⟨_, now, e⟩ := is_field (i := 1) hh rfl isH.2.1
+  cases e
+  obtain ⟨_, to, e⟩ := is_field (i := 4) hh rfl isH.2.2.2.2
+  cases e
+  obtain ⟨_, era, e⟩ := is_field (i := 1) hwa rfl isWA.2.1
+  cases e
+  obtain ⟨_, trust, e⟩ := is_field (i := 4) hwa rfl isWA.2.2.2.2
+  cases e
+  have grown : W.away.era = V.away.era + 1 := by
+    obtain ⟨z, e, same⟩ := holds_is (is_add now is_u64) era a1
+    split at e
+    · cases e
+      have := agrees_nat same rfl rfl
+      rw [← this, says.now]
+      rfl
+    · cases e
+  have away : W.away = { V.away with trust := H.to, era := V.away.era + 1 } := Away.ext (same_field agrees_bytes hwa hva rfl rfl isWA.1 isVA.1 a0) grown
+    (same_field agrees_bytes hwa hva rfl rfl isWA.2.2.1 isVA.2.2.1 a2) (same_field agrees_bytes hwa hva rfl rfl isWA.2.2.2.1 isVA.2.2.2.1 a3) (holds_eq_bytes trust to a4)
+  have e : W = { V with away := { V.away with trust := H.to, era := V.away.era + 1 } } := CheckedVault.ext away (same_field agrees_bytes hw hv rfl rfl isW.2.1 isV.2.1 g1)
+    (same_field (agrees_opt agrees_nat) hw hv rfl rfl isW.2.2.1 isV.2.2.1 g2) (same_field agrees_bytes hw hv rfl rfl isW.2.2.2.1 isV.2.2.2.1 g3)
+    (same_field CheckedTerms.agrees hw hv rfl rfl isW.2.2.2.2.1 isV.2.2.2.2.1 g5) (same_field (agrees_opt Tip.agrees) hw hv rfl rfl isW.2.2.2.2.2 isV.2.2.2.2.2 g6)
+  rw [e]
+  exact .follows H says
+
+theorem accepts_checkedBecomes (s : Sees t place ref ctx) {i own : Term} {test : Term → Term} {n : Nat} {o : VersionedObject} (hi : Is ctx red Δ i .u64 (.uint n)) (hown : t.loaded.inputs[n]? = some o)
+    (ho : Is ctx red Δ own objectTy (objectView o)) (h : CRL.Accepts ctx red Δ (becomes i own test)) :
+    Becomes t n fun own x => own = o ∧ ∃ y W, x = variantVal "Vault" y ∧ CheckedVault.Is W y ∧ ∃ (Δ' : Scope) (w : Term), Is ctx red (Δ' ++ Δ) w checkedVaultTy y ∧ Holds ctx red (Δ' ++ Δ) (test w) := by
+  have h : Holds ctx red Δ (any outputs fun x => all [succeeds x i, eq (get x 6) (get own 4), has (decode checkedDatumTy (get x 1)) fun e => cases e (only 3 2 test)]) := accepts_rules h
   obtain ⟨x, mem, p, h⟩ := sees_outputs s h
   have hx := is_bound (ctx := ctx) (red := red) (Δ := p :: Δ) (p := (outputTy, outputView x.1 x.2))
   obtain ⟨next, same, h⟩ := holds_all h
@@ -532,7 +542,25 @@ theorem accepts_vaultMoves (s : Sees t place ref ctx) {i own v : Term} {n : Nat}
   · obtain ⟨y, dec, ok, h⟩ := holds_decode (is_get (i := 1) hx rfl (v := .bytes x.1.datum) (by shows)) h
     obtain ⟨y, rfl, h⟩ := holds_only is_bound (k := 2) (name := "Vault") rfl h
     obtain ⟨W, isW⟩ := CheckedVault.read (d := 28) (conforms_case (d := 32) ok rfl)
-    exact ⟨_, dec, y, W, rfl, isW, holds_moves s ((is_get (i := 3) ho rfl (by shows)).inside [_, _, _, _]) (hv.inside [_, _, _, _]) isV is_bound isW h⟩
+    exact ⟨_, dec, rfl, y, W, rfl, isW, [_, _, _, _], _, is_bound, h⟩
+
+/-- What a consumed vault becomes: `Becomes` with a move. -/
+theorem accepts_vaultMoves (s : Sees t place ref ctx) {i own v : Term} {n : Nat} {o : VersionedObject} (hi : Is ctx red Δ i .u64 (.uint n)) (hown : t.loaded.inputs[n]? = some o)
+    (ho : Is ctx red Δ own objectTy (objectView o)) (hv : Is ctx red Δ v checkedVaultTy vv) (isV : V.Is vv)
+    (h : CRL.Accepts ctx red Δ (handover (get own 3) (get (get v 0) 4) (get (get v 0) 1) (CheckedProgram.becomes i own fun w => moves postsRef (get own 3) v w) fun h => becomes i own (CheckedProgram.follows h v))) :
+    Becomes t n fun own x => ∃ y W, x = variantVal "Vault" y ∧ CheckedVault.Is W y ∧ CheckedMoves t postsRef own.ref.objectId V W := by
+  obtain ⟨_, hva, isVA⟩ := is_field (i := 0) hv rfl isV.1
+  obtain ⟨_, trust, e⟩ := is_field (i := 4) hva rfl isVA.2.2.2.2
+  cases e
+  obtain ⟨_, era, e⟩ := is_field (i := 1) hva rfl isVA.2.1
+  cases e
+  have me : Is ctx red Δ (get own 3) .bytes32 (.bytes o.ref.objectId) := is_get (i := 3) ho rfl (by shows)
+  rcases accepts_handover s me trust era h with h | ⟨H, z, isH, says, h⟩
+  · obtain ⟨own', o', q, hown', mem, next, same, x, dec, rfl, y, W, e, isW, Δ', w, hw, h⟩ := accepts_checkedBecomes s hi hown ho h
+    exact ⟨own', o', q, hown', mem, next, same, x, dec, y, W, e, isW, holds_moves s (me.inside Δ') (hv.inside Δ') isV hw isW h⟩
+  · obtain ⟨own', o', q, hown', mem, next, same, x, dec, rfl, y, W, e, isW, Δ', w, hw, h⟩ := accepts_checkedBecomes s hi.push hown ho.push h
+    exact ⟨own', o', q, hown', mem, next, same, x, dec, y, W, e, isW,
+      holds_checkedFollows ((is_bound (ctx := ctx) (red := red) (Δ := Δ) (p := (handoverTy, z))).inside Δ') isH says (hv.push.inside Δ') isV hw isW h⟩
 
 /-! ## Payouts -/
 
@@ -748,14 +776,14 @@ theorem posts_output {notesRef : Digest32} (ok : conforms postsDatumTy ctx.targe
       exact .inr ⟨j, own, next, hown, guarded, z, dec, trivial⟩
 
 section vault
-variable {notesRef postsRef vaultRef : Digest32} (ok : conforms checkedDatumTy ctx.targetDatumVal = true)
-  (h : Res ctx unitTy [unitTy, checkedDatumTy] [ctx.redeemerVal, ctx.targetDatumVal] (checkedVault notesRef postsRef vaultRef 2) τ (.done .accept))
+variable {notesRef postsRef : Digest32} (ok : conforms checkedDatumTy ctx.targetDatumVal = true)
+  (h : Res ctx unitTy [unitTy, checkedDatumTy] [ctx.redeemerVal, ctx.targetDatumVal] (checkedVault notesRef postsRef 2) τ (.done .accept))
 include ok h
 
 /-- **Consuming** a vault: it goes on, changed as `CheckedMoves` allows. -/
 theorem checked_input {i : Nat} (s : Sees t (.input i) ref ctx) {y : Val} (e : ctx.targetDatumVal = variantVal "Vault" y) :
     ∃ V, CheckedVault.Is V y ∧ Becomes t i fun own x => ∃ y W, x = variantVal "Vault" y ∧ CheckedVault.Is W y ∧ CheckedMoves t postsRef own.ref.objectId V W := by
-  have h : CRL.Accepts ctx unitTy [(unitTy, ctx.redeemerVal), (checkedDatumTy, ctx.targetDatumVal)] (checkedVault notesRef postsRef vaultRef) := ⟨_, h⟩
+  have h : CRL.Accepts ctx unitTy [(unitTy, ctx.redeemerVal), (checkedDatumTy, ctx.targetDatumVal)] (checkedVault notesRef postsRef) := ⟨_, h⟩
   have hd : Is ctx unitTy [(unitTy, ctx.redeemerVal), (checkedDatumTy, ctx.targetDatumVal)] (bound 0) checkedDatumTy ctx.targetDatumVal :=
     (is_bound (Δ := []) (p := (checkedDatumTy, ctx.targetDatumVal))).push
   have it := is_target (ctx := ctx) (red := unitTy) (Δ := [(unitTy, ctx.redeemerVal), (checkedDatumTy, ctx.targetDatumVal)])
@@ -775,12 +803,12 @@ theorem checked_input {i : Nat} (s : Sees t (.input i) ref ctx) {y : Val} (e : c
     rw [e] at ok
     have run := gives_case doneNe hd (k := 2) rfl (by decide) h rfl
     obtain ⟨V, isV⟩ := CheckedVault.read (d := 28) (conforms_case (d := 32) ok rfl)
-    exact ⟨V, isV, accepts_vaultMoves s hi.push2 ho is_bound' is_bound isV (accepts_rules run)⟩
+    exact ⟨V, isV, accepts_vaultMoves s hi.push2 ho is_bound' is_bound isV run⟩
 
 /-- **Making** a vault. -/
 theorem checked_output {i : Nat} (s : Sees t (.output i) ref ctx) {y : Val} (e : ctx.targetDatumVal = variantVal "Vault" y) :
     ∃ o q V, (t.loaded.outputs.zip t.body.proposedOutputs)[i]? = some (o, q) ∧ CheckedVault.Is V y ∧ CheckedOpened t ref q V := by
-  have h : CRL.Accepts ctx unitTy [(unitTy, ctx.redeemerVal), (checkedDatumTy, ctx.targetDatumVal)] (checkedVault notesRef postsRef vaultRef) := ⟨_, h⟩
+  have h : CRL.Accepts ctx unitTy [(unitTy, ctx.redeemerVal), (checkedDatumTy, ctx.targetDatumVal)] (checkedVault notesRef postsRef) := ⟨_, h⟩
   have hd : Is ctx unitTy [(unitTy, ctx.redeemerVal), (checkedDatumTy, ctx.targetDatumVal)] (bound 0) checkedDatumTy ctx.targetDatumVal :=
     (is_bound (Δ := []) (p := (checkedDatumTy, ctx.targetDatumVal))).push
   have it := is_target (ctx := ctx) (red := unitTy) (Δ := [(unitTy, ctx.redeemerVal), (checkedDatumTy, ctx.targetDatumVal)])
@@ -808,7 +836,7 @@ theorem checked_withdrawal {i : Nat} (s : Sees t (.withdrawal i) ref ctx) (pairs
     (small : ∀ k, withdrawnFrom t.body.withdrawals k < 2 ^ 256) :
     ∃ k o V y S u, (touchedAccounts t.body)[i]? = some k ∧ owningObject t.loaded k.1 = some o ∧ ctx.targetDatumVal = variantVal "Vault" y ∧ CheckedVault.Is V y ∧
       V.tip = some S ∧ OfTip t (.withdrawal i) V S u ∧ CheckedBacked t notesRef ref o.ref.objectId V (withdrawnFrom t.body.withdrawals k) u := by
-  have h : CRL.Accepts ctx unitTy [(unitTy, ctx.redeemerVal), (checkedDatumTy, ctx.targetDatumVal)] (checkedVault notesRef postsRef vaultRef) := ⟨_, h⟩
+  have h : CRL.Accepts ctx unitTy [(unitTy, ctx.redeemerVal), (checkedDatumTy, ctx.targetDatumVal)] (checkedVault notesRef postsRef) := ⟨_, h⟩
   have hd : Is ctx unitTy [(unitTy, ctx.redeemerVal), (checkedDatumTy, ctx.targetDatumVal)] (bound 0) checkedDatumTy ctx.targetDatumVal :=
     (is_bound (Δ := []) (p := (checkedDatumTy, ctx.targetDatumVal))).push
   have it := is_target (ctx := ctx) (red := unitTy) (Δ := [(unitTy, ctx.redeemerVal), (checkedDatumTy, ctx.targetDatumVal)])

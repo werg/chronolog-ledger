@@ -33,6 +33,7 @@ import ChronologLedger.EscrowProofs
 import ChronologLedger.Vault
 import ChronologLedger.CrlTerms
 import ChronologLedger.VaultData
+import ChronologLedger.HandoverRules
 import ChronologLedger.VaultRules
 import ChronologLedger.VaultPays
 import ChronologLedger.VaultProofs

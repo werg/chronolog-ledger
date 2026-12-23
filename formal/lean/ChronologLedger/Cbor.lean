@@ -73,6 +73,65 @@ def encodeAt : Nat → CborVal → Result ByteArray
 /-- Root is at depth zero. -/
 def encodeLedgerCbor (v : CborVal) : Result ByteArray := encodeAt 33 v
 
+/-! ### In whatever order the fields of a row are given -/
+
+private theorem sort_two {β : Type} (le : β → β → Bool) (x y : β) : [x, y].mergeSort le = if le x y then [x, y] else [y, x] := by
+  simp
+
+private theorem encode_swap (d : Nat) (k l : String) (a b : CborVal) :
+    encodeAt (d+2) (.map [(.text k, a), (.text l, b)]) = encodeAt (d+2) (.map [(.text l, b), (.text k, a)]) := by
+  have key : ∀ s, encodeAt (d+1) (.text s) = .error "codec:byte_limit" ∨ ∃ e, encodeAt (d+1) (.text s) = .ok e := fun s => by
+    simp only [encodeAt, appendBounded]
+    split
+    · exact .inl rfl
+    · exact .inr ⟨_, rfl⟩
+  rw [encodeAt, encodeAt]
+  simp only [List.mapM_cons, List.mapM_nil]
+  rcases key k with hk | ⟨ek, hk⟩ <;> rcases key l with hl | ⟨el, hl⟩ <;> simp only [hk, hl, bind, Except.bind, pure, Except.pure]
+  simp only [sort_two]
+  have asymm : bytesLT ek el = true → bytesLT el ek = false := fun h => by
+    simp only [bytesLT, decide_eq_true_eq, decide_eq_false_iff_not] at h ⊢
+    have : Std.Asymm (· < · : UInt8 → UInt8 → Prop) := ⟨fun _ _ => UInt8.lt_asymm⟩
+    exact List.lt_asymm h
+  cases h : bytesLT ek el with
+  | true => simp only [asymm h, List.length_cons, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+  | false => cases h' : bytesLT el ek with
+    | true => simp only [List.length_cons, Bool.not_true, Bool.not_false, Bool.false_eq_true, ↓reduceIte]
+    | false => simp [strictlySorted, h, h', throw, throwThe, MonadExceptOf.throw]
+
+private theorem encode_array (d : Nat) {α : Type} (f g : α → CborVal) : ∀ (zs : List α), (∀ z ∈ zs, encodeAt d (f z) = encodeAt d (g z)) →
+    encodeAt (d+1) (.array (zs.map f)) = encodeAt (d+1) (.array (zs.map g)) := by
+  intro zs same
+  simp only [encodeAt, List.length_map]
+  generalize headBytes 4 zs.length = out
+  congr 1
+  induction zs generalizing out with
+  | nil => rfl
+  | cons z zs ih =>
+    simp only [List.map_cons, List.forIn_cons, same z List.mem_cons_self]
+    cases encodeAt d (g z) with
+    | error e => rfl
+    | ok v =>
+      simp only [bind, Except.bind]
+      cases appendBounded out v with
+      | error e => rfl
+      | ok o => exact ih (fun y hy => same y (List.mem_cons_of_mem _ hy)) o
+
+/-- Rows of two fields encode alike in whatever order the fields are given. -/
+theorem encode_rows (tag k l : String) {α : Type} (f g : α → CborVal) (zs : List α)
+    (same : ∀ z ∈ zs, f z = g z ∨ ∃ a b, f z = .map [(.text k, a), (.text l, b)] ∧ g z = .map [(.text l, b), (.text k, a)]) :
+    encodeLedgerCbor (fields [(tag, .array (zs.map f))]) = encodeLedgerCbor (fields [(tag, .array (zs.map g))]) := by
+  have rows : encodeAt 32 (.array (zs.map f)) = encodeAt 32 (.array (zs.map g)) := encode_array 31 f g zs fun z hz => by
+    rcases same z hz with e | ⟨a, b, e, e'⟩
+    · rw [e]
+    · rw [e, e', encode_swap 29]
+  simp only [encodeLedgerCbor, fields, List.map_cons, List.map_nil]
+  rw [encodeAt, encodeAt]
+  simp only [List.mapM_cons, List.mapM_nil]
+  cases encodeAt 32 (.text tag) with
+  | error e => rfl
+  | ok t => simp only [bind, Except.bind, pure, Except.pure, List.mergeSort_singleton, List.forIn_cons, List.forIn_nil, rows, List.length_singleton, List.map_cons, List.map_nil]
+
 private def readArg (bs : ByteArray) (i ai : Nat) : Result (Nat × Nat) := do
   if ai < 24 then return (ai, i)
   if ai > 27 then throw "codec:invalid_cbor"

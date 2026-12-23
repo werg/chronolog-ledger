@@ -3,7 +3,7 @@ import {
 } from '@chronolog-ledger/core'
 import { ledgerStateRoot, stepLeaf, type History } from '@chronolog-ledger/ledger-program'
 import {
-  accountOf, ask, asset, begin, CheckedBridge, checkedVault, defineAsset, notes, openCheckedVault, post, postable, posts, readCheckedVault, readPost, stand, vault, type Asks, type CheckedTerms, type IntentPlan, type Signer,
+  accountOf, ask, asset, begin, CheckedBridge, checkedVault, defineAsset, notes, openCheckedVault, post, postable, posts, readCheckedVault, readPost, signHandover, stand, vault, type Asks, type CheckedTerms, type IntentPlan, type Signer,
 } from './index.js'
 import { TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
@@ -12,20 +12,23 @@ import { TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 export const HOUR = 3_600_000n, DAY = 24n * HOUR
 export const [alice, bob, carol, mallory, poster, keeper] = ['alice', 'bob', 'carol', 'mallory', 'poster', 'keeper'].map(testSigner) as [Signer, Signer, Signer, Signer, Signer, Signer]
 export const people = [alice, bob, carol, mallory, poster, keeper], members = [1, 2, 3, 4].map(n => testSigner('member ' + n)), committee = committeeOf(members), trust = committeeConfigHash(committee)
+/** Whom the committee hands over to, where it does. */
+export const heirs = [5, 6, 7, 8].map(n => testSigner('member ' + n))
+const everyone = [...people, ...members, ...heirs]
 export const TERMS: Omit<CheckedTerms, 'asset'> = { askMs: 3n * DAY, answerMs: DAY, finalMs: 5n * DAY, closeMs: 10n * DAY, includeMs: DAY, bond: 50n, fee: 2n, gate: null }
 export const usd = asset(TEST_LEDGER, carol.principalId, { name: 'usd' })
 export const L2 = { logId: sha256(utf8('other-log')), domainId: 'market', issuer: carol.principalId, name: 'usd from home' }
 
 /** A home with a checked vault and an away ledger that has just begun; alice, mallory and the poster have 1,000 each. */
 export function world(terms: Partial<typeof TERMS> = {}) {
-  const home = new TestLedger(people, { programs: [checkedVault, posts, notes] })
+  const home = new TestLedger(everyone, { programs: [checkedVault, posts, notes] })
   home.now = 100n * DAY
   home.apply(defineAsset(usd, [alice, mallory, poster].map(p => ({ to: p.principalId, entry: { resourceId: usd.resourceId, amount: 1000n }, toAccount: true }))))
   // The rules name the ledger and not its genesis, which has to know the vault
   const rulesOnly = new TestLedger(people, {}, { ...L2, authorityCutMs: 1n }).checkable(home)
   const [opened] = home.apply(openCheckedVault({ resourceId: usd.resourceId, away: L2, trust, rules: rulesOnly, limit: 900n, terms: { ...TERMS, ...terms } }, carol.principalId)) as [VersionedObject]
   const bridge = new CheckedBridge({ home: { ...TEST_LEDGER, resourceId: usd.resourceId, vault: opened.objectId }, away: L2, trust })
-  const away = new TestLedger(people, { programs: [vault, checkedVault, bridge.policy.program], resources: [bridge.claim], objects: [bridge.peer] }, { logId: L2.logId, domainId: L2.domainId, authorityCutMs: 1n })
+  const away = new TestLedger(everyone, { programs: [vault, checkedVault, bridge.policy.program], resources: [bridge.claim], objects: [bridge.peer] }, { logId: L2.logId, domainId: L2.domainId, authorityCutMs: 1n })
   away.now = home.now
   const rules = away.checkable(home)
   let object = home.apply(begin(opened, ledgerStateRoot(away.state), home.now))[0]!, posted = 0
@@ -52,6 +55,9 @@ export function world(terms: Partial<typeof TERMS> = {}) {
     },
     stand(p: VersionedObject) { object = home.apply(stand(object, p, bob.principalId))[0]!; posted = history().states.findIndex(s => equalBytes(ledgerStateRoot(s), readPost(p)!.claim.to)) },
     ask: (p: VersionedObject, asks: Asks, by = alice, requested?: ObjectRef) => home.apply(ask(p, asks, by.principalId, home.now, requested))[0]!,
+    /** The committee `from` hands this vault over to `to`. */
+    hands: (era: bigint, signers: readonly Signer[], from = committee, to = committeeOf(heirs), contract = object.objectId) =>
+      signHandover(home.ref, { contract, era, from, last: { root: ledgerStateRoot(away.state), throughMs: away.now }, to }, signers),
     /** Something away as the last state that stood shows it, or as `more` says. */
     show: (what: Parameters<TestLedger['export']>[0], more = { domainStateRoot: readCheckedVault(object)!.tip!.root, executedThroughMs: readCheckedVault(object)!.tip!.throughMs }) => showAt(w, what, more),
     has: (who: Signer) => home.balance(who, usd),

@@ -101,6 +101,40 @@ theorem inv_add {a b : Expr} (h : Ev ctx red Γ ρ (.addChecked a b) τ v) :
   obtain ⟨y, z, hy, hz, e⟩ := strict2 hv okNe
   exact ⟨p.ty, q.ty, y, z, ⟨n, m, p, hp, rfl, hy⟩, ⟨n, m, q, hq, rfl, hz⟩, ht.symm, e⟩
 
+theorem inv_wide {a : Expr} (h : Ev ctx red Γ ρ (.widenU64ToU256 a) τ v) : ∃ σ k, Ev ctx red Γ ρ a σ (.uint k) ∧ τ = .u256 ∧ v = .bytes (bigEndian 32 k) := by
+  obtain ⟨n, m, x, hc, ht, hv⟩ := layer h okNe
+  simp only [inferNode, Option.bind_eq_bind, Option.bind_eq_some_iff, guard_some, pure, Option.some.injEq] at hc
+  obtain ⟨p, hp, _, _, rfl⟩ := hc
+  obtain ⟨y, hy, e⟩ := strict1 hv okNe
+  cases y with
+  | uint k => exact ⟨_, k, ⟨n, m, p, hp, rfl, hy⟩, ht.symm, (EvalResult.ok.inj e).symm⟩
+  | _ => cases e
+
+theorem inv_mul {a b : Expr} (h : Ev ctx red Γ ρ (.mulChecked a b) τ v) :
+    ∃ σ σ' x y, Ev ctx red Γ ρ a σ x ∧ Ev ctx red Γ ρ b σ' y ∧ τ = .option σ ∧ arith (.mulChecked a b) x y = .ok v := by
+  obtain ⟨n, m, x, hc, ht, hv⟩ := layer h okNe
+  simp only [inferNode, Option.bind_eq_bind, Option.bind_eq_some_iff, guard_some, pure, Option.some.injEq] at hc
+  obtain ⟨p, hp, q, hq, _, _, rfl⟩ := hc
+  obtain ⟨y, z, hy, hz, e⟩ := strict2 hv okNe
+  exact ⟨p.ty, q.ty, y, z, ⟨n, m, p, hp, rfl, hy⟩, ⟨n, m, q, hq, rfl, hz⟩, ht.symm, e⟩
+
+/-- What is none in one case is an option of that type in the other. -/
+theorem inv_match_none {s b : Expr} {t : Ty} {r : EvalResult} (ne : r ≠ .typeErr) (h : Res ctx red Γ ρ (.matchOption s (.noneOf t) b) τ r) : τ = .option t := by
+  obtain ⟨n, m, x, hc, ht, _⟩ := layer h ne
+  simp only [inferNode, Option.bind_eq_bind, Option.bind_eq_some_iff] at hc
+  obtain ⟨p, _, hc⟩ := hc
+  split at hc
+  · simp only [Option.bind_eq_some_iff, guard_some, pure, Option.some.injEq] at hc
+    obtain ⟨y, hy, _, _, _, _, rfl⟩ := hc
+    cases n with
+    | zero => simp [checkAt] at hy
+    | succ n =>
+      simp only [checkAt, inferNode, Option.bind_eq_bind, Option.bind_eq_some_iff, guard_some, Option.some.injEq] at hy
+      first
+        | (subst hy; exact ht.symm)
+        | (obtain ⟨_, _, rfl⟩ := hy; exact ht.symm)
+  · simp at hc
+
 theorem inv_someOf {e : Expr} (h : Ev ctx red Γ ρ (.someOf e) τ v) : ∃ σ x, Ev ctx red Γ ρ e σ x ∧ τ = .option σ ∧ v = someVal x := by
   obtain ⟨n, m, x, hc, ht, hv⟩ := layer h okNe
   simp only [inferNode, Option.bind_eq_bind, Option.bind_eq_some_iff, guard_some, pure, Option.some.injEq] at hc
@@ -731,6 +765,26 @@ theorem gives_digestOf (is : Is ctx red Δ t τ x) (h : Gives ctx red Δ (digest
   cases (is [] _ _ h).2
   exact ⟨bs, enc, rfl⟩
 
+theorem is_wide {k : Nat} (ha : Is ctx red Δ a .u64 (.uint k)) : Is ctx red Δ (wide a) .u256 (.bytes (bigEndian 32 k)) := fun Δ' _ _ g => by
+  obtain ⟨_, _, gx, rfl, rfl⟩ := inv_wide g
+  cases (ha Δ' _ _ gx).2
+  exact ⟨rfl, rfl⟩
+
+theorem gives_mul {k : Nat} (small : k < 2 ^ 256) (h : Gives ctx red Δ (mul a (u256 k)) (.ok (someVal w))) :
+    ∃ x, Gives ctx red Δ a (.ok x) ∧ ∀ b, x = .bytes b → asNat w = some (fromBigEndian b * k) := by
+  obtain ⟨_, h⟩ := h
+  obtain ⟨_, _, x, y, gx, gy, _, e⟩ := inv_mul h
+  refine ⟨x, ⟨_, gx⟩, ?_⟩
+  rintro b rfl
+  cases (is_u256 [] _ _ gy).2
+  rw [arith, asNat_u256, Nat.mod_eq_of_lt small] at e
+  simp only [asNat, ↓reduceIte, EvalResult.ok.injEq] at e
+  split at e
+  · rename_i fits
+    have e : w = .bytes (bigEndian 32 (fromBigEndian b * k)) := by simpa [someVal] using e.symm
+    rw [e, asNat_u256, Nat.mod_eq_of_lt fits]
+  · cases e
+
 /-- A total is at most the sum of what each element is at most: a sum that would overflow leaves an element out. -/
 theorem total_le {α : Type} {n : Nat} {xs : List α} {view : α → Val} {of : Term → Term} (f : α → Nat)
     (is : Is ctx red Δ t (.vec τ n) (.array (xs.map view)))
@@ -768,6 +822,41 @@ theorem total_le {α : Type} {n : Nat} {xs : List α} {view : α → Val} {of : 
   obtain ⟨b, e, le⟩ := sums _ start
   rw [fromBigEndian_bigEndian] at le
   exact ⟨b, e, by simpa using le⟩
+
+/-- A total that fits is the sum. -/
+theorem total_eq {α : Type} {n : Nat} {xs : List α} {view : α → Val} {of : Term → Term} (f : α → Nat)
+    (is : Is ctx red Δ t (.vec τ n) (.array (xs.map view)))
+    (each_ : ∀ x ∈ xs, ∀ p y, Gives ctx red ((τ, view x) :: p :: Δ) (of (bound (Δ.length + 1))) (.ok y) → asNat y = some (f x))
+    (fits : (xs.map f).sum < 2 ^ 256) (h : Gives ctx red Δ (VaultProgram.total t of) (.ok w)) : ∃ b, w = .bytes b ∧ fromBigEndian b = (xs.map f).sum := by
+  obtain ⟨σ, acc, hi, folds⟩ := gives_fold is h
+  have start := (is_u256 [] _ _ hi).2
+  have sums : ∀ b, acc = .bytes b → fromBigEndian b + (xs.map f).sum < 2 ^ 256 → ∃ b', w = .bytes b' ∧ fromBigEndian b' = fromBigEndian b + (xs.map f).sum := by
+    clear is hi start h fits
+    generalize hvs : xs.map view = vs at folds
+    induction folds generalizing xs with
+    | nil acc => cases List.map_eq_nil_iff.mp hvs; rintro b rfl _; exact ⟨b, rfl, by simp⟩
+    | @cons v vs acc next out step _ ih =>
+      obtain ⟨x, xs, rfl, rfl, rfl⟩ := List.map_eq_cons_iff.mp hvs
+      rintro b rfl fits
+      have ih := ih (xs := xs) (fun y hy => each_ y (List.mem_cons_of_mem _ hy)) rfl
+      simp only [List.map_cons, List.sum_cons] at fits ⊢
+      have sum : ∀ {τ' : Ty} {u : Val}, At ctx red ((τ, view x) :: (σ, .bytes b) :: Δ) (add (bound Δ.length) (of (bound (Δ.length + 1)))) τ' (.ok u) →
+          u = someVal (.bytes (bigEndian 32 (fromBigEndian b + f x))) := fun g => by
+        obtain ⟨_, _, u, v, gu, gv, _, e⟩ := inv_add g
+        cases (is_bound' [] _ _ gu).2
+        rw [arith, each_ x List.mem_cons_self _ _ ⟨_, gv⟩] at e
+        simp only [asNat, ↓reduceIte, EvalResult.ok.injEq] at e
+        rw [ite_eq_left (by omega)] at e
+        exact e.symm
+      obtain ⟨_, ⟨g, _⟩ | ⟨y, g, g'⟩⟩ := gives_matchOpt okNe step
+      · exact absurd (sum g) (by simp [someVal])
+      · cases is_bound.gives g'
+        have e : y = .bytes (bigEndian 32 (fromBigEndian b + f x)) := by simpa [someVal] using sum g
+        obtain ⟨b', out, eq⟩ := ih _ e (by rw [fromBigEndian_bigEndian, Nat.mod_eq_of_lt (by omega)]; omega)
+        rw [fromBigEndian_bigEndian, Nat.mod_eq_of_lt (by omega)] at eq
+        exact ⟨b', out, by omega⟩
+  obtain ⟨b, hb, eq⟩ := sums _ start (by simpa [fromBigEndian_bigEndian] using fits)
+  exact ⟨b, hb, by simpa [fromBigEndian_bigEndian] using eq⟩
 
 /-- A count is at least how many elements cannot fail the test, unless it is as large as a count gets. -/
 theorem count_ge {α : Type} {n : Nat} {xs : List α} {view : α → Val} {test : Term → Term} (p : α → Bool)

@@ -34,7 +34,7 @@ The two are different programs, so an object's guard says which kind it is, and 
    * *Omitted*: show what became of a request made at home long enough ago (§5).
 3. **Answer.** Whoever can answers within `answerMs`. An answer is something home finds out itself by running the ledger's kernel (§3), never somebody's word. It ends that question and no other.
 4. **Strike.** If a question goes unanswered, anyone may strike the post with it. The post is gone, and whoever asked gets their bond back and part of the post's.
-5. **Stand.** A post that nobody struck stands `finalMs` after its time began, if it starts from the state that stood last. The vault looks at that time itself, and the post lets no vault go by it before, so neither relies on the other. That state is then the vault's *tip*. Exits, handovers and the way out go by the tip alone.
+5. **Stand.** A post that nobody struck stands `finalMs` after its time began, if it starts from the state that stood last. The vault looks at that time itself, and the post lets no vault go by it before, so neither relies on the other. That state is then the vault's *tip*. Exits and the way out go by the tip alone.
 
 ```mermaid
 stateDiagram-v2
@@ -144,7 +144,8 @@ A dispute shows that a state follows from *some* transactions its people signed,
 * **Several posts at once** do not touch each other. Each has its own time and bond. The first to stand moves the tip. Others that started from the old tip can no longer stand, and their posters take the bonds back.
 * **A chain of posts.** A post may start from the tip or from another post that is still there. It stands only when the vault's tip came *from that very post*, by its object id. So whatever rests on a struck post falls with it, even if someone later posts the same state again and that one stands. The posts of a chain can all be made at once and then wait at the same time.
 * **A post cannot rest on one that does not exist yet.** Otherwise it could wait out its time on an unknown state, which nobody can check, and stand as soon as that state does.
-* **Handovers** are followed from the tip only (`followCheckedHandover`). A post names the committee and the number of handovers the vault knew when it was made, and stands only if these are still the vault's. So leaked keys of an old committee take nothing here.
+* **Handovers.** The committee the vault knows signs who follows, as for a signed vault: more than two thirds of its weight, for this vault, once ([Spec 06 §1.4](06-COMPOSITION-AND-MINIMAL-CORE.md)). Anyone carries it (`followCheckedHandover`). No state has to stand for it, and the tip stays as it is. A post names the committee and the number of handovers the vault knew when it was made, and stands only if these are still the vault's. So leaked keys of an old committee take nothing here, and posts under way at a handover have to be made again with a signature of the new one.
+* **A committee that has lost its keys** can neither hand over nor sign a state for a new post. The way out is to close by the tip, the last state that stood, once it is `closeMs` old. Nobody can hand over in its place.
 * **Deposits** are taken only while the vault is open, up to its limit. One that the final tip had not minted goes back, against a proof that it was never used there.
 * **A late question** is refused: after `askMs` nothing can be asked. `finalMs` leaves a full `answerMs` for the strike after the last answer was due.
 
@@ -175,6 +176,11 @@ A post puts up 2×`bond`, a question 2×`fee`, in the vault's asset. `fee` can b
 | A payment | 8.4 KB | 0.29 s | 0.07 s |
 | As many payments into full leaves as the bound allows (10) | 511 KB | 3.3 s | 3.7 s |
 | A contract that uses 1,911,089 statement fuel | 16 KB | 0.70 s | 0.72 s |
+| Home's committee handed over there, by the most members there may be, 58, who all sign | 386 KB | 8.9 s | 3.1 s |
+| The same, requested, and refused for one signature too few | 386 KB | | 4.3 s |
+| A state signed by 58 | 307 KB | | 0.9 s |
+
+The last three were measured later, at a load of about 30.
 
 * **Fuel.** 4,000,000 statement fuel comes to about 330,000 of a fact's. That fits twice into the least any fact has (1,000,000, on a Tendriller page), so home's own contracts have room beside it; the test asserts it.
 * **Keeping all replicas busy.** Calculated from the table: at 3.7 s an answer, an hour takes some 970 of them and half a gigabyte of evidence. Each answer uses up a question, and someone who plays both sides leaves `fee` in the vault for each, so an hour costs 970 `fee`s. A finding may also be shown without any question. That is no new way to keep replicas busy: a fact that uses up its fuel in a contract takes them seconds too, and what a home asks for a fact covers both.
@@ -201,6 +207,8 @@ A post puts up 2×`bond`, a question 2×`fee`, in the vault's asset. `fee` can b
 | 2,048 | 305 KB | 313 KB |
 
 So some 3,600 rows behind one key are enough, by extrapolation.
+
+**A handover away** has less room still: signed by all of 58 members it takes 326 KB by itself, signed by 39 of them, which is enough, 222 KB. That leaves room for some 1,000 such rows, or 1,700, by the same extrapolation. Whoever fills the tree there can keep the away ledger from following a new committee of home's. That steals nothing, since home checks its own objects itself (§4). But no deposit the new committee signs for is minted there, and it goes back only when the vault closes.
 
 **A smaller limit on leaves or keys is no bound.** The tree cuts leaves where a key's hash says so, or else when a leaf is full. An insertion into a run of keys whose hashes never say so moves every cut behind it, however small the leaves are. 31 of 32 keys are of that kind, so such rows are easy to make. Shorter keys only help by a constant.
 
@@ -308,7 +316,12 @@ A guard judges one input or output, but a transition may hold many. Where a guar
 | Two posts, one vault | No: a vault has one successor and one tip | The kernel, and the vault's guard |
 | One post, two vaults | No: the post names its vault | The vault's guard |
 | Two vaults, each with a post of its own | Yes | Neither sees the other's |
-| A vault begins, follows a handover or starts closing, and goes by a post | No: each allows only its own change | The vault's guard |
+| A vault begins or starts closing, and goes by a post | No: each allows only its own change | The vault's guard |
+| A vault is handed over, and anything else happens to it: it goes by a post, begins, starts closing, pays, or takes a deposit | No: with a handover among the statements the guard allows that change alone, and a payout or deposit reads the vault, which the handover uses up | The vault's guard, and the kernel |
+| A vault is handed over, and a post about it is struck, shown, asked about or taken back | Yes: they do not touch each other. A post for the old committee can no longer stand, and its poster takes the bond back when its time is up | Each guard, for its own |
+| Two vaults are handed over | No: all statements must say the same handover, and that names one vault | The vault's guard |
+| A handover, and a statement about something else | No, for the same reason | The vault's guard |
+| A signed vault is handed over while it closes | Yes, and it is one step: the state the handover names counts as shown. It cannot also be shown another one | The vault's guard |
 | Two answers, or an answer and a strike, for different posts | Yes: every payment names the one input it settles | The kernel's allocation |
 | A question is answered, and the post it asks about is struck or gone by | No: an answer reads the post, the others use it up, and no object can be both | The kernel |
 | A post is shown, and another question about it is overdue | No: an overdue question allows no post after it | The question's guard |
@@ -322,7 +335,9 @@ A guard judges one input or output, but a transition may hold many. Where a guar
 | A ticket is sold and paid | Yes: whoever held it before is paid and must sign, and the ticket goes on to the buyer for later exits | The payout's guard, and the ticket's |
 | An exit under the guard of the signed vault, and one of the checked vault, for one burn | Yes. A vault reads only its own kind, and the claim's policy mints for one vault alone. So only someone who pays into a second vault that names the same claim can lose, and their deposit would never have been minted anyway | Whoever deposits compares the vault with the genesis (`matchesFrom`, assumption 3 of §11) |
 
-**A search beside the table.** `checked-meeting.test.ts` lets three vaults, true and false posts, questions, tickets and deposits meet, at eight times from the first hour until a vault is closed. It tries every move alone, every payment to somebody else, every pair of moves that touch anything in common, and one in ten of the others: some 4,800 transitions. Then it draws three or four moves at once at random, for a second at each time, or for as long as `MEETING_MS` says, from `MEETING_SEED`. What was accepted is judged by rules of its own and not by the guards': a tip changes only by a post whose time is up; money that is nobody's stays; a vault pays by its tip, what is owed, to whom it is owed; nothing is used up without a reason. In the reviewed version it finds rows 29 and 30 within the first two of the eight. It found nothing else. Run for longer, 52,356 transitions of three or four moves from three seeds, of which 382 were accepted, showed nothing wrong; in the reviewed version 11,397 of them showed both rows again, in eight combinations, each of them a pair the search knew already with a third move beside it. So such a search sees holes of this kind, but few of its draws are accepted at all. It is no proof.
+**A search beside the table.** `checked-meeting.test.ts` lets three vaults, true and false posts, questions, tickets, deposits and handovers meet, at nine times from the first hour until a vault is closed, one of them just after a handover. It tries every move alone, every payment to somebody else, every pair of moves that touch anything in common, and one in ten of the others: some 7,900 transitions. Then it draws three or four moves at once at random, for a second at each time, or for as long as `MEETING_MS` says, from `MEETING_SEED`. What was accepted is judged by rules of its own and not by the guards': a tip changes only by a post whose time is up; whom a vault believes changes only by three of the four members it believed, for it, in turn, and nothing else about it changes then; money that is nobody's stays; a vault pays by its tip, what is owed, to whom it is owed; nothing is used up without a reason. In the reviewed version it finds rows 29 and 30 within the first two of the nine. It found nothing else. Run for longer, 52,356 transitions of three or four moves from three seeds, of which 382 were accepted, showed nothing wrong; in the reviewed version 11,397 of them showed both rows again, in eight combinations, each of them a pair the search knew already with a third move beside it. So such a search sees holes of this kind, but few of its draws are accepted at all. It is no proof.
+
+`bridge-meeting.test.ts` does the same for the signed vault: two of them that close, open again, are handed over by three members, by half and by others, pay, take deposits, and are owed money by a hold. There every pair is tried, and the test names all that may happen in one transition: any one change of a vault, and beside it at most that somebody releases a hold, which pays into a vault and asks for nothing.
 
 ## 12. Attacks considered, and who found them
 
@@ -339,7 +354,7 @@ A guard judges one input or output, but a transition may hold many. Where a guar
 | 7 | Backdate a move, or arrive late | An answer is accepted only before its time is up and a strike only after, so no two moves race. The windows are far above the slack | Design |
 | 8 | Stall with cheap questions | A post's time does not depend on them, but for one more round after *Data* | Design |
 | 9 | Crash or split home's replicas with a bad witness | "Not found", the same on every replica (§3) | Design |
-| 10 | Use a state that later falls | Nothing is paid, and no handover followed, but from the tip. A chain falls with the post it rests on | Design |
+| 10 | Use a state that later falls | Nothing is paid but from the tip. A chain falls with the post it rests on | Design |
 | 11 | A false import inside a step | Home checks its own objects itself; other ledgers are trusted as the away rules say (§4) | Design |
 | 12 | Win the race for a post's version, so that no question gets in | Questions only read the post | Design |
 | 13 | Post on a state nobody knows yet, and let the time run out first | The post it rests on must exist already | Design |
@@ -362,3 +377,4 @@ A guard judges one input or output, but a transition may hold many. Where a guar
 | 30 | Count the half of a bond or fee that goes to nobody as one's own deposit, and so lose nothing by rows 6 and 23 | A deposit is refused if anything paid in the transition settles something else. The signed vault had the same gap for whatever another contract owed it | Audit |
 | 31 | Request a transaction so large that `Carried` can bring it, and `Refused`, which needs the rules beside it, cannot. No honest post could answer, so each would be struck, for its bond | A request takes no more than a transaction of the ledger may (§7.1) | Review |
 | 32 | Ask more different questions than home can answer in `answerMs` | Only the price: §7 says what `fee` has to be | Review |
+| 33 | Hand a vault over to a committee of one's own: as an administrator of the other log or a former holder of that role, as a single member, or as half of the committee | Only more than two thirds of the weight of the committee the vault believes can, for this vault, once (§6). Before, one holder of a role could announce it | Review |

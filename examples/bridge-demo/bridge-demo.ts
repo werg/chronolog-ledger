@@ -13,10 +13,10 @@
  * Apps on either ledger never wait: writes show at once there. Crossing over waits for the first
  * ledger's finality, since its committee signs only what is final.
  *
- * Another committee. The other ledger's administrator announces who signs for it next, and its committee
- * signs the state that says so. Bob carries that to the vault, which stays where it is and from then on
- * believes the new committee and not the old one. (Who makes that log final is its own authority's to
- * say, and does not change here.)
+ * Another committee. Three of the four who sign for the other ledger sign who follows them, for this
+ * vault. Alice carries that there. The vault stays where it is and from then on believes the new committee
+ * and not the old one. Bob, who owns the other log, has no say in it. (Who makes that log final is its
+ * own authority's to say, and does not change here.)
  *
  * The way out. Bob starts closing the vault with the last state he knows. An hour passes, nobody shows
  * a later state, and he takes what he holds there out of the vault. The other ledger has no part in it.
@@ -24,7 +24,7 @@
 import { pathToFileURL } from 'node:url'
 import { committeeConfigHash, committeeOf, equalBytes, fromHex, toHex, type AnchorPolicy, type LedgerImport, type VersionedObject } from '@chronolog-ledger/core'
 import {
-  accountOf, announceHandover, asset, Bridge, followHandover, freshOutput, HANDOVER_ROLE, keySigner, openVault, pay, payExit, signTransition, startClosing, takeClaim, vault as guard, type IntentPlan, type LedgerRef,
+  accountOf, asset, Bridge, followHandover, freshOutput, keySigner, openVault, pay, payExit, signHandover, signTransition, startClosing, takeClaim, vault as guard, type IntentPlan, type LedgerRef,
 } from '@chronolog-ledger/kit'
 import { accountKey, proveBalance, proveObject, type CertifiedState, type LedgerGenesis, type LedgerState } from '@chronolog-ledger/ledger-program'
 import {
@@ -57,12 +57,12 @@ async function demoLedger(parties: readonly LogIdentity[], members: readonly Log
   return {
     clock, ref, first, committee, replicas, members, follow, sync,
     bind: async (content: Omit<LedgerGenesis, 'logId' | 'domainId'>) => {
-      await first.bind({ ...ref, ...content }, { config: first.config({ roles: [HANDOVER_ROLE] }) })
+      await first.bind({ ...ref, ...content }, { config: first.config() })
       await sync()
     },
-    /** `who` signs a plan and writes it on their own replica. */
-    async write(who: LogIdentity, plan: IntentPlan, commandId: string) {
-      const on = replicas[parties.indexOf(who)]!, transition = signTransition(ref, plan, [keySigner(who)])
+    /** `who` signs a plan and writes it on their own replica. `others` signed statements in it. */
+    async write(who: LogIdentity, plan: IntentPlan, commandId: string, others: readonly LogIdentity[] = []) {
+      const on = replicas[parties.indexOf(who)]!, transition = signTransition(ref, plan, [keySigner(who)], others.map(keySigner))
       clock.t += 10
       const result = await on.submit(transition, { commandId, authorTimeMs: clock.t })
       // The parties see each other's writes at once; the committee only has to when it signs
@@ -105,8 +105,8 @@ export async function runBridgeDemo() {
   const alice = identity(1), bob = identity(2)
   const home = await demoLedger([alice, bob], committeeFrom(21)), away = await demoLedger([bob, alice], committeeFrom(31), committeeFrom(41))
   const [a, b] = [keySigner(alice).principalId, keySigner(bob).principalId]
-  const accepted = async (on: typeof home, who: LogIdentity, plan: IntentPlan, commandId: string) => {
-    const done = await on.write(who, plan, commandId)
+  const accepted = async (on: typeof home, who: LogIdentity, plan: IntentPlan, commandId: string, others: readonly LogIdentity[] = []) => {
+    const done = await on.write(who, plan, commandId, others)
     ensure(done.outcome === 'accepted', done.detail ?? done.outcome)
     return done
   }
@@ -135,11 +135,10 @@ export async function runBridgeDemo() {
   await accepted(home, alice, payExit(await vault(), back, a), 'out-1')
   const kept = await home.balance(accountOf({ objectId: vaultId }), usd.resourceId), claims = await away.balance(b, claim)
 
-  // The other ledger gets a new committee. Bob, who owns that log, announces it; the old committee signs that; the vault follows
-  const successors = committeeOf(away.follow), change = { era: 0n, from: committeeConfigHash(away.committee), to: committeeConfigHash(successors) }
-  const announced = await accepted(away, bob, announceHandover(change, b), 'announce-1')
-  const handover = await away.prove(object(announced.output(0).objectId))
-  await accepted(home, alice, followHandover(await vault(), handover, a), 'follow-1')
+  // The other ledger gets a new committee: three of the old one sign that, for this vault, and name the last state they stand by
+  const { domainStateRoot: root, executedThroughMs: throughMs } = back.attestation
+  const handover = signHandover(home.ref, { contract: vaultId, era: 0n, from: away.committee, last: { root, throughMs }, to: committeeOf(away.follow) }, away.members.slice(0, 3).map(keySigner))
+  await accepted(home, alice, followHandover(await vault(), handover, a), 'follow-1', away.members)
   // What the old one signs from now on is worth nothing here, though it is true; the new one's word is
   const more = object((await accepted(away, bob, bridge.exit({ from: b, to: b, amount: 10n }), 'exit-2')).output(0).objectId)
   const former = await home.write(bob, payExit(await vault(), await away.prove(more), b), 'out-2')
