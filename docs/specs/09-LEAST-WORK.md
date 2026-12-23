@@ -56,14 +56,14 @@ An ordered ledger has a better answer to the same question. Whether a role count
 
 The two faults this ledger found in Chronolog, an authority that could not change its own signers and closings that never came under steady writes, were both faults of the second finality. Without it there is nothing to get wrong there.
 
-**Every fact names the last batch its author had seen**: recovery number (section 4), height and digest. Two rules rest on it:
+**Every fact names the last batch its author had seen**: the number of its step (section 4), height and digest. Two rules rest on it:
 
 - *It stands only above that very batch.* So whatever its author relied on is there when it is judged. No clock is asked. The digest matters, not only the height: dishonest signers who show two people two histories cannot take a payment made in one and place it in the other.
-- *An act of the authority can be stale.* Each fact of the authority names what it touches (a person, a role, a key, the policy) and the last change to it that its author had seen. If somebody else has changed it since, the fact is refused, and its author is shown the change and asked again. It names the change and not only a height, because a recovery can give up the very change the author saw. So a removal or a grant made on a plane does not undo days later what was decided meanwhile. What a person did to their own entry does not count as such a change, or they could dodge their removal by it.
+- *An act of the authority can be stale.* Each fact of the authority names what it touches (a person, a role, a key, the policy) and the last change to it that its author had seen. If somebody else has changed it since, the fact is refused, and its author is shown the change and asked again. It names the change and not only a height, because another orderer can give up the very change the author saw. So a removal or a grant made on a plane does not undo days later what was decided meanwhile. What a person did to their own entry does not count as such a change, or they could dodge their removal by it.
 
 **What speaks against it, and the answers**
 
-1. *The authority no longer stands apart from the committee.* This is the largest loss. Today other keys can close the authority. So it can replace a committee that is gone, and also one that refuses to go. In one sequence, more than a third of a committee, or a single orderer, can leave its own removal out for ever. What gives this back is a **recovery quorum**, for both cases (section 4).
+1. *The authority no longer stands apart from the committee.* This is the largest loss. Today other keys can close the authority. So it can replace a committee that is gone, and also one that refuses to go. In one sequence, more than a third of a committee, or a single orderer, can leave its own removal out for ever. What gives this back is the **step** (section 4), for both cases: the people sign it, and those it replaces don't order it.
 2. *The orderers can hold a removal back for a while.* In a committee the proposer changes with each height, and forced inclusion (spec 10) demands what the honest members have held for a while. A single orderer can hold back anything, also today where the same key closes the authority. So a removal that a member has seen, but that is not ordered yet, already counts against the removed one in what the member's device does by itself: what it writes, what it proposes (unless the entry is demanded), to whom it sends. Two limits:
    - It counts only if its author has the right to remove in the **settled** authority. Seen early, a fact may take rights away and never give any.
    - It is **never used to judge what others wrote**, and never changes how a member votes. A vote looks at the chain and at the batch, and at nothing else a member happens to have seen. Otherwise members with different views would refuse each other's batches, and the ledger would stand still.
@@ -79,109 +79,61 @@ The two faults this ledger found in Chronolog, an authority that could not chang
    - What it can do there is hide a text from the screen, such as the note on a payment. In a ledger run by its members that takes the voters. The entry, its outcome and the state stay as they are. This needs an act of its own, one that changes no state. Chronolog has none yet: its `withdraw` changes what is folded. So `withdraw` is to be refused there, and until the new act exists a note stays visible.
    - Whoever must be stopped loses the right to write, by the voters and from that place on. A payment that has run is undone by another payment. A payer who regrets a payment lets it run out, if it was not ordered before.
    - In a domain in the order of its authors a withdrawal acts at its own place: what no batch has closed yet does not enter. For the rest it hides the text, and undoing the effect is a new fact. Pages with moderation will notice this.
-8. *A new committee that cannot act.* A mistyped key, or members who are offline or lack the state, and the chain stands still after the change. So a change of signers is an entry only with signatures that are a quorum of the present committee **and** of the next one, and with that of every seat that is new. Each signs with its seat key: "we hold the state at height *h*". A mistyped key therefore cannot end the log, and nobody can bring in friends as voters without the voters. The start of a recovery needs a quorum of the next committee and every new seat.
+8. *A new committee that cannot act.* A mistyped key, or members who are offline or lack the state, and the chain stands still after the change. A change of signers is a step (section 4), signed by the owner's keys or by more than two thirds of the parties. So nobody can bring in friends without them. Each new machine signs a trial text before anybody signs the step, so a mistyped key never gets into it. If the new ones can't act all the same, the next step names others.
 9. *Pages nobody orders.* Where only the members' own devices make things final, and none is always there, the authority keeps its closings. So Chronolog has two rules for the authority, and a page that goes from one to the other needs a last cut. That is a real price. It is paid once, in Chronolog.
 
-## 4. Recovery: when the signers are gone, or will not go
+## 4. Another orderer: one step
 
-### A ledger under a committee or one orderer
+*The rule is Chronolog's (`docs/ORDER_RECOVERY.md`, branch `order-recovery`; decided, the code is being written). This section says what it means for a ledger.*
 
-**Who.** The recovery quorum is more than two thirds of the accounts the authority names for it, each signing with its recovery key. That is never a key that signs batches. In a ledger run by its members (spec 10) these accounts are the voters themselves. Another ledger can name others in its genesis, and change them later. Taking a seat names the recovery key too, and that key is replaced only as a seat key is. A ledger may do without a recovery quorum. Whoever opens it is shown whether there is one and whose keys it has. Without one, a dead committee is the end of the ledger, and a committee that will not go stays.
+**A step names who orders from now on, and the keys it is signed with decide whether it waits.** It is the only way to another orderer, whether the old one hands over, is lost, will not go, or its key was stolen. Those it replaces aren't asked, and it isn't ordered by them. The new orderer's first batch says which batch it goes on from.
 
-**A single orderer needs one most.** If it alone also closes the authority and its key is lost, nothing turns final any more, and so neither does a change of the orderer. So there two of three close the authority: the orderer, a second machine, and a key the owner keeps offline. That runs without the owner, and survives the loss of any one of them (tested in Chronolog). Recovery is still needed for a stolen key, and because an ordinary change waits. The same two acts help there. The quorum is then accounts the owner names, best several people or devices kept apart, since more than two thirds of them have to sign. One account alone is allowed, and shown as what it is. A ledger under one orderer is therefore made with a recovery quorum, unless its maker says expressly that it is to have none. Recovery is the one way to other signers that does not wait out `noticeMs` ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §4).
+| | Keys | At once | One alone |
+| --- | --- | --- | --- |
+| An owner | The passkey, the recovery code, more than half of the devices ([13-people.md](13-people.md) §4) | Any two | After the waiting time, 7 days by default, unless it is stopped |
+| Several parties | The account of each | More than two thirds, settled in rounds | Never |
 
-**How.** Two acts, signed by the quorum. They are not ordered.
+- **A log has one chain of steps,** whatever they change: who may decide, who orders. **Every batch names the last one by number and hash.** Of two batches the one with the higher number is later, then the one with the greater height. Two different batches at one height under the same step prove that their signer lied.
+- **It changes who orders and nothing else:** the program, `noticeMs` and the time from which a waiting change of the rules counts stay as they are ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §4).
+- *Where nobody can sign it any more,* the orderer can't be changed. Whoever opens a ledger sees who can.
+- *Whoever orders has no other right.* Their key signs batches and is no device of an account.
+- **The new orderer first enters what was given up, in its old order,** and only then anything new. So a removed device or a freeze is back before anybody can use the gap. No device can check that.
 
-1. **End.** "The signers of this log are ended. This is recovery number *n*." Honest old signers stop. A replica that has seen it takes no further batch of theirs. Everybody who holds a certified batch tells the quorum the highest one.
-2. **Start.** It names number *n*, the height *H* and head to go on from, the whole next policy (signers and weights, times, state format, verifier). It names such a place for every ordered domain, and one for the authority if those who close it are gone too. **It does not name the next recovery quorum:** that is changed only by an ordinary act with its waiting time, or two thirds could hand on their power without anybody being warned. A change of who orders that was still waiting falls away, since it could put a stolen key back in. The head is the highest certified one that was reported. The new signers have signed below it that they hold the state at *H*.
+**A device goes back by itself, but over nothing it has held for longer than 7 days by its own clock.** Then it asks its person. It stores with each batch when it came, and keeps the state it may have to go back to. A fact that names a batch which was given up counts as having seen the one the new chain goes on from. If it relied on something that fell away, it may be refused, and its author makes it anew.
 
-**When it counts.** From the first batch of the new signers. That batch stands at height *H* + 1 and names the start act as the one before it. So the recovery has a place in the chain, every later header rests on it, and nobody can hide it. No replica measures a waiting time. The keys of the quorum leave some time between end and start, an hour by default, so that heads can be reported. That is their own duty, and no rule for others.
+**What happens to payments that are given up.** The device sends its own person's again. They still carry the payer's signature, so most enter with the same outcome. One is lost if its payer has meanwhile spent the money otherwise, or if its end time has passed. An entry sealed for the old committee (spec 10) is sealed anew. Paying again uses the same `once` or the same running number, so only one of the two counts.
 
-**Rules**
+**What "final" means, then**
 
-- *Order.* Of two points in the chain the one with the higher recovery number is later, then the one with the greater height. The number stands in the header.
-- *Which quorum counts.* The one the state at *H* names. One named in a batch that is given up does not count.
-- *How far back.* Never below the head of the recovery before. So repeated recoveries do not reach further than one.
-- *Two at once.* Any two quorums overlap in an honest key (more than two thirds). Each key signs one end and one start for each number, and stores it before it is sent. Two different starts with one number prove that the quorum lied, and every replica stops.
-- *Facts that saw what is given up.* A fact that names a height above *H* under the old number counts as having seen *H*. If it relied on something that was given up, it may be refused, and its author makes it anew.
+- **Final** as soon as it is certified. Enough for a coffee: it goes away only if somebody makes a step *and* the payer has spent the money otherwise, or the entry has run out.
+- **How long to wait is for whoever relies on it,** by the worth of the thing. What pays out by itself has a time in its settings, an hour by default, by the clock of the device that pays. After 7 days nobody goes back by themselves any more.
+- **A vault or another log** counts by the dates of its *own* batches ([06-COMPOSITION-AND-MINIMAL-CORE.md](06-COMPOSITION-AND-MINIMAL-CORE.md) §1.4).
+- *What a person sees:* "Final since 14:05. If Ada changes who keeps this ledger in order, it could still be taken back until 30 December." If it happens, the line turns to "Being sent in again", and then to "Final" or to "Doesn't count: Ada had already spent the money", with the old certificate as evidence.
 
-**A signer that outruns the recovery.** Dishonest signers can go on making batches. Every replica that has not seen the end follows them past *H*. What then?
-
-| | Such replicas stop | Such replicas go back to *H* |
-| :-- | :-- | :-- |
-| Someone paid above *H* | Is not paid in the ledger the others use. Sees it, with the old certificate as evidence | The same |
-| Everybody else past *H* | Stands still until each person has decided. So dishonest signers can stop the whole ledger just when recovery is needed | Goes on |
-| If the recovery quorum is dishonest | It can stop the ledger. It takes nothing from replicas that are up to date | It can take back what was final |
-
-Stopping saves nobody's money. It only keeps a replica from going on without being asked. **Recommendation: go back, but no further than a set span**, an hour by default, measured in two ways: by the dates of its own batches that it would give up, and by how long the replica itself has held them. It goes back if either is within the span. By the dates alone, a thief could date one batch hours after the last one, and every replica would stop instead of going back. They are counted from the last batch the two chains share, which can lie below *H* if dishonest signers forked the chain. The dates are in the chain, so no clock is asked. A replica that would have to go back further stops and asks its person.
-
-**What happens to payments that are given up.** The replica sends them to the new signers again. They still carry the payer's signature, so most enter with the same outcome. An entry its sender had sealed for the old committee (spec 10) is void, and is sealed anew. One is lost if its payer has meanwhile spent the money otherwise in the new chain, or if its end time has passed. The person sees "Given up by recovery 1: 20 from Ada", with the old certificate kept. Whatever acts by itself on what is final (paying out, handing over goods, answers to other logs, vaults) stops at the end act and waits for a person if something was given up.
-
-**What `final` means, then**
-
-- **Final**, as soon as it is certified and no end is known. Enough for a coffee.
-- **Final, out of a recovery's reach**, once the chain's last batch is dated more than the set span after it. Up-to-date replicas do not go back that far. A shop waits for this with large sums. Vaults and other logs do by default.
-- **Held up by a recovery**: a batch of the old signers, once the end is known.
-
-**What a person sees who was paid.** Ada's 20 arrive at 14:00 and show as final. For the next hour the line beside them reads "A recovery could still take this back until about 15:00", with a link to whose keys those are. It goes away with the first batch dated after 15:00. In a quiet ledger that can be later, because the chain's dates count and not the clock on the wall.
-
-So a payment can be final and still go away for up to an hour, **but only if the recovery quorum acts**. Neither the payer, nor the signers, nor an outage can do it alone. If it happens, the line does not vanish. It turns to "Given up by recovery 1", then to "Final" again if the payment enters the new chain, or to "Not paid after all: Ada's account held too little there", with the old certificate as evidence. The balance follows at the same moment, and the page says so before anything else is shown.
-
-A ledger without a recovery quorum has only the first step, and nothing takes it back.
-
-**An end without a start must not stop a ledger for good.** Otherwise the holders of the recovery keys could freeze everybody's money. Either the end lapses after a day, or it is only a notice and the start alone has an effect. Which of the two is being checked.
-
-**Hearing of it.** Nobody can hide a recovery from a replica that sees a batch of the new signers. A host that is a replica's only source could still hide it. So up to four addresses outside the host are named together with the quorum, and a replica asks there once a day.
-
-**In numbers**, at 3 payments a second and a span of an hour (computed):
+**In numbers,** at 3 payments a second (computed):
 
 | | What can be lost |
 | :-- | :-- |
-| The committee dies, the quorum is honest | About an hour's standstill, and only payments no reachable replica holds |
-| The signers are dishonest, the quorum is honest | Payments above *H* seen by those kept from the end act. At most an hour of them, 10,800, before such a replica would stop instead |
-| The quorum is dishonest | The last hour, 10,800 payments, for replicas that are up to date. Payers can spend that money again. Going a day back gives up 259,200 payments. Up-to-date replicas then stop, but whoever comes new or was behind follows |
+| The orderers are gone, and whoever decides is honest | A standstill until the step, and only payments that no reachable device holds |
+| The orderers are dishonest, whoever decides is honest | What they split off or made last, for those who had not heard of the step |
+| Whoever decides is dishonest | Up to 7 days of payments, 1.8 million, on devices that follow by themselves. Payers can spend that money again. Going back further, the devices ask, but whoever comes new follows |
 
-The quorum can never forge a payment, since it has no payer's key.
+Whoever decides can never forge a payment, since they have no payer's key.
 
-**Who gets a stopped replica going again.** Its person. It shows the payments that stand in its chain and not in the new one, or with another outcome, with their amounts. The person accepts the new chain, or keeps the old one, which nobody continues.
+**A page and its host** go by the same step: the owner names another host with two of their three keys. Writes the old host certified last are still signed by their authors, and whoever holds them sends them to the new one. *Open:* the old host also carries the page's address, so the step saves the data and the rights and doesn't move the people; and files only the old host had are lost.
 
-**The attack in short.** Whoever holds the recovery keys can take back an hour, stop a ledger, and cheat those who come new. So more than two thirds of the holders must agree, and they should be people who gain nothing by it together. A ledger whose members would rather lose it than give anyone that power names none.
+**What went, and what does it now:** a recovery quorum with keys of its own, the end act and the start act: the step. The hour between end and start: the new orderer's own duty to ask for the newest batch. The span of an hour by the chain's dates: 7 days by the device's own clock, so a quiet ledger needs nothing extra. Addresses outside the host: a header with a later step makes a device ask for it. *What is lost by it:* a final entry can go away by itself for longer, though only after a step.
 
-### A page and its host (open, not to be built yet)
+**Checked by models.** `OrderTerms.tla` in Chronolog has the step and how far a device goes back. `formal/tla/SequencedAuthority.tla` has what an act or a payment counts for at its place, also after a change of orderer. Three runs each leave one rule out, and all are caught.
 
-One host orders the page, and the owner wants to leave. If the host helps, the change is ordered like any other fact. If it is silent or goes on signing, the two acts above would do it, and readers past *H* must go back by themselves: stopping would leave the page to the old host. So on a page `final` means "unless the owner recovers", and vaults and other logs may not take it for more.
+| Run | Orderers | Batches | Changes | Readers | Facts | States |
+| :-- | :-- | --: | --: | --: | :-- | --: |
+| `SequencedAuthority` | honest | 3 | 0 | 2 | grant, removal, payment | 7,702 |
+| `-change` | honest | 3 | 1 | 2 | the same | 1,305,060 |
+| `-fork` | sign two chains | 3 | 1 | 2 | the same | 1,937,607 |
+| `-long` | sign two chains | 4 | 1 | 1 | grant, removal | 32,940 |
 
-Writes the old host certified above *H* are still signed by their authors. Whoever holds them sends them to the new host, where they get a new place. Closings above *H* are void. Files only the old host had are lost unless somebody has a copy.
-
-Questions to answer first:
-
-1. **Who is the quorum?** Keys fixed in the genesis get lost, are stolen, or belong to a former owner. A proposal: a majority of the owner *accounts* in the authority's state at *H*, never keys the host keeps for them, with a wait and a right to object that are counted in batches of the new chain.
-2. **How do people hear of it?** The old host also carries the news and the page's address. A recovery saves the data and the rights. It does not move the people.
-3. **Browsers lose their storage.** Then a device can sign one number twice without knowing it.
-4. **Joining, installing an app and new reading keys while offline.** Pages have a provisional authority for this today. Judged only by place, such steps wait for the host.
-5. **Logs nobody orders** keep their closings. How does a page go from one form to the other?
-
-**Checked by a model.** `formal/tla/SequencedAuthority.tla` goes through every order of events within small bounds. It corrected two rules of this section: the span is counted from where the chains part, and an act of the authority names the change it saw and not a height. Eight faults, each a rule left out, are all caught. `SeatChange.tla` does the same for who signs a change of seats.
-
-| Run | Old committee | Batches | Recoveries | Recovery keys | Readers | Facts | States |
-| :-- | :-- | --: | --: | :-- | --: | :-- | --: |
-| `SequencedAuthority` | honest | 3 | 0 | – | 2 | grant, removal, two changes of signers, payment | 240,046 |
-| `-honest` | honest | 2 | 1, to either of two committees | 4, one dishonest | 2 | payment | 122,549 |
-| `-outrun` | dishonest, forks | 3 | 1 | 4, one dishonest | 2 | payment | 203,497 |
-| `-twice` | dishonest, cannot fork: there is nothing to put in | 3 | 2 | 1, honest | 2 | none | 126,645 |
-| `-twicefork` | dishonest, forks | 3 | 2 | 1, honest | 1 | payment | 81,354 |
-
-A batch holds one fact at most, and a replica goes back by itself at most one batch.
-
-**What no run covers**
-
-- Two readers, two recoveries and forks together. That run was still growing after more than a million states.
-- Two recoveries in a row with a dishonest recovery key among several, and a recovery quorum that is dishonest as a whole.
-- More than three batches, two recoveries or two readers, and batches with several facts.
-- A change of the recovery quorum itself. Forced inclusion (spec 10 has a model of its own) and closings of other domains.
-- Withdrawals. By the rule above no step of an ordered domain looks at one, so there is nothing to go through. The code has to be tested for it.
-- How a committee agrees inside itself: that is taken as given.
-- Whether the ledger always gets going again. The model shows that nothing wrong happens, not that something happens.
+*What no run covers:* two changes of orderer together with facts; batches with several facts; entries that are entered again; how a committee agrees inside itself (taken as given); and whether the ledger always gets going again. Withdrawals aren't looked at by any step of an ordered domain, so there is nothing to go through; the code has to be tested for it.
 
 ## 5. One fold
 
@@ -233,7 +185,7 @@ That takes microseconds beside the signature, and changes no state. A contract's
 ## 7. The batch
 
 ```
-header   recovery number, height, prev, atMs, certificate of the batch before, domains
+header   step (number and hash), height, prev, atMs, certificate of the batch before, domains
 domains  domain → { entries, count, through, state before the batch: format and root, or none }
 entry    hash of the content, hash of its signatures
 ```
@@ -241,12 +193,12 @@ entry    hash of the content, hash of its signatures
 - `domains` and `entries` are roots in the form of the state tree, with its salt. So one payment can be shown to be in a batch, and someone who is shown one domain sees no ids and no counts of the others. Today the ids are under one flat hash, which takes the whole list.
 - The hash of the content is what names a payment. ML-DSA signs with chance, so one content can have several valid signatures. Two entries with one content are one payment, and the first one placed counts. No member votes for a batch that repeats one. If a repeat is certified all the same, every replica skips it: it changes nothing, and nobody stops over it. To know repeats, the state of a domain holds the contents of its window, and so does a checkpoint. Old contents leave it only in a batch that has facts of the domain, or a quiet log would change its state by itself. Where the payer's next key number already makes a repeat fail, a ledger needs no such list. What is older than the window does not enter. The authority has no window. Its facts are few, so their contents stay in its state for good, and an act made offline can still enter weeks later, if it is not stale.
 - The authority's facts come first.
-- The hash of the certificate before stands in the header because of forced inclusion (spec 10): each vote carries a list of entries that have waited too long, and a batch that lacks what more than a third of the weight has listed is not valid. The lists are weighed by the committee that signed that certificate, also when the next one is another. So after a change the old members stay reachable until the first batch of the new ones is certified: they may be the only ones who hold a demanded entry. The first batch after a recovery has no certificate before it, and owes nothing. With one orderer there are no lists.
+- The hash of the certificate before stands in the header because of forced inclusion (spec 10): each vote carries a list of entries that have waited too long, and a batch that lacks what more than a third of the weight has listed is not valid. The lists are weighed by the committee that signed that certificate, also when the next one is another. So after a change the old members stay reachable until the first batch of the new ones is certified: they may be the only ones who hold a demanded entry. The first batch under a new step owes no lists. With one orderer there are no lists.
 - A member has one list for the whole log, limited in the same three ways. The room kept for demanded entries is shared by all ordered domains. Domains in the order of their authors are not in it. Whether an entry has run out is judged at the batch its list belongs to.
 - `atMs` is the one `now` of the batch.
 - A log that has been quiet for a few seconds gets one more batch, which names its last state. Someone who has to show a result can ask for it at once. A batch without facts of a domain changes nothing in that domain's state. Both hold in Chronolog today, and must hold for each domain by itself.
 - The state's own list of its history gets one line a batch and not one a payment: the root of the entries and the root of the outcomes.
-- The committee is not in the header. Its id is in what the members sign. The id covers the height of the batch that named it, or the number of the recovery.
+- The committee is not in the header. Its id is in what the members sign. The id covers the step that named it.
 - The authority has a line and a root of its own. The rules of a payment domain may read roles, so the outcome of a payment rests on both roots.
 - Which state format a domain needs is checked at its opened line. The root alone does not show it.
 - A proof is not in the header. It comes later, there can be several, and nobody waits for it. It says: the rules lead from the root in header *a* to the root in header *b*+1, over the entries between. One proof can cover many batches, each with its own `now`, for about 10 hashes a batch.
@@ -344,13 +296,13 @@ A phone may take two to three times as long; that is a guess, and has to be meas
 | Simplification | What it opens | Answer | What remains |
 | :-- | :-- | :-- | :-- |
 | The authority in the sequence | Orderers delay a removal, or the admission of someone they dislike | The proposer changes. A removal that was seen counts at once against the removed | One orderer can censor, as today. More than a third of a committee can |
-| | The committee is gone, or keeps itself in power by not ordering its removal | Forced inclusion, while less than a third lie. Beyond that the recovery quorum | A ledger without one: nothing. Its keys can stop and split the log (section 4). Where the voters are the quorum, it cannot act once a third of the people refuse |
-| | Keys of a former committee, stolen later, rewrite the payments and the authority together. Today that also takes the authority's keys | A reader starts from a head it knows. Recovery keys are kept apart | A newcomer who knows only the genesis |
+| | The committee is gone, or keeps itself in power by not ordering its removal | Forced inclusion, while less than a third lie. Beyond that a step | Where nobody can sign one: nothing. Several parties can't once a third of them refuse |
+| | Keys of a former committee, stolen later, rewrite the payments and the authority together. Today that also takes the authority's keys | A reader starts from a head it knows. A step is signed by the people's keys and never by those that order | A newcomer who knows only the genesis |
 | | A proposer chooses which of two admins stays | Only when both act within one interval | As with any order |
 | | The authority's facts stand first. So a proposer can hold a removal until a batch that carries a payment of the removed one, and kill it | Any payment not final yet can be refused. The proposer changes | The proposer picks whose payment it is |
 | A stale act is refused | Two admins who work together keep changing an entry, so that a removal of one is always stale | The person's own changes do not count. The author looks again and signs at once | A race, while there are such admins |
-| Recovery | A dishonest quorum takes back payments | At most the set span on replicas that are up to date, and more than two thirds must agree | An hour of payments. Newcomers follow it further |
-| | Dishonest signers outrun it | Replicas that know the end take no more of theirs. The others go back | Who was kept from the end act and did not wait |
+| The step | Whoever decides takes back payments | At most what a device has held for 7 days, and then it asks. Two keys of an owner, or more than two thirds of the parties | Those days. Newcomers follow it further |
+| | Dishonest signers go on after it | Whoever holds the step takes no more of theirs. The others go back | Who was kept from hearing of it and did not wait |
 | The batch's time is `now` | A proposer dates a batch early or late, to save or kill a payment that runs out | Time only goes up, and members refuse one too far ahead of their clocks (`maxLeadMs`) | About a second of play for the proposer |
 | Nothing runs before it is ordered | A shop takes *sent* for paid. The payer sends another payment elsewhere | Only *final* is paid, and the page says so. It takes a fraction of a second | People who do not wait |
 | | Amounts set aside for payments that never settle | A hold ends with the first batch dated after the payment's end time, and is only this device's note | While the ledger stands still, the hold stays |
@@ -385,7 +337,7 @@ So the ledger is no special path. It is a page with an orderer whose program doe
 | :-- | :-- | :-- | :-- |
 | 1 | The settled state no longer folded a second time; signatures checked on threads, once | Nothing | A page and a ledger gain at once |
 | 2 | The kernel in Rust, payments as bytes, the key in the account | The state tree | Most of the cost of a payment |
-| 3 | For ledgers under a committee: the authority in the sequence, forced inclusion (spec 10), one chain, `authorityMs` gone, recovery quorum | 0.4.0's header. A model of the change of committee and of recovery. The larger part: everything Chronolog reads "at" a time today (bindings, lanes, key epochs, checkpoints, links to other logs) gets a place, height and index | A second of latency, closings, the rules about cuts |
+| 3 | For ledgers under a committee: the authority in the sequence, forced inclusion (spec 10), one chain, `authorityMs` gone, the step | Chronolog's header with `step`, and its code for steps. The larger part: everything Chronolog reads "at" a time today (bindings, lanes, key epochs, checkpoints, links to other logs) gets a place, height and index | A second of latency, closings, the rules about cuts |
 | 4 | Payments run once ordered, with holds before; the payer's signature admits | 2 and 3 | The last double work |
 | 5 | Signatures and certificates kept for a time | 3 | Storage |
 | 6 | Proofs for followers | The study | Followers and newcomers do almost nothing |
@@ -398,9 +350,9 @@ These hold until the owner says otherwise.
 
 | Setting | Default |
 | :-- | :-- |
-| Recovery quorum | A ledger run by its members: the voters. Any other: none unless named. Shown clearly to whoever opens the ledger. For pages it is to be the default, see section 4 |
-| Time the quorum leaves between end and start | An hour |
-| How far replicas go back by themselves | An hour, by the dates in the chain |
+| Who may name another orderer | An owner: any two of three keys, or one after the wait. Several parties: more than two thirds of the accounts. Shown clearly to whoever opens the ledger |
+| Waiting time, for one key alone and for how far devices go back by themselves | 7 days |
+| How long what pays out by itself waits | An hour |
 | How long payment signatures are kept | A set time, longer than the time to object. Archives are optional |
 | Who may enter a payment | Whoever holds the account, with a valid payment. A log's policy can require a member |
 
@@ -409,4 +361,4 @@ These hold until the owner says otherwise.
 - **Proofs** (spec 08): the batch and its one `now`; entries that name signatures apart from content; the state before the batch; one proof over several batches; no proof in a header; members of the committee run every batch themselves.
 - **Decided by the lead**: one chain and one set of signers a log. A domain that needs others is its own log.
 - **Proven logs**: that chain; the salted map of domains; `through` for each domain; one line of history a batch. The key `authority` in a domain's state goes, since the header names both.
-- **Sequence format**: the authority judged at its place, the list instead of the flat hash, the rules of the recovery.
+- **Sequence format**: the authority judged at its place, the list instead of the flat hash. The rules of the recovery went for the step.

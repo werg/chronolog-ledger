@@ -74,7 +74,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 
 **What stays one after the other in any layout:** payments by the same person, a payment that spends what another pays in, mints of one asset, and uses of one contract.
 
-**Everything stands under a hash, and nothing is numbered.** A number is the length of a list when something is added. In the order of the authors' times an addition that comes late moves all numbers after it, and so does a recovery that gives up batches. A payment that was signed with a number then means something else. If an asset is signed as a number, somebody can define a worthless one of their own so that it takes this number.
+**Everything stands under a hash, and nothing is numbered.** A number is the length of a list when something is added. In the order of the authors' times an addition that comes late moves all numbers after it, and so does another orderer who gives up batches. A payment that was signed with a number then means something else. If an asset is signed as a number, somebody can define a worthless one of their own so that it takes this number.
 
 **An asset's id covers its whole definition**, by a hash of it. Today it covers log, domain, issuer and a salt. Two different definitions could then have the same id and change places when an entry comes late.
 
@@ -106,7 +106,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 - The marks lie in two halves by time. The older one is emptied with one write, and only by an entry whose time is past *every* end in it. An entry's last minute lies at or before the end in its `id`, and both go by that same time.
 - `ff ff ff ff` means for good, for whoever asks for it.
 - **Only an entry that is accepted writes the mark,** never one that is refused and charged.
-- **A new `id` for the same payment is safe only once the old one's end is out of a recovery's reach, or with the same running number from the same device.** At most one entry of a device with one number ever counts, so the two can never both go through. Without either a client signs again with the old one, or waits. Otherwise the new signers after a recovery could date their batches a little earlier, and the old try would go through as well.
+- **A new `id` for the same payment is safe only once the device has held a batch dated after the old one's end for as long as the app wants, an hour by default, or with the same running number from the same device.** At most one entry of a device with one number ever counts, so the two can never both go through. Without either a client signs again with the old one, or waits. Otherwise a new orderer could date their batches a little earlier, and the old try would go through as well.
 - **Whoever signs something for a transaction that somebody else enters signs the whole of it,** or the whole plan, and with it all of `once`. An approval that left out how long it is good for could be used once with each end. So a co-signer signs everything that has an effect: `once`, the rules, who pays, the price, the last minute. Whoever enters it adds only their number, the date and the entry before. **Whoever enters it pays if it is refused,** or one signer could enter the same body ten times at the others' cost.
 
 **Who may fill the state.** Accounts, objects and definitions stay for good, and anybody can make up ids. So every ledger has a price, or free transactions for the accounts it knows, or both:
@@ -162,10 +162,10 @@ The list of topics needs no bytes here: it follows from the payment (section 3).
 - **Each entry is dated at least 1 ms after the one before it.** Otherwise payment 4 could come before 3, and 3 would be dead.
 - The chain goes by the card's hash. A signature proves only that somebody has the key in *this* card, so otherwise a stranger could push an entry into another's chain with a card they wrote themselves. The first entry of a renewed card names the renewal.
 - **An entry waits for the one before it,** but no longer than its own last minute or until the window closes. One that came too late or was refused stays a link and holds up nothing behind it, since the chain names entries and not outcomes. So a device can send several at once.
-- **The chain goes on from the last entry the device signed,** and not from the last one in the state. Otherwise every recovery would make each device sign two after the same one. An entry that nobody has yet may be replaced, together with those after it.
+- **The chain goes on from the last entry the device signed,** and not from the last one in the state. Otherwise every change of orderer that gives up batches would make each device sign two after the same one. An entry that nobody has yet may be replaced, together with those after it.
 - A payment that is signed again names the first try as the one before it.
 - With several signers only the device that enters the transaction chains it. Otherwise an approval that is never sent would leave a gap nobody can fill.
-- A device keeps its entries until no recovery can take them back. A checkpoint has the last link of each device, also if that entry was refused.
+- A device keeps its entries until it has held their batch for the waiting time, 7 days by default. After that nobody goes back by themselves. A checkpoint has the last link of each device, also if that entry was refused.
 
 **Two entries of a device with the same number cost it nothing.** They show that its key signed twice, but not that anybody meant to cheat: an honest device does it too, after a crash that lost its last write, or from a copy of its disk. One of the two counts. The other is out, and is dated and signed anew. An interface says that and nothing more. *A validator's votes are different:* two votes with the same one before them cost it its vote ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §2), since it has to write each vote to its disk before it sends it, and take a new key if it loses the disk.
 

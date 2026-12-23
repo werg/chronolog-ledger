@@ -15,7 +15,7 @@ The ledger and Chronolog have grown several mechanisms for the same job. This pa
 | Not more than so much | a card's limits, limits of a permission, free transactions, allowance by carrier | **one limit** with one counter (section 3) |
 | May somebody do it | capability objects, `grants`, roles, offices, a device's rights | **one permission** (section 3) |
 | It takes effect later, unless stopped | notice for the rules, a person's slow change | **one waiting act** (section 3) |
-| Several agree | voters' proposals, a treasury's approvals, helpers, recovery, renewal of presence | **an entry that carries the others' signatures** |
+| Several agree | voters' proposals, a treasury's approvals, helpers, a step of the log, renewal of presence | **an entry that carries the others' signatures** |
 | From one ledger to another | effects and outbox, imports, certificates, handovers, `Unused` | **a message**, shown by a path (Chronolog's `ANSWERS_PLAN.md`) |
 | Something outside the ledger is set off, such as a payout | an intention, and a `release` in the same entry with a destination | **an open job: a row** (below) |
 | "Domain D had root R at time T" | finality certificate, settlement certificate, checkpoint claim, point | **a vote that names the root** |
@@ -51,7 +51,7 @@ What the second one replaces:
 
 Three rules go with it:
 
-- *Acts on a person stand outside the numbers* and name the step they go on from ([13-people.md](13-people.md) §4.7). Otherwise, after a recovery, a later entry that gets in first would kill the locking out of a stolen phone.
+- *Acts on a person stand outside the numbers* and name the step they go on from ([13-people.md](13-people.md) §4.7). Otherwise, after another orderer has given up batches, a later entry that gets in first would kill the locking out of a stolen phone.
 - *Only the device whose entry it is moves its number.* Whoever else signs, signs all that has an effect, `once` included. So if two of the signers each enter it, the mark lets it happen once.
 - *An entry dated ahead is turned away at once* and not held. Otherwise a device whose clock runs a year ahead would lock its owner out for a year.
 
@@ -83,7 +83,7 @@ What the third one replaces:
 
 **Work costs a price beyond what is free.** There is no third way for strangers. Whoever carries a stranger's transaction can be its payer, and then it comes out of their free ones. A host limits what comes over its links, and that is no rule of the ledger.
 
-**A waiting act** has `{ digest, from, who may stop it }`. A change of the rules and a person's slow change differ only in who may make and who may stop them. A recovery has no waiting act and no end act: it is one start, signed by a quorum (Spec 09 §4).
+**A waiting act** has `{ digest, from, who may stop it }`. A change of the rules and a person's slow change differ only in who may make and who may stop them. A step that names another orderer is the same thing: two of the owner's keys at once, or one and the wait (Spec 09 §4).
 
 **What stays beside it, and why**
 
