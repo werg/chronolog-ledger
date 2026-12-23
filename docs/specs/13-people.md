@@ -94,6 +94,7 @@ A device has a **card**, which seldom changes, and a **row**, which changes with
 | 32–47 | the balance |
 | 48–63 | zeros |
 
+- **The zeros are there because the row is a *record*,** the one fixed form of Chronolog's state tree (its `docs/STATE_TREE.md`): 64 bytes, one hash step. A shorter row would take the same step, and a longer one more. So a hidden proof of "at least so much" opens one step and finds the amount at a fixed place.
 - **The row goes when the balance is zero.** Whether somebody is frozen does not stand here (§12.2).
 - Nobody opens an account, and no payment asks whether the payee has one (Spec 14 §3).
 
@@ -685,7 +686,8 @@ freezes: [ { owner: Id, resourceId: Id, freeze: bool, reason: Id } ]        0 to
 - Somebody can be frozen before they have anything.
 - **Whoever gives away something of an asset that can be frozen shows that its holder isn't:** the path to that place in `freezes/<asset>`, under a state of that topic that its members have signed. No row there means not frozen. The asset's id says whether this is needed (§12.1), so a payment in ku or any other asset without a freezer brings nothing.
 - **How old that state may be is in the asset's definition (`freshMs`).** It can't be a setting of the payer's topic, or somebody frozen would set it to a year.
-- *What it costs:* such payments are larger by a path. A freeze holds for everything dated more than `freshMs` after it, and before that for whoever shows a newer state. And if the members of `freezes/<asset>` sign nothing for longer than `freshMs`, nobody can pay in that asset until they do.
+- *What it costs:* such payments are larger by a path. A freeze holds for everything dated more than `freshMs` after it, and before that for whoever shows a newer state.
+- **A fresh signature is given when somebody asks for it.** The payer's device asks the members of `freezes/<asset>` for their word on the last closing (Spec 10 §3), which is the same root again if nothing has changed. So a quiet asset costs nothing, and a device asks ahead for what it pays with often. Only if so many of those members are away that no quorum is left can nobody pay in that asset.
 - Where nobody votes, every device has that topic and looks at the row itself, at the payment's place in the order.
 - Every act is in the log with its reason's hash. In a public ledger everybody can count them.
 
