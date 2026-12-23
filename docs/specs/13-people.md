@@ -9,24 +9,28 @@ It rests on Spec 03 (what is owned, and the kernel), Spec 05 (the tables), Spec 
 - **A person is an id, and the ledger knows which devices speak for it.** The id is the hash of their first key and stays the same for good. Money, objects and permissions belong to the id, never to a device.
 - **Only the person changes their devices**, with the helpers they chose. Whoever runs the log has no say in it.
 - **A transaction names persons, and each signature names a device.** So the same request from the phone and from the laptop is the same request.
-- **One signature is enough for an ordinary payment.** Nobody signs a fact around it.
+- **One signature is enough for an ordinary payment.** Nobody signs a fact around it. The everyday payment has a form of its own, 128 fixed bytes, which a machine can check and prove quickly (§6.6).
 - **Whoever wants work done can be made to pay for it**, also when the work ends in a refusal.
 
 **Words.** A *change device* is one with the right to change devices. A *slow change* waits; the waiting time is the person's own. The *payer* pays the fee and signs the whole transaction. *Now* is the time of the batch in an ordered domain, and the entry's own date where the order of the authors counts.
 
-`H(tag, a, b …)` is SHA-256 over the UTF-8 bytes of the tag and then the parts, as they are. CBOR is the ledger's strict CBOR. An id has 32 bytes, an amount 32 bytes with the highest first. All lists that are called sorted are sorted by bytes or by number, and nothing is in them twice.
+`H(tag, a, b …)` is SHA-256 over the UTF-8 bytes of the tag and then the parts, as they are. CBOR is the ledger's strict CBOR. An id has 32 bytes, an amount 32 bytes with the highest first. Numbers in the fixed records of §2 and §6.6 stand with the lowest byte first, as in the tree. All lists that are called sorted are sorted by bytes or by number, and nothing is in them twice.
+
+**An agreed order** is one that somebody closes with their signature, and whose batches have times that never go back. **One key is enough for that**: an owner's device, Namlu or another service, or a committee. Nothing on this page counts signatures or asks how many there are, and no rule needs a committee where one key would do. What differs is only whom one trusts. A single orderer who lies can leave entries out and date batches as they like, within what Spec 12 §4 says, so they could shorten a waiting time or open a new day early. They can never sign for a person, change a person's devices or move money. The opposite is the *order of the authors*, where everybody dates their own entries (§3). A host that only closes what the authors have dated, as on an ordinary page, does not make an agreed order. A ledger for money there lets the host or an owner's device order its domain, and one key does that too.
 
 ## 2. The tables
 
-Four tables join the twelve. All four are empty at the genesis.
+Five tables join the twelve, and `accounts` becomes a list. The five are empty at the genesis, but for the numbers of what the genesis defines and holds.
 
 | Table | What it is | Key | Row, greatest size | Who can change a row | Can its keys be guessed? |
 |---|---|---|---:|---|---|
 | `people` | map | person id | CBOR, 1,367 | the person, their helpers, or whoever finishes a change that is due | yes, by whoever knows the person |
 | `devices` | **list** | device number, from 0 | record, 64 | the device by paying, the person by changing it | yes, they are counted |
+| `accounts` | **list** | account number, from 0 | record, 64 | anyone can pay in | yes, they are counted |
+| `numbers` | map | owner ‖ resource id | CBOR, 54 | the freezer, for the reason in it | yes, by whoever knows both |
 | `charges0`, `charges1` | map | hash of an entry, or the one byte `00` | CBOR, 78 and 9 | nobody once there, but they are dropped (§8.5) | only by whoever has the entry |
 
-`devices` is the first list of the state. Its path has at most 32 levels, because nobody can crowd a place that is given out in order.
+The path in a list has at most 32 levels, because nobody can crowd a place that is given out in order. Numbers are given out in the order of the transactions, and within one in the order in which it names things. **No number is ever given out twice.** A list ends at 2^32 − 1.
 
 ### 2.1 `people`
 
@@ -45,32 +49,54 @@ Four tables join the twelve. All four are empty at the genesis.
 
 ### 2.2 `devices`
 
-A device has a **card**, which seldom changes, and a **record**, which changes with every payment. The state holds the record. The card travels with each signature, 310 bytes at most.
+A device has a **card**, which seldom changes, and a **record**, which changes with every payment. The state holds the record. The card travels with each signature.
 
-```text
-card = { key:    Id,                       the principal id of the device's ML-DSA-65 key
-         daily:  null | bytes[32],         its daily key: 16 bytes p, then 16 bytes root (Spec 08)
-         limits: null | [ { amount, resourceId } ],   null: no limit. Else 0 to 2, sorted, amount below 2^96
-         person: Id,
-         rights: 1..15 }                   sum of 1 pay, 2 grant, 4 act, 8 change
-```
-
-| Bytes of the record | What they hold, the highest byte first |
+| Bytes of the card, 128 | What they hold |
 |---|---|
-| 0–31 | `H("chronolog-ledger/device/v1", CBOR(card))` |
-| 32–35 | the day that `used` counts for |
-| 36–37 | next daily key number, 0 to 1,024 |
-| 38–39 | which of the 16 numbers before it are used: the lowest bit is the one just before |
-| 40–51 | used today of the first limit |
-| 52–63 | used today of the second limit |
+| 0–31 | the person's id |
+| 32–47, 48–63 | the daily key: `p`, then the root of its key tree (Spec 08). All 32 are zero if there is none |
+| 64–95 | the principal id of the device's ML-DSA-65 key |
+| 96–99, 100–111 | the first limit: asset number, and amount for a day |
+| 112–115, 116–127 | the second limit |
 
-- A new device gets the next free number, which is the length of the list. **A number is never given out again.** The record of a device that was removed is 64 zero bytes, for good.
+| Bytes of the record, 64 | What they hold |
+|---|---|
+| 0–31 | the card's hash: BLAKE3 `keyed_hash` of its 128 bytes. The key is the hash of the text `chronolog-ledger/device/v1`, as the tree makes its keys |
+| 32–43 | used today of the first limit |
+| 44–45 | next daily key number, 0 to 1,024 |
+| 46–47 | which of the 16 numbers before it are used: the lowest bit is the one just before |
+| 48–59 | used today of the second limit |
+| 60–62 | the day that `used` counts for |
+| 63 | the rights: the sum of 1 pay, 2 grant, 4 act, 8 change; and 16 if the device has limits |
+
+- **Limits:** without the 16 there is no limit, and the bytes for limits in the card are zero. With it, the card names 0 to 2 assets, the lower number first. A place that names none has the asset number 2^32 − 1 and the amount 0. No limit at all can thus not be mistaken for a limit of nothing. This page writes `limits: []` for a device with the 16 that names no asset: it spends nothing.
+- Where a transaction gives a device its card (§4.1), it names card and rights: `{ card: bytes[128], rights: 1..31 }`.
+- A new device gets the next free number, which is the length of the list. The record of a device that was removed is 64 zero bytes, for good.
 - At 2^32 − 1 numbers the list is full, and a new one is refused (`person:no_more_devices`). Everybody who has a device goes on.
-- **The rules check that a card is well formed:** a device with limits may not `grant`, since a permission could be larger than its limit. `daily` needs `pay`. An asset that `limits` does not name cannot be spent by this device at all. `limits: []` is a device that spends nothing.
+- **The rules check that a card is well formed:** a device with limits may not `grant`, since a permission could be larger than its limit. a daily key needs `pay`. An asset that the limits do not name cannot be spent by this device at all.
 - A record that is not zero belongs to a device that counts now. So a payment reads one record and not the row in `people`.
 - The person's own devices keep each other's cards (§10). A lost card of a removed device is no loss, since removing needs only the number.
 
-### 2.3 The rights
+### 2.3 Accounts and assets have numbers
+
+| Bytes of the record of an account, 64 | What they hold |
+|---|---|
+| 0–31 | the owner: a person's id, or that of an object's account |
+| 32–47 | the balance |
+| 48–51 | the asset's number |
+| 52–55 | the minute since when it is frozen, 0 if it is not (§12) |
+| 56–63 | zeros. The place is kept for a list with running totals (Chronolog's `PROOFS_BY_DESIGN.md` §3.4) |
+
+- **`numbers`** leads from owner and asset to the account: `{ number: u32, reason: null | Id }`. `reason` belongs to a freeze.
+- **An asset's number** stands beside its definition: a row in `definitions` becomes `{ definition, number }`, 600 bytes at most. It is the number of definitions there were before it. No definition ever goes, so no number comes twice.
+- **An account opens by itself** with the first thing paid into it, or when it is frozen before that. It never closes, also not at 0.
+- **An account's number stays with its owner and its asset for good.** The owner is a person or an object and never a device, so new devices change nothing. No act moves a number to somebody else. So nobody who is paid by number can be another than the one who was meant (§6.6).
+- **What circulates of an asset stays below 2^128.** A mint beyond that is refused (`resource:too_many`). So no balance can grow too large for its 16 bytes, and no payment can fail on the side of whoever gets it.
+- **Opening an account can cost something of its own**, `opening` in the config (§8.2). The number is never given back, so without it whoever pays one unit each to made-up ids fills the list and everybody's disk.
+- When the numbers run out (`account:no_more_numbers`), all accounts that exist go on. **Money for somebody without an account then goes out as an object** of theirs, so that no exit and no refund gets stuck. For a contract that is no difference, since it sees a payment into an account as a new object of that person anyway. The kit's payouts do this by themselves.
+- Everywhere but in §6.6 a transaction names owner and resource id, as today, and contracts see no numbers. The numbers come beside the body, as a help to find the record (§6.3).
+
+### 2.4 The rights
 
 | Right | Needed by a signer who |
 |---|---|
@@ -115,9 +141,9 @@ A body has at most one act in the field `people` (§6.1):
 { kind: "propose", person, change }       starts to wait
 { kind: "stop",    person, digest }
 { kind: "finish",  person, change }
-{ kind: "renew",   device: u32, card }
+{ kind: "renew",   device: u32, card, rights }
 
-change = { add: [ card ], remove: [ u32 ], recovery: null | { helpers, threshold, waitMs }, secret: null | Id }
+change = { add: [ { card, rights } ], remove: [ u32 ], recovery: null | { helpers, threshold, waitMs }, secret: null | Id }
 digest = H("chronolog-ledger/change/v1", person, CBOR(change))
 ```
 
@@ -142,7 +168,7 @@ digest = H("chronolog-ledger/change/v1", person, CBOR(change))
 | `finish` | nobody but the payer, who can be anybody | When `pending.readyAtMs` has come |
 | `renew` | the device itself, with its main key | At once |
 
-- **Within the signer's own rights:** a card's rights are among the signer's. If the signing device has limits, each card it adds has `limits: []`. Otherwise a stolen phone with a limit of 100 could add 15 more with 100 each.
+- **Within the signer's own rights:** its rights are among the signer's. If the signing device has limits, each card it adds has `limits: []`. Otherwise a stolen phone with a limit of 100 could add 15 more with 100 each.
 - **Helpers** are persons. Each signs as themselves, in `requiredSigners`, with a device that may `act`. The weights of those who signed are added up, and not all who are named have to sign (§6.5).
 - **Two devices that agree are not enough to act at once.** A person signs a transaction once, with one device. A thief with one change device would add a second and agree with themselves.
 - **No administrator, issuer or voter of the log can change a person**, stop a change or speed it up. There is no act for it.
@@ -167,7 +193,7 @@ Every device can stop a slow change, also one that may only pay. `stop` names th
 
 ### 4.5 Renewing a device
 
-`renew` replaces a device's own card: a new daily key after the old one's numbers are used up, or lower limits. Key, person and rights stay. Limits may only fall: each new one names an asset that the old card named, with no higher amount; from `null` any limits are allowed. The record keeps its number and its day, and what was used of each asset stays used. Only the key numbers start at 0. So nobody gets a second day's limit by renewing.
+`renew` replaces a device's own card: a new daily key after the old one's numbers are used up, or lower limits. Main key, person and the rights stay. Limits may only fall: each new one names an asset that the old card named, with no higher amount; from `null` any limits are allowed. The record keeps its number and its day, and what was used of each asset stays used. Only the key numbers start at 0. So nobody gets a second day's limit by renewing.
 
 ### 4.6 What a thief can do
 
@@ -230,7 +256,7 @@ A `StatementCore` loses `authorityCutMs`, and its `signers` are persons. A capab
 ```text
 { kind: "first", key: bytes[1952], signature: bytes[3309] }
 { kind: "main",  card, device: u32, key: bytes[1952], signature: bytes[3309] }
-{ kind: "daily", card, device: u32, number: 0..1023, signature: bytes[3280] }
+{ kind: "daily", card, device: u32, number: 0..1023, salt: bytes[8], signature: bytes[3280] }
 ```
 
 **The message** is 32 bytes. It names the person and the device, so a key that serves two people signs for one of them only. `device` is 4 bytes, and `ff ff ff ff` for the first key.
@@ -239,15 +265,17 @@ A `StatementCore` loses `authorityCutMs`, and its `signers` are persons. A capab
 |---|---|
 | the body | `H("chronolog-ledger/tx-sig/v2", person, device, txId)` |
 | a statement | `H("chronolog-ledger/statement-sig/v1", person, device, digest)` |
-| the whole transaction, by the payer | `H("chronolog-ledger/payer/v1", person, device, entry)` |
+| the whole transaction, by the payer | `H("chronolog-ledger/payer/v1", person, device, entry)`, and with a daily key `H("chronolog-ledger/payer-daily/v1", person, device, entry, salt)` |
+
+`card` is its 128 bytes. The salt is random. A daily signature depends on only 180 bits of its message, and somebody who has a say in the content could otherwise look beforehand for two contents that agree in them.
 
 **A signature is right** if:
 
 - `first`: §3 holds, and the ML-DSA-65 signature is right;
-- `main`: `card.person` is the person, `card.key` is the hash of `key`, the record with this number starts with the card's hash, and the ML-DSA-65 signature is right;
-- `daily`: the same for card and record; the signature opens to `card.daily`; and `number` is unused, so not below `next − 16`, and not marked. After it the number is marked. FORS is as in Spec 08: 15 trees of height 12, 1,024 numbers a key, the 15 values each with its path from below, then the path to the root. The rules check it themselves in about 215 compressions, and the host is not asked.
+- `main`: the card names the person and the hash of `key`, the record with this number starts with the card's hash, and the ML-DSA-65 signature is right;
+- `daily`: the same for card and record; the signature opens to the root in the card; and `number` is unused, so not below `next − 16`, and not marked. After it the number is marked. FORS is as in Spec 08: 15 trees of height 12, 1,024 numbers a key, the 15 values each with its path from below, then the path to the root. The rules check it themselves in about 215 compressions, and the host is not asked.
 
-Numbers may arrive out of order within 16. If a number was shown in a transaction that never happened, the device takes the next one all the same. A statement is never signed with the daily key.
+Numbers may arrive out of order within 16. For something new a device always takes the next number, also if the one before was shown in a transaction that never happened. **If it signs the same payment again, it takes the same number again**, up to 8 times: then at most one of them can ever be carried out, and a number is still safe (Spec 08 §3). A statement is never signed with the daily key.
 
 ### 6.3 The whole
 
@@ -255,7 +283,8 @@ Numbers may arrive out of order within 16. If a number was shown in a transactio
 Payload     = { evidence: [ bytes ], transaction: bytes }                       at most 16 pieces of evidence
 Transaction = { body,
                 payer:  { person: Id, evidence: Id, seen, signature },
-                proofs: { imports: [ LedgerImport ], signatures: [ null | signature ], statements: [ SignedStatement ] } }
+                proofs: { accounts: [ { number: null | u32, owner: Id, resourceId: Id } ],
+                          imports: [ LedgerImport ], signatures: [ null | signature ], statements: [ SignedStatement ] } }
 seen        = null | { recovery: u32, height: u64, digest: Id }
 ```
 
@@ -263,6 +292,10 @@ seen        = null | { recovery: u32, height: u64, digest: Id }
 - `payer.evidence` is `SHA-256(CBOR(evidence))`. So the payer signs the evidence as well, and `transaction` alone still is what a step commits to. Whoever judges a step takes the hash as it stands and needs no evidence. A checkable ledger takes no findings, so there the list is empty and the hash is that of the empty list (`finding:not_checkable`). Thus evidence that does not fit can never make a step mean two things.
 - `seen` is the last batch the payer's device had seen (Spec 09 §2). `null` where there are no batches.
 - The separate list of keys is gone: each signature brings its key.
+- **`accounts` says where to find each account**, sorted by owner and asset, at most 64. It has every account that the body names: those paid out of and into, those in `freezes`, and with a price the payer's and the one that fees go to. If one is missing, the form is wrong (`account:malformed`). It may have more, such as the account of an object's holder (§12.3).
+  - With a number, the rules read that record and check that it has this owner and this asset (`account:other_number`). `numbers` is not read.
+  - With `null`, they look in `numbers`, and open the account if there is none and something is paid into it. Whoever writes `null` pays for an opening, whether it was needed or not.
+  - The payer signs the entry, so no carrier can change a number. The body does not have them, so nobody else has to sign anew if one changes.
 - `signatures` has one place for each of `requiredSigners`, in that order.
 
 **One signature where one is enough.** If the payer is one of `requiredSigners`, their place in `signatures` is `null`, and their signature on the whole counts for the body too. It must be `null` then, so there is one way to write it. In any other place `null` is refused, but for a body with an act on a person (§6.5). This gives nothing away:
@@ -316,9 +349,64 @@ With five helpers of whom three are enough, nobody knows beforehand which three 
 | The limit of a device, the size, the count | They go by the signatures that are there, which the form tells |
 | A client that shows who signed, or asks "is my signature needed?" | It has to look at `signatures`, not at the names |
 
+### 6.6 The plain payment
+
+One person pays another in one asset, signed with the daily key. That is nearly all that happens in a ledger, so it has a fixed form. It is small, and quick to prove in a batch (Chronolog's `PROOFS_BY_DESIGN.md` §3.5). The 2.4 ms for each payment that Spec 08 §5 measured are for a simpler one: there the key stands in the account, and there are no devices, daily limits, fees or `commandId`. What these add is not measured yet (§18).
+
+```text
+transaction = 01 ‖ payment (128) ‖ card (128) ‖ signature (3,280)          3,537 bytes, no more and no less
+```
+
+| Bytes of the payment | What they hold |
+|---|---|
+| 0–3 | the payer's account number |
+| 4–7 | the payee's account number |
+| 8–11 | the asset's number |
+| 12–15 | the number of the payer's device |
+| 16–31 | the amount, above 0 |
+| 32–35 | the daily key number |
+| 36–39 | the last minute (since 1970) in which it may be carried out, above 0 |
+| 40–43 | the number of the account that fees go to. 2^32 − 1 if there is no price |
+| 44–47 | a random salt (§6.2) |
+| 48–63 | the first 16 bytes of the payee's id |
+| 64–95 | a memo or a claim: 32 bytes that the rules do not read. As a rule the hash of what is paid for |
+| 96–127 | `commandId`, or 32 zeros |
+
+**What is signed** is `id`, the BLAKE3 `keyed_hash` of the 128 bytes, which is two steps. Its key is `H("chronolog-ledger/plain/v1", log id, framed(domain id), rules)`. FORS signs `id`. It is also the entry's id.
+
+- **Ledger, rules and fee are in that key.** Log and domain are in it, so nothing can be repeated on another ledger. `rules` is in it, and with it the config and its price. The fee is the same for every plain payment, since its count is (§9.2), so the payer has agreed to it.
+- **No transaction can be read in both forms.** The general form is a CBOR map, whose first byte is never `01`. In CBOR `01` is a whole number that ends there. Nor does a signature for one serve the other: the messages are made with different hashes, tags and keys.
+
+**It is carried out if all of this holds, and otherwise refused for free, with nothing written.** There is one stage and no charge that remains:
+
+1. The length and the fixed values are right, the amount is above 0, payer and payee are not the same account, the ledger has an agreed order, and now is not after the last minute (`payment:malformed`, `bounds:invalid_window`).
+2. The device's record has the card's hash, the right `pay`, and the number is not used (§6.2). Signature and card fit (`person:…`, `auth:invalid_signature`).
+3. Both accounts exist (`account:not_open`), the payer's belongs to the person in the card, both are in this asset, and the payee's id begins with the 16 bytes named (`payment:other_payee`).
+4. The payer's account is not frozen, and has the amount and the fee (`asset:frozen`, `account:insufficient`). The device's limit allows both together (`person:over_limit`).
+5. With a `commandId`, `requests` does not have it (`intent:command_id_conflict`).
+6. With a price: the asset is the one that fees are paid in, and the account at 40–43 is that of `to` in this asset (`payment:other_fee`). Otherwise 2^32 − 1 stands there. In any other asset one pays with the general form.
+
+Then the balances, the device's record and the fee change, and with a `commandId` a row is written in `requests`. **Nothing goes into `receipts` or the charge tables.** The key number is used up, and that is what stops a repeat.
+
+**Nothing happens twice:**
+
+| What is repeated | What stops it |
+|---|---|
+| The same bytes | the key number |
+| The same payment, signed anew by the same device, for new rules or a later minute | it takes the same key number again, so only one can be carried out |
+| The same request from another device, in either form | `commandId`, made as in §10. The key in `requests` is the usual `requestKey`, with the payer as the only signer, so a plain payment and a general one find each other |
+
+**The kit sets a `commandId` unless the caller says that nobody will repeat this payment or ask for it later.** Without one, the state has no trace of a single payment but its key number, and once 16 newer ones are used nobody can tell from the state whether it was carried out or passed over. With zeros it saves a row and the search in a map. If the secret has changed since a request was first made, the device uses the general form, which has room for `earlierIds`.
+
+**A device signs a plain payment only with numbers from the settled state**, never from its view of what is still pending. In a batch that is given up, numbers can be given out in another way the next time.
+
+**Whom it reaches, and what the payer sees.** The person picks a payee by name or id, never by number. The device looks up the account, and shows who is paid, how much of which asset, the fee, and until when. **It makes the 16 bytes from the id that the person picked, and not from the record it found.** So a wrong number is refused, whoever got it wrong, and even a device that breaks the rule above pays no stranger. It could at most move another asset of its own person's. Sixteen bytes are enough: to find a second id with the same ones takes about 2^128 tries.
+
+Everything else goes in the general form: several payees or assets, somebody else paying the fee, a payee without an account, objects, contracts, permissions, a signature by the main key, a ledger without an agreed order. So does a payment that somebody asks for by a request at home (§8.6), and `Carried` does not take a plain one.
+
 ## 7. Two stages
 
-Every transaction runs in two stages. **Stage one is `pay`. Stage two is today's transition, on the state that `pay` left.** A refusal in stage two undoes stage two and nothing else.
+Every transaction in the general form runs in two stages. (A plain payment has one, §6.6.) **Stage one is `pay`. Stage two is today's transition, on the state that `pay` left.** A refusal in stage two undoes stage two and nothing else.
 
 ### 7.1 `pay`
 
@@ -330,7 +418,7 @@ In this order. Each of these refusals is **free**: nothing is written.
 | 2 | `rules` is the hash of this module and config | `intent:other_rules` |
 | 3 | What it counts is within the ledger's `maxFuel` | `bounds:exceeded` |
 | 4 | Time: from `validFromMs` to `validUntilMs`. With a price, also the window of §8.5 | `bounds:invalid_window`, `fee:window` |
-| 5 | On a checkable ledger: the whole size of Spec 07 §7.2, and no import or finding that it does not take | `bounds:not_checkable`, `import:not_checkable`, `finding:not_checkable` |
+| 5 | The numbers in `accounts` fit. On a checkable ledger: the whole size of Spec 07 §7.2, and no import or finding that it does not take | `account:other_number`, `bounds:not_checkable`, `import:not_checkable`, `finding:not_checkable` |
 | 6 | With a price: this entry was not charged before | `fee:already_charged` |
 | 7 | The payer's device and signature (§6.2), and the right to pay if the fee is above 0 | `person:not_a_device`, `person:key_number`, `person:not_allowed`, `auth:invalid_signature` |
 | 8 | The payer's account has the fee and is not frozen in this asset (§12), and their device's limit allows it | `fee:not_paid`, `asset:frozen`, `person:over_limit` |
@@ -344,7 +432,7 @@ With a price, `pay` then takes the fee from the payer's account, puts it into th
 Spec 03's stages as they are, but for this:
 
 1. A receipt for the plan (`intent:duplicate_already_committed`), or one in `requests` for `commandId` **or any of `earlierIds`** (`intent:command_id_conflict`). The key is always `requestKey` with that id, so the signers are in it, never the bare id.
-2. The other signatures of the body that are there, in order, and then the statements'. For each its person, device and rights. The payer's signature was checked in `pay`. If they are a signer too, their device must also have the rights that the body needs (§2.3).
+2. The other signatures of the body that are there, in order, and then the statements'. For each its person, device and rights. The payer's signature was checked in `pay`. If they are a signer too, their device must also have the rights that the body needs (§2.4).
 3. An act on a person (§4), if there is one. Then the transaction ends here.
 4. Everything else as today. Owners, holders, grantors and issuers are persons who signed.
 5. After conservation: each limited device's `out` (§5), with the payer's fee already in `used`.
@@ -363,14 +451,14 @@ Where anybody can make keys for nothing, a limit for each author limits nobody, 
 ### 8.2 In the config
 
 ```text
-price: null | { amount, asset, to, windowMs: 60,000..34,560,000,000 }
+price: null | { amount, opening, asset, to, windowMs: 60,000..34,560,000,000 }
 asset: Id   | ["resource", issuer, salt, freezer]
 freezer: null | Id | ["creator"] | ["account", i]
 issuer, to: Id | ["creator"] | ["account", i]
 ```
 
 - **`null` is a price of 0.** An `amount` of 0 is refused as a config, so there is one way to say it.
-- `amount` is what 1,000,000 units cost, in the smallest part of the asset.
+- `amount` is what 1,000,000 units cost, in the smallest part of the asset. `opening` is what each account costs that may have to be opened. It may be 0.
 - `asset` is any interchangeable resource of this ledger: its own unit as a rule. The names are those of a genesis (Spec 05 §4), so that a binding can be the same in every log. A resource is named by issuer, salt and freezer (§12.1) and not by its place in the genesis, because its id follows from those three and the log, and `run` is not given the genesis. If no such resource is defined, nobody can pay and nothing gets in; `trial` shows that before anybody binds it.
 - `to` is an account like any other. The money is not destroyed, and whoever may spend from there can hand it out. It can be the account of a treasury.
 - **Who sets it:** whoever can change the config, with its waiting time (Spec 12 §4). Everybody sees a new price coming. It is in `rules`, so nothing signed for the old price runs under the new one.
@@ -378,7 +466,7 @@ issuer, to: Id | ["creator"] | ["account", i]
 
 ### 8.3 What is charged
 
-`fee = ceil(amount × declared / 1,000,000)`. `declared` is the transaction's count by Spec 03 §2.2: everything that its bytes and form tell, and for its predicates the limits it names and not the steps they take. It is what `bound` says of a valid entry. So the fee is known before anything is judged, and the device shows it before the person signs. **No highest fee is named:** `rules` fixes the price, and the payer signs every byte the fee is computed from, the evidence through its hash. Nobody can make it dearer. A product over 2^256 − 1 is refused (`fee:not_paid`).
+`fee = ceil(amount × declared / 1,000,000) + opening × (how often `null` stands in `accounts`)`. `declared` is the transaction's count by Spec 03 §2.2: everything that its bytes and form tell, and for its predicates the limits it names and not the steps they take. It is what `bound` says of a valid entry. So the fee is known before anything is judged, and the device shows it before the person signs. **No highest fee is named:** `rules` fixes the price, and the payer signs every byte the fee is computed from, the evidence through its hash. Nobody can make it dearer. A product over 2^256 − 1 is refused (`fee:not_paid`).
 
 ### 8.4 Who pays, and what is free
 
@@ -386,7 +474,7 @@ issuer, to: Id | ["creator"] | ["account", i]
 |---|---|
 | Accepted | charged |
 | Refused in stage two: a wrong signature of another person, a consumed object, a contract that says no, a repeated request | charged, since the work was done |
-| Refused in `pay`: outside its time, other rules, too large to check, an import the rules don't take, too little money, an account frozen in the fee's asset, a payer's device that was removed | free |
+| Refused in `pay`: outside its time, other rules, a wrong account number, too large to check, an import the rules don't take, too little money, an account frozen in the fee's asset, a payer's device that was removed | free |
 | No room left in the batch | neither. The entry waits for the next one (Spec 11 §5) |
 | `late`: kept out for longer than the domain's window | free. It never reaches the rules. The person signs again, with the same `commandId` |
 | A wrong signature of the payer, or bytes that are no transaction | free. It is no entry |
@@ -399,7 +487,7 @@ issuer, to: Id | ["creator"] | ["account", i]
 3. **A look at the member's own settled state**: is the record there with this card, is the number unused, is the money there, was it charged? This is `pay` without the signature, as the query `ledger/admit/1`. An entry that fails is not passed on.
 4. Only then the signature, once for each entry. The result is kept by `entry` and the hash of the signature.
 
-Whoever orders does 3 again on the state before the batch and leaves out what fails. Forced inclusion (Spec 10) can demand an entry only if `pay` would take it on the state of the batch it is demanded from, which every member judges alike. So nobody is made to carry somebody's refusals.
+Whoever orders does 3 again on the state before the batch and leaves out what fails. Where several members order, forced inclusion (Spec 10) can demand an entry only if `pay` would take it on the state of the batch it is demanded from, which every member judges alike. So nobody is made to carry somebody's refusals.
 
 What gets past all this comes from an account with money. A payer can still send many entries at once of which the account can pay only the first. So the orderer adds up a payer's fees within a batch and leaves out the rest.
 
@@ -438,13 +526,15 @@ No other table can be emptied.
 
 | | Bytes |
 |---|---:|
-| `C`, the way to the tables: 16 instead of 12 | 2,647 (was 2,020) |
+| `C`, the way to the tables: 17 instead of 12 | 2,801 (was 2,020) |
 | A person's row, `9,030 + 1,367` | 10,397 |
 | A device: `1,227` for a path in a list of 32 levels, `122` for the key of its place, `64` for the record. All three are on the safe side | 1,413 |
-| An account, `9,030 + 106`: larger than today by the note that it is frozen (§12) | 9,136 |
-| With a price: two accounts, the charge, and the time under `00` | 36,419 |
+| An account by its number | 1,413 |
+| An account with `null`, or not in `accounts` at all: its row in `numbers`, `9,030 + 54`, and its record | 10,497 |
+| The definition of an asset, `9,030 + 600` | 9,630 |
+| With a price, in the general form: two accounts, the charge, and the time under `00` | 20,973 |
 
-`C` is computed from the names, as in Spec 05: 1,273 for the witness, 830 for the keys, 544 for a second secret each. A test computes it.
+`C` is computed from the names, as in Spec 05: 1,346 for the witness, 879 for the keys, 576 for a second secret each. A test computes it.
 
 **Which rows count follows from the form alone**, so it is known before anything is read:
 
@@ -452,24 +542,31 @@ No other table can be emptied.
 - for an act: the person's row, and the rows and devices of those who sign; a device for each number in `remove` and each card in `add`; for `renew` that device;
 - for each entry in `freezes`: the asset's definition and the account;
 - `requests` for `commandId` and each of `earlierIds`;
-- with a price: the four rows above. An account that the transaction names anyway counts once.
+- for a plain payment: the device, the two accounts, `requests` if it has a `commandId`, and with a price the account the fee goes to;
+- each account in `proofs.accounts`, with or without its number;
+- with a price, in the general form: the four rows above. An account that the transaction names anyway counts once.
 
-**One kind of row does not follow from the form:** for each consumed object, the account of its holder (§12.3) in each asset in it that can be frozen. The object alone tells which those are, since the id of an asset has the bit (§12.1), and no definition is needed for it. So it is a row of the second kind in Spec 07 §7.2, and is added with the object's others, input by input and resource by resource. The object is fixed by its version, so still nobody but the author decides whether a request fits. One object with 16 such assets adds up to 146,176 bytes, and emptying it into other people's accounts may then not fit into one step. So a client puts at most 8 assets that can be frozen into one object.
+**One kind of row does not follow from the form:** for each consumed object, the account of its holder (§12.3) in each asset in it that can be frozen. The object alone tells which those are, since the id of an asset has the bit (§12.1), and no definition is needed for it. So it is a row of the second kind in Spec 07 §7.2, and is added with the object's others, input by input and resource by resource. The object is fixed by its version, so still nobody but the author decides whether a request fits. One object with 16 such assets adds 167,952 bytes, but only 22,608 if `accounts` has the numbers. So a client always puts them in.
 
 | Step | Size, about |
 |---|---:|
-| A payment, signed with the daily key | 54,900 |
-| The same with the main key | 56,800 |
-| The same by a person with no row | 65,500 |
-| Any of them with a price | 36,400 more, and 9,136 less where the asset is the same |
-| The largest act: 16 cards added, 16 devices removed, new helpers, 17 signers with a first key each, four earlier ids, a price | 430,000 |
-| Eight freezes by a treasury, agreed by 16 statements | 380,000 at most |
-| Home's committee handed over by 58 (Spec 07: 400,142), with the new form and a price | 442,000 |
+| **A plain payment, with a `commandId`** | **19,700** |
+| The same without one | 10,600 |
+| Either with a price | 1,400 more |
+| A payment in the general form, daily key | 39,600 |
+| The same with the main key | 41,600 |
+| The same by a person with no row | 50,400 |
+| Any of the general ones with a price | 21,000 more, or 19,600 where the asset is the same |
+| Any of them, for each account without a number | 9,100 more |
+| 32 payments to new people in one transaction, with a price | 406,000 |
+| The largest act: 16 cards added, 16 devices removed, new helpers, 17 signers with a first key each, four earlier ids, a price | 413,000 |
+| Eight freezes by a treasury, agreed by 16 statements | 318,000 at most |
+| Home's committee handed over by 58 (Spec 07: 400,142), with the new form and a price | 427,000 |
 | **The bound** | **524,288** |
 
 These are calculated, not measured, apart from the 400,142.
 
-**The worst case is not an act but statements.** 16 statements can have 16 signers each. That would be 272 signatures and 1.5 MB, which does not fit into the bound, nor into the 1 MiB of a part. Each signature by a new person takes about 7,000 bytes with its device, or 15,700 with a first key. So a checkable ledger takes about 74 of the one, or 33 of the other, in one step. More is refused by its form (`bounds:not_checkable`), and only its author decides that.
+**The worst case is not an act but statements.** 16 statements can have 16 signers each. That would be 272 signatures and 1.5 MB, which does not fit into the bound, nor into the 1 MiB of a part. Each signature by a new person takes about 6,900 bytes with its device, or 15,700 with a first key. So a checkable ledger takes about 74 of the one, or 33 of the other, in one step. More is refused by its form (`bounds:not_checkable`), and only its author decides that.
 
 ### 9.2 The count (Spec 03 §2.2)
 
@@ -477,9 +574,12 @@ These are calculated, not measured, apart from the 400,142.
 |---|---:|
 | Each byte of `transaction`. It covers cards, keys and signatures, and checking a daily one | 1 |
 | Each device or person whose row is read or written, each of `earlierIds`, each entry in `freezes` | 1,000 |
-| `pay` with a price: four rows | 4,000 |
+| Each entry in `accounts`, with its number | 1,000 |
+| The same with `null` | 3,000 |
+| `pay` with a price, beside its two accounts | 2,000 |
+| A plain payment, by these prices: always | 10,537 with a `commandId`, 9,537 without |
 
-A payment counts about 20,000. The largest act counts about 160,000, and 512 KiB full of signatures about 600,000. All of it is far below 4,000,000. The whole count is known from the bytes, so `bound` answers for `pay` as for the rest.
+A payment in the general form counts about 20,000. The largest act counts about 160,000, and 512 KiB full of signatures about 600,000. All of it is far below 4,000,000. The whole count is known from the bytes, so `bound` answers for `pay` as for the rest.
 
 ## 10. The person's secret, and doing things once
 
@@ -491,11 +591,11 @@ commandId = HMAC-SHA-256(secret, "chronolog-ledger/command/v1" ‖ log id ‖ fr
 
 The request id is the app's: at most 1,024 bytes that name the thing wanted. For a request that never has to be repeated by another device, `commandId` is 32 random bytes.
 
-**Where the secret comes from.** It is 32 random bytes, made by the device that makes the person's first row, or that first needs one. It is never derived from a device's key, or it would go with the device. `people.secret` holds `H("chronolog-ledger/secret/v1", secret)`, so a device can tell whether it has the current one. The rules never see the secret.
+**Where the secret comes from.** It is 32 random bytes, made by the device that makes the person's first row, or that first needs one. It is never derived from a device's key, or it would go with the device. It is **one secret for the person, the same in all logs**, and the same one that proves without a name who somebody is (Chronolog's `PROOFS_BY_DESIGN.md` §3.2). Each use derives its own from it. `people.secret` holds BLAKE3 `derive_key("chronolog-ledger/secret/v1", secret ‖ log id)`. So a device can tell whether it has the current one, and nobody can see from the rows of two ledgers that they are of one person. The rules never see the secret.
 
 **How a device gets it.** Chronolog's group of the account seals content to all devices of a person. The person's secrets are kept there, all of them in order, and with them the cards of the devices and the content of proposed changes. A device that is added is taken into that group and gets everything in it. Nobody else does, no helper and no administrator. *The ledger needs of Chronolog that this group follows the list in `people`: it takes in who is added and puts out who is removed.*
 
-**When a device is removed** the change names a new secret in `secret`. The device that signs it makes the secret and seals it to those that stay. The removed one keeps the old secret. With it, it can test guesses about what was requested before, which it could do anyway, and about nothing after. Helpers who recover a person cannot make a secret for them, and leave `null`; the first new change device then sets one.
+**When a device is removed** the change names a new secret in `secret`. The device that signs it makes the secret and seals it to those that stay. Every other log where the person has a commitment to it gets a new one too. The removed one keeps the old secret. With it, it can test guesses about what was requested before, which it could do anyway, and about nothing after. Helpers who recover a person cannot make a secret for them, and leave `null`; the first new change device then sets one.
 
 **Nothing is paid twice across a change of secret.** A device that repeats a request puts the id under the current secret into `commandId`, and the ids under the secrets before it into `earlierIds`. The rules refuse it if any of them stands in `requests`, and otherwise write all of them:
 
@@ -562,14 +662,13 @@ resourceId = h with the lowest bit of its last byte set to 1 if there is a freez
 
 ```text
 freezes: [ { owner: Id, resourceId: Id, freeze: bool, reason: Id } ]        0 to 8, sorted, each account once
-AccountRecord = { balance: amount, frozen: null | { atMs: u64, reason: Id } }
 ```
 
 - **Freezing and releasing are acts of their own.** A body with `freezes` has only signers, references, statements, imports, redeemers, limits and ids beside it: no inputs, outputs, withdrawals, uses, mints, definitions, programs or act on a person (`freeze:mixed`). So a freeze never comes as a side effect.
 - **Who agrees:** if the freezer is a person, they sign, with a device that may `grant`. If it is an object's account, the object is among the references, and its contract accepts. It is asked once for each entry, with the new target `Freeze: i`, and it sees the list as `tx.freezes`. The kit's treasury treats it like a withdrawal: the threshold must agree, by signatures or by statements over the plan. There is no permission that hands this right on.
 - `reason` is the hash of a text. The text says why, on what ground, and where to object. The ledger does not read it, and the freezer owes it to the person. In a private ledger, and wherever a guess at the reason would hurt somebody, the text begins with 32 random bytes.
 - Freezing what is frozen already replaces time and reason. Releasing what is not frozen is refused (`freeze:not_frozen`). An asset without a freezer: `freeze:not_freezable`. Somebody else than the freezer: `freeze:not_allowed`.
-- It holds for everything ordered after it. An account with a balance of 0 can be frozen, and then has a row. A row goes when the balance is 0 *and* it is not frozen.
+- It holds for everything ordered after it. The minute goes into the account's record and the reason into its row in `numbers` (§2.3). An account that does not exist yet is opened by it.
 - Every act is in the log with its reason's hash. In a public ledger everybody can count them.
 
 ### 12.3 What a frozen holder can still do
@@ -658,7 +757,7 @@ Whether ku has a freezer is for its owner to decide, after legal advice (Namlu's
 | Read a page's session: which key is it, and for whom | `ledger/rows/1` files `devices` under the label `person` and, as long as the card is at hand, `key` |
 | One signature by two or more kinds of envelope | One signature by the payer. The others sign the body |
 
-**What `ledger/read/1` gains:** `person` (the row, by id), `device` (the record, by number), `charge` (by entry), and in `limits` the price. `balance` answers `{ amount, frozen }`, and `request` can be asked for an act by person, kind and `commandId`. **`ledger/rows/1` gains** the rows of `people`, filed under `owner` and under `helper` for each helper, so that somebody finds the people they help. `devices` rows have a number and the record.
+**What `ledger/read/1` gains:** `person` (the row, by id), `device` (the record, by number), `charge` (by entry), and in `limits` the price. `account` (the record, by number), `number` (by owner and asset). `balance` answers `{ amount, frozen, reason }`, and `request` can be asked for an act by person, kind and `commandId`. **`ledger/rows/1` gains** the number of an asset as a label of its definition, so that a device finds an asset by it, and the rows of `people`, filed under `owner` and under `helper` for each helper, so that somebody finds the people they help. `devices` rows have a number and the record.
 
 ## 14. Refusals
 
@@ -685,6 +784,12 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 | `intent:wrong_domain` | another log or domain | form |
 | `intent:command_id_conflict` | `commandId` or an earlier id was used | two |
 | `finding:not_checkable` | evidence on a checkable ledger | pay |
+| `payment:malformed` | a plain payment with a wrong length or a wrong fixed value, to oneself, or without an agreed order | form |
+| `payment:other_payee` | the account belongs to somebody else than the payer named, or holds another asset | free |
+| `payment:other_fee` | fees are paid in another asset, or go to another account | free |
+| `account:other_number` | in the general form: the record has another owner or asset. The device takes the numbers from the settled state and signs the entry again | pay |
+| `account:not_open` | a plain payment names a number that nobody has yet | free |
+| `account:no_more_numbers`, `resource:too_many` | §2.3 | two |
 | `asset:frozen` | a frozen holder would have less of the asset | pay for the fee, else two |
 | `freeze:mixed` | a body with `freezes` does something else too | form |
 | `freeze:not_freezable` | the asset has no freezer | two |
@@ -714,7 +819,8 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 11. **A name without a signature.** A body names a stranger who never signed: in an act, whose `commandId` the stranger also uses for a payment, which has to go through; in any other body, which is refused. Three of five helpers sign, then another three, for the same body: it happens once. Signatures are taken out until one too few is left. All helpers' signatures are taken out of a change that one device could have made alone: refused.
 12. **Getting round a freeze**: by a permission, an own object, a burn, a contract, a fee, a payment to oneself, an object with two assets, an incoming payment in the same transaction. By a frozen object that hands itself to a person, with its id kept. By a definition whose id has the wrong bit, or names another freezer than the id was made with. By a freezer of another asset, by the issuer, by a treasury short of one vote. Freeze and payment in one batch, in both orders.
 13. **A freeze and a vault**: the vault, somebody who asks and somebody who leaves are frozen at home, while a false post is struck and a true one stands. A vault whose stake can be frozen cannot be opened; an exit away is requested and then frozen, with a price and without; a vault closes over a frozen account and pays it once.
-14. **Two secrets**: the three cases of §10, and five changes of secret between the two tries.
+14. **A plain payment**: each of its 128 bytes changed; read as the general form and the other way round; repeated, repeated with the same number and other content, repeated from another device in the general form; to a number that a given-up batch gave to somebody else; from an account of another person with one's own device; with a fee account of the sender's choice; over the limit by the fee alone; on another ledger, and after a change of the price.
+15. **Two secrets**: the three cases of §10, and five changes of secret between the two tries.
 
 **Runs.**
 
@@ -722,6 +828,7 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 - A random run against a simple model of §4, with this checked after every step: every row has a way to change, no number comes back, no row is lost, and no change device came or went without the wait or the helpers.
 - The charge tables over many windows, with a changed `windowMs` and prices that come and go: nothing is charged twice, and old rows are gone. In a private state too, with a new state key while a table is empty.
 - With a price, any transition cut into `pay` and the rest gives the same root as the whole. With `null`, a refusal leaves the root.
+- A plain payment and the same one in the general form leave the same balances and the same device's record. Numbers and pairs of owner and asset match one to one after every random run, and no number changes hands.
 - The greatest row of each new table and one a byte larger; `C`; the largest act; the size of each step in §9.1. No row is read that was not counted.
 - The vaults of Spec 07 against a ledger with a price: a charged refusal left out of a post, a `Refused` for one that should have been charged, a request that runs out too early. The signers are silent for `closeMs` and then post a state from after a request ran out.
 - A device pays the fee for its own removal, and for its own renewal, with a price and without: its old record does not come back.
@@ -739,12 +846,14 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 9. Every row always has a way to change.
 10. `renew` never gives more for the day than was left.
 11. What the finding `Refused` finds, `pay` refuses. For an entry that touches only the payer's own accounts and own objects, nothing that others do makes `pay` refuse it, but for time, a change of rules, a freeze, and whoever has a permission or a device of the payer's.
-12. The size rule of Spec 07 §7.2 with the four new tables.
+12. The size rule of Spec 07 §7.2 with the five new tables and the lists.
+13. Account numbers and pairs of owner and asset match one to one, and a number never changes its owner. Balances never overflow.
+14. A plain payment does what the general form does for the same payment, happens at most once, and no bytes can be read in both forms.
 
 ## 16. What has to change in the other pages
 
 **Spec 03**
-- §1: owners, holders, grantors and issuers are persons. The capability's bounds by the cut go. The use of a permission counts toward the device's limit. `ResourceDescriptor` gets `freezer`, `ResourceId` its new formula (§12.1; also in Spec 00 §2.2), `AccountRecord` gets `frozen`, and an account with a balance of 0 has a row if it is frozen.
+- §1: owners, holders, grantors and issuers are persons. The capability's bounds by the cut go. The use of a permission counts toward the device's limit. `ResourceDescriptor` gets `freezer`, `ResourceId` its new formula (§12.1; also in Spec 00 §2.2), `AccountRecord` becomes the record of §2.3. What circulates of an asset stays below 2^128.
 - §2.1: `IntentBody`, `StatementCore`, `TransitionIntent` as in §6 here. The keys beside the intent go.
 - §2.2: `pay` before the six stages; stage 2 of the kernel reads devices instead of keys; prices of §9.2; the codes of §14. The sentence that a refusal leaves the state as it was holds only without a price.
 - Stage 3 and 4: `freezes`, the target `Freeze`, and that a frozen holder has no less afterwards.
@@ -753,17 +862,19 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 **Spec 04:** `ctxHasCap`, `ctxAuthorityCutMs` and their fields in the context go. `ctxFreezes` and the target `Freeze` come, and what the text on points adds. The term `canBeFrozen : Bytes32 → Bool` comes: whether the lowest bit of the last byte is 1, for one step. It belongs in the language's table of terms, its prices, its golden vectors, both evaluators and Lean, and needs nothing in the context. `ctxSigners` has the persons who signed.
 
 **Spec 05**
-- §1: sixteen tables. `devices` is a list, and "a table is a map" holds for the others. The rows of §2 here in both lists. `requests` can have several rows for one transaction. The greatest row of `accounts` is 106 (was 43) and of `definitions` 576 (was 534). A resource in a genesis has a `freezer`, whose names are filled in before the resources get their ids.
-- §2: `C` is 2,647.
+- §1: seventeen tables. `accounts` and `devices` are lists of records, and "a table is a map" holds for the others. An account has a record also at 0, so "no row when the balance is 0" goes. The rows of §2 here in both lists. `requests` can have several rows for one transaction. The greatest row of `definitions` is 600 (was 534). A resource in a genesis has a `freezer`, whose names are filled in before the resources get their ids.
+- §2: `C` is 2,801.
 - §3: how a list lies in nodes, and how a table is emptied. The tree does both already.
-- §5: `price` in the config; the payload of §6.3; the new questions and labels of §13. "An intent names the hash of module and config" gets the formula.
+- §5: `price` in the config; the payload of §6.3, and the plain payment of §6.6 as a second form of `transaction`; the new questions and labels of §13. "An intent names the hash of module and config" gets the formula.
 
 **Spec 07**
-- §3: `Refused` means "`pay` refuses it"; `Carried` tells `untilMs`. The rule for requests in §5 gets the time limit of §8.6, and the main key for their payer.
+- §3: `Refused` means "`pay` refuses it"; `Carried` tells `untilMs` and takes no plain payment. The rule for requests in §5 gets the time limit of §8.6, and the main key for their payer.
 - §3.1 and §4: `holders`, `cut` and `revoked` go from the rules. The row "Roles" goes, and "Fact id, author, command id" becomes: the entry's id and `requestKey`, which both follow from the transaction. There is no author.
 - "A step is an accepted transaction" becomes: a transaction that was accepted or charged.
 - §7.2: the kinds of rows and numbers of §9.1. A row in a list counts 1,413 in all. The accounts of the holders of consumed objects, for assets with a freezer, are rows of the second kind.
 - §5: what a freezer does to a request, and to whom one trusts with a vault (§12.4 here). The terms of a vault get `stake`, and `posts.ts` takes `bond` and `fee` in it. The contract refuses a `stake` that can be frozen. The order of refusal in §7.2 gets the holders' accounts, with the other rows that follow from an object. Attacks 2 and 22 fall away with the roles.
+
+**Spec 08:** the account record and the payment's words become those of §2.3 and §6.6 here. The key root is in the device's card and no longer in the account.
 
 **Spec 09 and 10:** the entry without a carrier; what can be demanded (§8.4); turns go by `by`.
 
@@ -771,10 +882,11 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 - §2: the message `admit`; `fact.author` only where there is a carrier; the interface `ledger/admit/1`.
 - §4: a table can be emptied in one write.
 - §5: "An open ledger needs a price" points here.
+- A device needs BLAKE3 to sign a plain payment and to make a card. TypeScript has none in the ledger today, so it comes from the module or a small WebAssembly file.
 - The runtime: the refusal `PRICE_NEEDS_ORDER` and the warning `LEDGER_WITHOUT_ORDER`.
 
 **Spec 12**
-- §5: sixteen tables instead of twelve. `people`, `devices` and the length of its list belong to what must never be lost, with the two charge tables, and `freezer` and `frozen`.
+- §5: seventeen tables instead of twelve. `people`, `devices`, `accounts`, `numbers`, the numbers of assets and the lengths of the lists belong to what must never be lost, with the two charge tables, and `freezer` and `frozen`.
 - §6: `rules` as named here. `earlierIds`.
 - §4: the sentence on a device that may only pay is §4.2 here.
 
@@ -803,11 +915,17 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 17. **One rule for a freeze: the holder has no less afterwards.** A list of forbidden ways would miss one.
 18. **The holder of an object is asked anew after the transaction** (§12.3). Following the object's id whoever owns it would do as well, but would cost a second row for each asset in each own object.
 19. **The bit stands in the asset's id** and not in the context (§12.1). In the context it would need the definition's row, 9,606 bytes for each asset, and would say nothing of an asset the transaction does not name. As it is, it is a look at one byte in Rust and in Lean, and a proof opens nothing for it. It costs one bit of the hash.
-20. **`frozen` stands in the account's row.** Every withdrawal reads that row anyway, so a freeze costs an ordinary payment no row more, only 63 bytes for each account.
+20. **`frozen` stands in the account's record**, which every withdrawal reads anyway. The reason stands in `numbers`, since a payment does not need it.
 21. **A change at once with helpers drops the waiting one**, and one made by a device alone does not (§4.3).
 22. **A freeze ends for a vault with the other ledger.** Otherwise the money would be stuck for good, with nobody left who could release it.
+23. **Account numbers in the ledger, but names in the body.** Contracts and people think in ids, and a proof needs numbers. The numbers come beside the body, where they save the general form a row for each account. If they stood in it, everybody would have to sign again when one changes.
+24. **A plain payment has one stage.** All that can go wrong with it is as cheap to find out as what `pay` checks anyway. So there is nothing to charge for, and no charge to keep.
+25. **It carries 16 bytes of the payee's id.** The number alone would be enough once a batch is final. Before that it may not be.
+26. **Its fee has to be in its own asset, and it names the account the fee goes to.** Without that number each payment would need the map. A second account of the payer's would make every proof longer for a case that the general form covers.
+27. **The rights stand in the device's record**, and the card is 128 fixed bytes. So the rules see the rights without the card, and a proof opens the card in two steps.
 
 ## 18. Open
 
 - Chronolog's account group has to follow the list in `people` (§10). That is a piece of work of its own, on the client's side.
 - Without helpers, two change devices that disagree stop each other for good. No rule can tell the owner from the thief.
+- What a plain payment costs to prove with its device, limit, fee and `commandId` has to be measured with the prototypes (`PROOFS_BY_DESIGN.md` §8). The insertion in `requests` goes into a map, which a hidden proof should not need. If that turns out dear, the request can stay outside the batch's proof and be shown openly. The bytes of the payment do not change by it.
