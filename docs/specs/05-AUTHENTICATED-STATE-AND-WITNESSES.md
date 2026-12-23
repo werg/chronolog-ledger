@@ -170,7 +170,23 @@ The verifier trusts its `LedgerPreState`: the ledger's identity (`logId`, `domai
 
 Any `Rejection` thrown during verification returns `{ ok: false, code, stage: 0 }`; `MissingTableNode`, `TypeError` and `RangeError` return `WITNESS_INCOMPLETE` at stage 0. The reference step proof backend (`createReferenceStepProofBackend`, `proof-backend.ts`, test only) re-executes one transition through `verifyStep` with the pinned interpreter and states the result as a `LedgerStepStatement` (`preStateDigest`, `postStateDigest`, `statementFuelUsed`, `effectRequestKey`, `effectsDigest`, `cut`). The statement binds each effect to the Chronolog effect id it is released under: the verifier reads the fact's request (log, partition, author, `commandId`) from the fact itself, and a statement whose `effectRequestKey` or effect ids differ from that request's is refused (`CORROBORATION_BINDING_MISMATCH`); its binding is in [Spec 02 §2.1](02-TEMPORAL-SEMANTICS.md) ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md), [Spec 06 §2.4](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
-### 3.3 Size, disclosure and Phase 3 targets
+### 3.3 On the state tree
+
+The ledger's state moves to Chronolog's state tree (Chronolog's `docs/STATE_TREE.md`, §8 is the format). The top is a map with the twelve tables of §2.2 by their names, each always there; a table is a map of byte strings from a row's key to its bytes, and a program's row is its canonical bytes. `domainStateRoot` is the digest of the top. Lean has this layout (`LedgerState.tables`, `StateTreeRows.lean`) and its proofs; until the Rust core lands, the reducer and `verifyStep` work as in §2.2 and §3.2.
+
+**What a reader's answer is worth.** An edit through a witness gives a root, is `refused`, or finds something `missing`.
+
+* `refused` is a verdict about the edit: the whole state refuses it too.
+* `missing` is none, neither for the edit nor against it. It only says that the witness is too small. In a dispute it counts against whoever had to bring the witness, never against the transition.
+* A witness can be too small and wrong at once. Which of the two a reader then reports is open, so nobody may decide anything by that difference. Neither is ever "accepted" or "not there".
+
+**What a judge asks of an edit of a private state,** with the keys its signer handed over for it:
+
+1. Are the keys the ones the signer committed to (`keysHash`)?
+2. Do they cover the edit (`covered`)? If not, that is the signer's own fault: `covered` is a call they can make before they sign.
+3. Does the edit give the claimed root? A refusal here is the refusal of the public edit, whoever made the keys (`private_verdict`), so the signer cannot blame them. For a wrong root the signer answers either way, since they committed to both.
+
+### 3.4 Size, disclosure and Phase 3 targets
 
 A witness grows with the tree's depth and the chunks a transition touches, not with the table sizes. It discloses what its nodes hold: the plaintext keys (`<table>/<hex key>`, order-keyed) and value hashes of every entry in a leaf chunk it carries, the tree's shape and cardinality, and the values the transition reads. A `chronolog-prolly-proof/v1` inclusion proof is a blinded Merkle path that discloses no neighbouring key or value; an absence proof discloses its bracketing neighbours' keys and value hashes. Hiding keys, cardinality or equality across proofs needs encrypted domains or zero-knowledge proofs ([Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 

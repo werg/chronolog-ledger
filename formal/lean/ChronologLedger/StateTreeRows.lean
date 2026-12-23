@@ -1,4 +1,5 @@
 import ChronologLedger.StateTreeSound
+import ChronologLedger.Tables
 
 /-!
 # Rows in a state tree
@@ -13,8 +14,6 @@ variable {hash : Hash}
 
 /-- A byte string as a value: plain, or cut in pieces if it is long. -/
 def bytesVal (b : ByteArray) : Val := if b.size ≤ pieceBytes then .plain (headBytes 2 b.size ++ b) else .long .bytes b
-
-abbrev Tables := List (String × List (ByteArray × ByteArray))
 
 def tableVal (rows : List (ByteArray × ByteArray)) : Val := .map (rows.map fun (k, v) => (bytesStep k, bytesVal v))
 def tablesVal (tables : Tables) : Val := .map (tables.map fun (name, rows) => (textStep name, tableVal rows))
@@ -237,11 +236,6 @@ def showsRow (root : Digest32) (witness : ByteArray) (limits : WitnessLimits) (t
     if shown.digest blake = row.digest blake then return w else throw (.witness "another row")
   | _, _ => throw (.witness "another row")
 
-/-- The row is in the table with this name, or, if there is no value, nothing is there at its key. -/
-def RowIs (tables : Tables) (table : String) (key : ByteArray) : Option ByteArray → Prop
-  | some v => ∃ rows, (table, rows) ∈ tables ∧ (key, v) ∈ rows
-  | none => ∀ rows, (table, rows) ∈ tables → key ∉ rows.map Prod.fst
-
 /-- The steps of all rows, each hashed for its place in the tree. -/
 def stepInputs (tables : Tables) : List (Use × ByteArray) :=
   (tables.flatMap fun (name, rows) => textStep name :: rows.map fun (k, _) => bytesStep k).map (Use.key, ·)
@@ -354,5 +348,98 @@ theorem row_sound {root : Digest32} {witness : ByteArray} {limits : WitnessLimit
           subst this
           exact ⟨rows, hrows, hrow⟩
         · cases shown
+
+/-! ## One root, one ledger -/
+
+/-- What is built of a map has at each entry's place what is built of its value. -/
+theorem member_there {kvs : List (ByteArray × Val)} {t : Tree} (h : treeOf blake (.map kvs) none = .ok t) {k : ByteArray} {v : Val} (m : (k, v) ∈ kvs) :
+    ∃ u, t.member blake k = .ok (some u) ∧ treeOf blake v none = .ok u := by
+  obtain ⟨x, hx, yes, no, once⟩ := member_built blake_size h k
+  cases x with
+  | none => exact absurd rfl (no rfl k v m)
+  | some u =>
+    obtain ⟨k', v', m', same, built⟩ := yes u rfl
+    cases once_same once m m' same.symm
+    exact ⟨u, hx, built⟩
+
+private theorem step_in {tables : Tables} {table : String} {rows : List (ByteArray × ByteArray)} (m : (table, rows) ∈ tables) :
+    (Use.key, textStep table) ∈ stepInputs tables ∧ ∀ {k v}, (k, v) ∈ rows → (Use.key, bytesStep k) ∈ stepInputs tables :=
+  ⟨List.mem_map_of_mem (List.mem_flatMap.mpr ⟨_, m, List.mem_cons_self⟩),
+    fun r => List.mem_map_of_mem (List.mem_flatMap.mpr ⟨_, m, List.mem_cons_of_mem _ (List.mem_map.mpr ⟨_, r, rfl⟩)⟩)⟩
+
+private theorem row_moves {a b : Tables} {t : Tree} (ha : tablesTree a = .ok t) (hb : tablesTree b = .ok t) (apart : NoCollision (stepInputs a ++ stepInputs b))
+    {table : String} {key v : ByteArray} (h : RowIs a table key (some v)) : RowIs b table key (some v) := by
+  obtain ⟨rows, hr, hv⟩ := h
+  have step : ∀ {x y : ByteArray}, (Use.key, x) ∈ stepInputs b → (Use.key, y) ∈ stepInputs a → blake (.key x) = blake (.key y) → x = y := fun hx hy e =>
+    (Prod.mk.inj (apart.apart _ (List.mem_append_right _ hx) _ (List.mem_append_left _ hy) e)).2
+  obtain ⟨u, atA, builtA⟩ := member_there ha (List.mem_map_of_mem (f := fun (x : String × List (ByteArray × ByteArray)) => (textStep x.1, tableVal x.2)) hr)
+  obtain ⟨w, atRow, builtRow⟩ := member_there builtA (List.mem_map_of_mem (f := fun (x : ByteArray × ByteArray) => (bytesStep x.1, bytesVal x.2)) hv)
+  obtain ⟨x, hx, yes, _⟩ := member_built blake_size hb (textStep table)
+  cases atA.symm.trans hx
+  obtain ⟨_, _, m, same, built⟩ := yes u rfl
+  obtain ⟨⟨table', rows'⟩, hr', e⟩ := List.mem_map.mp m
+  cases e
+  cases textStep_inj (step (step_in hr').1 (step_in hr).1 same)
+  obtain ⟨y, hy, yes, _⟩ := member_built blake_size built (bytesStep key)
+  cases atRow.symm.trans hy
+  obtain ⟨_, _, m, same, builtRow'⟩ := yes w rfl
+  obtain ⟨⟨key', v'⟩, hv', e⟩ := List.mem_map.mp m
+  cases e
+  cases bytesStep_inj (step ((step_in hr').2 hv') ((step_in hr).2 hv) same)
+  cases bytesVal_inj builtRow' builtRow
+  exact ⟨rows', hr', hv'⟩
+
+/-- **Tables with one root have the same rows.** -/
+theorem one_root_one_ledger {a b : Tables} {t u : Tree} (ha : tablesTree a = .ok t) (hb : tablesTree b = .ok u) (same : t.digest blake = u.digest blake)
+    (apart : NoCollision (t.inputs ++ u.inputs ++ stepInputs a ++ stepInputs b)) (table : String) (key : ByteArray) (value : Option ByteArray) :
+    RowIs a table key value ↔ RowIs b table key value := by
+  have sub : ∀ {xs}, (∀ x ∈ xs, x ∈ t.inputs ++ u.inputs ++ stepInputs a ++ stepInputs b) → NoCollision xs := fun s =>
+    ⟨fun x hx y hy => apart.apart x (s x hx) y (s y hy), fun x hx => apart.notEmpty x (s x hx)⟩
+  obtain ⟨g, w⟩ := built_state ha
+  obtain ⟨g', w'⟩ := built_state hb
+  cases one_root_one_state g g' w w' same (sub fun x hx => List.mem_append_left _ (List.mem_append_left _ hx))
+  have ab := @row_moves a b t ha hb (sub fun x hx => by simp only [List.mem_append] at hx ⊢; rcases hx with h | h <;> simp [h]) table key
+  have ba := @row_moves b a t hb ha (sub fun x hx => by simp only [List.mem_append] at hx ⊢; rcases hx with h | h <;> simp [h]) table key
+  have gone : ∀ {a b : Tables}, (∀ {v}, RowIs b table key (some v) → RowIs a table key (some v)) → RowIs a table key none → RowIs b table key none := fun back no rows hr hk => by
+    obtain ⟨⟨_, v⟩, hv, rfl⟩ := List.mem_map.mp hk
+    obtain ⟨rows', hr', hv'⟩ := back ⟨rows, hr, hv⟩
+    exact no rows' hr' (List.mem_map.mpr ⟨_, hv', rfl⟩)
+  cases value with
+  | some v => exact ⟨ab, ba⟩
+  | none => exact ⟨gone ba, gone ab⟩
+
+/-! ## The commitment -/
+
+/-- What a reader's refusal is called where only that it refused matters. -/
+def Err.text : Err → String
+  | .missing _ => "tree:missing"
+  | .witness _ => "tree:witness"
+  | .edit _ => "tree:edit"
+  | .value _ => "tree:value"
+
+/-- All that is hashed when a witness is checked for a row, and for the tree of the tables. -/
+def rowHashed (limits : WitnessLimits) (tables : Tables) (root : Digest32) (table : String) (key : ByteArray) (value : Option ByteArray) (witness : ByteArray) : List (Use × ByteArray) :=
+  (match showsRow root witness limits table key value with
+    | .ok w => w.inputs
+    | .error _ => []) ++
+  (match tablesTree tables with
+    | .ok t => t.inputs
+    | .error _ => []) ++ rowInputs value ++ stepInputs tables ++ pathInputs table key
+
+/-- The tables' state tree, for witnesses within `limits`. -/
+def commitment (limits : WitnessLimits) : Commitment where
+  rootOf tables := ((tablesTree tables).map (·.digest blake)).mapError Err.text
+  shows root table key value witness := ((showsRow root witness limits table key value).map fun _ => ()).mapError Err.text
+  Apart tables root table key value witness := NoCollision (rowHashed limits tables root table key value witness)
+  sound {tables root table key value witness} h is apart := by
+    cases shown : showsRow root witness limits table key value with
+    | error => rw [shown] at h; cases h
+    | ok w =>
+      cases built : tablesTree tables with
+      | error => rw [built] at is; cases is
+      | ok t =>
+        rw [built] at is
+        refine row_sound shown built (Except.ok.inj is) ?_
+        simpa only [rowHashed, shown, built] using apart
 
 end ChronologLedger.StateTree

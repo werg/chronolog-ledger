@@ -13,7 +13,7 @@ namespace ChronologLedger
 /-- What reading references keeps of the imports: they are the carried ones so far, each checked. -/
 private structure Reading (c : BatchContext) (a : References) : Prop where
   carried : a.imports.map Prod.snd = c.imports.take a.imports.length
-  checked : ∀ p ∈ a.imports, p.2.id = .ok p.1.1 ∧ Attested c.verify p.2 ∧ c.vouches p.2 = true
+  checked : ∀ p ∈ a.imports, p.2.id = .ok p.1.1 ∧ Attested c.verify c.commits p.2 ∧ c.vouches p.2 = true
 
 private theorem reference_ok {c : BatchContext} {s : LedgerState} {b : IntentBody} {a t : References} {r : ReadOnlyRef}
     (sofar : Reading c a) (h : readReference c s b a r = .ok t) :
@@ -85,7 +85,7 @@ private theorem used_ok {s : LedgerState} {b : IntentBody} {l : Loaded} {definit
 private theorem imports_read {c : BatchContext} {s : LedgerState} {b : IntentBody} {outputs : List VersionedObject} {a : Authorized}
     (h : readStage c s b outputs = .ok a) :
     a.imports.map (·.carried) = c.imports ∧ a.imports.map (fun u => (u.id, u.target)) = b.namedImports ∧
-    ∀ u ∈ a.imports, u.carried.id = .ok u.id ∧ (Attested c.verify u.carried ∧ c.vouches u.carried = true) ∧
+    ∀ u ∈ a.imports, u.carried.id = .ok u.id ∧ (Attested c.verify c.commits u.carried ∧ c.vouches u.carried = true) ∧
       importActor b a.loaded (knownTo s b []).definition u.target = some u.actor ∧ (u.actor, u.id) ∉ s.imports.map Prod.fst := by
   simp only [readStage, bind_ok, require_ok] at h
   obtain ⟨_, _, refs, hrefs, _, whole, _, _, us, hus, _, _, _, _, _, _, _, _, _, _, _, _, h⟩ := h
@@ -113,9 +113,20 @@ private theorem imports_read {c : BatchContext} {s : LedgerState} {b : IntentBod
 theorem imports_attested {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (h : transition c s tx = .accepted a) :
     a.authorized.imports.map (·.carried) = c.imports ∧ a.authorized.imports.map (fun u => (u.id, u.target)) = tx.body.namedImports ∧
-    ∀ u ∈ a.authorized.imports, u.carried.id = .ok u.id ∧ Attested c.verify u.carried ∧ c.vouches u.carried = true := by
+    ∀ u ∈ a.authorized.imports, u.carried.id = .ok u.id ∧ Attested c.verify c.commits u.carried ∧ c.vouches u.carried = true := by
   obtain ⟨carried, ids, checked⟩ := imports_read (accepted_stages h).readOk
   exact ⟨carried, ids, fun u hu => ⟨(checked u hu).1, (checked u hu).2.1⟩⟩
+
+/-- **What an import shows is a row of the other ledger**: in all tables with the root its committee signed, the row it
+    carries is there, or, for one that shows something unused, none is. -/
+theorem import_is_a_row {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a)
+    {u : ImportUse} (hu : u ∈ a.authorized.imports) {table : String} {key : ByteArray} {value : Option ByteArray} {tables : Tables}
+    (row : u.carried.row.entry u.carried.attestation.domainId = .ok (table, key, value))
+    (root : c.commits.rootOf tables = .ok u.carried.attestation.domainStateRoot)
+    (apart : c.commits.Apart tables u.carried.attestation.domainStateRoot table key value u.carried.proof) : RowIs tables table key value := by
+  obtain ⟨_, _, _, at_, holds⟩ := ((imports_attested h).2.2 u hu).2.1.inState
+  cases at_.symm.trans row
+  exact holds tables root apart
 
 /-- **Only the predicate it is for uses an import up.** Each import of an accepted transition is used up
     for the object, the owner of an object's accounts, or the resource its target names, and the

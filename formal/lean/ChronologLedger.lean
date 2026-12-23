@@ -14,6 +14,8 @@ import ChronologLedger.Effects
 import ChronologLedger.SettlementQc
 import ChronologLedger.Canonical
 import ChronologLedger.ProllyPath
+import ChronologLedger.Tables
+import ChronologLedger.ProllyRows
 import ChronologLedger.Imports
 import ChronologLedger.Capabilities
 import ChronologLedger.Conservation

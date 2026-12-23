@@ -1,4 +1,4 @@
-import ChronologLedger.ProllyPath
+import ChronologLedger.ProllyRows
 import ChronologLedger.SettlementQc
 
 /-!
@@ -7,10 +7,10 @@ import ChronologLedger.SettlementQc
 A transition names something of another ledger by `importId`; the fact that carries it brings the
 state a committee signed, the certificate, the committee, and the row's place in that state.
 
-The place is the path from the tables' root to the one entry, or to the gap where it would be. An accepted
-import's row holds in every state the attested root is of (`Attested.inState`), if no two of the strings
-hashed for that state's tree and in checking the path have the same SHA-256. A committee can sign 32 bytes
-that are no state's root; that is among what trusting it means.
+The place is shown from the tables' root, as the ledger's commitment has it (`Commitment`). An accepted import's
+row holds in every state the attested root is of (`Attested.inState`), if the hash can be trusted for what is
+hashed for that state and in checking the place. A committee can sign 32 bytes that are no state's root; that is
+among what trusting it means.
 -/
 
 namespace ChronologLedger
@@ -48,7 +48,7 @@ structure LedgerImport where
   /-- Whoever carries an import names its committee; the predicate that acts on it judges whether to believe that one. -/
   committee : CommitteeConfig
   row : ImportedRow
-  /-- Chronolog's prolly proof, as it is carried. -/
+  /-- What shows the row under the attested root, as it is carried. -/
   proof : ByteArray
 
 /-- A ledger and the committee this log's authority believes about its state. It admits nothing by
@@ -85,34 +85,25 @@ def ExecutionAttestation.context (a : ExecutionAttestation) : QcContext :=
 def ExecutionAttestation.signable (a : ExecutionAttestation) : Signable :=
   .execution a.executedInputFrontierHash a.executionFrontierHash a.domainStateRoot
 
-/-- The key of the source's tables a row is at and its value there, none for what is missing. -/
-def ImportedRow.entry (domainId : String) (row : ImportedRow) : Result (ByteArray × Option ByteArray) := do
-  let (table, key, value) ← (match row with
-    | .object o => do
-      require (o.domainId = domainId) "import:not_in_state"
-      return ("objects", o.ref.objectId, some (← encodeLedgerCbor o.encode))
-    | .account k n => do return ("accounts", k.1 ++ k.2, some (← encodeLedgerCbor (fields [("balance", amountBytes n.val)])))
-    | .unused a i => pure ("imports", a ++ i, none) : Result (String × ByteArray × Option ByteArray))
-  let (key, value') := Prolly.entry table key (value.getD ByteArray.empty)
-  return (key, value.map fun _ => value')
+/-- Where in the source's tables a row is, and its value there, none for what is missing. -/
+def ImportedRow.entry (domainId : String) : ImportedRow → Result (String × ByteArray × Option ByteArray)
+  | .object o => do
+    require (o.domainId = domainId) "import:not_in_state"
+    return ("objects", o.ref.objectId, some (← encodeLedgerCbor o.encode))
+  | .account k n => do return ("accounts", k.1 ++ k.2, some (← encodeLedgerCbor (fields [("balance", amountBytes n.val)])))
+  | .unused a i => return ("imports", a ++ i, none)
 
-/-- The row is an entry of the source's tables, or, for an `unused` one, no entry has its key. -/
-def ImportedRow.holds (domainId : String) (entries : List (ByteArray × ByteArray)) (row : ImportedRow) : Prop :=
-  ∃ key value, row.entry domainId = .ok (key, value) ∧ match value with
-    | some v => (key, v) ∈ entries
-    | none => key ∉ entries.map Prod.fst
-
-/-- Check the path an import carries to its row; the strings hashed on the way. -/
-def LedgerImport.opened (x : LedgerImport) : Result (List ByteArray) := do
-  let (key, value) ← x.row.entry x.attestation.domainId
-  Prolly.checkProof x.attestation.domainStateRoot key value (← Prolly.readProof x.proof)
+/-- Check what an import carries of the place of its row. -/
+def LedgerImport.shown (commits : Commitment) (x : LedgerImport) : Result Unit := do
+  let (table, key, value) ← x.row.entry x.attestation.domainId
+  commits.shows x.attestation.domainStateRoot table key value x.proof
 
 /-- Its committee signed the state it names, and the row holds there. Whether to believe that
     committee is not asked here: a committee that signs a false state is believed by whoever trusts it. -/
-def checkImport (verify : VerifySignature) (x : LedgerImport) : Result Unit := do
+def checkImport (verify : VerifySignature) (commits : Commitment) (x : LedgerImport) : Result Unit := do
   let a := x.attestation
   verifySettlementQC verify a.signable a.committeeConfigHash x.certificate x.committee a.context a.context
-  let _ ← recode "import:not_in_state" x.opened
+  recode "import:not_in_state" (x.shown commits)
 
 /-! ## What an accepted certificate says -/
 
@@ -153,26 +144,19 @@ theorem verifySettlementQC_ok {verify : VerifySignature} {s : Signable} {named :
     exact ⟨_, signed (m, q.signatures[i]'(count ▸ lt)) (List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr
       ⟨hi, List.getElem?_eq_getElem _⟩))⟩
 
-/-- The strings hashed in checking the path of an import. -/
-def LedgerImport.hashed (x : LedgerImport) : List ByteArray := match x.opened with
-  | .ok strings => strings
-  | .error _ => []
-
 /-- What an import proves: more than two thirds of the committee it names signed the state it is from,
-    and its row holds in that state: in all the entries any tree with the attested root has. -/
-structure Attested (verify : VerifySignature) (x : LedgerImport) : Prop where
+    and its row holds in that state: in all tables with the attested root. -/
+structure Attested (verify : VerifySignature) (commits : Commitment) (x : LedgerImport) : Prop where
   certified : Certified verify x.attestation.signable x.attestation.context x.attestation.committeeConfigHash x.committee
-  inState : ∀ entries, Prolly.root entries = .ok x.attestation.domainStateRoot → Prolly.NoCollision (Prolly.treeHashed entries ++ x.hashed) →
-    x.row.holds x.attestation.domainId entries
+  inState : ∃ table key value, x.row.entry x.attestation.domainId = .ok (table, key, value) ∧
+    ∀ tables, commits.rootOf tables = .ok x.attestation.domainStateRoot → commits.Apart tables x.attestation.domainStateRoot table key value x.proof →
+      RowIs tables table key value
 
-theorem checkImport_ok {verify : VerifySignature} {x : LedgerImport} (h : checkImport verify x = .ok ()) : Attested verify x := by
+theorem checkImport_ok {verify : VerifySignature} {commits : Commitment} {x : LedgerImport} (h : checkImport verify commits x = .ok ()) : Attested verify commits x := by
   simp only [checkImport, bind_ok, recode_ok] at h
-  obtain ⟨_, signed, strings, opened, _⟩ := h
-  refine ⟨(verifySettlementQC_ok signed).2, fun entries is apart => ?_⟩
-  have hashed : x.hashed = strings := by simp only [LedgerImport.hashed, opened]
-  rw [hashed] at apart
-  simp only [LedgerImport.opened, bind_ok] at opened
-  obtain ⟨⟨key, value⟩, at_, proof, _, checked⟩ := opened
-  exact ⟨key, value, at_, Prolly.proof_sound checked is apart⟩
+  obtain ⟨_, signed, shown⟩ := h
+  simp only [LedgerImport.shown, bind_ok] at shown
+  obtain ⟨⟨table, key, value⟩, at_, shown⟩ := shown
+  exact ⟨(verifySettlementQC_ok signed).2, table, key, value, at_, fun _ is apart => commits.sound shown is apart⟩
 
 end ChronologLedger
