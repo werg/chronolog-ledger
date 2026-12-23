@@ -57,7 +57,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 - So there is no second list that a carrier could get wrong. A host that only passes entries on and does not have the program can be told the topics, but nobody relies on that.
 
 - What only follows from the *content* of an object, such as the contract that guards it or who holds it, the author's device looks up and names. A permission lies with all its ancestors in the topic of whoever gave the first one, so that is the one to name. The payer signs the list, so no carrier can change it.
-- **Using a topic that is not named refuses the transaction** (`topic:not_named`), with nothing changed, on every device alike. It is not a fault of the device: then one odd entry would stop everybody for good.
+- **Using a topic that is not named refuses the transaction** (`topic:not_named`), with nothing changed, on every device alike. It is a refusal like any other, also towards a vault (Spec 07 §7.1): otherwise somebody could request a transaction that leaves out a topic, and no honest post could answer it. A client checks its own list before it signs. It is not a fault of the device: then one odd entry would stop everybody for good.
 - *A topic whose content a device does not have is asked for.* That is never a refusal.
 - *No rule goes through all topics or all rows of a table*, or asks for the next free number.
 - A refused transaction has its list too. Money that comes late can make it possible, so it has to run again like any other.
@@ -77,8 +77,6 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 **Everything stands under a hash, and nothing is numbered.** A number is the length of a list when something is added. In the order of the authors' times an addition that comes late moves all numbers after it, and so does a recovery that gives up batches. A payment that was signed with a number then means something else. If an asset is signed as a number, somebody can define a worthless one of their own so that it takes this number.
 
 **An asset's id covers its whole definition**, by a hash of it. Today it covers log, domain, issuer and a salt. Two different definitions could then have the same id and change places when an entry comes late.
-
-**Leaving out a topic is no refusal towards others.** `topic:not_named` says nothing about whether the transaction would have been allowed. For a vault it is no answer to a request, like a step that could not be run (Spec 07 §2). Otherwise "it was refused" would be true of an exit that only left something out by a mistake.
 
 **Balances**
 
@@ -243,7 +241,7 @@ The members present are drawn into groups, and each decides about the topics tha
 | 03 §1 | `once` in every body, in place of `commandId`, `requests` and `receipts` |
 | 04 | which balances a contract sees |
 | 05 | the tree by topics; the list in the entry; the rule about using others |
-| 07 | a step is shown with the topics it names, and its size is counted by them; `topic:not_named` shows no `Refused` |
+| 07 | a step is shown with the topics it names, and its size is counted by them |
 | 11 | one call over several topics; entries run side by side |
 
 ## 9. To be proved and tested
