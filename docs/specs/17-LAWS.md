@@ -94,7 +94,7 @@ So a resource names its checker by its laws, and another checker is a change of 
 
 **The aim is that the text is what runs.** The proof reaches from the module back to the compiler's intermediate form. For the last piece, from there to the text, the front end that is written in the proof language itself would have to be the definition of the language on the log. That is a large piece of work, and it gives "laws about the source code" its full meaning.
 
-**Until then the source kept beside the module is only the author's word,** until somebody compiles it again and gets the same module. No safety rests on that, but people and agents read the source. So a client says which of the two it is.
+**Until then the source kept beside the module is only the author's word,** unless the build itself ran on the log (section 5), or until somebody compiles it again and gets the same module. No safety rests on that, but people and agents read the source. So a client says which of the two it is.
 
 ## 4. How others know
 
@@ -109,13 +109,30 @@ A small check takes less than a second. How long one of a whole program takes is
 
 *A small proof of the run,* which any phone could check, is not worth it now. The Lean check of Chronolog's core takes 2.0 billion units, and by the times measured for its prover that would be one to three weeks on one computer (calculated).
 
-## 5. What builds on the log lack for this
+## 5. Building in Chronolog's Unix
+
+**The log has a Unix, so a build is a script that runs there,** as on any computer: a shell, files, processes that start others, `make`-like steps, and Clang. Compiling C in it is a claimed build already: the key covers the command, the image and every file it read, and two people get the same bytes (`docs/DESKTOP_APPS.md` in Chronolog OS). Checking a proof is one more command in that script. So nothing here needs a build system of its own.
+
+There are two ways to run a tool:
+
+| | Compiled to WebAssembly | In the emulated Linux machine (64-bit RISC-V) |
+|---|---|---|
+| Good for | what runs often: the checker, small compilers | tools as they are, without a port |
+| Nested calls | at most 1,024 | the guest's own stack, so no such limit |
+| Memory | at most 4 GB for each process | 1 GB as our machines are set. It is a setting, but the emulator itself has to fit into 4 GB |
+| Speed | near that of WebAssembly | about 100 million instructions a second, and 1,000 or more with the native translator (measured on simple loops) |
+
+**Rattle's own build is made for this.** Its reference build is a Bash script in which every step is one run of the checker that prints a file for later ones: 721 runs for a ten-line program. So it falls into pieces that can be claimed one by one, run side by side and never be repeated. What stands in the way is one kind of step that takes 4.05 GB, because it loads the whole standard library each time. *Not tried in Chronolog yet, neither way.*
+
+**What a repeatable build shows, and what it does not.** It shows that this text gave this module with these tools. That closes the gap between text and module as far as one trusts the tools. That the module keeps the laws, only the checked proof shows.
+
+### What is missing
 
 | Today in Chronolog | Needed |
 |---|---|
 | A Lean checker runs on the log already (`nanoda-lean4`, 843 KB), by default with 64 MB and 4 billion units | The same for Rattle's checker. As modules its two cores (1.2 and 1.3 MB) pass Chronolog's limits for engines and compiling, and still need a fixed upper limit of memory. A small finished proof took them 141 MB and 40 to 70 ms (measured in the trial, outside Chronolog). Not run on a log yet |
-| A program has at most 4 GB, since 64-bit memory is refused | Enough for checking. **Not for finding proofs, which wants about 4 GB with the front end, and not for compiling:** a ten-line program with the standard library took 4.05 GB and 13 minutes. Until that shrinks, both happen outside, which section 3 allows |
-| At most 1,024 nested calls, large functions counting for more | Rattle's checker nests deeply: outside a browser it gives itself a stack of 1 GB. A higher number does not help, since browsers have a limit of their own. **It has to keep its stack in its own memory.** This is the first thing to try |
+| A program has at most 4 GB, since 64-bit memory is refused | Enough for checking. Compiling Rattle and finding proofs want about 4 GB in their largest steps. Until those load less, they happen outside, which section 3 allows |
+| At most 1,024 nested calls, large functions counting for more | Rattle's checker nests deeply: outside a browser it gives itself a stack of 1 GB. A higher number does not help, since browsers have a limit of their own. It runs in the Linux machine as it is, slower, or has to keep its stack in its own memory. This is the first thing to try |
 | A run that reaches its limit leaves nothing behind | Checking in pieces: each library and each part of a proof is a derivation of its own that names those before it. Then little is repeated, pieces run side by side, and a law's library is checked once for all |
 | A claim only spares a device the work, and lapses when its signer loses the right to decide | A rule by which *L* + 1 claims *admit*, counted at the entry's place, for good |
 | Results are asked for while an entry is worked out | The check runs before, and the entry brings the claims |
