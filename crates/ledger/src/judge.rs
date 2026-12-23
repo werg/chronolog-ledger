@@ -14,8 +14,8 @@ use chronolog_tree::{layout, Edit, EditKeys, Error, Keys, Limits, Store, What};
 
 /// The code of what is not refused.
 pub const ACCEPTED: &str = "accepted";
-/// The code of what needs a topic that it does not name.
-pub const NOT_NAMED: &str = "topic:not_named";
+/// The code of what brings a row of this ledger that is not so.
+const NOT_SO: &str = "import:not_so";
 /// The most fuel a ledger may allow whose steps can be shown, and what each step shown costs at home: that cannot count a transaction whose form
 /// it does not know.
 pub const CHECKABLE_FUEL: u64 = 4_000_000;
@@ -119,7 +119,7 @@ impl<H: Host> Judge<'_, H> {
         // What it is said to hold of this ledger only this one can tell. So its transactions have to be written as here
         let t: Transaction = decode(transaction).or_refuse("codec:invalid_cbor")?;
         for x in &t.imports {
-            require(is_so(self.here, x)?, "import:not_so")?;
+            require(is_so(self.here, x)?, NOT_SO)?;
         }
         Ok(self.host.judge(&rules.module, &judge_message(&rules, &above.topics, transaction, fact, shown))?.unwrap_or(Verdict::None))
     }
@@ -187,12 +187,15 @@ impl<H: Host> Judge<'_, H> {
                 if transaction_hash(transaction) != f.input || Names::open(&f.root, above)?.is_none() {
                     return Ok(false);
                 }
-                // Only its own refusal counts: malformed evidence shows nothing. Effects are named only by what is accepted
+                // Effects are named only by what is accepted
                 let fact = Fact { at_ms: f.at_ms, id: f.input, request: f.input };
                 let shown = Shown { witness, edit_keys: None, committed: None };
-                let verdict = self.run(rules, &f.rules, above, transaction, &fact, &shown)?;
-                // That it did not say where something is, is a fault of whoever wrote it, and says nothing about the state
-                matches!(verdict, Verdict::Outcome { code, .. } if code != ACCEPTED && code != NOT_NAMED)
+                // Whatever may be asked for and no honest ledger can take has to be shown as refused, or every post would fall for it (Spec 07 §7.1).
+                // So a refusal counts whatever its reason, and so does what this ledger knows not to be so. Malformed evidence shows nothing
+                match self.run(rules, &f.rules, above, transaction, &fact, &shown) {
+                    Err(Stop::Refused(code)) if code == NOT_SO => true,
+                    verdict => matches!(verdict?, Verdict::Outcome { code, .. } if code != ACCEPTED),
+                }
             }
             _ => false,
         })

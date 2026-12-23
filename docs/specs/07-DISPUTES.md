@@ -238,6 +238,7 @@ The last three were measured later, at a load of about 30, and the contract agai
 
 * A poster cannot show it, so a post with such a step falls when asked. An honest ledger never has one, since it refused it.
 * A *request* for a transaction that is too large counts as refused. If it did not, someone could request one that no honest ledger can take, and every honest post would fall. One that is over the bound by the transaction and the rows it names cannot be requested at all (`carried`): that much can be counted anywhere, without the away ledger's state.
+* The same holds for every other reason, whatever its code. A transaction that does not name a topic it needs (`topic:not_named`) is refused everywhere. One that brings a row of home which is not so is refused by whoever knows home, so home decides that itself and needs no run. Evidence that leaves something out, is of another state or of another ledger shows nothing: the state's root binds the topics, their roots bind the rows, and the program compares the topics it is shown with those the transaction names.
 * The refusal can be shown like any other. Its witness has what was read until then, which is never more than the bound and one short value (at most 4,099 bytes). A home takes no longer one.
 
 ### 7.2 The size of a step

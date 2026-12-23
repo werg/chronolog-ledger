@@ -357,12 +357,21 @@ describe('a checked vault', () => {
       const p = await w.post(), q = w.ask(p, { omitted: transactionHash(encodeTransaction(t)) }, mallory, note)
       w.home.apply(answer(q, p, w.history.showRefused(readPost(p)!.claim, t), poster.principalId, w.home.now))
     })
-    it('cannot be held against a poster when it never was valid', async () => {
-      const { w } = await asked(), t = w.away.transaction(w.bridge.exit({ from: mallory.principalId, to: mallory.principalId, amount: 60n }))
-      const [note] = w.home.apply(request(w.vault.objectId, t, mallory.principalId, w.home.now)) as [VersionedObject]
-      w.wait(DAY)
-      const p = await w.post(), q = w.ask(p, { omitted: transactionHash(encodeTransaction(t)) }, mallory, note)
-      w.home.apply(answer(q, p, w.history.showRefused(readPost(p)!.claim, t), poster.principalId, w.home.now))
+    it('cannot be held against a poster when no honest ledger could take it', async () => {
+      const { w } = await asked(), state = w.home.state, exit = w.bridge.exit({ from: mallory.principalId, to: mallory.principalId, amount: 60n }), mints = (x: Awaited<ReturnType<typeof w.home.export>>) => w.bridge.receive(w.peer, x, mallory.principalId)
+      // Home's own quorum signs a deposit that never was
+      const [made] = w.home.apply(w.bridge.deposit(w.vault, { from: mallory.principalId, to: mallory.principalId, amount: 500n })) as [VersionedObject], never = await w.home.export(made, committee, members)
+      w.home.state = state
+      const row = await w.home.export({ kind: 'account', principalId: alice.principalId, resourceId: usd.resourceId, balance: w.has(alice) }, committee, members), brings = mints(never)
+      for (const [name, plan] of Object.entries<IntentPlan>({ 'of what she does not have': exit, 'without the program that decides about it': { ...w.bridge.exit({ from: alice.principalId, to: mallory.principalId, amount: 1n }), guards: [] },
+        'by what is not so at home': brings, 'by a row of home that is no object': { ...brings, imports: [{ ...brings.imports![0]!, from: row }] } })) {
+        w.home.state = state
+        const t = w.away.transaction(plan), [note] = w.home.apply(request(w.vault.objectId, t, mallory.principalId, w.home.now)) as [VersionedObject], now = [w.home.now, w.away.now] as const
+        w.wait(DAY)
+        const p = await w.post(), q = w.ask(p, { omitted: transactionHash(encodeTransaction(t)) }, mallory, note)
+        expect(code(w.home, answer(q, p, w.history.showRefused(readPost(p)!.claim, t), poster.principalId, w.home.now)), name).toBe('accepted');
+        [w.home.now, w.away.now] = now
+      }
     })
   })
 
