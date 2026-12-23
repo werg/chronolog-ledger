@@ -37,63 +37,6 @@ impl HeldRef {
     }
 }
 
-/// How much of a resource, or which units of a non-fungible one, sorted.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Held {
-    Amount(Amount),
-    Units(Vec<Id>),
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ResourceEntry {
-    pub resource_id: Id,
-    pub held: Held,
-}
-impl ResourceEntry {
-    /// What an entry counts against a supply or a capability's limit.
-    pub fn quantity(&self) -> Amount {
-        match &self.held {
-            Held::Amount(n) => *n,
-            Held::Units(units) => Amount::of(units.len() as u64),
-        }
-    }
-    pub fn units(&self) -> &[Id] {
-        match &self.held {
-            Held::Amount(_) => &[],
-            Held::Units(units) => units,
-        }
-    }
-    pub fn is_units(&self) -> bool {
-        matches!(self.held, Held::Units(_))
-    }
-}
-impl Cbor for ResourceEntry {
-    fn read(r: &mut Reader) -> Read<Self> {
-        r.fields(2)?;
-        let held = match r.text()? {
-            "amount" => Held::Amount(Cbor::read(r)?),
-            "units" => Held::Units(Cbor::read(r)?),
-            _ => return Err(Malformed),
-        };
-        r.key("resourceId")?;
-        Ok(Self { resource_id: Cbor::read(r)?, held })
-    }
-    fn write(&self, out: &mut Vec<u8>) {
-        head(out, 5, 2);
-        match &self.held {
-            Held::Amount(n) => {
-                write_text(out, "amount");
-                n.write(out);
-            }
-            Held::Units(units) => {
-                write_text(out, "units");
-                units.write(out);
-            }
-        }
-        write_text(out, "resourceId");
-        self.resource_id.write(out);
-    }
-}
-
 names! { ResourceKind { Fungible = "fungible", NonFungible = "non-fungible", } }
 names! { SupplyPolicy {
     /// Only the defining transition mints.
@@ -159,23 +102,21 @@ impl OwnershipGuard {
 }
 
 choice! { CapabilitySpec {
+    /// Speak for these assets where some is made of them. Whoever has something may destroy it.
     Mint = "MintCap" { resources: Vec<Id> = "resourceIds" },
-    Burn = "BurnCap" { resources: Vec<Id> = "resourceIds" },
-    /// Spend what `grantor` owns, to `recipients` only unless null.
-    Spend = "SpendCap" { grantor: Id = "grantor", resources: Vec<Id> = "resourceIds", recipients: Option<Vec<Id>> = "allowedRecipients" },
     /// Act for `grantor` in `scope`; predicates decide what that is worth.
     Act = "ActCap" { scope: Rc<str> = "scope", grantor: Id = "grantor", bound: Option<Id> = "boundDigest", object: Option<Id> = "targetObjectId" },
 } }
 impl CapabilitySpec {
     pub fn grantor(&self) -> Option<&Id> {
         match self {
-            Self::Spend { grantor, .. } | Self::Act { grantor, .. } => Some(grantor),
-            _ => None,
+            Self::Act { grantor, .. } => Some(grantor),
+            Self::Mint { .. } => None,
         }
     }
     pub fn resources(&self) -> &[Id] {
         match self {
-            Self::Mint { resources } | Self::Burn { resources } | Self::Spend { resources, .. } => resources,
+            Self::Mint { resources } => resources,
             Self::Act { .. } => &[],
         }
     }
@@ -227,7 +168,6 @@ record! { VersionedObject {
     domain_id: DomainId = "domainId",
     object_id: Id = "objectId",
     ownership: OwnershipGuard = "ownership",
-    resources: Vec<ResourceEntry> = "resources",
     capability: Option<Capability> = "capability",
     provenance: Provenance = "provenance",
 } }
@@ -241,31 +181,21 @@ impl VersionedObject {
 }
 
 choice! {
-    /// A new object, the next version of a consumed one, or value paid into its owner's accounts: no object then.
-    Identity { Fresh = "fresh" {}, Successor = "successor" { input: u32 = "inputIndex" }, Account = "account" {}, }
+    /// A new object, or the next version of a consumed one.
+    Identity { Fresh = "fresh" {}, Successor = "successor" { input: u32 = "inputIndex" }, }
 }
 record! { ProposedObject {
     datum: Canonical = "datum",
     identity: Identity = "identity",
     ownership: OwnershipGuard = "ownership",
-    resources: Vec<ResourceEntry> = "resources",
     capability: Option<Capability> = "capability",
-    /// The guarded input this output settles. A predicate judges the outputs allocated to its own input, so
-    /// two inputs can never count one output.
-    allocated_to: Option<u32> = "allocatedTo",
 } }
-impl ProposedObject {
-    pub fn is_payment(&self) -> bool {
-        matches!(self.identity, Identity::Account {})
-    }
-}
 
 names! {
-    /// What a predicate is run to judge. The last three are what is done in the name of a guarded object,
-    /// under the principal of its accounts.
+    /// What a predicate is run to judge. A take, a grant and a revocation are what is done in the name of a guarded object, under its principal; a
+    /// supply is that of an asset, which take `index` makes or destroys some of.
     TargetKind {
-        Input = "input", Output = "output", ResourceDelta = "resourceDelta",
-        Withdrawal = "withdrawal", Grant = "grant", Revocation = "revocation",
+        Input = "input", Output = "output", Take = "take", Supply = "supply", Grant = "grant", Revocation = "revocation",
     }
 }
 record! { Target { kind: TargetKind = "kind", index: u32 = "index", } }
@@ -276,9 +206,9 @@ choice! { ReadOnlyRef {
     Statement = "statement" { digest: Id = "digest" },
 } }
 choice! { Use {
-    Spend = "spend" { input: u32 = "inputIndex", resource_id: Id = "resourceId" },
     Act = "act" { amount: Amount = "amount", target: Target = "target" },
-    Withdraw = "withdraw" { withdrawal: u32 = "withdrawalIndex" },
+    /// Let an asset say what take `take` makes of it.
+    Mint = "mint" { take: u32 = "takeIndex" },
 } }
 record! {
     /// A capability that is used, by the object that carries it and by whoever gave the first of its line.
@@ -289,18 +219,6 @@ record! {
     CapabilityUse { what: Use = "use", capability: CapRef = "capRef", }
 }
 record! { Revocation { id: Id = "id", giver: Id = "giver", } }
-record! {
-    /// Value taken out of the account of a principal, or of a guarded object this transition reads or
-    /// consumes, whose predicate then judges it. What is paid in is an output.
-    Withdrawal { amount: Amount = "amount", resource_id: Id = "resourceId", principal: Id = "principalId", }
-}
-names! { Direction { Mint = "mint", Burn = "burn", } }
-record! { ResourceDelta {
-    entry: ResourceEntry = "entry",
-    direction: Direction = "direction",
-    /// Null only for a mint of a resource this same intent defines, or a supply a predicate decides.
-    capability: Option<CapRef> = "authorizingCapRef",
-} }
 record! { TargetedRedeemer { target: Target = "target", redeemer: Canonical = "redeemer", fuel_limit: u64 = "fuelLimit", } }
 record! { Bounds {
     max_fuel: u64 = "maxFuel",
@@ -346,14 +264,11 @@ record! { IntentBody {
     definitions: Vec<Definition> = "definitions",
     /// Capabilities revoked from this transition on, with everything delegated under them.
     revocations: Vec<Revocation> = "revocations",
-    /// Sorted by principal, then resource; one for each account.
-    withdrawals: Vec<Withdrawal> = "withdrawals",
     refs: Vec<ReadOnlyRef> = "readOnlyRefs",
     cut_ms: u64 = "authorityCutMs",
     uses: Vec<CapabilityUse> = "capabilityUses",
     inputs: Vec<HeldRef> = "consumedInputs",
     bounds: Bounds = "declaredBounds",
-    deltas: Vec<ResourceDelta> = "resourceDeltas",
     outputs: Vec<ProposedObject> = "proposedOutputs",
     signers: Vec<Id> = "requiredSigners",
     redeemers: Vec<TargetedRedeemer> = "redeemersByTarget",

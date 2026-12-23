@@ -4,9 +4,10 @@ use ledger_oracle::host::{self, fault, kind, sign, Fact, Host, Place, Random, Sh
 use ledger::cbor::{decode, encode, head, write_bytes, write_text, Canonical, Cbor};
 use ledger::findings::Transaction;
 use ledger::genesis;
-use ledger::ids::{hex, principal_id, sha256, signed_payload, Amount, DomainId, Id, PublicKey};
+use ledger::ids::{hex, principal_id, row_id, sha256, signed_payload, Amount, DomainId, Id, PublicKey};
 use ledger::messages::{read_verdict, verdict, Fields, Map};
 use ledger::program::Payload;
+use ledger::rows::{Goes, Laid, Lying, Source, Take, Terms, Until};
 use ledger::state::{Balance, Fault, Stop, Topic, Verdict};
 use ledger::types::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -46,7 +47,7 @@ fn genesis() -> Vec<u8> {
     };
     let accounts: Vec<usize> = (0..PEOPLE - 4).collect();
     Map::new().list("objects", &[0u8; 0], |_, _| {}).list("programs", &[0u8; 0], |_, _| {}).list("resources", &[resource.encode()], |r, out| out.extend(r))
-        .list("accounts", &accounts, |n, out| Map::new().bytes("owner", &who(*n)).value("amount", &Amount::of(1_000_000)).put("resourceId", name).write(out))
+        .list("accounts", &accounts, |n, out| Map::new().bytes("owner", &who(*n)).put("unit", |out| out.push(0xf6)).value("amount", &Amount::of(1_000_000)).put("resourceId", name).write(out))
         .encode()
 }
 
@@ -62,16 +63,25 @@ fn balance(tables: &BTreeMap<String, host::Table>, owner: usize, asset: &Id) -> 
 fn nothing() -> Canonical {
     Canonical::new([0xf6][..].into()).unwrap()
 }
+/// So much of a balance or a row, to somebody, as it is attached there.
+#[derive(Clone)]
+struct Pay(Source, usize, u64, Option<Laid>);
+/// From somebody's balance to somebody.
+fn pay(asset: Id, from: usize, to: usize, amount: u64) -> Option<Pay> {
+    Some(Pay(Source::Balance { owner: who(from), resource_id: asset }, to, amount, None))
+}
+/// For anybody who likes, up to a day.
+fn gift(asset: Id, day: u64) -> Laid {
+    Laid { terms: Terms { by: None, of: asset, per: None, from: 0, only: None, bound: false, least: Amount::ZERO, until: Until::Day { day } }, form: None }
+}
 struct Plan {
-    withdrawals: Vec<Withdrawal>,
+    pay: Option<Pay>,
     inputs: Vec<HeldRef>,
     outputs: Vec<ProposedObject>,
     signer: usize,
     /// What it carries out, and until when that can be tried.
     once: Id,
     until: Option<u64>,
-    refs: Vec<ReadOnlyRef>,
-    uses: Vec<CapabilityUse>,
 }
 /// An id that can happen only once at all, or one that can be tried until the end of a minute.
 fn forever(id: Id) -> Id {
@@ -82,19 +92,20 @@ fn until(minute: u32, id: Id) -> Id {
 }
 impl Plan {
     fn by(signer: usize, once: Id) -> Self {
-        Self { withdrawals: vec![], inputs: vec![], outputs: vec![], signer, once, until: None, refs: vec![], uses: vec![] }
+        Self { pay: None, inputs: vec![], outputs: vec![], signer, once, until: None }
     }
 }
-fn output(identity: Identity, owner: usize, resource: Id, amount: u64, datum: Canonical) -> ProposedObject {
-    let resources = vec![ResourceEntry { resource_id: resource, held: Held::Amount(Amount::of(amount)) }];
-    ProposedObject { datum, identity, ownership: OwnershipGuard::Principal { principal: who(owner) }, resources, capability: None, allocated_to: None }
+fn output(identity: Identity, owner: usize, datum: Canonical) -> ProposedObject {
+    ProposedObject { datum, identity, ownership: OwnershipGuard::Principal { principal: who(owner) }, capability: None }
 }
 fn transaction(place: &Place, p: Plan) -> Transaction {
+    let by = who(p.signer);
+    let (rows, takes) = p.pay.map(|Pay(from, to, n, laid)| (from, Take { by, to: Goes::One { id: who(to) }, row: 0, laid, n: Amount::of(n) })).into_iter().unzip();
     let body = IntentBody {
         log_id: place.log, domain_id: DomainId::new(&place.domain).unwrap(), once: Once { at: who(p.signer), id: p.once }, guards: vec![], programs: vec![], definitions: vec![], revocations: vec![],
-        rows: vec![], takes: vec![], wants: vec![], withdrawals: p.withdrawals, refs: p.refs, cut_ms: 0, uses: p.uses, inputs: p.inputs,
+        rows, takes, wants: vec![], refs: vec![], cut_ms: 0, uses: vec![], inputs: p.inputs,
         bounds: Bounds { max_fuel: 1_000_000, max_outputs: 32, valid_from_ms: None, valid_until_ms: p.until, max_datum_bytes: 4096 },
-        deltas: vec![], outputs: p.outputs, signers: vec![who(p.signer)], redeemers: vec![],
+        outputs: p.outputs, signers: vec![who(p.signer)], redeemers: vec![],
     };
     let key = person(p.signer);
     let signature = sign(&key, &signed_payload(&body.log_id, &body.domain_id, &body.tx_id()));
@@ -109,10 +120,10 @@ const APART: u64 = 480 * 60_000;
 /// So many transactions of one ledger, some of which are refused, and what is there after them on plain rows.
 fn history(random: &mut Random, place: &Place, count: usize) -> Vec<Fact> {
     let gold = asset(place);
-    let mut objects: Vec<(HeldRef, usize, u64)> = Vec::new();
+    let mut objects: Vec<(HeldRef, usize)> = Vec::new();
+    let mut lying: Vec<(Id, u64)> = Vec::new();
     (0..count).map(|at| {
         let (from, to, amount) = (random.below(PEOPLE - 4), random.below(PEOPLE), 1 + random.below(5_000) as u64);
-        let take = |amount| vec![Withdrawal { amount: Amount::of(amount), resource_id: gold, principal: who(from) }];
         let choice = random.below(10);
         let now = at as u64 * APART;
         // Marks that stay for good, and others that go: a few hundred entries go through some periods
@@ -128,35 +139,42 @@ fn history(random: &mut Random, place: &Place, count: usize) -> Vec<Fact> {
             // An object, sometimes a long one
             5 | 6 => {
                 let datum: std::rc::Rc<[u8]> = vec![at as u8; if at % 2 == 0 { 40 } else { 4000 }].into();
-                plan.withdrawals = take(amount);
-                plan.outputs = vec![output(Identity::Fresh {}, to, gold, amount, Canonical::new(encode(&datum).into()).unwrap())];
+                plan.pay = pay(gold, from, to, amount);
+                plan.outputs = vec![output(Identity::Fresh {}, to, Canonical::new(encode(&datum).into()).unwrap())];
             }
-            // Which goes on, or into an account
+            // Which goes on, or away
             7 | 8 if !objects.is_empty() => {
-                let (r, owner, amount) = objects.swap_remove(random.below(objects.len()));
+                let (r, owner) = objects.swap_remove(random.below(objects.len()));
                 plan.signer = owner;
                 plan.inputs = vec![r];
-                let identity = if choice == 7 { Identity::Successor { input: 0 } } else { Identity::Account {} };
-                plan.outputs = vec![output(identity, to, gold, amount, nothing())];
+                plan.outputs = if choice == 7 { vec![output(Identity::Successor { input: 0 }, to, nothing())] } else { vec![] };
+            }
+            // A row for anybody, and part of one or all of it, sometimes too late
+            3 => plan.pay = Some(Pay(Source::Balance { owner: who(from), resource_id: gold }, from, amount, Some(gift(gold, now / 86_400_000 + 9)))),
+            4 if !lying.is_empty() => {
+                let i = random.below(lying.len());
+                let (id, n) = lying[i];
+                let some = 1 + random.below(n as usize) as u64;
+                plan.pay = Some(Pay(Source::Row { id }, to, some, None));
+                plan.signer = to;
+                if some == n { lying.swap_remove(i); } else { lying[i].1 -= some; }
             }
             // More than there is
             9 => {
-                plan.withdrawals = take(u64::MAX);
-                plan.outputs = vec![output(Identity::Account {}, to, gold, u64::MAX, nothing())];
+                plan.pay = pay(gold, from, to, u64::MAX);
             }
-            _ => {
-                plan.withdrawals = take(amount);
-                plan.outputs = vec![output(Identity::Account {}, to, gold, amount, nothing())];
-            }
+            _ => plan.pay = pay(gold, from, to, amount),
         }
         let mut t = transaction(place, plan);
         let tx = t.intent.body.tx_id();
         if random.below(12) == 0 {
             t.intent.signatures = vec![decode(&encode(&std::rc::Rc::<[u8]>::from(vec![1; 3309]))).unwrap()];
-        } else if let Some(o) = t.intent.body.outputs.iter().find(|o| !o.is_payment()) {
+        } else if t.intent.body.takes.iter().any(|t| t.laid.is_some()) {
+            lying.push((row_id(&tx, 0), amount));
+        } else if !t.intent.body.outputs.is_empty() {
             let id = t.intent.body.inputs.first().map_or(IntentBody::fresh_id(&tx, 0), |r| r.object_id);
             let version = t.intent.body.inputs.first().map_or(0, |r| r.version + 1);
-            objects.push((HeldRef { holder: Some(who(to)), version, object_id: id }, to, match o.resources[0].held { Held::Amount(n) => u64::from_be_bytes(n.0[24..].try_into().unwrap()), Held::Units(_) => 0 }));
+            objects.push((HeldRef { holder: Some(who(to)), version, object_id: id }, to));
         }
         let payload = if random.below(20) == 0 { vec![0xff; 30] } else { payload(&t) };
         Fact { id: random.id(), request: random.id(), at_ms: now, payload }
@@ -192,7 +210,7 @@ fn cuts_and_copies_change_nothing() {
             outcomes.extend(done.judged);
         }
         let codes: BTreeSet<&str> = outcomes.iter().map(|o| &o.code[..]).collect();
-        assert!(codes.contains("accepted") && codes.contains("account:insufficient") && codes.contains("codec:invalid_cbor") && codes.len() >= 4, "{codes:?}");
+        assert!(codes.contains("accepted") && codes.contains("row:too_little") && codes.contains("codec:invalid_cbor") && codes.len() >= 4, "{codes:?}");
         // Cut at random, each part on an instance that knows nothing, and that is given wrong nodes now and then
         for round in 0..6 {
             let (mut at, mut state) = (0, first.clone());
@@ -219,12 +237,13 @@ fn cuts_and_copies_change_nothing() {
         let tables = rows_of(&mut Host::default(), &shelf, &place, &state);
         let gold = asset(&place);
         let money: u128 = (0..PEOPLE).map(|n| balance(&tables, n, &gold)).sum();
-        let held: u128 = tables.get("objects").into_iter().flatten().map(|(_, (value, _))| {
+        let laid: u128 = tables.get("rows").into_iter().flatten().map(|(_, (value, _))| {
             let mut f = Fields::open(value).unwrap();
             f.raw("key").unwrap();
-            f.get::<VersionedObject>("row").unwrap().resources[0].quantity().low()
+            f.get::<Lying>("row").unwrap().amount.low()
         }).sum();
-        assert_eq!(money + held, 1_000_000 * (PEOPLE as u128 - 4));
+        assert!(laid > 0);
+        assert_eq!(money + laid, 1_000_000 * (PEOPLE as u128 - 4));
         // Marks go: every account has two halves at most, and those of the first weeks are over by now
         assert!(!tables.contains_key("once/even") && tables.contains_key("once/ever"));
     }
@@ -238,7 +257,7 @@ fn two_nodes_become_one_that_was_never_loaded() {
     for seed in 0..60u8 {
         let private = usize::from(seed % 2);
         let (mut random, place) = (Random(u64::from(seed) + 5), place(private));
-        let (mut shelf, mut warm, gold) = (Shelf::default(), Host::default(), asset(&place));
+        let (mut shelf, mut warm) = (Shelf::default(), Host::default());
         let mut state = warm.start(&mut shelf, &place, &genesis()).state;
         let datum = |n: u8| Canonical::new(encode(&std::rc::Rc::<[u8]>::from(vec![n; match n { 1 => 3000, 2 => 1000, _ => 9 }])).into()).unwrap();
         let mut fact = |plan| {
@@ -247,13 +266,12 @@ fn two_nodes_become_one_that_was_never_loaded() {
         };
         let mut objects = vec![];
         for n in 1..=6 {
-            let take = Withdrawal { amount: Amount::of(5), resource_id: gold, principal: who(n + 5) };
-            let make = Plan { withdrawals: vec![take], outputs: vec![output(Identity::Fresh {}, 3, gold, 5, datum(n as u8))], ..Plan::by(n + 5, forever([seed; 32])) };
+            let make = Plan { outputs: vec![output(Identity::Fresh {}, 3, datum(n as u8))], ..Plan::by(n + 5, forever([seed; 32])) };
             let (fact, tx) = fact(make);
             state = warm.run(&mut shelf, &place, &state, &[fact], PLAIN).state;
             objects.push(HeldRef { holder: Some(who(3)), version: 0, object_id: IntentBody::fresh_id(&tx, 0) });
         }
-        let (fact, _) = fact(Plan { inputs: vec![objects[0].clone()], outputs: vec![output(Identity::Account {}, 4, gold, 5, nothing())], ..Plan::by(3, forever([seed; 32])) });
+        let (fact, _) = fact(Plan { inputs: vec![objects[0].clone()], ..Plan::by(3, forever([seed; 32])) });
         let mut cold = Host::default();
         // Alone, since another's nodes would stand in for those it lost
         let here = cold.run(&mut shelf, &place, &state, std::slice::from_ref(&fact), PLAIN);
@@ -329,7 +347,8 @@ fn a_device_follows_the_state() {
         let tables = rows_of(&mut one, &shelf, &place, states.last().unwrap());
         let accounts = &tables["balances"];
         assert!(accounts.iter().all(|(key, (_, labels))| labels["owner"][0][..] == key[..32] && labels["asset"] == [asset(&place)]));
-        assert!(tables["objects"].values().all(|(_, labels)| labels["asset"] == [asset(&place)] && labels.contains_key("owner")));
+        assert!(tables["objects"].values().all(|(_, labels)| labels.contains_key("owner")));
+        assert!(tables["rows"].values().all(|(_, labels)| ["asset", "price"].iter().all(|l| labels[*l] == [asset(&place)]) && labels.contains_key("owner")));
         // And the same is answered when it is asked
         let ask = |out: &mut Vec<u8>, n: &usize| Map::of("balance").bytes("owner", &who(*n)).bytes("resourceId", &asset(&place)).write(out);
         let people: Vec<usize> = (0..PEOPLE).collect();
@@ -471,31 +490,20 @@ fn what_has_run_out_stays_so() {
     let mut one = Host::default();
     let first = one.start(&mut shelf, &place, &genesis()).state;
     let fact = |random: &mut Random, at_ms, plan: Plan| Fact { id: random.id(), request: random.id(), at_ms, payload: payload(&transaction(&place, plan)) };
-    let pays = |plan: Plan, from: usize| Plan {
-        withdrawals: vec![Withdrawal { amount: Amount::of(5), resource_id: gold, principal: who(from) }],
-        outputs: vec![output(Identity::Account {}, 3, gold, 5, nothing())],
-        ..plan
-    };
+    let pays = |plan: Plan, from: usize| Plan { pay: pay(gold, from, 3, 5), ..plan };
     // A payment, up to its end and after it, whatever date anybody wrote
     for (now, code) in [(100, "accepted"), (101, "bounds:invalid_window")] {
         let fact = fact(&mut random, now, Plan { until: Some(100), ..pays(Plan::by(1, forever([now as u8; 32])), 1) });
         assert_eq!(one.run(&mut shelf, &place, &first, &[fact], PLAIN).judged[0].code, code);
     }
-    // The same for a right to spend from somebody else's account
-    let spec = CapabilitySpec::Spend { grantor: who(1), resources: vec![gold], recipients: None };
-    let temporal = TemporalBound { expires_at_ms: Some(200), valid_from_ms: None, expires_at_cut_ms: None };
-    let capability = Capability { spec, limits: Limits { per_tx: None, total: None, period: None }, lineage: vec![], temporal, depth: Levels(0), min_cut_ms: 0, giver: who(1) };
-    let ownership = OwnershipGuard::Principal { principal: who(2) };
-    let grant = ProposedObject { datum: nothing(), identity: Identity::Fresh {}, ownership, resources: vec![], capability: Some(capability), allocated_to: None };
-    let grant = transaction(&place, Plan { outputs: vec![grant], ..Plan::by(1, forever([50; 32])) });
-    let held = HeldRef { holder: Some(who(2)), version: 0, object_id: IntentBody::fresh_id(&grant.intent.body.tx_id(), 0) };
-    let granted = one.run(&mut shelf, &place, &first, &[Fact { id: random.id(), request: random.id(), at_ms: 150, payload: payload(&grant) }], PLAIN);
-    assert_eq!(granted.judged[0].code, "accepted");
-    for (now, code) in [(200, "accepted"), (201, "capability:expired")] {
-        let uses = vec![CapabilityUse { what: Use::Withdraw { withdrawal: 0 }, capability: CapRef { giver: who(1), object_id: held.object_id, version: held.version } }];
-        let plan = Plan { refs: vec![ReadOnlyRef::Object { object: held.clone() }], uses, ..pays(Plan::by(2, forever([now as u8; 32])), 1) };
-        let fact = fact(&mut random, now, plan);
-        assert_eq!(one.run(&mut shelf, &place, &granted.state, &[fact], PLAIN).judged[0].code, code);
+    // The same for a row that anybody may take from until a day
+    let lay = transaction(&place, Plan { pay: Some(Pay(Source::Balance { owner: who(1), resource_id: gold }, 1, 5, Some(gift(gold, 2)))), ..Plan::by(1, forever([50; 32])) });
+    let row = Source::Row { id: row_id(&lay.intent.body.tx_id(), 0) };
+    let laid = one.run(&mut shelf, &place, &first, &[Fact { id: random.id(), request: random.id(), at_ms: 150, payload: payload(&lay) }], PLAIN);
+    assert_eq!(laid.judged[0].code, "accepted");
+    for (now, code) in [(172_799_999, "accepted"), (172_800_000, "row:not_allowed")] {
+        let fact = fact(&mut random, now, Plan { pay: Some(Pay(row.clone(), 2, 5, None)), ..Plan::by(2, forever([now as u8; 32])) });
+        assert_eq!(one.run(&mut shelf, &place, &laid.state, &[fact], PLAIN).judged[0].code, code);
     }
     // And no entry comes before the one ahead of it
     let mut facts = |times: &[u64]| times.iter().map(|t| fact(&mut random, *t, pays(Plan::by(1, forever([*t as u8; 32])), 1))).collect::<Vec<_>>();
@@ -518,8 +526,7 @@ fn nothing_is_carried_out_twice() {
     let mut state = one.start(&mut shelf, &place, &genesis()).state;
     let day = 24 * 60 * 60_000;
     let pays = |to: usize, amount, days: u32| Plan {
-        withdrawals: vec![Withdrawal { amount: Amount::of(amount), resource_id: gold, principal: who(1) }],
-        outputs: vec![output(Identity::Account {}, to, gold, amount, nothing())],
+        pay: pay(gold, 1, to, amount),
         until: Some(u64::from(days) * day),
         ..Plan::by(1, until(days * 24 * 60, sha256(&[to as u8, days as u8])))
     };
@@ -532,7 +539,7 @@ fn nothing_is_carried_out_twice() {
     assert_eq!(run(1, pays(2, 5, 20)), "accepted");
     assert_eq!(run(2, pays(2, 5, 20)), "once:done");
     // Another body that carries out the same
-    assert_eq!(run(2, Plan { outputs: vec![output(Identity::Account {}, 2, gold, 6, nothing())], ..pays(2, 6, 20) }), "once:done");
+    assert_eq!(run(2, pays(2, 6, 20)), "once:done");
     // The next two periods, the second of which takes the place of the first
     assert_eq!(run(10, pays(2, 5, 40)), "accepted");
     assert_eq!(run(70, pays(2, 5, 90)), "accepted");

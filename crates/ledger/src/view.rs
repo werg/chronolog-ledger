@@ -1,12 +1,12 @@
 //! What a predicate sees of a transition (Spec 04): everything the kernel has checked, nothing it has not.
 use crate::accounts::Touched;
+use crate::cbor::encode;
 use crate::capabilities::Act;
 use crate::ids::{sha256, Amount, Id};
 use crate::imports::{ImportedRow, LedgerImport};
-use crate::types::{
-    CapabilitySpec, Direction, Identity, IntentBody, OwnershipGuard, ProposedObject, ResourceDelta, ResourceEntry, StatementCore, Target,
-    TargetKind, VersionedObject,
-};
+use crate::rows::{Go, Row, Source, Take, To};
+use crate::supply::Supply;
+use crate::types::{CapabilitySpec, Identity, IntentBody, OwnershipGuard, ProposedObject, StatementCore, Target, TargetKind, VersionedObject};
 use alloc::rc::Rc;
 use crl_core::{Context, Val, Views};
 
@@ -29,6 +29,9 @@ pub struct Checked<'a> {
     pub imports: &'a [Imported<'a>],
     pub acts: &'a [Act<'a>],
     pub accounts: &'a [Touched<'a>],
+    pub takes: &'a [Go],
+    /// The rows they take from.
+    pub lying: &'a [Row],
     /// Roles the log's authority grants, with who has them.
     pub roles: &'a [(Id, Rc<[u8]>)],
 }
@@ -79,14 +82,34 @@ pub fn target_view(t: &Target) -> Val {
         TargetKind::Grant => 0,
         TargetKind::Input => 1,
         TargetKind::Output => 2,
-        TargetKind::ResourceDelta => 3,
-        TargetKind::Revocation => 4,
-        TargetKind::Withdrawal => 5,
+        TargetKind::Revocation => 3,
+        TargetKind::Supply => 4,
+        TargetKind::Take => 5,
     };
     case(at, number(t.index))
 }
-fn entry(r: &ResourceEntry) -> Val {
-    record! { "amount": amount(&r.quantity()), "resourceId": id(&r.resource_id), "units": all(r.units(), id), }
+fn supply(of: &Supply) -> Val {
+    record! { "resourceId": id(&of.resource_id), "unit": Val::some(of.unit.as_ref().map(id)), }
+}
+/// What a take is of, from whom and to whom. `laidHash`: of what is attached to it there, as it was written.
+fn take_view(t: &Go, written: &Take, source: &Source, row: &Row) -> Val {
+    let from = match source {
+        Source::Balance { owner, .. } => case(0, id(owner)),
+        Source::Row { id: row_id } => case(1, record! { "owner": id(&row.owner), "rowId": id(row_id), }),
+        Source::Supply { unit, resource_id } => case(2, supply(&Supply { resource_id: *resource_id, unit: *unit })),
+    };
+    let to = match &t.to {
+        To::One(to) => case(0, id(to)),
+        To::Supply(of) => case(1, supply(of)),
+    };
+    record! {
+        "amount": amount(&Amount::from_u128(t.n)),
+        "by": id(&t.by),
+        "from": from,
+        "laidHash": Val::some(written.laid.as_ref().map(|laid| id(&sha256(&encode(laid))))),
+        "resourceId": id(&row.what),
+        "to": to,
+    }
 }
 fn ownership(g: &OwnershipGuard) -> Val {
     match g {
@@ -107,7 +130,6 @@ struct Common {
     has_capability: Val,
     object_id: Val,
     ownership: Val,
-    resources: Val,
     version: Val,
 }
 fn common(o: &VersionedObject) -> Common {
@@ -117,7 +139,6 @@ fn common(o: &VersionedObject) -> Common {
         has_capability: Val::Bool(o.capability.is_some()),
         object_id: id(&o.object_id),
         ownership: ownership(&o.ownership),
-        resources: all(&o.resources, entry),
         version: Val::Num(o.version),
     }
 }
@@ -132,34 +153,23 @@ fn object_view(o: &VersionedObject) -> Val {
         "objectId": c.object_id,
         "ownership": c.ownership,
         "provenance": provenance,
-        "resources": c.resources,
         "version": c.version,
     }
 }
 fn output_view(o: &VersionedObject, p: &ProposedObject) -> Val {
     let c = common(o);
-    // A payment into an account looks like a new object
     let identity = match p.identity {
         Identity::Successor { input } => case(1, number(input)),
-        _ => case(0, Val::unit()),
+        Identity::Fresh {} => case(0, Val::unit()),
     };
     record! {
-        "allocatedTo": Val::some(p.allocated_to.map(number)),
         "datumBytes": c.datum,
         "datumHash": c.datum_hash,
         "hasCapability": c.has_capability,
         "identity": identity,
         "objectId": c.object_id,
         "ownership": c.ownership,
-        "resources": c.resources,
         "version": c.version,
-    }
-}
-fn delta_view(d: &ResourceDelta) -> Val {
-    record! {
-        "authorizingCapObjectId": Val::some(d.capability.as_ref().map(|r| id(&r.object_id))),
-        "direction": case((d.direction == Direction::Mint) as u32, Val::unit()),
-        "entry": entry(&d.entry),
     }
 }
 fn row_view(row: &ImportedRow) -> Val {
@@ -175,7 +185,6 @@ fn row_view(row: &ImportedRow) -> Val {
                 "hasCapability": c.has_capability,
                 "objectId": c.object_id,
                 "ownership": c.ownership,
-                "resources": c.resources,
                 "version": c.version,
             };
             case(1, object)
@@ -231,6 +240,7 @@ fn account_view(a: &Touched) -> Val {
 /// What every predicate of one transition sees, made once: `Context::of` adds what is one predicate's alone.
 pub fn context(views: &Views, t: &Checked) -> Option<Context> {
     let (b, own) = (t.body, Val::None);
+    let takes = t.takes.iter().zip(&b.takes).filter_map(|(go, take)| Some(take_view(go, take, b.rows.get(go.row)?, t.lying.get(go.row)?))).collect();
     let outputs = t.outputs.iter().zip(&b.outputs).map(|(o, p)| output_view(o, p)).collect();
     // The order of `encodeTransitionContext`
     let values = [
@@ -247,7 +257,7 @@ pub fn context(views: &Views, t: &Checked) -> Option<Context> {
         all(t.inputs, object_view),
         all(t.refs, object_view),
         Val::List(outputs),
-        all(&b.deltas, delta_view),
+        Val::List(takes),
         all(t.imports, import_view),
         all(t.statements, statement_view),
         all(t.acts, act_view),

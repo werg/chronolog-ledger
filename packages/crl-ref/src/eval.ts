@@ -6,7 +6,7 @@ import {
 import {
   checkProgram, MAX_CAPS_SNAPSHOT, MAX_ENCODED_CONTEXT_BYTES, ObjectView, OutputView, ImportView, StatementView, ActView,
   MAX_TX_ACTS, MAX_TX_STATEMENTS, MAX_TX_ACCOUNTS, AccountView,
-  ResourceDeltaView, SHA_BLOCK_STEPS, stepCost, TargetView, type Expr, type Program, type Ty,
+  SHA_BLOCK_STEPS, stepCost, TakeView, TargetView, type Expr, type Program, type Ty,
 } from './ast.js'
 export { staticMaxSteps } from './ast.js'
 
@@ -23,7 +23,7 @@ export type Val =
 export type Outcome = { tag: 'accept' } | { tag: 'reject'; code: number }
 export type EvalResult = { tag: 'ok'; value: Val } | { tag: 'done'; outcome: Outcome } | { tag: 'typeErr' }
 export interface TransitionContext {
-  target: { tag: 'input' | 'outputInit' | 'resourceDelta' | 'withdrawal' | 'grant' | 'revocation'; idx: bigint }
+  target: { tag: 'input' | 'outputInit' | 'take' | 'supply' | 'grant' | 'revocation'; idx: bigint }
   redeemerVal: Val
   targetDatumVal: Val
   logId: Uint8Array
@@ -37,7 +37,7 @@ export interface TransitionContext {
   inputs: readonly Val[]
   refInputs: readonly Val[]
   outputs: readonly Val[]
-  resourceDeltas: readonly Val[]
+  takes: readonly Val[]
   signers: readonly Uint8Array[]
   caps: readonly (readonly [Uint8Array, Uint8Array])[]
   imports: readonly Val[]
@@ -108,14 +108,14 @@ export function decodeDatum(t: Ty, raw: Uint8Array): Val | null {
   try { return decodeVal(t, decodeLedgerCbor(raw, 4096)) } catch { return null }
 }
 function targetValue(ctx: TransitionContext): Val {
-  const name = { input: 'Input', outputInit: 'OutputInit', resourceDelta: 'ResourceDelta', withdrawal: 'Withdrawal', grant: 'Grant', revocation: 'Revocation' }[ctx.target.tag]
+  const name = { input: 'Input', outputInit: 'OutputInit', take: 'Take', supply: 'Supply', grant: 'Grant', revocation: 'Revocation' }[ctx.target.tag]
   return decodeVal(TargetView, array([text(name), uint(ctx.target.idx)]))
 }
 
 export function encodeTransitionContext(ctx: TransitionContext): Uint8Array {
   const views: [readonly Val[], Ty, number][] = [
     [ctx.inputs, ObjectView, 32], [ctx.refInputs, ObjectView, 32], [ctx.outputs, OutputView, 32],
-    [ctx.resourceDeltas, ResourceDeltaView, 16], [ctx.imports, ImportView, 8],
+    [ctx.takes, TakeView, 32], [ctx.imports, ImportView, 8],
     [ctx.statements, StatementView, MAX_TX_STATEMENTS], [ctx.acts, ActView, MAX_TX_ACTS],
     [ctx.accounts, AccountView, MAX_TX_ACCOUNTS],
   ]
@@ -279,7 +279,7 @@ function interpret(ctx: TransitionContext, env: readonly Val[], e: Expr, charge?
     case 'ctxRefInputs': return ok(vector(ctx.refInputs))
     case 'ctxOutputs': return ok(vector(ctx.outputs))
     case 'ctxSigners': return ok(vector(ctx.signers.map(digest)))
-    case 'ctxResourceDeltas': return ok(vector(ctx.resourceDeltas))
+    case 'ctxTakes': return ok(vector(ctx.takes))
     case 'ctxImports': return ok(vector(ctx.imports))
     case 'ctxStatements': return ok(vector(ctx.statements))
     case 'ctxActs': return ok(vector(ctx.acts))

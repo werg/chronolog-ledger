@@ -4,14 +4,13 @@
 //! genesis itself would stand, and says nothing that follows from the rest.
 use crate::capabilities::{check_shape, issued, root_revoker};
 use crate::cbor::{decode, encode, ensure, head, whole, write_text, Canonical, Cbor, Malformed, Read, Reader, MAX_DEPTH};
-use crate::conservation::{check_descriptor, check_entries, check_kind, sum, NO_SUPPLY};
 use crate::ids::{content_ref, fresh_object_id, genesis_id, object_principal, sha256, Amount, DomainId, Id};
 use crate::record;
-use crate::kernel::{MAX_DATUM_BYTES, MAX_OBJECT_RESOURCES};
+use crate::kernel::MAX_DATUM_BYTES;
 use crate::state::{require, Balance, Fault, OrRefuse, Rows, Rule, State, Stop, Table, Topic};
+use crate::supply::{self, check_descriptor, Definitions, Supply, NO_SUPPLY};
 use crate::types::{
-    Capability, CapabilitySpec, Definition, Held, OwnershipGuard, ProgramRef, Provenance, ResourceEntry, ResourceKind, SupplyPolicy, UnitMarker,
-    VersionedObject, Withdrawal,
+    Capability, CapabilitySpec, Definition, OwnershipGuard, ProgramRef, Provenance, ResourceKind, SupplyPolicy, UnitMarker, VersionedObject,
 };
 use alloc::{rc::Rc, vec::Vec};
 
@@ -35,11 +34,13 @@ pub struct Place {
     pub creator: Id,
 }
 
-record! { GenesisAccount { owner: Id = "owner", amount: Amount = "amount", resource_id: Id = "resourceId", } }
+record! {
+    /// So much of an asset, or one unit of a collection.
+    GenesisAccount { unit: Option<Id> = "unit", owner: Id = "owner", amount: Amount = "amount", resource_id: Id = "resourceId", }
+}
 record! { GenesisObject {
     datum: Value = "datum",
     ownership: OwnershipGuard = "ownership",
-    resources: Vec<ResourceEntry> = "resources",
     capability: Option<Capability> = "capability",
 } }
 record! { GenesisResource {
@@ -174,7 +175,6 @@ fn read_genesis(place: &Place, genesis: &[u8]) -> Read<Genesis> {
             domain_id: place.domain_id.clone(),
             object_id: *object_id,
             ownership: o.ownership,
-            resources: o.resources,
             capability: o.capability,
             provenance: provenance.clone(),
         };
@@ -182,7 +182,6 @@ fn read_genesis(place: &Place, genesis: &[u8]) -> Read<Genesis> {
         o
     };
     let objects = names.all::<GenesisObject>(&w.objects)?.into_iter().zip(&names.objects).map(object).collect();
-    let accounts = accounts.into_iter().map(|a| Withdrawal { amount: a.amount, resource_id: a.resource_id, principal: a.owner }).collect();
     Ok(Genesis { domain_id: place.domain_id.clone(), log_id: place.log_id, programs: w.programs, resources, accounts, objects })
 }
 impl Place {
@@ -204,19 +203,8 @@ impl Place {
 impl VersionedObject {
     /// Put the ledger's own lists in their order, since nobody can sort names.
     fn sort(&mut self) {
-        self.resources.sort_by_key(|r| r.resource_id);
-        for r in &mut self.resources {
-            if let Held::Units(units) = &mut r.held {
-                units.sort();
-            }
-        }
-        match self.capability.as_mut().map(|c| &mut c.spec) {
-            Some(CapabilitySpec::Spend { resources, recipients, .. }) => {
-                resources.sort();
-                recipients.iter_mut().for_each(|r| r.sort());
-            }
-            Some(CapabilitySpec::Mint { resources } | CapabilitySpec::Burn { resources }) => resources.sort(),
-            Some(CapabilitySpec::Act { .. }) | None => {}
+        if let Some(CapabilitySpec::Mint { resources }) = self.capability.as_mut().map(|c| &mut c.spec) {
+            resources.sort();
         }
     }
 }
@@ -227,7 +215,7 @@ struct Genesis {
     domain_id: DomainId,
     programs: Vec<Canonical>,
     resources: Vec<Definition>,
-    accounts: Vec<Withdrawal>,
+    accounts: Vec<GenesisAccount>,
     objects: Vec<VersionedObject>,
 }
 
@@ -242,28 +230,30 @@ impl Start<'_> {
     fn put(&mut self, topic: Topic, table: Table, key: &[u8], row: &impl Cbor) {
         self.rows.insert((topic, table, key.to_vec()), encode(row));
     }
-    fn entries(&self, entries: &[ResourceEntry]) -> Rule<()> {
-        check_entries(entries)?;
-        entries.iter().try_for_each(|r| check_kind(r, self.state().definition(&r.resource_id)?.as_ref()))
-    }
-    /// Count an entry as minted.
-    fn supply(&mut self, r: &ResourceEntry) -> Rule<()> {
-        let lost = Stop::Fault(Fault::State("supply"));
-        let mut s = self.state().supply(&r.resource_id)?.ok_or(lost)?;
-        let max = self.state().definition(&r.resource_id)?.and_then(|d| d.max_supply);
-        s.circulating = sum(s.circulating, r.quantity())?;
+    /// What somebody has at the start, counted as made.
+    fn account(&mut self, a: &GenesisAccount, tx: &Id) -> Rule<()> {
+        let of = Supply { resource_id: a.resource_id, unit: a.unit };
+        let (what, topic) = (of.what(), Topic::Supply(a.resource_id));
+        let max = supply::check(&Definitions::new(&[], self.state()), &of)?.max_supply;
+        let new = match &of.unit {
+            Some(unit) => a.amount == Amount::of(1) && !self.state().has(topic, Table::Units, unit)?,
+            None => a.amount > Amount::ZERO && self.state().balance(&a.owner, &what)?.amount == Amount::ZERO,
+        };
+        require(new, "account:malformed")?;
+        let mut s = self.state().supply(&a.resource_id)?.ok_or(Stop::Fault(Fault::State("supply")))?;
+        s.circulating = s.circulating.plus(a.amount).filter(|n| n.is_u128() && max.is_none_or(|max| *n <= max)).or_refuse("supply:too_large")?;
         s.total_minted = s.circulating;
-        require(s.circulating.is_u128(), "conservation:supply_too_large")?;
-        require(max.is_none_or(|max| s.circulating <= max), "conservation:cap_exceeded")?;
-        self.put(Topic::Supply(r.resource_id), Table::Supply, &[], &s);
+        self.put(topic, Table::Supply, &[], &s);
+        if let Some(unit) = &of.unit {
+            self.put(topic, Table::Units, unit, &UnitMarker { mint_tx: *tx });
+        }
+        let row = Balance { amount: a.amount }.row().ok_or(Stop::Fault(Fault::State("balances")))?;
+        self.rows.insert((Topic::Account(a.owner), Table::Balances, what.to_vec()), row);
         Ok(())
     }
     fn object(&mut self, o: &VersionedObject) -> Rule<()> {
-        let shared_here = !matches!(&o.ownership, OwnershipGuard::Shared { domain_id, .. } if *domain_id != self.genesis.domain_id);
-        let ok = shared_here
-            && (o.capability.is_none() || o.resources.is_empty())
-            && o.resources.len() <= MAX_OBJECT_RESOURCES;
-        require(ok, "object:invalid_genesis")?;
+        let elsewhere = matches!(&o.ownership, OwnershipGuard::Shared { domain_id, .. } if *domain_id != self.genesis.domain_id);
+        require(!elsewhere, "object:invalid_genesis")?;
         if let Some(p) = o.ownership.program() {
             require(self.state().has(Topic::Program(*p), Table::Programs, &[])?, "predicate:unknown_program")?;
         }
@@ -274,15 +264,6 @@ impl Start<'_> {
             let revoker = root_revoker(&c.spec, |id| Ok(self.state().definition(id)?.map(Rc::new)))?;
             require(c.giver == revoker, "capability:malformed")?;
             self.put(Topic::Account(revoker), Table::Grants, &o.object_id, &issued(c, revoker));
-        }
-        self.entries(&o.resources)?;
-        for r in &o.resources {
-            self.supply(r)?;
-            for u in r.units() {
-                let topic = Topic::Supply(r.resource_id);
-                require(!self.state().has(topic, Table::Units, u)?, "conservation:unit_already_minted")?;
-                self.put(topic, Table::Units, u, &UnitMarker { mint_tx: o.provenance.created_tx });
-            }
         }
         self.put(o.held().topic(), Table::Objects, &o.object_id, o);
         Ok(())
@@ -308,13 +289,9 @@ pub fn start(place: &Place, genesis: &[u8]) -> Rule<Rows> {
         s.put(asset, Table::Definitions, &[], d);
         s.put(supply, Table::Supply, &[], &NO_SUPPLY);
     }
-    for w in &genesis.accounts {
-        let entry = ResourceEntry { resource_id: w.resource_id, held: Held::Amount(w.amount) };
-        require(s.state().balance(&w.principal, &w.resource_id)?.amount == Amount::ZERO, "account:malformed")?;
-        s.entries(core::slice::from_ref(&entry))?;
-        s.supply(&entry)?;
-        let row = Balance { amount: w.amount }.row().ok_or(Stop::Fault(Fault::State("balances")))?;
-        s.rows.insert((Topic::Account(w.principal), Table::Balances, w.resource_id.to_vec()), row);
+    let tx = genesis_id(&place.log_id, &place.domain_id);
+    for a in &genesis.accounts {
+        s.account(a, &tx)?;
     }
     for o in &genesis.objects {
         s.object(o)?;

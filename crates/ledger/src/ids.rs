@@ -47,6 +47,14 @@ pub fn fresh_object_id(tx: &Id, index: u32) -> Id {
 pub fn row_id(tx: &Id, index: u32) -> Id {
     Preimage::new("chronolog-ledger/row/v1").raw(tx).index(index).hash()
 }
+/// What a unit of a collection is called in rows: an asset of which there is one.
+pub fn unit_id(collection: &Id, unit: &Id) -> Id {
+    prefixed("chronolog-ledger/unit/v1", &[*collection, *unit].concat())
+}
+/// Who an asset is where it gives and takes back what there is of it. Like that of an object, it can never be the id of a key.
+pub fn asset_principal(asset: &Id) -> Id {
+    field_hash("chronolog-ledger/asset-principal/v1", |out| asset.write(out))
+}
 /// What a required signer signs.
 pub fn signed_payload(log: &Id, domain: &str, tx: &Id) -> Id {
     Preimage::new("chronolog-ledger/tx-sig/v1").raw(log).framed(domain).raw(tx).hash()

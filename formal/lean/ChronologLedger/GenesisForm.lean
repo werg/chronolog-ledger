@@ -19,7 +19,7 @@ structure Place where
   creator : Digest32
 
 /-- What the genesis is called, as if it were a transaction. -/
-def Place.genesis (p : Place) : Digest32 := prefixedHash "chronolog-ledger/genesis/v1" (p.logId ++ framedString p.domainId)
+def Place.genesis (p : Place) : Digest32 := genesisId p.logId p.domainId
 
 namespace GenesisForm
 
@@ -133,9 +133,9 @@ def part {α : Type} (name : ByteArray → Result ByteArray) (read : CborVal →
   require (stop = bs.size) Read.invalid
   read (← decodeLedgerCbor out)
 
-def account (v : CborVal) : Result Withdrawal := do
-  let [o, r, n] ← Read.record ["owner", "resourceId", "amount"] v | throw Read.invalid
-  return ⟨← Read.digest o, ← Read.digest r, ← Read.amount n⟩
+def account (v : CborVal) : Result StartAccount := do
+  let [o, r, u, n] ← Read.record ["owner", "resourceId", "unit", "amount"] v | throw Read.invalid
+  return ⟨← Read.digest o, ⟨← Read.digest r, ← Read.opt Read.digest u⟩, ← Read.amount n⟩
 
 /-- A definition, read as the rules read one once what follows is added. -/
 def resource (p : Place) (v : CborVal) : Result ResourceDescriptor := do
@@ -146,21 +146,15 @@ def resource (p : Place) (v : CborVal) : Result ResourceDescriptor := do
     ("supplyPolicy", pol), ("maxSupply", m), ("policyPredicateRef", pred), ("metadataDigest", about)]
 
 def sorted (xs : List ByteArray) : List ByteArray := xs.mergeSort fun a b => !bytesLT b a
-def sortEntry (e : ResourceEntry) : ResourceEntry := match e.holding with
-  | .units us => { e with holding := .units (sorted us) }
-  | .amount _ => e
 def sortSpec : CapabilitySpec → CapabilitySpec
   | .mint ids => .mint (sorted ids)
-  | .burn ids => .burn (sorted ids)
-  | .spend g ids to => .spend g (sorted ids) (to.map sorted)
   | .act g s t b => .act g s t b
 
 def object (p : Place) (id : Digest32) (v : CborVal) : Result VersionedObject := do
-  let [d, o, rs, c] ← Read.record ["datum", "ownership", "resources", "capability"] v | throw Read.invalid
+  let [d, o, c] ← Read.record ["datum", "ownership", "capability"] v | throw Read.invalid
   let capability := (← Read.opt Read.capability c).map fun c => { c with spec := sortSpec c.spec }
-  let resources := ((← Read.list Read.entry rs).map sortEntry).mergeSort fun a b => !bytesLT b.resourceId a.resourceId
   return {
-    ref := ⟨id, 0⟩, domainId := p.domainId, ownership := ← Read.ownership o, resources, datum := ← encodeLedgerCbor d, capability,
+    ref := ⟨id, 0⟩, domainId := p.domainId, ownership := ← Read.ownership o, datum := ← encodeLedgerCbor d, capability,
     originLogId := p.logId, originDomainId := p.domainId, createdTxId := p.genesis }
 
 /-- What `raw` says for a ledger at `p`, but for its programs, which are any values here. -/

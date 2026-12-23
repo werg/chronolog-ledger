@@ -353,7 +353,7 @@ impl<'a> Checker<'a> {
                     "ctxInputs" => 10,
                     "ctxRefInputs" => 11,
                     "ctxOutputs" => 12,
-                    "ctxResourceDeltas" => 13,
+                    "ctxTakes" => 13,
                     "ctxImports" => 14,
                     "ctxStatements" => 15,
                     "ctxActs" => 16,

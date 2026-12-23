@@ -1,4 +1,7 @@
-import ChronologLedger
+import ChronologLedger.GenesisForm
+import ChronologLedger.TopicTree
+import ChronologLedger.WeightedQuorum
+import ChronologLedger.CrlSound
 
 /-!
 A program by itself: what it says of a context and how many steps that takes it, for requests that are sound and for
@@ -13,7 +16,7 @@ namespace Oracle.Calls
 def context (v : CborVal) : Result TransitionContext := do
   let .array [target, redeemerVal, targetDatumVal, .bytes logId, .bytes domainIdHash, .bytes txId, .bytes planId, .bytes programRef,
     .uint authorityCutMs, .uint effectiveTimeMs, .array inputs, .array refInputs, .array outputs,
-    .array resourceDeltas, .array imports, .array statements, .array acts, .array accounts, .array ids, .array pairs] := v
+    .array takes, .array imports, .array statements, .array acts, .array accounts, .array ids, .array pairs] := v
     | throw Read.invalid
   let caps ← pairs.mapM fun pair => do
     let .array [.bytes id, .bytes tag] := pair | throw Read.invalid
@@ -21,7 +24,7 @@ def context (v : CborVal) : Result TransitionContext := do
   let signers ← ids.mapM Read.bytes
   return {
     target, redeemerVal, targetDatumVal, logId, domainIdHash, txId, planId, programRef, authorityCutMs,
-    effectiveTimeMs, inputs, refInputs, outputs, resourceDeltas, imports,
+    effectiveTimeMs, inputs, refInputs, outputs, takes, imports,
     statements, acts, accounts, signers, caps
   }
 

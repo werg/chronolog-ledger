@@ -12,12 +12,20 @@ namespace ChronologLedger
 
 open CRL (Program)
 
+/-- What somebody has at the start: so much of an asset, or one unit of a collection. -/
+structure StartAccount where
+  owner : PrincipalId
+  supply : SupplyOf
+  amount : U256
+/-- What a genesis is called, as if it were a transaction. -/
+def genesisId (logId : Digest32) (domainId : String) : Digest32 := prefixedHash "chronolog-ledger/genesis/v1" (logId ++ framedString domainId)
+
 structure Genesis where
   logId : Digest32
   domainId : String
   programs : List Program := []
   resources : List ResourceDescriptor := []
-  accounts : List Withdrawal := []
+  accounts : List StartAccount := []
   objects : List VersionedObject := []
 
 def LedgerState.definition? (s : LedgerState) (r : ResourceId) : Option ResourceDescriptor :=
@@ -33,28 +41,25 @@ def startResource (s : LedgerState) (d : ResourceDescriptor) : Result LedgerStat
   require (∀ r ∈ d.policyPredicateRef, (s.programs.lookup r).isSome = true) "predicate:unknown_program"
   .ok { s with definitions := d :: s.definitions, supply := { resourceId := d.resourceId } :: s.supply }
 
-/-- Count an entry the ledger starts with as minted; `mint` is the transaction its units came from. -/
-def startEntry (mint : Digest32) (s : LedgerState) (e : ResourceEntry) : Result LedgerState := do
-  let x := (supplyOf s.supply e.resourceId).getD { resourceId := e.resourceId }
-  let n := x.circulating + e.quantity
-  require (n < 2^256) "conservation:u256_overflow"
-  require (n < maxCirculating) "conservation:supply_too_large"
-  require (∀ d ∈ s.definition? e.resourceId, ∀ m ∈ d.maxSupply, n ≤ m.val) "conservation:cap_exceeded"
-  require (e.unitIds.Nodup ∧ ∀ u ∈ e.unitIds, (e.resourceId, u) ∉ s.units.map Prod.fst) "conservation:unit_already_minted"
+def StartAccount.key (a : StartAccount) : AccountKey := (a.owner, a.supply.what)
+
+/-- One of a unit that nobody has yet, or some of an asset of which its owner has none yet. -/
+def StartAccount.isNew (a : StartAccount) (s : LedgerState) : Prop := match a.supply.unit with
+  | some u => a.amount.val = 1 ∧ (a.supply.resourceId, u) ∉ s.units.map Prod.fst
+  | none => 0 < a.amount.val ∧ look s.accounts a.key = none
+instance (a : StartAccount) (s : LedgerState) : Decidable (a.isNew s) := by unfold StartAccount.isNew; split <;> infer_instance
+
+/-- Count what somebody has at the start as made; `tx` is what the genesis is called. -/
+def startAccount (tx : Digest32) (s : LedgerState) (a : StartAccount) : Result LedgerState := do
+  let r := a.supply.resourceId
+  let d ← checkSupply s.definition? a.supply
+  require (a.isNew s) "account:malformed"
+  let n := ((supplyOf s.supply r).getD { resourceId := r }).circulating + a.amount.val
+  require (n < maxCirculating ∧ ∀ m ∈ d.maxSupply, n ≤ m.val) "supply:too_large"
   .ok { s with
-    supply := putSupply s.supply { x with resourceId := e.resourceId, totalMinted := n, circulating := n }
-    units := e.unitIds.map (fun u => ((e.resourceId, u), mint)) ++ s.units }
-
-/-- What a ledger starts with is of resources it knows, and of their kind. -/
-def startEntries (s : LedgerState) (es : List ResourceEntry) : Result Unit := do
-  checkEntries es
-  each (checkKind s.definition?) es
-
-def startAccount (s : LedgerState) (w : Withdrawal) : Result LedgerState := do
-  require (look s.accounts w.account = none) "account:malformed"
-  startEntries s [w.entry]
-  let t ← startEntry ByteArray.empty s w.entry
-  .ok { t with accounts := (w.account, w.amount) :: t.accounts }
+    supply := { resourceId := r, totalMinted := n, circulating := n } :: s.supply.filter (·.resourceId ≠ r)
+    units := (a.supply.unit.map fun u => ((r, u), tx)).toList ++ s.units
+    accounts := put s.accounts a.key a.amount.val }
 
 /-- The row of a capability the ledger starts with: a root its grantor or issuer may revoke. -/
 def startGrant (s : LedgerState) (o : VersionedObject) : Result Grants :=
@@ -69,22 +74,19 @@ def startGrant (s : LedgerState) (o : VersionedObject) : Result Grants :=
 
 def startObject (s : LedgerState) (o : VersionedObject) : Result LedgerState := do
   require (o.domainId = s.domainId ∧ s.object? o.ref.objectId = none ∧ o.ref.version = 0 ∧
-    (∀ dom ∈ (match o.ownership with | .sharedByPredicate d _ _ => some d | _ => none), dom = s.domainId) ∧
-    (o.capability.isSome = true → o.resources = []) ∧ o.resources.length ≤ maxObjectResources) "object:invalid_genesis"
+    (∀ dom ∈ (match o.ownership with | .sharedByPredicate d _ _ => some d | _ => none), dom = s.domainId)) "object:invalid_genesis"
   require (∀ r ∈ o.ownership.program, (s.programs.lookup r).isSome = true) "predicate:unknown_program"
   let _ ← decodeLedgerCbor o.datum
   require (o.datum.size ≤ maxDatumBytes) "codec:byte_limit"
   let bytes ← encodeLedgerCbor o.encode
   let _ ← decodeAs Read.versionedObject bytes
   let grants ← startGrant s o
-  startEntries s o.resources
-  let t ← steps (startEntry o.createdTxId) s o.resources
-  .ok { t with objects := o :: t.objects, grants }
+  .ok { s with objects := o :: s.objects, grants }
 
 def genesisState (g : Genesis) : Result LedgerState := do
   let s ← steps startProgram { logId := g.logId, domainId := g.domainId } g.programs
   let s ← steps startResource s g.resources
-  let s ← steps startAccount s g.accounts
+  let s ← steps (startAccount (genesisId g.logId g.domainId)) s g.accounts
   steps startObject s g.objects
 
 end ChronologLedger

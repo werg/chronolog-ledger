@@ -21,7 +21,7 @@ import ChronologLedger.Imports
 import ChronologLedger.ImportsSound
 import ChronologLedger.Forks
 import ChronologLedger.Capabilities
-import ChronologLedger.Conservation
+import ChronologLedger.Supply
 import ChronologLedger.Accounts
 import ChronologLedger.View
 import ChronologLedger.Kernel

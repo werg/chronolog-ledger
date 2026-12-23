@@ -116,7 +116,7 @@ def readExpr : Nat → Parser Expr
     | "ctxInputs" => return .ctxInputs
     | "ctxRefInputs" => return .ctxRefInputs
     | "ctxOutputs" => return .ctxOutputs
-    | "ctxResourceDeltas" => return .ctxResourceDeltas
+    | "ctxTakes" => return .ctxTakes
     | "ctxProgramRef" => return .ctxProgramRef
     | "ctxImports" => return .ctxImports
     | "ctxStatements" => return .ctxStatements

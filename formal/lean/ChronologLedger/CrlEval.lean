@@ -31,7 +31,7 @@ structure TransitionContext where
   inputs : List Val
   refInputs : List Val
   outputs : List Val
-  resourceDeltas : List Val
+  takes : List Val
   signers : List PrincipalId
   caps : Table
   imports : List Val
@@ -66,7 +66,7 @@ def checkContext (p : Program) (c : TransitionContext) : Bool :=
     (.bytes32, .bytes c.txId), (.bytes32, .bytes c.planId), (.bytes32, .bytes c.programRef),
     (.u64, .uint c.authorityCutMs), (.u64, .uint c.effectiveTimeMs),
     (.vec objectTy 32, .array c.inputs), (.vec objectTy 32, .array c.refInputs),
-    (.vec outputTy 32, .array c.outputs), (.vec deltaTy 16, .array c.resourceDeltas),
+    (.vec outputTy 32, .array c.outputs), (.vec takeTy 32, .array c.takes),
     (.vec .bytes32 16, byteStrings c.signers), (.vec importTy 8, .array c.imports),
     (.vec statementTy 16, .array c.statements), (.vec actTy 16, .array c.acts),
     (.vec accountTy 64, .array c.accounts)]
@@ -134,7 +134,7 @@ def simple (ctx : TransitionContext) (env : Env) (op : Expr) (argTy : Ty) (args 
   | .ctxRefInputs, _ => .ok (.array ctx.refInputs)
   | .ctxOutputs, _ => .ok (.array ctx.outputs)
   | .ctxSigners, _ => .ok (byteStrings ctx.signers)
-  | .ctxResourceDeltas, _ => .ok (.array ctx.resourceDeltas)
+  | .ctxTakes, _ => .ok (.array ctx.takes)
   | .ctxImports, _ => .ok (.array ctx.imports)
   | .ctxStatements, _ => .ok (.array ctx.statements)
   | .ctxActs, _ => .ok (.array ctx.acts)

@@ -479,7 +479,7 @@ fn take_rows(answer: &[u8], tables: &mut BTreeMap<String, Table>, count: &mut us
         let (table, key) = (r.text("table")?.to_owned(), r.bytes("key")?.to_vec());
         let labels = r.map("labels", |l| {
             let mut labels = BTreeMap::new();
-            for name in ["asset", "contract", "grantor", "named", "owner"] {
+            for name in ["asset", "contract", "grantor", "named", "owner", "price"] {
                 if let Some(ids) = l.some::<Vec<Id>>(name)? {
                     ensure(!ids.is_empty())?;
                     labels.insert(name.to_owned(), ids);

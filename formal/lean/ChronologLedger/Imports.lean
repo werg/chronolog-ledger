@@ -32,7 +32,7 @@ structure ExecutionAttestation where
 inductive ImportedRow where
   | object (o : VersionedObject)
   /-- What an account holds. -/
-  | account (key : AccountKey) (balance : U256)
+  | account (key : AccountKey) (balance : Nat)
   /-- That nobody has used up `importId` there for `actor`. -/
   | unused (actor importId : Digest32)
 
@@ -94,7 +94,7 @@ def ImportedRow.entry (domainId : String) : ImportedRow → Result (String × By
     require (o.domainId = domainId) "import:not_in_state"
     return (o.held.topic.name, Slot.objects.key o.ref.objectId, some (.bytes (← encodeLedgerCbor o.encode)))
   | .account k n => do
-    require (0 < n.val ∧ n.val < 2^128) "import:not_in_state"
+    require (0 < n ∧ n < 2^128) "import:not_in_state"
     return ((Topic.account k.1).name, Slot.balances.key k.2, some (.bytes (balanceRow n)))
   | .unused a i => return ((Topic.supply a).name, Slot.imports.key (a ++ i), none)
 

@@ -1,5 +1,5 @@
-import ChronologLedger
 import Oracle.Calls
+import Oracle.Contracts
 import Oracle.Tree
 
 /-!
@@ -88,9 +88,8 @@ def readRowInto (s : LedgerState) (topic table : String) (k raw : ByteArray) : R
   | "objects" => return { s with objects := (← decodeAs Read.versionedObject raw) :: s.objects }
   | "balances" =>
     let amount := raw.data.toList.foldr (fun x n => x.toNat + 256 * n) 0
-    let some n := checkedU256 amount | throw "oracle:row"
-    unless raw == balanceRow n do throw "oracle:row"
-    return { s with accounts := ((id, k), n) :: s.accounts }
+    unless raw == balanceRow amount do throw "oracle:row"
+    return { s with accounts := ((id, k), amount) :: s.accounts }
   | "definitions" => return { s with definitions := (← decodeAs Read.descriptor raw) :: s.definitions }
   | "supply" => return { s with supply := (← decodeAs (Read.supply id) raw) :: s.supply }
   | "grants" => return { s with grants := ((id, k), ← decodeAs Read.grant raw) :: s.grants }
@@ -121,7 +120,7 @@ def readRow (v : CborVal) : Result ImportedRow := do
     return .object (← Read.versionedObject o)
   | "account" =>
     let [_, p, r, n] ← Read.record ["kind", "principalId", "resourceId", "balance"] v | throw Read.invalid
-    return .account (← Read.digest p, ← Read.digest r) (← Read.amount n)
+    return .account (← Read.digest p, ← Read.digest r) (← Read.amount n).val
   | "unused" =>
     let [_, a, i] ← Read.record ["kind", "actor", "importId"] v | throw Read.invalid
     return .unused (← Read.digest a) (← Read.digest i)
@@ -263,17 +262,6 @@ def describeStatement (raw : ByteArray) : Result JsonFields := do
   let s ← decodeAs Read.statement raw
   return [("digest", hx (← statementDigest s.core))]
 
-def escrowRef : Result JsonFields := do
-  return [("ref", hx (← escrow.ref)), ("program", hx (← escrow.encode)), ("agreementType", hx escrowAgreementType)]
-
-def programRef (p : CRL.Program) : Result JsonFields := do return [("ref", hx (← p.ref)), ("program", hx (← p.encode))]
-
-/-- The guards of posts and of checked vaults, given that of requests and tickets. -/
-def checkedRefs (notesRef : Digest32) : Result JsonFields := do
-  let posts := postsGuard notesRef
-  let vault := checkedVaultGuard notesRef (← posts.ref)
-  return [("posts", hx (← posts.encode)), ("checkedVault", hx (← vault.encode))]
-
 /-- O3: the effect ids of the request's last transition under
     `{logId: 11×32, topic: application, partition: public, author: ab×32, commandId}`. -/
 def effectsCheck (r : Request) : Result (List String) := do
@@ -313,17 +301,6 @@ def proofVerdict (raw : ByteArray) : Result Bool := do
 def command (args : List String) : Result (List String) := do
   match args with
   | ["principal", pk] => return [json (← principal (← fromHex pk))]
-  | ["escrow-ref"] => return [json (← escrowRef)]
-  | ["vault-ref"] => return [json (← programRef vaultGuard)]
-  | ["vesting-ref"] => return [json (← programRef vesting)]
-  | ["treasury-ref"] => return [json (← programRef treasury)]
-  | ["motion-ref"] => return [json (← programRef motion)]
-  | ["hold-ref"] => return [json (← programRef hold)]
-  | ["person-ref"] => return [json (← programRef person)]
-  | ["office-ref"] => return [json (← programRef office)]
-  | ["offer-ref"] => return [json (← programRef offer)]
-  | ["order-ref"] => return [json (← programRef order)]
-  | ["checked-refs", notes] => return [json (← checkedRefs (← fromHex notes))]
   | ["prolly-check"] => pure prollyCheck
   | ["weighted-qc"] =>
     return [json [("bitmaps", json (([14,1,3,19] : List Nat).map fun b =>
@@ -331,7 +308,7 @@ def command (args : List String) : Result (List String) := do
   | ["weighted-qc", ws, bs] =>
     let weights ← (ws.splitOn ",").mapM number
     return [json (qcFields weights ((← fromHex bs).toList.map UInt8.toNat))]
-  | _ => throw "invalid_command"
+  | _ => Contracts.command (← args.mapM fun x => return (x, (fromHex x).toOption))
 
 /-- What reads one hex value per line of standard input. -/
 def lineCommand (name : String) (raw : ByteArray) : Result (List String) := do

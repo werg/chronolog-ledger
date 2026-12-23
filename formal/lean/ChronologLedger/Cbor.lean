@@ -249,6 +249,12 @@ def freshObjectId (tx : Digest32) (index : Nat) : Digest32 :=
 def objectPrincipal (objectId : Digest32) : Digest32 :=
   sha256 (⟨#[0xa1, 0x78, 36]⟩ ++ "chronolog-ledger/object-principal/v1".toUTF8 ++ ⟨#[0x58, 32]⟩ ++ objectId)
 
+/-- Who an asset is where it gives and takes back what there is of it. Like that of an object, it is never a key's. -/
+def assetPrincipal (resourceId : Digest32) : Digest32 :=
+  sha256 (⟨#[0xa1, 0x78, 35]⟩ ++ "chronolog-ledger/asset-principal/v1".toUTF8 ++ ⟨#[0x58, 32]⟩ ++ resourceId)
+/-- What a unit of a collection is called in rows: an asset of which there is one. -/
+def unitId (collection unit : Digest32) : Digest32 := prefixedHash "chronolog-ledger/unit/v1" (collection ++ unit)
+
 def executionAttestationPreimage := prefixedCbor "chronolog-ledger/qc-exec/v2"
 
 end ChronologLedger

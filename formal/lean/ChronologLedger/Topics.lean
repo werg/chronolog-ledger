@@ -66,7 +66,7 @@ def programName (raw : ByteArray) : Digest32 := match Prolly.casHash raw [] with
     that is not there. -/
 def IntentBody.outputObject (b : IntentBody) (tx : Digest32) (j : Nat) (o : ProposedObject) : Option ObjectId :=
   match o.identity with
-  | .fresh | .account => some (freshObjectId tx j)
+  | .fresh => some (freshObjectId tx j)
   | .successor i => b.consumedInputs[i]?.map (·.objectId)
 
 /-- What output `j` does: it enters the topic of whoever has it afterwards, unless it stays where its last version lay.
@@ -91,11 +91,20 @@ def IntentBody.namedPrograms (b : IntentBody) : List Digest32 :=
 
 /-- The id of the row that take `i` of a transaction lays. -/
 def rowId (tx : Digest32) (i : Nat) : Digest32 := prefixedHash "chronolog-ledger/row/v1" (tx ++ uint32be i)
-def RowSource.topic : RowSource → Topic
-  | .balance k => .account k.1
-  | .row id => .row id
+/-- Where a row lies. What there isn't yet lies nowhere: only the supply says how much it is. -/
+def RowSource.topic : RowSource → Option Topic
+  | .balance k => some (.account k.1)
+  | .row id => some (.row id)
+  | .supply _ => none
 /-- Where a take arrives: with somebody, or as a row of its own if there are terms to it. -/
-def RowTake.lands (tx : Digest32) (t : RowTake × Nat) : Topic := if t.1.laid.isSome then .row (rowId tx t.2) else .account t.1.to_
+def IntentBody.lands (b : IntentBody) (tx : Digest32) (t : RowTake × Nat) : Option Topic :=
+  if t.1.laid.isSome then some (.row (rowId tx t.2)) else match t.1.to_ with
+    | .one p => some (.account p)
+    | .output i => (b.proposedOutputs[i]?.bind (b.outputObject tx i)).map fun id => .account (objectPrincipal id)
+    | .supply _ => none
+/-- What a transaction makes or destroys some of. -/
+def IntentBody.supplies (b : IntentBody) : List SupplyOf :=
+  b.sources.filterMap (fun | .supply x => some x | _ => none) ++ b.takes.filterMap fun t => match t.to_ with | .supply x => some x | _ => none
 
 /-- The topics of a transaction and what it does to each, from its bytes alone. `looks`: the objects of this ledger that
     steps of another rest on which it shows, and which only this ledger can look up. -/
@@ -107,17 +116,15 @@ def topicsOf (b : IntentBody) (tx : Digest32) (looks : List HeldRef) : Uses :=
     b.consumedInputs.map (·.topic, .write) ++
     b.readOnlyRefs.filterMap (fun | .object r => some (r.topic, .read) | _ => none) ++
     looks.map (·.topic, .read) ++
-    b.withdrawals.map (account ·.principalId) ++
-    b.sources.map (·.topic, .write) ++
-    b.takes.zipIdx.map (RowTake.lands tx ·, .add) ++
+    b.sources.filterMap (·.topic.map (·, .write)) ++
+    b.takes.zipIdx.filterMap (fun t => (b.lands tx t).map (·, .add)) ++
+    b.supplies.flatMap (fun x => [(.asset x.resourceId, .read), (.supply x.resourceId, .write)]) ++
     brought.map (.program ·, .add) ++
     -- What it brings itself need not be read
     (b.namedPrograms.filter (· ∉ brought)).map (.program ·, .read) ++
     b.definitions.flatMap (fun d => let id := d.resourceId; [(.asset id, .write), (.supply id, .write)]) ++
     b.proposedOutputs.zipIdx.flatMap (outputUses b tx) ++
-    b.resourceDeltas.flatMap (fun d => [(.asset d.entry.resourceId, .read), (.supply d.entry.resourceId, .write)]) ++
     b.capabilityUses.map (account ·.capRef.giver) ++
-    b.resourceDeltas.filterMap (·.authorizingCapRef.map (account ·.giver)) ++
     b.revocations.map (account ·.giver)
   all.foldl Uses.use []
 

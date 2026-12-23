@@ -62,7 +62,7 @@ inductive Expr where
   | ctxInputs
   | ctxRefInputs
   | ctxOutputs
-  | ctxResourceDeltas
+  | ctxTakes
   | ctxSigners
   | ctxHasCap       (principalE : Expr) (capTagE : Expr)
   | ctxEffectiveTimeMs
@@ -87,27 +87,28 @@ structure Program where
   body : Expr
 
 def unitTy : Ty := .record [("_unit", .bool)]
-/-- `amount` is the number of units for a non-fungible resource; `units` is empty for a fungible one. -/
-def resourceTy : Ty := .record [("amount", .u256), ("resourceId", .bytes32), ("units", .vec .bytes32 16)]
 def ownershipTy : Ty := .variant [
   ("Immutable", unitTy),
   ("OwnedByPredicate", .record [("checkOnInit", .bool), ("paramsDigest", .bytes32), ("predicateRef", .bytes32)]),
   ("OwnedByPrincipal", .bytes32),
   ("SharedByPredicate", .record [("domainIdHash", .bytes32), ("paramsDigest", .bytes32), ("predicateRef", .bytes32)])]
 def identityTy : Ty := .variant [("Fresh", unitTy), ("Successor", .u64)]
-def targetTy : Ty := .variant [("Grant", .u64), ("Input", .u64), ("OutputInit", .u64), ("ResourceDelta", .u64), ("Revocation", .u64), ("Withdrawal", .u64)]
+def targetTy : Ty := .variant [("Grant", .u64), ("Input", .u64), ("OutputInit", .u64), ("Revocation", .u64), ("Supply", .u64), ("Take", .u64)]
 def provenanceTy : Ty := .record [("createdTxId", .bytes32), ("originDomainIdHash", .bytes32), ("originLogId", .bytes32)]
 def objectTy : Ty := .record [
   ("datumBytes", .bytes 4096), ("datumHash", .bytes32), ("hasCapability", .bool),
-  ("objectId", .bytes32), ("ownership", ownershipTy), ("provenance", provenanceTy),
-  ("resources", .vec resourceTy 16), ("version", .u64)]
+  ("objectId", .bytes32), ("ownership", ownershipTy), ("provenance", provenanceTy), ("version", .u64)]
 def outputTy : Ty := .record [
-  ("allocatedTo", .option .u64), ("datumBytes", .bytes 4096), ("datumHash", .bytes32), ("hasCapability", .bool),
-  ("identity", identityTy), ("objectId", .bytes32), ("ownership", ownershipTy),
-  ("resources", .vec resourceTy 16), ("version", .u64)]
-def deltaTy : Ty := .record [
-  ("authorizingCapObjectId", .option .bytes32),
-  ("direction", .variant [("Burn", unitTy), ("Mint", unitTy)]), ("entry", resourceTy)]
+  ("datumBytes", .bytes 4096), ("datumHash", .bytes32), ("hasCapability", .bool),
+  ("identity", identityTy), ("objectId", .bytes32), ("ownership", ownershipTy), ("version", .u64)]
+/-- What an asset has of its own that lies nowhere: all that isn't there. `unit`: that of a collection. -/
+def supplyTy : Ty := .record [("resourceId", .bytes32), ("unit", .option .bytes32)]
+/-- A take: so much of `resourceId`, from an account, a row that was laid or a supply, to somebody or back to a supply, on the
+    word of `by`. `laidHash` is that of the terms under which it lies there, as the transition has them; none for what lies free. -/
+def takeTy : Ty := .record [
+  ("amount", .u256), ("by", .bytes32),
+  ("from", .variant [("Balance", .bytes32), ("Row", .record [("owner", .bytes32), ("rowId", .bytes32)]), ("Supply", supplyTy)]),
+  ("laidHash", .option .bytes32), ("resourceId", .bytes32), ("to", .variant [("One", .bytes32), ("Supply", supplyTy)])]
 /-- A statement the intent names, every signature verified. -/
 def statementTy : Ty := .record [
   ("digest", .bytes32), ("payload", .bytes 4096), ("signers", .vec .bytes32 16), ("typeId", .bytes32)]
@@ -116,8 +117,8 @@ def actTy : Ty := .record [
   ("amount", .u256), ("boundDigest", .option .bytes32), ("grantor", .bytes32), ("holder", .option .bytes32),
   ("scope", .bytes 64), ("target", targetTy), ("targetObjectId", .option .bytes32)]
 /-- One account the transition touches: `balance` is what it held before, and none where it is only paid into and is no guarded object's
-    of this transaction, `takenOut` the withdrawal,
-    `paidIn` what the outputs add, `object` the object read or consumed here whose account it is. -/
+    of this transaction, `takenOut` and
+    `paidIn` what takes take from it and add, `object` the object read or consumed here whose account it is. -/
 def accountTy : Ty := .record [
   ("balance", .option .u256), ("object", .option .bytes32), ("owner", .bytes32), ("paidIn", .u256), ("resourceId", .bytes32),
   ("takenOut", .u256)]
@@ -125,7 +126,7 @@ def accountTy : Ty := .record [
 def rowTy : Ty := .variant [
   ("Account", .record [("balance", .u256), ("owner", .bytes32), ("resourceId", .bytes32)]),
   ("Object", .record [("datumBytes", .bytes 4096), ("datumHash", .bytes32), ("hasCapability", .bool),
-    ("objectId", .bytes32), ("ownership", ownershipTy), ("resources", .vec resourceTy 16), ("version", .u64)]),
+    ("objectId", .bytes32), ("ownership", ownershipTy), ("version", .u64)]),
   ("Unused", .record [("actor", .bytes32), ("importId", .bytes32)])]
 /-- Something of another ledger, which `committee` attested as of `throughMs` of its log. -/
 def importTy : Ty := .record [
@@ -209,7 +210,7 @@ def Expr.wire : Expr → List CborVal
   | .ctxInputs => [.text "ctxInputs"]
   | .ctxRefInputs => [.text "ctxRefInputs"]
   | .ctxOutputs => [.text "ctxOutputs"]
-  | .ctxResourceDeltas => [.text "ctxResourceDeltas"]
+  | .ctxTakes => [.text "ctxTakes"]
   | .ctxSigners => [.text "ctxSigners"]
   | .ctxHasCap p t => .text "ctxHasCap" :: p.wire ++ t.wire
   | .ctxEffectiveTimeMs => [.text "ctxEffectiveTimeMs"]
@@ -434,7 +435,7 @@ def inferNode (redeemer : Ty) (recCheck : List Ty → Expr → Option Checked)
   | .ctxRedeemer => leaf redeemer
   | .ctxInputs | .ctxRefInputs => leaf (.vec objectTy 32)
   | .ctxOutputs => leaf (.vec outputTy 32)
-  | .ctxResourceDeltas => leaf (.vec deltaTy 16)
+  | .ctxTakes => leaf (.vec takeTy 32)
   | .ctxSigners => leaf (.vec .bytes32 16)
   | .ctxEffectiveTimeMs | .ctxAuthorityCutMs => leaf .u64
   | .ctxLogId | .ctxDomainIdHash | .ctxTxId | .ctxPlanId | .ctxProgramRef => leaf .bytes32

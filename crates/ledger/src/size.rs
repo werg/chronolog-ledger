@@ -3,12 +3,13 @@
 //!
 //! The kernel reads rows only through what is counted here. One that was forgotten is a fault, and never a silent read.
 use crate::cbor::place;
-use crate::ids::{row_id, Id};
+use crate::ids::{object_principal, row_id, Id};
 use crate::kernel::ref_of_output;
-use crate::rows::{Source, Take};
+use crate::rows::{Goes, Source};
 use crate::state::{pair, ref_key, refuse, Add, Fault, Key, Rule, State, Stop, Table, Tables, Topic, Writes};
-use crate::topics::{Named, Uses};
-use crate::types::{CapRef, Direction, Held, Identity, IntentBody, ReadOnlyRef, Target, TargetKind, VersionedObject};
+use crate::supply::Supply;
+use crate::topics::{supplies, Named, Uses};
+use crate::types::{CapRef, Identity, IntentBody, ReadOnlyRef, Target, TargetKind, VersionedObject};
 use alloc::{collections::BTreeMap, vec::Vec};
 
 /// The most a step of a checkable ledger may take.
@@ -165,18 +166,9 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<us
         sum.row(r.topic(), Table::Objects, &r.object_id)?;
         sum.row(r.topic(), Table::Consumed, &ref_key(&r.object_id, r.version))?;
     }
-    for w in &b.withdrawals {
-        sum.row(account(&w.principal), Table::Balances, &w.resource_id)?;
-    }
     for (i, o) in b.outputs.iter().enumerate() {
         let object = ref_of_output(b, &named.tx_id, i)?;
-        if o.is_payment() {
-            for (r, owner) in o.resources.iter().filter(|r| matches!(r.held, Held::Amount(_))).zip(o.ownership.principal().into_iter().cycle()) {
-                sum.row(account(owner), Table::Balances, &r.resource_id)?;
-            }
-        } else {
-            sum.row(o.ownership.holder(&object.object_id).map_or(Topic::Object(object.object_id), Topic::Account), Table::Objects, &object.object_id)?;
-        }
+        sum.row(o.ownership.holder(&object.object_id).map_or(Topic::Object(object.object_id), Topic::Account), Table::Objects, &object.object_id)?;
         if let Some(c) = o.capability.as_ref().filter(|_| o.identity == Identity::Fresh {}) {
             // One that is passed on rests on all before it
             for id in core::iter::once(&object.object_id).chain(&c.lineage) {
@@ -188,11 +180,13 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<us
         sum.row(Topic::Asset(*id), Table::Definitions, &[])?;
         sum.row(Topic::Supply(*id), Table::Supply, &[])
     };
-    for d in &b.deltas {
-        supply(sum, &d.entry.resource_id)?;
-        // A burn neither reads nor writes who minted them
-        for unit in d.entry.units().iter().filter(|_| d.direction == Direction::Mint) {
-            sum.row(Topic::Supply(d.entry.resource_id), Table::Units, unit)?;
+    for Supply { resource_id, .. } in supplies(b) {
+        supply(sum, &resource_id)?;
+    }
+    // Destroying a unit neither reads nor writes who made it
+    for Supply { resource_id, unit } in b.rows.iter().filter_map(Source::supply) {
+        if let Some(unit) = unit {
+            sum.row(Topic::Supply(resource_id), Table::Units, &unit)?;
         }
     }
     for d in &b.definitions {
@@ -214,20 +208,30 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<us
             sum.row(topic, Table::Imports, &pair(&actor, import_id))?;
         }
     }
-
-    for (r, t) in b.rows.iter().map(|r| (r, None)).chain(b.takes.iter().filter_map(|t| Some((b.rows.get(t.row as usize)?, Some(t))))) {
-        match (t, r) {
-            (None, Source::Row { id }) => sum.row(Topic::Row(*id), Table::Rows, &[])?,
-            (None, Source::Balance { owner, resource_id }) => sum.row(account(owner), Table::Balances, resource_id)?,
-            (Some(Take { laid: Some(_), .. }), _) => {}
-            (Some(t), Source::Balance { resource_id, .. }) => sum.row(account(&t.to), Table::Balances, resource_id)?,
-            // Of what it is, only the row says
-            (Some(t), Source::Row { id }) => {
-                if let Some(row) = state.row(id)? {
-                    sum.row(account(&t.to), Table::Balances, &row.resource_id)?;
-                }
-            }
+    for r in &b.rows {
+        match r {
+            Source::Balance { owner, resource_id } => sum.row(account(owner), Table::Balances, resource_id)?,
+            Source::Row { id } => sum.row(Topic::Row(*id), Table::Rows, &[])?,
+            Source::Supply { .. } => {}
         }
+    }
+    for t in b.takes.iter().filter(|t| t.laid.is_none()) {
+        let to = match &t.to {
+            Goes::One { id } => *id,
+            Goes::Output { index } => object_principal(&ref_of_output(b, &named.tx_id, *index as usize)?.object_id),
+            Goes::Supply { .. } => continue,
+        };
+        let what = match b.rows.get(t.row as usize) {
+            Some(Source::Balance { resource_id, .. }) => *resource_id,
+            Some(Source::Supply { unit, resource_id }) => Supply { resource_id: *resource_id, unit: *unit }.what(),
+            // Of what it is, only the row says
+            Some(Source::Row { id }) => match state.row(id)? {
+                Some(row) => row.resource_id,
+                None => continue,
+            },
+            None => continue,
+        };
+        sum.row(account(&to), Table::Balances, &what)?;
     }
     for (i, _) in b.takes.iter().enumerate().filter(|(_, t)| t.laid.is_some()) {
         sum.row(Topic::Row(row_id(&named.tx_id, place(i))), Table::Rows, &[])?;
@@ -247,8 +251,7 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<us
             }
         }
         let Some(c) = &capability else { continue };
-        let used = b.uses.iter().map(|u| &u.capability).chain(b.deltas.iter().filter_map(|d| d.capability.as_ref()));
-        if used.into_iter().any(|CapRef { giver, object_id, .. }| *object_id == r.object_id && *giver == c.giver) {
+        if b.uses.iter().map(|u| &u.capability).any(|CapRef { giver, object_id, .. }| *object_id == r.object_id && *giver == c.giver) {
             for id in core::iter::once(&r.object_id).chain(&c.lineage) {
                 sum.row(account(&c.giver), Table::Grants, id)?;
             }
@@ -261,9 +264,9 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<us
     }
 
     // The programs that decide over what is minted, burned, defined or put under a guard
-    for d in &b.deltas {
-        let own = b.definitions.iter().find(|own| own.id() == d.entry.resource_id);
-        let policy = own.map_or_else(|| Ok(state.definition(&d.entry.resource_id)?.and_then(|d| d.policy)), |d| Ok(d.policy))?;
+    for Supply { resource_id, .. } in supplies(b) {
+        let own = b.definitions.iter().find(|own| own.id() == resource_id);
+        let policy = own.map_or_else(|| Ok(state.definition(&resource_id)?.and_then(|d| d.policy)), |d| Ok(d.policy))?;
         programs.extend(policy.map(|p| p.0));
     }
     programs.extend(b.definitions.iter().filter_map(|d| d.policy).map(|p| p.0));
@@ -281,8 +284,12 @@ fn actor(target: &Target, b: &IntentBody) -> Option<(Topic, Id)> {
     let i = target.index as usize;
     match target.kind {
         TargetKind::Input => b.inputs.get(i).map(|r| (r.topic(), r.object_id)),
-        TargetKind::ResourceDelta => b.deltas.get(i).map(|d| (Topic::Supply(d.entry.resource_id), d.entry.resource_id)),
-        TargetKind::Withdrawal => b.withdrawals.get(i).map(|w| (Topic::Account(w.principal), w.principal)),
+        TargetKind::Supply => {
+            let t = b.takes.get(i)?;
+            let of = b.rows.get(t.row as usize).and_then(Source::supply).or(t.to.supply())?;
+            Some((Topic::Supply(of.resource_id), of.resource_id))
+        }
+        TargetKind::Take => b.takes.get(i).map(|t| (Topic::Account(t.by), t.by)),
         _ => None,
     }
 }

@@ -30,14 +30,14 @@ export interface GenesisForm {
   readonly programs?: readonly Uint8Array[]
   readonly resources?: readonly (Named<Pick<ResourceDescriptor, 'salt' | 'metadataDigest'>> & { readonly issuer: Id; readonly policyPredicateRef: CasRef | null }
     & Pick<ResourceDescriptor, 'kind' | 'displayDecimals' | 'maxSupply' | 'supplyPolicy'>)[]
-  readonly accounts?: readonly { readonly owner: Id; readonly resourceId: Id; readonly amount: U256 }[]
+  /** So much of an asset, or one `unit` of a collection. */
+  readonly accounts?: readonly { readonly owner: Id; readonly resourceId: Id; readonly amount: U256; readonly unit?: Bytes32 | null }[]
   readonly objects?: readonly {
     /** A value and not its bytes, so that names can stand in it. Amounts in it are 32 bytes. */
     readonly datum: unknown
     readonly ownership: { readonly kind: 'immutable' } | { readonly kind: 'ownedByPrincipal'; readonly principalId: Id }
       | { readonly kind: 'ownedByPredicate'; readonly predicateRef: CasRef; readonly paramsDigest: Id; readonly checkOnInit: boolean }
       | { readonly kind: 'sharedByPredicate'; readonly domainId: GenesisName | string; readonly predicateRef: CasRef; readonly paramsDigest: Id }
-    readonly resources?: readonly ({ readonly resourceId: Id; readonly amount: U256 } | { readonly resourceId: Id; readonly units: readonly Id[] })[]
     readonly capability?: Named<Capability> | null
   }[]
 }
@@ -77,9 +77,8 @@ export function encodeGenesis(form: GenesisForm): Uint8Array {
   const out: Uint8Array[] = []
   write({
     programs: form.programs ?? [], resources: (form.resources ?? []).map(r => ({ ...r, maxSupply: amount(r.maxSupply) })),
-    accounts: (form.accounts ?? []).map(a => ({ ...a, amount: amount(a.amount) })),
-    objects: (form.objects ?? []).map(o => ({ ...o, resources: (o.resources ?? []).map(r => 'amount' in r ? { ...r, amount: amount(r.amount) } : r),
-      capability: o.capability ? { ...o.capability, limits: limits(o.capability) } : null })),
+    accounts: (form.accounts ?? []).map(a => ({ ...a, unit: a.unit ?? null, amount: amount(a.amount) })),
+    objects: (form.objects ?? []).map(o => ({ ...o, capability: o.capability ? { ...o.capability, limits: limits(o.capability) } : null })),
   }, out, 0)
   const bytes = concatBytes(...out)
   if (bytes.length > MAX_CBOR_BYTES) throw new RangeError('CBOR byte cap')

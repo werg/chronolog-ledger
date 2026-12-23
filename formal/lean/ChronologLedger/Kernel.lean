@@ -114,7 +114,6 @@ def BatchContext.count (c : BatchContext) (b : IntentBody) : Nat := b.count c.by
 def maxInputs : Nat := 32
 def maxRefs : Nat := 32
 def maxOutputs : Nat := 32
-def maxDeltas : Nat := 16
 def maxSigners : Nat := 16
 def maxImports : Nat := 8
 def maxStatements : Nat := 16
@@ -123,7 +122,6 @@ def maxRevocations : Nat := 32
 def maxDefinitions : Nat := 8
 def maxPrograms : Nat := 4
 def maxGuards : Nat := 64
-def maxObjectResources : Nat := 16
 def maxDatumBytes : Nat := 4096
 
 def IntentBody.statementDigests (b : IntentBody) : List Digest32 := b.readOnlyRefs.filterMap fun
@@ -137,7 +135,7 @@ def IntentBody.namedImports (b : IntentBody) : List (Digest32 × PredicateTarget
 /-- The reference output `j` gets: a fresh id, or its input's next version. -/
 def outputRef (b : IntentBody) (id : Digest32) (p : ProposedObject × Nat) : Result ObjectRef := do
   match p.1.identity with
-  | .fresh | .account => .ok ⟨freshObjectId id p.2, 0⟩
+  | .fresh => .ok ⟨freshObjectId id p.2, 0⟩
   | .successor i =>
     match b.consumedInputs[i]? with
     | none => .error "intent:malformed_inputs"
@@ -146,9 +144,8 @@ def outputRef (b : IntentBody) (id : Digest32) (p : ProposedObject × Nat) : Res
       require (r.version + 1 < 2^64) "object:version_overflow"
       .ok ⟨r.objectId, r.version + 1⟩
 
-/-- Replace each `{kind: outputOrdinal, index}` in a datum by the reference of that output. A payment
-    into an account leaves no object to refer to. -/
-def resolveDatum (refs : List (Option ObjectRef)) : Nat → CborVal → Result CborVal
+/-- Replace each `{kind: outputOrdinal, index}` in a datum by the reference of that output. -/
+def resolveDatum (refs : List ObjectRef) : Nat → CborVal → Result CborVal
   | 0, _ => .error "intent:malformed_inputs"
   | d+1, v =>
     match v with
@@ -158,7 +155,7 @@ def resolveDatum (refs : List (Option ObjectRef)) : Nat → CborVal → Result C
       | some (.text "outputOrdinal") =>
         match v.field? "index" with
         | some (.uint i) => match refs[i]? with
-          | some (some r) => if kvs.length = 2 then .ok (fields [("kind", .text "existing"), ("objectRef", r.encode)])
+          | some r => if kvs.length = 2 then .ok (fields [("kind", .text "existing"), ("objectRef", r.encode)])
               else .error "intent:malformed_inputs"
           | _ => .error "intent:malformed_inputs"
         | _ => .error "intent:malformed_inputs"
@@ -166,28 +163,26 @@ def resolveDatum (refs : List (Option ObjectRef)) : Nat → CborVal → Result C
           return (← resolveDatum refs d p.1, ← resolveDatum refs d p.2)) kvs).map .map
     | other => .ok other
 
-def materializeOne (b : IntentBody) (id : Digest32) (refs : List (Option ObjectRef)) (p : ObjectRef × ProposedObject) :
+def materializeOne (b : IntentBody) (id : Digest32) (refs : List ObjectRef) (p : ObjectRef × ProposedObject) :
     Result VersionedObject := do
   let datum ← recode "intent:malformed_inputs" (do
     encodeLedgerCbor (← resolveDatum refs 34 (← decodeLedgerCbor p.2.datum)))
   .ok {
-    ref := p.1, domainId := b.domainId, ownership := p.2.ownership, resources := p.2.resources, datum,
+    ref := p.1, domainId := b.domainId, ownership := p.2.ownership, datum,
     capability := p.2.capability, originLogId := b.logId, originDomainId := b.domainId, createdTxId := id }
 
-/-- The outputs as objects. A payment is shown to predicates like a fresh object, but none is kept of it. -/
+/-- The outputs as objects. -/
 def materialize (b : IntentBody) (id : Digest32) : Result (List VersionedObject) := do
   let refs ← collect (outputRef b id) b.proposedOutputs.zipIdx
-  let named := (refs.zip b.proposedOutputs).map fun (r, o) => if o.isPayment then none else some r
-  collect (materializeOne b id named) (refs.zip b.proposedOutputs)
+  collect (materializeOne b id refs) (refs.zip b.proposedOutputs)
 
 def withinBounds (c : BatchContext) (b : IntentBody) : Prop :=
-  b.consumedInputs.length ≤ maxInputs ∧ b.withdrawals.length ≤ maxWithdrawals ∧ b.readOnlyRefs.length ≤ maxRefs ∧ b.resourceDeltas.length ≤ maxDeltas ∧
+  b.consumedInputs.length ≤ maxInputs ∧ b.readOnlyRefs.length ≤ maxRefs ∧
   b.proposedOutputs.length ≤ min maxOutputs b.declaredBounds.maxOutputs ∧ b.requiredSigners.length ≤ maxSigners ∧
   b.namedImports.length ≤ maxImports ∧ b.statementDigests.length ≤ maxStatements ∧ b.capabilityUses.length ≤ maxUses ∧ b.revocations.length ≤ maxRevocations ∧
   b.definitions.length ≤ maxDefinitions ∧ b.programs.length ≤ maxPrograms ∧ b.guards.length ≤ maxGuards ∧
   b.sources.length ≤ maxRows ∧ b.takes.length ≤ maxTakes ∧ b.wants.length ≤ maxWants ∧
-  (∀ o ∈ b.proposedOutputs, o.datum.size ≤ min b.declaredBounds.maxDatumBytes maxDatumBytes ∧
-    o.resources.length ≤ maxObjectResources) ∧
+  (∀ o ∈ b.proposedOutputs, o.datum.size ≤ min b.declaredBounds.maxDatumBytes maxDatumBytes) ∧
   b.steps ≤ b.declaredBounds.maxFuel ∧ b.declaredBounds.maxFuel ≤ c.remainingFuel ∧ c.count b + b.steps ≤ c.remainingFuel
 instance (c : BatchContext) (b : IntentBody) : Decidable (withinBounds c b) := by unfold withinBounds; infer_instance
 
@@ -203,9 +198,7 @@ def checkOutputShape (b : IntentBody) (o : ProposedObject) : Result Unit := do
   require (∀ dom ∈ (match o.ownership with | .sharedByPredicate d _ _ => some d | _ => none), dom = b.domainId) "intent:wrong_domain"
   match o.capability with
   | none => .ok ()
-  | some c => do
-    checkCapabilityShape c
-    require (o.resources = []) "capability:carries_value"
+  | some c => checkCapabilityShape c
 
 /-! What is carried out at most once (Spec 14 §3). -/
 
@@ -240,11 +233,11 @@ def LedgerState.mark (s : LedgerState) (o : Once) (tx : Digest32) : LedgerState 
     { s with marks := put s.marks half ⟨period, put before o.id tx⟩ }
 
 /-- The programs whose word a transition needs for what is there already, as far as the state tells: those that guard what
-    it consumes, whatever version of it lies there, and those that decide over what it mints or burns. -/
+    it consumes, whatever version of it lies there, and those that decide over what it makes or destroys. -/
 def LedgerState.deciding (s : LedgerState) (b : IntentBody) : List Digest32 :=
   b.consumedInputs.filterMap (fun r => (s.objects.find? fun o => o.ref.objectId = r.objectId ∧ o.held.topic = r.topic).bind (·.ownership.program)) ++
-  b.resourceDeltas.filterMap fun d =>
-    ((b.definitions ++ s.definitions).find? (·.resourceId = d.entry.resourceId)).bind (·.policyPredicateRef)
+  b.supplies.filterMap fun x =>
+    ((b.definitions ++ s.definitions).find? (·.resourceId = x.resourceId)).bind (·.policyPredicateRef)
 
 structure Prepared where
   id : Digest32
@@ -263,7 +256,6 @@ def syntaxStage (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : R
   checkOnce b c.effectiveTimeMs
   require (withinBounds c b) "bounds:exceeded"
   require (wellFormed tx) "intent:malformed_inputs"
-  checkAccountShapes b
   checkRowShapes b
   each (checkOutputShape b) b.proposedOutputs
   let outputs ← materialize b id
@@ -344,22 +336,22 @@ def readReference (c : BatchContext) (s : LedgerState) (b : IntentBody) (a : Ref
       require (c.vouches x = true) "import:not_so"
       .ok { a with imports := a.imports ++ [((id, target), x)] }
 
-/-- Who acts on an import, and the topic where that is marked: the object, the owner of the account it pays from, or the
-    resource, whose predicate runs for the import's target; none when no predicate does. An object and its account are
+/-- Who acts on an import, and the topic where that is marked: the object, the contract that takes something by it, or the
+    asset, whose predicate runs for the import's target; none when no predicate does. An object and its account are
     two: a vault can begin to close by the same state that then pays. An output cannot act on one: every new object would
     be someone new. -/
-def importActor (b : IntentBody) (l : Loaded) (definition : ResourceId → Option ResourceDescriptor) : PredicateTarget → Option (Topic × Digest32)
+def importActor (ts : List Go) (l : Loaded) (definition : ResourceId → Option ResourceDescriptor) : PredicateTarget → Option (Topic × Digest32)
   | .input i => l.inputs[i]?.bind fun o => if o.ownership.program.isSome then some (o.held.topic, o.ref.objectId) else none
   | .output _ => none
-  | .resourceDelta i => b.resourceDeltas[i]?.bind fun d =>
-    ((definition d.entry.resourceId).bind (·.policyPredicateRef)).map fun _ => (.supply d.entry.resourceId, d.entry.resourceId)
-  | .withdrawal i => b.withdrawals[i]?.bind fun w => (owningObject l w.principalId).map fun _ => (.account w.principalId, w.principalId)
+  | .supply i => (ts[i]?.bind (·.supply)).bind fun x =>
+    ((definition x.resourceId).bind (·.policyPredicateRef)).map fun _ => (.supply x.resourceId, x.resourceId)
+  | .take i => ts[i]?.bind fun t => (owningObject l t.by_).map fun _ => (.account t.by_, t.by_)
   | .grant _ | .revocation _ => none
 
 /-- An import is used up for its actor alone, so nobody can use up what is meant for someone else. -/
-def useImport (s : LedgerState) (b : IntentBody) (l : Loaded) (definition : ResourceId → Option ResourceDescriptor)
+def useImport (s : LedgerState) (ts : List Go) (l : Loaded) (definition : ResourceId → Option ResourceDescriptor)
     (x : (Digest32 × PredicateTarget) × LedgerImport) : Result ImportUse :=
-  match importActor b l definition x.1.2 with
+  match importActor ts l definition x.1.2 with
   | none => .error "import:bad_target"
   | some (topic, actor) => do
     require ((topic, actor, x.1.1) ∉ s.imports.map Prod.fst) "import:already_used"
@@ -394,48 +386,53 @@ def checkDefinition (s : LedgerState) (b : IntentBody) (k : Known) (p : Resource
     "resource:already_defined"
   require (∀ r ∈ d.policyPredicateRef, (k.program r).isSome = true) "predicate:unknown_program"
 
-/-- An output guarded by a program the ledger lacks could never be spent; an output settles at most
-    one input, and only a predicate-guarded one. -/
-def checkOutputGuard (k : Known) (inputs : List VersionedObject) (o : ProposedObject) : Result Unit := do
+/-- An output guarded by a program the ledger lacks could never be spent. -/
+def checkOutputGuard (k : Known) (o : ProposedObject) : Result Unit :=
   require (∀ r ∈ o.ownership.program, (k.program r).isSome = true) "predicate:unknown_program"
-  require (∀ i ∈ o.allocatedTo, (inputs[i]?.bind (·.ownership.program)).isSome = true) "intent:bad_allocation"
 
 structure Authorized where
   loaded : Loaded
-  /-- The rows it takes from, as they were. -/
+  /-- Its takes with everybody they name, and the rows they take from, as they were. -/
+  takes : List Go
   rows : Rows.State
   imports : List ImportUse
   published : List (Digest32 × Program)
   /-- The uses, the acts among them, and `grants` with revocations and charges applied. -/
   authority : Authority
 
+def LedgerState.ledgered (s : LedgerState) (k : Known) : Ledgered := ⟨k.definition, s.supply, s.units.map Prod.fst⟩
+
 def readStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (outputs : List VersionedObject) : Result Authorized := do
   let inputs ← collect (readInput s) b.consumedInputs
   let refs ← steps (readReference c s b) {} b.readOnlyRefs
   require (refs.imports.length = c.imports.length) "import:mismatch"
-  let rows ← collect (loadRow s.accounts s.laid) b.sources
-  require ((touchedAccounts b rows).length ≤ maxAccounts) "bounds:exceeded"
-  let imports ← collect (useImport s b ⟨inputs, refs.objects, outputs⟩ (knownTo s b []).definition) refs.imports
   require (∀ o ∈ inputs, o.ownership ≠ .immutable) "object:immutable_consumed"
   each checkNewOutput outputs
   let published ← collect (publish c) b.programs
   let k := knownTo s b published
   each (checkDefinition s b k) b.definitions.zipIdx
-  each (checkOutputGuard k inputs) b.proposedOutputs
+  each (checkOutputGuard k) b.proposedOutputs
   let loaded : Loaded := ⟨inputs, refs.objects, outputs⟩
-  let authority ← authorize b c.effectiveTimeMs k.definition s.grants loaded
-  .ok ⟨loaded, rows, imports, published, authority⟩
+  let takes := b.gos outputs
+  let rows ← loadRows (s.ledgered k) b s.accounts s.laid takes
+  let imports ← collect (useImport s takes loaded k.definition) refs.imports
+  let authority ← authorize b c.effectiveTimeMs k.definition s.grants loaded takes
+  .ok ⟨loaded, takes, rows, imports, published, authority⟩
 
-/-! ## Stage 4: conservation, accounts and capability outputs -/
+/-! ## Stage 4: the deal, supplies and capability outputs -/
 
-def LedgerState.ledgered (s : LedgerState) (k : Known) : Ledgered := ⟨k.definition, s.supply, s.units.map Prod.fst⟩
+/-- What stage 4 finds: the rows it takes from with what is left in each, then those that its takes leave; the supplies that
+    are new, and what is left of capabilities. -/
+structure Settled where
+  after : Rows.State
+  supply : List SupplyRecord
+  grants : Grants
 
-def settleStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (a : Authorized) : Result (Balance × Rows.State × Accounts × Grants) := do
-  let balance ← checkConservation (s.ledgered (knownTo s b a.published)) b a.loaded.inputs
-  let after ← deal c.effectiveTimeMs b a.rows
-  let accounts ← settleAccounts s.accounts b a.rows
+def settleStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (a : Authorized) : Result Settled := do
+  let after ← deal c.effectiveTimeMs b a.rows a.takes
+  let supply ← settleSupplies (s.ledgered (knownTo s b a.published)) b a.takes
   let grants ← checkCapabilityOutputs b c.effectiveTimeMs a.loaded a.authority.grants
-  .ok (balance, after, accounts, grants)
+  .ok ⟨after, supply, grants⟩
 
 /-! ## Stage 5: predicates -/
 
@@ -444,33 +441,33 @@ def OwnershipGuard.onInit : OwnershipGuard → Option Digest32
   | .ownedByPredicate r _ true | .sharedByPredicate _ r _ => some r
   | _ => none
 
-/-- The predicates that judge something other than a consumption: of outputs, of deltas, then of what is
-    done in the names of objects: withdrawals from their accounts, grants and revocations. -/
-def otherPredicates (g : Grants) (b : IntentBody) (l : Loaded) (k : Known) : List (PredicateTarget × Digest32) :=
+/-- The predicates that judge something other than a consumption: of outputs, of the takes that an object says, of those that
+    make or destroy some of an asset that has one, then of what else is done in the names of objects: grants and revocations. -/
+def otherPredicates (g : Grants) (b : IntentBody) (l : Loaded) (ts : List Go) (k : Known) : List (PredicateTarget × Digest32) :=
   b.proposedOutputs.zipIdx.filterMap (fun (o, i) => o.ownership.onInit.map (PredicateTarget.output i, ·)) ++
-  (b.resourceDeltas.zipIdx.filterMap (fun (d, i) =>
-    ((k.definition d.entry.resourceId).bind (·.policyPredicateRef)).map (PredicateTarget.resourceDelta i, ·)) ++
-  (b.withdrawals.zipIdx.filterMap (fun (w, i) =>
-    ((owningObject l w.principalId).bind (·.ownership.program)).map (PredicateTarget.withdrawal i, ·)) ++
+  (ts.zipIdx.filterMap (fun (t, i) =>
+    ((owningObject l t.by_).bind (·.ownership.program)).map (PredicateTarget.take i, ·)) ++
+  (ts.zipIdx.filterMap (fun (t, i) =>
+    (t.supply.bind fun x => (k.definition x.resourceId).bind (·.policyPredicateRef)).map (PredicateTarget.supply i, ·)) ++
   (b.proposedOutputs.zipIdx.filterMap (fun (o, i) =>
     ((grantingObject l o).bind (·.ownership.program)).map (PredicateTarget.grant i, ·)) ++
   b.revocations.zipIdx.filterMap fun (r, i) =>
     ((revokingObject g b.requiredSigners l r).bind (·.ownership.program)).map (PredicateTarget.revocation i, ·))))
-/-- The predicates a transition must satisfy, from state and outputs alone: those of its inputs, then the others. -/
-def requiredPredicates (g : Grants) (b : IntentBody) (l : Loaded) (k : Known) : List (PredicateTarget × Digest32) :=
-  l.inputs.zipIdx.filterMap (fun (o, i) => o.ownership.program.map (PredicateTarget.input i, ·)) ++ otherPredicates g b l k
+/-- The predicates a transition must satisfy, from state, outputs and takes alone: those of its inputs, then the others. -/
+def requiredPredicates (g : Grants) (b : IntentBody) (l : Loaded) (ts : List Go) (k : Known) : List (PredicateTarget × Digest32) :=
+  l.inputs.zipIdx.filterMap (fun (o, i) => o.ownership.program.map (PredicateTarget.input i, ·)) ++ otherPredicates g b l ts k
 
 def checkRedeemers (required : List (PredicateTarget × Digest32)) (rs : List TargetedRedeemer) : Result Unit := do
   require (required.length ≤ rs.length) "predicate:missing_redeemer"
   require (rs.map (·.target) = required.map Prod.fst) "predicate:unexpected_redeemer"
 
 /-- Whether a contract that takes part is the one in whose name something is carried out. -/
-def answersFor (g : Grants) (b : IntentBody) (l : Loaded) : PredicateTarget × Digest32 → Bool := fun (target, _) =>
+def answersFor (g : Grants) (b : IntentBody) (l : Loaded) (ts : List Go) : PredicateTarget × Digest32 → Bool := fun (target, _) =>
   let object := match target with
     | .input i => l.inputs[i]?
     | .output i => l.outputs[i]?
-    | .resourceDelta _ => none
-    | .withdrawal i => b.withdrawals[i]?.bind fun w => owningObject l w.principalId
+    | .supply _ => none
+    | .take i => ts[i]?.bind fun t => owningObject l t.by_
     | .grant i => b.proposedOutputs[i]?.bind (grantingObject l)
     | .revocation i => b.revocations[i]?.bind (revokingObject g b.requiredSigners l)
   object.any fun o => objectPrincipal o.ref.objectId = b.once.at_
@@ -481,34 +478,22 @@ def consumptionSlot (r : ObjectRef) : String := Prolly.lowerHex r.objectId ++ ":
 
 private def hexText (b : ByteArray) : CborVal := .text (Prolly.lowerHex b)
 
-/-- One settled output, as its proposal made it: a payment into an account left no object. -/
-def paidView (x : VersionedObject × ProposedObject) : CborVal :=
-  let o := x.1
-  fields [
-  ("objectId", if x.2.isPayment then .text "" else hexText o.ref.objectId),
-  ("version", .text (if x.2.isPayment then "" else toString o.ref.version)),
-  ("owner", match o.ownership with | .ownedByPrincipal p => hexText p | _ => .text ""),
-  ("resources", .array (o.resources.map fun r => fields [("resourceId", hexText r.resourceId),
-    ("quantity", .text (toString r.quantity)), ("units", .array (r.unitIds.map hexText))]))]
-
-/-- The outputs that settle input `i`, each with its proposal. -/
-def allocatedPairs (b : IntentBody) (outputs : List VersionedObject) (i : Nat) : List (VersionedObject × ProposedObject) :=
-  (outputs.zip b.proposedOutputs).filter (·.2.allocatedTo = some i)
-def allocatedOutputs (b : IntentBody) (outputs : List VersionedObject) (i : Nat) : List VersionedObject :=
-  (allocatedPairs b outputs i).map Prod.fst
-
-/-- What a guarded consumption did, from the accepted transition itself. -/
-def consumption (t : CheckedTx) (o : VersionedObject) (i : Nat) (predicate : Digest32) (redeemer : ByteArray) : EffectIntent where
+/-- What a guarded consumption did, from the accepted transition itself: what was taken on the object's word, and for whom.
+    Nobody has what was destroyed. -/
+def consumption (t : CheckedTx) (o : VersionedObject) (predicate : Digest32) (redeemer : ByteArray) : EffectIntent where
   slot := consumptionSlot o.ref
   topic := consumedTopic
   payload := fields [("txId", hexText t.txId), ("objectId", hexText o.ref.objectId), ("version", .text (toString o.ref.version)),
     ("predicate", hexText predicate), ("datum", hexText o.datum), ("redeemer", hexText redeemer),
-    ("outputs", .array ((allocatedPairs t.body t.loaded.outputs i).map paidView))]
+    ("takes", .array ((t.takes.filter (·.by_ = objectPrincipal o.ref.objectId)).map fun g => fields [
+      ("owner", match g.to_ with | .one p => hexText p | .supply _ => .text ""),
+      ("resourceId", hexText (((t.rows[g.row]?).map (resourceOf ·.what)).getD ByteArray.empty)),
+      ("quantity", .text (toString g.amount.val))]))]
 
 /-- The effect one satisfied predicate leaves, and where: a consumption for an input, nothing otherwise. -/
 def effectOf (t : CheckedTx) (target : PredicateTarget) (predicate : Digest32) (redeemer : ByteArray) : List (Topic × EffectIntent) :=
   match target with
-  | .input i => (t.loaded.inputs[i]?).toList.map fun o => (o.held.topic, consumption t o i predicate redeemer)
+  | .input i => (t.loaded.inputs[i]?).toList.map fun o => (o.held.topic, consumption t o predicate redeemer)
   | _ => []
 
 /-- One predicate: the fuel it is charged, and whether it accepts. -/
@@ -553,21 +538,17 @@ def checkFindings (c : BatchContext) (s : LedgerState) (statements : List (Diges
 def objectHash (o : VersionedObject) : Digest32 :=
   match encodeLedgerCbor o.encode with | .ok b => sha256 b | .error _ => ByteArray.empty
 
-/-- The outputs that are objects: all but the payments into accounts. -/
-def keptOutputs (b : IntentBody) (outputs : List VersionedObject) : List VersionedObject :=
-  ((outputs.zip b.proposedOutputs).filter (!·.2.isPayment)).map Prod.fst
-
-def commit (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (a : Authorized) (balance : Balance)
-    (after : Rows.State) (accounts : Accounts) (grants : Grants) (effects : List (Topic × EffectIntent)) : LedgerState :=
+def commit (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (a : Authorized) (x : Settled)
+    (effects : List (Topic × EffectIntent)) : LedgerState :=
   { s.mark b.once p.id with
-    objects := keptOutputs b p.outputs ++ s.objects.filter fun o => o.ref.objectId ∉ b.consumedInputs.map (·.objectId)
-    accounts := accounts
-    laid := settleRows s.laid b p.id after
+    objects := p.outputs ++ s.objects.filter fun o => o.ref.objectId ∉ b.consumedInputs.map (·.objectId)
+    accounts := settleAccounts s.accounts b a.rows a.takes
+    laid := settleRows s.laid b p.id x.after
     consumed := b.consumedInputs.map (fun r => (r, ⟨p.id, c.factId, c.effectiveTimeMs, ((s.object? r.objectId).map objectHash).getD ByteArray.empty⟩)) ++ s.consumed
     definitions := b.definitions ++ s.definitions
-    supply := balance.supply ++ s.supply.filter fun x => x.resourceId ∉ balance.supply.map (·.resourceId)
-    units := balance.minted.map (·, p.id) ++ s.units
-    grants := grants
+    supply := x.supply ++ s.supply.filter fun r => r.resourceId ∉ x.supply.map (·.resourceId)
+    units := (madeUnits a.takes).map (·, p.id) ++ s.units
+    grants := x.grants
     programs := a.published.foldl (fun t (r, q) => put t r q) s.programs
     imports := a.imports.map (fun x => ((x.topic, x.actor, x.id), ⟨p.id, c.effectiveTimeMs, x.carried.attestation.logId, x.carried.attestation.domainId⟩)) ++ s.imports
     intentions := effects.map (fun (topic, e) => (topic, ⟨c.effectId e.slot, e.topic, e.payload⟩)) ++
@@ -585,11 +566,7 @@ structure Accepted where
   prepared : Prepared
   statements : List (Digest32 × StatementCore)
   authorized : Authorized
-  balance : Balance
-  /-- The rows it took from with what is left in each, then those that its takes laid. -/
-  after : Rows.State
-  accounts : Accounts
-  grants : Grants
+  settled : Settled
   effects : List (Topic × EffectIntent)
 
 inductive Outcome where
@@ -598,7 +575,7 @@ inductive Outcome where
 
 def checkedView (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (statements : List (Digest32 × StatementCore))
     (a : Authorized) : CheckedTx :=
-  ⟨b, p.id, c.effectiveTimeMs, a.loaded, statements, a.imports, c.sources, a.authority.acts, s.accounts, a.rows, c.caps, s.grants⟩
+  ⟨b, p.id, c.effectiveTimeMs, a.loaded, statements, a.imports, c.sources, a.authority.acts, s.accounts, a.rows, a.takes, c.caps, s.grants⟩
 
 /-- The pure six-stage transition. A refused one writes nothing, and counts all the same. -/
 def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Outcome :=
@@ -612,19 +589,19 @@ def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Ou
       | .error e => .rejected e 3 count
       | .ok a => match settleStage c s b a with
         | .error e => .rejected e 4 count
-        | .ok (balance, after, accounts, grants) =>
+        | .ok x =>
           let k := knownTo s b a.published
-          let required := requiredPredicates s.grants b a.loaded k
+          let required := requiredPredicates s.grants b a.loaded a.takes k
           match checkRedeemers required b.redeemersByTarget with
           | .error e => .rejected e 5 count
           | .ok () =>
             -- Nobody can use up what somebody else may want to carry out
-            if ¬(b.once.at_ ∈ b.requiredSigners ∨ required.any (answersFor s.grants b a.loaded) = true) then .rejected "once:not_by_its_account" 5 count else
+            if ¬(b.once.at_ ∈ b.requiredSigners ∨ required.any (answersFor s.grants b a.loaded a.takes) = true) then .rejected "once:not_by_its_account" 5 count else
             match runPredicates (checkedView c s b p statements a) k p.uses (required.zip b.redeemersByTarget) with
             | (n, .error e) => .rejected e 5 (count + n)
             | (n, .ok effects) => match checkFindings c s statements with
               | .error e => .rejected e 5 (count + n)
-              | .ok () => .accepted ⟨commit c s b p a balance after accounts grants effects, n, count + n, p, statements, a, balance, after, accounts, grants, effects⟩
+              | .ok () => .accepted ⟨commit c s b p a x effects, n, count + n, p, statements, a, x, effects⟩
 
 /-- Stage 0, and all that follows: `intent` as it came, and whether what came with it could be read. What costs
     too much by its bytes alone is not read, and what cannot be read counts its bytes. -/

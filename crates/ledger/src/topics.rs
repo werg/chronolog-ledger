@@ -1,10 +1,11 @@
 //! What a transaction may touch, told from its bytes alone (Spec 14 §3): every topic it can reach, and what it does there. So whoever puts entries in order
 //! knows which of them can go side by side, and needs no state for it.
 use crate::cbor::place;
-use crate::ids::{content_ref, row_id, Id};
+use crate::ids::{content_ref, object_principal, row_id, Id};
 use crate::kernel::ref_of_output;
-use crate::rows::Source;
+use crate::rows::{Goes, Source};
 use crate::state::Topic;
+use crate::supply::Supply;
 use crate::types::{HeldRef, Identity, IntentBody, ReadOnlyRef};
 use alloc::{collections::BTreeMap, vec::Vec};
 
@@ -48,6 +49,10 @@ impl Named {
     }
 }
 
+/// What a transaction makes or destroys some of.
+pub fn supplies(b: &IntentBody) -> impl Iterator<Item = Supply> + '_ {
+    b.rows.iter().filter_map(Source::supply).chain(b.takes.iter().filter_map(|t| t.to.supply()))
+}
 /// The topics of one transaction, by name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Uses(BTreeMap<Topic, How>);
@@ -70,20 +75,28 @@ impl Uses {
         for r in looks {
             note(r.topic(), How::Read);
         }
-        for w in &b.withdrawals {
-            note(account(&w.principal), How::Write);
-        }
         for r in &b.rows {
-            note(
-                match r {
-                    Source::Balance { owner, .. } => account(owner),
-                    Source::Row { id } => Topic::Row(*id),
-                },
-                How::Write,
-            );
+            match r {
+                Source::Balance { owner, .. } => note(account(owner), How::Write),
+                Source::Row { id } => note(Topic::Row(*id), How::Write),
+                Source::Supply { .. } => {}
+            }
         }
         for (i, t) in b.takes.iter().enumerate() {
-            note(if t.laid.is_some() { Topic::Row(row_id(tx, place(i))) } else { account(&t.to) }, How::Add);
+            match &t.to {
+                _ if t.laid.is_some() => note(Topic::Row(row_id(tx, place(i))), How::Add),
+                Goes::One { id } => note(account(id), How::Add),
+                Goes::Output { index } => {
+                    if let Some(Ok(r)) = b.outputs.get(*index as usize).map(|_| ref_of_output(b, tx, *index as usize)) {
+                        note(account(&object_principal(&r.object_id)), How::Add);
+                    }
+                }
+                Goes::Supply { .. } => {}
+            }
+        }
+        for Supply { resource_id, .. } in supplies(b) {
+            note(Topic::Asset(resource_id), How::Read);
+            note(Topic::Supply(resource_id), How::Write);
         }
         // What it brings itself need not be read
         for id in brought {
@@ -110,12 +123,7 @@ impl Uses {
                 note(account(&c.giver), if c.lineage.is_empty() { How::Add } else { How::Write });
             }
         }
-        for d in &b.deltas {
-            note(Topic::Asset(d.entry.resource_id), How::Read);
-            note(Topic::Supply(d.entry.resource_id), How::Write);
-        }
-        let used = b.uses.iter().map(|u| &u.capability).chain(b.deltas.iter().filter_map(|d| d.capability.as_ref()));
-        for giver in used.map(|c| &c.giver).chain(b.revocations.iter().map(|r| &r.giver)) {
+        for giver in b.uses.iter().map(|u| &u.capability.giver).chain(b.revocations.iter().map(|r| &r.giver)) {
             note(account(giver), How::Write);
         }
         all

@@ -12,8 +12,8 @@ export const MAX_FOLD_NESTING = 3, MAX_CAPS_SNAPSHOT = 256
  * interpreter's fixed arena. Untaken branches cost no scratch but still occupy the request. */
 export const MAX_ENCODED_PROGRAM_BYTES = 32768
 export const MAX_TX_INPUTS = 32, MAX_TX_REFS = 32, MAX_TX_OUTPUTS = 32
-export const MAX_TX_DELTAS = 16, MAX_TX_SIGNERS = 16, MAX_TX_IMPORTS = 8
-export const MAX_TX_STATEMENTS = 16, MAX_TX_ACTS = 16, MAX_TX_WITHDRAWALS = 32, MAX_TX_ACCOUNTS = 64, MAX_ENTRY_UNITS = 16
+export const MAX_TX_TAKES = 32, MAX_TX_SIGNERS = 16, MAX_TX_IMPORTS = 8
+export const MAX_TX_STATEMENTS = 16, MAX_TX_ACTS = 16, MAX_TX_ACCOUNTS = 64
 
 export type Fields = readonly (readonly [string, Ty])[]
 export type Ty =
@@ -34,8 +34,6 @@ const ordered = (fields: Record<string, Ty>): Fields =>
 export const recordTy = (fields: Record<string, Ty>): Ty => ({ tag: 'record', fields: ordered(fields) })
 export const variantTy = (cases: Record<string, Ty>): Ty => ({ tag: 'variant', cases: ordered(cases) })
 export const UnitTy = recordTy({ _unit: Bool })
-/** `amount` is the number of units for a non-fungible resource; `units` is empty for a fungible one. */
-export const ResourceEntryView = recordTy({ amount: U256Ty, resourceId: Bytes32Ty, units: vec(Bytes32Ty, MAX_ENTRY_UNITS) })
 export const OwnershipView = variantTy({
   Immutable: UnitTy,
   OwnedByPredicate: recordTy({ checkOnInit: Bool, paramsDigest: Bytes32Ty, predicateRef: Bytes32Ty }),
@@ -43,16 +41,23 @@ export const OwnershipView = variantTy({
   SharedByPredicate: recordTy({ domainIdHash: Bytes32Ty, paramsDigest: Bytes32Ty, predicateRef: Bytes32Ty }),
 })
 export const ProposedIdentityView = variantTy({ Fresh: UnitTy, Successor: U64Ty })
-export const TargetView = variantTy({ Grant: U64Ty, Input: U64Ty, OutputInit: U64Ty, ResourceDelta: U64Ty, Revocation: U64Ty, Withdrawal: U64Ty })
+export const TargetView = variantTy({ Grant: U64Ty, Input: U64Ty, OutputInit: U64Ty, Revocation: U64Ty, Supply: U64Ty, Take: U64Ty })
 export const ProvenanceView = recordTy({ createdTxId: Bytes32Ty, originDomainIdHash: Bytes32Ty, originLogId: Bytes32Ty })
 const objectFields = {
   datumBytes: bytesTy(MAX_DATUM_BYTES), datumHash: Bytes32Ty, hasCapability: Bool, objectId: Bytes32Ty,
-  ownership: OwnershipView, resources: vec(ResourceEntryView, 16), version: U64Ty,
+  ownership: OwnershipView, version: U64Ty,
 }
 export const ObjectView = recordTy({ ...objectFields, provenance: ProvenanceView })
-export const OutputView = recordTy({ ...objectFields, allocatedTo: option(U64Ty), identity: ProposedIdentityView })
-export const ResourceDeltaView = recordTy({
-  authorizingCapObjectId: option(Bytes32Ty), direction: variantTy({ Burn: UnitTy, Mint: UnitTy }), entry: ResourceEntryView,
+export const OutputView = recordTy({ ...objectFields, identity: ProposedIdentityView })
+/** A supply that a take makes something from or gives something back to. `unit`: that of a collection. */
+export const SupplyView = recordTy({ resourceId: Bytes32Ty, unit: option(Bytes32Ty) })
+/**
+ * A take: so much of `resourceId`, from an account, a row that was laid or a supply, to somebody or back to a supply, on the word of `by`.
+ * `laidHash` is that of the terms under which it lies there, as the transition has them; none for what lies free.
+ */
+export const TakeView = recordTy({
+  amount: U256Ty, by: Bytes32Ty, from: variantTy({ Balance: Bytes32Ty, Row: recordTy({ owner: Bytes32Ty, rowId: Bytes32Ty }), Supply: SupplyView }),
+  laidHash: option(Bytes32Ty), resourceId: Bytes32Ty, to: variantTy({ One: Bytes32Ty, Supply: SupplyView }),
 })
 /** A statement the intent names, every signature verified (`SignedStatement`). */
 export const StatementView = recordTy({
@@ -65,7 +70,7 @@ export const ActView = recordTy({
 })
 /**
  * One account the transition touches. `balance` is what it held before, and none where it is only paid into and is no guarded object's of this
- * transaction; `takenOut` the withdrawal, `paidIn` what the outputs add; `object` is the object read or consumed here whose account it is.
+ * transaction; `takenOut` and `paidIn` what takes take from it and add; `object` is the object read or consumed here whose account it is.
  */
 export const AccountView = recordTy({ balance: option(U256Ty), object: option(Bytes32Ty), owner: Bytes32Ty, paidIn: U256Ty, resourceId: Bytes32Ty, takenOut: U256Ty })
 /** What an import is called by (`importId`): its row without what the row says. */
@@ -85,7 +90,7 @@ export const ImportView = recordTy({ committee: Bytes32Ty, configured: Bool, imp
 
 export const contextTypes = {
   ctxTarget: TargetView, ctxInputs: vec(ObjectView, MAX_TX_INPUTS), ctxRefInputs: vec(ObjectView, MAX_TX_REFS),
-  ctxOutputs: vec(OutputView, MAX_TX_OUTPUTS), ctxResourceDeltas: vec(ResourceDeltaView, MAX_TX_DELTAS),
+  ctxOutputs: vec(OutputView, MAX_TX_OUTPUTS), ctxTakes: vec(TakeView, MAX_TX_TAKES),
   ctxSigners: vec(Bytes32Ty, MAX_TX_SIGNERS), ctxEffectiveTimeMs: U64Ty, ctxAuthorityCutMs: U64Ty,
   ctxLogId: Bytes32Ty, ctxDomainIdHash: Bytes32Ty, ctxTxId: Bytes32Ty, ctxPlanId: Bytes32Ty, ctxProgramRef: Bytes32Ty, ctxImports: vec(ImportView, MAX_TX_IMPORTS),
   ctxStatements: vec(StatementView, MAX_TX_STATEMENTS), ctxActs: vec(ActView, MAX_TX_ACTS),
@@ -391,7 +396,7 @@ const operands: Record<Expr['tag'], readonly string[]> = {
   addChecked: ['a', 'b'], subChecked: ['a', 'b'], mulChecked: ['a', 'b'], divFloor: ['a', 'b'],
   mulDivFloor: ['a', 'b', 'denom'], widenU64ToU256: ['e'], sha256: ['bytesE'],
   encodeCanonical: ['e'], decodeDatum: ['targetTy', 'bytesE'], ctxHasCap: ['principalE', 'capTagE'],
-  ctxTarget: [], ctxRedeemer: [], ctxInputs: [], ctxRefInputs: [], ctxOutputs: [], ctxResourceDeltas: [],
+  ctxTarget: [], ctxRedeemer: [], ctxInputs: [], ctxRefInputs: [], ctxOutputs: [], ctxTakes: [],
   ctxSigners: [], ctxEffectiveTimeMs: [], ctxAuthorityCutMs: [], ctxLogId: [], ctxDomainIdHash: [],
   ctxTxId: [], ctxPlanId: [], ctxProgramRef: [], ctxImports: [], ctxStatements: [], ctxActs: [], ctxAccounts: [], accept: [], reject: ['code'],
 }

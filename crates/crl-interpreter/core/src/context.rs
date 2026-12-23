@@ -42,7 +42,7 @@ fn views(t: &mut Types<'static>) -> Read<[Ty; VALUES]> {
     };
     let (flag, u64, u256, id) = (t.of(Shape::Bool)?, t.of(Shape::U64)?, t.of(Shape::U256)?, t.of(Shape::Bytes32)?);
     let (datum, scope) = (t.of(Shape::Bytes(4096))?, t.of(Shape::Bytes(64))?);
-    let (some_id, some_u64, some_u256, ids) = (t.of(Shape::Option(id))?, t.of(Shape::Option(u64))?, t.of(Shape::Option(u256))?, t.of(Shape::Vec(id, 16))?);
+    let (some_id, some_u256, ids) = (t.of(Shape::Option(id))?, t.of(Shape::Option(u256))?, t.of(Shape::Vec(id, 16))?);
     let unit = record(t, &[("_unit", flag)])?;
     let private = record(t, &[("checkOnInit", flag), ("paramsDigest", id), ("predicateRef", id)])?;
     let shared = record(t, &[("domainIdHash", id), ("paramsDigest", id), ("predicateRef", id)])?;
@@ -50,12 +50,12 @@ fn views(t: &mut Types<'static>) -> Read<[Ty; VALUES]> {
         t,
         &[("Immutable", unit), ("OwnedByPredicate", private), ("OwnedByPrincipal", id), ("SharedByPredicate", shared)],
     )?;
-    let entry = [("amount", u256), ("resourceId", id), ("units", ids)];
-    let (resources, entry) = (vector(t, &entry, 16)?, record(t, &entry)?);
     let provenance = record(t, &[("createdTxId", id), ("originDomainIdHash", id), ("originLogId", id)])?;
     let identity = variant(t, &[("Fresh", unit), ("Successor", u64)])?;
-    let direction = variant(t, &[("Burn", unit), ("Mint", unit)])?;
-    let target = ["Grant", "Input", "OutputInit", "ResourceDelta", "Revocation", "Withdrawal"].map(|kind| (kind, u64));
+    let supply = record(t, &[("resourceId", id), ("unit", some_id)])?;
+    let laid = record(t, &[("owner", id), ("rowId", id)])?;
+    let (from, to) = (variant(t, &[("Balance", id), ("Row", laid), ("Supply", supply)])?, variant(t, &[("One", id), ("Supply", supply)])?);
+    let target = ["Grant", "Input", "OutputInit", "Revocation", "Supply", "Take"].map(|kind| (kind, u64));
     let target = variant(t, &target)?;
 
     let object = [
@@ -65,18 +65,15 @@ fn views(t: &mut Types<'static>) -> Read<[Ty; VALUES]> {
         ("objectId", id),
         ("ownership", owner),
         ("provenance", provenance),
-        ("resources", resources),
         ("version", u64),
     ];
     let output = [
-        ("allocatedTo", some_u64),
         ("datumBytes", datum),
         ("datumHash", id),
         ("hasCapability", flag),
         ("identity", identity),
         ("objectId", id),
         ("ownership", owner),
-        ("resources", resources),
         ("version", u64),
     ];
     let imported: Vec<_> = object.into_iter().filter(|f| f.0 != "provenance").collect();
@@ -105,7 +102,7 @@ fn views(t: &mut Types<'static>) -> Read<[Ty; VALUES]> {
         ("target", target),
         ("targetObjectId", some_id),
     ];
-    let delta = [("authorizingCapObjectId", some_id), ("direction", direction), ("entry", entry)];
+    let take = [("amount", u256), ("by", id), ("from", from), ("laidHash", some_id), ("resourceId", id), ("to", to)];
     let statement = [("digest", id), ("payload", datum), ("signers", ids), ("typeId", id)];
     let account = [("balance", some_u256), ("object", some_id), ("owner", id), ("paidIn", u256), ("resourceId", id), ("takenOut", u256)];
     let objects = vector(t, &object, 32)?;
@@ -123,7 +120,7 @@ fn views(t: &mut Types<'static>) -> Read<[Ty; VALUES]> {
         objects,
         objects,
         vector(t, &output, 32)?,
-        vector(t, &delta, 16)?,
+        vector(t, &take, 32)?,
         vector(t, &import, 8)?,
         vector(t, &statement, 16)?,
         vector(t, &act, 16)?,

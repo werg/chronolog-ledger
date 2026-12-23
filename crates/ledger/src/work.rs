@@ -24,14 +24,10 @@ pub const PREDICATE: u64 = 40_000;
 
 /// The work of a transition that brings `bytes`, without the steps of its predicates and without evidence.
 fn work(b: &IntentBody, bytes: usize) -> u64 {
-    let entries: usize = b.outputs.iter().map(|o| o.resources.len()).sum();
-    // Every unit minted is a row
-    let deltas: usize = b.deltas.iter().map(|d| 1 + d.entry.units().len()).sum();
     let refs = |f: fn(&ReadOnlyRef) -> bool| b.refs.iter().filter(|r| f(r)).count();
-    let rows = b.withdrawals.len() + entries + deltas + b.definitions.len() + refs(|r| matches!(r, ReadOnlyRef::Import { .. }));
-    let rows = rows + b.rows.len() + b.takes.len() + b.wants.len();
+    let rows = b.rows.len() + b.takes.len() + b.wants.len() + b.definitions.len() + refs(|r| matches!(r, ReadOnlyRef::Import { .. }));
     let objects = refs(|r| matches!(r, ReadOnlyRef::Object { .. }));
-    let objects = objects + b.inputs.len() + b.outputs.len() + b.uses.len() + b.deltas.len() + b.revocations.len();
+    let objects = objects + b.inputs.len() + b.outputs.len() + b.uses.len() + b.revocations.len();
     let predicates = b.redeemers.len() + b.programs.len();
     TRANSITION + BYTE * bytes as u64 + ROW * rows as u64 + OBJECT * objects as u64 + PREDICATE * predicates as u64
 }

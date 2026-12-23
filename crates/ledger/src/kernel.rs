@@ -1,13 +1,13 @@
 //! The transition kernel. Chronolog orders facts, authenticates their authors and keeps finality; this
 //! decides one ledger transition against the ledger's tables. It knows no module: escrow, votes and every
 //! other feature are predicates over the mechanisms here (`docs/specs/03`).
-use crate::accounts::{self, Guarded, Touched};
+use crate::accounts::{self, Guarded};
 use crate::capabilities::{check_shape, granting_object, revoking_object, Grants, Parts};
-use crate::conservation::{self, check_descriptor, strictly_sorted, Definitions};
 use crate::findings::FINDING;
 use crate::ids::{content_ref, hex, object_principal, principal_id, row_id, sha256, signed_payload, Id, PublicKey, Signature};
 use crate::imports::{ImportSource, LedgerImport};
 use crate::state::{pair, ref_key, refuse, require, Add, Balance, Code, Fault, Host, OrRefuse, Rule, State, Stop, Table, Topic, Writes};
+use crate::supply::{self, check_descriptor, strictly_sorted, Definitions};
 use crate::topics::{How, Named};
 use crate::types::{
     ConsumedMarker, HeldRef, Identity, ImportMarker, IntentBody, ObjectRef, Once, OwnershipGuard, Provenance, ReadOnlyRef, SignedStatement,
@@ -18,7 +18,7 @@ use crate::view::{context, target_view, Checked, Imported};
 use crate::{
     cbor::{encode, Canonical},
     names,
-    rows::{self, Source},
+    rows::{self, Go, Source, To},
     size, work,
 };
 use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
@@ -27,9 +27,6 @@ use crl_core::{Program, Verdict, Views};
 pub const MAX_INPUTS: usize = 32;
 pub const MAX_REFS: usize = 32;
 pub const MAX_OUTPUTS: usize = 32;
-pub const MAX_WITHDRAWALS: usize = 32;
-pub const MAX_ACCOUNTS: usize = 64;
-pub const MAX_DELTAS: usize = 16;
 pub const MAX_SIGNERS: usize = 16;
 pub const MAX_IMPORTS: usize = 8;
 pub const MAX_STATEMENTS: usize = 16;
@@ -40,8 +37,6 @@ pub const MAX_PROGRAMS: usize = 4;
 /// How many programs a transition may name whose word it needs.
 pub const MAX_GUARDS: usize = 64;
 pub const MAX_DATUM_BYTES: usize = 4096;
-/// What one object may hold: as many entries as a predicate can be shown.
-pub const MAX_OBJECT_RESOURCES: usize = 16;
 
 names! {
     /// Whether transitions may add programs, or the ledger runs only those of its genesis.
@@ -99,7 +94,7 @@ pub struct Intention {
 }
 pub struct Accepted {
     pub tx_id: Id,
-    /// As the intent's; those paid into accounts are not objects of the ledger.
+    /// As the intent's.
     pub outputs: Vec<VersionedObject>,
     pub effects: Vec<Intention>,
     pub fuel: u64,
@@ -117,13 +112,13 @@ fn read_object(state: &State, r: &HeldRef, consuming: bool) -> Rule<VersionedObj
 }
 
 /// A datum with every mention of an output by its place replaced by the object it becomes.
-fn resolve(value: &V, refs: &[Option<ObjectRef>], depth: usize) -> Rule<V> {
+fn resolve(value: &V, refs: &[ObjectRef], depth: usize) -> Rule<V> {
     let of = |xs: &[V]| xs.iter().map(|x| resolve(x, refs, depth + 1)).collect::<Rule<Vec<V>>>();
     match value {
         V::Array(xs) => Ok(V::array(of(xs)?)),
         V::Map(_) if matches!(value.field("kind"), Ok(V::Text(kind)) if &**kind == "outputOrdinal") => {
             let index = value.field("index").and_then(|i| i.num()).ok().filter(|_| value.fields().is_ok_and(|f| f.len() == 2));
-            let r = index.and_then(|i| refs.get(usize::try_from(i).ok()?)?.as_ref()).or_refuse("intent:malformed_inputs")?;
+            let r = index.and_then(|i| refs.get(usize::try_from(i).ok()?)).or_refuse("intent:malformed_inputs")?;
             // It takes two levels more, which must still be CBOR
             require(depth + 2 <= crate::cbor::MAX_DEPTH, "intent:malformed_inputs")?;
             let object = V::map(vec![(V::text("version"), V::Uint(r.version)), (V::text("objectId"), V::bytes(&r.object_id))]);
@@ -146,8 +141,7 @@ pub fn ref_of_output(b: &IntentBody, tx: &Id, j: usize) -> Rule<ObjectRef> {
         _ => Ok(ObjectRef { object_id: IntentBody::fresh_id(tx, j), version: 0 }),
     }
 }
-/// The outputs as objects. A payment into accounts is shown to predicates like a fresh object, but no object
-/// is kept of it.
+/// The outputs as objects.
 pub fn materialize(b: &IntentBody, tx: &Id) -> Rule<Vec<VersionedObject>> {
     let mut used = [false; MAX_INPUTS];
     let mut refs = Vec::with_capacity(b.outputs.len());
@@ -158,14 +152,13 @@ pub fn materialize(b: &IntentBody, tx: &Id) -> Rule<Vec<VersionedObject>> {
         }
         refs.push(ref_of_output(b, tx, j)?);
     }
-    let named: Vec<_> = refs.iter().zip(&b.outputs).map(|(r, o)| (!o.is_payment()).then(|| r.clone())).collect();
     let datum = |d: &Canonical| -> Rule<Canonical> {
         const ORDINAL: &[u8] = b"outputOrdinal";
         if !d.windows(ORDINAL.len()).any(|w| w == ORDINAL) {
             return Ok(d.clone());
         }
         let value = V::decode(d).or_refuse("intent:malformed_inputs")?;
-        Canonical::new(resolve(&value, &named, 0)?.encode().into()).or_refuse("intent:malformed_inputs")
+        Canonical::new(resolve(&value, &refs, 0)?.encode().into()).or_refuse("intent:malformed_inputs")
     };
     let objects = b.outputs.iter().zip(&refs).map(|(o, r)| {
         Ok(VersionedObject {
@@ -174,7 +167,6 @@ pub fn materialize(b: &IntentBody, tx: &Id) -> Rule<Vec<VersionedObject>> {
             domain_id: b.domain_id.clone(),
             object_id: r.object_id,
             ownership: o.ownership.clone(),
-            resources: o.resources.clone(),
             capability: o.capability.clone(),
             provenance: Provenance { created_tx: *tx, origin_log_id: b.log_id, origin_domain_id: b.domain_id.clone() },
         })
@@ -193,9 +185,7 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
     let refs = |f: fn(&ReadOnlyRef) -> bool| b.refs.iter().filter(|r| f(r)).count();
     let steps = work::steps(b);
     let fits = b.inputs.len() <= MAX_INPUTS
-        && b.withdrawals.len() <= MAX_WITHDRAWALS
         && b.refs.len() <= MAX_REFS
-        && b.deltas.len() <= MAX_DELTAS
         && b.outputs.len() <= MAX_OUTPUTS.min(bounds.max_outputs as usize)
         && b.signers.len() <= MAX_SIGNERS
         && refs(|r| matches!(r, ReadOnlyRef::Import { .. })) <= MAX_IMPORTS
@@ -208,7 +198,7 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
         && b.rows.len() <= rows::MAX_ROWS
         && b.takes.len() <= rows::MAX_TAKES
         && b.wants.len() <= rows::MAX_WANTS
-        && b.outputs.iter().all(|o| o.datum.len() <= max_datum && o.resources.len() <= MAX_OBJECT_RESOURCES)
+        && b.outputs.iter().all(|o| o.datum.len() <= max_datum)
         && steps <= bounds.max_fuel as u128
         && bounds.max_fuel <= call.authority.max_fuel
         && count as u128 + steps <= call.authority.max_fuel as u128;
@@ -227,7 +217,6 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
         && b.inputs.windows(2).all(|w| w[0].object_id < w[1].object_id)
         && !b.refs.iter().enumerate().any(|(i, r)| repeated(i, r));
     require(formed, "intent:malformed_inputs")?;
-    accounts::check_shapes(b)?;
     rows::check_shapes(b)?;
     for o in &b.outputs {
         if let OwnershipGuard::Shared { domain_id, .. } = &o.ownership {
@@ -235,7 +224,6 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
         }
         if let Some(c) = &o.capability {
             check_shape(c)?;
-            require(o.resources.is_empty(), "capability:carries_value")?;
         }
     }
     Ok(())
@@ -342,11 +330,11 @@ fn read_references<'a>(state: &State, b: &'a IntentBody, call: &Call<'a>, host: 
     Ok((refs, imports))
 }
 
-/// Who acts on an import, and the topic where that is marked: the object it is for, the owner of the account it pays from, or the resource whose
-/// predicate runs for the import's target. It is used up for them alone, so nobody can use up what is meant for someone else, and it works once for
+/// Who acts on an import, and the topic where that is marked: the object it is for, the contract that takes something by it, or the asset whose
+/// program runs for the import's target. It is used up for them alone, so nobody can use up what is meant for someone else, and it works once for
 /// each. An object and its account are two: a vault can begin to close by the same state that then pays. An output cannot act on one, since every new
 /// object would be someone new.
-fn import_actor(target: &Target, b: &IntentBody, inputs: &[VersionedObject], accounts: &[Touched], definitions: &Definitions) -> Rule<(Topic, Id)> {
+fn import_actor(target: &Target, takes: &[Go], inputs: &[VersionedObject], guarded: &Guarded, definitions: &Definitions) -> Rule<(Topic, Id)> {
     let i = target.index as usize;
     match target.kind {
         TargetKind::Input => {
@@ -354,11 +342,15 @@ fn import_actor(target: &Target, b: &IntentBody, inputs: &[VersionedObject], acc
                 return Ok((o.held().topic(), o.object_id));
             }
         }
-        TargetKind::Withdrawal if i < b.withdrawals.len() && accounts[i].object.is_some() => return Ok((Topic::Account(accounts[i].owner), accounts[i].owner)),
-        TargetKind::ResourceDelta => {
-            if let Some(d) = b.deltas.get(i) {
-                if definitions.policy(&d.entry.resource_id)?.is_some() {
-                    return Ok((Topic::Supply(d.entry.resource_id), d.entry.resource_id));
+        TargetKind::Take => {
+            if let Some(t) = takes.get(i).filter(|t| guarded.by(&t.by).is_some()) {
+                return Ok((Topic::Account(t.by), t.by));
+            }
+        }
+        TargetKind::Supply => {
+            if let Some(of) = takes.get(i).and_then(Go::supply) {
+                if definitions.policy(&of.resource_id)?.is_some() {
+                    return Ok((Topic::Supply(of.resource_id), of.resource_id));
                 }
             }
         }
@@ -391,6 +383,11 @@ impl Known<'_> {
     }
 }
 
+/// What a deal does: its takes, and the row that each leaves.
+struct Dealt<'a> {
+    takes: &'a [Go],
+    landed: &'a [rows::Row],
+}
 /// The slot of the effect a guarded consumption writes.
 pub fn consumption_slot(r: &ObjectRef) -> String {
     format!("{}:{}", hex(&r.object_id), r.version)
@@ -399,19 +396,15 @@ pub fn consumption_slot(r: &ObjectRef) -> String {
 pub const CONSUMED_TOPIC: &str = "ledger.consumed";
 /// What a guarded consumption did, from the accepted transition itself, so it is true whoever reads it. A
 /// module's kit decodes `datum` and `redeemer` into its own terms.
-fn consumption(b: &IntentBody, tx: &Id, r: &Required, redeemer: &[u8], outputs: &[VersionedObject], call: &Call) -> Option<Intention> {
+fn consumption(tx: &Id, r: &Required, redeemer: &[u8], dealt: &Dealt, call: &Call) -> Option<Intention> {
     let input = r.object.filter(|_| r.kind == TargetKind::Input)?;
     let record = |all: Vec<(&str, V)>| V::map(all.into_iter().map(|(k, v)| (V::text(k), v)).collect());
     let hexed = |b: &[u8]| V::text(&hex(b));
-    let settled = b.outputs.iter().zip(outputs).filter(|(p, _)| p.allocated_to == Some(crate::cbor::place(r.index))).map(|(p, o)| {
-        // A payment into an account left no object
-        let name = if p.is_payment() { (V::text(""), V::text("")) } else { (hexed(&o.object_id), V::text(&format!("{}", o.version))) };
-        let resources = o.resources.iter().map(|r| {
-            let units = V::array(r.units().iter().map(|u| hexed(u)).collect());
-            record(vec![("resourceId", hexed(&r.resource_id)), ("quantity", V::text(&format!("{}", r.quantity()))), ("units", units)])
-        });
-        let owner = o.ownership.principal().map_or(V::text(""), |p| hexed(p));
-        record(vec![("objectId", name.0), ("version", name.1), ("owner", owner), ("resources", V::array(resources.collect()))])
+    let own = object_principal(&input.object_id);
+    let taken = dealt.takes.iter().zip(dealt.landed).filter(|(t, _)| t.by == own).map(|(t, row)| {
+        // Nobody has what was destroyed
+        let owner = if let To::One(id) = &t.to { hexed(id.as_slice()) } else { V::text("") };
+        record(vec![("owner", owner), ("resourceId", hexed(&row.what)), ("quantity", V::text(&format!("{}", t.n)))])
     });
     let payload = record(vec![
         ("txId", hexed(tx)),
@@ -420,7 +413,7 @@ fn consumption(b: &IntentBody, tx: &Id, r: &Required, redeemer: &[u8], outputs: 
         ("predicate", hexed(&r.program)),
         ("datum", hexed(&input.datum)),
         ("redeemer", hexed(redeemer)),
-        ("outputs", V::array(settled.collect())),
+        ("takes", V::array(taken.collect())),
     ]);
     let slot = consumption_slot(&input.reference());
     Some(Intention { id: (call.effect_id)(&slot), slot, topic: CONSUMED_TOPIC, payload: payload.encode() })
@@ -472,24 +465,13 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     let inputs = b.inputs.iter().map(|r| read_object(state, r, true)).collect::<Rule<Vec<_>>>()?;
     let (refs, imports) = read_references(state, b, call, host)?;
     let guarded = Guarded::new(inputs.iter().chain(&refs));
-    let lying = rows::load(state, b)?;
-    let accounts = accounts::touched(state, b, uses, &guarded, &lying)?;
-    require(accounts.len() <= MAX_ACCOUNTS, "bounds:exceeded")?;
-    let definitions = Definitions::new(&b.definitions, *state);
-    let mut used_imports = Vec::with_capacity(imports.len());
-    for x in &imports {
-        let (topic, actor) = import_actor(x.target, b, &inputs, &accounts, &definitions)?;
-        let key = pair(&actor, &x.id);
-        require(!state.has(topic, Table::Imports, &key)?, "import:already_used")?;
-        used_imports.push((topic, key));
-    }
     require(!inputs.iter().any(|o| o.ownership == OwnershipGuard::Immutable {}), "object:immutable_consumed")?;
-    // What is paid into an account is no object. That nothing new has the id of something else needs no look: it is made from this transaction, and `once`
-    // lets that happen a single time
-    for (o, _) in outputs.iter().zip(&b.outputs).filter(|(_, p)| !p.is_payment()) {
+    // That nothing new has the id of something else needs no look: it is made from this transaction, and `once` lets that happen a single time
+    for o in &outputs {
         require(o.ownership != OwnershipGuard::Immutable {} || o.version == 0, "object:invalid_version")?;
     }
     let views = Views::default();
+    let definitions = Definitions::new(&b.definitions, *state);
     let mut programs = Known { published: Vec::new(), state: *state };
     for (id, p) in brought.iter().zip(&b.programs) {
         require(call.authority.programs == Programs::Open, "predicate:programs_closed")?;
@@ -511,8 +493,15 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
         if let Some(p) = o.ownership.program() {
             require(programs.has(p)?, "predicate:unknown_program")?;
         }
-        let to_guarded = |i: u32| inputs.get(i as usize).is_some_and(|o| o.ownership.program().is_some());
-        require(o.allocated_to.is_none_or(to_guarded), "intent:bad_allocation")?;
+    }
+    let takes = rows::takes(b, &tx_id)?;
+    let lying = rows::load(state, &definitions, b, &takes)?;
+    let mut used_imports = Vec::with_capacity(imports.len());
+    for x in &imports {
+        let (topic, actor) = import_actor(x.target, &takes, &inputs, &guarded, &definitions)?;
+        let key = pair(&actor, &x.id);
+        require(!state.has(topic, Table::Imports, &key)?, "import:already_used")?;
+        used_imports.push((topic, key));
     }
     let mut grants = Grants::new(*state, call.effective_time_ms);
     let parts = Parts {
@@ -520,7 +509,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
         inputs: &inputs,
         refs: &refs,
         outputs: &outputs,
-        accounts: &accounts,
+        takes: &takes,
         guarded: &guarded,
         definitions: &definitions,
         effective_time_ms: call.effective_time_ms,
@@ -528,9 +517,10 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     let acts = parts.authorize(&mut grants)?;
 
     *stage = 4;
-    let conserved = conservation::check(state, b, &inputs, &definitions)?;
-    let dealt = rows::deal(rows::day(call.effective_time_ms), &lying, &b.signers, &b.wants, &b.takes)?;
-    let balances = accounts::settle(&accounts)?;
+    let rows::Dealt { left, rows: landed } = rows::deal(rows::day(call.effective_time_ms), &lying, &b.wants, &takes)?;
+    let supplies = supply::settle(state, &definitions, &takes)?;
+    let accounts = accounts::touched(state, uses, &guarded, &lying, &takes)?;
+    let balances = accounts.iter().map(|a| a.left()).collect::<Rule<Vec<_>>>()?;
     parts.check_outputs(&mut grants)?;
 
     *stage = 5;
@@ -555,6 +545,8 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
             imports: &imports,
             acts: &acts,
             accounts: &accounts,
+            takes: &takes,
+            lying: &lying,
             roles: call.authority.roles,
         };
         // What a predicate cannot be shown: another ledger's committee may sign an object larger than one may be here
@@ -574,7 +566,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
                 Verdict::OutOfFuel => return refuse("predicate:fuel_exhausted"),
                 Verdict::Reject(code) => return Err(Stop::Refused(format!("predicate:rejected({code})").into())),
                 Verdict::Accept => {
-                    let effect = consumption(b, &tx_id, q, &r.redeemer, &outputs, call);
+                    let effect = consumption(&tx_id, q, &r.redeemer, &Dealt { takes: &takes, landed: &landed }, call);
                     effects.extend(effect.zip(q.object).map(|(e, o)| (o.held().topic(), e)));
                 }
             }
@@ -598,7 +590,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
             writes.rows.insert((topic, table, key.to_vec()), Some(row));
         }
     };
-    for (o, _) in outputs.iter().zip(&b.outputs).filter(|(_, p)| !p.is_payment()) {
+    for o in &outputs {
         place(o.held().topic(), Table::Objects, &o.object_id, encode(o));
     }
     for (id, p) in &programs.published {
@@ -616,12 +608,12 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
             None => writes.adds.entry(topic).or_default().push(Add::Money(a.resource_id, a.paid_in)),
         }
     }
-    for ((source, r), left) in b.rows.iter().zip(&lying).zip(&dealt.left) {
+    for ((source, r), left) in b.rows.iter().zip(&lying).zip(&left) {
         if let (Source::Row { id }, Some(row)) = (source, r.lying(*left)) {
             writes.rows.insert((Topic::Row(*id), Table::Rows, Vec::new()), (*left > 0).then(|| encode(&row)));
         }
     }
-    for (i, r) in dealt.rows.iter().enumerate() {
+    for (i, r) in landed.iter().enumerate() {
         if let Some(row) = r.lying(r.n) {
             writes.adds.entry(Topic::Row(row_id(&tx_id, crate::cbor::place(i)))).or_default().push(Add::Row(Table::Rows, Vec::new(), encode(&row)));
         }
@@ -629,11 +621,13 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     for (id, d) in definitions.brought() {
         writes.put(Topic::Asset(*id), Table::Definitions, &[], &**d);
     }
-    for (id, s) in &conserved.supply {
+    for (id, s) in &supplies {
         writes.put(Topic::Supply(*id), Table::Supply, &[], s);
     }
-    for (id, unit) in &conserved.minted {
-        writes.put(Topic::Supply(*id), Table::Units, unit, &UnitMarker { mint_tx: tx_id });
+    for of in takes.iter().filter_map(|t| t.mints) {
+        if let Some(unit) = &of.unit {
+            writes.put(Topic::Supply(of.resource_id), Table::Units, unit, &UnitMarker { mint_tx: tx_id });
+        }
     }
     for (topic, e) in &effects {
         writes.rows.insert((*topic, Table::Intentions, e.id.to_vec()), Some(intention_row(e)));
@@ -649,8 +643,8 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     Ok(Accepted { tx_id, outputs, effects, fuel: *fuel, writes })
 }
 
-/// The predicates a transition must satisfy, from state and outputs alone: inputs, outputs, deltas, then what
-/// is done in objects' names: withdrawals, grants and revocations.
+/// The predicates a transition must satisfy, from state, outputs and takes alone: inputs, outputs, the takes said by an object, those that make or
+/// destroy some of an asset that has a program, then what else is done in objects' names: grants and revocations.
 fn required<'a>(parts: &Parts<'a>, state: &State) -> Rule<Vec<Required<'a>>> {
     let b = parts.body;
     let of = |kind, index, object: Option<&'a VersionedObject>| {
@@ -660,12 +654,13 @@ fn required<'a>(parts: &Parts<'a>, state: &State) -> Rule<Vec<Required<'a>>> {
     all.extend(parts.inputs.iter().enumerate().filter_map(|(i, o)| of(TargetKind::Input, i, Some(o))));
     let checked = |o: &VersionedObject| !matches!(o.ownership, OwnershipGuard::Predicate { check_on_init: false, .. });
     all.extend(parts.outputs.iter().enumerate().filter(|(_, o)| checked(o)).filter_map(|(i, o)| of(TargetKind::Output, i, Some(o))));
-    for (index, d) in b.deltas.iter().enumerate() {
-        let policy = parts.definitions.policy(&d.entry.resource_id)?;
-        all.extend(policy.map(|program| Required { kind: TargetKind::ResourceDelta, index, program, object: None }));
+    all.extend(parts.takes.iter().enumerate().filter_map(|(i, t)| of(TargetKind::Take, i, parts.guarded.by(&t.by))));
+    for (index, t) in parts.takes.iter().enumerate() {
+        if let Some(supply) = t.supply() {
+            let policy = parts.definitions.policy(&supply.resource_id)?;
+            all.extend(policy.map(|program| Required { kind: TargetKind::Supply, index, program, object: None }));
+        }
     }
-    let withdrawn = parts.accounts.iter().take(b.withdrawals.len());
-    all.extend(withdrawn.enumerate().filter_map(|(i, a)| of(TargetKind::Withdrawal, i, a.object)));
     all.extend(b.outputs.iter().enumerate().filter_map(|(i, o)| of(TargetKind::Grant, i, granting_object(o, parts.guarded))));
     for (i, r) in b.revocations.iter().enumerate() {
         all.extend(of(TargetKind::Revocation, i, revoking_object(state, r, &b.signers, parts.guarded)?));

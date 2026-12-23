@@ -1,11 +1,12 @@
-//! Capabilities: who may spend, mint, burn, act and revoke, and how much of each is left.
-use crate::accounts::{Guarded, Touched};
-use crate::conservation::{strictly_sorted, sum, Definitions};
-use crate::ids::{object_principal, Amount, Id};
+//! Capabilities: who may mint, act and revoke, and how much of each is left. What somebody may take of another's is a row (`rows.rs`).
+use crate::accounts::Guarded;
+use crate::ids::{asset_principal, object_principal, Amount, Id};
+use crate::rows::Go;
 use crate::state::{refuse, require, Fault, OrRefuse, Rule, State, Stop};
+use crate::supply::{strictly_sorted, Definitions};
 use crate::types::{
-    CapRef, Capability, CapabilitySpec, Definition, Direction, GrantRecord, Identity, IntentBody, ProposedObject, Revocation, SupplyPolicy,
-    Target, TargetKind, Use, VersionedObject, MAX_DELEGATION_DEPTH,
+    CapRef, Capability, CapabilitySpec, Definition, GrantRecord, Identity, IntentBody, ProposedObject, Revocation, SupplyPolicy, Target, TargetKind,
+    Use, VersionedObject, MAX_DELEGATION_DEPTH,
 };
 use alloc::{rc::Rc, vec::Vec};
 
@@ -41,6 +42,9 @@ impl<'a> Holder<'a> {
 /// A capability by whoever gave the first of its line, and its id.
 type Granted = (Id, Id);
 
+fn sum(a: Amount, b: Amount) -> Rule<Amount> {
+    a.plus(b).or_refuse("capability:quantitative_exceeded")
+}
 /// The grant records one transition reads and changes. Revocations come first, then uses; a use counts
 /// against the capability and every ancestor, summed over the transition before the check.
 pub struct Grants<'a> {
@@ -162,8 +166,7 @@ pub fn revoking_object<'a>(state: &State, Revocation { id, giver }: &Revocation,
     }
     Ok(revokers.iter().find_map(|r| guarded.by(r)))
 }
-/// The object in whose name an output's capability is granted: a new root allowance or power to act, by its
-/// grantor's accounts.
+/// The object in whose name an output's capability is granted: a new root power to act, by its principal.
 pub fn granting_object<'a>(o: &ProposedObject, guarded: &Guarded<'a>) -> Option<&'a VersionedObject> {
     let c = o.capability.as_ref()?;
     if o.identity != (Identity::Fresh {}) || !c.lineage.is_empty() {
@@ -182,20 +185,9 @@ pub fn check_shape(c: &Capability) -> Rule<()> {
         && c.limits.period.as_ref().is_none_or(|p| p.length_ms > 0 && p.amount > Amount::ZERO)
         && match &c.spec {
             CapabilitySpec::Act { scope, .. } => (1..=MAX_SCOPE_BYTES).contains(&scope.len()),
-            s => !s.resources().is_empty() && named(s.resources()),
-        }
-        && match &c.spec {
-            CapabilitySpec::Spend { recipients: Some(to), .. } => named(to),
-            _ => true,
+            CapabilitySpec::Mint { resources } => !resources.is_empty() && named(resources),
         };
     require(ok, "capability:malformed")
-}
-
-/// What needs a capability because its owner did not sign: a resource of an input, or a withdrawal.
-#[derive(PartialEq)]
-enum Need {
-    Input(usize, Id),
-    Withdrawal(usize),
 }
 
 /// What a transition is made of, once its references are read.
@@ -205,8 +197,7 @@ pub struct Parts<'a> {
     pub refs: &'a [VersionedObject],
     /// The outputs as objects.
     pub outputs: &'a [VersionedObject],
-    /// The first ones are those withdrawn from, in the intent's order.
-    pub accounts: &'a [Touched<'a>],
+    pub takes: &'a [Go],
     pub guarded: &'a Guarded<'a>,
     pub definitions: &'a Definitions<'a>,
     pub effective_time_ms: u64,
@@ -241,78 +232,40 @@ impl<'a> Parts<'a> {
         grants.charge(o, amount)
     }
 
-    /// Every withdrawal has its account owner's signature, a named use of a capability to spend, or, from a
-    /// guarded object's account, that object read or consumed, so its predicate judges it. Every input is
-    /// spent by its owner's signature, its predicate or named uses; every mint and burn names its
-    /// capability. A guarded object revokes as a signer does, and its predicate judges that too. Revokes,
-    /// charges `grants` and returns the acts predicates see.
+    /// Everybody in whose name something is taken said so: they sign, or are a guarded object that is read or consumed, whose predicate then judges the
+    /// take, or an asset, for what is made of it. That one speaks where its issuer defines it, where its program decides alone, or by a named use of a
+    /// capability to mint; and its program is asked each time, if it has one. Every input is consumed by its owner's signature or its predicate. A
+    /// guarded object revokes as a signer does, and its predicate judges that too. Revokes, charges `grants` and returns the acts predicates see.
     pub fn authorize(&self, grants: &mut Grants) -> Rule<Vec<Act<'a>>> {
         let b = self.body;
         for r in &b.revocations {
             grants.revoke(r, |who| self.signs(who) || self.guarded.by(who).is_some())?;
         }
+        require(self.inputs.iter().all(|o| o.ownership.principal().is_none_or(|p| self.signs(p))), "auth:missing_owner_signature")?;
+        let mut needed = Vec::new();
+        for (i, t) in self.takes.iter().enumerate() {
+            let asset = t.mints.map(|of| of.resource_id).filter(|id| t.by == asset_principal(id));
+            require(asset.is_some() || self.signs(&t.by) || self.guarded.by(&t.by).is_some(), "row:not_signed")?;
+            if let Some(id) = asset {
+                let free = self.definitions.is_new(&id) || self.definitions.get(&id)?.is_some_and(|d| d.supply_policy == SupplyPolicy::Predicate);
+                needed.push((i, id, free));
+            }
+        }
         let mut acts = Vec::new();
-        let mut needed: Vec<(Need, Amount)> = Vec::new();
-        for (i, o) in self.inputs.iter().enumerate() {
-            if o.ownership.principal().is_none_or(|p| self.signs(p)) {
-                continue;
-            }
-            require(!o.resources.is_empty() && o.capability.is_none(), "auth:missing_owner_signature")?;
-            needed.extend(o.resources.iter().map(|r| (Need::Input(i, r.resource_id), r.quantity())));
-        }
-        for (i, w) in b.withdrawals.iter().enumerate() {
-            if self.accounts[i].object.is_none() && !self.signs(&w.principal) {
-                needed.push((Need::Withdrawal(i), w.amount));
-            }
-        }
         for u in &b.uses {
             let cap = self.find(&u.capability)?;
-            let (need, owner, resource) = match &u.what {
-                Use::Act { target, amount } => {
-                    acts.push(self.act(cap, target, *amount, acts.len(), grants)?);
-                    continue;
+            match &u.what {
+                Use::Act { target, amount } => acts.push(self.act(cap, target, *amount, acts.len(), grants)?),
+                Use::Mint { take } => {
+                    let at = needed.iter().position(|(i, ..)| i == &(*take as usize)).or_refuse("capability:unneeded_use")?;
+                    let (i, id, _) = needed.remove(at);
+                    let allowed = matches!(&cap.capability.spec, CapabilitySpec::Mint { resources } if resources.contains(&id));
+                    require(allowed, "capability:scope_violation")?;
+                    self.exercise(cap, Amount::from_u128(self.takes[i].n), grants)?;
                 }
-                Use::Spend { input, resource_id } => {
-                    let i = *input as usize;
-                    (Need::Input(i, *resource_id), self.inputs.get(i).and_then(|o| o.ownership.principal()), *resource_id)
-                }
-                Use::Withdraw { withdrawal } => {
-                    let w = b.withdrawals.get(*withdrawal as usize);
-                    (Need::Withdrawal(*withdrawal as usize), w.map(|w| &w.principal), w.map_or([0; 32], |w| w.resource_id))
-                }
-            };
-            let at = needed.iter().position(|(n, _)| *n == need).or_refuse("capability:unneeded_use")?;
-            let CapabilitySpec::Spend { grantor, resources, recipients } = &cap.capability.spec else {
-                return refuse("capability:scope_violation");
-            };
-            require(owner == Some(grantor) && resources.contains(&resource), "capability:scope_violation")?;
-            if let Some(to) = recipients {
-                let stays = b.outputs.iter().filter(|o| o.resources.iter().any(|r| r.resource_id == resource)).all(|o| {
-                    o.ownership.principal().is_some_and(|p| to.contains(p) || p == grantor)
-                });
-                require(stays && !b.deltas.iter().any(|d| d.entry.resource_id == resource), "capability:scope_violation")?;
             }
-            let (_, amount) = needed.swap_remove(at);
-            self.exercise(cap, amount, grants)?;
         }
-        require(needed.is_empty(), "auth:missing_owner_signature")?;
-        for d in &b.deltas {
-            let id = &d.entry.resource_id;
-            let Some(r) = &d.capability else {
-                // The issuer signs a definition; its first supply needs no capability, nor does a supply its predicate decides
-                let first = d.direction == Direction::Mint && self.definitions.is_new(id);
-                let free = first || self.definitions.get(id)?.is_some_and(|d| d.supply_policy == SupplyPolicy::Predicate);
-                require(free, "capability:not_found")?;
-                continue;
-            };
-            let cap = self.find(r)?;
-            let allowed = match (&cap.capability.spec, d.direction) {
-                (CapabilitySpec::Mint { resources }, Direction::Mint) | (CapabilitySpec::Burn { resources }, Direction::Burn) => resources.contains(id),
-                _ => false,
-            };
-            require(allowed, "capability:scope_violation")?;
-            self.exercise(cap, d.entry.quantity(), grants)?;
-        }
+        require(needed.iter().all(|(.., free)| *free), "supply:not_allowed")?;
         grants.settle()?;
         Ok(acts)
     }
@@ -321,8 +274,8 @@ impl<'a> Parts<'a> {
         let on = match target.kind {
             TargetKind::Input => self.inputs.get(i).map(|o| Some(o.object_id)),
             TargetKind::Output => self.outputs.get(i).map(|o| Some(o.object_id)),
-            TargetKind::Withdrawal if i < self.body.withdrawals.len() => self.accounts[i].object.map(|o| Some(o.object_id)),
-            TargetKind::ResourceDelta if i < self.body.deltas.len() => Some(None),
+            TargetKind::Take => self.takes.get(i).and_then(|t| self.guarded.by(&t.by)).map(|o| Some(o.object_id)),
+            TargetKind::Supply => self.takes.get(i).and_then(Go::supply).map(|_| None),
             _ => None,
         };
         let on = on.filter(|_| before < MAX_ACTS).or_refuse("intent:malformed_inputs")?;
@@ -370,21 +323,12 @@ impl<'a> Parts<'a> {
 
 /// Whether `child` permits nothing `parent` does not.
 fn narrows(child: &CapabilitySpec, parent: &CapabilitySpec) -> bool {
-    use CapabilitySpec::{Act, Burn, Mint, Spend};
-    let subset = |a: &[Id], b: &[Id]| a.iter().all(|x| b.contains(x));
+    use CapabilitySpec::{Act, Mint};
     match (child, parent) {
         (Act { scope, grantor, bound, object }, Act { scope: s, grantor: g, bound: b, object: o }) => {
             grantor == g && scope == s && (o.is_none() || object == o) && (b.is_none() || bound == b)
         }
-        (Mint { resources }, Mint { resources: r }) | (Burn { resources }, Burn { resources: r }) => subset(resources, r),
-        (Spend { grantor, resources, recipients }, Spend { grantor: g, resources: r, recipients: to }) => {
-            let fewer = match (recipients, to) {
-                (_, None) => true,
-                (Some(mine), Some(to)) => subset(mine, to),
-                (None, Some(_)) => false,
-            };
-            subset(resources, r) && grantor == g && fewer
-        }
+        (Mint { resources }, Mint { resources: r }) => resources.iter().all(|x| r.contains(x)),
         _ => false,
     }
 }

@@ -7,7 +7,7 @@ import {
 import { checkedUint, u256ToBytes, type U256 } from './u256.js'
 
 /**
- * Spec 03's types and codecs: objects, resources, capabilities, signed statements and the intent a
+ * Spec 03's types and codecs: objects, assets, capabilities, rows, signed statements and the intent a
  * transition's signers sign. The kernel knows no module; a module is a predicate over these types.
  * Quantities are bigint in memory and bstr(32) on the wire.
  */
@@ -20,14 +20,6 @@ export interface ObjectRef { objectId: Bytes32; version: U64 }
 export interface HeldRef extends ObjectRef { holder: Bytes32 | null }
 /** A capability that is used, by the object that carries it and by whoever gave the first of its line. */
 export interface CapRef extends ObjectRef { giver: Bytes32 }
-
-/** An amount of a fungible resource, or a sorted, non-empty set of units of a non-fungible one. */
-export type ResourceEntry =
-  | { resourceId: Bytes32; amount: U256 }
-  | { resourceId: Bytes32; units: Bytes32[] }
-export const isUnits = (r: ResourceEntry): r is Extract<ResourceEntry, { units: Bytes32[] }> => 'units' in r
-/** How much an entry counts against a supply or a capability's limit: its amount, or its number of units. */
-export const quantity = (r: ResourceEntry): U256 => isUnits(r) ? BigInt(r.units.length) : r.amount
 
 export interface ResourceDescriptor {
   /** Follows from all the rest (`resourceId`), so nobody can put another in its place. It is not written. */
@@ -54,10 +46,8 @@ export type OwnershipGuard =
   | { kind: 'sharedByPredicate'; domainId: string; predicateRef: CasRef; paramsDigest: Bytes32 }
 
 export type CapabilitySpec =
+  /** Speak for these assets where some is made of them. Whoever has something may destroy it. */
   | { kind: 'MintCap'; resourceIds: Bytes32[] }
-  | { kind: 'BurnCap'; resourceIds: Bytes32[] }
-  /** Spend what `grantor` owns, to `allowedRecipients` only unless null. */
-  | { kind: 'SpendCap'; grantor: Bytes32; resourceIds: Bytes32[]; allowedRecipients: Bytes32[] | null }
   /** Act for `grantor` in `scope`; predicates decide what that is worth. */
   | { kind: 'ActCap'; grantor: Bytes32; scope: string; targetObjectId: Bytes32 | null; boundDigest: Bytes32 | null }
 /** What may be used of a capability, its descendants included: in all, in one transition, and in one period of `lengthMs`. */
@@ -71,7 +61,7 @@ export interface TemporalBound { validFromMs: U64 | null; expiresAtMs: U64 | nul
  */
 export interface Capability {
   spec: CapabilitySpec
-  /** Whoever gave the first of its line, with whom the ledger keeps what is left of each: the grantor of a right to spend or act, for one to mint or burn the asset's issuer. */
+  /** Whoever gave the first of its line, with whom the ledger keeps what is left of each: the grantor of a right to act, for one to mint the asset's issuer. */
   giver: Bytes32
   limits: CapabilityLimits
   temporalBound: TemporalBound
@@ -88,25 +78,18 @@ export interface VersionedObject {
   version: U64
   domainId: string
   ownership: OwnershipGuard
-  resources: ResourceEntry[]
   datum: Uint8Array
   capability: Capability | null
   provenance: { originLogId: Bytes32; originDomainId: string; createdTxId: Bytes32 }
 }
 
-/** A new object, the next version of a consumed one, or value paid into its owner's accounts: no object then. */
-export type ProposedIdentity = { kind: 'fresh' } | { kind: 'successor'; inputIndex: number } | { kind: 'account' }
+/** A new object, or the next version of a consumed one. */
+export type ProposedIdentity = { kind: 'fresh' } | { kind: 'successor'; inputIndex: number }
 export interface ProposedObject {
   identity: ProposedIdentity
   ownership: OwnershipGuard
-  resources: ResourceEntry[]
   datum: Uint8Array
   capability: Capability | null
-  /**
-   * The predicate-guarded input this output settles, or null. A predicate judges the outputs
-   * allocated to its own input, so two inputs can never count one output.
-   */
-  allocatedTo: number | null
 }
 
 export type ReadOnlyRef =
@@ -116,28 +99,20 @@ export type ReadOnlyRef =
   | { kind: 'statement'; digest: Bytes32 }
 
 /**
- * What a predicate is run to judge. The last three are what is done in the name of a guarded object,
- * under the principal of its accounts: a `withdrawal`, the `grant` of an output's capability, and the
- * `revocation` of one.
+ * What a predicate is run to judge. A `take`, the `grant` of an output's capability and the `revocation` of one are what is done in the
+ * name of a guarded object, under its principal. A `supply` is that of an asset, which take `index` makes or destroys some of.
  */
-export type PredicateTarget = { kind: 'input' | 'output' | 'resourceDelta' | 'withdrawal' | 'grant' | 'revocation'; index: number }
+export type PredicateTarget = { kind: 'input' | 'output' | 'take' | 'supply' | 'grant' | 'revocation'; index: number }
 /** One named use of a capability. The kernel never searches for one. */
 export interface CapabilityUse {
   capRef: CapRef
   use:
-    | { kind: 'spend'; inputIndex: number; resourceId: Bytes32 }
     | { kind: 'act'; target: PredicateTarget; amount: U256 }
-    | { kind: 'withdraw'; withdrawalIndex: number }
+    /** Let an asset say what this take makes of it. */
+    | { kind: 'mint'; takeIndex: number }
 }
-/**
- * Value taken out of an account of a fungible resource. `principalId` is a principal, or the
- * `objectPrincipal` of a guarded object this transition reads or consumes, whose predicate then
- * judges the withdrawal under a target of its own. What is paid in is an output
- * (`ProposedIdentity`).
- */
-export interface Withdrawal { principalId: Bytes32; resourceId: Bytes32; amount: U256 }
-/** Somebody the terms of a row name: one, or whoever lays it. */
-export type Named = { kind: 'one'; principalId: Bytes32 } | { kind: 'layer' }
+/** Somebody the terms of a row name: one, whoever lays it, or the contract that an output of the same transition makes. */
+export type Named = { kind: 'one'; principalId: Bytes32 } | { kind: 'layer' } | { kind: 'output'; index: number }
 /** How a row may leave its owner without them (Spec 17 §2). Days are counted from 1970, and are the same everywhere. */
 export interface RowTerms {
   /** Who may let it go. Null: anybody. */
@@ -157,20 +132,21 @@ export interface RowTerms {
 }
 /** What an owner attaches to a row they lay. `form`: under which terms they take what they are paid, as whoever pays has to write them. Null: free. */
 export interface Laying { terms: RowTerms; form: RowTerms | null }
-/** A row that a transition takes from: what somebody has free of an asset, or one that was laid. */
-export type RowSource = { kind: 'balance'; owner: Bytes32; resourceId: Bytes32 } | { kind: 'row'; rowId: Bytes32 }
-/** So much of `rows[row]` goes to somebody, on the word of `by`, who signs. Only the owner of the row may attach something to it there. */
-export interface RowTake { row: number; amount: U256; by: Bytes32; to: Bytes32; laid: Laying | null }
+/** What there is of an asset that is counted, or of one unit of a collection. What lies in rows of a unit is one of `unitAsset`. */
+export interface SupplyOf { resourceId: Bytes32; unit: Bytes32 | null }
+/** A row that a transition takes from: what somebody has free of an asset, one that was laid, or what there isn't yet of an asset. A take from that makes it. */
+export type RowSource = { kind: 'balance'; owner: Bytes32; resourceId: Bytes32 } | { kind: 'row'; rowId: Bytes32 } | { kind: 'supply' } & SupplyOf
+/** Where a take goes: to somebody, to the contract that an output of the same transition makes, or back to the supply, which destroys it. */
+export type Goes = { kind: 'one'; principalId: Bytes32 } | { kind: 'output'; index: number } | { kind: 'supply' } & SupplyOf
+/**
+ * So much of `rows[row]` goes there on the word of `by`: somebody who signs, a guarded object that is read or consumed, whose predicate then judges the
+ * take, or an asset, for what is made of it (`assetPrincipal`). Only the owner of the row may attach something to it there.
+ */
+export interface RowTake { row: number; amount: U256; by: Bytes32; to: Goes; laid: Laying | null }
 /** What somebody has to get from others in all, beside what their rows say. */
 export interface RowWant { to: Bytes32; of: Bytes32; amount: U256; form: RowTerms | null }
 /** A row that was laid, as it lies there: every name and day filled in. */
 export interface LaidRow { owner: Bytes32; resourceId: Bytes32; amount: U256; laid: Laying }
-export interface ResourceDelta {
-  entry: ResourceEntry
-  direction: 'mint' | 'burn'
-  /** Null only for a mint of a resource this same intent defines. */
-  authorizingCapRef: CapRef | null
-}
 export interface TargetedRedeemer { target: PredicateTarget; redeemer: Uint8Array; fuelLimit: U64 }
 
 /**
@@ -194,8 +170,6 @@ export interface IntentBody {
   consumedInputs: HeldRef[]
   /** The programs whose word is needed for what is there already: which these are does not follow from the rest. Sorted. */
   guards: Bytes32[]
-  /** Sorted by principal, then resource; one for each account. */
-  withdrawals: Withdrawal[]
   readOnlyRefs: ReadOnlyRef[]
   capabilityUses: CapabilityUse[]
   /** Capabilities revoked from this transition on, with everything delegated under them. Sorted by id. */
@@ -204,7 +178,6 @@ export interface IntentBody {
   programs: Uint8Array[]
   definitions: ResourceDescriptor[]
   proposedOutputs: ProposedObject[]
-  resourceDeltas: ResourceDelta[]
   redeemersByTarget: TargetedRedeemer[]
   declaredBounds: {
     maxFuel: U64
@@ -277,15 +250,9 @@ function wireCas(ref: CasRef | null) {
   if (ref.length !== 2 || ref[0] !== 'cas') throw new TypeError('CasRef')
   return ['cas', fixedBytes(ref[1])]
 }
-function wireEntry(r: ResourceEntry) {
-  return isUnits(r) ? { resourceId: fixedBytes(r.resourceId), units: wireIds(r.units) }
-    : { resourceId: fixedBytes(r.resourceId), amount: wireAmount(r.amount) }
-}
 function wireSpec(s: CapabilitySpec) {
   switch (s.kind) {
-    case 'MintCap': case 'BurnCap': return { kind: s.kind, resourceIds: wireIds(s.resourceIds) }
-    case 'SpendCap': return { kind: s.kind, grantor: fixedBytes(s.grantor), resourceIds: wireIds(s.resourceIds),
-      allowedRecipients: s.allowedRecipients && wireIds(s.allowedRecipients) }
+    case 'MintCap': return { kind: s.kind, resourceIds: wireIds(s.resourceIds) }
     case 'ActCap': return { kind: s.kind, grantor: fixedBytes(s.grantor), scope: s.scope,
       targetObjectId: wireId(s.targetObjectId), boundDigest: wireId(s.boundDigest) }
   }
@@ -313,7 +280,7 @@ function wireOwnership(g: OwnershipGuard) {
   }
 }
 const wireContent = (o: VersionedObject | ProposedObject) => ({
-  ownership: wireOwnership(o.ownership), resources: o.resources.map(wireEntry), datum: o.datum, capability: wireCapability(o.capability),
+  ownership: wireOwnership(o.ownership), datum: o.datum, capability: wireCapability(o.capability),
 })
 function wireTarget(t: PredicateTarget) { return { kind: t.kind, index: checkIndex(t.index) } }
 function wireDescriptor(d: Omit<ResourceDescriptor, 'resourceId'>) {
@@ -322,9 +289,12 @@ function wireDescriptor(d: Omit<ResourceDescriptor, 'resourceId'>) {
     policyPredicateRef: wireCas(d.policyPredicateRef), metadataDigest: fixedBytes(d.metadataDigest) }
 }
 
-const wireNamed = (n: Named | null) => n && (n.kind === 'one' ? { kind: n.kind, principalId: fixedBytes(n.principalId) } : { kind: n.kind })
+const wireNamed = (n: Named | null) => n && (n.kind === 'one' ? { kind: n.kind, principalId: fixedBytes(n.principalId) } : n.kind === 'output' ? { kind: n.kind, index: checkIndex(n.index) } : { kind: n.kind })
 const wireTerms = (t: RowTerms | null) => t && { by: wireNamed(t.by), of: fixedBytes(t.of), least: wireAmount(t.least), per: wireLimit(t.per), only: wireNamed(t.only),
   from: checkedUint(t.from), until: { kind: t.until.kind, number: checkedUint(t.until.number) }, bound: t.bound }
+const wireSupply = (s: SupplyOf) => ({ kind: 'supply', resourceId: fixedBytes(s.resourceId), unit: wireId(s.unit) })
+const wireSource = (r: RowSource) => r.kind === 'supply' ? wireSupply(r) : r.kind === 'row' ? { kind: r.kind, rowId: fixedBytes(r.rowId) } : { kind: r.kind, owner: fixedBytes(r.owner), resourceId: fixedBytes(r.resourceId) }
+const wireGoes = (g: Goes) => g.kind === 'supply' ? wireSupply(g) : g.kind === 'output' ? { kind: g.kind, index: checkIndex(g.index) } : { kind: g.kind, principalId: fixedBytes(g.principalId) }
 const wireLaying = (l: Laying | null) => l && { terms: wireTerms(l.terms), form: wireTerms(l.form) }
 export const encodeLaidRow = (r: LaidRow): CborVal => toCbor({ owner: fixedBytes(r.owner), resourceId: fixedBytes(r.resourceId), amount: wireAmount(r.amount), laid: wireLaying(r.laid) })
 
@@ -347,24 +317,18 @@ export function encodeIntentBody(b: IntentBody): CborVal {
   const lim = b.declaredBounds
   return toCbor({
     once: { at: fixedBytes(b.once.at), id: fixedBytes(b.once.id) }, logId: fixedBytes(b.logId), domainId: b.domainId, authorityCutMs: checkedUint(b.authorityCutMs),
-    rows: b.rows.map(r => r.kind === 'balance' ? { kind: r.kind, owner: fixedBytes(r.owner), resourceId: fixedBytes(r.resourceId) } : { kind: r.kind, rowId: fixedBytes(r.rowId) }),
-    takes: b.takes.map(t => ({ row: checkIndex(t.row), amount: wireAmount(t.amount), by: fixedBytes(t.by), to: fixedBytes(t.to), laid: wireLaying(t.laid) })),
+    rows: b.rows.map(wireSource),
+    takes: b.takes.map(t => ({ row: checkIndex(t.row), amount: wireAmount(t.amount), by: fixedBytes(t.by), to: wireGoes(t.to), laid: wireLaying(t.laid) })),
     wants: b.wants.map(w => ({ to: fixedBytes(w.to), of: fixedBytes(w.of), amount: wireAmount(w.amount), form: wireTerms(w.form) })),
     requiredSigners: wireIds(b.requiredSigners), consumedInputs: b.consumedInputs.map(wireHeld), guards: wireIds(b.guards),
-    withdrawals: b.withdrawals.map(w => ({ principalId: fixedBytes(w.principalId), resourceId: fixedBytes(w.resourceId), amount: wireAmount(w.amount) })),
     readOnlyRefs: b.readOnlyRefs.map(r => r.kind === 'object' ? { kind: r.kind, objectRef: wireHeld(r.objectRef) }
       : r.kind === 'statement' ? { kind: r.kind, digest: fixedBytes(r.digest) }
       : { kind: r.kind, importId: fixedBytes(r.importId), target: wireTarget(r.target) }),
-    capabilityUses: b.capabilityUses.map(({ capRef, use }) => ({ capRef: wireCap(capRef), use: use.kind === 'spend'
-      ? { kind: use.kind, inputIndex: checkIndex(use.inputIndex), resourceId: fixedBytes(use.resourceId) }
-      : use.kind === 'withdraw' ? { kind: use.kind, withdrawalIndex: checkIndex(use.withdrawalIndex) }
+    capabilityUses: b.capabilityUses.map(({ capRef, use }) => ({ capRef: wireCap(capRef), use: use.kind === 'mint' ? { kind: use.kind, takeIndex: checkIndex(use.takeIndex) }
       : { kind: use.kind, target: wireTarget(use.target), amount: wireAmount(use.amount) } })),
     revocations: b.revocations.map(r => ({ id: fixedBytes(r.id), giver: fixedBytes(r.giver) })), programs: b.programs, definitions: b.definitions.map(wireDescriptor),
     proposedOutputs: b.proposedOutputs.map(o => ({ ...wireContent(o),
-      identity: o.identity.kind === 'successor' ? { kind: 'successor', inputIndex: checkIndex(o.identity.inputIndex) } : { kind: o.identity.kind },
-      allocatedTo: o.allocatedTo === null ? null : checkIndex(o.allocatedTo) })),
-    resourceDeltas: b.resourceDeltas.map(d => ({ entry: wireEntry(d.entry), direction: d.direction,
-      authorizingCapRef: d.authorizingCapRef && wireCap(d.authorizingCapRef) })),
+      identity: o.identity.kind === 'successor' ? { kind: 'successor', inputIndex: checkIndex(o.identity.inputIndex) } : { kind: o.identity.kind } })),
     redeemersByTarget: b.redeemersByTarget.map(r => ({ target: wireTarget(r.target), redeemer: r.redeemer, fuelLimit: checkedUint(r.fuelLimit) })),
     declaredBounds: { maxFuel: checkedUint(lim.maxFuel), maxOutputs: checkIndex(lim.maxOutputs, 65535),
       maxDatumBytes: checkIndex(lim.maxDatumBytes), validFromMs: wireTime(lim.validFromMs), validUntilMs: wireTime(lim.validUntilMs) },
@@ -380,11 +344,18 @@ export const encodeSignedStatement = (s: SignedStatement): CborVal =>
 export const OBJECT_PRINCIPAL = 'chronolog-ledger/object-principal/v1'
 /**
  * The id under which a predicate-guarded object has accounts. Anyone can pay into them; only a
- * withdrawal its predicate accepts takes out of them, and the object need not be consumed. A successor
+ * take its predicate accepts takes out of them, and the object need not be consumed. A successor
  * keeps the object's id and with it the accounts. The preimage is one CBOR map, not a prefixed one,
  * so a predicate can compute it (`principalOf` in the kit); it can never be a key's `principalId`.
  */
 export const objectPrincipal = (objectId: Bytes32): Bytes32 => sha256(encodeLedgerCbor(record({ [OBJECT_PRINCIPAL]: bytes(fixedBytes(objectId)) })))
+
+/** Who an asset is where it gives and takes back what there is of it. It can never be a key's `principalId` either. */
+export const assetPrincipal = (resourceId: Bytes32): Bytes32 => sha256(encodeLedgerCbor(record({ 'chronolog-ledger/asset-principal/v1': bytes(fixedBytes(resourceId)) })))
+/** What a unit of a collection is called in rows: an asset of which there is one. */
+export const unitAsset = (collection: Bytes32, unit: Bytes32): Bytes32 => prefixedHash('chronolog-ledger/unit/v1', fixedBytes(collection), fixedBytes(unit))
+/** What of a supply lies in rows. */
+export const suppliedAsset = (s: SupplyOf): Bytes32 => s.unit ? unitAsset(s.resourceId, s.unit) : s.resourceId
 
 /** With whom an object lies that is owned like this. */
 export const holderOf = (g: OwnershipGuard, objectId: Bytes32): Bytes32 | null =>
@@ -428,9 +399,6 @@ export const statementDigest = (core: StatementCore) =>
   prefixedHash('chronolog-ledger/statement/v1', encodeLedgerCbor(encodeStatementCore(core)))
 const readHeld = fields<HeldRef>({ holder: nullable(digest), objectId: digest, version: u64 })
 const readCap = fields<CapRef>({ giver: digest, objectId: digest, version: u64 })
-const readEntry: Reader<ResourceEntry> = v => v.tag === 'map' && v.entries.some(([k]) => k.tag === 'text' && k.value === 'units')
-  ? fields<{ resourceId: Bytes32; units: Bytes32[] }>({ resourceId: digest, units: list(digest) })(v)
-  : fields<{ resourceId: Bytes32; amount: U256 }>({ resourceId: digest, amount })(v)
 const readOwnership = byKind<OwnershipGuard>({
   immutable: fields({ kind: oneOf('immutable') }),
   ownedByPrincipal: fields({ kind: oneOf('ownedByPrincipal'), principalId: digest }),
@@ -439,8 +407,6 @@ const readOwnership = byKind<OwnershipGuard>({
 })
 const readSpec = byKind<CapabilitySpec>({
   MintCap: fields({ kind: oneOf('MintCap'), resourceIds: list(digest) }),
-  BurnCap: fields({ kind: oneOf('BurnCap'), resourceIds: list(digest) }),
-  SpendCap: fields({ kind: oneOf('SpendCap'), grantor: digest, resourceIds: list(digest), allowedRecipients: nullable(list(digest)) }),
   ActCap: fields({ kind: oneOf('ActCap'), grantor: digest, scope: str, targetObjectId: nullable(digest), boundDigest: nullable(digest) }),
 })
 const readLimits = fields<CapabilityLimits>({ total: nullable(amount), perTx: nullable(amount),
@@ -450,8 +416,8 @@ const readCapability = fields<Capability>({
   temporalBound: fields<TemporalBound>({ validFromMs: nullable(u64), expiresAtMs: nullable(u64), expiresAtAuthorityCutMs: nullable(u64) }),
   minAuthorityCutMs: u64, delegationDepth: indexUpTo(MAX_DELEGATION_DEPTH), lineage: list(digest),
 })
-const content = { ownership: readOwnership, resources: list(readEntry), datum: canonical, capability: nullable(readCapability) }
-const readTarget = fields<PredicateTarget>({ kind: oneOf('input', 'output', 'resourceDelta', 'withdrawal', 'grant', 'revocation'), index: u32 })
+const content = { ownership: readOwnership, datum: canonical, capability: nullable(readCapability) }
+const readTarget = fields<PredicateTarget>({ kind: oneOf('input', 'output', 'take', 'supply', 'grant', 'revocation'), index: u32 })
 const readDescribed = fields<Described>({
   kind: oneOf('fungible', 'non-fungible'), originLogId: digest, originDomainId: domainId,
   issuerPrincipalId: digest, salt: digest, displayDecimals: u32, supplyPolicy: oneOf('fixed', 'capability-controlled', 'capped', 'predicate-controlled'),
@@ -463,34 +429,33 @@ const above = <T extends bigint>(read: Reader<T>, most?: T): Reader<T> => v => {
   if (n < 1n || most !== undefined && n > most) throw new TypeError('row terms')
   return n
 }
-const readNamed = nullable(byKind<Named>({ one: fields({ kind: oneOf('one'), principalId: digest }), layer: fields({ kind: oneOf('layer') }) }))
+const readNamed = nullable(byKind<Named>({ one: fields({ kind: oneOf('one'), principalId: digest }), layer: fields({ kind: oneOf('layer') }), output: fields({ kind: oneOf('output'), index: u32 }) }))
+const readSupply = fields<{ kind: 'supply' } & SupplyOf>({ kind: oneOf('supply'), resourceId: digest, unit: nullable(digest) })
 const readTerms = fields<RowTerms>({
   by: readNamed, of: digest, least: amount, per: nullable(above(amount)), only: readNamed, from: u64, bound: flag,
   until: byKind<RowTerms['until']>({ day: fields({ kind: oneOf('day'), number: u64 }), days: fields({ kind: oneOf('days'), number: above(u64, 36_525n) }) }),
 })
 const readLaying = fields<Laying>({ terms: readTerms, form: nullable(readTerms) })
 const readBody = fields<IntentBody>({
-  rows: list(byKind<RowSource>({ balance: fields({ kind: oneOf('balance'), owner: digest, resourceId: digest }), row: fields({ kind: oneOf('row'), rowId: digest }) })),
-  takes: list(fields<RowTake>({ row: u32, amount, by: digest, to: digest, laid: nullable(readLaying) })),
+  rows: list(byKind<RowSource>({ balance: fields({ kind: oneOf('balance'), owner: digest, resourceId: digest }), row: fields({ kind: oneOf('row'), rowId: digest }), supply: readSupply })),
+  takes: list(fields<RowTake>({ row: u32, amount, by: digest, laid: nullable(readLaying),
+    to: byKind<Goes>({ one: fields({ kind: oneOf('one'), principalId: digest }), output: fields({ kind: oneOf('output'), index: u32 }), supply: readSupply }) })),
   wants: list(fields<RowWant>({ to: digest, of: digest, amount, form: nullable(readTerms) })),
   once: fields<Once>({ at: digest, id: digest }), logId: digest, domainId, authorityCutMs: u64,
   requiredSigners: list(digest), consumedInputs: list(readHeld), guards: list(digest),
-  withdrawals: list(fields<Withdrawal>({ principalId: digest, resourceId: digest, amount })),
   readOnlyRefs: list(byKind<ReadOnlyRef>({
     object: fields({ kind: oneOf('object'), objectRef: readHeld }),
     import: fields({ kind: oneOf('import'), importId: digest, target: readTarget }),
     statement: fields({ kind: oneOf('statement'), digest }),
   })),
   capabilityUses: list(fields<CapabilityUse>({ capRef: readCap, use: byKind<CapabilityUse['use']>({
-    spend: fields({ kind: oneOf('spend'), inputIndex: u32, resourceId: digest }),
     act: fields({ kind: oneOf('act'), target: readTarget, amount }),
-    withdraw: fields({ kind: oneOf('withdraw'), withdrawalIndex: u32 }),
+    mint: fields({ kind: oneOf('mint'), takeIndex: u32 }),
   }) })),
   revocations: list(fields<Revocation>({ id: digest, giver: digest })), programs: list(canonical), definitions: list(readDescriptor),
-  proposedOutputs: list(fields<ProposedObject>({ ...content, allocatedTo: nullable(u32), identity: byKind<ProposedIdentity>({
-    fresh: fields({ kind: oneOf('fresh') }), successor: fields({ kind: oneOf('successor'), inputIndex: u32 }), account: fields({ kind: oneOf('account') }),
+  proposedOutputs: list(fields<ProposedObject>({ ...content, identity: byKind<ProposedIdentity>({
+    fresh: fields({ kind: oneOf('fresh') }), successor: fields({ kind: oneOf('successor'), inputIndex: u32 }),
   }) })),
-  resourceDeltas: list(fields<ResourceDelta>({ entry: readEntry, direction: oneOf('mint', 'burn'), authorizingCapRef: nullable(readCap) })),
   redeemersByTarget: list(fields<TargetedRedeemer>({ target: readTarget, redeemer: canonical, fuelLimit: u64 })),
   declaredBounds: fields<IntentBody['declaredBounds']>({
     maxFuel: u64, maxDatumBytes: u32, maxOutputs: indexUpTo(65535), validFromMs: nullable(u64), validUntilMs: nullable(u64),

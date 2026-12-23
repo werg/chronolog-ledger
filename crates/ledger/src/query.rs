@@ -4,8 +4,8 @@ use crate::cbor::{ensure, head, whole, write_bytes, Cbor, Malformed, Read, Reade
 use crate::choice;
 use crate::ids::Id;
 use crate::kernel::{
-    Programs, MAX_ACCOUNTS, MAX_DATUM_BYTES, MAX_DEFINITIONS, MAX_DELTAS, MAX_GUARDS, MAX_IMPORTS, MAX_INPUTS, MAX_OBJECT_RESOURCES, MAX_OUTPUTS, MAX_PROGRAMS,
-    MAX_REFS, MAX_REVOCATIONS, MAX_SIGNERS, MAX_STATEMENTS, MAX_USES, MAX_WITHDRAWALS,
+    Programs, MAX_DATUM_BYTES, MAX_DEFINITIONS, MAX_GUARDS, MAX_IMPORTS, MAX_INPUTS, MAX_OUTPUTS, MAX_PROGRAMS, MAX_REFS, MAX_REVOCATIONS, MAX_SIGNERS,
+    MAX_STATEMENTS, MAX_USES,
 };
 use crate::messages::Map;
 use crate::program::Config;
@@ -120,16 +120,13 @@ fn answer(state: &State, config: &Config, q: &Question, out: &mut Vec<u8>) -> Ru
     }
 }
 fn limits(config: &Config, out: &mut Vec<u8>) {
-    let bounds: [(&'static str, usize); 25] = [
+    let bounds: [(&'static str, usize); 21] = [
         ("inputs", MAX_INPUTS),
         ("references", MAX_REFS),
         ("outputs", MAX_OUTPUTS),
-        ("withdrawals", MAX_WITHDRAWALS),
         ("rows", crate::rows::MAX_ROWS),
         ("takes", crate::rows::MAX_TAKES),
         ("wants", crate::rows::MAX_WANTS),
-        ("accounts", MAX_ACCOUNTS),
-        ("deltas", MAX_DELTAS),
         ("guards", MAX_GUARDS),
         ("signers", MAX_SIGNERS),
         ("imports", MAX_IMPORTS),
@@ -140,7 +137,6 @@ fn limits(config: &Config, out: &mut Vec<u8>) {
         ("definitions", MAX_DEFINITIONS),
         ("programs", MAX_PROGRAMS),
         ("datumBytes", MAX_DATUM_BYTES),
-        ("objectResources", MAX_OBJECT_RESOURCES),
         ("partBytes", MAX_PART_BYTES),
         // These three hold where a step can be shown to others
         ("stepBytes", size::BOUND),
@@ -252,7 +248,7 @@ fn labels(topic: &Id, table: Table, key: &[u8], row: &[u8]) -> Read<Vec<(&'stati
             if o.ownership.program().is_some() {
                 whole(&o.datum, |r| ids_in(r, &mut named))?;
             }
-            let assets = o.resources.iter().map(|r| r.resource_id).chain(spec.iter().flat_map(|s| s.resources().iter().copied()));
+            let assets = spec.iter().flat_map(|s| s.resources().iter().copied());
             Vec::from([
                 ("owner", o.ownership.principal().copied().into_iter().collect()),
                 ("contract", o.ownership.program().copied().into_iter().collect()),
