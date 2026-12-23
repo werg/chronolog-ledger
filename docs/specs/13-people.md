@@ -20,7 +20,7 @@ It rests on Spec 03 (what is owned, and the kernel), Spec 05 (the tables), Spec 
 
 ## 2. The tables
 
-Five tables join the twelve, and `accounts` becomes a list. The five are empty at the genesis, but for the numbers of what the genesis defines and holds.
+Six tables join the twelve, and `accounts` becomes a list. The six are empty at the genesis, but for the numbers of what the genesis defines and holds.
 
 | Table | What it is | Key | Row, greatest size | Who can change a row | Can its keys be guessed? |
 |---|---|---|---:|---|---|
@@ -28,11 +28,12 @@ Five tables join the twelve, and `accounts` becomes a list. The five are empty a
 | `devices` | **list** | device number, from 0 | record, 64 | the device by paying, the person by changing it | yes, they are counted |
 | `accounts` | **list** | account number, from 0 | record, 64 | anyone can pay in | yes, they are counted |
 | `numbers` | map | owner ‖ resource id | CBOR, 54 | the freezer, for the reason in it | yes, by whoever knows both |
+| `assets` | **list** | asset number, from 0 | record, 64 | nobody, once there | yes, they are counted |
 | `charges0`, `charges1` | map | hash of an entry, or the one byte `00` | CBOR, 78 and 9 | nobody once there, but they are dropped (§8.5) | only by whoever has the entry |
 
 The path in a list has at most 32 levels, because nobody can crowd a place that is given out in order. **No number is ever given out twice.** A list ends at 2^32 − 1.
 
-**Who gets which number.** A number is the length of its list (for assets, the number of definitions). They are given out in the order of the transactions, and within one:
+**Who gets which number.** A number is the length of its list. They are given out in the order of the transactions, and within one:
 
 - **accounts**: first, in `pay`, the one that fees go to, if it has to be opened. Then, at the commit, the others in the order of `proofs.accounts` (§6.3), which is sorted by owner and then by asset. The order of the outputs plays no part;
 - **assets** in the order of `definitions` in the body; **devices** in the order of `add`;
@@ -96,7 +97,11 @@ A device has a **card**, which seldom changes, and a **record**, which changes w
 | 56–63 | zeros. The place is kept for a list with running totals (Chronolog's `PROOFS_BY_DESIGN.md` §3.4) |
 
 - **`numbers`** leads from owner and asset to the account: `{ number: u32, reason: null | Id }`. `reason` belongs to a freeze.
-- **An asset's number** stands beside its definition: a row in `definitions` becomes `{ definition, number }`, 600 bytes at most. It is the number of definitions there were before it. No definition ever goes, so no number comes twice.
+- **An asset gets its number when it is defined**, and keeps it for good, since no definition ever goes. Two rows are written then, and never again:
+  - in `definitions`, `{ definition, number }`, 600 bytes at most. It leads from the id to the number;
+  - in `assets`, the record with this number: the resource id in bytes 0–31, then zeros. It leads from the number to the id. The rules need it for the fee (§6.6, §7.1). When the list is full, a definition is refused (`resource:too_many`).
+
+  `assets` is always as long as `definitions` has rows. Both change only at the commit, in the same order, and a refusal in stage two undoes both.
 - **An account opens by itself** with the first thing paid into it, or when it is frozen before that. It never closes, also not at 0.
 - **An account's number stays with its owner and its asset for good.** The owner is a person or an object and never a device, so new devices change nothing. No act moves a number to somebody else. So nobody who is paid by number can be another than the one who was meant (§6.6).
 - **What circulates of an asset stays below 2^128.** A mint beyond that is refused (`resource:too_many`). So no balance can grow too large for its 16 bytes, and no payment can fail on the side of whoever gets it.
@@ -405,13 +410,13 @@ Under other rules the same bytes have another id and the signature is wrong, so 
 | 4 | The device's record has the card's hash; the number is not used (§6.2); the right `pay`; the signature opens to the root in the card | `person:not_a_device`, `person:key_number`, `person:not_allowed`, `auth:invalid_signature` |
 | 5 | The payer's account exists; it belongs to the person in the card and is in this asset | `account:not_open`, `account:other_number` |
 | 6 | The payee's account exists; it is in this asset, and its owner begins with the 16 bytes named | `account:not_open`, `payment:other_payee` |
-| 7 | With a price: the asset's number is the one in the definition of the asset that fees are paid in; the account at 40–43 exists, belongs to `to` and is in this asset | `payment:other_fee` |
+| 7 | With a price: the record in `assets` with the number at 8–11 has the id of the asset that fees are paid in; the account at 40–43 exists, belongs to `to` and is in this asset | `payment:other_fee` |
 | 8 | The payer's account is not frozen; it has amount and fee together; the device's limit allows both together | `asset:frozen`, `account:insufficient`, `person:over_limit` |
 | 9 | With a `commandId`: `requests` does not have it | `intent:command_id_conflict` |
 
 - Amount and fee are added exactly, without cutting anything off, since a fee can be larger than 16 bytes. A sum of 2^128 or more is more than any account has, so it is `account:insufficient`.
 - The account that fees go to may be the payer's or the payee's own. Then amount and fee are booked one after the other on the same record. The payer needs both together all the same.
-- **Why row 7 reads the definition:** a record has only the asset's number, and the config names the asset by its id. Without the definition somebody could open an account for `to` in a worthless asset of their own, and pay their fees in that. The row is the same for all payments of a ledger, so a proof over many shows it once and openly.
+- **Why row 7 reads `assets`:** the record of an account has only the asset's number, and the config names the asset by its id. Without that look somebody could open an account for `to` in a worthless asset of their own, and pay their fees in that. It is the same record for all payments of a ledger, so a proof over many shows it once and openly.
 - In an asset other than the one of the fees, one pays with the general form.
 
 Then the balances, the device's record and the fee change, and with a `commandId` a row is written in `requests`. **Nothing goes into `receipts` or the charge tables.** The key number is used up, and that is what stops a repeat.
@@ -449,7 +454,7 @@ In this order, and within a row in the order of the codes. Each of these refusal
 | 5 | The numbers in `accounts` fit. On a checkable ledger: the whole size of Spec 07 §7.2, and no import or finding that it does not take | `account:other_number`, `bounds:not_checkable`, `import:not_checkable`, `finding:not_checkable` |
 | 6 | With a price: this entry was not charged before | `fee:already_charged` |
 | 7 | The payer's device and signature (§6.2), and the right to pay if the fee is above 0 | `person:not_a_device`, `person:key_number`, `person:not_allowed`, `auth:invalid_signature` |
-| 8 | The payer's account, in the asset whose definition says so, has the fee and is not frozen in this asset (§12), and their device's limit allows it | `fee:not_paid`, `asset:frozen`, `person:over_limit` |
+| 8 | The payer's account is in the asset that fees are paid in: `assets` has its id under the number in the account's record. It has the fee, is not frozen (§12), and their device's limit allows it | `fee:not_paid`, `asset:frozen`, `person:over_limit` |
 
 With a price, `pay` then takes the fee from the payer's account, puts it into the account that the config names, counts it toward the device's limit, marks a daily key number, and writes the charge (§8.5).
 
@@ -554,16 +559,16 @@ No other table can be emptied.
 
 | | Bytes |
 |---|---:|
-| `C`, the way to the tables: 17 instead of 12 | 2,801 (was 2,020) |
+| `C`, the way to the tables: 18 instead of 12 | 2,956 (was 2,020) |
 | A person's row, `9,030 + 1,367` | 10,397 |
 | A device: `1,227` for a path in a list of 32 levels, `122` for the key of its place, `64` for the record. All three are on the safe side | 1,413 |
-| An account by its number | 1,413 |
+| An account by its number, or an asset by its number | 1,413 |
 | An account with `null`, or not in `accounts` at all: its row in `numbers`, `9,030 + 54`, and its record | 10,497 |
 | The definition of an asset, `9,030 + 600` | 9,630 |
-| With a price, in the general form: two accounts, the definition of the fee's asset, the charge, and the time under `00` | 30,603 |
-| With a price, for a plain payment: one account and the same definition | 11,043 |
+| With a price, in the general form: two accounts, the record of the fee's asset in `assets`, the charge, and the time under `00` | 22,386 |
+| With a price, for a plain payment: one account and the same record in `assets` | 2,826 |
 
-`C` is computed from the names, as in Spec 05: 1,346 for the witness, 879 for the keys, 576 for a second secret each. A test computes it.
+`C` is computed from the names, as in Spec 05: 1,421 for the witness, 927 for the keys, 608 for a second secret each. A test computes it.
 
 **Which rows count follows from the form alone**, so it is known before anything is read:
 
@@ -571,26 +576,27 @@ No other table can be emptied.
 - for an act: the person's row, and the rows and devices of those who sign; a device for each number in `remove` and each card in `add`; for `renew` that device;
 - for each entry in `freezes`: the asset's definition, and the account with its row in `numbers`, whether its number is given or not;
 - `requests` for `commandId` and each of `earlierIds`;
-- for a plain payment: the device, the two accounts, `requests` if it has a `commandId`, and with a price the account the fee goes to and the definition of the asset;
+- for a plain payment: the device, the two accounts, `requests` if it has a `commandId`, and with a price the account the fee goes to and the asset's record;
 - each account in `proofs.accounts`, with or without its number;
-- with a price, in the general form: the five rows above. An account or a definition that the transaction names anyway counts once.
+- for each asset that is defined: its record in `assets`, beside its definition;
+- with a price, in the general form: the five rows above. An account that the transaction names anyway counts once.
 
 **One kind of row does not follow from the form:** for each consumed object, the account of its holder (§12.3) in each asset in it that can be frozen. The object alone tells which those are, since the id of an asset has the bit (§12.1), and no definition is needed for it. So it is a row of the second kind in Spec 07 §7.2, and is added with the object's others, input by input and resource by resource. The object is fixed by its version, so still nobody but the author decides whether a request fits. One object with 16 such assets adds 167,952 bytes, but only 22,608 if `accounts` has the numbers. So a client always puts them in.
 
 | Step | Size, about |
 |---|---:|
-| **A plain payment, with a `commandId`** | **19,700** |
-| The same without one | 10,600 |
-| Either with a price | 11,000 more |
-| A payment in the general form, daily key | 39,600 |
-| The same with the main key | 41,600 |
-| The same by a person with no row | 50,400 |
-| Any of the general ones with a price | 30,600 more, or 19,600 where the asset is the same |
+| **A plain payment, with a `commandId`** | **19,900** |
+| The same without one | 10,700 |
+| Either with a price | 2,800 more |
+| A payment in the general form, daily key | 39,800 |
+| The same with the main key | 41,800 |
+| The same by a person with no row | 50,600 |
+| Any of the general ones with a price | 22,400 more, or 21,000 where the asset is the same |
 | Any of them, for each account without a number | 9,100 more |
-| 32 payments to new people in one transaction, with a price | 406,000 |
-| The largest act: 16 cards added, 16 devices removed, new helpers, 17 signers with a first key each, four earlier ids, a price | 422,000 |
-| Eight freezes by a treasury, agreed by 16 statements, with a price | 400,000 at most |
-| Home's committee handed over by 58 (Spec 07: 400,142), with the new form and a price | 437,000 |
+| 32 payments to new people in one transaction, with a price | 408,000 |
+| The largest act: 16 cards added, 16 devices removed, new helpers, 17 signers with a first key each, four earlier ids, a price | 414,000 |
+| Eight freezes by a treasury, agreed by 16 statements, with a price | 393,000 at most |
+| Home's committee handed over by 58 (Spec 07: 400,142), with the new form and a price | 429,000 |
 | **The bound** | **524,288** |
 
 These are calculated, not measured, apart from the 400,142.
@@ -858,7 +864,7 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 - A random run against a simple model of §4, with this checked after every step: every row has a way to change, no number comes back, no row is lost, and no change device came or went without the wait or the helpers.
 - The charge tables over many windows, with a changed `windowMs` and prices that come and go: nothing is charged twice, and old rows are gone. In a private state too, with a new state key while a table is empty.
 - With a price, any transition cut into `pay` and the rest gives the same root as the whole. With `null`, a refusal leaves the root.
-- A plain payment and the same one in the general form leave the same balances, but for the fee, and the same device's record. Two implementations give out the same numbers, also after refusals and when one transaction opens several accounts. Numbers and pairs of owner and asset match one to one after every random run, and no number changes hands.
+- A plain payment and the same one in the general form leave the same balances, but for the fee, and the same device's record. Two implementations give out the same numbers, also after refusals and when one transaction opens several accounts. Numbers and pairs of owner and asset match one to one after every random run, and so do `assets` and `definitions`; no number changes hands.
 - The greatest row of each new table and one a byte larger; `C`; the largest act; the size of each step in §9.1. No row is read that was not counted.
 - The vaults of Spec 07 against a ledger with a price: a charged refusal left out of a post, a `Refused` for one that should have been charged, a request that runs out too early. The signers are silent for `closeMs` and then post a state from after a request ran out.
 - A device pays the fee for its own removal, and for its own renewal, with a price and without: its old record does not come back.
@@ -876,8 +882,8 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 9. Every row always has a way to change.
 10. `renew` never gives more for the day than was left.
 11. What the finding `Refused` finds, `pay` refuses. For an entry that touches only the payer's own accounts and own objects, nothing that others do makes `pay` refuse it, but for time, a change of rules, a freeze, and whoever has a permission or a device of the payer's.
-12. The size rule of Spec 07 §7.2 with the five new tables and the lists.
-13. Account numbers and pairs of owner and asset match one to one, and a number never changes its owner. Balances never overflow.
+12. The size rule of Spec 07 §7.2 with the six new tables and the lists.
+13. Asset numbers and defined assets match one to one, in `definitions` and in `assets` alike, and stay so. `assets` is as long as `definitions` has rows. Account numbers and pairs of owner and asset match one to one, and a number never changes its owner. Balances never overflow.
 14. A plain payment and the general form of the same payment, with the daily key and to an account that exists, leave the same balances, the same device record and the same row in `requests`. They differ only in what the general form writes beside that: a receipt, and with a price a charge with its time. (The fee differs with the count.) A plain payment happens at most once. No bytes can be read in both forms.
 
 Assumed, and named in the statements: no collisions in BLAKE3 for the tree, the cards and the ids of plain payments, none in SHA-256, and none between a plain id and a general one.
@@ -894,8 +900,8 @@ Assumed, and named in the statements: no collisions in BLAKE3 for the tree, the 
 **Spec 04:** `ctxHasCap`, `ctxAuthorityCutMs` and their fields in the context go. `ctxFreezes` and the target `Freeze` come, and what the text on points adds. The term `canBeFrozen : Bytes32 → Bool` comes: whether the lowest bit of the last byte is 1, for one step. It belongs in the language's table of terms, its prices, its golden vectors, both evaluators and Lean, and needs nothing in the context. `ctxSigners` has the persons who signed.
 
 **Spec 05**
-- §1: seventeen tables. `accounts` and `devices` are lists of records, and "a table is a map" holds for the others. An account has a record also at 0, so "no row when the balance is 0" goes. The rows of §2 here in both lists. `requests` can have several rows for one transaction. The greatest row of `definitions` is 600 (was 534). A resource in a genesis has a `freezer`, whose names are filled in before the resources get their ids.
-- §2: `C` is 2,801.
+- §1: eighteen tables. `accounts`, `devices` and `assets` are lists of records, and "a table is a map" holds for the others. An account has a record also at 0, so "no row when the balance is 0" goes. The rows of §2 here in both lists. `requests` can have several rows for one transaction. The greatest row of `definitions` is 600 (was 534). A resource in a genesis has a `freezer`, whose names are filled in before the resources get their ids.
+- §2: `C` is 2,956.
 - §3: how a list lies in nodes, and how a table is emptied. The tree does both already.
 - §5: `price` in the config; the payload of §6.3, and the plain payment of §6.6 as a second form of `transaction`; the new questions and labels of §13. "An intent names the hash of module and config" gets the formula.
 
@@ -918,7 +924,7 @@ Assumed, and named in the statements: no collisions in BLAKE3 for the tree, the 
 - The runtime: the refusal `PRICE_NEEDS_ORDER` and the warning `LEDGER_WITHOUT_ORDER`.
 
 **Spec 12**
-- §5: seventeen tables instead of twelve. `people`, `devices`, `accounts`, `numbers`, the numbers of assets and the lengths of the lists belong to what must never be lost, with the two charge tables, and `freezer` and `frozen`.
+- §5: eighteen tables instead of twelve. `people`, `devices`, `accounts`, `numbers`, `assets` and the lengths of the lists belong to what must never be lost, with the two charge tables, and `freezer` and `frozen`.
 - §6: `rules` as named here. `earlierIds`.
 - §4: the sentence on a device that may only pay is §4.2 here.
 
@@ -956,7 +962,7 @@ Assumed, and named in the statements: no collisions in BLAKE3 for the tree, the 
 26. **Its fee has to be in its own asset, and it names the account the fee goes to.** Without that number each payment would need the map. A second account of the payer's would make every proof longer for a case that the general form covers.
 27. **The rights stand in the device's record**, and the card is 128 fixed bytes. So the rules see the rights without the card, and a proof opens the card in two steps.
 28. **Opening has a price of its own, paid for each `null`.** So the fee follows from the bytes alone. Whether an account had to be opened is known only from the state. The price replaces the deposit that Chronolog's `STATE_TREE.md` asks for: a deposit is given back when an account closes, and none does.
-29. **With a price the definition of the fee's asset is read each time**, 9,630 bytes more in a step. The config could name the asset by its number instead. But a number that is not given out yet could go to somebody's worthless asset, and then fees would be paid in that.
+29. **A list `assets`, from number to id, and the fee's asset is looked up there.** Reading the definition instead costs 8,217 bytes more in each step with a price. A single record with the numbers of the config's asset and account would be a table too and as large a read. It would also have to be written anew whenever the config names another asset, for which there is no step when only the config changes. A record in `assets` is right for ever, whatever a config names. The config could name the asset by its number, but a number that is not given out yet could go to somebody's worthless asset.
 
 ## 18. Open
 
