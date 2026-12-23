@@ -150,7 +150,7 @@ The list of topics needs no bytes here: it follows from the payment (section 3).
 
 **Every entry names the one before it from the same device,** by its hash. In the general form too.
 
-- *Nothing can be slipped in.* A device that later signs an entry with an earlier date has to put it at the end, or name the same one before twice. Everybody can see that, and validators let in only one of the two ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §7).
+- *Nothing can be slipped in.* A device that later signs an entry with an earlier date has to put it at the end, or name the same one before twice. Everybody can see that, and validators let in only one of the two ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3).
 - *Gaps show.* Whoever gets an entry knows whether one before it is missing, and asks for it.
 - **The log checks the chain, not the accounting.** The accounting cannot know an entry that never got in. The function that names the topics (section 3) also tells the log the device, this entry and the one before. The chain is in the payment, since whoever writes it into the log may only be carrying it.
 - **A device whose clock was wrong** and dated an entry far ahead names the one before that in its next entry, with a higher number. The one dated ahead is then dead. Nobody holds it in the meantime.
@@ -168,7 +168,7 @@ The list of topics needs no bytes here: it follows from the payment (section 3).
 - **The daily key and the end of the chain never go into a backup.** A restored device has only its main key and has to renew: a new card, a new daily key and a new chain, which begins with the renewal.
 - A copy of a whole disk brings the daily key along. So on every start a device asks, before it first signs, whether the log has entries of its card that it does not know. If so, it renews. A host can hide such entries, and those nobody has shown yet are missed. That is why there is no penalty.
 
-A chain alone does not stop somebody from spending twice. They can sign two entries after the same one and show each to somebody else. That takes the validators, who let in only one ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §7). Nor does it order what a person's two devices do at the same moment, since both chains are honest. That is what the topic's history is for.
+A chain alone does not stop somebody from spending twice. They can sign two entries after the same one and show each to somebody else. That takes the validators, who let in only one ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3). Nor does it order what a person's two devices do at the same moment, since both chains are honest. That is what the topic's history is for.
 
 ## 5. Running side by side, and again
 
@@ -197,7 +197,7 @@ A refusal for lack of money is final only when everything up to it is closed, be
 
 ## 7. Shards
 
-In a large group a drawn part of the validators decides about an entry ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §6). **An entry goes to the shard of each topic it writes**, by the hash of the topic's name. So two payments of the same money always meet in the same shard, and the earlier one wins. What freezes somebody or removes a device writes the same topic, and so goes there as well.
+The members present are drawn into groups, and each decides about the topics that fall to it in a period ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §6). Such a group is the shard of its topics. With few members it is one group, everybody. **An entry goes to the shard of each topic it writes.** So two payments of the same money always meet in the same shard, and only one gets the place. What freezes somebody or removes a device writes the same topic, and so goes there as well.
 
 - An entry that writes several topics counts only if each of their shards lets it in.
 - **A shard only decides what is in.** Every device still works out the whole ledger, so no shard can make money, however many of its members lie.

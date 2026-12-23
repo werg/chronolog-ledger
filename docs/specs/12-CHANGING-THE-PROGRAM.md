@@ -56,7 +56,7 @@ Against the second row no rule in the log helps. A device can at least notice it
 
 **There is no quicker way for faults in the rules.** If one is found, its repair waits too, and the announcement shows the fault to everybody. A way round the waiting time would be the way everybody has to fear. A ledger that would rather have repairs quickly sets a short time and says so.
 
-**Leaving** means paying out or passing on what one holds, under the old rules. The same two thirds can prevent it by leaving a member's transactions out, and the waiting time alone does not help against that. [10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §4 does, and it is not built. Until then the waiting time warns people. It does not protect them from two thirds who act together against them, and an interface must not say that it does.
+**Leaving** means paying out or passing on what one holds, under the old rules. The same two thirds can prevent it by leaving a member's transactions out, and the waiting time alone does not help against that. [10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3 does as long as no more than *L* lie, and it is not built. Until then the waiting time warns people. It does not protect them from two thirds who act together against them, and an interface must not say that it does.
 
 ## 5. Taking over the state
 
