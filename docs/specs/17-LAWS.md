@@ -13,11 +13,11 @@ The laws speak about the program and not only about what it just did. That says 
 | A law about | Example |
 |---|---|
 | every run | no share is ever paid twice, whatever is entered |
-| two runs compared | two equal bids are treated alike, whoever made them; a sealed bid shows in nothing before Friday |
+| two runs compared | it does not matter who made a bid: if two people exchange their bids, they exchange what they get; a sealed bid shows in nothing before Friday |
 | what it costs | never more than 50,000 units, and it always ends |
 | the code itself | it reads no other bids, and calls nothing but these four operations |
 
-The second and the fourth cannot be seen in any single run.
+The second and the fourth cannot be seen in any single run. For the second that is proved: a rule that gives the first seat a better price does in every single run exactly what one of two honest rules would do.
 
 *What the two languages can say today* (from the trial, for Rattle read and not run): every run, two runs compared, and that a program ends, both. **How much it costs, neither.** Until one can, the program's own meter bounds that. "It reads no other bids" is best had by not showing them to it. "It calls only these" has to be added to Rattle.
 
@@ -38,7 +38,7 @@ A program names the resources it uses. What they guarantee it may assume, and wh
 - *checked:* the operation looks for itself each time. Any program may call it, proved or not.
 - *proved:* the operation relies on it. Only admitted programs may call it (section 3).
 
-If an author cannot prove something, they put a check in the program. Then it can be proved. So there is no second way for hard cases.
+If an author cannot prove something, they often put a check in the program, and then it can be proved. **That works for laws that say "never".** Where a law says "always answers" or "alike for all", the check's "no" can itself break it. There the law names an answer to fall back on, or the program is not shown what it must not use.
 
 **What the resource proves about itself,** by the same way:
 
@@ -46,7 +46,7 @@ If an author cannot prove something, they put a check in the program. Then it ca
 2. **More money never makes anybody worse off.** *If more is taken in, the state is still sound, and nobody can take out less than before.*
 3. **There is a way out, and it survives the others.** *If somebody can take something out, then after any admitted program has run, and after any payment in, they still can, get no less, and get it no later than the law names.* It is given as an act that can be tried, with what it yields. Where value may fall, as in a market, the sentence says so. The way out is an operation of the resource and needs no program of anybody else.
 
-**Money that arrives is not counted until it is taken in.** Anybody can pay into a resource at any time, also late, and no such payment has a place in the resource's own history ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3). So the resource's code does not see it. It sees what it has *counted*, and an act "take in 50" moves that much over, or is refused if less has arrived. Anybody may enter that act.
+**Money that arrives is not counted until it is taken in.** Anybody can pay into a resource at any time, also late, and no such payment has a place in the resource's own history ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3). So the resource's code does not see it. It sees what it has *counted*, and an act "take in 50" moves that much over, or is refused if less has arrived. It always names an amount: "take in all there is" would bring back what this avoids. Anybody may enter that act.
 
 - *So what a step does never depends on when a payment arrives,* only on whether enough has. That holds by the way the kernel is made, and no author has to prove it. The price of a share is final as soon as the resource's own history is.
 - *Without it that would be false.* 100 lie in a pot with 100 shares, and somebody joins with 100 for 100 shares. If 100 more had arrived just before, those 100 shares would take from the others. (Found and proved in the trial.)
@@ -153,8 +153,8 @@ If every tightening waits, a hole stays open while the pot is emptied. Three mea
 
 1. **A speed limit, with nobody in charge.** A law of the resource itself: no more than a set part leaves in a day. It is checked at every step and rests on no proof. So it bounds the loss through any other hole, also one in the way out, where stopping would not help. Its price is that leaving takes longer.
    - *It goes by a queue that nobody can jump.* Whoever leaves announces it and gets the place behind what is announced already. If the day's part went to whoever asks first, a thief could use it up each day and keep the others in. A part for each holder would not bound the whole: whoever makes shares through a hole would get a part for those too.
-   - *The day's part is measured by what was in the resource when the queue began, and all that was paid in since.* By what is left it would shrink each day and never end. Without what was paid in, somebody could pay in much, announce it at once, and hold up all behind them.
-   - *So with a tenth a day everybody is through at most ten days after announcing it,* whatever others do, since nobody can announce more than is in there. That is what the way out promises. It holds as long as the laws have no hole. If they have one, those who announced before the thief still get theirs.
+   - *The day's part goes by the most that was in the resource during the last ten days, rounded up* (for a tenth a day). By what is left it would shrink each day and never end. By all that was ever paid in, somebody could raise it by paying in and out. Unrounded, a small pot would never pay.
+   - *So with a tenth a day everybody is through at most ten days after announcing it,* whatever others do, since nobody can announce more than is in there (20,000 random runs of 80 days with large sums going in and out: never more than ten). That is what the way out promises. It holds as long as the laws have no hole. If they have one, those who announced before the thief still get theirs. *It does not stop a thief who has money:* whoever pays in 9,000 raises the day's part to match, and can take 1,000 through the hole on the first day.
 2. **Holders can stop it.** Those who together held a set part of the shares, such as a tenth, for at least a set time stop everything but the ways out, at once and for a limited time. The same shares can do that once in a period. Nobody is named. Somebody could buy a tenth to annoy others, but cannot keep anybody's money in.
 3. **Somebody named can stop it,** with the same limits. Nobody, unless the resource says so.
 
@@ -169,6 +169,7 @@ If every tightening waits, a hole stays open while the pot is emptied. Three mea
 **A market is a resource with laws about such programs.** It says how players may act towards each other, and each brings their own logic. Its laws might be: a rule reads no other offers, it always ends, it gives the same answer to everybody, and what it promised it gives. My rule is admitted once it is proved to keep them. After that nobody has to look at it again, and the market has not seen what I want by it.
 
 - **A trade** is one entry over the stalls of both sides and the market. It counts only if all agree. Three or more can trade in a ring the same way. What I get goes into my account as an addition, which makes nobody wait.
+- **Each payment names the one stall it is for,** and counts for no other. Otherwise somebody with two stalls, each "2 for each into my account", would be paid once and give twice.
 - *Whoever enters it pays for the work,* also if it is refused. If my rule fails or reaches its limit, that is a no, and nothing of mine changes.
 - **I can lose what lies in the stall and no more,** whatever fault my rule has. If strangers could act straight on my account, they could take places in its order, and my own payments would have to wait for them. Whoever wants it all the same gives the stall a permission with a limit ([15-ONE-WAY-FOR-EACH-THING.md](15-ONE-WAY-FOR-EACH-THING.md) §3).
 - *The price is that the money is set aside.* One stall can carry several offers over the same money.
@@ -187,7 +188,7 @@ The predicate that guards an object, the one asked when an object is made (`chec
 
 ## 11. Open
 
-- **Rattle or Rust with Lean.** To be compared on the same two examples: a pot with shares, and an auction whose law is "two equal bids are treated alike", since that one speaks of two runs and no check at a step could show it.
+- **Rattle or Rust with Lean.** To be compared on the same two examples: a pot with shares, and an auction whose law is "it does not matter who made a bid", since that one speaks of two runs. The auction is proved in Rust with Lean, and written in Rattle. *Equal bids need a lot,* a number the kernel draws once all bids are in; how it is drawn is open.
 - How hard such proofs are for people's agents to find. If most programs cannot be proved in reasonable time, the checked requirements of section 2 carry most of the load.
-- Whether a program that uses two resources can break by both laws together what each keeps alone, and whether two resources may rest on each other's way out. I would allow only those that were there before. *(Not thought through.)*
+- Whether a program that uses two resources can break by both laws together what each keeps alone, and whether two resources may rest on each other's way out. A resource may rely only on ways out of resources made before it, **also when its laws change**. Without the second half, 1,200 of 2,000 random histories ended in a circle (from the trial).
 - How shares held for some time are shown by named rows alone (section 7).
