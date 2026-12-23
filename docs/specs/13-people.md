@@ -197,7 +197,7 @@ yes  = { person: Id, key: bytes[1952], signature: bytes[3309] }       sorted by 
 
 **Card devices,** such as an agent, a till or a child's phone, stand in the list and have no word in it. A standing device that isn't off adds and removes them at once.
 
-- *A card is within the rights of the device that adds it, and its limits come out of that device's own:* `own` is that device's new card, lower by as much. When that device takes the card away again, the limits go back the same way, with what was spent of them today. So nobody gets more to spend by adding devices.
+- *A card is within the rights of the device that adds it, and its limits come out of that device's own:* `own` is that device's new card, lower by as much. **It can give away only what it has not spent today:** after it, its own limit is not below that. Otherwise an unlocked phone alone spends its limit, hands the same limit to a card that begins at 0, takes it back and does it again, without end (found by a1d003's search). When that device takes the card away again, the limits go back the same way, with what was spent of them today. So nobody gets more to spend by adding devices.
 - *It counts only once it has been entered,* and never by a signature alone. So nobody has to remove one that the ledger doesn't know.
 - *Any standing device may remove any card device.*
 
@@ -212,7 +212,7 @@ A thief with the unlocked phone and the passkey makes a step at once. Two things
 Otherwise the thief's first step names a new passkey and a new code, both their own. With these "both proofs" the second step raises the limits at once, a minute later. (Found by a1d003 on 2026-12-23: in the search the owner lost 100 instead of 1.)
 
 - No limit counts as endless, also for the assets that a card with the 32 doesn't name.
-- What those who go have spent today passes to those who come, in the list's order. So a new device doesn't open a second day.
+- **A device that comes in by a step has used up its limit for today,** unless the step may raise limits. So nothing passes on from those who go, and no order matters. Otherwise what a removed device had spent would be forgotten, and whoever goes back over the step could spend it again (4 of 3 in the search). *The price:* whoever replaces a phone with only one of the two proofs pays from it from midnight UTC on. With passkey and code it pays at once.
 - The old cards come with the entry, since the state holds only their hashes. One that isn't there counts as nothing. The person's devices keep them (§10).
 
 **Whoever has more keys than made it goes back over it,** as long as it is younger than the wait of the list before. Passkey and code together count for more than any other two. So two keys go over a step that one made after its wait, and both proofs go over one that a thief made with the phone and the passkey. Otherwise the first of two steps after the same list counts, in the ledger's order.
@@ -1110,7 +1110,7 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 
 - Chronolog's account group has to follow the account's list of devices, and the devices have to carry each removal into every ledger (§10). That is a piece of work of its own, on the client's side.
 - **Two of three keys on one phone** is the weak point that no rule closes: the only device, unlocked, with its passkey. The limit bounds the loss, and the code gets the rest back within the wait.
-- *Being searched:* whether a new ask under the same key should take the older one's place instead of being refused. *Not searched:* the sum of the limits and what was spent today, against the thief of §4.5.
+- *Being searched:* whether a new ask under the same key should take the older one's place instead of being refused. *Searched* (a1d003): with both rules on what was spent today (§4.4, §4.5), never more than the sum of the limits goes out in a day: up to 3 devices and 6 moves, one asset, one going back. *Not searched:* two assets at once, devices without a limit, `daily`, and standing orders and permissions that go along with a device.
 - **The bytes of a step (§9.1)** wait for the paths of the new tree. Until they are there, nobody should rely on the largest cases fitting into 524,288 bytes: the person's row alone grew from 1,367 to 2,913 bytes.
 - **Starting values**, to be set anew once something is measured: 16 refused free acts a key and day (§8.4), 3,000 units for a mark that is for good and the other units of §9.2, renewing 768 numbers after the start (§4.6), 7 days for the wait.
 - What a plain payment costs to prove with its device, limit, fee and `once` has to be measured with the prototypes (`PROOFS_BY_DESIGN.md` §8).
