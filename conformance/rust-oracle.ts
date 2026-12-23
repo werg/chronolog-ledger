@@ -9,7 +9,6 @@ import { oracle as open } from '@chronolog-ledger/ledger-program/world'
  * The ledger's rules in Rust (`crates/ledger`) for the suites: behind the Lean oracle's line format
  * (`crates/ledger/oracle`), for this machine and as a module, and as the program a replica runs (`crates/ledger/module`).
  */
-// While the suite is loaded, since a build on a busy machine takes longer than a test may
 build('-p', 'ledger-oracle')
 export const [MODULE] = buildModules('ledger-module', 'ledger-oracle')
 

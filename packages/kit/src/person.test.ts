@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { onceId, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
+import { onceId, rowId, txId, type VersionedObject } from '@chronolog-ledger/core'
 import {
-  accountOf, allow, approve, asPerson, addDevices, asset, asTreasury, buildIntent, changeNow, credit, defineAsset, empower, escrow, finishChange, pay, payAll, person, personOf, proposeChange, readPerson, stopChange, usePerson,
-  reviewIntent, revoke, signEscrowAgreement, lockEscrow, settleEscrow, treasury, treasuryOf, type IntentPlan, type NewOutput, type Group, type PersonRules,
+  accountOf, allow, approve, asPerson, addDevices, asset, asTreasury, buildIntent, changeNow, defineAsset, empower, escrow, finishChange, pay, payAll, person, personOf, proposeChange, readPerson, stopChange, takeFrom, setAside, forDays, usePerson,
+  reviewIntent, revoke, rootCapability, signEscrowAgreement, lockEscrow, settleEscrow, treasury, treasuryOf, type IntentPlan, type NewOutput, type Group, type PersonRules,
 } from './index.js'
 import { wire } from './codec.js'
 import { draft, owned, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
@@ -17,9 +17,9 @@ const sorted = (...ids: Uint8Array[]) => ids.sort((x, y) => Buffer.compare(x, y)
 /** Alice, by her phone and laptop, has 100 usd in the account of her person; Dave issues usd. */
 function world(recovery: Group | null = friends) {
   const ledger = new TestLedger([phone, laptop, tablet, bob, carol, dave], { programs: [person, treasury, escrow] }), usd = asset(TEST_LEDGER, d, { name: 'usd' })
-  const $ = (amount: bigint): ResourceEntry => ({ resourceId: usd.resourceId, amount })
+  const $ = (amount: bigint) => ({ resourceId: usd.resourceId, amount })
   const [alice] = ledger.apply({ signers: [p], outputs: [personOf({ devices: [p, l], recovery, waitMs })] }) as [VersionedObject]
-  ledger.apply(defineAsset(usd, [{ to: accountOf(alice), entry: $(100n), toAccount: true }]))
+  ledger.apply(defineAsset(usd, [{ to: accountOf(alice), amount: 100n }]))
   const send = (from: Parameters<typeof pay>[0]['from'], amount: bigint, to = b) => pay({ from, to, resourceId: usd.resourceId, amount })
   const held = () => ledger.balance({ ...phone, principalId: accountOf(alice) }, usd)
   return { ledger, usd, $, alice, send, held }
@@ -42,7 +42,7 @@ describe('a person with several devices', () => {
     ledger.apply(payAll(asPerson(alice, l), [{ to: b, resourceId: usd.resourceId, amount: 3n }, { to: c, resourceId: usd.resourceId, amount: 2n }]))
     expect([held(), ledger.balance(bob, usd), ledger.balance(carol, usd)]).toEqual([65n, 33n, 2n])
     expect(ledger.outcome(send(asPerson(alice, t), 1n))).toBe(notDevice)
-    expect(ledger.outcome({ ...send(asPerson(alice, p), 1n), refs: [] })).toBe('auth:missing_owner_signature')
+    expect(ledger.outcome({ ...send(asPerson(alice, p), 1n), refs: [] })).toBe('row:not_signed')
     // A plan one device approved can be carried out by anyone
     const sent = send(asPerson(alice, d), 5n), plan = { ...sent, once: { ...sent.once, id: onceId(null, new Uint8Array(28)) } }
     expect(ledger.outcome(plan)).toBe(notDevice)
@@ -65,11 +65,11 @@ describe('a person with several devices', () => {
     expect(held()).toBe(99n)
   })
   it('gives an allowance from any device, and takes it back from any other', () => {
-    const { ledger, usd, alice, held } = world(), terms = { to: d, resourceIds: [usd.resourceId], limits: { period: { amount: 10n, lengthMs: 100n } } }
+    const { ledger, usd, alice, held } = world(), terms = { to: d, resourceId: usd.resourceId, limits: { period: { amount: 10n, lengthMs: 100n } } }
     expect(ledger.outcome(allow({ ...terms, from: asPerson(alice, d) }))).toBe(notDevice)
     expect(ledger.outcome({ ...allow({ ...terms, from: asPerson(alice, d) }), refs: [] })).toBe('capability:grantor_unsigned')
     const [cap] = ledger.apply(allow({ ...terms, from: asPerson(alice, p) })) as [VersionedObject]
-    const collect = (amount: bigint) => pay({ from: accountOf(alice), to: d, resourceId: usd.resourceId, amount, allowance: { capability: cap, by: d } })
+    const collect = (amount: bigint, of = alice) => pay({ from: { ...asPerson(of, d), signers: [] }, to: d, resourceId: usd.resourceId, amount, allowance: { capability: cap, by: d } })
     ledger.apply(collect(10n))
     expect([held(), ledger.outcome(collect(1n))]).toEqual([90n, 'capability:quantitative_exceeded'])
     ledger.now += 100n
@@ -77,31 +77,39 @@ describe('a person with several devices', () => {
     expect([ledger.outcome(revoke(d, cap)), ledger.outcome(revoke(asPerson(alice, d), cap))]).toEqual(['capability:revoker_unsigned', notDevice])
     // It outlives the device that gave it, and the devices there are now decide about it
     const [now] = ledger.apply(changeNow(alice, { devices: [l] }, sorted(l, b, c))) as [VersionedObject]
-    expect(ledger.outcome(collect(10n))).toBe('accepted')
+    expect(ledger.outcome(collect(10n, now))).toBe('accepted')
     expect(ledger.outcome(revoke(asPerson(now, p), cap))).toBe(notDevice)
     ledger.apply(revoke(asPerson(now, l), cap))
-    expect(ledger.outcome(collect(1n))).toBe('capability:revoked')
+    expect(ledger.outcome(collect(1n, now))).toBe('capability:revoked')
   })
   it('acts in contracts that take a power to act', () => {
     const { ledger, $, alice, usd } = world(), agreement = { buyer: b, seller: c, arbiter: accountOf(alice), asset: $(20n), deadlineMs: 9000n, documentDigest: new Uint8Array(32) }
     ledger.apply(pay({ from: asPerson(alice, p), to: b, resourceId: usd.resourceId, amount: 20n }))
     const agreed = signEscrowAgreement(TEST_LEDGER, agreement, bob, carol)
-    const [box] = ledger.apply({ signers: [b], withdrawals: [{ principalId: b, resourceId: usd.resourceId, amount: 20n }], outputs: [lockEscrow(TEST_LEDGER, agreement, agreed)], statements: [agreed] }) as [VersionedObject]
-    const { input, output } = settleEscrow(box, agreement, 'Release'), release: IntentPlan = { signers: [l], inputs: [input], outputs: [output] }
+    const [box] = ledger.apply(lockEscrow(TEST_LEDGER, agreement, agreed)) as [VersionedObject], release = settleEscrow(box, agreement, 'Release', [l])
     expect(ledger.outcome(release)).toBe('predicate:rejected(1006)')
     const [power] = ledger.apply(empower({ from: asPerson(alice, p), to: l, scope: 'escrow.release', target: box.objectId })) as [VersionedObject]
-    expect(ledger.outcome({ ...release, refs: [power], uses: [{ capability: power, act: box, amount: 20n }] })).toBe('accepted')
+    expect(ledger.outcome({ ...release, refs: [power], uses: [{ capability: power, act: { take: 0 }, amount: 20n }] })).toBe('accepted')
   })
-  it('uses what the account object itself holds, and puts the object back', () => {
-    const { ledger, $, alice, send } = world()
-    ledger.apply(send(asPerson(alice, p), 30n))
-    const [rich] = ledger.apply({ signers: [b], withdrawals: [{ principalId: b, ...{ resourceId: $(0n).resourceId, amount: 30n } }], outputs: [personOf({ devices: [p], recovery: friends, waitMs }, { resources: [$(30n)] })] }) as [VersionedObject]
-    const { input, output } = usePerson(rich, [$(20n)]), plan = (o: NewOutput, by = p): IntentPlan => ({ signers: [by], inputs: [input], outputs: [o, credit(b, $(10n))] })
-    expect([plan(output), plan(output, b), plan({ ...output, datum: personOf({ devices: [b], waitMs }).datum! }), plan({ ...output, ownership: owned(phone) })].map(x => ledger.outcome(x))).toEqual(['accepted', notDevice, wrongNext, wrongNext])
-    expect(ledger.outcome({ signers: [p], inputs: [input], outputs: [credit(b, $(30n))] })).toBe(wrongNext)
+  it('uses a right that the account object itself holds, and puts the object back', () => {
+    const { ledger } = world(), eur = asset(TEST_LEDGER, d, { name: 'eur' }), right = rootCapability(d, { kind: 'MintCap', resourceIds: [eur.resourceId] })
+    const [rich] = ledger.apply({ signers: [d], definitions: [eur], outputs: [personOf({ devices: [p], recovery: friends, waitMs }, { capability: right })] }) as [VersionedObject], { input, output } = usePerson(rich)
+    const plan = (o: NewOutput, by = p): IntentPlan => ({ signers: [by], inputs: [input], outputs: [o], takes: [{ from: { supply: eur.resourceId }, amount: 10n, to: b, mint: rich }] })
+    expect([plan(output), plan(output, b), plan({ ...output, datum: personOf({ devices: [b], waitMs }).datum! }), plan({ ...output, ownership: owned(phone) }), { ...plan(output), outputs: [] }].map(x => ledger.outcome(x)))
+      .toEqual(['accepted', notDevice, wrongNext, wrongNext, wrongNext])
     // Whoever only changes the rules leaves what it holds
     const next = proposeChange(rich, { devices: [t] }, ledger.now + waitMs, [b, c])
-    expect([ledger.outcome(next), ledger.outcome({ ...next, outputs: [{ ...next.outputs![0]!, resources: [$(20n)] }, credit(b, $(10n))] })]).toEqual(['accepted', wrongNext])
+    expect([ledger.outcome(next), ledger.outcome({ ...next, outputs: [{ ...next.outputs![0]!, capability: null }] })]).toEqual(['accepted', wrongNext])
+  })
+  it('lets go what waits for their word, from any device', () => {
+    const { ledger, $, usd, alice, send } = world()
+    ledger.apply(send(asPerson(alice, p), 9n, c))
+    const plan = setAside({ from: c, sum: $(9n), by: accountOf(alice), only: b, until: forDays(1), bound: true }), t = ledger.transaction(plan), rowIdOf = rowId(txId(t.intent.body), 0)
+    ledger.submit(t)
+    const row = { rowId: rowIdOf, row: ledger.state.lying(rowIdOf)! }
+    expect(ledger.outcome(takeFrom(row, 9n, asPerson(alice, d), b))).toBe(notDevice)
+    ledger.apply(takeFrom(row, 9n, asPerson(alice, l), b))
+    expect(ledger.balance(bob, usd)).toBe(9n)
   })
 })
 
@@ -131,7 +139,7 @@ describe('a person who lost every device', () => {
     expect(ledger.outcome({ ...late, inputs: [{ ...late.inputs![0]!, object: kept }], outputs: [{ ...late.outputs![0]!, successorOf: kept }] })).toBe(soon)
   })
   it('lets those who recover do nothing else', () => {
-    const { ledger, $, usd, alice, send } = world(), good = proposeChange(alice, { devices: [t] }, ledger.now + waitMs, sorted(b, c)), [next] = good.outputs as [NewOutput]
+    const { ledger, usd, alice, send } = world(), good = proposeChange(alice, { devices: [t] }, ledger.now + waitMs, sorted(b, c)), [next] = good.outputs as [NewOutput]
     const proposing = good.inputs![0]!.redeemer!, outcome = (o: Partial<NewOutput> | null) => ledger.outcome({ ...good, outputs: o ? [{ ...next, ...o }] : [] })
     expect(outcome({})).toBe('accepted')
     // Other rules at once, another guard, a new object instead of this one, or none
@@ -141,10 +149,10 @@ describe('a person who lost every device', () => {
     expect(ledger.outcome({ ...good, outputs: [{ ownership: next.ownership, datum: next.datum! }] })).toBe(wrongNext)
     expect(outcome(null)).toBe(wrongNext)
     // Money of the account, or an allowance over it, in the same transition
-    const taking: IntentPlan = { ...good, withdrawals: [{ principalId: accountOf(alice), resourceId: usd.resourceId, amount: 5n, redeemer: proposing }], outputs: [next, credit(b, $(5n))] }
+    const taking: IntentPlan = { ...good, takes: [{ from: { owner: accountOf(alice), resourceId: usd.resourceId }, amount: 5n, to: b, redeemer: proposing }] }
     expect(ledger.outcome(taking)).toBe(wrongAction)
-    expect(ledger.outcome({ ...taking, withdrawals: [{ ...taking.withdrawals![0]!, redeemer: asPerson(alice, b).redeemer }] })).toBe(notDevice)
-    const [grant] = allow({ from: asPerson(alice, b), to: b, resourceIds: [usd.resourceId] }).outputs as [NewOutput]
+    expect(ledger.outcome({ ...taking, takes: [{ ...taking.takes![0]!, redeemer: asPerson(alice, b).redeemer }] })).toBe(notDevice)
+    const [grant] = allow({ from: asPerson(alice, b), to: b, resourceId: usd.resourceId }).outputs as [NewOutput]
     expect(ledger.outcome({ ...good, outputs: [next, { ...grant, grant: { redeemer: proposing } }] })).toBe(wrongAction)
     expect(ledger.outcome({ ...good, outputs: [next, grant] })).toBe(notDevice)
     expect(ledger.outcome({ ...good, outputs: [next, { ...grant, grant: {} }] })).toBe('predicate:missing_redeemer')
@@ -190,19 +198,21 @@ describe('a person one of whose devices was stolen', () => {
     for (const bad of [{ devices: [] }, { devices: [p, p] }, { devices: Array.from({ length: 17 }, (_, i) => new Uint8Array(32).fill(i)) }, { devices: [p], waitMs: 0n },
       { devices: [p], recovery: { ...friends, threshold: 4n } }]) expect(() => personOf({ waitMs, ...bad })).toThrow(TypeError)
     const { alice } = world()
-    expect(readPerson({ ...alice, datum: treasuryOf({ threshold: 1n, members: [{ who: p, weight: 1n }] }, {}).datum! })).toBeNull()
+    expect(readPerson({ ...alice, datum: treasuryOf({ threshold: 1n, members: [{ who: p, weight: 1n }] }).datum! })).toBeNull()
   })
 })
 
 describe('shared money that gives allowances', () => {
   it('needs as many members as a payment does', () => {
-    const { ledger, usd, $ } = world(), [fund] = ledger.apply({ signers: [b], outputs: [treasuryOf({ threshold: 2n, members: [b, c, d].map(who => ({ who, weight: 1n })) }, {})] }) as [VersionedObject]
-    ledger.apply({ signers: [d], definitions: [asset(TEST_LEDGER, d, { name: 'eur' })], deltas: [{ entry: { ...$(9n), resourceId: asset(TEST_LEDGER, d, { name: 'eur' }).resourceId }, direction: 'mint', capability: null }],
-      outputs: [credit(accountOf(fund), { ...$(9n), resourceId: asset(TEST_LEDGER, d, { name: 'eur' }).resourceId })] })
-    const eur = asset(TEST_LEDGER, d, { name: 'eur' }).resourceId, terms = (...signers: Uint8Array[]) => allow({ from: asTreasury(fund, signers), to: l, resourceIds: [eur, usd.resourceId], limits: { total: 5n } })
+    const { ledger, usd } = world(), [fund] = ledger.apply({ signers: [b], outputs: [treasuryOf({ threshold: 2n, members: [b, c, d].map(who => ({ who, weight: 1n })) })] }) as [VersionedObject]
+    const eur = asset(TEST_LEDGER, d, { name: 'eur' }), terms = (...signers: Uint8Array[]) => allow({ from: asTreasury(fund, signers), to: l, resourceId: eur.resourceId, limits: { total: 5n } })
+    ledger.apply(defineAsset(eur, [{ to: accountOf(fund), amount: 9n }]))
     expect(ledger.outcome(terms(b))).toBe('predicate:rejected(1302)')
     const [cap] = ledger.apply(terms(b, c)) as [VersionedObject]
-    ledger.apply(pay({ from: accountOf(fund), to: l, resourceId: eur, amount: 5n, allowance: { capability: cap, by: l } }))
+    const collect = (of: Uint8Array, amount: bigint) => pay({ from: asTreasury(fund, []), to: l, resourceId: of, amount, allowance: { capability: cap, by: l } })
+    // For the asset it names, and no other
+    expect(ledger.outcome(collect(usd.resourceId, 1n))).not.toBe('accepted')
+    ledger.apply(collect(eur.resourceId, 5n))
     expect(ledger.outcome(revoke(asTreasury(fund, [c]), cap))).toBe('predicate:rejected(1302)')
     expect(ledger.outcome(revoke(asTreasury(fund, [c, d]), cap))).toBe('accepted')
   })
@@ -210,12 +220,12 @@ describe('shared money that gives allowances', () => {
 
 describe('the review of what a device signs', () => {
   it('counts the account as the person\'s own, and warns of a power without a limit over it', () => {
-    const { alice, usd, $, send } = world(), look = (plan: IntentPlan, who: Uint8Array | readonly Uint8Array[]) => reviewIntent(draft(TEST_LEDGER, plan), who, () => alice)
-    const paying = send(asPerson(alice, p), 7n), granting = allow({ from: asPerson(alice, p), to: b, resourceIds: [usd.resourceId] })
-    expect(look(paying, [p, accountOf(alice)])).toMatchObject({ gives: [$(7n)], pays: [{ to: b, resources: [$(7n)] }], settles: [{ rules: { module: 'person' }, draws: [$(7n)] }], concerns: [] })
-    expect(look(paying, p)).toMatchObject({ gives: [], settles: [{ draws: [$(7n)] }] })
+    const { alice, usd, $, send } = world(), look = (plan: IntentPlan, who: Uint8Array | readonly Uint8Array[]) => reviewIntent(draft(TEST_LEDGER, plan), who, { object: () => alice })
+    const paying = send(asPerson(alice, p), 7n), granting = allow({ from: asPerson(alice, p), to: b, resourceId: usd.resourceId })
+    expect(look(paying, [p, accountOf(alice)])).toMatchObject({ gives: [$(7n)], pays: [{ to: b, ...$(7n) }], settles: [{ rules: { module: 'person' }, sums: [$(7n)] }], concerns: [] })
+    expect(look(paying, p)).toMatchObject({ gives: [], settles: [{ sums: [$(7n)] }] })
     // Whoever's account it is, their signature may be what grants it
     for (const who of [p, [p, accountOf(alice)]]) expect(look(granting, who)).toMatchObject({ settles: [{ rules: { module: 'person' } }], powers: [{ holder: { principalId: b } }], concerns: [{ kind: 'unlimited-power', output: 0 }] })
-    expect(look(allow({ from: asPerson(alice, p), to: b, resourceIds: [usd.resourceId], limits: { total: 5n } }), p).concerns).toEqual([])
+    expect(look(allow({ from: asPerson(alice, p), to: b, resourceId: usd.resourceId, limits: { total: 5n } }), p).concerns).toEqual([])
   })
 })

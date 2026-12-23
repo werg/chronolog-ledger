@@ -29,5 +29,5 @@ it('Lean, the rules and Chronolog name the effect of a released escrow alike', (
   // What it says: which object was used up, by which program, and who got what
   const plain = (v: ReturnType<typeof decodeLedgerCbor>): unknown => v.tag === 'map' ? Object.fromEntries([...v.entries].map(([k, x]) => [k.tag === 'text' ? k.value : '', plain(x)])) : v.tag === 'array' ? v.items.map(plain) : v.tag === 'bytes' ? toHex(v.value) : 'value' in v ? v.value : null
   expect(plain(decodeLedgerCbor(fromHex(one.payloads[0]!)))).toMatchObject({ objectId: toHex(box.objectId), version: '0', predicate: toHex(ESCROW_REF[1]),
-    outputs: [{ owner: toHex(bob.principalId), resources: [{ resourceId: toHex(w.usd.resourceId), quantity: '100', units: [] }] }] })
+    takes: [{ owner: toHex(bob.principalId), resourceId: toHex(w.usd.resourceId), quantity: '100' }] })
 })

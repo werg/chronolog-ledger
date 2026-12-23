@@ -1,62 +1,64 @@
 import { describe, expect, it } from 'vitest'
-import type { ResourceEntry, VersionedObject } from '@chronolog-ledger/core'
-import { accountOf, allow, asset,  credit, defineAsset, makeOffer, offer, pay, asTreasury, payAll, recognize, reviewIntent, takeOffer, transfer, treasury, treasuryOf, vest, vesting, type IntentPlan } from './index.js'
-import { draft, owned, purchase, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
-import { sha256, utf8 } from '@chronolog-ledger/core'
+import { rowId, sha256, toHex, txId, utf8, type LaidRow, type VersionedObject } from '@chronolog-ledger/core'
+import {
+  accountOf, allow, asset, asTreasury, defineAsset, forDays, pay, payAll, recognize, reviewIntent, sell, setAside, takeFrom, treasury, treasuryOf, unitOf, vest, vesting, type IntentPlan, type VestingTerms,
+} from './index.js'
+import { draft, purchase, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
-const alice = testSigner('alice'), bob = testSigner('bob'), a = alice.principalId, b = bob.principalId
+const alice = testSigner('alice'), bob = testSigner('bob'), carol = testSigner('carol'), [a, b, c] = [alice, bob, carol].map(s => s.principalId) as [Uint8Array, Uint8Array, Uint8Array]
 function world() {
-  const l = new TestLedger([alice, bob], { programs: [offer, vesting, treasury] })
-  const usd = asset(TEST_LEDGER, a, { name: 'usd' }), art = asset(TEST_LEDGER, b, { name: 'art', kind: 'non-fungible' })
-  const $ = (amount: bigint): ResourceEntry => ({ resourceId: usd.resourceId, amount }), works = (...ns: number[]): ResourceEntry => ({ resourceId: art.resourceId, units: ns.map(n => new Uint8Array(32).fill(n)) })
-  const [money] = l.apply(defineAsset(usd, [{ to: a, entry: $(100n) }])) as [VersionedObject], [pieces] = l.apply(defineAsset(art, [{ to: b, entry: works(1, 2) }])) as [VersionedObject]
-  const known = [money, pieces]
-  const review = (plan: IntentPlan, who = a) => reviewIntent(draft(TEST_LEDGER, plan), who, ref => known.find(o => o.objectId.every((x, i) => x === ref.objectId[i])))
-  return { l, usd, $, works, money, pieces, known, review }
+  const l = new TestLedger([alice, bob, carol], { programs: [vesting, treasury] }), usd = asset(TEST_LEDGER, a, { name: 'usd' }), art = asset(TEST_LEDGER, b, { name: 'art', kind: 'non-fungible' })
+  l.apply(defineAsset(usd, [{ to: a, amount: 100n }]))
+  l.apply(defineAsset(art, [1, 2].map(n => ({ to: b, unit: new Uint8Array(32).fill(n) }))))
+  const known: VersionedObject[] = [], rows = new Map<string, LaidRow>()
+  const review = (plan: IntentPlan, who = a) => reviewIntent(draft(TEST_LEDGER, plan), who, { object: ref => known.find(o => toHex(o.objectId) === toHex(ref.objectId)), row: id => rows.get(toHex(id)) })
+  const lay = (plan: IntentPlan) => { const t = l.transaction(plan), id = rowId(txId(t.intent.body), 0); l.submit(t); const row = l.state.lying(id)!; rows.set(toHex(id), row); return { rowId: id, row } }
+  return { l, usd, known, rows, review, lay, $: (amount: bigint) => ({ resourceId: usd.resourceId, amount }), work: (n: number) => unitOf(art.resourceId, new Uint8Array(32).fill(n)) }
 }
+const nothing = { gives: [], receives: [], pays: [], lays: [], settles: [], locks: [], concerns: [] }
 
 describe('review before signing', () => {
-  it('shows each side what they give and get, net of change', () => {
-    const { $, money, review, works, pieces } = world(), plan = transfer([money], a, b, $(30n))
-    expect(review(plan)).toMatchObject({ gives: [$(30n)], receives: [], pays: [{ to: b, resources: [$(30n)] }], concerns: [] })
-    expect(review(plan, b)).toMatchObject({ gives: [], receives: [$(30n)], pays: [{ to: a, resources: [$(70n)] }] })
-    expect(review(transfer([pieces], b, a, works(2)), b).gives).toEqual([works(2)])
-    expect(review(pay({ from: a, to: b, resourceId: $(0n).resourceId, amount: 7n }))).toMatchObject({ gives: [$(7n)], pays: [{ to: b, resources: [$(7n)] }] })
-    expect(review({ signers: [a], inputs: [{ object: money }], outputs: [credit(a, $(100n))] })).toMatchObject({ gives: [], receives: [], pays: [] })
+  it('shows each side what they give and get, net of what returns', () => {
+    const { $, review } = world(), plan = pay({ from: a, to: b, ...$(30n) })
+    expect([review(plan), review(plan, b), review(plan, c)]).toMatchObject([{ ...nothing, gives: [$(30n)], pays: [{ to: b, ...$(30n) }] }, { ...nothing, receives: [$(30n)] }, { ...nothing, pays: [{ to: b, ...$(30n) }] }])
+    expect(review(payAll(a, [{ to: a, ...$(100n) }]))).toMatchObject(nothing)
+    expect(review(payAll(a, [{ to: b, ...$(30n) }, { to: a, ...$(9n) }]))).toMatchObject({ gives: [$(30n)] })
   })
-  it('names the rules value goes under and comes out of', () => {
-    const { l, $, works, money, pieces, known, review } = world(), t = { maker: b, price: $(60n), expiresMs: 5000n }
-    const put: IntentPlan = { signers: [b], inputs: [{ object: pieces }], outputs: [makeOffer(t, pieces.resources)] }
-    expect(review(put, b)).toMatchObject({ gives: [works(1, 2)], locks: [{ rules: { module: 'offer', terms: t } }], concerns: [] })
-    const [up] = l.apply(put) as [VersionedObject]
-    known.push(up)
-    expect(review(takeOffer(up, t, a, { from: [money], change: [$(40n)] }))).toMatchObject({ gives: [$(60n)], receives: [works(1, 2)], settles: [{ rules: { module: 'offer' } }] })
+  it('shows what is put up for sale as still theirs, and what a buyer pays for it', () => {
+    const { $, work, review, lay, rows } = world(), up = sell({ from: b, sum: work(1), price: $(60n), until: forDays(1) })
+    expect(review(up, b)).toMatchObject({ ...nothing, lays: [{ owner: b, ...work(1), laid: { terms: { of: $(0n).resourceId, least: 60n } } }] })
+    const lying = lay(up), buy = takeFrom(lying, 1n, a)
+    expect([review(buy), review(buy, b)]).toMatchObject([{ gives: [$(60n)], receives: [work(1)], concerns: [] }, { gives: [work(1)], receives: [$(60n)], concerns: [] }])
+    rows.clear()
+    expect(review(buy)).toMatchObject({ gives: [$(60n)], receives: [], concerns: [{ kind: 'unknown-row', rowId: toHex(lying.rowId) }] })
   })
-  it('shows what comes out of a treasury\'s account', () => {
-    const { l, $, usd, known, review } = world(), [fund] = l.apply({ signers: [a], outputs: [treasuryOf({ threshold: 1n, members: [{ who: a, weight: 1n }] }, {})] }) as [VersionedObject]
+  it('names the rules value goes under, and shows what comes out of a treasury\'s account', () => {
+    const { l, $, known, review } = world(), [fund] = l.apply({ signers: [a], outputs: [treasuryOf({ threshold: 1n, members: [{ who: a, weight: 1n }] })] }) as [VersionedObject]
     known.push(fund)
-    expect(review(pay({ from: a, to: accountOf(fund), resourceId: usd.resourceId, amount: 7n })).gives).toEqual([$(7n)])
-    const out = payAll(asTreasury(fund, [a]), [{ to: b, resourceId: usd.resourceId, amount: 5n }])
-    expect(review(out)).toMatchObject({ gives: [], receives: [], settles: [{ rules: { module: 'treasury' }, draws: [$(5n)] }], concerns: [] })
+    const t: VestingTerms = { beneficiary: b, canceller: null, resourceId: $(0n).resourceId, total: 100n, startMs: 1n, cliffMs: 1n, endMs: 2n }
+    expect(review(vest(a, t))).toMatchObject({ gives: [$(100n)], pays: [], locks: [{ rules: { module: 'vesting', terms: t }, sums: [$(100n)] }], concerns: [] })
+    expect(review(pay({ from: a, to: accountOf(fund), ...$(7n) }))).toMatchObject({ gives: [$(7n)], settles: [] })
+    const out = payAll(asTreasury(fund, [a]), [{ to: b, ...$(5n) }])
+    expect(review(out)).toMatchObject({ gives: [], receives: [], settles: [{ rules: { module: 'treasury' }, sums: [$(5n)] }], concerns: [] })
     expect(review(out, b).receives).toEqual([$(5n)])
+    known.length = 0
+    expect(review(out).concerns).toEqual([{ kind: 'unknown-input', objectId: toHex(fund.objectId) }])
   })
   it('reads an escrow and refuses to name altered terms', () => {
-    const p = purchase(TEST_LEDGER, alice, bob), deal = p.agree(sha256(utf8('a desk'))), lock = p.lock(p.coins[0]!, deal).outputs![0]!
-    const { documentDigest, ...terms } = deal.deal
+    const p = purchase(TEST_LEDGER, alice, bob), deal = p.agree(sha256(utf8('a desk'))), { ownership, datum } = p.lock(deal).outputs![0]!, { documentDigest, ...terms } = deal.deal
     expect(documentDigest).toHaveLength(32)
-    expect(recognize({ ownership: lock.ownership, datum: lock.datum! })).toMatchObject({ module: 'escrow', terms })
-    expect(recognize({ ownership: lock.ownership, datum: lock.datum!.slice(0, -1) })).toBeNull()
+    expect(recognize({ ownership, datum: datum! })).toMatchObject({ module: 'escrow', terms })
+    expect(recognize({ ownership, datum: datum!.slice(0, -1) })).toBeNull()
   })
   it('raises what it cannot vouch for', () => {
-    const { usd, $, money, review, known } = world(), all: IntentPlan = { signers: [a], inputs: [{ object: money }], outputs: [] }
-    const kinds = (plan: IntentPlan) => review(plan).concerns.map(c => c.kind)
-    const locked = vest({ beneficiary: b, canceller: null, resourceId: usd.resourceId, total: 100n, startMs: 1n, cliffMs: 1n, endMs: 2n })
-    expect(kinds({ ...all, outputs: [locked] })).toEqual([])
-    expect(kinds({ ...all, outputs: [{ ...locked, datum: Uint8Array.of(0xf6) }] })).toEqual(['unknown-guard'])
-    expect(kinds({ ...all, outputs: [{ ownership: { kind: 'immutable' }, resources: [$(100n)] }] })).toEqual(['frozen'])
-    expect(kinds(allow({ from: a, to: b, resourceIds: [usd.resourceId] }))).toEqual(['unlimited-power'])
-    expect(kinds(allow({ from: a, to: b, resourceIds: [usd.resourceId], limits: { total: 5n } }))).toEqual([])
-    known.length = 0
-    expect(kinds({ ...all, outputs: [{ ownership: owned(alice), resources: [$(100n)] }] })).toEqual(['unknown-input'])
+    const { l, $, review, known } = world(), kinds = (plan: IntentPlan) => review(plan).concerns.map(x => x.kind)
+    const locked = vest(a, { beneficiary: b, canceller: null, resourceId: $(0n).resourceId, total: 100n, startMs: 1n, cliffMs: 1n, endMs: 2n })
+    expect(kinds({ ...locked, outputs: [{ ...locked.outputs![0]!, datum: Uint8Array.of(0xf6) }] })).toEqual(['unknown-guard'])
+    // Something anybody may have for nothing
+    const free = setAside({ from: a, sum: $(5n), by: b, until: forDays(1) }), [t] = free.takes!
+    expect([kinds(free), kinds({ ...free, takes: [{ ...t!, laid: { ...t!.laid!, terms: { ...t!.laid!.terms, by: null } } }] })]).toEqual([[], ['for-anybody']])
+    const [fund] = l.apply({ signers: [a], outputs: [treasuryOf({ threshold: 1n, members: [{ who: a, weight: 1n }] })] }) as [VersionedObject], from = asTreasury(fund, [a])
+    known.push(fund)
+    expect([{}, { limits: { total: 5n } }].map(more => kinds(allow({ from, to: b, resourceId: $(0n).resourceId, ...more })))).toEqual([['unlimited-power'], []])
   })
 })

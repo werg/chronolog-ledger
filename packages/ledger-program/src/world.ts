@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
 import {
-  asRecord, concatBytes, decodeGrantRecord, decodeLedgerCbor, decodeSupplyRecord, decodeVersionedObject, encodeLedgerCbor, encodeLedgerConfig, encodeLedgerRules, encodePayload, encodeStepInput, encodeTransaction, equalBytes, MAX_CBOR_BYTES,
+  asRecord, concatBytes, decodeGrantRecord, decodeLaidRow, decodeLedgerCbor, decodeSupplyRecord, decodeVersionedObject, encodeLedgerCbor, encodeLedgerConfig, encodeLedgerRules, encodePayload, encodeStepInput, encodeTransaction, equalBytes, MAX_CBOR_BYTES,
   decodeAnswers, decodeBalance, decodeConsumedMarker, encodeQuestions, decodeLedgerConfig, decodeStepInput, encodeVersionedObject, decodeTransaction, expectTag, freshObjectId, heldRef, holderOf, rulesHash, sha256, stepInputHash, stepPath, stepsRoot, toCbor, toHex, transactionHash, txId, verifyMLDSA65Sync,
-  type Above, type Bytes32, type CborVal, type Claim, type CommitteeConfig, type Evidence, type ExecutionSignable, type Finding, type GrantRecord, type HeldRef, type ImportedRow, type LedgerConfig,
+  type Above, type Bytes32, type CborVal, type Claim, type CommitteeConfig, type Evidence, type ExecutionSignable, type Finding, type GrantRecord, type HeldRef, type ImportedRow, type LaidRow, type LedgerConfig,
   type LedgerImport, type LedgerRules, type Question, type SettlementQC, type SignatureVerifier, type StepInput, type StepLeaf, type SupplyRecord, type Transaction, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { buildModules, put, taken, type Exports } from './rust.js'
@@ -97,6 +97,11 @@ export class LedgerState {
   balance(who: Uint8Array, asset: Uint8Array): bigint {
     const row = this.row(balanceKey(who, asset))
     return row ? decodeBalance(row) : 0n
+  }
+  /** What was laid under terms and lies there still. */
+  lying(id: Uint8Array): LaidRow | null {
+    const row = this.row(rowKey(id))
+    return row && decodeLaidRow(row)
   }
   /** What the program answers about it (`questions.ts`), asked anew for each topic it says is lacking, as any replica does. */
   ask<const Q extends readonly Question[]>(rules: LedgerRules, questions: Q) {

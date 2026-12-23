@@ -1,20 +1,19 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { asRecord, decodeLedgerCbor, encodeLedgerCbor, fromHex, record, sha256, toCbor, toHex, U64_MAX } from '@chronolog-ledger/core'
+import { asRecord, decodeLedgerCbor, encodeLedgerCbor, fromHex, record, sha256, toCbor, toHex, U64_MAX, u256ToBytes, utf8, type CborVal } from '@chronolog-ledger/core'
 import { Bool, encodeProgram, recordTy, U64Ty, variantTy, type Expr, type Program } from '@chronolog-ledger/crl-ref'
-import { escrow } from '@chronolog-ledger/kit'
-import { fixed, oracle } from './ledger-fixtures.js'
+import { accountOf, escrow, ESCROW_REF } from '@chronolog-ledger/kit'
+import { alice, bob, fixed, oracle } from './ledger-fixtures.js'
+import { lockAndRelease } from './ledger-scenarios.js'
 import { inModule, native } from './rust-oracle.js'
 
 /**
- * A program by itself: the evaluator (`crates/crl-interpreter/core`) built for this machine and for the program a replica runs, and Lean's, give the same
+ * A program by itself: the evaluator (`crates/crl`) built for this machine and for the program a replica runs, and Lean's, give the same
  * answer in the same number of steps, to sound requests and to any others.
  *
  * `CRL_NATIVE_BIN` puts another build beside them: any program that reads one request a line in hex and writes one response a line, such as crl-core
  * compiled by Rattle (docs/RATTLE.md).
  */
-const call = JSON.parse(readFileSync(new URL('./vectors/escrow-call.json', import.meta.url), 'utf8')) as { context: string; redeemer: string }
 interface Answer { code: string; fuel: number }
 const other = process.env.CRL_NATIVE_BIN
 function answers(requests: readonly Uint8Array[]): Answer[] {
@@ -27,7 +26,12 @@ function answers(requests: readonly Uint8Array[]): Answer[] {
   })
   return said
 }
-const request = (program: Program, limit = U64_MAX) => encodeLedgerCbor(record({ program: decodeLedgerCbor(encodeProgram(program)), context: decodeLedgerCbor(fromHex(call.context)), redeemer: toCbor(fromHex(call.redeemer)), fuelLimit: toCbor(limit) }))
+/** What the escrow's program sees as the buyer releases it: each value by its place (`crates/crl/src/context.rs`). */
+const { box, w } = lockAndRelease(), word = (n: bigint) => u256ToBytes(n), unit = { _unit: true }, account = accountOf(box), of = w.usd.resourceId
+const context: CborVal = { tag: 'array', items: [toCbor(['Take', 0n]), toCbor(unit), decodeLedgerCbor(box.datum), ...[fixed(1), sha256(utf8('ledger')), fixed(2), fixed(3), ESCROW_REF[1], 0n, 300n, [], [], [],
+  [{ amount: word(100n), by: account, from: ['Balance', of], laidHash: null, resourceId: of, to: ['One', bob.principalId] }], [], [], [],
+  [{ balance: [1n, word(100n)], object: [1n, box.objectId], owner: account, paidIn: word(0n), resourceId: of, takenOut: word(100n) }], [alice.principalId], []].map(toCbor)] }
+const request = (program: Program, limit = U64_MAX) => encodeLedgerCbor(record({ program: decodeLedgerCbor(encodeProgram(program)), context, redeemer: toCbor(encodeLedgerCbor(toCbor(unit))), fuelLimit: toCbor(limit) }))
 const withBody = (body: Expr): Program => ({ version: 1, datumTy: escrow.datumTy, redeemerTy: escrow.redeemerTy, body })
 const accept: Expr = { tag: 'accept' }, no: Expr = { tag: 'reject', code: 42 }
 

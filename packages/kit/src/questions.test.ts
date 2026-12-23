@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { decodeAnswers, encodeLedgerCbor, encodeQuestions, encodeVersionedObject, heldRef, isUnits, onceId, rowId, sha256, toCbor, toHex, txId, utf8, type Question, type ResourceEntry, type RowTerms, type VersionedObject } from '@chronolog-ledger/core'
+import { decodeAnswers, encodeLedgerCbor, encodeQuestions, encodeVersionedObject, heldRef, onceId, rowId, sha256, toCbor, toHex, txId, unitAsset, utf8, type Question, type RowTerms, type VersionedObject } from '@chronolog-ledger/core'
 import { encodeProgram } from '@chronolog-ledger/crl-ref'
 import { topic } from '@chronolog-ledger/ledger-program/world'
 import { alice as payer, trading } from './checked-world.js'
@@ -10,19 +10,17 @@ const alice = testSigner('alice'), bob = testSigner('bob'), carol = testSigner('
 
 it('tells what a ledger holds, by the program every replica runs', () => {
   const l = new TestLedger([alice, bob, carol, dave], { programs: [escrow] }), usd = l.descriptor(alice, 'usd'), art = l.descriptor(alice, 'art', { kind: 'non-fungible' }), unit = sha256(utf8('unit'))
-  const cash = (amount: bigint): ResourceEntry => ({ resourceId: usd.resourceId, amount }), piece: ResourceEntry = { resourceId: art.resourceId, units: [unit] }
+  const cash = (amount: bigint) => ({ resourceId: usd.resourceId, amount }), made = (amount: bigint, to: Uint8Array) => ({ from: { supply: usd.resourceId }, amount, to })
   const ask = <const Q extends readonly Question[]>(...questions: Q) => l.state.ask(l.rules, questions)
   const minute = Number(l.now / 60_000n), once = { at: alice.principalId, id: onceId(minute + 5, sha256(utf8('first')).slice(4)) }
-  const t = l.transaction({ signers: [alice.principalId], once: { id: once.id }, definitions: [usd, art], deltas: [{ entry: cash(150n), direction: 'mint', capability: null }, { entry: piece, direction: 'mint', capability: null }],
-    outputs: [{ ownership: owned(alice), resources: [cash(100n)] }, { ownership: owned(bob), resources: [piece] }, { toAccount: true, ownership: owned(bob), resources: [cash(50n)] },
-      { ownership: owned(dave), capability: capability(alice, { kind: 'MintCap', resourceIds: [usd.resourceId] }, { limits: { total: 90n, perTx: 60n, period: null } }) }] })
+  const t = l.transaction({ signers: [alice.principalId], once: { id: once.id }, definitions: [usd, art], takes: [made(100n, alice.principalId), made(50n, bob.principalId), { from: { supply: art.resourceId, unit }, amount: 1n, to: bob.principalId }],
+    outputs: [{ ownership: owned(alice) }, { ownership: owned(dave), capability: capability(alice, { kind: 'MintCap', resourceIds: [usd.resourceId] }, { limits: { total: 90n, perTx: 60n, period: null } }) }] })
   expect(ask({ kind: 'once', once }, { kind: 'resource', resourceId: usd.resourceId })).toEqual([{ txId: null, known: true }, null])
-  const [money, work, mint] = l.submit(t) as [VersionedObject, VersionedObject, VersionedObject]
-  expect(work.resources.every(isUnits)).toBe(true)
+  const [deed, mint] = l.submit(t) as [VersionedObject, VersionedObject]
 
-  expect(ask({ kind: 'balance', owner: bob.principalId, resourceId: usd.resourceId }, { kind: 'balance', owner: alice.principalId, resourceId: usd.resourceId },
-    { kind: 'object', holder: alice.principalId, objectId: money.objectId }, { kind: 'object', holder: bob.principalId, objectId: money.objectId }, { kind: 'once', once },
-    { kind: 'unit', unit, resourceId: art.resourceId }, { kind: 'unit', unit: nobody, resourceId: art.resourceId })).toEqual([50n, 0n, money, null, { txId: txId(t.intent.body), known: true }, { mintTxId: txId(t.intent.body) }, null])
+  expect(ask({ kind: 'balance', owner: bob.principalId, resourceId: usd.resourceId }, { kind: 'balance', owner: dave.principalId, resourceId: usd.resourceId }, { kind: 'balance', owner: bob.principalId, resourceId: unitAsset(art.resourceId, unit) },
+    { kind: 'object', holder: alice.principalId, objectId: deed.objectId }, { kind: 'object', holder: bob.principalId, objectId: deed.objectId }, { kind: 'once', once },
+    { kind: 'unit', unit, resourceId: art.resourceId }, { kind: 'unit', unit: nobody, resourceId: art.resourceId })).toEqual([50n, 0n, 1n, deed, null, { txId: txId(t.intent.body), known: true }, { mintTxId: txId(t.intent.body) }, null])
   expect(ask({ kind: 'resource', resourceId: usd.resourceId })[0]).toEqual({ definition: usd, supply: { totalMinted: 150n, totalBurned: 0n, circulating: 150n } })
   expect(ask({ kind: 'program', bytes: true, program: ESCROW_REF[1] }, { kind: 'program', bytes: false, program: ESCROW_REF[1] }, { kind: 'program', bytes: true, program: nobody }, { kind: 'program', bytes: false, program: nobody }))
     .toEqual([encodeProgram(escrow), true, null, false])
@@ -37,23 +35,22 @@ it('tells what a ledger holds, by the program every replica runs', () => {
     laid: { form: null, terms: { ...terms, only: { kind: 'one', principalId: bob.principalId }, until: { kind: 'day', number: l.now / 86_400_000n + 2n } } } }, null, 25n, 5n])
 
   // What is left of a grant counts what was used, and the limit of each transaction
-  const left = () => ask({ kind: 'grant', giver: alice.principalId, timeMs: l.now, objectId: mint.objectId })[0]!.left, more = (n: bigint) => l.apply({ signers: [dave.principalId], refs: [mint], deltas: [{ entry: cash(n), direction: 'mint', capability: mint }], outputs: [{ ownership: owned(dave), resources: [cash(n)] }] })
+  const left = () => ask({ kind: 'grant', giver: alice.principalId, timeMs: l.now, objectId: mint.objectId })[0]!.left, more = (n: bigint) => l.apply({ signers: [dave.principalId], refs: [mint], takes: [{ ...made(n, dave.principalId), mint }] })
   expect([left(), more(50n) && left()]).toEqual([60n, 40n])
   expect(ask({ kind: 'grant', giver: bob.principalId, timeMs: l.now, objectId: mint.objectId })).toEqual([null])
 
   // An object that was used up, and what a contract wrote when it was settled
   const deal: EscrowAgreement = { buyer: alice.principalId, seller: bob.principalId, arbiter: carol.principalId, asset: cash(100n), deadlineMs: 2000n, documentDigest: sha256(utf8('contract')) }, agreement = signEscrowAgreement(l.ref, deal, alice, bob)
-  const [box] = l.apply({ signers: [alice.principalId], inputs: [{ object: money }], statements: [agreement], outputs: [lockEscrow(l.ref, deal, agreement)] }) as [VersionedObject]
-  expect(ask({ kind: 'object', holder: heldRef(box).holder, objectId: box.objectId }, { kind: 'object', holder: alice.principalId, objectId: money.objectId })).toEqual([box, null])
-  expect(ask({ kind: 'consumed', objectRef: heldRef(money) })[0]!.object).toEqual(sha256(encodeLedgerCbor(encodeVersionedObject(money))))
-  const { input, output } = settleEscrow(box, deal, 'Release')
-  l.apply({ signers: [alice.principalId], inputs: [input], outputs: [output] })
+  const [box] = l.apply({ ...lockEscrow(l.ref, deal, agreement), inputs: [{ object: deed }] }) as [VersionedObject]
+  expect(ask({ kind: 'object', holder: heldRef(box).holder, objectId: box.objectId }, { kind: 'object', holder: alice.principalId, objectId: deed.objectId })).toEqual([box, null])
+  expect(ask({ kind: 'consumed', objectRef: heldRef(deed) })[0]!.object).toEqual(sha256(encodeLedgerCbor(encodeVersionedObject(deed))))
+  l.apply(settleEscrow(box, deal, 'Release', [alice.principalId]))
   const [effect] = l.state.intentions.keys()
   expect(ask({ kind: 'intention', holder: heldRef(box).holder!, effectId: Uint8Array.from(Buffer.from(effect!, 'hex')) })[0]).toMatchObject({ topic: 'ledger.consumed' })
 
   // Once the marks of its time are gone, nobody can tell from the state whether it was carried out
   l.now += 70n * 24n * 60n * 60_000n
-  l.apply({ signers: [alice.principalId], once: { id: onceId(Number(l.now / 60_000n) + 5, new Uint8Array(28)) }, outputs: [{ ownership: owned(alice), resources: [] }] })
+  l.apply({ signers: [alice.principalId], once: { id: onceId(Number(l.now / 60_000n) + 5, new Uint8Array(28)) }, outputs: [{ ownership: owned(alice) }] })
   expect(ask({ kind: 'once', once })).toEqual([{ txId: null, known: false }])
 })
 it('tells when something of another ledger was used up', async () => {
