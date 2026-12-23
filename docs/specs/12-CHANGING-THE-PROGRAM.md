@@ -10,14 +10,14 @@ A ledger's binding names the hash of its program. A replica today refuses every 
 
 ## 2. The rule
 
-1. **Each stretch of the log runs with the program bound for it.** The replica takes the module from the log. It brings no rules of its own, so it has nothing to compare them with, and there is one way to run a ledger, not one for each version.
+1. **Each stretch of the log runs with the program bound for it.** The replica takes the module from the log. It brings no rules of its own, so there is one way to run a ledger, not one for each version. A native build of the same rules may stand in for the module where it is faster, if it gives the same bytes; the module in the log is what counts.
 2. **The state goes over as it is.** A new program starts from the root the one before it left. Nothing is issued again, and no transaction runs twice.
 3. **What is final stays.** A transaction keeps the outcome it had under the program it was ordered under.
 4. **Nobody changes the rules overnight.** A change is announced in the log and takes effect after a waiting time, which the ledger's genesis sets (§4).
 
 ## 3. Who may change it
 
-The log's authority, as for everything else: the owner, or more than two thirds of the voters where there are voters (`packages/runtime/src/voters.ts`; `bind` is among what only they may do together). There is no list of approved programs signed by somebody, since whoever held that key would stand above every ledger.
+The log's authority, as for everything else: the owner, or more than two thirds of the voters where there are voters (`packages/runtime/src/voters.ts`; `bind` is among what only they may do together). There is no list of approved programs, signed by somebody or shipped with a release: whoever kept it would stand above every ledger (§7).
 
 **What a holder has to know.** *Whoever can change the program can change what your money is worth.* Two thirds of the voters can bind rules that give everything to one of them, and an owner alone can do so in a ledger without voters. No mechanism in the rules prevents that, because it is the rules that change. What protects a holder is:
 
@@ -65,17 +65,22 @@ A person signs after seeing what a transaction does. Under other rules the same 
 
 Things signed to last, such as an agreement or an offer, rest on contracts in the ledger's `programs` table. **A new version never changes what a contract that is already there decides.** The golden vectors of every released version are run against each later one, and Lean's theorems about the evaluator hold for both. If that ever has to change, contracts of the old kind keep the evaluator they were made for.
 
-## 7. Clients
+## 7. Any program, and what a client says about it
 
-Replicas follow any program. But a client also shows people their money and what they are about to sign, and for that it has to understand the rules.
+**A ledger belongs to its log.** The rules are in the log, and Chronolog runs them. So every program that a log's own authority has bound runs, whoever wrote it. No release of ours has to know it, no server has to allow it, and a group may have rules of its own.
 
-- **The package carries a file of the programs it knows** (`programs.json`): for each release the module's hash, the version, what it `adopts`, and which forms of transaction and query it speaks. Every release adds a line, and none is taken out.
-- A client that meets a program it does not know goes on folding, so roots and finality stay right. It shows no balances and signs nothing, and says by name that it needs an update (`LEDGER_NEEDS_UPDATE`). It refuses nothing for good: with the update it goes on where it was.
-- It says so **before** the change too. The waiting change is in the log, so a page can tell its owner in time that it will need a newer version.
-- A client reads through the program's own queries, not by going into its tables. So a new layout does not touch it. What it must know of an older program is only how to write a transaction and a query for it. From the first release on, each client can do that for every program in its file. That is the price of ledgers that last, and these forms should change seldom.
-- A program that is in no file, because somebody wrote their own, is folded and shown as unknown. That is no fault of the log, and no client says that such a ledger is genuine.
+**It cannot harm the device that runs it.** That is what makes this safe to say, and it rests on the limits of [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md) alone, never on who wrote the module: it has no imports, so no clock, network, files or keys of the device; its work is metered (§5 there) and its memory bounded; and it sees nothing but the state of its own topic and the facts sent to it. In a private ledger it is given that state's key, and has no way to send it anywhere but into its own answers. Bad rules can ruin the ledger they are the rules of, and nothing else.
 
-**What a new client checks at the first binding.** Today every replica builds the genesis state again, so that nobody can start a ledger with value nobody issued. The module does that itself: the binding names a genesis and never a state, and `start` makes the first root from it. A rebind names neither.
+**A client reads and writes through named interfaces.** A program says which it offers, by name and version, such as `ledger/read/1` for balances, objects, definitions and requests, and `ledger/transaction/1` for the form of what is signed. The client asks the program (`query`) and never goes into its tables. So it works with every program that offers an interface it speaks, and a new layout or new rules do not touch it. If the program offers none, the client goes on folding, so roots and finality stay right, and says by name what is missing (`LEDGER_INTERFACE_UNKNOWN`, with the names). It refuses nothing for good.
+
+**What a person sees before signing comes from the program itself.** The client runs the transaction on the present state (`trial`) and shows what changes for that person, by comparing the roots before and after (`changes`). That is true under any rules. The words a client has for the kit's own contracts come on top.
+
+**The hashes a package ships are a label.** Its file `programs.json` has a line for each release: the module's hash, the version, what it `adopts`, and its interfaces. By it a client can say "ledger 1.3" or "rules of its own". It never decides whether a ledger runs, can be read, or can be paid from.
+
+- Whoever takes value from outside decides which rules they accept, as Namlu does for ku: they name module hashes themselves, and a change that is waiting (§4) tells them in time.
+- A client says when the rules are not of a known release, since nobody here has looked at those. That is a remark and no warning sign: a group that wrote its own rules did nothing wrong.
+
+**What a new client checks at the first binding.** Today every replica builds the genesis state again, so that nobody can start a ledger with value nobody issued. The module does that itself: the binding names a genesis and never a state, and `start` makes the first root from it. A rebind names neither. With rules of its own a ledger can of course issue what those rules allow, and that is what the label is for.
 
 ## 8. Vaults
 
@@ -102,7 +107,8 @@ None of it is about money, so other programs on a log can use all of it.
 - A ledger is made with version A, used, changed to B with a conversion and then to C without, by voters. A replica that was offline all the time, one that starts from a checkpoint, and one that replays from the genesis come to the same roots.
 - The same with a change that is replaced while it waits, one that is withdrawn, one that cannot take over, and a shortened waiting time.
 - A payment signed for A and ordered under B is refused by name.
-- A client that knows only A folds B, shows no balances and signs nothing.
+- A client that never heard of B's hash reads balances and pays under B, since B offers the same interfaces, and labels it as rules of its own. With a program that offers none of them it folds on and names what is missing.
+- A module that loops, asks for memory without end, answers nonsense or gives another root on a second run stops nothing but its own ledger, and tells nobody a key.
 - An exit begun under A before the change is paid after it.
 - In Lean: conversions keep what people have, and no order of changes lets one take effect before its waiting time.
 - In TLA+: all replicas switch at the same place, also when the change and the transactions reach them in different orders.
