@@ -2,7 +2,8 @@ import { expect, it } from 'vitest'
 import { bftPolicy, deviceSubjectOf, inviteIdOf, signInviteRedeem, type AuthorityAssertion } from '@chronolog/peer-session'
 import { keySigner, pay, signTransition } from '@chronolog-ledger/kit'
 import { changeVoters, createLedgerLog, createLogIdentity, GATED, governedBy, LEDGER_DOMAIN, openLedger, personal, type LedgerSession } from './index.js'
-import { BFT, openLog, setup, type Member } from './ordered.fixture.js'
+import { BFT, onceNo, openLog, setup, type Member } from './ordered.fixture.js'
+import { enter } from './testing.js'
 
 const committee = (who: readonly Member[]) => ({ [LEDGER_DOMAIN]: bftPolicy(who.map(k => k.orders.publicKeyHex), { intervalMs: 0 }) })
 const ids = (who: readonly { readonly id: string }[]) => who.map(k => k.id)
@@ -30,8 +31,8 @@ it('leaves an owner nothing to govern alone once the ledger is bound, and no pay
     ['no more voters', { relation: 'quorum', quorum: null }],
     ['a voter out of the log', { relation: 'revoke_device', principalHex: members[0]!.id }],
     ['a member who pays out of the log', { relation: 'revoke_device', principalHex: bob.id }],
-    ['a payer banned', { relation: 'ban', subject: bob.id, banned: true }],
-    ['a voter banned', { relation: 'ban', subject: members[0]!.id, banned: true }],
+    ['a payer banned', { relation: 'ban', subject: deviceSubjectOf(bob.id), banned: true }],
+    ['a voter banned', { relation: 'ban', subject: deviceSubjectOf(members[0]!.id), banned: true }],
     ['a payer who may not write', takes(bob.id, 'writer')],
     ['a voter who may not write', takes(members[0]!.id, 'writer')],
     ['a newcomer who writes', { relation: 'grant', subject: deviceSubjectOf(more[0]!.id), role: 'admin', target: `domain:${LEDGER_DOMAIN}` }],
@@ -80,12 +81,12 @@ it('takes in a newcomer by an invitation the voters agreed to, and the newcomer 
   await send(a, 10n, key.principalId)
   for (let i = 0; i < 2; i++) await net.settle()
   clock.t += 10
-  const paid = await c.submit(signTransition(ref, pay({ from: key.principalId, to, resourceId: coin.resourceId, amount: 4n }), [key]), { commandId: 'carol-1', authorTimeMs: ++clock.t })
+  const paid = await enter(c, signTransition({ ...ref, author: c.author }, { ...pay({ from: key.principalId, to, resourceId: coin.resourceId, amount: 4n }), once: { id: onceNo(900) } }, [key]), { commandId: 'carol-1', authorTimeMs: ++clock.t })
   for (let i = 0; i < 3; i++) await net.settle()
   expect([a, b, c, ...m].map(r => [r.status(paid.factId), r.outcome(paid.factId)])).toEqual(Array(7).fill(['final', 'accepted']))
   expect(await balance(b, to)).toBe(4n)
-  // The one thing about newcomers an owner still does alone (Spec 00 §5.1, ask 12). Who is in stays in
-  expect(await a.session.submitAuthority([{ relation: 'revoke_invite', inviteId }])).toMatchObject({ ok: true })
+  // Nor does an owner alone keep the next ones out
+  expect(await a.session.submitAuthority([{ relation: 'revoke_invite', inviteId }])).toMatchObject({ ok: false, code: 'AUTHORITY_QUORUM_REQUIRED' })
   expect(c.session.authority!.latest().registers.devices.has(carol.id)).toBe(true)
 })
 

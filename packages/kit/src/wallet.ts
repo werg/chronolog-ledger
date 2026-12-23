@@ -13,8 +13,9 @@ export interface WalletLedger<Result> {
   row(id: string): Promise<LaidRow | null>
   /** The most a fact with this payload can count, which its bytes tell. One that counts more than the ledger allows nobody is asked to sign. */
   bound(payload: Uint8Array): Promise<bigint>
+  /** `approved`: the transaction (its id) that this device's person agreed to, since to enter it can be to sign it. */
   submit(transition: { intent: TransitionIntent; keys: readonly Uint8Array[]; statements: readonly SignedStatement[]; imports: readonly LedgerImport[]; evidence: readonly Uint8Array[] },
-    options: { commandId: string }): Promise<Result>
+    options: { commandId: string; approved: Uint8Array }): Promise<Result>
 }
 /** Shows a person what they are about to sign and answers with their decision. */
 export type Approve = (review: IntentReview, body: IntentBody) => boolean | Promise<boolean>
@@ -65,7 +66,7 @@ export class Wallet<Result> {
       if (!signature) return null
       signed.push({ principalId: c.principalId, publicKey: c.publicKey, sign: () => signature })
     }
-    return await this.ledger.submit(signTransition(terms, plan, signed, options.others, body), { commandId: toHex(body.once.id) })
+    return await this.ledger.submit(signTransition(terms, plan, signed, options.others, body), { commandId: toHex(body.once.id), approved: txId(body) })
   }
 }
 /** Someone else who signs the same intent, wherever their key is. */

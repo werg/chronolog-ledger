@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { heldRef, toHex } from '@chronolog-ledger/core'
 import { newOnce, pay, signTransition } from '@chronolog-ledger/kit'
 import { installLedgerCheckpoint, loadLedgerProgram, openLedger, reconcilePeerSessions, type LedgerSession } from '@chronolog-ledger/runtime'
-import { LedgerNetwork, ManualClock } from '@chronolog-ledger/runtime/testing'
+import { enter, LedgerNetwork, ManualClock } from '@chronolog-ledger/runtime/testing'
 import {
   aliceId, bobId, documentDigest, draftAgreement, edit, fund, identity, ledgerRoot, notaryId, openPurchase, ownersPolicy, paidTo, readDocument, runEscrowDemo, settleEscrowed, type Purchase,
 } from './escrow-demo.js'
@@ -128,8 +128,8 @@ describe('checkpoints', () => {
     expect(await carol.finalEffect(paid.effects[0]!)).toEqual(await alice.finalEffect(paid.effects[0]!))
     // Later facts reach it peer to peer
     world.clock.t += 10
-    const back = signTransition(p.ledger, { ...pay({ from: p.seller.principalId, to: p.buyer.principalId, resourceId: p.usd.resourceId, amount: 30n }), once: { id: newOnce(undefined, world.clock.t) } }, [p.seller])
-    expect((await alice.submit(back, { commandId: 'back' })).outcome).toBe('accepted')
+    const back = signTransition({ ...p.ledger, author: alice.author }, { ...pay({ from: p.seller.principalId, to: p.buyer.principalId, resourceId: p.usd.resourceId, amount: 30n }), once: { id: newOnce(undefined, world.clock.t) } }, [p.seller])
+    expect((await enter(alice, back, { commandId: 'back' })).outcome).toBe('accepted')
     await reconcilePeerSessions(alice.session, carol.session)
     expect(ledgerRoot(carol)).toEqual(ledgerRoot(alice))
     expect(await held(carol, p.buyer.principalId, world)).toBe(30n)

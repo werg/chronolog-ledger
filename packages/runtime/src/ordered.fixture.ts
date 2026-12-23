@@ -8,7 +8,7 @@ import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import {
   admitAs, consensus, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, loadLedgerProgram, openLedger, ordered, replicated, type LedgerProfile, type LedgerSession, type Orderer,
 } from './index.js'
-import { genesisOf, LedgerNetwork, ManualClock } from './testing.js'
+import { enter, genesisOf, LedgerNetwork, ManualClock } from './testing.js'
 
 export type Identity = ReturnType<typeof createLogIdentity>
 /** Somebody with a device, and the key they order with if the log names them for that. */
@@ -88,7 +88,7 @@ export async function setup(kind: Kind, seats?: (m: readonly LedgerSession[]) =>
   let count = 0
   /** Alice pays `amount` to `payee`, written on the replica `on`. */
   const send = async (on: LedgerSession, amount: bigint, payee = to.principalId, authorTimeMs = ++clock.t) =>
-    on.submit(signTransition(ref, { ...pay({ from: from.principalId, to: payee, resourceId: coin.resourceId, amount }), once: { id: onceNo(++count) } }, [from]), { commandId: `pay-${count}`, authorTimeMs })
+    enter(on, signTransition({ ...ref, author: on.author }, { ...pay({ from: from.principalId, to: payee, resourceId: coin.resourceId, amount }), once: { id: onceNo(++count) } }, [from]), { commandId: `pay-${count}`, authorTimeMs })
   const balance = async (on: LedgerSession, who: Uint8Array) => (await on.balances(who)).get(toHex(coin.resourceId)) ?? 0n
   /** What a replica says of entries. */
   const says = (on: LedgerSession, ...ids: string[]) => ids.map(id => [on.status(id), on.outcome(id)])

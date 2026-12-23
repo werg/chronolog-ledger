@@ -4,14 +4,14 @@ import { accountOf, asset, beginVault, Bridge, followHandover, freshOutput, keyS
 import { bftPolicy, certificateSigners } from '@chronolog/peer-session'
 import { certifyState, finalState, importOf, LEDGER_DOMAIN, signAttestation, type LedgerSession } from './index.js'
 import { head, ONE, onceNo, openLog, OWNED, type Identity, type Member } from './ordered.fixture.js'
-import { genesisOf } from './testing.js'
+import { enter, genesisOf } from './testing.js'
 
 type Log = Awaited<ReturnType<typeof openLog>>
 let count = 0
 /** `who` writes a plan on their replica of `log`; the outcome, and output 0 once it is accepted. */
 async function write({ clock, ref, alice, a, b }: Log, who: Identity, plan: IntentPlan, others: readonly Identity[] = []) {
-  const transition = signTransition(ref, { ...plan, once: { id: onceNo(++count), ...plan.once } }, [keySigner(who)], others.map(keySigner))
-  const { outcome } = await (who === alice ? a : b).submit(transition, { commandId: `w-${count}`, authorTimeMs: ++clock.t })
+  const on = who === alice ? a : b, transition = signTransition({ ...ref, author: on.author }, { ...plan, once: { id: onceNo(++count), ...plan.once } }, [keySigner(who)], others.map(keySigner))
+  const { outcome } = await enter(on, transition, { commandId: `w-${count}`, authorTimeMs: ++clock.t })
   return { outcome, made: () => freshOutput(transition.intent.body, 0) }
 }
 type Ref = Parameters<LedgerSession['object']>[0]

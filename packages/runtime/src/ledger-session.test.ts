@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { admitAs, createLogIdentity, reconcilePeerSessions } from '@chronolog/peer-session'
-import { effectId, encodeGenesis, encodeLedgerCbor, fromHex, sha256, text, toHex, utf8, type LedgerImport } from '@chronolog-ledger/core'
+import { effectId, encodeGenesis, encodeLedgerCbor, fromHex, sha256, text, toHex, txId, utf8, type LedgerImport } from '@chronolog-ledger/core'
 import {
   accountOf, addDevices, allow, asPerson, asset, capture, changeNow, defineAsset, forDays, freshOutput, hold, keySigner, onceFor, pay, person, PERSON_REF, personOf, readPerson, revoke, setAside, signTransition, takeFrom,
   type IntentPlan, type LedgerTerms, type Signer,
@@ -10,7 +10,7 @@ import { loadLedgerProgram } from './content.js'
 import { LEDGER_DOMAIN, transitionPayload, type LedgerSession } from './ledger-session.js'
 import { onceNo } from './ordered.fixture.js'
 import { createLedgerLog, openLedger } from './replica.js'
-import { genesisOf } from './testing.js'
+import { enter, genesisOf } from './testing.js'
 
 const SLACK = 1_000
 type Genesis = Parameters<LedgerSession['bind']>[1]
@@ -40,9 +40,9 @@ async function log() {
     await sync()
   }
   let count = 0
-  const sign = (plan: IntentPlan, others: readonly Signer[] = []) => signTransition(ref, { ...plan, once: { id: onceNo(++count), ...plan.once } }, [alice, bob, ...others])
-  const submit = (on: LedgerSession, transition: ReturnType<typeof sign>) => on.submit(transition, { commandId: toHex(transition.intent.body.once.id), authorTimeMs: ++clock.t })
-  const run = (plan: IntentPlan, on = a, others: readonly Signer[] = []) => submit(on, sign(plan, others))
+  const sign = (plan: IntentPlan, others: readonly Signer[] = [], on = a) => signTransition({ ...ref, author: on.author }, { ...plan, once: { id: onceNo(++count), ...plan.once } }, [alice, bob, ...others])
+  const submit = (on: LedgerSession, transition: ReturnType<typeof sign>) => enter(on, transition, { commandId: toHex(transition.intent.body.once.id), authorTimeMs: ++clock.t })
+  const run = (plan: IntentPlan, on = a, others: readonly Signer[] = []) => submit(on, sign(plan, others, on))
   return { clock, a, b, ref, alice, bob, owner, bind, sync, settle, sign, submit, run }
 }
 const root = (l: LedgerSession): string => {
@@ -87,16 +87,19 @@ describe('the ledger on a page log', () => {
   })
 
   it('refuses a second use of an escrow and a forged signature, leaving the state as it was', async () => {
-    const { a, p, deal, sign, submit, run, fund, escrowed } = await setup()
+    const { a, b, p, deal, sign, submit, run, fund, escrowed } = await setup()
     expect((await submit(a, fund)).outcome).toBe('accepted')
     expect((await run(p.settle(escrowed, deal, 'Release'))).outcome).toBe('accepted')
     const before = await a.balances(p.buyer.principalId)
     expect(await run(p.settle(escrowed, deal, 'Refund'))).toMatchObject({ outcome: 'object:already_consumed', effects: [] })
     // The buyer's signature replaced by one of the seller's
-    const other = sign(p.lock(deal)), theirs = sign({ signers: [p.seller.principalId] })
-    expect((await submit(a, { ...other, intent: { ...other.intent, signatures: theirs.intent.signatures } })).outcome).toBe('auth:invalid_signature')
+    const onB = sign(p.lock(deal), [], b), theirs = sign({ signers: [p.seller.principalId] }), as = (t: typeof onB, { signatures }: typeof onB.intent) => ({ ...t, intent: { ...t.intent, signatures } })
+    expect((await submit(b, as(onB, theirs.intent))).outcome).toBe('auth:invalid_signature')
+    // Whoever enters it has signed by that, and nobody else has
+    const onA = sign(p.lock(deal))
+    expect([onA.intent.signatures, (await submit(b, as(onB, onA.intent))).outcome, (await submit(a, as(onA, onB.intent))).outcome]).toEqual([[null], 'auth:not_signed', 'auth:signed_twice'])
     // The same intention twice is one
-    expect((await a.submit(fund, { commandId: 'again' })).outcome).toBe('once:done')
+    expect((await enter(a, fund, { commandId: 'again' })).outcome).toBe('once:done')
     expect(await a.balances(p.buyer.principalId)).toEqual(before)
   })
 
@@ -108,9 +111,18 @@ describe('the ledger on a page log', () => {
     expect(transitionPayload({ ...t, evidence: [new Uint8Array(most)] }).length).toBeGreaterThan(most)
     const before = a.session.provisionalCommands(LEDGER_DOMAIN).length
     for (const over of [{ ...t, evidence: [new Uint8Array(most + 1)] }, { ...t, statements: [{ ...statement, core: { ...statement.core, payload: large } }] }, { ...t, imports: [imported] }]) {
-      await expect(a.submit(over, { commandId: 'large' })).rejects.toThrow('LEDGER_PART_TOO_LARGE:')
+      await expect(enter(a, over, { commandId: 'large' })).rejects.toThrow('LEDGER_PART_TOO_LARGE:')
     }
     expect(a.session.provisionalCommands(LEDGER_DOMAIN)).toHaveLength(before)
+  })
+
+  it('enters nothing in its person\'s name that they did not agree to', async () => {
+    const { a, b, p, fund, sign } = await setup(), before = a.session.provisionalCommands(LEDGER_DOMAIN).length, other = sign({ signers: [p.buyer.principalId] })
+    for (const approved of [undefined, txId(other.intent.body)]) await expect(a.submit(fund, { commandId: 'unseen', ...approved && { approved } })).rejects.toMatchObject({ code: 'LEDGER_NOT_APPROVED' })
+    expect(a.session.provisionalCommands(LEDGER_DOMAIN)).toHaveLength(before)
+    // What only others signed is entered for them
+    const theirs = sign({ signers: [p.buyer.principalId] }, [], b)
+    expect((await b.submit(theirs, { commandId: 'for-alice' })).outcome).toBe('accepted')
   })
 
   it('tells what a payload can count, also one that is no transaction', async () => {

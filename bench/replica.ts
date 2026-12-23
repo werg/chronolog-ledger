@@ -4,7 +4,7 @@ import { fromHex, sha256, utf8 } from '@chronolog-ledger/core'
 import { asset, keySigner, newOnce, pay, payAll, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, loadLedgerProgram, openLedger, runMember, takeSeat, type DomainLogGenesis, type LedgerSession, type LedgerTransition } from '@chronolog-ledger/runtime'
 import { genesisOf } from '@chronolog-ledger/runtime/testing'
-import { createLogIdentity, isSequencePolicy, PeerFactLink, ProtocolStepJournal } from '@chronolog/peer-session'
+import { createLogIdentity, isSequencePolicy, PeerFactLink, ProtocolStepJournal, type PrincipalId } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 
 export type Identity = ReturnType<typeof createLogIdentity>

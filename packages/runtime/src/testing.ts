@@ -3,11 +3,14 @@
  * between them that can be cut, over a clock that moves only when told to.
  */
 import { PeerFactLink } from '@chronolog/peer-session'
-import type { GenesisForm, ResourceDescriptor } from '@chronolog-ledger/core'
+import { txId, type GenesisForm, type ResourceDescriptor } from '@chronolog-ledger/core'
 import { encodeProgram } from '@chronolog-ledger/crl-ref'
 import type { Start } from '@chronolog-ledger/kit/testing'
 import { takeSeat, type Seat, type SeatOptions } from './committee.js'
-import type { LedgerSession } from './ledger-session.js'
+import type { LedgerSession, LedgerTransition, Write } from './ledger-session.js'
+
+/** Enter what whoever has this replica agreed to unseen, as tests, demos and measurements do. An app shows it to them first (`Wallet`). */
+export const enter = (on: LedgerSession, transition: LedgerTransition, write: Omit<Write, 'approved'>) => on.submit(transition, { ...write, approved: txId(transition.intent.body) })
 
 /** What a genesis says of an asset; its id follows from this and the log. */
 export const inGenesis = ({ issuerPrincipalId, kind, salt, displayDecimals, mintedBy, maxSupply, program, metadataDigest }: ResourceDescriptor): NonNullable<GenesisForm['resources']>[number] =>

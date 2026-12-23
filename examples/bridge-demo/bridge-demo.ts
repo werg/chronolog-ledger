@@ -29,7 +29,7 @@ import {
 import {
   admitAs, certifyState, createLedgerLog, createLogIdentity, finalState, importOf, LEDGER_DOMAIN, LedgerSession, loadLedgerProgram, openLedger, market, reconcilePeerSessions, signAttestation,
 } from '@chronolog-ledger/runtime'
-import { genesisOf } from '@chronolog-ledger/runtime/testing'
+import { enter, genesisOf } from '@chronolog-ledger/runtime/testing'
 
 function ensure(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -63,9 +63,9 @@ async function demoLedger(clock: { t: number }, parties: readonly LogIdentity[],
     },
     /** `who` signs a plan and writes it on their own replica. `others` signed statements in it. */
     async write(who: LogIdentity, plan: IntentPlan, commandId: string, others: readonly LogIdentity[] = []) {
-      const on = replicas[parties.indexOf(who)]!, transition = signTransition(ref, { ...plan, once: { id: newOnce(undefined, clock.t), ...plan.once } }, [keySigner(who)], others.map(keySigner))
+      const on = replicas[parties.indexOf(who)]!, transition = signTransition({ ...ref, author: on.author }, { ...plan, once: { id: newOnce(undefined, clock.t), ...plan.once } }, [keySigner(who)], others.map(keySigner))
       clock.t += 10
-      const result = await on.submit(transition, { commandId, authorTimeMs: clock.t })
+      const result = await enter(on, transition, { commandId, authorTimeMs: clock.t })
       // The parties see each other's writes at once; the committee only has to when it signs
       await sync(replicas.slice(0, parties.length))
       return { ...result, output: (index: number) => freshOutput(transition.intent.body, index) }

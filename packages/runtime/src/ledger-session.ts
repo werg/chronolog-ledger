@@ -19,7 +19,7 @@ import {
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
 import {
   CHECKABLE_FUEL, decodeAnswers, decodeLedgerConfig, effectId, encodeEvidence, encodeGenesis, encodeLedgerCbor, encodeLedgerConfig, encodeLedgerImport, encodePayload, encodeQuestions, encodeSignedStatement,
-  encodeTransaction, encodeTransitionIntent, equalBytes, fromHex, holderOf, LEDGER_QUESTIONS, MAX_PART_BYTES, objectPrincipal, rulesHash, sigPayload, toHex, topic, topicsAsked, txId,
+  encodeTransaction, encodeTransitionIntent, equalBytes, fromHex, holderOf, LEDGER_QUESTIONS, MAX_PART_BYTES, objectPrincipal, principalId, rulesHash, sigPayload, toHex, topic, topicsAsked, txId,
   type Answer, type CborVal, type GenesisForm, type GrantRecord, type HeldRef, type IntentBody, type LaidRow, type LedgerConfig, type LedgerImport, type LedgerLimits, type LedgerRules, type Question,
   type ResourceDescriptor, type SignedStatement, type SupplyRecord, type TransitionIntent, type U256, type VersionedObject,
 } from '@chronolog-ledger/core'
@@ -36,8 +36,8 @@ export const TRANSITION = 'transition'
 export type { ObjectFilter, RowFilter } from './tables.js'
 export { LEDGER_DOMAIN, LEDGER_FACT_FUEL, LEDGER_TOPICS, ledgerPageTopics } from './topics.js'
 
-/** The ledger an intent is for, the authority cut it names, and the most fuel it may count. */
-export interface LedgerTerms { readonly logId: Uint8Array; readonly domainId: string; readonly authorityCutMs: bigint; readonly maxFuel: bigint }
+/** The ledger an intent is for, the authority cut it names, the most fuel it may count, and whose signature on the entry counts for what is in it (`LedgerSession.author`). */
+export interface LedgerTerms { readonly logId: Uint8Array; readonly domainId: string; readonly authorityCutMs: bigint; readonly maxFuel: bigint; readonly author: Uint8Array | null }
 
 /** One signed ledger transition and what it brings with it. */
 export interface LedgerTransition {
@@ -96,14 +96,19 @@ export interface Dispute {
   readonly facts: readonly { readonly factId: string; readonly outcome: string }[]
 }
 
-export type Write = { readonly commandId: string; readonly authorTimeMs?: number }
+export interface Write {
+  readonly commandId: string
+  readonly authorTimeMs?: number
+  /** The transaction (its id) that this device's person agreed to. One that names them as a signer needs it: to enter it is to sign it. A `Wallet` gives it after its review. */
+  readonly approved?: Uint8Array
+}
 /** The replica a ledger runs on, and the only thing its kinds do differently. */
 export interface LedgerHost {
   readonly session: LogSession
   readonly genesis: DomainLogGenesis
   readonly cas: ContentAddressedStore
   /** Author a transition in `topic` and return the entry's id once it is folded here, provisionally. */
-  write(topic: string, input: Uint8Array, write: Write): Promise<string>
+  write(topic: string, input: Uint8Array, write: Omit<Write, 'approved'>): Promise<string>
 }
 
 /** An app's session: its outbox keeps the write on the device and syncs it with the page's log service and peers. */
@@ -126,8 +131,11 @@ export class LedgerSession {
   readonly cas: ContentAddressedStore
   readonly genesis: DomainLogGenesis
   private readonly tables: LedgerTables<LogSessionSnapshot>
+  /** The principal of this device's key. */
+  private readonly me: Uint8Array
   private constructor(private readonly host: LedgerHost, readonly domain: string) {
     const { session } = host
+    this.me = principalId(session.identity.publicKey)
     this.session = session
     this.genesis = host.genesis
     this.cas = host.cas
@@ -159,7 +167,9 @@ export class LedgerSession {
   /** All that decides what a transaction does here, but for the transaction and the state: by this another ledger knows this one. */
   get rules(): LedgerRules { return rulesOf(this.session.logId, this.domain, this.inForce) }
   /** What an intent for this ledger names, as the program in force says it, whoever wrote that. */
-  async terms(): Promise<LedgerTerms> { return { logId: fromHex(this.session.logId), domainId: this.domain, authorityCutMs: 0n, maxFuel: (await this.limits()).maxFuel } }
+  async terms(): Promise<LedgerTerms> { return { logId: fromHex(this.session.logId), domainId: this.domain, authorityCutMs: 0n, maxFuel: (await this.limits()).maxFuel, author: this.author } }
+  /** Whose signature on this device's entries counts for what is in them; null where the ledger's steps are checked by others, who don't see it yet (Spec 03 §2.1). */
+  get author(): Uint8Array | null { return this.binding && this.config.checkable ? null : this.me }
   /** Why this device cannot use the ledger, or null: there is none yet, or its program does not offer what this code asks by. Roots and finality are right all the same. */
   async refusal(): Promise<'LEDGER_UNBOUND' | 'LEDGER_INTERFACE_UNKNOWN' | null> {
     if (!this.binding) return 'LEDGER_UNBOUND'
@@ -268,9 +278,11 @@ export class LedgerSession {
    * Write one transition. It applies provisionally at once. `commandId` makes the request retryable, and the ids of its effects come from it. The transition's
    * own `once` is what lets it happen a single time, however often and by whomever it is written.
    */
-  async submit(transition: LedgerTransition, options: Write): Promise<SubmitResult> {
+  async submit(transition: LedgerTransition, { approved, ...options }: Write): Promise<SubmitResult> {
     void this.inForce
     const { body } = transition.intent
+    if (body.requiredSigners.some(who => equalBytes(who, this.me)) && !(approved && equalBytes(approved, txId(body))))
+      throw Object.assign(new Error('LEDGER_NOT_APPROVED: to enter this is to sign it, and nobody on this device agreed to it'), { code: 'LEDGER_NOT_APPROVED' })
     // An entry stands in one of the topics it uses. The account with the mark of `once` always is one
     const factId = await this.host.write(topic('account', body.once.at), transitionPayload(transition), options)
     const outcome = this.outcome(factId) ?? 'pending'

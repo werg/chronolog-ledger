@@ -2,6 +2,7 @@ import { expect, it } from 'vitest'
 import { toHex } from '@chronolog-ledger/core'
 import { keySigner, newOnce, payExit, signTransition } from '@chronolog-ledger/kit'
 import { createLogIdentity } from '@chronolog-ledger/runtime'
+import { enter } from '@chronolog-ledger/runtime/testing'
 import { runBridgeDemo } from './bridge-demo.js'
 
 it('carries an asset to a ledger on another page log and back, through a change of its committee, and out of it once that one is silent', async () => {
@@ -13,6 +14,6 @@ it('carries an asset to a ledger on another page log and back, through a change 
   // The same exit pays nobody twice, even as another request
   const { home, back, vault } = run, signer = keySigner(alice)
   expect(toHex(back.attestation.logId)).toBe(run.away.first.session.logId)
-  const twice = signTransition(home.ref, { ...payExit(vault, back, signer.principalId), once: { id: newOnce(undefined, home.clock.t) } }, [signer])
-  expect((await home.first.submit(twice, { commandId: 'twice', authorTimeMs: home.clock.t + 10 })).outcome).toBe('import:already_used')
+  const twice = signTransition({ ...home.ref, author: home.first.author }, { ...payExit(vault, back, signer.principalId), once: { id: newOnce(undefined, home.clock.t) } }, [signer])
+  expect((await enter(home.first, twice, { commandId: 'twice', authorTimeMs: home.clock.t + 10 })).outcome).toBe('import:already_used')
 }, 480_000)

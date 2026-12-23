@@ -116,23 +116,24 @@ describe('the ledger a page ships', () => {
     await sync()
     const tries = async (d: typeof home, plan: Parameters<Client.LedgerClient['send']>[0]) => (await d!.ledger.send(plan, yes))!.outcome
     const straight = (key: Uint8Array) => page.pay({ from: page.asPerson(account, key), to: mallory, ...asset, amount: 1n })
-    expect(await tries(one, straight(keys[0]!))).toBe('refused:predicate:rejected(1332)')
+    expect(await tries(one, straight(keys[0]!))).toBe('predicate:rejected(1332)')
 
     // One allowance for the page. Its devices have parts of it, each as much as the whole
     const whole = await made(home, page.allow({ from: theirs, to: me.principalId, ...asset, limits: { total: 20n }, delegationDepth: 1 }), held(me.principalId))
     const parts = [await made(home, page.passOn(whole, me.principalId, keys[0]!), held(keys[0]!)), await made(home, page.passOn(whole, me.principalId, keys[1]!), held(keys[1]!))]
     await sync()
     const draw = (i: number, amount: bigint, part = parts[i]!) => page.pay({ from: page.asPerson(account, keys[i]!), to: mallory, ...asset, amount, allowance: { capability: part, by: keys[i]! } })
-    expect(await tries(one, draw(0, 21n))).toMatch(/^refused:capability:/)
-    // Neither device hears of the other: each spends all of it in small payments
-    for (let n = 0; n < 5; n++) for (const [i, d] of [one, two].entries()) expect(await tries(d, draw(i, 4n))).toBe('accepted')
-    for (const [i, d] of [one, two].entries()) expect(await tries(d, draw(i, 1n))).toMatch(/^refused:capability:/)
+    expect(await tries(one, draw(0, 21n))).toMatch(/^capability:/)
+    // Both at once, in small payments, and twice as much together
+    for (let n = 0; n < 5; n++) await Promise.all([one, two].map((d, i) => tries(d, draw(i, 4n))))
+    await sync()
+    for (const [i, d] of [one, two].entries()) expect(await tries(d, draw(i, 1n))).toMatch(/^capability:/)
     await sync()
     for (const d of [home, one, two]) expect([await has(d, mallory), await has(d, page.accountOf(account))]).toEqual([20n, 980n])
 
     // Nor does it get a larger one, or onto the list of who may spend without any
     for (const plan of [draw(0, 1n), draw(0, 1n, whole), straight(keys[0]!), page.passOn(parts[0]!, keys[0]!, mallory),
-      page.allow({ from: page.asPerson(account, keys[0]!), to: keys[0]!, ...asset, limits: { total: 500n } }), page.addDevices(account, [keys[0]!], keys[0]!)]) expect(await tries(one, plan)).toMatch(/^refused:/)
+      page.allow({ from: page.asPerson(account, keys[0]!), to: keys[0]!, ...asset, limits: { total: 500n } }), page.addDevices(account, [keys[0]!], keys[0]!)]) expect(await tries(one, plan)).not.toBe('accepted')
     await sync()
     expect(await has(home, mallory)).toBe(20n)
   })

@@ -9,7 +9,7 @@ import {
   certifyState, createLogIdentity, exportRecord, finalState, importOf, installLedgerCheckpoint, LEDGER_DOMAIN, openLedger, replayRecord, sequenceCommittee, signAttestation,
 } from './index.js'
 import { believed, BFT, COMMITTEES, head, height, KINDS, ONE, onceNo, openLog, setup, SLACK } from './ordered.fixture.js'
-import { genesisOf } from './testing.js'
+import { enter, genesisOf } from './testing.js'
 
 /**
  * The ledger on Chronolog's `settled-sequence` lane: what an order its members agree on is for. Every
@@ -95,10 +95,10 @@ describe.each(KINDS)('what leaves a ledger ordered by $name', kind => {
     const { net, clock, alice, bob, a, all, ref, start } = await openLog(kind), buyer = keySigner(alice), seller = keySigner(bob)
     const p = purchase(ref, buyer, seller, { deadlineMs: BigInt(clock.t + 60_000) }), deal = p.agree(sha256(utf8('One desk for 100.')))
     await start(genesisOf(p.start))
-    const sign = (plan: Parameters<typeof signTransition>[1], n: number) => signTransition(ref, { ...plan, once: { ...plan.once, id: onceNo(n) } }, [buyer, seller])
+    const sign = (plan: Parameters<typeof signTransition>[1], n: number) => signTransition({ ...ref, author: a.author }, { ...plan, once: { ...plan.once, id: onceNo(n) } }, [buyer, seller])
     const lock = sign(p.lock(deal), 1), escrow = freshOutput(lock.intent.body, 0)
-    expect((await a.submit(lock, { commandId: 'fund', authorTimeMs: ++clock.t })).outcome).toBe('accepted')
-    const paid = await a.submit(sign(p.settle(escrow, deal, 'Release'), 2), { commandId: 'release', authorTimeMs: ++clock.t })
+    expect((await enter(a, lock, { commandId: 'fund', authorTimeMs: ++clock.t })).outcome).toBe('accepted')
+    const paid = await enter(a, sign(p.settle(escrow, deal, 'Release'), 2), { commandId: 'release', authorTimeMs: ++clock.t })
     expect(paid).toMatchObject({ outcome: 'accepted', effects: [{ holder: accountOf(escrow) }] })
     const [effect] = paid.effects
     expect(await a.finalEffect(effect!)).toBeNull()

@@ -24,7 +24,7 @@ import { purchase, type SignedDeal } from '@chronolog-ledger/kit/testing'
 import {
   admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, loadLedgerProgram, openLedger, reconcilePeerSessions, type Intention, type SubmitResult,
 } from '@chronolog-ledger/runtime'
-import { genesisOf } from '@chronolog-ledger/runtime/testing'
+import { enter, genesisOf } from '@chronolog-ledger/runtime/testing'
 
 function ensure(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -142,13 +142,13 @@ export async function draftAgreement(world: Purchase): Promise<{ agreement: Sign
   return { agreement: p.agree(documentDigest(document)), document }
 }
 
-const signed = (world: Purchase, plan: IntentPlan) => signTransition(world.p.ledger, { ...plan, once: { id: newOnce(undefined, world.clock.t), ...plan.once } }, [world.p.buyer, world.p.seller])
+const signed = (world: Purchase, plan: IntentPlan, on: LedgerSession) => signTransition({ ...world.p.ledger, author: on.author }, { ...plan, once: { id: newOnce(undefined, world.clock.t), ...plan.once } }, [world.p.buyer, world.p.seller])
 
 /** Lock Alice's money in escrow (on Alice's replica, at 200). */
 export async function fund(world: Purchase, agreement: SignedDeal, authorTimeMs = 200) {
-  const transition = signed(world, world.p.lock(agreement))
+  const transition = signed(world, world.p.lock(agreement), world.alice)
   world.clock.t = Math.max(world.clock.t, authorTimeMs)
-  const result = await world.alice.submit(transition, { commandId: 'fund-1', authorTimeMs })
+  const result = await enter(world.alice, transition, { commandId: 'fund-1', authorTimeMs })
   return { escrow: freshOutput(transition.intent.body, 0), result }
 }
 
@@ -156,7 +156,7 @@ export async function fund(world: Purchase, agreement: SignedDeal, authorTimeMs 
 export async function settleEscrowed(world: Purchase, agreement: SignedDeal, escrow: Held, branch: 'Release' | 'Refund', authorTimeMs: number,
     on: LedgerSession = world.alice): Promise<SubmitResult> {
   world.clock.t = Math.max(world.clock.t, authorTimeMs)
-  return on.submit(signed(world, world.p.settle(escrow, agreement, branch)), { commandId: branch.toLowerCase() + '-' + authorTimeMs, authorTimeMs })
+  return enter(on, signed(world, world.p.settle(escrow, agreement, branch), on), { commandId: branch.toLowerCase() + '-' + authorTimeMs, authorTimeMs })
 }
 
 /** Who a settlement paid, from the effect it wrote. */

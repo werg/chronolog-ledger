@@ -4,7 +4,7 @@ import { fromHex } from '@chronolog-ledger/core'
 import { asset, keySigner, pay, signTransition } from '@chronolog-ledger/kit'
 import { createLedgerLog, createLogIdentity, exportRecord, LEDGER_DOMAIN, loadLedgerProgram, openLedger, personal, replayRecord } from './index.js'
 import { onceNo } from './ordered.fixture.js'
-import { genesisOf } from './testing.js'
+import { enter, genesisOf } from './testing.js'
 
 // Chronolog limits guests over all public domains of a log that author time orders (`record.ts`)
 it.each([[true, ['authority', 'ledger', 'notes']], [false, ['authority', 'ledger']]])('replays a ledger beside another public domain, with guests: %s', async (guests, held) => {
@@ -17,7 +17,7 @@ it.each([[true, ['authority', 'ledger', 'notes']], [false, ['authority', 'ledger
   const coin = asset(ref, from.principalId, { name: 'coin', supply: 'fixed' }), account = { owner: from.principalId, resourceId: coin.resourceId }
   await ledger.bind(await loadLedgerProgram(), genesisOf({ resources: [coin], accounts: [{ ...account, amount: 100n }] }))
   clock.t += 10
-  const paid = await ledger.submit(signTransition(ref, { ...pay({ from: from.principalId, to: bob.principalId, resourceId: coin.resourceId, amount: 7n }), once: { id: onceNo(1) } }, [from]), { commandId: 'pay' })
+  const paid = await enter(ledger, signTransition({ ...ref, author: ledger.author }, { ...pay({ from: from.principalId, to: bob.principalId, resourceId: coin.resourceId, amount: 7n }), once: { id: onceNo(1) } }, [from]), { commandId: 'pay' })
   expect(paid.outcome).toBe('accepted')
   for (const ms of [0, 11 * 60_000, 0, 0]) {
     clock.t += ms

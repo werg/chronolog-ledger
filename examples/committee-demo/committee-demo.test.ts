@@ -29,7 +29,7 @@ describe('a committee as the ledger domain\'s finality signers', () => {
     expect(run.provisional).toBe('provisional')
     const policy = run.world.alice.session.finality('ledger').policy!
     expect(policy.quorum).toBe(3)
-    expect([...policy.keys].sort()).toEqual(run.members.map(m => m.publicKeyHex).sort())
+    expect([...policy.keys].sort()).toEqual(run.members.map(m => m.id).sort())
     // The document domain stays final by the owners' anchors
     expect(run.world.alice.session.finality('collab').policy?.keys).toHaveLength(2)
     const signables = run.views.map(v => v && raw(v.attestation))

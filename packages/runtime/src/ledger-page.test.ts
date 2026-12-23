@@ -7,7 +7,7 @@ import { accountOf, freshOutput, keySigner, newOnce, pay, signTransition, Wallet
 import { purchase } from '@chronolog-ledger/kit/testing'
 import { loadLedgerProgram } from './content.js'
 import { LEDGER_DOMAIN, ledgerPageTopics, LedgerSession } from './ledger-session.js'
-import { genesisOf } from './testing.js'
+import { enter, genesisOf } from './testing.js'
 
 const open: LogApplicationSession[] = []
 afterEach(async () => { await Promise.all(open.splice(0).map(app => app.close())) })
@@ -31,7 +31,7 @@ async function page(sealed: boolean) {
   const a = await device(owner), b = await device(member), people = [owner, member].map(keySigner), [mine, theirs] = people
   const p = purchase({ logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 0n, maxFuel: 10_000_000n }, mine!, theirs!, { purchases: 2, deadlineMs: BigInt(Date.now() + 3_600_000) })
   const sync = async () => { for (const { app } of [a, b, a]) await app.sync() }
-  return { a, b, p, sync, owner: mine!, member: theirs!, sign: (plan: IntentPlan) => signTransition(p.ledger, { ...plan, once: { id: newOnce(), ...plan.once } }, people) }
+  return { a, b, p, sync, owner: mine!, member: theirs!, sign: (on: LedgerSession, plan: IntentPlan) => signTransition({ ...p.ledger, author: on.author }, { ...plan, once: { id: newOnce(), ...plan.once } }, people) }
 }
 
 describe('the ledger of an app\'s page', () => {
@@ -42,14 +42,14 @@ describe('the ledger of an app\'s page', () => {
     await a.ledger.bind(await loadLedgerProgram(), genesisOf(p.start))
     await sync()
     expect([await a.ledger.refusal(), await b.ledger.refusal()]).toEqual([null, null])
-    const deal = p.agree(sha256(utf8('Purchase one desk.'))), lock = sign(p.lock(deal)), escrowed = freshOutput(lock.intent.body, 0)
-    expect(await a.ledger.submit(lock, { commandId: 'fund-1' })).toMatchObject({ outcome: 'accepted', effects: [] })
+    const deal = p.agree(sha256(utf8('Purchase one desk.'))), lock = sign(a.ledger, p.lock(deal)), escrowed = freshOutput(lock.intent.body, 0)
+    expect(await enter(a.ledger, lock, { commandId: 'fund-1' })).toMatchObject({ outcome: 'accepted', effects: [] })
     await sync()
     expect(await b.ledger.balances(accountOf(escrowed))).toEqual(new Map([[toHex(p.usd.resourceId), 100n]]))
     // The other device settles it, and with it what the escrow owes the outside
-    const released = await b.ledger.submit(sign(p.settle(escrowed, deal, 'Release')), { commandId: 'release-1' })
+    const released = await enter(b.ledger, sign(b.ledger, p.settle(escrowed, deal, 'Release')), { commandId: 'release-1' })
     expect(released).toMatchObject({ outcome: 'accepted', effects: [{ holder: accountOf(escrowed) }] })
-    expect((await b.ledger.submit(sign(p.settle(escrowed, deal, 'Refund')), { commandId: 'refund-1' })).outcome).toBe('object:already_consumed')
+    expect((await enter(b.ledger, sign(b.ledger, p.settle(escrowed, deal, 'Refund')), { commandId: 'refund-1' })).outcome).toBe('object:already_consumed')
     await sync()
     expect(await a.ledger.balances(p.seller.principalId)).toEqual(await b.ledger.balances(p.seller.principalId))
     expect(a.ledger.status(released.factId)).toBe('provisional')
