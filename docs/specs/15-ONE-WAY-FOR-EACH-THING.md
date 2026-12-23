@@ -17,6 +17,7 @@ The ledger and Chronolog have grown several mechanisms for the same job. This pa
 | It takes effect later, unless stopped | notice for the rules, a person's slow change | **one waiting act** (section 3) |
 | Several agree | voters' proposals, a treasury's approvals, helpers, recovery, renewal of presence | **an entry that carries the others' signatures** |
 | From one ledger to another | effects and outbox, imports, certificates, handovers, `Unused` | **a message**, shown by a path (Chronolog's `ANSWERS_PLAN.md`) |
+| Something outside the ledger is set off, such as a payout | an intention, and a `release` in the same entry with a destination | **the final outcome itself.** It covers what the entry set off, and whoever carries it out goes by the contract and the accounts in it. A destination of its own goes: only whoever entered it had chosen that, and the other signers hadn't signed it |
 | "Domain D had root R at time T" | finality certificate, settlement certificate, checkpoint claim, point | **a vote that names the root** |
 | Who decides what is final | notary, committee, members present | **one program** with settings (section 4) |
 
