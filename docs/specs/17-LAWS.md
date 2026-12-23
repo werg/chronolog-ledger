@@ -76,11 +76,14 @@ So a resource names its checker by its laws, and another checker is a change of 
 
 - the checker is given the finished proof in the form its kernel reads, and no source text, macros, scripts or search;
 - no proof with a gap, no axiom beyond those the laws name, no foreign code;
-- nothing the author claims to have checked before, and no cache of theirs.
+- **the law is read on its own, before anything of the submitter's is there,** so that no name or notation of theirs can change what it says;
+- **whatever is taken as checked already, such as a library or an interface, is the output of a pinned derivation** and never something the submitter brings along.
+
+**The source is kept beside the module, and is only the author's word** until somebody compiles it again and gets the same module. No safety rests on that, but people and agents read the source. So a client says which of the two it is.
 
 ## 4. How others know
 
-A check can take minutes and more than a gigabyte. Most devices will not repeat it, and no device can do so in the middle of working out the ledger. **So members who can run it say so, and the entry that admits the module carries what they said.**
+A small check takes less than a second. How long one of a whole program takes is not measured; it may be minutes and more than a gigabyte. Not every device can repeat that, and none in the middle of working out the ledger. **So members who can run it say so, and the entry that admits the module carries what they said.**
 
 - Whoever wants a program admitted enters source, module and proof, and pays for the check from an allowance.
 - Members who have run it sign a claim, the kind Chronolog has for every derivation. Nobody has to be drawn for it.
@@ -95,8 +98,8 @@ A check can take minutes and more than a gigabyte. Most devices will not repeat 
 
 | Today in Chronolog | Needed |
 |---|---|
-| A Lean checker runs on the log already (`nanoda-lean4`, 843 KB), by default with 64 MB and 4 billion units | The same for Rattle's checker. As modules its two cores (1.2 and 1.3 MB) pass Chronolog's limits for engines and compiling. They still need a fixed upper limit of memory. Not run |
-| A program has at most 4 GB, since 64-bit memory is refused | Enough for checking: the browser version of Rattle's checker takes 1 to 1.5 GB. **Not for compiling:** a ten-line program with the standard library took 4.05 GB and 13 minutes. Until that shrinks, Rattle compiles outside, which section 3 allows |
+| A Lean checker runs on the log already (`nanoda-lean4`, 843 KB), by default with 64 MB and 4 billion units | The same for Rattle's checker. As modules its two cores (1.2 and 1.3 MB) pass Chronolog's limits for engines and compiling, and still need a fixed upper limit of memory. A small finished proof took them 141 MB and 40 to 70 ms (measured in the trial, outside Chronolog). Not run on a log yet |
+| A program has at most 4 GB, since 64-bit memory is refused | Enough for checking. **Not for finding proofs, which wants about 4 GB with the front end, and not for compiling:** a ten-line program with the standard library took 4.05 GB and 13 minutes. Until that shrinks, both happen outside, which section 3 allows |
 | At most 1,024 nested calls, large functions counting for more | Rattle's checker nests deeply: outside a browser it gives itself a stack of 1 GB. A higher number does not help, since browsers have a limit of their own. **It has to keep its stack in its own memory.** This is the first thing to try |
 | A run that reaches its limit leaves nothing behind | Checking in pieces: each library and each part of a proof is a derivation of its own that names those before it. Then little is repeated, pieces run side by side, and a law's library is checked once for all |
 | A claim only spares a device the work, and lapses when its signer loses the right to decide | A rule by which *L* + 1 claims *admit*, counted at the entry's place, for good |
