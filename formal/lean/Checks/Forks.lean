@@ -8,12 +8,12 @@ namespace Checks
 def name32 (what : String) : Digest32 := sha256 what.toUTF8
 def original : QcContext := { logId := name32 "away", domainId := "ledger", contractHash := name32 "contract", throughMs := 100 }
 def forked : QcContext := { original with logId := name32 "fork" }
-def signedState : Signable := ⟨name32 "inputs", name32 "executions", name32 "root"⟩
+def signedState : Digest32 := name32 "root"
 def cfg : Digest32 := name32 "committee"
 def stringOf (c : QcContext) : ByteArray := match signedString c cfg signedState with
   | .ok x => x
   | .error _ => ByteArray.empty
-instance {c : QcContext} {cfg : Digest32} {s : Signable} {x : ByteArray} : Decidable (signedString c cfg s = .ok x) :=
+instance {c : QcContext} {cfg : Digest32} {s : Digest32} {x : ByteArray} : Decidable (signedString c cfg s = .ok x) :=
   match h : signedString c cfg s with
   | .ok y => if e : y = x then isTrue (by rw [e]) else isFalse fun w => e (Except.ok.inj w)
   | .error _ => isFalse nofun

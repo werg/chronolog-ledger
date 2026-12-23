@@ -24,18 +24,11 @@ structure QcContext where
   throughMs : Nat
   deriving DecidableEq
 
-/-- What a committee attests of its ledger after executing a cut: the hashes of what it ran and of the
-    state it came to, and the tables root. -/
-structure Signable where
-  inputHash : Digest32
-  executionHash : Digest32
-  stateRoot : Digest32
-
-def signableDigest (c : QcContext) (cfg : Digest32) (s : Signable) : Result Digest32 :=
+/-- What a member signs: that running this program over all that was final by then leads to the state with this root. -/
+def signableDigest (c : QcContext) (cfg : Digest32) (root : Digest32) : Result Digest32 :=
   executionAttestationPreimage (fields [("logId", .bytes c.logId), ("domainId", .text c.domainId),
     ("contractHash", .bytes c.contractHash), ("committeeConfigHash", .bytes cfg), ("executedThroughMs", .uint c.throughMs),
-    ("executedInputFrontierHash", .bytes s.inputHash), ("executionFrontierHash", .bytes s.executionHash),
-    ("domainStateRoot", .bytes s.stateRoot)])
+    ("domainStateRoot", .bytes root)])
 
 structure SettlementQC where
   format : String := "chronolog-settlement-qc/v1"
@@ -76,7 +69,7 @@ def signersOf (members : CommitteeConfig) (bitmap : List Nat) : CommitteeConfig 
   (members.zipIdx.filter fun (_, i) => signedBit bitmap i).map Prod.fst
 
 /-- `named` is the committee configuration the signed statement names. -/
-def verifySettlementQC (verify : VerifySignature) (s : Signable) (named : Digest32) (q : SettlementQC)
+def verifySettlementQC (verify : VerifySignature) (root : Digest32) (named : Digest32) (q : SettlementQC)
     (members : CommitteeConfig) (actual expected : QcContext) : Result Unit := do
   require (members.length ≤ maxCommittee) "qc:too_many_members"
   require (validCommittee members) "qc:invalid_config"
@@ -92,7 +85,7 @@ def verifySettlementQC (verify : VerifySignature) (s : Signable) (named : Digest
   require (signers.length = q.signatures.length) "qc:sig_count_mismatch"
   require (∀ g ∈ q.signatures, g.size = 3309) "qc:invalid_sig_length"
   require (weightedQuorum (members.map (·.weight)) bits = true) "qc:insufficient_weight"
-  let message ← signableDigest actual cfg s
+  let message ← signableDigest actual cfg root
   each (fun p => require (verify p.1.pubKey message p.2 = true) "qc:invalid_signature") (signers.zip q.signatures)
 
 end ChronologLedger

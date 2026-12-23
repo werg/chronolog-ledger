@@ -179,9 +179,7 @@ export interface ExecutionSignable {       // the state its members folded over 
   readonly contractHash: Bytes32
   readonly committeeConfigHash: Bytes32
   readonly executedThroughMs: U64
-  readonly executedInputFrontierHash: Bytes32
-  readonly executionFrontierHash: Bytes32
-  readonly domainStateRoot: Bytes32         // the tables root of the folded ledger state
+  readonly domainStateRoot: Bytes32         // the root of the ledger's state
 }
 ```
 
@@ -189,7 +187,7 @@ export interface ExecutionSignable {       // the state its members folded over 
 executionAttestationPreimage = SHA-256("chronolog-ledger/qc-exec/v2"   ‖ encodeLedgerCbor(ExecutionSignable))
 ```
 
-How the fields are filled (`finalState`): `contractHash` is the ledger binding's `programHash`, `executedThroughMs` the final cut, `executedInputFrontierHash` the cut hash (`chronolog-ledger/page-log-cut/v1` over the log, domain, cut time and accepted facts) or, on the `settled-sequence` lane, the last batch's digest, which commits to every batch before it, with that batch's time as `executedThroughMs`; `executionFrontierHash` Chronolog's checkpoint state root, and `domainStateRoot` the tables root of the final ledger state.
+How the fields are filled: `contractHash` is the ledger binding's `programHash`, `executedThroughMs` the final cut (where members agree on an order, the time of the last batch), and `domainStateRoot` the root of the ledger's state there. What was run to get there is not named: the program and the final cut say that, and no rule ever read it. Chronolog's own certificates commit to the entries.
 
 ### 2.2 `SettlementQC` and `verifySettlementQC`
 

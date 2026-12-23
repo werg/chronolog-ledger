@@ -72,13 +72,13 @@ def committee : CommitteeConfig := sortedBy (·.principalId) (["ann", "ben", "ce
 def committeeHeld : Digest32 := done (committeeConfigHash committee)
 def attested (s : LedgerState) : ExecutionAttestation := {
   logId := s.logId, domainId := "ledger", contractHash := named "contract", committeeConfigHash := committeeHeld, executedThroughMs := 100,
-  executedInputFrontierHash := named "inputs", executionFrontierHash := named "executions", domainStateRoot := rootOf s }
+  domainStateRoot := rootOf s }
 /-- An import as a client makes it: three of the four signed, and the witness shows the row. -/
 def importOf (s : LedgerState) (row : ImportedRow) : LedgerImport := {
   attestation := attested s, committee, row
   certificate := {
     committeeConfigHash := committeeHeld, signerBitmap := ByteArray.empty.push 7
-    signatures := (committee.take 3).map fun m => signed m.pubKey (done (signableDigest (attested s).context committeeHeld (attested s).signable)) }
+    signatures := (committee.take 3).map fun m => signed m.pubKey (done (signableDigest (attested s).context committeeHeld (attested s).domainStateRoot)) }
   proof := match row.entry "ledger" with
     | .ok (table, key, _) => shows (get (StateTree.tablesTree (done s.tables))) [StateTree.textStep table, StateTree.bytesStep key]
     | .error _ => ByteArray.empty }
@@ -125,15 +125,15 @@ applies imports_attested by fun h : Goes context home taking => imports_attested
 -- The same state and committee, once as the ledger's and once as a fork's of it
 def original : QcContext := isThere.attestation.context
 def forked : QcContext := { original with logId := named "fork" }
-def stringOf (c : QcContext) : ByteArray := done (signedString c isThere.attestation.committeeConfigHash isThere.attestation.signable)
-instance {c : QcContext} {cfg : Digest32} {s : Signable} {x : ByteArray} : Decidable (signedString c cfg s = .ok x) :=
+def stringOf (c : QcContext) : ByteArray := done (signedString c isThere.attestation.committeeConfigHash isThere.attestation.domainStateRoot)
+instance {c : QcContext} {cfg : Digest32} {s : Digest32} {x : ByteArray} : Decidable (signedString c cfg s = .ok x) :=
   match h : signedString c cfg s with
   | .ok y => if e : y = x then isTrue (by rw [e]) else isFalse fun w => e (Except.ok.inj w)
   | .error _ => isFalse nofun
-applies signed_one_way by fun h : signedString original isThere.attestation.committeeConfigHash isThere.attestation.signable = .ok (stringOf original) => signed_one_way h h
+applies signed_one_way by fun h : signedString original isThere.attestation.committeeConfigHash isThere.attestation.domainStateRoot = .ok (stringOf original) => signed_one_way h h
 applies fork_non_redemption by fun (d : forked.logId ≠ original.logId) h h' a =>
-  @fork_non_redemption original forked isThere.attestation.committeeConfigHash isThere.attestation.committeeConfigHash isThere.attestation.signable
-    isThere.attestation.signable (stringOf original) (stringOf forked) d h h' a
+  @fork_non_redemption original forked isThere.attestation.committeeConfigHash isThere.attestation.committeeConfigHash isThere.attestation.domainStateRoot
+    isThere.attestation.domainStateRoot (stringOf original) (stringOf forked) d h h' a
 
 def took : List ImportUse := (ran context home taking).authorized.imports
 def nothingTaken : ImportUse := ⟨ByteArray.empty, ByteArray.empty, .input 0, isThere⟩

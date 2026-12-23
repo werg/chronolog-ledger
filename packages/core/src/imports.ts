@@ -71,7 +71,7 @@ export const encodeLedgerImport = (x: LedgerImport): CborVal => record({
   row: wireRow(x.row), proof: toCbor(x.proof) })
 
 const readAttestation = fields<ExecutionSignable>({ logId: digest, domainId, contractHash: digest, committeeConfigHash: digest,
-  executedThroughMs: u64, executedInputFrontierHash: digest, executionFrontierHash: digest, domainStateRoot: digest })
+  executedThroughMs: u64, domainStateRoot: digest })
 const readCertificate = fields<SettlementQC>({ format: oneOf('chronolog-settlement-qc/v1'), qcKind: oneOf('execution'), committeeConfigHash: digest,
   signerBitmap: raw, signatures: list(signature) })
 const readMember: Reader<CommitteeMember> = v => {

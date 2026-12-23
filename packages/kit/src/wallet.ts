@@ -1,13 +1,14 @@
-import { sigPayload, toHex, txId, type IntentBody, type LedgerImport, type LaidRow, type ObjectRef, type SignedStatement, type TransitionIntent, type VersionedObject } from '@chronolog-ledger/core'
+import { sigPayload, toHex, txId, type HeldRef, type IntentBody, type LedgerImport, type LaidRow, type ObjectRef, type SignedStatement, type TransitionIntent, type VersionedObject } from '@chronolog-ledger/core'
 import { newOnce } from './accounts.js'
 import { buildIntent, signTransition, unsignedPayload, type IntentPlan, type LedgerTerms, type Principal, type Signer } from './intent.js'
 import { reviewIntent, type IntentReview } from './review.js'
 
 /** What a wallet needs of a ledger; a `LedgerSession` has it. */
 export interface WalletLedger<Result> {
-  readonly ref: LedgerTerms
-  /** A live object by id (hex), as this device has folded it. */
-  object(id: string): Promise<VersionedObject | null>
+  /** Which ledger it is, and what it allows, as its program says itself. */
+  terms(): Promise<LedgerTerms>
+  /** A live object, as this device has folded it. Its holder tells in which topic it is. */
+  object(ref: HeldRef): Promise<VersionedObject | null>
   /** A row that was laid, by id (hex), as long as something is left in it. */
   row(id: string): Promise<LaidRow | null>
   /** The most a fact with this payload can count, which its bytes tell. One that counts more than the ledger allows nobody is asked to sign. */
@@ -31,7 +32,7 @@ export class Wallet<Result> {
   get principalId(): Uint8Array { return this.signer.principalId }
 
   async review(body: IntentBody): Promise<IntentReview> {
-    const held = new Map(await Promise.all([...body.consumedInputs, ...body.readOnlyRefs.flatMap(r => r.kind === 'object' ? [r.objectRef] : [])].map(async r => [toHex(r.objectId), await this.ledger.object(toHex(r.objectId))] as const)))
+    const held = new Map(await Promise.all([...body.consumedInputs, ...body.readOnlyRefs.flatMap(r => r.kind === 'object' ? [r.objectRef] : [])].map(async r => [toHex(r.objectId), await this.ledger.object(r)] as const)))
     const lying = new Map(await Promise.all(body.rows.flatMap(r => r.kind === 'row' ? [toHex(r.rowId)] : []).map(async id => [id, await this.ledger.row(id)] as const)))
     return reviewIntent(body, [this.principalId, ...this.accounts], { object: (r: ObjectRef) => held.get(toHex(r.objectId)), row: id => lying.get(toHex(id)) })
   }
@@ -49,8 +50,8 @@ export class Wallet<Result> {
    * What it carries out happens once, however often it is sent: with the `once` of the plan, or else a new one (`newOnce`).
    */
   async send(wanted: IntentPlan, options: { readonly cosigners?: readonly Cosigner[]; readonly others?: readonly Principal[] } = {}): Promise<Result | null> {
-    const plan = { ...wanted, once: { id: newOnce(), ...wanted.once } }, body = buildIntent(this.ledger.ref, plan)
-    const work = await this.ledger.bound(unsignedPayload(this.ledger.ref, plan, body)), { maxFuel } = this.ledger.ref
+    const terms = await this.ledger.terms(), plan = { ...wanted, once: { id: newOnce(), ...wanted.once } }, body = buildIntent(terms, plan)
+    const work = await this.ledger.bound(unsignedPayload(terms, plan, body)), { maxFuel } = terms
     if (work > maxFuel) throw new RangeError(`LEDGER_WORK_TOO_LARGE:${work}>${maxFuel}`)
     const mine = await this.sign(body)
     if (!mine) return null
@@ -60,7 +61,7 @@ export class Wallet<Result> {
       if (!signature) return null
       signed.push({ principalId: c.principalId, publicKey: c.publicKey, sign: () => signature })
     }
-    return await this.ledger.submit(signTransition(this.ledger.ref, plan, signed, options.others), { commandId: toHex(body.once.id) })
+    return await this.ledger.submit(signTransition(terms, plan, signed, options.others), { commandId: toHex(body.once.id) })
   }
 }
 /** Someone else who signs the same intent, wherever their key is. */

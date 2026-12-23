@@ -63,8 +63,7 @@ export class SourceLedger {
       ...(genesis.accounts ?? []).map(({ owner, resourceId, amount }): ImportedRow => ({ kind: 'account', principalId: owner, resourceId, balance: amount })), ...unused, ...odd]
     const all = [...startRows(genesis), ...used.map((row): Row => { const [topic, table, key] = placeOf(row); return [topic, table, key, Uint8Array.of(0)] }), ...odd.map(row => placeOf(row) as Row)]
     const { root, proofs } = shown(all, rows.map(row => { const [topic, table, key] = placeOf(row); return [topic, table, key] as const })), proofOf = new Map(rows.map((row, i) => [name(row), proofs[i]!]))
-    const base: ExecutionSignable = { logId, domainId, contractHash: fixed(21), committeeConfigHash: this.source.committeeConfigHash, executedThroughMs: throughMs,
-      executedInputFrontierHash: fixed(22), executionFrontierHash: fixed(23), domainStateRoot: root }
+    const base: ExecutionSignable = { logId, domainId, contractHash: fixed(21), committeeConfigHash: this.source.committeeConfigHash, executedThroughMs: throughMs, domainStateRoot: root }
     const signed = (attestation: ExecutionSignable, by = this.signers) =>
       settlementQC(committee, m => by.find(s => s.publicKey === m.pubKey)?.sign(executionAttestationPreimage(attestation)))
     return { carry: (what, o = {}) => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { encodePayload, encodeTransaction, onceId, onceUntil, toHex, fromHex, type IntentBody } from '@chronolog-ledger/core'
+import { encodePayload, encodeTransaction, onceId, onceUntil, toHex, fromHex, type HeldRef, type IntentBody } from '@chronolog-ledger/core'
 import { asset, buildIntent, defineAsset, formatAmount, parseAmount, pay, swap, unsignedPayload, Wallet, type Approve, type IntentReview } from './index.js'
 import { TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
@@ -9,7 +9,7 @@ function world() {
   l.apply(defineAsset(usd, [{ to: a, amount: 100n }]))
   l.now = BigInt(Date.now())
   const submitted: string[] = []
-  const reads = { object: async (id: string) => l.state.objects.get(id) ?? null, row: async (id: string) => l.state.lying(fromHex(id)) }, ledger = { ref: l.ref, ...reads, bound: async (payload: Uint8Array) => l.bound(payload),
+  const reads = { object: async (ref: HeldRef) => l.state.object(ref), row: async (id: string) => l.state.lying(fromHex(id)) }, ledger = { terms: async () => l.ref, ...reads, bound: async (payload: Uint8Array) => l.bound(payload),
     submit: async ({ evidence, ...transaction }: Parameters<Wallet<string>['ledger']['submit']>[0], { commandId }: { commandId: string }) => {
       submitted.push(commandId)
       const result = l.run(transaction, evidence)
@@ -55,7 +55,7 @@ describe('a wallet', () => {
     const work = l.bound(unsignedPayload(l.ref, plan, buildIntent(l.ref, plan)))
     // Signatures count by their size, which is known before
     expect(l.bound(encodePayload(encodeTransaction(l.transaction(plan)), []))).toBe(work)
-    const wallet = (maxFuel: bigint) => new Wallet({ ref: { ...l.ref, maxFuel }, ...reads, bound: async p => l.bound(p), submit: async () => { submitted.push('sent'); return 'sent' } }, alice, r => { asked.push(r); return true })
+    const wallet = (maxFuel: bigint) => new Wallet({ terms: async () => ({ ...l.ref, maxFuel }), ...reads, bound: async p => l.bound(p), submit: async () => { submitted.push('sent'); return 'sent' } }, alice, r => { asked.push(r); return true })
     await expect(wallet(work - 1n).send(plan)).rejects.toThrow(`LEDGER_WORK_TOO_LARGE:${work}>${work - 1n}`)
     expect([asked, submitted]).toEqual([[], []])
     expect(await wallet(work).send(plan)).toBe('sent')

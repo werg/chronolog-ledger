@@ -128,8 +128,8 @@ def readRow (v : CborVal) : Result ImportedRow := do
 
 def readImport (v : CborVal) : Result LedgerImport := do
   let [attestation, certificate, committee, row, proof] ← Read.record ["attestation", "certificate", "committee", "row", "proof"] v | throw Read.invalid
-  let [logId, domainId, contractHash, configHash, through, input, execution, root] ← Read.record ["logId", "domainId", "contractHash",
-    "committeeConfigHash", "executedThroughMs", "executedInputFrontierHash", "executionFrontierHash", "domainStateRoot"] attestation
+  let [logId, domainId, contractHash, configHash, through, root] ← Read.record ["logId", "domainId", "contractHash",
+    "committeeConfigHash", "executedThroughMs", "domainStateRoot"] attestation
     | throw Read.invalid
   let [format, kind, config, bitmap, signatures] ← Read.record ["format", "qcKind", "committeeConfigHash", "signerBitmap", "signatures"]
     certificate | throw Read.invalid
@@ -138,7 +138,7 @@ def readImport (v : CborVal) : Result LedgerImport := do
   unless signatures.all (·.size == 3309) do throw Read.invalid
   return {
     attestation := ⟨← Read.digest logId, ← Read.domainId domainId, ← Read.digest contractHash, ← Read.digest configHash, ← Read.u64 through,
-      ← Read.digest input, ← Read.digest execution, ← Read.digest root⟩
+      ← Read.digest root⟩
     certificate := { committeeConfigHash := ← Read.digest config, signerBitmap := ← Read.bytes bitmap, signatures }
     committee := ← Read.list readMember committee, row := ← readRow row, proof := ← Read.bytes proof }
 

@@ -12,8 +12,6 @@ record! { Attestation {
     state_root: Id = "domainStateRoot",
     through_ms: u64 = "executedThroughMs",
     committee: Id = "committeeConfigHash",
-    execution_frontier: Id = "executionFrontierHash",
-    input_frontier: Id = "executedInputFrontierHash",
 } }
 names! { CertificateFormat { V1 = "chronolog-settlement-qc/v1", } }
 names! { CertificateKind { Execution = "execution", } }

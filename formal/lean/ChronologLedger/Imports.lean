@@ -24,8 +24,6 @@ structure ExecutionAttestation where
   contractHash : Digest32
   committeeConfigHash : Digest32
   executedThroughMs : Nat
-  executedInputFrontierHash : Digest32
-  executionFrontierHash : Digest32
   domainStateRoot : Digest32
 
 /-- What an import shows of another ledger's state. -/
@@ -84,8 +82,6 @@ def LedgerImport.configured (x : LedgerImport) (sources : List ImportSource) : B
 
 def ExecutionAttestation.context (a : ExecutionAttestation) : QcContext :=
   ⟨a.logId, a.domainId, a.contractHash, a.executedThroughMs⟩
-def ExecutionAttestation.signable (a : ExecutionAttestation) : Signable :=
-  ⟨a.executedInputFrontierHash, a.executionFrontierHash, a.domainStateRoot⟩
 
 /-- Where in the source's state a row is, and its value there, none for what is missing. An account with nothing in it
     has no row, and only a resource can say that it used nothing: a contract's marks go with its other rows. -/
@@ -107,7 +103,7 @@ def LedgerImport.shown (commits : Commitment) (x : LedgerImport) : Result Unit :
     committee is not asked here: a committee that signs a false state is believed by whoever trusts it. -/
 def checkImport (verify : VerifySignature) (commits : Commitment) (x : LedgerImport) : Result Unit := do
   let a := x.attestation
-  verifySettlementQC verify a.signable a.committeeConfigHash x.certificate x.committee a.context a.context
+  verifySettlementQC verify a.domainStateRoot a.committeeConfigHash x.certificate x.committee a.context a.context
   recode "import:not_in_state" (x.shown commits)
 
 /-- What a fact brings: an intent, and what it relies on. -/

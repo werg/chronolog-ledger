@@ -22,15 +22,13 @@ export interface SettlementQC {
   readonly signatures: readonly Uint8Array[]
 }
 
-/** What a committee attests of its ledger after executing a cut: the hashes of what it ran and of the state it came to, and the tables root. */
+/** What a committee attests of its ledger: running this program over all that was final by then leads to the state with this root. */
 export interface ExecutionSignable {
   readonly logId: Bytes32
   readonly domainId: string
   readonly contractHash: Bytes32
   readonly committeeConfigHash: Bytes32
   readonly executedThroughMs: U64
-  readonly executedInputFrontierHash: Bytes32
-  readonly executionFrontierHash: Bytes32
   readonly domainStateRoot: Bytes32
 }
 

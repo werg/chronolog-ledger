@@ -6,8 +6,8 @@ namespace ChronologLedger
 
 /-- Members of more than two thirds of the weight of the committee `cfg` is the hash of, each of whose
     signatures over the signed statement `verify` accepts. -/
-def Certified (verify : VerifySignature) (s : Signable) (context : QcContext) (cfg : Digest32) (members : CommitteeConfig) : Prop :=
-  ∃ (message : Digest32) (signers : CommitteeConfig), committeeConfigHash members = .ok cfg ∧ signableDigest context cfg s = .ok message ∧
+def Certified (verify : VerifySignature) (root : Digest32) (context : QcContext) (cfg : Digest32) (members : CommitteeConfig) : Prop :=
+  ∃ (message : Digest32) (signers : CommitteeConfig), committeeConfigHash members = .ok cfg ∧ signableDigest context cfg root = .ok message ∧
     signers.Sublist members ∧ (members.map (·.weight)).sum * 2 < (signers.map (·.weight)).sum * 3 ∧
     ∀ m ∈ signers, ∃ signature, verify m.pubKey message signature = true
 
@@ -21,7 +21,7 @@ private theorem signers_weight (bits : List Nat) : ∀ (members : CommitteeConfi
     · simp only [h, ↓reduceIte, List.map_cons, signers_weight bits ms (n + 1)]
     · simp only [h, Bool.false_eq_true, ↓reduceIte, signers_weight bits ms (n + 1)]
 
-theorem verifySettlementQC_ok {verify : VerifySignature} {s : Signable} {named : Digest32} {q : SettlementQC}
+theorem verifySettlementQC_ok {verify : VerifySignature} {s : Digest32} {named : Digest32} {q : SettlementQC}
     {members : CommitteeConfig} {actual expected : QcContext}
     (h : verifySettlementQC verify s named q members actual expected = .ok ()) :
     actual = expected ∧ Certified verify s actual named members := by
@@ -44,7 +44,7 @@ theorem verifySettlementQC_ok {verify : VerifySignature} {s : Signable} {named :
 /-- What an import proves: more than two thirds of the committee it names signed the state it is from,
     and its row holds in that state: in all tables with the attested root. -/
 structure Attested (verify : VerifySignature) {commits : Commitment} (trusted : commits.Sound) (x : LedgerImport) : Prop where
-  certified : Certified verify x.attestation.signable x.attestation.context x.attestation.committeeConfigHash x.committee
+  certified : Certified verify x.attestation.domainStateRoot x.attestation.context x.attestation.committeeConfigHash x.committee
   inState : ∃ table key value, x.row.entry x.attestation.domainId = .ok (table, key, value) ∧
     ∀ tables, commits.rootOf tables = .ok x.attestation.domainStateRoot → trusted.Apart tables x.attestation.domainStateRoot table key value x.proof →
       RowIs tables table key value

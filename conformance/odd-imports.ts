@@ -117,8 +117,7 @@ function abroad(r: Random): { carried: Carried[]; source: { logId: Uint8Array; d
     return { typed: { kind: 'object', object: whole }, wire: object, place: [...objectKey(heldRef(named)), value] }
   }).filter((x, i, all) => all.findIndex(y => y.place[0] === x.place[0] && y.place[1] === x.place[1] && equalBytes(y.place[2], x.place[2])) === i)
   const { root, proofs } = shown(rows.flatMap(({ place: [topic, table, key, value] }): Row[] => value ? [[topic, table, key, value]] : []), rows.map(({ place: [topic, table, key] }) => [topic, table, key]))
-  const attestation: ExecutionSignable = { logId, domainId, contractHash: fixed(21), committeeConfigHash: committeeConfigHash(committee), executedThroughMs: r.pick([0n, 5n, 2n ** 53n, U64_MAX]),
-    executedInputFrontierHash: fixed(22), executionFrontierHash: fixed(23), domainStateRoot: root }
+  const attestation: ExecutionSignable = { logId, domainId, contractHash: fixed(21), committeeConfigHash: committeeConfigHash(committee), executedThroughMs: r.pick([0n, 5n, 2n ** 53n, U64_MAX]), domainStateRoot: root }
   const certificate = settlementQC(committee, m => signers.find(s => s.publicKey === m.pubKey)?.sign(executionAttestationPreimage(attestation)))
   const carried = rows.map(({ typed, wire }, i) => {
     const value: LedgerImport = { attestation, certificate, committee, row: typed, proof: proofs[i]! }
