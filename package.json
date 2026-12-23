@@ -15,12 +15,15 @@
     "lean:build": "cd formal/lean && lake build",
     "lean:oracle": "cd formal/lean && lake exe crl-oracle",
     "wasm:check": "scripts/check-crl-wasm.sh",
+    "package": "node --import tsx scripts/package.ts",
     "bench:fold": "node --import tsx bench/fold.ts",
     "bench:transfers": "node --import tsx bench/transfers.ts",
     "check:all": "node scripts/check-all.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
+    "@chronolog-ledger/runtime": "workspace:*",
+    "esbuild": "0.28.2",
     "tsx": "^4.20.3",
     "typescript": "^5.8.3",
     "vitest": "^3.2.4"

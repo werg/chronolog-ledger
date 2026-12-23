@@ -1,9 +1,9 @@
-import { compareBytes, equalBytes, expectTag, fixedBytes, asRecord, planId, type IntentBody, type ObjectRef, type ResourceEntry, type SignedStatement, type VersionedObject, statementType } from '@chronolog-ledger/core'
+import { compareBytes, equalBytes, expectTag, fixedBytes, asRecord, freshObjectId, genesisId, planId, principalId, statementDigest, toHex, verifyMLDSA65Sync, type Capability, type IntentBody, type ResourceEntry, type SignedStatement, type VersionedObject, statementType } from '@chronolog-ledger/core'
 import { Bytes32Ty, recordTy, U64Ty, UnitTy, vec, variantTy } from '@chronolog-ledger/crl-ref'
-import type { OnBehalf } from './accounts.js'
+import { accountOf, type OnBehalf } from './accounts.js'
 import { action, guardedBy, readTerms, wire, type Guarding } from './codec.js'
 import { allocated, and, id, inItsName, or, paysTo, predicate, reject, rules, self, signedBy, total, tx, u256, u64, when, type Term } from './dsl.js'
-import { signStatement, type Held, type IntentPlan, type LedgerRef, type NewOutput, type Signer } from './intent.js'
+import { signStatement, type Cap, type Held, type IntentPlan, type LedgerId, type LedgerRef, type NewOutput, type Signer } from './intent.js'
 
 /**
  * Shared money and shared powers. A treasury is spent when members of enough weight sign the
@@ -25,17 +25,20 @@ export const MembersTy = vec(recordTy({ weight: U64Ty, who: Bytes32Ty }), MAX_ME
 /** Whether the members of a group that `test` holds for have the weight it asks for. */
 export const outweighs = (group: Term, test: (who: Term) => Term) =>
   total(group.get('members'), m => when(test(m.get('who')), m.get('weight').wide(), u256(0n))).has(n => group.get('threshold').wide().le(n))
-/** Sorted, unique, every weight positive, and a threshold the members can reach. */
-export function checkGroup(g: Group): Group {
-  const members = [...g.members].sort((a, b) => compareBytes(a.who, b.who)), sum = members.reduce((n, m) => n + m.weight, 0n)
-  if (!members.length || members.length > MAX_MEMBERS || members.some((m, i) => m.weight <= 0n || (i > 0 && equalBytes(members[i - 1]!.who, m.who))) ||
+/** Nobody twice, every weight positive, and a threshold the members can reach; in whatever order they are. */
+function readable(g: Group): Group {
+  const sum = g.members.reduce((n, m) => n + m.weight, 0n)
+  if (!g.members.length || g.members.length > MAX_MEMBERS || new Set(g.members.map(m => toHex(m.who))).size < g.members.length || g.members.some(m => m.weight <= 0n) ||
       g.threshold <= 0n || g.threshold > sum || sum >= 1n << 63n) throw new TypeError('group: members')
-  return { members, threshold: g.threshold }
+  return g
 }
+/** The same group, sorted: how this module writes one. A genesis may name members before their ids are known, so readers take any order. */
+export const checkGroup = (g: Group): Group =>
+  ({ members: [...readable(g).members].sort((a, b) => compareBytes(a.who, b.who)), threshold: g.threshold })
 export const wireMembers = (g: Group) => g.members.map(m => ({ weight: m.weight, who: m.who }))
 type Fields = ReturnType<typeof asRecord>
 const id32 = (d: Fields, k: string) => fixedBytes(expectTag(d[k], 'bytes').value), int = (d: Fields, k: string) => expectTag(d[k], 'uint').value
-export const readGroup = (d: Fields): Group => checkGroup({ threshold: int(d, 'threshold'),
+const readGroup = (d: Fields): Group => readable({ threshold: int(d, 'threshold'),
   members: expectTag(d.members, 'array').items.map(m => ({ who: id32(asRecord(m), 'who'), weight: int(asRecord(m), 'weight') })) })
 
 export const TREASURY_ERRORS: Readonly<Record<number, string>> = { 1301: 'treasury:wrong_action', 1302: 'treasury:not_enough_signers' }
@@ -68,6 +71,55 @@ export const spendTreasury = (object: Held) => ({ object, redeemer: wire({ _unit
  * it (`approve`).
  */
 export const asTreasury = (object: Held, signers: readonly Uint8Array[]): OnBehalf => ({ object, redeemer: wire({ _unit: true }), signers })
+/**
+ * Other members, or another threshold. What the treasury holds and its accounts stay as they are;
+ * approvals given before are void. What it passed on before (`passOn`, `allow`) stays valid: someone who
+ * leaves may still hold a right to mint. Name in `ends` what is to end in the same transition.
+ */
+export function changeMembers(object: VersionedObject, signers: readonly Uint8Array[], next: Group, ends: readonly Cap[] = []): IntentPlan {
+  const { resources, capability } = object, { redeemer } = spendTreasury(object)
+  return { signers, once: { at: accountOf(object) }, inputs: [spendTreasury(object)], outputs: [{ ...treasuryOf(next, { resources, capability }), successorOf: object }],
+    ...(ends.length ? { revoke: ends.map(c => ({ ...c, redeemer })) } : {}) }
+}
+export interface Approval { statement: SignedStatement; publicKey: Uint8Array }
+/** How many entries of one member `countApprovals` checks a signature of. */
+export const MAX_TRIES = 8
+/**
+ * The approvals of `body` that count, one a member, and what they weigh. `given` may come from anyone:
+ * whatever is not a good approval is passed over, whatever it is. Of entries in one member's name only the
+ * first `MAX_TRIES` that approve this body are checked, so that strangers can't make it slow. Whoever
+ * collects approvals checks each when it comes in and drops a bad one, and nobody is crowded out.
+ */
+export function countApprovals(body: IntentBody, group: Group, given: readonly Approval[]): { weight: bigint; approvals: Approval[] } {
+  const { logId, domainId, authorityCutMs } = body, payload = wire({ plan: planId(body) }), digests = given.map(g => {
+    try { return { g, who: toHex(principalId(g.publicKey)), digest: toHex(statementDigest(g.statement.core)) } } catch { return null }
+  })
+  const good = (g: Approval, digest: Uint8Array) => { try { return g.statement.signatures.length === 1 && verifyMLDSA65Sync(g.publicKey, digest, g.statement.signatures[0]!) } catch { return false } }
+  let weight = 0n
+  const approvals = group.members.flatMap(m => {
+    const digest = statementDigest({ logId, domainId, authorityCutMs, typeId: TREASURY_APPROVAL, payload, signers: [m.who] }), who = toHex(m.who), wants = toHex(digest)
+    const one = digests.filter(d => d?.who === who && d.digest === wants).slice(0, MAX_TRIES).find(d => good(d!.g, digest))
+    if (!one) return []
+    weight += m.weight
+    return [one.g]
+  })
+  return { weight, approvals }
+}
+
+/**
+ * A treasury that is there from a ledger's first state on, as its object number `index`; the numbers of
+ * a genesis' objects go from 0 up without a gap. Its account is known before anything it holds, so it
+ * can be the issuer of an asset (`asset(ledger, genesisTreasury(ledger, 0).account, ...)`): then no
+ * single key made it, and its members alone can mint, burn, and end the rights to.
+ */
+export function genesisTreasury(ledger: LedgerId, index: number): { account: Uint8Array; found(g: Group, capability?: Capability): VersionedObject } {
+  const createdTxId = genesisId(ledger.logId, ledger.domainId), objectId = freshObjectId(createdTxId, index)
+  return { account: accountOf({ objectId }), found(g, capability) {
+    const { ownership, datum } = treasuryOf(g, {})
+    return { objectId, version: 0n, domainId: ledger.domainId, ownership, resources: [], datum: datum!, capability: capability ?? null,
+      provenance: { originLogId: ledger.logId, originDomainId: ledger.domainId, createdTxId } }
+  } }
+}
 
 export interface MotionTerms extends Group { payee: Uint8Array; returnTo: Uint8Array; closesMs: bigint }
 export const MOTION_CONSENT = statementType('chronolog-ledger/kit/motion/consent/v1')
@@ -95,7 +147,7 @@ export const moveThat = (t: MotionTerms, resources: ResourceEntry[]): NewOutput 
 export const readMotion = (object: Guarding): MotionTerms | null => readTerms(object, MOTION_REF, d =>
   ({ ...readGroup(d), closesMs: int(d, 'closesMs'), payee: id32(d, 'payee'), returnTo: id32(d, 'returnTo') }), motionDatum)
 /** A member's consent, for this motion only. It cannot be taken back. */
-export const consent = (ledger: LedgerRef, object: ObjectRef, member: Signer): SignedStatement =>
+export const consent = (ledger: LedgerRef, object: Held, member: Signer): SignedStatement =>
   signStatement(ledger, MOTION_CONSENT, wire({ motion: object.objectId, version: object.version }), [member])
 const settle = (object: VersionedObject, name: 'Carry' | 'Return', to: Uint8Array, by: Uint8Array): IntentPlan => ({ signers: [by],
   inputs: [{ object, redeemer: action(name) }], outputs: [{ ownership: { kind: 'ownedByPrincipal', principalId: to }, resources: object.resources, allocatedTo: object }] })

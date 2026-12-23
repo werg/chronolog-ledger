@@ -3,7 +3,8 @@ import {
   committeeConfigHash, decodeSettlementQC, encodeLedgerCbor, executionAttestationPreimage, principalId, settlementQC, signMLDSA65Sync, toCbor, toHex, U64_MAX,
   validateCommitteeConfig, verifySettlementQC, type CommitteeConfig, type ExecutionSignable, type SettlementQC,
 } from '@chronolog-ledger/core'
-import { decodeCheckpointBundle, encodeCheckpointBundle } from '@chronolog-ledger/runtime'
+import { decodeCheckpointBundle, encodeCheckpointBundle, exportRecord, finalState, replayRecord } from '@chronolog-ledger/runtime'
+import { decodeKernelCbor, encodeKernelCbor } from '@chronolog/peer-session'
 import { draftAgreement, fund, openPurchase, paidTo } from '../escrow-demo/escrow-demo.js'
 import {
   asymmetric, committeeFinality, equalWeights, memberIdentities, roster, runCommitteeDemo,
@@ -12,10 +13,10 @@ import {
 
 const raw = (value: unknown) => encodeLedgerCbor(toCbor(value))
 /** A QC over `s` from the members of `committee` at `indices` (members' log identities sign). */
-function qcBy(committee: CommitteeConfig, s: ExecutionSignable, indices: readonly number[], kind: SettlementQC['qcKind'] = 'execution') {
+function qcBy(committee: CommitteeConfig, s: ExecutionSignable, indices: readonly number[]) {
   const ids = memberIdentities(committee.members.length)
   const chosen = new Set(indices.map(i => principalId(committee.members[i]!.pubKey).join()))
-  return raw(settlementQC(committee, kind, ({ principalId: id }) => {
+  return raw(settlementQC(committee, ({ principalId: id }) => {
     if (!chosen.has(id.join())) return undefined
     const m = ids.find(x => principalId(x.publicKey).join() === id.join())!
     return signMLDSA65Sync(m.signingSeed, executionAttestationPreimage(s))
@@ -35,6 +36,12 @@ describe('a committee as the ledger domain\'s finality signers', () => {
     for (const s of signables) expect(s).toEqual(signables[0])
     expect(run.carol).toMatchObject({ ok: true, signedWeight: 3n, totalWeight: 4n })
     expect(decodeSettlementQC(run.evidence.qc).signatures).toHaveLength(3)
+    // Whoever believes no member runs the record and comes to the state they signed; without the anchors nothing is final
+    const { logId } = run.world.genesis, record = exportRecord(run.world.alice), replayed = await replayRecord(record, { logId })
+    expect(raw((await finalState(replayed, run.committee, run.policy))!.attestation)).toEqual(signables[0])
+    const read = decodeKernelCbor(record) as { domains: { ledger: object } }
+    const bare = await replayRecord(encodeKernelCbor({ ...read, domains: { ...read.domains, ledger: { ...read.domains.ledger, anchors: [] } } }), { logId })
+    expect(await finalState(bare, run.committee, run.policy)).toBeNull()
   }, 120_000)
 
   it('stays provisional with two of four members anchoring and the owners\' anchors do not count; final once three have', async () => {
@@ -63,10 +70,10 @@ describe('the weighted settlement QC is offline evidence', () => {
     const qc = decodeSettlementQC(run.evidence.qc)
     expect(qc.signatures).toHaveLength(2)
     expect(run.carol.effects.map(e => [e.id, e.topic, paidTo(e.payload)])).toEqual([[run.paid.effects[0], 'ledger.consumed', [toHex(run.world.p.seller.principalId)]]])
-    // The effect stands on its witness: another id, a missing node or another state's nodes prove nothing
-    const { witness } = run.evidence
-    expect(verify({ witness: { ...witness, nodes: witness.nodes.slice(1) } })).toEqual({ ok: false, code: 'evidence:witness_invalid' })
-    expect(verify({ witness: { ...witness, root: new Uint8Array(32) } })).toEqual({ ok: false, code: 'evidence:witness_invalid' })
+    // The effect stands on the tree's nodes: another id, a missing node or a changed one prove nothing
+    const { nodes } = run.evidence, [node, ...others] = nodes, changed = node!.bytes.slice()
+    changed[changed.length - 1]! ^= 1
+    for (const bad of [others, [{ ...node!, bytes: changed }, ...others]]) expect(verify({ nodes: bad })).toEqual({ ok: false, code: 'evidence:nodes_missing' })
     expect(verify({ effectIds: ['ab'.repeat(32)] })).toMatchObject({ ok: false })
     const check = (value: SettlementQC) => verify({ qc: raw(value) })
     expect(check({ ...qc, signerBitmap: Uint8Array.of(qc.signerBitmap[0]! | 0x10) })).toEqual({ ok: false, code: 'qc:nonzero_bitmap_padding' })
@@ -104,9 +111,9 @@ describe('the weighted settlement QC is offline evidence', () => {
     expect(verify({ statements: [{ ...first!, atMs: first!.atMs + 1 }, ...rest] })).toEqual({ ok: false, code: 'anchor:invalid' })
     const owner = run.world.alice.session.anchorStatements('collab')[0]!
     expect(verify({ statements: [...run.evidence.statements, { ...owner, domain: 'ledger' }] })).toEqual({ ok: false, code: 'anchor:unknown_signer' })
-    // Another contract, and a commit-kind QC over the execution signable
+    // Another contract, and a certificate that says it is of another kind
     expect(verify({}, { ...run.pins, programHash: '00'.repeat(32) })).toEqual({ ok: false, code: 'evidence:subject_mismatch' })
-    expect(verify({ qc: qcBy(run.committee, s, [0, 1, 2, 3], 'commit') })).toEqual({ ok: false, code: 'qc:context_mismatch' })
+    expect(verify({ qc: raw({ ...decodeSettlementQC(run.evidence.qc), qcKind: 'commit' }) })).toEqual({ ok: false, code: 'qc:malformed' })
     // A QC of another roster
     const other = roster([1n, 1n, 1n, 1n])
     expect(verify({ qc: qcBy(other, s, [0, 1, 2]) })).toEqual({ ok: false, code: 'qc:context_mismatch' })

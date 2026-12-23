@@ -276,7 +276,7 @@ export function readMessage(o: Guarding): Message | null {
 
 /** The claim of a bridge, with the policy that decides its supply: everyone who knows the terms gets the same. */
 function claimOf(terms: BridgeTerms, messages: MessageKind) {
-  const { away } = terms, policy = claimPolicy(terms, messages), { resourceId: _, ...plain } = asset({ ...away, authorityCutMs: 0n }, away.issuer, { name: away.name, ...(away.decimals === undefined ? {} : { decimals: away.decimals }) })
+  const { away } = terms, policy = claimPolicy(terms, messages), { resourceId: _, ...plain } = asset(away, away.issuer, { name: away.name, ...(away.decimals === undefined ? {} : { decimals: away.decimals }) })
   return { policy, claim: described({ ...plain, supplyPolicy: 'predicate-controlled', policyPredicateRef: policy.ref }) }
 }
 const peerOn = (side: Side, trust: Uint8Array, era = 0n): Peer => ({ logId: side.logId, domainIdHash: sha256(utf8(side.domainId)), trust, era, base: null })

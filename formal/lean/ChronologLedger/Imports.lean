@@ -1,6 +1,7 @@
 import ChronologLedger.Accounts
 import ChronologLedger.Topics
 import ChronologLedger.SettlementQc
+import ChronologLedger.Tables
 
 /-!
 # What a ledger takes from others (`imports.ts`)
@@ -84,7 +85,7 @@ def LedgerImport.configured (x : LedgerImport) (sources : List ImportSource) : B
 def ExecutionAttestation.context (a : ExecutionAttestation) : QcContext :=
   ⟨a.logId, a.domainId, a.contractHash, a.executedThroughMs⟩
 def ExecutionAttestation.signable (a : ExecutionAttestation) : Signable :=
-  .execution a.executedInputFrontierHash a.executionFrontierHash a.domainStateRoot
+  ⟨a.executedInputFrontierHash, a.executionFrontierHash, a.domainStateRoot⟩
 
 /-- Where in the source's state a row is, and its value there, none for what is missing. An account with nothing in it
     has no row, and only a resource can say that it used nothing: a contract's marks go with its other rows. -/

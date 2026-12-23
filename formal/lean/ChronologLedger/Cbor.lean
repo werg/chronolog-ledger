@@ -231,20 +231,7 @@ def mulU256 (a b : U256) := checkedU256 (a.val * b.val)
 def mulDivU256 (a b d : U256) :=
   if d.val == 0 then none else checkedU256 (a.val * b.val / d.val)
 
-inductive HashDomain where
-  | executionFrontier | inputFrontier
-
-def HashDomain.tag : HashDomain → String
-  | .executionFrontier => "chronolog/execution-frontier/v1"
-  | .inputFrontier => "chronolog/input-frontier/v1"
-
 def framedString (s : String) := uint32be s.toUTF8.size ++ s.toUTF8
-
-def hashDomain (key : HashDomain) (payload : ByteArray) : Digest32 :=
-  sha256 ((framedString key.tag).push 0 ++ payload)
-
-def hashCbor (key : HashDomain) (v : CborVal) : Result Digest32 :=
-  (encodeLedgerCbor v).map (hashDomain key)
 
 def prefixedHash (tag : String) (payload : ByteArray) : Digest32 := sha256 (tag.toUTF8 ++ payload)
 
@@ -262,9 +249,6 @@ def freshObjectId (tx : Digest32) (index : Nat) : Digest32 :=
 def objectPrincipal (objectId : Digest32) : Digest32 :=
   sha256 (⟨#[0xa1, 0x78, 36]⟩ ++ "chronolog-ledger/object-principal/v1".toUTF8 ++ ⟨#[0x58, 32]⟩ ++ objectId)
 
-def exportPayloadDigest := prefixedCbor "chronolog-ledger/export-payload/v1"
-def exportId := prefixedCbor "chronolog-ledger/export-core/v1"
-def settlementCommitPreimage := prefixedCbor "chronolog-ledger/qc-commit/v2"
 def executionAttestationPreimage := prefixedCbor "chronolog-ledger/qc-exec/v2"
 
 end ChronologLedger

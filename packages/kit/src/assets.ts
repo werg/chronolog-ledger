@@ -1,8 +1,9 @@
 import {
-  compareBytes, described, isUnits, quantity, sha256, toHex, utf8,
+  compareBytes, described, equalBytes, isUnits, quantity, sha256, toHex, utf8,
   type Capability, type CapabilityLimits, type ResourceDescriptor, type ResourceEntry, type VersionedObject,
 } from '@chronolog-ledger/core'
-import type { Cap, Held, IntentPlan, LedgerRef, NewOutput } from './intent.js'
+import { actFor, type Party } from './accounts.js'
+import type { Cap, Held, IntentPlan, LedgerId, NewOutput } from './intent.js'
 
 /**
  * Assets: money, points, shares (amounts), and tickets, credentials, works (units). The issuer
@@ -20,7 +21,7 @@ export interface AssetTerms {
   /** Hash of the terms or the picture the asset stands for; default, of its name. */
   metadataDigest?: Uint8Array
 }
-export function asset(ledger: LedgerRef, issuer: Uint8Array, t: AssetTerms): ResourceDescriptor {
+export function asset(ledger: LedgerId, issuer: Uint8Array, t: AssetTerms): ResourceDescriptor {
   const salt = sha256(utf8(t.name)), limit = typeof t.supply === 'bigint' ? t.supply : null
   return described({ kind: t.kind ?? 'fungible', originLogId: ledger.logId,
     originDomainId: ledger.domainId, issuerPrincipalId: issuer, salt, displayDecimals: t.decimals ?? 0, maxSupply: limit,
@@ -80,6 +81,12 @@ export function burn(cap: Held & Cap, object: VersionedObject, by: Uint8Array, g
   const [entry, ...others] = object.resources
   if (!entry || others.length) throw new TypeError('asset: one resource expected')
   return { signers: [by], inputs: [{ object }], refs: [cap], deltas: [{ entry, direction: 'burn', capability: cap }], guards }
+}
+/** Burn `amount` out of an account, by a `BurnCap` `by` holds; whose account it is agrees as for a payment. */
+export function burnFrom(cap: Held & Cap, by: Uint8Array, p: { from: Party; resourceId: Uint8Array; amount: bigint }, guards: readonly Uint8Array[] = []): IntentPlan {
+  const { who, signers, refs, judged, once } = actFor(p.from), entry = { resourceId: p.resourceId, amount: p.amount }
+  return { ...once && { once }, signers: signers.some(s => equalBytes(s, by)) ? signers : [...signers, by], refs: [...refs, cap],
+    withdrawals: [{ principalId: who, ...entry, ...judged }], deltas: [{ entry, direction: 'burn', capability: cap }], guards }
 }
 /** Give `entry` out of `objects` that `from` owns; what is left stays with `from` in one object. */
 export function transfer(objects: readonly VersionedObject[], from: Uint8Array, to: Uint8Array, entry: ResourceEntry): IntentPlan {

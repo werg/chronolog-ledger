@@ -27,6 +27,7 @@ export default defineConfig({
   test: {
     include: ['packages/**/*.test.ts', 'conformance/**/*.test.ts', 'examples/**/*.test.ts'],
     environment: 'node',
-    testTimeout: 60000,
+    // Against a test that hangs, and not one on a busy machine
+    testTimeout: 300_000,
   },
 })

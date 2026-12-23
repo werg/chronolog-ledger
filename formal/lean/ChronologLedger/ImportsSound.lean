@@ -26,7 +26,7 @@ theorem verifySettlementQC_ok {verify : VerifySignature} {s : Signable} {named :
     (h : verifySettlementQC verify s named q members actual expected = .ok ()) :
     actual = expected ∧ Certified verify s actual named members := by
   simp only [verifySettlementQC, bind_ok, require_ok, each_ok] at h
-  obtain ⟨_, _, _, _, _, _, _, _, cfg, hcfg, _, ⟨context, _, is, _⟩, _, _, _, _, _, count, _, _, _, quorum, message, signs, signed⟩ := h
+  obtain ⟨_, _, _, _, _, _, _, _, cfg, hcfg, _, ⟨context, is, _⟩, _, _, _, _, _, count, _, _, _, quorum, message, signs, signed⟩ := h
   subst is
   refine ⟨context, message, signersOf members (q.signerBitmap.toList.map UInt8.toNat), hcfg, signs,
     (List.filter_sublist.map Prod.fst).trans (by rw [List.zipIdx_map_fst]; exact .refl _), ?_, fun m hm => ?_⟩

@@ -1,4 +1,4 @@
-import type { Capability, CapabilityLimits, VersionedObject } from '@chronolog-ledger/core'
+import { equalBytes, type Capability, type CapabilityLimits, type VersionedObject } from '@chronolog-ledger/core'
 import { NO_LIMITS, rootCapability, sortIds } from './assets.js'
 import { actFor, type Party } from './accounts.js'
 import type { Cap, IntentPlan } from './intent.js'
@@ -32,14 +32,33 @@ export const allow = (t: AllowanceTerms): IntentPlan => grant(t, grantor => ({ k
   allowedRecipients: t.recipients ? sortIds(t.recipients) : null }))
 export const empower = (t: PowerTerms): IntentPlan => grant(t, grantor => ({ kind: 'ActCap', grantor, scope: t.scope, targetObjectId: t.target ?? null, boundDigest: t.bound ?? null }))
 
-/** The holder passes on part of a capability. The new holder's use counts against the whole of it too. */
-export function passOn(parent: VersionedObject, holder: Uint8Array, to: Uint8Array,
-    narrower: { limits?: Partial<CapabilityLimits>; spec?: Capability['spec']; expiresAtMs?: bigint; delegationDepth?: number } = {}): IntentPlan {
+/** How much less than its own a holder passes on. */
+export interface Narrower {
+  limits?: Partial<CapabilityLimits>
+  spec?: Capability['spec']
+  expiresAtMs?: bigint
+  delegationDepth?: number
+  /** Capabilities passed on earlier that end in the same transition, because this one takes their place. */
+  ends?: readonly Cap[]
+}
+/**
+ * The holder passes on part of a capability. The new holder's use counts against the whole of it too.
+ * A capability in a guarded object, such as a treasury's, is passed on by that object: `holder` is then
+ * what its module makes for it (`asTreasury`), and the object is spent and stays as it was. Output 0
+ * is what `to` gets.
+ */
+export function passOn(parent: VersionedObject, holder: Party, to: Uint8Array, narrower: Narrower = {}): IntentPlan {
   const c = parent.capability
   if (!c) throw new TypeError('allowance: no capability')
-  return { signers: [holder], refs: [parent], outputs: [{ ownership: owner(to), capability: { ...c, spec: narrower.spec ?? c.spec,
-    limits: { ...NO_LIMITS, ...narrower.limits }, delegationDepth: narrower.delegationDepth ?? 0, lineage: [...c.lineage, parent.objectId],
-    temporalBound: { ...c.temporalBound, expiresAtMs: narrower.expiresAtMs ?? c.temporalBound.expiresAtMs } } }] }
+  const { signers, judged, once } = actFor(holder), guarded = 'object' in holder
+  if (guarded && !equalBytes(holder.object.objectId, parent.objectId)) throw new TypeError('allowance: not the holder')
+  const { ownership, resources, datum } = parent
+  return { ...once && { once }, signers, ...(guarded ? { inputs: [{ object: parent, ...judged }] } : { refs: [parent] }),
+    outputs: [{ ownership: owner(to), capability: { ...c, spec: narrower.spec ?? c.spec,
+      limits: { ...NO_LIMITS, ...narrower.limits }, delegationDepth: narrower.delegationDepth ?? 0, lineage: [...c.lineage, parent.objectId],
+      temporalBound: { ...c.temporalBound, expiresAtMs: narrower.expiresAtMs ?? c.temporalBound.expiresAtMs } } },
+    ...(guarded ? [{ ownership, resources, datum, capability: c, successorOf: parent }] : [])],
+    revoke: (narrower.ends ?? []).map(c => ({ ...c, ...judged })) }
 }
 /** End capabilities and everything passed on from them, by who granted or passed them on. */
 export const revoke = (by: Party, ...capabilities: readonly Cap[]): IntentPlan => {

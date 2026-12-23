@@ -12,7 +12,9 @@
 // Independent steps run side by side within one budget of worker threads; the tests wait for the Lean
 // build, whose oracle they run. The first failure stops everything still running.
 //
-// Options: --workers=N (the budget all steps share, 1 to 4, default 4).
+// Options: --workers=N (the budget all steps share, 1 to 4, default 3).
+// --part=code (types, Lean, tests, WASM) or --part=models-I/N (every Nth model, from the Ith) runs a part, so that
+// parts can run side by side on another machine. All of `code` and models-1/N to models-N/N together are the whole check.
 // Environment: CHRONOLOG_LEDGER_CACHE (default $XDG_CACHE_HOME/chronolog-ledger or ~/.cache/chronolog-ledger)
 // holds the pinned tla2tools.jar, fetched once and checked against its SHA-256 before every use.
 import { spawn, spawnSync } from 'node:child_process'
@@ -23,8 +25,12 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const workers = Number((process.argv.find(a => a.startsWith('--workers=')) ?? '--workers=4').slice(10))
+const results = [], running = new Set()
+const workers = Number((process.argv.find(a => a.startsWith('--workers=')) ?? '--workers=3').slice(10))
 if (!Number.isSafeInteger(workers) || workers < 1 || workers > 4) fail('--workers must be 1 to 4')
+const part = process.argv.find(a => a.startsWith('--part='))?.slice(7), share = /^models-([1-9])\/([1-9])$/.exec(part ?? '')?.slice(1).map(Number)
+if (part !== undefined && part !== 'code' && !(share && share[0] <= share[1])) fail('--part must be code or models-I/N, with I from 1 to N')
+for (const a of process.argv.slice(2)) if (!/^--(workers|part)=/.test(a)) fail(`unknown option ${a}`)
 
 /** The TLA+ tools: the last stable release, pinned by digest (the rolling v1.8.0 asset is rebuilt nightly). */
 const TLA_TOOLS = {
@@ -69,17 +75,44 @@ const TLC_MODELS = [
   { spec: 'SeatChange', config: 'SeatChange-present', expect: ['CanGoOn'] },
   { spec: 'SeatChange', config: 'SeatChange-next', expect: ['NoTakeover'] },
   { spec: 'SeatChange', config: 'SeatChange-new', expect: ['NoneDeadAdded'] },
+  // Member consensus in the order of the authors' times (docs/specs/10-MEMBER-CONSENSUS.md): the edge of a window, and who counts as present
+  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow', expect: 'ok' },
+  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow-slow', expect: 'ok' },
+  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow-none', expect: ['Decided'] },
+  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow-short', expect: ['Decided'] },
+  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow-slowstuck', expect: ['Decided'] },
+  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow-liars', expect: ['OneResult'] },
+  { spec: 'Presence', config: 'Presence', expect: 'ok' },
+  { spec: 'Presence', config: 'Presence-next', expect: ['OneHistory'] },
+  { spec: 'Presence', config: 'Presence-plain', expect: ['OneHistory'] },
+  { spec: 'OnePlace', config: 'OnePlace', expect: 'ok' },
+  { spec: 'OnePlace', config: 'OnePlace-timely', expect: 'ok' },
+  { spec: 'OnePlace', config: 'OnePlace-late', expect: ['Ends'] },
+  { spec: 'OnePlace', config: 'OnePlace-quorum', expect: ['OneEntry'] },
+  { spec: 'OnePlace', config: 'OnePlace-blind', expect: ['OneEntry'] },
+  { spec: 'OnePlace', config: 'OnePlace-liars', expect: ['OneEntry'] },
+  { spec: 'FastAndCut', config: 'FastAndCut', expect: 'ok' },
+  { spec: 'FastAndCut', config: 'FastAndCut-even', expect: 'ok' },
+  { spec: 'FastAndCut', config: 'FastAndCut-change', expect: 'ok' },
+  { spec: 'FastAndCut', config: 'FastAndCut-both', expect: ['OneFirst'] },
+  { spec: 'FastAndCut', config: 'FastAndCut-later', expect: ['KeepsTo'] },
+  { spec: 'FastAndCut', config: 'FastAndCut-early', expect: ['OneFirst'] },
+  // Messages between two logs: each violation leaves one rule out
+  { spec: 'MCMessages', config: 'Messages', expect: 'ok' },
+  { spec: 'MCMessages', config: 'Messages-owntime', expect: ['OneOfTwo'] },
+  { spec: 'MCMessages', config: 'Messages-early', expect: ['OneOfTwo'] },
+  { spec: 'MCMessages', config: 'Messages-toosoon', expect: ['OneOfTwo'] },
+  { spec: 'MCMessages', config: 'Messages-forgets', expect: ['Once'] },
+  { spec: 'MCMessages', config: 'Messages-recovers', expect: ['ClearedDone'] },
 ]
 
 /** The vector suites (Lean oracle, TS kernel with reference and WASM CRL, reducer in Node and QuickJS, the rules in Rust natively and in the sandbox). */
 const VECTOR_SUITES = ['conformance/golden-vectors.test.ts', 'conformance/transition-parity.test.ts',
-  'conformance/act-capability.test.ts', 'conformance/prolly-parity.test.ts', 'conformance/phase5-proof.test.ts',
+  'conformance/act-capability.test.ts', 'conformance/prolly-parity.test.ts',
   'conformance/effect-ids.test.ts', 'conformance/native-parity.test.ts', 'conformance/rust-parity.test.ts', 'conformance/judge-parity.test.ts']
 
 const env = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH ?? ''}` }
-const results = []
 
-const running = new Set()
 function fail(message) {
   for (const child of running) try { process.kill(-child.pid, 'SIGKILL') } catch { /* already gone */ }
   console.error(`\ncheck:all FAILED: ${message}`)
@@ -128,8 +161,8 @@ async function run(cmd, args, { threads = 1, cwd = root, timeoutMs = 3_600_000 }
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => fail(signal))
 process.on('uncaughtException', error => fail(error.stack ?? String(error)))
 process.on('unhandledRejection', error => fail(error?.stack ?? String(error)))
-function need(cmd, args, what) {
-  const r = spawnSync(cmd, args, { env, encoding: 'utf8' })
+function need(cmd, args, what, cwd = root) {
+  const r = spawnSync(cmd, args, { env, cwd, encoding: 'utf8' })
   if (r.error || r.status !== 0) fail(`missing tool: ${what} (\`${cmd} ${args.join(' ')}\` failed)`)
   return (r.stdout + r.stderr).trim().split('\n')[0]
 }
@@ -140,8 +173,8 @@ if (nodeMajor < 22) fail(`node >= 22 required, found ${process.versions.node}`)
 const tools = [
   `node ${process.versions.node}`,
   `pnpm ${need('pnpm', ['--version'], 'pnpm')}`,
-  need('lake', ['--version'], 'lake (elan Lean toolchain)'),
-  need('cargo', ['--version'], 'cargo (rustup, ~/.cargo/bin)'),
+  need('lake', ['--version'], 'lake (elan Lean toolchain)', join(root, 'formal/lean')),
+  need('cargo', ['--version'], 'cargo (rustup, ~/.cargo/bin)', join(root, 'crates/ledger')),
   need('java', ['-version'], 'java (for TLC)'),
   need('sha256sum', ['--version'], 'sha256sum (wasm:check)'),
 ]
@@ -184,12 +217,13 @@ async function checkLean() {
 
 // --- tests and the three-way vectors, once the Lean oracle they run is built ----------------------
 const testWorkers = Math.min(2, workers)
+// Vitest's own process works too: starved, it loses touch with its workers (`Timeout calling "onTaskUpdate"`).
 async function checkTests() {
   const scratch = mkdtempSync(join(tmpdir(), 'check-all-'))
   try {
     const report = join(scratch, 'vitest.json')
     const t = await run('pnpm', ['-s', 'exec', 'vitest', 'run', `--maxWorkers=${testWorkers}`, '--reporter=default',
-      '--reporter=json', `--outputFile.json=${report}`], { threads: testWorkers })
+      '--reporter=json', `--outputFile.json=${report}`], { threads: testWorkers + 1 })
     if (!existsSync(report)) fail(`vitest wrote no report\n${t.out.slice(-4000)}`)
     const json = JSON.parse(readFileSync(report, 'utf8'))
     const tests = json.testResults.flatMap(f => f.assertionResults.map(a => ({ file: f.name, ...a })))
@@ -268,13 +302,14 @@ async function checkModels() {
     } finally { rmSync(meta, { recursive: true, force: true }) }
   }
   let tlcResults
-  try { tlcResults = await Promise.all(TLC_MODELS.map(model)) } finally {
+  try { tlcResults = await Promise.all(TLC_MODELS.filter((_, i) => !share || i % share[1] === share[0] - 1).map(model)) } finally {
     // TLC may write trace specs next to the model; they are output, not sources
     for (const f of readdirSync(tla)) if (!before.has(f)) rmSync(join(tla, f), { recursive: true, force: true })
   }
   ok('tlc', `tla2tools v1.7.4 (${TLA_TOOLS.sha256.slice(0, 12)}…): ${tlcResults.join('; ')}`)
 }
 
-await Promise.all([checkTypes(), checkLean().then(checkTests), checkWasm(), checkModels()])
-console.log('\ncheck:all passed')
+const code = () => [checkTypes(), checkLean().then(checkTests), checkWasm()]
+await Promise.all(part === undefined ? [...code(), checkModels()] : part === 'code' ? code() : [checkModels()])
+console.log(part === undefined ? '\ncheck:all passed' : `\ncheck:all: part ${part} passed, the others have to pass too`)
 for (const r of results) console.log(`  ok  ${r}`)

@@ -120,7 +120,7 @@ function abroad(r: Random): { carried: Carried[]; source: { logId: Uint8Array; d
   const { root, proofs } = shown(rows.flatMap(({ place: [topic, table, key, value] }): Row[] => value ? [[topic, table, key, value]] : []), rows.map(({ place: [topic, table, key] }) => [topic, table, key]))
   const attestation: ExecutionSignable = { logId, domainId, contractHash: fixed(21), committeeConfigHash: committeeConfigHash(committee), executedThroughMs: r.pick([0n, 5n, 2n ** 53n, U64_MAX]),
     executedInputFrontierHash: fixed(22), executionFrontierHash: fixed(23), domainStateRoot: root }
-  const certificate = settlementQC(committee, 'execution', m => signers.find(s => s.publicKey === m.pubKey)?.sign(executionAttestationPreimage(attestation)))
+  const certificate = settlementQC(committee, m => signers.find(s => s.publicKey === m.pubKey)?.sign(executionAttestationPreimage(attestation)))
   const carried = rows.map(({ typed, wire }, i) => {
     const value: LedgerImport = { attestation, certificate, committee, row: typed, proof: proofs[i]! }
     const { row, ...rest } = asRecord(encodeLedgerImport(value.row.kind === 'object' ? { ...value, row: { kind: 'unused', actor: fixed(0), importId: fixed(0) } } : value))

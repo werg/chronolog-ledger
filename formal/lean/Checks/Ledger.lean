@@ -77,7 +77,7 @@ def attested (s : LedgerState) : ExecutionAttestation := {
 def importOf (s : LedgerState) (row : ImportedRow) : LedgerImport := {
   attestation := attested s, committee, row
   certificate := {
-    qcKind := .execution, committeeConfigHash := committeeHeld, signerBitmap := ByteArray.empty.push 7
+    committeeConfigHash := committeeHeld, signerBitmap := ByteArray.empty.push 7
     signatures := (committee.take 3).map fun m => signed m.pubKey (done (signableDigest (attested s).context committeeHeld (attested s).signable)) }
   proof := match row.entry "ledger" with
     | .ok (table, key, _) => shows (get (StateTree.tablesTree (done s.tables))) [StateTree.textStep table, StateTree.bytesStep key]
@@ -121,6 +121,19 @@ def Goes (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Prop := 
 instance (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Decidable (Goes c s tx) := inferInstanceAs (Decidable (_ = true))
 
 applies imports_attested by fun h : Goes context home taking => imports_attested (ran_ok h)
+
+-- The same state and committee, once as the ledger's and once as a fork's of it
+def original : QcContext := isThere.attestation.context
+def forked : QcContext := { original with logId := named "fork" }
+def stringOf (c : QcContext) : ByteArray := done (signedString c isThere.attestation.committeeConfigHash isThere.attestation.signable)
+instance {c : QcContext} {cfg : Digest32} {s : Signable} {x : ByteArray} : Decidable (signedString c cfg s = .ok x) :=
+  match h : signedString c cfg s with
+  | .ok y => if e : y = x then isTrue (by rw [e]) else isFalse fun w => e (Except.ok.inj w)
+  | .error _ => isFalse nofun
+applies signed_one_way by fun h : signedString original isThere.attestation.committeeConfigHash isThere.attestation.signable = .ok (stringOf original) => signed_one_way h h
+applies fork_non_redemption by fun (d : forked.logId ≠ original.logId) h h' a =>
+  @fork_non_redemption original forked isThere.attestation.committeeConfigHash isThere.attestation.committeeConfigHash isThere.attestation.signable
+    isThere.attestation.signable (stringOf original) (stringOf forked) d h h' a
 
 def took : List ImportUse := (ran context home taking).authorized.imports
 def nothingTaken : ImportUse := ⟨ByteArray.empty, ByteArray.empty, .input 0, isThere⟩

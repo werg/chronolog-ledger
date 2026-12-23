@@ -3,7 +3,7 @@
  * hostless replicas and starting one from a checkpoint.
  */
 import {
-  buildLogGenesis, createBuiltinRuntime, encodeCheckpointBundle, isSequencePolicy, LogSession, signCheckpointClaim, sqliteProvider, STANDARD_USES,
+  buildLogGenesis, createBuiltinRuntime, encodeCheckpointBundle, isSequencePolicy, LogSession, signCheckpointClaim, sqliteProvider,
   type AuthorityAssertion, type DomainLogGenesis, type DomainOptions, type SequencePolicy, type SettlementPolicy,
 } from '@chronolog/peer-session'
 import { ContentAddressedStore, decodeCasNode, MemoryBytesStore, QuickJsSandbox, type BytesStore } from '@chronolog/peer-session/kernel'
@@ -59,18 +59,17 @@ export interface LedgerLogOptions {
 /** A page log with one ledger domain holding the `ledger` and `effects` topics, and `domains`. */
 export function createLedgerLog(options: LedgerLogOptions) {
   const domain = options.domain ?? LEDGER_DOMAIN, ledgerFinality = options.ledgerFinality ?? options.finality
-  const uses = isSequencePolicy(ledgerFinality) ? [...STANDARD_USES, ledgerFinality.kind] : STANDARD_USES
+  // Chronolog's genesis registers the order the ledger starts with, and only that one
+  const registered = isSequencePolicy(ledgerFinality) ? [ledgerFinality.kind] : []
   // Chronolog gives the authority the policy that domains without one have, so each domain names its own
   return buildLogGenesis({ creator: options.creator, createdAtMs: options.createdAtMs, finality: options.authorityFinality ?? options.finality,
     grants: options.grants ?? [],
     domains: [{ domain, topics: ['ledger', 'effects'], isDefaultDomain: true, factFuel: options.factFuel ?? LEDGER_FACT_FUEL,
       finality: ledgerFinality },
     ...(options.domains ?? []).map(d => ({ finality: options.finality, ...d, isDefaultDomain: false }))],
-    initialAuthority: [...ledgerRegistration(domain, { uses, seal: options.seal ?? true }), ...(options.initialAuthority ?? []),
+    initialAuthority: [...ledgerRegistration(domain, { registered, seal: options.seal ?? true }), ...(options.initialAuthority ?? []),
       ...voterGroup(options.voters ?? [])] })
 }
-
-
 
 export interface LedgerSessionOptions {
   readonly genesis: DomainLogGenesis
@@ -94,7 +93,6 @@ const hostless = (session: LogSession, genesis: DomainLogGenesis, cas: ContentAd
     return (await session.authorCommand({ domain, ...first, ...write, ...(more.length ? { more } : {}) })).factId
   },
 })
-
 
 /**
  * Open a replica. Its CAS is seeded with the program, interpreter and effects program: the peer

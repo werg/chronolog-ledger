@@ -66,7 +66,7 @@ export class SourceLedger {
     const base: ExecutionSignable = { logId, domainId, contractHash: fixed(21), committeeConfigHash: this.source.committeeConfigHash, executedThroughMs: throughMs,
       executedInputFrontierHash: fixed(22), executionFrontierHash: fixed(23), domainStateRoot: root }
     const signed = (attestation: ExecutionSignable, by = this.signers) =>
-      settlementQC(committee, 'execution', m => by.find(s => s.publicKey === m.pubKey)?.sign(executionAttestationPreimage(attestation)))
+      settlementQC(committee, m => by.find(s => s.publicKey === m.pubKey)?.sign(executionAttestationPreimage(attestation)))
     return { carry: (what, o = {}) => {
       const attestation = { ...base, ...o.attestation }, certificate = signed(attestation, o.by)
       const value: LedgerImport = { attestation, certificate: { ...certificate, ...o.certificate?.(certificate) }, committee: o.committee ?? committee,

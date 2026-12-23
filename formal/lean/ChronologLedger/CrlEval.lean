@@ -370,4 +370,10 @@ def evalProgram (p : Program) (ctx : TransitionContext) : EvalResult :=
   | none => .typeErr
   | some e => if checkContext p ctx then evalExpr ctx [ctx.redeemerVal, ctx.targetDatumVal] e else .typeErr
 
+/-- Each combinator supplies its local inequality, including the sum of all iterations
+    and the maximum over alternatives. The cost index is independent of runtime data. -/
+theorem step_cost_sound (checked : Checked) (ctx : TransitionContext) (env : Env) :
+    stepCostExpr ctx env checked ≤ staticMaxSteps checked :=
+  ((plan checked).run ctx env).bounded
+
 end ChronologLedger.CRL

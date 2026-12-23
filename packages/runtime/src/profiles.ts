@@ -53,14 +53,28 @@ export interface OrderingTimes {
   readonly slackMs?: number
   /** The least time between two batches. */
   readonly intervalMs?: number
+  /**
+   * How long a payment has to reach the members, from the time its payer dated it. A later one is refused
+   * for good, so this is also how long a payer waits to be certain that a payment does not count.
+   */
+  readonly windowMs?: number
 }
-const times = ({ slackMs = 1_000, intervalMs = 250 }: OrderingTimes) => ({ authority: { slackMs, intervalMs }, batches: { intervalMs, maxFutureSkewMs: 2_000 } })
+function times({ slackMs = 1_000, intervalMs = 250, windowMs = 600_000 }: OrderingTimes) {
+  // a payment waits out `slackMs` before it can settle, so a window no longer than that would refuse them all
+  if (windowMs <= slackMs) throw new Error('ORDERING_TIMES_INVALID: windowMs must be longer than slackMs')
+  return { authority: { slackMs, intervalMs }, batches: { windowMs, intervalMs, maxFutureSkewMs: 2_000 } }
+}
 // `maxFutureSkewMs`: a member that dates its batch ahead holds the next one up until then, and Chronolog's own bound is a minute
 
-/** One service or device everyone trusts orders the ledger. While it is away nothing turns final. */
-export function ordered(orderer: string, options: OrderingTimes = {}): LedgerProfile {
+/**
+ * One service or device everyone trusts orders the ledger. While it is away nothing turns final. With
+ * two `keepers` (a second machine, and a key the owner keeps offline) any two of the three close the log's
+ * authority, so that another orderer can be named when this one is lost. Without them its loss is the end.
+ */
+export function ordered(orderer: string, { keepers, ...options }: OrderingTimes & { readonly keepers?: readonly [string, string] } = {}): LedgerProfile {
   const { authority, batches } = times({ slackMs: 400, ...options })
-  return { finality: OWNERS, authorityFinality: notaryPolicy(orderer, authority), ledgerFinality: sequencerPolicy(orderer, batches) }
+  return { finality: OWNERS, authorityFinality: keepers ? committeePolicy(distinct([orderer, ...keepers].map(key => ({ key }))), 2, authority) : notaryPolicy(orderer, authority),
+    ledgerFinality: sequencerPolicy(orderer, batches) }
 }
 
 /**

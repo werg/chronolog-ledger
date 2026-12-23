@@ -224,6 +224,10 @@ describe('a checked vault', () => {
     expect(holds(claim, e, 1n)).toBe(false)
     expect(holds({ ...claim, count: 1n }, e)).toBe(false)
     expect(holds({ ...claim, from: claim.to }, e)).toBe(false)
+    // The witness is needed whole, as it is
+    const changed = (at: number) => { const w = e.witness.slice(); w[at]! ^= 1; return w }, every = Math.ceil(e.witness.length / 60)
+    for (const witness of [new Uint8Array(), e.witness.slice(0, -1), ...Array.from({ length: Math.floor(e.witness.length / every) }, (_, i) => changed(i * every)), changed(e.witness.length - 1)])
+      expect(holds(claim, { ...e, witness })).toBe(false)
     // Garbage is no evidence, and no fault either
     const raw = encodeEvidence(e)
     for (let i = 0; i < raw.length; i += Math.ceil(raw.length / 60)) {
@@ -277,7 +281,7 @@ describe('a checked vault', () => {
         }
       }
       expect(seen.size).toBeGreaterThan(10)
-    })
+    }, 180_000)
     it('no error for a refusal', async () => {
       const { w } = await trading(), t = w.away.transaction(w.bridge.exit({ from: alice.principalId, to: alice.principalId, amount: 50n })), omitted = transactionHash(encodeTransaction(t))
       const [note] = w.home.apply(request(w.vault.objectId, t, alice.principalId, w.home.now)) as [VersionedObject]

@@ -8,9 +8,15 @@ importers:
 
   .:
     devDependencies:
+      '@chronolog-ledger/runtime':
+        specifier: workspace:*
+        version: link:packages/runtime
       '@types/node':
         specifier: ^22.0.0
         version: 22.20.8
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
       tsx:
         specifier: ^4.20.3
         version: 4.23.16
@@ -155,6 +161,24 @@ importers:
       '@chronolog-ledger/ledger-program':
         specifier: workspace:*
         version: link:../ledger-program
+
+  packages/ledger:
+    dependencies:
+      '@chronolog-ledger/core':
+        specifier: workspace:*
+        version: link:../core
+      '@chronolog-ledger/kit':
+        specifier: workspace:*
+        version: link:../kit
+      '@chronolog-ledger/ledger-program':
+        specifier: workspace:*
+        version: link:../ledger-program
+      '@chronolog-ledger/page':
+        specifier: workspace:*
+        version: link:../page
+      '@chronolog-ledger/runtime':
+        specifier: workspace:*
+        version: link:../runtime
 
   packages/ledger-program:
     dependencies:

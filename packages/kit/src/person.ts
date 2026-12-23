@@ -112,10 +112,10 @@ export const usePerson = (object: VersionedObject, resources = object.resources)
   ({ input: { object, redeemer: action('Use') }, output: { ...output(termsOf(object), { resources, capability: object.capability }), successorOf: object } })
 const go = (object: VersionedObject, t: PersonTerms, how: 'Add' | 'Change' | 'Finish' | 'Propose' | 'Stop', signers: readonly Uint8Array[]): IntentPlan => ({ signers,
   inputs: [{ object, redeemer: action(how) }], outputs: [{ ...output(t, { resources: object.resources, capability: object.capability }), successorOf: object }] })
-/** Add devices, at once. A change under way goes on and does not include them. */
+/** Add devices, at once. A change under way goes on and does not include them. The people for recovery stay as they are written: the predicate compares them. */
 export const addDevices = (object: VersionedObject, devices: readonly Uint8Array[], device: Uint8Array): IntentPlan => {
   const t = termsOf(object)
-  return go(object, { ...checkRules({ ...t, devices: [...t.devices, ...devices] }), pending: t.pending }, 'Add', [device])
+  return go(object, { ...checkRules({ ...t, recovery: null, devices: [...t.devices, ...devices] }), recovery: t.recovery, pending: t.pending }, 'Add', [device])
 }
 const changed = (t: PersonTerms, change: Partial<PersonRules>) => checkRules({ devices: change.devices ?? t.devices, waitMs: change.waitMs ?? t.waitMs,
   recovery: change.recovery === undefined ? t.recovery : change.recovery })

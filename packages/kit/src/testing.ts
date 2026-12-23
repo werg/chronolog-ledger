@@ -117,7 +117,7 @@ export class TestLedger {
   export(what: ObjectRef | ImportedRow, committee: CommitteeConfig, signers: readonly Signer[], more: Partial<ExecutionSignable> = {}): LedgerImport {
     const none = new Uint8Array(32), attestation: ExecutionSignable = { logId: this.ref.logId, domainId: this.ref.domainId, contractHash: none,
       committeeConfigHash: committeeConfigHash(committee), executedThroughMs: this.now, executedInputFrontierHash: none, executionFrontierHash: none, domainStateRoot: this.state.root, ...more }
-    const certificate = settlementQC(committee, 'execution', m => signers.find(s => equalBytes(s.principalId, m.principalId))?.sign(executionAttestationPreimage(attestation)))
+    const certificate = settlementQC(committee, m => signers.find(s => equalBytes(s.principalId, m.principalId))?.sign(executionAttestationPreimage(attestation)))
     const certified = { attestation, certificate, committee }
     if ('kind' in what) return proveRow(this.state, certified, what)
     const object = this.state.objects.get(toHex(what.objectId))

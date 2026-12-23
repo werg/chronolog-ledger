@@ -26,6 +26,15 @@ function world(recovery: Group | null = friends) {
 }
 
 describe('a person with several devices', () => {
+  it('goes on with people for recovery in whatever order they were written', () => {
+    const { ledger } = world(), down = { ...friends, members: [...friends.members].sort((x, y) => Buffer.compare(y.who, x.who)) }
+    const rules = { devices: [p], members: down.members.map(m => ({ weight: m.weight, who: m.who })), threshold: down.threshold, waitMs }
+    const [mine] = ledger.apply({ signers: [p], outputs: [{ ...personOf({ devices: [p], recovery: friends, waitMs }), datum: wire({ pending: null, rules }) }] }) as [VersionedObject]
+    expect(readPerson(mine)!.recovery).toEqual(down)
+    const [two] = ledger.apply(addDevices(mine, [t], p)) as [VersionedObject]
+    expect(readPerson(two)).toMatchObject({ devices: sorted(p, t), recovery: down })
+    expect(ledger.outcome(changeNow(two, { devices: [t] }, [t, b, c]))).toBe('accepted')
+  })
   it('pays from any device, out of one account that only devices draw on', () => {
     const { ledger, usd, alice, send, held } = world()
     ledger.apply(send(asPerson(alice, p), 10n))

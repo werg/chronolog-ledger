@@ -491,7 +491,7 @@ describe('a ledger whose committee changes', () => {
     // Not when it wants to hand over, but when it is made, or put together by hand and asked for its first signature
     const none = 'one of more than 58 could never hand over'
     expect(() => committeeOf([...many, alice])).toThrow(none)
-    expect(() => settlementQC({ members: [...from.members, ...from.members] }, 'execution', () => undefined)).toThrow(none)
+    expect(() => settlementQC({ members: [...from.members, ...from.members] }, () => undefined)).toThrow(none)
   }, 60_000)
   it('hands over to the wrong hands by nobody alone', async () => {
     const { home, away, vault, bridge, usd, sent, exit, hands, tries, kept, w } = changing(), [one] = members as [Group[number]]
