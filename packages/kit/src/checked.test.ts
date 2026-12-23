@@ -3,7 +3,7 @@ import {
   array, committeeConfigHash, committeeOf, decodeTransaction, encodeEvidence, encodeLedgerCbor, FINDING, encodeFinding, encodeLedgerRules, encodeTransaction, sha256, toHex, transactionHash, utf8, type Claim, type LedgerRules,
   type VersionedObject,
 } from '@chronolog-ledger/core'
-import { accountKey, findingHolds, firstFalseStep, History, ledgerStateRoot, objectBytes, refKey, runByRules, tablesOver } from '@chronolog-ledger/ledger-program'
+import { accountKey, CHECKABLE_BYTES, findingHolds, firstFalseStep, History, ledgerStateRoot, objectBytes, refKey, runByRules, tablesOver } from '@chronolog-ledger/ledger-program'
 import {
   announceHandover, answer, ask, closeChecked, credit, openCheckedVault, openTicket, pay, payCheckedExit, post, postable, posts, readNote, readPost, request, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
   takeCheckedClaim, vault, type IntentPlan, type Shown, type Signer,
@@ -338,6 +338,17 @@ describe('a checked vault', () => {
       const { w, plan } = await asked()
       for (const limits of [{ validUntilMs: w.away.now + 9n * DAY }, { validFromMs: 0n }])
         expect(code(w.home, request(w.vault.objectId, w.away.transaction({ ...plan, ...limits, commandId: sha256(utf8('other')) }), alice.principalId, w.home.now))).toBe('finding:not_found')
+    })
+    it('takes no request too large to be answered', async () => {
+      const { w } = await trading(), exit = w.away.transaction(w.bridge.exit({ from: mallory.principalId, to: mallory.principalId, amount: 60n }))
+      const padded = (keys: number) => ({ ...exit, keys: [...exit.keys, ...Array.from({ length: keys }, () => new Uint8Array(1952))] })
+      const one = encodeTransaction(padded(1)).length - encodeTransaction(exit).length, most = Math.floor((CHECKABLE_BYTES - encodeTransaction(exit).length) / one) - 1
+      const asks = (keys: number) => request(w.vault.objectId, padded(keys), mallory.principalId, w.home.now)
+      expect(code(w.home, asks(most + 2))).toBe('finding:not_found')
+      const t = padded(most), [note] = w.home.apply(asks(most)) as [VersionedObject]
+      w.wait(DAY)
+      const p = await w.post(), q = w.ask(p, { omitted: transactionHash(encodeTransaction(t)) }, mallory, note)
+      w.home.apply(answer(q, p, w.history.showRefused(readPost(p)!.claim, t), poster.principalId, w.home.now))
     })
     it('cannot be held against a poster when it never was valid', async () => {
       const { w } = await asked(), t = w.away.transaction(w.bridge.exit({ from: mallory.principalId, to: mallory.principalId, amount: 60n }))

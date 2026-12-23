@@ -68,7 +68,7 @@ A **finding** is a statement (Spec 03) that nobody signed. The kernel accepts a 
 | `Step {claim, index}` | step `index` of the claim follows its rules, from the state after the step before to the state the claim says comes after it | the two leaves and their paths, the step's input, a witness |
 | `Data {claim}` | the transaction carries all the claim's steps | every step's input, and the state and clock after it |
 | `Refused {rules, root, atMs, input}` | by those rules, that state refuses that transaction at that time | the transaction, a witness |
-| `Carried {input}` | the transaction carries the one with that hash, which has no time limits | the transaction |
+| `Carried {input}` | the transaction carries the one with that hash, which has no time limits and takes at most 512 KiB | the transaction |
 
 This is the line between *what* is shown and *how*. The vault asks for the finding; the kernel decides what convinces it. A validity proof can later become other evidence for the same findings. `posts.ts` and the vault would not change, nor the money in it. The steps tree does not depend on the state tree's format, and `witness-tables.ts` is the one place that knows that format.
 
@@ -178,12 +178,13 @@ A post puts up 2×`bond`, a question 2×`fee`, in the vault's asset. `fee` can b
 
 * **Fuel.** 4,000,000 statement fuel comes to about 330,000 of a fact's. That fits twice into the least any fact has (1,000,000, on a Tendriller page), so home's own contracts have room beside it; the test asserts it.
 * **Keeping all replicas busy.** Calculated from the table: at 3.7 s an answer, an hour takes some 970 of them and half a gigabyte of evidence. Each answer uses up a question, and someone who plays both sides leaves `fee` in the vault for each, so an hour costs 970 `fee`s. A finding may also be shown without any question. That is no new way to keep replicas busy: a fact that uses up its fuel in a contract takes them seconds too, and what a home asks for a fact covers both.
+* **Asking more than home can answer.** Each answer has to be made within `answerMs`, and home takes some 23,000 of the largest in a day. Whoever has that many different questions open at once can have an honest post struck: they lose 2×`fee` for each that was answered, get the others back, and win `bond`. The vault loses nothing by it, but if it goes on, no state stands and the vault closes by its tip. One transition can answer up to 16 questions if they ask for the same, so they must be different: as many large requests at home, some 12 GB, or large steps away. So `fee` has to be more than nothing, and 23,000×2×`fee` far more than `bond`.
 * **Data** has to fit in one transaction. Whoever posts a longer history splits it into a chain of posts.
 
 ### 7.1 What a step that is too large means
 
 * A poster cannot show it, so a post with such a step falls when asked. An honest ledger never has one, since it refused it.
-* A *request* for a transaction that is too large counts as refused. If it did not, someone could request one that no honest ledger can take, and every honest post would fall.
+* A *request* for a transaction that is too large, with what it reads, counts as refused. If it did not, someone could request one that no honest ledger can take, and every honest post would fall. One that is over the bound by itself cannot be requested at all: an answer has to bring it again together with the rules, and for a large enough one that fits nowhere.
 
 ### 7.2 Open before real money: a request can be made too large by others
 
@@ -359,3 +360,5 @@ A guard judges one input or output, but a transition may hold many. Where a guar
 | 28 | Have the voters change the rules, so that everyone's money can only leave by an old state | Nobody proposes or agrees unawares (§8) | Audit |
 | 29 | Post a false state, and use the post up, by showing its (false) steps or by striking it oneself, in the very transition in which the vault goes by it, long before its time | The vault looks at the post's time itself, and a post that is struck or shown lets no vault go by it. Before, each guard relied on the other | Review |
 | 30 | Count the half of a bond or fee that goes to nobody as one's own deposit, and so lose nothing by rows 6 and 23 | A deposit is refused if anything paid in the transition settles something else. The signed vault had the same gap for whatever another contract owed it | Audit |
+| 31 | Request a transaction so large that `Carried` can bring it, and `Refused`, which needs the rules beside it, cannot. No honest post could answer, so each would be struck, for its bond | A request takes no more than a transaction of the ledger may (§7.1) | Review |
+| 32 | Ask more different questions than home can answer in `answerMs` | Only the price: §7 says what `fee` has to be | Review |

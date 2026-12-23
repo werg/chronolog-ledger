@@ -100,6 +100,8 @@ function stepHolds(claim: Claim, index: bigint, e: Extract<Evidence, { kind: 'st
 }
 function holds(f: Finding, e: Evidence, here: LedgerState, host: RulesHost): boolean {
   if (f.kind === 'carried' && e.kind === 'carried') {
+    // An answer about it brings it once more, with the rules: one so large that this no longer fits could be held against every post
+    if (e.transaction.length > CHECKABLE_BYTES) return false
     const { validFromMs, validUntilMs } = decodeTransaction(e.transaction).intent.body.declaredBounds
     return equalBytes(transactionHash(e.transaction), f.input) && validFromMs === null && validUntilMs === null
   }
