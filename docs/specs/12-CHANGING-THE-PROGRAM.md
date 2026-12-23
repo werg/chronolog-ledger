@@ -30,16 +30,32 @@ An interface says which of these a ledger has: who can change the rules, how lon
 ## 4. The waiting time
 
 - The domain's record names `noticeMs`. It is set where the domain is made. It may be 0, which is right for points among friends, and then an interface says that the rules can change at once.
-- An accepted change has an **effective time**: the time of the fact that completed it, plus `noticeMs`. Until then the program before it runs, and the waiting change is part of what everybody sees of the ledger: which program, which config, from when.
+- An accepted change has an **effective time**: the time of the batch that completed it, plus the `noticeMs` in force at that place. The date its author wrote on it counts for nothing. Until then the program before it runs, and the waiting change is part of what everybody sees of the ledger: which program, which config, from when.
 - **The waiting time covers itself.** A change that shortens `noticeMs` waits for the old `noticeMs`. So does a change of the voters' number or of who has `bind`, or two thirds could first make themselves one and then change the program at once.
 - One change waits at a time. Another accepted change replaces it, and its waiting time starts anew. It can be withdrawn by whoever could have made it.
-- In a log with an agreed order, the first batch whose time is at or after the effective time is the first to run with the new program. In authored order it is the first fact at or after it. So all replicas switch at the same place.
+- The first batch whose time is at or after the effective time is the first to run with the new program. **The switch comes before everything else in that batch.** So a change or a withdrawal that stands in the same batch comes too late for the old change, and is judged as one to the new program, with a waiting time of its own.
+- *To be proved:* between the batch that completes a change and the first that runs it lie at least the `noticeMs` in force at its completion, whatever is replaced, withdrawn or shortened in between.
 - **A client shows a waiting change to everybody who holds something**, without being asked, and again shortly before it takes effect.
 - **What does not wait:** taking a key out of use, since somebody whose key was stolen cannot wait two weeks. This is also a power: the same people can stop a member's key at once. An interface says so. Which keys are out of use is a row in the log's authority, which the module asks for as of a fact's place (`asks`, spec 11 §2). It is not in the ledger's config, where it is today (`revokedPrincipals`), so it changes no hash and touches nobody else's payments.
 
+**Whose time that is.** The log's, not a person's. How far it can be trusted depends on who orders:
+
+| Who orders | What bounds the time of a batch |
+|---|---|
+| Members, more than a third of them honest | Time only goes up, and an honest member votes for no batch dated further ahead than `maxLeadMs`. While entries keep coming it stays near real time |
+| Two thirds who lie together, or a single orderer | Nothing they could not get round. They can date a batch right after the last one, which in a quiet ledger may be weeks ago, or prepare batches and show them late. Then a change is in force when the others first see it |
+| Nobody: the order of the authors | Nothing. An author can write any earlier date, so there the waiting time warns and protects nobody. A ledger with `noticeMs` above 0 needs an agreed order, and is refused without one |
+
+Against the second row no rule in the log helps. A device can at least notice it: it remembers by its own clock when it first saw a change, and tells its owner if the change took effect sooner than announced.
+
 **There is no quicker way for emergencies.** If a fault in the rules is found, its repair waits too, and the announcement shows the fault to everybody. A way round the waiting time would be the way everybody has to fear. A ledger that would rather have repairs quickly sets a short time and says so.
 
-**Leaving** means paying out or passing on what one holds, under the old rules. That holds only as far as a member's transactions cannot be left out in that time, which is [10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3. Until that is built, the waiting time warns people but does not protect them from two thirds who also keep their transactions out.
+**Leaving** means paying out or passing on what one holds, under the old rules. Two powers of the same two thirds can prevent it, and the waiting time alone helps against neither:
+
+- *Leaving a member's transactions out.* Against that there is [10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3, which is not built.
+- *Taking the member's key out of use*, which does not wait. So while a change is waiting, it does two things only: a key that is taken out can no longer pay others, but what it holds can still be paid out or moved to an address that the account named before the change was completed. Whoever stole the key gains nothing by that. *How an account names such an address is not designed yet.*
+
+Until both are built, the waiting time warns people. It does not protect them from two thirds who act together against them, and an interface must not say that it does.
 
 ## 5. Taking over the state
 
@@ -56,7 +72,15 @@ A module that is not in the list is not taken over. So no release can leave the 
 
 - It runs once, at the start of the first batch under the new program, before any transaction, and is a step of its own in the ledger's history: its input is the two module hashes and the config. A judge can be shown it like any other step, and the batch signs the roots before and after it.
 - It reads and writes whole tables. So it is not bounded by the size of a step ([07-DISPUTES.md](07-DISPUTES.md) §7.2), and on a ledger that vaults check it cannot be shown in one piece. A layout is therefore changed only when nothing else will do. A new table beside the others needs no conversion.
-- **It must keep what people have.** For each resource the sum over accounts and objects, the supply, every balance, every object and its owner, every unit and every grant's remainder are the same before and after. The module checks the sums itself and fails otherwise. For each release that converts, Lean proves it of the conversion, or the release does not ship.
+- **It must keep the whole ledger.** Read from the tables after it, the ledger is the one read from the tables before it, in all twelve tables: `objects`, `accounts`, `consumed`, `definitions`, `supply`, `units`, `grants`, `programs`, `imports`, `requests`, `receipts` and `intentions`. Sums of money are not enough. If `receipts` or `requests` were lost, an old transaction could happen again; without `imports` an exit from another ledger would be paid twice; without `consumed` a ledger could not say what it once held. What a release changes on purpose it names, and proves by itself.
+
+**What each release proves about each program it `adopts`,** for `same` and `converts` alike:
+
+1. *It starts from what it relies on.* Every state the old rules can reach meets what the new rules' theorems assume (`Good` and the other invariants). `same` needs this too: new rules might rely on something that the old ones never ensured.
+2. *The conversion keeps the ledger*, as above.
+3. *The conversion cannot fail* on any state that the old rules can reach. Otherwise a member could bring the state into a form on which it fails, and so block every change, repairs included.
+
+Lean proves these of its own version of the rules and of the conversion. That the module does the same rests on comparison runs, as for the kernel. Programs that a group wrote itself come with no such proof, and a client can only say so (§7).
 
 **If taking over fails,** because the module does not know the one before it, or because the conversion fails, the change does not take effect: the program before it goes on running, and everybody sees `PROGRAM_NOT_ADOPTED` with the reason. All replicas come to that alike, since it follows from the log alone. Whoever proposes or endorses a change is told beforehand, because their own replica tries it on the present state (`trial`).
 
@@ -64,7 +88,9 @@ A module that is not in the list is not taken over. So no release can leave the 
 
 A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. So **an intent names the rules it was signed for**, as the hash of module and config, in place of the `authorityCutMs` it names today. The config holds only what waits (§4). One that is ordered under other rules is refused (`intent:other_rules`) and changes nothing; the device draws it up again and asks its person again. A change is known beforehand, so a device warns people whose offers and agreements would run out with it.
 
-Things signed to last, such as an agreement or an offer, rest on contracts in the ledger's `programs` table. **A new version never changes what a contract that is already there decides.** The golden vectors of every released version are run against each later one, and Lean's theorems about the evaluator hold for both. If that ever has to change, contracts of the old kind keep the evaluator they were made for.
+**Nobody pays twice by signing again.** A payment from an account consumes no object. If the first was accepted under the old rules after all, a second one would go through as well. So every intent has a `commandId`, which may no longer be left out, and the one drawn up again keeps it. Then `requests` refuses the second (`intent:command_id_conflict`), also across a change of program, since that table goes over with the others (§5).
+
+Things signed to last, such as an agreement or an offer, rest on contracts in the ledger's `programs` table. **A new version never changes what a contract that is already there decides.** That is proved directly: for every program, context and limit of fuel, both evaluators give the same result *and the same fuel*. Fuel belongs to it, because a new price list alone can make a contract fail at the limit somebody signed. The golden vectors of every released version are run against each later one as well, but neither they nor a proof that both versions meet the same theorems would show it. If the evaluator ever has to change, contracts of the old kind keep the one they were made for.
 
 ## 7. Any program, and what a client says about it
 
@@ -89,6 +115,9 @@ A checked vault at home knows the away ledger by its rules ([07-DISPUTES.md](07-
 
 - **Judging an old step.** Home has to run the module the away ledger had at that step. The vault names its hash, so the module has to be content of home's log for as long as the vault is open, and whoever opens the vault puts it there. Home's own program then need not contain any other version of the rules, and a home that changes its program loses nothing: the vaults it has go on with the modules they name. That replaces "a home has to keep the old kernel" in §8 there.
 - **When the away ledger changes its program,** its vaults do what they do today: they close, by the last state that stood. The waiting time makes that orderly. Everybody sees the change coming, has `noticeMs` to leave under the old rules, and a vault for the new rules can be opened beside the old one. `LedgerSession.propose` keeps refusing such a change unless the caller says it knows (`VAULT_WOULD_CLOSE`).
+- **Home does not learn of the change, and need not.** What it can be shown are steps of the module it names, so everything up to the last root under the old program can be claimed, before the change and after it, for as long as the vault is open. The first batch under the new one is no such step, and nothing after it can be shown. So whoever had not left when the change came can still leave at home with what they held at that last root.
+- **What stays in the away ledger is then backed by nothing.** The units of the vault go on existing there under the new rules, also those already paid out at home, and home pays for none of them again. A client says so beside them from the announcement on.
+- *To be written out in Spec 07 before it is built, and then proved:* a claim that ends at the last root under the old program is accepted and can stand whenever it is made, an exit in it is paid once, and a deposit that comes too late goes back to whoever made it.
 - **A vault that follows a change by itself** would have to believe the committee about the new rules. Two thirds of it could then name rules that pay the vault out to them, which is the very thing a checked vault is there to prevent. It could be offered to depositors who accept that, with a waiting time longer than an exit takes. It is not part of the first release.
 
 ## 9. What this needs of Chronolog
@@ -111,7 +140,8 @@ None of it is about money, so other programs on a log can use all of it.
 - A client that never heard of B's hash reads balances and pays under B, since B offers the same interfaces, and labels it as rules of its own. With a program that offers none of them it folds on and names what is missing.
 - A module that loops, asks for memory without end, answers nonsense or gives another root on a second run stops nothing but its own ledger, and tells nobody a key.
 - An exit begun under A before the change is paid after it.
-- In Lean: conversions keep what people have, and no order of changes lets one take effect before its waiting time.
+- A payment accepted under A at the last moment, and drawn up again for B with the same `commandId`, is paid once.
+- In Lean: the waiting time (§4), the three statements of each release (§5), the same result and fuel for every contract (§6), and what a vault can still be shown (§8).
 - In TLA+: all replicas switch at the same place, also when the change and the transactions reach them in different orders.
 
 ## 11. Settled in review, and open
