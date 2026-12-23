@@ -19,6 +19,8 @@ The laws speak about the program and not only about what it just did. That says 
 
 The second and the fourth cannot be seen in any single run.
 
+*What the two languages can say today* (from the trial, for Rattle read and not run): every run, two runs compared, and that a program ends, both. **How much it costs, neither.** Until one can, the program's own meter bounds that. "It reads no other bids" is best had by not showing them to it. "It calls only these" has to be added to Rattle.
+
 ## 2. A resource and its laws
 
 **A resource is a topic with an interface.** It is a contract's account, a currency or an allowance. The interface has
@@ -41,8 +43,15 @@ If an author cannot prove something, they put a check in the program. Then it ca
 **What the resource proves about itself,** by the same way:
 
 1. **It keeps its promise.** *If its state is sound and an operation is called as required, then the next state is sound and what is guaranteed is so.*
-2. **More money never breaks it.** *Whatever is allowed in a state is allowed with the same outcome in that state with more paid in.* Otherwise a deposit that arrives late could turn an accepted entry into a refused one, and nothing would be final by account ([14-TOPICS.md](14-TOPICS.md) §6). "At most 100 in the pot" fails here. A cap is possible all the same: deposits lie in a place of their own until an act takes them in.
+2. **More money never makes anybody worse off.** *If more is taken in, the state is still sound, and nobody can take out less than before.*
 3. **There is a way out, and it survives the others.** *If somebody can take something out, then after any admitted program has run, and after any payment in, they still can, get no less, and get it no later than the law names.* It is given as an act that can be tried, with what it yields. Where value may fall, as in a market, the sentence says so. The way out is an operation of the resource and needs no program of anybody else.
+
+**Money that arrives is not counted until it is taken in.** Anybody can pay into a resource at any time, also late, and no such payment has a place in the resource's own history ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3). So the resource's code does not see it. It sees what it has *counted*, and an act "take in 50" moves that much over, or is refused if less has arrived. Anybody may enter that act.
+
+- *So what a step does never depends on when a payment arrives,* only on whether enough has. That holds by the way the kernel is made, and no author has to prove it. The price of a share is final as soon as the resource's own history is.
+- *Without it that would be false.* 100 lie in a pot with 100 shares, and somebody joins with 100 for 100 shares. If 100 more had arrived just before, those 100 shares would take from the others. (Found and proved in the trial.)
+- *Whoever joins shares in what has arrived and is not yet counted.* So a device takes in what it sees before it lets somebody join. Income that must count at once is paid by an operation of the resource, which writes, and stands in line for that.
+- *A cap is possible:* what is above it is not taken in, and whoever sent it can have it back if the resource offers that.
 
 **The base laws stay in the kernel** and rest on no proof by an author: nothing is made or lost, and nothing leaves an account without whoever holds it, or the code of the resource that holds it. They run at every step. A resource may have a check of its own run at every step too, but need not.
 
@@ -72,14 +81,20 @@ So a resource names its checker by its laws, and another checker is a change of 
 
 **Being admitted is a row that is written once,** `admitted/<hash of laws and module>`. All resources with the same laws share it. An entry that runs a program names that topic as read, which makes nobody wait, since it never changes. If it is not there, the operation refuses (`program:not_admitted`). That one look is all it costs at each step.
 
-**Whoever submits a program never writes what it is judged by.** The statement comes from the laws. Rattle's own documents say that it does not defend against hostile source, build files or libraries. So:
+**Whoever submits a program never writes what it is judged by.** The statement comes from the laws, and the build itself writes the line that joins the resource's code with the submitted one. Rattle's own documents say that it does not defend against hostile source, build files or libraries. So:
 
 - the checker is given the finished proof in the form its kernel reads, and no source text, macros, scripts or search;
 - no proof with a gap, no axiom beyond those the laws name, no foreign code;
 - **the law is read on its own, before anything of the submitter's is there,** so that no name or notation of theirs can change what it says;
 - **whatever is taken as checked already, such as a library or an interface, is the output of a pinned derivation** and never something the submitter brings along.
 
-**The source is kept beside the module, and is only the author's word** until somebody compiles it again and gets the same module. No safety rests on that, but people and agents read the source. So a client says which of the two it is.
+**An author gets one of three answers:** it fits; it breaks this law, with an example in plain numbers; or it is *not seen*, with what is still to be shown. Only the first lets a program in. In the trial a search over 2,379 small cases found an example for both programs that were wrong.
+
+**A law shows only what it says.** One share, somebody gives 1,000, the next one joins with 500 and gets no share by rounding. Nobody else lost anything, so every law held. So whoever puts something in names the least they want for it, and the kit asks for that.
+
+**The aim is that the text is what runs.** The proof reaches from the module back to the compiler's intermediate form. For the last piece, from there to the text, the front end that is written in the proof language itself would have to be the definition of the language on the log. That is a large piece of work, and it gives "laws about the source code" its full meaning.
+
+**Until then the source kept beside the module is only the author's word,** until somebody compiles it again and gets the same module. No safety rests on that, but people and agents read the source. So a client says which of the two it is.
 
 ## 4. How others know
 
