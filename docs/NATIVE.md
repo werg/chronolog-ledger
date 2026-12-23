@@ -42,6 +42,25 @@ export const topics = {
 - live queries, `balances`, `objects`, `history`, which tell the page when their result changes, and say of each row whether it is final;
 - SQL to read, in the same database as the page's other tables, so that "who paid for lunch" is a join of names and payments. The tables are made from the state and can be made again at any time. Nothing is decided by them.
 
+**What `ledger/read/1` answers.** Collected from what the page, the session, the kit and Namlu read today. Every question takes a list, so that a screen is one call, and is asked on a root that the host chooses: the final one, or the view with this device's own pending writes.
+
+| Question, by | Answer for each | Who asks today |
+| :-- | :-- | :-- |
+| object id | the live object, or none | wallet, review, every contract of the kit |
+| object id and version | whether it was consumed | Namlu: is this hold still open |
+| owner and resource | balance, zero if there is no row | page, Namlu |
+| resource | definition and supply | asset lists, review |
+| capability's object id | its grant, those of its ancestors, and what can still be spent of it at a given time | allowances. Namlu adds this up by hand |
+| signers and command id | the transaction id, or none | Namlu: was this paid |
+| transaction id | its receipt | history |
+| actor and import id | whether it was used | bridge, vaults |
+| program hash | whether it is there, and its bytes | review, before an output names it |
+| effect id | the intention | Chronolog's effects |
+| resource and unit | whether it was ever minted | nobody yet. It belongs here, as units have a table |
+| nothing | the interfaces it speaks and the limits a transaction must keep | every client, before it writes one |
+
+**Lists come as named rows, `ledger/rows/1`.** `changes` gives raw rows, and a client that decodes those depends on the layout again. So the module turns each changed row into a named one: which table, the key's parts, the value decoded, and the labels it is filed under. The labels are owner, contract, grantor, asset, and *named*: each 32-byte value in the data of an object that a contract holds. The last one finds all open holds and offers that concern a person, for any contract, also one the module has never seen. It may find too much, and the client reads the terms anyway.
+
 **Paying** is a command of the topic with one step in between: the Worker makes the intent, runs it on the present state, and shows the person what would change. Only their yes signs it. The key stays in the Worker, and no option of a page skips the question. A page that wants no question for small sums uses an allowance the person has granted, which has a limit the ledger itself keeps.
 
 ## 3. One way between logs

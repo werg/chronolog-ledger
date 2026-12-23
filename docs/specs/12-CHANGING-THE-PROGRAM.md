@@ -114,6 +114,13 @@ Things signed to last, such as an agreement or an offer, rest on contracts in th
 A checked vault at home knows the away ledger by its rules ([07-DISPUTES.md](07-DISPUTES.md) §8), and with this spec that means by the module's hash and the config.
 
 - **Judging an old step.** Home has to run the module the away ledger had at that step. The vault names its hash, so the module has to be content of home's log for as long as the vault is open, and whoever opens the vault puts it there. Home's own program then need not contain any other version of the rules, and a home that changes its program loses nothing: the vaults it has go on with the modules they name. That replaces "a home has to keep the old kernel" in §8 there.
+- **What such a judgment costs, and where it ends.**
+  - *A fixed price.* Home cannot count a transaction whose form it does not know, and must not believe the other module's own count (`bound`). So a shown step costs its bytes and always 4,000,000 units. That is known from the bytes, as every price has to be.
+  - *Home's guard.* The other module runs in a fresh instance, this one step alone, under the guard that 4,000,000 units have at home. If it reaches the guard, runs out of memory or answers nonsense, the finding does not hold (`finding:not_found`). It is never a fault of the device, or a bad module could stop home.
+  - *The same line on both sides.* A step that home could not run must be one that the away ledger refuses too. So the limit of a checkable ledger for a transaction run alone is this same guard, with the same cost schedule of the meter, and the vault names the schedule beside the module's hash.
+  - *No judge inside a judge.* A judged module may not ask for another. A checkable ledger holds no checked vaults anyway.
+  - *The host answers before judging starts,* as with signatures, and keeps the verdict by the hashes of module, config, root, fact and evidence.
+  - In Lean the judge is a parameter already. The theorems about vaults then say "by the rules of the module the vault names", whatever they are. That these are a ledger's rules is proved only of our own modules.
 - **When the away ledger changes its program,** its vaults do what they do today: they close, by the last state that stood. The waiting time makes that orderly. Everybody sees the change coming, has `noticeMs` to leave under the old rules, and a vault for the new rules can be opened beside the old one. `LedgerSession.propose` keeps refusing such a change unless the caller says it knows (`VAULT_WOULD_CLOSE`).
 - **Home does not learn of the change, and need not.** What it can be shown are steps of the module it names, so everything up to the last root under the old program can be claimed, before the change and after it, for as long as the vault is open. The first batch under the new one is no such step, and nothing after it can be shown. So whoever had not left when the change came can still leave at home with what they held at that last root.
 - **What stays in the away ledger is then backed by nothing.** The units of the vault go on existing there under the new rules, also those already paid out at home, and home pays for none of them again. A client says so beside them from the announcement on.
@@ -127,7 +134,7 @@ Today a rebind keeps the topic's state and runs the new program from its own pos
 1. `noticeMs` in the domain's record, the effective time of a change, and the waiting change among what a session shows;
 2. a batch that ends before a change takes effect, and a header that names the module each batch ran with;
 3. `adopts` and `adopt` in the interface for batch programs, and what a topic does when taking over fails;
-4. a judge that runs a module other than the one that asks: a fourth kind of `needs`, answered by the host with the verdict and the fuel it took;
+4. a judge that runs a module other than the one that asks: a fourth kind of `needs`, answered by the host with the verdict (§8 says at what price and under which guard);
 5. keeping the modules of all earlier stretches as content for as long as anybody replays them, and those of open vaults.
 
 None of it is about money, so other programs on a log can use all of it.
@@ -149,5 +156,4 @@ None of it is about money, so other programs on a log can use all of it.
 - The default is 14 days where there are voters, and 0 where one owner decides alone, since that owner is trusted with everything anyway. An interface always shows it.
 - `roles` and `sources` wait. They decide who may act for others and whose word counts, which is as good as a rule.
 - `intent:other_rules` also holds for a change of config only. That is simple and safe, and the price is that everybody signs again what was under way at that moment.
-
-Open: **can the ledger's rules bear a judge that runs another module (§9, 4)?** Its fuel is known beforehand (`CHECKABLE_FUEL`), but it is spent in a second instance.
+- The ledger's rules can bear a judge that runs another module (§8).
