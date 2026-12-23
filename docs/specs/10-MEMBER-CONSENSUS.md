@@ -323,6 +323,36 @@ On top come the payments themselves (37 MB a day with 1,000 members, 370 MB with
 
 Fixed signers for readers are a setting, and not the default.
 
+### A root of a ledger with many members
+
+*(Design. Not built. The numbers are calculated, and nobody else has looked at the calculation.)* With 1,000 enrolled and *L* = 100, a reader outside needs 201 signatures by the bullets above, some 750 KB, and with 10,000 it needs 2,001. **It is shown a sample, and nobody is drawn beforehand.** This is the idea of [compact certificates](https://eprint.iacr.org/2020/1568) (Micali and others, 2021).
+
+1. *Everybody signs as they do anyway.* Each vote for a closing names the state's time, the ledger's root and the authority's root.
+2. *Whoever carries the root out gathers the votes* and makes a tree of them: one place for each of the enrolled, in the order of the list, with the vote or nothing in it, and how many votes stand before it.
+3. *The hash of everything draws:* of the list's hash, what was signed, how many signed and the root of that tree. It names some of the votes, and only those are shown, each with its two paths: that this member is on the list, and that this vote is in the tree.
+
+**So there is no group to buy.** Which votes are looked at follows from the finished tree, after everybody has signed. Whoever wants another draw has to make another tree and gets one try for each. A group drawn beforehand would be known for its whole period, and half of 67 people are 34.
+
+**How many are shown.** Let *S* be how many signed, and *P* how many the reader wants to be sure of, here 2 × *L*. If no more than *P* really signed, each draw finds a true vote with a chance of at most *P* ÷ *S*. So 128 ÷ log₂(*S* ÷ *P*) draws leave a forger 2¹²⁸ hashes to try. With *L* a tenth of those enrolled:
+
+| Signed, of those enrolled | Votes shown | 1,000 enrolled | 10,000 enrolled |
+| --: | --: | --: | --: |
+| 90 % | 59 | 251 KB | 265 KB |
+| 80 % | 64 | 272 KB | 288 KB |
+| 60 % | 81 | 344 KB | 364 KB |
+| 50 % | 97 | 412 KB | 436 KB |
+
+On top comes 2 KB for each key the reader hasn't seen. A vote is reckoned at 3.7 KB, and its paths are not shared yet, which would save a part.
+
+- *What a wrong root takes:* the signatures of more than a fifth of all enrolled, or 2¹²⁸ tries. With 15 % of them it is 2¹⁵², and with 25 % still 2¹⁰⁹ (for 90 % signed). A quantum computer needs about the square root of the tries, one after another. Twice as many votes shown make up for it.
+- *Few enrolled:* where 2 × *L* + 1 votes are fewer than the sample, up to about 300 enrolled, they are shown themselves. The reader takes either.
+- *The reader holds* the hash of the list of those enrolled, its length and *L*, and no names. They stand in the authority's state, whose root is signed with the ledger's, so each root it takes brings the next list. **For that the list's hash is the root of a tree over the members in the order of their ids,** here and in the step of section 11.
+- **Too few signed:** nothing false comes of it, and nobody is drawn anew. Whoever is enrolled can add their vote later, once their device has worked out that state, and the sample gets smaller with each. Until then the reader waits or takes a later root. Below 60 % it is more than an entry can carry today (384 KB), and at 20 % there is none.
+- *After more than* `noticeMs` it would take 181 votes with 90 % signed, too many for one entry. So a reader has to be kept up to date, as above.
+- *Whoever gathers* loads every vote of that closing, 3 MB with 1,000 members and 33 MB with 10,000. Only for roots that somebody outside needs, and any device or service can do it, since it can forge nothing.
+
+**It isn't the draw of this section, and doesn't become a second one.** That draw needs openers and seeds, because its groups have to be known before they vote. This one is a hash that everybody works out. The groups go on deciding what is final, and the sample only shows outside that enough members signed it.
+
 ## 7. When a payment is final
 
 When it is final in the payer's history, and the balance that is final covers this and all their earlier payments (Spec 14 §6). An app shows a payment at once, as *under way*, and as *paid* when it is final. A ledger for money sets `slackMs` to a few seconds. What was written offline for longer is dated anew.
