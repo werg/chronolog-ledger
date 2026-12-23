@@ -1,41 +1,49 @@
 ------------------------------ MODULE OnePlace ------------------------------
 (* The fast way (docs/specs/10-MEMBER-CONSENSUS.md §7). Validators sign a history for each topic and only add to    *)
-(* its end. This is one place in one history, which two entries want, p and q. An honest validator votes for one    *)
-(* of them, once. Fast votes make it final at once. If that does not come about, each validator looks at the votes  *)
-(* of all but MostLiars others and picks one; Accept picks make it final. Messages may be as late as they like.     *)
-(* The liars vote and pick one way here and another there.                                                          *)
+(* its end. This is one place in one history, which two entries want, p and q. In round 1 an honest validator votes *)
+(* for the first it sees, or says that it did not vote. In each later round it looks at the votes of all but        *)
+(* MostLiars from the round before and votes again. Fast votes of one round make an entry final. Messages may be as *)
+(* late as they like, unless Timely: then the votes are handed on by the steps of §4 before round 2, so all honest  *)
+(* validators see the same ones. The liars vote one way here and another there.                                     *)
 EXTENDS Naturals, FiniteSets, TLC
 
-CONSTANTS Honest, Liars,
+CONSTANTS Honest, Liars, Rounds,
   MostLiars,    \* the liars reckoned with
-  Fast,         \* the votes that make a payment final at once
-  Blind         \* wrong: whoever picks does not look at the votes
+  Fast,         \* the votes of one round that make an entry final
+  Timely,       \* before round 2 everybody has the same votes
+  Blind         \* wrong: a later vote does not look at the earlier ones
 
-VARIABLES vote, pick
-vars == <<vote, pick>>
+VARIABLES vote, same      \* same: what the liars said to everybody alike, where Timely
+vars == <<vote, same>>
 Two == {"p", "q"}
-N == Cardinality(Honest) + Cardinality(Liars)
-Accept == (N + MostLiars) \div 2 + 1
+L == Cardinality(Liars)
+N == Cardinality(Honest) + L
+Said == {c \in [Two -> 0..L] : c["p"] + c["q"] <= L}
 
-Init == vote = [h \in Honest |-> "open"] /\ pick = [h \in Honest |-> "open"]
-Vote(h) == vote[h] = "open" /\ \E x \in Two : vote' = [vote EXCEPT ![h] = x] /\ UNCHANGED pick
-(* Asked how it voted before it has: it says so, and does not vote any more. *)
-Shut(h) == vote[h] = "open" /\ vote' = [vote EXCEPT ![h] = "none"] /\ UNCHANGED pick
-Pick(h) ==
-  /\ pick[h] = "open"
-  /\ \E seen \in SUBSET {g \in Honest : vote[g] # "open"}, lp, lq, ln \in 0..Cardinality(Liars) :
-       LET votes(x) == Cardinality({g \in seen : vote[g] = x}) + (IF x = "p" THEN lp ELSE lq)
-           \* so many votes that the payment may be final already
+Init == vote = [r \in 1..Rounds |-> [h \in Honest |-> "open"]] /\ same \in (IF Timely THEN Said ELSE {[x \in Two |-> 0]})
+First(h) == vote[1][h] = "open" /\ \E x \in Two \cup {"none"} : vote' = [vote EXCEPT ![1][h] = x] /\ UNCHANGED same
+Later(r, h) ==
+  /\ vote[r][h] = "open" /\ vote[r - 1][h] # "open"
+  /\ \E seen \in SUBSET {g \in Honest : vote[r - 1][g] # "open"}, said \in Said, silent \in 0..L :
+       LET all == Timely /\ r = 2
+           votes(x) == Cardinality({g \in seen : vote[r - 1][g] = x}) + said[x]
+           \* so many votes that the entry may be final already
            bound == {x \in Two : votes(x) + 2 * MostLiars >= Fast}
-       IN /\ lp + lq + ln <= Cardinality(Liars)
-          /\ Cardinality(seen) + lp + lq + ln >= N - MostLiars
-          /\ \E x \in (IF Blind \/ bound = {} THEN Two ELSE bound) : pick' = [pick EXCEPT ![h] = x]
-  /\ UNCHANGED vote
-Next == \E h \in Honest : Vote(h) \/ Shut(h) \/ Pick(h)
+       IN /\ said["p"] + said["q"] + silent <= L
+          /\ Cardinality(seen) + L - silent >= N - MostLiars
+          /\ all => seen = Honest /\ said = same /\ silent = 0
+          /\ \E x \in (IF Blind THEN Two ELSE IF bound # {} THEN bound ELSE IF all THEN {"p"} ELSE Two) :
+               /\ all /\ ~Blind => x = (IF "p" \in bound \/ bound = {} THEN "p" ELSE "q")
+               /\ vote' = [vote EXCEPT ![r][h] = x]
+  /\ UNCHANGED same
+Next == \E h \in Honest : First(h) \/ \E r \in 2..Rounds : Later(r, h)
 Spec == Init /\ [][Next]_vars
 
 Alikes == Permutations(Honest)
-Final(x) == \/ Cardinality({h \in Honest : vote[h] = x}) + Cardinality(Liars) >= Fast
-            \/ Cardinality({h \in Honest : pick[h] = x}) + Cardinality(Liars) >= Accept
+Has(r, x) == Cardinality({h \in Honest : vote[r][h] = x})
+Final(x) == \E r \in 1..Rounds : Has(r, x) + L >= Fast
+(* Two people never see two entries final for one place. *)
 OneEntry == ~(Final("p") /\ Final("q"))
+(* Once everybody has seen the same votes, the honest ones alone finish it. *)
+Ends == (Rounds >= 2 /\ \A h \in Honest : vote[2][h] # "open") => \E x \in Two : Has(2, x) >= Fast
 =============================================================================

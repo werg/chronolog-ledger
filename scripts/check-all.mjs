@@ -80,6 +80,8 @@ const TLC_MODELS = [
   { spec: 'Presence', config: 'Presence-next', expect: ['OneHistory'] },
   { spec: 'Presence', config: 'Presence-plain', expect: ['OneHistory'] },
   { spec: 'OnePlace', config: 'OnePlace', expect: 'ok' },
+  { spec: 'OnePlace', config: 'OnePlace-timely', expect: 'ok' },
+  { spec: 'OnePlace', config: 'OnePlace-late', expect: ['Ends'] },
   { spec: 'OnePlace', config: 'OnePlace-quorum', expect: ['OneEntry'] },
   { spec: 'OnePlace', config: 'OnePlace-blind', expect: ['OneEntry'] },
   { spec: 'OnePlace', config: 'OnePlace-liars', expect: ['OneEntry'] },

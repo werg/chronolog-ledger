@@ -80,6 +80,29 @@ Limits of what is built:
 
 What this cannot see: two accounts of one person, or five voters who all rent from one company. Whoever admits voters has to look at that. The page shows who runs each seat, as each voter states it.
 
+### Votes are ordinary entries
+
+**Validating is a program like any other, and what a validator says is an ordinary entry in the log.** Nothing about it has a format, a channel, a store or a signature of its own.
+
+- **Each validator has a topic, `validator/<id>`.** Enrolling, being present, renewing somebody, "I have seen these entries up to this time", a vote in the second round and the proof of a contradiction are all entries there or name it.
+- **A validator's signed history is its device chain.** Every Chronolog entry names the one before it from the same key in the same domain, so the history comes for free. The entry's own date is the validator's clock.
+- **Nobody votes about votes.** A vote counts as soon as it is signed and its chain is complete. The program only collects them, so the result is the same in whatever order they arrive.
+- **The kernel has one rule for it:** a domain names the program that decides about it, and that program's pure function says, from the votes, what is in, what is out and up to when. Anchors by one notary, by a committee and by members present are then three programs or three settings of one, and somebody can write a fourth.
+- A checkpoint keeps the outcome and the last link of each validator, and old votes can go.
+
+*Today it is not like that.* A validator's statement (`AnchorStatement` in Chronolog's `log-anchors.ts`) is a record of its own, with its own chain, signature, storage and way through the network. It goes, and what it can do moves into the program: listings, vetoes, weights, blind signers of private domains, contradictions as evidence, and certificates. What this costs in speed is not measured.
+
+### No history can hold a double spend
+
+Whether a validator let in two entries for one place is not a matter of opinion. It is worked out from its signed history.
+
+1. **Within one history it is impossible.** The program refuses a vote for a second entry in the same place, on every device alike. It never counts.
+2. **Two different histories contradict each other visibly:** two entries with the same one before them. From there on nothing of that validator counts.
+3. **They meet quickly.** Each validator's entry names the last one it has from every other. So as soon as one honest validator has seen the one history and another the other, everybody has the proof.
+4. **For large sums there is a confirmation.** The payee waits one more step and then for the same number of validators to say "I have seen these votes, and nothing that contradicts them". Then a double spend needs more than *L* liars *and* honest validators who cannot reach each other for that time. Without it, more than *L* liars are enough. (By reasoning. No model covers it yet.)
+
+What cannot be excluded is that somebody signs two histories and shows each to somebody else. No signature prevents that. The number of votes does, up to *L* liars, and above that there is proof against each of them.
+
 ## 3. Windows that close by themselves
 
 **What a validator signs.** One chain of statements for each period. A statement names the one before it, the validator's own time, and the entries seen since. A validator that shows two chains has lied, and both are the proof.
@@ -101,6 +124,14 @@ What this cannot see: two accounts of one person, or five voters who all rent fr
 **Whose clock.** Each validator's own, and only for its own chain. A device's clock only dates what it writes. No service gives the time. An entry dated ahead of a validator's clock waits.
 
 **Three answers, never two.** An entry is in, out or not decided. A device writes it again only when it is out, and never because time has passed.
+
+**When a validator lies.** Two results can only come about if more than *L* validators sign histories that contradict each other, because any two groups that decide share more than *L* of them. Each such pair of signatures is a proof that anybody can check.
+
+- *At once:* a replica that has the proof no longer counts that validator (built).
+- *Then:* the proof is an entry like any other. With it in the log, the validator is no longer enrolled, without anybody voting on it (design). A machine restored from a backup can do this without meaning to. So its owner can enrol again, with a new key, if the voters agree.
+- *A deposit* that goes to those who were cheated is an option for validators who do not know one another (not designed). It has to lie where the liars do not decide, such as in another ledger, since so many could also keep the proof out of this one. Against that only the recovery of section 11 helps.
+- **What cannot be proved** is silence, or saying "I did not see it". That can delay an entry or keep it out, and never makes two results.
+- A validator that has signed stores first and sends afterwards, and never signs from a copy.
 
 ## 4. The edge of a window
 
@@ -201,7 +232,7 @@ What takes the time in section 4 is to be sure that nothing earlier comes any mo
 
 1. **A validator signs what comes next in a topic, and only adds to the end.** An entry goes in if its date is after the last one in that history. One with an earlier date that comes afterwards does not go in any more, and its author dates it anew.
 2. **More than (*n* + 3*L*) ÷ 2** validators with the same history up to an entry make it final at once. That is one exchange of messages.
-3. *If they do not agree on what comes next*, because two entries came at the same moment or somebody signed two, each validator says how it voted for this place and votes no more. Then each looks at the votes of all but *L*, and picks the entry that may be final already, or else the one with the earlier date. *(n + L) ÷ 2 + 1* picks decide.
+3. *If they do not agree on what comes next*, because two entries came at the same moment or somebody signed two, there is a second round. Each validator says how it voted for this place, or that it did not, and these votes are handed on by the steps of section 4. Then all honest validators see the same ones, and all vote for the same entry: the one that may be final already, or else the one with the earlier date. The same number of votes as in step 2 decides.
 4. An entry that writes several topics counts only when it is final in each of them.
 
 The order stays that of the authors' times, in each topic. Nobody proposes and nobody leads.
@@ -213,11 +244,12 @@ The order stays that of the authors' times, in each topic. Nobody proposes and n
 | A contract few people use | One exchange, unless two use it at the same moment |
 | A contract many use at once | Validators wait a moment before they sign, so that the dates sort the entries. If they still differ, step 3 |
 | An entry over several topics | As fast as the slowest of them |
+| The second round | *L* + 1 steps, without the wait for late entries, and for this topic alone |
 | A refusal for lack of money, a change of the rules, who is present next | Not faster. These depend on everything up to their time |
 
 Whoever signs two entries for the same place only holds up their own topic.
 
-**Two kinds of chain work together.** Each device signs a chain of its own entries (Spec 14 §4.1), so a gap shows and a forged past is proof of a lie. A validator lets in only one entry after another in such a chain, and only when it has the ones before. The validators' histories of a topic then settle what the chains cannot: which of two continuations counts, and what comes first when two devices or two people act on the same thing.
+**Two kinds of chain work together.** Each device signs a chain of its own entries (Spec 14 §4.1), so a gap shows, and so does a second continuation. A validator lets in only one entry after another in such a chain, and only when it has the ones before. The validators' histories of a topic then settle what the chains cannot: which of two continuations counts, and what comes first when two devices or two people act on the same thing.
 
 **It needs *n* > 5 × *L*** to work without the liars' help, because the honest votes alone must be enough. Otherwise nothing false happens, and section 4 decides. With *L* a tenth of those enrolled, more than half must be present. With a fifth it hardly ever works. **That speaks for a tenth as the default.**
 
@@ -225,7 +257,9 @@ Whoever signs two entries for the same place only holds up their own topic.
 
 | Run of `formal/tla/OnePlace.tla` | Honest, liars | Result |
 | :-- | :-- | :-- |
-| `OnePlace` | 5, 1, five votes | Never two entries for one place, however late messages are |
+| `OnePlace` | 5, 1, five votes, three rounds | Never two entries for one place, however late messages are |
+| `-timely` | 5, 1, votes handed on before the second round | Never two, and the second round always decides |
+| `-late` | 5, 1, votes not handed on | The second round may decide nothing |
 | `-quorum` | with the ordinary quorum of four votes | Two |
 | `-blind` | whoever picks does not look at the votes | Two |
 | `-liars` | 4, 2, with one reckoned | Two |
@@ -234,7 +268,7 @@ The model looks at one place in one topic and two entries that both want it.
 
 **Still open**
 
-- *That step 3 always ends.* The model shows only that there are never two results. If the picks split, the steps of section 4 have to follow, and the two have to fit together.
+- *If messages take longer than a step,* the second round may decide nothing. Further rounds then follow by the same rule, and never give a second result, but nobody can say how many.
 - *How topics hang together:* an entry that is final in one topic and out in another holds up whatever comes after it in the first. It has to be shown that this can never go round in a circle.
 - *How the fast histories and the cut of section 3 fit together,* so that both always say the same.
 - *How long to wait* in a topic many use, and what it costs to sign many histories. One signature can cover all of a validator's topics.
@@ -341,12 +375,13 @@ If a third of the seats have died, all the people are still there. If a third of
 
 | | What | Where | Needs |
 | :-- | :-- | :-- | :-- |
-| 1 | The extra steps, in what a validator signs and in `decideDomain` | Chronolog's anchors | Nothing. It mends a fault that is there today |
+| 0 | Votes as ordinary entries (section 2), in place of `AnchorStatement` | Chronolog | A chain in every entry, one call over several topics (Spec 14 §8) |
+| 1 | The extra steps, in what a validator signs and in what decides | Chronolog's program for validators | Nothing. It mends a fault that is there today |
 | 2 | Enrolled and present, periods, renewal with *L* + 1 signatures | Chronolog's authority: who signs at which time is there already | 1 |
 | 3 | One vote an account, seat keys | Chronolog's authority, ledger profile | 2 |
 | 4 | A preset `members` in the ledger, and the page: who is present, what is under way, what was left out | Ledger | 2 |
 | 5 | Final by account | Ledger and Chronolog's fold | Spec 14 |
-| 6 | The fast way of section 7, once its open points are settled | Chronolog's anchors | 2, Spec 14 |
+| 6 | The fast way of section 7, once its open points are settled | Chronolog's program for validators | 2, Spec 14 |
 | 7 | Shards | Chronolog | 2, 5, and a proof of the draw |
 | 8 | For the option: lists in votes, sealed entries | Chronolog | Spec 09's header |
 
