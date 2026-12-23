@@ -242,11 +242,12 @@ async function checkModels() {
   const before = new Set(readdirSync(tla))
   /** Run one model; returns its line for the summary. */
   async function model(m) {
+    // TLC unpacks its modules into the temporary folder, where another run would write over them
     const meta = mkdtempSync(join(tmpdir(), 'tlc-'))
     try {
       // One worker for an expected violation, so the counterexample found first is deterministic
       const threads = m.expect === 'ok' ? Math.min(2, workers) : 1
-      const r = await run('java', ['-XX:+UseParallelGC', `-XX:ParallelGCThreads=${threads}`, '-cp', jar, 'tlc2.TLC', '-workers', String(threads),
+      const r = await run('java', ['-XX:+UseParallelGC', `-XX:ParallelGCThreads=${threads}`, `-Djava.io.tmpdir=${meta}`, '-cp', jar, 'tlc2.TLC', '-workers', String(threads),
         '-metadir', meta, '-config', `${m.config}.cfg`, `${m.spec}.tla`], { cwd: tla, threads })
       // TLC counts in every progress line too; the last count is the model's
       const states = [...r.out.matchAll(/(\d[\d,]*) distinct states found/g)].at(-1)?.[1] ?? '?'
