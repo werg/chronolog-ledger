@@ -158,7 +158,7 @@ async function checkTypes() {
 // --- Lean --------------------------------------------------------------------------------------
 async function checkLean() {
   const lean = join(root, 'formal/lean')
-  const build = await run('lake', ['build', 'ChronologLedger', 'crl-oracle'], { cwd: lean, threads: 2 })
+  const build = await run('lake', ['build', 'ChronologLedger', 'Checks', 'crl-oracle'], { cwd: lean, threads: 2 })
   if (build.status !== 0) fail(`lake build\n${build.out.slice(-4000)}`)
   const warnings = build.out.split('\n').filter(l => /\bwarning\b/i.test(l))
   if (warnings.length) fail(`lake build warnings:\n  ${warnings.join('\n  ')}`)
