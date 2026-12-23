@@ -13,7 +13,7 @@ def mainTheorems : List Name := [
   ``StateTree.refusal_sound, ``StateTree.one_next, ``StateTree.built_state, ``StateTree.edited_state, ``StateTree.one_root_one_state,
   ``StateTree.one_content_one_root, ``StateTree.map_rebuilt, ``StateTree.edits_any_order, ``StateTree.row_sound,
   ``StateTree.treeOf_veiled, ``StateTree.veiled_edited, ``StateTree.veiled_whole, ``StateTree.veiled_inj, ``StateTree.other_secret_refused,
-  ``StateTree.needless_secret_refused, ``StateTree.fewer_secrets, ``StateTree.one_private_state, ``StateTree.private_edit_sound,
+  ``StateTree.needless_secret_refused, ``StateTree.covering_keys, ``StateTree.one_cover, ``StateTree.one_private_state, ``StateTree.private_verdict,
   ``import_used_once, ``predicate_decides_supply, ``genesis_described, ``described_run, ``signers_signed,
   ``owners_authorize, ``withdrawals_authorize, ``grants_by_leave, ``revocations_by_leave, ``allowances_by_leave,
   ``guarded_accepts, ``object_draw_uncharged, ``accounts_exact, ``balance_falls_by_leave, ``withdrawals_covered,

@@ -839,7 +839,7 @@ theorem veiled_whole (wide : ∀ b, (hash b).size = 32) {t : Tree} (whole : Whol
 theorem veiled_inj (wide : ∀ b, (hash b).size = 32) {a b : Tree} (wa : Whole false a) (wb : Whole false b) {s s' : AllSecrets} (same : a.veiled hash s = b.veiled hash s') : a = b := by
   rw [← ((veil_all wide a).place s wa).2, ← ((veil_all wide b).place s' wb).2, same]
 
-/-! ## With other secrets, or fewer -/
+/-! ## With another secret -/
 
 theorem put_error (e : Edits) : ∀ (path : List ByteArray) (all : Option Edits) {x : Err}, e.put path all = .error x → ∃ why, x = .edit why := by
   intro path
@@ -912,137 +912,6 @@ theorem needless_secret_refused {t : Tree} (whole : Whole false t) (f : Secrets)
   refine not_allowed (why := "a public state has no secret") ?_ some_
   rcases public_kinds whole with ⟨b, rfl⟩ | ⟨b, rfl⟩ | ⟨k, n, root, rfl⟩ <;> rfl
 
-/-- `p` has no other secrets than `q`, and maybe fewer. -/
-def Fewer : Option Secrets → Option Secrets → Prop
-  | none, none => True
-  | some p, some q => ∀ way secret, p way = some secret → q way = some secret
-  | _, _ => False
-theorem Fewer.member {p q : Option Secrets} (h : Fewer p q) (place : Digest32) : Fewer (p.map (·.member place)) (q.map (·.member place)) := by
-  cases p <;> cases q <;> first | exact h | exact fun way => h (place :: way)
-theorem Fewer.item {p q : Option Secrets} (h : Fewer p q) (i : Nat) : Fewer (p.map (·.item i)) (q.map (·.item i)) := h.member _
-
-/-- What comes out of one comes out of the other. -/
-def Gives {α : Type} (x y : Read α) : Prop := ∀ a, x = .ok a → y = .ok a
-theorem Gives.refl {α : Type} (x : Read α) : Gives x x := fun _ h => h
-theorem Gives.bind {α β : Type} {x y : Read α} {f g : α → Read β} (h : Gives x y) (k : ∀ a, Gives (f a) (g a)) : Gives (x >>= f) (y >>= g) := by
-  intro b e
-  obtain ⟨a, ha, e⟩ := bind_eq e
-  rw [h a ha]
-  exact k a b e
-theorem Gives.map {α β : Type} {x y : Read α} (f : α → β) (h : Gives x y) : Gives (x.map f) (y.map f) := by
-  intro b e
-  obtain ⟨a, ha, rfl⟩ := map_eq e
-  rw [h a ha]; rfl
-
-theorem cover_fewer {p q : Option Secrets} (h : Fewer p q) (t : Tree) : Gives (cover hash t p) (cover hash t q) := by
-  intro u e
-  cases p <;> cases q <;> first | exact e | cases h | skip
-  simp only [cover] at e ⊢
-  split at e <;> cases e
-  rename_i secret here
-  have : Secrets.here _ = some secret := h [] secret here
-  rw [this]
-theorem allowed_fewer {p q : Option Secrets} (h : Fewer p q) (t : Tree) : Gives (allowed hash t p) (allowed hash t q) := by
-  intro u e
-  cases p <;> cases q <;> first | exact e | cases h | skip
-  cases t <;> first | exact e | skip
-  simp only [allowed] at e ⊢
-  split at e
-  · rename_i secret here
-    have : Secrets.here _ = some secret := h [] secret here
-    rw [this]; exact e
-  · cases e
-
-mutual
-theorem treeOf_fewer : ∀ (v : Val) {p q : Option Secrets}, Fewer p q → Gives (treeOf hash v p) (treeOf hash v q)
-  | .plain b, p, q, h => by simp only [treeOf]; exact cover_fewer h _
-  | .long kind b, p, q, h => by simp only [treeOf]; exact (Gives.refl _).bind fun _ => cover_fewer h _
-  | .list xs, p, q, h => by simp only [treeOf]; exact (itemsOf_fewer xs 0 h).bind fun _ => (Gives.refl _).bind fun _ => cover_fewer h _
-  | .map kvs, p, q, h => by simp only [treeOf]; exact (entriesOf_fewer kvs h).bind fun _ => (Gives.refl _).bind fun _ => (Gives.refl _).bind fun _ => cover_fewer h _
-theorem itemsOf_fewer : ∀ (xs : List Val) (i : Nat) {p q : Option Secrets}, Fewer p q → Gives (itemsOf hash xs i p) (itemsOf hash xs i q)
-  | [], i, p, q, _ => .refl _
-  | x :: xs, i, p, q, h => by simp only [itemsOf]; exact (treeOf_fewer x (h.item i)).bind fun _ => (itemsOf_fewer xs (i + 1) h).bind fun _ => .refl _
-theorem entriesOf_fewer : ∀ (kvs : List (ByteArray × Val)) {p q : Option Secrets}, Fewer p q → Gives (entriesOf hash kvs p) (entriesOf hash kvs q)
-  | [], p, q, _ => .refl _
-  | (k, v) :: kvs, p, q, h => by simp only [entriesOf]; exact (treeOf_fewer v (h.member _)).bind fun _ => (entriesOf_fewer kvs h).bind fun _ => .refl _
-end
-
-theorem membersEdited_fewer {steps : List (ByteArray × Edits)} (ih : ∀ e ∈ steps, ∀ (old : Option Tree) {p q : Option Secrets}, Fewer p q → Gives (edited hash old e.2 p) (edited hash old e.2 q))
-    (root : Tree) {p q : Option Secrets} (h : Fewer p q) : Gives (membersEdited hash root steps p) (membersEdited hash root steps q) := by
-  induction steps with
-  | nil => exact .refl _
-  | cons x rest tail =>
-    obtain ⟨step, e⟩ := x
-    have rest_ := tail fun e m => ih e (List.mem_cons_of_mem _ m)
-    have at_ := ih _ List.mem_cons_self
-    cases e with
-    | gone => simp only [membersEdited]; exact (Gives.refl _).bind fun _ => rest_.bind fun _ => .refl _
-    | set v => simp only [membersEdited]; exact ((treeOf_fewer v (h.member _)).map _).bind fun _ => rest_.bind fun _ => .refl _
-    | _ => simp only [membersEdited]; exact ((Gives.refl _).bind fun _ => (at_ _ (h.member _)).map _).bind fun _ => rest_.bind fun _ => .refl _
-theorem itemsEdited_fewer {steps : List (ByteArray × Edits)} (ih : ∀ e ∈ steps, ∀ (old : Option Tree) {p q : Option Secrets}, Fewer p q → Gives (edited hash old e.2 p) (edited hash old e.2 q))
-    (root : Tree) (n : Nat) {p q : Option Secrets} (h : Fewer p q) : Gives (itemsEdited hash root n steps p) (itemsEdited hash root n steps q) := by
-  induction steps with
-  | nil => exact .refl _
-  | cons x rest tail =>
-    obtain ⟨step, e⟩ := x
-    have rest_ := tail fun e m => ih e (List.mem_cons_of_mem _ m)
-    have at_ := ih _ List.mem_cons_self
-    cases e with
-    | gone =>
-      simp only [itemsEdited]
-      split
-      · exact (Gives.refl _).bind fun _ => rest_.bind fun _ => .refl _
-      · exact .refl _
-    | set v =>
-      simp only [itemsEdited]
-      split
-      · exact ((treeOf_fewer v (h.item _)).map _).bind fun _ => rest_.bind fun _ => .refl _
-      · exact .refl _
-    | _ =>
-      simp only [itemsEdited]
-      split
-      · refine Gives.bind ?_ fun _ => rest_.bind fun _ => .refl _
-        split <;> exact (Gives.refl _).bind fun _ => (at_ _ (h.item _)).map _
-      · exact .refl _
-
-theorem edited_fewer : ∀ (e : Edits) (old : Option Tree) {p q : Option Secrets}, Fewer p q → Gives (edited hash old e p) (edited hash old e q)
-  | .gone, old, p, q, _ => by simp only [edited]; exact .refl _
-  | .set v, old, p, q, h => by simp only [edited]; exact treeOf_fewer v h
-  | .record b, old, p, q, h => by
-    simp only [edited]
-    split
-    · exact cover_fewer h _
-    · exact .refl _
-  | .inside steps, none, p, q, _ => by simp only [edited]; exact .refl _
-  | .inside steps, some t, p, q, h => by
-    have below : ∀ e ∈ steps, ∀ (old : Option Tree) {p q : Option Secrets}, Fewer p q → Gives (edited hash old e.2 p) (edited hash old e.2 q) := fun e m old _ _ h => edited_fewer e.2 old h
-    have need : ∀ {α : Type} {c : Prop} [Decidable c] {e : Err} {x y : PUnit → Read α}, Gives (x ⟨⟩) (y ⟨⟩) → Gives (if c then x ⟨⟩ else throw e >>= x) (if c then y ⟨⟩ else throw e >>= y) := by
-      intro α c _ e x y h
-      split
-      · exact h
-      · exact .refl _
-    simp only [edited]
-    refine (allowed_fewer h t).bind fun _ => ?_
-    split
-    · exact .refl _
-    · exact (membersEdited_fewer below _ h).bind fun _ => need ((Gives.refl _).bind fun _ => (Gives.refl _).bind fun _ => (Gives.refl _).bind fun _ => cover_fewer h _)
-    · exact (itemsEdited_fewer below _ _ h).bind fun _ => need ((Gives.refl _).bind fun _ => (Gives.refl _).bind fun _ => cover_fewer h _)
-    · exact .refl _
-termination_by e => sizeOf e
-decreasing_by
-  have := List.sizeOf_lt_of_mem m
-  obtain ⟨_, _⟩ := e
-  simp only [Prod.mk.sizeOf_spec, Edits.inside.sizeOf_spec] at *
-  omega
-
-/-- **Fewer secrets give the same state or none.** So whoever has only those an edit needs, each the right one, gets what
-    a reader of everything gets. -/
-theorem fewer_secrets {t t' : Tree} {edits : List (List ByteArray × Edits)} {p q : Option Secrets} (h : Fewer p q) (some_ : t.edited hash edits p = .ok t') : t.edited hash edits q = .ok t' := by
-  refine (Gives.refl _).bind (fun all => ?_) t' some_
-  cases all with
-  | none => exact .refl _
-  | some e => exact (allowed_fewer h t).bind fun _ => edited_fewer e _ h
-
 /-! ## With BLAKE3 -/
 
 /-- One root, one content in private states too: with the same root, the public states are the same. -/
@@ -1051,18 +920,5 @@ theorem one_private_state {a b : Tree} (wa : Whole false a) (wb : Whole false b)
   have ha := veiled_whole blake_size wa s
   have hb := veiled_whole blake_size wb s'
   exact veiled_inj blake_size wa wb (one_root_one_state ha.good hb.good ha.2 hb.2 same apart)
-
-/-- **A step that somebody runs with the keys they were given**: if each of them is the state's, the root that comes out is
-    the one of the public edit under the state's blinds. -/
-theorem private_edit_sound {root : Digest32} {b : ByteArray} {limits : WitnessLimits} {w w' t : Tree} {edits : List (List ByteArray × Edits)} {s : AllSecrets} {given : Secrets}
-    (opened : openWitness root b limits = .ok w) (state : Whole false t) (rooted : (t.veiled blake s).digest blake = root) (right : Fewer (some given) s.given)
-    (apart : NoCollision (w.inputs ++ (t.veiled blake s).inputs)) (edited : w.edited blake edits (some given) = .ok w') :
-    ∃ t', t.edited blake edits none = .ok t' ∧ (t'.veiled blake s).digest blake = w'.digest blake := by
-  have ht := veiled_whole blake_size state s
-  obtain ⟨u, hu, same⟩ := edit_sound opened ht.good ht.2 rooted apart edited
-  have := fewer_secrets right hu
-  rw [veiled_edited state] at this
-  obtain ⟨t', h, rfl⟩ := map_eq this
-  exact ⟨t', h, same⟩
 
 end ChronologLedger.StateTree
