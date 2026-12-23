@@ -33,7 +33,7 @@ Everything of one person lies in their topic, `account/<id>` (Spec 14 §2). An o
 
 | Row | Its place in the topic | Row, greatest size | Who can change it |
 |---|---|---:|---|
-| The person | one | CBOR, 2,791 | the person's keys, by the acts of §4 |
+| The person | one | CBOR, 2,913 | the person's keys, by the acts of §4 |
 | A device | the id of its main key | record, 64 | the device by what it enters, the person by changing it |
 | A balance | the asset's id | 17 | anyone can pay in |
 
@@ -50,7 +50,7 @@ What else lies there (objects, permissions, the marks of `once`, what was used o
   threshold: u32,                                      0 if there are no helpers, else 1 to the sum of the weights
   waitMs:    0..34,560,000,000,                        at most 400 days, 7 days unless the person says otherwise
   asks:      { passkey, code, half },                  for each null, or { madeMs, waits: null | { step: Id, sinceMs } } (§4.3)
-  former:    [ { list: Id, untilMs, by: 1..3 } ],      0 to 2 lists that can still be gone back to, and what made the step after (§4.5)
+  former:    [ { list: Id, untilMs, by: 1..3 } ],      0 to 4 lists that can still be gone back to, and what made the step after (§4.5)
   paid:      bool,                                     whether the next step is paid for already (§4.7)
   seat:      null | Id,                                 the commitment to the person's current secret (§10)
   daily:     null | Id,                                 the hidden limit for a day (§10.1), changed only by a step
@@ -59,7 +59,7 @@ What else lies there (objects, permissions, the marks of `once`, what was used o
 
 - **No row** means: this person has one device, the first key, with all rights and no limit, and no proofs. That holds for every id, so nobody has to register.
 - **At least one standing device, always.** So more than half of the devices is a key that every person has.
-- In the largest case the row has 2,791 bytes (calculated).
+- In the largest case the row has 2,913 bytes (calculated).
 
 ### 2.2 The devices
 
@@ -218,11 +218,11 @@ Otherwise the thief's first step names a new passkey and a new code, both their 
 **Whoever has more keys than made it goes back over it,** as long as it is younger than the wait of the list before. Passkey and code together count for more than any other two. So two keys go over a step that one made after its wait, and both proofs go over one that a thief made with the phone and the passkey. Otherwise the first of two steps after the same list counts, in the ledger's order.
 
 - *Why not both proofs alone:* the owner has the laptop and the passkey, the thief the paper code. The owner misses the week, and the thief's step goes through. This way the owner gets it back in the second week.
-- For that `former` keeps the hash of each list that such a step replaced, and `by` what made the step. The entry brings that list, and its keys are the ones that count. `after` names the step that had made it. All steps since are void.
+- For that `former` keeps the hash of each list that such a step replaced, and `by` what made the step. The entry brings that list, and its keys are the ones that count, helpers and threshold included. So a helper who was replaced since counts for that time, or a thief would replace them first. `after` names the step that had made it. All steps since are void.
 - Going back may raise limits too, if no older place is taken.
 - **Payments made meanwhile stay.** Devices that were removed come back with fresh keys, since a mark is for good.
-- **There are two places. When both are taken, a further step by weaker keys is refused** until one runs out (`person:full`). If the oldest gave way, a thief could make three steps and push the owner's list out. (Searched: with two places and the oldest giving way the owner does worse in 26 of 384 cases; with refusing, one and two places are never worse than any number.) A step by both proofs takes no place. *The number is one parameter in Chronolog's rule,* the same for accounts and ledgers, and is set there.
-- *The price:* somebody without the code can make two steps in one wait and no more.
+- **There are four places. When all are taken, a further step by weaker keys is refused** until one runs out (`person:full`). If the oldest gave way, a thief could push the owner's list out with a few steps. A step by both proofs takes no place. *Searched* (a1d003, 58,962 cases in which the owner can go back, with 1, 2 and 4 places): in none is a place missing for going back, and the number makes no difference for safety. It is one parameter in Chronolog's rule, the same for accounts and ledgers.
+- *The price:* somebody without the code can make four steps in one wait and no more. And a thief with two keys can hold up raises until the owner goes back, or for one wait if the owner does nothing. They can delay and take nothing.
 
 ### 4.6 The running number, and renewing a device
 
@@ -702,7 +702,7 @@ Hidden = { log, domain, rules, atMs, coins, seats, marks: [ Id ], new: [ Id ], n
    - *Where a vault rests on the ledger,* a proof stays until nobody can dispute the step any more (Spec 07), and there a wrong one is undone with it.
    - **After that, people go by the votes.** Whoever joins later can't check old hidden payments, and nobody can show any more that one was wrong. What they still can check: that no more came out than went in. If more lied than the ledger reckons with, coins from nothing may be among the others, and then the last to take theirs out get nothing.
    - **One proof for many has to be there before ku switches hidden payments on,** unless the proofs turn out far smaller. Ten a second for 7 days are some 2 TB. Shared among 100 members that is 20 GB for each with a single copy, and several times that so that a liar can't lose one. That is too much for people's own devices.
-   - *Combining them afterwards isn't enough.* It ends the keeping, but whoever votes has to fetch each proof first: in a ledger so small that everybody decides on everything, the same 285 GB a day for every device. **So the large part is combined before anybody pays** (2.): devices prove it beforehand and hand it in, somebody makes one proof of many, and the members check that one. With the payment only the small part travels. Whoever combines needs no secrets and can't cheat, only leave somebody out, who then hands it to another or sends it whole. What is handed in shows that somebody will spend some coin, and not which. Not built; whether it is quick enough on members' devices is open.
+   - *Combining them afterwards isn't enough.* It ends the keeping, but whoever votes has to fetch each proof first: in a ledger so small that everybody decides on everything, the same 285 GB a day for every device. **So the large part is combined before anybody pays** (2.): devices prove it beforehand and hand it in, somebody makes one proof of many, and the members check that one. With the payment only the small part travels. Whoever combines needs no secrets and can't cheat, only leave somebody out, who then hands it to another or sends it whole. What is handed in shows that somebody will spend some coin, and not which. *But the payment names the same one-time key,* so whoever took the first part knows which connection it came from. Handing in therefore needs the same care as paying: a connection of its own, at another time. Not built; whether it is quick enough on members' devices is open.
 
 **The way in needs no proof.** An ordinary payment pays a named amount to an `inner` instead of a person, and the ledger makes the coin from it itself. So whoever pays by name can also pay straight into somebody's coin.
 
@@ -918,7 +918,7 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 | `person:nothing_waits` | a `stop`, or a `step` without enough yeses, and nothing waits for it | act |
 | `person:other_step` | `after` is neither the last step nor one that these keys can go back to | act |
 | `person:waits_already` | an `ask` while another waits under the same key, or not later than the last one | act |
-| `person:full` | a step by weaker keys while both places in `former` are taken | act |
+| `person:full` | a step by weaker keys while all places in `former` are taken | act |
 | `person:raises_limits` | a step at once without both proofs, or any step while a place in `former` is taken, that lets more be spent in a day or shortens the wait; or a card beyond its device's own | act |
 | `person:too_soon` | a `step` by one key before its wait is over | act |
 | `person:off` | a device that is switched off pays, lays, grants or acts | pay for the sender, else two |
@@ -1075,7 +1075,7 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 
 - Chronolog's account group has to follow the account's list of devices, and the devices have to carry each removal into every ledger (§10). That is a piece of work of its own, on the client's side.
 - **Two of three keys on one phone** is the weak point that no rule closes: the only device, unlocked, with its passkey. The limit bounds the loss, and the code gets the rest back within the wait.
-- *Being searched or still to be:* three and more places in `former`, and the sum of the limits against the thief of §4.5.
-- **The bytes of a step (§9.1)** wait for the paths of the new tree. Until they are there, nobody should rely on the largest cases fitting into 524,288 bytes: the person's row alone grew from 1,367 to 2,791 bytes.
+- *Being searched:* whether a new ask under the same key should take the older one's place instead of being refused. *Not searched:* the sum of the limits and what was spent today, against the thief of §4.5.
+- **The bytes of a step (§9.1)** wait for the paths of the new tree. Until they are there, nobody should rely on the largest cases fitting into 524,288 bytes: the person's row alone grew from 1,367 to 2,913 bytes.
 - **Starting values**, to be set anew once something is measured: 16 refused free acts a key and day (§8.4), 3,000 units for a mark that is for good and the other units of §9.2, renewing 768 numbers after the start (§4.6), 7 days for the wait.
 - What a plain payment costs to prove with its device, limit, fee and `once` has to be measured with the prototypes (`PROOFS_BY_DESIGN.md` §8).
