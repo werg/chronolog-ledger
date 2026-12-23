@@ -261,7 +261,7 @@ export function readMessage(o: Guarding): Message | null {
 }
 
 export const claimAsset = (away: AwaySide): ResourceDescriptor =>
-  asset({ ...away, authorityCutMs: 0n }, away.issuer, { name: away.name, ...(away.decimals === undefined ? {} : { decimals: away.decimals }) })
+  asset(away, away.issuer, { name: away.name, ...(away.decimals === undefined ? {} : { decimals: away.decimals }) })
 const peer = (side: Side, trust: Uint8Array, era = 0n): Peer => ({ logId: side.logId, domainIdHash: sha256(utf8(side.domainId)), trust, era, base: null })
 /**
  * Open a vault at home, for claims on a ledger that need not exist yet: only its log's id has to be
