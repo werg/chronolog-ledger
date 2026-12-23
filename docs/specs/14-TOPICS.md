@@ -92,8 +92,9 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 **Devices**
 
 - Every signature names the hash of the card. Otherwise a carrier could choose between two cards with the same key, and one payment could be carried out twice.
-- A removed card leaves its mark for good. If it could be added again, its key numbers would begin at 0, old payments would count again, and its key would be used more often than is safe.
-- Renewing a device gives a new card, and so always takes a new daily key. **The new row takes over the day and the amounts already spent** of its limits. Otherwise each renewal would give a second day's limit. What the old card signed comes before its renewal.
+- **A device goes by its main key's id,** which its card has and which a renewal leaves as it is. Its row lies under that id and holds the hash of the card that counts now. Whoever removes a device or stops it names that id. If they named the card's hash, a thief could renew first, and the removal would name a card that no longer exists.
+- A removed device leaves the mark of its main key for good, and one person can add a main key only once. Otherwise its key numbers would begin at 0 again, old payments would count again, and its key would be used more often than is safe.
+- Renewing a device gives a new card in the same row, and always a new daily key. **The day and the amounts already spent stay,** counted by asset and not by their place in the card. Otherwise each renewal would give a second day's limit. What the old card signed comes before its renewal.
 - **A key's next number is all that is kept.** A payment counts if its number is not below that, so the 16 numbers of Spec 13 go. One that was skipped is dead for good, and the payer knows it for certain once the window has closed. Only then, or with the same `commandId`, is the payment signed anew with a new number. Until then it keeps its number.
 
 **Charges**
@@ -105,7 +106,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 **Who may fill the state.** Accounts, receipts, objects and definitions stay for good, and anybody can make up ids. So every ledger needs one of three things, whatever its layout. The first two are for ledgers that take payments from strangers:
 
 - *A price.* Whoever creates a row pays for it, by the count of Spec 03 §2.2, which follows from the bytes alone.
-- *An allowance by time*, in units of that count and not in number of payments. It cannot go by the paying account, since those cost nothing. It goes by who brought the entry into the log: a member or a host the log knows. A stranger's payment counts against whoever carries it. Members have their own share, and strangers cannot use it up.
+- *An allowance by time*, in units of that count and not in number of payments. It cannot go by the paying account, since those cost nothing. It goes by who brought the entry into the log: a member or a host the log knows. A stranger's payment counts against whoever carries it. Members have their own share, and strangers cannot use it up. **The log counts this, and not the accounting:** who carried an entry is not in the bytes from which its topics are named.
 
 - *A number of free transactions for each account*, in a ledger that knows its accounts, such as ku. The config names how many are free in what period. Beyond that the price holds. The counter lies in the person's topic, which the payer writes in any case, so nobody else waits. The period goes by the time that counts (Spec 09). One transaction of ordinary size counts as one, and a large one as several, by the count. One that is refused after it has made work counts too.
 
@@ -228,9 +229,9 @@ In a large group a drawn part of the validators decides about an entry ([10-MEMB
 | 05 | the tree by topics; the list in the entry; the rule about using others |
 | 07 | a step is shown with the topics it names, and its size is counted by them; `topic:not_named` shows no `Refused` |
 | 11 | one call over several topics; entries run side by side |
-| 13 §4.5 | the new card takes over the day and what was spent; the next key number in place of `uses` with its 16 numbers |
+| 13 §4.5 | a renewal changes the row in place, and what was spent is counted by asset; the next key number in place of `uses` with its 16 numbers |
 | 13 §2 | persons, devices, balances and freezes in the person's topic; `accounts`, `numbers` and all lists go |
-| 13 §4, §5 | acts name devices by the hash of their card, `change.remove` too, and limits name assets by id. Today a number that moves lets a limit hold for another asset, or removes the laptop instead of the stolen phone |
+| 13 §4, §5 | acts name devices by the id of their main key, `change.remove` too, and limits name assets by id. Today a number that moves lets a limit hold for another asset, or removes the laptop instead of the stolen phone |
 | 13 §6.3 | the list of topics. The numbers in `proofs.accounts` go |
 | 13 §6.6 | the form of section 4 |
 | 13 §8.2, §8.5 | the price for opening goes; `charges0` and `charges1` become `charges`, by day |
