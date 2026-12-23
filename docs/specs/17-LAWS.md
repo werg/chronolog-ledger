@@ -86,6 +86,7 @@ All of this is in the model, with everything above proved in it.
 - **Only an entry whose take goes through gets a place there.** Members judge that as in Spec 10 §3, item 5: the topics of those who sign, and that of the thing, come first. So when it is the row's turn, what the taker pays and what the thing answers is settled, and only the row is left to look at.
 - *With several rows in one entry* they come one after the other, in the order of their ids. If a later one is gone by then, the entry has no effect in any, but has had a place in the earlier ones. That costs whoever wants them one turn, and whoever entered it a fee each time. *Not searched.*
 - **What a thing must not leave out, it counts itself.** A bid is an act: it lays the row, and the house writes "the highest so far" in its own topic, or refuses it. So the house never has to see all rows, and nobody has to notice that one was left out. A row that somebody lays without that act is not counted and isn't bound by it. It is the rule for money that arrives in a pool (section 4).
+- **What that means for whoever builds a thing** (afcb): a program can't count or list the rows by it. It sees only those that an entry names. So whoever needs a total keeps it in their own topic. And a member who doesn't hold the rows' topics can't tell whether a list of offers they were shown is complete. Where that matters, the thing keeps the list. The kernel has no total and no list of its own.
 
 **Leaving and being taken.** A bound row is never open to both on one day (`never_both`). For an unbound one the date decides, and leaving has no precedence. *Precedence was a guess, and the search spoke against it:* in a shared topic each one who left held up trade by 1.8 s, a crowd of 1,000 for half an hour, and somebody with 1,000 rows could do it on purpose. With a topic for each row nobody has to be let through first. A bid is bound while the auction runs, so there nobody leaves.
 
@@ -199,6 +200,12 @@ People pay into a fund. Whoever qualifies submits a trading strategy, which gets
 
 - *Sure:* from that day the strategy can't trade, and anybody may enter the sale of what is left, for instance at a price that falls hour by hour. Nothing runs by itself, so somebody has to have a reason to do it, and the falling price gives them one.
 - *Not sure:* that somebody buys, and at which price. An approved asset is therefore one with a market, and the fund says what happens if nobody comes: it keeps the asset, or hands it out to its members in kind.
+
+**The fund counts its mandates and not the trades.** A strategy trades by taking rows, and the fund's program sees nothing of it. So the fund writes down how much each mandate got, and an act "this one is over" names what came back: ku, and what was bought and not sold.
+
+- *It can check that enough is named:* for what was spent, at least what the mandate's row demanded. The next round begins only when every mandate is over.
+- *It can't see that more came back than was named,* from a good trade for instance. That still belongs to the fund and nobody can take it, but it counts for nothing until somebody names it. Whoever leaves before gets too little, and whoever joins before gets too much. So a device names all it sees before it lets anybody join or leave, as with money that arrives in a pool.
+- *A fund that wants to rule that out* lets each trade be an act on itself. Then its trades come one after the other.
 
 **Joining and leaving only between two rounds.** Then everything is in ku, and what a share is worth is a division and needs nobody's price. In between, somebody could join at an old price and take from the others. *What is proved once, about the fund:* nobody's share changes when others join or leave, no share is paid twice, and everybody can leave at the end of a round, in ku or in kind.
 
