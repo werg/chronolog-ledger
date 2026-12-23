@@ -302,7 +302,7 @@ export class LedgerSession {
   /** The program config a binding signs; `logId` defaults to the page log's id. */
   config(overrides: Partial<Omit<LedgerProgramConfig, 'format' | 'crl'>> = {}): LedgerProgramConfig {
     return { format: LEDGER_PROGRAM_FORMAT, crl: this.refs.interpreter, predicates: 'wasm', logId: this.session.logId, domainId: this.domain,
-      authorityCutMs: '1', maxFuel: '4000000', revokedPrincipals: [], roles: [], programs: 'genesis', sources: [], ...overrides }
+      authorityCutMs: '1', maxFuel: '4000000', revokedPrincipals: [], roles: [], programs: 'open', sources: [], ...overrides }
   }
 
   /**

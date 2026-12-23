@@ -35,6 +35,7 @@ Rather than starting from a globally ordered blockchain and bolting applications
 | 10 | [MEMBER-CONSENSUS](docs/specs/10-MEMBER-CONSENSUS.md) | *How do the members of a ledger run it themselves, so that nobody can leave an entry out?* Built: the voters govern the log and no owner alone. Design for review: one vote a person, what the next batch must contain, entries ordered while sealed. |
 | 12 | [CHANGING-THE-PROGRAM](docs/specs/12-CHANGING-THE-PROGRAM.md) | *How does a ledger that people already use get new rules, and what can its holders rely on?* Design for review: each stretch of the log runs with the program bound for it, a change waits for a time the ledger sets, and the state goes over as it is |
 | 13 | [PEOPLE](docs/specs/13-people.md) | *Who is somebody in a ledger, with which devices, and what do they sign?* Design, being built in Rust: persons and devices, the transaction's form and its price, plain payments in fixed bytes, and assets that say whether they can be frozen. |
+| 14 | [PLACES](docs/specs/14-PLACES.md) | *What does a transaction touch, and what can therefore run, become final or be decided apart from the rest?* Format settled, not built: every row under a hash, adding as an operation of its own, and the list of places known before a transaction runs. |
 
 What of this is not yet a natural part of a log, and what takes its place: [NATIVE.md](docs/NATIVE.md).
 

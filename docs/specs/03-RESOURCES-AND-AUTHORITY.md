@@ -139,7 +139,7 @@ The genesis (`genesisState`) fills them under the same rules as a transition: ob
 
 **One commitment.** The 32 bytes of the tables root (`ledgerStateRoot`) are the `domainStateRoot` wherever a ledger state is named. Chronolog's checkpoint commits to the topic JSON, the JSON to the tables root, and the root to every entry. The kernel uses the tables through one interface with two backings, the `chronolog:prolly` builtin in the reducer and Chronolog's prolly in Node, which give identical roots.
 
-**Programs.** A predicate is a content-addressed CRL program. The ledger runs only programs in its `programs` table: those of the genesis and, when the binding says `open`, those a transition adds (`IntentBody.programs`; otherwise `predicate:programs_closed`). An output guarded by a program the ledger lacks is refused (`predicate:unknown_program`), because nobody could ever spend it. The owners of a log thereby choose exactly which modules it runs.
+**Programs.** A predicate is a content-addressed CRL program. The ledger runs only programs in its `programs` table: those of the genesis and, when the binding says `open` (what `LedgerSession.config` gives unless told otherwise), those a transition adds (`IntentBody.programs`; otherwise `predicate:programs_closed`). An output guarded by a program the ledger lacks is refused (`predicate:unknown_program`), because nobody could ever spend it. The owners of a log thereby choose exactly which modules it runs.
 
 **Witnesses** (`chronolog-ledger-witness/v4`) hold the tree nodes a transition reads, its programs among them. Spec `05` owns them.
 
