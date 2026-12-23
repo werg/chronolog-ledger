@@ -40,11 +40,11 @@ These fields come up again and again:
 | Field | |
 |---|---|
 | `config` | Bytes, as the binding has them. Only the program knows what they say. They say nothing about the log or its members |
-| `place` | `{ log, domain, creator }`: the log's id, the domain's id as text, and the public key that made the log. The host says this and not the binding, so a binding can't lie about it, and can be the same in many logs |
+| `place` | `{ log, domain, creator, module }`: the log's id, the domain's id as text, the public key that made the log, and the module's own content hash, which it cannot compute. The host says this and not the binding, so a binding can't lie about it, and can be the same in many logs. In a `judge` it is the place the step was made in |
 | `root` | The state's root |
 | `keys` | For a private state, and only for one: a list of `{ number, secret, inside }`, rising by number, from 1 to 2^32 − 1. They are the two keys of the place where the topic stands in the domain's tree (32 bytes each), one entry for each number the state has been written under. An entry above `stateKey` is not used |
 | `stateKey` | With `keys`: the number under which this call writes. The batch's header names it. The module takes it as given |
-| `fact` | `{ id, request, author, atMs, payload }`. `id` has 32 bytes. `request` is the signed command id as text, or the intent id without one, as today. `author` is the public key that signed the fact, and is left out if nobody did. `payload` is the bytes as they were signed |
+| `fact` | `{ id, request, author, atMs, payload }`. `id` has 32 bytes. `request` is the 32-byte hash by which Chronolog names the request (log, topic, partition, author and command id, or the intent id without one): what the ids of its effects are made from. `author` is the public key that signed the fact, and is left out if nobody did. `payload` is the bytes as they were signed |
 
 An instance works for one `place` and one set of keys, and is thrown away with them. The module puts a key in no answer, but for the keys of a single edit where they were asked for (`evidence`).
 

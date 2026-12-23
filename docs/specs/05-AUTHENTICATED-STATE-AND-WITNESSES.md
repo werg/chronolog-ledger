@@ -1,232 +1,238 @@
-# 05 — Authenticated State & Stateless Witnesses
+# 05 — The Ledger's State
 
-**Status:** Active foundational specification; tables and witnesses revised 2026-12-22 for the kernel without modules.
-**Central question:** *What must a verifier possess to validate a ledger transition without the full ledger state?*
-**Upstream dependencies:** Chronolog's `chronolog:prolly` builtin and the prolly code of `@chronolog/peer-session` 0.3.2 (chunker, tree, `chronolog-prolly-proof/v1` proofs, `verifyProllyProof`). Node imports it from the package, so both backings run the same code.
-**Companion specs:** [00](00-CHRONOLOG-REFACTORS.md) · [01](01-COMPUTATION-AND-EVIDENCE.md) · [02](02-TEMPORAL-SEMANTICS.md) · [03](03-RESOURCES-AND-AUTHORITY.md) · [04](04-EXECUTABLE-TRANSITION-SEMANTICS.md) · [06](06-COMPOSITION-AND-MINIMAL-CORE.md)
+What a ledger keeps, byte by byte: its tables, their root, how they lie in content nodes, what a ledger starts from, and how it is read. Whoever holds only the root can be shown a row, or that there is none, and can run a transition again.
 
-> **Ownership ([Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)):**
-> * **This specification owns:** the ledger topic's storage (`LedgerStateJson`, `packages/ledger-program/src/state.ts`), the ledger tables tree (its keys, values, domain, chunker and encoding), the ledger state commitment (the tables root), the export opening, `LedgerWitness` and `verifyStep` (`packages/runtime/src/witness.ts`).
-> * **Imported:** `principalId`, the hash preimage registry and Strict Ledger CBOR from [Spec 00 §2](00-CHRONOLOG-REFACTORS.md). `ExecutionFrontier`, `FinalCutInput` and the `inputFrontierHash` preimage from [Spec 02 §2.2–§2.3](02-TEMPORAL-SEMANTICS.md); checkpoints are Chronolog's ([Spec 02 §5.1](02-TEMPORAL-SEMANTICS.md)). `U256` (`bstr(32)` unsigned big-endian), `OwnershipGuard`, `VersionedObject`, `ResourceDescriptor`, `SupplyRecord`, `GrantRecord`, `ConsumedMarker`, `IntentBody`, `TransitionIntent` and the kernel's stages from [Spec 03](03-RESOURCES-AND-AUTHORITY.md). `BatchContext` and `executeTransition` from the kernel (`packages/ledger-program/src/kernel.ts`). The golden vectors (11) from [Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md).
->
-> **Non-frozen notice:** wire tags and domain separators here are working identifiers until the independent Lean 4 and TypeScript evaluators pass all 11 golden conformance vectors ([Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `chronolog/state-tree/v1`). The messages between host and module are in [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md). The records in the rows are in [Spec 03](03-RESOURCES-AND-AUTHORITY.md). Lean has the same layout (`LedgerState.tables`, `StateTreeRows.lean`).
 
----
+**Three rules for names.**
 
-## 1. Scope
+* A **domain id** is what Chronolog allows: `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`, so 1 to 128 characters of ASCII. This holds wherever a ledger reads one: in an intent, a statement, an object, a definition, an import, a source, a genesis. Anything else does not decode.
+* **CBOR** means the Strict Ledger CBOR of [Spec 00 §2](00-CHRONOLOG-REFACTORS.md): one spelling for each value.
+* An **amount** is a byte string of 32 bytes, the highest first.
 
-On a page log, Chronolog owns order, heads, finality and the log's state root. The ledger owns one topic's content: a small JSON state that names the root of one Chronolog prolly tree holding all twelve ledger tables (§2). That root is the ledger state commitment. There is one commitment chain, checkpoint `stateRoot` → topic state → tables root → entry. A witness is the CAS nodes some reads of the tables touch, the predicate programs among them, so a verifier holding only the pre-state root can re-run the kernel and recompute the post-state root (§3).
+## 1. The tables
 
----
+**The state is a map of exactly twelve entries**, one for each table. The key is the table's name as a text step. All twelve are always there, also when empty, so nobody ever has to show that a table is missing. **A table is a map from byte strings to byte strings**: the row's key as a bytes step, and the row. So a row is at the path `[text name, bytes key]`, two steps deep, and nothing is deeper.
 
-## 2. Ledger State and the Tables Tree
+**A row is a plain byte string**: the CBOR of its record. A program's row is its canonical bytes themselves, not wrapped once more.
 
-### 2.1 Storage: `LedgerStateJson`
-
-The ledger topic's state is small JSON (the page-log fold carries no bigint or bytes):
-
-```ts
-export interface LedgerStateJson {
-  readonly format: 'chronolog-ledger-state/v3'
-  /** The tables root (§2.3), 'cas:sha256-<64 lowercase hex>'. */
-  readonly tables: string
-  /** Entries not yet in the tree (key -> value hex): a binding's initial state carries its genesis here. */
-  readonly pending?: Readonly<Record<string, string>>
-}
-```
-
-There is no height: a transition's position is its fact's `(authorTime, factId)`. The JSON therefore never grows. The closed `chronolog/effects` program reads an effect intention through the ledger's `intention` query, which looks it up in the tree. Chronolog's checkpoint `stateRoot` commits this JSON through the v2 checkpoint header. The kernel reads and writes the tables through `LedgerState`'s tables over one backing (`LedgerTablesBackend`: `empty`, `get`, `mutate`, `range`), and execution forks before writing. `genesisState` validates the genesis before the binder signs the `bind`; the initial state names the empty tree (`EMPTY_TABLES_ROOT`) and carries the genesis entries in `pending`, so a replica's CAS needs no genesis nodes. The first accepted transition commits them.
-
-### 2.2 The tables tree
-
-All twelve tables live in one order-keyed prolly tree, domain `chronolog-ledger/tables/v1` (`TABLES_DOMAIN`), Chronolog's default chunker (`targetSize 32, minSize 4, maxSize 256`). An entry's key is `<table>/<lowercase hex of the key bytes>` and its value the lowercase hex of the table value's canonical Strict Ledger CBOR (`tableKey`, `state.ts`):
-
-| Table | Key bytes | Value (Strict Ledger CBOR) |
+| Table | Key | Row |
 |---|---|---|
-| `objects` | `objectId` (32 bytes) | `VersionedObject` (`encodeVersionedObject`) |
-| `accounts` | `principalId` ‖ `resourceId` (64 bytes, `accountKey`) | `AccountRecord` `{ balance }` as `bstr(32)`; no entry when the balance is 0 |
-| `consumed` | `encodeLedgerCbor([objectId, version])` (`consumedKey`, `rules.ts`) | `ConsumedMarker` `{ txId, factId, authorTimeMs, object }`; the consuming fact's position in authored order is `(authorTimeMs, factId)` |
-| `definitions` | `resourceId` | `ResourceDescriptor`, `maxSupply` as `bstr(32)` or null |
-| `supply` | `resourceId` | `SupplyRecord` `{ resourceId, totalMinted, totalBurned, circulating }`, each amount `bstr(32)` |
-| `units` | `resourceId` ‖ unit (64 bytes) | `{ mintTxId }` |
-| `grants` | the capability's `objectId` | `GrantRecord` (`encodeGrantRecord`) |
-| `programs` | the program digest (`programRef`) | the program's canonical bytes, as `bstr` |
-| `intentions` | the Chronolog effect id | `{ id, topic, payload }`; the payload holds only text, lists and maps of text |
-| `imports` | `actor \|\| importId` | `{ txId, atMs, sourceLogId, sourceDomainId }`; `atMs` is the using fact's authorTime |
-| `requests` | `requestKey(body)` | `{ txId, outcomeDigest }` |
-| `receipts` | `planId` | `{ txId, outcomeDigest }` |
+| `objects` | object id | `VersionedObject`, the live version |
+| `accounts` | principal ‖ resource | `AccountRecord { balance }`. No row when the balance is 0 |
+| `consumed` | CBOR of `[object id, version]` | `ConsumedMarker { txId, factId, object, authorTimeMs }`, with the hash of the object's bytes |
+| `definitions` | resource id | `ResourceDescriptor` |
+| `supply` | resource id | `SupplyRecord { resourceId, circulating, totalBurned, totalMinted }`. Always there once the resource is defined |
+| `units` | resource ‖ unit | `UnitMarker { mintTxId }`. It outlives a burn |
+| `grants` | object id of the capability | `GrantRecord` |
+| `programs` | the program's reference | the program |
+| `imports` | actor ‖ import id | `ImportMarker { atMs, txId, sourceLogId, sourceDomainId }` |
+| `requests` | request key | `Receipt { txId, outcomeDigest }` |
+| `receipts` | plan id | the same |
+| `intentions` | Chronolog's effect id | `{ id, topic, payload }` |
 
-Every accepted transition writes a receipt, and one with a `commandId` a request too; `outcomeDigest = SHA-256(encodeLedgerCbor(['accepted', txId]))`. Lean's `tableEntries` models every table. A read of the empty tree (`EMPTY_TABLES_ROOT`) touches no CAS node, so a replica can query a freshly bound genesis read-only; the empty tree is created when the first writes commit (`TablesView`, `state.ts`).
+**How large, how old, how secret.** *Greatest* is the most bytes a row can have. *Changes* says whether somebody else can change a row that a transaction has named beforehand; together they decide what a step counts for it ([Spec 07 §7.2](07-DISPUTES.md)).
 
-**Two backings, one root.** In the QuickJS reducer the backing is the `chronolog:prolly` builtin, which takes and returns strings and stores `utf8(key) → utf8(value)`. In Node (kernel, witness, tests) it is `prollyTablesBackend` (`node-tables.ts`) over a CAS, calling the package's `createEmptyProllyTreeSync`, `getProllyEntrySync`, `mutateProllyTreeSync` and `rangeProllyEntriesSync`; a node the CAS lacks throws `MissingTableNode`. `conformance/prolly-parity.test.ts` checks that both give the same roots, for synthetic entries and root for root along an escrow. Chronolog charges fuel per CAS node a call reads or writes, against the ledger domain's 5,000,000 per fact; the same test pins what an escrow costs. A ledger that vaults elsewhere check (Spec 07) computes its trees inside the reducer instead, with the package's code over the nodes the host hands out (`tablesOver`, `witness-tables.ts`), as whoever runs a step of it again does over a witness: so both read, and count, the same nodes.
+| Table | Greatest | Changes | Can its keys be guessed? |
+|---|---:|---|---|
+| `objects` | 14,209 | Yes: a shared or guarded object, by whoever uses it first. Never under one version | No. An id is a hash over the transaction that made it |
+| `accounts` | 43 | Yes: anyone can pay in | **Yes**, by whoever knows a member and a resource |
+| `consumed` | 144 | Never, once there | By whoever knows the object. It tells that the object was used, and in which version |
+| `definitions` | 534 | Never, once there | By whoever knows the asset |
+| `supply` | 184 | Yes: by whoever may mint or burn | By whoever knows the asset |
+| `units` | 44 | Never, once there | **Yes**, if an issuer numbers their units |
+| `grants` | 590 | Yes: a use, also of one with the same ancestor, and a revocation | No |
+| `programs` | 32,768 | Never, once there | **Yes**: the kit's contracts are known to all, so this tells which are used |
+| `imports` | 245 | Never, once there | By whoever knows both sides |
+| `requests` | 88 | Never, once there | No, if the `commandId` is random. A chosen text can be |
+| `receipts` | 88 | Never, once there | No, if the plan has a random `commandId`. **Without one, yes**, where it only moves money between accounts: few fields are left to try |
+| `intentions` | the text a contract hands on | Never, once there | Only by whoever knows the request that wrote it |
 
-### 2.3 The ledger state commitment and the export opening
+A test makes the greatest row of each table and one that is larger by a byte, which the rules refuse.
 
-**Tables root.** The ledger state commitment is the root of the tables tree: the 32 bytes of its root header's CAS hash (§2.4), the hex in `LedgerStateJson.tables` (`ledgerStateRoot`). An empty tree has a root header too, so the commitment is never null. The tables root is `domainStateRoot` everywhere: in `ExecutionFrontier` ([Spec 02 §2.3](02-TEMPORAL-SEMANTICS.md)), as a witness's pre- and post-state (§3), in `LedgerStepStatement.preStateDigest` and `postStateDigest` (`packages/runtime/src/proof-backend.ts`), in certified exports, and in the bft-qc `ExecutionSignable.domainStateRoot` ([Spec 06 §2](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+**So every request has a random `commandId`** of 32 bytes. The kit sets one. Where a request must be repeatable from another device, its id is made from a secret of the person, never from words alone.
 
-**Export opening** (`proofRecord` in `verifyCertifiedExport`, `packages/core/src/evidence.ts`; evidence only). `ExportCommitmentOpening` is `{ stateProof, checkpointHeader? }`:
+**What "not there" shows.** The proof that a row is missing often ends at the row that stands nearest. It shows that row's *place*, the hash of its key, and a digest of what it holds. In a private ledger the digest is blinded and says nothing. The place is not: whoever can guess the key can hash it and compare. So somebody outside may learn that one other row exists. Which one is chance, as long as the asker has no say in the key.
 
-1. `stateProof` must be an inclusion proof (else `export:wrong_proof_kind`). The verifier calls `verifyProllyProof(root, stateProof, { expectedKey: utf8('objects/' + hex(core.stateKey)), expectedKeyMode: 'order-keyed', expectedDomain: 'chronolog-ledger/tables/v1' })` from `@chronolog/peer-session`, with `root = ExecutionFrontier.domainStateRoot` (else `export:bad_prolly_proof`).
-2. It decodes the proven value (hex text of CBOR) as a `VersionedObject` and requires `objectId = core.stateKey`, `domainId = core.sourceDomainId` and the datum's `exportId` equal to the export's (else `export:core_binding_mismatch`).
-3. `checkpointHeader`, when present, is the JSON of a Chronolog checkpoint header. `checkpointNamesTables` requires its `state.topics` to hold `core.sourceTopic` with state `{ tables: 'cas:sha256-<root>' }` (else `export:bad_opening_chain`). It does not check the header against a checkpoint `stateRoot`.
+* **The maker of a proof has to allow it** (`neighbours: true`), or the module answers with the fault `neighbours`. A caller must not set it as a default: for a member's own device it costs nothing, for an answer to a stranger it is a decision.
+* **Every step shows neighbours**, since it puts in a receipt. So whoever hands out the evidence of a step allows them always. It tells a home at most one place more for each row that was missing, put in or taken away.
+* **What a private ledger should not answer to strangers:** absence in `accounts`, `units` and `programs`. Absence in `imports` ("this was never used") is what exits need, and its keys are hashes that only the parties know.
 
-`sourceTable` is always `'objects'`; effects are intentions released through `chronolog/effects`. No verifier opens an `object-version` subject yet. Lean's `verifyOpening` (`SettlementQc.lean`) recomputes the root from the whole entry list instead of a proof, looks the record up under `objects/<core.stateKey>` (absent: `export:bad_prolly_proof`) and checks `objectId`, `domainId` and the datum's `exportId` with the same codes. GV-18's `openings` cases (honest, wrong domain, wrong object, no `exportId`, absent) agree with TS except the absent key, which TS refuses as `export:wrong_proof_kind` because its proof is an absence proof.
+**No list can be asked of the tree.** It keeps no order but that of the hashes. A device follows the state with `changes` and keeps a table of its own (§5).
 
-### 2.4 The tree encoding
+## 2. The root
 
-As implemented by Chronolog's `packages/prolly/src/chunker.ts` and Lean's `Prolly.lean`. Hex is lowercase; `be32` is 4-byte big-endian; CBOR is canonical (map keys sorted by their encoded bytes, so shorter keys first).
+**The ledger's root is the digest at the place of its topic** in the domain's one tree, `[text "topic/<name>"]`. It is `domainStateRoot` wherever this ledger says so.
 
-**Entries.**
+* In a public log it is the digest of the map of tables, the same as if it stood alone.
+* In a private one it is the blinded digest of that place. The host gives the module that place's own pairs of keys (`keys` in Spec 11), so the module never holds the domain's.
 
-| Item | Definition |
-|---|---|
-| storage key | `utf8(key string)`; order-keyed, so the key is not hashed |
-| order | bytewise by storage key; on a duplicate key in one mutation the last write wins |
-| value bytes | `utf8(value string)` |
-| `valueHash` | `casHash(valueBytes, links)`, links = every `cas:sha256-<64 hex>` substring of the value (`prollyValueLinks`); hex text has none, so `[]` |
+So an answer to another log is one path: domain, topic, table, row. The evidence of a step starts at the ledger's root and is two steps deep.
 
-**Hashes.**
+The root names neither log nor domain. Whoever trusts one knows from elsewhere which ledger it is of.
 
-| Name | Definition |
-|---|---|
-| `casHash(bytes, links)` | `SHA-256(be32(16) ‖ "chronolog/cas/v1" ‖ 0x00 ‖ CBOR [bstr bytes, [bstr(32) link…]])`, links made unique and sorted by hex. With no links the CBOR is `0x82`, the bstr head and bytes, then `0x80`. |
-| `entryHash` | `SHA-256("chronolog-prolly-entry/v1:" ‖ CBOR [bstr storageKey, bstr(32) valueHash])` |
-| `inner(lc, lh, rc, rh)` | `SHA-256("chronolog-prolly-inner/v1:" ‖ CBOR [uint lc, bstr(32) lh, uint rc, bstr(32) rh])` |
-| `nodeMerkle(level, count, root)` | `SHA-256("chronolog-prolly-node/v1:" ‖ CBOR [uint level, uint count, bstr(32) root])` |
-| empty `merkleRoot` | `SHA-256("chronolog-prolly-empty/v1")` = `07e3838c3b1896c92021dfe26e0394095ae5ea477e85a4e8fbd7149e21d91dfc` |
-| `isBoundary(key, level)` | `be32(SHA-256("chronolog-prolly-boundary/v1:" ‖ be32(level) ‖ key)[0..4]) < floor(2^32 / 32) = 134217728` |
+**What a transition writes** is part of the rules, since in a private ledger the root depends on it (Spec 11 §4, "What counts as written"): each row that differs before and after the whole transition, and no other.
 
-**Binary Merkle** (RFC 6962 shape) over items `(count, hash)`: one item is its own root; otherwise split at `k`, the largest power of two below `n`, and combine to `(lc + rc, inner(lc, lh, rc, rh))`. Leaf items are `(1, entryHash)`, branch items `(child.count, child.merkleHash)`. A node's `merkleHash = nodeMerkle(level, total count, binary root)`.
+**The way to the tables costs at most 2,020 bytes** in the evidence of a step, however many rows it is for. This is `C` in Spec 07 §7.2. The names are fixed, so the shape of the upper map is too:
 
-**Chunking** `chunk(items, keyOf, level)`: append each item to the current chunk; close it at 256 items, or at 4 or more when `isBoundary(keyOf(item), level)`; a non-empty tail is the last chunk.
+| | Bytes |
+|---|---:|
+| The witness: 1 for the form, 41 for the top, 26 inner nodes, 15 empty parts, 74 for each of the twelve tables | 971 |
+| The keys of these 13 places: 37 each, with 60 for the steps' heads and 92 for the names | 633 |
+| A second secret for each, where the last write was under an earlier key | 416 |
 
-**Levels.**
+A test computes it from the names.
 
-1. Leaves = `chunk(sorted entries, storageKey, 0)`. Each leaf becomes a child `{ maxKey, casHash, merkleHash, count }`: `maxKey` its last storage key, `casHash = casHash(leafBytes, its entries' valueHashes)`.
-2. Set `height = 0`. While more than one child remains: `height += 1`; `chunk(children, maxKey, height)`; each group becomes a branch at `level = height`, linking its children's `casHash`es, with the last child's `maxKey`.
-3. The remaining child is the top. Incremental mutation re-chunks only the touched span and gives the same root (`prolly-parity.test.ts` checks `prollyTreeRoot` against `mutateProllyTreeSync`).
+## 3. How the tables lie in content nodes
 
-**Node CBOR** (`format` = `"chronolog-prolly-node/v1"`):
+Only the module reads and writes these bytes, and **no root and no outcome depends on how the tree is cut**. They are fixed here so that a later version of the module can read what an earlier one wrote.
 
-| Node | Map | CAS links |
-|---|---|---|
-| leaf | `{ format, kind: "leaf", level: 0, entries: [[bstr storageKey, bstr(32) valueHash]…], merkleHash: bstr(32) }` | the entries' `valueHash`es |
-| branch | `{ format, kind: "branch", level: uint ≥ 1, children: [[bstr maxKey, bstr(32) casHash, bstr(32) merkleHash, uint count]…], merkleHash }` | the children's `casHash`es |
-| root header | `{ format, kind: "root", keyMode: "order-keyed", domain: "chronolog-ledger/tables/v1", chunker: [32, 4, 256], count: uint, height: uint, merkleRoot: bstr(32), node: bstr(32) top casHash }`; when `count = 0`: `height 0`, the empty `merkleRoot`, and `node` a zero-length bstr | `[top casHash]`, or `[]` when empty |
-
-`tablesRoot = casHash(rootHeaderBytes, links)`. Its 32 bytes are the ledger state commitment (§2.3).
-
-**Vectors.** `h(s)` = hex SHA-256 of `utf8(s)`. Entry `i` of an `n`-entry tree has key `"objects/" + h("key" + i)` and value `h("value" + i)`.
-
-| Tree | `tablesRoot` | Height | Also |
-|---|---|---|---|
-| empty | `c8d2a2faffac41f71f26c294b42fd997ce116a1c15dc9bcbf768baf30e05b840` (`EMPTY_TABLES_ROOT`) | 0 | root header bytes below |
-| n = 3 | `d31ad2bebd47e9999a1490ef1a0df8317a985ba7be75b6d94743dfaff4fbafa2` | 0 | `merkleRoot` `d63d7bef631c5714917c6b38894d707efecfa8eb2b5e5b0396e44499c5feaca5`; leaf `casHash` `7fc45270d4d67d57fe8ee48e034c67b27bb90de519ac880084209b833b2b2428` |
-| n = 40 | `e21c559f9f5bb1bc93dd911f715d3d7d90ffd643144394f7ced43699221e4f9f` | 0 | no boundary |
-| n = 58 | `4ae5f1509645512d828a2de1ab699625ef639c89669abaaf2e3681f9e54fc484` | 1 | first two-level tree, boundary at sorted index 18; `merkleRoot` `b1d2fef9bf01a03b6aafa4bea3b8231535e24f54ff3caf55bc55945f7b6e55a6`; top branch `casHash` `9a426deef42e1fdfb20fd6355490fa9afdbd08f36beb0a070d4dcdd550943424` |
-| n = 300 | `59e7f1ad1f1e5b40f39e9bc07c9ea510e47dc1c77c628b5a2f3b3bed60e4ddaa` | 1 | |
-| n = 1000 | `e37422fe4f8e85e7de2e8bf95954138c93dcda0b0b08be951bea2b792bc48115` | 2 | |
-| maxsize | `31cb090a81dc9deb8507dc728c2d8cf754c3111757cd5a3f06acf0fbd177a4ee` | 1 | the first 300 keys `"objects/" + h("key" + i)` (i = 0, 1, …) with `isBoundary(key, 0)` false, the j-th kept key valued `h("value" + j)`; the leaf splits at 256 |
-
-Empty root header bytes:
+A node is one part of the tree, written out down to where the next nodes begin. Numbers are little-endian. `[k]` is there in a private state only: 4 bytes, the number of the state key under which the place was last written.
 
 ```text
-a9646b696e6464726f6f74646e6f64654065636f756e740066646f6d61696e781a6368726f6e6f6c6f672d6c65646765722f7461626c65732f763166666f726d617478186368726f6e6f6c6f672d70726f6c6c792d6e6f64652f76316668656967687400676368756e6b657283182004190100676b65794d6f64656b6f726465722d6b657965646a6d65726b6c65526f6f74582007e3838c3b1896c92021dfe26e0394095ae5ea477e85a4e8fbd7149e21d91dfc
+node:             1 ‖ part of a map                            any node but the top one
+                  2 ‖ place                                    the top node: the ledger's root
+place:            [k] ‖ 1 ‖ length (4) ‖ bytes                 a row
+                  [k] ‖ 5 ‖ length (4) ‖ 0 ‖ digest (32), for each piece
+                                                               a row of more than 4,096 bytes. Each piece is a node by itself
+                  [k] ‖ 3 ‖ count (8) ‖ part of a map          the ledger, or a table; nothing after the count if it is 0
+part of a map:    0 ‖ digest (32)                              in the next node below
+                  7                                            empty
+                  8 ‖ length (4) ‖ the key's step ‖ place      an entry, with its key and not only the hash of it
+                  9 ‖ left part ‖ right part
+piece:            3 ‖ the piece's bytes
 ```
 
-Lean's `#guard`s check the empty, n = 3, n = 40 and n = 58 roots (and n = 58's height) at build; `conformance/prolly-parity.test.ts` computes all seven with Chronolog's prolly and runs `crl-oracle prolly-check` (one JSON line per vector: `vector`, `root`, `height`, `matches`), and pins every root and height (`maxsize` height 1). The golden vectors compare tables roots between the TS kernel and the Lean oracle (`conformance/golden-vectors.test.ts`, GV-07 to GV-12).
+* **The links of a node** are the nodes for each `0 ‖ digest` in it, in the order in which they stand there.
+* A node is loaded only if the digests made from it, with the secrets of its places, lead to the digest that the node above names. A wrong key number gives other digests, so such a node is *missing*.
+* The rules of `STATE_TREE.md` §8.7 for parts of a map hold here too: no empty part beside an entry or beside another empty one, no more than 256 turns, an entry only where its place belongs.
+* **How this module cuts:** a part's size is its bytes as above, with 64 for each part that lies in a node of its own. From below, each part of at most 4,096 whose next part above has more becomes a node; then the same again with those as nodes, until all of it fits. So the cut follows from the content.
+* It reads any other cut as well. A node of more than 8,192 bytes, or one that does not read, is *missing*.
 
-The `inputFrontierHash` of a final cut, which names no tables root, is defined in [Spec 02 §2.2](02-TEMPORAL-SEMANTICS.md).
+## 4. What a ledger starts from
 
----
+A binding names a genesis and never a state. `start` makes the first root from it, on every device, so nobody can start a ledger with value nobody issued. The same genesis is right in every log, since it never says which log it is in.
 
-## 3. Stateless Transition Witnesses
+A **genesis** is CBOR with one addition, a **name** in place of a value (below):
 
-### 3.1 The witness, pre-state and context
-
-```ts
-export interface WitnessNode { bytes: Uint8Array; links: Uint8Array[] }   // a CAS node and the 32-byte hashes it links
-export interface LedgerWitness {
-  format: 'chronolog-ledger-witness/v4'
-  root: Bytes32                // the tables root
-  nodes: WitnessNode[]         // every CAS node the reads touch, sorted by hash
-}
-export interface LedgerPreState { readonly logId: Bytes32; readonly domainId: string; readonly stateDigest: Bytes32 }
+```text
+{ accounts:  [ { amount, owner, resourceId } ],
+  objects:   [ { datum, ownership, resources, capability } ],
+  programs:  [ bytes ],
+  resources: [ { issuer, salt, kind, displayDecimals, maxSupply, supplyPolicy, policyPredicateRef, metadataDigest } ] }
 ```
 
-`generateTransitionWitness(state, intent, ctx)` runs the transition over a CAS view that records every node read: the tree nodes and value blobs the kernel's reads visit and the nodes the commit of the post-state walks. Programs are table entries, so they need no field of their own. `witnessReads(state, read)` does the same for any reads and `openWitness(pre, witness)` gives them back over the trusted root, so an account, an object or a grant can be shown to someone who holds only the root. The witness is encoded as the Strict Ledger CBOR of that object (`encodeLedgerWitness`); `decodeLedgerWitness` refuses another format or non-canonical bytes.
+The fields mean what they do in Spec 03. `datum` is a value here and not bytes. What follows from the rest is left out, and the module fills it in: an object has version 0 and belongs to this domain, a resource has its id and origin, a shared guard names this domain.
 
-The verifier trusts its `LedgerPreState`: the ledger's identity (`logId`, `domainId`, which the tree does not commit) and the pre-state tables root. The context is the kernel's `BatchContext` ([Spec 02 §2.0](02-TEMPORAL-SEMANTICS.md)): `effectiveTimeMs`, `factId`, `authority` (`authorityCutMs`, keys, revocations, caps), `effectId`, `remainingStatementFuel`, statements, exports, the signature verifier and optionally the wasm interpreter. The caller supplies it as every replica derives it from the Chronolog fact. Heads, order, finality and authority-domain state are not part of a witness, and no ambient store, network or clock is read.
+**Everything has an id before anything is read.** With `genesis = SHA-256("chronolog-ledger/genesis/v1" ‖ log ‖ framed(domain))`, where `framed` puts the length in 4 bytes, the highest first, before the text:
 
-### 3.2 `verifyStep`
+* object `i` has the id `freshObjectId(genesis, i)`, as if the genesis were a transaction and the object its output `i`;
+* `genesis` is also the `createdTxId` of each object and the `mintTxId` of each unit.
 
-`verifyStep(pre, witness, intent, ctx)` runs the same `executeTransition` the reducer runs, from the trusted pre-root, over a memory CAS that holds only the witness's nodes:
+**A name** is CBOR tag 1,279,607,879 (`LEDG` in ASCII) around a list:
 
-1. **Size.** The encoded witness must fit `ctx.maxWitnessBytes` (default `MAX_CBOR_BYTES`, 16 MiB) and the CBOR byte cap, else `WITNESS_BUDGET_EXCEEDED`.
-2. **Pre-state.** `format` must be v4 and `root` must equal `pre.stateDigest`, else `ERR_PRESTATE_HEADER_MISMATCH`.
-3. **Seed.** Each node enters a fresh memory CAS under `casHash(bytes, links)`. A changed or foreign node lands under another hash, so the walk does not find it.
-4. **Execution.** `executeTransition` reads and writes the tables from the pre-root through `prollyTablesBackend` (§2.2). A node the walk needs and the CAS lacks throws `MissingTableNode`: `WITNESS_INCOMPLETE`, never an absent entry and never a host fault. A kernel rejection returns `{ ok: false, code, stage }`. No step checks a decoded object's `objectId` or `domainId`: the root commits each key to its value, and the kernel refuses an intent whose `logId` or `domainId` differs from the pre-state's as `intent:wrong_domain` at stage 1.
-5. **Result.** On acceptance: `{ ok: true, postStateDigest, txId, effects, fuelUsed, witnessBytes }`, the effects in the clear as the kernel decided them. The caller compares `postStateDigest` with the root it expects (the next `LedgerStepStatement`, the claimed `ExecutionFrontier.domainStateRoot`).
+| Name | Stands for |
+|---|---|
+| `["creator"]` | the principal id of the key that made the log |
+| `["account", i]` | the principal of the accounts of genesis object `i` |
+| `["object", i]` | the id of genesis object `i` |
+| `["resource", j]` | the id of genesis resource `j` |
+| `["log"]` | the log's id |
+| `["domain"]` | the domain's id, as text |
+| `["domainHash"]` | `SHA-256` of that text, as contracts keep it |
 
-Any `Rejection` thrown during verification returns `{ ok: false, code, stage: 0 }`; `MissingTableNode`, `TypeError` and `RangeError` return `WITNESS_INCOMPLETE` at stage 0. The reference step proof backend (`createReferenceStepProofBackend`, `proof-backend.ts`, test only) re-executes one transition through `verifyStep` with the pinned interpreter and states the result as a `LedgerStepStatement` (`preStateDigest`, `postStateDigest`, `statementFuelUsed`, `effectRequestKey`, `effectsDigest`, `cut`). The statement binds each effect to the Chronolog effect id it is released under: the verifier reads the fact's request (log, partition, author, `commandId`) from the fact itself, and a statement whose `effectRequestKey` or effect ids differ from that request's is refused (`CORROBORATION_BINDING_MISMATCH`); its binding is in [Spec 02 §2.1](02-TEMPORAL-SEMANTICS.md) ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md), [Spec 06 §2.4](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+* A name may stand for any value inside `objects`, `accounts` and `resources`, also in the data of a contract, and never for a key of a map or inside a byte string. An `issuer` may not be a `resource`, since the id of a resource is made from its issuer.
+* The tag around anything else, a number outside the list, and any other tag are refused.
+* So an asset whose issuer is a treasury in the same genesis needs no key at all: its `issuer` is `["account", i]`.
 
-### 3.3 On the state tree
+**The order:** the ids of the objects, then those of the resources, then all names, then the ledger's own lists are sorted (the resources of an object, the units of an entry, the ids in a capability), and only then the limits and rules of Spec 03 are checked on what came out, among them the sizes. In a contract's data nothing is sorted. **Contracts and their readers therefore take members and options in any order** and refuse only what is there twice.
 
-The ledger's state moves to Chronolog's state tree (Chronolog's `docs/STATE_TREE.md`, §8 is the format). The top is a map with the twelve tables of §2.2 by their names, each always there; a table is a map of byte strings from a row's key to its bytes, and a program's row is its canonical bytes. `domainStateRoot` is the digest of the top. Lean has this layout (`LedgerState.tables`, `StateTreeRows.lean`) and its proofs; until the Rust core lands, the reducer and `verifyStep` work as in §2.2 and §3.2.
+**What cannot stand in a genesis:** a hash over something that has a name in it. Nobody can write it down before the log exists. That concerns checked vaults, whose terms hold the hash of the other ledger's rules, and those name this log. A vault is opened by a transaction.
 
-**What a reader's answer is worth.** An edit through a witness gives a root, is `refused`, or finds something `missing`.
+`start` is `refused` with the code of the first rule that is broken, or `genesis:malformed`. All devices come to the same.
 
-* `refused` is a verdict about the edit: the whole state refuses it too.
-* `missing` is none, neither for the edit nor against it. It only says that the witness is too small. In a dispute it counts against whoever had to bring the witness, never against the transition.
-* A witness can be too small and wrong at once. Which of the two a reader then reports is open, so nobody may decide anything by that difference. Neither is ever "accepted" or "not there".
+A genesis has at most 16 MiB. A test starts the same one in many logs, and the kit reads every contract in each.
 
-**What a judge asks of an edit of a private state,** with the keys its signer handed over for it:
+## 5. How a ledger is configured and read
 
-1. Are the keys the ones the signer committed to (`keysHash`)?
-2. Do they cover the edit (`covered`)? If not, that is the signer's own fault: `covered` is a call they can make before they sign.
-3. Does the edit give the claimed root? A refusal here is the refusal of the public edit, whoever made the keys (`private_verdict`), so the signer cannot blame them. For a wrong root the signer answers either way, since they committed to both.
+**The config** is CBOR, and everything in it holds for as long as the binding does. An intent names the hash of module and config, so a change of either never turns what somebody signed into something else ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §6):
 
-### 3.4 Size, disclosure and Phase 3 targets
+```text
+{ format: "chronolog-ledger/config/1", maxFuel, programs: "open" | "genesis", sources: [ ImportSource ], checkable: null | { home: { logId, domainId } } }
+```
 
-A witness grows with the tree's depth and the chunks a transition touches, not with the table sizes. It discloses what its nodes hold: the plaintext keys (`<table>/<hex key>`, order-keyed) and value hashes of every entry in a leaf chunk it carries, the tree's shape and cardinality, and the values the transition reads. A `chronolog-prolly-proof/v1` inclusion proof is a blinded Merkle path that discloses no neighbouring key or value; an absence proof discloses its bracketing neighbours' keys and value hashes. Hiding keys, cardinality or equality across proofs needs encrypted domains or zero-knowledge proofs ([Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+`maxFuel` is at least 1, and at most 4,000,000 if `checkable` is there. `sources` are sorted by their bytes, each once, and none is this ledger. It says nothing about the log this ledger is in, its members or their roles.
 
-A Pass-2 review probe against upstream `@chronolog/prolly` (`targetSize 16, minSize 4, maxSize 64`, hash-keyed; 100,000 objects, 100,000 consumed markers, 10,000 author heads; 100 trials of a 2-in/2-out transfer) measured a 1,222 B median inclusion proof, a 1,760 B median absence proof, and 82.3 KiB median / 101.2 KiB p95 of mutation spines alone. No test in this repository reproduces these numbers, and the ledger tree uses the default chunker and order-keyed mode. The Phase 3 target (design) is a complete 2-in/2-out witness of at most 48 KiB median and 64 KiB p95 at that scale.
+**A payload** is the CBOR of `{ evidence, transaction }`. `transaction` is the bytes of a `Transaction` (Spec 07), and they are what a step commits to. `evidence` is a list of at most 16 byte strings and belongs to no commitment. The bytes that a transition counts (Spec 03 §2.2) are those of `transaction`, and those of the evidence at their own price. This form is offered as `ledger/transaction/1`.
 
----
+**`ledger/read/1`.** The question is a list, and the answer a list of the same length, so a screen is one call. Each is about the root that the host chose. `null` means there is none.
 
-## 4. Checkpoints and Missing Content
+| `kind` | Asked by | Answer |
+|---|---|---|
+| `object` | `objectId` | the live object |
+| `consumed` | `objectId`, `version` | its marker |
+| `balance` | `owner`, `resourceId` | an amount, 0 without a row |
+| `resource` | `resourceId` | `{ definition, supply }` |
+| `grant` | `objectId`, `atMs` | `{ grants, left }`: its record and then its ancestors' from the nearest up, and the most a transaction at that time could still use of it under all their limits, `null` if there is none |
+| `request` | `signers`, `commandId` | the receipt of the transaction that had it |
+| `receipt` | `planId` | its receipt |
+| `import` | `actor`, `importId` | its marker |
+| `program` | `ref`, `bytes` (whether to send them) | the bytes, or true |
+| `intention` | `effectId` | the intention |
+| `unit` | `resourceId`, `unit` | its marker |
+| `limits` | | what a transaction must keep: `maxFuel`, whether programs are `open`, whether the ledger is `checkable`, and the rules' own bounds by name |
 
-The ledger has no checkpoint format. A Chronolog checkpoint of the ledger domain carries the topic's JSON (§2.1), whose `tables` root names the tree; the tree's nodes are CAS content a replica fetches as it reads them ([Spec 02 §5.1](02-TEMPORAL-SEMANTICS.md)).
+An unknown `kind` is the fault `interface`.
 
-A tree node, program bundle or interpreter missing from a replica's CAS interrupts Chronolog's fold with `FoldInterruptedError` `missing-content`, and nothing is committed for the fact ([Spec 02 §5.2](02-TEMPORAL-SEMANTICS.md)). In stateless verification a missing node is `WITNESS_INCOMPLETE` and never an absence (§3.2), so a verifier missing data can never accept a spent `(objectId, version)` as unspent.
+**`ledger/rows/1`** is what `changes` answers in. A row's `value` is the CBOR of `{ key, row }`: `key` is a list of the parts of its key (`[owner, resourceId]` for an account), and `row` the record, or for a program its bytes. It is filed under these labels, each with a list of 32-byte values:
 
----
+| Label | Which rows | Value |
+|---|---|---|
+| `owner` | objects, accounts | who may use it: the principal, or none for a guarded object |
+| `contract` | objects | the program that guards it |
+| `grantor` | objects with a capability | whose value it may spend, or for whom it acts |
+| `asset` | objects, accounts, definitions, supply, units | every resource in it, and those its capability names |
+| `named` | objects with a guard | every 32-byte string in its data |
 
-## 5. Properties and Acceptance Gates
+`named` finds the offers and holds that concern a person or an object, for any contract, also one that nobody here knows. It may find too much, and whoever reads the terms sees that.
 
-### 5.1 Properties
+## 6. Showing a row, and showing a step
 
-| # | Property | Statement | Test | Phase ([Spec 06 §4](06-COMPOSITION-AND-MINIMAL-CORE.md)) |
-| :--- | :--- | :--- | :--- | :---: |
-| **P1** | **Tree history independence** | The tables root depends only on the logical key-value map, never on insertion order or batching, and the Node and QuickJS backings give the same root. | `conformance/prolly-parity.test.ts` (builtin vs Node, batch build vs mutation); Lean `Prolly.lean` vectors (§2.4); the golden vectors' tables roots | Phase 0–1 |
-| **P2** | **Domain isolation** | A fact in one domain leaves another domain's ledger state unchanged. | partial: Spec 02 `TS-05`; Lean `transition_stays_home` | Phase 1–2 |
-| **P3** | **Opening soundness** | `verifyProllyProof` accepts an inclusion proof iff the key is in the tree with exactly that value and an absence proof iff it is not, for the expected key mode and domain. A witness missing a node the transition needs fails closed. | `conformance/witness.test.ts` (forged, missing, misbound and oversized witnesses fail closed); `conformance/golden-vectors.test.ts` (`export:bad_opening_chain`, `export:bad_prolly_proof`); no test reaches `export:core_binding_mismatch` or `export:wrong_proof_kind` | Phase 1 |
-| **P4** | **Stateless-vs-full equivalence** | For a full pre-state with tables root `R`, `verifyStep` from `R` over `generateTransitionWitness(...)` returns the same outcome, rejection code and stage, post-state root, effects and fuel as `executeTransition` on the full state. | partial: `conformance/witness.test.ts` (transfers, refusals, escrows and capabilities, with and without the wasm interpreter); no randomized differential suite | Phase 3 |
-| **P6** | **Plaintext non-disclosure** | No key or value plaintext outside the chunks a transition touches appears in its witness, and no neighbouring key or value appears in an inclusion proof. | none | Phase 3 |
+**A row** is shown by a witness of the tree for its path. Whoever holds the root reads the row, or that there is none, or that the witness does not show it.
 
-ID P5 is not used: Chronolog's fold owns fault resumption ([Spec 02 §5.2](02-TEMPORAL-SEMANTICS.md)).
+**A step** is shown by the witness of all that it read, the transaction, and in a private ledger the keys of its one edit (Spec 11, `judge`). Whoever holds the root before it runs the rules on that, and gets the outcome and the root after it. Nothing else is needed but what every replica knows from the fact: its id, its time and Chronolog's name of the request.
 
-Mutation targets and the assertion meant to catch each (this repository has no mutation runner, so none is confirmed): a value byte changed in `node-tables.ts` only (the builtin-vs-Node root comparison in `prolly-parity.test.ts`); a witness missing one node (the forgeries in `witness.test.ts`, `WITNESS_INCOMPLETE`); a consumed marker without `authorTimeMs` (the GV-07 tables root against Lean's).
+**What an answer is worth.** An edit through a witness gives a root, is `refused`, or finds something `missing`.
 
-### 5.2 Gates
+* `refused` is a verdict: the whole state refuses it too.
+* `missing` is none. It only says that the witness is too small. In a dispute it counts against whoever had to bring it, never against the transaction.
+* A witness can be too small and wrong at once. Which of the two a reader reports is open, so nobody may decide anything by that difference. Neither is ever "accepted" or "not there".
 
-Gates must give bit-identical roots and proof hashes on Node.js, Chromium and Cloudflare Workers (`workerd`).
+**What a judge asks of a step of a private ledger,** with the keys its signer handed over:
 
-| Gate | Phase | Workload | Criterion | Test |
-| :--- | :---: | :--- | :--- | :--- |
-| **G2 — Large-state read proofs** | Phase 3 | 100,000 objects and 100,000 consumed markers | Median inclusion proof ≤ 1.5 KiB, median absence proof ≤ 2.0 KiB, verify < 1.0 ms. | none |
-| **G3 — Witness budget** | Phase 3 | 2-in/2-out transfer at 100,000 objects, plus adversarial chunk-boundary runs | Complete witness ≤ 48 KiB median / ≤ 64 KiB p95; `verifyStep` ≤ 10 ms. Over `maxWitnessBytes`: `WITNESS_BUDGET_EXCEEDED`. | partial: `conformance/witness.test.ts` (the byte cap at exactly the witness size and one byte below) |
-| **G5 — Differential equivalence** | Phase 3 | ≥ 10,000 randomized transition sequences (splits, merges, fresh outputs, successors, revocations, double spends) | 0 divergences between `executeTransition` on the full state and `verifyStep`; 0 byte differences across runtimes. | none |
-| **G6 — Witness completeness fails closed** | Phase 3 | Drop any node, change a node's bytes, change the pre-state root | 100% refusal (`WITNESS_INCOMPLETE`, `ERR_PRESTATE_HEADER_MISMATCH`); 0 false acceptances. | partial: `conformance/witness.test.ts` (each node dropped, a changed byte, no nodes, another root) |
+1. Are the keys the ones the signer committed to with the step?
+2. Do they cover the edit? If not, that is the signer's own fault: they can ask that themselves before they sign.
+3. Does the step give the claimed root? A refusal here is the refusal of the public edit, whoever made the keys (`private_verdict` in Lean), so the signer cannot blame them.
 
-IDs G1 and G4 are not used: author heads are Chronolog's register, and checkpoint cold boot is Spec 02 `TS-07`.
+**A row of more than 4,096 bytes** stands in a witness with its length and root only, never with its bytes. They come beside the witness and are checked against both. A reader must not take "long" for "missing".
+
+A witness of a public ledger discloses the rows it opens, how many rows their tables have, and places and digests of neighbours. In a private one the digests say nothing.
+
+## 7. Checkpoints and missing content
+
+* Chronolog's checkpoint has the root of the domain's tree and the nodes below it. A device that opens a log starts there and loads nodes when they are asked for.
+* A node that a device lacks, or that is not the one asked for, delays the ledger. It is never an outcome.
+* A transition whose own content is missing waits in the same way. What a transaction carries is part of it, so that concerns nothing but the log's facts and nodes.
+
+## 8. What is proved, and what is tested
+
+| | |
+|---|---|
+| Two states with one root have the same rows, unless somebody found a collision | Lean, `StateTreeRows.lean`, `StateTreeSound.lean` |
+| What a witness shows is what the state has; what it leaves out is `missing` | Lean, `StateTreeJudge.lean` |
+| A private edit gives the private form of what the public edit gives | Lean, `StateTreeBlind.lean` |
+| The three implementations make the same roots, witnesses and hashes of keys, for all tables, public and private | Vectors, `conformance/ledger-state.test.ts` |
+| Other cuts into nodes, other cuts into batches, a warm instance and a cold one change nothing | Tests, at random |
+| No row is larger than §1 says; the way to the tables is what §2 says | Tests |
+| A genesis gives the same ledger, but for the ids, in every log | A test over many log ids |
+| A domain id of 128 characters is read and one of 129 is not, in every place | Vectors |
