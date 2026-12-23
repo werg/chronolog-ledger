@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { expect } from 'vitest'
 import {
   decodeLedgerImport, decodeSignedStatement, decodeTransitionIntent, encodeLedgerCbor, encodeResourceDescriptor, encodeSignedStatement, encodeTransitionIntent, encodeVersionedObject,
   equalBytes, fromHex, principalId, resourceId, sha256, toCbor, toHex, u256ToBytes, utf8,
@@ -13,6 +14,7 @@ import {
 } from '@chronolog-ledger/ledger-program'
 import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from '@chronolog-ledger/runtime'
 import { binary, nodeInvokeJson } from './interpreter-fixture.js'
+import { native, RUST_COMMANDS } from './rust-oracle.js'
 import type { Carried } from './source-ledger.js'
 
 /**
@@ -217,10 +219,15 @@ export function reducerRows(s: Scenario, predicates: LedgerProgramConfig['predic
 }
 
 const ORACLE_BIN = fileURLToPath(new URL('../formal/lean/.lake/build/bin/crl-oracle', import.meta.url))
-/** Run the Lean oracle; every line it prints is JSON. `lines` go to its standard input. */
+/**
+ * Run the Lean oracle; every line it prints is JSON. `lines` go to its standard input. The rules in Rust get
+ * the same lines wherever they answer the command, and must give the same text.
+ */
 export function oracle(args: readonly string[], lines: readonly Uint8Array[] = []): unknown[] {
-  return execFileSync(ORACLE_BIN, args, { encoding: 'utf8', maxBuffer: 256 << 20, input: lines.map(l => toHex(l) + '\n').join('') })
-    .trimEnd().split('\n').map(l => JSON.parse(l) as unknown)
+  const lean = execFileSync(ORACLE_BIN, args, { encoding: 'utf8', maxBuffer: 256 << 20, input: lines.map(l => toHex(l) + '\n').join('') }).trimEnd().split('\n')
+  const command = RUST_COMMANDS.find(c => c === args[0]), answers = lean.map(l => JSON.parse(l) as unknown)
+  if (command) expect({ rust: native(command, lines).map(l => JSON.parse(l) as unknown) }).toEqual({ rust: answers })
+  return answers
 }
 /** A scenario as the oracle reads it (formal/lean/Oracle/Main.lean `readRequest`). */
 export function leanRequest(s: Scenario): Uint8Array {

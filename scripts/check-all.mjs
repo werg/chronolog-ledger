@@ -71,10 +71,10 @@ const TLC_MODELS = [
   { spec: 'SeatChange', config: 'SeatChange-new', expect: ['NoneDeadAdded'] },
 ]
 
-/** The three-way vector suites (Lean oracle, TS kernel with reference and WASM CRL, reducer in Node and QuickJS). */
+/** The vector suites (Lean oracle, TS kernel with reference and WASM CRL, reducer in Node and QuickJS, the rules in Rust natively and in the sandbox). */
 const VECTOR_SUITES = ['conformance/golden-vectors.test.ts', 'conformance/transition-parity.test.ts',
   'conformance/act-capability.test.ts', 'conformance/prolly-parity.test.ts', 'conformance/phase5-proof.test.ts',
-  'conformance/effect-ids.test.ts', 'conformance/native-parity.test.ts']
+  'conformance/effect-ids.test.ts', 'conformance/native-parity.test.ts', 'conformance/rust-parity.test.ts', 'conformance/judge-parity.test.ts']
 
 const env = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH ?? ''}` }
 const results = []

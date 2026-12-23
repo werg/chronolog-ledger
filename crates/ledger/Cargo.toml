@@ -1,0 +1,15 @@
+[workspace]
+members = ["oracle"]
+
+[package]
+name = "ledger"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+crl-core = { path = "../crl-interpreter/core" }
+
+[profile.release]
+lto = true
+panic = "abort"
+codegen-units = 1

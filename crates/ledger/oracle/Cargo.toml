@@ -1,0 +1,12 @@
+[package]
+name = "ledger-oracle"
+version = "0.1.0"
+edition = "2021"
+description = "The ledger's rules behind the Lean oracle's line format, for the conformance suites"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+crl-core = { path = "../../crl-interpreter/core" }
+ledger = { path = ".." }

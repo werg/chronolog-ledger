@@ -1,0 +1,78 @@
+//! Accounts: value a principal, or a guarded object, has outside objects.
+use crate::ids::{object_principal, Amount, Id};
+use crate::state::{require, OrRefuse, Rule, State};
+use crate::types::{Held, IntentBody, VersionedObject};
+use alloc::vec::Vec;
+
+/// An account the transition touches: its balance before, what leaves and enters, and the guarded object it
+/// belongs to if the transition reads or consumes that.
+pub struct Touched<'a> {
+    pub owner: Id,
+    pub resource_id: Id,
+    pub object: Option<&'a VersionedObject>,
+    pub balance: Amount,
+    pub taken_out: Amount,
+    pub paid_in: Amount,
+}
+
+/// The guarded objects a transition reads or consumes, by the principal of their accounts. The predicate of
+/// such an object answers for that principal.
+pub struct Guarded<'a>(Vec<(Id, &'a VersionedObject)>);
+impl<'a> Guarded<'a> {
+    pub fn new(loaded: impl Iterator<Item = &'a VersionedObject>) -> Self {
+        Self(loaded.filter(|o| o.ownership.program().is_some()).map(|o| (object_principal(&o.object_id), o)).collect())
+    }
+    pub fn by(&self, principal: &Id) -> Option<&'a VersionedObject> {
+        self.0.iter().find(|(p, _)| p == principal).map(|(_, o)| *o)
+    }
+}
+
+/// Payments carry amounts to a principal and nothing else; withdrawals are sorted, one for each account.
+pub fn check_shapes(b: &IntentBody) -> Rule<()> {
+    let name = |i: usize| (&b.withdrawals[i].principal, &b.withdrawals[i].resource_id);
+    let withdrawals = b.withdrawals.iter().enumerate().all(|(i, w)| w.amount > Amount::ZERO && (i == 0 || name(i - 1) < name(i)));
+    let payments = b.outputs.iter().filter(|o| o.is_payment()).all(|o| {
+        o.ownership.principal().is_some()
+            && o.capability.is_none()
+            && o.datum[..] == [0xf6]
+            && !o.resources.is_empty()
+            && !o.resources.iter().any(|r| r.is_units())
+    });
+    require(withdrawals && payments, "account:malformed")
+}
+
+/// Every account the transition touches: first each withdrawal's, in order, then the others in the order
+/// outputs first pay into them.
+pub fn touched<'a>(state: &State, b: &IntentBody, guarded: &Guarded<'a>) -> Rule<Vec<Touched<'a>>> {
+    let mut rows: Vec<Touched<'a>> = Vec::new();
+    let mut touch = |owner: &Id, resource: &Id, taken_out: Amount, paid_in: Amount| -> Rule<()> {
+        if let Some(row) = rows.iter_mut().find(|r| r.owner == *owner && r.resource_id == *resource) {
+            // Conservation refuses outputs that add up to more, before anyone looks at this
+            row.paid_in = row.paid_in.plus(paid_in).unwrap_or(Amount([255; 32]));
+            return Ok(());
+        }
+        let balance = state.balance(owner, resource)?.map_or(Amount::ZERO, |a| a.balance);
+        rows.push(Touched { owner: *owner, resource_id: *resource, object: guarded.by(owner), balance, taken_out, paid_in });
+        Ok(())
+    };
+    for w in &b.withdrawals {
+        touch(&w.principal, &w.resource_id, w.amount, Amount::ZERO)?;
+    }
+    for o in b.outputs.iter().filter(|o| o.is_payment()) {
+        let Some(owner) = o.ownership.principal() else { continue };
+        for r in &o.resources {
+            if let Held::Amount(n) = r.held {
+                touch(owner, &r.resource_id, Amount::ZERO, n)?;
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// The balances the transition leaves, in the order of `accounts`. Withdrawals come first, from what the
+/// accounts held before: a transition cannot spend what it pays in.
+pub fn settle(accounts: &[Touched]) -> Rule<Vec<Amount>> {
+    require(accounts.iter().all(|a| a.balance >= a.taken_out), "account:insufficient")?;
+    let left = |a: &Touched| a.balance.minus(a.taken_out)?.plus(a.paid_in);
+    accounts.iter().map(|a| left(a).or_refuse("conservation:u256_overflow")).collect()
+}
