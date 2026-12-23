@@ -22,7 +22,7 @@ Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved 
 **What somebody has is a row, and the row says itself how it may leave:** who may let it go, for at least how much, only to whom, from and until which day. A balance is a row with nothing attached. Things hold nothing that isn't theirs, unless they are a pool.
 
 ```text
-{ owner, what, n, by: a thing / a person / anybody, least `least` of `of` for each `per`, only: to, from, until, bound: does the owner wait for `until` too, form: how the owner takes what they are paid }
+{ owner, what, n, lanes, by: a thing / a person / anybody, at least `least` of `of` for each `per`, only: to, from, until, bound: does the owner wait for `until` too, form: how the owner takes what they are paid }
 ```
 
 **All that an entry asks are asked at once, see the same rows and answer with takes.** The kernel checks each against its row, and one line for everybody: *all that is due to me for my rows in this entry, and what I said I want in all, comes to me from others, in the form I wrote down: free, if I wrote none.* All takes are carried out, or none.
