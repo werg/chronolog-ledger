@@ -21,6 +21,8 @@ The second and the fourth cannot be seen in any single run. For the second that 
 
 *What the two languages can say today* (from the trial, for Rattle read and not run): every run, two runs compared, and that a program ends, both. **How much it costs, neither.** Until one can, the program's own meter bounds that. "It reads no other bids" is best had by not showing them to it. "It calls only these" has to be added to Rattle.
 
+**What a program writes to a shared resource counts as something it says.** One program draws 60 from a budget of 100 if my note is above 100, and shows nothing. Another tells whether 50 are left. Neither gives the note away by its answers, and together they do. So a law such as "my note shows in nothing" also covers the shared rows. If each program alone keeps it that way, all of them together do (proved, in the same file).
+
 ## 2. A resource and its laws
 
 **A resource is a topic with an interface.** It is a contract's account, a currency or an allowance. The interface has
@@ -40,11 +42,20 @@ A program names the resources it uses. What they guarantee it may assume, and wh
 
 If an author cannot prove something, they often put a check in the program, and then it can be proved. **That works for laws that say "never".** Where a law says "always answers" or "alike for all", the check's "no" can itself break it. There the law names an answer to fall back on, or the program is not shown what it must not use.
 
+**A resource that several programs use says what each may do to it.** Every program is proved against that, and against no other program. Its author shows two things: *my step keeps my law and does only what I am allowed*, and *my law still holds whatever the others are allowed to do*. Then any number of programs keep all their laws, in any order (proved in Lean, `Together.lean`, branch `laws-trials`).
+
+- *For "never", a total that is kept is enough:* "never more than 100 in all" is looked at each time.
+- *For "always", each needs a part of its own:* what is set aside for the rent, or a share fixed at the beginning. A total that others may use up promises nobody anything.
+- *If a program only reads another's row,* it is proved for every value that the other's law allows. A lender goes by an exchange's price. The exchange says "it moves by at most a tenth a day", and the lender says "covered for two days at any price that allows". Lending 80 percent of the pledge keeps that, 85 does not. Whether the price is true, no law shows.
+- *A promise counts in full* unless those it is made to agree to a weaker one, such as "each gets at least half of its claim, by what was there at the beginning".
+
 **What the resource proves about itself,** by the same way:
 
 1. **It keeps its promise.** *If its state is sound and an operation is called as required, then the next state is sound and what is guaranteed is so.*
 2. **More money never makes anybody worse off.** *If more is taken in, the state is still sound, and nobody can take out less than before.*
 3. **There is a way out, and it survives the others.** *If somebody can take something out, then after any admitted program has run, and after any payment in, they still can, get no less, and get it no later than the law names.* It is given as an act that can be tried, with what it yields. Where value may fall, as in a market, the sentence says so. The way out is an operation of the resource and needs no program of anybody else.
+
+*A way out that adds up rows* also has to be shown never to end without an answer, for instance because a sum gets too large. Adding amounts of one asset cannot, since there is never more of it than was issued. Otherwise the resource keeps a total.
 
 **Money that arrives is not counted until it is taken in.** Anybody can pay into a resource at any time, also late, and no such payment has a place in the resource's own history ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3). So the resource's code does not see it. It sees what it has *counted*, and an act "take in 50" moves that much over, or is refused if less has arrived. It always names an amount: "take in all there is" would bring back what this avoids. Anybody may enter that act.
 
@@ -191,6 +202,5 @@ The predicate that guards an object, the one asked when an object is made (`chec
 
 - **Rattle or Rust with Lean.** To be compared on the same two examples: a pot with shares, and an auction whose law is "it does not matter who made a bid", since that one speaks of two runs. The auction is proved in Rust with Lean, and written in Rattle. *Equal bids need a lot,* a number the kernel draws once all bids are in; how it is drawn is open.
 - How hard such proofs are for people's agents to find. If most programs cannot be proved in reasonable time, the checked requirements of section 2 carry most of the load.
-- **How laws of several resources go together.** The way that held in the trial: each resource states *what it reads*, as a law about two runs ("a payment for another stall changes nothing"). Then what they read is apart, each is proved alone, and for any number of stalls all that leaves is paid for. Nobody has to look at the whole. That is proved for stalls. Whether it carries over to resources that have to read the same thing is open.
-- **Whether two resources may rest on each other's way out.** A resource may rely only on ways out of resources made before it, *also when its laws change*. Without the second half, 1,200 of 2,000 random histories ended in a circle (from the trial).
+- **Who reads whose rows, and who rests on whose way out, must not form a circle.** A resource relies only on ones made before it, *also when its laws change*. Without the second half, 1,200 of 2,000 random histories ended in a circle of ways out (from the trial). For reading, one example shows the need, and it is not proved in general.
 - How shares held for some time are shown by named rows alone (section 7).
