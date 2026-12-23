@@ -433,14 +433,15 @@ Then those present cannot settle who comes next. **The people can, by a step of 
 
 | Question | One orderer or a committee | Members, in the order of the dates |
 | --- | --- | --- |
-| Who decides from then on | The step, with the domain's new finality: keys and weights | The step, with the domain's new finality: *who is enrolled*, each with the key that signs votes |
+| Who decides from then on | The step, with the domain's new finality: keys and weights | The step, with the domain's new finality: the hash and the size of a list of *who is enrolled*, each with the key that signs votes |
 | From where | The `prev` of the new orderer's first batch | *The first closing under the step names the closing it goes on from.* Those named in the step settle it as one place, before they vote on anything else |
 | Which one is later | The number of the step in every header | The number and hash of the step in every vote |
 | Until when | – | Those named count as present until the first period after it, whose list they settle |
 
 - **Once a device holds a step, no vote made under an earlier one counts** for anything that isn't in the chain the first closing goes on from. Two votes for one place under different steps don't contradict each other. Under the same step they still prove a lie.
+- *The list itself travels apart.* There may be thousands in it, and whoever only follows the steps doesn't need the former ones. Whoever signs the step has to have seen it. A device that lacks the present one can't count votes yet, and asks for it.
 - *What the new ones owe,* and nobody can check: they ask everybody for the newest closing and for what became final after it, and vote for that first, in its old order.
-- *Going back:* a device follows by itself, over nothing it has held for longer than the waiting time, as in every other ledger.
+- *Going back:* a device follows by itself, over nothing it has held for longer than the waiting time, as in every other ledger (spec 09 §4).
 - *A step isn't needed for everyday changes.* Who enrols, leaves or is put out is an ordinary entry, as long as enough are there to settle it. The step is for the day on which they aren't.
 - **It needs a model before anything is wired:** two steps after the same list, half of the network hearing late, and votes of the former ones that arrive after the first closing.
 
