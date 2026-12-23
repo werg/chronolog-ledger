@@ -35,6 +35,8 @@ Rather than starting from a globally ordered blockchain and bolting applications
 | 10 | [MEMBER-CONSENSUS](docs/specs/10-MEMBER-CONSENSUS.md) | *How do the members of a ledger run it themselves, so that nobody can leave an entry out?* Built: the voters govern the log and no owner alone. Design for review: one vote a person, what the next batch must contain, entries ordered while sealed. |
 | 12 | [CHANGING-THE-PROGRAM](docs/specs/12-CHANGING-THE-PROGRAM.md) | *How does a ledger that people already use get new rules, and what can its holders rely on?* Design for review: each stretch of the log runs with the program bound for it, a change waits for a time the ledger sets, and the state goes over as it is |
 
+What of this is not yet a natural part of a log, and what takes its place: [NATIVE.md](docs/NATIVE.md).
+
 ## Reviews & Candidate Research
 
 * **Pass-1 Architectural Review:** [2026-12-13-gpt-astra-6.3-review.md](docs/reviews/2026-12-13-gpt-astra-6.3-review.md)

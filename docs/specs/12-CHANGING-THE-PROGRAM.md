@@ -34,7 +34,8 @@ An interface says which of these a ledger has: who can change the rules, how lon
 - **The waiting time covers itself.** A change that shortens `noticeMs` waits for the old `noticeMs`. So does a change of the voters' number or of who has `bind`, or two thirds could first make themselves one and then change the program at once.
 - One change waits at a time. Another accepted change replaces it, and its waiting time starts anew. It can be withdrawn by whoever could have made it.
 - In a log with an agreed order, the first batch whose time is at or after the effective time is the first to run with the new program. In authored order it is the first fact at or after it. So all replicas switch at the same place.
-- **What does not wait:** taking a key out of use (`revokedPrincipals`), since somebody whose key was stolen cannot wait two weeks. This is also a power: the same people can stop a member's key at once. An interface says so.
+- **A client shows a waiting change to everybody who holds something**, without being asked, and again shortly before it takes effect.
+- **What does not wait:** taking a key out of use, since somebody whose key was stolen cannot wait two weeks. This is also a power: the same people can stop a member's key at once. An interface says so. Which keys are out of use is a row in the log's authority, which the module asks for as of a fact's place (`asks`, spec 11 §2). It is not in the ledger's config, where it is today (`revokedPrincipals`), so it changes no hash and touches nobody else's payments.
 
 **There is no quicker way for emergencies.** If a fault in the rules is found, its repair waits too, and the announcement shows the fault to everybody. A way round the waiting time would be the way everybody has to fear. A ledger that would rather have repairs quickly sets a short time and says so.
 
@@ -61,7 +62,7 @@ A module that is not in the list is not taken over. So no release can leave the 
 
 ## 6. What a transaction was signed for
 
-A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. So **an intent names the rules it was signed for**, as the hash of module and config, in place of the `authorityCutMs` it names today. One that is ordered under other rules is refused (`intent:other_rules`) and changes nothing; the device draws it up again and asks its person again.
+A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. So **an intent names the rules it was signed for**, as the hash of module and config, in place of the `authorityCutMs` it names today. The config holds only what waits (§4). One that is ordered under other rules is refused (`intent:other_rules`) and changes nothing; the device draws it up again and asks its person again. A change is known beforehand, so a device warns people whose offers and agreements would run out with it.
 
 Things signed to last, such as an agreement or an offer, rest on contracts in the ledger's `programs` table. **A new version never changes what a contract that is already there decides.** The golden vectors of every released version are run against each later one, and Lean's theorems about the evaluator hold for both. If that ever has to change, contracts of the old kind keep the evaluator they were made for.
 
@@ -113,9 +114,10 @@ None of it is about money, so other programs on a log can use all of it.
 - In Lean: conversions keep what people have, and no order of changes lets one take effect before its waiting time.
 - In TLA+: all replicas switch at the same place, also when the change and the transactions reach them in different orders.
 
-## 11. Open, for review
+## 11. Settled in review, and open
 
-1. **How long by default?** Proposed: 14 days where there are voters, and 0 where one owner decides alone, since that owner is trusted with everything anyway.
-2. **Should `roles` and `sources` wait?** Proposed: yes. They decide who may act for others and whose word counts, which is as good as a rule.
-3. **Can the ledger's rules bear a judge that runs another module (§9, 4)?** Its fuel is known beforehand (`CHECKABLE_FUEL`), but it is spent in a second instance.
-4. **Is `intent:other_rules` too strict for a change of config only?** It is simple and safe, and the price is that everybody signs again what was under way at that moment.
+- The default is 14 days where there are voters, and 0 where one owner decides alone, since that owner is trusted with everything anyway. An interface always shows it.
+- `roles` and `sources` wait. They decide who may act for others and whose word counts, which is as good as a rule.
+- `intent:other_rules` also holds for a change of config only. That is simple and safe, and the price is that everybody signs again what was under way at that moment.
+
+Open: **can the ledger's rules bear a judge that runs another module (§9, 4)?** Its fuel is known beforehand (`CHECKABLE_FUEL`), but it is spent in a second instance.
