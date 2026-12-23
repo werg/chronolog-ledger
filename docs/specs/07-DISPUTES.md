@@ -212,7 +212,7 @@ size = bytes of the transaction + C + for each row: 9,030 + its value
 
 **Which rows.** Those the transaction names, and those that follow from the objects it names:
 
-1. its receipt and its request; its objects, and the markers of their versions; its accounts; the definition of each resource it names; what it defines, publishes, mints, and uses of imports; supply for each resource it mints or burns; the grant of each capability it issues or revokes;
+1. its receipt and its request; its objects, and the markers of the versions it consumes or refers to; its accounts; the definition of each resource it names; what it defines, publishes, mints, and uses of imports; supply for each resource it mints or burns; the grant of each capability it issues or revokes;
 2. for each object, input or reference: the definition of each resource in it, the program that guards it, and the grants of its capability and of all its ancestors; for each capability revoked, the grants of its ancestors;
 3. the programs that guard its outputs, and those that decide over the resources it touches.
 
@@ -241,7 +241,7 @@ The last one holds only if nobody can turn a missing row into a larger one while
 | Row | While it is missing | Once it is there |
 |---|---|---|
 | An input or a reference | refused (`object:not_found`) | fixed by its version; with another version, refused |
-| A new object | counts nothing | refused (`object:already_exists`) |
+| A new object | counts nothing | refused (`object:already_exists`). Its id comes from the transaction, so nobody else can bring that about (Spec 03 §1.2) |
 | A program that guards an input or a reference, or decides over a resource the ledger has | cannot be: it was there before them, and no program is ever removed | fixed by its hash |
 | A program that guards an output, or decides over a resource the transaction defines, and that it does not bring | refused (`predicate:unknown_program`) | fixed by its hash |
 | A program the transaction brings | counts no value | counts no value. Publishing it again is not refused, so without the exception others could make the transaction larger by publishing the same program first. *This needs a vector* |
@@ -262,7 +262,13 @@ Which rows follow from an object is fixed too: its resources, its guard and the 
 | An exit by burning a claim | 9 | 121,554 |
 | A payment | 6 | 59,876 |
 
-None of the 428 accepted transactions in the suites of the kit's contracts is over the bound, nor any of 458 steps in those of the vaults. What does not fit are large batches: with the lookups the kernels make today, a payment to more than 17 new people, more than 26 new objects, or more than about 45 new units in one step (at 9,030 a row). A payment looks for an object it never makes, which is two rows of three for nothing. Those lookups go when this rule is built, and 32 payments, the most there may be, then take about 330 KB.
+None of the 428 accepted transactions in the suites of the kit's contracts is over the bound, nor any of 458 steps in those of the vaults. Large batches are what comes near it. The kernels still make lookups that go with this rule (Spec 03 §1.2): a payment looks for an object it never makes, and a new object looks for a marker it cannot have. Calculated at 9,030 a row, for one currency paid from one account:
+
+| In one step | Fit with today's lookups | Fit without them | Size of the most without them |
+|---|---:|---:|---:|
+| Payments to new people | 17 | 32, the most there may be | about 330 KB |
+| New objects | 26 | 32, the most there may be | about 330 KB |
+| New units | about 45 | about 45 | about 510 KB |
 
 **Before real money.** Until this rule is built, tested and proved, and until somebody outside this project has reviewed all this, a checked vault must not hold real money.
 
