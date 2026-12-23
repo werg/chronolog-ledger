@@ -212,9 +212,9 @@ size = bytes of the transaction + C + for each row: 9,030 + its value
 
 **Which rows.** Those the transaction names, and those that follow from the objects it names:
 
-1. its receipt and its request; its objects, and the markers of the versions it consumes or refers to; its accounts; the definition of each resource it names; what it defines, publishes, mints, and uses of imports; supply for each resource it mints or burns; the grant of each capability it issues or revokes;
-2. for each object, input or reference: the definition of each resource in it, the program that guards it, and the grants of its capability and of all its ancestors; for each capability revoked, the grants of its ancestors;
-3. the programs that guard its outputs, and those that decide over the resources it touches.
+1. its receipt and its request; its objects, and the markers of the versions it consumes or refers to; its accounts; the definition of each resource in its outputs, withdrawals, mints and burns (a resource that only a capability names does not count: the rules look for those among the definitions the transaction brings); what it defines, publishes, mints, and uses of imports; supply for each resource it mints or burns; the grant of each capability it issues or revokes;
+2. for each object, input or reference: the definition of each resource in it, the program that guards it, and the grants of its capability and of all its ancestors; for each *input* with a guard, one row in `intentions`; for each capability revoked, the grants of its ancestors;
+3. the programs that guard its outputs, and the policy program of each resource it mints, burns or defines. For a resource that is only passed on, the definition is read and its program is not.
 
 The rules can read no other row: one that was not counted is a fault, on every implementation, and never a silent read.
 
@@ -234,6 +234,7 @@ After each addition a sum over the bound is refused. The tree tells how long a l
 
 * the honest witness of a step, with its keys, is never larger than its size without the transaction;
 * the size does not depend on any row the step does not touch;
+* if two states agree on the rows that are counted, the step has the same outcome in both. This finds any row the list above forgets;
 * for a transaction that could be accepted, the size is the same in every state. **So nobody but its author decides whether a request fits.**
 
 The last one holds only if nobody can turn a missing row into a larger one while the transaction stays acceptable. For each row whose value is the one that is there:
@@ -242,7 +243,7 @@ The last one holds only if nobody can turn a missing row into a larger one while
 |---|---|---|
 | An input or a reference | refused (`object:not_found`) | fixed by its version; with another version, refused |
 | A new object | counts nothing | refused (`object:already_exists`). Its id comes from the transaction, so nobody else can bring that about (Spec 03 §1.2) |
-| A program that guards an input or a reference, or decides over a resource the ledger has | cannot be: it was there before them, and no program is ever removed | fixed by its hash |
+| A program that guards an input or a reference, or decides over a resource the ledger has that is minted or burned | cannot be: it was there before them, and no program is ever removed | fixed by its hash |
 | A program that guards an output, or decides over a resource the transaction defines, and that it does not bring | refused (`predicate:unknown_program`) | fixed by its hash |
 | A program the transaction brings | counts no value | counts no value. Publishing it again is not refused, so without the exception others could make the transaction larger by publishing the same program first. *This needs a vector* |
 
@@ -261,6 +262,8 @@ Which rows follow from an object is fixed too: its resources, its guard and the 
 | A claim on the vault, with an import | 9 | 140,677 |
 | An exit by burning a claim | 9 | 121,554 |
 | A payment | 6 | 59,876 |
+
+The rows are those the steps really wrote and read, intentions among them. The batches below have no guarded input, so they write none. An input with a guard is three rows: its object, its marker and its intention.
 
 None of the 428 accepted transactions in the suites of the kit's contracts is over the bound, nor any of 458 steps in those of the vaults. Large batches are what comes near it. The kernels still make lookups that go with this rule (Spec 03 §1.2): a payment looks for an object it never makes, and a new object looks for a marker it cannot have. Calculated at 9,030 a row, for one currency paid from one account:
 
