@@ -507,6 +507,13 @@ issuer, to: Id | ["creator"] | ["account", i]
 
 Whoever orders or lists entries does 3 again on the newest state they have, and leaves out what fails. Where several members order in batches, forced inclusion (Spec 10 §8) can demand an entry only if `pay` would take it on the state of the batch it is demanded from, which every member judges alike. So nobody is made to carry somebody's refusals.
 
+**Refused removals have a limit of their own**, since they stay free also in stage two (§4.2). Each member, and whoever orders, keeps to this at the door. It is no rule of the ledger:
+
+- First comes a look at the state, without checking a signature: is this a device that may change others, and is there something to remove? A stolen phone that may only pay stops here.
+- Then the signature. Only what is really signed by the device counts toward its limit, so nobody can use up somebody else's.
+- **At most 16 refused removals a device and day** are looked at. After that its removals wait until the next day. Each device has its own count, so a thief's device never holds up the removal that the owner signs with another one.
+- What is refused on the newest state is not ordered or listed. One can still slip in if something changes at the same moment. Then it is refused for free.
+
 What gets past all this comes from an account with money or with free transactions. A sender can still send many entries at once of which the account can pay only the first. So whoever orders adds up a sender's fees within a batch and leaves out the rest.
 
 ### 8.5 Why no entry is charged twice
@@ -526,7 +533,10 @@ What gets past all this comes from an account with money or with free transactio
 - **With a price, a charged refusal is a step like any other.** It has an input, a root before and a root after, and a post has to list it. `Step` shows it as it shows an accepted one. The clock counts it.
 - **`Refused` then means: refused for free.** That is, `pay` refuses the transaction on that state. If `pay` takes it and stage two refuses, the finding does not hold, for the ledger should have charged and listed it. **So nobody can answer a request with "we left it out because it would have been refused".** If it was carried out or charged already, its number is no longer above the one in the row, and `person:number` is a true `Refused`.
 - **A request with a time limit.** `Carried` today takes only transactions without one, and now nearly every transaction has one. So `Carried` tells `untilMs`, and the request holds only if it is `null`, or at least `includeMs + 2 × closeMs` after the request. Otherwise the signers could wait until it runs out, and then truthfully show a refusal: they post nothing for `closeMs`, which is when closing can begin, and then a state from after the entry ran out, which would open the vault again. With the second `closeMs` the vault can be closed for good first. Whoever asked has to begin closing as soon as they may. An end in `once.id` is at most 32 days ahead. **So a vault is opened only if `includeMs + 2 × closeMs` and a day for the asker fit into that**, or its requests use an id that is for good.
-- **The device that asked signs nothing more until the request is answered.** A later entry of the same device moves its number past the requested one, and the refusal would be true. The person's other devices can go on. A client holds to this by itself.
+- **The device that signed the requested transaction signs nothing more in this ledger until that transaction is final here.** A later entry of the same device would move its number past the requested one, and then a refusal would be true.
+  - As a rule that takes seconds. Once it is final its number has counted, and nothing later can harm it.
+  - If the signers hold it back, the device waits until the request is answered or the vault closes, which can take days. The person's other devices go on in this ledger, and this one goes on in all others. A client holds to this by itself, and says why.
+  - *Leaving the number out of `Refused` instead does not work.* Then whoever asks could sign a later entry on purpose, so that the signers can neither carry out the requested one nor refuse it, and the vault would open against honest signers.
 - Money for the fee is the sender's business. An exit whose sender has too little is refused truthfully.
 
 ## 9. Size and count
@@ -554,6 +564,7 @@ What gets past all this comes from an account with money or with free transactio
 |---|---:|
 | Each byte of `transaction`. It covers cards, keys and signatures, and checking a daily one | 1 |
 | Each device or person whose row is read or written, each balance, each mark, each entry in `freezes` | 1,000 |
+| Each mark that is for good (§10), beside the 1,000 | 3,000 |
 | `pay` with a price, beside its balances | 3,000 |
 
 The largest act counts about 160,000, and 512 KiB full of signatures about 600,000 (calculated with the form before this one, which differs little). All of it is far below 4,000,000. The whole count is known from the bytes, so `bound` answers for `pay` as for the rest.
@@ -563,10 +574,16 @@ The largest act counts about 160,000, and 512 KiB full of signatures about 600,0
 A request that is made twice must happen once: a click repeated, or the same bill paid from the phone and from the window. `once` sees to that if both have the same id (Spec 14 §3). In a public ledger it can be made from words, such as a bill's number. **In a private ledger that would tell everybody who can guess the words whether the bill was paid.** So there it is made with a secret:
 
 ```text
-once.id = ff ff ff ff ‖ the first 28 bytes of HMAC-SHA-256(secret, "chronolog-ledger/once/v1" ‖ log id ‖ framed(domain id) ‖ request id)
+once.id = end ‖ the first 28 bytes of HMAC-SHA-256(secret, "chronolog-ledger/once/v1" ‖ log id ‖ framed(domain id) ‖ request id)
 ```
 
-The request id is the app's: at most 1,024 bytes that name the thing wanted. **Such an id is for good** (`ff ff ff ff`), because the second device doesn't know when the first one let its try end. For a request that no other device ever has to repeat, `once.id` is an end and 28 random bytes. Its mark goes some time after the end, so it is the one to use wherever nothing speaks against it.
+The request id is the app's: at most 1,024 bytes that name the thing wanted. `end` is 4 bytes, in minutes (Spec 14 §3).
+
+- **The end belongs to the thing and not to the try**, such as the day until which a bill can be paid. So every device comes to the same id. An end counted from the click would give the phone and the laptop two ids, and the bill could be paid twice.
+- **If the thing has an end within 32 days, that is the one**, and the mark goes with it. The app has to name it, or say that there is none.
+- **For good (`ff ff ff ff`) only if the app asks for it**, because the thing has no end or a later one. Such a mark is a row that stays, so it has a price of its own (§9.2).
+- **After the end, the id protects no more.** An app that still wants the bill paid first looks in the person's history whether it was. Only then does it give the thing a new end, and not before the old one is out of a recovery's reach (Spec 14 §3).
+- For a request that no other device ever has to repeat, `once.id` is an end of the kit's own and 28 random bytes.
 
 **A request is repeated with the same `once.at` too**, which is the person as a rule. The mark lies there and nowhere else.
 
@@ -705,7 +722,7 @@ Home's asset and the asset that stands for it away are two assets, each with a `
 
 ### 12.5 Ku
 
-Whether ku has a freezer is for its owner to decide, after legal advice (Namlu's design M). Until then it has none. **The decision has to be made before ku is defined on the ledger that counts**, since `freezer` can't be added later. Changing it would mean a new asset and an exchange of the old one.
+**Ku has no freezer** (`freezer: null`). So nobody can ever freeze it, and its id says so. Since `freezer` can't be added later, changing that would mean a new asset and an exchange of the old one.
 
 ## 13. Each ability of what is deleted
 
@@ -796,12 +813,12 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 7. **A carrier spoils an entry**: changes evidence, an import, another's signature, the list of topics, the order. Each gives another id, which the sender has not signed.
 8. **Somebody takes a body others signed** and enters it with a broken proof. They are charged, there is no mark for its `once`, and none of the others pays anything. Two signers enter the same body: it happens once, and the second pays for the refusal.
 9. **Somebody else's money**: a sender who did not sign, a payer named in the body who did not sign or has too little, one whose place in `signatures` was swapped with another's.
-10. **A flood**: random bytes, right form with a wrong signature, right signature by a key that is no device, a sender without money, many entries of a sender who can pay for one, refused removals. How much work each costs a member is measured, and that none gets past a neighbour.
+10. **A flood**: random bytes, right form with a wrong signature, right signature by a key that is no device, a sender without money, many entries of a sender who can pay for one, refused removals by a device that may change others and by one that may not, while the owner removes that device with another one. How much work each costs a member is measured, and that none gets past a neighbour.
 11. **A name without a signature.** A body names a stranger who never signed: in an act, with the stranger as `once.at` and as `payer`; in any other body. All refused, and the stranger's id is free. Three of five helpers sign, then another three, for the same body: it happens once. Signatures are taken out until one too few is left. All helpers' signatures are taken out of a change that one device could have made alone: refused.
 12. **Getting round a freeze**: by a permission, an own object, a burn, a contract, a fee, a payment to oneself, an object with two assets, an incoming payment in the same transaction. By a frozen object that hands itself to a person, with its id kept. By a definition whose id has the wrong bit, or names another freezer than the id was made with. By a freezer of another asset, by the issuer, by a treasury short of one vote. By somebody frozen at 0 who is then paid. Freeze and payment close together, in both orders.
 13. **A freeze and a vault**: the vault, somebody who asks and somebody who leaves are frozen at home, while a false post is struck and a true one stands. A vault whose stake can be frozen cannot be opened; an exit away is requested and then frozen, with a price and without; a vault closes over a frozen balance and pays it once.
 14. **A plain payment**: each byte of payment and card changed; read as the general form and the other way round; repeated, repeated with the same number and other content, repeated from another device in the general form with the same `once`; over the limit by the fee alone; in an asset other than the fee's; with the largest fee and amount; where `to` is the payer or the payee; one that may cost no fee when nothing is free any more; with every two rows of §6.6 wrong at once, for the code; on another ledger, and after a change of the price.
-15. **Two secrets**: the three cases of §10, and five changes of secret between the two tries.
+15. **Two secrets**: the three cases of §10, and five changes of secret between the two tries. The same bill from two devices that click a day apart, with an end and for good; and once more after the end, with the first payment in the history.
 16. **The running number**: a jump to the largest; one more than 1,024 above; renewing after the last number of a card; 1,024 free refusals in a row, then `renew` and a payment that counts, then one of the refused ones again; a late entry with a lower number; an entry dated a year ahead and the one that replaces it, also as a renewal and as the first entry of a card.
 17. **A recovery gives up batches** (Spec 09 §4) in which a device was renewed, removed or added, a payment was refused or charged, or a mark was forgotten. All are entered again in their old order, and in another one. Nothing is paid twice, no daily number is used for two entries that count, and a removal holds also when a later entry of the same device got in first.
 
