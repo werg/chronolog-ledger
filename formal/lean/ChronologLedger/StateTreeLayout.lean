@@ -369,15 +369,26 @@ def EditKey.within (place : Digest32) (k : EditKey) : Option EditKey := match k.
   | step :: rest => if blake (.key step) = place ∨ (stepIndex step).map itemPlace = some place then some { k with path := rest } else none
   | [] => none
 
-/-- The secrets that some keys give. What has none given has what follows from the inside around it, if that is known. -/
+/-- The secrets that some keys give. Whichever of a place's two keys is not given follows from the inside around it, if that is known. -/
 def keySecrets (secret inside : Option Digest32) (keys : List EditKey) (way : List Digest32) : Option Digest32 :=
   let given := keys.find? fun k => k.path.isEmpty
-  let secret := if let some k := given then some k.secret else secret
-  let inside := if let some k := given then k.inside else inside
+  let secret := given.map (·.secret) <|> secret
+  let inside := given.bind (·.inside) <|> inside
   match way with
   | [] => secret
   | place :: way => keySecrets (inside.map fun i => blake (.secret (i ++ place))) (inside.map fun i => blake (.inside (i ++ place))) (keys.filterMap (EditKey.within place)) way
 termination_by way.length
+
+/-- One path is another's, or its beginning. Such edits make no sense in any state, so whoever reads them refuses them
+    before anything is looked at. -/
+def contradict : List (List ByteArray × Edits) → Bool
+  | [] => false
+  | (path, _) :: rest => rest.any (fun (other, _) => path.isPrefixOf other || other.isPrefixOf path) || contradict rest
+
+/-- **What the keys of an edit give.** A given key counts at a place the edit goes through or sets. Inside a value that is
+    set only the inside of its place counts, so a key more than needed changes nothing. -/
+def editSecrets (edits : List (List ByteArray × Edits)) (keys : List EditKey) : Secrets :=
+  keySecrets none none (keys.filter fun k => edits.any fun (path, _) => k.path.isPrefixOf path)
 
 /-- The keys that a change needs at a place and further on its way: a secret for each place it goes through or sets, and
     the inside of what it sets to a map or list with something in it. Its way ends where nothing can be. -/
@@ -408,12 +419,13 @@ def Tree.keysOfEdit (t : Tree) (edits : List (List ByteArray × Edits)) (stateKe
     | next :: rest => if next.path = k.path then { k with inside := k.inside <|> next.inside } :: rest else k :: out
     | [] => [k]) []
 
+/-- The keys of an edit as they are handed over. -/
+def keysBytes (keys : List EditKey) : ByteArray := keys.foldl (fun out k =>
+  out ++ littleEndian 4 k.path.length ++ k.path.foldl (fun out step => out ++ littleEndian 4 step.size ++ step) ByteArray.empty
+    ++ match k.inside with
+      | none => ByteArray.empty.push 1 ++ k.secret
+      | some i => ByteArray.empty.push 2 ++ k.secret ++ i) ByteArray.empty
 /-- What a signer commits to with a private step. -/
-def keysHash (keys : List EditKey) : Digest32 :=
-  Blake3.keyedHash Use.editKeys.hashKey (keys.foldl (fun out k =>
-    out ++ littleEndian 4 k.path.length ++ k.path.foldl (fun out step => out ++ littleEndian 4 step.size ++ step) ByteArray.empty
-      ++ match k.inside with
-        | none => ByteArray.empty.push 1 ++ k.secret
-        | some i => ByteArray.empty.push 2 ++ k.secret ++ i) ByteArray.empty)
+def keysHash (keys : List EditKey) : Digest32 := Blake3.keyedHash Use.editKeys.hashKey (keysBytes keys)
 
 end ChronologLedger.StateTree
