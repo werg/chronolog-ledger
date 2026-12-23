@@ -103,8 +103,9 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 - The body of every transaction names `{ at, id }`: *an intention, and the account where its mark lies*. `at` is somebody who signs it, or a contract that runs in it. So the mark lies in the same place whoever enters the transaction, and it happens once.
 - **The first 4 bytes of `id` say how long it can be carried out at all,** in minutes, at most about 32 days ahead. Whoever signs the same intention again takes over the whole `id`, so no try is valid longer. After that the mark can go.
 - The marks lie in two halves by time. The older one is emptied with one write, and only by an entry whose time is past *every* end in it. An entry's last minute lies at or before the end in its `id`, and both go by that same time.
-- **Only an entry that is accepted writes the mark,** never one that is refused and charged. `ff ff ff ff` means for good, for whoever asks for it.
-- **A new `id` for the same payment is safe only once the old one's end is out of a recovery's reach.** Until then a client signs again with the old one, or waits. Otherwise the new signers after a recovery could date their batches a little earlier, and the old try would go through as well.
+- `ff ff ff ff` means for good, for whoever asks for it.
+- **Only an entry that is accepted writes the mark,** never one that is refused and charged.
+- **A new `id` for the same payment is safe only once the old one's end is out of a recovery's reach, or with the same running number from the same device.** At most one entry of a device with one number ever counts, so the two can never both go through. Without either a client signs again with the old one, or waits. Otherwise the new signers after a recovery could date their batches a little earlier, and the old try would go through as well.
 - **Whoever signs something for a transaction that somebody else enters signs the whole of it,** or the whole plan, and with it all of `once`. An approval that left out how long it is good for could be used once with each end. So a co-signer signs everything that has an effect: `once`, the rules, who pays, the price, the last minute. Whoever enters it adds only their number, the date and the entry before. **Whoever enters it pays if it is refused,** or one signer could enter the same body ten times at the others' cost.
 
 **Who may fill the state.** Accounts, objects and definitions stay for good, and anybody can make up ids. So every ledger has a price, or free transactions for the accounts it knows, or both:
@@ -185,7 +186,7 @@ How much that saves depends on the ledger. Estimated from 0.16 ms for each payme
 
 A window is closed for the entries of one owner as soon as the validators have decided about all of that owner's entries up to then ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md)). **A payment is final before the rest of the ledger is closed if**
 
-1. the window is closed for the payer's topic up to its time, so nothing else that takes from it can come with an earlier date, and
+1. the window is closed up to its time for the payer's topic, and for every other whose changeable content it reads, so nothing that matters to it can come with an earlier date, and
 2. the balance that is already final covers this payment **and everything earlier that takes from that account in this window, the refused ones too**, also by somebody with a permission, and for each the fee it may cost.
 
 **Before the first holds, nothing is final,** however much the account holds. A payer can send a payment, show it, and then send another with an earlier date that takes the money. So a payee waits out the payer's window in any case, and is only spared waiting for everybody else's.
@@ -233,12 +234,6 @@ In a large group a drawn part of the validators decides about an entry ([10-MEMB
 | 05 | the tree by topics; the list in the entry; the rule about using others |
 | 07 | a step is shown with the topics it names, and its size is counted by them; `topic:not_named` shows no `Refused` |
 | 11 | one call over several topics; entries run side by side |
-| 13 §4.5 | a renewal changes the row in place, and what was spent is counted by asset; one running number in place of the next key number and `uses` |
-| 13 §2 | persons, devices, balances and freezes in the person's topic; `accounts`, `numbers` and all lists go |
-| 13 §4, §5 | acts name devices by the id of their main key, `change.remove` too, and limits name assets by id. Today a number that moves lets a limit hold for another asset, or removes the laptop instead of the stolen phone |
-| 13 §6.3 | the list of topics. The numbers in `proofs.accounts` go |
-| 13 §6.6 | the form of section 4 |
-| 13 §8.2, §8.5 | the price for opening goes; `charges0` and `charges1` go, and the marks of `once` lie in two halves |
 
 ## 9. To be proved and tested
 
