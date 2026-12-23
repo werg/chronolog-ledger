@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { admitAs, createLogIdentity, reconcilePeerSessions } from '@chronolog/peer-session'
-import { encodeLedgerCbor, fromHex, sha256, text, toHex, utf8 } from '@chronolog-ledger/core'
+import { encodeLedgerCbor, fromHex, sha256, text, toHex, utf8, type LedgerImport } from '@chronolog-ledger/core'
 import { accountOf, allow, approve, asPerson, changeNow, person, PERSON_REF, personOf, readPerson, revoke, buildIntent, capture, deposit, ESCROW_REF, freshOutput, hold, keySigner, office, OFFICE_REF, officeOf, pay, asTreasury, payAll, placeHold, readOffice, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
 import { capability, owned, purchase } from '@chronolog-ledger/kit/testing'
 import { genesisState, type LedgerGenesis, type LedgerStateJson } from '@chronolog-ledger/ledger-program'
@@ -110,6 +110,19 @@ describe('the ledger on a page log', () => {
     expect(res.provisionalOutcomes.map(o => o.reason ?? o.status)).toEqual(['ATOMIC_FACT_ROLLED_BACK', 'effect_payload_mismatch'])
     expect(await a.read()).toEqual(before)
     expect(await a.provisionalRelease(effectId)).toBeNull()
+  })
+
+  it('writes no intent, statement, import or evidence that every replica would refuse for its size', async () => {
+    const { p, sign, lock } = await setup()
+    const t = sign(lock), statement = t.statements![0]!, most = 1024 * 1024
+    const at = (n: number) => ({ ...t, evidence: [new Uint8Array(n)] })
+    expect(transitionPayload(at(most)).evidence![0]).toHaveLength(2 * most)
+    const large = encodeLedgerCbor(text('x'.repeat(most)))
+    const id = new Uint8Array(32), imported: LedgerImport = { attestation: { logId: id, domainId: 'l', contractHash: id, committeeConfigHash: id, executedThroughMs: 0n, executedInputFrontierHash: id, executionFrontierHash: id, domainStateRoot: id },
+      certificate: { format: 'chronolog-settlement-qc/v1', qcKind: 'execution', committeeConfigHash: id, signerBitmap: id, signatures: [] }, committee: { members: [] }, row: { kind: 'object', object: p.coins[0]! }, proof: large }
+    const body = { ...t.intent.body, redeemersByTarget: [{ target: { kind: 'input' as const, index: 0 }, redeemer: large, fuelLimit: 0n }] }
+    for (const over of [at(most + 1), { ...t, intent: { ...t.intent, body } }, { ...t, statements: [{ ...statement, core: { ...statement.core, payload: large } }] },
+      { ...t, imports: [imported] }]) expect(() => transitionPayload(over)).toThrow('LEDGER_PART_TOO_LARGE:')
   })
 
   it('decides an escrow alike on the pinned wasm interpreter (the default) and the reference evaluator', async () => {

@@ -100,14 +100,18 @@ export interface LedgerTransition {
 /** What the first state may take of the fact that binds it, whose rows are hex there: under 1 MiB of rows. The rest of the fact is small. */
 export const MAX_GENESIS_BYTES = LOG_BATCH_BYTES - 64 * 1024
 /** One larger than every replica takes is an error here, before anybody writes it. */
-const part = (x: CborVal) => toHex(encodeLedgerCbor(x, MAX_PART_BYTES))
+const part = (x: CborVal | Uint8Array) => {
+  const bytes = x instanceof Uint8Array ? x : encodeLedgerCbor(x)
+  if (bytes.length > MAX_PART_BYTES) throw new RangeError(`LEDGER_PART_TOO_LARGE:${bytes.length}>${MAX_PART_BYTES}`)
+  return toHex(bytes)
+}
 export function transitionPayload(t: LedgerTransition): TransitionPayload {
   return {
     intent: part(encodeTransitionIntent(t.intent)),
     keys: t.keys.map(toHex),
     ...(t.statements?.length ? { statements: t.statements.map(s => part(encodeSignedStatement(s))) } : {}),
     ...(t.imports?.length ? { imports: t.imports.map(x => part(encodeLedgerImport(x))) } : {}),
-    ...(t.evidence?.length ? { evidence: t.evidence.map(toHex) } : {}),
+    ...(t.evidence?.length ? { evidence: t.evidence.map(part) } : {}),
   }
 }
 
