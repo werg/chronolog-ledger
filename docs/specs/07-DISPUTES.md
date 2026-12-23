@@ -208,7 +208,7 @@ size = bytes of the transaction + C + for each row: 9,030 + its value
 * **A row** is one key of one table that the step reads or writes, counted once however often it is used.
 * **9,030** is the most one row can take beside its value: 8,908 for a path of 256 levels with what stands at its end (Chronolog's `docs/STATE_TREE.md` §8.7), and 122 for the key of its place, which a private ledger hands over with the step (§8.8 there: a path of two steps, of at most 12 and 65 bytes, and one secret). A public ledger counts the same.
 * **C** is the same for every step: the way to the twelve tables, whose names nobody can add to, with their keys. It is fixed with the layout of the tables (Spec 05).
-* **The value** of an object or a program is the one that is there, with nothing for one that is missing. In every other table it is the greatest a row of that table can have, also if there is none. Those rows are small, and many of them others can change: a payment comes into an account, somebody else mints, or uses a capability with the same ancestor. An intention counts nothing, since its key is new with every fact.
+* **The value** of an object or a program is the one that is there, with nothing for one that is missing. A program the transaction brings itself is the exception: its row counts no value, whether or not the ledger has it already. Its bytes are counted once, in the transaction; the rules take them from there, and the tree does not open a value that is only overwritten. In every other table it is the greatest a row of that table can have, also if there is none. Those rows are small, and many of them others can change: a payment comes into an account, somebody else mints, or uses a capability with the same ancestor. An intention counts nothing, since its key is new with every fact.
 
 **Which rows.** Those the transaction names, and those that follow from the objects it names:
 
@@ -234,7 +234,19 @@ After each addition a sum over the bound is refused. The tree tells how long a l
 
 * the honest witness of a step, with its keys, is never larger than its size without the transaction;
 * the size does not depend on any row the step does not touch;
-* for a transaction that could be accepted, the size is the same in every state: objects are fixed by their version, programs by their hash, a capability's ancestors from its issue on (at most 8), and all else counts at its greatest. **So nobody but its author decides whether a request fits.**
+* for a transaction that could be accepted, the size is the same in every state. **So nobody but its author decides whether a request fits.**
+
+The last one holds only if nobody can turn a missing row into a larger one while the transaction stays acceptable. For each row whose value is the one that is there:
+
+| Row | While it is missing | Once it is there |
+|---|---|---|
+| An input or a reference | refused (`object:not_found`) | fixed by its version; with another version, refused |
+| A new object | counts nothing | refused (`object:already_exists`) |
+| A program that guards an input or a reference, or decides over a resource the ledger has | cannot be: it was there before them, and no program is ever removed | fixed by its hash |
+| A program that guards an output, or decides over a resource the transaction defines, and that it does not bring | refused (`predicate:unknown_program`) | fixed by its hash |
+| A program the transaction brings | counts no value | counts no value. Publishing it again is not refused, so without the exception others could make the transaction larger by publishing the same program first. *This needs a vector* |
+
+Which rows follow from an object is fixed too: its resources, its guard and the ancestors of its capability (at most 8, from its issue on) belong to its version, and a definition never changes. A revoked capability keeps its ancestors.
 
 **Long values.** A row of more than 4,096 bytes, such as a program or a full object, stands in the witness with its length and root only. Its bytes come beside the witness and are checked against both (Spec 11, `judge`). They are the value in the sum.
 
@@ -250,7 +262,7 @@ After each addition a sum over the bound is refused. The tree tells how long a l
 | An exit by burning a claim | 9 | 121,554 |
 | A payment | 6 | 59,876 |
 
-None of the 428 accepted transactions in the suites of the kit's contracts is over the bound, nor any of 458 steps in those of the vaults. What does not fit are large batches: with the lookups the kernel makes today, a payment to more than 17 new people, more than 26 new objects, or more than about 45 new units in one step (at 9,030 a row). A payment looks for an object it never makes, which is two rows of three for nothing. Without those lookups 32 payments, the most there may be, take about 330 KB.
+None of the 428 accepted transactions in the suites of the kit's contracts is over the bound, nor any of 458 steps in those of the vaults. What does not fit are large batches: with the lookups the kernels make today, a payment to more than 17 new people, more than 26 new objects, or more than about 45 new units in one step (at 9,030 a row). A payment looks for an object it never makes, which is two rows of three for nothing. Those lookups go when this rule is built, and 32 payments, the most there may be, then take about 330 KB.
 
 **Before real money.** Until this rule is built, tested and proved, and until somebody outside this project has reviewed all this, a checked vault must not hold real money.
 
