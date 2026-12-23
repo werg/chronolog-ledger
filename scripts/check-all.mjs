@@ -71,21 +71,6 @@ const TLC_MODELS = [
   { spec: 'SeatChange', config: 'SeatChange-new', expect: ['NoneDeadAdded'] },
 ]
 
-/** Theorems whose axioms are printed; each may use only these axioms. */
-const THEOREMS = ['state_conservation', 'units_conserved', 'run_conservation', 'good_run', 'unit_minted_once', 'accepted_once', 'consumed_once',
-  'transition_stays_home', 'refused_unchanged', 'imports_attested', 'import_judged', 'import_used_once',
-  'predicate_decides_supply', 'genesis_described', 'described_run', 'signers_signed', 'owners_authorize', 'withdrawals_authorize', 'guarded_accepts', 'object_draw_uncharged', 'accounts_exact',
-  'balance_falls_by_leave', 'withdrawals_covered', 'withdrawals_within_limits', 'allocation_unique', 'effects_exact',
-  'delegation_narrows', 'successor_unchanged', 'total_never_exceeded', 'period_never_exceeded', 'revocation_immediate',
-  'revoked_never_used', 'grants_by_leave', 'revocations_by_leave', 'allowances_by_leave', 'genesis_sound', 'escrow_settles',
-  'vault_pays', 'paid_once', 'vault_covers', 'deposit_backed', 'exit_burned', 'handover_announced', 'announced_stays', 'vault_changes',
-  'peer_changes', 'era_grows', 'peers_descend', 'vaults_descend', 'final_state_stays', 'final_pays', 'claim_paid_once', 'genesis_installed',
-  'vault_grants_nothing', 'never_lent', 'only_backed',
-  'claim_true', 'false_claim', 'refused_by_rules', 'found_itself', 'so_was_held', 'held_is_so', 'vault_waits', 'post_waits', 'stood_in_time', 'stood_true', 'pays_by_the_rules', 'omitted_refused',
-  'step_cost_sound', 'fork_non_redemption', 'weighted_quorum_intersection',
-  'demanded_is_held', 'held_is_demanded', 'demanded_fit']
-const ALLOWED_AXIOMS = new Set(['propext', 'Classical.choice', 'Quot.sound'])
-
 /** The three-way vector suites (Lean oracle, TS kernel with reference and WASM CRL, reducer in Node and QuickJS). */
 const VECTOR_SUITES = ['conformance/golden-vectors.test.ts', 'conformance/transition-parity.test.ts',
   'conformance/act-capability.test.ts', 'conformance/prolly-parity.test.ts', 'conformance/phase5-proof.test.ts',
@@ -192,19 +177,9 @@ async function checkLean() {
   }
   walk(lean)
   if (holes.length) fail(`Lean holes:\n  ${holes.join('\n  ')}`)
-  const axioms = await run('lake', ['env', 'lean', 'PrintAxioms.lean'], { cwd: lean })
-  if (axioms.status !== 0) fail(`#print axioms\n${axioms.out}`)
-  const printed = new Map()
-  for (const m of axioms.out.matchAll(/'ChronologLedger\.(?:Bridge\.|Disputes\.)?(\w+)' depends on axioms: \[([^\]]*)\]/g))
-    printed.set(m[1], m[2].split(',').map(s => s.trim()).filter(Boolean))
-  for (const m of axioms.out.matchAll(/'ChronologLedger\.(?:Bridge\.|Disputes\.)?(\w+)' does not depend on any axioms/g)) printed.set(m[1], [])
-  for (const theorem of THEOREMS) {
-    const used = printed.get(theorem)
-    if (!used) fail(`#print axioms printed nothing for ${theorem}:\n${axioms.out}`)
-    const extra = used.filter(a => !ALLOWED_AXIOMS.has(a))
-    if (extra.length) fail(`${theorem} uses ${extra.join(', ')}`)
-  }
-  ok('lean', `lake build 0 warnings, no sorry/admit/native_decide; axioms ⊆ {${[...ALLOWED_AXIOMS].join(', ')}} for ${THEOREMS.length} theorems`)
+  const axioms = await run('lake', ['env', 'lean', 'CheckAxioms.lean'], { cwd: lean })
+  if (axioms.status !== 0) fail(`CheckAxioms.lean\n${axioms.out}`)
+  ok('lean', `lake build 0 warnings, no sorry/admit/native_decide; ${axioms.out.trim()}`)
 }
 
 // --- tests and the three-way vectors, once the Lean oracle they run is built ----------------------

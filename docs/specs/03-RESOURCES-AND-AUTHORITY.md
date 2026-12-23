@@ -602,7 +602,7 @@ All are stated for every predicate interpreter, so none depends on what a predic
 
 ### 6.3 Mechanization Status (`formal/lean`)
 
-Lean 4.36, no Mathlib. The model is the kernel's five stages with the TypeScript kernel's check order and refusal codes (`Kernel.lean`), compared with it transition by transition ([Spec 04 §6.4](04-EXECUTABLE-TRANSITION-SEMANTICS.md)). The proofs are about that model. "Proved" means Lean checked it without `sorry`; `PrintAxioms.lean` prints the axioms of the main theorems, at most `propext`, `Classical.choice` and `Quot.sound`.
+Lean 4.36, no Mathlib. The model is the kernel's five stages with the TypeScript kernel's check order and refusal codes (`Kernel.lean`), compared with it transition by transition ([Spec 04 §6.4](04-EXECUTABLE-TRANSITION-SEMANTICS.md)). The proofs are about that model. "Proved" means Lean checked it without `sorry`; `CheckAxioms.lean` goes through everything in the library and fails if anything uses more than `propext`, `Classical.choice` and `Quot.sound`, or if a main theorem is gone.
 
 | Obligation | Lean name (file) | Status |
 | :--- | :--- | :--- |
