@@ -309,7 +309,7 @@ So everybody signs with their own card, and nobody who passes something on can c
 - `main`: the card names the person and the hash of `key`, the row under that hash starts with the card's hash, and the ML-DSA-65 signature is right;
 - `daily`: the same for card and row; the entry's number minus the start in the card is 0 to 1,023; and the signature opens under that number to the root in the card. FORS is as in Spec 08: 15 trees of height 12, 1,024 numbers a key, the 15 values each with its path from below, then the path to the root. The rules check it themselves in about 215 compressions, and the host is not asked.
 
-**The sender's number** is checked beside that (§4.5). A device takes the next number for everything it signs, also when it signs something again. What makes a second try harmless is that it has the same `once`.
+**The sender's number** is checked beside that (§4.5). A device takes the next number for everything new. When it makes a payment again, §10 says which number and which `once` it takes.
 
 ### 6.3 The whole
 
@@ -582,10 +582,25 @@ The request id is the app's: at most 1,024 bytes that name the thing wanted. `en
 - **The end belongs to the thing and not to the try**, such as the day until which a bill can be paid. So every device comes to the same id. An end counted from the click would give the phone and the laptop two ids, and the bill could be paid twice.
 - **If the thing has an end within 32 days, that is the one**, and the mark goes with it. The app has to name it, or say that there is none.
 - **For good (`ff ff ff ff`) only if the app asks for it**, because the thing has no end or a later one. Such a mark is a row that stays, so it has a price of its own (§9.2).
-- **After the end, the id protects no more.** An app that still wants the bill paid first looks in the person's history whether it was. Only then does it give the thing a new end, and not before the old one is out of a recovery's reach (Spec 14 §3).
+- **After the end, the id protects no more.** An app that still wants the bill paid first looks in the person's history whether it was. Only then does it give the thing a new end. The kit sees to it that the old try can't go through as well ("Paying again" below).
 - For a request that no other device ever has to repeat, `once.id` is an end of the kit's own and 28 random bytes.
 
 **A request is repeated with the same `once.at` too**, which is the person as a rule. The mark lies there and nowhere else.
+
+**Paying again.** Nobody has to think about ids or numbers, since the kit decides:
+
+| When | What it signs | What stops the old try |
+|---|---|---|
+| The end in `once.id` is not over | a new entry with the same `once` | the mark |
+| The end is over, and the device's row is still below the number of the old try | **a new `once`, and the same running number as the old try. At once** | the number: of two entries of a device with one number at most one ever counts |
+| The end is over, and the row has reached that number (by a later entry, or because the old try was refused and charged), or another device pays | a new `once` and a new number, after a wait | nothing but the wait |
+
+- **The second row is the usual case**, such as somebody at a till whose payment ran out. It needs no wait and holds in every history of the ledger, also after any recovery: whichever of the two comes first moves the row to this number, and the other is refused for free. The new entry names the old try as the one before it, so the device's chain doesn't fork.
+- **A daily key signs with one number at most 4 times**, by the kit. That leaves room below the 8 of §4.5 for a disk that was copied. After that the third row holds.
+- **The wait of the third row:**
+  - With one orderer or a committee, until the old end is out of a recovery's reach (Spec 09 §4).
+  - Where members make entries final, only until the refusal is final, which takes seconds. As long as no more members lie or are lost than the ledger reckons with, no recovery takes that back: every new signer has to sign the place to go on from, and the honest ones have closed that time themselves and sign nothing earlier. If more are lost, the old try could come back, as any final payment could then go.
+- *To be proved:* a device has at most one entry with the same number that counts, in every history. (It follows from theorem 7 in §15.)
 
 **Where the secret comes from.** It is 32 random bytes, made by the device that makes the person's first row, or that first needs one. It is never derived from a device's key, or it would go with the device. It is **one secret for the person, the same in all logs**, and the same one that proves without a name who somebody is (Chronolog's `PROOFS_BY_DESIGN.md` §3.2). Each use derives its own from it. `secret` in the person's row holds BLAKE3 `derive_key("chronolog-ledger/secret/v1", secret ‖ log id)`. So a device can tell whether it has the current one, and nobody can see from the rows of two ledgers that they are of one person. The rules never see the secret.
 
@@ -818,7 +833,7 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 12. **Getting round a freeze**: by a permission, an own object, a burn, a contract, a fee, a payment to oneself, an object with two assets, an incoming payment in the same transaction. By a frozen object that hands itself to a person, with its id kept. By a definition whose id has the wrong bit, or names another freezer than the id was made with. By a freezer of another asset, by the issuer, by a treasury short of one vote. By somebody frozen at 0 who is then paid. Freeze and payment close together, in both orders.
 13. **A freeze and a vault**: the vault, somebody who asks and somebody who leaves are frozen at home, while a false post is struck and a true one stands. A vault whose stake can be frozen cannot be opened; an exit away is requested and then frozen, with a price and without; a vault closes over a frozen balance and pays it once.
 14. **A plain payment**: each byte of payment and card changed; read as the general form and the other way round; repeated, repeated with the same number and other content, repeated from another device in the general form with the same `once`; over the limit by the fee alone; in an asset other than the fee's; with the largest fee and amount; where `to` is the payer or the payee; one that may cost no fee when nothing is free any more; with every two rows of §6.6 wrong at once, for the code; on another ledger, and after a change of the price.
-15. **Two secrets**: the three cases of §10, and five changes of secret between the two tries. The same bill from two devices that click a day apart, with an end and for good; and once more after the end, with the first payment in the history.
+15. **Two secrets**: the three cases of §10, and five changes of secret between the two tries. The same bill from two devices that click a day apart, with an end and for good; and once more after the end, with the first payment in the history. **Paying again after the end**: at once with the same number, with the old try coming in first, second and after a recovery that gives up either; after a later entry has counted; from another device; a fifth time.
 16. **The running number**: a jump to the largest; one more than 1,024 above; renewing after the last number of a card; 1,024 free refusals in a row, then `renew` and a payment that counts, then one of the refused ones again; a late entry with a lower number; an entry dated a year ahead and the one that replaces it, also as a renewal and as the first entry of a card.
 17. **A recovery gives up batches** (Spec 09 §4) in which a device was renewed, removed or added, a payment was refused or charged, or a mark was forgotten. All are entered again in their old order, and in another one. Nothing is paid twice, no daily number is used for two entries that count, and a removal holds also when a later entry of the same device got in first.
 
@@ -841,7 +856,7 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 4. Money leaves an account only by a device of its owner, a permission, a contract that owns it, or a fee its owner signed. Conservation holds with fees. What a frozen holder has of the asset, in their account and in all live objects they hold, never becomes less, a fee included. An asset whose id says that it cannot be frozen is never frozen for anybody.
 5. An entry is charged at most once, only its sender or a payer who signed the body pays, and exactly what its bytes cost under the rules it names.
 6. A refusal in stage two leaves exactly what `pay` left; with a price of 0, the state as it was.
-7. An entry counts at most once, and for no other person than the one in its card. No two entries that count use the same daily number of one card.
+7. An entry counts at most once, and for no other person than the one in its card. No two entries of one device that count have the same running number, and so none use the same daily number of a card.
 8. While a mark stays, no request happens twice under any of its ids, and only somebody who signed, or a contract that ran, has the mark. No try is accepted once a mark for it may be gone.
 9. Whoever counts as a signer has signed exactly this body, in one of the two ways of §6.3.
 10. Every person's row always has a way to change.
