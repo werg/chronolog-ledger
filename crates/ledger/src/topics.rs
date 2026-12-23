@@ -1,7 +1,9 @@
 //! What a transaction may touch, told from its bytes alone (Spec 14 §3): every topic it can reach, and what it does there. So whoever puts entries in order
 //! knows which of them can go side by side, and needs no state for it.
-use crate::ids::{content_ref, Id};
+use crate::cbor::place;
+use crate::ids::{content_ref, row_id, Id};
 use crate::kernel::ref_of_output;
+use crate::rows::Source;
 use crate::state::Topic;
 use crate::types::{HeldRef, Identity, IntentBody, ReadOnlyRef};
 use alloc::{collections::BTreeMap, vec::Vec};
@@ -70,6 +72,18 @@ impl Uses {
         }
         for w in &b.withdrawals {
             note(account(&w.principal), How::Write);
+        }
+        for r in &b.rows {
+            note(
+                match r {
+                    Source::Balance { owner, .. } => account(owner),
+                    Source::Row { id } => Topic::Row(*id),
+                },
+                How::Write,
+            );
+        }
+        for (i, t) in b.takes.iter().enumerate() {
+            note(if t.laid.is_some() { Topic::Row(row_id(tx, place(i))) } else { account(&t.to) }, How::Add);
         }
         // What it brings itself need not be read
         for id in brought {

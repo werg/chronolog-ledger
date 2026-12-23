@@ -1,6 +1,6 @@
 import {
-  encodeEvidence, encodeFinding, encodeLedgerCbor, encodeTransitionIntent, FINDING, sha256, stepInputHash, stepsRoot, utf8,
-  type Capability, type Claim, type ResourceEntry, type SignedStatement, type VersionedObject,
+  encodeEvidence, encodeFinding, encodeLedgerCbor, encodeTransitionIntent, FINDING, rowId, sha256, stepInputHash, stepsRoot, txId, utf8,
+  type Capability, type Claim, type IntentBody, type ResourceEntry, type RowTerms, type SignedStatement, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { bytesTy, encodeProgram, programRef, recordTy, U64Ty, UnitTy, vec, Bool, ObjectView, type Expr, type Program, type Ty } from '@chronolog-ledger/crl-ref'
 import { signStatement, type IntentPlan, type NewOutput } from '@chronolog-ledger/kit'
@@ -121,6 +121,33 @@ function rows(): Scenario[] {
     branch('everybody signs', { signers: four, outputs: [{ ownership: owned(alice) }] }),
   ]
 }
+/** Deals (Spec 17 §2) of as many takes, and with terms as long, as there may be. */
+function deals(): Scenario[] {
+  const money = times(16, i => descriptor(alice, 'money ' + i)), accounts = [alice, bob].flatMap(s => money.map(d => ({ principalId: s.principalId, resourceId: d.resourceId, amount: 10n ** 30n })))
+  const s = new Scenario('deals', { resources: money, accounts }, { maxFuel: MAX_FUEL }), both = [alice.principalId, bob.principalId].sort(bySort)
+  const long = (of: Uint8Array, least: bigint): RowTerms => ({ by: { kind: 'one', principalId: alice.principalId }, of, per: 2n ** 127n, from: 0n, only: { kind: 'one', principalId: alice.principalId }, bound: true, least, until: { kind: 'day', number: 2n ** 64n - 1n } })
+  // Each form differs from the others only at its end, so that telling them apart takes all of it
+  const form = (i: number) => long(money[0]!.resourceId, 2n ** 100n + BigInt(i)), of = (i: number) => money[i % 16]!.resourceId
+  const lay = (name: string, on: Scenario): Uint8Array[] => {
+    let body: IntentBody | undefined
+    on.run(name, { ...nothing, takes: times(32, i => ({ from: { owner: alice.principalId, resourceId: of(i) }, amount: 10n ** 20n, to: alice.principalId, laid: { terms: { ...long(of(i + 1), 1n), only: null, by: null, bound: false }, form: form(i) } })) }, null, { edit: b => { body = b } })
+    return times(32, i => rowId(txId(body!), i))
+  }
+  const branch = (name: string, f: (b: Scenario) => void) => { const b = s.branch(name); f(b); return b }
+  const buy = (rows: Uint8Array[], wants: number): IntentPlan => ({ signers: [bob.principalId], takes: times(32, i => i < 16
+    ? { from: { rowId: rows[i]! }, amount: 1n, by: bob.principalId, to: bob.principalId }
+    : { from: { owner: bob.principalId, resourceId: of(i - 15) }, amount: 1n, to: alice.principalId, laid: { terms: form(i - 16), form: null } }),
+    wants: times(wants, i => ({ to: bob.principalId, of: of(i), amount: 1n, form: null })) })
+  return [
+    branch('32 rows laid', b => { lay('32 rows laid', b) }),
+    branch('16 rows bought in 16 forms', b => { b.run('bought', buy(lay('laid', b), 16), null) }),
+    branch('16 rows bought and one want too much', b => { const p = buy(lay('laid', b), 16); b.run('bought', { ...p, wants: [...p.wants!.slice(1), { ...p.wants![15]!, amount: 2n }] }, null) }),
+    branch('32 rows taken back', b => { const rows = lay('laid', b); b.run('back', { ...nothing, takes: rows.map(rowId => ({ from: { rowId }, amount: 10n ** 20n, by: alice.principalId, to: alice.principalId })) }, null) }),
+    branch('32 takes from one row, each laid again', b => { const [row] = lay('laid', b); b.run('again', { ...nothing, takes: times(32, i => ({ from: { rowId: row! }, amount: 1n, by: alice.principalId, to: bob.principalId, laid: { terms: form(i), form: form(i + 1) } })) }, null) }),
+    branch('32 payments to and fro', b => { b.run('to and fro', { signers: both, takes: times(32, i => { const [x, y] = i < 16 ? [alice, bob] : [bob, alice]; return { from: { owner: x.principalId, resourceId: of(i) }, amount: 5n, to: y.principalId } }) }, null) }),
+    branch('32 rows that are not there', b => { b.run('not there', { ...nothing, takes: ids('row', 32).map(rowId => ({ from: { rowId }, amount: 1n, by: alice.principalId, to: alice.principalId })) }, null) }),
+  ]
+}
 function supply(): Scenario[] {
   const art = times(16, i => descriptor(alice, 'art ' + i, { kind: 'non-fungible' })).sort((a, b) => bySort(a.resourceId, b.resourceId)), all = art.map(d => d.resourceId)
   const limits = { total: 10n ** 6n, perTx: null, period: { lengthMs: 1000n, amount: 10n ** 6n } }
@@ -221,4 +248,4 @@ export function brim(): Scenario[] {
   return [at('exactly what it may count', steps, 'accepted'), at('a step short of its end', steps - 1n, 'predicate:fuel_exhausted@5'), at('one more than it may count', steps + 1n, 'bounds:exceeded@1')]
 }
 /** `loops`: Lean runs a program to its end before it compares the steps with the limit, so it gets one with fewer. */
-export const badTransactions = (loops = 3): Scenario[] => [...programs(loops), ...rows(), ...supply(), ...imports(), ...allowances(), ...bytes()]
+export const badTransactions = (loops = 3): Scenario[] => [...programs(loops), ...rows(), ...deals(), ...supply(), ...imports(), ...allowances(), ...bytes()]

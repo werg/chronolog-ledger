@@ -43,6 +43,10 @@ pub fn genesis_id(log: &Id, domain: &str) -> Id {
 pub fn fresh_object_id(tx: &Id, index: u32) -> Id {
     Preimage::new("chronolog-ledger/obj/v1").raw(tx).index(index).hash()
 }
+/// The row that take `index` of a transition lays.
+pub fn row_id(tx: &Id, index: u32) -> Id {
+    Preimage::new("chronolog-ledger/row/v1").raw(tx).index(index).hash()
+}
 /// What a required signer signs.
 pub fn signed_payload(log: &Id, domain: &str, tx: &Id) -> Id {
     Preimage::new("chronolog-ledger/tx-sig/v1").raw(log).framed(domain).raw(tx).hash()

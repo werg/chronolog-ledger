@@ -5,7 +5,7 @@ use crate::accounts::{self, Guarded, Touched};
 use crate::capabilities::{check_shape, granting_object, revoking_object, Grants, Parts};
 use crate::conservation::{self, check_descriptor, strictly_sorted, Definitions};
 use crate::findings::FINDING;
-use crate::ids::{content_ref, hex, object_principal, principal_id, sha256, signed_payload, Id, PublicKey, Signature};
+use crate::ids::{content_ref, hex, object_principal, principal_id, row_id, sha256, signed_payload, Id, PublicKey, Signature};
 use crate::imports::{ImportSource, LedgerImport};
 use crate::state::{pair, ref_key, refuse, require, Add, Balance, Code, Fault, Host, OrRefuse, Rule, State, Stop, Table, Topic, Writes};
 use crate::topics::{How, Named};
@@ -17,7 +17,9 @@ use crate::value::V;
 use crate::view::{context, target_view, Checked, Imported};
 use crate::{
     cbor::{encode, Canonical},
-    names, size, work,
+    names,
+    rows::{self, Source},
+    size, work,
 };
 use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
 use crl_core::{Program, Verdict, Views};
@@ -203,6 +205,9 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
         && b.definitions.len() <= MAX_DEFINITIONS
         && b.programs.len() <= MAX_PROGRAMS
         && b.guards.len() <= MAX_GUARDS
+        && b.rows.len() <= rows::MAX_ROWS
+        && b.takes.len() <= rows::MAX_TAKES
+        && b.wants.len() <= rows::MAX_WANTS
         && b.outputs.iter().all(|o| o.datum.len() <= max_datum && o.resources.len() <= MAX_OBJECT_RESOURCES)
         && steps <= bounds.max_fuel as u128
         && bounds.max_fuel <= call.authority.max_fuel
@@ -223,6 +228,7 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
         && !b.refs.iter().enumerate().any(|(i, r)| repeated(i, r));
     require(formed, "intent:malformed_inputs")?;
     accounts::check_shapes(b)?;
+    rows::check_shapes(b)?;
     for o in &b.outputs {
         if let OwnershipGuard::Shared { domain_id, .. } = &o.ownership {
             require(*domain_id == b.domain_id, "intent:wrong_domain")?;
@@ -466,7 +472,8 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     let inputs = b.inputs.iter().map(|r| read_object(state, r, true)).collect::<Rule<Vec<_>>>()?;
     let (refs, imports) = read_references(state, b, call, host)?;
     let guarded = Guarded::new(inputs.iter().chain(&refs));
-    let accounts = accounts::touched(state, b, uses, &guarded)?;
+    let lying = rows::load(state, b)?;
+    let accounts = accounts::touched(state, b, uses, &guarded, &lying)?;
     require(accounts.len() <= MAX_ACCOUNTS, "bounds:exceeded")?;
     let definitions = Definitions::new(&b.definitions, *state);
     let mut used_imports = Vec::with_capacity(imports.len());
@@ -522,6 +529,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
 
     *stage = 4;
     let conserved = conservation::check(state, b, &inputs, &definitions)?;
+    let dealt = rows::deal(rows::day(call.effective_time_ms), &lying, &b.signers, &b.wants, &b.takes)?;
     let balances = accounts::settle(&accounts)?;
     parts.check_outputs(&mut grants)?;
 
@@ -606,6 +614,16 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
                 writes.rows.insert((topic, Table::Balances, a.resource_id.to_vec()), Balance { amount }.row());
             }
             None => writes.adds.entry(topic).or_default().push(Add::Money(a.resource_id, a.paid_in)),
+        }
+    }
+    for ((source, r), left) in b.rows.iter().zip(&lying).zip(&dealt.left) {
+        if let (Source::Row { id }, Some(row)) = (source, r.lying(*left)) {
+            writes.rows.insert((Topic::Row(*id), Table::Rows, Vec::new()), (*left > 0).then(|| encode(&row)));
+        }
+    }
+    for (i, r) in dealt.rows.iter().enumerate() {
+        if let Some(row) = r.lying(r.n) {
+            writes.adds.entry(Topic::Row(row_id(&tx_id, crate::cbor::place(i)))).or_default().push(Add::Row(Table::Rows, Vec::new(), encode(&row)));
         }
     }
     for (id, d) in definitions.brought() {

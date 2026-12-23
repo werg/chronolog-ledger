@@ -29,6 +29,7 @@ fn work(b: &IntentBody, bytes: usize) -> u64 {
     let deltas: usize = b.deltas.iter().map(|d| 1 + d.entry.units().len()).sum();
     let refs = |f: fn(&ReadOnlyRef) -> bool| b.refs.iter().filter(|r| f(r)).count();
     let rows = b.withdrawals.len() + entries + deltas + b.definitions.len() + refs(|r| matches!(r, ReadOnlyRef::Import { .. }));
+    let rows = rows + b.rows.len() + b.takes.len() + b.wants.len();
     let objects = refs(|r| matches!(r, ReadOnlyRef::Object { .. }));
     let objects = objects + b.inputs.len() + b.outputs.len() + b.uses.len() + b.deltas.len() + b.revocations.len();
     let predicates = b.redeemers.len() + b.programs.len();

@@ -48,11 +48,13 @@ const plain = (v: CborVal): unknown => v.tag === 'map' ? Object.fromEntries(Obje
 export const MODULE = new Uint8Array(32).fill(7)
 export type RowKey = readonly [topic: string, table: string, key: Uint8Array]
 export type Row = readonly [...RowKey, row: Uint8Array]
-export const topic = (kind: 'account' | 'asset' | 'object' | 'program' | 'supply', id: Uint8Array) => kind + '/' + toHex(id)
+export const topic = (kind: 'account' | 'asset' | 'object' | 'program' | 'row' | 'supply', id: Uint8Array) => kind + '/' + toHex(id)
 /** The place of an object. */
 export const objectKey = (r: HeldRef): RowKey => [r.holder ? topic('account', r.holder) : topic('object', r.objectId), 'objects', r.objectId]
 /** The place of the marker that says it was used up. */
 export const consumedKey = (r: HeldRef): RowKey => [objectKey(r)[0], 'consumed', encodeLedgerCbor(toCbor([r.objectId, r.version]))]
+/** The place of a row that was laid. */
+export const rowKey = (id: Uint8Array): RowKey => [topic('row', id), 'rows', new Uint8Array()]
 export const balanceKey = (who: Uint8Array, asset: Uint8Array): RowKey => [topic('account', who), 'balances', asset]
 
 /** One state of a ledger. */

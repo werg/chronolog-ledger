@@ -50,6 +50,8 @@ structure LedgerState where
   domainId : String
   objects : List VersionedObject := []
   accounts : Accounts := []
+  /-- The rows that were laid, by id, with something left in each. -/
+  laid : LaidRows := []
   consumed : List (HeldRef × ConsumedMarker) := []
   definitions : List ResourceDescriptor := []
   supply : List SupplyRecord := []
@@ -183,6 +185,7 @@ def withinBounds (c : BatchContext) (b : IntentBody) : Prop :=
   b.proposedOutputs.length ≤ min maxOutputs b.declaredBounds.maxOutputs ∧ b.requiredSigners.length ≤ maxSigners ∧
   b.namedImports.length ≤ maxImports ∧ b.statementDigests.length ≤ maxStatements ∧ b.capabilityUses.length ≤ maxUses ∧ b.revocations.length ≤ maxRevocations ∧
   b.definitions.length ≤ maxDefinitions ∧ b.programs.length ≤ maxPrograms ∧ b.guards.length ≤ maxGuards ∧
+  b.sources.length ≤ maxRows ∧ b.takes.length ≤ maxTakes ∧ b.wants.length ≤ maxWants ∧
   (∀ o ∈ b.proposedOutputs, o.datum.size ≤ min b.declaredBounds.maxDatumBytes maxDatumBytes ∧
     o.resources.length ≤ maxObjectResources) ∧
   b.steps ≤ b.declaredBounds.maxFuel ∧ b.declaredBounds.maxFuel ≤ c.remainingFuel ∧ c.count b + b.steps ≤ c.remainingFuel
@@ -261,6 +264,7 @@ def syntaxStage (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : R
   require (withinBounds c b) "bounds:exceeded"
   require (wellFormed tx) "intent:malformed_inputs"
   checkAccountShapes b
+  checkRowShapes b
   each (checkOutputShape b) b.proposedOutputs
   let outputs ← materialize b id
   require (∀ o ∈ outputs, o.datum.size ≤ min b.declaredBounds.maxDatumBytes maxDatumBytes) "bounds:exceeded"
@@ -398,6 +402,8 @@ def checkOutputGuard (k : Known) (inputs : List VersionedObject) (o : ProposedOb
 
 structure Authorized where
   loaded : Loaded
+  /-- The rows it takes from, as they were. -/
+  rows : Rows.State
   imports : List ImportUse
   published : List (Digest32 × Program)
   /-- The uses, the acts among them, and `grants` with revocations and charges applied. -/
@@ -407,7 +413,8 @@ def readStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (outputs : L
   let inputs ← collect (readInput s) b.consumedInputs
   let refs ← steps (readReference c s b) {} b.readOnlyRefs
   require (refs.imports.length = c.imports.length) "import:mismatch"
-  require ((touchedAccounts b).length ≤ maxAccounts) "bounds:exceeded"
+  let rows ← collect (loadRow s.accounts s.laid) b.sources
+  require ((touchedAccounts b rows).length ≤ maxAccounts) "bounds:exceeded"
   let imports ← collect (useImport s b ⟨inputs, refs.objects, outputs⟩ (knownTo s b []).definition) refs.imports
   require (∀ o ∈ inputs, o.ownership ≠ .immutable) "object:immutable_consumed"
   each checkNewOutput outputs
@@ -417,17 +424,18 @@ def readStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (outputs : L
   each (checkOutputGuard k inputs) b.proposedOutputs
   let loaded : Loaded := ⟨inputs, refs.objects, outputs⟩
   let authority ← authorize b c.effectiveTimeMs k.definition s.grants loaded
-  .ok ⟨loaded, imports, published, authority⟩
+  .ok ⟨loaded, rows, imports, published, authority⟩
 
 /-! ## Stage 4: conservation, accounts and capability outputs -/
 
 def LedgerState.ledgered (s : LedgerState) (k : Known) : Ledgered := ⟨k.definition, s.supply, s.units.map Prod.fst⟩
 
-def settleStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (a : Authorized) : Result (Balance × Accounts × Grants) := do
+def settleStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (a : Authorized) : Result (Balance × Rows.State × Accounts × Grants) := do
   let balance ← checkConservation (s.ledgered (knownTo s b a.published)) b a.loaded.inputs
-  let accounts ← settleAccounts s.accounts b
+  let after ← deal c.effectiveTimeMs b a.rows
+  let accounts ← settleAccounts s.accounts b a.rows
   let grants ← checkCapabilityOutputs b c.effectiveTimeMs a.loaded a.authority.grants
-  .ok (balance, accounts, grants)
+  .ok (balance, after, accounts, grants)
 
 /-! ## Stage 5: predicates -/
 
@@ -550,10 +558,11 @@ def keptOutputs (b : IntentBody) (outputs : List VersionedObject) : List Version
   ((outputs.zip b.proposedOutputs).filter (!·.2.isPayment)).map Prod.fst
 
 def commit (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (a : Authorized) (balance : Balance)
-    (accounts : Accounts) (grants : Grants) (effects : List (Topic × EffectIntent)) : LedgerState :=
+    (after : Rows.State) (accounts : Accounts) (grants : Grants) (effects : List (Topic × EffectIntent)) : LedgerState :=
   { s.mark b.once p.id with
     objects := keptOutputs b p.outputs ++ s.objects.filter fun o => o.ref.objectId ∉ b.consumedInputs.map (·.objectId)
     accounts := accounts
+    laid := settleRows s.laid b p.id after
     consumed := b.consumedInputs.map (fun r => (r, ⟨p.id, c.factId, c.effectiveTimeMs, ((s.object? r.objectId).map objectHash).getD ByteArray.empty⟩)) ++ s.consumed
     definitions := b.definitions ++ s.definitions
     supply := balance.supply ++ s.supply.filter fun x => x.resourceId ∉ balance.supply.map (·.resourceId)
@@ -577,6 +586,8 @@ structure Accepted where
   statements : List (Digest32 × StatementCore)
   authorized : Authorized
   balance : Balance
+  /-- The rows it took from with what is left in each, then those that its takes laid. -/
+  after : Rows.State
   accounts : Accounts
   grants : Grants
   effects : List (Topic × EffectIntent)
@@ -587,7 +598,7 @@ inductive Outcome where
 
 def checkedView (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (statements : List (Digest32 × StatementCore))
     (a : Authorized) : CheckedTx :=
-  ⟨b, p.id, c.effectiveTimeMs, a.loaded, statements, a.imports, c.sources, a.authority.acts, s.accounts, c.caps, s.grants⟩
+  ⟨b, p.id, c.effectiveTimeMs, a.loaded, statements, a.imports, c.sources, a.authority.acts, s.accounts, a.rows, c.caps, s.grants⟩
 
 /-- The pure six-stage transition. A refused one writes nothing, and counts all the same. -/
 def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Outcome :=
@@ -601,7 +612,7 @@ def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Ou
       | .error e => .rejected e 3 count
       | .ok a => match settleStage c s b a with
         | .error e => .rejected e 4 count
-        | .ok (balance, accounts, grants) =>
+        | .ok (balance, after, accounts, grants) =>
           let k := knownTo s b a.published
           let required := requiredPredicates s.grants b a.loaded k
           match checkRedeemers required b.redeemersByTarget with
@@ -613,7 +624,7 @@ def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Ou
             | (n, .error e) => .rejected e 5 (count + n)
             | (n, .ok effects) => match checkFindings c s statements with
               | .error e => .rejected e 5 (count + n)
-              | .ok () => .accepted ⟨commit c s b p a balance accounts grants effects, n, count + n, p, statements, a, balance, accounts, grants, effects⟩
+              | .ok () => .accepted ⟨commit c s b p a balance after accounts grants effects, n, count + n, p, statements, a, balance, after, accounts, grants, effects⟩
 
 /-- Stage 0, and all that follows: `intent` as it came, and whether what came with it could be read. What costs
     too much by its bytes alone is not read, and what cannot be read counts its bytes. -/
@@ -663,6 +674,7 @@ def LedgerState.rows (s : LedgerState) : Result (List (Topic × ByteArray × Row
     ← s.forever.mapM fun ((p, id), tx) => row (.account p) .onceEver id (.bytes tx),
     -- A program's bytes are its row as they are
     ← s.programs.mapM fun (r, p) => do return (.program r, Slot.programs.key .empty, .bytes (← p.encode)),
+    ← s.laid.mapM fun (id, r) => row (.row id) .rows .empty (encodeRow r),
     ← s.supply.mapM fun x => row (.supply x.resourceId) .supply .empty x.encode,
     ← s.units.mapM fun ((r, u), id) => row (.supply r) .units u (fields [("mintTxId", .bytes id)])]
 

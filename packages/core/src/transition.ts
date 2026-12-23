@@ -136,6 +136,35 @@ export interface CapabilityUse {
  * (`ProposedIdentity`).
  */
 export interface Withdrawal { principalId: Bytes32; resourceId: Bytes32; amount: U256 }
+/** Somebody the terms of a row name: one, or whoever lays it. */
+export type Named = { kind: 'one'; principalId: Bytes32 } | { kind: 'layer' }
+/** How a row may leave its owner without them (Spec 17 §2). Days are counted from 1970, and are the same everywhere. */
+export interface RowTerms {
+  /** Who may let it go. Null: anybody. */
+  by: Named | null
+  /** For each begun `per` of it the owner gets at least `least` of `of`, from others and in the same transition. Without `per` the row is one piece. */
+  of: Bytes32
+  least: U256
+  per: U256 | null
+  /** To whom alone, besides the owner. */
+  only: Named | null
+  /** The first day on which it may leave. */
+  from: U64
+  /** From then on only the owner may touch it. In `days`: so many after the one on which it is laid, 36,525 at most. */
+  until: { kind: 'day' | 'days'; number: U64 }
+  /** Whether the owner has to wait for `until` too. */
+  bound: boolean
+}
+/** What an owner attaches to a row they lay. `form`: under which terms they take what they are paid, as whoever pays has to write them. Null: free. */
+export interface Laying { terms: RowTerms; form: RowTerms | null }
+/** A row that a transition takes from: what somebody has free of an asset, or one that was laid. */
+export type RowSource = { kind: 'balance'; owner: Bytes32; resourceId: Bytes32 } | { kind: 'row'; rowId: Bytes32 }
+/** So much of `rows[row]` goes to somebody, on the word of `by`, who signs. Only the owner of the row may attach something to it there. */
+export interface RowTake { row: number; amount: U256; by: Bytes32; to: Bytes32; laid: Laying | null }
+/** What somebody has to get from others in all, beside what their rows say. */
+export interface RowWant { to: Bytes32; of: Bytes32; amount: U256; form: RowTerms | null }
+/** A row that was laid, as it lies there: every name and day filled in. */
+export interface LaidRow { owner: Bytes32; resourceId: Bytes32; amount: U256; laid: Laying }
 export interface ResourceDelta {
   entry: ResourceEntry
   direction: 'mint' | 'burn'
@@ -157,6 +186,11 @@ export interface IntentBody {
   domainId: string
   authorityCutMs: U64
   requiredSigners: Bytes32[]
+  /** What `takes` take from, each once. */
+  rows: RowSource[]
+  /** All carried out or none. */
+  takes: RowTake[]
+  wants: RowWant[]
   consumedInputs: HeldRef[]
   /** The programs whose word is needed for what is there already: which these are does not follow from the rest. Sorted. */
   guards: Bytes32[]
@@ -289,6 +323,12 @@ function wireDescriptor(d: Omit<ResourceDescriptor, 'resourceId'>) {
     policyPredicateRef: wireCas(d.policyPredicateRef), metadataDigest: fixedBytes(d.metadataDigest) }
 }
 
+const wireNamed = (n: Named | null) => n && (n.kind === 'one' ? { kind: n.kind, principalId: fixedBytes(n.principalId) } : { kind: n.kind })
+const wireTerms = (t: RowTerms | null) => t && { by: wireNamed(t.by), of: fixedBytes(t.of), least: wireAmount(t.least), per: wireLimit(t.per), only: wireNamed(t.only),
+  from: checkedUint(t.from), until: { kind: t.until.kind, number: checkedUint(t.until.number) }, bound: t.bound }
+const wireLaying = (l: Laying | null) => l && { terms: wireTerms(l.terms), form: wireTerms(l.form) }
+export const encodeLaidRow = (r: LaidRow): CborVal => toCbor({ owner: fixedBytes(r.owner), resourceId: fixedBytes(r.resourceId), amount: wireAmount(r.amount), laid: wireLaying(r.laid) })
+
 type Described = Omit<ResourceDescriptor, 'resourceId'>
 export const encodeResourceDescriptor = (d: Described): CborVal => toCbor(wireDescriptor(d))
 /** An asset is called by all that is said of it. */
@@ -308,6 +348,9 @@ export function encodeIntentBody(b: IntentBody): CborVal {
   const lim = b.declaredBounds
   return toCbor({
     once: { at: fixedBytes(b.once.at), id: fixedBytes(b.once.id) }, logId: fixedBytes(b.logId), domainId: b.domainId, authorityCutMs: checkedUint(b.authorityCutMs),
+    rows: b.rows.map(r => r.kind === 'balance' ? { kind: r.kind, owner: fixedBytes(r.owner), resourceId: fixedBytes(r.resourceId) } : { kind: r.kind, rowId: fixedBytes(r.rowId) }),
+    takes: b.takes.map(t => ({ row: checkIndex(t.row), amount: wireAmount(t.amount), by: fixedBytes(t.by), to: fixedBytes(t.to), laid: wireLaying(t.laid) })),
+    wants: b.wants.map(w => ({ to: fixedBytes(w.to), of: fixedBytes(w.of), amount: wireAmount(w.amount), form: wireTerms(w.form) })),
     requiredSigners: wireIds(b.requiredSigners), consumedInputs: b.consumedInputs.map(wireHeld), guards: wireIds(b.guards),
     withdrawals: b.withdrawals.map(w => ({ principalId: fixedBytes(w.principalId), resourceId: fixedBytes(w.resourceId), amount: wireAmount(w.amount) })),
     readOnlyRefs: b.readOnlyRefs.map(r => r.kind === 'object' ? { kind: r.kind, objectRef: wireHeld(r.objectRef) }
@@ -416,7 +459,21 @@ const readDescribed = fields<Described>({
   maxSupply: nullable(amount), policyPredicateRef: nullable(casRef), metadataDigest: digest,
 })
 const readDescriptor: Reader<ResourceDescriptor> = v => described(readDescribed(v))
+const above = <T extends bigint>(read: Reader<T>, most?: T): Reader<T> => v => {
+  const n = read(v)
+  if (n < 1n || most !== undefined && n > most) throw new TypeError('row terms')
+  return n
+}
+const readNamed = nullable(byKind<Named>({ one: fields({ kind: oneOf('one'), principalId: digest }), layer: fields({ kind: oneOf('layer') }) }))
+const readTerms = fields<RowTerms>({
+  by: readNamed, of: digest, least: amount, per: nullable(above(amount)), only: readNamed, from: u64, bound: flag,
+  until: byKind<RowTerms['until']>({ day: fields({ kind: oneOf('day'), number: u64 }), days: fields({ kind: oneOf('days'), number: above(u64, 36_525n) }) }),
+})
+const readLaying = fields<Laying>({ terms: readTerms, form: nullable(readTerms) })
 const readBody = fields<IntentBody>({
+  rows: list(byKind<RowSource>({ balance: fields({ kind: oneOf('balance'), owner: digest, resourceId: digest }), row: fields({ kind: oneOf('row'), rowId: digest }) })),
+  takes: list(fields<RowTake>({ row: u32, amount, by: digest, to: digest, laid: nullable(readLaying) })),
+  wants: list(fields<RowWant>({ to: digest, of: digest, amount, form: nullable(readTerms) })),
   once: fields<Once>({ at: digest, id: digest }), logId: digest, domainId, authorityCutMs: u64,
   requiredSigners: list(digest), consumedInputs: list(readHeld), guards: list(digest),
   withdrawals: list(fields<Withdrawal>({ principalId: digest, resourceId: digest, amount })),
@@ -448,6 +505,7 @@ export const decodeVersionedObject = (v: Encoded) => readValue(v, fields<Version
   ...content, objectId: digest, version: u64, domainId,
   provenance: fields<VersionedObject['provenance']>({ originLogId: digest, originDomainId: domainId, createdTxId: digest }),
 }))
+export const decodeLaidRow = (v: Encoded) => readValue(v, fields<LaidRow>({ owner: digest, resourceId: digest, amount, laid: readLaying }))
 export const decodeSignedStatement = (v: Encoded) => readPart(v, fields<SignedStatement>({
   core: fields<StatementCore>({ logId: digest, domainId, authorityCutMs: u64, typeId: digest, signers: list(digest), payload: canonical }),
   signatures: list(signature),

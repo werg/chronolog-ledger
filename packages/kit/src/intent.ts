@@ -1,7 +1,7 @@
 import {
   compareBytes, encodeEvidence, encodeFinding, encodePayload, encodeTransaction, equalBytes, FINDING, freshObjectId, heldRef, importIdOf, objectPrincipal, onceUntil, principalId, sigPayload, signMLDSA65Sync, statementDigest, toHex, txId,
-  type Capability, type CapabilityUse, type CapRef, type Evidence, type Finding, type IntentBody, type LedgerImport, type ObjectRef, type Once, type OwnershipGuard, type PredicateTarget, type ResourceDescriptor,
-  type ResourceEntry, type SignedStatement, type StatementCore, type TransitionIntent, type VersionedObject, type Withdrawal,
+  type Capability, type CapabilityUse, type CapRef, type Evidence, type Finding, type IntentBody, type Laying, type LedgerImport, type ObjectRef, type Once, type OwnershipGuard, type PredicateTarget, type ResourceDescriptor,
+  type ResourceEntry, type RowSource, type RowWant, type SignedStatement, type StatementCore, type TransitionIntent, type VersionedObject, type Withdrawal,
 } from '@chronolog-ledger/core'
 import { encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
 
@@ -49,8 +49,14 @@ export type NamedUse =
   | { capability: Cap; act: ObjectRef | From; amount: bigint }
   /** Take `resourceId` out of `withdraw`'s account. */
   | { capability: Cap; withdraw: Uint8Array; resourceId: Uint8Array }
+/** What somebody has free of an asset, or a row that was laid. */
+export type RowFrom = { owner: Uint8Array; resourceId: Uint8Array } | { rowId: Uint8Array }
+/** So much of it goes to somebody (`RowTake`). By default on the word of whoever is named in `from` or signs alone. */
+export interface Taking { from: RowFrom; amount: bigint; to: Uint8Array; by?: Uint8Array; laid?: Laying | null }
 export interface IntentPlan {
   signers: readonly Uint8Array[]
+  takes?: readonly Taking[]
+  wants?: readonly RowWant[]
   inputs?: readonly Guarded[]
   withdrawals?: readonly Drawn[]
   refs?: readonly Held[]
@@ -131,6 +137,14 @@ export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
   const target = (x: Imported['to']): PredicateTarget => 'delta' in x ? { kind: 'resourceDelta', index: x.delta }
     : 'withdraw' in x ? { kind: 'withdrawal', index: withdrawalIndex(x) } : { kind: 'input', index: inputIndex(x) }
   const outputs = plan.outputs ?? [], deltas = plan.deltas ?? []
+  const takes = plan.takes ?? [], source = ({ from }: Taking): RowSource => 'rowId' in from ? { kind: 'row', rowId: from.rowId } : { kind: 'balance', ...from }
+  const nameOf = (r: RowSource) => r.kind === 'row' ? toHex(r.rowId) : toHex(r.owner) + toHex(r.resourceId)
+  const rows = [...new Map(takes.map(source).map(r => [nameOf(r), r])).values()], names = rows.map(nameOf)
+  const word = ({ from, by }: Taking) => {
+    const who = by ?? ('owner' in from ? from.owner : plan.signers.length === 1 ? plan.signers[0] : undefined)
+    if (!who) throw new TypeError('intent: nobody says who takes')
+    return who
+  }
   const redeemersByTarget: IntentBody['redeemersByTarget'] = []
   const redeem = (kind: PredicateTarget['kind'], index: number, x: Judged) => {
     if (x.redeemer) redeemersByTarget.push({ target: { kind, index }, redeemer: x.redeemer, fuelLimit: x.fuel ?? DEFAULT_PREDICATE_FUEL })
@@ -144,6 +158,7 @@ export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
   revoke.forEach((x, i) => redeem('revocation', i, x))
   return {
     once, logId: ledger.logId, domainId: ledger.domainId, authorityCutMs: ledger.authorityCutMs, requiredSigners: [...plan.signers].sort(compareBytes),
+    rows, takes: takes.map(t => ({ row: names.indexOf(nameOf(source(t))), amount: t.amount, by: word(t), to: t.to, laid: t.laid ?? null })), wants: [...(plan.wants ?? [])],
     consumedInputs: inputs.map(x => heldRef(x.object)), guards: guardsOf(plan),
     withdrawals: withdrawals.map(({ principalId, resourceId, amount }) => ({ principalId, resourceId, amount })),
     readOnlyRefs: [...(plan.refs ?? []).map(r => ({ kind: 'object' as const, objectRef: heldRef(r) })),

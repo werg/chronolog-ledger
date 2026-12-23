@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { decodeAnswers, encodeLedgerCbor, encodeQuestions, encodeVersionedObject, heldRef, isUnits, onceId, sha256, toCbor, toHex, txId, utf8, type Question, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
+import { decodeAnswers, encodeLedgerCbor, encodeQuestions, encodeVersionedObject, heldRef, isUnits, onceId, rowId, sha256, toCbor, toHex, txId, utf8, type Question, type ResourceEntry, type RowTerms, type VersionedObject } from '@chronolog-ledger/core'
 import { encodeProgram } from '@chronolog-ledger/crl-ref'
 import { topic } from '@chronolog-ledger/ledger-program/world'
 import { alice as payer, trading } from './checked-world.js'
@@ -27,6 +27,14 @@ it('tells what a ledger holds, by the program every replica runs', () => {
   expect(ask({ kind: 'program', bytes: true, program: ESCROW_REF[1] }, { kind: 'program', bytes: false, program: ESCROW_REF[1] }, { kind: 'program', bytes: true, program: nobody }, { kind: 'program', bytes: false, program: nobody }))
     .toEqual([encodeProgram(escrow), true, null, false])
   expect(ask({ kind: 'limits' })[0]).toMatchObject({ maxFuel: l.ref.maxFuel, open: false, checkable: false, bounds: { inputs: 32n, partBytes: 1_048_576n } })
+
+  // Half of Bob's money, for somebody else within two days, and what is left of it
+  const terms: RowTerms = { by: null, of: art.resourceId, least: 0n, per: 1n, only: { kind: 'layer' }, from: 0n, until: { kind: 'days', number: 2n }, bound: false }, mine = { owner: bob.principalId, resourceId: usd.resourceId }
+  const laying = l.transaction({ signers: [bob.principalId], takes: [{ from: mine, amount: 25n, to: bob.principalId, laid: { terms, form: null } }] }), row = rowId(txId(laying.intent.body), 0)
+  l.submit(laying)
+  l.apply({ signers: [bob.principalId], takes: [{ from: { rowId: row }, by: bob.principalId, amount: 5n, to: carol.principalId }] })
+  expect(ask({ kind: 'row', rowId: row }, { kind: 'row', rowId: nobody }, { kind: 'balance', ...mine }, { kind: 'balance', ...mine, owner: carol.principalId })).toEqual([{ ...mine, amount: 20n,
+    laid: { form: null, terms: { ...terms, only: { kind: 'one', principalId: bob.principalId }, until: { kind: 'day', number: l.now / 86_400_000n + 2n } } } }, null, 25n, 5n])
 
   // What is left of a grant counts what was used, and the limit of each transaction
   const left = () => ask({ kind: 'grant', giver: alice.principalId, timeMs: l.now, objectId: mint.objectId })[0]!.left, more = (n: bigint) => l.apply({ signers: [dave.principalId], refs: [mint], deltas: [{ entry: cash(n), direction: 'mint', capability: mint }], outputs: [{ ownership: owned(dave), resources: [cash(n)] }] })

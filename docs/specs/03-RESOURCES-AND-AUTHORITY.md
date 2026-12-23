@@ -292,6 +292,19 @@ interface CapabilityUse {
      | { kind: 'act'; target: PredicateTarget; amount: U256 }
 }
 interface Withdrawal { principalId: Bytes32; resourceId: Bytes32; amount: U256 }
+// Rows (Spec 17 §2). Days are whole days of the time that counts, in UTC
+type RowSource = { kind: 'balance'; owner: Bytes32; resourceId: Bytes32 } | { kind: 'row'; rowId: Bytes32 }
+type Named = { kind: 'one'; principalId: Bytes32 } | { kind: 'layer' }     // whoever lays the row
+interface RowTerms {
+  by: Named | null                    // who may let it go, besides the owner. null: anybody
+  of: Bytes32; least: U256; per: U256 | null   // at least `least` of `of` for each begun `per`, never 0. null: the whole row is one piece
+  only: Named | null
+  from: U64; until: { kind: 'day'; number: U64 } | { kind: 'days'; number: U64 }   // days: 1 to 36,525, from when it is laid
+  bound: boolean
+}
+interface Laying { terms: RowTerms; form: RowTerms | null }   // form: how the owner takes what they are paid. null: free
+interface RowTake { by: Bytes32; row: number; to: Bytes32; amount: U256; laid: Laying | null }   // row: its place in `rows`
+interface RowWant { to: Bytes32; of: Bytes32; amount: U256; form: RowTerms | null }
 interface ResourceDelta {
   entry: ResourceEntry
   direction: 'mint' | 'burn'
@@ -304,6 +317,9 @@ interface IntentBody {
   requiredSigners: Bytes32[]          // sorted, unique
   consumedInputs: ObjectRef[]         // sorted by objectId, unique
   withdrawals: Withdrawal[]           // sorted by principal, then resource, unique
+  rows: RowSource[]                   // what the takes take from, unique
+  takes: RowTake[]
+  wants: RowWant[]                    // what somebody has to get from others, beside what their rows say
   readOnlyRefs: ReadOnlyRef[]
   capabilityUses: CapabilityUse[]
   revocations: Bytes32[]              // sorted, unique
@@ -323,7 +339,8 @@ interface TransitionIntent { body: IntentBody; signatures: Uint8Array[] }   // o
 | inputs, withdrawals, references, outputs | 32 each | acts (`ActCap` uses) | 16 |
 | signers, deltas, statements | 16 each | imports, definitions | 8 each |
 | capability uses, revocations | 32 each | programs | 4 |
-| accounts withdrawn from or paid into | 64 | | |
+| accounts withdrawn from or paid into | 64 | rows, takes | 32 each |
+| wants | 16 | | |
 
 **Output references.** A datum map `{ kind: 'outputOrdinal', index }` names another output of the same intent. After `txId` it becomes `{ kind: 'existing', objectRef }` (`materializeOutputs`); any other shape, an index out of range, or an output paid into an account is refused (`intent:malformed_inputs`).
 
@@ -384,6 +401,8 @@ Stage 1  Syntax
       unique; one signature per signer; no statement or import twice  intent:malformed_inputs
   1f  withdrawals sorted, unique, above zero; a payment into an
       account has a principal, amounts, no datum, no capability         account:malformed
+      rows unique; takes and wants above zero and below 2^128, each
+      take from a row that is named                                    row:malformed
   1g  each output: shared domain, capability shape, a capability
       carries no value       intent:wrong_domain | capability:malformed | capability:carries_value
   1h  outputs materialize           intent:malformed_inputs | object:version_overflow | bounds:exceeded
@@ -400,6 +419,7 @@ Stage 3  Reads and authority
       each named import, in order: the one carried, its state
       certified, its row in that state                                 import:mismatch | qc:* | import:not_in_state
       no import carried that is not named                              import:mismatch
+      each row that was laid is there                                  row:absent
       at most 64 accounts                                              bounds:exceeded
       each named import, in order: a predicate acts on it, for whom
       it is not used up                                                import:bad_target | import:already_used
@@ -413,7 +433,12 @@ Stage 3  Reads and authority
   3h  revocations, spend, withdraw and act uses, owners, deltas, limits (§1.5)   capability:* | auth:missing_owner_signature
 Stage 4  Conservation, whatever any predicate says (§2.3)
   4a  value                                                            conservation:*
-  4b  each withdrawal is covered by the balance before the transition   account:insufficient
+      each take in order: who says it signs; they are the row's
+      owner and not bound, or its terms allow it; enough is left
+                                      row:not_signed | row:not_allowed | row:too_little
+      everybody is paid what their rows and wants say                  row:underpaid
+  4b  each withdrawal, and each take from a balance, is covered by the
+      balance before the transition                                    account:insufficient
   4c  each capability an output carries (§1.5, Issue)                  capability:*
 Stage 5  Predicates
   5a  redeemers match the required list                                predicate:missing_redeemer | predicate:unexpected_redeemer
@@ -421,7 +446,7 @@ Stage 5  Predicates
       verdict                predicate:bad_datum | predicate:bad_redeemer | bounds:exceeded |
                              predicate:fuel_exhausted | predicate:rejected(<code>)
   5c  each finding among the statements, by its evidence (Spec 07)      finding:mismatch | finding:not_found
-Stage 6  Commit: inputs move from objects to consumed; balances, outputs, programs, definitions, supply, units, grants,
+Stage 6  Commit: inputs move from objects to consumed; balances, rows, outputs, programs, definitions, supply, units, grants,
          intentions, used imports, the receipt and the request are written.
 ```
 
@@ -440,7 +465,7 @@ Everything whose size the sender chooses costs replicas work, not only predicate
 | The transition itself, with its receipts | 2,000 |
 | Each byte of the intent, the keys, the statements and the imports. Every signature brings 3,309 of them | 1 |
 | Each byte of evidence | 3 |
-| Each row of a few hundred bytes: a withdrawal, a resource entry of an output, a delta and each unit it mints or burns, a definition, an import | 1,000 |
+| Each row of a few hundred bytes: a withdrawal, a row, a take, a want, a resource entry of an output, a delta and each unit it mints or burns, a definition, an import | 1,000 |
 | Each object or capability named: an input, a reference to an object, an output, a use, a delta, a revocation | 10,000 |
 | Each redeemer, for the program it runs and what the program is shown; each program added | 40,000 |
 | Evidence that shows a step or a refusal of another ledger ([Spec 07](07-DISPUTES.md)): what that transaction counts by this table, with the fuel limits of its redeemers | at most 4,000,000 |

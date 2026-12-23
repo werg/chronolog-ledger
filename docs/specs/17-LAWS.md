@@ -60,6 +60,15 @@ All takes are carried out, or none.
 - *"At least 5 for each 0" is refused.* It would be a price of nothing.
 - *Who signs writes down how much they want in all,* and puts in what they will pay. A rate alone let 6 ku go for one apple when three were wanted, and what is left open goes to the thing.
 
+**In the kernel** (`crates/ledger/src/rows.rs`, and in Lean `Rows.lean` with `Accounts.lean`; the bytes are in [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md) §2.1):
+
+- An entry names its rows, each once: a balance, or a row that was laid. Each take names one of them, how much, to whom, who says so, and what is attached. *A take from a balance that attaches nothing is a payment.*
+- A row's id is a hash over the transition and the take's place in it. All of the row lies in one record in its topic: terms, form, owner, asset, amount. One with nothing left is deleted.
+- What a take brings lands free in the receiver's balance, or in a new row. Neither can be used in the same entry, since every take is from what was there before.
+- Laying a row, and paying into a balance, is an *add* in [14-TOPICS.md](14-TOPICS.md) §3. Taking from either is a *write*.
+- *A form that has a form itself* can't be asked for, and whoever pays with one has paid nothing.
+- The two kernels agree on every refusal, on the uses below and on random deals (`conformance/row-scenarios.ts`).
+
 **What is filled in when a row is laid,** and nowhere else:
 
 - *"Whoever lays this"* becomes their name, for `by` and `only`. It is written as a name that no place can have.
@@ -361,4 +370,5 @@ Computing time, memory, storage and bandwidth on others' devices are accounts li
 - **Who reads whose rows, and who rests on whose way out, must not form a circle.** A pool relies only on ones made before it, *also when its laws change*. Without the second half, 1,200 of 2,000 random histories ended in a circle of ways out (from the trial). For reading, one example shows the need, and it is not proved in general.
 - How shares held for some time are shown by named rows alone (section 9).
 - **Hidden amounts in rows.** The kernel's line is a sum with known factors, so a hidden proof could show it, with one more range for each owner. Whoever takes a part has to know what is in the row, or take all of it. Reasoned only.
-- Rows and standing orders in the kernel: their exact bytes, what they cost, and how the terms and the lanes of a row lie in the state.
+- **Standing orders and lanes in the kernel.** Rows are there (§2, "In the kernel"), each with one lane and its terms beside what is left. Contracts don't speak yet, only those who sign.
+- **That balances and stored rows change by just what a deal says** is tested, not proved. What is proved is that the kernel lets through only deals of which the laws hold (`deal_is_ok`).

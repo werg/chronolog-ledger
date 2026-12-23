@@ -30,6 +30,8 @@ export const principalId = (key: Uint8Array) =>
   prefixedHash('chronolog/principal/v1', fixedBytes(key, 1952))
 export const freshObjectId = (tx: Uint8Array, index: number) =>
   prefixedHash('chronolog-ledger/obj/v1', fixedBytes(tx), uint32be(index))
+/** The row that take `index` of a transition lays. */
+export const rowId = (tx: Uint8Array, index: number) => prefixedHash('chronolog-ledger/row/v1', fixedBytes(tx), uint32be(index))
 /** What a ledger's genesis is called, as if it were a transaction: its objects have their ids by it. */
 export const genesisId = (log: Uint8Array, domain: string) =>
   prefixedHash('chronolog-ledger/genesis/v1', fixedBytes(log), encodeUtf8LenPrefixed(domain))

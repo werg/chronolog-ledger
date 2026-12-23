@@ -2,6 +2,7 @@
 //! signers sign. The kernel knows no module; a module is a predicate over these types.
 use crate::cbor::{encode, head, write_text, Canonical, Cbor, Malformed, Read, Reader};
 use crate::ids::{fresh_object_id, object_principal, prefixed, Amount, DomainId, Id, Signature};
+use crate::rows::{Source, Take, Want};
 use crate::state::{Table, Topic};
 use crate::{choice, names, record};
 use alloc::{rc::Rc, vec::Vec};
@@ -331,7 +332,12 @@ impl Once {
 }
 record! { IntentBody {
     once: Once = "once",
+    /// The rows that `takes` take from, each once.
+    rows: Vec<Source> = "rows",
     log_id: Id = "logId",
+    /// All carried out or none (`rows::deal`).
+    takes: Vec<Take> = "takes",
+    wants: Vec<Want> = "wants",
     /// The programs whose word is needed for what is there already: which these are does not follow from the rest. Sorted.
     guards: Vec<Id> = "guards",
     domain_id: DomainId = "domainId",

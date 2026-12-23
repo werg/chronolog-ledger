@@ -27,9 +27,9 @@ def predicateWork : Nat := 40000
 /-- `CHECKABLE_FUEL`: the most a transition may take on a ledger whose steps others check. -/
 def maxCheckable : Nat := 4000000
 
-/-- The rows a transition names: accounts, holdings, units minted, definitions and imports. -/
+/-- The rows a transition names: those it takes from, takes and wants, accounts, holdings, units minted, definitions and imports. -/
 def IntentBody.rows (b : IntentBody) : Nat :=
-  b.withdrawals.length + (b.proposedOutputs.map (·.resources.length)).sum + b.definitions.length +
+  b.sources.length + b.takes.length + b.wants.length + b.withdrawals.length + (b.proposedOutputs.map (·.resources.length)).sum + b.definitions.length +
   (b.resourceDeltas.map fun d => match d.entry.holding with | .amount _ => 1 | .units us => 1 + us.length).sum +
   b.readOnlyRefs.countP fun | .imported .. => true | _ => false
 /-- The objects and capabilities it names. -/

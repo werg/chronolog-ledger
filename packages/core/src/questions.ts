@@ -1,8 +1,8 @@
 import { asRecord, decodeLedgerCbor, encodeLedgerCbor, expectTag, MAX_CBOR_BYTES, toCbor, type CborVal } from './cbor.js'
 import { amount, digest, domainId, fields, flag, list, nullable, raw, str, u64, type Reader } from './reader.js'
 import {
-  decodeConsumedMarker, decodeGrantRecord, decodeResourceDescriptor, decodeSupplyRecord, decodeUnitMarker, decodeVersionedObject,
-  type ConsumedMarker, type GrantRecord, type HeldRef, type Once, type ResourceDescriptor, type SupplyRecord, type UnitMarker, type VersionedObject,
+  decodeConsumedMarker, decodeGrantRecord, decodeLaidRow, decodeResourceDescriptor, decodeSupplyRecord, decodeUnitMarker, decodeVersionedObject,
+  type ConsumedMarker, type GrantRecord, type HeldRef, type LaidRow, type Once, type ResourceDescriptor, type SupplyRecord, type UnitMarker, type VersionedObject,
 } from './transition.js'
 import type { Bytes32, U64 } from './types.js'
 import type { U256 } from './u256.js'
@@ -28,6 +28,7 @@ export type Question =
   /** Whether the ledger has a program, or with `bytes` the program itself. */
   | { readonly kind: 'program'; readonly bytes: boolean; readonly program: Bytes32 }
   | { readonly kind: 'intention'; readonly holder: Bytes32; readonly effectId: Bytes32 }
+  | { readonly kind: 'row'; readonly rowId: Bytes32 }
   | { readonly kind: 'unit'; readonly unit: Bytes32; readonly resourceId: Bytes32 }
   | { readonly kind: 'limits' }
 
@@ -47,6 +48,8 @@ interface Answers {
   program: Uint8Array | boolean
   /** What a settled contract wrote to the outside, by Chronolog's id for it. */
   intention: { readonly id: Bytes32; readonly topic: string; readonly payload: CborVal } | null
+  /** One that was laid, as long as something is left in it. */
+  row: LaidRow | null
   unit: UnitMarker | null
   limits: LedgerLimits
 }
@@ -60,7 +63,7 @@ const read: { [K in Question['kind']]: Reader<unknown> } = {
   once: v => { const { txId, known, ...more } = asRecord(v); if (Object.keys(more).length) throw new TypeError('once'); return { txId: txId ? digest(txId) : null, known: flag(known!) } },
   import: nullable(fields<ImportMarker>({ atMs: u64, txId: digest, sourceLogId: digest, sourceDomainId: domainId })),
   program: v => v.tag === 'bool' ? v.value : nullable(raw)(v),
-  intention: nullable(fields({ id: digest, topic: str, payload: v => v })), unit: nullable(decodeUnitMarker),
+  intention: nullable(fields({ id: digest, topic: str, payload: v => v })), row: nullable(decodeLaidRow), unit: nullable(decodeUnitMarker),
   limits: fields<LedgerLimits>({ maxFuel: u64, open: flag, checkable: flag, bounds }),
 }
 

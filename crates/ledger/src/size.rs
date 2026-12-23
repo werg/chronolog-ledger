@@ -2,8 +2,10 @@
 //! that nobody else can make it larger by what they keep beside them.
 //!
 //! The kernel reads rows only through what is counted here. One that was forgotten is a fault, and never a silent read.
-use crate::ids::Id;
+use crate::cbor::place;
+use crate::ids::{row_id, Id};
 use crate::kernel::ref_of_output;
+use crate::rows::{Source, Take};
 use crate::state::{pair, ref_key, refuse, Add, Fault, Key, Rule, State, Stop, Table, Tables, Topic, Writes};
 use crate::topics::{Named, Uses};
 use crate::types::{CapRef, Direction, Held, Identity, IntentBody, ReadOnlyRef, Target, TargetKind, VersionedObject};
@@ -27,6 +29,7 @@ pub fn greatest(table: Table) -> usize {
         Table::OnceEven | Table::OnceOdd | Table::OnceEver => 35,
         Table::Supply => 138,
         Table::Units => 44,
+        Table::Rows => 722,
         Table::Intentions | Table::Objects | Table::Programs => 0,
     }
 }
@@ -209,6 +212,24 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<us
         if let Some((topic, actor)) = actor(target, b) {
             sum.row(topic, Table::Imports, &pair(&actor, import_id))?;
         }
+    }
+
+    for (r, t) in b.rows.iter().map(|r| (r, None)).chain(b.takes.iter().filter_map(|t| Some((b.rows.get(t.row as usize)?, Some(t))))) {
+        match (t, r) {
+            (None, Source::Row { id }) => sum.row(Topic::Row(*id), Table::Rows, &[])?,
+            (None, Source::Balance { owner, resource_id }) => sum.row(account(owner), Table::Balances, resource_id)?,
+            (Some(Take { laid: Some(_), .. }), _) => {}
+            (Some(t), Source::Balance { resource_id, .. }) => sum.row(account(&t.to), Table::Balances, resource_id)?,
+            // Of what it is, only the row says
+            (Some(t), Source::Row { id }) => {
+                if let Some(row) = state.row(id)? {
+                    sum.row(account(&t.to), Table::Balances, &row.resource_id)?;
+                }
+            }
+        }
+    }
+    for (i, _) in b.takes.iter().enumerate().filter(|(_, t)| t.laid.is_some()) {
+        sum.row(Topic::Row(row_id(&named.tx_id, place(i))), Table::Rows, &[])?;
     }
 
     // What follows from its objects, each at the value that is there, of whatever version

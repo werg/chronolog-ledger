@@ -20,6 +20,7 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 |---|---|---|
 | `objects` | object id | `VersionedObject`, the live version |
 | `accounts` | principal ‖ resource | `AccountRecord { balance }`. No row when the balance is 0 |
+| `rows` | none: the topic `row/<id>` has just this one | `{ laid: { terms, form }, owner, resourceId, amount }`, with the names and the day filled in ([Spec 17 §2](17-LAWS.md)). No row when nothing is left |
 | `consumed` | CBOR of `[object id, version]` | `ConsumedMarker { txId, factId, object, authorTimeMs }`, with the hash of the object's bytes |
 | `definitions` | resource id | `ResourceDescriptor` |
 | `supply` | resource id | `SupplyRecord { resourceId, circulating, totalBurned, totalMinted }`. Always there once the resource is defined |
@@ -37,6 +38,7 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 |---|---:|---|---|
 | `objects` | 14,209 | Yes: a shared or guarded object, by whoever uses it first. Never under one version | No. An id is a hash over the transaction that made it |
 | `accounts` | 43 | Yes: anyone can pay in | **Yes**, by whoever knows a member and a resource |
+| `rows` | 722 | Yes: whoever its terms let take from it | No. An id is a hash over the transaction that laid it |
 | `consumed` | 144 | Never, once there | By whoever knows the object. It tells that the object was used, and in which version |
 | `definitions` | 534 | Never, once there | By whoever knows the asset |
 | `supply` | 184 | Yes: by whoever may mint or burn | By whoever knows the asset |
@@ -174,6 +176,7 @@ A genesis has at most 16 MiB. A test starts the same one in many logs, and the k
 | `object` | `objectId` | the live object |
 | `consumed` | `objectId`, `version` | its marker |
 | `balance` | `owner`, `resourceId` | an amount, 0 without a row |
+| `row` | `rowId` | the row, as long as something is left in it |
 | `resource` | `resourceId` | `{ definition, supply }` |
 | `grant` | `objectId`, `timeMs` | `{ grants, left }`: its record and then its ancestors' from the nearest up, and the most a transaction at that time could still use of it under all their limits, `null` if there is none |
 | `request` | `signers`, `commandId` | the receipt of the transaction that had it |

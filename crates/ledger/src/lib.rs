@@ -25,6 +25,7 @@ pub mod messages;
 pub mod program;
 pub mod query;
 pub mod quorum;
+pub mod rows;
 pub mod size;
 pub mod state;
 pub mod topics;

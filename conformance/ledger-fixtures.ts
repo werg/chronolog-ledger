@@ -169,8 +169,8 @@ export class Scenario {
     })
   }
   /** The same ledger with the same past, to go another way from here. */
-  branch(name: string): Scenario {
-    const s = new Scenario(this.name + ', ' + name, this.genesis, this.binding, this.amended)
+  branch(name: string): this {
+    const s = new (this.constructor as new (...of: ConstructorParameters<typeof Scenario>) => this)(this.name + ', ' + name, this.genesis, this.binding, this.amended)
     s.steps.push(...this.steps)
     s.now = this.now
     for (const a of this.touched.values()) s.touch(a)

@@ -4,6 +4,7 @@
 //! puts that in the state.
 use crate::cbor::{decode, encode, Cbor};
 use crate::ids::{hex, unhex, Amount, Id};
+use crate::rows::Lying;
 use crate::types::{ConsumedMarker, Definition, GrantRecord, HeldRef, SupplyRecord, VersionedObject};
 use alloc::{borrow::Cow, collections::{BTreeMap, BTreeSet}, rc::Rc, string::String, vec::Vec};
 
@@ -69,15 +70,17 @@ pub enum Topic {
     /// An object that nobody can change.
     Object(Id),
     Program(Id),
+    /// So much of something that belongs to somebody, and under which terms it may leave them.
+    Row(Id),
     /// How much of an asset there is.
     Supply(Id),
 }
 impl Topic {
     /// In the order of the names.
-    const KINDS: [(&'static str, fn(Id) -> Self); 5] =
-        [("account/", Self::Account), ("asset/", Self::Asset), ("object/", Self::Object), ("program/", Self::Program), ("supply/", Self::Supply)];
+    const KINDS: [(&'static str, fn(Id) -> Self); 6] =
+        [("account/", Self::Account), ("asset/", Self::Asset), ("object/", Self::Object), ("program/", Self::Program), ("row/", Self::Row), ("supply/", Self::Supply)];
     pub fn id(&self) -> &Id {
-        let (Self::Account(id) | Self::Asset(id) | Self::Object(id) | Self::Program(id) | Self::Supply(id)) = self;
+        let (Self::Account(id) | Self::Asset(id) | Self::Object(id) | Self::Program(id) | Self::Row(id) | Self::Supply(id)) = self;
         id
     }
     pub fn name(&self) -> String {
@@ -86,7 +89,8 @@ impl Topic {
             Self::Asset(id) => (1, id),
             Self::Object(id) => (2, id),
             Self::Program(id) => (3, id),
-            Self::Supply(id) => (4, id),
+            Self::Row(id) => (4, id),
+            Self::Supply(id) => (5, id),
         };
         [Self::KINDS[kind].0, &hex(id)].concat()
     }
@@ -141,6 +145,8 @@ tables! {
     Supply = 12, "supply",
     /// Of a supply: every unit there ever was.
     Units = 13, "units",
+    /// A row that was laid, its topic's one row. 14 is a trial's.
+    Rows = 15, "rows",
 }
 impl Table {
     /// Whether its rows are records of 64 bytes, each in one hash of its own.
@@ -293,6 +299,9 @@ impl State<'_> {
     }
     pub fn balance(&self, owner: &Id, asset: &Id) -> Rule<Balance> {
         Balance::read(self.tables.get(&(Topic::Account(*owner), Table::Balances, asset.to_vec()))?.as_deref())
+    }
+    pub fn row(&self, id: &Id) -> Rule<Option<Lying>> {
+        self.read(Topic::Row(*id), Table::Rows, &[])
     }
     pub fn definition(&self, asset: &Id) -> Rule<Option<Definition>> {
         self.read(Topic::Asset(*asset), Table::Definitions, &[])

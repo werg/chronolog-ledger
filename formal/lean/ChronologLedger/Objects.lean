@@ -1,4 +1,5 @@
 import ChronologLedger.Cbor
+import ChronologLedger.Rows
 
 /-!
 # Spec 03's types and their canonical encodings
@@ -382,12 +383,74 @@ def Once.until_ (o : Once) : Option Nat :=
   let n := fromBigEndian (o.id.extract 0 4)
   if n = 2^32 - 1 then none else some n
 
+/-! ## Rows (Spec 17 §2)
+
+The laws of `Rows.lean` speak of numbers. A principal is one more than its bytes as a number, since 0 stands for whoever
+lays a row; an asset is its bytes as a number. -/
+
+def placeOf (p : PrincipalId) : Rows.Place := fromBigEndian p + 1
+def principalOf (p : Rows.Place) : PrincipalId := bigEndian 32 (p - 1)
+def assetOf (r : ResourceId) : Rows.Asset := fromBigEndian r
+def resourceOf (a : Rows.Asset) : ResourceId := bigEndian 32 a
+
+def encodeNamed (p : Rows.Place) : CborVal :=
+  if p = Rows.layer then fields [("kind", .text "layer")]
+  else fields [("kind", .text "one"), ("principalId", .bytes (principalOf p))]
+/-- `per` 0 is the whole row, and is written as nothing. -/
+def encodeTerms (c : Rows.Cond) : CborVal := fields [
+  ("by", nullable encodeNamed c.by_), ("of", .bytes (resourceOf c.pay)), ("least", amountBytes c.least),
+  ("per", if c.per = 0 then .null else amountBytes c.per), ("only", nullable encodeNamed c.only), ("from", .uint c.from_),
+  ("until", if c.days = 0 then fields [("kind", .text "day"), ("number", .uint c.until_)]
+    else fields [("kind", .text "days"), ("number", .uint c.days)]), ("bound", .bool c.bound)]
+/-- What an owner attaches to a row they lay. -/
+structure Laying where
+  terms : Rows.Cond
+  form : Option Rows.Cond
+  deriving DecidableEq
+def Laying.encode (l : Laying) : CborVal := fields [("terms", encodeTerms l.terms), ("form", nullable encodeTerms l.form)]
+
+/-- A row that a transition takes from: what somebody has free of an asset, or one that was laid. -/
+inductive RowSource where
+  | balance (k : AccountKey)
+  | row (id : Digest32)
+  deriving DecidableEq
+def RowSource.encode : RowSource → CborVal
+  | .balance k => fields [("kind", .text "balance"), ("owner", .bytes k.1), ("resourceId", .bytes k.2)]
+  | .row id => fields [("kind", .text "row"), ("rowId", .bytes id)]
+/-- So much of the row at `row` among the transition's goes to `to_`, on the word of `by_`. -/
+structure RowTake where
+  row : Nat
+  amount : U256
+  by_ : PrincipalId
+  to_ : PrincipalId
+  laid : Option Laying
+  deriving DecidableEq
+def RowTake.encode (t : RowTake) : CborVal := fields [("row", .uint t.row), ("amount", amountBytes t.amount.val), ("by", .bytes t.by_),
+  ("to", .bytes t.to_), ("laid", nullable Laying.encode t.laid)]
+/-- What somebody has to get from others in all, beside what their rows say. -/
+structure RowWant where
+  to_ : PrincipalId
+  of_ : ResourceId
+  amount : U256
+  form : Option Rows.Cond
+  deriving DecidableEq
+def RowWant.encode (w : RowWant) : CborVal := fields [("to", .bytes w.to_), ("of", .bytes w.of_), ("amount", amountBytes w.amount.val),
+  ("form", nullable encodeTerms w.form)]
+/-- A row that was laid, as its topic keeps it. -/
+def encodeRow (r : Rows.Row) : CborVal := fields [("owner", .bytes (principalOf r.owner)), ("resourceId", .bytes (resourceOf r.what)),
+  ("amount", amountBytes r.n), ("laid", (Laying.mk r.toCond r.form).encode)]
+
 structure IntentBody where
   logId : Digest32
   domainId : String
   authorityCutMs : Nat
   once : Once
   requiredSigners : List PrincipalId
+  /-- The rows that `takes` take from, each once. In the bytes they are called `rows`. -/
+  sources : List RowSource := []
+  /-- All carried out or none. -/
+  takes : List RowTake := []
+  wants : List RowWant := []
   /-- The programs whose word is needed for what is there already. Which these are does not follow from the rest, so
       whoever writes the transaction looks it up. Sorted. -/
   guards : List Digest32 := []
@@ -409,6 +472,7 @@ structure IntentBody where
 
 def encodeIntentBody (b : IntentBody) := fields [
   ("logId", .bytes b.logId), ("domainId", .text b.domainId), ("authorityCutMs", .uint b.authorityCutMs),
+  ("rows", .array (b.sources.map (·.encode))), ("takes", .array (b.takes.map (·.encode))), ("wants", .array (b.wants.map (·.encode))),
   ("once", b.once.encode), ("requiredSigners", byteStrings b.requiredSigners), ("guards", byteStrings b.guards), ("consumedInputs", .array (b.consumedInputs.map (·.encode))),
   ("withdrawals", .array (b.withdrawals.map (·.encode))),
   ("readOnlyRefs", .array (b.readOnlyRefs.map (·.encode))), ("capabilityUses", .array (b.capabilityUses.map (·.encode))),
@@ -709,11 +773,50 @@ def bounds (v : CborVal) : Result DeclaredBounds := do
   let [f, o, d, a, z] ← record ["maxFuel", "maxOutputs", "maxDatumBytes", "validFromMs", "validUntilMs"] v | throw invalid
   return ⟨← u64 f, ← upTo 65535 o, ← u32 d, ← opt u64 a, ← opt u64 z⟩
 
+def named (v : CborVal) : Result Rows.Place := do
+  match ← kind v with
+  | "layer" => let _ ← record ["kind"] v; return Rows.layer
+  | "one" =>
+    let [_, p] ← record ["kind", "principalId"] v | throw invalid
+    return placeOf (← digest p)
+  | _ => throw invalid
+def positive (n : Nat) : Result Nat := if n = 0 then throw invalid else return n
+/-- "At least 5 for each 0" would be a price of nothing, and "for 0 days" open to nobody: neither can be written. -/
+def terms (v : CborVal) : Result Rows.Cond := do
+  let [b, of_, l, p, o, f, u, w] ← record ["by", "of", "least", "per", "only", "from", "until", "bound"] v | throw invalid
+  let [_, n] ← record ["kind", "number"] u | throw invalid
+  let isDay := (← kind u) == "day"
+  unless isDay || (← kind u) == "days" do throw invalid
+  let number ← if isDay then u64 n else do positive (← upTo 36525 n)
+  let piece ← opt (fun v => do positive (← amount v).val) p
+  return {
+    by_ := ← opt named b, pay := assetOf (← digest of_), least := (← amount l).val, per := piece.getD 0,
+    only := ← opt named o, from_ := ← u64 f, until_ := if isDay then number else 0, days := if isDay then 0 else number, bound := ← flag w }
+def laying (v : CborVal) : Result Laying := do
+  let [t, f] ← record ["terms", "form"] v | throw invalid
+  return ⟨← terms t, ← opt terms f⟩
+def rowSource (v : CborVal) : Result RowSource := do
+  match ← kind v with
+  | "balance" =>
+    let [_, o, r] ← record ["kind", "owner", "resourceId"] v | throw invalid
+    return .balance (← digest o, ← digest r)
+  | "row" =>
+    let [_, i] ← record ["kind", "rowId"] v | throw invalid
+    return .row (← digest i)
+  | _ => throw invalid
+def rowTake (v : CborVal) : Result RowTake := do
+  let [r, n, b, t, l] ← record ["row", "amount", "by", "to", "laid"] v | throw invalid
+  return ⟨← u32 r, ← amount n, ← digest b, ← digest t, ← opt laying l⟩
+def rowWant (v : CborVal) : Result RowWant := do
+  let [t, o, n, f] ← record ["to", "of", "amount", "form"] v | throw invalid
+  return ⟨← digest t, ← digest o, ← amount n, ← opt terms f⟩
+
 def intentBody (v : CborVal) : Result IntentBody := do
-  let [l, dom, cut, o, sig, gs, ins, takes, refs, uses, revs, progs, defs, outs, deltas, reds, bnd] ← record ["logId", "domainId",
+  let [rs, ts, ws, l, dom, cut, o, sig, gs, ins, takes, refs, uses, revs, progs, defs, outs, deltas, reds, bnd] ← record ["rows", "takes", "wants", "logId", "domainId",
     "authorityCutMs", "once", "requiredSigners", "guards", "consumedInputs", "withdrawals", "readOnlyRefs", "capabilityUses", "revocations", "programs", "definitions",
     "proposedOutputs", "resourceDeltas", "redeemersByTarget", "declaredBounds"] v | throw invalid
   return {
+    sources := ← list rowSource rs, takes := ← list rowTake ts, wants := ← list rowWant ws,
     logId := ← digest l, domainId := ← domainId dom, authorityCutMs := ← u64 cut, once := ← once o, requiredSigners := ← list digest sig,
     guards := ← list digest gs, consumedInputs := ← list heldRef ins, withdrawals := ← list withdrawal takes, readOnlyRefs := ← list readOnlyRef refs, capabilityUses := ← list capabilityUse uses,
     revocations := ← list revocation revs, programs := ← list canonical progs, definitions := ← list descriptor defs, proposedOutputs := ← list proposedObject outs,

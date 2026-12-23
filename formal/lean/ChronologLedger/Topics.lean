@@ -17,6 +17,8 @@ inductive Topic where
   /-- An object that can never change. -/
   | object (id : ObjectId)
   | program (ref : Digest32)
+  /-- So much of something that belongs to somebody, and under which terms it may leave them. -/
+  | row (id : Digest32)
   | supply (id : ResourceId)
   deriving DecidableEq
 
@@ -25,6 +27,7 @@ def Topic.name : Topic → String
   | .asset id => "asset/" ++ Prolly.lowerHex id
   | .object id => "object/" ++ Prolly.lowerHex id
   | .program id => "program/" ++ Prolly.lowerHex id
+  | .row id => "row/" ++ Prolly.lowerHex id
   | .supply id => "supply/" ++ Prolly.lowerHex id
 
 /-- Where an object lies. -/
@@ -86,6 +89,14 @@ def outputUses (b : IntentBody) (tx : Digest32) (x : ProposedObject × Nat) : Us
 def IntentBody.namedPrograms (b : IntentBody) : List Digest32 :=
   b.definitions.filterMap (·.policyPredicateRef) ++ b.proposedOutputs.filterMap (·.ownership.program) ++ b.guards
 
+/-- The id of the row that take `i` of a transaction lays. -/
+def rowId (tx : Digest32) (i : Nat) : Digest32 := prefixedHash "chronolog-ledger/row/v1" (tx ++ uint32be i)
+def RowSource.topic : RowSource → Topic
+  | .balance k => .account k.1
+  | .row id => .row id
+/-- Where a take arrives: with somebody, or as a row of its own if there are terms to it. -/
+def RowTake.lands (tx : Digest32) (t : RowTake × Nat) : Topic := if t.1.laid.isSome then .row (rowId tx t.2) else .account t.1.to_
+
 /-- The topics of a transaction and what it does to each, from its bytes alone. `looks`: the objects of this ledger that
     steps of another rest on which it shows, and which only this ledger can look up. -/
 def topicsOf (b : IntentBody) (tx : Digest32) (looks : List HeldRef) : Uses :=
@@ -97,6 +108,8 @@ def topicsOf (b : IntentBody) (tx : Digest32) (looks : List HeldRef) : Uses :=
     b.readOnlyRefs.filterMap (fun | .object r => some (r.topic, .read) | _ => none) ++
     looks.map (·.topic, .read) ++
     b.withdrawals.map (account ·.principalId) ++
+    b.sources.map (·.topic, .write) ++
+    b.takes.zipIdx.map (RowTake.lands tx ·, .add) ++
     brought.map (.program ·, .add) ++
     -- What it brings itself need not be read
     (b.namedPrograms.filter (· ∉ brought)).map (.program ·, .read) ++
@@ -110,11 +123,13 @@ def topicsOf (b : IntentBody) (tx : Digest32) (looks : List HeldRef) : Uses :=
 
 /-- The kinds of rows in a topic, each under a first byte of its own. -/
 inductive Slot where
-  | balances | consumed | definitions | grants | imports | intentions | objects | onceEven | onceOdd | onceEver | programs | supply | units
+  | balances | consumed | definitions | grants | imports | intentions | objects | onceEven | onceOdd | onceEver | programs | supply | units | rows
   deriving DecidableEq
 def Slot.tag : Slot → UInt8
   | .balances => 1 | .consumed => 2 | .definitions => 3 | .grants => 4 | .imports => 5 | .intentions => 6 | .objects => 7
   | .onceEven => 8 | .onceOdd => 9 | .onceEver => 10 | .programs => 11 | .supply => 12 | .units => 13
+  -- 14 is a trial's
+  | .rows => 15
 /-- Where a row is in its topic. -/
 def Slot.key (t : Slot) (key : ByteArray) : ByteArray := ByteArray.empty.push t.tag ++ key
 

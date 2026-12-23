@@ -5,6 +5,7 @@ import { array, bytes, decodeLedgerCbor, encodeGenesis, encodeLedgerCbor, MAX_CB
 import { badTransactions, brim } from './bad-transactions.js'
 import { alice, encode, leanRows, LEDGER, named, oracle, ORACLE_BIN, rustRows, type Scenario } from './ledger-fixtures.js'
 import { actScenarios, generated, vectors } from './ledger-scenarios.js'
+import { generatedDeals, rowVectors } from './row-scenarios.js'
 import { native } from './rust-oracle.js'
 
 /**
@@ -12,7 +13,7 @@ import { native } from './rust-oracle.js'
  * agree on outcome, code, stage, what it counted, effects and the root of the topics after every step. The module that replicas run is compared with the
  * same Rust built for this machine in `rust-parity.test.ts`.
  */
-const VECTORS = vectors()
+const VECTORS = [...vectors(), ...rowVectors()]
 /** Generated scenarios, a few to a test: a worker that computes for a minute without a pause fails its run. */
 const BATCHES = 10, SEEDS = 4, STEPS = 25
 
@@ -72,6 +73,18 @@ describe('the rules in Lean and in Rust', () => {
     // Those of a genesis (`genesis.test.ts`), and of a ledger that shows its steps or is shown another's (`packages/kit/src/checked.test.ts`)
     for (const elsewhere of ['object:invalid_genesis', 'genesis:malformed', 'codec:byte_limit', 'conservation:unknown_resource', 'import:not_so', 'import:not_checkable', 'finding:too_large', 'finding:other_rules', 'bounds:not_checkable']) covered.add(elsewhere)
     expect([...codes].filter(c => !covered.has(c)).sort()).toEqual([])
+  })
+
+  describe('over generated deals', () => {
+    const codes: string[] = []
+    it.each(Array.from({ length: BATCHES }, (_, i) => i))('decide alike: batch %i', batch => {
+      codes.push(...decide(Array.from({ length: SEEDS }, (_, i) => generatedDeals(batch * SEEDS + i, 40))).map(r => r.code))
+    }, 60_000)
+    it('accept a good part, and refuse for every reason', () => {
+      const seen = (code: string) => codes.filter(c => c.split('@')[0] === code).length
+      expect(seen('accepted')).toBeGreaterThan(codes.length / 4)
+      for (const code of ['row:not_signed', 'row:not_allowed', 'row:too_little', 'row:underpaid']) expect(seen(code), code).toBeGreaterThan(20)
+    })
   })
 
   describe('over generated transitions', () => {

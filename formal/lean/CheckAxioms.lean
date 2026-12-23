@@ -17,7 +17,9 @@ def mainTheorems : List Name := [
   ``StateTree.veiled_edited, ``StateTree.veiled_whole, ``StateTree.veiled_inj, ``StateTree.other_secret_refused,
   ``StateTree.needless_secret_refused, ``StateTree.covering_keys, ``StateTree.covered_edit, ``StateTree.one_cover,
   ``StateTree.one_private_state, ``StateTree.private_verdict, ``CRL.step_cost_sound, ``weighted_quorum_intersection,
-  ``demanded_is_held, ``held_is_demanded, ``demanded_fit]
+  ``demanded_is_held, ``held_is_demanded, ``demanded_fit,
+  ``deal_is_ok, ``Rows.nothing_is_made, ``Rows.nobody_loses, ``Rows.each_row_is_paid, ``Rows.always_leave, ``Rows.untouched, ``Rows.only_owner_binds,
+  ``Rows.no_order, ``Rows.never_both, ``Rows.price_covers, ``Rows.lanes_are_rows]
 
 /-- Files that are not part of the library, so nothing in them counts as proved, each with what it promises. They hold theorems on the rules
     before the topics (Spec 14), and do not compile over those there are now; `Checks/Ledger.lean` applies them. Whoever takes one away
@@ -88,6 +90,8 @@ run_meta do
     and somebody has looked: a condition says which one is meant, or it is true. Of a hash only its length is asked so.
     What is new here must be looked at first: "no two texts have one hash" can never be met. -/
 def lookedAt : List Name := [
+  -- What is due is due for some row or want of the deal, and nothing is due of anything else: `okB` tells it for all by looking at those
+  ``Rows.Ok,
   ``StateTree.ChangeOk,
   ``StateTree.covered_edit, ``StateTree.map_rebuilt, ``StateTree.one_content_one_root, ``StateTree.other_secret_refused, ``StateTree.refusal_sound,
   ``StateTree.veiled_inj, ``StateTree.veiled_whole]

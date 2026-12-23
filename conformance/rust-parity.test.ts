@@ -2,6 +2,7 @@ import { afterEach, expect, it } from 'vitest'
 import { fromHex, toHex } from '@chronolog-ledger/core'
 import { named, rustRows, type Scenario } from './ledger-fixtures.js'
 import { generated, vectors } from './ledger-scenarios.js'
+import { generatedDeals, rowVectors } from './row-scenarios.js'
 import { shownSteps } from './shown-steps.js'
 import { inModule, Program, shownTo, transcript } from './rust-oracle.js'
 
@@ -12,7 +13,8 @@ import { inModule, Program, shownTo, transcript } from './rust-oracle.js'
  * the same count from its evidence alone. That the rules decide as Lean does is checked wherever a suite asks
  * for `leanRows`.
  */
-const cases: [string, () => Scenario[]][] = [['every vector', () => [...vectors(), ...shownSteps()]], ['generated transitions', () => Array.from({ length: 8 }, (_, i) => generated(i, 25))]]
+const cases: [string, () => Scenario[]][] = [['every vector', () => [...vectors(), ...rowVectors(), ...shownSteps()]], ['generated transitions', () => Array.from({ length: 8 }, (_, i) => generated(i, 25))],
+  ['generated deals', () => Array.from({ length: 8 }, (_, i) => generatedDeals(i, 40))]]
 
 // These tests compute without a pause; vitest's worker answers its host only when the event loop turns
 const pause = () => new Promise<void>(done => { setImmediate(done) })

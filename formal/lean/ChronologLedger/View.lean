@@ -35,6 +35,8 @@ structure CheckedTx where
   acts : List Act
   /-- Balances before the transition. -/
   accounts : Accounts
+  /-- The rows it takes from, as they were. -/
+  rows : Rows.State
   /-- Roles the log's authority grants: `(principal, tag)`. -/
   caps : Table
   /-- Capability rows before the transition: who can revoke what. -/
@@ -96,11 +98,11 @@ def actView (a : Act) : Val := fields [
 /-- The balance is shown only where money goes out, or where the account is that of an object that takes part. If a contract
     saw what others have, each payment to them would rest on all payments before (Spec 14 §3). -/
 def accountView (t : CheckedTx) (k : AccountKey) : Val :=
-  let shown := (owningObject t.loaded k.1).isSome || 0 < withdrawnFrom t.body.withdrawals k
+  let shown := (owningObject t.loaded k.1).isSome || 0 < withdrawnFrom t.body.drawn k
   fields [
   ("balance", if shown then someVal (amountBytes (balanceOf t.accounts k)) else .null), ("object", optVal (fun o : VersionedObject => .bytes o.ref.objectId) (owningObject t.loaded k.1)),
-  ("owner", .bytes k.1), ("paidIn", amountBytes (paidInto (t.body.proposedOutputs.flatMap (·.credits)) k)), ("resourceId", .bytes k.2),
-  ("takenOut", amountBytes (withdrawnFrom t.body.withdrawals k))]
+  ("owner", .bytes k.1), ("paidIn", amountBytes (paidInto (t.body.credits t.rows) k)), ("resourceId", .bytes k.2),
+  ("takenOut", amountBytes (withdrawnFrom t.body.drawn k))]
 
 def rowView : ImportedRow → Val
   | .object o => variantVal "Object" (fields [
@@ -157,7 +159,7 @@ def predicateContext (t : CheckedTx) (target : PredicateTarget) (p : Program) (r
     outputs := (t.loaded.outputs.zip t.body.proposedOutputs).map fun (o, q) => outputView o q,
     resourceDeltas := t.body.resourceDeltas.map deltaView, signers := t.body.requiredSigners, caps := t.caps, imports := t.imports.map (importView t.sources),
     statements := t.statements.map statementView, acts := t.acts.map actView,
-    accounts := (touchedAccounts t.body).map (accountView t) }
+    accounts := (touchedAccounts t.body t.rows).map (accountView t) }
   require (checkContext p c = true) "bounds:exceeded"
   return c
 

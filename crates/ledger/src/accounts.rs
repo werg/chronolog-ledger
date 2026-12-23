@@ -1,5 +1,6 @@
 //! Accounts: value a principal, or a guarded object, has outside objects.
 use crate::ids::{object_principal, Amount, Id};
+use crate::rows::Row;
 use crate::state::{require, OrRefuse, Rule, State, Topic};
 use crate::topics::{How, Uses};
 use crate::types::{Held, IntentBody, VersionedObject};
@@ -43,12 +44,13 @@ pub fn check_shapes(b: &IntentBody) -> Rule<()> {
 }
 
 /// Every account the transition touches: first each withdrawal's, in order, then the others in the order
-/// outputs first pay into them.
-pub fn touched<'a>(state: &State, b: &IntentBody, uses: &Uses, guarded: &Guarded<'a>) -> Rule<Vec<Touched<'a>>> {
+/// outputs first pay into them, then those that takes take from and give to.
+pub fn touched<'a>(state: &State, b: &IntentBody, uses: &Uses, guarded: &Guarded<'a>, lying: &[Row]) -> Rule<Vec<Touched<'a>>> {
     let mut rows: Vec<Touched<'a>> = Vec::new();
     let mut touch = |owner: &Id, resource: &Id, taken_out: Amount, paid_in: Amount| -> Rule<()> {
         if let Some(row) = rows.iter_mut().find(|r| r.owner == *owner && r.resource_id == *resource) {
             // Conservation refuses outputs that add up to more, before anyone looks at this
+            row.taken_out = row.taken_out.plus(taken_out).unwrap_or(Amount([255; 32]));
             row.paid_in = row.paid_in.plus(paid_in).unwrap_or(Amount([255; 32]));
             return Ok(());
         }
@@ -65,6 +67,14 @@ pub fn touched<'a>(state: &State, b: &IntentBody, uses: &Uses, guarded: &Guarded
             if let Held::Amount(n) = r.held {
                 touch(owner, &r.resource_id, Amount::ZERO, n)?;
             }
+        }
+    }
+    for (t, r) in b.takes.iter().filter_map(|t| Some((t, lying.get(t.row as usize)?))) {
+        if r.laid.is_none() {
+            touch(&r.owner, &r.what, t.n, Amount::ZERO)?;
+        }
+        if t.laid.is_none() {
+            touch(&t.to, &r.what, Amount::ZERO, t.n)?;
         }
     }
     Ok(rows)

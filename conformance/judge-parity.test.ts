@@ -74,7 +74,9 @@ it('finds what an honest member shows, and nothing else that is one value away f
   for (const [name, { finding, evidence }, expected] of cases) {
     const f = encodeFinding(finding), e = encodeEvidence(evidence), others = [...[...changed(decodeLedgerCbor(f))].map(([at, x]) => ['finding' + at, encodeLedgerCbor(x), e] as const), ...[...changed(decodeLedgerCbor(e))].map(([at, x]) => ['evidence' + at, f, encodeLedgerCbor(x)] as const)]
     expect(holds(f, e), name).toBe(expected)
-    for (const [at, f, e] of others) if (holds(f, e)) also.push(name + ': ' + at)
+    // A topic that isn't there, under another name that isn't there either: as true, and shown where the hashes lie so that one path leads to both
+    const missing = evidence.kind === 'refused' ? evidence.above.topics.flatMap((t, i) => t.root ? [] : [`evidence.above.topics[${i}].name`]) : []
+    for (const [at, f, e] of others) if (holds(f, e) && !(name === 'a refusal of what brings a row of home that is no object' && missing.includes(at))) also.push(name + ': ' + at)
     tried += others.length
     await new Promise<void>(done => { setImmediate(done) })
   }

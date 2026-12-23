@@ -9,6 +9,7 @@ use crate::kernel::{
 };
 use crate::messages::Map;
 use crate::program::Config;
+use crate::rows::{Lying, Named};
 use crate::size;
 use crate::state::{pair, Fault, Rule, State, Stop, Table, Topic};
 use crate::tree::{Part, Tree};
@@ -33,6 +34,8 @@ choice! {
         Program = "program" { bytes: bool = "bytes", program: Id = "program" },
         Intention = "intention" { holder: Id = "holder", effect_id: Id = "effectId" },
         Unit = "unit" { unit: Id = "unit", resource_id: Id = "resourceId" },
+        /// One that was laid; none once nothing is left in it.
+        Row = "row" { id: Id = "rowId" },
         Limits = "limits" {},
     }
 }
@@ -66,6 +69,7 @@ fn answer(state: &State, config: &Config, q: &Question, out: &mut Vec<u8>) -> Ru
             }
         },
         Question::Intention { holder, effect_id } => row(Topic::Account(*holder), Table::Intentions, effect_id),
+        Question::Row { id } => row(Topic::Row(*id), Table::Rows, &[]),
         Question::Unit { unit, resource_id } => row(Topic::Supply(*resource_id), Table::Units, unit),
         // Once its marks have made place for later ones, nobody can tell from the state any more whether it was carried out
         Question::Once { once } => {
@@ -116,11 +120,14 @@ fn answer(state: &State, config: &Config, q: &Question, out: &mut Vec<u8>) -> Ru
     }
 }
 fn limits(config: &Config, out: &mut Vec<u8>) {
-    let bounds: [(&'static str, usize); 22] = [
+    let bounds: [(&'static str, usize); 25] = [
         ("inputs", MAX_INPUTS),
         ("references", MAX_REFS),
         ("outputs", MAX_OUTPUTS),
         ("withdrawals", MAX_WITHDRAWALS),
+        ("rows", crate::rows::MAX_ROWS),
+        ("takes", crate::rows::MAX_TAKES),
+        ("wants", crate::rows::MAX_WANTS),
         ("accounts", MAX_ACCOUNTS),
         ("deltas", MAX_DELTAS),
         ("guards", MAX_GUARDS),
@@ -253,6 +260,17 @@ fn labels(topic: &Id, table: Table, key: &[u8], row: &[u8]) -> Read<Vec<(&'stati
                 ("grantor", spec.and_then(|s| s.grantor()).copied().into_iter().collect()),
                 ("asset", assets.collect()),
                 ("named", named),
+            ])
+        }
+        // Whoever its terms name finds it too
+        Table::Rows => {
+            let r: Lying = crate::cbor::decode(row)?;
+            let named = [&r.laid.terms.by, &r.laid.terms.only].into_iter().filter_map(|n| if let Some(Named::One { id }) = n { Some(*id) } else { None });
+            Vec::from([
+                ("owner", BTreeSet::from([r.owner])),
+                ("asset", BTreeSet::from([r.resource_id])),
+                ("price", BTreeSet::from([r.laid.terms.of])),
+                ("named", named.collect()),
             ])
         }
         _ => Vec::new(),

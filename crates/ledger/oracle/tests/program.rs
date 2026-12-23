@@ -92,7 +92,7 @@ fn output(identity: Identity, owner: usize, resource: Id, amount: u64, datum: Ca
 fn transaction(place: &Place, p: Plan) -> Transaction {
     let body = IntentBody {
         log_id: place.log, domain_id: DomainId::new(&place.domain).unwrap(), once: Once { at: who(p.signer), id: p.once }, guards: vec![], programs: vec![], definitions: vec![], revocations: vec![],
-        withdrawals: p.withdrawals, refs: p.refs, cut_ms: 0, uses: p.uses, inputs: p.inputs,
+        rows: vec![], takes: vec![], wants: vec![], withdrawals: p.withdrawals, refs: p.refs, cut_ms: 0, uses: p.uses, inputs: p.inputs,
         bounds: Bounds { max_fuel: 1_000_000, max_outputs: 32, valid_from_ms: None, valid_until_ms: p.until, max_datum_bytes: 4096 },
         deltas: vec![], outputs: p.outputs, signers: vec![who(p.signer)], redeemers: vec![],
     };
