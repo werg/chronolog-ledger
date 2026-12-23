@@ -344,6 +344,13 @@ Fixed signers for readers are a setting, and not the default.
 
 On top comes 2 KB for each key the reader hasn't seen. A vote is reckoned at 3.7 KB, and its paths are not shared yet, which would save a part.
 
+**It rests on two rules.**
+
+- *A member signs a closing only once all it covers is final, and never two different ones for the same time.* A sample shows that more than *P* signed. That rules out a second root only because an honest one is among them, and honest ones never sign both. If they could, it would have to show more than half: 181 votes and 770 KB. **Owed before it is built:** a test that a device refuses to sign a second one, also after a restart and from another device of the same person, and the same in the model of closings.
+- *The list that votes are checked against comes from a root the reader held before,* never from the one that is being shown. Otherwise a forger would bring a list of their own.
+
+**What follows:**
+
 - *What a wrong root takes:* the signatures of more than a fifth of all enrolled, or 2¹²⁸ tries. With 15 % of them it is 2¹⁵², and with 25 % still 2¹⁰⁹ (for 90 % signed). A quantum computer needs about the square root of the tries, one after another. Twice as many votes shown make up for it.
 - *Few enrolled:* where 2 × *L* + 1 votes are fewer than the sample, up to about 300 enrolled, they are shown themselves. The reader takes either.
 - *The reader holds* the hash of the list of those enrolled, its length and *L*, and no names. They stand in the authority's state, whose root is signed with the ledger's, so each root it takes brings the next list. **For that the list's hash is the root of a tree over the members in the order of their ids,** here and in the step of section 11.
