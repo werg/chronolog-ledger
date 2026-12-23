@@ -692,19 +692,19 @@ mark  = H(lasting secret, coin)                                        shown whe
 **1. Making ready: a purse for one payment**
 
 ```text
-Ready = { log, domain, rules, day, coins, seats, part, daily mark, marks: [ Id ], fee,
-          purse: { key, values: [ Id ], back: inner }, change: inner and values, proof }
+Ready = { log, domain, rules, atMs, coins, seats, marks: [ Id ], fee,
+          purse: { key, values: [ Id ], passes: Id, from, until, back: inner }, change: inner and values, proof }
 ```
 
-- **The proof shows:** each mark belongs to a coin in the list, or to an empty one. All have one owner, whose current secret stands under `seats`. What goes in equals purse, change and fee, for each asset, and every amount is below 2^128. The purse holds at most one part of the day's limit.
-- **A purse holds such amounts that every sum can be paid from it,** 1, 2, 4, 8 and so on, *and as many empty values,* mixed. It is good for one payment on one day.
-- *It is a row* ([17-LAWS.md](17-LAWS.md) §2): whoever has the key may take it, on that day alone. After it, anybody may enter "back", and what is in it becomes a coin of its owner again. That gets votes only once the closing that covers the day is final (Spec 10 §3), or it could overtake a payment of the last second.
+- **The proof shows:** each mark belongs to a coin in the list, or to an empty one. All have one owner, whose current secret stands under `seats`. What goes in equals purse, change and fee, for each asset, and every amount is below 2^128. The purse holds at most one part of the day's limit, and its `passes` are those of this person (below).
+- **A purse holds such amounts that every sum can be paid from it,** 1, 2, 4, 8 and so on, *and as many empty values,* mixed. It is good for one payment within a week.
+- *It is a row* ([17-LAWS.md](17-LAWS.md) §2): whoever has the key may take it until its last day. With the key "back" makes a coin of its owner from all that is in it, at any time and without a pass; after the last day anybody may enter that. Theirs gets votes only once the closing that covers the day is final (Spec 10 §3), or it could overtake a payment of the last second.
 - **It is done while nobody waits:** as soon as money has come, and for the next days. **Many such proofs are combined into one** before they count, and the members check that one. Whoever combines needs no secrets and can't cheat. They can leave somebody out, who then goes to another or sends their proof whole.
 
 **2. Paying**
 
 ```text
-Pay = { log, domain, purse, which: a bit for each value, to: inner | person | contract, note, signature }
+Pay = { log, domain, atMs, purse, pass, which: a bit for each value, to: inner | person | contract, note, signature }
 ```
 
 - **Always half of the values go to the payee and half back,** so not even their number tells anything. The ledger makes two coins, one for each side.
@@ -719,12 +719,21 @@ Pay = { log, domain, purse, which: a bit for each value, to: inner | person | co
 - *No rule for the way out.* A shop's price is odd, and has to be paid as it is. An odd amount there gives nothing away if none like it went in.
 - *No time to wait.* What protects is how many others have put something in meanwhile, and not how long it took. A wait would only slow down whoever just wants to pay.
 
-**The limit for each day.** Otherwise an open phone empties everything at once, and all of §5 is worth nothing. Making ready shows a mark for "part *j* of that day". *j* is seen and has to be below a number that all share, and a purse holds at most what the person has written down for one part. That amount stands hidden in the person's row (`daily`), and holds for the person and not for each device. Since a purse counts on its day alone, nobody can save them up.
+**The limit for each day.** Otherwise an open phone empties everything at once, and all of §5 is worth nothing. A person has a few *passes* for each day, as many as everybody has, and each payment uses one up:
+
+```text
+pass   = H(lasting secret, day, j)              j from 1 to the number that all share, 8 say
+passes = the root over H(pass, 32 random bytes), for each day of the purse and each j
+```
+
+- A payment opens one of them, for the day of its date. **The ledger keeps the pass until that day is over, and takes none twice.** So nobody pays more often than 8 times a day, however many purses are ready, and each purse holds at most what the person has written down for one part.
+- *The proof shows that they are the right ones,* so the ledger doesn't have to know whose they are. The random bytes make them differ in each purse. **So two purses of one person show nothing alike,** unless two devices use the same pass on one day. The second is refused then and takes another, and somebody who watches sees that the two belong together. The devices therefore choose at random, and tell each other what they used.
+- The part stands hidden in the person's row (`daily`), and holds for the person and not for each device.
 
 - *Only a step changes it,* and so only the person's keys. **Every change counts as a raise,** since nobody can see which it is: both proofs at once, or the wait, and never while a step can still be gone back over (§4.5). Whoever goes back gets the old one back with the list. *What that costs:* lowering it takes as long as raising it. Whoever is in a hurry switches the phone off.
 - Without `daily` nobody can pay hidden. "No limit" is a hidden number like any other, so nobody sees who has none.
 
-**A stolen phone** knows the secrets and has the keys of the purses that are ready. *Purses:* any other device takes them back at once by paying them to the person themselves. Whoever is faster has them, and more than the day's limit is never in them. *Coins:* whoever removes the phone or switches it off empties the seat, and from the next signed root on it can make nothing ready. The devices that stay write a new commitment with the same lasting secret.
+**A stolen phone** knows the secrets and has the keys of the purses that are ready. *Purses:* any other device takes them back at once, with "back". Until then the thief can pay from them no more than the day's limit. *Coins:* whoever removes the phone or switches it off empties the seat, and from the next signed root on it can make nothing ready. The devices that stay write a new commitment with the same lasting secret.
 
 **What a fault in the proof could cost is bounded.** Money gets in and out in the open, and a row counts for each asset how much is inside. **No more can come out than went in.** So somebody who can forge proofs takes at most what others have in the list, and never makes money in the rest of the ledger. The conservation checker sees both ways and that row, and needs no proof.
 
@@ -738,21 +747,22 @@ Pay = { log, domain, purse, which: a bit for each value, to: inner | person | co
 - *Going in and out.* Whoever puts in 137 and takes out 137 an hour later under another name has shown both, even in three parts. The same goes for "everything I have", less the fee. No rule can stop that. So a client puts parts in at different times, never offers "take out all" without a warning, and says how many others have put something in since.
 - *That and when somebody paid,* and the connection it came over.
 - *From an asset's issuer:* **an asset that can be frozen never gets in,** since nobody could then say whose coin it is. *It also holds the other way round:* an asset that can't be frozen never becomes one that can. So whoever issues it decides that at the start, for good.
-- *A purse and the payment from it belong together,* in the open. So whoever took a purse in for combining knows which connection the payment came from. The client hands it in over a connection of its own, at another time, and each purse alone. Two payments from two purses have nothing in common.
+- *A purse and the payment from it belong together,* in the open. So whoever took a purse in for combining knows which connection the payment came from. The client hands it in over a connection of its own, at another time, and each purse alone. Two payments from two purses have nothing in common. Following money ends at each coin: what goes back to the payer is a new coin, and nobody sees which proof spends it later or together with which others.
 
 **What it asks of people**
 - *Money that has just come can't be paid on in the same moment.* It takes a signed root, a proof and the combining: minutes and not seconds (not measured). In a hurry the device hands in the whole proof, and everybody who decides has to fetch it.
-- *Whoever has used up the purses that are ready waits as well.* So a client makes some ready ahead, as many as the person usually needs in a day.
+- *Whoever has used up the purses that are ready waits as well.* So a client makes some ready ahead, as many as the person usually needs in a week. What isn't used by then goes back and is made ready anew.
 
 **Before ku switches it on,** the combining has to be there and quick enough on members' own devices, or the proofs have to be far smaller. *Reckoned with the 330 KB of the seat alone:* ten payments a second that each bring their proof are 285 GB a day for everybody who decides on them, and some 2 TB for the 7 days that they stay.
 
 **Open**
 - *Sizes and times* of all of it, above all of the combining. Whether the combined proof fits into the 524,288 bytes of a step that can be disputed decides whether ledgers with vaults can offer this. The payment itself does.
-- *How many values.* 16 beside 16 empty ones pay every amount up to 65,535 steps, such as 655.35 in cents.
+- *How many values.* 16 beside 16 empty ones pay every amount up to 65,535 steps, such as 655.35 in cents. *And how many passes:* 8 for each of 7 days are 56, some 170 hashes in the proof (counted by hand). Fewer make it quicker, and a purse that is good for longer needs more.
 - *The kernel has to work out coins with the hash that the circuit uses,* in Rust and in Lean.
-- *The marks stay for good,* 32 bytes and their row for each coin spent, and each day's marks until it is over. The price has to cover that (§9.2).
+- *The marks stay for good,* 32 bytes and their row for each coin spent, and each day's passes until it is over. The price has to cover that (§9.2).
 - *Whoever loses the lasting secret* gets no other one in this row. They begin as a new person.
 - *How old the two roots may be:* as above for seats.
+- *For which assets `daily` speaks.* A purse holds one asset, and nobody may see which. One amount for each asset, or one that all share, has to be shown in the proof.
 - *Contracts* see such money only once it has come out. Hidden amounts inside a contract are another step ([17-LAWS.md](17-LAWS.md) §12).
 
 ### 10.2 A person that is only a name
