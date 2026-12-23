@@ -1,10 +1,11 @@
-import { committeeConfigHash, committeeOf, encodeLedgerCbor, encodeLedgerImport, encodeSignedStatement, encodeTransitionIntent, sha256, toHex, utf8, type VersionedObject } from '@chronolog-ledger/core'
+import { committeeConfigHash, committeeOf, decodeTransaction, encodeLedgerCbor, encodeLedgerImport, encodeSignedStatement, encodeTransitionIntent, MAX_COMMITTEE, sha256, toHex, utf8, type VersionedObject } from '@chronolog-ledger/core'
 import {
-  answer, ask, asset, begin, CheckedBridge, checkedVault, notes, openCheckedVault, peerObject, post, postable, posts, readPost, stand, strike, vault, type CheckedTerms, type IntentPlan,
+  answer, ask, asset, begin, CheckedBridge, checkedVault, followHandover, notes, openCheckedVault, peerObject, post, postable, posts, readPost, signHandover, stand, strike, vault,
+  type CheckedTerms, type IntentPlan, type Signer,
 } from '@chronolog-ledger/kit'
 import { TestLedger } from '@chronolog-ledger/kit/testing'
-import { verifying } from '@chronolog-ledger/ledger-program/world'
-import { alice, bob, carol, dave, fixtureVerify, LEDGER, Scenario, SIGNERS } from './ledger-fixtures.js'
+import { History, LedgerState, rulesOf, verifying, type ShownFinding } from '@chronolog-ledger/ledger-program/world'
+import { alice, bob, carol, dave, fixtureSigner, fixtureVerify, LEDGER, Scenario, SIGNERS, type Step } from './ledger-fixtures.js'
 
 const DAY = 86_400_000n
 const TERMS: Omit<CheckedTerms, 'asset'> = { askMs: 3n * DAY, answerMs: DAY, finalMs: 5n * DAY, closeMs: 10n * DAY, includeMs: DAY, bond: 50n, fee: 2n, gate: null }
@@ -57,4 +58,49 @@ export const shownSteps = (): Scenario[] => verifying(fixtureVerify, () => {
   const has = s.accounts().find(a => toHex(a.principalId) === toHex(carol.principalId))?.amount
   if (has !== 1000n + TERMS.fee) throw new Error(`the poster has ${has}`)
   return [s, without]
+})
+
+const AWAY = { ...LEDGER, logId: sha256(utf8('home')) }
+/**
+ * The last step of each ledger, shown to a home: as a step where the rules accept it, and otherwise as a transaction they refuse. Home judges it by
+ * what it is shown alone. Nothing is made of a step that cannot be read or brings evidence itself.
+ */
+export const shownToHome = (all: readonly Scenario[]): Scenario[] => verifying(fixtureVerify, () => all.flatMap(s => {
+  const { maxFuel, programs, sources } = s.binding, rules = rulesOf(LEDGER, { maxFuel, programs, sources, checkable: { home: { logId: AWAY.logId, domainId: AWAY.domainId } } })
+  const start = LedgerState.from(s.rows()), h = new History(rules, start, 0n, () => LedgerState.from([]))
+  const add = (step: Step) => h.add(decodeTransaction(step.transaction), { atMs: step.time, factId: step.factId, request: step.request }, step.evidence)
+  const last = s.steps.at(-1)!
+  let shown
+  try {
+    s.steps.slice(0, -1).forEach(add)
+    if (last.evidence.length) return []
+    const n = h.steps.length
+    shown = add(last).ok ? h.showStep(h.claim(n, n + 1, last.time), 0) : h.showRefused(h.claim(0, n, last.time), decodeTransaction(last.transaction))
+  } catch { return [] }
+  return [atHome(s.name, shown, last.time)]
+}))
+/** A transaction at home that brings this finding and nothing else. */
+function atHome(name: string, f: ShownFinding, time: bigint): Scenario {
+  const home = new Scenario(name + ', shown to a home', {}, { maxFuel: 10_000_000n }), plan: IntentPlan = { signers: [alice.principalId], outputs: [], findings: [f] }
+  const { transaction, evidence } = new TestLedger([alice], {}, LEDGER).sign(plan)
+  home.run(f.finding.kind, plan, null, { statements: transaction.statements, evidence, time })
+  return home
+}
+/** What the largest committee signs, shown to a home: a handover, one with a signature too few, which shows only when all were looked at, and a state. */
+export const shownCommittee = (): Scenario[] => verifying(fixtureVerify, () => {
+  const [many, strangers] = [200, 300].map(from => Array.from({ length: MAX_COMMITTEE }, (_, i) => fixtureSigner(from + i))) as [Signer[], Signer[]], members = committeeOf(many)
+  const peer = peerObject(LEDGER, 0, { home: AWAY, trust: committeeConfigHash(members) })
+  const l = new TestLedger([alice, ...many, ...strangers], { programs: [vault], objects: [peer] }, LEDGER), home = new TestLedger([alice], {}, AWAY)
+  l.checkable(home)
+  const hands = (signers: Signer[]) => followHandover(peer, signHandover(LEDGER, { contract: peer.objectId, era: 0n, from: members, last: { root: sha256(utf8('root')), throughMs: 1n }, to: committeeOf(strangers) }, signers), alice.principalId)
+  const short = hands([...many.slice(0, 38), ...strangers.slice(0, 20)]), refused = l.try(short).code
+  if (refused !== 'predicate:rejected(1512)') throw new Error(refused)
+  const h = l.history!, never = h.showRefused(h.claim(0, 0, l.now), l.transaction(short)), { attestation, certificate, committee } = l.export(peer, members, many)
+  l.apply(hands(many))
+  return [
+    atHome('a handover that ' + MAX_COMMITTEE + ' sign', h.showStep(h.claim(0, 1, l.now), 0), l.now),
+    atHome('a handover with one of their signatures too few', never, l.now),
+    atHome('a state all sign', { finding: { kind: 'signed', log: LEDGER.logId, domain: sha256(utf8(LEDGER.domainId)), committee: attestation.committeeConfigHash, root: attestation.domainStateRoot, throughMs: attestation.executedThroughMs },
+      evidence: { kind: 'signed', certified: { attestation, certificate, committee } } }, l.now),
+  ]
 })

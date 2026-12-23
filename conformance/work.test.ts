@@ -7,6 +7,7 @@ import { badTransactions, brim } from './bad-transactions.js'
 import { rustRows, type Scenario } from './ledger-fixtures.js'
 import { vectors } from './ledger-scenarios.js'
 import { inCompany, MODULE, transcript } from './rust-oracle.js'
+import { shownCommittee, shownToHome } from './shown-steps.js'
 
 /**
  * What a transition takes the rules' module, in the instructions Chronolog's meter counts, for each unit it
@@ -60,7 +61,10 @@ function judge(e: Metered, s: Scenario, talks = transcript(s.request())): Taken[
 const per = (n: number, of: number) => Math.round(n / of)
 
 it('takes no more for what it counts than the guard leaves room for', { timeout: 600_000 }, async () => {
-  const scenarios = [...badTransactions(), ...vectors()], all: (Taken & { alone: number })[] = []
+  const bad = badTransactions(), homes = [...shownToHome(bad), ...shownCommittee()]
+  // What a home pays for being shown a step or a refusal: the dearest there are, and the largest that fits
+  expect(homes.length).toBeGreaterThan(bad.length / 2)
+  const scenarios = [...bad, ...homes, ...vectors()], all: (Taken & { alone: number })[] = []
   for (let at = 0; at < scenarios.length; at += 8) {
     const some = scenarios.slice(at, at + 8), together = new Metered(), talks = inCompany(some.map(s => s.request()))
     for (const [i, s] of some.entries()) {

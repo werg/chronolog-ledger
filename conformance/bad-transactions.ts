@@ -2,7 +2,7 @@ import {
   encodeEvidence, encodeFinding, encodeLedgerCbor, encodeTransitionIntent, FINDING, sha256, stepInputHash, stepsRoot, utf8,
   type Capability, type Claim, type ResourceEntry, type SignedStatement, type VersionedObject,
 } from '@chronolog-ledger/core'
-import { bytesTy, encodeProgram, programRef, recordTy, U64Ty, UnitTy, vec, Bool, type Expr, type Program, type Ty } from '@chronolog-ledger/crl-ref'
+import { bytesTy, encodeProgram, programRef, recordTy, U64Ty, UnitTy, vec, Bool, ObjectView, type Expr, type Program, type Ty } from '@chronolog-ledger/crl-ref'
 import { signStatement, type IntentPlan, type NewOutput } from '@chronolog-ledger/kit'
 import { capability, owned } from '@chronolog-ledger/kit/testing'
 import { alice, bob, bySort, bytesOf, carol, dave, descriptor, encode, fixed, fixtureSigner, genesisObject, LEDGER, Scenario, SIGNERS } from './ledger-fixtures.js'
@@ -31,6 +31,13 @@ function forever(loops: number, first: readonly Expr[], op: (made: (i: number) =
   const body: Expr = { tag: 'matchOption', scrutinee: many, noneE: accept, someBody: { tag: 'ite', cond: all, thenE: accept, elseE: accept } }
   return program(first.reduceRight<Expr>((body, e1) => ({ tag: 'letBind', e1, body }), body))
 }
+/** Writes and hashes something of each object that is made, for each that is read, for each that is used up. */
+const eachOfEach: Program = (() => {
+  const over = (tag: 'ctxInputs' | 'ctxRefInputs' | 'ctxOutputs', initE: Expr, stepBody: Expr): Expr => ({ tag: 'fold', vecE: { tag }, initE, stepBody })
+  const field = ObjectView.tag === 'record' ? ObjectView.fields.findIndex(([name]) => name === 'provenance') : -1
+  const hash: Expr = { tag: 'sha256', bytesE: { tag: 'encodeCanonical', e: { tag: 'getField', recE: v(0), fieldIdx: field } } }
+  return program({ tag: 'ite', cond: { tag: 'eq', a: over('ctxInputs', { tag: 'litBytes32', b: fixed(0) }, over('ctxRefInputs', v(1), over('ctxOutputs', v(1), hash))), b: { tag: 'litBytes32', b: fixed(0) } }, thenE: { tag: 'reject', code: 1 }, elseE: accept })
+})()
 /** As large as a program may be, of parts that `part` makes, and all of it only checked. */
 function filled(part: (i: number) => Expr): Program {
   const join = (from: number, n: number): Expr => n === 1 ? part(from) : { tag: 'and', a: join(from, n >> 1), b: join(from + (n >> 1), n - (n >> 1)) }
@@ -89,9 +96,10 @@ function rows(): Scenario[] {
   const works = (k: number): ResourceEntry[] => art.map(d => ({ resourceId: d.resourceId, units: ids('unit ' + k, 16) }))
   const datum = encode(new Uint8Array(4093)), full = (name: string, k: number) => genesisObject(name, { ownership: owned(alice), datum, resources: works(k) })
   const objects = times(64, i => full('full ' + i, i)), coins = times(32, i => genesisObject('coins ' + i, { ownership: owned(alice), resources: all(1n) }))
+  const small = times(64, i => genesisObject('small ' + i, { ownership: owned(alice) }))
   const bytesDatum = program(accept, bytesTy(4096)), guarded = times(32, i => genesisObject('guarded ' + i, { ownership: { kind: 'ownedByPredicate', predicateRef: programRef(bytesDatum), paramsDigest: fixed(1), checkOnInit: false }, datum: encode(new Uint8Array(1150)) }))
   const accounts = SIGNERS.slice(0, 2).flatMap(s => money.map(d => ({ principalId: s.principalId, resourceId: d.resourceId, amount: 100n })))
-  const s = new Scenario('rows', { resources: [...money, ...art], objects: [...objects, ...coins, ...guarded], accounts, programs: [bytesDatum] }, { maxFuel: MAX_FUEL })
+  const s = new Scenario('rows', { resources: [...money, ...art], objects: [...objects, ...coins, ...guarded, ...small], accounts, programs: [bytesDatum, eachOfEach] }, { maxFuel: MAX_FUEL })
   const plain = (r: ResourceEntry[], more: Partial<NewOutput> = {}): NewOutput => ({ ownership: owned(bob), resources: r, ...more })
   const branch = (name: string, plan: IntentPlan, edit?: Parameters<Scenario['run']>[3]) => { const b = s.branch(name); b.run(name, plan, null, edit); return b }
   const four = SIGNERS.map(s => s.principalId).sort(bySort)
@@ -103,6 +111,7 @@ function rows(): Scenario[] {
     branch('32 objects gone on with', { ...nothing, inputs: objects.slice(0, 32).map(object => ({ object })), outputs: times(32, i => plain(works(i), { datum, ownership: owned(alice), successorOf: objects[i]! })) }),
     branch('a unit too few at the end', { ...nothing, inputs: objects.slice(0, 32).map(object => ({ object })), outputs: times(32, i => plain(works(i).map((e, j) => i === 31 && j === 15 && 'units' in e ? { ...e, units: e.units.slice(1) } : e), { datum })) }),
     branch('32 predicates that see 32 guarded objects', { ...nothing, inputs: guarded.slice(0, 32).map(object => ({ object, redeemer: UNIT, fuel: 5n })), outputs: [] }),
+    branch('each of 32 objects made, for each of 32 read, for each of 32 used up', { ...nothing, inputs: small.slice(32).map(object => ({ object })), refs: small.slice(0, 32), outputs: times(32, i => plain([], i ? {} : { ownership: { kind: 'ownedByPredicate', predicateRef: programRef(eachOfEach), paramsDigest: fixed(1), checkOnInit: true }, datum: UNIT, redeemer: UNIT, fuel: 2_900_000n })) }),
     branch('64 accounts, each paid into again and again', { signers: [alice.principalId, bob.principalId].sort(bySort),
       withdrawals: [alice, bob].flatMap(p => money.map(d => ({ principalId: p.principalId, resourceId: d.resourceId, amount: 16n }))).sort((a, b) => bySort(a.principalId, b.principalId) || bySort(a.resourceId, b.resourceId)),
       outputs: times(32, i => ({ ownership: owned([carol, dave][i % 2]!), resources: all(1n), toAccount: true })) }),
