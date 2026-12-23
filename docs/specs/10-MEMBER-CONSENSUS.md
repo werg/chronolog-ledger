@@ -147,7 +147,7 @@ What cannot be excluded is that somebody signs two histories and shows each to s
 - *A quiet time is skipped:* a validator votes for *T* if something became final since the last closing, if it holds something dated after *T* while anything before *T* is open, or if a device asks. Votes of others for a *T* at which nothing has changed call for nothing.
 - *If the ledger changes the interval,* the old times go on up to the first one at or after the change, and the new interval counts from there.
 
-A closing is final when every topic is closed up to *T*. The state there has one root, which the validators sign with their next vote. **Not checked by a model yet:** the pure functions in Chronolog know only closings that name every topic, and only those have been through random runs here.
+A closing is final when every topic is closed up to *T*. The state there has one root, which the validators sign with their next vote. By then everything up to *T* is settled, so there is only one right root for each *T*, and whoever signs two shows that they lie. Votes are always counted by place: a validator counts once in each, whatever roots it named. **Not checked by a model yet:** the pure functions in Chronolog know only closings that name every topic, and only those have been through random runs here.
 
 **Whoever sees a place final hands on the votes that made it so.** A liar may show its own vote to some only, and where it was needed the others would wait for good.
 

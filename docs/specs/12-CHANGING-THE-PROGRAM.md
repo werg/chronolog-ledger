@@ -93,7 +93,7 @@ Lean proves these of its own version of the rules and of the conversion. That th
 
 A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. So **an intent names the rules it was signed for**, as the hash of module and config, in place of the `authorityCutMs` it names today. The config holds only what waits (§4): no revoked keys, no roles of the log, and no authority cut. **By default it stays good after an upgrade.** An accepted change should not undo what somebody signed only because they were not looking.
 
-- *Under later rules* it is carried out if the new program says that it reads this form of intent (`adopts`), and refused otherwise (`intent:other_rules`), without effect. The intent's own limits hold as before: what it spends at most and until when it is good. **If the price has gone up, it pays the old one.** What the rest of it means, the new rules say. That is the price of the default, and the waiting time is there so that people can look first.
+- *Under later rules* it is carried out if the new program says that it reads this form of intent (`adopts`), and refused otherwise (`intent:other_rules`), without effect. The intent's own limits hold as before: what it spends at most and until when it is good. **If the price has gone up, it pays the old one.** **Whose account falls, by how much at most, and who gets it, is read as the rules say that it was signed for,** never as later ones do. Otherwise new rules could read any old signature as leave to take everything. What a contract in it does, and what else follows, the new rules say. That is the price of the default, and the waiting time is there so that people can look first.
 - *Only under these rules* is what a careful person chooses, for one intent or for all of theirs. Then a change refuses it. It needs no field of its own: `rules` is then the same hash under another name (`chronolog-ledger/rules-only/v1`).
 - *So the state keeps the rules there have been:* for each its two hashes, the time from which it was in force, and its price. That is a row for each change, and everybody can tell earlier rules from unknown ones.
 - *Rules older than those it was signed for* never carry it out.
@@ -161,6 +161,7 @@ None of it is about money, so other programs on a log can use all of it.
 - A module that loops, asks for memory without end, answers nonsense or gives another root on a second run stops nothing but its own ledger, and tells nobody a key.
 - An exit begun under A before the change is paid after it.
 - A payment accepted under A at the last moment, and drawn up again for B with the same `commandId`, is paid once.
+- New rules that read an old payment as going to somebody else, or as a larger one, do not get it carried out that way. *Still to be designed:* who holds them to it inside the ledger. For vaults home does (Spec 07 §8.1).
 - In Lean: the waiting time (§4), the three statements of each release (§5), the same result and fuel for every contract (§6), and what a vault can still be shown (§8).
 - In TLA+: all replicas switch at the same place, also when the change and the transactions reach them in different orders.
 
