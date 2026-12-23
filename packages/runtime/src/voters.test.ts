@@ -1,14 +1,12 @@
 import { expect, it } from 'vitest'
 import { bftPolicy, deviceSubjectOf, inviteIdOf, signInviteRedeem, type AuthorityAssertion } from '@chronolog/peer-session'
 import { keySigner, pay, signTransition } from '@chronolog-ledger/kit'
-import { changeVoters, createLedgerLog, consensus, createLogIdentity, LEDGER_DOMAIN, openLedger, VOTERS, votersNeeded, type LedgerSession } from './index.js'
+import { changeVoters, createLedgerLog, consensus, createLogIdentity, LEDGER_DOMAIN, openLedger, VOTERS, type LedgerSession } from './index.js'
 import { BFT, openLog, setup, TIMES } from './ordered.fixture.js'
 
 const committee = (keys: readonly string[]): AuthorityAssertion => ({ relation: 'domain_finality', domain: LEDGER_DOMAIN, verifier: { verifier: 'bft-qc', policy: bftPolicy(keys, { intervalMs: 0 }) } })
 const registers = (r: LedgerSession) => r.session.authority!.latest().registers
 const ordering = (r: LedgerSession) => r.session.finality(LEDGER_DOMAIN).sequence!.policy!.members
-
-it('takes more than two thirds', () => expect([1, 3, 4, 6, 7, 10].map(votersNeeded)).toEqual([1, 3, 3, 5, 5, 7]))
 
 it('refuses a voter listed twice', () => {
   const [creator, ...rest] = Array.from({ length: 5 }, () => createLogIdentity()), keys = rest.map(k => k.publicKeyHex)

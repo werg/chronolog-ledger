@@ -20,7 +20,7 @@ Status: design for review, 23 December 2026. The main path is sections 3 to 7: m
 
 The people a ledger belongs to run it. Nobody outside is trusted, and nobody inside alone. Membership is controlled, so there is no need for stakes or mining to keep out invented voters. That gives three things an open network does not have:
 
-- **A person can have one vote**, because the log says who is a person here.
+- **A person can have one vote**, because the log says who is a person here. *Where people act under names that nobody can connect with them* (the user's wish, 2026-12-23; being worked out), a voter's place still counts for each person and not for each name: it takes a mark that comes out of the proof and is the same for good. Otherwise somebody with N names has N votes, and one who was struck off comes back under the next.
 - **Room can be shared out by person**, so a flood by one takes nothing from another.
 - **Members who cheat are known** and can be put out.
 
@@ -68,14 +68,14 @@ Limits of what is built:
 
 - The number needed can be 64 at most (Chronolog), so a ledger can have 95 voters.
 - To admit a newcomer takes the voters too. An invitation they agree to once can admit many. That suits a ledger of people who know each other. **A ledger open to the public** takes spec 09's rule instead, once that is built: a valid payment by the holder of an account enters without its sender belonging to the log. The voters then decide only about voters, rules and programs.
-- If too many voters have lost their keys, nobody can change anything, for good. **So a ledger that holds anything real needs the recovery of section 11 first.** An owner who wants to keep that power passes `voters: []`, and then the members must trust the owner.
+- If too many voters have lost their keys, nobody can change anything, for good. **So a ledger that holds anything real needs the step of section 11 first.** An owner who wants to keep that power passes `voters: []`, and then the members must trust the owner.
 - The votes that *order* still go by listed keys and weights, and nothing yet makes these the same people as the voters.
 
 **Design: one vote an account.** A person listed with three devices has three votes today.
 
 - **A voter is an account**, with weight 1. Other weights stay possible and are shown.
 - **One seat key an account**, named by the person. It can belong to a phone, a computer at home or a rented server. It signs votes only: it spends nothing and changes no roles. It must keep its journal, so it is never on two machines, and a lost journal takes a new key.
-- **A change of seats** follows one rule, shared with spec 09 (`formal/tla/SeatChange.tla`, there): it is an entry only with signatures of a quorum of the present committee, of a quorum of the next one, and of every new seat, each saying "we hold the state at height *h*". It acts from the next height.
+- **A change of seats** is a step of the log (spec 09 §4), signed by more than two thirds of the accounts, and each new seat has signed a trial text first. Those it replaces aren't asked. **A step that changes *who decides* also needs a yes from more than two thirds of the next list and from each new account,** where nobody stands above them. Otherwise, of *a*, *b*, *c*, *d* with *d* asleep, *a* leaves, all three that remain are needed, and the log is stuck for good (`formal/tla/SeatChange.tla`). Those who leave needn't sign.
 - **A person who replaces their own seat key** needs one of the devices the account had before, and a wait in which its other devices can object. A sign-in attested by a host is never enough. With every key gone, the voters decide, as for a new member.
 
 What this cannot see: two accounts of one person, or five voters who all rent from one company. Whoever admits voters has to look at that. The page shows who runs each seat, as each voter states it.
@@ -128,14 +128,26 @@ What cannot be excluded is that somebody signs two histories and shows each to s
 
 ## 3. In or out
 
+*The rules by which a member names an entry or doesn't yet stand one by one in Chronolog's `docs/WHAT_COMES_NEXT.md` (branch `changes-that-wait`), each with its reason, its model or search, and its test. This section says what they are for.*
+
 **Validators vote on what comes next in each topic.** A *place* is a topic and all of its history so far. An entry has a place in every topic it writes, and none in those it only adds to (Spec 14 §3). With *n* validators, of whom *L* may lie:
 
 1. **One exchange.** Each validator names the earliest entry it holds that can come next there. **More than (*n* + 3*L*) ÷ 2** votes for the same one make it final. Votes go on being counted as they arrive.
-2. **If they do not agree,** when *n* − *L* have voted in the same place and nothing has enough, the same validators settle this one place with Malachite, which Chronolog has already (a protocol of Tendermint's kind: whoever proposes changes with each try). Its messages are votes like the others (section 2): ordinary entries in the validator's chain, so a second answer to the same question shows there too. A proposal carries the first votes of *n* − *L* validators and the entries they name, and leaves its proposer no choice: it is the entry with more than (*n* − *L*) ÷ 2 of these votes, or else the earliest one named that can come next. With a choice, a lying proposer could take a later entry and put out the earlier ones.
+2. **If they do not agree,** when *n* − *L* have voted in the same place and nothing has enough, the same validators settle this one place with Malachite, which Chronolog has already (a protocol of Tendermint's kind: whoever proposes changes with each try). Its messages are votes like the others (section 2): ordinary entries in the validator's chain, so a second answer to the same question shows there too. A proposal carries the first votes of *n* − *L* validators and the entries they name, and leaves its proposer no choice: it is the entry with more than (*n* − *L*) ÷ 2 of these votes, or else the first one named that can come next, in the order of item 7. With a choice, a lying proposer could take a later entry and put out the earlier ones.
 3. **What can come next** is an entry that writes the topic and is dated after the last one in its history, by date and then id. A vote for anything else counts as one for none.
-4. **It must also have a right to write there,** judged from the topic's own state at that place: signed by a device of the account, by its helpers, by the holder of a permission it gave, by a freezer, or a `finish` that is due. In a contract's topic everybody may. Otherwise a stranger could name somebody's account in an entry that is refused when it runs, but has taken the place of a real payment. Whoever lacks what this takes does not vote yet, and asks for it.
-5. **In a topic that is not the signer's own, an entry can come next only once it is final in the own topics of all who signed it.** Every signer's topic is written anyway. So a device is judged where its removal would stand, and garbage costs its sender a number of a valid device.
-6. **When a validator votes.** At once for what the account's own devices signed. For everything else only when its own clock is past the entry's date by a wait: long enough for a message, one exchange, another message and twice the difference of the clocks, about 1.1 s with messages of 300 ms and clocks 100 ms apart (calculated). So the dates sort the entries, nobody overtakes an owner, and an entry over two topics comes in time in the second. A contract may name a shorter wait in its record, and then more entries come too late there.
+4. **It must also have a right to write there,** judged from the topic's own state at that place: signed by a device of the account, an act on the person that its keys have signed or that has waited and goes through (Spec 13 §4), or a standing order that is due, by whoever sets it off ([17-LAWS.md](17-LAWS.md) §2). Each of these others is limited in how often it can come, and an asset's freezer is none of them (Spec 13 §12.2). In a contract's topic everybody may. Otherwise a stranger could name somebody's account in an entry that is refused when it runs, but has taken the place of a real payment. Whoever lacks what this takes does not vote yet, and asks for it. **Entries that nobody here can judge hold up the others for one wait, however many come.** It counts from the arrival of that entry which can be judged and has been here longest. Counted anew for each, or from the arrival of the one that would be named now, somebody could stop a topic for good with a small entry a second, each dated earlier. (`HeldUp.tla`, ac23: no way past that in 602,836 states, and both other ways of counting fail.)
+5. **In a topic that is not the signer's own, an entry can come next only once it is final in the own topics of all who signed it.** Every signer's topic is written anyway. So a device is judged where its removal would stand, and garbage costs its sender a number of a valid device. **After those come the contracts it acts on, by their ids, and then all rows it takes, together.** Each judges with what is final in those before it, so an entry that can't go through gets no place in a row's topic ([17-LAWS.md](17-LAWS.md) §2).
+6. **When a validator votes.** At once for what the account's own devices signed. For everything else only when its own clock is past the entry's date by a wait, and never counted from its arrival: long enough for a message, one exchange, another message and twice the difference of the clocks, about 1.1 s with messages of 300 ms and clocks 100 ms apart (calculated). So the dates sort the entries, nobody overtakes an owner, and an entry over two topics comes in time in the second. A contract may name a shorter wait in its record, and then more entries come too late there.
+   - **An entry that takes or takes back from one lane of one row gets votes at once** ([17-LAWS.md](17-LAWS.md) §2); a plain row has one lane. Only an earlier dated one that a member has named in its signer's topic, and that is still being decided there, is waited for, up to 0.3 s and once for each place. A purchase is then final in 0.3 to 0.4 s and not in 1.2 to 1.4 (reckoned by ac23, 100 ms a message). Of two buyers within a second, the one who reaches the voters first usually gets it. *Neither this nor the date protects a single thing* from somebody who sees a purchase and buys it first (Spec 17 §2).
+   - **Where a right passes from one to another on a day, the new one waits.** An entry that a row's owner or anybody else may make only from that day on gets votes once the closing that covers the day is final. That takes a few seconds and needs no number of its own. *So the day ends with that closing and not at midnight sharp:* an entry can be dated back, and for about a second after the end somebody can still pay. Otherwise a borrower who pays in the last second loses the pledge to a lender whose entry travels faster. The wait of 1.1 s alone would be too short, since the borrower's payment has to be final in their own topic first. *For that a member also leaves a topic out of a closing* while it holds an entry dated up to *T* for it that is still being decided in its signer's topic and that it could judge there. Without the last words, one that nobody can judge would stop the closing for good. In a quiet ledger nobody closes by itself, so whoever waits for the day asks for it. (`TopicPlaces.tla`, ac23.)
+   - Entries over several rows wait as before, and so do those that want several lanes of one row, all or nothing. *A purse and its pass (Spec 13 §10.1) don't count as such.* Only whoever has the person's keys can use them, so they are settled first, like a signer's own topic, and a hidden purchase of one row is as quick as any. With votes at once, somebody with 20 of them could hold up an owner for 22 to 25 s (the same search).
+7. **A change of who may write comes before every other entry,** and one by two keys before one by a single key; only then the date decides. *An ordinary entry may be dated up to now, or right after the last one in that topic.* Otherwise a proposal dated 5 s ahead would make the payment behind it wait those 5 s. A change by one key may be dated up to 5 s ahead, one by two keys or by helpers who reach the threshold up to 10 s. **Switching a device off may too, and so may carrying out a change that has waited, which happens once.** An entry that writes two topics, right after such a change in one of them, waits in the other until its date has come: 10 s at most. The 5 s have to be more than one message and twice what two clocks may differ. They are proposed and not measured.
+   - *Why:* whoever may write in a topic could otherwise hold up the very entry that is to stop them, by dating small ones ahead. Nobody can date past somebody with more keys.
+   - *Found by a search* over the steps of one topic, in one-way messages: a removal takes 5 to 9 at most, however many entries the other side has left. A payment that three others in the topic hold up at once, with one entry each, takes 17 to 23 instead of 2 to 5. On top come rounds that hostile proposers let run out (item 8).
+   - *Reckoned with 100 ms for a message and 3.2 s for such a round:* a payment takes at worst 1.8 s with four members of whom none is hostile, 5.2 s with six and one, 5.5 s with four and one, 11.9 s with seven and two; taking off a stolen phone 0.5, 3.8, 4.1 and 10.5 s. Not measured on devices. A `finish` can put a removal out once, by 2.5 to 3 s for each change that has waited.
+   - **In the settled step (item 2) the same order holds, and what is dated too far ahead by one's own clock doesn't count** unless more than half named it. Otherwise one liar who names a change dated a year ahead would have it come first, and everything that waits would be out. Each validator asks its own clock before it accepts a proposal, and again in the next round. *Both halves are needed:* without the exception the model finds two results in one place. With both it holds for four signers, one of them lying, clocks apart by any amount and a change dated a year ahead with a stolen key. Larger runs are still going.
+   - Built and tested in Chronolog's `topic-histories.ts` (branch `member-votes`), also with clocks that differ. *Not yet in a model.*
+8. **Whose turn it is to propose moves on by one with every place in a topic.** Otherwise a hostile member who is first in line is first in every place, and costs a round each time: up to eight with seven members of whom two are hostile, instead of three. *How long a voter waits for a proposal is its own matter* and never changes a result: less for one who was silent, and never longer than twice the wait for the middle one of all members, which is three times what a proposal of theirs takes. With four members of whom one is hostile, a payment then takes 1.2 s at worst and not 3.7 (reckoned by ac23).
 
 **An entry is in when it is final in every topic it writes. It is out as soon as one of them has gone past its date without it.** Then it has no effect anywhere, and its author dates it anew. Nothing that is out ever comes back.
 
@@ -188,13 +200,13 @@ A closing is final when every topic is closed up to *T*. The state there has one
 
 **Three answers, never two.** An entry is in, out or not decided. A device writes it again only when it is out, and never because time has passed.
 
-**A question in a quiet ledger.** Nobody votes when nothing happens. A device whose payment did not get through would then never learn that it is out. So it may ask, naming the entry of its own that it waits for, and those present answer by voting for the last closing time, once for the whole domain and not for each device. The rule is written once, in Chronolog's `docs/ORDER_RECOVERY.md` ("What a device does"), also for ledgers with one orderer.
+**A question in a quiet ledger.** Nobody votes when nothing happens. A device whose payment did not get through would then never learn that it is out. So it may ask, naming the entry of its own that it waits for, and those present answer by voting for the last closing time, once for the whole domain and not for each device. A ledger with one orderer or a committee doesn't need it: there a payment has run out once a batch is dated after its end.
 
 **When a validator lies.** Two results can only come about if more than *L* validators sign histories that contradict each other. Each such pair of signatures is a proof that anybody can check.
 
 - *At once:* a replica that has the proof no longer counts that validator toward any number of votes (built).
 - *Then:* the proof is an entry like any other. With it in the log, the validator is no longer enrolled, without anybody voting on it (design). A machine restored from a backup can do this without meaning to. So its owner can enrol again, with a new key, if the voters agree.
-- *A deposit* that goes to those who were cheated is an option for validators who do not know one another (not designed). It has to lie where the liars do not decide, such as in another ledger, since so many could also keep the proof out of this one. Against that only the recovery of section 11 helps.
+- *A deposit* that goes to those who were cheated is an option for validators who do not know one another (not designed). It has to lie where the liars do not decide, such as in another ledger, since so many could also keep the proof out of this one. Against that only the step of section 11 helps.
 - **What cannot be proved** is silence, or saying "I did not see it". That can delay an entry or keep it out, and never makes two results.
 - A validator that has signed stores first and sends afterwards, and never signs from a copy.
 
@@ -214,13 +226,15 @@ A page's domain may take entries that were written offline weeks ago, and a hist
 
 **The way out is step 2 of section 3,** with "in" or "out" as the question, asked about a whole closing at once. The same evidence and the same protocol, so there is one way for both. Rounds of handing on (after Dolev and Strong, `window-rounds.ts`) were built first and are given up: they take 2 × (*L* + 1) rounds always, and where closers were cut off from each other for longer than reckoned, an entry could still stay undecided for good.
 
-**A log that stands still from before stays so:** its votes are cast. It goes on when a missing signer comes back and votes, or by a recovery.
+**A log that stands still from before stays so:** its votes are cast. It goes on when a missing signer comes back and votes, or by a step (section 11).
 
 `formal/tla/EdgeOfWindow.tla` is the model of the rounds, and goes with them.
 
 ## 5. Presence
 
 **Saying so.** An enrolled member says for each period, an hour by default, that they validate in it. That is an entry like any other, one for each account however many devices it has. At the end of the period it runs out by itself.
+
+**Being present is public, so nobody validates under their account.** Whoever reads the log sees each hour which validators are there, and that can't go, since everybody has to count the same ones. Beside an account it would be an "online" sign. Whoever can compare it with the times at which a name pays or writes finds the name within days. So a person validates under a name of its own, used for nothing else (Spec 13 §10.2). That it is one place for each human is shown by the mark for "one validator's place", and not by the account. *No page shows it beside a person or another name;* a person sees only whether their own validator is there. A ledger without names says so to whoever enrols. (Reasoned. What is left: a validator that goes off whenever its owner's other names fall silent. A small machine that stays on doesn't.)
 
 **Who counts is settled before the period begins.** The entries must be in early enough that the window over them is closed by then. So the present settle who is present next, and everybody knows for each time whose votes count. It must not be the coming ones who settle it: then two halves of a split network could each settle themselves (`Presence-next`).
 
@@ -243,13 +257,13 @@ A page's domain may take entries that were written offline weeks ago, and a hist
 
 So a small *L* lets many sleep, and a large one stands more liars. **Open: the default.** Proposed is one tenth, because one exchange is enough only with more than five times as many validators there (section 3).
 
-If too few are present when a period ends, the last ones who counted go on counting until a next set is settled. If they are gone for good, only the recovery of section 11 helps.
+If too few are present when a period ends, the last ones who counted go on counting until a next set is settled. If they are gone for good, only the step of section 11 helps.
 
 **Checked by a model:** 3 honest, 1 liar, two periods, any split of the network, one history (`Presence`). With a quorum that does not reckon with liars there are two (`-plain`). It does not cover *L* + 1 signatures for a renewal.
 
 **Built, not wired:** who is present, as a pure function in Chronolog (branch `member-votes`: `presentSegments`). At least one liar is reckoned with from four enrolled on. With three or fewer it is none, and then one signer with two chains can split the others: that is a setting for people who trust each other.
 
-**How a new device learns who signs now,** without going through every period (design, by reasoning). At most *L* of those enrolled lie. So a device that knows the enrolled of some earlier time believes a later root of the authority if *L* + 1 of them signed it, and that root says who is enrolled and present now. With 100 enrolled and *L* = 10 that is 11 signatures, or 36 KB. **Such a jump may be at most `noticeMs` long,** since those who left may lose or sell their keys. For longer ones as many signatures are needed as decide. Where validators lock a deposit, the jump has to be shorter than the time for which it stays locked. Whoever leaves deletes the seat key once the last votes they owe are given. It signs votes only, so nothing is lost with it. An invitation or a link names a recent root, so that one jump is enough.
+**How a new device learns who signs now,** without going through every period (design, by reasoning). At most *L* of those enrolled lie. So a device that knows the enrolled of some earlier time believes a later root of the authority if 2 × *L* + 1 of them signed it, and that root says who is enrolled and present now. *L* + 1 would do if nobody's key were ever stolen (section 6). Where *L* is 0 it takes more than half of those enrolled, as for readers outside. With 100 enrolled and *L* = 10 that is 21 signatures, or 70 KB. **Such a jump may be at most `noticeMs` long,** since those who left may lose or sell their keys. For longer ones as many signatures are needed as decide. Where validators lock a deposit, the jump has to be shorter than the time for which it stays locked. Whoever leaves deletes the seat key once the last votes they owe are given. It signs votes only, so nothing is lost with it. An invitation or a link names a recent root, so that one jump is enough.
 
 ## 6. Groups and the draw
 
@@ -269,6 +283,13 @@ If too few are present when a period ends, the last ones who counted go on count
 - *The groups are large enough for the worst case in every period:* by whole numbers, so that less than once in a million years with hourly periods any group has a fifth of liars or more. So a period without an honest opener does no lasting harm.
 - *A captured group stays captured no longer than its period,* since the openers come from everybody.
 - *Trying out names* for a topic only chooses among the groups there are, and none of them is bad.
+- **A home for an account** *(proposal. Not to be built before it is measured how often entries go over two groups. If seldom, it is left out).* An entry over an account and a contract needs the votes of two groups, about 13 KB more with four voters each (calculated). So an account may name a topic as its home, such as the market its owner uses most, and is then decided by that topic's group.
+  - *Nobody picks their voters by it.* A home counts from the second period after it was named, and the list of those who joined is final before the seed is made. The group of every topic still follows from the seed and its name. All that is chosen is with whom one goes together.
+  - *It is named and not measured.* A rule that goes by who uses a contract most could be steered with entries.
+  - *An account moves only at a final closing,* so no place is ever voted on by two groups.
+  - *Only so many accounts may join a group,* over all its topics together, and the seed says anew in each period which. The others go by their own names, as without a home. A limit for each topic is not enough: the seed can put several full ones into one group. With 200 for each topic and a liar with 1,000 busy accounts, the worst of 1,000 periods brought 10 times the usual load (calculated, 10,000 accounts in 16 groups).
+  - *An account that joined may enter only so many payments between two closings.* Whoever needs more leaves the home.
+  - **What it can cost others:** never weaker voters, but a somewhat busier group, up to the two limits multiplied. A ledger refuses limits with which a full group cannot keep its times. What a group can carry has to be measured.
 - *Within a period* those drawn are known, and can be bribed or attacked. A shorter one costs more presence lists.
 
 **What it costs a member,** calculated for 10 payments a member a day. Votes go to the payer, the payee and one relay, and to the whole group only for a closing or a contested place:
@@ -287,7 +308,20 @@ On top come the payments themselves (37 MB a day with 1,000 members, 370 MB with
 
 **What a payee needs to hold.** Enough votes are proof by themselves. For whoever does not have them, *L* + 1 of the group, as many as it reckons with there and one more, say "I have seen this final", so at least one honest validator does. That is a fifth to a quarter as much and takes one more exchange. After the next closing one root covers all payments up to it. Which of these an app waits for is its own choice. Until it has one of them, the payment is *under way*.
 
-**Readers outside** (vaults, other logs, services) follow the members by the jumps of section 5. Fixed signers for them are a setting, and not the default.
+**Readers outside** (vaults, other logs, services) keep the last list of signers they were shown. It has everybody enrolled, and every leaving that is announced, with its time. *(Design. Not built. The numbers were calculated day by day by a small program, not by a model of the whole.)*
+
+- *One signature names the finished state's time, the ledger's root and the authority's root together.* So nobody can show new signers without a state to go with them. No honest signer signs two different states for the same time, and a reader only ever goes forward in time.
+- **For `noticeMs` after the time of the state the list came with, 2 × *L* + 1 signatures of those on it are enough.** *L* + 1 would be too few: whoever steals *L* + 1 keys just before their holders are taken out could show the reader signers of their own. 2 × *L* + 1 stands twice as many, and there are always enough to sign, since a period needs more than 3 × *L* present and at most *L* of them lie. A reader can ask for more, but may then find too few who sign. The time counts from that state's time and not from when the reader learned of it: otherwise somebody could show it an old list and have it believed for another `noticeMs`. A state dated ahead of the reader's time is refused.
+- **Somebody who leaves counts only up to their leaving.** Nobody leaves or is taken out sooner than `noticeMs` after it was announced. So the list names everybody who will leave while that number is enough, and a key sold after that is worth nothing to a reader.
+- **After that it takes more than (*n* + *L*) ÷ 2 of the *n* enrolled, and always a wait at home** in which anybody can show another state for the same time. If somebody does, neither counts. The wait is needed also with enough signatures: once half have left, those and the liars together could sign a false list, 60 of the 56 needed with 100 enrolled and *L* = 10. *Where L is 0* it always takes more than half of those enrolled, within `noticeMs` without the wait.
+- **So a reader is not left alone that long.** Home keeps one record of each foreign ledger, which all vaults and bridges there read. By default it is renewed well within `noticeMs`. Anybody can do it. Without that a reader gets stuck once about a third have left, or follows a thief if nobody watches during the wait.
+- **A new list of signers never changes who may make a step** (section 11). That list changes only by a step of its own. Otherwise a false list of signers would take with it the only thing that can bring the reader back. With it a step does so in every case calculated, but what was paid out until then stays gone.
+- *If two histories contradict each other,* whoever the reader has named from the start chooses. Nobody is named by default, and then only a step helps.
+- *The reader's time* is its own clock. For a vault it is the time at which the entry that shows the state counts in home's ledger, since every device has to come to the same answer.
+- Whoever is enrolled but not present signs a finished state too, when asked, once their own device has worked that state out or has seen the votes that make it final.
+- Only a change that is in force makes new signers, never one that is merely announced.
+
+Fixed signers for readers are a setting, and not the default.
 
 ## 7. When a payment is final
 
@@ -343,7 +377,7 @@ Whether a batch is valid follows from the batch and the chain alone. What else a
 
 - Two members may hold different certificates of *h*. The header says which one counts, and a proposal carries it with its lists. A voter without them does not vote yet. Any certificate serves, by `held_is_demanded`.
 - Two precommits of one member for the same batch with different lists do not split the ledger, since they vote for the same batch. A certificate counts a member once. It is still a fault that can be shown, and a member that restarts repeats the list from its journal.
-- The first batch after the start, or after a recovery, has no certificate before it, and nothing is demanded. A single orderer has no lists.
+- The first batch of the ledger has no certificate before it, and the first one under a new step goes on under other signers. In neither is anything demanded. A single orderer has no lists.
 
 **What it costs.** No signature and no message more: the list's hash is part of the vote. A certificate grows by 32 bytes a signer. A proposal carries the certificate, about 10 KB with four members. A member lists only what it has held for longer than a batch normally takes, so with honest proposers the lists are empty.
 
@@ -393,10 +427,24 @@ A certificate grows with the signers: about 9 KB with 4, 30 KB with 13, 220 KB w
 
 ## 11. When too many are gone or refuse
 
-Then those present cannot settle who comes next. The people can, by a recovery (spec 09, section 4). *The recovery quorum is more than two thirds of the accounts the authority names for it, each signing with its recovery key. That is never a key that signs batches.* In a ledger run by its members these accounts are the voters themselves, as the state at the recovery's head names them.
+Then those present cannot settle who comes next. **The people can, by a step of the log** (spec 09 §4): more than two thirds of the accounts sign it, settled in rounds, and it is in force at once. In a ledger run by its members these are the voters. They sign with their accounts and not with keys kept apart for it, so whoever has replaced a lost phone can still sign.
 
-- **Taking a seat names both keys**, the seat key and the recovery key, so that the second is there before anything goes wrong. It belongs somewhere else than the machine that votes.
-- A recovery key is named and replaced under the same protection as a seat key: by the account's own earlier key after a wait, or by the voters, and never by an attested sign-in.
+**It is the same step, and nothing in it is new** (proposed 2026-12-23, reasoned only; Chronolog's plan leaves it out so far):
+
+| Question | One orderer or a committee | Members, in the order of the dates |
+| --- | --- | --- |
+| Who decides from then on | The step, with the domain's new finality: keys and weights | The step, with the domain's new finality: the hash and the size of a list of *who is enrolled*, each with the key that signs votes |
+| From where | The `prev` of the new orderer's first batch | *The first closing under the step names the closing it goes on from.* Those named in the step settle it as one place, before they vote on anything else |
+| Which one is later | The number and hash of the step in every header | The same in every vote |
+| Until when | – | Those named count as present until the first period after it, whose list they settle |
+
+- **Once a device holds a step, no vote made under an earlier one counts** for anything that isn't in the chain the first closing goes on from. Two votes for one place under different steps don't contradict each other. Under the same step they still prove a lie.
+- *The list itself travels apart.* There may be thousands in it, and whoever only follows the steps doesn't need the former ones. Whoever signs the step has to have seen it. A device that lacks the present one can't count votes yet, and asks for it.
+- *What the new ones owe,* and nobody can check: they ask everybody for the newest closing and for what became final after it, and vote for that first, in its old order.
+- *Going back:* a device follows by itself, over nothing it has held for longer than the waiting time, as in every other ledger (spec 09 §4).
+- *A step isn't needed for everyday changes.* Who enrols, leaves or is put out is an ordinary entry, as long as enough are there to settle it. The step is for the day on which they aren't.
+- **A gap, open:** somebody named in both lists tells no lie by voting under each step, and something final under the old one can be missing from the first closing, if those present never saw enough votes for it. ade5 is looking for the rule that closes it.
+- **It needs a model before anything is wired,** and ade5 is writing it: two steps after the same list, half of the network hearing late, and votes of the former ones that arrive after the first closing.
 
 If a third of the seats have died, all the people are still there. If a third of the *people* refuse, there is no quorum above two thirds either. The rest can go on as a ledger of their own from a head they agree on, and each vault and page chooses which one it follows.
 
@@ -408,7 +456,7 @@ If a third of the seats have died, all the people are still there. If a third of
 | 1 | One exchange for each place, and Malachite for a single question behind it, also for the windows of section 4 | Chronolog's program for validators | The model with several topics, and the counts in Lean |
 | 2 | Enrolled and present, periods, renewal with *L* + 1 signatures | Chronolog's authority: who signs at which time is there already | 1 |
 | 3 | One vote an account, seat keys | Chronolog's authority, ledger profile | 2 |
-| 4 | A preset `members` in the ledger, and the page: who is present, what is under way, what was left out | Ledger | 2 |
+| 4 | A preset `members` in the ledger, and the page: how many are present and whether that is enough, what is under way, what was left out | Ledger | 2 |
 | 5 | Final by account | Ledger and Chronolog's fold | Spec 14 |
 | 6 | Groups and the draw (section 6) | Chronolog's program for validators | 1, 2, Spec 14 |
 | 7 | For the option: lists in votes, sealed entries | Chronolog | Spec 09's header |

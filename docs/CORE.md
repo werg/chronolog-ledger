@@ -1,0 +1,138 @@
+# The base on one page
+
+Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved says so, and nothing here is built. Where a spec says otherwise, the spec holds until this is agreed.
+
+**Six ideas, and each knows as little as possible of the others.** Everything else is a program on top. If something can't be said with these six, either an idea is missing or something is entangled.
+
+| Idea | What it is | What it knows nothing of |
+|---|---|---|
+| **Entry** | what somebody signed, or proved they may do without giving a name, with a time and the topics it touches | whether it counts, or what comes of it |
+| **Topic** | a history of entries, the rows they made, and whom it lets in: its *writers*, who may take a place in it, and its *readers*, who may open it | what the rows mean, who decides the order |
+| **Program** | from what its topic shows it to an answer, the same on every device. It writes nothing and calls nothing | clocks, the network, who votes, what is final, and all it is not shown |
+| **Law** | a sentence about a topic that holds whatever programs answer. Its owner proves it once | what is in the rows today, who wrote the programs |
+| **Vote** | a member's signature under "this history of this topic gives this root" | what the rows are for |
+| **Path** | shows that a row stands under a root | why anybody believes the root |
+
+**The kernel does three things:**
+
+1. *It gives places.* An entry counts once, and takes a place in a topic only if it comes from one of the topic's writers, or does the one thing that somebody else was named for.
+2. *It shows each topic's program what it may see,* and nothing else. That includes rows of other topics which the entry brings along, each with its path and a vote this topic accepts. Whose votes, how many and how old they may be is a setting of the topic that relies on them.
+3. *It carries out takes:* so much of this row goes to that one, if the row allows it.
+
+**What somebody has is a row, and the row says itself how it may leave:** who may let it go, for at least how much, only to whom, from and until which day. A balance is a row with nothing attached. Things hold nothing that isn't theirs, unless they are a pool.
+
+```text
+{ owner, what, n, lanes, by: a thing / a person / anybody, at least `least` of `of` for each `per`, only: to, from, until, bound: does the owner wait for `until` too, form: how the owner takes what they are paid }
+```
+
+**All that an entry asks are asked at once, see the same rows and answer with takes.** The kernel checks each against its row, and one line for everybody: *all that is due to me for my rows in this entry, and what I said I want in all, comes to me from others, in the form I wrote down: free, if I wrote none.* All takes are carried out, or none.
+
+**Proved for whatever they answer** (Lean, about a model and *not about the kernel*; [specs/17-LAWS.md](specs/17-LAWS.md) §2): nothing is made or lost; I get at least what my rows say; I can always leave alone, from the day I wrote down myself, and nobody can move it; the order of the answers doesn't matter. So most programs need no proof and may be written in any language.
+
+- *A program changes nothing else,* but for rows of its own that hold no value. A currency's own program alone can make more of it, within its laws.
+- *An entry touches only topics that it names.*
+- *A hidden amount* would be a second form of the same row, with its proof. Open.
+
+**A proof stays needed where something is pooled or somebody is chosen:** what my share of a pot is worth, or that the highest bid wins.
+
+**What it can't say:** "buy wherever it's cheapest at this moment", where prices are computed. Things don't hear each other's answers.
+
+**What that rests on:** a program really is a function of what it is asked. The conditions are in Spec 17 §3.
+
+**What others act on has a topic of its own. What only its holder moves is a row, and its kind says how it may move.** A ticket that may be passed on once is a row that says "passed on: 0". Its kind's program never changes, so asking it makes nobody wait.
+
+**Without a name.** The hidden proof stands where the signature would, and is made for this one entry, so nobody can take it along. It gives a *mark*: the same for one person and one question, and linked to nothing else. "Only once" is then a row with that mark. Only a fixed few questions can be answered hidden, each with a circuit of its own: today a right, a message and a total. A program of one's own can't, since that would take the general prover we don't build.
+
+## Whom a topic lets in
+
+```text
+{ key, until, may: pay (which currency, how much a day, to whom) | act | change this list | open }
+```
+
+**Only my own keys write to my topic as often as they like.** Anybody else gets at most one place there at a time, for something that I or the rules have named: and each is limited in how often it can come:
+
+| Who | How often |
+|---|---|
+| Anybody, to set off a standing order of mine | once in each period it names |
+| Whoever holds one of my keys, a helper too, to ask for a change of my list | one waits for each of three keys |
+| Anybody, to carry out a change that has waited, or one that my keys have signed | once: only one that goes through takes a place |
+
+*An asset's issuer isn't among them.* Who is frozen stands in a topic of the asset, and a payment in such an asset brings the path to it.
+
+*The reason is a search* (Namlu session, 2026-12-23; I ran it again): whoever may write often can hold up my own payment with each entry they have left, and break no rule. It takes 2 to 5 messages undisturbed, 17 to 23 if all three of the table come at once, and against 20 entries of an agent it would take 82 to 125.
+
+**A change of who may write comes before every other entry,** and one by two keys before one by a single key. An ordinary entry may be dated up to now, or right after the last one in its topic; a change by one key may be dated up to 5 s ahead, one by two keys up to 10 s (proposed, not measured). So nobody can date past somebody with more keys. It goes by what an entry does and not by who sent it.
+
+**Taking off a writer who has no word in the list works at once with one device, and so does switching off any other device's right to give something away.** Every other change of the list takes two of three keys at once (passkey, recovery code or helpers, more than half of the devices), or one and a wait. One rule for accounts and ledgers, in Chronolog ([specs/13-people.md](specs/13-people.md) §4).
+
+- *Why:* otherwise a stolen phone, or an agent in its own topic, could hold up the very entry that is to stop it, by dating small entries ahead.
+- *What it gives:* the longest time no longer depends on how many entries they have left: 5 to 9 one-way messages at most, for an agent as for a stolen phone. (The same search. Hostile proposers add up to three rounds that run out, with two among seven members.)
+
+One kind of row for writers and readers. A reader's row also holds the topic's key, sealed to them. A group is a topic whose key is itself a reader elsewhere. On a sealed page the host is no reader.
+
+**A reader is not a writer in three ways, and no design gets round them:**
+
+1. A writer is judged when the entry comes. Nobody judges a reader: whoever has the key reads.
+2. So taking a reader off works only for what is written afterwards, and only with a new key. `until` alone keeps nobody out, and an interface must not say it does.
+3. A new reader needs somebody who has the key. If a new device is to get in while everybody else is away, the key was sealed beforehand to something it can reach.
+
+*Not said by this row:* a key held in parts by helpers, and which web page may ask for which key.
+
+## What the rest is made of
+
+| Thing | Made of |
+|---|---|
+| A person's account | a topic with the *stock account program* and its settings |
+| A device, a card | a **writer** of that topic, with what it may do |
+| An agent's purse, a hold, an escrow, a deposit, a loan against a pledge | a **row** with conditions |
+| A subscription, an agent's monthly amount | a **standing order**: a row in my topic that lays such a row again each period |
+| A helper for recovery | one of those who together count as that topic's recovery code |
+| A game, a shop, a treasury, a vote among people | a topic with a program |
+| A pot with shares, an insurance, a market maker | the same with laws, since it owns what lies in it |
+| A currency | a topic with its supply and its laws. "Nobody can freeze it" is one of them |
+| A standing offer | a row that names nobody. If the price isn't a fixed one, it names a program |
+| Changing the rules, recovery | a program's act that waits, and can be stopped |
+| Being a member, being present | writers of the log's own topic, with a time at which it runs out |
+| A message, a receipt, a right from another log, a bridge, a checkpoint | a vote and a path to a row |
+| A question about such a row ("at least 5", "one group in common") | a program. The time it asks about is given to it, since it knows no clock |
+
+## Is a person's account a resource like any other?
+
+**Yes, and that saves most.** Devices, permissions and helpers are three tables with rules of their own today (Specs 13 and 15). Devices become the row above, and permissions to spend become rows with conditions.
+
+- *A lost phone* is a writer taken off. Its new owner is a hostile writer with my own key, which is why such a change comes first.
+- *A silent key holds nobody up.* An entry takes a place when it is there, and nobody reserves one.
+- *Two different entries under one number* can only come from my own devices. That device gets no further place until I name it again.
+
+## My money and my agent
+
+**My agent doesn't write to my topic. It spends from a row that names it,** and a standing order of mine lays that row again as often as I allow.
+
+- **It stays mine and is shown as mine** until it is taken, and I get it back at any time without the agent. A hold or an escrow comes back on the last day I wrote into it.
+- **The conditions are a few fixed words** (amounts, days, who) that the kernel understands. If a program decided when I get my money back, I'd be in its hands again.
+- **Only the owner attaches conditions, and a payment counts only in the form that whoever is paid wrote down,** free unless they say otherwise. Otherwise somebody could pay with money they may take back.
+- *A row for a person or for anybody has a topic of its own,* so strangers who use it take no place in mine.
+- *What it costs:* a standing order can hold me up once each period, by 5 to 6 messages, and what is set aside I can't spend elsewhere without taking it back first.
+
+**What speaks against it, and the answer:**
+
+| Worry | Answer |
+|---|---|
+| The everyday payment must stay as small and fast as now | The stock program is part of the kernel's module. An account that names no program has it. So a payment has the same bytes and does the same work. That the fast way and the program agree is one theorem |
+| Nobody should need a proof to set a daily limit | A limit is a setting. Only somebody who brings a program of their own needs a proof |
+| Somebody brings a bad program and locks themselves out | One law for programs of persons' accounts: *the owner can always go back to the stock program*, after the usual wait |
+| A bridge promises that a balance falls only with its owner's signature | It keeps that promise for accounts with the stock program, which it knows by its hash. For others it promises what it does for contracts, and the client says so |
+| Hidden balances | The stock program checks the proof as today. **What a program of one's own may do with hidden amounts is open** |
+
+## Where it is entangled today
+
+1. Devices, permissions and helpers, as above.
+2. An object can lie with a holder *and* have a guard program. It should be a topic or a row, by the sentence above.
+3. A vault's own check knows eight kinds of facts (Spec 07 §8.2), because it knows what a person is. With writers it would need balance, writers, program, and what was carried out or sent.
+4. The guards against "twice" are three and a bit (Spec 15 §2). Whether a place in a history can be the guard for a signature too, so that running numbers go, is *not thought through*: an entry carried inside another one has no place of its own.
+## Before anything is built
+
+1. A hostile writer in the model. *First answer: no,* so only my own keys write often, and a change of who may write comes first. Both come from a search over the steps of one topic. The model with several topics has to take them in, with proposers who let rounds run out.
+2. Write the stock account as a program and measure an everyday payment against today's. If it is slower or larger, this falls.
+3. Go through Spec 13 act by act and show where each ability went. **Nothing may be lost.**
+4. Say each spec in these six words. What cannot be said so goes on the list above.

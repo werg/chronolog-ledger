@@ -3,7 +3,7 @@
 **Status:** Active foundational specification (Pass 5, 2026-12-22). It states what the ledger takes from Chronolog and what it still asks upstream.
 **Target upstream:** `@chronolog/peer-session` **0.3.3** from npm (Chronolog `5c2ba645`). The ledger vendors nothing.
 **Design:** Chronolog `docs/SOVEREIGN_DOMAINS.md` and `docs/FINALITY.md`. Steps of that design Chronolog does not run yet are upstream asks in §5.
-**Executable parity:** `conformance/chronolog-package.test.ts` checks the installed package (§4).
+**Executable parity:** `conformance/chronolog-package.test.ts` runs the ledger's interpreter in the installed release (§4).
 
 ---
 
@@ -194,7 +194,7 @@ Not in Chronolog and not to be reintroduced: `ApplicationSpace`, `LogApplication
     * *A seat per account*, with three keys: one that signs votes, one for recovery, and an ML-KEM key that opens shares of sealed entries. A seat key holds no other right and is no device of the account.
     * *A committee policy that names the accounts*, whose keys are read from their seats. One account has one seat.
     * *Replacing a key.* The account's own present key, or a device the account had before, asks for it. It counts after a wait, and any other device of the account can cancel it meanwhile. The guardians' `recovery_request`, `cancel_recovery` and `recover` have this shape, but there a host's attestation of the account is enough to ask. Here it must not be.
-    * *A change of the committee* counts only with a quorum of the present one, a quorum of the next one and every new seat (Spec 09, `SeatChange.tla`). `quorum` proposals give the first of the three.
+    * *A change of the committee* is a step of the log (Spec 09 §4), signed by the owner's keys or by more than two thirds of the parties, and never by those it replaces. A change of who decides also needs more than two thirds of the next list and each new account (`SeatChange.tla`). Not built yet.
 11. **What the next batch must contain** (Spec 10 §8): a member's list beside its precommit, the certificate's hash in the header, and the rule in `SequenceCommittee`. With Spec 09's header, so that the format changes once.
 12. **Where a quorum's gate leaks, and withdrawals.**
     * *Approvers leave only through the quorum.* Adding one needs a proposal, but whoever holds `admit` can take one out alone, down to the threshold, and then every one left has a veto.

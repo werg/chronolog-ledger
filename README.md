@@ -21,6 +21,8 @@ Rather than starting from a globally ordered blockchain and bolting applications
 
 ## Active Foundational Specifications (`docs/specs/`)
 
+**Where the design is heading:** [docs/CORE.md](docs/CORE.md) puts the base on one page, in six ideas. It is a proposal, nothing of it is built, and until it is agreed the specs hold.
+
 | # | Specification | Central Question & Owned Canonical Schemas |
 | :--- | :--- | :--- |
 | 00 | [00-CHRONOLOG-REFACTORS.md](docs/specs/00-CHRONOLOG-REFACTORS.md) | *What does the ledger take from Chronolog, and what does it still need?* Owns the ledger's registration in a domain, the hash preimage registry and the Strict Ledger CBOR profile; lists the Chronolog primitives used and the upstream asks. |
@@ -39,6 +41,7 @@ Rather than starting from a globally ordered blockchain and bolting applications
 | 13 | [PEOPLE](docs/specs/13-people.md) | *Who is somebody in a ledger, with which devices, and what do they sign?* Design, being built in Rust: persons and devices, the transaction's form and its price, plain payments in fixed bytes, and assets that say whether they can be frozen. |
 | 14 | [TOPICS](docs/specs/14-TOPICS.md) | *What can run, become final or be decided apart from the rest?* Format decided, not built: each person and each contract is a topic, with one account for all currencies, and the accounting runs once over the topics a transaction names. |
 | 15 | [ONE-WAY-FOR-EACH-THING](docs/specs/15-ONE-WAY-FOR-EACH-THING.md) | *Which mechanisms do the same job, and which one stays?* Design, being checked: three guards against twice, one limit, one permission, one way between ledgers, two presets, ten kinds of rows instead of eighteen tables |
+| 17 | [ROWS, PROGRAMS AND LAWS](docs/specs/17-LAWS.md) | *How can anybody's program work with what belongs to others?* Design, nothing built: what somebody puts in stays theirs and says itself how it may leave, so most programs need no proof. Laws and proofs are for pools and for who is chosen |
 
 What of this is not yet a natural part of a log, and what takes its place: [NATIVE.md](docs/NATIVE.md).
 

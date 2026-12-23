@@ -15,10 +15,22 @@ The ledger and Chronolog have grown several mechanisms for the same job. This pa
 | Not more than so much | a card's limits, limits of a permission, free transactions, allowance by carrier | **one limit** with one counter (section 3) |
 | May somebody do it | capability objects, `grants`, roles, offices, a device's rights | **one permission** (section 3) |
 | It takes effect later, unless stopped | notice for the rules, a person's slow change | **one waiting act** (section 3) |
-| Several agree | voters' proposals, a treasury's approvals, helpers, recovery, renewal of presence | **an entry that carries the others' signatures** |
+| Several agree | voters' proposals, a treasury's approvals, helpers, a step of the log, renewal of presence | **an entry that carries the others' signatures** |
 | From one ledger to another | effects and outbox, imports, certificates, handovers, `Unused` | **a message**, shown by a path (Chronolog's `ANSWERS_PLAN.md`) |
+| Something outside the ledger is set off, such as a payout | an intention, and a `release` in the same entry with a destination | **an open job: a row** (below) |
 | "Domain D had root R at time T" | finality certificate, settlement certificate, checkpoint claim, point | **a vote that names the root** |
 | Who decides what is final | notary, committee, members present | **one program** with settings (section 4) |
+
+**An open job is a row,** written by the entry that sets it off and laid with whoever carries it out: `{ id, from: the contract, what }`. There is no release beside it. It goes when they enter "done", for as many as they like in one entry.
+
+- *Only the contract makes one, and names who carries it out.* So whoever enters a transaction can't choose where it goes. Before, they did, and the other signers hadn't signed it.
+- *Only if there is something to do outside.* Today every consumed object with a contract writes an intention, also when a payment stays within the ledger. Those would be rows that nobody ever takes away. Whoever wants to know what happened reads the history.
+- *It is there until it's done,* without a time limit. A checkpoint carries it and a path shows it, so a service that was off for a week finds it, and `history` need not keep contents for this. If a service stays away for good, its open jobs stand there for all to see, and hold up nobody.
+- *It counts once its entry is accepted and final.* Where topics are settled one by one, that means final in **every** topic the entry writes, and the topic in which the row lies doesn't show this by itself. So a reader looks at the entry's other topics too, or at a closing up to its date. Without that, the model at once finds a service that acts on an entry which is out in the other topic (`TopicPlaces.tla`, not on this branch yet). *The same goes for every row that somebody adds to another one's topic,* a payment too.
+- *It is an add:* its id follows from the entry, so no two of them conflict, and none comes back once it's gone.
+- *Whoever causes it pays for the row,* and its size has a limit.
+- *Twice outside:* a service that stops between paying and saying "done" finds the job again. So it hands the row's id on to whatever it calls, or looks there first. No ledger can take that off its hands.
+- *Where money hangs on it,* that is a row with conditions ([17-LAWS.md](17-LAWS.md) §2): if the service does nothing until a day, the owner has it back. "Done" is only the service's word.
 
 ## 2. Nothing happens twice
 
@@ -39,7 +51,7 @@ What the second one replaces:
 
 Three rules go with it:
 
-- *A change that only removes devices counts whatever its number,* and moves none. A removed main key never comes back, so repeating it harms nobody. Otherwise, after a recovery, a later entry that gets in first would kill the removal of a stolen phone.
+- *Acts on a person stand outside the numbers* and name the step they go on from ([13-people.md](13-people.md) §4.7). Otherwise, after another orderer has given up batches, a later entry that gets in first would kill the locking out of a stolen phone.
 - *Only the device whose entry it is moves its number.* Whoever else signs, signs all that has an effect, `once` included. So if two of the signers each enter it, the mark lets it happen once.
 - *An entry dated ahead is turned away at once* and not held. Otherwise a device whose clock runs a year ahead would lock its owner out for a year.
 
@@ -50,7 +62,13 @@ What the third one replaces:
 - **`plan/<id>`, `requests` and `receipts` go.** `at` stands in the body, so it is the same whoever signs or enters. The mark goes when no try can be valid any more, so the state does not grow with every payment.
 - *What a transaction did* is answered from the log's list of outcomes, one item for each entry, refused ones too. It stands under the same root as the state, which a vote names, so that a payment can be shown to another log.
 
-**One guard more, at whoever takes a message:** a bit for each message taken (Chronolog's `in`). It has to stay, since nobody can show from a history that something was *not* used yet.
+**A message to another log is a row too,** `out/<receiver>/<id>`, like an open job. Whoever takes it leaves a mark with that id, as `once` does, and a path to that mark under a final root lets the sender take the row away. There are no running numbers: they would make all entries for one receiver wait for each other.
+
+**A message with value has no end.** It can always be taken, nobody loses money by being late, and its mark stays for good: a row of 32 bytes. One without value may have an end, and `once` covers it.
+
+- *Turned down: an end after which the money comes back, by a proof that there is no mark.* The receiver drops marks after the end. So a message that was taken would look like one that wasn't, and the money would be there twice.
+- *What is lost by that:* the sender can't take back what nobody takes. Whoever it was meant for can send it back. If the other log stops for good, the way out of a vault has to help (Spec 06 §1.4).
+- *Hidden messages with value* need no rule of their own. The receiving log doesn't see which row was taken. The sending log's members can work out the mark of each of their rows, so one of them shows row and mark, and the row goes. That tells them nothing they couldn't work out before. **So such a message is hidden from the receiving log, and not from the sending one.** None are offered yet (Spec 13 §10).
 
 **`consumed` goes together with the old imports.** Until then a vault rests on it: home has to tell a used deposit from an invented one. With messages, home holds the hash of each deposit or it does not. **So messages come in the same release as the new layout.**
 
@@ -65,7 +83,7 @@ What the third one replaces:
 
 **Work costs a price beyond what is free.** There is no third way for strangers. Whoever carries a stranger's transaction can be its payer, and then it comes out of their free ones. A host limits what comes over its links, and that is no rule of the ledger.
 
-**A waiting act** has `{ digest, from, who may stop it }`. A change of the rules and a person's slow change differ only in who may make and who may stop them. A recovery has no waiting act and no end act: it is one start, signed by a quorum (Spec 09 §4).
+**A waiting act** has `{ digest, from, who may stop it }`. A change of the rules and a person's slow change differ only in who may make and who may stop them. A step that names another orderer is the same thing: two of the owner's keys at once, or one and the wait (Spec 09 §4).
 
 **What stays beside it, and why**
 
@@ -91,11 +109,11 @@ The ledger's rules depend on neither. Batches of an agreed order keep their cert
 
 | Topic | Rows |
 |---|---|
-| `account/<id>` | balances with a freeze, the person (helpers, what waits), devices, permissions given with their counters, objects held, what has been carried out |
-| `asset/<id>`, `supply/<id>` | definition; what circulates |
+| `account/<id>` | balances, the person (helpers, what waits), devices, permissions given with their counters, objects held, what has been carried out |
+| `asset/<id>`, `freezes/<id>`, `supply/<id>` | definition; who is frozen; what circulates |
 | `program/<hash>`, `object/<id>` | code; what never changes |
 
-That is eleven kinds of rows with `units`. Specs 03 and 13 have eighteen tables together. The four for messages and points are Chronolog's and serve every program.
+That is twelve kinds of rows with `units`. Specs 03 and 13 have eighteen tables together. The four for messages and points are Chronolog's and serve every program.
 
 Gone are `consumed`, `receipts`, `requests` as a table of its own, `imports`, `intentions`, `numbers`, `charges0`, `charges1`, and the lists of assets, accounts and devices by number.
 
@@ -119,6 +137,6 @@ Settled by reasoning with those who build the rules and the proofs, none of it b
 - *Unique things keep a row* in `supply/<id>`. As single objects a transaction could move 32 in place of 512.
 - *The ledger's id of a transaction is the entry's id.* A plain payment then takes about 10 steps of hashing in place of 4 (calculated).
 
-- *A balance is a record of 64 bytes*, for hidden proofs of "at least so much".
+- *A balance is a plain value of 16 bytes*, the lowest first. It needs no fixed record of its own, also not for hidden proofs of "at least so much" (Spec 13 §2.3).
 
 Open: whether the root a vault's post names can be that of a vote.
