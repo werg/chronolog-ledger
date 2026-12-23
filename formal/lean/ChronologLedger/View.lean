@@ -1,6 +1,7 @@
 import ChronologLedger.Accounts
 import ChronologLedger.CrlCodec
 import ChronologLedger.Imports
+import ChronologLedger.Topics
 
 /-!
 # What a predicate sees of a transition (Spec 04, `view.ts`)
@@ -12,8 +13,10 @@ namespace ChronologLedger
 
 open CRL
 
-/-- An import a transition uses: for whom it is used up, its `importId`, and the predicate that acts on it. -/
+/-- An import a transition uses: for whom it is used up and in which topic, its `importId`, and the predicate that acts
+    on it. -/
 structure ImportUse where
+  topic : Topic
   actor : Digest32
   id : Digest32
   target : PredicateTarget
@@ -71,7 +74,7 @@ def outputView (o : VersionedObject) (p : ProposedObject) : Val := fields [
   ("resources", .array (o.resources.map entryView)), ("version", .uint o.ref.version)]
 
 def deltaView (d : ResourceDelta) : Val := fields [
-  ("authorizingCapObjectId", optVal (fun r : ObjectRef => .bytes r.objectId) d.authorizingCapRef),
+  ("authorizingCapObjectId", optVal (fun r : CapRef => .bytes r.objectId) d.authorizingCapRef),
   ("direction", variantVal (if d.mint then "Mint" else "Burn") unitVal), ("entry", entryView d.entry)]
 
 def targetView : PredicateTarget → Val
@@ -90,8 +93,12 @@ def actView (a : Act) : Val := fields [
   ("holder", optVal .bytes a.holder), ("scope", .bytes a.scope.toUTF8), ("target", targetView a.target),
   ("targetObjectId", optVal .bytes a.targetObjectId)]
 
-def accountView (t : CheckedTx) (k : AccountKey) : Val := fields [
-  ("balance", amountBytes (balanceOf t.accounts k)), ("object", optVal (fun o : VersionedObject => .bytes o.ref.objectId) (owningObject t.loaded k.1)),
+/-- The balance is shown only where money goes out, or where the account is that of an object that takes part. If a contract
+    saw what others have, each payment to them would rest on all payments before (Spec 14 §3). -/
+def accountView (t : CheckedTx) (k : AccountKey) : Val :=
+  let shown := (owningObject t.loaded k.1).isSome || 0 < withdrawnFrom t.body.withdrawals k
+  fields [
+  ("balance", if shown then someVal (amountBytes (balanceOf t.accounts k)) else .null), ("object", optVal (fun o : VersionedObject => .bytes o.ref.objectId) (owningObject t.loaded k.1)),
   ("owner", .bytes k.1), ("paidIn", amountBytes (paidInto (t.body.proposedOutputs.flatMap (·.credits)) k)), ("resourceId", .bytes k.2),
   ("takenOut", amountBytes (withdrawnFrom t.body.withdrawals k))]
 

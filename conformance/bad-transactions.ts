@@ -115,13 +115,13 @@ function rows(): Scenario[] {
 function supply(): Scenario[] {
   const art = times(16, i => descriptor(alice, 'art ' + i, { kind: 'non-fungible' })).sort((a, b) => bySort(a.resourceId, b.resourceId)), all = art.map(d => d.resourceId)
   const limits = { total: 10n ** 6n, perTx: null, period: { lengthMs: 1000n, amount: 10n ** 6n } }
-  const mint = genesisObject('mint', { ownership: owned(alice), capability: capability({ kind: 'MintCap', resourceIds: all }, { delegationDepth: 8, limits }) })
+  const mint = genesisObject('mint', { ownership: owned(alice), capability: capability(alice, { kind: 'MintCap', resourceIds: all }, { delegationDepth: 8, limits }) })
   const s = new Scenario('supply', { resources: art, objects: [mint] }, { maxFuel: MAX_FUEL }), out: Scenario[] = []
   const entries = all.map((resourceId, i) => ({ resourceId, units: ids('new ' + i, 16) }))
   const a = s.branch('256 units minted'); out.push(a)
   a.run('256 units minted', { ...nothing, refs: [mint], deltas: entries.map(entry => ({ entry, direction: 'mint', capability: mint })), outputs: [{ ownership: owned(alice), resources: entries }] }, null)
   // A line of capabilities, each from the one before, and the last used 32 times over
-  const c = s.branch('capabilities'), act = (lineage: Uint8Array[]): Capability => capability({ kind: 'ActCap', grantor: alice.principalId, scope: 'x'.repeat(64), targetObjectId: null, boundDigest: null }, { delegationDepth: 8 - lineage.length, lineage, limits })
+  const c = s.branch('capabilities'), act = (lineage: Uint8Array[]): Capability => capability(alice,{ kind: 'ActCap', grantor: alice.principalId, scope: 'x'.repeat(64), targetObjectId: null, boundDigest: null }, { delegationDepth: 8 - lineage.length, lineage, limits })
   const [spot] = c.run('something to act on', { ...nothing, outputs: [{ ownership: owned(alice) }] }, null) as [VersionedObject]
   let last: VersionedObject | undefined, lineage: Uint8Array[] = []
   for (let i = 0; i < 9; i++) {
@@ -130,7 +130,7 @@ function supply(): Scenario[] {
     last = next; lineage = [...lineage, next.objectId]
   }
   c.run('used 16 times', { ...nothing, inputs: [{ object: spot }], refs: [last!], uses: times(16, () => ({ capability: last!, act: spot, amount: 1n })), outputs: [{ ownership: owned(alice) }] }, null)
-  c.run('revoked', { ...nothing, revoke: lineage.map(objectId => ({ objectId, version: 0n })), outputs: [{ ownership: owned(alice) }] }, null)
+  c.run('revoked', { ...nothing, revoke: lineage.map(objectId => ({ objectId, version: 0n, capability: act([]) })), outputs: [{ ownership: owned(alice) }] }, null)
   out.push(c)
   const d = s.branch('definitions')
   d.run('8 definitions', { ...nothing, definitions: times(8, i => descriptor(alice, 'more ' + i)) }, null)
@@ -148,7 +148,7 @@ function bytes(): Scenario[] {
     b.run(name, { ...nothing, statements: [x], outputs: [{ ownership: owned(alice) }] }, null, { evidence: [evidence] })
     return b
   }
-  const leaves = times(MIB / 110 | 0, i => ({ input: utf8(String(i)), after: fixed(i % 256), clockMs: 0n })), data = encodeEvidence({ kind: 'data', steps: leaves })
+  const leaves = times(MIB / 110 | 0, i => ({ input: utf8(String(i)), after: fixed(i % 256), clockMs: 0n, keysHash: null })), data = encodeEvidence({ kind: 'data', steps: leaves })
   const root = stepsRoot(leaves.map(l => ({ ...l, input: stepInputHash(l.input) })))
   const spoiled = data.slice(); spoiled[spoiled.length - 1]! ^= 0x40
   const raw = (name: string, intent: Uint8Array, statements: Uint8Array[] = []) => { const b = s.branch(name); b.add(name, intent, statements, 'codec:invalid_cbor@0'); return b }
@@ -163,8 +163,8 @@ function bytes(): Scenario[] {
     raw('a mebibyte that is no intent', encode(times(MIB / 9 | 0, () => 2n ** 60n)).slice(0, MIB)),
     raw('a mebibyte that is no statement', encodeLedgerCbor(encodeTransitionIntent(s.signed({ ...nothing, outputs: [{ ownership: owned(alice) }] }))), [encode(new Uint8Array(MIB - 5))]),
     (() => { const b = s.branch('a mebibyte of signers'); b.run('a mebibyte of signers', nothing, null, { tamper: i => ({ ...i, body: { ...i.body, requiredSigners: close(MIB / 34 - 200 | 0) } }) }); return b })(),
-    tooMany('a mebibyte of inputs', b => { b.consumedInputs = close(MIB / 66 | 0).map(objectId => ({ objectId, version: 0n })) }),
-    tooMany('a mebibyte of revocations', b => { b.revocations = close(MIB / 34 - 200 | 0) }),
+    tooMany('a mebibyte of inputs', b => { b.consumedInputs = close(MIB / 110 | 0).map(objectId => ({ holder: fixed(1), objectId, version: 0n })) }),
+    tooMany('a mebibyte of revocations', b => { b.revocations = close(MIB / 80 | 0).map(id => ({ id, giver: fixed(1) })) }),
     tooMany('a mebibyte of redeemers', b => { b.redeemersByTarget = times(MIB / 120 | 0, index => ({ target: { kind: 'input' as const, index }, redeemer: UNIT, fuelLimit: 0n })) }),
     tooMany('a mebibyte of one output', b => { b.declaredBounds.maxDatumBytes = 1 << 20; b.proposedOutputs[0]!.datum = encode(new Uint8Array(MIB - 9000)) }),
     tooMany('the deepest datums', b => { b.proposedOutputs = times(32, () => ({ ...b.proposedOutputs[0]!, datum: encode(times(120, () => deep(29, []))) })) }),
@@ -179,7 +179,7 @@ const boxes = times(8, i => abroad.object('box ' + i, { ownership: owned(alice),
 function imports(): Scenario[] {
   const any = program(accept), wrapped = times(8, i => descriptor(alice, 'wrapped ' + i, { supplyPolicy: 'predicate-controlled', policyPredicateRef: programRef(any) }))
   const s = new Scenario('imports', { programs: [any], resources: wrapped }, { maxFuel: MAX_FUEL, sources: [abroad.source] })
-  const plan = (n: number): IntentPlan => ({ ...nothing, imports: boxes.slice(0, n).map((o, i) => ({ from: attested.carry(o).value, to: { delta: i } })),
+  const plan = (n: number): IntentPlan => ({ ...nothing, guards: [programRef(any)[1]], imports: boxes.slice(0, n).map((o, i) => ({ from: attested.carry(o).value, to: { delta: i } })),
     deltas: wrapped.slice(0, n).map(d => ({ entry: { resourceId: d.resourceId, amount: 1n }, direction: 'mint' as const, capability: null, redeemer: UNIT, fuel: 5_000n })),
     outputs: wrapped.slice(0, n).map(d => ({ ownership: owned(alice), resources: [{ resourceId: d.resourceId, amount: 1n }] })) })
   return [1, 8].map(n => { const b = s.branch(n + ' imports'); b.run(n + ' imports of the largest committee', plan(n), null, { imports: boxes.slice(0, n).map(o => attested.carry(o)) }); return b })
@@ -187,7 +187,7 @@ function imports(): Scenario[] {
 /** Every allowance names as many as it may who can be paid, and the last one is paid last. */
 function allowances(): Scenario[] {
   const money = times(16, i => descriptor(bob, 'money ' + i)).sort((a, b) => bySort(a.resourceId, b.resourceId)), to = [...ids('payee', 15), alice.principalId].sort(bySort)
-  const cap = genesisObject('allowance', { ownership: owned(alice), capability: capability({ kind: 'SpendCap', grantor: bob.principalId, resourceIds: money.map(d => d.resourceId), allowedRecipients: to }, { delegationDepth: 1, limits: { total: null, perTx: null, period: null } }) })
+  const cap = genesisObject('allowance', { ownership: owned(alice), capability: capability(bob,{ kind: 'SpendCap', grantor: bob.principalId, resourceIds: money.map(d => d.resourceId), allowedRecipients: to }, { delegationDepth: 1, limits: { total: null, perTx: null, period: null } }) })
   const s = new Scenario('allowances', { resources: money, objects: [cap], accounts: money.map(d => ({ principalId: bob.principalId, resourceId: d.resourceId, amount: 100n })) }, { maxFuel: MAX_FUEL })
   s.run('16 accounts drawn on by one allowance', { ...nothing, refs: [cap], withdrawals: money.map(d => ({ principalId: bob.principalId, resourceId: d.resourceId, amount: 32n })),
     uses: money.map(d => ({ capability: cap, withdraw: bob.principalId, resourceId: d.resourceId })), outputs: times(32, () => ({ ownership: owned(alice), resources: money.map(d => ({ resourceId: d.resourceId, amount: 1n })) })) }, null)

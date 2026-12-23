@@ -1,7 +1,8 @@
 //! Spec 03's types: objects, resources, capabilities, signed statements and the intent a transition's
 //! signers sign. The kernel knows no module; a module is a predicate over these types.
 use crate::cbor::{encode, head, write_text, Canonical, Cbor, Malformed, Read, Reader};
-use crate::ids::{fresh_object_id, prefixed, request_key, Amount, DomainId, Id, Signature};
+use crate::ids::{fresh_object_id, object_principal, prefixed, Amount, DomainId, Id, Signature};
+use crate::state::{Table, Topic};
 use crate::{choice, names, record};
 use alloc::{rc::Rc, vec::Vec};
 
@@ -22,6 +23,18 @@ impl Cbor for ProgramRef {
 }
 
 record! { ObjectRef { version: u64 = "version", object_id: Id = "objectId", } }
+record! {
+    /// An object and where it lies: with the person or the contract that has it, by the principal that is paid, or alone if nobody can change it.
+    HeldRef { holder: Option<Id> = "holder", version: u64 = "version", object_id: Id = "objectId", }
+}
+impl HeldRef {
+    pub fn topic(&self) -> Topic {
+        self.holder.map_or(Topic::Object(self.object_id), Topic::Account)
+    }
+    pub fn object(&self) -> ObjectRef {
+        ObjectRef { version: self.version, object_id: self.object_id }
+    }
+}
 
 /// How much of a resource, or which units of a non-fungible one, sorted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,11 +103,10 @@ names! { SupplyPolicy {
     /// The policy predicate alone decides every mint and burn. None needs a capability, but one that is named must allow it.
     Predicate = "predicate-controlled",
 } }
-record! { ResourceDescriptor {
+record! { Definition {
     kind: ResourceKind = "kind",
     salt: Id = "salt",
     max_supply: Option<Amount> = "maxSupply",
-    resource_id: Id = "resourceId",
     origin_log_id: Id = "originLogId",
     supply_policy: SupplyPolicy = "supplyPolicy",
     metadata_digest: Id = "metadataDigest",
@@ -103,8 +115,13 @@ record! { ResourceDescriptor {
     issuer: Id = "issuerPrincipalId",
     policy: Option<ProgramRef> = "policyPredicateRef",
 } }
+impl Definition {
+    /// An asset is called by all that is said of it, so nobody can put another in its place.
+    pub fn id(&self) -> Id {
+        prefixed("chronolog-ledger/asset/v1", &encode(self))
+    }
+}
 record! { SupplyRecord {
-    resource_id: Id = "resourceId",
     circulating: Amount = "circulating",
     total_burned: Amount = "totalBurned",
     total_minted: Amount = "totalMinted",
@@ -128,6 +145,14 @@ impl OwnershipGuard {
         match self {
             Self::Principal { principal } => Some(principal),
             _ => None,
+        }
+    }
+    /// With whom an object lies that is owned like this (`HeldRef::holder`).
+    pub fn holder(&self, object: &Id) -> Option<Id> {
+        match self {
+            Self::Immutable {} => None,
+            Self::Principal { principal } => Some(*principal),
+            Self::Predicate { .. } | Self::Shared { .. } => Some(object_principal(object)),
         }
     }
 }
@@ -185,6 +210,8 @@ record! {
     /// limits of them all.
     Capability {
         spec: CapabilitySpec = "spec",
+        /// Who gave the first of the line: its grantor, or the issuer of its resources. What is left of each lies with them.
+        giver: Id = "giver",
         limits: Limits = "limits",
         lineage: Vec<Id> = "lineage",
         temporal: TemporalBound = "temporalBound",
@@ -206,6 +233,9 @@ record! { VersionedObject {
 impl VersionedObject {
     pub fn reference(&self) -> ObjectRef {
         ObjectRef { version: self.version, object_id: self.object_id }
+    }
+    pub fn held(&self) -> HeldRef {
+        HeldRef { holder: self.ownership.holder(&self.object_id), version: self.version, object_id: self.object_id }
     }
 }
 
@@ -239,7 +269,7 @@ names! {
 }
 record! { Target { kind: TargetKind = "kind", index: u32 = "index", } }
 choice! { ReadOnlyRef {
-    Object = "object" { object: ObjectRef = "objectRef" },
+    Object = "object" { object: HeldRef = "objectRef" },
     /// Something of another ledger's state, for the predicate at `target` to act on.
     Import = "import" { target: Target = "target", import_id: Id = "importId" },
     Statement = "statement" { digest: Id = "digest" },
@@ -250,9 +280,14 @@ choice! { Use {
     Withdraw = "withdraw" { withdrawal: u32 = "withdrawalIndex" },
 } }
 record! {
-    /// One named use of a capability. The kernel never searches for one.
-    CapabilityUse { what: Use = "use", capability: ObjectRef = "capRef", }
+    /// A capability that is used, by the object that carries it and by whoever gave the first of its line.
+    CapRef { giver: Id = "giver", version: u64 = "version", object_id: Id = "objectId", }
 }
+record! {
+    /// One named use of a capability. The kernel never searches for one.
+    CapabilityUse { what: Use = "use", capability: CapRef = "capRef", }
+}
+record! { Revocation { id: Id = "id", giver: Id = "giver", } }
 record! {
     /// Value taken out of the account of a principal, or of a guarded object this transition reads or
     /// consumes, whose predicate then judges it. What is paid in is an output.
@@ -263,7 +298,7 @@ record! { ResourceDelta {
     entry: ResourceEntry = "entry",
     direction: Direction = "direction",
     /// Null only for a mint of a resource this same intent defines, or a supply a predicate decides.
-    capability: Option<ObjectRef> = "authorizingCapRef",
+    capability: Option<CapRef> = "authorizingCapRef",
 } }
 record! { TargetedRedeemer { target: Target = "target", redeemer: Canonical = "redeemer", fuel_limit: u64 = "fuelLimit", } }
 record! { Bounds {
@@ -273,21 +308,44 @@ record! { Bounds {
     valid_until_ms: Option<u64> = "validUntilMs",
     max_datum_bytes: u32 = "maxDatumBytes",
 } }
+/// A length of time that marks of what was carried out lie together for, in minutes: 32 days. Nothing can be tried for longer.
+pub const ONCE_PERIOD: u32 = 32 * 24 * 60;
+record! {
+    /// What is carried out at most once, whoever signs it and however often: an intention, and the account where its mark lies. That is one of
+    /// the signers, or a contract that decides here.
+    Once { at: Id = "at", id: Id = "id", }
+}
+impl Once {
+    /// The minute after which it cannot be tried any more, which its id begins with. None if that never comes.
+    pub fn until(&self) -> Option<u32> {
+        let [a, b, c, d, ..] = self.id;
+        Some(u32::from_be_bytes([a, b, c, d])).filter(|n| *n != u32::MAX)
+    }
+    /// The table of its mark, and which period that is for, if the mark goes some time.
+    pub fn table(&self) -> (Table, Option<u32>) {
+        match self.until().map(|n| n / ONCE_PERIOD) {
+            None => (Table::OnceEver, None),
+            Some(period) => (if period % 2 == 0 { Table::OnceEven } else { Table::OnceOdd }, Some(period)),
+        }
+    }
+}
 record! { IntentBody {
+    once: Once = "once",
     log_id: Id = "logId",
+    /// The programs whose word is needed for what is there already: which these are does not follow from the rest. Sorted.
+    guards: Vec<Id> = "guards",
     domain_id: DomainId = "domainId",
     /// Canonical CRL programs this transition adds to the ledger's.
     programs: Vec<Canonical> = "programs",
-    command_id: Option<Id> = "commandId",
-    definitions: Vec<ResourceDescriptor> = "definitions",
+    definitions: Vec<Definition> = "definitions",
     /// Capabilities revoked from this transition on, with everything delegated under them.
-    revocations: Vec<Id> = "revocations",
+    revocations: Vec<Revocation> = "revocations",
     /// Sorted by principal, then resource; one for each account.
     withdrawals: Vec<Withdrawal> = "withdrawals",
     refs: Vec<ReadOnlyRef> = "readOnlyRefs",
     cut_ms: u64 = "authorityCutMs",
     uses: Vec<CapabilityUse> = "capabilityUses",
-    inputs: Vec<ObjectRef> = "consumedInputs",
+    inputs: Vec<HeldRef> = "consumedInputs",
     bounds: Bounds = "declaredBounds",
     deltas: Vec<ResourceDelta> = "resourceDeltas",
     outputs: Vec<ProposedObject> = "proposedOutputs",
@@ -331,28 +389,20 @@ record! {
     }
 }
 record! {
-    /// What a principal, or a guarded object, has of one fungible resource. An empty account has no record.
-    AccountRecord { balance: Amount = "balance", }
-}
-record! {
     /// A unit that was ever minted. The record outlives a burn, so the unit can never be minted again.
     UnitMarker { mint_tx: Id = "mintTxId", }
 }
 record! { ImportMarker { at_ms: u64 = "atMs", tx_id: Id = "txId", source_log_id: Id = "sourceLogId", source_domain_id: DomainId = "sourceDomainId", } }
-record! { Receipt { tx_id: Id = "txId", outcome: Id = "outcomeDigest", } }
 
 impl IntentBody {
     pub fn tx_id(&self) -> Id {
         prefixed("chronolog-ledger/tx/v2", &encode(self))
     }
-    /// The transition without who signs it and what statements it relies on. A ledger accepts a plan once,
-    /// so what someone agreed to in this way happens at most once.
+    /// The transition without who signs it and what statements it relies on, for whoever agrees to it before that is known. All of `once` is in it,
+    /// so what they agreed to happens at most once.
     pub fn plan_id(&self) -> Id {
         let refs = self.refs.iter().filter(|r| !matches!(r, ReadOnlyRef::Statement { .. })).cloned().collect();
-        prefixed("chronolog-ledger/plan/v1", &encode(&Self { signers: Vec::new(), refs, ..self.clone() }))
-    }
-    pub fn request_key(&self) -> Option<Id> {
-        self.command_id.map(|c| request_key(&self.log_id, &self.domain_id, &self.signers, &c))
+        prefixed("chronolog-ledger/plan/v1", &encode(&Self { signers: Vec::new(), guards: Vec::new(), refs, ..self.clone() }))
     }
     pub fn fresh_id(tx: &Id, output: usize) -> Id {
         fresh_object_id(tx, crate::cbor::place(output))

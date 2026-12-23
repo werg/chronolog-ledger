@@ -10,12 +10,12 @@ export type ImportedRow =
   | { readonly kind: 'object'; readonly object: VersionedObject }
   /** What an account holds; never zero, since an empty account has no row. */
   | { readonly kind: 'account'; readonly principalId: Bytes32; readonly resourceId: Bytes32; readonly balance: U256 }
-  /** That nobody has used up `importId` there for `actor` (`importKey`). */
+  /** That nobody has used up `importId` there for the asset `actor`. */
   | { readonly kind: 'unused'; readonly actor: Bytes32; readonly importId: Bytes32 }
 
 /**
  * Something of another ledger, with what convinces this one of it: the state a committee signed
- * (`attestation`, `certificate`) and the path from that state's tables root to the row, or to the
+ * (`attestation`, `certificate`) and the path from the root of all its topics to the row, or to the
  * gap where it would be. Anyone may carry an import; it needs no trust in who does. The committee
  * comes with it and may be anyone's: whether to believe it is for the predicate that acts on it.
  */
@@ -24,7 +24,7 @@ export interface LedgerImport {
   readonly certificate: SettlementQC
   readonly committee: CommitteeConfig
   readonly row: ImportedRow
-  /** Chronolog's `encodeProllyProof`. */
+  /** A witness of the state tree for that one row. */
   readonly proof: Uint8Array
 }
 

@@ -1,5 +1,5 @@
 import { array, bytes, encodeLedgerCbor, record, toCbor, type CborVal } from './cbor.js'
-import { encodeUtf8LenPrefixed, fixedBytes, prefixedHash, sha256 } from './ids.js'
+import { compareBytes, encodeUtf8LenPrefixed, fixedBytes, freshObjectId, prefixedHash, sha256, toHex } from './ids.js'
 import {
   amount, byKind, canonical, casRef, checkIndex, digest, domainId, fields, flag, indexUpTo, list, nullable, oneOf, readPart, readValue,
   signature, str, u32, u64, type Reader,
@@ -16,6 +16,10 @@ type U64 = bigint
 type CasRef = readonly ['cas', Bytes32]
 
 export interface ObjectRef { objectId: Bytes32; version: U64 }
+/** An object and where it lies: with the person or the contract that has it, by the principal that is paid, or alone if nobody can change it. */
+export interface HeldRef extends ObjectRef { holder: Bytes32 | null }
+/** A capability that is used, by the object that carries it and by whoever gave the first of its line. */
+export interface CapRef extends ObjectRef { giver: Bytes32 }
 
 /** An amount of a fungible resource, or a sorted, non-empty set of units of a non-fungible one. */
 export type ResourceEntry =
@@ -26,6 +30,7 @@ export const isUnits = (r: ResourceEntry): r is Extract<ResourceEntry, { units: 
 export const quantity = (r: ResourceEntry): U256 => isUnits(r) ? BigInt(r.units.length) : r.amount
 
 export interface ResourceDescriptor {
+  /** Follows from all the rest (`resourceId`), so nobody can put another in its place. It is not written. */
   resourceId: Bytes32
   kind: 'fungible' | 'non-fungible'
   originLogId: Bytes32
@@ -40,7 +45,7 @@ export interface ResourceDescriptor {
   policyPredicateRef: CasRef | null
   metadataDigest: Bytes32
 }
-export interface SupplyRecord { resourceId: Bytes32; totalMinted: U256; totalBurned: U256; circulating: U256 }
+export interface SupplyRecord { totalMinted: U256; totalBurned: U256; circulating: U256 }
 
 export type OwnershipGuard =
   | { kind: 'immutable' }
@@ -66,6 +71,8 @@ export interface TemporalBound { validFromMs: U64 | null; expiresAtMs: U64 | nul
  */
 export interface Capability {
   spec: CapabilitySpec
+  /** Whoever gave the first of its line, with whom the ledger keeps what is left of each: the grantor of a right to spend or act, for one to mint or burn the asset's issuer. */
+  giver: Bytes32
   limits: CapabilityLimits
   temporalBound: TemporalBound
   minAuthorityCutMs: U64
@@ -103,7 +110,7 @@ export interface ProposedObject {
 }
 
 export type ReadOnlyRef =
-  | { kind: 'object'; objectRef: ObjectRef }
+  | { kind: 'object'; objectRef: HeldRef }
   /** Something of another ledger's state, for the predicate at `target` to act on. */
   | { kind: 'import'; importId: Bytes32; target: PredicateTarget }
   | { kind: 'statement'; digest: Bytes32 }
@@ -116,7 +123,7 @@ export type ReadOnlyRef =
 export type PredicateTarget = { kind: 'input' | 'output' | 'resourceDelta' | 'withdrawal' | 'grant' | 'revocation'; index: number }
 /** One named use of a capability. The kernel never searches for one. */
 export interface CapabilityUse {
-  capRef: ObjectRef
+  capRef: CapRef
   use:
     | { kind: 'spend'; inputIndex: number; resourceId: Bytes32 }
     | { kind: 'act'; target: PredicateTarget; amount: U256 }
@@ -133,22 +140,32 @@ export interface ResourceDelta {
   entry: ResourceEntry
   direction: 'mint' | 'burn'
   /** Null only for a mint of a resource this same intent defines. */
-  authorizingCapRef: ObjectRef | null
+  authorizingCapRef: CapRef | null
 }
 export interface TargetedRedeemer { target: PredicateTarget; redeemer: Uint8Array; fuelLimit: U64 }
 
+/**
+ * What is carried out at most once, whoever signs it and however often: an intention, and the account where its mark lies. That is one of the signers,
+ * or a contract that decides here. The first four bytes of `id` are the minute until which it can be tried, or `ff ff ff ff` for ever (`onceUntil`).
+ */
+export interface Once { at: Bytes32; id: Bytes32 }
+export interface Revocation { id: Bytes32; giver: Bytes32 }
+
 export interface IntentBody {
+  once: Once
   logId: Bytes32
   domainId: string
   authorityCutMs: U64
   requiredSigners: Bytes32[]
-  consumedInputs: ObjectRef[]
+  consumedInputs: HeldRef[]
+  /** The programs whose word is needed for what is there already: which these are does not follow from the rest. Sorted. */
+  guards: Bytes32[]
   /** Sorted by principal, then resource; one for each account. */
   withdrawals: Withdrawal[]
   readOnlyRefs: ReadOnlyRef[]
   capabilityUses: CapabilityUse[]
-  /** Capabilities (object ids) revoked from this transition on, with everything delegated under them. */
-  revocations: Bytes32[]
+  /** Capabilities revoked from this transition on, with everything delegated under them. Sorted by id. */
+  revocations: Revocation[]
   /** Canonical CRL programs this transition adds to the ledger's programs (`encodeProgram`). */
   programs: Uint8Array[]
   definitions: ResourceDescriptor[]
@@ -162,7 +179,6 @@ export interface IntentBody {
     validFromMs: U64 | null
     validUntilMs: U64 | null
   }
-  commandId: Bytes32 | null
 }
 export interface TransitionIntent { body: IntentBody; signatures: Uint8Array[] }
 
@@ -200,8 +216,17 @@ export interface GrantRecord {
   period: U64
   usedInPeriod: U256
 }
-/** What a principal, or a guarded object, has of one fungible resource outside objects. An empty account has no record. */
-export interface AccountRecord { balance: U256 }
+/** What a principal, or a guarded object, has of one fungible resource outside objects: 64 bytes, of which 32 to 47 are the amount, little end first. An empty account has none. */
+export function encodeBalance(amount: U256): Uint8Array {
+  if (amount < 1n || amount >> 128n) throw new RangeError('balance')
+  const row = new Uint8Array(64)
+  for (let i = 0; i < 16; i++) row[32 + i] = Number(amount >> BigInt(8 * i) & 255n)
+  return row
+}
+export function decodeBalance(row: Uint8Array): U256 {
+  if (row.length !== 64 || row.some((b, i) => b && (i < 32 || i > 47))) throw new TypeError('balance')
+  return row.slice(32, 48).reduceRight((n, b) => n << 8n | BigInt(b), 0n)
+}
 /** A unit that was ever minted. The record outlives a burn, so the unit can never be minted again. */
 export interface UnitMarker { mintTxId: Bytes32 }
 
@@ -209,6 +234,8 @@ const wireAmount = (n: U256) => u256ToBytes(n)
 function wireRef(r: ObjectRef) {
   return { objectId: fixedBytes(r.objectId), version: checkedUint(r.version) }
 }
+const wireHeld = (r: HeldRef) => ({ holder: r.holder && fixedBytes(r.holder), ...wireRef(r) })
+const wireCap = (r: CapRef) => ({ giver: fixedBytes(r.giver), ...wireRef(r) })
 const wireIds = (ids: readonly Uint8Array[]) => ids.map(id => fixedBytes(id))
 const wireId = (id: Uint8Array | null) => id && fixedBytes(id)
 const wireTime = (t: U64 | null) => t === null ? null : checkedUint(t)
@@ -235,7 +262,7 @@ const wireLimits = (l: CapabilityLimits) => ({ total: wireLimit(l.total), perTx:
   period: l.period && { lengthMs: checkedUint(l.period.lengthMs), amount: wireAmount(l.period.amount) } })
 function wireCapability(c: Capability | null) {
   return c && {
-    spec: wireSpec(c.spec), limits: wireLimits(c.limits),
+    spec: wireSpec(c.spec), giver: fixedBytes(c.giver), limits: wireLimits(c.limits),
     temporalBound: { validFromMs: wireTime(c.temporalBound.validFromMs), expiresAtMs: wireTime(c.temporalBound.expiresAtMs),
       expiresAtAuthorityCutMs: wireTime(c.temporalBound.expiresAtAuthorityCutMs) },
     minAuthorityCutMs: checkedUint(c.minAuthorityCutMs), delegationDepth: checkIndex(c.delegationDepth, MAX_DELEGATION_DEPTH),
@@ -256,18 +283,21 @@ const wireContent = (o: VersionedObject | ProposedObject) => ({
   ownership: wireOwnership(o.ownership), resources: o.resources.map(wireEntry), datum: o.datum, capability: wireCapability(o.capability),
 })
 function wireTarget(t: PredicateTarget) { return { kind: t.kind, index: checkIndex(t.index) } }
-function wireDescriptor(d: ResourceDescriptor) {
-  return { ...d, resourceId: fixedBytes(d.resourceId), originLogId: fixedBytes(d.originLogId), issuerPrincipalId: fixedBytes(d.issuerPrincipalId),
+function wireDescriptor(d: Omit<ResourceDescriptor, 'resourceId'>) {
+  return { kind: d.kind, supplyPolicy: d.supplyPolicy, originDomainId: d.originDomainId, originLogId: fixedBytes(d.originLogId), issuerPrincipalId: fixedBytes(d.issuerPrincipalId),
     salt: fixedBytes(d.salt), displayDecimals: checkIndex(d.displayDecimals), maxSupply: d.maxSupply === null ? null : wireAmount(d.maxSupply),
     policyPredicateRef: wireCas(d.policyPredicateRef), metadataDigest: fixedBytes(d.metadataDigest) }
 }
 
-export const encodeResourceDescriptor = (d: ResourceDescriptor): CborVal => toCbor(wireDescriptor(d))
-export const encodeSupplyRecord = (s: SupplyRecord): CborVal => toCbor({ resourceId: fixedBytes(s.resourceId),
+type Described = Omit<ResourceDescriptor, 'resourceId'>
+export const encodeResourceDescriptor = (d: Described): CborVal => toCbor(wireDescriptor(d))
+/** An asset is called by all that is said of it. */
+export const resourceId = (d: Described): Bytes32 => prefixedHash('chronolog-ledger/asset/v1', encodeLedgerCbor(encodeResourceDescriptor(d)))
+export const described = (d: Described): ResourceDescriptor => ({ ...d, resourceId: resourceId(d) })
+export const encodeSupplyRecord = (s: SupplyRecord): CborVal => toCbor({
   totalMinted: wireAmount(s.totalMinted), totalBurned: wireAmount(s.totalBurned), circulating: wireAmount(s.circulating) })
 export const encodeGrantRecord = (g: GrantRecord): CborVal => toCbor({ limits: wireLimits(g.limits), lineage: wireIds(g.lineage),
   revoker: fixedBytes(g.revoker), revoked: g.revoked, used: wireAmount(g.used), period: checkedUint(g.period), usedInPeriod: wireAmount(g.usedInPeriod) })
-export const encodeAccountRecord = (a: AccountRecord): CborVal => toCbor({ balance: wireAmount(a.balance) })
 export const encodeCapability = (c: Capability): CborVal => toCbor(wireCapability(c))
 export const encodeVersionedObject = (o: VersionedObject): CborVal => toCbor({
   ...wireRef(o), domainId: o.domainId, ...wireContent(o),
@@ -277,26 +307,25 @@ export const encodeVersionedObject = (o: VersionedObject): CborVal => toCbor({
 export function encodeIntentBody(b: IntentBody): CborVal {
   const lim = b.declaredBounds
   return toCbor({
-    logId: fixedBytes(b.logId), domainId: b.domainId, authorityCutMs: checkedUint(b.authorityCutMs),
-    requiredSigners: wireIds(b.requiredSigners), consumedInputs: b.consumedInputs.map(wireRef),
+    once: { at: fixedBytes(b.once.at), id: fixedBytes(b.once.id) }, logId: fixedBytes(b.logId), domainId: b.domainId, authorityCutMs: checkedUint(b.authorityCutMs),
+    requiredSigners: wireIds(b.requiredSigners), consumedInputs: b.consumedInputs.map(wireHeld), guards: wireIds(b.guards),
     withdrawals: b.withdrawals.map(w => ({ principalId: fixedBytes(w.principalId), resourceId: fixedBytes(w.resourceId), amount: wireAmount(w.amount) })),
-    readOnlyRefs: b.readOnlyRefs.map(r => r.kind === 'object' ? { kind: r.kind, objectRef: wireRef(r.objectRef) }
+    readOnlyRefs: b.readOnlyRefs.map(r => r.kind === 'object' ? { kind: r.kind, objectRef: wireHeld(r.objectRef) }
       : r.kind === 'statement' ? { kind: r.kind, digest: fixedBytes(r.digest) }
       : { kind: r.kind, importId: fixedBytes(r.importId), target: wireTarget(r.target) }),
-    capabilityUses: b.capabilityUses.map(({ capRef, use }) => ({ capRef: wireRef(capRef), use: use.kind === 'spend'
+    capabilityUses: b.capabilityUses.map(({ capRef, use }) => ({ capRef: wireCap(capRef), use: use.kind === 'spend'
       ? { kind: use.kind, inputIndex: checkIndex(use.inputIndex), resourceId: fixedBytes(use.resourceId) }
       : use.kind === 'withdraw' ? { kind: use.kind, withdrawalIndex: checkIndex(use.withdrawalIndex) }
       : { kind: use.kind, target: wireTarget(use.target), amount: wireAmount(use.amount) } })),
-    revocations: wireIds(b.revocations), programs: b.programs, definitions: b.definitions.map(wireDescriptor),
+    revocations: b.revocations.map(r => ({ id: fixedBytes(r.id), giver: fixedBytes(r.giver) })), programs: b.programs, definitions: b.definitions.map(wireDescriptor),
     proposedOutputs: b.proposedOutputs.map(o => ({ ...wireContent(o),
       identity: o.identity.kind === 'successor' ? { kind: 'successor', inputIndex: checkIndex(o.identity.inputIndex) } : { kind: o.identity.kind },
       allocatedTo: o.allocatedTo === null ? null : checkIndex(o.allocatedTo) })),
     resourceDeltas: b.resourceDeltas.map(d => ({ entry: wireEntry(d.entry), direction: d.direction,
-      authorizingCapRef: d.authorizingCapRef && wireRef(d.authorizingCapRef) })),
+      authorizingCapRef: d.authorizingCapRef && wireCap(d.authorizingCapRef) })),
     redeemersByTarget: b.redeemersByTarget.map(r => ({ target: wireTarget(r.target), redeemer: r.redeemer, fuelLimit: checkedUint(r.fuelLimit) })),
     declaredBounds: { maxFuel: checkedUint(lim.maxFuel), maxOutputs: checkIndex(lim.maxOutputs, 65535),
       maxDatumBytes: checkIndex(lim.maxDatumBytes), validFromMs: wireTime(lim.validFromMs), validUntilMs: wireTime(lim.validUntilMs) },
-    commandId: wireId(b.commandId),
   })
 }
 export const encodeTransitionIntent = (i: TransitionIntent): CborVal =>
@@ -315,24 +344,48 @@ export const OBJECT_PRINCIPAL = 'chronolog-ledger/object-principal/v1'
  */
 export const objectPrincipal = (objectId: Bytes32): Bytes32 => sha256(encodeLedgerCbor(record({ [OBJECT_PRINCIPAL]: bytes(fixedBytes(objectId)) })))
 
+/** With whom an object lies that is owned like this. */
+export const holderOf = (g: OwnershipGuard, objectId: Bytes32): Bytes32 | null =>
+  g.kind === 'immutable' ? null : g.kind === 'ownedByPrincipal' ? g.principalId : objectPrincipal(objectId)
+export const heldRef = (o: Pick<VersionedObject, 'objectId' | 'version' | 'ownership'>): HeldRef =>
+  ({ holder: holderOf(o.ownership, o.objectId), objectId: o.objectId, version: o.version })
+
+const PERIOD_MINUTES = 32 * 24 * 60
+/** The minute after which nobody can carry it out any more, or null if that never comes. */
+export function onceUntil(id: Bytes32): number | null {
+  const n = new DataView(id.buffer, id.byteOffset).getUint32(0)
+  return n === 0xffffffff ? null : n
+}
+/** An id for something that can be tried until the end of a minute, or for ever, made of 28 bytes that nobody can guess. */
+export function onceId(untilMinute: number | null, secret: Uint8Array): Bytes32 {
+  if (untilMinute !== null && !(Number.isInteger(untilMinute) && untilMinute >= 0 && untilMinute < 0xffffffff)) throw new RangeError('once')
+  const id = new Uint8Array(32)
+  new DataView(id.buffer).setUint32(0, untilMinute ?? 0xffffffff)
+  id.set(fixedBytes(secret, 28), 4)
+  return id
+}
+/** The table of its mark. */
+export function onceTable(id: Bytes32): 'once/even' | 'once/odd' | 'once/ever' {
+  const until = onceUntil(id)
+  return until === null ? 'once/ever' : Math.floor(until / PERIOD_MINUTES) % 2 ? 'once/odd' : 'once/even'
+}
+
 export const txId = (body: IntentBody) => prefixedHash('chronolog-ledger/tx/v2', encodeLedgerCbor(encodeIntentBody(body)))
 /**
- * The transition without who signs it and what statements it relies on. Someone can therefore agree
- * to exactly this transition in a statement, before it is known who else will. A ledger accepts a
- * plan once, whoever signs it, so what was agreed to in this way happens at most once. Two equal
- * plans that are both meant differ by their `commandId`.
+ * The transition without who signs it and what statements it relies on, for whoever agrees to exactly this one in a statement before that is known.
+ * All of `once` is in it, so what they agreed to happens at most once.
  */
 export const planId = (body: IntentBody) => prefixedHash('chronolog-ledger/plan/v1',
-  encodeLedgerCbor(encodeIntentBody({ ...body, requiredSigners: [], readOnlyRefs: body.readOnlyRefs.filter(r => r.kind !== 'statement') })))
+  encodeLedgerCbor(encodeIntentBody({ ...body, requiredSigners: [], guards: [], readOnlyRefs: body.readOnlyRefs.filter(r => r.kind !== 'statement') })))
+
+/** Chronolog's content address of bytes that link nothing: how a program is named. */
+export const contentRef = (content: Uint8Array): Bytes32 =>
+  prefixedHash('', encodeUtf8LenPrefixed('chronolog/cas/v1'), Uint8Array.of(0), encodeLedgerCbor(array([bytes(content), array([])])))
 export const statementType = (name: string) => prefixedHash('chronolog-ledger/statement-type/v1', encodeUtf8LenPrefixed(name))
 export const statementDigest = (core: StatementCore) =>
   prefixedHash('chronolog-ledger/statement/v1', encodeLedgerCbor(encodeStatementCore(core)))
-export function requestKey(b: IntentBody): Bytes32 | null {
-  return b.commandId === null ? null : prefixedHash('chronolog-ledger/request/v1', fixedBytes(b.logId),
-    encodeUtf8LenPrefixed(b.domainId), encodeLedgerCbor(array(b.requiredSigners.map(bytes))), fixedBytes(b.commandId))
-}
-
-const readRef = fields<ObjectRef>({ objectId: digest, version: u64 })
+const readHeld = fields<HeldRef>({ holder: nullable(digest), objectId: digest, version: u64 })
+const readCap = fields<CapRef>({ giver: digest, objectId: digest, version: u64 })
 const readEntry: Reader<ResourceEntry> = v => v.tag === 'map' && v.entries.some(([k]) => k.tag === 'text' && k.value === 'units')
   ? fields<{ resourceId: Bytes32; units: Bytes32[] }>({ resourceId: digest, units: list(digest) })(v)
   : fields<{ resourceId: Bytes32; amount: U256 }>({ resourceId: digest, amount })(v)
@@ -351,36 +404,37 @@ const readSpec = byKind<CapabilitySpec>({
 const readLimits = fields<CapabilityLimits>({ total: nullable(amount), perTx: nullable(amount),
   period: nullable(fields<{ lengthMs: U64; amount: U256 }>({ lengthMs: u64, amount })) })
 const readCapability = fields<Capability>({
-  spec: readSpec, limits: readLimits,
+  spec: readSpec, giver: digest, limits: readLimits,
   temporalBound: fields<TemporalBound>({ validFromMs: nullable(u64), expiresAtMs: nullable(u64), expiresAtAuthorityCutMs: nullable(u64) }),
   minAuthorityCutMs: u64, delegationDepth: indexUpTo(MAX_DELEGATION_DEPTH), lineage: list(digest),
 })
 const content = { ownership: readOwnership, resources: list(readEntry), datum: canonical, capability: nullable(readCapability) }
 const readTarget = fields<PredicateTarget>({ kind: oneOf('input', 'output', 'resourceDelta', 'withdrawal', 'grant', 'revocation'), index: u32 })
-const readDescriptor = fields<ResourceDescriptor>({
-  resourceId: digest, kind: oneOf('fungible', 'non-fungible'), originLogId: digest, originDomainId: domainId,
+const readDescribed = fields<Described>({
+  kind: oneOf('fungible', 'non-fungible'), originLogId: digest, originDomainId: domainId,
   issuerPrincipalId: digest, salt: digest, displayDecimals: u32, supplyPolicy: oneOf('fixed', 'capability-controlled', 'capped', 'predicate-controlled'),
   maxSupply: nullable(amount), policyPredicateRef: nullable(casRef), metadataDigest: digest,
 })
+const readDescriptor: Reader<ResourceDescriptor> = v => described(readDescribed(v))
 const readBody = fields<IntentBody>({
-  logId: digest, domainId, authorityCutMs: u64, commandId: nullable(digest),
-  requiredSigners: list(digest), consumedInputs: list(readRef),
+  once: fields<Once>({ at: digest, id: digest }), logId: digest, domainId, authorityCutMs: u64,
+  requiredSigners: list(digest), consumedInputs: list(readHeld), guards: list(digest),
   withdrawals: list(fields<Withdrawal>({ principalId: digest, resourceId: digest, amount })),
   readOnlyRefs: list(byKind<ReadOnlyRef>({
-    object: fields({ kind: oneOf('object'), objectRef: readRef }),
+    object: fields({ kind: oneOf('object'), objectRef: readHeld }),
     import: fields({ kind: oneOf('import'), importId: digest, target: readTarget }),
     statement: fields({ kind: oneOf('statement'), digest }),
   })),
-  capabilityUses: list(fields<CapabilityUse>({ capRef: readRef, use: byKind<CapabilityUse['use']>({
+  capabilityUses: list(fields<CapabilityUse>({ capRef: readCap, use: byKind<CapabilityUse['use']>({
     spend: fields({ kind: oneOf('spend'), inputIndex: u32, resourceId: digest }),
     act: fields({ kind: oneOf('act'), target: readTarget, amount }),
     withdraw: fields({ kind: oneOf('withdraw'), withdrawalIndex: u32 }),
   }) })),
-  revocations: list(digest), programs: list(canonical), definitions: list(readDescriptor),
+  revocations: list(fields<Revocation>({ id: digest, giver: digest })), programs: list(canonical), definitions: list(readDescriptor),
   proposedOutputs: list(fields<ProposedObject>({ ...content, allocatedTo: nullable(u32), identity: byKind<ProposedIdentity>({
     fresh: fields({ kind: oneOf('fresh') }), successor: fields({ kind: oneOf('successor'), inputIndex: u32 }), account: fields({ kind: oneOf('account') }),
   }) })),
-  resourceDeltas: list(fields<ResourceDelta>({ entry: readEntry, direction: oneOf('mint', 'burn'), authorizingCapRef: nullable(readRef) })),
+  resourceDeltas: list(fields<ResourceDelta>({ entry: readEntry, direction: oneOf('mint', 'burn'), authorizingCapRef: nullable(readCap) })),
   redeemersByTarget: list(fields<TargetedRedeemer>({ target: readTarget, redeemer: canonical, fuelLimit: u64 })),
   declaredBounds: fields<IntentBody['declaredBounds']>({
     maxFuel: u64, maxDatumBytes: u32, maxOutputs: indexUpTo(65535), validFromMs: nullable(u64), validUntilMs: nullable(u64),
@@ -400,10 +454,9 @@ export const decodeSignedStatement = (v: Encoded) => readPart(v, fields<SignedSt
 }))
 export const decodeResourceDescriptor = (v: Encoded) => readValue(v, readDescriptor)
 export const decodeSupplyRecord = (v: Encoded) => readValue(v, fields<SupplyRecord>({
-  resourceId: digest, totalMinted: amount, totalBurned: amount, circulating: amount,
+  totalMinted: amount, totalBurned: amount, circulating: amount,
 }))
 export const decodeConsumedMarker = (v: Encoded) => readValue(v, fields<ConsumedMarker>({ txId: digest, factId: digest, authorTimeMs: u64, object: digest }))
 export const decodeGrantRecord = (v: Encoded) => readValue(v, fields<GrantRecord>({ limits: readLimits, lineage: list(digest),
   revoker: digest, revoked: flag, used: amount, period: u64, usedInPeriod: amount }))
-export const decodeAccountRecord = (v: Encoded) => readValue(v, fields<AccountRecord>({ balance: amount }))
 export const decodeUnitMarker = (v: Encoded) => readValue(v, fields<UnitMarker>({ mintTxId: digest }))

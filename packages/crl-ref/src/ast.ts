@@ -64,10 +64,10 @@ export const ActView = recordTy({
   targetObjectId: option(Bytes32Ty),
 })
 /**
- * One account the transition touches. `balance` is what it held before, `takenOut` the withdrawal,
- * `paidIn` what the outputs add; `object` is the object read or consumed here whose account it is.
+ * One account the transition touches. `balance` is what it held before, and none where it is only paid into and is no guarded object's of this
+ * transaction; `takenOut` the withdrawal, `paidIn` what the outputs add; `object` is the object read or consumed here whose account it is.
  */
-export const AccountView = recordTy({ balance: U256Ty, object: option(Bytes32Ty), owner: Bytes32Ty, paidIn: U256Ty, resourceId: Bytes32Ty, takenOut: U256Ty })
+export const AccountView = recordTy({ balance: option(U256Ty), object: option(Bytes32Ty), owner: Bytes32Ty, paidIn: U256Ty, resourceId: Bytes32Ty, takenOut: U256Ty })
 /** What an import is called by (`importId`): its row without what the row says. */
 export const ImportNameTy = recordTy({ row: variantTy({ Account: recordTy({ owner: Bytes32Ty, resourceId: Bytes32Ty, throughMs: U64Ty }),
   Object: recordTy({ objectId: Bytes32Ty, version: U64Ty }), Unused: recordTy({ actor: Bytes32Ty, importId: Bytes32Ty }) }),

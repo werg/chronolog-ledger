@@ -1,7 +1,7 @@
 //! The messages between a host and a batch program (Spec 11 §2): canonical CBOR, maps with texts as keys. A field that does not apply is left
 //! out, and one that nobody knows is refused, so no message has a part that one side reads and the other does not.
 use crate::cbor::{all_of, encode, ensure, head, write_bytes, write_text, Cbor, Malformed, Read, Reader};
-use crate::findings::LedgerRules;
+use crate::findings::{LedgerRules, TopicRoot};
 use crate::ids::Id;
 use crate::judge::Fact;
 use crate::state::{Fault, Verdict};
@@ -26,6 +26,9 @@ impl<'a> Fields<'a> {
     pub fn open(message: &'a [u8]) -> Read<Self> {
         ensure(message.len() <= MAX_MESSAGE)?;
         all_of(message, Self::read)
+    }
+    pub fn has(&self, name: &str) -> bool {
+        self.0.iter().any(|(n, _)| *n == name)
     }
     /// The bytes of a field's value.
     pub fn raw(&mut self, name: &str) -> Option<&'a [u8]> {
@@ -138,15 +141,16 @@ pub struct Shown<'a> {
     pub witness: &'a [u8],
     /// Of a private ledger: the keys of this one edit, and the hash of them that the step's signer committed to.
     pub edit_keys: Option<&'a [u8]>,
-    pub committed: Option<&'a Id>,
+    pub committed: Option<Id>,
 }
 /// What is asked of another ledger's own program about one of its steps. It is not told who made that log, since only a genesis says something of them.
-pub fn judge_message(rules: &LedgerRules, root: &Id, transaction: &[u8], fact: &Fact, shown: &Shown) -> Vec<u8> {
+pub fn judge_message(rules: &LedgerRules, topics: &[TopicRoot], transaction: &[u8], fact: &Fact, shown: &Shown) -> Vec<u8> {
     let place = Map::new().bytes("log", &rules.log_id).text("domain", &rules.domain_id).bytes("creator", &[]).bytes("module", &rules.module);
     let payload = encode(&crate::program::Payload { evidence: Vec::new(), transaction: transaction.into() });
-    let fact = Map::new().bytes("id", &fact.id).bytes("request", &fact.request).number("atMs", fact.at_ms).bytes("payload", &payload);
-    let message = Map::of("judge").bytes("config", &rules.config).put("place", |out| place.write(out)).bytes("root", root).put("fact", |out| fact.write(out));
-    message.bytes("evidence", shown.witness).maybe("editKeys", shown.edit_keys).maybe("committed", shown.committed.map(|id| &id[..])).encode()
+    let fact = Map::new().bytes("id", &fact.id).bytes("request", &fact.request).number("atMs", fact.at_ms).bytes("payload", &payload).bytes("seal", &[]);
+    let message = Map::of("judge").bytes("config", &rules.config).put("place", |out| place.write(out)).put("fact", |out| fact.write(out));
+    let message = message.list("topics", topics, |TopicRoot { name, root }, out| Map::new().text("name", name).maybe("root", root.as_ref().map(|id| &id[..])).write(out));
+    message.bytes("evidence", shown.witness).maybe("editKeys", shown.edit_keys).maybe("committed", shown.committed.as_ref().map(|id| &id[..])).encode()
 }
 
 pub fn verdict(v: &Verdict) -> Vec<u8> {
@@ -155,9 +159,19 @@ pub fn verdict(v: &Verdict) -> Vec<u8> {
         Verdict::None => says("none"),
         Verdict::Short => says("short"),
         Verdict::Keys => says("keys"),
-        Verdict::Outcome { code, stage, fuel, root } => says("outcome").text("code", code).text("stage", stage).number("fuel", *fuel).bytes("root", root),
+        Verdict::Outcome { code, stage, fuel, roots } => {
+            let root = |root: &Option<Id>, out: &mut Vec<u8>| Map::new().maybe("root", root.as_ref().map(|id| &id[..])).write(out);
+            says("outcome").text("code", code).text("stage", stage).number("fuel", *fuel).list("topics", roots, root)
+        }
     }
     .encode()
+}
+/// What a call made of its topics: the root of each by its place among them, none if nothing is in it.
+pub fn write_roots(roots: &[(usize, Option<Id>)], out: &mut Vec<u8>) {
+    head(out, 4, roots.len() as u64);
+    for (at, root) in roots {
+        Map::new().number("at", *at as u64).maybe("root", root.as_ref().map(|id| &id[..])).write(out);
+    }
 }
 /// Another program's verdict. It may have been written by anybody.
 pub fn read_verdict(bytes: &[u8]) -> Read<Verdict> {
@@ -167,7 +181,7 @@ pub fn read_verdict(bytes: &[u8]) -> Read<Verdict> {
         "none" => Verdict::None,
         "short" => Verdict::Short,
         "keys" => Verdict::Keys,
-        "outcome" => Verdict::Outcome { code: f.text("code")?.into(), stage: f.text("stage")?.into(), fuel: f.get("fuel")?, root: f.get("root")? },
+        "outcome" => Verdict::Outcome { code: f.text("code")?.into(), stage: f.text("stage")?.into(), fuel: f.get("fuel")?, roots: f.maps("topics", |t| t.some("root"))? },
         _ => return Err(Malformed),
     };
     f.end()?;
@@ -175,20 +189,30 @@ pub fn read_verdict(bytes: &[u8]) -> Read<Verdict> {
 }
 
 pub fn fault(f: &Fault) -> Vec<u8> {
+    if let Fault::Topic(name) = f {
+        return Map::of("fault").text("code", "topics").text("name", name).encode();
+    }
     let (code, digest) = match f {
         Fault::State(_) => ("state", None),
         Fault::Key(digest) => ("key", Some(digest)),
         Fault::Neighbours => ("neighbours", None),
         Fault::Time => ("time", None),
         // Neither is an answer; it would be a mistake here, and nothing may be decided on it
-        Fault::Memory | Fault::Missing(_) | Fault::Asked => ("memory", None),
+        Fault::Memory | Fault::Missing(..) | Fault::Asked | Fault::Topic(_) => ("memory", None),
     };
     Map::of("fault").text("code", code).maybe("digest", digest.map(|d| &d[..])).encode()
 }
-/// The nodes that a call has made, with links that stand side by side in one.
-pub fn write_nodes(nodes: &[Node], out: &mut Vec<u8>) {
+/// A node that a call has made for a topic. `before`: how many there were before those that came with it.
+pub struct NewNode {
+    pub topic: usize,
+    pub before: usize,
+    pub node: Node,
+}
+/// The nodes that a call has made, each with the number of its topic and with links that stand side by side in one.
+pub fn write_nodes(nodes: &[NewNode], out: &mut Vec<u8>) {
     head(out, 4, nodes.len() as u64);
-    for node in nodes {
+    // A new one is named by its place among all, and the tree counts those of one call for one topic
+    for NewNode { topic, before, node } in nodes {
         let mut links: Vec<(Link, u64)> = Vec::new();
         for link in &node.links {
             match (links.last_mut(), link) {
@@ -197,25 +221,34 @@ pub fn write_nodes(nodes: &[Node], out: &mut Vec<u8>) {
             }
         }
         let link = |(link, count): &(Link, u64), out: &mut Vec<u8>| match link {
-            Link::New(n) => Map::new().number("new", u64::from(*n)).write(out),
+            Link::New(n) => Map::new().number("new", u64::from(*n) + *before as u64).write(out),
+            // No state lies in another one here
+            Link::Root(root) => Map::new().bytes("root", root).write(out),
             Link::From { node, at } => {
                 let from = Map::new().bytes("from", node).number("at", u64::from(*at));
                 if *count == 1 { from } else { from.number("count", *count) }.write(out);
             }
         };
-        Map::new().bytes("digest", &node.digest).bytes("bytes", &node.bytes).list("links", &links, link).write(out);
+        let map = Map::new().number("topic", *topic as u64).bytes("digest", &node.digest).bytes("bytes", &node.bytes).list("links", &links, link);
+        map.number("level", u64::from(node.level)).number("near", u64::from(node.near)).write(out);
     }
 }
 
-/// The evidence of a step: the tree's own witness for all that was read and written, and the bytes of the rows that stand in it by their length and root only.
-pub fn write_evidence(witness: &[u8], long: &[Vec<u8>]) -> Vec<u8> {
-    Map::new().some("long", long, |row, out| write_bytes(out, row)).bytes("witness", witness).encode()
+/// What one topic shows of a step: the tree's own witness for all that was read and written, none if nothing was there, and the bytes of the rows that
+/// stand in it by their length and root only.
+pub type TopicShown<'a> = (Option<&'a [u8]>, Vec<Vec<u8>>);
+/// The evidence of a step, topic by topic in the order it names them.
+pub fn write_evidence(topics: &[(Option<Vec<u8>>, Vec<Vec<u8>>)]) -> Vec<u8> {
+    let topic = |(witness, long): &(Option<Vec<u8>>, Vec<Vec<u8>>), out: &mut Vec<u8>| {
+        Map::new().some("long", long, |row, out| write_bytes(out, row)).maybe("witness", witness.as_deref()).write(out);
+    };
+    Map::new().list("topics", topics, topic).encode()
 }
-pub fn read_evidence(bytes: &[u8]) -> Read<(&[u8], Vec<Vec<u8>>)> {
+pub fn read_evidence(bytes: &[u8]) -> Read<Vec<TopicShown<'_>>> {
     let mut f = Fields::open(bytes)?;
-    let (long, witness) = (f.list("long", |r| Ok(r.bytes()?.to_vec()))?, f.bytes("witness")?);
+    let topics = f.maps("topics", |t| Ok((t.maybe_bytes("witness")?, t.list("long", |r| Ok(r.bytes()?.to_vec()))?)))?;
     f.end()?;
-    Ok((witness, long))
+    Ok(topics)
 }
 
 /// The words of a refusal or a stage, for whoever shows them.

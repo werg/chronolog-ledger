@@ -1,9 +1,9 @@
-import { encodeTransaction, FINDING, fixedBytes, transactionHash, type ObjectRef, type Transaction, type VersionedObject } from '@chronolog-ledger/core'
+import { encodeTransaction, FINDING, fixedBytes, transactionHash, type Transaction, type VersionedObject } from '@chronolog-ledger/core'
 import { Bytes32Ty, recordTy, U64Ty, UnitTy, variantTy } from '@chronolog-ledger/crl-ref'
 import { and, id, no, not, or, predicate, reject, rules, signedBy, tx, u256, u64, when, yes, type Term } from './dsl.js'
 import { id32, int, judgedBy, readJudged, UNIT, wire, type Guarding } from './codec.js'
 import { credit } from './accounts.js'
-import type { IntentPlan, NewOutput } from './intent.js'
+import type { Held, IntentPlan, NewOutput } from './intent.js'
 
 /**
  * Two small things people leave at home about an away ledger (Spec 07), for `posts.ts` and `checked.ts` to read.
@@ -73,7 +73,7 @@ export function request(vaultId: Uint8Array, t: Transaction, by: Uint8Array, now
 export const openTicket = (vaultId: Uint8Array, holder: Uint8Array, by: Uint8Array): IntentPlan =>
   ({ signers: [by], outputs: [{ ownership: guarded, datum: ticketDatum(vaultId, holder), redeemer: UNIT }] })
 /** What a transition needs to hand a ticket on, or, to the same holder, to be paid by it. A sale adds the payment and the buyer's signature. */
-export function ticketTo(ticket: VersionedObject, holder?: Uint8Array): { input: { object: ObjectRef; redeemer: Uint8Array }; output: NewOutput; holder: Uint8Array } {
+export function ticketTo(ticket: VersionedObject, holder?: Uint8Array): { input: { object: Held; redeemer: Uint8Array }; output: NewOutput; holder: Uint8Array } {
   const now = readNote(ticket)
   if (now?.kind !== 'ticket') throw new TypeError('notes: not a ticket')
   return { input: { object: ticket, redeemer: UNIT }, holder: now.holder, output: { ownership: guarded, datum: ticketDatum(now.vault, holder ?? now.holder), successorOf: ticket, redeemer: UNIT } }

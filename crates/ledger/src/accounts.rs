@@ -1,16 +1,17 @@
 //! Accounts: value a principal, or a guarded object, has outside objects.
 use crate::ids::{object_principal, Amount, Id};
-use crate::state::{require, OrRefuse, Rule, State};
+use crate::state::{require, OrRefuse, Rule, State, Topic};
+use crate::topics::{How, Uses};
 use crate::types::{Held, IntentBody, VersionedObject};
 use alloc::vec::Vec;
 
-/// An account the transition touches: its balance before, what leaves and enters, and the guarded object it
-/// belongs to if the transition reads or consumes that.
+/// An account the transition touches: what leaves and enters, and the guarded object it belongs to if the transition reads or consumes that.
 pub struct Touched<'a> {
     pub owner: Id,
     pub resource_id: Id,
     pub object: Option<&'a VersionedObject>,
-    pub balance: Amount,
+    /// What it had before. None if nothing but this payment goes there, so that payments to one account need not wait for each other.
+    pub balance: Option<Amount>,
     pub taken_out: Amount,
     pub paid_in: Amount,
 }
@@ -43,7 +44,7 @@ pub fn check_shapes(b: &IntentBody) -> Rule<()> {
 
 /// Every account the transition touches: first each withdrawal's, in order, then the others in the order
 /// outputs first pay into them.
-pub fn touched<'a>(state: &State, b: &IntentBody, guarded: &Guarded<'a>) -> Rule<Vec<Touched<'a>>> {
+pub fn touched<'a>(state: &State, b: &IntentBody, uses: &Uses, guarded: &Guarded<'a>) -> Rule<Vec<Touched<'a>>> {
     let mut rows: Vec<Touched<'a>> = Vec::new();
     let mut touch = |owner: &Id, resource: &Id, taken_out: Amount, paid_in: Amount| -> Rule<()> {
         if let Some(row) = rows.iter_mut().find(|r| r.owner == *owner && r.resource_id == *resource) {
@@ -51,7 +52,7 @@ pub fn touched<'a>(state: &State, b: &IntentBody, guarded: &Guarded<'a>) -> Rule
             row.paid_in = row.paid_in.plus(paid_in).unwrap_or(Amount([255; 32]));
             return Ok(());
         }
-        let balance = state.balance(owner, resource)?.map_or(Amount::ZERO, |a| a.balance);
+        let balance = if uses.how(&Topic::Account(*owner)) == Some(How::Write) { Some(state.balance(owner, resource)?.amount) } else { None };
         rows.push(Touched { owner: *owner, resource_id: *resource, object: guarded.by(owner), balance, taken_out, paid_in });
         Ok(())
     };
@@ -69,10 +70,19 @@ pub fn touched<'a>(state: &State, b: &IntentBody, guarded: &Guarded<'a>) -> Rule
     Ok(rows)
 }
 
-/// The balances the transition leaves, in the order of `accounts`. Withdrawals come first, from what the
+impl Touched<'_> {
+    /// What a predicate is shown of the balance: only where money goes out, or where the account is its own object's. If it saw what others have, each payment
+    /// to them would rest on all payments before.
+    pub fn shown(&self) -> Option<Amount> {
+        self.balance.filter(|_| self.object.is_some() || self.taken_out > Amount::ZERO)
+    }
+}
+
+/// The balances the transition leaves, in the order of `accounts`, and none where it only adds. Withdrawals come first, from what the
 /// accounts held before: a transition cannot spend what it pays in.
-pub fn settle(accounts: &[Touched]) -> Rule<Vec<Amount>> {
-    require(accounts.iter().all(|a| a.balance >= a.taken_out), "account:insufficient")?;
-    let left = |a: &Touched| a.balance.minus(a.taken_out)?.plus(a.paid_in);
-    accounts.iter().map(|a| left(a).or_refuse("conservation:u256_overflow")).collect()
+pub fn settle(accounts: &[Touched]) -> Rule<Vec<Option<Amount>>> {
+    let lacks = |a: &Touched| a.taken_out > a.balance.unwrap_or(Amount::ZERO);
+    require(!accounts.iter().any(lacks), "account:insufficient")?;
+    let left = |a: &Touched, balance: Amount| balance.minus(a.taken_out)?.plus(a.paid_in);
+    accounts.iter().map(|a| a.balance.map(|n| left(a, n).or_refuse("conservation:u256_overflow")).transpose()).collect()
 }

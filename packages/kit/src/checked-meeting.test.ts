@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { committeeConfigHash, committeeOf, equalBytes, toHex, type Claim, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
-import { ledgerStateRoot, type LedgerState } from '@chronolog-ledger/ledger-program'
+import { type LedgerState } from '@chronolog-ledger/ledger-program/world'
 import {
   accountOf, answer, ask, begin, CheckedBridge, closeChecked, credit, followCheckedHandover, openCheckedVault, openTicket, payCheckedExit, post, postable, readCheckedVault, readHandover, readNote, readPost, readQuestion, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
   takeCheckedClaim, type Asks, type CheckedVaultTerms, type IntentPlan, type Shown, type Signer,
@@ -16,19 +16,20 @@ const attempt = <T>(f: () => T): T[] => { try { return [f()] } catch { return []
 
 /** What is at home, by what it is. */
 function read(state: LedgerState) {
-  const all = state.objects.keys().map(k => state.objects.get(k)!), of = <T>(f: (o: VersionedObject) => T | null) => new Map(all.flatMap(o => { const x = f(o); return x ? [[hex(o), { object: o, ...x }] as const] : [] }))
+  const all = [...state.objects.values()], of = <T>(f: (o: VersionedObject) => T | null) => new Map(all.flatMap(o => { const x = f(o); return x ? [[hex(o), { object: o, ...x }] as const] : [] }))
   return { all, vaults: of(readCheckedVault), posts: of(readPost), questions: of(readQuestion),
     tickets: of(o => { const n = readNote(o); return n?.kind === 'ticket' ? n : null }), requests: of(o => { const n = readNote(o); return n?.kind === 'request' ? n : null }) }
 }
 type Home = ReturnType<typeof read>
-const balance = (state: LedgerState, who: Uint8Array) => state.accounts.get(toHex(who) + toHex(usd.resourceId))?.balance ?? 0n
+const balance = (state: LedgerState, who: Uint8Array) => state.balances.get(toHex(who) + toHex(usd.resourceId)) ?? 0n
 
 async function meetings() {
-  const { w, deposit, exit } = await trading(), run = trying(w.home), started = ledgerStateRoot(w.history.states[0]!)
+  const { w, deposit, exit } = await trading(), run = trying(w.home), started = w.history.states[0]!.root
   // Two more vaults for the same ledger, of which one has not begun
   const open = (): VersionedObject => w.home.apply(openCheckedVault({ resourceId: usd.resourceId, away: L2, trust, rules: w.rules, limit: 900n, terms: TERMS }, carol.principalId))[0]!
-  const [second] = w.home.apply(begin(open(), started, w.home.now)) as [VersionedObject], third = open()
-  const bridges = new Map([w.vault, second, third].map(v => [hex(v), new CheckedBridge({ home: { ...TEST_LEDGER, resourceId: usd.resourceId, vault: v.objectId }, away: L2, trust })]))
+  const other = open(), third = open()
+  const bridges = new Map([w.vault, other, third].map(v => [hex(v), new CheckedBridge({ home: { ...TEST_LEDGER, resourceId: usd.resourceId, vault: v.objectId }, away: L2, peer: w.peer.objectId })])), claimOf = (v: VersionedObject) => bridges.get(hex(v))!.claim.resourceId
+  const [second] = w.home.apply(begin(other, claimOf(other), started, w.home.now)) as [VersionedObject]
   const { claim: false_, shown } = await lie(w), honest = w.claim(), lies = new Set([toHex(false_.to)])
   const sign = new Map<string, Awaited<ReturnType<typeof w.signed>>>()
   const signed = async (c: Claim) => { const k = toHex(c.to) + c.throughMs; if (!sign.has(k)) sign.set(k, await w.signed(c.to, c.throughMs)); return sign.get(k)! }
@@ -45,9 +46,9 @@ async function meetings() {
     const h = read(w.home.state), now = w.home.now, list: Move[] = [], add = (name: string, f: () => IntentPlan) => { for (const plan of attempt(f)) list.push({ name, plan }) }
     const tell = (o: VersionedObject) => o.objectId.slice(0, 2).join('.')
     for (const v of h.vaults.values()) {
-      const n = tell(v.object), bridge = bridges.get(hex(v.object))!, state = v.tip && w.history.states.find(s => equalBytes(ledgerStateRoot(s), v.tip!.root))
-      add('begin ' + n, () => begin(v.object, false_.to, now))
-      add('begin for them ' + n, () => ({ ...begin(v.object, false_.to, now), signers: [mallory.principalId] }))
+      const n = tell(v.object), bridge = bridges.get(hex(v.object))!, state = v.tip && w.history.states.find(s => equalBytes(s.root, v.tip!.root))
+      add('begin ' + n, () => begin(v.object, claimOf(v.object), false_.to, now))
+      add('begin for them ' + n, () => ({ ...begin(v.object, claimOf(v.object), false_.to, now), signers: [mallory.principalId] }))
       add('deposit ' + n, () => bridge.deposit(v.object, { from: alice.principalId, to: alice.principalId, amount: 10n }))
       // A message for what some other move pays into the vault
       for (const amount of [TERMS.fee, TERMS.bond]) add(`claim ${amount} paid into ${n}`, () => ({ signers: [mallory.principalId], refs: [v.object], outputs: [bridge.deposit(v.object, { from: mallory.principalId, to: mallory.principalId, amount }).outputs![0]!] }))
@@ -59,7 +60,7 @@ async function meetings() {
       add('hand over to themselves ' + n, () => hand(next))
       if (v.away.era > 0n) add('hand over again ' + n, () => hand(now_, 0n))
       if (state) {
-        const at = { domainStateRoot: v.tip!.root, executedThroughMs: v.tip!.throughMs }, left = state.accounts.get(toHex(alice.principalId) + toHex(w.bridge.claim.resourceId))?.balance ?? 0n
+        const at = { domainStateRoot: v.tip!.root, executedThroughMs: v.tip!.throughMs }, left = state.balances.get(toHex(alice.principalId) + toHex(w.bridge.claim.resourceId)) ?? 0n
         if (state.objects.has(hex(exit))) { const x = await w.show(exit, at); add('exit ' + n, () => payCheckedExit(v.object, x, mallory.principalId)) }
         if (left > 0n) {
           const x = await w.show({ kind: 'account', principalId: alice.principalId, resourceId: w.bridge.claim.resourceId, balance: left }, at)
@@ -100,7 +101,8 @@ async function meetings() {
     for (const v of a.vaults.values()) {
       const n = b.vaults.get(hex(v.object))
       if (!n) { out.push('a vault is gone'); continue }
-      const fixed = ({ tip: _t, closing: _c, object: _o, away: _a, ...rest }: CheckedVaultTerms & { object: unknown }) => rest, me = accountOf(v.object)
+      const fixed = ({ tip: _t, closing: _c, object: _o, away: _a, claim: _k, ...rest }: CheckedVaultTerms & { object: unknown }) => rest, me = accountOf(v.object)
+      no(v.claim ? equalBytes(v.claim, n.claim!) : (n.claim !== null) === (n.tip !== null), 'another claim')
       expect(fixed(n)).toEqual(fixed(v))
       const handed = !equalBytes(n.away.trust, v.away.trust) || n.away.era !== v.away.era
       if (handed) {

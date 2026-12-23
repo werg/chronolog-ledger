@@ -1,28 +1,27 @@
 import {
-  sha256, utf8, expectTag, fixedBytes, objectPrincipal, toHex, type ObjectRef, type ResourceEntry, type VersionedObject, type Withdrawal,
+  expectTag, fixedBytes, objectPrincipal, onceId, toHex, type ObjectRef, type ResourceEntry, type VersionedObject, type Withdrawal,
 } from '@chronolog-ledger/core'
 import { Bytes32Ty, option, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
 import { guardedBy, readTerms, wire, type Guarding } from './codec.js'
 import { allocated, and, paysTo, predicate, reject, rules, signedBy, tx, when } from './dsl.js'
-import type { IntentPlan, NewOutput } from './intent.js'
+import type { Cap, Held, IntentPlan, NewOutput } from './intent.js'
 
 /**
  * A guarded object that something is done in the name of: its accounts pay, or it grants or revokes.
  * It is only read; its predicate judges by `redeemer`. The module that guards it makes this:
  * `asPerson`, `asTreasury`.
  */
-export interface OnBehalf { object: ObjectRef; redeemer: Uint8Array; signers: readonly Uint8Array[] }
+export interface OnBehalf { object: Held; redeemer: Uint8Array; signers: readonly Uint8Array[] }
 /** Whose accounts pay and who grants: a principal, who signs, or a guarded object. */
 export type Party = Uint8Array | OnBehalf
 /** What a plan needs to act for `p`: the principal, who signs, what is read, and what its predicate is given. */
-export const actFor = (p: Party) => 'object' in p ? { who: accountOf(p.object), signers: p.signers, refs: [p.object], judged: { redeemer: p.redeemer } }
+export const actFor = (p: Party) => 'object' in p ? { who: accountOf(p.object), signers: p.signers, refs: [p.object], judged: { redeemer: p.redeemer }, once: { at: accountOf(p.object) } }
   : { who: p, signers: [p], refs: [], judged: {} }
 
 /**
  * Money in accounts: balances by principal and resource, kept by the kernel. Payments from one
- * account do not conflict with each other, and nobody picks coins or makes change. Every plan here
- * has a command id of its own, so two equal payments are two payments; pass `commandId` to make a
- * retry the same one.
+ * account do not conflict with each other, and nobody picks coins or makes change. Two equal payments are two payments, since the wallet
+ * gives each its own `once`; a retry has the `once` of the first try.
  */
 export interface Payment {
   from: Party
@@ -30,16 +29,14 @@ export interface Payment {
   resourceId: Uint8Array
   amount: bigint
   /** Pay by an allowance (a `SpendCap` `from` granted), which `by` holds. */
-  allowance?: { capability: ObjectRef; by: Uint8Array }
-  commandId?: Uint8Array
+  allowance?: { capability: Held & Cap; by: Uint8Array }
+  once?: IntentPlan['once']
 }
-export const newCommandId = () => globalThis.crypto.getRandomValues(new Uint8Array(32))
-/**
- * The plan with a command id: its own, or one from `request`, or a random one. Without any, whoever guesses who paid whom
- * could look for the receipt (Spec 05 §1). So `request` is never made from words somebody could guess.
- */
-export const withCommandId = (plan: IntentPlan, request?: string): IntentPlan =>
-  ({ ...plan, commandId: plan.commandId ?? (request === undefined ? newCommandId() : sha256(utf8('chronolog-ledger/wallet-command/v1' + request))) })
+/** How long something can be tried that nobody gave a time: a device that was offline for a few days still gets it through. */
+export const ONCE_DAYS = 7
+/** An id for something new: nobody can guess it, and nobody can try it any more after so many days (32 at most). */
+export const newOnce = (days = ONCE_DAYS, nowMs = Date.now()): Uint8Array =>
+  onceId(Math.floor(nowMs / 60_000) + days * 24 * 60, globalThis.crypto.getRandomValues(new Uint8Array(28)))
 const entry = (p: { resourceId: Uint8Array; amount: bigint }): ResourceEntry => ({ resourceId: p.resourceId, amount: p.amount })
 const owner = (principalId: Uint8Array) => ({ kind: 'ownedByPrincipal' as const, principalId })
 /** An output that adds to an account. Any module can settle into one by it: `{ ...output, toAccount: true }`. */
@@ -54,21 +51,21 @@ export const credit = (to: Uint8Array, ...resources: ResourceEntry[]): NewOutput
 export const accountOf = (object: Pick<ObjectRef, 'objectId'>) => objectPrincipal(object.objectId)
 
 function take(p: Omit<Payment, 'to'>, output: NewOutput): IntentPlan {
-  const a = p.allowance, { who, signers, refs, judged } = actFor(p.from), from = { principalId: who, resourceId: p.resourceId, amount: p.amount }
-  return { commandId: p.commandId ?? newCommandId(), outputs: [output], ...(a
+  const a = p.allowance, { who, signers, refs, judged, once } = actFor(p.from), from = { principalId: who, resourceId: p.resourceId, amount: p.amount }
+  return { ...(p.once || once && !a) && { once: { ...!a && once, ...p.once } }, outputs: [output], ...(a
     ? { signers: [a.by], refs: [a.capability], withdrawals: [from], uses: [{ capability: a.capability, withdraw: who, resourceId: p.resourceId }] }
     : { signers, refs, withdrawals: [{ ...from, ...judged }] }) }
 }
 /** From one account to another. */
 export const pay = (p: Payment): IntentPlan => take(p, credit(p.to, entry(p)))
 /** Several payments out of one account, all or none. */
-export function payAll(from: Party, payments: readonly { to: Uint8Array; resourceId: Uint8Array; amount: bigint }[], commandId = newCommandId()): IntentPlan {
-  const { who, signers, refs, judged } = actFor(from), totals = new Map<string, Withdrawal>()
+export function payAll(from: Party, payments: readonly { to: Uint8Array; resourceId: Uint8Array; amount: bigint }[]): IntentPlan {
+  const { who, signers, refs, judged, once } = actFor(from), totals = new Map<string, Withdrawal>()
   for (const { resourceId, amount } of payments) {
     const k = toHex(resourceId)
     totals.set(k, { principalId: who, resourceId, amount: (totals.get(k)?.amount ?? 0n) + amount })
   }
-  return { signers, commandId, refs, withdrawals: [...totals.values()].map(w => ({ ...w, ...judged })),
+  return { ...once && { once }, signers, refs, withdrawals: [...totals.values()].map(w => ({ ...w, ...judged })),
     outputs: payments.map(({ to, resourceId, amount }) => credit(to, { resourceId, amount })) }
 }
 /** From an account into an object `to` owns. */

@@ -1,8 +1,7 @@
-import { encodeFinding, equalBytes, importIdOf, statementDigest, toHex, type ObjectRef, type VersionedObject } from '@chronolog-ledger/core'
-import { executeTransition, findingHolds, type LedgerState } from '@chronolog-ledger/ledger-program'
-import { buildIntent, carriedBy, type Drawn, type IntentPlan } from './intent.js'
-import type { Program } from '@chronolog-ledger/crl-ref'
-import { TEST_HOST, type TestLedger } from './testing.js'
+import { encodeFinding, equalBytes, importIdOf, onceId, statementDigest, toHex, type ObjectRef, type Transaction, type VersionedObject } from '@chronolog-ledger/core'
+import { verifying, type LedgerState } from '@chronolog-ledger/ledger-program/world'
+import { buildIntent, carriedBy, keysOf, type Drawn, type IntentPlan } from './intent.js'
+import type { TestLedger } from './testing.js'
 
 /**
  * For tests: two things people may do, done in one transition. A guard judges one input or output, but
@@ -58,25 +57,23 @@ export function several<T extends { readonly name: string; readonly plan: Intent
   return { name: at.map(a => a.name).join(' + '), plans: at.slice(1).reduce((plans, b) => plans.flatMap(a => merged(a, b.plan)), [at[0]!.plan]) }
 }
 
-/** Runs plans by the thousand: whoever a plan names has signed it, and what was found once is not looked for again. */
+/** Runs plans by the thousand: whoever a plan names has signed it. A state that `run` leaves goes with the next plan, unless somebody `keep`s it. */
 export function trying(ledger: TestLedger) {
-  const host = { ...TEST_HOST, verifySignature: () => true }, holds = findingHolds(host), seen = new Map<string, boolean>()
-  // Decoded and checked once: a table hands out a copy each time
-  const programs = new Map<string, Program | undefined>(), table = { has: (k: string) => ledger.state.programs.has(k), get(k: string) { if (!programs.has(k)) programs.set(k, ledger.state.programs.get(k)); return programs.get(k) } }
-  let count = 0
-  return (plan: IntentPlan): { readonly code: string; readonly state: LedgerState; readonly outputs: readonly VersionedObject[] } => {
-    const commandId = new Uint8Array(32)
-    new DataView(commandId.buffer).setUint32(0, ++count)
-    let intent
-    try { intent = buildIntent(ledger.ref, { ...plan, commandId }) } catch (error) { return { code: String(error), state: ledger.state, outputs: [] } }
-    const state = Object.create(ledger.state, { programs: { value: table } }) as LedgerState
-    const signed = { body: intent, signatures: intent.requiredSigners.map(() => new Uint8Array(3309)) }
-    const r = executeTransition(state, signed, ledger.context(signed, carriedBy(ledger.ref, plan), { verifySignature: () => true,
-      findings: { evidence: carriedBy(ledger.ref, plan).evidence, holds: (finding, evidence, state) => {
-        const k = toHex(finding) + evidence.length
-        if (!seen.has(k)) seen.set(k, holds(finding, evidence, state))
-        return seen.get(k)!
-      } } }))
-    return r.ok ? { code: 'accepted', state: r.state, outputs: r.outputs } : { code: r.code, state: ledger.state, outputs: [] }
+  let count = 0, last: LedgerState | null = null
+  const run = (plan: IntentPlan): { readonly code: string; readonly state: LedgerState; readonly outputs: readonly VersionedObject[] } => {
+    last?.drop()
+    last = null
+    const { ref } = ledger, secret = new Uint8Array(28)
+    new DataView(secret.buffer).setUint32(0, ++count)
+    let transaction: Transaction, evidence: readonly Uint8Array[]
+    try {
+      const body = buildIntent(ref, { ...plan, once: { id: onceId(null, secret) } }), { evidence: shown, ...carried } = carriedBy(ref, plan)
+      transaction = { intent: { body, signatures: body.requiredSigners.map(() => new Uint8Array(3309)) }, keys: keysOf(body, carried.statements, ledger.signers), ...carried }
+      evidence = shown
+    } catch (error) { return { code: String(error), state: ledger.state, outputs: [] } }
+    const r = verifying(() => true, () => ledger.run(transaction, evidence))
+    if (r.ok) last = r.state
+    return r
   }
+  return Object.assign(run, { keep(): void { last = null } })
 }

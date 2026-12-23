@@ -27,7 +27,10 @@ export const VestingDatumTy = recordTy({ beneficiary: Bytes32Ty, canceller: opti
 export const VestingRedeemerTy = variantTy({ Cancel: UnitTy, Claim: UnitTy })
 
 const zero = u256(0n)
-/** What has not vested: all of it before the cliff or on terms that make no sense, none from the end on. */
+/**
+ * What has not vested: all of it before the cliff, none from the end on. Between them nothing here can fail on terms that `vest` makes: the product is
+ * taken whole before it is divided, and what comes out is less than the total. On others all of it stays, until the end.
+ */
 const unvested = (d: Term) => when(d.get('endMs').le(tx.now), zero, when(tx.now.lt(d.get('cliffMs')), d.get('total'),
   tx.now.sub(d.get('startMs')).match(d.get('total'), gone => d.get('endMs').sub(d.get('startMs')).match(d.get('total'), span =>
     d.get('total').mulDiv(gone.wide(), span.wide()).match(d.get('total'), vested => d.get('total').sub(vested).match(zero, rest => rest))))))

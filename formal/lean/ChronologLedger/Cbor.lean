@@ -253,9 +253,6 @@ def prefixedCbor (tag : String) (v : CborVal) : Result Digest32 :=
 
 def principalId (key : ByteArray) : Digest32 := prefixedHash "chronolog/principal/v1" key
 
-def resourceId (logId : Digest32) (domainId : String) (issuer salt : Digest32) : Digest32 :=
-  prefixedHash "chronolog-ledger/resource/v1" (logId ++ framedString domainId ++ issuer ++ salt)
-
 def freshObjectId (tx : Digest32) (index : Nat) : Digest32 :=
   prefixedHash "chronolog-ledger/obj/v1" (tx ++ uint32be index)
 

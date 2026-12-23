@@ -7,7 +7,7 @@
     "paths": {
       "@chronolog-ledger/core": ["./packages/core/src/index.ts"],
       "@chronolog-ledger/crl-ref": ["./packages/crl-ref/src/index.ts"],
-      "@chronolog-ledger/ledger-program/work": ["./packages/ledger-program/src/work.ts"],
+      "@chronolog-ledger/ledger-program/*": ["./packages/ledger-program/src/*.ts"],
       "@chronolog-ledger/ledger-program": ["./packages/ledger-program/src/index.ts"],
       "@chronolog-ledger/kit/testing": ["./packages/kit/src/testing.ts"],
       "@chronolog-ledger/kit": ["./packages/kit/src/index.ts"],

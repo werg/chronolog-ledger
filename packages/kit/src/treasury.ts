@@ -2,10 +2,8 @@ import { compareBytes, equalBytes, expectTag, fixedBytes, asRecord, planId, type
 import { Bytes32Ty, recordTy, U64Ty, UnitTy, vec, variantTy } from '@chronolog-ledger/crl-ref'
 import type { OnBehalf } from './accounts.js'
 import { action, guardedBy, readTerms, wire, type Guarding } from './codec.js'
-import {
-  allocated, and, id, inItsName, or, paysTo, predicate, reject, rules, self, signedBy, tx, u64, when, type Term,
-} from './dsl.js'
-import { signStatement, type IntentPlan, type LedgerRef, type NewOutput, type Signer } from './intent.js'
+import { allocated, and, id, inItsName, or, paysTo, predicate, reject, rules, self, signedBy, total, tx, u256, u64, when, type Term } from './dsl.js'
+import { signStatement, type Held, type IntentPlan, type LedgerRef, type NewOutput, type Signer } from './intent.js'
 
 /**
  * Shared money and shared powers. A treasury is spent when members of enough weight sign the
@@ -24,9 +22,9 @@ export interface Group { members: readonly Member[]; threshold: bigint }
 export const MAX_MEMBERS = 16
 
 export const MembersTy = vec(recordTy({ weight: U64Ty, who: Bytes32Ty }), MAX_MEMBERS)
-/** The weight of the members `test` holds for. */
-export const weigh = (members: Term, test: (who: Term) => Term) => members.fold(u64(0n), (m, sum) =>
-  when(test(m.get('who')), sum.add(m.get('weight')).match(sum, x => x), sum))
+/** Whether the members of a group that `test` holds for have the weight it asks for. */
+export const outweighs = (group: Term, test: (who: Term) => Term) =>
+  total(group.get('members'), m => when(test(m.get('who')), m.get('weight').wide(), u256(0n))).has(n => group.get('threshold').wide().le(n))
 /** Sorted, unique, every weight positive, and a threshold the members can reach. */
 export function checkGroup(g: Group): Group {
   const members = [...g.members].sort((a, b) => compareBytes(a.who, b.who)), sum = members.reduce((n, m) => n + m.weight, 0n)
@@ -48,7 +46,7 @@ export const approvedBy = (who: Term) => tx.statements.any(s => and(s.get('typeI
   s.get('payload').decode(ApprovalTy).has(a => a.get('plan').eq(tx.plan))))
 export const TreasuryDatumTy = recordTy({ members: MembersTy, threshold: U64Ty })
 export const { program: treasury, ref: TREASURY_REF } = predicate(TreasuryDatumTy, UnitTy, d => {
-  const agreed = rules([d.get('threshold').le(weigh(d.get('members'), who => or(signedBy(who), approvedBy(who)))), 1302])
+  const agreed = rules([outweighs(d, who => or(signedBy(who), approvedBy(who))), 1302])
   return tx.target.cases(inItsName(agreed), reject(1301))
 })
 const treasuryDatum = (g: Group) => wire({ members: wireMembers(g), threshold: g.threshold })
@@ -62,14 +60,14 @@ export const readTreasury = (object: Guarding): Group | null => readTerms(object
  */
 export const approve = (body: IntentBody, member: Signer): SignedStatement => signStatement(body, TREASURY_APPROVAL, wire({ plan: planId(body) }), [member])
 /** The input that spends a treasury; members of enough weight must sign the plan or have approved it. */
-export const spendTreasury = (object: ObjectRef) => ({ object, redeemer: wire({ _unit: true }) })
+export const spendTreasury = (object: Held) => ({ object, redeemer: wire({ _unit: true }) })
 /**
  * What a treasury does without being spent: `pay` or `payAll` out of its account, `allow` someone to,
  * `revoke` that. It is only read, so payouts do not wait for each other and approvals of other plans
  * stay good. `signers` are members, or whoever carries it out once members of enough weight approved
  * it (`approve`).
  */
-export const asTreasury = (object: ObjectRef, signers: readonly Uint8Array[]): OnBehalf => ({ object, redeemer: wire({ _unit: true }), signers })
+export const asTreasury = (object: Held, signers: readonly Uint8Array[]): OnBehalf => ({ object, redeemer: wire({ _unit: true }), signers })
 
 export interface MotionTerms extends Group { payee: Uint8Array; returnTo: Uint8Array; closesMs: bigint }
 export const MOTION_CONSENT = statementType('chronolog-ledger/kit/motion/consent/v1')
@@ -84,7 +82,7 @@ const paysAll = (d: Term, i: Term, who: string) => self(i, m => allocated(i, o =
 const consents = (m: Term) => (who: Term) => tx.statements.any(s => and(s.get('typeId').eq(id(MOTION_CONSENT)), s.get('signers').contains(who),
   s.get('payload').decode(ConsentTy).has(c => and(c.get('motion').eq(m.get('objectId')), c.get('version').eq(m.get('version'))))))
 const carry = (d: Term, i: Term) => rules([tx.now.lt(d.get('closesMs')), 1312],
-  [self(i, m => d.get('threshold').le(weigh(d.get('members'), who => or(signedBy(who), consents(m)(who))))), 1313],
+  [self(i, m => outweighs(d, who => or(signedBy(who), consents(m)(who)))), 1313],
   [paysAll(d, i, 'payee'), 1314])
 const giveBack = (d: Term, i: Term) => rules([or(d.get('closesMs').le(tx.now), signedBy(d.get('payee'))), 1315], [paysAll(d, i, 'returnTo'), 1314])
 export const { program: motion, ref: MOTION_REF } = predicate(MotionDatumTy, MotionRedeemerTy, (d, act) => tx.target.cases({

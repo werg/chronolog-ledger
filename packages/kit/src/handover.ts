@@ -41,8 +41,8 @@ const said = tx.statements.at(u64(0n)).match(noneOf(HandoverTy), s => when(
   tx.statements.every(x => and(x.get('typeId').eq(id(HANDOVER)), x.get('payload').eq(s.get('payload')))), s.get('payload').decode(HandoverTy), noneOf(HandoverTy)))
 const weight = (m: Term) => m.get('weight').wide()
 const signedIt = (m: Term) => tx.statements.any(s => s.get('signers').contains(m.get('id')))
-const quorum = (from: Term) => total(from, weight).mul(u256(2n)).has(two =>
-  total(from, m => when(signedIt(m), weight(m), u256(0n))).mul(u256(3n)).has(three => two.lt(three)))
+const quorum = (from: Term) => total(from, weight).has(all => all.mul(u256(2n)).has(two =>
+  total(from, m => when(signedIt(m), weight(m), u256(0n))).has(signed => signed.mul(u256(3n)).has(three => two.lt(three)))))
 /**
  * What a contract does with the statements of a transition: `then` for its next handover, `otherwise` when they are not one. One that
  * is not for it, or not signed by those it believes, is refused, and so is one whose last state is not over yet: after a wrong clock or

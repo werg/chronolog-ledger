@@ -42,7 +42,7 @@ fn views(t: &mut Types<'static>) -> Read<[Ty; VALUES]> {
     };
     let (flag, u64, u256, id) = (t.of(Shape::Bool)?, t.of(Shape::U64)?, t.of(Shape::U256)?, t.of(Shape::Bytes32)?);
     let (datum, scope) = (t.of(Shape::Bytes(4096))?, t.of(Shape::Bytes(64))?);
-    let (some_id, some_u64, ids) = (t.of(Shape::Option(id))?, t.of(Shape::Option(u64))?, t.of(Shape::Vec(id, 16))?);
+    let (some_id, some_u64, some_u256, ids) = (t.of(Shape::Option(id))?, t.of(Shape::Option(u64))?, t.of(Shape::Option(u256))?, t.of(Shape::Vec(id, 16))?);
     let unit = record(t, &[("_unit", flag)])?;
     let private = record(t, &[("checkOnInit", flag), ("paramsDigest", id), ("predicateRef", id)])?;
     let shared = record(t, &[("domainIdHash", id), ("paramsDigest", id), ("predicateRef", id)])?;
@@ -107,7 +107,7 @@ fn views(t: &mut Types<'static>) -> Read<[Ty; VALUES]> {
     ];
     let delta = [("authorizingCapObjectId", some_id), ("direction", direction), ("entry", entry)];
     let statement = [("digest", id), ("payload", datum), ("signers", ids), ("typeId", id)];
-    let account = [("balance", u256), ("object", some_id), ("owner", id), ("paidIn", u256), ("resourceId", id), ("takenOut", u256)];
+    let account = [("balance", some_u256), ("object", some_id), ("owner", id), ("paidIn", u256), ("resourceId", id), ("takenOut", u256)];
     let objects = vector(t, &object, 32)?;
     Ok([
         target,

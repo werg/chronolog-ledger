@@ -1,10 +1,10 @@
-import { asRecord, compareBytes, equalBytes, expectTag, fixedBytes, type CborVal, type ObjectRef, type VersionedObject } from '@chronolog-ledger/core'
+import { asRecord, compareBytes, equalBytes, expectTag, fixedBytes, type CborVal, type VersionedObject } from '@chronolog-ledger/core'
 import { Bytes32Ty, option, recordTy, U64Ty, UnitTy, variantTy, vec } from '@chronolog-ledger/crl-ref'
 import type { OnBehalf } from './accounts.js'
 import { action, guardedBy, readTerms, wire, type Guarding } from './codec.js'
 import { and, inItsName, no, or, predicate, reject, rules, self, signedBy, tx, yes, type Term } from './dsl.js'
-import type { Guarded, IntentPlan, NewOutput } from './intent.js'
-import { approvedBy, checkGroup, MembersTy, weigh, wireMembers, type Group } from './treasury.js'
+import type { Guarded, Held, IntentPlan, NewOutput } from './intent.js'
+import { approvedBy, checkGroup, MembersTy, outweighs, wireMembers, type Group } from './treasury.js'
 
 /**
  * One account for a person with several devices. Every device has a key of its own, and any one of
@@ -59,7 +59,7 @@ const goesOn = (i: Term, test: (next: Term) => Term, spends = no) => self(i, m =
 const agrees = (who: Term) => or(signedBy(who), approvedBy(who))
 export const { program: person, ref: PERSON_REF } = predicate(PersonDatumTy, PersonRedeemerTy, (d, act) => {
   const now = d.get('rules'), wrong = reject(1331), device = now.get('devices').any(agrees)
-  const chosen = now.get('threshold').le(weigh(now.get('members'), agrees))
+  const chosen = outweighs(now, agrees)
   const kept = (n: Term) => n.get('rules').eq(now), settled = (n: Term) => n.get('pending').isNone(), someone = (r: Term) => r.get('devices').any(() => yes)
   return tx.target.cases({ ...inItsName(act.cases({ Use: () => rules([device, 1332]) }, wrong)), Input: i => act.cases({
     Use: () => rules([device, 1332], [goesOn(i, n => n.eq(d), yes), 1335]),
@@ -106,7 +106,7 @@ const termsOf = (object: VersionedObject): PersonTerms => {
 }
 
 /** What `device` does in the person's name, or whoever carries it out once a device approved it (`approve`). */
-export const asPerson = (object: ObjectRef, device: Uint8Array): OnBehalf => ({ object, redeemer: action('Use'), signers: [device] })
+export const asPerson = (object: Held, device: Uint8Array): OnBehalf => ({ object, redeemer: action('Use'), signers: [device] })
 /** Consume the account object and put it back, to use a capability it holds or take out `resources` it holds; a device signs. */
 export const usePerson = (object: VersionedObject, resources = object.resources): { input: Guarded; output: NewOutput } =>
   ({ input: { object, redeemer: action('Use') }, output: { ...output(termsOf(object), { resources, capability: object.capability }), successorOf: object } })

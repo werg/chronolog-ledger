@@ -1,11 +1,12 @@
 import {
-  array, asRecord, bytes, committeeConfigHash, committeeOf, decodeVersionedObject, encodeLedgerCbor, encodeLedgerImport, encodeVersionedObject, equalBytes, executionAttestationPreimage, fromHex, importIdOf, record, settlementQC, sha256, toCbor, U64_MAX, uint, utf8,
+  array, asRecord, bytes, committeeConfigHash, committeeOf, decodeVersionedObject, encodeLedgerCbor, encodeLedgerImport, encodeVersionedObject, equalBytes, executionAttestationPreimage, fromHex, heldRef, importIdOf, record, settlementQC, sha256, toCbor, U64_MAX, uint, utf8,
   type CborVal, type ExecutionSignable, type ImportedRow, type LedgerImport, type OwnershipGuard, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { Bool, Bytes32Ty, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
 import { digestOf, id, predicate, recordOf, rules, tx, type IntentPlan, type Term } from '@chronolog-ledger/kit'
 import { capability, owned } from '@chronolog-ledger/kit/testing'
-import { alice, bob, bySort, descriptor, encode, fixed, fixtureSigner, genesisObject, LEDGER, random, Scenario, shown, type Random, type TableRow } from './ledger-fixtures.js'
+import { alice, bob, bySort, descriptor, encode, fixed, fixtureSigner, genesisObject, LEDGER, random, Scenario, shown, type Random } from './ledger-fixtures.js'
+import { objectKey, type Row } from '@chronolog-ledger/ledger-program/world'
 import { placeOf, type Carried } from './source-ledger.js'
 
 /**
@@ -87,7 +88,7 @@ function oddObject(r: Random, name: string, more: Pick<VersionedObject, 'domainI
   return genesisObject(name, { version: r.pick([0n, 0n, 3n, U64_MAX]), ownership: r.pick([owned(alice), { kind: 'immutable' as const }, ref, { kind: 'sharedByPredicate' as const, domainId: 'x', paramsDigest: fixed(9), predicateRef: telling.ref }]),
     resources: times(r.pick([0, 1, 2, 16, 16, 17, 40]), i => r.chance(0.6) ? { resourceId: fixed(30 + i), amount: r.pick([0n, 1n, 2n ** 64n, 2n ** 128n, 2n ** 256n - 1n]) } : { resourceId: fixed(30 + i), units: ids(r.pick([0, 1, 1, 2, 16, 16, 16, 17])) }),
     datum: r.pick([encode(1n), encode(new Uint8Array(4093)), encode(new Uint8Array(r.pick([4094, 70_000]))), encode({ says: 'ground' })]),
-    capability: r.chance(0.5) ? null : capability(r.pick([{ kind: 'MintCap' as const, resourceIds: ids(2) }, { kind: 'SpendCap' as const, grantor: bob.principalId, resourceIds: ids(1), allowedRecipients: r.chance(0.5) ? null : ids(3) },
+    capability: r.chance(0.5) ? null : capability(bob, r.pick([{ kind: 'MintCap' as const, resourceIds: ids(2) }, { kind: 'SpendCap' as const, grantor: bob.principalId, resourceIds: ids(1), allowedRecipients: r.chance(0.5) ? null : ids(3) },
       { kind: 'ActCap' as const, grantor: bob.principalId, scope: 'enter', targetObjectId: null, boundDigest: fixed(4) }]), { lineage: ids(r.pick([0, 1, 2, 8, 9, 100])), limits }), ...more })
 }
 
@@ -114,9 +115,9 @@ function abroad(r: Random): { carried: Carried[]; source: { logId: Uint8Array; d
     const named = { ...base, objectId: objectId?.tag === 'bytes' && objectId.value.length === 32 ? objectId.value : base.objectId, version: version?.tag === 'uint' ? version.value : base.version }
     let whole = named
     try { whole = decodeVersionedObject(object) } catch { /* no engine reads it either */ }
-    return { typed: { kind: 'object', object: whole }, wire: object, place: ['objects', named.objectId, value] }
-  }).filter((x, i, all) => all.findIndex(y => y.place[0] === x.place[0] && equalBytes(y.place[1], x.place[1])) === i)
-  const { root, proofs } = shown(rows.flatMap(({ place: [table, key, value] }): TableRow[] => value ? [[table, key, value]] : []), rows.map(({ place: [table, key] }) => [table, key]))
+    return { typed: { kind: 'object', object: whole }, wire: object, place: [...objectKey(heldRef(named)), value] }
+  }).filter((x, i, all) => all.findIndex(y => y.place[0] === x.place[0] && y.place[1] === x.place[1] && equalBytes(y.place[2], x.place[2])) === i)
+  const { root, proofs } = shown(rows.flatMap(({ place: [topic, table, key, value] }): Row[] => value ? [[topic, table, key, value]] : []), rows.map(({ place: [topic, table, key] }) => [topic, table, key]))
   const attestation: ExecutionSignable = { logId, domainId, contractHash: fixed(21), committeeConfigHash: committeeConfigHash(committee), executedThroughMs: r.pick([0n, 5n, 2n ** 53n, U64_MAX]),
     executedInputFrontierHash: fixed(22), executionFrontierHash: fixed(23), domainStateRoot: root }
   const certificate = settlementQC(committee, 'execution', m => signers.find(s => s.publicKey === m.pubKey)?.sign(executionAttestationPreimage(attestation)))

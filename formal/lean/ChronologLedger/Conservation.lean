@@ -5,8 +5,11 @@ import ChronologLedger.Rules
 
 For each fungible resource, consumed plus withdrawn plus minted equals created plus burned, where
 what is created includes payments into accounts; for each unit, the same
-with every side at most one. Supply follows the deltas and stays within the definition. No unit is
+with every side at most one. Supply follows the deltas, stays within the definition and below 2^128. No unit is
 ever minted twice.
+
+What a resource is matters only where some of it is made or goes. What is only moved was made once, as what it is, so
+whoever moves it need not name its definition (Spec 14 §2), and what never was made does not balance.
 
 A side of the balance is the list of its entries. Every sum over it is a function of that list, so
 what the check compared is what the theorems speak about.
@@ -31,29 +34,28 @@ def maxEntryUnits : Nat := 16
 
 /-- The rules a definition meets wherever it comes from. -/
 def checkDescriptor (d : ResourceDescriptor) : Result Unit :=
-  require (d.resourceId = resourceId d.originLogId d.originDomainId d.issuerPrincipalId d.salt ∧
-    d.maxSupply.isSome = decide (d.supplyPolicy = .capped) ∧ (d.fungible = true ∨ d.displayDecimals = 0) ∧
+  require (d.maxSupply.isSome = decide (d.supplyPolicy = .capped) ∧ (d.fungible = true ∨ d.displayDecimals = 0) ∧
     (d.policyPredicateRef = none → d.supplyPolicy ≠ .predicateControlled))
     "resource:invalid_descriptor"
 
-def checkEntry (defs : Definitions) (previous : Option ResourceEntry) (e : ResourceEntry) : Result Unit := do
+def checkEntry (previous : Option ResourceEntry) (e : ResourceEntry) : Result Unit := do
   require (∀ p ∈ previous, p.resourceId ≠ e.resourceId) "conservation:duplicate_resource"
   require (∀ p ∈ previous, bytesLT p.resourceId e.resourceId = true) "conservation:unsorted_resources"
+  match e.holding with
+  | .amount n => require (0 < n.val) "conservation:zero_dust"
+  | .units us => do
+    require (0 < us.length) "conservation:zero_dust"
+    require (us.length ≤ maxEntryUnits ∧ strictlySorted bytesLT us = true) "conservation:unsorted_units"
+
+/-- Entries are sorted by resource, one each, and hold something. -/
+def checkEntries (es : List ResourceEntry) : Result Unit :=
+  each (fun p => checkEntry p.1 p.2) ((none :: es.map some).zip es)
+
+/-- Whether what is made or goes is of a resource there is, and of its kind. -/
+def checkKind (defs : Definitions) (e : ResourceEntry) : Result Unit :=
   match defs e.resourceId with
   | none => .error "conservation:unknown_resource"
-  | some d => do
-    match e.holding with
-    | .amount n => do
-      require (d.fungible = true) "conservation:wrong_kind"
-      require (0 < n.val) "conservation:zero_dust"
-    | .units us => do
-      require (d.fungible = false) "conservation:wrong_kind"
-      require (0 < us.length) "conservation:zero_dust"
-      require (us.length ≤ maxEntryUnits ∧ strictlySorted bytesLT us = true) "conservation:unsorted_units"
-
-/-- Entries are sorted by resource, one each, of the defined kind, and hold something. -/
-def checkEntries (defs : Definitions) (es : List ResourceEntry) : Result Unit :=
-  each (fun p => checkEntry defs p.1 p.2) ((none :: es.map some).zip es)
+  | some d => require (d.fungible = match e.holding with | .amount _ => true | .units _ => false) "conservation:wrong_kind"
 
 /-- Add an entry to one side of the balance. An entry holds an amount or units, so one of the two
     rules is about nothing. -/
@@ -90,7 +92,8 @@ def currentSupply (l : Ledgered) (changed : List SupplyRecord) (r : ResourceId) 
 def applyDelta (l : Ledgered) (b : IntentBody) (a : Balance) (d : ResourceDelta) : Result Balance := do
   let e := d.entry
   let r := e.resourceId
-  checkEntries l.definitions [e]
+  checkEntries [e]
+  checkKind l.definitions e
   require ((l.definitions r).any (·.supplyPolicy = .fixed) = true → (∃ x ∈ b.definitions, x.resourceId = r) ∧ d.mint = true)
     "conservation:supply_fixed"
   let s := currentSupply l a.supply r
@@ -106,10 +109,14 @@ def applyDelta (l : Ledgered) (b : IntentBody) (a : Balance) (d : ResourceDelta)
     let right ← addSide a.right e
     return { a with right, supply := putSupply a.supply { s with resourceId := r, totalBurned := s.totalBurned + e.quantity } }
 
+/-- What circulates of a resource stays below this, so that no balance can become too large (Spec 14 §3). -/
+abbrev maxCirculating : Nat := 2^128
+
 /-- Close a changed record: what circulates is what was minted and not burned, within the cap. -/
 def closeSupply (defs : Definitions) (s : SupplyRecord) : Result SupplyRecord := do
   require (s.totalBurned ≤ s.totalMinted) "conservation:mismatch"
   let circulating := s.totalMinted - s.totalBurned
+  require (circulating < maxCirculating) "conservation:supply_too_large"
   require (∀ d ∈ defs s.resourceId, ∀ m ∈ d.maxSupply, circulating ≤ m.val) "conservation:cap_exceeded"
   return { s with circulating }
 
@@ -120,15 +127,13 @@ def Balanced (left right : List ResourceEntry) : Prop :=
 instance (l r : List ResourceEntry) : Decidable (Balanced l r) := by unfold Balanced; infer_instance
 
 /-- A withdrawal counts as an entry consumed. -/
-def takeOut (l : Ledgered) (left : List ResourceEntry) (w : Withdrawal) : Result (List ResourceEntry) := do
-  checkEntries l.definitions [w.entry]
-  addSide left w.entry
+def takeOut (left : List ResourceEntry) (w : Withdrawal) : Result (List ResourceEntry) := addSide left w.entry
 
 def checkConservation (l : Ledgered) (b : IntentBody) (inputs : List VersionedObject) : Result Balance := do
-  each (fun o : VersionedObject => checkEntries l.definitions o.resources) inputs
-  each (fun o : ProposedObject => checkEntries l.definitions o.resources) b.proposedOutputs
+  each (fun o : VersionedObject => checkEntries o.resources) inputs
+  each (fun o : ProposedObject => checkEntries o.resources) b.proposedOutputs
   let consumed ← steps addSide [] (inputs.flatMap (·.resources))
-  let left ← steps (takeOut l) consumed b.withdrawals
+  let left ← steps takeOut consumed b.withdrawals
   let right ← steps addSide [] (b.proposedOutputs.flatMap (·.resources))
   let start : List SupplyRecord := b.definitions.map fun d => { resourceId := d.resourceId }
   let a ← steps (applyDelta l b) ⟨left, right, start, []⟩ b.resourceDeltas

@@ -219,7 +219,7 @@ fn act_view(a: &Act) -> Val {
 }
 fn account_view(a: &Touched) -> Val {
     record! {
-        "balance": amount(&a.balance),
+        "balance": Val::some(a.shown().as_ref().map(amount)),
         "object": Val::some(a.object.map(|o| id(&o.object_id))),
         "owner": id(&a.owner),
         "paidIn": amount(&a.paid_in),

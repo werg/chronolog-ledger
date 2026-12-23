@@ -23,6 +23,8 @@
 
 **Take the checked vault** in every other case, and when nobody can say who will be signing in a year.
 
+**Either works only between ledgers with a named committee of at most 58 members, not yet with a ledger run by all its members ([Spec 10](10-MEMBER-CONSENSUS.md)).**
+
 The two are different programs, so an object's guard says which kind it is, and that never changes. `readVault` reads the one and `readCheckedVault` the other. A wallet must say which it is before a deposit.
 
 ## 2. How it works
@@ -74,6 +76,7 @@ This is the line between *what* is shown and *how*. The vault asks for the findi
 
 * **One kernel.** `Step` and `Refused` run `executeTransition`, the function that runs home's own transactions, over tables that hold only the witness's nodes (`runByRules`). The away ledger runs its own transactions through the same function, so the two cannot differ.
 * **Last of all.** Findings are checked after every predicate has accepted, so a transaction refused for another reason costs no replica a run.
+* **What a shown step rests on at home.** If the step imports an object of home, such as a deposit, home looks up whether that is so. The places it looks are among the topics of the transaction that brings the evidence, though it doesn't name them itself: they follow from the evidence, and so from the payload alone. Whoever orders transactions sees them there like all others.
 * **No finding inside a finding.** A step whose own transaction rests on one cannot be shown. A checkable ledger refuses such transactions itself.
 * **Default: not found.** Whatever is missing, malformed, too large or unknown shows nothing, on every replica alike: not that a step holds, and not that a transaction was refused either. Only the kernel's own refusal is a refusal. The witness is never looked up in a replica's own store, where some would have a node and others not. An error that is the host's own fault, and not the sender's, is thrown on and never taken for an answer.
 
@@ -139,7 +142,7 @@ A dispute shows that a state follows from *some* transactions its people signed,
 
 ## 6. How each part of a vault works with posts
 
-* **Opening.** The vault is opened first, since the away ledger's genesis names it. Then its founder notes the genesis root as the first tip (`begin`), once. Before that it takes no deposits. Whoever deposits first compares that root and the rules with the genesis they were given (`CheckedBridge.matchesFrom`).
+* **Opening.** Neither ledger has to be new. On the away ledger a *peer* says which home ledger is meant and whom it believes (`openPeer`, or an object in the genesis). It names no vault, and any number of vaults can go by it. At home the vault is opened (`openCheckedVault`). The claim follows from both: its rule names the vault and the peer by their ids, and the claim's id covers its rule. Last, the vault's founder tells the vault that id, and the root from which the away ledger's steps are counted (`begin`), once and for good. Before that it takes no deposits. Whoever deposits first works out the claim from the vault and the peer, compares it with the one the vault names (`matches`), and checks the root: the vault takes the founder's word for both.
 * **Exits** are proven from the tip. The root says all that is in it, so it does not matter who signed the proof. An exit message stays in the away state, so it is proven again from whatever tip there is.
 * **Several posts at once** do not touch each other. Each has its own time and bond. The first to stand moves the tip. Others that started from the old tip can no longer stand, and their posters take the bonds back.
 * **A chain of posts.** A post may start from the tip or from another post that is still there. It stands only when the vault's tip came *from that very post*, by its object id. So whatever rests on a struck post falls with it, even if someone later posts the same state again and that one stands. The posts of a chain can all be made at once and then wait at the same time.

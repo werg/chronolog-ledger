@@ -2,12 +2,12 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { expect } from 'vitest'
 import {
-  decodeAccountRecord, decodeTransitionIntent, decodeVersionedObject, encodeAccountRecord, encodeGrantRecord, encodeLedgerCbor, encodeResourceDescriptor, encodeSignedStatement,
-  encodeSupplyRecord, encodeTransitionIntent, encodeVersionedObject, equalBytes, fromHex, isUnits, principalId, resourceId, sha256, toCbor, toHex, utf8,
+  decodeBalance, decodeTransitionIntent, decodeVersionedObject, described, encodeLedgerCbor, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex, heldRef, isUnits, onceId, principalId, sha256, toCbor, toHex, utf8,
   type ImportSource, type IntentBody, type ResourceDescriptor, type SignedStatement, type SignatureVerifier, type TransitionIntent, type VersionedObject, type Withdrawal,
 } from '@chronolog-ledger/core'
-import { encodeProgram, programRef, type Program } from '@chronolog-ledger/crl-ref'
-import { buildIntent, NO_DATUM, signIntent, type IntentPlan, type LedgerRef, type Signer } from '@chronolog-ledger/kit'
+import { accountOf, buildIntent, NO_DATUM, signIntent, type IntentPlan, type LedgerRef, type Signer } from '@chronolog-ledger/kit'
+import { startRows, type Start } from '@chronolog-ledger/kit/testing'
+import { balanceKey, objectKey, type Row as StateRow, type RowKey } from '@chronolog-ledger/ledger-program/world'
 import { inModule, Ledger, native, RUST_COMMANDS } from './rust-oracle.js'
 import type { Carried } from './source-ledger.js'
 
@@ -55,46 +55,16 @@ export type Random = ReturnType<typeof random>
 export const encode = (x: unknown) => encodeLedgerCbor(toCbor(x))
 export const bySort = (a: Uint8Array, b: Uint8Array) => toHex(a) < toHex(b) ? -1 : 1
 export function descriptor(issuer: Signer, name: string, more: Partial<ResourceDescriptor> = {}): ResourceDescriptor {
-  const salt = sha256(utf8(name))
-  return { resourceId: resourceId(LEDGER.logId, LEDGER.domainId, issuer.principalId, salt), kind: 'fungible', originLogId: LEDGER.logId,
-    originDomainId: LEDGER.domainId, issuerPrincipalId: issuer.principalId, salt, displayDecimals: 0, supplyPolicy: 'capability-controlled',
-    maxSupply: null, policyPredicateRef: null, metadataDigest: sha256(utf8(name)), ...more }
+  return described({ kind: 'fungible', originLogId: LEDGER.logId,
+    originDomainId: LEDGER.domainId, issuerPrincipalId: issuer.principalId, salt: sha256(utf8(name)), displayDecimals: 0, supplyPolicy: 'capability-controlled',
+    maxSupply: null, policyPredicateRef: null, metadataDigest: sha256(utf8(name)), ...more })
 }
 export const genesisObject = (name: string, more: Partial<VersionedObject> & Pick<VersionedObject, 'ownership'>): VersionedObject => ({
   objectId: sha256(utf8('object ' + name)), version: 0n, domainId: LEDGER.domainId, resources: [], datum: NO_DATUM, capability: null,
   provenance: { originLogId: LEDGER.logId, originDomainId: LEDGER.domainId, createdTxId: fixed(0) }, ...more })
 
-/** What a ledger starts from. */
-export interface Start {
-  programs?: readonly Program[]
-  resources?: readonly ResourceDescriptor[]
-  objects?: readonly VersionedObject[]
-  accounts?: readonly Withdrawal[]
-}
-export type TableRow = readonly [table: string, key: Uint8Array, value: Uint8Array]
+export type { Start }
 const cbor = encodeLedgerCbor
-/** A row's key of two ids: an account's owner and resource, a resource and its unit, who used an import up and the import. */
-export const pair = (a: Uint8Array, b: Uint8Array) => cat(a, b)
-/** Its rows, as the rules would write them. Whether anybody may start a ledger so is another matter (`genesis.test.ts`). */
-export function startRows({ programs = [], resources = [], objects = [], accounts = [] }: Start): TableRow[] {
-  const supply = new Map(resources.map(d => [toHex(d.resourceId), 0n])), add = (id: Uint8Array, n: bigint) => { supply.set(toHex(id), (supply.get(toHex(id)) ?? 0n) + n) }
-  const issuer = (id: Uint8Array) => resources.find(d => equalBytes(d.resourceId, id))!.issuerPrincipalId
-  for (const a of accounts) add(a.resourceId, a.amount)
-  for (const o of objects) for (const r of o.resources) add(r.resourceId, isUnits(r) ? BigInt(r.units.length) : r.amount)
-  return [
-    ...programs.map((p): TableRow => ['programs', programRef(p)[1], encodeProgram(p)]),
-    ...resources.map((d): TableRow => ['definitions', d.resourceId, cbor(encodeResourceDescriptor(d))]),
-    ...resources.map(({ resourceId }): TableRow => { const n = supply.get(toHex(resourceId))!; return ['supply', resourceId, cbor(encodeSupplyRecord({ resourceId, totalMinted: n, totalBurned: 0n, circulating: n }))] }),
-    ...accounts.map((a): TableRow => ['accounts', pair(a.principalId, a.resourceId), cbor(encodeAccountRecord({ balance: a.amount }))]),
-    ...objects.map((o): TableRow => ['objects', o.objectId, cbor(encodeVersionedObject(o))]),
-    ...objects.flatMap((o): TableRow[] => {
-      if (!o.capability) return []
-      const { spec, limits } = o.capability, revoker = 'grantor' in spec ? spec.grantor : issuer(spec.resourceIds[0]!)
-      return [['grants', o.objectId, cbor(encodeGrantRecord({ limits, lineage: [], revoker, revoked: false, used: 0n, period: 0n, usedInPeriod: 0n }))]]
-    }),
-    ...objects.flatMap(o => o.resources.flatMap(r => isUnits(r) ? r.units.map((u): TableRow => ['units', pair(r.resourceId, u), encode({ mintTxId: o.provenance.createdTxId })]) : [])),
-  ]
-}
 
 /** What a ledger's rules say beside its state, and what its log's authority says, as far as a transition can tell. */
 export interface Binding {
@@ -119,6 +89,8 @@ export interface StepOptions {
   imports?: readonly Carried[]
   /** What is to show the findings among the statements. */
   evidence?: readonly Uint8Array[]
+  /** Do not read here what it makes: Chronolog's codec for TypeScript refuses a text that begins with a byte order mark until 0.4.0. */
+  unread?: boolean
   /** Change the body before it is signed. */
   edit?: (body: IntentBody) => void
   /** Change the signed transition. */
@@ -164,13 +136,13 @@ export class Scenario {
   private readonly touched = new Map<string, Withdrawal>()
 
   /** `amended` replaces rows of what `genesis` makes, as no ledger of its own rules has them. */
-  constructor(readonly name: string, readonly genesis: Start, binding: Partial<Binding> = {}, readonly amended: readonly TableRow[] = []) {
+  constructor(readonly name: string, readonly genesis: Start, binding: Partial<Binding> = {}, readonly amended: readonly StateRow[] = []) {
     this.binding = { ...BINDING, ...binding }
     for (const a of genesis.accounts ?? []) this.touch(a)
   }
   private touch(a: Withdrawal) { this.touched.set(toHex(a.principalId) + toHex(a.resourceId), a) }
-  rows(): TableRow[] {
-    const is = ([t, k]: TableRow, [u, l]: TableRow) => t === u && equalBytes(k, l)
+  rows(): StateRow[] {
+    const is = ([t, n, k]: StateRow, [u, m, l]: StateRow) => t === u && n === m && equalBytes(k, l)
     return [...startRows(this.genesis).filter(x => !this.amended.some(y => is(x, y))), ...this.amended]
   }
   /** The ledger with the steps so far; without them, what it starts from. */
@@ -183,17 +155,17 @@ export class Scenario {
     }
     return this.ledger
   }
-  row(table: string, key: Uint8Array): Uint8Array | null { return this.state().row(table, key) }
+  row(at: RowKey): Uint8Array | null { return this.state().row(...at) }
   /** Whether the state has just this version of the object. */
   has(o: VersionedObject): boolean {
-    const row = this.row('objects', o.objectId)
+    const row = this.row(objectKey(heldRef(o)))
     return !!row && decodeVersionedObject(row).version === o.version
   }
   /** Every account that is not empty, by its key. */
   accounts(): Withdrawal[] {
     return [...this.touched].sort(([a], [b]) => a < b ? -1 : 1).flatMap(([, a]) => {
-      const row = this.row('accounts', pair(a.principalId, a.resourceId))
-      return row ? [{ ...a, amount: decodeAccountRecord(row).balance }] : []
+      const row = this.row(balanceKey(a.principalId, a.resourceId))
+      return row ? [{ ...a, amount: decodeBalance(row) }] : []
     })
   }
   /** The same ledger with the same past, to go another way from here. */
@@ -205,7 +177,10 @@ export class Scenario {
     return s
   }
   signed(plan: IntentPlan, o: StepOptions = {}): TransitionIntent {
-    const body = buildIntent(LEDGER, plan)
+    // Each is one of its own, unless the plan says of which it is another try. Where nobody signs, a contract that is consumed answers for it
+    const id = onceId(null, sha256(utf8('once ' + this.name + ' ' + this.steps.length)).slice(4)), first = plan.inputs?.[0]?.object
+    const at = plan.signers[0] ?? (first ? accountOf(first) : fixed(1))
+    const body = buildIntent(LEDGER, { ...plan, once: { id, at, ...plan.once } })
     o.edit?.(body)
     const intent = signIntent(body, SIGNERS)
     return o.tamper ? o.tamper(intent) : intent
@@ -229,6 +204,7 @@ export class Scenario {
       return []
     }
     if (time >= this.now) this.now = time + 1n
+    if (o.unread) return []
     for (const p of decodeTransitionIntent(intent).body.proposedOutputs) if (p.identity.kind === 'account' && p.ownership.kind === 'ownedByPrincipal')
       for (const r of p.resources) if (!isUnits(r)) this.touch({ principalId: p.ownership.principalId, resourceId: r.resourceId, amount: r.amount })
     return said.outputs.map(o => decodeVersionedObject(fromHex(o)))
@@ -257,7 +233,7 @@ export const leanRows = (scenarios: readonly Scenario[]) => rowsOf(oracle(['run'
 /** The same of the rules in Rust alone, for what the model in Lean cannot tell. */
 export const rustRows = (scenarios: readonly Scenario[]) => rowsOf(native('run', scenarios.map(s => s.request())).map(l => JSON.parse(l) as unknown))
 /** A state with these rows: its root, and what shows each of these places in it. */
-export function shown(rows: readonly TableRow[], keys: readonly (readonly [table: string, key: Uint8Array])[]): { root: Uint8Array; proofs: Uint8Array[] } {
+export function shown(rows: readonly StateRow[], keys: readonly RowKey[]): { root: Uint8Array; proofs: Uint8Array[] } {
   const { root, proofs } = inModule('prove', encode([rows, keys])) as { root: string; proofs: string[] }
   return { root: fromHex(root), proofs: proofs.map(fromHex) }
 }

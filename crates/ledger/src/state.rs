@@ -1,13 +1,11 @@
-//! The ledger's tables, as the rules see them: rows by table and key, read one at a time.
+//! The ledger's state, as the rules see it: topics, each with tables, and their rows read one at a time (Spec 05 §1).
 //!
 //! The rules never write. An accepted transition gives back what is to be written, and whoever ran it
-//! puts that in the tables.
+//! puts that in the state.
 use crate::cbor::{decode, encode, Cbor};
-use crate::ids::Id;
-use crate::types::{
-    AccountRecord, ConsumedMarker, GrantRecord, ObjectRef, Receipt, ResourceDescriptor, SupplyRecord, VersionedObject,
-};
-use alloc::{borrow::Cow, collections::BTreeMap, rc::Rc, vec::Vec};
+use crate::ids::{hex, unhex, Amount, Id};
+use crate::types::{ConsumedMarker, Definition, GrantRecord, HeldRef, SupplyRecord, VersionedObject};
+use alloc::{borrow::Cow, collections::{BTreeMap, BTreeSet}, rc::Rc, string::String, vec::Vec};
 
 /// Why a transition is refused, as everyone who runs it says it.
 pub type Code = Cow<'static, str>;
@@ -22,8 +20,10 @@ pub enum Stop {
 pub enum Fault {
     /// Tables no kernel wrote: a fault on a replica's own, and no evidence when a witness brings them.
     State(&'static str),
-    /// Part of the tables that is not at hand.
-    Missing(Id),
+    /// Part of a topic that is not at hand.
+    Missing(Option<Topic>, Id),
+    /// A topic that is needed was not given, by its name.
+    Topic(String),
     /// Whoever runs this has to find out something first: whether a signature is good, or what another program says.
     Asked,
     /// None of the state's keys opens the part with this digest.
@@ -59,8 +59,45 @@ impl<T, E> OrRefuse<T> for Result<T, E> {
     }
 }
 
+/// What belongs together, with a root of its own: whatever names other topics can go on beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Topic {
+    /// All that one person has, or one contract, by the principal that is paid.
+    Account(Id),
+    /// What an asset is. It never changes.
+    Asset(Id),
+    /// An object that nobody can change.
+    Object(Id),
+    Program(Id),
+    /// How much of an asset there is.
+    Supply(Id),
+}
+impl Topic {
+    /// In the order of the names.
+    const KINDS: [(&'static str, fn(Id) -> Self); 5] =
+        [("account/", Self::Account), ("asset/", Self::Asset), ("object/", Self::Object), ("program/", Self::Program), ("supply/", Self::Supply)];
+    pub fn id(&self) -> &Id {
+        let (Self::Account(id) | Self::Asset(id) | Self::Object(id) | Self::Program(id) | Self::Supply(id)) = self;
+        id
+    }
+    pub fn name(&self) -> String {
+        let (kind, id) = match self {
+            Self::Account(id) => (0, id),
+            Self::Asset(id) => (1, id),
+            Self::Object(id) => (2, id),
+            Self::Program(id) => (3, id),
+            Self::Supply(id) => (4, id),
+        };
+        [Self::KINDS[kind].0, &hex(id)].concat()
+    }
+    pub fn read(name: &str) -> Option<Self> {
+        let (kind, of) = Self::KINDS.iter().find(|(kind, _)| name.starts_with(kind))?;
+        Some(of(unhex(&name[kind.len()..])?))
+    }
+}
+
 macro_rules! tables {
-    ($($(#[$doc:meta])* $name:ident = $text:literal,)*) => {
+    ($($(#[$doc:meta])* $name:ident = $tag:literal, $text:literal,)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
         pub enum Table { $($(#[$doc])* $name,)* }
         impl Table {
@@ -68,58 +105,135 @@ macro_rules! tables {
             pub fn name(self) -> &'static str {
                 match self { $(Self::$name => $text,)* }
             }
+            /// The first byte of its rows' keys in their topic.
+            pub fn tag(self) -> u8 {
+                match self { $(Self::$name => $tag,)* }
+            }
+            pub fn of(tag: u8) -> Option<Self> {
+                match tag { $($tag => Some(Self::$name),)* _ => None }
+            }
         }
     };
 }
 tables! {
-    /// By principal, then resource.
-    Accounts = "accounts",
-    Consumed = "consumed",
-    Definitions = "definitions",
-    /// What is left of every capability ever issued.
-    Grants = "grants",
-    /// What this ledger has acted on of others, by who acted and import.
-    Imports = "imports",
-    /// The effects accepted transitions wrote, by Chronolog effect id.
-    Intentions = "intentions",
-    Objects = "objects",
-    /// The predicates this ledger may run, by reference.
-    Programs = "programs",
-    /// By plan.
-    Receipts = "receipts",
-    Requests = "requests",
-    Supply = "supply",
-    /// Every unit ever minted, by resource, then unit.
-    Units = "units",
+    /// Of an account, by asset.
+    Balances = 1, "balances",
+    /// Of an account: used versions of what it held.
+    Consumed = 2, "consumed",
+    /// Of an asset, its one row.
+    Definitions = 3, "definitions",
+    /// Of an account: what is left of every capability that began with it.
+    Grants = 4, "grants",
+    /// Of a contract or a supply: what it has acted on of other ledgers.
+    Imports = 5, "imports",
+    /// Of a contract: the effects that using it up wrote, by Chronolog effect id.
+    Intentions = 6, "intentions",
+    /// Of whoever holds them, by id.
+    Objects = 7, "objects",
+    /// Of an account: what was carried out in its name and can be tried again until a time in an even period, or in an odd one.
+    OnceEven = 8, "once/even",
+    OnceOdd = 9, "once/odd",
+    /// And what can happen only once at all.
+    OnceEver = 10, "once/ever",
+    /// The bytes of a program, its topic's one row.
+    Programs = 11, "programs",
+    /// Of a supply, its one row.
+    Supply = 12, "supply",
+    /// Of a supply: every unit there ever was.
+    Units = 13, "units",
 }
-pub type Key = (Table, Vec<u8>);
-/// Rows to write, or to delete where there is none.
-pub type Writes = BTreeMap<Key, Option<Vec<u8>>>;
+impl Table {
+    /// Whether its rows are records of 64 bytes, each in one hash of its own.
+    pub fn has_records(self) -> bool {
+        self == Self::Balances
+    }
+    /// Whether it is one value of its topic, so that it goes in one write.
+    pub fn is_whole(self) -> bool {
+        matches!(self, Self::OnceEven | Self::OnceOdd)
+    }
+}
+pub type Key = (Topic, Table, Vec<u8>);
 
 pub trait Tables {
-    fn get(&self, table: Table, key: &[u8]) -> Rule<Option<Vec<u8>>>;
+    fn get(&self, key: &Key) -> Rule<Option<Vec<u8>>>;
     /// How long the row is, without reading more of it than that takes.
-    fn size_of(&self, table: Table, key: &[u8]) -> Rule<Option<usize>> {
-        Ok(self.get(table, key)?.map(|row| row.len()))
+    fn size_of(&self, key: &Key) -> Rule<Option<usize>> {
+        Ok(self.get(key)?.map(|row| row.len()))
     }
 }
 /// Rows held in memory.
 pub type Rows = BTreeMap<Key, Vec<u8>>;
 impl Tables for Rows {
-    fn get(&self, table: Table, key: &[u8]) -> Rule<Option<Vec<u8>>> {
-        Ok(BTreeMap::get(self, &(table, key.to_vec())).cloned())
+    fn get(&self, key: &Key) -> Rule<Option<Vec<u8>>> {
+        Ok(BTreeMap::get(self, key).cloned())
     }
 }
-pub fn apply(rows: &mut Rows, writes: Writes) {
-    for (key, row) in writes {
-        match row {
-            Some(row) => rows.insert(key, row),
-            None => rows.remove(&key),
+
+/// What enters a topic that nothing was read of. In whatever order these come, the state is the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Add {
+    /// A row that only this transaction can make.
+    Row(Table, Vec<u8>, Vec<u8>),
+    Money(Id, Amount),
+}
+/// What a transition leaves behind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Writes {
+    /// Tables that are emptied before the rows are written.
+    pub emptied: BTreeSet<(Topic, Table)>,
+    /// Rows to write, or to delete where there is none.
+    pub rows: BTreeMap<Key, Option<Vec<u8>>>,
+    pub adds: BTreeMap<Topic, Vec<Add>>,
+}
+impl Writes {
+    pub fn put(&mut self, topic: Topic, table: Table, key: &[u8], row: &impl Cbor) {
+        self.rows.insert((topic, table, key.to_vec()), Some(encode(row)));
+    }
+    /// The topics of all of it.
+    pub fn topics(&self) -> impl Iterator<Item = &Topic> {
+        self.emptied.iter().map(|(topic, _)| topic).chain(self.rows.keys().map(|(topic, ..)| topic)).chain(self.adds.keys())
+    }
+}
+/// The rows that adds to a topic come to. More than a balance can hold is no state of a ledger.
+pub fn added(state: &dyn Tables, topic: &Topic, adds: &[Add]) -> Rule<BTreeMap<Key, Option<Vec<u8>>>> {
+    let mut rows = BTreeMap::<Key, Option<Vec<u8>>>::new();
+    for add in adds {
+        match add {
+            Add::Row(table, key, row) => rows.insert((*topic, *table, key.clone()), Some(row.clone())),
+            Add::Money(asset, amount) => {
+                let key = (*topic, Table::Balances, asset.to_vec());
+                let row = match rows.get(&key) {
+                    Some(row) => row.clone(),
+                    None => state.get(&key)?,
+                };
+                let mut balance = Balance::read(row.as_deref())?;
+                balance.amount = balance.amount.plus(*amount).filter(|n| n.is_u128()).ok_or(Stop::Fault(Fault::State("balances")))?;
+                rows.insert(key, balance.row())
+            }
         };
     }
+    Ok(rows)
 }
-pub fn put(rows: &mut Writes, table: Table, key: &[u8], row: &impl Cbor) {
-    rows.insert((table, key.to_vec()), Some(encode(row)));
+
+/// What an account has of one asset: a record of 64 bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Balance {
+    pub amount: Amount,
+}
+impl Balance {
+    /// 32 bytes for a freeze ‖ the amount (16, little end first) ‖ 16 zeros.
+    pub fn read(row: Option<&[u8]>) -> Rule<Self> {
+        let Some(row) = row else { return Ok(Self { amount: Amount::ZERO }) };
+        let zeros = |b: &[u8]| b.iter().all(|b| *b == 0);
+        let amount: Option<[u8; 16]> = row.get(32..48).filter(|_| row.len() == 64 && zeros(&row[..32]) && zeros(&row[48..])).and_then(|n| n.try_into().ok());
+        amount.map(|n| Self { amount: Amount::from_u128(u128::from_le_bytes(n)) }).ok_or(Stop::Fault(Fault::State("balances")))
+    }
+    /// None if nothing is in it.
+    pub fn row(&self) -> Option<Vec<u8>> {
+        let mut row = [0; 64];
+        row[32..48].copy_from_slice(&self.amount.low().to_le_bytes());
+        (row != [0; 64]).then(|| row.to_vec())
+    }
 }
 
 /// What a judged step comes to.
@@ -131,7 +245,8 @@ pub enum Verdict {
     Short,
     /// The keys that the step's signer committed to do not fit it.
     Keys,
-    Outcome { code: alloc::string::String, stage: alloc::string::String, fuel: u64, root: Id },
+    /// `roots`: of the topics that were shown, in their order; none for one with nothing in it.
+    Outcome { code: String, stage: String, fuel: u64, roots: Vec<Option<Id>> },
 }
 
 /// What the rules ask of whoever runs them.
@@ -147,15 +262,15 @@ pub fn pair(a: &Id, b: &Id) -> Vec<u8> {
     [*a, *b].concat()
 }
 /// The key a consumed version of an object is known by.
-pub fn ref_key(r: &ObjectRef) -> Vec<u8> {
+pub fn ref_key(object: &Id, version: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(44);
     crate::cbor::head(&mut out, 4, 2);
-    r.object_id.write(&mut out);
-    r.version.write(&mut out);
+    object.write(&mut out);
+    version.write(&mut out);
     out
 }
 
-/// The tables of one ledger.
+/// The state of one ledger.
 #[derive(Clone, Copy)]
 pub struct State<'a> {
     pub log_id: &'a Id,
@@ -163,36 +278,34 @@ pub struct State<'a> {
     pub tables: &'a dyn Tables,
 }
 impl State<'_> {
-    fn read<T: Cbor>(&self, table: Table, key: &[u8]) -> Rule<Option<T>> {
-        let row = self.tables.get(table, key)?;
+    pub fn read<T: Cbor>(&self, topic: Topic, table: Table, key: &[u8]) -> Rule<Option<T>> {
+        let row = self.tables.get(&(topic, table, key.to_vec()))?;
         row.map(|b| decode(&b).map_err(|_| Stop::Fault(Fault::State(table.name())))).transpose()
     }
-    pub fn has(&self, table: Table, key: &[u8]) -> Rule<bool> {
-        Ok(self.tables.size_of(table, key)?.is_some())
+    pub fn has(&self, topic: Topic, table: Table, key: &[u8]) -> Rule<bool> {
+        Ok(self.tables.size_of(&(topic, table, key.to_vec()))?.is_some())
     }
-    pub fn object(&self, id: &Id) -> Rule<Option<VersionedObject>> {
-        self.read(Table::Objects, id)
+    pub fn object(&self, r: &HeldRef) -> Rule<Option<VersionedObject>> {
+        self.read(r.topic(), Table::Objects, &r.object_id)
     }
-    pub fn consumed(&self, r: &ObjectRef) -> Rule<Option<ConsumedMarker>> {
-        self.read(Table::Consumed, &ref_key(r))
+    pub fn consumed(&self, r: &HeldRef) -> Rule<Option<ConsumedMarker>> {
+        self.read(r.topic(), Table::Consumed, &ref_key(&r.object_id, r.version))
     }
-    pub fn balance(&self, principal: &Id, resource: &Id) -> Rule<Option<AccountRecord>> {
-        self.read(Table::Accounts, &pair(principal, resource))
+    pub fn balance(&self, owner: &Id, asset: &Id) -> Rule<Balance> {
+        Balance::read(self.tables.get(&(Topic::Account(*owner), Table::Balances, asset.to_vec()))?.as_deref())
     }
-    pub fn definition(&self, id: &Id) -> Rule<Option<ResourceDescriptor>> {
-        self.read(Table::Definitions, id)
+    pub fn definition(&self, asset: &Id) -> Rule<Option<Definition>> {
+        self.read(Topic::Asset(*asset), Table::Definitions, &[])
     }
-    pub fn supply(&self, id: &Id) -> Rule<Option<SupplyRecord>> {
-        self.read(Table::Supply, id)
+    pub fn supply(&self, asset: &Id) -> Rule<Option<SupplyRecord>> {
+        self.read(Topic::Supply(*asset), Table::Supply, &[])
     }
-    pub fn grant(&self, id: &Id) -> Rule<Option<GrantRecord>> {
-        self.read(Table::Grants, id)
-    }
-    pub fn receipt(&self, plan: &Id) -> Rule<Option<Receipt>> {
-        self.read(Table::Receipts, plan)
+    /// A capability's record, with whoever gave the first of its line.
+    pub fn grant(&self, giver: &Id, id: &Id) -> Rule<Option<GrantRecord>> {
+        self.read(Topic::Account(*giver), Table::Grants, id)
     }
     /// A program's canonical bytes, which are its row as they are.
     pub fn program(&self, id: &Id) -> Rule<Option<Rc<[u8]>>> {
-        Ok(self.tables.get(Table::Programs, id)?.map(Rc::from))
+        Ok(self.tables.get(&(Topic::Program(*id), Table::Programs, Vec::new()))?.map(Rc::from))
     }
 }

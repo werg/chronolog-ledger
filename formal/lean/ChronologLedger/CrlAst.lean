@@ -115,10 +115,11 @@ def statementTy : Ty := .record [
 def actTy : Ty := .record [
   ("amount", .u256), ("boundDigest", .option .bytes32), ("grantor", .bytes32), ("holder", .option .bytes32),
   ("scope", .bytes 64), ("target", targetTy), ("targetObjectId", .option .bytes32)]
-/-- One account the transition touches: `balance` is what it held before, `takenOut` the withdrawal,
+/-- One account the transition touches: `balance` is what it held before, and none where it is only paid into and is no guarded object's
+    of this transaction, `takenOut` the withdrawal,
     `paidIn` what the outputs add, `object` the object read or consumed here whose account it is. -/
 def accountTy : Ty := .record [
-  ("balance", .u256), ("object", .option .bytes32), ("owner", .bytes32), ("paidIn", .u256), ("resourceId", .bytes32),
+  ("balance", .option .u256), ("object", .option .bytes32), ("owner", .bytes32), ("paidIn", .u256), ("resourceId", .bytes32),
   ("takenOut", .u256)]
 /-- What an import shows of another ledger's state. -/
 def rowTy : Ty := .variant [

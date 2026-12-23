@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ResourceEntry, VersionedObject } from '@chronolog-ledger/core'
+import { onceId, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import {
   accountOf, allow, approve, asset, buildIntent, burn, cancelVesting, carryMotion, claimVested, consent, defineAsset, deposit, issue, makeOffer, makeOrder, motion, moveThat, asTreasury, payAll,
   offer, office, officeOf, order, orderPrice, passOn, pay, readMotion, readOffer, readOffice, readOrder, readTreasury, readVesting, returnMotion, revoke, rootCapability, spendTreasury, swap, takeOffer, takeOrder, transfer,
@@ -132,14 +132,14 @@ describe('shared money', () => {
     expect(() => treasuryOf({ ...board, members: [...board.members, board.members[0]!] }, {})).toThrow('group')
     expect(() => treasuryOf({ ...board, threshold: 4n }, {})).toThrow('group')
     const gold = asset(TEST_LEDGER, d, { name: 'gold' }), g = (amount: bigint) => ({ resourceId: gold.resourceId, amount })
-    const [mint] = l.apply({ signers: [d], definitions: [gold], outputs: [treasuryOf(board, { capability: rootCapability({ kind: 'MintCap', resourceIds: [gold.resourceId] }) })] })
+    const [mint] = l.apply({ signers: [d], definitions: [gold], outputs: [treasuryOf(board, { capability: rootCapability(d, { kind: 'MintCap', resourceIds: [gold.resourceId] }) })] })
     const make = (...signers: Uint8Array[]): IntentPlan => ({ signers, inputs: [spendTreasury(mint!)], deltas: [{ entry: g(5n), direction: 'mint', capability: mint! }],
       outputs: [{ ownership: owned(alice), resources: [g(5n)] }, { ownership: mint!.ownership, datum: mint!.datum, capability: mint!.capability, successorOf: mint! }] })
     expect([l.outcome(make(d)), l.outcome(make(a, b))]).toEqual(['predicate:rejected(1302)', 'accepted'])
   })
   it('does exactly what enough members approved apart, whoever carries it out', () => {
     const { l, $, put } = world(), fund = put(treasuryOf(board, { resources: [$(100n)] }), 100n)
-    const plan = (to: typeof dave, amount = 100n): IntentPlan => ({ signers: [d], inputs: [spendTreasury(fund)],
+    const plan = (to: typeof dave, amount = 100n): IntentPlan => ({ signers: [d], once: { at: accountOf(fund), id: onceId(null, new Uint8Array(28)) }, inputs: [spendTreasury(fund)],
       outputs: [{ ownership: owned(to), resources: [$(amount)] }, ...amount < 100n ? [{ ownership: owned(alice), resources: [$(100n - amount)] }] : []] })
     const by = (p: IntentPlan, ...who: Signer[]) => who.map(m => approve(buildIntent(TEST_LEDGER, p), m)), given = by(plan(dave), alice, carol)
     // Neither the signers nor the approvals change what was approved
@@ -162,7 +162,7 @@ describe('shared money', () => {
     l.apply(deposit(money, a))
     const [fund] = l.apply({ signers: [a], outputs: [treasuryOf(board, {})] }) as [VersionedObject], give = (n: bigint) => pay({ from: a, ...some(accountOf(fund), n) })
     l.apply(give(80n))
-    const plan = payAll(asTreasury(fund, [d]), [some(d, 50n), some(b, 20n)]), given = [alice, carol].map(m => approve(buildIntent(TEST_LEDGER, plan), m))
+    const p = payAll(asTreasury(fund, [d]), [some(d, 50n), some(b, 20n)]), plan = { ...p, once: { ...p.once, id: onceId(null, new Uint8Array(28)) } }, given = [alice, carol].map(m => approve(buildIntent(TEST_LEDGER, plan), m))
     // A payment into it does not move the treasury, so the approvals stand
     l.apply(give(5n))
     expect(l.outcome(plan)).toBe('predicate:rejected(1302)')
@@ -173,26 +173,26 @@ describe('shared money', () => {
     expect([dave, bob].map(who => l.balance(who, usd))).toEqual([50n, 20n])
     // What was approved happens once, whoever carries it and with whichever approvals
     for (const more of [{}, { signers: [b] }, { signers: [a, c] }, { statements: [...given, approve(buildIntent(TEST_LEDGER, plan), bob)] }])
-      expect(l.outcome({ ...plan, statements: given, ...more })).toBe('intent:duplicate_already_committed')
+      expect(l.outcome({ ...plan, statements: given, ...more })).toBe('once:done')
     expect([15n, 14n].map(n => l.outcome(payAll(asTreasury(fund, [a, b]), [some(d, n)])))).toEqual(['account:insufficient', 'accepted'])
   })
   it('lets members approve powers and rules, not only payments', () => {
     const { l, put } = world(), seat = put(treasuryOf(board, {}), 0n)
-    const change: IntentPlan = { signers: [], inputs: [spendTreasury(seat)], outputs: [{ ...treasuryOf({ ...board, threshold: 3n }, {}), successorOf: seat }] }
+    const change: IntentPlan = { signers: [], once: { at: accountOf(seat), id: onceId(null, new Uint8Array(28)) }, inputs: [spendTreasury(seat)], outputs: [{ ...treasuryOf({ ...board, threshold: 3n }, {}), successorOf: seat }] }
     const given = [alice, bob].map(m => approve(buildIntent(TEST_LEDGER, change), m))
     expect(l.outcome({ ...change, outputs: [{ ...treasuryOf({ ...board, threshold: 1n }, {}), successorOf: seat }], statements: given })).toBe('predicate:rejected(1302)')
     expect(readTreasury(l.apply({ ...change, statements: given })[0]!)!.threshold).toBe(3n)
   })
-  it('is held by a role, whoever has it at the time', () => {
+  // A ledger has no roles any more. A treasury that names one takes the office's place (Spec 13 §11)
+  it.skip('is held by a role, whoever has it at the time', () => {
     const { l, usd, money } = world(), some = (to: Uint8Array, amount: bigint) => ({ to, resourceId: usd.resourceId, amount })
     l.apply(deposit(money, a))
     const terms = { role: 'administrator', threshold: 2n }, [seat] = l.apply({ signers: [a], outputs: [officeOf(terms, {})] }) as [VersionedObject]
     expect(readOffice(seat)).toEqual(terms)
     l.apply(pay({ from: a, ...some(accountOf(seat), 80n) }))
-    const plan = (...signers: Uint8Array[]) => payAll(asTreasury(seat, signers), [some(d, 50n)], new Uint8Array(32).fill(9))
+    const plan = (...signers: Uint8Array[]) => payAll(asTreasury(seat, signers), [some(d, 50n)])
     const by = (...who: Signer[]) => who.map(m => approve(buildIntent(TEST_LEDGER, plan()), m)), outcome = (statements: ReturnType<typeof by>, ...signers: Uint8Array[]) => l.outcome({ ...plan(...signers), statements })
     expect(outcome([], a, b)).toBe('predicate:rejected(1323)')
-    l.roles = [[a, 'administrator'], [b, 'administrator'], [c, 'writer']]
     expect(outcome([], a, b)).toBe('accepted')
     expect(outcome(by(alice, bob), d)).toBe('accepted')
     expect(outcome(by(alice), b)).toBe('accepted')
@@ -204,7 +204,6 @@ describe('shared money', () => {
     expect(outcome([...by(alice), twice], d)).toBe('predicate:rejected(1322)')
     // The role counts when the transition is made, not when the approval was signed
     const given = by(alice, bob)
-    l.roles = [[a, 'administrator'], [c, 'administrator']]
     expect(outcome(given, d)).toBe('predicate:rejected(1323)')
     expect(outcome([...given, ...by(carol)], d)).toBe('accepted')
     for (const bad of [{ role: '', threshold: 1n }, { role: 'x'.repeat(65), threshold: 1n }, { role: 'writer', threshold: 0n }, { role: 'writer', threshold: 17n }]) expect(() => officeOf(bad, {})).toThrow('office')

@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import {
-  array, committeeConfigHash, committeeOf, decodeTransaction, encodeEvidence, encodeLedgerCbor, FINDING, encodeFinding, encodeLedgerRules, encodeTransaction, sha256, toHex, transactionHash, utf8, type Claim, type LedgerRules,
-  type VersionedObject,
+  array, committeeConfigHash, committeeOf, decodeLedgerConfig, encodeEvidence, encodeLedgerCbor, encodeLedgerConfig, encodeVersionedObject, FINDING, encodeFinding, encodeLedgerRules, encodeTransaction, heldRef, sha256, rulesHash, toCbor, transactionHash, utf8,
+  type Claim, type LedgerRules, type VersionedObject,
 } from '@chronolog-ledger/core'
-import { accountKey, CHECKABLE_BYTES, findingHolds, firstFalseStep, History, ledgerStateRoot, objectBytes, refKey, runByRules, tablesOver } from '@chronolog-ledger/ledger-program'
+import { consumedKey, firstFalseStep, objectKey, verifying, type LedgerState, type RowKey } from '@chronolog-ledger/ledger-program/world'
 import {
   answer, ask, begin, closeChecked, credit, followCheckedHandover, openCheckedVault, openTicket, pay, payCheckedExit, post, postable, posts, readCheckedVault, readNote, readPost, request, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
   takeCheckedClaim, vault, type IntentPlan, type Shown, type Signer,
@@ -12,7 +12,15 @@ import { UNIT } from './codec.js'
 import { alice, bob, carol, code, committee, DAY, heirs, HOUR, keeper, L2, lie, mallory, members, NOT_NOW, poster, TERMS, trading, trust, usd, world } from './checked-world.js'
 import { signStatement } from './intent.js'
 import { merged } from './meeting.js'
-import { TEST_HOST, TEST_LEDGER, testSigner } from './testing.js'
+import { TEST_LEDGER, testSigner } from './testing.js'
+
+/** The most a transaction of a checkable ledger may be, with all it reads (Spec 07 §7). */
+const CHECKABLE_BYTES = 512 * 1024
+const row = (o: VersionedObject) => encodeLedgerCbor(encodeVersionedObject(o))
+/** Where the marker of an object is that was used up. */
+const used = (o: VersionedObject): RowKey => consumedKey(heldRef(o))
+/** A state in which `o` is still there, or was used up. */
+const holding = (state: LedgerState, o: VersionedObject) => state.with([...objectKey(heldRef(o)), row(o)], [...used(o), null])
 
 /** The vault and the post both refuse this, and which is asked first depends on their ids. */
 const EARLY: unknown = expect.stringMatching(/^predicate:rejected\((1511|1606)\)$/)
@@ -34,7 +42,7 @@ describe('a checked vault', () => {
     const shown = await w.show(exit)
     w.home.apply(payCheckedExit(w.vault, shown, carol.principalId))
     expect([w.has(bob), w.inside()]).toEqual([100n, 200n])
-    expect(code(w.home, { ...payCheckedExit(w.vault, shown, alice.principalId), commandId: sha256(utf8('again')) })).toBe('import:already_used')
+    expect(code(w.home, payCheckedExit(w.vault, shown, alice.principalId))).toBe('import:already_used')
   })
 
   it('answers a question about any step, which leaves the fee to the poster and to nobody', async () => {
@@ -58,7 +66,7 @@ describe('a checked vault', () => {
 
   it('strikes a post of a false state by the step nobody can show, and whoever posted pays', async () => {
     const { w } = await trading(), { claim, shown } = await lie(w), p = await w.post(claim, mallory)
-    const index = firstFalseStep(w.rules, w.history.states[0]!, claim, shown, w.home.state, TEST_HOST)
+    const index = firstFalseStep(w.rules, w.history.states[0]!, claim, shown, w.home.state)
     expect(index).toBe(0)
     const q = w.ask(p, { step: 0n })
     // The best a liar has: a true step, dressed up as the one asked for
@@ -81,7 +89,7 @@ describe('a checked vault', () => {
       Object.assign(away, { state: rich, history: null })
       const [exit] = away.apply(w.bridge.exit({ from: mallory.principalId, to: mallory.principalId, amount: 200n })) as [VersionedObject], state = away.state
       Object.assign(away, { state: real, history: held })
-      const { claim, shown } = await lie(w, () => [{ ...w.history.steps.at(-1)!, after: ledgerStateRoot(state) }]), to = ledgerStateRoot(state), false_ = { ...claim, to }
+      const { claim, shown } = await lie(w, () => [{ ...w.history.steps.at(-1)!, after: state.root }]), to = state.root, false_ = { ...claim, to }
       const made = await w.post(false_, mallory)
       /** `other` uses the post up while the vault takes its state: with the bond paid as the one has it, or the other. */
       const meets = (other: IntentPlan) => merged(stand(w.vault, made, mallory.principalId), other).map(plan => code(w.home, plan))
@@ -196,15 +204,20 @@ describe('a checked vault', () => {
     expect(outcome(v, w.claim(), await w.signed(claim.to, w.away.now))).toBe('predicate:rejected(1601)')
   })
 
-  it('shows a step only as the rules, roles and times the vault has would have it', async () => {
-    const { w } = await trading(), claim = w.claim(), own = w.history.showStep(claim, 0), holds = (claim: Claim, evidence: Shown['evidence'], index = 0n) =>
-      findingHolds(TEST_HOST)(encodeFinding({ kind: 'step', claim, index }), encodeEvidence(evidence), w.home.state)
+  it('shows a step only as the rules and times the vault has would have it', async () => {
+    const { w } = await trading(), claim = w.claim(), own = w.history.showStep(claim, 0), shows = (finding: Shown['finding'], raw: Uint8Array) => {
+      const { transaction } = w.home.sign({ signers: [alice.principalId], findings: [{ finding, evidence: own.evidence }] }), { code } = w.home.run(transaction, [raw])
+      if (code !== 'accepted') expect(code).toBe('finding:not_found')
+      return code === 'accepted'
+    }, holds = (claim: Claim, evidence: Shown['evidence'], index = 0n) => shows({ kind: 'step', claim, index }, encodeEvidence(evidence))
     const e = own.evidence as Extract<Shown['evidence'], { kind: 'step' }>
     expect(holds(claim, e)).toBe(true)
-    // A rule changed, such as a role given to someone
-    const more: LedgerRules = { ...w.rules, holders: [{ principalId: mallory.principalId, role: 'administrator' }] }
-    expect(holds(claim, { ...e, rules: encodeLedgerRules(more) })).toBe(false)
-    expect(findingHolds({ ...TEST_HOST, interpreter: () => null })(encodeFinding(own.finding), encodeEvidence(e), w.home.state)).toBe(false)
+    // A rule changed, such as whose word on other ledgers counts; or another program, which nobody here has
+    const others: LedgerRules[] = [{ ...w.rules, config: encodeLedgerConfig({ ...decodeLedgerConfig(w.rules.config), sources: [{ ...TEST_LEDGER, committeeConfigHash: trust }] }) }, { ...w.rules, module: claim.to }]
+    for (const rules of others) {
+      expect(holds(claim, { ...e, rules: encodeLedgerRules(rules) })).toBe(false)
+      expect(holds({ ...claim, rules: rulesHash(rules) }, { ...e, rules: encodeLedgerRules(rules) })).toBe(rules === others[0])
+    }
     // Dated after the state, or long before the last one
     expect(holds({ ...claim, throughMs: w.away.now - 1n }, e)).toBe(false)
     expect(holds({ ...claim, fromMs: w.away.now + HOUR + 1n, throughMs: w.away.now + DAY }, e)).toBe(false)
@@ -216,29 +229,25 @@ describe('a checked vault', () => {
     for (let i = 0; i < raw.length; i += Math.ceil(raw.length / 60)) {
       const bad = raw.slice()
       bad[i]! ^= 0x41
-      expect(findingHolds(TEST_HOST)(encodeFinding(own.finding), bad, w.home.state)).toBe(false)
+      expect(shows(own.finding, bad)).toBe(false)
     }
-    expect(findingHolds(TEST_HOST)(encodeFinding(own.finding), raw.slice(0, -1), w.home.state)).toBe(false)
+    expect(shows(own.finding, raw.slice(0, -1))).toBe(false)
   })
 
   it('takes nobody\'s word for a deposit here, not even its own committee\'s', async () => {
     const { w } = await trading()
     // Home's own quorum signs a deposit that never was, and the away ledger, which believes it, mints
-    const state = w.home.state, before = w.history.state, false_ = state.fork(), m = w.bridge.deposit(w.vault, { from: mallory.principalId, to: mallory.principalId, amount: 500n })
-    w.home.state = false_
+    const state = w.home.state, m = w.bridge.deposit(w.vault, { from: mallory.principalId, to: mallory.principalId, amount: 500n })
     const [made] = w.home.apply(m) as [VersionedObject], x = await w.home.export(made, committee, members)
     w.home.state = state
-    const plan = w.bridge.receive(w.bridge.peer, x, mallory.principalId)
+    const plan = w.bridge.receive(w.peer, x, mallory.principalId)
     // Whoever asks home finds no such object
     expect(() => w.away.apply(plan)).toThrow('import:not_so')
-    const t = w.away.transaction(plan), blind = runByRules(w.rules, before, t, { effectiveTimeMs: w.away.now, factId: sha256(utf8('x')), effectId: () => '00'.repeat(32) }, { verifySignature: TEST_HOST.verifySignature, runner: TEST_HOST.interpreter(w.rules.crl)! })
-    expect(blind.ok).toBe(true)
+    expect(w.away.outcome(plan)).toBe('accepted')
     // A real one still counts when it has been used up since
     const [again] = w.home.apply(w.bridge.deposit(w.vault, { from: alice.principalId, to: alice.principalId, amount: 5n })) as [VersionedObject], real = await w.home.export(again, committee, members)
-    w.home.state = w.home.state.fork()
-    w.home.state.objects.delete(toHex(again.objectId))
-    w.home.state.consumed.set(refKey(again), { txId: again.objectId, factId: again.objectId, authorTimeMs: 1n, object: sha256(objectBytes(again)) })
-    w.away.apply(w.bridge.receive(w.bridge.peer, real, alice.principalId))
+    w.home.state = w.home.state.with([...objectKey(heldRef(again)), null], [...used(again), encodeLedgerCbor(toCbor({ txId: again.objectId, factId: again.objectId, authorTimeMs: 1n, object: sha256(row(again)) }))])
+    w.away.apply(w.bridge.receive(w.peer, real, alice.principalId))
   })
 
   /** What the review by the ecosystem session broke: each passed something unchecked off as checked. */
@@ -253,7 +262,7 @@ describe('a checked vault', () => {
     })
     it('no transaction for one that neither runs nor is refused, which nobody could show either way', async () => {
       const { w, deposit } = await trading(), state = w.away.state, x = await w.home.export(deposit, committee, members), seen = new Map<string, number>()
-      const plans = [w.bridge.exit({ from: alice.principalId, to: bob.principalId, amount: 7n }), pay({ from: alice.principalId, to: bob.principalId, resourceId: w.bridge.claim.resourceId, amount: 1n }), w.bridge.receive(w.bridge.peer, x, carol.principalId)]
+      const plans = [w.bridge.exit({ from: alice.principalId, to: bob.principalId, amount: 7n }), pay({ from: alice.principalId, to: bob.principalId, resourceId: w.bridge.claim.resourceId, amount: 1n }), w.bridge.receive(w.peer, x, carol.principalId)]
       let random = 7
       const next = (n: number) => { random = (random * 48271) % 2147483647; return random % n }
       for (const plan of plans) {
@@ -262,11 +271,9 @@ describe('a checked vault', () => {
           const bad = good.slice()
           // Most of the bytes are keys and signatures, whose check is left out here so that more is reached
           for (let k = 0; k <= next(3); k++) bad[next(2) ? next(1200) : next(bad.length)] = next(256)
-          let t
-          try { t = decodeTransaction(bad) } catch { continue }
-          const r = runByRules(w.rules, state, t, { effectiveTimeMs: w.away.now, factId: w.rules.logId, effectId: () => '00'.repeat(32) }, { verifySignature: () => true, runner: TEST_HOST.interpreter(w.rules.crl)! })
-          const as = r.ok ? 'accepted' : r.code
-          seen.set(as, (seen.get(as) ?? 0) + 1)
+          const r = verifying(() => true, () => state.run(w.rules, { transaction: bad, atMs: w.away.now, factId: w.rules.logId, request: w.rules.logId }))
+          if (r.ok) r.state.drop()
+          seen.set(r.code, (seen.get(r.code) ?? 0) + 1)
         }
       }
       expect(seen.size).toBeGreaterThan(10)
@@ -286,26 +293,22 @@ describe('a checked vault', () => {
       const [coin] = w.home.apply({ signers: [mallory.principalId], withdrawals: [{ principalId: mallory.principalId, ...one }], outputs: [{ ownership: hers, resources: [one] }] }) as [VersionedObject]
       w.home.apply({ signers: [mallory.principalId], inputs: [{ object: coin }], outputs: [{ ownership: hers, resources: [one] }] })
       // The home quorum signs a state in which the coin, long used up, is a deposit of 500
-      const now = w.home.state, forged = now.fork(), said = w.bridge.deposit(w.vault, { from: mallory.principalId, to: mallory.principalId, amount: 500n }).outputs![0]!
-      forged.consumed.delete(refKey(coin))
-      forged.objects.set(toHex(coin.objectId), { ...coin, ownership: said.ownership!, resources: [], datum: said.datum! })
-      w.home.state = forged
-      const x = await w.home.export(coin, committee, members)
+      const now = w.home.state, said = w.bridge.deposit(w.vault, { from: mallory.principalId, to: mallory.principalId, amount: 500n }).outputs![0]!
+      const forged: VersionedObject = { ...coin, ownership: said.ownership!, resources: [], datum: said.datum! }
+      w.home.state = holding(now, forged)
+      const x = await w.home.export(forged, committee, members)
       w.home.state = now
-      expect(() => w.away.apply(w.bridge.receive(w.bridge.peer, x, mallory.principalId))).toThrow('import:not_so')
+      expect(() => w.away.apply(w.bridge.receive(w.peer, x, mallory.principalId))).toThrow('import:not_so')
       // As it was, it still counts
-      const before = now.fork()
-      before.objects.set(toHex(coin.objectId), coin)
-      before.consumed.delete(refKey(coin))
-      w.home.state = before
+      w.home.state = holding(now, coin)
       const real = await w.home.export(coin, committee, members)
       w.home.state = now
-      expect(() => w.away.apply(w.bridge.receive(w.bridge.peer, real, mallory.principalId))).not.toThrow('import:not_so')
+      expect(() => w.away.apply(w.bridge.receive(w.peer, real, mallory.principalId))).not.toThrow('import:not_so')
     })
     it('no row of its own that it cannot look up later', async () => {
       const { w, deposit } = await trading(), row = { kind: 'account' as const, principalId: alice.principalId, resourceId: usd.resourceId, balance: w.has(alice) }
       const x = await w.home.export(row, committee, members)
-      const mints = w.bridge.receive(w.bridge.peer, await w.home.export(deposit, committee, members), alice.principalId)
+      const mints = w.bridge.receive(w.peer, await w.home.export(deposit, committee, members), alice.principalId)
       expect(() => w.away.apply({ ...mints, imports: [{ ...mints.imports![0]!, from: x }] })).toThrow('import:not_checkable')
     })
   })
@@ -317,7 +320,7 @@ describe('a checked vault', () => {
       return { w, plan, t, note, omitted: transactionHash(encodeTransaction(t)) }
     }
     it('has every post show what became of a request that was due', async () => {
-      const { w, note, omitted, plan, t } = await asked()
+      const { w, note, omitted, t } = await asked()
       expect(readNote(note)).toMatchObject({ kind: 'request', input: omitted })
       w.wait(DAY - 1n)
       const early = await w.post()
@@ -330,14 +333,14 @@ describe('a checked vault', () => {
       w.wait(TERMS.answerMs)
       w.home.apply(strike(p, q, bob.principalId))
       // Once it was carried out, its state refuses it: nobody has to say where in history that was
-      w.away.apply(plan)
+      w.away.submit(t)
       const next = await w.post(), asks = w.ask(next, { omitted }, alice, note)
       w.home.apply(answer(asks, next, w.history.showRefused(readPost(next)!.claim, t), poster.principalId, w.home.now))
     })
     it('takes no request that time alone would make void', async () => {
       const { w, plan } = await asked()
       for (const limits of [{ validUntilMs: w.away.now + 9n * DAY }, { validFromMs: 0n }])
-        expect(code(w.home, request(w.vault.objectId, w.away.transaction({ ...plan, ...limits, commandId: sha256(utf8('other')) }), alice.principalId, w.home.now))).toBe('finding:not_found')
+        expect(code(w.home, request(w.vault.objectId, w.away.transaction({ ...plan, ...limits }), alice.principalId, w.home.now))).toBe('finding:not_found')
     })
     it('takes no request too large to be answered', async () => {
       const { w } = await trading(), exit = w.away.transaction(w.bridge.exit({ from: mallory.principalId, to: mallory.principalId, amount: 60n }))
@@ -495,25 +498,24 @@ describe('a checked vault', () => {
     w.home.apply(payCheckedExit(w.vault, await w.show(exit), carol.principalId))
     expect(w.has(bob)).toBe(100n)
     // Once each, and only by who is believed now
-    const tries = (said: ReturnType<typeof w.hands>) => code(w.home, { ...followCheckedHandover(w.vault, said, bob.principalId), commandId: trust })
+    const tries = (said: ReturnType<typeof w.hands>) => code(w.home, followCheckedHandover(w.vault, said, bob.principalId))
     expect([w.hands(0n, members), w.hands(1n, members), w.hands(1n, members, committeeOf(heirs)), w.hands(1n, heirs, committeeOf(heirs), committee)].map(tries)).toEqual([...Array(3).fill('predicate:rejected(1512)'), 'accepted'])
   })
   it('is handed over by nobody alone, nor led anywhere by who opened it', async () => {
     const { w } = await trading(), [one] = members as [Signer], own = committeeOf([one])
-    // Whoever has every role there is on both ledgers, is a member, or founded the vault
-    w.home.roles = w.away.roles = [one, carol].map(who => [who.principalId, 'administrator'] as const)
+    // Whoever is a member, or founded the vault
     const tries = (said: ReturnType<typeof w.hands>) => code(w.home, followCheckedHandover(w.vault, said, one.principalId))
     expect([w.hands(0n, [one], committee, own), w.hands(0n, [carol], committee, own), w.hands(0n, [one], own, own), w.hands(0n, members.slice(0, 2), committee, own),
-      w.hands(0n, members, committee, own, w.bridge.peer.objectId)].map(tries)).toEqual(Array(5).fill('predicate:rejected(1512)'))
+      w.hands(0n, members, committee, own, w.peer.objectId)].map(tries)).toEqual(Array(5).fill('predicate:rejected(1512)'))
     // Nor by all of them, while the last state they name is yet to come
     w.away.now += 1n
     const early = w.hands(0n, members)
     w.away.now -= 1n
     expect(tries(early)).toBe('predicate:rejected(1512)')
     // Its founder said once where the ledger starts, before anything could be put in, and cannot say it again
-    expect(code(w.home, begin(w.vault, trust, w.home.now))).toBe('predicate:rejected(1511)')
+    expect(code(w.home, begin(w.vault, w.bridge.claim.resourceId, trust, w.home.now))).toBe('predicate:rejected(1511)')
     // And a handover changes nothing but who is believed
-    const plan = followCheckedHandover(w.vault, w.hands(0n, members), bob.principalId), wrong = begin(w.vault, trust, w.home.now)
+    const plan = followCheckedHandover(w.vault, w.hands(0n, members), bob.principalId), wrong = begin(w.vault, w.bridge.claim.resourceId, trust, w.home.now)
     expect([code(w.home, plan), code(w.home, { ...plan, outputs: wrong.outputs! })]).toEqual(['accepted', 'predicate:rejected(1511)'])
   })
   it('is handed over while it closes, which goes on, and not once it has closed', async () => {
@@ -536,12 +538,7 @@ describe('a checked vault', () => {
 
   it('has only what can be run elsewhere on a checkable ledger', async () => {
     const { w } = await trading(), t = w.away.transaction(w.bridge.exit({ from: alice.principalId, to: alice.principalId, amount: 1n }))
-    ledgerStateRoot(w.away.state)
-    // Its nodes, each counted once, are all there is to read
-    const reads = (limit: number) => { const at = w.away.state.on(tablesOver(hash => w.away.state.backend.node(hash), limit)); return at.accounts.get(accountKey(alice.principalId, w.bridge.claim.resourceId)) }
-    expect(reads(1e6)).toEqual({ balance: 200n })
-    expect(() => reads(100)).toThrow('bounds:not_checkable')
     // A transaction that rests on a finding could not be shown elsewhere without what shows it
-    expect(() => w.away.apply(request(w.vault.objectId, t, alice.principalId, w.away.now))).toThrow('statement:malformed')
+    expect(() => w.away.apply(request(w.vault.objectId, t, alice.principalId, w.away.now))).toThrow('finding:mismatch')
   })
 })

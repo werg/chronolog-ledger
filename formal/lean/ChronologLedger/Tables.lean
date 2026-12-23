@@ -1,31 +1,42 @@
 import ChronologLedger.Cbor
 
 /-!
-# Tables, and roots that commit to them
+# Topics as rows, and roots that commit to them
 
-A ledger's state as rows of bytes, and what it takes to show one of them to somebody who has only the root. How the root
-comes from the rows is Chronolog's: a prolly tree (`ProllyRows.lean`) or the state tree (`StateTreeRows.lean`). The rules
-and the disputes use nothing of either but what a `Commitment` says.
+A ledger's state as rows, and what it takes to show one of them to somebody who has only the root. How the root comes
+from the rows is Chronolog's (`TopicTree.lean`). The rules and the disputes use nothing of it but what a `Commitment`
+says.
 -/
 
 namespace ChronologLedger
 
-/-- Each table by its name, each row by its key. -/
-abbrev Tables := List (String × List (ByteArray × ByteArray))
+/-- What stands at a row's place in its topic. -/
+inductive Row where
+  | bytes (b : ByteArray)
+  /-- 64 bytes in one hash of their own: a balance. -/
+  | record (b : ByteArray)
+  /-- A map in one place, which goes in one write: marks of one period. -/
+  | marks (rows : List (ByteArray × ByteArray))
+  deriving DecidableEq
 
-/-- The row is in the table with this name, or, if there is no value, nothing is there at its key. -/
-def RowIs (tables : Tables) (table : String) (key : ByteArray) : Option ByteArray → Prop
-  | some v => ∃ rows, (table, rows) ∈ tables ∧ (key, v) ∈ rows
-  | none => ∀ rows, (table, rows) ∈ tables → key ∉ rows.map Prod.fst
+/-- Each topic by its name, each row by its place in it: its table's number, then its key (Spec 14 §2). -/
+abbrev Tables := List (String × List (ByteArray × Row))
 
-/-- A root of tables, and a check of a proof that the row at a key is this one or that there is none. What it accepts is
-    so in all tables with that root, if the hash can be trusted (`Apart`) for what is hashed in the check and in
-    making the root. -/
+/-- The row is in the topic with this name, or, if there is no value, nothing is there at its place. -/
+def RowIs (tables : Tables) (topic : String) (key : ByteArray) : Option Row → Prop
+  | some v => ∃ rows, (topic, rows) ∈ tables ∧ (key, v) ∈ rows
+  | none => ∀ rows, (topic, rows) ∈ tables → key ∉ rows.map Prod.fst
+
+/-- A root of a state, and a check of a proof that the row at a place is this one or that there is none. -/
 structure Commitment where
   rootOf : Tables → Result Digest32
-  shows : (root : Digest32) → (table : String) → (key : ByteArray) → (value : Option ByteArray) → (proof : ByteArray) → Result Unit
-  Apart : Tables → (root : Digest32) → (table : String) → (key : ByteArray) → (value : Option ByteArray) → (proof : ByteArray) → Prop
-  sound : ∀ {tables root table key value proof}, shows root table key value proof = .ok () → rootOf tables = .ok root →
-    Apart tables root table key value proof → RowIs tables table key value
+  shows : (root : Digest32) → (topic : String) → (key : ByteArray) → (value : Option Row) → (proof : ByteArray) → Result Unit
+
+/-- That what a check accepts is so in all states with that root, if the hash can be trusted (`Apart`) for what is hashed
+    in the check and in making the root. -/
+structure Commitment.Sound (c : Commitment) where
+  Apart : Tables → (root : Digest32) → (topic : String) → (key : ByteArray) → (value : Option Row) → (proof : ByteArray) → Prop
+  sound : ∀ {tables root topic key value proof}, c.shows root topic key value proof = .ok () → c.rootOf tables = .ok root →
+    Apart tables root topic key value proof → RowIs tables topic key value
 
 end ChronologLedger

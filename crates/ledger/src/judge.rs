@@ -1,8 +1,8 @@
 //! Deciding whether a finding holds: what another ledger's own program says of its steps, and what this ledger says of itself.
 use crate::cbor::{decode, decode_part, encode};
 use crate::findings::{
-    domain_hash, is_step, rules_hash, step_input_hash, steps_root, transaction_hash, Claim, Evidence, Finding, LedgerRules, OneStep, StepInput,
-    StepLeaf, Transaction,
+    domain_hash, is_step, rules_hash, step_input_hash, step_keys_hash, steps_root, transaction_hash, Above, Claim, Evidence, Finding, LedgerRules,
+    OneStep, StepInput, StepLeaf, Transaction,
 };
 use crate::ids::{sha256, Id};
 use crate::imports::{ImportedRow, LedgerImport};
@@ -10,9 +10,12 @@ use crate::messages::{judge_message, Shown};
 use crate::state::{require, Fault, Host, OrRefuse, Rule, State, Stop, Verdict};
 use crate::{quorum, size};
 use alloc::vec::Vec;
+use chronolog_tree::{layout, Edit, EditKeys, Error, Keys, Limits, Store, What};
 
 /// The code of what is not refused.
 pub const ACCEPTED: &str = "accepted";
+/// The code of what needs a topic that it does not name.
+pub const NOT_NAMED: &str = "topic:not_named";
 /// The most fuel a ledger may allow whose steps can be shown, and what each step shown costs at home: that cannot count a transaction whose form
 /// it does not know.
 pub const CHECKABLE_FUEL: u64 = 4_000_000;
@@ -25,15 +28,74 @@ fn is_so(here: &State, x: &LedgerImport) -> Rule<bool> {
         return Ok(true);
     }
     let ImportedRow::Object { object } = &x.row else { return Ok(false) };
-    if let Some(now) = here.object(&object.object_id)?.filter(|o| o.version == object.version) {
+    let held = object.held();
+    if let Some(now) = here.object(&held)?.filter(|o| o.version == object.version) {
         return Ok(now == *object);
     }
-    Ok(here.consumed(&object.reference())?.is_some_and(|used| used.object == sha256(&encode(object))))
+    Ok(here.consumed(&held)?.is_some_and(|used| used.object == sha256(&encode(object))))
 }
 
 /// Whether a step may come after one at `clock_ms`, in a claim: time never goes back, or what had run out there could be used again.
 pub fn is_timely(clock_ms: u64, s: &StepInput, claim: &Claim) -> bool {
     clock_ms <= s.at_ms && s.at_ms <= claim.through_ms
+}
+
+/// The tree of all topics, as far as a step shows it.
+struct Names<'a> {
+    store: Store,
+    tree: chronolog_tree::Id,
+    above: &'a Above,
+}
+impl<'a> Names<'a> {
+    /// None if the topics do not have these roots in the state.
+    fn open(state: &Id, above: &'a Above) -> Rule<Option<Self>> {
+        let shown = || {
+            let mut store = Store::new();
+            // Every part of a witness takes a byte at least
+            let most = above.witness.len();
+            let tree = store.open_witness(state, &above.witness, Limits { bytes: most, nodes: most })?;
+            let mut all = above.topics.windows(2).all(|two| two[0].name < two[1].name);
+            for topic in &above.topics {
+                all = all && store.root_at(tree, &[layout::text(&topic.name)])? == topic.root;
+            }
+            Ok(all.then_some(Self { store, tree, above }))
+        };
+        known(shown())
+    }
+    /// The state once the topics have these roots instead, for whoever committed to the keys of that. None if the keys do not fit it.
+    fn after(mut self, roots: &[Option<Id>], committed: Option<&Id>) -> Rule<Option<Id>> {
+        let private = self.store.is_private(self.tree);
+        let paths: Vec<_> = self.above.topics.iter().map(|topic| [layout::text(&topic.name)]).collect();
+        let changed = self.above.topics.iter().zip(roots).zip(&paths).filter(|((topic, root), _)| topic.root != **root);
+        let edits: Vec<Edit> = changed
+            .map(|((_, root), path)| Edit { path, what: root.as_ref().map_or(What::Gone, |root| What::Known { root, private }) })
+            .collect();
+        let given = self.above.keys.as_ref();
+        // A private ledger's step that changes something has keys for the topics and for what is above them, and nothing else has any
+        if edits.is_empty() {
+            return Ok((given.is_none() && committed.is_none()).then(|| self.store.digest(self.tree)));
+        }
+        if given.is_some() != private || committed.is_some() != private {
+            return Ok(None);
+        }
+        let mut edited = || {
+            let keys = given.map(|bytes| EditKeys::read(bytes)).transpose()?;
+            let keys = keys.as_ref().map(Keys::Edit);
+            if !self.store.covered(self.tree, &edits, keys)? {
+                return Ok(None);
+            }
+            let after = self.store.edit(self.tree, &edits, keys)?;
+            Ok(Some(self.store.digest(after)))
+        };
+        known(edited())
+    }
+}
+/// What is no evidence shows nothing. That there is no memory is no answer.
+fn known<T>(x: Result<Option<T>, Error>) -> Rule<Option<T>> {
+    match x {
+        Err(Error::Memory) => Err(Stop::Fault(Fault::Memory)),
+        x => Ok(x.unwrap_or(None)),
+    }
 }
 
 struct Judge<'a, H> {
@@ -48,10 +110,10 @@ pub struct Fact {
     pub request: Id,
 }
 impl<H: Host> Judge<'_, H> {
-    /// What another ledger's own program says of a transaction over a witness.
-    fn run(&self, rules: &[u8], hash: &Id, root: &Id, transaction: &[u8], fact: &Fact, shown: &Shown) -> Rule<Verdict> {
+    /// What another ledger's own program says of a transaction over a witness of its topics.
+    fn run(&self, rules: &[u8], hash: &Id, above: &Above, transaction: &[u8], fact: &Fact, shown: &Shown) -> Rule<Verdict> {
         // The witness of a step is never larger than the step counts. Whoever sends more wants to keep others busy
-        require(shown.witness.len() <= size::BOUND && transaction.len() <= size::BOUND, "finding:too_large")?;
+        require(shown.witness.len().saturating_add(above.witness.len()) <= size::BOUND && transaction.len() <= size::BOUND, "finding:too_large")?;
         require(rules_hash(rules) == *hash, "finding:other_rules")?;
         let rules: LedgerRules = decode(rules).or_refuse("codec:invalid_cbor")?;
         // What it is said to hold of this ledger only this one can tell. So its transactions have to be written as here
@@ -59,11 +121,13 @@ impl<H: Host> Judge<'_, H> {
         for x in &t.imports {
             require(is_so(self.here, x)?, "import:not_so")?;
         }
-        Ok(self.host.judge(&rules.module, &judge_message(&rules, root, transaction, fact, shown))?.unwrap_or(Verdict::None))
+        Ok(self.host.judge(&rules.module, &judge_message(&rules, &above.topics, transaction, fact, shown))?.unwrap_or(Verdict::None))
     }
     fn step(&self, OneStep { claim, index }: &OneStep, evidence: &Evidence) -> Rule<bool> {
-        let Evidence::Step { path, after, input, rules, before, clock_ms, witness, edit_keys, keys } = evidence else { return Ok(false) };
-        let leaf = StepLeaf { input: step_input_hash(input), after: *after, clock_ms: *clock_ms, keys: *keys };
+        let Evidence::Step { path, after, input, rules, before, clock_ms, witness, edit_keys, committed, above } = evidence else { return Ok(false) };
+        let Ok(over) = above.keys.as_deref().map(EditKeys::read).transpose() else { return Ok(false) };
+        let keys = step_keys_hash(over.map(|keys| keys.hash()).as_ref(), committed.as_ref());
+        let leaf = StepLeaf { input: step_input_hash(input), after: *after, clock_ms: *clock_ms, keys };
         if !is_step(&claim.steps, claim.count, *index, &leaf, path) {
             return Ok(false);
         }
@@ -84,9 +148,14 @@ impl<H: Host> Judge<'_, H> {
             return Ok(false);
         }
         let fact = Fact { at_ms: s.at_ms, id: s.fact_id, request: s.request };
-        let shown = Shown { witness, edit_keys: edit_keys.as_deref(), committed: keys.as_ref() };
-        let verdict = self.run(rules, &claim.rules, &from, &s.transaction, &fact, &shown)?;
-        Ok(matches!(verdict, Verdict::Outcome { code, root, .. } if code == ACCEPTED && root == *after))
+        let shown = Shown { witness, edit_keys: edit_keys.as_deref(), committed: *committed };
+        let Some(names) = Names::open(&from, above)? else { return Ok(false) };
+        match self.run(rules, &claim.rules, above, &s.transaction, &fact, &shown)? {
+            Verdict::Outcome { code, roots, .. } if code == ACCEPTED && roots.len() == above.topics.len() => {
+                Ok(names.after(&roots, committed.as_ref())? == Some(*after))
+            }
+            _ => Ok(false),
+        }
     }
     fn holds(&self, finding: &Finding, evidence: &Evidence) -> Rule<bool> {
         Ok(match (finding, evidence) {
@@ -114,15 +183,16 @@ impl<H: Host> Judge<'_, H> {
                     && quorum::verify(a, &certified.certificate, &certified.committee, self.host).map(|()| true)?
             }
             (Finding::Step(step), Evidence::Step { .. }) => return self.step(step, evidence),
-            (Finding::Refused(f), Evidence::Refused { rules, witness, transaction }) => {
-                if transaction_hash(transaction) != f.input {
+            (Finding::Refused(f), Evidence::Refused { above, rules, witness, transaction }) => {
+                if transaction_hash(transaction) != f.input || Names::open(&f.root, above)?.is_none() {
                     return Ok(false);
                 }
                 // Only its own refusal counts: malformed evidence shows nothing. Effects are named only by what is accepted
                 let fact = Fact { at_ms: f.at_ms, id: f.input, request: f.input };
                 let shown = Shown { witness, edit_keys: None, committed: None };
-                let verdict = self.run(rules, &f.rules, &f.root, transaction, &fact, &shown)?;
-                matches!(verdict, Verdict::Outcome { code, .. } if code != ACCEPTED)
+                let verdict = self.run(rules, &f.rules, above, transaction, &fact, &shown)?;
+                // That it did not say where something is, is a fault of whoever wrote it, and says nothing about the state
+                matches!(verdict, Verdict::Outcome { code, .. } if code != ACCEPTED && code != NOT_NAMED)
             }
             _ => false,
         })

@@ -1,9 +1,9 @@
 //! What one ledger can establish itself about another by running its rules (Spec 07): that steps lead from
 //! one state to another, or that a state refuses a transaction.
-use crate::cbor::{encode, head, write_text, Cbor, Malformed, Read, Reader};
+use crate::cbor::{decode, decode_part, encode, head, write_text, Cbor, Malformed, Read, Reader};
 use crate::ids::{prefixed, sha256, DomainId, Id, PublicKey};
-use crate::imports::LedgerImport;
-use crate::types::{SignedStatement, TransitionIntent};
+use crate::imports::{ImportedRow, LedgerImport};
+use crate::types::{HeldRef, IntentBody, SignedStatement, TransitionIntent};
 use crate::{choice, record};
 use alloc::{rc::Rc, vec::Vec};
 
@@ -158,22 +158,51 @@ impl Cbor for Finding {
 
 record! { ShownStep { after: Id = "after", input: Rc<[u8]> = "input", clock_ms: u64 = "clockMs", keys: Option<Id> = "keysHash", } }
 record! { Before { path: Vec<Id> = "path", after: Id = "after", input: Id = "input", clock_ms: u64 = "clockMs", keys: Option<Id> = "keysHash", } }
+record! {
+    /// A topic by its name, and the root it has there; none if nothing is in it.
+    TopicRoot { name: Rc<str> = "name", root: Option<Id> = "root", }
+}
+record! {
+    /// Where the topics of a step stand in the state before it: their roots in the order of their names, and `witness` for them in the tree of all topics.
+    /// `keys` are those of the edit that puts in the new ones, in a private state.
+    Above { keys: Option<Rc<[u8]>> = "keys", topics: Vec<TopicRoot> = "topics", witness: Rc<[u8]> = "witness", }
+}
+/// What the signer of a step in a private state commits to: the keys of the edit in the tree of all topics, and those of the edits in them.
+pub fn step_keys_hash(above: Option<&Id>, topics: Option<&Id>) -> Option<Id> {
+    (above.is_some() || topics.is_some()).then(|| prefixed("chronolog/step-keys/v1", &[*above.unwrap_or(&NOTHING), *topics.unwrap_or(&NOTHING)].concat()))
+}
 choice! {
     /// What convinces the kernel of a finding. A `witness` is what the ledger's own program takes as evidence
     /// for the step (Spec 11 §4), and only that knows its form.
     Evidence {
         Carried = "carried" { transaction: Rc<[u8]> = "transaction" },
         Data = "data" { steps: Vec<ShownStep> = "steps" },
-        Refused = "refused" { rules: Rc<[u8]> = "rules", witness: Rc<[u8]> = "witness", transaction: Rc<[u8]> = "transaction" },
+        Refused = "refused" { above: Above = "above", rules: Rc<[u8]> = "rules", witness: Rc<[u8]> = "witness", transaction: Rc<[u8]> = "transaction" },
         /// As an import carries them, with a row that says nothing.
         Signed = "signed" { certified: LedgerImport = "certified" },
-        /// `before` is the step before, absent for the first.
+        /// `before` is the step before, absent for the first. `committed` is what the step's signer committed to of `edit_keys`, which only the ledger's
+        /// own program can read.
         Step = "step" {
-            path: Vec<Id> = "path", after: Id = "after", input: Rc<[u8]> = "input", rules: Rc<[u8]> = "rules",
+            path: Vec<Id> = "path", above: Above = "above", after: Id = "after", input: Rc<[u8]> = "input", rules: Rc<[u8]> = "rules",
             before: Option<Before> = "before", clock_ms: u64 = "clockMs", witness: Rc<[u8]> = "witness",
-            edit_keys: Option<Rc<[u8]>> = "editKeys", keys: Option<Id> = "keysHash"
+            edit_keys: Option<Rc<[u8]>> = "editKeys", committed: Option<Id> = "committed"
         },
     }
+}
+
+/// The objects of a transaction's own ledger that steps shown with it rest on: whether they are so, only this ledger can tell, and so they have to be
+/// among what the transaction can reach. What is no evidence has none, and shows nothing later.
+pub fn looked_up(b: &IntentBody, evidence: &[Rc<[u8]>]) -> Vec<HeldRef> {
+    let transactions = evidence.iter().filter_map(|raw| {
+        let bytes = match decode_part(raw).ok()? {
+            Evidence::Step { input, .. } => decode::<StepInput>(&input).ok()?.transaction,
+            Evidence::Refused { transaction, .. } => transaction,
+            _ => return None,
+        };
+        decode::<Transaction>(&bytes).ok()
+    });
+    let imports = transactions.flat_map(|t| t.imports).filter(|x| x.attestation.log_id == b.log_id && x.attestation.domain_id == b.domain_id);
+    imports.filter_map(|x| if let ImportedRow::Object { object } = &x.row { Some(object.held()) } else { None }).collect()
 }
 
 /// The hash of a domain's name, as findings and predicates have it.

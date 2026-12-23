@@ -132,7 +132,7 @@ def account (v : CborVal) : Result Withdrawal := do
 def resource (p : Place) (v : CborVal) : Result ResourceDescriptor := do
   let [k, s, i, m, pol, about, dec, pred] ← Read.record
     ["kind", "salt", "issuer", "maxSupply", "supplyPolicy", "metadataDigest", "displayDecimals", "policyPredicateRef"] v | throw Read.invalid
-  Read.descriptor <| fields [("resourceId", .bytes (resourceId p.logId p.domainId (← Read.digest i) (← Read.digest s))), ("kind", k),
+  Read.descriptor <| fields [("kind", k),
     ("originLogId", .bytes p.logId), ("originDomainId", .text p.domainId), ("issuerPrincipalId", i), ("salt", s), ("displayDecimals", dec),
     ("supplyPolicy", pol), ("maxSupply", m), ("policyPredicateRef", pred), ("metadataDigest", about)]
 
@@ -173,12 +173,5 @@ def startLedger (p : Place) (raw : ByteArray) : Result LedgerState := do
   let (g, programs) ← recode "genesis:malformed" (GenesisForm.readGenesis p raw)
   let programs ← recode "predicate:invalid_program" (programs.mapM CRL.decodeProgram)
   genesisState { g with programs }
-
-/-- Whatever a genesis says, a ledger that starts satisfies every hypothesis of the theorems over runs. -/
-theorem start_sound {p : Place} {raw : ByteArray} {s : LedgerState} (h : startLedger p raw = .ok s) :
-    Good s ∧ Rooted s ∧ Bounded s := by
-  simp only [startLedger, bind_ok] at h
-  obtain ⟨⟨g, ps⟩, _, programs, _, h⟩ := h
-  exact genesis_sound h
 
 end ChronologLedger

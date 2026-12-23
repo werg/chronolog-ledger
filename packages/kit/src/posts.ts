@@ -1,9 +1,9 @@
 import { asRecord, expectTag, equalBytes as same, objectPrincipal, u256ToBytes, type CborVal, type Claim, type LedgerImport, type ObjectRef, type VersionedObject } from '@chronolog-ledger/core'
 import { Bool, Bytes32Ty, option, recordTy, U256Ty, U64Ty, UnitTy, variantTy, vec } from '@chronolog-ledger/crl-ref'
-import { and, held, no, not, or, paysTo, predicate, principalOf, reject, rules, signedBy, tx, u256, u64, when, yes, type Term } from './dsl.js'
+import { and, held, no, not, or, paysTo, predicate, principalOf, reject, rules, signedBy, total, tx, u256, u64, when, yes, type Term } from './dsl.js'
 import { credit } from './accounts.js'
 import { amountOf, id32, int, judgedBy, optional, optionOf, readJudged, UNIT, wire, type Guarding } from './codec.js'
-import type { IntentPlan, NewOutput, Shown } from './intent.js'
+import type { Held, IntentPlan, NewOutput, Shown } from './intent.js'
 import { ClaimTy, found, guardedIn, isFresh, isRequest, near, passed } from './notes.js'
 
 /**
@@ -24,7 +24,7 @@ export const TipTy = recordTy({ clockMs: U64Ty, post: Bytes32Ty, root: Bytes32Ty
 export const DepositTy = recordTy({ amount: U256Ty, from: Bytes32Ty, to: Bytes32Ty, vault: Bytes32Ty })
 export const PayeeTy = variantTy({ Account: Bytes32Ty, Ticket: Bytes32Ty })
 export const ExitTy = recordTy({ amount: U256Ty, claim: Bytes32Ty, to: PayeeTy, vault: Bytes32Ty })
-export const CheckedVaultTy = recordTy({ away: AwayTy, claim: Bytes32Ty, closing: option(U64Ty), founder: Bytes32Ty, limit: U256Ty, terms: TermsTy, tip: option(TipTy) })
+export const CheckedVaultTy = recordTy({ away: AwayTy, claim: option(Bytes32Ty), closing: option(U64Ty), founder: Bytes32Ty, limit: U256Ty, terms: TermsTy, tip: option(TipTy) })
 export const CheckedDatumTy = variantTy({ Deposit: DepositTy, Exit: ExitTy, Vault: CheckedVaultTy })
 
 /** `atMs` is when its time began to run: when it was made, or when all its steps were shown. */
@@ -47,8 +47,8 @@ const vaultIn = (r: Term, test: (v: Term) => Term) => r.get('datumBytes').decode
 const twice = (amount: Term, test: (n: Term) => Term) => amount.add(amount).has(test)
 const bonded = (o: Term, t: Term, amount: Term) => and(not(o.get('hasCapability')), twice(amount, n => held(o, t.get('asset')).eq(n)))
 /** What input `i` leaves to `who`: at least `amount`. */
-const leaves = (i: Term, who: Term, t: Term, amount: Term) => amount.le(tx.outputs.fold(zero, (o, n) =>
-  when(and(o.get('allocatedTo').is(i), paysTo(o, who)), n.add(held(o, t.get('asset'))).match(n, sum => sum), n)))
+const leaves = (i: Term, who: Term, t: Term, amount: Term) => total(tx.outputs, o =>
+  when(and(o.get('allocatedTo').is(i), paysTo(o, who)), held(o, t.get('asset')), zero)).has(n => amount.le(n))
 /** Half to `who`, and half into the vault, where nobody has a claim on it: whoever plays both sides pays for it. */
 const halves = (i: Term, who: Term, p: Term, amount: Term) => and(leaves(i, who, p.get('terms'), amount), leaves(i, principalOf(p.get('vault')), p.get('terms'), amount))
 const whole = (i: Term, who: Term, t: Term, amount: Term) => twice(amount, n => leaves(i, who, t, n))
@@ -212,7 +212,7 @@ export function post(vault: { object: VersionedObject; terms: CheckedTerms; away
     outputs: [{ ownership: guarded, resources: holding(terms.asset, 2n * terms.bond), datum: postDatum(p), redeemer: UNIT }] }
 }
 /** Ask a post something, for twice `fee`. `requested` is the request an `omitted` transaction was put in. Output 0 is the question. */
-export function ask(object: VersionedObject, asks: Asks, by: Uint8Array, nowMs: bigint, requested?: ObjectRef): IntentPlan {
+export function ask(object: VersionedObject, asks: Asks, by: Uint8Array, nowMs: bigint, requested?: Held): IntentPlan {
   const p = theirs(readPost(object)), { terms } = p, backMs = p.atMs + 2n * terms.finalMs
   const what = 'data' in asks ? ['Data', { _unit: true }] : 'step' in asks ? ['Step', asks.step] : ['Omitted', asks.omitted]
   return { signers: [by, ...(terms.gate && !same(terms.gate, by) ? [terms.gate] : [])], refs: [object, ...(requested ? [requested] : [])], withdrawals: drawn(by, terms.asset, 2n * terms.fee),

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ResourceEntry, VersionedObject } from '@chronolog-ledger/core'
-import { accountOf, allow, asset, buildIntent, credit, defineAsset, makeOffer, offer, pay, asTreasury, payAll, recognize, reviewIntent, takeOffer, transfer, treasury, treasuryOf, vest, vesting, type IntentPlan } from './index.js'
-import { owned, purchase, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
+import { accountOf, allow, asset,  credit, defineAsset, makeOffer, offer, pay, asTreasury, payAll, recognize, reviewIntent, takeOffer, transfer, treasury, treasuryOf, vest, vesting, type IntentPlan } from './index.js'
+import { draft, owned, purchase, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 import { sha256, utf8 } from '@chronolog-ledger/core'
 
 const alice = testSigner('alice'), bob = testSigner('bob'), a = alice.principalId, b = bob.principalId
@@ -11,7 +11,7 @@ function world() {
   const $ = (amount: bigint): ResourceEntry => ({ resourceId: usd.resourceId, amount }), works = (...ns: number[]): ResourceEntry => ({ resourceId: art.resourceId, units: ns.map(n => new Uint8Array(32).fill(n)) })
   const [money] = l.apply(defineAsset(usd, [{ to: a, entry: $(100n) }])) as [VersionedObject], [pieces] = l.apply(defineAsset(art, [{ to: b, entry: works(1, 2) }])) as [VersionedObject]
   const known = [money, pieces]
-  const review = (plan: IntentPlan, who = a) => reviewIntent(buildIntent(TEST_LEDGER, plan), who, ref => known.find(o => o.objectId.every((x, i) => x === ref.objectId[i])))
+  const review = (plan: IntentPlan, who = a) => reviewIntent(draft(TEST_LEDGER, plan), who, ref => known.find(o => o.objectId.every((x, i) => x === ref.objectId[i])))
   return { l, usd, $, works, money, pieces, known, review }
 }
 

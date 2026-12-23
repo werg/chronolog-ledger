@@ -1,0 +1,121 @@
+import ChronologLedger.Rules
+import ChronologLedger.Prolly
+
+/-!
+# The topics of a ledger, and what a transaction does to each (Spec 14 §2 and §3)
+
+Every row lies in exactly one topic. Which topics a transaction uses, and how, follows from its signed bytes alone:
+`topicsOf` sees no state. Whatever needs a topic that is not among them is refused.
+-/
+
+namespace ChronologLedger
+
+/-- `account` is of a person or a contract, by the principal that is paid. -/
+inductive Topic where
+  | account (id : PrincipalId)
+  | asset (id : ResourceId)
+  /-- An object that can never change. -/
+  | object (id : ObjectId)
+  | program (ref : Digest32)
+  | supply (id : ResourceId)
+  deriving DecidableEq
+
+def Topic.name : Topic → String
+  | .account id => "account/" ++ Prolly.lowerHex id
+  | .asset id => "asset/" ++ Prolly.lowerHex id
+  | .object id => "object/" ++ Prolly.lowerHex id
+  | .program id => "program/" ++ Prolly.lowerHex id
+  | .supply id => "supply/" ++ Prolly.lowerHex id
+
+/-- Where an object lies. -/
+def HeldRef.topic (r : HeldRef) : Topic := match r.holder with
+  | some p => .account p
+  | none => .object r.objectId
+
+inductive How where
+  /-- The outcome may depend on what is there. -/
+  | read
+  /-- What is there afterwards is new. -/
+  | write
+  /-- Something enters, and nothing depends on what was there. -/
+  | add
+  deriving DecidableEq
+
+/-- What two uses of one topic come to: whatever is not the same is a write. -/
+def How.with (a b : How) : How := if a = b then a else .write
+
+abbrev Uses := List (Topic × How)
+
+def Uses.use (all : Uses) (x : Topic × How) : Uses :=
+  match all.find? (·.1 = x.1) with
+  | none => all ++ [x]
+  | some _ => all.map fun y => if y.1 = x.1 then (y.1, y.2.with x.2) else y
+def Uses.how (all : Uses) (t : Topic) : Option How := (all.find? (·.1 = t)).map (·.2)
+/-- Whether what is there may be looked at. -/
+def Uses.sees (all : Uses) (t : Topic) : Bool := all.how t = some .read || all.how t = some .write
+
+/-- A program's name: the hash of its bytes as Chronolog stores them. -/
+def programName (raw : ByteArray) : Digest32 := match Prolly.casHash raw [] with
+  | .ok id => id
+  | .error _ => ByteArray.empty
+
+/-- The object that output `j` of transaction `tx` makes, by its place; none if it is to be the next version of an input
+    that is not there. -/
+def IntentBody.outputObject (b : IntentBody) (tx : Digest32) (j : Nat) (o : ProposedObject) : Option ObjectId :=
+  match o.identity with
+  | .fresh | .account => some (freshObjectId tx j)
+  | .successor i => b.consumedInputs[i]?.map (·.objectId)
+
+/-- What output `j` does: it enters the topic of whoever has it afterwards, unless it stays where its last version lay.
+    A new capability has its record with its giver: a root one is new there, one that is passed on depends on those
+    before it. -/
+def outputUses (b : IntentBody) (tx : Digest32) (x : ProposedObject × Nat) : Uses :=
+  match b.outputObject tx x.2 x.1 with
+  | none => []
+  | some id =>
+    let to := (HeldRef.mk ⟨id, 0⟩ (x.1.ownership.holder id)).topic
+    let stays : Bool := match x.1.identity with
+      | .successor i => decide (b.consumedInputs[i]?.map (·.topic) = some to)
+      | _ => false
+    (if stays then [] else [(to, .add)]) ++
+    match x.1.identity, x.1.capability with
+    | .fresh, some c => [(.account c.giver, if c.lineage = [] then .add else .write)]
+    | _, _ => []
+
+/-- The programs it names: of its own definitions and outputs, and those whose word it needs for what is there already. -/
+def IntentBody.namedPrograms (b : IntentBody) : List Digest32 :=
+  b.definitions.filterMap (·.policyPredicateRef) ++ b.proposedOutputs.filterMap (·.ownership.program) ++ b.guards
+
+/-- The topics of a transaction and what it does to each, from its bytes alone. `looks`: the objects of this ledger that
+    steps of another rest on which it shows, and which only this ledger can look up. -/
+def topicsOf (b : IntentBody) (tx : Digest32) (looks : List HeldRef) : Uses :=
+  let brought := b.programs.map programName
+  let account (p : PrincipalId) := (Topic.account p, How.write)
+  let all : Uses :=
+    [account b.once.at_] ++
+    b.consumedInputs.map (·.topic, .write) ++
+    b.readOnlyRefs.filterMap (fun | .object r => some (r.topic, .read) | _ => none) ++
+    looks.map (·.topic, .read) ++
+    b.withdrawals.map (account ·.principalId) ++
+    brought.map (.program ·, .add) ++
+    -- What it brings itself need not be read
+    (b.namedPrograms.filter (· ∉ brought)).map (.program ·, .read) ++
+    b.definitions.flatMap (fun d => let id := d.resourceId; [(.asset id, .write), (.supply id, .write)]) ++
+    b.proposedOutputs.zipIdx.flatMap (outputUses b tx) ++
+    b.resourceDeltas.flatMap (fun d => [(.asset d.entry.resourceId, .read), (.supply d.entry.resourceId, .write)]) ++
+    b.capabilityUses.map (account ·.capRef.giver) ++
+    b.resourceDeltas.filterMap (·.authorizingCapRef.map (account ·.giver)) ++
+    b.revocations.map (account ·.giver)
+  all.foldl Uses.use []
+
+/-- The kinds of rows in a topic, each under a first byte of its own. -/
+inductive Slot where
+  | balances | consumed | definitions | grants | imports | intentions | objects | onceEven | onceOdd | onceEver | programs | supply | units
+  deriving DecidableEq
+def Slot.tag : Slot → UInt8
+  | .balances => 1 | .consumed => 2 | .definitions => 3 | .grants => 4 | .imports => 5 | .intentions => 6 | .objects => 7
+  | .onceEven => 8 | .onceOdd => 9 | .onceEver => 10 | .programs => 11 | .supply => 12 | .units => 13
+/-- Where a row is in its topic. -/
+def Slot.key (t : Slot) (key : ByteArray) : ByteArray := ByteArray.empty.push t.tag ++ key
+
+end ChronologLedger

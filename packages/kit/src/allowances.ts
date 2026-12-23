@@ -1,7 +1,7 @@
-import type { Capability, CapabilityLimits, ObjectRef, VersionedObject } from '@chronolog-ledger/core'
+import type { Capability, CapabilityLimits, VersionedObject } from '@chronolog-ledger/core'
 import { NO_LIMITS, rootCapability, sortIds } from './assets.js'
 import { actFor, type Party } from './accounts.js'
-import type { IntentPlan } from './intent.js'
+import type { Cap, IntentPlan } from './intent.js'
 
 /**
  * Allowances: `from` lets `to` spend named assets it owns, within limits the kernel counts. Collect
@@ -17,16 +17,15 @@ export interface GrantTerms {
   validFromMs?: bigint
   expiresAtMs?: bigint
   delegationDepth?: number
-  commandId?: Uint8Array
 }
 export interface AllowanceTerms extends GrantTerms { resourceIds: readonly Uint8Array[]; recipients?: readonly Uint8Array[] }
 /** Leave to act for `from` where a contract asks for `scope`, on the object `target` and the agreement `bound` only, if given. */
 export interface PowerTerms extends GrantTerms { scope: string; target?: Uint8Array; bound?: Uint8Array }
 const owner = (principalId: Uint8Array) => ({ kind: 'ownedByPrincipal' as const, principalId })
 function grant(t: GrantTerms, spec: (grantor: Uint8Array) => Capability['spec']): IntentPlan {
-  const { who, signers, refs, judged } = actFor(t.from)
-  return { signers, refs, commandId: t.commandId ?? null, outputs: [{ ownership: owner(t.to), grant: judged,
-    capability: rootCapability(spec(who), { limits: { ...NO_LIMITS, ...t.limits }, delegationDepth: t.delegationDepth ?? 0,
+  const { who, signers, refs, judged, once } = actFor(t.from)
+  return { ...once && { once }, signers, refs, outputs: [{ ownership: owner(t.to), grant: judged,
+    capability: rootCapability(who, spec(who), { limits: { ...NO_LIMITS, ...t.limits }, delegationDepth: t.delegationDepth ?? 0,
       temporalBound: { validFromMs: t.validFromMs ?? null, expiresAtMs: t.expiresAtMs ?? null, expiresAtAuthorityCutMs: null } }) }] }
 }
 export const allow = (t: AllowanceTerms): IntentPlan => grant(t, grantor => ({ kind: 'SpendCap', grantor, resourceIds: sortIds(t.resourceIds),
@@ -43,7 +42,7 @@ export function passOn(parent: VersionedObject, holder: Uint8Array, to: Uint8Arr
     temporalBound: { ...c.temporalBound, expiresAtMs: narrower.expiresAtMs ?? c.temporalBound.expiresAtMs } } }] }
 }
 /** End capabilities and everything passed on from them, by who granted or passed them on. */
-export const revoke = (by: Party, ...capabilities: readonly ObjectRef[]): IntentPlan => {
-  const { signers, refs, judged } = actFor(by)
-  return { signers, refs, revoke: capabilities.map(({ objectId, version }) => ({ objectId, version, ...judged })) }
+export const revoke = (by: Party, ...capabilities: readonly Cap[]): IntentPlan => {
+  const { signers, refs, judged, once } = actFor(by)
+  return { ...once && { once }, signers, refs, revoke: capabilities.map(c => ({ ...c, ...judged })) }
 }

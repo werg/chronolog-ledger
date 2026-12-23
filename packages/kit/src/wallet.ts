@@ -1,6 +1,6 @@
 import { sigPayload, toHex, txId, type IntentBody, type LedgerImport, type ObjectRef, type SignedStatement, type TransitionIntent, type VersionedObject } from '@chronolog-ledger/core'
-import { newCommandId, withCommandId } from './accounts.js'
-import { buildIntent, requireWork, signTransition, type IntentPlan, type LedgerTerms, type Principal, type Signer } from './intent.js'
+import { newOnce } from './accounts.js'
+import { buildIntent, signTransition, unsignedPayload, type IntentPlan, type LedgerTerms, type Principal, type Signer } from './intent.js'
 import { reviewIntent, type IntentReview } from './review.js'
 
 /** What a wallet needs of a ledger; a `LedgerSession` has it. */
@@ -8,6 +8,8 @@ export interface WalletLedger<Result> {
   readonly ref: LedgerTerms
   /** A live object by id (hex), as this device has folded it. */
   object(id: string): Promise<VersionedObject | null>
+  /** The most a fact with this payload can count, which its bytes tell. One that counts more than the ledger allows nobody is asked to sign. */
+  bound(payload: Uint8Array): Promise<bigint>
   submit(transition: { intent: TransitionIntent; keys: readonly Uint8Array[]; statements: readonly SignedStatement[]; imports: readonly LedgerImport[]; evidence: readonly Uint8Array[] },
     options: { commandId: string }): Promise<Result>
 }
@@ -41,12 +43,12 @@ export class Wallet<Result> {
   /**
    * Review, sign and submit a plan; null when the person declines. A plan that others sign as well
    * needs their signatures: `cosigners` answers with each one's, or null.
-   * With the same `commandId` the request may be sent again and happens once (`withCommandId`).
+   * What it carries out happens once, however often it is sent: with the `once` of the plan, or else a new one (`newOnce`).
    */
-  async send(wanted: IntentPlan, options: { readonly commandId?: string; readonly cosigners?: readonly Cosigner[]; readonly others?: readonly Principal[] } = {}): Promise<Result | null> {
-    const commandId = options.commandId ?? toHex(newCommandId()), plan = withCommandId(wanted, commandId)
-    const body = buildIntent(this.ledger.ref, plan)
-    requireWork(this.ledger.ref, plan, body)
+  async send(wanted: IntentPlan, options: { readonly cosigners?: readonly Cosigner[]; readonly others?: readonly Principal[] } = {}): Promise<Result | null> {
+    const plan = { ...wanted, once: { id: newOnce(), ...wanted.once } }, body = buildIntent(this.ledger.ref, plan)
+    const work = await this.ledger.bound(unsignedPayload(this.ledger.ref, plan, body)), { maxFuel } = this.ledger.ref
+    if (work > maxFuel) throw new RangeError(`LEDGER_WORK_TOO_LARGE:${work}>${maxFuel}`)
     const mine = await this.sign(body)
     if (!mine) return null
     const signed: Signer[] = [{ ...this.signer, sign: () => mine }]
@@ -55,7 +57,7 @@ export class Wallet<Result> {
       if (!signature) return null
       signed.push({ principalId: c.principalId, publicKey: c.publicKey, sign: () => signature })
     }
-    return await this.ledger.submit(signTransition(this.ledger.ref, plan, signed, options.others), { commandId })
+    return await this.ledger.submit(signTransition(this.ledger.ref, plan, signed, options.others), { commandId: toHex(body.once.id) })
   }
 }
 /** Someone else who signs the same intent, wherever their key is. */

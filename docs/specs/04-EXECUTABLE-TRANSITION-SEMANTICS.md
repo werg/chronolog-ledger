@@ -335,7 +335,7 @@ type ActView = Record {
 -- One account the transition touches (Spec 03 §1.3): first those withdrawn from, in the intent's order,
 -- then the others in the order outputs first pay into them
 type AccountView = Record {
-  balance    : U256,             -- what the account held before the transition
+  balance    : Option(U256),     -- what the account held before the transition; none where it is only paid into and is no guarded object's
   object     : Option(Bytes32),  -- the guarded object, read or consumed here, whose account this is
   owner      : Bytes32,          -- a principal, or an object's `objectPrincipal`
   paidIn     : U256,             -- what the outputs add

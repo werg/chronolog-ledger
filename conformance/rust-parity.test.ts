@@ -2,7 +2,8 @@ import { afterEach, expect, it } from 'vitest'
 import { fromHex, toHex } from '@chronolog-ledger/core'
 import { named, rustRows, type Scenario } from './ledger-fixtures.js'
 import { generated, vectors } from './ledger-scenarios.js'
-import { inModule, native, Program } from './rust-oracle.js'
+import { shownSteps } from './shown-steps.js'
+import { inModule, Program, transcript } from './rust-oracle.js'
 
 /**
  * The program a replica runs is a WebAssembly module, and what is compared with Lean is the same Rust built for this
@@ -10,7 +11,7 @@ import { inModule, native, Program } from './rust-oracle.js'
  * for, the outcomes, the roots and the new nodes. That the rules decide as Lean does is checked wherever a suite asks
  * for `leanRows`.
  */
-const cases: [string, () => Scenario[]][] = [['every vector', vectors], ['generated transitions', () => Array.from({ length: 8 }, (_, i) => generated(i, 25))]]
+const cases: [string, () => Scenario[]][] = [['every vector', () => [...vectors(), ...shownSteps()]], ['generated transitions', () => Array.from({ length: 8 }, (_, i) => generated(i, 25))]]
 
 // These tests compute without a pause; vitest's worker answers its host only when the event loop turns
 const pause = () => new Promise<void>(done => { setImmediate(done) })
@@ -21,7 +22,7 @@ it.each(cases)('answers every message alike natively and as a module: %s', async
   const scenarios = make().filter(s => s.steps.every(({ time, binding: b }, i) => b.cut === 0n && !b.revoked.length && !b.caps.length && time >= (s.steps[i - 1]?.time ?? 0n)))
   let messages = 0
   for (const s of scenarios) {
-    const talk = JSON.parse(native('transcript', [s.request()])[0]!) as [string, string][], program = new Program()
+    const talk = transcript(s.request()).flat(), program = new Program()
     expect(talk.length, s.name).toBeGreaterThan(0)
     talk.forEach(([message, answer], i) => { expect(toHex(program.call(fromHex(message))), `${s.name}: message ${i}`).toBe(answer) })
     messages += talk.length

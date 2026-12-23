@@ -1,18 +1,21 @@
 import {
-  compareBytes, encodeEvidence, encodeFinding, equalBytes, FINDING, freshObjectId, importIdOf, principalId, sigPayload, signMLDSA65Sync, statementDigest, txId,
-  type Capability, type CapabilityUse, type Evidence, type Finding, type IntentBody, type LedgerImport, type ObjectRef, type OwnershipGuard, type PredicateTarget, type ResourceDescriptor,
-  type ResourceEntry, type SignedStatement, type StatementCore, type TransitionIntent, type Withdrawal,
+  compareBytes, encodeEvidence, encodeFinding, encodePayload, encodeTransaction, equalBytes, FINDING, freshObjectId, heldRef, importIdOf, objectPrincipal, onceUntil, principalId, sigPayload, signMLDSA65Sync, statementDigest, toHex, txId,
+  type Capability, type CapabilityUse, type CapRef, type Evidence, type Finding, type IntentBody, type LedgerImport, type ObjectRef, type Once, type OwnershipGuard, type PredicateTarget, type ResourceDescriptor,
+  type ResourceEntry, type SignedStatement, type StatementCore, type TransitionIntent, type VersionedObject, type Withdrawal,
 } from '@chronolog-ledger/core'
 import { encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
-import { bytesBrought, workBound } from '@chronolog-ledger/ledger-program/work'
 
 /** The ledger an intent is for, and the authority cut it names. */
 export interface LedgerRef { logId: Uint8Array; domainId: string; authorityCutMs: bigint }
-/** With the most fuel one transition of it may count (`workBound`), by the binding in force. */
+/** With the most fuel one transition of it may count (`WalletLedger.bound`), by the binding in force. */
 export interface LedgerTerms extends LedgerRef { maxFuel: bigint }
 /** What a predicate is given to judge one thing by. */
 export interface Judged { redeemer?: Uint8Array; fuel?: bigint }
-export interface Guarded { object: ObjectRef; redeemer?: Uint8Array; fuel?: bigint }
+/** An object as far as a plan has to know it: whose it is tells where it lies. */
+export type Held = Pick<VersionedObject, 'objectId' | 'version' | 'ownership'>
+/** An object with a capability: what is left of that lies with whoever gave the first of its line. */
+export type Cap = Pick<VersionedObject, 'objectId' | 'version' | 'capability'>
+export interface Guarded { object: Held; redeemer?: Uint8Array; fuel?: bigint }
 export interface NewOutput {
   ownership: OwnershipGuard
   resources?: ResourceEntry[]
@@ -30,7 +33,7 @@ export interface NewOutput {
   /** For a capability granted in the name of a guarded object (its `accountOf`), which the plan reads or consumes. */
   grant?: Judged
 }
-export interface Delta { entry: ResourceEntry; direction: 'mint' | 'burn'; capability: ObjectRef | null; redeemer?: Uint8Array; fuel?: bigint }
+export interface Delta { entry: ResourceEntry; direction: 'mint' | 'burn'; capability: Cap | null; redeemer?: Uint8Array; fuel?: bigint }
 /** The withdrawal of `resourceId` from the account of `withdraw`. */
 export interface From { withdraw: Uint8Array; resourceId: Uint8Array }
 /** A withdrawal; one from the account of a guarded object needs a redeemer, and the object as an input or a ref. */
@@ -40,16 +43,16 @@ export interface Imported { from: LedgerImport; to: ObjectRef | From | { delta: 
 /** A finding and what convinces a ledger of it. */
 export interface Shown { finding: Finding; evidence: Evidence }
 export type NamedUse =
-  | { capability: ObjectRef; spend: ObjectRef; resourceId: Uint8Array }
+  | { capability: Cap; spend: ObjectRef; resourceId: Uint8Array }
   /** Act on an object that is consumed, or on a withdrawal from its account. */
-  | { capability: ObjectRef; act: ObjectRef | From; amount: bigint }
+  | { capability: Cap; act: ObjectRef | From; amount: bigint }
   /** Take `resourceId` out of `withdraw`'s account. */
-  | { capability: ObjectRef; withdraw: Uint8Array; resourceId: Uint8Array }
+  | { capability: Cap; withdraw: Uint8Array; resourceId: Uint8Array }
 export interface IntentPlan {
   signers: readonly Uint8Array[]
   inputs?: readonly Guarded[]
   withdrawals?: readonly Drawn[]
-  refs?: readonly ObjectRef[]
+  refs?: readonly Held[]
   statements?: readonly SignedStatement[]
   /** What the ledger is to find itself, with what shows it (Spec 07). */
   findings?: readonly Shown[]
@@ -57,12 +60,21 @@ export interface IntentPlan {
   imports?: readonly Imported[]
   uses?: readonly NamedUse[]
   /** Capabilities to revoke, with everything delegated under them; one that a guarded object granted needs a redeemer, and that object. */
-  revoke?: readonly (ObjectRef & Judged)[]
+  revoke?: readonly (Cap & Judged)[]
   programs?: readonly Program[]
   definitions?: readonly ResourceDescriptor[]
   outputs?: readonly NewOutput[]
   deltas?: readonly Delta[]
-  commandId?: Uint8Array | null
+  /**
+   * The programs of the assets minted or burned, by hash (`policyOf`). They decide here, and stand nowhere else in the plan.
+   */
+  guards?: readonly Uint8Array[]
+  /**
+   * What this carries out at most once, and until when it can be tried (`onceId`). The wallet makes one up for a plan that has none. Its mark lies with
+   * `at`: an account that signs, or that of a contract that decides here. By default the first signer, and for what is done in a contract's name
+   * (`OnBehalf`) the contract, so that whoever carries it out does the same thing.
+   */
+  once?: { id?: Uint8Array; at?: Uint8Array }
   validFromMs?: bigint | null
   validUntilMs?: bigint | null
 }
@@ -77,13 +89,33 @@ const allStatements = (ledger: LedgerRef, plan: IntentPlan): readonly SignedStat
 export const carriedBy = (ledger: LedgerRef, plan: IntentPlan) => ({ statements: allStatements(ledger, plan), imports: (plan.imports ?? []).map(x => x.from),
   evidence: (plan.findings ?? []).map(x => encodeEvidence(x.evidence)) })
 
+const capRef = ({ objectId, version, capability }: Cap): CapRef => {
+  if (!capability) throw new TypeError('intent: no capability')
+  return { giver: capability.giver, objectId, version }
+}
+function onceOf(plan: IntentPlan): Once {
+  const at = plan.once?.at ?? plan.signers[0]
+  if (!plan.once?.id || !at) throw new TypeError('intent: nothing says what it carries out once')
+  return { at, id: plan.once.id }
+}
+/** The programs that decide over what is there already: of what is consumed, and of what is read while something is done in its name. */
+function guardsOf(plan: IntentPlan): Uint8Array[] {
+  const names = new Set([...(plan.withdrawals ?? []).map(w => w.principalId), ...(plan.outputs ?? []).flatMap(o => o.capability ? [o.capability.giver] : []),
+    ...(plan.revoke ?? []).flatMap(c => c.capability ? [c.capability.giver] : [])].map(toHex))
+  // Anybody up the line can revoke, and only the ledger knows who that is
+  const revokes = (plan.revoke ?? []).some(c => c.redeemer)
+  const asked = [...(plan.inputs ?? []).map(x => x.object), ...(plan.refs ?? []).filter(o => revokes || names.has(toHex(objectPrincipal(o.objectId))))]
+  const all = [...asked.flatMap(o => 'predicateRef' in o.ownership ? [o.ownership.predicateRef[1]] : []), ...(plan.guards ?? [])]
+  return all.sort(compareBytes).filter((x, i) => !i || !equalBytes(x, all[i - 1]!))
+}
+
 /**
  * The canonical intent of a plan: inputs and signers sorted, objects named by index, a redeemer in
  * its place for every predicate the kernel will require. The kernel decides; this only arranges.
  */
 export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
+  const once = onceOf(plan), until = onceUntil(once.id)
   const inputs = [...(plan.inputs ?? [])].sort((a, b) => compareBytes(a.object.objectId, b.object.objectId))
-  const ref = (o: ObjectRef): ObjectRef => ({ objectId: o.objectId, version: o.version })
   const inputIndex = (o: ObjectRef) => {
     const i = inputs.findIndex(x => equalBytes(x.object.objectId, o.objectId))
     if (i < 0) throw new TypeError('intent: not an input')
@@ -110,26 +142,26 @@ export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
   const revoke = [...(plan.revoke ?? [])].sort((a, b) => compareBytes(a.objectId, b.objectId))
   revoke.forEach((x, i) => redeem('revocation', i, x))
   return {
-    logId: ledger.logId, domainId: ledger.domainId, authorityCutMs: ledger.authorityCutMs, requiredSigners: [...plan.signers].sort(compareBytes), consumedInputs: inputs.map(x => ref(x.object)),
+    once, logId: ledger.logId, domainId: ledger.domainId, authorityCutMs: ledger.authorityCutMs, requiredSigners: [...plan.signers].sort(compareBytes),
+    consumedInputs: inputs.map(x => heldRef(x.object)), guards: guardsOf(plan),
     withdrawals: withdrawals.map(({ principalId, resourceId, amount }) => ({ principalId, resourceId, amount })),
-    readOnlyRefs: [...(plan.refs ?? []).map(r => ({ kind: 'object' as const, objectRef: ref(r) })),
+    readOnlyRefs: [...(plan.refs ?? []).map(r => ({ kind: 'object' as const, objectRef: heldRef(r) })),
       ...allStatements(ledger, plan).map(s => ({ kind: 'statement' as const, digest: statementDigest(s.core) })),
       ...(plan.imports ?? []).map(x => ({ kind: 'import' as const, importId: importIdOf(x.from), target: target(x.to) }))],
-    capabilityUses: (plan.uses ?? []).map((u): CapabilityUse => ({ capRef: ref(u.capability), use: 'spend' in u
+    capabilityUses: (plan.uses ?? []).map((u): CapabilityUse => ({ capRef: capRef(u.capability), use: 'spend' in u
       ? { kind: 'spend', inputIndex: inputIndex(u.spend), resourceId: u.resourceId }
       : 'withdraw' in u ? { kind: 'withdraw', withdrawalIndex: withdrawalIndex(u) }
       : { kind: 'act', target: target(u.act), amount: u.amount } })),
-    revocations: revoke.map(r => r.objectId),
+    revocations: revoke.map(r => { const { objectId, giver } = capRef(r); return { id: objectId, giver } }),
     programs: (plan.programs ?? []).map(encodeProgram), definitions: [...(plan.definitions ?? [])],
     proposedOutputs: outputs.map(o => ({
       identity: o.successorOf ? { kind: 'successor', inputIndex: inputIndex(o.successorOf) } : { kind: o.toAccount ? 'account' : 'fresh' },
       ownership: o.ownership, resources: [...(o.resources ?? [])].sort((a, b) => compareBytes(a.resourceId, b.resourceId)),
       datum: o.datum ?? NO_DATUM, capability: o.capability ?? null, allocatedTo: o.allocatedTo ? inputIndex(o.allocatedTo) : null })),
-    resourceDeltas: deltas.map(d => ({ entry: d.entry, direction: d.direction, authorizingCapRef: d.capability && ref(d.capability) })),
+    resourceDeltas: deltas.map(d => ({ entry: d.entry, direction: d.direction, authorizingCapRef: d.capability && capRef(d.capability) })),
     redeemersByTarget,
     declaredBounds: { maxFuel: redeemersByTarget.reduce((n, r) => n + r.fuelLimit, 0n), maxOutputs: outputs.length, maxDatumBytes: 4096,
-      validFromMs: plan.validFromMs ?? null, validUntilMs: plan.validUntilMs ?? null },
-    commandId: plan.commandId ?? null,
+      validFromMs: plan.validFromMs ?? null, validUntilMs: plan.validUntilMs ?? (until === null ? null : BigInt(until) * 60_000n) },
   }
 }
 
@@ -141,7 +173,10 @@ export interface Signer extends Principal { sign(digest: Uint8Array): Uint8Array
 export const keySigner = (key: { publicKey: Uint8Array; signingSeed: Uint8Array }): Signer => ({ publicKey: key.publicKey,
   principalId: principalId(key.publicKey), sign: digest => signMLDSA65Sync(key.signingSeed, digest) })
 /** The object a transition creates as its output `index`, when that output is a fresh one. */
-export const freshOutput = (body: IntentBody, index: number): ObjectRef => ({ objectId: freshObjectId(txId(body), index), version: 0n })
+export function freshOutput(body: IntentBody, index: number): Held & Cap {
+  const { ownership, capability } = body.proposedOutputs[index]!
+  return { objectId: freshObjectId(txId(body), index), version: 0n, ownership, capability }
+}
 const signerFor = (signers: readonly Signer[], who: Uint8Array) => {
   const s = signers.find(x => equalBytes(x.principalId, who))
   if (!s) throw new TypeError('intent: missing signer')
@@ -154,23 +189,21 @@ export function signIntent(body: IntentBody, signers: readonly Signer[]): Transi
 /** Everybody whose key a transition brings: who signs it, and who signed its statements. */
 const signersOf = (body: IntentBody, statements: readonly SignedStatement[]) =>
   [...body.requiredSigners, ...statements.flatMap(s => s.core.signers)].filter((x, i, all) => all.findIndex(y => equalBytes(x, y)) === i)
-/** One that counts more than the ledger allows is an error here, before anybody is asked to sign it. */
-export function requireWork(ledger: LedgerTerms, plan: IntentPlan, body: IntentBody): void {
-  // Signatures and keys count by their size, which is always the same
-  const carried = carriedBy(ledger, plan), signed = { body, signatures: body.requiredSigners.map(() => new Uint8Array(3309)) }
-  const work = workBound(body, bytesBrought({ intent: signed, keys: signersOf(body, carried.statements).map(() => new Uint8Array(1952)), ...carried }), carried.evidence)
-  if (work > ledger.maxFuel) throw new RangeError(`LEDGER_WORK_TOO_LARGE:${work}>${ledger.maxFuel}`)
-}
+/** Their keys, among those of `people`. */
+export const keysOf = (body: IntentBody, statements: readonly SignedStatement[], people: readonly Principal[]): Uint8Array[] => signersOf(body, statements).map(who => {
+  const p = people.find(x => equalBytes(x.principalId, who))
+  if (!p) throw new TypeError('intent: missing key')
+  return p.publicKey
+})
 /** A signed transition ready to submit: the intent, its statements and every key a replica needs to check them. */
 export function signTransition(ledger: LedgerTerms, plan: IntentPlan, signers: readonly Signer[], others: readonly Principal[] = []) {
   const body = buildIntent(ledger, plan), carried = carriedBy(ledger, plan)
-  requireWork(ledger, plan, body)
-  const intent = signIntent(body, signers), keys = signersOf(body, carried.statements).map(who => {
-    const p = [...signers, ...others].find(x => equalBytes(x.principalId, who))
-    if (!p) throw new TypeError('intent: missing key')
-    return p.publicKey
-  })
-  return { intent, keys, ...carried }
+  return { intent: signIntent(body, signers), keys: keysOf(body, carried.statements, [...signers, ...others]), ...carried }
+}
+/** The bytes of the fact that a plan makes, with room for everybody's signature: what is still missing then is as long as this. */
+export function unsignedPayload(ledger: LedgerRef, plan: IntentPlan, body: IntentBody): Uint8Array {
+  const { evidence, ...carried } = carriedBy(ledger, plan), intent = { body, signatures: body.requiredSigners.map(() => new Uint8Array(3309)) }
+  return encodePayload(encodeTransaction({ intent, keys: signersOf(body, carried.statements).map(() => new Uint8Array(1952)), ...carried }), evidence)
 }
 export function signStatement(ledger: LedgerRef, typeId: Uint8Array, payload: Uint8Array, signers: readonly Signer[]): SignedStatement {
   const core: StatementCore = { logId: ledger.logId, domainId: ledger.domainId, authorityCutMs: ledger.authorityCutMs, typeId, payload, signers: signers.map(s => s.principalId).sort(compareBytes) }

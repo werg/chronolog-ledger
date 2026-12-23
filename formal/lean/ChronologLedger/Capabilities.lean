@@ -3,7 +3,8 @@ import ChronologLedger.Rules
 /-!
 # Capabilities: use, issue, delegation and revocation (`capabilities.ts`)
 
-Every capability ever issued has a row in the ledger's `grants`, by object id. A use reads the
+Every capability ever issued has a row in the ledger's `grants`, by whoever gave the first of its line, and object id: so
+all of a line lie in one account's topic. A use reads the
 capability and is charged to its row and to the row of every ancestor, so an ancestor's limits bound
 everything under it. Revocations come first, then uses; all uses of a transition are summed per row
 before the limits are checked.
@@ -32,7 +33,9 @@ theorem look_put {κ α : Type} [DecidableEq κ] (t : List (κ × α)) (k : κ) 
     simp only [look, put, ite_eq_right h]
     rw [List.find?_cons_of_neg (by simpa using h), this]
 
-abbrev Grants := List (ObjectId × GrantRecord)
+/-- A capability by whoever gave the first of its line, and its id. -/
+abbrev Granted := PrincipalId × ObjectId
+abbrev Grants := List (Granted × GrantRecord)
 
 /-- What a `SpendCap` lets go of: one resource of an input, or one withdrawal. -/
 inductive Source where
@@ -51,11 +54,12 @@ inductive Purpose where
 structure Use where
   purpose : Purpose
   cap : ObjectId
+  giver : PrincipalId
   lineage : List ObjectId
   amount : Nat
 
 /-- The capability itself, then its ancestors from the root down. -/
-def Use.charged (u : Use) : List ObjectId := u.cap :: u.lineage
+def Use.charged (u : Use) : List Granted := (u.cap :: u.lineage).map (u.giver, ·)
 
 /-- An exercised `ActCap`, as predicates see it. -/
 structure Act where
@@ -68,7 +72,7 @@ structure Act where
   amount : U256
 
 /-- What a list of uses charges to one row. -/
-def chargedTo (uses : List Use) (id : ObjectId) : Nat := (uses.map fun u => u.amount * u.charged.count id).sum
+def chargedTo (uses : List Use) (id : Granted) : Nat := (uses.map fun u => u.amount * u.charged.count id).sum
 
 def maxNamed : Nat := 16
 
@@ -93,25 +97,25 @@ structure Loaded where
 
 /-! ## Rows -/
 
-def row (g : Grants) (id : ObjectId) : Result GrantRecord :=
+def row (g : Grants) (id : Granted) : Result GrantRecord :=
   match look g id with
   | some x => .ok x
   | none => .error "capability:not_found"
 
 /-- Whether the revoker of one of `ids` is among those who `may`; the first without a row is a fault. -/
-def revocable (g : Grants) (may : PrincipalId → Bool) : List ObjectId → Result Bool
+def revocable (g : Grants) (may : PrincipalId → Bool) : List Granted → Result Bool
   | [] => .ok false
   | id :: ids => row g id >>= fun x => if may x.revoker = true then .ok true else revocable g may ids
 
-def revoke (may : PrincipalId → Bool) (g : Grants) (id : ObjectId) : Result Grants := do
-  let x ← row g id
+def revoke (may : PrincipalId → Bool) (g : Grants) (r : Revocation) : Result Grants := do
+  let x ← row g (r.giver, r.id)
   require (x.revoked = false) "capability:revoked"
-  let may ← revocable g may (id :: x.lineage)
+  let may ← revocable g may ((r.id :: x.lineage).map (r.giver, ·))
   require (may = true) "capability:revoker_unsigned"
-  .ok (put g id { x with revoked := true })
+  .ok (put g (r.giver, r.id) { x with revoked := true })
 
 /-- Neither the capability nor any ancestor is revoked. -/
-def requireLive (g : Grants) (ids : List ObjectId) : Result Unit :=
+def requireLive (g : Grants) (ids : List Granted) : Result Unit :=
   each (fun id => row g id >>= fun x => require (x.revoked = false) "capability:revoked") ids
 
 /-- The period a time falls in, under a period limit. -/
@@ -151,7 +155,11 @@ def findHeld (l : Loaded) (p : VersionedObject → Bool) : Result Held :=
   match (if (l.inputs.find? p).isSome then holdCap (l.inputs.find? p) true else holdCap (l.refs.find? p) false) with
   | some h => .ok h
   | none => .error "capability:not_found"
-def findCap (l : Loaded) (r : ObjectRef) : Result Held := findHeld l fun o => o.ref = r
+/-- The one a use names, which has to say truly who gave the first of its line. -/
+def findCap (l : Loaded) (r : CapRef) : Result Held := do
+  let h ← findHeld l fun o => o.ref = r.toObjectRef
+  require (h.cap.giver = r.giver) "capability:not_found"
+  .ok h
 
 /-- Held by a signer who owns it, or by the predicate that guards it when the transition consumes it. -/
 def Held.ByParty (b : IntentBody) (h : Held) : Prop :=
@@ -167,7 +175,7 @@ def Held.holder (h : Held) : Option PrincipalId :=
   | .ownedByPrincipal p => some p
   | _ => none
 /-- The ids a use of it is charged to. -/
-def Held.charged (h : Held) : List ObjectId := h.object.ref.objectId :: h.cap.lineage
+def Held.charged (h : Held) : List Granted := (h.object.ref.objectId :: h.cap.lineage).map (h.cap.giver, ·)
 
 /-- Who passes it on, and can revoke what they passed on: its owner, or the object that holds it under the principal of its accounts. -/
 def Held.party (h : Held) : PrincipalId :=
@@ -189,7 +197,7 @@ def exercise (b : IntentBody) (timeMs : Nat) (g : Grants) (uses : List Use) (h :
     Result (List Use) := do
   requireUsable b timeMs g h
   require (0 < amount) "capability:zero_amount"
-  let next := uses ++ [⟨purpose, h.object.ref.objectId, h.cap.lineage, amount⟩]
+  let next := uses ++ [⟨purpose, h.object.ref.objectId, h.cap.giver, h.cap.lineage, amount⟩]
   require (∀ id ∈ h.charged, chargedTo next id < 2^256) "conservation:u256_overflow"
   .ok next
 
@@ -226,12 +234,12 @@ def grantingObject (l : Loaded) (o : ProposedObject) : Option VersionedObject :=
   match o.capability, o.identity with
   | some c, .fresh => if c.lineage = [] then c.spec.grantor.bind (owningObject l) else none
   | _, _ => none
-/-- Who can revoke the capability `id`: whoever granted or passed on it or an ancestor, nearest first. -/
-def revokersOf (g : Grants) (id : ObjectId) : List PrincipalId :=
-  (id :: ((look g id).map (·.lineage)).getD []).filterMap fun x => (look g x).map (·.revoker)
-/-- The object whose predicate answers for revoking `id`; none when a signer may revoke it. -/
-def revokingObject (g : Grants) (signers : List PrincipalId) (l : Loaded) (id : ObjectId) : Option VersionedObject :=
-  if ∃ p ∈ revokersOf g id, p ∈ signers then none else (revokersOf g id).findSome? (owningObject l)
+/-- Who can revoke a capability: whoever granted or passed on it or an ancestor, nearest first. -/
+def revokersOf (g : Grants) (r : Revocation) : List PrincipalId :=
+  (r.id :: ((look g (r.giver, r.id)).map (·.lineage)).getD []).filterMap fun x => (look g (r.giver, x)).map (·.revoker)
+/-- The object whose predicate answers for a revocation; none when a signer may revoke it. -/
+def revokingObject (g : Grants) (signers : List PrincipalId) (l : Loaded) (r : Revocation) : Option VersionedObject :=
+  if ∃ p ∈ revokersOf g r, p ∈ signers then none else (revokersOf g r).findSome? (owningObject l)
 /-- Withdrawals neither the owner's signature nor, for an object's account, the object's own predicate answers for. -/
 def withdrawalNeeds (b : IntentBody) (l : Loaded) : List Need := b.withdrawals.zipIdx.flatMap fun (w, i) =>
   if w.principalId ∈ b.requiredSigners ∨ (owningObject l w.principalId).isSome = true then [] else [⟨.account i, w.amount.val⟩]
@@ -375,14 +383,17 @@ def checkCapabilityOutput (b : IntentBody) (timeMs : Nat) (l : Loaded) (g : Gran
       match c.lineage.getLast? with
       | none => do
         let revoker ← rootRevoker (fun r => b.definitions.find? (·.resourceId = r)) c.spec
+        require (c.giver = revoker) "capability:malformed"
         require (revoker ∈ b.requiredSigners ∨ (grantingObject l x.1).isSome = true) "capability:grantor_unsigned"
-        .ok (put g x.2.ref.objectId (issued c revoker))
+        .ok (put g (c.giver, x.2.ref.objectId) (issued c revoker))
       | some last => do
         let h ← findHeld l fun o => o.ref.objectId = last
+        -- What is left of a line lies with the one giver of all of it
+        require (c.giver = h.cap.giver) "capability:not_attenuated"
         requireUsable b timeMs g h
         require (c.lineage = h.cap.lineage ++ [h.object.ref.objectId] ∧ c.delegationDepth < h.cap.delegationDepth ∧
           c.spec.Narrows h.cap.spec ∧ c.Within h.cap) "capability:not_attenuated"
-        .ok (put g x.2.ref.objectId (issued c h.party))
+        .ok (put g (c.giver, x.2.ref.objectId) (issued c h.party))
 
 /-- Records every capability issued. -/
 def checkCapabilityOutputs (b : IntentBody) (timeMs : Nat) (l : Loaded) (g : Grants) : Result Grants :=

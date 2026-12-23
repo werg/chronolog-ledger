@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { sha256, toHex, utf8, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
-import { LedgerState } from '@chronolog-ledger/ledger-program'
+import { onceId, sha256, toHex, utf8, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import { capture, credit, deposit, hold, pay, payOut, placeHold, readHold, releaseExpired } from './accounts.js'
 import { escrow, lockEscrow, settleEscrow, signEscrowAgreement } from './escrow.js'
 import type { IntentPlan } from './intent.js'
@@ -27,18 +26,18 @@ describe('accounts', () => {
     expect(l.outcome(send(0n))).toBe('account:malformed')
     expect(l.outcome(send(1n, carol))).toBe('account:insufficient')
     // No object is made, and an emptied account leaves no record
-    expect(l.state.objects.keys()).toEqual([])
+    expect(l.state.objects.size).toBe(0)
     l.apply(send(70n))
     expect(balances()).toEqual([0n, 100n, 0n])
-    expect(l.state.accounts.keys()).toHaveLength(1)
+    expect(l.state.balances.size).toBe(1)
     expect(l.state.supply.get(toHex(ku.resourceId))).toMatchObject({ totalMinted: 100n, circulating: 100n })
   })
   it('keeps equal payments apart, and a retry the same', () => {
-    const { l, send, balances } = world(), once = send(10n)
+    const { l, send, balances } = world(), once = { ...send(10n), once: { id: onceId(1, new Uint8Array(28)) } }
     l.apply(once)
-    expect(l.outcome(once)).toBe('intent:duplicate_already_committed')
-    // The same command for another amount is a mistake, not a second payment
-    expect(l.outcome({ ...send(11n), commandId: once.commandId! })).toBe('intent:command_id_conflict')
+    expect(l.outcome(once)).toBe('once:done')
+    // The same once more for another amount is a mistake, not a second payment
+    expect(l.outcome({ ...once, ...send(11n) })).toBe('once:done')
     // Signed before the first one landed, and still good
     l.apply(send(10n))
     expect(balances()).toEqual([80n, 20n, 0n])
@@ -51,7 +50,7 @@ describe('accounts', () => {
     expect(l.outcome({ ...base, withdrawals: [] })).toBe('conservation:mismatch')
     expect(l.outcome({ ...base, withdrawals: [take, take] })).toBe('account:malformed')
     expect(l.outcome({ ...base, withdrawals: [{ ...take, amount: 101n }], outputs: [credit(alice.principalId, amount(101n))] })).toBe('account:insufficient')
-    expect(l.outcome({ ...base, withdrawals: [{ ...take, resourceId: sha256(utf8('?')) }] })).toBe('conservation:unknown_resource')
+    expect(l.outcome({ ...base, withdrawals: [{ ...take, resourceId: sha256(utf8('?')) }] })).toBe('conservation:mismatch')
     const twice: IntentPlan = { ...base, outputs: [credit(bob.principalId, amount(4n)), credit(bob.principalId, amount(6n))] }
     l.apply(twice)
     expect(l.balance(bob, ku)).toBe(10n)
@@ -63,7 +62,7 @@ describe('accounts', () => {
     expect(shape({ datum: Uint8Array.of(1) })).toBe('account:malformed')
     expect(shape({ resources: [] })).toBe('account:malformed')
     expect(shape({ ownership: { kind: 'immutable' } })).toBe('account:malformed')
-    expect(shape({ capability: capability({ kind: 'ActCap', grantor: alice.principalId, scope: 'x', targetObjectId: null, boundDigest: null }) })).toBe('account:malformed')
+    expect(shape({ capability: capability(alice, { kind: 'ActCap', grantor: alice.principalId, scope: 'x', targetObjectId: null, boundDigest: null }) })).toBe('account:malformed')
     expect(l.outcome({ signers: [bob.principalId], definitions: [art], deltas: [{ entry: one, direction: 'mint', capability: null }],
       outputs: [credit(bob.principalId, one)] })).toBe('account:malformed')
   })
@@ -80,14 +79,14 @@ describe('accounts', () => {
       outputs: [credit(carol.principalId, { resourceId: gold.resourceId, amount: 7n })] })
     expect(l.balance(carol, gold)).toBe(7n)
     // Two resources out of accounts in one transition, each payer signing
-    l.apply({ signers: [alice.principalId, carol.principalId], commandId: sha256(utf8('swap')), withdrawals: [
+    l.apply({ signers: [alice.principalId, carol.principalId], withdrawals: [
       { principalId: alice.principalId, resourceId: ku.resourceId, amount: 5n }, { principalId: carol.principalId, resourceId: gold.resourceId, amount: 7n }],
     outputs: [credit(carol.principalId, amount(5n)), credit(alice.principalId, { resourceId: gold.resourceId, amount: 7n })] })
     expect([l.balance(alice, gold), l.balance(carol, gold), l.balance(carol, ku)]).toEqual([7n, 0n, 30n])
   })
   it('spends an account by an allowance, exactly and within its limits', () => {
     const { l, ku, balances } = world()
-    const allow = capability({ kind: 'SpendCap', grantor: alice.principalId, resourceIds: [ku.resourceId], allowedRecipients: [carol.principalId] },
+    const allow = capability(alice, { kind: 'SpendCap', grantor: alice.principalId, resourceIds: [ku.resourceId], allowedRecipients: [carol.principalId] },
       { limits: { total: 30n, perTx: 20n, period: { lengthMs: 1000n, amount: 25n } } })
     const [cap] = l.apply({ signers: [alice.principalId], outputs: [{ ownership: owned(bob), capability: allow }] }) as [VersionedObject]
     const spend = (n: bigint, to = carol, from = alice) => pay({ from: from.principalId, to: to.principalId, resourceId: ku.resourceId, amount: n,
@@ -117,7 +116,7 @@ describe('accounts', () => {
     const settle = (o = output): IntentPlan => ({ signers: [alice.principalId], inputs: [input], outputs: [{ ...o, toAccount: true }] })
     expect(l.outcome(settle({ ...output, ownership: owned(carol) }))).toBe('predicate:rejected(1008)')
     const done = l.try(settle())
-    expect(done.ok && done.effects[0]!.payload).toMatchObject({ outputs: [{ objectId: '', owner: toHex(bob.principalId), resources: [{ quantity: '40' }] }] })
+    expect([...done.state.intentions.values()]).toMatchObject([{ payload: { outputs: [{ objectId: '', owner: toHex(bob.principalId), resources: [{ quantity: '40' }] }] } }])
     l.apply(settle())
     expect(balances()).toEqual([60n, 40n, 0n])
   })
@@ -137,9 +136,6 @@ describe('accounts', () => {
       expect(balances()).toEqual(model)
     }
     expect(balances().reduce((a, b) => a + b)).toBe(100n)
-    // Read back from the tree alone
-    l.state = new LedgerState(l.state.logId, l.state.domainId, l.state.toJson())
-    expect(balances()).toEqual(model)
   })
 })
 
@@ -153,12 +149,12 @@ describe('holds', () => {
     const { l, box, terms, balances } = held()
     expect(balances()).toEqual([60n, 0n, 0n])
     expect(readHold(box)).toEqual(terms)
-    const plan = capture(box, terms, 25n)
+    const plan = { ...capture(box, terms, 25n), once: { id: onceId(null, new Uint8Array(28)) } }
     expect(l.outcome({ ...plan, signers: [alice.principalId] })).toBe('predicate:rejected(1102)')
     expect(l.outcome(releaseExpired(box, terms, alice.principalId))).toBe('predicate:rejected(1102)')
     l.apply(plan)
     expect(balances()).toEqual([75n, 25n, 0n])
-    expect(l.outcome(plan)).toBe('intent:duplicate_already_committed')
+    expect(l.outcome(plan)).toBe('once:done')
     expect(() => capture(box, terms, 41n)).toThrow('hold: amount')
   })
   it('returns to the payer when the payee lets go or it expires, and only then', () => {
@@ -178,7 +174,7 @@ describe('holds', () => {
   })
   it('says what it is for, which changes nothing about what can be done with it', () => {
     const { l, ku, balances } = world(), order = sha256(utf8('order 7')), p = { from: alice.principalId, to: bob.principalId, resourceId: ku.resourceId, amount: 30n, expiresMs: 5000n }
-    const [first, second] = [placeHold({ ...p, reference: order }), placeHold({ ...p, reference: order, commandId: sha256(utf8('again')) })].map(plan => l.apply(plan)[0]!)
+    const [first, second] = [placeHold({ ...p, reference: order }), placeHold({ ...p, reference: order })].map(plan => l.apply(plan)[0]!)
     expect(readHold(first!)).toEqual({ payer: p.from, payee: p.to, expiresMs: 5000n, reference: order })
     l.apply(capture(first!, readHold(first!)!, 10n))
     l.now = 5000n

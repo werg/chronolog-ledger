@@ -1,7 +1,7 @@
 import { array, asRecord, bytes, encodeLedgerCbor, expectTag, record, text, toCbor, uint, type CborVal } from './cbor.js'
 import { encodeUtf8LenPrefixed, equalBytes, fixedBytes, prefixedHash, sha256, toHex, utf8 } from './ids.js'
 import { decodeLedgerImport, encodeLedgerImport, type ImportSource, type LedgerImport } from './imports.js'
-import { digest, domainId, fields, list, oneOf, raw, readPart, readValue, str, u64, type Reader } from './reader.js'
+import { digest, domainId, fields, list, nullable, oneOf, raw, readPart, readValue, str, u64, type Reader } from './reader.js'
 import { decodeSignedStatement, decodeTransitionIntent, encodeSignedStatement, encodeTransitionIntent, type SignedStatement, type TransitionIntent } from './transition.js'
 import type { Bytes32, U64 } from './types.js'
 
@@ -10,36 +10,38 @@ import type { Bytes32, U64 } from './types.js'
  * from one state to another, or that a state refuses a transaction.
  */
 
-/** What the kernel accepts and writes, by name: a ledger shows only steps of rules that name its own. */
-export const KERNEL = 'chronolog-ledger/kernel/v1'
-/** All that decides what a transaction does on a ledger, but for the transaction and the state. */
-export interface LedgerRules {
-  readonly kernel: typeof KERNEL
-  readonly logId: Bytes32
-  readonly domainId: string
-  /** The hash of the pinned CRL interpreter. */
-  readonly crl: Bytes32
-  readonly authorityCutMs: U64
-  /** Statement fuel a transaction may declare. */
+/** What a ledger's config says (`chronolog-ledger/config/1`), as its binding has it. */
+export interface LedgerConfig {
+  /** The most a transaction may count. */
   readonly maxFuel: U64
   readonly programs: 'open' | 'genesis'
-  readonly revokedPrincipals: readonly Bytes32[]
   readonly sources: readonly ImportSource[]
-  /** Who has which role. The log's own authority is not asked. */
-  readonly holders: readonly RoleHolder[]
-  /** The ledger with the vault. Only objects are imported from it: that is all it can tell of its own past. */
-  readonly home: { readonly logId: Bytes32; readonly domainId: string }
+  /** For a ledger whose steps can be shown to others: the one with the vault. Only objects are imported from it, since that is all it can tell of its own past. */
+  readonly checkable: { readonly home: { readonly logId: Bytes32; readonly domainId: string } } | null
 }
-export interface RoleHolder { readonly principalId: Bytes32; readonly role: string }
+const CONFIG = 'chronolog-ledger/config/1'
 const id32 = (b: Bytes32) => bytes(fixedBytes(b))
-export const encodeLedgerRules = (r: LedgerRules): Uint8Array => encodeLedgerCbor(record({ kernel: text(r.kernel), logId: id32(r.logId), domainId: text(r.domainId),
-  crl: id32(r.crl), authorityCutMs: uint(r.authorityCutMs), maxFuel: uint(r.maxFuel), programs: text(r.programs), revokedPrincipals: array(r.revokedPrincipals.map(id32)),
-  sources: array(r.sources.map(s => record({ logId: id32(s.logId), domainId: text(s.domainId), committeeConfigHash: id32(s.committeeConfigHash) }))),
-  holders: array(r.holders.map(h => record({ principalId: id32(h.principalId), role: text(h.role) }))), home: record({ logId: id32(r.home.logId), domainId: text(r.home.domainId) }) }))
-export const decodeLedgerRules = (b: Uint8Array): LedgerRules => readValue(b, fields<LedgerRules>({ kernel: oneOf(KERNEL), logId: digest, domainId, crl: digest,
-  authorityCutMs: u64, maxFuel: u64, programs: oneOf('open', 'genesis'), revokedPrincipals: list(digest),
-  sources: list(fields<ImportSource>({ logId: digest, domainId, committeeConfigHash: digest })), holders: list(fields<RoleHolder>({ principalId: digest, role: str })),
-  home: fields<LedgerRules['home']>({ logId: digest, domainId }) }))
+export const encodeLedgerConfig = (c: LedgerConfig): Uint8Array => encodeLedgerCbor(record({ format: text(CONFIG), maxFuel: uint(c.maxFuel), programs: text(c.programs),
+  sources: array(c.sources.map(s => record({ logId: id32(s.logId), domainId: text(s.domainId), committeeConfigHash: id32(s.committeeConfigHash) }))),
+  checkable: toCbor(c.checkable && { home: { logId: fixedBytes(c.checkable.home.logId), domainId: c.checkable.home.domainId } }) }))
+export const decodeLedgerConfig = (b: Uint8Array): LedgerConfig => {
+  const { format: _, ...config } = readValue(b, fields<LedgerConfig & { format: string }>({ format: oneOf(CONFIG), maxFuel: u64, programs: oneOf('open', 'genesis'),
+    sources: list(fields<ImportSource>({ logId: digest, domainId, committeeConfigHash: digest })),
+    checkable: nullable(fields<NonNullable<LedgerConfig['checkable']>>({ home: fields<{ logId: Bytes32; domainId: string }>({ logId: digest, domainId }) })) }))
+  return config
+}
+/** All that decides what a transaction does on a ledger, but for the transaction and the state. */
+export interface LedgerRules {
+  readonly logId: Bytes32
+  readonly domainId: string
+  /** `encodeLedgerConfig`. */
+  readonly config: Uint8Array
+  /** The content hash of its program. */
+  readonly module: Bytes32
+}
+export const encodeLedgerRules = (r: LedgerRules): Uint8Array =>
+  encodeLedgerCbor(record({ logId: id32(r.logId), domainId: text(r.domainId), config: bytes(r.config), module: id32(r.module) }))
+export const decodeLedgerRules = (b: Uint8Array): LedgerRules => readValue(b, fields<LedgerRules>({ logId: digest, domainId, config: raw, module: digest }))
 /** What a vault knows a ledger's rules by. */
 export const rulesHash = (r: LedgerRules): Bytes32 => prefixedHash('chronolog-ledger/rules/v1', encodeLedgerRules(r))
 
@@ -56,35 +58,28 @@ export const encodeTransaction = (t: Transaction): Uint8Array => encodeLedgerCbo
   keys: array(t.keys.map(k => bytes(fixedBytes(k, 1952)))), statements: array(t.statements.map(encodeSignedStatement)), imports: array(t.imports.map(encodeLedgerImport)) }))
 export const decodeTransaction = (b: Uint8Array): Transaction => readValue(b, fields<Transaction>({ intent: x => decodeTransitionIntent(x),
   keys: list(x => fixedBytes(raw(x), 1952)), statements: list(x => decodeSignedStatement(x)), imports: list(x => decodeLedgerImport(x)) }))
+/** What a fact brings: a transaction, whose bytes a step commits to, and what shows the findings among its statements. */
+export const encodePayload = (transaction: Uint8Array, evidence: readonly Uint8Array[]): Uint8Array => encodeLedgerCbor(toCbor({ evidence: [...evidence], transaction }))
 export const transactionHash = (encoded: Uint8Array): Bytes32 => prefixedHash('chronolog-ledger/transaction/v1', encoded)
 
-/** One accepted transaction of a ledger's history, with what the kernel is told of its fact. */
+/** One accepted transaction of a ledger's history, with what its program was told of the fact. */
 export interface StepInput {
   /** `encodeTransaction`. */
   readonly transaction: Uint8Array
   readonly atMs: U64
   readonly factId: Bytes32
-  /** The request its effects are named by (Chronolog's `applicationEffectId`): the fact's author (hex), command and partition. */
-  readonly author: string
-  readonly commandId: string
-  readonly partition: string
+  /** Chronolog's name of the request, from which come those of its effects. */
+  readonly request: Bytes32
 }
-export const encodeStepInput = (s: StepInput): Uint8Array => encodeLedgerCbor(record({ transaction: bytes(s.transaction), atMs: uint(s.atMs), factId: id32(s.factId),
-  author: text(s.author), commandId: text(s.commandId), partition: text(s.partition) }))
-export const decodeStepInput = (b: Uint8Array): StepInput => readValue(b, fields<StepInput>({ transaction: raw, atMs: u64, factId: digest, author: str, commandId: str, partition: str }))
+export const encodeStepInput = (s: StepInput): Uint8Array =>
+  encodeLedgerCbor(record({ transaction: bytes(s.transaction), atMs: uint(s.atMs), factId: id32(s.factId), request: id32(s.request) }))
+export const decodeStepInput = (b: Uint8Array): StepInput => readValue(b, fields<StepInput>({ transaction: raw, atMs: u64, factId: digest, request: digest }))
 
-/** Chronolog's `applicationEffectId(request, slot, 0)`, for a request on the ledger's log. Pure, as the reducer needs it (`conformance/dispute-cost.test.ts` compares them). */
-export function stepEffectId(logId: Bytes32, { author, commandId, partition }: Pick<StepInput, 'author' | 'commandId' | 'partition'>, slot: string): string {
-  const commit = (kind: string, value: unknown) =>
-    toHex(prefixedHash('', encodeUtf8LenPrefixed('chronolog/interpretation/v1'), Uint8Array.of(0), encodeLedgerCbor(toCbor({ kind, value }))))
-  return commit('effect', { request: commit('request', { logId: toHex(logId), topic: 'application', partition, author, commandId }), slot, generation: 0n })
-}
-
-/** A step as a claim commits to it: the hash of its input, the tables root after it, and the latest time any step had by then. */
-export interface StepLeaf { readonly input: Bytes32; readonly after: Bytes32; readonly clockMs: U64 }
+/** A step as a claim commits to it: the hash of its input, the root after it, its time, and in a private ledger the hash of its edit's keys (`stepKeysHash`). */
+export interface StepLeaf { readonly input: Bytes32; readonly after: Bytes32; readonly clockMs: U64; readonly keysHash: Bytes32 | null }
 export const stepInputHash = (encoded: Uint8Array): Bytes32 => prefixedHash('chronolog-ledger/step-input/v1', encoded)
 const NOTHING = new Uint8Array(32)
-const leafHash = (l: StepLeaf) => prefixedHash('chronolog-ledger/step/v1', fixedBytes(l.input), fixedBytes(l.after), encodeLedgerCbor(uint(l.clockMs)))
+const leafHash = (l: StepLeaf) => prefixedHash('chronolog-ledger/step/v1', fixedBytes(l.input), fixedBytes(l.after), encodeLedgerCbor(uint(l.clockMs)), encodeLedgerCbor(toCbor(l.keysHash)))
 const nodeHash = (a: Bytes32, b: Bytes32) => prefixedHash('chronolog-ledger/steps/v1', a, b)
 /** The levels of the steps tree, from the leaves to the root. Empty leaves fill it up to a power of two. */
 function levels(leaves: readonly StepLeaf[]): Bytes32[][] {
@@ -166,15 +161,24 @@ export const decodeFinding = (b: Uint8Array): Finding => readValue(b, v => {
   return read(value)
 })
 
-/** What convinces the kernel of a finding. A `witness` holds what of a state running a transaction reads; only the kernel's tables know its form. */
+/** What the signer of a step in a private state commits to: the keys of the edit in the tree of all topics, and those of the edits in them. */
+export const stepKeysHash = (above: Bytes32 | null, topics: Bytes32 | null): Bytes32 | null =>
+  above || topics ? prefixedHash('chronolog/step-keys/v1', above ?? NOTHING, topics ?? NOTHING) : null
+/**
+ * Where the topics of a step stand in the state before it: their roots in the order of their names, null where nothing is, and a `witness` for them in the tree
+ * of all topics. `keys` are those of the edit that puts in the new ones, in a private state.
+ */
+export interface Above { readonly topics: readonly { readonly name: string; readonly root: Bytes32 | null }[]; readonly witness: Uint8Array; readonly keys: Uint8Array | null }
+/** What convinces the kernel of a finding. A `witness` is what the ledger's own program takes as evidence for the step, and only that knows its form. */
 export type Evidence =
   | { readonly kind: 'carried'; readonly transaction: Uint8Array }
-  | { readonly kind: 'data'; readonly steps: readonly { readonly input: Uint8Array; readonly after: Bytes32; readonly clockMs: U64 }[] }
-  | { readonly kind: 'refused'; readonly rules: Uint8Array; readonly transaction: Uint8Array; readonly witness: Uint8Array }
+  | { readonly kind: 'data'; readonly steps: readonly { readonly input: Uint8Array; readonly after: Bytes32; readonly clockMs: U64; readonly keysHash: Bytes32 | null }[] }
+  | { readonly kind: 'refused'; readonly rules: Uint8Array; readonly above: Above; readonly transaction: Uint8Array; readonly witness: Uint8Array }
   | { readonly kind: 'signed'; readonly certified: Pick<LedgerImport, 'attestation' | 'certificate' | 'committee'> }
-  /** `before` is the step before, absent for the first. */
+  /** `before` is the step before, absent for the first. `committed` is what the step's signer committed to of `editKeys`, which only the ledger's own program can read. */
   | { readonly kind: 'step'; readonly rules: Uint8Array; readonly input: Uint8Array; readonly after: Bytes32; readonly clockMs: U64; readonly path: readonly Bytes32[]
-      readonly before: { readonly leaf: StepLeaf; readonly path: readonly Bytes32[] } | null; readonly witness: Uint8Array }
+      readonly before: { readonly leaf: StepLeaf; readonly path: readonly Bytes32[] } | null
+      readonly above: Above; readonly witness: Uint8Array; readonly editKeys: Uint8Array | null; readonly committed: Bytes32 | null }
 export function encodeEvidence(e: Evidence): Uint8Array {
   switch (e.kind) {
     case 'signed': {
@@ -186,13 +190,14 @@ export function encodeEvidence(e: Evidence): Uint8Array {
     default: return encodeLedgerCbor(toCbor(e))
   }
 }
-const BEFORE = fields<StepLeaf & { path: Bytes32[] }>({ input: digest, after: digest, clockMs: u64, path: list(digest) })
+const BEFORE = fields<StepLeaf & { path: Bytes32[] }>({ input: digest, after: digest, clockMs: u64, keysHash: nullable(digest), path: list(digest) })
+const ABOVE = fields<Above>({ topics: list(fields<Above['topics'][number]>({ name: str, root: nullable(digest) })), witness: raw, keys: nullable(raw) })
 const EVIDENCE: Readonly<Record<Evidence['kind'], Reader<Evidence>>> = {
   carried: fields({ kind: oneOf('carried'), transaction: raw }),
-  data: fields({ kind: oneOf('data'), steps: list(fields({ input: raw, after: digest, clockMs: u64 })) }),
-  refused: fields({ kind: oneOf('refused'), rules: raw, transaction: raw, witness: raw }),
+  data: fields({ kind: oneOf('data'), steps: list(fields({ input: raw, after: digest, clockMs: u64, keysHash: nullable(digest) })) }),
+  refused: fields({ kind: oneOf('refused'), rules: raw, above: ABOVE, transaction: raw, witness: raw }),
   signed: fields({ kind: oneOf('signed'), certified: (x: CborVal) => decodeLedgerImport(x) }),
-  step: fields({ kind: oneOf('step'), rules: raw, input: raw, after: digest, clockMs: u64, path: list(digest), witness: raw,
+  step: fields({ kind: oneOf('step'), rules: raw, input: raw, after: digest, clockMs: u64, path: list(digest), above: ABOVE, witness: raw, editKeys: nullable(raw), committed: nullable(digest),
     before: (x: CborVal) => { if (x.tag === 'null') return null; const { path, ...leaf } = BEFORE(x); return { leaf, path } } }),
 }
 export const decodeEvidence = (b: Uint8Array): Evidence => readPart(b, v => {

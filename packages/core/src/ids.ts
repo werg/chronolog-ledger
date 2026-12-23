@@ -37,13 +37,10 @@ export function prefixedHash(prefix: string, ...parts: Uint8Array[]): Uint8Array
 }
 export const principalId = (key: Uint8Array) =>
   prefixedHash('chronolog/principal/v1', fixedBytes(key, 1952))
-export const resourceId = (log: Uint8Array, domain: string, issuer: Uint8Array, salt: Uint8Array) =>
-  prefixedHash('chronolog-ledger/resource/v1', fixedBytes(log), encodeUtf8LenPrefixed(domain), fixedBytes(issuer), fixedBytes(salt))
 export const freshObjectId = (tx: Uint8Array, index: number) =>
   prefixedHash('chronolog-ledger/obj/v1', fixedBytes(tx), uint32be(index))
+/** What a ledger's genesis is called, as if it were a transaction: its objects have their ids by it. */
+export const genesisId = (log: Uint8Array, domain: string) =>
+  prefixedHash('chronolog-ledger/genesis/v1', fixedBytes(log), encodeUtf8LenPrefixed(domain))
 export const sigPayload = (log: Uint8Array, domain: string, tx: Uint8Array) =>
   prefixedHash('chronolog-ledger/tx-sig/v1', fixedBytes(log), encodeUtf8LenPrefixed(domain), fixedBytes(tx))
-export const effectId = (tx: Uint8Array, index: number) =>
-  prefixedHash('chronolog-ledger/effect/v1', fixedBytes(tx), uint32be(index))
-export const effectPayloadDigest = (payload: Uint8Array) =>
-  prefixedHash('chronolog-ledger/effect-payload/v1', payload)

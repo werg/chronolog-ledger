@@ -1,18 +1,20 @@
 //! The ledger as a batch program (Spec 11): messages in, messages out. An instance keeps nothing that matters. It may be thrown away at any time, and a
 //! new one gives the same answers.
 use crate::cbor::{decode, decode_part, encode, ensure, Malformed, Read, MAX_PART_BYTES};
-use crate::findings::{Home, Transaction};
+use crate::findings::{looked_up, Home, Transaction};
 use crate::genesis::{start, Place};
 use crate::ids::{effect_id, principal_id, sha256, signed_payload, DomainId, Id};
 use crate::imports::{ImportSource, ImportedRow, LedgerImport};
 use crate::judge::{finding_holds, Fact, ACCEPTED, CHECKABLE_FUEL};
 use crate::kernel::{consumption_slot, syntax, transition, Authority, Call, Findings, Outcome, Programs, MAX_STATEMENTS};
-use crate::messages::{fault, outcome, read_evidence, read_verdict, stage, verdict, write_evidence, write_nodes, Fields, Map};
-use crate::state::{Fault, Host, Rule, State, Stop, Table, Tables, Verdict, Writes};
+use crate::held::{keys_hash, read_add, within, write_add, Given, StepKeys, Topics};
+use crate::messages::{fault, outcome, read_evidence, read_verdict, stage, verdict, write_evidence, write_nodes, write_roots, Fields, Map, NewNode};
+use crate::state::{added, Add, Fault, Host, Key, Rule, State, Stop, Table, Tables, Topic, Verdict, Writes};
+use crate::topics::{How, Uses};
 use crate::tree::{StateKeys, Tree};
-use crate::types::ReadOnlyRef;
+use crate::types::{HeldRef, ReadOnlyRef};
 use crate::{names, quorum, query, record, size, work};
-use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet}, rc::Rc, vec::Vec};
+use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet}, rc::Rc, string::String, vec::Vec};
 use chronolog_tree::{layout, EditKeys, Limits};
 use core::cell::RefCell;
 
@@ -20,7 +22,9 @@ use core::cell::RefCell;
 pub const GUARD: u64 = 2_000;
 /// Nodes that may be asked for at once.
 const MAX_NEEDS: usize = 1024;
-/// Parts of the tree that an instance keeps between calls.
+/// Topics that one fact may name.
+const MAX_NAMED: usize = 512;
+/// Parts of all trees that an instance keeps between calls.
 const MAX_KEPT: usize = 300_000;
 const INTERFACES: [&str; 3] = [query::READ, query::ROWS, "ledger/transaction/1"];
 
@@ -55,6 +59,8 @@ record! {
 pub struct Brought {
     pub transaction: Transaction,
     pub evidence: Vec<Rc<[u8]>>,
+    /// The objects of this ledger that the evidence rests on.
+    pub looks: Vec<HeldRef>,
     /// Of the transaction.
     pub bytes: usize,
 }
@@ -67,19 +73,27 @@ pub fn open_payload(max_fuel: u64, payload: &[u8]) -> Result<Brought, (&'static 
     }
     let decoded = raw.and_then(|Payload { evidence, transaction }| {
         ensure(evidence.len() <= MAX_STATEMENTS && evidence.iter().all(|e| e.len() <= MAX_PART_BYTES))?;
-        Ok(Brought { transaction: decode_part(&transaction)?, evidence, bytes: transaction.len() })
+        let (bytes, transaction) = (transaction.len(), decode_part::<Transaction>(&transaction)?);
+        Ok(Brought { looks: looked_up(&transaction.intent.body, &evidence), transaction, evidence, bytes })
     });
     decoded.map_err(|_| ("codec:invalid_cbor", weight))
 }
-/// The most that a payload can count, whatever its bytes are.
-pub fn bound(max_fuel: u64, payload: &[u8]) -> u64 {
+/// The most that a payload can count, whatever its bytes are, and the topics it can reach.
+pub fn bound(max_fuel: u64, payload: &[u8]) -> (u64, Uses) {
     match open_payload(max_fuel, payload) {
-        Err((_, weight)) => weight,
+        Err((_, weight)) => (weight, Uses::default()),
         Ok(x) => {
             let b = &x.transaction.intent.body;
-            u64::try_from(u128::from(work::count(b, x.bytes, &x.evidence)) + work::steps(b)).unwrap_or(u64::MAX)
+            (u64::try_from(u128::from(work::count(b, x.bytes, &x.evidence)) + work::steps(b)).unwrap_or(u64::MAX), uses_of(&Ok(x)))
         }
     }
+}
+/// What names more than the rules let any transaction name is refused by its form, and needs none of it.
+fn uses_of(x: &Result<Brought, (&'static str, u64)>) -> Uses {
+    let Ok(x) = x else { return Uses::default() };
+    let b = &x.transaction.intent.body;
+    let uses = Uses::of(b, &b.tx_id(), &x.looks);
+    if uses.iter().len() <= MAX_NAMED { uses } else { Uses::default() }
 }
 
 /// What a fact comes to.
@@ -124,6 +138,7 @@ impl Ledger {
             statements: &t.statements,
             imports: &t.imports,
             findings,
+            looks: &x.looks,
             bytes: x.bytes,
             checkable: self.config.checkable.is_some(),
             vouches: None,
@@ -157,26 +172,27 @@ impl Ledger {
         })
     }
     /// Asks for all that judging a fact is known to need. True if that is there.
-    fn gather(&self, tree: &Tree, x: &Brought, fact: &Fact, asked: &Asked) -> Rule<bool> {
+    fn gather(&self, topics: &Topics, x: &Brought, fact: &Fact, asked: &Asked) -> Rule<bool> {
         let none = |_: &str| fact.id;
         let t = &x.transaction;
         // What is refused by its form reads nothing
-        let shape = match syntax(&self.state(tree), &t.intent, &self.call(x, fact, &none, None), work::count(&t.intent.body, x.bytes, &x.evidence)) {
+        let shape = match syntax(&self.state(topics), &t.intent, &self.call(x, fact, &none, None), work::count(&t.intent.body, x.bytes, &x.evidence)) {
             Ok(shape) => shape,
             Err(Stop::Refused(_)) => return Ok(true),
             Err(stop) => return Err(stop),
         };
         let before = asked.wanted.borrow().len();
-        let seen = Seen { tree, wanted: RefCell::new(BTreeSet::new()) };
+        let seen = Seen { topics, wanted: RefCell::new(BTreeSet::new()) };
         let state = self.state(&seen);
-        let mut rows = size::named_rows(&state, &t.intent.body, &shape.tx_id);
+        let mut rows = size::named_rows(&state, &t.intent.body, &shape.tx_id, &shape.uses, &x.looks);
         for r in &t.intent.body.inputs {
-            if state.object(&r.object_id)?.is_some_and(|o| o.ownership.program().is_some()) {
-                rows.push((Table::Intentions, effect_id(&fact.request, &consumption_slot(r)).to_vec()));
+            if state.object(r)?.is_some_and(|o| o.ownership.program().is_some()) {
+                rows.push((r.topic(), Table::Intentions, effect_id(&fact.request, &consumption_slot(&r.object())).to_vec()));
             }
         }
-        for (table, key) in rows {
-            seen.wanted.borrow_mut().extend(tree.lacking(table, &key)?);
+        // Where nobody looks what is there, nothing is needed either
+        for key in rows.iter().filter(|(topic, ..)| shape.uses.sees(topic) || topics.sees(topic)) {
+            seen.there(key)?;
         }
         asked.wanted.borrow_mut().nodes.extend(seen.wanted.into_inner());
         self.signatures(x, &shape.tx_id, asked)?;
@@ -210,25 +226,25 @@ impl Ledger {
         Ok(())
     }
 }
-/// A tree of which not everything is there yet: what is not counts as nothing, and is noted.
+/// Topics of which not everything is there yet: what is not counts as nothing, and is noted.
 struct Seen<'a> {
-    tree: &'a Tree,
-    wanted: RefCell<BTreeSet<Id>>,
+    topics: &'a Topics,
+    wanted: RefCell<BTreeSet<(Topic, Id)>>,
 }
 impl Seen<'_> {
-    fn there(&self, table: Table, key: &[u8]) -> Rule<bool> {
-        let lacking = self.tree.lacking(table, key)?;
+    fn there(&self, (topic, table, key): &Key) -> Rule<bool> {
+        let lacking = self.topics.tree(topic)?.lacking(*table, key)?;
         let there = lacking.is_empty();
-        self.wanted.borrow_mut().extend(lacking);
+        self.wanted.borrow_mut().extend(lacking.into_iter().map(|digest| (*topic, digest)));
         Ok(there)
     }
 }
 impl Tables for Seen<'_> {
-    fn get(&self, table: Table, key: &[u8]) -> Rule<Option<Vec<u8>>> {
-        if self.there(table, key)? { self.tree.get(table, key) } else { Ok(None) }
+    fn get(&self, key: &Key) -> Rule<Option<Vec<u8>>> {
+        if self.there(key)? { self.topics.get(key) } else { Ok(None) }
     }
-    fn size_of(&self, table: Table, key: &[u8]) -> Rule<Option<usize>> {
-        if self.there(table, key)? { self.tree.size_of(table, key) } else { Ok(None) }
+    fn size_of(&self, key: &Key) -> Rule<Option<usize>> {
+        if self.there(key)? { self.topics.size_of(key) } else { Ok(None) }
     }
 }
 
@@ -240,7 +256,7 @@ struct Signed {
 /// What the host is asked for next.
 #[derive(Default)]
 struct Wanted {
-    nodes: BTreeSet<Id>,
+    nodes: BTreeSet<(Topic, Id)>,
     signatures: Vec<Signed>,
     judges: Vec<(Id, Vec<u8>)>,
 }
@@ -256,7 +272,7 @@ struct Asked {
     verdicts: BTreeMap<Id, Option<Verdict>>,
     wanted: RefCell<Wanted>,
     /// What was given for them was not these nodes.
-    wrong: BTreeSet<Id>,
+    wrong: BTreeSet<(Topic, Id)>,
 }
 /// What a question to another program is known by.
 fn question(module: &Id, message: &[u8]) -> Id {
@@ -283,10 +299,10 @@ impl Host for Asked {
     }
 }
 
-names! { Trace { None = "none", Roots = "roots", Evidence = "evidence", } }
+names! { Trace { Edits = "edits", Evidence = "evidence", } }
+/// What one fact did to its topics, for whoever signs that or shows it.
 struct Traced {
-    root: Id,
-    keys: Option<EditKeys>,
+    keys: Option<Vec<u8>>,
     evidence: Option<Vec<u8>>,
 }
 struct Run {
@@ -294,26 +310,40 @@ struct Run {
     /// How many are judged, and how many of the others are known to have what they need.
     at: usize,
     loaded: usize,
-    trace: Trace,
+    trace: Option<Trace>,
     neighbours: bool,
-    /// With a trace each fact makes an edit of its own: the state before the one whose edit is still to come.
-    pending: Option<chronolog_tree::Id>,
+    /// Whether the states after each fact are wanted, so that each makes edits of its own.
+    each: bool,
+    /// The topics of the fact whose edits are still to come, with those it wrote and did not only add to.
+    pending: Option<Uses>,
+    /// By fact.
+    adds: Vec<Vec<(usize, Vec<u8>)>>,
+    roots: Vec<Vec<(usize, Option<Id>)>>,
     traced: Vec<Traced>,
+}
+impl Run {
+    fn singly(&self) -> bool {
+        self.each || self.trace.is_some()
+    }
 }
 /// What a call is about, until it ends.
 enum Open {
-    Run(Ledger, Run),
+    Run(Box<Ledger>, Run),
+    /// The adds that go into its one topic.
+    Merge(Vec<Add>),
+    /// The first states are written, and their nodes are to be given.
+    Start,
     Judge(Box<Judging>),
-    Query(Ledger, Vec<query::Question>),
+    Query(Box<Ledger>, Vec<query::Question>),
     Changes(query::Following),
 }
 struct Judging {
     ledger: Ledger,
     fact: Fact,
     brought: Result<Brought, (&'static str, u64)>,
-    root: Id,
-    tree: Tree,
-    keys: Option<EditKeys>,
+    names: Vec<Topic>,
+    topics: Topics,
+    keys: Option<StepKeys>,
     /// Ready to be judged, once it is asked.
     ready: bool,
 }
@@ -321,7 +351,13 @@ struct Judging {
 /// The program. One instance is for one set of keys at a time.
 #[derive(Default)]
 pub struct Program {
-    held: Option<(Option<StateKeys>, Tree)>,
+    topics: Topics,
+    /// Those of the open call, in the order of the host, which knows each by its number.
+    given: Vec<Given>,
+    /// The nodes that this call made so far.
+    nodes: Vec<NewNode>,
+    /// The topics that the edit which is being made has reached, with its keys there.
+    edited: BTreeMap<Topic, Option<EditKeys>>,
     open: Option<Open>,
     asked: Asked,
 }
@@ -356,17 +392,36 @@ fn ledger_of(f: &mut Fields) -> Result<Ledger, No> {
     let config = Config::read_for(f.bytes("config")?, &place).map_err(|_| No::Config)?;
     Ok(Ledger { place, config })
 }
-/// `writes`: whether the call has to say which key it writes with.
-fn keys_of(f: &mut Fields, writes: bool) -> Read<Option<StateKeys>> {
+/// The number of the key that a call writes with, if the state is private.
+fn key_of(f: &mut Fields) -> Read<Option<u32>> {
+    f.some("stateKey")
+}
+/// A topic as a call names it. `write`: the number of the key to write with, for a call that writes.
+fn topic_of(f: &mut Fields, write: Option<Option<u32>>) -> Read<Given> {
+    let topic = Topic::read(f.text("name")?).ok_or(Malformed)?;
+    let unseen = f.some("unseen")?.unwrap_or(false);
+    let root = f.some("root")?;
     let all = f.maps("keys", |k| Ok((k.get::<u32>("number")?, layout::Key { secret: k.get("secret")?, inside: k.get("inside")? })))?;
-    let write: Option<u32> = if writes { f.some("stateKey")? } else { all.last().map(|(n, _)| *n) };
-    ensure(all.windows(2).all(|w| w[0].0 < w[1].0) && all.is_empty() == write.is_none())?;
-    Ok(write.map(|write| StateKeys { all, write }))
+    ensure(all.windows(2).all(|w| w[0].0 < w[1].0) && !(unseen && (root.is_some() || !all.is_empty())))?;
+    let write = write.unwrap_or_else(|| all.last().map(|(n, _)| *n));
+    ensure(unseen || all.is_empty() == write.is_none())?;
+    let keys = write.filter(|_| !unseen).map(|write| StateKeys { all, write });
+    Ok(Given { topic, root, keys, unseen })
+}
+fn topics_of(f: &mut Fields, write: Option<Option<u32>>) -> Read<Vec<Given>> {
+    let all = f.maps("topics", |t| topic_of(t, write))?;
+    ensure(all.iter().map(|g| g.topic).collect::<BTreeSet<_>>().len() == all.len())?;
+    Ok(all)
 }
 fn fact_of(f: &mut Fields, max_fuel: u64) -> Read<(Fact, Result<Brought, (&'static str, u64)>)> {
     let fact = Fact { id: f.get("id")?, request: f.get("request")?, at_ms: f.get("atMs")? };
     f.maybe_bytes("author")?;
-    Ok((fact, open_payload(max_fuel, f.bytes("payload")?)))
+    Ok((fact, payload_of(f, max_fuel)?))
+}
+/// Nothing that this program takes is proved beside its payload.
+fn payload_of(f: &mut Fields, max_fuel: u64) -> Read<Result<Brought, (&'static str, u64)>> {
+    let (payload, seal) = (f.bytes("payload")?, f.bytes("seal")?);
+    Ok(if seal.is_empty() { open_payload(max_fuel, payload) } else { Err(("codec:invalid_cbor", work::of_bytes(payload.len() + seal.len(), &[]))) })
 }
 
 fn require_time(last: u64, now: u64) -> Rule<()> {
@@ -400,9 +455,12 @@ impl Program {
         let kind = f.text("kind")?;
         if kind != "more" && kind != "next" {
             self.open = None;
+            self.given.clear();
+            self.nodes.clear();
+            self.edited.clear();
             self.asked = Asked::default();
-            if self.held.as_ref().is_some_and(|(_, tree)| tree.size() > MAX_KEPT) {
-                self.held = None;
+            if self.topics.size() > MAX_KEPT {
+                self.topics = Topics::default();
             }
         }
         match kind {
@@ -412,25 +470,46 @@ impl Program {
                 Ok(Map::of("about").list("interfaces", &INTERFACES, texts).list("adopts", &[], texts).number("guard", GUARD).encode())
             }
             "bound" => {
-                // Whoever orders asks this before anybody knows where the ledger is
-                let config: Config = decode(f.bytes("config")?).map_err(|_| No::Config)?;
-                let fuel = f.list("payloads", |r| Ok(bound(config.max_fuel, r.bytes()?)))?;
+                let ledger = ledger_of(&mut f)?;
+                let max = ledger.config.max_fuel;
+                let facts = f.maps("facts", |f| {
+                    let (payload, seal) = (f.bytes("payload")?, f.bytes("seal")?);
+                    Ok(if seal.is_empty() { bound(max, payload) } else { (work::of_bytes(payload.len() + seal.len(), &[]), Uses::default()) })
+                })?;
                 f.end()?;
-                Ok(Map::of("bounds").value("fuel", &fuel).encode())
+                let one = |(fuel, uses): &(u64, Uses), out: &mut Vec<u8>| {
+                    let uses: Vec<(String, How)> = uses.iter().map(|(topic, how)| (topic.name(), how)).collect();
+                    let uses = Map::new().number("fuel", *fuel).list("uses", &uses, |(name, how), out| {
+                        crate::cbor::head(out, 4, 2);
+                        crate::cbor::write_text(out, name);
+                        crate::cbor::write_text(out, how.name());
+                    });
+                    uses.write(out);
+                };
+                Ok(Map::of("bounds").list("facts", &facts, one).encode())
             }
             "start" => {
                 let ledger = ledger_of(&mut f)?;
-                let (keys, genesis) = (keys_of(&mut f, true)?, f.bytes("genesis")?);
+                let (genesis, write) = (f.bytes("genesis")?, key_of(&mut f)?);
+                let asks = !f.has("topics");
+                let given = topics_of(&mut f, Some(write))?;
                 f.end()?;
-                let mut tree = Tree::of(&start(&ledger.place, genesis)?, keys.as_ref())?;
-                let nodes = tree.nodes()?;
-                let answer = Map::of("done").bytes("root", &tree.root()).put("nodes", |out| write_nodes(&nodes, out)).encode();
-                self.held = Some((keys, tree));
-                Ok(answer)
+                let rows = start(&ledger.place, genesis)?;
+                let names: BTreeSet<Topic> = rows.keys().map(|(topic, ..)| *topic).collect();
+                if asks {
+                    let names: Vec<Topic> = names.into_iter().collect();
+                    return Ok(Map::of("topics").list("names", &names, |topic, out| crate::cbor::write_text(out, &topic.name())).encode());
+                }
+                ensure(given.iter().map(|g| g.topic).eq(names) && given.iter().all(|g| g.root.is_none() && !g.unseen))?;
+                self.go(given)?;
+                self.topics.write(Writes { rows: rows.into_iter().map(|(key, row)| (key, Some(row))).collect(), ..Writes::default() })?;
+                self.open = Some(Open::Start);
+                self.on()
             }
             "run" => {
-                let ledger = ledger_of(&mut f)?;
-                let (keys, root) = (keys_of(&mut f, true)?, f.get("root")?);
+                let ledger = Box::new(ledger_of(&mut f)?);
+                let write = key_of(&mut f)?;
+                let given = topics_of(&mut f, Some(write))?;
                 let facts = f.maps("facts", |f| fact_of(f, ledger.config.max_fuel))?;
                 // Else what has run out could be used again
                 let mut last = f.get("sinceMs")?;
@@ -438,52 +517,84 @@ impl Program {
                     require_time(last, fact.at_ms)?;
                     last = fact.at_ms;
                 }
-                let (trace, neighbours) = (f.get("trace")?, f.some("neighbours")?.unwrap_or(false));
+                let (each, trace, neighbours) = (f.get("each")?, f.some("trace")?, f.some("neighbours")?.unwrap_or(false));
                 f.end()?;
-                self.go(keys, &root)?;
-                self.open = Some(Open::Run(ledger, Run { facts, at: 0, loaded: 0, trace, neighbours, pending: None, traced: Vec::new() }));
+                // What only gets something without anybody looking has no root that a step could tell
+                if let Some(g) = given.iter().find(|g| g.unseen && trace.is_some()) {
+                    return Err(Stop::Fault(Fault::Topic(g.topic.name())).into());
+                }
+                self.go(given)?;
+                let run = Run {
+                    facts, at: 0, loaded: 0, trace, neighbours, each, pending: None, adds: Vec::new(), roots: Vec::new(), traced: Vec::new(),
+                };
+                self.open = Some(Open::Run(ledger, run));
+                self.on()
+            }
+            "merge" => {
+                ledger_of(&mut f)?;
+                let write = key_of(&mut f)?;
+                let given = f.map("topic", |t| topic_of(t, Some(write)))?;
+                let adds = f.list("adds", |r| read_add(r.bytes()?))?;
+                f.end()?;
+                ensure(!given.unseen)?;
+                self.go(Vec::from([given]))?;
+                self.open = Some(Open::Merge(adds));
                 self.on()
             }
             "judge" => {
                 let ledger = ledger_of(&mut f)?;
-                let root = f.get("root")?;
+                let given = topics_of(&mut f, None)?;
                 let (fact, brought) = f.map("fact", |f| fact_of(f, ledger.config.max_fuel))?;
                 let (evidence, keys, committed) = (f.bytes("evidence")?, f.maybe_bytes("editKeys")?, f.some::<Id>("committed")?);
                 f.end()?;
+                ensure(given.iter().all(|g| !g.unseen && g.keys.is_none()))?;
                 let none = || Ok(verdict(&Verdict::None));
-                let Ok((witness, long)) = read_evidence(evidence) else { return none() };
+                let names: Vec<Topic> = given.iter().map(|g| g.topic).collect();
+                let Ok(shown) = read_evidence(evidence) else { return none() };
+                // Only what the fact itself names, each with what is shown of it
+                if shown.len() != names.len() || !uses_of(&brought).iter().map(|(topic, _)| *topic).eq(names.iter().copied()) {
+                    return none();
+                }
                 // Whoever signed the step committed to these keys, or this says nothing about them
-                let keys = match keys.map(EditKeys::read).transpose() {
-                    Ok(keys) if keys.as_ref().map(EditKeys::hash) == committed => keys,
+                let keys = match keys.map(StepKeys::read).transpose() {
+                    Ok(read) if keys.map(keys_hash) == committed => read,
                     _ => return none(),
                 };
-                // Every part of a witness takes a byte at least
-                let limits = Limits { bytes: witness.len(), nodes: witness.len() };
-                let Some(tree) = Tree::shown(&root, witness, long, limits)? else { return none() };
-                self.open = Some(Open::Judge(Box::new(Judging { ledger, fact, brought, root, tree, keys, ready: false })));
+                let mut trees = Vec::with_capacity(names.len());
+                for (g, (witness, long)) in given.iter().zip(shown) {
+                    // Every part of a witness takes a byte at least
+                    let most = witness.map_or(0, <[u8]>::len);
+                    let Some(tree) = Tree::shown(g.root.as_ref(), witness, long, Limits { bytes: most, nodes: most })? else { return none() };
+                    trees.push((g.topic, tree));
+                }
+                let topics = Topics::shown(trees);
+                self.open = Some(Open::Judge(Box::new(Judging { ledger, fact, brought, names, topics, keys, ready: false })));
                 self.on()
             }
             "query" => {
-                let ledger = ledger_of(&mut f)?;
-                let (keys, root) = (keys_of(&mut f, false)?, f.get("root")?);
+                let ledger = Box::new(ledger_of(&mut f)?);
+                let given = topics_of(&mut f, None)?;
                 if f.text("interface")? != query::READ {
                     return Err(No::Interface);
                 }
                 let asked = decode(f.bytes("ask")?).map_err(|_| No::Interface)?;
                 f.end()?;
-                self.go(keys, &root)?;
+                ensure(given.iter().all(|g| !g.unseen))?;
+                self.go(given)?;
                 self.open = Some(Open::Query(ledger, asked));
                 self.on()
             }
             "changes" => {
                 ledger_of(&mut f)?;
-                let (keys, from, to) = (keys_of(&mut f, false)?, f.some("from")?, f.get("to")?);
+                let (from, given) = (f.some("from")?, f.map("topic", |t| topic_of(t, None))?);
                 if f.text("interface")? != query::ROWS {
                     return Err(No::Interface);
                 }
                 f.end()?;
-                self.go(keys, &to)?;
-                self.open = Some(Open::Changes(query::Following::new(from, to)));
+                ensure(!given.unseen)?;
+                let following = query::Following::new(given.topic, from, given.root);
+                self.go(Vec::from([given]))?;
+                self.open = Some(Open::Changes(following));
                 self.on()
             }
             "more" => {
@@ -499,19 +610,14 @@ impl Program {
         }
     }
 
-    /// Goes to a state, on the instance as it is if its keys are the same.
-    fn go(&mut self, keys: Option<StateKeys>, root: &Id) -> Rule<()> {
-        match &mut self.held {
-            Some((held, tree)) if *held == keys => tree.go(root),
-            _ => {
-                let tree = Tree::open(root, keys.as_ref())?;
-                self.held = Some((keys, tree));
-                Ok(())
-            }
-        }
+    /// Goes to the states of these topics, on what is here of them if the keys are the same.
+    fn go(&mut self, given: Vec<Given>) -> Rule<()> {
+        self.given = given;
+        self.topics.go(&self.given)
     }
-    fn tree(&mut self) -> Result<&mut Tree, No> {
-        self.held.as_mut().map(|(_, tree)| tree).ok_or(No::Message)
+    /// The number that the host knows a topic by.
+    fn number(&self, topic: &Topic) -> Rule<usize> {
+        self.given.iter().position(|g| g.topic == *topic).ok_or_else(|| Stop::Fault(Fault::Topic(topic.name())))
     }
 
     /// Takes in what was asked for, each list in its order.
@@ -522,9 +628,9 @@ impl Program {
         let judges = f.list("judges", |r| Ok(if r.some() { Some(r.bytes()?) } else { None }))?;
         ensure(nodes.len() == wanted.nodes.len() && signatures.len() == wanted.signatures.len() && judges.len() == wanted.judges.len())?;
         self.asked.wrong.clear();
-        for (digest, bytes) in wanted.nodes.into_iter().zip(nodes) {
-            if !self.tree()?.load(&digest, bytes)? {
-                self.asked.wrong.insert(digest);
+        for ((topic, digest), bytes) in wanted.nodes.into_iter().zip(nodes) {
+            if !self.topics.tree_mut(&topic)?.load(&digest, bytes)? {
+                self.asked.wrong.insert((topic, digest));
             }
         }
         for (signed, good) in wanted.signatures.into_iter().zip(signatures) {
@@ -544,12 +650,14 @@ impl Program {
             wanted.nodes.pop_last();
         }
         ensure(wanted.len() > 0)?;
-        let tree = self.held.as_ref().map(|(_, tree)| tree);
-        let nodes: Vec<(Id, Option<(Id, u32)>)> = wanted.nodes.iter().map(|d| (*d, tree.and_then(|t| t.place_of(d)))).collect();
-        let answer = Map::of("needs").some("nodes", &nodes, |(digest, place), out| {
-            let need = Map::new().bytes("digest", digest);
+        let mut nodes = Vec::with_capacity(wanted.nodes.len());
+        for (topic, digest) in &wanted.nodes {
+            nodes.push((self.number(topic)?, *digest, self.topics.tree(topic)?.place_of(digest), wrong.contains(&(*topic, *digest))));
+        }
+        let answer = Map::of("needs").some("nodes", &nodes, |(topic, digest, place, wrong), out| {
+            let need = Map::new().number("topic", *topic as u64).bytes("digest", digest);
             let need = if let Some((from, at)) = place { need.bytes("from", from).number("at", u64::from(*at)) } else { need };
-            if wrong.contains(digest) { need.value("wrong", &true) } else { need }.write(out);
+            if *wrong { need.value("wrong", &true) } else { need }.write(out);
         });
         let answer = answer.some("signatures", &wanted.signatures, |s, out| {
             Map::new().bytes("key", &s.key).bytes("message", &s.message).bytes("signature", &s.signature).write(out);
@@ -560,8 +668,8 @@ impl Program {
     fn or_needs<T>(&mut self, x: Rule<T>) -> Result<Result<T, Vec<u8>>, No> {
         match x {
             Ok(x) => Ok(Ok(x)),
-            Err(Stop::Fault(Fault::Missing(digest))) => {
-                self.asked.wanted.borrow_mut().nodes.insert(digest);
+            Err(Stop::Fault(Fault::Missing(Some(topic), digest))) => {
+                self.asked.wanted.borrow_mut().nodes.insert((topic, digest));
                 self.needs().map(Err)
             }
             Err(Stop::Fault(Fault::Asked)) => self.needs().map(Err),
@@ -580,11 +688,30 @@ impl Program {
                 }
                 if self.asked.wanted.borrow().len() > 0 { self.needs() } else { Ok(Map::of("ready").encode()) }
             }
+            Open::Merge(adds) => {
+                let topic = self.given.first().ok_or(No::Message)?.topic;
+                let lacking = self.lacking(&topic, adds)?;
+                if lacking.is_empty() {
+                    let rows = added(&self.topics, &topic, adds)?;
+                    self.topics.write(Writes { rows, ..Writes::default() })?;
+                    self.open = Some(Open::Start);
+                    return self.on();
+                }
+                self.asked.wanted.borrow_mut().nodes = lacking;
+                self.needs()
+            }
+            Open::Start => {
+                let committed = self.commit(false);
+                match self.or_needs(committed)? {
+                    Ok(_) => return Ok(self.made().encode()),
+                    Err(needs) => Ok(needs),
+                }
+            }
             Open::Judge(j) => {
                 if !j.ready {
                     if let Ok(x) = &j.brought {
                         // It has all of the state it will get
-                        j.ledger.gather(&j.tree, x, &j.fact, &self.asked).or_else(shown_too_little)?;
+                        j.ledger.gather(&j.topics, x, &j.fact, &self.asked).or_else(shown_too_little)?;
                         self.asked.wanted.borrow_mut().nodes.clear();
                     }
                     j.ready = true;
@@ -592,8 +719,7 @@ impl Program {
                 if self.asked.wanted.borrow().len() > 0 { self.needs() } else { Ok(Map::of("ready").encode()) }
             }
             Open::Query(ledger, questions) => {
-                let (_, tree) = self.held.as_ref().ok_or(No::Message)?;
-                let seen = Seen { tree, wanted: RefCell::new(BTreeSet::new()) };
+                let seen = Seen { topics: &self.topics, wanted: RefCell::new(BTreeSet::new()) };
                 let answers = query::answers(&ledger.state(&seen), &ledger.config, questions)?;
                 let lacking = seen.wanted.into_inner();
                 if lacking.is_empty() {
@@ -603,10 +729,10 @@ impl Program {
                 self.needs()
             }
             Open::Changes(following) => {
-                match following.part(self.tree()?)? {
+                match following.part(self.topics.tree_mut(&following.topic)?)? {
                     Ok(part) => Ok(part),
                     Err(lacking) => {
-                        self.asked.wanted.borrow_mut().nodes = lacking.into_iter().collect();
+                        self.asked.wanted.borrow_mut().nodes = lacking.into_iter().map(|digest| (following.topic, digest)).collect();
                         self.needs()
                     }
                 }
@@ -615,14 +741,53 @@ impl Program {
         self.open = Some(open);
         Ok(answer)
     }
+    /// What has to be loaded to put these into a topic.
+    fn lacking(&self, topic: &Topic, adds: &[Add]) -> Rule<BTreeSet<(Topic, Id)>> {
+        let seen = Seen { topics: &self.topics, wanted: RefCell::new(BTreeSet::new()) };
+        for add in adds {
+            let (table, key) = match add {
+                Add::Row(table, key, _) => (*table, key.clone()),
+                Add::Money(asset, _) => (Table::Balances, asset.to_vec()),
+            };
+            seen.there(&(*topic, table, key))?;
+        }
+        Ok(seen.wanted.into_inner())
+    }
+    /// Makes one edit in each topic that was written to, takes in the new nodes, and gives the keys of the edits if they are asked for. If parts are missing, this can be
+    /// done again once they are there: what is already edited stays so.
+    fn commit(&mut self, keys_too: bool) -> Rule<BTreeMap<Topic, Option<EditKeys>>> {
+        let mut missing = None;
+        for (at, g) in self.given.iter().enumerate() {
+            let Ok(tree) = self.topics.tree_mut(&g.topic) else { continue };
+            if !tree.has_changed() {
+                continue;
+            }
+            match within(&g.topic, tree.commit(keys_too)) {
+                Err(stop @ Stop::Fault(Fault::Missing(Some(topic), digest))) => {
+                    self.asked.wanted.borrow_mut().nodes.insert((topic, digest));
+                    missing = Some(stop);
+                    continue;
+                }
+                done => self.edited.insert(g.topic, done?),
+            };
+            let before = self.nodes.len();
+            self.nodes.extend(tree.nodes()?.into_iter().map(|node| NewNode { topic: at, before, node }));
+        }
+        missing.map_or_else(|| Ok(core::mem::take(&mut self.edited)), Err)
+    }
+    /// What this call made of its topics.
+    fn made(&self) -> Map {
+        let seen = self.given.iter().enumerate().filter_map(|(at, g)| Some((at, self.topics.tree(&g.topic).ok()?.root())));
+        let roots: Vec<(usize, Option<Id>)> = seen.collect();
+        Map::of("done").put("topics", |out| write_roots(&roots, out)).put("nodes", |out| write_nodes(&self.nodes, out))
+    }
     /// Collects what the facts that are not judged yet are known to need.
     fn load(&mut self, ledger: &Ledger, run: &mut Run) -> Result<(), No> {
-        let (_, tree) = self.held.as_ref().ok_or(No::Message)?;
         run.loaded = run.loaded.max(run.at);
         let mut whole = true;
         for (fact, x) in &run.facts[run.loaded..] {
             let there = match x {
-                Ok(x) => ledger.gather(tree, x, fact, &self.asked)?,
+                Ok(x) => ledger.gather(&self.topics, x, fact, &self.asked)?,
                 Err(_) => true,
             };
             whole &= there;
@@ -639,10 +804,7 @@ impl Program {
         let answer = match &mut open {
             Open::Run(ledger, run) => match self.step(ledger, run)? {
                 Some(answer) => answer,
-                None => match self.done(run)? {
-                    Ok(done) => return Ok(done),
-                    Err(needs) => needs,
-                },
+                None => return Ok(self.done(run)),
             },
             Open::Judge(j) => match self.verdict(j)? {
                 Ok(v) => return Ok(verdict(&v)),
@@ -650,9 +812,9 @@ impl Program {
             },
             Open::Changes(following) if !following.is_done() => {
                 // A long list may need more of the state than an instance has room for
-                if self.tree()?.size() > MAX_KEPT {
-                    let keys = self.held.take().and_then(|(keys, _)| keys);
-                    self.go(keys, &following.to)?;
+                if self.topics.size() > MAX_KEPT {
+                    self.topics = Topics::default();
+                    self.topics.go(&self.given)?;
                 }
                 self.open = Some(open);
                 return self.on();
@@ -662,96 +824,122 @@ impl Program {
         self.open = Some(open);
         Ok(answer)
     }
-    /// Judges the next fact. None after the last one, when the state is ready to be written.
+    /// Judges the next fact. None after the last one, when the states are ready to be given.
     fn step(&mut self, ledger: &Ledger, run: &mut Run) -> Result<Option<Vec<u8>>, No> {
-        if let Some(before) = run.pending {
-            let committed = self.tree()?.commit(run.trace != Trace::None);
-            let keys = match self.or_needs(committed)? {
+        if let Some(uses) = &run.pending {
+            let committed = self.commit(run.trace.is_some());
+            let mut keys = match self.or_needs(committed)? {
                 Ok(keys) => keys,
                 Err(needs) => return Ok(Some(needs)),
             };
-            let (trace, neighbours, tree) = (run.trace, run.neighbours, self.tree()?);
-            let evidence = if trace == Trace::Evidence {
-                let (witness, long) = tree.witness(before, neighbours)?;
-                Some(write_evidence(&witness, &long))
-            } else {
-                None
-            };
-            run.traced.push(Traced { root: tree.root(), keys, evidence });
+            let mut roots = Vec::new();
+            for topic in keys.keys().filter(|topic| run.trace.is_some() || uses.how(topic) == Some(How::Write)) {
+                roots.push((self.number(topic)?, self.topics.tree(topic)?.root()));
+            }
+            roots.sort_unstable_by_key(|(at, _)| *at);
+            run.roots.push(roots);
+            if let Some(trace) = run.trace {
+                let of = |(at, (topic, _)): (usize, (&Topic, How))| Some((at as u32, keys.remove(topic)??));
+                let keys = StepKeys(uses.iter().enumerate().filter_map(of).collect());
+                let mut shown = Vec::new();
+                if trace == Trace::Evidence {
+                    for (topic, _) in uses.iter() {
+                        shown.push(self.topics.tree_mut(topic)?.witness(run.neighbours)?);
+                    }
+                }
+                let evidence = (trace == Trace::Evidence).then(|| write_evidence(&shown));
+                run.traced.push(Traced { keys: (!keys.0.is_empty()).then(|| keys.bytes()), evidence });
+            }
             run.pending = None;
         }
         let Some((fact, x)) = run.facts.get(run.at) else {
-            let committed = self.tree()?.commit(false);
+            let committed = self.commit(false);
             return Ok(self.or_needs(committed)?.err());
         };
-        let noted = run.trace == Trace::Evidence;
-        let tree = self.tree()?;
-        let before = tree.at();
+        let noted = run.trace == Some(Trace::Evidence);
+        let uses = uses_of(x);
         if noted {
-            tree.record();
-        }
-        let (asked, (_, tree)) = (&self.asked, self.held.as_mut().ok_or(No::Message)?);
-        let judged = ledger.judge(tree, x, fact, asked).and_then(|mut j| {
-            if let Some(writes) = j.writes.take() {
-                tree.write(writes)?;
+            for (topic, _) in uses.iter() {
+                self.topics.tree_mut(topic)?.record();
             }
-            Ok(j)
+        }
+        let topics = &mut self.topics;
+        let judged = ledger.judge(topics, x, fact, &self.asked).and_then(|mut j| {
+            let writes = j.writes.take().unwrap_or_default();
+            let mut adds = Vec::new();
+            for (topic, all) in &writes.adds {
+                let at = self.given.iter().position(|g| g.topic == *topic).ok_or_else(|| Stop::Fault(Fault::Topic(topic.name())))?;
+                adds.extend(all.iter().map(|add| (at, write_add(add))));
+            }
+            topics.write(writes)?;
+            Ok((j, adds))
         });
         if judged.is_err() {
             if noted {
-                tree.forget();
+                for (topic, _) in uses.iter() {
+                    self.topics.tree_mut(topic)?.forget();
+                }
             }
             // All that is known by now to be missing, and not one thing after the other
             if let Ok(x) = x {
-                ledger.gather(tree, x, fact, asked)?;
+                ledger.gather(&self.topics, x, fact, &self.asked)?;
             }
         }
         Ok(Some(match self.or_needs(judged)? {
             Err(needs) => needs,
-            Ok(j) => {
+            Ok((j, adds)) => {
                 run.at += 1;
-                run.pending = (run.trace != Trace::None).then_some(before);
+                run.adds.push(adds);
+                run.pending = run.singly().then_some(uses);
                 outcome(&j.code, j.stage, j.fuel, &j.answer)
             }
         }))
     }
-    fn done(&mut self, run: &mut Run) -> Result<Result<Vec<u8>, Vec<u8>>, No> {
-        let nodes = self.tree()?.nodes();
-        let nodes = match self.or_needs(nodes)? {
-            Ok(nodes) => nodes,
-            Err(needs) => return Ok(Err(needs)),
+    fn done(&self, run: &Run) -> Vec<u8> {
+        let add = |(at, add): &(usize, Vec<u8>), out: &mut Vec<u8>| Map::new().number("at", *at as u64).bytes("add", add).write(out);
+        let answer = self.made().list("adds", &run.adds, |adds, out| {
+            crate::cbor::head(out, 4, adds.len() as u64);
+            adds.iter().for_each(|a| add(a, out));
+        });
+        let answer = if run.each { answer.list("each", &run.roots, |roots, out| write_roots(roots, out)) } else { answer };
+        if run.trace.is_none() {
+            return answer.encode();
+        }
+        let trace = |t: &Traced, out: &mut Vec<u8>| {
+            let hash = t.keys.as_deref().map(keys_hash);
+            let entry = Map::new().maybe("editKeys", hash.as_ref().map(|h| &h[..])).maybe("witness", t.evidence.as_deref());
+            entry.maybe("keys", t.keys.as_deref().filter(|_| t.evidence.is_some())).write(out);
         };
-        let answer = Map::of("done").bytes("root", &self.tree()?.root()).put("nodes", |out| write_nodes(&nodes, out));
-        let answer = if run.trace == Trace::None {
-            answer
-        } else {
-            answer.list("trace", &run.traced, |t, out| {
-                let hash = t.keys.as_ref().map(EditKeys::hash);
-                let entry = Map::new().bytes("root", &t.root).maybe("editKeys", hash.as_ref().map(|h| &h[..])).maybe("witness", t.evidence.as_deref());
-                entry.maybe("keys", t.keys.as_ref().filter(|_| t.evidence.is_some()).map(EditKeys::bytes).as_deref()).write(out);
-            })
-        };
-        Ok(Ok(answer.encode()))
+        answer.list("trace", &run.traced, trace).encode()
     }
 
     fn verdict(&mut self, j: &mut Judging) -> Result<Result<Verdict, Vec<u8>>, No> {
-        let Judging { ledger, fact, brought, root, tree, keys, .. } = j;
-        let judged = ledger.judge(tree, brought, fact, &self.asked).and_then(|mut judged| {
-            let mut after = Some(*root);
-            if let Some(writes) = judged.writes.take() {
-                tree.write(writes)?;
-                // Nobody signed that a step of a private ledger was taken who committed to no keys
-                if keys.is_none() && tree.is_private() {
-                    return Ok(Verdict::None);
+        let Judging { ledger, fact, brought, names, topics, keys, .. } = j;
+        let judged = ledger.judge(topics, brought, fact, &self.asked).and_then(|mut judged| {
+            topics.write(judged.writes.take().unwrap_or_default())?;
+            let mut roots = Vec::with_capacity(names.len());
+            // Nobody signed that a step of a private ledger was taken who committed to no keys. Where all of its topics are new, only whoever has the roots of
+            // all others can tell that it is one (judge.rs)
+            let private = names.iter().any(|topic| topics.tree(topic).is_ok_and(Tree::is_private));
+            for (at, topic) in names.iter().enumerate() {
+                let tree = topics.tree_mut(topic)?;
+                if tree.has_changed() {
+                    let own = keys.as_ref().and_then(|keys| keys.of(at));
+                    if private && keys.is_none() {
+                        return Ok(Verdict::None);
+                    }
+                    if keys.is_some() && own.is_none() || !tree.commit_with(own)? {
+                        return Ok(Verdict::Keys);
+                    }
                 }
-                after = tree.commit_with(keys.as_ref())?.then(|| tree.root());
+                roots.push(tree.root());
             }
-            Ok(after.map_or(Verdict::Keys, |root| Verdict::Outcome { code: judged.code.into(), stage: stage(judged.stage).into(), fuel: judged.fuel, root }))
+            Ok(Verdict::Outcome { code: judged.code.into(), stage: stage(judged.stage).into(), fuel: judged.fuel, roots })
         });
         match judged {
-            Err(Stop::Fault(Fault::Missing(_))) => Ok(Ok(Verdict::Short)),
+            Err(Stop::Fault(Fault::Missing(..))) => Ok(Ok(Verdict::Short)),
             // Rows that no program wrote are no state of a ledger
-            Err(Stop::Fault(Fault::State(_))) => Ok(Ok(Verdict::None)),
+            Err(Stop::Fault(Fault::State(_) | Fault::Topic(_))) => Ok(Ok(Verdict::None)),
             judged => self.or_needs(judged),
         }
     }
@@ -759,7 +947,7 @@ impl Program {
 /// What a witness lacks shows when it is judged.
 fn shown_too_little(stop: Stop) -> Rule<bool> {
     match stop {
-        Stop::Fault(Fault::Missing(_) | Fault::State(_)) => Ok(true),
+        Stop::Fault(Fault::Missing(..) | Fault::State(_) | Fault::Topic(_)) => Ok(true),
         stop => Err(stop),
     }
 }

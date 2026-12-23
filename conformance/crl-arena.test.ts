@@ -28,7 +28,7 @@ function largestContexts(): TransitionContext[] {
   }
   const input = small.inputs[0]!, output = small.outputs[0]!
   const id = (n: number): Val => ({ tag: 'bytes32', b: fixed(n) }), max: Val = { tag: 'u256', n: 2n ** 256n - 1n }
-  const account: Val = { tag: 'record', names: ['balance', 'object', 'owner', 'paidIn', 'resourceId', 'takenOut'], fields: [max, { tag: 'some', value: id(7) }, id(8), max, id(9), max] }
+  const account: Val = { tag: 'record', names: ['balance', 'object', 'owner', 'paidIn', 'resourceId', 'takenOut'], fields: [{ tag: 'some', value: max }, { tag: 'some', value: id(7) }, id(8), max, id(9), max] }
   const filled = (objects: number, accounts: number, datum: number): TransitionContext => ({ ...small, inputs: Array(objects).fill(withDatum(input, datum)), refInputs: Array(objects).fill(withDatum(input, datum)),
     outputs: Array(objects).fill(withDatum(output, datum)), signers: Array(16).fill(fixed(5)), statements: Array(MAX_TX_STATEMENTS).fill(small.statements[0]!), accounts: Array(accounts).fill(account) })
   const fits = (ctx: TransitionContext) => { try { encodeTransitionContext(ctx); return true } catch { return false } }

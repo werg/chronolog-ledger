@@ -1,13 +1,13 @@
 //! Something of another ledger, with what convinces this one of it: the state a committee signed, and the
-//! path from that state's root to the row, or to the gap where it would be. Anyone may carry an import; it
+//! path from the root of all its topics to the row, or to the gap where it would be. Anyone may carry an import; it
 //! needs no trust in who does. The committee comes with it and may be anyone's: whether to believe it is for
 //! the predicate that acts on it.
 use crate::cbor::{encode, head, write_text, Cbor};
 use crate::ids::{field_hash, sha256, Amount, DomainId, Id};
 use crate::quorum::{verify, Attestation, Certificate, Member};
-use crate::state::{pair, require, Host, Key, Rule, Table};
+use crate::state::{pair, require, Balance, Host, Key, Rule, Table, Topic};
 use crate::tree::proves;
-use crate::types::{AccountRecord, VersionedObject};
+use crate::types::VersionedObject;
 use crate::{choice, record};
 use alloc::{rc::Rc, vec::Vec};
 
@@ -17,7 +17,7 @@ choice! {
         Object = "object" { object: VersionedObject = "object" },
         /// What an account holds; never zero, since an empty account has no row.
         Account = "account" { balance: Amount = "balance", resource_id: Id = "resourceId", principal: Id = "principalId" },
-        /// That nobody has used up `import_id` there for `actor`.
+        /// That nobody has used up `import_id` there for the resource `actor`.
         Unused = "unused" { actor: Id = "actor", import_id: Id = "importId" },
     }
 }
@@ -82,11 +82,11 @@ impl LedgerImport {
     /// The row of the source's tables it shows, and what is in it; none when it says there is no such row.
     pub fn entry(&self) -> (Key, Option<Vec<u8>>) {
         match &self.row {
-            ImportedRow::Object { object } => ((Table::Objects, object.object_id.to_vec()), Some(encode(object))),
+            ImportedRow::Object { object } => ((object.held().topic(), Table::Objects, object.object_id.to_vec()), Some(encode(object))),
             ImportedRow::Account { balance, resource_id, principal } => {
-                ((Table::Accounts, pair(principal, resource_id)), Some(encode(&AccountRecord { balance: *balance })))
+                ((Topic::Account(*principal), Table::Balances, resource_id.to_vec()), Balance { amount: *balance }.row())
             }
-            ImportedRow::Unused { actor, import_id } => ((Table::Imports, pair(actor, import_id)), None),
+            ImportedRow::Unused { actor, import_id } => ((Topic::Supply(*actor), Table::Imports, pair(actor, import_id)), None),
         }
     }
     /// Check what it proves: its committee signed the state it names, and the row is in that state's tables,
@@ -95,8 +95,10 @@ impl LedgerImport {
         let a = &self.attestation;
         verify(a, &self.certificate, &self.committee, host)?;
         let here = !matches!(&self.row, ImportedRow::Object { object } if object.domain_id != a.domain_id);
+        let small = !matches!(&self.row, ImportedRow::Account { balance, .. } if !balance.is_u128() || *balance == Amount::ZERO);
         let (key, value) = self.entry();
-        require(here && proves(&a.state_root, &key, value.as_deref(), &self.proof), "import:not_in_state")
+        let shown = proves(&a.state_root, &key, value.as_deref(), &self.proof);
+        require(here && small && shown, "import:not_in_state")
     }
     /// Whether the log's authority names its ledger and committee.
     pub fn is_configured(&self, sources: &[ImportSource]) -> bool {

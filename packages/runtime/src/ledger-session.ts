@@ -299,7 +299,7 @@ export class LedgerSession {
    */
   config(overrides: Partial<Omit<LedgerProgramConfig, 'format' | 'crl'>> = {}): LedgerProgramConfig {
     return { format: LEDGER_PROGRAM_FORMAT, crl: this.refs.interpreter, predicates: 'wasm', logId: this.session.logId, domainId: this.domain,
-      authorityCutMs: '1', maxFuel: String(overrides.checkable ? CHECKABLE_FUEL : 10_000_000), revokedPrincipals: [], roles: [], programs: 'genesis', sources: [], ...overrides }
+      authorityCutMs: '1', maxFuel: String(overrides.checkable ? CHECKABLE_FUEL : 10_000_000), revokedPrincipals: [], roles: [], programs: 'open', sources: [], ...overrides }
   }
 
   /**

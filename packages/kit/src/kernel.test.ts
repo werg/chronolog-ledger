@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { sha256, toHex, utf8, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
+import { onceId, sha256, toHex, utf8, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
+import { recordTy, U256Ty, UnitTy, vec } from '@chronolog-ledger/crl-ref'
+import { predicate, reject, rules, total, tx, u256 } from './dsl.js'
+import { u256ToBytes } from '@chronolog-ledger/core'
+import { judgedBy, UNIT, wire } from './codec.js'
 import { escrow, lockEscrow, settleEscrow, signEscrowAgreement, type EscrowAgreement } from './escrow.js'
 import type { IntentPlan, NewOutput } from './intent.js'
 import { capability, owned, TestLedger, testSigner } from './testing.js'
@@ -17,7 +21,7 @@ function world() {
     deltas: [{ entry: cash(150n), direction: 'mint', capability: null }, { entry: pieces(1, 2), direction: 'mint', capability: null }],
     outputs: [{ ownership: owned(alice), resources: [cash(100n)] }, { ownership: owned(alice), resources: [cash(50n)] },
       { ownership: owned(alice), resources: [pieces(1, 2)] },
-      { ownership: owned(alice), capability: capability({ kind: 'MintCap', resourceIds: [usd.resourceId, art.resourceId].sort((a, b) => toHex(a) < toHex(b) ? -1 : 1) },
+      { ownership: owned(alice), capability: capability(alice, { kind: 'MintCap', resourceIds: [usd.resourceId, art.resourceId].sort((a, b) => toHex(a) < toHex(b) ? -1 : 1) },
         { delegationDepth: 2, limits: { total: 100n, perTx: 60n, period: null } }) }] }) as [VersionedObject, VersionedObject, VersionedObject, VersionedObject]
   return { l, usd, art, cash, pieces, money, more, works, mint }
 }
@@ -28,7 +32,8 @@ describe('resources', () => {
     expect(l.outcome({ signers: [alice.principalId], definitions: [usd] })).toBe('resource:already_defined')
     const euro = l.descriptor(bob, 'euro')
     expect(l.outcome({ signers: [alice.principalId], definitions: [euro] })).toBe('resource:issuer_unsigned')
-    expect(l.outcome({ signers: [bob.principalId], definitions: [{ ...euro, resourceId: unit(9) }] })).toBe('resource:invalid_descriptor')
+    // Another by the same name is another resource: what it is called says all of it
+    expect(toHex(l.descriptor(bob, 'euro', { displayDecimals: 2 }).resourceId)).not.toBe(toHex(euro.resourceId))
     expect(l.outcome({ signers: [bob.principalId], definitions: [euro] })).toBe('accepted')
   })
   it('conserves amounts', () => {
@@ -47,12 +52,12 @@ describe('resources', () => {
     expect(l.outcome(move(pieces(1), pieces(2)))).toBe('accepted')
     expect(l.outcome(move(pieces(1, 2), pieces(2)))).toBe('conservation:duplicate_unit')
     expect(l.outcome(move(pieces(1, 3)))).toBe('conservation:mismatch')
-    expect(l.outcome(move({ resourceId: art.resourceId, amount: 2n }))).toBe('conservation:wrong_kind')
-    const caps = capability({ kind: 'BurnCap', resourceIds: [l.descriptor(alice, 'pass').resourceId] })
+    expect(l.outcome(move({ resourceId: art.resourceId, amount: 2n }))).toBe('conservation:mismatch')
     const pass = l.descriptor(alice, 'pass', { kind: 'non-fungible' }), one: ResourceEntry = { resourceId: pass.resourceId, units: units(7) }
+    const caps = capability(alice, { kind: 'BurnCap', resourceIds: [pass.resourceId] })
     const [ticket, burn, mint] = l.apply({ signers: [alice.principalId], definitions: [pass], deltas: [{ entry: one, direction: 'mint', capability: null }],
       outputs: [{ ownership: owned(alice), resources: [one] }, { ownership: owned(alice), capability: caps },
-        { ownership: owned(alice), capability: capability({ kind: 'MintCap', resourceIds: [pass.resourceId] }) }] })
+        { ownership: owned(alice), capability: capability(alice, { kind: 'MintCap', resourceIds: [pass.resourceId] }) }] })
     l.apply({ signers: [alice.principalId], inputs: [{ object: ticket! }], refs: [burn!], deltas: [{ entry: one, direction: 'burn', capability: burn! }] })
     expect(l.outcome({ signers: [alice.principalId], refs: [mint!], deltas: [{ entry: one, direction: 'mint', capability: mint! }],
       outputs: [{ ownership: owned(alice), resources: [one] }] })).toBe('conservation:unit_already_minted')
@@ -62,7 +67,7 @@ describe('resources', () => {
     const gold = l.descriptor(bob, 'gold', { supplyPolicy: 'fixed' }), entry: ResourceEntry = { resourceId: gold.resourceId, amount: 5n }
     const define: IntentPlan = { signers: [bob.principalId], definitions: [gold], deltas: [{ entry, direction: 'mint', capability: null }],
       outputs: [{ ownership: owned(bob), resources: [entry] }] }
-    const cap: NewOutput = { ownership: owned(bob), capability: capability({ kind: 'MintCap', resourceIds: [gold.resourceId] }) }
+    const cap: NewOutput = { ownership: owned(bob), capability: capability(bob, { kind: 'MintCap', resourceIds: [gold.resourceId] }) }
     expect(l.outcome({ ...define, outputs: [...define.outputs!, cap] })).toBe('capability:not_issuable')
     l.apply(define)
     expect(l.outcome({ ...define, definitions: [] })).toBe('capability:not_found')
@@ -79,10 +84,10 @@ describe('capabilities', () => {
     expect(l.outcome(issue(30n, 31n))).toBe('capability:quantitative_exceeded')
     expect(l.outcome({ ...issue(10n), signers: [bob.principalId] })).toBe('capability:not_held')
     // Two signed at once against the same version both apply
-    const [first, second] = [issue(60n), issue(40n)]
+    const [first, second] = [{ ...issue(60n), once: { id: onceId(null, new Uint8Array(28)) } }, issue(40n)]
     l.apply(first)
     expect(l.outcome(issue(41n))).toBe('capability:quantitative_exceeded')
-    expect(l.outcome(first)).toBe('intent:duplicate_already_committed')
+    expect(l.outcome(first)).toBe('once:done')
     l.apply(second)
     expect(l.outcome(issue(1n))).toBe('capability:quantitative_exceeded')
     expect(l.state.grants.get(toHex(mint.objectId))).toMatchObject({ used: 100n, revoked: false })
@@ -116,7 +121,7 @@ describe('capabilities', () => {
   })
   it('revokes from the next use on, for everything under it, by whoever granted or delegated it', () => {
     const { l, usd, money, cash } = world()
-    const grant = capability({ kind: 'SpendCap', grantor: alice.principalId, resourceIds: [usd.resourceId], allowedRecipients: null }, { delegationDepth: 1 })
+    const grant = capability(alice, { kind: 'SpendCap', grantor: alice.principalId, resourceIds: [usd.resourceId], allowedRecipients: null }, { delegationDepth: 1 })
     const [cap] = l.apply({ signers: [alice.principalId], outputs: [{ ownership: owned(bob), capability: grant }] }) as [VersionedObject]
     const [helper] = l.apply({ signers: [bob.principalId], refs: [cap],
       outputs: [{ ownership: owned(carol), capability: { ...grant, delegationDepth: 0, lineage: [cap.objectId] } }] }) as [VersionedObject]
@@ -127,21 +132,20 @@ describe('capabilities', () => {
     // Neither a holder nor a stranger revokes what was granted to them
     expect(l.outcome(revoke(carol, helper))).toBe('capability:revoker_unsigned')
     expect(l.outcome(revoke(bob, cap))).toBe('capability:revoker_unsigned')
-    expect(l.outcome(revoke(alice, money))).toBe('capability:not_found')
+    expect(l.outcome(revoke(alice, { ...money, capability: grant }))).toBe('capability:not_found')
     for (const by of [alice, bob]) expect(l.outcome(revoke(by, helper))).toBe('accepted')
     // In the same transition, before the use
     expect(l.outcome({ ...spend(carol, helper), signers: [bob.principalId, carol.principalId], revoke: [helper] })).toBe('capability:revoked')
     l.apply(revoke(alice, cap))
     expect(l.outcome(spend(bob, cap))).toBe('capability:revoked')
     expect(l.outcome(spend(carol, helper))).toBe('capability:revoked')
-    expect(l.outcome(revoke(alice, cap))).toBe('intent:duplicate_already_committed')
-    expect(l.outcome({ ...revoke(alice, cap), commandId: unit(1) })).toBe('capability:revoked')
+    expect(l.outcome(revoke(alice, cap))).toBe('capability:revoked')
     expect(l.outcome({ signers: [bob.principalId], refs: [cap], outputs: [{ ownership: owned(dave), capability: { ...grant, delegationDepth: 0, lineage: [cap.objectId] } }] }))
       .toBe('capability:revoked')
   })
   it('never lets a holder use up a capability that has no total', () => {
     const { l } = world(), most = 2n ** 256n - 1n
-    const grant = capability({ kind: 'ActCap', grantor: alice.principalId, scope: 'anything', targetObjectId: null, boundDigest: null }, { delegationDepth: 1 })
+    const grant = capability(alice, { kind: 'ActCap', grantor: alice.principalId, scope: 'anything', targetObjectId: null, boundDigest: null }, { delegationDepth: 1 })
     const [cap] = l.apply({ signers: [alice.principalId], outputs: [{ ownership: owned(bob), capability: grant }] }) as [VersionedObject]
     const [child] = l.apply({ signers: [bob.principalId], refs: [cap],
       outputs: [{ ownership: owned(carol), capability: { ...grant, delegationDepth: 0, lineage: [cap.objectId] } }] }) as [VersionedObject]
@@ -154,11 +158,9 @@ describe('capabilities', () => {
   it('limits each period, and never reopens an earlier one', () => {
     const { l } = world()
     const token = l.descriptor(bob, 'token'), entry = (n: bigint): ResourceEntry => ({ resourceId: token.resourceId, amount: n })
-    const [cap] = l.apply({ signers: [bob.principalId], definitions: [token], outputs: [{ ownership: owned(bob), capability: capability(
+    const [cap] = l.apply({ signers: [bob.principalId], definitions: [token], outputs: [{ ownership: owned(bob), capability: capability(bob,
       { kind: 'MintCap', resourceIds: [token.resourceId] }, { limits: { total: 250n, perTx: null, period: { lengthMs: 1000n, amount: 100n } } }) }] }) as [VersionedObject]
-    // Equal payments are told apart by their command ids
-    let sent = 0
-    const mint = (n: bigint): IntentPlan => ({ signers: [bob.principalId], commandId: unit(++sent), refs: [cap], deltas: [{ entry: entry(n), direction: 'mint', capability: cap }],
+    const mint = (n: bigint): IntentPlan => ({ signers: [bob.principalId], refs: [cap], deltas: [{ entry: entry(n), direction: 'mint', capability: cap }],
       outputs: [{ ownership: owned(bob), resources: [entry(n)] }] })
     l.now = 1999n
     l.apply(mint(100n))
@@ -175,7 +177,7 @@ describe('capabilities', () => {
   it('lets a grantor allow spending, to named recipients, and nobody else grant it', () => {
     const { l, usd, cash, money } = world()
     const spec = { kind: 'SpendCap' as const, grantor: alice.principalId, resourceIds: [usd.resourceId], allowedRecipients: [carol.principalId] }
-    const grant = (by: typeof alice): IntentPlan => ({ signers: [by.principalId], outputs: [{ ownership: owned(bob), capability: capability(spec) }] })
+    const grant = (by: typeof alice): IntentPlan => ({ signers: [by.principalId], outputs: [{ ownership: owned(bob), capability: capability(alice, spec) }] })
     expect(l.outcome(grant(bob))).toBe('capability:grantor_unsigned')
     const [cap] = l.apply(grant(alice))
     const spend = (to: typeof alice, uses = [{ capability: cap!, spend: money, resourceId: usd.resourceId }]): IntentPlan => ({ signers: [bob.principalId],
@@ -225,7 +227,7 @@ describe('escrow', () => {
   })
   it('lets the arbiter hand one decision to someone else', () => {
     const s = inCash(), [box] = s.l.apply(s.plan) as [VersionedObject]
-    const [cap] = s.l.apply({ signers: [carol.principalId], outputs: [{ ownership: owned(dave), capability: capability(
+    const [cap] = s.l.apply({ signers: [carol.principalId], outputs: [{ ownership: owned(dave), capability: capability(carol,
       { kind: 'ActCap', grantor: carol.principalId, scope: 'escrow.release', targetObjectId: box.objectId, boundDigest: null }) }] }) as [VersionedObject]
     expect(s.l.outcome(settle(s, box, 'Release', dave, { refs: [cap], uses: [{ capability: cap, act: box, amount: 60n }] }))).toBe('accepted')
     expect(s.l.outcome(settle(s, box, 'Release', dave, { refs: [cap], uses: [{ capability: cap, act: box, amount: 59n }] }))).toBe('predicate:rejected(1006)')
@@ -250,10 +252,8 @@ describe('escrow', () => {
     const s = locked(w => ({ entry: w.pieces(1), from: w.works, rest: [w.pieces(2)] })), [box] = s.l.apply(s.plan) as [VersionedObject]
     const result = s.l.try(settle(s, box, 'Release', alice))
     if (!result.ok) throw new Error(result.code)
-    expect(result.effects).toHaveLength(1)
-    expect(result.effects[0]).toMatchObject({ topic: 'ledger.consumed', payload: { objectId: toHex(box.objectId), version: '0',
-      outputs: [{ owner: toHex(bob.principalId), resources: [{ quantity: '1', units: [toHex(unit(1))] }] }] } })
-    expect(result.state.intentions.get(result.effects[0]!.id)).toEqual(result.effects[0])
+    expect([...result.state.intentions.values()]).toMatchObject([{ topic: 'ledger.consumed', payload: { objectId: toHex(box.objectId), version: '0',
+      outputs: [{ owner: toHex(bob.principalId), resources: [{ quantity: '1', units: [toHex(unit(1))] }] }] } }])
   })
 })
 
@@ -266,6 +266,16 @@ describe('programs', () => {
     expect(bare.outcome({ signers: [alice.principalId], programs: [escrow] })).toBe('predicate:programs_closed')
     bare.programs = 'open'
     bare.apply({ signers: [alice.principalId], programs: [escrow] })
-    expect(bare.state.programs.keys()).toHaveLength(1)
+    expect(bare.state.programs.size).toBe(1)
+  })
+  it('says of a sum that it is none where a program could not hold it, and leaves nothing out', () => {
+    const all = (1n << 256n) - 1n, shares = predicate(recordTy({ shares: vec(U256Ty, 4) }), UnitTy, d => tx.target.cases({
+      OutputInit: () => total(d.get('shares'), x => x).match(reject(1), sum => rules([sum.eq(u256(all)), 2])) }, reject(3)))
+    const { l } = world(), take = (...of: bigint[]) => l.outcome({ signers: [alice.principalId], programs: [shares.program],
+      outputs: [{ ownership: judgedBy(shares.ref), datum: wire({ shares: of.map(u256ToBytes) }), redeemer: UNIT }] })
+    l.programs = 'open'
+    expect([take(all), take(all - 1n, 1n), take(0n, all, 0n)]).toEqual(['accepted', 'accepted', 'accepted'])
+    expect([take(all, 1n), take(1n, all), take(all, all, 5n), take(1n << 255n, 1n << 255n)]).toEqual(Array(4).fill('predicate:rejected(1)'))
+    expect(take(5n)).toBe('predicate:rejected(2)')
   })
 })

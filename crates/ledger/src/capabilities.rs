@@ -4,8 +4,8 @@ use crate::conservation::{strictly_sorted, sum, Definitions};
 use crate::ids::{object_principal, Amount, Id};
 use crate::state::{refuse, require, Fault, OrRefuse, Rule, State, Stop};
 use crate::types::{
-    Capability, CapabilitySpec, Direction, GrantRecord, Identity, IntentBody, ObjectRef, ProposedObject, ResourceDescriptor,
-    SupplyPolicy, Target, TargetKind, Use, VersionedObject, MAX_DELEGATION_DEPTH,
+    CapRef, Capability, CapabilitySpec, Definition, Direction, GrantRecord, Identity, IntentBody, ProposedObject, Revocation, SupplyPolicy,
+    Target, TargetKind, Use, VersionedObject, MAX_DELEGATION_DEPTH,
 };
 use alloc::{rc::Rc, vec::Vec};
 
@@ -32,70 +32,74 @@ impl<'a> Holder<'a> {
         held.or_refuse("capability:not_found")
     }
     /// The capability and every ancestor of it.
-    fn line(&self) -> impl Iterator<Item = &'a Id> {
-        core::iter::once(&self.object.object_id).chain(&self.capability.lineage)
+    fn line(&self) -> impl Iterator<Item = Granted> + 'a {
+        let giver = self.capability.giver;
+        core::iter::once(&self.object.object_id).chain(&self.capability.lineage).map(move |id| (giver, *id))
     }
 }
+
+/// A capability by whoever gave the first of its line, and its id.
+type Granted = (Id, Id);
 
 /// The grant records one transition reads and changes. Revocations come first, then uses; a use counts
 /// against the capability and every ancestor, summed over the transition before the check.
 pub struct Grants<'a> {
     state: State<'a>,
     effective_time_ms: u64,
-    pub changed: Vec<(Id, GrantRecord)>,
-    charges: Vec<(Id, Amount)>,
+    pub changed: Vec<(Granted, GrantRecord)>,
+    charges: Vec<(Granted, Amount)>,
 }
 impl<'a> Grants<'a> {
     pub fn new(state: State<'a>, effective_time_ms: u64) -> Self {
         Self { state, effective_time_ms, changed: Vec::new(), charges: Vec::new() }
     }
-    fn record(&self, id: &Id) -> Rule<GrantRecord> {
-        match self.changed.iter().find(|(x, _)| x == id) {
+    fn record(&self, of: &Granted) -> Rule<GrantRecord> {
+        match self.changed.iter().find(|(x, _)| x == of) {
             Some((_, g)) => Ok(g.clone()),
-            None => self.state.grant(id)?.or_refuse("capability:not_found"),
+            None => self.state.grant(&of.0, &of.1)?.or_refuse("capability:not_found"),
         }
     }
-    fn change(&mut self, id: &Id, g: GrantRecord) {
-        match self.changed.iter_mut().find(|(x, _)| x == id) {
+    fn change(&mut self, of: Granted, g: GrantRecord) {
+        match self.changed.iter_mut().find(|(x, _)| *x == of) {
             Some(row) => row.1 = g,
-            None => self.changed.push((*id, g)),
+            None => self.changed.push((of, g)),
         }
     }
     /// `may` holds for the signers, and for the guarded objects whose predicates will be asked.
-    fn revoke(&mut self, id: &Id, may: impl Fn(&Id) -> bool) -> Rule<()> {
-        let g = self.record(id)?;
+    fn revoke(&mut self, Revocation { id, giver }: &Revocation, may: impl Fn(&Id) -> bool) -> Rule<()> {
+        let g = self.record(&(*giver, *id))?;
         require(!g.revoked, "capability:revoked")?;
         let mut allowed = false;
         for x in core::iter::once(id).chain(&g.lineage) {
-            allowed = may(&self.record(x)?.revoker);
+            allowed = may(&self.record(&(*giver, *x))?.revoker);
             if allowed {
                 break;
             }
         }
         require(allowed, "capability:revoker_unsigned")?;
-        self.change(id, GrantRecord { revoked: true, ..g });
+        self.change((*giver, *id), GrantRecord { revoked: true, ..g });
         Ok(())
     }
     fn require_live(&self, o: Holder) -> Rule<()> {
-        for id in o.line() {
-            require(!self.record(id)?.revoked, "capability:revoked")?;
+        for of in o.line() {
+            require(!self.record(&of)?.revoked, "capability:revoked")?;
         }
         Ok(())
     }
     fn charge(&mut self, o: Holder, amount: Amount) -> Rule<()> {
         require(amount > Amount::ZERO, "capability:zero_amount")?;
-        for id in o.line() {
-            match self.charges.iter_mut().find(|(x, _)| x == id) {
+        for of in o.line() {
+            match self.charges.iter_mut().find(|(x, _)| *x == of) {
                 Some((_, n)) => *n = sum(*n, amount)?,
-                None => self.charges.push((*id, amount)),
+                None => self.charges.push((of, amount)),
             }
         }
         Ok(())
     }
     /// Check every charge against its record's limits and count it, in the order first charged.
     fn settle(&mut self) -> Rule<()> {
-        for (id, amount) in core::mem::take(&mut self.charges) {
-            let mut g = self.record(&id)?;
+        for (of, amount) in core::mem::take(&mut self.charges) {
+            let mut g = self.record(&of)?;
             // Counted only against a total: whoever acts names any amount, and must not fill a counter nothing bounds
             g.used = if g.limits.total.is_some() { sum(g.used, amount)? } else { Amount::ZERO };
             let now = match &g.limits.period {
@@ -110,12 +114,12 @@ impl<'a> Grants<'a> {
                 && g.limits.total.is_none_or(|n| g.used <= n)
                 && g.limits.period.as_ref().is_none_or(|p| g.used_in_period <= p.amount);
             require(within, "capability:quantitative_exceeded")?;
-            self.change(&id, g);
+            self.change(of, g);
         }
         Ok(())
     }
     fn issue(&mut self, id: &Id, c: &Capability, revoker: Id) {
-        self.change(id, issued(c, revoker));
+        self.change((c.giver, *id), issued(c, revoker));
     }
 }
 /// The most that one transaction at this time can still use of a capability, whose records these are with those of its ancestors. None without a limit.
@@ -147,11 +151,11 @@ pub fn issued(c: &Capability, revoker: Id) -> GrantRecord {
 
 /// The object whose predicate answers for revoking `id`: the nearest that granted or passed on it or an
 /// ancestor. None when a signer may revoke it.
-pub fn revoking_object<'a>(state: &State, id: &Id, signers: &[Id], guarded: &Guarded<'a>) -> Rule<Option<&'a VersionedObject>> {
-    let own = state.grant(id)?;
+pub fn revoking_object<'a>(state: &State, Revocation { id, giver }: &Revocation, signers: &[Id], guarded: &Guarded<'a>) -> Rule<Option<&'a VersionedObject>> {
+    let own = state.grant(giver, id)?;
     let mut revokers: Vec<Id> = own.iter().map(|g| g.revoker).collect();
     for x in own.iter().flat_map(|g| &g.lineage) {
-        revokers.extend(state.grant(x)?.map(|g| g.revoker));
+        revokers.extend(state.grant(giver, x)?.map(|g| g.revoker));
     }
     if revokers.iter().any(|r| signers.contains(r)) {
         return Ok(None);
@@ -211,8 +215,10 @@ impl<'a> Parts<'a> {
     fn signs(&self, id: &Id) -> bool {
         self.body.signers.contains(id)
     }
-    fn find(&self, r: &ObjectRef) -> Rule<Holder<'a>> {
-        Holder::of(self.inputs.iter().chain(self.refs).find(|o| o.object_id == r.object_id && o.version == r.version))
+    fn find(&self, r: &CapRef) -> Rule<Holder<'a>> {
+        let cap = Holder::of(self.inputs.iter().chain(self.refs).find(|o| o.object_id == r.object_id && o.version == r.version))?;
+        require(cap.capability.giver == r.giver, "capability:not_found")?;
+        Ok(cap)
     }
     /// Held, within its time and authority bounds, and not revoked, nor any ancestor of it. A capability is
     /// held by a signer who owns it, or by the predicate that guards it when the transition consumes it.
@@ -242,8 +248,8 @@ impl<'a> Parts<'a> {
     /// charges `grants` and returns the acts predicates see.
     pub fn authorize(&self, grants: &mut Grants) -> Rule<Vec<Act<'a>>> {
         let b = self.body;
-        for id in &b.revocations {
-            grants.revoke(id, |who| self.signs(who) || self.guarded.by(who).is_some())?;
+        for r in &b.revocations {
+            grants.revoke(r, |who| self.signs(who) || self.guarded.by(who).is_some())?;
         }
         let mut acts = Vec::new();
         let mut needed: Vec<(Need, Amount)> = Vec::new();
@@ -341,13 +347,15 @@ impl<'a> Parts<'a> {
                 let p = self.inputs.get(input as usize).and_then(|o| o.capability.as_ref());
                 require(p == Some(c), "capability:successor_mismatch")?;
             } else if c.lineage.is_empty() {
-                let new = |id: &Id| Ok(self.body.definitions.iter().find(|d| d.resource_id == *id).cloned().map(Rc::new));
-                let revoker = root_revoker(&c.spec, new)?;
+                let revoker = root_revoker(&c.spec, |id| Ok(self.definitions.new_one(id)))?;
+                require(c.giver == revoker, "capability:malformed")?;
                 require(self.signs(&revoker) || granting_object(out, self.guarded).is_some(), "capability:grantor_unsigned")?;
                 grants.issue(&object.object_id, c, revoker);
             } else {
                 let parent = Holder::of(self.inputs.iter().chain(self.refs).find(|o| Some(&o.object_id) == c.lineage.last()))?;
                 let p = parent.capability;
+                // What is left of its line lies with the one giver of them all
+                require(c.giver == p.giver, "capability:not_attenuated")?;
                 self.require_usable(parent, grants)?;
                 let line = c.lineage.split_last() == Some((&parent.object.object_id, &p.lineage[..]));
                 require(line && c.depth < p.depth && narrows(&c.spec, &p.spec) && within(c, p), "capability:not_attenuated")?;
@@ -392,7 +400,7 @@ fn within(c: &Capability, p: &Capability) -> bool {
 
 /// Who may revoke a root capability: its grantor, or the one issuer of its resources, which must all be
 /// defined and not of fixed supply.
-pub fn root_revoker(s: &CapabilitySpec, definition: impl Fn(&Id) -> Rule<Option<Rc<ResourceDescriptor>>>) -> Rule<Id> {
+pub fn root_revoker(s: &CapabilitySpec, definition: impl Fn(&Id) -> Rule<Option<Rc<Definition>>>) -> Rule<Id> {
     if let Some(grantor) = s.grantor() {
         return Ok(*grantor);
     }

@@ -1,5 +1,5 @@
 //! Ids and hash domains, over SHA-256, and amounts.
-use crate::cbor::{encode, ensure, head, place, write_bytes, write_text, Cbor, Malformed, Read, Reader};
+use crate::cbor::{ensure, head, place, write_bytes, write_text, Cbor, Malformed, Read, Reader};
 use alloc::{rc::Rc, vec::Vec};
 use crl_core::{sha256::hash, u256};
 
@@ -36,9 +36,6 @@ pub fn prefixed(name: &str, payload: &[u8]) -> Id {
 pub fn principal_id(key: &[u8]) -> Id {
     prefixed("chronolog/principal/v1", key)
 }
-pub fn resource_id(log: &Id, domain: &str, issuer: &Id, salt: &Id) -> Id {
-    Preimage::new("chronolog-ledger/resource/v1").raw(log).framed(domain).raw(issuer).raw(salt).hash()
-}
 /// What a ledger's genesis is called, as if it were a transaction.
 pub fn genesis_id(log: &Id, domain: &str) -> Id {
     Preimage::new("chronolog-ledger/genesis/v1").raw(log).framed(domain).hash()
@@ -49,9 +46,6 @@ pub fn fresh_object_id(tx: &Id, index: u32) -> Id {
 /// What a required signer signs.
 pub fn signed_payload(log: &Id, domain: &str, tx: &Id) -> Id {
     Preimage::new("chronolog-ledger/tx-sig/v1").raw(log).framed(domain).raw(tx).hash()
-}
-pub fn request_key(log: &Id, domain: &str, signers: &Vec<Id>, command: &Id) -> Id {
-    Preimage::new("chronolog-ledger/request/v1").raw(log).framed(domain).raw(&encode(signers)).raw(command).hash()
 }
 /// The hash of a map with one field, which a predicate can compute too.
 pub fn field_hash(name: &str, write: impl FnOnce(&mut Vec<u8>)) -> Id {
@@ -92,6 +86,15 @@ pub fn effect_id(request: &Id, slot: &str) -> Id {
 pub fn hex(b: &[u8]) -> alloc::string::String {
     b.iter().flat_map(|b| [b >> 4, b & 15]).map(|n| char::from_digit(n as u32, 16).unwrap_or('0')).collect()
 }
+pub fn unhex(s: &str) -> Option<Id> {
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let bytes: Option<Vec<u8>> = s.as_bytes().chunks(2).map(|two| Some(digit(two[0])? << 4 | digit(*two.get(1)?)?)).collect();
+    bytes?.try_into().ok()
+}
 
 /// The id of a domain, as Chronolog allows one: 1 to 128 characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,6 +128,19 @@ impl Amount {
     pub const ZERO: Self = Self([0; 32]);
     pub fn of(n: u64) -> Self {
         Self(u256::widen(n))
+    }
+    pub fn from_u128(n: u128) -> Self {
+        let mut all = [0; 32];
+        all[16..].copy_from_slice(&n.to_be_bytes());
+        Self(all)
+    }
+    /// Whether it is below 2^128, as all that there is of an asset has to be.
+    pub fn is_u128(&self) -> bool {
+        self.0[..16] == [0; 16]
+    }
+    /// What is left of it below 2^128.
+    pub fn low(&self) -> u128 {
+        self.0[16..].iter().fold(0, |n, b| n << 8 | u128::from(*b))
     }
     pub fn plus(self, other: Self) -> Option<Self> {
         u256::add(&self.0, &other.0).map(Self)

@@ -1,10 +1,13 @@
 //! Whoever runs the program: it keeps the nodes, answers what the program asks for, and refuses what no host would take.
 use ledger::cbor::{decode, ensure, write_bytes, Cbor, Malformed, Read};
 use ledger::ids::{hex, sha256, Id};
-use ledger::messages::{write_nodes, Fields, Map};
+use ledger::messages::{write_nodes, Fields, Map, NewNode};
 use ledger::program::Program;
 use ledger::tree::Tree;
 use std::collections::{BTreeMap, HashMap};
+
+/// A ledger's state: the root of each topic with something in it, by name.
+pub type State = BTreeMap<String, Id>;
 
 /// Numbers by chance, the same each time.
 pub struct Random(pub u64);
@@ -37,16 +40,30 @@ pub struct Place {
     pub creator: Vec<u8>,
     pub module: Id,
     pub config: Vec<u8>,
-    /// Number, secret, inside; the last one is written with.
-    pub keys: Vec<(u32, Id, Id)>,
+    /// Number, and what every topic's own two secrets are made from; the last one is written with.
+    pub keys: Vec<(u32, Id)>,
 }
 impl Place {
-    pub fn message(&self, kind: &'static str, keys: bool, writes: bool) -> Map {
+    /// `writes`: whether the call says which key it writes with.
+    pub fn message(&self, kind: &'static str, writes: bool) -> Map {
         let place = Map::new().bytes("log", &self.log).text("domain", &self.domain).bytes("creator", &self.creator).bytes("module", &self.module);
         let map = Map::of(kind).bytes("config", &self.config).put("place", |out| place.write(out));
-        let Some((last, ..)) = self.keys.last().filter(|_| keys) else { return map };
-        let map = map.list("keys", &self.keys, |(n, secret, inside), out| Map::new().number("number", u64::from(*n)).bytes("secret", secret).bytes("inside", inside).write(out));
-        if writes { map.number("stateKey", u64::from(*last)) } else { map }
+        match self.keys.last().filter(|_| writes) {
+            Some((last, _)) => map.number("stateKey", u64::from(*last)),
+            None => map,
+        }
+    }
+    /// The keys of a topic, each with its number.
+    pub fn keys_of(&self, topic: &str) -> Vec<(u32, Id, Id)> {
+        let of = |secret: &Id, part: u8| sha256(&[&secret[..], &[part], topic.as_bytes()].concat());
+        self.keys.iter().map(|(n, secret)| (*n, of(secret, 1), of(secret, 2))).collect()
+    }
+    /// A topic as a call names it.
+    pub fn topic(&self, name: &str, root: Option<&Id>, keys: bool) -> Map {
+        let keys = if keys { self.keys_of(name) } else { Vec::new() };
+        Map::new().text("name", name).maybe("root", root.map(|r| &r[..])).some("keys", &keys, |(n, secret, inside), out| {
+            Map::new().number("number", u64::from(*n)).bytes("secret", secret).bytes("inside", inside).write(out);
+        })
     }
 }
 #[derive(Clone, Debug)]
@@ -58,7 +75,7 @@ pub struct Fact {
 }
 impl Fact {
     pub fn write(&self, out: &mut Vec<u8>) {
-        Map::new().bytes("id", &self.id).bytes("request", &self.request).bytes("author", &[7; 32]).number("atMs", self.at_ms).bytes("payload", &self.payload).write(out);
+        Map::new().bytes("id", &self.id).bytes("request", &self.request).bytes("author", &[7; 32]).number("atMs", self.at_ms).bytes("payload", &self.payload).bytes("seal", &[]).write(out);
     }
 }
 
@@ -72,17 +89,29 @@ pub struct Judged {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Traced {
-    pub root: Id,
     pub edit_keys: Option<Id>,
     pub witness: Option<Vec<u8>>,
     pub keys: Option<Vec<u8>>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Done {
-    pub root: Id,
+    pub state: State,
     pub judged: Vec<Judged>,
     pub trace: Vec<Traced>,
+    /// The state after each fact, if that was asked for.
+    pub each: Vec<State>,
     pub nodes: usize,
+    /// The names of the topics it was about, and where the nodes lie that it brought.
+    pub topics: Vec<String>,
+    pub made: Vec<Id>,
+}
+/// What a batch is to give beside the outcomes.
+#[derive(Clone, Copy, Default)]
+pub struct Wants {
+    pub each: bool,
+    /// Topics that are only added to are not looked at, and get the adds in calls of their own.
+    pub merges: bool,
+    pub trace: Option<&'static str>,
 }
 pub type Table = BTreeMap<Vec<u8>, (Vec<u8>, BTreeMap<String, Vec<Id>>)>;
 
@@ -90,15 +119,41 @@ type NodeId = Id;
 /// Nodes by what they are called in the store, and the top one of each state.
 #[derive(Default)]
 pub struct Shelf {
-    nodes: HashMap<NodeId, (Vec<u8>, Vec<NodeId>)>,
-    pub tops: HashMap<Id, NodeId>,
+    pub nodes: HashMap<NodeId, (Vec<u8>, Vec<NodeId>)>,
+    pub tops: HashMap<(String, Id), NodeId>,
 }
-/// One instance with the names it uses.
+/// Which node of the store each digest of a topic is.
 #[derive(Default)]
+pub struct Known(HashMap<(String, Id), NodeId>);
+impl Known {
+    /// The node with `digest`, by the link that names it, or the top one of a state.
+    pub fn find(&mut self, shelf: &Shelf, topic: &str, digest: &Id, place: Option<(Id, u32)>) -> NodeId {
+        let of = |digest: &Id| (topic.to_owned(), *digest);
+        let node = match place {
+            Some((from, at)) => shelf.nodes[&self.0[&of(&from)]].1[at as usize],
+            None => shelf.tops[&of(digest)],
+        };
+        self.0.insert(of(digest), node);
+        node
+    }
+}
+/// Whether a signature by a key is one for a message.
+/// The hash by which a ledger's rules name the program that is here. Any other is one that nobody has.
+pub const MODULE: Id = [7; 32];
+/// What the program here answers when another ledger asks it. It has the same host to ask, and nothing of the state.
+pub fn other(verify: Verify, message: &[u8]) -> Option<Vec<u8>> {
+    let (mut host, nothing) = (Host::with(verify), Shelf::default());
+    let answer = host.send(&nothing, message);
+    Some(if kind(&answer) == "ready" { host.next(&nothing) } else { answer })
+}
+pub type Verify = fn(key: &[u8], message: &Id, signature: &[u8]) -> bool;
+/// One instance with the names it uses.
 pub struct Host {
     program: Program,
-    /// Which node of the store each digest was in this instance.
-    known: HashMap<Id, NodeId>,
+    known: Known,
+    pub verify: Verify,
+    /// The topics of the open call.
+    open: Vec<String>,
     /// What other programs answer: by module.
     pub others: HashMap<Id, Box<Other>>,
     /// Nodes that were given in all, how often something was asked, and how many signatures.
@@ -109,6 +164,16 @@ pub struct Host {
     pub said: Option<Vec<(Vec<u8>, Vec<u8>)>>,
     /// Give another node instead of every one so many, once.
     pub mistakes: Option<usize>,
+    /// Takes `needs` for the answer once a node is called wrong that was the right one.
+    pub gives_up: bool,
+}
+impl Default for Host {
+    fn default() -> Self {
+        Self {
+            program: Program::default(), known: Known::default(), verify: |key, message, signature| sign(key, message) == signature, open: Vec::new(), others: HashMap::new(),
+            given: 0, asked: 0, checked: 0, said: None, mistakes: None, gives_up: false,
+        }
+    }
 }
 /// What another program says to a `judge` message.
 pub type Other = dyn Fn(&[u8]) -> Option<Vec<u8>>;
@@ -123,6 +188,15 @@ pub fn fault(answer: &[u8]) -> String {
 }
 
 impl Host {
+    pub fn with(verify: Verify) -> Self {
+        Self { verify, ..Self::default() }
+    }
+    /// A host that can ask the program that is here about another ledger's steps.
+    pub fn among_others(verify: Verify) -> Self {
+        let mut host = Self::with(verify);
+        host.others.insert(MODULE, Box::new(move |message| other(verify, message)));
+        host
+    }
     fn call(&mut self, message: &[u8]) -> Vec<u8> {
         let answer = self.program.call(message);
         if let Some(said) = &mut self.said {
@@ -130,11 +204,20 @@ impl Host {
         }
         answer
     }
-    /// Puts a state on the shelf that no program started.
-    pub fn put(&mut self, shelf: &mut Shelf, tree: &mut Tree) -> Id {
-        let nodes = tree.nodes().unwrap();
-        let answer = Map::of("done").bytes("root", &tree.root()).put("nodes", |out| write_nodes(&nodes, out)).encode();
-        self.done(shelf, &answer, Vec::new()).root
+    /// Says which topics a message is about that is sent as it is.
+    pub fn open_for(&mut self, topics: &[&String]) {
+        self.open = topics.iter().map(|name| (*name).clone()).collect();
+    }
+    /// Puts a topic on the shelf that no program wrote.
+    pub fn put(&mut self, shelf: &mut Shelf, state: &mut State, topic: &str, tree: &mut Tree) -> Done {
+        let nodes: Vec<NewNode> = tree.nodes().unwrap().into_iter().map(|node| NewNode { topic: 0, before: 0, node }).collect();
+        let roots = [(0, tree.root())];
+        let answer = Map::of("done").put("topics", |out| ledger::messages::write_roots(&roots, out)).put("nodes", |out| write_nodes(&nodes, out)).encode();
+        self.open = vec![topic.into()];
+        self.done(shelf, &answer, state)
+    }
+    pub fn find(&mut self, shelf: &Shelf, topic: &str, digest: &Id, place: Option<(Id, u32)>) -> NodeId {
+        self.known.find(shelf, topic, digest, place)
     }
     /// Sends a message, and answers `needs` until there is something else.
     pub fn send(&mut self, shelf: &Shelf, message: &[u8]) -> Vec<u8> {
@@ -144,30 +227,30 @@ impl Host {
             self.asked += 1;
             let mut f = Fields::open(&answer).unwrap();
             f.text("kind").unwrap();
-            type Need = (Id, Option<Id>, Option<u32>, bool);
-            let nodes: Vec<Need> = f.maps("nodes", |n| Ok((n.get("digest")?, n.some("from")?, n.some("at")?, n.some("wrong")?.unwrap_or(false)))).unwrap();
+            type Need = (usize, Id, Option<Id>, Option<u32>, bool);
+            let nodes: Vec<Need> = f.maps("nodes", |n| Ok((n.get::<u32>("topic")? as usize, n.get("digest")?, n.some("from")?, n.some("at")?, n.some("wrong")?.unwrap_or(false)))).unwrap();
             let signatures: Vec<bool> = f.maps("signatures", |s| {
                 let (key, message, signature) = (s.bytes("key")?, s.get("message")?, s.bytes("signature")?);
-                Ok(sign(key, &message) == signature)
+                Ok((self.verify)(key, &message, signature))
             }).unwrap();
             let judges = f.maps("judges", |j| Ok((j.get::<Id>("module")?, j.bytes("message")?.to_vec()))).unwrap();
             f.end().unwrap();
             assert!(nodes.len() <= 1024);
             self.checked += signatures.len();
             let (mut bytes, mut wrong_now) = (Vec::new(), Vec::new());
-            for (digest, from, at, wrong) in &nodes {
-                let node = match (from, at) {
-                    (Some(from), Some(at)) => shelf.nodes[&self.known[from]].1[*at as usize],
-                    (None, None) => shelf.tops[digest],
-                    _ => panic!("half a place"),
-                };
-                self.known.insert(*digest, node);
-                assert_eq!(*wrong, last_wrong.contains(digest));
+            for (topic, digest, from, at, wrong) in &nodes {
+                let of = |digest: &Id| (self.open[*topic].clone(), *digest);
+                assert_eq!(from.is_some(), at.is_some());
+                let node = self.known.find(shelf, &self.open[*topic], digest, from.zip(*at));
+                if *wrong && self.gives_up {
+                    return answer;
+                }
+                assert_eq!(*wrong, last_wrong.contains(&of(digest)));
                 self.given += 1;
                 if !wrong && self.mistakes.is_some_and(|n| self.given.is_multiple_of(n)) {
                     let mut other = shelf.nodes[&node].0.clone();
                     *other.last_mut().unwrap() ^= 1;
-                    wrong_now.push(*digest);
+                    wrong_now.push(of(digest));
                     bytes.push(other);
                 } else {
                     bytes.push(shelf.nodes[&node].0.clone());
@@ -194,13 +277,18 @@ impl Host {
         }
     }
 
-    /// Takes `done`: puts the new nodes in the store, and checks that every link names one that is there.
-    fn done(&mut self, shelf: &mut Shelf, answer: &[u8], judged: Vec<Judged>) -> Done {
+    /// Takes `done`: puts the new nodes in the store, checks that every link names one that is there, and brings the topics up to date.
+    fn done(&mut self, shelf: &mut Shelf, answer: &[u8], state: &mut State) -> Done {
         let mut f = Fields::open(answer).unwrap();
         assert_eq!(f.text("kind").unwrap(), "done", "{:?}", String::from_utf8_lossy(answer));
-        let root: Id = f.get("root").unwrap();
+        type Roots = Vec<(u32, Option<Id>)>;
+        fn roots(f: &mut Fields, name: &str) -> Read<Roots> {
+            f.maps(name, |t| Ok((t.get("at")?, t.some("root")?)))
+        }
+        let topics = roots(&mut f, "topics").unwrap();
         enum Link { New(u32), From(Id, u32, u32) }
-        let nodes: Vec<(Id, Vec<u8>, Vec<Link>)> = f.maps("nodes", |n| {
+        type New = (usize, Id, Vec<u8>, Vec<Link>, u8);
+        let nodes: Vec<New> = f.maps("nodes", |n| {
             let links = n.maps("links", |l| Ok(match l.some("new")? {
                 Some(new) => Link::New(new),
                 None => {
@@ -209,85 +297,179 @@ impl Host {
                     Link::From(from, at, count.unwrap_or(1))
                 }
             }))?;
-            Ok((n.get("digest")?, n.bytes("bytes")?.to_vec(), links))
+            n.get::<u16>("near")?;
+            Ok((n.get::<u32>("topic")? as usize, n.get("digest")?, n.bytes("bytes")?.to_vec(), links, n.get::<u32>("level")? as u8))
         }).unwrap();
         let trace = f.maps("trace", |t| Ok(Traced {
-            root: t.get("root")?, edit_keys: t.some("editKeys")?, witness: t.maybe_bytes("witness")?.map(<[u8]>::to_vec), keys: t.maybe_bytes("keys")?.map(<[u8]>::to_vec),
+            edit_keys: t.some("editKeys")?, witness: t.maybe_bytes("witness")?.map(<[u8]>::to_vec), keys: t.maybe_bytes("keys")?.map(<[u8]>::to_vec),
         })).unwrap();
+        let each: Vec<Roots> = f.list("each", |r| (0..r.array()?).map(|_| {
+            ledger::cbor::Reader::any(r).and_then(|one| { let mut f = Fields::open(one)?; let one = (f.get("at")?, f.some("root")?); f.end()?; Ok(one) })
+        }).collect()).unwrap();
+        // Adds are read by whoever merges
+        f.list("adds", |r| r.any().map(|_| ())).unwrap();
         f.end().unwrap();
-        let mut made = Vec::new();
-        for (digest, bytes, links) in &nodes {
+        let set = |state: &mut State, roots: &Roots, open: &[String]| {
+            assert!(roots.windows(2).all(|two| two[0].0 < two[1].0));
+            for (at, root) in roots {
+                match root {
+                    Some(root) => state.insert(open[*at as usize].clone(), *root),
+                    None => state.remove(&open[*at as usize]),
+                };
+            }
+        };
+        let each = each.iter().scan(state.clone(), |state, roots| {
+            set(state, roots, &self.open);
+            Some(state.clone())
+        }).collect();
+        let mut made: Vec<(NodeId, u8)> = Vec::new();
+        for (topic, digest, bytes, links, level) in &nodes {
+            let name = &self.open[*topic];
             assert!(bytes.len() <= 8 * 1024 && links.len() <= 256, "{} bytes, {} links", bytes.len(), links.len());
             let links: Vec<NodeId> = links.iter().flat_map(|l| match l {
-                Link::New(n) => vec![made[*n as usize]],
-                Link::From(node, at, count) => shelf.nodes[&self.known[node]].1[*at as usize..(*at + *count) as usize].to_vec(),
+                Link::New(n) => {
+                    let (id, below) = made[*n as usize];
+                    assert!(below <= *level && nodes[*n as usize].0 == *topic);
+                    vec![id]
+                }
+                Link::From(node, at, count) => shelf.nodes[&self.known.0[&(name.clone(), *node)]].1[*at as usize..(*at + *count) as usize].to_vec(),
             }).collect();
             let id = sha256(&[&sha256(bytes)[..], &links.concat()].concat());
-            self.known.insert(*digest, id);
+            self.known.0.insert((name.clone(), *digest), id);
+            // The top one of a state is called by its root
+            if bytes[0] == 2 {
+                shelf.tops.insert((name.clone(), *digest), id);
+            }
             shelf.nodes.insert(id, (bytes.clone(), links));
-            made.push(id);
+            made.push((id, *level));
         }
-        // Without new nodes it is a state that was there
-        if let Some(top) = made.last() {
-            shelf.tops.insert(root, *top);
+        set(state, &topics, &self.open);
+        for (name, root) in state.iter() {
+            assert!(shelf.tops.contains_key(&(name.clone(), *root)), "no top for {name} {}", hex(root));
         }
-        assert!(shelf.tops.contains_key(&root), "no top for {}", hex(&root));
-        Done { root, judged, trace, nodes: nodes.len() }
+        Done { state: state.clone(), judged: Vec::new(), trace, each, nodes: nodes.len(), topics: self.open.clone(), made: made.into_iter().map(|(id, _)| id).collect() }
     }
     pub fn start(&mut self, shelf: &mut Shelf, place: &Place, genesis: &[u8]) -> Done {
-        let answer = self.send(shelf, &place.message("start", true, true).bytes("genesis", genesis).encode());
-        self.done(shelf, &answer, Vec::new())
+        let answer = self.send(shelf, &place.message("start", true).bytes("genesis", genesis).encode());
+        let mut f = Fields::open(&answer).unwrap();
+        assert_eq!(f.text("kind").unwrap(), "topics", "{:?}", String::from_utf8_lossy(&answer));
+        self.open = f.list("names", |r| r.text().map(str::to_owned)).unwrap();
+        let topics = |name: &String, out: &mut Vec<u8>| place.topic(name, None, true).write(out);
+        let answer = self.send(shelf, &place.message("start", true).bytes("genesis", genesis).list("topics", &self.open.clone(), topics).encode());
+        self.done(shelf, &answer, &mut State::new())
     }
-    pub fn run(&mut self, shelf: &mut Shelf, place: &Place, root: &Id, facts: &[Fact], trace: &str) -> Done {
-        let since = facts.first().map_or(0, |f| f.at_ms);
-        let message = place.message("run", true, true).number("sinceMs", since).bytes("root", root).list("facts", facts, Fact::write).text("trace", trace);
-        let message = if trace == "evidence" { message.value("neighbours", &true) } else { message };
+    /// The topics that each payload can reach and how, and what it counts at most.
+    pub fn bound(&mut self, place: &Place, payloads: &[&[u8]]) -> Vec<(u64, Vec<(String, String)>)> {
+        let fact = |payload: &&[u8], out: &mut Vec<u8>| Map::new().bytes("payload", payload).bytes("seal", &[]).write(out);
+        let answer = self.call(&place.message("bound", false).list("facts", payloads, fact).encode());
+        let mut f = Fields::open(&answer).unwrap();
+        assert_eq!(f.text("kind").unwrap(), "bounds");
+        f.maps("facts", |f| {
+            let uses = f.list("uses", |r| {
+                r.tuple(2)?;
+                Ok((r.text()?.to_owned(), r.text()?.to_owned()))
+            })?;
+            assert!(uses.windows(2).all(|two| two[0].0 < two[1].0));
+            Ok((f.get("fuel")?, uses))
+        }).unwrap()
+    }
+    pub fn run(&mut self, shelf: &mut Shelf, place: &Place, state: &State, facts: &[Fact], wants: Wants) -> Done {
+        let mut state = state.clone();
+        let bounds = self.bound(place, &facts.iter().map(|f| &f.payload[..]).collect::<Vec<_>>());
+        // Each with whether anybody looks what is there
+        let mut topics = BTreeMap::<String, bool>::new();
+        for (name, how) in bounds.iter().flat_map(|(_, uses)| uses) {
+            *topics.entry(name.clone()).or_default() |= how != "add" || !wants.merges;
+        }
+        self.open = topics.keys().cloned().collect();
+        let named: Vec<Vec<u8>> = topics.iter().map(|(name, seen)| if *seen { place.topic(name, state.get(name), true) } else { Map::new().text("name", name).value("unseen", &true) }.encode()).collect();
+        let message = place.message("run", true).number("sinceMs", facts.first().map_or(0, |f| f.at_ms)).list("facts", facts, Fact::write).value("each", &wants.each);
+        let message = message.list("topics", &named, |topic, out| out.extend(topic));
+        let message = if let Some(trace) = wants.trace { message.text("trace", trace) } else { message };
+        let message = if wants.trace == Some("evidence") { message.value("neighbours", &true) } else { message };
         let ready = self.send(shelf, &message.encode());
         assert_eq!(kind(&ready), "ready", "{:?}", String::from_utf8_lossy(&ready));
-        let judged = facts.iter().map(|_| {
+        let judged: Vec<Judged> = facts.iter().zip(&bounds).map(|(_, (most, _))| {
             let answer = self.next(shelf);
             let mut f = Fields::open(&answer).unwrap();
             assert_eq!(f.text("kind").unwrap(), "judged", "{:?}", String::from_utf8_lossy(&answer));
             let judged = Judged { code: f.text("code").unwrap().into(), stage: f.text("stage").unwrap().into(), fuel: f.get("fuel").unwrap(), answer: f.bytes("answer").unwrap().into() };
             f.end().unwrap();
+            assert!(judged.fuel <= *most);
             judged
         }).collect();
         let answer = self.next(shelf);
-        self.done(shelf, &answer, judged)
+        let mut done = Done { judged, ..self.done(shelf, &answer, &mut state) };
+        // What only came in, in the order of the facts
+        let mut adds = BTreeMap::<String, Vec<Vec<u8>>>::new();
+        let mut f = Fields::open(&answer).unwrap();
+        f.list("adds", |r| (0..r.array()?).try_for_each(|_| {
+            let mut one = Fields::open(r.any()?)?;
+            let (at, add) = (one.get::<u32>("at")?, one.bytes("add")?.to_vec());
+            one.end()?;
+            adds.entry(self.open[at as usize].clone()).or_default().push(add);
+            Ok(())
+        })).unwrap();
+        for (name, adds) in adds.into_iter().filter(|(name, _)| !topics[name]) {
+            let merged = self.merge(shelf, place, &mut state, &name, &adds);
+            done.nodes += merged.nodes;
+            done.made.extend(merged.made);
+        }
+        Done { state, ..done }
+    }
+    pub fn merge(&mut self, shelf: &mut Shelf, place: &Place, state: &mut State, topic: &str, adds: &[Vec<u8>]) -> Done {
+        let message = place.message("merge", true).put("topic", |out| place.topic(topic, state.get(topic), true).write(out));
+        self.open = vec![topic.into()];
+        let answer = self.send(shelf, &message.list("adds", adds, |add, out| write_bytes(out, add)).encode());
+        self.done(shelf, &answer, state)
     }
     /// What it says of a step, in its own words.
-    pub fn judge(&mut self, shelf: &Shelf, place: &Place, root: &Id, fact: &Fact, evidence: &[u8], keys: Option<&[u8]>, committed: Option<&Id>) -> Vec<u8> {
-        let message = place.message("judge", false, false).bytes("root", root).put("fact", |out| fact.write(out)).bytes("evidence", evidence);
+    pub fn judge(&mut self, shelf: &Shelf, place: &Place, state: &State, fact: &Fact, evidence: &[u8], keys: Option<&[u8]>, committed: Option<&Id>) -> Vec<u8> {
+        self.open = self.bound(place, &[&fact.payload]).remove(0).1.into_iter().map(|(name, _)| name).collect();
+        let topics: Vec<Vec<u8>> = self.open.iter().map(|name| place.topic(name, state.get(name), false).encode()).collect();
+        let message = place.message("judge", false).list("topics", &topics, |t, out| out.extend(t)).put("fact", |out| fact.write(out)).bytes("evidence", evidence);
         let answer = self.send(shelf, &message.maybe("editKeys", keys).maybe("committed", committed.map(|c| &c[..])).encode());
         if kind(&answer) == "ready" { self.next(shelf) } else { answer }
     }
-    pub fn query(&mut self, shelf: &Shelf, place: &Place, root: &Id, ask: &[u8]) -> Vec<u8> {
-        let answer = self.send(shelf, &place.message("query", true, false).bytes("root", root).text("interface", "ledger/read/1").bytes("ask", ask).encode());
-        let mut f = Fields::open(&answer).unwrap();
-        assert_eq!(f.text("kind").unwrap(), "answer");
-        f.bytes("bytes").unwrap().into()
+    /// Asks, with more topics each time it says that one is lacking.
+    pub fn query(&mut self, shelf: &Shelf, place: &Place, state: &State, ask: &[u8]) -> Vec<u8> {
+        self.open.clear();
+        loop {
+            let topics: Vec<Vec<u8>> = self.open.iter().map(|name| place.topic(name, state.get(name), true).encode()).collect();
+            let message = place.message("query", false).list("topics", &topics, |t, out| out.extend(t)).text("interface", "ledger/read/1").bytes("ask", ask);
+            let answer = self.send(shelf, &message.encode());
+            let mut f = Fields::open(&answer).unwrap();
+            if f.text("kind").unwrap() == "answer" {
+                return f.bytes("bytes").unwrap().into();
+            }
+            assert_eq!(f.text("code").unwrap(), "topics");
+            let name = f.text("name").unwrap().to_owned();
+            assert!(!self.open.contains(&name));
+            self.open.push(name);
+        }
     }
     /// Brings a device's tables from one state to another, and says how many rows and answers that took.
-    pub fn follow(&mut self, shelf: &Shelf, place: &Place, from: Option<&Id>, to: &Id, tables: &mut BTreeMap<String, Table>) -> (usize, usize) {
-        let message = place.message("changes", true, false).maybe("from", from.map(|f| &f[..])).bytes("to", to).text("interface", "ledger/rows/1");
-        let mut answer = self.send(shelf, &message.encode());
-        let (mut rows, mut answers) = (0, 1);
-        loop {
-            let last = take_rows(&answer, tables, &mut rows).unwrap();
-            if last {
-                return (rows, answers);
+    pub fn follow(&mut self, shelf: &Shelf, place: &Place, from: &State, to: &State, tables: &mut BTreeMap<String, Table>) -> (usize, usize) {
+        let (mut rows, mut answers) = (0, 0);
+        let names: std::collections::BTreeSet<&String> = from.keys().chain(to.keys()).collect();
+        for name in names.into_iter().filter(|name| from.get(*name) != to.get(*name)) {
+            self.open = vec![name.clone()];
+            let message = place.message("changes", false).maybe("from", from.get(name).map(|f| &f[..])).text("interface", "ledger/rows/1");
+            let mut answer = self.send(shelf, &message.put("topic", |out| place.topic(name, to.get(name), true).write(out)).encode());
+            loop {
+                answers += 1;
+                if take_rows(&answer, tables, &mut rows).unwrap() {
+                    break;
+                }
+                answer = self.next(shelf);
             }
-            answers += 1;
-            answer = self.next(shelf);
         }
+        (rows, answers)
     }
 }
 fn take_rows(answer: &[u8], tables: &mut BTreeMap<String, Table>, count: &mut usize) -> Read<bool> {
     let mut f = Fields::open(answer)?;
     assert_eq!(f.text("kind")?, "rows");
-    for table in f.list("emptied", |r| Ok(r.text()?.to_owned()))? {
-        tables.remove(&table);
-    }
     f.maps("rows", |r| {
         *count += 1;
         let (table, key) = (r.text("table")?.to_owned(), r.bytes("key")?.to_vec());

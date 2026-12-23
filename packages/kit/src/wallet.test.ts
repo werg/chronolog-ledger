@@ -1,18 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { encodeLedgerCbor, encodeTransitionIntent, toHex, type IntentBody, type VersionedObject } from '@chronolog-ledger/core'
-import { asset, buildIntent, defineAsset, formatAmount, offer, parseAmount, transfer, Wallet, withCommandId, type Approve, type IntentReview } from './index.js'
+import { encodePayload, encodeTransaction, onceId, onceUntil, toHex, type IntentBody, type VersionedObject } from '@chronolog-ledger/core'
+import { asset, buildIntent, defineAsset, formatAmount, offer, parseAmount, transfer, unsignedPayload, Wallet, type Approve, type IntentReview } from './index.js'
 import { owned, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
-import { executeTransition } from '@chronolog-ledger/ledger-program'
 
 const alice = testSigner('alice'), bob = testSigner('bob'), mallory = testSigner('mallory'), a = alice.principalId, b = bob.principalId
 function world() {
   const l = new TestLedger([alice, bob, mallory], { programs: [offer] }), usd = asset(TEST_LEDGER, a, { name: 'usd' }), $ = (amount: bigint) => ({ resourceId: usd.resourceId, amount })
   const [mine] = l.apply(defineAsset(usd, [{ to: a, entry: $(100n) }])) as [VersionedObject]
+  l.now = BigInt(Date.now())
   const submitted: string[] = []
-  const ledger = { ref: l.ref, object: async (id: string) => l.state.objects.get(id) ?? null,
-    submit: async (t: Parameters<Wallet<string>['ledger']['submit']>[0], { commandId }: { commandId: string }) => {
+  const ledger = { ref: l.ref, object: async (id: string) => l.state.objects.get(id) ?? null, bound: async (payload: Uint8Array) => l.bound(payload),
+    submit: async ({ evidence, ...transaction }: Parameters<Wallet<string>['ledger']['submit']>[0], { commandId }: { commandId: string }) => {
       submitted.push(commandId)
-      const result = executeTransition(l.state, t.intent, l.context(t.intent, t))
+      const result = l.run(transaction, evidence)
       if (!result.ok) return result.code
       l.state = result.state
       return 'accepted'
@@ -27,17 +27,17 @@ describe('a wallet', () => {
     const shy = wallet(alice, review => { seen.push(review); return false })
     expect(await shy.send(transfer([mine], a, b, $(30n)))).toBeNull()
     expect([seen[0]!.gives, submitted]).toEqual([[$(30n)], []])
-    expect(await wallet(alice).send(transfer([mine], a, b, $(30n)), { commandId: 'rent' })).toBe('accepted')
-    expect(submitted).toEqual(['rent'])
+    const rent = onceId(Math.floor(Date.now() / 60_000) + 20, new Uint8Array(28))
+    expect(await wallet(alice).send({ ...transfer([mine], a, b, $(30n)), once: { id: rent } })).toBe('accepted')
+    expect(submitted).toEqual([toHex(rent)])
   })
-  it('gives every request an id nobody can guess, and the same request the same one', async () => {
-    const { mine, $ } = world(), ids: string[] = [], plan = transfer([mine], a, b, $(30n))
-    const watched = (): Approve => (_, body) => { ids.push(toHex(body.commandId!)); return false }, { wallet } = world()
-    for (const options of [{}, {}, { commandId: 'one' }, { commandId: 'one' }, { commandId: 'two' }]) await wallet(alice, watched()).send(plan, options)
-    expect(new Set(ids).size).toBe(4)
-    expect(ids[2]).toBe(ids[3])
-    await wallet(alice, watched()).send({ ...plan, commandId: new Uint8Array(32).fill(7) }, { commandId: 'one' })
-    expect(ids[5]).toBe('07'.repeat(32))
+  it('gives every plan an id nobody can guess and that ends, and leaves one that has its own', async () => {
+    const { mine, $, wallet } = world(), ids: Uint8Array[] = [], plan = transfer([mine], a, b, $(30n)), watched: Approve = (_, body) => { ids.push(body.once.id); return false }
+    const own = onceId(7, new Uint8Array(28).fill(7)), began = Math.floor(Date.now() / 60_000)
+    for (const p of [plan, plan, { ...plan, once: { id: own } }, { ...plan, once: { id: own } }]) await wallet(alice, watched).send(p)
+    expect(new Set(ids.map(toHex)).size).toBe(3)
+    expect(ids.slice(2)).toEqual([own, own])
+    for (const id of ids.slice(0, 2)) expect(Math.abs(onceUntil(id)! - began - 7 * 24 * 60)).toBeLessThan(2)
   })
   it('reviews what this device holds, not what it was told, and signs what it reviewed', async () => {
     const { l, $, mine, wallet } = world()
@@ -46,16 +46,17 @@ describe('a wallet', () => {
     expect(await wallet(alice, r => { told.push(r); return true }).send(plan)).toBe('conservation:mismatch')
     expect(told[0]!.gives).toEqual([$(100n)])
     // An app that changes the intent while the person is reading it gets a signature on what was shown
-    const body = buildIntent(l.ref, transfer([mine], a, b, $(1n))) as IntentBody & { proposedOutputs: { ownership: unknown }[] }
+    const body = buildIntent(l.ref, { ...transfer([mine], a, b, $(1n)), once: { id: onceId(null, new Uint8Array(28)) } }) as IntentBody & { proposedOutputs: { ownership: unknown }[] }
     const signature = await wallet(alice, () => { body.proposedOutputs[0]!.ownership = owned(mallory); return true }).sign(body)
     expect(signature).not.toBeNull()
-    expect(executeTransition(l.state, { body, signatures: [signature!] }, l.context({ body, signatures: [signature!] }))).toMatchObject({ ok: false, code: 'auth:invalid_signature' })
+    expect(l.run({ intent: { body, signatures: [signature!] }, keys: [alice.publicKey], statements: [], imports: [] })).toMatchObject({ ok: false, code: 'auth:invalid_signature' })
   })
   it('asks nobody to sign what counts more than the ledger allows', async () => {
-    const { l, $, mine, submitted } = world(), plan = withCommandId(transfer([mine], a, b, $(30n))), asked: IntentReview[] = []
-    // 2,000, three objects and two entries, and a byte each: the intent with its signature, and the key
-    const work = 34_000n + BigInt(encodeLedgerCbor(encodeTransitionIntent(l.sign(plan))).length + alice.publicKey.length)
-    const wallet = (maxFuel: bigint) => new Wallet({ ref: { ...l.ref, maxFuel }, object: async (id: string) => l.state.objects.get(id) ?? null, submit: async () => { submitted.push('sent'); return 'sent' } }, alice, r => { asked.push(r); return true })
+    const { l, $, mine, submitted } = world(), plan = { ...transfer([mine], a, b, $(30n)), once: { id: onceId(Math.floor(Date.now() / 60_000) + 9, new Uint8Array(28)) } }, asked: IntentReview[] = []
+    const work = l.bound(unsignedPayload(l.ref, plan, buildIntent(l.ref, plan)))
+    // Signatures count by their size, which is known before
+    expect(l.bound(encodePayload(encodeTransaction(l.transaction(plan)), []))).toBe(work)
+    const wallet = (maxFuel: bigint) => new Wallet({ ref: { ...l.ref, maxFuel }, object: async (id: string) => l.state.objects.get(id) ?? null, bound: async p => l.bound(p), submit: async () => { submitted.push('sent'); return 'sent' } }, alice, r => { asked.push(r); return true })
     await expect(wallet(work - 1n).send(plan)).rejects.toThrow(`LEDGER_WORK_TOO_LARGE:${work}>${work - 1n}`)
     expect([asked, submitted]).toEqual([[], []])
     expect(await wallet(work).send(plan)).toBe('sent')

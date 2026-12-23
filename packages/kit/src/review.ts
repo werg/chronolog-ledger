@@ -130,7 +130,7 @@ export function reviewIntent(body: IntentBody, who: Uint8Array | readonly Uint8A
   const net = (sign: 1 | -1): ResourceEntry[] => [
     ...[...amounts].filter(([, n]) => n * BigInt(sign) > 0n).map(([k, n]) => ({ resourceId: ids.get(k)!, amount: n * BigInt(sign) })),
     ...[...units].map(([k, held]) => ({ resourceId: ids.get(k)!, units: sortIds([...held].filter(([, n]) => n * sign > 0).map(([u]) => ids.get(u)!)) })).filter(r => r.units.length)]
-  return { gives: net(-1), receives: net(1), pays, settles, locks, powers, revokes: body.revocations.map(toHex),
+  return { gives: net(-1), receives: net(1), pays, settles, locks, powers, revokes: body.revocations.map(r => toHex(r.id)),
     statements: body.readOnlyRefs.flatMap(r => r.kind === 'statement' ? [toHex(r.digest)] : []),
     imports: body.readOnlyRefs.flatMap(r => r.kind === 'import' ? [toHex(r.importId)] : []), concerns }
 }

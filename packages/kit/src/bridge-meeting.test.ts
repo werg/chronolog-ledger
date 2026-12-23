@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { committeeConfigHash, committeeOf, equalBytes, sha256, toHex, utf8, type ImportedRow, type LedgerImport, type ObjectRef, type VersionedObject } from '@chronolog-ledger/core'
-import { ledgerStateRoot, type LedgerState } from '@chronolog-ledger/ledger-program'
+import { type LedgerState } from '@chronolog-ledger/ledger-program/world'
 import {
-  accountOf, asset, Bridge, credit, defineAsset, followHandover, hold, openVault, payExit, placeHold, readHandover, readHold, readMessage, readVault, releaseExpired, returnDeposit, showState, signHandover,
+  accountOf, asset, beginVault, Bridge, credit, defineAsset, followHandover, hold, openVault, payExit, peerObject, placeHold, readHandover, readHold, readMessage, readVault, releaseExpired, returnDeposit, showState, signHandover,
   startClosing, takeClaim, vault as guard, type IntentPlan, type Signer,
 } from './index.js'
 import { drawnBytes, merged, MS, SEED, several, trying } from './meeting.js'
@@ -19,25 +19,29 @@ describe('whatever meets in one transition', () => {
     const everyone = [alice, bob, carol, mallory, ...members, ...others], usd = asset(TEST_LEDGER, a, { name: 'usd' }), $ = (amount: bigint) => ({ resourceId: usd.resourceId, amount })
     const home = new TestLedger(everyone, { programs: [guard, hold] }), run = trying(home)
     home.apply(defineAsset(usd, [a, m].map(to => ({ to, entry: $(1000n), toAccount: true }))))
-    const open = () => home.apply(openVault({ resourceId: usd.resourceId, away: L2, trust, limit: 500n, waitMs: WAIT }, c))[0]!, first = open(), second = open()
-    const bridges = [first, second].map(v => new Bridge({ home: { ...TEST_LEDGER, resourceId: usd.resourceId, vault: v.objectId }, away: L2, trust })) as [Bridge, Bridge], [bridge] = bridges, claim = bridge.claim.resourceId
-    const away = new TestLedger(everyone, { programs: [guard, bridge.policy.program], resources: [bridge.claim], objects: [bridge.peer] }, { logId: L2.logId, domainId: L2.domainId, authorityCutMs: 1n })
+    const open = () => home.apply(openVault({ resourceId: usd.resourceId, away: L2, trust, limit: 500n, waitMs: WAIT }, c))[0]!, opened = [open(), open()], peer = peerObject(L2, 0, { home: TEST_LEDGER, trust })
+    const bridges = opened.map(v => new Bridge({ home: { ...TEST_LEDGER, resourceId: usd.resourceId, vault: v.objectId }, away: L2, peer: peer.objectId })) as [Bridge, Bridge], [bridge] = bridges, claim = bridge.claim.resourceId
+    const [first, second] = bridges.map((x, i) => home.apply(beginVault(opened[i]!, x.claim.resourceId))[0]!) as [VersionedObject, VersionedObject]
+    const away = new TestLedger(everyone, { programs: [guard, ...bridges.map(x => x.policy.program)], resources: bridges.map(x => x.claim), objects: [peer] }, { logId: L2.logId, domainId: L2.domainId, authorityCutMs: 0n })
     const at = (what: ObjectRef | ImportedRow, by = members, of = committee) => away.export(what, of, by)
     // Bob has 80 away and has sent 20 home to alice; carol's 40 were never minted; the vaults are owed 30 each by a hold
     const [sent] = home.apply(bridge.deposit(first, { from: a, to: b, amount: 100n })) as [VersionedObject], [late] = home.apply(bridge.deposit(first, { from: a, to: c, amount: 40n })) as [VersionedObject]
-    away.apply(bridge.receive(bridge.peer, await home.export(sent, committee, members), b))
+    away.apply(bridge.receive(peer, await home.export(sent, committee, members), b))
+    // The other vault has a claim of its own, and only who holds that can close it
+    const [more] = home.apply(bridges[1].deposit(second, { from: a, to: b, amount: 7n })) as [VersionedObject]
+    away.apply(bridges[1].receive(peer, await home.export(more, committee, members), b))
     const [exit] = away.apply(bridge.exit({ from: b, to: a, amount: 20n })) as [VersionedObject]
     const holds = [first, second].map(v => {
       const p = { from: a, to: b, resourceId: usd.resourceId, amount: 30n, expiresMs: home.now }
       return home.apply({ ...placeHold(p), outputs: placeHold({ ...p, from: accountOf(v) }).outputs! })[0]!
     })
-    const rows = { exit, bobs: { kind: 'account', principalId: b, resourceId: claim, balance: 80n }, unminted: bridge.unminted(late) } as const
+    const rows = { exit, bobs: { kind: 'account', principalId: b, resourceId: claim, balance: 80n }, others: { kind: 'account', principalId: b, resourceId: bridges[1].claim.resourceId, balance: 7n }, unminted: bridge.unminted(late) } as const
     type Shown = Record<keyof typeof rows, LedgerImport>
-    const show = async (by = members, of = committee): Promise<Shown> => ({ exit: await at(rows.exit, by, of), bobs: await at(rows.bobs, by, of), unminted: await at(rows.unminted, by, of) })
+    const show = async (by = members, of = committee): Promise<Shown> => ({ exit: await at(rows.exit, by, of), bobs: await at(rows.bobs, by, of), others: await at(rows.others, by, of), unminted: await at(rows.unminted, by, of) })
     away.now = home.now
     const states: Shown[] = [await show(), await show(others, next)], later = async () => { away.now = home.now; states.push(await show()) }
-    const last = () => ({ root: ledgerStateRoot(away.state), throughMs: away.now }), hands = (v: VersionedObject, signers: readonly Signer[]) => signHandover(home.ref, { contract: v.objectId, era: 0n, from: committee, last: last(), to: next }, signers)
-    const vaults = (s: LedgerState) => [first, second].map(v => s.objects.get(hex(v))!), balance = (s: LedgerState, who: Uint8Array) => s.accounts.get(toHex(who) + toHex(usd.resourceId))?.balance ?? 0n
+    const last = () => ({ root: away.state.root, throughMs: away.now }), hands = (v: VersionedObject, signers: readonly Signer[]) => signHandover(home.ref, { contract: v.objectId, era: 0n, from: committee, last: last(), to: next }, signers)
+    const vaults = (s: LedgerState) => [first, second].map(v => s.objects.get(hex(v))!), balance = (s: LedgerState, who: Uint8Array) => s.balances.get(toHex(who) + toHex(usd.resourceId)) ?? 0n
 
     function moves() {
       const list: { name: string; plan: IntentPlan }[] = [], add = (name: string, f: () => IntentPlan) => { for (const plan of attempt(f)) list.push({ name, plan }) }
@@ -52,7 +56,8 @@ describe('whatever meets in one transition', () => {
           add(`exit${n}`, () => payExit(v, s.exit, m))
           add(`claim${n}`, () => takeClaim(v, s.bobs, b))
           add(`return${n}`, () => returnDeposit(v, late, s.unminted, m))
-          add(`close${n}`, () => startClosing(v, s.bobs, b, home.now))
+          add(`close${n}`, () => startClosing(v, i ? s.others : s.bobs, b, home.now))
+          add(`close by the other's claim${n}`, () => startClosing(v, i ? s.bobs : s.others, b, home.now))
           if (k !== 1) add(`show${n}`, () => showState(v, s.unminted, m))
         }
         for (const [who, by] of [['', members.slice(0, 3)], [' by half', members.slice(0, 2)], [' by another', others]] as const) add(`handover${who}${n}`, () => followHandover(v, hands(v, by), m))
@@ -66,7 +71,7 @@ describe('whatever meets in one transition', () => {
       let owing = 0n
       for (const [i, v] of vaults(home.state).entries()) {
         const p = readVault(v)!, q = readVault(vaults(after)[i]!)!, me = accountOf(v), over = p.closing !== null && p.closing.sinceMs + WAIT <= now
-        no(equalBytes(p.resourceId, q.resourceId) && equalBytes(p.claim, q.claim) && p.limit === q.limit && p.waitMs === q.waitMs && equalBytes(p.away.logId, q.away.logId) && equalBytes(p.away.domainIdHash, q.away.domainIdHash), 'other terms')
+        no(equalBytes(p.resourceId, q.resourceId) && equalBytes(p.claim!, q.claim!) && p.limit === q.limit && p.waitMs === q.waitMs && equalBytes(p.away.logId, q.away.logId) && equalBytes(p.away.domainIdHash, q.away.domainIdHash), 'other terms')
         const handed = !equalBytes(p.away.trust, q.away.trust) || p.away.era !== q.away.era || !same(p.away.base, q.away.base)
         if (handed) {
           const said = (plan.statements ?? []).filter(s => equalBytes(readHandover([s]).contract, v.objectId))
@@ -76,14 +81,14 @@ describe('whatever meets in one transition', () => {
         }
         const changed = (p.closing === null) !== (q.closing === null) || p.closing?.sinceMs !== q.closing?.sinceMs || !same(p.closing?.state, q.closing?.state)
         if (over) no(!changed, 'changed after it had closed')
-        else if (changed && !p.closing) no(!handed && q.closing!.sinceMs === now && (same(q.closing!.state, shown) || !shown && same(q.closing!.state, p.away.base)), 'closing begun wrong')
+        else if (changed && !p.closing) no(!handed && (!x || equalBytes('resourceId' in x.row ? x.row.resourceId : claim, bridges[i]!.claim.resourceId)) && q.closing!.sinceMs === now && (same(q.closing!.state, shown) || !shown && same(q.closing!.state, p.away.base)), 'closing begun wrong')
         else if (changed) {
           const s = handed ? q.away.base! : shown!
           no(s.throughMs > (p.closing!.state?.throughMs ?? -1n) && (q.closing ? same(q.closing.state, s) && q.closing.sinceMs === p.closing!.sinceMs && s.throughMs < p.closing!.sinceMs : s.throughMs >= p.closing!.sinceMs), 'closing went on wrong')
         }
         const paid = (plan.withdrawals ?? []).filter(w => equalBytes(w.principalId, me)).reduce((n, w) => n + w.amount, 0n)
         // What its hold owes it is a gift, and no message may count it
-        const made = after.objects.keys().filter(k => !home.state.objects.has(k)).map(k => readMessage(after.objects.get(k)!)).reduce((n, d) => n + (d?.kind === 'deposit' && equalBytes(d.vault, v.objectId) ? d.amount : 0n), 0n)
+        const made = [...after.objects].filter(([k]) => !home.state.objects.has(k)).map(([, o]) => readMessage(o)).reduce((n, d) => n + (d?.kind === 'deposit' && equalBytes(d.vault, v.objectId) ? d.amount : 0n), 0n)
         const gift = home.state.objects.has(hex(holds[i]!)) && !after.objects.has(hex(holds[i]!)) ? 30n : 0n
         no(balance(after, me) + paid >= balance(home.state, me) + made + gift, 'a deposit nobody paid')
         no(made === 0n || !p.closing && !changed && !handed, 'a deposit into a vault that changes')
@@ -131,6 +136,7 @@ describe('whatever meets in one transition', () => {
     }
     await round('open')
     const handed = run(followHandover(first, hands(first, members), m)).state, before = home.state
+    run.keep()
     home.state = handed
     await round('handed over')
     home.state = before

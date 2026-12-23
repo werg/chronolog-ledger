@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { expect, it } from 'vitest'
-import { toHex } from '@chronolog-ledger/core'
+import { fromHex, toHex } from '@chronolog-ledger/core'
+import { put, taken, type Exports } from '@chronolog-ledger/ledger-program/rust'
 import { instrumentWasmModule, WASM_FUEL_GLOBAL_EXPORT } from '@chronolog/peer-session/kernel'
 import { badTransactions, brim } from './bad-transactions.js'
-import { asLean, kernelRows, leanRequest, leanRows, named, type Scenario } from './ledger-fixtures.js'
+import { rustRows, type Scenario } from './ledger-fixtures.js'
 import { vectors } from './ledger-scenarios.js'
-import { MODULE } from './rust-oracle.js'
+import { inCompany, MODULE, transcript } from './rust-oracle.js'
 
 /**
  * What a transition takes the rules' module, in the instructions Chronolog's meter counts, for each unit it
@@ -20,33 +21,53 @@ const GUARD = 2_000, ROOM = 4
 const GROWS = 16 << 20
 
 const module = new WebAssembly.Module(instrumentWasmModule(new Uint8Array(readFileSync(MODULE))).bytes as BufferSource)
-type Exports = { memory: WebAssembly.Memory } & Record<string, WebAssembly.Global & ((...x: number[]) => number | bigint)>
 interface Taken { name: string; bound: number; asked: number; fuel: number; used: number; grew: number }
 const MOST = 1n << 60n
-const instance = () => new WebAssembly.Instance(module).exports as unknown as Exports
-/** Judge each step of a scenario; signatures are checked by the host and not counted. */
-function judge(e: Exports, s: Scenario): Taken[] {
-  const meter = e[WASM_FUEL_GLOBAL_EXPORT]!, line = new TextEncoder().encode(toHex(leanRequest(s)))
-  const metered = (f: () => number | bigint) => { meter.value = MOST; const x = f(); return [Number(MOST - (meter.value as bigint)), Number(x ?? 0)] as const }
-  meter.value = MOST
-  new Uint8Array(e.memory.buffer, (e.alloc!(line.length) as number) >>> 0, line.length).set(line)
-  if (!e.work_open!()) throw new Error('no request: ' + s.name)
-  const out: Taken[] = []
-  for (let i = 0; e.work_ready!(); i++) {
-    const [asked, bound] = metered(() => e.work_bound!()), before = e.memory.buffer.byteLength, [used] = metered(() => e.work_judge!())
-    out.push({ name: s.steps.length > 1 ? s.name + ': ' + s.steps[i]!.name : s.name, bound, asked, fuel: Number(e.work_fuel!()), used, grew: e.memory.buffer.byteLength - before })
+/** One instance of the program, and what each message takes it. */
+class Metered {
+  private readonly e = new WebAssembly.Instance(module).exports as unknown as Exports & { [WASM_FUEL_GLOBAL_EXPORT]: WebAssembly.Global }
+  get size(): number { return this.e.memory.buffer.byteLength }
+  call(message: Uint8Array): { answer: Uint8Array; used: number } {
+    const meter = this.e[WASM_FUEL_GLOBAL_EXPORT]
+    // What a host does itself, putting bytes in and taking them out, is not counted
     meter.value = MOST
+    const at = put(this.e, message)
+    meter.value = MOST
+    const said = this.e.call!(at, message.length), used = Number(MOST - (meter.value as bigint))
+    meter.value = MOST
+    return { answer: taken(this.e, said), used }
   }
-  return out
+}
+/** The most a fact may count, from the answer to `bound` about it alone. The program writes its messages in an order of their own, so it is found and not decoded. */
+function mostOf(answer: Uint8Array): number {
+  const said = /646675656c(?:([01].)|1[89ab]((?:..){1,8}?))64757365/.exec(toHex(answer))
+  if (!said) throw new Error('no bound: ' + toHex(answer))
+  return parseInt(said[1] ?? said[2]!, 16)
+}
+/** All that the program says in judging each step, with the parts of the tree that a host brings it. The host itself checks signatures, which is not counted. */
+function judge(e: Metered, s: Scenario, talks = transcript(s.request())): Taken[] {
+  const rows = rustRows([s])[0]!
+  return talks.map((talk, i) => {
+    const step = s.steps[i]!, before = e.size, all = talk.map(([message, answer]) => {
+      const x = e.call(fromHex(message))
+      if (toHex(x.answer) !== answer) throw new Error(`${s.name}: ${step.name}: another answer`)
+      return x
+    })
+    return { name: s.steps.length > 1 ? s.name + ': ' + step.name : s.name, bound: mostOf(all[0]!.answer), asked: all[0]!.used, fuel: Number(rows[i]!.fuel),
+      used: all.slice(1).reduce((n, x) => n + x.used, 0), grew: e.size - before }
+  })
 }
 const per = (n: number, of: number) => Math.round(n / of)
 
 it('takes no more for what it counts than the guard leaves room for', { timeout: 600_000 }, async () => {
-  const bad = badTransactions(), together = instance(), all: (Taken & { alone: number })[] = []
-  for (const s of [...bad, ...vectors()]) {
-    const company = judge(together, s), alone = judge(instance(), s)
-    company.forEach((x, i) => all.push({ ...x, alone: alone[i]!.used }))
-    await new Promise<void>(done => { setImmediate(done) })
+  const scenarios = [...badTransactions(), ...vectors()], all: (Taken & { alone: number })[] = []
+  for (let at = 0; at < scenarios.length; at += 8) {
+    const some = scenarios.slice(at, at + 8), together = new Metered(), talks = inCompany(some.map(s => s.request()))
+    for (const [i, s] of some.entries()) {
+      const company = judge(together, s, talks[i]!), alone = judge(new Metered(), s)
+      company.forEach((x, j) => all.push({ ...x, alone: alone[j]!.used }))
+      await new Promise<void>(done => { setImmediate(done) })
+    }
   }
   const worst = all.sort((a, b) => b.used / b.fuel - a.used / a.fuel)
   console.info(['instructions a unit, instructions, units', ...worst.slice(0, 40).map(x => `${String(per(x.used, x.fuel)).padStart(5)} ${String(x.used).padStart(11)} ${String(x.fuel).padStart(8)}  ${x.name}`)].join('\n'))
@@ -65,16 +86,6 @@ it('takes no more for what it counts than the guard leaves room for', { timeout:
   }
 })
 
-it('decides them alike in the kernel, in Lean and in Rust', { timeout: 600_000 }, async () => {
-  // One at a time: a worker that computes for a minute without a pause fails its run
-  for (const s of badTransactions(2)) {
-    expect(named(s, leanRows([s])[0]!)).toEqual(named(s, kernelRows(s).map(asLean)))
-    await new Promise<void>(done => { setImmediate(done) })
-  }
-})
-
-it('decides alike what counts exactly the most there may be, one step less and one more', { timeout: 600_000 }, () => {
-  const all = brim(), rows = all.flatMap(s => kernelRows(s))
-  expect(rows.map(r => [r.code, r.fuel])).toEqual([['accepted', 4_000_000n], ['predicate:fuel_exhausted@5', 3_999_999n], ['bounds:exceeded@1', expect.any(BigInt)]])
-  expect(leanRows(all)).toEqual(all.map(s => kernelRows(s).map(asLean)))
+it('counts to the unit where the most there may be ends', { timeout: 600_000 }, () => {
+  expect(rustRows(brim()).flat().map(r => [r.code, r.fuel])).toEqual([['accepted', 4_000_000n], ['predicate:fuel_exhausted@5', 3_999_999n], ['bounds:exceeded@1', expect.any(BigInt)]])
 })

@@ -1,11 +1,11 @@
 import {
   asRecord, bytesToU256, encodeLedgerCbor, expectTag, fixedBytes, isUnits, quantity, statementDigest, statementType, toCbor, u256ToBytes,
-  type ObjectRef, type ResourceEntry, type SignedStatement,
+  type ResourceEntry, type SignedStatement,
 } from '@chronolog-ledger/core'
 import { Bytes32Ty, option, recordTy, ResourceEntryView, U64Ty, UnitTy, variantTy } from '@chronolog-ledger/crl-ref'
 import { readTerms, type Guarding } from './codec.js'
 import { actsFor, allocated, and, holdsExactly, id, no, not, paysTo, predicate, reject, rules, signedBy, tx, u256, u64, or, type Term } from './dsl.js'
-import { signStatement, type Guarded, type LedgerRef, type NewOutput, type Signer } from './intent.js'
+import { signStatement, type Guarded, type Held, type LedgerRef, type NewOutput, type Signer } from './intent.js'
 
 /**
  * Escrow: a buyer locks one asset (an amount or units) under an agreement buyer and seller signed.
@@ -79,7 +79,7 @@ export const lockEscrow = (ledger: LedgerRef, t: EscrowTerms, agreement: SignedS
   resources: [t.asset], datum: escrowDatum({ ...t, agreement: statementDigest(agreement.core) }), redeemer: action('Lock'),
 })
 /** Settle one escrow: its input and the payout allocated to it. */
-export function settleEscrow(object: ObjectRef, t: EscrowTerms, how: 'Release' | 'Refund'): { input: Guarded; output: NewOutput } {
+export function settleEscrow(object: Held, t: EscrowTerms, how: 'Release' | 'Refund'): { input: Guarded; output: NewOutput } {
   return { input: { object, redeemer: action(how) }, output: { resources: [t.asset], allocatedTo: object,
     ownership: { kind: 'ownedByPrincipal', principalId: how === 'Release' ? t.seller : t.buyer } } }
 }

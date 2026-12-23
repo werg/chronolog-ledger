@@ -54,7 +54,7 @@ function filled<T>(x: T, p: Place): T {
       case 'account': return objectPrincipal(object(i as number))
       default: {
         const r = TREASURY.resources![i as number]!
-        return resourceId(p.logId, p.domainId, walk(r.issuer) as Uint8Array, r.salt as Uint8Array)
+        return resourceId({ ...r, issuerPrincipalId: walk(r.issuer) as Uint8Array, originLogId: p.logId, originDomainId: p.domainId } as never)
       }
     }
   }
@@ -95,7 +95,7 @@ describe('a genesis', () => {
     expect([shared('escrow'), shared('other'), shared('x'.repeat(128)), shared('x'.repeat(129)), shared('a/b')])
       .toEqual(['accepted', 'object:invalid_genesis', 'object:invalid_genesis', 'genesis:malformed', 'genesis:malformed'])
     // The reader in TypeScript, on the same edge
-    const described = (originDomainId: string) => () => decodeResourceDescriptor(toCbor({ resourceId: fixed(1), kind: 'fungible', originLogId: fixed(1), originDomainId, issuerPrincipalId: fixed(1), salt: fixed(1),
+    const described = (originDomainId: string) => () => decodeResourceDescriptor(toCbor({ kind: 'fungible', originLogId: fixed(1), originDomainId, issuerPrincipalId: fixed(1), salt: fixed(1),
       displayDecimals: 0, supplyPolicy: 'fixed', maxSupply: null, policyPredicateRef: null, metadataDigest: fixed(1) }))
     expect(described('x'.repeat(128))).not.toThrow()
     expect(described('x'.repeat(129))).toThrow('domain id')
@@ -112,13 +112,16 @@ describe('a genesis', () => {
       ['a program that is none', 'predicate:invalid_program', { programs: [encode('x')] }],
       ['a resource twice', 'resource:already_defined', { resources: [usd, usd] }],
       ['a capped resource without a cap', 'resource:invalid_descriptor', { resources: [{ ...usd, supplyPolicy: 'capped' }] }],
+      ['a supply for a predicate to decide, and no predicate', 'resource:invalid_descriptor', { resources: [{ ...usd, supplyPolicy: 'predicate-controlled' }] }],
       ['a policy the ledger lacks', 'predicate:unknown_program', { resources: [{ ...usd, supplyPolicy: 'predicate-controlled', policyPredicateRef: policy }] }],
       ['an account twice', 'account:malformed', { ...base, accounts: [account(0, 1n), account(0, 1n)] }],
       ['an account of nothing', 'conservation:zero_dust', { ...base, accounts: [account(0, 0n)] }],
       ['an account of units', 'conservation:wrong_kind', { ...base, accounts: [account(3, 1n)] }],
       ['an account of what nobody defined', 'conservation:unknown_resource', { ...base, accounts: [{ owner: N.creator, resourceId: fixed(9), amount: 1n }] }],
+      ['an account over the cap', 'conservation:cap_exceeded', { ...base, accounts: [account(1, 51n)] }],
       ['an account and an object over the cap', 'conservation:cap_exceeded', { ...base, accounts: [account(1, 30n)], objects: [thing({ resources: [{ resourceId: N.resource(1), amount: 21n }] })] }],
-      ['accounts that sum over 2^256', 'conservation:u256_overflow', { ...base, accounts: [account(0, 2n ** 256n - 1n), account(0, 1n, bob.principalId)] }],
+      ['accounts that sum to 2^128', 'conservation:supply_too_large', { ...base, accounts: [account(0, 2n ** 128n - 1n), account(0, 1n, bob.principalId)] }],
+      ['accounts that sum over 2^256', 'conservation:supply_too_large', { ...base, accounts: [account(0, 2n ** 256n - 1n), account(0, 1n, bob.principalId)] }],
       ['a capability that carries value', invalid, { ...base, objects: [{ ...cap(act), resources: [coin] }] }],
       ['an object of 17 resources', invalid, { resources: many, objects: [thing({ resources: many.map((_, i) => ({ resourceId: N.resource(i), amount: 1n })) })] }],
       ['a capability with a parent', invalid, { ...base, objects: [cap(act, { lineage: [N.object(0)] })] }],

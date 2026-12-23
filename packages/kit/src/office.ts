@@ -1,7 +1,7 @@
 import { expectTag, utf8 } from '@chronolog-ledger/core'
 import { bytesTy, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
 import { guardedBy, readTerms, wire, type Guarding } from './codec.js'
-import { and, id, inItsName, not, or, predicate, reject, rules, signedBy, tx, u64, when, type Term } from './dsl.js'
+import { and, count, id, inItsName, not, or, predicate, reject, rules, signedBy, tx, u64, type Term } from './dsl.js'
 import type { NewOutput } from './intent.js'
 import { ApprovalTy, TREASURY_APPROVAL } from './treasury.js'
 
@@ -24,14 +24,13 @@ export const OfficeDatumTy = recordTy({ role: bytesTy(64), threshold: U64Ty })
 const approval = (s: Term) => and(s.get('typeId').eq(id(TREASURY_APPROVAL)), s.get('signers').length().eq(u64(1n)),
   s.get('payload').decode(ApprovalTy).has(a => a.get('plan').eq(tx.plan)))
 const signerOf = (s: Term) => s.get('signers').at(u64(0n))
-const count = (among: Term, from: Term, test: (x: Term) => Term) => among.fold(from, (x, n) => when(test(x), n.add(u64(1n)).match(n, m => m), n))
 export const { program: office, ref: OFFICE_REF } = predicate(OfficeDatumTy, UnitTy, d => {
   const holds = (who: Term) => tx.hasRole(who, d.get('role'))
   const approved = (s: Term) => and(approval(s), signerOf(s).has(who => and(holds(who), not(signedBy(who)))))
   const agreed = rules(
     // Everyone counts once, so nobody may be named by two approvals
-    [tx.statements.every(s => or(not(approval(s)), count(tx.statements, u64(0n), t => and(approval(t), signerOf(t).eq(signerOf(s)))).eq(u64(1n)))), 1322],
-    [d.get('threshold').le(count(tx.statements, count(tx.signers, u64(0n), holds), approved)), 1323])
+    [tx.statements.every(s => or(not(approval(s)), count(tx.statements, t => and(approval(t), signerOf(t).eq(signerOf(s)))).eq(u64(1n)))), 1322],
+    [d.get('threshold').le(count(tx.statements, approved, count(tx.signers, holds))), 1323])
   return tx.target.cases(inItsName(agreed), reject(1321))
 })
 

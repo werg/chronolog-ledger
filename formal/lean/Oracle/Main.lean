@@ -80,20 +80,23 @@ structure Request where
   state : LedgerState
   steps : List Step
 
-/-- A row into the state. What a ledger starts from holds only these tables. -/
-def readRowInto (s : LedgerState) (table : String) (k raw : ByteArray) : Result LedgerState := do
+/-- A row into the state. What a ledger starts from holds only these. -/
+def readRowInto (s : LedgerState) (topic table : String) (k raw : ByteArray) : Result LedgerState := do
+  let id ← fromHex (match topic.splitOn "/" with | [_, id] => id | _ => "")
   match table with
   | "objects" => return { s with objects := (← decodeAs Read.versionedObject raw) :: s.objects }
-  | "accounts" =>
-    let [n] ← decodeAs (Read.record ["balance"]) raw | throw "oracle:row"
-    return { s with accounts := ((k.extract 0 32, k.extract 32 64), ← Read.amount n) :: s.accounts }
+  | "balances" =>
+    let amount := (raw.extract 32 48).data.toList.foldr (fun x n => x.toNat + 256 * n) 0
+    let some n := checkedU256 amount | throw "oracle:row"
+    unless raw == balanceRow n do throw "oracle:row"
+    return { s with accounts := ((id, k), n) :: s.accounts }
   | "definitions" => return { s with definitions := (← decodeAs Read.descriptor raw) :: s.definitions }
-  | "supply" => return { s with supply := (← decodeAs Read.supply raw) :: s.supply }
-  | "grants" => return { s with grants := (k, ← decodeAs Read.grant raw) :: s.grants }
+  | "supply" => return { s with supply := (← decodeAs (Read.supply id) raw) :: s.supply }
+  | "grants" => return { s with grants := ((id, k), ← decodeAs Read.grant raw) :: s.grants }
   | "units" =>
     let [mint] ← decodeAs (Read.record ["mintTxId"]) raw | throw "oracle:row"
-    return { s with units := ((k.extract 0 32, k.extract 32 64), ← Read.digest mint) :: s.units }
-  | "programs" => return { s with programs := (k, ← CRL.decodeProgram raw) :: s.programs }
+    return { s with units := ((id, k), ← Read.digest mint) :: s.units }
+  | "programs" => return { s with programs := (id, ← CRL.decodeProgram raw) :: s.programs }
   | _ => throw "oracle:row"
 
 def pair {α β : Type} (f : CborVal → Result α) (g : CborVal → Result β) : CborVal → Result (α × β)
@@ -152,8 +155,8 @@ def readRequest (raw : ByteArray) : Result Request := do
   if ← Read.flag checkable then throw "oracle:checkable"
   let .array rows := rows | throw "oracle:request"
   let state ← rows.foldlM (fun s row => do
-    let .array [table, k, v] := row | throw "oracle:row"
-    readRowInto s (← Read.text table) (← Read.bytes k) (← Read.bytes v)) { logId := ← Read.digest logId, domainId := ← Read.domainId domainId }
+    let .array [topic, table, k, v] := row | throw "oracle:row"
+    readRowInto s (← Read.text topic) (← Read.text table) (← Read.bytes k) (← Read.bytes v)) { logId := ← Read.digest logId, domainId := ← Read.domainId domainId }
   return ⟨state, ← Read.list readStep steps⟩
 
 /-- How the state of a ledger is committed to: Chronolog's tree, with room for any witness that fits in an import. -/
@@ -221,7 +224,7 @@ def runStep (s : LedgerState) (x : Step) : Result (LedgerState × String) := do
   | .error (code, bytes) => row s code 0 bytes []
   | .ok b => match transition (x.context b) s b.transaction.intent with
     | .rejected code stage fuel => row s code stage fuel []
-    | .accepted a => row a.next "accepted" 6 a.fuel a.effects
+    | .accepted a => row a.next "accepted" 6 a.fuel (a.effects.map (·.2))
 
 def runRequest (r : Request) : Result String := do
   let (_, rows) ← r.steps.foldlM (fun (s, rows) x => do
@@ -252,7 +255,6 @@ def describeTx (raw : ByteArray) : Result JsonFields := do
   let id ← txId b
   let outputs ← materialize b id
   return [("cbor", hx (← encodeLedgerCbor (encodeIntentBody b))), ("txId", hx id), ("planId", hx (← planId b)), ("sigPayload", hx (sigPayload b.logId b.domainId id)),
-    ("requestKey", ((← requestKey b).map hx).getD "null"),
     ("objectIds", hexList (outputs.map (·.ref.objectId))), ("versions", array (outputs.map fun o => quote (toString o.ref.version))),
     ("objects", hexList (← outputs.mapM fun o => encodeLedgerCbor o.encode))]
 
@@ -277,11 +279,12 @@ def effectsCheck (r : Request) : Result (List String) := do
   let (_, a) ← runAccepted r
   ["release-1", "release-2"].mapM fun commandId => do
     let r : Effects.Request := ⟨String.ofList (List.replicate 64 '1'), "public", String.join (List.replicate 32 "ab"), commandId⟩
-    let ids ← a.effects.mapM fun e => Effects.effectId r e.slot
-    let payloads ← a.effects.mapM fun e => encodeLedgerCbor e.payload
+    let effects := a.effects.map (·.2)
+    let ids ← effects.mapM fun e => Effects.effectId r e.slot
+    let payloads ← effects.mapM fun e => encodeLedgerCbor e.payload
     return json [("commandId", quote commandId), ("requestKey", quote (← Effects.requestKey r)),
-      ("slots", array (a.effects.map fun e => quote e.slot)), ("payloads", hexList payloads),
-      ("effectIds", array (ids.map quote)), ("effectsDigest", hx (← Effects.effectsDigest r a.effects))]
+      ("slots", array (effects.map fun e => quote e.slot)), ("payloads", hexList payloads),
+      ("effectIds", array (ids.map quote)), ("effectsDigest", hx (← Effects.effectsDigest r effects))]
 
 /-! ## Exports (GV-18): the evidence layer over the state a request leaves -/
 

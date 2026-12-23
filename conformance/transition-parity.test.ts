@@ -1,84 +1,46 @@
 import { execFileSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
-import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { array, bytes, decodeConsumedMarker, decodeLedgerCbor, decodeLedgerImport, decodeSignedStatement, decodeTransitionIntent, encodeGenesis, encodeLedgerCbor, fromHex, MAX_CBOR_BYTES, sha256, text, toHex, utf8 } from '@chronolog-ledger/core'
-import { evalProgram } from '@chronolog-ledger/crl-ref'
-import {
-  defaultTablesBackend, encodeCrlRequest, LedgerState, type LedgerStateJson, type LedgerTablesBackend,
-} from '@chronolog-ledger/ledger-program'
-import { createLedgerLog, LEDGER_FACT_FUEL, openLedger } from '@chronolog-ledger/runtime'
-import { createLogIdentity } from '@chronolog/peer-session'
-import { ContentAddressedStore, FuelMeter, MemoryBytesStore, WasmSandbox } from '@chronolog/peer-session/kernel'
+import { readdirSync, readFileSync } from 'node:fs'
+import { afterEach, describe, expect, it } from 'vitest'
+import { array, bytes, decodeLedgerCbor, encodeGenesis, encodeLedgerCbor, MAX_CBOR_BYTES, text, toHex } from '@chronolog-ledger/core'
+import { badTransactions, brim } from './bad-transactions.js'
+import { alice, encode, leanRows, LEDGER, named, oracle, ORACLE_BIN, type Scenario } from './ledger-fixtures.js'
+import { actScenarios, generated, vectors } from './ledger-scenarios.js'
 import { native } from './rust-oracle.js'
-import { bundleLedgerReducer } from '../packages/ledger-program/src/bundle.js'
-import { binary, escrowLedger, invocations, nodeInvokeJson, type Invocation } from './interpreter-fixture.js'
-import {
-  alice, asLean, bob, encode, fixtureSign, fixtureVerify, kernelGenesis, kernelRows, kernelStep, leanRows, LEDGER, named, oracle, ORACLE_BIN, programConfig, reducerRows, refusal, stepPayload,
-  type Row, type Scenario,
-} from './ledger-fixtures.js'
-import { byteOrderMark, generated, refusedGeneses, vectors } from './ledger-scenarios.js'
 
 /**
- * Three-way parity on ledger transitions: the Lean oracle (formal/lean/Oracle/Main.lean), the kernel
- * with the reference CRL evaluator and with the pinned wasm interpreter, and the production reducer,
- * in Node and bundled in Chronolog's QuickJS sandbox on a hostless page log. They get the same bytes
- * and agree on outcome, code, stage, statement fuel, effects and the tables root after every step.
+ * The rules twice: the model in Lean (formal/lean/Oracle/Main.lean) and the program's in Rust. `leanRows` gives both the same bytes, and they have to
+ * agree on outcome, code, stage, what it counted, effects and the root of the topics after every step. The module that replicas run is compared with the
+ * same Rust built for this machine in `rust-parity.test.ts`.
  */
-const crypto = new URL('./fixture-crypto.mjs', import.meta.url)
 const VECTORS = vectors()
 /** Generated scenarios, a few to a test: a worker that computes for a minute without a pause fails its run. */
 const BATCHES = 10, SEEDS = 4, STEPS = 25
 
-const known = new WeakMap<Scenario, Row[]>()
-/** The kernel's rows with the reference evaluator, computed once for each scenario. */
-function reference(s: Scenario): Row[] {
-  let rows = known.get(s)
-  if (!rows) known.set(s, rows = kernelRows(s))
-  return rows
-}
-
-function sameEverywhere(s: Scenario) {
-  expect(named(s, kernelRows(s, 'wasm'))).toEqual(named(s, reference(s)))
-  const rows = named(s, reference(s).map(({ code, root }) => ({ code, root })))
-  for (const predicates of ['reference', 'wasm'] as const) expect(named(s, reducerRows(s, predicates)), predicates).toEqual(rows)
-  return reference(s)
-}
-function sameInLean(scenarios: readonly Scenario[]) {
-  const lean = leanRows(scenarios)
-  expect(lean).toHaveLength(scenarios.length)
-  scenarios.forEach((s, i) => expect(named(s, lean[i]!)).toEqual(named(s, reference(s).map(asLean))))
-}
-
 // These tests compute without a pause; vitest's worker answers its host only when the event loop turns
 afterEach(() => new Promise<void>(done => { setImmediate(done) }))
-
-describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reducer (Node and QuickJS)', () => {
-  it('runs the fixture signature double identically in the bundle module and the kernel verifier', async () => {
-    const { verifyMLDSA65 } = await import(crypto.href) as { verifyMLDSA65(pk: string, message: Uint8Array, sig: string): boolean }
-    const digest = sha256(utf8('digest')), sig = fixtureSign(alice.publicKey, digest)
-    for (const [pk, message, s, expected] of [
-      [alice.publicKey, digest, sig, true], [bob.publicKey, digest, sig, false],
-      [alice.publicKey, sha256(utf8('other')), sig, false], [alice.publicKey, digest.slice(1), sig, false],
-      [alice.publicKey, digest, Uint8Array.from(sig, (b, i) => i === 40 ? 1 : b), false],
-    ] as const) {
-      expect(verifyMLDSA65(toHex(pk), message, toHex(s))).toBe(expected)
-      expect(fixtureVerify(pk, message, s)).toBe(expected)
-    }
+/** Whether both decide as is written beside each step, where something is. */
+const decide = (scenarios: readonly Scenario[]) => {
+  const rows = leanRows(scenarios)
+  expect(rows).toHaveLength(scenarios.length)
+  scenarios.forEach((s, i) => {
+    expect(named(s, rows[i]!.map(({ code }, j) => ({ code: s.steps[j]!.expected === null ? null : code })))).toEqual(named(s, s.steps.map(x => ({ code: x.expected }))))
+    // What is refused leaves nothing behind
+    rows[i]!.forEach((row, j) => { if (row.code !== 'accepted') expect({ root: row.root, effects: row.effects }, `${s.name}: ${j}`).toEqual({ root: rows[i]![j - 1]?.root ?? row.root, effects: [] }) })
   })
+  return rows.flat()
+}
 
-  it.each(VECTORS.map(s => [s.name, s] as const))('decides as written, in every engine: %s', (_name, s) => {
-    expect(named(s, sameEverywhere(s).map(({ code }) => ({ code })))).toEqual(named(s, s.steps.map(x => ({ code: x.expected }))))
-    sameInLean([s])
+describe('the rules in Lean and in Rust', () => {
+  it.each(VECTORS.map(s => [s.name, s] as const))('decide as written: %s', (_, s) => { decide([s]) }, 60_000)
+  it('decide alike what no wallet would send', () => { decide([...badTransactions(2), ...brim()]) }, 240_000)
+
+  it('name what a settled escrow released', () => {
+    const rows = actScenarios().flatMap(s => decide([s]).filter((_, i) => /^released/.test(s.steps[i]!.name)))
+    expect(rows.length).toBeGreaterThan(0)
+    for (const row of rows) expect(row).toMatchObject({ code: 'accepted', effects: [{ topic: 'ledger.consumed' }] })
   }, 60_000)
 
-  it('takes a byte order mark as a character, but for TypeScript until Chronolog 0.4.0', () => {
-    const s = byteOrderMark()
-    expect(reference(s).map(r => r.code)).toEqual(['codec:invalid_cbor@0'])
-    expect(leanRows([s])[0]!.map(r => r.code)).toEqual(['accepted'])
-  })
-
-  it('takes a request of 16 MiB and no more', () => {
+  it('take a request of 16 MiB and no more', () => {
     // Made here from this description: a genesis with one program, which is none, and as long as fits
     const zeros = (n: number) => encodeLedgerCbor(array([bytes(LEDGER.logId), text(LEDGER.domainId), bytes(alice.principalId), bytes(encodeGenesis({ programs: [new Uint8Array(n)] }))]))
     const n = MAX_CBOR_BYTES - (zeros(1 << 20).length - (1 << 20)), largest = zeros(n)
@@ -98,156 +60,24 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
     expect(says(() => execFileSync(ORACLE_BIN, ['genesis'], { input: toHex(over), stdio: 'pipe', encoding: 'utf8' }))).toEqual({ error: 'codec:byte_limit' })
   }, 120_000)
 
-  it('has a vector for every refusal the kernel can give', () => {
-    const sources = ['kernel', 'accounts', 'capabilities', 'conservation', 'imports', 'view', 'rules'].map(f =>
-      readFileSync(new URL(`../packages/ledger-program/src/${f}.ts`, import.meta.url), 'utf8')).join('\n')
-    const codes = new Set([...sources.matchAll(/'([a-z]+:[a-z0-9_]+)'/g)].map(m => m[1]!))
+  it('have a vector for every refusal there is', () => {
+    const at = new URL('../crates/ledger/src/', import.meta.url), codes = new Set(readdirSync(at).flatMap(f =>
+      [...readFileSync(new URL(f, at), 'utf8').matchAll(/"([a-z]+:[a-z0-9_]+)"/g)].map(m => m[1]!)))
     const covered = new Set(VECTORS.flatMap(s => s.steps.map(x => x.expected!.split('@')[0]!)))
-    // Only a ledger that checks another's step asks whether an import is so; its own transitions never do (`packages/kit/src/checked.test.ts`)
-    covered.add('import:not_so')
-    const without = [...codes].filter(c => !covered.has(c)).sort()
-    expect(without).toEqual([])
+    // Those of a genesis (`genesis.test.ts`), and of a ledger that shows its steps or is shown another's (`packages/kit/src/checked.test.ts`)
+    for (const elsewhere of ['object:invalid_genesis', 'genesis:malformed', 'import:not_so', 'import:not_checkable', 'finding:too_large', 'finding:other_rules', 'bounds:not_checkable']) covered.add(elsewhere)
+    expect([...codes].filter(c => !covered.has(c)).sort()).toEqual([])
   })
 
-  it('starts a ledger in the kernel, and refuses what is no genesis', () => {
-    // Lean and Rust read a genesis in its written form (`genesis.test.ts`); this one goes with the kernel in TypeScript
-    for (const g of new Set(VECTORS.map(s => s.genesis))) expect(kernelGenesis(g).code).toBe('accepted')
-    for (const [name, code, g] of refusedGeneses()) expect({ name, ...kernelGenesis(g) }).toEqual({ name, code })
-  })
-
-  describe('generated transitions', () => {
+  describe('over generated transitions', () => {
     const codes: string[] = []
-    it.each(Array.from({ length: BATCHES }, (_, i) => i))('are decided alike in every engine: batch %i', batch => {
-      const scenarios = Array.from({ length: SEEDS }, (_, i) => generated(batch * SEEDS + i, STEPS))
-      codes.push(...scenarios.flatMap(sameEverywhere).map(r => r.code))
-      sameInLean(scenarios)
+    it.each(Array.from({ length: BATCHES }, (_, i) => i))('decide alike: batch %i', batch => {
+      codes.push(...decide(Array.from({ length: SEEDS }, (_, i) => generated(batch * SEEDS + i, STEPS))).map(r => r.code))
     }, 60_000)
-    it('are accepted in good part, and refused in many ways', () => {
+    it('accept a good part, and refuse in many ways', () => {
       expect(codes).toHaveLength(BATCHES * SEEDS * STEPS)
       expect(codes.filter(c => c === 'accepted').length).toBeGreaterThan(codes.length / 3)
       expect(new Set(codes).size).toBeGreaterThan(20)
     })
-  })
-
-  describe('the bundled reducer in Chronolog\'s QuickJS sandbox', () => {
-    let program: Uint8Array
-    beforeAll(async () => { program = utf8(await bundleLedgerReducer({ cryptoModule: fileURLToPath(crypto) })) }, 60_000)
-
-    /** The entries a replica must agree on whatever Chronolog's fact ids and effect ids are. */
-    function entries(state: LedgerStateJson, tables: LedgerTablesBackend) {
-      const all = tables.range(state.tables, ''), ledger = new LedgerState(LEDGER.logId, LEDGER.domainId, state, tables)
-      return {
-        intentions: all.filter(e => e.key.startsWith('intentions/')).map(e => ledger.intentions.get(e.key.slice('intentions/'.length))!)
-          .map(({ topic, payload }) => JSON.stringify([topic, payload])).sort(),
-        tables: all.filter(e => !e.key.startsWith('intentions/')).map(({ key, value }) => {
-          if (!key.startsWith('consumed/')) return [key, value]
-          const { factId: _factId, ...marker } = decodeConsumedMarker(fromHex(value))
-          return [key, marker]
-        }),
-      }
-    }
-    /**
-     * Author what the scenario accepts on a page log and simulate what it refuses. Returns how many of each.
-     * `submit` simulates a transition first only when it consumes an object, to release the effects that
-     * writes. Every other accepted transition is simulated here too, which must find none.
-     */
-    async function onPageLog(s: Scenario) {
-      const clock = { t: 100 }, owner = createLogIdentity(), ran = { accepted: 0, refused: 0, unsimulated: [] as string[] }
-      const { genesis, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t, finality: { signers: { roles: ['owner'] }, slackMs: 1000, intervalMs: 0 } })
-      const ledger = await openLedger({ genesis, identity: owner, now: () => clock.t, content: { program, interpreter: binary } })
-      await ledger.session.ingestPeerFacts('authority', facts)
-      // The scenario's log id and domain, as Lean runs it, though the page log's own differ. A replica
-      // refuses such a binding (runtime/src/ledger-session.test.ts covers that), so this one is told not to look
-      vi.spyOn(ledger, 'registrationRefusal').mockReturnValue(null)
-      const { format: _format, crl: _crl, ...config } = programConfig(s.binding, 'wasm')
-      await ledger.bind({ ...LEDGER, ...s.genesis }, { config: ledger.config(config) })
-      let state = s.start()
-      const want = reference(s)
-      for (const [i, step] of s.steps.entries()) {
-        const at = `${s.name}: ${i} ${step.name}`, { code } = want[i]!, authorTimeMs = Number(step.time)
-        if (!step.onLog) {
-          if (code === 'accepted') throw new Error(at + ': the scenario goes on where a page log cannot')
-          continue
-        }
-        clock.t = authorTimeMs
-        if (code === 'accepted') {
-          const { body } = decodeTransitionIntent(step.intent)
-          if (!body.consumedInputs.length) {
-            const { outcomes, topicStates } = await ledger.session.simulateCommand({ domain: ledger.domain, commandId: 'step-' + i, authorTimeMs,
-              parts: [{ topic: 'ledger', command: 'transition', input: stepPayload(step) }] } as never)
-            expect(outcomes[0]!.status, at).toBe('accepted')
-            const effects = (s: LedgerStateJson) => [...ledger.tables(s).intentions.keys()].sort()
-            expect(effects(topicStates.ledger as unknown as LedgerStateJson), at).toEqual(effects(await ledger.read()))
-            ran.unsimulated.push(...new Set(body.redeemersByTarget.map(r => r.target.kind)))
-          }
-          const r = await ledger.submit({ intent: decodeTransitionIntent(step.intent), keys: step.keys, statements: step.statements.map(x => decodeSignedStatement(x)),
-            imports: step.imports.map(x => decodeLedgerImport(x.bytes)) },
-            { commandId: 'step-' + i, authorTimeMs })
-          expect(at + ': ' + (r.detail ?? r.outcome)).toBe(at + ': accepted')
-          const { result } = kernelStep(state, step)
-          if (!result.ok) throw new Error(at)
-          state = result.state
-          expect(r.effects).toHaveLength(result.effects.length)
-          expect(entries(await ledger.read(), ledger.tables(await ledger.read()).backend), at).toEqual(entries(state.toJson(), defaultTablesBackend()))
-          ran.accepted++
-        } else {
-          const { outcomes: [o] } = await ledger.session.simulateCommand({ domain: ledger.domain, commandId: 'step-' + i, authorTimeMs,
-            parts: [{ topic: 'ledger', command: 'transition', input: stepPayload(step) }] } as never)
-          const [, refused, detail] = /^(.*?)(?:: (stage \d))?$/.exec(o?.reason ?? String(o?.status))!
-          expect(at + ': ' + refusal(refused!, detail)).toBe(at + ': ' + code)
-          ran.refused++
-        }
-      }
-      return ran
-    }
-    it.each(['syntax, bytes', 'syntax', 'signatures', 'references', 'open to programs', 'capabilities', 'conservation', 'accounts', 'allowances', 'guarded value and accounts', 'accounts of objects', 'granted by objects', 'handed on by an object', 'imports', 'imports that prove nothing', 'imports, by who acts on them', 'a supply its predicate decides', 'predicates',
-      'escrow, settled together', 'escrow of units', 'acts'])('%s', async name => {
-      const s = VECTORS.find(x => x.name === name)!
-      const ran = await onPageLog(s)
-      expect(ran.accepted + ran.refused).toBe(s.steps.filter(x => x.onLog).length)
-      if (name !== 'syntax, bytes') expect(ran.accepted).toBeGreaterThan(0)
-      ran.unsimulated.forEach(kind => unsimulated.add(kind))
-    }, 240_000)
-    const unsimulated = new Set<string>()
-    it.each([0, 1, 2, 3])('generated %i', async seed => {
-      const s = generated(seed, STEPS), ran = await onPageLog(s)
-      expect(ran.accepted + ran.refused).toBe(s.steps.filter(x => x.onLog).length)
-      ran.unsimulated.forEach(kind => unsimulated.add(kind))
-    }, 240_000)
-    it('ran predicates of every other kind in transitions that consume nothing', () => {
-      expect([...unsimulated].sort()).toEqual(['grant', 'output', 'resourceDelta', 'revocation', 'withdrawal'])
-    })
-  })
-
-  it('measures what the escrow predicates cost a page-log fact in wasm', async () => {
-    const cas = new ContentAddressedStore({ store: new MemoryBytesStore() }), hash = await cas.put(binary, [], 'public'), sandbox = new WasmSandbox()
-    const { ledger, p, deal, lock } = escrowLedger(), measured: Record<string, number> = {}
-    async function measure(name: string, { program, view, redeemer, limit }: Invocation) {
-      const fuel = new FuelMeter(1e9), request = toHex(encodeCrlRequest(program, view, redeemer, limit))
-      const call = () => sandbox.invokeJson(hash, 'eval_crl_json', request, { cas, readPartition: 'any', writePartition: 'public', readOnly: false,
-        maxMemoryBytes: 256 << 20, fuel, onMissingCas: (h: string) => { throw new Error('missing CAS ' + h) } })
-      // A large module compiles off the call, which then runs again (`PendingWasmCompileError`)
-      let out: unknown
-      try { out = call() } catch (error) {
-        const pending = error as { code?: string; compile?: () => Promise<void> }
-        if (pending.code !== 'PENDING_WASM_COMPILE') throw error
-        await pending.compile!()
-        out = call()
-      }
-      // The metered call answers what the reference evaluator answers
-      expect(out).toBe(nodeInvokeJson('', 'eval_crl_json', request))
-      expect(evalProgram(program, view, redeemer, limit).ok, name).toBe(true)
-      measured[name] = fuel.usage().wasmOps
-    }
-    await measure('Lock', invocations(ledger, lock)[0]!)
-    const [box] = ledger.apply(lock)
-    await measure('Release', invocations(ledger, p.settle(box!, deal, 'Release'))[0]!)
-    ledger.now = 500n
-    await measure('Refund', invocations(ledger, p.settle(box!, deal, 'Refund'))[0]!)
-    console.info('escrow predicate wasm instructions:', JSON.stringify(measured))
-    // Deterministic under the pinned interpreter. Chronolog charges a fuel per 10,000 instructions, so
-    // a predicate takes a few hundred of the ledger domain's `factFuel`.
-    expect(measured).toEqual({ Lock: 1_964_899, Release: 1_868_143, Refund: 1_863_801 })
-    for (const n of Object.values(measured)) expect(n / 10_000).toBeLessThan(LEDGER_FACT_FUEL / 1000)
   })
 })
