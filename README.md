@@ -38,7 +38,7 @@ Rather than starting from a globally ordered blockchain and bolting applications
 | 13 | [PEOPLE](docs/specs/13-people.md) | *Who is somebody in a ledger, with which devices, and what do they sign?* Design, being built in Rust: persons and devices, the transaction's form and its price, plain payments in fixed bytes, and assets that say whether they can be frozen. |
 | 14 | [TOPICS](docs/specs/14-TOPICS.md) | *What can run, become final or be decided apart from the rest?* Format decided, not built: each person and each contract is a topic, with one account for all currencies, and the accounting runs once over the topics a transaction names. |
 | 15 | [ONE-WAY-FOR-EACH-THING](docs/specs/15-ONE-WAY-FOR-EACH-THING.md) | *Which mechanisms do the same job, and which one stays?* Design, being checked: three guards against twice, one limit, one permission, one way between ledgers, two presets, ten kinds of rows instead of eighteen tables |
-| 17 | [LAWS](docs/specs/17-LAWS.md) | *How can anybody's code act on things that others use too?* Design, nothing built: each resource carries its laws, the kernel runs them at every change, and whoever submits code never writes the statement it is judged by |
+| 17 | [LAWS](docs/specs/17-LAWS.md) | *How can anybody's program use things that others use too?* Design, nothing built: each resource publishes laws about the programs that use it, a proof is checked by a build on the log, and only what passes may use it |
 
 What of this is not yet a natural part of a log, and what takes its place: [NATIVE.md](docs/NATIVE.md).
 
