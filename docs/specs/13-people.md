@@ -930,4 +930,5 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 - Chronolog's account group has to follow the person's list of devices (§10). That is a piece of work of its own, on the client's side.
 - Without helpers, two change devices that disagree stop each other for good. No rule can tell the owner from the thief.
 - **The bytes of a step (§9.1)** wait for the paths of the new tree. Until they are there, nobody should rely on the largest cases fitting into 524,288 bytes: the person's row alone grew from 1,367 to 2,232 bytes.
+- **Starting values**, to be set anew once something is measured: 16 refused removals a device and day (§8.4), 3,000 units for a mark that is for good and the other units of §9.2, renewing 768 numbers after the start (§4.5), a day for a removal's last minute (§4.2).
 - What a plain payment costs to prove with its device, limit, fee and `once` has to be measured with the prototypes (`PROOFS_BY_DESIGN.md` §8).
