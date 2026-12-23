@@ -319,7 +319,7 @@ None of the 428 accepted transactions in the suites of the kit's contracts is ov
 
 A vault names the kernel, the interpreter and the config it was opened for. `contractHash`, which a committee signs, is not consulted: it says what the signers ran, and here it only matters what the steps do.
 
-* **When the away ledger changes its rules, its vaults close,** unless they were opened to follow (§8.1). A ledger's voters, or its owner where there are none, can bind its program anew with another config or kernel. The ledger goes on, but none of its later steps can be shown at home, so no later state stands. People leave by the last one that did, and what they did since is lost.
+* **When the away ledger changes its rules, its vaults go on under the new ones** (§8.1). *Not built: today they can only close, and the three points below describe that.* A ledger's voters, or its owner where there are none, can bind its program anew with another config or kernel. The ledger goes on, but none of its later steps can be shown at home, so no later state stands. People leave by the last one that did, and what they did since is lost.
   * **Rule for every interface:** whoever proposes such a change, and everyone asked to agree to it, is told beforehand that vaults know this ledger by the rules it changes, and that a vault will only close. `LedgerSession.propose` and `endorse` refuse it (`VAULT_WOULD_CLOSE`) unless the caller passes `closesVault`, whatever else the proposal contains. A page that shows proposals asks `strandsVault`.
   * They go by `checkable` in the config, not by whether a vault exists: the away ledger cannot see that. So a vault opened between the proposal and the last endorsement is covered. A change proposed before the ledger was checkable names the binding it replaces, and is refused once another has taken its place.
   * To change rules in good order: open a vault for a new ledger with the new rules, have people move over by an exit and a deposit, and only then stop the old one.
@@ -327,25 +327,51 @@ A vault names the kernel, the interpreter and the config it was opened for. `con
 * **Home upgrading** is the more delicate case. A home whose kernel differs can no longer show old steps, and an honest poster would lose. So a change of what the kernel accepts or writes needs a new kernel name, and a home has to keep the old kernel for as long as vaults name it. If one did not, posts would fall when asked, and the vaults would close by their tips. No false state could stand.
 * **Planned:** the module a vault names becomes content of home's log, so that home need not keep old kernels itself, and a change of rules is announced a set time before ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §8).
 
-### 8.1 A vault that follows, by choice
+### 8.1 A vault follows the away ledger
 
-> **Not built.** Today every vault closes.
+> **Design, by reasoning. Not built, not modelled and not proved.** Today every vault closes.
 
-Whether a vault follows a change of the away ledger's rules stands in its terms from the start and never changes. **By default it does not.**
+**A vault follows every change of the rules that was known long enough before.** Nobody has to do anything, and nobody loses their place because a system they use was upgraded. Whoever wants to be careful says so for themselves (below). There is one kind of vault.
 
-| Terms | When the rules change |
-|---|---|
-| *does not follow* | It closes by the last state that stood under the old rules. Whoever did not watch loses only what happened after that state |
-| *follows with a notice of at least `noticeMs`* | It goes on under the new rules, if the change was known for that long. **Whoever did not watch may lose everything:** two thirds of the away ledger can name rules that pay the vault out to them |
+* **How it learns of a change:** anybody carries it an export of the away ledger's authority. It says which rules hold from when, when that change was completed, and that the authority is closed up to there. The vault then takes the next claim under the new rules.
+* **What the old rules must still settle.** The vault goes over only from a state that has stood and whose time, `throughMs`, is that of the change or later, still under the old rules. So the post of that state was made after the change, and can be asked about every request made up to `includeMs` before it (§5). A committee that dates its last state early, to get past the requests, does not get the vault across.
+* **A committee that is silent gets nothing.** Without such a post the vault does not go over. Its tip grows old, and it closes under the old rules.
 
-* **The least notice** a vault may name is `includeMs + 2·closeMs`, by default 21 days. So long can it take to force an exit against the away ledger's will (§5). Opening a vault with less is refused.
-* **How it learns of the change:** anybody carries it an export of the away ledger's authority. It says which rules hold from when, when that was completed, and that the authority is closed up to there. The notice runs from the completion to the time from which the rules hold.
-* **A ledger whose own waiting time is shorter than that** never makes a change the vault could follow. Whoever opens the vault is told so then, and not when the first change comes.
-* **Whoever deposits is told which kind it is,** before the deposit, and what happens to somebody who does not watch.
+**How long a change has to be known.** The vault's terms name the least notice. It is at least `askMs + includeMs`, four days by default. Whoever looks once every `askMs`, as somebody has to anyway (§11), then sees the change in time to ask for their exit. The exit need not be paid before the change. It is enough that it was asked for. A ledger's own waiting time is 14 days by default ([Spec 12 §4](12-CHANGING-THE-PROGRAM.md)), so its vaults follow. If it is shorter than the vault's least notice, whoever opens the vault is told so then, and not when the first change comes.
 
-**The way out is the same for both.** A change that the vault does not follow, or that came with too little notice, never reaches it. Posts of states up to the change still stand, so exits made before it are paid. After that no post can stand, and the tip grows old. Once it is `closeMs` old, whoever has a claim in it can start closing, and after `closeMs` more the vault pays by the tip (§5).
+**A change with too little notice** never reaches the vault. Posts of states up to the change still stand, so exits made before it are paid. After that no post can stand, and the tip grows old. Once it is `closeMs` old, whoever has a claim in it can start closing, and after `closeMs` more the vault pays by the tip.
 
-* **Open, a third way:** following when it is *proved* that the new program keeps what the vault rests on: never more is paid out than went in, and everybody can get out. That would need no trust in the away ledger's committee, and nobody would have to watch. It depends on which foundation contracts get. The terms leave room for this third answer, and nothing more is there yet.
+**"Take me out before the rules change."** Somebody can say this when they deposit or at any time later, and take it back.
+
+* *It is an allowance held by an object.* The person gives the object leave to spend their claim on this vault. The object's contract lets anybody use it, for one thing only: an exit of the whole balance to the person's own account at home, while a change is waiting.
+* So it also works while the person is away. Whoever triggers it can only send the money to its owner. If the committee leaves it out, anybody puts it on home as a request. That has to happen `includeMs` before the change.
+* It needs no new kind of thing. **One fact is missing:** a contract cannot see today that a change is waiting, and from when it counts. That becomes part of what a step is run with. Home knows it from the authority's export, so a committee cannot deny it.
+* It covers a balance in the person's account. What they have put into a contract leaves only as that contract allows.
+
+**What home holds to, whatever the new rules say**
+
+| Held | How | State |
+|---|---|---|
+| No more is paid out than came in | A vault pays from its own account | Built |
+| No payout before its state has stood, and the vault's terms, times and bonds stay | They are the vault's, and no rules of the away ledger touch them | Built |
+| No claim arises without a deposit | Home compares the supply of the claim before and after each step it is shown | To be built |
+| A person's balance falls only with their signature, or by an allowance they gave | Home looks at the balance, the person and their devices before and after each step it is shown, by a check of its own | To be built |
+| A conversion changes no balance, person or device | The same check, for each piece (§3.2) | To be built |
+
+The last three have home read the balance, the person and the devices itself. So the form of these rows cannot be changed by a release on a ledger whose vaults are to follow. A step that fails the check cannot be shown, its post falls, and the vault closes by the last state that stood.
+
+**What is left as a risk,** and what a client says before a deposit:
+
+* *Money inside contracts.* It moves as the contract says, and new rules can run a contract differently. Home cannot tell a wrong payment from a right one there. Two thirds of the away ledger could take what lies in contracts, up to all of it.
+* *Until the last three rows are built, that goes for everything in the vault.* **So no vault follows before they are.**
+* *New rules may stop people from paying or leaving.* Then their requests are refused truthfully. Whoever asked before the change is out.
+* *A mistake in the new rules* harms those who stayed.
+
+**No limit on how much may leave after a change.** It would give time, but there is nothing to do with the time: steps that follow the new rules cannot be struck. And it would hold up the people who leave as much as a thief, just when many want to.
+
+**An urgent repair waits like any other change.** The committee can stop at once by taking no more transactions, and nothing is paid at home before a state has stood for `finalMs`. What it cannot do is leave out a thief's transaction that is on home as a request: then no post stands, and the vault closes by the last state from before the theft. A ledger that wants to repair faster sets a shorter waiting time from the start, down to the vault's least notice.
+
+**Open: a change that is proved to be harmless.** If it is proved that the new rules keep what the vault rests on, money in contracts included, nobody needs time to leave, and the notice could be shorter. That depends on which foundation contracts get. The authority's export has room for such a proof, and nothing more is there yet.
 
 ## 9. Privacy
 
@@ -388,6 +414,8 @@ What is not in Lean is the way from there to a habit: that whoever looks at leas
 **Not assumed:** anything of the away committee; that posters or other askers are honest; that home's committee signs only true states about deposits.
 
 **Not guaranteed:** that a payment away is not dropped before a state with it stood (§5); that an exit can always be forced, until the rule of §7.2 is built; and that posts are made. Without posts the vault closes by its tip.
+
+**All of this is about one set of rules.** For a vault that follows a change (§8.1), the theorems below hold up to the last state under the old rules. After it they hold for the new rules, and only as far as those deserve it. To be proved for following: a vault goes over only from a state that has stood, whose time is not before the change; a request made `includeMs` before the change was carried out or refused by the old rules; and home's own check holds in every state a vault pays by.
 
 ### 11.1 Proved
 
@@ -497,7 +525,8 @@ A guard judges one input or output, but a transition may hold many. Where a guar
 | 25 | Make a watcher take its own missing nodes for a false step, so that it asks in vain | `firstFalseStep` tells the two apart | Audit |
 | 26 | Hide a fault of the host behind "not in that state" | An import's proof is refused only for an error of its own decoding; others are thrown on | Audit |
 | 27 | Fill the tree around somebody's rows, so that their request is too large | **Open until built:** a step counts as what it could take at most, so neighbours do not count (§7.2) | Audit |
-| 28 | Have the voters change the rules, so that everyone's money can only leave by an old state | Nobody proposes or agrees unawares (§8) | Audit |
+| 28 | Have the voters change the rules, so that everyone's money can only leave by an old state | Nobody proposes or agrees unawares (§8). With §8.1 the vault goes on instead | Audit |
+| 28a | Have the voters change the rules, so that they pay the vault out to them | Home's own check of balances, persons and devices, the notice, and the way out for whoever asks for it. **Open until built,** and money inside contracts stays at risk (§8.1) | Design |
 | 29 | Post a false state, and use the post up, by showing its (false) steps or by striking it oneself, in the very transition in which the vault goes by it, long before its time | The vault looks at the post's time itself, and a post that is struck or shown lets no vault go by it. Before, each guard relied on the other | Review |
 | 30 | Count the half of a bond or fee that goes to nobody as one's own deposit, and so lose nothing by rows 6 and 23 | A deposit is refused if anything paid in the transition settles something else. The signed vault had the same gap for whatever another contract owed it | Audit |
 | 31 | Request a transaction so large that `Carried` can bring it, and `Refused`, which needs the rules beside it, cannot. No honest post could answer, so each would be struck, for its bond | A request takes no more than a transaction of the ledger may (§7.1) | Review |
