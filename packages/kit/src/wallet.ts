@@ -1,5 +1,5 @@
 import { sigPayload, toHex, txId, type IntentBody, type LedgerImport, type ObjectRef, type SignedStatement, type TransitionIntent, type VersionedObject } from '@chronolog-ledger/core'
-import { newCommandId } from './accounts.js'
+import { newCommandId, withCommandId } from './accounts.js'
 import { buildIntent, requireWork, signTransition, type IntentPlan, type LedgerTerms, type Principal, type Signer } from './intent.js'
 import { reviewIntent, type IntentReview } from './review.js'
 
@@ -41,8 +41,10 @@ export class Wallet<Result> {
   /**
    * Review, sign and submit a plan; null when the person declines. A plan that others sign as well
    * needs their signatures: `cosigners` answers with each one's, or null.
+   * With the same `commandId` the request may be sent again and happens once (`withCommandId`).
    */
-  async send(plan: IntentPlan, options: { readonly commandId?: string; readonly cosigners?: readonly Cosigner[]; readonly others?: readonly Principal[] } = {}): Promise<Result | null> {
+  async send(wanted: IntentPlan, options: { readonly commandId?: string; readonly cosigners?: readonly Cosigner[]; readonly others?: readonly Principal[] } = {}): Promise<Result | null> {
+    const commandId = options.commandId ?? toHex(newCommandId()), plan = withCommandId(wanted, commandId)
     const body = buildIntent(this.ledger.ref, plan)
     requireWork(this.ledger.ref, plan, body)
     const mine = await this.sign(body)
@@ -53,7 +55,7 @@ export class Wallet<Result> {
       if (!signature) return null
       signed.push({ principalId: c.principalId, publicKey: c.publicKey, sign: () => signature })
     }
-    return await this.ledger.submit(signTransition(this.ledger.ref, plan, signed, options.others), { commandId: options.commandId ?? toHex(newCommandId()) })
+    return await this.ledger.submit(signTransition(this.ledger.ref, plan, signed, options.others), { commandId })
   }
 }
 /** Someone else who signs the same intent, wherever their key is. */

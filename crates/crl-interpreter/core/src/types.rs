@@ -1,5 +1,5 @@
 //! The types a program works with, and the values of each.
-use crate::cbor::{ensure, head, head_size, write_bytes, write_text, Malformed, Read, Reader};
+use crate::cbor::{ensure, head, head_size, place, write_bytes, write_text, Malformed, Read, Reader};
 use crate::u256::Word;
 use alloc::{collections::BTreeMap, rc::Rc, vec, vec::Vec};
 
@@ -141,14 +141,14 @@ impl<'a> Types<'a> {
                     size = if record { size + part } else { size.max(part) };
                 }
                 if record {
-                    order = (0..fs.len() as u8).collect();
+                    order = (0..).take(fs.len()).collect();
                     // The names are in order already, so only their lengths can change it
                     order.sort_by_key(|i| fs[*i as usize].0.len());
                 }
                 5 + size
             }
         };
-        let t = Ty((self.before() + self.own.len()) as u32);
+        let t = Ty(place(self.before() + self.own.len()));
         self.places.insert(shape.clone(), t);
         self.own.push(Known { shape, depth, size, order: order.into() });
         Ok(t)
@@ -187,7 +187,7 @@ impl<'a> Types<'a> {
                 r.key(if record { "fields" } else { "cases" })?;
                 let count = r.array()?;
                 ensure(count <= 32)?;
-                let mut fs = Vec::with_capacity(count as usize);
+                let mut fs = Vec::new();
                 for _ in 0..count {
                     r.tuple(2)?;
                     fs.push((r.text()?, self.read(r, depth + 1)?));
@@ -303,7 +303,7 @@ impl<'a> Types<'a> {
                 r.tuple(2)?;
                 let name = r.text()?;
                 let i = cs.binary_search_by(|c| c.0.cmp(name)).map_err(|_| Malformed)?;
-                Val::Case(i as u32, self.value(cs[i].1, r)?.into())
+                Val::Case(place(i), self.value(cs[i].1, r)?.into())
             }
         })
     }

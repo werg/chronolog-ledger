@@ -1,7 +1,7 @@
 import { array, bytes, encodeLedgerCbor, record, toCbor, type CborVal } from './cbor.js'
 import { encodeUtf8LenPrefixed, fixedBytes, prefixedHash, sha256 } from './ids.js'
 import {
-  amount, byKind, canonical, casRef, checkIndex, digest, fields, flag, indexUpTo, list, nullable, oneOf, readPart, readValue,
+  amount, byKind, canonical, casRef, checkIndex, digest, domainId, fields, flag, indexUpTo, list, nullable, oneOf, readPart, readValue,
   signature, str, u32, u64, type Reader,
 } from './reader.js'
 import { checkedUint, u256ToBytes, type U256 } from './u256.js'
@@ -340,7 +340,7 @@ const readOwnership = byKind<OwnershipGuard>({
   immutable: fields({ kind: oneOf('immutable') }),
   ownedByPrincipal: fields({ kind: oneOf('ownedByPrincipal'), principalId: digest }),
   ownedByPredicate: fields({ kind: oneOf('ownedByPredicate'), predicateRef: casRef, paramsDigest: digest, checkOnInit: flag }),
-  sharedByPredicate: fields({ kind: oneOf('sharedByPredicate'), domainId: str, predicateRef: casRef, paramsDigest: digest }),
+  sharedByPredicate: fields({ kind: oneOf('sharedByPredicate'), domainId, predicateRef: casRef, paramsDigest: digest }),
 })
 const readSpec = byKind<CapabilitySpec>({
   MintCap: fields({ kind: oneOf('MintCap'), resourceIds: list(digest) }),
@@ -358,12 +358,12 @@ const readCapability = fields<Capability>({
 const content = { ownership: readOwnership, resources: list(readEntry), datum: canonical, capability: nullable(readCapability) }
 const readTarget = fields<PredicateTarget>({ kind: oneOf('input', 'output', 'resourceDelta', 'withdrawal', 'grant', 'revocation'), index: u32 })
 const readDescriptor = fields<ResourceDescriptor>({
-  resourceId: digest, kind: oneOf('fungible', 'non-fungible'), originLogId: digest, originDomainId: str,
+  resourceId: digest, kind: oneOf('fungible', 'non-fungible'), originLogId: digest, originDomainId: domainId,
   issuerPrincipalId: digest, salt: digest, displayDecimals: u32, supplyPolicy: oneOf('fixed', 'capability-controlled', 'capped', 'predicate-controlled'),
   maxSupply: nullable(amount), policyPredicateRef: nullable(casRef), metadataDigest: digest,
 })
 const readBody = fields<IntentBody>({
-  logId: digest, domainId: str, authorityCutMs: u64, commandId: nullable(digest),
+  logId: digest, domainId, authorityCutMs: u64, commandId: nullable(digest),
   requiredSigners: list(digest), consumedInputs: list(readRef),
   withdrawals: list(fields<Withdrawal>({ principalId: digest, resourceId: digest, amount })),
   readOnlyRefs: list(byKind<ReadOnlyRef>({
@@ -391,11 +391,11 @@ export const decodeIntentBody = (v: Encoded) => readValue(v, readBody)
 export const decodeTransitionIntent = (v: Encoded) =>
   readPart(v, fields<TransitionIntent>({ body: readBody, signatures: list(signature) }))
 export const decodeVersionedObject = (v: Encoded) => readValue(v, fields<VersionedObject>({
-  ...content, objectId: digest, version: u64, domainId: str,
-  provenance: fields<VersionedObject['provenance']>({ originLogId: digest, originDomainId: str, createdTxId: digest }),
+  ...content, objectId: digest, version: u64, domainId,
+  provenance: fields<VersionedObject['provenance']>({ originLogId: digest, originDomainId: domainId, createdTxId: digest }),
 }))
 export const decodeSignedStatement = (v: Encoded) => readPart(v, fields<SignedStatement>({
-  core: fields<StatementCore>({ logId: digest, domainId: str, authorityCutMs: u64, typeId: digest, signers: list(digest), payload: canonical }),
+  core: fields<StatementCore>({ logId: digest, domainId, authorityCutMs: u64, typeId: digest, signers: list(digest), payload: canonical }),
   signatures: list(signature),
 }))
 export const decodeResourceDescriptor = (v: Encoded) => readValue(v, readDescriptor)

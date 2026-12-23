@@ -2,10 +2,10 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
-import { array, bytes, decodeConsumedMarker, decodeLedgerCbor, decodeLedgerImport, decodeSignedStatement, decodeTransitionIntent, encodeLedgerCbor, fromHex, MAX_CBOR_BYTES, sha256, text, toHex, utf8 } from '@chronolog-ledger/core'
+import { array, bytes, decodeConsumedMarker, decodeLedgerCbor, decodeLedgerImport, decodeSignedStatement, decodeTransitionIntent, encodeGenesis, encodeLedgerCbor, fromHex, MAX_CBOR_BYTES, sha256, text, toHex, utf8 } from '@chronolog-ledger/core'
 import { evalProgram } from '@chronolog-ledger/crl-ref'
 import {
-  defaultTablesBackend, EMPTY_TABLES_ROOT, encodeCrlRequest, LedgerState, type LedgerStateJson, type LedgerTablesBackend,
+  defaultTablesBackend, encodeCrlRequest, LedgerState, type LedgerStateJson, type LedgerTablesBackend,
 } from '@chronolog-ledger/ledger-program'
 import { createLedgerLog, LEDGER_FACT_FUEL, openLedger } from '@chronolog-ledger/runtime'
 import { createLogIdentity } from '@chronolog/peer-session'
@@ -14,7 +14,7 @@ import { native } from './rust-oracle.js'
 import { bundleLedgerReducer } from '../packages/ledger-program/src/bundle.js'
 import { binary, escrowLedger, invocations, nodeInvokeJson, type Invocation } from './interpreter-fixture.js'
 import {
-  alice, asLean, bob, fixtureSign, fixtureVerify, kernelGenesis, kernelRows, kernelStep, leanGenesis, leanRows, LEDGER, named, oracle, ORACLE_BIN, programConfig, reducerRows, refusal, stepPayload,
+  alice, asLean, bob, encode, fixtureSign, fixtureVerify, kernelGenesis, kernelRows, kernelStep, leanRows, LEDGER, named, oracle, ORACLE_BIN, programConfig, reducerRows, refusal, stepPayload,
   type Row, type Scenario,
 } from './ledger-fixtures.js'
 import { byteOrderMark, generated, refusedGeneses, vectors } from './ledger-scenarios.js'
@@ -78,19 +78,20 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
     expect(leanRows([s])[0]!.map(r => r.code)).toEqual(['accepted'])
   })
 
-  it('takes a genesis of 16 MiB and no more', () => {
-    // Made here from this description: nothing in it, and a name as long as fits
-    const none = array([]), of = (n: number) => array([bytes(LEDGER.logId), text('a'.repeat(n)), none, none, none, none])
-    const n = MAX_CBOR_BYTES - (encodeLedgerCbor(of(1 << 20)).length - (1 << 20)), largest = encodeLedgerCbor(of(n))
-    expect([largest.length, toHex(sha256(largest))]).toEqual([MAX_CBOR_BYTES, '53beaaf6091666f559d805dff5507f04647be1adf1d27a48430b9239cf198ccf'])
-    expect(oracle(['genesis'], [largest])).toEqual([{ code: 'accepted', root: EMPTY_TABLES_ROOT.slice(-64) }])
-    // One byte more, which the encoder here does not make: a longer name, with its length in the four bytes before it
-    expect(() => encodeLedgerCbor(of(n + 1))).toThrow('byte cap')
-    const over = new Uint8Array(largest.length + 1).fill(97), at = largest.length - 4 - n
-    over.set(largest.subarray(0, at))
-    over.set(largest.subarray(-4), over.length - 4)
-    new DataView(over.buffer).setUint32(at - 4, n + 1)
-    expect(toHex(sha256(over))).toBe('c0c9706d294d547be55e10e87e00d628edb2254c9ef78dfc16cab4aab2faaa1d')
+  it('takes a request of 16 MiB and no more', () => {
+    // Made here from this description: a genesis with one program, which is none, and as long as fits
+    const zeros = (n: number) => encodeLedgerCbor(array([bytes(LEDGER.logId), text(LEDGER.domainId), bytes(alice.principalId), bytes(encodeGenesis({ programs: [new Uint8Array(n)] }))]))
+    const n = MAX_CBOR_BYTES - (zeros(1 << 20).length - (1 << 20)), largest = zeros(n)
+    expect(largest.length).toBe(MAX_CBOR_BYTES)
+    expect(oracle(['genesis'], [largest])).toEqual([{ code: 'predicate:invalid_program' }])
+    // One byte more, which the encoder here does not make: a zero more in the program, and the length before it and before the genesis one higher
+    expect(() => zeros(n + 1)).toThrow('byte cap')
+    const program = largest.length - encode('resources').length - 1 - n, over = new Uint8Array(largest.length + 1), lengths = new DataView(over.buffer)
+    over.set(largest.subarray(0, program))
+    over.set(largest.subarray(program), program + 1)
+    lengths.setUint32(program - 4, n + 1)
+    const genesis = largest.length - encodeGenesis({ programs: [new Uint8Array(n)] }).length
+    lengths.setUint32(genesis - 4, largest.length - genesis + 1)
     expect(() => decodeLedgerCbor(over)).toThrow('byte cap')
     const says = (ask: () => unknown) => { try { return ask() } catch (e) { return JSON.parse((e as { stdout: string }).stdout) as unknown } }
     expect(says(() => native('genesis', [over]))).toEqual({ error: 'oracle:request' })
@@ -108,17 +109,10 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
     expect(without).toEqual([])
   })
 
-  it('starts a ledger alike in Lean and the kernel, and refuses the same geneses', () => {
-    const geneses = [...new Set(VECTORS.map(s => s.genesis))], refused = refusedGeneses()
-    const lean = leanGenesis([...geneses, ...refused.map(([, , g]) => g)])
-    geneses.forEach((g, i) => {
-      expect(kernelGenesis(g).code).toBe('accepted')
-      expect(lean[i]).toEqual(kernelGenesis(g))
-    })
-    refused.forEach(([name, code, g], i) => {
-      expect({ name, ...kernelGenesis(g) }).toEqual({ name, code })
-      expect({ name, ...lean[geneses.length + i]! }).toEqual({ name, code })
-    })
+  it('starts a ledger in the kernel, and refuses what is no genesis', () => {
+    // Lean and Rust read a genesis in its written form (`genesis.test.ts`); this one goes with the kernel in TypeScript
+    for (const g of new Set(VECTORS.map(s => s.genesis))) expect(kernelGenesis(g).code).toBe('accepted')
+    for (const [name, code, g] of refusedGeneses()) expect({ name, ...kernelGenesis(g) }).toEqual({ name, code })
   })
 
   describe('generated transitions', () => {

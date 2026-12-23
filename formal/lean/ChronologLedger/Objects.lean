@@ -442,6 +442,15 @@ def digest (v : CborVal) : Result Digest32 := do
 def text : CborVal → Result String
   | .text s => .ok s
   | _ => .error invalid
+/-- The id of a domain, as Chronolog allows one: 1 to 128 characters. -/
+def isDomainId (s : String) : Bool :=
+  let plain (c : Char) := c.isAlphanum
+  match s.toList with
+  | [] => false
+  | c :: cs => plain c && cs.length < 128 && cs.all fun c => plain c || c ∈ ['.', '_', ':', '-']
+def domainId (v : CborVal) : Result String := do
+  let s ← text v
+  if isDomainId s then return s else throw invalid
 def flag : CborVal → Result Bool
   | .bool b => .ok b
   | _ => .error invalid
@@ -497,7 +506,7 @@ def ownership (v : CborVal) : Result OwnershipGuard := do
     return .ownedByPredicate (← cas r) (← digest d) (← flag c)
   | "sharedByPredicate" =>
     let [_, dom, r, d] ← record ["kind", "domainId", "predicateRef", "paramsDigest"] v | throw invalid
-    return .sharedByPredicate (← text dom) (← cas r) (← digest d)
+    return .sharedByPredicate (← domainId dom) (← cas r) (← digest d)
   | _ => throw invalid
 
 def spec (v : CborVal) : Result CapabilitySpec := do
@@ -537,8 +546,8 @@ def versionedObject (v : CborVal) : Result VersionedObject := do
     ["objectId", "version", "domainId", "ownership", "resources", "datum", "capability", "provenance"] v | throw invalid
   let [l, d, t] ← record ["originLogId", "originDomainId", "createdTxId"] p | throw invalid
   return {
-    ref := ⟨← digest i, ← u64 n⟩, domainId := ← text dom, ownership := ← ownership own, resources := ← list entry rs,
-    datum := ← canonical dat, capability := ← opt capability c, originLogId := ← digest l, originDomainId := ← text d,
+    ref := ⟨← digest i, ← u64 n⟩, domainId := ← domainId dom, ownership := ← ownership own, resources := ← list entry rs,
+    datum := ← canonical dat, capability := ← opt capability c, originLogId := ← digest l, originDomainId := ← domainId d,
     createdTxId := ← digest t }
 
 def identity (v : CborVal) : Result ProposedIdentity := do
@@ -620,7 +629,7 @@ def descriptor (v : CborVal) : Result ResourceDescriptor := do
     | "predicate-controlled" => pure .predicateControlled
     | _ => throw invalid
   return {
-    resourceId := ← digest r, fungible, originLogId := ← digest l, originDomainId := ← text dom,
+    resourceId := ← digest r, fungible, originLogId := ← digest l, originDomainId := ← domainId dom,
     issuerPrincipalId := ← digest iss, salt := ← digest salt, displayDecimals := ← u32 dec, supplyPolicy,
     maxSupply := ← opt amount mx, policyPredicateRef := ← opt cas pred, metadataDigest := ← digest about }
 
@@ -645,7 +654,7 @@ def intentBody (v : CborVal) : Result IntentBody := do
     "authorityCutMs", "requiredSigners", "consumedInputs", "withdrawals", "readOnlyRefs", "capabilityUses", "revocations", "programs", "definitions",
     "proposedOutputs", "resourceDeltas", "redeemersByTarget", "declaredBounds", "commandId"] v | throw invalid
   return {
-    logId := ← digest l, domainId := ← text dom, authorityCutMs := ← u64 cut, requiredSigners := ← list digest sig,
+    logId := ← digest l, domainId := ← domainId dom, authorityCutMs := ← u64 cut, requiredSigners := ← list digest sig,
     consumedInputs := ← list objectRef ins, withdrawals := ← list withdrawal takes, readOnlyRefs := ← list readOnlyRef refs, capabilityUses := ← list capabilityUse uses,
     revocations := ← list digest revs, programs := ← list canonical progs, definitions := ← list descriptor defs, proposedOutputs := ← list proposedObject outs,
     resourceDeltas := ← list delta deltas, redeemersByTarget := ← list redeemer reds, declaredBounds := ← bounds bnd,
@@ -659,7 +668,7 @@ def statement (v : CborVal) : Result SignedStatement := do
   let [c, sigs] ← record ["core", "signatures"] v | throw invalid
   let [l, dom, cut, ty, who, pay] ← record ["logId", "domainId", "authorityCutMs", "typeId", "signers", "payload"] c
     | throw invalid
-  return ⟨⟨← digest l, ← text dom, ← u64 cut, ← digest ty, ← list digest who, ← canonical pay⟩, ← list signature sigs⟩
+  return ⟨⟨← digest l, ← domainId dom, ← u64 cut, ← digest ty, ← list digest who, ← canonical pay⟩, ← list signature sigs⟩
 
 def grant (v : CborVal) : Result GrantRecord := do
   let [l, lin, who, dead, n, p, m] ← record ["limits", "lineage", "revoker", "revoked", "used", "period", "usedInPeriod"] v

@@ -28,6 +28,7 @@ import ChronologLedger.History
 import ChronologLedger.ImportHistory
 import ChronologLedger.GrantHistory
 import ChronologLedger.Genesis
+import ChronologLedger.GenesisForm
 import ChronologLedger.Authorization
 import ChronologLedger.Settlement
 import ChronologLedger.PolicySupply

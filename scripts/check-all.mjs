@@ -211,6 +211,11 @@ async function checkTests() {
 
 // --- WASM --------------------------------------------------------------------------------------
 async function checkWasm() {
+  // Lints that the crates themselves deny: no cast may give another number on a machine of another width
+  for (const crate of ['crates/crl-interpreter/core', 'crates/ledger']) {
+    const lint = await run('cargo', ['clippy', '--quiet', '--locked', '-j', '2', '--', '-A', 'clippy::all'], { cwd: join(root, crate) })
+    if (lint.status !== 0) fail(`cargo clippy in ${crate}\n${lint.out}`)
+  }
   const wasm = await run('scripts/check-crl-wasm.sh', [])
   if (wasm.status !== 0 || !/OK: reproducible and pinned/.test(wasm.out)) fail(`wasm:check\n${wasm.out}`)
   ok('wasm', `reproducible and pinned (${/pinned\s+([0-9a-f]{64})/.exec(wasm.out)?.[1]})`)

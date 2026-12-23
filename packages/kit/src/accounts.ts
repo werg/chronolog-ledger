@@ -1,5 +1,5 @@
 import {
-  expectTag, fixedBytes, objectPrincipal, toHex, type ObjectRef, type ResourceEntry, type VersionedObject, type Withdrawal,
+  sha256, utf8, expectTag, fixedBytes, objectPrincipal, toHex, type ObjectRef, type ResourceEntry, type VersionedObject, type Withdrawal,
 } from '@chronolog-ledger/core'
 import { Bytes32Ty, option, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
 import { guardedBy, readTerms, wire, type Guarding } from './codec.js'
@@ -34,6 +34,12 @@ export interface Payment {
   commandId?: Uint8Array
 }
 export const newCommandId = () => globalThis.crypto.getRandomValues(new Uint8Array(32))
+/**
+ * The plan with a command id: its own, or one from `request`, or a random one. Without any, whoever guesses who paid whom
+ * could look for the receipt (Spec 05 §1). So `request` is never made from words somebody could guess.
+ */
+export const withCommandId = (plan: IntentPlan, request?: string): IntentPlan =>
+  ({ ...plan, commandId: plan.commandId ?? (request === undefined ? newCommandId() : sha256(utf8('chronolog-ledger/wallet-command/v1' + request))) })
 const entry = (p: { resourceId: Uint8Array; amount: bigint }): ResourceEntry => ({ resourceId: p.resourceId, amount: p.amount })
 const owner = (principalId: Uint8Array) => ({ kind: 'ownedByPrincipal' as const, principalId })
 /** An output that adds to an account. Any module can settle into one by it: `{ ...output, toAccount: true }`. */

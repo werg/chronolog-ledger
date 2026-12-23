@@ -1,6 +1,6 @@
 import { encodeLedgerCbor, record, toCbor, type CborVal } from './cbor.js'
 import { fixedBytes, principalId, sha256, utf8 } from './ids.js'
-import { amount, byKind, digest, fields, list, oneOf, raw, readPart, signature, str, u64, type Reader } from './reader.js'
+import { amount, byKind, digest, domainId, fields, list, oneOf, raw, readPart, signature, u64, type Reader } from './reader.js'
 import { decodeVersionedObject, encodeVersionedObject, type VersionedObject } from './transition.js'
 import { checkedUint, u256ToBytes, type U256 } from './u256.js'
 import type { Bytes32, CommitteeConfig, CommitteeMember, ExecutionSignable, SettlementQC } from './types.js'
@@ -69,7 +69,7 @@ export const encodeLedgerImport = (x: LedgerImport): CborVal => record({
   committee: toCbor(x.committee.members.map(m => ({ pubKey: fixedBytes(m.pubKey, 1952), weight: checkedUint(m.weight) }))),
   row: wireRow(x.row), proof: toCbor(x.proof) })
 
-const readAttestation = fields<ExecutionSignable>({ logId: digest, domainId: str, contractHash: digest, committeeConfigHash: digest,
+const readAttestation = fields<ExecutionSignable>({ logId: digest, domainId, contractHash: digest, committeeConfigHash: digest,
   executedThroughMs: u64, executedInputFrontierHash: digest, executionFrontierHash: digest, domainStateRoot: digest })
 const readCertificate = fields<SettlementQC>({ format: oneOf('chronolog-settlement-qc/v1'), qcKind: oneOf('execution'), committeeConfigHash: digest,
   signerBitmap: raw, signatures: list(signature) })

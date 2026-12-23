@@ -1,6 +1,6 @@
 import type { LogApplicationSession } from '@chronolog/peer-session/log-service'
 import { equalBytes, fromHex, principalId, toHex, txId, type IntentBody, type ResourceDescriptor, type VersionedObject } from '@chronolog-ledger/core'
-import { buildIntent, escrow, hold, keySigner, motion, offer, order, office, person, treasury, vesting, Wallet, type Cosigner, type IntentPlan, type IntentReview, type LedgerRef, type Principal } from '@chronolog-ledger/kit'
+import { buildIntent, escrow, hold, keySigner, motion, offer, order, office, person, treasury, vesting, Wallet, withCommandId, type Cosigner, type IntentPlan, type IntentReview, type LedgerRef, type Principal } from '@chronolog-ledger/kit'
 import type { LedgerGenesis } from '@chronolog-ledger/ledger-program'
 import { LedgerSession, type Allowance, type Asset, type Dispute, type LedgerContent, type ObjectFilter, type SubmitResult } from '@chronolog-ledger/runtime/page'
 
@@ -101,7 +101,10 @@ export function ledgerExtension(content: LedgerContent, options: { readonly doma
       objects: filter => ledger.objects(filter),
       allowances: grantor => ledger.allowances(grantor),
       object: id => ledger.object(id),
-      propose: async (plan, accounts) => wait(buildIntent(ledger.ref, plan), plan, accounts),
+      propose: async (wanted, accounts) => {
+        const plan = withCommandId(wanted)
+        return wait(buildIntent(ledger.ref, plan), plan, accounts)
+      },
       consider: async (body, accounts) => wait(structuredClone(body), null, accounts),
       async approve(id, others = []) {
         const { plan, body } = take(id)

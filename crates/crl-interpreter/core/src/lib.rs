@@ -5,6 +5,8 @@
 //! Chronolog runs, and a verifying compiler can take the crate as it is (docs/RATTLE.md).
 #![no_std]
 #![forbid(unsafe_code)]
+// The same on a machine of 32 bits as on one of 64: no number is cut short without a word (`scripts/check-all.mjs`)
+#![deny(clippy::cast_possible_truncation, clippy::cast_possible_wrap, clippy::cast_sign_loss, clippy::float_arithmetic)]
 
 extern crate alloc;
 

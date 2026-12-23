@@ -3,7 +3,7 @@
 //! needs no trust in who does. The committee comes with it and may be anyone's: whether to believe it is for
 //! the predicate that acts on it.
 use crate::cbor::{encode, head, write_text, Cbor};
-use crate::ids::{field_hash, sha256, Amount, Id};
+use crate::ids::{field_hash, sha256, Amount, DomainId, Id};
 use crate::quorum::{verify, Attestation, Certificate, Member};
 use crate::state::{pair, require, Host, Key, Rule, Stop, Table};
 use crate::types::{AccountRecord, VersionedObject};
@@ -30,7 +30,7 @@ record! { LedgerImport {
 record! {
     /// A ledger and the committee a log's authority believes about its state. It admits nothing by itself: a
     /// predicate sees whether an import is from one of these, and may ask for that instead of naming a committee.
-    ImportSource { log_id: Id = "logId", domain_id: Rc<str> = "domainId", committee: Id = "committeeConfigHash", }
+    ImportSource { log_id: Id = "logId", domain_id: DomainId = "domainId", committee: Id = "committeeConfigHash", }
 }
 
 impl LedgerImport {

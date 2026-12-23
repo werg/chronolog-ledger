@@ -1,7 +1,7 @@
 import { array, asRecord, bytes, encodeLedgerCbor, expectTag, record, text, toCbor, uint, type CborVal } from './cbor.js'
 import { encodeUtf8LenPrefixed, equalBytes, fixedBytes, prefixedHash, sha256, toHex, utf8 } from './ids.js'
 import { decodeLedgerImport, encodeLedgerImport, type ImportSource, type LedgerImport } from './imports.js'
-import { digest, fields, list, oneOf, raw, readPart, readValue, str, u64, type Reader } from './reader.js'
+import { digest, domainId, fields, list, oneOf, raw, readPart, readValue, str, u64, type Reader } from './reader.js'
 import { decodeSignedStatement, decodeTransitionIntent, encodeSignedStatement, encodeTransitionIntent, type SignedStatement, type TransitionIntent } from './transition.js'
 import type { Bytes32, U64 } from './types.js'
 
@@ -36,10 +36,10 @@ export const encodeLedgerRules = (r: LedgerRules): Uint8Array => encodeLedgerCbo
   crl: id32(r.crl), authorityCutMs: uint(r.authorityCutMs), maxFuel: uint(r.maxFuel), programs: text(r.programs), revokedPrincipals: array(r.revokedPrincipals.map(id32)),
   sources: array(r.sources.map(s => record({ logId: id32(s.logId), domainId: text(s.domainId), committeeConfigHash: id32(s.committeeConfigHash) }))),
   holders: array(r.holders.map(h => record({ principalId: id32(h.principalId), role: text(h.role) }))), home: record({ logId: id32(r.home.logId), domainId: text(r.home.domainId) }) }))
-export const decodeLedgerRules = (b: Uint8Array): LedgerRules => readValue(b, fields<LedgerRules>({ kernel: oneOf(KERNEL), logId: digest, domainId: str, crl: digest,
+export const decodeLedgerRules = (b: Uint8Array): LedgerRules => readValue(b, fields<LedgerRules>({ kernel: oneOf(KERNEL), logId: digest, domainId, crl: digest,
   authorityCutMs: u64, maxFuel: u64, programs: oneOf('open', 'genesis'), revokedPrincipals: list(digest),
-  sources: list(fields<ImportSource>({ logId: digest, domainId: str, committeeConfigHash: digest })), holders: list(fields<RoleHolder>({ principalId: digest, role: str })),
-  home: fields<LedgerRules['home']>({ logId: digest, domainId: str }) }))
+  sources: list(fields<ImportSource>({ logId: digest, domainId, committeeConfigHash: digest })), holders: list(fields<RoleHolder>({ principalId: digest, role: str })),
+  home: fields<LedgerRules['home']>({ logId: digest, domainId }) }))
 /** What a vault knows a ledger's rules by. */
 export const rulesHash = (r: LedgerRules): Bytes32 => prefixedHash('chronolog-ledger/rules/v1', encodeLedgerRules(r))
 

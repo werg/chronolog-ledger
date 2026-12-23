@@ -1,7 +1,7 @@
 //! Spec 03's types: objects, resources, capabilities, signed statements and the intent a transition's
 //! signers sign. The kernel knows no module; a module is a predicate over these types.
 use crate::cbor::{encode, head, write_text, Canonical, Cbor, Malformed, Read, Reader};
-use crate::ids::{fresh_object_id, prefixed, request_key, Amount, Id, Signature};
+use crate::ids::{fresh_object_id, prefixed, request_key, Amount, DomainId, Id, Signature};
 use crate::{choice, names, record};
 use alloc::{rc::Rc, vec::Vec};
 
@@ -98,7 +98,7 @@ record! { ResourceDescriptor {
     origin_log_id: Id = "originLogId",
     supply_policy: SupplyPolicy = "supplyPolicy",
     metadata_digest: Id = "metadataDigest",
-    origin_domain_id: Rc<str> = "originDomainId",
+    origin_domain_id: DomainId = "originDomainId",
     display_decimals: u32 = "displayDecimals",
     issuer: Id = "issuerPrincipalId",
     policy: Option<ProgramRef> = "policyPredicateRef",
@@ -114,7 +114,7 @@ choice! { OwnershipGuard {
     Immutable = "immutable" {},
     Principal = "ownedByPrincipal" { principal: Id = "principalId" },
     Predicate = "ownedByPredicate" { check_on_init: bool = "checkOnInit", params: Id = "paramsDigest", program: ProgramRef = "predicateRef" },
-    Shared = "sharedByPredicate" { domain_id: Rc<str> = "domainId", params: Id = "paramsDigest", program: ProgramRef = "predicateRef" },
+    Shared = "sharedByPredicate" { domain_id: DomainId = "domainId", params: Id = "paramsDigest", program: ProgramRef = "predicateRef" },
 } }
 impl OwnershipGuard {
     /// The program that decides about the object: when it is consumed, and what leaves its accounts.
@@ -192,11 +192,11 @@ record! {
         min_cut_ms: u64 = "minAuthorityCutMs",
     }
 }
-record! { Provenance { created_tx: Id = "createdTxId", origin_log_id: Id = "originLogId", origin_domain_id: Rc<str> = "originDomainId", } }
+record! { Provenance { created_tx: Id = "createdTxId", origin_log_id: Id = "originLogId", origin_domain_id: DomainId = "originDomainId", } }
 record! { VersionedObject {
     datum: Canonical = "datum",
     version: u64 = "version",
-    domain_id: Rc<str> = "domainId",
+    domain_id: DomainId = "domainId",
     object_id: Id = "objectId",
     ownership: OwnershipGuard = "ownership",
     resources: Vec<ResourceEntry> = "resources",
@@ -275,7 +275,7 @@ record! { Bounds {
 } }
 record! { IntentBody {
     log_id: Id = "logId",
-    domain_id: Rc<str> = "domainId",
+    domain_id: DomainId = "domainId",
     /// Canonical CRL programs this transition adds to the ledger's.
     programs: Vec<Canonical> = "programs",
     command_id: Option<Id> = "commandId",
@@ -304,7 +304,7 @@ record! {
         type_id: Id = "typeId",
         payload: Canonical = "payload",
         signers: Vec<Id> = "signers",
-        domain_id: Rc<str> = "domainId",
+        domain_id: DomainId = "domainId",
         cut_ms: u64 = "authorityCutMs",
     }
 }
@@ -338,7 +338,7 @@ record! {
     /// A unit that was ever minted. The record outlives a burn, so the unit can never be minted again.
     UnitMarker { mint_tx: Id = "mintTxId", }
 }
-record! { ImportMarker { at_ms: u64 = "atMs", tx_id: Id = "txId", source_log_id: Id = "sourceLogId", source_domain_id: Rc<str> = "sourceDomainId", } }
+record! { ImportMarker { at_ms: u64 = "atMs", tx_id: Id = "txId", source_log_id: Id = "sourceLogId", source_domain_id: DomainId = "sourceDomainId", } }
 record! { Receipt { tx_id: Id = "txId", outcome: Id = "outcomeDigest", } }
 
 impl IntentBody {
@@ -355,7 +355,7 @@ impl IntentBody {
         self.command_id.map(|c| request_key(&self.log_id, &self.domain_id, &self.signers, &c))
     }
     pub fn fresh_id(tx: &Id, output: usize) -> Id {
-        fresh_object_id(tx, output as u32)
+        fresh_object_id(tx, crate::cbor::place(output))
     }
 }
 impl StatementCore {

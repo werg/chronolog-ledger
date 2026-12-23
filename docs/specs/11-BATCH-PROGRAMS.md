@@ -77,7 +77,7 @@ An instance works for one `place` and one set of keys, and is thrown away with t
 | `done` | `root`, `nodes` (new ones), and with `trace` a list of one entry for each fact |
 | `verdict` | `says`, and with `outcome` also `code`, `stage`, `fuel`, `root` (§4) |
 | `answer` | `bytes` |
-| `rows` | `rows`, and `last`: whether these were the last. Otherwise `next` asks for more |
+| `rows` | `rows`, and `last`: whether these were the last. `emptied` lists tables in which everything went at once, before the rows of this answer; those rows are not listed one by one. Otherwise `next` asks for more |
 | `refused` | `code`. The program does not take this genesis or this state. Every device comes to the same |
 | `fault` | `code`, and with `key` a `digest`. Nothing was decided and nobody may record it as an outcome |
 
@@ -225,6 +225,7 @@ The base can be the root of any checkpoint too: a device that opens a log starts
 
 In a private state the root also depends on which places were written, since a place that is written comes under the current key and all others stay under theirs (`STATE_TREE.md` §8.6). So this is part of the rules, and every implementation does the same:
 
+- **A table can be emptied in one write**, whatever it holds: the edit sets its place to an empty map, or to one with only the rows put in since. The root is the same as if each row had been taken out. A table that is empty already is not emptied again, since under a new state key that would give another root.
 - **What a transaction leaves as it found it, it does not write.** That is judged by the row before the whole transaction and the row after it, and not by what the rules did in between. A payment from an account to itself does not write its balance.
 - **What a transaction changes is written,** also if a later one of the same batch changes it back. The batch then sets the row to what it was.
 - **A row that one transaction puts in and a later one takes out is taken away** by the batch, though it was not there before.
@@ -246,6 +247,10 @@ In a private state the evidence has the keys of this one edit (`editKeys`), and 
 1. Is the hash of the keys the one the signer committed to with the step? If not, the evidence is no evidence (`none`), and says nothing about the signer.
 2. Do the keys cover the edit (`covered`)? The answers are three. *Missing* is `short`. *No* is `keys`: the signer committed to keys that do not fit, and that is the signer's fault, like a wrong step.
 3. Only then the edit is made and its root compared. A wrong key for a new place gives another root and no error, so without 1 and 2 the judge could not tell a wrong rule from a wrong key.
+
+**`judge` goes from bytes to bytes:** root, witness, keys and transaction go in, and the verdict comes out. Its call reads no clock and nothing else from outside, but it can ask about signatures and other modules' verdicts. **Each such question, with the
+answer the module was given, is part of what the verdict says**, as `{ key, message, signature }` with true or false, and as `{ module, message }` with the verdict's bytes or null. Whoever relies on a verdict has to have checked each answer, or have it shown
+as well, and accepts nothing before that. No answer is ever a silent assumption. A question for nodes cannot come up here: what the witness lacks is `short`.
 
 The judge learns what the witness and these keys open: the rows of this one transaction. It never gets the state's own keys. It is not told the number of the key either, since it could check nothing with it: which key a
 place was written under shows in the secrets the signer committed to. A signer who used an old one changes no outcome by it, only what a former member can still test, and the members do not sign that root, since theirs is another.

@@ -1,7 +1,7 @@
 //! What one ledger can establish itself about another by running its rules (Spec 07): that steps lead from
 //! one state to another, or that a state refuses a transaction.
 use crate::cbor::{encode, head, write_text, Cbor, Malformed, Read, Reader};
-use crate::ids::{effect_id, prefixed, sha256, Id, PublicKey};
+use crate::ids::{effect_id, prefixed, sha256, DomainId, Id, PublicKey};
 use crate::imports::{ImportSource, LedgerImport};
 use crate::kernel::Programs;
 use crate::types::{SignedStatement, TransitionIntent};
@@ -13,7 +13,7 @@ names! {
     Kernel { V1 = "chronolog-ledger/kernel/v1", }
 }
 record! { RoleHolder { role: Rc<str> = "role", principal: Id = "principalId", } }
-record! { Home { log_id: Id = "logId", domain_id: Rc<str> = "domainId", } }
+record! { Home { log_id: Id = "logId", domain_id: DomainId = "domainId", } }
 record! {
     /// All that decides what a transaction does on a ledger, but for the transaction and the state.
     LedgerRules {
@@ -27,7 +27,7 @@ record! {
         holders: Vec<RoleHolder> = "holders",
         max_fuel: u64 = "maxFuel",
         sources: Vec<ImportSource> = "sources",
-        domain_id: Rc<str> = "domainId",
+        domain_id: DomainId = "domainId",
         programs: Programs = "programs",
         cut_ms: u64 = "authorityCutMs",
         revoked: Vec<Id> = "revokedPrincipals",

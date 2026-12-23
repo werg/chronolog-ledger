@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { encodeLedgerCbor, encodeTransitionIntent, type IntentBody, type VersionedObject } from '@chronolog-ledger/core'
-import { asset, buildIntent, defineAsset, formatAmount, offer, parseAmount, transfer, Wallet, type Approve, type IntentReview } from './index.js'
+import { encodeLedgerCbor, encodeTransitionIntent, toHex, type IntentBody, type VersionedObject } from '@chronolog-ledger/core'
+import { asset, buildIntent, defineAsset, formatAmount, offer, parseAmount, transfer, Wallet, withCommandId, type Approve, type IntentReview } from './index.js'
 import { owned, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 import { executeTransition } from '@chronolog-ledger/ledger-program'
 
@@ -30,6 +30,15 @@ describe('a wallet', () => {
     expect(await wallet(alice).send(transfer([mine], a, b, $(30n)), { commandId: 'rent' })).toBe('accepted')
     expect(submitted).toEqual(['rent'])
   })
+  it('gives every request an id nobody can guess, and the same request the same one', async () => {
+    const { mine, $ } = world(), ids: string[] = [], plan = transfer([mine], a, b, $(30n))
+    const watched = (): Approve => (_, body) => { ids.push(toHex(body.commandId!)); return false }, { wallet } = world()
+    for (const options of [{}, {}, { commandId: 'one' }, { commandId: 'one' }, { commandId: 'two' }]) await wallet(alice, watched()).send(plan, options)
+    expect(new Set(ids).size).toBe(4)
+    expect(ids[2]).toBe(ids[3])
+    await wallet(alice, watched()).send({ ...plan, commandId: new Uint8Array(32).fill(7) }, { commandId: 'one' })
+    expect(ids[5]).toBe('07'.repeat(32))
+  })
   it('reviews what this device holds, not what it was told, and signs what it reviewed', async () => {
     const { l, $, mine, wallet } = world()
     // The caller claims the object holds less than it does
@@ -43,7 +52,7 @@ describe('a wallet', () => {
     expect(executeTransition(l.state, { body, signatures: [signature!] }, l.context({ body, signatures: [signature!] }))).toMatchObject({ ok: false, code: 'auth:invalid_signature' })
   })
   it('asks nobody to sign what counts more than the ledger allows', async () => {
-    const { l, $, mine, submitted } = world(), plan = transfer([mine], a, b, $(30n)), asked: IntentReview[] = []
+    const { l, $, mine, submitted } = world(), plan = withCommandId(transfer([mine], a, b, $(30n))), asked: IntentReview[] = []
     // 2,000, three objects and two entries, and a byte each: the intent with its signature, and the key
     const work = 34_000n + BigInt(encodeLedgerCbor(encodeTransitionIntent(l.sign(plan))).length + alice.publicKey.length)
     const wallet = (maxFuel: bigint) => new Wallet({ ref: { ...l.ref, maxFuel }, object: async (id: string) => l.state.objects.get(id) ?? null, submit: async () => { submitted.push('sent'); return 'sent' } }, alice, r => { asked.push(r); return true })

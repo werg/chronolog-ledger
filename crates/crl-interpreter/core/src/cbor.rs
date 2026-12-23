@@ -70,6 +70,10 @@ impl<'a> Reader<'a> {
     pub fn text(&mut self) -> Read<&'a str> {
         core::str::from_utf8(self.chunk(3)?).map_err(|_| Malformed)
     }
+    /// A tag. Nothing the ledger keeps has one.
+    pub fn tag(&mut self) -> Read<u64> {
+        self.expect(6)
+    }
     pub fn boolean(&mut self) -> Read<bool> {
         match self.take(1)?[0] {
             0xf4 => Ok(false),
@@ -112,8 +116,12 @@ impl<'a> Reader<'a> {
     }
     /// The bytes of the next value, whatever it is.
     pub fn any(&mut self) -> Read<&'a [u8]> {
+        self.taken(|r| r.skip(0))
+    }
+    /// The bytes that `read` reads.
+    pub fn taken(&mut self, read: impl FnOnce(&mut Self) -> Read<()>) -> Read<&'a [u8]> {
         let from = self.rest;
-        self.skip(0)?;
+        read(self)?;
         Ok(&from[..from.len() - self.rest.len()])
     }
     fn skip(&mut self, depth: usize) -> Read<()> {
@@ -168,12 +176,17 @@ pub const fn before(a: &str, b: &str) -> bool {
 
 fn additional(n: u64) -> u8 {
     match n {
-        0..=23 => n as u8,
+        0..=23 => (n & 31) as u8,
         24..=0xff => 24,
         0x100..=0xffff => 25,
         0x1_0000..=0xffff_ffff => 26,
         _ => 27,
     }
+}
+/// A place in a list that is held in memory, or its length. Whatever machine runs this, none has 2^32 parts:
+/// all of them were read from fewer bytes.
+pub fn place(n: usize) -> u32 {
+    u32::try_from(n).expect("a list has fewer than 2^32 parts")
 }
 /// How many bytes a value's kind and number take.
 pub fn head_size(n: u64) -> usize {

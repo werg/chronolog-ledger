@@ -166,7 +166,7 @@ impl Machine<'_> {
                 let x = self.run(first)?;
                 let size = self.written(at, &x)?;
                 self.charge(size)?;
-                let mut out = Vec::with_capacity(size as usize);
+                let mut out = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
                 self.p.types.write(Ty::at(at), &x, &mut out);
                 Val::Bytes(out.into())
             }

@@ -107,7 +107,7 @@ def pair {α β : Type} (f : CborVal → Result α) (g : CborVal → Result β) 
 
 def readSource (v : CborVal) : Result ImportSource := do
   let .array [logId, domainId, committee] := v | throw "oracle:source"
-  return { logId := ← Read.digest logId, domainId := ← Read.text domainId, committeeConfigHash := ← Read.digest committee }
+  return { logId := ← Read.digest logId, domainId := ← Read.domainId domainId, committeeConfigHash := ← Read.digest committee }
 
 def readMember (v : CborVal) : Result CommitteeMember := do
   let [key, weight] ← Read.record ["pubKey", "weight"] v | throw Read.invalid
@@ -139,7 +139,7 @@ def readImport (v : CborVal) : Result LedgerImport := do
   let signatures ← Read.list Read.bytes signatures
   unless signatures.all (·.size == 3309) do throw Read.invalid
   return {
-    attestation := ⟨← Read.digest logId, ← Read.text domainId, ← Read.digest contractHash, ← Read.digest configHash, ← Read.u64 through,
+    attestation := ⟨← Read.digest logId, ← Read.domainId domainId, ← Read.digest contractHash, ← Read.digest configHash, ← Read.u64 through,
       ← Read.digest input, ← Read.digest execution, ← Read.digest root⟩
     certificate := { qcKind := .execution, committeeConfigHash := ← Read.digest config, signerBitmap := ← Read.bytes bitmap, signatures }
     committee := ← Read.list readMember committee, row := ← readRow row, proof := ← Read.bytes proof }
@@ -159,22 +159,15 @@ def readRequest (raw : ByteArray) : Result Request := do
   let keys ← Read.list Read.bytes keys
   let sources ← Read.list readSource sources
   let entries ← Read.list (pair Read.text Read.bytes) entries
-  let state ← entries.foldlM (fun s (k, v) => readEntry s k v) { logId := ← Read.digest logId, domainId := ← Read.text domainId }
+  let state ← entries.foldlM (fun s (k, v) => readEntry s k v) { logId := ← Read.digest logId, domainId := ← Read.domainId domainId }
   return ⟨state, ← Read.list (readStep keys sources) steps⟩
 
-/-- What a binder gives `genesisState`. -/
-def readGenesis (raw : ByteArray) : Result Genesis := do
-  let .array [logId, domainId, programs, resources, accounts, objects] ← decodeLedgerCbor raw | throw "oracle:genesis"
-  let nested {α : Type} (read : CborVal → Result α) := Read.list fun v => do decodeAs read (← Read.bytes v)
-  return {
-    logId := ← Read.digest logId, domainId := ← Read.text domainId
-    programs := ← Read.list (fun v => do CRL.decodeProgram (← Read.bytes v)) programs
-    resources := ← nested Read.descriptor resources, accounts := ← Read.list Read.withdrawal accounts
-    objects := ← nested Read.versionedObject objects }
-
-/-- The root of the state a genesis starts from, or why it is refused. -/
-def startLedger (raw : ByteArray) : Result String := do
-  match genesisState (← readGenesis raw) with
+/-- The root of the state that a ledger starts from, or why its genesis is refused. Asked with the log's id, the
+    domain, the creator's principal and the genesis as it is written. -/
+def answerGenesis (raw : ByteArray) : Result String := do
+  let .array [logId, domainId, creator, genesis] ← decodeLedgerCbor raw | throw "oracle:genesis"
+  let place : Place := ⟨← Read.digest logId, ← Read.domainId domainId, ← Read.digest creator⟩
+  match startLedger place (← Read.bytes genesis) with
   | .ok s => return json [("code", quote "accepted"), ("root", hx (← s.root Prolly.commitment))]
   | .error e => return json [("code", quote e)]
 
@@ -411,7 +404,7 @@ def command (args : List String) : Result (List String) := do
 def lineCommand (name : String) (raw : ByteArray) : Result (List String) := do
   match name with
   | "run" => return [← runRequest (← readRequest raw)]
-  | "genesis" => return [← startLedger raw]
+  | "genesis" => return [← answerGenesis raw]
   | "tx" => return [json (← describeTx raw)]
   | "statement" => return [json (← describeStatement raw)]
   | "effects-check" => effectsCheck (← readRequest raw)

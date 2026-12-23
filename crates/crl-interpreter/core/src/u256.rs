@@ -14,6 +14,10 @@ fn word(a: &[u32]) -> Word {
     }
     out
 }
+/// The lowest 32 bits.
+const fn low(x: u64) -> u32 {
+    (x & 0xffff_ffff) as u32
+}
 
 pub fn widen(n: u64) -> Word {
     let mut x = [0; 32];
@@ -27,7 +31,7 @@ pub fn add(a: &Word, b: &Word) -> Option<Word> {
     let sum: Limbs<8> = core::array::from_fn(|i| {
         let x = a[i] as u64 + b[i] as u64 + carry;
         carry = x >> 32;
-        x as u32
+        low(x)
     });
     (carry == 0).then(|| word(&sum))
 }
@@ -37,7 +41,7 @@ pub fn sub(a: &Word, b: &Word) -> Option<Word> {
     let rest: Limbs<8> = core::array::from_fn(|i| {
         let x = (a[i] as u64).wrapping_sub(b[i] as u64 + borrow);
         borrow = x >> 63;
-        x as u32
+        low(x)
     });
     (borrow == 0).then(|| word(&rest))
 }
@@ -48,10 +52,10 @@ fn product(a: &Word, b: &Word) -> Limbs<16> {
         let mut carry = 0;
         for j in 0..8 {
             let x = a[i] as u64 * b[j] as u64 + out[i + j] as u64 + carry;
-            out[i + j] = x as u32;
+            out[i + j] = low(x);
             carry = x >> 32;
         }
-        out[i + 8] = carry as u32;
+        out[i + 8] = low(carry);
     }
     out
 }
@@ -100,24 +104,24 @@ fn divide(mut n: Limbs<17>, mut d: Limbs<8>) -> Option<Word> {
         let mut carry = 0;
         for (x, y) in n.iter_mut().zip(d) {
             let p = digit * *y as u64 + carry;
-            let (rest, less) = x.overflowing_sub(p as u32);
+            let (rest, less) = x.overflowing_sub(low(p));
             *x = rest;
             carry = (p >> 32) + less as u64;
         }
         let (rest, less) = (n[len] as u64).overflowing_sub(carry);
-        n[len] = rest as u32;
+        n[len] = low(rest);
         if less {
             // Still one too large, which is rare
             digit -= 1;
             let mut carry = 0;
             for (x, y) in n.iter_mut().zip(d) {
                 let sum = *x as u64 + *y as u64 + carry;
-                *x = sum as u32;
+                *x = low(sum);
                 carry = sum >> 32;
             }
-            n[len] = n[len].wrapping_add(carry as u32);
+            n[len] = n[len].wrapping_add(low(carry));
         }
-        q[at] = digit as u32;
+        q[at] = low(digit);
     }
     Some(word(&q))
 }
@@ -125,7 +129,7 @@ fn shift_left(a: &mut [u32], by: u32) {
     let mut carry = 0;
     for x in a {
         let wide = (*x as u64) << by | carry;
-        *x = wide as u32;
+        *x = low(wide);
         carry = wide >> 32;
     }
 }

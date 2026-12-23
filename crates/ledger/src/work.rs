@@ -73,7 +73,7 @@ fn shown_cost(evidence: &[u8]) -> u64 {
         let x: TransitionIntent = decode(field(t, "intent")?).ok()?;
         Some(work(&x.body, t.len()) as u128 + steps(&x.body))
     });
-    asked.unwrap_or(0).min(CHECKABLE_FUEL as u128) as u64
+    u64::try_from(asked.unwrap_or(0)).map_or(CHECKABLE_FUEL, |n| n.min(CHECKABLE_FUEL))
 }
 
 /// What the bytes alone cost: a transition over the ledger's limit with them is not even decoded. `bytes` is
@@ -93,7 +93,6 @@ pub fn bound(limit: u64, intent: &[u8], bytes: usize, evidence: &[Rc<[u8]>]) -> 
         return least;
     }
     decode_part::<TransitionIntent>(intent).map_or(least, |x| {
-        let most = count(&x.body, bytes, evidence) as u128 + steps(&x.body);
-        most.min(u64::MAX as u128) as u64
+        u64::try_from(count(&x.body, bytes, evidence) as u128 + steps(&x.body)).unwrap_or(u64::MAX)
     })
 }

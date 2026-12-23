@@ -1,9 +1,9 @@
 //! What the Lean oracle answers (`formal/lean/Oracle/Main.lean`), answered by the ledger's rules in Rust, in
 //! the same words: the suites give both the same lines and compare the answers.
 use ledger::value::V;
-use ledger::cbor::{decode, decode_part, encode, whole, Canonical, Cbor, Malformed, MAX_PART_BYTES, Read, Reader};
-use ledger::genesis::{genesis_rows, Genesis};
-use ledger::ids::{hex, sha256, signed_payload, Id, PublicKey};
+use ledger::cbor::{decode, decode_part, encode, whole, Cbor, Malformed, MAX_PART_BYTES, Read, Reader};
+use ledger::genesis::{start, Place};
+use ledger::ids::{hex, sha256, signed_payload, DomainId, Id, PublicKey};
 use ledger::imports::{ImportSource, LedgerImport};
 use ledger::judge::{finding_holds, Bench, Limited};
 use ledger::kernel::{materialize, transition, Authority, Call, Findings, Outcome, Programs};
@@ -57,7 +57,7 @@ struct Step {
 }
 struct Request {
     log_id: Id,
-    domain_id: Rc<str>,
+    domain_id: DomainId,
     keys: Vec<Rc<[u8]>>,
     sources: Vec<ImportSource>,
     rows: Rows,
@@ -217,18 +217,15 @@ fn effect(e: &Effect) -> String {
     format!("{{\"id\":\"{}\",\"slot\":\"{}\",\"topic\":\"{}\",\"payload\":\"{}\"}}", hex(&e.id), e.slot, e.topic, hex(&e.payload))
 }
 
-fn genesis(r: &mut Reader) -> Read<Genesis> {
-    fn nested<T: Cbor>(r: &mut Reader) -> Read<Vec<T>> {
-        list(r, |r| decode(r.bytes()?))
-    }
-    r.tuple(6)?;
-    let (log_id, domain_id) = (Cbor::read(r)?, Cbor::read(r)?);
-    let programs = list(r, |r| Canonical::new(r.bytes()?.into()))?;
-    Ok(Genesis { log_id, domain_id, programs, resources: nested(r)?, accounts: Cbor::read(r)?, objects: nested(r)? })
-}
-/// The root of the state a genesis starts from, or why it is refused.
+/// The root of the state that a ledger starts from, or why its genesis is refused. Asked with the log's id, the
+/// domain, the creator's principal and the genesis as it is written.
 fn answer_genesis(raw: &[u8]) -> Option<String> {
-    match genesis_rows(&whole(raw, genesis).ok()?) {
+    fn read(r: &mut Reader) -> Read<(Place, Rc<[u8]>)> {
+        r.tuple(4)?;
+        Ok((Place { log_id: Cbor::read(r)?, domain_id: Cbor::read(r)?, creator: Cbor::read(r)? }, Cbor::read(r)?))
+    }
+    let (place, genesis) = whole(raw, read).ok()?;
+    match start(&place, &genesis) {
         Ok(rows) => Some(format!("{{\"code\":\"accepted\",\"root\":\"{}\"}}", hex(&prolly::root(&rows)))),
         Err(Stop::Refused(code)) => Some(format!("{{\"code\":\"{code}\"}}")),
         Err(Stop::Fault(_)) => None,

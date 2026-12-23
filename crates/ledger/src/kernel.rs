@@ -362,7 +362,7 @@ fn consumption(b: &IntentBody, tx: &Id, r: &Required, redeemer: &[u8], outputs: 
     let input = r.object.filter(|_| r.kind == TargetKind::Input)?;
     let record = |all: Vec<(&str, V)>| V::map(all.into_iter().map(|(k, v)| (V::text(k), v)).collect());
     let hexed = |b: &[u8]| V::text(&hex(b));
-    let settled = b.outputs.iter().zip(outputs).filter(|(p, _)| p.allocated_to == Some(r.index as u32)).map(|(p, o)| {
+    let settled = b.outputs.iter().zip(outputs).filter(|(p, _)| p.allocated_to == Some(crate::cbor::place(r.index))).map(|(p, o)| {
         // A payment into an account left no object
         let name = if p.is_payment() { (V::text(""), V::text("")) } else { (hexed(&o.object_id), V::text(&format!("{}", o.version))) };
         let resources = o.resources.iter().map(|r| {

@@ -2,11 +2,10 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { expect } from 'vitest'
 import {
-  decodeLedgerImport, decodeSignedStatement, decodeTransitionIntent, encodeLedgerCbor, encodeResourceDescriptor, encodeSignedStatement, encodeTransitionIntent, encodeVersionedObject,
-  equalBytes, fromHex, MAX_PART_BYTES, principalId, resourceId, sha256, toCbor, toHex, u256ToBytes, utf8,
+  decodeLedgerImport, decodeSignedStatement, decodeTransitionIntent, encodeLedgerCbor, encodeSignedStatement, encodeTransitionIntent,
+  equalBytes, fromHex, MAX_PART_BYTES, principalId, resourceId, sha256, toCbor, toHex, utf8,
   type ImportSource, type IntentBody, type ResourceDescriptor, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
-import { encodeProgram } from '@chronolog-ledger/crl-ref'
 import { buildIntent, NO_DATUM, signIntent, type IntentPlan, type LedgerRef, type Signer } from '@chronolog-ledger/kit'
 import {
   bytesWork, createLedgerReducer, emptyState, executeTransition, findingHolds, genesisState, LEDGER_PROGRAM_FORMAT, LedgerState, ledgerStateRoot,
@@ -262,13 +261,7 @@ export function leanRequest(s: Scenario): Uint8Array {
       x.binding.caps.map(([p, role]) => [p, utf8(role)]), x.binding.programs === 'open', x.binding.maxFuel, x.statements,
       x.binding.sources === s.binding.sources ? null : sources(x.binding.sources), x.imports.map(i => i.bytes), x.evidence])])
 }
-/** What Lean's `genesisState` makes of each genesis: the root it starts from, or the refusal. */
-export function leanGenesis(all: readonly Scenario['genesis'][]) {
-  return oracle(['genesis'], all.map(g => encode([LEDGER.logId, LEDGER.domainId, (g.programs ?? []).map(encodeProgram),
-    (g.resources ?? []).map(d => encodeLedgerCbor(encodeResourceDescriptor(d))),
-    (g.accounts ?? []).map(a => ({ ...a, amount: u256ToBytes(a.amount) })), (g.objects ?? []).map(o => encodeLedgerCbor(encodeVersionedObject(o)))]))) as { code: string; root?: string }[]
-}
-/** The same of the kernel's. */
+/** What the kernel makes of a genesis: the root it starts from, or the refusal. */
 export function kernelGenesis(g: Scenario['genesis']): { code: string; root?: string } {
   try {
     return { code: 'accepted', root: rootOf(new LedgerState(LEDGER.logId, LEDGER.domainId, genesisState({ ...LEDGER, ...g }))) }

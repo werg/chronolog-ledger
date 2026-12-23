@@ -1,13 +1,13 @@
 //! A committee's certificate over the state of a ledger it executed.
 use crate::cbor::{encode, head, write_text, Cbor, Read, Reader};
-use crate::ids::{field_hash, prefixed, principal_id, Id, PublicKey, Signature};
+use crate::ids::{field_hash, prefixed, principal_id, DomainId, Id, PublicKey, Signature};
 use crate::state::Host;
 use crate::{names, record};
 use alloc::{rc::Rc, vec::Vec};
 
 record! { Attestation {
     log_id: Id = "logId",
-    domain_id: Rc<str> = "domainId",
+    domain_id: DomainId = "domainId",
     contract_hash: Id = "contractHash",
     state_root: Id = "domainStateRoot",
     through_ms: u64 = "executedThroughMs",

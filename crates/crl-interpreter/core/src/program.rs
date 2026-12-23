@@ -1,5 +1,5 @@
 //! A program: its types, and its body, checked before anything runs.
-use crate::cbor::{ensure, whole, Malformed, Read, Reader};
+use crate::cbor::{ensure, place, whole, Malformed, Read, Reader};
 use crate::context::{Views, DATUM, REDEEMER, VALUES};
 use crate::types::{index, Shape, Ty, Types, Val, MAX_DATUM_BYTES};
 use alloc::{vec, vec::Vec};
@@ -366,8 +366,8 @@ impl<'a> Checker<'a> {
         };
         let (max_steps, scratch) = (steps + most.0, scratch + most.1);
         ensure(scratch <= MAX_SCRATCH)?;
-        let end = self.p.nodes.len() as u32;
-        self.p.nodes[here] = Node { op, at: at as u32, end };
+        let end = place(self.p.nodes.len());
+        self.p.nodes[here] = Node { op, at: place(at), end };
         Ok(Part { ty, max_steps, scratch })
     }
 }

@@ -1,6 +1,6 @@
 //! Ids and hash domains, over SHA-256, and amounts.
-use crate::cbor::{encode, head, write_bytes, write_text, Cbor, Malformed, Read, Reader};
-use alloc::vec::Vec;
+use crate::cbor::{encode, ensure, head, place, write_bytes, write_text, Cbor, Malformed, Read, Reader};
+use alloc::{rc::Rc, vec::Vec};
 use crl_core::{sha256::hash, u256};
 
 pub type Id = [u8; 32];
@@ -21,7 +21,7 @@ impl Preimage {
         self.raw(&n.to_be_bytes())
     }
     fn framed(self, s: &str) -> Self {
-        self.index(s.len() as u32).raw(s.as_bytes())
+        self.index(place(s.len())).raw(s.as_bytes())
     }
     fn hash(self) -> Id {
         hash(&self.0)
@@ -38,6 +38,10 @@ pub fn principal_id(key: &[u8]) -> Id {
 }
 pub fn resource_id(log: &Id, domain: &str, issuer: &Id, salt: &Id) -> Id {
     Preimage::new("chronolog-ledger/resource/v1").raw(log).framed(domain).raw(issuer).raw(salt).hash()
+}
+/// What a ledger's genesis is called, as if it were a transaction.
+pub fn genesis_id(log: &Id, domain: &str) -> Id {
+    Preimage::new("chronolog-ledger/genesis/v1").raw(log).framed(domain).hash()
 }
 pub fn fresh_object_id(tx: &Id, index: u32) -> Id {
     Preimage::new("chronolog-ledger/obj/v1").raw(tx).index(index).hash()
@@ -104,6 +108,31 @@ pub fn hex(b: &[u8]) -> alloc::string::String {
     b.iter().flat_map(|b| [b >> 4, b & 15]).map(|n| char::from_digit(n as u32, 16).unwrap_or('0')).collect()
 }
 
+/// The id of a domain, as Chronolog allows one: 1 to 128 characters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DomainId(Rc<str>);
+impl DomainId {
+    pub fn new(id: &str) -> Read<Self> {
+        let inner = |b: &u8| b.is_ascii_alphanumeric() || b"._:-".contains(b);
+        ensure(id.len() <= 128 && id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) && id.bytes().all(|b| inner(&b)))?;
+        Ok(Self(id.into()))
+    }
+}
+impl core::ops::Deref for DomainId {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+impl Cbor for DomainId {
+    fn read(r: &mut Reader) -> Read<Self> {
+        Self::new(r.text()?)
+    }
+    fn write(&self, out: &mut Vec<u8>) {
+        write_text(out, self);
+    }
+}
+
 /// An amount, big-endian as on the wire, so that the order of the bytes is that of the numbers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Amount(pub u256::Word);
@@ -134,10 +163,10 @@ impl core::fmt::Display for Amount {
         loop {
             let carry = rest.iter_mut().fold(0u16, |carry, b| {
                 let n = carry << 8 | *b as u16;
-                *b = (n / 10) as u8;
+                *b = (n / 10 & 255) as u8;
                 n % 10
             });
-            digits.push(b'0' + carry as u8);
+            digits.push(b'0' + (carry & 15) as u8);
             if rest == [0; 32] {
                 break;
             }

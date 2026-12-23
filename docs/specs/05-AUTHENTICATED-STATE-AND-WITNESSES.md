@@ -48,6 +48,8 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 | `receipts` | 88 | Never, once there | No, if the plan has a random `commandId`. **Without one, yes**, where it only moves money between accounts: few fields are left to try |
 | `intentions` | the text a contract hands on | Never, once there | Only by whoever knows the request that wrote it |
 
+> **The table `imports` is going to change.** A signed state of another ledger will be brought once and named by the imports that use it, and what was used will take less room. Nothing should be built on its present form.
+
 A test makes the greatest row of each table and one that is larger by a byte, which the rules refuse.
 
 **So every request has a random `commandId`** of 32 bytes. The kit sets one. Where a request must be repeatable from another device, its id is made from a secret of the person, never from words alone.

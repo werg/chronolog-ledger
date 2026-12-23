@@ -47,6 +47,12 @@ export const digest: Reader<Uint8Array> = v => fixedBytes(raw(v))
 export const signature: Reader<Uint8Array> = v => fixedBytes(raw(v), 3309)
 export const amount: Reader<U256> = v => bytesToU256(raw(v))
 export const str = (v: CborVal | undefined): string => expectTag(v, 'text').value
+/** The id of a domain, as Chronolog allows one: 1 to 128 characters. */
+export const domainId: Reader<string> = v => {
+  const id = str(v)
+  if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(id)) throw new TypeError('invalid domain id')
+  return id
+}
 export const flag: Reader<boolean> = v => expectTag(v, 'bool').value
 export const u64: Reader<bigint> = v => checkedUint(expectTag(v, 'uint').value)
 export const indexUpTo = (max: number): Reader<number> => v => checkIndex(Number(u64(v)), max)
