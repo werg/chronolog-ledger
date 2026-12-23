@@ -843,7 +843,7 @@ impl Program {
             roots.sort_unstable_by_key(|(at, _)| *at);
             run.roots.push(roots);
             if let Some(trace) = run.trace {
-                let of = |(at, (topic, _)): (usize, (&Topic, How))| Some((at as u32, keys.remove(topic)??));
+                let of = |(at, (topic, _)): (usize, (&Topic, How))| Some((u32::try_from(at).ok()?, keys.remove(topic)??));
                 let keys = StepKeys(uses.iter().enumerate().filter_map(of).collect());
                 let mut shown = Vec::new();
                 if trace == Trace::Evidence {
