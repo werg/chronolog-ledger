@@ -35,7 +35,7 @@ Everything of one person lies in their topic, `account/<id>` (Spec 14 §2). An o
 |---|---|---:|---|
 | The person | one | CBOR, 2,616 | the person, their helpers, or whoever finishes a change that is due |
 | A device | the id of its main key | record, 64 | the device by what it enters, the person by changing it |
-| A balance | the asset's id | record, 64 | anyone can pay in |
+| A balance | the asset's id | 17 | anyone can pay in |
 
 What else lies there (objects, permissions, the marks of `once`, what was used of the free transactions) is in Spec 14 §2 and §3 and Spec 15 §2.
 
@@ -69,32 +69,11 @@ A device has a **card**, which seldom changes, and a **row**, which changes with
 | 188 | the rights: the sum of 1 pay, 2 grant, 4 act, 8 change; and 16 if the device has limits |
 | 189–191 | zeros |
 
-| Bytes of the row, 64 | What they hold |
-|---|---|
-| 0–31 | the hash of the card that counts now |
-| 32–35 | the last running number that counted |
-| 36–39 | the day that the two amounts belong to |
-| 40–51, 52–63 | spent on that day of the card's first and second asset |
+A balance is a byte string of 16 bytes, the lowest first, and with its CBOR head `0x50` 17 bytes in the state tree.
 
-- **The card's hash** is BLAKE3 `keyed_hash` of its 192 bytes, under the hash of the text `chronolog-ledger/device/v1`.
-- **Two rows are different:**
-  - *The first key's.* It has no card, so the person's id stands in place of the card's hash. It has all rights, no limits, and starts at 0. The first entry of that key that counts makes the row.
-  - *A removed device's.* It is a mark that stays for good: 32 zeros, then the number 2^31 − 1, then zeros. No number can come after that one.
-- **A person's id is never taken for a card's hash**, though the two can stand in the same place. They are made by different functions from different texts (§3). That no two such hashes agree is one of the named assumptions of §15.
-- **Limits:** without the 16 there is no limit, and the bytes for limits are zero. With it, the card names 0 to 2 assets. So no limit at all can't be mistaken for a limit of nothing. This page writes `limits: []` for a device with the 16 that names no asset: it spends nothing.
-- **The form of a card is checked without the state** (`person:malformed`): the zeros, no unknown right, a daily key only with `pay`, and no `grant` together with limits, since a permission could be larger than the limit. An asset that the limits do not name cannot be spent by this device at all.
-- **A person can add a main key only once.** Where there is a row of any kind, adding is refused (`person:key_used`). Otherwise the numbers would begin again, and what the key signed long ago would count a second time. The one exception is the first key, when the first change gives it a card (§3).
-- The person's own devices keep each other's cards (§10). A lost card of a removed device is no loss, since removing needs only the id of its main key.
-
-### 2.3 Balances
-
-| Bytes of the row, 64 | What they hold |
-|---|---|
-| 0–31 | zeros |
-| 32–47 | the balance |
-| 48–63 | zeros |
-
-- **The zeros are there because the row is a *record*,** the one fixed form of Chronolog's state tree (its `docs/STATE_TREE.md`): 64 bytes, one hash step. A shorter row would take the same step, and a longer one more. So a hidden proof of "at least so much" opens one step and finds the amount at a fixed place.
+- **Always 16 bytes, zeros included.** Any other length is refused, or one amount would have two forms.
+- *A plain value of up to 64 bytes is one hash step,* like the tree's fixed record of 64 bytes, and a witness shows about 22 bytes for it in place of 65 (from the format, not measured).
+- *A hidden proof of "at least so much"* can read it: the 17 bytes, taken as one number, are 256 × balance + 80. That is why the lowest byte comes first. Computed from the present circuit, not built.
 - **The row goes when the balance is zero.** Whether somebody is frozen does not stand here (§12.2).
 - Nobody opens an account, and no payment asks whether the payee has one (Spec 14 §3).
 
@@ -581,7 +560,7 @@ once.id = end ‖ the first 28 bytes of the id that Chronolog gives the request:
 
 **Nothing secret is in it.** So every device of a person comes to the same id, also a new one after all others were lost. *What that costs:* whoever may read the ledger can test whether somebody's request had a certain name. They see who paid whom and how much anyway. **Where the name would tell more than that, whoever writes the bill puts 16 random bytes into it**, and all the payer's devices get them with the bill. The kit does so unless an app says otherwise. Whoever cannot read the ledger learns nothing, since every transaction has a salt and what they may be shown rests on that.
 
-*Payments that hide who pays* need more: with a plain hash, whoever knows a person and guesses a name could see from the mark that they paid. There the mark has to come out of the proof, made with the person's secret (Chronolog's `PROOFS_BY_DESIGN.md` §3.2). Those payments are not specified yet. **Owner:** the ledger session for the payment's form, its marks and what a person sees; whoever writes `PROOFS_BY_DESIGN.md` for the proof. **Not for assets that can be frozen:** a payment in one shows that its holder isn't frozen, and that names the holder (§12.2). **Condition:** no ledger offers them before the points below are solved and tested with real proofs, also after a device was removed and after all were lost. Until then the payment screen says that everybody who can read the ledger sees who pays. What is known of them:
+*Payments that hide who pays* need more: with a plain hash, whoever knows a person and guesses a name could see from the mark that they paid. There the mark has to come out of the proof, made with the person's secret (Chronolog's `PROOFS_BY_DESIGN.md` §3.2). Those payments are not specified yet. **Owner:** the ledger session for the payment's form, its marks and what a person sees; whoever writes `PROOFS_BY_DESIGN.md` for the proof. **Neither they nor a hidden "balance at least so much" for assets that can be frozen:** a payment in one shows that its holder isn't frozen, and that names the holder (§12.2). **Condition:** no ledger offers them before the points below are solved and tested with real proofs, also after a device was removed and after all were lost. Until then the payment screen says that everybody who can read the ledger sees who pays. What is known of them:
 
 - *Their marks lie apart,* in a map that only an entry with a valid proof can write to. In the payer's topic a mark would name the payer. And nobody can check that a plain `once.id` is the hash of a name: in a shared map, whoever sees a hidden payment on its way could use up its mark with a payment of their own.
 - *They need a form of their own,* since the card and the entry before give the payer away.

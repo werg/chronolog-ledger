@@ -80,7 +80,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 
 **Balances**
 
-- **Nobody has to open an account.** Having something is enough. A balance is a record of 64 bytes, and the row goes when it is zero. So the state does not depend on the order of the additions.
+- **Nobody has to open an account.** Having something is enough. A balance is 16 bytes, always as many (Spec 13 §2.3), and the row goes when it is zero. So the state does not depend on the order of the additions.
 - *A list of running totals*, for hidden proofs of what somebody was paid, is a topic of its own (`totals/<account>/<asset>`) for accounts that ask for it. No payment waits because of it.
 - **An add never fails.** What circulates of an asset stays below 2^128, so no balance grows too large. That is to be proved for every way in which money comes in, the genesis included. In the module, a balance that is too large is a fault and not a refusal.
 - **An add needs no right in the payee's topic.** Chronolog checks once whether the author may write under names like `account/*` at all. Everything else the accounting decides.

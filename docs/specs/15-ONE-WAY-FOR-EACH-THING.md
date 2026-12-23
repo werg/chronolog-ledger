@@ -119,6 +119,6 @@ Settled by reasoning with those who build the rules and the proofs, none of it b
 - *Unique things keep a row* in `supply/<id>`. As single objects a transaction could move 32 in place of 512.
 - *The ledger's id of a transaction is the entry's id.* A plain payment then takes about 10 steps of hashing in place of 4 (calculated).
 
-- *A balance is a record of 64 bytes*, for hidden proofs of "at least so much".
+- *A balance is a plain value of 16 bytes*, the lowest first. It needs no fixed record of its own, also not for hidden proofs of "at least so much" (Spec 13 §2.3).
 
 Open: whether the root a vault's post names can be that of a vote.
