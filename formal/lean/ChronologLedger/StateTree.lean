@@ -11,6 +11,9 @@ One kind of tree serves for a whole state and for what a witness shows of it: a 
 a `stub`, of which only the digest is known. Whatever needs more of it gives `missing`, which is an answer of
 its own: neither "there" nor "not there". `StateTreeProofs.lean` proves that everything done here to a part of a
 state comes out as on the whole.
+
+In a private state a `blind` stands over whatever is at a place: at the root, at each entry of a map and each item
+of a list. Below it everything is as in a public state.
 -/
 
 namespace ChronologLedger.StateTree
@@ -21,16 +24,20 @@ inductive Kind where
 
 /-- What a node is the hash of. Every use has a hash of its own, so no two uses are ever one block. -/
 inductive Block where
-  | value (salt : Option ByteArray) (bytes : ByteArray)
-  | piece (salt : Option ByteArray) (bytes : ByteArray)
+  | value (bytes : ByteArray)
+  | piece (bytes : ByteArray)
   | record (bytes : ByteArray)
-  | top (kind : Kind) (count : Nat) (salt : ByteArray) (root : Digest32)
+  | top (kind : Kind) (count : Nat) (root : Digest32)
   | leaf (place value : Digest32)
   | inner (left right : Digest32)
   | pair (left right : Digest32)
   /-- A step of a path: its hash is the place of its entry in a map. -/
   | key (step : ByteArray)
-  | secret (parent member : ByteArray)
+  /-- What the two keys of a place are made of. -/
+  | secret (from_ : ByteArray)
+  | inside (from_ : ByteArray)
+  | salt (secret digest : Digest32)
+  | blind (salt digest : Digest32)
 
 abbrev Hash := Block → Digest32
 
@@ -46,17 +53,17 @@ abbrev Read := Except Err
 def zeros (n : Nat) : ByteArray := ⟨Array.replicate n 0⟩
 /-- An empty part of a map, and an item of a list that is not there. -/
 def emptyDigest : Digest32 := zeros 32
-/-- The salt of a public state's maps and lists. -/
-def noSalt : ByteArray := zeros 16
 
 /-- A state, whole or in part. `leaf` and `inner` are parts of a map, `pair` one of a list, and `blank` is what
-    lies past the end of a list: a part so many levels above the items. `piece` is a part of a long text. -/
+    lies past the end of a list: a part so many levels above the items. `piece` is a part of a long text. `blind` stands over
+    what is at a place of a private state. -/
 inductive Tree where
   | stub (digest : Digest32)
-  | value (salt : Option ByteArray) (bytes : ByteArray)
-  | piece (salt : Option ByteArray) (bytes : ByteArray)
+  | value (bytes : ByteArray)
+  | piece (bytes : ByteArray)
   | record (bytes : ByteArray)
-  | top (kind : Kind) (count : Nat) (salt : ByteArray) (root : Tree)
+  | top (kind : Kind) (count : Nat) (root : Tree)
+  | blind (salt : Digest32) (below : Tree)
   | empty
   | leaf (place : Digest32) (value : Tree)
   | inner (left right : Tree)
@@ -72,10 +79,11 @@ def blankDigest : Nat → Digest32
 
 def Tree.digest : Tree → Digest32
   | .stub d => d
-  | .value s b => hash (.value s b)
-  | .piece s b => hash (.piece s b)
+  | .value b => hash (.value b)
+  | .piece b => hash (.piece b)
   | .record b => hash (.record b)
-  | .top k n s root => hash (.top k n s root.digest)
+  | .top k n root => hash (.top k n root.digest)
+  | .blind s t => hash (.blind s t.digest)
   | .empty => emptyDigest
   | .leaf p v => hash (.leaf p v.digest)
   | .inner l r => hash (.inner l.digest r.digest)
@@ -89,10 +97,11 @@ def blankBlocks : Nat → List Block
 /-- All that is hashed to get a tree's digest. -/
 def Tree.blocks : Tree → List Block
   | .stub _ | .empty => []
-  | .value s b => [.value s b]
-  | .piece s b => [.piece s b]
+  | .value b => [.value b]
+  | .piece b => [.piece b]
   | .record b => [.record b]
-  | .top k n s root => .top k n s (root.digest hash) :: root.blocks
+  | .top k n root => .top k n (root.digest hash) :: root.blocks
+  | .blind s t => .blind s (t.digest hash) :: t.blocks
   | .leaf p v => .leaf p (v.digest hash) :: v.blocks
   | .inner l r => .inner (l.digest hash) (r.digest hash) :: (l.blocks ++ r.blocks)
   | .blank n => blankBlocks hash n
@@ -129,61 +138,80 @@ def countFits (root : Tree) (count : Nat) : Bool :=
   let (seen, stubs) := root.entries
   if stubs then seen ≤ count else count == seen
 
-/-- What a node stands for where it stands: a member of a map or a list, a part of a map that `turns` lead to,
-    or a part of a list with so many levels and items. -/
+/-- What the items of a list are: pieces of a long text, or places, in a private state (`true`) or a public one. -/
+inductive Items where
+  | pieces
+  | places (hidden : Bool)
+  deriving DecidableEq
+
+/-- What a node stands for where it stands: a place of a state, what stands under a blind, a part of a map that
+    `turns` lead to, or a part of a list with so many levels and items. -/
 inductive Place where
-  | node
-  | map (turns : List Bool)
-  | list (pieces : Bool) (level count : Nat)
+  | node (hidden : Bool)
+  | under
+  | map (hidden : Bool) (turns : List Bool)
+  | list (items : Items) (level count : Nat)
 
-/-- Where a member of a map or an item of a list stands. -/
-def Place.isNode : Place → Bool
-  | .node | .list false 0 1 => true
+/-- Whether something may stand here with nothing over it, and whether the places inside it are hidden then. -/
+def Place.open_ : Place → Option Bool
+  | .node false | .list (.places false) 0 1 => some false
+  | .under => some true
+  | _ => none
+def Place.takesBlind : Place → Bool
+  | .node true | .list (.places true) 0 1 => true
   | _ => false
-
-def saltFits (salt : Option ByteArray) : Bool := salt.all (·.size == 16)
 
 /-- Whether a tree has the shape a state has at a place. Each content has one such shape, so two roots never fit
     one state: an entry alone in its part stands there itself, and where a part beside it is empty, one must see that
-    there are more. A list is filled from the left. -/
+    there are more. A list is filled from the left. Under a blind nothing is closed: whoever knows the digest there
+    could try guesses on it. -/
 def Tree.fits : Tree → Place → Bool
   | .stub d, place => d.size == 32 && match place with
-    | .node => true
-    | .map _ => d != emptyDigest
+    | .node _ => true
+    | .under => false
+    | .map _ _ => d != emptyDigest
     | .list _ _ count => 0 < count
-  | .value salt _, place => saltFits salt && place.isNode
-  | .record b, place => b.size == 64 && place.isNode
-  | .top kind n salt root, place => salt.size == 16 && n < 2^53 && place.isNode && match kind with
-    | .map => root.fits (.map []) && countFits root n
-    | .list => root.fits (.list false (depth n) n)
-    | .text | .bytes => pieceBytes < n && root.fits (.list true (depth (piecesOf n)) (piecesOf n))
+  | .value _, place => place.open_.isSome
+  | .record b, place => b.size == 64 && place.open_.isSome
+  | .blind salt t, place => salt.size == 32 && place.takesBlind && t.fits .under
+  | .top kind n root, place => n < 2^53 && match place.open_ with
+    | none => false
+    | some hidden => match kind with
+      | .map => root.fits (.map hidden []) && countFits root n
+      | .list => root.fits (.list (.places hidden) (depth n) n)
+      | .text | .bytes => pieceBytes < n && root.fits (.list .pieces (depth (piecesOf n)) (piecesOf n))
   | .empty, place => match place with
-    | .map turns => turns.isEmpty
+    | .map _ turns => turns.isEmpty
     | _ => false
   | .leaf p v, place => match place with
-    | .map turns => p.size == 32 && turns.length ≤ 256 && (List.range turns.length).map (turn p) == turns && v.fits .node
+    | .map hidden turns => p.size == 32 && turns.length ≤ 256 && (List.range turns.length).map (turn p) == turns && v.fits (.node hidden)
     | _ => false
   | .inner l r, place => match place with
-    | .map turns => turns.length < 256 && (if l.isEmpty then r.isInner else l.fits (.map (turns ++ [false])))
-        && (if r.isEmpty then l.isInner else r.fits (.map (turns ++ [true])))
+    | .map hidden turns => turns.length < 256 && (if l.isEmpty then r.isInner else l.fits (.map hidden (turns ++ [false])))
+        && (if r.isEmpty then l.isInner else r.fits (.map hidden (turns ++ [true])))
     | _ => false
   | .blank l, place => match place with
     | .list _ level count => count == 0 && l == level
     | _ => false
-  | .piece salt _, place => match place with
-    | .list true 0 1 => saltFits salt
+  | .piece _, place => match place with
+    | .list .pieces 0 1 => true
     | _ => false
   | .pair l r, place => match place with
-    | .list pieces (level + 1) count => 0 < count && l.fits (.list pieces level (min count (2 ^ level))) && r.fits (.list pieces level (count - 2 ^ level))
+    | .list items (level + 1) count => 0 < count && l.fits (.list items level (min count (2 ^ level))) && r.fits (.list items level (count - 2 ^ level))
     | _ => false
 
+/-- Whether it is a private state, as far as one can see. -/
+def Tree.isBlind : Tree → Bool
+  | .blind _ _ => true
+  | _ => false
 /-- A state, whole or in part. -/
-def Tree.good (t : Tree) : Bool := t.fits .node
+def Tree.good (t : Tree) : Bool := t.fits (.node t.isBlind)
 
 /-- Nothing of it is missing. -/
 def Tree.whole : Tree → Bool
   | .stub _ => false
-  | .top _ _ _ root => root.whole
+  | .top _ _ root => root.whole
+  | .blind _ t => t.whole
   | .leaf _ v => v.whole
   | .inner l r | .pair l r => l.whole && r.whole
   | _ => true
@@ -217,19 +245,26 @@ def stepIndex (step : ByteArray) : Option Nat :=
   let n := fromLittleEndian (step.extract 1 step.size)
   if (step[0]? : Option UInt8) = some 3 ∧ n < 2^63 then some n else none
 
+/-- What stands at a place, without the blind over it. -/
+def Tree.bare : Tree → Tree
+  | .blind _ t => t
+  | t => t
+
 /-- A node, if one may look into it. -/
 def Tree.opened : Tree → Read Tree
   | .stub d => .error (.missing d)
   | t => .ok t
 
-/-- What a node has at a step. -/
-def Tree.member (hash : Hash) (step : ByteArray) : Tree → Read (Option Tree)
+/-- What a map or list has at a step. -/
+def bareMember (hash : Hash) (step : ByteArray) : Tree → Read (Option Tree)
   | .stub d => .error (.missing d)
-  | .top .map _ _ root => mapGet (hash (.key step)) 0 root
-  | .top .list n _ root => match stepIndex step with
+  | .top .map _ root => mapGet (hash (.key step)) 0 root
+  | .top .list n root => match stepIndex step with
     | some i => if i < n then (listGet (depth n) root i).map some else .ok none
     | none => .ok none
   | _ => .ok none
+/-- What there is one step on from a place. -/
+def Tree.member (hash : Hash) (step : ByteArray) (t : Tree) : Read (Option Tree) := bareMember hash step t.bare
 
 /-- What the state has at a path. -/
 def Tree.at (hash : Hash) : Tree → List ByteArray → Read (Option Tree)
@@ -330,16 +365,15 @@ inductive Val where
   | list (items : List Val)
   | map (members : List (ByteArray × Val))
 
-/-- What the salts below one place come from: `salt` is shown with every path through it, `secret` only with all of it. -/
-structure Salted where
-  salt : ByteArray
-  secret : ByteArray
-def Salted.member (hash : Hash) (s : Salted) (place : Digest32) : Salted :=
-  let d := hash (.secret s.secret place)
-  ⟨d.extract 0 16, d.extract 16 32⟩
+/-- The secrets of a private state's places, as far as one has them, by the way there from the place they are for: the
+    hash of a member's step, or an item's number. How they are made is nothing to an edit. -/
+abbrev Secrets := List Digest32 → Option Digest32
+def Secrets.here (s : Secrets) : Option Digest32 := s []
+def Secrets.member (s : Secrets) (place : Digest32) : Secrets := fun way => s (place :: way)
 def littleEndian (width n : Nat) : ByteArray := ⟨((List.range width).map fun i => (n >>> (8 * i)).toUInt8).toArray⟩
-def Salted.item (hash : Hash) (s : Salted) (index : Nat) : Salted := s.member hash (littleEndian 8 index)
-def saltOf (s : Option Salted) : ByteArray := (s.map (·.salt)).getD noSalt
+/-- An item's number, where a member has the hash of its step. -/
+def itemPlace (index : Nat) : Digest32 := littleEndian 32 index
+def Secrets.item (s : Secrets) (index : Nat) : Secrets := s.member (itemPlace index)
 
 /-- The part of a list with these items, so many levels high. -/
 def listOf : Nat → List Tree → Tree
@@ -353,35 +387,43 @@ def cutPieces : Nat → ByteArray → List ByteArray
 
 variable (hash : Hash)
 
+/-- What is put at a place: with a blind over it in a private state. -/
+def cover (t : Tree) : Option Secrets → Read Tree
+  | none => .ok t
+  | some s => match s.here with
+    | some secret => .ok (.blind (hash (.salt secret (t.digest hash))) t)
+    | none => .error (.edit "the secret of a place is missing")
+
 /-- A container closed by its count. No number passes JavaScript's safe ones. -/
-def closeTop (kind : Kind) (count : Nat) (salt : ByteArray) (root : Tree) : Read Tree :=
-  if count < 2 ^ 53 then .ok (.top kind count salt root) else .error (.value "a number is too large")
+def closeTop (kind : Kind) (count : Nat) (root : Tree) : Read Tree :=
+  if count < 2 ^ 53 then .ok (.top kind count root) else .error (.edit "a map or list has too many entries")
 
 /-- A text or byte string that is cut in pieces. A short one is a plain value. -/
-def longTree (kind : Kind) (bytes : ByteArray) (salted : Option Salted) : Read Tree :=
+def longTree (kind : Kind) (bytes : ByteArray) : Read Tree :=
   if ¬(kind = .text ∨ kind = .bytes) ∨ bytes.size ≤ pieceBytes then .error (.value "a short text or byte string is cut in pieces") else
-  let pieces := (cutPieces (piecesOf bytes.size) bytes).zipIdx.map fun (b, i) => Tree.piece (salted.map fun s => (s.item hash i).salt) b
-  closeTop kind bytes.size (saltOf salted) (listOf (depth pieces.length) pieces)
+  let pieces := (cutPieces (piecesOf bytes.size) bytes).map Tree.piece
+  closeTop kind bytes.size (listOf (depth pieces.length) pieces)
 
 mutual
-/-- The whole tree of a value; in a private state with the salts of its place. -/
-def treeOf : Val → Option Salted → Read Tree
-  | .plain b, salted => .ok (.value (salted.map (·.salt)) b)
-  | .long kind b, salted => longTree hash kind b salted
-  | .list xs, salted => do
-    let items ← itemsOf xs 0 salted
-    closeTop .list items.length (saltOf salted) (listOf (depth items.length) items)
-  | .map kvs, salted => do
-    let entries ← entriesOf kvs salted
-    closeTop .map entries.length (saltOf salted) (← mapOf 256 0 entries)
-def itemsOf : List Val → Nat → Option Salted → Read (List Tree)
+/-- The whole tree of a value, in a private state with the secrets of its place and those in it. -/
+def treeOf : Val → Option Secrets → Read Tree
+  | .plain b, s => cover hash (.value b) s
+  | .long kind b, s => do cover hash (← longTree kind b) s
+  | .list xs, s => do
+    let items ← itemsOf xs 0 s
+    cover hash (← closeTop .list items.length (listOf (depth items.length) items)) s
+  | .map kvs, s => do
+    let entries ← entriesOf kvs s
+    let root ← mapOf 256 0 entries
+    cover hash (← closeTop .map entries.length root) s
+def itemsOf : List Val → Nat → Option Secrets → Read (List Tree)
   | [], _, _ => .ok []
-  | v :: vs, i, salted => do return (← treeOf v (salted.map (·.item hash i))) :: (← itemsOf vs (i + 1) salted)
-def entriesOf : List (ByteArray × Val) → Option Salted → Read (List (Digest32 × Tree))
+  | v :: vs, i, s => do return (← treeOf v (s.map (·.item i))) :: (← itemsOf vs (i + 1) s)
+def entriesOf : List (ByteArray × Val) → Option Secrets → Read (List (Digest32 × Tree))
   | [], _ => .ok []
-  | (k, v) :: kvs, salted => do
+  | (k, v) :: kvs, s => do
     let place := hash (.key k)
-    return (place, ← treeOf v (salted.map (·.member hash place))) :: (← entriesOf kvs salted)
+    return (place, ← treeOf v (s.map (·.member place))) :: (← entriesOf kvs s)
 end
 
 /-- What to change at a place: a new value or record, nothing there any more, or changes inside. -/
@@ -391,54 +433,63 @@ inductive Edits where
   | record (bytes : ByteArray)
   | inside (steps : List (ByteArray × Edits))
 
-/-- A private state changes only with its secret: from its salts all others are made. -/
-def changeable (salt : ByteArray) (salted : Option Salted) : Read Unit :=
-  if salt != noSalt && salted.isNone then .error (.edit "a private state is changed only with its secret") else .ok ()
+/-- A place is gone through only with its secret, and one of a public state with none. -/
+def allowed (t : Tree) (s : Option Secrets) : Read Unit := match t, s with
+  | .stub d, _ => .error (.missing d)
+  | .blind salt below, some s => match s.here with
+    | some secret => if hash (.salt secret (below.digest hash)) = salt then .ok () else .error (.edit "it is another secret")
+    | none => .error (.edit "the secret of a place is missing")
+  | .blind _ _, none => .error (.edit "a private state is changed only with its secret")
+  | _, some _ => .error (.edit "a public state has no secret")
+  | _, none => .ok ()
 
 mutual
 /-- What stands at a place after an edit. `old` is what stood there, if it is needed. -/
-def edited : Option Tree → Edits → Option Salted → Read Tree
+def edited : Option Tree → Edits → Option Secrets → Read Tree
   | _, .gone, _ => .error (.edit "a state cannot go")
-  | _, .set v, salted => treeOf hash v salted
-  | _, .record b, _ => if b.size = 64 then .ok (.record b) else .error (.edit "a record has 64 bytes")
+  | _, .set v, s => treeOf hash v s
+  | _, .record b, s => if b.size = 64 then cover hash (.record b) s else .error (.edit "a record has 64 bytes")
   | none, .inside _, _ => .error (.edit "an edit goes through a place that is not there")
-  | some t, .inside steps, salted => match t with
+  | some t, .inside steps, s => do
+    allowed hash t s
+    match t.bare with
     | .stub d => .error (.missing d)
-    | .top .map n salt root => do
-      changeable salt salted
-      let changes ← membersEdited root steps salted
+    | .top .map n root => do
+      let changes ← membersEdited root steps s
       unless decide (changes.map Prod.fst).Nodup do throw (.edit "one place is changed twice")
-      closeTop .map (← countWith root n changes) (saltOf salted) (← mapWith 0 root changes)
-    | .top .list n salt root => do
-      changeable salt salted
-      let items ← itemsEdited root n steps salted
+      let count ← countWith root n changes
+      let new ← mapWith 0 root changes
+      cover hash (← closeTop .map count new) s
+    | .top .list n root => do
+      let items ← itemsEdited root n steps s
       let set_ := items.filterMap fun c => c.2.map (c.1, ·)
       let went := (items.filter (·.2.isNone)).map Prod.fst
       let count := if went.isEmpty then set_.foldl (fun n c => max n (c.1 + 1)) n else n - went.length
       -- Only the end of a list can go
       unless decide went.Nodup && went.all fun i => count ≤ i && i < n do throw (.edit "an item goes from the middle of a list")
-      closeTop .list count (saltOf salted) (← listWith root n count set_)
+      let new ← listWith root n count set_
+      cover hash (← closeTop .list count new) s
     | _ => .error (.edit "an edit goes through a place that has nothing inside")
-def membersEdited (root : Tree) : List (ByteArray × Edits) → Option Salted → Read (List Change)
+def membersEdited (root : Tree) : List (ByteArray × Edits) → Option Secrets → Read (List Change)
   | [], _ => .ok []
-  | (step, e) :: rest, salted => do
+  | (step, e) :: rest, s => do
     let place := hash (.key step)
     let new ← (match e with
       | .gone => .ok none
-      | .set v => (treeOf hash v (salted.map (·.member hash place))).map some
-      | e => do (edited (← mapGet place 0 root) e (salted.map (·.member hash place))).map some : Read (Option Tree))
-    return (place, new) :: (← membersEdited root rest salted)
-def itemsEdited (root : Tree) (n : Nat) : List (ByteArray × Edits) → Option Salted → Read (List (Nat × Option Tree))
+      | .set v => (treeOf hash v (s.map (·.member place))).map some
+      | e => do (edited (← mapGet place 0 root) e (s.map (·.member place))).map some : Read (Option Tree))
+    return (place, new) :: (← membersEdited root rest s)
+def itemsEdited (root : Tree) (n : Nat) : List (ByteArray × Edits) → Option Secrets → Read (List (Nat × Option Tree))
   | [], _ => .ok []
-  | (step, e) :: rest, salted => do
+  | (step, e) :: rest, s => do
     let some index := stepIndex step | throw (.edit "an item of a list has a number")
     let new ← (match e with
       | .gone => .ok none
-      | .set v => (treeOf hash v (salted.map (·.item hash index))).map some
+      | .set v => (treeOf hash v (s.map (·.item index))).map some
       | e => do
         let old ← if index < n then (listGet (depth n) root index).map some else .ok none
-        (edited old e (salted.map (·.item hash index))).map some : Read (Option Tree))
-    return (index, new) :: (← itemsEdited root n rest salted)
+        (edited old e (s.map (·.item index))).map some : Read (Option Tree))
+    return (index, new) :: (← itemsEdited root n rest s)
 end
 
 /-- `e` at the end of a path, put to the edits there are already. No edit lies inside another. -/
@@ -455,10 +506,13 @@ def Edits.put (e : Edits) : List ByteArray → Option Edits → Read Edits
 def pathKey (path : List ByteArray) : List (List UInt8) := path.map (·.data.toList)
 def pathLE (a b : List ByteArray) : Bool := decide (pathKey a ≤ pathKey b)
 
-/-- The tree after edits, each at a path, all at once. -/
-def Tree.edited (hash : Hash) (t : Tree) (edits : List (List ByteArray × Edits)) (salted : Option Salted) : Read Tree := do
+/-- The tree after edits, each at a path, all at once. Whatever they say, the root is looked at first: a private state
+    never becomes a public one, nor a public one private. -/
+def Tree.edited (hash : Hash) (t : Tree) (edits : List (List ByteArray × Edits)) (secrets : Option Secrets) : Read Tree := do
   match ← (edits.mergeSort fun a b => pathLE a.1 b.1).foldlM (fun all (path, e) => (e.put path all).map some) none with
   | none => return t
-  | some e => StateTree.edited hash (some t) e salted
+  | some e =>
+    allowed hash t secrets
+    StateTree.edited hash (some t) e secrets
 
 end ChronologLedger.StateTree

@@ -5,7 +5,7 @@ import ChronologLedger.Blake3
 # The state tree in bytes
 
 All that is known of how the state tree lies in bytes: what is hashed for a node, how a witness and a value are
-written (Chronolog's `docs/STATE_TREE.md` §1, `rust/core/tree/src/{layout,keys,witness,cbor}.rs`). The
+written (Chronolog's `docs/STATE_TREE.md` §8, from whose text alone this is made). The
 theorems over it are in `StateTreeProofs.lean`; that every block has bytes of its own is proved there too.
 -/
 
@@ -17,14 +17,12 @@ def format : String := "chronolog/state-tree/v1"
 
 /-- What a hash is for. Each use has a key of its own, so a node of one use never passes for one of another. -/
 inductive Use where
-  | value | saltedValue | piece | saltedPiece | record | top | leaf | inner | pair | key | secret
+  | value | piece | record | top | leaf | inner | pair | key | secret | inside | salt | blind | editKeys
   deriving DecidableEq, Repr
 
 def Use.name : Use → String
   | .value => "value"
-  | .saltedValue => "salted-value"
   | .piece => "piece"
-  | .saltedPiece => "salted-piece"
   | .record => "record"
   | .top => "top"
   | .leaf => "map-leaf"
@@ -32,13 +30,15 @@ def Use.name : Use → String
   | .pair => "list-inner"
   | .key => "key"
   | .secret => "secret"
+  | .inside => "inside"
+  | .salt => "salt"
+  | .blind => "blind"
+  | .editKeys => "edit-keys"
 
 /-- `BLAKE3(format ‖ '/' ‖ name)`, written out. -/
 def Use.hashKey : Use → Digest32
   | .value => ⟨#[0x20, 0x21, 0xd1, 0xe1, 0xd7, 0xef, 0xbf, 0xd0, 0xb5, 0x4f, 0x5a, 0x40, 0x62, 0x69, 0xb9, 0x6b, 0x49, 0xc6, 0x87, 0xaa, 0x6a, 0x0f, 0x14, 0x04, 0x36, 0xe0, 0x7c, 0x52, 0xe4, 0xcb, 0x0a, 0x73]⟩
-  | .saltedValue => ⟨#[0x3e, 0x68, 0x0e, 0xbc, 0x7d, 0x88, 0xb3, 0x3d, 0x4b, 0x61, 0xad, 0x06, 0x35, 0x74, 0x11, 0xba, 0x0b, 0x23, 0x8b, 0x78, 0x38, 0xbd, 0x54, 0x42, 0x1c, 0xb3, 0x21, 0x61, 0xac, 0x75, 0xf6, 0xd4]⟩
   | .piece => ⟨#[0x94, 0x13, 0x2a, 0xaa, 0x0d, 0x05, 0xaf, 0x38, 0x9c, 0xfd, 0xf7, 0xee, 0x19, 0x66, 0x15, 0x80, 0x7a, 0xd6, 0x36, 0x0e, 0x21, 0xd9, 0xfd, 0x19, 0x19, 0x7a, 0xa7, 0x0f, 0x9d, 0x25, 0x14, 0xce]⟩
-  | .saltedPiece => ⟨#[0xa0, 0xec, 0xf9, 0x4d, 0x55, 0x5b, 0xb2, 0x46, 0xc9, 0xff, 0x35, 0x06, 0xa8, 0x23, 0xc9, 0x94, 0x8b, 0xba, 0x74, 0xfe, 0x2d, 0xb3, 0x76, 0x89, 0xd2, 0x6f, 0x6e, 0x17, 0x49, 0x0d, 0x0f, 0x60]⟩
   | .record => ⟨#[0xd4, 0x73, 0xca, 0x7c, 0x1a, 0x29, 0x2d, 0x62, 0x5f, 0x5f, 0x93, 0x3c, 0x19, 0x64, 0xca, 0x85, 0x7c, 0x39, 0x0f, 0xad, 0x8c, 0x26, 0x2a, 0xa4, 0xe4, 0x00, 0x42, 0xf3, 0xe0, 0xac, 0x58, 0x4d]⟩
   | .top => ⟨#[0x6f, 0xfc, 0xfe, 0x88, 0x3c, 0xec, 0x40, 0x18, 0x08, 0xba, 0xcf, 0xb1, 0x19, 0x9b, 0xa7, 0x26, 0x7c, 0xc2, 0xc7, 0x85, 0xc9, 0x46, 0xb1, 0x47, 0xd2, 0x71, 0x10, 0x2d, 0xc7, 0x78, 0x94, 0x01]⟩
   | .leaf => ⟨#[0x90, 0x24, 0x60, 0x9a, 0xd1, 0x00, 0x6d, 0xfa, 0x1b, 0x50, 0x51, 0x98, 0xb0, 0x06, 0x92, 0xb4, 0x42, 0xcf, 0xcc, 0x79, 0xf5, 0x7f, 0xcb, 0xc9, 0xb2, 0x9b, 0x5c, 0xb9, 0x3e, 0xac, 0x0e, 0xb0]⟩
@@ -46,8 +46,12 @@ def Use.hashKey : Use → Digest32
   | .pair => ⟨#[0x13, 0x88, 0x5f, 0x3b, 0x26, 0x80, 0xed, 0x73, 0x1f, 0x90, 0x14, 0x7f, 0xce, 0x84, 0x96, 0x52, 0x89, 0x5e, 0x69, 0x46, 0x79, 0x1b, 0x9d, 0x8a, 0xfc, 0x51, 0xac, 0xe7, 0x05, 0xd1, 0x30, 0xbc]⟩
   | .key => ⟨#[0x77, 0xa9, 0x3b, 0xfe, 0xe1, 0x33, 0x32, 0xdb, 0x89, 0x1d, 0x4e, 0x25, 0x34, 0xb3, 0x50, 0x92, 0xd6, 0x5f, 0x84, 0xf2, 0xe5, 0xa5, 0xb2, 0x06, 0xfe, 0x4d, 0xae, 0xf8, 0x5d, 0x4d, 0xea, 0x71]⟩
   | .secret => ⟨#[0xfb, 0xd6, 0xf7, 0x50, 0x87, 0x0c, 0x24, 0x1a, 0xc1, 0xc5, 0xfa, 0x94, 0xd7, 0xdb, 0x50, 0xca, 0xf5, 0x2d, 0x50, 0x3c, 0xb4, 0xfb, 0x9d, 0xc0, 0xb5, 0x23, 0xd6, 0x8c, 0x5e, 0x80, 0x2f, 0x99]⟩
+  | .inside => ⟨#[0x96, 0x90, 0x58, 0xea, 0x64, 0xde, 0x3d, 0xf4, 0x68, 0x59, 0x39, 0x8d, 0x96, 0xd7, 0x81, 0x4b, 0x53, 0x9d, 0x3c, 0x34, 0xcf, 0x53, 0x3b, 0xe2, 0x4a, 0x54, 0xad, 0x59, 0x52, 0x7b, 0x08, 0x08]⟩
+  | .salt => ⟨#[0x7a, 0x78, 0xab, 0xa0, 0x85, 0x34, 0xff, 0xee, 0x4d, 0xf5, 0xd5, 0x6a, 0xa8, 0xef, 0xb6, 0x8f, 0x8d, 0xce, 0xa7, 0x33, 0x46, 0x28, 0xe5, 0x60, 0xaf, 0x48, 0x76, 0x97, 0x0d, 0xd7, 0xe9, 0x4c]⟩
+  | .blind => ⟨#[0xd4, 0x70, 0xe2, 0xfa, 0x24, 0x25, 0x86, 0x63, 0x6b, 0x8d, 0xa1, 0x19, 0x77, 0x55, 0xae, 0xdb, 0x4a, 0x75, 0x39, 0xa1, 0xd5, 0x74, 0xf2, 0x48, 0xa9, 0x90, 0xab, 0x8f, 0xc8, 0x5b, 0x0c, 0x7e]⟩
+  | .editKeys => ⟨#[0x7d, 0xef, 0xf5, 0x93, 0x90, 0xfa, 0xd7, 0x64, 0xf5, 0x22, 0x0f, 0x86, 0x8d, 0x1c, 0xb4, 0xb4, 0x4d, 0xf7, 0x31, 0x2b, 0xd8, 0x40, 0x26, 0x88, 0x21, 0xca, 0x87, 0x06, 0x8d, 0x74, 0x25, 0x4f]⟩
 
-def Use.all : List Use := [.value, .saltedValue, .piece, .saltedPiece, .record, .top, .leaf, .inner, .pair, .key, .secret]
+def Use.all : List Use := [.value, .piece, .record, .top, .leaf, .inner, .pair, .key, .secret, .inside, .salt, .blind, .editKeys]
 #guard Use.all.all fun u => u.hashKey == Blake3.hash (format ++ "/" ++ u.name).toUTF8
 
 def Kind.byte : Kind → UInt8
@@ -58,25 +62,21 @@ def Kind.byte : Kind → UInt8
 
 /-- Which key a block is hashed with, and its bytes. Numbers are little-endian. -/
 def Block.bytes : Block → Use × ByteArray
-  | .value none b => (.value, b)
-  | .value (some salt) b => (.saltedValue, salt ++ b)
-  | .piece none b => (.piece, b)
-  | .piece (some salt) b => (.saltedPiece, salt ++ b)
+  | .value b => (.value, b)
+  | .piece b => (.piece, b)
   | .record b => (.record, b)
-  | .top kind count salt root => (.top, root ++ (ByteArray.empty.push kind.byte ++ (littleEndian 8 count ++ (salt ++ zeros 7))))
+  | .top kind count root => (.top, root ++ (ByteArray.empty.push kind.byte ++ (littleEndian 8 count ++ zeros 23)))
   | .leaf p v => (.leaf, p ++ v)
   | .inner l r => (.inner, l ++ r)
   | .pair l r => (.pair, l ++ r)
   | .key step => (.key, step)
-  | .secret parent member => (.secret, parent ++ member)
+  | .secret from_ => (.secret, from_)
+  | .inside from_ => (.inside, from_)
+  | .salt l r => (.salt, l ++ r)
+  | .blind l r => (.blind, l ++ r)
 
 /-- The hash of the state tree. -/
 def blake : Hash := fun b => Blake3.keyedHash b.bytes.1.hashKey b.bytes.2
-
-/-- The salts of a whole private state, from the key its readers hold. -/
-def rootSalted (stateKey : ByteArray) : Salted :=
-  let d := blake (.secret ByteArray.empty stateKey)
-  ⟨d.extract 0 16, d.extract 16 32⟩
 
 /-! ## Values
 
@@ -141,15 +141,15 @@ def keyStep (b : ByteArray) (i : Nat) : Read (ByteArray × Nat) := do
   | 1 => if n < 2^63 then return (numberStep (-1 - n), all) else throw (.value "a key's number has more than 64 bits")
   | _ => throw (.value "a key is text, bytes or a whole number")
 
-/-- How deep a value may be nested. -/
-def maxNesting : Nat := 64
+/-- How many steps below the root a value may lie. An empty map or list may stand at the last one. -/
+def maxDepth : Nat := 256
 
 /-- The value at `i` and where it ends; `room` is how deep it may still be nested. -/
 def readItem (b : ByteArray) : Nat → Nat → Read (Val × Nat)
   | room, i => do
     let (major, n, size) ← cborHead b i
     if major = 4 ∨ major = 5 then match room with
-      | 0 => throw (.value "nested too deep")
+      | 0 => if n = 0 then return (if major = 4 then .list [] else .map [], i + size) else throw (.value "it lies too deep")
       | room + 1 =>
         if n > b.size then throw (.value "not in canonical form")
         let mut at_ := i + size
@@ -177,22 +177,21 @@ def readItem (b : ByteArray) : Nat → Nat → Read (Val × Nat)
     match longKind item with
     | some (kind, size) => return (.long kind (item.extract size whole), i + whole)
     | none => return (.plain item, i + whole)
-def readVal (b : ByteArray) (room : Nat := maxNesting) : Read Val := do
+def readVal (b : ByteArray) (room : Nat := maxDepth) : Read Val := do
   let (v, stop) ← readItem b room 0
   unless stop = b.size do throw (.value "something follows its end")
   return v
 
 /-! ## Witnesses
 
-A byte (1 with salts, 0 without), then the tree from the top, every part before what is inside it:
+The form (1 for a private state, 0 for a public one), then the root's place, every part before what is inside it. In a
+private state each place that is open has its salt after its first byte:
 
-    0 stub    digest                            a part that is not opened
-    1 value   [salt] length (4) bytes           2 record  64 bytes
-    3 map     count (8) [salt] part of a map    4 list    count (8) [salt] part of a list, unless empty
-    5 text    count (8) [salt] root             6 bytes   the same
-
-    part of a map:   0 stub | 7 empty | 8 leaf: place, what it holds | 9 inner: left part, right part
-    part of a list:  0 stub | 9 inner: left part, right part unless it lies past the end | at the bottom what the item is -/
+    place:           0 closed: digest               1 value: [salt] length (4) bytes       2 record: [salt] 64 bytes
+                     3 map: [salt] count (8) part   4 list: [salt] count (8) part, unless the count is 0
+                     5 text: [salt] count (8) root  6 bytes: the same
+    part of a map:   0 closed | 7 empty | 8 entry: the hash of its key, its place | 9 left part, right part
+    part of a list:  0 closed | 9 left part, right part unless it lies past the end | at the bottom the item's place -/
 
 /-- What a witness may hold. -/
 structure WitnessLimits where
@@ -204,9 +203,9 @@ structure Input where
   start : Nat
   nodes : Nat
 
-/-- What stands next: a node inside so many containers, a part of a map, or one of a list. -/
+/-- What stands next, with how many steps there may be below it: a place, a part of a map, or one of a list. -/
 inductive Next where
-  | node (room : Nat)
+  | place (room : Nat)
   | map (room : Nat)
   | list (room level count : Nat)
 
@@ -214,75 +213,72 @@ def takeBytes (b : ByteArray) (n : Nat) (i : Input) : Read (ByteArray × Input) 
   if i.start + n ≤ b.size then .ok (b.extract i.start (i.start + n), { i with start := i.start + n }) else .error (.witness "it ends too early")
 
 /-- The next part. Whether it is what stands there in a state, `Tree.good` says afterwards. -/
-def readPart (b : ByteArray) (salted : Bool) : Nat → Next → Input → Read (Tree × Input)
+def readPart (b : ByteArray) (hidden : Bool) : Nat → Next → Input → Read (Tree × Input)
   | 0, _, _ => .error (.witness "it ends too early")
   | fuel + 1, next, i => do
-    -- An item of a list is a node, at the bottom
+    -- At the bottom of a list is an item's place
     if let .list room 0 count := next then
-      if count = 1 then return ← readPart b salted fuel (.node room) i
+      if count = 1 then return ← readPart b hidden fuel (.place room) i
     if i.nodes = 0 then throw (.witness "it has too many nodes")
     let (tag, i) ← takeBytes b 1 { i with nodes := i.nodes - 1 }
-    let stub (i : Input) : Read (Tree × Input) := do
+    let tag := (tag[0]?.getD 0).toNat
+    if tag = 0 then
       let (d, i) ← takeBytes b 32 i
       if d = emptyDigest then throw (.witness "an empty part is written out")
       return (.stub d, i)
-    let salt (i : Input) : Read (Option ByteArray × Input) := do
-      if salted then let (s, i) ← takeBytes b 16 i; return (some s, i) else return (none, i)
-    match next, (tag[0]?.getD 0).toNat with
-    | _, 0 => stub i
-    | .node _, 1 =>
-      let (s, i) ← salt i
-      let (n, i) ← takeBytes b 4 i
-      let (v, i) ← takeBytes b (fromLittleEndian n) i
-      unless isPlain v do throw (.witness "a value is not written as a plain value is")
-      return (.value s v, i)
-    | .node _, 2 =>
-      let (r, i) ← takeBytes b 64 i
-      return (.record r, i)
-    | .node 0, _ => throw (.witness "it is nested too deep")
-    | .node (room + 1), tag =>
-      let (n, i) ← takeBytes b 8 i
-      let n := fromLittleEndian n
-      if n ≥ 2^53 then throw (.witness "a number is too large")
-      let (s, i) ← salt i
-      let s := s.getD noSalt
-      match tag with
-      | 3 =>
-        let (root, i) ← readPart b salted fuel (.map room) i
-        return (.top .map n s root, i)
-      | 4 =>
-        if n = 0 then return (.top .list 0 s (.blank 0), i)
-        let (root, i) ← readPart b salted fuel (.list room (depth n) n) i
-        return (.top .list n s root, i)
-      | 5 | 6 =>
-        let (root, i) ← takeBytes b 32 i
-        return (.top (if tag = 5 then .text else .bytes) n s (.stub root), i)
-      | _ => throw (.witness "unknown part")
+    match next, tag with
+    | .place room, tag =>
+      let (salt, i) ← if hidden then takeBytes b 32 i else .ok (ByteArray.empty, i)
+      let (t, i) ← (match tag with
+        | 1 => do
+          let (n, i) ← takeBytes b 4 i
+          let (v, i) ← takeBytes b (fromLittleEndian n) i
+          unless isPlain v do throw (.witness "a value is not written as a plain value is")
+          return (.value v, i)
+        | 2 => do
+          let (r, i) ← takeBytes b 64 i
+          return (.record r, i)
+        | tag => do
+          unless 3 ≤ tag ∧ tag ≤ 6 do throw (.witness "unknown part")
+          let (n, i) ← takeBytes b 8 i
+          let n := fromLittleEndian n
+          if n ≥ 2^53 then throw (.witness "a number is too large")
+          if tag = 5 ∨ tag = 6 then
+            let (root, i) ← takeBytes b 32 i
+            return (.top (if tag = 5 then .text else .bytes) n (.stub root), i)
+          if room = 0 ∧ n ≠ 0 then throw (.witness "it is nested too deep")
+          if tag = 3 then
+            let (root, i) ← readPart b hidden fuel (.map (room - 1)) i
+            return (.top .map n root, i)
+          if n = 0 then return (.top .list 0 (.blank 0), i)
+          let (root, i) ← readPart b hidden fuel (.list (room - 1) (depth n) n) i
+          return (.top .list n root, i) : Read (Tree × Input))
+      return (if hidden then .blind salt t else t, i)
     | .map _, 7 => return (.empty, i)
     | .map room, 8 =>
       let (p, i) ← takeBytes b 32 i
-      let (v, i) ← readPart b salted fuel (.node room) i
+      let (v, i) ← readPart b hidden fuel (.place room) i
       return (.leaf p v, i)
     | .map room, 9 =>
-      let (l, i) ← readPart b salted fuel (.map room) i
-      let (r, i) ← readPart b salted fuel (.map room) i
+      let (l, i) ← readPart b hidden fuel (.map room) i
+      let (r, i) ← readPart b hidden fuel (.map room) i
       return (.inner l r, i)
     | .list room (level + 1) count, 9 =>
       let half := 2 ^ level
-      let (l, i) ← readPart b salted fuel (.list room level (min count half)) i
+      let (l, i) ← readPart b hidden fuel (.list room level (min count half)) i
       if count ≤ half then return (.pair l (.blank level), i)
-      let (r, i) ← readPart b salted fuel (.list room level (count - half)) i
+      let (r, i) ← readPart b hidden fuel (.list room level (count - half)) i
       return (.pair l r, i)
     | _, _ => throw (.witness "unknown part")
 
 /-- The tree a witness writes. -/
 def readWitness (b : ByteArray) (limits : WitnessLimits) : Read Tree := do
   if b.size > limits.bytes then throw (.witness "it has too many bytes")
-  let salted ← match (b[0]? : Option UInt8) with
+  let hidden ← match (b[0]? : Option UInt8) with
     | some 0 => .ok false
     | some 1 => .ok true
     | _ => .error (.witness "unknown form")
-  let (tree, i) ← readPart b salted (b.size + 1) (.node maxNesting) ⟨1, limits.nodes⟩
+  let (tree, i) ← readPart b hidden (b.size + 1) (.place maxDepth) ⟨1, limits.nodes⟩
   unless i.start = b.size do throw (.witness "something follows its end")
   return tree
 
@@ -293,54 +289,50 @@ def openWitness (root : Digest32) (b : ByteArray) (limits : WitnessLimits) : Rea
   else if tree.digest blake = root then .ok tree
   else .error (.witness "it does not lead to this root")
 
-/-- A part of a state as a witness writes it. -/
-def Tree.written (salted : Bool) : Tree → ByteArray
-  | .stub d => ByteArray.empty.push 0 ++ d
-  | .value s b => ByteArray.empty.push 1 ++ s.getD ByteArray.empty ++ littleEndian 4 b.size ++ b
-  | .record b => ByteArray.empty.push 2 ++ b
-  | .top k n s root =>
-    let head := ByteArray.empty.push (k.byte + 2) ++ littleEndian 8 n ++ (if salted then s else ByteArray.empty)
-    head ++ match k with
-      | .map | .list => root.written salted
+/-- A part of a state as a witness writes it, with the salt over it. -/
+def Tree.written : Tree → ByteArray → ByteArray
+  | .stub d, _ => ByteArray.empty.push 0 ++ d
+  | .blind salt t, _ => t.written salt
+  | .value b, salt => ByteArray.empty.push 1 ++ salt ++ littleEndian 4 b.size ++ b
+  | .record b, salt => ByteArray.empty.push 2 ++ salt ++ b
+  | .top k n root, salt =>
+    ByteArray.empty.push (k.byte + 2) ++ salt ++ littleEndian 8 n ++ match k with
+      | .map | .list => root.written ByteArray.empty
       | .text | .bytes => root.digest blake
-  | .empty => ByteArray.empty.push 7
-  | .leaf p v => ByteArray.empty.push 8 ++ p ++ v.written salted
-  | .inner l r => ByteArray.empty.push 9 ++ l.written salted ++ r.written salted
-  | .pair l r => ByteArray.empty.push 9 ++ l.written salted ++ r.written salted
-  | .blank _ | .piece _ _ => ByteArray.empty
+  | .empty, _ => ByteArray.empty.push 7
+  | .leaf p v, _ => ByteArray.empty.push 8 ++ p ++ v.written ByteArray.empty
+  | .inner l r, _ => ByteArray.empty.push 9 ++ l.written ByteArray.empty ++ r.written ByteArray.empty
+  | .pair l r, _ => ByteArray.empty.push 9 ++ l.written ByteArray.empty ++ r.written ByteArray.empty
+  | .blank _, _ | .piece _, _ => ByteArray.empty
 
-/-- `t` with every part closed that `enough` can do without; `put` sets a part where it stands. -/
-def closed (enough : Tree → Bool) : Tree → (Tree → Tree) → Tree
-  | .empty, _ => .empty
-  | .blank level, _ => .blank level
-  | .top k n s root, put =>
-    let shut := Tree.stub ((Tree.top k n s root).digest blake)
-    if enough (put shut) then shut else match k with
-      | .map | .list => .top k n s (closed enough root fun r => put (.top k n s r))
-      | _ => .top k n s (.stub (root.digest blake))
-  | .leaf p v, put =>
-    let shut := Tree.stub ((Tree.leaf p v).digest blake)
-    if enough (put shut) then shut else .leaf p (closed enough v fun v => put (.leaf p v))
-  | .inner l r, put =>
-    let shut := Tree.stub ((Tree.inner l r).digest blake)
-    if enough (put shut) then shut else
-      let l' := closed enough l fun l => put (.inner l r)
-      .inner l' (closed enough r fun r => put (.inner l' r))
-  | .pair l r, put =>
-    let shut := Tree.stub ((Tree.pair l r).digest blake)
-    if enough (put shut) then shut else
-      let l' := closed enough l fun l => put (.pair l r)
-      .pair l' (closed enough r fun r => put (.pair l' r))
-  | t, put =>
-    let shut := Tree.stub (t.digest blake)
-    if enough (put shut) then shut else t
+/-- `t` with every part closed that `enough` can do without; `put` sets a part where it stands. What is right under an
+    open blind stays open (`must`). -/
+def closed (enough : Tree → Bool) (must : Bool) (t : Tree) (put : Tree → Tree) : Tree :=
+  let shut := Tree.stub (t.digest blake)
+  let nothing := match t with
+    | .empty | .blank _ => true
+    | _ => false
+  if !must && !nothing && enough (put shut) then shut else match t with
+    | .blind salt t => .blind salt (closed enough true t fun t => put (.blind salt t))
+    | .top k n root => match k with
+      | .map | .list => .top k n (closed enough false root fun r => put (.top k n r))
+      | _ => .top k n (.stub (root.digest blake))
+    | .leaf p v => .leaf p (closed enough false v fun v => put (.leaf p v))
+    | .inner l r =>
+      let l' := closed enough false l fun l => put (.inner l r)
+      .inner l' (closed enough false r fun r => put (.inner l' r))
+    | .pair l r =>
+      let l' := closed enough false l fun l => put (.pair l r)
+      .pair l' (closed enough false r fun r => put (.pair l' r))
+    | t => t
 
 /-- Beside an empty part one has to see that there is more than one entry. -/
 def Tree.shownInner (whole : Tree) (shown : Tree) : Tree := match whole, shown with
   | .inner l r, .stub _ => .inner (if l.isEmpty then .empty else .stub (l.digest blake)) (if r.isEmpty then .empty else .stub (r.digest blake))
   | _, t => t
 def besideEmpty : Tree → Tree → Tree
-  | .top k n s root, .top _ _ _ root' => .top k n s (besideEmpty root root')
+  | .blind salt t, .blind _ t' => .blind salt (besideEmpty t t')
+  | .top k n root, .top _ _ root' => .top k n (besideEmpty root root')
   | .leaf p v, .leaf _ v' => .leaf p (besideEmpty v v')
   | .pair l r, .pair l' r' => .pair (besideEmpty l l') (besideEmpty r r')
   | .inner l r, .inner l' r' =>
@@ -348,10 +340,81 @@ def besideEmpty : Tree → Tree → Tree
   | _, t => t
 
 /-- The witness for a run over a whole state: every part is closed without which the run comes out the same. -/
-def witnessFor (tree : Tree) (salted : Bool) (run : Tree → Read Unit) : ByteArray :=
+def witnessFor (tree : Tree) (run : Tree → Read Unit) : ByteArray :=
   let enough := fun t => match run t with
     | .error (.missing _) => false
     | _ => true
-  ByteArray.empty.push (if salted then 1 else 0) ++ (besideEmpty tree (closed enough tree id)).written salted
+  ByteArray.empty.push (if tree.isBlind then 1 else 0) ++ (besideEmpty tree (closed enough false tree id)).written ByteArray.empty
+
+/-! ## The keys of a private state
+
+Each place has two: its secret makes its salt and leads nowhere else, and its inside gives both keys of each place
+in it. -/
+
+/-- The secrets below a place with these two keys. -/
+def secretsOf (secret inside : Digest32) : Secrets
+  | [] => some secret
+  | place :: way => secretsOf (blake (.secret (inside ++ place))) (blake (.inside (inside ++ place))) way
+/-- Those of a whole state, from the key its readers have. -/
+def stateSecrets (stateKey : ByteArray) : Secrets := secretsOf (blake (.secret stateKey)) (blake (.inside stateKey))
+
+/-- A key of an edit: for a path the secret, and the inside where one is needed. -/
+structure EditKey where
+  path : List ByteArray
+  secret : Digest32
+  inside : Option Digest32
+
+/-- One step into a place, for a key inside it. It is found whether the step is taken in a map or a list. -/
+def EditKey.within (place : Digest32) (k : EditKey) : Option EditKey := match k.path with
+  | step :: rest => if blake (.key step) = place ∨ (stepIndex step).map itemPlace = some place then some { k with path := rest } else none
+  | [] => none
+
+/-- The secrets that some keys give. What has none given has what follows from the inside around it, if that is known. -/
+def keySecrets (secret inside : Option Digest32) (keys : List EditKey) (way : List Digest32) : Option Digest32 :=
+  let given := keys.find? fun k => k.path.isEmpty
+  let secret := if let some k := given then some k.secret else secret
+  let inside := if let some k := given then k.inside else inside
+  match way with
+  | [] => secret
+  | place :: way => keySecrets (inside.map fun i => blake (.secret (i ++ place))) (inside.map fun i => blake (.inside (i ++ place))) (keys.filterMap (EditKey.within place)) way
+termination_by way.length
+
+mutual
+/-- The keys that an edit needs, from those of its place: a secret for each place it goes through or sets, and the
+    inside of what it sets to a map or list with something in it. -/
+def keysOf (old : Option Tree) : Edits → Digest32 → Digest32 → List ByteArray → Read (List EditKey)
+  | .gone, _, _, _ => .ok []
+  | .set v, secret, inside, path =>
+    let needed := match v with
+      | .map (_ :: _) | .list (_ :: _) => true
+      | _ => false
+    .ok [⟨path, secret, if needed then some inside else none⟩]
+  | .record _, secret, _, path => .ok [⟨path, secret, none⟩]
+  | .inside steps, secret, inside, path => do return ⟨path, secret, none⟩ :: (← keysIn old steps inside path)
+def keysIn (old : Option Tree) : List (ByteArray × Edits) → Digest32 → List ByteArray → Read (List EditKey)
+  | [], _, _ => .ok []
+  | (step, e) :: rest, inside, path => do
+    let place := match old.map Tree.bare with
+      | some (.top .list _ _) => ((stepIndex step).map itemPlace).getD ByteArray.empty
+      | _ => blake (.key step)
+    let below ← match e with
+      | .inside _ => match old with
+        | some t => t.member blake step
+        | none => .ok none
+      | _ => .ok none
+    return (← keysOf below e (blake (.secret (inside ++ place))) (blake (.inside (inside ++ place))) (path ++ [step])) ++ (← keysIn old rest inside path)
+end
+def Tree.keysOfEdit (t : Tree) (edits : List (List ByteArray × Edits)) (stateKey : ByteArray) : Read (List EditKey) := do
+  match ← (edits.mergeSort fun a b => pathLE a.1 b.1).foldlM (fun all (path, e) => (e.put path all).map some) none with
+  | none => return []
+  | some e => return (← keysOf (some t) e (blake (.secret stateKey)) (blake (.inside stateKey)) []).mergeSort fun a b => pathLE a.path b.path
+
+/-- What a signer commits to with a private step. -/
+def keysHash (keys : List EditKey) : Digest32 :=
+  Blake3.keyedHash Use.editKeys.hashKey (keys.foldl (fun out k =>
+    out ++ littleEndian 4 k.path.length ++ k.path.foldl (fun out step => out ++ littleEndian 4 step.size ++ step) ByteArray.empty
+      ++ match k.inside with
+        | none => ByteArray.empty.push 1 ++ k.secret
+        | some i => ByteArray.empty.push 2 ++ k.secret ++ i) ByteArray.empty)
 
 end ChronologLedger.StateTree

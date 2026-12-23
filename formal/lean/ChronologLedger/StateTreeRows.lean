@@ -97,8 +97,10 @@ theorem member_built (wide : ∀ b, (hash b).size = 32) {kvs : List (ByteArray �
   simp only [treeOf] at h
   obtain ⟨es, he, h⟩ := bind_eq h
   obtain ⟨root, hr, h⟩ := bind_eq h
-  unfold closeTop at h
-  split at h <;> cases h
+  obtain ⟨u, hu, h⟩ := bind_eq h
+  cases h
+  unfold closeTop at hu
+  split at hu <;> cases hu
   have get := mapOf_get 256 (turns := []) rfl (entriesOf_keeps wide kvs he) hr (agrees_nil (hash (.key step)))
   exact ⟨_, get, (entriesOf_lookup he _).1, (entriesOf_lookup he _).2, entriesOf_places he ▸ mapOf_once _ hr⟩
 
@@ -131,20 +133,26 @@ theorem listGet_blocks (level : Nat) : ∀ {t v : Tree} {i : Nat}, listGet level
     | _ => cases h
 
 theorem member_blocks {t v : Tree} {step : ByteArray} (h : t.member hash step = .ok (some v)) : ∀ x ∈ v.blocks hash, x ∈ t.blocks hash := by
-  cases t with
-  | top k n s root => cases k with
-    | map => exact fun x hx => List.mem_cons_of_mem _ (mapGet_blocks h x hx)
-    | list =>
-      simp only [Tree.member] at h
-      split at h
-      · split at h
-        · obtain ⟨u, hu, e⟩ := map_eq h
-          cases e
-          exact fun x hx => List.mem_cons_of_mem _ (listGet_blocks _ hu x hx)
+  have bare : ∀ {t : Tree}, bareMember hash step t = .ok (some v) → ∀ x ∈ v.blocks hash, x ∈ t.blocks hash := by
+    intro t h
+    cases t with
+    | top k n root => cases k with
+      | map => exact fun x hx => List.mem_cons_of_mem _ (mapGet_blocks h x hx)
+      | list =>
+        simp only [bareMember] at h
+        split at h
+        · split at h
+          · obtain ⟨u, hu, e⟩ := map_eq h
+            cases e
+            exact fun x hx => List.mem_cons_of_mem _ (listGet_blocks _ hu x hx)
+          · cases h
         · cases h
-      · cases h
+      | _ => cases h
     | _ => cases h
-  | _ => cases h
+  unfold Tree.member at h
+  cases t with
+  | blind s t => exact fun x hx => List.mem_cons_of_mem _ (bare h x hx)
+  | _ => exact bare h
 
 /-! ## A byte string can be told from its tree -/
 
@@ -178,42 +186,39 @@ theorem pieces_enough (n : Nat) : n ≤ piecesOf n * pieceBytes := by
 
 theorem bytesVal_inj {a b : ByteArray} {t : Tree} (ha : treeOf hash (bytesVal a) none = .ok t) (hb : treeOf hash (bytesVal b) none = .ok t) : a = b := by
   have long : ∀ {b : ByteArray} {t : Tree}, treeOf hash (.long .bytes b) none = .ok t →
-      t = .top .bytes b.size noSalt (listOf (depth (piecesOf b.size)) ((cutPieces (piecesOf b.size) b).map fun b => .piece none b)) := by
+      t = .top .bytes b.size (listOf (depth (piecesOf b.size)) ((cutPieces (piecesOf b.size) b).map Tree.piece)) := by
     intro b t h
-    simp only [treeOf, longTree] at h
-    split at h
-    · cases h
-    unfold closeTop at h
-    split at h <;> cases h
-    simp only [Option.map_none, List.length_map, List.length_zipIdx, cutPieces_length, saltOf, Option.getD_none]
-    congr 2
-    have : ∀ (ps : List ByteArray) (n : Nat), (ps.zipIdx n).map (fun (x : ByteArray × Nat) => Tree.piece none x.1) = ps.map fun b => .piece none b := by
-      intro ps
-      induction ps with
-      | nil => intro _; rfl
-      | cons p ps ih => intro n; simp [List.zipIdx_cons, ih]
-    exact this _ 0
+    simp only [treeOf] at h
+    obtain ⟨u, hu, h⟩ := bind_eq h
+    cases h
+    unfold longTree at hu
+    split at hu
+    · cases hu
+    unfold closeTop at hu
+    simp only [List.length_map, cutPieces_length] at hu
+    split at hu <;> cases hu
+    rfl
   unfold bytesVal at ha hb
   split at ha <;> split at hb
-  · simp only [treeOf] at ha hb
+  · simp only [treeOf, cover] at ha hb
     cases ha
     have := Tree.value.inj (Except.ok.inj hb)
-    exact (head_inj (m := 2) (m' := 2) (by omega) (by omega) (by simp only [pieceBytes] at *; omega) (by simp only [pieceBytes] at *; omega) this.2).2.2.symm
+    exact (head_inj (m := 2) (m' := 2) (by omega) (by omega) (by simp only [pieceBytes] at *; omega) (by simp only [pieceBytes] at *; omega) this).2.2.symm
   · have := long hb
-    simp only [treeOf] at ha
+    simp only [treeOf, cover] at ha
     cases ha; cases this
   · have := long ha
-    simp only [treeOf] at hb
+    simp only [treeOf, cover] at hb
     cases hb; cases this
   · have same := (long ha).symm.trans (long hb)
-    injection same with _ size _ root
+    injection same with _ size root
     rw [size] at root
     have la : (cutPieces (piecesOf b.size) a).length = piecesOf b.size := cutPieces_length _ _
     have lb : (cutPieces (piecesOf b.size) b).length = piecesOf b.size := cutPieces_length _ _
     refine cut_back (piecesOf b.size) (by rw [size]; exact pieces_enough _) (pieces_enough _) (List.ext_getElem (by rw [la, lb]) fun i hx hy => ?_)
     have enough := depth_enough (piecesOf b.size)
-    have ga := listOf_get (depth (piecesOf b.size)) (xs := (cutPieces (piecesOf b.size) a).map fun b => .piece none b) (i := i) (by simpa using hx) (by simpa [la] using enough)
-    have gb := listOf_get (depth (piecesOf b.size)) (xs := (cutPieces (piecesOf b.size) b).map fun b => .piece none b) (i := i) (by simpa using hy) (by simpa [lb] using enough)
+    have ga := listOf_get (depth (piecesOf b.size)) (xs := (cutPieces (piecesOf b.size) a).map Tree.piece) (i := i) (by simpa using hx) (by simpa [la] using enough)
+    have gb := listOf_get (depth (piecesOf b.size)) (xs := (cutPieces (piecesOf b.size) b).map Tree.piece) (i := i) (by simpa using hy) (by simpa [lb] using enough)
     rw [root, gb] at ga
     simpa using (Except.ok.inj ga).symm
 
@@ -266,10 +271,10 @@ theorem row_sound {root : Digest32} {witness : ByteArray} {limits : WitnessLimit
       rfl
   subst is
   obtain ⟨gw, rw_⟩ := opened_ok opened
-  obtain ⟨gt, wt⟩ := built_state (fun _ h => by cases h) built
+  obtain ⟨gt, wt⟩ := built_state built
   have sub : ∀ {xs}, (∀ x ∈ xs, x ∈ w'.inputs ++ t.inputs ++ rowInputs value ++ stepInputs tables ++ pathInputs table key) → NoCollision xs := fun s =>
     ⟨fun x hx y hy => apart.apart x (s x hx) y (s y hy), fun x hx => apart.notEmpty x (s x hx)⟩
-  obtain ⟨u, hw, ht⟩ := merge w' t .node gw gt (rw_.trans rooted.symm) ((sub fun x hx => by simp only [List.mem_append] at hx ⊢; exact .inl (.inl (.inl hx))).nodes gw gt)
+  obtain ⟨u, hw, ht⟩ := merge_good gw gt (rw_.trans rooted.symm) ((sub fun x hx => by simp only [List.mem_append] at hx ⊢; exact .inl (.inl (.inl hx))).nodes gw gt)
   cases ht.of_whole wt
   -- Two steps with one place are one step
   have step : ∀ {a b : ByteArray}, (Use.key, a) ∈ stepInputs tables → (Use.key, b) ∈ pathInputs table key → blake (.key a) = blake (.key b) → a = b := fun ha hb e =>
@@ -332,8 +337,8 @@ theorem row_sound {root : Digest32} {witness : ByteArray} {limits : WitnessLimit
         obtain ⟨row, hrow', shown⟩ := bind_eq shown
         split at shown
         · rename_i same
-          obtain ⟨g1, w1⟩ := built_state (fun _ h => by cases h) hv2
-          obtain ⟨g2, w2⟩ := built_state (fun _ h => by cases h) hrow'
+          obtain ⟨g1, w1⟩ := built_state hv2
+          obtain ⟨g2, w2⟩ := built_state hrow'
           have equal : rowTree = row := by
             refine one_root_one_state g1 g2 w1 w2 (part.digest.symm.trans same) (sub fun x hx => ?_)
             rcases List.mem_append.mp hx with hx | hx

@@ -40,10 +40,10 @@ def found (t : Option Tree) : String := match t with
   | none => "{\"found\":false}"
   | some t =>
     let row := fun (kind : String) (more : String) => "{\"found\":" ++ text kind ++ ",\"digest\":" ++ text (digits (t.digest blake)) ++ more ++ "}"
-    match t with
-    | .value _ b => row "value" (",\"value\":" ++ text (digits b))
+    match t.bare with
+    | .value b => row "value" (",\"value\":" ++ text (digits b))
     | .record b => row "record" (",\"bytes\":" ++ text (digits b))
-    | .top k n _ _ => row (match k with | .map => "map" | .list => "list" | .text => "text" | .bytes => "bytes") (",\"count\":" ++ toString n)
+    | .top k n _ => row (match k with | .map => "map" | .list => "list" | .text => "text" | .bytes => "bytes") (",\"count\":" ++ toString n)
     | _ => row "part" ""
 def rootLine (t : Tree) : String := "{\"root\":" ++ text (digits (t.digest blake)) ++ "}"
 
@@ -51,18 +51,29 @@ def rootLine (t : Tree) : String := "{\"root\":" ++ text (digits (t.digest blake
 def pathOf (steps : List ByteArray) : Read (List ByteArray) :=
   if steps.all stepOk then .ok steps else .error (.edit "a step of a path is text, bytes or a whole number")
 def getAt (root : Digest32) (witness : ByteArray) (path : List ByteArray) : Read (Option Tree) := do
-  (← openWitness root witness wide).at blake (← pathOf path)
+  let (tree, path) := (← openWitness root witness wide, ← pathOf path)
+  if maxDepth < path.length then return none else tree.at blake path
 
+/-- What a path is set to: a value in CBOR, a record, or nothing. -/
 inductive What where
   | value (bytes : ByteArray)
   | record (bytes : ByteArray)
   | gone
 def editOf (path : List ByteArray) : What → Read (List ByteArray × Edits)
-  | .value b => do return (← pathOf path, .set (← readVal b (maxNesting - path.length)))
-  | .record b => do return (← pathOf path, .record b)
-  | .gone => do return (← pathOf path, .gone)
-def editAt (root : Digest32) (witness : ByteArray) (edits : List (List ByteArray × What)) : Read Tree := do
-  (← openWitness root witness wide).edited blake (← edits.mapM fun (p, w) => editOf p w) none
+  | .value b => do
+    let path ← pathOf path
+    if maxDepth < path.length then throw (.edit "a path is too long")
+    return (path, .set (← readVal b (maxDepth - path.length)))
+  | .record b => do
+    let path ← pathOf path
+    if maxDepth < path.length then throw (.edit "a path is too long")
+    return (path, .record b)
+  | .gone => do
+    let path ← pathOf path
+    if maxDepth < path.length then throw (.edit "a path is too long")
+    return (path, .gone)
+def editAt (root : Digest32) (witness : ByteArray) (edits : List (List ByteArray × What)) (secrets : Option Secrets) : Read Tree := do
+  (← openWitness root witness wide).edited blake (← edits.mapM fun (p, w) => editOf p w) secrets
 
 /-! ## Requests -/
 
@@ -81,7 +92,7 @@ def request (name : String) (raw : ByteArray) : Result String := do
   match name, ← decodeLedgerCbor raw with
   | "tree-root", .array [state] => return line rootLine (do treeOf blake (← readVal (← (Read.bytes state).mapError .value)) none)
   | "tree-get", .array [root, witness, path] => return line found (getAt (← Read.digest root) (← Read.bytes witness) (← steps path))
-  | "tree-edit", .array [root, witness, edits] => return line rootLine (editAt (← Read.digest root) (← Read.bytes witness) (← Read.list edit edits))
+  | "tree-edit", .array [root, witness, edits] => return line rootLine (editAt (← Read.digest root) (← Read.bytes witness) (← Read.list edit edits) none)
   | _, _ => throw "oracle:request"
 
 /-! ## Chronolog's vectors -/
@@ -130,7 +141,7 @@ def met (root : Digest32) (witness : ByteArray) (state : Tree) : Bool :=
 def vectors (j : Json) : Check Unit := do
   same "format" ((← str j "format") == format)
   let uses ← j.getObjVal? "uses"
-  for (u, name) in [(Use.value, "value"), (.saltedValue, "saltedValue"), (.piece, "piece"), (.saltedPiece, "saltedPiece"), (.record, "record"), (.top, "top"),
+  for (u, name) in [(Use.value, "value"), (.piece, "piece"), (.record, "record"), (.top, "top"),
       (.leaf, "mapLeaf"), (.inner, "mapInner"), (.pair, "listInner"), (.key, "key"), (.secret, "secret")] do
     same s!"uses {name}" ((← bin uses name) == u.hashKey)
   -- The two uses that no state has: what an unnamed member of a log shows
@@ -156,22 +167,22 @@ def vectors (j : Json) : Check Unit := do
   for (t, i) in (← items j "tops").zipIdx do
     let kind := match ← nat t "kind" with | 1 => Kind.map | 2 => .list | 3 => .text | _ => .bytes
     let (n, root) := (← nat t "count", ← bin t "root")
-    same s!"top {i}" (blake (.top kind n noSalt root) == (← bin t "digest") && blake (.top kind n (← bin t "salt") root) == (← bin t "salted"))
+    same s!"top {i}" (blake (.top kind n root) == (← bin t "digest"))
   for r in ← items j "records" do same "record" (blake (.record (← bin r "bytes")) == (← bin r "digest"))
-  let salts := rootSalted (← bin j "stateKey")
+  let secrets := stateSecrets (← bin j "stateKey")
   let states ← items j "states"
   let mut sample := Val.plain ByteArray.empty
   for (s, i) in states.zipIdx do
     let .ok v := readVal (← bin s "state") | throw s!"state {i} does not read"
-    let (plain, salted) := (treeOf blake v none, treeOf blake v (some salts))
-    same s!"state {i}" (rootOf plain == some (← bin s "digest") && rootOf salted == some (← bin s "salted"))
+    let (plain, salted) := (treeOf blake v none, treeOf blake v (some secrets))
+    same s!"state {i}" (rootOf plain == some (← bin s "digest"))
     same s!"state {i} has the shape of a state" (match plain, salted with | .ok a, .ok b => a.good && b.good && a.whole && b.whole | _, _ => false)
     sample := v
   for (p, i) in (← items j "proofs").zipIdx do
     let (root, proof, path) := (← bin p "root", ← bin p "proof", ← pathFrom p)
     let salted := proof[0]? == some 1
-    let .ok whole := treeOf blake sample (if salted then some salts else none) | throw "the sample"
-    same s!"proof {i} in the same bytes" (witnessFor whole salted (fun t => unit (t.at blake path)) == proof)
+    let .ok whole := treeOf blake sample (if salted then some secrets else none) | throw "the sample"
+    same s!"proof {i} in the same bytes" (witnessFor whole (fun t => unit (t.at blake path)) == proof)
     let answer ← p.getObjVal? "answer"
     let got := getAt root proof path
     same s!"proof {i}" (match got with
@@ -179,9 +190,9 @@ def vectors (j : Json) : Check Unit := do
       | .ok (some t) => (do
           let digest ← bin answer "digest"
           let kind ← str answer "found"
-          let more ← match t with
-            | .value _ b => do pure (kind == "value" && b == (← bin answer "value"))
-            | .top k n _ _ => do pure (kind == (match k with | .map => "map" | .list => "list" | .text => "text" | .bytes => "bytes") && n == (← nat answer "count"))
+          let more ← match t.bare with
+            | .value b => do pure (kind == "value" && b == (← bin answer "value"))
+            | .top k n _ => do pure (kind == (match k with | .map => "map" | .list => "list" | .text => "text" | .bytes => "bytes") && n == (← nat answer "count"))
             | _ => pure false
           pure (more && digest == t.digest blake)).toOption.getD false
       | .error _ => false)
@@ -192,8 +203,8 @@ def vectors (j : Json) : Check Unit := do
       same s!"proof {i} changed at {at_}" (refusedOf (openWitness root bad wide) && refusedOf (openWitness root (proof.extract 0 at_) wide))
   for (c, i) in (← items j "changes").zipIdx do
     let salted := (← c.getObjValAs? Bool "salted")
-    let salts := if salted then some salts else none
-    let .ok whole := treeOf blake sample salts | throw "the sample"
+    let secrets := if salted then some secrets else none
+    let .ok whole := treeOf blake sample secrets | throw "the sample"
     let edits ← (← items c "edits").mapM fun e => do
       let what ← match bin e "state" with
         | .ok b => pure (What.value b)
@@ -203,9 +214,9 @@ def vectors (j : Json) : Check Unit := do
       | .error _ => throw "an edit"
     let (root, witness, after) := (← bin c "root", ← bin c "witness", ← bin c "after")
     same s!"change {i} meets what the theorems ask" (met root witness whole)
-    same s!"change {i} on the whole" (rootOf (whole.edited blake edits salts) == some after)
-    same s!"change {i} in the same bytes" (witnessFor whole salted (fun t => unit (t.edited blake edits salts)) == witness)
-    same s!"change {i} through the witness" (rootOf (do (← openWitness root witness wide).edited blake edits salts) == some after)
+    same s!"change {i} on the whole" (rootOf (whole.edited blake edits secrets) == some after)
+    same s!"change {i} in the same bytes" (witnessFor whole (fun t => unit (t.edited blake edits secrets)) == witness)
+    same s!"change {i} through the witness" (rootOf (do (← openWitness root witness wide).edited blake edits secrets) == some after)
   for m in ← items j "missing" do same s!"missing: {← str m "why"}" (missingOf (getAt (← bin m "root") (← bin m "proof") (← pathFrom m)))
   for r in ← items j "refused" do same s!"refused: {← str r "why"}" (refusedOf (openWitness (← bin r "root") (← bin r "proof") wide))
 

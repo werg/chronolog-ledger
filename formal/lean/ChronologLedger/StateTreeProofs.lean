@@ -22,10 +22,11 @@ theorem Apart.sub {xs ys : List Block} (h : Apart hash ys) (s : ∀ x ∈ xs, x 
 /-- `w` is `t` with some of its parts closed. -/
 inductive Opens (hash : Hash) : Tree → Tree → Prop where
   | stub {t : Tree} (some : t.isEmpty = false) : Opens hash (.stub (t.digest hash)) t
-  | value (s b) : Opens hash (.value s b) (.value s b)
-  | piece (s b) : Opens hash (.piece s b) (.piece s b)
+  | value (b) : Opens hash (.value b) (.value b)
+  | piece (b) : Opens hash (.piece b) (.piece b)
   | record (b) : Opens hash (.record b) (.record b)
-  | top (k n s) {r r' : Tree} (h : Opens hash r r') : Opens hash (.top k n s r) (.top k n s r')
+  | top (k n) {r r' : Tree} (h : Opens hash r r') : Opens hash (.top k n r) (.top k n r')
+  | blind (s) {t t' : Tree} (h : Opens hash t t') : Opens hash (.blind s t) (.blind s t')
   | empty : Opens hash .empty .empty
   | leaf (p) {v v' : Tree} (h : Opens hash v v') : Opens hash (.leaf p v) (.leaf p v')
   | inner {l l' r r' : Tree} (hl : Opens hash l l') (hr : Opens hash r r') : Opens hash (.inner l r) (.inner l' r')
@@ -41,7 +42,8 @@ theorem Opens.refl (t : Tree) : Opens hash t t := by
   | value => exact .value ..
   | piece => exact .piece ..
   | record => exact .record ..
-  | top _ _ _ _ ih => exact .top _ _ _ ih
+  | top _ _ _ ih => exact .top _ _ ih
+  | blind _ _ ih => exact .blind _ ih
   | empty => exact .empty
   | leaf _ _ ih => exact .leaf _ ih
   | inner _ _ hl hr => exact .inner hl hr
@@ -69,15 +71,15 @@ def Tree.shown : Tree → Bool
 theorem no_blank {t : Tree} {n : Nat} {place : Place} (ft : t.fits place = true) (fb : (Tree.blank n).fits place = true)
     (other : t.shown = true) : False := by
   cases place with
-  | node | map => simp [Tree.fits] at fb
+  | node | map | under => simp [Tree.fits] at fb
   | list p level count =>
     simp only [Tree.fits, Bool.and_eq_true, beq_iff_eq] at fb
     obtain ⟨rfl, rfl⟩ := fb
     cases t with
     | blank | stub => simp [Tree.shown] at other
     | pair l r => cases n <;> simp [Tree.fits] at ft
-    | piece => cases p <;> cases n <;> simp [Tree.fits] at ft
-    | _ => simp [Tree.fits, Place.isNode] at ft
+    | piece => cases n <;> simp [Tree.fits] at ft
+    | _ => cases p <;> simp [Tree.fits, Place.open_, Place.takesBlind] at ft
 
 theorem Apart.head {x y : Block} {xs ys : List Block} (h : Apart hash ((x :: xs) ++ (y :: ys))) (same : hash x = hash y) : x = y :=
   h.inj _ (by simp) _ (by simp) same
@@ -92,7 +94,7 @@ theorem isEmpty_true {t : Tree} (h : t.isEmpty = true) : t = .empty := by
   cases t <;> first | rfl | simp [Tree.isEmpty] at h
 
 /-- A part of a map that has the digest of an empty one is empty. -/
-theorem empty_only {t : Tree} {turns : List Bool} (fits : t.isEmpty = false → t.fits (.map turns) = true) (apart : Apart hash (t.blocks hash))
+theorem empty_only {t : Tree} {p : Bool} {turns : List Bool} (fits : t.isEmpty = false → t.fits (.map p turns) = true) (apart : Apart hash (t.blocks hash))
     (same : t.digest hash = emptyDigest) : t = .empty := by
   cases t with
   | empty => rfl
@@ -100,7 +102,7 @@ theorem empty_only {t : Tree} {turns : List Bool} (fits : t.isEmpty = false → 
     have := fits rfl
     simp only [Tree.fits, Bool.and_eq_true, bne_iff_ne] at this
     exact absurd same this.2
-  | blank | value | piece | record | top | pair => have := fits rfl; simp [Tree.fits, Place.isNode] at this
+  | blank | value | piece | record | top | pair | blind => have := fits rfl; simp [Tree.fits, Place.open_, Place.takesBlind] at this
   | _ => exact absurd same (apart.full _ (by simp [Tree.blocks]))
 
 /-- What `merge` says, for one tree. -/
@@ -117,8 +119,8 @@ theorem Merges.stub (d : Digest32) : Merges hash (.stub d) := by
   cases place <;> simp_all [Tree.fits, Tree.digest]
 
 /-- A part of a map that may be empty. -/
-theorem Merges.part {x y : Tree} {turns : List Bool} (ih : Merges hash x) (fx : x.isEmpty = false → x.fits (.map turns) = true)
-    (fy : y.isEmpty = false → y.fits (.map turns) = true) (same : x.digest hash = y.digest hash)
+theorem Merges.part {x y : Tree} {p : Bool} {turns : List Bool} (ih : Merges hash x) (fx : x.isEmpty = false → x.fits (.map p turns) = true)
+    (fy : y.isEmpty = false → y.fits (.map p turns) = true) (same : x.digest hash = y.digest hash)
     (apart : Apart hash (x.blocks hash ++ y.blocks hash)) : ∃ u, Opens hash x u ∧ Opens hash y u := by
   cases ex : x.isEmpty with
   | true =>
@@ -133,11 +135,11 @@ theorem Merges.part {x y : Tree} {turns : List Bool} (ih : Merges hash x) (fx : 
     | false => exact ih y _ (fx ex) (fy ey) same apart
 
 /-- What an inner part of a map says of its two sides. -/
-theorem inner_fits {l r : Tree} {place : Place} (h : (Tree.inner l r).fits place = true) : ∃ turns, place = .map turns ∧ turns.length < 256 ∧
-    (l.isEmpty = false → l.fits (.map (turns ++ [false])) = true) ∧ (r.isEmpty = false → r.fits (.map (turns ++ [true])) = true) ∧
+theorem inner_fits {l r : Tree} {place : Place} (h : (Tree.inner l r).fits place = true) : ∃ p turns, place = .map p turns ∧ turns.length < 256 ∧
+    (l.isEmpty = false → l.fits (.map p (turns ++ [false])) = true) ∧ (r.isEmpty = false → r.fits (.map p (turns ++ [true])) = true) ∧
     (l.isEmpty = true → r.isInner = true) ∧ (r.isEmpty = true → l.isInner = true) := by
   cases place <;> simp only [Tree.fits, Bool.and_eq_true, Bool.false_eq_true, decide_eq_true_eq] at h
-  refine ⟨_, rfl, h.1.1, ?_, ?_, ?_, ?_⟩ <;> intro e <;> simp_all
+  refine ⟨_, _, rfl, h.1.1, ?_, ?_, ?_, ?_⟩ <;> intro e <;> simp_all
 
 /-- And one of a list. -/
 theorem pair_fits {l r : Tree} {place : Place} (h : (Tree.pair l r).fits place = true) : ∃ p level count, place = .list p (level + 1) count ∧ 0 < count ∧
@@ -167,7 +169,7 @@ theorem merge (a : Tree) : Merges hash a := by
       exact apart.head (da ▸ same)
   induction a with
   | stub d => exact .stub d
-  | value s x | piece s x | record x =>
+  | value x | piece x | record x =>
     intro b place fa fb same apart
     refine (easy rfl rfl fa fb same apart rfl).elim id fun ⟨y, ys, bb, db, e, _, nb⟩ => ?_
     cases b <;> simp only [Tree.blocks, List.cons.injEq, reduceCtorEq] at bb
@@ -192,7 +194,7 @@ theorem merge (a : Tree) : Merges hash a := by
       obtain ⟨_, rfl⟩ := fb
       exact ⟨_, .refl _, .refl _⟩
     | _ => exact (no_blank fb fa rfl).elim
-  | top k n s root ih =>
+  | top k n root ih =>
     intro b place fa fb same apart
     refine (easy rfl rfl fa fb same apart rfl).elim id fun ⟨y, ys, bb, db, e, _, nb⟩ => ?_
     cases b <;> simp only [Tree.blocks, List.cons.injEq, reduceCtorEq] at bb
@@ -201,18 +203,35 @@ theorem merge (a : Tree) : Merges hash a := by
       obtain ⟨rfl, -⟩ := bb
       try cases e
     case top =>
-      injection e with e1 e2 e3 e4
-      subst e1 e2 e3
-      have inside : ∀ {root' : Tree}, (Tree.top k n s root').fits place = true → root.digest hash = root'.digest hash →
+      injection e with e1 e2 e4
+      subst e1 e2
+      have inside : ∀ {root' : Tree}, (Tree.top k n root').fits place = true → root.digest hash = root'.digest hash →
           Apart hash (root.blocks hash ++ root'.blocks hash) → ∃ u, Opens hash root u ∧ Opens hash root' u := by
         intro root' fb e4 near
-        cases k <;> simp only [Tree.fits, Bool.and_eq_true] at fa fb
-        · exact ih _ _ fa.2.1 fb.2.1 e4 near
-        · exact ih _ _ fa.2 fb.2 e4 near
-        · exact ih _ _ fa.2.2 fb.2.2 e4 near
-        · exact ih _ _ fa.2.2 fb.2.2 e4 near
+        cases o : place.open_ with
+        | none => simp [Tree.fits, o] at fa
+        | some hidden =>
+          cases k <;> simp only [Tree.fits, o, Bool.and_eq_true] at fa fb
+          · exact ih _ _ fa.2.1 fb.2.1 e4 near
+          · exact ih _ _ fa.2 fb.2 e4 near
+          · exact ih _ _ fa.2.2 fb.2.2 e4 near
+          · exact ih _ _ fa.2.2 fb.2.2 e4 near
       obtain ⟨u, hu, hu'⟩ := inside fb e4 apart.below
-      exact ⟨_, .top _ _ _ hu, .top _ _ _ hu'⟩
+      exact ⟨_, .top _ _ hu, .top _ _ hu'⟩
+  | blind s t ih =>
+    intro b place fa fb same apart
+    refine (easy rfl rfl fa fb same apart rfl).elim id fun ⟨y, ys, bb, db, e, _, nb⟩ => ?_
+    cases b <;> simp only [Tree.blocks, List.cons.injEq, reduceCtorEq] at bb
+    case blank => exact absurd rfl (nb _)
+    all_goals
+      obtain ⟨rfl, -⟩ := bb
+      try cases e
+    case blind s' t' =>
+      injection e with e1 e2
+      subst e1
+      simp only [Tree.fits, Bool.and_eq_true] at fa fb
+      obtain ⟨u, hu, hu'⟩ := ih _ _ fa.2 fb.2 e2 apart.below
+      exact ⟨_, .blind _ hu, .blind _ hu'⟩
   | leaf p v ih =>
     intro b place fa fb same apart
     refine (easy rfl rfl fa fb same apart rfl).elim id fun ⟨y, ys, bb, db, e, _, nb⟩ => ?_
@@ -237,8 +256,8 @@ theorem merge (a : Tree) : Merges hash a := by
       try cases e
     case inner l' r' =>
       injection e with e1 e2
-      obtain ⟨turns, rfl, _, fl, fr, _⟩ := inner_fits fa
-      obtain ⟨_, pl, _, fl', fr', _⟩ := inner_fits fb
+      obtain ⟨p, turns, rfl, _, fl, fr, _⟩ := inner_fits fa
+      obtain ⟨_, _, pl, _, fl', fr', _⟩ := inner_fits fb
       cases pl
       obtain ⟨u, hu, hu'⟩ := hl.part fl fl' e1 apart.below.left
       obtain ⟨v, hv, hv'⟩ := hr.part fr fr' e2 apart.below.right
@@ -260,10 +279,27 @@ theorem merge (a : Tree) : Merges hash a := by
       obtain ⟨v, hv, hv'⟩ := hr _ _ fr fr' e2 apart.below.right
       exact ⟨_, .pair hu hv, .pair hu' hv'⟩
 
+theorem merge_good {a b : Tree} (ga : a.good = true) (gb : b.good = true) (same : a.digest hash = b.digest hash)
+    (apart : Apart hash (a.blocks hash ++ b.blocks hash)) : ∃ u, Opens hash a u ∧ Opens hash b u := by
+  -- A closed root is no other in a private state
+  have closed : ∀ {d : Digest32} (p q : Bool), (Tree.stub d).fits (.node p) = true → (Tree.stub d).fits (.node q) = true := fun _ _ h => by simpa [Tree.fits] using h
+  unfold Tree.good at ga gb
+  cases a with
+  | stub d => exact merge _ _ _ (closed _ _ ga) gb same apart
+  | _ =>
+    cases b with
+    | stub d => exact merge _ _ _ ga (closed _ _ gb) same apart
+    | empty | leaf | inner | blank | pair | piece => simp [Tree.fits] at gb
+    | _ =>
+      first
+      | (simp [Tree.fits, Tree.isBlind] at ga; done)
+      | exact merge _ _ _ ga gb same apart
+      | (simp only [Tree.digest, Tree.blocks] at same apart; cases Apart.head apart same)
+
 /-- **One root, one state.** Two whole states with one root are the same. -/
 theorem one_state {a b : Tree} (ga : a.good = true) (gb : b.good = true) (wa : a.whole = true) (wb : b.whole = true)
     (same : a.digest hash = b.digest hash) (apart : Apart hash (a.blocks hash ++ b.blocks hash)) : a = b := by
-  obtain ⟨u, hu, hu'⟩ := merge a b .node ga gb same apart
+  obtain ⟨u, hu, hu'⟩ := merge_good ga gb same apart
   rw [hu.of_whole wa, hu'.of_whole wb]
 
 /-! ## What is done to a part comes out as on the whole -/
@@ -341,20 +377,29 @@ theorem listGet_shows (level : Nat) {w t : Tree} (h : Opens hash w t) (index : N
       · exact ih hr _
     | _ => exact .error
 
-theorem member_shows (step : ByteArray) {w t : Tree} (h : Opens hash w t) :
-    Shows (OpensOpt hash) (w.member hash step) (t.member hash step) := by
+theorem bareMember_shows (step : ByteArray) {w t : Tree} (h : Opens hash w t) :
+    Shows (OpensOpt hash) (bareMember hash step w) (bareMember hash step t) := by
   cases h with
-  | stub => simp [Tree.member, Shows]
-  | top k n s h => cases k with
+  | stub => simp [bareMember, Shows]
+  | top k n h => cases k with
     | map => exact mapGet_shows _ h _
     | list =>
-      simp only [Tree.member]
+      simp only [bareMember]
       split
       · split
         · exact (listGet_shows _ h _).map fun _ _ h => .some h
         · exact .ok .none
       · exact .ok .none
     | _ => exact .ok .none
+  | _ => exact .ok .none
+
+theorem member_shows (step : ByteArray) {w t : Tree} (h : Opens hash w t) :
+    Shows (OpensOpt hash) (w.member hash step) (t.member hash step) := by
+  unfold Tree.member
+  cases h with
+  | stub => simp [Tree.bare, bareMember, Shows]
+  | blind _ h => exact bareMember_shows step h
+  | top _ _ h => exact bareMember_shows step (.top _ _ h)
   | _ => exact .ok .none
 
 def Tree.isStub : Tree → Bool
@@ -372,7 +417,8 @@ theorem at_shows (path : List ByteArray) {w t : Tree} (h : Opens hash w t) :
     cases h with
     | stub => simp [Tree.opened, Shows, Except.map]
     | value | piece | record | empty | blank => exact .ok ⟨.some (.refl _), fun _ e => by cases e; rfl⟩
-    | top _ _ _ h => exact .ok ⟨.some (.top _ _ _ h), fun _ e => by cases e; rfl⟩
+    | top _ _ h => exact .ok ⟨.some (.top _ _ h), fun _ e => by cases e; rfl⟩
+    | blind _ h => exact .ok ⟨.some (.blind _ h), fun _ e => by cases e; rfl⟩
     | leaf _ h => exact .ok ⟨.some (.leaf _ h), fun _ e => by cases e; rfl⟩
     | inner h k => exact .ok ⟨.some (.inner h k), fun _ e => by cases e; rfl⟩
     | pair h k => exact .ok ⟨.some (.pair h k), fun _ e => by cases e; rfl⟩
@@ -617,28 +663,47 @@ theorem listWith_shows {w t : Tree} (h : Opens hash w t) (before count : Nat) {c
     · exact (listLower_shows _ h).bind fun _ _ k => (listCut_shows _ k _).bind fun _ _ k => listSet_shows _ k c
     · exact (Shows.pure (listHigher_shows _ _ h)).bind fun _ _ k => listSet_shows _ k c
 
-theorem closeTop_shows {k : Kind} {n : Nat} {s : ByteArray} {w t : Tree} (h : Opens hash w t) : Shows (Opens hash) (closeTop k n s w) (closeTop k n s t) := by
+theorem closeTop_shows {k : Kind} {n : Nat} {w t : Tree} (h : Opens hash w t) : Shows (Opens hash) (closeTop k n w) (closeTop k n t) := by
   unfold closeTop
   split
-  · exact .ok (.top _ _ _ h)
+  · exact .ok (.top _ _ h)
   · exact .error
+
+theorem cover_shows {w t : Tree} (h : Opens hash w t) (s : Option Secrets) : Shows (Opens hash) (cover hash w s) (cover hash t s) := by
+  unfold cover
+  cases s with
+  | none => exact .ok h
+  | some s =>
+    simp only [h.digest]
+    split
+    · exact .ok (.blind _ h)
+    · exact .error
+
+theorem allowed_shows {w t : Tree} (h : Opens hash w t) (s : Option Secrets) : Shows Eq (allowed hash w s) (allowed hash t s) := by
+  cases h with
+  | stub => simp [allowed, Shows]
+  | blind salt h =>
+    cases s <;> simp only [allowed, h.digest]
+    · exact .error
+    · exact .same (fun _ => rfl) _
+  | _ => cases s <;> first | exact .ok rfl | exact .error
 
 theorem OpensOpt.isNone {w t : Option Tree} (h : OpensOpt hash w t) : w.isNone = t.isNone := by cases h <;> rfl
 
 /-- What an edit does to a part, it does to the whole. -/
 def Carries (hash : Hash) (e : Edits) : Prop :=
-  ∀ {w t : Option Tree}, OpensOpt hash w t → ∀ salted, Shows (Opens hash) (edited hash w e salted) (edited hash t e salted)
+  ∀ {w t : Option Tree}, OpensOpt hash w t → ∀ s, Shows (Opens hash) (edited hash w e s) (edited hash t e s)
 
-theorem membersEdited_shows {steps : List (ByteArray × Edits)} (ih : ∀ p ∈ steps, Carries hash p.2) {r r' : Tree} (h : Opens hash r r') (salted : Option Salted) :
-    Shows (Each2 (OpensAtOpt hash)) (membersEdited hash r steps salted) (membersEdited hash r' steps salted) := by
+theorem membersEdited_shows {steps : List (ByteArray × Edits)} (ih : ∀ p ∈ steps, Carries hash p.2) {r r' : Tree} (h : Opens hash r r') (s : Option Secrets) :
+    Shows (Each2 (OpensAtOpt hash)) (membersEdited hash r steps s) (membersEdited hash r' steps s) := by
   induction steps with
   | nil => simp only [membersEdited]; exact .ok .nil
   | cons p rest tail =>
     obtain ⟨step, e⟩ := p
     have rest_ := tail fun p m => ih p (List.mem_cons_of_mem _ m)
     have done : ∀ {x y : Read (Option Tree)}, Shows (OpensOpt hash) x y →
-        Shows (Each2 (OpensAtOpt hash)) (do return (hash (.key step), ← x) :: (← membersEdited hash r rest salted))
-          (do return (hash (.key step), ← y) :: (← membersEdited hash r' rest salted)) :=
+        Shows (Each2 (OpensAtOpt hash)) (do return (hash (.key step), ← x) :: (← membersEdited hash r rest s))
+          (do return (hash (.key step), ← y) :: (← membersEdited hash r' rest s)) :=
       fun h => h.bind fun _ _ k => rest_.bind fun _ _ ks => .pure (.cons ⟨rfl, k⟩ ks)
     cases e with
     | gone => simp only [membersEdited]; exact done (.ok .none)
@@ -647,19 +712,19 @@ theorem membersEdited_shows {steps : List (ByteArray × Edits)} (ih : ∀ p ∈ 
       simp only [membersEdited]
       exact done ((mapGet_shows _ h 0).bind fun _ _ k => (ih _ List.mem_cons_self k _).map fun _ _ k => .some k)
 
-theorem itemsEdited_shows {steps : List (ByteArray × Edits)} (ih : ∀ p ∈ steps, Carries hash p.2) {r r' : Tree} (h : Opens hash r r') (n : Nat) (salted : Option Salted) :
-    Shows (Each2 (OpensAtOpt hash)) (itemsEdited hash r n steps salted) (itemsEdited hash r' n steps salted) := by
+theorem itemsEdited_shows {steps : List (ByteArray × Edits)} (ih : ∀ p ∈ steps, Carries hash p.2) {r r' : Tree} (h : Opens hash r r') (n : Nat) (s : Option Secrets) :
+    Shows (Each2 (OpensAtOpt hash)) (itemsEdited hash r n steps s) (itemsEdited hash r' n steps s) := by
   induction steps with
   | nil => simp only [itemsEdited]; exact .ok .nil
   | cons p rest tail =>
     obtain ⟨step, e⟩ := p
     have rest_ := tail fun p m => ih p (List.mem_cons_of_mem _ m)
     have done : ∀ {x y : Read (Option Tree)} (i : Nat), Shows (OpensOpt hash) x y →
-        Shows (Each2 (OpensAtOpt hash)) (do return (i, ← x) :: (← itemsEdited hash r n rest salted))
-          (do return (i, ← y) :: (← itemsEdited hash r' n rest salted)) :=
+        Shows (Each2 (OpensAtOpt hash)) (do return (i, ← x) :: (← itemsEdited hash r n rest s))
+          (do return (i, ← y) :: (← itemsEdited hash r' n rest s)) :=
       fun _ h => h.bind fun _ _ k => rest_.bind fun _ _ ks => .pure (.cons ⟨rfl, k⟩ ks)
     have last : ∀ {x y : Read (Option Tree)} (i : Nat), Shows (OpensOpt hash) x y → Shows (OpensOpt hash)
-        (do (edited hash (← x) e (salted.map (·.item hash i))).map some) (do (edited hash (← y) e (salted.map (·.item hash i))).map some) :=
+        (do (edited hash (← x) e (s.map (·.item i))).map some) (do (edited hash (← y) e (s.map (·.item i))).map some) :=
       fun _ h => h.bind fun _ _ k => (ih _ List.mem_cons_self k _).map fun _ _ k => .some k
     cases e with
     | gone =>
@@ -683,28 +748,39 @@ theorem itemsEdited_shows {steps : List (ByteArray × Edits)} (ih : ∀ p ∈ st
 
 /-- **An edit on a part of a state comes out as on the whole**, or a part was missing. -/
 theorem edited_shows : ∀ (e : Edits), Carries hash e
-  | .gone, w, t, _, salted => by simp only [edited]; exact .error
-  | .set v, w, t, _, salted => by simp only [edited]; exact .same .refl _
-  | .record b, w, t, _, salted => by simp only [edited]; exact .same .refl _
-  | .inside steps, _, _, .none, salted => by simp only [edited]; exact .error
-  | .inside steps, _, _, .some h, salted => by
+  | .gone, w, t, _, s => by simp only [edited]; exact .error
+  | .set v, w, t, _, s => by simp only [edited]; exact .same .refl _
+  | .record b, w, t, _, s => by simp only [edited]; exact .same .refl _
+  | .inside steps, _, _, .none, s => by simp only [edited]; exact .error
+  | .inside steps, _, _, .some (w := w') (t := t') h, s => by
     have below : ∀ p ∈ steps, Carries hash p.2 := fun p m => edited_shows p.2
+    simp only [edited]
+    refine (allowed_shows h s).bind fun _ _ _ => ?_
+    have bare : (∃ d, w'.bare = .stub d) ∨ Opens hash w'.bare t'.bare := by
+      cases h with
+      | stub => exact .inl ⟨_, rfl⟩
+      | blind _ h => exact .inr h
+      | top _ _ h => exact .inr (.top _ _ h)
+      | inner h k => exact .inr (.inner h k)
+      | pair h k => exact .inr (.pair h k)
+      | leaf _ h => exact .inr (.leaf _ h)
+      | _ => exact .inr (.refl _)
+    generalize w'.bare = a at bare
+    generalize t'.bare = b at bare
+    rcases bare with ⟨d, rfl⟩ | h
+    · trivial
     cases h with
-    | stub => simp [edited, Shows]
-    | top k n s h => cases k with
+    | stub => trivial
+    | top k n h => cases k with
       | map =>
-        simp only [edited]
-        refine (Shows.same (R := Eq) (fun _ => rfl) _).bind fun _ _ _ => ?_
-        refine (membersEdited_shows below h salted).bind fun cs ds c => ?_
+        refine (membersEdited_shows below h s).bind fun cs ds c => ?_
         simp only [c.map_eq (f := Prod.fst) (g := Prod.fst) fun _ _ r => r.1]
         refine .need fun _ => ?_
         refine (countWith_shows h n c).bind fun a b e => ?_
         cases e
-        exact (mapWith_shows h 0 c).bind fun _ _ k => closeTop_shows k
+        exact (mapWith_shows h 0 c).bind fun _ _ k => (closeTop_shows k).bind fun _ _ k => cover_shows k s
       | list =>
-        simp only [edited]
-        refine (Shows.same (R := Eq) (fun _ => rfl) _).bind fun _ _ _ => ?_
-        refine (itemsEdited_shows below h n salted).bind fun cs ds c => ?_
+        refine (itemsEdited_shows below h n s).bind fun cs ds c => ?_
         have went : (cs.filter (·.2.isNone)).map Prod.fst = (ds.filter (·.2.isNone)).map Prod.fst :=
           (c.filter (q := (·.2.isNone)) fun a b r => r.2.isNone).map_eq fun _ _ r => r.1
         have set_ := setOnes_shows c
@@ -717,9 +793,9 @@ theorem edited_shows : ∀ (e : Edits), Carries hash e
           | cons r _ ih => simp only [List.foldl_cons, r.1, ih]
         simp only [went, high]
         refine .need fun _ => ?_
-        exact (listWith_shows h n _ set_).bind fun _ _ k => closeTop_shows k
-      | _ => simp only [edited]; exact .error
-    | _ => simp only [edited]; exact .error
+        exact (listWith_shows h n _ set_).bind fun _ _ k => (closeTop_shows k).bind fun _ _ k => cover_shows k s
+      | _ => exact .error
+    | _ => exact .error
 termination_by e => sizeOf e
 decreasing_by
   have := List.sizeOf_lt_of_mem m
@@ -727,14 +803,14 @@ decreasing_by
   simp only [Prod.mk.sizeOf_spec, Edits.inside.sizeOf_spec] at *
   omega
 
-theorem treeEdited_shows {w t : Tree} (h : Opens hash w t) (edits : List (List ByteArray × Edits)) (salted : Option Salted) :
-    Shows (Opens hash) (w.edited hash edits salted) (t.edited hash edits salted) := by
+theorem treeEdited_shows {w t : Tree} (h : Opens hash w t) (edits : List (List ByteArray × Edits)) (s : Option Secrets) :
+    Shows (Opens hash) (w.edited hash edits s) (t.edited hash edits s) := by
   unfold Tree.edited
   refine (Shows.same (R := Eq) (fun _ => rfl) _).bind fun all _ e => ?_
   subst e
   cases all with
   | none => exact .pure h
-  | some e => exact edited_shows e (.some h) salted
+  | some e => exact (allowed_shows h s).bind fun _ _ _ => edited_shows e (.some h) s
 
 /-! ## A state always answers, and a part of it answers or lacks a part -/
 
@@ -744,8 +820,8 @@ def Clear {α : Type} (R : α → Prop) : Read α → Prop
   | .error (.missing _) => True
   | .error _ => False
 
-theorem mapGet_clear (place : Digest32) {t : Tree} (depth : Nat) {turns : List Bool} (fits : t.isEmpty = false → t.fits (.map turns) = true) :
-    Clear (fun x => ∀ v, x = some v → v.good = true) (mapGet place depth t) := by
+theorem mapGet_clear (place : Digest32) {t : Tree} (depth : Nat) {turns : List Bool} {p : Bool} (fits : t.isEmpty = false → t.fits (.map p turns) = true) :
+    Clear (fun x => ∀ v, x = some v → v.fits (.node p) = true) (mapGet place depth t) := by
   induction t generalizing depth turns with
   | stub => trivial
   | empty => simp [mapGet, Clear]
@@ -758,15 +834,15 @@ theorem mapGet_clear (place : Digest32) {t : Tree} (depth : Nat) {turns : List B
     · cases e; exact this.2
     · cases e
   | inner l r hl hr =>
-    obtain ⟨_, e, _, fl, fr, _⟩ := inner_fits (fits rfl)
+    obtain ⟨_, _, e, _, fl, fr, _⟩ := inner_fits (fits rfl)
     cases e
     simp only [mapGet]
     split
     · exact hr _ fr
     · exact hl _ fl
-  | _ => have := fits rfl; simp [Tree.fits, Place.isNode] at this
+  | _ => have := fits rfl; simp [Tree.fits, Place.open_, Place.takesBlind] at this
 
-theorem listGet_clear {p : Bool} (level : Nat) : ∀ {t : Tree} {count index : Nat}, t.fits (.list p level count) = true → index < count → count ≤ 2 ^ level →
+theorem listGet_clear {p : Items} (level : Nat) : ∀ {t : Tree} {count index : Nat}, t.fits (.list p level count) = true → index < count → count ≤ 2 ^ level →
     Clear (fun v => v.fits (.list p 0 1) = true) (listGet level t index) := by
   induction level with
   | zero =>
@@ -787,8 +863,8 @@ theorem listGet_clear {p : Bool} (level : Nat) : ∀ {t : Tree} {count index : N
       · exact ih fl (by omega) (by omega)
       · exact ih fr (by omega) (by omega)
     | blank => simp only [Tree.fits, Bool.and_eq_true, beq_iff_eq] at fits; omega
-    | piece => cases p <;> simp [Tree.fits] at fits
-    | _ => simp [Tree.fits, Place.isNode] at fits
+    | piece => simp [Tree.fits] at fits
+    | _ => cases p <;> simp [Tree.fits, Place.open_, Place.takesBlind] at fits
 
 theorem depth_enough (count : Nat) : count ≤ 2 ^ depth count := by
   unfold depth
@@ -797,32 +873,51 @@ theorem depth_enough (count : Nat) : count ≤ 2 ^ depth count := by
   · have := Nat.lt_log2_self (n := count - 1)
     omega
 
-/-- An item of a list is a node like any. -/
-theorem item_good {t : Tree} (h : t.fits (.list false 0 1) = true) : t.good = true := by
-  cases t <;> simp_all [Tree.good, Tree.fits, Place.isNode]
+/-- An item of a list is at a place like any. -/
+theorem item_node {t : Tree} {p : Bool} (h : t.fits (.list (.places p) 0 1) = true) : t.fits (.node p) = true := by
+  cases t <;> cases p <;> simp_all [Tree.fits, Place.open_, Place.takesBlind]
 
-theorem member_clear (step : ByteArray) {t : Tree} (good : t.good = true) :
-    Clear (fun x => ∀ v, x = some v → v.good = true) (t.member hash step) := by
+/-- What is at a place inside a state is a state. -/
+theorem node_good {t : Tree} {p : Bool} (h : t.fits (.node p) = true) : t.good = true := by
+  cases t <;> cases p <;> simp_all [Tree.good, Tree.fits, Tree.isBlind, Place.open_, Place.takesBlind]
+
+theorem bareMember_clear (step : ByteArray) {t : Tree} {p : Bool} {place : Place} (o : place.open_ = some p) (fits : t.fits place = true) :
+    Clear (fun x => ∀ v, x = some v → v.good = true) (bareMember hash step t) := by
   cases t with
   | stub => trivial
-  | top k n s root => cases k with
+  | top k n root =>
+    cases k with
     | map =>
-      simp only [Tree.good, Tree.fits, Bool.and_eq_true] at good
-      exact mapGet_clear _ _ fun _ => good.2.1
+      simp only [Tree.fits, o, Bool.and_eq_true] at fits
+      have := mapGet_clear (hash (.key step)) 0 fun _ => fits.2.1
+      revert this
+      simp only [bareMember]
+      cases mapGet (hash (.key step)) 0 root with
+      | ok x => exact fun h v e => node_good (h v e)
+      | error e => cases e <;> exact id
     | list =>
-      simp only [Tree.good, Tree.fits, Bool.and_eq_true] at good
-      simp only [Tree.member]
+      simp only [Tree.fits, o, Bool.and_eq_true] at fits
+      simp only [bareMember]
       split
       · split
-        · have := listGet_clear _ good.2 ‹_› (depth_enough n)
+        · have := listGet_clear _ fits.2 ‹_› (depth_enough n)
           revert this
           cases listGet (depth n) root _ with
-          | ok v => intro h x e; cases e; exact item_good h
+          | ok v => intro h x e; cases e; exact node_good (item_node h)
           | error e => cases e <;> exact id
         · intro _ e; cases e
       · intro _ e; cases e
     | _ => intro _ e; cases e
   | _ => intro _ e; cases e
+
+theorem member_clear (step : ByteArray) {t : Tree} (good : t.good = true) :
+    Clear (fun x => ∀ v, x = some v → v.good = true) (t.member hash step) := by
+  unfold Tree.member Tree.good at *
+  cases t with
+  | blind s t =>
+    simp only [Tree.fits, Bool.and_eq_true] at good
+    exact bareMember_clear step (place := .under) rfl good.2
+  | _ => exact bareMember_clear step (place := .node false) rfl good
 
 theorem at_clear (path : List ByteArray) {t : Tree} (good : t.good = true) :
     Clear (fun x => ∀ v, x = some v → v.good = true ∧ v.isStub = false) (t.at hash path) := by
@@ -872,14 +967,14 @@ theorem whole_listGet (level : Nat) : ∀ {t : Tree}, t.whole = true → ∀ ind
       · exact ih whole.2 _
     | _ => simp [listGet]
 
-theorem whole_member (step : ByteArray) {t : Tree} (whole : t.whole = true) :
-    (∀ d, t.member hash step ≠ .error (.missing d)) ∧ ∀ v, t.member hash step = .ok (some v) → v.whole = true := by
+theorem whole_bareMember (step : ByteArray) {t : Tree} (whole : t.whole = true) :
+    (∀ d, bareMember hash step t ≠ .error (.missing d)) ∧ ∀ v, bareMember hash step t = .ok (some v) → v.whole = true := by
   cases t with
   | stub => simp [Tree.whole] at whole
-  | top k n s root => cases k with
+  | top k n root => cases k with
     | map => exact whole_mapGet _ (by simpa [Tree.whole] using whole) _
     | list =>
-      simp only [Tree.member]
+      simp only [bareMember]
       split
       · split
         · rename_i i _ _
@@ -890,8 +985,13 @@ theorem whole_member (step : ByteArray) {t : Tree} (whole : t.whole = true) :
           | error e => intro h; exact ⟨fun d k => h.1 d (by simpa [Except.map] using k), by simp [Except.map]⟩
         · simp
       · simp
-    | _ => simp [Tree.member]
-  | _ => simp [Tree.member]
+    | _ => simp [bareMember]
+  | _ => simp [bareMember]
+
+theorem whole_member (step : ByteArray) {t : Tree} (whole : t.whole = true) :
+    (∀ d, t.member hash step ≠ .error (.missing d)) ∧ ∀ v, t.member hash step = .ok (some v) → v.whole = true := by
+  refine whole_bareMember step ?_
+  cases t <;> exact whole
 
 theorem whole_at (path : List ByteArray) {t : Tree} (whole : t.whole = true) : ∀ d, t.at hash path ≠ .error (.missing d) := by
   induction path generalizing t with

@@ -4,12 +4,12 @@ import ChronologLedger.StateTreeProofs
 # Building and editing keep the shape of a state
 
 What `treeOf` builds of a value has the shape of a state and nothing missing, and so has what an edit makes of
-such a state. So the theorems about one step hold for any number of them.
+such a state. So the theorems about one step hold for any number of them. `hid` says whether it is a private state.
 -/
 
 namespace ChronologLedger.StateTree
 
-variable {hash : Hash}
+variable {hash : Hash} {hid : Bool}
 
 /-! ## Maps -/
 
@@ -28,7 +28,7 @@ theorem agrees_snoc {p : Digest32} {turns : List Bool} {b : Bool} : agrees p (tu
     rw [h]; rfl
 
 /-- A part of a map, empty or of the right shape, with nothing missing. -/
-def Part (t : Tree) (turns : List Bool) : Prop := (t.isEmpty = false → t.fits (.map turns) = true) ∧ t.whole = true
+def Part (hid : Bool) (t : Tree) (turns : List Bool) : Prop := (t.isEmpty = false → t.fits (.map hid turns) = true) ∧ t.whole = true
 
 /-- The places a map's part has entries at. -/
 def Tree.places : Tree → List Digest32
@@ -36,22 +36,22 @@ def Tree.places : Tree → List Digest32
   | .inner l r => l.places ++ r.places
   | _ => []
 
-theorem Part.empty (turns : List Bool) : Part .empty turns := ⟨fun h => by simp [Tree.isEmpty] at h, rfl⟩
+theorem Part.empty (turns : List Bool) : Part hid .empty turns := ⟨fun h => by simp [Tree.isEmpty] at h, rfl⟩
 theorem Part.leaf {p : Digest32} {v : Tree} {turns : List Bool} (size : p.size = 32) (few : turns.length ≤ 256) (on : agrees p turns)
-    (good : v.good = true) (whole : v.whole = true) : Part (.leaf p v) turns := by
+    (good : v.fits (.node hid) = true) (whole : v.whole = true) : Part hid (.leaf p v) turns := by
   refine ⟨fun _ => ?_, whole⟩
   simp only [Tree.fits, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
   exact ⟨⟨⟨size, few⟩, on⟩, good⟩
 
-theorem Part.of_leaf {p : Digest32} {v : Tree} {turns : List Bool} (h : Part (.leaf p v) turns) :
-    p.size = 32 ∧ turns.length ≤ 256 ∧ agrees p turns ∧ v.good = true ∧ v.whole = true := by
+theorem Part.of_leaf {p : Digest32} {v : Tree} {turns : List Bool} (h : Part hid (.leaf p v) turns) :
+    p.size = 32 ∧ turns.length ≤ 256 ∧ agrees p turns ∧ v.fits (.node hid) = true ∧ v.whole = true := by
   have := h.1 rfl
   simp only [Tree.fits, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at this
   exact ⟨this.1.1.1, this.1.1.2, this.1.2, this.2, h.2⟩
 
-theorem Part.of_inner {l r : Tree} {turns : List Bool} (h : Part (.inner l r) turns) :
-    turns.length < 256 ∧ Part l (turns ++ [false]) ∧ Part r (turns ++ [true]) := by
-  obtain ⟨_, e, few, fl, fr, _⟩ := inner_fits (h.1 rfl)
+theorem Part.of_inner {l r : Tree} {turns : List Bool} (h : Part hid (.inner l r) turns) :
+    turns.length < 256 ∧ Part hid l (turns ++ [false]) ∧ Part hid r (turns ++ [true]) := by
+  obtain ⟨_, _, e, few, fl, fr, _⟩ := inner_fits (h.1 rfl)
   cases e
   have whole := h.2
   simp only [Tree.whole, Bool.and_eq_true] at whole
@@ -60,15 +60,15 @@ theorem Part.of_inner {l r : Tree} {turns : List Bool} (h : Part (.inner l r) tu
 theorem all_kept (ps : List Digest32) : ps.filter (fun _ => true) = ps := List.filter_eq_self.mpr fun _ _ => rfl
 
 /-- What a map's part can be, if nothing is missing. -/
-theorem Part.cases {t : Tree} {turns : List Bool} (h : Part t turns) : t = .empty ∨ (∃ p v, t = .leaf p v) ∨ ∃ l r, t = .inner l r := by
+theorem Part.cases {t : Tree} {turns : List Bool} (h : Part hid t turns) : t = .empty ∨ (∃ p v, t = .leaf p v) ∨ ∃ l r, t = .inner l r := by
   cases t with
   | empty => exact .inl rfl
   | leaf p v => exact .inr (.inl ⟨p, v, rfl⟩)
   | inner l r => exact .inr (.inr ⟨l, r, rfl⟩)
   | stub => cases h.2
-  | _ => have := h.1 rfl; simp [Tree.fits, Place.isNode] at this
+  | _ => have := h.1 rfl; simp [Tree.fits, Place.open_, Place.takesBlind] at this
 
-theorem Part.places {t : Tree} : ∀ {turns : List Bool}, Part t turns → (∀ p ∈ t.places, agrees p turns) ∧ t.places.Nodup ∧ t.entries = (t.places.length, false) := by
+theorem Part.places {t : Tree} : ∀ {turns : List Bool}, Part hid t turns → (∀ p ∈ t.places, agrees p turns) ∧ t.places.Nodup ∧ t.entries = (t.places.length, false) := by
   induction t with
   | leaf p v => intro turns h; exact ⟨by simpa [Tree.places] using h.of_leaf.2.2.1, by simp [Tree.places], rfl⟩
   | inner l r hl hr =>
@@ -84,14 +84,14 @@ theorem Part.places {t : Tree} : ∀ {turns : List Bool}, Part t turns → (∀ 
       cases this
   | stub => intro _ h; cases h.2
   | empty => intro _ _; exact ⟨by simp [Tree.places], by simp [Tree.places], rfl⟩
-  | _ => intro _ h; have := h.1 rfl; simp [Tree.fits, Place.isNode] at this
+  | _ => intro _ h; have := h.1 rfl; simp [Tree.fits, Place.open_, Place.takesBlind] at this
 
-theorem join_keeps {l r t : Tree} {turns : List Bool} (hl : Part l (turns ++ [false])) (hr : Part r (turns ++ [true])) (few : turns.length < 256)
-    (h : join l r = .ok t) : Part t turns ∧ t.places = l.places ++ r.places := by
-  have up : ∀ {p v b}, Part (.leaf p v) (turns ++ [b]) → Part (.leaf p v) turns := fun h => by
+theorem join_keeps {l r t : Tree} {turns : List Bool} (hl : Part hid l (turns ++ [false])) (hr : Part hid r (turns ++ [true])) (few : turns.length < 256)
+    (h : join l r = .ok t) : Part hid t turns ∧ t.places = l.places ++ r.places := by
+  have up : ∀ {p v b}, Part hid (.leaf p v) (turns ++ [b]) → Part hid (.leaf p v) turns := fun h => by
     obtain ⟨a, _, c, d, e⟩ := h.of_leaf
     exact .leaf a (by omega) (agrees_snoc.mp c).1 d e
-  have both : (l.isEmpty = true → r.isInner = true) → (r.isEmpty = true → l.isInner = true) → Part (.inner l r) turns := by
+  have both : (l.isEmpty = true → r.isInner = true) → (r.isEmpty = true → l.isInner = true) → Part hid (.inner l r) turns := by
     intro a b
     refine ⟨fun _ => ?_, by simp [Tree.whole, hl.2, hr.2]⟩
     simp only [Tree.fits, Bool.and_eq_true, decide_eq_true_eq]
@@ -119,7 +119,7 @@ theorem bind_eq {α β : Type} {x : Read α} {f : α → Read β} {b : β} (h : 
   | error => cases h
 
 /-- An entry of a map's part. -/
-def Entry (turns : List Bool) (e : Digest32 × Tree) : Prop := e.1.size = 32 ∧ agrees e.1 turns ∧ e.2.good = true ∧ e.2.whole = true
+def Entry (hid : Bool) (turns : List Bool) (e : Digest32 × Tree) : Prop := e.1.size = 32 ∧ agrees e.1 turns ∧ e.2.fits (.node hid) = true ∧ e.2.whole = true
 
 theorem split_perm {α : Type} (p : α → Bool) (xs : List α) : (xs.filter (fun x => !p x) ++ xs.filter p).Perm xs := by
   induction xs with
@@ -129,8 +129,8 @@ theorem split_perm {α : Type} (p : α → Bool) (xs : List α) : (xs.filter (fu
     · exact .cons x ih
     · exact List.perm_middle.trans (.cons x ih)
 
-theorem mapOf_keeps (room : Nat) : ∀ {turns : List Bool} {xs : List (Digest32 × Tree)} {t : Tree}, turns.length + room = 256 → (∀ e ∈ xs, Entry turns e) →
-    mapOf room turns.length xs = .ok t → Part t turns ∧ t.places.Perm (xs.map Prod.fst) := by
+theorem mapOf_keeps (room : Nat) : ∀ {turns : List Bool} {xs : List (Digest32 × Tree)} {t : Tree}, turns.length + room = 256 → (∀ e ∈ xs, Entry hid turns e) →
+    mapOf room turns.length xs = .ok t → Part hid t turns ∧ t.places.Perm (xs.map Prod.fst) := by
   induction room with
   | zero =>
     intro turns xs t few all h
@@ -170,9 +170,9 @@ theorem mapOf_keeps (room : Nat) : ∀ {turns : List Bool} {xs : List (Digest32 
       exact (split_perm (fun e : Digest32 × Tree => turn e.1 turns.length) xs).map _
 
 /-- A change of a map's part. -/
-def ChangeOk (turns : List Bool) (c : Change) : Prop := c.1.size = 32 ∧ agrees c.1 turns ∧ ∀ v, c.2 = some v → v.good = true ∧ v.whole = true
+def ChangeOk (hid : Bool) (turns : List Bool) (c : Change) : Prop := c.1.size = 32 ∧ agrees c.1 turns ∧ ∀ v, c.2 = some v → v.fits (.node hid) = true ∧ v.whole = true
 
-theorem setOnes_ok {turns : List Bool} {cs : List Change} (all : ∀ c ∈ cs, ChangeOk turns c) : ∀ e ∈ setOnes cs, Entry turns e := by
+theorem setOnes_ok {turns : List Bool} {cs : List Change} (all : ∀ c ∈ cs, ChangeOk hid turns c) : ∀ e ∈ setOnes cs, Entry hid turns e := by
   intro e he
   simp only [setOnes, List.mem_filterMap] at he
   obtain ⟨⟨p, x⟩, hc, he⟩ := he
@@ -191,10 +191,10 @@ theorem setOnes_filter (p : Digest32 → Bool) (cs : List Change) : setOnes (cs.
 /-- The places after changes: the old ones that were not changed, and those that were set. -/
 def placesAfter (old : List Digest32) (cs : List Change) : List Digest32 := old.filter (fun p => decide (p ∉ cs.map Prod.fst)) ++ (setOnes cs).map Prod.fst
 
-theorem mapWith_keeps {t : Tree} : ∀ {turns : List Bool} {cs : List Change} {t' : Tree}, Part t turns → turns.length ≤ 256 → (∀ c ∈ cs, ChangeOk turns c) →
-    mapWith turns.length t cs = .ok t' → Part t' turns ∧ t'.places.Perm (placesAfter t.places cs) := by
-  have none_ : ∀ {t : Tree} {turns : List Bool} {t' : Tree}, Part t turns → mapWith turns.length t [] = .ok t' →
-      Part t' turns ∧ t'.places.Perm (placesAfter t.places []) := by
+theorem mapWith_keeps {t : Tree} : ∀ {turns : List Bool} {cs : List Change} {t' : Tree}, Part hid t turns → turns.length ≤ 256 → (∀ c ∈ cs, ChangeOk hid turns c) →
+    mapWith turns.length t cs = .ok t' → Part hid t' turns ∧ t'.places.Perm (placesAfter t.places cs) := by
+  have none_ : ∀ {t : Tree} {turns : List Bool} {t' : Tree}, Part hid t turns → mapWith turns.length t [] = .ok t' →
+      Part hid t' turns ∧ t'.places.Perm (placesAfter t.places []) := by
     intro t turns t' part h
     have : mapWith turns.length t [] = .ok t := by cases t <;> rfl
     cases this.symm.trans h
@@ -274,9 +274,9 @@ theorem mapWith_keeps {t : Tree} : ∀ {turns : List Bool} {cs : List Change} {t
       rw [← List.map_append]
       exact (split_perm (fun e : Digest32 × Tree => turn e.1 turns.length) (setOnes cs)).map _
   | stub => intro _ _ _ part; cases part.2
-  | _ => intro _ _ _ part; have := part.1 rfl; simp [Tree.fits, Place.isNode] at this
+  | _ => intro _ _ _ part; have := part.1 rfl; simp [Tree.fits, Place.open_, Place.takesBlind] at this
 
-theorem mapGet_has {t : Tree} (p : Digest32) : ∀ {turns : List Bool} {x : Option Tree}, Part t turns → agrees p turns → mapGet p turns.length t = .ok x →
+theorem mapGet_has {t : Tree} (p : Digest32) : ∀ {turns : List Bool} {x : Option Tree}, Part hid t turns → agrees p turns → mapGet p turns.length t = .ok x →
     x.isSome = decide (p ∈ t.places) := by
   induction t with
   | leaf q v =>
@@ -302,7 +302,7 @@ theorem mapGet_has {t : Tree} (p : Digest32) : ∀ {turns : List Bool} {x : Opti
       have : p ∉ r.places := fun m => by have := (agrees_snoc.mp (pr.places.1 p m)).2; exact way this
       simp [this]
   | stub => intro _ _ part; cases part.2
-  | _ => intro _ _ part; have := part.1 rfl; simp [Tree.fits, Place.isNode] at this
+  | _ => intro _ _ part; have := part.1 rfl; simp [Tree.fits, Place.open_, Place.takesBlind] at this
 
 /-- Taking one place out of a list without repetitions. -/
 theorem filter_without {old : List Digest32} (once : old.Nodup) (p : Digest32) {done : List Digest32} (new : p ∉ done) :
@@ -320,7 +320,7 @@ theorem filter_without {old : List Digest32} (once : old.Nodup) (p : Digest32) {
     · have e' : p ≠ q := fun h => e h.symm
       by_cases d : q ∈ done <;> simp [d, e, e'] at ih ⊢ <;> split at ih <;> simp_all <;> omega
 
-theorem countWith_keeps {t : Tree} (part : Part t []) : ∀ {cs : List Change} {done : List Digest32} {n s m : Nat}, (cs.map Prod.fst).Nodup →
+theorem countWith_keeps {t : Tree} (part : Part hid t []) : ∀ {cs : List Change} {done : List Digest32} {n s m : Nat}, (cs.map Prod.fst).Nodup →
     (∀ p ∈ done, p ∉ cs.map Prod.fst) → n = (t.places.filter (fun q => decide (q ∉ done))).length + s → countWith t n cs = .ok m →
     m = (t.places.filter (fun q => decide (q ∉ done ++ cs.map Prod.fst))).length + s + (setOnes cs).length := by
   intro cs
@@ -362,10 +362,10 @@ theorem countWith_keeps {t : Tree} (part : Part t []) : ∀ {cs : List Change} {
         cases x <;> simp only [has, here, Option.isSome_some, Option.isSome_none, Bool.false_eq_true, ↓reduceIte] <;> omega
 
 /-- **A map keeps its shape** under changes, and its count stays right. -/
-theorem map_keeps {root root' : Tree} {n m : Nat} {cs : List Change} (fits : root.fits (.map []) = true ∨ root = .empty) (whole : root.whole = true) (count : countFits root n = true)
-    (once : (cs.map Prod.fst).Nodup) (all : ∀ c ∈ cs, ChangeOk [] c) (counted : countWith root n cs = .ok m) (made : mapWith 0 root cs = .ok root') :
-    root'.fits (.map []) = true ∧ root'.whole = true ∧ countFits root' m = true := by
-  have part : Part root [] := ⟨fun h => fits.elim id fun e => by subst e; simp [Tree.isEmpty] at h, whole⟩
+theorem map_keeps {root root' : Tree} {n m : Nat} {cs : List Change} (fits : root.fits (.map hid []) = true ∨ root = .empty) (whole : root.whole = true) (count : countFits root n = true)
+    (once : (cs.map Prod.fst).Nodup) (all : ∀ c ∈ cs, ChangeOk hid [] c) (counted : countWith root n cs = .ok m) (made : mapWith 0 root cs = .ok root') :
+    root'.fits (.map hid []) = true ∧ root'.whole = true ∧ countFits root' m = true := by
+  have part : Part hid root [] := ⟨fun h => fits.elim id fun e => by subst e; simp [Tree.isEmpty] at h, whole⟩
   obtain ⟨part', perm⟩ := mapWith_keeps (turns := []) part (by simp) all made
   have hn : n = root.places.length := by simpa [countFits, part.places.2.2] using count
   have hm := countWith_keeps part (done := []) (s := 0) once (by simp) (by simpa [all_kept] using hn) counted
@@ -379,13 +379,13 @@ theorem map_keeps {root root' : Tree} {n m : Nat} {cs : List Change} (fits : roo
 
 /-! ## Lists -/
 
-/-- What may stand as an item: a node, or in a long text a piece. -/
-def Item (pieces : Bool) (t : Tree) : Prop := t.fits (.list pieces 0 1) = true ∧ t.whole = true
+/-- What may stand as an item: what is at a place, or in a long text a piece. -/
+def Item (items : Items) (t : Tree) : Prop := t.fits (.list items 0 1) = true ∧ t.whole = true
 
-theorem good_item {t : Tree} (good : t.good = true) (whole : t.whole = true) : Item false t := by
+theorem good_item {t : Tree} (good : t.fits (.node hid) = true) (whole : t.whole = true) : Item (.places hid) t := by
   refine ⟨?_, whole⟩
-  cases t <;> simp_all [Tree.good, Tree.fits, Place.isNode]
-theorem item_node {t : Tree} (h : Item false t) : t.good = true ∧ t.whole = true := ⟨item_good h.1, h.2⟩
+  cases t <;> cases hid <;> simp_all [Tree.fits, Place.open_, Place.takesBlind]
+theorem Item.node {t : Tree} (h : Item (.places hid) t) : t.fits (.node hid) = true ∧ t.whole = true := ⟨item_node h.1, h.2⟩
 
 theorem listOf_nil (level : Nat) : listOf level [] = .blank level := by cases level <;> rfl
 theorem listOf_succ (level : Nat) {xs : List Tree} (some : xs ≠ []) :
@@ -397,13 +397,13 @@ theorem listOf_succ (level : Nat) {xs : List Tree} (some : xs ≠ []) :
 theorem two_pow (level : Nat) : 2 ^ (level + 1) = 2 ^ level + 2 ^ level := by omega
 
 /-- The tree of items has the shape of a list. -/
-theorem listOf_fits (p : Bool) (level : Nat) : ∀ {xs : List Tree}, xs.length ≤ 2 ^ level → (∀ x ∈ xs, Item p x) →
+theorem listOf_fits (p : Items) (level : Nat) : ∀ {xs : List Tree}, xs.length ≤ 2 ^ level → (∀ x ∈ xs, Item p x) →
     (listOf level xs).fits (.list p level xs.length) = true ∧ (listOf level xs).whole = true := by
   induction level with
   | zero =>
     intro xs most all
     match xs, most with
-    | [], _ => exact ⟨by cases p <;> rfl, rfl⟩
+    | [], _ => exact ⟨by rfl, rfl⟩
     | [x], _ => exact all x List.mem_cons_self
     | _ :: _ :: _, h => simp at h
   | succ level ih =>
@@ -422,7 +422,7 @@ theorem listOf_fits (p : Bool) (level : Nat) : ∀ {xs : List Tree}, xs.length �
       exact ⟨⟨⟨pos, fl⟩, fr⟩, wl, wr⟩
 
 /-- And a whole list is the tree of its items. -/
-theorem fits_listOf {p : Bool} (level : Nat) : ∀ {t : Tree} {count : Nat}, t.fits (.list p level count) = true → t.whole = true → count ≤ 2 ^ level →
+theorem fits_listOf {p : Items} (level : Nat) : ∀ {t : Tree} {count : Nat}, t.fits (.list p level count) = true → t.whole = true → count ≤ 2 ^ level →
     ∃ xs, xs.length = count ∧ t = listOf level xs ∧ ∀ x ∈ xs, Item p x := by
   induction level with
   | zero =>
@@ -434,8 +434,8 @@ theorem fits_listOf {p : Bool} (level : Nat) : ∀ {t : Tree} {count : Nat}, t.f
         simp only [Tree.fits, Bool.and_eq_true, beq_iff_eq] at fits
         exact ⟨[], rfl, by rw [fits.2]; rfl, by simp⟩
       | stub => cases whole
-      | piece => cases p <;> simp [Tree.fits] at fits
-      | _ => cases p <;> simp [Tree.fits, Place.isNode] at fits
+      | piece => simp [Tree.fits] at fits
+      | _ => cases p <;> simp [Tree.fits, Place.open_, Place.takesBlind] at fits
     | 1, _ => exact ⟨[t], rfl, rfl, fun x hx => by rw [List.mem_singleton.mp hx]; exact ⟨fits, whole⟩⟩
     | n + 2, h => simp at h
   | succ level ih =>
@@ -460,8 +460,8 @@ theorem fits_listOf {p : Bool} (level : Nat) : ∀ {t : Tree} {count : Nat}, t.f
         subst this
         rw [List.append_nil, List.take_of_length_le (by omega), List.drop_of_length_le (by omega)]
     | stub => cases whole
-    | piece => cases p <;> simp [Tree.fits] at fits
-    | _ => cases p <;> simp [Tree.fits, Place.isNode] at fits
+    | piece => simp [Tree.fits] at fits
+    | _ => cases p <;> simp [Tree.fits, Place.open_, Place.takesBlind] at fits
 
 theorem listLower_keeps (level n : Nat) : ∀ {xs : List Tree} {t : Tree}, listLower n (listOf (level + n) xs) = .ok t → t = listOf level (xs.take (2 ^ level)) ∨ n = 0 := by
   induction n with
@@ -670,9 +670,9 @@ theorem need_ok {α : Type} {c : Prop} [Decidable c] {e : Err} {f : PUnit → Re
   · cases h
 
 /-- **A list keeps its shape** when it is cut, grows, or has items changed. -/
-theorem list_keeps {root root' : Tree} {before count : Nat} {cs : List (Nat × Tree)} (fits : root.fits (.list false (depth before) before) = true) (whole : root.whole = true)
-    (all : ∀ c ∈ cs, Item false c.2) (made : listWith root before count cs = .ok root') :
-    root'.fits (.list false (depth count) count) = true ∧ root'.whole = true := by
+theorem list_keeps {root root' : Tree} {before count : Nat} {cs : List (Nat × Tree)} (fits : root.fits (.list (.places hid) (depth before) before) = true) (whole : root.whole = true)
+    (all : ∀ c ∈ cs, Item (.places hid) c.2) (made : listWith root before count cs = .ok root') :
+    root'.fits (.list (.places hid) (depth count) count) = true ∧ root'.whole = true := by
   obtain ⟨xs, len, rfl, ax⟩ := fits_listOf _ fits whole (depth_enough before)
   unfold listWith at made
   obtain ⟨inside, made⟩ := need_ok made
@@ -685,7 +685,7 @@ theorem list_keeps {root root' : Tree} {before count : Nat} {cs : List (Nat × T
     exact ⟨rfl, rfl⟩
   rename_i filled
   -- The new items
-  have find : ∀ i, i < count → ∃ y, Item false y ∧ (∀ c ∈ cs, c.1 = i → c.2 = y) ∧ ((∀ c ∈ cs, c.1 ≠ i) → xs[i]? = some y) := by
+  have find : ∀ i, i < count → ∃ y, Item (.places hid) y ∧ (∀ c ∈ cs, c.1 = i → c.2 = y) ∧ ((∀ c ∈ cs, c.1 ≠ i) → xs[i]? = some y) := by
     intro i lt
     by_cases ch : ∃ c ∈ cs, c.1 = i
     · obtain ⟨c, m, e⟩ := ch
@@ -713,7 +713,7 @@ theorem list_keeps {root root' : Tree} {before count : Nat} {cs : List (Nat × T
   have at_ : ∀ i (h : i < count), ys[i]? = some (find i h).choose := by
     intro i h
     simp [ys, h]
-  have iy : ∀ y ∈ ys, Item false y := by
+  have iy : ∀ y ∈ ys, Item (.places hid) y := by
     intro y hy
     obtain ⟨i, hi, rfl⟩ := List.mem_pmap.mp hy
     exact (find i (List.mem_range.mp hi)).choose_spec.1
@@ -728,11 +728,11 @@ theorem list_keeps {root root' : Tree} {before count : Nat} {cs : List (Nat × T
         exact ((find i lt).choose_spec.2.2 no).symm
       · rw [List.getElem?_eq_none (by omega), List.getElem?_eq_none (by rw [List.length_take]; omega)]
   have done : ∀ {t : Tree}, (t = listOf (depth count) (xs.take count) ∨ Hollow (depth count) t ∧ xs.take count = [] ∧ cs ≠ []) → listSet (depth count) t cs = .ok root' →
-      root'.fits (.list false (depth count) count) = true ∧ root'.whole = true := by
+      root'.fits (.list (.places hid) (depth count) count) = true ∧ root'.whole = true := by
     intro t start h
     rw [listSet_keeps _ start (by rw [ly]; exact depth_enough count) changed] at h
     cases h
-    have := listOf_fits false (depth count) (by rw [ly]; exact depth_enough count) iy
+    have := listOf_fits (.places hid) (depth count) (by rw [ly]; exact depth_enough count) iy
     rwa [ly] at this
   split at made
   · rename_i shorter
@@ -773,127 +773,124 @@ theorem list_keeps {root root' : Tree} {before count : Nat} {cs : List (Nat × T
 
 /-! ## Values and edits -/
 
-/-- A state with nothing missing. -/
-def Whole (t : Tree) : Prop := t.good = true ∧ t.whole = true
+/-- What is at a place, with nothing missing. -/
+def Whole (hid : Bool) (t : Tree) : Prop := t.fits (.node hid) = true ∧ t.whole = true
 
-/-- Salts of 16 bytes, if there are any. -/
-def SaltOk (salted : Option Salted) : Prop := ∀ s, salted = some s → s.salt.size = 16
+theorem Whole.good {t : Tree} (h : Whole hid t) : t.good = true := node_good h.1
 
-theorem saltOf_size {salted : Option Salted} (h : SaltOk salted) : (saltOf salted).size = 16 := by
-  cases salted with
-  | none => simp only [saltOf, noSalt, zeros, ByteArray.size, Option.map_none, Option.getD_none, Array.size_replicate]
-  | some s => exact h s rfl
-theorem first16 {d : ByteArray} (h : d.size = 32) : (d.extract 0 16).size = 16 := by
-  rw [ByteArray.size_extract, h]; rfl
-theorem member_salt (wide : ∀ b, (hash b).size = 32) (s : Salted) (place : Digest32) : (s.member hash place).salt.size = 16 := first16 (wide _)
-theorem member_saltOk (wide : ∀ b, (hash b).size = 32) (salted : Option Salted) (place : Digest32) : SaltOk (salted.map (·.member hash place)) := by
-  intro s h
-  cases salted with
-  | none => cases h
-  | some t => cases h; exact member_salt wide _ _
-theorem item_saltOk (wide : ∀ b, (hash b).size = 32) (salted : Option Salted) (i : Nat) : SaltOk (salted.map (·.item hash i)) := by
-  intro s h
-  cases salted with
-  | none => cases h
-  | some t => cases h; exact member_salt wide _ _
-theorem saltFits_ok {salted : Option Salted} (h : SaltOk salted) : saltFits (salted.map (·.salt)) = true := by
-  cases salted with
-  | none => rfl
-  | some s => simp [saltFits, h s rfl]
+/-- What stands under a blind, or openly in a public state. -/
+def under (hid : Bool) : Place := if hid then .under else .node false
+theorem under_open (hid : Bool) : (under hid).open_ = some hid := by cases hid <;> rfl
 
-theorem closeTop_map {n : Nat} {salted : Option Salted} {root t : Tree} (salt : SaltOk salted) (fits : root.fits (.map []) = true) (whole : root.whole = true)
-    (count : countFits root n = true) (h : closeTop .map n (saltOf salted) root = .ok t) : Whole t := by
+theorem cover_keeps (wide : ∀ b, (hash b).size = 32) {t t' : Tree} {s : Option Secrets} (fits : t.fits (under s.isSome) = true) (whole : t.whole = true)
+    (h : cover hash t s = .ok t') : Whole s.isSome t' := by
+  cases s with
+  | none => cases h; exact ⟨fits, whole⟩
+  | some s =>
+    simp only [cover] at h
+    split at h <;> cases h
+    refine ⟨?_, whole⟩
+    simp only [Tree.fits, Bool.and_eq_true, beq_iff_eq]
+    exact ⟨⟨wide _, rfl⟩, fits⟩
+
+theorem closeTop_map {n : Nat} {root t : Tree} (fits : root.fits (.map hid []) = true) (whole : root.whole = true)
+    (count : countFits root n = true) (h : closeTop .map n root = .ok t) : t.fits (under hid) = true ∧ t.whole = true := by
   unfold closeTop at h
   split at h <;> cases h
   refine ⟨?_, whole⟩
-  simp only [Tree.good, Tree.fits, Place.isNode, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
-  exact ⟨⟨⟨saltOf_size salt, ‹_›⟩, trivial⟩, fits, count⟩
-theorem closeTop_list {n : Nat} {salted : Option Salted} {root t : Tree} (salt : SaltOk salted) (fits : root.fits (.list false (depth n) n) = true) (whole : root.whole = true)
-    (h : closeTop .list n (saltOf salted) root = .ok t) : Whole t := by
+  simp only [Tree.fits, under_open, Bool.and_eq_true, decide_eq_true_eq]
+  exact ⟨‹_›, fits, count⟩
+theorem closeTop_list {n : Nat} {root t : Tree} (fits : root.fits (.list (.places hid) (depth n) n) = true) (whole : root.whole = true)
+    (h : closeTop .list n root = .ok t) : t.fits (under hid) = true ∧ t.whole = true := by
   unfold closeTop at h
   split at h <;> cases h
   refine ⟨?_, whole⟩
-  simp only [Tree.good, Tree.fits, Place.isNode, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
-  exact ⟨⟨⟨saltOf_size salt, ‹_›⟩, trivial⟩, fits⟩
+  simp only [Tree.fits, under_open, Bool.and_eq_true, decide_eq_true_eq]
+  exact ⟨‹_›, fits⟩
 
 theorem cutPieces_length (n : Nat) (b : ByteArray) : (cutPieces n b).length = n := by
   induction n generalizing b with
   | zero => rfl
   | succ n ih => simp [cutPieces, ih]
 
-theorem longTree_keeps (wide : ∀ b, (hash b).size = 32) {kind : Kind} {b : ByteArray} {salted : Option Salted} {t : Tree} (salt : SaltOk salted)
-    (h : longTree hash kind b salted = .ok t) : Whole t := by
+theorem longTree_keeps {kind : Kind} {b : ByteArray} {t : Tree} (h : longTree kind b = .ok t) : t.fits (under hid) = true ∧ t.whole = true := by
   unfold longTree at h
   split at h
   · cases h
   rename_i long
   have kinds : kind = .text ∨ kind = .bytes := Decidable.byContradiction fun h => long (.inl h)
   have large : pieceBytes < b.size := Nat.lt_of_not_le fun h => long (.inr h)
-  simp only at h
-  generalize hp : ((cutPieces (piecesOf b.size) b).zipIdx.map fun (b, i) => Tree.piece (salted.map fun (s : Salted) => (s.item hash i).salt) b) = pieces at h
-  have len : pieces.length = piecesOf b.size := by rw [← hp, List.length_map, List.length_zipIdx, cutPieces_length]
-  have fits := listOf_fits true (depth pieces.length) (depth_enough pieces.length) fun x hx => by
-    rw [← hp] at hx
-    obtain ⟨⟨c, i⟩, _, rfl⟩ := List.mem_map.mp hx
-    refine ⟨?_, rfl⟩
-    simp only [Tree.fits]
-    have := saltFits_ok (item_saltOk wide salted i)
-    rwa [Option.map_map] at this
-  rw [len] at fits h
+  simp only [List.length_map, cutPieces_length] at h
+  have len : ((cutPieces (piecesOf b.size) b).map Tree.piece).length = piecesOf b.size := by rw [List.length_map, cutPieces_length]
+  have fits := listOf_fits .pieces (depth (piecesOf b.size)) (by rw [len]; exact depth_enough _) fun x hx => by
+    obtain ⟨c, _, rfl⟩ := List.mem_map.mp hx
+    exact ⟨rfl, rfl⟩
+  rw [len] at fits
   unfold closeTop at h
   split at h <;> cases h
   refine ⟨?_, fits.2⟩
-  simp only [Tree.good, Tree.fits, Place.isNode, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq]
-  refine ⟨⟨⟨saltOf_size salt, ‹_›⟩, trivial⟩, ?_⟩
+  simp only [Tree.fits, under_open, Bool.and_eq_true, decide_eq_true_eq]
+  refine ⟨‹_›, ?_⟩
   rcases kinds with rfl | rfl <;> simp only [Bool.and_eq_true, decide_eq_true_eq] <;> exact ⟨large, fits.1⟩
+
+theorem isSome_member (s : Option Secrets) (place : Digest32) : (s.map (·.member place)).isSome = s.isSome := Option.isSome_map
+theorem isSome_item (s : Option Secrets) (i : Nat) : (s.map (·.item i)).isSome = s.isSome := Option.isSome_map
 
 mutual
 /-- **What is built of a value is a state**, with nothing missing. -/
-theorem treeOf_keeps (wide : ∀ b, (hash b).size = 32) : ∀ (v : Val) {salted : Option Salted} {t : Tree}, SaltOk salted → treeOf hash v salted = .ok t → Whole t
-  | .plain b, salted, t, salt, h => by
+theorem treeOf_keeps (wide : ∀ b, (hash b).size = 32) : ∀ (v : Val) {s : Option Secrets} {t : Tree}, treeOf hash v s = .ok t → Whole s.isSome t
+  | .plain b, s, t, h => by
     simp only [treeOf] at h
-    cases h
-    refine ⟨?_, rfl⟩
-    simp only [Tree.good, Tree.fits, Place.isNode, Bool.and_true]
-    exact saltFits_ok salt
-  | .long kind b, salted, t, salt, h => by simp only [treeOf] at h; exact longTree_keeps wide salt h
-  | .list xs, salted, t, salt, h => by
+    exact cover_keeps wide (by simp only [Tree.fits, under_open]; rfl) rfl h
+  | .long kind b, s, t, h => by
+    simp only [treeOf] at h
+    obtain ⟨u, hu, h⟩ := bind_eq h
+    have := longTree_keeps (hid := s.isSome) hu
+    exact cover_keeps wide this.1 this.2 h
+  | .list xs, s, t, h => by
     simp only [treeOf] at h
     obtain ⟨items, hi, h⟩ := bind_eq h
-    have fits := listOf_fits false (depth items.length) (depth_enough items.length) (itemsOf_keeps wide xs hi)
-    exact closeTop_list salt fits.1 fits.2 h
-  | .map kvs, salted, t, salt, h => by
+    obtain ⟨u, hu, h⟩ := bind_eq h
+    have fits := listOf_fits (.places s.isSome) (depth items.length) (depth_enough items.length) (itemsOf_keeps wide xs hi)
+    have := closeTop_list fits.1 fits.2 hu
+    exact cover_keeps wide this.1 this.2 h
+  | .map kvs, s, t, h => by
     simp only [treeOf] at h
     obtain ⟨entries, he, h⟩ := bind_eq h
     obtain ⟨root, hr, h⟩ := bind_eq h
+    obtain ⟨u, hu, h⟩ := bind_eq h
     obtain ⟨part, perm⟩ := mapOf_keeps 256 (turns := []) rfl (entriesOf_keeps wide kvs he) hr
-    refine closeTop_map salt ?_ part.2 ?_ h
+    have := closeTop_map (hid := s.isSome) ?_ part.2 ?_ hu
+    · exact cover_keeps wide this.1 this.2 h
     · cases e : root.isEmpty with
       | false => exact part.1 e
       | true => rw [isEmpty_true e]; rfl
     · simp [countFits, part.places.2.2, perm.length_eq]
-theorem itemsOf_keeps (wide : ∀ b, (hash b).size = 32) : ∀ (xs : List Val) {i : Nat} {salted : Option Salted} {ts : List Tree}, itemsOf hash xs i salted = .ok ts → ∀ t ∈ ts, Item false t
-  | [], i, salted, ts, h => by simp only [itemsOf] at h; cases h; simp
-  | x :: xs, i, salted, ts, h => by
+theorem itemsOf_keeps (wide : ∀ b, (hash b).size = 32) : ∀ (xs : List Val) {i : Nat} {s : Option Secrets} {ts : List Tree}, itemsOf hash xs i s = .ok ts → ∀ t ∈ ts, Item (.places s.isSome) t
+  | [], i, s, ts, h => by simp only [itemsOf] at h; cases h; simp
+  | x :: xs, i, s, ts, h => by
     simp only [itemsOf] at h
     obtain ⟨t, ht, h⟩ := bind_eq h
     obtain ⟨rest, hr, h⟩ := bind_eq h
     cases h
     intro u hu
     rcases List.mem_cons.mp hu with rfl | hu
-    · have := treeOf_keeps wide x (item_saltOk wide salted i) ht
+    · have := treeOf_keeps wide x ht
+      rw [isSome_item] at this
       exact good_item this.1 this.2
     · exact itemsOf_keeps wide xs hr u hu
-theorem entriesOf_keeps (wide : ∀ b, (hash b).size = 32) : ∀ (kvs : List (ByteArray × Val)) {salted : Option Salted} {es : List (Digest32 × Tree)}, entriesOf hash kvs salted = .ok es → ∀ e ∈ es, Entry [] e
-  | [], salted, es, h => by simp only [entriesOf] at h; cases h; simp
-  | (k, v) :: kvs, salted, es, h => by
+theorem entriesOf_keeps (wide : ∀ b, (hash b).size = 32) : ∀ (kvs : List (ByteArray × Val)) {s : Option Secrets} {es : List (Digest32 × Tree)}, entriesOf hash kvs s = .ok es → ∀ e ∈ es, Entry s.isSome [] e
+  | [], s, es, h => by simp only [entriesOf] at h; cases h; simp
+  | (k, v) :: kvs, s, es, h => by
     simp only [entriesOf] at h
     obtain ⟨t, ht, h⟩ := bind_eq h
     obtain ⟨rest, hr, h⟩ := bind_eq h
     cases h
     intro u hu
     rcases List.mem_cons.mp hu with rfl | hu
-    · exact ⟨wide _, agrees_nil _, treeOf_keeps wide v (member_saltOk wide salted _) ht⟩
+    · have := treeOf_keeps wide v ht
+      rw [isSome_member] at this
+      exact ⟨wide _, agrees_nil _, this⟩
     · exact entriesOf_keeps wide kvs hr u hu
 end
 
@@ -904,22 +901,22 @@ theorem map_eq {α β : Type} {x : Read α} {f : α → β} {b : β} (h : x.map 
 
 /-- An edit at a place leaves a state there. -/
 def Keeps (hash : Hash) (e : Edits) : Prop :=
-  ∀ {old : Option Tree} {salted : Option Salted} {t : Tree}, (∀ o, old = some o → Whole o) → SaltOk salted → edited hash old e salted = .ok t → Whole t
+  ∀ {old : Option Tree} {s : Option Secrets} {t : Tree}, (∀ o, old = some o → Whole s.isSome o) → edited hash old e s = .ok t → Whole s.isSome t
 
-theorem membersEdited_keeps (wide : ∀ b, (hash b).size = 32) {steps : List (ByteArray × Edits)} (ih : ∀ p ∈ steps, Keeps hash p.2) {root : Tree}
-    (fits : root.fits (.map []) = true) (whole : root.whole = true) {salted : Option Salted} : ∀ {cs : List Change}, membersEdited hash root steps salted = .ok cs → ∀ c ∈ cs, ChangeOk [] c := by
+theorem membersEdited_keeps (wide : ∀ b, (hash b).size = 32) {steps : List (ByteArray × Edits)} (ih : ∀ p ∈ steps, Keeps hash p.2) {s : Option Secrets} {root : Tree}
+    (fits : root.fits (.map s.isSome []) = true) (whole : root.whole = true) : ∀ {cs : List Change}, membersEdited hash root steps s = .ok cs → ∀ c ∈ cs, ChangeOk s.isSome [] c := by
   induction steps with
   | nil => intro cs h; simp only [membersEdited] at h; cases h; simp
   | cons p rest tail =>
     intro cs h
     obtain ⟨step, e⟩ := p
-    have old : ∀ {was : Option Tree}, mapGet (hash (.key step)) 0 root = .ok was → ∀ o, was = some o → Whole o := by
+    have old : ∀ {was : Option Tree}, mapGet (hash (.key step)) 0 root = .ok was → ∀ o, was = some o → Whole s.isSome o := by
       intro was h o e
       subst e
       have clear := mapGet_clear (hash (.key step)) 0 (t := root) (turns := []) fun _ => fits
       rw [h] at clear
       exact ⟨clear o rfl, (whole_mapGet _ whole 0).2 o h⟩
-    have main : ∃ new more, cs = (hash (.key step), new) :: more ∧ membersEdited hash root rest salted = .ok more ∧ ∀ v, new = some v → Whole v := by
+    have main : ∃ new more, cs = (hash (.key step), new) :: more ∧ membersEdited hash root rest s = .ok more ∧ ∀ v, new = some v → Whole s.isSome v := by
       cases e with
       | gone =>
         simp only [membersEdited] at h
@@ -933,7 +930,7 @@ theorem membersEdited_keeps (wide : ∀ b, (hash b).size = 32) {steps : List (By
         obtain ⟨more, hm, h⟩ := bind_eq h
         obtain ⟨t, ht, rfl⟩ := map_eq hn
         cases h
-        exact ⟨_, _, rfl, hm, fun v e => by cases e; exact treeOf_keeps wide _ (member_saltOk wide salted _) ht⟩
+        exact ⟨_, _, rfl, hm, fun v e => by cases e; exact isSome_member s _ ▸ treeOf_keeps wide _ ht⟩
       | _ =>
         simp only [membersEdited] at h
         obtain ⟨new, hn, h⟩ := bind_eq h
@@ -941,22 +938,22 @@ theorem membersEdited_keeps (wide : ∀ b, (hash b).size = 32) {steps : List (By
         obtain ⟨was, hw, hn⟩ := bind_eq hn
         obtain ⟨t, ht, rfl⟩ := map_eq hn
         cases h
-        exact ⟨_, _, rfl, hm, fun v e => by cases e; exact ih _ List.mem_cons_self (old hw) (member_saltOk wide salted _) ht⟩
+        exact ⟨_, _, rfl, hm, fun v e => by cases e; exact isSome_member s _ ▸ ih _ List.mem_cons_self (by rw [isSome_member]; exact old hw) ht⟩
     obtain ⟨new, more, rfl, hm, ok⟩ := main
     intro c hc
     rcases List.mem_cons.mp hc with rfl | hc
     · exact ⟨wide _, agrees_nil _, ok⟩
     · exact tail (fun p m => ih p (List.mem_cons_of_mem _ m)) hm c hc
 
-theorem itemsEdited_keeps (wide : ∀ b, (hash b).size = 32) {steps : List (ByteArray × Edits)} (ih : ∀ p ∈ steps, Keeps hash p.2) {root : Tree} {n : Nat}
-    (fits : root.fits (.list false (depth n) n) = true) (whole : root.whole = true) {salted : Option Salted} : ∀ {cs : List (Nat × Option Tree)}, itemsEdited hash root n steps salted = .ok cs →
-    ∀ c ∈ cs, ∀ v, c.2 = some v → Whole v := by
+theorem itemsEdited_keeps (wide : ∀ b, (hash b).size = 32) {steps : List (ByteArray × Edits)} (ih : ∀ p ∈ steps, Keeps hash p.2) {s : Option Secrets} {root : Tree} {n : Nat}
+    (fits : root.fits (.list (.places s.isSome) (depth n) n) = true) (whole : root.whole = true) : ∀ {cs : List (Nat × Option Tree)}, itemsEdited hash root n steps s = .ok cs →
+    ∀ c ∈ cs, ∀ v, c.2 = some v → Whole s.isSome v := by
   induction steps with
   | nil => intro cs h; simp only [itemsEdited] at h; cases h; simp
   | cons p rest tail =>
     intro cs h
     obtain ⟨step, e⟩ := p
-    have old : ∀ {i : Nat} {was : Option Tree}, (if i < n then (listGet (depth n) root i).map some else .ok none : Read (Option Tree)) = .ok was → ∀ o, was = some o → Whole o := by
+    have old : ∀ {i : Nat} {was : Option Tree}, (if i < n then (listGet (depth n) root i).map some else .ok none : Read (Option Tree)) = .ok was → ∀ o, was = some o → Whole s.isSome o := by
       intro i was h o e
       subst e
       split at h
@@ -964,9 +961,9 @@ theorem itemsEdited_keeps (wide : ∀ b, (hash b).size = 32) {steps : List (Byte
         cases e
         have clear := listGet_clear _ fits ‹_› (depth_enough n)
         rw [ht] at clear
-        exact ⟨item_good clear, (whole_listGet _ whole _).2 _ ht⟩
+        exact ⟨item_node clear, (whole_listGet _ whole _).2 _ ht⟩
       · cases h
-    have main : ∃ i new more, cs = (i, new) :: more ∧ itemsEdited hash root n rest salted = .ok more ∧ ∀ v, new = some v → Whole v := by
+    have main : ∃ i new more, cs = (i, new) :: more ∧ itemsEdited hash root n rest s = .ok more ∧ ∀ v, new = some v → Whole s.isSome v := by
       cases e with
       | gone =>
         simp only [itemsEdited] at h
@@ -983,7 +980,7 @@ theorem itemsEdited_keeps (wide : ∀ b, (hash b).size = 32) {steps : List (Byte
           obtain ⟨more, hm, h⟩ := bind_eq h
           obtain ⟨t, ht, rfl⟩ := map_eq hn
           cases h
-          exact ⟨_, _, _, rfl, hm, fun v e => by cases e; exact treeOf_keeps wide _ (item_saltOk wide salted _) ht⟩
+          exact ⟨_, _, _, rfl, hm, fun v e => by cases e; exact isSome_item s _ ▸ treeOf_keeps wide _ ht⟩
         · cases h
       | _ =>
         simp only [itemsEdited] at h
@@ -992,13 +989,13 @@ theorem itemsEdited_keeps (wide : ∀ b, (hash b).size = 32) {steps : List (Byte
           obtain ⟨more, hm, h⟩ := bind_eq h
           cases h
           refine ⟨_, _, _, rfl, hm, ?_⟩
-          have last : ∀ {i : Nat} {x : Read (Option Tree)} {e : Edits}, Keeps hash e → (∀ {was}, x = .ok was → ∀ o, was = some o → Whole o) →
-              (do (edited hash (← x) e (salted.map (·.item hash i))).map some : Read (Option Tree)) = .ok new → ∀ v, new = some v → Whole v := by
+          have last : ∀ {i : Nat} {x : Read (Option Tree)} {e : Edits}, Keeps hash e → (∀ {was}, x = .ok was → ∀ o, was = some o → Whole s.isSome o) →
+              (do (edited hash (← x) e (s.map (·.item i))).map some : Read (Option Tree)) = .ok new → ∀ v, new = some v → Whole s.isSome v := by
             intro i x e k old h v ev
             obtain ⟨was, hw, h⟩ := bind_eq h
             obtain ⟨t, ht, rfl⟩ := map_eq h
             cases ev
-            exact k (old hw) (item_saltOk wide salted _) ht
+            exact isSome_item s i ▸ k (by rw [isSome_item]; exact old hw) ht
           split at hn
           · rename_i lt
             exact last (ih _ List.mem_cons_self) (fun hw => old (by rw [ite_eq_left lt]; exact hw)) hn
@@ -1010,45 +1007,77 @@ theorem itemsEdited_keeps (wide : ∀ b, (hash b).size = 32) {steps : List (Byte
     · exact ok
     · exact tail (fun p m => ih p (List.mem_cons_of_mem _ m)) hm c hc
 
+/-- What was let through is at a place of the kind of state that the secrets are for. -/
+theorem allowed_kind {t : Tree} {s : Option Secrets} (good : t.good = true) (h : allowed hash t s = .ok ()) : t.fits (.node s.isSome) = true := by
+  unfold Tree.good at good
+  cases t with
+  | blind =>
+    cases s with
+    | none => cases h
+    | some => exact good
+  | stub => cases h
+  | _ => cases s <;> first | exact good | cases h
+
 theorem edited_keeps (wide : ∀ b, (hash b).size = 32) : ∀ (e : Edits), Keeps hash e
-  | .gone, old, salted, t, _, _, h => by simp only [edited] at h; cases h
-  | .set v, old, salted, t, _, salt, h => by simp only [edited] at h; exact treeOf_keeps wide v salt h
-  | .record b, old, salted, t, _, _, h => by
+  | .gone, old, s, t, _, h => by simp only [edited] at h; cases h
+  | .set v, old, s, t, _, h => by simp only [edited] at h; exact treeOf_keeps wide v h
+  | .record b, old, s, t, _, h => by
     simp only [edited] at h
-    split at h <;> cases h
-    exact ⟨by simp [Tree.good, Tree.fits, Place.isNode, *], rfl⟩
-  | .inside steps, none, salted, t, _, _, h => by simp only [edited] at h; cases h
-  | .inside steps, some old, salted, t, was, salt, h => by
+    split at h
+    · exact cover_keeps wide (by simp only [Tree.fits, under_open]; simp [*]) rfl h
+    · cases h
+  | .inside steps, none, s, t, _, h => by simp only [edited] at h; cases h
+  | .inside steps, some old, s, t, was, h => by
     have below : ∀ p ∈ steps, Keeps hash p.2 := fun p m => edited_keeps wide p.2
-    obtain ⟨good, whole⟩ := was old rfl
+    have bare : old.isStub = false → old.bare.fits (under s.isSome) = true ∧ old.bare.whole = true := by
+      obtain ⟨good, whole⟩ := was old rfl
+      intro open_
+      cases old with
+      | blind salt t =>
+        cases e : s.isSome <;> rw [e] at good
+        · simp [Tree.fits, Place.takesBlind] at good
+        · simp only [Tree.fits, Bool.and_eq_true] at good
+          exact ⟨good.2, whole⟩
+      | stub => cases open_
+      | _ =>
+        cases e : s.isSome <;> rw [e] at good
+        · exact ⟨good, whole⟩
+        · simp [Tree.fits, Place.open_] at good
+    simp only [edited] at h
+    obtain ⟨_, let_, h⟩ := bind_eq h
+    replace bare := bare (by cases old <;> first | rfl | cases let_)
+    generalize old.bare = old at bare h
+    obtain ⟨good, whole⟩ := bare
     cases old with
-    | top k n s root => cases k with
+    | top k n root => cases k with
       | map =>
-        simp only [Tree.good, Tree.fits, Bool.and_eq_true] at good
-        simp only [edited] at h
-        obtain ⟨_, _, h⟩ := bind_eq h
+        simp only [Tree.fits, under_open, Bool.and_eq_true] at good
+        simp only at h
         obtain ⟨cs, hc, h⟩ := bind_eq h
         obtain ⟨once, h⟩ := need_ok h
         obtain ⟨m, hm, h⟩ := bind_eq h
         obtain ⟨root', hr, h⟩ := bind_eq h
+        obtain ⟨u, hu, h⟩ := bind_eq h
         obtain ⟨fits, whole', count⟩ := map_keeps (.inl good.2.1) whole good.2.2 (by simpa using once) (membersEdited_keeps wide below good.2.1 whole hc) hm hr
-        exact closeTop_map salt fits whole' count h
+        have := closeTop_map fits whole' count hu
+        exact cover_keeps wide this.1 this.2 h
       | list =>
-        simp only [Tree.good, Tree.fits, Bool.and_eq_true] at good
-        simp only [edited] at h
-        obtain ⟨_, _, h⟩ := bind_eq h
+        simp only [Tree.fits, under_open, Bool.and_eq_true] at good
+        simp only at h
         obtain ⟨cs, hc, h⟩ := bind_eq h
         obtain ⟨_, h⟩ := need_ok h
         obtain ⟨root', hr, h⟩ := bind_eq h
+        obtain ⟨u, hu, h⟩ := bind_eq h
         have ok := itemsEdited_keeps wide below good.2 whole hc
         obtain ⟨fits, whole'⟩ := list_keeps good.2 whole (fun c m => by
           obtain ⟨⟨i, x⟩, hx, e⟩ := List.mem_filterMap.mp m
           cases x with
           | none => cases e
           | some v => cases e; have := ok _ hx v rfl; exact good_item this.1 this.2) hr
-        exact closeTop_list salt fits whole' h
-      | _ => simp only [edited] at h; cases h
-    | _ => simp only [edited] at h; cases h
+        have := closeTop_list fits whole' hu
+        exact cover_keeps wide this.1 this.2 h
+      | _ => cases h
+    | _ => cases h
 termination_by e => sizeOf e
 decreasing_by
   have := List.sizeOf_lt_of_mem m
@@ -1056,13 +1085,20 @@ decreasing_by
   simp only [Prod.mk.sizeOf_spec, Edits.inside.sizeOf_spec] at *
   omega
 
-/-- **An edit of a state leaves a state**, with nothing missing. So any number of edits do. -/
-theorem treeEdited_keeps (wide : ∀ b, (hash b).size = 32) {t t' : Tree} {edits : List (List ByteArray × Edits)} {salted : Option Salted} (state : Whole t) (salt : SaltOk salted)
-    (h : t.edited hash edits salted = .ok t') : Whole t' := by
+/-- **An edit of a state leaves a state**, with nothing missing: a private one if it was private, and a public one if
+    it was public. So any number of edits do. -/
+theorem treeEdited_keeps (wide : ∀ b, (hash b).size = 32) {t t' : Tree} {edits : List (List ByteArray × Edits)} {s : Option Secrets} (state : Whole hid t)
+    (h : t.edited hash edits s = .ok t') : Whole hid t' := by
   unfold Tree.edited at h
   obtain ⟨all, _, h⟩ := bind_eq h
   cases all with
   | none => cases h; exact state
-  | some e => exact edited_keeps wide e (fun _ e => by cases e; exact state) salt h
+  | some e =>
+    obtain ⟨_, let_, h⟩ := bind_eq h
+    have kind := allowed_kind state.good let_
+    have : hid = s.isSome := by
+      cases hid <;> cases h : s.isSome <;> first | rfl | (rw [h] at kind; have := state.1; have := state.2; cases t <;> simp_all [Tree.fits, Place.open_, Place.takesBlind, Tree.whole])
+    subst this
+    exact edited_keeps wide e (fun _ e => by cases e; exact state) h
 
 end ChronologLedger.StateTree
