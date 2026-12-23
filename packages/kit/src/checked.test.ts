@@ -505,6 +505,11 @@ describe('a checked vault', () => {
     const tries = (said: ReturnType<typeof w.hands>) => code(w.home, followCheckedHandover(w.vault, said, one.principalId))
     expect([w.hands(0n, [one], committee, own), w.hands(0n, [carol], committee, own), w.hands(0n, [one], own, own), w.hands(0n, members.slice(0, 2), committee, own),
       w.hands(0n, members, committee, own, w.bridge.peer.objectId)].map(tries)).toEqual(Array(5).fill('predicate:rejected(1512)'))
+    // Nor by all of them, while the last state they name is yet to come
+    w.away.now += 1n
+    const early = w.hands(0n, members)
+    w.away.now -= 1n
+    expect(tries(early)).toBe('predicate:rejected(1512)')
     // Its founder said once where the ledger starts, before anything could be put in, and cannot say it again
     expect(code(w.home, begin(w.vault, trust, w.home.now))).toBe('predicate:rejected(1511)')
     // And a handover changes nothing but who is believed

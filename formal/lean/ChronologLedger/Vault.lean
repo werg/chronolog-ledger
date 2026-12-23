@@ -112,7 +112,7 @@ def twoThirds (members : Term) : Term := has (mul (total members weight) (u256 2
   has (mul (total members fun m => ite (signedIt m) (weight m) (u256 0)) (u256 3)) fun three => lt two three
 /-- `next` with the handover said here, `otherwise` if none is; one that is not for this contract, or not by those it believes, is refused. -/
 def handover (contract trust era otherwise : Term) (next : Term → Term) : Term := matchOpt said otherwise fun h =>
-  ite (all [eq (get h 0) contract, eq (get h 1) era, eq (digestOf (record namedCommitteeTy [get h 2])) trust, twoThirds (get h 2)]) (next h) (reject 1512)
+  ite (all [eq (get h 0) contract, eq (get h 1) era, le (get (get h 3) 1) now, eq (digestOf (record namedCommitteeTy [get h 2])) trust, twoThirds (get h 2)]) (next h) (reject 1512)
 def stateOf (x : Term) : Term := record stateTy [get x 6, get x 8]
 def source (x p : Term) : Term := and2 (eq (get x 5) (get p 3)) (eq (get x 4) (get p 1))
 /-- From exactly the state `s`, whoever signed the proof. -/
@@ -120,6 +120,8 @@ def fromState (x p s : Term) : Term := and2 (source x p) (eq s (stateOf x))
 /-- What the committee believed now signed after `base`, and `base` itself. -/
 def known (x p : Term) : Term := and2 (source x p) (or2 (is (get p 0) (stateOf x))
   (and2 (eq (get x 0) (get p 4)) (matchOpt (get p 0) yes fun s => lt (get s 1) (get x 8))))
+/-- A state a vault notes is not from the future. -/
+def isPast (x : Term) : Term := le (get x 8) now
 /-- Whether `s` is a later state than the one noted, or none was. -/
 def later (noted s : Term) : Term := matchOpt noted yes fun n => lt (get n 1) (get s 1)
 def notEarlier (noted s : Term) : Term := or2 (is noted s) (later noted s)
@@ -145,13 +147,13 @@ def before (v c : Term) : Term := matchOpt (add (get c 0) (get v 5)) yes fun end
 def mayClose (v vault c : Term) : Term := or2
   (all [eq (len imports) (u64 0), eq (get c 1) (get (get v 1) 0),
     any refs fun r => objectSays r 0 fun m => and2 (eq (get m 3) vault) (signedBy (get m 1))])
-  (theImport fun x => all [known x (get v 1), is (get c 1) (stateOf x),
+  (theImport fun x => all [known x (get v 1), isPast x, is (get c 1) (stateOf x),
     cases (get x 3) (only 3 0 fun a => and2 (eq (get a 2) (get v 2)) (signedBy (get a 1)))])
 def near (t : Term) : Term := and2 (has (add t (u64 closingSlackMs)) fun l => le now l) (has (add now (u64 closingSlackMs)) fun l => le t l)
 def afterShowing (was s : Term) : Term := ite (and2 (later (get was 1) s) (le (get was 0) (get s 1))) (noneOf closingTy)
   (someOf (record closingTy [get was 0, someOf s]))
 def shown (v was becomes : Term) : Term :=
-  and2 (before v was) (theImport fun x => all [known x (get v 1), later (get was 1) (stateOf x), eq becomes (afterShowing was (stateOf x))])
+  and2 (before v was) (theImport fun x => all [known x (get v 1), isPast x, later (get was 1) (stateOf x), eq becomes (afterShowing was (stateOf x))])
 def follows (h v w : Term) : Term := and2 (handedOver h (get v 1) (get w 1)) (matchOpt (get v 3) (isNone (get w 3)) fun was =>
   all [before v was, notEarlier (get was 1) (get h 3), eq (get w 3) (afterShowing was (get h 3))])
 /-- What an object becomes: the same under the same guard, but for what `test` allows. -/

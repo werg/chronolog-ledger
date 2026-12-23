@@ -148,6 +148,7 @@ interface ImportSource { logId: Bytes32; domainId: string; committeeConfigHash: 
   1. The committee that leaves signs so (`signHandover`): a statement for the ledger the contract is on. It names the contract, how many handovers that has followed, the committee that signs, member by member with its weights, the last state it stands by, and the committee that follows.
   2. Anyone carries it there (`followHandover`). The guard recomputes the hash of the committee it believes from the list, and counts the weight of those who signed. It takes more than two thirds, the same as for a state.
   * Nothing else will do. No role on either log, no owner and no single key can hand over, nor can the next committee by itself. The other ledger's log has no say in it.
+  * The state it names must not be from the future, by the clock of the ledger the contract is on. One wrong number there, such as microseconds for milliseconds, and nothing the next committee signs would count until that time. The same holds for a state shown while a vault closes, or to start that. A state that is a moment ahead is taken a moment later.
   * One statement is good for one contract, once. Each vault and each peer has its own.
   * A member signs one handover for each contract and number. Of two that were both signed, whoever carries one first decides.
   * A committee has 58 members at most, as many as fit in one statement. A larger one could never hand over, so it is refused where it is made (`committeeOf`), when it signs, and wherever its signatures are checked (`qc:too_many_members`). A ledger may have more members than that: then some of them sign its states.
@@ -195,6 +196,7 @@ The proofs do not cover the policy that mints the claim on the other ledger. The
 | Whoever alone holds the key of a `gate` (Spec 07 §9) | Keep back every question, so that a false post stands. So every member has to have it | Take anything without a committee that signs the false state |
 | The owner of a ledger without voters | Bind its program anew, on either side. Away: write a state that says what they like, which an honest committee then signs, and empty a *signed* vault. At home: replace the guards | Have a *checked* vault go by other rules than it was opened with (Spec 07 §8). *Under voters nobody can do this alone (`voters.test.ts`)* |
 | Whoever may revoke keys at home | Keep someone's transactions out | Take what is theirs. *By the kernel (`auth:revoked`), not tried here* |
+| Whoever may write many rows to a ledger that can be checked | Fill the tree around somebody's rows, so that a step that touches them is too large for it: about 3,600 rows hold up an exit asked for at home, about 1,000 hold up that ledger's following a new committee of home's. *Estimated, not tried; open, Spec 07 §7.2* | Take anything, or hold up a signed vault's exits |
 | One orderer, or one who ends the ledger domain away | Stop it, or leave somebody out | Keep anyone from the way out. An exit that never got into a signed state needs a request at home, and a checked vault (Spec 07 §5) |
 
 ### 1.5 Taxonomy of cross-authority trust relationships

@@ -34,12 +34,13 @@ structure Sees (t : CheckedTx) (place : PredicateTarget) (ref : Digest32) (ctx :
 /-- A field of what the kernel shows. -/
 macro "shows" : tactic => `(tactic| simp [objectView, outputView, accountView, importView, entryView, deltaView, fields, CborVal.field?] <;> rfl)
 
-/-- The statements `said` bring the handover `h` for `contract`, which believes the committee `trust` after `era`
+/-- The statements `said` bring, at `time`, the handover `h` for `contract`, which believes the committee `trust` after `era`
     handovers: `h` names all three, and members of that committee who hold more than two thirds of its
-    weight signed a statement that says `h`. -/
-structure HandsOver (said : List (Digest32 × StatementCore)) (contract trust : Digest32) (era : Nat) (h : Handover) : Prop where
+    weight signed a statement that says `h`. The last state it names is not from the future. -/
+structure HandsOver (said : List (Digest32 × StatementCore)) (time : Nat) (contract trust : Digest32) (era : Nat) (h : Handover) : Prop where
   here : h.contract = contract
   now : h.era = era
+  past : h.last.throughMs ≤ time
   named : committeeHash h.members = .ok trust
   signed : ∃ signers : List (PrincipalId × Nat), signers.Sublist h.members ∧ (h.members.map (·.2)).sum * 2 < (signers.map (·.2)).sum * 3 ∧
     ∀ m ∈ signers, ∃ x ∈ said, x.2.typeId = handoverType ∧ m.1 ∈ x.2.signers ∧ ∃ y, decodeLedgerCbor x.2.payload = .ok y ∧ h.Is y
@@ -147,7 +148,7 @@ theorem holds_twoThirds (s : Sees t place ref ctx) {a : Term} {ms : List (Princi
 theorem accepts_handover (s : Sees t place ref ctx) {contract trust era otherwise : Term} {next : Term → Term} {C T : Digest32} {E : Nat}
     (hc : Is ctx red Δ contract .bytes32 (.bytes C)) (ht : Is ctx red Δ trust .bytes32 (.bytes T)) (he : Is ctx red Δ era .u64 (.uint E))
     (h : CRL.Accepts ctx red Δ (handover contract trust era otherwise next)) : CRL.Accepts ctx red Δ otherwise ∨
-      ∃ H y, Handover.Is H y ∧ HandsOver t.statements C T E H ∧ CRL.Accepts ctx red ((handoverTy, y) :: Δ) (next (bound Δ.length)) := by
+      ∃ H y, Handover.Is H y ∧ HandsOver t.statements t.effectiveTimeMs C T E H ∧ CRL.Accepts ctx red ((handoverTy, y) :: Δ) (next (bound Δ.length)) := by
   obtain ⟨τ, ⟨_, h⟩ | ⟨y, g, h⟩⟩ := gives_matchOpt doneNe h
   · exact .inl h
   obtain ⟨ty, e⟩ := inv_said s g
@@ -158,13 +159,17 @@ theorem accepts_handover (s : Sees t place ref ctx) {contract trust era otherwis
   rcases gives_ite doneNe h with ⟨test, h⟩ | ⟨_, h⟩
   · obtain ⟨H, isH⟩ := Handover.read (d := 29) ok
     have inH := is_bound (ctx := ctx) (red := red) (Δ := Δ) (p := (handoverTy, y))
-    obtain ⟨here, now, named, most⟩ := holds_all test
+    obtain ⟨here, now, past, named, most⟩ := holds_all test
     obtain ⟨_, i0, e0⟩ := is_field (i := 0) inH rfl isH.1
     obtain ⟨_, i1, e1⟩ := is_field (i := 1) inH rfl isH.2.1
     obtain ⟨from_, i2, are⟩ := is_field (i := 2) inH rfl isH.2.2.1
     cases e0; cases e1
     obtain ⟨signers, some_, more, signed⟩ := holds_twoThirds s i2 are most
-    refine .inr ⟨H, y, isH, ⟨holds_eq_bytes i0 hc.push here, holds_eq_uint i1 he.push now, ?_, signers, some_, more, fun m hm => ?_⟩, h⟩
+    refine .inr ⟨H, y, isH, ⟨holds_eq_bytes i0 hc.push here, holds_eq_uint i1 he.push now, ?_, ?_, signers, some_, more, fun m hm => ?_⟩, h⟩
+    · obtain ⟨_, i3, isL⟩ := is_field (i := 3) inH rfl isH.2.2.2.1
+      obtain ⟨_, i4, e4⟩ := is_field (i := 1) i3 rfl isL.2
+      cases e4
+      exact s.now ▸ holds_le i4 is_now rfl rfl past
     · obtain ⟨_, named⟩ := named
       obtain ⟨_, _, _, _, gx, gy, e⟩ := inv_eq named
       obtain ⟨bs, enc, rfl⟩ := gives_digestOf (is_record (fs := [(committeeTag, committeeTy)]) (ts := [_]) (vs := [_]) ⟨⟨_, i2⟩, trivial⟩) ⟨_, gx⟩

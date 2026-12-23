@@ -120,6 +120,8 @@ const from = (x: Term, p: Term, s: Term) => and(source(x, p), s.eq(stateOf(x)))
 /** What counts about another ledger: what the committee believed now signed after `base`, and `base` itself. */
 const known = (x: Term, p: Term) => and(source(x, p), or(p.get('base').is(stateOf(x)), and(
   x.get('committee').eq(p.get('trust')), p.get('base').match(yes, s => s.get('throughMs').lt(x.get('throughMs'))))))
+/** A state a vault notes is not from the future: no true one would be later than that for as long. */
+const isPast = (x: Term) => x.get('throughMs').le(tx.now)
 /** Whether `s` is a later state than the one noted, or none was. */
 const later = (noted: Term, s: Term) => noted.match(yes, n => n.get('throughMs').lt(s.get('throughMs')))
 const notEarlier = (noted: Term, s: Term) => or(noted.is(s), later(noted, s))
@@ -148,14 +150,14 @@ const before = (v: Term, c: Term) => c.get('sinceMs').add(v.get('waitMs')).match
 const mayClose = (v: Term, vault: Term, c: Term) => or(
   and(tx.imports.length().eq(none64), c.get('state').eq(v.get('away').get('base')),
     tx.refs.any(r => says(r, 'Deposit', tx.self, m => and(m.get('vault').eq(vault), signedBy(m.get('from')))))),
-  theImport(x => and(known(x, v.get('away')), c.get('state').is(stateOf(x)),
+  theImport(x => and(known(x, v.get('away')), isPast(x), c.get('state').is(stateOf(x)),
     x.get('row').cases({ Account: a => and(a.get('resourceId').eq(v.get('claim')), signedBy(a.get('owner'))) }, no))))
 const near = (at: Term) => and(at.add(u64(CLOSING_SLACK_MS)).has(t => tx.now.le(t)), tx.now.add(u64(CLOSING_SLACK_MS)).has(t => at.le(t)))
 /** A later state from before closing began takes the place of the last one shown; one from after that opens the vault. */
 const afterShowing = (was: Term, s: Term) => when(and(later(was.get('state'), s), was.get('sinceMs').le(s.get('throughMs'))), noneOf(ClosingTy),
   someOf(recordOf(ClosingTy, { sinceMs: was.get('sinceMs'), state: someOf(s) })))
 const shown = (v: Term, was: Term, becomes: Term) =>
-  and(before(v, was), theImport(x => and(known(x, v.get('away')), later(was.get('state'), stateOf(x)), becomes.eq(afterShowing(was, stateOf(x))))))
+  and(before(v, was), theImport(x => and(known(x, v.get('away')), isPast(x), later(was.get('state'), stateOf(x)), becomes.eq(afterShowing(was, stateOf(x))))))
 /** A handover, open or closing: then no older a state than the one shown last, and while there is time. */
 const follows = (h: Term, v: Term, w: Term) => and(handedOver(h, v.get('away'), w.get('away')), v.get('closing').match(w.get('closing').isNone(),
   was => and(before(v, was), notEarlier(was.get('state'), h.get('last')), w.get('closing').eq(afterShowing(was, h.get('last'))))))

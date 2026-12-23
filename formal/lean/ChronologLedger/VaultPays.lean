@@ -105,7 +105,7 @@ inductive Consumed (t : CheckedTx) (i : Nat) (ref : Digest32) : Val → Prop
   | deposit {y : Val} (m : Deposit) (is : m.Is y) (paid : ∃ k ∈ touchedAccounts t.body, k.1 = objectPrincipal m.vault ∧
       withdrawnFrom t.body.withdrawals k % 2 ^ 256 ≠ 0) : Consumed t i ref (variantVal "Deposit" y)
   | peer {y : Val} (p : Peer) (is : p.Is y) (becomes : Becomes t i fun own x => ∃ z q h, x = variantVal "Peer" z ∧ Peer.Is q z ∧
-      HandsOver t.statements own.ref.objectId p.trust p.era h ∧ HandedOver p h q) : Consumed t i ref (variantVal "Peer" y)
+      HandsOver t.statements t.effectiveTimeMs own.ref.objectId p.trust p.era h ∧ HandedOver p h q) : Consumed t i ref (variantVal "Peer" y)
   | vault {y : Val} (v : Vault) (is : v.Is y) (becomes : Becomes t i fun own x => ∃ z w, x = variantVal "Vault" z ∧ Vault.Is w z ∧
       VaultMoves t (.input i) ref own.ref.objectId v w) : Consumed t i ref (variantVal "Vault" y)
 

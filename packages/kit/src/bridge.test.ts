@@ -45,7 +45,8 @@ function world(more: { limit?: bigint } = {}) {
   const something = (n: number, at?: Partial<ExecutionSignable>) => shows(away, { kind: 'unused', actor: sha256(Uint8Array.of(n)), importId: sha256(Uint8Array.of(n)) }, at)
   const begin = async (by = b) => home.apply(startClosing(vault(), await balance(by), by, home.now))
   const supply = () => away.state.supply.get(Buffer.from(bridge.claim.resourceId).toString('hex'))!.circulating
-  return { usd, bridge, peer, receive, home, away, open, vault, kept, $, w, shows, deposit, sent, exit, balance, something, begin, supply }
+  const pass = (ms: bigint) => { home.now += ms; away.now += ms }
+  return { usd, bridge, peer, receive, home, away, pass, open, vault, kept, $, w, shows, deposit, sent, exit, balance, something, begin, supply }
 }
 
 describe('a vault for another ledger', () => {
@@ -182,13 +183,13 @@ describe('a vault for another ledger', () => {
 
 describe('the way out of a ledger that went silent', () => {
   it('pays everyone from the last state it signed', async () => {
-    const { bridge, home, away, usd, vault, kept, sent, exit, begin, balance, shows, deposit, $ } = world()
+    const { bridge, home, away, pass, usd, vault, kept, sent, exit, begin, balance, shows, deposit, $ } = world()
     await sent()
     const claim = bridge.claim.resourceId
     away.apply(pay({ from: b, to: c, resourceId: claim, amount: 30n }))
     const [inObject] = away.apply(payOut({ from: c, to: c, resourceId: claim, amount: 10n }))
     const leaving = exit(20n), late = deposit(40n, c)
-    away.now += 10n
+    pass(10n)
     const [bobs, carols, coin, out] = [await balance(b), await balance(c), await shows(away, inObject!), await shows(away, leaving)]
     const missing = await shows(away, bridge.unminted(late))
     await begin()
@@ -210,9 +211,9 @@ describe('the way out of a ledger that went silent', () => {
     expect(home.outcome({ ...returnDeposit(vault(), late, missing, a), commandId: ANOTHER })).toBe('object:already_consumed')
   })
   it('pays a claim only to its owner, in full, and from the final state alone', async () => {
-    const { home, away, vault, sent, balance, begin, $, bridge, shows, exit } = world(), { message: arrived } = await sent()
+    const { home, away, pass, vault, sent, balance, begin, $, bridge, shows, exit } = world(), { message: arrived } = await sent()
     const old = await balance(b)
-    away.now += 5n
+    pass(5n)
     exit(10n)
     const last = await balance(b)
     await begin()
@@ -244,8 +245,12 @@ describe('the way out of a ledger that went silent', () => {
     expect(home.outcome(showState(vault(), await away.export({ kind: 'unused', actor: a, importId: a }, stranger, others), c))).toBe('predicate:rejected(1511)')
     home.apply(showState(vault(), later, c))
     expect(readVault(vault())!.closing).toMatchObject({ sinceMs: home.now, state: { throughMs: away.now } })
+    // Not by a state that is yet to come: nothing true would be later than that for as long
     away.now = home.now + 1n
-    home.apply(showState(vault(), await something(2), c))
+    const alive = await something(2)
+    expect(home.outcome(showState(vault(), alive, c))).toBe('predicate:rejected(1511)')
+    home.now += 1n
+    home.apply(showState(vault(), alive, c))
     expect(readVault(vault())!.closing).toBeNull()
     // The same proof does not close it again; a newer one could, for as long as he has something there
     expect(home.outcome(startClosing(vault(), old, b, home.now))).toBe('import:already_used')
@@ -263,6 +268,11 @@ describe('the way out of a ledger that went silent', () => {
     expect([start(mine, b), start(mine, c), start(await something(1), b), start(mine, b, home.now + 700_000n)]).toEqual(['accepted', ...Array(3).fill('predicate:rejected(1511)')])
     expect([a, b].map(by => home.outcome(startClosing(vault(), { deposit: message }, by, home.now)))).toEqual(['accepted', 'predicate:rejected(1511)'])
     expect(away.balance(alice, { resourceId: message.objectId })).toBe(0n)
+    // Nor from a state that is yet to come, after which no true one could be shown
+    const ahead = await balance(b, { executedThroughMs: home.now + 1n })
+    expect(start(ahead, b)).toBe('predicate:rejected(1511)')
+    home.now += 1n
+    expect(start(ahead, b)).toBe('accepted')
   })
   it('returns deposits when the ledger never signed anything', async () => {
     const { home, usd, vault, deposit, kept, something } = world(), [one, two] = [deposit(100n), deposit(50n, c, a)]
@@ -290,7 +300,7 @@ describe('a ledger whose committee changes', () => {
     const change = (era: bigint, from: Group, to: Group) => {
       const said = hands(era, from, to)
       w.home.apply(followHandover(w.vault(), said, b))
-      w.away.now += 10n
+      w.pass(10n)
       return said
     }
     const holds = (who: Uint8Array): ImportedRow => ({ kind: 'account', principalId: who, resourceId: w.bridge.claim.resourceId, balance: w.away.balance([alice, bob, carol].find(s => s.principalId === who)!, w.bridge.claim) })
@@ -300,11 +310,11 @@ describe('a ledger whose committee changes', () => {
   }
 
   it('keeps its vault, which from then on believes the new committee alone', async () => {
-    const { home, away, vault, usd, sent, exit, change, holds, again, kept } = changing()
+    const { home, away, pass, vault, usd, sent, exit, change, holds, again, kept } = changing()
     await sent()
     const [paid, proven] = [exit(10n, b, a), exit(20n, b, a)], old = [await by(away, paid, members), await by(away, proven, members)] as const
     home.apply(payExit(vault(), old[0], b))
-    away.now += 10n
+    pass(10n)
     const last = stateOf(away)
     change(0n, members, others)
     expect(readVault(vault())).toMatchObject({ away: { trust: hash(others), era: 1n, base: last }, closing: null })
@@ -319,7 +329,7 @@ describe('a ledger whose committee changes', () => {
     expect(again(payExit(vault(), await by(away, paid, others), b))).toBe('import:already_used')
     expect([kept(), home.balance(alice, usd)]).toEqual([70n, 930n])
     // The new one can hand over in turn
-    away.now += 10n
+    pass(10n)
     change(1n, others, third)
     expect(readVault(vault())!.away).toMatchObject({ trust: hash(third), era: 2n })
   })
@@ -363,6 +373,20 @@ describe('a ledger whose committee changes', () => {
     // Nor without the statement, by some other one, or by a proof of the away ledger's state
     expect([home.outcome({ ...plan, statements: [] }), home.outcome({ ...plan, statements: [signStatement(TEST_LEDGER, a, UNIT, members)] }),
       home.outcome({ ...plan, statements: [], imports: [{ from: await by(away, exit(1n), members), to: vault() }] })]).toEqual(Array(3).fill(no(1511)))
+  })
+  it('names no last state that is yet to come, or nothing the new committee signs would count until then', async () => {
+    const { home, away, vault, peer, bridge, hands, tries, sent } = changing()
+    await sent()
+    // A moment too early, and microseconds taken for milliseconds
+    const [soon, never] = [home.now + 1n, home.now * 1000n].map(ms => hands(0n, members, others, { last: stateOf(away, ms) })) as [ReturnType<typeof hands>, ReturnType<typeof hands>]
+    expect([soon, never].map(tries)).toEqual(Array(2).fill(no(1512)))
+    home.now += 1n
+    expect([soon, never].map(tries)).toEqual(['accepted', no(1512)])
+    // The same for what the other ledger believes about this one
+    const told = hands(0n, members, others, { contract: bridge.peer.objectId, last: stateOf(home, away.now + 1n) }, members, AWAY), follow = () => away.outcome(followHandover(peer(), told, b))
+    expect(follow()).toBe(no(1512))
+    away.now += 1n
+    expect([follow(), readVault(vault())!.away.era]).toEqual(['accepted', 0n])
   })
   it('needs more than two thirds of the weight that hands over, however it is put together', async () => {
     const { home, vault, hands, tries, sent } = changing()
@@ -441,7 +465,7 @@ describe('a ledger whose committee changes', () => {
     home.apply(followHandover(vault(), hands(0n, members, third), a))
     expect(readVault(vault())!.closing).toMatchObject({ sinceMs: closing.sinceMs, state: { throughMs: away.now } })
     home.state = before
-    away.now = home.now + 5n
+    away.now = home.now += 5n
     const alive = hands(0n, members, third)
     home.apply(followHandover(vault(), alive, a))
     expect(readVault(vault())).toMatchObject({ away: { trust: hash(third) }, closing: null })

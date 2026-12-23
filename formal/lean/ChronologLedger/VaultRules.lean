@@ -48,7 +48,7 @@ def AfterShowing (was : Closing) (s : Noted) (after : Option Closing) : Prop :=
     holds a claim there, on the state that shows it. -/
 def MayClose (t : CheckedTx) (place : PredicateTarget) (ref vault : Digest32) (v : Vault) (c : Closing) : Prop :=
   (t.imports = [] ∧ c.state = v.away.base ∧ ∃ o ∈ t.loaded.refs, ∃ m, IsDeposit ref o m ∧ m.vault = vault ∧ m.payer ∈ t.body.requiredSigners) ∨
-  ∃ u, ActsOn t place u ∧ Believed v.away u ∧ c.state = some (Noted.of u) ∧
+  ∃ u, ActsOn t place u ∧ Believed v.away u ∧ (Noted.of u).throughMs ≤ t.effectiveTimeMs ∧ c.state = some (Noted.of u) ∧
     ∃ k n, u.carried.row = .account k n ∧ k.2 = v.claim ∧ k.1 ∈ t.body.requiredSigners
 
 /-- Every way a vault with the terms `v` changes. -/
@@ -58,10 +58,10 @@ inductive VaultMoves (t : CheckedTx) (place : PredicateTarget) (ref vault : Dige
       (may : MayClose t place ref vault v c) : VaultMoves t place ref vault v { v with closing := some c }
   /-- A later state replaces the one shown. -/
   | shown (was : Closing) (u : ImportUse) (after : Option Closing) (isClosing : v.closing = some was) (early : t.effectiveTimeMs < v.ends was)
-      (acts : ActsOn t place u) (believed : Believed v.away u) (later : Later was.state (Noted.of u)) (to : AfterShowing was (Noted.of u) after) :
+      (acts : ActsOn t place u) (believed : Believed v.away u) (past : (Noted.of u).throughMs ≤ t.effectiveTimeMs) (later : Later was.state (Noted.of u)) (to : AfterShowing was (Noted.of u) after) :
       VaultMoves t place ref vault v { v with closing := after }
   /-- It follows a handover by the committee it believes; while closing, to the state shown or a later one. -/
-  | handover (h : Handover) (q : Peer) (after : Option Closing) (says : HandsOver t.statements vault v.away.trust v.away.era h) (handed : HandedOver v.away h q)
+  | handover (h : Handover) (q : Peer) (after : Option Closing) (says : HandsOver t.statements t.effectiveTimeMs vault v.away.trust v.away.era h) (handed : HandedOver v.away h q)
       (closing : (v.closing = none ∧ after = none) ∨ ∃ was, v.closing = some was ∧ t.effectiveTimeMs < v.ends was ∧
         NotEarlier was.state h.last ∧ AfterShowing was h.last after) :
       VaultMoves t place ref vault v { v with away := q, closing := after }
@@ -335,6 +335,9 @@ theorem holds_near (s : Sees t place ref ctx) {a : Term} {n : Nat} (ha : Is ctx 
     · cases e'
   · cases e
 
+theorem holds_isPast (s : Sees t place ref ctx) {x : Term} (hx : Is ctx red Δ x importTy (importView t.sources u)) (h : Holds ctx red Δ (isPast x)) :
+    (Noted.of u).throughMs ≤ t.effectiveTimeMs := s.now ▸ holds_le (is_get (i := 8) hx rfl (by shows)) is_now rfl rfl h
+
 theorem holds_mayClose (s : Sees t place ref ctx) {vault : Term} {id : Digest32} (hv : Is ctx red Δ v vaultTy vv) (isV : V.Is vv)
     (hi : Is ctx red Δ vault .bytes32 (.bytes id)) (hc : Is ctx red Δ c closingTy cv) (isC : C.Is cv)
     (h : Holds ctx red Δ (mayClose v vault c)) : MayClose t place ref id V C := by
@@ -361,8 +364,8 @@ theorem holds_mayClose (s : Sees t place ref ctx) {vault : Term} {id : Digest32}
       exact ⟨o, ho, m, ⟨guarded, y, dec, isM⟩, holds_eq_bytes i1 (hi.inside [_, _, _, _]) here, s.signers ▸ holds_signedBy i2 signs⟩
   · obtain ⟨u, acts, h⟩ := holds_theImport s h
     have hx := is_bound (ctx := ctx) (red := red) (Δ := Δ) (p := (importTy, importView t.sources u))
-    obtain ⟨k, state, h⟩ := holds_all h
-    refine .inr ⟨u, acts, holds_known hx away.push isA k, ?_, ?_⟩
+    obtain ⟨k, past, state, h⟩ := holds_all h
+    refine .inr ⟨u, acts, holds_known hx away.push isA k, holds_isPast s hx past, ?_, ?_⟩
     · exact holds_isState st.push isS (is_stateOf hx) (Noted.val_is _) state
     · obtain ⟨y, e, h⟩ := holds_only (is_get (i := 3) hx rfl (v := rowView u.carried.row) (by shows)) (k := 0) (name := "Account") rfl h
       cases hr : u.carried.row with
@@ -473,16 +476,16 @@ theorem holds_vaultStep (s : Sees t place ref ctx) {own v w : Term} {O : Version
       have inC := is_bound (ctx := ctx) (red := red) (Δ := Δ) (p := (closingTy, cv))
       obtain ⟨early, h⟩ := holds_and2 h
       obtain ⟨u, acts, h⟩ := holds_theImport s h
-      obtain ⟨k, l, after⟩ := holds_all h
+      obtain ⟨k, past, l, after⟩ := holds_all h
       have hx := is_bound (ctx := ctx) (red := red) (Δ := (closingTy, cv) :: Δ) (p := (importTy, importView t.sources u))
       obtain ⟨_, st, isS⟩ := is_field (i := 1) inC.push rfl isC.2
       rw [to]
-      exact .shown was u W.closing hc (by simpa using gives_before s hv.push isV inC isC early) acts (holds_known hx va.push2 isVa k)
+      exact .shown was u W.closing hc (by simpa using gives_before s hv.push isV inC isC early) acts (holds_known hx va.push2 isVa k) (holds_isPast s hx past)
         (holds_later st isS (is_stateOf hx) (Noted.val_is _) l) (holds_afterShowing inC.push isC (is_stateOf hx) (Noted.val_is _) wc.push2 isWc after)
 
 /-- What it becomes by one. -/
 theorem holds_follows (s : Sees t place ref ctx) {h v w : Term} {vault : Digest32} {H : Handover} {hv' vv wv : Val} {V W : Vault}
-    (hh : Is ctx red Δ h handoverTy hv') (isH : H.Is hv') (says : HandsOver t.statements vault V.away.trust V.away.era H)
+    (hh : Is ctx red Δ h handoverTy hv') (isH : H.Is hv') (says : HandsOver t.statements t.effectiveTimeMs vault V.away.trust V.away.era H)
     (hv : Is ctx red Δ v vaultTy vv) (isV : V.Is vv) (hw : Is ctx red Δ w vaultTy wv) (isW : W.Is wv)
     (g : Holds ctx red Δ (and2 (sameTerms v w) (follows h v w))) : VaultMoves t place ref vault V W := by
   obtain ⟨same, g⟩ := holds_and2 g
@@ -522,7 +525,7 @@ theorem conforms_peer {x y : Val} (ok : conforms bridgeDatumTy x = true) (e : x 
 theorem accepts_handed (s : Sees t place ref ctx) {i p otherwise : Term} {next : Term → Term} {n : Nat} {pv : Val} {P : Peer} (hi : Is ctx red Δ i .u64 (.uint n))
     (hp : Is ctx red Δ p peerTy pv) (isP : P.Is pv) (h : CRL.Accepts ctx red Δ (handed i p otherwise next)) :
     ∃ own, t.loaded.inputs[n]? = some own ∧ Is ctx red ((objectTy, objectView own) :: Δ) (bound Δ.length) objectTy (objectView own) ∧
-      (CRL.Accepts ctx red ((objectTy, objectView own) :: Δ) otherwise ∨ ∃ H y, Handover.Is H y ∧ HandsOver t.statements own.ref.objectId P.trust P.era H ∧
+      (CRL.Accepts ctx red ((objectTy, objectView own) :: Δ) otherwise ∨ ∃ H y, Handover.Is H y ∧ HandsOver t.statements t.effectiveTimeMs own.ref.objectId P.trust P.era H ∧
         CRL.Accepts ctx red ((handoverTy, y) :: (objectTy, objectView own) :: Δ) (next (bound (Δ.length + 1)))) := by
   rcases is_matchOpt doneNe (is_at is_inputs hi) h with ⟨_, h⟩ | ⟨x, e, h⟩
   · exact (no_reject h).elim
@@ -560,7 +563,7 @@ theorem accepts_moves (s : Sees t place ref ctx) {i v : Term} {n : Nat} {vv : Va
 /-- **What a peer becomes** when the guard accepts consuming it: only what a handover makes of it. -/
 theorem accepts_peerMoves (s : Sees t place ref ctx) {i p : Term} {n : Nat} {pv : Val} {P : Peer} (hi : Is ctx red Δ i .u64 (.uint n))
     (hp : Is ctx red Δ p peerTy pv) (isP : P.Is pv) (h : CRL.Accepts ctx red Δ (peerMoves i p)) :
-    Becomes t n fun own x => ∃ y Q H, x = variantVal "Peer" y ∧ Peer.Is Q y ∧ HandsOver t.statements own.ref.objectId P.trust P.era H ∧ HandedOver P H Q := by
+    Becomes t n fun own x => ∃ y Q H, x = variantVal "Peer" y ∧ Peer.Is Q y ∧ HandsOver t.statements t.effectiveTimeMs own.ref.objectId P.trust P.era H ∧ HandedOver P H Q := by
   obtain ⟨me, here, ho, h⟩ := accepts_handed s hi hp isP h
   rcases h with h | ⟨H, z, isH, says, h⟩
   · exact (no_reject h).elim

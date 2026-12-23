@@ -495,7 +495,7 @@ theorem holds_moves (s : Sees t place ref ctx) (ho : Is ctx red Δ own .bytes32 
   exact .closes n (opt_none isVC)
 
 /-- What a vault becomes by a handover. -/
-theorem holds_checkedFollows {h : Term} {H : Handover} {hv' : Val} (hh : Is ctx red Δ h handoverTy hv') (isH : H.Is hv') (says : HandsOver t.statements vault V.away.trust V.away.era H)
+theorem holds_checkedFollows {h : Term} {H : Handover} {hv' : Val} (hh : Is ctx red Δ h handoverTy hv') (isH : H.Is hv') (says : HandsOver t.statements t.effectiveTimeMs vault V.away.trust V.away.era H)
     (hv : Is ctx red Δ v checkedVaultTy vv) (isV : V.Is vv) (hw : Is ctx red Δ w checkedVaultTy wv) (isW : W.Is wv) (g : Holds ctx red Δ (CheckedProgram.follows h v w)) :
     CheckedMoves t postsRef vault V W := by
   obtain ⟨_, g⟩ := holds_and2 g

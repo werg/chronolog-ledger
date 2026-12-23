@@ -446,7 +446,7 @@ theorem becomes_next (h : transition c s tx = .accepted a) {i : Nat} {o : Versio
 /-- **Every way a vault changes.** An accepted transition that consumes a vault makes its next version, under
     the same guard, with terms that `VaultMoves` allows. So its asset, claim, limit and waiting time stay;
     the state shown while closing gives way only to a later one, or, in a handover, to itself; and whom
-    it believes changes only by a handover (`handover_signed`). The states shown are certified. -/
+    it believes changes only by a handover (`handover_signed`). The states shown are certified, and none it takes over is from the future. -/
 theorem vault_changes (here : Installed ref s) (genuine : Genuine ref a) (h : transition c s tx = .accepted a) {i : Nat} {o : VersionedObject} {v : Vault}
     (ho : a.authorized.loaded.inputs[i]? = some o) (is : IsVault ref o v) :
     ∃ o' w, o' ∈ a.next.objects ∧ o'.ref = ⟨o.ref.objectId, o.ref.version + 1⟩ ∧ IsVault ref o' w ∧
@@ -468,7 +468,7 @@ theorem vault_changes (here : Installed ref s) (genuine : Genuine ref a) (h : tr
 theorem peer_changes (here : Installed ref s) (genuine : Genuine ref a) (h : transition c s tx = .accepted a) {i : Nat} {o : VersionedObject} {p : Peer}
     (ho : a.authorized.loaded.inputs[i]? = some o) (is : IsPeer ref o p) :
     ∃ o' q H, o' ∈ a.next.objects ∧ o'.ref = ⟨o.ref.objectId, o.ref.version + 1⟩ ∧ IsPeer ref o' q ∧
-      HandsOver a.statements o.ref.objectId p.trust p.era H ∧ HandedOver p H q := by
+      HandsOver a.statements c.effectiveTimeMs o.ref.objectId p.trust p.era H ∧ HandedOver p H q := by
   obtain ⟨guard, y, dec, isP⟩ := is
   obtain ⟨d, dec', consumed⟩ := consumed_by here genuine h ho guard
   rw [dec] at dec'
@@ -484,14 +484,15 @@ theorem peer_changes (here : Installed ref s) (genuine : Genuine ref a) (h : tra
 
 /-- **Who stands behind a handover**: of the committee that `trust` is the hash of, members of more than two
     thirds of the weight, each with a signature over a statement for this ledger that says it, by a key
-    whose hash is the member's id. So nobody with less than that can hand over, whatever else they are. -/
+    whose hash is the member's id. So nobody with less than that can hand over, whatever else they are. The
+    last state it names is not from the future. -/
 theorem handover_signed (h : transition c s tx = .accepted a) {contract trust : Digest32} {era : Nat} {H : Handover}
-    (by_ : HandsOver a.statements contract trust era H) : committeeHash H.members = .ok trust ∧
+    (by_ : HandsOver a.statements c.effectiveTimeMs contract trust era H) : committeeHash H.members = .ok trust ∧ H.last.throughMs ≤ c.effectiveTimeMs ∧
       ∃ signers : List (PrincipalId × Nat), signers.Sublist H.members ∧ (H.members.map (·.2)).sum * 2 < (signers.map (·.2)).sum * 3 ∧
         ∀ m ∈ signers, ∃ x ∈ a.statements, statementDigest x.2 = .ok x.1 ∧ x.2.logId = tx.body.logId ∧ x.2.domainId = tx.body.domainId ∧
           x.2.typeId = handoverType ∧ (∃ y, decodeLedgerCbor x.2.payload = .ok y ∧ H.Is y) ∧ ∃ sig, Signed c x.1 m.1 sig := by
-  obtain ⟨_, _, named, signers, some_, most, each_⟩ := by_
-  refine ⟨named, signers, some_, most, fun m hm => ?_⟩
+  obtain ⟨_, _, past, named, signers, some_, most, each_⟩ := by_
+  refine ⟨named, past, signers, some_, most, fun m hm => ?_⟩
   obtain ⟨x, hx, kind, who, says⟩ := each_ m hm
   obtain ⟨digest, log, domain, signed⟩ := statements_signed h x hx
   exact ⟨x, hx, digest, log, domain, kind, says, signed _ who⟩
@@ -608,7 +609,7 @@ theorem continued (h : transition c s tx = .accepted a) {j : Nat} {o : Versioned
 theorem peer_before (here : Installed ref s) (genuine : Genuine ref a) (h : transition c s tx = .accepted a) (good : Good a.next) {o : VersionedObject} {q : Peer}
     (live : o ∈ a.next.objects) (is : IsPeer ref o q) :
     o ∈ s.objects ∨ ∃ own ∈ s.objects, ∃ p, IsPeer ref own p ∧ own.ref.objectId = o.ref.objectId ∧
-      ∃ H, HandsOver a.statements own.ref.objectId p.trust p.era H ∧ HandedOver p H q := by
+      ∃ H, HandsOver a.statements c.effectiveTimeMs own.ref.objectId p.trust p.era H ∧ HandedOver p H q := by
   rcases next_object h live with old | ⟨j, qo, ho⟩
   · exact .inl old
   refine .inr ?_
@@ -809,7 +810,7 @@ theorem vault_covers {s t : LedgerState} {txs : List Step} (run : Run s txs t) (
     committee believed until then says who follows (`HandsOver`, `handover_signed`). -/
 inductive Handed (contract : Digest32) : Peer → List (Step × Handover) → Peer → Prop
   | nil (p : Peer) : Handed contract p [] p
-  | cons {x : Step} {h : Handover} {p q r : Peer} {hs : List (Step × Handover)} (says : HandsOver x.did.statements contract p.trust p.era h)
+  | cons {x : Step} {h : Handover} {p q r : Peer} {hs : List (Step × Handover)} (says : HandsOver x.did.statements x.context.effectiveTimeMs contract p.trust p.era h)
       (handed : HandedOver p h q) (more : Handed contract q hs r) : Handed contract p ((x, h) :: hs) r
 
 /-- **`era` counts the handovers**: it grows by exactly one with each, and never falls. The ledger believed
