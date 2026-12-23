@@ -117,20 +117,22 @@ describe('CRL interpreter arena', () => {
 
   it('turns arena exhaustion into a deterministic refusal charged the whole fuel limit', () => {
     const request = encodeCrlRequest(escrow, small, redeemer, 5000n)
-    // A canonical CBOR array of 200,000 zeros: 200 KB on the wire, millions of bytes once decoded.
+    // Reading a request takes no memory for its parts, so only a request that is too large itself exhausts it
     const zeros = new Uint8Array(5 + 200000)
     zeros.set([0x9a, 0x00, 0x03, 0x0d, 0x40])
+    expect(wasm.evalRequest(zeros, 5000n)).toEqual({ ok: false, code: 'type:mismatch', fuelUsed: 0n })
+    expect(wasm.arenaStatus().highWaterBytes).toBeLessThan(300_000)
     const tooLarge = new Uint8Array(ARENA_BYTES + 1)
     const expected = { ok: false, code: CRL_ARENA_EXHAUSTED, fuelUsed: 5000n }
-    for (const garbage of [zeros, tooLarge, zeros]) {
-      expect(wasm.evalRequest(garbage, 5000n)).toEqual(expected)
+    for (let i = 0; i < 2; i++) {
+      expect(wasm.evalRequest(tooLarge, 5000n)).toEqual(expected)
       expect(wasm.arenaStatus().exhausted).toBe(true)
       // The same instance then evaluates an ordinary request exactly as before.
       expect(wasm.evalRequest(request, 5000n)).toEqual(evalProgram(escrow, small, redeemer, 5000n))
       expect(wasm.arenaStatus().exhausted).toBe(false)
     }
     const fresh = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
-    expect(fresh.evalRequest(zeros, 5000n)).toEqual(expected)
-    expect(fresh.arenaStatus().highWaterBytes).toBe(wasm.evalRequest(zeros, 5000n) && wasm.arenaStatus().highWaterBytes)
+    expect(fresh.evalRequest(tooLarge, 5000n)).toEqual(expected)
+    expect(fresh.arenaStatus().highWaterBytes).toBe(wasm.evalRequest(tooLarge, 5000n) && wasm.arenaStatus().highWaterBytes)
   })
 })

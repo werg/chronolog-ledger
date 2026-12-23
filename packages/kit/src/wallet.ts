@@ -1,11 +1,11 @@
 import { sigPayload, toHex, txId, type IntentBody, type LedgerImport, type ObjectRef, type SignedStatement, type TransitionIntent, type VersionedObject } from '@chronolog-ledger/core'
 import { newCommandId } from './accounts.js'
-import { buildIntent, signTransition, type IntentPlan, type LedgerRef, type Principal, type Signer } from './intent.js'
+import { buildIntent, requireWork, signTransition, type IntentPlan, type LedgerTerms, type Principal, type Signer } from './intent.js'
 import { reviewIntent, type IntentReview } from './review.js'
 
 /** What a wallet needs of a ledger; a `LedgerSession` has it. */
 export interface WalletLedger<Result> {
-  readonly ref: LedgerRef
+  readonly ref: LedgerTerms
   /** A live object by id (hex), as this device has folded it. */
   object(id: string): Promise<VersionedObject | null>
   submit(transition: { intent: TransitionIntent; keys: readonly Uint8Array[]; statements: readonly SignedStatement[]; imports: readonly LedgerImport[]; evidence: readonly Uint8Array[] },
@@ -43,7 +43,9 @@ export class Wallet<Result> {
    * needs their signatures: `cosigners` answers with each one's, or null.
    */
   async send(plan: IntentPlan, options: { readonly commandId?: string; readonly cosigners?: readonly Cosigner[]; readonly others?: readonly Principal[] } = {}): Promise<Result | null> {
-    const body = buildIntent(this.ledger.ref, plan), mine = await this.sign(body)
+    const body = buildIntent(this.ledger.ref, plan)
+    requireWork(this.ledger.ref, plan, body)
+    const mine = await this.sign(body)
     if (!mine) return null
     const signed: Signer[] = [{ ...this.signer, sign: () => mine }]
     for (const c of options.cosigners ?? []) {

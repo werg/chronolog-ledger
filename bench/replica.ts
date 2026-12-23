@@ -36,7 +36,7 @@ const { genesis, authority, identity, payers } = workerData as ReplicaData
 const store = new MemoryBytesStore(), votes = new MemoryBytesStore()
 let ledger = await openLedger({ genesis, identity, store })
 await ledger.session.ingestPeerFacts('authority', authority)
-const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }
+const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }
 const signers = payers.map(keySigner), coin = asset(ref, sha256(utf8('issuer')), { name: 'coin', supply: 'fixed' })
 const stranger = (i: number) => sha256(utf8('account ' + i))
 const problem = (error: unknown) => { parentPort!.postMessage({ problem: String((error as Error)?.stack ?? error) }) }

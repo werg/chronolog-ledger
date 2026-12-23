@@ -11,7 +11,7 @@ it.each([[true, ['authority', 'ledger', 'notes']], [false, ['authority', 'ledger
     initialAuthority: guests ? [{ relation: 'grant', subject: '@anyone', role: 'writer', target: 'topic:notes' }] : [] })
   const ledger = await openLedger({ genesis, identity: alice, now }), other = await openLedger({ genesis, identity: createLogIdentity(), now })
   await ledger.session.ingestPeerFacts('authority', facts)
-  const from = keySigner(alice), ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }
+  const from = keySigner(alice), ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }
   const coin = asset(ref, from.principalId, { name: 'coin', supply: 'fixed' }), account = { principalId: from.principalId, resourceId: coin.resourceId }
   await ledger.bind({ ...ref, resources: [coin], accounts: [{ ...account, amount: 100n }] })
   clock.t += 10

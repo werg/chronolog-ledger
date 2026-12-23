@@ -93,9 +93,29 @@ def homeLog := named "home"
 def home : LedgerState := { logId := homeLog, domainId := "ledger", objects := [door homeLog "gate", door homeLog "hatch"], programs := [(letsRef, lets)] }
 def nameOf (x : LedgerImport) : Digest32 := done x.id
 def taking : TransitionIntent := signedBy (bodyOf homeLog (door homeLog "gate") [.imported (nameOf isThere) (.input 0), .imported (nameOf isUnused) (.input 0)]) ["alice"]
+def bytesOf (tx : TransitionIntent) : ByteArray := done (encodeLedgerCbor (fields [("body", encodeIntentBody tx.body), ("signatures", byteStrings tx.signatures)]))
+/-- How many bytes a transition brings, with its keys. Those of an import are not worked out here: it is one of a mebibyte. -/
+def brings (tx : TransitionIntent) (keys : List ByteArray) (imports : List LedgerImport) : Nat :=
+  (bytesOf tx).size + (keys.map (·.size)).sum + imports.length * maxPartBytes
 def context : BatchContext := {
-  effectiveTimeMs := 50, factId := named "fact", authorityCutMs := 5, keys := [(whoIs "alice", keyOf "alice")], remainingFuel := 1000, verify, commits,
-  effectId := named, imports := [isThere, isUnused] }
+  effectiveTimeMs := 50, factId := named "fact", authorityCutMs := 5, keys := [(whoIs "alice", keyOf "alice")], remainingFuel := maxCheckable, verify, commits,
+  effectId := named, imports := [isThere, isUnused], bytes := brings taking [keyOf "alice"] [isThere, isUnused] }
+
+/-! ### What it counts -/
+
+/-- No transition counts more than its ledger allows, once its first stage let it pass: an accepted one, and one refused for a wrong signature. -/
+def unsigned : TransitionIntent := { taking with signatures := [ByteArray.empty] }
+applies fuel_bounded by fun (later : (transition context home taking).stage ≠ 1) => fuel_bounded later
+applies fuel_bounded by fun (later : (transition context home unsigned).stage ≠ 1) => fuel_bounded later
+#guard (transition context home taking).stage = 6 && (transition context home unsigned).stage = 2 && 0 < (transition context home unsigned).fuel
+
+/-- One that goes through, one that is no transition, and one whose bytes alone are too many. -/
+def raw : ByteArray := bytesOf taking
+def tooMany : BatchContext := { context with bytes := maxCheckable + 1 }
+applies bound_holds by bound_holds (c := context) (s := home) (intent := raw) (whole := true)
+applies bound_holds by bound_holds (c := context) (s := home) (intent := named "nothing") (whole := true)
+applies bound_holds by bound_holds (c := tooMany) (s := home) (intent := raw) (whole := true)
+#guard (receive context home raw true).stage = 6 && (receive context home (named "nothing") true).stage = 0 && (receive tooMany home raw true).stage = 0
 
 def Goes (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Prop := (accepted (transition c s tx)).isSome = true
 instance (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Decidable (Goes c s tx) := inferInstanceAs (Decidable (_ = true))
@@ -140,7 +160,7 @@ applies StateTree.one_root_one_ledger by one_root_one_ledger (a := awayTables) (
 /-! ## Steps of `away`, claimed and checked at home -/
 
 def awayRules : Rules := {
-  logId := awayLog, domainId := "ledger", authorityCutMs := 5, maxFuel := 1000, openPrograms := false, revokedPrincipals := [], sources := [], holders := [],
+  logId := awayLog, domainId := "ledger", authorityCutMs := 5, maxFuel := maxCheckable, openPrograms := false, revokedPrincipals := [], sources := [], holders := [],
   homeLog, homeDomain := "ledger" }
 def told (xs : List CborVal) : Digest32 := sha256 (done (encodeLedgerCbor (.array xs)))
 /-- What a judge is before it has states and evidence. -/
@@ -150,6 +170,7 @@ def bare : Judge := {
   opened := fun _ _ => none
   opened_root := fun h => by cases h
   fits := fun _ _ => true
+  bytes := fun t => brings t.intent t.keys t.imports
   others := fun _ _ _ => false
   nameRules := fun r => told [.bytes r.logId, .text r.domainId, .uint r.maxFuel]
   nameTransaction := fun t => done (txId t.intent.body)

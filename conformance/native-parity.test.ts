@@ -3,12 +3,13 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { beforeAll, describe, expect, it } from 'vitest'
-import { encodeLedgerCbor, fromHex, record, toHex, U64_MAX } from '@chronolog-ledger/core'
+import { asRecord, decodeLedgerCbor, encodeLedgerCbor, fromHex, record, toCbor, toHex, U64_MAX } from '@chronolog-ledger/core'
 import { evalProgram, staticMaxSteps, type Expr, type Program } from '@chronolog-ledger/crl-ref'
 import { escrow } from '@chronolog-ledger/kit'
 import { decodeCrlResponse, encodeCrlRequest } from '@chronolog-ledger/ledger-program'
 import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from '@chronolog-ledger/runtime'
-import { binary, escrowLedger, invocations, nodeInvokeJson } from './interpreter-fixture.js'
+import { binary, escrowLedger, invocations, leanAnswers, nodeInvokeJson, type EncodedCase } from './interpreter-fixture.js'
+import { native as rules } from './rust-oracle.js'
 
 /**
  * `crates/crl-interpreter/core` built for this machine answers every request byte for byte as the pinned wasm
@@ -72,4 +73,30 @@ describe('crl-core natively', () => {
     requests.forEach((q, i) => expect(answers[i], 'request ' + i).toBe(nodeInvokeJson('', 'eval_crl_json', toHex(q))))
     expect(new Set(answers).size).toBeGreaterThan(2)
   })
+  // Random types and bodies, numbers at their edges, and sound requests with one thing changed
+  // (`crates/ledger/oracle/src/programs.rs`). `CRL_SEEDS=1000000:50000` starts at another number and makes more.
+  it('decides programs nobody would write as the wasm module and Lean do, to the last step', async () => {
+    const [first, count] = (process.env.CRL_SEEDS ?? '1:4000').split(':').map(Number) as [number, number]
+    const base = encodeCrlRequest(escrow, view, redeemer, U64_MAX)
+    const requests = rules('crl-request', Array.from({ length: count }, (_, i) => encodeLedgerCbor(toCbor([BigInt(first + i), base])))).map(fromHex)
+    const answers = native(requests), decided = answers.map(a => decodeCrlResponse(fromHex(a), U64_MAX))
+    requests.forEach((q, i) => expect(answers[i], 'seed ' + (first + i)).toBe(nodeInvokeJson('', 'eval_crl_json', toHex(q))))
+    // Lean's evaluator takes the parts of a request, and nothing beside its context says the redeemer again
+    const asked: [number, EncodedCase][] = []
+    requests.forEach((q, i) => {
+      try {
+        const { program, context, redeemer, fuelLimit } = asRecord(decodeLedgerCbor(q))
+        const given = context?.tag === 'array' ? context.items[1] : undefined
+        if (!program || !context || !given || fuelLimit?.tag !== 'uint' || redeemer?.tag !== 'bytes' || toHex(redeemer.value) !== toHex(encodeLedgerCbor(given))) return
+        asked.push([i, [encodeLedgerCbor(program), encodeLedgerCbor(context), fuelLimit.value]])
+      } catch { /* no request at all */ }
+    })
+    const lean = await leanAnswers(asked.map(([, c]) => c))
+    asked.forEach(([i], j) => expect(decided[i], 'Lean, seed ' + (first + i)).toEqual(lean[j]))
+    const seen: Record<string, number> = {}
+    for (const d of decided) { const k = d.ok ? 'accept' : d.code.split('(')[0]!; seen[k] = (seen[k] ?? 0) + 1 }
+    console.info('programs made up', JSON.stringify(seen), 'of', count, 'put to Lean', asked.length)
+    expect(asked.length).toBeGreaterThan(count * 0.8)
+    for (const k of ['accept', 'predicate:rejected', 'fuel:exhausted', 'type:mismatch']) expect(seen[k], k).toBeGreaterThan(count / 100)
+  }, 240_000)
 })

@@ -13,6 +13,8 @@
 // build, whose oracle they run. The first failure stops everything still running.
 //
 // Options: --workers=N (the budget all steps share, 1 to 4, default 3).
+// --part=code (types, Lean, tests, WASM) or --part=models-I/N (every Nth model, from the Ith) runs a part, so that
+// parts can run side by side on another machine. All of `code` and models-1/N to models-N/N together are the whole check.
 // Environment: CHRONOLOG_LEDGER_CACHE (default $XDG_CACHE_HOME/chronolog-ledger or ~/.cache/chronolog-ledger)
 // holds the pinned tla2tools.jar, fetched once and checked against its SHA-256 before every use.
 import { spawn, spawnSync } from 'node:child_process'
@@ -23,8 +25,12 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
+const results = [], running = new Set()
 const workers = Number((process.argv.find(a => a.startsWith('--workers=')) ?? '--workers=3').slice(10))
 if (!Number.isSafeInteger(workers) || workers < 1 || workers > 4) fail('--workers must be 1 to 4')
+const part = process.argv.find(a => a.startsWith('--part='))?.slice(7), share = /^models-([1-9])\/([1-9])$/.exec(part ?? '')?.slice(1).map(Number)
+if (part !== undefined && part !== 'code' && !(share && share[0] <= share[1])) fail('--part must be code or models-I/N, with I from 1 to N')
+for (const a of process.argv.slice(2)) if (!/^--(workers|part)=/.test(a)) fail(`unknown option ${a}`)
 
 /** The TLA+ tools: the last stable release, pinned by digest (the rolling v1.8.0 asset is rebuilt nightly). */
 const TLA_TOOLS = {
@@ -106,9 +112,7 @@ const VECTOR_SUITES = ['conformance/golden-vectors.test.ts', 'conformance/transi
   'conformance/effect-ids.test.ts', 'conformance/native-parity.test.ts', 'conformance/rust-parity.test.ts', 'conformance/judge-parity.test.ts']
 
 const env = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH ?? ''}` }
-const results = []
 
-const running = new Set()
 function fail(message) {
   for (const child of running) try { process.kill(-child.pid, 'SIGKILL') } catch { /* already gone */ }
   console.error(`\ncheck:all FAILED: ${message}`)
@@ -157,8 +161,8 @@ async function run(cmd, args, { threads = 1, cwd = root, timeoutMs = 3_600_000 }
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => fail(signal))
 process.on('uncaughtException', error => fail(error.stack ?? String(error)))
 process.on('unhandledRejection', error => fail(error?.stack ?? String(error)))
-function need(cmd, args, what) {
-  const r = spawnSync(cmd, args, { env, encoding: 'utf8' })
+function need(cmd, args, what, cwd = root) {
+  const r = spawnSync(cmd, args, { env, cwd, encoding: 'utf8' })
   if (r.error || r.status !== 0) fail(`missing tool: ${what} (\`${cmd} ${args.join(' ')}\` failed)`)
   return (r.stdout + r.stderr).trim().split('\n')[0]
 }
@@ -169,8 +173,8 @@ if (nodeMajor < 22) fail(`node >= 22 required, found ${process.versions.node}`)
 const tools = [
   `node ${process.versions.node}`,
   `pnpm ${need('pnpm', ['--version'], 'pnpm')}`,
-  need('lake', ['--version'], 'lake (elan Lean toolchain)'),
-  need('cargo', ['--version'], 'cargo (rustup, ~/.cargo/bin)'),
+  need('lake', ['--version'], 'lake (elan Lean toolchain)', join(root, 'formal/lean')),
+  need('cargo', ['--version'], 'cargo (rustup, ~/.cargo/bin)', join(root, 'crates/ledger')),
   need('java', ['-version'], 'java (for TLC)'),
   need('sha256sum', ['--version'], 'sha256sum (wasm:check)'),
 ]
@@ -293,13 +297,14 @@ async function checkModels() {
     } finally { rmSync(meta, { recursive: true, force: true }) }
   }
   let tlcResults
-  try { tlcResults = await Promise.all(TLC_MODELS.map(model)) } finally {
+  try { tlcResults = await Promise.all(TLC_MODELS.filter((_, i) => !share || i % share[1] === share[0] - 1).map(model)) } finally {
     // TLC may write trace specs next to the model; they are output, not sources
     for (const f of readdirSync(tla)) if (!before.has(f)) rmSync(join(tla, f), { recursive: true, force: true })
   }
   ok('tlc', `tla2tools v1.7.4 (${TLA_TOOLS.sha256.slice(0, 12)}…): ${tlcResults.join('; ')}`)
 }
 
-await Promise.all([checkTypes(), checkLean().then(checkTests), checkWasm(), checkModels()])
-console.log('\ncheck:all passed')
+const code = () => [checkTypes(), checkLean().then(checkTests), checkWasm()]
+await Promise.all(part === undefined ? [...code(), checkModels()] : part === 'code' ? code() : [checkModels()])
+console.log(part === undefined ? '\ncheck:all passed' : `\ncheck:all: part ${part} passed, the others have to pass too`)
 for (const r of results) console.log(`  ok  ${r}`)

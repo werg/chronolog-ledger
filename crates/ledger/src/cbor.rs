@@ -5,16 +5,10 @@
 use alloc::{rc::Rc, vec::Vec};
 use core::ops::Deref;
 
-/// What holds many transitions, such as a request.
-pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub use crl_core::cbor::{ensure, head, whole, write_bytes, write_text, Malformed, Read, Reader, MAX_DEPTH};
+
 /// One transition, statement, import or piece of evidence.
 pub const MAX_PART_BYTES: usize = 1024 * 1024;
-pub const MAX_DEPTH: usize = 32;
-
-/// Bytes that are not what a reader expects.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Malformed;
-pub type Read<T> = Result<T, Malformed>;
 
 pub trait Cbor: Sized {
     fn read(r: &mut Reader) -> Read<Self>;
@@ -31,170 +25,13 @@ pub fn decode<T: Cbor>(bytes: &[u8]) -> Read<T> {
 }
 /// One transition, statement, import or piece of evidence.
 pub fn decode_part<T: Cbor>(bytes: &[u8]) -> Read<T> {
-    if bytes.len() > MAX_PART_BYTES {
-        return Err(Malformed);
-    }
+    ensure(bytes.len() <= MAX_PART_BYTES)?;
     decode(bytes)
-}
-/// Read all of `bytes` by `read`.
-pub fn whole<T>(bytes: &[u8], read: impl FnOnce(&mut Reader) -> Read<T>) -> Read<T> {
-    if bytes.len() > MAX_BYTES {
-        return Err(Malformed);
-    }
-    let mut r = Reader { rest: bytes };
-    let x = read(&mut r)?;
-    if r.rest.is_empty() {
-        Ok(x)
-    } else {
-        Err(Malformed)
-    }
-}
-
-pub struct Reader<'a> {
-    rest: &'a [u8],
-}
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Read<&'a [u8]> {
-        let (a, b) = self.rest.split_at_checked(n).ok_or(Malformed)?;
-        self.rest = b;
-        Ok(a)
-    }
-    /// The kind of the next value and its number, which must be written as short as it can be.
-    fn head(&mut self) -> Read<(u8, u64)> {
-        let first = self.take(1)?[0];
-        let (major, a) = (first >> 5, first & 31);
-        if a < 24 {
-            return Ok((major, a as u64));
-        }
-        if a > 27 || major == 7 {
-            return Err(Malformed);
-        }
-        let n = self.take(1 << (a - 24))?.iter().fold(0, |n, b| n << 8 | *b as u64);
-        if additional(n) == a {
-            Ok((major, n))
-        } else {
-            Err(Malformed)
-        }
-    }
-    fn expect(&mut self, major: u8) -> Read<u64> {
-        match self.head()? {
-            (m, n) if m == major => Ok(n),
-            _ => Err(Malformed),
-        }
-    }
-    fn chunk(&mut self, major: u8) -> Read<&'a [u8]> {
-        let n = self.expect(major)?;
-        self.take(usize::try_from(n).map_err(|_| Malformed)?)
-    }
-    pub fn uint(&mut self) -> Read<u64> {
-        self.expect(0)
-    }
-    pub fn bytes(&mut self) -> Read<&'a [u8]> {
-        self.chunk(2)
-    }
-    pub fn text(&mut self) -> Read<&'a str> {
-        core::str::from_utf8(self.chunk(3)?).map_err(|_| Malformed)
-    }
-    pub fn array(&mut self) -> Read<u64> {
-        self.expect(4)
-    }
-    pub fn map(&mut self) -> Read<u64> {
-        self.expect(5)
-    }
-    pub fn tuple(&mut self, n: u64) -> Read<()> {
-        self.exact(4, n)
-    }
-    pub fn fields(&mut self, n: u64) -> Read<()> {
-        self.exact(5, n)
-    }
-    fn exact(&mut self, major: u8, n: u64) -> Read<()> {
-        if self.expect(major)? == n {
-            Ok(())
-        } else {
-            Err(Malformed)
-        }
-    }
-    pub fn key(&mut self, name: &str) -> Read<()> {
-        if self.text()? == name {
-            Ok(())
-        } else {
-            Err(Malformed)
-        }
-    }
-    /// The next value when it is not null.
-    pub fn some(&mut self) -> bool {
-        match self.rest {
-            [0xf6, rest @ ..] => {
-                self.rest = rest;
-                false
-            }
-            _ => true,
-        }
-    }
-    /// Whether the next value is this text, which is not read.
-    pub fn next_is(&self, name: &str) -> bool {
-        Reader { rest: self.rest }.text() == Ok(name)
-    }
-    /// Pass over any canonical value.
-    fn skip(&mut self, depth: usize) -> Read<()> {
-        if depth > MAX_DEPTH {
-            return Err(Malformed);
-        }
-        let at = self.rest;
-        match self.head()? {
-            (0, _) | (7, 20..=22) => Ok(()),
-            (2, _) => {
-                self.rest = at;
-                self.bytes().map(|_| ())
-            }
-            (3, _) => {
-                self.rest = at;
-                self.text().map(|_| ())
-            }
-            (4, n) => {
-                for _ in 0..n {
-                    self.skip(depth + 1)?;
-                }
-                Ok(())
-            }
-            (5, n) => {
-                let mut last: Option<&str> = None;
-                for _ in 0..n {
-                    if depth == MAX_DEPTH {
-                        return Err(Malformed);
-                    }
-                    let key = self.text()?;
-                    if last.is_some_and(|last| !before(last, key)) {
-                        return Err(Malformed);
-                    }
-                    last = Some(key);
-                    self.skip(depth + 1)?;
-                }
-                Ok(())
-            }
-            _ => Err(Malformed),
-        }
-    }
-}
-/// The order of keys: a text's head is its length, so shorter ones come first.
-const fn before(a: &str, b: &str) -> bool {
-    let (a, b) = (a.as_bytes(), b.as_bytes());
-    if a.len() != b.len() {
-        return a.len() < b.len();
-    }
-    let mut i = 0;
-    while i < a.len() {
-        if a[i] != b[i] {
-            return a[i] < b[i];
-        }
-        i += 1;
-    }
-    false
 }
 pub const fn sorted(keys: &[&str]) -> bool {
     let mut i = 1;
     while i < keys.len() {
-        if !before(keys[i - 1], keys[i]) {
+        if !crl_core::cbor::before(keys[i - 1], keys[i]) {
             return false;
         }
         i += 1;
@@ -202,30 +39,6 @@ pub const fn sorted(keys: &[&str]) -> bool {
     true
 }
 
-fn additional(n: u64) -> u8 {
-    match n {
-        0..=23 => n as u8,
-        24..=0xff => 24,
-        0x100..=0xffff => 25,
-        0x1_0000..=0xffff_ffff => 26,
-        _ => 27,
-    }
-}
-pub fn head(out: &mut Vec<u8>, major: u8, n: u64) {
-    let a = additional(n);
-    out.push(major << 5 | a);
-    if a >= 24 {
-        out.extend_from_slice(&n.to_be_bytes()[8 - (1 << (a - 24))..]);
-    }
-}
-pub fn write_text(out: &mut Vec<u8>, s: &str) {
-    head(out, 3, s.len() as u64);
-    out.extend_from_slice(s.as_bytes());
-}
-pub fn write_bytes(out: &mut Vec<u8>, b: &[u8]) {
-    head(out, 2, b.len() as u64);
-    out.extend_from_slice(b);
-}
 pub fn write_all<'a, T: Cbor + 'a>(out: &mut Vec<u8>, xs: impl ExactSizeIterator<Item = &'a T>) {
     head(out, 4, xs.len() as u64);
     xs.for_each(|x| x.write(out));
@@ -257,11 +70,7 @@ impl Cbor for u16 {
 }
 impl Cbor for bool {
     fn read(r: &mut Reader) -> Read<Self> {
-        match r.take(1)?[0] {
-            0xf4 => Ok(false),
-            0xf5 => Ok(true),
-            _ => Err(Malformed),
-        }
+        r.boolean()
     }
     fn write(&self, out: &mut Vec<u8>) {
         out.push(0xf4 + *self as u8);
@@ -316,7 +125,7 @@ impl<T: Cbor> Cbor for Vec<T> {
 pub struct Canonical(Rc<[u8]>);
 impl Canonical {
     pub fn new(bytes: Rc<[u8]>) -> Read<Self> {
-        whole(&bytes, |r| r.skip(0))?;
+        whole(&bytes, |r| r.any().map(|_| ()))?;
         Ok(Self(bytes))
     }
     pub fn shared(&self) -> Rc<[u8]> {

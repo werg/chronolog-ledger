@@ -10,6 +10,7 @@ use crate::imports::{ImportedRow, LedgerImport};
 use crate::kernel::{transition, Accepted, Authority, Call, Outcome};
 use crate::quorum;
 use crate::state::{require, Code, Fault, Host, OrRefuse, Rule, State, Stop, Tables, Writes};
+use crate::work::count;
 use alloc::{boxed::Box, rc::Rc, vec::Vec};
 
 /// How far a step may be dated before the latest one before it: facts can settle late, by the policy of the
@@ -48,6 +49,13 @@ pub enum Step {
     Refused { code: Code, stage: u8, fuel: u64 },
 }
 
+/// What a transaction brings, as the ledger it was sent to counts it.
+fn bytes_of(t: &Transaction) -> usize {
+    let statements: usize = t.statements.iter().map(|s| encode(s).len()).sum();
+    let imports: usize = t.imports.iter().map(|x| encode(x).len()).sum();
+    encode(&t.intent).len() + t.keys.iter().map(|k| k.len()).sum::<usize>() + statements + imports
+}
+
 /// One transaction on a ledger whose rules are `rules`, as that ledger runs it and as any other can: over so
 /// many bytes of its tables and no more. No finding stands here, since a transaction that rests on one could
 /// not be run elsewhere without its evidence, and of `home` nothing is taken that home could not look up.
@@ -59,7 +67,8 @@ pub fn run_by_rules(
     vouches: Option<&dyn Fn(&LedgerImport) -> Rule<bool>>,
     host: &impl Host,
 ) -> Rule<Step> {
-    let refused = |code: &'static str| Ok(Step::Refused { code: code.into(), stage: 1, fuel: 0 });
+    let bytes = bytes_of(t);
+    let refused = |code: &'static str| Ok(Step::Refused { code: code.into(), stage: 1, fuel: count(&t.intent.body, bytes, &[]) });
     let Some(left) = CHECKABLE_BYTES.checked_sub(encode(t).len()) else { return refused("bounds:not_checkable") };
     let of_home = |x: &LedgerImport| x.attestation.log_id == rules.home.log_id && x.attestation.domain_id == rules.home.domain_id;
     if t.imports.iter().any(|x| !matches!(x.row, ImportedRow::Object { .. }) && of_home(x)) {
@@ -86,13 +95,14 @@ pub fn run_by_rules(
         statements: &t.statements,
         imports: &t.imports,
         findings: None,
+        bytes,
         vouches,
     };
     match transition(&state, &t.intent, &call, host).map_err(Stop::Fault)? {
         Outcome::Refused { code, stage, fuel } => Ok(Step::Refused { code, stage, fuel }),
         Outcome::Accepted(accepted) => match tables.after(&accepted.writes) {
             Ok(root) => Ok(Step::Accepted { root, accepted }),
-            Err(Stop::Refused(code)) => Ok(Step::Refused { code, stage: 1, fuel: 0 }),
+            Err(Stop::Refused(code)) => Ok(Step::Refused { code, stage: 1, fuel: count(&t.intent.body, bytes, &[]) }),
             Err(fault) => Err(fault),
         },
     }

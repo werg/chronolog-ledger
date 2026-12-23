@@ -1,3 +1,4 @@
+import ChronologLedger.Work
 import ChronologLedger.View
 import ChronologLedger.Accounts
 import ChronologLedger.Effects
@@ -90,6 +91,12 @@ structure BatchContext where
   vouches : LedgerImport → Bool := fun _ => true
   /-- None where no finding can stand. -/
   findings : Option Findings := none
+  /-- How many bytes the fact brings beside evidence: the intent, the keys, the statements and the imports. -/
+  bytes : Nat := 0
+
+def BatchContext.evidence (c : BatchContext) : List ByteArray := (c.findings.map (·.evidence)).getD []
+/-- What the transition counts before any predicate runs (`Work.lean`). -/
+def BatchContext.count (c : BatchContext) (b : IntentBody) : Nat := b.count c.bytes c.evidence
 
 /-! ## Stage 1: syntax -/
 
@@ -168,7 +175,7 @@ def withinBounds (c : BatchContext) (b : IntentBody) : Prop :=
   b.definitions.length ≤ maxDefinitions ∧ b.programs.length ≤ maxPrograms ∧
   (∀ o ∈ b.proposedOutputs, o.datum.size ≤ min b.declaredBounds.maxDatumBytes maxDatumBytes ∧
     o.resources.length ≤ maxObjectResources) ∧
-  (b.redeemersByTarget.map (·.fuelLimit)).sum ≤ b.declaredBounds.maxFuel ∧ b.declaredBounds.maxFuel ≤ c.remainingFuel
+  b.steps ≤ b.declaredBounds.maxFuel ∧ b.declaredBounds.maxFuel ≤ c.remainingFuel ∧ c.count b + b.steps ≤ c.remainingFuel
 instance (c : BatchContext) (b : IntentBody) : Decidable (withinBounds c b) := by unfold withinBounds; infer_instance
 
 /-- Someone signs or something is consumed, so a transition is never anyone's; every
@@ -507,6 +514,9 @@ def commit (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) 
 /-- Everything an accepted transition did. -/
 structure Accepted where
   next : LedgerState
+  /-- What its predicates took. -/
+  steps : Nat
+  /-- With what it counted before (`BatchContext.count`). -/
   fuel : Nat
   prepared : Prepared
   statements : List (Digest32 × StatementCore)
@@ -524,27 +534,37 @@ def checkedView (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepa
     (a : Authorized) : CheckedTx :=
   ⟨b, p.id, c.effectiveTimeMs, a.loaded, statements, a.imports, c.sources, a.authority.acts, s.accounts, c.caps, s.grants⟩
 
-/-- The pure six-stage transition. A refused one writes nothing. -/
+/-- The pure six-stage transition. A refused one writes nothing, and counts all the same. -/
 def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Outcome :=
   let b := tx.body
+  let count := c.count b
   match syntaxStage c s tx with
-  | .error e => .rejected e 1 0
+  | .error e => .rejected e 1 count
   | .ok p => match authenticate c tx p.id with
-    | .error e => .rejected e 2 0
+    | .error e => .rejected e 2 count
     | .ok statements => match readStage c s b p.outputs with
-      | .error e => .rejected e 3 0
+      | .error e => .rejected e 3 count
       | .ok a => match settleStage c s b a with
-        | .error e => .rejected e 4 0
+        | .error e => .rejected e 4 count
         | .ok (balance, accounts, grants) =>
           let k := knownTo s b a.published
           let required := requiredPredicates s.grants b a.loaded k
           match checkRedeemers required b.redeemersByTarget with
-          | .error e => .rejected e 5 0
+          | .error e => .rejected e 5 count
           | .ok () => match runPredicates (checkedView c s b p statements a) k (required.zip b.redeemersByTarget) with
-            | (n, .error e) => .rejected e 5 n
+            | (n, .error e) => .rejected e 5 (count + n)
             | (n, .ok effects) => match checkFindings c s statements with
-              | .error e => .rejected e 5 n
-              | .ok () => .accepted ⟨commit c s b p a balance accounts grants effects, n, p, statements, a, balance, accounts, grants, effects⟩
+              | .error e => .rejected e 5 (count + n)
+              | .ok () => .accepted ⟨commit c s b p a balance accounts grants effects, n, count + n, p, statements, a, balance, accounts, grants, effects⟩
+
+/-- Stage 0, and all that follows: `intent` as it came, and whether what came with it could be read. What costs
+    too much by its bytes alone is not read, and what cannot be read counts its bytes. -/
+def receive (c : BatchContext) (s : LedgerState) (intent : ByteArray) (whole : Bool) : Outcome :=
+  let bytes := bytesCost c.bytes c.evidence
+  if c.remainingFuel < bytes then .rejected "bounds:exceeded" 0 bytes
+  else match decodePart Read.transitionIntent intent, whole with
+    | .ok tx, true => transition c s tx
+    | _, _ => .rejected Read.invalid 0 bytes
 
 /-- The state after a transition, accepted or not. -/
 def Outcome.state (s : LedgerState) : Outcome → LedgerState

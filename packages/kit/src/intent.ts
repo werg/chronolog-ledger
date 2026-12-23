@@ -4,10 +4,13 @@ import {
   type ResourceEntry, type SignedStatement, type StatementCore, type TransitionIntent, type Withdrawal,
 } from '@chronolog-ledger/core'
 import { encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
+import { bytesBrought, workBound } from '@chronolog-ledger/ledger-program/work'
 
 export interface LedgerId { logId: Uint8Array; domainId: string }
 /** The ledger an intent is for, and the authority cut it names. */
 export interface LedgerRef extends LedgerId { authorityCutMs: bigint }
+/** With the most fuel one transition of it may count (`workBound`), by the binding in force. */
+export interface LedgerTerms extends LedgerRef { maxFuel: bigint }
 /** What a predicate is given to judge one thing by. */
 export interface Judged { redeemer?: Uint8Array; fuel?: bigint }
 export interface Guarded { object: ObjectRef; redeemer?: Uint8Array; fuel?: bigint }
@@ -108,7 +111,7 @@ export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
   const revoke = [...(plan.revoke ?? [])].sort((a, b) => compareBytes(a.objectId, b.objectId))
   revoke.forEach((x, i) => redeem('revocation', i, x))
   return {
-    ...ledger, requiredSigners: [...plan.signers].sort(compareBytes), consumedInputs: inputs.map(x => ref(x.object)),
+    logId: ledger.logId, domainId: ledger.domainId, authorityCutMs: ledger.authorityCutMs, requiredSigners: [...plan.signers].sort(compareBytes), consumedInputs: inputs.map(x => ref(x.object)),
     withdrawals: withdrawals.map(({ principalId, resourceId, amount }) => ({ principalId, resourceId, amount })),
     readOnlyRefs: [...(plan.refs ?? []).map(r => ({ kind: 'object' as const, objectRef: ref(r) })),
       ...allStatements(ledger, plan).map(s => ({ kind: 'statement' as const, digest: statementDigest(s.core) })),
@@ -149,11 +152,21 @@ export function signIntent(body: IntentBody, signers: readonly Signer[]): Transi
   const payload = sigPayload(body.logId, body.domainId, txId(body))
   return { body, signatures: body.requiredSigners.map(who => signerFor(signers, who).sign(payload)) }
 }
+/** Everybody whose key a transition brings: who signs it, and who signed its statements. */
+const signersOf = (body: IntentBody, statements: readonly SignedStatement[]) =>
+  [...body.requiredSigners, ...statements.flatMap(s => s.core.signers)].filter((x, i, all) => all.findIndex(y => equalBytes(x, y)) === i)
+/** One that counts more than the ledger allows is an error here, before anybody is asked to sign it. */
+export function requireWork(ledger: LedgerTerms, plan: IntentPlan, body: IntentBody): void {
+  // Signatures and keys count by their size, which is always the same
+  const carried = carriedBy(ledger, plan), signed = { body, signatures: body.requiredSigners.map(() => new Uint8Array(3309)) }
+  const work = workBound(body, bytesBrought({ intent: signed, keys: signersOf(body, carried.statements).map(() => new Uint8Array(1952)), ...carried }), carried.evidence)
+  if (work > ledger.maxFuel) throw new RangeError(`LEDGER_WORK_TOO_LARGE:${work}>${ledger.maxFuel}`)
+}
 /** A signed transition ready to submit: the intent, its statements and every key a replica needs to check them. */
-export function signTransition(ledger: LedgerRef, plan: IntentPlan, signers: readonly Signer[], others: readonly Principal[] = []) {
-  const intent = signIntent(buildIntent(ledger, plan), signers), carried = carriedBy(ledger, plan)
-  const need = [...intent.body.requiredSigners, ...carried.statements.flatMap(s => s.core.signers)].filter((x, i, all) => all.findIndex(y => equalBytes(x, y)) === i)
-  const keys = need.map(who => {
+export function signTransition(ledger: LedgerTerms, plan: IntentPlan, signers: readonly Signer[], others: readonly Principal[] = []) {
+  const body = buildIntent(ledger, plan), carried = carriedBy(ledger, plan)
+  requireWork(ledger, plan, body)
+  const intent = signIntent(body, signers), keys = signersOf(body, carried.statements).map(who => {
     const p = [...signers, ...others].find(x => equalBytes(x.principalId, who))
     if (!p) throw new TypeError('intent: missing key')
     return p.publicKey
@@ -161,7 +174,7 @@ export function signTransition(ledger: LedgerRef, plan: IntentPlan, signers: rea
   return { intent, keys, ...carried }
 }
 export function signStatement(ledger: LedgerRef, typeId: Uint8Array, payload: Uint8Array, signers: readonly Signer[]): SignedStatement {
-  const core: StatementCore = { ...ledger, typeId, payload, signers: signers.map(s => s.principalId).sort(compareBytes) }
+  const core: StatementCore = { logId: ledger.logId, domainId: ledger.domainId, authorityCutMs: ledger.authorityCutMs, typeId, payload, signers: signers.map(s => s.principalId).sort(compareBytes) }
   const digest = statementDigest(core)
   return { core, signatures: core.signers.map(who => signerFor(signers, who).sign(digest)) }
 }

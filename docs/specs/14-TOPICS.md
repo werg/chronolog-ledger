@@ -193,6 +193,10 @@ A window is closed for the entries of one owner as soon as the validators have d
 
 The second is needed for this reason. An account holds 1. Ada sends 2, which is refused, then 1, which goes through. Now a deposit of 1 comes in, dated before both. The 2 go through, and the 1 is refused. With the rule, the payment of 1 has to wait, since 2 and 1 are more than the account holds. A small program went through 945,000 such cases with three payments and up to two late deposits. "The account covers this payment" was wrong in 30,521 of them, the rule above in none.
 
+**An entry over somebody else's topic holds up nobody's other payments.** As long as it is open there, it counts among what takes from the account, with all it could cost. So the next payment is final if the balance covers both. It waits only if the money is not enough for both, or if the open entry changes more than money there, such as a device.
+
+**If such an entry is out, it needs a new date, and so a new number and signature.** Whoever does not want to be there for that signs only the body, with `once` and its last minute, and has somebody else enter it (section 3). Any carrier can then enter the same body again, and it takes effect once.
+
 A refusal for lack of money is final only when everything up to it is closed, because a deposit can come from anywhere.
 
 ## 7. Shards

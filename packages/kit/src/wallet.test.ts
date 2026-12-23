@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { type IntentBody, type VersionedObject } from '@chronolog-ledger/core'
+import { encodeLedgerCbor, encodeTransitionIntent, type IntentBody, type VersionedObject } from '@chronolog-ledger/core'
 import { asset, buildIntent, defineAsset, formatAmount, offer, parseAmount, transfer, Wallet, type Approve, type IntentReview } from './index.js'
 import { owned, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 import { executeTransition } from '@chronolog-ledger/ledger-program'
@@ -12,7 +12,7 @@ function world() {
   const ledger = { ref: l.ref, object: async (id: string) => l.state.objects.get(id) ?? null,
     submit: async (t: Parameters<Wallet<string>['ledger']['submit']>[0], { commandId }: { commandId: string }) => {
       submitted.push(commandId)
-      const result = executeTransition(l.state, t.intent, l.context(t))
+      const result = executeTransition(l.state, t.intent, l.context(t.intent, t))
       if (!result.ok) return result.code
       l.state = result.state
       return 'accepted'
@@ -40,7 +40,16 @@ describe('a wallet', () => {
     const body = buildIntent(l.ref, transfer([mine], a, b, $(1n))) as IntentBody & { proposedOutputs: { ownership: unknown }[] }
     const signature = await wallet(alice, () => { body.proposedOutputs[0]!.ownership = owned(mallory); return true }).sign(body)
     expect(signature).not.toBeNull()
-    expect(executeTransition(l.state, { body, signatures: [signature!] }, l.context())).toMatchObject({ ok: false, code: 'auth:invalid_signature' })
+    expect(executeTransition(l.state, { body, signatures: [signature!] }, l.context({ body, signatures: [signature!] }))).toMatchObject({ ok: false, code: 'auth:invalid_signature' })
+  })
+  it('asks nobody to sign what counts more than the ledger allows', async () => {
+    const { l, $, mine, submitted } = world(), plan = transfer([mine], a, b, $(30n)), asked: IntentReview[] = []
+    // 2,000, three objects and two entries, and a byte each: the intent with its signature, and the key
+    const work = 34_000n + BigInt(encodeLedgerCbor(encodeTransitionIntent(l.sign(plan))).length + alice.publicKey.length)
+    const wallet = (maxFuel: bigint) => new Wallet({ ref: { ...l.ref, maxFuel }, object: async (id: string) => l.state.objects.get(id) ?? null, submit: async () => { submitted.push('sent'); return 'sent' } }, alice, r => { asked.push(r); return true })
+    await expect(wallet(work - 1n).send(plan)).rejects.toThrow(`LEDGER_WORK_TOO_LARGE:${work}>${work - 1n}`)
+    expect([asked, submitted]).toEqual([[], []])
+    expect(await wallet(work).send(plan)).toBe('sent')
   })
   it('collects the signatures of others, each on their own review', async () => {
     const { l, $, mine, wallet } = world(), eur = asset(TEST_LEDGER, b, { name: 'eur' })

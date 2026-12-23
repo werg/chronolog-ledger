@@ -15,6 +15,7 @@ import { checkImport, isConfigured } from './imports.js'
 import { encode, guardCodec, refKey, Rejection, requireRule, sameRef, strictlySorted } from './rules.js'
 import { importKey, objectBytes, type EffectIntention, type EffectValue, type LedgerState } from './state.js'
 import { predicateContext, type Checked } from './view.js'
+import { stepsAllowed, workOf } from './work.js'
 
 /**
  * The ledger's transition kernel, run by the page-log reducer (`reducer.ts`) on every replica.
@@ -66,6 +67,8 @@ export interface BatchContext {
   findings?: { readonly evidence: readonly Uint8Array[]; readonly holds: (finding: Uint8Array, evidence: Uint8Array, state: LedgerState) => boolean }
   /** Another word on what an import shows, for a ledger that can tell by itself. */
   vouches?: (x: LedgerImport) => boolean
+  /** How many bytes the fact brings beside evidence: the intent, the keys, the statements and the imports (`bytesBrought`). */
+  bytes: number
 }
 
 /** State no kernel wrote: a fault on a replica's own tables, and no evidence when a witness brings it. */
@@ -118,7 +121,7 @@ export function materializeOutputs(body: IntentBody, id = txId(body)): Versioned
 }
 
 /** Stage 1: the intent is well formed, for this ledger, in its window and bounds, and not a repeat. */
-function syntax(state: LedgerState, intent: TransitionIntent, ctx: BatchContext) {
+function syntax(state: LedgerState, intent: TransitionIntent, ctx: BatchContext, work: bigint) {
   const b = intent.body, lim = b.declaredBounds
   const id = guardCodec(() => {
     // Every reader of a stored transition decodes what was signed, exactly
@@ -135,7 +138,7 @@ function syntax(state: LedgerState, intent: TransitionIntent, ctx: BatchContext)
     count('import') <= MAX_TX_IMPORTS && count('statement') <= MAX_TX_STATEMENTS && b.capabilityUses.length <= MAX_TX_USES && b.revocations.length <= MAX_TX_REVOCATIONS &&
     b.definitions.length <= MAX_TX_DEFINITIONS && b.programs.length <= MAX_TX_PROGRAMS &&
     b.proposedOutputs.every(o => o.datum.length <= datumLimit && o.resources.length <= MAX_OBJECT_RESOURCES) &&
-    b.redeemersByTarget.reduce((n, r) => n + r.fuelLimit, 0n) <= lim.maxFuel && lim.maxFuel <= ctx.remainingStatementFuel, 'bounds:exceeded')
+    stepsAllowed(b) <= lim.maxFuel && lim.maxFuel <= ctx.remainingStatementFuel && work + stepsAllowed(b) <= ctx.remainingStatementFuel, 'bounds:exceeded')
   // A transition with neither signer nor input would be anyone's, and repeatable
   requireRule(b.requiredSigners.length + b.consumedInputs.length > 0 && strictlySorted(b.requiredSigners) && strictlySorted(b.revocations) &&
     b.requiredSigners.length === intent.signatures.length && strictlySorted(b.consumedInputs.map(r => r.objectId)) &&
@@ -283,12 +286,12 @@ export type TransitionResult =
   /** `outputs` follow the intent's; those paid into accounts are not objects of the ledger. */
   | { ok: true; state: LedgerState; txId: Bytes32; outputs: VersionedObject[]; effects: EffectIntention[]; fuelUsed: bigint }
 
-/** Pure six-stage transition. Host faults always escape the rejection path. */
+/** Pure six-stage transition. Host faults always escape the rejection path. `fuelUsed` is what it counted beforehand (`work.ts`) and the steps of its predicates, also of one refused. */
 export function executeTransition(state: LedgerState, intent: TransitionIntent, ctx: BatchContext): TransitionResult {
-  let stage = 1, fuelUsed = 0n
+  let stage = 1, fuelUsed = workOf(intent.body, ctx.bytes, ctx.findings?.evidence)
   try {
     const b = intent.body
-    const { id, plan, outputs, key } = syntax(state, intent, ctx)
+    const { id, plan, outputs, key } = syntax(state, intent, ctx, fuelUsed)
     stage = 2
     const statements = authenticate(intent, id, ctx)
     stage = 3

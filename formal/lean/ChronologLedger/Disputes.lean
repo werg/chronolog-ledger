@@ -95,6 +95,8 @@ structure Judge where
   opened_root : ∀ {w r s}, opened w r = some s → s.root commits = .ok r
   /-- Whether a transaction, with all it reads of a state, is within the size bound. -/
   fits : LedgerState → Transaction → Bool
+  /-- How many bytes it brings (`BatchContext.bytes`). -/
+  bytes : Transaction → Nat
   /-- What the other findings ask. -/
   others : LedgerState → ByteArray → ByteArray → Bool
   nameRules : Rules → Digest32
@@ -120,6 +122,7 @@ def Rules.context (r : Rules) (j : Judge) (t : Transaction) (atMs : Nat) (factId
   caps := r.holders.filter fun h => h.1 ∈ t.intent.body.requiredSigners ++ t.statements.flatMap (·.core.signers)
   openPrograms := r.openPrograms
   remainingFuel := r.maxFuel
+  bytes := j.bytes t
   verify := j.verify
   commits := j.commits
   effectId := effectId
@@ -134,8 +137,8 @@ def Rules.takes (r : Rules) (x : LedgerImport) : Bool := match x.row with
   | _ => ¬(x.attestation.logId = r.homeLog ∧ x.attestation.domainId = r.homeDomain)
 
 def runByRules (j : Judge) (r : Rules) (s : LedgerState) (t : Transaction) (c : BatchContext) : Outcome :=
-  if j.fits s t then if t.imports.all r.takes then transition c s t.intent else .rejected "import:not_checkable" 1 0
-  else .rejected "bounds:not_checkable" 1 0
+  if j.fits s t then if t.imports.all r.takes then transition c s t.intent else .rejected "import:not_checkable" 1 (c.count t.intent.body)
+  else .rejected "bounds:not_checkable" 1 (c.count t.intent.body)
 
 def sameObject (a b : VersionedObject) : Bool := match encodeLedgerCbor a.encode, encodeLedgerCbor b.encode with
   | .ok x, .ok y => x = y
@@ -314,11 +317,12 @@ theorem lax_transition {c : BatchContext} {s : LedgerState} {tx : TransitionInte
   have e4 : settleStage { c with vouches := fun _ => true } s tx.body a.authorized = .ok (a.balance, a.accounts, a.grants) := st.settleOk
   have e5 := st.redeemersOk
   have e6 : runPredicates (checkedView { c with vouches := fun _ => true } s tx.body a.prepared a.statements a.authorized) (knownTo s tx.body a.authorized.published)
-    ((requiredPredicates s.grants tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published)).zip tx.body.redeemersByTarget) = (a.fuel, .ok a.effects) := st.runOk
+    ((requiredPredicates s.grants tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published)).zip tx.body.redeemersByTarget) = (a.steps, .ok a.effects) := st.runOk
   have e7 : checkFindings { c with vouches := fun _ => true } s a.statements = .ok () := st.foundOk
   have e8 : a.next = commit { c with vouches := fun _ => true } s tx.body a.prepared a.authorized a.balance a.accounts a.grants a.effects := st.nextIs
+  have e9 : a.fuel = ({ c with vouches := fun _ => true } : BatchContext).count tx.body + a.steps := st.fuelIs
   unfold transition
-  simp only [e1, e2, e3, e4, e5, e6, e7, ← e8]
+  simp only [e1, e2, e3, e4, e5, e6, e7, ← e8, ← e9]
 
 /-! ### Steps -/
 

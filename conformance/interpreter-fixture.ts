@@ -43,26 +43,30 @@ export function escrowLedger() {
   return { ledger, p, deal, buyer, seller, arbiter, other, lock: p.lock(p.coins[0]!, deal) }
 }
 
-/** The same programs, on the wire, run by Lean's evaluator, in batches a ledger value can hold. */
-export async function leanEvaluations(cases: Invocation[]): Promise<WasmEvaluation[]> {
-  const batches: unknown[][] = []
+/** A program, a context and a limit, as they are encoded in a request. */
+export type EncodedCase = readonly [program: Uint8Array, view: Uint8Array, limit: bigint]
+/** The same programs, on the wire, run by Lean's evaluator. */
+export const leanEvaluations = (cases: Invocation[]) => leanAnswers(cases.map(c => [encodeCrlProgram(c.program), encodeTransitionContext(c.view), c.limit]))
+/** In batches a ledger value can hold. */
+export async function leanAnswers(cases: readonly EncodedCase[]): Promise<WasmEvaluation[]> {
+  const batches: EncodedCase[][] = []
   let size = Infinity
   for (const c of cases) {
-    const program = encodeCrlProgram(c.program), view = encodeTransitionContext(c.view)
-    size += program.length + view.length + 32
-    if (size > 1_000_000) { batches.push([]); size = program.length + view.length + 32 }
-    batches.at(-1)!.push([program, view, c.limit])
+    const more = c[0].length + c[1].length + 32
+    size += more
+    if (size > 1_000_000) { batches.push([]); size = more }
+    batches.at(-1)!.push(c)
   }
   const out: WasmEvaluation[] = []
   for (const batch of batches) out.push(...await leanBatch(batch))
   return out
 }
 // Waited for, not blocked on: a vitest worker that does not answer for a minute fails its run
-async function leanBatch(batch: unknown[]): Promise<WasmEvaluation[]> {
+async function leanBatch(batch: readonly EncodedCase[]): Promise<WasmEvaluation[]> {
   const cwd = fileURLToPath(new URL('../formal/lean/', import.meta.url))
   const output = await new Promise<string>((resolve, reject) => {
     execFile('lean', ['--run', 'Oracle/Parity.lean'], { cwd, env: { ...process.env, LEAN_PATH: cwd + '.lake/build/lib/lean' }, encoding: 'utf8' },
-      (error, stdout) => { if (error) reject(error); else resolve(stdout) }).stdin!.end(encodeLedgerCbor(toCbor(batch)))
+      (error, stdout) => { if (error) reject(error); else resolve(stdout) }).stdin!.end(encodeLedgerCbor(toCbor(batch.map(c => [...c]))))
   })
   return output.trim().split('\n').map((line): WasmEvaluation => {
     const [code, n] = line.split(' ')

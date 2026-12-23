@@ -26,8 +26,9 @@ structure Stages (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a
     tx.body.redeemersByTarget = .ok ()
   runOk : runPredicates (checkedView c s tx.body a.prepared a.statements a.authorized) (knownTo s tx.body a.authorized.published)
     ((requiredPredicates s.grants tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published)).zip
-      tx.body.redeemersByTarget) = (a.fuel, .ok a.effects)
+      tx.body.redeemersByTarget) = (a.steps, .ok a.effects)
   foundOk : checkFindings c s a.statements = .ok ()
+  fuelIs : a.fuel = c.count tx.body + a.steps
   nextIs : a.next = commit c s tx.body a.prepared a.authorized a.balance a.accounts a.grants a.effects
 
 theorem accepted_stages {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}

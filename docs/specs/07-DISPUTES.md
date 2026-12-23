@@ -205,9 +205,13 @@ What a freezer can still do is what the asset promises everybody: delay a payout
 
 ## 7. Size and cost
 
-**The bound.** On a checkable ledger a step may have a size of 512 KiB (`CHECKABLE_BYTES`). Its size is counted by the rule of §7.2 and not measured. A larger one is refused (`bounds:not_checkable`), on the away ledger and in the re-run at home alike. It may declare at most 4,000,000 statement fuel (`CHECKABLE_FUEL`).
+**The bound.** On a checkable ledger a step may have a size of 512 KiB (`CHECKABLE_BYTES`). Its size is counted by the rule of §7.2 and not measured. A larger one is refused (`bounds:not_checkable`), on the away ledger and in the re-run at home alike. It may count at most 4,000,000 fuel in all (`CHECKABLE_FUEL`; [Spec 03 §2.2](03-RESOURCES-AND-AUTHORITY.md) says what counts).
 
 > **Not built yet.** The kernels still add up the tree nodes a step really reads, in the old tree. The table below was measured with that. The rule of §7.2 comes with the state tree and replaces it.
+
+**What showing one costs.** Whoever is shown a step or a refusal has to run it, so it costs what the transaction in it counts, by its own word. A home therefore needs a `maxFuel` with room for that and for the evidence itself: the default is 10,000,000.
+
+**A ledger that holds vaults cannot be checkable itself.** To run a step that rests on a finding, somebody else would need the evidence inside the evidence. So no finding stands in a re-run, and a checkable ledger refuses every transition that rests on one (`finding:not_found`). There are no vaults inside vaults: a checkable ledger may have a signed bridge to a third one, and no checked one.
 
 **Measured** through the real reducer in Chronolog's QuickJS sandbox, on a machine with a load of about 20 (`conformance/dispute-cost.test.ts`):
 
@@ -215,14 +219,14 @@ What a freezer can still do is what the asset promises everybody: delay a payout
 |---|---:|---:|---:|
 | A payment | 8.4 KB | 0.29 s | 0.07 s |
 | As many payments into full leaves as the bound allows (10) | 511 KB | 3.3 s | 3.7 s |
-| A contract that uses 1,911,089 statement fuel | 16 KB | 0.70 s | 0.72 s |
+| A contract that uses 2,295,445 statement fuel | 16 KB | 1.5 s | 0.6 s |
 | Home's committee handed over there, by the most members there may be, 58, who all sign | 386 KB | 8.9 s | 3.1 s |
 | The same, requested, and refused for one signature too few | 386 KB | | 4.3 s |
 | A state signed by 58 | 307 KB | | 0.9 s |
 
-The last three were measured later, at a load of about 30.
+The last three were measured later, at a load of about 30, and the contract again at 45, when the prices of its steps had changed.
 
-* **Fuel.** 4,000,000 statement fuel comes to about 330,000 of a fact's. That fits twice into the least any fact has (1,000,000, on a Tendriller page), so home's own contracts have room beside it; the test asserts it.
+* **Fuel.** 4,000,000 steps of predicates come to about 330,000 of a fact's. That fits twice into the least any fact has (1,000,000, on a Tendriller page), so home's own contracts have room beside it; the test asserts it.
 * **Keeping all replicas busy.** Calculated from the table: at 3.7 s an answer, an hour takes some 970 of them and half a gigabyte of evidence. Each answer uses up a question, and someone who plays both sides leaves `fee` in the vault for each, so an hour costs 970 `fee`s. A finding may also be shown without any question. That is no new way to keep replicas busy: a fact that uses up its fuel in a contract takes them seconds too, and what a home asks for a fact covers both.
 * **Asking more than home can answer.** Each answer has to be made within `answerMs`, and home takes some 23,000 of the largest in a day. Whoever has that many different questions open at once can have an honest post struck: they lose 2×`fee` for each that was answered, get the others back, and win `bond`. The vault loses nothing by it, but if it goes on, no state stands and the vault closes by its tip. One transition can answer up to 16 questions if they ask for the same, so they must be different: as many large requests at home, some 12 GB, or large steps away. So `fee` has to be more than nothing, and 23,000×2×`fee` far more than `bond`.
 * **Data** has to fit in one transaction. Whoever posts a longer history splits it into a chain of posts.
@@ -441,6 +445,7 @@ About the very programs the kit ships (`Checked.lean`; `conformance/golden-vecto
 **Not proved:**
 
 * That the guard lets a strike through when it should. `checked.test.ts` tests it.
+* Whether a finding holds. Lean's kernel takes that as given (`Findings.holds` in `Kernel.lean`), and its oracle says that none does. So in the comparisons with Lean no finding ever stands. What each finding needs is compared between the TypeScript kernel and Rust alone, in `judge-parity.test.ts`, and for one large one in `work.test.ts`.
 * That `judge.ts` does what Lean's `Judge` does. The kernel and the guards are compared step by step with Lean, the judge was only written after it by hand: the oracle has no witnesses.
 * Anything about the claim's policy on the away ledger, or about a watcher.
 

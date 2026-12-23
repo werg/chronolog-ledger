@@ -1,6 +1,6 @@
 //! Chronolog's prolly tree over the ledger's rows: the root of a whole tree, and checking a path in one
 //! (`formal/lean/ChronologLedger/Prolly.lean`, `ProllyPath.lean`). The suites compare roots with it.
-use crl_core::cbor::V;
+use ledger::value::V;
 use ledger::ids::{content_ref, hex, prefixed, sha256, Id};
 use ledger::state::{Key, Rows};
 
@@ -190,7 +190,7 @@ pub fn proves(root: &Id, key: &Key, value: Option<&[u8]>, proof: &[u8]) -> bool 
     check(root, &storage_key(key), value.map(stored), proof).unwrap_or(false)
 }
 pub fn check(root: &Id, key: &[u8], value: Option<Vec<u8>>, proof: &[u8]) -> Option<bool> {
-    let proof = crl_core::cbor::decode(proof).ok()?;
+    let proof = V::decode(proof).ok()?;
     let field = |name| proof.field(name).ok();
     let [mode, domain, chunker, count, height, merkle, node] = field("rootHeader")?.items().ok()? else { return None };
     let [target, min, max] = chunker.items().ok()? else { return None };

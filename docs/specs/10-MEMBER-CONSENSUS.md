@@ -131,8 +131,11 @@ What cannot be excluded is that somebody signs two histories and shows each to s
 **Validators vote on what comes next in each topic.** A *place* is a topic and all of its history so far. An entry has a place in every topic it writes, and none in those it only adds to (Spec 14 §3). With *n* validators, of whom *L* may lie:
 
 1. **One exchange.** Each validator names the earliest entry it holds that can come next there. **More than (*n* + 3*L*) ÷ 2** votes for the same one make it final. Votes go on being counted as they arrive.
-2. **If they do not agree,** when *n* − *L* have voted in the same place and nothing has enough, the same validators settle this one place with Malachite, which Chronolog has already (a protocol of Tendermint's kind: whoever proposes changes with each try). Its messages are votes like the others (section 2): ordinary entries in the validator's chain, so a second answer to the same question shows there too. A proposal carries the first votes of *n* − *L* validators, and is valid only if no other entry has more than (*n* − *L*) ÷ 2 of them.
+2. **If they do not agree,** when *n* − *L* have voted in the same place and nothing has enough, the same validators settle this one place with Malachite, which Chronolog has already (a protocol of Tendermint's kind: whoever proposes changes with each try). Its messages are votes like the others (section 2): ordinary entries in the validator's chain, so a second answer to the same question shows there too. A proposal carries the first votes of *n* − *L* validators and the entries they name, and leaves its proposer no choice: it is the entry with more than (*n* − *L*) ÷ 2 of these votes, or else the earliest one named that can come next. With a choice, a lying proposer could take a later entry and put out the earlier ones.
 3. **What can come next** is an entry that writes the topic and is dated after the last one in its history, by date and then id. A vote for anything else counts as one for none.
+4. **It must also have a right to write there,** judged from the topic's own state at that place: signed by a device of the account, by its helpers, by the holder of a permission it gave, by a freezer, or a `finish` that is due. In a contract's topic everybody may. Otherwise a stranger could name somebody's account in an entry that is refused when it runs, but has taken the place of a real payment. Whoever lacks what this takes does not vote yet, and asks for it.
+5. **In a topic that is not the signer's own, an entry can come next only once it is final in the own topics of all who signed it.** Every signer's topic is written anyway. So a device is judged where its removal would stand, and garbage costs its sender a number of a valid device.
+6. **When a validator votes.** At once for what the account's own devices signed. For everything else only when its own clock is past the entry's date by a wait: long enough for a message, one exchange, another message and twice the difference of the clocks, about 1.1 s with messages of 300 ms and clocks 100 ms apart (calculated). So the dates sort the entries, nobody overtakes an owner, and an entry over two topics comes in time in the second. A contract may name a shorter wait in its record, and then more entries come too late there.
 
 **An entry is in when it is final in every topic it writes. It is out as soon as one of them has gone past its date without it.** Then it has no effect anywhere, and its author dates it anew. Nothing that is out ever comes back.
 
@@ -143,8 +146,8 @@ What cannot be excluded is that somebody signs two histories and shows each to s
 - *If validators disagree, it is about one topic,* and step 2 settles that one place, as between any two entries.
 - *Somebody who lacks an entry has another root.* That is no disagreement. They ask for the topics that changed since the last closing, about 200 between two hourly ones in a group of 500 (calculated), fetch what they lack, and vote again. This is no second answer: it says the same of every place both votes speak of.
 - *A topic is closed up to* T *also by any entry dated after* T *that is final there,* since the dates only rise. So it does no harm if such an entry gets the place and not the closing: the history up to *T* is the same.
-- *When to vote.* Only when the validator's own clock is past *T* by a set wait, so that what is under way gets in.
-- *A quiet time is skipped:* a validator votes for *T* if something became final since the last closing, if it holds something dated after *T* while anything before *T* is open, or if a device asks. Votes of others for a *T* at which nothing has changed call for nothing.
+- *When to vote.* Only when the validator's own clock is past *T* by a set wait, so that what is under way gets in. It is no shorter than the longest wait for an entry and one more exchange. A ledger that reckons with liars refuses a wait of 0, and an interval shorter than the wait and one exchange.
+- *A quiet time is skipped:* a validator votes for *T* if something became final since the last closing, if it holds something dated after *T* while anything before *T* is open, or if a device asks. A vote for *T* brings the reason why it is not skipped, and whoever gets a true one votes too. Otherwise only some would have used their vote for *T*, and the next entry in each topic would need step 2.
 - *If the ledger changes the interval,* the old times go on up to the first one at or after the change, and the new interval counts from there.
 
 A closing is final when every topic is closed up to *T*. The state there has one root, which the validators sign with their next vote. By then everything up to *T* is settled, so there is only one right root for each *T*, and whoever signs two shows that they lie. Votes are always counted by place: a validator counts once in each, whatever roots it named. **Not checked by a model yet:** the pure functions in Chronolog know only closings that name every topic, and only those have been through random runs here.
@@ -175,7 +178,7 @@ A closing is final when every topic is closed up to *T*. The state there has one
 | A payment, or anything only one person does with their own things | One exchange. Two entries at one moment happen only if the person sends them from two devices, or cheats |
 | Paying in | Nothing to wait for: it is an add, and is final with the payer's side |
 | A contract few people use | One exchange, unless two use it at the same moment |
-| A contract many use at once | Validators wait a moment before they vote, so that the dates sort the entries. If they still differ, step 2 |
+| A contract many use at once | The wait, then one exchange. If the validators still differ, step 2 |
 | An entry over several topics | As fast as the slowest of them |
 | A closing, and with it a refusal for lack of money or a change of who validates | One exchange after a short wait for what is still under way |
 
@@ -199,7 +202,7 @@ A closing is final when every topic is closed up to *T*. The state there has one
 
 **Still open**
 
-- *How long to wait* in a topic many use, and what it costs to sign many histories. One vote can name many places, under one signature. That matters most if somebody dates many late entries just before a closing, to force step 2 in many topics at once. How many a group can bear has to be measured.
+- *What it costs* to sign many histories. One vote can name many places, under one signature. That matters most if somebody dates many late entries just before a closing, to force step 2 in many topics at once. How many a group can bear has to be measured.
 - *A new device* that starts at a closing needs what each topic's history was there, or it cannot check the first vote after it. So the digest of each topic's history stands in the state.
 - *Memory and speed* of step 2 with several hundred validators. **It needs no privileged ones:** any set that everybody knows beforehand will do, and it is another one for each group and period. Chronolog's present code takes a committee named in the domain, so it gets a driver for single questions.
 
