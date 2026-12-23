@@ -183,13 +183,24 @@ What cannot be excluded is that somebody signs two histories and shows each to s
 | Validators | *L* | Closed after | The fast way (section 7) |
 | --: | --: | --: | :-- |
 | 3 | 0 | 6 s | one exchange |
-| 4 | 1 | 8 s | does not work |
-| 7 | 1 | 8 s | one exchange |
+| 4 | 1 | 8 s | only when all four vote and agree |
+| 6 | 1 | 8 s | one exchange, with one missing or lying |
+| 7 | 1 | 8 s | one exchange, with one missing or lying |
 | 20 | 2 | 10 s | one exchange |
 | 50 | 5 | 16 s | one exchange |
 | 100 | 10 | 26 s | one exchange |
-| 100 | 20 | 46 s | does not work |
-| 100 | 33 | 72 s | does not work |
+| 100 | 20 | 46 s | only with at most 19 missing or lying |
+| 100 | 33 | 72 s | only when all vote and agree |
+
+**Short rounds cost traffic.** Each validator signs once a round while something is undecided, so in a busy ledger all the time. Signatures alone, to each validator, a day (calculated):
+
+| Validators | Rounds of 1 s | 5 s |
+| --: | --: | --: |
+| 4 | 1.1 GB | 0.2 GB |
+| 20 | 5.7 GB | 1.1 GB |
+| 100 | 29 GB | 5.7 GB |
+
+So a large ledger takes longer rounds, and then the fast way matters more.
 
 An entry can be known to be in long before that, as soon as enough have listed it. What takes the time is to know that nothing earlier comes any more.
 
@@ -215,7 +226,8 @@ It looks at one entry and one set of validators, and at steps by the clock, befo
 
 - *A lazy one* finds only liars to sign, and those are too few.
 - *An honest one* cannot be pushed out. The liars refuse, but the honest ones sign, and by section 4 one honest validator is enough to get the renewal in.
-- *Whoever admits members cannot take the ledger over with them.* Of those who enrolled less than `noticeMs` ago, no more than *L* count at once, the oldest first. So many who are let in together count one after another, or after the time in which the others can object. **Open:** the same for putting people out. Whoever could put out many honest validators at once would get there too, so that has to wait like a change of the rules.
+- *Whoever admits members cannot take the ledger over with them.* Of those who enrolled less than `noticeMs` ago, no more than *L* count at once, the oldest first. So many who are let in together count one after another, or after the time in which the others can object.
+- *Somebody whose key was stolen can be stopped at once,* and nobody gains by stopping others. A stopped validator's votes no longer count, but the number needed stays the same until the period ends. In the next one it is not present. It stays among the enrolled, by whom *L* is counted, until taking it out has waited `noticeMs`. At worst nothing goes on: with 100 enrolled and *L* = 10 that takes more than 44 stopped or missing within one period, or fewer than 31 left for the next. With 20 and 2 it is 8 and 7, with 6 and 1 it is 2 and 4.
 - *It is cheap.* Each validator signs one list a period of all who answered it, and whoever is on *L* + 1 lists is renewed. With 100 validators and an hour that is about 8 MB a day (calculated).
 - Whoever drops out loses nothing but the period. They sign up again for the next one, with nobody's help but an invitation's.
 
@@ -235,7 +247,7 @@ If too few are present when a period ends, the last ones who counted go on count
 
 **Built, not wired:** the rule of section 4 and the one for who is present, as pure functions in Chronolog (branch `member-votes`: `nextRound`, `mayList`, `closesThrough`, `presentSegments`). At least one liar is reckoned with from four enrolled on. With three or fewer it is none, and then one signer with two chains can split the others: that is a setting for people who trust each other.
 
-**How a new device learns who signs now,** without going through every period (design, by reasoning). At most *L* of those enrolled lie. So a device that knows the enrolled of some earlier time believes a later root of the authority if *L* + 1 of them signed it, and that root says who is enrolled and present now. With 100 enrolled and *L* = 10 that is 11 signatures, or 36 KB. **A jump has a longest length,** since those who left long ago may have sold their keys. An invitation or a link names a recent root, so that one jump is enough.
+**How a new device learns who signs now,** without going through every period (design, by reasoning). At most *L* of those enrolled lie. So a device that knows the enrolled of some earlier time believes a later root of the authority if *L* + 1 of them signed it, and that root says who is enrolled and present now. With 100 enrolled and *L* = 10 that is 11 signatures, or 36 KB. **Such a jump may be at most `noticeMs` long,** since those who left may lose or sell their keys. For longer ones as many signatures are needed as decide. Where validators lock a deposit, the jump has to be shorter than the time for which it stays locked. Whoever leaves deletes the seat key once the last votes they owe are given. It signs votes only, so nothing is lost with it. An invitation or a link names a recent root, so that one jump is enough.
 
 ## 6. Shards
 
@@ -298,7 +310,7 @@ Whoever signs two entries for the same place only holds up their own topic.
 
 **Two kinds of chain work together.** Each device signs a chain of its own entries (Spec 14 §4.1), so a gap shows, and so does a second continuation. A validator lets in only one entry after another in such a chain, and only when it has the ones before. The validators' histories of a topic then settle what the chains cannot: which of two continuations counts, and what comes first when two devices or two people act on the same thing.
 
-**It needs *n* > 5 × *L*** to work without the liars' help, because the honest votes alone must be enough. Otherwise nothing false happens, and section 4 decides. With *L* a tenth of those enrolled, more than half must be present. With a fifth it hardly ever works. **That speaks for a tenth as the default.**
+**It needs *n* > 5 × *L*** to work without the liars' help, because the honest votes alone must be enough. So with one liar it takes six validators. Four or five can do it only when all of them vote and agree. Otherwise nothing false happens, and section 4 decides. With *L* a tenth of those enrolled, more than half must be present. With a fifth it hardly ever works. **That speaks for a tenth as the default.**
 
 **In shards** the same holds for those drawn. With 1,000 present, of whom 100 lie, a shard of 300 that reckons with 59 has more liars than that about 5 times in 100 billion draws (calculated). With 200 liars it does not work, and shards decide by section 4.
 
