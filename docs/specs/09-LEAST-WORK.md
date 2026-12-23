@@ -263,6 +263,18 @@ So each member keeps them for a set time that is longer than the time to object,
 
 **A missing proof stops nobody.** Otherwise whoever proves could stop the ledger. A follower shows "agreed, not proven yet", and after a time it runs the batches itself. So somebody must keep the payments and signatures until the proof is there.
 
+**What one costs a follower** (measured, spec 08, section 5: Flock, hash-based signatures checked inside, 20,000 accounts, a desktop). The last two columns are computed from section 6: what the follower would load and check instead.
+
+| Payments | Proof | Check, one core | Signatures alone | Checking those as ML-DSA |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 391 KiB | 38 ms | 52 KiB | 7 ms |
+| 64 | 359 KiB | 40 ms | 206 KiB | 28 ms |
+| 256 | 523 KiB | 43 ms | 825 KiB | 110 ms |
+| 512 | 534 KiB | 48 ms | 1.6 MiB | 220 ms |
+| 1,024 | 555 KiB | 54 ms | 3.2 MiB | 440 ms |
+
+So a proof of fewer than about 100 payments costs a follower more than it saves. Whoever proves gathers batches until there are a few hundred. Against hash-based signatures, which take far under 0.1 ms to check, the gain is in bytes first, and in time only above 500 payments at the least. In a browser 256 payments take 167 ms to check (WebAssembly, one thread), after 9 to 12 s to build the circuit, until there is a fixed key for checking. More than 256 cannot be checked there yet.
+
 A proof never says that this is the one history. The certificate does. Both are needed.
 
 ## 10. Step by step
