@@ -598,7 +598,7 @@ once.id = end ‖ the first 28 bytes of the id that Chronolog gives the request:
 
 **Nothing secret is in it.** So every device of a person comes to the same id, also a new one after all others were lost. *What that costs:* whoever may read the ledger can test whether somebody's request had a certain name. They see who paid whom and how much anyway. **Where the name would tell more than that, whoever writes the bill puts 16 random bytes into it**, and all the payer's devices get them with the bill. The kit does so unless an app says otherwise. Whoever cannot read the ledger learns nothing, since every transaction has a salt and what they may be shown rests on that.
 
-*Payments that hide who pays* need more: with a plain hash, whoever knows a person and guesses a name could see from the mark that they paid. There the mark has to come out of the proof, made with the person's secret (Chronolog's `PROOFS_BY_DESIGN.md` §3.2). Those payments are not specified yet. **Owner:** the ledger session for the payment's form, its marks and what a person sees; whoever writes `PROOFS_BY_DESIGN.md` for the proof. **Neither they nor a hidden "balance at least so much" for assets that can be frozen:** a payment in one shows that its holder isn't frozen, and that names the holder (§12.2). **Condition:** no ledger offers them before the points below are solved and tested with real proofs, also after a device was removed and after all were lost. Until then the payment screen says that everybody who can read the ledger sees who pays. What is known of them:
+*Payments that hide who pays* need more: with a plain hash, whoever knows a person and guesses a name could see from the mark that they paid. There the mark has to come out of the proof, made with the person's secret (Chronolog's `PROOFS_BY_DESIGN.md` §3.2). Their form is designed in §10.1, and nothing of it is built. **Owner:** the ledger session for the payment's form, its marks and what a person sees; whoever writes `PROOFS_BY_DESIGN.md` for the proof. **Neither they nor a hidden "balance at least so much" for assets that can be frozen:** a payment in one shows that its holder isn't frozen, and that names the holder (§12.2). **Condition:** no ledger offers them before the points below are solved and tested with real proofs, also after a device was removed and after all were lost. Until then the payment screen says that everybody who can read the ledger sees who pays. What is known of them:
 
 - *Their marks lie apart,* in a map that only an entry with a valid proof can write to. In the payer's topic a mark would name the payer. And nobody can check that a plain `once.id` is the hash of a name: in a shared map, whoever sees a hidden payment on its way could use up its mark with a payment of their own.
 - *They need a form of their own,* since the card and the entry before give the payer away.
@@ -638,6 +638,7 @@ The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 
 
 **The list that hidden proofs rest on is worked out from these rows,** and no entry writes to it. It has one seat for each person of this ledger, with this ledger's keys. Chronolog's `seats` has one for each account, which a public ledger never names; the code that makes a seat is the same (`seat.rs`).
 
+- **It says "somebody of this ledger" and never "one human".** Where people act under names, each name is a person here, so one human has several seats. Whatever is scarce, such as a vote, a validator's place or free payments, is counted by a mark that comes from the list of those who admit people ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §1).
 - *When:* with each batch, or each closing where members vote. Its root is signed with the rest. So no payment waits for a seat. Whoever is new pays by name at once, and hidden once the next root is signed.
 - *Numbers go by the order of the entries,* by date and then id where there are no batches, and never by where somebody closes. Otherwise two devices that close at different points would have two lists for the same entries. No number is ever given to somebody else.
 - *Only a ledger that offers something hidden* keeps such a list.
@@ -655,6 +656,42 @@ The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 
 - *With one key,* the device asks in the account and in all ledgers on the same day, and carries the step out in a ledger only once it is in force in the account. Otherwise the wait would come twice.
 - *What it costs* (reckoned): with passkey and code 10.5 KB of signatures for each ledger, and one use of the passkey for all of them.
 - *What it can't hide:* ten removals within a minute let somebody who watches all ten ledgers guess that it's one person.
+
+### 10.1 A payment that hides who pays whom, and how much
+
+*Design of 2026-12-23. Nothing is built, searched or measured, and no ledger offers it (condition above).* Names that nobody can connect with a person are worth little while the money between them can be seen.
+
+**A coin** is a commitment of 32 bytes to asset, amount, owner and 32 random bytes. The owner is a hash of the person's id *and* their lasting secret. Coins lie in one list for all assets, so that a rare asset hides in the same crowd.
+
+```text
+Hidden = { log, domain, rules, atMs, coins, seats, marks: [ Id ], new: [ Id ], notes: [ bytes ],
+           in: null | { asset, amount }, out: null | { asset, amount, to }, fee, proof }
+```
+
+- `coins` and `seats` are two signed roots: of the list of coins, and of the list of seats. `fee` is in the ledger's own unit, in the open and the same for all.
+- **There is no sender, no card, no number and no entry before.** The proof stands where a signature would, and is made for the id of this entry.
+- **What the proof shows:** each mark belongs to a coin under `coins`, or to an empty one of amount 0. All of them have one owner, and in the seat of the *same person* under `seats` stand their current secret and this lasting one. What goes in equals what comes out with the fee, for each asset, and every amount is below 2^128.
+- *Always the same number of marks and of new coins,* filled up with empty ones. Otherwise their number would tell something. Three of each allow one coin of the asset, one for the fee and one more to join small ones.
+
+**Topics.** A new coin is an *add* and conflicts with nothing. **Each mark is a topic of its own, which this entry writes.** So two payments wait for each other only if they spend the same coin, and that is just what members have to decide. A double spend is caught as anywhere else.
+
+**A stolen phone** knows the secrets and so could spend all coins. It is stopped by the seat: whoever removes it or switches it off empties the seat, and from the next signed root on it can prove nothing. The devices that stay write a new commitment with the same lasting secret, and the coins go on. **The person's id has to be in the coin's owner.** Otherwise whoever has the phone makes a person of their own, puts the stolen lasting secret into that one's seat, and goes on spending. *The daily limit doesn't hold here,* since nobody can see which device pays. So a client keeps in coins only what somebody wants to spend hidden. *Possible later:* a mark for "part j of at most J today", which bounds what can go out in a day.
+
+**What a fault in the proof could cost is bounded.** Money gets into the list by `in` and out by `out`, both in the open, and a row counts for each asset how much is inside. **No more can come out than went in.** So somebody who can forge proofs takes at most what others have in the list, and never makes money in the rest of the ledger. The conservation checker sees `in`, `out` and that row, and needs no proof.
+
+**The payee** gets asset, amount and the random bytes in a note sealed to them. A device tries every new note, since an address on it would show who was paid. The notes are also kept in the group of the person's account, as a coin whose content is lost is lost.
+
+**What it doesn't hide**
+- *Going in and out.* The same odd amount in and out an hour later connects two names. A client offers round amounts, and says how many others are inside.
+- *That and when somebody paid,* and the connection it came over.
+- *From an asset's issuer:* **an asset that can be frozen never gets in,** since nobody could then say whose coin it is.
+
+**Open**
+- *Size and work.* The proof for a seat alone has 330 KB. This one shows more, and everybody who checks the ledger has to check it. Whether it fits into the 524,288 bytes of a step that can be disputed is not known. It decides whether ledgers with vaults can offer this.
+- *The marks stay for good,* 32 bytes and their row for each coin spent. The price has to cover that (§9.2).
+- *Whether the lasting secret can be changed.* Today nobody can tell if somebody names another one. **Proposed:** the seat holds two commitments side by side, one that changes with each removal and one that is written once. That needs no proof and 32 bytes more. Only then can something be counted for good for each person, such as a validator's place. It is decided with `PROOFS_BY_DESIGN.md`.
+- *How old the two roots may be:* as above for seats. A coin can be spent once a signed root has it, so not in the same moment it arrives.
+- *Contracts* see such money only once it has come out. Hidden amounts inside a contract are another step ([17-LAWS.md](17-LAWS.md) §6).
 
 ## 11. What replaces roles, offices and the rest
 
