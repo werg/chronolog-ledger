@@ -335,4 +335,4 @@ Computing time, memory, storage and bandwidth on others' devices are accounts li
 - **Who reads whose rows, and who rests on whose way out, must not form a circle.** A pool relies only on ones made before it, *also when its laws change*. Without the second half, 1,200 of 2,000 random histories ended in a circle of ways out (from the trial). For reading, one example shows the need, and it is not proved in general.
 - How shares held for some time are shown by named rows alone (section 9).
 - **Hidden amounts in rows.** The kernel's line is a sum with known factors, so a hidden proof could show it, with one more range for each owner. Whoever takes a part has to know what is in the row, or take all of it. Reasoned only.
-- Rows and standing orders in the kernel: their exact bytes, what they cost, and the places of a crowd that leaves at once.
+- Rows and standing orders in the kernel: their exact bytes, what they cost, and how long somebody can hold up a row with entries that take two (section 2).
