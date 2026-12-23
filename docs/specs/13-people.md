@@ -173,7 +173,7 @@ digest = H("chronolog-ledger/change/v1", person, CBOR(change))
 
 **A `change` that only removes devices is judged apart**, so that nothing can get in the way of removing a stolen phone:
 
-- It counts whatever its running number, and moves none. After a recovery ([09-LEAST-WORK.md](09-LEAST-WORK.md) §4) a later entry of the same device could otherwise get in first and kill the removal.
+- It counts whatever its running number, and moves none. When the ledger gets another orderer ([09-LEAST-WORK.md](09-LEAST-WORK.md) §4), a later entry of the same device could otherwise get in first and kill the removal.
 - Whether the signers may make it is judged by the rights at its place, as always.
 - A device that is removed already is passed over, so doing it twice does no harm. If it is refused, it is free (§8.4).
 - `secret` is not part of it. The new secret comes in the entry after it (§10).
@@ -257,7 +257,7 @@ out     =  own − max(0, back − others),    and never below 0
 
 **What a limit does not cover: anything a contract pays out because this device signed.** That needs `act`. So the promise "at most its limit a day" is made for devices without `act`, and a client says so when it gives a device both.
 
-**The day** is `floor(now / 86,400,000)`, a day in UTC, for everybody alike. A person's time zone would be one more thing somebody could change. If the day is later than the one in the row, both amounts start at 0. If it is earlier, which happens with windows and after a recovery, the entry counts toward the day in the row. So a day never opens twice. **Around midnight a thief can spend two days' limits in a row**, and a client says so.
+**The day** is `floor(now / 86,400,000)`, a day in UTC, for everybody alike. A person's time zone would be one more thing somebody could change. If the day is later than the one in the row, both amounts start at 0. If it is earlier, which happens with windows and after a change of orderer, the entry counts toward the day in the row. So a day never opens twice. **Around midnight a thief can spend two days' limits in a row**, and a client says so.
 
 ## 6. The transaction
 
@@ -319,13 +319,13 @@ Transaction = { body,
                 sender: { person: Id, atMs, number: u32, before: null | Id, evidence: Id, salt: bytes[8], seen, signature },
                 proofs: { topics: [ { topic, use } ],
                           imports: [ LedgerImport ], signatures: [ null | signature ], statements: [ SignedStatement ] } }
-seen        = null | { recovery: u32, height: u64, digest: Id }
+seen        = null | { term: u32, height: u64, digest: Id }
 ```
 
 - **The entry's id in the log is the transaction's id.** It covers everything above but `sender.signature`. So nobody gets a second id for the same entry by changing the signature.
 - `atMs` is the author's date, `number` the device's running number and `before` the entry before it from this device (Spec 14 §4.1).
 - `sender.evidence` is `SHA-256(CBOR(evidence))`. So the sender signs the evidence as well, and `transaction` alone still is what a step commits to. Whoever judges a step takes the hash as it stands and needs no evidence. A checkable ledger takes no findings, so there the list is empty and the hash is that of the empty list (`finding:not_checkable`). Thus evidence that does not fit can never make a step mean two things.
-- `seen` is the last batch the sender's device had seen (Spec 09 §2). `null` where there are no batches.
+- `seen` is the last batch the sender's device had seen (Spec 09 §2). `term` counts how often the ledger's orderer has changed. `null` where there are no batches.
 - The separate list of keys is gone: each signature brings its key.
 - **`topics`** names what the transaction reads, writes or adds to, by the rules of Spec 14 §3, at most 128. The sender signs it, so nobody can change it on the way. The body does not have it, so nobody else has to sign anew if the content of an object leads to another topic.
 - `signatures` has one place for each of `requiredSigners`, in that order.
@@ -522,7 +522,7 @@ What gets past all this comes from an account with money or with free transactio
 
 - An entry whose id is in the log already is not taken again.
 - The one kind of entry that moves no number, a change that only removes devices, is free when it is refused. Once it was accepted, `once` refuses it from then on.
-- A charge goes back together with its batch when a recovery gives that up. The entry can then be charged anew, and has still been charged once in the history that counts.
+- A charge goes back together with its batch when that is given up after a change of orderer. The entry can then be charged anew, and has still been charged once in the history that counts.
 
 *To be proved:* no entry is charged twice, in any run, also across changes of the config.
 
@@ -604,11 +604,11 @@ The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 
 | The end is over, and the device's row is still below the number of the old try | **a new `once`, and the same running number as the old try. At once** | the number: of two entries of a device with one number at most one ever counts |
 | The end is over, and the row has reached that number (by a later entry, or because the old try was refused and charged), or another device pays | a new `once` and a new number, after a wait | nothing but the wait |
 
-- **The second row is the usual case**, such as somebody at a till whose payment ran out. It needs no wait and holds in every history of the ledger, also after any recovery: whichever of the two comes first moves the row to this number, and the other is refused for free. The new entry names the old try as the one before it, so the device's chain doesn't fork.
+- **The second row is the usual case**, such as somebody at a till whose payment ran out. It needs no wait and holds in every history of the ledger, also after any change of orderer: whichever of the two comes first moves the row to this number, and the other is refused for free. The new entry names the old try as the one before it, so the device's chain doesn't fork.
 - **A daily key signs with one number at most 4 times**, by the kit. That leaves room below the 8 of §4.5 for a disk that was copied. After that the third row holds.
 - **The wait of the third row:**
-  - With one orderer or a committee, until the old end is out of a recovery's reach (Spec 09 §4).
-  - Where members make entries final, only until the refusal is final, which takes seconds. As long as no more members lie or are lost than the ledger reckons with, no recovery takes that back: every new signer has to sign the place to go on from, and the honest ones have closed that time themselves and sign nothing earlier. If more are lost, the old try could come back, as any final payment could then go.
+  - With one orderer or a committee, until this device has held a batch dated after the old end for as long as the app wants, by its own clock. That is an hour by default, as for anything that pays out by itself (Spec 09 §4). If the ledger changes its orderer later than that, the old try could still come in, and both would be paid. After the ledger's waiting time, 7 days by default, no device goes back that far by itself.
+  - Where members make entries final, only until the refusal is final, which takes seconds. Nobody orders there, so no change of orderer gives anything up. If more members lie or are lost than the ledger reckons with, the old try could come back, as any final payment could then go.
 - *To be proved:* a device has at most one entry with the same number that counts, in every history. (It follows from theorem 7 in §15.)
 
 **"There is a mark" does not yet mean "it was paid".** A stolen device signs as the same person, and can use up the id of a coming bill with a tiny payment. So before a client says "paid", it looks at the transaction that the mark names by its id, and compares what it did with what was wanted. If it is another one, the client says so and takes a new name. *A mark therefore holds the id of its transaction.*
@@ -831,9 +831,9 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 12. **Getting round a freeze**: by a permission, an own object, a burn, a contract, a fee, a payment to oneself, an object with two assets, an incoming payment in the same transaction. By a frozen object that hands itself to a person, with its id kept. By a definition whose id has the wrong bit, or names another freezer than the id was made with. By a freezer of another asset, by the issuer, by a treasury short of one vote. By somebody frozen at 0 who is then paid. Freeze and payment close together, in both orders.
 13. **A freeze and a vault**: the vault, somebody who asks and somebody who leaves are frozen at home, while a false post is struck and a true one stands. A vault whose stake can be frozen cannot be opened; an exit away is requested and then frozen, with a price and without; a vault closes over a frozen balance and pays it once.
 14. **A plain payment**: each byte of payment and card changed; read as the general form and the other way round; repeated, repeated with the same number and other content, repeated from another device in the general form with the same `once`; over the limit by the fee alone; in an asset other than the fee's; with the largest fee and amount; where `to` is the payer or the payee; one that may cost no fee when nothing is free any more; with every two rows of §6.6 wrong at once, for the code; on another ledger, and after a change of the price.
-15. **The same thing twice**: the same bill from two devices at the same moment, and from a new device after all others were lost. The same bill from two devices that click a day apart, with an end and for good; and once more after the end, with the first payment in the history. **Paying again after the end**: at once with the same number, with the old try coming in first, second and after a recovery that gives up either; after a later entry has counted; from another device; a fifth time.
+15. **The same thing twice**: the same bill from two devices at the same moment, and from a new device after all others were lost. The same bill from two devices that click a day apart, with an end and for good; and once more after the end, with the first payment in the history. **Paying again after the end**: at once with the same number, with the old try coming in first, second and after a change of orderer that gives up either; after a later entry has counted; from another device, before and after the wait; a fifth time.
 16. **The running number**: a jump to the largest; one more than 1,024 above; renewing after the last number of a card; 1,024 free refusals in a row, then `renew` and a payment that counts, then one of the refused ones again; a late entry with a lower number; an entry dated a year ahead and the one that replaces it, also as a renewal and as the first entry of a card.
-17. **A recovery gives up batches** (Spec 09 §4) in which a device was renewed, removed or added, a payment was refused or charged, or a mark was forgotten. All are entered again in their old order, and in another one. Nothing is paid twice, no daily number is used for two entries that count, and a removal holds also when a later entry of the same device got in first.
+17. **A change of orderer gives up batches** (Spec 09 §4) in which a device was renewed, removed or added, a payment was refused or charged, or a mark was forgotten. All are entered again in their old order, and in another one. Nothing is paid twice, no daily number is used for two entries that count, and a removal holds also when a later entry of the same device got in first.
 
 **Runs.**
 
@@ -917,7 +917,7 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 5. **At most two limits, each below 2^96.** That is what the row has room for: the asset people pay with, and the one fees are paid in.
 6. **A running number instead of the date of the last entry.** With a date, one entry dated far ahead would lock the device out (Spec 15 §2). It also takes the place of a number for the daily key, a mark for each number used, a number for each renewal, and the list of charges.
 7. **A change that only removes devices stands outside the numbers** (§4.2), and is free when refused. Nothing may get in the way of removing a stolen phone.
-8. **A device is named by its main key.** A card's hash changes with each renewal, and a counted number can move when an entry comes late or a recovery gives up batches.
+8. **A device is named by its main key.** A card's hash changes with each renewal, and a counted number can move when an entry comes late or batches are given up after a change of orderer.
 9. **A co-signer uses the main key.** Only the sender's number is counted, so a daily key could otherwise use one number twice.
 10. **The waiting change is a digest.** Kept in full it would be up to 7 KB, and every step that reads the person would have to count it.
 11. **An act stands alone in its transaction.** No question of what comes first, and no payment hidden behind a change.
