@@ -434,7 +434,7 @@ private theorem refs_live {c : BatchContext} {s : LedgerState} {b : IntentBody} 
   · split at e
     · cases e
     · simp only [bind_ok, Except.ok.injEq] at e
-      obtain ⟨_, _, _, _, _, _, rfl⟩ := e
+      obtain ⟨_, _, _, _, _, _, _, _, rfl⟩ := e
       exact now
 
 theorem CapabilitySpec.Narrows.refl (c : CapabilitySpec) : c.Narrows c := by

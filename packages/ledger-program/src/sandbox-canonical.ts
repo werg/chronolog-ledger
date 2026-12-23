@@ -21,6 +21,20 @@ export function sha256Sync(data: Uint8Array): Uint8Array {
   return hexToBytes(digest)
 }
 
+/** For Chronolog's prolly, which carries its own copies of these (`bundle.ts`) and hashes a tree node some thousand times. */
+export function createSha256() {
+  const parts: Uint8Array[] = []
+  const hash = { update(b: Uint8Array) { parts.push(b); return hash }, digest: () => sha256Sync(concat(parts)) }
+  return hash
+}
+export const sha256TwoSync = (a: Uint8Array, b: Uint8Array) => sha256Sync(concat([a, b]))
+function concat(parts: readonly Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0))
+  let at = 0
+  for (const p of parts) { out.set(p, at); at += p.length }
+  return out
+}
+
 export function bytesToHex(b: Uint8Array): string {
   const view = new DataView(b.buffer, b.byteOffset, b.length), whole = b.length & ~3, out: string[] = []
   for (let i = 0; i < whole; i += 4) out.push(view.getUint32(i).toString(16).padStart(8, '0'))

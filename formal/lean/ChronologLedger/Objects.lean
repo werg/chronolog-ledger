@@ -400,6 +400,8 @@ theorem planId_unsigned (b : IntentBody) (signers : List PrincipalId) (digests :
   simp [planId, List.filter_append, none]
 def statementDigest (s : StatementCore) := prefixedCbor "chronolog-ledger/statement/v1" (encodeStatementCore s)
 def statementType (name : String) : Digest32 := prefixedHash "chronolog-ledger/statement-type/v1" (framedString name)
+/-- The type of the statements nobody signs: what the ledger found itself. -/
+def findingType : Digest32 := sha256 "chronolog-ledger/finding/v1".toUTF8
 
 /-- What each required signer signs. -/
 def sigPayload (logId : Digest32) (domainId : String) (tx : Digest32) : Digest32 :=

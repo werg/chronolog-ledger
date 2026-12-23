@@ -1,5 +1,5 @@
 import {
-  freshObjectId, fromHex, sha256, statementDigest, statementType, toHex, txId, U64_MAX, utf8,
+  FINDING, freshObjectId, fromHex, sha256, statementDigest, statementType, toHex, txId, U64_MAX, utf8,
   type Capability, type CapabilitySpec, type ImportedRow, type IntentBody, type ObjectRef, type PredicateTarget, type OwnershipGuard, type ResourceEntry, type SignedStatement, type VersionedObject,
   type Withdrawal,
 } from '@chronolog-ledger/core'
@@ -173,6 +173,12 @@ function syntax(): Scenario[] {
   says('a statement for another log', 'statement:wrong_domain@2', statement(['yes'], [alice], { logId: fixed(2) }))
   says('a statement of a later authority', 'statement:future_authority@2', statement(['yes'], [alice], { authorityCutMs: 2n }))
   says('a statement nobody signs', 'statement:malformed@2', statement(['yes'], []))
+  const found = (payload: unknown, signers: Signer[] = []) => signStatement(LEDGER, FINDING, encode(payload), signers), finds = (name: string, code: string, x: SignedStatement, evidence: Uint8Array[]) =>
+    a.run(name, { ...good, statements: [x] }, code, { evidence })
+  finds('a finding somebody signs', 'statement:malformed@2', found(['yes'], [alice]), [UNIT])
+  finds('a finding with nothing to show it', 'finding:mismatch@5', found(['yes']), [])
+  finds('evidence for nothing', 'finding:mismatch@5', st, [UNIT])
+  finds('a finding that is none', 'finding:not_found@5', found(['yes']), [UNIT])
   says('a statement short of a signature', 'statement:malformed@2', { ...st, signatures: st.signatures.slice(1) })
   says('a statement of 4097 bytes', 'statement:malformed@2', statement('x'.repeat(4094), [alice]))
   const turned = { ...st.core, signers: [...st.core.signers].reverse() }

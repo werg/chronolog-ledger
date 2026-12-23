@@ -2,21 +2,15 @@ import {
   createEmptyProllyTreeSync, getProllyEntrySync, mutateProllyTreeSync, rangeProllyEntriesSync,
 } from '@chronolog/peer-session'
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel'
-import { TABLES_DOMAIN, type LedgerTablesBackend } from './state.js'
+import { fromHex } from '@chronolog-ledger/core'
+import { LEDGER_STATE_FORMAT, LedgerState, MissingTableNode, TABLES_DOMAIN, type LedgerTablesBackend } from './state.js'
+import type { WitnessNode } from './witness-tables.js'
 
 const utf8 = (s: string) => new TextEncoder().encode(s)
 const text = (b: Uint8Array) => new TextDecoder('utf-8', { fatal: true }).decode(b)
 const bare = (root: string) => root.startsWith('cas:sha256-') ? root.slice('cas:sha256-'.length) : root
 const ref = (hash: string) => 'cas:sha256-' + hash
 const TREE = { keyMode: 'order-keyed', domain: TABLES_DOMAIN } as const
-
-/** A node the backing store does not hold (a witness that omits one). */
-export class MissingTableNode extends Error {
-  constructor(readonly hash: string) {
-    super('ledger tables: missing CAS node ' + hash)
-    this.name = 'MissingTableNode'
-  }
-}
 
 /**
  * The ledger tables over Chronolog's prolly (`@chronolog/peer-session`, the code the
@@ -27,6 +21,7 @@ export function prollyTablesBackend(cas: ContentAddressedStore = new ContentAddr
   const onMissingCas = (hash: string): never => { throw new MissingTableNode(hash) }
   return {
     cas,
+    node: hash => cas.getSync(hash) ?? null,
     empty: () => ref(createEmptyProllyTreeSync(cas, TREE)),
     get(root, key) {
       const value = getProllyEntrySync(cas, bare(root), utf8(key), { onMissingCas })
@@ -44,4 +39,31 @@ export function prollyTablesBackend(cas: ContentAddressedStore = new ContentAddr
       return rangeProllyEntriesSync(cas, bare(root), { ...bounds, onMissingCas }).map(e => ({ key: text(e.key), value: text(e.value) }))
     },
   }
+}
+
+/** A CAS view that records every node a synchronous prolly walk reads. */
+function recording(cas: ContentAddressedStore) {
+  const read = new Map<string, WitnessNode>()
+  const store = new Proxy(cas, {
+    get(target, name) {
+      if (name === 'getSync') {
+        return (hash: string, partition?: Parameters<ContentAddressedStore['getSync']>[1]) => {
+          const node = target.getSync(hash, partition)
+          if (node !== null) read.set(hash, { bytes: new Uint8Array(node.bytes), links: node.links.map(fromHex) })
+          return node
+        }
+      }
+      const value = Reflect.get(target, name, target) as unknown
+      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
+    },
+  })
+  return { store, read }
+}
+/** The nodes `read` reads from `state`'s tables, by hash: with them alone it can be repeated (`witnessTables`). */
+export function recordReads(state: LedgerState, read: (tables: LedgerState) => void): WitnessNode[] {
+  const backend = state.backend as Partial<ReturnType<typeof prollyTablesBackend>>
+  if (!(backend.cas instanceof ContentAddressedStore)) throw new TypeError('witness: the state is not over a prolly CAS')
+  const { store, read: nodes } = recording(backend.cas)
+  read(new LedgerState(state.logId, state.domainId, { format: LEDGER_STATE_FORMAT, tables: state.fork().tablesRoot() }, prollyTablesBackend(store)))
+  return [...nodes.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, node]) => node)
 }

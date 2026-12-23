@@ -28,11 +28,16 @@ export function checkImport(x: LedgerImport, verifySignature: SignatureVerifier)
   requireRule(row.kind !== 'object' || row.object.domainId === a.domainId, 'import:not_in_state')
   const { key, value } = rowEntry(row)
   let proof: ProllyProof
-  try { proof = decodeProllyProof(x.proof) } catch { return requireRule(false, 'import:not_in_state') }
+  try { proof = decodeProllyProof(x.proof) } catch (error) {
+    if (!isMalformedTree(error)) throw error
+    return requireRule(false, 'import:not_in_state')
+  }
   const { valid } = verifyProllyProof(toHex(a.domainStateRoot), proof, { expectedKey: utf8(key), expectedKeyMode: 'order-keyed', expectedDomain: TABLES_DOMAIN,
     ...(value ? { expectedValue: utf8(toHex(value)) } : {}) })
   requireRule(valid && proof.kind === (value ? 'inclusion' : 'absence'), 'import:not_in_state')
 }
+/** Whether the tree's codec threw because of the bytes it was given, and not because this host failed. */
+export const isMalformedTree = (error: unknown) => error instanceof Error && (error.name === 'CanonicalError' || error.message.startsWith('PROLLY_'))
 /** Whether the log's authority names the import's ledger and committee. */
 export const isConfigured = ({ attestation: a }: LedgerImport, sources: readonly ImportSource[]) =>
   sources.some(s => equalBytes(s.logId, a.logId) && s.domainId === a.domainId && equalBytes(s.committeeConfigHash, a.committeeConfigHash))

@@ -25,10 +25,12 @@ structure Intention where
   topic : String
   payload : CborVal
 
+/-- `object` is the hash of the version used up, so that what it said can still be told (`Disputes.lean`). -/
 structure ConsumedMarker where
   txId : Digest32
   factId : Digest32
   authorTimeMs : Nat
+  object : Digest32
 
 /-- An import used up: the transition that used it, when, and the ledger it came from. -/
 structure ImportRecord where
@@ -58,6 +60,11 @@ structure LedgerState where
   receipts : List (Digest32 × Receipt) := []
   intentions : List Intention := []
 
+/-- What this ledger can find out itself: whether a finding holds by its evidence, in its state. -/
+structure Findings where
+  evidence : List ByteArray
+  holds : LedgerState → ByteArray → ByteArray → Bool
+
 /-- What the ledger's authority and the carrying fact supply a transition. -/
 structure BatchContext where
   effectiveTimeMs : Nat
@@ -77,6 +84,10 @@ structure BatchContext where
   sources : List ImportSource := []
   /-- What the fact carries of other ledgers, in the order the intent names it. -/
   imports : List LedgerImport := []
+  /-- What a ledger that checks another's transition says of an import that is to be from itself. -/
+  vouches : LedgerImport → Bool := fun _ => true
+  /-- None where no finding can stand. -/
+  findings : Option Findings := none
 
 /-! ## Stage 1: syntax -/
 
@@ -221,7 +232,8 @@ def checkStatement (c : BatchContext) (b : IntentBody) (p : Digest32 × SignedSt
   require (digest = p.1) "statement:mismatch"
   require (core.logId = b.logId ∧ core.domainId = b.domainId) "statement:wrong_domain"
   require (core.authorityCutMs ≤ b.authorityCutMs) "statement:future_authority"
-  require (0 < core.signers.length ∧ core.signers.length ≤ maxSigners ∧ sortedIds core.signers ∧
+  -- Someone signs every statement but a finding, which nobody does
+  require ((if core.typeId = findingType then core.signers = [] ∧ c.findings.isSome else core.signers ≠ []) ∧ core.signers.length ≤ maxSigners ∧ sortedIds core.signers ∧
     core.signers.length = p.2.signatures.length ∧ core.payload.size ≤ maxDatumBytes) "statement:malformed"
   each (checkSignature c p.1) (core.signers.zip p.2.signatures)
   .ok (p.1, core)
@@ -268,6 +280,7 @@ def readReference (c : BatchContext) (s : LedgerState) (b : IntentBody) (a : Ref
       let named ← recode Read.invalid x.id
       require (named = id) "import:mismatch"
       checkImport c.verify x
+      require (c.vouches x = true) "import:not_so"
       .ok { a with imports := a.imports ++ [((id, target), x)] }
 
 /-- Who acts on an import: the object, the owner of its accounts, or the resource, whose predicate runs
@@ -444,7 +457,21 @@ def runPredicates (t : CheckedTx) (k : Known) : List ((PredicateTarget × Digest
       | (m, .error e) => (n + m, .error e)
       | (m, .ok effects) => (n + m, .ok (effectOf t q.1.1 q.1.2 q.2.redeemer ++ effects))
 
+/-- The findings among the statements, by their payloads. -/
+def findingsOf (statements : List (Digest32 × StatementCore)) : List ByteArray :=
+  (statements.filter (·.2.typeId = findingType)).map (·.2.payload)
+
+/-- The last check, after every predicate: what the transition says this ledger found itself. -/
+def checkFindings (c : BatchContext) (s : LedgerState) (statements : List (Digest32 × StatementCore)) : Result Unit := do
+  let f := c.findings.getD ⟨[], fun _ _ _ => false⟩
+  require ((findingsOf statements).length = f.evidence.length) "finding:mismatch"
+  require (∀ p ∈ (findingsOf statements).zip f.evidence, f.holds s p.1 p.2 = true) "finding:not_found"
+
 /-! ## Stage 6: commit -/
+
+/-- What a marker keeps of the object it is for. -/
+def objectHash (o : VersionedObject) : Digest32 :=
+  match encodeLedgerCbor o.encode with | .ok b => sha256 b | .error _ => ByteArray.empty
 
 def receiptFor (id : Digest32) : Receipt :=
   ⟨id, match encodeLedgerCbor (.array [.text "accepted", .bytes id]) with | .ok b => sha256 b | .error _ => ByteArray.empty⟩
@@ -459,7 +486,7 @@ def commit (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) 
   domainId := s.domainId
   objects := keptOutputs b p.outputs ++ s.objects.filter fun o => o.ref.objectId ∉ b.consumedInputs.map (·.objectId)
   accounts := accounts
-  consumed := b.consumedInputs.map (·, ⟨p.id, c.factId, c.effectiveTimeMs⟩) ++ s.consumed
+  consumed := b.consumedInputs.map (fun r => (r, ⟨p.id, c.factId, c.effectiveTimeMs, ((s.object? r.objectId).map objectHash).getD ByteArray.empty⟩)) ++ s.consumed
   definitions := b.definitions ++ s.definitions
   supply := balance.supply ++ s.supply.filter fun x => x.resourceId ∉ balance.supply.map (·.resourceId)
   units := balance.minted.map (·, p.id) ++ s.units
@@ -513,7 +540,9 @@ def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Ou
           | .error e => .rejected e 5 0
           | .ok () => match runPredicates (checkedView c s b p statements a) k (required.zip b.redeemersByTarget) with
             | (n, .error e) => .rejected e 5 n
-            | (n, .ok effects) => .accepted ⟨commit c s b p a balance accounts grants effects, n, p, statements, a, balance, accounts, grants, effects⟩
+            | (n, .ok effects) => match checkFindings c s statements with
+              | .error e => .rejected e 5 n
+              | .ok () => .accepted ⟨commit c s b p a balance accounts grants effects, n, p, statements, a, balance, accounts, grants, effects⟩
 
 /-- The state after a transition, accepted or not. -/
 def Outcome.state (s : LedgerState) : Outcome → LedgerState
@@ -538,7 +567,7 @@ def tableEntries (s : LedgerState) : Result (List (ByteArray × ByteArray)) := d
   let receipt := fun (r : Receipt) => fields [("txId", .bytes r.txId), ("outcomeDigest", .bytes r.outcomeDigest)]
   let consumed ← s.consumed.mapM fun (r, m) => do
     return (← encodeLedgerCbor (.array [.bytes r.objectId, .uint r.version]),
-      fields [("txId", .bytes m.txId), ("factId", .bytes m.factId), ("authorTimeMs", .uint m.authorTimeMs)])
+      fields [("txId", .bytes m.txId), ("factId", .bytes m.factId), ("authorTimeMs", .uint m.authorTimeMs), ("object", .bytes m.object)])
   let programs ← s.programs.mapM fun (r, p) => do return (r, CborVal.bytes (← p.encode))
   let tables ← [("objects", s.objects.map fun o => (o.ref.objectId, o.encode)),
     ("accounts", s.accounts.map fun ((p, r), n) => (p ++ r, fields [("balance", amountBytes n.val)])), ("consumed", consumed),

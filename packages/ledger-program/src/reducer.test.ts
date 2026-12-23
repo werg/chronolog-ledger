@@ -52,6 +52,15 @@ describe('ledger reducer', () => {
       expect(() => readConfig({ ...config, roles })).toThrow('config:invalid')
   })
 
+  it('takes for checkable only what others can run by its config alone', () => {
+    const checkable = { holders: [['05'.repeat(32), 'administrator']], home: { logId: '02'.repeat(32), domainId: 'ledger' } }
+    const check = (more: object) => () => readConfig({ ...config, checkable, ...more })
+    expect(check({ maxFuel: '4000000' })).not.toThrow()
+    // The log's authority is nobody a vault's ledger could ask for a role
+    for (const bad of [{ roles: ['administrator'] }, { maxFuel: '4000001' }, { checkable: null }, { checkable: { holders: [] } }, { checkable: { ...checkable, holders: [['05', 'administrator']] } }, { checkable: { ...checkable, holders: [['05'.repeat(32), 'Agent']] } }])
+      expect(check(bad)).toThrow('config:invalid')
+  })
+
   it('answers the effects program its intention and nothing for an unknown id', () => {
     const written: EffectIntention = { id: 'ab'.repeat(32), topic: 'ledger.consumed', payload: { version: '0', outputs: [{ units: [] }] } }
     const ledger = new LedgerState(new Uint8Array(32), 'ledger')
@@ -77,6 +86,6 @@ describe('ledger reducer', () => {
     expect(x).toBe(y)
     expect(x).toMatch(/^\/\/ chronolog-ledger reducer/)
     const imports = [...x.matchAll(/^import .* from ["']([^"']+)["'];?$/gm)].map(m => m[1])
-    expect(imports.sort()).toEqual(['chronolog:crypto', 'chronolog:prolly', 'chronolog:wasm'])
+    expect(imports.sort()).toEqual(['chronolog:cas', 'chronolog:crypto', 'chronolog:prolly', 'chronolog:wasm'])
   }, 30_000)
 })

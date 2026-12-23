@@ -13,7 +13,7 @@ namespace ChronologLedger
 /-- What reading references keeps of the imports: they are the carried ones so far, each checked. -/
 private structure Reading (c : BatchContext) (a : References) : Prop where
   carried : a.imports.map Prod.snd = c.imports.take a.imports.length
-  checked : ∀ p ∈ a.imports, p.2.id = .ok p.1.1 ∧ Attested c.verify p.2
+  checked : ∀ p ∈ a.imports, p.2.id = .ok p.1.1 ∧ Attested c.verify p.2 ∧ c.vouches p.2 = true
 
 private theorem reference_ok {c : BatchContext} {s : LedgerState} {b : IntentBody} {a t : References} {r : ReadOnlyRef}
     (sofar : Reading c a) (h : readReference c s b a r = .ok t) :
@@ -30,7 +30,7 @@ private theorem reference_ok {c : BatchContext} {s : LedgerState} {b : IntentBod
     · simp at h
     · rename_i id target _ x next
       simp only [bind_ok, require_ok, recode_ok, Except.ok.injEq] at h
-      obtain ⟨named, isId, _, rfl, _, attested, rfl⟩ := h
+      obtain ⟨named, isId, _, rfl, _, attested, _, so, rfl⟩ := h
       refine ⟨⟨?_, fun p hp => ?_⟩, by simp [IntentBody.namedImports]⟩
       · simp only [List.map_append, List.map_cons, List.map_nil, List.length_append, List.length_cons, List.length_nil,
           Nat.zero_add, sofar.carried]
@@ -40,7 +40,7 @@ private theorem reference_ok {c : BatchContext} {s : LedgerState} {b : IntentBod
         · exact sofar.checked p old
         · simp only [List.mem_singleton] at new
           subst new
-          exact ⟨isId, checkImport_ok attested⟩
+          exact ⟨isId, checkImport_ok attested, so⟩
 
 private theorem references_ok {c : BatchContext} {s : LedgerState} {b : IntentBody} : ∀ {rs : List ReadOnlyRef} {a t : References},
     Reading c a → steps (readReference c s b) a rs = .ok t →
@@ -85,7 +85,7 @@ private theorem used_ok {s : LedgerState} {b : IntentBody} {l : Loaded} {definit
 private theorem imports_read {c : BatchContext} {s : LedgerState} {b : IntentBody} {outputs : List VersionedObject} {a : Authorized}
     (h : readStage c s b outputs = .ok a) :
     a.imports.map (·.carried) = c.imports ∧ a.imports.map (fun u => (u.id, u.target)) = b.namedImports ∧
-    ∀ u ∈ a.imports, u.carried.id = .ok u.id ∧ Attested c.verify u.carried ∧
+    ∀ u ∈ a.imports, u.carried.id = .ok u.id ∧ (Attested c.verify u.carried ∧ c.vouches u.carried = true) ∧
       importActor b a.loaded (knownTo s b []).definition u.target = some u.actor ∧ (u.actor, u.id) ∉ s.imports.map Prod.fst := by
   simp only [readStage, bind_ok, require_ok] at h
   obtain ⟨_, _, refs, hrefs, _, whole, _, _, us, hus, _, _, _, _, _, _, _, _, _, _, _, _, h⟩ := h
@@ -107,11 +107,13 @@ private theorem imports_read {c : BatchContext} {s : LedgerState} {b : IntentBod
 /-- **Every import is attested.** The imports of an accepted transition are those its fact carries,
     named by the signed intent in order. Under each are signatures of more than two thirds of the weight
     of the committee it names over the attested state, and its row holds in that state. Which committee
-    that is, a predicate sees; whether to believe it is the predicate's to say (`import_judged`). -/
+    that is, a predicate sees; whether to believe it is the predicate's to say (`import_judged`). And whoever
+    runs the transition vouches for it, which says something where it is a ledger checking another's
+    (`Disputes.lean`). -/
 theorem imports_attested {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (h : transition c s tx = .accepted a) :
     a.authorized.imports.map (·.carried) = c.imports ∧ a.authorized.imports.map (fun u => (u.id, u.target)) = tx.body.namedImports ∧
-    ∀ u ∈ a.authorized.imports, u.carried.id = .ok u.id ∧ Attested c.verify u.carried := by
+    ∀ u ∈ a.authorized.imports, u.carried.id = .ok u.id ∧ Attested c.verify u.carried ∧ c.vouches u.carried = true := by
   obtain ⟨carried, ids, checked⟩ := imports_read (accepted_stages h).readOk
   exact ⟨carried, ids, fun u hu => ⟨(checked u hu).1, (checked u hu).2.1⟩⟩
 

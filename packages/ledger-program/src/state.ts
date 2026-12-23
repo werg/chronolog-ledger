@@ -59,7 +59,19 @@ export interface LedgerTablesBackend {
   mutate(root: string, ops: readonly TableOp[]): string
   /** Every entry whose key starts with `prefix`, in key order. */
   range(root: string, prefix: string): readonly { readonly key: string; readonly value: string }[]
+  /** A node of a tree by its hash, null when it is not held. For running a transition over nodes alone (`tablesOver`). */
+  node(hash: string): TableNode | null
 }
+/** A node of the tables tree as Chronolog stores it: its bytes and the hashes (hex) it links. */
+export interface TableNode { readonly bytes: Uint8Array; readonly links: readonly string[] }
+/** A node the backing store does not hold (a witness that omits one). */
+export class MissingTableNode extends Error {
+  constructor(readonly hash: string) {
+    super('ledger tables: missing CAS node ' + hash)
+    this.name = 'MissingTableNode'
+  }
+}
+
 let defaultBackend: LedgerTablesBackend | undefined
 /** The backing `new LedgerState` uses when given none (the Node entry registers Chronolog's prolly). */
 export function setDefaultTablesBackend(backend: LedgerTablesBackend): void { defaultBackend = backend }
@@ -86,7 +98,6 @@ class TablesView {
     for (const [k, v] of this.overlay) if (k.startsWith(prefix)) { if (v === null) out.delete(k); else out.add(k) }
     return [...out].sort()
   }
-  fork(): TablesView { return new TablesView(this.backend, this.root, new Map(this.overlay)) }
   commit(): string {
     if (this.overlay.size) {
       const ops: TableOp[] = [...this.overlay.keys()].sort().map(key => {
@@ -208,9 +219,11 @@ export class LedgerState {
 
   get backend(): LedgerTablesBackend { return this.view.backend }
 
-  fork(): LedgerState {
-    const next = new LedgerState(this.logId, this.domainId, { format: LEDGER_STATE_FORMAT, tables: this.view.root }, this.view.backend)
-    next.view = this.view.fork()
+  fork(): LedgerState { return this.on(this.view.backend) }
+  /** The same tables, with the writes not yet in the tree, over another store. */
+  on(backend: LedgerTablesBackend): LedgerState {
+    const next = new LedgerState(this.logId, this.domainId, { format: LEDGER_STATE_FORMAT, tables: this.view.root }, backend)
+    next.view = new TablesView(backend, this.view.root, new Map(this.view.overlay))
     return next
   }
 

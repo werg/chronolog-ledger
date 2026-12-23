@@ -68,7 +68,7 @@ export default { reduce(state, tx) { return tx.payload.map(n => sha256(Uint8Arra
       expect(await run(source, builtin('chronolog:crypto'), SIZES)).toMatchObject({ ok: true, value: SIZES.map(n => sha(bytes(n))) })
       expect(SIZES.map(n => chronolog.bytesToHex(chronolog.sha256Sync(bytes(n))))).toEqual(SIZES.map(n => sha(bytes(n))))
       // Without it the ledger's own program does not start: no outcome, accepted or refused
-      const without = await run(await bundleLedgerReducer(), builtin('chronolog:wasm', 'chronolog:prolly'), {}).then(r => r.ok ? 'an outcome' : r.code + ' ' + r.detail, (e: Error) => e.message)
+      const without = await run(await bundleLedgerReducer(), builtin('chronolog:wasm', 'chronolog:prolly', 'chronolog:cas'), {}).then(r => r.ok ? 'an outcome' : r.code + ' ' + r.detail, (e: Error) => e.message)
       expect(without).toContain('BUILTIN_NOT_ENABLED:chronolog:crypto')
     } finally { sandbox.dispose() }
   }, 60_000)

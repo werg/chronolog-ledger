@@ -232,6 +232,23 @@ theorem inv_decode {t : Ty} {e : Expr} (h : Ev ctx red Γ ρ (.decodeDatum t e) 
   obtain ⟨bs, rfl, is⟩ := decode_ok e'
   exact ⟨_, bs, ⟨n, m, p, hp, rfl, hy⟩, ht.symm, is⟩
 
+private theorem decode_null {t ty : Ty} {e : Expr} {bs : ByteArray} (h : (evalOp ctx ρ (.decodeDatum t e) ty [.bytes bs]).value = .ok .null) :
+    ∀ y, decodeLedgerCbor bs = .ok y → conforms t y ≠ true := by
+  intro y dec ok
+  simp only [evalOp] at h
+  split at h
+  · simp [dec, ok, someVal] at h
+  · cases h
+/-- Decoding gives nothing only if there is no value of the type. -/
+theorem inv_decode_null {t : Ty} {e : Expr} (h : Ev ctx red Γ ρ (.decodeDatum t e) τ .null) :
+    ∃ σ bs, Ev ctx red Γ ρ e σ (.bytes bs) ∧ ∀ y, decodeLedgerCbor bs = .ok y → conforms t y ≠ true := by
+  obtain ⟨n, m, x, hc, ht, hv⟩ := layer h okNe
+  simp only [inferNode, Option.bind_eq_bind, Option.bind_eq_some_iff, guard_some, pure, Option.some.injEq] at hc
+  obtain ⟨p, hp, _, _, rfl⟩ := hc
+  obtain ⟨y, hy, e'⟩ := strict1 hv okNe
+  obtain ⟨bs, rfl, _⟩ := decode_ok e'
+  exact ⟨_, bs, ⟨n, m, p, hp, rfl, hy⟩, decode_null e'⟩
+
 private theorem cap_ok {p t : Expr} {ty : Ty} {x y : Val} (h : (evalOp ctx ρ (.ctxHasCap p t) ty [x, y]).value = .ok v) :
     ∃ who tag, x = .bytes who ∧ y = .bytes tag ∧ v = .bool (ctx.caps.contains (who, tag)) := by
   cases x <;> cases y
@@ -273,9 +290,10 @@ theorem inv_imports (h : Ev ctx red Γ ρ .ctxImports τ v) : v = .array ctx.imp
 theorem inv_accounts (h : Ev ctx red Γ ρ .ctxAccounts τ v) : v = .array ctx.accounts ∧ τ = .vec accountTy 64 := by leaf_value h
 theorem inv_logId (h : Ev ctx red Γ ρ .ctxLogId τ v) : v = .bytes ctx.logId ∧ τ = .bytes32 := by leaf_value h
 theorem inv_domain (h : Ev ctx red Γ ρ .ctxDomainIdHash τ v) : v = .bytes ctx.domainIdHash ∧ τ = .bytes32 := by leaf_value h
+theorem inv_statements (h : Ev ctx red Γ ρ .ctxStatements τ v) : v = .array ctx.statements ∧ τ = .vec statementTy 16 := by leaf_value h
+theorem inv_digest {b : ByteArray} (h : Ev ctx red Γ ρ (.litBytes32 b) τ v) : v = .bytes b ∧ τ = .bytes32 := by leaf_value h
 theorem inv_self (h : Ev ctx red Γ ρ .ctxProgramRef τ v) : v = .bytes ctx.programRef ∧ τ = .bytes32 := by leaf_value h
 
-theorem inv_statements (h : Ev ctx red Γ ρ .ctxStatements τ v) : v = .array ctx.statements ∧ τ = .vec statementTy 16 := by leaf_value h
 theorem inv_plan (h : Ev ctx red Γ ρ .ctxPlanId τ v) : v = .bytes ctx.planId ∧ τ = .bytes32 := by leaf_value h
 theorem inv_litBytes32 {b : ByteArray} (h : Ev ctx red Γ ρ (.litBytes32 b) τ v) : v = .bytes b ∧ τ = .bytes32 := by leaf_value h
 
@@ -356,12 +374,13 @@ theorem is_outputs : Is ctx red Δ outputs (.vec outputTy 32) (.array ctx.output
 theorem is_deltas : Is ctx red Δ deltas (.vec deltaTy 16) (.array ctx.resourceDeltas) := fun _ _ _ g => (inv_deltas g).symm
 theorem is_imports : Is ctx red Δ imports (.vec importTy 8) (.array ctx.imports) := fun _ _ _ g => (inv_imports g).symm
 theorem is_accounts : Is ctx red Δ accounts (.vec accountTy 64) (.array ctx.accounts) := fun _ _ _ g => (inv_accounts g).symm
+theorem is_statements : Is ctx red Δ (const .ctxStatements) (.vec statementTy 16) (.array ctx.statements) := fun _ _ _ g => (inv_statements g).symm
+theorem is_digest {b : ByteArray} : Is ctx red Δ (const (.litBytes32 b)) .bytes32 (.bytes b) := fun _ _ _ g => (inv_digest g).symm
 theorem is_signers : Is ctx red Δ (const .ctxSigners) (.vec .bytes32 16) (byteStrings ctx.signers) := fun _ _ _ g => (inv_signers g).symm
 theorem is_logId : Is ctx red Δ (const .ctxLogId) .bytes32 (.bytes ctx.logId) := fun _ _ _ g => (inv_logId g).symm
 theorem is_domain : Is ctx red Δ (const .ctxDomainIdHash) .bytes32 (.bytes ctx.domainIdHash) := fun _ _ _ g => (inv_domain g).symm
 theorem is_self : Is ctx red Δ self .bytes32 (.bytes ctx.programRef) := fun _ _ _ g => (inv_self g).symm
 
-theorem is_statements : Is ctx red Δ (const .ctxStatements) (.vec statementTy 16) (.array ctx.statements) := fun _ _ _ g => (inv_statements g).symm
 theorem is_plan : Is ctx red Δ (const .ctxPlanId) .bytes32 (.bytes ctx.planId) := fun _ _ _ g => (inv_plan g).symm
 theorem is_id {b : ByteArray} : Is ctx red Δ (const (.litBytes32 b)) .bytes32 (.bytes b) := fun _ _ _ g => (inv_litBytes32 g).symm
 

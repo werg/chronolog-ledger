@@ -182,7 +182,8 @@ export interface StatementCore {
 export interface SignedStatement { core: StatementCore; signatures: Uint8Array[] }
 
 /** The consuming fact's position in authored order is `(authorTimeMs, factId)`. */
-export interface ConsumedMarker { txId: Bytes32; factId: Bytes32; authorTimeMs: U64 }
+/** Who used up a version of an object and when. `object` is the hash of its canonical bytes, so that what it said can still be told (Spec 07 §4). */
+export interface ConsumedMarker { txId: Bytes32; factId: Bytes32; authorTimeMs: U64; object: Bytes32 }
 /**
  * What the ledger keeps of a capability from its issue on, by object id. The object says who holds
  * it; this says what is left of it, so a use reads the capability and never has to consume it.
@@ -401,7 +402,7 @@ export const decodeResourceDescriptor = (v: Encoded) => readValue(v, readDescrip
 export const decodeSupplyRecord = (v: Encoded) => readValue(v, fields<SupplyRecord>({
   resourceId: digest, totalMinted: amount, totalBurned: amount, circulating: amount,
 }))
-export const decodeConsumedMarker = (v: Encoded) => readValue(v, fields<ConsumedMarker>({ txId: digest, factId: digest, authorTimeMs: u64 }))
+export const decodeConsumedMarker = (v: Encoded) => readValue(v, fields<ConsumedMarker>({ txId: digest, factId: digest, authorTimeMs: u64, object: digest }))
 export const decodeGrantRecord = (v: Encoded) => readValue(v, fields<GrantRecord>({ limits: readLimits, lineage: list(digest),
   revoker: digest, revoked: flag, used: amount, period: u64, usedInPeriod: amount }))
 export const decodeAccountRecord = (v: Encoded) => readValue(v, fields<AccountRecord>({ balance: amount }))

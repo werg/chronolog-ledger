@@ -120,8 +120,8 @@ describe("the ledger kernel's tables in Node and in the chronolog:prolly builtin
       expect(result.value).toEqual(roots)
       // The GV-09 and GV-10 tables roots, as Lean computes them, pinned so that both cannot drift together (Spec 06 §5)
       expect(roots.slice(1)).toEqual(leanRows([s])[0]!.map(r => 'cas:sha256-' + r.root))
-      expect(roots.slice(1)).toEqual(['cas:sha256-2248c9491deaa7220c50fe4cfc5cd6545c49bab50846bbf491fa4f7a28111aba',
-        'cas:sha256-0cf3ee13a3e3a995994dc19fb35dff7489f82b489872e0588cd62da047fd1a39'])
+      expect(roots.slice(1)).toEqual(['cas:sha256-75d86f8868c83b424156a0b6a6dc60581972e441396020089ed8c8cce0c1d937',
+        'cas:sha256-de41039d7571d178bf29ca34ebcfbb977293786765ed751033a51f4183745446'])
     } finally { sandbox.dispose() }
   })
 
@@ -150,6 +150,7 @@ describe('the tables\' prolly fuel per fact', () => {
       get: (root, key) => { calls.push({ op: 'get', root, key }); return node.get(root, key) },
       mutate: (root, ops) => { calls.push({ op: 'mutate', root, ops: [...ops] }); return node.mutate(root, ops) },
       range: (root, prefix) => node.range(root, prefix),
+      node: hash => node.node(hash),
     }
     const at = (state: LedgerState) => new LedgerState(LEDGER.logId, LEDGER.domainId, state.toJson(), recorder)
     const { s } = lockAndRelease()

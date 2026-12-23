@@ -75,6 +75,8 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
       readFileSync(new URL(`../packages/ledger-program/src/${f}.ts`, import.meta.url), 'utf8')).join('\n')
     const codes = new Set([...sources.matchAll(/'([a-z]+:[a-z0-9_]+)'/g)].map(m => m[1]!))
     const covered = new Set(VECTORS.flatMap(s => s.steps.map(x => x.expected!.split('@')[0]!)))
+    // Only a ledger that checks another's step asks whether an import is so; its own transitions never do (`packages/kit/src/checked.test.ts`)
+    covered.add('import:not_so')
     const without = [...codes].filter(c => !covered.has(c)).sort()
     expect(without).toEqual([])
   })

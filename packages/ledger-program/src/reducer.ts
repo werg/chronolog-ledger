@@ -1,9 +1,11 @@
 import {
-  compareBytes, decodeLedgerCbor, decodeLedgerImport, decodeSignedStatement, decodeTransitionIntent, fromHex, principalId, toHex, utf8, validateCommitteeConfig,
-  type ImportSource, type LedgerImport, type SignedStatement, type TransitionIntent,
+  compareBytes, decodeLedgerCbor, decodeLedgerImport, decodeSignedStatement, decodeTransitionIntent, fromHex, KERNEL, principalId, toHex, utf8, validateCommitteeConfig,
+  type ImportSource, type LedgerImport, type LedgerRules, type SignedStatement, type TransitionIntent,
 } from '@chronolog-ledger/core'
+import { runProgram } from '@chronolog-ledger/crl-ref'
 import { crlViaInvokeJson, type InvokeJson } from './crl-call.js'
-import { executeTransition, type BatchContext, type LedgerSignatureVerifier } from './kernel.js'
+import { CHECKABLE_FUEL, findingHolds, runByRules } from './judge.js'
+import { executeTransition, type BatchContext, type LedgerSignatureVerifier, type PredicateRunner } from './kernel.js'
 import { LedgerState, type LedgerStateJson, type LedgerTablesBackend } from './state.js'
 
 /**
@@ -43,6 +45,13 @@ export interface LedgerProgramConfig {
   readonly programs: 'open' | 'genesis'
   /** The ledgers and committees this log's authority believes (`ImportSource`). One ledger may have several, while its committee changes. */
   readonly sources: readonly LedgerSourceConfig[]
+  /**
+   * For a ledger that vaults elsewhere check instead of trusting whoever signs for it (Spec 07): all
+   * that decides its transitions is in this config (`checkableRules`). So `holders` says who has which role, as
+   * pairs of a principal (hex) and a role, and `roles` is empty: the log's authority is not asked. `home`
+   * is the ledger with the vault. It refuses transitions that could not be run there (`runByRules`).
+   */
+  readonly checkable?: { readonly holders: readonly (readonly [string, string])[]; readonly home: { readonly logId: string; readonly domainId: string } }
 }
 /** `ImportSource` as JSON: the source's log (hex) and domain, and its `committeeConfigHash` (hex). */
 export interface LedgerSourceConfig {
@@ -61,6 +70,8 @@ export interface TransitionPayload {
   readonly statements?: readonly string[]
   /** The objects of other ledgers the intent names (`LedgerImport`), in its order. */
   readonly imports?: readonly string[]
+  /** What shows the findings among the statements (`Evidence`), in their order. */
+  readonly evidence?: readonly string[]
 }
 
 export interface ReducerTx {
@@ -103,6 +114,8 @@ export function readConfig(value: unknown): LedgerProgramConfig {
   decimal(c.authorityCutMs)
   decimal(c.maxFuel)
   if (!Array.isArray(c.sources)) throw new TypeError('config:invalid')
+  if (c.checkable !== undefined && (c.roles.length || decimal(c.maxFuel) > CHECKABLE_FUEL || !Array.isArray(c.checkable?.holders) || !c.checkable.holders.every(h => Array.isArray(h) && h.length === 2 && isHex(h[0], 32) && typeof h[1] === 'string' && ROLE.test(h[1])) || !isHex(c.checkable.home?.logId, 32) || typeof c.checkable.home.domainId !== 'string'))
+    throw new TypeError('config:invalid')
   const sources = readSources(c.sources).map(x => toHex(x.logId) + toHex(x.committeeConfigHash) + x.domainId)
   if (new Set(sources).size !== sources.length || c.sources.some(x => x.logId === c.logId && x.domainId === c.domainId)) throw new TypeError('config:invalid')
   return c
@@ -112,18 +125,26 @@ export const readSources = (sources: LedgerProgramConfig['sources']): ImportSour
   return { logId: fromHex(s.logId), domainId: s.domainId, committeeConfigHash: fromHex(s.committee) }
 })
 
+/** The rules of a `checkable` ledger: what a vault that checks it knows it by (`rulesHash`). */
+export function checkableRules(c: LedgerProgramConfig): LedgerRules {
+  if (!c.checkable) throw new TypeError('ledger: not checkable')
+  return { kernel: KERNEL, logId: fromHex(c.logId), domainId: c.domainId, crl: fromHex(c.crl.slice(-64)), authorityCutMs: decimal(c.authorityCutMs), maxFuel: decimal(c.maxFuel),
+    programs: c.programs, revokedPrincipals: c.revokedPrincipals.map(fromHex), sources: readSources(c.sources),
+    holders: c.checkable.holders.map(([who, role]) => ({ principalId: fromHex(who), role })), home: { logId: fromHex(c.checkable.home.logId), domainId: c.checkable.home.domainId } }
+}
+
 class CodecRefusal extends Error {}
 function decodePayload(raw: unknown) {
   const p = raw as TransitionPayload
   if (p === null || typeof p !== 'object' || !isHex(p.intent) || !Array.isArray(p.keys) || !p.keys.every(k => isHex(k, 1952)) ||
-      ![p.statements, p.imports].every(xs => xs === undefined || (Array.isArray(xs) && xs.every(x => isHex(x)))))
+      ![p.statements, p.imports, p.evidence].every(xs => xs === undefined || (Array.isArray(xs) && xs.every(x => isHex(x)))))
     throw new CodecRefusal()
   try {
     const intent: TransitionIntent = decodeTransitionIntent(decodeLedgerCbor(fromHex(p.intent)))
     const keys = p.keys.map(fromHex)
     const statements: SignedStatement[] = (p.statements ?? []).map(a => decodeSignedStatement(fromHex(a)))
     const imports: LedgerImport[] = (p.imports ?? []).map(x => decodeLedgerImport(fromHex(x)))
-    return { intent, keys, statements, imports }
+    return { intent, keys, statements, imports, evidence: (p.evidence ?? []).map(fromHex) }
   } catch (error) {
     if (error instanceof RangeError || error instanceof TypeError || (error instanceof Error && /CBOR|CRL|codec/i.test(error.message)))
       throw new CodecRefusal()
@@ -165,18 +186,24 @@ export function createLedgerReducer(host: LedgerReducerHost) {
         throw error
       }
       const ledger = new LedgerState(fromHex(config.logId), config.domainId, state as LedgerStateJson, host.tables)
+      const fact = { factId: fromHex(tx.factId), effectiveTimeMs: BigInt(tx.authorTimestampMs), effectId: (slot: string) => ctx.effectId(slot) }
+      const runner: PredicateRunner = config.predicates === 'wasm' ? crlViaInvokeJson(host.invokeJson, config.crl) : { runProgram: (p, c, _redeemer, limit) => runProgram(p, c, limit) }
       const batch: BatchContext = {
-        factId: fromHex(tx.factId),
-        effectiveTimeMs: BigInt(tx.authorTimestampMs), remainingStatementFuel: decimal(config.maxFuel),
+        ...fact, remainingStatementFuel: decimal(config.maxFuel),
         authority: {
           authorityCutMs: decimal(config.authorityCutMs), keys: decoded.keys,
           revokedPrincipals: new Set(config.revokedPrincipals),
           caps: rolesOf(config.roles, decoded, ctx), programs: config.programs,
           sources: decoded.imports.length ? readSources(config.sources) : [],
         },
-        statements: decoded.statements, imports: decoded.imports, effectId: slot => ctx.effectId(slot),
-        verifySignature: host.verifySignature,
-        ...(config.predicates === 'wasm' ? { wasmInterpreter: crlViaInvokeJson(host.invokeJson, config.crl) } : {}),
+        statements: decoded.statements, imports: decoded.imports,
+        findings: { evidence: decoded.evidence, holds: findingHolds({ verifySignature: host.verifySignature, interpreter: crl => toHex(crl) === config.crl.slice(-64) ? runner : null }) },
+        verifySignature: host.verifySignature, wasmInterpreter: runner,
+      }
+      if (config.checkable) {
+        const step = decoded.evidence.length ? { ok: false as const, code: 'finding:mismatch', stage: 2 }
+          : runByRules(checkableRules(config), ledger, decoded, fact, { verifySignature: host.verifySignature, runner })
+        return step.ok ? { ok: true, state: step.result.state.toJson() } : { ok: false, code: step.code, detail: 'stage ' + step.stage }
       }
       const result = executeTransition(ledger, decoded.intent, batch)
       if (!result.ok) return { ok: false, code: result.code, detail: 'stage ' + result.stage }

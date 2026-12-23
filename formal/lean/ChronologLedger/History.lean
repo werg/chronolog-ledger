@@ -27,12 +27,15 @@ structure Stages (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a
   runOk : runPredicates (checkedView c s tx.body a.prepared a.statements a.authorized) (knownTo s tx.body a.authorized.published)
     ((requiredPredicates s.grants tx.body a.authorized.loaded (knownTo s tx.body a.authorized.published)).zip
       tx.body.redeemersByTarget) = (a.fuel, .ok a.effects)
+  foundOk : checkFindings c s a.statements = .ok ()
   nextIs : a.next = commit c s tx.body a.prepared a.authorized a.balance a.accounts a.grants a.effects
 
 theorem accepted_stages {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (h : transition c s tx = .accepted a) : Stages c s tx a := by
   unfold transition at h
   simp only at h
+  split at h
+  · contradiction
   split at h
   · contradiction
   split at h

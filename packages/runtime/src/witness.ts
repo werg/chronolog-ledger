@@ -3,10 +3,9 @@ import {
   type Bytes32, type CborVal, type TransitionIntent,
 } from '@chronolog-ledger/core'
 import {
-  executeTransition, LEDGER_STATE_FORMAT, LedgerState, ledgerStateRoot, MissingTableNode, prollyTablesBackend, Rejection,
-  type BatchContext, type EffectIntention,
+  executeTransition, LEDGER_STATE_FORMAT, LedgerState, ledgerStateRoot, MissingTableNode, recordReads, Rejection, witnessTables,
+  type BatchContext, type EffectIntention, type WitnessNode,
 } from '@chronolog-ledger/ledger-program'
-import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { commandRequestKey } from '@chronolog/peer-session/effects'
 
 /**
@@ -24,9 +23,6 @@ import { commandRequestKey } from '@chronolog/peer-session/effects'
 const encode = (x: unknown) => encodeLedgerCbor(toCbor(x))
 const format = 'chronolog-ledger-witness/v4'
 const ref = (root: Bytes32) => 'cas:sha256-' + toHex(root)
-
-/** A CAS node as Chronolog stores it: its bytes and the 32-byte hashes it links. */
-export interface WitnessNode { bytes: Uint8Array; links: Uint8Array[] }
 
 /** What some reads of the tables need, for a reader who trusts only the root. */
 export interface LedgerWitness {
@@ -99,32 +95,10 @@ export function decodeLedgerWitness(raw: Uint8Array): LedgerWitness {
   return w
 }
 
-/** A CAS view that records every node a synchronous prolly walk reads. */
-function recording(cas: ContentAddressedStore) {
-  const read = new Map<string, WitnessNode>()
-  const store = new Proxy(cas, {
-    get(target, name) {
-      if (name === 'getSync') {
-        return (hash: string, partition?: Parameters<ContentAddressedStore['getSync']>[1]) => {
-          const node = target.getSync(hash, partition)
-          if (node !== null) read.set(hash, { bytes: new Uint8Array(node.bytes), links: node.links.map(fromHex) })
-          return node
-        }
-      }
-      const value = Reflect.get(target, name, target) as unknown
-      return typeof value === 'function' ? (value as (...args: unknown[]) => unknown).bind(target) : value
-    },
-  })
-  return { store, read }
-}
-
 /** The nodes `read` reads from `state`'s tables: enough to repeat it from the root alone (`openWitness`). */
 export function witnessReads(state: LedgerState, read: (tables: LedgerState) => void): LedgerWitness {
-  const backend = state.backend as Partial<ReturnType<typeof prollyTablesBackend>>
-  if (!(backend.cas instanceof ContentAddressedStore)) throw new TypeError('witness: the state is not over a prolly CAS')
-  const root = ledgerStateRoot(state.fork()), { store, read: nodes } = recording(backend.cas)
-  read(new LedgerState(state.logId, state.domainId, { format: LEDGER_STATE_FORMAT, tables: ref(root) }, prollyTablesBackend(store)))
-  return { format, root, nodes: [...nodes.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, node]) => node) }
+  const nodes = recordReads(state, read)
+  return { format, root: ledgerStateRoot(state.fork()), nodes }
 }
 
 /** The witness of a transition: the nodes it reads, those its commit reads included. */
@@ -142,9 +116,7 @@ export const generateTransitionWitness = (state: LedgerState, intent: Transition
 export function openWitness(pre: LedgerPreState, w: LedgerWitness): LedgerState {
   check(w.format === format && equalBytes(fixedBytes(w.root), fixedBytes(pre.stateDigest)), 'ERR_PRESTATE_HEADER_MISMATCH')
   check(Array.isArray(w.nodes))
-  const cas = new ContentAddressedStore({ store: new MemoryBytesStore() })
-  for (const node of w.nodes) cas.putSync(node.bytes, node.links.map(l => toHex(fixedBytes(l))), 'public')
-  return new LedgerState(fixedBytes(pre.logId), pre.domainId, { format: LEDGER_STATE_FORMAT, tables: ref(w.root) }, prollyTablesBackend(cas))
+  return new LedgerState(fixedBytes(pre.logId), pre.domainId, { format: LEDGER_STATE_FORMAT, tables: ref(w.root) }, witnessTables(w.nodes))
 }
 
 function check(condition: unknown, code = 'WITNESS_INCOMPLETE'): asserts condition {

@@ -2,4 +2,4 @@
 import './sandbox-globals.js'
 export { createLedgerReducer } from './reducer.js'
 export { TABLES_DOMAIN } from './state.js'
-export { toHex } from '@chronolog-ledger/core'
+export { fromHex, toHex } from '@chronolog-ledger/core'

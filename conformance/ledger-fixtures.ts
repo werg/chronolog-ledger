@@ -8,7 +8,7 @@ import {
 import { encodeProgram } from '@chronolog-ledger/crl-ref'
 import { buildIntent, NO_DATUM, signIntent, type IntentPlan, type LedgerRef, type Signer } from '@chronolog-ledger/kit'
 import {
-  createLedgerReducer, emptyState, executeTransition, genesisState, LEDGER_PROGRAM_FORMAT, LedgerState, ledgerStateRoot,
+  createLedgerReducer, emptyState, executeTransition, findingHolds, genesisState, LEDGER_PROGRAM_FORMAT, LedgerState, ledgerStateRoot,
   type BatchContext, type EffectIntention, type LedgerGenesis, type LedgerProgramConfig, type LedgerSignatureVerifier, type TransitionPayload,
 } from '@chronolog-ledger/ledger-program'
 import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from '@chronolog-ledger/runtime'
@@ -75,6 +75,8 @@ export interface StepOptions {
   statements?: readonly (SignedStatement | Uint8Array)[]
   /** The imports the fact carries. */
   imports?: readonly Carried[]
+  /** What is to show the findings among the statements. */
+  evidence?: readonly Uint8Array[]
   /** Change the body before it is signed. */
   edit?: (body: IntentBody) => void
   /** Change the signed transition. */
@@ -88,6 +90,7 @@ export interface Step {
   intent: Uint8Array
   statements: readonly Uint8Array[]
   imports: readonly Pick<Carried, 'bytes' | 'entries'>[]
+  evidence: readonly Uint8Array[]
   keys: readonly Uint8Array[]
   time: bigint
   factId: Uint8Array
@@ -108,7 +111,7 @@ export function kernelStep(state: LedgerState, step: Step, evaluator: 'reference
   const ctx: BatchContext = { effectiveTimeMs: step.time, factId: step.factId, remainingStatementFuel: b.maxFuel, verifySignature: fixtureVerify,
     authority: { authorityCutMs: b.cut, keys: step.keys, revokedPrincipals: new Set(b.revoked.map(toHex)),
       caps: b.caps.map(([p, role]) => [p, utf8(role)] as const), programs: b.programs, sources: b.sources },
-    statements, imports, effectId: effectIdOf, ...(evaluator === 'wasm' ? { wasmInterpreter: wasm } : {}) }
+    statements, imports, findings: { evidence: step.evidence, holds: findingHolds({ verifySignature: fixtureVerify, interpreter: () => null }) }, effectId: effectIdOf, ...(evaluator === 'wasm' ? { wasmInterpreter: wasm } : {}) }
   return { result: executeTransition(state, intent, ctx), intent, ctx }
 }
 
@@ -151,7 +154,7 @@ export class Scenario {
   /** Add a transition from its bytes. */
   add(name: string, intent: Uint8Array, statements: readonly Uint8Array[], expected: string | null, o: StepOptions = {}): VersionedObject[] {
     const time = o.time ?? this.now
-    const step: Step = { name, expected, intent, statements, imports: o.imports ?? [], time, factId: sha256(utf8(this.name + ' ' + this.steps.length)),
+    const step: Step = { name, expected, intent, statements, imports: o.imports ?? [], evidence: o.evidence ?? [], time, factId: sha256(utf8(this.name + ' ' + this.steps.length)),
       keys: o.keys ?? SIGNERS.map(s => s.publicKey), binding: { ...this.binding, ...o.binding }, onLog: !o.binding && time > this.last }
     this.steps.push(step)
     let outcome: ReturnType<typeof kernelStep>['result']
@@ -196,7 +199,7 @@ export const programConfig = (b: Binding, predicates: LedgerProgramConfig['predi
   roles: [...new Set(b.caps.map(([, role]) => role))].sort(), programs: b.programs,
   sources: b.sources.map(s => ({ logId: toHex(s.logId), domainId: s.domainId, committee: toHex(s.committeeConfigHash) })) })
 export const stepPayload = (step: Step): TransitionPayload =>
-  ({ intent: toHex(step.intent), keys: step.keys.map(toHex), statements: step.statements.map(toHex), imports: step.imports.map(x => toHex(x.bytes)) })
+  ({ intent: toHex(step.intent), keys: step.keys.map(toHex), statements: step.statements.map(toHex), imports: step.imports.map(x => toHex(x.bytes)), evidence: step.evidence.map(toHex) })
 /** What a reducer's refusal says: its detail names the stage, or the transition did not decode. */
 export const refusal = (code: string, detail?: string) => code + '@' + (/^stage (\d)$/.exec(detail ?? '')?.[1] ?? '0')
 
@@ -227,7 +230,7 @@ export function leanRequest(s: Scenario): Uint8Array {
   return encode([LEDGER.logId, LEDGER.domainId, keys, sources(s.binding.sources), trees.map(t => t.map(([k, v]) => [utf8(k), utf8(v)])), Object.entries(s.entries()).map(([k, v]) => [k, fromHex(v)]),
     s.steps.map(x => [x.intent, x.time, x.factId, x.binding.cut, x.keys.map(toHex).join() === shared ? null : x.keys, x.binding.revoked,
       x.binding.caps.map(([p, role]) => [p, utf8(role)]), x.binding.programs === 'open', x.binding.maxFuel, x.statements,
-      x.binding.sources === s.binding.sources ? null : sources(x.binding.sources), x.imports.map(i => [i.bytes, BigInt(trees.indexOf(i.entries))])])])
+      x.binding.sources === s.binding.sources ? null : sources(x.binding.sources), x.imports.map(i => [i.bytes, BigInt(trees.indexOf(i.entries))]), x.evidence])])
 }
 /** What Lean's `genesisState` makes of each genesis: the root it starts from, or the refusal. */
 export function leanGenesis(all: readonly Scenario['genesis'][]) {

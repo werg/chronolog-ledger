@@ -1,8 +1,8 @@
 import {
-  array, asRecord, decodeIntentBody, decodeLedgerCbor, encodeIntentBody, encodeLedgerCbor, equalBytes, freshObjectId, HostFaultError, importIdOf, planId,
+  array, asRecord, decodeIntentBody, decodeLedgerCbor, encodeIntentBody, encodeLedgerCbor, equalBytes, FINDING, freshObjectId, HostFaultError, importIdOf, planId,
   isUnits, principalId, quantity, requestKey, sha256, sigPayload, statementDigest, toCbor, toHex, txId, U64_MAX,
   type Bytes32, type CborVal, type ImportSource, type IntentBody, type LedgerImport,
-  type ObjectRef, type PredicateTarget, type ProposedObject, type SignedStatement, type TransitionIntent, type VersionedObject,
+  type ObjectRef, type PredicateTarget, type ProposedObject, type SignedStatement, type StatementCore, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
   decodeProgram, encodeTransitionContext, MAX_DATUM_BYTES, MAX_TX_DELTAS, MAX_TX_IMPORTS, MAX_TX_INPUTS, MAX_TX_OUTPUTS, MAX_TX_REFS,
@@ -13,7 +13,7 @@ import { authorize, checkCapabilityOutputs, checkCapabilityShape, grantingObject
 import { checkConservation, checkDescriptor } from './conservation.js'
 import { checkImport, isConfigured } from './imports.js'
 import { encode, guardCodec, refKey, Rejection, requireRule, sameRef, strictlySorted } from './rules.js'
-import { importKey, type EffectIntention, type EffectValue, type LedgerState } from './state.js'
+import { importKey, objectBytes, type EffectIntention, type EffectValue, type LedgerState } from './state.js'
 import { predicateContext, type Checked } from './view.js'
 
 /**
@@ -62,7 +62,14 @@ export interface BatchContext {
   statements?: readonly SignedStatement[]
   /** What the fact carries of other ledgers; the intent names each by `importId`, in order. */
   imports?: readonly LedgerImport[]
+  /** Checks findings (`Finding`, Spec 07 §3) on the evidence the fact carries, in the order of the statements that say them. Without it, none stands. */
+  findings?: { readonly evidence: readonly Uint8Array[]; readonly holds: (finding: Uint8Array, evidence: Uint8Array, state: LedgerState) => boolean }
+  /** Another word on what an import shows, for a ledger that can tell by itself. */
+  vouches?: (x: LedgerImport) => boolean
 }
+
+/** State no kernel wrote: a fault on a replica's own tables, and no evidence when a witness brings it. */
+export class StateFault extends HostFaultError {}
 
 const MAX_TX_USES = 32, MAX_TX_REVOCATIONS = 32, MAX_TX_DEFINITIONS = 8, MAX_TX_PROGRAMS = 4
 /** What one object may hold: as many entries as a predicate can be shown. */
@@ -154,6 +161,17 @@ function syntax(state: LedgerState, intent: TransitionIntent, ctx: BatchContext)
   return { id, plan, outputs, key }
 }
 
+const isFinding = (core: StatementCore) => equalBytes(core.typeId, FINDING)
+/**
+ * The last check: what the transition says this ledger found itself. It comes after the predicates, so
+ * that nobody has every replica run a step that no contract asked about.
+ */
+function checkFindings(state: LedgerState, statements: Checked['statements'], ctx: BatchContext): void {
+  const said = statements.flatMap(({ statement: { core } }) => isFinding(core) ? [core.payload] : []), evidence = ctx.findings?.evidence ?? []
+  requireRule(said.length === evidence.length, 'finding:mismatch')
+  said.forEach((payload, i) => requireRule(ctx.findings!.holds(payload, evidence[i]!, state), 'finding:not_found'))
+}
+
 /** Stage 2: every signature the transition relies on, its own and those of the statements it names. */
 function authenticate(intent: TransitionIntent, id: Bytes32, ctx: BatchContext): Checked['statements'] {
   const { body: b, signatures } = intent, a = ctx.authority
@@ -175,7 +193,8 @@ function authenticate(intent: TransitionIntent, id: Bytes32, ctx: BatchContext):
     requireRule(equalBytes(guardCodec(() => statementDigest(core)), digest), 'statement:mismatch')
     requireRule(equalBytes(core.logId, b.logId) && core.domainId === b.domainId, 'statement:wrong_domain')
     requireRule(core.authorityCutMs <= b.authorityCutMs, 'statement:future_authority')
-    requireRule(core.signers.length > 0 && core.signers.length <= MAX_TX_SIGNERS && strictlySorted(core.signers) &&
+    // Someone signs every statement but a finding, which nobody does: whatever a contract reads as one, the last stage has checked
+    requireRule((isFinding(core) ? core.signers.length === 0 && ctx.findings : core.signers.length > 0) && core.signers.length <= MAX_TX_SIGNERS && strictlySorted(core.signers) &&
       core.signers.length === statement.signatures.length && core.payload.length <= MAX_DATUM_BYTES, 'statement:malformed')
     core.signers.forEach((who, j) => check(who, digest, statement.signatures[j]!))
     return { digest, statement }
@@ -193,6 +212,7 @@ function readReferences(state: LedgerState, b: IntentBody, ctx: BatchContext) {
       const x = carried[imports.length]
       requireRule(x && equalBytes(guardCodec(() => importIdOf(x)), r.importId), 'import:mismatch')
       checkImport(x, ctx.verifySignature)
+      requireRule(!ctx.vouches || ctx.vouches(x), 'import:not_so')
       imports.push({ importId: r.importId, target: r.target, from: x, configured: isConfigured(x, ctx.authority.sources ?? []) })
     }
   }
@@ -329,7 +349,7 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
       const { redeemer, fuelLimit } = redeemers[i]!
       const program = programOf(predicate)
       requireRule(program, 'predicate:unknown_program')
-      if (!equalBytes(programRef(program)[1], predicate)) throw new HostFaultError('program digest mismatch')
+      if (!equalBytes(programRef(program)[1], predicate)) throw new StateFault('program digest mismatch')
       const { result, steps } = guardCodec(() => {
         const context = predicateContext(view, target, program, predicate, redeemer)
         encodeTransitionContext(context)
@@ -341,12 +361,13 @@ export function executeTransition(state: LedgerState, intent: TransitionIntent, 
       if (result.outcome.tag === 'reject') throw new Rejection('predicate:rejected(' + result.outcome.code + ')')
       if (target.kind === 'input') effects.push(consumption(b, id, inputs[target.index]!, target.index, redeemer, outputs, ctx))
     }
+    checkFindings(state, statements, ctx)
 
     stage = 6
     const next = state.fork()
     for (const o of inputs) {
       next.objects.delete(toHex(o.objectId))
-      next.consumed.set(refKey(o), { txId: id, factId: ctx.factId, authorTimeMs: ctx.effectiveTimeMs })
+      next.consumed.set(refKey(o), { txId: id, factId: ctx.factId, authorTimeMs: ctx.effectiveTimeMs, object: sha256(objectBytes(o)) })
     }
     outputs.forEach((o, j) => { if (!isPayment(b.proposedOutputs[j]!)) next.objects.set(toHex(o.objectId), o) })
     for (const [k, a] of balances) if (a.balance > 0n) next.accounts.set(k, a); else next.accounts.delete(k)

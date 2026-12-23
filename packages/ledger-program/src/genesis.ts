@@ -98,4 +98,5 @@ const PENDING_ONLY: LedgerTablesBackend = {
   get: () => null,
   mutate: () => { throw new TypeError('genesis tables are pending') },
   range: () => [],
+  node: () => null,
 }
