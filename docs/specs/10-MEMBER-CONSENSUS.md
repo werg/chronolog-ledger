@@ -1,34 +1,38 @@
 # A ledger run by its own members
 
-Status: design for review, 23 December 2026.
+Status: design for review, 23 December 2026. The main path is sections 3 to 7: members who are present decide, in the order of the authors' times. An agreed order (sections 8 and 9) stays as an option.
 
 | Part | State |
 | :-- | :-- |
-| Agreement among members (`consensus` in `packages/runtime/src/profiles.ts`, Malachite in Chronolog) | Built |
-| Voters govern the log, and no owner alone (`packages/runtime/src/voters.ts`, for `consensus` and `market`) | Built |
-| One vote an account, seat keys | Design |
-| What the next batch must contain | Design. The counting is proven for any committee (`formal/lean/ChronologLedger/Inclusion.lean`), the rule is checked in small ones (`formal/tla/ForcedInclusion.tla`) |
-| Entries ordered while sealed | Design |
-
-It shares the header and the change of seats with [09-LEAST-WORK.md](09-LEAST-WORK.md).
+| Signed chains, and windows that close by themselves (Chronolog's anchors, `market` in `packages/runtime/src/profiles.ts`) | Built |
+| Voters govern the log, and no owner alone (`packages/runtime/src/voters.ts`) | Built |
+| Extra steps at the edge of a window | Design. Checked in small groups (`formal/tla/EdgeOfWindow.tla`) |
+| Presence that runs out | Design. Checked in small groups (`formal/tla/Presence.tla`) |
+| Shards | Design. Sizes calculated, the draw is open |
+| Final by account | Design ([14-TOPICS.md](14-TOPICS.md) §6) |
+| Option: agreement on batches (`consensus`, Malachite in Chronolog) | Built |
+| Option: what the next batch must contain, entries ordered while sealed | Design. The counting is proven (`formal/lean/ChronologLedger/Inclusion.lean`), the rule is checked in small committees (`formal/tla/ForcedInclusion.tla`) |
 
 > **Will change with [Spec 13](13-people.md)** (persons and their devices, a transaction's new form, its price, freezing by asset): its §16 lists what in this page. That is written in here when the Rust rules, which are made for it, replace the TypeScript ones.
 
 ## 1. What it is for
 
-The people a ledger belongs to decide its order. Nobody outside is trusted, and nobody inside alone. Membership is controlled, so there is no need for stakes or mining to keep out invented voters. That gives three things an open network does not have:
+The people a ledger belongs to run it. Nobody outside is trusted, and nobody inside alone. Membership is controlled, so there is no need for stakes or mining to keep out invented voters. That gives three things an open network does not have:
 
 - **A person can have one vote**, because the log says who is a person here.
 - **Room can be shared out by person**, so a flood by one takes nothing from another.
 - **Members who cheat are known** and can be put out.
 
-| Who lies or is away, by weight | What still holds |
-| :-- | :-- |
-| Less than a third | Everything: one order, no entry left out, the ledger goes on |
-| A third or more are away or refuse to vote | Nothing false becomes final. Nothing new becomes final either, until they are replaced (section 6) |
-| A third or more lie together | Two replicas may settle different things. When they meet, both can prove who signed twice |
+**In short.** Every entry carries its author's time, and that time decides the order. Nobody votes on the order. The members who are present sign, all the time, which entries they have seen and when. From that follows for each entry, within a known time, whether it is **in** or **out**. Whoever wants to take part says so, and that runs out unless it is renewed.
 
-No protocol does better than a third when messages may be late for any length of time.
+**Words.** *Enrolled* are the members who want to validate. *Present* are those of them who count in a period. *L* is the most who may lie, a share of all who are enrolled. *Honest* means: follows the rules on this page.
+
+| | What still holds |
+| :-- | :-- |
+| At most *L* lie, messages arrive in time | Everything: one result, every entry decided in a known time, and nobody can keep an entry out that one honest validator had in time |
+| At most *L* lie, messages arrive late or the network is split | One result. What is not decided stays open until messages arrive again, and what would have been in can be out |
+| Too few are present | One result. Nothing new becomes final |
+| More than *L* lie together | Two replicas may settle different things. When they meet, both can prove who signed twice |
 
 ## 2. Who votes, and who decides that
 
@@ -56,14 +60,14 @@ One voter proposes, the others endorse, and the one who completes the number put
 | Its own account and key | It pays like anybody else, and the voters cannot remove the creator's key |
 
 - *A newcomer* joins by an invitation the voters agreed to, and pays (tested). Nobody has to agree again.
-- *A flood* is not met by banning, which now takes the voters. A host limits what it takes in per key, and members share out the room by person (section 3).
+- *A flood* is not met by banning, which now takes the voters. A host limits what it takes in per key, and members share out the room by person (section 8).
 - *A withdrawal* must not stop a payment at all, whoever signs it (spec 09, section 3). Until Chronolog refuses it (ask 12), the voters together could withdraw one that is not final.
 
 Limits of what is built:
 
 - The number needed can be 64 at most (Chronolog), so a ledger can have 95 voters.
 - To admit a newcomer takes the voters too. An invitation they agree to once can admit many. That suits a ledger of people who know each other. **A ledger open to the public** takes spec 09's rule instead, once that is built: a valid payment by the holder of an account enters without its sender belonging to the log. The voters then decide only about voters, rules and programs.
-- If too many voters have lost their keys, nobody can change anything, for good. **So a ledger that holds anything real needs the recovery of section 6 first.** An owner who wants to keep that power passes `voters: []`, and then the members must trust the owner.
+- If too many voters have lost their keys, nobody can change anything, for good. **So a ledger that holds anything real needs the recovery of section 11 first.** An owner who wants to keep that power passes `voters: []`, and then the members must trust the owner.
 - The votes that *order* still go by listed keys and weights, and nothing yet makes these the same people as the voters.
 
 **Design: one vote an account.** A person listed with three devices has three votes today.
@@ -75,7 +79,126 @@ Limits of what is built:
 
 What this cannot see: two accounts of one person, or five voters who all rent from one company. Whoever admits voters has to look at that. The page shows who runs each seat, as each voter states it.
 
-## 3. What the next batch must contain
+## 3. Windows that close by themselves
+
+**What a validator signs.** One chain of statements for each period. A statement names the one before it, the validator's own time, and the entries seen since. A validator that shows two chains has lied, and both are the proof.
+
+**Three duties**
+
+1. The times in a chain never go back.
+2. An entry dated *t* is listed only while its window is open: until *t* + `slackMs`, and after that only by the rule of section 4.
+3. A statement comes at least every `intervalMs` while something is undecided. In a quiet ledger nobody signs anything.
+
+**How an entry is decided**, with *n* present (Chronolog's `decideDomain`):
+
+- **In**, when *(n + L) ÷ 2 + 1* validators have listed it in time.
+- **Out**, when so many have passed its window without listing it that the first can no longer happen, plus *L* for those who could show somebody else another chain.
+- Any two such groups share an honest validator, and an honest validator votes once. So nobody ever sees the entry in and somebody else out.
+
+**Closing is no act.** The window for a time is closed when enough chains have passed it. Nobody calls for it, nobody signs it, and it cannot be held up by one person. The end of what is closed only moves forward: the **cut**. Up to there the content and the order are fixed, and so is every outcome.
+
+**Whose clock.** Each validator's own, and only for its own chain. A device's clock only dates what it writes. No service gives the time. An entry dated ahead of a validator's clock waits.
+
+**Three answers, never two.** An entry is in, out or not decided. A device writes it again only when it is out, and never because time has passed.
+
+## 4. The edge of a window
+
+**The gap today.** An entry comes just before its window closes. Half of the validators see it in time, half do not. Neither group is large enough, votes never change, and the entry stays undecided for good. Nothing after it becomes final. One dishonest author can do that on purpose.
+
+**The rule** (after Dolev and Strong). After the window come *L* + 1 steps, each at least as long as a message takes plus the difference between honest clocks. **In step *r* a validator still lists an entry if *r* others have listed it before.** The listing names them. After the last step nobody lists it any more.
+
+- If an honest validator lists it before the last step, all others have its word in the next one, and list it too.
+- In the last step it takes *L* + 1 listings, so one of them is an honest validator's, who told everybody.
+- So at the end the honest ones have all listed it, or none has.
+
+**With that, one honest validator is enough.** What a single one had in time is in, whatever the liars do. That is what makes it hard to censor: a device sends to several validators and needs one that is honest.
+
+**How long it takes until everything up to a time is closed:** `slackMs` + (*L* + 1) steps + two intervals. For a window of 3 s, steps of 1 s and intervals of 0.5 s (calculated):
+
+| Validators | *L* | Closed after |
+| --: | --: | --: |
+| 7 | 1 | 6 s |
+| 20 | 4 | 9 s |
+| 100 | 20 | 25 s |
+
+An entry can be known to be in long before that, as soon as enough have listed it. What takes the time is to know that nothing earlier comes any more.
+
+**Checked by a model**, going through every order of events:
+
+| Run | Honest, liars | Result |
+| :-- | :-- | :-- |
+| `EdgeOfWindow` | 5, 2, with 3 steps | One result, always decided, and one honest validator is enough |
+| `-short`, `-none` | with one step too few, with none | Entries stay undecided |
+| `-slow` | 3, 1, messages as late as you like | One result |
+| `-slowstuck` | the same | Entries can stay undecided |
+| `-liars` | 3, 2, with one reckoned | Two results. So *L* must not be too small |
+
+It looks at one entry and one set of validators. That the rule holds for any number is Dolev and Strong's argument, and not proved here in Lean yet.
+
+## 5. Presence
+
+**Saying so.** An enrolled member says for each period, an hour by default, that they validate in it. That is an entry like any other, one for each account however many devices it has. At the end of the period it runs out by itself.
+
+**Who counts is settled before the period begins.** The entries must be in early enough that the window over them is closed by then. So the present settle who is present next, and everybody knows for each time whose votes count. It must not be the coming ones who settle it: then two halves of a split network could each settle themselves (`Presence-next`).
+
+**Those who do nothing drop out.** To renew takes the signatures of *L* + 1 others who are present, each saying "this one has answered me in this period".
+
+- *A lazy one* finds only liars to sign, and those are too few.
+- *An honest one* cannot be pushed out. The liars refuse, but the honest ones sign, and by section 4 one honest validator is enough to get the renewal in.
+- Whoever drops out loses nothing but the period. They sign up again for the next one, with nobody's help but an invitation's.
+
+**How many must be there.** The liars are always awake. So *L* counts by those **enrolled**, not by those present: of 100 enrolled with *L* = 20, all 20 may still be there when 40 have gone home. Then 41 of the 61 present are needed. **A period needs more than 3 × *L* present.** Below that nothing becomes final until more come back, and nothing false does either.
+
+| *L*, of those enrolled | Present must be |
+| :-- | :-- |
+| one tenth | more than 30 % |
+| one fifth | more than 60 % |
+| just under a third | nearly all |
+
+So a small *L* lets many sleep, and a large one stands more liars. **Open: the default.** Proposed is one fifth.
+
+If too few are present when a period ends, the last ones who counted go on counting until a next set is settled. If they are gone for good, only the recovery of section 11 helps.
+
+**Checked by a model:** 3 honest, 1 liar, two periods, any split of the network, one history (`Presence`). With a quorum that does not reckon with liars there are two (`-plain`). It does not cover *L* + 1 signatures for a renewal.
+
+## 6. Shards
+
+Up to some hundred present, everybody signs for everything. Beyond that a drawn part decides about each entry.
+
+- **The entry goes to the shard of each topic it writes** (Spec 14 §7), above all the payer's, so two payments of the same money always meet.
+- **A shard only decides in or out.** Every device works out the whole ledger, so no shard can make money.
+- *If a shard cannot decide*, all who are present do. That happens when too many of those drawn are liars or silent.
+- *If more of those drawn lie than the shard reckons with*, two results are possible. So a shard has to be large enough that this never happens.
+
+With 1,000 present, of whom 200 lie (calculated):
+
+| Drawn | Liars reckoned with | Needed for "in" | Chance of two results, each draw | Chance that all must decide |
+| --: | --: | --: | --: | --: |
+| 80 | 39 | 60 | 3 in 10 billion | 1 in 10 |
+| 100 | 49 | 75 | 1 in a trillion | 1 in 13 |
+| 150 | 67 | 109 | 1 in 100 trillion | 1 in 150 |
+
+With 300 liars nearly every shard would have to ask everybody.
+
+**Shards spread work, and they do not save time.** The steps of section 4 count by the liars reckoned with. For 150 drawn those are 68 steps, against 201 if all 1,000 sign. A group of 100 without shards needs 21.
+
+**The draw.** It is made anew for each period, after the list of those present is closed, so nobody can choose accounts to fit it. Its seed must not be anybody's to choose:
+
+- *A hash of the last final state* will not do: whoever writes the last entry tries until it suits.
+- *Everybody reveals a number they fixed before* will not do either. Whoever sees the others' first can keep theirs back, and *m* liars have up to 2 to the power of *m* outcomes to choose from. Against that, one in 100 trillion is nothing.
+- **Proposed:** the validators drawn last time each fix a number and split it among one another, as in section 9, so that *L* + 1 of them can open it. It is opened after the list is closed. Nobody can keep a number back, and one honest one is enough. This has neither been modelled nor proved.
+
+**Readers outside need not know any of this.** The root at the cut is signed by a quorum of all who are present, or by fixed signers whom the domain's record names. The second is the default for vaults, other logs and services, who then have no changing list to follow.
+
+## 7. When a payment is final
+
+By account, by the rule of Spec 14 §6: the window is closed for the payer, and the balance that is final covers this and all their earlier payments. An app shows a payment at once, as *under way*, and as *paid* when it is final. A ledger for money sets `slackMs` to a few seconds. What was written offline for longer is dated anew.
+
+**Open: faster for plain payments.** A payment from an account with one owner does not need agreement about an order. It is enough that nobody can get two different ones accepted for the same money. If each payment names the one before it from its account, and an honest validator lists only one for each place, at most one can ever reach the quorum. That would be final after one exchange of messages, whatever the window. What has to be settled first: what happens when a payer signs two and neither gets through, how that goes together with the order by time, and how a person's devices agree on who is next. It would replace the wait in the table of section 4 for most payments, so it is worth a model of its own.
+
+## 8. Option: an agreed order
+
+`consensus` puts a ledger on Chronolog's lane for agreed batches: members propose batches in turn and vote, with more than two thirds of the weight. A payment is final with its batch, about a second after the members have it. It suits a small committee that is always on. It has no presence and no shards, and stands still when a third is away. This section is about what a batch must contain.
 
 **The gap.** The proposer changes with each height, so one dishonest member delays an entry by a height. But nothing obliges the others to put in what they have seen, and nobody could tell that it was left out on purpose.
 
@@ -121,12 +244,12 @@ Whether a batch is valid follows from the batch and the chain alone. What else a
 **What it does not do**
 
 - It does not help an entry that reached only some honest members.
-- It sets no order within a batch. A proposer still sees an open payment and can put its own first. That is section 4.
+- It sets no order within a batch. A proposer still sees an open payment and can put its own first. That is section 9.
 - It holds for as long as less than a third lie. Beyond that they can also stop the ledger.
 
 It holds for the authority's acts as well, once they stand in the same order (spec 09, section 3): the removal of a dishonest member cannot be left out either. An act that has gone stale is an entry too, ordered and refused.
 
-## 4. Entries ordered while sealed
+## 9. Option: entries ordered while sealed
 
 Forced inclusion protects an entry whoever sends it. Sealing hides what it says until its place is fixed, so nobody can hold it back for its content or place an entry of their own before it.
 
@@ -156,29 +279,34 @@ Forced inclusion protects an entry whoever sends it. Sealing hides what it says 
 
 A ledger chooses this for itself. For a household's ledger it is not worth it. For an auction, a vote or a market it is.
 
-## 5. Being there
+## 10. Being there
 
-More than two thirds of the seats must be awake for anything to become final. Phones sleep. So the usual seat is a small process on a machine that stays on. Writing, reading and passing on entries never wait for this.
+Phones sleep, and in this design they may: whoever is not present simply does not count in that period. Writing, reading and passing on entries never wait for presence. The usual validator is a small process on a machine that stays on, but a laptop that is open for an afternoon can take part as well.
 
-A committee may have up to 256 members. Its certificate grows with it: about 9 KB with 4, 30 KB with 13, 220 KB with 100. Measured so far are 4 and 7. Beyond some 50 it is better that members choose a smaller committee among themselves for a time.
+A certificate grows with the signers: about 9 KB with 4, 30 KB with 13, 220 KB with 100. Statements are signed by each validator for itself, so a device that follows the ledger checks one signature for each validator and interval. With 100 validators that sign every half second, that is 200 checks a second and too much for a phone. **So phones follow the signed root of section 6**, and only those who validate or want to check everything read the chains. How often to sign in large groups has to be measured.
 
-## 6. When a third is gone or refuses
+## 11. When too many are gone or refuse
 
-Then the committee cannot order its own replacement. The people can, by a recovery (spec 09, section 4). *The recovery quorum is more than two thirds of the accounts the authority names for it, each signing with its recovery key. That is never a key that signs batches.* In a ledger run by its members these accounts are the voters themselves, as the state at the recovery's head names them.
+Then those present cannot settle who comes next. The people can, by a recovery (spec 09, section 4). *The recovery quorum is more than two thirds of the accounts the authority names for it, each signing with its recovery key. That is never a key that signs batches.* In a ledger run by its members these accounts are the voters themselves, as the state at the recovery's head names them.
 
 - **Taking a seat names both keys**, the seat key and the recovery key, so that the second is there before anything goes wrong. It belongs somewhere else than the machine that votes.
 - A recovery key is named and replaced under the same protection as a seat key: by the account's own earlier key after a wait, or by the voters, and never by an attested sign-in.
 
 If a third of the seats have died, all the people are still there. If a third of the *people* refuse, there is no quorum above two thirds either. The rest can go on as a ledger of their own from a head they agree on, and each vault and page chooses which one it follows.
 
-## 7. Order of work
+## 12. Order of work
 
 | | What | Where | Needs |
 | :-- | :-- | :-- | :-- |
-| 1 | The committee as it is, governed by its voters, as the recommended profile | Ledger | Done but for the review |
-| 2 | One vote an account, seat keys, the change of seats | Chronolog's authority, ledger profile | Spec 09's change of seats |
-| 3 | Lists in votes, the certificate's hash in the header, the rule in the driver | Chronolog, with spec 09's header, so that the format changes once | Version 0.4.0 first |
-| 4 | The page shows who votes, who is awake, and entries that were left out | Ledger page | 1 to 3 |
-| 5 | Sealed entries | Chronolog and ledger | 3, and a proof of the dealing |
+| 1 | The extra steps, in what a validator signs and in `decideDomain` | Chronolog's anchors | Nothing. It mends a fault that is there today |
+| 2 | Enrolled and present, periods, renewal with *L* + 1 signatures | Chronolog's authority: who signs at which time is there already | 1 |
+| 3 | One vote an account, seat keys | Chronolog's authority, ledger profile | 2 |
+| 4 | A preset `members` in the ledger, and the page: who is present, what is under way, what was left out | Ledger | 2 |
+| 5 | Final by account | Ledger and Chronolog's fold | Spec 14 |
+| 6 | A model for section 7's faster way | Here | Nothing |
+| 7 | Shards | Chronolog | 2, 5, and a proof of the draw |
+| 8 | For the option: lists in votes, sealed entries | Chronolog | Spec 09's header |
 
-Tests that must exist for 3: a proposer that always leaves out one person's entries; one that dates its batch early; one that sends a batch with a certificate that lacks a name; a liar that names what does not exist; a flood by one person while another pays; a member that restarts between list and vote; a change of committee between *h* and *h* + 1.
+**Tests that must exist for 1 and 2:** an entry shown to half of the validators in the last moment; liars that hand on an entry one after the other, each in the last moment of a step; a network split longer than all steps; a clock that is wrong by more than a step; a validator that restarts in the middle of a step; liars who refuse to renew an honest one; a lazy one whom the liars vouch for; a period at whose end too few are left.
+
+**To be proved in Lean:** the two quorums always share an honest validator, for any weights; what section 4 promises, for any number of validators; the period's list is the same for everybody.

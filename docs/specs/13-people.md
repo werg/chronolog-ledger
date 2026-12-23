@@ -4,7 +4,7 @@ Status: design for review, 23 December 2026. Nothing here is built. It belongs i
 
 It rests on Spec 03 (what is owned, and the kernel), Spec 05 (the tables), Spec 07 (vaults) and Spec 12 (changing the program). It replaces the kit's `person` and `office` contracts, the roles of the log, the list of revoked keys and `authorityCutMs`. Section 16 lists what changes in the other pages.
 
-> **[Spec 14](14-PLACES.md) changes this page:** accounts, assets and devices stand under hashes instead of numbers, the balance has a row of its own, and the plain payment names the asset and the payee in full. Where the two differ, Spec 14 holds. Its §8 lists the places here.
+> **[Spec 14](14-TOPICS.md) changes this page:** each person is a topic with all their currencies and devices in it, everything stands under hashes instead of numbers, and the plain payment names the asset and the payee in full. Where the two differ, Spec 14 holds. Its §8 lists the places here.
 
 ## 1. The idea
 
