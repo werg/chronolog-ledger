@@ -9,289 +9,260 @@ namespace ChronologLedger
 
 open CRL (Program)
 
-/-- Nothing burned yet, so what circulates is what was minted. -/
-def Unburned (s : LedgerState) : Prop :=
-  ∀ r, (s.supplyRecord r).totalBurned = 0 ∧ (s.supplyRecord r).totalMinted = (s.supplyRecord r).circulating
+/-- That what a state can have some of goes by different names: a hash of each definition, and one of each unit. -/
+def Apart (s : LedgerState) : Prop := ∀ x y, s.known x → s.known y → assetOf x.what = assetOf y.what → x = y
 
 private structure Starts (s : LedgerState) : Prop where
   good : Good s
-  rooted : Rooted s
   bounded : Bounded s
-  unburned : Unburned s
+  unburned : ∀ r, (s.supplyRecord r).totalBurned = 0
 
-/-- What entering a list of entries does. -/
-private structure Entered (s t : LedgerState) (es : List ResourceEntry) : Prop where
-  objects : t.objects = s.objects
-  accounts : t.accounts = s.accounts
-  consumed : t.consumed = s.consumed
-  grants : t.grants = s.grants
-  definitions : t.definitions = s.definitions
-  units : (t.units.map Prod.fst).Perm (unitKeys es ++ s.units.map Prod.fst)
-  once : (s.units.map Prod.fst).Nodup → (t.units.map Prod.fst).Nodup
-  supply : Unburned s → Unburned t ∧ ∀ r, (t.supplyRecord r).circulating = (s.supplyRecord r).circulating + quantityOf r es
-  named : ∀ r, (supplyOf t.supply r).isSome = true → (supplyOf s.supply r).isSome = true ∨ ∃ e ∈ es, e.resourceId = r
+/-- What is known stays known, so names that differ in the end differed before. -/
+private theorem apart_before {s t : LedgerState} (grows : ∀ y, s.known y → t.known y) (apart : Apart t) : Apart s :=
+  fun x y hx hy => apart x y (grows x hx) (grows y hy)
 
-private theorem entered_one {mint : Digest32} {s t : LedgerState} {e : ResourceEntry} (h : startEntry mint s e = .ok t) :
-    Entered s t [e] := by
-  simp only [startEntry, bind_ok, require_ok, Except.ok.injEq] at h
-  obtain ⟨_, _, _, _, _, ⟨nodup, fresh⟩, rfl⟩ := h
-  have record : ∀ r, supplyOf (putSupply s.supply { s.supplyRecord e.resourceId with
-      resourceId := e.resourceId, totalMinted := (s.supplyRecord e.resourceId).circulating + e.quantity,
-      circulating := (s.supplyRecord e.resourceId).circulating + e.quantity }) r = _ := fun r => supplyOf_put _ _ r
-  refine ⟨rfl, rfl, rfl, rfl, rfl, ?_, fun once => ?_, fun un => ?_, fun r hr => ?_⟩
-  · simp [unitKeys, List.map_map, Function.comp_def]
-  · simp only [List.map_append, List.map_map]
-    refine List.nodup_append.mpr ⟨?_, once, ?_⟩
-    · exact List.Pairwise.map _ (fun x y ne eq => ne (Prod.mk.inj eq).2) nodup
-    · intro x hx y hy eq
-      subst eq
-      obtain ⟨u, hu, rfl⟩ := List.mem_map.mp hx
-      exact fresh u hu hy
-  · refine ⟨fun r => ?_, fun r => ?_⟩ <;> simp only [LedgerState.supplyRecord] at record ⊢ <;> rw [record] <;>
-      by_cases same : e.resourceId = r
-    · subst same; rw [ite_eq_left rfl]; exact ⟨(un _).1, rfl⟩
-    · rw [ite_eq_right same]; exact un r
-    · subst same; simp [quantityOf]
-    · simp [same, quantityOf]
-  · dsimp only at hr
-    rw [record] at hr
-    split at hr
-    · exact .inr ⟨e, by simp, by assumption⟩
-    · exact .inl hr
-
-private theorem entered_all {mint : Digest32} : ∀ {es : List ResourceEntry} {s t : LedgerState},
-    steps (startEntry mint) s es = .ok t → Entered s t es
-  | [], s, t, h => by
-    simp only [steps, Except.ok.injEq] at h
-    subst h
-    exact ⟨rfl, rfl, rfl, rfl, rfl, by simp [unitKeys], id, fun un => ⟨un, by simp [quantityOf]⟩, fun _ => .inl⟩
-  | e :: es, s, t, h => by
-    simp only [steps, bind_ok] at h
-    obtain ⟨m, hm, rest⟩ := h
-    have one := entered_one hm
-    have more := entered_all rest
-    refine ⟨more.objects.trans one.objects, more.accounts.trans one.accounts, more.consumed.trans one.consumed,
-      more.grants.trans one.grants, more.definitions.trans one.definitions, ?_, fun once => more.once (one.once once), fun un => ?_, fun r hr => ?_⟩
-    · refine more.units.trans ((one.units.append_left _).trans ?_)
-      have : unitKeys (e :: es) = unitKeys [e] ++ unitKeys es := by simp [unitKeys]
-      rw [this, ← List.append_assoc]
-      exact List.perm_append_comm.append_right _
-    · obtain ⟨un1, c1⟩ := one.supply un
-      obtain ⟨un2, c2⟩ := more.supply un1
-      refine ⟨un2, fun r => ?_⟩
-      rw [c2, c1, show quantityOf r (e :: es) = quantityOf r [e] + quantityOf r es from quantityOf_append r [e] es, Nat.add_assoc]
-    · rcases more.named r hr with h | ⟨x, hx, e'⟩
-      · rcases one.named r h with h | ⟨x, hx, e'⟩
-        · exact .inl h
-        · exact .inr ⟨x, by simp_all, e'⟩
-      · exact .inr ⟨x, List.mem_cons_of_mem _ hx, e'⟩
-
-private theorem entries_defined {defs : Definitions} {es : List ResourceEntry} (h : checkEntries defs es = .ok ()) :
-    ∀ e ∈ es, (defs e.resourceId).isSome = true := by
-  intro e he
-  obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp he
-  have lt := (List.getElem?_eq_some_iff.mp hi).1
-  have := each_ok.mp h ((none :: es.map some)[i]'(by simp; omega), e) (List.mem_of_getElem? (i := i)
-    (List.getElem?_zip_eq_some.mpr ⟨List.getElem?_eq_getElem _, hi⟩))
-  simp only [checkEntry, bind_ok] at this
-  obtain ⟨_, _, _, _, this⟩ := this
-  cases hd : defs e.resourceId with
-  | none => simp [hd] at this
-  | some d => rfl
-
-private theorem unitKeys_of (r : ResourceId) (es : List ResourceEntry) :
-    (unitKeys es).filter (·.1 = r) = (unitsOf r es).map (r, ·) := by
-  induction es with
-  | nil => rfl
-  | cons e es ih =>
-    simp only [unitKeys, unitsOf, List.flatMap_cons, List.filter_append, List.map_append] at ih ⊢
-    rw [ih]
-    congr 1
-    by_cases h : e.resourceId = r
-    · subst h
-      rw [ite_eq_left rfl]
-      exact List.filter_eq_self.mpr fun x hx => by obtain ⟨_, _, rfl⟩ := List.mem_map.mp hx; simp
-    · rw [ite_eq_right h]
-      exact List.filter_eq_nil_iff.mpr fun x hx => by obtain ⟨_, _, rfl⟩ := List.mem_map.mp hx; simpa using h
-
-/-- Entering what a new object or account holds, and then holding it, keeps the invariant. -/
-private theorem holds_more {s t z : LedgerState} {es : List ResourceEntry} (start : Starts s) (entered : Entered s t es)
-    (defined : ∀ e ∈ es, (s.definition? e.resourceId).isSome = true)
-    (supply : z.supply = t.supply) (units : z.units = t.units) (definitions : z.definitions = t.definitions)
-    (holds : z.held.Perm (es ++ s.held)) (ids : (z.objects.map (·.ref.objectId)).Nodup)
-    (entries : ∀ o ∈ z.objects, (o.resources.map (·.resourceId)).Nodup) (tidy : Tidy z.accounts) : Good z ∧ Unburned z := by
-  have good := start.good
-  obtain ⟨un, circ⟩ := entered.supply start.unburned
-  have record : ∀ r, z.supplyRecord r = t.supplyRecord r := fun r => by simp only [LedgerState.supplyRecord, supply]
-  have once := entered.once good.once
-  have all := entered.units.nodup_iff.mp once
-  obtain ⟨newKeys, _, apart⟩ := List.nodup_append.mp all
-  have heldUnits : ∀ r, (unitsOf r z.held).Perm (unitsOf r es ++ unitsOf r s.held) := fun r =>
-    unitsOf_append r es s.held ▸ unitsOf_perm r holds
-  refine ⟨⟨ids, entries, tidy, fun r => (heldUnits r).nodup_iff.mpr (List.nodup_append.mpr ⟨?_, good.units r, ?_⟩), fun r u hu => ?_,
-    units ▸ once, fun r => ?_, fun r hr => ?_⟩, fun r => record r ▸ un r⟩
-  · have := newKeys.sublist (List.filter_sublist (p := fun k : ResourceId × Digest32 => decide (k.1 = r)))
-    rw [unitKeys_of] at this
-    exact List.Pairwise.of_map _ (fun _ _ ne eq => ne (congrArg _ eq)) this
-  · intro x hx y hy eq
-    subst eq
-    exact apart _ (mem_unitKeys.mpr hx) _ (good.recorded r x hy) rfl
-  · rw [units]
-    refine entered.units.mem_iff.mpr (List.mem_append.mpr ?_)
-    rcases List.mem_append.mp ((heldUnits r).mem_iff.mp hu) with new | old
-    · exact .inl (mem_unitKeys.mpr new)
-    · exact .inr (good.recorded r u old)
-  · have total : quantityOf r z.held = quantityOf r es + quantityOf r s.held := by
-      rw [quantityOf_eq, quantityOf_eq, quantityOf_eq, amountOf_perm r holds, amountOf_append, (heldUnits r).length_eq, List.length_append]
-      omega
-    have old := (good.supply r).2
-    obtain ⟨b, m⟩ := un r
-    rw [record, total, circ, b, m, circ]
-    omega
-  · rw [supply] at hr
-    rw [definitions, entered.definitions]
-    rcases entered.named r hr with h | ⟨e, he, rfl⟩
-    · exact good.defined r h
-    · obtain ⟨d, hd, e⟩ := List.find?_isSome.mp (defined e he)
-      exact ⟨d, hd, by simpa using e⟩
-
-private theorem startProgram_ok {s t : LedgerState} {p : Program} (start : Starts s) (h : startProgram s p = .ok t) : Starts t := by
+private theorem startProgram_ok {s t : LedgerState} {p : Program} (h : startProgram s p = .ok t) :
+    (∀ y, s.known y → t.known y) ∧ (Starts s → Starts t) := by
   simp only [startProgram, bind_ok, Except.ok.injEq] at h
   obtain ⟨_, _, rfl⟩ := h
-  exact ⟨⟨start.good.ids, start.good.entries, start.good.accounts, start.good.units, start.good.recorded, start.good.once,
-    start.good.supply, start.good.defined⟩, ⟨start.rooted.rows, start.rooted.aged⟩, start.bounded, start.unburned⟩
+  exact ⟨fun _ h => h, fun ⟨g, b, u⟩ => ⟨⟨g.ids, g.accounts, g.laid, g.lies, g.units, g.supply⟩, b, u⟩⟩
 
-private theorem startResource_ok {s t : LedgerState} {d : ResourceDescriptor} (start : Starts s) (h : startResource s d = .ok t) :
-    Starts t := by
+private theorem startResource_ok {s t : LedgerState} {d : ResourceDescriptor} (h : startResource s d = .ok t) :
+    (∀ y, s.known y → t.known y) ∧ (Apart t → Starts s → Starts t) := by
   simp only [startResource, bind_ok, require_ok, Except.ok.injEq] at h
   obtain ⟨_, _, _, new, _, _, rfl⟩ := h
-  have good := start.good
-  have unknown : supplyOf s.supply d.resourceId = none := by
-    cases hs : supplyOf s.supply d.resourceId with
-    | none => rfl
-    | some x =>
-      obtain ⟨y, hy, e⟩ := good.defined d.resourceId (by simp [hs])
-      exact absurd e (new y hy)
-  have same : ∀ r, LedgerState.supplyRecord { s with definitions := d :: s.definitions, supply := { resourceId := d.resourceId } :: s.supply } r =
-      s.supplyRecord r := by
+  have grows : ∀ y, s.known y → LedgerState.known { s with definitions := d :: s.definitions, supply := { resourceId := d.resourceId } :: s.supply } y :=
+    fun y ⟨⟨x, hx, e⟩, m⟩ => ⟨⟨x, List.mem_cons_of_mem _ hx, e⟩, m⟩
+  refine ⟨grows, fun apart ⟨good, bounded, unburned⟩ => ?_⟩
+  -- Nothing was there of what is defined only now
+  have empty : s.held (s.partOf d.resourceId) = 0 := held_none good.lies fun y hy => by
+    rw [Bool.eq_false_iff]
+    intro h
+    obtain ⟨z, ⟨⟨x, hx, e, _⟩, _⟩, e', _⟩ := partOf_is.mp h
+    exact new x hx (e.trans e')
+  have same : ∀ r, (LedgerState.supplyRecord { s with definitions := d :: s.definitions, supply := { resourceId := d.resourceId } :: s.supply } r).totalBurned = (s.supplyRecord r).totalBurned ∧
+      (LedgerState.supplyRecord { s with definitions := d :: s.definitions, supply := { resourceId := d.resourceId } :: s.supply } r).circulating = (s.supplyRecord r).circulating ∧
+      (LedgerState.supplyRecord { s with definitions := d :: s.definitions, supply := { resourceId := d.resourceId } :: s.supply } r).totalMinted = (s.supplyRecord r).totalMinted := by
     intro r
     by_cases h : d.resourceId = r
-    · subst h; simp only [LedgerState.supplyRecord, unknown]; simp [supplyOf]
+    · subst h
+      obtain ⟨one, _, three⟩ := good.supply d.resourceId
+      rw [empty] at three
+      rw [unburned, three] at one
+      rw [unburned, three, ← one]
+      simp [LedgerState.supplyRecord, supplyOf]
     · simp [LedgerState.supplyRecord, supplyOf, h]
-  refine ⟨⟨good.ids, good.entries, good.accounts, good.units, good.recorded, good.once, fun r => ?_, fun r hr => ?_⟩,
-    ⟨start.rooted.rows, start.rooted.aged⟩, start.bounded, fun r => same r ▸ start.unburned r⟩
-  · rw [same r]; exact good.supply r
-  · by_cases h : d.resourceId = r
-    · exact ⟨d, List.mem_cons_self, h⟩
-    · obtain ⟨x, hx, e⟩ := good.defined r (by simpa [supplyOf, h] using hr)
-      exact ⟨x, List.mem_cons_of_mem _ hx, e⟩
+  refine ⟨⟨good.ids, good.accounts, good.laid, ⟨fun x hx => ?_, fun x hx => ?_⟩, fun y hy hu => ?_, fun r => ?_⟩, bounded, fun r => (same r).1.trans (unburned r)⟩
+  · obtain ⟨y, hy, e⟩ := good.lies.1 x hx; exact ⟨y, grows y hy, e⟩
+  · obtain ⟨y, hy, e⟩ := good.lies.2 x hx; exact ⟨y, grows y hy, e⟩
+  · show s.held _ ≤ 1
+    by_cases k : s.known y
+    · exact good.units y k hu
+    · rw [held_none good.lies fun z hz => ?_]
+      · exact Nat.zero_le _
+      · simp only [only, decide_eq_false_iff_not]
+        exact fun e => k (apart z y (grows z hz) hy e ▸ hz)
+  · obtain ⟨one, two, three⟩ := good.supply r
+    obtain ⟨b, c, m⟩ := same r
+    rw [b, c, m]
+    refine ⟨one, two, three.trans ?_⟩
+    show s.held _ = s.held _
+    refine held_congr good.lies fun y hy => ?_
+    rw [Bool.eq_iff_iff, partOf_is, partOf_is]
+    constructor
+    · rintro ⟨z, hz, e⟩; exact ⟨z, grows z hz, e⟩
+    · rintro ⟨z, hz, e, e'⟩
+      have := apart z y hz (grows y hy) e'
+      subst this; exact ⟨z, hy, e, rfl⟩
 
-private theorem startAccount_ok {s t : LedgerState} {w : Withdrawal} (start : Starts s) (h : startAccount s w = .ok t) : Starts t := by
+private theorem supplyOf_put (l : List SupplyRecord) (x : SupplyRecord) (r : ResourceId) :
+    supplyOf (x :: l.filter (·.resourceId ≠ x.resourceId)) r = if x.resourceId = r then some x else supplyOf l r := by
+  by_cases h : x.resourceId = r
+  · simp [supplyOf, h]
+  · rw [supplyOf, List.find?_cons_of_neg (by simpa using h), List.find?_filter, ite_eq_right h]
+    refine find_congr fun y _ => ?_
+    by_cases hy : y.resourceId = r
+    · simp [hy, Ne.symm h]
+    · simp [hy]
+
+private theorem look_append {κ α : Type} [DecidableEq κ] (x : Option (κ × α)) (l : List (κ × α)) (k : κ) :
+    (look (x.toList ++ l) k).isSome = true ↔ (∃ v, x = some (k, v)) ∨ (look l k).isSome = true := by
+  cases x with
+  | none => simp
+  | some x =>
+    obtain ⟨j, v⟩ := x
+    by_cases h : j = k <;> simp [look, h]
+
+private theorem startAccount_ok {tx : Digest32} {s t : LedgerState} {w : StartAccount} (h : startAccount tx s w = .ok t) :
+    (∀ y, s.known y → t.known y) ∧ (Apart t → Starts s → Starts t) := by
   simp only [startAccount, bind_ok, require_ok, Except.ok.injEq] at h
-  obtain ⟨_, free, _, checked, m, hm, rfl⟩ := h
-  have entered := entered_one hm
+  obtain ⟨d, defined, _, isNew, _, ⟨small, _⟩, rfl⟩ := h
+  let r := w.supply.resourceId
+  let n := (s.supplyRecord r).circulating + w.amount.val
+  let t : LedgerState := { s with
+    supply := { resourceId := r, totalMinted := n, circulating := n } :: s.supply.filter (·.resourceId ≠ r)
+    marks := (w.supply.unit.map fun u => ((Topic.supply r, Mark.unit u), ({ txId := tx } : Marked))).toList ++ s.marks
+    accounts := put s.accounts w.key w.amount.val }
+  show (∀ y, s.known y → t.known y) ∧ (Apart t → Starts s → Starts t)
+  have marks : ∀ (q : ResourceId) (u : Digest32), (t.marked (.supply q) (.unit u)).isSome = true ↔ (q = r ∧ w.supply.unit = some u) ∨ (s.marked (.supply q) (.unit u)).isSome = true := by
+    intro q u
+    show (look (_ ++ s.marks) _).isSome = true ↔ _
+    rw [look_append]
+    refine or_congr ⟨?_, ?_⟩ Iff.rfl
+    · rintro ⟨v, h⟩
+      obtain ⟨x, hx, e⟩ := Option.map_eq_some_iff.mp h
+      simp only [Prod.mk.injEq, Topic.supply.injEq, Mark.unit.injEq] at e
+      exact ⟨e.1.1.symm, e.1.2 ▸ hx⟩
+    · rintro ⟨rfl, h⟩; exact ⟨{ txId := tx }, by rw [h]; rfl⟩
+  have grows : ∀ y, s.known y → t.known y := fun y ⟨a, m⟩ => ⟨a, fun u hu => (marks _ _).mpr (.inr (m u hu))⟩
+  have mine : t.known w.supply := by
+    refine ⟨?_, fun u hu => (marks _ _).mpr (.inl ⟨rfl, hu⟩)⟩
+    unfold checkSupply at defined
+    split at defined
+    · cases defined
+    · rename_i x hx
+      simp only [bind_ok, require_ok] at defined
+      obtain ⟨_, kind, _⟩ := defined
+      refine ⟨x, List.mem_of_find?_eq_some hx, by simpa using List.find?_some hx, ?_⟩
+      cases hu : w.supply.unit <;> cases hf : x.fungible <;> simp [hu, hf] at kind ⊢
+  -- Only what it is of itself is new
+  have others : ∀ y, t.known y → y = w.supply ∨ s.known y := by
+    rintro y ⟨a, m⟩
+    cases hu : y.unit with
+    | none => exact .inr ⟨a, fun u h => by rw [hu] at h; cases h⟩
+    | some u =>
+      rcases (marks _ _).mp (m u hu) with ⟨e, e'⟩ | old
+      · left; cases y; cases hw : w.supply; simp_all [r]
+      · exact .inr ⟨a, fun v hv => by rw [hu] at hv; cases hv; exact old⟩
+  refine ⟨grows, fun apart ⟨good, bounded, unburned⟩ => ?_⟩
   have positive : 0 < w.amount.val := by
-    have := each_ok.mp checked (none, w.entry) (by simp)
-    simp only [checkEntry, bind_ok] at this
-    obtain ⟨_, _, _, _, this⟩ := this
-    split at this
-    · cases this
-    · simp only [Withdrawal.entry, bind_ok, require_ok] at this
-      exact this.choose_spec.2
-  have tidy : Tidy ((w.account, w.amount) :: m.accounts) := by
-    rw [entered.accounts]
-    refine ⟨?_, fun x hx => ?_⟩
-    · refine List.nodup_cons.mpr ⟨fun mem => ?_, start.good.accounts.1⟩
-      obtain ⟨x, hx, e⟩ := List.mem_map.mp mem
-      simp only [look, Option.map_eq_none_iff, List.find?_eq_none] at free
-      exact free x hx (by simpa using e)
-    · rcases List.mem_cons.mp hx with rfl | hx
-      · exact positive
-      · exact start.good.accounts.2 x hx
-  obtain ⟨good, un⟩ := holds_more (z := { m with accounts := (w.account, w.amount) :: m.accounts }) start entered
-    (entries_defined checked) rfl rfl rfl (by
-      simp only [LedgerState.held, entered.objects, entered.accounts, accountEntries, List.map_cons]
-      exact List.perm_middle) (by rw [show LedgerState.objects _ = s.objects from entered.objects]; exact start.good.ids)
-    (by rw [show LedgerState.objects _ = s.objects from entered.objects]; exact start.good.entries) tidy
-  refine ⟨good, ⟨fun id hid => ?_, fun o ho past => ?_⟩, fun id r hr => ?_, un⟩
-  · have := start.rooted.rows id (by simpa only [entered.grants] using hid)
-    simpa only [Taken, LedgerState.object?, LedgerState.isConsumed, entered.objects, entered.consumed] using this
-  · have := start.rooted.aged o (by simpa only [entered.objects] using ho) past
-    simpa only [LedgerState.isConsumed, entered.consumed] using this
-  · exact start.bounded id r (by simpa only [entered.grants] using hr)
+    unfold StartAccount.isNew at isNew; split at isNew
+    · omega
+    · exact isNew.1
+  have unknown : ∀ u, w.supply.unit = some u → ¬s.known w.supply := by
+    intro u hu k
+    have := k.2 u hu
+    simp only [StartAccount.isNew, hu] at isNew
+    rw [isNew.2] at this; cases this
+  have nobody : balanceOf s.accounts w.key = 0 := by
+    cases hu : w.supply.unit with
+    | none => simp only [StartAccount.isNew, hu] at isNew; simp [balanceOf, isNew.2]
+    | some u =>
+      refine balance_absent fun h => ?_
+      obtain ⟨x, hx, e⟩ := List.mem_map.mp h
+      obtain ⟨y, hy, e'⟩ := good.lies.1 x hx
+      exact unknown u hu (apart y _ (grows y hy) mine (e'.trans (by rw [e]; rfl)) ▸ hy)
+  have is : t.accounts = setBalance s.accounts w.key w.amount.val := by
+    rw [setBalance, ite_eq_right (Nat.ne_of_gt positive)]
+  have more : ∀ P : Rows.Asset → Bool, t.held P = s.held P + if P (assetOf w.supply.what) then w.amount.val else 0 := by
+    intro P
+    have := setBalance_sum good.accounts w.key w.amount.val P
+    rw [nobody, ite_self] at this
+    show inAccounts t.accounts P + inRows s.laid P = _
+    rw [is, show assetOf w.supply.what = assetOf w.key.2 from rfl]
+    simp only [LedgerState.held]; omega
+  have record : ∀ q, t.supplyRecord q = if r = q then { resourceId := r, totalMinted := n, circulating := n } else s.supplyRecord q := by
+    intro q
+    simp only [LedgerState.supplyRecord]
+    rw [show t.supply = _ from rfl, supplyOf_put s.supply { resourceId := r, totalMinted := n, circulating := n }]
+    split <;> rfl
+  refine ⟨⟨good.ids, is ▸ setBalance_tidy good.accounts _ _, good.laid, ⟨fun x hx => ?_, fun x hx => ?_⟩, fun y hy hu => ?_, fun q => ?_⟩, bounded, fun q => ?_⟩
+  · rcases List.mem_cons.mp hx with rfl | hx
+    · exact ⟨_, mine, rfl⟩
+    · obtain ⟨y, hy, e⟩ := good.lies.1 x (List.mem_filter.mp hx).1; exact ⟨y, grows y hy, e⟩
+  · obtain ⟨y, hy, e⟩ := good.lies.2 x hx; exact ⟨y, grows y hy, e⟩
+  · rw [more]
+    rcases others y hy with rfl | old
+    · obtain ⟨u, hu⟩ := Option.isSome_iff_exists.mp hu
+      rw [held_none good.lies fun z hz => ?_]
+      · simp only [StartAccount.isNew, hu] at isNew
+        simp only [only, decide_true, ↓reduceIte]; omega
+      · simp only [only, decide_eq_false_iff_not]
+        exact fun e => unknown u hu (apart z _ (grows z hz) mine e ▸ hz)
+    · have := good.units y old hu
+      by_cases e : assetOf w.supply.what = assetOf y.what
+      · have := apart _ y mine hy e
+        obtain ⟨u, hu⟩ := Option.isSome_iff_exists.mp hu
+        exact absurd (this ▸ old) (unknown u (this ▸ hu))
+      · simp only [only, e, decide_false, Bool.false_eq_true, ↓reduceIte]; exact this
+  · obtain ⟨one, two, three⟩ := good.supply q
+    have there : t.partOf q (assetOf w.supply.what) = decide (r = q) := by
+      by_cases e : r = q
+      · rw [partOf_is.mpr ⟨_, mine, e, rfl⟩]; simp [e]
+      · rw [decide_eq_false e, Bool.eq_false_iff]
+        intro h
+        obtain ⟨z, hz, ez, e'⟩ := partOf_is.mp h
+        have := apart z _ hz mine e'
+        subst this; exact e ez
+    have same : s.held (t.partOf q) = s.held (s.partOf q) := held_congr good.lies fun y hy => by
+      rw [Bool.eq_iff_iff, partOf_is, partOf_is]
+      constructor
+      · rintro ⟨z, hz, e, e'⟩
+        have := apart z y hz (grows y hy) e'
+        subst this; exact ⟨z, hy, e, rfl⟩
+      · rintro ⟨z, hz, e⟩; exact ⟨z, grows z hz, e⟩
+    rw [more, there, same, record, ← three]
+    by_cases e : r = q
+    · subst e
+      simp only [↓reduceIte, decide_true]
+      exact ⟨Nat.zero_add _, small, rfl⟩
+    · simp only [e, ↓reduceIte, decide_false, Bool.false_eq_true]
+      exact ⟨one, two, rfl⟩
+  · rw [record]; split
+    · rfl
+    · exact unburned q
 
-private theorem startGrant_ok {s : LedgerState} {o : VersionedObject} {g : Grants} (h : startGrant s o = .ok g) :
-    g = s.grants ∨ ∃ c who, g = put s.grants o.ref.objectId (issued c who) := by
-  unfold startGrant at h
-  split at h
-  · simp only [Except.ok.injEq] at h; exact .inl h.symm
-  · simp only [bind_ok, Except.ok.injEq] at h
-    obtain ⟨_, _, _, _, who, _, rfl⟩ := h
-    exact .inr ⟨_, _, rfl⟩
-
-private theorem startObject_ok {s t : LedgerState} {o : VersionedObject} (start : Starts s) (h : startObject s o = .ok t) : Starts t := by
+private theorem startObject_ok {s t : LedgerState} {o : VersionedObject} (h : startObject s o = .ok t) :
+    (∀ y, s.known y → t.known y) ∧ (Starts s → Starts t) := by
   simp only [startObject, bind_ok, require_ok, Except.ok.injEq] at h
-  obtain ⟨_, ⟨_, free, zero, _⟩, _, _, _, _, _, _, _, _, _, _, grants, hg, _, checked, m, hm, rfl⟩ := h
-  have entered := entered_all hm
-  have ids : ((o :: s.objects).map (·.ref.objectId)).Nodup := by
-    refine List.nodup_cons.mpr ⟨fun mem => ?_, start.good.ids⟩
+  obtain ⟨_, ⟨free, _⟩, _, _, _, _, _, _, _, _, _, _, grants, hg, rfl⟩ := h
+  refine ⟨fun _ h => h, fun ⟨g, b, u⟩ => ⟨⟨?_, g.accounts, g.laid, g.lies, g.units, g.supply⟩, fun id r hr => ?_, u⟩⟩
+  · refine List.nodup_cons.mpr ⟨fun mem => ?_, g.ids⟩
     obtain ⟨x, hx, e⟩ := List.mem_map.mp mem
     simp only [LedgerState.object?, List.find?_eq_none] at free
     exact free x hx (by simpa using e)
-  have entries : ∀ x ∈ o :: s.objects, (x.resources.map (·.resourceId)).Nodup := fun x hx => by
-    rcases List.mem_cons.mp hx with rfl | hx
-    · exact checkEntries_nodup checked
-    · exact start.good.entries x hx
-  obtain ⟨good, un⟩ := holds_more (z := { m with objects := o :: m.objects, grants }) start entered (entries_defined checked) rfl rfl rfl
-    (by simp [LedgerState.held, entered.objects, entered.accounts]) (by simpa only [entered.objects] using ids)
-    (by simpa only [entered.objects] using entries) (by simpa only [entered.accounts] using start.good.accounts)
-  have rows : ∀ id r, look grants id = some r → look s.grants id = some r ∨ (id = o.ref.objectId ∧ ∃ c who, r = issued c who) := by
-    intro id r hr
-    rcases startGrant_ok hg with rfl | ⟨c, who, rfl⟩
-    · exact .inl hr
-    · rw [look_put] at hr
+  · unfold startGrant at hg
+    split at hg
+    · cases hg; exact b id r hr
+    · simp only [bind_ok, Except.ok.injEq] at hg
+      obtain ⟨_, _, _, _, _, _, _, _, rfl⟩ := hg
+      simp only [look_put] at hr
       split at hr
-      · rename_i e; cases hr; exact .inr ⟨e.symm, c, who, rfl⟩
-      · exact .inl hr
-  refine ⟨good, ⟨fun id hid => ?_, fun x hx past => ?_⟩, fun id r hr => ?_, un⟩
-  · obtain ⟨r, hr⟩ := Option.isSome_iff_exists.mp hid
-    rcases rows id r hr with old | ⟨rfl, _⟩
-    · rcases start.rooted.rows id (by simp [old]) with live | gone
-      · left
-        simp only [LedgerState.object?, List.find?_isSome, entered.objects] at live ⊢
-        obtain ⟨x, hx, e⟩ := live
-        exact ⟨x, List.mem_cons_of_mem _ hx, e⟩
-      · right
-        simpa only [LedgerState.isConsumed, entered.consumed] using gone
-    · left
-      simp [LedgerState.object?]
-  · rcases List.mem_cons.mp hx with rfl | hx
-    · exact absurd zero past
-    · have := start.rooted.aged x (by simpa only [entered.objects] using hx) past
-      simpa only [LedgerState.isConsumed, entered.consumed] using this
-  · rcases rows id r hr with old | ⟨_, _, _, rfl⟩
-    · exact start.bounded id r old
-    · exact ⟨fun _ _ => Nat.zero_le _, fun _ _ => Nat.zero_le _⟩
+      · cases hr; exact ⟨fun _ _ => Nat.zero_le _, fun _ _ => Nat.zero_le _⟩
+      · exact b id r hr
+
+/-- What each step keeps, given that the end has it, all of them keep. -/
+private theorem steps_starts {α : Type} {f : LedgerState → α → Result LedgerState}
+    (one : ∀ {s t : LedgerState} {x : α}, f s x = .ok t → (∀ y, s.known y → t.known y) ∧ (Apart t → Starts s → Starts t)) :
+    ∀ {xs : List α} {s t : LedgerState}, steps f s xs = .ok t → (∀ y, s.known y → t.known y) ∧ (Apart t → Starts s → Starts t)
+  | [], s, t, h => by simp only [steps, Except.ok.injEq] at h; subst h; exact ⟨fun _ h => h, fun _ h => h⟩
+  | x :: xs, s, t, h => by
+    simp only [steps, bind_ok] at h
+    obtain ⟨m, hm, rest⟩ := h
+    obtain ⟨g1, k1⟩ := one hm
+    obtain ⟨g2, k2⟩ := steps_starts one rest
+    exact ⟨fun y h => g2 y (g1 y h), fun apart start => k2 apart (k1 (apart_before g2 apart) start)⟩
 
 /-- **Every genesis `genesisState` accepts satisfies every hypothesis** of the theorems over runs:
     whatever programs, definitions, balances, objects and capabilities the ledger starts with. -/
-theorem genesis_sound {g : Genesis} {s : LedgerState} (h : genesisState g = .ok s) : Good s ∧ Rooted s ∧ Bounded s := by
+theorem genesis_sound {g : Genesis} {s : LedgerState} (h : genesisState g = .ok s) (apart : Apart s) : Good s ∧ Bounded s := by
   simp only [genesisState, bind_ok] at h
   obtain ⟨s1, h1, s2, h2, s3, h3, h4⟩ := h
-  obtain ⟨good, rooted, bounded⟩ := empty_sound g.logId g.domainId
-  have start : Starts { logId := g.logId, domainId := g.domainId } :=
-    ⟨good, rooted, bounded, fun r => by simp [LedgerState.supplyRecord, supplyOf]⟩
-  have k1 := steps_invariant Starts (fun _ _ _ _ p e => startProgram_ok p e) start h1
-  have k2 := steps_invariant Starts (fun _ _ _ _ p e => startResource_ok p e) k1 h2
-  have k3 := steps_invariant Starts (fun _ _ _ _ p e => startAccount_ok p e) k2 h3
-  have k4 := steps_invariant Starts (fun _ _ _ _ p e => startObject_ok p e) k3 h4
-  exact ⟨k4.good, k4.rooted, k4.bounded⟩
+  obtain ⟨good, bounded⟩ := empty_sound g.logId g.domainId
+  obtain ⟨_, k1⟩ := steps_starts (fun h => ⟨(startProgram_ok h).1, fun _ => (startProgram_ok h).2⟩) h1
+  obtain ⟨g2, k2⟩ := steps_starts startResource_ok h2
+  obtain ⟨g3, k3⟩ := steps_starts startAccount_ok h3
+  obtain ⟨g4, k4⟩ := steps_starts (fun h => ⟨(startObject_ok h).1, fun _ => (startObject_ok h).2⟩) h4
+  have a3 := apart_before g4 apart
+  have a2 := apart_before g3 a3
+  have last := k4 apart (k3 a3 (k2 a2 (k1 (apart_before g2 a2) ⟨good, bounded, fun _ => rfl⟩)))
+  exact ⟨last.good, last.bounded⟩
 
 /-- Whatever a genesis says, a ledger that starts satisfies every hypothesis of the theorems over runs. -/
-theorem start_sound {p : Place} {raw : ByteArray} {s : LedgerState} (h : startLedger p raw = .ok s) :
-    Good s ∧ Rooted s ∧ Bounded s := by
+theorem start_sound {p : Place} {raw : ByteArray} {s : LedgerState} (h : startLedger p raw = .ok s) (apart : Apart s) :
+    Good s ∧ Bounded s := by
   simp only [startLedger, bind_ok] at h
   obtain ⟨⟨g, ps⟩, _, programs, _, h⟩ := h
-  exact genesis_sound h
+  exact genesis_sound h apart
 
 end ChronologLedger

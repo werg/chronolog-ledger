@@ -252,6 +252,8 @@ theorem outputRef_ok {b : IntentBody} {id : Digest32} {p : ProposedObject} {j : 
 structure NoCollision (s : LedgerState) (tx : TransitionIntent) (a : Accepted) : Prop where
   /-- The objects it makes, among themselves and beside those there are. -/
   objects : NoFreshCollision tx.body a.prepared.id ∧ ∀ i < tx.body.proposedOutputs.length, s.object? (freshObjectId a.prepared.id i) = none
+  /-- And beside those that ever carried a capability, whoever gave it. -/
+  grants : ∀ i < tx.body.proposedOutputs.length, ∀ giver, look s.grants (giver, freshObjectId a.prepared.id i) = none
   /-- The rows it lays, in the same way. -/
   rows : ((List.range tx.body.takes.length).map (rowId a.prepared.id)).Nodup ∧ ∀ i < tx.body.takes.length, rowId a.prepared.id i ∉ s.laid.map Prod.fst
   /-- Assets and units: all that there can be here, and what the transition makes or destroys. -/
