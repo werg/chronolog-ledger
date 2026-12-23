@@ -1,72 +1,152 @@
-# Laws about code
+# Rows, programs and laws
 
-Status: design, by reasoning. What is said about Chronolog and Rattle today was read in their code and documents on 23 December 2026. Nothing here is built, modelled or proved. Two trials build against this page, one in Rattle and one in Rust with Lean. What they show wrong is corrected here.
+Status: design. What is marked *proved* is proved in Lean about a model of the kernel and about programs as functions (`experiments/laws/lean/Rows.lean`, branch `laws-trials`), and not about running code. Nothing here is built. What is said about Chronolog and Rattle was read in their code and documents on 23 December 2026.
 
 It belongs beside [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md) and changes what a guard is there. Spec 16 (being written) says who may change code and laws. How builds run on the log is Chronolog's (`docs/DERIVATIONS.md`).
 
 ## 1. What it is for
 
-People and their agents submit programs that use things others use too: a pot, a market, an account, an allowance of computing time. Nobody can read all those programs. **So the thing itself says what must be true of every program that uses it, and the log builds only what is proved to keep to that.**
+People and their agents submit programs that work with what belongs to others: a shelf, an auction, a lending pot. Nobody can read all those programs. Two things make that safe, and the first does most of the work:
 
-The laws speak about the program and not only about what it just did. That says much more than a check after each step could:
+1. **What somebody puts in stays theirs, and says itself how it may leave.** The kernel looks after that. So a bad program can't take anything, whatever it answers, and it needs no proof.
+2. **Where that isn't enough, the thing has laws,** and only a program that is proved to keep them gets in. That is so where money is *pooled*, and where somebody is *chosen*.
+
+| Example | What is needed |
+|---|---|
+| Shelf, exchange, standing offer, loan against a pledge, subscription, an agent's purse | rows |
+| Rental with a deposit, ride with escrow | rows, and a program that anybody may write |
+| Auction | rows, and one law: the highest bid wins |
+| Pot with shares, lending to whoever comes, insurance, automatic market maker | laws and proofs |
+
+## 2. Rows
+
+```text
+{ owner, what, n,
+  by:    a thing, a person, or anybody          who may let it go, besides the owner
+  least, of, per                                for each `per` of it the owner gets at least `least` of `of`
+  only:  one it may go to
+  from, until                                   days
+  bound: whether the owner waits for `until` too }
+```
+
+**A balance is a row with nothing attached.** Whoever wants to offer, pledge or set something aside lays a row with conditions.
+
+**An entry names who signs and which things are asked.** All see the same rows, and answer with **takes**: so much of this row goes to that one. The kernel checks each take against its row, and one line for everybody:
+
+> All that is due to me for all my rows in this entry, and what I said I want in all, has to come to me from others in this entry, free of conditions.
+
+All takes are carried out, or none.
+
+**Proved, whatever things answer and whoever signs:**
+
+| | |
+|---|---|
+| Nothing is made or lost | `nothing_is_made` |
+| For all that leaves me I get at least what my rows say, each of them its own price | `nobody_loses`, `each_row_is_paid` |
+| I can always leave, alone, and no thing is asked: at once, or from the day I wrote down myself. Nobody can move that day or my conditions | `always_leave`, `my_day_stays` |
+| A row that names none of those who spoke stays as it was | `untouched` |
+| In whatever order the answers are put together, everybody ends up with the same | `no_order` |
+| Only the owner attaches conditions | `only_owner_binds` |
+
+**Rules that only trying showed:**
+
+- *The price is rounded once for each row* in an entry, not for each take. Otherwise 15 and 1 of 16 cost more than 16.
+- *Only whoever is named may hand a row back,* besides the owner. Otherwise any stranger could take down everybody's offers.
+- *Only the owner lays a row with conditions,* for themselves or for somebody else. What anybody else takes arrives free. Otherwise a thing could tie up my money on its way back to me, or give a deposit "only to the landlord" so that it can take it on from there (`no_way_round`).
+- *Only what arrives free counts as payment.* Otherwise I could pay with money that I may take back for nothing (`false_money`).
+- *Who signs writes down how much they want in all,* and puts in what they will pay. A rate alone let 6 ku go for one apple when three were wanted, and what is left open goes to the thing.
+
+The third and fourth are in a changed copy of the model, in which everything above is proved again.
+
+**What it is used for, each checked in the model:**
+
+| | As rows | Program |
+|---|---|---|
+| Shelf | apples, at least 5 ku each | only for extras, such as a fee |
+| Standing offer, matcher | two rows that name nobody. Whoever fits them together keeps what is over | none |
+| Loan against a pledge | the watch is the lender's. The borrower alone may have it for 110, until day 90. Both sign the entry in which 100 goes one way and the watch the other | none |
+| Agent's purse | an amount for the agent, back at any time | none |
+| Rental | the deposit, only to the landlord, bound until day 60 | one that says how much. The worst it can do is what the deposit allows |
+| Ride | the fare is the driver's already, and may only go back to the rider, until day 3. So silence pays the driver | one that hears the rider |
+| Auction | the painting from 10 up; bids bound until the day after. The losers' rows aren't touched, and count as their own again from that day | the house, with one law (section 4) |
+
+**Where a row lies.** *By* a thing: in that thing's topic, since the thing has to see all of them, and leaving one out must show. *By* a person or anybody: in a topic of its own, `row/<id>`. In its owner's topic strangers could take places before the owner's own payments ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3). Laying a row is an addition there and makes nobody wait. Shelves and offers at different rows are sold side by side.
+
+**Leaving and being taken.** A bound row is never open to both on one day (`never_both`). For an unbound one, whichever is first in the topic counts. *Proposed, not searched:* taking one's own row back comes before other entries of that topic, as a change of who may write does. Otherwise somebody could hold up whoever wants to take down an old price in a busy market, with entries of their own.
+
+**A standing order is what fills a row again.** `{ lays: a row, every, from, until }` stands in my topic. When it is due anybody may set it off, once in each period, and it lays that row from my balance, or nothing if there isn't enough. So a subscription or an agent's month needs no money set aside for later months. It is the one thing by which somebody else's entry spends from my topic, and giving one needs the right `grant` ([13-people.md](13-people.md) §2.4).
+
+**A device's daily limit counts what it lays,** in the same way as what it pays. Otherwise a stolen phone would lay a row for the thief.
+
+**A freeze stops a frozen owner's rows that aren't bound.** A bound one goes on, since its owner has given it out of their hands already: a borrower gets their watch back though the lender is frozen. When its day has come it is like any other balance of the frozen owner.
+
+**What rows can't say:**
+
+- *Only if 100 come together.* Somebody can take mine alone (`taken_alone`).
+- *What I get goes back on the shelf at another price.* So no automatic market maker.
+- *A debt without a pledge.*
+- *Buy wherever it's cheapest at this moment,* where prices are computed. Things don't hear each other's answers. Whoever signs chooses the place, or the offer is open to anybody.
+
+**The border: what is only set aside needs no proof, what is pooled does.** *Having* a share is a row. What the share is worth is a law of the pool, and the kernel alone lets a pool give everything away (`a_pool_can_rob`).
+
+## 3. Programs
+
+**A program is a function from what it is shown to an answer.** It writes nothing and calls nothing. A thing is a program with a topic: it is shown the rows that name it and its own, and answers with takes, with what it must get, and with what changes in rows of its own that hold no value, such as the state of a game.
+
+**It may be written in any language** that gives a WebAssembly module, on these conditions (reasoned, not tested):
+
+- no imports: no clock, no names, no other things. A day is part of the question;
+- a new instance for each question, so nothing is left from an earlier one;
+- what it is shown comes in a fixed order;
+- work, depth of calls and memory are counted, with the same limits on every device;
+- no instruction whose result may differ between devices: threads, relaxed vector instructions, floating point;
+- whoever asks it copes with any answer, and with none.
+
+**What a bad program can still do:** choose unfairly, refuse, let a bound row lie until its day, and keep what a signer left open. The tool shows people that before they agree, with what each can still lose.
+
+**Whoever enters it pays for the work,** also if it is refused. If a program fails or reaches its limit, that is a no, and nothing changes.
+
+*A market where everybody brings their own logic* is a thing that asks other people's programs. It asks so that no answer can break its promises: a stall says from what price it sells, and not yes or no to each offer. Then "more money is never worse" holds for every rule anybody submits, and *a rule that isn't shown who asks can't favour anybody*. Both are proved, also about the Rust of the trial. So these rules need no proof either, and nobody has to look at them again.
+
+## 4. Laws, where something is pooled or somebody is chosen
+
+**The laws speak about the program and not only about what it just did.** That says more than a check after each step could:
 
 | A law about | Example |
 |---|---|
 | every run | no share is ever paid twice, whatever is entered |
-| two runs compared | it does not matter who made a bid: if two people exchange their bids, they exchange what they get; a sealed bid shows in nothing before Friday |
+| two runs compared | it does not matter who made a bid: if two people exchange their bids, they exchange what they get |
 | what it costs | never more than 50,000 units, and it always ends |
-| the code itself | it reads no other bids, and calls nothing but these four operations |
 
-The second and the fourth cannot be seen in any single run. For the second that is proved: a rule that gives the first seat a better price does in every single run exactly what one of two honest rules would do.
+The second cannot be seen in any single run (proved): a rule that gives the first seat a better price does in every single run exactly what one of two honest rules would do. **How much a program costs neither language can say yet.** Until one can, its own meter bounds that.
 
-*What the two languages can say today* (from the trial, for Rattle read and not run): every run, two runs compared, and that a program ends, both. **How much it costs, neither.** Until one can, the program's own meter bounds that. "It reads no other bids" is best had by not showing them to it. "It calls only these" has to be added to Rattle.
+**First ask whether the law can go.** Often the thing can ask its question so that no answer breaks it, as in section 3. *The same answer for inputs that are alike* means that the answer depends only on what they have in common. So only that is shown, wherever the owner can compute it. An auction rule that is shown the amounts and not the seats can't favour a seat.
 
-**What a program writes to a shared resource counts as something it says.** One program draws 60 from a budget of 100 if my note is above 100, and shows nothing. Another tells whether 50 are left. Neither gives the note away by its answers, and together they do. So a law such as "my note shows in nothing" also covers the shared rows. If each program alone keeps it that way, all of them together do (proved, in the same file).
+**What is left is proved once, by whoever makes the thing.** Each law has one sentence for people, shown before anybody puts something in. A pool proves at least:
 
-## 2. A resource and its laws
+1. **It keeps its promise.** If its state is sound, then after any entry it is sound again.
+2. **More money never makes anybody worse off.**
+3. **There is a way out, and it survives the others.** *If somebody can take something out, then after any entry of others they still can, get no less, and get it no later than the law names.* It is given as an act that can be tried, with what it yields. Where value may fall, the sentence says so. Nobody's way out may rest on a step that somebody else has to take.
 
-**A resource is a topic with an interface.** It is a contract's account, a currency or an allowance. The interface has
+*A way out that adds up rows* also has to be shown never to end without an answer. Adding amounts of one asset cannot, since there is never more of it than was issued. Otherwise the pool keeps a total.
 
-- **types nobody else can make or copy,** such as a share or a ticket;
-- **operations,** each with what it *requires* and what it *guarantees*;
-- **laws about every program that uses it,** as in section 1.
+An auction house proves that the highest bid wins. **If it doesn't, people are shown: "This house may choose as it likes."**
 
-A program names the resources it uses. What they guarantee it may assume, and what they require it has to prove, with the laws. Each of these has one sentence for people, shown before anybody puts something in.
+**A law that says "never" can be had by a check in the program.** Where it says "always answers" or "alike for all", the check's "no" can itself break it. There the law names an answer to fall back on. The same goes for a submitted rule that runs out of work, which may happen just when a certain person is about to win: the thing then decides by a rule of its own whose cost is known.
 
-**Only the resource's own code writes its rows.** A program calls its operations and gets answers. The two run apart from each other, as separate modules, so a program cannot reach round the interface.
+**If a program reads another thing's row,** it is proved for every value that the other's law allows. A lender goes by an exchange's price. The exchange says "it moves by at most a tenth a day", and the lender says "covered for two days at any price that allows". Lending 80 percent of the pledge keeps that, 85 does not. Whether the price is true, no law shows.
 
-**For each requirement the resource says which it is:**
+**Money that arrives in a pool is not counted until it is taken in.** Anybody can pay into it at any time, also late, and no such payment has a place in the pool's own history. So its program does not see it. It sees what it has *counted*, and an act "take in 50" moves that much over, or is refused if less has arrived. Anybody may enter that act.
 
-- *checked:* the operation looks for itself each time. Any program may call it, proved or not.
-- *proved:* the operation relies on it. Only admitted programs may call it (section 3).
+- *So what a step does never depends on when a payment arrives,* only on whether enough has. The price of a share is final as soon as the pool's own history is.
+- *Without it that would be false.* 100 lie in a pot with 100 shares, and somebody joins with 100 for 100 shares. If 100 more had arrived just before, those 100 shares would take from the others (found and proved in the trial).
+- *Whoever joins shares in what has arrived and is not yet counted.* So a device takes in what it sees before it lets somebody join.
 
-If an author cannot prove something, they often put a check in the program, and then it can be proved. **That works for laws that say "never".** Where a law says "always answers" or "alike for all", the check's "no" can itself break it. There the law names an answer to fall back on, or the program is not shown what it must not use.
+**The base laws stay in the kernel** and rest on no proof by an author: those of section 2.
 
-**A resource that several programs use says what each may do to it.** Every program is proved against that, and against no other program. Its author shows two things: *my step keeps my law and does only what I am allowed*, and *my law still holds whatever the others are allowed to do*. Then any number of programs keep all their laws, in any order (proved in Lean, `Together.lean`, branch `laws-trials`).
+## 5. How a program with laws gets in
 
-- *For "never", a total that is kept is enough:* "never more than 100 in all" is looked at each time.
-- *For "always", each needs a part of its own:* what is set aside for the rent, or a share fixed at the beginning. A total that others may use up promises nobody anything.
-- *If a program only reads another's row,* it is proved for every value that the other's law allows. A lender goes by an exchange's price. The exchange says "it moves by at most a tenth a day", and the lender says "covered for two days at any price that allows". Lending 80 percent of the pledge keeps that, 85 does not. Whether the price is true, no law shows.
-- *A promise counts in full* unless those it is made to agree to a weaker one, such as "each gets at least half of its claim, by what was there at the beginning".
-
-**What the resource proves about itself,** by the same way:
-
-1. **It keeps its promise.** *If its state is sound and an operation is called as required, then the next state is sound and what is guaranteed is so.*
-2. **More money never makes anybody worse off.** *If more is taken in, the state is still sound, and nobody can take out less than before.*
-3. **There is a way out, and it survives the others.** *If somebody can take something out, then after any admitted program has run, and after any payment in, they still can, get no less, and get it no later than the law names.* It is given as an act that can be tried, with what it yields. Where value may fall, as in a market, the sentence says so. The way out is an operation of the resource and needs no program of anybody else.
-
-*A way out that adds up rows* also has to be shown never to end without an answer, for instance because a sum gets too large. Adding amounts of one asset cannot, since there is never more of it than was issued. Otherwise the resource keeps a total.
-
-**Money that arrives is not counted until it is taken in.** Anybody can pay into a resource at any time, also late, and no such payment has a place in the resource's own history ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3). So the resource's code does not see it. It sees what it has *counted*, and an act "take in 50" moves that much over, or is refused if less has arrived. It always names an amount: "take in all there is" would bring back what this avoids. Anybody may enter that act.
-
-- *So what a step does never depends on when a payment arrives,* only on whether enough has. That holds by the way the kernel is made, and no author has to prove it. The price of a share is final as soon as the resource's own history is.
-- *Without it that would be false.* 100 lie in a pot with 100 shares, and somebody joins with 100 for 100 shares. If 100 more had arrived just before, those 100 shares would take from the others. (Found and proved in the trial.)
-- *Whoever joins shares in what has arrived and is not yet counted.* So a device takes in what it sees before it lets somebody join. Income that must count at once is paid by an operation of the resource, which writes, and stands in line for that.
-- *A cap is possible:* what is above it is not taken in, and whoever sent it can have it back if the resource offers that.
-
-**The base laws stay in the kernel** and rest on no proof by an author: nothing is made or lost, and nothing leaves an account without whoever holds it, or the code of the resource that holds it. They run at every step. A resource may have a check of its own run at every step too, but need not.
-
-## 3. How a program gets in
+*Only things that hold a pool or choose between people go through this (section 4).* Everything else is entered as it is.
 
 **The build is an ordinary derivation on the log:** a pinned program over pinned inputs, which gives the same bytes on every device.
 
@@ -90,7 +170,7 @@ proof ────────────────────────�
 
 So a resource names its checker by its laws, and another checker is a change of the laws. There is no list of approved checkers. A client can have a label for those it knows.
 
-**Being admitted is a row that is written once,** `admitted/<hash of laws and module>`. All resources with the same laws share it. An entry that runs a program names that topic as read, which makes nobody wait, since it never changes. If it is not there, the operation refuses (`program:not_admitted`). That one look is all it costs at each step.
+**Being admitted is a row that is written once,** `admitted/<hash of laws and module>`. All resources with the same laws share it. An entry that asks such a program names that topic as read, which makes nobody wait, since it never changes. If it is not there, the entry is refused (`program:not_admitted`). That one look is all it costs at each step.
 
 **Whoever submits a program never writes what it is judged by.** The statement comes from the laws, and the build itself writes the line that joins the resource's code with the submitted one. Rattle's own documents say that it does not defend against hostile source, build files or libraries. So:
 
@@ -105,9 +185,9 @@ So a resource names its checker by its laws, and another checker is a change of 
 
 **The aim is that the text is what runs.** The proof reaches from the module back to the compiler's intermediate form. For the last piece, from there to the text, the front end that is written in the proof language itself would have to be the definition of the language on the log. That is a large piece of work, and it gives "laws about the source code" its full meaning.
 
-**Until then the source kept beside the module is only the author's word,** unless the build itself ran on the log (section 5), or until somebody compiles it again and gets the same module. No safety rests on that, but people and agents read the source. So a client says which of the two it is.
+**Until then the source kept beside the module is only the author's word,** unless the build itself ran on the log (section 7), or until somebody compiles it again and gets the same module. No safety rests on that, but people and agents read the source. So a client says which of the two it is.
 
-## 4. How others know
+## 6. How others know
 
 A small check takes less than a second. How long one of a whole program takes is not measured; it may be minutes and more than a gigabyte. Not every device can repeat that, and none in the middle of working out the ledger. **So members who can run it say so, and the entry that admits the module carries what they said.**
 
@@ -120,7 +200,7 @@ A small check takes less than a second. How long one of a whole program takes is
 
 *A small proof of the run,* which any phone could check, is not worth it now. The Lean check of Chronolog's core takes 2.0 billion units, and by the times measured for its prover that would be one to three weeks on one computer (calculated).
 
-## 5. Building in Chronolog's Unix
+## 7. Building in Chronolog's Unix
 
 **The log has a Unix, so a build is a script that runs there,** as on any computer: a shell, files, processes that start others, `make`-like steps, and Clang. Compiling C in it is a claimed build already: the key covers the command, the image and every file it read, and two people get the same bytes (`docs/DESKTOP_APPS.md` in Chronolog OS). Checking a proof is one more command in that script. So nothing here needs a build system of its own.
 
@@ -134,31 +214,32 @@ A small check takes less than a second. How long one of a whole program takes is
 
 | Primitive | Today | What it gives |
 |---|---|---|
-| **Deep recursion** | At most 1,024 nested calls, large functions counting for more. Browsers have a limit of their own, so a higher number does not help | A program's stack lies in its own memory, by a step in the build that turns deep calls into data. Then a proof may nest as deeply as memory allows, alike on every device |
-| **Load once, continue many times** | Memory is kept in pages by their hash, and a resident process can be forked from a checkpoint without copying | The standard library is loaded once and kept as such a checkpoint, and each step of a build goes on from there. Rattle's largest steps take 4.05 GB because each loads all of it |
+| **Deep recursion.** *Built,* on a branch for the release after 0.3.7 (`docs/WASM_DEEP_CALLS.md` in Chronolog) | At most 1,024 nested calls, large functions counting for more. Browsers have a limit of their own, so a higher number does not help | A program's stack lies in its own memory, by a step in the build that turns deep calls into data. Then a proof may nest as deeply as memory allows, alike on every device |
+| **Load once, continue many times.** *Built,* on the same branch: a program writes itself out with what it loaded (`docs/WASM_IMAGES.md`) | Memory is kept in pages by their hash, and a resident process can be forked from a checkpoint without copying | The standard library is loaded once and kept as such a checkpoint, and each step of a build goes on from there. Rattle's largest steps take 4.05 GB because each loads all of it |
 | **More memory** | At most 4 GB for a process, 64-bit memory is refused | First, load only what is used. 64-bit memory after that, once it is measured what still needs it and every browser we support has it |
 | **Steps that are kept** | `cc` is a claimed build by command, image and files read. A run that reaches its limit leaves nothing behind | The same for every command. So a build goes on where it stopped, runs side by side on several devices, and repeats nothing that somebody has done |
 | **Rattle's tools as commands** | The checker's two cores (1.2 and 1.3 MB) pass Chronolog's limits for engines and compiling, and still need a fixed upper limit of memory. A small finished proof took 141 MB and 40 to 70 ms (measured in the trial, outside Chronolog). For Lean a checker runs on the log already | `antt` and the compiler with its WebAssembly backend in the image, beside `cc` |
 | **Admitting by claims** | A claim only spares a device the work, and lapses when its signer loses the right to decide | A rule by which *L* + 1 claims *admit*, counted at the entry's place, for good. The check runs before the entry, which brings the claims |
 | **Keeping what counts** | Content nobody names may be dropped | Laws, module, source and proof are kept as long as the module is admitted |
 
-**In this order:** deep recursion first, since without it the checker cannot be relied on. Then the checker as a command, with claims. Then loading once, which brings the compiler onto the log. Until that is done, compiling Rattle and finding proofs happen outside, which section 3 allows.
+**In this order:** deep recursion and loading once are there. Next comes the checker as a command, with claims, and then the compiler on the log. Until that is done, compiling Rattle and finding proofs happen outside, which section 5 allows.
 
 How large proofs of such programs get, and what checking them costs, is not measured.
 
-## 6. When laws change
+## 8. When laws change
 
 - **Every change waits,** tightening too. It waits at least as long as the longest way out takes, and on top of that `noticeMs`, the time in which people can be expected to look. A resource whose way out has no longest time cannot change its laws. Whoever has begun to leave leaves by the laws under which they began.
-- *Where nobody else holds anything in it,* as with an offer of one's own (section 8), a change counts at once.
-- **While it waits, every program that uses the resource is checked against the new laws,** without its author doing anything. There are three ways for it to pass:
+- *Where nobody else's money is pooled in it,* a change counts at once. That goes for every thing that only answers for rows: they keep their own conditions, whatever its program says tomorrow.
+- **While it waits, every admitted program is checked against the new laws,** without its author doing anything. There are three ways for it to pass:
   1. *One proof for all:* whoever changes the laws shows that what kept the old ones keeps the new ones. Then every program goes on.
   2. *The old interface stays,* as a thin layer over the new one, proved once. Programs go on unchanged.
   3. *A new proof for one program,* from anybody. A proof needs no trust in whoever wrote it.
 - **What passes in none of these stops when the change takes effect,** and the ways out stay open. Everybody who holds something there is told while the change waits, and how many programs would stop is shown to those who decide about it. By default a change that would stop programs others use needs their holders' consent. Nobody should be put off a running system because they were not looking.
+- *A thing gets a second question later* with a layer that makes an answer to the new one out of any answer to the old (proved for functions, `through_a_layer`). So programs that answer the old one go on.
 - *New code under the same laws* needs none of this. It is admitted and takes over.
-- *The checker had a fault:* that is a change of the laws as well. Until it is in force, section 7 applies. The base laws hold in any case, so a faulty checker endangers what lies in resources that rely on it, and no person's account.
+- *The checker had a fault:* that is a change of the laws as well. Until it is in force, section 9 applies. The base laws hold in any case, so a faulty checker endangers what lies in resources that rely on it, and no person's account.
 
-## 7. When a law has a hole
+## 9. When a law has a hole
 
 If every tightening waits, a hole stays open while the pot is emptied. Three means, each chosen when the resource is made and visible before the first deposit:
 
@@ -169,38 +250,31 @@ If every tightening waits, a hole stays open while the pot is emptied. Three mea
 2. **Holders can stop it.** Those who together held a set part of the shares, such as a tenth, for at least a set time stop everything but the ways out, at once and for a limited time. The same shares can do that once in a period. Nobody is named. Somebody could buy a tenth to annoy others, but cannot keep anybody's money in.
 3. **Somebody named can stop it,** with the same limits. Nobody, unless the resource says so.
 
-**None of them exists for a person's account, nor for ku itself.**
-
-## 8. Everybody brings their own logic
-
-"I am willing to act on offers of this kind, and others may trigger it for me." **That needs nothing new: a standing offer is a resource of my own, and its code is my rule.** Call it a stall. I put into it what I am willing to give, and anybody may enter an act that uses it.
-
-*Example:* my stall holds 100 apples. Its rule: "apples leave only if at least 2 ku for each come into my account, no more than 50 a day, until Friday. I can take everything back at any time."
-
-**A market is a resource with laws about such programs.** It says how players may act towards each other, and each brings their own logic. Its laws might be: a rule always answers yes or no, *more money is never worse* (what I sell for 20 I also sell for 25), and *a payment for another stall changes nothing*. That a rule does not see who asks, nor other offers, needs no proof: it is not given them. Whether to give it who asks is the market's choice, since without it nobody can offer regulars less. My rule is admitted once it is proved to keep them. After that nobody has to look at it again, and the market has not seen what I want by it.
-
-- **A trade** is one entry over the stalls of both sides and the market. It counts only if all agree. Three or more can trade in a ring the same way. What I get goes into my account as an addition, which makes nobody wait.
-- **Each payment names the one stall it is for,** and counts for no other. Otherwise somebody with two stalls, each "2 for each into my account", would be paid once and give twice. **An entry uses each stall once, with the total that leaves it.** The kernel sees to that.
-- *Whoever enters it pays for the work,* also if it is refused. If my rule fails or reaches its limit, that is a no, and nothing of mine changes.
-- **I can lose what lies in the stall and no more,** whatever fault my rule has. If strangers could act straight on my account, they could take places in its order, and my own payments would have to wait for them. Whoever wants it all the same gives the stall a permission with a limit ([15-ONE-WAY-FOR-EACH-THING.md](15-ONE-WAY-FOR-EACH-THING.md) §3).
-- *The price is that the money is set aside.* One stall can carry several offers over the same money.
-- **Whoever enters it takes the worst for me that my rule allows.** If I take 2 and somebody else gives 3, the one between goes to whoever puts the entry together, unless the market's laws say otherwise.
-- *My rule is public,* since others have to be able to run it.
-- *Consent without money,* such as taking on a task or voting by a rule, is the same: the stall holds a permission to act for me in that one matter.
-- *More money is never worse* is what lets two rules meet in the middle. A program that tries the seller's rule at the low price and the buyer's at the high one, and proposes the price between, is proved to find one that both accept. It knows nothing of the two rules but the market's laws. **So programs are proved against laws and not against each other.**
-- *The code that finds who fits with whom* need not be trusted by anybody. The worst it can do is find nothing, or keep a difference that nobody claimed.
-
-## 9. Allowances of machines
-
-Computing time, memory, storage and bandwidth on others' devices are accounts like any other, with the law "never below zero". Submitted code runs only against such an account, checks of proofs too, and the free units of Spec 14 §3 are one. What a run used is counted by the program's own meter, the same on every device. What cannot be counted alike everywhere, such as time by the clock, can be no law.
+**None of them exists for a person's account, for a row, nor for ku itself.**
 
 ## 10. What it takes the place of
 
-The predicate that guards an object, the one asked when an object is made (`checkOnInit`), and the one that judges mints and burns of a currency (`policyPredicateRef`), all in Spec 03. *The author never chooses the laws,* as today: the kernel reads them from the resource's row as it was before the entry. What an entry adds to and does not write is never asked. Nothing runs when a window closes: "on Friday it goes to the highest bidder" is an act that anybody may enter. Between two ledgers there is no common state, so a law there can rest only on facts already proved.
+| Before | Now |
+|---|---|
+| The predicate that guards an object, the one asked when it is made (`checkOnInit`), and the one that judges mints and burns (`policyPredicateRef`), all in Spec 03 | the thing's program, and for a currency its laws. *The author of an entry never chooses them,* as today |
+| Permissions to spend from an account (`SpendCap`), holds, escrows, deposits | rows, and standing orders for what comes again and again |
+| A stall with a proved rule for each standing offer (this page, before) | a row that names nobody. A program only if the price isn't a fixed one |
+| Consent without money, such as taking on a task for me | a permission to act, as in Spec 13. It is no row, since nothing of value leaves |
+| Lists of acts, with each topic asked in the signer's order (`docs/CORE.md`, before) | takes, all asked at once |
 
-## 11. Open
+**What is lost:** a thing can't react to another one's answer within one entry. Today's kernel can't either. Whoever trades over three places computes the amounts beforehand, names what they want at the end, and tries again if a price has moved.
 
-- **Rattle or Rust with Lean.** To be compared on the same two examples: a pot with shares, and an auction whose law is "it does not matter who made a bid", since that one speaks of two runs. The auction is proved in Rust with Lean, and written in Rattle. *Equal bids need a lot,* a number the kernel draws once all bids are in; how it is drawn is open.
-- How hard such proofs are for people's agents to find. If most programs cannot be proved in reasonable time, the checked requirements of section 2 carry most of the load.
-- **Who reads whose rows, and who rests on whose way out, must not form a circle.** A resource relies only on ones made before it, *also when its laws change*. Without the second half, 1,200 of 2,000 random histories ended in a circle of ways out (from the trial). For reading, one example shows the need, and it is not proved in general.
-- How shares held for some time are shown by named rows alone (section 7).
+Nothing runs when a window closes: "on Friday it goes to the highest bidder" is an act that anybody may enter. Between two ledgers there is no common state, so a law there can rest only on facts already proved.
+
+## 11. Allowances of machines
+
+Computing time, memory, storage and bandwidth on others' devices are accounts like any other, with the law "never below zero". Submitted code runs only against such an account, checks of proofs too, and the free units of Spec 14 §3 are one. What a run used is counted by the program's own meter, the same on every device. What cannot be counted alike everywhere, such as time by the clock, can be no law.
+
+## 12. Open
+
+- **Rattle or Rust with Lean,** for pools and for who is chosen. Both can be used today for the proofs, and a thing names its own checker. *Equal bids need a lot,* a number the kernel draws once all bids are in; how it is drawn is open.
+- How hard proofs are for people's agents to find.
+- **Who reads whose rows, and who rests on whose way out, must not form a circle.** A pool relies only on ones made before it, *also when its laws change*. Without the second half, 1,200 of 2,000 random histories ended in a circle of ways out (from the trial). For reading, one example shows the need, and it is not proved in general.
+- How shares held for some time are shown by named rows alone (section 9).
+- **Hidden amounts in rows.** The kernel's line is a sum with known factors, so a hidden proof could show it, with one more range for each owner. Whoever takes a part has to know what is in the row, or take all of it. Reasoned only.
+- Rows and standing orders in the kernel: their exact bytes, what they cost, and the places of a crowd that leaves at once.

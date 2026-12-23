@@ -87,7 +87,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 - **A fee is an add**, by each payment. It is not summed up and booked later: in between it would be in no account. The price for opening an account goes (Spec 13 §8.2), since it would ask about the payee.
 - A freeze concerns the payer only, who shows that there is none. Somebody who is frozen can still be paid (Spec 13 §12).
 - **A contract sees the balance** only of those that money leaves. If it saw every balance touched, as today, each deposit would be a read.
-- **Of its own money it sees what it has counted, and not what has merely arrived.** An act takes in a named amount, and is refused if less has arrived ([17-LAWS.md](17-LAWS.md) §2). Otherwise the price of a share would depend on payments that have no place in the contract's history, and nothing would be final there before the whole ledger is closed. Paying out takes from what is counted.
+- **Of its own money it sees what it has counted, and not what has merely arrived.** An act takes in a named amount, and is refused if less has arrived ([17-LAWS.md](17-LAWS.md) §4). Otherwise the price of a share would depend on payments that have no place in the contract's history, and nothing would be final there before the whole ledger is closed. Paying out takes from what is counted.
 
 **Devices**
 

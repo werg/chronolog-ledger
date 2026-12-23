@@ -17,35 +17,27 @@ Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved 
 
 1. *It gives places.* An entry counts once, and takes a place in a topic only if it comes from one of the topic's writers, or does the one thing that somebody else was named for.
 2. *It shows each topic's program what it may see,* and nothing else. That includes rows of other topics which the entry brings along, each with its path and a vote this topic accepts. Whose votes, how many and how old they may be is a setting of the topic that relies on them.
-3. *It carries out acts:* move an amount, set a row of the topic's own, add to another topic.
+3. *It carries out takes:* so much of this row goes to that one, if the row allows it.
 
-**Entries and answers are made of the same acts.** Either all of an entry's acts are carried out or none.
+**What somebody has is a row, and the row says itself how it may leave:** who may let it go, for at least how much, only to whom, from and until which day. A balance is a row with nothing attached. Things hold nothing that isn't theirs, unless they are a pool.
 
-- *Amounts only move,* because there is an act "move" and none for "make", except in a currency's own topic. So no program can make money, whatever it answers, and nobody has to prove that it doesn't. A hidden amount is a second form of the same act, with its proof.
-- *Acts touch only topics that the entry names.*
-- *Each topic is asked once for an entry, in the order the signer wrote into it,* and is shown everything asked of it by then. It answers what it gives and **what it must have got by the end**. If that hasn't come, nothing of the entry is carried out.
-- *Nothing can be asked of a topic that has answered already.* A plain gift to it is allowed, or somebody who brings two sides together couldn't be paid. So the work has a bound, and no program is called back into halfway through.
-- *A topic may give what it only gets in the same entry.* So a matcher needs no money of its own.
+```text
+{ owner, what, n, by: a thing / a person / anybody, least `least` of `of` for each `per`, only: to, from, until, bound: does the owner wait for `until` too }
+```
 
-**What is proved of this** (Lean, in the Namlu session's trial of 2026-12-23, about programs as functions, *not about the kernel*), for any topics whatever they answer:
+**All that an entry asks are asked at once, see the same rows and answer with takes.** The kernel checks each against its row, and one line for everybody: *all that is due to me for my rows in this entry, and what I said I want in all, comes to me from others, free of conditions.* All takes are carried out, or none.
 
-- Of every asset there is as much as before.
-- Whoever neither signs nor is named never has less.
-- What a topic ends with is at least what follows from its own answer. So its owner can prove things about it without knowing the others.
-- Two neighbours in the order that give each other nothing can change places, and the acts are the same. Between two that deal with each other the order matters, so the signer writes it down.
+**Proved for whatever they answer** (Lean, about a model and *not about the kernel*; [specs/17-LAWS.md](specs/17-LAWS.md) §2): nothing is made or lost; I get at least what my rows say; I can always leave alone, from the day I wrote down myself, and nobody can move it; the order of the answers doesn't matter. So most programs need no proof and may be written in any language.
 
-- Whoever signs loses at most what the entry says they give, and gets at least what it says they want. The kernel checks that in the same list as what the topics must have got.
-- Whoever gives nothing of an asset away ends with at least what it was shown. So a vote for a deposit is safe if the deposit is kept. **The rule for authors: count what stays, not what arrives.** A program that hands the deposit back in the same answer can be fooled by friends who lend it in a circle.
+- *A program changes nothing else,* but for rows of its own that hold no value. A currency's own program alone can make more of it, within its laws.
+- *An entry touches only topics that it names.*
+- *A hidden amount* would be a second form of the same row, with its proof. Open.
 
-**What that rests on:** a program really is a function of what it is asked. So it is a WebAssembly module, from any language, with these conditions (reasoned, not tested):
+**A proof stays needed where something is pooled or somebody is chosen:** what my share of a pot is worth, or that the highest bid wins.
 
-- no imports, and a new instance for each question;
-- what it is shown comes in a fixed order;
-- its work, the depth of its calls and its memory are counted, with the same limits on every device;
-- no instruction whose result may differ between devices;
-- whoever asks it copes with any answer, and with none.
+**What it can't say:** "buy wherever it's cheapest at this moment", where prices are computed. Things don't hear each other's answers.
 
-**What it can't say:** "buy wherever it's cheapest at this moment" as a standing order, where prices are computed and don't lie in rows. Whoever signs has to choose the place.
+**What that rests on:** a program really is a function of what it is asked. The conditions are in Spec 17 §3.
 
 **What others act on has a topic of its own. What only its holder moves is a row, and its kind says how it may move.** A ticket that may be passed on once is a row that says "passed on: 0". Its kind's program never changes, so asking it makes nobody wait.
 
@@ -61,7 +53,7 @@ Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved 
 
 | Who | How often |
 |---|---|
-| Whoever I set something aside for, to fill up | as `takes` says |
+| Anybody, to set off a standing order of mine | once in each period it names |
 | A helper, to propose a change of my list | once in a waiting time, also if it was stopped |
 | Anybody, to finish a change that has waited | once: only a finish that goes through takes a place |
 
@@ -92,11 +84,13 @@ One kind of row for writers and readers. A reader's row also holds the topic's k
 |---|---|
 | A person's account | a topic with the *stock account program* and its settings |
 | A device, a card | a **writer** of that topic, with what it may do |
-| An agent's allowance, a permission, a subscription, a hold, an escrow | an amount **set aside**, below |
+| An agent's purse, a hold, an escrow, a deposit, a loan against a pledge | a **row** with conditions |
+| A subscription, an agent's monthly amount | a **standing order**: a row in my topic that lays such a row again each period |
 | A helper for recovery | somebody named in that topic who may propose a change of its list, one at a time |
-| A contract, a pot, a treasury, a vote among people | a topic with a program |
+| A game, a shop, a treasury, a vote among people | a topic with a program |
+| A pot with shares, an insurance, a market maker | the same with laws, since it owns what lies in it |
 | A currency | a topic with its supply and its laws. "Nobody can freeze it" is one of them |
-| A standing offer | a topic of mine with my rule and what I set aside for it |
+| A standing offer | a row that names nobody. If the price isn't a fixed one, it names a program |
 | Changing the rules, recovery | a program's act that waits, and can be stopped |
 | Being a member, being present | writers of the log's own topic, with a time at which it runs out |
 | A message, a receipt, a right from another log, a bridge, a checkpoint | a vote and a path to a row |
@@ -104,26 +98,21 @@ One kind of row for writers and readers. A reader's row also holds the topic's k
 
 ## Is a person's account a resource like any other?
 
-**Yes, and that saves most.** Devices, permissions and helpers are three tables with rules of their own today (Specs 13 and 15). Devices become the row above, and permissions an amount set aside, below.
+**Yes, and that saves most.** Devices, permissions and helpers are three tables with rules of their own today (Specs 13 and 15). Devices become the row above, and permissions to spend become rows with conditions.
 
 - *A lost phone* is a writer taken off. Its new owner is a hostile writer with my own key, which is why such a change comes first.
 - *A silent key holds nobody up.* An entry takes a place when it is there, and nobody reserves one.
 - *Two different entries under one number* can only come from my own devices. That device gets no further place until I name it again.
 
-## Set aside
+## My money and my agent
 
-**My agent doesn't write to my topic. It spends from one of its own,** which is filled from mine as often and as much as I allow. That is the same as a hold at a hotel, an escrow, a deposit, a subscription and a standing offer:
+**My agent doesn't write to my topic. It spends from a row that names it,** and a standing order of mine lays that row again as often as I allow.
 
-```text
-set aside = { of: me, amount, for: a topic, takes: how much and how often it may take, back: when I get it back alone }
-```
-
-- **It stays mine and is shown as mine** until it is taken. The kernel keeps the row, checks each taking against it, and needs no program to give it back.
-- *For an agent:* back at any time, without the agent. *For a hold or an escrow:* back on its last day, or before that if the other side lets go. Every such row has a last day, or anybody could keep somebody's money for good.
-- **`takes` and `back` are said in a few fixed words** (amounts, days, signatures) that the kernel understands. If a program decided when I get my money back, I'd be in its hands again.
-- *What it costs:* a filling can hold me up once, by 6 to 8 messages, and what is set aside for an agent I can't spend elsewhere without taking it back first.
-
-*In trial:* that things then hold nothing at all, and "everybody can leave" holds without a proof. **A proof stays needed where something is pooled:** where what I get back depends on what others did, as with shares in a pot.
+- **It stays mine and is shown as mine** until it is taken, and I get it back at any time without the agent. A hold or an escrow comes back on the last day I wrote into it.
+- **The conditions are a few fixed words** (amounts, days, who) that the kernel understands. If a program decided when I get my money back, I'd be in its hands again.
+- **Only the owner attaches conditions, and only what arrives free counts as payment.** Otherwise somebody could pay with money they may take back.
+- *A row for a person or for anybody has a topic of its own,* so strangers who use it take no place in mine.
+- *What it costs:* a standing order can hold me up once each period, by 5 to 6 messages, and what is set aside I can't spend elsewhere without taking it back first.
 
 **What speaks against it, and the answer:**
 
@@ -141,8 +130,6 @@ set aside = { of: me, amount, for: a topic, takes: how much and how often it may
 2. An object can lie with a holder *and* have a guard program. It should be a topic or a row, by the sentence above.
 3. A vault's own check knows eight kinds of facts (Spec 07 §8.2), because it knows what a person is. With writers it would need balance, writers, program, and what was carried out or sent.
 4. The guards against "twice" are three and a bit (Spec 15 §2). Whether a place in a history can be the guard for a signature too, so that running numbers go, is *not thought through*: an entry carried inside another one has no place of its own.
-5. Spec 17's laws about what a program reads, may write, or does in two runs go away as notions of their own if a topic only shows what may be used and only takes an answer. *In trial, and going well.* Whoever submits a topic with a program of its own that holds something of others still owes a proof. A market can state its laws for every topic that strangers bring in, and prove once from them that everybody can leave with no less than they had.
-
 ## Before anything is built
 
 1. A hostile writer in the model. *First answer: no,* so only my own keys write often, and a change of who may write comes first. Both come from a search over the steps of one topic. The model with several topics has to take them in, with proposers who let rounds run out.
