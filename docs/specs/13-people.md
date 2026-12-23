@@ -113,7 +113,7 @@ A balance is a byte string of 16 bytes, the lowest first, and with its CBOR head
 
 - **Why `act` wherever a contract runs:** a contract sees that a person signed and not what for. A phone that may only pay could otherwise add its signature to a payment and release somebody's deposit with it.
 - **Why data needs `act`:** a limit counts resources only, so a deed would cost a stolen phone nothing to give away.
-- **What somebody lays or gives counts toward the limit** as if it were paid, a standing order with one period's amount (§5). So a device with limits may have `grant`.
+- **What somebody lays or gives counts toward the limit** as if it were paid, and what a standing order lays does so on the day it is laid (§5). So a device with limits may have `grant`.
 - *Who may change the list of keys is no right in a card.* It goes by §4 alone, and there every standing device is alike.
 - A signer needs each right that applies. A missing one is `person:not_allowed`.
 - A contract sees persons (`tx.signers`). It never sees devices, and a person counts once.
@@ -212,14 +212,14 @@ A thief with the unlocked phone and the passkey makes a step at once. Two things
 Otherwise the thief's first step names a new passkey and a new code, both their own. With these "both proofs" the second step raises the limits at once, a minute later. (Found by a1d003 on 2026-12-23: in the search the owner lost 100 instead of 1.)
 
 - No limit counts as endless, also for the assets that a card with the 32 doesn't name.
-- **A device that comes in by a step has used up its limit for today,** unless the step may raise limits. So nothing passes on from those who go, and no order matters. Otherwise what a removed device had spent would be forgotten, and whoever goes back over the step could spend it again (4 of 3 in the search). *The price:* whoever replaces a phone with only one of the two proofs pays from it from midnight UTC on. With passkey and code it pays at once.
+- **A device that comes in by a step has used up its limit for today,** unless both proofs stand behind the step, or an ask that waited, and no former place is taken. Whoever goes back over a step with other keys begins with the limit used up as well: otherwise a thief's phone spends it, goes back with two keys and spends it again (5 of 3 in the search). So nothing passes on from those who go, and no order matters. Otherwise what a removed device had spent would be forgotten, and whoever goes back over the step could spend it again (4 of 3 in the search). *The price:* whoever replaces a phone with only one of the two proofs pays from it from midnight UTC on. With passkey and code it pays at once.
 - The old cards come with the entry, since the state holds only their hashes. One that isn't there counts as nothing. The person's devices keep them (§10).
 
 **Whoever has more keys than made it goes back over it,** as long as it is younger than the wait of the list before. Passkey and code together count for more than any other two. So two keys go over a step that one made after its wait, and both proofs go over one that a thief made with the phone and the passkey. Otherwise the first of two steps after the same list counts, in the ledger's order.
 
 - *Why not both proofs alone:* the owner has the laptop and the passkey, the thief the paper code. The owner misses the week, and the thief's step goes through. This way the owner gets it back in the second week.
 - For that `former` keeps the hash of each list that such a step replaced, and `by` what made the step. The entry brings that list, and its keys are the ones that count, helpers and threshold included. So a helper who was replaced since counts for that time, or a thief would replace them first. `after` names the step that had made it. All steps since are void.
-- Going back may raise limits too, if no older place is taken.
+- Going back may raise limits too, if no older place is taken. With other keys than both proofs that holds from the next day on (§4.5, above).
 - **Payments made meanwhile stay.** Devices that were removed come back with fresh keys, since a mark is for good.
 - **There are four places. When all are taken, a further step by weaker keys is refused** until one runs out (`person:full`). If the oldest gave way, a thief could push the owner's list out with a few steps. A step by both proofs takes no place. *Searched* (a1d003, 58,962 cases in which the owner can go back, with 1, 2 and 4 places): in none is a place missing for going back, and the number makes no difference for safety. It is one parameter in Chronolog's rule, the same for accounts and ledgers.
 - *The price:* somebody without the code can make four steps in one wait and no more. And a thief with two keys can hold up raises until the owner goes back, or for one wait if the owner does nothing. They can delay and take nothing.
@@ -290,7 +290,13 @@ out     =  own − max(0, back − others),    and never below 0
 - Then the fee is added, if the person pays it: nothing that comes back makes up for it. Of units that are not interchangeable, each counts 1.
 - What was spent today plus `out` may not be over the limit (`person:over_limit`). An asset with `out > 0` that the card does not name is refused with the same code.
 - **Each asset has a limit of its own.** Nothing is converted, because the ledger knows no exchange rates. A card names two assets. What holds for all others is one bit of it: nothing at all, or no limit. *For a standing device the client takes "no limit" and says so,* or a person with five assets could send only two of them. For a card device it takes "nothing".
-- **What is laid or given counts as spent:** a row with conditions with its amount, a permission with what it allows in a day, a standing order with one period's amount. They go with the device that made them, unless the step or act that takes it away names those that stay. So a thief can't leave a standing order behind.
+- **What is laid or given counts as spent:** a row with conditions with its amount. It goes with the device that made it, unless the step or act that takes it away names those that stay.
+- **What a standing order lays counts as a payment by the device that made the order, on the day it is laid.** If that device has no room left that day, nothing is laid, and it can be set off again on another day of the same period. The order names its device, since somebody else's entry sets it off. No sum over orders is needed, only the day's counter that is there already.
+  - *Otherwise* one unlocked phone lays an order each day, each as large as the limit, and all go on paying: 30 in four days where the limits allow 12 (a1d003's search; with this rule 12, and never more than the limit in one day).
+  - *When the device goes,* its orders end, unless one that stays takes them over. Then they count in that one's limit. So a thief can't leave a standing order behind.
+  - *An order for more than its device's limit* is refused when it is made. It takes what raising a limit takes: both proofs, or an ask that waited, and not just any two keys. Then it hangs on no device.
+  - *The price:* whoever has used up the limit on the first of the month pays the rent a day later.
+- *A permission with an amount for each day* is such an order, laid into a row ([17-LAWS.md](17-LAWS.md) §2). As long as permissions have a form of their own, they count the same way: when they are used, in the limit of the device that gave them. (Not searched.)
 - Where there is a price (§8), one of the two should be the asset fees are paid in. Without it the device can sign, but can't pay a fee.
 - **Fees count, also for a refused transaction.** Otherwise a stolen device could empty the account through refusals.
 
@@ -1134,7 +1140,7 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 
 - Chronolog's account group has to follow the account's list of devices, and the devices have to carry each removal into every ledger (§10). That is a piece of work of its own, on the client's side.
 - **Two of three keys on one phone** is the weak point that no rule closes: the only device, unlocked, with its passkey. The limit bounds the loss, and the code gets the rest back within the wait.
-- *Being searched:* whether a new ask under the same key should take the older one's place instead of being refused. *Searched* (a1d003): with both rules on what was spent today (§4.4, §4.5), never more than the sum of the limits goes out in a day: up to 3 devices and 6 moves, one asset, one going back. *Not searched:* two assets at once, devices without a limit, `daily`, and standing orders and permissions that go along with a device.
+- *Settled by the search* (a1d003, 420 worlds): a new ask under the same key is refused and doesn't take the older one's place. Otherwise an owner whose passkey has been copied could be held up for ever. *Searched* (a1d003): with both rules on what was spent today (§4.4, §4.5), never more than the sum of the limits goes out in a day: up to 3 devices and 6 moves, one asset, one going back. Two assets with `renew` hold as well, and standing orders over 4 days with up to 4 at once. *Not searched:* devices without a limit, `daily`, permissions, and trying out how a device takes an order over.
 - **The bytes of a step (§9.1)** wait for the paths of the new tree. Until they are there, nobody should rely on the largest cases fitting into 524,288 bytes: the person's row alone grew from 1,367 to 2,913 bytes.
 - **Starting values**, to be set anew once something is measured: 16 refused free acts a key and day (§8.4), 3,000 units for a mark that is for good and the other units of §9.2, renewing 768 numbers after the start (§4.6), 7 days for the wait.
 - What a plain payment costs to prove with its device, limit, fee and `once` has to be measured with the prototypes (`PROOFS_BY_DESIGN.md` §8).
