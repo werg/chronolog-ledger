@@ -206,6 +206,11 @@ impl World {
                 let key = f.list("key", |r| Ok(r.any()?.to_vec()))?;
                 Map::new().bytes("proof", &self.prove(at, &named(&key)?)).encode()
             }
+            "ask" => {
+                let place = place(&mut f)?;
+                let state = self.state(at).clone();
+                Map::new().bytes("answers", &self.host.query(&self.shelf, &place, &state, f.bytes("questions")?)).encode()
+            }
             "bound" => {
                 let place = place(&mut f)?;
                 let bound = self.host.bound(&place, &[f.bytes("payload")?]).remove(0);

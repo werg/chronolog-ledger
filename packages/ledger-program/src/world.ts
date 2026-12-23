@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
 import {
   asRecord, concatBytes, decodeGrantRecord, decodeLedgerCbor, decodeSupplyRecord, decodeVersionedObject, encodeLedgerCbor, encodeLedgerConfig, encodeLedgerRules, encodePayload, encodeStepInput, encodeTransaction, equalBytes, MAX_CBOR_BYTES,
-  decodeBalance, decodeConsumedMarker, decodeLedgerConfig, decodeStepInput, encodeVersionedObject, decodeTransaction, expectTag, freshObjectId, heldRef, holderOf, rulesHash, sha256, stepInputHash, stepPath, stepsRoot, toCbor, toHex, transactionHash, txId, verifyMLDSA65Sync,
+  decodeAnswers, decodeBalance, decodeConsumedMarker, encodeQuestions, decodeLedgerConfig, decodeStepInput, encodeVersionedObject, decodeTransaction, expectTag, freshObjectId, heldRef, holderOf, rulesHash, sha256, stepInputHash, stepPath, stepsRoot, toCbor, toHex, transactionHash, txId, verifyMLDSA65Sync,
   type Above, type Bytes32, type CborVal, type Claim, type CommitteeConfig, type Evidence, type ExecutionSignable, type Finding, type GrantRecord, type HeldRef, type ImportedRow, type LedgerConfig,
-  type LedgerImport, type LedgerRules, type SettlementQC, type SignatureVerifier, type StepInput, type StepLeaf, type SupplyRecord, type Transaction, type VersionedObject,
+  type LedgerImport, type LedgerRules, type Question, type SettlementQC, type SignatureVerifier, type StepInput, type StepLeaf, type SupplyRecord, type Transaction, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { buildModules, put, taken, type Exports } from './rust.js'
 
@@ -95,6 +95,10 @@ export class LedgerState {
   balance(who: Uint8Array, asset: Uint8Array): bigint {
     const row = this.row(balanceKey(who, asset))
     return row ? decodeBalance(row) : 0n
+  }
+  /** What the program answers about it (`questions.ts`), asked anew for each topic it says is lacking, as any replica does. */
+  ask<const Q extends readonly Question[]>(rules: LedgerRules, questions: Q) {
+    return decodeAnswers(questions, raw(ask('ask', this.at, { log: rules.logId, domain: rules.domainId, config: rules.config, questions: encodeQuestions(questions) }).answers))
   }
   /** What shows a row to those who know only the root, or that nothing is there. */
   prove([topic, table, key]: RowKey): Uint8Array { return raw(ask('prove', this.at, { key: [topic, table, key] }).proof) }
