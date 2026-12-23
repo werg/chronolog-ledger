@@ -10,7 +10,10 @@ import {
   type VerifiedClaim, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { checkProgram, encodeProgram, staticMaxSteps } from '@chronolog-ledger/crl-ref'
-import { buildIntent, escrow, ESCROW_AGREEMENT, ESCROW_REF, motion, MOTION_REF, hold, HOLD_REF, offer, OFFER_REF, office, OFFICE_REF, person, PERSON_REF, order, ORDER_REF, signIntent, treasury, TREASURY_REF, vault, VAULT_REF, vesting, VESTING_REF, type IntentPlan, type NewOutput } from '@chronolog-ledger/kit'
+import {
+  buildIntent, checkedVault, escrow, ESCROW_AGREEMENT, ESCROW_REF, hold, HOLD_REF, motion, MOTION_REF, NOTES_REF, offer, OFFER_REF, office, OFFICE_REF, order, ORDER_REF, person, PERSON_REF, posts,
+  signIntent, treasury, TREASURY_REF, vault, VAULT_REF, vesting, VESTING_REF, type IntentPlan, type NewOutput,
+} from '@chronolog-ledger/kit'
 import { owned } from '@chronolog-ledger/kit/testing'
 import { executeTransition, ledgerStateRoot, materializeOutputs } from '@chronolog-ledger/ledger-program'
 import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel'
@@ -112,6 +115,8 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
       ['hold', HOLD_REF, hold], ['person', PERSON_REF, person]] as const) {
       expect(oracle([name + '-ref']), name).toEqual([{ ref: toHex(ref[1]), program: toHex(encodeProgram(program)) }])
     }
+    // And those of posts and checked vaults, which name others (CheckedProofs.lean)
+    expect(oracle(['checked-refs', toHex(NOTES_REF[1])])).toEqual([{ posts: toHex(encodeProgram(posts)), checkedVault: toHex(encodeProgram(checkedVault)) }])
     const { s, lock, box, agreement, settle } = lockAndRelease()
     expect(oracle(['statement'], [encodeLedgerCbor(encodeSignedStatement(agreement))])).toEqual([{ digest: toHex(statementDigest(agreement.core)) }])
     expect(sameTx(buildIntent(LEDGER, lock)).outputs[0]!.objectId).toEqual(box.objectId)

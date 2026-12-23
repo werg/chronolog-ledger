@@ -106,10 +106,12 @@ def handedOver (x p q : Term) : Term := all [known x p, is (get p 4) (get x 0), 
   all [eq (get m 0) (get p 2), eq (get m 1) (get x 0), has (add (get p 2) (u64 1)) fun era =>
     eq q (record peerTy [someOf (stateOf x), get p 1, era, get p 3, someOf (get m 2)])]]
 
+/-- No output is allocated to an input, so nothing paid here settles what another guard's object owes. -/
+def settlesNothing : Term := every outputs fun o => isNone (get o 0)
 def deposited (m : Term) : Term := rules [
   (any refs fun r => and2 (eq (get r 3) (get m 3)) (objectSays r 4 fun v => isNone (get v 3)), 1509),
-  (any refs fun r => and2 (eq (get r 3) (get m 3)) (objectSays r 4 fun v => any accounts fun a => all [is (get a 1) (get m 3),
-    eq (get a 4) (get v 0), eq (get a 5) (u256 0), eq (get a 3) (get m 0), has (add (get a 0) (get m 0)) fun n => le n (get v 4)]), 1505)]
+  (and2 settlesNothing (any refs fun r => and2 (eq (get r 3) (get m 3)) (objectSays r 4 fun v => any accounts fun a => all [is (get a 1) (get m 3),
+    eq (get a 4) (get v 0), eq (get a 5) (u256 0), eq (get a 3) (get m 0), has (add (get a 0) (get m 0)) fun n => le n (get v 4)])), 1505)]
 def announcedBy : Term := rules [(any (const .ctxSigners) fun who => hasRole who handoverRole, 1512)]
 def burned (m : Term) : Term := rules [(and2 (eq (change 1 (get m 1)) (u256 0)) (eq (change 0 (get m 1)) (get m 0)), 1505)]
 def announced (o sound truth : Term) : Term := ite (not (all [bare o, sound, isFresh o])) (reject 1503)

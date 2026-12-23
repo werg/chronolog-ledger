@@ -81,6 +81,7 @@ const THEOREMS = ['state_conservation', 'units_conserved', 'run_conservation', '
   'vault_pays', 'paid_once', 'vault_covers', 'deposit_backed', 'exit_burned', 'handover_announced', 'announced_stays', 'vault_changes',
   'peer_changes', 'era_grows', 'peers_descend', 'vaults_descend', 'final_state_stays', 'final_pays', 'claim_paid_once', 'genesis_installed',
   'vault_grants_nothing', 'never_lent', 'only_backed',
+  'claim_true', 'false_claim', 'refused_by_rules', 'found_itself', 'so_was_held', 'held_is_so', 'vault_waits', 'post_waits', 'stood_in_time', 'stood_true', 'pays_by_the_rules', 'omitted_refused',
   'step_cost_sound', 'fork_non_redemption', 'weighted_quorum_intersection',
   'demanded_is_held', 'held_is_demanded', 'demanded_fit']
 const ALLOWED_AXIOMS = new Set(['propext', 'Classical.choice', 'Quot.sound'])
@@ -194,9 +195,9 @@ async function checkLean() {
   const axioms = await run('lake', ['env', 'lean', 'PrintAxioms.lean'], { cwd: lean })
   if (axioms.status !== 0) fail(`#print axioms\n${axioms.out}`)
   const printed = new Map()
-  for (const m of axioms.out.matchAll(/'ChronologLedger\.(?:Bridge\.)?(\w+)' depends on axioms: \[([^\]]*)\]/g))
+  for (const m of axioms.out.matchAll(/'ChronologLedger\.(?:Bridge\.|Disputes\.)?(\w+)' depends on axioms: \[([^\]]*)\]/g))
     printed.set(m[1], m[2].split(',').map(s => s.trim()).filter(Boolean))
-  for (const m of axioms.out.matchAll(/'ChronologLedger\.(?:Bridge\.)?(\w+)' does not depend on any axioms/g)) printed.set(m[1], [])
+  for (const m of axioms.out.matchAll(/'ChronologLedger\.(?:Bridge\.|Disputes\.)?(\w+)' does not depend on any axioms/g)) printed.set(m[1], [])
   for (const theorem of THEOREMS) {
     const used = printed.get(theorem)
     if (!used) fail(`#print axioms printed nothing for ${theorem}:\n${axioms.out}`)

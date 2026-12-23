@@ -21,12 +21,13 @@ def PaysExit (t : CheckedTx) (ref vault : Digest32) (v : Vault) (amount : Nat) (
   ∃ o m, u.carried.row = .object o ∧ IsExit ref o m ∧ m.vault = vault ∧ m.claim = v.claim ∧ m.amount = amount ∧
     amount ≤ paidOut t.loaded.outputs m.to v.asset
 
-/-- `u` shows that someone who signed this transition holds `amount` of the claim there: exactly, in an
+/-- `u` shows that someone who signed this transition holds `amount` of `claim` there: exactly, in an
     account, or in an object of their own. -/
-def PaysClaim (t : CheckedTx) (v : Vault) (amount : Nat) (u : ImportUse) : Prop :=
-  (∃ k n, u.carried.row = .account k n ∧ k.2 = v.claim ∧ n.val = amount ∧ k.1 ∈ t.body.requiredSigners) ∨
+def Claimed (t : CheckedTx) (claim : ResourceId) (amount : Nat) (u : ImportUse) : Prop :=
+  (∃ k n, u.carried.row = .account k n ∧ k.2 = claim ∧ n.val = amount ∧ k.1 ∈ t.body.requiredSigners) ∨
   ∃ o who, u.carried.row = .object o ∧ o.ownership = .ownedByPrincipal who ∧ who ∈ t.body.requiredSigners ∧
-    amount ≤ quantityOf v.claim o.resources
+    amount ≤ quantityOf claim o.resources
+abbrev PaysClaim (t : CheckedTx) (v : Vault) (amount : Nat) (u : ImportUse) : Prop := Claimed t v.claim amount u
 
 /-- A deposit into `vault` of exactly `amount` is consumed and paid back to whoever paid it in; if the
     vault noted a final state, that state shows that the deposit was never taken up there. -/
@@ -57,8 +58,9 @@ def VaultAccount (t : CheckedTx) (vault : Digest32) (asset : ResourceId) (k : Ac
   k ∈ touchedAccounts t.body ∧ k.1 = objectPrincipal vault ∧ k.2 = asset
 
 /-- What the deposit message `m` announces was paid into an open vault, which gave nothing out, and stays
-    within its limit. -/
+    within its limit. No payment here settles what a guarded object owes. -/
 def TakenIn (t : CheckedTx) (ref : Digest32) (m : Deposit) : Prop :=
+  (∀ x ∈ t.loaded.outputs.zip t.body.proposedOutputs, x.2.allocatedTo = none) ∧
   (∃ o ∈ t.loaded.refs, ∃ v, IsVault ref o v ∧ o.ref.objectId = m.vault ∧ v.closing = none) ∧
   ∃ o ∈ t.loaded.refs, ∃ v k, IsVault ref o v ∧ o.ref.objectId = m.vault ∧ VaultAccount t m.vault v.asset k ∧
     withdrawnFrom t.body.withdrawals k % 2 ^ 256 = 0 ∧ paidInto (t.body.proposedOutputs.flatMap (·.credits)) k % 2 ^ 256 = m.amount ∧
@@ -231,11 +233,12 @@ theorem holds_isExit (s : Sees t place ref ctx) (pairs : t.loaded.outputs.length
     ((is_get (i := 5) ha rfl (v := amountBytes (withdrawnFrom t.body.withdrawals k)) (by shows)).inside [_, _, _]) small i0 n0 i2 same enough
   exact ⟨o, m, row, ⟨guarded, y, dec, isM⟩, holds_eq_bytes i3 (hi.inside [_, _, _]) e3, holds_eq_bytes i1 (claim.inside [_, _, _]) e1, n, enough⟩
 
-theorem holds_isClaim (s : Sees t place ref ctx) (small : withdrawnFrom t.body.withdrawals k < 2 ^ 256)
-    (hv : Is ctx red Δ v vaultTy vv) (isV : V.Is vv) (ha : Is ctx red Δ a accountTy (accountView t k))
-    (hx : Is ctx red Δ x importTy (importView t.sources u)) (h : Holds ctx red Δ (isClaim v a x)) :
-    PaysClaim t V (withdrawnFrom t.body.withdrawals k) u := by
-  obtain ⟨_, claim, rfl⟩ := is_field (i := 2) hv rfl isV.2.1
+/-- `c` is the claim: where a vault says it does not matter. -/
+theorem holds_claimed (s : Sees t place ref ctx) (small : withdrawnFrom t.body.withdrawals k < 2 ^ 256) {c : Term} {r : ResourceId}
+    (claim : Is ctx red Δ c .bytes32 (.bytes r)) (ha : Is ctx red Δ a accountTy (accountView t k)) (hx : Is ctx red Δ x importTy (importView t.sources u))
+    (h : Holds ctx red Δ (cases (get x 3) [fun w => all [eq (get w 2) c, eq (get w 0) (get a 5), signedBy (get w 1)],
+      fun o => cases (get o 4) (only 4 2 fun who => and2 (signedBy who) (eq (heldOf (get o 5) c) (get a 5))), fun _ => no])) :
+    Claimed t r (withdrawnFrom t.body.withdrawals k) u := by
   have taken := is_get (i := 5) ha rfl (v := amountBytes (withdrawnFrom t.body.withdrawals k)) (by shows)
   have nat : asNat (amountBytes (withdrawnFrom t.body.withdrawals k)) = some (withdrawnFrom t.body.withdrawals k) := by
     rw [amountBytes, asNat_u256, Nat.mod_eq_of_lt small]
@@ -290,6 +293,13 @@ theorem holds_isClaim (s : Sees t place ref ctx) (small : withdrawnFrom t.body.w
     | _ => rw [hr] at e; simp [rowView, variantVal] at e
   | 2, _, harm => cases harm; exact (no_holds run).elim
   | j+3, hj, _ => simp at hj
+
+theorem holds_isClaim (s : Sees t place ref ctx) (small : withdrawnFrom t.body.withdrawals k < 2 ^ 256)
+    (hv : Is ctx red Δ v vaultTy vv) (isV : V.Is vv) (ha : Is ctx red Δ a accountTy (accountView t k))
+    (hx : Is ctx red Δ x importTy (importView t.sources u)) (h : Holds ctx red Δ (isClaim v a x)) :
+    PaysClaim t V (withdrawnFrom t.body.withdrawals k) u := by
+  obtain ⟨_, claim, rfl⟩ := is_field (i := 2) hv rfl isV.2.1
+  exact holds_claimed s small claim ha hx h
 
 /-- The `importId` the guard computes for a deposit is the one the other ledger would use it up by. -/
 theorem gives_objectImportId (s : Sees t place ref ctx) {o : Term} {oid : Digest32} {w : Val} (ho : Is ctx red Δ o .bytes32 (.bytes oid))
@@ -525,14 +535,23 @@ theorem accepts_announced (s : Sees t place ref ctx) {sound truth : Term} (ho : 
     · omega
   · exact (no_reject h).elim
 
+theorem holds_settlesNothing (s : Sees t place ref ctx) (h : Holds ctx red Δ settlesNothing) : ∀ x ∈ t.loaded.outputs.zip t.body.proposedOutputs, x.2.allocatedTo = none := by
+  intro x mem
+  obtain ⟨p, h⟩ := holds_every is_outputs h (outputView x.1 x.2) (by rw [s.outputs]; exact List.mem_map.mpr ⟨x, mem, rfl⟩)
+  have := holds_isNone (is_get (i := 0) (is_bound (ctx := ctx) (red := red) (Δ := p :: Δ) (p := (outputTy, outputView x.1 x.2))) rfl (v := optVal .uint x.2.allocatedTo) (by shows)) h
+  cases e : x.2.allocatedTo with
+  | none => rfl
+  | some _ => rw [e] at this; simp [optVal, someVal] at this
+
 theorem accepts_deposited (s : Sees t place ref ctx) {m : Deposit} (hd : Is ctx red Δ d depositTy dv) (isM : m.Is dv)
     (h : CRL.Accepts ctx red Δ (deposited d)) : TakenIn t ref m := by
   obtain ⟨open_, paid⟩ := accepts_rules h
+  obtain ⟨free, paid⟩ := holds_and2 (show Holds ctx red Δ (and2 settlesNothing _) from paid)
   obtain ⟨_, i3, n3⟩ := is_field (i := 3) hd rfl isM.2.2.2
   obtain ⟨_, i0, n0⟩ := is_field (i := 0) hd rfl isM.1
   cases n3
   have open_ : Holds ctx red Δ (any refs fun r => and2 (eq (get r 3) (get d 3)) (objectSays r 4 fun v => isNone (get v 3))) := open_
-  constructor
+  refine ⟨holds_settlesNothing s free, ?_, ?_⟩
   · obtain ⟨y, hy, p, h⟩ := holds_any is_refs open_
     rw [s.refs] at hy
     obtain ⟨o, ho, rfl⟩ := List.mem_map.mp hy

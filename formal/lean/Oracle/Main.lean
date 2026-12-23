@@ -76,6 +76,7 @@ structure Step where
   sources : List ImportSource
   /-- Each carried import's bytes, and the entries of the state it is from (`Imports.lean`). -/
   imports : List (ByteArray × List (ByteArray × ByteArray))
+  evidence : List ByteArray
 
 structure Request where
   state : LedgerState
@@ -147,7 +148,7 @@ abbrev Tree := List (ByteArray × ByteArray)
 
 /-- `trees` are the states of other ledgers; an import names its own by position. -/
 def readStep (keys : List ByteArray) (sources : List ImportSource) (trees : List Tree) (v : CborVal) : Result Step := do
-  let .array [intent, time, fact, cut, own, revoked, caps, programs, fuel, statements, from_, imports] := v | throw "oracle:step"
+  let .array [intent, time, fact, cut, own, revoked, caps, programs, fuel, statements, from_, imports, evidence] := v | throw "oracle:step"
   return {
     intent := ← Read.bytes intent, effectiveTimeMs := ← Read.u64 time, factId := ← Read.digest fact,
     authorityCutMs := ← Read.u64 cut, keys := (← Read.opt (Read.list Read.bytes) own).getD keys,
@@ -156,7 +157,7 @@ def readStep (keys : List ByteArray) (sources : List ImportSource) (trees : List
     sources := (← Read.opt (Read.list readSource) from_).getD sources,
     imports := ← Read.list (pair Read.bytes fun i => do
       let some tree := trees[← Read.u64 i]? | throw "oracle:tree"
-      return tree) imports }
+      return tree) imports, evidence := ← Read.list Read.bytes evidence }
 
 def readRequest (raw : ByteArray) : Result Request := do
   let .array [logId, domainId, keys, sources, trees, entries, steps] ← decodeLedgerCbor raw | throw "oracle:request"
@@ -197,7 +198,7 @@ def decodeStep (x : Step) : Result (TransitionIntent × BatchContext) := do
     effectiveTimeMs := x.effectiveTimeMs, factId := x.factId, authorityCutMs := x.authorityCutMs,
     keys := x.keys.map fun k => (principalId k, k), revokedPrincipals := x.revokedPrincipals, caps := x.caps,
     openPrograms := x.openPrograms, remainingFuel := x.maxFuel, verify := fixtureVerify, effectId := slotId, statements,
-    sources := x.sources, imports })
+    sources := x.sources, imports, findings := some ⟨x.evidence, fun _ _ _ => false⟩ })
 
 /-- One step's outcome, and the state after it. An intent that does not decode never reaches the kernel. -/
 def runStep (s : LedgerState) (x : Step) : Result (LedgerState × String) := do
@@ -252,6 +253,12 @@ def escrowRef : Result JsonFields := do
   return [("ref", hx (← escrow.ref)), ("program", hx (← escrow.encode)), ("agreementType", hx escrowAgreementType)]
 
 def programRef (p : CRL.Program) : Result JsonFields := do return [("ref", hx (← p.ref)), ("program", hx (← p.encode))]
+
+/-- The guards of posts and of checked vaults, given that of requests and tickets. -/
+def checkedRefs (notesRef : Digest32) : Result JsonFields := do
+  let posts := postsGuard notesRef
+  let vault := checkedVaultGuard notesRef (← posts.ref) (← vaultGuard.ref)
+  return [("posts", hx (← posts.encode)), ("checkedVault", hx (← vault.encode))]
 
 /-- O3: the effect ids and effects digest of the request's last transition under
     `{logId: 11×32, topic: application, partition: public, author: ab×32, commandId}`. -/
@@ -388,6 +395,7 @@ def command (args : List String) : Result (List String) := do
   | ["office-ref"] => return [json (← programRef office)]
   | ["offer-ref"] => return [json (← programRef offer)]
   | ["order-ref"] => return [json (← programRef order)]
+  | ["checked-refs", notes] => return [json (← checkedRefs (← fromHex notes))]
   | ["prolly-check"] => pure prollyCheck
   | ["weighted-qc"] =>
     return [json [("bitmaps", json (([14,1,3,19] : List Nat).map fun b =>

@@ -31,12 +31,16 @@ namespace ChronologLedger.Bridge
 
 open CRL
 
-/-- What the ledger keeps under `ref` is the vault's guard. -/
-def Installed (ref : Digest32) (s : LedgerState) : Prop := ∀ p, s.programs.lookup ref = some p → p = vaultGuard
+/-- What the ledger keeps under `ref` is the program `g`. -/
+def Keeps (g : Program) (ref : Digest32) (s : LedgerState) : Prop := ∀ p, s.programs.lookup ref = some p → p = g
 
 /-- No program the transition publishes takes `ref` from it. The kernel files a program under its hash
     (`published_named`), so this fails only with two programs of one hash. -/
-def Genuine (ref : Digest32) (a : Accepted) : Prop := ∀ x ∈ a.authorized.published, x.1 = ref → x.2 = vaultGuard
+def Spares (g : Program) (ref : Digest32) (a : Accepted) : Prop := ∀ x ∈ a.authorized.published, x.1 = ref → x.2 = g
+
+/-- What the ledger keeps under `ref` is the vault's guard, and stays it. -/
+abbrev Installed (ref : Digest32) (s : LedgerState) : Prop := Keeps vaultGuard ref s
+abbrev Genuine (ref : Digest32) (a : Accepted) : Prop := Spares vaultGuard ref a
 
 /-- What the predicates of an accepted transition were shown. -/
 abbrev seen (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) : CheckedTx :=
@@ -96,13 +100,13 @@ theorem published_named (h : transition c s tx = .accepted a) : ∀ x ∈ a.auth
   obtain ⟨_, _, _, _, _, named, rfl⟩ := e
   exact named
 
-/-- The guard stays installed. -/
-theorem installed_next (here : Installed ref s) (genuine : Genuine ref a) (h : transition c s tx = .accepted a) : Installed ref a.next := by
+/-- A program stays installed. -/
+theorem keeps_next {g : Program} (here : Keeps g ref s) (genuine : Spares g ref a) (h : transition c s tx = .accepted a) : Keeps g ref a.next := by
   intro p hp
   rw [(accepted_stages h).nextIs] at hp
   simp only [commit] at hp
-  have : ∀ {ps : List (Digest32 × Program)} {t : List (Digest32 × Program)}, (∀ x ∈ ps, x.1 = ref → x.2 = vaultGuard) → (∀ p, t.lookup ref = some p → p = vaultGuard) →
-      ∀ p, (ps.foldl (fun t (r, q) => put t r q) t).lookup ref = some p → p = vaultGuard := by
+  have : ∀ {ps : List (Digest32 × Program)} {t : List (Digest32 × Program)}, (∀ x ∈ ps, x.1 = ref → x.2 = g) → (∀ p, t.lookup ref = some p → p = g) →
+      ∀ p, (ps.foldl (fun t (r, q) => put t r q) t).lookup ref = some p → p = g := by
     intro ps
     induction ps with
     | nil => intro t _ old p hp; exact old p hp
@@ -114,8 +118,10 @@ theorem installed_next (here : Installed ref s) (genuine : Genuine ref a) (h : t
       · exact old q hq
   exact this genuine here p hp
 
-theorem known_guard (here : Installed ref s) (genuine : Genuine ref a) {p : Program}
-    (known : (knownTo s tx.body a.authorized.published).program ref = some p) : p = vaultGuard := by
+theorem installed_next (here : Installed ref s) (genuine : Genuine ref a) (h : transition c s tx = .accepted a) : Installed ref a.next := keeps_next here genuine h
+
+theorem known_guard {g : Program} (here : Keeps g ref s) (genuine : Spares g ref a) {p : Program}
+    (known : (knownTo s tx.body a.authorized.published).program ref = some p) : p = g := by
   simp only [knownTo, Option.or_eq_some_iff] at known
   rcases known with new | ⟨_, old⟩
   · exact genuine _ (lookup_mem new) rfl
@@ -173,17 +179,22 @@ theorem ran_sees {p : Program} (known : (knownTo s tx.body a.authorized.publishe
   · exact shown_small (d := 27) ((conforms_each (d := 32) inputs).2 _ (List.mem_map.mpr ⟨o, ho, rfl⟩)) (by simp) (by shows)
   · exact shown_small (d := 27) ((conforms_each (d := 32) outputs).2 _ (List.mem_map.mpr ⟨p, hp, rfl⟩)) (by simp) (by shows)
 
-/-- Where the guard judged, it ran on what the kernel shows, and accepted. -/
-theorem judged_sees (here : Installed ref s) (genuine : Genuine ref a) {place : PredicateTarget} (j : Judged c s tx a place ref) :
+/-- Where a guard judged, it ran on what the kernel shows, and accepted. -/
+theorem judged_runs {g : Program} (here : Keeps g ref s) (genuine : Spares g ref a) {place : PredicateTarget} (j : Judged c s tx a place ref) :
     ∃ ctx raw τ, Sees (seen c s tx a) place ref ctx ∧ targetDatum (seen c s tx a) place = .ok raw ∧ decodeLedgerCbor raw = .ok ctx.targetDatumVal ∧
-      conforms bridgeDatumTy ctx.targetDatumVal = true ∧
-      Res ctx unitTy [unitTy, bridgeDatumTy] [ctx.redeemerVal, ctx.targetDatumVal] (VaultProgram.body 2) τ (.done .accept) := by
+      conforms g.datumTy ctx.targetDatumVal = true ∧
+      Res ctx g.redeemerTy [g.redeemerTy, g.datumTy] [ctx.redeemerVal, ctx.targetDatumVal] g.body τ (.done .accept) := by
   cases known : (knownTo s tx.body a.authorized.published).program ref with
   | none => obtain ⟨r, _, _, ran⟩ := j; simp [runPredicate, known] at ran
   | some p =>
     obtain rfl := known_guard here genuine known
     obtain ⟨ctx, raw, τ, sees, hraw, dec, ok, _, _, res⟩ := ran_sees known j
     exact ⟨ctx, raw, τ, sees, hraw, dec, ok, res⟩
+
+theorem judged_sees (here : Installed ref s) (genuine : Genuine ref a) {place : PredicateTarget} (j : Judged c s tx a place ref) :
+    ∃ ctx raw τ, Sees (seen c s tx a) place ref ctx ∧ targetDatum (seen c s tx a) place = .ok raw ∧ decodeLedgerCbor raw = .ok ctx.targetDatumVal ∧
+      conforms bridgeDatumTy ctx.targetDatumVal = true ∧
+      Res ctx unitTy [unitTy, bridgeDatumTy] [ctx.redeemerVal, ctx.targetDatumVal] (VaultProgram.body 2) τ (.done .accept) := judged_runs here genuine j
 
 /-! ## What a transition loads -/
 
@@ -206,7 +217,7 @@ theorem refs_live (h : transition c s tx = .accepted a) : ∀ o ∈ a.authorized
   · split at e
     · simp at e
     · simp only [bind_ok, require_ok, Except.ok.injEq] at e
-      obtain ⟨_, _, _, _, _, _, rfl⟩ := e
+      obtain ⟨_, _, _, _, _, _, _, _, rfl⟩ := e
       exact k
 
 /-- One live object an id. -/
@@ -296,7 +307,7 @@ theorem vault_pays (here : Installed ref s) (genuine : Genuine ref a) (h : trans
   have shapes := (syntax_ok (accepted_stages h).syntaxOk).2.2.2.2.1
   have nodup := withdrawals_nodup shapes
   have taken : withdrawnFrom tx.body.withdrawals w.account = w.amount.val := withdrawnFrom_one nodup (List.mem_of_getElem? hw)
-  refine ⟨v, ⟨y, ?_, is⟩, alone.1, alone.2.1, ?_, taken ▸ backed, fun u hu => ((imports_attested h).2.2 u hu).2⟩
+  refine ⟨v, ⟨y, ?_, is⟩, alone.1, alone.2.1, ?_, taken ▸ backed, fun u hu => ((imports_attested h).2.2 u hu).2.1⟩
   · have : raw = o'.datum := by
       simp only [targetDatum, checkedView, hw, Option.bind_some, owns, Except.ok.injEq] at hraw
       exact hraw.symm
@@ -330,22 +341,26 @@ theorem vault_pays (here : Installed ref s) (genuine : Genuine ref a) (h : trans
 
 /-! ## How vaults and peers change -/
 
-theorem consumed_by (here : Installed ref s) (genuine : Genuine ref a) (h : transition c s tx = .accepted a) {i : Nat} {o : VersionedObject}
+/-- Consuming what a program guards ran it on that object's datum. -/
+theorem consumed_runs {g : Program} (here : Keeps g ref s) (genuine : Spares g ref a) (h : transition c s tx = .accepted a) {i : Nat} {o : VersionedObject}
     (ho : a.authorized.loaded.inputs[i]? = some o) (guard : GuardedBy ref o.ownership) :
-    ∃ d, decodeLedgerCbor o.datum = .ok d ∧ Consumed (seen c s tx a) i ref d := by
+    ∃ ctx τ, Sees (seen c s tx a) (.input i) ref ctx ∧ decodeLedgerCbor o.datum = .ok ctx.targetDatumVal ∧ conforms g.datumTy ctx.targetDatumVal = true ∧
+      Res ctx g.redeemerTy [g.redeemerTy, g.datumTy] [ctx.redeemerVal, ctx.targetDatumVal] g.body τ (.done .accept) := by
   obtain ⟨k, own⟩ := guard
   have judged : Judged c s tx a (.input i) ref := required_judged h (by
     simp only [requiredPredicates, List.mem_append, List.mem_filterMap]
     exact .inl ⟨(o, i), List.mk_mem_zipIdx_iff_getElem?.mpr ho, by simp [own, OwnershipGuard.program]⟩)
-  obtain ⟨ctx, raw, τ, sees, hraw, dec, ok, res⟩ := judged_sees here genuine judged
+  obtain ⟨ctx, raw, τ, sees, hraw, dec, ok, res⟩ := judged_runs here genuine judged
   have : raw = o.datum := by
     simp only [targetDatum, checkedView, ho, Except.ok.injEq] at hraw
     exact hraw.symm
-  exact ⟨_, this ▸ dec, accepts_input ok res sees⟩
+  exact ⟨ctx, τ, sees, this ▸ dec, ok, res⟩
 
-theorem created_by (here : Installed ref s) (genuine : Genuine ref a) (h : transition c s tx = .accepted a) {j : Nat} {o : VersionedObject} {q : ProposedObject}
+/-- So did making it. -/
+theorem created_runs {g : Program} (here : Keeps g ref s) (genuine : Spares g ref a) (h : transition c s tx = .accepted a) {j : Nat} {o : VersionedObject} {q : ProposedObject}
     (ho : (a.authorized.loaded.outputs.zip tx.body.proposedOutputs)[j]? = some (o, q)) (guard : GuardedBy ref o.ownership) :
-    ∃ d, decodeLedgerCbor o.datum = .ok d ∧ Created (seen c s tx a) ref o q d := by
+    ∃ ctx τ, Sees (seen c s tx a) (.output j) ref ctx ∧ decodeLedgerCbor o.datum = .ok ctx.targetDatumVal ∧ conforms g.datumTy ctx.targetDatumVal = true ∧
+      Res ctx g.redeemerTy [g.redeemerTy, g.datumTy] [ctx.redeemerVal, ctx.targetDatumVal] g.body τ (.done .accept) := by
   obtain ⟨k, own⟩ := guard
   obtain ⟨hout, hq⟩ := List.getElem?_zip_eq_some.mp ho
   have proposed : q.ownership = o.ownership := by
@@ -357,14 +372,26 @@ theorem created_by (here : Installed ref s) (genuine : Genuine ref a) (h : trans
   have judged : Judged c s tx a (.output j) ref := required_judged h (by
     simp only [requiredPredicates, otherPredicates, List.mem_append, List.mem_filterMap]
     exact .inr (.inl ⟨(q, j), List.mk_mem_zipIdx_iff_getElem?.mpr hq, by simp [proposed, own, OwnershipGuard.onInit]⟩))
-  obtain ⟨ctx, raw, τ, sees, hraw, dec, ok, res⟩ := judged_sees here genuine judged
+  obtain ⟨ctx, raw, τ, sees, hraw, dec, ok, res⟩ := judged_runs here genuine judged
   have : raw = o.datum := by
     simp only [targetDatum, checkedView, hout, Except.ok.injEq] at hraw
     exact hraw.symm
+  exact ⟨ctx, τ, sees, this ▸ dec, ok, res⟩
+
+theorem consumed_by (here : Installed ref s) (genuine : Genuine ref a) (h : transition c s tx = .accepted a) {i : Nat} {o : VersionedObject}
+    (ho : a.authorized.loaded.inputs[i]? = some o) (guard : GuardedBy ref o.ownership) :
+    ∃ d, decodeLedgerCbor o.datum = .ok d ∧ Consumed (seen c s tx a) i ref d := by
+  obtain ⟨ctx, τ, sees, dec, ok, res⟩ := consumed_runs here genuine h ho guard
+  exact ⟨_, dec, accepts_input ok res sees⟩
+
+theorem created_by (here : Installed ref s) (genuine : Genuine ref a) (h : transition c s tx = .accepted a) {j : Nat} {o : VersionedObject} {q : ProposedObject}
+    (ho : (a.authorized.loaded.outputs.zip tx.body.proposedOutputs)[j]? = some (o, q)) (guard : GuardedBy ref o.ownership) :
+    ∃ d, decodeLedgerCbor o.datum = .ok d ∧ Created (seen c s tx a) ref o q d := by
+  obtain ⟨ctx, τ, sees, dec, ok, res⟩ := created_runs here genuine h ho guard
   obtain ⟨o', q', at_, created⟩ := accepts_output ok res sees
   rw [show (seen c s tx a).loaded.outputs.zip (seen c s tx a).body.proposedOutputs = a.authorized.loaded.outputs.zip tx.body.proposedOutputs from rfl, ho] at at_
   cases at_
-  exact ⟨_, this ▸ dec, created⟩
+  exact ⟨_, dec, created⟩
 
 /-- An output's reference: that of the input it is the next version of, or a new one. -/
 theorem output_ref (h : transition c s tx = .accepted a) {j : Nat} {o : VersionedObject} {q : ProposedObject}
@@ -438,7 +465,7 @@ theorem vault_changes (here : Installed ref s) (genuine : Genuine ref a) (h : tr
     obtain ⟨_, rfl⟩ := variantVal_inj hd
     obtain rfl := Vault.once isV is'
     obtain ⟨_, o', _, _, _, live, e, guard', x, dec, z, w, rfl, isW, moves⟩ := becomes_next h ho becomes guard
-    exact ⟨o', w, live, e, ⟨guard', z, dec, isW⟩, moves, fun u hu => ((imports_attested h).2.2 u hu).2⟩
+    exact ⟨o', w, live, e, ⟨guard', z, dec, isW⟩, moves, fun u hu => ((imports_attested h).2.2 u hu).2.1⟩
   | _ => simp [variantVal] at hd
 
 /-- **A peer changes only by the next handover.** Consuming it makes its next version, which believes the
@@ -457,7 +484,7 @@ theorem peer_changes (here : Installed ref s) (genuine : Genuine ref a) (h : tra
     obtain ⟨_, rfl⟩ := variantVal_inj hd
     obtain rfl := Peer.once isP is'
     obtain ⟨_, o', _, _, _, live, e, guard', x, dec, z, q, u, rfl, isQ, acts, handed⟩ := becomes_next h ho becomes guard
-    refine ⟨o', q, u, live, e, ⟨guard', z, dec, isQ⟩, acts, handed, ((imports_attested h).2.2 u ?_).2⟩
+    refine ⟨o', q, u, live, e, ⟨guard', z, dec, isQ⟩, acts, handed, ((imports_attested h).2.2 u ?_).2.1⟩
     have : a.authorized.imports = [u] := acts.1
     simp [this]
   | _ => simp [variantVal] at hd
@@ -494,14 +521,15 @@ theorem vault_grants_nothing (here : Installed ref s) (genuine : Genuine ref a) 
 
 /-- **A deposit is announced for what was paid in, once, within the limit.** Making a deposit message means:
     the vault it names is live and open, its account gives nothing out and takes in exactly the amount, and
-    holds no more than the limit then. The message holds nothing, and nothing else under the guard is made,
+    holds no more than the limit then. Nothing paid here settles what a guarded object owes, such as a post
+    that was struck, so no such payment passes for a deposit. The message holds nothing, and nothing else under the guard is made,
     so the same payment is not announced again. -/
 theorem deposit_backed (here : Installed ref s) (genuine : Genuine ref a) (good : Good s) (h : transition c s tx = .accepted a) {j : Nat} {o : VersionedObject}
     {q : ProposedObject} {m : Deposit} (ho : (a.authorized.loaded.outputs.zip tx.body.proposedOutputs)[j]? = some (o, q)) (is : IsDeposit ref o m) :
     ∃ vault ∈ s.objects, ∃ v, IsVault ref vault v ∧ vault.ref.objectId = m.vault ∧ v.closing = none ∧ 0 < m.amount ∧
       paidTo tx.body (objectPrincipal m.vault, v.asset) = m.amount ∧
       balanceOf a.next.accounts (objectPrincipal m.vault, v.asset) = balanceOf s.accounts (objectPrincipal m.vault, v.asset) + m.amount ∧
-      balanceOf a.next.accounts (objectPrincipal m.vault, v.asset) ≤ v.limit ∧
+      balanceOf a.next.accounts (objectPrincipal m.vault, v.asset) ≤ v.limit ∧ (∀ q ∈ tx.body.proposedOutputs, q.allocatedTo = none) ∧
       Alone.Message (seen c s tx a) ref o q := by
   obtain ⟨guard, y, dec, isD⟩ := is
   obtain ⟨d, dec', created⟩ := created_by here genuine h ho guard
@@ -512,7 +540,7 @@ theorem deposit_backed (here : Installed ref s) (genuine : Genuine ref a) (good 
   | deposit m' is' alone some_ takenIn =>
     obtain ⟨_, rfl⟩ := variantVal_inj hd
     obtain rfl : m = m' := Deposit.once isD is'
-    obtain ⟨⟨o1, l1, v1, vault1, id1, isOpen⟩, o2, l2, v2, k, vault2, id2, ⟨_, k1, k2⟩, none_, paid, within⟩ := takenIn
+    obtain ⟨free, ⟨o1, l1, v1, vault1, id1, isOpen⟩, o2, l2, v2, k, vault2, id2, ⟨_, k1, k2⟩, none_, paid, within⟩ := takenIn
     obtain rfl := one_live good (refs_live h _ l1) (refs_live h _ l2) (id1.trans id2.symm)
     obtain rfl : v1 = v2 := by
       obtain ⟨_, _, x, y⟩ := says_once vault1 vault2
@@ -529,7 +557,12 @@ theorem deposit_backed (here : Installed ref s) (genuine : Genuine ref a) (good 
       rw [← Nat.mod_eq_of_lt (show paidTo tx.body (objectPrincipal m.vault, v1.asset) < 2 ^ 256 by omega)]; exact paid
     have within : balanceOf s.accounts (objectPrincipal m.vault, v1.asset) % 2 ^ 256 + m.amount ≤ v1.limit := within
     rw [Nat.mod_eq_of_lt b2] at within
-    exact ⟨o1, refs_live h _ l1, v1, vault1, id1, isOpen, some_, paid, by omega, by omega, alone⟩
+    refine ⟨o1, refs_live h _ l1, v1, vault1, id1, isOpen, some_, paid, by omega, by omega, fun q hq => ?_, alone⟩
+    obtain ⟨n, hn⟩ := List.mem_iff_getElem?.mp hq
+    have lt := (List.getElem?_eq_some_iff.mp hn).1
+    have pairs := (outputs_paired h).2
+    obtain ⟨o', ho'⟩ : ∃ o', a.authorized.loaded.outputs[n]? = some o' := ⟨a.authorized.loaded.outputs[n]'(by omega), List.getElem?_eq_getElem _⟩
+    exact free (o', q) (List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨ho', hn⟩))
   | _ => simp [variantVal] at hd
 
 /-- **An exit is announced once, for no more than what was burned** of the claim it names. -/
@@ -819,7 +852,7 @@ theorem moves_descend {c : BatchContext} {s : LedgerState} {tx : TransitionInten
     have mem : u ∈ a.authorized.imports := by
       have : a.authorized.imports = [u] := acts.1
       simp [this]
-    exact ⟨[u], by simpa using mem, h1, h2, h3, h4, .cons handed ((imports_attested h).2.2 u mem).2 away⟩
+    exact ⟨[u], by simpa using mem, h1, h2, h3, h4, .cons handed ((imports_attested h).2.2 u mem).2.1 away⟩
 
 /-- **A peer comes only from a peer.** Over any run, every live peer was one at the start, under the same
     id, and believes now whom the handovers shown in the run led to. So a ledger's peers are those its
