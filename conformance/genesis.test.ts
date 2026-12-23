@@ -4,7 +4,7 @@ import {
   toHex, utf8, type GenesisForm,
 } from '@chronolog-ledger/core'
 import { encodeProgram, MAX_DATUM_BYTES } from '@chronolog-ledger/crl-ref'
-import { alice, bob, bySort, encode, fixed, oracle, random } from './ledger-fixtures.js'
+import { alice, bob, encode, fixed, oracle, random } from './ledger-fixtures.js'
 import { counting } from './ledger-scenarios.js'
 
 /**
@@ -33,12 +33,13 @@ const guarded = { kind: 'sharedByPredicate', domainId: N.domain, predicateRef: p
 const TREASURY: GenesisForm = {
   programs: [program],
   resources: [asset('coin', { issuer: N.account(0) }), asset('art', { issuer: N.account(0), kind: 'non-fungible' })],
-  accounts: [{ owner: N.creator, resourceId: N.resource(0), amount: 100n }, { owner: N.account(0), resourceId: N.resource(0), amount: 7n }],
+  accounts: [{ owner: N.creator, resourceId: N.resource(0), amount: 105n }, { owner: N.account(0), resourceId: N.resource(0), amount: 7n },
+    ...[fixed(9), fixed(3), N.object(2)].map(unit => ({ owner: N.creator, resourceId: N.resource(1), unit, amount: 1n }))],
   objects: [
     thing({ ownership: guarded, datum: { log: N.log, self: N.object(0), members: [N.creator, N.account(1)], where: N.domainHash, coin: { asset: N.resource(0) }, name: N.domain } }),
     thing({ capability: { ...unlimited, giver: N.account(0), spec: { kind: 'MintCap', resourceIds: [N.resource(0), N.resource(1)] } } }),
-    thing({ resources: [{ resourceId: N.resource(1), units: [fixed(9), fixed(3), N.object(2)] }, { resourceId: N.resource(0), amount: 5n }] }),
-    thing({ capability: { ...unlimited, giver: N.account(0), spec: { kind: 'SpendCap', grantor: N.account(0), resourceIds: [N.resource(1), N.resource(0)], allowedRecipients: [N.creator, N.account(2)] } } }),
+    thing(),
+    thing({ capability: { ...unlimited, giver: N.account(0), spec: { kind: 'ActCap', grantor: N.account(0), scope: 'spend', targetObjectId: N.object(0), boundDigest: null } } }),
   ],
 }
 /** The same with every name replaced by what it stands for, worked out here. */
@@ -80,9 +81,8 @@ describe('a genesis', () => {
   })
 
   it('puts the ledger’s own lists in order, and nothing in a contract’s data', () => {
-    const [a, b] = [asset('a'), asset('b')], units = [fixed(4), fixed(2), fixed(3)]
-    const of = (flip: boolean, datum: unknown) => ({ resources: [a, b, asset('n', { kind: 'non-fungible' })], objects: [thing({ datum,
-      resources: [{ resourceId: N.resource(flip ? 1 : 0), amount: 1n }, { resourceId: N.resource(flip ? 0 : 1), amount: 1n }, { resourceId: N.resource(2), units: flip ? units : [...units].sort(bySort) }] })] })
+    const [a, b] = [asset('a'), asset('b')], ids = [N.resource(0), N.resource(1)]
+    const of = (flip: boolean, datum: unknown) => ({ resources: [a, b], objects: [thing({ datum, capability: { ...unlimited, spec: { kind: 'MintCap', resourceIds: flip ? [...ids].reverse() : ids } } })] })
     expect(one(of(false, null))).toEqual(one(of(true, null)))
     expect(one(of(false, [fixed(1), fixed(2)])).root).not.toBe(one(of(false, [fixed(2), fixed(1)])).root)
   })
@@ -106,7 +106,7 @@ describe('a genesis', () => {
     const base = { programs: [program], resources: [usd, capped, gold, art] }, invalid = 'object:invalid_genesis'
     const account = (i: number, amount: bigint, owner = alice.principalId) => ({ owner, resourceId: N.resource(i), amount })
     const cap = (spec: object, more: object = {}) => thing({ capability: { ...unlimited, spec, ...more } as never })
-    const act = { kind: 'ActCap', grantor: alice.principalId, scope: 'x', targetObjectId: null, boundDigest: null }, coin = { resourceId: N.resource(0), amount: 1n }
+    const act = { kind: 'ActCap', grantor: alice.principalId, scope: 'x', targetObjectId: null, boundDigest: null }, unit = (amount = 1n, owner = alice.principalId) => ({ ...account(3, amount, owner), unit: fixed(1) })
     const many = Array.from({ length: 17 }, (_, i) => asset('r' + i))
     const cases: [string, string, GenesisForm][] = [
       ['a program that is none', 'predicate:invalid_program', { programs: [encode('x')] }],
@@ -115,21 +115,21 @@ describe('a genesis', () => {
       ['a supply for a predicate to decide, and no predicate', 'resource:invalid_descriptor', { resources: [{ ...usd, supplyPolicy: 'predicate-controlled' }] }],
       ['a policy the ledger lacks', 'predicate:unknown_program', { resources: [{ ...usd, supplyPolicy: 'predicate-controlled', policyPredicateRef: policy }] }],
       ['an account twice', 'account:malformed', { ...base, accounts: [account(0, 1n), account(0, 1n)] }],
-      ['an account of nothing', 'conservation:zero_dust', { ...base, accounts: [account(0, 0n)] }],
-      ['an account of units', 'conservation:wrong_kind', { ...base, accounts: [account(3, 1n)] }],
-      ['an account of what nobody defined', 'conservation:unknown_resource', { ...base, accounts: [{ owner: N.creator, resourceId: fixed(9), amount: 1n }] }],
-      ['an account over the cap', 'conservation:cap_exceeded', { ...base, accounts: [account(1, 51n)] }],
-      ['an account and an object over the cap', 'conservation:cap_exceeded', { ...base, accounts: [account(1, 30n)], objects: [thing({ resources: [{ resourceId: N.resource(1), amount: 21n }] })] }],
-      ['accounts that sum to 2^128', 'conservation:supply_too_large', { ...base, accounts: [account(0, 2n ** 128n - 1n), account(0, 1n, bob.principalId)] }],
-      ['accounts that sum over 2^256', 'conservation:supply_too_large', { ...base, accounts: [account(0, 2n ** 256n - 1n), account(0, 1n, bob.principalId)] }],
-      ['a capability that carries value', invalid, { ...base, objects: [{ ...cap(act), resources: [coin] }] }],
-      ['an object of 17 resources', invalid, { resources: many, objects: [thing({ resources: many.map((_, i) => ({ resourceId: N.resource(i), amount: 1n })) })] }],
+      ['an account of nothing', 'account:malformed', { ...base, accounts: [account(0, 0n)] }],
+      ['an account of a collection', 'supply:wrong_kind', { ...base, accounts: [account(3, 1n)] }],
+      ['an account of what nobody defined', 'supply:unknown_resource', { ...base, accounts: [{ owner: N.creator, resourceId: fixed(9), amount: 1n }] }],
+      ['an account over the cap', 'supply:too_large', { ...base, accounts: [account(1, 51n)] }],
+      ['two accounts over the cap', 'supply:too_large', { ...base, accounts: [account(1, 30n), account(1, 21n, bob.principalId)] }],
+      ['a unit of what has none', 'supply:wrong_kind', { ...base, accounts: [{ ...account(0, 1n), unit: fixed(1) }] }],
+      ['two of a unit', 'account:malformed', { ...base, accounts: [unit(2n)] }],
+      ['a unit in two accounts', 'account:malformed', { ...base, accounts: [unit(), unit(1n, bob.principalId)] }],
+      ['accounts that sum to 2^128', 'supply:too_large', { ...base, accounts: [account(0, 2n ** 128n - 1n), account(0, 1n, bob.principalId)] }],
+      ['accounts that sum over 2^256', 'supply:too_large', { ...base, accounts: [account(0, 2n ** 256n - 1n), account(0, 1n, bob.principalId)] }],
+      ['a capability over 17 assets', 'capability:malformed', { resources: many, objects: [cap({ kind: 'MintCap', resourceIds: many.map((_, i) => N.resource(i)) })] }],
       ['a capability with a parent', invalid, { ...base, objects: [cap(act, { lineage: [N.object(0)] })] }],
       ['a malformed capability', 'capability:malformed', { ...base, objects: [cap(act, { limits: { ...unlimited.limits, total: 0n } })] }],
       ['a mint of a fixed supply', 'capability:not_issuable', { ...base, objects: [cap({ kind: 'MintCap', resourceIds: [N.resource(2)] })] }],
       ['an object under a program the ledger lacks', 'predicate:unknown_program', { objects: [thing({ ownership: guarded })] }],
-      ['one resource twice in an object', 'conservation:duplicate_resource', { ...base, objects: [thing({ resources: [coin, coin] })] }],
-      ['a unit in two objects', 'conservation:unit_already_minted', { ...base, objects: [1, 2].map(() => thing({ resources: [{ resourceId: N.resource(3), units: [fixed(1)] }] })) }],
       ['data that is too large', 'codec:byte_limit', { objects: [thing({ datum: new Uint8Array(MAX_DATUM_BYTES - 2) })] }],
       // Each name takes 7 or 8 bytes as it is written and 34 once it is filled in
       ['data that is too large once its names are filled in', 'codec:byte_limit', { objects: [thing({ datum: Array.from({ length: 200 }, () => N.creator) })] }],
@@ -144,7 +144,7 @@ describe('a genesis', () => {
       Uint8Array.from(Buffer.from('a4' + (['objects', 'accounts', 'programs', 'resources'] as const).map(k => text(k) + parts[k]).join(''), 'hex'))
     const none = { objects: '80', accounts: '80', programs: '80', resources: '80' }, tag = 'da4c454447'
     /** An object whose data is `hex`. */
-    const data = (hex: string) => form({ ...none, objects: '81a4' + text('datum') + hex + toHex(encodeGenesis({ objects: [thing()] })).split(text('datum') + 'f6')[1]!.slice(0, -(2 * (9 * 3 + 1 + 3))) })
+    const data = (hex: string) => form({ ...none, objects: '81a3' + text('datum') + hex + toHex(encodeGenesis({ objects: [thing()] })).split(text('datum') + 'f6')[1]!.slice(0, -(2 * (9 * 3 + 1 + 3))) })
     const nested = (n: number, inner: string) => '81'.repeat(n) + inner
     const good = [data('f6'), data(tag + toHex(encode(['log']))), data(nested(31, 'f6')), data(nested(31, tag + toHex(encode(['log']))))]
     expect(good.map(code)).toEqual(good.map(() => 'accepted'))

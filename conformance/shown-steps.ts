@@ -5,7 +5,7 @@ import {
 } from '@chronolog-ledger/kit'
 import { TestLedger } from '@chronolog-ledger/kit/testing'
 import { History, LedgerState, rulesOf, verifying, type ShownFinding } from '@chronolog-ledger/ledger-program/world'
-import { alice, bob, carol, dave, fixtureSigner, fixtureVerify, LEDGER, Scenario, SIGNERS, type Step } from './ledger-fixtures.js'
+import { alice, bob, carol, dave, fixtureSigner, fixtureVerify, has, LEDGER, Scenario, SIGNERS, type Step } from './ledger-fixtures.js'
 
 const DAY = 86_400_000n
 const TERMS: Omit<CheckedTerms, 'asset'> = { askMs: 3n * DAY, answerMs: DAY, finalMs: 5n * DAY, closeMs: 10n * DAY, includeMs: DAY, bond: 50n, fee: 2n, gate: null }
@@ -17,7 +17,7 @@ const TERMS: Omit<CheckedTerms, 'asset'> = { askMs: 3n * DAY, answerMs: DAY, fin
  */
 export const shownSteps = (): Scenario[] => verifying(fixtureVerify, () => {
   const usd = asset(LEDGER, bob.principalId, { name: 'usd' }), start = { programs: [checkedVault, posts, notes], resources: [usd],
-    accounts: [alice, carol, dave].map(p => ({ principalId: p.principalId, resourceId: usd.resourceId, amount: 1000n })) }
+    accounts: [alice, carol, dave].map(p => has(p, usd, 1000n)) }
   const home = new TestLedger([...SIGNERS], start, LEDGER), s = new Scenario('a step shown that rests on home', start, { maxFuel: home.ref.maxFuel! })
   home.now = 100n * DAY
   /** The plan at home, both as the ledger here runs it and as a step of the scenario. */
@@ -55,8 +55,8 @@ export const shownSteps = (): Scenario[] => verifying(fixtureVerify, () => {
   home.now += TERMS.finalMs
   run('no longer struck', strike(p, q, dave.principalId), 'object:already_consumed@3')
   run('stands', stand(open, p, dave.principalId))
-  const has = s.accounts().find(a => toHex(a.principalId) === toHex(carol.principalId))?.amount
-  if (has !== 1000n + TERMS.fee) throw new Error(`the poster has ${has}`)
+  const now = s.accounts().find(a => toHex(a.owner) === toHex(carol.principalId))?.amount
+  if (now !== 1000n + TERMS.fee) throw new Error(`the poster has ${now}`)
   return [s, without]
 })
 

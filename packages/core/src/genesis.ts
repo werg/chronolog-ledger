@@ -31,7 +31,7 @@ export interface GenesisForm {
   readonly resources?: readonly (Named<Pick<ResourceDescriptor, 'salt' | 'metadataDigest'>> & { readonly issuer: Id; readonly policyPredicateRef: CasRef | null }
     & Pick<ResourceDescriptor, 'kind' | 'displayDecimals' | 'maxSupply' | 'supplyPolicy'>)[]
   /** So much of an asset, or one `unit` of a collection. */
-  readonly accounts?: readonly { readonly owner: Id; readonly resourceId: Id; readonly amount: U256; readonly unit?: Bytes32 | null }[]
+  readonly accounts?: readonly { readonly owner: Id; readonly resourceId: Id; readonly amount: U256; readonly unit?: Id | null }[]
   readonly objects?: readonly {
     /** A value and not its bytes, so that names can stand in it. Amounts in it are 32 bytes. */
     readonly datum: unknown

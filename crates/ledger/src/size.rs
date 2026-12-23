@@ -279,7 +279,7 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<us
     }
     Ok(effects)
 }
-/// For whom an import with this target would be used up, and where, if it can be. All these topics are written anyway.
+/// For whom an import with this target would be used up, and where, if it can be. `Uses` names all these topics as written.
 fn actor(target: &Target, b: &IntentBody) -> Option<(Topic, Id)> {
     let i = target.index as usize;
     match target.kind {

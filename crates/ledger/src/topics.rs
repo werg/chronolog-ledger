@@ -6,7 +6,7 @@ use crate::kernel::ref_of_output;
 use crate::rows::{Goes, Source};
 use crate::state::Topic;
 use crate::supply::Supply;
-use crate::types::{HeldRef, Identity, IntentBody, ReadOnlyRef};
+use crate::types::{HeldRef, Identity, IntentBody, ReadOnlyRef, Target, TargetKind};
 use alloc::{collections::BTreeMap, vec::Vec};
 
 /// How many topics a transaction may name. What names more is refused by its form, and needs none of them.
@@ -68,8 +68,15 @@ impl Uses {
             note(r.topic(), How::Write);
         }
         for r in &b.refs {
-            if let ReadOnlyRef::Object { object } = r {
-                note(object.topic(), How::Read);
+            match r {
+                ReadOnlyRef::Object { object } => note(object.topic(), How::Read),
+                // A contract that takes by an import marks it as used up beside its account, also where the value comes from elsewhere
+                ReadOnlyRef::Import { target: Target { kind: TargetKind::Take, index }, .. } => {
+                    if let Some(t) = b.takes.get(*index as usize) {
+                        note(account(&t.by), How::Write);
+                    }
+                }
+                _ => {}
             }
         }
         for r in looks {

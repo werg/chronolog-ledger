@@ -1,11 +1,11 @@
 import {
   encodeEvidence, encodeFinding, encodeLedgerCbor, encodeTransitionIntent, FINDING, rowId, sha256, stepInputHash, stepsRoot, txId, utf8,
-  type Capability, type Claim, type IntentBody, type ResourceEntry, type RowTerms, type SignedStatement, type VersionedObject,
+  type Capability, type Claim, type IntentBody, type RowTerms, type SignedStatement, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { bytesTy, encodeProgram, programRef, recordTy, U64Ty, UnitTy, vec, Bool, ObjectView, type Expr, type Program, type Ty } from '@chronolog-ledger/crl-ref'
-import { signStatement, type IntentPlan, type NewOutput } from '@chronolog-ledger/kit'
+import { accountOf, allow, asTreasury, pay, signStatement, treasury, treasuryOf, type IntentPlan, type NewOutput } from '@chronolog-ledger/kit'
 import { capability, owned } from '@chronolog-ledger/kit/testing'
-import { alice, bob, bySort, bytesOf, carol, dave, descriptor, encode, fixed, fixtureSigner, genesisObject, LEDGER, Scenario, SIGNERS } from './ledger-fixtures.js'
+import { alice, bob, by, bySort, bytesOf, descriptor, encode, fixed, fixtureSigner, genesisObject, give, has, LEDGER, make, makeUnit, Scenario, SIGNERS } from './ledger-fixtures.js'
 import { SourceLedger } from './source-ledger.js'
 
 /**
@@ -90,40 +90,32 @@ function programs(loops: number): Scenario[] {
 
 // ---- Rows ----
 function rows(): Scenario[] {
-  const money = times(16, i => descriptor(alice, 'money ' + i)).sort((a, b) => bySort(a.resourceId, b.resourceId))
-  const art = times(16, i => descriptor(alice, 'art ' + i, { kind: 'non-fungible' })).sort((a, b) => bySort(a.resourceId, b.resourceId))
-  const all = (n: bigint): ResourceEntry[] => money.map(d => ({ resourceId: d.resourceId, amount: n }))
-  const works = (k: number): ResourceEntry[] => art.map(d => ({ resourceId: d.resourceId, units: ids('unit ' + k, 16) }))
-  const datum = encode(new Uint8Array(4093)), full = (name: string, k: number) => genesisObject(name, { ownership: owned(alice), datum, resources: works(k) })
-  const objects = times(64, i => full('full ' + i, i)), coins = times(32, i => genesisObject('coins ' + i, { ownership: owned(alice), resources: all(1n) }))
-  const small = times(64, i => genesisObject('small ' + i, { ownership: owned(alice) }))
+  const money = times(16, i => descriptor(alice, 'money ' + i)), datum = encode(new Uint8Array(4093)), full = (name: string) => genesisObject(name, { ownership: owned(alice), datum })
+  const objects = times(64, i => full('full ' + i)), small = times(64, i => genesisObject('small ' + i, { ownership: owned(alice) }))
   const bytesDatum = program(accept, bytesTy(4096)), guarded = times(32, i => genesisObject('guarded ' + i, { ownership: { kind: 'ownedByPredicate', predicateRef: programRef(bytesDatum), paramsDigest: fixed(1), checkOnInit: false }, datum: encode(new Uint8Array(1150)) }))
-  const accounts = SIGNERS.slice(0, 2).flatMap(s => money.map(d => ({ principalId: s.principalId, resourceId: d.resourceId, amount: 100n })))
-  const s = new Scenario('rows', { resources: [...money, ...art], objects: [...objects, ...coins, ...guarded, ...small], accounts, programs: [bytesDatum, eachOfEach] }, { maxFuel: MAX_FUEL })
-  const plain = (r: ResourceEntry[], more: Partial<NewOutput> = {}): NewOutput => ({ ownership: owned(bob), resources: r, ...more })
+  const s = new Scenario('rows', { resources: money, objects: [...objects, ...guarded, ...small], accounts: [alice, bob].flatMap(p => money.map(d => has(p, d, 100n))), programs: [bytesDatum, eachOfEach] }, { maxFuel: MAX_FUEL })
+  const plain = (more: Partial<NewOutput> = {}): NewOutput => ({ ownership: owned(bob), ...more })
   const branch = (name: string, plan: IntentPlan, edit?: Parameters<Scenario['run']>[3]) => { const b = s.branch(name); b.run(name, plan, null, edit); return b }
-  const four = SIGNERS.map(s => s.principalId).sort(bySort)
+  const moved = { ...nothing, inputs: objects.slice(0, 32).map(object => ({ object })), outputs: times(32, () => plain({ datum })) }
   return [
     branch('nothing at all', { ...nothing, outputs: [{ ownership: owned(alice) }] }),
     branch('32 objects read that are full', { ...nothing, refs: objects.slice(0, 32) }),
-    branch('32 objects moved that are full', { ...nothing, inputs: objects.slice(0, 32).map(object => ({ object })), outputs: times(32, i => plain(works(i), { datum })) }),
-    branch('32 objects moved and 32 read', { ...nothing, inputs: objects.slice(0, 32).map(object => ({ object })), refs: objects.slice(32), outputs: times(32, i => plain(works(i), { datum })) }),
-    branch('32 objects gone on with', { ...nothing, inputs: objects.slice(0, 32).map(object => ({ object })), outputs: times(32, i => plain(works(i), { datum, ownership: owned(alice), successorOf: objects[i]! })) }),
-    branch('a unit too few at the end', { ...nothing, inputs: objects.slice(0, 32).map(object => ({ object })), outputs: times(32, i => plain(works(i).map((e, j) => i === 31 && j === 15 && 'units' in e ? { ...e, units: e.units.slice(1) } : e), { datum })) }),
+    branch('32 objects moved that are full', moved),
+    branch('32 objects moved and 32 read', { ...moved, refs: objects.slice(32) }),
+    branch('32 objects gone on with', { ...moved, outputs: times(32, i => plain({ datum, ownership: owned(alice), successorOf: objects[i]! })) }),
     branch('32 predicates that see 32 guarded objects', { ...nothing, inputs: guarded.slice(0, 32).map(object => ({ object, redeemer: UNIT, fuel: 5n })), outputs: [] }),
-    branch('each of 32 objects made, for each of 32 read, for each of 32 used up', { ...nothing, inputs: small.slice(32).map(object => ({ object })), refs: small.slice(0, 32), outputs: times(32, i => plain([], i ? {} : { ownership: { kind: 'ownedByPredicate', predicateRef: programRef(eachOfEach), paramsDigest: fixed(1), checkOnInit: true }, datum: UNIT, redeemer: UNIT, fuel: 2_900_000n })) }),
-    branch('64 accounts, each paid into again and again', { signers: [alice.principalId, bob.principalId].sort(bySort),
-      withdrawals: [alice, bob].flatMap(p => money.map(d => ({ principalId: p.principalId, resourceId: d.resourceId, amount: 16n }))).sort((a, b) => bySort(a.principalId, b.principalId) || bySort(a.resourceId, b.resourceId)),
-      outputs: times(32, i => ({ ownership: owned([carol, dave][i % 2]!), resources: all(1n), toAccount: true })) }),
-    branch('more accounts than it may touch', { ...nothing, outputs: times(32, i => ({ ownership: { kind: 'ownedByPrincipal', principalId: ids('someone', 32)[i]! }, resources: all(1n), toAccount: true })) }),
-    branch('datums that name their outputs', { ...nothing, outputs: times(32, () => plain([], { datum: encode(times(100, i => ({ kind: 'outputOrdinal', index: BigInt(i % 32) }))) })) }),
-    branch('datums that nearly name their outputs', { ...nothing, outputs: times(32, () => plain([], { datum: encode('outputOrdina'.repeat(341)) })) }),
-    branch('everybody signs', { signers: four, outputs: [{ ownership: owned(alice) }] }),
+    branch('each of 32 objects made, for each of 32 read, for each of 32 used up', { ...nothing, inputs: small.slice(32).map(object => ({ object })), refs: small.slice(0, 32), outputs: times(32, i => plain(i ? {} : { ownership: { kind: 'ownedByPredicate', predicateRef: programRef(eachOfEach), paramsDigest: fixed(1), checkOnInit: true }, datum: UNIT, redeemer: UNIT, fuel: 2_900_000n })) }),
+    branch('64 accounts', { ...by(alice, bob), takes: times(32, i => give([alice, bob][i % 2]!, money[i >> 1]!, 1n, ids('someone', 32)[i]!)) }),
+    branch('32 takes from one account to one other', { ...by(alice), takes: times(32, () => give(alice, money[0]!, 1n, bob)) }),
+    branch('one more than it has, at the last of 32', { ...by(alice), takes: times(32, i => give(alice, money[0]!, i < 31 ? 3n : 8n, bob)) }),
+    branch('datums that name their outputs', { ...nothing, outputs: times(32, () => plain({ datum: encode(times(100, i => ({ kind: 'outputOrdinal', index: BigInt(i % 32) }))) })) }),
+    branch('datums that nearly name their outputs', { ...nothing, outputs: times(32, () => plain({ datum: encode('outputOrdina'.repeat(341)) })) }),
+    branch('everybody signs', { ...by(...SIGNERS), outputs: [{ ownership: owned(alice) }] }),
   ]
 }
 /** Deals (Spec 17 §2) of as many takes, and with terms as long, as there may be. */
 function deals(): Scenario[] {
-  const money = times(16, i => descriptor(alice, 'money ' + i)), accounts = [alice, bob].flatMap(s => money.map(d => ({ principalId: s.principalId, resourceId: d.resourceId, amount: 10n ** 30n })))
+  const money = times(16, i => descriptor(alice, 'money ' + i)), accounts = [alice, bob].flatMap(s => money.map(d => has(s, d, 10n ** 30n)))
   const s = new Scenario('deals', { resources: money, accounts }, { maxFuel: MAX_FUEL }), both = [alice.principalId, bob.principalId].sort(bySort)
   const long = (of: Uint8Array, least: bigint): RowTerms => ({ by: { kind: 'one', principalId: alice.principalId }, of, per: 2n ** 127n, from: 0n, only: { kind: 'one', principalId: alice.principalId }, bound: true, least, until: { kind: 'day', number: 2n ** 64n - 1n } })
   // Each form differs from the others only at its end, so that telling them apart takes all of it
@@ -153,9 +145,8 @@ function supply(): Scenario[] {
   const limits = { total: 10n ** 6n, perTx: null, period: { lengthMs: 1000n, amount: 10n ** 6n } }
   const mint = genesisObject('mint', { ownership: owned(alice), capability: capability(alice, { kind: 'MintCap', resourceIds: all }, { delegationDepth: 8, limits }) })
   const s = new Scenario('supply', { resources: art, objects: [mint] }, { maxFuel: MAX_FUEL }), out: Scenario[] = []
-  const entries = all.map((resourceId, i) => ({ resourceId, units: ids('new ' + i, 16) }))
-  const a = s.branch('256 units minted'); out.push(a)
-  a.run('256 units minted', { ...nothing, refs: [mint], deltas: entries.map(entry => ({ entry, direction: 'mint', capability: mint })), outputs: [{ ownership: owned(alice), resources: entries }] }, null)
+  const a = s.branch('32 units made'); out.push(a)
+  a.run('32 units made', { ...nothing, refs: [mint], takes: times(32, i => makeUnit(art[i % 16]!, i, alice, { mint })) }, null)
   // A line of capabilities, each from the one before, and the last used 32 times over
   const c = s.branch('capabilities'), act = (lineage: Uint8Array[]): Capability => capability(alice,{ kind: 'ActCap', grantor: alice.principalId, scope: 'x'.repeat(64), targetObjectId: null, boundDigest: null }, { delegationDepth: 8 - lineage.length, lineage, limits })
   const [spot] = c.run('something to act on', { ...nothing, outputs: [{ ownership: owned(alice) }] }, null) as [VersionedObject]
@@ -215,18 +206,17 @@ const boxes = times(8, i => abroad.object('box ' + i, { ownership: owned(alice),
 function imports(): Scenario[] {
   const any = program(accept), wrapped = times(8, i => descriptor(alice, 'wrapped ' + i, { supplyPolicy: 'predicate-controlled', policyPredicateRef: programRef(any) }))
   const s = new Scenario('imports', { programs: [any], resources: wrapped }, { maxFuel: MAX_FUEL, sources: [abroad.source] })
-  const plan = (n: number): IntentPlan => ({ ...nothing, guards: [programRef(any)[1]], imports: boxes.slice(0, n).map((o, i) => ({ from: attested.carry(o).value, to: { delta: i } })),
-    deltas: wrapped.slice(0, n).map(d => ({ entry: { resourceId: d.resourceId, amount: 1n }, direction: 'mint' as const, capability: null, redeemer: UNIT, fuel: 5_000n })),
-    outputs: wrapped.slice(0, n).map(d => ({ ownership: owned(alice), resources: [{ resourceId: d.resourceId, amount: 1n }] })) })
+  const plan = (n: number): IntentPlan => ({ ...nothing, guards: [programRef(any)[1]], imports: boxes.slice(0, n).map((o, i) => ({ from: attested.carry(o).value, to: { supply: i } })),
+    takes: wrapped.slice(0, n).map(d => make(d, 1n, alice, { policy: { redeemer: UNIT, fuel: 5_000n } })) })
   return [1, 8].map(n => { const b = s.branch(n + ' imports'); b.run(n + ' imports of the largest committee', plan(n), null, { imports: boxes.slice(0, n).map(o => attested.carry(o)) }); return b })
 }
-/** Every allowance names as many as it may who can be paid, and the last one is paid last. */
+/** A right to spend, used for as many payments as there may be acts. */
 function allowances(): Scenario[] {
-  const money = times(16, i => descriptor(bob, 'money ' + i)).sort((a, b) => bySort(a.resourceId, b.resourceId)), to = [...ids('payee', 15), alice.principalId].sort(bySort)
-  const cap = genesisObject('allowance', { ownership: owned(alice), capability: capability(bob,{ kind: 'SpendCap', grantor: bob.principalId, resourceIds: money.map(d => d.resourceId), allowedRecipients: to }, { delegationDepth: 1, limits: { total: null, perTx: null, period: null } }) })
-  const s = new Scenario('allowances', { resources: money, objects: [cap], accounts: money.map(d => ({ principalId: bob.principalId, resourceId: d.resourceId, amount: 100n })) }, { maxFuel: MAX_FUEL })
-  s.run('16 accounts drawn on by one allowance', { ...nothing, refs: [cap], withdrawals: money.map(d => ({ principalId: bob.principalId, resourceId: d.resourceId, amount: 32n })),
-    uses: money.map(d => ({ capability: cap, withdraw: bob.principalId, resourceId: d.resourceId })), outputs: times(32, () => ({ ownership: owned(alice), resources: money.map(d => ({ resourceId: d.resourceId, amount: 1n })) })) }, null)
+  const money = descriptor(alice, 'money'), ours = treasuryOf({ members: [{ who: bob.principalId, weight: 1n }], threshold: 1n }), chest = genesisObject('chest', { ownership: ours.ownership, datum: ours.datum! })
+  const s = new Scenario('allowances', { programs: [treasury], resources: [money], objects: [chest], accounts: [has(accountOf(chest), money, 100n)] }, { maxFuel: MAX_FUEL }), from = asTreasury(chest, [bob.principalId])
+  const [cap] = s.run('granted', allow({ from, to: alice.principalId, resourceId: money.resourceId, limits: { total: 16n } })) as [VersionedObject]
+  const one = pay({ from: { ...from, signers: [] }, to: alice.principalId, resourceId: money.resourceId, amount: 1n, allowance: { capability: cap, by: alice.principalId } })
+  s.run('16 payments by one right', { ...one, takes: times(16, () => ({ ...one.takes![0]!, fuel: 20_000n })), uses: times(16, take => ({ capability: cap, act: { take }, amount: 1n })) }, null)
   return [s]
 }
 /**

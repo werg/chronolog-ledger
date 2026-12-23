@@ -712,7 +712,7 @@ const outsized = mill.object('with a datum of 4,097 bytes', { ownership: owned(a
 /** The vault at 100 and, with a box more and another gone, at 900; the mill at 500; and one who calls itself the vault. */
 const [early, later, milled, posing] = [
   vault.state({ ...banked, objects: [box40, sack, pass] }, 100n, { used: [unusedName(61)], unused: [unusedName(60), unusedName(62)] }),
-  vault.state({ ...banked, objects: [box40, box25, pass] }, 900n),
+  vault.state({ ...banked, objects: [box40, box25, pass] }, 900n, { unused: [unusedName(63)] }),
   mill.state({ objects: [flour, wheat] }, 500n, { odd: [{ kind: 'object', object: outsized }] }),
   new SourceLedger(vault.logId, vault.domainId, [[hand, 1n], [boy, 1n]]).state({ ...banked, accounts: [], objects: [box40, box25] }, 100n)] as const
 const clerks = { kind: 'account' as const, principalId: clerk.principalId, resourceId: silver.resourceId, balance: 7n }
@@ -832,6 +832,7 @@ function imports(): Scenario[] {
   at('for an input that is not there', none, bad, { supply: 0 }, undefined, retarget('input', 0))
   at('for a take that is not there', none, bad, { take: 0 })
   at('for a take of a person', pay(w, 1n), bad, { take: 0 })
+  at('for what a mint gives, as if somebody took it', { ...by(alice), refs: [w.mint], takes: [make(w.usd, 1n, alice, { mint: w.mint })] }, bad, { take: 0 })
   at('for an output, whose predicate does run', { ...none, outputs: [{ ownership: gate, datum: UNIT, redeemer: encode(1n) }] }, bad, { supply: 0 }, undefined, retarget('output', 0))
   const fromDesk = { take: 0 }, take = (n: bigint, more: Partial<IntentPlan> = {}): IntentPlan => ({ ...by(dave), refs: [w.desk], takes: [give(accountOf(w.desk), w.usd, n, dave, { redeemer: encode(0n) })], ...more })
   const change = (desk: VersionedObject, index = 0n): IntentPlan => ({ ...by(dave), inputs: [{ object: desk, redeemer: encode(index) }], outputs: [{ ownership: desk.ownership, datum: desk.datum, successorOf: desk }] })
@@ -850,6 +851,11 @@ function imports(): Scenario[] {
   at('the same account later', take(1n, { refs: [desk] }), 'accepted', fromDesk, later.carry(clerks))
   at('what nobody used', take(1n, { refs: [desk] }), 'accepted', fromDesk, early.carry(unusedName(60)))
   at('something else nobody used', take(1n, { refs: [desk] }), 'accepted', fromDesk, early.carry(unusedName(62)))
+  // The value comes from a row and goes to somebody else, so nothing but the import touches the desk's account
+  const [row] = t.lay('laid for the desk', { ...by(alice), takes: [give(alice, w.usd, 2n, alice, { laid: { terms: { by: { kind: 'one', principalId: accountOf(desk) }, of: w.usd.resourceId, least: 0n, per: null, only: null, from: 0n, until: { kind: 'days', number: 9n }, bound: false }, form: null } })] })
+  const handed: IntentPlan = { ...by(dave), refs: [desk], takes: [{ from: { rowId: row! }, by: accountOf(desk), amount: 1n, to: dave.principalId, redeemer: encode(0n) }] }
+  at('the desk takes from a row by what it is shown', handed, 'accepted', fromDesk, later.carry(unusedName(63)))
+  at('the same again', { ...handed, takes: [{ ...handed.takes![0]!, to: bob.principalId }] }, 'import:already_used@3', fromDesk, later.carry(unusedName(63)))
   return [s, p, t]
 }
 

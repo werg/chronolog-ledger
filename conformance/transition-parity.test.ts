@@ -71,7 +71,7 @@ describe('the rules in Lean and in Rust', () => {
       [...readFileSync(new URL(f, at), 'utf8').matchAll(/"([a-z]+:[a-z0-9_]+)"/g)].map(m => m[1]!)))
     const covered = new Set(VECTORS.flatMap(s => s.steps.map(x => x.expected!.split('@')[0]!)))
     // Those of a genesis (`genesis.test.ts`), and of a ledger that shows its steps or is shown another's (`packages/kit/src/checked.test.ts`)
-    for (const elsewhere of ['object:invalid_genesis', 'genesis:malformed', 'codec:byte_limit', 'conservation:unknown_resource', 'import:not_so', 'import:not_checkable', 'finding:too_large', 'finding:other_rules', 'bounds:not_checkable']) covered.add(elsewhere)
+    for (const elsewhere of ['object:invalid_genesis', 'genesis:malformed', 'codec:byte_limit', 'account:malformed', 'import:not_so', 'import:not_checkable', 'finding:too_large', 'finding:other_rules', 'bounds:not_checkable']) covered.add(elsewhere)
     expect([...codes].filter(c => !covered.has(c)).sort()).toEqual([])
   })
 
