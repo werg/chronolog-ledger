@@ -1,6 +1,6 @@
 import ChronologLedger.CrlCodec
 
-/- Test adapter for already encoded, well-typed conformance inputs. Decode the
+/- Test adapter for encoded conformance inputs, sound or not. Decode the
    actual prefix stream so that fuel comparisons use the same expression tree,
    even when independent builders produce extensionally equivalent programs. -/
 open ChronologLedger ChronologLedger.CRL
@@ -28,12 +28,11 @@ def context (v : CborVal) : Result TransitionContext := do
 
 def evaluate (request : CborVal) : Result String := do
   let .array [.bytes ast, .bytes view, .uint limit] := request | throw "request"
-  let p ← match decodeProgram ast with
-    | .ok p => pure p
-    | .error _ => throw "invalid program"
-  let c ← context (← decodeLedgerCbor view)
-  let some e := checkProgram p | throw "invalid program"
-  unless checkContext p c do throw "invalid context"
+  let refused := "type:mismatch 0"
+  let .ok p := decodeProgram ast | return refused
+  let .ok c := decodeLedgerCbor view >>= context | return refused
+  let some e := checkProgram p | return refused
+  unless checkContext p c do return refused
   let run := (plan e).run c [c.redeemerVal, c.targetDatumVal]
   let code ← match run.value with
     | .done .accept => pure "accept"

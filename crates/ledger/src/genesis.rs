@@ -83,8 +83,9 @@ impl Start<'_> {
 /// The rows a ledger starts with, if its genesis is a valid one. Whoever starts it runs this before signing.
 pub fn genesis_rows(genesis: &Genesis) -> Rule<Rows> {
     let mut s = Start { rows: Rows::new(), genesis };
+    let views = crl_core::Views::default();
     for p in &genesis.programs {
-        require(crl_core::cbor::decode(p).is_ok_and(|v| crl_core::is_program(&v)), "predicate:invalid_program")?;
+        require(crl_core::is_program(&views, p), "predicate:invalid_program")?;
         s.put(Table::Programs, &content_ref(p), &p.shared());
     }
     for d in &genesis.resources {

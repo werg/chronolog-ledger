@@ -1,219 +1,199 @@
-// Canonical Ledger CBOR. Shared subtrees make de Bruijn lookups and fold
-// accumulator replacement independent of the size of the referenced value.
-use crate::{Result, INVALID, TYPE};
-use alloc::{rc::Rc, vec::Vec};
+//! Canonical CBOR as the ledger writes it, read piece by piece.
+//!
+//! The canonical form leaves no choice: every number is as short as it can be, and a map's keys are texts,
+//! sorted, shorter ones first. So a record is read field by field in that order, and whatever differs from it
+//! is malformed.
+use alloc::vec::Vec;
 
-#[derive(Clone, PartialEq, Eq)]
-pub enum V {
-    Uint(u64),
-    Bytes(Rc<[u8]>),
-    Text(Rc<str>),
-    Bool(bool),
-    Null,
-    Array(Rc<[V]>),
-    Map(Rc<[(V, V)]>),
+/// What holds many transitions, such as a request.
+pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_DEPTH: usize = 32;
+
+/// Bytes that are not what a reader expects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Malformed;
+pub type Read<T> = Result<T, Malformed>;
+pub fn ensure(so: bool) -> Read<()> {
+    if so {
+        Ok(())
+    } else {
+        Err(Malformed)
+    }
 }
 
-impl V {
-    pub fn text(s: &str) -> Self {
-        Self::Text(s.into())
+/// Read all of `bytes` by `read`.
+pub fn whole<'a, T>(bytes: &'a [u8], read: impl FnOnce(&mut Reader<'a>) -> Read<T>) -> Read<T> {
+    ensure(bytes.len() <= MAX_BYTES)?;
+    let mut r = Reader { rest: bytes };
+    let x = read(&mut r)?;
+    ensure(r.rest.is_empty())?;
+    Ok(x)
+}
+
+#[derive(Clone)]
+pub struct Reader<'a> {
+    rest: &'a [u8],
+}
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Read<&'a [u8]> {
+        let (a, b) = self.rest.split_at_checked(n).ok_or(Malformed)?;
+        self.rest = b;
+        Ok(a)
     }
-    pub fn bytes(b: &[u8]) -> Self {
-        Self::Bytes(b.into())
+    /// The kind of the next value and its number.
+    fn head(&mut self) -> Read<(u8, u64)> {
+        let first = self.take(1)?[0];
+        let (major, a) = (first >> 5, first & 31);
+        if a < 24 {
+            return Ok((major, a as u64));
+        }
+        ensure(a <= 27 && major != 7)?;
+        let n = self.take(1 << (a - 24))?.iter().fold(0, |n, b| n << 8 | *b as u64);
+        ensure(additional(n) == a)?;
+        Ok((major, n))
     }
-    pub fn array(xs: Vec<V>) -> Self {
-        Self::Array(xs.into())
+    fn expect(&mut self, major: u8) -> Read<u64> {
+        let (m, n) = self.head()?;
+        ensure(m == major)?;
+        Ok(n)
     }
-    pub fn map(mut xs: Vec<(V, V)>) -> Self {
-        // Only used to construct schema records (unique text keys).
-        xs.sort_unstable_by_key(|(k, _)| k.encode());
-        Self::Map(xs.into())
+    fn chunk(&mut self, major: u8) -> Read<&'a [u8]> {
+        let n = self.expect(major)?;
+        self.take(usize::try_from(n).map_err(|_| Malformed)?)
     }
-    pub fn field(&self, name: &str) -> Result<&V> {
-        self.fields()?
-            .iter()
-            .find_map(|(k, v)| match k {
-                V::Text(s) if &**s == name => Some(v),
-                _ => None,
-            })
-            .ok_or(TYPE)
+    pub fn uint(&mut self) -> Read<u64> {
+        self.expect(0)
     }
-    pub fn fields(&self) -> Result<&[(V, V)]> {
-        if let V::Map(xs) = self {
-            Ok(xs)
-        } else {
-            Err(TYPE)
+    pub fn bytes(&mut self) -> Read<&'a [u8]> {
+        self.chunk(2)
+    }
+    pub fn text(&mut self) -> Read<&'a str> {
+        core::str::from_utf8(self.chunk(3)?).map_err(|_| Malformed)
+    }
+    pub fn boolean(&mut self) -> Read<bool> {
+        match self.take(1)?[0] {
+            0xf4 => Ok(false),
+            0xf5 => Ok(true),
+            _ => Err(Malformed),
         }
     }
-    pub fn items(&self) -> Result<&[V]> {
-        if let V::Array(xs) = self {
-            Ok(xs)
-        } else {
-            Err(TYPE)
-        }
+    pub fn array(&mut self) -> Read<u64> {
+        self.expect(4)
     }
-    pub fn string(&self) -> Result<&str> {
-        if let V::Text(s) = self {
-            Ok(s)
-        } else {
-            Err(TYPE)
-        }
+    pub fn map(&mut self) -> Read<u64> {
+        self.expect(5)
     }
-    pub fn raw(&self) -> Result<&[u8]> {
-        if let V::Bytes(s) = self {
-            Ok(s)
-        } else {
-            Err(TYPE)
-        }
+    pub fn tuple(&mut self, n: u64) -> Read<()> {
+        ensure(self.array()? == n)
     }
-    pub fn num(&self) -> Result<u64> {
-        if let V::Uint(n) = self {
-            Ok(*n)
-        } else {
-            Err(TYPE)
-        }
+    pub fn fields(&mut self, n: u64) -> Read<()> {
+        ensure(self.map()? == n)
     }
-    /// A number in a program: at most 2^32 - 1, however wide the machine's own numbers are.
-    pub fn index(&self) -> Result<usize> {
-        Ok(u32::try_from(self.num()?).map_err(|_| TYPE)? as usize)
+    pub fn key(&mut self, name: &str) -> Read<()> {
+        ensure(self.chunk(3)? == name.as_bytes())
     }
-    pub fn boolean(&self) -> Result<bool> {
-        if let V::Bool(b) = self {
-            Ok(*b)
-        } else {
-            Err(TYPE)
-        }
-    }
-    pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        self.write(&mut out);
-        out
-    }
-    fn write(&self, out: &mut Vec<u8>) {
-        match self {
-            V::Uint(n) => head(out, 0, *n),
-            V::Bytes(b) => {
-                head(out, 2, b.len() as u64);
-                out.extend_from_slice(b);
+    /// The next value when it is not null.
+    pub fn some(&mut self) -> bool {
+        match self.rest {
+            [0xf6, rest @ ..] => {
+                self.rest = rest;
+                false
             }
-            V::Text(s) => {
-                head(out, 3, s.len() as u64);
-                out.extend_from_slice(s.as_bytes());
+            _ => true,
+        }
+    }
+    /// Whether the next value is this text, which is not read.
+    pub fn next_is(&self, name: &str) -> bool {
+        Reader { rest: self.rest }.key(name).is_ok()
+    }
+    /// The kind of the next value, as its first three bits say.
+    pub fn kind(&self) -> Option<u8> {
+        self.rest.first().map(|first| first >> 5)
+    }
+    /// The bytes of the next value, whatever it is.
+    pub fn any(&mut self) -> Read<&'a [u8]> {
+        let from = self.rest;
+        self.skip(0)?;
+        Ok(&from[..from.len() - self.rest.len()])
+    }
+    fn skip(&mut self, depth: usize) -> Read<()> {
+        ensure(depth <= MAX_DEPTH)?;
+        let at = self.rest;
+        match self.head()? {
+            (0, _) | (7, 20..=22) => Ok(()),
+            (2, _) => {
+                self.rest = at;
+                self.bytes().map(|_| ())
             }
-            V::Bool(b) => out.push(0xf4 + *b as u8),
-            V::Null => out.push(0xf6),
-            V::Array(xs) => {
-                head(out, 4, xs.len() as u64);
-                for x in xs.iter() {
-                    x.write(out);
+            (3, _) => {
+                self.rest = at;
+                self.text().map(|_| ())
+            }
+            (4, n) => {
+                for _ in 0..n {
+                    self.skip(depth + 1)?;
                 }
+                Ok(())
             }
-            V::Map(xs) => {
-                head(out, 5, xs.len() as u64);
-                for (k, v) in xs.iter() {
-                    k.write(out);
-                    v.write(out);
+            (5, n) => {
+                let mut last: Option<&str> = None;
+                for _ in 0..n {
+                    ensure(depth < MAX_DEPTH)?;
+                    let key = self.text()?;
+                    ensure(last.is_none_or(|last| before(last, key)))?;
+                    last = Some(key);
+                    self.skip(depth + 1)?;
                 }
+                Ok(())
             }
+            _ => Err(Malformed),
         }
     }
+}
+/// The order of keys: a text's head is its length, so shorter ones come first.
+pub const fn before(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return a.len() < b.len();
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return a[i] < b[i];
+        }
+        i += 1;
+    }
+    false
 }
 
 fn additional(n: u64) -> u8 {
     match n {
         0..=23 => n as u8,
-        24..=255 => 24,
-        256..=65535 => 25,
-        65536..=0xffff_ffff => 26,
+        24..=0xff => 24,
+        0x100..=0xffff => 25,
+        0x1_0000..=0xffff_ffff => 26,
         _ => 27,
     }
 }
-fn head(out: &mut Vec<u8>, major: u8, n: u64) {
+/// How many bytes a value's kind and number take.
+pub fn head_size(n: u64) -> usize {
+    match additional(n) {
+        0..=23 => 1,
+        a => 1 + (1 << (a - 24)),
+    }
+}
+pub fn head(out: &mut Vec<u8>, major: u8, n: u64) {
     let a = additional(n);
     out.push(major << 5 | a);
     if a >= 24 {
         out.extend_from_slice(&n.to_be_bytes()[8 - (1 << (a - 24))..]);
     }
 }
-
-fn take<'a>(input: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
-    let (a, b) = input.split_at_checked(n).ok_or(INVALID)?;
-    *input = b;
-    Ok(a)
+pub fn write_text(out: &mut Vec<u8>, s: &str) {
+    head(out, 3, s.len() as u64);
+    out.extend_from_slice(s.as_bytes());
 }
-
-fn parse(input: &mut &[u8], depth: u8) -> Result<V> {
-    if depth > 32 {
-        return Err(INVALID);
-    }
-    let h = take(input, 1)?[0];
-    let (major, a) = (h >> 5, h & 31);
-    if major == 7 {
-        return match a {
-            20 | 21 => Ok(V::Bool(a == 21)),
-            22 => Ok(V::Null),
-            _ => Err(INVALID),
-        };
-    }
-    let n = match a {
-        0..=23 => a as u64,
-        24..=27 => {
-            let mut n = 0u64;
-            for b in take(input, 1 << (a - 24))? {
-                n = (n << 8) | *b as u64;
-            }
-            if additional(n) != a {
-                return Err(INVALID);
-            }
-            n
-        }
-        _ => return Err(INVALID),
-    };
-    if major == 0 {
-        return Ok(V::Uint(n));
-    }
-    if n > input.len() as u64 {
-        return Err(INVALID);
-    }
-    let len = n as usize;
-    match major {
-        2 => Ok(V::bytes(take(input, len)?)),
-        3 => Ok(V::text(
-            core::str::from_utf8(take(input, len)?).map_err(|_| INVALID)?,
-        )),
-        4 => {
-            let mut xs = Vec::new();
-            for _ in 0..len {
-                xs.push(parse(input, depth + 1)?);
-            }
-            Ok(V::array(xs))
-        }
-        5 => {
-            let mut xs = Vec::new();
-            let mut prev = None;
-            for _ in 0..len {
-                let start = *input;
-                let k = parse(input, depth + 1)?;
-                let V::Text(_) = k else { return Err(INVALID) };
-                let key = &start[..start.len() - input.len()];
-                if prev.is_some_and(|p: &[u8]| p >= key) {
-                    return Err(INVALID);
-                }
-                prev = Some(key);
-                xs.push((k, parse(input, depth + 1)?));
-            }
-            Ok(V::Map(xs.into()))
-        }
-        _ => Err(INVALID),
-    }
-}
-pub fn decode(mut input: &[u8]) -> Result<V> {
-    if input.len() > 16 * 1024 * 1024 {
-        return Err(INVALID);
-    }
-    let v = parse(&mut input, 0)?;
-    if !input.is_empty() {
-        return Err(INVALID);
-    }
-    Ok(v)
+pub fn write_bytes(out: &mut Vec<u8>, b: &[u8]) {
+    head(out, 2, b.len() as u64);
+    out.extend_from_slice(b);
 }

@@ -253,7 +253,7 @@ describe('transition parity: Lean oracle, kernel (reference and wasm CRL), reduc
     console.info('escrow predicate wasm instructions:', JSON.stringify(measured))
     // Deterministic under the pinned interpreter. Chronolog charges a fuel per 10,000 instructions, so
     // a predicate takes a few hundred of the ledger domain's `factFuel`.
-    expect(measured).toEqual({ Lock: 1_945_284, Release: 1_809_549, Refund: 1_802_586 })
+    expect(measured).toEqual({ Lock: 1_963_147, Release: 1_867_255, Refund: 1_863_033 })
     for (const n of Object.values(measured)) expect(n / 10_000).toBeLessThan(LEDGER_FACT_FUEL / 1000)
   })
 })

@@ -12,10 +12,11 @@ use crate::types::{
     AccountRecord, ConsumedMarker, Identity, ImportMarker, IntentBody, ObjectRef, OwnershipGuard, Provenance, ReadOnlyRef, Receipt,
     SignedStatement, StatementCore, Target, TargetKind, TransitionIntent, UnitMarker, VersionedObject,
 };
-use crate::view::{Checked, Context, Imported};
+use crate::value::V;
+use crate::view::{context, target_view, Checked, Imported};
 use crate::{cbor::Canonical, names};
 use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
-use crl_core::{cbor::V, Verdict};
+use crl_core::{Program, Verdict, Views};
 
 pub const MAX_INPUTS: usize = 32;
 pub const MAX_REFS: usize = 32;
@@ -141,7 +142,7 @@ pub fn materialize(b: &IntentBody, tx: &Id) -> Rule<Vec<VersionedObject>> {
         if !d.windows(ORDINAL.len()).any(|w| w == ORDINAL) {
             return Ok(d.clone());
         }
-        let value = crl_core::cbor::decode(d).or_refuse("intent:malformed_inputs")?;
+        let value = V::decode(d).or_refuse("intent:malformed_inputs")?;
         Canonical::new(resolve(&value, &named, 0)?.encode().into()).or_refuse("intent:malformed_inputs")
     };
     let objects = b.outputs.iter().zip(&refs).map(|(o, r)| {
@@ -432,10 +433,11 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
         let taken = o.version == 0 && (state.has(Table::Objects, &o.object_id)? || state.consumed(&o.reference())?.is_some());
         require(!taken, "object:already_exists")?;
     }
+    let views = Views::default();
     let mut programs = Known { published: Vec::new(), state: *state };
     for p in &b.programs {
         require(call.authority.programs == Programs::Open, "predicate:programs_closed")?;
-        require(crl_core::cbor::decode(p).is_ok_and(|v| crl_core::is_program(&v)), "predicate:invalid_program")?;
+        require(crl_core::is_program(&views, p), "predicate:invalid_program")?;
         programs.published.push((content_ref(p), p.shared()));
     }
     for (i, d) in b.definitions.iter().enumerate() {
@@ -481,8 +483,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     require(b.redeemers.len() == required.len() && same, "predicate:unexpected_redeemer")?;
     let mut effects = Vec::new();
     if !required.is_empty() {
-        let roles = call.authority.roles;
-        let context = Context::new(&Checked {
+        let all = Checked {
             body: b,
             tx_id,
             plan_id,
@@ -494,13 +495,19 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
             imports: &imports,
             acts: &acts,
             accounts: &accounts,
-            roles,
-        });
+            roles: call.authority.roles,
+        };
+        // What a predicate cannot be shown: another ledger's committee may sign an object larger than one may be here
+        let shared = context(&views, &all);
+        let nothing = [0xa1, 0x65, b'_', b'u', b'n', b'i', b't', 0xf5];
         for (q, r) in required.iter().zip(&b.redeemers) {
             let bytes = programs.get(&q.program)?.or_refuse("predicate:unknown_program")?;
-            let program = crl_core::cbor::decode(&bytes).ok().filter(|_| content_ref(&bytes) == q.program);
+            let program = Program::read(&views, &bytes).ok().filter(|_| content_ref(&bytes) == q.program);
             let program = program.ok_or(Stop::Fault(Fault::State("programs")))?;
-            let context = context.of(&r.target, &program, &q.program, q.object, &r.redeemer, roles)?;
+            // A resource's policy answers for no object
+            let datum = program.datum(q.object.map_or(&nothing, |o| &o.datum)).or_refuse("predicate:bad_datum")?;
+            let redeemer = program.redeemer(&r.redeemer).or_refuse("predicate:bad_redeemer")?;
+            let context = shared.as_ref().and_then(|s| s.of(&views, target_view(&r.target), q.program, redeemer, datum)).or_refuse("bounds:exceeded")?;
             let (verdict, steps) = crl_core::run(&program, &context, r.fuel_limit).ok_or(Stop::Fault(Fault::State("programs")))?;
             *fuel += steps;
             match verdict {

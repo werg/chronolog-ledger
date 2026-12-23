@@ -822,10 +822,14 @@ const banked = { programs: [wrapping.program], resources: [silver] }
 /** That nobody used `name` for whoever is called as silver is, which is all the desk below asks. */
 const unusedName = (n: number): ImportedRow => ({ kind: 'unused', actor: silver.resourceId, importId: fixed(n) })
 /** The vault at 100 and, with a box more and another gone, at 900; the mill at 500; and one who calls itself the vault. */
+/** Objects of the mill larger than the rules of any ledger let one be, which its committee signs all the same. */
+const manySacks = Array.from({ length: 17 }, (_, i) => fixed(100 + i))
+const outsized = ([['of 17 resources', { resources: manySacks.map(resourceId => ({ resourceId, amount: 1n })) }], ['of 17 units', { resources: [{ resourceId: fixed(1), units: manySacks }] }],
+  ['with a datum of 4,097 bytes', { datum: encode(new Uint8Array(4094)) }]] as [string, Partial<VersionedObject>][]).map(([name, more]) => [name, mill.object(name, { ownership: owned(alice), ...more })] as const)
 const [early, later, milled, posing] = await Promise.all([
   vault.state({ ...banked, objects: [box40, sack, pass], accounts: [silverOf(clerk, 7n)] }, 100n, { used: [unusedName(61)], unused: [unusedName(60), unusedName(62)] }),
   vault.state({ ...banked, objects: [box40, box25, pass], accounts: [silverOf(clerk, 7n)] }, 900n),
-  mill.state({ objects: [flour, wheat] }, 500n),
+  mill.state({ objects: [flour, wheat] }, 500n, { odd: outsized.map(([, object]) => ({ kind: 'object', object })) }),
   new SourceLedger(vault.logId, vault.domainId, [[hand, 1n], [boy, 1n]]).state({ ...banked, objects: [box40, box25] }, 100n)])
 const clerks = { kind: 'account' as const, principalId: clerk.principalId, resourceId: silver.resourceId, balance: 7n }
 
@@ -858,6 +862,7 @@ function imports(): Scenario[] {
   use(s, 'two in the other order', wrap(40n), 'import:mismatch@3', [box, milled.carry(flour)], { imports: [milled.carry(flour), box] })
   use(s, 'one import twice', wrap(40n), 'intent:malformed_inputs@1', [box, box])
   use(s, 'one import twice, from two cuts', wrap(40n), 'intent:malformed_inputs@1', [box, later.carry(box40)])
+  for (const [name, object] of outsized) use(s, 'an object ' + name, wrap(40n), 'bounds:exceeded@5', [milled.carry(object)])
   use(s, 'one that does not decode', wrap(40n), 'codec:invalid_cbor@0', [box], { imports: [{ ...box, bytes: encode([]) }] })
   // The codec refuses these before the certificate check does
   for (const [name, certificate] of [['another format', () => ({ format: 'chronolog-settlement-qc/v2' as never })], ['a signature a byte short', c => ({ signatures: c.signatures.map((x, i) => i === 1 ? x.slice(1) : x) })]] as [string, CarryOptions['certificate']][])

@@ -1,6 +1,6 @@
 //! What the Lean oracle answers (`formal/lean/Oracle/Main.lean`), answered by the ledger's rules in Rust, in
 //! the same words: the suites give both the same lines and compare the answers.
-use crl_core::cbor::V;
+use ledger::value::V;
 use ledger::cbor::{decode, decode_part, encode, whole, Canonical, Cbor, Malformed, MAX_PART_BYTES, Read, Reader};
 use ledger::genesis::{genesis_rows, Genesis};
 use ledger::ids::{hex, sha256, signed_payload, Id, PublicKey};
@@ -11,6 +11,7 @@ use ledger::state::{apply, Fault, Host, Key, Rows, Rule, State, Stop, Table, Tab
 use ledger::types::{IntentBody, SignedStatement, TransitionIntent};
 use std::{fmt::Write, rc::Rc};
 
+mod programs;
 pub mod prolly;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
@@ -230,7 +231,7 @@ fn answer_statement(raw: &[u8]) -> Option<String> {
     Some(format!("{{\"digest\":\"{}\"}}", hex(&s.core.digest())))
 }
 fn answer_proof(raw: &[u8]) -> Option<String> {
-    let v = crl_core::cbor::decode(raw).ok()?;
+    let v = V::decode(raw).ok()?;
     let [root, key, value, proof] = v.items().ok()? else { return None };
     let value = if *value == V::Null { None } else { Some(value.raw().ok()?.to_vec()) };
     let root = root.raw().ok()?.try_into().ok()?;
@@ -312,6 +313,11 @@ pub fn answer(command: &str, line: &[u8]) -> Option<String> {
         "statement" => answer_statement(&raw),
         "proof-check" => answer_proof(&raw),
         "finding" => answer_finding(&raw),
+        "crl-request" => {
+            let v = V::decode(&raw).ok()?;
+            let [seed, base] = v.items().ok()? else { return None };
+            programs::request(seed.num().ok()?, base.raw().ok()?).map(|b| hex(&b))
+        }
         _ => None,
     }
 }

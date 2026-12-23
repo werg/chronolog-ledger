@@ -21,4 +21,5 @@ pub mod kernel;
 pub mod quorum;
 pub mod state;
 pub mod types;
+pub mod value;
 pub mod view;

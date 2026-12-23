@@ -113,10 +113,10 @@ impl Amount {
         Self(u256::widen(n))
     }
     pub fn plus(self, other: Self) -> Option<Self> {
-        u256::add(self.0, other.0).map(Self)
+        u256::add(&self.0, &other.0).map(Self)
     }
     pub fn minus(self, other: Self) -> Option<Self> {
-        u256::sub(self.0, other.0).map(Self)
+        u256::sub(&self.0, &other.0).map(Self)
     }
 }
 impl Cbor for Amount {

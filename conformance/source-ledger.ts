@@ -45,18 +45,19 @@ export class SourceLedger {
   }
   /**
    * The ledger with these objects and accounts, executed through `throughMs`. `used` are the keys of
-   * imports it used, and `unused` what may be shown to be missing from them.
+   * imports it used, and `unused` what may be shown to be missing from them. `odd` are rows that the
+   * rules would never write; a committee can sign them all the same.
    */
-  async state(genesis: Omit<LedgerGenesis, 'logId' | 'domainId'>, throughMs: bigint, { used = [], unused = [] }: Partial<Record<'used' | 'unused', readonly ImportedRow[]>> = {}): Promise<AttestedState> {
+  async state(genesis: Omit<LedgerGenesis, 'logId' | 'domainId'>, throughMs: bigint, { used = [], unused = [], odd = [] }: Partial<Record<'used' | 'unused' | 'odd', readonly ImportedRow[]>> = {}): Promise<AttestedState> {
     const backend = prollyTablesBackend(), { logId, domainId, committee } = this
-    const amended = Object.fromEntries(used.map(row => [rowEntry(row).key, '00']))
+    const amended = Object.fromEntries([...used.map(row => [rowEntry(row).key, '00']), ...odd.map(rowEntry).map(({ key, value }) => [key, toHex(value!)])])
     const state = new LedgerState(logId, domainId, { ...emptyState(), pending: { ...genesisState({ logId, domainId, ...genesis }).pending, ...amended } }, backend)
     const base: ExecutionSignable = { logId, domainId, contractHash: fixed(21), committeeConfigHash: this.source.committeeConfigHash, executedThroughMs: throughMs,
       executedInputFrontierHash: fixed(22), executionFrontierHash: fixed(23), domainStateRoot: ledgerStateRoot(state) }
     const signed = (attestation: ExecutionSignable, by = this.signers) =>
       settlementQC(committee, 'execution', m => by.find(s => s.publicKey === m.pubKey)?.sign(executionAttestationPreimage(attestation)))
     const certified = { attestation: base, certificate: signed(base), committee }, rows = [...(genesis.objects ?? []).map(rowOf),
-      ...(genesis.accounts ?? []).map(({ principalId, resourceId, amount }): ImportedRow => ({ kind: 'account', principalId, resourceId, balance: amount })), ...unused]
+      ...(genesis.accounts ?? []).map(({ principalId, resourceId, amount }): ImportedRow => ({ kind: 'account', principalId, resourceId, balance: amount })), ...unused, ...odd]
     const proofs = new Map(await Promise.all(rows.map(async row => [rowEntry(row).key, (await proveRow(state, certified, row)).proof] as const)))
     return { carry: (what, o = {}) => {
       const attestation = { ...base, ...o.attestation }, certificate = signed(attestation, o.by)
