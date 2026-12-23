@@ -131,12 +131,20 @@ What cannot be excluded is that somebody signs two histories and shows each to s
 **Validators vote on what comes next in each topic.** A *place* is a topic and all of its history so far. An entry has a place in every topic it writes, and none in those it only adds to (Spec 14 §3). With *n* validators, of whom *L* may lie:
 
 1. **One exchange.** Each validator names the earliest entry it holds that can come next there. **More than (*n* + 3*L*) ÷ 2** votes for the same one make it final. Votes go on being counted as they arrive.
-2. **If they do not agree,** the same validators settle this one place with Malachite, which Chronolog has already (a protocol of Tendermint's kind: whoever proposes changes with each try). Its messages are votes like the others (section 2): ordinary entries in the validator's chain, so a second answer to the same question shows there too. A proposal carries the first votes of *n* − *L* validators, and is valid only if no other entry has more than (*n* − *L*) ÷ 2 of them.
+2. **If they do not agree,** when *n* − *L* have voted in the same place and nothing has enough, the same validators settle this one place with Malachite, which Chronolog has already (a protocol of Tendermint's kind: whoever proposes changes with each try). Its messages are votes like the others (section 2): ordinary entries in the validator's chain, so a second answer to the same question shows there too. A proposal carries the first votes of *n* − *L* validators, and is valid only if no other entry has more than (*n* − *L*) ÷ 2 of them.
 3. **What can come next** is an entry that writes the topic and is dated after the last one in its history, by date and then id. A vote for anything else counts as one for none.
 
 **An entry is in when it is final in every topic it writes. It is out as soon as one of them has gone past its date without it.** Then it has no effect anywhere, and its author dates it anew. Nothing that is out ever comes back.
 
-**Closing is an entry too,** one that writes every topic. Once it is final, everything dated before it is in or out, and the state there has one root, which the validators sign with the same vote. So nothing else decides beside the histories. Nobody owns a closing: any validator may enter one when it helps, and one counts for each time.
+**Closing is an entry too,** one that writes every topic. Once it is final, everything dated before it is in or out, and the state there has one root, which the validators sign with the same vote. So nothing else decides beside the histories. Nobody owns a closing: any validator may enter one when it helps.
+
+- *It is written short.* It names one digest over the histories of all topics up to its date, and not the topics. **A vote for it is the voter's vote in every topic, in the place after that history.** Whoever has voted there for something else cannot vote for that closing, and the other way round. If it is in question, one decision settles it for all topics whose place is open.
+- *Somebody who lacks an entry has another digest.* That is no disagreement. They ask for the topics that changed since the last closing, about 200 between two hourly ones in a group of 500 (calculated), fetch what they lack, and vote then. What is final in a place is the same for all, so the digests meet.
+- *A closing with a wrong digest* speaks of places that do not exist. It blocks nothing, and nobody votes for it.
+- *Closing too early* would put out entries that are still under way. So a validator votes for a closing only when its own clock is past the closing's date by a set wait, and for none that follows the last one too soon.
+- This short form has not been checked by a model. The random runs cover only the long one, which names every topic.
+
+**Whoever sees a place final hands on the votes that made it so.** A liar may show its own vote to some only, and where it was needed the others would wait for good.
 
 **Nobody leads.** The order is that of the authors' times, in each topic. As the dates rise in every topic, one order fits them all, and entries over several topics can never wait for each other in a circle: what becomes of an entry depends only on earlier ones.
 
@@ -188,7 +196,7 @@ What cannot be excluded is that somebody signs two histories and shows each to s
 
 - *How long to wait* in a topic many use, and what it costs to sign many histories. One vote can name many places.
 - *A new device* that starts at a closing needs what each topic's history was there, or it cannot check the first vote after it. So the digest of each topic's history stands in the state.
-- *Memory and speed* of step 2 with several hundred validators.
+- *Memory and speed* of step 2 with several hundred validators. **It needs no privileged ones:** any set that everybody knows beforehand will do, and it is another one for each group and period. Chronolog's present code takes a committee named in the domain, so it gets a driver for single questions.
 
 ## 4. Domains where histories do not fit
 
