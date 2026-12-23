@@ -234,6 +234,8 @@ A page's domain may take entries that were written offline weeks ago, and a hist
 
 **Saying so.** An enrolled member says for each period, an hour by default, that they validate in it. That is an entry like any other, one for each account however many devices it has. At the end of the period it runs out by itself.
 
+**Being present is public, so nobody validates under their account.** Whoever reads the log sees each hour which validators are there, and that can't go, since everybody has to count the same ones. Beside an account it would be an "online" sign. Whoever can compare it with the times at which a name pays or writes finds the name within days. So a person validates under a name of its own, used for nothing else (Spec 13 §10.2). That it is one place for each human is shown by the mark for "one validator's place", and not by the account. *No page shows it beside a person or another name;* a person sees only whether their own validator is there. A ledger without names says so to whoever enrols. (Reasoned. What is left: a validator that goes off whenever its owner's other names fall silent. A small machine that stays on doesn't.)
+
 **Who counts is settled before the period begins.** The entries must be in early enough that the window over them is closed by then. So the present settle who is present next, and everybody knows for each time whose votes count. It must not be the coming ones who settle it: then two halves of a split network could each settle themselves (`Presence-next`).
 
 **Those who do nothing drop out.** To renew takes the signatures of *L* + 1 others who are present, each saying "this one has answered me in this period".
@@ -440,7 +442,7 @@ If a third of the seats have died, all the people are still there. If a third of
 | 1 | One exchange for each place, and Malachite for a single question behind it, also for the windows of section 4 | Chronolog's program for validators | The model with several topics, and the counts in Lean |
 | 2 | Enrolled and present, periods, renewal with *L* + 1 signatures | Chronolog's authority: who signs at which time is there already | 1 |
 | 3 | One vote an account, seat keys | Chronolog's authority, ledger profile | 2 |
-| 4 | A preset `members` in the ledger, and the page: who is present, what is under way, what was left out | Ledger | 2 |
+| 4 | A preset `members` in the ledger, and the page: how many are present and whether that is enough, what is under way, what was left out | Ledger | 2 |
 | 5 | Final by account | Ledger and Chronolog's fold | Spec 14 |
 | 6 | Groups and the draw (section 6) | Chronolog's program for validators | 1, 2, Spec 14 |
 | 7 | For the option: lists in votes, sealed entries | Chronolog | Spec 09's header |

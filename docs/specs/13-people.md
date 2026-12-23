@@ -669,7 +669,7 @@ The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 
 
 ### 10.1 A payment that hides who pays whom, and how much
 
-*Design of 2026-12-23, attacked and sized by aba5 (`PROOFS_BY_DESIGN.md` §10.6). Nothing is built or measured, every figure is computed, and no ledger offers it (condition above).* Names that nobody can connect with a person are worth little while the money between them can be seen.
+*Design of 2026-12-23, attacked and sized by aba5 (`PROOFS_BY_DESIGN.md` §10.6). A trial circuit is measured, nothing else is built, and no ledger offers it (condition above).* Names that nobody can connect with a person are worth little while the money between them can be seen.
 
 **In one sentence:** a device makes its money ready beforehand, with a proof; paying is then only a signature.
 
@@ -728,7 +728,9 @@ Whoever sells an asset for money, or pays out money for it, is called the *desk*
   - The sealed name may be that of one of the person's names (§10.2), and the desk doesn't learn which. It signs a receipt with the sealed name and the amount *before* it is paid, so whoever gets nothing can show it.
 - **Paying out:** the desk gives a fresh sealed name of its own for this one payout, and the person pays to it from a purse. So the desk knows whom to pay, and not which of their names had the money. Everybody else sees a payment like any other. The desk takes out and destroys what it got in round amounts, for many payouts together. *A payout is bound by the limit for a day like every payment.*
 - **A sealed name is used once.** Used twice, it shows that both belong together.
-- **What the desk still knows:** who bought how much and when, and who was paid how much and when. Together with a shop it can guess: 137.50 bought, and 137.50 paid there an hour later. Amounts that differ and some time in between help, and nothing rules it out. *Where the desk and the shop are the same operator, that is one list.*
+- **What the desk still knows:** who bought how much and when, and who was paid how much and when. Together with a shop it can guess, if both lists lie in one place. **What helps are few amounts, each bought often:** with an amount that practically nobody else buys they guess right 93 times in 100, even after a week's wait; with one that is bought 20 times a day, 4 times in 100 after one day (aba5, reckoned). Waiting helps only on top.
+  - *A client* buys rarely and much, and never because something was just paid. Nothing helps somebody who buys and then pays the same shop each week: after seven weeks nobody else fits.
+  - *The desk* neither combines purses nor runs the relay. Whoever runs both a desk and a shop keeps the two lists where nobody can match them, and of the desk's only what the law asks for.
 - *Whether a desk may pay out without knowing where the money came from* is a question of law in each country, and not decided here.
 
 **The limit for each day.** Otherwise an open phone empties everything at once, and all of §5 is worth nothing.
@@ -739,10 +741,14 @@ Whoever sells an asset for money, or pays out money for it, is called the *desk*
 - *Only a step changes `daily`,* and so only the person's keys. **Every change counts as a raise,** since nobody can see which it is: both proofs at once, or the wait, and never while a step can still be gone back over (§4.5). Whoever goes back gets the old one back with the list. *What that costs:* lowering it takes as long as raising it. Whoever is in a hurry switches the phone off.
 - Without `daily` nobody can pay hidden. "No limit" is a hidden number like any other, so nobody sees who has none.
 
-**How a payee finds their notes.** Trying all of them is 1.6 GB a day at ten payments a second. So **the payer picks the random bytes of `to` so that it begins with a few bits that belong to the payee on that day,** `H(person, day)`, and the payee fetches only the notes that begin like that. It needs no field, and at 8 bits some 256 hashes.
+**How a payee finds their notes.** Trying all of them is 1.6 GB a day at ten payments a second.
 
+- **Whoever asks for money puts a fresh sealed name into the bill,** and their device looks for exactly that one, through the relay. The payer also sends the note straight back over the way the bill came. (That part is reasoned.)
+- **For a payment nobody asked for, the payer makes the sealed name,** and picks its random bytes so that it begins with a few bits that belong to the payee on that day, `H(person, day)`. The payee tries only the notes that begin like that. It needs no field, and at 8 bits some 256 hashes.
+- **What a device makes for itself has random bits,** in a bill and above all for the desk. Otherwise the desk learns 8 bits of the person with each purchase, and two purchases are enough to find one among 10,000 names.
 - *How many bits* follows from the traffic of the day before last: so many that each group still has at least 2,500 notes, which is 5 to 10 MB a day. In a small ledger that is none. It is a rule for clients: only the payee can see whether a payer kept to it, and whoever doesn't hasn't paid.
-- *What it gives away:* whoever knows the payee's id knows which 2,500 or more payments of a day theirs are among, and by the day somebody who is paid very often stands out. Whoever fills a group with payments of their own makes the crowd smaller, and pays for each.
+- **Each day's group is fetched through the relay, over a connection of its own.** Whoever serves it sees 8 bits a day, and otherwise knows the person after two days.
+- *What it gives away:* whoever knows the payee's id can work out their group for every day. In groups of 2,500 it shows if somebody gets about 100 such payments on one day, or 18 a day over a month (aba5). That is fine for most people, and whoever gets many gifts does so under a name.
 
 **A stolen phone** knows the secrets and has the keys of the purses that are ready. *Purses:* any other device sends them all back at once, also those the thief made. Until then the thief can pay from them no more than the day's limit. *Coins:* whoever removes the phone or switches it off empties the seat, and from the next signed root on it can make nothing ready. The devices that stay write a new commitment with the same lasting secret.
 
@@ -764,9 +770,9 @@ Whoever sells an asset for money, or pays out money for it, is called the *desk*
 - *Money that has just come can't be paid on in the same moment.* It takes a signed root, a proof and the combining: minutes and not seconds (not measured). In a hurry the device hands in the whole proof, and everybody who decides has to fetch it.
 - *Whoever has used up the purses that are ready waits as well.* So a client makes some ready ahead, as many as the person usually needs in a week. After its seven days a purse can only go back.
 
-**What it takes** (computed by aba5, perhaps off by a factor of three)
+**What it takes** (computed by aba5 and perhaps off by a factor of three, except where it says measured)
 
-- *Making ready:* some 1.3 s in a browser on a fast machine, 5 s on one slowed to a quarter, and at least 0.33 GB. The proof has 0.40 to 0.44 MB.
+- *Making ready:* about 2 s in Chromium for the form chosen here (estimated). *Measured by aba5 on a trial circuit,* on a busy core and with honest proofs only: 128 steps 2.0 s and 363 KB, 512 steps 8.0 s and 383 KB, checked in 13 to 17 ms. Whether it refuses forged ones hasn't been tested yet.
 - *Combining* a hundred of them: 2 to 4 minutes on an ordinary laptop. A small ledger lives from its members' devices. At ten payments a second it takes some twenty laptops or two large servers, for speed and not for safety.
 - *What everybody who decides on a payment fetches:* about 17 KB each when combined, 0.64 MB with whole proofs. At ten a second that is 15 GB a day against 550. **So before ku switches it on, the combining has to be there.**
 
@@ -790,6 +796,7 @@ Whoever sells an asset for money, or pays out money for it, is called the *desk*
 - **All its keys lie in the names' own box:** first key, passkey key, code key and both secrets. Helpers can't bring them back, or together they could uncover the name. It names no helpers in its row either. **So whoever loses all devices and the code loses the money too,** and a client says that before the first payment to a name, together with the amount from which on it advises against.
 - **How many devices it has shows in the row, and when they change.** *Proposed:* a name has one standing device whose main key all the person's devices can work out, and no daily key, since two devices would use its numbers twice. If two of them pay at the same moment with the same running number, one is refused for free and takes the next one. No limit for each device then, but the one for the day. After a removal the next step names a new key.
 - **A name that votes or puts entries in order does so with a key of its own, on one device.** Two payments under one number are an accident, and one is refused. Two votes for one place are a lie and end that voter's say (tested by ae12), and two devices with one key would do that by themselves.
+- **Whoever validates does so under a name that they use for nothing else** ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §5), since it shows each hour whether they are there.
 - *Several names of one human* pay each other only in coins.
 
 ## 11. What replaces roles, offices and the rest
