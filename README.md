@@ -9,6 +9,7 @@ Rather than starting from a globally ordered blockchain and bolting applications
 > * Economic transitions apply provisionally at once and are authoritative once the domain's final cut covers them.
 > * The `CRL` reference evaluator (`packages/crl-ref`) and interpreter (`crates/crl-interpreter`, `crl-interpreter.wasm`) agree with the Lean model; ledger bindings run the interpreter. The extended `nanoda-lean4.wasm` proposition/AST checker is Phase 3 work.
 > * The ledger's rules are also written in Rust (`crates/ledger`), which is to replace the TypeScript kernel; no ledger runs them yet. The suites give them every request the Lean oracle gets, and both must answer alike.
+> * **Six contracts of the kit have no proof as they ship:** `vault`, `checkedVault`, `posts`, `treasury`, `motion` and `person`. Tests and the shared scenarios are all that speaks for them. There were proofs of earlier forms of them, but the contracts have changed since. The proofs about the other contracts, and those about every history of a ledger, are written over the rules from before the topics (Spec 14) and are not checked at present: `formal/lean/CheckAxioms.lean` lists each file with what it promised.
 > * Checkpoint-first boot from a Chronolog checkpoint is an explicit trust-bounded optimization, strictly distinct from independently replayed or validity-proven execution.
 
 ## Core Architectural Direction
