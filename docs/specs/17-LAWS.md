@@ -210,6 +210,8 @@ People pay into a fund. Whoever qualifies submits a trading strategy, which gets
 
 **Anybody can leave at any time,** also in the middle of a round. They get their part of all that the fund has, shares of the mandates among it, and can take their part out there too. Nobody has to name a price for that.
 
+**Joining with ku alone is for the time between two rounds.** Then everything is in ku, and what a share is worth is a division. In the middle of a round somebody could join at an old price and take from the others. Whoever brings at least their part of everything the fund has can join at any time (`can_join`).
+
 **"Back in ku by day 30" can be promised only in part:**
 
 - *Sure:* from that day the strategy can't trade, and anybody may enter the sale of what is left, for instance at a price that falls hour by hour. Nothing runs by itself, so somebody has to have a reason to do it, and the falling price gives them one.
