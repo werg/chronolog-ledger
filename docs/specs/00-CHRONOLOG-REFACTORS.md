@@ -3,7 +3,7 @@
 **Status:** Active foundational specification (Pass 5, 2026-12-22). It states what the ledger takes from Chronolog and what it still asks upstream.
 **Target upstream:** `@chronolog/peer-session` **0.3.3** from npm (Chronolog `5c2ba645`). The ledger vendors nothing.
 **Design:** Chronolog `docs/SOVEREIGN_DOMAINS.md` and `docs/FINALITY.md`. Steps of that design Chronolog does not run yet are upstream asks in §5.
-**Executable parity:** `conformance/chronolog-package.test.ts` checks the installed package (§4).
+**Executable parity:** `conformance/chronolog-package.test.ts` runs the ledger's interpreter in the installed release (§4).
 
 ---
 

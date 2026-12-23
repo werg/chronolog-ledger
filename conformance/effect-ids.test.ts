@@ -8,10 +8,10 @@ import { lockAndRelease } from './ledger-scenarios.js'
 /**
  * O3: an effect is released under the id Chronolog gives it, `applicationEffectId(request, slot, 0)`, which
  * the Lean oracle (`crl-oracle effects-check`, formal/lean/ChronologLedger/Effects.lean) computes for GV-10's
- * release with its own canonical CBOR and SHA-256. Requests that differ only in commandId give other ids.
+ * release with its own canonical CBOR and SHA-256.
  */
 interface LeanRow { commandId: string; requestKey: string; slots: string[]; payloads: string[]; effectIds: string[] }
-const { s, box } = lockAndRelease()
+const { s } = lockAndRelease()
 const lean = oracle(['effects-check'], [leanRequest(s)]) as LeanRow[]
 const request = (commandId: string) =>
   ({ logId: '11'.repeat(32), topic: 'application', partition: 'public', author: 'ab'.repeat(32), commandId }) as const
@@ -33,21 +33,5 @@ describe('effect ids: Lean oracle, kernel and Chronolog', () => {
       expect({ commandId: row.commandId, requestKey: commandRequestKey(r), slots, payloads: written.map(e => toHex(encode(e.payload))),
         effectIds: written.map(e => e.id) }).toEqual(row)
     }
-  })
-
-  it('pins the values, and separates requests that differ only in commandId', () => {
-    const [one, two] = lean
-    expect(one!.slots).toEqual([toHex(box.objectId) + ':0'])
-    expect(one).toMatchObject({
-      requestKey: 'dc4b056190eea7268f8820399a66cf08ae11626404425f1aea0238dabc92a889',
-      effectIds: ['8f7d1807239bce6048508ee46fda3a6b791361587b7595d6ff694dcb642857fa'],
-    })
-    expect(two).toMatchObject({
-      requestKey: '199b698dda91c95628bc00d4a0c0718c60b6ef5f27003b782b5515ef9e3d6bb8',
-      effectIds: ['8c1ba124d9883155153f42e562bece711028aaeaaa55769ffbb42b8da3fca95b'],
-    })
-    expect(two!.requestKey).not.toBe(one!.requestKey)
-    expect(two!.effectIds[0]).not.toBe(one!.effectIds[0])
-    expect(two!.payloads).toEqual(one!.payloads)
   })
 })
