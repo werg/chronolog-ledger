@@ -57,20 +57,15 @@ const TLC_MODELS = [
   { spec: 'ForcedInclusion', config: 'ForcedInclusion-one', expect: ['NoPhantom'] },
   { spec: 'ForcedInclusion', config: 'ForcedInclusion-quorum', expect: ['NothingLeftOut'] },
   { spec: 'ForcedInclusion', config: 'ForcedInclusion-liars', expect: ['NoPhantom'] },
-  // The authority in the ledger's own sequence, and recovery (docs/specs/09-LEAST-WORK.md): each violation leaves one rule out
+  // What an act or a payment counts for at its place in the sequence (docs/specs/09-LEAST-WORK.md §3), also after a change of orderer:
+  // each violation leaves one rule out. Who changes the orderer, and how far a device goes back, is OrderTerms.tla in Chronolog
   { spec: 'SequencedAuthority', config: 'SequencedAuthority', expect: 'ok' },
-  { spec: 'SequencedAuthority', config: 'SequencedAuthority-honest', expect: 'ok' },
-  { spec: 'SequencedAuthority', config: 'SequencedAuthority-outrun', expect: 'ok' },
-  { spec: 'SequencedAuthority', config: 'SequencedAuthority-twice', expect: 'ok' },
-  { spec: 'SequencedAuthority', config: 'SequencedAuthority-twicefork', expect: 'ok' },
-  { spec: 'SequencedAuthority', config: 'SequencedAuthority-deadkey', expect: ['NeverDead'] },
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority-change', expect: 'ok' },
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority-fork', expect: 'ok' },
+  { spec: 'SequencedAuthority', config: 'SequencedAuthority-long', expect: 'ok' },
   { spec: 'SequencedAuthority', config: 'SequencedAuthority-unseen', expect: ['SeenBefore'] },
   { spec: 'SequencedAuthority', config: 'SequencedAuthority-stale', expect: ['NothingStale'] },
   { spec: 'SequencedAuthority', config: 'SequencedAuthority-byheight', expect: ['NothingStale'] },
-  { spec: 'SequencedAuthority', config: 'SequencedAuthority-twostarts', expect: ['OneStart'] },
-  { spec: 'SequencedAuthority', config: 'SequencedAuthority-below', expect: ['HeadStays'] },
-  { spec: 'SequencedAuthority', config: 'SequencedAuthority-far', expect: ['FinalStays'] },
-  { spec: 'SequencedAuthority', config: 'SequencedAuthority-unreported', expect: ['ReportedStays'] },
   // A claim on another log's money waits in the log that pays, and a step or two batches of one term hold it up
   { spec: 'ClaimWaits', config: 'ClaimWaits', expect: 'ok' },
   { spec: 'ClaimWaits', config: 'ClaimWaits-goeson', expect: ['OnlyTrue'] },
