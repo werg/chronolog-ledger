@@ -32,6 +32,32 @@ export function merged(a: IntentPlan, b: IntentPlan): IntentPlan[] {
   return (shared ? [[...all(a), ...own(b)], [...own(a), ...all(b)], [...all(a), ...all(b)]] : [[...all(a), ...all(b)]]).map(outputs => ({ ...plan, outputs }))
 }
 
+/**
+ * After the pairs, three or four moves at once are drawn at random, for so long at each time. To look longer:
+ * MEETING_MS=600000 MEETING_SEED=7 npx vitest run packages/kit/src/checked-meeting.test.ts
+ */
+export const SEED = Number(process.env.MEETING_SEED ?? 1), MS = Number(process.env.MEETING_MS ?? 1000)
+let drawn = SEED
+/** mulberry32. A plain linear congruential generator repeats itself in ways that miss whole kinds of combinations. */
+export const below = (n: number) => {
+  drawn = (drawn + 0x6d2b79f5) | 0
+  let x = Math.imul(drawn ^ (drawn >>> 15), 1 | drawn)
+  x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x
+  return Math.floor(((x ^ (x >>> 14)) >>> 0) / 2 ** 32 * n)
+}
+/** The ids of what is made decide in which order guards are asked: with these drawn too, a seed says it all. For `crypto.getRandomValues`. */
+export const drawnBytes: Crypto['getRandomValues'] = xs => { const b = xs as unknown as Uint8Array; for (let i = 0; i < b.length; i++) b[i] = below(256); return xs }
+/** Three moves, now and then four, each with something to do with one before it: every way to do them at once. */
+export function several<T extends { readonly name: string; readonly plan: IntentPlan }>(all: readonly T[], meet: (a: T, b: T) => boolean): { readonly name: string; readonly plans: readonly IntentPlan[] } {
+  const at = [all[below(all.length)]!]
+  for (const n = 3 + Number(below(4) === 0); at.length < n;) {
+    const next = all.filter(b => !at.includes(b) && at.some(a => meet(a, b)))
+    if (!next.length) return { name: '', plans: [] }
+    at.push(next[below(next.length)]!)
+  }
+  return { name: at.map(a => a.name).join(' + '), plans: at.slice(1).reduce((plans, b) => plans.flatMap(a => merged(a, b.plan)), [at[0]!.plan]) }
+}
+
 /** Runs plans by the thousand: whoever a plan names has signed it, and what was found once is not looked for again. */
 export function trying(ledger: TestLedger) {
   const host = { ...TEST_HOST, verifySignature: () => true }, holds = findingHolds(host), seen = new Map<string, boolean>()

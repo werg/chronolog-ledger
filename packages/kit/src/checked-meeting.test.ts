@@ -1,28 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
-import { equalBytes, toHex, type Claim, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
+import { committeeConfigHash, committeeOf, equalBytes, toHex, type Claim, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import { ledgerStateRoot, type LedgerState } from '@chronolog-ledger/ledger-program'
 import {
-  accountOf, answer, ask, begin, CheckedBridge, closeChecked, credit, openCheckedVault, openTicket, payCheckedExit, post, postable, readCheckedVault, readNote, readPost, readQuestion, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
+  accountOf, answer, ask, begin, CheckedBridge, closeChecked, credit, followCheckedHandover, openCheckedVault, openTicket, payCheckedExit, post, postable, readCheckedVault, readHandover, readNote, readPost, readQuestion, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
   takeCheckedClaim, type Asks, type CheckedVaultTerms, type IntentPlan, type Shown, type Signer,
 } from './index.js'
 import { NEAR_MS } from './notes.js'
-import { alice, bob, carol, L2, lie, mallory, people, poster, TERMS, trading, trust, usd } from './checked-world.js'
-import { merged, trying } from './meeting.js'
+import { alice, bob, carol, heirs, L2, lie, mallory, members, people, poster, TERMS, trading, trust, usd } from './checked-world.js'
+import { below, drawnBytes, merged, MS, SEED, several, trying } from './meeting.js'
 import { TEST_LEDGER } from './testing.js'
-
-/**
- * After the pairs, three or four moves at once are drawn at random, for so long at each time. To look longer:
- * MEETING_MS=600000 MEETING_SEED=7 npx vitest run packages/kit/src/checked-meeting.test.ts
- */
-const SEED = Number(process.env.MEETING_SEED ?? 1), MS = Number(process.env.MEETING_MS ?? 1000)
-let drawn = SEED
-/** mulberry32. A plain linear congruential generator repeats itself in ways that miss whole kinds of combinations. */
-const below = (n: number) => {
-  drawn = (drawn + 0x6d2b79f5) | 0
-  let x = Math.imul(drawn ^ (drawn >>> 15), 1 | drawn)
-  x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x
-  return Math.floor(((x ^ (x >>> 14)) >>> 0) / 2 ** 32 * n)
-}
 
 interface Move { readonly name: string; readonly plan: IntentPlan }
 const hex = (o: { objectId: Uint8Array }) => toHex(o.objectId)
@@ -66,6 +52,12 @@ async function meetings() {
       // A message for what some other move pays into the vault
       for (const amount of [TERMS.fee, TERMS.bond]) add(`claim ${amount} paid into ${n}`, () => ({ signers: [mallory.principalId], refs: [v.object], outputs: [bridge.deposit(v.object, { from: mallory.principalId, to: mallory.principalId, amount }).outputs![0]!] }))
       for (const p of h.posts.values()) add(`stand ${n} by ${tell(p.object)}`, () => stand(v.object, p.object, mallory.principalId))
+      // The committee it believes, three of its four, and two; the next one, by itself; and the first handover once more
+      const [now_, next] = equalBytes(v.away.trust, trust) ? [members, heirs] : [heirs, members], to = committeeOf(next), hand = (by: readonly Signer[], era = v.away.era) => followCheckedHandover(v.object, w.hands(era, by, committeeOf(now_), to, v.object.objectId), mallory.principalId)
+      add('hand over ' + n, () => hand(now_.slice(0, 3)))
+      add('hand over by half ' + n, () => hand(now_.slice(0, 2)))
+      add('hand over to themselves ' + n, () => hand(next))
+      if (v.away.era > 0n) add('hand over again ' + n, () => hand(now_, 0n))
       if (state) {
         const at = { domainStateRoot: v.tip!.root, executedThroughMs: v.tip!.throughMs }, left = state.accounts.get(toHex(alice.principalId) + toHex(w.bridge.claim.resourceId))?.balance ?? 0n
         if (state.objects.has(hex(exit))) { const x = await w.show(exit, at); add('exit ' + n, () => payCheckedExit(v.object, x, mallory.principalId)) }
@@ -108,16 +100,24 @@ async function meetings() {
     for (const v of a.vaults.values()) {
       const n = b.vaults.get(hex(v.object))
       if (!n) { out.push('a vault is gone'); continue }
-      const fixed = ({ tip: _t, closing: _c, object: _o, ...rest }: CheckedVaultTerms & { object: unknown }) => rest, me = accountOf(v.object)
+      const fixed = ({ tip: _t, closing: _c, object: _o, away: _a, ...rest }: CheckedVaultTerms & { object: unknown }) => rest, me = accountOf(v.object)
       expect(fixed(n)).toEqual(fixed(v))
+      const handed = !equalBytes(n.away.trust, v.away.trust) || n.away.era !== v.away.era
+      if (handed) {
+        const known = equalBytes(v.away.trust, trust) ? members : heirs, said = (plan.statements ?? []).filter(s => { const h = readHandover([s]); return equalBytes(h.contract, v.object.objectId) && h.era === v.away.era && equalBytes(h.to, n.away.trust) })
+        no(known.filter(k => said.some(s => s.core.signers.some(x => equalBytes(x, k.principalId)))).length >= 3, 'handed over by too few')
+        no(n.away.era === v.away.era + 1n && !(v.closing !== null && old(v.closing, TERMS.closeMs)), 'handed over out of turn')
+      }
+      for (const k of ['rules', 'logId', 'domainIdHash'] as const) no(equalBytes(n.away[k], v.away[k]), 'another ledger')
       const tip = JSON.stringify([n.tip, v.tip].map(t => t && [toHex(t.root), toHex(t.post), String(t.throughMs)])), moved = JSON.parse(tip)[0]?.join() !== JSON.parse(tip)[1]?.join()
+      no(!handed || !moved && v.closing === n.closing, 'handed over while something else happens')
       if (moved && !v.tip) no(equalBytes(n.tip!.post, new Uint8Array(32)) && signs(v.founder), 'begun by somebody else')
       else if (moved) {
         const p = n.tip && a.posts.get(toHex(n.tip.post))
         if (!p) out.push('a state by no post')
         else {
           no(old(p.atMs, TERMS.finalMs), 'a state before its time')
-          no(equalBytes(p.vault, v.object.objectId) && equalBytes(p.base, v.tip!.post) && equalBytes(p.claim.to, n.tip!.root) && p.claim.throughMs === n.tip!.throughMs, 'another post\'s state')
+          no(equalBytes(p.away.trust, v.away.trust) && equalBytes(p.vault, v.object.objectId) && equalBytes(p.base, v.tip!.post) && equalBytes(p.claim.to, n.tip!.root) && p.claim.throughMs === n.tip!.throughMs, 'another post\'s state')
           no(!b.posts.has(hex(p.object)), 'a post that stood is still there')
         }
       }
@@ -131,7 +131,7 @@ async function meetings() {
       const paid = (plan.withdrawals ?? []).filter(x => equalBytes(x.principalId, me)).reduce((n, x) => n + x.amount, 0n)
       no(balance(after, me) + paid >= balance(w.home.state, me) + made + BigInt(forfeits) * TERMS.bond + BigInt(fees) * TERMS.fee, 'money that is nobody\'s was taken')
       if (paid > 0n) {
-        no(!moved && (v.closing === null || old(v.closing, TERMS.closeMs)), 'paid while something else happens')
+        no(!moved && !handed && (v.closing === null || old(v.closing, TERMS.closeMs)), 'paid while something else happens')
         const x = plan.imports?.[0]?.from
         no(plan.imports?.length === 1 && equalBytes(x!.attestation.domainStateRoot, v.tip!.root), 'paid by another state')
         const row = x?.row, owed = row?.kind === 'object' ? (equalBytes(row.object.objectId, exit.objectId) ? [100n, bob] as const : null) : row?.kind === 'account' ? [row.balance, alice] as const : [100n, alice] as const
@@ -188,14 +188,8 @@ async function meetings() {
     }
     const meet = (a: typeof all[number], b: typeof a) => a !== b && [...a.touches].some(x => b.touches.has(x))
     for (const until = Date.now() + MS; Date.now() < until; await new Promise(setImmediate)) {
-      const at = [all[below(all.length)]!]
-      for (const n = 3 + Number(below(4) === 0); at.length < n;) {
-        const next = all.filter(b => !at.includes(b) && at.some(a => meet(a, b)))
-        if (!next.length) break
-        at.push(next[below(next.length)]!)
-      }
-      if (at.length < 3) continue
-      for (const plan of at.slice(1).reduce((plans, b) => plans.flatMap(a => merged(a, b.plan)), [at[0]!.plan])) { many[0]!++; if (look(at.map(a => a.name).join(' + '), plan)) many[1]!++ }
+      const { name, plans } = several(all, meet)
+      for (const plan of plans) { many[0]!++; if (look(name, plan)) many[1]!++ }
     }
   }
   return { w, second, deposit, exit, honest, false_, make, asks, lied: shown, moves, run, round, wrong, found, accepted, tried: () => tried, many }
@@ -203,8 +197,7 @@ async function meetings() {
 
 describe('whatever meets in one transition', () => {
   it('leaves a checked vault, its posts and its questions as they should be', async () => {
-    // The ids of what is made decide in which order guards are asked: with these drawn too, a seed says it all
-    vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation(xs => { const b = xs as unknown as Uint8Array; for (let i = 0; i < b.length; i++) b[i] = below(256); return xs })
+    vi.spyOn(globalThis.crypto, 'getRandomValues').mockImplementation(drawnBytes)
     const m = await meetings(), { w } = m
     w.home.apply(openTicket(w.vault.objectId, alice.principalId, carol.principalId))
     const good = await m.make(w.vault, m.honest, poster), bad = await m.make(w.vault, m.false_, mallory), other = await m.make(m.second, m.false_, mallory)
@@ -220,6 +213,11 @@ describe('whatever meets in one transition', () => {
     await m.round('overdue')
     w.wait(TERMS.finalMs - TERMS.answerMs)
     await m.round('final')
+    // By a committee that took over, no post of the one before counts any more
+    const before = w.home.state
+    w.home.apply(followCheckedHandover(w.vault, w.hands(0n, members.slice(0, 3)), mallory.principalId))
+    await m.round('handed over')
+    w.home.state = before
     // Were it a moment earlier, this would be told as wrong
     const stands = stand(w.vault, good, mallory.principalId), stood = m.run(stands)
     expect([stood.code, m.wrong(stands, stood.state)]).toEqual(['accepted', []])
@@ -240,7 +238,8 @@ describe('whatever meets in one transition', () => {
     if (process.env.MEETING_MS) console.log(`seed ${SEED}: ${m.tried()} transitions, ${m.many[0]} of them of three or four moves, of which ${m.many[1]} were accepted`)
     expect(m.found, `MEETING_SEED=${SEED} MEETING_MS=${MS}`).toEqual([])
     // Nothing is found where nothing is tried: each kind of move went through at some time, and so did pairs of them
-    for (const move of ['begin', 'deposit', 'post', 'post lie', 'ask', 'ask data', 'answer', 'strike by', 'stand by', 'take back', 'take back question', 'exit', 'close', 'close by deposit', 'claim', 'sell ticket',
-      'stand by + strike by', 'stand by + answer', 'stand by + stand by', 'stand by + take back', 'close + strike by', 'answer + answer', 'strike by + strike by']) expect(m.accepted).toContain(move)
+    for (const move of ['begin', 'deposit', 'post', 'post lie', 'ask', 'ask data', 'answer', 'strike by', 'stand by', 'take back', 'take back question', 'exit', 'close', 'close by deposit', 'claim', 'sell ticket', 'hand over',
+      'stand by + strike by', 'stand by + answer', 'stand by + stand by', 'stand by + take back', 'close + strike by', 'answer + answer', 'strike by + strike by', 'hand over + answer', 'hand over + strike by']) expect([...m.accepted]).toContain(move)
+    for (const move of ['hand over by half', 'hand over to themselves', 'hand over again']) expect(m.accepted).not.toContain(move)
   }, 900_000)
 })
