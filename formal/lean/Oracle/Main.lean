@@ -74,8 +74,8 @@ structure Step where
   maxFuel : Nat
   statements : List ByteArray
   sources : List ImportSource
-  /-- Each carried import's bytes, and the entries of the state it is from (`Imports.lean`). -/
-  imports : List (ByteArray × List (ByteArray × ByteArray))
+  /-- Each carried import's bytes. -/
+  imports : List ByteArray
   evidence : List ByteArray
 
 structure Request where
@@ -127,9 +127,8 @@ def readRow (v : CborVal) : Result ImportedRow := do
     return .unused (← Read.digest a) (← Read.digest i)
   | _ => throw Read.invalid
 
-/-- A carried import but for its `proof`, in whose place the kernel here opens the whole tree. -/
-def readImport (entries : List (ByteArray × ByteArray)) (v : CborVal) : Result LedgerImport := do
-  let [attestation, certificate, committee, row, _] ← Read.record ["attestation", "certificate", "committee", "row", "proof"] v | throw Read.invalid
+def readImport (v : CborVal) : Result LedgerImport := do
+  let [attestation, certificate, committee, row, proof] ← Read.record ["attestation", "certificate", "committee", "row", "proof"] v | throw Read.invalid
   let [logId, domainId, contractHash, configHash, through, input, execution, root] ← Read.record ["logId", "domainId", "contractHash",
     "committeeConfigHash", "executedThroughMs", "executedInputFrontierHash", "executionFrontierHash", "domainStateRoot"] attestation
     | throw Read.invalid
@@ -142,12 +141,9 @@ def readImport (entries : List (ByteArray × ByteArray)) (v : CborVal) : Result 
     attestation := ⟨← Read.digest logId, ← Read.text domainId, ← Read.digest contractHash, ← Read.digest configHash, ← Read.u64 through,
       ← Read.digest input, ← Read.digest execution, ← Read.digest root⟩
     certificate := { qcKind := .execution, committeeConfigHash := ← Read.digest config, signerBitmap := ← Read.bytes bitmap, signatures }
-    committee := ← Read.list readMember committee, row := ← readRow row, entries }
+    committee := ← Read.list readMember committee, row := ← readRow row, proof := ← Read.bytes proof }
 
-abbrev Tree := List (ByteArray × ByteArray)
-
-/-- `trees` are the states of other ledgers; an import names its own by position. -/
-def readStep (keys : List ByteArray) (sources : List ImportSource) (trees : List Tree) (v : CborVal) : Result Step := do
+def readStep (keys : List ByteArray) (sources : List ImportSource) (v : CborVal) : Result Step := do
   let .array [intent, time, fact, cut, own, revoked, caps, programs, fuel, statements, from_, imports, evidence] := v | throw "oracle:step"
   return {
     intent := ← Read.bytes intent, effectiveTimeMs := ← Read.u64 time, factId := ← Read.digest fact,
@@ -155,18 +151,15 @@ def readStep (keys : List ByteArray) (sources : List ImportSource) (trees : List
     revokedPrincipals := ← Read.list Read.digest revoked, caps := ← Read.list (pair Read.digest Read.bytes) caps,
     openPrograms := ← Read.flag programs, maxFuel := ← Read.u64 fuel, statements := ← Read.list Read.bytes statements,
     sources := (← Read.opt (Read.list readSource) from_).getD sources,
-    imports := ← Read.list (pair Read.bytes fun i => do
-      let some tree := trees[← Read.u64 i]? | throw "oracle:tree"
-      return tree) imports, evidence := ← Read.list Read.bytes evidence }
+    imports := ← Read.list Read.bytes imports, evidence := ← Read.list Read.bytes evidence }
 
 def readRequest (raw : ByteArray) : Result Request := do
-  let .array [logId, domainId, keys, sources, trees, entries, steps] ← decodeLedgerCbor raw | throw "oracle:request"
+  let .array [logId, domainId, keys, sources, entries, steps] ← decodeLedgerCbor raw | throw "oracle:request"
   let keys ← Read.list Read.bytes keys
   let sources ← Read.list readSource sources
-  let trees ← Read.list (Read.list (pair Read.bytes Read.bytes)) trees
   let entries ← Read.list (pair Read.text Read.bytes) entries
   let state ← entries.foldlM (fun s (k, v) => readEntry s k v) { logId := ← Read.digest logId, domainId := ← Read.text domainId }
-  return ⟨state, ← Read.list (readStep keys sources trees) steps⟩
+  return ⟨state, ← Read.list (readStep keys sources) steps⟩
 
 /-- What a binder gives `genesisState`. -/
 def readGenesis (raw : ByteArray) : Result Genesis := do
@@ -193,7 +186,7 @@ def slotId (slot : String) : Digest32 := sha256 slot.toUTF8
 def decodeStep (x : Step) : Result (TransitionIntent × BatchContext) := do
   let intent ← decodeAs Read.transitionIntent x.intent
   let statements ← x.statements.mapM (decodeAs Read.statement)
-  let imports ← x.imports.mapM fun (raw, entries) => decodeAs (readImport entries) raw
+  let imports ← x.imports.mapM (decodeAs readImport)
   return (intent, {
     effectiveTimeMs := x.effectiveTimeMs, factId := x.factId, authorityCutMs := x.authorityCutMs,
     keys := x.keys.map fun k => (principalId k, k), revokedPrincipals := x.revokedPrincipals, caps := x.caps,
@@ -381,6 +374,12 @@ def prollyCheck : List String := Prolly.vectors.map fun (name, entries, expected
   json [("vector", quote name), ("root", quote actual), ("height", toString height),
     ("matches", toString (actual == expected && height == expectedHeight))]
 
+/-- Whether a proof shows that the entry of a key in the tree with a root is a value, or that none is. -/
+def proofVerdict (raw : ByteArray) : Result Bool := do
+  let .array [root, key, value, proof] ← decodeLedgerCbor raw | throw "oracle:request"
+  let (root, key, value, proof) := (← Read.digest root, ← Read.bytes key, ← Read.opt Read.bytes value, ← Read.bytes proof)
+  return (Prolly.readProof proof >>= Prolly.checkProof root key value).toBool
+
 /-- What takes only arguments. -/
 def command (args : List String) : Result (List String) := do
   match args with
@@ -413,6 +412,7 @@ def lineCommand (name : String) (raw : ByteArray) : Result (List String) := do
   | "tx" => return [json (← describeTx raw)]
   | "statement" => return [json (← describeStatement raw)]
   | "effects-check" => effectsCheck (← readRequest raw)
+  | "proof-check" => return [toString (← proofVerdict raw)]
   | "export-check" => return [json (← exportCheck (← readRequest raw))]
   | _ => throw "invalid_command"
 
@@ -428,7 +428,7 @@ def finish : Result (List String) → IO UInt32
 
 def main (args : List String) : IO UInt32 := do
   let [name] := args | finish (Oracle.command args)
-  unless ["run", "genesis", "tx", "statement", "effects-check", "export-check"].contains name do return ← finish (Oracle.command args)
+  unless ["run", "genesis", "tx", "statement", "effects-check", "proof-check", "export-check"].contains name do return ← finish (Oracle.command args)
   let input ← (← IO.getStdin).readToEnd
   for line in (input.splitOn "\n").filter (· ≠ "") do
     let code ← finish (do Oracle.lineCommand name (← Oracle.fromHex line))

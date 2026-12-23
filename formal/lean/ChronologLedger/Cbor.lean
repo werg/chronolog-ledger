@@ -31,7 +31,7 @@ def nullable {α : Type} (f : α → CborVal) (x : Option α) : CborVal :=
 def casRef (h : Digest32) : CborVal := .array [.text "cas", .bytes h]
 def byteStrings (xs : List ByteArray) : CborVal := .array (xs.map .bytes)
 
-private def headBytes (major n : Nat) : ByteArray :=
+def headBytes (major n : Nat) : ByteArray :=
   let base := 32 * major
   if n < 24 then ByteArray.empty.push (base + n).toUInt8
   else
@@ -41,10 +41,10 @@ private def headBytes (major n : Nat) : ByteArray :=
 
 def maxCborBytes : Nat := 1048576
 
-private def appendBounded (a b : ByteArray) : Result ByteArray :=
+def appendBounded (a b : ByteArray) : Result ByteArray :=
   if a.size + b.size > maxCborBytes then .error "codec:byte_limit" else .ok (a ++ b)
 
-private def encodeAt : Nat → CborVal → Result ByteArray
+def encodeAt : Nat → CborVal → Result ByteArray
   | 0, _ => .error "codec:depth_limit"
   | d+1, v => do
     match v with

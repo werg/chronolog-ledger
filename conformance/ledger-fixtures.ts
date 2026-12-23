@@ -89,7 +89,7 @@ export interface Step {
   /** The transition's canonical bytes, and its statements'. */
   intent: Uint8Array
   statements: readonly Uint8Array[]
-  imports: readonly Pick<Carried, 'bytes' | 'entries'>[]
+  imports: readonly Pick<Carried, 'bytes'>[]
   evidence: readonly Uint8Array[]
   keys: readonly Uint8Array[]
   time: bigint
@@ -226,11 +226,10 @@ export function oracle(args: readonly string[], lines: readonly Uint8Array[] = [
 export function leanRequest(s: Scenario): Uint8Array {
   const keys = SIGNERS.map(x => x.publicKey), shared = keys.map(toHex).join()
   const sources = (all: readonly ImportSource[]) => all.map(x => [x.logId, x.domainId, x.committeeConfigHash])
-  const trees = [...new Set(s.steps.flatMap(x => x.imports.map(i => i.entries)))]
-  return encode([LEDGER.logId, LEDGER.domainId, keys, sources(s.binding.sources), trees.map(t => t.map(([k, v]) => [utf8(k), utf8(v)])), Object.entries(s.entries()).map(([k, v]) => [k, fromHex(v)]),
+  return encode([LEDGER.logId, LEDGER.domainId, keys, sources(s.binding.sources), Object.entries(s.entries()).map(([k, v]) => [k, fromHex(v)]),
     s.steps.map(x => [x.intent, x.time, x.factId, x.binding.cut, x.keys.map(toHex).join() === shared ? null : x.keys, x.binding.revoked,
       x.binding.caps.map(([p, role]) => [p, utf8(role)]), x.binding.programs === 'open', x.binding.maxFuel, x.statements,
-      x.binding.sources === s.binding.sources ? null : sources(x.binding.sources), x.imports.map(i => [i.bytes, BigInt(trees.indexOf(i.entries))]), x.evidence])])
+      x.binding.sources === s.binding.sources ? null : sources(x.binding.sources), x.imports.map(i => i.bytes), x.evidence])])
 }
 /** What Lean's `genesisState` makes of each genesis: the root it starts from, or the refusal. */
 export function leanGenesis(all: readonly Scenario['genesis'][]) {

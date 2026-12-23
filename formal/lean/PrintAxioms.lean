@@ -11,6 +11,7 @@ open ChronologLedger
 #print axioms transition_stays_home
 #print axioms refused_unchanged
 #print axioms imports_attested
+#print axioms Prolly.proof_sound
 #print axioms import_judged
 #print axioms import_used_once
 #print axioms predicate_decides_supply

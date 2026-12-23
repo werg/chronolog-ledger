@@ -4,10 +4,13 @@ import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { ContentAddressedStore, MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/kernel'
 import { createBuiltinRuntime, sqliteProvider } from '@chronolog/peer-session'
-import { utf8 } from '@chronolog-ledger/core'
-import { createEmptyProllyTreeSync, isProllyBoundary, mutateProllyTreeSync, prollyTreeRoot } from '@chronolog/peer-session'
+import { fromHex, toHex, utf8 } from '@chronolog-ledger/core'
+import {
+  computeProllyRootHeaderHash, createEmptyProllyTreeSync, decodeProllyProof, encodeProllyProof, isProllyBoundary, mutateProllyTreeSync, prollyTreeRoot, proveProllyLookup, verifyProllyProof,
+  type ProllyProof,
+} from '@chronolog/peer-session'
 import { EMPTY_TABLES_ROOT, genesisState, LedgerState, prollyTablesBackend, type LedgerTablesBackend, type TableOp } from '@chronolog-ledger/ledger-program'
-import { kernelStep, leanRows, LEDGER, type Step } from './ledger-fixtures.js'
+import { encode, kernelStep, leanRows, LEDGER, oracle, type Step } from './ledger-fixtures.js'
 import { lockAndRelease } from './ledger-scenarios.js'
 
 /**
@@ -233,4 +236,81 @@ describe('tree vectors: package prolly, Lean Prolly.lean and the pinned roots', 
     expect(lines.map(l => l.vector)).toEqual(Object.keys(PINNED))
     for (const l of lines) expect([l.vector, l.root, l.height, l.matches]).toEqual([l.vector, PINNED[l.vector]![0], PINNED[l.vector]![1], true])
   })
+
+  /**
+   * What `proof_sound` (`ProllyPath.lean`) is about: Lean's transcription of `decodeProllyProof` and
+   * `verifyProllyProof` accepts the same bytes, asked as an import's check asks (`imports.ts`).
+   */
+  interface Asked { name: string; root: string; key: Uint8Array; value: Uint8Array | null; proof: Uint8Array }
+  const accepts = ({ root, key, value, proof }: Asked) => {
+    try {
+      const p = decodeProllyProof(proof)
+      return verifyProllyProof(root, p, { expectedKey: key, expectedKeyMode: 'order-keyed', expectedDomain: DOMAIN, ...(value ? { expectedValue: value } : {}) }).valid &&
+        p.kind === (value ? 'inclusion' : 'absence')
+    } catch { return false }
+  }
+  /** Every proof with one number, byte string, side, reason or list of it changed; with `rehash`, asked against the root the changed header has. */
+  function* changed(asked: Asked): Generator<Asked> {
+    const proof = decodeProllyProof(asked.proof)
+    function* variants(x: unknown, path: string): Generator<[string, unknown]> {
+      if (x instanceof Uint8Array) {
+        if (x.length > 0) yield [path + ' flipped', x.map((b, i) => i === x.length - 1 ? b ^ 1 : b)]
+        yield [path + ' longer', new Uint8Array([...x, 0])]
+      } else if (typeof x === 'number') { yield [path + ' + 1', x + 1]; yield [path + ' - 1', x - 1] }
+      else if (typeof x === 'string') {
+        for (const other of x === 'left' || x === 'right' ? ['left', 'right'] : /^[0-9a-f]{64}$/.test(x) ? ['0'.repeat(64)] :
+          ['order-keyed', 'hash-keyed'].includes(x) ? ['order-keyed', 'hash-keyed'] : ['empty', 'below-min', 'above-max', 'between'].includes(x) ? ['empty', 'below-min', 'above-max', 'between'] : [])
+          if (other !== x) yield [`${path} as ${other}`, other]
+      } else if (Array.isArray(x)) {
+        if (x.length > 0) { yield [path + ' shorter', x.slice(1)]; yield [path + ' cut', x.slice(0, -1)]; yield [path + ' doubled', [...x, x[x.length - 1]]] }
+        if (x.length > 1) yield [path + ' reversed', [...x].reverse()]
+        for (const [i, y] of x.entries()) for (const [n, z] of variants(y, `${path}[${i}]`)) yield [n, x.map((old: unknown, j) => i === j ? z : old)]
+      } else if (typeof x === 'object' && x !== null)
+        for (const [k, y] of Object.entries(x)) if (k !== 'kind') for (const [n, z] of variants(y, `${path}.${k}`)) yield [n, { ...x, [k]: z }]
+    }
+    for (const [name, x] of variants(proof, '')) {
+      const p = x as ProllyProof
+      let bytes: Uint8Array
+      try { bytes = encodeProllyProof(p) } catch { continue }
+      yield { ...asked, name: `${asked.name}: ${name}`, proof: bytes }
+      if (!name.startsWith('.rootHeader')) continue
+      try { yield { ...asked, name: `${asked.name}: ${name}, root too`, proof: bytes, root: computeProllyRootHeaderHash(p.rootHeader) } } catch { continue }
+    }
+    const { left, right } = proof as { left?: unknown; right?: unknown }
+    if (left && right) yield { ...asked, name: asked.name + ': neighbours swapped', proof: encodeProllyProof({ ...proof, left: right, right: left } as ProllyProof) }
+    for (const cut of [0, asked.proof.length - 1]) yield { ...asked, name: `${asked.name}: ${cut} bytes`, proof: asked.proof.slice(0, cut) }
+    yield { ...asked, name: asked.name + ': another root', root: PINNED.n3![0] === asked.root ? PINNED.n40![0] : PINNED.n3![0] }
+    yield { ...asked, name: asked.name + ': another key', key: utf8('objects/x') }
+    yield { ...asked, name: asked.name + ': another value', value: utf8('00') }
+    yield { ...asked, name: asked.name + ': the other kind', value: asked.value ? null : utf8('00') }
+  }
+
+  it('accepts the same proofs in Lean and in the package, real and changed', async () => {
+    const real: Asked[] = [], tampered: Asked[] = []
+    for (const [name, [root, , entries]] of Object.entries(PINNED)) {
+      const cas = new ContentAddressedStore({ store: new MemoryBytesStore() })
+      const all = [...entries()].sort((a, b) => toHex(a.key) < toHex(b.key) ? -1 : 1)
+      const tree = mutateProllyTreeSync(cas, createEmptyProllyTreeSync(cas, { keyMode: 'order-keyed', domain: DOMAIN, partition: 'public' }),
+        all.map(e => ({ type: 'set' as const, ...e })), { partition: 'public' })
+      expect(tree).toBe(root)
+      const at = [...new Set([0, 1, 18, 19, 255, 256, all.length >> 1, all.length - 1])].filter(i => i >= 0 && i < all.length)
+      const keys = [...at.map(i => [`entry ${i}`, all[i]!.key, all[i]!.value] as const), ['below', utf8('a'), null] as const, ['above', utf8('z'), null] as const,
+        ...at.map(i => [`after ${i}`, new Uint8Array([...all[i]!.key, 0]), null] as const)]
+      for (const [where, key, value] of keys) {
+        const asked = { name: `${name} ${where}`, root, key, value, proof: encodeProllyProof(await proveProllyLookup(cas, root, key)) }
+        real.push(asked)
+        if (['empty', 'n3', 'n58'].includes(name)) tampered.push(...changed(asked))
+      }
+    }
+    const kernel = (all: readonly Asked[]) => all.map(x => [x.name, accepts(x)])
+    const lean = (all: readonly Asked[]) => {
+      const verdicts = oracle(['proof-check'], all.map(x => encode([fromHex(x.root), x.key, x.value, x.proof])))
+      return all.map((x, i) => [x.name, verdicts[i]])
+    }
+    expect(kernel(real)).toEqual(real.map(x => [x.name, true]))
+    expect(lean(real)).toEqual(kernel(real))
+    console.info('prolly proofs compared:', real.length, 'real,', tampered.length, 'changed,', kernel(tampered).filter(x => x[1]).length, 'of them still true')
+    expect(tampered.length).toBeGreaterThan(500)
+    expect(lean(tampered)).toEqual(kernel(tampered))
+  }, 120_000)
 })

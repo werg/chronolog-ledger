@@ -859,8 +859,8 @@ function imports(): Scenario[] {
   no('an object that holds more', absent, early, { as: { ...box40, resources: [{ resourceId: silver.resourceId, amount: 400n }] } })
   no('an object at its next version', absent, early, { as: { ...box40, version: 1n } })
   no('an object in place of another', absent, later, { as: sack }, box25)
-  // The box is in that state, but the path leads to another: Lean, which opens whole trees, is given none
-  use(p, 'an object by the path of another', wrap(40n), absent + '@3', [{ ...later.carry(box25, { as: box40 }), entries: [] }])
+  // The box is in that state, but the path leads to another
+  use(p, 'an object by the path of another', wrap(40n), absent + '@3', [later.carry(box25, { as: box40 })])
   no('an object the state no longer has', absent, early, { attestation: { domainStateRoot: later.carry(box40).value.attestation.domainStateRoot } }, sack)
   no('an account that holds more', absent, early, { as: { ...clerks, balance: 8n } }, clerks)
   no('an account of someone else', absent, early, { as: { ...clerks, principalId: warden.principalId } }, clerks)

@@ -6,11 +6,10 @@ import { emptyState, genesisState, LedgerState, ledgerStateRoot, prollyTablesBac
 import type { Signer } from '@chronolog-ledger/kit'
 import { descriptor, fixed, genesisObject } from './ledger-fixtures.js'
 
-/** An import as a fact carries it, and every entry of the state it is from: Lean opens the whole tree where the kernel reads a path. */
+/** An import as a fact carries it. */
 export interface Carried {
   value: LedgerImport
   bytes: Uint8Array
-  entries: readonly (readonly [key: string, value: string])[]
 }
 export interface CarryOptions {
   /** The members who sign; all of them when absent. */
@@ -54,7 +53,6 @@ export class SourceLedger {
     const state = new LedgerState(logId, domainId, { ...emptyState(), pending: { ...genesisState({ logId, domainId, ...genesis }).pending, ...amended } }, backend)
     const base: ExecutionSignable = { logId, domainId, contractHash: fixed(21), committeeConfigHash: this.source.committeeConfigHash, executedThroughMs: throughMs,
       executedInputFrontierHash: fixed(22), executionFrontierHash: fixed(23), domainStateRoot: ledgerStateRoot(state) }
-    const entries = backend.range(toHex(base.domainStateRoot), '').map(e => [e.key, e.value] as const)
     const signed = (attestation: ExecutionSignable, by = this.signers) =>
       settlementQC(committee, 'execution', m => by.find(s => s.publicKey === m.pubKey)?.sign(executionAttestationPreimage(attestation)))
     const certified = { attestation: base, certificate: signed(base), committee }, rows = [...(genesis.objects ?? []).map(rowOf),
@@ -64,7 +62,7 @@ export class SourceLedger {
       const attestation = { ...base, ...o.attestation }, certificate = signed(attestation, o.by)
       const value: LedgerImport = { attestation, certificate: { ...certificate, ...o.certificate?.(certificate) }, committee: o.committee ?? committee,
         row: rowOf(o.as ?? what), proof: proofs.get(rowEntry(rowOf(what)).key)! }
-      return { value, bytes: encodeLedgerCbor(encodeLedgerImport(value)), entries }
+      return { value, bytes: encodeLedgerCbor(encodeLedgerImport(value)) }
     } }
   }
 }

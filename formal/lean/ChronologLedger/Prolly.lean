@@ -18,21 +18,21 @@ def lowerHex (b : ByteArray) : String :=
 
 /-- Chronolog CAS: `SHA-256(be32(len name) ‖ name ‖ 0x00 ‖ CBOR [bytes, [links…]])`, the links
     unique and sorted (bytewise, which is the order of their lowercase hex). -/
-def casHash (bytes : ByteArray) (links : List Digest32) : Result Digest32 := do
+def casString (bytes : ByteArray) (links : List Digest32) : Result ByteArray :=
   let sorted := (links.mergeSort fun a b => !bytesLT b a).eraseDups
-  let node ← encodeLedgerCbor (.array [.bytes bytes, byteStrings sorted])
-  return sha256 ((framedString "chronolog/cas/v1").push 0 ++ node)
+  (encodeLedgerCbor (.array [.bytes bytes, byteStrings sorted])).map ((framedString "chronolog/cas/v1").push 0 ++ ·)
+def casHash (bytes : ByteArray) (links : List Digest32) : Result Digest32 := (casString bytes links).map sha256
 
-private def tagged (tag : String) (v : CborVal) : Result Digest32 := do
-  return sha256 (tag.toUTF8 ++ (← encodeLedgerCbor v))
-
-def entryHash (key valueHash : ByteArray) := tagged "chronolog-prolly-entry/v1:" (.array [.bytes key, .bytes valueHash])
-
-def innerHash (lc : Nat) (lh : Digest32) (rc : Nat) (rh : Digest32) :=
+/-- What is hashed for an entry, for two neighbours inside a node, and for a node. -/
+def tagged (tag : String) (v : CborVal) : Result ByteArray := (encodeLedgerCbor v).map (tag.toUTF8 ++ ·)
+def entryString (key valueHash : ByteArray) := tagged "chronolog-prolly-entry/v1:" (.array [.bytes key, .bytes valueHash])
+def innerString (lc : Nat) (lh : Digest32) (rc : Nat) (rh : Digest32) :=
   tagged "chronolog-prolly-inner/v1:" (.array [.uint lc, .bytes lh, .uint rc, .bytes rh])
-
-def nodeMerkle (level count : Nat) (root : Digest32) :=
+def nodeString (level count : Nat) (root : Digest32) :=
   tagged "chronolog-prolly-node/v1:" (.array [.uint level, .uint count, .bytes root])
+def entryHash (key valueHash : ByteArray) := (entryString key valueHash).map sha256
+def innerHash (lc : Nat) (lh : Digest32) (rc : Nat) (rh : Digest32) := (innerString lc lh rc rh).map sha256
+def nodeMerkle (level count : Nat) (root : Digest32) := (nodeString level count root).map sha256
 
 def emptyMerkleRoot : Digest32 := sha256 "chronolog-prolly-empty/v1".toUTF8
 
@@ -60,14 +60,14 @@ def isBoundary (key : ByteArray) (level : Nat) : Bool :=
   let word := h.toList.take 4 |>.foldl (fun acc b => acc * 256 + b.toNat) 0
   word < 2^32 / 32
 
+/-- One item more: the chunks closed so far, and the one still open. -/
+def chunkStep {α : Type} (keyOf : α → ByteArray) (level : Nat) (sofar : List (List α) × List α) (item : α) : List (List α) × List α :=
+  let current := sofar.2 ++ [item]
+  if current.length ≥ 256 || (current.length ≥ 4 && isBoundary (keyOf item) level) then (sofar.1 ++ [current], []) else (sofar.1, current)
 /-- Close a chunk at 256 items, or at 4 or more when its last key is a boundary at `level`. -/
 def chunk {α : Type} (items : List α) (keyOf : α → ByteArray) (level : Nat) : List (List α) :=
-  let (done, current) := items.foldl (fun (done, current) item =>
-    let current := current ++ [item]
-    if current.length ≥ 256 || (current.length ≥ 4 && isBoundary (keyOf item) level) then
-      (done ++ [current], [])
-    else (done, current)) ([], [])
-  if current.isEmpty then done else done ++ [current]
+  let r := items.foldl (chunkStep keyOf level) ([], [])
+  if r.2.isEmpty then r.1 else r.1 ++ [r.2]
 
 structure Child where
   maxKey : ByteArray
@@ -75,7 +75,7 @@ structure Child where
   merkleHash : Digest32
   count : Nat
 
-private def format : CborVal := .text "chronolog-prolly-node/v1"
+def format : CborVal := .text "chronolog-prolly-node/v1"
 
 def leaf (entries : List (ByteArray × Digest32)) : Result Child := do
   let items ← entries.mapM fun (k, vh) => return (1, ← entryHash k vh)
@@ -109,21 +109,39 @@ def levels : Nat → Nat → List Child → Result (Nat × Child)
 
 def domain : String := "chronolog-ledger/tables/v1"
 
-/-- The root of the order-keyed tree over `(storageKey, value)` entries: sorted bytewise by
-    key, the last write winning on a duplicate key. -/
-def rootAndHeight (entries : List (ByteArray × ByteArray)) : Result (Digest32 × Nat) := do
-  let keyed := entries.reverse.foldl (fun acc (k, v) => if acc.any (·.1 == k) then acc else (k, v) :: acc) []
-  let sorted := keyed.mergeSort fun a b => !bytesLT b.1 a.1
-  let hashed ← sorted.mapM fun (k, v) => return (k, ← casHash v [])
-  let (height, top, count, merkleRoot) ← if hashed.isEmpty then pure (0, none, 0, emptyMerkleRoot) else do
+/-- What a tree's root is the hash of. `node` is the CAS hash of its top node, empty for no entries. -/
+structure Header where
+  chunker : Nat × Nat × Nat
+  count : Nat
+  height : Nat
+  merkleRoot : Digest32
+  node : ByteArray
+
+def Header.fields (h : Header) : List (String × CborVal) := [("format", format), ("kind", .text "root"),
+  ("keyMode", .text "order-keyed"), ("domain", .text domain),
+  ("chunker", .array [.uint h.chunker.1, .uint h.chunker.2.1, .uint h.chunker.2.2]), ("count", .uint h.count), ("height", .uint h.height),
+  ("merkleRoot", .bytes h.merkleRoot), ("node", .bytes h.node)]
+def Header.string (h : Header) : Result ByteArray := do
+  casString (← encodeLedgerCbor (ChronologLedger.fields h.fields)) (if h.node.size = 0 then [] else [h.node])
+
+/-- One entry a key: the last write wins. -/
+def lastWrites (entries : List (ByteArray × ByteArray)) : List (ByteArray × ByteArray) :=
+  entries.reverse.foldl (fun acc (k, v) => if acc.any (·.1 == k) then acc else (k, v) :: acc) []
+def sortedEntries (entries : List (ByteArray × ByteArray)) : List (ByteArray × ByteArray) :=
+  (lastWrites entries).mergeSort fun a b => !bytesLT b.1 a.1
+def hashValue (p : ByteArray × ByteArray) : Result (ByteArray × Digest32) := do return (p.1, ← casHash p.2 [])
+
+/-- The header of the order-keyed tree over `(storageKey, value)` entries, sorted bytewise by key. -/
+def header (entries : List (ByteArray × ByteArray)) : Result Header := do
+  let hashed ← (sortedEntries entries).mapM hashValue
+  if hashed.isEmpty then return ⟨(32, 4, 256), 0, 0, emptyMerkleRoot, ByteArray.empty⟩ else do
     let leaves ← (chunk hashed Prod.fst 0).mapM leaf
     let (height, top) ← levels leaves.length 0 leaves
-    pure (height, some top.casHash, top.count, top.merkleHash)
-  let header ← encodeLedgerCbor (fields [("format", format), ("kind", .text "root"),
-    ("keyMode", .text "order-keyed"), ("domain", .text domain),
-    ("chunker", .array [.uint 32, .uint 4, .uint 256]), ("count", .uint count), ("height", .uint height),
-    ("merkleRoot", .bytes merkleRoot), ("node", .bytes (top.getD ByteArray.empty))])
-  return (← casHash header top.toList, height)
+    return ⟨(32, 4, 256), top.count, height, top.merkleHash, top.casHash⟩
+
+def rootAndHeight (entries : List (ByteArray × ByteArray)) : Result (Digest32 × Nat) := do
+  let h ← header entries
+  return (sha256 (← h.string), h.height)
 
 def root (entries : List (ByteArray × ByteArray)) : Result Digest32 := do
   return (← rootAndHeight entries).1

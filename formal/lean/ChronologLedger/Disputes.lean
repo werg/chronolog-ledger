@@ -11,8 +11,8 @@ What a finding is worth: `step_ran`, `refused_by_rules`. A claim every step of w
 true (`claim_true`), so of a false claim some step cannot be, and one honest member can ask for it.
 
 `Judge` holds what is not modelled here: how evidence is read, the hashes things are known by, the
-signature check, the size bound. A witness is the whole state it opens (as an import's proof is its
-whole tree, `Imports.lean`), or nothing: bytes that lack a node the run reads open nothing.
+signature check, the size bound. A witness is the whole state it opens, or nothing: bytes that lack a
+node the run reads open nothing.
 -/
 
 namespace ChronologLedger.Disputes
