@@ -1,10 +1,10 @@
-import { asRecord, equalBytes, expectTag, isUnits, rulesHash, sha256, u256ToBytes, utf8, type LedgerImport, type LedgerRules, type SignedStatement, type VersionedObject } from '@chronolog-ledger/core'
+import { asRecord, equalBytes, expectTag, rulesHash, sha256, u256ToBytes, utf8, type LedgerImport, type LedgerRules, type SignedStatement, type VersionedObject } from '@chronolog-ledger/core'
 import { UnitTy, type Ty } from '@chronolog-ledger/crl-ref'
-import { accountOf, credit } from './accounts.js'
-import { Bridge, type BridgeTerms, type MessageKind, type Side } from './bridge.js'
+import { accountOf } from './accounts.js'
+import { Bridge, burned, paidInto, type BridgeTerms, type MessageKind, type Side } from './bridge.js'
 import { amountOf, id32, int, judgedBy, none, optional, optionOf, readJudged, UNIT, wire, type Guarding } from './codec.js'
 import type { Held, IntentPlan } from './intent.js'
-import { and, count, held, id, no, not, objectImportId, or, paysTo, predicate, recordOf, reject, rules, settlesNothing, signedBy, total, tx, u256, u64, when, yes, type Term } from './dsl.js'
+import { and, count, goesTo, id, inWhoseName, no, not, objectImportId, or, predicate, recordOf, reject, rules, signedBy, tx, u256, u64, when, yes, type Term } from './dsl.js'
 import { handover, HANDOVER_FUEL, readHandover } from './handover.js'
 import { bare, guardedIn, isFresh, near, NOTES_REF, NotesDatumTy, passed, ticketTo } from './notes.js'
 import {
@@ -17,9 +17,6 @@ const zero = u256(0n), none64 = u64(0n), one = u64(1n)
 const says = (o: Term, kind: 'Deposit' | 'Exit' | 'Vault', test: (x: Term) => Term) => and(guardedIn(o, tx.self), o.get('datumBytes').decode(CheckedDatumTy).has(d => d.cases({ [kind]: test }, no)))
 const isPost = (o: Term, test: (p: Term) => Term) => and(guardedIn(o, id(POSTS_REF[1])), o.get('datumBytes').decode(PostsDatumTy).has(d => d.cases({ Post: test }, no)))
 const isTicket = (o: Term, test: (k: Term) => Term) => and(guardedIn(o, id(NOTES_REF[1])), o.get('datumBytes').decode(NotesDatumTy).has(d => d.cases({ Ticket: test }, no)))
-const paidTo = (to: Term, resource: Term) => total(tx.outputs, o => when(paysTo(o, to), held(o, resource), zero))
-const change = (direction: 'Mint' | 'Burn', resource: Term) => total(tx.deltas, d => when(
-  and(d.get('entry').get('resourceId').eq(resource), d.get('direction').cases({ [direction]: () => yes }, no)), d.get('entry').get('amount'), zero))
 /** The transition's one import, for this very predicate to act on, shown from the last state that stood. Its root says all that is in it, so who signed the proof is no matter. */
 const inTip = (v: Term, test: (row: Term) => Term) => and(tx.imports.length().eq(one), tx.imports.at(none64).has(x => and(x.get('target').eq(tx.target),
   x.get('sourceLogId').eq(v.get('away').get('log')), x.get('sourceDomainIdHash').eq(v.get('away').get('domain')),
@@ -28,10 +25,8 @@ const inTip = (v: Term, test: (row: Term) => Term) => and(tx.imports.length().eq
 /** A message is true when it is made, alone and with nothing in it: as much was paid into an open vault, or as much of the claim was burned. */
 const message = (o: Term, m: Term, truth: Term) => rules([and(bare(o), isFresh(o), zero.lt(m.get('amount')),
   count(tx.outputs, x => guardedIn(x, tx.self)).eq(one)), 1503], [truth, 1505])
-const deposited = (m: Term) => and(settlesNothing, tx.refs.any(r => and(r.get('objectId').eq(m.get('vault')), says(r, 'Vault', v => and(v.get('closing').isNone(), not(v.get('tip').isNone()),
-  tx.accounts.any(a => and(a.get('object').is(m.get('vault')), a.get('resourceId').eq(v.get('terms').get('asset')), a.get('takenOut').eq(zero), a.get('paidIn').eq(m.get('amount')),
-    a.get('balance').has(b => b.add(m.get('amount')).has(n => n.le(v.get('limit')))))))))))
-const burned = (m: Term) => and(change('Mint', m.get('claim')).is(zero), change('Burn', m.get('claim')).is(m.get('amount')))
+const deposited = (m: Term) => tx.refs.any(r => and(r.get('objectId').eq(m.get('vault')), says(r, 'Vault', v => and(v.get('closing').isNone(), not(v.get('tip').isNone()),
+  paidInto(m, v.get('terms').get('asset'), v.get('limit'))))))
 const sum = (a: Term, b: Term, limit: Term) => a.add(b).has(n => n.le(limit))
 /** Every question can still be answered, and struck, before its post stands; and a post made when closing starts can stand before it ends. */
 const opened = (o: Term, v: Term) => { const t = v.get('terms'), least = u64(LEAST_MS)
@@ -65,20 +60,18 @@ const moves = (own: Term, v: Term, w: Term) => {
 /** From now on the vault goes by posts the next committee signed. What it has settled stays, and so does closing. */
 const follows = (h: Term, v: Term, w: Term) => and(not(closed(v)), changes(v, w, { away: x => changes(v.get('away'), x, { era: n => h.get('era').add(one).is(n), trust: n => n.eq(h.get('to')) }) }))
 
-/** What a transition that takes money out of the vault must look like, whoever it pays: it does nothing else. */
-const pays = (v: Term, vault: Term, a: Term) => {
-  const inputs = tx.inputs.length(), amount = a.get('takenOut'), noInputs = inputs.eq(none64), asset = v.get('terms').get('asset')
-  const gets = (who: Term) => paidTo(who, asset).has(n => amount.le(n))
+/** What a transition that takes money out of the vault must look like, whoever it pays: `t` is all it takes. */
+const pays = (v: Term, vault: Term, t: Term) => {
+  const inputs = tx.inputs.length(), amount = t.get('amount'), noInputs = inputs.eq(none64)
+  const gets = (who: Term) => goesTo(t, who)
   const exit = (row: Term) => row.cases({ Object: o => says(o, 'Exit', m => and(m.get('vault').eq(vault), v.get('claim').is(m.get('claim')), m.get('amount').eq(amount), m.get('to').cases({
     Account: who => and(noInputs, gets(who)),
-    Ticket: t => and(inputs.eq(one), tx.inputs.at(none64).has(i => and(i.get('objectId').eq(t), isTicket(i, k => and(k.get('vault').eq(vault), gets(k.get('holder'))))))) }))) }, no)
-  const claimed = (row: Term) => and(noInputs, row.cases({ Account: r => and(v.get('claim').is(r.get('resourceId')), r.get('balance').eq(amount), signedBy(r.get('owner'))),
-    Object: o => o.get('ownership').cases({ OwnedByPrincipal: who => and(signedBy(who), v.get('claim').has(c => held(o, c).eq(amount))) }, no) }, no))
+    Ticket: k => and(inputs.eq(one), tx.inputs.at(none64).has(i => and(i.get('objectId').eq(k), isTicket(i, k => and(k.get('vault').eq(vault), gets(k.get('holder'))))))) }))) }, no)
+  const claimed = (row: Term) => and(noInputs, row.cases({ Account: r => and(v.get('claim').is(r.get('resourceId')), r.get('balance').eq(amount), signedBy(r.get('owner'))) }, no))
   /** The message of a deposit is used up to pay it back, and the final state shows no claim was minted for it. */
   const returned = and(inputs.eq(one), tx.inputs.at(none64).has(o => says(o, 'Deposit', m => and(m.get('vault').eq(vault), m.get('amount').eq(amount), gets(m.get('from')),
     inTip(v, row => row.cases({ Unused: u => and(v.get('claim').is(u.get('actor')), u.get('importId').eq(objectImportId(tx.logId, tx.domain, o.get('objectId')))) }, no))))))
-  return rules([and(a.get('resourceId').eq(asset), tx.deltas.length().eq(none64),
-    tx.accounts.every(x => or(x.get('takenOut').eq(zero), and(x.get('owner').eq(a.get('owner')), x.get('resourceId').eq(a.get('resourceId')))))), 1501],
+  return rules([and(t.get('resourceId').eq(v.get('terms').get('asset')), tx.takes.length().eq(one)), 1501],
   [or(v.get('closing').isNone(), closed(v)), 1510],
   [or(inTip(v, exit), and(closed(v), or(inTip(v, claimed), returned))), 1508])
 }
@@ -94,7 +87,7 @@ export const { program: checkedVault, ref: CHECKED_VAULT_REF } = predicate(Check
       return handover({ contract: own.get('objectId'), trust: v.get('away').get('trust'), era: v.get('away').get('era') }, becomes(w => moves(own.get('objectId'), v, w)), h => becomes(w => follows(h, v, w))) },
     Deposit: m => rules([tx.accounts.any(a => and(a.get('object').is(m.get('vault')), zero.lt(a.get('takenOut')))), 1501]) }, reject(1501))),
   OutputInit: i => tx.outputs.at(i).match(reject(1501), o => d.cases({ Deposit: m => message(o, m, deposited(m)), Exit: m => message(o, m, burned(m)), Vault: v => opened(o, v) })),
-  Withdrawal: i => tx.accounts.at(i).match(reject(1501), a => a.get('object').match(reject(1501), own => d.cases({ Vault: v => pays(v, own, a) }, reject(1501)))),
+  Take: i => tx.takes.at(i).match(reject(1501), t => inWhoseName(t).match(reject(1501), own => d.cases({ Vault: v => pays(v, own, t) }, reject(1501)))),
 }, reject(1501)))
 
 /** The last state of the other ledger that stood, and by which post. */
@@ -169,7 +162,7 @@ export function stand(object: VersionedObject, posted: VersionedObject, by: Uint
   if (!p) throw new TypeError('checked: not a post')
   const { to: root, toMs: clockMs, throughMs } = p.claim
   return becomes(object, { ...v, tip: { root, clockMs, throughMs, post: posted.objectId }, closing: v.closing !== null && v.closing <= throughMs ? null : v.closing }, [by],
-    { inputs: [{ object: posted, redeemer: UNIT }], outputs: postBond(posted, p) })
+    { inputs: [{ object: posted, redeemer: UNIT }], takes: postBond(posted, p) })
 }
 /** Have a checked vault believe the committee that the one it believes hands over to (`signHandover`). `by` only carries it. Posts of states the old one signed stand no more. */
 export function followCheckedHandover(object: VersionedObject, statements: readonly SignedStatement[], by: Uint8Array): IntentPlan {
@@ -180,30 +173,27 @@ export function followCheckedHandover(object: VersionedObject, statements: reado
 export function closeChecked(object: VersionedObject, shows: LedgerImport | { deposit: Held }, by: Uint8Array, nowMs: bigint): IntentPlan {
   return becomes(object, { ...vaultOf(object), closing: nowMs }, [by], 'deposit' in shows ? { refs: [shows.deposit] } : { imports: [{ from: shows, to: object }] })
 }
-const payOut = (object: VersionedObject, amount: bigint, signers: readonly Uint8Array[], from: LedgerImport, more: Partial<IntentPlan>): IntentPlan => {
-  const resourceId = vaultOf(object).terms.asset, withdraw = accountOf(object)
-  return { signers, refs: [object], withdrawals: [{ principalId: withdraw, resourceId, amount, redeemer: UNIT }], imports: [{ from, to: { withdraw, resourceId } }], ...more }
-}
+const payOut = (object: VersionedObject, amount: bigint, to: Uint8Array, signers: readonly Uint8Array[], from: LedgerImport, more: Partial<IntentPlan> = {}): IntentPlan => ({ signers, refs: [object],
+  takes: [{ from: { owner: accountOf(object), resourceId: vaultOf(object).terms.asset }, amount, to, redeemer: UNIT }], imports: [{ from, to: { take: 0 } }], ...more })
 /** Pay an exit that the last state that stood holds, to whom it names. For one made out to a ticket, `ticket` is that, and its holder is paid. `by` only carries it. */
 export function payCheckedExit(object: VersionedObject, x: LedgerImport, by: Uint8Array, ticket?: VersionedObject): IntentPlan {
-  const m = x.row.kind === 'object' ? readExit(x.row.object) : null, resourceId = vaultOf(object).terms.asset
+  const m = x.row.kind === 'object' ? readExit(x.row.object) : null
   if (!m) throw new TypeError('checked: not an exit')
-  if (m.to instanceof Uint8Array) return payOut(object, m.amount, [by], x, { outputs: [credit(m.to, { resourceId, amount: m.amount })] })
+  if (m.to instanceof Uint8Array) return payOut(object, m.amount, m.to, [by], x)
   if (!ticket || !equalBytes(ticket.objectId, m.to.ticket)) throw new TypeError('checked: another ticket')
   const { input, output, holder } = ticketTo(ticket)
-  return payOut(object, m.amount, [by], x, { inputs: [input], outputs: [output, credit(holder, { resourceId, amount: m.amount })] })
+  return payOut(object, m.amount, holder, [by], x, { inputs: [input], outputs: [output] })
 }
-/** From a closed vault: take what `owner` holds of the claim in its last state, in an account or an object. */
+/** From a closed vault: take what `owner` has of the claim in its last state. */
 export function takeCheckedClaim(object: VersionedObject, x: LedgerImport, owner: Uint8Array): IntentPlan {
-  const v = vaultOf(object), { row } = x
-  const amount = row.kind === 'account' ? row.balance : row.kind === 'object' ? row.object.resources.reduce((n, r) => n + (v.claim && equalBytes(r.resourceId, v.claim) && !isUnits(r) ? r.amount : 0n), 0n) : 0n
-  return payOut(object, amount, [owner], x, { outputs: [credit(owner, { resourceId: v.terms.asset, amount })] })
+  if (x.row.kind !== 'account') throw new TypeError('checked: not an account')
+  return payOut(object, x.row.balance, owner, [owner], x)
 }
 /** From a closed vault: return a deposit that its last state had not minted, as `proof` shows (`Bridge.unminted`). */
 export function returnCheckedDeposit(object: VersionedObject, deposit: VersionedObject, proof: LedgerImport, by: Uint8Array): IntentPlan {
   const m = readDeposit(deposit)
   if (!m) throw new TypeError('checked: not a deposit')
-  return payOut(object, m.amount, [by], proof, { inputs: [{ object: deposit, redeemer: UNIT }], outputs: [credit(m.from, { resourceId: vaultOf(object).terms.asset, amount: m.amount })] })
+  return payOut(object, m.amount, m.from, [by], proof, { inputs: [{ object: deposit, redeemer: UNIT }] })
 }
 
 /** A bridge whose vault checks the away ledger. Everyone who knows its terms gets the same claim. */

@@ -1,14 +1,15 @@
 import {
-  compareBytes, described, equalBytes, isUnits, quantity, sha256, toHex, utf8,
-  type Capability, type CapabilityLimits, type ResourceDescriptor, type ResourceEntry, type VersionedObject,
+  compareBytes, described, sha256, unitAsset, utf8, type Capability, type CapabilityLimits, type ResourceDescriptor,
 } from '@chronolog-ledger/core'
 import { actFor, type Party } from './accounts.js'
-import type { Cap, Held, IntentPlan, LedgerId, NewOutput } from './intent.js'
+import { UNIT } from './codec.js'
+import type { Cap, Held, IntentPlan, Judged, LedgerId, RowTo, Taking } from './intent.js'
 
 /**
  * Assets: money, points, shares (amounts), and tickets, credentials, works (units). The issuer
  * defines one and mints its first supply in one transition; later supply needs a capability issued
- * in that same transition, so everyone can see from the definition on who may ever mint.
+ * in that same transition, so everyone can see from the definition on who may ever mint. Whoever has
+ * something may destroy it.
  */
 export interface AssetTerms {
   name: string
@@ -45,64 +46,38 @@ export function parseAmount(text: string, decimals: number): bigint | null {
 
 export const NO_LIMITS: CapabilityLimits = { total: null, perTx: null, period: null }
 const FOREVER: Capability['temporalBound'] = { validFromMs: null, expiresAtMs: null, expiresAtAuthorityCutMs: null }
-/** A root capability; `more` narrows it. `giver` is the grantor, or for minting and burning the asset's issuer. */
+/** A root capability; `more` narrows it. `giver` is the grantor, or for minting the asset's issuer. */
 export const rootCapability = (giver: Uint8Array, spec: Capability['spec'], more: Partial<Omit<Capability, 'spec' | 'giver' | 'lineage'>> = {}): Capability =>
   ({ spec, giver, limits: NO_LIMITS, temporalBound: FOREVER, minAuthorityCutMs: 0n, delegationDepth: 0, ...more, lineage: [] })
 
 const owner = (principalId: Uint8Array) => ({ kind: 'ownedByPrincipal' as const, principalId })
 export interface Grantee { to: Uint8Array; limits?: Partial<CapabilityLimits>; delegationDepth?: number }
-export interface Issue { to: Uint8Array; entry: ResourceEntry; toAccount?: boolean }
-const receive = (x: Issue): NewOutput => ({ ownership: owner(x.to), resources: [x.entry], ...(x.toAccount ? { toAccount: true } : {}) })
-/** One entry over all `issues`, as a delta counts it. */
-function total(issues: readonly Issue[]): ResourceEntry {
-  const [first] = issues
-  if (!first) throw new TypeError('asset: nothing to issue')
-  const units = issues.flatMap(x => isUnits(x.entry) ? x.entry.units : [])
-  return units.length ? { resourceId: first.entry.resourceId, units: sortIds(units) }
-    : { resourceId: first.entry.resourceId, amount: issues.reduce((n, x) => n + quantity(x.entry), 0n) }
-}
+/** So much of an asset, or one unit of a collection. */
+export type Quantity = { readonly amount: bigint } | { readonly unit: Uint8Array }
+export type Issue = { readonly to: Exclude<RowTo, { supply: Uint8Array }> } & Quantity
 export const sortIds = (ids: readonly Uint8Array[]) => [...ids].sort(compareBytes)
-
-/** Define an asset, mint its first supply and name who may mint or burn later. The issuer signs. */
-export function defineAsset(d: ResourceDescriptor, first: readonly Issue[], may: { mint?: Grantee; burn?: Grantee } = {}): IntentPlan {
-  const capability = (kind: 'MintCap' | 'BurnCap', g: Grantee | undefined): NewOutput[] => g ? [{ ownership: owner(g.to),
-    capability: rootCapability(d.issuerPrincipalId, { kind, resourceIds: [d.resourceId] }, { limits: { ...NO_LIMITS, ...g.limits }, delegationDepth: g.delegationDepth ?? 0 }) }] : []
-  return { signers: [d.issuerPrincipalId], definitions: [d],
-    deltas: first.length ? [{ entry: total(first), direction: 'mint', capability: null }] : [],
-    outputs: [...first.map(receive), ...capability('MintCap', may.mint), ...capability('BurnCap', may.burn)] }
-}
-/** The program that has to agree when this is minted or burned, for a plan's `guards`. */
+const supplied = (resourceId: Uint8Array, q: Quantity) => 'unit' in q ? { supply: resourceId, unit: q.unit } : { supply: resourceId }
+const howMuch = (q: Quantity) => 'unit' in q ? 1n : q.amount
+/** The program that has to agree when this is made or destroyed, for a plan's `guards`. */
 export const policyOf = (d: Pick<ResourceDescriptor, 'policyPredicateRef'>): Uint8Array[] => d.policyPredicateRef ? [d.policyPredicateRef[1]] : []
-/** Mint more, by a `MintCap` its holder `by` uses. */
-export const issue = (cap: Held & Cap, by: Uint8Array, to: readonly Issue[], guards: readonly Uint8Array[] = []): IntentPlan =>
-  ({ signers: [by], refs: [cap], deltas: [{ entry: total(to), direction: 'mint', capability: cap }], outputs: to.map(receive), guards })
-/** Burn everything `object` holds of one asset, by a `BurnCap` its owner holds too. */
-export function burn(cap: Held & Cap, object: VersionedObject, by: Uint8Array, guards: readonly Uint8Array[] = []): IntentPlan {
-  const [entry, ...others] = object.resources
-  if (!entry || others.length) throw new TypeError('asset: one resource expected')
-  return { signers: [by], inputs: [{ object }], refs: [cap], deltas: [{ entry, direction: 'burn', capability: cap }], guards }
+/** An asset, and what its program judges by if it has one. */
+export interface Judgeable { asset: Pick<ResourceDescriptor, 'resourceId' | 'policyPredicateRef'>; policy?: Judged }
+const asked = ({ asset, policy }: Judgeable) => ({ guards: policyOf(asset), judged: asset.policyPredicateRef ? { policy: policy ?? { redeemer: UNIT } } : {} })
+const make = (x: Judgeable, to: readonly Issue[], mint?: Cap): Taking[] =>
+  to.map(t => ({ from: supplied(x.asset.resourceId, t), amount: howMuch(t), to: t.to, ...mint && { mint }, ...asked(x).judged }))
+
+/** Define an asset, make its first supply and name who may make more later. The issuer signs. */
+export function defineAsset(d: ResourceDescriptor, first: readonly Issue[], may: { mint?: Grantee; policy?: Judged } = {}): IntentPlan {
+  const { mint } = may, x = { asset: d, ...may.policy && { policy: may.policy } }
+  return { signers: [d.issuerPrincipalId], definitions: [d], takes: make(x, first), guards: first.length ? policyOf(d) : [], outputs: mint ? [{ ownership: owner(mint.to),
+    capability: rootCapability(d.issuerPrincipalId, { kind: 'MintCap', resourceIds: [d.resourceId] }, { limits: { ...NO_LIMITS, ...mint.limits }, delegationDepth: mint.delegationDepth ?? 0 }) }] : [] }
 }
-/** Burn `amount` out of an account, by a `BurnCap` `by` holds; whose account it is agrees as for a payment. */
-export function burnFrom(cap: Held & Cap, by: Uint8Array, p: { from: Party; resourceId: Uint8Array; amount: bigint }, guards: readonly Uint8Array[] = []): IntentPlan {
-  const { who, signers, refs, judged, once } = actFor(p.from), entry = { resourceId: p.resourceId, amount: p.amount }
-  return { ...once && { once }, signers: signers.some(s => equalBytes(s, by)) ? signers : [...signers, by], refs: [...refs, cap],
-    withdrawals: [{ principalId: who, ...entry, ...judged }], deltas: [{ entry, direction: 'burn', capability: cap }], guards }
-}
-/** Give `entry` out of `objects` that `from` owns; what is left stays with `from` in one object. */
-export function transfer(objects: readonly VersionedObject[], from: Uint8Array, to: Uint8Array, entry: ResourceEntry): IntentPlan {
-  const id = toHex(entry.resourceId), all = objects.flatMap(o => o.resources)
-  if (all.some(r => toHex(r.resourceId) !== id || isUnits(r) !== isUnits(entry))) throw new TypeError('asset: another resource')
-  let rest: ResourceEntry | null
-  if (isUnits(entry)) {
-    const given = new Set(entry.units.map(toHex)), have = all.flatMap(r => isUnits(r) ? r.units : [])
-    if (!entry.units.every(u => have.some(h => toHex(h) === toHex(u)))) throw new TypeError('asset: insufficient')
-    const left = have.filter(u => !given.has(toHex(u)))
-    rest = left.length ? { resourceId: entry.resourceId, units: sortIds(left) } : null
-  } else {
-    const left = all.reduce((n, r) => n + quantity(r), 0n) - entry.amount
-    if (left < 0n) throw new TypeError('asset: insufficient')
-    rest = left ? { resourceId: entry.resourceId, amount: left } : null
-  }
-  return { signers: [from], inputs: objects.map(object => ({ object })),
-    outputs: [{ ownership: owner(to), resources: [entry] }, ...(rest ? [{ ownership: owner(from), resources: [rest] }] : [])] }
+/** Make more, by a `MintCap` its holder `by` uses; without one where the asset's program decides alone. */
+export const issue = (x: Judgeable, by: Uint8Array, to: readonly Issue[], cap?: Held & Cap): IntentPlan =>
+  ({ signers: [by], refs: cap ? [cap] : [], takes: make(x, to, cap), guards: asked(x).guards })
+/** Destroy something. Whoever has it may, if the asset's program agrees. */
+export function burn(x: Judgeable, from: Party, what: Quantity): IntentPlan {
+  const { who, signers, refs, judged, once } = actFor(from), id = x.asset.resourceId, a = asked(x)
+  return { ...once && { once }, signers, refs, guards: a.guards, takes: [{ from: { owner: who, resourceId: 'unit' in what ? unitAsset(id, what.unit) : id }, amount: howMuch(what),
+    to: supplied(id, what), ...judged, ...a.judged }] }
 }

@@ -1,6 +1,7 @@
 import { encodeFinding, equalBytes, importIdOf, onceId, statementDigest, toHex, type ObjectRef, type Transaction, type VersionedObject } from '@chronolog-ledger/core'
 import { verifying, type LedgerState } from '@chronolog-ledger/ledger-program/world'
-import { buildIntent, carriedBy, keysOf, type Drawn, type IntentPlan } from './intent.js'
+import { accountOf } from './accounts.js'
+import { buildIntent, carriedBy, keysOf, type IntentPlan } from './intent.js'
 import type { TestLedger } from './testing.js'
 
 /**
@@ -13,22 +14,32 @@ import type { TestLedger } from './testing.js'
 const unite = <T>(a: readonly T[] = [], b: readonly T[] = [], key: (x: T) => string) => [...a, ...b.filter(y => !a.some(x => key(x) === key(y)))]
 const idOf = (o: ObjectRef) => toHex(o.objectId)
 /**
- * `a` and `b` at once. Where both use up the same object, what comes of it can be as `a` has it, as `b`
+ * `a` and `b` at once. Where both use up the same object, what comes of it and what it gives can be as `a` has it, as `b`
  * does, or, if nothing contradicts, both.
  */
 export function merged(a: IntentPlan, b: IntentPlan): IntentPlan[] {
-  const inputs = unite(a.inputs, b.inputs, x => idOf(x.object)), draws = new Map<string, Drawn>(), has = (p: IntentPlan, id: string) => !!p.inputs?.some(x => idOf(x.object) === id)
-  for (const w of [...a.withdrawals ?? [], ...b.withdrawals ?? []]) {
-    const k = toHex(w.principalId) + toHex(w.resourceId)
-    draws.set(k, { ...w, amount: w.amount + (draws.get(k)?.amount ?? 0n) })
+  const inputs = unite(a.inputs, b.inputs, x => idOf(x.object)), has = (p: IntentPlan, id: string) => !!p.inputs?.some(x => idOf(x.object) === id)
+  const shared = inputs.map(x => x.object).filter(o => has(a, idOf(o)) && has(b, idOf(o))), ofShared = (who: Uint8Array) => shared.some(o => equalBytes(accountOf(o), who))
+  type Part = { outputs: readonly number[]; takes: readonly number[] }
+  const all = (p: IntentPlan): Part => ({ outputs: [...(p.outputs ?? []).keys()], takes: [...(p.takes ?? []).keys()] })
+  const own = (p: IntentPlan): Part => ({ outputs: all(p).outputs.filter(i => { const o = p.outputs![i]!.successorOf; return !(o && shared.some(x => idOf(x) === idOf(o))) }),
+    takes: all(p).takes.filter(i => { const { from } = p.takes![i]!; return !('owner' in from && ofShared(from.owner)) }) })
+  const size = (p: Part) => p.outputs.length + p.takes.length
+  /** What a plan says by the places of its takes and outputs, with those that are left out gone. */
+  const placed = (p: IntentPlan, keep: Part, outputsBefore: number, takesBefore: number): IntentPlan => {
+    const take = (i: number) => keep.takes.indexOf(i) + takesBefore, output = (i: number) => keep.outputs.indexOf(i) + outputsBefore
+    const judging = <T extends object>(to: T): T => ('take' in to ? { take: take(to.take as number) } : 'supply' in to ? { supply: take(to.supply as number) } : to) as T
+    const stays = (to: object) => !('take' in to || 'supply' in to) || keep.takes.includes(('take' in to ? to.take : (to as { supply: number }).supply) as number)
+    return { ...p, outputs: keep.outputs.map(i => p.outputs![i]!), takes: keep.takes.map(i => { const t = p.takes![i]!; return 'output' in t.to ? { ...t, to: { output: output(t.to.output) } } : t }),
+      imports: (p.imports ?? []).filter(x => stays(x.to)).map(x => ({ ...x, to: judging(x.to) })), uses: (p.uses ?? []).filter(u => stays(u.act)).map(u => ({ ...u, act: judging(u.act) })) }
   }
-  const plan: IntentPlan = { signers: unite(a.signers, b.signers, toHex), inputs, withdrawals: [...draws.values()],
-    refs: unite(a.refs, b.refs, idOf).filter(r => !inputs.some(x => equalBytes(x.object.objectId, r.objectId))),
-    findings: unite(a.findings, b.findings, x => toHex(encodeFinding(x.finding))), statements: unite(a.statements, b.statements, x => toHex(statementDigest(x.core))),
-    imports: unite(a.imports, b.imports, x => toHex(importIdOf(x.from))) }
-  const all = (p: IntentPlan) => p.outputs ?? [], own = (p: IntentPlan) => all(p).filter(o => ![o.successorOf, o.allocatedTo].some(x => x && has(a, idOf(x)) && has(b, idOf(x))))
-  const shared = own(a).length < all(a).length || own(b).length < all(b).length
-  return (shared ? [[...all(a), ...own(b)], [...own(a), ...all(b)], [...all(a), ...all(b)]] : [[...all(a), ...all(b)]]).map(outputs => ({ ...plan, outputs }))
+  return (size(own(a)) < size(all(a)) || size(own(b)) < size(all(b)) ? [[all(a), own(b)], [own(a), all(b)], [all(a), all(b)]] as const : [[all(a), all(b)]] as const).map(([x, y]) => {
+    const p = placed(a, x, 0, 0), q = placed(b, y, x.outputs.length, x.takes.length)
+    return { signers: unite(a.signers, b.signers, toHex), inputs, outputs: [...p.outputs!, ...q.outputs!], takes: [...p.takes!, ...q.takes!], uses: [...p.uses!, ...q.uses!],
+      guards: unite(a.guards, b.guards, toHex), refs: unite(a.refs, b.refs, idOf).filter(r => !inputs.some(x => equalBytes(x.object.objectId, r.objectId))),
+      findings: unite(a.findings, b.findings, x => toHex(encodeFinding(x.finding))), statements: unite(a.statements, b.statements, x => toHex(statementDigest(x.core))),
+      imports: unite(p.imports, q.imports, x => toHex(importIdOf(x.from))) }
+  })
 }
 
 /**

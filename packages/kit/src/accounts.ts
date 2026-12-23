@@ -1,10 +1,5 @@
-import {
-  expectTag, fixedBytes, objectPrincipal, onceId, toHex, type ObjectRef, type ResourceEntry, type VersionedObject, type Withdrawal,
-} from '@chronolog-ledger/core'
-import { Bytes32Ty, option, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
-import { guardedBy, readTerms, wire, type Guarding } from './codec.js'
-import { allocated, and, paysTo, predicate, reject, rules, signedBy, tx, when } from './dsl.js'
-import type { Cap, Held, IntentPlan, NewOutput } from './intent.js'
+import { objectPrincipal, onceId, type ObjectRef } from '@chronolog-ledger/core'
+import type { Cap, Held, IntentPlan, RowTo } from './intent.js'
 
 /**
  * A guarded object that something is done in the name of: its accounts pay, or it grants or revokes.
@@ -18,17 +13,18 @@ export type Party = Uint8Array | OnBehalf
 export const actFor = (p: Party) => 'object' in p ? { who: accountOf(p.object), signers: p.signers, refs: [p.object], judged: { redeemer: p.redeemer }, once: { at: accountOf(p.object) } }
   : { who: p, signers: [p], refs: [], judged: {} }
 
+/** So much of one asset. A unit of a collection is an asset by itself, of which there is 1 (`unitOf`). */
+export interface Sum { resourceId: Uint8Array; amount: bigint }
 /**
- * Money in accounts: balances by principal and resource, kept by the kernel. Payments from one
+ * Money in accounts: balances by principal and asset, kept by the kernel. Payments from one
  * account do not conflict with each other, and nobody picks coins or makes change. Two equal payments are two payments, since the wallet
  * gives each its own `once`; a retry has the `once` of the first try.
  */
-export interface Payment {
+export interface Payment extends Sum {
   from: Party
-  to: Uint8Array
-  resourceId: Uint8Array
-  amount: bigint
-  /** Pay by an allowance (a `SpendCap` `from` granted), which `by` holds. */
+  /** Somebody, or the contract that an output of the plan makes. */
+  to: Exclude<RowTo, { supply: Uint8Array }>
+  /** Pay by a right to spend that `from` gave (`allow`), and which `by` holds. */
   allowance?: { capability: Held & Cap; by: Uint8Array }
   once?: IntentPlan['once']
 }
@@ -37,84 +33,24 @@ export const ONCE_DAYS = 7
 /** An id for something new: nobody can guess it, and nobody can try it any more after so many days (32 at most). */
 export const newOnce = (days = ONCE_DAYS, nowMs = Date.now()): Uint8Array =>
   onceId(Math.floor(nowMs / 60_000) + days * 24 * 60, globalThis.crypto.getRandomValues(new Uint8Array(28)))
-const entry = (p: { resourceId: Uint8Array; amount: bigint }): ResourceEntry => ({ resourceId: p.resourceId, amount: p.amount })
-const owner = (principalId: Uint8Array) => ({ kind: 'ownedByPrincipal' as const, principalId })
-/** An output that adds to an account. Any module can settle into one by it: `{ ...output, toAccount: true }`. */
-export const credit = (to: Uint8Array, ...resources: ResourceEntry[]): NewOutput => ({ ownership: owner(to), resources, toAccount: true })
 
 /**
  * Whose accounts those of a guarded object are: pay it by `{ to: accountOf(object) }`, without
- * touching the object. Taking money out needs its predicate to accept the withdrawal; the object is
+ * touching the object. Taking money out needs its predicate to accept the take; the object is
  * only read for that (`Party`). A successor keeps the accounts. When the object ends without one, what is left
  * stays there for good.
  */
 export const accountOf = (object: Pick<ObjectRef, 'objectId'>) => objectPrincipal(object.objectId)
 
-function take(p: Omit<Payment, 'to'>, output: NewOutput): IntentPlan {
-  const a = p.allowance, { who, signers, refs, judged, once } = actFor(p.from), from = { principalId: who, resourceId: p.resourceId, amount: p.amount }
-  return { ...(p.once || once && !a) && { once: { ...!a && once, ...p.once } }, outputs: [output], ...(a
-    ? { signers: [a.by], refs: [a.capability], withdrawals: [from], uses: [{ capability: a.capability, withdraw: who, resourceId: p.resourceId }] }
-    : { signers, refs, withdrawals: [{ ...from, ...judged }] }) }
-}
 /** From one account to another. */
-export const pay = (p: Payment): IntentPlan => take(p, credit(p.to, entry(p)))
+export function pay(p: Payment): IntentPlan {
+  const plan = payAll(p.from, [p]), a = p.allowance
+  if (a && !plan.refs!.length) throw new TypeError('pay: a key gives no right to spend')
+  return a ? { ...p.once && { once: p.once }, signers: [a.by], refs: [...plan.refs!, a.capability], takes: plan.takes!, uses: [{ capability: a.capability, act: { take: 0 }, amount: p.amount }] }
+    : { ...plan, ...(p.once || plan.once) && { once: { ...plan.once, ...p.once } } }
+}
 /** Several payments out of one account, all or none. */
-export function payAll(from: Party, payments: readonly { to: Uint8Array; resourceId: Uint8Array; amount: bigint }[]): IntentPlan {
-  const { who, signers, refs, judged, once } = actFor(from), totals = new Map<string, Withdrawal>()
-  for (const { resourceId, amount } of payments) {
-    const k = toHex(resourceId)
-    totals.set(k, { principalId: who, resourceId, amount: (totals.get(k)?.amount ?? 0n) + amount })
-  }
-  return { ...once && { once }, signers, refs, withdrawals: [...totals.values()].map(w => ({ ...w, ...judged })),
-    outputs: payments.map(({ to, resourceId, amount }) => credit(to, { resourceId, amount })) }
+export function payAll(from: Party, payments: readonly (Sum & { to: Payment['to'] })[]): IntentPlan {
+  const { who, signers, refs, judged, once } = actFor(from)
+  return { ...once && { once }, signers, refs, takes: payments.map(({ to, resourceId, amount }) => ({ from: { owner: who, resourceId }, amount, to, ...judged })) }
 }
-/** From an account into an object `to` owns. */
-export const payOut = (p: Payment): IntentPlan => take(p, { ownership: owner(p.to), resources: [entry(p)] })
-/** All an object of `from`'s holds, into the account of `to`. */
-export const deposit = (object: VersionedObject, from: Uint8Array, to = from): IntentPlan =>
-  ({ signers: [from], inputs: [{ object }], outputs: [credit(to, ...object.resources)] })
-
-/**
- * A hold sets an amount aside for `payee` until `expiresMs`. Until then only the payee decides what
- * becomes of it, all or part: `capture` keeps an amount and returns the rest. After that anyone may
- * return all of it to the payer, and nothing else can happen to it. A payee accepts a hold by
- * reading it (`readHold`), not by signing.
- *
- * `reference` (32 bytes) says what the amount is for, such as the digest of an order. No rule reads it
- * and anyone may write any: whoever relies on a hold compares it with what they are owed for, so that
- * one hold does not count for two things.
- */
-export interface HoldTerms { payer: Uint8Array; payee: Uint8Array; expiresMs: bigint; reference: Uint8Array | null }
-export const HOLD_ERRORS: Readonly<Record<number, string>> = { 1101: 'hold:wrong_action', 1102: 'hold:not_payee', 1103: 'hold:expired_to_payer' }
-export const HoldDatumTy = recordTy({ expiresMs: U64Ty, payee: Bytes32Ty, payer: Bytes32Ty, reference: option(Bytes32Ty) })
-export const { program: hold, ref: HOLD_REF } = predicate(HoldDatumTy, UnitTy, d => tx.target.cases({
-  Input: i => when(tx.now.lt(d.get('expiresMs')),
-    rules([signedBy(d.get('payee')), 1102]),
-    rules([tx.inputs.at(i).has(held => allocated(i, o => and(paysTo(o, d.get('payer')), o.get('resources').eq(held.get('resources'))))), 1103])),
-}, reject(1101)))
-
-const datum = (t: HoldTerms) => wire({ expiresMs: t.expiresMs, payee: t.payee, payer: t.payer, reference: t.reference && [1, t.reference] })
-const UNIT = wire({ _unit: true })
-/** The terms of an object that is a hold, or null. The amount is what the object holds. */
-export function readHold(object: Guarding): HoldTerms | null {
-  return readTerms(object, HOLD_REF, d => {
-    const id = (k: string) => fixedBytes(expectTag(d[k], 'bytes').value), r = d.reference!
-    return { payer: id('payer'), payee: id('payee'), expiresMs: expectTag(d.expiresMs, 'uint').value,
-      reference: r.tag === 'null' ? null : fixedBytes(expectTag(expectTag(r, 'array').items[1], 'bytes').value) }
-  }, datum)
-}
-/** Set `amount` of `from`'s account aside for `to`. */
-export const placeHold = (p: Payment & { expiresMs: bigint; reference?: Uint8Array }): IntentPlan => take(p, { resources: [entry(p)],
-  ownership: guardedBy(HOLD_REF),
-  datum: datum({ payer: actFor(p.from).who, payee: p.to, expiresMs: p.expiresMs, reference: p.reference ? fixedBytes(p.reference) : null }) })
-/** The payee keeps `amount` of a hold; the rest returns to the payer. All returns with an amount of 0. */
-export function capture(object: VersionedObject, t: Omit<HoldTerms, 'reference'>, amount: bigint): IntentPlan {
-  const [held] = object.resources
-  if (!held || !('amount' in held) || amount < 0n || amount > held.amount) throw new TypeError('hold: amount')
-  const parts = [[t.payee, amount], [t.payer, held.amount - amount]] as const
-  return { signers: [t.payee], inputs: [{ object, redeemer: UNIT }], outputs: parts.filter(([, n]) => n > 0n)
-    .map(([who, n]) => ({ ...credit(who, { resourceId: held.resourceId, amount: n }), allocatedTo: object })) }
-}
-/** Return an expired hold to its payer. Anyone may. */
-export const releaseExpired = (object: VersionedObject, t: Omit<HoldTerms, 'reference'>, by: Uint8Array): IntentPlan =>
-  ({ signers: [by], inputs: [{ object, redeemer: UNIT }], outputs: [{ ...credit(t.payer, ...object.resources), allocatedTo: object }] })

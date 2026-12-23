@@ -1,14 +1,16 @@
-import { equalBytes, type Capability, type CapabilityLimits, type VersionedObject } from '@chronolog-ledger/core'
-import { NO_LIMITS, rootCapability, sortIds } from './assets.js'
-import { actFor, type Party } from './accounts.js'
+import { equalBytes, sha256, type Capability, type CapabilityLimits, type VersionedObject } from '@chronolog-ledger/core'
+import { NO_LIMITS, rootCapability } from './assets.js'
+import { actFor, type OnBehalf, type Party } from './accounts.js'
+import { wire } from './codec.js'
+import { SPEND_SCOPE } from './dsl.js'
 import type { Cap, IntentPlan } from './intent.js'
 
 /**
- * Allowances: `from` lets `to` spend named assets it owns, within limits the kernel counts. Collect
- * with `pay({ allowance })`, which takes exactly the amount out of `from`'s account. An allowance can
- * spend an object of `from`'s too, but then all the object holds counts, change included. With `recipients` it is a mandate: a subscription is an allowance to a
- * service, payable only to that service, with an amount per period. The holder may pass on part of
- * it when `delegationDepth` allows; `from` can revoke it, with everything passed on, at any time.
+ * Rights to spend: a `person`, a treasury or an office lets `to` pay out of its account in one asset, within limits the kernel counts: in all, at once, and in
+ * each period. Collect with `pay({ allowance })`. With `recipient` it is a mandate: a subscription is a right of a service, payable only to that service,
+ * with an amount per period. The holder may pass on part of it when `delegationDepth` allows; `from` can revoke it, with everything passed on, at any time.
+ * It is a power to act (`empower`) of the scope `spend`, which these contracts understand. The account of a key has no contract: there an allowance is an
+ * amount that is set aside (`purse`).
  */
 export interface GrantTerms {
   from: Party
@@ -18,7 +20,7 @@ export interface GrantTerms {
   expiresAtMs?: bigint
   delegationDepth?: number
 }
-export interface AllowanceTerms extends GrantTerms { resourceIds: readonly Uint8Array[]; recipients?: readonly Uint8Array[] }
+export interface AllowanceTerms extends GrantTerms { from: OnBehalf; resourceId: Uint8Array; recipient?: Uint8Array }
 /** Leave to act for `from` where a contract asks for `scope`, on the object `target` and the agreement `bound` only, if given. */
 export interface PowerTerms extends GrantTerms { scope: string; target?: Uint8Array; bound?: Uint8Array }
 const owner = (principalId: Uint8Array) => ({ kind: 'ownedByPrincipal' as const, principalId })
@@ -28,8 +30,9 @@ function grant(t: GrantTerms, spec: (grantor: Uint8Array) => Capability['spec'])
     capability: rootCapability(who, spec(who), { limits: { ...NO_LIMITS, ...t.limits }, delegationDepth: t.delegationDepth ?? 0,
       temporalBound: { validFromMs: t.validFromMs ?? null, expiresAtMs: t.expiresAtMs ?? null, expiresAtAuthorityCutMs: null } }) }] }
 }
-export const allow = (t: AllowanceTerms): IntentPlan => grant(t, grantor => ({ kind: 'SpendCap', grantor, resourceIds: sortIds(t.resourceIds),
-  allowedRecipients: t.recipients ? sortIds(t.recipients) : null }))
+/** What a right to spend is for (`SpendTy`). */
+export const spendBound = (resourceId: Uint8Array, recipient: Uint8Array | null): Uint8Array => sha256(wire({ resourceId, to: recipient && [1, recipient] }))
+export const allow = (t: AllowanceTerms): IntentPlan => empower({ ...t, scope: SPEND_SCOPE, bound: spendBound(t.resourceId, t.recipient ?? null) })
 export const empower = (t: PowerTerms): IntentPlan => grant(t, grantor => ({ kind: 'ActCap', grantor, scope: t.scope, targetObjectId: t.target ?? null, boundDigest: t.bound ?? null }))
 
 /** How much less than its own a holder passes on. */
@@ -52,12 +55,12 @@ export function passOn(parent: VersionedObject, holder: Party, to: Uint8Array, n
   if (!c) throw new TypeError('allowance: no capability')
   const { signers, judged, once } = actFor(holder), guarded = 'object' in holder
   if (guarded && !equalBytes(holder.object.objectId, parent.objectId)) throw new TypeError('allowance: not the holder')
-  const { ownership, resources, datum } = parent
+  const { ownership, datum } = parent
   return { ...once && { once }, signers, ...(guarded ? { inputs: [{ object: parent, ...judged }] } : { refs: [parent] }),
     outputs: [{ ownership: owner(to), capability: { ...c, spec: narrower.spec ?? c.spec,
       limits: { ...NO_LIMITS, ...narrower.limits }, delegationDepth: narrower.delegationDepth ?? 0, lineage: [...c.lineage, parent.objectId],
       temporalBound: { ...c.temporalBound, expiresAtMs: narrower.expiresAtMs ?? c.temporalBound.expiresAtMs } } },
-    ...(guarded ? [{ ownership, resources, datum, capability: c, successorOf: parent }] : [])],
+    ...(guarded ? [{ ownership, datum, capability: c, successorOf: parent }] : [])],
     revoke: (narrower.ends ?? []).map(c => ({ ...c, ...judged })) }
 }
 /** End capabilities and everything passed on from them, by who granted or passed them on. */

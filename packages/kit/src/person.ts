@@ -2,7 +2,7 @@ import { asRecord, compareBytes, equalBytes, expectTag, fixedBytes, type CborVal
 import { Bytes32Ty, option, recordTy, U64Ty, UnitTy, variantTy, vec } from '@chronolog-ledger/crl-ref'
 import type { OnBehalf } from './accounts.js'
 import { action, guardedBy, readTerms, wire, type Guarding } from './codec.js'
-import { and, inItsName, no, or, predicate, reject, rules, self, signedBy, tx, yes, type Term } from './dsl.js'
+import { and, goesOn, inItsName, or, predicate, reject, rules, signedBy, tx, yes, type Term } from './dsl.js'
 import type { Guarded, Held, IntentPlan, NewOutput } from './intent.js'
 import { approvedBy, checkGroup, MembersTy, outweighs, wireMembers, type Group } from './treasury.js'
 
@@ -52,25 +52,23 @@ export const PersonDatumTy = recordTy({ pending: option(recordTy({ readyAtMs: U6
 /** What is done with the account object itself. In its name only `Use` is possible. */
 export const PersonRedeemerTy = variantTy({ Add: UnitTy, Change: UnitTy, Finish: UnitTy, Propose: UnitTy, Stop: UnitTy, Use: UnitTy })
 
-/** Input `i` goes on under the same guard with a datum that passes `test`, and holds what it held unless `spends`. */
-const goesOn = (i: Term, test: (next: Term) => Term, spends = no) => self(i, m => tx.outputs.any(o => and(
-  o.get('identity').cases({ Successor: j => j.eq(i) }, no), o.get('ownership').eq(m.get('ownership')), or(spends, o.get('resources').eq(m.get('resources'))),
-  o.get('hasCapability').eq(m.get('hasCapability')), o.get('datumBytes').decode(PersonDatumTy).has(test))))
+/** Input `i` goes on under the same guard with a datum that passes `test`. */
+const goes = (i: Term, test: (next: Term) => Term) => goesOn(i, o => o.get('datumBytes').decode(PersonDatumTy).has(test))
 const agrees = (who: Term) => or(signedBy(who), approvedBy(who))
 export const { program: person, ref: PERSON_REF } = predicate(PersonDatumTy, PersonRedeemerTy, (d, act) => {
   const now = d.get('rules'), wrong = reject(1331), device = now.get('devices').any(agrees)
   const chosen = outweighs(now, agrees)
   const kept = (n: Term) => n.get('rules').eq(now), settled = (n: Term) => n.get('pending').isNone(), someone = (r: Term) => r.get('devices').any(() => yes)
   return tx.target.cases({ ...inItsName(act.cases({ Use: () => rules([device, 1332]) }, wrong)), Input: i => act.cases({
-    Use: () => rules([device, 1332], [goesOn(i, n => n.eq(d), yes), 1335]),
-    Add: () => rules([device, 1332], [goesOn(i, n => and(n.get('pending').eq(d.get('pending')), n.get('rules').get('members').eq(now.get('members')),
+    Use: () => rules([device, 1332], [goes(i, n => n.eq(d)), 1335]),
+    Add: () => rules([device, 1332], [goes(i, n => and(n.get('pending').eq(d.get('pending')), n.get('rules').get('members').eq(now.get('members')),
       n.get('rules').get('threshold').eq(now.get('threshold')), n.get('rules').get('waitMs').eq(now.get('waitMs')), now.get('devices').every(x => n.get('rules').get('devices').contains(x)))), 1335]),
-    Propose: () => rules([or(device, chosen), 1333], [goesOn(i, n => and(kept(n), n.get('pending').has(p => someone(p.get('rules'))))), 1335],
-      [goesOn(i, n => n.get('pending').has(p => tx.now.add(now.get('waitMs')).has(t => t.le(p.get('readyAtMs'))))), 1334]),
-    Stop: () => rules([or(device, chosen), 1333], [goesOn(i, n => and(kept(n), settled(n))), 1335]),
-    Change: () => rules([device, 1332], [chosen, 1333], [goesOn(i, n => and(settled(n), someone(n.get('rules')))), 1335]),
+    Propose: () => rules([or(device, chosen), 1333], [goes(i, n => and(kept(n), n.get('pending').has(p => someone(p.get('rules'))))), 1335],
+      [goes(i, n => n.get('pending').has(p => tx.now.add(now.get('waitMs')).has(t => t.le(p.get('readyAtMs'))))), 1334]),
+    Stop: () => rules([or(device, chosen), 1333], [goes(i, n => and(kept(n), settled(n))), 1335]),
+    Change: () => rules([device, 1332], [chosen, 1333], [goes(i, n => and(settled(n), someone(n.get('rules')))), 1335]),
     Finish: () => rules([d.get('pending').has(p => p.get('readyAtMs').le(tx.now)), 1334],
-      [goesOn(i, n => and(settled(n), d.get('pending').has(p => p.get('rules').eq(n.get('rules'))))), 1335]),
+      [goes(i, n => and(settled(n), d.get('pending').has(p => p.get('rules').eq(n.get('rules'))))), 1335]),
   }) }, wrong)
 })
 
@@ -83,9 +81,9 @@ function checkRules(r: PersonRules): PersonRules {
   if (!devices.length || devices.length > MAX_DEVICES || devices.some((d, i) => i > 0 && equalBytes(devices[i - 1]!, d)) || r.waitMs <= 0n) throw new TypeError('person: rules')
   return { devices, recovery: r.recovery && checkGroup(r.recovery), waitMs: r.waitMs }
 }
-type Holds = Pick<NewOutput, 'resources' | 'capability'>
+type Holds = Pick<NewOutput, 'capability'>
 const output = (t: PersonTerms, holds: Holds): NewOutput => ({ ...holds, ownership: guardedBy(PERSON_REF), datum: personDatum(t) })
-/** An output that is a person's account. Money is better paid to its `accountOf`. */
+/** An output that is a person's account. Money is paid to its `accountOf`. */
 export const personOf = (r: Omit<PersonRules, 'recovery'> & { recovery?: Group | null }, holds: Holds = {}): NewOutput =>
   output({ ...checkRules({ ...r, recovery: r.recovery ?? null }), pending: null }, holds)
 
@@ -107,11 +105,11 @@ const termsOf = (object: VersionedObject): PersonTerms => {
 
 /** What `device` does in the person's name, or whoever carries it out once a device approved it (`approve`). */
 export const asPerson = (object: Held, device: Uint8Array): OnBehalf => ({ object, redeemer: action('Use'), signers: [device] })
-/** Consume the account object and put it back, to use a capability it holds or take out `resources` it holds; a device signs. */
-export const usePerson = (object: VersionedObject, resources = object.resources): { input: Guarded; output: NewOutput } =>
-  ({ input: { object, redeemer: action('Use') }, output: { ...output(termsOf(object), { resources, capability: object.capability }), successorOf: object } })
+/** Consume the account object and put it back, to use a capability it holds; a device signs. */
+export const usePerson = (object: VersionedObject): { input: Guarded; output: NewOutput } =>
+  ({ input: { object, redeemer: action('Use') }, output: { ...output(termsOf(object), { capability: object.capability }), successorOf: object } })
 const go = (object: VersionedObject, t: PersonTerms, how: 'Add' | 'Change' | 'Finish' | 'Propose' | 'Stop', signers: readonly Uint8Array[]): IntentPlan => ({ signers,
-  inputs: [{ object, redeemer: action(how) }], outputs: [{ ...output(t, { resources: object.resources, capability: object.capability }), successorOf: object }] })
+  inputs: [{ object, redeemer: action(how) }], outputs: [{ ...output(t, { capability: object.capability }), successorOf: object }] })
 /** Add devices, at once. A change under way goes on and does not include them. The people for recovery stay as they are written: the predicate compares them. */
 export const addDevices = (object: VersionedObject, devices: readonly Uint8Array[], device: Uint8Array): IntentPlan => {
   const t = termsOf(object)

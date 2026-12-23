@@ -23,7 +23,7 @@ export const L2 = { logId: sha256(utf8('other-log')), domainId: 'market', issuer
 export function world(terms: Partial<typeof TERMS> = {}) {
   const home = new TestLedger(everyone, { programs: [checkedVault, posts, notes] })
   home.now = 100n * DAY
-  home.apply(defineAsset(usd, [alice, mallory, poster].map(p => ({ to: p.principalId, entry: { resourceId: usd.resourceId, amount: 1000n }, toAccount: true }))))
+  home.apply(defineAsset(usd, [alice, mallory, poster].map(p => ({ to: p.principalId, amount: 1000n }))))
   // The rules name the ledger and not its genesis, whose claim names the vault
   const rulesOnly = new TestLedger(people, {}, { ...L2, authorityCutMs: 0n }).checkable(home)
   const [opened] = home.apply(openCheckedVault({ resourceId: usd.resourceId, away: L2, trust, rules: rulesOnly, limit: 900n, terms: { ...TERMS, ...terms } }, carol.principalId)) as [VersionedObject]

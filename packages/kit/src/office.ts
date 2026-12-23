@@ -40,6 +40,6 @@ function checkOffice(t: OfficeTerms): OfficeTerms {
   return t
 }
 /** An output that holders of `role` can spend. It may hold a capability: then the office is its holder. */
-export const officeOf = (t: OfficeTerms, holds: Pick<NewOutput, 'resources' | 'capability'>): NewOutput =>
+export const officeOf = (t: OfficeTerms, holds: Pick<NewOutput, 'capability'> = {}): NewOutput =>
   ({ ...holds, ownership: guardedBy(OFFICE_REF), datum: officeDatum(checkOffice(t)) })
 export const readOffice = (object: Guarding): OfficeTerms | null => readTerms(object, OFFICE_REF, d => checkOffice({ role: new TextDecoder('utf-8', { fatal: true }).decode(expectTag(d.role, 'bytes').value), threshold: expectTag(d.threshold, 'uint').value }), officeDatum)

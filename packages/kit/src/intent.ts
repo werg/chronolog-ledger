@@ -1,7 +1,7 @@
 import {
-  compareBytes, encodeEvidence, encodeFinding, encodePayload, encodeTransaction, equalBytes, FINDING, freshObjectId, heldRef, importIdOf, objectPrincipal, onceUntil, principalId, sigPayload, signMLDSA65Sync, statementDigest, toHex, txId,
-  type Capability, type CapabilityUse, type CapRef, type Evidence, type Finding, type IntentBody, type Laying, type LedgerImport, type ObjectRef, type Once, type OwnershipGuard, type PredicateTarget, type ResourceDescriptor,
-  type ResourceEntry, type RowSource, type RowWant, type SignedStatement, type StatementCore, type TransitionIntent, type VersionedObject, type Withdrawal,
+  assetPrincipal, compareBytes, encodeEvidence, encodeFinding, encodePayload, encodeTransaction, equalBytes, FINDING, freshObjectId, heldRef, importIdOf, objectPrincipal, onceUntil, principalId, sigPayload, signMLDSA65Sync, statementDigest, toHex, txId,
+  type Capability, type CapabilityUse, type CapRef, type Evidence, type Finding, type Goes, type IntentBody, type Laying, type LedgerImport, type ObjectRef, type Once, type OwnershipGuard, type PredicateTarget, type ResourceDescriptor,
+  type RowSource, type RowWant, type SignedStatement, type StatementCore, type SupplyOf, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
 
@@ -19,46 +19,46 @@ export type Cap = Pick<VersionedObject, 'objectId' | 'version' | 'capability'>
 export interface Guarded { object: Held; redeemer?: Uint8Array; fuel?: bigint }
 export interface NewOutput {
   ownership: OwnershipGuard
-  resources?: ResourceEntry[]
   datum?: Uint8Array
   capability?: Capability | null
   /** The consumed object this output continues; a fresh object otherwise. */
   successorOf?: ObjectRef
-  /** Pay into the owner's accounts instead of making an object. */
-  toAccount?: boolean
-  /** The guarded input this output settles. */
-  allocatedTo?: ObjectRef
   /** For an output whose predicate runs when it is created. */
   redeemer?: Uint8Array
   fuel?: bigint
   /** For a capability granted in the name of a guarded object (its `accountOf`), which the plan reads or consumes. */
   grant?: Judged
 }
-export interface Delta { entry: ResourceEntry; direction: 'mint' | 'burn'; capability: Cap | null; redeemer?: Uint8Array; fuel?: bigint }
-/** The withdrawal of `resourceId` from the account of `withdraw`. */
-export interface From { withdraw: Uint8Array; resourceId: Uint8Array }
-/** A withdrawal; one from the account of a guarded object needs a redeemer, and the object as an input or a ref. */
-export interface Drawn extends Withdrawal { redeemer?: Uint8Array; fuel?: bigint }
-/** An import and whose predicate acts on it: a consumed object's, that of the object whose account pays, or that of a mint's or burn's resource (by its place in `deltas`). */
-export interface Imported { from: LedgerImport; to: ObjectRef | From | { delta: number } }
+/** What there is of an asset, or of one unit of a collection. */
+export interface Supplied { supply: Uint8Array; unit?: Uint8Array }
+/** What somebody has free of an asset, a row that was laid, or what there isn't yet of an asset. */
+export type RowFrom = { owner: Uint8Array; resourceId: Uint8Array } | { rowId: Uint8Array } | Supplied
+/** To somebody, to the contract that an output of the plan makes (by its place), or back to the supply. */
+export type RowTo = Uint8Array | { output: number } | Supplied
+/**
+ * So much of it goes there (`RowTake`). By default on the word of whoever is named in `from` or signs alone; what is made, on that of the asset.
+ * One that is taken in the name of a guarded object needs a redeemer, and the object as an input or a ref.
+ */
+export interface Taking extends Judged {
+  from: RowFrom; amount: bigint; to: RowTo; by?: Uint8Array; laid?: Laying | null
+  /** The capability that lets the asset say so, for what is made of one that is there already. */
+  mint?: Cap
+  /** For the asset's program, where some of it is made or destroyed. */
+  policy?: Judged
+}
+/** What a predicate judges by: a take of the plan, or that take's asset's program. */
+export type Judging = { take: number } | { supply: number }
+/** An import and whose predicate acts on it: a consumed object's, that of the object that takes, or that of an asset. */
+export interface Imported { from: LedgerImport; to: ObjectRef | Judging }
 /** A finding and what convinces a ledger of it. */
 export interface Shown { finding: Finding; evidence: Evidence }
-export type NamedUse =
-  | { capability: Cap; spend: ObjectRef; resourceId: Uint8Array }
-  /** Act on an object that is consumed, or on a withdrawal from its account. */
-  | { capability: Cap; act: ObjectRef | From; amount: bigint }
-  /** Take `resourceId` out of `withdraw`'s account. */
-  | { capability: Cap; withdraw: Uint8Array; resourceId: Uint8Array }
-/** What somebody has free of an asset, or a row that was laid. */
-export type RowFrom = { owner: Uint8Array; resourceId: Uint8Array } | { rowId: Uint8Array }
-/** So much of it goes to somebody (`RowTake`). By default on the word of whoever is named in `from` or signs alone. */
-export interface Taking { from: RowFrom; amount: bigint; to: Uint8Array; by?: Uint8Array; laid?: Laying | null }
+/** Act on an object that is consumed, or on a take in the name of one, or of an asset. */
+export interface NamedUse { capability: Cap; act: ObjectRef | Judging; amount: bigint }
 export interface IntentPlan {
   signers: readonly Uint8Array[]
   takes?: readonly Taking[]
   wants?: readonly RowWant[]
   inputs?: readonly Guarded[]
-  withdrawals?: readonly Drawn[]
   refs?: readonly Held[]
   statements?: readonly SignedStatement[]
   /** What the ledger is to find itself, with what shows it (Spec 07). */
@@ -71,9 +71,8 @@ export interface IntentPlan {
   programs?: readonly Program[]
   definitions?: readonly ResourceDescriptor[]
   outputs?: readonly NewOutput[]
-  deltas?: readonly Delta[]
   /**
-   * The programs of the assets minted or burned, by hash (`policyOf`). They decide here, and stand nowhere else in the plan.
+   * The programs of the assets made or destroyed, by hash (`policyOf`). They decide here, and stand nowhere else in the plan.
    */
   guards?: readonly Uint8Array[]
   /**
@@ -105,9 +104,15 @@ function onceOf(plan: IntentPlan): Once {
   if (!plan.once?.id || !at) throw new TypeError('intent: nothing says what it carries out once')
   return { at, id: plan.once.id }
 }
+const supplyOf = ({ supply, unit }: Supplied): { kind: 'supply' } & SupplyOf => ({ kind: 'supply', resourceId: supply, unit: unit ?? null })
+const sourceOf = (from: RowFrom): RowSource => 'supply' in from ? supplyOf(from) : 'rowId' in from ? { kind: 'row', rowId: from.rowId } : { kind: 'balance', owner: from.owner, resourceId: from.resourceId }
+const nameOf = (from: RowFrom) => 'supply' in from ? 'supply' + toHex(from.supply) + toHex(from.unit ?? new Uint8Array()) : 'rowId' in from ? toHex(from.rowId) : toHex(from.owner) + toHex(from.resourceId)
+const goesTo = (to: RowTo): Goes => 'supply' in to ? supplyOf(to) : 'output' in to ? { kind: 'output', index: to.output } : { kind: 'one', principalId: to }
+/** Whose word a take needs, unless it is that of whoever signs alone. */
+const wordOf = ({ from, by }: Taking) => by ?? ('owner' in from ? from.owner : 'supply' in from ? assetPrincipal(from.supply) : undefined)
 /** The programs that decide over what is there already: of what is consumed, and of what is read while something is done in its name. */
 function guardsOf(plan: IntentPlan): Uint8Array[] {
-  const names = new Set([...(plan.withdrawals ?? []).map(w => w.principalId), ...(plan.outputs ?? []).flatMap(o => o.capability ? [o.capability.giver] : []),
+  const names = new Set([...(plan.takes ?? []).flatMap(t => wordOf(t) ?? []), ...(plan.outputs ?? []).flatMap(o => o.capability ? [o.capability.giver] : []),
     ...(plan.revoke ?? []).flatMap(c => c.capability ? [c.capability.giver] : [])].map(toHex))
   // Anybody up the line can revoke, and only the ledger knows who that is
   const revokes = (plan.revoke ?? []).some(c => c.redeemer)
@@ -128,20 +133,12 @@ export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
     if (i < 0) throw new TypeError('intent: not an input')
     return i
   }
-  const withdrawals = [...(plan.withdrawals ?? [])].sort((a, b) => compareBytes(a.principalId, b.principalId) || compareBytes(a.resourceId, b.resourceId))
-  const withdrawalIndex = (f: From) => {
-    const i = withdrawals.findIndex(w => equalBytes(w.principalId, f.withdraw) && equalBytes(w.resourceId, f.resourceId))
-    if (i < 0) throw new TypeError('intent: not withdrawn from')
-    return i
-  }
-  const target = (x: Imported['to']): PredicateTarget => 'delta' in x ? { kind: 'resourceDelta', index: x.delta }
-    : 'withdraw' in x ? { kind: 'withdrawal', index: withdrawalIndex(x) } : { kind: 'input', index: inputIndex(x) }
-  const outputs = plan.outputs ?? [], deltas = plan.deltas ?? []
-  const takes = plan.takes ?? [], source = ({ from }: Taking): RowSource => 'rowId' in from ? { kind: 'row', rowId: from.rowId } : { kind: 'balance', ...from }
-  const nameOf = (r: RowSource) => r.kind === 'row' ? toHex(r.rowId) : toHex(r.owner) + toHex(r.resourceId)
-  const rows = [...new Map(takes.map(source).map(r => [nameOf(r), r])).values()], names = rows.map(nameOf)
-  const word = ({ from, by }: Taking) => {
-    const who = by ?? ('owner' in from ? from.owner : plan.signers.length === 1 ? plan.signers[0] : undefined)
+  const target = (x: Imported['to']): PredicateTarget => 'take' in x ? { kind: 'take', index: x.take } : 'supply' in x ? { kind: 'supply', index: x.supply }
+    : { kind: 'input', index: inputIndex(x) }
+  const outputs = plan.outputs ?? [], takes = plan.takes ?? []
+  const rows = [...new Map(takes.map(t => [nameOf(t.from), sourceOf(t.from)])).values()], names = [...new Set(takes.map(t => nameOf(t.from)))]
+  const word = (t: Taking) => {
+    const who = wordOf(t) ?? (plan.signers.length === 1 ? plan.signers[0] : undefined)
     if (!who) throw new TypeError('intent: nobody says who takes')
     return who
   }
@@ -151,30 +148,25 @@ export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
   }
   inputs.forEach((x, i) => redeem('input', i, x))
   outputs.forEach((x, i) => redeem('output', i, x))
-  deltas.forEach((x, i) => redeem('resourceDelta', i, x))
-  withdrawals.forEach((x, i) => redeem('withdrawal', i, x))
+  takes.forEach((x, i) => redeem('take', i, x))
+  takes.forEach((x, i) => redeem('supply', i, x.policy ?? {}))
   outputs.forEach((x, i) => redeem('grant', i, x.grant ?? {}))
   const revoke = [...(plan.revoke ?? [])].sort((a, b) => compareBytes(a.objectId, b.objectId))
   revoke.forEach((x, i) => redeem('revocation', i, x))
   return {
     once, logId: ledger.logId, domainId: ledger.domainId, authorityCutMs: ledger.authorityCutMs, requiredSigners: [...plan.signers].sort(compareBytes),
-    rows, takes: takes.map(t => ({ row: names.indexOf(nameOf(source(t))), amount: t.amount, by: word(t), to: t.to, laid: t.laid ?? null })), wants: [...(plan.wants ?? [])],
+    rows, takes: takes.map(t => ({ row: names.indexOf(nameOf(t.from)), amount: t.amount, by: word(t), to: goesTo(t.to), laid: t.laid ?? null })), wants: [...(plan.wants ?? [])],
     consumedInputs: inputs.map(x => heldRef(x.object)), guards: guardsOf(plan),
-    withdrawals: withdrawals.map(({ principalId, resourceId, amount }) => ({ principalId, resourceId, amount })),
     readOnlyRefs: [...(plan.refs ?? []).map(r => ({ kind: 'object' as const, objectRef: heldRef(r) })),
       ...allStatements(ledger, plan).map(s => ({ kind: 'statement' as const, digest: statementDigest(s.core) })),
       ...(plan.imports ?? []).map(x => ({ kind: 'import' as const, importId: importIdOf(x.from), target: target(x.to) }))],
-    capabilityUses: (plan.uses ?? []).map((u): CapabilityUse => ({ capRef: capRef(u.capability), use: 'spend' in u
-      ? { kind: 'spend', inputIndex: inputIndex(u.spend), resourceId: u.resourceId }
-      : 'withdraw' in u ? { kind: 'withdraw', withdrawalIndex: withdrawalIndex(u) }
-      : { kind: 'act', target: target(u.act), amount: u.amount } })),
+    capabilityUses: [...takes.flatMap((t, takeIndex): CapabilityUse[] => t.mint ? [{ capRef: capRef(t.mint), use: { kind: 'mint', takeIndex } }] : []),
+      ...(plan.uses ?? []).map((u): CapabilityUse => ({ capRef: capRef(u.capability), use: { kind: 'act', target: target(u.act), amount: u.amount } }))],
     revocations: revoke.map(r => { const { objectId, giver } = capRef(r); return { id: objectId, giver } }),
     programs: (plan.programs ?? []).map(encodeProgram), definitions: [...(plan.definitions ?? [])],
     proposedOutputs: outputs.map(o => ({
-      identity: o.successorOf ? { kind: 'successor', inputIndex: inputIndex(o.successorOf) } : { kind: o.toAccount ? 'account' : 'fresh' },
-      ownership: o.ownership, resources: [...(o.resources ?? [])].sort((a, b) => compareBytes(a.resourceId, b.resourceId)),
-      datum: o.datum ?? NO_DATUM, capability: o.capability ?? null, allocatedTo: o.allocatedTo ? inputIndex(o.allocatedTo) : null })),
-    resourceDeltas: deltas.map(d => ({ entry: d.entry, direction: d.direction, authorizingCapRef: d.capability && capRef(d.capability) })),
+      identity: o.successorOf ? { kind: 'successor', inputIndex: inputIndex(o.successorOf) } : { kind: 'fresh' },
+      ownership: o.ownership, datum: o.datum ?? NO_DATUM, capability: o.capability ?? null })),
     redeemersByTarget,
     declaredBounds: { maxFuel: redeemersByTarget.reduce((n, r) => n + r.fuelLimit, 0n), maxOutputs: outputs.length, maxDatumBytes: 4096,
       validFromMs: plan.validFromMs ?? null, validUntilMs: plan.validUntilMs ?? (until === null ? null : BigInt(until) * 60_000n) },

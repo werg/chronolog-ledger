@@ -1,4 +1,4 @@
-import { sigPayload, toHex, txId, type IntentBody, type LedgerImport, type ObjectRef, type SignedStatement, type TransitionIntent, type VersionedObject } from '@chronolog-ledger/core'
+import { sigPayload, toHex, txId, type IntentBody, type LedgerImport, type LaidRow, type ObjectRef, type SignedStatement, type TransitionIntent, type VersionedObject } from '@chronolog-ledger/core'
 import { newOnce } from './accounts.js'
 import { buildIntent, signTransition, unsignedPayload, type IntentPlan, type LedgerTerms, type Principal, type Signer } from './intent.js'
 import { reviewIntent, type IntentReview } from './review.js'
@@ -8,6 +8,8 @@ export interface WalletLedger<Result> {
   readonly ref: LedgerTerms
   /** A live object by id (hex), as this device has folded it. */
   object(id: string): Promise<VersionedObject | null>
+  /** A row that was laid, by id (hex), as long as something is left in it. */
+  row(id: string): Promise<LaidRow | null>
   /** The most a fact with this payload can count, which its bytes tell. One that counts more than the ledger allows nobody is asked to sign. */
   bound(payload: Uint8Array): Promise<bigint>
   submit(transition: { intent: TransitionIntent; keys: readonly Uint8Array[]; statements: readonly SignedStatement[]; imports: readonly LedgerImport[]; evidence: readonly Uint8Array[] },
@@ -30,7 +32,8 @@ export class Wallet<Result> {
 
   async review(body: IntentBody): Promise<IntentReview> {
     const held = new Map(await Promise.all([...body.consumedInputs, ...body.readOnlyRefs.flatMap(r => r.kind === 'object' ? [r.objectRef] : [])].map(async r => [toHex(r.objectId), await this.ledger.object(toHex(r.objectId))] as const)))
-    return reviewIntent(body, [this.principalId, ...this.accounts], (r: ObjectRef) => held.get(toHex(r.objectId)))
+    const lying = new Map(await Promise.all(body.rows.flatMap(r => r.kind === 'row' ? [toHex(r.rowId)] : []).map(async id => [id, await this.ledger.row(id)] as const)))
+    return reviewIntent(body, [this.principalId, ...this.accounts], { object: (r: ObjectRef) => held.get(toHex(r.objectId)), row: id => lying.get(toHex(id)) })
   }
 
   /** This person's signature on an intent, such as one that others drew up and sign too; null when they decline. */

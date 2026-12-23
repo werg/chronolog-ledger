@@ -1,17 +1,17 @@
-import { compareBytes, equalBytes, expectTag, fixedBytes, asRecord, freshObjectId, genesisId, planId, principalId, statementDigest, toHex, verifyMLDSA65Sync, type Capability, type IntentBody, type ResourceEntry, type SignedStatement, type VersionedObject, statementType } from '@chronolog-ledger/core'
-import { Bytes32Ty, recordTy, U64Ty, UnitTy, vec, variantTy } from '@chronolog-ledger/crl-ref'
-import { accountOf, type OnBehalf } from './accounts.js'
-import { action, guardedBy, readTerms, wire, type Guarding } from './codec.js'
-import { allocated, and, id, inItsName, or, paysTo, predicate, reject, rules, self, signedBy, total, tx, u256, u64, when, type Term } from './dsl.js'
+import { compareBytes, equalBytes, expectTag, fixedBytes, asRecord, freshObjectId, genesisId, planId, principalId, statementDigest, toHex, verifyMLDSA65Sync, type Capability, type IntentBody, type SignedStatement, type VersionedObject, statementType } from '@chronolog-ledger/core'
+import { Bytes32Ty, recordTy, U64Ty, UnitTy, vec } from '@chronolog-ledger/crl-ref'
+import { accountOf, payAll, type OnBehalf, type Party, type Sum } from './accounts.js'
+import { guardedBy, readTerms, UNIT, wire, type Guarding } from './codec.js'
+import { and, goesTo, id, inItsName, or, predicate, principalOf, reject, rules, signedBy, total, tx, u256, u64, when, type Term } from './dsl.js'
 import { signStatement, type Cap, type Held, type IntentPlan, type LedgerId, type LedgerRef, type NewOutput, type Signer } from './intent.js'
 
 /**
- * Shared money and shared powers. A treasury is spent when members of enough weight sign the
+ * Shared money and shared powers. A treasury pays when members of enough weight sign the
  * transition or approved it beforehand: a joint account, a multi-signature wallet, a board. Its
- * money is best kept in its account (`accountOf`): anyone pays in without moving the treasury. An
+ * money is in its account (`accountOf`): anyone pays in without moving the treasury. An
  * approval names one exact transition, whatever it does: pay, grant an allowance, mint, change the members.
  * It works once, and is void once the treasury has moved. A motion asks a group to pay someone: the money waits
- * in it, members sign their consent whenever they like, each on their own device, and once enough
+ * in its account, members sign their consent whenever they like, each on their own device, and once enough
  * have, anyone may carry it out. After `closesMs` it can only go back.
  *
  * Up to 16 members, each with a weight. `readTreasury` and `readMotion` refuse a group that lists
@@ -54,7 +54,7 @@ export const { program: treasury, ref: TREASURY_REF } = predicate(TreasuryDatumT
 })
 const treasuryDatum = (g: Group) => wire({ members: wireMembers(g), threshold: g.threshold })
 /** An output only the group can spend. It may hold a capability: then the group is its holder. */
-export const treasuryOf = (g: Group, holds: Pick<NewOutput, 'resources' | 'capability'>): NewOutput =>
+export const treasuryOf = (g: Group, holds: Pick<NewOutput, 'capability'> = {}): NewOutput =>
   ({ ...holds, ownership: guardedBy(TREASURY_REF), datum: treasuryDatum(checkGroup(g)) })
 export const readTreasury = (object: Guarding): Group | null => readTerms(object, TREASURY_REF, readGroup, treasuryDatum)
 /**
@@ -63,22 +63,22 @@ export const readTreasury = (object: Guarding): Group | null => readTerms(object
  */
 export const approve = (body: IntentBody, member: Signer): SignedStatement => signStatement(body, TREASURY_APPROVAL, wire({ plan: planId(body) }), [member])
 /** The input that spends a treasury; members of enough weight must sign the plan or have approved it. */
-export const spendTreasury = (object: Held) => ({ object, redeemer: wire({ _unit: true }) })
+export const spendTreasury = (object: Held) => ({ object, redeemer: UNIT })
 /**
  * What a treasury does without being spent: `pay` or `payAll` out of its account, `allow` someone to,
  * `revoke` that. It is only read, so payouts do not wait for each other and approvals of other plans
  * stay good. `signers` are members, or whoever carries it out once members of enough weight approved
  * it (`approve`).
  */
-export const asTreasury = (object: Held, signers: readonly Uint8Array[]): OnBehalf => ({ object, redeemer: wire({ _unit: true }), signers })
+export const asTreasury = (object: Held, signers: readonly Uint8Array[]): OnBehalf => ({ object, redeemer: UNIT, signers })
 /**
  * Other members, or another threshold. What the treasury holds and its accounts stay as they are;
  * approvals given before are void. What it passed on before (`passOn`, `allow`) stays valid: someone who
  * leaves may still hold a right to mint. Name in `ends` what is to end in the same transition.
  */
 export function changeMembers(object: VersionedObject, signers: readonly Uint8Array[], next: Group, ends: readonly Cap[] = []): IntentPlan {
-  const { resources, capability } = object, { redeemer } = spendTreasury(object)
-  return { signers, once: { at: accountOf(object) }, inputs: [spendTreasury(object)], outputs: [{ ...treasuryOf(next, { resources, capability }), successorOf: object }],
+  const { capability } = object, { redeemer } = spendTreasury(object)
+  return { signers, once: { at: accountOf(object) }, inputs: [spendTreasury(object)], outputs: [{ ...treasuryOf(next, { capability }), successorOf: object }],
     ...(ends.length ? { revoke: ends.map(c => ({ ...c, redeemer })) } : {}) }
 }
 export interface Approval { statement: SignedStatement; publicKey: Uint8Array }
@@ -115,8 +115,8 @@ export function countApprovals(body: IntentBody, group: Group, given: readonly A
 export function genesisTreasury(ledger: LedgerId, index: number): { account: Uint8Array; found(g: Group, capability?: Capability): VersionedObject } {
   const createdTxId = genesisId(ledger.logId, ledger.domainId), objectId = freshObjectId(createdTxId, index)
   return { account: accountOf({ objectId }), found(g, capability) {
-    const { ownership, datum } = treasuryOf(g, {})
-    return { objectId, version: 0n, domainId: ledger.domainId, ownership, resources: [], datum: datum!, capability: capability ?? null,
+    const { ownership, datum } = treasuryOf(g)
+    return { objectId, version: 0n, domainId: ledger.domainId, ownership, datum: datum!, capability: capability ?? null,
       provenance: { originLogId: ledger.logId, originDomainId: ledger.domainId, createdTxId } }
   } }
 }
@@ -126,33 +126,28 @@ export const MOTION_CONSENT = statementType('chronolog-ledger/kit/motion/consent
 export const MOTION_ERRORS: Readonly<Record<number, string>> = {
   1311: 'motion:wrong_action', 1312: 'motion:closed', 1313: 'motion:not_carried', 1314: 'motion:wrong_payout', 1315: 'motion:still_open' }
 export const MotionDatumTy = recordTy({ closesMs: U64Ty, members: MembersTy, payee: Bytes32Ty, returnTo: Bytes32Ty, threshold: U64Ty })
-export const MotionRedeemerTy = variantTy({ Carry: UnitTy, Return: UnitTy })
-export const ConsentTy = recordTy({ motion: Bytes32Ty, version: U64Ty })
+export const ConsentTy = recordTy({ motion: Bytes32Ty })
 
-/** All the motion holds goes to `who` in one output. */
-const paysAll = (d: Term, i: Term, who: string) => self(i, m => allocated(i, o => and(paysTo(o, d.get(who)), o.get('resources').eq(m.get('resources')))))
-const consents = (m: Term) => (who: Term) => tx.statements.any(s => and(s.get('typeId').eq(id(MOTION_CONSENT)), s.get('signers').contains(who),
-  s.get('payload').decode(ConsentTy).has(c => and(c.get('motion').eq(m.get('objectId')), c.get('version').eq(m.get('version'))))))
-const carry = (d: Term, i: Term) => rules([tx.now.lt(d.get('closesMs')), 1312],
-  [self(i, m => outweighs(d, who => or(signedBy(who), consents(m)(who)))), 1313],
-  [paysAll(d, i, 'payee'), 1314])
-const giveBack = (d: Term, i: Term) => rules([or(d.get('closesMs').le(tx.now), signedBy(d.get('payee'))), 1315], [paysAll(d, i, 'returnTo'), 1314])
-export const { program: motion, ref: MOTION_REF } = predicate(MotionDatumTy, MotionRedeemerTy, (d, act) => tx.target.cases({
-  Input: i => act.cases({ Carry: () => carry(d, i), Return: () => giveBack(d, i) }) }, reject(1311)))
+const consents = (t: Term) => (who: Term) => tx.statements.any(s => and(s.get('typeId').eq(id(MOTION_CONSENT)), s.get('signers').contains(who),
+  s.get('payload').decode(ConsentTy).has(c => principalOf(c.get('motion')).eq(t.get('by')))))
+const carry = (d: Term, t: Term) => rules([tx.now.lt(d.get('closesMs')), 1312], [outweighs(d, who => or(signedBy(who), consents(t)(who))), 1313])
+const giveBack = (d: Term) => rules([or(d.get('closesMs').le(tx.now), signedBy(d.get('payee'))), 1315])
+/** Whatever lies in its account goes to the payee or back, and nowhere else. It stays when it is empty, as members may have agreed to more than one payment. */
+export const { program: motion, ref: MOTION_REF } = predicate(MotionDatumTy, UnitTy, d => tx.target.cases({
+  Take: i => tx.takes.at(i).match(reject(1311), t => when(goesTo(t, d.get('payee')), carry(d, t), when(goesTo(t, d.get('returnTo')), giveBack(d), reject(1314)))) }, reject(1311)))
 
 const motionDatum = (t: MotionTerms) => wire({ closesMs: t.closesMs, members: wireMembers(t), payee: t.payee, returnTo: t.returnTo, threshold: t.threshold })
-/** The output that puts money to a motion. */
-export const moveThat = (t: MotionTerms, resources: ResourceEntry[]): NewOutput =>
-  ({ ownership: guardedBy(MOTION_REF), datum: motionDatum({ ...t, ...checkGroup(t) }), resources })
+/** Put money of `from`'s to a motion. Output 0 is the motion, and anybody can add to its account. */
+export const moveThat = (from: Party, t: MotionTerms, sums: readonly Sum[]): IntentPlan =>
+  ({ ...payAll(from, sums.map(s => ({ ...s, to: { output: 0 } }))), outputs: [{ ownership: guardedBy(MOTION_REF), datum: motionDatum({ ...t, ...checkGroup(t) }) }] })
 export const readMotion = (object: Guarding): MotionTerms | null => readTerms(object, MOTION_REF, d =>
   ({ ...readGroup(d), closesMs: int(d, 'closesMs'), payee: id32(d, 'payee'), returnTo: id32(d, 'returnTo') }), motionDatum)
-/** A member's consent, for this motion only. It cannot be taken back. */
-export const consent = (ledger: LedgerRef, object: Held, member: Signer): SignedStatement =>
-  signStatement(ledger, MOTION_CONSENT, wire({ motion: object.objectId, version: object.version }), [member])
-const settle = (object: VersionedObject, name: 'Carry' | 'Return', to: Uint8Array, by: Uint8Array): IntentPlan => ({ signers: [by],
-  inputs: [{ object, redeemer: action(name) }], outputs: [{ ownership: { kind: 'ownedByPrincipal', principalId: to }, resources: object.resources, allocatedTo: object }] })
-/** Pay the payee, with consents of enough weight. Anyone may. */
-export const carryMotion = (object: VersionedObject, t: MotionTerms, consents: readonly SignedStatement[], by: Uint8Array): IntentPlan =>
-  ({ ...settle(object, 'Carry', t.payee, by), statements: consents })
+/** A member's consent, for this motion only and all that is put to it. It cannot be taken back. */
+export const consent = (ledger: LedgerRef, object: Pick<Held, 'objectId'>, member: Signer): SignedStatement =>
+  signStatement(ledger, MOTION_CONSENT, wire({ motion: object.objectId }), [member])
+const settle = (object: Held, to: Uint8Array, sums: readonly Sum[], by: Uint8Array): IntentPlan => payAll({ object, redeemer: UNIT, signers: [by] }, sums.map(s => ({ ...s, to })))
+/** Pay the payee `sums` out of its account, with consents of enough weight. Anyone may. */
+export const carryMotion = (object: Held, t: MotionTerms, sums: readonly Sum[], consents: readonly SignedStatement[], by: Uint8Array): IntentPlan =>
+  ({ ...settle(object, t.payee, sums, by), statements: consents })
 /** Return the money of a motion that closed, or that its payee declines. */
-export const returnMotion = (object: VersionedObject, t: MotionTerms, by: Uint8Array): IntentPlan => settle(object, 'Return', t.returnTo, by)
+export const returnMotion = (object: Held, t: MotionTerms, sums: readonly Sum[], by: Uint8Array): IntentPlan => settle(object, t.returnTo, sums, by)

@@ -1,9 +1,9 @@
 import { asRecord, expectTag, equalBytes as same, objectPrincipal, u256ToBytes, type CborVal, type Claim, type LedgerImport, type ObjectRef, type VersionedObject } from '@chronolog-ledger/core'
 import { Bool, Bytes32Ty, option, recordTy, U256Ty, U64Ty, UnitTy, variantTy, vec } from '@chronolog-ledger/crl-ref'
-import { and, held, no, not, or, paysTo, predicate, principalOf, reject, rules, signedBy, total, tx, u256, u64, when, yes, type Term } from './dsl.js'
-import { credit } from './accounts.js'
+import { accountIn, and, givenBy, givesAsItEnds, no, not, or, predicate, principalOf, reject, rules, signedBy, tx, u256, u64, when, yes, type Term } from './dsl.js'
+import { accountOf } from './accounts.js'
 import { amountOf, id32, int, judgedBy, optional, optionOf, readJudged, UNIT, wire, type Guarding } from './codec.js'
-import type { Held, IntentPlan, NewOutput, Shown } from './intent.js'
+import type { Held, IntentPlan, Shown, Taking } from './intent.js'
 import { ClaimTy, found, guardedIn, isFresh, isRequest, near, passed } from './notes.js'
 
 /**
@@ -45,10 +45,10 @@ const isRecord = (x: Term, fields: Readonly<Record<string, Term>>) => {
 /** Which program guards the vault does not matter: its object id is what everything here names. */
 const vaultIn = (r: Term, test: (v: Term) => Term) => r.get('datumBytes').decode(CheckedDatumTy).has(d => d.cases({ Vault: test }, no))
 const twice = (amount: Term, test: (n: Term) => Term) => amount.add(amount).has(test)
-const bonded = (o: Term, t: Term, amount: Term) => and(not(o.get('hasCapability')), twice(amount, n => held(o, t.get('asset')).eq(n)))
-/** What input `i` leaves to `who`: at least `amount`. */
-const leaves = (i: Term, who: Term, t: Term, amount: Term) => total(tx.outputs, o =>
-  when(and(o.get('allocatedTo').is(i), paysTo(o, who)), held(o, t.get('asset')), zero)).has(n => amount.le(n))
+/** Twice the amount is paid into the account of `o`, which begins here. */
+const bonded = (o: Term, t: Term, amount: Term) => and(not(o.get('hasCapability')), or(amount.eq(zero), twice(amount, n => accountIn(o.get('objectId'), t.get('asset'), a => n.le(a.get('paidIn'))))))
+/** What input `i` gives to `who`: at least `amount`. */
+const leaves = (i: Term, who: Term, t: Term, amount: Term) => or(amount.eq(zero), tx.inputs.at(i).has(o => givenBy(o.get('objectId'), who, t.get('asset')).has(n => amount.le(n))))
 /** Half to `who`, and half into the vault, where nobody has a claim on it: whoever plays both sides pays for it. */
 const halves = (i: Term, who: Term, p: Term, amount: Term) => and(leaves(i, who, p.get('terms'), amount), leaves(i, principalOf(p.get('vault')), p.get('terms'), amount))
 const whole = (i: Term, who: Term, t: Term, amount: Term) => twice(amount, n => leaves(i, who, t, n))
@@ -94,7 +94,8 @@ const settledPost = (i: Term, own: Term, p: Term) => { const t = p.get('terms')
   // Before its time a post may be struck or shown, but no vault, whichever it is, goes by it in the same transition
   const idle = tx.outputs.every(o => o.get('datumBytes').decode(CheckedDatumTy).match(yes, d => d.cases({ Vault: w => w.get('tip').match(yes, s => s.get('post').ne(own)) }, yes)))
   const ends = tx.outputs.every(o => o.get('identity').cases({ Successor: j => j.ne(i) }, yes)), stands = and(stood, whole(i, p.get('by'), t, t.get('bond')))
-  const shows = tx.outputs.any(o => and(goesOn(o, i), bonded(o, t, t.get('bond')), o.get('datumBytes').decode(PostsDatumTy).has(d => d.cases({ Post: n => and(near(n.get('atMs')),
+  const keeps = principalOf(own).let(me => tx.takes.every(x => x.get('by').ne(me)))
+  const shows = tx.outputs.any(o => and(goesOn(o, i), not(o.get('hasCapability')), keeps, o.get('datumBytes').decode(PostsDatumTy).has(d => d.cases({ Post: n => and(near(n.get('atMs')),
     isRecord(n, { ...Object.fromEntries(['away', 'base', 'by', 'claim', 'madeMs', 'terms', 'vault'].map(k => [k, p.get(k)])), atMs: n.get('atMs'), shown: yes })) }, no))))
   return rules([when(passed(p.get('atMs'), t.get('finalMs')),
     // Its time is up. Whoever made it may take it back only once everyone had time to let it stand
@@ -104,6 +105,8 @@ const settledPost = (i: Term, own: Term, p: Term) => { const t = p.get('terms')
 
 /** Guards posts and questions, for every checked vault there is. */
 export const { program: posts, ref: POSTS_REF } = predicate(PostsDatumTy, UnitTy, d => tx.target.cases({
+  // What it gives is judged where it ends
+  Take: i => rules([givesAsItEnds(i), 1600]),
   Input: i => tx.inputs.at(i).match(reject(1600), o => d.cases({ Post: p => settledPost(i, o.get('objectId'), p), Question: q => settledQuestion(i, q) })),
   // What a post goes on as is for the one it was to judge
   OutputInit: i => tx.outputs.at(i).match(reject(1600), o => d.cases({ Post: p => when(isFresh(o), posted(o, p), rules([o.get('identity').cases({ Successor: j => tx.inputs.at(j).has(b => says(b, 'Post', () => yes)) }, no), 1600])),
@@ -190,9 +193,9 @@ const theirs = <T>(x: T | null): T => {
 
 const guarded = judgedBy(POSTS_REF)
 /** A payment that input `of` leaves; none when it is nothing. */
-const leave = (of: ObjectRef, to: Uint8Array, resourceId: Uint8Array, amount: bigint): NewOutput[] => amount === 0n ? [] : [{ ...credit(to, { resourceId, amount }), allocatedTo: of }]
-const drawn = (from: Uint8Array, resourceId: Uint8Array, amount: bigint) => amount === 0n ? [] : [{ principalId: from, resourceId, amount }]
-const holding = (resourceId: Uint8Array, amount: bigint) => amount === 0n ? [] : [{ resourceId, amount }]
+const leave = (of: Pick<ObjectRef, 'objectId'>, to: Uint8Array, resourceId: Uint8Array, amount: bigint): Taking[] => amount === 0n ? [] : [{ from: { owner: accountOf(of), resourceId }, amount, to, redeemer: UNIT }]
+/** What somebody puts up for the object that output 0 makes. */
+const putUp = (from: Uint8Array, resourceId: Uint8Array, amount: bigint): Taking[] => amount === 0n ? [] : [{ from: { owner: from, resourceId }, amount, to: { output: 0 } }]
 const inVault = (p: Post) => objectPrincipal(p.vault)
 /** What a post gets back when it ends. */
 export const postBond = (object: ObjectRef, p: Post) => leave(object, p.by, p.terms.asset, 2n * p.terms.bond)
@@ -207,34 +210,36 @@ export function post(vault: { object: VersionedObject; terms: CheckedTerms; away
   const { terms, away } = vault, base = after?.objectId ?? vault.tip?.post
   if (!base) throw new TypeError('posts: the vault has no state to start from')
   const p: Post = { vault: vault.object.objectId, claim, base, by, away, terms, madeMs: nowMs, atMs: nowMs, shown: false }
-  return { signers: [by], refs: [vault.object, ...(after ? [after] : [])], withdrawals: drawn(by, terms.asset, 2n * terms.bond),
+  return { signers: [by], refs: [vault.object, ...(after ? [after] : [])], takes: putUp(by, terms.asset, 2n * terms.bond),
     findings: [{ finding: { kind: 'signed', log: away.logId, domain: away.domainIdHash, committee: away.trust, root: claim.to, throughMs: claim.throughMs }, evidence: { kind: 'signed', certified: signed } }],
-    outputs: [{ ownership: guarded, resources: holding(terms.asset, 2n * terms.bond), datum: postDatum(p), redeemer: UNIT }] }
+    outputs: [{ ownership: guarded, datum: postDatum(p), redeemer: UNIT }] }
 }
 /** Ask a post something, for twice `fee`. `requested` is the request an `omitted` transaction was put in. Output 0 is the question. */
 export function ask(object: VersionedObject, asks: Asks, by: Uint8Array, nowMs: bigint, requested?: Held): IntentPlan {
   const p = theirs(readPost(object)), { terms } = p, backMs = p.atMs + 2n * terms.finalMs
   const what = 'data' in asks ? ['Data', { _unit: true }] : 'step' in asks ? ['Step', asks.step] : ['Omitted', asks.omitted]
-  return { signers: [by, ...(terms.gate && !same(terms.gate, by) ? [terms.gate] : [])], refs: [object, ...(requested ? [requested] : [])], withdrawals: drawn(by, terms.asset, 2n * terms.fee),
-    outputs: [{ ownership: guarded, resources: holding(terms.asset, 2n * terms.fee), datum: wire(['Question', { asks: what, atMs: nowMs, backMs, by, post: object.objectId }]), redeemer: UNIT }] }
+  return { signers: [by, ...(terms.gate && !same(terms.gate, by) ? [terms.gate] : [])], refs: [object, ...(requested ? [requested] : [])], takes: putUp(by, terms.asset, 2n * terms.fee),
+    outputs: [{ ownership: guarded, datum: wire(['Question', { asks: what, atMs: nowMs, backMs, by, post: object.objectId }]), redeemer: UNIT }] }
 }
 /** Answer a question with what the history shows (`showStep`, `showData`, `showRefused`). Showing all steps gives everyone another round to ask: output 0 is the post as it goes on. Anyone may; the fee is the poster's. */
 export function answer(question: VersionedObject, object: VersionedObject, shown: Shown | null, by: Uint8Array, nowMs: bigint): IntentPlan {
   const q = theirs(readQuestion(question)), p = theirs(readPost(object)), showing = 'data' in q.asks && !p.shown
   const paid = [...leave(question, p.by, p.terms.asset, p.terms.fee), ...leave(question, inVault(p), p.terms.asset, p.terms.fee)], findings = shown ? [shown] : []
   return showing
-    ? { signers: [by], inputs: [{ object, redeemer: UNIT }, { object: question, redeemer: UNIT }], findings,
-      outputs: [{ ownership: guarded, resources: object.resources as [], datum: postDatum({ ...p, atMs: nowMs, shown: true }), successorOf: object, redeemer: UNIT }, ...paid] }
-    : { signers: [by], refs: [object], inputs: [{ object: question, redeemer: UNIT }], findings, outputs: paid }
+    ? { signers: [by], inputs: [{ object, redeemer: UNIT }, { object: question, redeemer: UNIT }], findings, takes: paid,
+      outputs: [{ ownership: guarded, datum: postDatum({ ...p, atMs: nowMs, shown: true }), successorOf: object, redeemer: UNIT }] }
+    : { signers: [by], refs: [object], inputs: [{ object: question, redeemer: UNIT }], findings, takes: paid }
 }
 /** Strike a post by a question nobody answered in time. Anyone may; half of the bond is for who asked. */
 export function strike(object: VersionedObject, question: VersionedObject, by: Uint8Array): IntentPlan {
   const q = theirs(readQuestion(question)), p = theirs(readPost(object)), { asset, bond, fee } = p.terms
   return { signers: [by], inputs: [{ object, redeemer: UNIT }, { object: question, redeemer: UNIT }],
-    outputs: [...leave(object, q.by, asset, bond), ...leave(object, inVault(p), asset, bond), ...leave(question, q.by, asset, 2n * fee)] }
+    takes: [...leave(object, q.by, asset, bond), ...leave(object, inVault(p), asset, bond), ...leave(question, q.by, asset, 2n * fee)] }
 }
-/** Take back a post that did not stand, or a question whose post is over. Only who made it can. */
-export function takeBack(object: VersionedObject): IntentPlan {
-  const p = readPost(object), by = p ? p.by : theirs(readQuestion(object)).by
-  return { signers: [by], inputs: [{ object, redeemer: UNIT }], outputs: object.resources.length ? [{ ownership: { kind: 'ownedByPrincipal', principalId: by }, toAccount: true, resources: [...object.resources] }] : [] }
+/** Take back a post that did not stand, or a question whose post is over. Only who made it can. `of`: the terms of its vault. */
+export function takeBack(object: VersionedObject, of: Pick<CheckedTerms, 'asset' | 'fee'>): IntentPlan {
+  const p = readPost(object)
+  if (p) return { signers: [p.by], inputs: [{ object, redeemer: UNIT }], takes: postBond(object, p) }
+  const { by } = theirs(readQuestion(object)), { asset, fee } = of
+  return { signers: [by], inputs: [{ object, redeemer: UNIT }], takes: leave(object, by, asset, 2n * fee) }
 }

@@ -115,43 +115,72 @@ const fromContext = (tag: keyof typeof contextTypes) => new Term(contextTypes[ta
 /** What the kernel tells a predicate about the transition (Spec 04). */
 export const tx = {
   target: fromContext('ctxTarget'), inputs: fromContext('ctxInputs'), refs: fromContext('ctxRefInputs'), outputs: fromContext('ctxOutputs'),
-  deltas: fromContext('ctxResourceDeltas'), signers: fromContext('ctxSigners'), now: fromContext('ctxEffectiveTimeMs'),
+  takes: fromContext('ctxTakes'), signers: fromContext('ctxSigners'), now: fromContext('ctxEffectiveTimeMs'),
   authorityCut: fromContext('ctxAuthorityCutMs'), logId: fromContext('ctxLogId'), domain: fromContext('ctxDomainIdHash'), id: fromContext('ctxTxId'), plan: fromContext('ctxPlanId'),
   /** The digest of this very predicate. */
   self: fromContext('ctxProgramRef'), imports: fromContext('ctxImports'), statements: fromContext('ctxStatements'), acts: fromContext('ctxActs'),
-  /** The accounts the transition touches; the first are those withdrawn from, so `Withdrawal: i` judges `tx.accounts.at(i)`. `Grant: i` judges the capability of `tx.outputs.at(i)`. */
+  /** The accounts the transition touches. `Grant: i` judges the capability of `tx.outputs.at(i)`, `Take: i` and `Supply: i` judge `tx.takes.at(i)`. */
   accounts: fromContext('ctxAccounts'),
   /** Whether `principal` signed the transition, or a statement it names, and has the role on the log now. False for a role the binding does not name. */
   hasRole: (principal: Term, role: Term | string) => new Term(Bool, s => ({ tag: 'ctxHasCap', principalE: principal.emit(s), capTagE: (typeof role === 'string' ? label(role) : role).emit(s) })),
 } as const
 
-/** Branches of `tx.target.cases` for all that is done with an object or in its name: spending it, drawing on its accounts, granting and revoking. */
-export const inItsName = (judged: Term) => ({ Input: () => judged, Withdrawal: () => judged, Grant: () => judged, Revocation: () => judged })
+/** The scope of a power to pay out of the account of whoever grants it, and what such a power is bound to: one asset, and one recipient or any. */
+export const SPEND_SCOPE = 'spend'
+export const SpendTy = recordTy({ resourceId: Bytes32Ty, to: option(Bytes32Ty) })
+/** Whether take `index` pays just as much as somebody uses such a power for. The kernel counts that against its limits. */
+const allowed = (index: Term) => and(not(tx.acts.length().eq(u64(0n))), taken(index, t => and(t.get('laidHash').isNone(), t.get('to').cases({ One: to => {
+  const bound = (who: Term) => digestOf(recordOf(SpendTy, { resourceId: t.get('resourceId'), to: who }))
+  return tx.acts.any(a => and(a.get('target').eq(tx.target), a.get('grantor').eq(t.get('by')), a.get('scope').eq(label(SPEND_SCOPE)), a.get('amount').eq(t.get('amount')),
+    a.get('boundDigest').has(d => or(d.eq(bound(someOf(to))), d.eq(bound(noneOf(Bytes32Ty)))))))
+} }, no))))
+/**
+ * Branches of `tx.target.cases` for all that is done with an object or in its name: spending it, taking, granting and revoking. Whoever has a right to spend
+ * from it pays without being asked further.
+ */
+export const inItsName = (judged: Term) => ({ Input: () => judged, Take: (i: Term) => when(allowed(i), accept, judged), Grant: () => judged, Revocation: () => judged })
 export const signedBy = (principal: Term) => tx.signers.contains(principal)
 /** `principal` signed, or someone used an `ActCap` that `principal` granted for `scope` on `target` and `amount`. */
 export const actsFor = (principal: Term, scope: string, amount: Term, bound: Term) => or(signedBy(principal), tx.acts.any(a => and(
   a.get('grantor').eq(principal), a.get('scope').eq(label(scope)), a.get('target').eq(tx.target), a.get('amount').eq(amount),
   a.get('boundDigest').match(yes, d => d.eq(bound)))))
+/** So much of one asset, or a unit of a collection (`unitAsset`), of which there is 1. */
+export const SumTy = recordTy({ amount: U256Ty, resourceId: Bytes32Ty })
+/** The take the predicate judges. It is in the name of the object it guards. */
+export const taken = (index: Term, test: (take: Term) => Term) => tx.takes.at(index).has(test)
 /**
- * No output is allocated to an input: all that is paid here is a gift. A guard that counts what comes into an
- * account asks for this, or it would count what another guard's object owes there (Spec 03 §2.4).
+ * Whether a take goes to `who` with nothing attached. A guard asks for that wherever it means that somebody gets something: what is laid for them on terms
+ * that whoever made the transition wrote is theirs in name only.
  */
-export const settlesNothing = tx.outputs.every(o => o.get('allocatedTo').isNone())
-/** Whether an output belongs to `owner` alone and carries no capability. */
-export const paysTo = (output: Term, owner: Term) => and(not(output.get('hasCapability')), output.get('ownership').cases({ OwnedByPrincipal: p => p.eq(owner) }, no))
-/** Whether an object or output holds exactly one resource entry, `asset`. */
-export const holdsExactly = (object: Term, asset: Term) =>
-  and(object.get('resources').length().eq(u64(1n)), object.get('resources').at(u64(0n)).is(asset))
-/** At least one output is allocated to input `index`, and every one that is passes `test`. */
-export const allocated = (index: Term, test: (output: Term) => Term) => and(
-  tx.outputs.any(o => o.get('allocatedTo').is(index)), tx.outputs.every(o => or(not(o.get('allocatedTo').is(index)), test(o))))
+export const goesTo = (take: Term, who: Term) => and(take.get('laidHash').isNone(), take.get('to').cases({ One: p => p.eq(who) }, no))
+/** Whether a take gives something back to the supply of an asset. */
+export const destroys = (take: Term) => take.get('to').cases({ Supply: () => yes }, no)
+/** How much of an asset is made here, and how much destroyed. A unit counts as 1 of its collection. */
+export const made = (resource: Term) => total(tx.takes, t => when(t.get('from').cases({ Supply: s => s.get('resourceId').eq(resource) }, no), t.get('amount'), u256(0n)))
+export const destroyed = (resource: Term) => total(tx.takes, t => when(t.get('to').cases({ Supply: s => s.get('resourceId').eq(resource) }, no), t.get('amount'), u256(0n)))
+/** How many takes make something of an asset, or destroy it. */
+export const supplies = () => count(tx.takes, t => or(destroys(t), t.get('from').cases({ Supply: () => yes }, no)))
+/** How much of `resource` the object `objectId` gives to `who` here, with nothing attached. */
+export const givenBy = (objectId: Term, who: Term, resource: Term) => principalOf(objectId).let(own =>
+  total(tx.takes, t => when(and(t.get('by').eq(own), t.get('resourceId').eq(resource), goesTo(t, who)), t.get('amount'), u256(0n))))
+/** The id of the object in whose name a take is, or none. */
+export const inWhoseName = (take: Term) => tx.accounts.fold(noneOf(Bytes32Ty), (a, found) => when(a.get('owner').eq(take.get('by')), a.get('object'), found))
+/** Whether the object in whose name take `index` is ends here: then its guard judges all it gives there, at once. */
+export const givesAsItEnds = (index: Term) => taken(index, t => tx.accounts.any(a => and(a.get('owner').eq(t.get('by')), a.get('object').has(own => tx.inputs.any(o => o.get('objectId').eq(own))))))
+/** The account of the object `objectId` for an asset, where the transition touches it. */
+export const accountIn = (objectId: Term, resource: Term, test: (account: Term) => Term) =>
+  tx.accounts.any(a => and(a.get('object').is(objectId), a.get('resourceId').eq(resource), test(a)))
+/** What is in an account after this passes `test`. What it had is known of every guarded object that is read or consumed here. */
+export const leaves = (account: Term, test: (left: Term) => Term) =>
+  account.get('balance').has(had => had.add(account.get('paidIn')).has(all => all.sub(account.get('takenOut')).has(test)))
+/** Input `index` ends with nothing of `resource` left in its account. What is left of an object that is gone is nobody's. */
+export const emptied = (index: Term, resource: Term) => self(index, o => accountIn(o.get('objectId'), resource, a => leaves(a, n => n.eq(u256(0n)))))
 
 /** The object the predicate guards, as it is consumed at input `index`. */
 export const self = (index: Term, test: (object: Term) => Term) => tx.inputs.at(index).has(test)
-/** Whether `output` continues input `index` under the same guard and terms, with one asset and no capability. How much it holds is for the caller to judge. */
-export const continues = (output: Term, index: Term) => and(not(output.get('hasCapability')), output.get('resources').length().eq(u64(1n)),
-  output.get('identity').cases({ Successor: i => i.eq(index) }, no),
-  self(index, o => and(o.get('ownership').eq(output.get('ownership')), o.get('datumHash').eq(output.get('datumHash')))))
+/** An output with this datum continues input `index` under the same guard, and holds a capability only if that did. */
+export const goesOn = (index: Term, test: (next: Term, before: Term) => Term) => self(index, m => tx.outputs.any(o => and(
+  o.get('identity').cases({ Successor: j => j.eq(index) }, no), o.get('ownership').eq(m.get('ownership')), o.get('hasCapability').eq(m.get('hasCapability')), test(o, m))))
 /** A record of `ty` made of these fields. */
 export function recordOf(ty: Ty, fields: Readonly<Record<string, Term>>): Term {
   if (ty.tag !== 'record' || Object.keys(fields).length !== ty.fields.length) throw new TypeError('CRL: recordOf fields')
@@ -191,10 +220,6 @@ export const objectImportId = (sourceLogId: Term, sourceDomainIdHash: Term, obje
 export const total = (xs: Term, of: (x: Term) => Term) => xs.fold(someOf(u256(0n)), (x, sum) => sum.match(noneOf(U256Ty), n => n.add(of(x))))
 /** How many of a vector `test` holds for, beside `from`. None is long enough for that to run out. */
 export const count = (xs: Term, test: (x: Term) => Term, from = u64(0n)) => xs.fold(from, (x, n) => when(test(x), n.add(u64(1n)).match(n, more => more), n))
-/** How much an object or output holds of a resource: 0 when none. */
-export const held = (object: Term, resource: Term) =>
-  object.get('resources').fold(u256(0n), (r, n) => when(r.get('resourceId').eq(resource), r.get('amount'), n))
-
 /** A checked program: `body` receives the guarded object's datum and the redeemer. */
 export function predicate(datumTy: Ty, redeemerTy: Ty, body: (datum: Term, redeemer: Term) => Term): { program: Program; ref: ReturnType<typeof programRef> } {
   const program: Program = { version: 1, datumTy, redeemerTy, body: body(bound(datumTy, 0), bound(redeemerTy, 1)).emit(2) }

@@ -2,7 +2,7 @@ import { encodeTransaction, FINDING, fixedBytes, transactionHash, type Transacti
 import { Bytes32Ty, recordTy, U64Ty, UnitTy, variantTy } from '@chronolog-ledger/crl-ref'
 import { and, id, no, not, or, predicate, reject, rules, signedBy, tx, u256, u64, when, yes, type Term } from './dsl.js'
 import { id32, int, judgedBy, readJudged, UNIT, wire, type Guarding } from './codec.js'
-import { credit } from './accounts.js'
+import type { Sum } from './accounts.js'
 import type { Held, IntentPlan, NewOutput } from './intent.js'
 
 /**
@@ -28,7 +28,7 @@ export const near = (at: Term) => and(at.add(SLACK).has(t => tx.now.le(t)), tx.n
 export const passed = (at: Term, ms: Term) => at.add(ms).has(t => t.le(tx.now))
 export const guardedIn = (o: Term, guard: Term) => o.get('ownership').cases({ OwnedByPredicate: g => and(g.get('predicateRef').eq(guard), g.get('checkOnInit')) }, no)
 export const isFresh = (o: Term) => o.get('identity').cases({ Fresh: () => yes }, no)
-export const bare = (o: Term) => and(o.get('resources').length().eq(u64(0n)), not(o.get('hasCapability')))
+export const bare = (o: Term) => not(o.get('hasCapability'))
 
 const RequestTy = recordTy({ atMs: U64Ty, input: Bytes32Ty, vault: Bytes32Ty })
 const TicketTy = recordTy({ holder: Bytes32Ty, vault: Bytes32Ty })
@@ -83,7 +83,7 @@ export function ticketTo(ticket: VersionedObject, holder?: Uint8Array): { input:
  * holds it, all at once or not at all. The buyer first checks for themselves that the exit is in a state
  * a post here claims, that this post is the first in line, and its steps; nothing is left to trust then.
  */
-export function sellTicket(ticket: VersionedObject, to: Uint8Array, price: { resourceId: Uint8Array; amount: bigint }): IntentPlan {
+export function sellTicket(ticket: VersionedObject, to: Uint8Array, price: Sum): IntentPlan {
   const { input, output, holder } = ticketTo(ticket, to)
-  return { signers: [holder, to], inputs: [input], withdrawals: [{ principalId: to, ...price }], outputs: [output, credit(holder, price)] }
+  return { signers: [holder, to], inputs: [input], takes: [{ from: { owner: to, resourceId: price.resourceId }, amount: price.amount, to: holder }], outputs: [output] }
 }

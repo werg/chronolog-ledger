@@ -135,7 +135,6 @@ export const boundOf = (rules: LedgerRules, payload: Uint8Array): bigint =>
 export function outputsOf(t: Transaction, state: LedgerState): VersionedObject[] {
   const { body } = t.intent, tx = txId(body)
   return body.proposedOutputs.flatMap((o, i) => {
-    if (o.identity.kind === 'account') return []
     const from = o.identity.kind === 'successor' ? body.consumedInputs[o.identity.inputIndex]! : null, objectId = from?.objectId ?? freshObjectId(tx, i)
     return [state.object({ holder: holderOf(o.ownership, objectId), objectId, version: from ? from.version + 1n : 0n })!]
   })
