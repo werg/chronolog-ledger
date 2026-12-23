@@ -420,7 +420,9 @@ What a fact says when it is missing is never listed as a fact.
 **When the rules change,** the facts must be the same before and after. That is shown even if the tables stay as they are (`same`), unless the reader is the same module, by its hash. Otherwise the old bytes under a new reader would say something else. There are two passes, each in pieces of bounded size along the keys of one state that no longer changes, each piece starting where the one before it ended (§3.2):
 
 1. *Along the old state.* For each fact in a row, the new state holds the same fact in the row that the new `place` names. The facts are counted.
-2. *Along the new state.* The facts are only counted.
+2. *Along the new state.* The facts are only counted, by the same rule.
+
+Both passes name the same two finished roots, the old one and the new one.
 
 **The two numbers must be equal.** Every old fact is in the new state, no fact is counted twice since each has one name and one row, and there are as many new ones as old ones. So they are the same facts, and none was added. The second pass opens nothing in the old state. A piece carries the number so far, as it carries the place to go on from.
 
@@ -437,7 +439,7 @@ What a fact says when it is missing is never listed as a fact.
 3. each signed body took effect at most once;
 4. two passes with equal numbers mean the same facts.
 
-**Open:** the marks of what was carried out lie in two halves by time, and the older one is emptied with one write ([Spec 14 §3](14-TOPICS.md)). Then a step does not show each mark that goes. So a half needs a fact of its own with the last minute of all marks in it, and rule 5 asks that this is past.
+**The marks of what was carried out** lie in two halves by time, and the older one is emptied with one write ([Spec 14 §3](14-TOPICS.md)). Then a step does not show each mark that goes. So each half is a fact of its own, with the last minute of all marks in it, and it may be emptied only once that is past. A mark cannot be put into a half whose last minute is before its own. *To be tested:* something carried out just before a change of the rules is not carried out again after it.
 
 ## 9. Privacy
 
