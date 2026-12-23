@@ -54,7 +54,7 @@ export class SourceLedger {
     const base: ExecutionSignable = { logId, domainId, contractHash: fixed(21), committeeConfigHash: this.source.committeeConfigHash, executedThroughMs: throughMs,
       executedInputFrontierHash: fixed(22), executionFrontierHash: fixed(23), domainStateRoot: ledgerStateRoot(state) }
     const signed = (attestation: ExecutionSignable, by = this.signers) =>
-      settlementQC(committee, 'execution', m => by.find(s => s.publicKey === m.pubKey)?.sign(executionAttestationPreimage(attestation)))
+      settlementQC(committee, m => by.find(s => s.publicKey === m.pubKey)?.sign(executionAttestationPreimage(attestation)))
     const certified = { attestation: base, certificate: signed(base), committee }, rows = [...(genesis.objects ?? []).map(rowOf),
       ...(genesis.accounts ?? []).map(({ principalId, resourceId, amount }): ImportedRow => ({ kind: 'account', principalId, resourceId, balance: amount })), ...unused]
     const proofs = new Map(await Promise.all(rows.map(async row => [rowEntry(row).key, (await proveRow(state, certified, row)).proof] as const)))

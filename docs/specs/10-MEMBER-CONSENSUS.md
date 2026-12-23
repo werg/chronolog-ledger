@@ -12,6 +12,8 @@ Status: design for review, 23 December 2026.
 
 It shares the header and the change of seats with [09-LEAST-WORK.md](09-LEAST-WORK.md).
 
+> **Will change with [Spec 13](13-people.md)** (persons and their devices, a transaction's new form, its price, freezing by asset): its §16 lists what in this page. That is written in here when the Rust rules, which are made for it, replace the TypeScript ones.
+
 ## 1. What it is for
 
 The people a ledger belongs to decide its order. Nobody outside is trusted, and nobody inside alone. Membership is controlled, so there is no need for stakes or mining to keep out invented voters. That gives three things an open network does not have:

@@ -1,33 +1,21 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
 import {
-  array, bytes, certificateRefBytes, committeeConfigHash, decodeLedgerCbor, encodeIntentBody, encodeLedgerCbor, encodeSignedStatement,
-  encodeVersionedObject, evaluateLocalAcceptancePolicy, executionAttestationPreimage, executionFrontierHash, exportId, exportPayloadDigest,
-  inputFrontierHash, POLICY_COMMITTEE_ATTESTED, POLICY_FINAL_PREFIX, principalId, settlementCommitPreimage, sha256, sigPayload, statementDigest,
-  toCbor, toHex, planId, txId, utf8, verifyCertifiedExport, verifyFinalCuts, verifyInputQC, verifySettlementQC,
-  type AcceptancePolicy, type CertifiedExport, type ClaimBundle, type ClosedPolicyContext, type ClosedVerifiedClaim, type CommitteeConfig,
-  type DependencySlot, type ExecutionFrontier, type FinalCutInput, type IntentBody, type LocalObservations, type OwnershipGuard, type SettlementQC,
-  type VerifiedClaim, type VersionedObject,
+  bytes, committeeConfigHash, decodeLedgerCbor, encodeIntentBody, encodeLedgerCbor, encodeSignedStatement, encodeVersionedObject, executionAttestationPreimage, principalId, sha256, sigPayload, statementDigest, toHex, planId, txId, utf8, verifySettlementQC,
+  type CommitteeConfig, type ExecutionSignable, type IntentBody, type OwnershipGuard, type SettlementQC, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { checkProgram, encodeProgram, staticMaxSteps } from '@chronolog-ledger/crl-ref'
 import {
   buildIntent, checkedVault, escrow, ESCROW_AGREEMENT, ESCROW_REF, hold, HOLD_REF, motion, MOTION_REF, NOTES_REF, offer, OFFER_REF, office, OFFICE_REF, order, ORDER_REF, person, PERSON_REF, posts,
-  signIntent, treasury, TREASURY_REF, vault, VAULT_REF, vesting, VESTING_REF, type IntentPlan, type NewOutput,
+  treasury, TREASURY_REF, vault, VAULT_REF, vesting, VESTING_REF, type IntentPlan, type NewOutput,
 } from '@chronolog-ledger/kit'
 import { owned } from '@chronolog-ledger/kit/testing'
-import { executeTransition, ledgerStateRoot, materializeOutputs } from '@chronolog-ledger/ledger-program'
-import { ContentAddressedStore, MemoryBytesStore } from '@chronolog/peer-session/kernel'
-import { hexToBytes, proveProllyLookup, readFinalityCertificate } from '@chronolog/peer-session'
-import { certify, finalLog } from './finality-fixture.js'
+import { materializeOutputs } from '@chronolog-ledger/ledger-program'
 import {
-  alice, asLean, bob, dave, encode, fixed, fixtureSign, fixtureVerify, kernelRows, kernelStep, key, leanRequest, leanRows, LEDGER, named, oracle,
+  alice, asLean, bob, dave, encode, fixed, fixtureSign, fixtureVerify, kernelRows, key, leanRows, LEDGER, named, oracle,
   reducerRows, Scenario, SIGNERS,
 } from './ledger-fixtures.js'
 import { escrowDeal, gate, lockAndRelease, world } from './ledger-scenarios.js'
-
-const LOG_ID = LEDGER.logId
-/** The settlement contract the oracle's GV-18 names. */
-const CONTRACT_HASH = fixed(21)
 
 /** A scenario's rows, the same in Lean, in the kernel with either evaluator and in the Node reducer, and as written. */
 function decided(s: Scenario) {
@@ -157,458 +145,30 @@ describe('Golden conformance vectors (TS ↔ Lean 4 parity)', () => {
     decided(paid)
   })
 
-  it('GV-18 & [4, 1, 1, 1] Weighted BFT QC: Rejects unrelated execution root & enforces weighted thresholds', async () => {
-    const { s: scenario, deal, agreement } = lockAndRelease()
-    const [lean18] = oracle(['export-check'], [leanRequest(scenario)]) as [{ code: string; actualRoot: string; txId: string; openings: Record<string, string> }]
-    expect(lean18.code).toBe('export:unauthenticated_execution_root')
-
-    const keys = [key(11), key(12), key(13), key(14)]
-    const committee: CommitteeConfig = {
-      members: [
-        { principalId: principalId(keys[0]!), pubKey: keys[0]!, weight: 4n },
-        { principalId: principalId(keys[1]!), pubKey: keys[1]!, weight: 1n },
-        { principalId: principalId(keys[2]!), pubKey: keys[2]!, weight: 1n },
-        { principalId: principalId(keys[3]!), pubKey: keys[3]!, weight: 1n },
-      ],
+  it('GV-18: a certificate counts by the weight of who signed, over the state and cut it names', () => {
+    const keys = [key(11), key(12), key(13), key(14)], logId = LEDGER.logId, domainId = 'escrow', contractHash = fixed(21)
+    const committee: CommitteeConfig = { members: keys.map((pubKey, i) => ({ principalId: principalId(pubKey), pubKey, weight: i ? 1n : 4n })) }
+    const signable: ExecutionSignable = { logId, domainId, contractHash, committeeConfigHash: committeeConfigHash(committee), executedThroughMs: 1n,
+      executedInputFrontierHash: fixed(22), executionFrontierHash: fixed(23), domainStateRoot: fixed(24) }
+    const ctx = { logId, domainId, contractHash, throughMs: 1n, verifySignature: fixtureVerify }
+    const qcOf = (s: ExecutionSignable, bitmap: number, signers: number[]): SettlementQC => ({ format: 'chronolog-settlement-qc/v1', qcKind: 'execution',
+      committeeConfigHash: s.committeeConfigHash, signerBitmap: Uint8Array.of(bitmap), signatures: signers.map(i => fixtureSign(keys[i]!, executionAttestationPreimage(s))) })
+    const [lean] = oracle(['weighted-qc']) as [{ bitmaps: Record<string, { accepted: boolean; code: string }> }]
+    // The three light members, the heavy one alone, the heavy one with another, and a bit nobody has
+    for (const [bitmap, signers, code] of [[0x0e, [1, 2, 3], 'qc:insufficient_weight'], [0x01, [0], 'qc:insufficient_weight'], [0x03, [0, 1], 'accepted'],
+      [0x13, [0, 1], 'qc:nonzero_bitmap_padding']] as const) {
+      const r = verifySettlementQC(signable, qcOf(signable, bitmap, [...signers]), committee, ctx)
+      expect(r.ok ? 'accepted' : r.code).toBe(code)
+      expect(lean.bitmaps[bitmap.toString(16).padStart(2, '0')]).toMatchObject({ accepted: code === 'accepted', code })
     }
-    const cfgHash = committeeConfigHash(committee)
-    const signable = {
-      kind: 'commit' as const,
-      logId: LOG_ID,
-      domainId: 'escrow',
-      contractHash: CONTRACT_HASH,
-      finalThroughMs: 1n,
-      committeeConfigHash: cfgHash,
-      statementHash: fixed(22),
-      inputFrontierHash: fixed(23),
-      predecessorHash: null,
-    }
-    const digest = settlementCommitPreimage(signable)
-    const ctx = {
-      logId: LOG_ID,
-      domainId: 'escrow',
-      contractHash: CONTRACT_HASH,
-      throughMs: 1n,
-      verifySignature: fixtureVerify,
-    }
-    const qcOf = (bitmap: number, signerIndices: number[]): SettlementQC => ({
-      format: 'chronolog-settlement-qc/v1',
-      qcKind: 'commit',
-      committeeConfigHash: cfgHash,
-      signerBitmap: new Uint8Array([bitmap]),
-      signatures: signerIndices.map(i => fixtureSign(keys[i]!, digest)),
-    })
-
-    expect(verifySettlementQC(signable, qcOf(0x0e, [1, 2, 3]), committee, ctx).ok).toBe(false)
-    expect(verifySettlementQC(signable, qcOf(0x01, [0]), committee, ctx).ok).toBe(false)
-    expect(verifySettlementQC(signable, qcOf(0x03, [0, 1]), committee, ctx).ok).toBe(true)
-    expect(verifySettlementQC(signable, qcOf(0x13, [0, 1]), committee, ctx).ok).toBe(false)
-    // A well-signed commit QC over another final cut does not certify this one
-    const laterCut = { ...signable, finalThroughMs: 2n }
-    const laterQc: SettlementQC = { ...qcOf(0x03, [0, 1]), signatures: [0, 1].map(i => fixtureSign(keys[i]!, settlementCommitPreimage(laterCut))) }
-    expect(verifySettlementQC(laterCut, laterQc, committee, { ...ctx, throughMs: 2n }).ok).toBe(true)
-    expect(verifySettlementQC(laterCut, laterQc, committee, ctx)).toEqual({ ok: false, code: 'qc:context_mismatch' })
+    // Well signed over another cut, it says nothing of this one, and signatures over one state say nothing of another
+    const later = { ...signable, executedThroughMs: 2n }, good = qcOf(signable, 0x03, [0, 1])
+    expect(verifySettlementQC(later, qcOf(later, 0x03, [0, 1]), committee, { ...ctx, throughMs: 2n }).ok).toBe(true)
+    expect(verifySettlementQC(later, qcOf(later, 0x03, [0, 1]), committee, ctx)).toEqual({ ok: false, code: 'qc:context_mismatch' })
+    expect(verifySettlementQC({ ...signable, domainStateRoot: fixed(25) }, good, committee, ctx)).toEqual({ ok: false, code: 'qc:invalid_signature' })
     // What a transition's codec refuses first, for whoever holds a certificate that was never encoded
-    const good = qcOf(0x03, [0, 1])
     expect(verifySettlementQC(signable, { ...good, format: 'chronolog-settlement-qc/v2' as never }, committee, ctx)).toEqual({ ok: false, code: 'qc:invalid_config' })
+    expect(verifySettlementQC(signable, { ...good, qcKind: 'commit' as never }, committee, ctx)).toEqual({ ok: false, code: 'qc:context_mismatch' })
     expect(verifySettlementQC(signable, { ...good, signatures: [good.signatures[0]!, good.signatures[1]!.slice(1)] }, committee, ctx)).toEqual({ ok: false, code: 'qc:invalid_sig_length' })
-
-    const leanQc = (oracle(['weighted-qc']) as [{ bitmaps: Record<string, { accepted: boolean }> }])[0]
-    expect(leanQc.bitmaps['0e']!.accepted).toBe(false)
-    expect(leanQc.bitmaps['01']!.accepted).toBe(false)
-    expect(leanQc.bitmaps['03']!.accepted).toBe(true)
-    expect(leanQc.bitmaps['13']!.accepted).toBe(false)
-
-    // The bft-qc export verifier (evidence only): an objects-table export, as the oracle's GV-18
-    // builds one, over the ledger tables the kernel produced for GV-09 and GV-10. The frontiers and
-    // domain header are the evidence layer's own records; a page log's finality is Chronolog's.
-    // (1) Forged execution root without replay or ExecutionQC -> export:unauthenticated_execution_root
-    // (2) Independent replay -> accepted (local-replay); forged root still rejected
-    // (3) ExecutionQC -> accepted under POLICY_COMMITTEE_ATTESTED, rejected under POLICY_FINAL_PREFIX
-    const [lockStep, releaseStep] = scenario.steps
-    const locked = kernelStep(scenario.start(), lockStep!).result
-    if (!locked.ok) throw new Error(locked.code)
-    const released = kernelStep(locked.state, releaseStep!).result
-    if (!released.ok) throw new Error(released.code)
-
-    // The source log's final cuts: Chronolog finality certificates for its escrow domain and, nested,
-    // its authority domain, verified from the CAS that holds them
-    const { genesis, replica } = await finalLog()
-    const cas = new ContentAddressedStore({ store: new MemoryBytesStore() })
-    const { certificate } = await certify(genesis, replica, cas)
-    const authorityCertificate = await readFinalityCertificate(cas, certificate.authority!)
-    const SRC = hexToBytes(genesis.logId)
-    const cutMs = (c: typeof certificate) => c.cut.lane === 'authored-order' ? BigInt(c.cut.finalThroughMs) : -1n
-    const T = cutMs(certificate)
-    const auth1 = { authorityCutMs: cutMs(authorityCertificate), authorityRoot: fixed(15) }
-    const payload = toCbor({ agreementDigest: statementDigest(agreement.core), beneficiary: bob.principalId })
-    const stateKey = fixed(40)
-    const core = {
-      format: 'chronolog-certified-export/v1' as const,
-      sourceLogId: SRC,
-      sourceDomainId: 'escrow',
-      sourceTopic: 'ledger',
-      sourceTable: 'objects' as const,
-      stateKey,
-      claimType: 'escrow-released',
-      documentDigest: deal.documentDigest,
-      documentRef: null,
-      payloadDigest: exportPayloadDigest(payload),
-      targetAudience: null,
-      expiresAtMs: null,
-      singleUse: true,
-    }
-    const expId = exportId(core)
-    // The exported record: an immutable object whose datum names the export
-    const state = released.state.fork()
-    const exported: VersionedObject = {
-      objectId: stateKey, version: 0n, domainId: 'escrow', ownership: { kind: 'immutable' }, resources: [], capability: null,
-      datum: encodeLedgerCbor(toCbor({ exportId: expId })),
-      provenance: { originLogId: LOG_ID, originDomainId: 'escrow', createdTxId: released.txId },
-    }
-    state.objects.set(toHex(stateKey), exported)
-    // The oracle's GV-18 source state is GV-10's; the export adds its record object to the tables
-    expect(toHex(ledgerStateRoot(released.state))).toBe(lean18.actualRoot)
-    const tablesRoot = ledgerStateRoot(state)
-    const inputF: FinalCutInput = {
-      kind: 'final-cut', logId: SRC, domainId: 'escrow', orderingMode: 'authored-crdt', contractHash: CONTRACT_HASH,
-      certificate, authorityLink: auth1, dependencies: {}, closedEnvironment: true,
-    }
-    const execF: ExecutionFrontier = {
-      inputFrontierHash: inputFrontierHash(inputF), domainStateRoot: tablesRoot, statementFuelUsed: released.fuelUsed,
-    }
-    const commitSignable = {
-      logId: inputF.logId,
-      domainId: inputF.domainId,
-      contractHash: CONTRACT_HASH,
-      finalThroughMs: T,
-      committeeConfigHash: cfgHash,
-      statementHash: certificateRefBytes(certificate),
-      inputFrontierHash: inputFrontierHash(inputF),
-      predecessorHash: null,
-    }
-    const commitDigest = settlementCommitPreimage(commitSignable)
-    const commitQcCbor = encodeLedgerCbor(toCbor({
-      format: 'chronolog-settlement-qc/v1',
-      qcKind: 'commit',
-      committeeConfigHash: cfgHash,
-      signerBitmap: new Uint8Array([0x03]),
-      signatures: [0, 1].map(i => fixtureSign(keys[i]!, commitDigest)),
-    }))
-
-    const authSlot: DependencySlot = {
-      slotId: 'authority',
-      relation: 'authority',
-      required: true,
-      expectedLogId: SRC,
-      expectedDomainId: 'authority',
-      commitment: auth1.authorityRoot,
-    }
-    const authInputF: FinalCutInput = { ...inputF, domainId: 'authority', certificate: authorityCertificate }
-    const finalCuts = await verifyFinalCuts([inputF, authInputF], cas)
-    const authExecF = {
-      ...execF,
-      inputFrontierHash: inputFrontierHash(authInputF),
-      domainStateRoot: auth1.authorityRoot,
-    }
-    const authBundle: ClaimBundle = {
-      schema: 'chronolog-claim-bundle/v1-draft',
-      subject: {
-        logId: SRC,
-        domainId: 'authority',
-        contractHash: CONTRACT_HASH,
-        programHash: fixed(30),
-        configHash: fixed(31),
-        bindingSealed: true,
-        authorityCutMs: auth1.authorityCutMs,
-        authorityRoot: auth1.authorityRoot,
-        stateOrValueRef: { kind: 'domain-state', domainStateRoot: auth1.authorityRoot, claimedOutputDigest: auth1.authorityRoot },
-      },
-      coverage: authInputF,
-      execution: authExecF,
-      artifacts: {
-        certifiedFrontier: {
-          inputFrontier: authInputF,
-          inputCert: { kind: 'committee-quorum', statementCbor: encodeLedgerCbor(bytes(certificateRefBytes(authorityCertificate))), quorumCertCbor: commitQcCbor },
-        },
-      },
-      requiredDependencies: [],
-      dependencyCommitments: [],
-    }
-    const authFact = {
-      kind: 'local-replay' as const,
-      binding: {
-        logId: SRC,
-        domainId: 'authority',
-        contractHash: CONTRACT_HASH,
-        programHash: fixed(30),
-        configHash: fixed(31),
-        inputFrontierHash: inputFrontierHash(authInputF),
-        executionFrontierHash: executionFrontierHash(authExecF),
-        claimedOutputDigest: auth1.authorityRoot,
-        dependencyCommitmentsDigest: sha256(encodeLedgerCbor(array([]))),
-      },
-      replayBasis: 'genesis' as const,
-      runtimeProfile: 'wasm-pure' as const,
-      fuelConsumed: authExecF.statementFuelUsed,
-    }
-    const authClaim: ClosedVerifiedClaim = {
-      bundle: authBundle,
-      bundleDigest: fixed(99),
-      inputFrontierHash: inputFrontierHash(authInputF),
-      executionFrontierHash: executionFrontierHash(authExecF),
-      verifiedComputation: authFact,
-      computationFacts: new Set([authFact]),
-      contradicted: null,
-      verifiedDisclosure: { kind: 'public' },
-      portableAvailabilityFacts: new Set([{ kind: 'claim-witness-complete', witnessDigest: fixed(98) }]),
-      verifiedDependencies: new Map(),
-      verifiedOrdering: {
-        mode: 'authored-crdt',
-        contractHash: CONTRACT_HASH,
-        throughMs: auth1.authorityCutMs,
-        statementHash: certificateRefBytes(authorityCertificate),
-        authorityCutMs: auth1.authorityCutMs,
-        authorityRoot: auth1.authorityRoot,
-        closedEnvironment: true,
-        stability: 'prefix',
-        halted: false,
-        faultModel: { kind: 'bft-qc', committeeConfigHash: committeeConfigHash(committee), quorumWeight: 5n, totalWeight: 7n },
-      },
-    }
-
-    const makeBundle = (ef: ExecutionFrontier, execCert: ClaimBundle['artifacts']['certifiedFrontier']['execution'] extends infer E ? E extends { executionCert: infer C } ? C : never : never): ClaimBundle => ({
-      schema: 'chronolog-claim-bundle/v1-draft',
-      subject: {
-        logId: SRC,
-        domainId: 'escrow',
-        contractHash: CONTRACT_HASH,
-        programHash: fixed(30),
-        configHash: fixed(31),
-        bindingSealed: true,
-        authorityCutMs: auth1.authorityCutMs,
-        authorityRoot: auth1.authorityRoot,
-        stateOrValueRef: {
-          kind: 'certified-export',
-          exportId: expId,
-          claimedOutputDigest: core.payloadDigest,
-          domainStateRoot: ef.domainStateRoot,
-        },
-      },
-      coverage: inputF,
-      execution: ef,
-      artifacts: {
-        certifiedFrontier: {
-          inputFrontier: inputF,
-          inputCert: { kind: 'committee-quorum', statementCbor: encodeLedgerCbor(bytes(certificateRefBytes(certificate))), quorumCertCbor: commitQcCbor },
-          execution: {
-            executedInputFrontier: inputF,
-            executedInputCert: { kind: 'committee-quorum', statementCbor: encodeLedgerCbor(bytes(certificateRefBytes(certificate))), quorumCertCbor: commitQcCbor },
-            executionFrontier: ef,
-            executionCert: execCert,
-          },
-        },
-      },
-      requiredDependencies: [authSlot],
-      dependencyCommitments: [authSlot.commitment],
-    })
-
-    const policyCtx: ClosedPolicyContext = {
-      expectedSubject: { logId: SRC, domainId: 'escrow', contractHash: CONTRACT_HASH, programHash: fixed(30), configHash: fixed(31) },
-      committedTimeMs: T,
-      maxDependencyDepth: 8,
-      trustAnchors: {
-        recognizedLogs: new Map([
-          [toHex(SRC), { logId: SRC, pinnedAuthorityRoot: auth1.authorityRoot, pinnedCommitteeKeys: committee.members.map(m => m.pubKey) }],
-        ]),
-        qualifiedProofBackends: new Map(),
-      },
-    }
-
-    const baseEnv = {
-      committee,
-      finalCuts,
-      contractHash: CONTRACT_HASH,
-      programHash: fixed(30),
-      configHash: fixed(31),
-      genesisRoot: fixed(32),
-      verifySignature: fixtureVerify,
-      verifiedDependencies: new Map([['authority', { slot: authSlot, status: 'verified' as const, claim: authClaim }]]),
-      targetLogId: LOG_ID,
-      targetDomainId: 'target',
-      closedEnvironment: true as const,
-      policyContext: policyCtx,
-    }
-
-    // A Chronolog prolly proof of the record's entry under the tables root
-    const tablesCas = (state.backend as unknown as { cas: ContentAddressedStore }).cas
-    const opening = { stateProof: await proveProllyLookup(tablesCas, toHex(tablesRoot), utf8('objects/' + toHex(stateKey))) }
-    const replay = () => ({ executionFrontier: execF, computation: 'local-replay' as const, genesisRoot: fixed(32) })
-
-    // (1) Forged / unauthenticated execution root R_fake without replay or ExecutionQC
-    const fakeExecF = { ...execF, domainStateRoot: ledgerStateRoot(released.state) }
-    const fakeExport: CertifiedExport = {
-      core,
-      exportId: expId,
-      payload: encodeLedgerCbor(payload),
-      opening,
-      claimBundle: makeBundle(fakeExecF, { kind: 'none' }),
-    }
-    const rFake = verifyCertifiedExport(fakeExport, POLICY_FINAL_PREFIX, baseEnv)
-    expect(rFake).toMatchObject({ ok: false, code: lean18.code })
-
-    // (2) Option A: independent replay rejects R_fake and accepts the authentic execution frontier
-    expect(verifyCertifiedExport(fakeExport, POLICY_FINAL_PREFIX, { ...baseEnv, replay }))
-      .toMatchObject({ ok: false, code: 'export:unauthenticated_execution_root' })
-    const realExportNoExecQc: CertifiedExport = {
-      core,
-      exportId: expId,
-      payload: encodeLedgerCbor(payload),
-      opening,
-      claimBundle: makeBundle(execF, { kind: 'none' }),
-    }
-    const rOptionA = verifyCertifiedExport(realExportNoExecQc, POLICY_FINAL_PREFIX, { ...baseEnv, replay })
-    if (!rOptionA.ok) throw new Error(`rOptionA failed: ${rOptionA.code}`)
-    expect(rOptionA.computation).toBe('local-replay')
-    // A final cut whose certificate Chronolog's verifier did not accept is refused
-    expect(verifyCertifiedExport(realExportNoExecQc, POLICY_FINAL_PREFIX, { ...baseEnv, replay, finalCuts: new Map() }))
-      .toMatchObject({ ok: false, code: 'export:invalid_claim_bundle' })
-    // A checkpoint header binds the tables root to the source topic's state, or the opening is refused
-    const withHeader = (tables: string): CertifiedExport => ({ ...realExportNoExecQc,
-      opening: { ...opening, checkpointHeader: JSON.stringify({ state: { topics: [['ledger', 'h', { tables }]] } }) } })
-    expect(verifyCertifiedExport(withHeader('cas:sha256-' + toHex(tablesRoot)), POLICY_FINAL_PREFIX, { ...baseEnv, replay }))
-      .toMatchObject({ ok: true })
-    expect(verifyCertifiedExport(withHeader('cas:sha256-' + '00'.repeat(32)), POLICY_FINAL_PREFIX, { ...baseEnv, replay }))
-      .toMatchObject({ ok: false, code: 'export:bad_opening_chain' })
-    // A proof of another entry does not open the record
-    const otherProof = await proveProllyLookup(tablesCas, toHex(tablesRoot), utf8('objects/' + toHex(w.note.objectId)))
-    expect(verifyCertifiedExport({ ...realExportNoExecQc, opening: { stateProof: otherProof } }, POLICY_FINAL_PREFIX, { ...baseEnv, replay }))
-      .toMatchObject({ ok: false, code: 'export:bad_prolly_proof' })
-    // An absence proof opens nothing
-    const absent = await proveProllyLookup(tablesCas, toHex(tablesRoot), utf8('objects/' + '11'.repeat(32)))
-    expect(absent.kind).toBe('absence')
-    expect(verifyCertifiedExport({ ...realExportNoExecQc, opening: { stateProof: absent } }, POLICY_FINAL_PREFIX, { ...baseEnv, replay }))
-      .toMatchObject({ ok: false, code: 'export:wrong_proof_kind' })
-    // A record the verifier's own check refuses is not bound to the core (another core naming another
-    // object fails earlier, at the claim bundle that commits to the core)
-    expect(verifyCertifiedExport(realExportNoExecQc, POLICY_FINAL_PREFIX, { ...baseEnv, replay, checkRecord: () => false }))
-      .toMatchObject({ ok: false, code: 'export:core_binding_mismatch' })
-    // The oracle's GV-18 opening cases, rebuilt here: GV-10's tables plus one entry at
-    // objects/<stateKey>, authenticated by local replay of the execution frontier over that tree.
-    // Lean opens with the full tree's entries, the kernel with a prolly proof; the codes agree except
-    // `absent`, where the kernel's proof says absence (export:wrong_proof_kind) and Lean's full-tree
-    // opening has no proof kind (export:bad_prolly_proof, the kernel's code for an inclusion proof of
-    // another key, asserted above).
-    // The record is the same object on both sides except its exportId: the kernel's core names the
-    // finality fixture's source log, the oracle's names its own log, so only the txId it was
-    // created by is compared, not the tree root.
-    expect(toHex(released.txId)).toBe(lean18.txId)
-    const openingCode = async (record: VersionedObject | null) => {
-      const s = released.state.fork()
-      if (record) s.objects.set(toHex(stateKey), record)
-      const root = ledgerStateRoot(s)
-      const ef = { ...execF, domainStateRoot: root }
-      const proofCas = (s.backend as unknown as { cas: ContentAddressedStore }).cas
-      const stateProof = await proveProllyLookup(proofCas, toHex(root), utf8('objects/' + toHex(stateKey)))
-      const r = verifyCertifiedExport({ core, exportId: expId, payload: encodeLedgerCbor(payload), opening: { stateProof },
-        claimBundle: makeBundle(ef, { kind: 'none' }) }, POLICY_FINAL_PREFIX,
-      { ...baseEnv, replay: () => ({ executionFrontier: ef, computation: 'local-replay' as const, genesisRoot: fixed(32) }) })
-      return r.ok ? 'accepted' : r.code
-    }
-    const openings = lean18.openings
-    expect(await openingCode(exported)).toBe(openings.honest)
-    expect(await openingCode({ ...exported, domainId: 'other' })).toBe(openings.domain)
-    expect(await openingCode({ ...exported, objectId: fixed(41) })).toBe(openings.object)
-    expect(await openingCode({ ...exported, datum: encodeLedgerCbor(toCbor({})) })).toBe(openings['no-export-id'])
-    expect(openings).toEqual({ honest: 'accepted', domain: 'export:core_binding_mismatch', object: 'export:core_binding_mismatch',
-      'no-export-id': 'export:core_binding_mismatch', absent: 'export:bad_prolly_proof' })
-    expect(await openingCode(null)).toBe('export:wrong_proof_kind')
-    const agreementCore = { ...realExportNoExecQc.core, stateKey: w.note.objectId }
-    expect(verifyCertifiedExport({ ...realExportNoExecQc, core: agreementCore, exportId: exportId(agreementCore),
-      opening: { stateProof: otherProof } }, POLICY_FINAL_PREFIX, { ...baseEnv, replay }))
-      .toMatchObject({ ok: false, code: 'export:invalid_claim_bundle' })
-    expect(verifyCertifiedExport(realExportNoExecQc, POLICY_FINAL_PREFIX, baseEnv))
-      .toMatchObject({ ok: false, code: 'export:unauthenticated_execution_root' })
-
-    // (3) Option B: explicit ExecutionQC accepted under POLICY_COMMITTEE_ATTESTED, rejected under POLICY_FINAL_PREFIX
-    const execDigest = executionAttestationPreimage({
-      logId: inputF.logId,
-      domainId: inputF.domainId,
-      contractHash: CONTRACT_HASH,
-      committeeConfigHash: cfgHash,
-      executedThroughMs: T,
-      executedInputFrontierHash: execF.inputFrontierHash,
-      executionFrontierHash: executionFrontierHash(execF),
-      domainStateRoot: execF.domainStateRoot,
-    })
-    const execQc = (bitmap: number, signers: number[]) => encodeLedgerCbor(toCbor({
-      format: 'chronolog-settlement-qc/v1',
-      qcKind: 'execution',
-      committeeConfigHash: cfgHash,
-      signerBitmap: new Uint8Array([bitmap]),
-      signatures: signers.map(i => fixtureSign(keys[i]!, execDigest)),
-    }))
-    const withExecQc = (quorumCertCbor: Uint8Array): CertifiedExport => ({
-      core,
-      exportId: expId,
-      payload: encodeLedgerCbor(payload),
-      opening,
-      claimBundle: makeBundle(execF, {
-        kind: 'committee-exec-cert',
-        executedThroughMs: T,
-        quorumCertCbor,
-      }),
-    })
-    expect(verifyCertifiedExport(withExecQc(execQc(0x03, [0, 1])), POLICY_FINAL_PREFIX, baseEnv))
-      .toMatchObject({ ok: false, code: 'export:unauthenticated_execution_root' })
-    const rOptionB = verifyCertifiedExport(withExecQc(execQc(0x03, [0, 1])), POLICY_COMMITTEE_ATTESTED, baseEnv)
-    if (!rOptionB.ok) throw new Error(`rOptionB failed: ${rOptionB.code}`)
-    expect(rOptionB.computation).toBe('committee-attested')
-    // Weight 3 of 7 attests nothing
-    expect(verifyCertifiedExport(withExecQc(execQc(0x0e, [1, 2, 3])), POLICY_COMMITTEE_ATTESTED, baseEnv))
-      .toMatchObject({ ok: false, code: 'export:unauthenticated_execution_root' })
-    // The QCs bind cuts: an execution cert (and its QC) over another executed cut attests nothing,
-    // and an input without a contract has nothing for a commit QC to certify
-    const otherCut = withExecQc(execQc(0x03, [0, 1]))
-    const otherExecution = otherCut.claimBundle.artifacts.certifiedFrontier.execution!
-    expect(verifyCertifiedExport({ ...otherCut, claimBundle: { ...otherCut.claimBundle, artifacts: { certifiedFrontier: {
-      ...otherCut.claimBundle.artifacts.certifiedFrontier,
-      execution: { ...otherExecution, executionCert: { kind: 'committee-exec-cert', executedThroughMs: T - 1n, quorumCertCbor: encodeLedgerCbor(toCbor({
-        format: 'chronolog-settlement-qc/v1', qcKind: 'execution', committeeConfigHash: cfgHash, signerBitmap: new Uint8Array([0x03]),
-        signatures: [0, 1].map(i => fixtureSign(keys[i]!, executionAttestationPreimage({ logId: inputF.logId, domainId: inputF.domainId,
-          contractHash: CONTRACT_HASH, committeeConfigHash: cfgHash, executedThroughMs: T - 1n,
-          executedInputFrontierHash: execF.inputFrontierHash, executionFrontierHash: executionFrontierHash(execF), domainStateRoot: execF.domainStateRoot }))),
-      })) } },
-    } } } }, POLICY_COMMITTEE_ATTESTED, baseEnv)).toMatchObject({ ok: false, code: 'export:unauthenticated_execution_root' })
-    const uncut = { ...inputF, contractHash: null }
-    expect(verifyInputQC(uncut, commitQcCbor, committee, fixtureVerify)).toEqual({ ok: false, code: 'qc:context_mismatch' })
-    expect(verifyInputQC(inputF, commitQcCbor, committee, fixtureVerify)).toMatchObject({ ok: true })
-
-    // Local freshness compares final cuts: the observed cut may lead the claim's (T) by at most
-    // maxCutLagMs; a local halt refuses outright
-    const localEnv = (observedThroughMs: bigint, localHalt: LocalObservations['localHalt'] = null) => ({
-      ...baseEnv, replay, closedEnvironment: false as const,
-      policyContext: { expectedSubject: policyCtx.expectedSubject, trustAnchors: policyCtx.trustAnchors, verifierClockMs: 400n, maxDependencyDepth: 8 },
-      observations: {
-        availabilityFacts: new Set([{ kind: 'history-complete' as const, verifiedCasClosure: true as const }]), availabilityDiagnostic: { kind: 'complete' as const }, localHalt,
-        freshness: { freshnessSource: 'observed-frontier-sync' as const, verifiedAtClockMs: 400n, frontierObservedAtMs: 390n,
-          observedFrontierHash: fixed(60), observedThroughMs },
-      },
-    })
-    const fresh: AcceptancePolicy = { kind: 'requireFreshWithin', maxAgeMs: 50n, maxCutLagMs: 100n }
-    expect(verifyCertifiedExport(realExportNoExecQc, fresh, localEnv(T + 100n))).toMatchObject({ ok: true, computation: 'local-replay' })
-    expect(verifyCertifiedExport(realExportNoExecQc, fresh, localEnv(T + 101n))).toMatchObject({ ok: false, code: 'export:policy_rejected' })
-    const claimWith = (env: ReturnType<typeof localEnv>, admit: AcceptancePolicy) => {
-      const r = verifyCertifiedExport(realExportNoExecQc, admit, env)
-      if (!r.ok) throw new Error(r.code)
-      return r.claim as VerifiedClaim
-    }
-    const local401 = localEnv(T + 101n)
-    expect(evaluateLocalAcceptancePolicy(fresh, claimWith(local401, { kind: 'allOf', policies: [] }), local401.policyContext))
-      .toMatchObject({ status: 'pending', unmetObligations: [{ code: 'CUT_LAG_EXCEEDED' }] })
-    const halted = localEnv(T + 100n, { reason: 'equivocation', detectedAtMs: 350n })
-    expect(verifyCertifiedExport(realExportNoExecQc, fresh, halted)).toMatchObject({ ok: false, code: 'export:policy_rejected' })
-    expect(evaluateLocalAcceptancePolicy(fresh, claimWith(halted, { kind: 'requireOrdering', allowHalted: true }), halted.policyContext))
-      .toMatchObject({ status: 'rejected', unmetObligations: [{ code: 'ORDERING_HALTED' }] })
   })
 })

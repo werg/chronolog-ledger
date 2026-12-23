@@ -4,6 +4,8 @@ Status: design for review, 23 December 2026. Nothing here is built. It belongs i
 
 It rests on [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md): the ledger's rules are a WebAssembly module, which is content of the log, and its state is a root.
 
+> **Will change with [Spec 13](13-people.md)** (persons and their devices, a transaction's new form, its price, freezing by asset): its §16 lists what in this page. That is written in here when the Rust rules, which are made for it, replace the TypeScript ones.
+
 ## 1. The problem
 
 A ledger's binding names the hash of its program. A replica today refuses every ledger that names another program than the one its own code brings (`LEDGER_PROGRAM_UNSUPPORTED`), and it judges every binding the ledger ever had, not only the last (`registrationRefusal`, `packages/runtime/src/ledger-session.ts`). So the first new version of the rules makes every existing ledger unreadable for whoever has it, and rebinding does not help. That is no way to keep somebody's money.
@@ -32,6 +34,7 @@ An interface says which of these a ledger has: who can change the rules, how lon
 - The domain's record names `noticeMs`. It is set where the domain is made. It may be 0, which is right for points among friends, and then an interface says that the rules can change at once.
 - An accepted change has an **effective time**: the time of the batch that completed it, plus the `noticeMs` in force at that place. The date its author wrote on it counts for nothing. Until then the program before it runs, and the waiting change is part of what everybody sees of the ledger: which program, which config, from when.
 - **The waiting time covers itself.** A change that shortens `noticeMs` waits for the old `noticeMs`. So does a change of the voters' number or of who has `bind`, or two thirds could first make themselves one and then change the program at once.
+- **It covers who orders the ledger, too,** and its recovery quorum, also where one owner decides alone. Otherwise the owner puts in an orderer of their own, which dates its batches as it likes, and the waiting time is gone. What waits is a change of the *rule* by which someone orders or validates. What a rule already in force does by itself, such as a member taking a seat or no longer being present, does not wait. **The one quicker way is the recovery quorum** ([09-LEAST-WORK.md](09-LEAST-WORK.md) §4), for signers that are gone or will not go. It changes the signers and nothing else: the program, `noticeMs` and the time from which a waiting change counts stay as they are. Where the owner alone is that quorum, the waiting time is worth no more than the owner's word, and an interface says so.
 - One change waits at a time. Another accepted change replaces it, and its waiting time starts anew. It can be withdrawn by whoever could have made it.
 - The first batch whose time is at or after the effective time is the first to run with the new program. **The switch comes before everything else in that batch.** So a change or a withdrawal that stands in the same batch comes too late for the old change, and is judged as one to the new program, with a waiting time of its own.
 - *To be proved:* between the batch that completes a change and the first that runs it lie at least the `noticeMs` in force at its completion, whatever is replaced, withdrawn or shortened in between.
@@ -44,17 +47,18 @@ An interface says which of these a ledger has: who can change the rules, how lon
 |---|---|
 | Members, more than a third of them honest | Time only goes up, and an honest member votes for no batch dated further ahead than `maxLeadMs`. While entries keep coming it stays near real time |
 | Two thirds who lie together, or a single orderer | Nothing they could not get round. They can date a batch right after the last one, which in a quiet ledger may be weeks ago, or prepare batches and show them late. Then a change is in force when the others first see it |
-| Nobody: the order of the authors | Nothing. An author can write any earlier date, so there the waiting time warns and protects nobody. A ledger with `noticeMs` above 0 needs an agreed order, and is refused without one |
+| Nobody: the order of the authors' times, with windows that close ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md)) | The window. An entry can be dated back no further than the longest time an entry may take to be let in, so the waiting time is counted from the change's own date plus that time. While it is undecided whether the change is in, nothing after it is final |
+| Nobody, and nothing closes | Nothing. An author can write any earlier date. A ledger with `noticeMs` above 0 is refused there |
 
 Against the second row no rule in the log helps. A device can at least notice it: it remembers by its own clock when it first saw a change, and tells its owner if the change took effect sooner than announced.
 
-**There is no quicker way for emergencies.** If a fault in the rules is found, its repair waits too, and the announcement shows the fault to everybody. A way round the waiting time would be the way everybody has to fear. A ledger that would rather have repairs quickly sets a short time and says so.
+**There is no quicker way for faults in the rules.** If one is found, its repair waits too, and the announcement shows the fault to everybody. A way round the waiting time would be the way everybody has to fear. A ledger that would rather have repairs quickly sets a short time and says so.
 
 **Leaving** means paying out or passing on what one holds, under the old rules. The same two thirds can prevent it by leaving a member's transactions out, and the waiting time alone does not help against that. [10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3 does, and it is not built. Until then the waiting time warns people. It does not protect them from two thirds who act together against them, and an interface must not say that it does.
 
 ## 5. Taking over the state
 
-Every module answers one more message, `adopts`, without a state: for which earlier modules, by hash, it can take over, and for each of them one of
+Every module says what it is in one answer that needs no state, `about` ([11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md)): its interfaces, its `guard`, and `adopts`. The last lists the earlier modules, by hash, whose state it can take over, and for each of them one of
 
 | Answer | Meaning |
 |---|---|
@@ -110,9 +114,11 @@ A checked vault at home knows the away ledger by its rules ([07-DISPUTES.md](07-
 
 - **Judging an old step.** Home has to run the module the away ledger had at that step. The vault names its hash, so the module has to be content of home's log for as long as the vault is open, and whoever opens the vault puts it there. Home's own program then need not contain any other version of the rules, and a home that changes its program loses nothing: the vaults it has go on with the modules they name. That replaces "a home has to keep the old kernel" in §8 there.
 - **What such a judgment costs, and where it ends.**
-  - *A fixed price.* Home cannot count a transaction whose form it does not know, and must not believe the other module's own count (`bound`). So a shown step costs its bytes and always 4,000,000 units. That is known from the bytes, as every price has to be.
-  - *Home's guard.* The other module runs in a fresh instance, this one step alone, under the guard that 4,000,000 units have at home. If it reaches the guard, runs out of memory or answers nonsense, the finding does not hold (`finding:not_found`). It is never a fault of the device, or a bad module could stop home.
-  - *The same line on both sides.* A step that home could not run must be one that the away ledger refuses too. So the limit of a checkable ledger for a transaction run alone is this same guard, with the same cost schedule of the meter, and the vault names the schedule beside the module's hash.
+  - *The module's own measure.* Home runs the shown step, alone and in a fresh instance, with the module's own `guard` (from its `about`) and its own `bound`: with exactly what the away ledger ran it with. So a step that ended there ends here, and one that hit the guard there hits it here, with the same outcome.
+  - *Home's ceiling.* A foreign module could name any guard. So home has one of its own: what 4,000,000 units may do at home's guard, twice over. It is no measure of the step, only the point where home stops.
+  - *Past the ceiling there is no answer.* The same if the instance runs out of memory or answers nonsense. That is `null`: **it convicts nobody**, and is no refusal of the transaction either ([07-DISPUTES.md](07-DISPUTES.md) §3). Nor is it a fault of the device, or a bad module could stop home.
+  - *So a module has to fit before anybody relies on it.* If its `guard`, for the largest transaction it takes, comes to more than the ceiling, no vault may name it. That is checked once, when the vault is opened. Of a module that fits, every step can be shown.
+  - *What it costs home* is known from the bytes: the step's own bytes and the 4,000,000 units.
   - *No judge inside a judge.* A judged module may not ask for another. A checkable ledger holds no checked vaults anyway.
   - *The host answers before judging starts,* as with signatures, and keeps the verdict by the hashes of module, config, root, fact and evidence.
   - In Lean the judge is a parameter already. The theorems about vaults then say "by the rules of the module the vault names", whatever they are. That these are a ledger's rules is proved only of our own modules.
@@ -128,7 +134,7 @@ Today a rebind keeps the topic's state and runs the new program from its own pos
 
 1. `noticeMs` in the domain's record, the effective time of a change, and the waiting change among what a session shows;
 2. a batch that ends before a change takes effect, and a header that names the module each batch ran with;
-3. `adopts` and `adopt` in the interface for batch programs, and what a topic does when taking over fails;
+3. `adopts` in the answer `about`, and the message `adopt`, in the interface for batch programs, and what a topic does when taking over fails;
 4. a judge that runs a module other than the one that asks: a fourth kind of `needs`, answered by the host with the verdict (§8 says at what price and under which guard);
 5. keeping the modules of all earlier stretches as content for as long as anybody replays them, and those of open vaults.
 
@@ -151,4 +157,4 @@ None of it is about money, so other programs on a log can use all of it.
 - The default is 14 days where there are voters, and 0 where one owner decides alone, since that owner is trusted with everything anyway. An interface always shows it.
 - `sources` wait. They decide whose word counts, which is as good as a rule. `roles` go: nobody who runs the log decides who may act in the ledger.
 - `intent:other_rules` also holds for a change of config only. That is simple and safe, and the price is that everybody signs again what was under way at that moment.
-- The ledger's rules can bear a judge that runs another module (§8).
+- The ledger's rules can bear a judge that runs another module (§8), by that module's own measure and under a ceiling of home's.

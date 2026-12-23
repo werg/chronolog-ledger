@@ -11,7 +11,7 @@ open ChronologLedger hiding Use
 /-- What the specs rely on. A name that is gone does not compile. -/
 def mainTheorems : List Name := [
   ``state_conservation, ``units_conserved, ``run_conservation, ``good_run, ``unit_minted_once, ``accepted_once,
-  ``consumed_once, ``transition_stays_home, ``refused_unchanged, ``imports_attested, ``import_is_a_row, ``Prolly.proof_sound, ``import_judged,
+  ``consumed_once, ``transition_stays_home, ``refused_unchanged, ``imports_attested, ``import_is_a_row, ``signed_one_way, ``fork_non_redemption, ``Prolly.proof_sound, ``import_judged,
   ``StateTree.one_answer, ``StateTree.read_sound, ``StateTree.answer_or_missing, ``StateTree.whole_answers, ``StateTree.edit_sound,
   ``StateTree.refusal_sound, ``StateTree.one_next, ``StateTree.built_state, ``StateTree.edited_state, ``StateTree.one_root_one_state,
   ``StateTree.one_content_one_root, ``StateTree.map_rebuilt, ``StateTree.edits_any_order, ``StateTree.row_sound, ``StateTree.one_root_one_ledger,
@@ -33,7 +33,7 @@ def mainTheorems : List Name := [
   ``Bridge.only_backed, ``Disputes.claim_true, ``Disputes.false_claim, ``Disputes.refused_by_rules,
   ``Disputes.found_itself, ``Disputes.so_was_held, ``Bridge.held_is_so, ``Bridge.vault_waits, ``Bridge.post_waits,
   ``Bridge.stood_in_time, ``Bridge.stood_true, ``Bridge.pays_by_the_rules, ``Bridge.omitted_refused,
-  ``step_cost_sound, ``fork_non_redemption, ``weighted_quorum_intersection, ``demanded_is_held, ``held_is_demanded,
+  ``CRL.step_cost_sound, ``weighted_quorum_intersection, ``demanded_is_held, ``held_is_demanded,
   ``demanded_fit]
 
 def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
@@ -60,7 +60,7 @@ run_meta do
 
 /-- Those that no example is written for yet. -/
 def withoutExample : List Name := mainTheorems.filter fun name =>
-  !(`ChronologLedger.StateTree).isPrefixOf name && ![``imports_attested, ``import_is_a_row, ``Disputes.claim_true, ``Disputes.false_claim, ``Disputes.refused_by_rules].contains name
+  !(`ChronologLedger.StateTree).isPrefixOf name && ![``imports_attested, ``signed_one_way, ``fork_non_redemption, ``import_is_a_row, ``Disputes.claim_true, ``Disputes.false_claim, ``Disputes.refused_by_rules].contains name
 
 run_meta do
   for name in mainTheorems do

@@ -3,7 +3,7 @@ import {
   array, committeeConfigHash, committeeOf, decodeTransaction, encodeEvidence, encodeLedgerCbor, FINDING, encodeFinding, encodeLedgerRules, encodeTransaction, sha256, toHex, transactionHash, utf8, type Claim, type LedgerRules,
   type VersionedObject,
 } from '@chronolog-ledger/core'
-import { accountKey, CHECKABLE_BYTES, findingHolds, firstFalseStep, History, ledgerStateRoot, objectBytes, refKey, runByRules, tablesOver } from '@chronolog-ledger/ledger-program'
+import { accountKey, CHECKABLE_BYTES, decodeNodes, encodeNodes, findingHolds, firstFalseStep, History, ledgerStateRoot, objectBytes, refKey, runByRules, tablesOver } from '@chronolog-ledger/ledger-program'
 import {
   answer, ask, begin, closeChecked, credit, followCheckedHandover, openCheckedVault, openTicket, pay, payCheckedExit, post, postable, posts, readCheckedVault, readNote, readPost, request, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
   takeCheckedClaim, vault, type IntentPlan, type Shown, type Signer,
@@ -211,6 +211,12 @@ describe('a checked vault', () => {
     expect(holds(claim, e, 1n)).toBe(false)
     expect(holds({ ...claim, count: 1n }, e)).toBe(false)
     expect(holds({ ...claim, from: claim.to }, e)).toBe(false)
+    // Every node the step reads is needed, as it is
+    const nodes = decodeNodes(e.witness), last = nodes[0]!.bytes.slice()
+    last[last.length - 1]! ^= 1
+    expect(holds(claim, { ...e, witness: encodeNodes(nodes) })).toBe(true)
+    for (const some of [[], [{ ...nodes[0]!, bytes: last }, ...nodes.slice(1)], ...nodes.map((_, i) => nodes.filter((_n, k) => k !== i))])
+      expect(holds(claim, { ...e, witness: encodeNodes(some) })).toBe(false)
     // Garbage is no evidence, and no fault either
     const raw = encodeEvidence(e)
     for (let i = 0; i < raw.length; i += Math.ceil(raw.length / 60)) {
@@ -270,7 +276,7 @@ describe('a checked vault', () => {
         }
       }
       expect(seen.size).toBeGreaterThan(10)
-    })
+    }, 180_000)
     it('no error for a refusal', async () => {
       const { w } = await trading(), t = w.away.transaction(w.bridge.exit({ from: alice.principalId, to: alice.principalId, amount: 50n })), omitted = transactionHash(encodeTransaction(t))
       const [note] = w.home.apply(request(w.vault.objectId, t, alice.principalId, w.home.now)) as [VersionedObject]

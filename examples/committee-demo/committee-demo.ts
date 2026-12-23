@@ -24,10 +24,12 @@ import {
   committeeOf, committeePolicy, decideAnchorFinality, decodeSettlementQC, encodeLedgerCbor, equalBytes, fromHex, toCbor, toHex, verifySettlementQC,
   type AnchorPolicy, type CommitteeConfig, type ExecutionSignable, type SettlementQC,
 } from '@chronolog-ledger/core'
-import type { EffectIntention, LedgerStateJson } from '@chronolog-ledger/ledger-program'
 import {
-  certifyState, checkpointStateRoot, cutHash, decodeCheckpointBundle, finalState, openWitness, signAttestation, witnessReads,
-  type AnchorStatement, type AttestationSignature, type CutFact, type LedgerWitness,
+  LEDGER_STATE_FORMAT, LedgerState, recordReads, witnessTables, type EffectIntention, type LedgerStateJson, type WitnessNode,
+} from '@chronolog-ledger/ledger-program'
+import {
+  certifyState, checkpointStateRoot, cutHash, decodeCheckpointBundle, finalState, signAttestation,
+  type AnchorStatement, type AttestationSignature, type CutFact,
 } from '@chronolog-ledger/runtime'
 import { draftAgreement, fund, identity, openPurchase, paidTo, settleEscrowed, SLACK_MS } from '../escrow-demo/escrow-demo.js'
 
@@ -77,7 +79,7 @@ export interface ExecutionEvidence {
   readonly qc: Uint8Array
   /** Effects the reader asks about, and the ledger tree nodes that show them under the state's root. */
   readonly effectIds: readonly string[]
-  readonly witness: LedgerWitness
+  readonly nodes: readonly WitnessNode[]
 }
 
 const encodedSignable = (s: ExecutionSignable) => toHex(encodeLedgerCbor(toCbor(s)))
@@ -85,7 +87,7 @@ const encodedSignable = (s: ExecutionSignable) => toHex(encodeLedgerCbor(toCbor(
 /**
  * Carol, offline: re-decide the cut from the anchors under the pinned policy, check the checkpoint
  * is that cut's fold and the ledger state digest its ledger topic's, check the weighted QC over the
- * signable, and read the effects from the witness under that state digest.
+ * signable, and read the effects from the tree nodes under that state's root.
  */
 export function verifyAttestedState(evidence: ExecutionEvidence, pins: CarolPins):
     { ok: true; signedWeight: bigint; totalWeight: bigint; throughMs: number; effects: EffectIntention[] } | { ok: false; code: string } {
@@ -115,13 +117,13 @@ export function verifyAttestedState(evidence: ExecutionEvidence, pins: CarolPins
   if (!result.ok) return result
   const effects: EffectIntention[] = []
   try {
-    const state = openWitness({ logId: s.logId, domainId: pins.domain, stateDigest: s.domainStateRoot }, evidence.witness)
+    const state = new LedgerState(s.logId, pins.domain, { format: LEDGER_STATE_FORMAT, tables }, witnessTables(evidence.nodes))
     for (const id of evidence.effectIds) {
       const effect = state.intentions.get(id)
       if (!effect) return { ok: false, code: 'evidence:effect_missing' }
       effects.push(effect)
     }
-  } catch { return { ok: false, code: 'evidence:witness_invalid' } }
+  } catch { return { ok: false, code: 'evidence:nodes_missing' } }
   return { ok: true, signedWeight: result.signedWeight, totalWeight: result.totalWeight, throughMs, effects }
 }
 
@@ -163,7 +165,7 @@ export async function runCommitteeDemo(weights: readonly bigint[] = equalWeights
   const qc = encodeLedgerCbor(toCbor(certifyState(committee, proposal.attestation, signatures).certificate))
   const evidence: ExecutionEvidence = { statements: replicas[0]!.session.anchorStatements('ledger'), facts: proposal.facts,
     checkpoint: proposal.checkpoint, signable: proposal.attestation, qc, effectIds: paid.effects,
-    witness: witnessReads(proposal.state, state => paid.effects.forEach(id => state.intentions.get(id))) }
+    nodes: recordReads(proposal.state, state => paid.effects.forEach(id => state.intentions.get(id))) }
   const carol = verifyAttestedState(evidence, pins)
   if (!carol.ok) throw new Error(carol.code)
   ensure(paidTo(carol.effects[0]!.payload).join() === toHex(world.p.seller.principalId), 'payout missing from the attested state')

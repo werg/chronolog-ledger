@@ -23,15 +23,6 @@ export function encodeUtf8LenPrefixed(s: string): Uint8Array {
   return concatBytes(uint32be(bytes.length), bytes)
 }
 
-const tags = Object.freeze({
-  executionFrontier: 'chronolog/execution-frontier/v1',
-  inputFrontier: 'chronolog/input-frontier/v1',
-})
-export type HashDomain = keyof typeof tags
-export function hashDomain(key: HashDomain, payload: Uint8Array): Uint8Array {
-  if (!Object.hasOwn(tags, key)) throw new TypeError('unknown hash domain')
-  return sha256(concatBytes(encodeUtf8LenPrefixed(tags[key]), Uint8Array.of(0), payload))
-}
 export function prefixedHash(prefix: string, ...parts: Uint8Array[]): Uint8Array {
   return sha256(concatBytes(utf8(prefix), ...parts))
 }

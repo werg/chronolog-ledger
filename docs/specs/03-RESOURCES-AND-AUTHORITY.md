@@ -4,6 +4,8 @@
 **Central question:** *What constitutes ownership, exclusive consumption, conservation, bounded authority and economic forks?*  
 **Sole owner of** (per [Spec 00 §2.1](00-CHRONOLOG-REFACTORS.md)): `ResourceId`, `ResourceDescriptor`, `ResourceEntry`, `ObjectRef`, `OwnershipGuard`, `VersionedObject`, `Capability`, `GrantRecord`, `StatementCore`, `SignedStatement`, the contents of the ledger's twelve tables (Spec 05 owns their layout), `IntentBody`, `TransitionIntent`, the consumption effect, the conservation checker and the six-stage kernel. Other specs import these. Code types: `packages/core/src/transition.ts`.
 
+> **Will change with [Spec 13](13-people.md)** (persons and their devices, a transaction's new form, its price, freezing by asset): its §16 lists what in this page. That is written in here when the Rust rules, which are made for it, replace the TypeScript ones.
+
 ---
 
 ## 1. Resource-Oriented Hybrid Object Model (Path B Core)
@@ -24,7 +26,7 @@ A **hybrid versioned capability-object / extended-UTXO model** aligns natively w
 | **Formal verification** | Must reason over global mutable state & reentrancy | Clean local predicates | **State-derived pure predicates + kernel-enforced conservation & payout allocation**, zero mutable call trees |
 | **Chronolog integration** | Requires a synthetic global `$assets` partition across domains | Signed consumption facts | **Signed transitions folded by a pinned page-log reducer on the domain's `ledger` topic** (§1.3) |
 
-**Domain Ownership Invariant:** Every resource object belongs to exactly one ledger binding `(logId, domainId)`: the page log's id and the domain whose `ledger` topic holds it. The kernel refuses an intent naming another log or domain (`intent:wrong_domain`). There is no ambient global `$assets` table cutting across domains. Cross-domain or cross-log value movement is designed to go through `CertifiedExport` statements (Spec `06`; the page-log reducer refuses export refs today, §2.2).
+**Domain Ownership Invariant:** Every resource object belongs to exactly one ledger binding `(logId, domainId)`: the page log's id and the domain whose `ledger` topic holds it. The kernel refuses an intent naming another log or domain (`intent:wrong_domain`). There is no ambient global `$assets` table cutting across domains. Value moves between ledgers through imports: one acts on a row of another that is shown to it ([Spec 06 §1.4](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
 ---
 
@@ -491,8 +493,8 @@ However, **general-purpose forkability and preservation of externally redeemable
 | **1. `ResourceId`** | `SHA-256("chronolog-ledger/resource/v1" \|\| originLogId[32] \|\| encodeUtf8LenPrefixed(originDomainId) \|\| issuerPrincipalId[32] \|\| salt[32])` (matches §1.2 & [Spec 00 §2.2](00-CHRONOLOG-REFACTORS.md)) | Immutable `ResourceDescriptor` in the `definitions` table of the ledger tables tree (§1.3) | **No** for copied descriptors; **Yes** (`originLogId = branchId`) for newly minted child assets |
 | **2. `ResourceRepresentation`** | Concrete `VersionedObject` records in the `objects` table, committed by the tables root (§1.3) | `(logId, domainId)` ledger tables tree | **Yes** — child branch holds a separate representation under `branchId` |
 | **3. `IssuanceAuthority`** | Principal(s), Datalog policy, or `MintCap` holder authorized to issue canonical units and sign `MigrationDirective`s | Origin `authority` domain & `MintCap` objects | Controlled by issuer ML-DSA-65 keys, independent of third-party forks |
-| **4. `RedemptionAuthority`** | Off-log custodian, legal issuer, parent settlement vault, or counterparty honoring `ResourceRepresentation` for external value | External policy / parent vault / counterparty `AcceptancePolicy` | **Never** automatically transfers to a child fork |
-| **5. `RecognizedSettlementHistory`** | Exact `(logId, domainId, genesisHash, domain declaration)` recognized by a `RedemptionAuthority` or verifier | `AcceptancePolicy` (Spec `01`) | Remains pinned to `parentId` unless updated by an **Authorized Migration** |
+| **4. `RedemptionAuthority`** | Off-log custodian, legal issuer, parent settlement vault, or counterparty honoring `ResourceRepresentation` for external value | External policy, parent vault, or what a counterparty accepts | **Never** automatically transfers to a child fork |
+| **5. `RecognizedSettlementHistory`** | Exact `(logId, domainId, genesisHash, domain declaration)` recognized by a `RedemptionAuthority` or verifier | The pins of whoever relies on it ([Spec 01 §3](01-COMPUTATION-AND-EVIDENCE.md)) | Remains pinned to `parentId` unless updated by an **Authorized Migration** |
 
 Identities 1 and 2 are in code (§1.2, §1.3). Identities 3–5 are roles a verifier's policy names; they have no code type, and `MigrationDirective` (§4.3) is a design.
 
@@ -505,11 +507,11 @@ Identities 1 and 2 are in code (§1.2, §1.3). Identities 3–5 are roles a veri
 | **1. Application Fork** | `branchId ≠ parentId` | Independent software/reducer evolution, feature branching, private customization | **None.** Child representations carry zero claim on parent redemption. | Anyone (unrestricted Chronolog fork) |
 | **2. Audit Fork** | `branchId ≠ parentId` | Reproducing historical state, regulatory audit, dry-running `CRL` upgrades or counterfactuals | **None.** Simulation / inspection only; non-redeemable. | Anyone (unrestricted Chronolog fork) |
 | **3. Economic Fork** | `branchId ≠ parentId` | Deliberate community split creating independently valued successor assets | **None** on parent's `RedemptionAuthority`. Parent and child trade solely under voluntary counterparty recognition. | Anyone (economic value determined solely by voluntary recognition) |
-| **4. Authorized Migration** | `branchId ≠ parentId` | Planned transition of canonical economic recognition to a successor log (e.g., cryptographic suite upgrade or domain consolidation) | **Transfers recognition** cleanly at exact `cutoffFrontier`, carrying over consumed-claim tombstones, honored redemptions, and open obligations while terminating post-cutoff `parentId` recognition. | Authenticated **`MigrationDirective`** signed by `IssuanceAuthority` / `RedemptionAuthority` and accepted by verifier `AcceptancePolicy` |
+| **4. Authorized Migration** | `branchId ≠ parentId` | Planned transition of canonical economic recognition to a successor log (e.g., cryptographic suite upgrade or domain consolidation) | **Transfers recognition** cleanly at the exact cut `cutoff`, carrying over consumed-claim tombstones, honored redemptions, and open obligations while terminating post-cutoff `parentId` recognition. | Authenticated **`MigrationDirective`** signed by `IssuanceAuthority` / `RedemptionAuthority` and accepted by whoever relies on it |
 
 #### Working Schema for `MigrationDirective` & Consumed-Claim Continuity (`§4.4`)
 
-An Authorized Migration needs more than a `cutoffFrontier`: if previously honored redemptions, consumed `(objectId, version)` markers, consumed foreign `exportId`s, open escrows or unreleased effects were dropped at migration, historical claims could be replayed on the successor log or open obligations silently orphaned. Therefore `MigrationDirective` explicitly commits **consumed-claim and obligation continuity**:
+An Authorized Migration needs more than a cut: if previously honored redemptions, consumed `(objectId, version)` markers, used foreign imports, open escrows or unreleased effects were dropped at migration, historical claims could be replayed on the successor log or open obligations silently orphaned. Therefore `MigrationDirective` explicitly commits **consumed-claim and obligation continuity**:
 
 ```ts
 // Design (Phase 1–2): no code type
@@ -517,12 +519,12 @@ interface MigrationDirective {
   resourceIds: Bytes32[];
   fromLogId: Bytes32;
   fromDomainId: string;
-  cutoffFrontier: CertifiedFrontier;          // Exact parent InputFrontier + ExecutionFrontier where parent recognition freezes
+  cutoff: { throughMs: U64; tablesRoot: Bytes32 }; // The final cut and the state there, where parent recognition freezes
   toLogId: Bytes32;
   toDomainId: string;
-  toGenesisHash: Bytes32;                     // Must match fork origin committing cutoffFrontier & the carried state below
+  toGenesisHash: Bytes32;                     // Must match a fork origin that commits the cutoff and the carried state below
   carriedState: {
-    tablesRoot: Bytes32;                      // Ledger tables root at cutoffFrontier (§1.3): live objects including open
+    tablesRoot: Bytes32;                      // Ledger tables root at the cutoff (§1.3): live objects including open
                                               // escrows & capabilities, consumed markers, used imports, definitions, supply
   };
   effectiveAtAuthorityCutMs: U64;
@@ -531,14 +533,14 @@ interface MigrationDirective {
 ```
 
 **Continuity Invariant:** A `RedemptionAuthority` accepts `MigrationDirective` ONLY if:
-1. `toGenesisHash` initializes `toDomainId`'s genesis ledger topic state with `carriedState.tablesRoot`, equal to `cutoffFrontier`'s `domainStateRoot`, and with the parent topic state's effect intentions not yet released at `cutoffFrontier` (the topic JSON, §1.3; no separate digest is defined);
+1. `toGenesisHash` initializes `toDomainId`'s genesis ledger topic state with `carriedState.tablesRoot`, equal to `cutoff.tablesRoot`, and with the parent topic state's effect intentions not yet released at `cutoff` (the topic JSON, §1.3; no separate digest is defined);
 2. No redemption, `importId` or `(objectId, version)` already in the `imports` or `consumed` table under `carriedState.tablesRoot` can be honored again on `toLogId`;
-3. Open escrows and unreleased effects at `cutoffFrontier` remain live and enforceable on `toLogId`;
-4. Recognition of any transition on `fromLogId` strictly after `cutoffFrontier` is permanently terminated.
+3. Open escrows and unreleased effects at `cutoff` remain live and enforceable on `toLogId`;
+4. Recognition of any transition on `fromLogId` strictly after `cutoff` is permanently terminated.
 
 ### 4.4 Normative Fork Non-Redemption Rule
 
-> **Rule (Fork Non-Redemption):** An unrestricted Chronolog fork (`branchId ≠ parentId`) may reproduce any parent balance sheet for auditing, experimentation, or independent community continuation, but **never** automatically mints externally redeemable claims against `parentId`'s `RedemptionAuthority`. Every `CertifiedExport` (Spec `06`) binds its source `(sourceLogId, sourceDomainId)` into its `exportId`, and its claim bundle's coverage names the source domain's final cut; a `RedemptionAuthority` verifies `core.sourceLogId` against its `RecognizedSettlementHistory` and accepts a different `branchId` **only** upon verifying an explicit `MigrationDirective` that simultaneously bounds recognition of `parentId` at `cutoffFrontier` and preserves consumed-claim, redemption, and obligation continuity in `toGenesisHash`.
+> **Rule (Fork Non-Redemption):** An unrestricted Chronolog fork (`branchId ≠ parentId`) may reproduce any parent balance sheet for auditing, experimentation, or independent community continuation, but **never** automatically mints externally redeemable claims against `parentId`'s `RedemptionAuthority`. Every import ([Spec 06 §1.4](06-COMPOSITION-AND-MINIMAL-CORE.md)) names its source log and domain in its id, and the state it is shown under names them too; a `RedemptionAuthority` compares them with its `RecognizedSettlementHistory` and accepts a different `branchId` **only** upon verifying an explicit `MigrationDirective` that simultaneously bounds recognition of `parentId` at `cutoff` and preserves consumed-claim, redemption, and obligation continuity in `toGenesisHash`.
 
 ---
 
@@ -548,10 +550,10 @@ The kernel's accounts (§1.3) already are simple balances: paying from one needs
 
 ### 5.1 Evidence-Partitioned Aggregated Balances
 
-The wallet indexes live objects in each domain owned by `principalId` (or controllable via an owned `SpendCap`) and exposes an account-shaped summary partitioned per domain by **`VerifiedClaim`** evaluated against the wallet's **`AcceptancePolicy`** ([Spec 01](01-COMPUTATION-AND-EVIDENCE.md), `CR-5`):
+The wallet indexes live objects in each domain owned by `principalId` (or controllable via an owned `SpendCap`) and exposes an account-shaped summary kept apart per domain and by how final it is (`factStatus`, `readFinal`):
 
-* **`confirmedBalance(domainId, resourceId)`:** Sum (`U256`) of unencumbered `ownedByPrincipal(principalId)` objects whose creating transitions satisfy the wallet's confirmation `AcceptancePolicy` (`stability === 'prefix'`).
-* **`provisionalBalance(domainId, resourceId)`:** Net delta of locally authored or unsettled incoming/outgoing transitions (`stability === 'provisional'`).
+* **`confirmedBalance(domainId, resourceId)`:** Sum (`U256`) of unencumbered `ownedByPrincipal(principalId)` objects whose creating transitions are final in their domain.
+* **`provisionalBalance(domainId, resourceId)`:** Net delta of locally authored or unsettled incoming/outgoing transitions (`provisional`).
 * **`escrowedBalance(domainId, resourceId)`:** Funds locked in `sharedByPredicate` escrows or `ownedByPredicate` objects (surfaced separately with deadlines and counterparties so locked funds are never confused with freely spendable cash).
 * **`spendableObjects(domainId, resourceId)`:** Live unencumbered object list and fragmentation count (`N_live`) driving coin selection and consolidation.
 
@@ -597,7 +599,7 @@ All are stated for every predicate interpreter, so none depends on what a predic
 
 **T3, escrow.** An accepted release pays exactly the asset to the seller and an accepted refund exactly the asset to the buyer, whatever else the transition contains.
 
-**T4, forks.** No `CertifiedExport` produced only under `branchId ≠ parentId` satisfies a policy that recognizes `parentId`, unless an authenticated `MigrationDirective` moves the policy (§4.3). Then nothing on `parentId` after the cutoff satisfies it, nothing consumed before the cutoff can be replayed, and open obligations stay enforceable. The directive is a design without code.
+**T4, forks.** Nothing that exists only under `branchId ≠ parentId` is taken for `parentId`: an import names its source, and a contract compares it with the one in its terms. Only an authenticated `MigrationDirective` changes that (§4.3). Then nothing on `parentId` after the cutoff counts, nothing consumed before it can be used again, and open obligations stay enforceable. The directive is a design without code.
 
 ### 6.2 Verification Matrix
 
@@ -668,7 +670,7 @@ Lean 4.36, no Mathlib. The model is the kernel's five stages with the TypeScript
 | Each import is used up only for the object, account owner or resource whose predicate it names, and that predicate accepted | `import_judged` (`ImportHistory.lean`) | proved |
 | Nobody acts twice on the same import in a run, whichever cut, committee or signatures proved it | `import_used_once` (`ImportHistory.lean`) | proved |
 | A `predicate-controlled` supply changes only through mints and burns its policy accepted | `predicate_decides_supply` (`PolicySupply.lean`) | proved |
-| T4, an export of another log is refused by a policy that pins this one | `fork_non_redemption` (`Theorems.lean`) | proved |
+| T4, what a committee signs of a fork is never what is signed of the original, so no fork's certificate counts for a contract that names the original | `fork_non_redemption`, `signed_one_way` (`Forks.lean`) | proved |
 | T4, `MigrationDirective` | none | open: a design without code |
 | Every genesis `genesisState` accepts, with programs, resources, accounts and objects, satisfies the invariants the run theorems start from | `genesis_sound` (`Genesis.lean`) | proved |
 
@@ -687,8 +689,8 @@ Assumed, not proved:
 ## 7. Cross-Specification Interfaces
 
 * **Upstream Chronolog & Registry ([00-CHRONOLOG-REFACTORS.md](00-CHRONOLOG-REFACTORS.md)):** Imports the hash preimage registry (§2.2), the Strict Ledger CBOR profile (§2.3), the domain declaration (§3.1), anchor finality (§3.3), and from the port-branch items (§5.2) `CR-3`'s `principalIdSync` (32-byte `principalId`) and `CR-7` (weighted anchors). The ledger does not use `CR-2`: its commitment is the tables root inside its topic state.
-* **Evidence ([01-COMPUTATION-AND-EVIDENCE.md](01-COMPUTATION-AND-EVIDENCE.md)):** Wallet confirmation states and `RedemptionAuthority` recognition are expressed solely as per-domain `AcceptancePolicy` evaluations over `VerifiedClaim` / `ClaimBundle`.
+* **Why to believe a state ([01-COMPUTATION-AND-EVIDENCE.md](01-COMPUTATION-AND-EVIDENCE.md)):** what a wallet shows as final, and what a `RedemptionAuthority` recognizes, goes by the ways and rules there.
 * **Time & Recovery ([02-TEMPORAL-SEMANTICS.md](02-TEMPORAL-SEMANTICS.md)):** Every bound, deadline and period compares with the fact's `effectiveTimeMs` (its signed author time). The authority cut is the one the binding config pins. Local dispatch never affects finality.
 * **Execution ([04-EXECUTABLE-TRANSITION-SEMANTICS.md](04-EXECUTABLE-TRANSITION-SEMANTICS.md)):** Imports the types above, and defines the CRL language, the context predicates see, both engines, their exact cost, and the escrow example.
 * **State & Witnesses ([05-AUTHENTICATED-STATE-AND-WITNESSES.md](05-AUTHENTICATED-STATE-AND-WITNESSES.md)):** Imports the contents of the tables (§1.3), and defines the topic's storage, the tree, proofs and witnesses.
-* **Composition ([06-COMPOSITION-AND-MINIMAL-CORE.md](06-COMPOSITION-AND-MINIMAL-CORE.md)):** Imports the consumption effect (§1.3), statements (§2.1) and `MigrationDirective` (§4.3), and defines `CertifiedExport`, the golden vectors and the roadmap.
+* **Composition ([06-COMPOSITION-AND-MINIMAL-CORE.md](06-COMPOSITION-AND-MINIMAL-CORE.md)):** Imports the consumption effect (§1.3), statements (§2.1) and `MigrationDirective` (§4.3), and defines imports, what a committee signs, the golden vectors and the roadmap.

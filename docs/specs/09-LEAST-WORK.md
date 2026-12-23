@@ -4,6 +4,8 @@ Status: the agreed direction, 22 December 2026. Nothing here is built. It is for
 
 It builds on Chronolog's designs `PROVEN_LOGS.md` and `STATE_TREE.md` (branch `proven-logs`) and on the study of fast proofs (spec 08, branch `proven-kernel`). The kernel in Rust is taken as given.
 
+> **Will change with [Spec 13](13-people.md)** (persons and their devices, a transaction's new form, its price, freezing by asset): its §16 lists what in this page. That is written in here when the Rust rules, which are made for it, replace the TypeScript ones.
+
 ## 1. In short
 
 - **One sequence for the whole log.** The authority's facts (who belongs, who may do what, who the committee is) are ordered in the same batches as the payments. Then there is one kind of finality. The authority needs no closings of its own, and nothing waits for `slackMs`.
@@ -82,9 +84,11 @@ The two faults this ledger found in Chronolog, an authority that could not chang
 
 ## 4. Recovery: when the signers are gone, or will not go
 
-### A ledger under a committee
+### A ledger under a committee or one orderer
 
 **Who.** The recovery quorum is more than two thirds of the accounts the authority names for it, each signing with its recovery key. That is never a key that signs batches. In a ledger run by its members (spec 10) these accounts are the voters themselves. Another ledger can name others in its genesis, and change them later. Taking a seat names the recovery key too, and that key is replaced only as a seat key is. A ledger may do without a recovery quorum. Whoever opens it is shown whether there is one and whose keys it has. Without one, a dead committee is the end of the ledger, and a committee that will not go stays.
+
+**A single orderer needs one most.** If its key is lost, nothing turns final any more, and so neither does a change of the orderer. The same two acts help there. The quorum is then accounts the owner names, best several people or devices kept apart, since more than two thirds of them have to sign. One account alone is allowed, and shown as what it is. A ledger under one orderer is therefore made with a recovery quorum, unless its maker says expressly that it is to have none. Recovery is the one way to other signers that does not wait out `noticeMs` ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §4).
 
 **How.** Two acts, signed by the quorum. They are not ordered.
 

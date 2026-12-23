@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { createLogIdentity, createLedgerLog, market, personal, team, type LedgerProfile } from './index.js'
+import { consensus, createLogIdentity, createLedgerLog, market, ordered, personal, replicated, team, type LedgerProfile, type OrderingTimes } from './index.js'
 
 const ids = Array.from({ length: 5 }, (_, i) => createLogIdentity({ signingSeed: new Uint8Array(32).fill(i + 1) }))
 const keys = ids.map(i => i.publicKeyHex)
@@ -22,5 +22,18 @@ describe('ledger presets', () => {
     expect(members(1, 1, 1)).toThrow('COMMITTEE_INVALID')
     expect(members(4, 1, 1, 1)).toThrow('COMMITTEE_INVALID')
     expect(() => market([0, 1, 2, 2].map(i => ({ key: keys[i]! })))).toThrow('COMMITTEE_INVALID')
+  })
+  it('sets how late a payment may come, under every agreed order, and never shorter than its own wait', () => {
+    const profiles = [
+      (o?: OrderingTimes) => ordered(keys[0]!, o),
+      (o?: OrderingTimes) => replicated(keys.slice(0, 3), o),
+      (o?: OrderingTimes) => consensus(keys.slice(0, 4).map(key => ({ key })), o)
+    ]
+    for (const profile of profiles) {
+      expect(profile().ledgerFinality).toMatchObject({ windowMs: 600_000 })
+      expect(profile({ windowMs: 60_000 }).ledgerFinality).toMatchObject({ windowMs: 60_000 })
+      expect(() => domainsOf(profile({ windowMs: 60_000 }))).not.toThrow()
+      expect(() => profile({ slackMs: 5_000, windowMs: 5_000 })).toThrow('ORDERING_TIMES_INVALID')
+    }
   })
 })

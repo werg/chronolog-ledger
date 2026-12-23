@@ -8,6 +8,8 @@
 
 *Home* is the ledger that issues the money and holds the vault. *Away* is the ledger (an L2) where claims on it are used.
 
+> **Will change with [Spec 13](13-people.md)** (persons and their devices, a transaction's new form, its price, freezing by asset): its §16 lists what in this page. That is written in here when the Rust rules, which are made for it, replace the TypeScript ones.
+
 ---
 
 ## 1. Which vault to choose
@@ -75,6 +77,7 @@ This is the line between *what* is shown and *how*. The vault asks for the findi
 * **One kernel.** `Step` and `Refused` run `executeTransition`, the function that runs home's own transactions, over tables that hold only the witness's nodes (`runByRules`). The away ledger runs its own transactions through the same function, so the two cannot differ.
 * **Last of all.** Findings are checked after every predicate has accepted, so a transaction refused for another reason costs no replica a run.
 * **No finding inside a finding.** A step whose own transaction rests on one cannot be shown. A checkable ledger refuses such transactions itself.
+* **No answer is no finding, for either side.** A step that home could not run to its end shows nothing: neither that it holds, nor that its poster lied, nor that a transaction was refused ([Spec 12 §8](12-CHANGING-THE-PROGRAM.md)). What then counts is only who had to show something in time.
 * **Default: not found.** Whatever is missing, malformed, too large or unknown shows nothing, on every replica alike: not that a step holds, and not that a transaction was refused either. Only the kernel's own refusal is a refusal. The witness is never looked up in a replica's own store, where some would have a node and others not. An error that is the host's own fault, and not the sender's, is thrown on and never taken for an answer.
 
 ### 3.1 Rules, steps, claims
@@ -121,6 +124,8 @@ If every step of a claim holds, `claim.to` is reachable from `claim.from` by the
 | Fact id, author, command id (effect ids) | nothing | anything. They name effects and the marker of who consumed what; no rule reads them |
 | Order | nothing | any order of transactions people signed (§5) |
 
+**The hour goes with the Rust rules.** There a step is never dated before the one ahead of it, since the time at which entries count never goes back in the order they run. The clock is then the last step's own time.
+
 The clock counts the steps and not the state's own time, because a committee can sign a state long after its last step. Counting from there would shut out what people did meanwhile.
 
 ## 5. Order, omission and the way out
@@ -131,6 +136,7 @@ A dispute shows that a state follows from *some* transactions its people signed,
 * **So a payment away is as safe as the committee until a state holding it has stood at home.** After that nothing can replace it, since the next post has to start there. Two histories cannot both stand. For an amount one would not hand to the committee, wait for that.
 * **Leaving someone's exit out** is answered by a **request**. Someone puts the signed away transaction on home (`request`, with the finding `Carried`, so nobody can say they never saw it). A post *made* `includeMs` or more after that can be asked about it, and must show `Refused`: the state it brings would refuse that transaction as of the state's own time. That is so if the transaction was carried out, since a repeat is refused, and if it never was valid. So a poster never has to find where in history it happened. If the committee keeps leaving it out, none of its posts stand.
   * The committee must run the requests that are due against a state before signing it. Anyone can carry a request to the away log.
+  * With a price on its entries ([Spec 13 §9](13-people.md)) the away ledger takes only transactions that end at a named time, so `Carried` cannot ask for none. A request then has to be good for at least `includeMs + 2·closeMs` from when it is made: long enough that some post must answer it, or that the vault closes for want of one. A shorter one is refused, since waiting could make it void and the promise with it.
   * What counts is when the post was made at home, not a time the committee wrote. And a post's state may be at most `includeMs` old when it is posted.
 * **For which transactions a request is a promise.** Only for those which nobody but their signers can make refusable: a payment or an exit from one's own account or object. If a transaction depends on something others can change, such as an order somebody else may take first, the committee can have it changed and then show `Refused` truthfully. And it must have no time limits: `Carried` refuses one that has them, since waiting would make it void. The one gap in this promise is §7.2.
 * **When no post stands any more**, for silence or for this, the tip grows old. Once it is `closeMs` old, whoever has a claim in it, or made a deposit, can start closing. After `closeMs` more the vault is closed for good and pays by the tip: every balance people hold in it, the exits in it, and deposits it had not minted. If a post stands meanwhile whose state is from after closing began, the vault is open again.
@@ -164,6 +170,16 @@ A post puts up 2×`bond`, a question 2×`fee`, in the vault's asset. `fee` can b
 * **Asking for the data costs `fee`s** when the poster does show it: that is the price of making someone publish.
 * **Losing on purpose** gains nothing. A question ends only itself; everyone else's stand beside it.
 * **`bond` may be 0.** Then a dishonest poster can try for free, and the honest member has to ask each time.
+
+### 6.2 A vault for money that somebody can freeze
+
+*Design, together with the freezer of [Spec 13 §12](13-people.md). Neither is built.* An asset may name somebody who can freeze an account. If bonds and fees were paid in it, that person could stop everybody else from posting, asking and answering, and so let a false state of their own stand. So:
+
+- A vault names a second asset, its **`stake`**, for `bond` and `fee`. Both are fixed numbers in it, and a client shows them before a deposit.
+- Opening a vault is refused if anybody can freeze its `stake`. Whether anybody can is written in the asset's own id, so the contract sees it without looking anything up. If nobody can freeze the vault's own asset, `stake` may be that one.
+- Posting, asking, answering, striking and closing must all be payable without holding the asset that can be frozen. Otherwise its freezer is trusted with the whole vault, and a client has to say so.
+
+What a freezer can still do is what the asset promises everybody: delay a payout to somebody whose account is frozen, and freeze the money after it has been paid. It cannot make a false state stand, or take what others hold.
 
 ## 7. Size and cost
 

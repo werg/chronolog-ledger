@@ -12,7 +12,7 @@
  * (`status`, `readFinal`, `finalRelease`). Replicas sync peer to peer (`reconcilePeerSessions`).
  */
 import {
-  DEFAULT_RUNTIME_MANIFEST, domainLabel, domainPrivacyAt, domainUsesAt, isSequencePolicy, LOG_BATCH_BYTES, proposalIdOf, registryAt, sequenceBatchDigest, STANDARD_USES,
+  DEFAULT_RUNTIME_MANIFEST, domainLabel, domainPrivacyAt, domainUsesAt, isSequencePolicy, LOG_BATCH_BYTES, proposalIdOf, registryAt, sequenceBatchDigest, SEQUENCE_REGISTRY, STANDARD_USES,
   type AuthorityAssertion, type DomainLogGenesis, type LogApplicationSession, type LogSession,
 } from '@chronolog/peer-session'
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
@@ -66,15 +66,18 @@ export const CRL_PROFILE = 'chronolog-ledger/crl/v1'
 
 /**
  * What a log's authority domain states so a ledger can run in `domain`: the CRL interpreter as a
- * registry entry, and the entry among the programs the domain uses. With `seal`, nobody changes
- * either afterwards. Part of the genesis authority (`createLedgerLog`), or an owner's act on an
+ * registry entry, the entry among the programs the domain uses, and every way for members to order it.
+ * With `seal`, nobody changes what it uses afterwards, so all of them are there from the start: a ledger
+ * that begins with one orderer can go over to a committee later (`domain_finality`). Part of the genesis authority (`createLedgerLog`), or an owner's act on an
  * existing log (`LedgerSession.register`). `uses` is what the domain used so far: it must keep naming
- * the verifier that makes the domain final.
+ * the verifier that makes the domain final. `registered` are the orders the log's registry has already.
  */
-export function ledgerRegistration(domain: string, options: { readonly ref?: string; readonly uses?: readonly string[]; readonly seal?: boolean } = {}): AuthorityAssertion[] {
+export function ledgerRegistration(domain: string, options: { readonly ref?: string; readonly uses?: readonly string[]; readonly registered?: readonly string[]; readonly seal?: boolean } = {}): AuthorityAssertion[] {
+  const orders = [...SEQUENCE_REGISTRY]
   return [
+    ...orders.filter(([name]) => !options.registered?.includes(name)).map(([name, entry]) => ({ relation: 'registry_entry' as const, name, ...entry })),
     { relation: 'registry_entry', registry: 'interpreter', name: CRL_REGISTRY_NAME, ref: options.ref ?? CRL_INTERPRETER_REF, profile: CRL_PROFILE },
-    { relation: 'domain_uses', domain, uses: [...new Set([...(options.uses ?? STANDARD_USES), CRL_REGISTRY_NAME])].sort() },
+    { relation: 'domain_uses', domain, uses: [...new Set([...(options.uses ?? STANDARD_USES), ...orders.map(([name]) => name), CRL_REGISTRY_NAME])].sort() },
     ...(options.seal ?? true ? [
       { relation: 'seal' as const, action: `registry:${CRL_REGISTRY_NAME}` as const, resource: 'authority' },
       { relation: 'seal' as const, action: 'uses' as const, resource: domain }] : []),
@@ -178,10 +181,12 @@ export interface Allowance { readonly object: VersionedObject; readonly record: 
 export class LedgerSession {
   readonly session: LogSession
   readonly cas: ContentAddressedStore
+  readonly genesis: DomainLogGenesis
   private readonly index: ObjectIndex
   private constructor(private readonly host: LedgerHost, readonly domain: string, readonly refs: { readonly program: string; readonly interpreter: string }) {
     this.session = host.session
     this.cas = host.cas
+    this.genesis = host.genesis
     this.index = new ObjectIndex(host.cas)
   }
 
@@ -214,7 +219,7 @@ export class LedgerSession {
   private bindingRefusals(authority: NonNullable<LogSession['authority']>) {
     if (this.judged?.version === authority.version) return this.judged.refusals
     const refusals: { fromMs: number; refusal: string }[] = [], seen = new Set<string>()
-    const times = new Set([...authority.facts().values()].flatMap(f => f.authorTime ?? [])).add(authority.base?.throughMs ?? this.host.genesis.createdAtMs)
+    const times = new Set([...authority.facts().values()].flatMap(f => f.authorTime ?? [])).add(authority.base?.throughMs ?? this.genesis.createdAtMs)
     for (const fromMs of [...times].sort((a, b) => a - b)) {
       const binding = authority.bindings(fromMs).get('ledger')
       if (!binding || seen.has(binding.revision + binding.programHash)) continue
@@ -242,8 +247,9 @@ export class LedgerSession {
 
   /** Register the ledger's interpreter on a log not made by `createLedgerLog` (`ledgerRegistration`; needs `govern`). */
   async register(options: Parameters<typeof ledgerRegistration>[1] = {}) {
-    const uses = this.session.authority && domainUsesAt(this.session.authority.latest().registers, this.domain, Number.MAX_SAFE_INTEGER)
-    await this.act('registration', ledgerRegistration(this.domain, { ref: this.refs.interpreter, ...(uses ? { uses } : {}), ...options }))
+    const regs = this.session.authority?.latest().registers, uses = regs && domainUsesAt(regs, this.domain, Number.MAX_SAFE_INTEGER)
+    const registered = regs ? [...SEQUENCE_REGISTRY.keys()].filter(name => registryAt(regs, name, Number.MAX_SAFE_INTEGER)) : []
+    await this.act('registration', ledgerRegistration(this.domain, { ref: this.refs.interpreter, registered, ...(uses ? { uses } : {}), ...options }))
   }
 
   /** An authority act. Where the log has a service, that must hold what the act names first. */

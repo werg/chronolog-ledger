@@ -90,7 +90,7 @@ export class TestLedger {
     const none = new Uint8Array(32), attestation: ExecutionSignable = { logId: this.ref.logId, domainId: this.ref.domainId, contractHash: none,
       committeeConfigHash: committeeConfigHash(committee), executedThroughMs: this.now, executedInputFrontierHash: none, executionFrontierHash: none,
       domainStateRoot: ledgerStateRoot(this.state), ...more }
-    const certificate = settlementQC(committee, 'execution', m => signers.find(s => equalBytes(s.principalId, m.principalId))?.sign(executionAttestationPreimage(attestation)))
+    const certificate = settlementQC(committee, m => signers.find(s => equalBytes(s.principalId, m.principalId))?.sign(executionAttestationPreimage(attestation)))
     const certified = { attestation, certificate, committee }
     return 'kind' in what ? await proveRow(this.state, certified, what) : await proveObject(this.state, certified, what.objectId)
   }
