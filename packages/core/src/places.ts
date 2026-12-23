@@ -25,9 +25,9 @@ export const balanceKey = (who: Bytes32, asset: Bytes32): RowKey => [topic('acco
 export const importedKey = (row: ImportedRow): RowKey => row.kind === 'object' ? objectKey(heldRef(row.object))
   : row.kind === 'account' ? balanceKey(row.principalId, row.resourceId) : markKey(topic('supply', row.actor), { kind: 'import', actor: row.actor, importId: row.importId })
 
-/** Where a row stands in the tree of all topics: below its topic, by its table's number and its key there (`crates/ledger/src/state.rs`). Only for tables that an import can show. */
+/** Where a row stands in the tree of all topics: below its topic, by its table's number and its key there (`crates/ledger/src/state.rs`). Only for tables whose rows somebody is shown without the ledger. */
 export const statePath = ([topic, table, key]: RowKey): [string, Uint8Array] => [topic, concatBytes(Uint8Array.of(TABLES[table as keyof typeof TABLES]), key)]
-const TABLES = { balances: 1, marks: 6, objects: 9 } as const
+const TABLES = { balances: 1, intentions: 5, marks: 6, objects: 9 } as const
 
 /** Chronolog's id of the effect that using up a contract's object writes, made from the entry's request (`commandRequestKey`): the key of its intention, and what a service knows it by. */
 export const effectId = (request: Bytes32, used: ObjectRef): Bytes32 => sha256(concatBytes(encodeUtf8LenPrefixed('chronolog/interpretation/v1'), new Uint8Array(1),

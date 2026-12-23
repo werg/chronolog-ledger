@@ -21,8 +21,8 @@
  */
 import { pathToFileURL } from 'node:url'
 import {
-  committeeOf, committeePolicy, decideAnchorFinality, decodeSettlementQC, encodeLedgerCbor, equalBytes, fromHex, toCbor, toHex, topic, verifySettlementQC,
-  type AnchorPolicy, type CommitteeConfig, type ExecutionSignable, type RowKey, type SettlementQC,
+  committeeOf, committeePolicy, decideAnchorFinality, decodeSettlementQC, encodeLedgerCbor, equalBytes, fromHex, toCbor, statePath, toHex, topic, verifySettlementQC,
+  type AnchorPolicy, type CommitteeConfig, type ExecutionSignable, type SettlementQC,
 } from '@chronolog-ledger/core'
 import { certifyState, finalState, signAttestation, type AnchorStatement, type AttestationSignature, type EffectRef } from '@chronolog-ledger/runtime'
 import { check } from '@chronolog/state-tree'
@@ -76,7 +76,7 @@ export interface ExecutionEvidence {
   readonly effects: readonly { readonly effect: EffectRef; readonly row: Uint8Array; readonly proof: Uint8Array }[]
 }
 /** Where a contract's effect stands in a ledger's state. */
-export const effectKey = ({ holder, effectId }: EffectRef): RowKey => [topic('account', holder), 'intentions', effectId]
+export const effectPath = ({ holder, effectId }: EffectRef) => statePath([topic('account', holder), 'intentions', effectId])
 
 const encodedSignable = (s: ExecutionSignable) => toHex(encodeLedgerCbor(toCbor(s)))
 
@@ -101,7 +101,7 @@ export function verifyAttestedState(evidence: ExecutionEvidence, pins: CarolPins
   if (!result.ok) return result
   for (const { effect, row, proof } of evidence.effects) {
     try {
-      const shown = check(s.domainStateRoot, effectKey(effect), proof)
+      const shown = check(s.domainStateRoot, effectPath(effect), proof)
       if (shown.found !== 'value' || !(shown.value instanceof Uint8Array) || !equalBytes(shown.value, row)) return { ok: false, code: 'evidence:effect_missing' }
     } catch { return { ok: false, code: 'evidence:proof_invalid' } }
   }
@@ -146,7 +146,7 @@ export async function runCommitteeDemo(weights: readonly bigint[] = equalWeights
   const qc = encodeLedgerCbor(toCbor(certifyState(committee, proposal.attestation, signatures).certificate))
   const [member] = replicas, effects = []
   for (const effect of paid.effects) {
-    const { witness: proof } = await member!.session.prove('ledger', effectKey(effect), proposal.state), shown = check(proposal.attestation.domainStateRoot, effectKey(effect), proof)
+    const { witness: proof } = await member!.session.prove('ledger', effectPath(effect), proposal.state), shown = check(proposal.attestation.domainStateRoot, effectPath(effect), proof)
     ensure(shown.found === 'value' && shown.value instanceof Uint8Array, 'payout missing from the attested state')
     effects.push({ effect, row: shown.value, proof })
   }

@@ -215,10 +215,12 @@ describe('a ledger that a log binds', () => {
     expect(await at()).toBe(await at())
   })
 
-  it('starts from nothing that its rules refuse, on any replica', async () => {
-    const { a, b, bind, ref, alice } = await log(), usd = asset(ref, alice.principalId, { name: 'usd', supply: 'fixed' })
-    await bind(encodeLedgerCbor(text('no genesis'))).catch(() => {})
-    for (const l of [a, b]) await expect(l.balances(usd.resourceId)).rejects.toThrow('genesis:malformed')
+  it('starts from nothing that its rules refuse: nothing is written, and it can be bound rightly after that', async () => {
+    const { a, bind } = await log()
+    await expect(bind(encodeLedgerCbor(text('no genesis')))).rejects.toMatchObject({ code: 'BATCH_GENESIS_REFUSED' })
+    expect(await a.refusal()).toBe('LEDGER_UNBOUND')
+    await bind({})
+    expect(await a.refusal()).toBeNull()
   })
 
   it('goes on by other rules with the state it has', async () => {

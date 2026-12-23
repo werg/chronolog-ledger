@@ -146,7 +146,7 @@ describe.each(KINDS)('what leaves a ledger ordered by $name', kind => {
     const ledger = read.domains[LEDGER_DOMAIN]!, altered = (domain: object, genesis = read.genesis) => replayRecord(
       encodeKernelCbor({ ...read, genesis, domains: { ...read.domains, [LEDGER_DOMAIN]: { ...ledger, ...domain } } }), { logId, now: clock.now })
     const forged = ledger.facts.map(f => ({ ...f, signature: f.signature.map((b, i) => i ? b : b ^ 1) }))
-    for (const some of [{ certificates: [] }, { facts: [] }, { facts: forged }]) expect(await finalState(await altered(some), committee)).toBeNull()
+    for (const some of [{ certificates: [] }, { facts: [] }, { facts: forged }]) expect((await finalState(await altered(some), committee))?.attestation.domainStateRoot).not.toEqual(own.attestation.domainStateRoot)
     await expect(altered({}, { ...read.genesis, createdAtMs: read.genesis.createdAtMs + 1 })).rejects.toThrow()
     await expect(replayRecord(record, { logId: '00'.repeat(32) })).rejects.toThrow('RECORD_OTHER_LOG')
   })

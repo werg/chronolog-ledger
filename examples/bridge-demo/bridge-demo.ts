@@ -39,9 +39,9 @@ const identity = (seed: number): LogIdentity => createLogIdentity({ signingSeed:
 const committeeFrom = (seed: number) => Array.from({ length: 4 }, (_, i) => identity(seed + i))
 const SLACK_MS = 1_000
 
-/** One page log with a ledger, a replica for each of `parties` (the first owns the log), each committee member and each of those who `follow` them. */
-async function demoLedger(parties: readonly LogIdentity[], members: readonly LogIdentity[], follow: readonly LogIdentity[] = []) {
-  const clock = { t: 100 }, [owner, ...others] = parties
+/** One page log with a ledger, which goes by `clock` as the other one does, a replica for each of `parties` (the first owns the log), each committee member and each of those who `follow` them. */
+async function demoLedger(clock: { t: number }, parties: readonly LogIdentity[], members: readonly LogIdentity[], follow: readonly LogIdentity[] = []) {
+  const [owner, ...others] = parties
   const windows = { slackMs: SLACK_MS, intervalMs: 0 }, preset = market(members.map(m => ({ key: m.publicKeyHex })))
   const finality = { ...preset.ledgerFinality as AnchorPolicy, ...windows } as AnchorPolicy
   const { genesis, facts } = createLedgerLog({ creator: owner!, createdAtMs: clock.t, finality: { ...preset.finality as AnchorPolicy, ...windows } as AnchorPolicy,
@@ -102,7 +102,7 @@ const HOUR_MS = 3_600_000
 
 export async function runBridgeDemo() {
   const alice = identity(1), bob = identity(2)
-  const home = await demoLedger([alice, bob], committeeFrom(21)), away = await demoLedger([bob, alice], committeeFrom(31), committeeFrom(41))
+  const clock = { t: 100 }, home = await demoLedger(clock, [alice, bob], committeeFrom(21)), away = await demoLedger(clock, [bob, alice], committeeFrom(31), committeeFrom(41))
   const [a, b] = [keySigner(alice).principalId, keySigner(bob).principalId]
   const accepted = async (on: typeof home, who: LogIdentity, plan: IntentPlan, commandId: string, others: readonly LogIdentity[] = []) => {
     const done = await on.write(who, plan, commandId, others)

@@ -17,6 +17,7 @@
     "wasm:check": "scripts/check-module.sh",
     "package": "node --import tsx scripts/package.ts",
     "bench:fold": "node --import tsx bench/fold.ts",
+    "bench:page": "node --import tsx bench/page.ts",
     "bench:transfers": "node --import tsx bench/transfers.ts",
     "check:all": "node scripts/check-all.mjs"
   },
