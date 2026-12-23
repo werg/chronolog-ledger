@@ -101,7 +101,8 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 
 **What has been carried out** (`once`)
 
-- The body of every transaction names `{ at, id }`: *an intention, and the account where its mark lies*. `at` is somebody who signs it, or a contract that runs in it. So the mark lies in the same place whoever enters the transaction, and it happens once.
+- The body of every transaction names `{ at, id }`: *an intention, and the account where its mark lies*. `at` is somebody who signs it, or a contract *whose answer takes the id*. So the mark lies in the same place whoever enters the transaction, and it happens once.
+- **That a contract merely runs is not enough.** An id made from a name, such as a bill's number, can be guessed. Whoever may do anything at all with a contract could otherwise use up the id with a trifle, and the bill would be refused. So its program says whether this act may take the id, and one that says nothing takes none. A treasury takes it for what enough members approved, and an escrow anybody may prod takes none.
 - **The first 4 bytes of `id` say how long it can be carried out at all,** in minutes, at most about 32 days ahead. Whoever signs the same intention again takes over the whole `id`, so no try is valid longer. After that the mark can go.
 - The marks lie in two halves by time. The older one is emptied with one write, and only by an entry whose time is past *every* end in it. An entry's last minute lies at or before the end in its `id`, and both go by that same time.
 - `ff ff ff ff` means for good, for whoever asks for it.

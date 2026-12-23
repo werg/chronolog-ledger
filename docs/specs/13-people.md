@@ -269,7 +269,7 @@ out     =  own − max(0, back − others),    and never below 0
 |---|---|
 | `authorityCutMs` | gone |
 | `rules` | new. `H("chronolog-ledger/rules/v1", module hash, SHA-256(config bytes))`. A price stands in the config, so it is part of what is signed |
-| `once` | new, in place of `commandId`: `{ at, id }` as in Spec 14 §3. `at` is a person whose signature is there, or a contract that runs. The first 4 bytes of `id` say until when it can be tried at all, or `ff ff ff ff` for good (§10) |
+| `once` | new, in place of `commandId`: `{ at, id }` as in Spec 14 §3. `at` is a person whose signature is there, or a contract whose answer takes the id. The first 4 bytes of `id` say until when it can be tried at all, or `ff ff ff ff` for good (§10) |
 | `earlierIds` | new. 0 to 4 other ids under which the same request may have been made before (§10), sorted. Their marks lie at the same `at` |
 | `payer` | new. `null`, or the person who pays the fee in place of the sender (§8.4). They are one of `requiredSigners` |
 | `people` | new. `null`, or one act (§4.1) |
@@ -795,7 +795,7 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 | `person:not_yours_to_stop` | §4.4 | two |
 | `once:ended` | the end in `once.id` is over, or more than 32 days ahead | pay |
 | `once:used` | there is a mark for `once.id` or an earlier id | two, in a plain payment free |
-| `once:not_signed` | `once.at` has neither signed nor runs as a contract | two |
+| `once:not_signed` | `once.at` is neither a person who signed nor a contract whose answer takes the id | two |
 | `intent:other_rules` | signed for rules this ledger never had, does not have yet, or no longer has and named as the only ones; or a form this program does not read | pay |
 | `intent:wrong_domain` | another log or domain | form |
 | `topic:not_named` | the transaction needs a topic it does not name (Spec 14 §3) | two |
@@ -829,7 +829,7 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 8. **Somebody takes a body others signed** and enters it with a broken proof. They are charged, there is no mark for its `once`, and none of the others pays anything. Two signers enter the same body: it happens once, and the second pays for the refusal.
 9. **Somebody else's money**: a sender who did not sign, a payer named in the body who did not sign or has too little, one whose place in `signatures` was swapped with another's.
 10. **A flood**: random bytes, right form with a wrong signature, right signature by a key that is no device, a sender without money, many entries of a sender who can pay for one, refused removals by a device that may change others and by one that may not, while the owner removes that device with another one. How much work each costs a member is measured, and that none gets past a neighbour.
-11. **A name without a signature.** A body names a stranger who never signed: in an act, with the stranger as `once.at` and as `payer`; in any other body. All refused, and the stranger's id is free. Three of five helpers sign, then another three, for the same body: it happens once. Signatures are taken out until one too few is left. All helpers' signatures are taken out of a change that one device could have made alone: refused.
+11. **A name without a signature.** A body names a stranger who never signed: in an act, with the stranger as `once.at` and as `payer`; in any other body. All refused, and the stranger's id is free. The same with a contract as `once.at` that somebody runs for a trifle: refused, and the id of the bill it is to pay is free. Three of five helpers sign, then another three, for the same body: it happens once. Signatures are taken out until one too few is left. All helpers' signatures are taken out of a change that one device could have made alone: refused.
 12. **Getting round a freeze**: by a permission, an own object, a burn, a contract, a fee, a payment to oneself, an object with two assets, an incoming payment in the same transaction. By a frozen object that hands itself to a person, with its id kept. By a definition whose id has the wrong bit, or names another freezer than the id was made with. By a freezer of another asset, by the issuer, by a treasury short of one vote. By somebody frozen at 0 who is then paid. Freeze and payment close together, in both orders.
 13. **A freeze and a vault**: the vault, somebody who asks and somebody who leaves are frozen at home, while a false post is struck and a true one stands. A vault whose stake can be frozen cannot be opened; an exit away is requested and then frozen, with a price and without; a vault closes over a frozen balance and pays it once.
 14. **A plain payment**: each byte of payment and card changed; read as the general form and the other way round; repeated, repeated with the same number and other content, repeated from another device in the general form with the same `once`; over the limit by the fee alone; in an asset other than the fee's; with the largest fee and amount; where `to` is the payer or the payee; one that may cost no fee when nothing is free any more; with every two rows of §6.6 wrong at once, for the code; on another ledger, and after a change of the price.
