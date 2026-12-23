@@ -275,8 +275,8 @@ def readPart (b : ByteArray) (salted : Bool) : Nat → Next → Input → Read (
       return (.pair l r, i)
     | _, _ => throw (.witness "unknown part")
 
-/-- The state with this root, as far as the witness shows it. Refused unless it has the shape of a state and leads to the root. -/
-def openWitness (root : Digest32) (b : ByteArray) (limits : WitnessLimits) : Read Tree := do
+/-- The tree a witness writes. -/
+def readWitness (b : ByteArray) (limits : WitnessLimits) : Read Tree := do
   if b.size > limits.bytes then throw (.witness "it has too many bytes")
   let salted ← match (b[0]? : Option UInt8) with
     | some 0 => .ok false
@@ -284,9 +284,14 @@ def openWitness (root : Digest32) (b : ByteArray) (limits : WitnessLimits) : Rea
     | _ => .error (.witness "unknown form")
   let (tree, i) ← readPart b salted (b.size + 1) (.node maxNesting) ⟨1, limits.nodes⟩
   unless i.start = b.size do throw (.witness "something follows its end")
-  unless tree.good do throw (.witness "it does not have the shape of a state")
-  unless tree.digest blake = root do throw (.witness "it does not lead to this root")
   return tree
+
+/-- The state with this root, as far as the witness shows it. Refused unless it has the shape of a state and leads to the root. -/
+def openWitness (root : Digest32) (b : ByteArray) (limits : WitnessLimits) : Read Tree := do
+  let tree ← readWitness b limits
+  if tree.good = false then .error (.witness "it does not have the shape of a state")
+  else if tree.digest blake = root then .ok tree
+  else .error (.witness "it does not lead to this root")
 
 /-- A part of a state as a witness writes it. -/
 def Tree.written (salted : Bool) : Tree → ByteArray

@@ -353,21 +353,27 @@ def cutPieces : Nat → ByteArray → List ByteArray
 
 variable (hash : Hash)
 
-def longTree (kind : Kind) (bytes : ByteArray) (salted : Option Salted) : Tree :=
+/-- A container closed by its count. No number passes JavaScript's safe ones. -/
+def closeTop (kind : Kind) (count : Nat) (salt : ByteArray) (root : Tree) : Read Tree :=
+  if count < 2 ^ 53 then .ok (.top kind count salt root) else .error (.value "a number is too large")
+
+/-- A text or byte string that is cut in pieces. A short one is a plain value. -/
+def longTree (kind : Kind) (bytes : ByteArray) (salted : Option Salted) : Read Tree :=
+  if ¬(kind = .text ∨ kind = .bytes) ∨ bytes.size ≤ pieceBytes then .error (.value "a short text or byte string is cut in pieces") else
   let pieces := (cutPieces (piecesOf bytes.size) bytes).zipIdx.map fun (b, i) => Tree.piece (salted.map fun s => (s.item hash i).salt) b
-  .top kind bytes.size (saltOf salted) (listOf (depth pieces.length) pieces)
+  closeTop kind bytes.size (saltOf salted) (listOf (depth pieces.length) pieces)
 
 mutual
 /-- The whole tree of a value; in a private state with the salts of its place. -/
 def treeOf : Val → Option Salted → Read Tree
   | .plain b, salted => .ok (.value (salted.map (·.salt)) b)
-  | .long kind b, salted => .ok (longTree hash kind b salted)
+  | .long kind b, salted => longTree hash kind b salted
   | .list xs, salted => do
     let items ← itemsOf xs 0 salted
-    return .top .list items.length (saltOf salted) (listOf (depth items.length) items)
+    closeTop .list items.length (saltOf salted) (listOf (depth items.length) items)
   | .map kvs, salted => do
     let entries ← entriesOf kvs salted
-    return .top .map entries.length (saltOf salted) (← mapOf 256 0 entries)
+    closeTop .map entries.length (saltOf salted) (← mapOf 256 0 entries)
 def itemsOf : List Val → Nat → Option Salted → Read (List Tree)
   | [], _, _ => .ok []
   | v :: vs, i, salted => do return (← treeOf v (salted.map (·.item hash i))) :: (← itemsOf vs (i + 1) salted)
@@ -402,7 +408,7 @@ def edited : Option Tree → Edits → Option Salted → Read Tree
       changeable salt salted
       let changes ← membersEdited root steps salted
       unless decide (changes.map Prod.fst).Nodup do throw (.edit "one place is changed twice")
-      return .top .map (← countWith root n changes) (saltOf salted) (← mapWith 0 root changes)
+      closeTop .map (← countWith root n changes) (saltOf salted) (← mapWith 0 root changes)
     | .top .list n salt root => do
       changeable salt salted
       let items ← itemsEdited root n steps salted
@@ -411,7 +417,7 @@ def edited : Option Tree → Edits → Option Salted → Read Tree
       let count := if went.isEmpty then set_.foldl (fun n c => max n (c.1 + 1)) n else n - went.length
       -- Only the end of a list can go
       unless decide went.Nodup && went.all fun i => count ≤ i && i < n do throw (.edit "an item goes from the middle of a list")
-      return .top .list count (saltOf salted) (← listWith root n count set_)
+      closeTop .list count (saltOf salted) (← listWith root n count set_)
     | _ => .error (.edit "an edit goes through a place that has nothing inside")
 def membersEdited (root : Tree) : List (ByteArray × Edits) → Option Salted → Read (List Change)
   | [], _ => .ok []
