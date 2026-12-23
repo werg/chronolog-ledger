@@ -23,7 +23,7 @@ async function setup(predicates: 'reference' | 'wasm' = 'wasm') {
   await a.session.ingestPeerFacts('authority', facts)
   // One key per person: the log identity signs facts and intents
   const buyer = keySigner(owner), seller = keySigner(peer)
-  const p = purchase({ logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }, buyer, seller, { coins: 2 })
+  const p = purchase({ logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }, buyer, seller, { coins: 2 })
   await a.bind({ ...p.genesis, programs: [...p.genesis.programs, hold] }, { config: a.config({ predicates }) })
   await reconcilePeerSessions(a.session, b.session)
   const deal = p.agree(sha256(utf8('Purchase one desk for 100 TEST_USD.')))
@@ -182,7 +182,7 @@ describe('an office on a page log', () => {
       initialAuthority: [...admitAs(peer.publicKeyHex, 'admin'), ...admitAs(writer.publicKeyHex, 'writer')] })
     const a = await openLedger({ genesis: log, identity: owner, now: () => clock.t }), b = await openLedger({ genesis: log, identity: peer, now: () => clock.t })
     await a.session.ingestPeerFacts('authority', facts)
-    const ledger = { logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }, { usd, coins } = purchase(ledger, alice, bob)
+    const ledger = { logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }, { usd, coins } = purchase(ledger, alice, bob)
     await a.bind({ ...ledger, programs: [office], resources: [usd], objects: coins }, { config: a.config({ roles: ['administrator'] }) })
     const signers = [alice, bob, carol], run = async (plan: IntentPlan) => {
       clock.t += 10
@@ -214,7 +214,7 @@ describe('a genesis too large for a fact', () => {
     const owner = createLogIdentity(), alice = keySigner(owner), { genesis: log, facts } = createLedgerLog({ creator: owner, createdAtMs: 100, finality: { signers: { roles: ['owner'] }, slackMs: SLACK, intervalMs: 0 } })
     const a = await openLedger({ genesis: log, identity: owner, now: () => 100 })
     await a.session.ingestPeerFacts('authority', facts)
-    const ledger = { logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }, { usd, coins } = purchase(ledger, alice, alice)
+    const ledger = { logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }, { usd, coins } = purchase(ledger, alice, alice)
     // Its rows take twice their bytes: 240 objects of 4 KB
     const objects = Array.from({ length: 240 }, (_, i) => ({ ...coins[0]!, objectId: sha256(utf8('large ' + i)), resources: [], datum: encodeLedgerCbor(text('x'.repeat(4000))) }))
     await expect(a.bind({ ...ledger, resources: [usd], objects })).rejects.toThrow(/^LEDGER_GENESIS_TOO_LARGE:/)
@@ -230,7 +230,7 @@ describe('one person on two devices', () => {
     const { genesis: log, facts } = createLedgerLog({ creator: phone, createdAtMs: clock.t, finality: { signers: { roles: ['owner'] }, slackMs: SLACK, intervalMs: 0 }, initialAuthority: admitAs(laptop.publicKeyHex, 'admin') })
     const a = await openLedger({ genesis: log, identity: phone, now: () => clock.t }), b = await openLedger({ genesis: log, identity: laptop, now: () => clock.t })
     await a.session.ingestPeerFacts('authority', facts)
-    const ledger = { logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }, { usd, coins } = purchase(ledger, p, l)
+    const ledger = { logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }, { usd, coins } = purchase(ledger, p, l)
     await a.bind({ ...ledger, programs: [person], resources: [usd], objects: coins }, { config: a.config() })
     let sent = 0
     const run = async (on: LedgerSession, plan: IntentPlan) => {
@@ -270,7 +270,7 @@ describe('a ledger someone else bound', () => {
       initialAuthority: admitAs(peer.publicKeyHex, 'writer') })
     const a = await openLedger({ genesis: log, identity: owner, now: () => clock.t }), b = await openLedger({ genesis: log, identity: peer, now: () => clock.t })
     await a.session.ingestPeerFacts('authority', facts)
-    const { genesis } = purchase({ logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }, keySigner(owner), keySigner(peer), { coins: 2 })
+    const { genesis } = purchase({ logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }, keySigner(owner), keySigner(peer), { coins: 2 })
     const state = genesisState(genesis)
     const act = async (assertion: Record<string, unknown>) => {
       clock.t += 1

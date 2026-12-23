@@ -4,9 +4,10 @@ import {
 } from '@chronolog-ledger/core'
 import { runProgram } from '@chronolog-ledger/crl-ref'
 import { crlViaInvokeJson, type InvokeJson } from './crl-call.js'
-import { CHECKABLE_FUEL, findingHolds, runByRules } from './judge.js'
+import { findingHolds, runByRules } from './judge.js'
 import { executeTransition, type BatchContext, type LedgerSignatureVerifier, type PredicateRunner } from './kernel.js'
 import { LedgerState, type LedgerStateJson, type LedgerTablesBackend } from './state.js'
+import { bytesWork, CHECKABLE_FUEL } from './work.js'
 
 /**
  * The ledger binding's signed config (`ctx.config`, part of the program hash). It is the ledger
@@ -134,19 +135,22 @@ export function checkableRules(c: LedgerProgramConfig): LedgerRules {
 }
 
 class CodecRefusal extends Error {}
-function decodePayload(raw: unknown) {
+class TooLarge extends Error {}
+function decodePayload(raw: unknown, maxFuel: bigint) {
   const p = raw as TransitionPayload
   if (p === null || typeof p !== 'object' || !isHex(p.intent) || !Array.isArray(p.keys) || !p.keys.every(k => isHex(k, 1952)) ||
       ![p.statements, p.imports, p.evidence].every(xs => xs === undefined || (Array.isArray(xs) && xs.every(x => isHex(x)))))
     throw new CodecRefusal()
+  const bytes = [p.intent, ...p.keys, ...p.statements ?? [], ...p.imports ?? []].reduce((n, x) => n + x.length / 2, 0), evidence = (p.evidence ?? []).map(fromHex)
+  // What costs too much by its bytes alone is not decoded
+  if (bytesWork(bytes, evidence) > maxFuel) throw new TooLarge()
   try {
     const intent: TransitionIntent = decodeTransitionIntent(fromHex(p.intent))
     const keys = p.keys.map(fromHex)
     const statements: SignedStatement[] = (p.statements ?? []).map(a => decodeSignedStatement(fromHex(a)))
     const imports: LedgerImport[] = (p.imports ?? []).map(x => decodeLedgerImport(fromHex(x)))
-    const evidence = (p.evidence ?? []).map(fromHex)
     if (evidence.some(x => x.length > MAX_PART_BYTES)) throw new CodecRefusal()
-    return { intent, keys, statements, imports, evidence }
+    return { intent, keys, statements, imports, evidence, bytes }
   } catch (error) {
     if (error instanceof RangeError || error instanceof TypeError || (error instanceof Error && /CBOR|CRL|codec/i.test(error.message)))
       throw new CodecRefusal()
@@ -183,7 +187,8 @@ export function createLedgerReducer(host: LedgerReducerHost) {
       const config = readConfig(ctx.config)
       if (tx.intent !== 'transition') return { ok: false, code: 'ledger:unknown_command', detail: String(tx.intent) }
       let decoded: ReturnType<typeof decodePayload>
-      try { decoded = decodePayload(tx.payload) } catch (error) {
+      try { decoded = decodePayload(tx.payload, decimal(config.maxFuel)) } catch (error) {
+        if (error instanceof TooLarge) return { ok: false, code: 'bounds:exceeded', detail: 'stage 0' }
         if (error instanceof CodecRefusal) return { ok: false, code: 'codec:invalid_cbor' }
         throw error
       }
@@ -191,7 +196,7 @@ export function createLedgerReducer(host: LedgerReducerHost) {
       const fact = { factId: fromHex(tx.factId), effectiveTimeMs: BigInt(tx.authorTimestampMs), effectId: (slot: string) => ctx.effectId(slot) }
       const runner: PredicateRunner = config.predicates === 'wasm' ? crlViaInvokeJson(host.invokeJson, config.crl) : { runProgram: (p, c, _redeemer, limit) => runProgram(p, c, limit) }
       const batch: BatchContext = {
-        ...fact, remainingStatementFuel: decimal(config.maxFuel),
+        ...fact, remainingStatementFuel: decimal(config.maxFuel), bytes: decoded.bytes,
         authority: {
           authorityCutMs: decimal(config.authorityCutMs), keys: decoded.keys,
           revokedPrincipals: new Set(config.revokedPrincipals),

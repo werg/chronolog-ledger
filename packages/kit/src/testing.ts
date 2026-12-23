@@ -4,11 +4,11 @@ import {
   type Transaction, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
-  accountKey, emptyState, executeTransition, findingHolds, genesisState, History, LedgerState, ledgerStateRoot, proveObject, proveRow, type BatchContext, type LedgerGenesis, type PredicateRunner, type RulesHost, type TransitionResult,
+  bytesBrought,  accountKey, emptyState, executeTransition, findingHolds, genesisState, History, LedgerState, ledgerStateRoot, proveObject, proveRow, type BatchContext, type LedgerGenesis, type PredicateRunner, type RulesHost, type TransitionResult,
 } from '@chronolog-ledger/ledger-program'
 import { runProgram } from '@chronolog-ledger/crl-ref'
 import { escrow, lockEscrow, settleEscrow, signEscrowAgreement, type EscrowAgreement } from './escrow.js'
-import { buildIntent, carriedBy, keySigner, NO_DATUM, signIntent, signTransition, type IntentPlan, type LedgerRef, type Signer } from './intent.js'
+import { buildIntent, carriedBy, keySigner, NO_DATUM, signIntent, signTransition, type IntentPlan, type LedgerRef, type LedgerTerms, type Signer } from './intent.js'
 
 /** A principal with a real ML-DSA-65 key from a fixed seed. For tests and examples only. */
 export function testSigner(name: string): Signer {
@@ -25,11 +25,11 @@ export function capability(spec: CapabilitySpec, more: Partial<Capability> = {})
 export const reference: PredicateRunner = { runProgram: (p, ctx, _redeemer, limit) => runProgram(p, ctx, limit) }
 export const TEST_HOST: RulesHost = { verifySignature: verifyMLDSA65Sync, interpreter: () => reference }
 /** The ledger `TestLedger` is. */
-export const TEST_LEDGER: LedgerRef = { logId: sha256(utf8('test-log')), domainId: 'ledger', authorityCutMs: 1n }
+export const TEST_LEDGER: LedgerTerms = { logId: sha256(utf8('test-log')), domainId: 'ledger', authorityCutMs: 1n, maxFuel: 10_000_000n }
 
 /** A ledger in memory that runs the kernel directly, one transition at a time. */
 export class TestLedger {
-  readonly ref: LedgerRef
+  readonly ref: LedgerTerms
   /** The ledgers and committees this one's authority configured. */
   sources: readonly ImportSource[] = []
   /** Who has which role on the log. */
@@ -39,8 +39,8 @@ export class TestLedger {
   programs: 'open' | 'genesis' = 'genesis'
   private count = 0
 
-  constructor(readonly signers: Signer[], genesis: Omit<LedgerGenesis, 'logId' | 'domainId'> = {}, ref: LedgerRef = TEST_LEDGER) {
-    this.ref = ref
+  constructor(readonly signers: Signer[], genesis: Omit<LedgerGenesis, 'logId' | 'domainId'> = {}, ref: LedgerRef & { maxFuel?: bigint } = TEST_LEDGER) {
+    this.ref = { maxFuel: TEST_LEDGER.maxFuel, ...ref }
     this.state = new LedgerState(this.ref.logId, this.ref.domainId, { ...emptyState(), ...genesisState({ ...this.ref, ...genesis }) })
   }
   descriptor(issuer: Signer, name: string, more: Partial<ResourceDescriptor> = {}): ResourceDescriptor {
@@ -49,21 +49,22 @@ export class TestLedger {
       originDomainId: this.ref.domainId, issuerPrincipalId: issuer.principalId, salt, displayDecimals: 0, supplyPolicy: 'capability-controlled',
       maxSupply: null, policyPredicateRef: null, metadataDigest: sha256(utf8(name)), ...more }
   }
-  /** The context of one more fact, authored now. */
-  context(carried: { statements?: readonly SignedStatement[]; imports?: readonly LedgerImport[]; evidence?: readonly Uint8Array[] } = {}, more: Partial<BatchContext> = {}): BatchContext {
-    return { effectiveTimeMs: this.now, factId: sha256(utf8('fact-' + ++this.count)), remainingStatementFuel: 10_000_000n,
-      authority: { authorityCutMs: this.ref.authorityCutMs, keys: this.signers.map(s => s.publicKey),
+  /** The context of one more fact, authored now, that brings `intent` and what is `carried` with it. */
+  context(intent: TransitionIntent, carried: { statements?: readonly SignedStatement[]; imports?: readonly LedgerImport[]; evidence?: readonly Uint8Array[] } = {}, more: Partial<BatchContext> = {}): BatchContext {
+    const keys = this.signers.map(s => s.publicKey)
+    return { effectiveTimeMs: this.now, factId: sha256(utf8('fact-' + ++this.count)), remainingStatementFuel: this.ref.maxFuel,
+      authority: { authorityCutMs: this.ref.authorityCutMs, keys,
         programs: this.programs, sources: this.sources,
         caps: this.roles.map(([who, role]) => [who, utf8(role)] as const) },
       verifySignature: verifyMLDSA65Sync, effectId: slot => toHex(sha256(utf8(slot))),
       statements: carried.statements ?? [], imports: carried.imports ?? [],
-      findings: { evidence: carried.evidence ?? [], holds: findingHolds(TEST_HOST) }, ...more }
+      findings: { evidence: carried.evidence ?? [], holds: findingHolds(TEST_HOST) }, bytes: bytesBrought({ intent, keys, ...carried }), ...more }
   }
   /** Its history, when others check it (`checkable`). */
   history: History | null = null
   /** From now on this ledger follows rules others can check, and remembers its steps. `home` has the vault. */
   checkable(home: TestLedger, more: Partial<LedgerRules> = {}): LedgerRules {
-    const rules: LedgerRules = { kernel: KERNEL, ...this.ref, crl: new Uint8Array(32), maxFuel: 10_000_000n, programs: this.programs, revokedPrincipals: [], sources: this.sources,
+    const rules: LedgerRules = { kernel: KERNEL, ...this.ref, crl: new Uint8Array(32), programs: this.programs, revokedPrincipals: [], sources: this.sources,
       holders: this.roles.map(([principalId, role]) => ({ principalId, role })), home: home.ref, ...more }
     this.history = new History(rules, this.state, this.now, TEST_HOST, () => home.state)
     return rules
@@ -76,7 +77,8 @@ export class TestLedger {
   sign(plan: IntentPlan): TransitionIntent { return signIntent(buildIntent(this.ref, plan), this.signers) }
   /** Run a plan without keeping its result. */
   try(plan: IntentPlan, more: Partial<BatchContext> = {}): TransitionResult {
-    return executeTransition(this.state, this.sign(plan), this.context(carriedBy(this.ref, plan), more))
+    const intent = this.sign(plan)
+    return executeTransition(this.state, intent, this.context(intent, carriedBy(this.ref, plan), more))
   }
   /** Run a plan, keep its state and return its outputs; throws the refusal code. */
   apply(plan: IntentPlan): VersionedObject[] {
@@ -105,7 +107,7 @@ export class TestLedger {
 }
 
 /** A ledger with one fixed-supply currency, `coins` objects of `amount` the buyer owns, and escrow purchases between two parties. */
-export function purchase(ledger: LedgerRef, buyer: Signer, seller: Signer, options: { coins?: number; amount?: bigint; deadlineMs?: bigint; arbiter?: Signer } = {}) {
+export function purchase<L extends LedgerRef>(ledger: L, buyer: Signer, seller: Signer, options: { coins?: number; amount?: bigint; deadlineMs?: bigint; arbiter?: Signer } = {}) {
   const amount = options.amount ?? 100n, salt = sha256(utf8('TEST_USD'))
   const usd: ResourceDescriptor = { resourceId: resourceId(ledger.logId, ledger.domainId, buyer.principalId, salt), kind: 'fungible', originLogId: ledger.logId,
     originDomainId: ledger.domainId, issuerPrincipalId: buyer.principalId, salt, displayDecimals: 0, supplyPolicy: 'fixed', maxSupply: null,

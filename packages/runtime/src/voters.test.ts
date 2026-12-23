@@ -140,7 +140,7 @@ it('does not carry out a change of rules proposed before vaults could know the l
   await start({})
   await net.settle()
   clock.t += 10
-  const before = await m[0]!.propose([rebound(a, { maxFuel: '5' })]), opens = await m[0]!.propose([rebound(a, { checkable })])
+  const before = await m[0]!.propose([rebound(a, { maxFuel: '5' })]), opens = await m[0]!.propose([rebound(a, { checkable, maxFuel: '4000000' })])
   await net.settle()
   for (const i of [1, 2]) { await m[i]!.endorse(opens); await net.settle(); clock.t += 10 }
   await expect(m[1]!.endorse(before)).rejects.toThrow('VAULT_WOULD_CLOSE')

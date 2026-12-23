@@ -2,7 +2,7 @@
 //! length: `CrlEval.lean` says how much, and proves that it is never more than the check foretold.
 use crate::cbor::whole;
 use crate::context::Context;
-use crate::program::{Node, Op, Program};
+use crate::program::{Node, Op, Program, SHA_BLOCK};
 use crate::types::{Ty, Val};
 use crate::{sha256, u256};
 use alloc::{rc::Rc, vec, vec::Vec};
@@ -66,7 +66,7 @@ impl Machine<'_> {
     fn run(&mut self, here: usize) -> Value {
         let &Node { op, at, .. } = self.node(here)?;
         let first = here + 1;
-        self.charge(if op == Op::MulDiv { 4 } else { 1 })?;
+        self.charge(op.cost())?;
         Ok(match op {
             Op::Literal => self.p.literals.get(at as usize).ok_or(Stop::Mismatch)?.clone(),
             Op::Var => self.env.iter().nth_back(at as usize).ok_or(Stop::Mismatch)?.clone(),
@@ -159,7 +159,7 @@ impl Machine<'_> {
                     Val::Bytes(b) => (b, b.len().div_ceil(64) + 1),
                     _ => return Err(Stop::Mismatch),
                 };
-                self.charge(16 * blocks as u64)?;
+                self.charge(SHA_BLOCK * blocks as u64)?;
                 Val::word(sha256::hash(bytes))
             }
             Op::Encode => {

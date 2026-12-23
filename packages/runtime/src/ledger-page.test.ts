@@ -29,7 +29,7 @@ async function page(sealed: boolean) {
     return { app, ledger: await LedgerSession.on(app, { content: await loadLedgerContent() }) }
   }
   const a = await device(owner), b = await device(member)
-  const p = purchase({ logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }, keySigner(owner), keySigner(member), { coins: 2, deadlineMs: BigInt(Date.now() + 3_600_000) })
+  const p = purchase({ logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }, keySigner(owner), keySigner(member), { coins: 2, deadlineMs: BigInt(Date.now() + 3_600_000) })
   const sync = async () => { for (const { app } of [a, b, a]) await app.sync() }
   return { a, b, p, sync, owner: keySigner(owner), member: keySigner(member), sign: (plan: Parameters<typeof signTransition>[1]) => signTransition(p.ledger, plan, [keySigner(owner), keySigner(member)]) }
 }

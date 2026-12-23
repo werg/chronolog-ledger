@@ -48,6 +48,19 @@ pub enum Op {
     Accept,
     Reject,
 }
+impl Op {
+    /// One for each, and more for what takes a machine of 32 bits longer.
+    pub(crate) fn cost(self) -> u64 {
+        match self {
+            Op::Mul => 6,
+            Op::Div => 12,
+            Op::MulDiv => 16,
+            _ => 1,
+        }
+    }
+}
+/// What hashing a block of 64 bytes costs.
+pub(crate) const SHA_BLOCK: u64 = 24;
 /// An expression. Its parts follow it in order, each up to its own end.
 pub struct Node {
     pub op: Op,
@@ -283,17 +296,17 @@ impl<'a> Checker<'a> {
                     "divFloor" => Op::Div,
                     _ => {
                         ensure(part!() == ty)?;
-                        steps += 3;
                         Op::MulDiv
                     }
                 };
+                steps += op.cost() - 1;
                 (op, if matches!(op, Op::Less | Op::LessOrEqual) { of!(Shape::Bool) } else { of!(Shape::Option(ty)) })
             }
             "sha256" => {
                 let of = part!();
                 steps += match self.p.types.shape(of) {
-                    Shape::Bytes32 => 16,
-                    Shape::Bytes(n) => 16 * (n.div_ceil(64) as u64 + 1),
+                    Shape::Bytes32 => SHA_BLOCK,
+                    Shape::Bytes(n) => SHA_BLOCK * (n.div_ceil(64) as u64 + 1),
                     _ => return Err(Malformed),
                 };
                 (Op::Sha256, of!(Shape::Bytes32))

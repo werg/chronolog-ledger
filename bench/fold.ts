@@ -25,7 +25,7 @@ const count = Number(args.count), WARM = 10, FACT = '22'.repeat(32)
 const cas = new ContentAddressedStore({ store: new MemoryBytesStore() }), sandbox = new QuickJsSandbox({ builtins: createBuiltinRuntime() })
 const put = async (bytes: Uint8Array) => 'cas:sha256-' + await cas.put(bytes, [], 'public')
 const program = await put(utf8(await bundleLedgerReducer())), crl = await put(binary), logId = toHex(TEST_LEDGER.logId)
-const config = { format: LEDGER_PROGRAM_FORMAT, crl, predicates: 'wasm', logId, domainId: TEST_LEDGER.domainId, authorityCutMs: '1', maxFuel: '4000000',
+const config = { format: LEDGER_PROGRAM_FORMAT, crl, predicates: 'wasm', logId, domainId: TEST_LEDGER.domainId, authorityCutMs: '1', maxFuel: '10000000',
   revokedPrincipals: [], roles: [], programs: 'genesis', sources: [] }
 
 type Folded = { ok: boolean; code?: string; state?: LedgerStateJson }

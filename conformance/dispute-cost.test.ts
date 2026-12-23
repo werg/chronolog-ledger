@@ -25,7 +25,7 @@ beforeAll(async () => {
 afterAll(() => sandbox.dispose())
 
 const configOf = (l: TestLedger, more: Partial<LedgerProgramConfig> = {}): LedgerProgramConfig => ({ format: LEDGER_PROGRAM_FORMAT, crl, predicates: 'wasm', logId: toHex(l.ref.logId), domainId: l.ref.domainId,
-  authorityCutMs: '1', maxFuel: '4000000', revokedPrincipals: [], roles: [], programs: 'genesis', sources: [], ...more })
+  authorityCutMs: '1', maxFuel: more.checkable ? '4000000' : '10000000', revokedPrincipals: [], roles: [], programs: 'genesis', sources: [], ...more })
 async function reduce(l: TestLedger, state: LedgerStateJson, plan: IntentPlan, config: LedgerProgramConfig, fact: Partial<StepInput> = {}) {
   const payload = transitionPayload(signTransition(l.ref, plan, l.signers)), started = performance.now()
   const r = await sandbox.invoke({ imports: {}, builtins: LEDGER_BUILTINS, moduleSpecifier: module, exportName: 'default', method: 'reduce', logId: toHex(l.ref.logId), state, payload, config,
@@ -92,7 +92,7 @@ describe('what a disputed step costs', () => {
     const plain = { ownership: { kind: 'ownedByPrincipal' as const, principalId: alice.principalId } }
     for (const n of [24, 32]) {
       const l = new TestLedger([alice, bob], { programs: [program] }), [object] = l.apply({ signers: [alice.principalId], outputs: [guarded] }) as [VersionedObject]
-      const { fuel, here } = await shown('fuel ' + n, l, { signers: [alice.principalId], inputs: [{ object, redeemer: UNIT, fuel: 4_000_000n }], outputs: Array.from({ length: n }, () => plain) } as never)
+      const { fuel, here } = await shown('fuel ' + n, l, { signers: [alice.principalId], inputs: [{ object, redeemer: UNIT, fuel: 3_600_000n }], outputs: Array.from({ length: n }, () => plain) } as never)
       // All that a step may run fits twice, at 10,000 instructions a fuel: home's own contracts need some too
       expect(here.usage!.wasmOps! / 1e4 / fuel * Number(CHECKABLE_FUEL) * 2).toBeLessThan(LEAST_FUEL)
     }

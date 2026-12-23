@@ -1,5 +1,5 @@
 import {
-  bytes as cborBytes, encodeLedgerCbor, encodeLedgerImport, encodeSignedStatement, encodeTransitionIntent, FINDING, freshObjectId, fromHex, MAX_PART_BYTES, sha256, statementDigest, statementType, toHex, txId, U64_MAX, utf8,
+  bytes as cborBytes, encodeFinding, encodeLedgerCbor, encodeLedgerImport, encodeSignedStatement, encodeTransitionIntent, FINDING, freshObjectId, fromHex, MAX_PART_BYTES, record, sha256, statementDigest, statementType, toHex, txId, U64_MAX, utf8,
   type Capability, type CapabilitySpec, type ImportedRow, type IntentBody, type ObjectRef, type PredicateTarget, type OwnershipGuard, type ResourceEntry, type SignedStatement, type VersionedObject,
   type Withdrawal,
 } from '@chronolog-ledger/core'
@@ -11,7 +11,7 @@ import {
 import { capability, owned } from '@chronolog-ledger/kit/testing'
 import { descriptorBytes, tableKey, type LedgerGenesis } from '@chronolog-ledger/ledger-program'
 import { SourceLedger, type AttestedState, type Carried, type CarryOptions } from './source-ledger.js'
-import { alice, bob, bySort, carol, dave, descriptor, encode, fixed, fixtureSigner, genesisObject, LEDGER, Scenario, SIGNERS, type StepOptions } from './ledger-fixtures.js'
+import { alice, bob, bySort, bytesOf, carol, dave, descriptor, encode, fixed, fixtureSigner, genesisObject, LEDGER, random, Scenario, SIGNERS, type Random, type StepOptions } from './ledger-fixtures.js'
 
 /**
  * The transitions the parity suites run through every engine: each refusal a stage can give beside a
@@ -1100,6 +1100,55 @@ export function actScenarios(): Scenario[] {
   return [s, uncounted, revoked, direct, tied]
 }
 
+/**
+ * What a transition counts before it is run (Spec 03 §2.2), each at the least the ledger's limit may be for it and at one
+ * less. The prices are written out here, so that a wrong one shows even if every engine has it.
+ */
+function counted(): Scenario[] {
+  const w = world(), s = new Scenario('work', w.genesis), out: Scenario[] = []
+  const at = (name: string, plan: IntentPlan, o: StepOptions, least: (bytes: bigint) => bigint, [under, enough]: [string, string]) => {
+    const b = s.branch(name), probe = s.branch(name)
+    probe.run(name, plan, null, o)
+    const most = least(BigInt(bytesOf(probe.steps.at(-1)!)))
+    b.run('one less than it counts', plan, under, { ...o, binding: { maxFuel: most - 1n } })
+    b.run('exactly what it counts', plan, enough, { ...o, binding: { maxFuel: most } })
+    out.push(b)
+  }
+  const over = 'bounds:exceeded@1', plain: IntentPlan = { signers: [alice.principalId], outputs: [to(alice)] }
+  at('a payment', pay(w, 60n, 40n), {}, bytes => 2_000n + bytes + 10_000n * 3n + 1_000n * 2n, [over, 'accepted'])
+  at('a predicate', { signers: [alice.principalId], inputs: [{ object: w.locked, redeemer: encode(1n), fuel: 5_000n }], outputs: [to(alice, w.cash(5n))] }, {},
+    bytes => 2_000n + bytes + 10_000n * 2n + 1_000n + 40_000n + 5_000n, [over, 'accepted'])
+  at('units minted, each a row', { signers: [alice.principalId], refs: [w.mint], outputs: [to(alice, w.pieces(7, 8, 9))], deltas: [{ entry: w.pieces(7, 8, 9), direction: 'mint', capability: w.mint }] }, {},
+    bytes => 2_000n + bytes + 10_000n * 3n + 1_000n * (1n + 1n + 3n), [over, 'accepted'])
+  at('a definition', { ...plain, definitions: [descriptor(alice, 'more')] }, {}, bytes => 2_000n + bytes + 10_000n + 1_000n, [over, 'accepted'])
+  at('a program', { ...plain, programs: [halving.program] }, { binding: { programs: 'open' } }, bytes => 2_000n + bytes + 10_000n + 40_000n, [over, 'predicate:programs_closed@3'])
+  at('a revocation', { signers: [alice.principalId], revoke: [w.mint], outputs: [to(alice)] }, {}, bytes => 2_000n + bytes + 10_000n * 2n, [over, 'accepted'])
+  at('no more than its bytes', plain, {}, bytes => bytes, ['bounds:exceeded@0', over])
+  // Whoever is shown a step runs it, so it costs what the step may cost by its own word, but never more than a checkable ledger allows
+  const shows = (name: string, evidence: Uint8Array, shown: bigint, [under, enough] = [over, 'finding:not_found@5'] as [string, string]) =>
+    at(name, { ...plain, statements: [{ core: { ...LEDGER, typeId: FINDING, signers: [], payload: encodeFinding({ kind: 'carried', input: fixed(1) }) }, signatures: [] }] }, { evidence: [evidence] },
+      bytes => 2_000n + bytes + 10_000n + 3n * BigInt(evidence.length) + shown, [under, enough])
+  const other = (fuel: bigint, edit?: (b: IntentBody) => void) => encodeLedgerCbor(record({ intent: encodeTransitionIntent(s.signed({ signers: [alice.principalId], inputs: [{ object: w.locked, redeemer: encode(1n), fuel }], outputs: [] }, edit ? { edit } : {})) }))
+  const step = (t: Uint8Array) => encode({ kind: 'step', input: encode({ transaction: t }) }), refused = (t: Uint8Array) => encode({ kind: 'refused', transaction: t })
+  const small = other(7_000n), worth = 2_000n + BigInt(small.length) + 10_000n + 40_000n + 7_000n
+  shows('evidence that is nothing', encode(new Uint8Array(1000)), 0n)
+  shows('a step shown', step(small), worth)
+  shows('a refusal shown', refused(small), worth)
+  shows('a step that asks for more than any may', step(other(U64_MAX)), 4_000_000n)
+  shows('a refusal of what asks for more than any may', refused(other(9_000_000n)), 4_000_000n)
+  shows('another kind of evidence that carries one', encode({ kind: 'carried', transaction: small }), 0n)
+  shows('a step whose transaction is none', step(small.slice(0, -1)), 0n)
+  shows('a step without its input', encode({ kind: 'step', transaction: small }), 0n)
+  // What cannot be read counts its bytes, and nothing of what they may say
+  const broken = s.branch('unreadable'), intent = encodeLedgerCbor(encodeTransitionIntent(s.signed(plain)))
+  broken.add('a byte short', intent.slice(0, -1), [], 'codec:invalid_cbor@0')
+  const keys = broken.steps[0]!.keys.reduce((n, k) => n + k.length, 0)
+  broken.add('at the limit', intent.slice(0, -1), [], 'codec:invalid_cbor@0', { binding: { maxFuel: BigInt(intent.length - 1 + keys) } })
+  broken.add('over the limit', intent.slice(0, -1), [], 'bounds:exceeded@0', { binding: { maxFuel: BigInt(intent.length - 2 + keys) } })
+  return [...out, broken]
+}
+
+
 /** Every scenario with an expected outcome for each step. */
 /** Roles on the log: of those who sign the transition, or a statement it names, and of nobody else. */
 function roles(): Scenario[] {
@@ -1122,25 +1171,9 @@ function roles(): Scenario[] {
   })
   return [s, ...enough]
 }
-export const vectors = (): Scenario[] => [...syntax(), ...encodings(), ...roles(), ...references(), ...capabilities(), ...conservation(), ...accounts(), ...grantsByObjects(), ...forged(), ...predicates(), ...decided(), ...imports(), ...escrows(), ...actScenarios()]
+export const vectors = (): Scenario[] => [...syntax(), ...counted(), ...encodings(), ...roles(), ...references(), ...capabilities(), ...conservation(), ...accounts(), ...grantsByObjects(), ...forged(), ...predicates(), ...decided(), ...imports(), ...escrows(), ...actScenarios()]
 
 // ---- Generated transitions --------------------------------------------------------------------
-
-/** mulberry32: the same numbers for the same seed everywhere. */
-function random(seed: number) {
-  let a = seed >>> 0
-  const next = () => {
-    a = (a + 0x6d2b79f5) >>> 0
-    let t = a
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32
-  }
-  const below = (n: number) => Math.floor(next() * n)
-  return { below, chance: (p: number) => next() < p, pick: <T>(xs: readonly T[]): T => xs[below(xs.length)]!,
-    some: <T>(xs: readonly T[], most: number): T[] => [...xs].sort(() => next() - 0.5).slice(0, below(most + 1)) }
-}
-type Random = ReturnType<typeof random>
 
 /** A ledger and `length` transitions on it that mostly make sense, each changed a little now and then. */
 export function generated(seed: number, length: number): Scenario {

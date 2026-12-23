@@ -4,6 +4,7 @@ import ChronologLedger.Prolly
 import ChronologLedger.Frontiers
 import ChronologLedger.Evidence
 import ChronologLedger.Objects
+import ChronologLedger.Work
 import ChronologLedger.Rules
 import ChronologLedger.Order
 import ChronologLedger.CrlAst

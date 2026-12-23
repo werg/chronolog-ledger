@@ -17,7 +17,7 @@ const preOf = (state: LedgerState): LedgerPreState => ({ logId: state.logId, dom
 
 /** The kernel on the full state and `verifyStep` on the witness alone, by both evaluators, agree exactly. */
 function compareStep(l: TestLedger, plan: IntentPlan) {
-  const state = l.state, intent = l.sign(plan), ctx: BatchContext = l.context({ statements: plan.statements ?? [] })
+  const state = l.state, intent = l.sign(plan), ctx: BatchContext = l.context(intent, { statements: plan.statements ?? [] })
   const before = JSON.stringify(state.toJson())
   const expected = executeTransition(state, intent, ctx)
   const w = generateTransitionWitness(state, intent, ctx), raw = encodeLedgerWitness(w)
@@ -131,7 +131,7 @@ describe('stateless ledger verification', () => {
     // Commit the genesis so that the tree has nodes, on two ledgers whose tables differ
     step(l, { signers: [p.buyer.principalId], inputs: [{ object: p.coins[1]! }], outputs: [{ ownership: owned(p.seller), resources: p.coins[1]!.resources }] })
     step(other.ledger, { signers: [p.buyer.principalId], inputs: [{ object: p.coins[1]! }], outputs: [{ ownership: owned(p.buyer), resources: p.coins[1]!.resources }] })
-    const intent = l.sign(lock), ctx = l.context({ statements: lock.statements ?? [] }), pre = preOf(l.state)
+    const intent = l.sign(lock), ctx = l.context(intent, { statements: lock.statements ?? [] }), pre = preOf(l.state)
     const w = generateTransitionWitness(l.state, intent, ctx), theirs = generateTransitionWitness(other.ledger.state, intent, ctx)
     const verify = (witness = w, trusted = pre, more: { maxWitnessBytes?: number } = {}) => verifyStep(trusted, witness, intent, { ...ctx, ...more })
     expect(verify()).toMatchObject({ ok: true })

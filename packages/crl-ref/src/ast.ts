@@ -128,6 +128,10 @@ function natural(n: number, max = 0xffffffff): number {
   requireType(Number.isInteger(n) && n >= 0 && n <= max, 'integer bounds')
   return n
 }
+/** What an operation costs besides its parts: one, and more for what takes a machine of 32 bits longer. */
+export const stepCost = (tag: Expr['tag']): bigint => tag === 'mulChecked' ? 6n : tag === 'divFloor' ? 12n : tag === 'mulDivFloor' ? 16n : 1n
+/** What hashing a block of 64 bytes costs. */
+export const SHA_BLOCK_STEPS = 24n
 function measure(t: Ty, depth = 0): { depth: number; size: number } {
   requireType(depth <= MAX_TYPE_DEPTH, 'type depth')
   switch (t.tag) {
@@ -313,16 +317,16 @@ function analyze(p: Program, root: Expr, initial: readonly Ty[]) {
         if (e.tag === 'mulDivFloor') {
           const d = child(e.denom)
           same(t, d.ty)
-          return result(option(t), [a, b, d], 3n)
+          return result(option(t), [a, b, d], stepCost(e.tag) - 1n)
         }
-        return result(option(t), [a, b])
+        return result(option(t), [a, b], stepCost(e.tag) - 1n)
       }
       case 'sha256': case 'decodeDatum': {
         const a = child(e.bytesE)
         if (e.tag === 'sha256') {
           if (a.ty.tag !== 'bytes' && a.ty.tag !== 'bytes32') throw new Error('CRL_TYPE_ERROR')
           const blocks = a.ty.tag === 'bytes' ? Math.ceil(a.ty.maxLen / 64) + 1 : 1
-          return result(Bytes32Ty, [a], 16n * BigInt(blocks))
+          return result(Bytes32Ty, [a], SHA_BLOCK_STEPS * BigInt(blocks))
         }
         if (a.ty.tag !== 'bytes') throw new Error('CRL_TYPE_ERROR')
         const size = maxSerializedSize(value(checkType(e.targetTy)))

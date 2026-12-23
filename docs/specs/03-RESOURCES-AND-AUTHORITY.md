@@ -361,11 +361,16 @@ The last three are done in the name of a guarded object the transition reads or 
 `executeTransition(state, intent, ctx)` (`packages/ledger-program/src/kernel.ts`) is the single execution specification. The first check that fails decides the code; the reducer reports it with its stage, and the state stays as it was. The kernel knows no module.
 
 ```text
+Stage 0  Bytes
+  0a  they cost no more than the binding's maxFuel, before anything is
+      decoded (below)                                                  bounds:exceeded
+  0b  the intent, the statements, the imports and the evidence decode  codec:invalid_cbor
 Stage 1  Syntax
   1a  the body re-encodes and decodes exactly                          codec:invalid_cbor
   1b  logId and domainId are this ledger's                             intent:wrong_domain
   1c  validFromMs <= effectiveTimeMs <= validUntilMs                   bounds:invalid_window
-  1d  counts, datum sizes, Σ fuelLimit <= maxFuel <= the binding's     bounds:exceeded
+  1d  counts, datum sizes, Σ fuelLimit <= maxFuel <= the binding's,
+      and count + Σ fuelLimit <= the binding's (below)                 bounds:exceeded
   1e  a signer or an input; signers, inputs, revocations sorted and
       unique; one signature per signer; no statement or import twice  intent:malformed_inputs
   1f  withdrawals sorted, unique, above zero; a payment into an
@@ -414,8 +419,30 @@ Stage 6  Commit: inputs move from objects to consumed; balances, outputs, progra
 * Every predicate of a transition sees the same immutable context. There are no calls, no callbacks and no writes, so there is no reentrancy.
 * A code from a predicate is `predicate:rejected(n)`; the module's kit names it.
 * Anything thrown that is not a rejection is a host fault. It escapes the kernel and is never recorded as a refusal.
-* `fuelUsed` is the statement fuel of the predicates run, on refusal too. Chronolog meters the fact's own fuel.
+* `fuelUsed` is what the transition counts (below) and the steps of the predicates run, on refusal too. Chronolog meters the fact's own fuel.
 * **Imports** show something of another ledger's state, on the word of the committee that signed it ([Spec 06 §1.4](06-COMPOSITION-AND-MINIMAL-CORE.md)). An import authorizes nothing by itself: the predicate it names judges what it says and whether to believe that committee.
+
+#### What a transition counts
+Everything whose size the sender chooses costs replicas work, not only predicates. So all of it has a price, in the unit of one predicate step, and the binding's `maxFuel` bounds the sum
+(`packages/ledger-program/src/work.ts`, `formal/lean/ChronologLedger/Work.lean`, `crates/ledger/src/work.rs`):
+
+| What | Price |
+|---|---:|
+| The transition itself, with its receipts | 2,000 |
+| Each byte of the intent, the keys, the statements and the imports. Every signature brings 3,309 of them | 1 |
+| Each byte of evidence | 3 |
+| Each row of a few hundred bytes: a withdrawal, a resource entry of an output, a delta and each unit it mints or burns, a definition, an import | 1,000 |
+| Each object or capability named: an input, a reference to an object, an output, a use, a delta, a revocation | 10,000 |
+| Each redeemer, for the program it runs and what the program is shown; each program added | 40,000 |
+| Evidence that shows a step or a refusal of another ledger ([Spec 07](07-DISPUTES.md)): what that transaction counts by this table, with the fuel limits of its redeemers | at most 4,000,000 |
+| Each step of a predicate ([Spec 04 §3.2](04-EXECUTABLE-TRANSITION-SEMANTICS.md)) | 1 |
+
+* **All but the steps is known from the bytes**, before anything is looked up. So rows that turn out not to be there cost the same, and so do those of a transition that is refused later.
+* **Two limits in stage 1.** `declaredBounds.maxFuel` is the signers' own, for the steps of their predicates. The binding's is the ledger's, for everything. The kit refuses to sign what counts more than that.
+* **A shown step costs what it says itself.** Whoever says too little shows a step that its own ledger refuses. It costs no more than 4,000,000, the most a checkable ledger allows, so that a refusal of a transaction that asks for more can still be shown.
+* **`workBound`** is the most a transition can count, told from its bytes whatever they are. Whoever orders keeps the sum of these in bounds for each batch and each author. That decides when something gets in, and never what comes out. Two theorems belong to it: nothing past stage 1 counts more than the binding allows (`fuel_bounded`), and nothing at all counts more than its bound (`bound_holds`).
+* **What a unit is worth** is measured, not proved. `conformance/work.test.ts` runs the transitions of `bad-transactions.ts`, made to take as much as they can for what they count, through the rules' metered module. The worst takes 435 instructions a unit, an everyday transition 40 to 60. A replica stops one at 2,000 a unit, which leaves room of more than four times.
+* The default is 10,000,000, and 4,000,000 for a checkable ledger. The largest honest transition known counts about 3,000,000: eight imports, each signed by a committee of 58.
 
 ---
 

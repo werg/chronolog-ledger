@@ -24,7 +24,7 @@ import {
   type CborVal, type GrantRecord, type IntentBody, type LedgerImport, type ResourceDescriptor, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
-  checkableRules, consumptionSlot, EMPTY_TABLES_ROOT, genesisState, isGenesisState, LEDGER_PROGRAM_FORMAT, LedgerState, prollyTablesBackend, readConfig, tableKey,
+  CHECKABLE_FUEL, checkableRules, consumptionSlot, EMPTY_TABLES_ROOT, genesisState, isGenesisState, LEDGER_PROGRAM_FORMAT, LedgerState, prollyTablesBackend, readConfig, tableKey,
   type EffectIntention,
   type LedgerGenesis, type LedgerProgramConfig, type LedgerStateJson, type TransitionPayload,
 } from '@chronolog-ledger/ledger-program'
@@ -81,8 +81,8 @@ export function ledgerRegistration(domain: string, options: { readonly ref?: str
   ]
 }
 
-/** The ledger an intent is for, and the authority cut it names. */
-export interface LedgerRef { readonly logId: Uint8Array; readonly domainId: string; readonly authorityCutMs: bigint }
+/** The ledger an intent is for, the authority cut it names, and the most fuel it may count. */
+export interface LedgerTerms { readonly logId: Uint8Array; readonly domainId: string; readonly authorityCutMs: bigint; readonly maxFuel: bigint }
 
 /** One signed ledger transition and what it brings with it. */
 export interface LedgerTransition {
@@ -287,16 +287,19 @@ export class LedgerSession {
   }
 
   /** What an intent for this ledger names, by the binding in force. */
-  get ref(): LedgerRef {
+  get ref(): LedgerTerms {
     this.requireRegistered()
     const config = readConfig(this.session.authority!.latest().registers.bindings.get('ledger')!.config)
-    return { logId: fromHex(config.logId), domainId: config.domainId, authorityCutMs: BigInt(config.authorityCutMs) }
+    return { logId: fromHex(config.logId), domainId: config.domainId, authorityCutMs: BigInt(config.authorityCutMs), maxFuel: BigInt(config.maxFuel) }
   }
 
-  /** The program config a binding signs; `logId` defaults to the page log's id. */
+  /**
+   * The program config a binding signs; `logId` defaults to the page log's id. By `maxFuel` it has room to be shown a step of a
+   * checkable ledger (Spec 07 §7), which may take all that ledger allows, and for what the evidence itself counts.
+   */
   config(overrides: Partial<Omit<LedgerProgramConfig, 'format' | 'crl'>> = {}): LedgerProgramConfig {
     return { format: LEDGER_PROGRAM_FORMAT, crl: this.refs.interpreter, predicates: 'wasm', logId: this.session.logId, domainId: this.domain,
-      authorityCutMs: '1', maxFuel: '4000000', revokedPrincipals: [], roles: [], programs: 'genesis', sources: [], ...overrides }
+      authorityCutMs: '1', maxFuel: String(overrides.checkable ? CHECKABLE_FUEL : 10_000_000), revokedPrincipals: [], roles: [], programs: 'genesis', sources: [], ...overrides }
   }
 
   /**

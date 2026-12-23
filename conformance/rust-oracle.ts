@@ -32,9 +32,10 @@ export function native(command: RustCommand, lines: readonly Uint8Array[]): stri
   return execFileSync(bin, [command], { encoding: 'utf8', maxBuffer: 256 << 20, input }).trimEnd().split('\n')
 }
 
+export const MODULE = crate + 'target/wasm32-unknown-unknown/release/ledger_oracle.wasm'
 /** The module in the sandbox: `ask` gives its answer as a value, and the fuel it took. */
 export async function metered() {
-  const module = new Uint8Array(readFileSync(crate + 'target/wasm32-unknown-unknown/release/ledger_oracle.wasm'))
+  const module = new Uint8Array(readFileSync(MODULE))
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() }), hash = await cas.put(module, [], 'public'), sandbox = new WasmSandbox()
   const call = (request: string, fuel: FuelMeter) => sandbox.invokeJson(hash, 'answer', request, { cas, readPartition: 'any', writePartition: 'public', readOnly: false,
     maxMemoryBytes: 256 << 20, fuel, onMissingCas: (h: string) => { throw new Error('missing CAS ' + h) } }) as unknown

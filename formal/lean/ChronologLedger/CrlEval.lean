@@ -244,14 +244,15 @@ def foldPlan (n : Nat) (vec init step : Plan) : Plan :=
           else .skip .typeErr
         | _, _ => .skip .typeErr)⟩
 
-def shaWork (n : Nat) := ((n + 63) / 64 + 1) * 16
+/-- Each block of 64 bytes, and one for the end. -/
+def shaWork (n : Nat) := ((n + 63) / 64 + 1) * 24
 
 def extraBound (op : Expr) (ty : Ty) : Nat :=
   match op with
   | .ctxHasCap .. => 256
   | .eq .. | .encodeCanonical .. => maxSerializedSize ty
   | .decodeDatum .. => maxSerializedSize ty * 2
-  | .sha256 .. => if ty == .bytes32 then 16 else shaWork (maxSerializedSize ty)
+  | .sha256 .. => if ty == .bytes32 then 24 else shaWork (maxSerializedSize ty)
   | _ => 0
 
 /-- Equality of values: the same atoms, and records by field whatever order their fields are in.
@@ -306,7 +307,7 @@ def evalOp (ctx : TransitionContext) (env : Env) (op : Expr) (ty : Ty)
   | .sha256 _, [.bytes bs] =>
     let result := EvalResult.ok (.bytes (sha256 bs))
     if h : ty == .bytes32 then
-      ⟨result, 16, by simp [extraBound, h]⟩
+      ⟨result, 24, by simp [extraBound, h]⟩
     else if hs : bs.size ≤ maxSerializedSize ty then
       ⟨result, shaWork bs.size, by
         simp only [extraBound, ite_eq_right h]
@@ -319,8 +320,15 @@ def evalOp (ctx : TransitionContext) (env : Env) (op : Expr) (ty : Ty)
     else .skip .typeErr
   | other, xs => .skip (simple ctx env other ty xs)
 
+/-- One for each construct, and more for what takes a machine of 32 bits longer. -/
+def baseCost : Expr → Nat
+  | .mulChecked .. => 6
+  | .divFloor .. => 12
+  | .mulDivFloor .. => 16
+  | _ => 1
+
 def strictPlan (op : Expr) (ty : Ty) (ps : List Plan) : Plan :=
-  let base := match op with | .mulDivFloor .. => 4 | _ => 1
+  let base := baseCost op
   ⟨base + (argBound ps + extraBound op ty), fun ctx env =>
     Measured.charge base ((evalArgs ctx env ps).thenDo fun
       | some args => evalOp ctx env op ty args

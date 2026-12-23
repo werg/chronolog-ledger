@@ -1,24 +1,26 @@
 # Batch programs: an interface for Chronolog
 
-Status: proposal of 2026-12-23, for review. It is meant to become `docs/BATCH_PROGRAMS.md` in Chronolog. Nothing here is built. The numbers come from a
+Status: proposal of 2026-12-23, reviewed. The host is being built from it (`packages/materializer/src/batch-program.ts` in Chronolog), and the messages in §2 are meant to stay as they are. It is meant to become `docs/BATCH_PROGRAMS.md` in Chronolog. The module is not built yet. The numbers come from a
 throwaway module with the ledger's real rules (`crates/ledger`) and the state tree (`rust/core/tree`).
 
 A batch program is a WebAssembly module that takes several facts at once, as bytes, on a state it knows only by its root. The ledger is the first one. It
-is meant to replace the JSON reducer call of `wasm-pure` packages (§8).
+replaces the JSON reducer call of `wasm-pure` packages (§8).
 
 ## 1. The idea
 
 - **The state is a root.** 32 bytes, the root of a state tree (`STATE_TREE.md`) that the topic holds. What is below the root lies in ordinary content nodes.
 - **The module is a function.** The same root and the same facts give the same outcomes and the same new root. It has no imports: no clock, no
   randomness, no store, no way to ask in the middle.
-- **It says what it lacks.** Instead of an answer it may return a list of what it needs: nodes, signatures to check, questions about roles. The host gets
+- **It says what it lacks.** Instead of an answer it may return a list of what it needs: nodes, and signatures to check. The host gets
   them, all at once, and goes on with the call.
-- **The host does what is slow or its own**: reading and writing nodes, checking signatures natively and once, knowing who has which role.
+- **It knows nothing of the log's authority**, neither roles nor members. Who may do what in the program's state stands in that state. So the same root and the same facts are really all there is, and nobody gets a power over a ledger by administering its log.
+- **The host does what is slow or its own**: reading and writing nodes, checking signatures natively and once.
 
 So a fold, a pending view, a branch or a judge holds a root, and beside it the content hash of the top node, by which the host finds it (§3). Copying a state costs
 64 bytes.
 
-A state is public or private (`STATE_TREE.md` §8.6). A private one has a key of its own. Without it nobody can tell from a digest whether a guess at a value is right.
+A state is public or private (`STATE_TREE.md` §8.6). A private one is blinded with keys that only its readers have. Without them nobody can tell from a digest whether a guess at a value is right.
+Its key changes when a member leaves, and each place stays under the key it was last written with. So a private state has several keys, each with a number that only goes up.
 
 ## 2. The module
 
@@ -30,50 +32,104 @@ It is built for `wasm32-unknown-unknown` without SIMD and with a maximum memory,
 | `alloc(length) → pointer` | Where the host writes the next message |
 | `call(pointer, length) → pointer << 32 \| length` | One message in, one message out |
 
-Messages are canonical CBOR with texts as keys.
+Messages are canonical CBOR: maps with texts as keys. `kind` names the message, and the other fields are those below. **Bytes are byte strings, never hex**, and digests have 32 of them. A field that does
+not apply is left out. A message with a field that is not listed here, or in the wrong place, is a `fault`.
+
+These fields come up again and again:
+
+| Field | |
+|---|---|
+| `config` | Bytes, as the binding has them. Only the program knows what they say. They say nothing about the log or its members |
+| `place` | `{ log, domain, creator }`: the log's id, the domain's id as text, and the public key that made the log. The host says this and not the binding, so a binding can't lie about it, and can be the same in many logs |
+| `root` | The state's root |
+| `keys` | For a private state, and only for one: a list of `{ number, secret, inside }`, rising by number, from 1 to 2^32 − 1. They are the two keys of the place where the topic stands in the domain's tree (32 bytes each), one entry for each number the state has been written under. An entry above `stateKey` is not used |
+| `stateKey` | With `keys`: the number under which this call writes. The batch's header names it. The module takes it as given |
+| `fact` | `{ id, request, author, atMs, payload }`. `id` has 32 bytes. `request` is the signed command id as text, or the intent id without one, as today. `author` is the public key that signed the fact, and is left out if nobody did. `payload` is the bytes as they were signed |
+
+An instance works for one `place` and one set of keys, and is thrown away with them. The module puts a key in no answer, but for the keys of a single edit where they were asked for (`evidence`).
 
 ### What the host sends
 
-| Message | Fields |
-|---|---|
-| `bound` | `payloads`. Answers with the most fuel each may count (§5). Needs no state and no key |
-| `start` | `config`, `genesis` (bytes), `key`. Answers with the first root |
-| `run` | `config`, `root`, `facts`, `key`, `trace` |
-| `judge` | `config`, `root`, one `fact`, `evidence`, `keys` (§4). Never answers with `needs` for nodes |
-| `query` | `config`, `root`, `ask` (bytes), `key`. Answers with bytes |
-| `changes` | `from` (a root, or none), `to`, `key`. Answers with every row that differs, in parts |
-| `more` | The answers to the last `needs`, in its order |
-| `next` | Nothing. Go on with the next fact (§5) |
+| Message | Fields | It ends with |
+|---|---|---|
+| `about` | None | `about` |
+| `bound` | `config`, `payloads` | `bounds` |
+| `start` | `config`, `place`, `genesis` (bytes), `keys`, `stateKey` | `done`, or `refused` |
+| `run` | `config`, `place`, `root`, `keys`, `stateKey`, `facts`, `trace`, `neighbours` | `done` |
+| `judge` | `config`, `place`, `root`, `fact`, `evidence`, `editKeys`, `committed` (§4) | `verdict` |
+| `query` | `config`, `place`, `root`, `keys`, `interface` (text), `ask` (bytes) | `answer` |
+| `changes` | `config`, `place`, `from` (a root, or left out for an empty state), `to`, `keys`, `interface` | `rows`, several times |
+| `adopt` | `from` (the hash of the module before), `was` (the config before), `config`, `place`, `root`, `keys`, `stateKey` | `done`, or `refused` |
+| `more` | The answers to the last `needs`, in its order | |
+| `next` | None. Judge the next fact, or give the next part | |
 
-`key` is the state's 32-byte key, and is absent for a public state. An instance works with one key only and is thrown away with it. The module puts the key in no answer.
-
-A fact is `{ id, request, author, atMs, payload }`. `payload` is the bytes as they were signed. `request` is the signed command id, or the intent id without one, as today.
+`more` and `next` go on with a call; the others begin one. A message that begins a call drops the one that was open. `trace` is `none`, `roots` or `evidence`.
 
 ### What the module answers
 
 | Answer | Fields |
 |---|---|
-| `needs` | `nodes`: tree digests. `signatures`: key, message, signature. `asks`: fact, and a question to the log's authority as of that fact's place, such as "has this key the role R" |
-| `done` | `root`, `nodes` (new ones), and with `trace` one entry for each fact, below |
+| `about` | `interfaces`: what `query` and `changes` can be asked by, with version, such as `ledger/read/1`, `ledger/rows/1`, `ledger/transaction/1`. `adopts`: list of `{ module, how }`, with `how` `same` or `converts`. `guard`: the instructions for each unit of fuel (§5) |
+| `bounds` | `fuel`: for each payload the most it can count (§5), whatever its bytes are |
+| `needs` | `nodes`, `signatures`, `judges`, each a list. See below |
+| `ready` | None. Everything the next fact is known to need is there |
+| `judged` | `code`, `stage`, `fuel`, `answer`. The outcome of one fact |
+| `done` | `root`, `nodes` (new ones), and with `trace` a list of one entry for each fact |
+| `verdict` | `says`, and with `outcome` also `code`, `stage`, `fuel`, `root` (§4) |
+| `answer` | `bytes` |
+| `rows` | `rows`, and `last`: whether these were the last. Otherwise `next` asks for more |
+| `refused` | `code`. The program does not take this genesis or this state. Every device comes to the same |
+| `fault` | `code`, and with `key` a `digest`. Nothing was decided and nobody may record it as an outcome |
+
+**An outcome** has `accepted` or a refusal as `code`, the `stage` at which it was decided, the `fuel` the program counted (§5), and an `answer` to the author as bytes.
+
+**`needs`** has:
+
+- `nodes`: `{ digest, from, at, wrong }`. The node is link number `at` (from 0) of the node with digest `from`, which the host has handed over or taken from this instance before. For the top node both are left out. `wrong` is there, and true, if the bytes
+  the host gave for it last time were not that node. At most 1,024 at once.
+- `signatures`: `{ key, message, signature }`. ML-DSA-65; the answer is true or false.
+- `judges`: `{ module, message }`. The `judge` message for another module, whose hash is `module`, as bytes. The answer is the bytes of its `verdict`, or null if it gave none under its guard
+  ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §8). A module that is itself asked by `judges` gets no such answer.
+
+`more` has the same three lists with the answers, and a list with nothing in it is left out in both. A node's answer is its bytes. All are answered at once: a host that does not have a node waits, or drops the call.
+
+**How the messages follow each other in a `run`.** Loading and judging are kept apart, because only judging counts for the guard (§5):
+
+```text
+run  → needs | ready
+more → needs | ready            takes the nodes in and says what is still missing
+next → judged                   judged exactly one fact
+     | needs                    a row led to one that is not there; the attempt is given up and does not count
+     | done                     after the last fact: changes the tree once for all of them
+```
+
+`judge` goes the same way with one fact, and gives `verdict` in place of `judged` and `done`. `start`, `query`, `changes` and `adopt` have `needs` and `more`, and no `ready`.
 
 | `trace` | For each fact |
 |---|---|
-| `roots` | The root after it. In a private state also the hash of its edit's keys (`edit-keys`). This is what somebody who signs steps commits to |
-| `evidence` | Also the witness of all that was read, and in a private state the keys of this one edit: what a judge gets. Only for a step somebody asks about |
+| `roots` | `root`: the root after it. In a private state also `editKeys`: the hash of its edit's keys. This is what somebody who signs steps commits to |
+| `evidence` | Also `witness`: all that was read, and in a private state `keys`: those of this one edit. That is what a judge gets. Only for a step somebody asks about |
 
-The keys of an edit open the places that the edit goes through and sets, and no others. The state key never leaves the devices of those who may read the state.
-A witness in a private state may show the places of neighbouring rows, which are hashes of their keys. The tree makes such a witness only if it is told that it may. So `trace: evidence`
-has a field `neighbours`; without it the answer is an error by name, and the signer learns that before handing anything out.
+The keys of an edit open the places that the edit goes through and sets, and no others. Their bytes are those of `EditKeys` (`STATE_TREE.md` §8.8), here and as `editKeys` of a `judge`. The state's own keys never leave the devices of those who may read it.
+A witness in a private state may show the places of neighbouring rows, which are hashes of their keys. The tree makes such a witness only if it is told that it may, with `neighbours: true`; without it
+the answer is the fault `neighbours`, and the signer learns that before handing anything out.
 
-Between two facts of a `run` the module answers `judged`, with that fact's outcome, and waits for `next`.
+**Faults:** `message` (the host sent something it may not), `config` (no config of this program), `state` (tables that no version of it wrote), `interface` (not offered), `neighbours`, `memory`, and `key`: none of the `keys` opens the place with this
+digest, so this device lacks a key or has a wrong one. After a fault the call is over, and the state is as it was.
 
-An outcome is `accepted`, or a refusal with code and stage. Both have the fuel the program counted (§5) and an answer to the author as bytes.
+**`changes`** gives each row that differs between two roots, in the words of an interface: `{ table, key, value, labels }`. `value` is left out if the row is gone. `labels` has a list of byte strings for each name under
+which the row is filed, such as `owner` or `asset`. So a device can keep a table of its own and look things up in it, without knowing how the program lays out its rows.
+
+**`adopt`** is asked only if `about` says `converts`. With `same` the root before is the root to go on from, and a module that is not in the list is not taken over ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §5).
 
 ### How nodes are named
 
 **The module never sees or computes a content hash.** It names a node by the digest of its top in the tree. A node's bytes hold the tree digests of the nodes
-below it, and its content links are those nodes' content hashes, in the same order. So the host can always find the node for a digest that it was asked for: it is a
-link of a node it has just handed over. New nodes come with the lower ones first, so the host hashes each and fills in the links above.
+below it, and its content links are those nodes' content hashes, in the same order. So the module asks for "link 3 of that node", and the host finds it without reading a node itself. It keeps, for as long as the
+instance lives, which content node each digest was that it handed over or took.
+
+New nodes come as `{ digest, bytes, links }`, the lower ones first. Each link is `{ new }`, the number of an earlier node in the same list, or `{ from, at }` as in `needs`, for a node that stays as it was. The host fills in the content hashes and
+hashes each node once. The last one is the top. If nothing changed the list is empty.
 
 Hashing 4 KB with SHA-256 in the module would cost more than checking the node does.
 
@@ -89,7 +145,8 @@ cut follows from the content alone, so all devices that write by this rule write
   more than 8 KB counts as missing, and the guard for loading (§5) reckons with the worst cut, one level a node. A test cuts a state at random and compares outcomes and roots.
 - **The top node is found by its content hash**, which the root does not say. The host keeps both. For a root that somebody else signed, the hash comes from outside and is only a hint: the module
   checks the node against the root. If the hash is wrong, the node is *missing*, and the host asks elsewhere. That is never a refusal.
-- In a private state a node has the plain rows, as today's nodes do, and the blinded digest of each node below. The secrets are not in it, since the module makes them from the key. The
+- In a private state a node has the plain rows, as today's nodes do, the blinded digest of each node below, and for each place the number of the key it was written with. The number is in no digest. So a node with a wrong
+  number gives other digests than the node above names, and counts as *missing* like any other wrong node, never as a refusal. The secrets are not in it, since the module makes them from the key. The
   host encrypts it like other content of a private domain. Changing a private state takes the tree about a third longer.
 - The module checks a node when it loads it: its rows must give the tree digest that the node above names. The host's check of the content hash is not
   enough, since whoever wrote the node could have lied about the digest.
@@ -114,17 +171,17 @@ more objects.
 
 ### One batch
 
-1. Take facts of the topic in log order. Close the batch before a fact that also writes another topic, before a change of the binding, and where somebody
+1. Take facts of the topic in log order. Close the batch before a fact that also writes another topic, before a change of the binding or of `stateKey`, and where somebody
    signs a root. At most 2 MB, 1,024 facts, or a sum of fuel (§5). Where a committee orders, its header closes the batch: `stateBefore` in Chronolog 0.4.0 is the root before each
-   batch, and its format name must then be the state tree's, one for public and one for private states. Elsewhere nobody signs roots between checkpoints, so the host cuts as it likes and only a
+   batch, and `stateKey` beside it the number of the key that this batch writes with, 0 for a public state. Its format name must then be the state tree's, one for public and one for private states. Elsewhere nobody signs roots between checkpoints, so the host cuts as it likes and only a
    checkpoint closes a batch.
 2. `run`. The usual answer is `needs`, with everything the facts name: the module reads all payloads first and collects before it judges.
-3. Read the nodes side by side, check the signatures natively, ask the authority. Then `more`, and `next` after each fact.
+3. Read the nodes side by side and check the signatures natively. Then `more` until it says `ready`, and `next` for each fact.
 4. Again while there are needs. On a warm instance (below) one round is normal. On a cold one it is one for each level of nodes, 3 at 20,000 accounts, and one more where a row
    leads to another, such as a purchase's rules to a permission.
 5. `done`: the tree was changed once for the whole batch. Keep the root, the outcomes and the new nodes.
 
-**How the facts are cut into batches changes nothing.** Two batches after each other give the outcomes and the root of one. Each host may cut as it likes, and a test
+**How the facts are cut into batches changes nothing,** as long as they write under the same `stateKey`, whose changes are fixed by the headers. Two batches after each other give the outcomes and the root of one. Each host may cut as it likes, and a test
 does it at random.
 
 **A checked signature stays checked.** The host remembers (key, message, signature) by hash, so folding again checks none twice. Only the host's native code does it,
@@ -153,31 +210,45 @@ What the person sees is the settled state with this device's unsettled writes on
 
 ### History that changes behind a settled base
 
-A late fact, a merged branch or a change of authority can put a fact before others that were already folded.
+A late fact or a merged branch can put a fact before others that were already folded, and a change of authority can take one away.
 
 - The host keeps the root after each batch for as long as the history before it may still change. That is 64 bytes a batch, and the nodes that only it needs: at most what
   the batch after it replaced, 2.5 MB for 256 payments spread over 20,000 accounts.
 - It starts at the last root before the change and runs what follows again: 1,000 payments take about 0.15 to 0.25 s, 100 about 25 ms. The signatures were checked.
-- The host may stop early at a fact where **both** hold: the root is the one the old history had there, **and** every later `ask` still has the answer it had. The root alone is not enough: a role
-  may have been taken away earlier and the state be equal in between, and then a later fact would keep an outcome it no longer has. So the host keeps the asks and answers of each batch.
-  A test changes a role whose first use comes after such an equal root.
+- The host may stop early at a fact where the root is the one the old history had there, if the facts after it are the same, in the same batches of `stateKey`. Nothing else goes into an outcome.
 - When a base can no longer change, its root is dropped, and the store deletes what no kept root reaches. That works by links, as for other content.
-- A change of the authority alone need not run anything again if every answer to an `ask` since then is the same.
+- A change of the authority that lets in and keeps out the same facts runs nothing again.
 
 The base can be the root of any checkpoint too: a device that opens a log starts from a signed root and loads nodes when they are asked for.
+
+### What counts as written
+
+In a private state the root also depends on which places were written, since a place that is written comes under the current key and all others stay under theirs (`STATE_TREE.md` §8.6). So this is part of the rules, and every implementation does the same:
+
+- **What a transaction leaves as it found it, it does not write.** That is judged by the row before the whole transaction and the row after it, and not by what the rules did in between. A payment from an account to itself does not write its balance.
+- **What a transaction changes is written,** also if a later one of the same batch changes it back. The batch then sets the row to what it was.
+- **A row that one transaction puts in and a later one takes out is taken away** by the batch, though it was not there before.
+- **A refused transaction writes what its refusal leaves behind,** and nothing if it leaves nothing.
+
+So a batch makes one edit of all rows that any of its transactions wrote, each with its last value. That gives the same root as one edit for each transaction, and so the cut into batches still changes nothing. In a public state none of this can be seen.
+A test runs the same transactions one by one, in one batch and cut at random, with a new key between the two halves, and with rows that go back, come and go. The roots are the same.
 
 ### A judge
 
 Somebody who checks a disputed step calls `judge`: the root before, one fact, and the evidence. Evidence is the tree's own witness form, one path for each row, not whole nodes: 2.9 KB for a payment
 instead of 12 KB. A missing node is no question then but the answer "this evidence does not show it".
 
-In a private state the evidence has the keys of this one edit, and the judge goes in this order:
+The `verdict` says one of four things: `none`, this is no evidence for this step; `short`, it shows too little; `keys`, the signer committed to keys that do not fit; or `outcome`, with what the fact comes to and the root after it. The host
+compares that with what was claimed.
 
-1. Is the hash of the keys the one the signer committed to with the step? If not, the evidence is no evidence, and says nothing about the signer.
-2. Do the keys cover the edit (`covered`)? The answers are three. *Missing*: the evidence shows too little. *No*: the signer committed to keys that do not fit, and that is the signer's fault, like a wrong step.
+In a private state the evidence has the keys of this one edit (`editKeys`), and `committed` is the hash of them that the signer put into the step. The judge goes in this order:
+
+1. Is the hash of the keys the one the signer committed to with the step? If not, the evidence is no evidence (`none`), and says nothing about the signer.
+2. Do the keys cover the edit (`covered`)? The answers are three. *Missing* is `short`. *No* is `keys`: the signer committed to keys that do not fit, and that is the signer's fault, like a wrong step.
 3. Only then the edit is made and its root compared. A wrong key for a new place gives another root and no error, so without 1 and 2 the judge could not tell a wrong rule from a wrong key.
 
-The judge learns what the witness and these keys open: the rows of this one transaction. It never gets the state key.
+The judge learns what the witness and these keys open: the rows of this one transaction. It never gets the state's own keys. It is not told the number of the key either, since it could check nothing with it: which key a
+place was written under shows in the secrets the signer committed to. A signer who used an old one changes no outcome by it, only what a former member can still test, and the members do not sign that root, since theirs is another.
 
 ### Queries and lists
 
@@ -191,15 +262,38 @@ roots and goes down only where they differ. The rows themselves come out, not wh
 
 But a program that only counts part of its work can be made to stand still by whoever finds the rest. So there are four parts:
 
-**1. The rules count all work whose size the sender chooses.** For the ledger: the steps of predicates, and a fixed price for each byte that is decoded and hashed, for each signature,
-statement and import, for each row that is read or written, and for each predicate the size of what it is shown. All of it but the predicates' steps follows from the transaction
+**1. The rules count all work whose size the sender chooses.** For the ledger: the steps of predicates, and a fixed price for each byte that is decoded and hashed, which covers
+signatures, statements and imports, for each row that is read or written, and for each predicate the size of what it is shown. All of it but the predicates' steps follows from the transaction
 alone. So it is counted before anything is read, and a transaction over the limit is refused by the rules. The prices belong to the rules: they are in the spec, in Lean and in every implementation.
 
 **2. The guard is set from the worst case.** Work by the meter divided by the rules' count is measured over transactions made to be bad. The guard for one transaction is at least four times the worst
-found. The table of them belongs here once it is measured.
+found. For the ledger the worst takes 435 instructions of the metered module for each unit counted, so the guard is **2,000 a unit**, 4.6 times that. A test (`conformance/work.test.ts`) makes all
+of these again (`bad-transactions.ts`), each in company under the guard and alone under twice the guard. The checks of signatures are the host's and not in it.
+
+| What was made to be slow | Instructions a unit |
+|---|---:|
+| Predicates: products and quotients of 256 bits | 387 to 435 |
+| Predicates: long lists and large values made | 354 to 384 |
+| Predicates: hashes, of short and of long texts | 310 to 321 |
+| Programs added, or run for each of 32 outputs: many types, deep types, literals, booleans, records | 98 to 300 |
+| A mebibyte of evidence: a step shown, one too many, one wrong at its last byte | 35 to 268 |
+| 32 full objects moved, with 32 more read | 198 to 242 |
+| Datums that name their own outputs | 97 to 226 |
+| Predicates: variables, lists read, records read, large values compared | 25 to 219 |
+| A mebibyte of statements | 115 |
+| Definitions, capabilities, units minted | 33 to 102 |
+| Imports with the largest committees | 45 to 47 |
+| 64 accounts, each paid into again and again | 30 |
+| `bound` itself, at worst | 40 |
+| **Everyday transactions, for comparison** | **42 to 62** |
+
+No transaction made memory grow by more than 1 MB. The guard for it is 16 MiB.
 
 **3. Hitting the guard does not stop a device.** The transaction is run again alone: on a fresh instance, on the root before it, with exactly the nodes it asks for, and with twice the guard. If that ends, its
-outcome counts. If not, the outcome is a refusal by name, `ledger:work_limit`, and the state stays as it was.
+outcome counts. If not, the outcome is a refusal by name, `program:work_limit`, and the state stays as it was. The host gives this refusal, not the module, and leaves the fact out of the batch. The root before it is not at hand in the
+middle of a batch, and the instance is lost. So the host ends the batch before that fact, runs the fact alone, and goes on with the rest.
+
+The guard for one fact is `guard` from `about`, times what `bound` said for it. Because a module can name any number there, the host has a greatest guard of its own for a fact, which is pinned like the cost schedule (below).
 
 **4. Memory in the same way.** An instance starts afresh before it can run full. A transaction that needs more than twice the usual limit alone is refused by the same name.
 
@@ -228,7 +322,7 @@ hitting it stops the device. This is the one place where the meter does that, so
 
 A test crowds a place on purpose, with a tree whose places can be chosen, and reads, writes and removes there.
 
-**What a refusal by the meter costs elsewhere.** `ledger:work_limit` is the only outcome that Lean and a proof cannot check, since it is about a compiled module. A judge has to run
+**What a refusal by the meter costs elsewhere.** `program:work_limit` is the only outcome that Lean and a proof cannot check, since it is about a compiled module. A judge has to run
 the transaction alone with the meter, as in 3. It changes no state. A proof of a batch leaves such a transaction out and proves nothing about it. A signer who claims it wrongly has left a transaction out, and
 re-running shows that.
 
@@ -239,15 +333,17 @@ With 10 million units each, at the worst ratio measured, one such batch would ta
 
 So **whoever orders bounds the sum of fuel, for each batch and for each author in it.** This is something Chronolog has to offer:
 
-- The most a transaction may count is signed in it (`declaredBounds.maxFuel` in a ledger). It covers all that the rules count, not only predicates. A transaction that would count more is refused by the rules.
-  So the sum can be known before anything is judged. The module reads it out with `bound`, and Chronolog need not know the format. What cannot be decoded has the price of its bytes.
+- **The module says what each transaction can count at most (`bound`)**, before anything is judged or even checked. In a ledger that is its count, which follows from its bytes, and the limits it names for its predicates.
+  Nothing may ever count more than `bound` said, or the sum bounds nothing: the ledger proves that (`bound_holds`), and its tests check it on every transaction they make. It is asked about anything somebody sends. So it answers for
+  bytes that are no transaction too, with the price of refusing them, and it is in the table of bad transactions itself: a unit of its answer takes no more than one of judging. A payload whose bytes alone cost more than the ledger allows is not decoded.
 - The sequence policy of a domain names two numbers: fuel for each batch, and fuel for each author in a batch. The one who orders leaves out what goes over, and it waits for a later batch. Members who check a proposed batch
   refuse one that goes over the first number. Whether one author got too much is the business of whoever orders.
-- **It decides when something gets in, and never what comes out.** No outcome depends on it, so it is not in the rules and not in Lean.
+- **It decides when something gets in.** The program's rules know nothing of it, and neither does Lean. But waiting is not harmless: a fact that is kept out for longer than the domain's `windowMs`, ten minutes as a rule, comes in as `late`, and
+  such a payment does not happen. So whoever fills the batches can stop others that way. The bound for each author is there against that, and a price where the ledger is open. A payer whose payment came too late signs again.
 - Where nobody orders, a device can only bound its own work: it folds in slices, so that a flood makes it late and does not freeze it.
 
 **An open ledger needs a price beyond that.** Where anybody can make new keys for nothing, a bound for each author bounds nobody, and the bound for each batch then lets a flood crowd out everybody else. Such a ledger must charge
-for the fuel that a transaction declares, before it is judged, from an account that has it. Neither Chronolog nor the ledger has that today. Until then a ledger should let only those write whom it knows.
+for the fuel that a transaction declares, before it is judged, from an account that has it. That comes with the new form of a transaction. Without a price a ledger should let only those write whom it knows.
 
 If part 1 is right, the guard is never hit. It is there so that a mistake in the prices costs one transaction and not the ledger.
 
@@ -286,16 +382,31 @@ The third needs nothing new, as large data is meant to go into content. Nothing 
 
 ## 8. What goes away
 
-- **In Chronolog:** the ledger's use of `chronolog:prolly` and `chronolog:crypto` in a reducer. Also the JSON reducer call of `wasm-pure`, but only if no existing Tendriller page can hold such a
-  package, since those pages have to go on opening. That is not confirmed yet (§9).
+- **In Chronolog:** the ledger's use of `chronolog:prolly` and `chronolog:crypto` in a reducer, and the JSON reducer call of `wasm-pure` packages (`WasmSandbox.invokeReducer`, `chronolog-wasm/v1`).
 - **In the ledger:** the TypeScript kernel and reducer, the sandbox shims, the second evaluator, the interpreter's own module, and the prolly tables with their Lean model.
+
+What that JSON call can do, and what does it afterwards:
+
+| Today | Then |
+|---|---|
+| `reduce`, with state and payload as JSON | `run` |
+| `query` | `query`, by a named interface |
+| `describe` (what an operation does, in words) | `query`, by an interface of the program's own |
+| `onConflict` (what to do when an operation lost against another) | Nothing: in a batch the order is fixed, and the later fact is judged on what the earlier one left. Its `answer` tells the author |
+| `config`, `logId`, author, time, operation id | `config`, `place` and `fact` |
+| Imports `sha256`, `cas_get`, `cas_put` | The module brings its hash; its nodes come by `needs` and go by `done` |
+| The state of other topics (`topics`) | **Not in a batch program.** It would have to run again whenever such a topic changes. A reducer in JavaScript has it |
+| `tx.importedFrom`: where an operation taken over from another log came from | **Not in a batch program.** The same |
+
+A reducer in JavaScript that imports a package in WebAssembly stays, and with it everything the last two rows need. Only Chronolog's own tests have a package that is called as a reducer directly.
 
 ## 9. Open questions for review
 
-1. A domain's `factFuel` counts QuickJS steps and predicates today. For a batch program it should be the rules' count (§5). Does anything else rely on it?
-2. A payload should be bytes from the signed record to the module. The record is CBOR and the wire form (`log-wire.ts`) has bytes, but the types say JSON for a command's input. Proposed: a
-   command's input may be bytes. Then a payment's 6.1 KB travel as 8.2 KB instead of 12.3 KB.
-3. Can any existing Tendriller page hold a `wasm-pure` package with the JSON reducer call? Only if none can, that call may go (§8).
-4. The two bounds on fuel (§5): do they fit into the sequence policy, beside its other limits for a batch?
+None at the moment. Being built elsewhere: the two bounds on fuel (§5) in the domain's sequence policy, and a price for the fuel a transaction declares, with the new form of a transaction.
 
-Answered in the review: `query` is enough for effects, and a program needs no results kept by the topic. The committee's header closes a batch where there is one (§4).
+Answered in the review:
+
+- `query` is enough for effects, and a program needs no results kept by the topic. The committee's header closes a batch where there is one (§4).
+- A batch program has a budget of its own, in the units its rules count, and not `factFuel`, which counts QuickJS steps. A fact that also writes another topic has both. No outcome records what the meter counted.
+- A command's input may be bytes. Programs that take JSON refuse it by name. So a payment's 6.1 KB travel as 8.2 KB instead of 12.3 KB.
+- A checkpoint has the state's number of the key beside its root, and a wrong one is refused by name.

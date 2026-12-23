@@ -17,7 +17,7 @@ type Options = Omit<ReferenceStepOptions, 'simulatedSoundness'>
 
 /** One transition as the prover and the verifier of its proof have it: neither gets the ledger's history. */
 function stepOf({ ledger }: ReturnType<typeof escrowLedger>, plan: IntentPlan, commandId: string) {
-  const { logId, domainId } = ledger.ref, { effectId: _, ...context } = ledger.context({ statements: plan.statements ?? [] }), intent = ledger.sign(plan)
+  const { logId, domainId } = ledger.ref, intent = ledger.sign(plan), { effectId: _, ...context } = ledger.context(intent, { statements: plan.statements ?? [] })
   // The fact's Chronolog request: its effects' ids derive from it
   const request: EffectRequest = { logId: toHex(logId), topic: 'application', partition: 'public', author: 'ab'.repeat(32), commandId }
   const ctx = { ...context, effectId: (slot: string) => applicationEffectId(request, slot), wasmInterpreter: wasm }

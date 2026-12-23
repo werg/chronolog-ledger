@@ -183,30 +183,30 @@ def startLedger (raw : ByteArray) : Result String := do
 /-- The suites' effect id: the hash of the slot, for Chronolog's (`Effects.lean`, `effects-check`). -/
 def slotId (slot : String) : Digest32 := sha256 slot.toUTF8
 
-/-- What the reducer decodes before the kernel runs. -/
-def decodeStep (x : Step) : Result (TransitionIntent × BatchContext) := do
-  let intent ← decodePart Read.transitionIntent x.intent
-  let statements ← x.statements.mapM (decodePart Read.statement)
-  let imports ← x.imports.mapM (decodePart readImport)
-  require (x.evidence.all (·.size ≤ maxPartBytes)) Read.invalid
-  return (intent, {
-    effectiveTimeMs := x.effectiveTimeMs, factId := x.factId, authorityCutMs := x.authorityCutMs,
-    keys := x.keys.map fun k => (principalId k, k), revokedPrincipals := x.revokedPrincipals, caps := x.caps,
-    openPrograms := x.openPrograms, remainingFuel := x.maxFuel, verify := fixtureVerify, effectId := slotId, statements,
-    sources := x.sources, imports, findings := some ⟨x.evidence, fun _ _ _ => false⟩ })
+/-- What the fact brings beside evidence. -/
+def Step.bytes (x : Step) : Nat := x.intent.size + ((x.keys ++ x.statements ++ x.imports).map (·.size)).sum
 
-/-- One step's outcome, and the state after it. An intent that does not decode never reaches the kernel. -/
+/-- Whether the reducer can read what comes with the intent. -/
+def Step.whole (x : Step) : Bool :=
+  (x.statements.mapM (decodePart Read.statement)).isOk && (x.imports.mapM (decodePart readImport)).isOk && x.evidence.all (·.size ≤ maxPartBytes)
+def Step.context (x : Step) : BatchContext := {
+  effectiveTimeMs := x.effectiveTimeMs, factId := x.factId, authorityCutMs := x.authorityCutMs,
+  keys := x.keys.map fun k => (principalId k, k), revokedPrincipals := x.revokedPrincipals, caps := x.caps,
+  openPrograms := x.openPrograms, remainingFuel := x.maxFuel, verify := fixtureVerify, effectId := slotId,
+  statements := ((x.statements.mapM (decodePart Read.statement)).toOption).getD [],
+  sources := x.sources, imports := ((x.imports.mapM (decodePart readImport)).toOption).getD [],
+  findings := some ⟨x.evidence, fun _ _ _ => false⟩, bytes := x.bytes }
+
+/-- One step's outcome, and the state after it. -/
 def runStep (s : LedgerState) (x : Step) : Result (LedgerState × String) := do
   let row (s : LedgerState) (code : String) (stage fuel : Nat) (effects : List EffectIntent) : Result (LedgerState × String) := do
     let written ← effects.mapM fun e => do
       return json [("id", hx (slotId e.slot)), ("slot", quote e.slot), ("topic", quote e.topic), ("payload", hx (← encodeLedgerCbor e.payload))]
     pure (s, json [("code", quote code), ("stage", toString stage), ("fuel", toString fuel), ("root", hx (← s.root Prolly.commitment)),
       ("effects", array written)])
-  match decodeStep x with
-  | .error _ => row s Read.invalid 0 0 []
-  | .ok (intent, c) => match transition c s intent with
-    | .rejected code stage fuel => row s code stage fuel []
-    | .accepted a => row a.next "accepted" 6 a.fuel a.effects
+  match receive x.context s x.intent x.whole with
+  | .rejected code stage fuel => row s code stage fuel []
+  | .accepted a => row a.next "accepted" 6 a.fuel a.effects
 
 def runRequest (r : Request) : Result String := do
   let (_, rows) ← r.steps.foldlM (fun (s, rows) x => do
@@ -217,8 +217,9 @@ def runRequest (r : Request) : Result String := do
 /-- A request whose every step is accepted: its transitions and what the last one did. -/
 def runAccepted (r : Request) : Result (List TransitionIntent × Accepted) := do
   let (_, txs, last) ← r.steps.foldlM (fun (s, txs, _) x => do
-    let (intent, c) ← decodeStep x
-    match transition c s intent with
+    require x.whole Read.invalid
+    let intent ← decodePart Read.transitionIntent x.intent
+    match transition x.context s intent with
     | .accepted a => pure (a.next, txs ++ [intent], some a)
     | .rejected code _ _ => throw code) (r.state, ([] : List TransitionIntent), (none : Option Accepted))
   let some a := last | throw "oracle:no_steps"

@@ -14,7 +14,7 @@ use crate::types::{
 };
 use crate::value::V;
 use crate::view::{context, target_view, Checked, Imported};
-use crate::{cbor::Canonical, names};
+use crate::{cbor::Canonical, names, work};
 use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
 use crl_core::{Program, Verdict, Views};
 
@@ -68,6 +68,8 @@ pub struct Call<'a> {
     pub imports: &'a [LedgerImport],
     /// None stands without it.
     pub findings: Option<Findings<'a>>,
+    /// How many bytes the fact brings beside evidence: the intent, the keys, the statements and the imports.
+    pub bytes: usize,
     /// Another word on what an import shows, for a ledger that can tell by itself.
     pub vouches: Option<&'a dyn Fn(&LedgerImport) -> Rule<bool>>,
 }
@@ -168,29 +170,30 @@ struct Shape {
     outputs: Vec<VersionedObject>,
 }
 /// Stage 1: the intent is well formed, for this ledger, in its window and bounds, and not a repeat.
-fn syntax(state: &State, intent: &TransitionIntent, call: &Call) -> Rule<Shape> {
+fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64) -> Rule<Shape> {
     let (b, bounds) = (&intent.body, &intent.body.bounds);
     require(b.log_id == *state.log_id && &*b.domain_id == state.domain_id, "intent:wrong_domain")?;
     let current = bounds.valid_from_ms.is_none_or(|n| call.at_ms >= n) && bounds.valid_until_ms.is_none_or(|n| call.at_ms <= n);
     require(current, "bounds:invalid_window")?;
     let max_datum = MAX_DATUM_BYTES.min(bounds.max_datum_bytes as usize);
-    let count = |f: fn(&ReadOnlyRef) -> bool| b.refs.iter().filter(|r| f(r)).count();
-    let fuel: u128 = b.redeemers.iter().map(|r| r.fuel_limit as u128).sum();
+    let refs = |f: fn(&ReadOnlyRef) -> bool| b.refs.iter().filter(|r| f(r)).count();
+    let steps = work::steps(b);
     let fits = b.inputs.len() <= MAX_INPUTS
         && b.withdrawals.len() <= MAX_WITHDRAWALS
         && b.refs.len() <= MAX_REFS
         && b.deltas.len() <= MAX_DELTAS
         && b.outputs.len() <= MAX_OUTPUTS.min(bounds.max_outputs as usize)
         && b.signers.len() <= MAX_SIGNERS
-        && count(|r| matches!(r, ReadOnlyRef::Import { .. })) <= MAX_IMPORTS
-        && count(|r| matches!(r, ReadOnlyRef::Statement { .. })) <= MAX_STATEMENTS
+        && refs(|r| matches!(r, ReadOnlyRef::Import { .. })) <= MAX_IMPORTS
+        && refs(|r| matches!(r, ReadOnlyRef::Statement { .. })) <= MAX_STATEMENTS
         && b.uses.len() <= MAX_USES
         && b.revocations.len() <= MAX_REVOCATIONS
         && b.definitions.len() <= MAX_DEFINITIONS
         && b.programs.len() <= MAX_PROGRAMS
         && b.outputs.iter().all(|o| o.datum.len() <= max_datum && o.resources.len() <= MAX_OBJECT_RESOURCES)
-        && fuel <= bounds.max_fuel as u128
-        && bounds.max_fuel <= call.authority.max_fuel;
+        && steps <= bounds.max_fuel as u128
+        && bounds.max_fuel <= call.authority.max_fuel
+        && count as u128 + steps <= call.authority.max_fuel as u128;
     require(fits, "bounds:exceeded")?;
     let repeated = |i: usize, r: &ReadOnlyRef| {
         b.refs[..i].iter().any(|x| match (x, r) {
@@ -400,7 +403,8 @@ fn check_findings(state: &State, statements: &[(Id, &StatementCore)], call: &Cal
 
 /// Decide one transition. A fault is no refusal: nothing was decided.
 pub fn transition(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host) -> Result<Outcome, Fault> {
-    let (mut stage, mut fuel) = (1, 0);
+    let evidence = call.findings.as_ref().map_or(&[][..], |f| f.evidence);
+    let (mut stage, mut fuel) = (1, work::count(&intent.body, call.bytes, evidence));
     match run(state, intent, call, host, &mut stage, &mut fuel) {
         Ok(accepted) => Ok(Outcome::Accepted(accepted)),
         Err(Stop::Refused(code)) => Ok(Outcome::Refused { code, stage, fuel }),
@@ -409,7 +413,7 @@ pub fn transition(state: &State, intent: &TransitionIntent, call: &Call, host: &
 }
 fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, stage: &mut u8, fuel: &mut u64) -> Rule<Accepted> {
     let b = &intent.body;
-    let Shape { tx_id, plan_id, request, outputs } = syntax(state, intent, call)?;
+    let Shape { tx_id, plan_id, request, outputs } = syntax(state, intent, call, *fuel)?;
 
     *stage = 2;
     let statements = authenticate(intent, &tx_id, call, host)?;

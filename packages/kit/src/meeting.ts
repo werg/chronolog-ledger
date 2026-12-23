@@ -70,7 +70,8 @@ export function trying(ledger: TestLedger) {
     let intent
     try { intent = buildIntent(ledger.ref, { ...plan, commandId }) } catch (error) { return { code: String(error), state: ledger.state, outputs: [] } }
     const state = Object.create(ledger.state, { programs: { value: table } }) as LedgerState
-    const r = executeTransition(state, { body: intent, signatures: intent.requiredSigners.map(() => new Uint8Array(3309)) }, ledger.context(carriedBy(ledger.ref, plan), { verifySignature: () => true,
+    const signed = { body: intent, signatures: intent.requiredSigners.map(() => new Uint8Array(3309)) }
+    const r = executeTransition(state, signed, ledger.context(signed, carriedBy(ledger.ref, plan), { verifySignature: () => true,
       findings: { evidence: carriedBy(ledger.ref, plan).evidence, holds: (finding, evidence, state) => {
         const k = toHex(finding) + evidence.length
         if (!seen.has(k)) seen.set(k, holds(finding, evidence, state))

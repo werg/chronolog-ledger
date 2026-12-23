@@ -99,7 +99,7 @@ export async function openPurchase(options: PurchaseOptions = {}) {
   const replicas = [alice, bob, ...others]
   for (const r of replicas) await r.putModule(DOCUMENT_SOURCE)
   await alice.session.ingestPeerFacts('authority', facts)
-  const p = purchase({ logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }, keySigner(aliceId), keySigner(bobId), { coins: options.coins ?? 1 })
+  const p = purchase({ logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }, keySigner(aliceId), keySigner(bobId), { coins: options.coins ?? 1 })
   await alice.bind(p.genesis)
   await alice.bindModule({ domain: 'collab', topic: 'document', source: DOCUMENT_SOURCE })
   /** Every replica exchanges facts and anchor statements with Alice's, then back: peers, no host. */
