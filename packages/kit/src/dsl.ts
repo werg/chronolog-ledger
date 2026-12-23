@@ -167,9 +167,9 @@ export const givenBy = (objectId: Term, who: Term, resource: Term) => principalO
 export const inWhoseName = (take: Term) => tx.accounts.fold(noneOf(Bytes32Ty), (a, found) => when(a.get('owner').eq(take.get('by')), a.get('object'), found))
 /** Whether the object in whose name take `index` is ends here: then its guard judges all it gives there, at once. */
 export const givesAsItEnds = (index: Term) => taken(index, t => tx.accounts.any(a => and(a.get('owner').eq(t.get('by')), a.get('object').has(own => tx.inputs.any(o => o.get('objectId').eq(own))))))
-/** The account of the object `objectId` for an asset, where the transition touches it. */
-export const accountIn = (objectId: Term, resource: Term, test: (account: Term) => Term) =>
-  tx.accounts.any(a => and(a.get('object').is(objectId), a.get('resourceId').eq(resource), test(a)))
+/** The account of the object `objectId` for an asset, where the transition touches it. The object may be one that is made here. */
+export const accountIn = (objectId: Term, resource: Term, test: (account: Term) => Term) => principalOf(objectId).let(owner =>
+  tx.accounts.any(a => and(a.get('owner').eq(owner), a.get('resourceId').eq(resource), test(a))))
 /** What is in an account after this passes `test`. What it had is known of every guarded object that is read or consumed here. */
 export const leaves = (account: Term, test: (left: Term) => Term) =>
   account.get('balance').has(had => had.add(account.get('paidIn')).has(all => all.sub(account.get('takenOut')).has(test)))

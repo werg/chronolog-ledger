@@ -2,12 +2,12 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { expect } from 'vitest'
 import {
-  decodeBalance, decodeTransitionIntent, decodeVersionedObject, described, encodeLedgerCbor, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex, heldRef, isUnits, onceId, principalId, sha256, toCbor, toHex, utf8,
-  type ImportSource, type IntentBody, type ResourceDescriptor, type SignedStatement, type SignatureVerifier, type TransitionIntent, type VersionedObject, type Withdrawal,
+  decodeBalance, decodeLaidRow, decodeTransitionIntent, decodeVersionedObject, described, encodeLedgerCbor, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex, heldRef, onceId, principalId, rowId, sha256, suppliedAsset, toCbor, toHex, txId,
+  unitAsset, utf8, type ImportSource, type IntentBody, type LaidRow, type ResourceDescriptor, type SignedStatement, type SignatureVerifier, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
-import { accountOf, buildIntent, NO_DATUM, signIntent, type IntentPlan, type LedgerRef, type Signer } from '@chronolog-ledger/kit'
+import { accountOf, buildIntent, DAY_MS, NO_DATUM, signIntent, type IntentPlan, type LedgerRef, type RowTo, type Signer, type Sum, type Taking } from '@chronolog-ledger/kit'
 import { startRows, type Start } from '@chronolog-ledger/kit/testing'
-import { balanceKey, objectKey, type Row as StateRow, type RowKey } from '@chronolog-ledger/ledger-program/world'
+import { balanceKey, objectKey, rowKey, type Row as StateRow, type RowKey } from '@chronolog-ledger/ledger-program/world'
 import { inModule, Ledger, native, RUST_COMMANDS } from './rust-oracle.js'
 import type { Carried } from './source-ledger.js'
 
@@ -60,11 +60,30 @@ export function descriptor(issuer: Signer, name: string, more: Partial<ResourceD
     maxSupply: null, policyPredicateRef: null, metadataDigest: sha256(utf8(name)), ...more })
 }
 export const genesisObject = (name: string, more: Partial<VersionedObject> & Pick<VersionedObject, 'ownership'>): VersionedObject => ({
-  objectId: sha256(utf8('object ' + name)), version: 0n, domainId: LEDGER.domainId, resources: [], datum: NO_DATUM, capability: null,
+  objectId: sha256(utf8('object ' + name)), version: 0n, domainId: LEDGER.domainId, datum: NO_DATUM, capability: null,
   provenance: { originLogId: LEDGER.logId, originDomainId: LEDGER.domainId, createdTxId: fixed(0) }, ...more })
 
 export type { Start }
 const cbor = encodeLedgerCbor
+
+// ---- What goes from whom to whom --------------------------------------------------------------
+/** Something of which there is an amount: an asset, or a unit of a collection. */
+export type Asset = Pick<Sum, 'resourceId'>
+type Somebody = Pick<Signer, 'principalId'>
+const placed = (to: Somebody | RowTo): RowTo => 'principalId' in to ? to.principalId : to
+export const by = (...signers: Somebody[]) => ({ signers: signers.map(s => s.principalId).sort(bySort) })
+export const give = (from: Somebody | Uint8Array, of: Asset, amount: bigint, to: Somebody | RowTo, more: Partial<Taking> = {}): Taking =>
+  ({ from: { owner: 'principalId' in from ? from.principalId : from, resourceId: of.resourceId }, amount, to: placed(to), ...more })
+export const make = (of: Asset, amount: bigint, to: Somebody | RowTo, more: Partial<Taking> = {}): Taking => ({ from: { supply: of.resourceId }, amount, to: placed(to), ...more })
+export const destroy = (from: Somebody | Uint8Array, of: Asset, amount: bigint, more: Partial<Taking> = {}): Taking => give(from, of, amount, { supply: of.resourceId }, more)
+export const unitId = (n: number) => sha256(utf8('unit ' + n))
+export const unit = (of: Asset, n: number): Asset => ({ resourceId: unitAsset(of.resourceId, unitId(n)) })
+const supplied = (of: Asset, n: number) => ({ supply: of.resourceId, unit: unitId(n) })
+export const makeUnit = (of: Asset, n: number, to: Somebody | RowTo, more: Partial<Taking> = {}): Taking => ({ from: supplied(of, n), amount: 1n, to: placed(to), ...more })
+export const destroyUnit = (from: Somebody | Uint8Array, of: Asset, n: number, more: Partial<Taking> = {}): Taking => give(from, unit(of, n), 1n, supplied(of, n), more)
+/** What somebody has to start with. */
+export const has = (who: Somebody | Uint8Array, of: Asset, amount: bigint) => ({ owner: 'principalId' in who ? who.principalId : who, resourceId: of.resourceId, amount })
+export type Holding = ReturnType<typeof has>
 
 /** What a ledger's rules say beside its state, and what its log's authority says, as far as a transition can tell. */
 export interface Binding {
@@ -129,18 +148,21 @@ const stepOf = ({ evidence, transaction, time, factId, request, binding: b }: St
 export class Scenario {
   readonly steps: Step[] = []
   readonly binding: Binding
-  /** What came of the last step. */
+  /** What came of the last step, and the objects that the last one that was accepted made. */
   last: Row | undefined
+  outputs: VersionedObject[] = []
   now = 1000n
   private ledger: Ledger | undefined
-  private readonly touched = new Map<string, Withdrawal>()
+  private readonly touched = new Map<string, Holding>()
+  /** Of what each row is that was laid. */
+  private readonly rowsOf = new Map<string, Uint8Array>()
 
   /** `amended` replaces rows of what `genesis` makes, as no ledger of its own rules has them. */
   constructor(readonly name: string, readonly genesis: Start, binding: Partial<Binding> = {}, readonly amended: readonly StateRow[] = []) {
     this.binding = { ...BINDING, ...binding }
-    for (const a of genesis.accounts ?? []) this.touch(a)
+    for (const { owner, resourceId, unit = null } of genesis.accounts ?? []) this.touch(owner, suppliedAsset({ resourceId, unit }))
   }
-  private touch(a: Withdrawal) { this.touched.set(toHex(a.principalId) + toHex(a.resourceId), a) }
+  private touch(owner: Uint8Array, resourceId: Uint8Array) { this.touched.set(toHex(owner) + toHex(resourceId), { owner, resourceId, amount: 0n }) }
   rows(): StateRow[] {
     const is = ([t, n, k]: StateRow, [u, m, l]: StateRow) => t === u && n === m && equalBytes(k, l)
     return [...startRows(this.genesis).filter(x => !this.amended.some(y => is(x, y))), ...this.amended]
@@ -162,9 +184,9 @@ export class Scenario {
     return !!row && decodeVersionedObject(row).version === o.version
   }
   /** Every account that is not empty, by its key. */
-  accounts(): Withdrawal[] {
+  accounts(): Holding[] {
     return [...this.touched].sort(([a], [b]) => a < b ? -1 : 1).flatMap(([, a]) => {
-      const row = this.row(balanceKey(a.principalId, a.resourceId))
+      const row = this.row(balanceKey(a.owner, a.resourceId))
       return row ? [{ ...a, amount: decodeBalance(row) }] : []
     })
   }
@@ -173,7 +195,8 @@ export class Scenario {
     const s = new (this.constructor as new (...of: ConstructorParameters<typeof Scenario>) => this)(this.name + ', ' + name, this.genesis, this.binding, this.amended)
     s.steps.push(...this.steps)
     s.now = this.now
-    for (const a of this.touched.values()) s.touch(a)
+    for (const a of this.touched.values()) s.touch(a.owner, a.resourceId)
+    for (const [id, of] of this.rowsOf) s.rowsOf.set(id, of)
     return s
   }
   signed(plan: IntentPlan, o: StepOptions = {}): TransitionIntent {
@@ -205,10 +228,26 @@ export class Scenario {
     }
     if (time >= this.now) this.now = time + 1n
     if (o.unread) return []
-    for (const p of decodeTransitionIntent(intent).body.proposedOutputs) if (p.identity.kind === 'account' && p.ownership.kind === 'ownedByPrincipal')
-      for (const r of p.resources) if (!isUnits(r)) this.touch({ principalId: p.ownership.principalId, resourceId: r.resourceId, amount: r.amount })
-    return said.outputs.map(o => decodeVersionedObject(fromHex(o)))
+    const { body } = decodeTransitionIntent(intent), outputs = said.outputs.map(o => decodeVersionedObject(fromHex(o)))
+    for (const [i, t] of body.takes.entries()) {
+      const from = body.rows[t.row]!, what = from.kind === 'supply' ? suppliedAsset(from) : from.kind === 'row' ? this.rowsOf.get(toHex(from.rowId))! : from.resourceId
+      if (t.laid) this.rowsOf.set(toHex(rowId(txId(body), i)), what)
+      else if (t.to.kind !== 'supply') this.touch(t.to.kind === 'one' ? t.to.principalId : accountOf(outputs[t.to.index]!), what)
+    }
+    return this.outputs = outputs
   }
+  /** Runs it, and gives the ids of the rows that its takes lay, by the take's place. */
+  lay(name: string, plan: IntentPlan, expected: string | null = 'accepted', edit?: (body: IntentBody) => void): Uint8Array[] {
+    let body: IntentBody | undefined
+    this.run(name, plan, expected, { edit: b => { edit?.(b); body = b } })
+    return this.last!.code === 'accepted' ? body!.takes.map((_, i) => rowId(txId(body!), i)) : []
+  }
+  lying(id: Uint8Array): LaidRow | null {
+    const row = this.row(rowKey(id))
+    return row && decodeLaidRow(row)
+  }
+  /** Goes on at the start of a day. */
+  on(day: number): this { this.now = BigInt(day) * DAY_MS; return this }
 }
 
 // ---- Engines ----------------------------------------------------------------------------------

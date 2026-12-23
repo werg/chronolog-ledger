@@ -60,7 +60,7 @@ export class SourceLedger {
   state(genesis: Start, throughMs: bigint, { used = [], unused = [], odd = [] }: Partial<Record<'used' | 'unused' | 'odd', readonly ImportedRow[]>> = {}): AttestedState {
     const { logId, domainId, committee } = this, name = (row: ImportedRow) => { const [topic, table, key] = placeOf(row); return [topic, table, toHex(key)].join('/') }
     const rows = [...(genesis.objects ?? []).map(rowOf),
-      ...(genesis.accounts ?? []).map(({ principalId, resourceId, amount }): ImportedRow => ({ kind: 'account', principalId, resourceId, balance: amount })), ...unused, ...odd]
+      ...(genesis.accounts ?? []).map(({ owner, resourceId, amount }): ImportedRow => ({ kind: 'account', principalId: owner, resourceId, balance: amount })), ...unused, ...odd]
     const all = [...startRows(genesis), ...used.map((row): Row => { const [topic, table, key] = placeOf(row); return [topic, table, key, Uint8Array.of(0)] }), ...odd.map(row => placeOf(row) as Row)]
     const { root, proofs } = shown(all, rows.map(row => { const [topic, table, key] = placeOf(row); return [topic, table, key] as const })), proofOf = new Map(rows.map((row, i) => [name(row), proofs[i]!]))
     const base: ExecutionSignable = { logId, domainId, contractHash: fixed(21), committeeConfigHash: this.source.committeeConfigHash, executedThroughMs: throughMs,

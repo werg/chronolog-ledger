@@ -145,7 +145,8 @@ All of this is in the model, with everything above proved in it.
 - a new instance for each question, so nothing is left from an earlier one;
 - what it is shown comes in a fixed order;
 - work, depth of calls and memory are counted, with the same limits on every device;
-- no instruction whose result may differ between devices: threads, relaxed vector instructions, floating point;
+- no instruction whose result may differ between devices: no threads and no relaxed vector instructions. Floating point is allowed. WebAssembly fixes each result to the bit, except which "not a number" comes out, and Chronolog rewrites every module so that this is always the same one. Functions such as `exp` are part of the module, so they too are the same everywhere;
+- every amount in its answer is a whole number. A strategy or a price model may reckon with floats as it likes; what it hands over is judged by the ledger, whose own rules use none, since a sum that rounds could make or lose something;
 - whoever asks it copes with any answer, and with none.
 
 **What a bad program can still do:** choose unfairly, refuse, let a bound row lie until its day, and keep what a signer left open. The tool shows people that before they agree, with what each can still lose.
