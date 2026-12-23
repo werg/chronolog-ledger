@@ -85,6 +85,12 @@ const TLC_MODELS = [
   { spec: 'OnePlace', config: 'OnePlace-quorum', expect: ['OneEntry'] },
   { spec: 'OnePlace', config: 'OnePlace-blind', expect: ['OneEntry'] },
   { spec: 'OnePlace', config: 'OnePlace-liars', expect: ['OneEntry'] },
+  { spec: 'FastAndCut', config: 'FastAndCut', expect: 'ok' },
+  { spec: 'FastAndCut', config: 'FastAndCut-even', expect: 'ok' },
+  { spec: 'FastAndCut', config: 'FastAndCut-change', expect: 'ok' },
+  { spec: 'FastAndCut', config: 'FastAndCut-both', expect: ['OneFirst'] },
+  { spec: 'FastAndCut', config: 'FastAndCut-later', expect: ['KeepsTo'] },
+  { spec: 'FastAndCut', config: 'FastAndCut-early', expect: ['OneFirst'] },
   // Messages between two logs: each violation leaves one rule out
   { spec: 'MCMessages', config: 'Messages', expect: 'ok' },
   { spec: 'MCMessages', config: 'Messages-owntime', expect: ['OneOfTwo'] },
