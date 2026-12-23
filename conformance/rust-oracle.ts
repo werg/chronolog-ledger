@@ -19,14 +19,13 @@ function build(...target: string[]) {
 export const RUST_COMMANDS = ['run', 'genesis', 'tx', 'statement', 'proof-check', 'finding'] as const
 export type RustCommand = typeof RUST_COMMANDS[number]
 
-let bin: string | undefined
+// While the suite is loaded, since a build on a busy machine takes longer than a test may
+build()
+build('--target', 'wasm32-unknown-unknown')
+const bin = crate + 'target/release/ledger-oracle'
 /** A folder that gets every request the suites ask, a file for each command (`scripts/ledger-faults.mjs`). */
 const record = process.env.LEDGER_ORACLE_RECORD
 export function native(command: RustCommand, lines: readonly Uint8Array[]): string[] {
-  if (!bin) {
-    build()
-    bin = crate + 'target/release/ledger-oracle'
-  }
   const input = lines.map(l => toHex(l) + '\n').join('')
   if (record) appendFileSync(join(record, command), input)
   return execFileSync(bin, [command], { encoding: 'utf8', maxBuffer: 256 << 20, input }).trimEnd().split('\n')
@@ -34,7 +33,6 @@ export function native(command: RustCommand, lines: readonly Uint8Array[]): stri
 
 /** The module in the sandbox: `ask` gives its answer as a value, and the fuel it took. */
 export async function metered() {
-  build('--target', 'wasm32-unknown-unknown')
   const module = new Uint8Array(readFileSync(crate + 'target/wasm32-unknown-unknown/release/ledger_oracle.wasm'))
   const cas = new ContentAddressedStore({ store: new MemoryBytesStore() }), hash = await cas.put(module, [], 'public'), sandbox = new WasmSandbox()
   const call = (request: string, fuel: FuelMeter) => sandbox.invokeJson(hash, 'answer', request, { cas, readPartition: 'any', writePartition: 'public', readOnly: false,
