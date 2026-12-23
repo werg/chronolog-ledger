@@ -331,8 +331,14 @@ interface IntentBody {
   declaredBounds: { maxFuel: U64; maxOutputs: number; maxDatumBytes: number; validFromMs: U64 | null; validUntilMs: U64 | null }
   commandId: Bytes32 | null
 }
-interface TransitionIntent { body: IntentBody; signatures: Uint8Array[] }   // one per required signer, in order
+interface TransitionIntent { body: IntentBody; signatures: (Uint8Array | null)[] }   // one place per required signer, in order
 ```
+
+**One signature where one is enough.** The entry's id covers the log, the domain, the author, the date and the whole transaction, and the author signs it. So if the author is one of `requiredSigners`, that signature counts for the body too: their place in `signatures` is `null`, and has to be (`auth:signed_twice`), so there is one way to write it. In any other place `null` is refused (`auth:not_signed`). Their key comes with the entry and not in `keys`, also for a statement of theirs. Whoever signs beside them signs the body. So does whoever lets somebody else enter it, and the one who enters it then need not be a signer.
+
+- The kernel takes who the author is from the host, as it takes every verdict on a signature (Spec 11 §2). In a private domain that is the author inside the envelope.
+- **To enter a transaction that names one as a signer is to agree to it.** So whatever enters entries for a person shows them this one before, as `Wallet.send` does, and puts in nothing but what was shown.
+- **In a ledger whose steps others check, nobody's signature on an entry counts yet**, and everybody signs the body. A step's input does not show who signed its entry, so such a step could not be proved elsewhere (Spec 07 §4).
 
 | Per transition | At most | Per transition | At most |
 | :--- | ---: | :--- | ---: |
@@ -409,7 +415,9 @@ Stage 1  Syntax
   1i  replay              intent:duplicate_already_committed | intent:command_id_conflict
 Stage 2  Signatures
   2a  authorityCutMs equals the binding's                              auth:authority_cut_mismatch
-  2b  each signer's key hashes to it, is not revoked, and signed       auth:unknown_principal | auth:revoked | auth:invalid_signature
+  2b  each signer signed the body, or else the entry, and never both;
+      their key hashes to them and is not revoked                      auth:not_signed | auth:signed_twice |
+                                                                       auth:unknown_principal | auth:revoked | auth:invalid_signature
   2c  each named statement, in order: digest, log and domain, an
       authority cut not above the intent's, shape, then 2b per signer  statement:mismatch | statement:wrong_domain |
                                                                        statement:future_authority | statement:malformed
@@ -620,7 +628,7 @@ For a transfer or an escrow funding, a wallet would:
 2. **Parallel Offline Preparation:**
    * Maintaining a small pool of disjoint unencumbered coin objects (e.g., 2–4 objects) allows a phone and laptop to author concurrent `IntentBody`s offline without nonce collisions; all resulting transitions become final in the domain's final prefix without conflicting on inputs.
 3. **Non-Circular Construction & Local Dry-Run:**
-   * The wallet constructs `IntentBody` (with `requiredSigners`, `ProposedIdentity`, `outputOrdinal` refs, and `redeemersByTarget`), computes `txId` and `sigPayload`, and signs the 32 bytes of `sigPayload` once with ML-DSA-65 (§2.1). `LedgerSession.submit` already simulates the fact on the replica's current state before authoring it (`simulateCommand`), which runs the same kernel and reports a deterministic rejection; it uses that simulation to find the effects the fact must release.
+   * The wallet constructs `IntentBody` (with `requiredSigners`, `ProposedIdentity`, `outputOrdinal` refs, and `redeemersByTarget`), computes `txId` and `sigPayload`, shows it to its person and enters it, which signs it (§2.1). Others whose signature it needs sign the 32 bytes of `sigPayload` with ML-DSA-65. `LedgerSession.submit` already simulates the fact on the replica's current state before authoring it (`simulateCommand`), which runs the same kernel and reports a deterministic rejection; it uses that simulation to find the effects the fact must release.
 
 ### 5.3 Background Object Consolidation & Dust Hygiene
 

@@ -138,7 +138,7 @@ A change of the program ([Spec 12](12-CHANGING-THE-PROGRAM.md)) changes the rule
 
 | Input | What binds it | What is left to a dishonest quorum |
 |---|---|---|
-| Who acts, and what they do | the signatures in the intent, checked by the re-run | nothing |
+| Who acts, and what they do | the signatures in the intent, checked by the re-run. Until a step's input shows the seal of its entry, the author's signature on that does not count in a checkable ledger (Spec 03 §2.1), so none of them is missing here | nothing |
 | Roles | `holders`, in the rules the vault holds | nothing. An invented administrator is not on the list |
 | Config: cut, fuel, programs, revocations, sources | the rules | nothing |
 | Statements, keys | their own signatures and hashes | nothing |

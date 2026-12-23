@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { encodePayload, encodeTransaction, onceId, onceUntil, toHex, fromHex, type HeldRef, type IntentBody } from '@chronolog-ledger/core'
-import { asset, buildIntent, defineAsset, formatAmount, parseAmount, pay, swap, unsignedPayload, Wallet, type Approve, type IntentReview } from './index.js'
+import { asset, buildIntent, defineAsset, formatAmount, parseAmount, pay, swap, unsignedPayload, Wallet, type Approve, type IntentPlan, type IntentReview } from './index.js'
 import { TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
 const alice = testSigner('alice'), bob = testSigner('bob'), mallory = testSigner('mallory'), a = alice.principalId, b = bob.principalId
@@ -49,6 +49,23 @@ describe('a wallet', () => {
     const signature = await wallet(alice, () => { body.takes[0]!.to = { kind: 'one', principalId: mallory.principalId }; return true }).sign(body)
     expect(signature).not.toBeNull()
     expect(l.run({ intent: { body, signatures: [signature!] }, keys: [alice.publicKey], statements: [], imports: [] })).toMatchObject({ ok: false, code: 'auth:invalid_signature' })
+  })
+  it('puts no signature of its own into an entry that its person signs, and enters nothing but what was reviewed', async () => {
+    const { l, $, submitted, wallet, send } = world()
+    l.entering(alice)
+    expect(l.transaction(send(1n))).toMatchObject({ intent: { signatures: [null] }, keys: [] })
+    expect(await wallet(alice, () => false).send(send(30n))).toBeNull()
+    expect(submitted).toEqual([])
+    // Neither the app nor somebody who signs beside them can change it once it was shown
+    const plan = pay({ from: a, to: b, ...$(30n) }) as IntentPlan & { takes: { to: unknown }[] }
+    expect(await wallet(alice, () => { plan.takes[0]!.to = mallory.principalId; return true }).send(plan)).toBe('accepted')
+    const both = { ...send(10n), signers: [a, b] }, sly = { principalId: b, publicKey: bob.publicKey, sign: async (body: IntentBody) => {
+      const signature = await wallet(bob).sign(body)
+      ;(body.takes[0] as { to: unknown }).to = { kind: 'one', principalId: mallory.principalId }
+      return signature
+    } }
+    expect(await wallet(alice).send(both, { cosigners: [sly] })).toBe('accepted')
+    expect([alice, bob, mallory].map(who => l.balance(who, $(0n)))).toEqual([60n, 40n, 0n])
   })
   it('asks nobody to sign what counts more than the ledger allows', async () => {
     const { l, reads, submitted, send } = world(), plan = { ...send(30n), once: { id: onceId(Math.floor(Date.now() / 60_000) + 9, new Uint8Array(28)) } }, asked: IntentReview[] = []

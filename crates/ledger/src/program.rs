@@ -3,7 +3,7 @@
 use crate::cbor::{decode, decode_part, encode, ensure, Malformed, Read, MAX_PART_BYTES};
 use crate::findings::{looked_up, Home, Transaction};
 use crate::genesis::{start, Place};
-use crate::ids::{effect_id, principal_id, sha256, signed_payload, DomainId, Id};
+use crate::ids::{effect_id, principal_id, sha256, signed_payload, DomainId, Id, PublicKey};
 use crate::imports::{ImportSource, ImportedRow, LedgerImport};
 use crate::judge::{finding_holds, Fact, ACCEPTED, CHECKABLE_FUEL};
 use crate::kernel::{consumption_slot, syntax, transition, Authority, Call, Findings, Outcome, Programs, MAX_STATEMENTS};
@@ -130,6 +130,8 @@ impl Ledger {
             authority: Authority {
                 cut_ms: 0,
                 keys: &t.keys,
+                // Whoever checks a step elsewhere is not shown yet who signed the entry. Until then a step that rests on it would be one nobody can prove
+                author: fact.author.as_ref().filter(|_| self.config.checkable.is_none()),
                 revoked: &[],
                 roles: &[],
                 programs: self.config.programs,
@@ -196,7 +198,7 @@ impl Ledger {
         for key in rows.iter().filter(|(topic, ..)| uses.sees(topic) || topics.sees(topic)) {
             seen.there(key)?;
         }
-        self.signatures(x, &x.named.tx_id, asked)?;
+        self.signatures(x, &x.named.tx_id, fact.author.as_ref(), asked)?;
         // Signatures come all at once, but behind a node there may be another
         let lacking = seen.wanted.into_inner();
         let there = lacking.is_empty();
@@ -204,18 +206,23 @@ impl Ledger {
         Ok(there)
     }
     /// Asks for every signature that the transaction relies on, right or not.
-    fn signatures(&self, x: &Brought, tx: &Id, asked: &Asked) -> Rule<()> {
+    fn signatures(&self, x: &Brought, tx: &Id, author: Option<&PublicKey>, asked: &Asked) -> Rule<()> {
         let t = &x.transaction;
-        let keys: BTreeMap<Id, &[u8]> = t.keys.iter().map(|k| (principal_id(k), &k[..])).collect();
+        let keys: BTreeMap<Id, &[u8]> = author.into_iter().chain(&t.keys).map(|k| (principal_id(k), &k[..])).collect();
         let ask = |key: &[u8], message: &Id, signature: &[u8]| match asked.verify(key, message, signature) {
             Ok(_) | Err(Stop::Fault(Fault::Asked)) => Ok(()),
             Err(stop) => Err(stop),
         };
         let b = &t.intent.body;
-        let own = (signed_payload(&b.log_id, &b.domain_id, tx), &b.signers, &t.intent.signatures);
+        let own = signed_payload(&b.log_id, &b.domain_id, tx);
+        for (who, signature) in b.signers.iter().zip(&t.intent.signatures) {
+            if let (Some(key), Some(signature)) = (keys.get(who), signature) {
+                ask(key, &own, signature)?;
+            }
+        }
         let named: BTreeSet<&Id> = b.refs.iter().filter_map(|r| if let ReadOnlyRef::Statement { digest } = r { Some(digest) } else { None }).collect();
         let statements = t.statements.iter().map(|s| (s.core.digest(), &s.core.signers, &s.signatures)).filter(|(digest, ..)| named.contains(digest));
-        for (message, signers, signatures) in core::iter::once(own).chain(statements) {
+        for (message, signers, signatures) in statements {
             for (who, signature) in signers.iter().zip(signatures) {
                 if let Some(key) = keys.get(who) {
                     ask(key, &message, signature)?;
@@ -422,8 +429,7 @@ fn topics_of(f: &mut Fields, write: Option<Option<u32>>) -> Read<Vec<Given>> {
     Ok(all)
 }
 fn fact_of(f: &mut Fields, max_fuel: u64) -> Read<(Fact, Result<Brought, (&'static str, u64)>)> {
-    let fact = Fact { id: f.get("id")?, request: f.get("request")?, at_ms: f.get("atMs")? };
-    f.maybe_bytes("author")?;
+    let fact = Fact { id: f.get("id")?, request: f.get("request")?, at_ms: f.get("atMs")?, author: f.some("author")? };
     // What its author declares. The host gives no verdict of another module, and this program asks for what is shown and lets the host say so
     f.raw("content");
     Ok((fact, payload_of(f, max_fuel)?))

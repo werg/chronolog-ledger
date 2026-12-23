@@ -47,6 +47,8 @@ pub struct Authority<'a> {
     pub cut_ms: u64,
     /// The keys the transition brings. An id is the hash of its key, so a key proves itself.
     pub keys: &'a [PublicKey],
+    /// The key that signed the entry, by the host's word like every other signature. None if nobody's counts for what the entry carries.
+    pub author: Option<&'a PublicKey>,
     pub revoked: &'a [Id],
     pub roles: &'a [(Id, Rc<[u8]>)],
     pub programs: Programs,
@@ -241,15 +243,24 @@ fn is_finding(core: &StatementCore) -> bool {
 fn authenticate<'a>(intent: &TransitionIntent, tx: &Id, call: &Call<'a>, host: &impl Host) -> Rule<Vec<(Id, &'a StatementCore)>> {
     let (b, a) = (&intent.body, &call.authority);
     require(a.cut_ms == b.cut_ms, "auth:authority_cut_mismatch")?;
-    let keys: Vec<(Id, &PublicKey)> = a.keys.iter().map(|k| (principal_id(k), k)).collect();
-    let check = |who: &Id, message: &Id, signature: &Signature| {
+    let keys: Vec<(Id, &PublicKey)> = a.author.into_iter().chain(a.keys).map(|k| (principal_id(k), k)).collect();
+    let known = |who: &Id| {
         let (_, key) = keys.iter().find(|(id, _)| id == who).or_refuse("auth:unknown_principal")?;
         require(!a.revoked.contains(who), "auth:revoked")?;
-        require(host.verify(key, message, signature)?, "auth:invalid_signature")
+        Ok(*key)
     };
+    let check = |who: &Id, message: &Id, signature: &Signature| require(host.verify(known(who)?, message, signature)?, "auth:invalid_signature");
+    let author = a.author.map(|k| principal_id(k));
     let payload = signed_payload(&b.log_id, &b.domain_id, tx);
     for (who, signature) in b.signers.iter().zip(&intent.signatures) {
-        check(who, &payload, signature)?;
+        match signature {
+            Some(_) if author.as_ref() == Some(who) => return Err(Stop::Refused("auth:signed_twice".into())),
+            Some(signature) => check(who, &payload, signature)?,
+            None => {
+                require(author.as_ref() == Some(who), "auth:not_signed")?;
+                known(who)?;
+            }
+        }
     }
     let named = b.refs.iter().filter_map(|r| match r {
         ReadOnlyRef::Statement { digest } => Some(digest),

@@ -218,7 +218,7 @@ impl World {
             }
             "run" => {
                 let place = place(&mut f)?;
-                let fact = Fact { id: f.get("id")?, request: f.get("request")?, at_ms: f.get("atMs")?, payload: f.bytes("payload")?.into() };
+                let fact = Fact { id: f.get("id")?, request: f.get("request")?, at_ms: f.get("atMs")?, author: f.maybe_bytes("author")?.map(<[u8]>::to_vec), payload: f.bytes("payload")?.into() };
                 let ran = self.run(at, &place, &fact, f.get("shows")?);
                 let said = Map::new().text("code", &ran.code).text("stage", &ran.stage).number("fuel", ran.fuel).put("after", |out| out.extend(is(self, ran.state)));
                 match &ran.shown {

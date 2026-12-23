@@ -117,10 +117,10 @@ export class LedgerState {
   /** Lets it go, for whoever tries things by the thousand. No other state may have been made from it. */
   drop(): void { ask('drop', this.at) }
 
-  /** One transaction more. `shows`: with what a member keeps of it for others. */
-  run(rules: LedgerRules, s: StepInput, evidence: readonly Uint8Array[] = [], shows = false): Outcome {
+  /** One transaction more, in an entry that `author` signed. `shows`: with what a member keeps of it for others. */
+  run(rules: LedgerRules, { author, ...s }: StepInput & { readonly author?: Uint8Array | undefined }, evidence: readonly Uint8Array[] = [], shows = false): Outcome {
     const payload = encodePayload(s.transaction, evidence)
-    const r = ask('run', this.at, { log: rules.logId, domain: rules.domainId, config: rules.config, id: s.factId, request: s.request, atMs: s.atMs, payload, shows })
+    const r = ask('run', this.at, { log: rules.logId, domain: rules.domainId, config: rules.config, id: s.factId, request: s.request, atMs: s.atMs, payload, shows, ...author && { author } })
     const code = text(r.code), ok = code === 'accepted', state = ok ? LedgerState.of(asRecord(r.after!)) : this
     return { ok, code, stage: text(r.stage), fuel: expectTag(r.fuel!, 'uint').value, state, shown: shows ? { above: readAbove(r.above!), witness: raw(r.witness) } : null }
   }

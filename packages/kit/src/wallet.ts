@@ -37,31 +37,35 @@ export class Wallet<Result> {
     return reviewIntent(body, [this.principalId, ...this.accounts], { object: (r: ObjectRef) => held.get(toHex(r.objectId)), row: id => lying.get(toHex(id)) })
   }
 
+  private async agree(body: IntentBody): Promise<boolean> { return await this.approve(await this.review(body), body) }
+
   /** This person's signature on an intent, such as one that others drew up and sign too; null when they decline. */
   async sign(body: IntentBody): Promise<Uint8Array | null> {
     // What is reviewed is what is signed, whatever the caller does with its object meanwhile
     const own = structuredClone(body)
-    return await this.approve(await this.review(own), own) ? this.signer.sign(sigPayload(own.logId, own.domainId, txId(own))) : null
+    return await this.agree(own) ? this.signer.sign(sigPayload(own.logId, own.domainId, txId(own))) : null
   }
 
   /**
    * Review, sign and submit a plan; null when the person declines. A plan that others sign as well
-   * needs their signatures: `cosigners` answers with each one's, or null.
+   * needs their signatures: `cosigners` answers with each one's, or null. Where this person enters it
+   * themselves (`LedgerTerms.author`), their signature on the entry is the one on what it holds.
    * What it carries out happens once, however often it is sent: with the `once` of the plan, or else a new one (`newOnce`).
    */
   async send(wanted: IntentPlan, options: { readonly cosigners?: readonly Cosigner[]; readonly others?: readonly Principal[] } = {}): Promise<Result | null> {
-    const terms = await this.ledger.terms(), plan = { ...wanted, once: { id: newOnce(), ...wanted.once } }, body = buildIntent(terms, plan)
+    const terms = await this.ledger.terms(), plan = { ...wanted, once: { id: newOnce(), ...wanted.once } }
+    // Nothing but what was reviewed goes into the entry, since no signature of its own would tell the difference
+    const body = structuredClone(buildIntent(terms, plan))
     const work = await this.ledger.bound(unsignedPayload(terms, plan, body)), { maxFuel } = terms
     if (work > maxFuel) throw new RangeError(`LEDGER_WORK_TOO_LARGE:${work}>${maxFuel}`)
-    const mine = await this.sign(body)
-    if (!mine) return null
-    const signed: Signer[] = [{ ...this.signer, sign: () => mine }]
+    if (!await this.agree(body)) return null
+    const signed: Signer[] = [this.signer]
     for (const c of options.cosigners ?? []) {
-      const signature = await c.sign(body)
+      const signature = await c.sign(structuredClone(body))
       if (!signature) return null
       signed.push({ principalId: c.principalId, publicKey: c.publicKey, sign: () => signature })
     }
-    return await this.ledger.submit(signTransition(terms, plan, signed, options.others), { commandId: toHex(body.once.id) })
+    return await this.ledger.submit(signTransition(terms, plan, signed, options.others, body), { commandId: toHex(body.once.id) })
   }
 }
 /** Someone else who signs the same intent, wherever their key is. */

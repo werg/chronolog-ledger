@@ -1,6 +1,6 @@
 import {
   bytes as cborBytes, onceId, encodeFinding, encodeLedgerCbor, encodeLedgerImport, encodeResourceDescriptor, encodeTransitionIntent, FINDING, fromHex, MAX_PART_BYTES, record, sha256, statementDigest, statementType, toHex, U64_MAX, utf8,
-  type Capability, type CapabilitySpec, type ImportedRow, type IntentBody, type PredicateTarget, type Ownership, type Redeemer, type SignedStatement, type VersionedObject,
+  type Capability, type CapabilitySpec, type ImportedRow, type IntentBody, type PredicateTarget, type Ownership, type Redeemer, type SignedStatement, type VersionedObject, type TransitionIntent,
 } from '@chronolog-ledger/core'
 import { Bytes32Ty, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
 import {
@@ -151,8 +151,20 @@ function syntax(): Scenario[] {
   a.run('another authority cut', good, 'auth:authority_cut_mismatch@2', { edit: b => { b.authorityCutMs = 2n } })
   a.run('without the signer\'s key', good, 'auth:unknown_principal@2', { keys: [bob.publicKey] })
   a.run('a revoked signer', { ...good, ...by(alice, dave) }, 'auth:revoked@2')
-  a.run('a changed signature', good, 'auth:invalid_signature@2', { tamper: i => ({ ...i, signatures: i.signatures.map(flip) }) })
+  a.run('a changed signature', good, 'auth:invalid_signature@2', { tamper: i => ({ ...i, signatures: i.signatures.map(x => flip(x!)) }) })
   a.run('the signature of another transition', good, 'auth:invalid_signature@2', { tamper: i => ({ ...i, signatures: a.signed(pay(w, 99n)).signatures }) })
+  // Who signed the entry has signed what it holds, and brings the key for that. Everybody else signs the body
+  const all = SIGNERS.map(s => s.publicKey), empty = (i: TransitionIntent) => ({ ...i, signatures: i.signatures.map(() => null) })
+  a.run('entered by its signer', nothing, 'accepted', { author: alice.publicKey, keys: [] })
+  a.run('entered by one of its signers', { ...nothing, signers: both.signers }, 'accepted', { author: bob.publicKey, keys: [alice.publicKey] })
+  a.run('entered by somebody else', nothing, 'accepted', { author: bob.publicKey, keys: [alice.publicKey] })
+  a.run('entered by its signer, whose key comes twice', nothing, 'accepted', { author: alice.publicKey, keys: all })
+  a.run('entered by its signer and signed once more', good, 'auth:signed_twice@2', { author: alice.publicKey, tamper: () => a.signed(good) })
+  a.run('unsigned, entered by somebody else', good, 'auth:not_signed@2', { author: bob.publicKey, tamper: empty })
+  a.run('unsigned, entered by nobody known', good, 'auth:not_signed@2', { tamper: empty })
+  a.run('entered by one of its signers, unsigned by the other', { ...nothing, signers: both.signers }, 'auth:not_signed@2', { author: alice.publicKey, tamper: empty })
+  a.run('entered by a revoked signer', { ...good, ...by(alice, dave) }, 'auth:revoked@2', { author: dave.publicKey })
+  a.run('a statement of who entered it', { ...nothing, statements: [statement(['yes'], [alice])] }, 'accepted', { author: alice.publicKey, keys: [] })
   const st = statement(['yes'], [alice, bob]), mismatch = 'statement:mismatch@2'
   const says = (name: string, code: string, x: SignedStatement) => a.run(name, { ...good, statements: [x] }, code)
   a.run('a statement not carried', { ...good, statements: [st] }, mismatch, { statements: [] })
@@ -1143,12 +1155,15 @@ export function generated(seed: number, length: number): Scenario {
     accounts: [...b.genesis.accounts.map(a => ({ ...a, amount: 'unit' in a ? 1n : a.amount * 5n })), ...[carol, dave].map(who => has(who, b.gold, 30n))] } }
   const s = new Scenario('generated ' + seed, w.genesis, { sources: SOURCES, programs: r.chance(0.5) ? 'open' : 'genesis', revoked: r.chance(0.08) ? [dave.principalId] : [] })
   let live: VersionedObject[] = [...w.genesis.objects]
-  const minted = { unit: 10 }, past: IntentPlan[] = [], abroad = random(seed + 0x10000), pool = importable()
+  const minted = { unit: 10 }, past: IntentPlan[] = [], abroad = random(seed + 0x10000), entering = random(seed + 0x20000), pool = importable()
   for (let i = 0; i < length; i++) {
     const plan = past.length && r.chance(0.04) ? r.pick(past) : withImports(abroad, pool, generatedPlan(r, w, live, s.accounts(), minted))
     const edit = r.chance(0.12) ? change(r) : undefined
     s.now += BigInt(r.below(300))
-    const outputs = s.run('step', plan, null, { ...(edit ? { edit } : {}),
+    // Mostly somebody who signs it enters it, and now and then a signature is there that should not be, or none where one should
+    const author = entering.chance(0.2) ? undefined : (entering.chance(0.9) && SIGNERS.find(x => plan.signers.some(id => toHex(id) === toHex(x.principalId))) || entering.pick(SIGNERS)).publicKey
+    const slip = entering.chance(0.05) ? entering.pick([(x: Uint8Array | null) => x && null, (x: Uint8Array | null) => x ?? new Uint8Array(3309)]) : undefined
+    const outputs = s.run('step', plan, null, { ...(edit ? { edit } : {}), ...(author ? { author } : {}), ...(slip ? { tamper: i => ({ ...i, signatures: i.signatures.map(slip) }) } : {}),
       imports: abroad.chance(0.05) ? abroad.some(pool, 2) : (plan.imports ?? []).map(x => pool.find(c => c.value === x.from)!) })
     if (s.last?.code !== 'accepted') continue
     past.push(plan)

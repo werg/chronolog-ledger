@@ -61,6 +61,13 @@ export class TestLedger {
   state: LedgerState
   programs: 'open' | 'genesis' = 'genesis'
   private count = 0
+  /** Who enters what is run from now on, and so signs by that. */
+  private author: Signer | undefined
+  entering(author: Signer): this {
+    this.author = author
+    this.ref = { ...this.ref, author: author.principalId }
+    return this
+  }
 
   constructor(readonly signers: Signer[], start: Start = {}, ref: LedgerRef & { maxFuel?: bigint } = TEST_LEDGER) {
     this.ref = { maxFuel: TEST_LEDGER.maxFuel, ...ref }
@@ -93,7 +100,7 @@ export class TestLedger {
   /** Run a transaction, by itself or as this ledger's next step, without keeping the state. */
   run(transaction: Transaction, evidence: readonly Uint8Array[] = [], step = false): TestResult {
     const id = sha256(utf8('fact ' + ++this.count)), fact = { atMs: this.now, factId: id, request: id }
-    const r = step && this.history ? this.history.add(transaction, fact, evidence) : this.state.run(this.rules, { ...fact, transaction: encodeTransaction(transaction) }, evidence)
+    const r = step && this.history ? this.history.add(transaction, fact, evidence) : this.state.run(this.rules, { ...fact, transaction: encodeTransaction(transaction), author: this.author?.publicKey }, evidence)
     return { ...r, outputs: r.ok ? outputsOf(transaction, r.state) : [] }
   }
   /** Run a plan without keeping its result. */

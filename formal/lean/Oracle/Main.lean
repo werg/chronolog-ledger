@@ -70,6 +70,7 @@ structure Step where
   factId : Digest32
   /-- Chronolog's name of the request, from which come those of its effects. -/
   request : Digest32
+  author : Option ByteArray
   authorityCutMs : Nat
   revokedPrincipals : List PrincipalId
   roles : Table
@@ -145,9 +146,9 @@ def readImport (v : CborVal) : Result LedgerImport := do
     committee := ← Read.list readMember committee, row := ← readRow row, proof := ← Read.bytes proof }
 
 def readStep (v : CborVal) : Result Step := do
-  let .array [payload, at_, fact, request, cut, revoked, roles, programs, fuel, sources] := v | throw "oracle:step"
+  let .array [payload, at_, fact, request, author, cut, revoked, roles, programs, fuel, sources] := v | throw "oracle:step"
   return {
-    payload := ← Read.bytes payload, atMs := ← Read.u64 at_, factId := ← Read.digest fact, request := ← Read.digest request,
+    payload := ← Read.bytes payload, atMs := ← Read.u64 at_, factId := ← Read.digest fact, request := ← Read.digest request, author := ← Read.opt Read.bytes author,
     authorityCutMs := ← Read.u64 cut, revokedPrincipals := ← Read.list Read.digest revoked, roles := ← Read.list (pair Read.digest Read.bytes) roles,
     openPrograms := ← Read.flag programs, maxFuel := ← Read.u64 fuel, sources := ← Read.list readSource sources }
 
@@ -210,7 +211,7 @@ def Step.open_ (x : Step) : Except (String × Nat) Brought :=
 
 def Step.context (x : Step) (b : Brought) : BatchContext := {
   effectiveTimeMs := x.atMs, factId := x.factId, authorityCutMs := x.authorityCutMs,
-  keys := b.transaction.keys.map fun k => (principalId k, k), revokedPrincipals := x.revokedPrincipals, caps := x.roles,
+  keys := (x.author.toList ++ b.transaction.keys).map fun k => (principalId k, k), author := x.author.map principalId, revokedPrincipals := x.revokedPrincipals, caps := x.roles,
   openPrograms := x.openPrograms, remainingFuel := x.maxFuel, verify := fixtureVerify, commits := tree, effectId := x.effectId,
   statements := b.transaction.statements, sources := x.sources, imports := b.transaction.imports,
   findings := some ⟨b.evidence, fun _ _ _ => false, []⟩, bytes := b.bytes }

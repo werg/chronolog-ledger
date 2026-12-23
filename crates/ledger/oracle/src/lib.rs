@@ -137,14 +137,14 @@ fn row(r: &mut Reader) -> Read<(Key, Vec<u8>)> {
     Ok((key(r)?, r.bytes()?.to_vec()))
 }
 fn step(r: &mut Reader) -> Read<Step> {
-    r.tuple(10)?;
+    r.tuple(11)?;
     let role = |r: &mut Reader| {
         r.tuple(2)?;
         Ok((Cbor::read(r)?, Cbor::read(r)?))
     };
     Ok(Step {
         payload: Cbor::read(r)?,
-        fact: Fact { at_ms: Cbor::read(r)?, id: Cbor::read(r)?, request: Cbor::read(r)? },
+        fact: Fact { at_ms: Cbor::read(r)?, id: Cbor::read(r)?, request: Cbor::read(r)?, author: Cbor::read(r)? },
         cut_ms: Cbor::read(r)?,
         revoked: Cbor::read(r)?,
         roles: list(r, role)?,
@@ -199,6 +199,7 @@ fn judge(q: &Request, s: &Step) -> Option<(Answer, Writes)> {
         authority: Authority {
             cut_ms: s.cut_ms,
             keys: &x.transaction.keys,
+            author: s.fact.author.as_ref().filter(|_| !q.checkable),
             revoked: &s.revoked,
             roles: &s.roles,
             programs: if s.open { Programs::Open } else { Programs::Genesis },
@@ -272,7 +273,11 @@ fn answer_company(raw: &[u8]) -> Option<String> {
 }
 fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown: bool) -> Option<String> {
     let mut q = whole(raw, request).ok()?;
-    let steps = std::mem::take(&mut q.steps);
+    let mut steps = std::mem::take(&mut q.steps);
+    // A step does not show yet who signed its entry, so elsewhere nobody's signature on that counts
+    if shown {
+        steps.iter_mut().for_each(|s| s.fact.author = None);
+    }
     // Before the program hears anything: what it kept of a talk that nobody gets would change the next one
     if steps.iter().any(|s| s.cut_ms != 0 || !s.revoked.is_empty() || !s.roles.is_empty()) || steps.windows(2).any(|two| two[1].fact.at_ms < two[0].fact.at_ms) {
         return Some("[]".into());
@@ -289,7 +294,7 @@ fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown:
         let programs = if s.open { Programs::Open } else { Programs::Genesis };
         let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, sources: s.sources.clone(), programs, checkable: home });
         let place = host::Place { log: q.log_id, domain: q.domain_id.to_string(), creator: vec![], module: host::MODULE, config, keys: vec![] };
-        let fact = host::Fact { id: s.fact.id, request: s.fact.request, at_ms: s.fact.at_ms, payload: s.payload.to_vec() };
+        let fact = host::Fact { id: s.fact.id, request: s.fact.request, at_ms: s.fact.at_ms, author: s.fact.author.as_ref().map(|key| key.to_vec()), payload: s.payload.to_vec() };
         host.said = Some(Vec::new());
         let most = host.bound(&place, &[&fact.payload])[0].0;
         let mut done = host.run(shelf, &place, &state, &[fact], host::Wants { trace: shown.then_some("evidence"), ..host::Wants::default() });

@@ -289,7 +289,11 @@ record! { IntentBody {
     outputs: Vec<ProposedObject> = "proposedOutputs",
     signers: Vec<Id> = "requiredSigners",
 } }
-record! { TransitionIntent { body: IntentBody = "body", signatures: Vec<Signature> = "signatures", } }
+record! {
+    /// `signatures` has one place for each of the body's `requiredSigners`. It is empty for whoever signed the entry this comes in, and for nobody else:
+    /// that signature covers the body too, and there is one way to write it.
+    TransitionIntent { body: IntentBody = "body", signatures: Vec<Option<Signature>> = "signatures", }
+}
 
 record! {
     /// Something principals signed outside the transition: an agreement, a vote, a quote. `type_id` is the

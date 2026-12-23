@@ -101,6 +101,8 @@ export interface StepOptions {
   /** The ledger rebound for this transition only. */
   binding?: Partial<Binding>
   keys?: readonly Uint8Array[]
+  /** The key that signed the entry; nobody's that counts when absent. */
+  author?: Uint8Array
   /** Statements the fact carries in place of those the plan names. */
   statements?: readonly (SignedStatement | Uint8Array)[]
   /** The imports the fact carries. */
@@ -127,6 +129,7 @@ export interface Step {
   factId: Uint8Array
   /** Chronolog's name of the request, from which come those of its effects. */
   request: Uint8Array
+  author: Uint8Array | null
   binding: Binding
 }
 export interface Row { code: string; root: string; fuel: bigint; effects: readonly { id: string; slot: string; topic: string; payload: string }[] }
@@ -141,7 +144,7 @@ export const transactionOf = (intent: Uint8Array, keys: readonly Uint8Array[], s
   cat(Uint8Array.of(0xa4), encode('keys'), list(keys.map(k => encode(k))), encode('intent'), intent, encode('imports'), list(imports), encode('statements'), list(statements))
 
 const sources = (all: readonly ImportSource[]) => all.map(x => [x.logId, x.domainId, x.committeeConfigHash])
-const stepOf = ({ evidence, transaction, time, factId, request, binding: b }: Step) => [encode({ evidence, transaction }), time, factId, request, b.cut, b.revoked, b.caps.map(([p, role]) => [p, utf8(role)]),
+const stepOf = ({ evidence, transaction, time, factId, request, author, binding: b }: Step) => [encode({ evidence, transaction }), time, factId, request, author, b.cut, b.revoked, b.caps.map(([p, role]) => [p, utf8(role)]),
   b.programs === 'open', b.maxFuel, sources(b.sources)]
 
 export class Scenario {
@@ -204,7 +207,7 @@ export class Scenario {
     const at = plan.signers[0] ?? (first ? accountOf(first) : fixed(1))
     const body = buildIntent(LEDGER, { ...plan, once: { id, at, ...plan.once } })
     o.edit?.(body)
-    const intent = signIntent(body, SIGNERS)
+    const intent = signIntent(body, SIGNERS, o.author && principalId(o.author))
     return o.tamper ? o.tamper(intent) : intent
   }
   /** Add a transition and run it. Returns its outputs, none when it is refused. */
@@ -215,7 +218,7 @@ export class Scenario {
   /** Add a transition from its bytes. */
   add(name: string, intent: Uint8Array, statements: readonly Uint8Array[], expected: string | null, o: StepOptions = {}): VersionedObject[] {
     const time = o.time ?? this.now, id = this.name + ' ' + this.steps.length
-    const step: Step = { name, expected, intent, evidence: o.evidence ?? [], time, factId: sha256(utf8(id)), request: sha256(utf8('request ' + id)), binding: { ...this.binding, ...o.binding },
+    const step: Step = { name, expected, intent, evidence: o.evidence ?? [], time, factId: sha256(utf8(id)), request: sha256(utf8('request ' + id)), author: o.author ?? null, binding: { ...this.binding, ...o.binding },
       transaction: transactionOf(intent, o.keys ?? SIGNERS.map(s => s.publicKey), statements, (o.imports ?? []).map(x => x.bytes)) }
     const said = this.state().step(encode(stepOf(step))) as RustRow & { outputs: string[] }
     this.steps.push(step)

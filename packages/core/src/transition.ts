@@ -196,7 +196,11 @@ export interface IntentBody {
   definitions: ResourceDescriptor[]
   proposedOutputs: ProposedObject[]
 }
-export interface TransitionIntent { body: IntentBody; signatures: Uint8Array[] }
+/**
+ * `signatures` has one place for each of the body's `requiredSigners`. It is null for whoever signs the entry this comes in, and for nobody else:
+ * that signature covers the body too.
+ */
+export interface TransitionIntent { body: IntentBody; signatures: (Uint8Array | null)[] }
 
 /**
  * Something principals signed outside the transaction: an agreement, a vote, a quote. `typeId` is
@@ -337,7 +341,7 @@ export const encodeIntentBody = (b: IntentBody): CborVal => toCbor({
       identity: o.identity.kind === 'successor' ? { kind: 'successor', inputIndex: checkIndex(o.identity.inputIndex) } : { kind: o.identity.kind } })),
   })
 export const encodeTransitionIntent = (i: TransitionIntent): CborVal =>
-  record({ body: encodeIntentBody(i.body), signatures: array(i.signatures.map(s => bytes(fixedBytes(s, 3309)))) })
+  record({ body: encodeIntentBody(i.body), signatures: toCbor(i.signatures.map(s => s && fixedBytes(s, 3309))) })
 export const encodeStatementCore = (s: StatementCore): CborVal => toCbor({ logId: fixedBytes(s.logId), domainId: s.domainId,
   authorityCutMs: checkedUint(s.authorityCutMs), typeId: fixedBytes(s.typeId), signers: wireIds(s.signers), payload: s.payload })
 export const encodeSignedStatement = (s: SignedStatement): CborVal =>
@@ -469,7 +473,7 @@ const readBody = fields<IntentBody>({
 type Encoded = CborVal | Uint8Array
 export const decodeIntentBody = (v: Encoded) => readValue(v, readBody)
 export const decodeTransitionIntent = (v: Encoded) =>
-  readPart(v, fields<TransitionIntent>({ body: readBody, signatures: list(signature) }))
+  readPart(v, fields<TransitionIntent>({ body: readBody, signatures: list(nullable(signature)) }))
 export const decodeVersionedObject = (v: Encoded) => readValue(v, fields<VersionedObject>({
   ...content, objectId: digest, version: u64 }))
 export const decodeLaidRow = (v: Encoded) => readValue(v, fields<LaidRow>({ owner: digest, resourceId: digest, amount, laid: readLaying }))

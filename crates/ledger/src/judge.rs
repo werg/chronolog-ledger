@@ -4,7 +4,7 @@ use crate::findings::{
     domain_hash, is_step, rules_hash, step_input_hash, step_keys_hash, steps_root, transaction_hash, Above, Claim, Evidence, Finding, LedgerRules,
     OneStep, StepInput, StepLeaf, Transaction,
 };
-use crate::ids::{sha256, Id};
+use crate::ids::{sha256, Id, PublicKey};
 use crate::imports::{ImportedRow, LedgerImport};
 use crate::messages::{judge_message, Shown};
 use crate::state::{require, Fault, Host, OrRefuse, Rule, State, Stop, Verdict};
@@ -108,6 +108,8 @@ pub struct Fact {
     pub at_ms: u64,
     pub id: Id,
     pub request: Id,
+    /// The key that signed it, if that is known.
+    pub author: Option<PublicKey>,
 }
 impl<H: Host> Judge<'_, H> {
     /// What another ledger's own program says of a transaction over a witness of its topics.
@@ -147,7 +149,7 @@ impl<H: Host> Judge<'_, H> {
         if !is_timely(from_ms, &s, claim) || *clock_ms != s.at_ms || last && (*after != claim.to || *clock_ms != claim.to_ms) {
             return Ok(false);
         }
-        let fact = Fact { at_ms: s.at_ms, id: s.fact_id, request: s.request };
+        let fact = Fact { at_ms: s.at_ms, id: s.fact_id, request: s.request, author: None };
         let shown = Shown { witness, edit_keys: edit_keys.as_deref(), committed: *committed };
         let Some(names) = Names::open(&from, above)? else { return Ok(false) };
         match self.run(rules, &claim.rules, above, &s.transaction, &fact, &shown)? {
@@ -188,7 +190,7 @@ impl<H: Host> Judge<'_, H> {
                     return Ok(false);
                 }
                 // Effects are named only by what is accepted
-                let fact = Fact { at_ms: f.at_ms, id: f.input, request: f.input };
+                let fact = Fact { at_ms: f.at_ms, id: f.input, request: f.input, author: None };
                 let shown = Shown { witness, edit_keys: None, committed: None };
                 // Whatever may be asked for and no honest ledger can take has to be shown as refused, or every post would fall for it (Spec 07 §7.1).
                 // So a refusal counts whatever its reason, and so does what this ledger knows not to be so. Malformed evidence shows nothing

@@ -176,8 +176,19 @@ fn history(random: &mut Random, place: &Place, count: usize) -> Vec<Fact> {
             let version = t.intent.body.inputs.first().map_or(0, |x| x.object.version + 1);
             objects.push((HeldRef { holder: Some(who(to)), version, object_id: id }, to));
         }
+        // Whoever enters it signs by that, unless they enter it for somebody else
+        let author = match random.below(4) {
+            0 => None,
+            1 => Some(person(PEOPLE).to_vec()),
+            _ => {
+                let key = t.keys.remove(0);
+                // Now and then once too often, which no ledger takes
+                if random.below(12) > 0 { t.intent.signatures = vec![None]; }
+                Some(key.to_vec())
+            }
+        };
         let payload = if random.below(20) == 0 { vec![0xff; 30] } else { payload(&t) };
-        Fact { id: random.id(), request: random.id(), at_ms: now, payload }
+        Fact { id: random.id(), request: random.id(), at_ms: now, author, payload }
     }).collect()
 }
 
@@ -262,7 +273,7 @@ fn two_nodes_become_one_that_was_never_loaded() {
         let datum = |n: u8| Canonical::new(encode(&std::rc::Rc::<[u8]>::from(vec![n; match n { 1 => 3000, 2 => 1000, _ => 9 }])).into()).unwrap();
         let mut fact = |plan| {
             let t = transaction(&place, plan);
-            (Fact { id: random.id(), request: random.id(), at_ms: 0, payload: payload(&t) }, t.intent.body.tx_id())
+            (Fact { id: random.id(), request: random.id(), at_ms: 0, author: None, payload: payload(&t) }, t.intent.body.tx_id())
         };
         let mut objects = vec![];
         for n in 1..=6 {
@@ -308,11 +319,12 @@ fn the_rules_alone_say_the_same() {
     }
     head(&mut out, 4, facts.len() as u64);
     for fact in &facts {
-        head(&mut out, 4, 10);
+        head(&mut out, 4, 11);
         write_bytes(&mut out, &fact.payload);
         fact.at_ms.write(&mut out);
         fact.id.write(&mut out);
         fact.request.write(&mut out);
+        fact.author.as_ref().map(|key| std::rc::Rc::<[u8]>::from(&key[..])).write(&mut out);
         0u64.write(&mut out);
         out.extend([0x80, 0x80]);
         true.write(&mut out);
@@ -489,7 +501,7 @@ fn what_has_run_out_stays_so() {
     let gold = asset(&place);
     let mut one = Host::default();
     let first = one.start(&mut shelf, &place, &genesis()).state;
-    let fact = |random: &mut Random, at_ms, plan: Plan| Fact { id: random.id(), request: random.id(), at_ms, payload: payload(&transaction(&place, plan)) };
+    let fact = |random: &mut Random, at_ms, plan: Plan| Fact { id: random.id(), request: random.id(), at_ms, author: None, payload: payload(&transaction(&place, plan)) };
     let pays = |plan: Plan, from: usize| Plan { pay: pay(gold, from, 3, 5), ..plan };
     // A payment, up to its end and after it, whatever date anybody wrote
     for (now, code) in [(100, "accepted"), (101, "bounds:invalid_window")] {
@@ -499,7 +511,7 @@ fn what_has_run_out_stays_so() {
     // The same for a row that anybody may take from until a day
     let lay = transaction(&place, Plan { pay: Some(Pay(Source::Balance { owner: who(1), resource_id: gold }, 1, 5, Some(gift(gold, 2)))), ..Plan::by(1, forever([50; 32])) });
     let row = Source::Row { id: row_id(&lay.intent.body.tx_id(), 0) };
-    let laid = one.run(&mut shelf, &place, &first, &[Fact { id: random.id(), request: random.id(), at_ms: 150, payload: payload(&lay) }], PLAIN);
+    let laid = one.run(&mut shelf, &place, &first, &[Fact { id: random.id(), request: random.id(), at_ms: 150, author: None, payload: payload(&lay) }], PLAIN);
     assert_eq!(laid.judged[0].code, "accepted");
     for (now, code) in [(172_799_999, "accepted"), (172_800_000, "row:not_allowed")] {
         let fact = fact(&mut random, now, Plan { pay: Some(Pay(row.clone(), 2, 5, None)), ..Plan::by(2, forever([now as u8; 32])) });
@@ -531,7 +543,7 @@ fn nothing_is_carried_out_twice() {
         ..Plan::by(1, until(days * 24 * 60, sha256(&[to as u8, days as u8])))
     };
     let mut run = |at_day: u64, plan: Plan| {
-        let fact = Fact { id: random.id(), request: random.id(), at_ms: at_day * day, payload: payload(&transaction(&place, plan)) };
+        let fact = Fact { id: random.id(), request: random.id(), at_ms: at_day * day, author: None, payload: payload(&transaction(&place, plan)) };
         let done = one.run(&mut shelf, &place, &state, &[fact], PLAIN);
         state = done.state;
         done.judged[0].code.clone()

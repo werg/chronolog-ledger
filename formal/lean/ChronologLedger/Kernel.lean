@@ -57,7 +57,10 @@ structure BatchContext where
   effectiveTimeMs : Nat
   factId : Digest32
   authorityCutMs : Nat
+  /-- The keys that the fact brings and that of who signed it, by principal. -/
   keys : Table
+  /-- Who signed the entry, by the word of whoever took it in. -/
+  author : Option PrincipalId := none
   revokedPrincipals : List PrincipalId := []
   caps : Table := []
   /-- Whether transitions may add programs. -/
@@ -243,13 +246,26 @@ def syntaxStage (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : R
 
 /-! ## Stage 2: signatures -/
 
+/-- The key of a principal who may still sign. -/
+def keyOf (c : BatchContext) (p : PrincipalId) : Result ByteArray := do
+  let some key := c.keys.lookup p | .error "auth:unknown_principal"
+  require (key.size = 1952 ∧ principalId key = p) "auth:unknown_principal"
+  require (p ∉ c.revokedPrincipals) "auth:revoked"
+  .ok key
+
 def checkSignature (c : BatchContext) (message : Digest32) (p : PrincipalId × ByteArray) : Result Unit := do
-  match c.keys.lookup p.1 with
-  | none => .error "auth:unknown_principal"
-  | some key => do
-    require (key.size = 1952 ∧ principalId key = p.1) "auth:unknown_principal"
-    require (p.1 ∉ c.revokedPrincipals) "auth:revoked"
-    require (p.2.size = 3309 ∧ c.verify key message p.2 = true) "auth:invalid_signature"
+  let key ← keyOf c p.1
+  require (p.2.size = 3309 ∧ c.verify key message p.2 = true) "auth:invalid_signature"
+
+/-- A signer's place in the transaction. The signature on the entry covers its body, so its author has none here, and nobody else can do without. -/
+def checkSigner (c : BatchContext) (message : Digest32) (p : PrincipalId × Option ByteArray) : Result Unit := do
+  match p.2 with
+  | some signature => do
+    require (c.author ≠ some p.1) "auth:signed_twice"
+    checkSignature c message (p.1, signature)
+  | none => do
+    require (c.author = some p.1) "auth:not_signed"
+    let _ ← keyOf c p.1
 
 def checkStatement (c : BatchContext) (b : IntentBody) (p : Digest32 × SignedStatement) : Result (Digest32 × StatementCore) := do
   let core := p.2.core
@@ -266,7 +282,7 @@ def checkStatement (c : BatchContext) (b : IntentBody) (p : Digest32 × SignedSt
 def authenticate (c : BatchContext) (tx : TransitionIntent) (id : Digest32) : Result (List (Digest32 × StatementCore)) := do
   let b := tx.body
   require (c.authorityCutMs = b.authorityCutMs) "auth:authority_cut_mismatch"
-  each (checkSignature c (sigPayload b.logId b.domainId id)) (b.requiredSigners.zip tx.signatures)
+  each (checkSigner c (sigPayload b.logId b.domainId id)) (b.requiredSigners.zip tx.signatures)
   require (c.statements.length = b.statementDigests.length) "statement:mismatch"
   collect (checkStatement c b) (b.statementDigests.zip c.statements)
 

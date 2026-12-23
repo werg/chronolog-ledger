@@ -23,7 +23,7 @@ class Recorded extends TestLedger {
   asked: Uint8Array = new Uint8Array()
   override run(transaction: Transaction, evidence: readonly Uint8Array[] = []): TestResult {
     const { ref: { logId, domainId, maxFuel }, state, programs, sources, now: atMs } = this, encoded = encodeTransaction(transaction), id = transactionHash(encoded)
-    const steps = [...this.past.get(state)!, [encodePayload(encoded, evidence), atMs, id, id, 0n, [], [], programs === 'open', maxFuel, sources.map(x => [x.logId, x.domainId, x.committeeConfigHash])]]
+    const steps = [...this.past.get(state)!, [encodePayload(encoded, evidence), atMs, id, id, null, 0n, [], [], programs === 'open', maxFuel, sources.map(x => [x.logId, x.domainId, x.committeeConfigHash])]]
     const r = state.run(this.rules, { transaction: encoded, atMs, factId: id, request: id }, evidence)
     this.asked = encode([logId, domainId, false, startRows(this.from), steps])
     if (r.ok) this.past.set(r.state, steps)

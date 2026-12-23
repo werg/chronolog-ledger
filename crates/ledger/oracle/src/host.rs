@@ -71,11 +71,13 @@ pub struct Fact {
     pub id: Id,
     pub request: Id,
     pub at_ms: u64,
+    /// The key that signed it, by the word of this host.
+    pub author: Option<Vec<u8>>,
     pub payload: Vec<u8>,
 }
 impl Fact {
     pub fn write(&self, out: &mut Vec<u8>) {
-        Map::new().bytes("id", &self.id).bytes("request", &self.request).bytes("author", &[7; 32]).number("atMs", self.at_ms).bytes("payload", &self.payload).bytes("seal", &[]).write(out);
+        Map::new().bytes("id", &self.id).bytes("request", &self.request).maybe("author", self.author.as_deref()).number("atMs", self.at_ms).bytes("payload", &self.payload).bytes("seal", &[]).write(out);
     }
 }
 

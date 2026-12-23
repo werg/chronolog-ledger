@@ -8,8 +8,15 @@ import { encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
 export interface LedgerId { logId: Uint8Array; domainId: string }
 /** The ledger an intent is for, and the authority cut it names. */
 export interface LedgerRef extends LedgerId { authorityCutMs: bigint }
-/** With the most fuel one transition of it may count (`WalletLedger.bound`), by the binding in force. */
-export interface LedgerTerms extends LedgerRef { maxFuel: bigint }
+export interface LedgerTerms extends LedgerRef {
+  /** The most fuel one transition of it may count (`WalletLedger.bound`), by the binding in force. */
+  maxFuel: bigint
+  /**
+   * The principal who signs the entries of this device, where that signature counts for what an entry holds. Left out
+   * where it does not: the entry goes in for somebody else, or the ledger's steps are checked by others (Spec 11 §2).
+   */
+  author?: Uint8Array | null
+}
 /** What a predicate is given to judge one thing by. */
 export interface Judged { redeemer?: Uint8Array; fuel?: bigint }
 /** An object as far as a plan has to know it: whose it is tells where it lies. */
@@ -178,28 +185,30 @@ const signerFor = (signers: readonly Signer[], who: Uint8Array) => {
   if (!s) throw new TypeError('intent: missing signer')
   return s
 }
-export function signIntent(body: IntentBody, signers: readonly Signer[]): TransitionIntent {
+const is = (a: Uint8Array | null | undefined, b: Uint8Array) => !!a && equalBytes(a, b)
+/** `author` signs the entry, and with it the body: their place stays empty. */
+export function signIntent(body: IntentBody, signers: readonly Signer[], author?: Uint8Array | null): TransitionIntent {
   const payload = sigPayload(body.logId, body.domainId, txId(body))
-  return { body, signatures: body.requiredSigners.map(who => signerFor(signers, who).sign(payload)) }
+  return { body, signatures: body.requiredSigners.map(who => is(author, who) ? null : signerFor(signers, who).sign(payload)) }
 }
-/** Everybody whose key a transition brings: who signs it, and who signed its statements. */
-const signersOf = (body: IntentBody, statements: readonly SignedStatement[]) =>
-  [...body.requiredSigners, ...statements.flatMap(s => s.core.signers)].filter((x, i, all) => all.findIndex(y => equalBytes(x, y)) === i)
+/** Everybody whose key a transition brings: who signs it, and who signed its statements, but for the entry's author, whose key comes with that. */
+const signersOf = (body: IntentBody, statements: readonly SignedStatement[], author?: Uint8Array | null) =>
+  [...body.requiredSigners, ...statements.flatMap(s => s.core.signers)].filter((x, i, all) => !is(author, x) && all.findIndex(y => equalBytes(x, y)) === i)
 /** Their keys, among those of `people`. */
-export const keysOf = (body: IntentBody, statements: readonly SignedStatement[], people: readonly Principal[]): Uint8Array[] => signersOf(body, statements).map(who => {
+export const keysOf = (body: IntentBody, statements: readonly SignedStatement[], people: readonly Principal[], author?: Uint8Array | null): Uint8Array[] => signersOf(body, statements, author).map(who => {
   const p = people.find(x => equalBytes(x.principalId, who))
   if (!p) throw new TypeError('intent: missing key')
   return p.publicKey
 })
-/** A signed transition ready to submit: the intent, its statements and every key a replica needs to check them. */
-export function signTransition(ledger: LedgerTerms, plan: IntentPlan, signers: readonly Signer[], others: readonly Principal[] = []) {
-  const body = buildIntent(ledger, plan), carried = carriedBy(ledger, plan)
-  return { intent: signIntent(body, signers), keys: keysOf(body, carried.statements, [...signers, ...others]), ...carried }
+/** A signed transition ready to submit: the intent, its statements and every key a replica needs to check them. `body`: the plan's, if it was made and looked at before. */
+export function signTransition(ledger: LedgerTerms, plan: IntentPlan, signers: readonly Signer[], others: readonly Principal[] = [], body = buildIntent(ledger, plan)) {
+  const carried = carriedBy(ledger, plan)
+  return { intent: signIntent(body, signers, ledger.author), keys: keysOf(body, carried.statements, [...signers, ...others], ledger.author), ...carried }
 }
 /** The bytes of the fact that a plan makes, with room for everybody's signature: what is still missing then is as long as this. */
-export function unsignedPayload(ledger: LedgerRef, plan: IntentPlan, body: IntentBody): Uint8Array {
-  const { evidence, ...carried } = carriedBy(ledger, plan), intent = { body, signatures: body.requiredSigners.map(() => new Uint8Array(3309)) }
-  return encodePayload(encodeTransaction({ intent, keys: signersOf(body, carried.statements).map(() => new Uint8Array(1952)), ...carried }), evidence)
+export function unsignedPayload(ledger: LedgerTerms, plan: IntentPlan, body: IntentBody): Uint8Array {
+  const { evidence, ...carried } = carriedBy(ledger, plan), intent = { body, signatures: body.requiredSigners.map(who => is(ledger.author, who) ? null : new Uint8Array(3309)) }
+  return encodePayload(encodeTransaction({ intent, keys: signersOf(body, carried.statements, ledger.author).map(() => new Uint8Array(1952)), ...carried }), evidence)
 }
 export function signStatement(ledger: LedgerRef, typeId: Uint8Array, payload: Uint8Array, signers: readonly Signer[]): SignedStatement {
   const core: StatementCore = { logId: ledger.logId, domainId: ledger.domainId, authorityCutMs: ledger.authorityCutMs, typeId, payload, signers: signers.map(s => s.principalId).sort(compareBytes) }

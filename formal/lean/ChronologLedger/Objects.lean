@@ -448,9 +448,10 @@ def encodeIntentBody (b : IntentBody) := fields [
   ("revocations", .array (b.revocations.map (·.encode))), ("programs", byteStrings b.programs), ("definitions", .array (b.definitions.map (·.encode))),
   ("proposedOutputs", .array (b.proposedOutputs.map (·.encode)))]
 
+/-- `signatures` has one place for each of `requiredSigners`: none for whoever signed the entry, since that signature covers the body too. -/
 structure TransitionIntent where
   body : IntentBody
-  signatures : List ByteArray
+  signatures : List (Option ByteArray)
 
 /-- Something principals signed outside the transaction; each signer signs `statementDigest`. -/
 structure StatementCore where
@@ -779,7 +780,7 @@ def grant (v : CborVal) : Result GrantRecord := do
 /-- A transition as a fact carries it. -/
 def transitionIntent (v : CborVal) : Result TransitionIntent := do
   let [b, sigs] ← record ["body", "signatures"] v | throw invalid
-  return ⟨← intentBody b, ← list signature sigs⟩
+  return ⟨← intentBody b, ← list (opt signature) sigs⟩
 
 def supply (resourceId : ResourceId) (v : CborVal) : Result SupplyRecord := do
   let [m, b, c] ← record ["totalMinted", "totalBurned", "circulating"] v | throw invalid
