@@ -663,6 +663,11 @@ The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 
 
 **A coin** is a commitment of 32 bytes in two steps: `inner` over owner and 32 random bytes, then the coin over asset, amount and `inner`. The owner is a hash of the person's id *and* their lasting secret. Coins lie in one list for all assets, so that a rare asset hides in the same crowd.
 
+**In the list a coin stands together with the entry that made it:** a hash of coin, entry id and place in that entry. Its *mark* is a hash of the owner's lasting secret and that.
+
+- So whoever paid into a coin can't tell when it is spent. They know its random bytes, and not the secret.
+- *Without the entry's id* a payer could use the same random bytes twice. Both coins would have one mark, and the payee could spend only one of them. No state has to be read for this, so a coin stays an add.
+
 ```text
 Hidden = { log, domain, rules, atMs, coins, seats, marks: [ Id ], new: [ Id ], notes: [ bytes ],
            out: null | { asset, amount, to }, fee, proof }
@@ -672,6 +677,8 @@ Hidden = { log, domain, rules, atMs, coins, seats, marks: [ Id ], new: [ Id ], n
 - **There is no sender, no card, no number and no entry before.** The proof stands where a signature would, and is made for the id of this entry.
 - **What the proof shows:** each mark belongs to a coin under `coins`, or to an empty one of amount 0. All of them have one owner, and in the seat of the *same person* under `seats` stand their current secret and this lasting one. What goes in equals what comes out with the fee, for each asset, and every amount is below 2^128.
 - *Always the same number of marks and of new coins,* filled up with empty ones. Otherwise their number would tell something. Three of each allow one coin of the asset, one for the fee and one more to join small ones.
+
+**A ledger chooses it in its config,** and without that choice there is none (`hidden: false`). A currency that is bought with money and paid without anybody seeing who and how much may be restricted by law in some places, so whoever starts a ledger decides that knowingly. If it is switched off later, nothing more goes in, and what is inside can still be spent and taken out. Nobody loses a coin by a change of rules.
 
 **The way in needs no proof.** An ordinary payment pays a named amount to an `inner` instead of a person, and the ledger makes the coin from it itself. So whoever pays by name can also pay straight into somebody's coin.
 
