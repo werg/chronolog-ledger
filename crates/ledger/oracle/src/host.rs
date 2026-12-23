@@ -158,6 +158,8 @@ pub struct Host {
     pub others: HashMap<Id, Box<Other>>,
     /// Nodes that were given in all, how often something was asked, and how many signatures.
     pub given: usize,
+    /// Those of the last run that were asked for after everything was judged.
+    pub late: usize,
     pub asked: usize,
     pub checked: usize,
     /// All that was said, message and answer.
@@ -171,7 +173,7 @@ impl Default for Host {
     fn default() -> Self {
         Self {
             program: Program::default(), known: Known::default(), verify: |key, message, signature| sign(key, message) == signature, open: Vec::new(), others: HashMap::new(),
-            given: 0, asked: 0, checked: 0, said: None, mistakes: None, gives_up: false,
+            given: 0, late: 0, asked: 0, checked: 0, said: None, mistakes: None, gives_up: false,
         }
     }
 }
@@ -398,7 +400,9 @@ impl Host {
             assert!(judged.fuel <= *most);
             judged
         }).collect();
+        let before = self.given;
         let answer = self.next(shelf);
+        self.late = self.given - before;
         let mut done = Done { judged, ..self.done(shelf, &answer, &mut state) };
         // What only came in, in the order of the facts
         let mut adds = BTreeMap::<String, Vec<Vec<u8>>>::new();

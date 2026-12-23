@@ -159,9 +159,9 @@ pub fn verdict(v: &Verdict) -> Vec<u8> {
         Verdict::None => says("none"),
         Verdict::Short => says("short"),
         Verdict::Keys => says("keys"),
-        Verdict::Outcome { code, stage, fuel, roots } => {
+        Verdict::Outcome { code, stage, fuel, answer, roots } => {
             let root = |root: &Option<Id>, out: &mut Vec<u8>| Map::new().maybe("root", root.as_ref().map(|id| &id[..])).write(out);
-            says("outcome").text("code", code).text("stage", stage).number("fuel", *fuel).list("topics", roots, root)
+            says("outcome").text("code", code).text("stage", stage).number("fuel", *fuel).bytes("answer", answer).list("topics", roots, root)
         }
     }
     .encode()
@@ -173,6 +173,8 @@ pub fn write_roots(roots: &[(usize, Option<Id>)], out: &mut Vec<u8>) {
         Map::new().number("at", *at as u64).maybe("root", root.as_ref().map(|id| &id[..])).write(out);
     }
 }
+/// The longest answer to an author that a host takes.
+const MAX_ANSWER: usize = 65_536;
 /// Another program's verdict. It may have been written by anybody.
 pub fn read_verdict(bytes: &[u8]) -> Read<Verdict> {
     let mut f = Fields::open(bytes)?;
@@ -181,7 +183,11 @@ pub fn read_verdict(bytes: &[u8]) -> Read<Verdict> {
         "none" => Verdict::None,
         "short" => Verdict::Short,
         "keys" => Verdict::Keys,
-        "outcome" => Verdict::Outcome { code: f.text("code")?.into(), stage: f.text("stage")?.into(), fuel: f.get("fuel")?, roots: f.maps("topics", |t| t.some("root"))? },
+        "outcome" => {
+            let (code, stage, fuel, answer) = (f.text("code")?.into(), f.text("stage")?.into(), f.get("fuel")?, f.bytes("answer")?.to_vec());
+            ensure(answer.len() <= MAX_ANSWER)?;
+            Verdict::Outcome { code, stage, fuel, answer, roots: f.maps("topics", |t| t.some("root"))? }
+        }
         _ => return Err(Malformed),
     };
     f.end()?;

@@ -755,19 +755,27 @@ impl Program {
         let mut missing = None;
         for (at, g) in self.given.iter().enumerate() {
             let Ok(tree) = self.topics.tree_mut(&g.topic) else { continue };
-            if !tree.has_changed() {
+            if !tree.has_changed() && !tree.owes_nodes() {
                 continue;
             }
-            match within(&g.topic, tree.commit(keys_too)) {
+            let mut commit = || {
+                let keys = if tree.has_changed() { Some(tree.commit(keys_too)?) } else { None };
+                Ok((keys, tree.nodes()))
+            };
+            let nodes = within(&g.topic, commit()).and_then(|(keys, nodes)| {
+                self.edited.extend(keys.map(|keys| (g.topic, keys)));
+                within(&g.topic, nodes)
+            });
+            match nodes {
                 Err(stop @ Stop::Fault(Fault::Missing(Some(topic), digest))) => {
                     self.asked.wanted.borrow_mut().nodes.insert((topic, digest));
                     missing = Some(stop);
-                    continue;
                 }
-                done => self.edited.insert(g.topic, done?),
-            };
-            let before = self.nodes.len();
-            self.nodes.extend(tree.nodes()?.into_iter().map(|node| NewNode { topic: at, before, node }));
+                nodes => {
+                    let before = self.nodes.len();
+                    self.nodes.extend(nodes?.into_iter().map(|node| NewNode { topic: at, before, node }));
+                }
+            }
         }
         missing.map_or_else(|| Ok(core::mem::take(&mut self.edited)), Err)
     }
@@ -930,7 +938,7 @@ impl Program {
                 }
                 roots.push(tree.root());
             }
-            Ok(Verdict::Outcome { code: judged.code.into(), stage: stage(judged.stage).into(), fuel: judged.fuel, roots })
+            Ok(Verdict::Outcome { code: judged.code.into(), stage: stage(judged.stage).into(), fuel: judged.fuel, answer: judged.answer, roots })
         });
         match judged {
             Err(Stop::Fault(Fault::Missing(..))) => Ok(Ok(Verdict::Short)),

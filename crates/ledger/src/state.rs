@@ -245,8 +245,8 @@ pub enum Verdict {
     Short,
     /// The keys that the step's signer committed to do not fit it.
     Keys,
-    /// `roots`: of the topics that were shown, in their order; none for one with nothing in it.
-    Outcome { code: String, stage: String, fuel: u64, roots: Vec<Option<Id>> },
+    /// `answer`: what the program told the transaction's author. `roots`: of the topics that were shown, in their order; none for one with nothing in it.
+    Outcome { code: String, stage: String, fuel: u64, answer: Vec<u8>, roots: Vec<Option<Id>> },
 }
 
 /// What the rules ask of whoever runs them.

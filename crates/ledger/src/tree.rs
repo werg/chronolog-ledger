@@ -46,6 +46,8 @@ pub struct Tree {
     long: RefCell<Option<BTreeMap<Id, Vec<u8>>>>,
     /// The state since which it is noted what is looked into.
     noted: At,
+    /// Whether a commit made nodes that were not given yet.
+    owes: bool,
 }
 
 /// Where a row stands in its topic. Steps are byte strings: each begins with a 2.
@@ -73,7 +75,7 @@ impl Tree {
     fn with(store: Store, source: Source, root: At) -> Self {
         let roots = root.map(|root| (store.digest(root), root)).into_iter().collect();
         let (written, emptied) = (BTreeMap::new(), BTreeSet::new());
-        Self { parts: RefCell::new(Parts { store, source }), root, written, emptied, roots, long: RefCell::new(None), noted: None }
+        Self { parts: RefCell::new(Parts { store, source }), root, written, emptied, roots, long: RefCell::new(None), noted: None, owes: false }
     }
     /// The topic with this root. `keys` for a private one, and only then.
     pub fn open(root: Option<&Id>, keys: Option<&StateKeys>) -> Rule<Self> {
@@ -103,6 +105,7 @@ impl Tree {
     pub fn go(&mut self, root: Option<&Id>) -> Rule<()> {
         self.written.clear();
         self.emptied.clear();
+        self.owes = false;
         self.long.take();
         self.root = self.state(root)?;
         if let Parts { store, source: Source::Nodes(nodes) } = self.parts.get_mut() {
@@ -195,6 +198,7 @@ impl Tree {
         let after = nodes.edit(store, before, &edits).map_err(fault)?;
         self.root = something(store, after)?;
         self.roots.extend(self.root.map(|root| (store.digest(root), root)));
+        self.owes = true;
         Ok(keys)
     }
     /// The same for somebody who holds only the keys of this one edit. False if they do not cover it.
@@ -232,12 +236,18 @@ impl Tree {
     pub fn has_changed(&self) -> bool {
         !self.written.is_empty()
     }
-    /// The nodes of the state after the last commit that were not in the one it went to and were not given since, the top one last.
+    pub fn owes_nodes(&self) -> bool {
+        self.owes
+    }
+    /// The nodes of the state after the last commit that were not in the one it went to and were not given since, the top one last. Where so much went that two
+    /// nodes become one, a part can still be missing: then they are given once it is there.
     pub fn nodes(&mut self) -> Rule<Vec<Node>> {
-        match (self.parts.get_mut(), self.root) {
-            (Parts { store, source: Source::Nodes(nodes) }, Some(root)) => nodes.write(store, root).map_err(fault),
-            _ => Ok(Vec::new()),
-        }
+        let new = match (self.parts.get_mut(), self.root) {
+            (Parts { store, source: Source::Nodes(nodes) }, Some(root)) => nodes.write(store, root).map_err(fault)?,
+            _ => Vec::new(),
+        };
+        self.owes = false;
+        Ok(new)
     }
 
     /// Notes from here on what is read, for `witness`.

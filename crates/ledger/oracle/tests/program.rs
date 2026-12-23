@@ -5,9 +5,9 @@ use ledger::cbor::{decode, encode, head, write_bytes, write_text, Canonical, Cbo
 use ledger::findings::Transaction;
 use ledger::genesis;
 use ledger::ids::{hex, principal_id, sha256, signed_payload, Amount, DomainId, Id, PublicKey};
-use ledger::messages::{Fields, Map};
+use ledger::messages::{read_verdict, verdict, Fields, Map};
 use ledger::program::Payload;
-use ledger::state::Topic;
+use ledger::state::{Topic, Verdict};
 use ledger::types::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -230,6 +230,44 @@ fn cuts_and_copies_change_nothing() {
     }
 }
 
+/// Somebody has more than fits into one node. When the largest object goes, the rest does, and part of it was in a node that nobody has looked at.
+/// Often something that was looked for would have stood there, so this tries some.
+#[test]
+fn two_nodes_become_one_that_was_never_loaded() {
+    let mut unseen = 0;
+    for seed in 0..60u8 {
+        let private = usize::from(seed % 2);
+        let (mut random, place) = (Random(u64::from(seed) + 5), place(private));
+        let (mut shelf, mut warm, gold) = (Shelf::default(), Host::default(), asset(&place));
+        let mut state = warm.start(&mut shelf, &place, &genesis()).state;
+        let datum = |n: u8| Canonical::new(encode(&std::rc::Rc::<[u8]>::from(vec![n; match n { 1 => 3000, 2 => 1000, _ => 9 }])).into()).unwrap();
+        let mut fact = |plan| {
+            let t = transaction(&place, plan);
+            (Fact { id: random.id(), request: random.id(), at_ms: 0, payload: payload(&t) }, t.intent.body.tx_id())
+        };
+        let mut objects = vec![];
+        for n in 1..=6 {
+            let take = Withdrawal { amount: Amount::of(5), resource_id: gold, principal: who(n + 5) };
+            let make = Plan { withdrawals: vec![take], outputs: vec![output(Identity::Fresh {}, 3, gold, 5, datum(n as u8))], ..Plan::by(n + 5, forever([seed; 32])) };
+            let (fact, tx) = fact(make);
+            state = warm.run(&mut shelf, &place, &state, &[fact], PLAIN).state;
+            objects.push(HeldRef { holder: Some(who(3)), version: 0, object_id: IntentBody::fresh_id(&tx, 0) });
+        }
+        let (fact, _) = fact(Plan { inputs: vec![objects[0].clone()], outputs: vec![output(Identity::Account {}, 4, gold, 5, nothing())], ..Plan::by(3, forever([seed; 32])) });
+        let mut cold = Host::default();
+        // Alone, since another's nodes would stand in for those it lost
+        let here = cold.run(&mut shelf, &place, &state, std::slice::from_ref(&fact), PLAIN);
+        assert_eq!(here.judged[0].code, "accepted");
+        // Whoever comes new finds all of it
+        let rows = rows_of(&mut Host::default(), &shelf, &place, &here.state);
+        assert_eq!(rows["objects"].len(), 5);
+        let there = warm.run(&mut shelf, &place, &state, &[fact], PLAIN);
+        assert!(here.state == there.state && here.nodes == there.nodes);
+        unseen += usize::from(cold.late > 0);
+    }
+    assert!(unseen > 0);
+}
+
 /// The rules on rows, with a tree beside them that is brought up to date by itself, say what the program says.
 #[test]
 fn the_rules_alone_say_the_same() {
@@ -343,6 +381,9 @@ fn whoever_is_shown_a_step_finds_the_same() {
             let mut f = Fields::open(&answer).unwrap();
             assert_eq!((f.text("code").unwrap(), f.text("stage").unwrap(), f.get::<u64>("fuel").unwrap()), (&judged.code[..], &judged.stage[..], judged.fuel));
             assert_eq!(roots(&mut f), right);
+            // Whoever signed another answer beside the right roots is found out too
+            assert_eq!(f.bytes("answer").unwrap(), &judged.answer[..]);
+            assert_eq!(judged.answer.is_empty(), !accepted);
             if accepted && private > 0 {
                 assert_eq!(says(&judge(witness, None, None)), "none", "no keys");
                 assert_eq!(says(&judge(witness, keys, Some(&[1; 32]))), "none", "others were committed to");
@@ -365,6 +406,19 @@ fn whoever_is_shown_a_step_finds_the_same() {
             state = after.clone();
         }
     }
+}
+
+/// As Chronolog's host has it (docs/BATCH_PROGRAMS.md there).
+#[test]
+fn a_verdict_is_written_so() {
+    let said = Verdict::Outcome { code: "accepted".into(), stage: "rules".into(), fuel: 7, answer: b"hi".to_vec(), roots: vec![Some([0x11; 32]), None] };
+    let bytes = verdict(&said);
+    let expected = ["a764636f6465686163636570746564646675656c07646b696e6467766572646963746473617973676f7574636f6d656573746167656572756c657366616e7377657242686966746f7069637382a164726f6f745820", &"11".repeat(32), "a0"].concat();
+    assert_eq!(hex_of(&bytes), expected);
+    assert!(read_verdict(&bytes).unwrap() == said);
+}
+fn hex_of(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[test]

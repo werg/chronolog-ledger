@@ -310,7 +310,7 @@ fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown:
                         answer = other.next(&nothing);
                     }
                     let verdict = read_verdict(&answer).ok()?;
-                    assert!(matches!(&verdict, Verdict::Outcome { code, fuel, .. } if **code == *judged.code && *fuel == judged.fuel), "shown as {verdict:?}, run as {judged:?}");
+                    assert!(matches!(&verdict, Verdict::Outcome { code, fuel, answer, .. } if **code == *judged.code && *fuel == judged.fuel && **answer == *judged.answer), "shown as {verdict:?}, run as {judged:?}");
                     other.said?
                 }
             };

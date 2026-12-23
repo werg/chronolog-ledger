@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-chronolog-tree = { path = "../../../tree-nodes/rust/core/tree" }
+chronolog-tree = { path = "../../../tree-cut/rust/core/tree" }
 crl-core = { path = "../crl-interpreter/core" }
 
 [profile.release]
