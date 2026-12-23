@@ -238,4 +238,17 @@ def again_ : Transaction := transactionOf "gate" []
 applies refused_by_rules by refused_by_rules (j := judge) (So := fun x yes => isSo home x = yes) (rules := claim.rules) (root := roots.getD 1 default) (atMs := 30) (input := judge.nameTransaction again_)
   (r := awayRules) (t := again_) (w := ByteArray.empty) (here := home) fun _ => rfl
 
+/-! ## Rows of the state tree -/
+
+open ChronologLedger.StateTree in
+-- A row of a ledger's tables, one that is there and one that is not
+def tables : Tables := [("objects", [("one".toUTF8, "row one".toUTF8), ("two".toUTF8, ⟨Array.replicate 4100 7⟩)]), ("supply", []), ("units", [("one".toUTF8, "unit".toUTF8)])]
+def tablesHeld : Tree := get (tablesTree tables)
+def rowPath (key : String) : List ByteArray := [textStep "objects", bytesStep key.toUTF8]
+def rowShown (key : String) (value : Option ByteArray) : Tree := get (showsRow (tablesHeld.digest blake) (shows tablesHeld (rowPath key)) limits "objects" key.toUTF8 value)
+applies row_sound by row_sound (root := tablesHeld.digest blake) (witness := shows tablesHeld (rowPath "one")) (limits := limits) (table := "objects") (key := "one".toUTF8)
+  (value := some "row one".toUTF8) (w := rowShown "one" (some "row one".toUTF8)) (t := tablesHeld) (tables := tables)
+applies row_sound by row_sound (root := tablesHeld.digest blake) (witness := shows tablesHeld (rowPath "three")) (limits := limits) (table := "objects") (key := "three".toUTF8)
+  (value := none) (w := rowShown "three" none) (t := tablesHeld) (tables := tables)
+
 end Checks

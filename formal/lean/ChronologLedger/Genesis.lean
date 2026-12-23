@@ -35,7 +35,7 @@ def startResource (s : LedgerState) (d : ResourceDescriptor) : Result LedgerStat
 
 /-- Count an entry the ledger starts with as minted; `mint` is the transaction its units came from. -/
 def startEntry (mint : Digest32) (s : LedgerState) (e : ResourceEntry) : Result LedgerState := do
-  let x := s.supplyRecord e.resourceId
+  let x := (supplyOf s.supply e.resourceId).getD { resourceId := e.resourceId }
   let n := x.circulating + e.quantity
   require (n < 2^256) "conservation:u256_overflow"
   require (n < maxCirculating) "conservation:supply_too_large"

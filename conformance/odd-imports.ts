@@ -99,8 +99,9 @@ function abroad(r: Random): { carried: Carried[]; source: { logId: Uint8Array; d
   const provenance = { originLogId: logId, originDomainId: r.pick([domainId, 'elsewhere']), createdTxId: fixed(0) }
   const rows = times(r.pick([1, 1, 2, 8]), (i): { typed: ImportedRow; wire: CborVal | null; place: ReturnType<typeof placeOf> } => {
     if (r.chance(0.15)) {
-      const typed: ImportedRow = r.chance(0.5) ? { kind: 'unused', actor: fixed(40 + i), importId: fixed(r.below(255)) } : { kind: 'account', principalId: fixed(40 + i), resourceId: fixed(41), balance: r.pick([1n, 2n ** 128n, 2n ** 256n - 1n]) }
-      return { typed, wire: null, place: placeOf(typed) }
+      const typed: ImportedRow = r.chance(0.5) ? { kind: 'unused', actor: fixed(40 + i), importId: fixed(r.below(255)) } : { kind: 'account', principalId: fixed(40 + i), resourceId: fixed(41), balance: r.pick([1n, 2n ** 64n, 2n ** 128n - 1n]) }
+      // No state can hold more than 2^128 − 1 of anything, but an import can say it does
+      return { typed: typed.kind === 'account' && r.chance(0.4) ? { ...typed, balance: r.pick([2n ** 128n, 2n ** 128n + typed.balance, 2n ** 256n - 1n]) } : typed, wire: null, place: placeOf(typed) }
     }
     const base = oddObject(r, 'odd ' + i, { domainId, provenance })
     let object = encodeVersionedObject(base)
@@ -131,14 +132,14 @@ function abroad(r: Random): { carried: Carried[]; source: { logId: Uint8Array; d
 
 /** Mints that each stand on one import of a ledger made up from `seed`. The predicate accepts when it sees what is there. */
 export function oddImports(seed: number): Scenario {
-  // No ledger may be bound to trust itself, so what comes from there is always a stranger's
-  const r = random(seed), { carried, source } = abroad(r), itself = source.domainId === LEDGER.domainId && equalBytes(source.logId, LEDGER.logId), trusted = r.chance(0.5) && !itself
+  // No ledger may be bound to trust itself, or a domain whose name is none, so what comes from there is always a stranger's
+  const r = random(seed), { carried, source } = abroad(r), itself = source.domainId === LEDGER.domainId && equalBytes(source.logId, LEDGER.logId), trusted = r.chance(0.5) && !itself && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(source.domainId)
   const tokens = times(8, i => descriptor(alice, 'token ' + i, { supplyPolicy: 'predicate-controlled', policyPredicateRef: telling.ref })).sort((a, b) => bySort(a.resourceId, b.resourceId))
   const s = new Scenario('odd imports ' + seed, { programs: [telling.program], resources: tokens }, { sources: trusted ? [source] : [] })
   const mint = (name: string, all: readonly Carried[]) => {
     const entries = tokens.slice(0, all.length).map(d => ({ resourceId: d.resourceId, amount: 1n })), redeemer = encode(digestOfAll(all.map(x => x.value), () => trusted))
     const plan: IntentPlan = { signers: [alice.principalId], imports: all.map((x, delta) => ({ from: x.value, to: { delta } })),
-      deltas: entries.map(entry => ({ entry, direction: 'mint', capability: null, redeemer })), outputs: [{ ownership: owned(alice), resources: entries }] }
+      deltas: entries.map(entry => ({ entry, direction: 'mint', capability: null, redeemer })), outputs: [{ ownership: owned(alice), resources: entries }], guards: [telling.ref[1]] }
     s.run(name, plan, null, { imports: all })
   }
   if (carried.length > 1 && r.chance(0.7)) mint('all rows', carried)

@@ -35,7 +35,7 @@ run_meta do
     if path.extension == some "lean" then
       let name := (path.withExtension "").components.foldl (init := Name.anonymous) .str
       unless env.header.moduleNames.contains name || leftOut.any (`ChronologLedger ++ · == name) do throwError "{path} is not imported by ChronologLedger.lean"
-      if env.header.moduleNames.contains name && leftOut.any (`ChronologLedger ++ · == name) do throwError "{path} is imported, and on the list of those left out"
+      if env.header.moduleNames.contains name && leftOut.any (`ChronologLedger ++ · == name) then throwError "{path} is imported, and on the list of those left out"
   let ours := env.constants.map₁.toList.filter fun (name, _) =>
     match env.getModuleIdxFor? name with
     | some i => (`ChronologLedger).isPrefixOf env.header.moduleNames[i.toNat]!

@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
 import { array, bytes, decodeLedgerCbor, encodeGenesis, encodeLedgerCbor, MAX_CBOR_BYTES, text, toHex } from '@chronolog-ledger/core'
 import { badTransactions, brim } from './bad-transactions.js'
-import { alice, encode, leanRows, LEDGER, named, oracle, ORACLE_BIN, type Scenario } from './ledger-fixtures.js'
+import { alice, encode, leanRows, LEDGER, named, oracle, ORACLE_BIN, rustRows, type Scenario } from './ledger-fixtures.js'
 import { actScenarios, generated, vectors } from './ledger-scenarios.js'
 import { native } from './rust-oracle.js'
 
@@ -32,7 +32,12 @@ const decide = (scenarios: readonly Scenario[]) => {
 
 describe('the rules in Lean and in Rust', () => {
   it.each(VECTORS.map(s => [s.name, s] as const))('decide as written: %s', (_, s) => { decide([s]) }, 60_000)
-  it('decide alike what no wallet would send', () => { decide([...badTransactions(2), ...brim()]) }, 240_000)
+  it('decide alike what no wallet would send', () => {
+    // The model in Lean runs no step that is shown, so it lets no finding hold. The module is asked for this one too, in `rust-parity.test.ts`
+    const all = [...badTransactions(2), ...brim()], holds = (s: Scenario) => s.name === 'bytes, a mebibyte of steps, shown'
+    decide(all.filter(s => !holds(s)))
+    expect(rustRows(all.filter(holds)).flat().map(r => r.code)).toEqual(['accepted'])
+  }, 240_000)
 
   it('name what a settled escrow released', () => {
     const rows = actScenarios().flatMap(s => decide([s]).filter((_, i) => /^released/.test(s.steps[i]!.name)))
@@ -41,11 +46,11 @@ describe('the rules in Lean and in Rust', () => {
   }, 60_000)
 
   it('take a request of 16 MiB and no more', () => {
-    // Made here from this description: a genesis with one program, which is none, and as long as fits
+    // Made here from this description: a genesis with one program, which is no value even, and as long as fits
     const zeros = (n: number) => encodeLedgerCbor(array([bytes(LEDGER.logId), text(LEDGER.domainId), bytes(alice.principalId), bytes(encodeGenesis({ programs: [new Uint8Array(n)] }))]))
     const n = MAX_CBOR_BYTES - (zeros(1 << 20).length - (1 << 20)), largest = zeros(n)
     expect(largest.length).toBe(MAX_CBOR_BYTES)
-    expect(oracle(['genesis'], [largest])).toEqual([{ code: 'predicate:invalid_program' }])
+    expect(oracle(['genesis'], [largest])).toEqual([{ code: 'genesis:malformed' }])
     // One byte more, which the encoder here does not make: a zero more in the program, and the length before it and before the genesis one higher
     expect(() => zeros(n + 1)).toThrow('byte cap')
     const program = largest.length - encode('resources').length - 1 - n, over = new Uint8Array(largest.length + 1), lengths = new DataView(over.buffer)
@@ -65,7 +70,7 @@ describe('the rules in Lean and in Rust', () => {
       [...readFileSync(new URL(f, at), 'utf8').matchAll(/"([a-z]+:[a-z0-9_]+)"/g)].map(m => m[1]!)))
     const covered = new Set(VECTORS.flatMap(s => s.steps.map(x => x.expected!.split('@')[0]!)))
     // Those of a genesis (`genesis.test.ts`), and of a ledger that shows its steps or is shown another's (`packages/kit/src/checked.test.ts`)
-    for (const elsewhere of ['object:invalid_genesis', 'genesis:malformed', 'import:not_so', 'import:not_checkable', 'finding:too_large', 'finding:other_rules', 'bounds:not_checkable']) covered.add(elsewhere)
+    for (const elsewhere of ['object:invalid_genesis', 'genesis:malformed', 'codec:byte_limit', 'conservation:unknown_resource', 'import:not_so', 'import:not_checkable', 'finding:too_large', 'finding:other_rules', 'bounds:not_checkable']) covered.add(elsewhere)
     expect([...codes].filter(c => !covered.has(c)).sort()).toEqual([])
   })
 

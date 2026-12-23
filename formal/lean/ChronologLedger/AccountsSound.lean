@@ -5,13 +5,6 @@ namespace ChronologLedger
 
 /-! ## What stage 4 does to balances -/
 
-/-- What a list of withdrawals takes from an account. -/
-def withdrawnFrom (ws : List Withdrawal) (k : AccountKey) : Nat :=
-  (ws.map fun w => if w.account = k then w.amount.val else 0).sum
-/-- What a list of payments puts into an account. -/
-def paidInto (ps : List (AccountKey × U256)) (k : AccountKey) : Nat :=
-  (ps.map fun p => if p.1 = k then p.2.val else 0).sum
-
 theorem look_filter {κ α : Type} [DecidableEq κ] (t : List (κ × α)) (k j : κ) :
     look (t.filter (·.1 ≠ k)) j = if k = j then none else look t j := by
   by_cases h : k = j

@@ -80,6 +80,13 @@ def settleAccounts (a : Accounts) (b : IntentBody) : Result Accounts := do
   let drawn ← steps withdraw a b.withdrawals
   steps payIn drawn (b.proposedOutputs.flatMap (·.credits))
 
+/-- What a list of withdrawals takes from an account. -/
+def withdrawnFrom (ws : List Withdrawal) (k : AccountKey) : Nat :=
+  (ws.map fun w => if w.account = k then w.amount.val else 0).sum
+/-- What a list of payments puts into an account. -/
+def paidInto (ps : List (AccountKey × U256)) (k : AccountKey) : Nat :=
+  (ps.map fun p => if p.1 = k then p.2.val else 0).sum
+
 /-- How a balance lies in the state (Spec 14 §3): a freeze, the amount with its lowest byte first, and zeros. -/
 def balanceRow (n : U256) : ByteArray :=
   let zeros (n : Nat) : ByteArray := ⟨Array.replicate n 0⟩

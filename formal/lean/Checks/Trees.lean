@@ -136,15 +136,16 @@ theorem everywhere {es es' : List (Digest32 × Tree)} {cs : List Change} (h : �
 applies map_rebuilt by fun a b c d e f g h => map_rebuilt (hid := false) (es := was) (es' := is) (cs := turned) (root := mapped was) (changed := get (mapWith 0 (mapped was) turned)) (made := mapped is)
   a b c d e f g (everywhere h)
 
--- A row of a ledger's tables, one that is there and one that is not
-def tables : Tables := [("objects", [("one".toUTF8, "row one".toUTF8), ("two".toUTF8, ⟨Array.replicate 4100 7⟩)]), ("supply", []), ("units", [("one".toUTF8, "unit".toUTF8)])]
-def tablesHeld : Tree := get (tablesTree tables)
-def rowPath (key : String) : List ByteArray := [textStep "objects", bytesStep key.toUTF8]
-def rowShown (key : String) (value : Option ByteArray) : Tree := get (showsRow (tablesHeld.digest blake) (shows tablesHeld (rowPath key)) limits "objects" key.toUTF8 value)
-applies row_sound by row_sound (root := tablesHeld.digest blake) (witness := shows tablesHeld (rowPath "one")) (limits := limits) (table := "objects") (key := "one".toUTF8)
-  (value := some "row one".toUTF8) (w := rowShown "one" (some "row one".toUTF8)) (t := tablesHeld) (tables := tables)
-applies row_sound by row_sound (root := tablesHeld.digest blake) (witness := shows tablesHeld (rowPath "three")) (limits := limits) (table := "objects") (key := "three".toUTF8)
-  (value := none) (w := rowShown "three" none) (t := tablesHeld) (tables := tables)
+-- Rows of every kind in a topic: each is shown as it is and not as another, and what is not there as nothing
+def rows : List (ByteArray × Row) := [("one".toUTF8, .bytes "row one".toUTF8), ("two".toUTF8, .bytes ⟨Array.replicate 4100 7⟩), ("three".toUTF8, .record ⟨Array.replicate 64 5⟩),
+  ("four".toUTF8, .marks [("a".toUTF8, "b".toUTF8)])]
+def tables : Tables := [("account/1", rows), ("supply/1", []), ("supply/2", [("one".toUTF8, .bytes "unit".toUTF8)])]
+def tablesHeld : Tree := get (topicsTree tables)
+def rowShown (topic key : String) (value : Option Row) : Bool :=
+  (showsRow (tablesHeld.digest blake) (shows tablesHeld [textStep topic, bytesStep key.toUTF8]) limits topic key.toUTF8 value).toBool
+#guard rows.all fun (k, v) => rowShown "account/1" (String.fromUTF8! k) (some v) && !rowShown "account/1" (String.fromUTF8! k) none &&
+  !rowShown "account/1" (String.fromUTF8! k) (some (.bytes "another".toUTF8))
+#guard rowShown "account/1" "five" none && rowShown "supply/1" "one" none && !rowShown "supply/2" "one" none
 
 -- Private states
 applies treeOf_veiled by treeOf_veiled (hash := blake) state allSecrets

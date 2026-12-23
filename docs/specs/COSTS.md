@@ -51,3 +51,25 @@ From `pnpm bench:transfers`, 500 accounts, no network delay, with Chronolog's ow
 * **A payment is folded about twice:** when it arrives, and in the order its batch settles. Folding a fact again because an earlier one came late adds little.
 * **Folds are half of a member's time** with 4 members at 3/s (48–49%) and 61% with one member at 5/s. With 4 members the rest is Chronolog's: making signatures 7–8%, taking in the others' closings 5–6%, finality 5%, its own closings 4–5%, garbage collection 4–6%, checking signatures 4%, and many small parts.
 * **So a kernel that cost nothing would at most halve the work of a member of four** at that rate. It helps more when batches are large and signatures few.
+
+## The rules in Rust: instructions for each unit they count
+
+The rules count what a transition costs ([Spec 03 §2.2](03-RESOURCES-AND-AUTHORITY.md)), and Chronolog's meter counts the instructions their module takes. A replica stops what takes more than 2,000 instructions a unit, so nothing may take more than 500. `conformance/work.test.ts` measures everything there is a scenario for. It has to run on the release build: the quick one that tests may use takes up to a third more.
+
+On 23 December 2026, for `rust-tree` at 95732cb. The meter counts instructions and not time, so the load does not matter, and another machine gives the same for the same module. **Built and measured on:** 13th Gen Intel Core i7-1360P, Node 24.22.1, rustc 1.94.1.
+
+| The dearest | Instructions a unit | Instructions | Units |
+| :-- | --: | --: | --: |
+| Steps: products | 424 | 1,679,573,770 | 3,963,908 |
+| Steps: quotients | 389 | 1,542,730,667 | 3,963,908 |
+| A program with many types, added | 381 | 32,947,687 | 86,368 |
+| Steps: products divided | 380 | 1,504,376,418 | 3,963,908 |
+| Steps: large values made | 349 | 1,381,559,579 | 3,963,908 |
+| Steps: lists written | 342 | 1,355,059,443 | 3,963,908 |
+| A definition with its first supply | 331 | 7,975,946 | 24,073 |
+| Steps: short hashes | 312 | 1,234,910,063 | 3,963,908 |
+| Evidence with a mebibyte of steps, shown | 305 | 625,667,510 | 2,051,221 |
+| 32 full objects moved | 299 | 480,715,593 | 1,610,044 |
+| A transition that does nothing | 277 | 6,577,957 | 23,770 |
+
+Telling the most a payload can cost takes at most 127 a unit. Until that day a transaction was hashed anew by each part of the program that needed its id, its programs' hashes or its topics; adding a program then took 1,070 a unit in a quick build.

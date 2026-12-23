@@ -110,4 +110,11 @@ def checkImport (verify : VerifySignature) (commits : Commitment) (x : LedgerImp
   verifySettlementQC verify a.signable a.committeeConfigHash x.certificate x.committee a.context a.context
   recode "import:not_in_state" (x.shown commits)
 
+/-- What a fact brings: an intent, and what it relies on. -/
+structure Transaction where
+  intent : TransitionIntent
+  keys : List ByteArray
+  statements : List SignedStatement
+  imports : List LedgerImport
+
 end ChronologLedger

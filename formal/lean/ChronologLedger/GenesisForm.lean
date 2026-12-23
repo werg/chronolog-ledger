@@ -38,6 +38,16 @@ def readHead (bs : ByteArray) (i : Nat) : Result (Nat × Nat × Nat) := do
   require (headBytes major n = bs.extract i stop) Read.invalid
   return (major, n, stop)
 
+/-- Where the list ends that says a name: texts and numbers, and nothing in them. So a name is as deep as what it stands for. -/
+def nameEnd (bs : ByteArray) (i : Nat) : Result Nat := do
+  let (major, n, start) ← readHead bs i
+  require (major = 4) Read.invalid
+  let mut pos := start
+  for _ in [:n] do
+    let (major, n, start) ← readHead bs pos
+    pos := if major = 3 then start + n else start
+  return pos
+
 /-- Copy the value at `i` with `name` of what each name says in its place, and say where it ends. -/
 def fill (name : ByteArray → Result ByteArray) (bs : ByteArray) : Nat → Nat → Result (ByteArray × Nat)
   | 0, _ => .error "codec:depth_limit"
@@ -67,9 +77,8 @@ def fill (name : ByteArray → Result ByteArray) (bs : ByteArray) : Nat → Nat 
       return (out, pos)
     | _ =>
       require (major = 6 ∧ n = nameTag) Read.invalid
-      -- No name inside a name
-      let (what, stop) ← fill (fun _ => .error Read.invalid) bs d start
-      return (← name what, stop)
+      let stop ← nameEnd bs start
+      return (← name (bs.extract start stop), stop)
 
 /-- What the names stand for. There are no resources yet while the resources themselves are read. -/
 def named (p : Place) (objects resources : List Digest32) (raw : ByteArray) : Result ByteArray := do

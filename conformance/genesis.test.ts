@@ -25,7 +25,7 @@ type Thing = NonNullable<GenesisForm['objects']>[number]
 const asset = (name: string, more: Partial<Resource> = {}): Resource => ({ salt: sha256(utf8(name)), issuer: alice.principalId, kind: 'fungible', displayDecimals: 0,
   supplyPolicy: 'capability-controlled', maxSupply: null, policyPredicateRef: null, metadataDigest: sha256(utf8(name)), ...more })
 const thing = (more: Partial<Thing> = {}): Thing => ({ datum: null, ownership: { kind: 'ownedByPrincipal', principalId: N.creator }, ...more })
-const unlimited = { limits: { total: null, perTx: null, period: null }, temporalBound: { validFromMs: null, expiresAtMs: null, expiresAtAuthorityCutMs: null },
+const unlimited = { giver: alice.principalId, limits: { total: null, perTx: null, period: null }, temporalBound: { validFromMs: null, expiresAtMs: null, expiresAtAuthorityCutMs: null },
   minAuthorityCutMs: 0n, delegationDepth: 0, lineage: [] }
 const guarded = { kind: 'sharedByPredicate', domainId: N.domain, predicateRef: policy, paramsDigest: fixed(8) } as const
 
@@ -36,9 +36,9 @@ const TREASURY: GenesisForm = {
   accounts: [{ owner: N.creator, resourceId: N.resource(0), amount: 100n }, { owner: N.account(0), resourceId: N.resource(0), amount: 7n }],
   objects: [
     thing({ ownership: guarded, datum: { log: N.log, self: N.object(0), members: [N.creator, N.account(1)], where: N.domainHash, coin: { asset: N.resource(0) }, name: N.domain } }),
-    thing({ capability: { ...unlimited, spec: { kind: 'MintCap', resourceIds: [N.resource(0), N.resource(1)] } } }),
+    thing({ capability: { ...unlimited, giver: N.account(0), spec: { kind: 'MintCap', resourceIds: [N.resource(0), N.resource(1)] } } }),
     thing({ resources: [{ resourceId: N.resource(1), units: [fixed(9), fixed(3), N.object(2)] }, { resourceId: N.resource(0), amount: 5n }] }),
-    thing({ capability: { ...unlimited, spec: { kind: 'SpendCap', grantor: N.account(0), resourceIds: [N.resource(1), N.resource(0)], allowedRecipients: [N.creator, N.account(2)] } } }),
+    thing({ capability: { ...unlimited, giver: N.account(0), spec: { kind: 'SpendCap', grantor: N.account(0), resourceIds: [N.resource(1), N.resource(0)], allowedRecipients: [N.creator, N.account(2)] } } }),
   ],
 }
 /** The same with every name replaced by what it stands for, worked out here. */

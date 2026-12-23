@@ -51,12 +51,6 @@ structure Rules where
   homeLog : Digest32
   homeDomain : String
 
-structure Transaction where
-  intent : TransitionIntent
-  keys : List ByteArray
-  statements : List SignedStatement
-  imports : List LedgerImport
-
 structure StepInput where
   transaction : Transaction
   atMs : Nat

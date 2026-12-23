@@ -386,6 +386,8 @@ function conservation(): Scenario[] {
   const mint = (r: ResourceEntry, more: Partial<IntentPlan> = {}): IntentPlan => ({ signers, refs: [w.mint], deltas: [{ entry: r, direction: 'mint', capability: w.mint }], outputs: [to(alice, r)], ...more })
   s.run('over the cap', mint(entry(w.capped, 51n)), 'conservation:cap_exceeded@4')
   s.run('at the cap', mint(entry(w.capped, 50n)))
+  s.run('minted as an amount, and has units', mint(entry(w.art, 2n)), 'conservation:wrong_kind@4')
+  s.run('minted in units, and has amounts', mint({ resourceId: w.usd.resourceId, units: units(1) }), 'conservation:wrong_kind@4')
   s.run('a unit that exists', mint(w.pieces(1)), 'conservation:unit_already_minted@4')
   const [third] = s.run('a new unit', mint(w.pieces(3)))
   s.run('more burned than there is', { signers, inputs: [{ object: w.money }], refs: [w.burn], deltas: [{ entry: w.cash(156n), direction: 'burn', capability: w.burn }] }, 'conservation:mismatch@4')
@@ -394,7 +396,14 @@ function conservation(): Scenario[] {
   s.run('split in two', art(w.pieces(2), w.pieces(1)))
   s.run('burned and minted at once', { signers, inputs: [{ object: w.money }], refs: [w.burn, w.mint], deltas: [{ entry: w.cash(40n), direction: 'burn', capability: w.burn },
     { entry: w.cash(10n), direction: 'mint', capability: w.mint }], outputs: [to(bob, w.cash(70n))] })
-  return [s]
+  const press = genesisObject('press', { ownership: owned(alice), capability: capability(alice, { kind: 'MintCap', resourceIds: [w.usd.resourceId] }) }), most = 2n ** 128n - 1n
+  const all = new Scenario('conservation, as much as there can be', { resources: [w.usd], objects: [press, w.money] })
+  const print = (n: bigint): IntentPlan => ({ signers, refs: [press], deltas: [{ entry: w.cash(n), direction: 'mint', capability: press }], outputs: [to(alice, w.cash(n))] })
+  all.run('one more than any number', print(most + 1n), 'conservation:supply_too_large@4')
+  all.run('one too many with what there is', print(most - 99n), 'conservation:supply_too_large@4')
+  all.run('all there can be', print(most - 100n))
+  all.run('and one', print(1n), 'conservation:supply_too_large@4')
+  return [s, all]
 }
 
 const account = (who: Signer, d: { resourceId: Uint8Array }, amount: bigint): Withdrawal => ({ principalId: who.principalId, resourceId: d.resourceId, amount })
@@ -1370,7 +1379,9 @@ function generatedPlan(r: Random, w: World, live: readonly VersionedObject[], ba
   if (definitions.length) sign(alice.principalId)
   if (!signers.size && !inputs.length) sign(alice.principalId)
   for (const p of pending) p.redeemer(BigInt(outputs.length))
-  return { signers: [...signers.values()], inputs: guardedInputs, withdrawals: drawn, refs: [...refs.values()], uses, deltas, outputs, revoke, definitions,
+  // Whoever signs in the end needs nobody's leave to spend what is theirs
+  const needed = uses.filter(u => { const { spec } = u.capability.capability!; return spec.kind !== 'SpendCap' || !signers.has(toHex(spec.grantor)) || r.chance(0.1) })
+  return { signers: [...signers.values()], inputs: guardedInputs, withdrawals: drawn, refs: [...refs.values()], uses: needed, deltas, outputs, revoke, definitions,
     guards: deltas.some(d => d.entry.resourceId === w.governed.resourceId) && r.chance(0.95) ? policyOf(w.governed) : [],
     programs: r.chance(0.03) ? [counting.program] : [], ...r.chance(0.2) && { once: { id: onceId(null, new Uint8Array(28).fill(200 + r.below(20))) } } }
 }
