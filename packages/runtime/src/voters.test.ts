@@ -112,3 +112,40 @@ it('gives the ledger other voters and their committee when three of four agree, 
   await expect(m[0]!.propose(back)).rejects.toThrow('AUTHORITY_UNAUTHORIZED')
   await expect(others[0]!.propose(back)).resolves.toMatch(/^[0-9a-f]{64}$/)
 })
+
+/** The ledger's program bound again, with this changed in its config. */
+const rebound = (l: LedgerSession, config: object) => { const b = registers(l).bindings.get('ledger')!
+  return { relation: 'rebind', topic: 'ledger', module: b.module, exportName: b.exportName, imports: {}, builtins: b.builtins, config: { ...b.config as object, ...config }, from: { programHash: b.programHash, revision: b.revision } } as AuthorityAssertion }
+const maxFuel = (l: LedgerSession) => (registers(l).bindings.get('ledger')!.config as { maxFuel: string }).maxFuel
+const checkable = { holders: [], home: { logId: 'ab'.repeat(32), domainId: 'ledger' } }
+
+it('lets no voter change unawares the rules by which vaults know the ledger, whatever else is in the proposal', async () => {
+  const { a, m, members, start, net, clock } = await openLog(BFT, 4), same = committee(members.map(k => k.publicKeyHex))
+  await start({}, m, [], { checkable })
+  await net.settle()
+  clock.t += 10
+  const other = [same, rebound(a, { maxFuel: '5' })]
+  expect([a.strandsVault(other), a.strandsVault([same, rebound(a, {})])]).toEqual([checkable.home, null])
+  await expect(m[0]!.propose(other)).rejects.toThrow('VAULT_WOULD_CLOSE')
+  const id = await m[0]!.propose(other, { closesVault: true })
+  await net.settle()
+  // Whoever is asked to agree is told as well
+  await expect(m[1]!.endorse(id)).rejects.toThrow('VAULT_WOULD_CLOSE')
+  for (const i of [1, 2]) { await m[i]!.endorse(id, { closesVault: true }); await net.settle(); clock.t += 10 }
+  expect(maxFuel(a)).toBe('5')
+})
+
+it('does not carry out a change of rules proposed before vaults could know the ledger', async () => {
+  const { a, m, start, net, clock } = await openLog(BFT)
+  await start({})
+  await net.settle()
+  clock.t += 10
+  const before = await m[0]!.propose([rebound(a, { maxFuel: '5' })]), opens = await m[0]!.propose([rebound(a, { checkable })])
+  await net.settle()
+  for (const i of [1, 2]) { await m[i]!.endorse(opens); await net.settle(); clock.t += 10 }
+  await expect(m[1]!.endorse(before)).rejects.toThrow('VAULT_WOULD_CLOSE')
+  await m[1]!.endorse(before, { closesVault: true })
+  await net.settle()
+  await expect(m[2]!.endorse(before, { closesVault: true })).rejects.toThrow('AUTHORITY_REBIND_STALE')
+  expect(maxFuel(a)).toBe('4000000')
+})

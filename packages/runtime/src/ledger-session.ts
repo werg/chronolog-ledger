@@ -20,11 +20,11 @@ import {
   applicationEffectId, EFFECTS_PROGRAM_REF, EFFECTS_PROGRAM_SOURCE, effectPayloadDigest, readSessionEffects, type VerifiedEffectRelease,
 } from '@chronolog/peer-session/effects'
 import {
-  decodeGrantRecord, decodeVersionedObject, encodeLedgerCbor, encodeLedgerImport, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex, sha256, sigPayload, toHex, txId,
+  decodeGrantRecord, decodeVersionedObject, encodeLedgerCbor, encodeLedgerImport, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex, rulesHash, sha256, sigPayload, toHex, txId,
   type GrantRecord, type IntentBody, type LedgerImport, type ResourceDescriptor, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
-  consumptionSlot, EMPTY_TABLES_ROOT, genesisState, isGenesisState, LEDGER_PROGRAM_FORMAT, LedgerState, prollyTablesBackend, readConfig, tableKey,
+  checkableRules, consumptionSlot, EMPTY_TABLES_ROOT, genesisState, isGenesisState, LEDGER_PROGRAM_FORMAT, LedgerState, prollyTablesBackend, readConfig, tableKey,
   type EffectIntention,
   type LedgerGenesis, type LedgerProgramConfig, type LedgerStateJson, type TransitionPayload,
 } from '@chronolog-ledger/ledger-program'
@@ -44,8 +44,8 @@ const utf8 = (s: string) => new TextEncoder().encode(s)
 
 /** Builtins the ledger binding enables, at the versions Chronolog's runtime manifest pins. */
 export const LEDGER_BUILTINS: Readonly<Record<string, string>> = Object.freeze(Object.fromEntries(
-  // prolly: the ledger tables tree (state.ts); sqlite: the effects program keeps its releases there.
-  ['chronolog:wasm', 'chronolog:crypto', 'chronolog:prolly', 'chronolog:sqlite'].map(name => {
+  // prolly: the ledger tables tree (state.ts); cas: its nodes; sqlite: the effects program keeps its releases there.
+  ['chronolog:wasm', 'chronolog:crypto', 'chronolog:prolly', 'chronolog:cas', 'chronolog:sqlite'].map(name => {
     const version = (DEFAULT_RUNTIME_MANIFEST.builtins as Readonly<Record<string, string>>)[name]
     if (version === undefined) throw new Error('Chronolog runtime lacks ' + name)
     return [name, version]
@@ -93,6 +93,8 @@ export interface LedgerTransition {
   readonly statements?: readonly SignedStatement[]
   /** The objects of other ledgers the intent names, in its order. */
   readonly imports?: readonly LedgerImport[]
+  /** What shows the findings among the statements (`encodeEvidence`), in their order. */
+  readonly evidence?: readonly Uint8Array[]
 }
 
 export function transitionPayload(t: LedgerTransition): TransitionPayload {
@@ -101,6 +103,7 @@ export function transitionPayload(t: LedgerTransition): TransitionPayload {
     keys: t.keys.map(toHex),
     ...(t.statements?.length ? { statements: t.statements.map(s => toHex(encodeLedgerCbor(encodeSignedStatement(s)))) } : {}),
     ...(t.imports?.length ? { imports: t.imports.map(x => toHex(encodeLedgerCbor(encodeLedgerImport(x)))) } : {}),
+    ...(t.evidence?.length ? { evidence: t.evidence.map(toHex) } : {}),
   }
 }
 
@@ -289,8 +292,8 @@ export class LedgerSession {
   }
 
   /**
-   * Bind the ledger program (initial state from `genesis`) and the effects program, and seal both
-   * bindings. An authority act: the caller needs `bind` (owner or admin). Where the log names voters
+   * Bind the ledger program (initial state from `genesis`) and the effects program, and seal the
+   * second. An authority act: the caller needs `bind` (owner or admin). Where the log names voters
    * (`LedgerLogOptions.voters`) the same act hands it to them, and it is the last the owner does alone.
    */
   async bind(genesis: LedgerGenesis, options: { config?: LedgerProgramConfig; destinations?: readonly string[] } = {}) {
@@ -310,17 +313,43 @@ export class LedgerSession {
 
   /**
    * Propose acts that need the voters (`VOTERS`), as one of them: they apply together, once more than
-   * two thirds agree. Returns what `endorse` takes.
+   * two thirds agree. Returns what `endorse` takes. Acts that leave a vault only to close
+   * (`strandsVault`) are refused unless the caller says it knows (`closesVault`).
    */
-  async propose(assertions: readonly AuthorityAssertion[], options: { readonly forMs?: number } = {}): Promise<string> {
+  async propose(assertions: readonly AuthorityAssertion[], options: { readonly forMs?: number; readonly closesVault?: true } = {}): Promise<string> {
+    this.requireNoVaultCloses(assertions, options)
     const nonce = toHex(crypto.getRandomValues(new Uint8Array(16)))
     await this.act('proposal', [{ relation: 'propose', nonce, expiresAtMs: this.session.nowMs() + (options.forMs ?? PROPOSAL_MS), assertions }])
     return proposalIdOf(this.session.logId, nonce, assertions)
   }
 
-  /** Agree to a proposal, as one of the voters. The one that completes the number puts it into force. */
-  endorse(proposalId: string): Promise<void> {
-    return this.act('endorsement', [{ relation: 'endorse', proposalId }])
+  /**
+   * The ledger whose vaults check this one, when these acts change the rules they know it by; null when
+   * they do not. No later state could stand there, so a vault only closes, by the last that did (Spec 07
+   * §8). Whether there is a vault yet cannot be seen from here: that its config allows for one is enough.
+   */
+  strandsVault(acts: readonly AuthorityAssertion[]): { readonly logId: string; readonly domainId: string } | null {
+    const config = readConfig(this.session.authority!.latest().registers.bindings.get('ledger')!.config)
+    if (!config.checkable) return null
+    const known = rulesHash(checkableRules(config))
+    const same = (a: Extract<AuthorityAssertion, { relation: 'rebind' }>) => {
+      // Of another program nothing is known
+      if (a.module !== this.refs.program) return false
+      try { return equalBytes(rulesHash(checkableRules(readConfig(a.config))), known) } catch { return false }
+    }
+    return acts.some(a => a.relation === 'rebind' && a.topic === 'ledger' && !same(a)) ? config.checkable.home : null
+  }
+
+  /**
+   * Agree to a proposal, as one of the voters. The one that completes the number puts it into force.
+   * Like `propose`, it refuses what leaves a vault only to close, unless the caller says it knows.
+   */
+  async endorse(proposalId: string, options: { readonly closesVault?: true } = {}): Promise<void> {
+    this.requireNoVaultCloses(this.session.authority!.latest().registers.proposals.get(proposalId)?.assertions ?? [], options)
+    await this.act('endorsement', [{ relation: 'endorse', proposalId }])
+  }
+  private requireNoVaultCloses(acts: readonly AuthorityAssertion[], options: { readonly closesVault?: true }) {
+    if (!options.closesVault && this.strandsVault(acts)) throw new Error('VAULT_WOULD_CLOSE: vaults know this ledger by the rules this changes, and could only close')
   }
 
   /**

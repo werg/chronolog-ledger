@@ -1,13 +1,14 @@
 import {
-  committeeConfigHash, equalBytes, executionAttestationPreimage, mldsa65PublicKeyFromSeedSync, resourceId, settlementQC, sha256, toHex, utf8, verifyMLDSA65Sync,
-  type Capability, type CapabilitySpec, type CommitteeConfig, type ExecutionSignable, type ImportSource, type ImportedRow, type LedgerImport, type ObjectRef, type OwnershipGuard, type ResourceDescriptor, type ResourceEntry, type SignedStatement,
-  type TransitionIntent, type VersionedObject,
+  committeeConfigHash, equalBytes, executionAttestationPreimage, KERNEL, mldsa65PublicKeyFromSeedSync, resourceId, settlementQC, sha256, toHex, utf8, verifyMLDSA65Sync,
+  type Capability, type CapabilitySpec, type CommitteeConfig, type ExecutionSignable, type ImportSource, type ImportedRow, type LedgerImport, type LedgerRules, type ObjectRef, type OwnershipGuard, type ResourceDescriptor, type ResourceEntry, type SignedStatement,
+  type Transaction, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
-  accountKey, emptyState, executeTransition, genesisState, LedgerState, ledgerStateRoot, proveObject, proveRow, type BatchContext, type LedgerGenesis, type TransitionResult,
+  accountKey, emptyState, executeTransition, findingHolds, genesisState, History, LedgerState, ledgerStateRoot, proveObject, proveRow, type BatchContext, type LedgerGenesis, type PredicateRunner, type RulesHost, type TransitionResult,
 } from '@chronolog-ledger/ledger-program'
+import { runProgram } from '@chronolog-ledger/crl-ref'
 import { escrow, lockEscrow, settleEscrow, signEscrowAgreement, type EscrowAgreement } from './escrow.js'
-import { buildIntent, keySigner, NO_DATUM, signIntent, type IntentPlan, type LedgerRef, type Signer } from './intent.js'
+import { buildIntent, carriedBy, keySigner, NO_DATUM, signIntent, signTransition, type IntentPlan, type LedgerRef, type Signer } from './intent.js'
 
 /** A principal with a real ML-DSA-65 key from a fixed seed. For tests and examples only. */
 export function testSigner(name: string): Signer {
@@ -20,6 +21,9 @@ export function capability(spec: CapabilitySpec, more: Partial<Capability> = {})
     delegationDepth: 0, lineage: [], ...more }
 }
 
+/** The interpreter of every ledger here: the reference evaluator. */
+export const reference: PredicateRunner = { runProgram: (p, ctx, _redeemer, limit) => runProgram(p, ctx, limit) }
+export const TEST_HOST: RulesHost = { verifySignature: verifyMLDSA65Sync, interpreter: () => reference }
 /** The ledger `TestLedger` is. */
 export const TEST_LEDGER: LedgerRef = { logId: sha256(utf8('test-log')), domainId: 'ledger', authorityCutMs: 1n }
 
@@ -46,22 +50,37 @@ export class TestLedger {
       maxSupply: null, policyPredicateRef: null, metadataDigest: sha256(utf8(name)), ...more }
   }
   /** The context of one more fact, authored now. */
-  context(carried: { statements?: readonly SignedStatement[]; imports?: readonly LedgerImport[] } = {}, more: Partial<BatchContext> = {}): BatchContext {
+  context(carried: { statements?: readonly SignedStatement[]; imports?: readonly LedgerImport[]; evidence?: readonly Uint8Array[] } = {}, more: Partial<BatchContext> = {}): BatchContext {
     return { effectiveTimeMs: this.now, factId: sha256(utf8('fact-' + ++this.count)), remainingStatementFuel: 10_000_000n,
       authority: { authorityCutMs: this.ref.authorityCutMs, keys: this.signers.map(s => s.publicKey),
         programs: this.programs, sources: this.sources,
         caps: this.roles.map(([who, role]) => [who, utf8(role)] as const) },
       verifySignature: verifyMLDSA65Sync, effectId: slot => toHex(sha256(utf8(slot))),
-      statements: carried.statements ?? [], imports: carried.imports ?? [], ...more }
+      statements: carried.statements ?? [], imports: carried.imports ?? [],
+      findings: { evidence: carried.evidence ?? [], holds: findingHolds(TEST_HOST) }, ...more }
+  }
+  /** Its history, when others check it (`checkable`). */
+  history: History | null = null
+  /** From now on this ledger follows rules others can check, and remembers its steps. `home` has the vault. */
+  checkable(home: TestLedger, more: Partial<LedgerRules> = {}): LedgerRules {
+    const rules: LedgerRules = { kernel: KERNEL, ...this.ref, crl: new Uint8Array(32), maxFuel: 10_000_000n, programs: this.programs, revokedPrincipals: [], sources: this.sources,
+      holders: this.roles.map(([principalId, role]) => ({ principalId, role })), home: home.ref, ...more }
+    this.history = new History(rules, this.state, this.now, TEST_HOST, () => home.state)
+    return rules
+  }
+  /** A plan as the transaction it makes, with every key it needs. */
+  transaction(plan: IntentPlan): Transaction {
+    const { evidence: _, ...t } = signTransition(this.ref, plan, this.signers)
+    return t
   }
   sign(plan: IntentPlan): TransitionIntent { return signIntent(buildIntent(this.ref, plan), this.signers) }
   /** Run a plan without keeping its result. */
   try(plan: IntentPlan, more: Partial<BatchContext> = {}): TransitionResult {
-    return executeTransition(this.state, this.sign(plan), this.context({ ...plan, imports: plan.imports?.map(x => x.from) ?? [] }, more))
+    return executeTransition(this.state, this.sign(plan), this.context(carriedBy(this.ref, plan), more))
   }
   /** Run a plan, keep its state and return its outputs; throws the refusal code. */
   apply(plan: IntentPlan): VersionedObject[] {
-    const result = this.try(plan)
+    const result = this.history ? this.history.add(this.transaction(plan), { atMs: this.now, factId: sha256(utf8('fact-' + ++this.count)), author: 'aa', commandId: 'c' + this.count, partition: 'public' }) : this.try(plan)
     if (!result.ok) throw new Error(result.code)
     this.state = result.state
     return result.outputs

@@ -1,4 +1,4 @@
-import { asRecord, decodeLedgerCbor, encodeLedgerCbor, equalBytes, toCbor, type OwnershipGuard, type VersionedObject } from '@chronolog-ledger/core'
+import { asRecord, bytesToU256, decodeLedgerCbor, encodeLedgerCbor, equalBytes, expectTag, fixedBytes, toCbor, type CborVal, type OwnershipGuard, type VersionedObject } from '@chronolog-ledger/core'
 import type { programRef } from '@chronolog-ledger/crl-ref'
 
 type Ref = ReturnType<typeof programRef>
@@ -22,3 +22,22 @@ export function readTerms<T>(object: Guarding, ref: Ref, read: (fields: ReturnTy
     return equalBytes(write(terms), object.datum) ? terms : null
   } catch { return null }
 }
+
+/** The redeemer of a predicate that asks for nothing. */
+export const UNIT = wire({ _unit: true })
+/** An object whose predicate also judges its creation, so that what its datum says was true. */
+export const judgedBy = (ref: Ref) => ({ kind: 'ownedByPredicate' as const, predicateRef: ref, paramsDigest: none, checkOnInit: true })
+type Fields = Record<string, CborVal>
+/** The case and fields of an object `judgedBy` guards; null for any other. */
+export function readJudged(o: Guarding, ref: Ref): { name: string; fields: Fields } | null {
+  const g = o.ownership
+  if (g.kind !== 'ownedByPredicate' || !g.checkOnInit || !equalBytes(g.predicateRef[1], ref[1])) return null
+  try {
+    const [name, payload] = expectTag(decodeLedgerCbor(o.datum), 'array').items
+    return { name: expectTag(name, 'text').value, fields: asRecord(payload!) }
+  } catch { return null }
+}
+export const id32 = (f: Fields, k: string) => fixedBytes(expectTag(f[k], 'bytes').value), int = (f: Fields, k: string) => expectTag(f[k], 'uint').value
+export const amountOf = (f: Fields, k: string) => bytesToU256(expectTag(f[k], 'bytes').value)
+export const optionOf = <T>(v: CborVal | undefined, read: (x: CborVal) => T): T | null => v?.tag === 'null' ? null : read(expectTag(v, 'array').items[1]!)
+export const optional = (x: unknown) => x === null ? null : [1, x]

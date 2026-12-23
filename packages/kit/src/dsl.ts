@@ -132,6 +132,11 @@ export const signedBy = (principal: Term) => tx.signers.contains(principal)
 export const actsFor = (principal: Term, scope: string, amount: Term, bound: Term) => or(signedBy(principal), tx.acts.any(a => and(
   a.get('grantor').eq(principal), a.get('scope').eq(label(scope)), a.get('target').eq(tx.target), a.get('amount').eq(amount),
   a.get('boundDigest').match(yes, d => d.eq(bound)))))
+/**
+ * No output is allocated to an input: all that is paid here is a gift. A guard that counts what comes into an
+ * account asks for this, or it would count what another guard's object owes there (Spec 03 §2.4).
+ */
+export const settlesNothing = tx.outputs.every(o => o.get('allocatedTo').isNone())
 /** Whether an output belongs to `owner` alone and carries no capability. */
 export const paysTo = (output: Term, owner: Term) => and(not(output.get('hasCapability')), output.get('ownership').cases({ OwnedByPrincipal: p => p.eq(owner) }, no))
 /** Whether an object or output holds exactly one resource entry, `asset`. */

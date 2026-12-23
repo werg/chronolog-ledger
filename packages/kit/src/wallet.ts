@@ -8,7 +8,7 @@ export interface WalletLedger<Result> {
   readonly ref: LedgerRef
   /** A live object by id (hex), as this device has folded it. */
   object(id: string): Promise<VersionedObject | null>
-  submit(transition: { intent: TransitionIntent; keys: readonly Uint8Array[]; statements: readonly SignedStatement[]; imports: readonly LedgerImport[] },
+  submit(transition: { intent: TransitionIntent; keys: readonly Uint8Array[]; statements: readonly SignedStatement[]; imports: readonly LedgerImport[]; evidence: readonly Uint8Array[] },
     options: { commandId: string }): Promise<Result>
 }
 /** Shows a person what they are about to sign and answers with their decision. */

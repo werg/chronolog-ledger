@@ -1,7 +1,7 @@
 import { afterEach } from 'vitest'
 import { fromHex, toHex } from '@chronolog-ledger/core'
 import { asset, keySigner, pay, signTransition } from '@chronolog-ledger/kit'
-import type { LedgerGenesis } from '@chronolog-ledger/ledger-program'
+import type { LedgerGenesis, LedgerProgramConfig } from '@chronolog-ledger/ledger-program'
 import { notaryPolicy } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import {
@@ -50,8 +50,8 @@ export async function openLog(kind: Kind, more = 0) {
   const seat = (r: LedgerSession, who: Identity, create = true) =>
     net.seat(r, { store: stores.get(who)!.votes, ...(create ? { create: true as const } : {}) })
   /** Bind the ledger, link everyone and seat the committee (or only `seats` of it). */
-  const start = async (content: Omit<LedgerGenesis, 'logId' | 'domainId'>, seats = m, roles: readonly string[] = []) => {
-    await a.bind({ ...ref, ...content }, { config: a.config({ roles }) })
+  const start = async (content: Omit<LedgerGenesis, 'logId' | 'domainId'>, seats = m, roles: readonly string[] = [], more: Partial<LedgerProgramConfig> = {}) => {
+    await a.bind({ ...ref, ...content }, { config: a.config({ roles, ...more }) })
     net.linkAll(a, b, ...others)
     await net.exchange()
     if (kind.seats) for (const r of seats) await seat(r, members[m.indexOf(r)]!)

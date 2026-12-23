@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { committeeConfigHash, committeeOf, sha256, u256ToBytes, utf8, type ExecutionSignable, type ImportedRow, type LedgerImport, type ObjectRef, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import {
-  accountOf, allow, announceHandover, asset, Bridge, buildIntent, credit, defineAsset, empower, followHandover, HANDOVER_ROLE, openVault, pay, payExit, payOut, readMessage, readPeer, readVault, returnDeposit, reviewIntent, showState, startClosing,
+  accountOf, allow, announceHandover, asset, Bridge, buildIntent, credit, defineAsset, empower, followHandover, HANDOVER_ROLE, hold, openVault, pay, payExit, payOut, placeHold, readHold, readMessage, readPeer, readVault, releaseExpired, returnDeposit, reviewIntent, showState, startClosing,
   takeClaim, VAULT_REF, vault as guard, type IntentPlan, type LedgerRef, type NewOutput,
 } from './index.js'
 import { wire } from './codec.js'
@@ -17,7 +17,7 @@ const UNIT = wire({ _unit: true }), WAIT = 3_600_000n, ANOTHER = sha256(utf8('an
 /** Alice has 1000 usd in her account at home, where a vault for the other ledger is open. */
 function world(more: { limit?: bigint; trusts?: Uint8Array | null } = {}) {
   const usd = asset(TEST_LEDGER, a, { name: 'usd' }), trusts = more.trusts === undefined ? trust : more.trusts
-  const home = new TestLedger([alice, bob, carol], { programs: [guard] })
+  const home = new TestLedger([alice, bob, carol], { programs: [guard, hold] })
   home.apply(defineAsset(usd, [{ to: a, entry: { resourceId: usd.resourceId, amount: 1000n }, toAccount: true }]))
   const open = openVault({ resourceId: usd.resourceId, away: L2, trust: trusts, limit: more.limit ?? 500n, waitMs: WAIT }, c)
   const [first] = home.apply(open) as [VersionedObject]
@@ -118,6 +118,14 @@ describe('a vault for another ledger', () => {
     expect(away.outcome({ signers: [b], outputs: [told] })).toBe('predicate:rejected(1505)')
     expect(away.outcome({ ...exit, outputs: [] })).toBe('predicate:rejected(1506)')
     expect(away.outcome({ signers: [a], deltas: [{ entry: w(5n), direction: 'mint', capability: null, redeemer: UNIT }], outputs: [credit(a, w(5n))] })).toBe('predicate:rejected(1506)')
+  })
+  it('takes nothing for a deposit that something else owes the vault', () => {
+    const { bridge, home, vault, usd } = world(), account = accountOf(vault()), expiresMs = home.now + 5n
+    const [box] = home.apply({ ...placeHold({ from: a, to: b, resourceId: usd.resourceId, amount: 100n, expiresMs }), outputs: [{ ...placeHold({ from: account, to: b, resourceId: usd.resourceId, amount: 100n, expiresMs }).outputs![0]! }] }) as [VersionedObject]
+    home.now = expiresMs
+    const back = releaseExpired(box, readHold(box)!, a), [message] = bridge.deposit(vault(), { from: a, to: a, amount: 100n }).outputs!
+    expect(home.outcome(back)).toBe('accepted')
+    expect(home.outcome({ ...back, refs: [vault()], outputs: [...back.outputs!, message!] })).toBe('predicate:rejected(1505)')
   })
   it('mints exactly what was sent, for whom it was sent to, and pays out exactly what was burned', async () => {
     const { bridge, home, away, shows, deposit, w, $, vault, exit, usd, receive } = world(), plan = receive(await shows(home, deposit(100n)), c), [mint] = plan.deltas!

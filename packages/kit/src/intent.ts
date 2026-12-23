@@ -1,6 +1,6 @@
 import {
-  compareBytes, equalBytes, freshObjectId, importIdOf, principalId, sigPayload, signMLDSA65Sync, statementDigest, txId,
-  type Capability, type CapabilityUse, type IntentBody, type LedgerImport, type ObjectRef, type OwnershipGuard, type PredicateTarget, type ResourceDescriptor,
+  compareBytes, encodeEvidence, encodeFinding, equalBytes, FINDING, freshObjectId, importIdOf, principalId, sigPayload, signMLDSA65Sync, statementDigest, txId,
+  type Capability, type CapabilityUse, type Evidence, type Finding, type IntentBody, type LedgerImport, type ObjectRef, type OwnershipGuard, type PredicateTarget, type ResourceDescriptor,
   type ResourceEntry, type SignedStatement, type StatementCore, type TransitionIntent, type Withdrawal,
 } from '@chronolog-ledger/core'
 import { encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
@@ -34,6 +34,8 @@ export interface From { withdraw: Uint8Array; resourceId: Uint8Array }
 export interface Drawn extends Withdrawal { redeemer?: Uint8Array; fuel?: bigint }
 /** An import and whose predicate acts on it: a consumed object's, that of the object whose account pays, or that of a mint's or burn's resource (by its place in `deltas`). */
 export interface Imported { from: LedgerImport; to: ObjectRef | From | { delta: number } }
+/** A finding and what convinces a ledger of it. */
+export interface Shown { finding: Finding; evidence: Evidence }
 export type NamedUse =
   | { capability: ObjectRef; spend: ObjectRef; resourceId: Uint8Array }
   /** Act on an object that is consumed, or on a withdrawal from its account. */
@@ -46,6 +48,8 @@ export interface IntentPlan {
   withdrawals?: readonly Drawn[]
   refs?: readonly ObjectRef[]
   statements?: readonly SignedStatement[]
+  /** What the ledger is to find itself, with what shows it (Spec 07). */
+  findings?: readonly Shown[]
   /** What other ledgers' states show; whoever acts on one can do so once. */
   imports?: readonly Imported[]
   uses?: readonly NamedUse[]
@@ -62,6 +66,13 @@ export interface IntentPlan {
 /** CBOR null: the datum of an object that has none. */
 export const NO_DATUM = Uint8Array.of(0xf6)
 export const DEFAULT_PREDICATE_FUEL = 200_000n
+
+/** The statements of a plan: those people signed, then its findings, which nobody signs. */
+const allStatements = (ledger: LedgerRef, plan: IntentPlan): readonly SignedStatement[] => [...(plan.statements ?? []),
+  ...(plan.findings ?? []).map(({ finding }) => ({ core: { ...ledger, typeId: FINDING, signers: [], payload: encodeFinding(finding) }, signatures: [] }))]
+/** What a transition made of `plan` brings with it, besides keys. */
+export const carriedBy = (ledger: LedgerRef, plan: IntentPlan) => ({ statements: allStatements(ledger, plan), imports: (plan.imports ?? []).map(x => x.from),
+  evidence: (plan.findings ?? []).map(x => encodeEvidence(x.evidence)) })
 
 /**
  * The canonical intent of a plan: inputs and signers sorted, objects named by index, a redeemer in
@@ -99,7 +110,7 @@ export function buildIntent(ledger: LedgerRef, plan: IntentPlan): IntentBody {
     ...ledger, requiredSigners: [...plan.signers].sort(compareBytes), consumedInputs: inputs.map(x => ref(x.object)),
     withdrawals: withdrawals.map(({ principalId, resourceId, amount }) => ({ principalId, resourceId, amount })),
     readOnlyRefs: [...(plan.refs ?? []).map(r => ({ kind: 'object' as const, objectRef: ref(r) })),
-      ...(plan.statements ?? []).map(s => ({ kind: 'statement' as const, digest: statementDigest(s.core) })),
+      ...allStatements(ledger, plan).map(s => ({ kind: 'statement' as const, digest: statementDigest(s.core) })),
       ...(plan.imports ?? []).map(x => ({ kind: 'import' as const, importId: importIdOf(x.from), target: target(x.to) }))],
     capabilityUses: (plan.uses ?? []).map((u): CapabilityUse => ({ capRef: ref(u.capability), use: 'spend' in u
       ? { kind: 'spend', inputIndex: inputIndex(u.spend), resourceId: u.resourceId }
@@ -139,14 +150,14 @@ export function signIntent(body: IntentBody, signers: readonly Signer[]): Transi
 }
 /** A signed transition ready to submit: the intent, its statements and every key a replica needs to check them. */
 export function signTransition(ledger: LedgerRef, plan: IntentPlan, signers: readonly Signer[], others: readonly Principal[] = []) {
-  const intent = signIntent(buildIntent(ledger, plan), signers), statements = plan.statements ?? []
-  const need = [...intent.body.requiredSigners, ...statements.flatMap(s => s.core.signers)].filter((x, i, all) => all.findIndex(y => equalBytes(x, y)) === i)
+  const intent = signIntent(buildIntent(ledger, plan), signers), carried = carriedBy(ledger, plan)
+  const need = [...intent.body.requiredSigners, ...carried.statements.flatMap(s => s.core.signers)].filter((x, i, all) => all.findIndex(y => equalBytes(x, y)) === i)
   const keys = need.map(who => {
     const p = [...signers, ...others].find(x => equalBytes(x.principalId, who))
     if (!p) throw new TypeError('intent: missing key')
     return p.publicKey
   })
-  return { intent, keys, statements, imports: (plan.imports ?? []).map(x => x.from) }
+  return { intent, keys, ...carried }
 }
 export function signStatement(ledger: LedgerRef, typeId: Uint8Array, payload: Uint8Array, signers: readonly Signer[]): SignedStatement {
   const core: StatementCore = { ...ledger, typeId, payload, signers: signers.map(s => s.principalId).sort(compareBytes) }
