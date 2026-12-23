@@ -290,6 +290,8 @@ Whoever signs two entries for the same place only holds up their own topic.
 
 The model looks at one place in one topic and two entries that both want it.
 
+**A change of the rules that is waiting** (Spec 12) can be withdrawn until it takes effect. So nothing dated from that moment on is final before the authority is closed up to it. In the main path the cut never passes the authority's. The fast way has to wait there too, but only while a change is waiting whose time comes before the entry's date.
+
 **Still open**
 
 - *If messages take longer than a step,* the second round may decide nothing. Further rounds then follow by the same rule, and never give a second result, but nobody can say how many.
