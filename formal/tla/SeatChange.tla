@@ -1,5 +1,7 @@
 ------------------------------- MODULE SeatChange -------------------------------
-(* Who signs next (docs/specs/09-LEAST-WORK.md section 3, 10-MEMBER-CONSENSUS.md section 2). One
+(* Who decides next, where nobody stands above those who do: the accounts of several parties, or the
+   members of a ledger (docs/specs/10-MEMBER-CONSENSUS.md section 2). Who orders the log is changed by
+   other keys than their own and needs none of this (09-LEAST-WORK.md section 4). One
    seat a person, each of weight 1. A change of seats is an entry only with enough signatures of seats.
    Some seats never sign: a mistyped key, a lost phone. Liars and their friends sign anything. An
    honest seat may sign any change that keeps those under a third. It cannot tell which seats sleep. *)

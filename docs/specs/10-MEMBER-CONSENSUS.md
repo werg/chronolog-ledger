@@ -75,7 +75,7 @@ Limits of what is built:
 
 - **A voter is an account**, with weight 1. Other weights stay possible and are shown.
 - **One seat key an account**, named by the person. It can belong to a phone, a computer at home or a rented server. It signs votes only: it spends nothing and changes no roles. It must keep its journal, so it is never on two machines, and a lost journal takes a new key.
-- **A change of seats** is a step of the log (spec 09 §4), signed by more than two thirds of the accounts, and each new seat has signed a trial text first. Those it replaces aren't asked. (`formal/tla/SeatChange.tla` still has the earlier rule, by which a quorum of the present and of the next committee sign as well.)
+- **A change of seats** is a step of the log (spec 09 §4), signed by more than two thirds of the accounts, and each new seat has signed a trial text first. Those it replaces aren't asked. **A step that changes *who decides* also needs a yes from more than two thirds of the next list and from each new account,** where nobody stands above them. Otherwise, of *a*, *b*, *c*, *d* with *d* asleep, *a* leaves, all three that remain are needed, and the log is stuck for good (`formal/tla/SeatChange.tla`). Those who leave needn't sign.
 - **A person who replaces their own seat key** needs one of the devices the account had before, and a wait in which its other devices can object. A sign-in attested by a host is never enough. With every key gone, the voters decide, as for a new member.
 
 What this cannot see: two accounts of one person, or five voters who all rent from one company. Whoever admits voters has to look at that. The page shows who runs each seat, as each voter states it.
@@ -435,7 +435,7 @@ Then those present cannot settle who comes next. **The people can, by a step of 
 | --- | --- | --- |
 | Who decides from then on | The step, with the domain's new finality: keys and weights | The step, with the domain's new finality: the hash and the size of a list of *who is enrolled*, each with the key that signs votes |
 | From where | The `prev` of the new orderer's first batch | *The first closing under the step names the closing it goes on from.* Those named in the step settle it as one place, before they vote on anything else |
-| Which one is later | The number of the step in every header | The number and hash of the step in every vote |
+| Which one is later | The number and hash of the step in every header | The same in every vote |
 | Until when | – | Those named count as present until the first period after it, whose list they settle |
 
 - **Once a device holds a step, no vote made under an earlier one counts** for anything that isn't in the chain the first closing goes on from. Two votes for one place under different steps don't contradict each other. Under the same step they still prove a lie.
@@ -443,7 +443,8 @@ Then those present cannot settle who comes next. **The people can, by a step of 
 - *What the new ones owe,* and nobody can check: they ask everybody for the newest closing and for what became final after it, and vote for that first, in its old order.
 - *Going back:* a device follows by itself, over nothing it has held for longer than the waiting time, as in every other ledger (spec 09 §4).
 - *A step isn't needed for everyday changes.* Who enrols, leaves or is put out is an ordinary entry, as long as enough are there to settle it. The step is for the day on which they aren't.
-- **It needs a model before anything is wired:** two steps after the same list, half of the network hearing late, and votes of the former ones that arrive after the first closing.
+- **A gap, open:** somebody named in both lists tells no lie by voting under each step, and something final under the old one can be missing from the first closing, if those present never saw enough votes for it. ade5 is looking for the rule that closes it.
+- **It needs a model before anything is wired,** and ade5 is writing it: two steps after the same list, half of the network hearing late, and votes of the former ones that arrive after the first closing.
 
 If a third of the seats have died, all the people are still there. If a third of the *people* refuse, there is no quorum above two thirds either. The rest can go on as a ledger of their own from a head they agree on, and each vault and page chooses which one it follows.
 
