@@ -44,27 +44,21 @@ theorem fromLittleEndian_lit (w : Nat) : ∀ n, n < 256 ^ w → fromLittleEndian
   simp only [fromLittleEndian, littleEndian, List.toList_toArray]
   exact this w n h
 
-theorem append_parts {a b c d : ByteArray} (h : a ++ b = c ++ d) (size : a.size = c.size) : a = c ∧ b = d := by
-  have h := congrArg (fun x : ByteArray => x.data.toList) h
-  simp only [ByteArray.data_append, Array.toList_append] at h
-  have := List.append_inj h (by rw [Array.length_toList, Array.length_toList]; exact size)
-  exact ⟨ByteArray.ext (Array.toList_inj.mp this.1), ByteArray.ext (Array.toList_inj.mp this.2)⟩
-
 theorem Block.bytes_inj {a b : Block} (ha : a.sized) (hb : b.sized) (h : a.bytes = b.bytes) : a = b := by
   rcases a with ⟨_ | s, x⟩ | ⟨_ | s, x⟩ | x | ⟨k, n, s, root⟩ | ⟨l, r⟩ | ⟨l, r⟩ | ⟨l, r⟩ | x | ⟨l, r⟩ <;>
     rcases b with ⟨_ | s', x'⟩ | ⟨_ | s', x'⟩ | x' | ⟨k', n', s', root'⟩ | ⟨l', r'⟩ | ⟨l', r'⟩ | ⟨l', r'⟩ | x' | ⟨l', r'⟩ <;>
     simp only [Block.bytes, Prod.mk.injEq, reduceCtorEq, false_and, true_and] at h
   case value.none.value.none | piece.none.piece.none | record.record | key.key => rw [h]
   case value.some.value.some | piece.some.piece.some =>
-    obtain ⟨rfl, rfl⟩ := append_parts h (by rw [ha _ rfl, hb _ rfl])
+    obtain ⟨rfl, rfl⟩ := split_bytes h (by rw [ha _ rfl, hb _ rfl])
     rfl
   case leaf.leaf | inner.inner | pair.pair | secret.secret =>
-    obtain ⟨rfl, rfl⟩ := append_parts h (by rw [ha.1, hb.1])
+    obtain ⟨rfl, rfl⟩ := split_bytes h (by rw [ha.1, hb.1])
     rfl
-  obtain ⟨rfl, r⟩ := append_parts h (by rw [ha.2.2, hb.2.2])
-  obtain ⟨e, r⟩ := append_parts r (by simp [ByteArray.size_push])
-  obtain ⟨c, r⟩ := append_parts r (by rw [littleEndian_size, littleEndian_size])
-  obtain ⟨rfl, _⟩ := append_parts r (by rw [ha.2.1, hb.2.1])
+  obtain ⟨rfl, r⟩ := split_bytes h (by rw [ha.2.2, hb.2.2])
+  obtain ⟨e, r⟩ := split_bytes r (by simp [ByteArray.size_push])
+  obtain ⟨c, r⟩ := split_bytes r (by rw [littleEndian_size, littleEndian_size])
+  obtain ⟨rfl, _⟩ := split_bytes r (by rw [ha.2.1, hb.2.1])
   have ek : k = k' := by
     have : k.byte = k'.byte := Option.some.inj (congrArg (fun b : ByteArray => b.data.toList.head?) e)
     cases k <;> cases k' <;> first | rfl | (simp [Kind.byte] at this)
