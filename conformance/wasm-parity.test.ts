@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
-  asRecord, decodeLedgerCbor, encodeLedgerCbor, expectTag, record, sha256, toCbor, toHex, U256_MAX, U64_MAX,
+  asRecord, decodeLedgerCbor, encodeLedgerCbor, expectTag, record, sha256, toCbor, toHex, U256_MAX, U64_MAX, utf8,
 } from '@chronolog-ledger/core'
 import { evalProgram, staticMaxSteps, Bool, recordTy, variantTy, U64Ty, type Expr } from '@chronolog-ledger/crl-ref'
 import { capture, credit, escrow, hold, placeHold, releaseExpired, type IntentPlan } from '@chronolog-ledger/kit'
@@ -169,7 +169,7 @@ describe('Phase 3 interpreter', () => {
     const payer = testSigner('payer'), payee = testSigner('payee'), probe = new TestLedger([payer, payee]), ku = probe.descriptor(payer, 'ku')
     const l = new TestLedger([payer, payee], { programs: [hold], resources: [ku], accounts: [{ principalId: payer.principalId, resourceId: ku.resourceId, amount: 50n }] })
     const terms = { payer: payer.principalId, payee: payee.principalId, expiresMs: 2000n }
-    const [box] = l.apply(placeHold({ from: payer.principalId, to: payee.principalId, resourceId: ku.resourceId, amount: 30n, expiresMs: 2000n }))
+    const [box] = l.apply(placeHold({ from: payer.principalId, to: payee.principalId, resourceId: ku.resourceId, amount: 30n, expiresMs: 2000n, reference: sha256(utf8('order 7')) }))
     const taken = capture(box!, terms, 20n), back = releaseExpired(box!, terms, payee.principalId)
     const kept: IntentPlan = { ...back, outputs: [{ ...credit(payee.principalId, ...box!.resources), allocatedTo: box! }] }
     const cases = [...invocations(l, taken), ...invocations(l, { ...taken, signers: [payer.principalId] })]

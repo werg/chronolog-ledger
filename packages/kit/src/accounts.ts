@@ -1,7 +1,7 @@
 import {
   expectTag, fixedBytes, objectPrincipal, toHex, type ObjectRef, type ResourceEntry, type VersionedObject, type Withdrawal,
 } from '@chronolog-ledger/core'
-import { Bytes32Ty, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
+import { Bytes32Ty, option, recordTy, U64Ty, UnitTy } from '@chronolog-ledger/crl-ref'
 import { guardedBy, readTerms, wire, type Guarding } from './codec.js'
 import { allocated, and, paysTo, predicate, reject, rules, signedBy, tx, when } from './dsl.js'
 import type { IntentPlan, NewOutput } from './intent.js'
@@ -76,31 +76,36 @@ export const deposit = (object: VersionedObject, from: Uint8Array, to = from): I
  * becomes of it, all or part: `capture` keeps an amount and returns the rest. After that anyone may
  * return all of it to the payer, and nothing else can happen to it. A payee accepts a hold by
  * reading it (`readHold`), not by signing.
+ *
+ * `reference` (32 bytes) says what the amount is for, such as the digest of an order. No rule reads it
+ * and anyone may write any: whoever relies on a hold compares it with what they are owed for, so that
+ * one hold does not count for two things.
  */
-export interface HoldTerms { payer: Uint8Array; payee: Uint8Array; expiresMs: bigint }
+export interface HoldTerms { payer: Uint8Array; payee: Uint8Array; expiresMs: bigint; reference: Uint8Array | null }
 export const HOLD_ERRORS: Readonly<Record<number, string>> = { 1101: 'hold:wrong_action', 1102: 'hold:not_payee', 1103: 'hold:expired_to_payer' }
-export const HoldDatumTy = recordTy({ expiresMs: U64Ty, payee: Bytes32Ty, payer: Bytes32Ty })
+export const HoldDatumTy = recordTy({ expiresMs: U64Ty, payee: Bytes32Ty, payer: Bytes32Ty, reference: option(Bytes32Ty) })
 export const { program: hold, ref: HOLD_REF } = predicate(HoldDatumTy, UnitTy, d => tx.target.cases({
   Input: i => when(tx.now.lt(d.get('expiresMs')),
     rules([signedBy(d.get('payee')), 1102]),
     rules([tx.inputs.at(i).has(held => allocated(i, o => and(paysTo(o, d.get('payer')), o.get('resources').eq(held.get('resources'))))), 1103])),
 }, reject(1101)))
 
-const datum = (t: HoldTerms) => wire({ expiresMs: t.expiresMs, payee: t.payee, payer: t.payer })
+const datum = (t: HoldTerms) => wire({ expiresMs: t.expiresMs, payee: t.payee, payer: t.payer, reference: t.reference && [1, t.reference] })
 const UNIT = wire({ _unit: true })
 /** The terms of an object that is a hold, or null. The amount is what the object holds. */
 export function readHold(object: Guarding): HoldTerms | null {
   return readTerms(object, HOLD_REF, d => {
-    const id = (k: string) => fixedBytes(expectTag(d[k], 'bytes').value)
-    return { payer: id('payer'), payee: id('payee'), expiresMs: expectTag(d.expiresMs, 'uint').value }
+    const id = (k: string) => fixedBytes(expectTag(d[k], 'bytes').value), r = d.reference!
+    return { payer: id('payer'), payee: id('payee'), expiresMs: expectTag(d.expiresMs, 'uint').value,
+      reference: r.tag === 'null' ? null : fixedBytes(expectTag(expectTag(r, 'array').items[1], 'bytes').value) }
   }, datum)
 }
 /** Set `amount` of `from`'s account aside for `to`. */
-export const placeHold = (p: Payment & { expiresMs: bigint }): IntentPlan => take(p, { resources: [entry(p)],
+export const placeHold = (p: Payment & { expiresMs: bigint; reference?: Uint8Array }): IntentPlan => take(p, { resources: [entry(p)],
   ownership: guardedBy(HOLD_REF),
-  datum: datum({ payer: actFor(p.from).who, payee: p.to, expiresMs: p.expiresMs }) })
+  datum: datum({ payer: actFor(p.from).who, payee: p.to, expiresMs: p.expiresMs, reference: p.reference ? fixedBytes(p.reference) : null }) })
 /** The payee keeps `amount` of a hold; the rest returns to the payer. All returns with an amount of 0. */
-export function capture(object: VersionedObject, t: HoldTerms, amount: bigint): IntentPlan {
+export function capture(object: VersionedObject, t: Omit<HoldTerms, 'reference'>, amount: bigint): IntentPlan {
   const [held] = object.resources
   if (!held || !('amount' in held) || amount < 0n || amount > held.amount) throw new TypeError('hold: amount')
   const parts = [[t.payee, amount], [t.payer, held.amount - amount]] as const
@@ -108,5 +113,5 @@ export function capture(object: VersionedObject, t: HoldTerms, amount: bigint): 
     .map(([who, n]) => ({ ...credit(who, { resourceId: held.resourceId, amount: n }), allocatedTo: object })) }
 }
 /** Return an expired hold to its payer. Anyone may. */
-export const releaseExpired = (object: VersionedObject, t: HoldTerms, by: Uint8Array): IntentPlan =>
+export const releaseExpired = (object: VersionedObject, t: Omit<HoldTerms, 'reference'>, by: Uint8Array): IntentPlan =>
   ({ signers: [by], inputs: [{ object, redeemer: UNIT }], outputs: [{ ...credit(t.payer, ...object.resources), allocatedTo: object }] })

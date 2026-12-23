@@ -506,8 +506,8 @@ function accounts(): Scenario[] {
   g.run('released to an account, allocated to nothing', { ...release({}), outputs: [into(bob, w.cash(100n))] }, 'predicate:rejected(1008)@5')
   g.run('released to the seller\'s account', release({}))
   const h = { from: bob.principalId, to: carol.principalId, resourceId: w.usd.resourceId, amount: 40n, expiresMs: 3000n }, terms = { payer: h.from, payee: h.to, expiresMs: h.expiresMs }
-  const place = () => g.run('held for the payee', placeHold({ ...h, commandId: command() }))[0]!
-  const one = place(), two = place()
+  const place = (reference?: Uint8Array) => g.run('held for the payee', placeHold({ ...h, commandId: command(), ...reference && { reference } }))[0]!
+  const one = place(), two = place(sha256(utf8('order 7')))
   g.run('captured by the payer', { ...capture(one, terms, 40n), signers: [bob.principalId] }, 'predicate:rejected(1102)@5')
   g.run('returned early by someone else', releaseExpired(one, terms, dave.principalId), 'predicate:rejected(1102)@5')
   g.run('captured in part', capture(one, terms, 15n))

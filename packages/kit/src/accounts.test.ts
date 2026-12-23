@@ -145,7 +145,7 @@ describe('accounts', () => {
 
 describe('holds', () => {
   function held(n = 40n) {
-    const w = world(), terms = { payer: alice.principalId, payee: bob.principalId, expiresMs: 5000n }
+    const w = world(), terms = { payer: alice.principalId, payee: bob.principalId, expiresMs: 5000n, reference: null }
     const [box] = w.l.apply(placeHold({ from: alice.principalId, to: bob.principalId, resourceId: w.ku.resourceId, amount: n, expiresMs: 5000n })) as [VersionedObject]
     return { ...w, terms, box }
   }
@@ -175,6 +175,16 @@ describe('holds', () => {
     expect(l.outcome({ ...back, outputs: [credit(alice.principalId, amount(40n))] })).toBe('predicate:rejected(1103)')
     l.apply(back)
     expect(balances()).toEqual([100n, 0n, 0n])
+  })
+  it('says what it is for, which changes nothing about what can be done with it', () => {
+    const { l, ku, balances } = world(), order = sha256(utf8('order 7')), p = { from: alice.principalId, to: bob.principalId, resourceId: ku.resourceId, amount: 30n, expiresMs: 5000n }
+    const [first, second] = [placeHold({ ...p, reference: order }), placeHold({ ...p, reference: order, commandId: sha256(utf8('again')) })].map(plan => l.apply(plan)[0]!)
+    expect(readHold(first!)).toEqual({ payer: p.from, payee: p.to, expiresMs: 5000n, reference: order })
+    l.apply(capture(first!, readHold(first!)!, 10n))
+    l.now = 5000n
+    l.apply(releaseExpired(second!, readHold(second!)!, carol.principalId))
+    expect(balances()).toEqual([90n, 10n, 0n])
+    expect(() => placeHold({ ...p, reference: order.slice(1) })).toThrow()
   })
   it('returns two expired holds at once, never counting one payment twice', () => {
     const s = held(30n), [second] = s.l.apply(placeHold({ from: alice.principalId, to: bob.principalId, resourceId: s.ku.resourceId, amount: 30n, expiresMs: 5000n })) as [VersionedObject]

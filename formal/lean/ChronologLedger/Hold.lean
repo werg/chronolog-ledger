@@ -8,14 +8,16 @@ reference, which `conformance/golden-vectors.test.ts` compares with the kit's `H
 the theorem of `HoldProofs.lean` speaks about is the one the kit ships.
 
 An amount is set aside for a payee until it expires. Until then only the payee decides what becomes of
-it; after that anyone may return all of it to the payer, and nothing else can happen to it.
+it; after that anyone may return all of it to the payer, and nothing else can happen to it. The program
+does not read `reference`, which tells the payee what the amount is for.
 -/
 
 namespace ChronologLedger
 
 open CRL
 
-def holdDatumTy : Ty := .record [("expiresMs", .u64), ("payee", .bytes32), ("payer", .bytes32)]
+def holdDatumTy : Ty := .record [("expiresMs", .u64), ("payee", .bytes32), ("payer", .bytes32),
+  ("reference", .option .bytes32)]
 
 namespace HoldProgram
 open Build TreasuryProgram
