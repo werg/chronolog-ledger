@@ -203,7 +203,7 @@ fn judge(q: &Request, s: &Step) -> Option<(Answer, Writes)> {
         effect_id: &|slot| effect_id(&s.fact.request, slot),
         statements: &x.transaction.statements,
         imports: &x.transaction.imports,
-        looks: &x.looks,
+        named: &x.named,
         bytes: x.bytes,
         checkable: q.checkable,
         findings: Some(Findings { evidence: &x.evidence, holds: &holds }),
@@ -264,6 +264,10 @@ fn answer_company(raw: &[u8]) -> Option<String> {
 fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8]) -> Option<String> {
     let mut q = whole(raw, request).ok()?;
     let steps = std::mem::take(&mut q.steps);
+    // Before the program hears anything: what it kept of a talk that nobody gets would change the next one
+    if steps.iter().any(|s| s.cut_ms != 0 || !s.revoked.is_empty() || !s.roles.is_empty()) || steps.windows(2).any(|two| two[1].fact.at_ms < two[0].fact.at_ms) {
+        return Some("[]".into());
+    }
     let mut state = host::State::new();
     let topics: Vec<Topic> = q.state.roots.keys().copied().collect();
     // Anew, since what was made for the comparison has given its nodes to nobody
@@ -271,12 +275,7 @@ fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8]) -> Opt
         host.put(shelf, &mut state, &topic.name(), q.state.topics.tree_mut(topic).ok()?);
     }
     let mut said = Vec::new();
-    let mut since = 0;
     for s in &steps {
-        if s.cut_ms != 0 || !s.revoked.is_empty() || !s.roles.is_empty() || s.fact.at_ms < since {
-            return Some("[]".into());
-        }
-        since = s.fact.at_ms;
         let home = q.checkable.then(|| Checkable { home: Home { log_id: [0; 32], domain_id: q.domain_id.clone() } });
         let programs = if s.open { Programs::Open } else { Programs::Genesis };
         let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, sources: s.sources.clone(), programs, checkable: home });

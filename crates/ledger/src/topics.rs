@@ -4,7 +4,10 @@ use crate::ids::{content_ref, Id};
 use crate::kernel::ref_of_output;
 use crate::state::Topic;
 use crate::types::{HeldRef, Identity, IntentBody, ReadOnlyRef};
-use alloc::collections::BTreeMap;
+use alloc::{collections::BTreeMap, vec::Vec};
+
+/// How many topics a transaction may name. What names more is refused by its form, and needs none of them.
+const MAX_NAMED: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum How {
@@ -25,12 +28,29 @@ impl How {
     }
 }
 
+/// What follows from a transaction alone, worked out once for all who need it: most of that is hashing.
+pub struct Named {
+    pub tx_id: Id,
+    /// The programs it brings, in its order.
+    pub programs: Vec<Id>,
+    /// The objects of this ledger that its evidence rests on.
+    pub looks: Vec<HeldRef>,
+    pub uses: Uses,
+}
+impl Named {
+    /// What it says that makes no sense is left out here, and refused when it is judged.
+    pub fn of(b: &IntentBody, looks: Vec<HeldRef>) -> Self {
+        let (tx_id, programs) = (b.tx_id(), b.programs.iter().map(|p| content_ref(p)).collect::<Vec<_>>());
+        let uses = Uses::of(b, &tx_id, &programs, &looks);
+        Self { uses: if uses.iter().len() <= MAX_NAMED { uses } else { Uses::default() }, tx_id, programs, looks }
+    }
+}
+
 /// The topics of one transaction, by name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Uses(BTreeMap<Topic, How>);
 impl Uses {
-    /// Of a transaction in the right form, with the objects that its evidence rests on. What it says that makes no sense is left out here, and refused when it is judged.
-    pub fn of(b: &IntentBody, tx: &Id, looks: &[HeldRef]) -> Self {
+    fn of(b: &IntentBody, tx: &Id, brought: &[Id], looks: &[HeldRef]) -> Self {
         let mut all = Self::default();
         let mut note = |topic, how| {
             all.0.entry(topic).and_modify(|old| *old = if *old == how { how } else { How::Write }).or_insert(how);
@@ -52,8 +72,7 @@ impl Uses {
             note(account(&w.principal), How::Write);
         }
         // What it brings itself need not be read
-        let brought: alloc::vec::Vec<Id> = b.programs.iter().map(|p| content_ref(p)).collect();
-        for id in &brought {
+        for id in brought {
             note(Topic::Program(*id), How::Add);
         }
         let named = b.definitions.iter().filter_map(|d| d.policy).map(|p| p.0).chain(b.outputs.iter().filter_map(|o| o.ownership.program().copied()));

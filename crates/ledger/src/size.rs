@@ -5,8 +5,8 @@
 use crate::ids::Id;
 use crate::kernel::ref_of_output;
 use crate::state::{pair, ref_key, refuse, Add, Fault, Key, Rule, State, Stop, Table, Tables, Topic, Writes};
-use crate::topics::Uses;
-use crate::types::{CapRef, Direction, Held, HeldRef, Identity, IntentBody, ReadOnlyRef, Target, TargetKind, VersionedObject};
+use crate::topics::{Named, Uses};
+use crate::types::{CapRef, Direction, Held, Identity, IntentBody, ReadOnlyRef, Target, TargetKind, VersionedObject};
 use alloc::{collections::BTreeMap, vec::Vec};
 
 /// The most a step of a checkable ledger may take.
@@ -117,26 +117,27 @@ impl Tables for Counted<'_> {
 }
 
 /// The rows that a step names, as far as they can be told from what is there: what to load before it is judged.
-pub fn named_rows(state: &State, b: &IntentBody, tx: &Id, uses: &Uses, looks: &[HeldRef]) -> Vec<Key> {
-    let mut sum = Sum { uses, left: usize::MAX, rows: BTreeMap::new() };
+pub fn named_rows(state: &State, b: &IntentBody, named: &Named) -> Vec<Key> {
+    let mut sum = Sum { uses: &named.uses, left: usize::MAX, rows: BTreeMap::new() };
     // One that is refused half way is refused by the kernel too, and what was found until then does no harm
-    let _ = enter(&mut sum, state, b, tx, looks);
+    let _ = enter(&mut sum, state, b, named);
     sum.rows.into_keys().collect()
 }
 
 /// Counts a step whose form and parts are right. With `bytes`, of a ledger whose steps can be shown, it is refused with one code as soon as it is
 /// over the bound, before anything costs much.
-pub fn count<'a>(state: &State<'a>, b: &IntentBody, tx: &Id, uses: &'a Uses, looks: &[HeldRef], bytes: Option<usize>) -> Rule<Counted<'a>> {
+pub fn count<'a>(state: &State<'a>, b: &IntentBody, named: &'a Named, bytes: Option<usize>) -> Rule<Counted<'a>> {
+    let uses = &named.uses;
     let mut sum = Sum { uses, left: bytes.map_or(usize::MAX, |_| BOUND), rows: BTreeMap::new() };
     if let Some(bytes) = bytes {
         sum.take(bytes)?;
         sum.take(TOPIC.saturating_mul(uses.iter().len()))?;
     }
-    let effects = enter(&mut sum, state, b, tx, looks)?;
+    let effects = enter(&mut sum, state, b, named)?;
     Ok(Counted { tables: state.tables, uses, rows: sum.rows, effects })
 }
 /// All rows in the order of the spec. Gives how many effects there may be.
-fn enter(sum: &mut Sum, state: &State, b: &IntentBody, tx: &Id, looks: &[HeldRef]) -> Rule<usize> {
+fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<usize> {
     let account = |id: &Id| Topic::Account(*id);
     // What follows from its form alone, whether it is good for anything or not
     let (table, period) = b.once.table();
@@ -156,7 +157,7 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, tx: &Id, looks: &[HeldRef
             sum.row(r.topic(), Table::Consumed, &ref_key(&r.object_id, r.version))?;
         }
     }
-    for r in looks {
+    for r in &named.looks {
         sum.row(r.topic(), Table::Objects, &r.object_id)?;
         sum.row(r.topic(), Table::Consumed, &ref_key(&r.object_id, r.version))?;
     }
@@ -164,7 +165,7 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, tx: &Id, looks: &[HeldRef
         sum.row(account(&w.principal), Table::Balances, &w.resource_id)?;
     }
     for (i, o) in b.outputs.iter().enumerate() {
-        let object = ref_of_output(b, tx, i)?;
+        let object = ref_of_output(b, &named.tx_id, i)?;
         if o.is_payment() {
             for (r, owner) in o.resources.iter().filter(|r| matches!(r.held, Held::Amount(_))).zip(o.ownership.principal().into_iter().cycle()) {
                 sum.row(account(owner), Table::Balances, &r.resource_id)?;
@@ -193,9 +194,9 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, tx: &Id, looks: &[HeldRef
     for d in &b.definitions {
         supply(sum, &d.id())?;
     }
-    for p in &b.programs {
+    for id in &named.programs {
         // Its bytes are counted with the step's, whether the ledger has it or not
-        let topic = Topic::Program(crate::ids::content_ref(p));
+        let topic = Topic::Program(*id);
         sum.row(topic, Table::Programs, &[])?;
         sum.rows.insert((topic, Table::Programs, Vec::new()), true);
     }

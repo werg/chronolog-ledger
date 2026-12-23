@@ -10,9 +10,9 @@ use crate::kernel::{consumption_slot, syntax, transition, Authority, Call, Findi
 use crate::held::{keys_hash, read_add, within, write_add, Given, StepKeys, Topics};
 use crate::messages::{fault, outcome, read_evidence, read_verdict, stage, verdict, write_evidence, write_nodes, write_roots, Fields, Map, NewNode};
 use crate::state::{added, Add, Fault, Host, Key, Rule, State, Stop, Table, Tables, Topic, Verdict, Writes};
-use crate::topics::{How, Uses};
+use crate::topics::{How, Named, Uses};
 use crate::tree::{StateKeys, Tree};
-use crate::types::{HeldRef, ReadOnlyRef};
+use crate::types::ReadOnlyRef;
 use crate::{names, quorum, query, record, size, work};
 use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet}, rc::Rc, string::String, vec::Vec};
 use chronolog_tree::{layout, EditKeys, Limits};
@@ -22,8 +22,6 @@ use core::cell::RefCell;
 pub const GUARD: u64 = 2_000;
 /// Nodes that may be asked for at once.
 const MAX_NEEDS: usize = 1024;
-/// Topics that one fact may name.
-const MAX_NAMED: usize = 512;
 /// Parts of all trees that an instance keeps between calls.
 const MAX_KEPT: usize = 300_000;
 const INTERFACES: [&str; 3] = [query::READ, query::ROWS, "ledger/transaction/1"];
@@ -59,8 +57,7 @@ record! {
 pub struct Brought {
     pub transaction: Transaction,
     pub evidence: Vec<Rc<[u8]>>,
-    /// The objects of this ledger that the evidence rests on.
-    pub looks: Vec<HeldRef>,
+    pub named: Named,
     /// Of the transaction.
     pub bytes: usize,
 }
@@ -74,7 +71,7 @@ pub fn open_payload(max_fuel: u64, payload: &[u8]) -> Result<Brought, (&'static 
     let decoded = raw.and_then(|Payload { evidence, transaction }| {
         ensure(evidence.len() <= MAX_STATEMENTS && evidence.iter().all(|e| e.len() <= MAX_PART_BYTES))?;
         let (bytes, transaction) = (transaction.len(), decode_part::<Transaction>(&transaction)?);
-        Ok(Brought { looks: looked_up(&transaction.intent.body, &evidence), transaction, evidence, bytes })
+        Ok(Brought { named: Named::of(&transaction.intent.body, looked_up(&transaction.intent.body, &evidence)), transaction, evidence, bytes })
     });
     decoded.map_err(|_| ("codec:invalid_cbor", weight))
 }
@@ -84,16 +81,12 @@ pub fn bound(max_fuel: u64, payload: &[u8]) -> (u64, Uses) {
         Err((_, weight)) => (weight, Uses::default()),
         Ok(x) => {
             let b = &x.transaction.intent.body;
-            (u64::try_from(u128::from(work::count(b, x.bytes, &x.evidence)) + work::steps(b)).unwrap_or(u64::MAX), uses_of(&Ok(x)))
+            (u64::try_from(u128::from(work::count(b, x.bytes, &x.evidence)) + work::steps(b)).unwrap_or(u64::MAX), x.named.uses)
         }
     }
 }
-/// What names more than the rules let any transaction name is refused by its form, and needs none of it.
 fn uses_of(x: &Result<Brought, (&'static str, u64)>) -> Uses {
-    let Ok(x) = x else { return Uses::default() };
-    let b = &x.transaction.intent.body;
-    let uses = Uses::of(b, &b.tx_id(), &x.looks);
-    if uses.iter().len() <= MAX_NAMED { uses } else { Uses::default() }
+    x.as_ref().map_or_else(|_| Uses::default(), |x| x.named.uses.clone())
 }
 
 /// What a fact comes to.
@@ -138,7 +131,7 @@ impl Ledger {
             statements: &t.statements,
             imports: &t.imports,
             findings,
-            looks: &x.looks,
+            named: &x.named,
             bytes: x.bytes,
             checkable: self.config.checkable.is_some(),
             vouches: None,
@@ -171,32 +164,35 @@ impl Ledger {
             Outcome::Accepted(a) => Judged { code: ACCEPTED.into(), stage: 6, fuel: a.fuel, answer: a.tx_id.to_vec(), writes: Some(a.writes) },
         })
     }
-    /// Asks for all that judging a fact is known to need. True if that is there.
+    /// Asks for all that judging a fact is known to need. False if there may be more to ask for once it came.
     fn gather(&self, topics: &Topics, x: &Brought, fact: &Fact, asked: &Asked) -> Rule<bool> {
         let none = |_: &str| fact.id;
         let t = &x.transaction;
         // What is refused by its form reads nothing
-        let shape = match syntax(&self.state(topics), &t.intent, &self.call(x, fact, &none, None), work::count(&t.intent.body, x.bytes, &x.evidence)) {
-            Ok(shape) => shape,
+        match syntax(&self.state(topics), &t.intent, &self.call(x, fact, &none, None), work::count(&t.intent.body, x.bytes, &x.evidence)) {
+            Ok(_) => {}
             Err(Stop::Refused(_)) => return Ok(true),
             Err(stop) => return Err(stop),
-        };
-        let before = asked.wanted.borrow().len();
+        }
+        let uses = &x.named.uses;
         let seen = Seen { topics, wanted: RefCell::new(BTreeSet::new()) };
         let state = self.state(&seen);
-        let mut rows = size::named_rows(&state, &t.intent.body, &shape.tx_id, &shape.uses, &x.looks);
+        let mut rows = size::named_rows(&state, &t.intent.body, &x.named);
         for r in &t.intent.body.inputs {
             if state.object(r)?.is_some_and(|o| o.ownership.program().is_some()) {
                 rows.push((r.topic(), Table::Intentions, effect_id(&fact.request, &consumption_slot(&r.object())).to_vec()));
             }
         }
         // Where nobody looks what is there, nothing is needed either
-        for key in rows.iter().filter(|(topic, ..)| shape.uses.sees(topic) || topics.sees(topic)) {
+        for key in rows.iter().filter(|(topic, ..)| uses.sees(topic) || topics.sees(topic)) {
             seen.there(key)?;
         }
-        asked.wanted.borrow_mut().nodes.extend(seen.wanted.into_inner());
-        self.signatures(x, &shape.tx_id, asked)?;
-        Ok(asked.wanted.borrow().len() == before)
+        self.signatures(x, &x.named.tx_id, asked)?;
+        // Signatures come all at once, but behind a node there may be another
+        let lacking = seen.wanted.into_inner();
+        let there = lacking.is_empty();
+        asked.wanted.borrow_mut().nodes.extend(lacking);
+        Ok(there)
     }
     /// Asks for every signature that the transaction relies on, right or not.
     fn signatures(&self, x: &Brought, tx: &Id, asked: &Asked) -> Rule<()> {

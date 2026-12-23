@@ -8,7 +8,7 @@ use crate::findings::FINDING;
 use crate::ids::{content_ref, hex, object_principal, principal_id, sha256, signed_payload, Id, PublicKey, Signature};
 use crate::imports::{ImportSource, LedgerImport};
 use crate::state::{pair, ref_key, refuse, require, Add, Balance, Code, Fault, Host, OrRefuse, Rule, State, Stop, Table, Topic, Writes};
-use crate::topics::{How, Uses};
+use crate::topics::{How, Named};
 use crate::types::{
     ConsumedMarker, HeldRef, Identity, ImportMarker, IntentBody, ObjectRef, Once, OwnershipGuard, Provenance, ReadOnlyRef, SignedStatement,
     StatementCore, Target, TargetKind, TransitionIntent, UnitMarker, VersionedObject, ONCE_PERIOD,
@@ -76,8 +76,8 @@ pub struct Call<'a> {
     pub imports: &'a [LedgerImport],
     /// None stands without it.
     pub findings: Option<Findings<'a>>,
-    /// The objects of this ledger that its evidence rests on.
-    pub looks: &'a [HeldRef],
+    /// What follows from the transaction and its evidence.
+    pub named: &'a Named,
     /// How many bytes the fact brings beside evidence: the intent, the keys, the statements and the imports.
     pub bytes: usize,
     /// Whether this ledger's steps can be shown to others, so that their size is bounded.
@@ -180,19 +180,13 @@ pub fn materialize(b: &IntentBody, tx: &Id) -> Rule<Vec<VersionedObject>> {
     objects.collect()
 }
 
-/// What an intent is called, and what it makes.
-pub struct Shape {
-    pub tx_id: Id,
-    pub uses: Uses,
-    outputs: Vec<VersionedObject>,
-}
 /// Stage 1: the intent is well formed, for this ledger, and in its window and bounds.
-pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64) -> Rule<Shape> {
+pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64) -> Rule<()> {
     let (b, bounds) = (&intent.body, &intent.body.bounds);
     require(b.log_id == *state.log_id && &*b.domain_id == state.domain_id, "intent:wrong_domain")?;
     let current = bounds.valid_from_ms.is_none_or(|n| call.effective_time_ms >= n) && bounds.valid_until_ms.is_none_or(|n| call.effective_time_ms <= n);
     require(current, "bounds:invalid_window")?;
-    let max_datum = MAX_DATUM_BYTES.min(bounds.max_datum_bytes as usize);
+    let max_datum = max_datum(b);
     check_once(b, call.effective_time_ms)?;
     let refs = |f: fn(&ReadOnlyRef) -> bool| b.refs.iter().filter(|r| f(r)).count();
     let steps = work::steps(b);
@@ -238,10 +232,10 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
             require(o.resources.is_empty(), "capability:carries_value")?;
         }
     }
-    let tx_id = b.tx_id();
-    let outputs = materialize(b, &tx_id)?;
-    require(outputs.iter().all(|o| o.datum.len() <= max_datum), "bounds:exceeded")?;
-    Ok(Shape { uses: Uses::of(b, &tx_id, call.looks), tx_id, outputs })
+    Ok(())
+}
+fn max_datum(b: &IntentBody) -> usize {
+    MAX_DATUM_BYTES.min(b.bounds.max_datum_bytes as usize)
 }
 /// How long it can be tried follows from the id of what it carries out, for whoever signs that again takes over the whole id.
 fn check_once(b: &IntentBody, now_ms: u64) -> Rule<()> {
@@ -455,9 +449,13 @@ pub fn transition(state: &State, intent: &TransitionIntent, call: &Call, host: &
 fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, stage: &mut u8, fuel: &mut u64) -> Rule<Accepted> {
     let b = &intent.body;
     require(!call.checkable || call.bytes <= size::BOUND, "bounds:not_checkable")?;
-    let Shape { tx_id, uses, outputs } = syntax(state, intent, call, *fuel)?;
+    syntax(state, intent, call, *fuel)?;
+    let Named { tx_id, programs: brought, uses, .. } = call.named;
+    let tx_id = *tx_id;
+    let outputs = materialize(b, &tx_id)?;
+    require(outputs.iter().all(|o| o.datum.len() <= max_datum(b)), "bounds:exceeded")?;
     // From here on only rows that were counted are read. So the outcome rests on nothing but the values of these rows
-    let counted = size::count(state, b, &tx_id, &uses, call.looks, call.checkable.then_some(call.bytes))?;
+    let counted = size::count(state, b, call.named, call.checkable.then_some(call.bytes))?;
     let state = &State { tables: &counted, ..*state };
     is_new(state, &b.once)?;
 
@@ -468,7 +466,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     let inputs = b.inputs.iter().map(|r| read_object(state, r, true)).collect::<Rule<Vec<_>>>()?;
     let (refs, imports) = read_references(state, b, call, host)?;
     let guarded = Guarded::new(inputs.iter().chain(&refs));
-    let accounts = accounts::touched(state, b, &uses, &guarded)?;
+    let accounts = accounts::touched(state, b, uses, &guarded)?;
     require(accounts.len() <= MAX_ACCOUNTS, "bounds:exceeded")?;
     let definitions = Definitions::new(&b.definitions, *state);
     let mut used_imports = Vec::with_capacity(imports.len());
@@ -486,10 +484,10 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     }
     let views = Views::default();
     let mut programs = Known { published: Vec::new(), state: *state };
-    for p in &b.programs {
+    for (id, p) in brought.iter().zip(&b.programs) {
         require(call.authority.programs == Programs::Open, "predicate:programs_closed")?;
         require(crl_core::is_program(&views, p), "predicate:invalid_program")?;
-        programs.published.push((content_ref(p), p.shared()));
+        programs.published.push((*id, p.shared()));
     }
     for (i, (id, d)) in definitions.brought().iter().enumerate() {
         require(d.origin_log_id == b.log_id && d.origin_domain_id == b.domain_id, "resource:invalid_descriptor")?;
