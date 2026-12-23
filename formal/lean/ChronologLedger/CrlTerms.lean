@@ -714,29 +714,6 @@ theorem holds_signedBy {who : ByteArray} (is : Is ctx red Δ t τ (.bytes who)) 
 
 /-! ### Sums -/
 
-theorem fromBigEndian_bigEndian (width n : Nat) : fromBigEndian (bigEndian width n) = n % 256 ^ width := by
-  have folds : ∀ (w acc : Nat), ((List.range w).map fun i => (n >>> (8 * (w - 1 - i))).toUInt8).foldl
-      (fun acc x => acc * 256 + x.toNat) acc = acc * 256 ^ w + n % 256 ^ w := by
-    intro w
-    induction w with
-    | zero => intro acc; simp [Nat.mod_one]
-    | succ w ih =>
-      intro acc
-      have tail : ((fun i => (n >>> (8 * (w + 1 - 1 - i))).toUInt8) ∘ Nat.succ) = fun i => (n >>> (8 * (w - 1 - i))).toUInt8 := by
-        funext i
-        simp only [Function.comp_apply]
-        congr 3
-        omega
-      rw [List.range_succ_eq_map, List.map_cons, List.map_map, tail, List.foldl_cons, ih]
-      have digit : ((n >>> (8 * (w + 1 - 1 - 0))).toUInt8).toNat = n / 256 ^ w % 256 := by
-        rw [show w + 1 - 1 - 0 = w by omega, Nat.shiftRight_eq_div_pow, Nat.pow_mul]
-        simp
-      rw [digit, Nat.pow_succ, Nat.mod_mul, Nat.add_mul, Nat.mul_assoc, Nat.mul_comm 256, Nat.mul_comm (n / 256 ^ w % 256)]
-      omega
-  unfold fromBigEndian bigEndian
-  rw [← Array.foldl_toList]
-  simpa using folds width 0
-
 theorem asNat_u256 (n : Nat) : asNat (.bytes (bigEndian 32 n)) = some (n % 2 ^ 256) := by
   simp only [asNat, fromBigEndian_bigEndian]
 
