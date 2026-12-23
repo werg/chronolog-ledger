@@ -74,12 +74,13 @@ card = { key:    Id,                       the principal id of the device's ML-D
 
 | Right | Needed by a signer who |
 |---|---|
-| `pay` | withdraws from their account; consumes an object of their own; uses a permission they hold to spend or withdraw; pays a fee above 0 |
+| `pay` | withdraws from their account; consumes an object of their own that holds resources and nothing else (no data, no capability); uses a permission they hold to spend or withdraw; pays a fee above 0 |
 | `grant` | makes a capability in their name, revokes one, or hands on an object that carries one; defines, mints or burns as an issuer |
-| `act` | signs a transaction in which any contract runs; signs a statement; uses a permission to act; publishes a program; signs as a helper; or signs without any of the other needs. `stop` and `renew` need no right |
+| `act` | consumes an object of their own that has data, such as a deed or a membership; signs a transaction in which any contract runs; signs a statement; uses a permission to act; publishes a program; signs as a helper; or signs without any of the other needs. `stop` and `renew` need no right |
 | `change` | is a device making or proposing a change (§4) |
 
 - **Why `act` wherever a contract runs:** a contract sees that a person signed and not what for. A phone that may only pay could otherwise add its signature to a payment and release somebody's deposit with it.
+- **Why data needs `act`:** a limit counts resources only, so a deed would cost a stolen phone nothing to give away.
 - A signer needs each right that applies. A missing one is `person:not_allowed`.
 - A contract sees persons (`tx.signers`). It never sees devices, and a person counts once.
 - **The daily key can only `pay`.** If the signer needs any other right, the main key signs. So everything that gives or takes power has an ML-DSA-65 signature.
@@ -95,8 +96,11 @@ A signature can say that it is the first key's (`kind: "first"`, §6.2). It coun
 1. The first change of a person writes the row (§4.2). From then on `kind: "first"` is refused for them (`person:not_a_device`), whatever the row says. The first key goes on counting only if the person gave it a card like any other device.
 2. **No rule takes a row out of `people`.** The table has no delete: its writes are "put", in all implementations. A row always has a device or helpers (§2.1), so there is no empty person to clean up.
 3. "There is no row" has to be shown. A row that a witness or a device lacks is `missing`, which is never an outcome (Spec 05 §6). Nobody can pass a hidden row off as none.
-4. Taking over the state under a new program keeps all rows of `people` and `devices` (Spec 12 §5), empty records and the length of the list included.
+4. Taking over the state under a new program checks and proves that it keeps all rows of `people` and `devices` (Spec 12 §5), empty records and the length of the list included.
 5. A row is made in one way only: by the first key, while there is none. An object's account (`objectPrincipal`) has no key, so it can never have one.
+6. Emptying a table (§8.5) exists for the two charge tables only.
+
+**This promise, and all others about a removed device, are made for an agreed order.** Where the order of the authors counts, everybody dates their own entries. Then a removed key can date one before its removal, as far back as the domain takes late entries, and it counts. **A ledger for money needs an agreed order.** The runtime refuses a price without one (§8.2), and without a price it warns whoever binds such a ledger (`LEDGER_WITHOUT_ORDER`), and says it to everybody who opens it.
 
 **One gap no rule here can close: another ledger.** There the person has no row, so their first key still is that person. A device therefore uses a fresh first key for each ledger. If somebody uses one key in several, the client writes their row in each, and removes a lost device in each. It says so where a person looks at their devices. This matters most for vaults: a vault that closes pays at home to the id that had the money away. So whoever holds something away has their row written at home too, before the first deposit.
 
@@ -149,9 +153,11 @@ digest = H("chronolog-ledger/change/v1", person, CBOR(change))
 2. **One change waits at a time.** A new proposal takes the place of the one that waits, with the whole waiting time again, also if it is the same change.
 3. `finish` brings the change once more. Its digest must be the one in the row (`person:other_change`), and the time must have come (`person:too_soon`). Any person can send it, so a recovery does not depend on the lost device.
 4. Something may have been changed at once in between. Then `finish` works on the person as they are now: a number in `remove` that is gone already is passed over. If the result breaks a rule of §2.1 the finish is refused, and the change goes on waiting until somebody stops or replaces it.
-5. A change at once leaves the waiting one as it is.
+5. **A change at once by a change device together with helpers who reach the threshold drops the waiting one**, whatever it says. So when the owner and the helpers put a thief out, the thief's proposal goes too. A change at once that one device makes alone leaves the waiting one as it is, or a thief could drop a recovery by adding a device.
 
 **A client shows a waiting change on every device of the person, unasked**, with who gains and who loses, and offers `stop` there. The waiting time protects only somebody who hears of it.
+
+**All of this needs an agreed order** (§3). Where the order of the authors counts, a device that was removed can date an entry before its removal, and a proposal can be dated earlier than it was made, so the wait gets shorter by as much as the domain takes late entries.
 
 ### 4.4 Stopping
 
@@ -292,7 +298,8 @@ Private domains keep their sealed envelope, which has a carrier. The payload in 
 
 With five helpers of whom three are enough, nobody knows beforehand which three will. So **in a body with an act on a person, `requiredSigners` names all who may sign, and `null` for anybody but the payer means "did not sign"**. The payer's `null` still means that they signed the whole, and nobody can mistake it, since the entry says who the payer is.
 
-- Each signs the same body, wherever they are and in any order. A device gathers the signatures, and the payer signs last. The weights of the helpers who signed are added.
+- Each signs the same body, wherever they are and in any order. A device gathers the signatures, and the payer signs last. The weights of the helpers who signed are added, and of nobody else.
+- If the person's own place is `null` and they are not the payer, no device of theirs has signed. Then only the helpers count, and only `propose` is possible.
 - The person and 16 helpers make 17 names, one more than elsewhere.
 - **The plan is the same whoever joins**, since it leaves out the signers. So the act happens once. If somebody takes a signature out and pays for the rest, that either is still enough, and then the act is the one they signed for, or it is refused at the cost of whoever did it, and the plan stays free.
 - `finish` needs nobody's signature but the payer's, and its `requiredSigners` is empty. In every other act somebody named has to have signed (`person:not_agreed`).
@@ -334,12 +341,12 @@ With a price, `pay` then takes the fee from the payer's account, puts it into th
 
 Spec 03's stages as they are, but for this:
 
-1. A receipt for the plan (`intent:duplicate_already_committed`), or one in `requests` under `commandId` **or any of `earlierIds`** (`intent:command_id_conflict`).
-2. The other signatures of the body that are there, in order, and then the statements'. For each its person, device and right.
+1. A receipt for the plan (`intent:duplicate_already_committed`), or one in `requests` for `commandId` **or any of `earlierIds`** (`intent:command_id_conflict`). The key is always `requestKey` with that id, so the signers are in it, never the bare id.
+2. The other signatures of the body that are there, in order, and then the statements'. For each its person, device and rights. The payer's signature was checked in `pay`. If they are a signer too, their device must also have the rights that the body needs (§2.3).
 3. An act on a person (§4), if there is one. Then the transaction ends here.
 4. Everything else as today. Owners, holders, grantors and issuers are persons who signed.
 5. After conservation: each limited device's `out` (§5), with the payer's fee already in `used`.
-6. The commit also writes the devices' records, and a row in `requests` under `commandId` and under each of `earlierIds`.
+6. The commit also writes the devices' records, and a row in `requests` for `commandId` and for each of `earlierIds`. **A record that an act on a person has emptied or made anew stays as the act left it**, or a device that pays and removes itself would get its old record back. `renew` starts from the record as `pay` left it, so the fee stays counted.
 
 **Predicates see the balances after the fee.** The fee is in no list that a contract sees: it is not a withdrawal of the transaction, and the account it goes to does not show it as money coming in. So no contract can mistake a fee for a payment.
 
@@ -404,7 +411,11 @@ What gets past all this comes from an account with money. A payer can still send
 - The row under the key `00` in each table is a `u64`: the latest `validUntilMs` of any entry in it.
 - **When `pay` writes into a table whose `00` row is before `now`, it empties the table first.** Everything in it has run out. Then it writes the charge, and in `00` the later of the two times.
 
-So the ledger cleans up by itself, in the same step that adds a row, and nobody has to be asked or paid to do it. Emptying is one write: the table's digest becomes that of an empty one, whatever was in it. **Only a table with something in it is emptied**, that is one with a `00` row: emptying an empty one would write its place again, and under a new state key that gives another root. The tree does it in private states as well, and what a judge needs for it is 144 bytes, however many rows there were. With an unchanged `windowMs` each table is emptied every second window, so the state never holds more charges than two windows brought. After a change of `windowMs` the time in `00` still keeps every charge that is needed.
+So the ledger cleans up by itself, in the same step that adds a row, and nobody has to be asked or paid to do it. Emptying is one write: the table's digest becomes that of an empty one, whatever was in it. **Only a table with something in it is emptied**, that is one with a `00` row: emptying an empty one would write its place again, and under a new state key that gives another root. The tree does it in private states as well, and what a judge needs for it is 144 bytes, however many rows there were. With an unchanged `windowMs` each table is emptied every second window, so the state never holds more charges than two windows brought.
+
+**Why no entry is charged twice**, also when `windowMs` changes and changes back: the config is in `rules`, and `rules` in the entry, so one entry always looks into the same table. That table is emptied only when now is later than every `validUntilMs` in it, and from then on the time window refuses the entry. Time never goes back, since a price needs an agreed order. Under another program or config the entry is refused by `rules`. And taking over the state keeps both charge tables (Spec 12 §5), or going from program A to B and back to A would charge twice.
+
+No other table can be emptied.
 
 *To be proved:* no entry is charged twice, in any run, also across changes of the config.
 
@@ -414,7 +425,8 @@ So the ledger cleans up by itself, in the same step that adds a row, and nobody 
 - **A ledger that vaults check** can have a price or not. Without one, nothing changes in Spec 07.
 - **With a price, a charged refusal is a step like any other.** It has an input, a root before and a root after, and a post has to list it. `Step` shows it as it shows an accepted one. The clock counts it.
 - **`Refused` then means: refused for free.** That is, `pay` refuses the transaction on that state. If `pay` takes it and stage two refuses, the finding does not hold, for the ledger should have charged and listed it. **So nobody can answer a request with "we left it out because it would have been refused".** If it was carried out or charged already, the state shows that: `fee:already_charged`, which is a true `Refused`.
-- **A request with a time limit.** `Carried` today takes only transactions without one, and with a price there has to be one. So `Carried` tells `untilMs`, and the request holds only if it is `null`, or at least `includeMs + closeMs` after the request (`closeMs` is how long a vault goes without a post before it can be closed). Otherwise the signers could wait until it runs out, and then truthfully show a refusal. A vault is opened only for a ledger whose `windowMs` is at least that long and a day for the asker.
+- **A request with a time limit.** `Carried` today takes only transactions without one, and with a price there has to be one. So `Carried` tells `untilMs`, and the request holds only if it is `null`, or at least `includeMs + 2 × closeMs` after the request. Otherwise the signers could wait until it runs out, and then truthfully show a refusal: they post nothing for `closeMs`, which is when closing can begin, and then a state from after the entry ran out, which would open the vault again. With the second `closeMs` the vault can be closed for good first. Whoever asked has to begin closing as soon as they may. A vault is opened only for a ledger whose `windowMs` is at least that long and a day for the asker.
+- **The payer of a requested transaction signs with the main key.** With a daily key their own later payments could push its number out of the 16, and the refusal would be true.
 - Money for the fee is the payer's business. An exit whose payer has too little is refused truthfully.
 
 ## 9. Size and count
@@ -491,6 +503,7 @@ The request id is the app's: at most 1,024 bytes that name the thing wanted. For
 - Four earlier ids are enough for the four secrets before the current one. If there have been more since the request was first made, the device looks up the older ids in the settled state before it signs (`request` in `ledger/read/1`). A transaction signed with a secret so old has run out by then, because of the next point.
 - A client therefore gives every transaction of a private ledger a `validUntilMs`, a day ahead at most.
 - `requestKey` contains the signers. A request that is repeated names the same signers.
+- **"It is in `requests`" does not yet mean "it was paid".** A stolen device knows the secret and signs as the same person. It can put the ids of coming bills into the `earlierIds` of a tiny payment, and they stay used after it is removed. So before a client says "paid", it looks at the transaction that the row names (`txId`) and compares what it did with what was wanted. If it is another one, the client says so and takes a new request id.
 - **If all devices are lost, the secrets are lost with them.** Then a new device cannot tell by an id whether an old request was carried out. It shows the person what was paid, from their account's history, and asks before it repeats anything from before.
 
 ## 11. What replaces roles, offices and the rest
@@ -563,7 +576,7 @@ What a holder has is counted over the transaction, the account and the objects i
 | They use a permission on somebody else's money | Yes. That is not their money. The freezer can freeze that account too |
 | Put A into a contract | No |
 | A contract that holds A since before | Goes on. The money is the contract's until it pays. It can be paid to others, also with the frozen person's signature. Who wants to stop that freezes the object |
-| Pay a fee in A | No. `pay` refuses, for free. **Somebody else can be the payer** (§6.3), so the person can still change their devices, sign, and use other assets |
+| Pay a fee in A | No, or a freeze would leak through the account that fees go to. `pay` refuses, for free. **Somebody else can be the payer** (§6.3), so the person can still change their devices, sign, and use other assets |
 | Everything else: other assets, objects, devices, helpers, signing | Yes |
 
 - **An id is frozen and not a human being.** Somebody with a second id has a second account, and what left before the freeze is gone.
@@ -585,7 +598,7 @@ Home's asset and the asset that stands for it away are two assets, each with a `
 
 - **A freeze is a transaction like any other.** It is a step, it needs the freezer's signature or contract, and a post lists it. So the signers of the other ledger cannot invent one.
 - **`Refused` is then a true answer to somebody's request:** the state has their account frozen, and `pay` or the transition refuses. Without a price, the finding holds. With a price, a frozen exit is refused in stage two, so it is charged and is a step (§8.6). The signers answer by carrying it out as such a step, after which `Refused` holds because it was charged. If the fee itself is in the frozen asset, `pay` refuses, and `Refused` holds at once.
-- **So a request is a promise only as far as nobody can freeze the asset.** Spec 07 §5 says it holds for what nobody but the signers of a transaction can make refusable. The freezer can. If they work with the other ledger's signers, those hold the exit back until the freeze is in. Before a deposit, a client shows whether the asset *away* has a freezer.
+- **So a request is no promise against whoever may freeze the asset.** Spec 07 §5 says it holds for what nobody but the signers of a transaction can make refusable. The freezer can. If they work with the other ledger's signers, those hold the exit back until the freeze is in. A client says so where it shows the vault's terms, before a deposit: whether the asset *away* has a freezer, and who it is.
 - **Whoever may freeze the vault's own asset at home is trusted with the vault.** Questions about a post cost a stake in that asset, and they have to come in time. A freezer could freeze those who would ask, or the post itself, until a false post stands. Alone they gain nothing by it, but together with the other ledger's signers they could take what is in the vault. The rules cannot prevent that, because they do not know which object is a vault. So a client shows the freezer of home's asset beside the vault, as part of whom one trusts, and a vault that should rest on nobody's word is made in an asset without one.
 
 ### 12.5 Ku
@@ -665,10 +678,10 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 
 **Attacks.** Each is a test through the whole ledger, and a vector for Rust and Lean where one transaction decides it.
 
-1. **A stolen device that may only pay.** It pays up to its limit and no more: over midnight, with two assets, by refused transactions with a price, by renewing, with a permission the person holds, through an own object. It tries to add a device, give a permission, sign beside a contract, sign a statement. One change device removes it at once. With no change device left, the helpers do, and it cannot stop that.
+1. **A stolen device that may only pay.** It pays up to its limit and no more: over midnight, with two assets, by refused transactions with a price, by renewing, with a permission the person holds, through an own object. It tries to give away an object with data, to use up the ids of coming bills, to add a device, give a permission, sign beside a contract, sign a statement. One change device removes it at once. With no change device left, the helpers do, and it cannot stop that.
 2. **A stolen change device.** It proposes to remove the others; any one of them stops it. It adds pay-only devices beyond its limit: refused. Owner and helpers remove it at once. Without helpers both can stop each other, and the test says so.
 3. **A stolen helper**, alone and up to the threshold. A device stops the proposal. One helper tries to count twice, by a second device or by a place among the signers of their own: refused by the form, or counted once.
-4. **A removed device sends what it signed before**: a payment, a statement, a stop, a change, as the payer and as another signer. All refused. The same entry ordered before the removal stands.
+4. **A removed device's proposal** waits while owner and helpers put the device out: it is gone. **A removed device sends what it signed before**: a payment, a statement, a stop, a change, as the payer and as another signer. All refused. The same entry ordered before the removal stands.
 5. **A replay**: on another ledger, in another domain, after a change of config, under another payer, with another device's number, for another person with the same key, and the same entry twice.
 6. **The first key**: after its removal it pays, changes and opens; all refused, also after `adopt` and with a witness that hides the row, which is `missing`.
 7. **A carrier spoils an entry**: changes evidence, an import, another's signature, the order. Each gives another `entry`, which the payer has not signed.
@@ -687,18 +700,23 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 - The charge tables over many windows, with a changed `windowMs` and prices that come and go: nothing is charged twice, and old rows are gone. In a private state too, with a new state key while a table is empty.
 - With a price, any transition cut into `pay` and the rest gives the same root as the whole. With `null`, a refusal leaves the root.
 - The greatest row of each new table and one a byte larger; `C`; the largest act; the size of each step in §9.1. No row is read that was not counted.
-- The vaults of Spec 07 against a ledger with a price: a charged refusal left out of a post, a `Refused` for one that should have been charged, a request that runs out too early.
+- The vaults of Spec 07 against a ledger with a price: a charged refusal left out of a post, a `Refused` for one that should have been charged, a request that runs out too early. The signers are silent for `closeMs` and then post a state from after a request ran out.
+- A device pays the fee for its own removal, and for its own renewal, with a price and without: its old record does not come back.
 
 **In Lean:**
 
-1. A device without the right to change never shuts its owner out, and if it only has `pay` it costs at most its limits a day until it is removed (`person_acts` and `person_stays` of today, carried over and added to).
-2. A change device comes or goes only by the wait or by the helpers.
-3. Once there is a row there always is one, and the first key does nothing beyond its card.
-4. Money leaves an account only by a device of its owner, a permission, a contract that owns it, or a fee its owner signed. Conservation holds with fees.
-5. An entry is charged at most once, only its payer pays, and exactly the fee that its bytes and the config give.
+1. A device with `pay` alone and with limits costs at most its limits for each UTC day, fees included. No act it signs changes devices, helpers or the waiting change, except that it may stop a change that does not remove it, and renew itself (`person_acts` and `person_stays` of today, carried over and added to).
+2. A change device comes or goes only by the wait or by the helpers, or goes by its own signature.
+3. Once there is a row there always is one, and the first key does nothing beyond its card. The number of a removed device never counts again. Adopting keeps both.
+4. Money leaves an account only by a device of its owner, a permission, a contract that owns it, or a fee its owner signed. Conservation holds with fees. What a frozen holder has of the asset never becomes less, a fee included, and without a freezer no account is ever frozen.
+5. An entry is charged at most once, only its payer pays, and exactly what its bytes cost under the rules it names.
 6. A refusal in stage two leaves exactly what `pay` left; with a price of 0, the state as it was.
-7. No request happens twice under any of its ids, and nobody's id is used up by a transaction they did not sign.
-8. What a frozen holder has of the asset never becomes less, and without a freezer no account is ever frozen.
+7. No request happens twice under any of its ids, and nobody's id is used up by a transaction that no device of theirs signed.
+8. Whoever counts as a signer has signed exactly this body, in one of the two ways of §6.3.
+9. Every row always has a way to change.
+10. `renew` never gives more for the day than was left.
+11. What the finding `Refused` finds, `pay` refuses. For an entry that touches only the payer's own accounts and own objects, nothing that others do makes `pay` refuse it, but for time, a change of rules, a freeze, and whoever has a permission or a device of the payer's.
+12. The size rule of Spec 07 §7.2 with the four new tables.
 
 ## 16. What has to change in the other pages
 
@@ -718,7 +736,7 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 - §5: `price` in the config; the payload of §6.3; the new questions and labels of §13. "An intent names the hash of module and config" gets the formula.
 
 **Spec 07**
-- §3: `Refused` means "`pay` refuses it"; `Carried` tells `untilMs`. The rule for requests in §5 gets the time limit of §8.6.
+- §3: `Refused` means "`pay` refuses it"; `Carried` tells `untilMs`. The rule for requests in §5 gets the time limit of §8.6, and the main key for their payer.
 - §3.1 and §4: `holders`, `cut` and `revoked` go from the rules. The row "Roles" goes, and "Fact id, author, command id" becomes: the entry's id and `requestKey`, which both follow from the transaction. There is no author.
 - "A step is an accepted transaction" becomes: a transaction that was accepted or charged.
 - §7.2: the kinds of rows and numbers of §9.1. A row in a list counts 1,413 in all. The accounts of the holders of consumed objects, for assets with a freezer, are rows of the second kind.
@@ -730,9 +748,10 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 - §2: the message `admit`; `fact.author` only where there is a carrier; the interface `ledger/admit/1`.
 - §4: a table can be emptied in one write.
 - §5: "An open ledger needs a price" points here.
+- The runtime: the refusal `PRICE_NEEDS_ORDER` and the warning `LEDGER_WITHOUT_ORDER`.
 
 **Spec 12**
-- §5: sixteen tables instead of twelve. `people`, `devices` and the length of its list belong to what must never be lost, and so do `freezer` and `frozen`.
+- §5: sixteen tables instead of twelve. `people`, `devices` and the length of its list belong to what must never be lost, with the two charge tables, and `freezer` and `frozen`.
 - §6: `rules` as named here. `earlierIds`.
 - §4: the sentence on a device that may only pay is §4.2 here.
 
@@ -760,7 +779,8 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 16. **`finish` is signed by nobody but the payer.** Its content is agreed already.
 17. **One rule for a freeze: the holder has no less afterwards.** A list of forbidden ways would miss one.
 18. **`frozen` stands in the account's row.** Every withdrawal reads that row anyway, so a freeze costs an ordinary payment no row more, only 63 bytes for each account.
-19. **A freeze ends for a vault with the other ledger.** Otherwise the money would be stuck for good, with nobody left who could release it.
+19. **A change at once with helpers drops the waiting one**, and one made by a device alone does not (§4.3).
+20. **A freeze ends for a vault with the other ledger.** Otherwise the money would be stuck for good, with nobody left who could release it.
 
 ## 18. Open
 
