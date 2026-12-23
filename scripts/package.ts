@@ -1,0 +1,117 @@
+/**
+ * Build and pack `@chronolog/ledger`, the one package this repository releases, and try the archive
+ * as somebody who installed it: `pnpm package [--output <directory>]` (default `artifacts/package`).
+ *
+ * The workspace's packages stay private: each entry of `packages/ledger` is bundled with what it uses
+ * of them, and the types go along as they are. Chronolog is a dependency, in the one version every
+ * `package.json` here names, and never copied in: whoever loads the ledger has one Chronolog.
+ */
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { cp, mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { parseArgs } from 'node:util'
+import { build } from 'esbuild'
+import ts from 'typescript'
+import { loadLedgerContent } from '@chronolog-ledger/runtime'
+
+const root = fileURLToPath(new URL('..', import.meta.url)), source = join(root, 'packages/ledger')
+const { values } = parseArgs({ options: { output: { type: 'string', default: join(root, 'artifacts/package') } } })
+const output = resolve(values.output), out = join(output, 'package')
+const json = async (path: string) => JSON.parse(await readFile(path, 'utf8'))
+const need = (ok: unknown, what: string) => { if (!ok) throw new Error('package: ' + what) }
+
+const manifest = await json(join(source, 'package.json')), names = Object.keys(manifest.exports as Record<string, string>)
+const entry = (name: string) => name === '.' ? 'index' : name.slice(2)
+/** What the released package may import, with the versions the workspace pins; two packages naming different ones is an error. */
+const pinned = new Map<string, string>()
+for (const name of await readdir(join(root, 'packages'))) {
+  for (const [dependency, version] of Object.entries((await json(join(root, 'packages', name, 'package.json'))).dependencies ?? {}) as [string, string][]) {
+    if (version.startsWith('workspace:')) continue
+    need((pinned.get(dependency) ?? version) === version, `the packages pin two versions of ${dependency}`)
+    pinned.set(dependency, version)
+  }
+}
+
+// --- code -------------------------------------------------------------------------------------------
+await rm(out, { recursive: true, force: true })
+await mkdir(join(out, 'content'), { recursive: true })
+const bundled = await build({
+  entryPoints: Object.fromEntries(names.map(n => [entry(n), join(source, manifest.exports[n])])), outdir: out, absWorkingDir: root,
+  bundle: true, splitting: true, format: 'esm', platform: 'neutral', target: 'es2022', conditions: ['import'], mainFields: ['module', 'main'],
+  outExtension: { '.js': '.mjs' }, chunkNames: 'chunks/[name]-[hash]', legalComments: 'inline', charset: 'utf8', metafile: true, logLevel: 'silent',
+  external: ['node:*', '@chronolog/peer-session', '@chronolog/materializer', '@chronolog/prolly'],
+  plugins: [{ name: 'shipped-content', setup: b => {
+    b.onResolve({ filter: /^\.\/content\.js$/ }, ({ resolveDir }) => resolveDir === join(root, 'packages/runtime/src') ? { path: join(resolveDir, 'content.packaged.ts') } : undefined)
+  } }],
+})
+const outputs = bundled.metafile.outputs, dependencies: Record<string, string> = {}
+for (const { path, external } of Object.values(outputs).flatMap(o => o.imports)) {
+  if (!external || path.startsWith('node:')) continue
+  const name = path.split('/').slice(0, path.startsWith('@') ? 2 : 1).join('/'), version = pinned.get(name)
+  need(version, `imports ${path}, which no package here depends on`)
+  dependencies[name] = version!
+}
+/** Everything but `./node` runs in a browser. */
+const reach = (path: string, seen = new Set<string>()): Set<string> => {
+  if (!seen.has(path)) { seen.add(path); for (const i of outputs[path]?.imports ?? []) reach(i.path, seen) }
+  return seen
+}
+for (const name of names.filter(n => n !== './node')) {
+  const path = Object.keys(outputs).find(o => outputs[o]!.entryPoint === relative(root, join(source, manifest.exports[name])))!
+  const node = [...reach(path)].filter(i => i.startsWith('node:'))
+  need(!node.length, `${name} needs ${node.join(', ')}, which a page does not have`)
+}
+
+// --- what a log takes as it is ----------------------------------------------------------------------------
+const content = await loadLedgerContent()
+await writeFile(join(out, 'content/ledger-program.mjs'), content.program)
+await writeFile(join(out, 'content/crl_interpreter.wasm'), content.interpreter)
+
+// --- types ------------------------------------------------------------------------------------------------
+const config = ts.parseJsonConfigFileContent(ts.readConfigFile(join(root, 'tsconfig.json'), ts.sys.readFile).config, ts.sys, root)
+const program = ts.createProgram(names.map(n => join(source, manifest.exports[n])), { ...config.options, noEmit: false, declaration: true, emitDeclarationOnly: true, declarationMap: false, sourceMap: false, rootDir: join(root, 'packages'), outDir: join(out, 'types') })
+const local = (specifier: string) => ts.resolveModuleName(specifier, join(source, 'src/index.ts'), config.options, ts.sys).resolvedModule?.resolvedFileName
+const emitted = program.emit(undefined, (path, text) => {
+  // The workspace's names mean nothing outside it: each becomes the way to its file
+  const own = text.replace(/(['"])(@chronolog-ledger\/[^'"]+)\1/g, (_, quote: string, specifier: string) => {
+    const file = local(specifier)
+    need(file, 'the types name ' + specifier)
+    const to = relative(dirname(path), join(out, 'types', relative(join(root, 'packages'), file!))).replaceAll('\\', '/').replace(/\.ts$/, '.js')
+    return quote + (to.startsWith('.') ? to : './' + to) + quote
+  })
+  ts.sys.writeFile(path, own)
+}, undefined, true)
+need(!emitted.emitSkipped, 'no types were written')
+for (const path of ts.sys.readDirectory(out, ['.ts', '.mjs'])) need(!/^(?!\s*(?:\*|\/\/|\/\*)).*@chronolog-ledger\//m.test(ts.sys.readFile(path)!), `${relative(out, path)} names a package of this workspace`)
+
+// --- manifest and archive -----------------------------------------------------------------------------------
+await cp(join(root, 'LICENSE'), join(out, 'LICENSE'))
+await cp(join(source, 'README.md'), join(out, 'README.md'))
+const { name, version, description } = manifest
+await writeFile(join(out, 'package.json'), JSON.stringify({ name, version, description, license: 'MIT', type: 'module',
+  repository: { type: 'git', url: 'git+https://github.com/werg/chronolog-ledger.git' }, engines: { node: '>=22' },
+  exports: { ...Object.fromEntries(names.map(n => [n, { types: `./types/ledger/src/${entry(n)}.d.ts`, default: `./${entry(n)}.mjs` }])),
+    './content/ledger-program.mjs': './content/ledger-program.mjs', './content/crl_interpreter.wasm': './content/crl_interpreter.wasm', './package.json': './package.json' },
+  dependencies: Object.fromEntries(Object.entries(dependencies).sort(([a], [b]) => a < b ? -1 : 1)) }, null, 2) + '\n')
+const [packed] = JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--offline', '--pack-destination', output], { cwd: out, encoding: 'utf8' })) as [{ filename: string; size: number; unpackedSize: number; entryCount: number }]
+const archive = join(output, packed.filename)
+
+// --- the archive as somebody has it who installed it ----------------------------------------------------------
+const home = await mkdtemp(join(tmpdir(), 'ledger-package-'))
+try {
+  const modules = join(home, 'node_modules'), installed = join(modules, '@chronolog/ledger')
+  await mkdir(installed, { recursive: true })
+  execFileSync('tar', ['-xzf', archive, '-C', installed, '--strip-components=1'])
+  for (const dependency of Object.keys(dependencies)) await symlink(await realpath(join(root, 'packages/runtime/node_modules', dependency)).catch(() => realpath(join(root, 'packages/ledger-program/node_modules', dependency))), join(modules, dependency))
+  await writeFile(join(home, 'package.json'), '{"type":"module"}')
+  await cp(join(root, 'scripts/package-consumer.ts'), join(home, 'consumer.ts'))
+  const types = ts.createProgram([join(home, 'consumer.ts')], { noEmit: true, strict: true, skipLibCheck: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.NodeNext, moduleResolution: ts.ModuleResolutionKind.NodeNext, types: [], lib: ['lib.es2022.d.ts', 'lib.dom.d.ts'] })
+  const wrong = ts.getPreEmitDiagnostics(types)
+  need(!wrong.length, 'its types do not hold for a consumer\n' + ts.formatDiagnostics(wrong, { getCanonicalFileName: f => f, getCurrentDirectory: () => home, getNewLine: () => '\n' }))
+  await writeFile(join(home, 'consumer.mjs'), ts.transpileModule(await readFile(join(home, 'consumer.ts'), 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText)
+  process.stdout.write(execFileSync(process.execPath, ['consumer.mjs'], { cwd: home, encoding: 'utf8' }))
+} finally { await rm(home, { recursive: true, force: true }) }
+console.log(`${name}@${version}: ${archive}\n${packed.entryCount} files, ${packed.size} bytes packed, ${packed.unpackedSize} unpacked, sha256 ${createHash('sha256').update(await readFile(archive)).digest('hex')}`)
