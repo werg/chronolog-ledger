@@ -553,8 +553,8 @@ h          = H("chronolog-ledger/resource/v2", log, framed(domain), issuer, salt
 resourceId = h with the lowest bit of its last byte set to 1 if there is a freezer, and to 0 if there is none
 ```
 
-  A definition is refused unless its id is this one (`resource:invalid_descriptor`), as today. So the bit cannot lie: an id with a wrong bit can never be defined, and nobody can hold any of it. In a genesis `freezer` may not be a `resource`, like `issuer`, and is filled in before the ids of the resources are made.
-- **A contract sees it too**, for any id it has: `canBeFrozen(id)` is a new term of the contracts' language, from 32 bytes to true or false, for one step. It reads no row and costs nothing in the size of a step. It works for assets the transaction does not name, and for those of other ledgers with these rules. It tells whether, not who: that is in the definition.
+  A definition is refused unless its id is this one (`resource:invalid_descriptor`), as today. So the bit cannot lie: an id with a wrong bit can never be defined, and nobody can hold any of it. In a genesis `freezer` may not be a `resource`, like `issuer`, and is filled in before the ids of the resources are made. `start` makes those ids by this same formula, and takes none from anybody.
+- **A contract sees it too**, for any id it has: `canBeFrozen(id)` is a new term of the contracts' language, from 32 bytes to true or false, for one step. It reads no row and costs nothing in the size of a step. It works for assets the transaction does not name, and for those of other ledgers with these rules. It tells whether, not who: that is in the definition. And "no" means "if this asset exists, nobody can freeze it". It does not mean that the asset exists. For a stake that is enough, since nobody can pay in an asset that is not defined.
 - **A client shows it with the asset**, before somebody takes it for the first time: "can be frozen by …". `ledger/read/1` has it in the definition.
 - Freezing is all it allows. The freezer cannot take, move or burn what is frozen.
 
