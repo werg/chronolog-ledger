@@ -4,6 +4,8 @@ Status: the format, decided by the owner on 23 December 2026: topics are what ru
 
 It changes Spec 05 (the tables), Spec 13 (accounts, assets, devices, the plain payment) and Chronolog's fold. Section 8 lists it.
 
+> [15-ONE-WAY-FOR-EACH-THING.md](15-ONE-WAY-FOR-EACH-THING.md) proposes to drop `plan/<id>`, the charges by day, the key number as a guard and the allowance by carrier. Until those who build the rules have agreed, this page describes them.
+
 ## 1. Why
 
 Today the ledger is one topic. Chronolog runs entries side by side when they touch different topics, so two payments between four people who have nothing to do with each other count as a conflict. They run one after the other, a payment that comes late makes every later one run again, and nothing is final before the whole ledger is closed up to it.
@@ -52,7 +54,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 
 **The topics follow from the signed entry alone**, with what is done to each. No state is needed for that, so every device has the same list, also one that is behind.
 
-- **The program has a second function for it:** the bytes of the entry in, the topics out. It sees no state, has a small limit of its own, and belongs to the version of the program and of the ledger's rules that the entry was signed for. An entry where it fails is refused, on every device alike.
+- **The program has a second function for it:** the bytes of the entry in, the topics out. It sees no state, has a small limit of its own, and goes by the program and the ledger's rules in force at the entry's place. An entry signed for others is refused free of charge and never run under the old ones. So is one where the function fails, on every device alike.
 - For a general transaction it gives the list the author signed, and what follows from the bytes: `plan/<id>`, and the topics of new objects. For a plain payment it gives payer, payee and the account for fees.
 - So there is no second list that a carrier could get wrong. A host that only passes entries on and does not have the program can be told the topics, but nobody relies on that.
 
@@ -95,7 +97,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 - **A device goes by its main key's id,** which its card has and which a renewal leaves as it is. Its row lies under that id and holds the hash of the card that counts now. Whoever removes a device or stops it names that id. If they named the card's hash, a thief could renew first, and the removal would name a card that no longer exists.
 - A removed device leaves the mark of its main key for good, and one person can add a main key only once. Otherwise its key numbers would begin at 0 again, old payments would count again, and its key would be used more often than is safe.
 - Renewing a device gives a new card in the same row, and always a new daily key. **The day and the amounts already spent stay,** counted by asset and not by their place in the card. Otherwise each renewal would give a second day's limit. What the old card signed comes before its renewal.
-- **A key's next number is all that is kept.** A payment counts if its number is not below that, so the 16 numbers of Spec 13 go. One that was skipped is dead for good, and the payer knows it for certain once the window has closed. Only then, or with the same `commandId`, is the payment signed anew with a new number. Until then it keeps its number.
+- **A key's next number is all that is kept.** A payment counts if its number is not below that, so the 16 numbers of Spec 13 go. One that was skipped is dead for good, and the payer knows it for certain once the window has closed. A refused one is dead once the refusal is final and out of a recovery's reach. Only then, or with the same `commandId`, is the payment signed anew with a new number. So the kit always sets one. Until then it keeps its number.
 
 **Charges**
 
@@ -119,7 +121,7 @@ A smallest amount for each asset would not help: anybody can define an asset of 
 ## 4. The plain payment
 
 ```text
-transaction = 01 ‖ payment (192) ‖ card (192) ‖ signature (3,280)          3,665 bytes
+transaction = 01 ‖ payment (224) ‖ card (192) ‖ signature (3,280)          3,697 bytes
 ```
 
 | Bytes of the payment | What they hold |
@@ -134,8 +136,9 @@ transaction = 01 ‖ payment (192) ‖ card (192) ‖ signature (3,280)         
 | 124–127 | a random salt |
 | 128–159 | a memo or a claim |
 | 160–191 | `commandId`, or 32 zeros |
+| 192–223 | the hash of the rules it was signed for: program and config |
 
-The payer is in the card, and the account for fees follows from the ledger's rules, which are in the key the payment is hashed with. The card names its two limits with whole asset ids, so it grows from 128 to 192 bytes. All in all 128 bytes more than in Spec 13.
+The payer is in the card, and the account for fees follows from the ledger's rules. The payment names those openly, and its id is hashed with log and domain only. So one that was signed for old rules can still be recognised: it is refused free of charge and stays a link in its device's chain. An offline device cannot avoid that. The card names its two limits with whole asset ids, so it grows from 128 to 192 bytes. All in all 160 bytes more than in Spec 13.
 
 *May it cost something?* A late entry of the payer's own can use up what was free, and a payment sent as free would then cost money. Without the bit it is refused instead.
 
@@ -149,6 +152,7 @@ The list of topics needs no bytes here: it follows from the payment (section 3).
 - *Gaps show.* Whoever gets an entry knows whether one before it is missing, and asks for it.
 - **The log checks the chain, not the accounting.** The accounting cannot know an entry that never got in. The function that names the topics (section 3) also tells the log the device, this entry and the one before. The chain is in the payment, since whoever writes it into the log may only be carrying it.
 - **Each entry is dated at least 1 ms after the one before it.** Otherwise payment 4 could come before 3, and 3 would be dead.
+- The chain goes by the card's hash. A signature proves only that somebody has the key in *this* card, so otherwise a stranger could push an entry into another's chain with a card they wrote themselves. The first entry of a renewed card names the renewal.
 - **An entry waits for the one before it,** but no longer than its own last minute. One that came too late or was refused stays a link and holds up nothing behind it, since the chain names entries and not outcomes. So a device can send several at once.
 - **The chain goes on from the last entry the device signed,** and not from the last one in the state. Otherwise every recovery would make each device sign two after the same one. An entry that nobody has yet may be replaced, together with those after it.
 - A payment that is signed again names the first try as the one before it.
@@ -207,10 +211,8 @@ In a large group a drawn part of the validators decides about an entry ([10-MEMB
 5. **After a late entry only what hangs together with it runs again**, and refused entries keep their list.
 6. **Views, rights, finality and shards by topic.** A device that shows one person need not follow the others.
 7. **One root**: the state's tree has a part for each topic.
-8. **Every entry names the one before it from the same key in the same domain.** A gap then shows in every program, and validators need no chain of their own ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §2).
-   - One chain for each domain, so that a public entry does not give away that there was a private one.
-   - Two entries after the same one stay valid. What follows from it is up to the program: nothing for most, and for validators that they no longer count.
-   - That dates never go back along the chain is a setting of the domain. The ledger and validators have it. Elsewhere an entry may ask for an earlier date.
+8. **A domain can be chained:** every entry names the one before it from the same key. Votes always are ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §2). In the ledger the chain is in the payment (section 4.1). Once the payer's own signature admits a payment ([09-LEAST-WORK.md](09-LEAST-WORK.md) §6), its author is the payer's device, and the two are one chain.
+9. **The signature covers the root of an entry's parts**, so that it can be checked without all of the content.
 
 **Contracts.** Whoever may write in the log may add a contract, and that is so unless a ledger says otherwise. The accounting runs its code, so no topic needs a program of its own. Four limits always hold:
 
@@ -254,7 +256,7 @@ In a large group a drawn part of the validators decides about an entry ([10-MEMB
 
 ## 10. What it costs, and what was turned down
 
-- **128 bytes more** for each plain payment, about 4 percent.
+- **160 bytes more** for each plain payment, about 5 percent.
 - **Hidden proofs of whole batches** become about a third dearer for each payment (estimated), since a path in a map can be longer than one in a list. No such proof is planned now.
 - *One call of the program for each topic:* each would have to trust that the others ran with the same amount, and a contract would have to be judged in every topic, with a state it does not have there.
 - **A topic more for each general transaction**, `plan/<id>`, for good.

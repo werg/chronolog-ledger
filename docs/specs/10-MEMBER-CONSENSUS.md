@@ -82,23 +82,45 @@ What this cannot see: two accounts of one person, or five voters who all rent fr
 
 ### Votes are ordinary entries
 
-**Validating is a program like any other, and what a validator says is an ordinary entry in the log.** Nothing about it has a format, a channel, a store or a signature of its own.
+**Validating is a program like any other, and what a validator says is an ordinary entry.** It has no format, channel, store or signature of its own. The deciding half is a program already: a domain names it by its hash, and the kernel asks it. Only what it reads is special today (`AnchorStatement` in Chronolog's `log-anchors.ts`), and that goes.
 
-- **Each validator has a topic, `validator/<id>`.** Enrolling, being present, renewing somebody, "I have seen these entries up to this time", a vote in the second round and the proof of a contradiction are all entries there or name it.
-- **A validator's signed history is its device chain.** Every Chronolog entry names the one before it from the same key in the same domain, so the history comes for free. The entry's own date is the validator's clock.
-- **Nobody votes about votes.** A vote counts as soon as it is signed and its chain is complete. The program only collects them, so the result is the same in whatever order they arrive.
-- **The kernel has one rule for it:** a domain names the program that decides about it, and that program's pure function says, from the votes, what is in, what is out and up to when. Anchors by one notary, by a committee and by members present are then three programs or three settings of one, and somebody can write a fourth.
-- A checkpoint keeps the outcome and the last link of each validator, and old votes can go.
+- **Votes lie in a domain of their own** beside each domain they decide about, the authority's included. It has no windows, no finality and no part in any state root, so no vote decides about votes. Whether a vote counts depends only on its signature and its validator's chain. The order in which votes of different validators arrive does not matter.
+- **Such a domain is chained:** every entry names the one before it from the same key. That is a setting any domain can have. Elsewhere gaps and forks are normal.
+- **A vote says** what the validator has seen and up to when, by its own clock. The clock is a field of the vote, because an entry's date can run ahead of it. **A vote is never written again,** as Chronolog does with entries that came too late: that would be a second vote in the same place.
+- **A validator writes each vote to its disk before it sends it.** If it loses the disk, it takes a new key.
+- **A vote can also say "domain D had root R at time T".** Enough of these are what others need: another log, a vault, a new device. Then checkpoint claims and points need no signed record of their own.
+- **Who may vote does not lie there.** Enrolling, being present and putting somebody out are entries of the authority, and count for a period only once they are final. If they counted on arrival, two devices could count different validators.
+- **Whose vote counts goes by the time voted about,** and not by the time of the vote. Whoever has left still owes, and may give, their votes about the time when they were there. Without that nothing after a change could ever be settled.
+- **More votes never take back a decision.** Every deciding program is tested for that.
+- **The beginning:** the log's id is the hash of its genesis, and that names the program and the first voters. They settle the authority up to the first change, those named there go on, and so forth.
 
-*Today it is not like that.* A validator's statement (`AnchorStatement` in Chronolog's `log-anchors.ts`) is a record of its own, with its own chain, signature, storage and way through the network. It goes, and what it can do moves into the program: listings, vetoes, weights, blind signers of private domains, contradictions as evidence, and certificates. What this costs in speed is not measured.
+**What it costs.** A vote covers everything since the one before, so the number of payments hardly matters, and the interval between votes does.
 
-### No history can hold a double spend
+| 100 validators, one vote each every | Signatures to each of them, a day |
+|---|---|
+| 5 seconds | 5.7 GB |
+| 30 seconds | 950 MB |
+| 1 minute | 480 MB |
 
-Whether a validator let in two entries for one place is not a matter of opinion. It is worked out from its signed history.
+(Calculated from 3.3 KB a signature. Today's statements cost more.) So:
 
-1. **Within one history it is impossible.** The program refuses a vote for a second entry in the same place, on every device alike. It never counts.
-2. **Two different histories contradict each other visibly:** two entries with the same one before them. From there on nothing of that validator counts.
-3. **They meet quickly.** Each validator's entry names the last one it has from every other. So as soon as one honest validator has seen the one history and another the other, everybody has the proof.
+- **Votes are signed, and thrown away after the next checkpoint.** What stays is the result and each validator's last link.
+- **The interval is a setting, and it is also how long a payment waits.** Shorter is faster and costs traffic.
+- While nothing happens nobody votes. A hash of a chain that was signed once says "still here".
+- Only validators get all votes. Everybody else gets the result with enough signatures. In a large group the drawn part votes (section 6).
+- A vote names the last links of the others by one hash. The list is asked for only by somebody who has another one.
+
+*Turned down: unsigned votes over direct links.* They would save most of the traffic, but whoever is shown two different stories could prove it to nobody.
+
+### What signed histories rule out
+
+**In the main path** (sections 3 and 4) a vote only says "I saw this in time". Two payments of the same money can both be in, and then the ledger's order refuses the later one. No validator has to judge it.
+
+**In the fast way** (section 7) a vote is about a place in a topic's history, and two entries for one place exclude each other:
+
+1. **Within one history a second one is impossible.** The program refuses it, on every device alike. It never counts.
+2. **Two different histories contradict each other visibly:** two votes with the same one before them. From there on nothing of that validator counts. This holds in both ways.
+3. **They meet quickly,** since each vote names the last ones of the others.
 4. **For large sums there is a confirmation.** The payee waits one more step and then for the same number of validators to say "I have seen these votes, and nothing that contradicts them". Then a double spend needs more than *L* liars *and* honest validators who cannot reach each other for that time. Without it, more than *L* liars are enough. (By reasoning. No model covers it yet.)
 
 What cannot be excluded is that somebody signs two histories and shows each to somebody else. No signature prevents that. The number of votes does, up to *L* liars, and above that there is proof against each of them.
@@ -177,6 +199,7 @@ It looks at one entry and one set of validators. That the rule holds for any num
 
 - *A lazy one* finds only liars to sign, and those are too few.
 - *An honest one* cannot be pushed out. The liars refuse, but the honest ones sign, and by section 4 one honest validator is enough to get the renewal in.
+- *It is cheap.* Each validator signs one list a period of all who answered it, and whoever is on *L* + 1 lists is renewed. With 100 validators and an hour that is about 8 MB a day (calculated).
 - Whoever drops out loses nothing but the period. They sign up again for the next one, with nobody's help but an invitation's.
 
 **How many must be there.** The liars are always awake. So *L* counts by those **enrolled**, not by those present: of 100 enrolled with *L* = 20, all 20 may still be there when 40 have gone home. Then 41 of the 61 present are needed. **A period needs more than 3 × *L* present.** Below that nothing becomes final until more come back, and nothing false does either.
@@ -375,7 +398,7 @@ If a third of the seats have died, all the people are still there. If a third of
 
 | | What | Where | Needs |
 | :-- | :-- | :-- | :-- |
-| 0 | Votes as ordinary entries (section 2), in place of `AnchorStatement` | Chronolog | A chain in every entry, one call over several topics (Spec 14 §8) |
+| 0 | Votes as ordinary entries (section 2), in place of `AnchorStatement` | Chronolog | The signed format of 0.4.0 |
 | 1 | The extra steps, in what a validator signs and in what decides | Chronolog's program for validators | Nothing. It mends a fault that is there today |
 | 2 | Enrolled and present, periods, renewal with *L* + 1 signatures | Chronolog's authority: who signs at which time is there already | 1 |
 | 3 | One vote an account, seat keys | Chronolog's authority, ledger profile | 2 |
