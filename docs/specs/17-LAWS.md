@@ -1,6 +1,6 @@
 # Rows, programs and laws
 
-Status: design. What is marked *proved* is proved in Lean about a model of the kernel and about programs as functions (`experiments/laws/lean/Rows.lean`, branch `laws-trials`), and not about running code. Nothing here is built. What is said about Chronolog and Rattle was read in their code and documents on 23 December 2026.
+Status: design. What is marked *proved* is proved in Lean about a model of the kernel and about programs as functions (`experiments/laws/lean/Rows.lean`, branch `laws-trials`, `16bbf7f`), and not about running code. Nothing here is built. What is said about Chronolog and Rattle was read in their code and documents on 23 December 2026.
 
 It belongs beside [03-RESOURCES-AND-AUTHORITY.md](03-RESOURCES-AND-AUTHORITY.md) and changes what a guard is there. Spec 16 (being written) says who may change code and laws. How builds run on the log is Chronolog's (`docs/DERIVATIONS.md`).
 
@@ -25,7 +25,7 @@ People and their agents submit programs that work with what belongs to others: a
   by:    a thing, a person, or anybody          who may let it go, besides the owner
   least, of, per                                for each `per` of it the owner gets at least `least` of `of`
   only:  one it may go to
-  from, until                                   days
+  from, until                                   days. `until` is a day, or so many days from when it is laid
   bound: whether the owner waits for `until` too
   form:  in which form the owner takes what they are paid: free, unless this says otherwise }
 ```
@@ -58,7 +58,15 @@ All takes are carried out, or none.
 - *"At least 5 for each 0" is refused.* It would be a price of nothing.
 - *Who signs writes down how much they want in all,* and puts in what they will pay. A rate alone let 6 ku go for one apple when three were wanted, and what is left open goes to the thing.
 
-All of this is in the model since 23 December, everything above proved again. *Its newest version isn't on the branch yet.*
+**What is filled in when a row is laid,** and nowhere else:
+
+- *"Whoever lays this"* becomes their name, for `by` and `only`. It is written as a name that no place can have.
+- *"90 days"* becomes the day, counted from the day of the entry, on which all devices agree. `until` is one field with two forms, so nobody can write both.
+- *Forms are compared as they were written, before anything is filled in.* So a lender's words have to be used exactly: "until day 95" on day 5 is refused, though it is the same day.
+
+So a lender can be asleep. Their offer says "100 for whoever brings a watch that only they may have back for 110, within 90 days", and it holds for whoever comes, on whatever day (`pledger_only`, `asleep`).
+
+All of this is in the model, with everything above proved in it.
 
 **What it is used for, each checked in the model:**
 
@@ -66,7 +74,7 @@ All of this is in the model since 23 December, everything above proved again. *I
 |---|---|---|
 | Shelf | apples, at least 5 ku each | only for extras, such as a fee |
 | Standing offer, matcher | two rows that name nobody. Whoever fits them together keeps what is over | none |
-| Loan against a pledge | the watch is the lender's. The borrower alone may have it for 110, until day 90. Both sign the entry in which 100 goes one way and the watch the other. As a standing offer too: 100 for whoever brings a watch in this form. The day in it is a fixed one and not "90 days from now" | none |
+| Loan against a pledge | the watch is the lender's. The borrower alone may have it for 110, until day 90. Both sign the entry in which 100 goes one way and the watch the other. As a standing offer too, while the lender is asleep | none |
 | Agent's purse | an amount for the agent, back at any time | none |
 | Rental | the deposit, only to the landlord, bound until day 60 | one that says how much. The worst it can do is what the deposit allows |
 | Ride | the fare is the driver's already, and may only go back to the rider, until day 3. So silence pays the driver | one that hears the rider |
