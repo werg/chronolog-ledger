@@ -1,6 +1,6 @@
 # The base on one page
 
-Status: proposal of 2026-12-23, for discussion. Reasoned, not modelled, and nothing here is built. Where a spec says otherwise, the spec holds until this is agreed.
+Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved says so, and nothing here is built. Where a spec says otherwise, the spec holds until this is agreed.
 
 **Six ideas, and each knows as little as possible of the others.** Everything else is a program on top. If something can't be said with these six, either an idea is missing or something is entangled.
 
@@ -23,7 +23,20 @@ Status: proposal of 2026-12-23, for discussion. Reasoned, not modelled, and noth
 
 - *Amounts only move,* because there is an act "move" and none for "make", except in a currency's own topic. So no program can make money, whatever it answers, and nobody has to prove that it doesn't. A hidden amount is a second form of the same act, with its proof.
 - *Acts touch only topics that the entry names.*
-- *Each topic is asked once for an entry, with the total of what happens to it.* If an answer adds an act for a topic that was asked already, the entry is refused. So the work has a bound, and no program is called back into halfway through.
+- *Each topic is asked once for an entry, in the order the signer wrote into it,* and is shown everything asked of it by then. It answers what it gives and **what it must have got by the end**. If that hasn't come, nothing of the entry is carried out.
+- *Nothing can be asked of a topic that has answered already.* A plain gift to it is allowed, or somebody who brings two sides together couldn't be paid. So the work has a bound, and no program is called back into halfway through.
+- *A topic may give what it only gets in the same entry.* So a matcher needs no money of its own.
+
+**What is proved of this** (Lean, in the Namlu session's trial of 2026-12-23, about programs as functions, *not about the kernel*), for any topics whatever they answer:
+
+- Of every asset there is as much as before.
+- Whoever neither signs nor is named never has less.
+- What a topic ends with is at least what follows from its own answer. So its owner can prove things about it without knowing the others.
+- Two neighbours in the order that give each other nothing can change places, and the acts are the same. Between two that deal with each other the order matters, so the signer writes it down.
+
+**What that rests on:** a program really is a function of what it is asked. So it is WebAssembly without imports, with a new instance for each question, and what it is shown comes in a fixed order.
+
+**What it can't say:** "buy wherever it's cheapest at this moment" as a standing order, where prices are computed and don't lie in rows. Whoever signs has to choose the place.
 
 **What others act on has a topic of its own. What only its holder moves is a row, and its kind says how it may move.** A ticket that may be passed on once is a row that says "passed on: 0". Its kind's program never changes, so asking it makes nobody wait.
 
@@ -87,7 +100,7 @@ One kind of row for writers and readers. A reader's row also holds the topic's k
 2. An object can lie with a holder *and* have a guard program. It should be a topic or a row, by the sentence above.
 3. A vault's own check knows eight kinds of facts (Spec 07 §8.2), because it knows what a person is. With writers it would need balance, writers, program, and what was carried out or sent.
 4. The guards against "twice" are three and a bit (Spec 15 §2). Whether a place in a history can be the guard for a signature too, so that running numbers go, is *not thought through*: an entry carried inside another one has no place of its own.
-5. Spec 17's laws about what a program reads, may write, or does in two runs go away as notions of their own if a topic only shows what may be used and only takes an answer. *In trial.* Whoever submits a topic with a program of its own that holds something of others still owes a proof.
+5. Spec 17's laws about what a program reads, may write, or does in two runs go away as notions of their own if a topic only shows what may be used and only takes an answer. *In trial, and going well.* Whoever submits a topic with a program of its own that holds something of others still owes a proof. A market can state its laws for every topic that strangers bring in, and prove once from them that everybody can leave with no less than they had.
 
 ## Before anything is built
 
