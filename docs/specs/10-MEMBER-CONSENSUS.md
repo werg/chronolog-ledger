@@ -91,6 +91,7 @@ What this cannot see: two accounts of one person, or five voters who all rent fr
 - **A vote can also say "domain D had root R at time T".** Enough of these are what others need: another log, a vault, a new device. Then checkpoint claims and points need no signed record of their own.
 - **Who may vote does not lie there.** Enrolling, being present and putting somebody out are entries of the authority, and count for a period only once they are final. If they counted on arrival, two devices could count different validators.
 - **Whose vote counts goes by the time voted about,** and not by the time of the vote. Whoever has left still owes, and may give, their votes about the time when they were there. Without that nothing after a change could ever be settled.
+- **No vote covers entries from both sides of a change of the rules** (Spec 12). The cut stops at the change and names the root under the old program, and the next stretch starts from it. So there is a signed state directly before the change, also in a ledger where nothing happens.
 - **More votes never take back a decision.** Every deciding program is tested for that.
 - **The beginning:** the log's id is the hash of its genesis, and that names the program and the first voters. They settle the authority up to the first change, those named there go on, and so forth.
 
@@ -104,7 +105,7 @@ What this cannot see: two accounts of one person, or five voters who all rent fr
 
 (Calculated from 3.3 KB a signature. Today's statements cost more.) So:
 
-- **Votes are signed, and thrown away after the next checkpoint.** What stays is the result and each validator's last link.
+- **Votes are signed, and thrown away after the next checkpoint.** What stays is the result, each validator's last link, and who listed what is not decided yet. Without the last, somebody who starts from the checkpoint would count too few at the edge of a window.
 - **The interval is a setting, and it is also how long a payment waits.** Shorter is faster and costs traffic.
 - While nothing happens nobody votes. A hash of a chain that was signed once says "still here".
 - Only validators get all votes. Everybody else gets the result with enough signatures. In a large group the drawn part votes (section 6).
@@ -119,7 +120,7 @@ What this cannot see: two accounts of one person, or five voters who all rent fr
 **In the fast way** (section 7) a vote is about a place in a topic's history, and two entries for one place exclude each other:
 
 1. **Within one history a second one is impossible.** The program refuses it, on every device alike. It never counts.
-2. **Two different histories contradict each other visibly:** two votes with the same one before them. From there on nothing of that validator counts. This holds in both ways.
+2. **Two different histories contradict each other visibly:** two votes with the same one before them. From there on that validator counts toward no number of votes. This holds in both ways.
 3. **They meet quickly,** since each vote names the last ones of the others.
 4. **For large sums there is a confirmation.** The payee waits one more step and then for the same number of validators to say "I have seen these votes, and nothing that contradicts them". Then a double spend needs more than *L* liars *and* honest validators who cannot reach each other for that time. Without it, more than *L* liars are enough. (By reasoning. No model covers it yet.)
 
@@ -149,7 +150,7 @@ What cannot be excluded is that somebody signs two histories and shows each to s
 
 **When a validator lies.** Two results can only come about if more than *L* validators sign histories that contradict each other, because any two groups that decide share more than *L* of them. Each such pair of signatures is a proof that anybody can check.
 
-- *At once:* a replica that has the proof no longer counts that validator (built).
+- *At once:* a replica that has the proof no longer counts that validator toward any number of votes (built). What it listed stays listed for the edge of a window (section 4).
 - *Then:* the proof is an entry like any other. With it in the log, the validator is no longer enrolled, without anybody voting on it (design). A machine restored from a backup can do this without meaning to. So its owner can enrol again, with a new key, if the voters agree.
 - *A deposit* that goes to those who were cheated is an option for validators who do not know one another (not designed). It has to lie where the liars do not decide, such as in another ledger, since so many could also keep the proof out of this one. Against that only the recovery of section 11 helps.
 - **What cannot be proved** is silence, or saying "I did not see it". That can delay an entry or keep it out, and never makes two results.
@@ -216,6 +217,8 @@ So a small *L* lets many sleep, and a large one stands more liars. **Open: the d
 If too few are present when a period ends, the last ones who counted go on counting until a next set is settled. If they are gone for good, only the recovery of section 11 helps.
 
 **Checked by a model:** 3 honest, 1 liar, two periods, any split of the network, one history (`Presence`). With a quorum that does not reckon with liars there are two (`-plain`). It does not cover *L* + 1 signatures for a renewal.
+
+**Built, not wired:** the rule of section 4 and the one for who is present, as pure functions in Chronolog (branch `member-votes`: `mayList`, `presentSegments`).
 
 ## 6. Shards
 

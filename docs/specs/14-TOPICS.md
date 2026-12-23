@@ -81,7 +81,8 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 
 **Balances**
 
-- **Nobody has to open an account.** Having something is enough. No row means 0, and a row is never 0, so the state does not depend on the order of the additions.
+- **Nobody has to open an account.** Having something is enough. A balance is a record of 64 bytes with its freeze, and the row goes when all of it is zero. So the state does not depend on the order of the additions.
+- *A list of running totals*, for hidden proofs of what somebody was paid, is a topic of its own (`totals/<account>/<asset>`) for accounts that ask for it. No payment waits because of it.
 - **An add never fails.** What circulates of an asset stays below 2^128, so no balance grows too large. That is to be proved for every way in which money comes in, the genesis included. In the module, a balance that is too large is a fault and not a refusal.
 - **An add needs no right in the payee's topic.** Chronolog checks once whether the author may write under names like `account/*` at all. Everything else the accounting decides.
 - **A fee is an add**, by each payment. It is not summed up and booked later: in between it would be in no account. The price for opening an account goes (Spec 13 §8.2), since it would ask about the payee.
@@ -92,16 +93,17 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 
 - Every signature names the hash of the card. Otherwise a carrier could choose between two cards with the same key, and one payment could be carried out twice.
 - **A device goes by its main key's id,** which its card has and which a renewal leaves as it is. Its row lies under that id and holds the hash of the card that counts now. Whoever removes a device or stops it names that id. If they named the card's hash, a thief could renew first, and the removal would name a card that no longer exists.
-- A removed device leaves the mark of its main key for good, and one person can add a main key only once. Otherwise its numbers would begin at 0 again, old payments would count again, and its key would be used more often than is safe.
+- A removed device leaves the mark of its main key for good, and one person can add a main key only once. That is checked against the mark, since the row goes. Otherwise its numbers would begin at 0 again, old payments would count again, and its key would be used more often than is safe.
 - Renewing a device gives a new card in the same row, and always a new daily key. **The day and the amounts already spent stay,** counted by asset and not by their place in the card. Otherwise each renewal would give a second day's limit. What the old card signed comes before its renewal.
-- **Each device has a running number over all its cards,** 4 bytes. An entry counts only if its number is above the last that counted, and at most 1,024 above. One that is refused and charged moves it too. The card holds the number it starts at, and the daily key's number is the difference. So an old renewal or an old payment never comes back. A person's first key gets a row with its first entry.
+- **Each device has a running number over all its cards,** 4 bytes. An entry counts only if its number is above the last that counted, and at most 1,024 above. One that is refused and charged moves it too. One that is refused for its number is not charged and changes nothing. The card holds the number it starts at, and the daily key's number is the difference. So an old renewal or an old payment never comes back. A person's first key gets a row with its first entry.
 - **A change that only removes devices** counts whatever its number and moves none. A removed main key never comes back, so repeating it harms nobody.
 
 **What has been carried out** (`once`)
 
 - The body of every transaction names `{ at, id }`: *an intention, and the account where its mark lies*. `at` is somebody who signs it, or a contract that runs in it. So the mark lies in the same place whoever enters the transaction, and it happens once.
 - **The first 4 bytes of `id` say how long it can be carried out at all,** in minutes, at most about 32 days ahead. Whoever signs the same intention again takes over the whole `id`, so no try is valid longer. After that the mark can go.
-- The marks lie in two halves by time. The older one is emptied with one write. `ff ff ff ff` means for good, for whoever asks for it.
+- The marks lie in two halves by time. The older one is emptied with one write, and only by an entry whose time is past *every* end in it. An entry's last minute lies at or before the end in its `id`, and both go by that same time.
+- **Only an entry that is accepted writes the mark,** never one that is refused and charged. `ff ff ff ff` means for good, for whoever asks for it.
 - **A new `id` for the same payment is safe only once the old one's end is out of a recovery's reach.** Until then a client signs again with the old one, or waits. Otherwise the new signers after a recovery could date their batches a little earlier, and the old try would go through as well.
 - **Whoever signs something for a transaction that somebody else enters signs the whole of it,** or the whole plan, and with it all of `once`. An approval that left out how long it is good for could be used once with each end. So a co-signer signs everything that has an effect: `once`, the rules, who pays, the price, the last minute. Whoever enters it adds only their number, the date and the entry before. **Whoever enters it pays if it is refused,** or one signer could enter the same body ten times at the others' cost.
 
@@ -147,7 +149,7 @@ The list of topics needs no bytes here: it follows from the payment (section 3).
 
 **Every entry names the one before it from the same device,** by its hash. In the general form too.
 
-- *Nothing can be slipped in.* A device that later signs an entry with an earlier date has to put it at the end, or sign two entries that name the same one before, and everybody can see that.
+- *Nothing can be slipped in.* A device that later signs an entry with an earlier date has to put it at the end, or name the same one before twice. Everybody can see that, and validators let in only one of the two ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §7).
 - *Gaps show.* Whoever gets an entry knows whether one before it is missing, and asks for it.
 - **The log checks the chain, not the accounting.** The accounting cannot know an entry that never got in. The function that names the topics (section 3) also tells the log the device, this entry and the one before. The chain is in the payment, since whoever writes it into the log may only be carrying it.
 - **A device whose clock was wrong** and dated an entry far ahead names the one before that in its next entry, with a higher number. The one dated ahead is then dead. Nobody holds it in the meantime.
@@ -159,7 +161,7 @@ The list of topics needs no bytes here: it follows from the payment (section 3).
 - With several signers only the device that enters the transaction chains it. Otherwise an approval that is never sent would leave a gap nobody can fill.
 - A device keeps its entries until no recovery can take them back. A checkpoint has the last link of each device, also if that entry was refused.
 
-**Two entries with the same number have no penalty.** An honest device does it too, after a crash that lost its last write, or from a copy of its disk. One of the two counts. The other is out, and is dated and signed anew. An interface says that and nothing more. *Validators are held to more* ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §2).
+**Two entries of a device with the same number cost it nothing.** They show that its key signed twice, but not that anybody meant to cheat: an honest device does it too, after a crash that lost its last write, or from a copy of its disk. One of the two counts. The other is out, and is dated and signed anew. An interface says that and nothing more. *A validator's votes are different:* two votes with the same one before them cost it its vote ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §2), since it has to write each vote to its disk before it sends it, and take a new key if it loses the disk.
 
 - *A device takes its place in the chain before it signs,* in lasting storage that all its windows and processes share.
 - **The daily key and the end of the chain never go into a backup.** A restored device has only its main key and has to renew: a new card, a new daily key and a new chain, which begins with the renewal.
