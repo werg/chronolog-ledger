@@ -33,7 +33,7 @@ Everything of one person lies in their topic, `account/<id>` (Spec 14 §2). An o
 
 | Row | Its place in the topic | Row, greatest size | Who can change it |
 |---|---|---:|---|
-| The person | one | CBOR, 2,616 | the person, their helpers, or whoever finishes a change that is due |
+| The person | one | CBOR, 2,575 | the person, their helpers, or whoever finishes a change that is due |
 | A device | the id of its main key | record, 64 | the device by what it enters, the person by changing it |
 | A balance | the asset's id | 17 | anyone can pay in |
 
@@ -46,7 +46,6 @@ What else lies there (objects, permissions, the marks of `once`, what was used o
   helpers:   [ { who: Id, weight: 1..65535, lastProposedMs: u64 } ],        0 to 16, sorted by who, never the person
   threshold: u32,                                      0 if there are no helpers, else 1 to the sum of the weights
   waitMs:    0..34,560,000,000,                        at most 400 days
-  secret:    null | Id,                                which secret is the current one (§10)
   pending:   null | { digest: Id, remove: [ Id ], readyAtMs: u64 } }
 ```
 
@@ -121,7 +120,7 @@ A body has at most one act in the field `people` (§6.1):
 { kind: "finish",  person, change }
 { kind: "renew",   person, device: Id, card }
 
-change = { add: [ card ], remove: [ Id ], recovery: null | { helpers, threshold, waitMs }, secret: null | Id }
+change = { add: [ card ], remove: [ Id ], recovery: null | { helpers, threshold, waitMs } }
 digest = H("chronolog-ledger/change/v1", person, CBOR(change))
 ```
 
@@ -129,7 +128,7 @@ digest = H("chronolog-ledger/change/v1", person, CBOR(change))
 
 **A body with an act does nothing else.** All its lists but `requiredSigners` are empty, it brings no statement, import or evidence, and no contract runs. So no payment can hide behind a change, and there is no question of order between the two.
 
-**Carrying out a change** takes the devices in `remove` off the list and puts the mark in their rows. Each card in `add` gets a row with its hash and the number 0, and its own start has to be 1 to 1,024. (If it is the first key's, in the first change, the row keeps its number and the card's start goes by the rule of §4.5.) Helpers and `secret` are replaced where they are given. Every card has to name this person. More than 16 devices is `person:too_many`, and no way left to change is `person:no_way_back`.
+**Carrying out a change** takes the devices in `remove` off the list and puts the mark in their rows. Each card in `add` gets a row with its hash and the number 0, and its own start has to be 1 to 1,024. (If it is the first key's, in the first change, the row keeps its number and the card's start goes by the rule of §4.5.) Helpers are replaced where they are given. Every card has to name this person. More than 16 devices is `person:too_many`, and no way left to change is `person:no_way_back`.
 
 ### 4.2 Who may do what, and when it holds
 
@@ -139,7 +138,6 @@ digest = H("chronolog-ledger/change/v1", person, CBOR(change))
 | Add devices that may **not** change others, within the signer's own rights (below) | one change device | At once |
 | Remove devices that may **not** change others | one change device | At once. No waiting, no helpers |
 | A change device removes itself | itself | At once, if a way to change remains |
-| Set `secret` | one change device | At once |
 | **Everything else**: add or remove another change device; change helpers, threshold or waiting time; give more than the signer has | one change device **and** helpers who reach the threshold | At once |
 | The same | one change device, **or** helpers who reach the threshold | Slowly: `propose`, then `finish` |
 | `stop` | one device of the person, whatever its rights, with its main key (but see §4.4) | At once |
@@ -156,7 +154,6 @@ digest = H("chronolog-ledger/change/v1", person, CBOR(change))
 - It counts whatever its running number, and moves none. When the ledger gets another orderer ([09-LEAST-WORK.md](09-LEAST-WORK.md) §4), a later entry of the same device could otherwise get in first and kill the removal.
 - Whether the signers may make it is judged by the rights at its place, as always.
 - A device that is removed already is passed over, so doing it twice does no harm. If it is refused, it is free (§8.4).
-- `secret` is not part of it. The new secret comes in the entry after it (§10).
 - **It comes before every payment,** as every change of the list does, and where members vote it is dated a few seconds ahead ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3). So whoever has the stolen phone can't hold it up with small entries.
 - It has a last minute like any other entry, by the kit a day after it was signed. If it runs out without having counted, the person's device says so and offers to sign it again.
 
@@ -596,13 +593,15 @@ The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 
 
 **"There is a mark" does not yet mean "it was paid".** A stolen device signs as the same person, and can use up the id of a coming bill with a tiny payment. So before a client says "paid", it looks at the transaction that the mark names by its id, and compares what it did with what was wanted. If it is another one, the client says so and takes a new name. *A mark therefore holds the id of its transaction.*
 
-**The person's secret** proves who somebody is without giving a name (`PROOFS_BY_DESIGN.md` §3.2). Nothing else in this spec needs it. It is 32 random bytes, one for each person and log, made by the device that makes the person's first row, or that first needs one. It is never derived from a device's key, or it would go with the device. Each use derives its own from it. `secret` in the person's row holds BLAKE3 `derive_key("chronolog-ledger/secret/v1", secret ‖ log id)`, so a device can tell whether it has the current one. The rules never see the secret.
+**The person's secrets** prove who somebody is without giving a name (`PROOFS_BY_DESIGN.md` §3.2). Nothing else in this spec needs them. They are two times 32 random bytes for each person and log: one that changes when a device is removed, and one that stays. They are never derived from a device's key, or they would go with the device. **Which one is current stands in one place, the person's seat in Chronolog's `seats`,** as a commitment to both. The ledger's rows say nothing of it, and its rules never see a secret.
 
 **How a device gets it.** Chronolog's group of the account seals content to all devices of a person. The person's secrets are kept there, all of them in order, and with them the cards of the devices and the content of proposed changes. A device that is added is taken into that group and gets everything in it. Nobody else does, no helper and no administrator. *The ledger needs of Chronolog that this group follows the person's list of devices: it takes in who is added and puts out who is removed.*
 
 **The daily key and the end of the device's chain are not kept there and go into no backup** (Spec 14 §4.1).
 
-**When a device is removed**, a second change right after it names a new secret in `secret`. It is not in the removal itself, so that nothing can hold that up (§4.2). The device that signs both makes the secret and seals it to those that stay. The removed one keeps the old secret, which proves nothing from then on. Helpers who recover a person cannot make a secret for them, and leave `null`; the first new change device then sets one.
+**When a device is removed, its proofs have to end too.** In Chronolog the seat then holds no valid commitment until one of the devices that stay writes a new one, unasked. The removed device keeps the old secret and can prove nothing under a later state. Helpers who recover a person cannot make a secret for them, and the first new device does.
+
+**Open: one list of devices, and not two.** The ledger's row of the person says who speaks for them here, and Chronolog's authority says which devices the account has. A device that is removed only in the ledger's row could go on proving by the seat. So a removal has to reach both by one act, or the ledger reads the one list from Chronolog. *Nothing hidden is offered before that is settled.*
 
 ## 11. What replaces roles, offices and the rest
 
@@ -931,6 +930,6 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 
 - Chronolog's account group has to follow the person's list of devices (§10). That is a piece of work of its own, on the client's side.
 - Without helpers, two change devices that disagree stop each other for good. No rule can tell the owner from the thief.
-- **The bytes of a step (§9.1)** wait for the paths of the new tree. Until they are there, nobody should rely on the largest cases fitting into 524,288 bytes: the person's row alone grew from 1,367 to 2,616 bytes.
+- **The bytes of a step (§9.1)** wait for the paths of the new tree. Until they are there, nobody should rely on the largest cases fitting into 524,288 bytes: the person's row alone grew from 1,367 to 2,575 bytes.
 - **Starting values**, to be set anew once something is measured: 16 refused removals a device and day (§8.4), 3,000 units for a mark that is for good and the other units of §9.2, renewing 768 numbers after the start (§4.5), a day for a removal's last minute (§4.2).
 - What a plain payment costs to prove with its device, limit, fee and `once` has to be measured with the prototypes (`PROOFS_BY_DESIGN.md` §8).
