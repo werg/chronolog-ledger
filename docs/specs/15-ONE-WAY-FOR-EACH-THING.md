@@ -27,20 +27,28 @@ Three things can come twice, and each has one guard.
 | What must not come twice | Guard | Where |
 |---|---|---|
 | A thing is used | The object is gone, or has another version. Its id comes from a transaction's hash and never comes back | with its holder |
-| A signature is used | **The device's last date.** Each entry of a device is dated after the one before it (Spec 14 §4.1). An entry counts only if its date is after the last one that counted for this device | the device's row, 6 bytes |
+| A signature is used | **The device's running number**, 4 bytes, over all its cards. An entry counts only if its number is above the last one that counted for this device | the device's row |
 | An intention is carried out | **`commandId`**, marked with whoever gives | the giver's topic |
 
 What the second one replaces:
 
-- **The key number is no guard any more.** It belongs to the signature, which cannot be checked without it. The device's own store sees to it that no number is used too often, as before.
-- **Charge rows go**, and with them the division by days and a tree that holds parts of which only the digest is known. A refused transaction that is charged moves the last date too, so it cannot come again and be charged again.
-- **The renewal number of a card is not needed.** An old `renew` has an old date.
+- **The key number goes.** The card holds the running number it starts at, and the daily key's number is the difference. So a number names one place in one key's life, and a payment carries one number in place of two.
+- **Charge rows go**, and with them the division by days and a tree that holds parts of which only the digest is known. A refused transaction that is charged moves the number too, so it cannot come again and be charged again.
+- **The renewal number of a card is not needed.** A renewal needs a start above the last number that counted.
 - The payer does not lose anything: a skipped entry is dead for good, just as with key numbers.
+
+Three rules go with it:
+
+- *A change that only removes devices counts whatever its number,* and moves none. A removed main key never comes back, so repeating it harms nobody. Otherwise, after a recovery, a later entry that gets in first would kill the removal of a stolen phone.
+- *Only the device whose entry it is moves its number.* **Whoever else signs, signs the whole entry with that device and number in it.** Otherwise two of the signers could each enter it, and it would happen twice.
+- *An entry dated ahead is turned away at once* and not held. Otherwise a device whose clock runs a year ahead would lock its owner out for a year.
+
+*Turned down: the last date in place of a number.* It would save the 4 bytes, but has exactly that hole.
 
 What the third one replaces:
 
 - **`plan/<id>` and `receipts` go.** The same plan signed by A and by B can only happen twice if both rely on something signed that can be used again, such as a treasury's approval. **So an approval names a `commandId`, and a transaction that carries one has to have it.** The mark lies with whoever gives: the first by id of those whose money or power is used. That follows from the plan and not from who signs it. So general transactions leave no topic of their own behind.
-- *What a transaction did* is answered from the log's history (`outcome`), and not from a second copy in the state.
+- *What a transaction did* is answered from the log's history (`outcome`), and not from a second copy in the state. **So the list of outcomes has to stand under a root that a vote names,** or nobody could show another log that a payment was made.
 
 **`consumed` goes.** The mark only told "used already" from "never existed". The history tells it, and the state no longer grows with every object used.
 
@@ -103,10 +111,11 @@ Gone are `consumed`, `receipts`, `requests` as a table of its own, `imports`, `i
 
 ## 7. Still to be checked
 
-Those who build the rules and the proofs have to agree to the first four before the format is settled.
+Those who build the rules and the proofs have to agree to the first five before the format is settled.
 
-1. **The last date in place of the key number:** does it hold in every order, after a recovery, and for a transaction that several devices sign?
+1. **The running number:** does it hold in every order, after a recovery, and for a transaction that several devices sign?
 2. **Approvals with a `commandId` in place of `plan/<id>`:** is there anything else signed that can be used again? "A plan happens once" becomes "an approval is used once".
-3. **`consumed`:** does a proof or a vault rest on the mark?
-4. **A device as a permission:** does it make the plain payment longer or slower? If so, only the form is shared and not the row.
-5. **Unique things.** Today a unit of a non-fungible asset has an id, lies in an object, and has a row of its own for good. A unique thing could simply be an object under a definition. Open.
+3. **`consumed` and `receipts`:** does a proof or a vault rest on them, and are outcomes under a root enough?
+4. **`commandId`s for good or by day?** Their rows are what still grows with every request. If they can be forgotten by day, the tree needs parts of which only the digest is known after all.
+5. **A device as a permission:** does it make the plain payment longer or slower? If so, only the form is shared and not the row.
+6. **Unique things.** Today a unit of a non-fungible asset has an id, lies in an object, and has a row of its own for good. A unique thing could simply be an object under a definition. Open.

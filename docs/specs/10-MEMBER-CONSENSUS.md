@@ -164,6 +164,7 @@ What cannot be excluded is that somebody signs two histories and shows each to s
 - If an honest validator lists it before the last step, all others have its word in the next one, and list it too.
 - In the last step it takes *L* + 1 listings, so one of them is an honest validator's, who told everybody.
 - So at the end the honest ones have all listed it, or none has.
+- **Every signed listing counts here, also one by a validator that shows two chains.** Otherwise a liar could take back its word by showing a second chain, and the last step would split the honest ones after all.
 
 **With that, one honest validator is enough.** What a single one had in time is in, whatever the liars do. That is what makes it hard to censor: a device sends to several validators and needs one that is honest.
 
