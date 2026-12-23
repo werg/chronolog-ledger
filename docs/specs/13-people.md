@@ -33,7 +33,7 @@ Everything of one person lies in their topic, `account/<id>` (Spec 14 §2). An o
 
 | Row | Its place in the topic | Row, greatest size | Who can change it |
 |---|---|---:|---|
-| The person | one | CBOR, 2,751 | the person's keys, by the acts of §4 |
+| The person | one | CBOR, 2,791 | the person's keys, by the acts of §4 |
 | A device | the id of its main key | record, 64 | the device by what it enters, the person by changing it |
 | A balance | the asset's id | 17 | anyone can pay in |
 
@@ -53,12 +53,13 @@ What else lies there (objects, permissions, the marks of `once`, what was used o
   former:    [ { list: Id, untilMs, by: 1..3 } ],      0 to 2 lists that can still be gone back to, and what made the step after (§4.5)
   paid:      bool,                                     whether the next step is paid for already (§4.7)
   seat:      null | Id,                                 the commitment to the person's current secret (§10)
+  daily:     null | Id,                                 the hidden limit for a day (§10.1), changed only by a step
   lasting:   null | Id }                               that to their lasting one, written once and never again
 ```
 
 - **No row** means: this person has one device, the first key, with all rights and no limit, and no proofs. That holds for every id, so nobody has to register.
 - **At least one standing device, always.** So more than half of the devices is a key that every person has.
-- In the largest case the row has 2,751 bytes (calculated).
+- In the largest case the row has 2,791 bytes (calculated).
 
 ### 2.2 The devices
 
@@ -161,7 +162,7 @@ act = { kind: "step", step }                          the next list
     | { kind: "renew", card }                         a new card for the sender's own device (§4.6)
     | { kind: "seat", commitment, lasting: null | Id }   the current secret (§10); the lasting one the first time only
 
-step = { after: Id, devices: [ card | Id ], proofs, helpers, threshold, waitMs }
+step = { after: Id, devices: [ card | Id ], proofs, helpers, threshold, waitMs, daily }
 yes  = { person: Id, key: bytes[1952], signature: bytes[3309] }       sorted by the key's id
 ```
 
@@ -691,10 +692,16 @@ Hidden = { log, domain, rules, atMs, coins, seats, marks: [ Id ], new: [ Id ], n
 
 **That makes four things necessary that an extra could do without:**
 
-1. **A limit for each day.** Otherwise an open phone empties everything at once, and all of §5 is worth nothing. The proof brings a mark for "part *j* of today", *j* is seen and has to be below a number that all share, and what it spends is at most what the person has written down for one part. That amount stands hidden in the person's row beside the secrets, and rises only as limits do (§4.5). It holds for the person and not for each device.
+1. **A limit for each day.** Otherwise an open phone empties everything at once, and all of §5 is worth nothing. The proof brings a mark for "part *j* of today", *j* is seen and has to be below a number that all share, and what it spends is at most what the person has written down for one part. That amount stands hidden in the person's row (`daily`), and holds for the person and not for each device.
+   - *Only a step changes it,* and so only the person's keys. **Every change counts as a raise,** since nobody can see which it is: both proofs at once, or the wait, and never while a step can still be gone back over (§4.5). Whoever goes back gets the old one back with the list. *What that costs:* lowering it takes as long as raising it. Whoever is in a hurry switches the phone off.
+   - Without `daily` nobody can pay hidden. "No limit" is a hidden number like any other, so nobody sees who has none.
 2. **Little to do at the moment of paying.** Most of the proof does not depend on whom one pays: that the coin is in the list, that it is one's own, that the seat is current. *Proposed:* the device proves that beforehand, whenever a coin or a new root comes, for a fresh commitment to the amount and a one-time key. Paying is then a small proof about the sum and a signature with that key.
 3. **Not everybody checks everything.** Only the members who decide on a coin's mark fetch the proof and check it. The others go by their votes, as with every topic in another shard ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md)).
-4. **Proofs don't stay.** Once the closing after it is signed, a proof can go, and its hash stays. *Reckoned with the 330 KB of the seat alone:* ten payments a second are 3.3 MB a second for whoever checks them, and 285 GB a day if anybody kept them. For whoever checks the ledger later, one proof that many proofs were right could take their place. It needs none of the payers' secrets, so anybody can make it, and nobody waits for it. Not built.
+4. **Proofs don't stay for good.** Their hash does. *Reckoned with the 330 KB of the seat alone:* ten payments a second are 3.3 MB a second for whoever checks them, and 285 GB a day for whoever keeps them, shared out among those who decided on them.
+   - *How long they stay:* as long as the ledger's waiting time, 7 days by default. A vote for such a payment also promises that. Until then anybody can ask for a proof and check it. **A wrong one convicts everybody who voted for it,** since the entry holds its hash. What is final stays final even then.
+   - *Where a vault rests on the ledger,* a proof stays until nobody can dispute the step any more (Spec 07), and there a wrong one is undone with it.
+   - **After that, people go by the votes.** Whoever joins later can't check old hidden payments, and nobody can show any more that one was wrong. What they still can check: that no more came out than went in. If more lied than the ledger reckons with, coins from nothing may be among the others, and then the last to take theirs out get nothing.
+   - *What would close that:* one proof that many proofs were right. It needs none of the payers' secrets, so anybody can make it, and nobody waits for it. Not built.
 
 **The way in needs no proof.** An ordinary payment pays a named amount to an `inner` instead of a person, and the ledger makes the coin from it itself. So whoever pays by name can also pay straight into somebody's coin.
 
@@ -1068,6 +1075,6 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 - Chronolog's account group has to follow the account's list of devices, and the devices have to carry each removal into every ledger (§10). That is a piece of work of its own, on the client's side.
 - **Two of three keys on one phone** is the weak point that no rule closes: the only device, unlocked, with its passkey. The limit bounds the loss, and the code gets the rest back within the wait.
 - *Being searched or still to be:* three and more places in `former`, and the sum of the limits against the thief of §4.5.
-- **The bytes of a step (§9.1)** wait for the paths of the new tree. Until they are there, nobody should rely on the largest cases fitting into 524,288 bytes: the person's row alone grew from 1,367 to 2,751 bytes.
+- **The bytes of a step (§9.1)** wait for the paths of the new tree. Until they are there, nobody should rely on the largest cases fitting into 524,288 bytes: the person's row alone grew from 1,367 to 2,791 bytes.
 - **Starting values**, to be set anew once something is measured: 16 refused free acts a key and day (§8.4), 3,000 units for a mark that is for good and the other units of §9.2, renewing 768 numbers after the start (§4.6), 7 days for the wait.
 - What a plain payment costs to prove with its device, limit, fee and `once` has to be measured with the prototypes (`PROOFS_BY_DESIGN.md` §8).
