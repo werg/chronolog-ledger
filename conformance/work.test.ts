@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { toHex } from '@chronolog-ledger/core'
 import { instrumentWasmModule, WASM_FUEL_GLOBAL_EXPORT } from '@chronolog/peer-session/kernel'
 import { badTransactions, brim } from './bad-transactions.js'
-import { asLean, kernelRows, leanRequest, leanRows, named, type Scenario } from './ledger-fixtures.js'
+import { asLean, kernelRows, leanRequest, leanRows, named, rustRows, type Scenario } from './ledger-fixtures.js'
 import { vectors } from './ledger-scenarios.js'
 import { MODULE } from './rust-oracle.js'
 
@@ -29,7 +29,9 @@ function judge(e: Exports, s: Scenario): Taken[] {
   const meter = e[WASM_FUEL_GLOBAL_EXPORT]!, line = new TextEncoder().encode(toHex(leanRequest(s)))
   const metered = (f: () => number | bigint) => { meter.value = MOST; const x = f(); return [Number(MOST - (meter.value as bigint)), Number(x ?? 0)] as const }
   meter.value = MOST
-  new Uint8Array(e.memory.buffer, (e.alloc!(line.length) as number) >>> 0, line.length).set(line)
+  // First the room, since memory that grows is another buffer
+  const at = (e.alloc!(line.length) as number) >>> 0
+  new Uint8Array(e.memory.buffer, at, line.length).set(line)
   if (!e.work_open!()) throw new Error('no request: ' + s.name)
   const out: Taken[] = []
   for (let i = 0; e.work_ready!(); i++) {
@@ -66,11 +68,22 @@ it('takes no more for what it counts than the guard leaves room for', { timeout:
 })
 
 it('decides them alike in the kernel, in Lean and in Rust', { timeout: 600_000 }, async () => {
-  const bad = badTransactions(2), lean = leanRows(bad)
-  for (const [i, s] of bad.entries()) {
-    expect(named(s, lean[i]!)).toEqual(named(s, kernelRows(s).map(asLean)))
-    await new Promise<void>(done => { setImmediate(done) })
+  // Lean takes "this finding holds" as given, and its oracle says that none does (Spec 07 §11.1). So one that is
+  // shown is compared between the kernel and Rust alone
+  let stood = 0
+  // Between any two of them the worker answers, or the runner takes it for dead after a minute
+  const pause = () => new Promise<void>(done => { setImmediate(done) }), took: [number, string][] = []
+  for (const s of badTransactions(2)) {
+    const began = performance.now(), rows = kernelRows(s), stands = rows.some((r, i) => r.code === 'accepted' && s.steps[i]!.evidence.length > 0)
+    if (stands) stood++
+    const kernel = performance.now()
+    await pause()
+    expect(named(s, (stands ? rustRows : leanRows)([s])[0]!)).toEqual(named(s, rows.map(asLean)))
+    took.push([kernel - began, 'kernel, ' + s.name], [performance.now() - kernel, 'Lean and Rust, ' + s.name])
+    await pause()
   }
+  console.info('longest without a pause, ms:', took.sort(([a], [b]) => b - a).slice(0, 4))
+  expect(stood).toBe(1)
 })
 
 it('decides alike what counts exactly the most there may be, one step less and one more', { timeout: 600_000 }, () => {

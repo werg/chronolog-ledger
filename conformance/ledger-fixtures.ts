@@ -279,11 +279,12 @@ export function kernelGenesis(g: Scenario['genesis']): { code: string; root?: st
 }
 interface LeanRow { code: string; stage: number; fuel: number; root: string; effects: { id: string; slot: string; topic: string; payload: string }[] }
 /** Every step's outcome in Lean, for each scenario. Effect payloads are their canonical bytes in hex. */
-export function leanRows(scenarios: readonly Scenario[]) {
-  return (oracle(['run'], scenarios.map(leanRequest)) as LeanRow[][]).map(rows => rows.map(r => ({
-    code: r.code === 'accepted' ? r.code : r.code + '@' + r.stage, root: r.root, fuel: BigInt(r.fuel),
-    effects: r.effects.map(({ id, topic, payload }) => ({ id, topic, payload })) })))
-}
+export const leanRows = (scenarios: readonly Scenario[]) => rowsOf(oracle(['run'], scenarios.map(leanRequest)))
+/** The same of the rules in Rust alone, for what the model in Lean cannot tell. */
+export const rustRows = (scenarios: readonly Scenario[]) => rowsOf(native('run', scenarios.map(leanRequest)).map(l => JSON.parse(l) as unknown))
+const rowsOf = (answers: readonly unknown[]) => (answers as LeanRow[][]).map(rows => rows.map(r => ({
+  code: r.code === 'accepted' ? r.code : r.code + '@' + r.stage, root: r.root, fuel: BigInt(r.fuel),
+  effects: r.effects.map(({ id, topic, payload }) => ({ id, topic, payload })) })))
 /** A kernel row in the form `leanRows` gives. */
 export const asLean = (r: Row) => ({ ...r, effects: r.effects.map(e => ({ id: e.id, topic: e.topic, payload: toHex(encode(e.payload)) })) })
 /** Rows under their steps' names, so a difference says where it is. */

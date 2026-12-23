@@ -294,6 +294,7 @@ About the very programs the kit ships (`Checked.lean`; `conformance/golden-vecto
 **Not proved:**
 
 * That the guard lets a strike through when it should. `checked.test.ts` tests it.
+* Whether a finding holds. Lean's kernel takes that as given (`Findings.holds` in `Kernel.lean`), and its oracle says that none does. So in the comparisons with Lean no finding ever stands. What each finding needs is compared between the TypeScript kernel and Rust alone, in `judge-parity.test.ts`, and for one large one in `work.test.ts`.
 * That `judge.ts` does what Lean's `Judge` does. The kernel and the guards are compared step by step with Lean, the judge was only written after it by hand: the oracle has no witnesses.
 * Anything about the claim's policy on the away ledger, or about a watcher.
 
