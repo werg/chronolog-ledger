@@ -43,6 +43,10 @@ import ChronologLedger.Offers
 import ChronologLedger.OfferProofs
 import ChronologLedger.Office
 import ChronologLedger.OfficeProofs
+import ChronologLedger.Hold
+import ChronologLedger.HoldProofs
+import ChronologLedger.Person
+import ChronologLedger.PersonProofs
 import ChronologLedger.WeightedQuorum
 import ChronologLedger.Inclusion
 import ChronologLedger.Theorems

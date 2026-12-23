@@ -46,6 +46,9 @@ open ChronologLedger
 #print axioms OfferProgram.offer_pays
 #print axioms OfferProgram.order_pays
 #print axioms OfficeProgram.office_agrees
+#print axioms HoldProgram.hold_settles
+#print axioms PersonProgram.person_acts
+#print axioms PersonProgram.person_stays
 #print axioms Bridge.vault_pays
 #print axioms Bridge.paid_once
 #print axioms Bridge.vault_covers
