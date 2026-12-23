@@ -66,12 +66,12 @@ const TLC_MODELS = [
   { spec: 'SequencedAuthority', config: 'SequencedAuthority-unseen', expect: ['SeenBefore'] },
   { spec: 'SequencedAuthority', config: 'SequencedAuthority-stale', expect: ['NothingStale'] },
   { spec: 'SequencedAuthority', config: 'SequencedAuthority-byheight', expect: ['NothingStale'] },
-  // A claim on another log's money waits in the log that pays, and a step or two batches of one term hold it up
+  // A claim on another log's money waits in the log that pays, and a step, or two batches of one height under one step, hold it up
   { spec: 'ClaimWaits', config: 'ClaimWaits', expect: 'ok' },
   { spec: 'ClaimWaits', config: 'ClaimWaits-goeson', expect: ['OnlyTrue'] },
   { spec: 'ClaimWaits', config: 'ClaimWaits-onebatch', expect: ['OnlyTrue'] },
   { spec: 'ClaimWaits', config: 'ClaimWaits-nostep', expect: ['OnlyTrue'] },
-  { spec: 'ClaimWaits', config: 'ClaimWaits-within', expect: ['OncePerTerm'] },
+  { spec: 'ClaimWaits', config: 'ClaimWaits-within', expect: ['OncePerStep'] },
   { spec: 'ClaimWaits', config: 'ClaimWaits-short', expect: ['OnlyTrue'] },
   { spec: 'SeatChange', config: 'SeatChange', expect: 'ok' },
   { spec: 'SeatChange', config: 'SeatChange-present', expect: ['CanGoOn'] },

@@ -300,13 +300,13 @@ Transaction = { body,
                 sender: { person: Id, atMs, number: u32, before: null | Id, evidence: Id, salt: bytes[8], seen, signature },
                 proofs: { topics: [ { topic, use } ],
                           imports: [ LedgerImport ], signatures: [ null | signature ], statements: [ SignedStatement ] } }
-seen        = null | { term: u32, height: u64, digest: Id }
+seen        = null | { step: u32, height: u64, digest: Id }
 ```
 
 - **The entry's id in the log is the transaction's id.** It covers everything above but `sender.signature`. So nobody gets a second id for the same entry by changing the signature.
 - `atMs` is the author's date, `number` the device's running number and `before` the entry before it from this device (Spec 14 §4.1).
 - `sender.evidence` is `SHA-256(CBOR(evidence))`. So the sender signs the evidence as well, and `transaction` alone still is what a step commits to. Whoever judges a step takes the hash as it stands and needs no evidence. A checkable ledger takes no findings, so there the list is empty and the hash is that of the empty list (`finding:not_checkable`). Thus evidence that does not fit can never make a step mean two things.
-- `seen` is the last batch the sender's device had seen (Spec 09 §2). `term` counts how often the ledger's orderer has changed. `null` where there are no batches.
+- `seen` is the last batch the sender's device had seen (Spec 09 §2). `step` is the number of the ledger's last step that this batch was made under. `null` where there are no batches.
 - The separate list of keys is gone: each signature brings its key.
 - **`topics`** names what the transaction reads, writes or adds to, by the rules of Spec 14 §3, at most 128. The sender signs it, so nobody can change it on the way. The body does not have it, so nobody else has to sign anew if the content of an object leads to another topic.
 - `signatures` has one place for each of `requiredSigners`, in that order.
