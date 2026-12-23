@@ -69,6 +69,25 @@ A device has a **card**, which seldom changes, and a **row**, which changes with
 | 188 | the rights: the sum of 1 pay, 2 grant, 4 act, 8 change; and 16 if the device has limits |
 | 189–191 | zeros |
 
+| Bytes of the row, 64 | What they hold |
+|---|---|
+| 0–31 | the hash of the card that counts now |
+| 32–35 | the last running number that counted |
+| 36–39 | the day that the two amounts belong to |
+| 40–51, 52–63 | spent on that day of the card's first and second asset |
+
+- **The card's hash** is BLAKE3 `keyed_hash` of its 192 bytes, under the hash of the text `chronolog-ledger/device/v1`.
+- **Two rows are different:**
+  - *The first key's.* It has no card, so the person's id stands in place of the card's hash. It has all rights, no limits, and starts at 0. The first entry of that key that counts makes the row.
+  - *A removed device's.* It is a mark that stays for good: 32 zeros, then the number 2^31 − 1, then zeros. No number can come after that one.
+- **A person's id is never taken for a card's hash**, though the two can stand in the same place. They are made by different functions from different texts (§3). That no two such hashes agree is one of the named assumptions of §15.
+- **Limits:** without the 16 there is no limit, and the bytes for limits are zero. With it, the card names 0 to 2 assets. So no limit at all can't be mistaken for a limit of nothing. This page writes `limits: []` for a device with the 16 that names no asset: it spends nothing.
+- **The form of a card is checked without the state** (`person:malformed`): the zeros, no unknown right, a daily key only with `pay`, and no `grant` together with limits, since a permission could be larger than the limit. An asset that the limits do not name cannot be spent by this device at all.
+- **A person can add a main key only once.** Where there is a row of any kind, adding is refused (`person:key_used`). Otherwise the numbers would begin again, and what the key signed long ago would count a second time. The one exception is the first key, when the first change gives it a card (§3).
+- The person's own devices keep each other's cards (§10). A lost card of a removed device is no loss, since removing needs only the id of its main key.
+
+### 2.3 Balances
+
 A balance is a byte string of 16 bytes, the lowest first, and with its CBOR head `0x50` 17 bytes in the state tree.
 
 - **Always 16 bytes, zeros included.** Any other length is refused, or one amount would have two forms.
