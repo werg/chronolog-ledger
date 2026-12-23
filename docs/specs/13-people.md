@@ -601,7 +601,15 @@ The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 
 
 **When a device is removed, its proofs have to end too.** In Chronolog the seat then holds no valid commitment until one of the devices that stay writes a new one, unasked. The removed device keeps the old secret and can prove nothing under a later state. Helpers who recover a person cannot make a secret for them, and the first new device does.
 
-**Open: one list of devices, and not two.** The ledger's row of the person says who speaks for them here, and Chronolog's authority says which devices the account has. A device that is removed only in the ledger's row could go on proving by the seat. So a removal has to reach both by one act, or the ledger reads the one list from Chronolog. *Nothing hidden is offered before that is settled.*
+**Open: one list of devices, and not two.** The ledger's row of the person says who speaks for them here, and Chronolog says which devices the account has. A device that is removed only in the ledger's row could go on proving by the seat. *Nothing hidden is offered before that is settled.*
+
+The direction is that the account's own log is the list (Chronolog's `docs/SIGNER_REMOVAL.md`, branch `changes-that-wait`, decided and not built). Only the person's own keys sign its steps, and anybody may hand a step to a ledger. The ledger would then write the rows of the devices from that step, so a payment costs what it does now, and it would keep only limits, rights and running numbers. Waiting times and helpers leave this spec once these have an answer there:
+
+1. *Helpers.* That rule has three keys: passkey, recovery code, more than half of the devices. Friends who help are not among them.
+2. *A lost phone, at once and with one key.* Here a device that may change others takes off one that may not. There one key alone waits, 7 days by default.
+3. *Who counts the days for somebody without a service.* Here the ledger does.
+4. *Two steps after the same list.* There each device may keep the one it holds. A ledger needs one answer for all its members.
+5. *One person in two ledgers.* If both are shown the same step, whoever reads both sees that it is the same person. With a first key for each ledger the list doesn't show that.
 
 ## 11. What replaces roles, offices and the rest
 
