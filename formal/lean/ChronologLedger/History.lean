@@ -974,7 +974,8 @@ theorem once_until {o : Once} {n : Nat} (time : o.until_ = some n) : ∀ {txs : 
               have more : n / oncePeriod + 1 ≤ c.effectiveTimeMs / 60000 / oncePeriod := by omega
               have : n < (n / oncePeriod + 1) * oncePeriod := by rw [Nat.mul_comm]; exact Nat.lt_mul_div_succ n (by decide)
               have : (n / oncePeriod + 1) * oncePeriod ≤ c.effectiveTimeMs / 60000 := (Nat.le_div_iff_mul_le (by decide)).mp more
-              simp only; omega
+              show n * 60000 < c.effectiveTimeMs
+              omega
           · left
             rw [ite_eq_right k, same, hz]
             simp only [Option.bind_some, period, ↓reduceIte, hy]; rfl
