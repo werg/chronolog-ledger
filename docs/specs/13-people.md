@@ -393,7 +393,7 @@ One person pays another in one asset, signed with the daily key. That is nearly 
 | | Check | Refused with |
 |---|---|---|
 | 1 | The form, already in `admit`: the length; the card's form (§2.2); an amount above 0; a number from 1 to 2^31 − 2; payer and payee not the same; no evidence | `payment:malformed` |
-| 2 | It was signed for the rules in force | `intent:other_rules` |
+| 2 | It was signed for the rules in force, or for earlier ones of this ledger and not for those only (Spec 12 §6) | `intent:other_rules` |
 | 3 | Its count is within the ledger's `maxFuel` | `bounds:exceeded` |
 | 4 | Now is within the minutes it names, and not after the end in `once.id` | `bounds:invalid_window`, `once:ended` |
 | 5 | The device's row has the card's hash; the number is above the one in the row, by 1,024 at most, and within the card's 1,024; the right `pay`; the signature opens to the root in the card | `person:not_a_device`, `person:number`, `person:not_allowed`, `auth:invalid_signature` |
@@ -430,7 +430,7 @@ In this order, and within a row in the order of the codes. Each of these refusal
 | | Check | Refused with |
 |---|---|---|
 | 1 | Size and form, as `admit` | as there |
-| 2 | `rules` is the hash of this module and config | `intent:other_rules` |
+| 2 | `rules` is the hash of this module and config, or of earlier ones of this ledger if this program reads their form (Spec 12 §6) | `intent:other_rules` |
 | 3 | What it counts is within the ledger's `maxFuel` | `bounds:exceeded` |
 | 4 | Time: from `validFromMs` to `validUntilMs`, and not after the end in `once.id`, which may be at most 32 days ahead | `bounds:invalid_window`, `once:ended` |
 | 5 | On a checkable ledger: the whole size of Spec 07 §7.2, and no import or finding that it does not take | `bounds:not_checkable`, `import:not_checkable`, `finding:not_checkable` |
@@ -476,7 +476,7 @@ issuer, to: Id | ["creator"] | ["account", i]
 - `amount` is what 1,000,000 units cost, in the smallest part of the asset.
 - `asset` is any interchangeable resource of this ledger: its own unit as a rule. The names are those of a genesis (Spec 05 §4), so that a binding can be the same in every log. A resource is named by its whole definition and not by its place in the genesis, because its id follows from that and the log (§12.1), and `run` is not given the genesis. If no such resource is defined, nobody can pay and nothing gets in but what is free; `trial` shows that before anybody binds it.
 - `to` is an account like any other. The money is not destroyed, and whoever may spend from there can hand it out. It can be the account of a treasury.
-- **Who sets it:** whoever can change the config, with its waiting time (Spec 12 §4). Everybody sees a new price coming. It is in `rules`, so nothing signed for the old price runs under the new one.
+- **Who sets it:** whoever can change the config, with its waiting time (Spec 12 §4). Everybody sees a new price coming. What was signed before pays the old price if that was lower, since `rules` says which one it was signed for (Spec 12 §6).
 - A price needs somebody who closes (§1). Otherwise everybody could date an entry into a time when it was free.
 
 ### 8.3 What is charged
@@ -762,7 +762,7 @@ Home's asset and the asset that stands for it away are two assets, each with a `
 | An office pays, mints, gives permissions, holds objects | The same in a treasury |
 | **`tx.hasRole` in contracts of one's own** | The contract asks for the same path, for any log and not only its own, or names persons |
 | **Taking a key out of use in the whole ledger** | **Gone for others, on purpose.** For one's own device: `remove`. For money in one asset: a freeze, if the asset allows it (§12) |
-| A transaction that is void after a change of authority | `intent:other_rules` after a change of module or config, `person:not_a_device` after a change of the device |
+| A transaction that is void after a change of authority | `person:not_a_device` after a change of the device. After a change of module or config only what was signed for those rules alone (`intent:other_rules`) |
 | Statement made under an authority from the future (`statement:future_authority`) | Gone. No statement names an authority |
 | **A statement counts though its signer's key was put out later** | It counts by the devices at the place where it is **used**. A removed device's statements are void from then on, also the honest ones, and are signed again |
 | Home judging roles of the other ledger | Not needed |
@@ -796,7 +796,7 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 | `once:ended` | the end in `once.id` is over, or more than 32 days ahead | pay |
 | `once:used` | there is a mark for `once.id` or an earlier id | two, in a plain payment free |
 | `once:not_signed` | `once.at` has neither signed nor runs as a contract | two |
-| `intent:other_rules` | another module or config | pay |
+| `intent:other_rules` | signed for rules this ledger never had, does not have yet, or no longer has and named as the only ones; or a form this program does not read | pay |
 | `intent:wrong_domain` | another log or domain | form |
 | `topic:not_named` | the transaction needs a topic it does not name (Spec 14 §3) | two |
 | `finding:not_checkable` | evidence on a checkable ledger | pay |

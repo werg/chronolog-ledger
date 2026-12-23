@@ -93,8 +93,9 @@ Lean proves these of its own version of the rules and of the conversion. That th
 
 A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. So **an intent names the rules it was signed for**, as the hash of module and config, in place of the `authorityCutMs` it names today. The config holds only what waits (§4): no revoked keys, no roles of the log, and no authority cut. **By default it stays good after an upgrade.** An accepted change should not undo what somebody signed only because they were not looking.
 
-- *Under later rules* it is carried out if the new program says that it reads this form of intent (`adopts`), and refused otherwise (`intent:other_rules`), without effect. The intent's own limits hold as before: what it spends at most, the highest fee, and until when it is good. What the rest of it means, the new rules say. That is the price of the default, and the waiting time is there so that people can look first.
-- *Only under these rules* is what a careful person chooses, for one intent or for all of theirs. Then a change refuses it.
+- *Under later rules* it is carried out if the new program says that it reads this form of intent (`adopts`), and refused otherwise (`intent:other_rules`), without effect. The intent's own limits hold as before: what it spends at most and until when it is good. **If the price has gone up, it pays the old one.** What the rest of it means, the new rules say. That is the price of the default, and the waiting time is there so that people can look first.
+- *Only under these rules* is what a careful person chooses, for one intent or for all of theirs. Then a change refuses it. It needs no field of its own: `rules` is then the same hash under another name (`chronolog-ledger/rules-only/v1`).
+- *So the state keeps the rules there have been:* for each its two hashes, the time from which it was in force, and its price. That is a row for each change, and everybody can tell earlier rules from unknown ones.
 - *Rules older than those it was signed for* never carry it out.
 - *If it was refused for the change,* the device draws it up again. It asks its person only if `trial` now shows another result than the one they agreed to.
 - *Beforehand,* a device says which open offers and agreements a waiting change would refuse or change, by trying them under the new program.
@@ -156,7 +157,7 @@ None of it is about money, so other programs on a log can use all of it.
 
 - A ledger is made with version A, used, changed to B with a conversion and then to C without, by voters. A replica that was offline all the time, one that starts from a checkpoint, and one that replays from the genesis come to the same roots.
 - The same with a change that is replaced while it waits, one that is withdrawn, one that cannot take over, and a shortened waiting time.
-- A payment signed for A and ordered under B is refused by name.
+- A payment signed for A is carried out under B at A's price if that was lower. One signed for A only, one whose form B does not read, and one signed for B but placed under A are refused by name.
 - A client that never heard of B's hash reads balances and pays under B, since B offers the same interfaces, and labels it as rules of its own. With a program that offers none of them it folds on and names what is missing.
 - A module that loops, asks for memory without end, answers nonsense or gives another root on a second run stops nothing but its own ledger, and tells nobody a key.
 - An exit begun under A before the change is paid after it.
@@ -168,5 +169,5 @@ None of it is about money, so other programs on a log can use all of it.
 
 - The default is 14 days where there are voters, and 0 where one owner decides alone, since that owner is trusted with everything anyway. An interface always shows it.
 - `sources` wait. They decide whose word counts, which is as good as a rule. `roles` go: nobody who runs the log decides who may act in the ledger.
-- `intent:other_rules` also holds for a change of config only. That is simple and safe, and the price is that everybody signs again what was under way at that moment.
+- What was signed stays good after a change, of the config as of the program (§6). Refusing it was simpler, and would have made everybody sign again what was under way.
 - The ledger's rules can bear a judge that runs another module (§8), by that module's own measure and under a ceiling of home's.
