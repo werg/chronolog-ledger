@@ -91,7 +91,13 @@ Lean proves these of its own version of the rules and of the conversion. That th
 
 ## 6. What a transaction was signed for
 
-A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. So **an intent names the rules it was signed for**, as the hash of module and config, in place of the `authorityCutMs` it names today. The config holds only what waits (§4): no revoked keys, no roles of the log, and no authority cut. One that is ordered under other rules is refused (`intent:other_rules`) and changes nothing; the device draws it up again and asks its person again. A change is known beforehand, so a device warns people whose offers and agreements would run out with it.
+A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. So **an intent names the rules it was signed for**, as the hash of module and config, in place of the `authorityCutMs` it names today. The config holds only what waits (§4): no revoked keys, no roles of the log, and no authority cut. **By default it stays good after an upgrade.** An accepted change should not undo what somebody signed only because they were not looking.
+
+- *Under later rules* it is carried out if the new program says that it reads this form of intent (`adopts`), and refused otherwise (`intent:other_rules`), without effect. The intent's own limits hold as before: what it spends at most, the highest fee, and until when it is good. What the rest of it means, the new rules say. That is the price of the default, and the waiting time is there so that people can look first.
+- *Only under these rules* is what a careful person chooses, for one intent or for all of theirs. Then a change refuses it.
+- *Rules older than those it was signed for* never carry it out.
+- *If it was refused for the change,* the device draws it up again. It asks its person only if `trial` now shows another result than the one they agreed to.
+- *Beforehand,* a device says which open offers and agreements a waiting change would refuse or change, by trying them under the new program.
 
 **Nobody pays twice by signing again.** A payment from an account consumes no object. If the first was accepted under the old rules after all, a second one would go through as well. So every transaction has a `once` ([14-TOPICS.md](14-TOPICS.md) §3), and the one drawn up again keeps it. Then its mark refuses the second, also across a change of program, since the marks go over with everything else (§5).
 
@@ -109,7 +115,7 @@ Things signed to last, such as an agreement or an offer, rest on contracts in th
 
 **The hashes a package ships are a label.** Its file `programs.json` has a line for each release: the module's hash, the version, what it `adopts`, and its interfaces. By it a client can say "ledger 1.3" or "rules of its own". It never decides whether a ledger runs, can be read, or can be paid from.
 
-- Whoever takes value from outside decides which rules they accept, as Namlu does for ku: they name module hashes themselves, and a change that is waiting (§4) tells them in time.
+- Whoever takes value from outside goes along with an accepted change by default, and a waiting one (§4) tells them in time. Whoever wants to look at each version first names module hashes themselves. They then stop at a change until they have named the new one.
 - A client says when the rules are not of a known release, since nobody here has looked at those. That is a remark and no warning sign: a group that wrote its own rules did nothing wrong.
 
 **What a new client checks at the first binding.** Today every replica builds the genesis state again, so that nobody can start a ledger with value nobody issued. The module does that itself: the binding names a genesis and never a state, and `start` makes the first root from it. A rebind names neither. With rules of its own a ledger can of course issue what those rules allow, and that is what the label is for.

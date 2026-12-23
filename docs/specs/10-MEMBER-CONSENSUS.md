@@ -136,13 +136,18 @@ What cannot be excluded is that somebody signs two histories and shows each to s
 
 **An entry is in when it is final in every topic it writes. It is out as soon as one of them has gone past its date without it.** Then it has no effect anywhere, and its author dates it anew. Nothing that is out ever comes back.
 
-**Closing is an entry too,** one that writes every topic. Once it is final, everything dated before it is in or out, and the state there has one root, which the validators sign with the same vote. So nothing else decides beside the histories. Nobody owns a closing: any validator may enter one when it helps.
+**Closings have fixed times,** one every so often by the ledger's setting (`closingEveryMs`), and nobody enters them. At such a time *T* each validator says of every topic in its group: "nothing dated up to *T* comes here any more, after the history I hold". That is an ordinary vote in each of those places, and *T* stands in the order like an entry of that date. So nothing else decides beside the histories.
 
-- *It is written short.* It names one digest over the histories of all topics up to its date, and not the topics. **A vote for it is the voter's vote in every topic, in the place after that history.** Whoever has voted there for something else cannot vote for that closing, and the other way round. If it is in question, one decision settles it for all topics whose place is open.
-- *Somebody who lacks an entry has another digest.* That is no disagreement. They ask for the topics that changed since the last closing, about 200 between two hourly ones in a group of 500 (calculated), fetch what they lack, and vote then. What is final in a place is the same for all, so the digests meet.
-- *A closing with a wrong digest* speaks of places that do not exist. It blocks nothing, and nobody votes for it.
-- *Closing too early* would put out entries that are still under way. So a validator votes for a closing only when its own clock is past the closing's date by a set wait, and for none that follows the last one too soon.
-- This short form has not been checked by a model. The random runs cover only the long one, which names every topic.
+- *It is written short:* *T* and the root of a tree over the histories of all topics up to *T*. A tree, so that a single topic's history can be shown from it, and with it a validator that voted for something else in the same place.
+- *Except where the validator has already named an entry.* It lists those topics by name, and votes there again once that entry is settled. The others close meanwhile.
+- *If validators disagree, it is about one topic,* and step 2 settles that one place, as between any two entries.
+- *Somebody who lacks an entry has another root.* That is no disagreement. They ask for the topics that changed since the last closing, about 200 between two hourly ones in a group of 500 (calculated), fetch what they lack, and vote again. This is no second answer: it says the same of every place both votes speak of.
+- *A topic is closed up to* T *also by any entry dated after* T *that is final there,* since the dates only rise. So it does no harm if such an entry gets the place and not the closing: the history up to *T* is the same.
+- *When to vote.* Only when the validator's own clock is past *T* by a set wait, so that what is under way gets in.
+- *A quiet time is skipped:* a validator votes for *T* if something became final since the last closing, if it holds something dated after *T* while anything before *T* is open, or if a device asks. Votes of others for a *T* at which nothing has changed call for nothing.
+- *If the ledger changes the interval,* the old times go on up to the first one at or after the change, and the new interval counts from there.
+
+A closing is final when every topic is closed up to *T*. The state there has one root, which the validators sign with their next vote. **Not checked by a model yet:** the pure functions in Chronolog know only closings that name every topic, and only those have been through random runs here.
 
 **Whoever sees a place final hands on the votes that made it so.** A liar may show its own vote to some only, and where it was needed the others would wait for good.
 
@@ -180,7 +185,7 @@ What cannot be excluded is that somebody signs two histories and shows each to s
 
 **Three answers, never two.** An entry is in, out or not decided. A device writes it again only when it is out, and never because time has passed.
 
-**A question in a quiet ledger.** Nobody votes when nothing happens. A device whose payment did not get through would then never learn that it is out. So it may ask, naming the entry of its own that it waits for, and those present answer with a closing: once for the whole domain in each span, and not for each device. The rule is written once, in Chronolog's `docs/ORDER_RECOVERY.md` ("What a device does"), also for ledgers with one orderer.
+**A question in a quiet ledger.** Nobody votes when nothing happens. A device whose payment did not get through would then never learn that it is out. So it may ask, naming the entry of its own that it waits for, and those present answer by voting for the last closing time, once for the whole domain and not for each device. The rule is written once, in Chronolog's `docs/ORDER_RECOVERY.md` ("What a device does"), also for ledgers with one orderer.
 
 **When a validator lies.** Two results can only come about if more than *L* validators sign histories that contradict each other. Each such pair of signatures is a proof that anybody can check.
 
@@ -194,7 +199,7 @@ What cannot be excluded is that somebody signs two histories and shows each to s
 
 **Still open**
 
-- *How long to wait* in a topic many use, and what it costs to sign many histories. One vote can name many places.
+- *How long to wait* in a topic many use, and what it costs to sign many histories. One vote can name many places, under one signature. That matters most if somebody dates many late entries just before a closing, to force step 2 in many topics at once. How many a group can bear has to be measured.
 - *A new device* that starts at a closing needs what each topic's history was there, or it cannot check the first vote after it. So the digest of each topic's history stands in the state.
 - *Memory and speed* of step 2 with several hundred validators. **It needs no privileged ones:** any set that everybody knows beforehand will do, and it is another one for each group and period. Chronolog's present code takes a committee named in the domain, so it gets a driver for single questions.
 

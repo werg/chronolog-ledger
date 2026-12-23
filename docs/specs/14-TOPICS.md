@@ -140,7 +140,7 @@ transaction = 01 ‖ payment (224) ‖ card (192) ‖ signature (3,280)         
 | 160–191 | `once.id`. Its place is the payer's account |
 | 192–223 | the hash of the rules it was signed for: program and config |
 
-The payer is in the card, and the account for fees follows from the ledger's rules. The payment names those openly, and its id is hashed with log and domain only. So one that was signed for old rules can still be recognised: it is refused free of charge and stays a link in its device's chain. An offline device cannot avoid that. The card names its two limits with whole asset ids, so it grows from 128 to 192 bytes. All in all 160 bytes more than in Spec 13.
+The payer is in the card, and the account for fees follows from the ledger's rules. The payment names those openly, and its id is hashed with log and domain only. So one that was signed for old rules can still be recognised, and by default it is carried out ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §6). Where it is not, it is refused free of charge and stays a link in its device's chain. An offline device cannot avoid that. The card names its two limits with whole asset ids, so it grows from 128 to 192 bytes. All in all 160 bytes more than in Spec 13.
 
 *May it cost something?* A late entry of the payer's own can use up what was free, and a payment sent as free would then cost money. Without the bit it is refused instead.
 
