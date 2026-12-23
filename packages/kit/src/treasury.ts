@@ -1,11 +1,11 @@
-import { compareBytes, equalBytes, expectTag, fixedBytes, asRecord, planId, type IntentBody, type ObjectRef, type ResourceEntry, type SignedStatement, type VersionedObject, statementType } from '@chronolog-ledger/core'
+import { compareBytes, encodeUtf8LenPrefixed, equalBytes, expectTag, fixedBytes, asRecord, planId, prefixedHash, principalId, statementDigest, verifyMLDSA65Sync, type Capability, type IntentBody, type ObjectRef, type ResourceEntry, type SignedStatement, type VersionedObject, statementType } from '@chronolog-ledger/core'
 import { Bytes32Ty, recordTy, U64Ty, UnitTy, vec, variantTy } from '@chronolog-ledger/crl-ref'
-import type { OnBehalf } from './accounts.js'
+import { accountOf, type OnBehalf } from './accounts.js'
 import { action, guardedBy, readTerms, wire, type Guarding } from './codec.js'
 import {
   allocated, and, id, inItsName, or, paysTo, predicate, reject, rules, self, signedBy, tx, u64, when, type Term,
 } from './dsl.js'
-import { signStatement, type IntentPlan, type LedgerRef, type NewOutput, type Signer } from './intent.js'
+import { signStatement, type IntentPlan, type LedgerId, type LedgerRef, type NewOutput, type Signer } from './intent.js'
 
 /**
  * Shared money and shared powers. A treasury is spent when members of enough weight sign the
@@ -70,6 +70,35 @@ export const spendTreasury = (object: ObjectRef) => ({ object, redeemer: wire({ 
  * it (`approve`).
  */
 export const asTreasury = (object: ObjectRef, signers: readonly Uint8Array[]): OnBehalf => ({ object, redeemer: wire({ _unit: true }), signers })
+/** Other members, or another threshold. What the treasury holds and its accounts stay as they are; approvals given before are void. */
+export function changeMembers(object: VersionedObject, signers: readonly Uint8Array[], next: Group): IntentPlan {
+  const { resources, capability } = object
+  return { signers, inputs: [spendTreasury(object)], outputs: [{ ...treasuryOf(next, { resources, capability }), successorOf: object }] }
+}
+export interface Approval { statement: SignedStatement; publicKey: Uint8Array }
+/** The approvals of `body` that count, one a member, and what they weigh. `given` is what came in, from anyone. */
+export function countApprovals(body: IntentBody, group: Group, given: readonly Approval[]): { weight: bigint; approvals: Approval[] } {
+  const { logId, domainId, authorityCutMs } = body, payload = wire({ plan: planId(body) })
+  const approvals = group.members.flatMap(({ who }) => given.filter(({ statement: s, publicKey }) => {
+    const digest = statementDigest({ logId, domainId, authorityCutMs, typeId: TREASURY_APPROVAL, payload, signers: [who] })
+    return equalBytes(principalId(publicKey), who) && s.signatures.length === 1 && equalBytes(statementDigest(s.core), digest) && verifyMLDSA65Sync(publicKey, digest, s.signatures[0]!)
+  }).slice(0, 1))
+  return { approvals, weight: group.members.reduce((n, m) => n + (approvals.some(a => equalBytes(principalId(a.publicKey), m.who)) ? m.weight : 0n), 0n) }
+}
+
+/**
+ * A treasury that is there from a ledger's first state on, known by its name. Its account can issue an
+ * asset (`asset(ledger, genesisTreasury(ledger, 'mint').account, ...)`): then no single key made it, and
+ * its members alone can mint, burn, and end the rights to.
+ */
+export function genesisTreasury(ledger: LedgerId, name: string): { account: Uint8Array; found(g: Group, capability?: Capability): VersionedObject } {
+  const objectId = prefixedHash('chronolog-ledger/kit/genesis-treasury/v1', ledger.logId, encodeUtf8LenPrefixed(ledger.domainId), encodeUtf8LenPrefixed(name))
+  return { account: accountOf({ objectId }), found(g, capability) {
+    const { ownership, datum } = treasuryOf(g, {})
+    return { objectId, version: 0n, domainId: ledger.domainId, ownership, resources: [], datum: datum!, capability: capability ?? null,
+      provenance: { originLogId: ledger.logId, originDomainId: ledger.domainId, createdTxId: new Uint8Array(32) } }
+  } }
+}
 
 export interface MotionTerms extends Group { payee: Uint8Array; returnTo: Uint8Array; closesMs: bigint }
 export const MOTION_CONSENT = statementType('chronolog-ledger/kit/motion/consent/v1')

@@ -5,8 +5,9 @@ import {
 } from '@chronolog-ledger/core'
 import { encodeProgram, type Program } from '@chronolog-ledger/crl-ref'
 
+export interface LedgerId { logId: Uint8Array; domainId: string }
 /** The ledger an intent is for, and the authority cut it names. */
-export interface LedgerRef { logId: Uint8Array; domainId: string; authorityCutMs: bigint }
+export interface LedgerRef extends LedgerId { authorityCutMs: bigint }
 /** What a predicate is given to judge one thing by. */
 export interface Judged { redeemer?: Uint8Array; fuel?: bigint }
 export interface Guarded { object: ObjectRef; redeemer?: Uint8Array; fuel?: bigint }

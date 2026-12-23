@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import type { ResourceEntry, VersionedObject } from '@chronolog-ledger/core'
+import { toHex, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import {
-  accountOf, allow, approve, asset, buildIntent, burn, cancelVesting, carryMotion, claimVested, consent, defineAsset, deposit, issue, makeOffer, makeOrder, motion, moveThat, asTreasury, payAll,
+  accountOf, allow, approve, asset, buildIntent, burn, burnFrom, cancelVesting, changeMembers, countApprovals, genesisTreasury, newCommandId, carryMotion, claimVested, consent, defineAsset, deposit, issue, makeOffer, makeOrder, motion, moveThat, asTreasury, payAll,
   offer, office, officeOf, order, orderPrice, passOn, pay, readMotion, readOffer, readOffice, readOrder, readTreasury, readVesting, returnMotion, revoke, rootCapability, spendTreasury, swap, takeOffer, takeOrder, transfer,
   signStatement, treasury, TREASURY_APPROVAL, treasuryOf, vest, vestedAt, vesting, withdrawOffer, type Group, type IntentPlan, type MotionTerms, type OrderTerms, type Signer, type VestingTerms,
 } from './index.js'
@@ -182,6 +182,58 @@ describe('shared money', () => {
     const given = [alice, bob].map(m => approve(buildIntent(TEST_LEDGER, change), m))
     expect(l.outcome({ ...change, outputs: [{ ...treasuryOf({ ...board, threshold: 1n }, {}), successorOf: seat }], statements: given })).toBe('predicate:rejected(1302)')
     expect(readTreasury(l.apply({ ...change, statements: given })[0]!)!.threshold).toBe(3n)
+  })
+  it('issues an asset that no single key made, and passes on narrow rights to mint and burn', () => {
+    const makers = genesisTreasury(TEST_LEDGER, 'mint'), enders = genesisTreasury(TEST_LEDGER, 'burn'), cents = asset(TEST_LEDGER, makers.account, { name: 'cents' })
+    const c$ = (amount: bigint) => ({ resourceId: cents.resourceId, amount }), day = 86_400_000n
+    const root = (kind: 'MintCap' | 'BurnCap') => rootCapability({ kind, resourceIds: [cents.resourceId] }, { delegationDepth: 1 })
+    const l = new TestLedger([alice, bob, carol, dave], { programs: [treasury], resources: [cents], objects: [makers.found(board, root('MintCap')), enders.found(board, root('BurnCap'))] })
+    const held = (account: Uint8Array) => l.state.objects.get([...l.state.objects.keys()].find(k => toHex(accountOf(l.state.objects.get(k)!)) === toHex(account))!)!
+    const limits = { perTx: 50n, period: { lengthMs: day, amount: 80n } }
+    const right = (from: VersionedObject, signers: Uint8Array[], more = {}) => passOn(from, asTreasury(from, signers), d, { limits, expiresAtMs: 10n * day, ...more })
+    // Too few members; enough of them, who may all have approved apart
+    expect(l.outcome(right(held(makers.account), [a]))).toBe('predicate:rejected(1302)')
+    const plan = right(held(makers.account), [])
+    const [mint] = l.apply({ ...plan, statements: [alice, carol].map(m => approve(buildIntent(TEST_LEDGER, plan), m)) }) as [VersionedObject]
+    expect(held(makers.account)).toMatchObject({ version: 1n, capability: root('MintCap') })
+    const make = (n: bigint, cap = mint) => issue(cap, d, [{ to: b, entry: c$(n), toAccount: true }], newCommandId())
+    expect(l.outcome(make(51n))).toBe('capability:quantitative_exceeded')
+    l.apply(make(50n))
+    expect([31n, 30n].map(n => l.outcome(make(n)))).toEqual(['capability:quantitative_exceeded', 'accepted'])
+    // Whoever has the right cannot pass it on or end it, and ends with it
+    expect(l.outcome(passOn(mint, d, b))).toBe('capability:not_attenuated')
+    expect(l.outcome(revoke(asTreasury(held(makers.account), [a]), mint))).toBe('predicate:rejected(1302)')
+    expect(l.outcome({ ...make(1n), signers: [d] })).toBe('accepted')
+    // One that takes its place ends it in the same transition
+    const [next] = l.apply(right(held(makers.account), [a, b], { ends: [mint] })) as [VersionedObject]
+    expect([l.outcome(make(1n)), l.outcome(make(1n, next))]).toEqual(['capability:revoked', 'accepted'])
+    l.apply(revoke(asTreasury(held(makers.account), [b, c]), next))
+    expect(l.outcome(make(1n, next))).toBe('capability:revoked')
+    // Burning takes the right and the account's own leave
+    const [end] = l.apply(right(held(enders.account), [a, b])) as [VersionedObject], from = (who: Uint8Array, n: bigint) => burnFrom(end, d, { from: who, resourceId: cents.resourceId, amount: n })
+    expect(l.outcome({ ...from(b, 20n), signers: [d] })).toBe('auth:missing_owner_signature')
+    l.apply(pay({ from: b, to: d, resourceId: cents.resourceId, amount: 30n }))
+    l.apply(from(d, 20n))
+    expect(l.balance(dave, cents)).toBe(10n)
+    expect(l.state.supply.get(toHex(cents.resourceId))).toMatchObject({ totalMinted: 50n, totalBurned: 20n, circulating: 30n })
+    expect(l.outcome(from(b, 20n))).toBe('accepted')
+    expect(l.outcome(burnFrom(mint, d, { from: d, resourceId: cents.resourceId, amount: 1n }))).not.toBe('accepted')
+    // What time is over for is over
+    l.now = 11n * day
+    expect(l.outcome(from(d, 1n))).toBe('capability:expired')
+    expect(() => passOn(held(makers.account), asTreasury(held(enders.account), [a, b]), d)).toThrow('not the holder')
+  })
+  it('changes its members and keeps what it holds, and counts only good approvals', () => {
+    const { l, put } = world(), seat = put(treasuryOf(board, {}), 0n), change = changeMembers(seat, [], { threshold: 1n, members: [{ who: d, weight: 1n }] }), body = buildIntent(TEST_LEDGER, change)
+    const by = (m: Signer, of = body) => ({ statement: approve(of, m), publicKey: m.publicKey }), other = buildIntent(TEST_LEDGER, changeMembers(seat, [], board))
+    // Twice the same, a stranger's, one for something else, one that names another member
+    const bad = [by(alice), by(dave), by(bob, other), { ...by(alice), publicKey: carol.publicKey }]
+    expect(countApprovals(body, board, [by(alice), ...bad])).toMatchObject({ weight: 1n, approvals: [{ publicKey: alice.publicKey }] })
+    const { weight, approvals } = countApprovals(body, board, [...bad, by(carol)])
+    expect(weight).toBe(2n)
+    const [now] = l.apply({ ...change, statements: approvals.map(x => x.statement) }) as [VersionedObject]
+    expect([toHex(accountOf(now)), readTreasury(now)!.members.length, l.outcome(changeMembers(now, [a, b], board)), l.outcome(changeMembers(now, [d], board))])
+      .toEqual([toHex(accountOf(seat)), 1, 'predicate:rejected(1302)', 'accepted'])
   })
   it('is held by a role, whoever has it at the time', () => {
     const { l, usd, money } = world(), some = (to: Uint8Array, amount: bigint) => ({ to, resourceId: usd.resourceId, amount })
