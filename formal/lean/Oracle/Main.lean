@@ -1,4 +1,5 @@
 import ChronologLedger
+import Oracle.Tree
 
 /-!
 # The conformance oracle
@@ -414,6 +415,7 @@ def lineCommand (name : String) (raw : ByteArray) : Result (List String) := do
   | "statement" => return [json (← describeStatement raw)]
   | "effects-check" => effectsCheck (← readRequest raw)
   | "proof-check" => return [toString (← proofVerdict raw)]
+  | "tree-root" | "tree-get" | "tree-edit" => return [← StateTrees.request name raw]
   | "export-check" => return [json (← exportCheck (← readRequest raw))]
   | _ => throw "invalid_command"
 
@@ -428,8 +430,9 @@ def finish : Result (List String) → IO UInt32
     return 1
 
 def main (args : List String) : IO UInt32 := do
+  if let ["tree-check", file] := args then return ← finish (.ok [Oracle.StateTrees.check (← IO.FS.readFile file)])
   let [name] := args | finish (Oracle.command args)
-  unless ["run", "genesis", "tx", "statement", "effects-check", "proof-check", "export-check"].contains name do return ← finish (Oracle.command args)
+  unless ["run", "genesis", "tx", "statement", "effects-check", "proof-check", "export-check", "tree-root", "tree-get", "tree-edit"].contains name do return ← finish (Oracle.command args)
   let input ← (← IO.getStdin).readToEnd
   for line in (input.splitOn "\n").filter (· ≠ "") do
     let code ← finish (do Oracle.lineCommand name (← Oracle.fromHex line))
