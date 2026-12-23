@@ -358,12 +358,12 @@ A vault names the kernel, the interpreter and the config it was opened for. `con
 | A person's balance falls only with their signature, or by an allowance they gave | Home looks at the balance, the person and their devices before and after each step it is shown, by a check of its own | To be built |
 | A conversion changes no balance, person or device | The same check, for each piece (§3.2) | To be built |
 
-The last three have home read the balance, the person and the devices itself. So the form of these rows cannot be changed by a release on a ledger whose vaults are to follow. A step that fails the check cannot be shown, its post falls, and the vault closes by the last state that stood.
+The last three are home's own check (§8.2). A step that fails it cannot be shown, its post falls, and the vault closes by the last state that stood.
 
 **What is left as a risk,** and what a client says before a deposit:
 
-* *Money inside contracts.* It moves as the contract says, and new rules can run a contract differently. Home cannot tell a wrong payment from a right one there. Two thirds of the away ledger could take what lies in contracts, up to all of it.
-* *Until the last three rows are built, that goes for everything in the vault.* **So no vault follows before they are.**
+* *Money inside contracts.* It moves as the contract says, and new rules can run a contract differently. Home cannot tell a wrong payment from a right one there. Two thirds of the away ledger could take what lies in contracts, up to all of it. **Whoever deposits is told this in the client,** in these words: "Money you put into contracts there is not protected by" and the name of the home ledger.
+* *Until the last three rows are built, that goes for everything in the vault.* **So no vault follows before they are, and no checked vault is released before that.**
 * *New rules may stop people from paying or leaving.* Then their requests are refused truthfully. Whoever asked before the change is out.
 * *A mistake in the new rules* harms those who stayed.
 
@@ -372,6 +372,47 @@ The last three have home read the balance, the person and the devices itself. So
 **An urgent repair waits like any other change.** The committee can stop at once by taking no more transactions, and nothing is paid at home before a state has stood for `finalMs`. What it cannot do is leave out a thief's transaction that is on home as a request: then no post stands, and the vault closes by the last state from before the theft. A ledger that wants to repair faster sets a shorter waiting time from the start, down to the vault's least notice.
 
 **Open: a change that is proved to be harmless.** If it is proved that the new rules keep what the vault rests on, money in contracts included, nobody needs time to leave, and the notice could be shorter. That depends on which foundation contracts get. The authority's export has room for such a proof, and nothing more is there yet.
+
+### 8.2 Home's own check
+
+> **To be built and proved, before any checked vault is released.** By reasoning so far.
+
+After home has run a shown step with the away ledger's rules, it looks at the rows the step changed, by code of its own. The rules name nothing here and cannot switch it off. It runs for every step and not only after a change, and whoever watches a vault runs the same code. It is the ledger's own code for persons, devices and balances, not a second way of writing it down: the danger is a committee's rules, and not this code.
+
+**What it reads.** *K* is the vault's claim on the away ledger. Every row lies in the topic and in the form named here.
+
+| Row | Topic | Form |
+|---|---|---|
+| Balance of *K* | `account/<id>` | [Spec 13](13-people.md) §2.3, 64 bytes |
+| The person | `account/<id>` | Spec 13 §2.1 |
+| A device | `account/<id>` | Spec 13 §2.2, 64 bytes, and the card of 192 beside it |
+| A permission to spend *K*, with what is left of it | `account/<id>` of who gave it | [Spec 03](03-RESOURCES-AND-AUTHORITY.md) §1.5 |
+| What was carried out (`once`) | `account/<id>` named in the body | [Spec 14](14-TOPICS.md) §3 |
+| An object that holds *K* | the topic of its holder | Spec 03 §1.4 |
+| How much of *K* circulates | `supply/<K>` | Spec 14 §2 |
+
+**What it refuses, and against which attack**
+
+| | The step is refused unless | The attack |
+|---|---|---|
+| 1 | what lies in the rows of *K* it touched is the same before and after, plus deposits taken in, less exits made; and `supply/<K>` moved by just that | Units out of nothing, paid out at home |
+| 2 | each deposit taken in is one that home holds, and is taken in once | A deposit invented, or used twice |
+| 3 | each exit is matched by *K* that left a row of the table above | Balances kept in a new table that home cannot read, and paid out from there |
+| 4 | a person's *K* falls by no more than a body names that they signed with a device that may do so in the state before, or by a permission they gave, by no more than what is left of it | Money taken without the owner. Also a signature for something else, read as a payment by the new rules |
+| 5 | the device's running number moves up to just the number in the entry, or the mark in `once` was not there and is now | A true payment carried out again |
+| 6 | a person or a device changes only by an act that Spec 13 §4 allows in the state before | A key of the committee's put in as somebody's device, which then signs the exit itself |
+| 7 | a permission arises only from a body that its giver signed, and what is left of it never grows | A permission nobody gave |
+| 8 | a piece of a conversion (§3.2) leaves every row of the table above as it is, byte for byte | The same thefts, done by the conversion |
+
+* **A row that is gone counts as 0,** and one of these rows in an unreadable form is refused. Rows of other kinds are nothing to home.
+* **Accounts and objects of contracts** fall under 1, 2, 3, 5 and 8. What leaves them and to whom goes by the contract alone.
+* **The forms are not fixed for all time.** What is fixed is the list that home's program can read. A release of home can add one, such as a device with another kind of signature. The away ledger may use it once home knows it. A release of the away ledger alone cannot change any of them if its vaults are to go along.
+
+**To be proved,** for *any* rules, also ones that anybody made up: if every step from a state that stood to a later one passes this check, then
+
+1. more of *K* was never paid out than was paid in;
+2. whoever signed nothing, gave no permission and has no change waiting or helpers has at least as much of *K* in the later state as in the earlier one, and the same devices;
+3. a conversion changes none of that for anybody.
 
 ## 9. Privacy
 
