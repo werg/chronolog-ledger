@@ -1,0 +1,22 @@
+{
+  "name": "@chronolog/ledger",
+  "version": "0.1.0",
+  "description": "A resource ledger as a program on a Chronolog log: money, contracts and vaults that every member checks.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./kit": "./src/kit.ts",
+    "./program": "./src/program.ts",
+    "./node": "./src/node.ts",
+    "./page": "./src/page.ts",
+    "./worker": "./src/worker.ts",
+    "./testing": "./src/testing.ts"
+  },
+  "dependencies": {
+    "@chronolog-ledger/core": "workspace:*",
+    "@chronolog-ledger/kit": "workspace:*",
+    "@chronolog-ledger/ledger-program": "workspace:*",
+    "@chronolog-ledger/page": "workspace:*",
+    "@chronolog-ledger/runtime": "workspace:*"
+  }
+}

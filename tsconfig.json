@@ -5,6 +5,8 @@
     "declaration": false,
     "declarationMap": false,
     "paths": {
+      "@chronolog/ledger": ["./packages/ledger/src/index.ts"],
+      "@chronolog/ledger/*": ["./packages/ledger/src/*.ts"],
       "@chronolog-ledger/core": ["./packages/core/src/index.ts"],
       "@chronolog-ledger/crl-ref": ["./packages/crl-ref/src/index.ts"],
       "@chronolog-ledger/ledger-program": ["./packages/ledger-program/src/index.ts"],
