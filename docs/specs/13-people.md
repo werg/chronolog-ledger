@@ -583,7 +583,7 @@ once.id = end ‖ the first 28 bytes of the id that Chronolog gives the request:
 
 - *Their marks lie apart,* in a map that only an entry with a valid proof can write to. In the payer's topic a mark would name the payer. And nobody can check that a plain `once.id` is the hash of a name: in a shared map, whoever sees a hidden payment on its way could use up its mark with a payment of their own.
 - *They need a form of their own,* since the card and the entry before give the payer away.
-- *The secret behind the mark must not change with a device,* or the same bill could be paid twice. Chronolog keeps the person's first secret in a log for this.
+- *Open: the same bill after a change of secret.* A mark that comes out of a proof is made from the person's current secret, and that one changes when a device is removed. Then the same bill gets a new mark and could be paid twice. A proposal, neither built nor measured: the commitment in the person's row covers the first secret and the current one, and the mark is made from the first. The row stays as it is. Whoever loses all devices and cannot get their Home back has lost the first secret, and nothing recognises the old marks. This only guards a person against their own mistake, so nobody else may rely on it.
 - *The end can be read,* so it has to be one of a few set times.
 
 The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 4 bytes, in minutes (Spec 14 §3).
