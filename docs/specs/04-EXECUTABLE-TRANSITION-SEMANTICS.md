@@ -127,7 +127,7 @@ maxSerializedSize(Vec(T, maxLen)) = 5 + maxLen * maxSerializedSize(T)
 | `MAX_ENCODED_CONTEXT_BYTES` | `65,536` (64 KiB) | `encodeTransitionContext` in both engines; Spec 03 Stage 5b (`bounds:exceeded`) | Hard cap on the serialized `TransitionContext`. |
 | `MAX_SCRATCH_BYTES` | `1,048,576` (1 MiB) | `checkProgram` (`staticMaxScratchBytes`) | Keeps evaluation scratch inside the interpreter's fixed 2.75 MiB arena (module memory capped at 4 MiB). |
 | `MAX_ENCODED_PROGRAM_BYTES` | `32,768` (32 KiB) | `checkProgram` (TS), `check_program` (WASM), the Lean parity oracle's wire reader | Untaken branches cost no scratch but still occupy the arena as request bytes and decoded tree. Without this bound, a checked 2.7 MB program with 320 untaken literal branches was accepted by Lean and TypeScript and exhausted the WASM arena. |
-| Arena exhaustion | refusal `resource:arena_exhausted`, charged the whole fuel limit | `CrlWasmInterpreter` (`arena_status` export); `crlViaInvokeJson` (an `unreachable` trap from `chronolog:wasm`) | The allocator is a pure function of the request bytes, so exhaustion is deterministic under the pinned module and is never a `HostFaultError`. In the kernel it is a `predicate:fuel_exhausted` refusal. Measured worst case for checked programs on a 64 KiB context: 46.3 % of the 2.75 MiB arena (`conformance/crl-arena.test.ts`); this is measured, not proved. |
+| Arena exhaustion | refusal `resource:arena_exhausted`, charged the whole fuel limit | `CrlWasmInterpreter` (`arena_status` export); `crlViaInvokeJson` (an `unreachable` trap from `chronolog:wasm`) | The allocator is a pure function of the request bytes, so exhaustion is deterministic under the pinned module and is never a `HostFaultError`. In the kernel it is a `predicate:fuel_exhausted` refusal. Measured worst case for checked programs on a 64 KiB context: 13.1 % of the 2.75 MiB arena (`conformance/crl-arena.test.ts`); this is measured, not proved. |
 | `MAX_AST_NODES` | `4,096` | `checkProgram` | Bounds AST size and `nanoda-lean4.wasm` export size. |
 | `MAX_AST_DEPTH` | `64` | `checkProgram` | Guarantees bounded stack depth in `crl-interpreter.wasm`. |
 | `MAX_FOLD_NESTING` | `3` | `checkProgram` | Prevents super-polynomial abstract step blowup. |
@@ -396,7 +396,7 @@ To keep the formal core small, parallelizable, and immune to reentrancy:
 ### 3.1 Three Strictly Separated Semantic & Resource Layers (`P0.15`)
 
 1. **Layer A — Total evaluator.** `evalExpr` / `evalProgram` in `formal/lean/ChronologLedger/CrlEval.lean`, `packages/crl-ref/src/eval.ts`, and `crates/crl-interpreter/src/eval.rs`. There is no evaluation fuel parameter: the Lean evaluator compiles a checked program (`checkProgram`, `CrlAst.lean`) into a `Plan` by recursion on the checked tree's depth, and folds run over finite vectors.
-2. **Layer B — Exact cumulative cost.** `stepCostExpr`, `staticMaxSteps` and `staticMaxScratchBytes` (`CrlEval.lean`; `packages/crl-ref/src/ast.ts` and `eval.ts`). The Lean plan carries its cost in its type (`Measured α limit`, a step count with a proof that it is at most `limit`), so `step_cost_sound` (`CrlEval.lean`) proves `stepCostExpr ctx env checked ≤ staticMaxSteps checked` by construction. A binding admits only programs whose static bounds fit (`checkProgram`, §2.2). The cost of an evaluation is its CRL **statement fuel**; a predicate's `fuelLimit` caps it.
+2. **Layer B — Exact cumulative cost.** `stepCostExpr`, `staticMaxSteps` and `staticMaxScratchBytes` (`CrlEval.lean`; `packages/crl-ref/src/ast.ts` and `eval.ts`). The Lean plan carries its cost in its type (`Measured α limit`, a step count with a proof that it is at most `limit`), so `step_cost_sound` (`CrlEval.lean`) proves `stepCostExpr ctx env checked ≤ staticMaxSteps checked` by construction. A binding admits only programs whose static bounds fit (`checkProgram`, §2.2). The cost of an evaluation is its **steps**; a predicate's `fuelLimit` caps it. A transition's fuel is what it counts beforehand and the steps of its predicates ([Spec 03 §2.2](03-RESOURCES-AND-AUTHORITY.md)).
 3. **Layer C — Operational metering.** Statement fuel bounds the abstract step model only. Chronolog's fold separately meters each fact against its domain's `factFuel` (5,000,000 for the ledger), charging one fuel per 10,000 WASM instructions of any `chronolog:wasm` call (§5.1).
 
 ### 3.2 Lean 4 Model and Cost Semantics (`formal/lean/ChronologLedger/`)
@@ -408,7 +408,7 @@ To keep the formal core small, parallelizable, and immune to reentrancy:
 
 Not proved: type safety (that a checked program on a checked context never returns `.typeErr`) and the scratch bound. Both are obligations.
 
-The cost semantics, as all three implementations charge it (crl-ref's `interpret` charges 1 per node, 4 for `mulDivFloor`, plus the extra work below). The block states the charge per construct; in `CrlEval.lean`, `stepCostExpr ctx env e` is the step count of the compiled plan, `((plan e).run ctx env).steps`, and `staticMaxSteps e` is the plan's `limit`:
+The cost semantics, as all three implementations charge it (crl-ref's `interpret` charges 1 per node, 6 for `mulChecked`, 12 for `divFloor`, 16 for `mulDivFloor`, plus the extra work below). The block states the charge per construct; in `CrlEval.lean`, `stepCostExpr ctx env e` is the step count of the compiled plan, `((plan e).run ctx env).steps`, and `staticMaxSteps e` is the plan's `limit`:
 
 ```text
 /-- Exact cumulative abstract step cost for executing `e` under `(ctx, env)`.
@@ -450,8 +450,10 @@ def stepCostExpr (ctx : TransitionContext) (env : List Val) : Expr → Nat
   | .mkRecord _ fields =>
       1 + fields.foldl (fun acc f => acc + stepCostExpr ctx env f) 0
   | .vecGet a b | .lt a b | .le a b
-  | .addChecked a b | .subChecked a b | .mulChecked a b | .divFloor a b =>
+  | .addChecked a b | .subChecked a b =>
       1 + stepCostExpr ctx env a + stepCostExpr ctx env b
+  | .mulChecked a b => 6 + stepCostExpr ctx env a + stepCostExpr ctx env b
+  | .divFloor a b => 12 + stepCostExpr ctx env a + stepCostExpr ctx env b
   | .eq a b =>
       let ca := stepCostExpr ctx env a
       let cb := stepCostExpr ctx env b
@@ -469,14 +471,14 @@ def stepCostExpr (ctx : TransitionContext) (env : List Val) : Expr → Nat
       | .ok (.vBool false) => 1 + ca + stepCostExpr ctx env b
       | _                  => 1 + ca
   | .mulDivFloor a b d =>
-      4 + stepCostExpr ctx env a + stepCostExpr ctx env b + stepCostExpr ctx env d
+      16 + stepCostExpr ctx env a + stepCostExpr ctx env b + stepCostExpr ctx env d
   | .sha256 bytesE =>
       let cb := stepCostExpr ctx env bytesE
       let blocks := match evalExpr ctx env bytesE with
         | .ok (.vBytes b)   => (b.size + 63) / 64 + 1
         | .ok (.vBytes32 _) => 1
         | _                 => 0
-      1 + cb + blocks * 16
+      1 + cb + blocks * 24
   | .encodeCanonical e =>
       let ce := stepCostExpr ctx env e
       let bytes := match evalExpr ctx env e with
@@ -522,6 +524,8 @@ A `CRL` program is stored as a canonical Strict Ledger CBOR array `['chronolog-c
 * **Request:** the Strict Ledger CBOR map `{ program, context, redeemer, fuelLimit }` (`encodeCrlRequest`, `packages/ledger-program/src/crl-call.ts`): the program array, the context array (`encodeTransitionContext`), the redeemer bytes, and the statement-fuel limit.
 * **Response:** `{ ok, result, code, fuelUsed }`: `ok: true` with `result = { tag: 'accept' }` and `code = null`, or `ok: false` with `result = null` and `code` one of `predicate:rejected(<n>)`, `fuel:exhausted`, `type:mismatch`, `cbor:invalid`.
 * **`eval_crl_json`** takes and returns the same bytes as a JSON string of lowercase hex, for `chronolog:wasm`'s `invokeJson`. TODO(upstream: a byte-ABI `chronolog:wasm` invoke that reports traps by kind; then call `eval_crl` and read `arena_status`).
+
+**What a step takes.** Every step counts one unit of fuel or a few, whatever it does, so the interpreter has to make none much dearer than the others. A program is read once: names of fields and cases become numbers and every type is kept once, so a record's field is reached by its number and two types are compared by theirs. A value in the context is read when a program looks at it. Numbers are eight digits of 32 bits, and a division is Knuth's algorithm D. Products and quotients of 256 bits count more than one, and so does each block that is hashed (§3.2), so a unit of the dearest takes 435 WASM operations. `native-parity.test.ts` puts made-up programs to the module, to a native build and to Lean.
 
 **Fault versus refusal** (`toRunResult`, `crl-call.ts`): accept and `predicate:rejected(n)` are outcomes; `fuel:exhausted` or arena exhaustion with `fuelUsed = fuelLimit` is `predicate:fuel_exhausted`; any other response, or a response claiming more fuel than the limit, is a `HostFaultError`. Through `chronolog:wasm`, a trap whose message is `unreachable` is arena exhaustion; Chronolog's own fuel or stack exhaustion ends the whole fact (`vm:fuel_exhausted`, `vm:stack_exhausted`) and is rethrown.
 
@@ -746,7 +750,8 @@ All conformance gates align to **Spec 06's authoritative Phase 0–7 roadmap**. 
 * `transition-parity.test.ts`: every vector and 1,000 generated transitions through Lean, the kernel with the reference and the WASM evaluator, and the Node reducer, and fourteen scenarios through the bundled reducer in QuickJS on a page log. Lean and the kernel agree on code, stage, statement fuel, effects and tables root; the Node reducer on code, stage and root; the page log on code, stage and every table entry apart from Chronolog's own fact and effect ids. A vector exists for every refusal code in the kernel's source. Every genesis the vectors use starts from the root Lean's `genesisState` gives, and 22 bad ones are refused with Lean's code.
 * `golden-vectors.test.ts`: the 11 vectors of Spec 06 §5, with canonical bytes, transaction ids, object ids, the escrow program and the statement digest compared with Lean.
 * `act-capability.test.ts`: an arbiter's `ActCap`: scope, target, bound digest, total, delegation and revocation, through Lean, the kernel and the Node reducer.
-* `effect-ids.test.ts`: request keys and Chronolog effect ids of `GV-10`'s release, against Lean, with the values pinned.
+* `effect-ids.test.ts`: request keys, Chronolog effect ids and the effects digest of `GV-10`'s release, against Lean, with the values pinned.
+* `native-parity.test.ts`: the evaluator built natively answers as the module does, on sound, damaged and made-up requests (`crates/ledger/oracle/src/programs.rs`), and Lean decides them the same, to the last step.
 * `wasm-parity.test.ts`: the pinned artifact, the float-free and import-free checks, ABI refusals, `the escrow vectors and exact fuel cutoffs, checked arithmetic, SHA-256 blocks and canonical datum decoding against Lean and TypeScript.
 * `kit-parity.test.ts`: the kit's vesting, treasury, office, person, motion, offer and order predicates and those of vaults and handovers, accepted and refused, at their exact fuel and one step below it, against Lean, TypeScript and the pinned artifact (holds are in `wasm-parity`).
 * `crl-arena.test.ts`: every checked program fits the arena on the largest context (measured margin), the encoded-program bound, and arena exhaustion as a deterministic refusal charged the whole fuel limit.

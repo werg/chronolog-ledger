@@ -6,7 +6,7 @@ import {
 import {
   checkProgram, MAX_CAPS_SNAPSHOT, MAX_ENCODED_CONTEXT_BYTES, ObjectView, OutputView, ImportView, StatementView, ActView,
   MAX_TX_ACTS, MAX_TX_STATEMENTS, MAX_TX_ACCOUNTS, AccountView,
-  ResourceDeltaView, TargetView, type Expr, type Program, type Ty,
+  ResourceDeltaView, SHA_BLOCK_STEPS, stepCost, TargetView, type Expr, type Program, type Ty,
 } from './ast.js'
 export { staticMaxSteps } from './ast.js'
 
@@ -151,7 +151,7 @@ const typeErr: EvalResult = { tag: 'typeErr' }
 
 /** The optional cost observer never supplies evaluation fuel or selects a branch. */
 function interpret(ctx: TransitionContext, env: readonly Val[], e: Expr, charge?: Charge): EvalResult {
-  charge?.(e.tag === 'mulDivFloor' ? 4n : 1n)
+  charge?.(stepCost(e.tag))
   const run = (x: Expr, ...bindings: Val[]) => interpret(ctx, bindings.length ? [...bindings, ...env] : env, x, charge)
   function read(x: Expr): Val {
     const r = run(x)
@@ -258,7 +258,7 @@ function interpret(ctx: TransitionContext, env: readonly Val[], e: Expr, charge?
     case 'sha256': {
       const v = read(e.bytesE)
       if (v.tag !== 'bytes' && v.tag !== 'bytes32') return typeErr
-      charge?.(16n * BigInt(v.tag === 'bytes32' ? 1 : Math.ceil(v.b.length / 64) + 1))
+      charge?.(SHA_BLOCK_STEPS * BigInt(v.tag === 'bytes32' ? 1 : Math.ceil(v.b.length / 64) + 1))
       return ok(digest(sha256(v.b)))
     }
     case 'encodeCanonical': {

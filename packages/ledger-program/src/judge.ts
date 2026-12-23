@@ -8,6 +8,7 @@ import { executeTransition, StateFault, type BatchContext, type LedgerSignatureV
 import { LEDGER_STATE_FORMAT, LedgerState, ledgerStateRoot, MissingTableNode, objectBytes } from './state.js'
 import { refKey, Rejection, requireRule } from './rules.js'
 import { decodeNodes, tablesOver, witnessTables } from './witness-tables.js'
+import { bytesBrought, workOf } from './work.js'
 
 /** What running another ledger's rules takes of the host. */
 export interface RulesHost {
@@ -19,8 +20,6 @@ export interface RulesHost {
 export const STEP_SLACK_MS = 3_600_000n
 /** The most a transaction of a checkable ledger may be, with all it reads of the tables: a home has to be handed that, and to run it (Spec 07 §7). */
 export const CHECKABLE_BYTES = 512 * 1024
-/** The most statement fuel its rules may allow: home runs that within one fact, next to what its own contracts take. */
-export const CHECKABLE_FUEL = 4_000_000n
 
 /** When a transaction came, and what its effects are named by. */
 export type StepFact = Pick<BatchContext, 'effectiveTimeMs' | 'factId' | 'effectId'>
@@ -32,7 +31,7 @@ export type StepResult = { readonly ok: true; readonly result: Extract<Transitio
  */
 export function runByRules(rules: LedgerRules, state: LedgerState, t: Transaction, fact: StepFact, host: Pick<RulesHost, 'verifySignature'> & { readonly runner: PredicateRunner; readonly vouches?: BatchContext['vouches'] }): StepResult {
   const left = CHECKABLE_BYTES - encodeTransaction(t).length
-  const refused = (code: string): StepResult => ({ ok: false, code, stage: 1, state, fuelUsed: 0n })
+  const bytes = bytesBrought(t), refused = (code: string): StepResult => ({ ok: false, code, stage: 1, state, fuelUsed: workOf(t.intent.body, bytes) })
   if (left < 0) return refused('bounds:not_checkable')
   if (t.imports.some(({ row, attestation: a }) => row.kind !== 'object' && equalBytes(a.logId, rules.home.logId) && a.domainId === rules.home.domainId)) return refused('import:not_checkable')
   const signers = new Set([t.intent.body.requiredSigners, ...t.statements.map(s => s.core.signers)].flat().map(toHex))
@@ -40,7 +39,7 @@ export function runByRules(rules: LedgerRules, state: LedgerState, t: Transactio
   const before = state.fork()
   before.tablesRoot()
   const over = before.on(tablesOver(hash => state.backend.node(hash), left))
-  const result = executeTransition(over, t.intent, { ...fact, remainingStatementFuel: rules.maxFuel,
+  const result = executeTransition(over, t.intent, { ...fact, remainingStatementFuel: rules.maxFuel, bytes,
     authority: { authorityCutMs: rules.authorityCutMs, keys: t.keys, revokedPrincipals: new Set(rules.revokedPrincipals.map(toHex)),
       caps: rules.holders.filter(h => signers.has(toHex(h.principalId))).map(h => [h.principalId, utf8(h.role)] as const), programs: rules.programs, sources: rules.sources },
     statements: t.statements, imports: t.imports, verifySignature: host.verifySignature, wasmInterpreter: host.runner, ...(host.vouches ? { vouches: host.vouches } : {}) })

@@ -4,7 +4,8 @@ import ChronologLedger.History
 # Allocation and effects
 
 An output settles at most one input, and only one a predicate guards; the effects of an accepted
-transition are exactly its guarded consumptions, in input order.
+transition are exactly its guarded consumptions, in input order. And no transition past its first stage
+counts more than the ledger allows (`fuel_bounded`).
 -/
 
 namespace ChronologLedger
@@ -137,5 +138,115 @@ theorem effects_exact {c : BatchContext} {s : LedgerState} {tx : TransitionInten
     rw [← e]
     exact List.mk_mem_zipIdx_iff_getElem?.mp mem
   simp [effectOf, t, checkedView, at_]
+
+/-! ## What a transition may take -/
+
+theorem runPredicate_steps {t : CheckedTx} {k : Known} {q : (PredicateTarget × Digest32) × TargetedRedeemer} :
+    (runPredicate t k q).1 ≤ q.2.fuelLimit := by
+  unfold runPredicate
+  split
+  · exact Nat.zero_le _
+  · split
+    · exact Nat.zero_le _
+    · exact Nat.zero_le _
+    · simp only
+      split
+      · exact Nat.le_refl _
+      · split <;> exact Nat.le_of_not_lt (by assumption)
+
+theorem runPredicates_steps {t : CheckedTx} {k : Known} : ∀ {ps : List (PredicateTarget × Digest32)} {rs : List TargetedRedeemer},
+    (runPredicates t k (ps.zip rs)).1 ≤ (rs.map (·.fuelLimit)).sum
+  | [], _ => by simp [runPredicates]
+  | _ :: _, [] => by simp [runPredicates]
+  | p :: ps, r :: rs => by
+    have one := runPredicate_steps (t := t) (k := k) (q := (p, r))
+    have more := runPredicates_steps (t := t) (k := k) (ps := ps) (rs := rs)
+    simp only [List.zip_cons_cons, List.map_cons, List.sum_cons]
+    unfold runPredicates
+    split
+    · rename_i n _ h
+      rw [h] at one
+      exact Nat.le_trans one (Nat.le_add_right _ _)
+    · rename_i n h
+      rw [h] at one
+      split <;> (rename_i h'; rw [h'] at more; exact Nat.add_le_add one more)
+
+/-- **No transition counts more than the ledger allows**, accepted or refused, unless the first stage
+    refused it: that one looks up nothing but two receipts. -/
+theorem fuel_bounded {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} (later : (transition c s tx).stage ≠ 1) :
+    (transition c s tx).fuel ≤ c.remainingFuel := by
+  revert later
+  unfold transition
+  simp only
+  split
+  · exact fun later => absurd rfl later
+  rename_i p syn
+  intro _
+  have fits : withinBounds c tx.body := by
+    simp only [syntaxStage, bind_ok, require_ok] at syn
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, fits, _⟩ := syn
+    exact fits
+  have most : c.count tx.body + tx.body.steps ≤ c.remainingFuel := by
+    simp only [withinBounds] at fits
+    exact fits.2.2.2.2.2.2.2.2.2.2.2.2.2.2.2
+  have some_ : c.count tx.body ≤ c.remainingFuel := Nat.le_trans (Nat.le_add_right _ _) most
+  split
+  · exact some_
+  split
+  · exact some_
+  split
+  · exact some_
+  split
+  · exact some_
+  have ran {t : CheckedTx} {k : Known} {ps : List (PredicateTarget × Digest32)} {n : Nat} {r : Result (List EffectIntent)}
+      (h : runPredicates t k (ps.zip tx.body.redeemersByTarget) = (n, r)) : c.count tx.body + n ≤ c.remainingFuel := by
+    have := runPredicates_steps (t := t) (k := k) (ps := ps) (rs := tx.body.redeemersByTarget)
+    rw [h] at this
+    exact Nat.le_trans (Nat.add_le_add_left this _) most
+  split
+  · exact ran (by assumption)
+  · rename_i h
+    split <;> exact ran h
+
+/-- What a transition counts is its count and steps its redeemers allow. -/
+theorem fuel_counted {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} : (transition c s tx).fuel ≤ c.count tx.body + tx.body.steps := by
+  have some_ : c.count tx.body ≤ c.count tx.body + tx.body.steps := Nat.le_add_right _ _
+  unfold transition
+  simp only
+  split
+  · exact some_
+  split
+  · exact some_
+  split
+  · exact some_
+  split
+  · exact some_
+  split
+  · exact some_
+  have ran {t : CheckedTx} {k : Known} {ps : List (PredicateTarget × Digest32)} {n : Nat} {r : Result (List EffectIntent)}
+      (h : runPredicates t k (ps.zip tx.body.redeemersByTarget) = (n, r)) : c.count tx.body + n ≤ c.count tx.body + tx.body.steps := by
+    have := runPredicates_steps (t := t) (k := k) (ps := ps) (rs := tx.body.redeemersByTarget)
+    rw [h] at this
+    exact Nat.add_le_add_left this _
+  split
+  · exact ran (by assumption)
+  · rename_i h
+    split <;> exact ran h
+
+/-- **Nothing counts more than its bytes said it could**, whatever they are and whatever the state: so whoever
+    bounds the sum of what the transitions of a batch say bounds what the batch takes. -/
+theorem bound_holds {c : BatchContext} {s : LedgerState} {intent : ByteArray} {whole : Bool} :
+    (receive c s intent whole).fuel ≤ workBound c.remainingFuel intent c.bytes c.evidence := by
+  unfold receive workBound
+  simp only
+  split
+  · exact Nat.le_refl _
+  split
+  · rename_i h
+    simp only [h]
+    exact fuel_counted
+  · split
+    · exact Nat.le_refl _
+    · exact Nat.le_trans (bytes_counted _ _ _) (Nat.le_add_right _ _)
 
 end ChronologLedger

@@ -24,7 +24,7 @@
 import { pathToFileURL } from 'node:url'
 import { committeeConfigHash, committeeOf, equalBytes, fromHex, toHex, type AnchorPolicy, type LedgerImport, type VersionedObject } from '@chronolog-ledger/core'
 import {
-  accountOf, asset, Bridge, followHandover, freshOutput, keySigner, openVault, pay, payExit, signHandover, signTransition, startClosing, takeClaim, vault as guard, type IntentPlan, type LedgerRef,
+  accountOf, asset, Bridge, followHandover, freshOutput, keySigner, openVault, pay, payExit, signHandover, signTransition, startClosing, takeClaim, vault as guard, type IntentPlan, type LedgerTerms,
 } from '@chronolog-ledger/kit'
 import { accountKey, proveBalance, proveObject, type CertifiedState, type LedgerGenesis, type LedgerState } from '@chronolog-ledger/ledger-program'
 import {
@@ -49,7 +49,7 @@ async function demoLedger(parties: readonly LogIdentity[], members: readonly Log
   const replicas = await Promise.all([...parties, ...members, ...follow].map(who => openLedger({ genesis, identity: who, now: () => clock.t })))
   const [first] = replicas as [LedgerSession]
   await first.session.ingestPeerFacts('authority', facts)
-  const ref: LedgerRef = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }
+  const ref: LedgerTerms = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }
   const sync = async (among = replicas) => {
     for (let round = 0; round < 2; round++) for (const r of among.slice(1)) await reconcilePeerSessions(first.session, r.session)
   }

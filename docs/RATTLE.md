@@ -18,7 +18,7 @@ The crate is split so that this is possible:
 
 | Crate | Content |
 | :-- | :-- |
-| `crates/crl-interpreter/core` (`crl-core`) | The evaluator: CBOR, AST, type checker, evaluation, `U256`, SHA-256. `#![forbid(unsafe_code)]`, no target or allocator. |
+| `crates/crl-interpreter/core` (`crl-core`) | The evaluator: CBOR, type checker, evaluation, `U256`, SHA-256. `#![forbid(unsafe_code)]`, no target or allocator. |
 | `crates/crl-interpreter` | The WASM shell: arena allocator, exports, panic handler. All the `unsafe` code is here. |
 
 `conformance/native-parity.test.ts` builds `crl-core` for the host machine and compares it with the pinned WASM, byte for byte, on valid, malformed and bit-flipped requests. `CRL_NATIVE_BIN=<path>` runs another build in its place: any program that reads one hex request per line and writes one hex response per line.

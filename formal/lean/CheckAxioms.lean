@@ -20,7 +20,7 @@ def mainTheorems : List Name := [
   ``import_used_once, ``predicate_decides_supply, ``genesis_described, ``described_run, ``signers_signed,
   ``owners_authorize, ``withdrawals_authorize, ``grants_by_leave, ``revocations_by_leave, ``allowances_by_leave,
   ``guarded_accepts, ``object_draw_uncharged, ``accounts_exact, ``balance_falls_by_leave, ``withdrawals_covered,
-  ``withdrawals_within_limits, ``allocation_unique, ``effects_exact, ``delegation_narrows, ``successor_unchanged,
+  ``withdrawals_within_limits, ``allocation_unique, ``effects_exact, ``fuel_bounded, ``bound_holds, ``delegation_narrows, ``successor_unchanged,
   ``total_never_exceeded, ``period_never_exceeded, ``revocation_immediate, ``revoked_never_used, ``genesis_sound,
   ``escrow_settles, ``VestingProgram.vesting_keeps, ``unvested_falls, ``statements_signed,
   ``TreasuryProgram.treasury_agrees, ``TreasuryProgram.motion_settles, ``OfferProgram.offer_pays,
@@ -60,7 +60,7 @@ run_meta do
 
 /-- Those that no example is written for yet. -/
 def withoutExample : List Name := mainTheorems.filter fun name =>
-  !(`ChronologLedger.StateTree).isPrefixOf name && ![``imports_attested, ``signed_one_way, ``fork_non_redemption, ``import_is_a_row, ``Disputes.claim_true, ``Disputes.false_claim, ``Disputes.refused_by_rules].contains name
+  !(`ChronologLedger.StateTree).isPrefixOf name && ![``fuel_bounded, ``bound_holds, ``imports_attested, ``signed_one_way, ``fork_non_redemption, ``import_is_a_row, ``Disputes.claim_true, ``Disputes.false_claim, ``Disputes.refused_by_rules].contains name
 
 run_meta do
   for name in mainTheorems do

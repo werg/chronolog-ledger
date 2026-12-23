@@ -9,7 +9,7 @@ import {
 import { encodeProgram } from '@chronolog-ledger/crl-ref'
 import { buildIntent, NO_DATUM, signIntent, type IntentPlan, type LedgerRef, type Signer } from '@chronolog-ledger/kit'
 import {
-  createLedgerReducer, emptyState, executeTransition, findingHolds, genesisState, LEDGER_PROGRAM_FORMAT, LedgerState, ledgerStateRoot,
+  bytesWork, createLedgerReducer, emptyState, executeTransition, findingHolds, genesisState, LEDGER_PROGRAM_FORMAT, LedgerState, ledgerStateRoot,
   type BatchContext, type EffectIntention, type LedgerGenesis, type LedgerProgramConfig, type LedgerSignatureVerifier, type TransitionPayload,
 } from '@chronolog-ledger/ledger-program'
 import { CRL_INTERPRETER_SHA256, CrlWasmInterpreter } from '@chronolog-ledger/runtime'
@@ -44,6 +44,22 @@ export const [alice, bob, carol, dave] = [1, 2, 3, 4].map(fixtureSigner) as [Sig
 export const SIGNERS: readonly Signer[] = [alice, bob, carol, dave]
 export const LEDGER: LedgerRef = { logId: fixed(1), domainId: 'escrow', authorityCutMs: 1n }
 
+/** mulberry32: the same numbers for the same seed everywhere. */
+export function random(seed: number) {
+  let a = seed >>> 0
+  const next = () => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32
+  }
+  const below = (n: number) => Math.floor(next() * n)
+  return { below, chance: (p: number) => next() < p, pick: <T>(xs: readonly T[]): T => xs[below(xs.length)]!,
+    some: <T>(xs: readonly T[], most: number): T[] => [...xs].sort(() => next() - 0.5).slice(0, below(most + 1)) }
+}
+export type Random = ReturnType<typeof random>
+
 export const encode = (x: unknown) => encodeLedgerCbor(toCbor(x))
 export const bySort = (a: Uint8Array, b: Uint8Array) => toHex(a) < toHex(b) ? -1 : 1
 export function descriptor(issuer: Signer, name: string, more: Partial<ResourceDescriptor> = {}): ResourceDescriptor {
@@ -65,7 +81,7 @@ export interface Binding {
   maxFuel: bigint
   sources: readonly ImportSource[]
 }
-const BINDING: Binding = { cut: 1n, revoked: [], caps: [], programs: 'genesis', maxFuel: 1_000_000n, sources: [] }
+const BINDING: Binding = { cut: 1n, revoked: [], caps: [], programs: 'genesis', maxFuel: 4_000_000n, sources: [] }
 
 export interface StepOptions {
   /** The fact's author time; `Scenario.now` when absent. */
@@ -105,6 +121,8 @@ export interface Row { code: string; root: string; fuel: bigint; effects: readon
 export const effectIdOf = (slot: string) => toHex(sha256(utf8(slot)))
 const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
 
+/** What a step brings beside evidence. */
+export const bytesOf = (step: Step) => [step.intent, ...step.keys, ...step.statements, ...step.imports.map(x => x.bytes)].reduce((n, x) => n + x.length, 0)
 /** What the reducer decodes before the kernel runs. */
 function decodeStep(step: Step) {
   if (step.evidence.some(x => x.length > MAX_PART_BYTES)) throw new RangeError('CBOR byte cap')
@@ -115,7 +133,7 @@ export function kernelStep(state: LedgerState, step: Step, evaluator: 'reference
   const ctx: BatchContext = { effectiveTimeMs: step.time, factId: step.factId, remainingStatementFuel: b.maxFuel, verifySignature: fixtureVerify,
     authority: { authorityCutMs: b.cut, keys: step.keys, revokedPrincipals: new Set(b.revoked.map(toHex)),
       caps: b.caps.map(([p, role]) => [p, utf8(role)] as const), programs: b.programs, sources: b.sources },
-    statements, imports, findings: { evidence: step.evidence, holds: findingHolds({ verifySignature: fixtureVerify, interpreter: () => null }) }, effectId: effectIdOf, ...(evaluator === 'wasm' ? { wasmInterpreter: wasm } : {}) }
+    statements, imports, findings: { evidence: step.evidence, holds: findingHolds({ verifySignature: fixtureVerify, interpreter: () => null }) }, effectId: effectIdOf, bytes: bytesOf(step), ...(evaluator === 'wasm' ? { wasmInterpreter: wasm } : {}) }
   return { result: executeTransition(state, intent, ctx), intent, ctx }
 }
 
@@ -161,9 +179,10 @@ export class Scenario {
     const step: Step = { name, expected, intent, statements, imports: o.imports ?? [], evidence: o.evidence ?? [], time, factId: sha256(utf8(this.name + ' ' + this.steps.length)),
       keys: o.keys ?? SIGNERS.map(s => s.publicKey), binding: { ...this.binding, ...o.binding }, onLog: !o.binding && time > this.last }
     this.steps.push(step)
+    if (bytesWork(bytesOf(step), step.evidence) > step.binding.maxFuel) return []
     let outcome: ReturnType<typeof kernelStep>['result']
     try { outcome = kernelStep(this.state, step).result } catch (error) {
-      if (expected?.endsWith('@0') && isCodecError(error)) return []
+      if ((expected === null || expected.endsWith('@0')) && isCodecError(error)) return []
       throw error
     }
     if (!outcome.ok) {
@@ -186,10 +205,13 @@ const rootOf = (s: LedgerState) => toHex(ledgerStateRoot(s))
 export function kernelRows(s: Scenario, evaluator: 'reference' | 'wasm' = 'reference'): Row[] {
   let state = s.start()
   return s.steps.map((step): Row => {
+    // What costs too much by its bytes alone is not decoded
+    const bytes = bytesWork(bytesOf(step), step.evidence)
+    if (bytes > step.binding.maxFuel) return { code: 'bounds:exceeded@0', root: rootOf(state), fuel: bytes, effects: [] }
     let result: ReturnType<typeof kernelStep>['result']
     try { result = kernelStep(state, step, evaluator).result } catch (error) {
       if (!isCodecError(error)) throw error
-      return { code: 'codec:invalid_cbor@0', root: rootOf(state), fuel: 0n, effects: [] }
+      return { code: 'codec:invalid_cbor@0', root: rootOf(state), fuel: bytes, effects: [] }
     }
     if (result.ok) state = result.state
     return { code: result.ok ? 'accepted' : result.code + '@' + result.stage, root: rootOf(state), fuel: result.fuelUsed,
@@ -257,11 +279,12 @@ export function kernelGenesis(g: Scenario['genesis']): { code: string; root?: st
 }
 interface LeanRow { code: string; stage: number; fuel: number; root: string; effects: { id: string; slot: string; topic: string; payload: string }[] }
 /** Every step's outcome in Lean, for each scenario. Effect payloads are their canonical bytes in hex. */
-export function leanRows(scenarios: readonly Scenario[]) {
-  return (oracle(['run'], scenarios.map(leanRequest)) as LeanRow[][]).map(rows => rows.map(r => ({
-    code: r.code === 'accepted' ? r.code : r.code + '@' + r.stage, root: r.root, fuel: BigInt(r.fuel),
-    effects: r.effects.map(({ id, topic, payload }) => ({ id, topic, payload })) })))
-}
+export const leanRows = (scenarios: readonly Scenario[]) => rowsOf(oracle(['run'], scenarios.map(leanRequest)))
+/** The same of the rules in Rust alone, for what the model in Lean cannot tell. */
+export const rustRows = (scenarios: readonly Scenario[]) => rowsOf(native('run', scenarios.map(leanRequest)).map(l => JSON.parse(l) as unknown))
+const rowsOf = (answers: readonly unknown[]) => (answers as LeanRow[][]).map(rows => rows.map(r => ({
+  code: r.code === 'accepted' ? r.code : r.code + '@' + r.stage, root: r.root, fuel: BigInt(r.fuel),
+  effects: r.effects.map(({ id, topic, payload }) => ({ id, topic, payload })) })))
 /** A kernel row in the form `leanRows` gives. */
 export const asLean = (r: Row) => ({ ...r, effects: r.effects.map(e => ({ id: e.id, topic: e.topic, payload: toHex(encode(e.payload)) })) })
 /** Rows under their steps' names, so a difference says where it is. */

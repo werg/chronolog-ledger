@@ -45,7 +45,7 @@ export async function openLog(kind: Kind, more = 0) {
   }
   const a = await open(alice), b = await open(bob), others = await Promise.all(rest.map(open)), m = others.slice(0, kind.members)
   await a.session.ingestPeerFacts('authority', facts)
-  const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }
+  const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n, maxFuel: 10_000_000n }
   clock.t += 10
   const seat = (r: LedgerSession, who: Identity, create = true) =>
     net.seat(r, { store: stores.get(who)!.votes, ...(create ? { create: true as const } : {}) })

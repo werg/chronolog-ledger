@@ -1,228 +1,240 @@
-use crate::{
-    ast::{Node, Ty},
-    cbor::{decode, V},
-    sha256, u256, Result, TYPE,
-};
-use alloc::{vec, vec::Vec};
+//! Running a checked program. Every step counts, and a comparison, a hash or an encoding counts more by its
+//! length: `CrlEval.lean` says how much, and proves that it is never more than the check foretold.
+use crate::cbor::whole;
+use crate::context::Context;
+use crate::program::{Node, Op, Program, SHA_BLOCK};
+use crate::types::{Ty, Val};
+use crate::{sha256, u256};
+use alloc::{rc::Rc, vec, vec::Vec};
 
-fn some(v: V) -> V {
-    V::array(vec![V::Uint(1), v])
+/// Why there is no value.
+enum Stop {
+    OutOfFuel,
+    /// The context is not one of the program's, or a checked program is not what the check promised.
+    Mismatch,
 }
-
-fn word(v: &V) -> Result<u256::Word> {
-    match v {
-        V::Uint(n) => Ok(u256::widen(*n)),
-        _ => v.raw()?.try_into().map_err(|_| TYPE),
-    }
-}
-
-fn arithmetic(op: &str, x: V, y: V, denom: Option<V>) -> Result<V> {
-    let (a, b) = (word(&x)?, word(&y)?);
-    let z = match op {
-        "lt" => return Ok(V::Bool(a < b)),
-        "le" => return Ok(V::Bool(a <= b)),
-        "addChecked" => u256::add(a, b),
-        "subChecked" => u256::sub(a, b),
-        "mulChecked" => {
-            let p = u256::product(a, b);
-            if p[..32] != [0; 32] {
-                None
-            } else {
-                Some(p[32..].try_into().map_err(|_| TYPE)?)
-            }
-        }
-        "divFloor" => u256::divide(&a, b),
-        "mulDivFloor" => u256::divide(&u256::product(a, b), word(&denom.ok_or(TYPE)?)?),
-        _ => return Err(TYPE),
-    };
-    let Some(n) = z else { return Ok(V::Null) };
-    if matches!(x, V::Uint(_)) {
-        if n[..24] != [0; 24] {
-            return Ok(V::Null);
-        }
-        return Ok(some(V::Uint(u64::from_be_bytes(
-            n[24..].try_into().map_err(|_| TYPE)?,
-        ))));
-    }
-    Ok(some(V::bytes(&n)))
+type Value = Result<Val, Stop>;
+pub enum Verdict {
+    Accept,
+    Reject(u64),
+    OutOfFuel,
 }
 
 struct Machine<'a> {
-    ctx: &'a [V],
-    env: Vec<V>,
-    remaining: u64,
+    p: &'a Program<'a>,
+    context: &'a Context,
+    env: Vec<Val>,
+    left: u64,
 }
-
-impl Machine<'_> {
-    fn charge(&mut self, n: u64) -> Result<()> {
-        if self.remaining < n {
-            self.remaining = 0;
-            return Err("fuel:exhausted");
+macro_rules! take {
+    ($value:expr, $kind:path) => {
+        match $value {
+            $kind(x) => x,
+            _ => return Err(Stop::Mismatch),
         }
-        self.remaining -= n;
-        Ok(())
+    };
+}
+impl Machine<'_> {
+    fn charge(&mut self, n: u64) -> Result<(), Stop> {
+        match self.left.checked_sub(n) {
+            Some(left) => {
+                self.left = left;
+                Ok(())
+            }
+            None => {
+                self.left = 0;
+                Err(Stop::OutOfFuel)
+            }
+        }
     }
-    fn bound(&mut self, node: &Node, binding: V) -> Result<V> {
-        self.env.push(binding);
-        let value = self.run(node);
+    fn node(&self, at: usize) -> Result<&Node, Stop> {
+        self.p.nodes.get(at).ok_or(Stop::Mismatch)
+    }
+    /// Where the next part begins.
+    fn after(&self, at: usize) -> Result<usize, Stop> {
+        Ok(self.node(at)?.end as usize)
+    }
+    fn within(&mut self, at: usize, bound: Val) -> Value {
+        self.env.push(bound);
+        let value = self.run(at);
         self.env.pop();
         value
     }
-    fn run(&mut self, node: &Node) -> Result<V> {
-        let op = node.op;
-        let args = &node.args;
-        self.charge(if op == "mulDivFloor" { 4 } else { 1 })?;
-        match op {
-            "litBool" | "litU64" | "litU256" | "litBytes" | "litBytes32" => {
-                Ok(node.literal.clone())
+    fn written(&self, ty: u32, v: &Val) -> Result<u64, Stop> {
+        Ok(self.p.types.written(Ty::at(ty), v).ok_or(Stop::Mismatch)? as u64)
+    }
+    fn run(&mut self, here: usize) -> Value {
+        let &Node { op, at, .. } = self.node(here)?;
+        let first = here + 1;
+        self.charge(op.cost())?;
+        Ok(match op {
+            Op::Literal => self.p.literals.get(at as usize).ok_or(Stop::Mismatch)?.clone(),
+            Op::Var => self.env.iter().nth_back(at as usize).ok_or(Stop::Mismatch)?.clone(),
+            Op::Context => self.context.values.get(at as usize).ok_or(Stop::Mismatch)?.clone(),
+            Op::Let => {
+                let bound = self.run(first)?;
+                self.within(self.after(first)?, bound)?
             }
-            "var" => self.env.iter().rev().nth(node.index).cloned().ok_or(TYPE),
-            "letBind" => {
-                let x = self.run(&args[0])?;
-                self.bound(&args[1], x)
+            Op::If => {
+                let so = take!(self.run(first)?, Val::Bool);
+                let then = self.after(first)?;
+                self.run(if so { then } else { self.after(then)? })?
             }
-            "ite" => {
-                let b = self.run(&args[0])?.boolean()?;
-                self.run(&args[if b { 1 } else { 2 }])
-            }
-            "matchOption" => match self.run(&args[0])? {
-                V::Null => self.run(&args[1]),
-                x => self.bound(&args[2], x.items()?[1].clone()),
-            },
-            "matchVariant" => {
-                let x = self.run(&args[0])?;
-                let [tag, payload] = x.items()? else {
-                    return Err(TYPE);
-                };
-                let k = tag.string()?;
-                let i = args[0]
-                    .ty
-                    .fields()?
-                    .iter()
-                    .position(|f| f.0 == k)
-                    .ok_or(TYPE)?;
-                self.bound(&args[i + 1], payload.clone())
-            }
-            "noneOf" => Ok(V::Null),
-            "someOf" => Ok(some(self.run(&args[0])?)),
-            "mkRecord" => {
-                let mut fields = Vec::new();
-                for ((name, _), arg) in node.ty.fields()?.iter().zip(args) {
-                    fields.push((V::text(name), self.run(arg)?));
+            Op::MatchOption => {
+                let x = self.run(first)?;
+                let none = self.after(first)?;
+                match x {
+                    Val::None => self.run(none)?,
+                    x => self.within(self.after(none)?, take!(x, Val::Some).as_ref().clone())?,
                 }
-                Ok(V::map(fields))
             }
-            "getField" => {
-                let key = args[0].ty.fields()?[node.index].0;
-                Ok(self.run(&args[0])?.field(key)?.clone())
+            Op::MatchVariant => {
+                let Val::Case(case, x) = self.run(first)? else { return Err(Stop::Mismatch) };
+                let mut arm = self.after(first)?;
+                for _ in 0..case {
+                    arm = self.after(arm)?;
+                }
+                self.within(arm, x.as_ref().clone())?
             }
-            "mkVariant" => {
-                let key = node.ty.fields()?[node.index].0;
-                Ok(V::array(vec![V::text(key), self.run(&args[0])?]))
+            Op::None => Val::None,
+            Op::Some => Val::Some(self.run(first)?.into()),
+            Op::Record => {
+                let mut fields = Vec::with_capacity(at as usize);
+                let mut next = first;
+                for _ in 0..at {
+                    fields.push(self.run(next)?);
+                    next = self.after(next)?;
+                }
+                Val::list(fields)
             }
-            "emptyVec" => Ok(V::array(Vec::new())),
-            "vecLen" => Ok(V::Uint(self.run(&args[0])?.items()?.len() as u64)),
-            "vecGet" => {
-                let xs = self.run(&args[0])?;
-                let i = self.run(&args[1])?.num()?;
-                let items = xs.items()?;
-                Ok(if i < items.len() as u64 {
-                    some(items[i as usize].clone())
-                } else {
-                    V::Null
-                })
+            Op::Field => take!(self.run(first)?, Val::List).get(at as usize).ok_or(Stop::Mismatch)?.clone(),
+            Op::Case => Val::Case(at, self.run(first)?.into()),
+            Op::EmptyVec => Val::list(Vec::new()),
+            Op::Len => Val::Num(take!(self.run(first)?, Val::List).len() as u64),
+            Op::Get => {
+                let xs = take!(self.run(first)?, Val::List);
+                let i = take!(self.run(self.after(first)?)?, Val::Num);
+                Val::some(usize::try_from(i).ok().and_then(|i| xs.get(i)).cloned())
             }
-            "fold" => {
-                let xs = self.run(&args[0])?;
-                let mut acc = self.run(&args[1])?;
-                for item in xs.items()? {
+            Op::Fold => {
+                let xs = take!(self.run(first)?, Val::List);
+                let from = self.after(first)?;
+                let step = self.after(from)?;
+                let mut folded = self.run(from)?;
+                for x in xs.iter() {
                     self.charge(2)?;
-                    self.env.push(acc);
-                    acc = self.bound(&args[2], item.clone())?;
+                    self.env.push(folded);
+                    folded = self.within(step, x.clone())?;
                     self.env.pop();
                 }
-                Ok(acc)
+                folded
             }
-            "not" => Ok(V::Bool(!self.run(&args[0])?.boolean()?)),
-            "and" | "or" => {
-                let a = self.run(&args[0])?.boolean()?;
-                if (op == "and") == a {
-                    self.run(&args[1])
+            Op::Not => Val::Bool(!take!(self.run(first)?, Val::Bool)),
+            Op::And | Op::Or => {
+                let a = take!(self.run(first)?, Val::Bool);
+                if (op == Op::And) == a {
+                    self.run(self.after(first)?)?
                 } else {
-                    Ok(V::Bool(a))
+                    Val::Bool(a)
                 }
             }
-            "eq" => {
-                let a = self.run(&args[0])?.encode();
-                let b = self.run(&args[1])?.encode();
-                self.charge(a.len().max(b.len()) as u64)?;
-                Ok(V::Bool(a == b))
+            Op::Equal => {
+                let a = self.run(first)?;
+                let b = self.run(self.after(first)?)?;
+                self.charge(self.written(at, &a)?.max(self.written(at, &b)?))?;
+                Val::Bool(a == b)
             }
-            "widenU64ToU256" => Ok(V::bytes(&word(&self.run(&args[0])?)?)),
-            "lt" | "le" | "addChecked" | "subChecked" | "mulChecked" | "divFloor"
-            | "mulDivFloor" => {
-                let a = self.run(&args[0])?;
-                let b = self.run(&args[1])?;
-                let d = if args.len() == 3 {
-                    Some(self.run(&args[2])?)
-                } else {
-                    None
+            Op::Widen => Val::word(u256::widen(take!(self.run(first)?, Val::Num))),
+            Op::Less | Op::LessOrEqual | Op::Add | Op::Sub | Op::Mul | Op::Div | Op::MulDiv => {
+                let a = self.run(first)?;
+                let second = self.after(first)?;
+                let b = self.run(second)?;
+                let by = if op == Op::MulDiv { Some(self.run(self.after(second)?)?) } else { None };
+                arithmetic(op, &a, &b, by.as_ref()).ok_or(Stop::Mismatch)?
+            }
+            Op::Sha256 => {
+                let x = self.run(first)?;
+                let (bytes, blocks): (&[u8], _) = match &x {
+                    Val::Word(w) => (&w[..], 1),
+                    Val::Bytes(b) => (b, b.len().div_ceil(64) + 1),
+                    _ => return Err(Stop::Mismatch),
                 };
-                arithmetic(op, a, b, d)
+                self.charge(SHA_BLOCK * blocks as u64)?;
+                Val::word(sha256::hash(bytes))
             }
-            "sha256" => {
-                let x = self.run(&args[0])?;
-                let bytes = x.raw()?;
-                let blocks = if args[0].ty == Ty::Bytes32 {
-                    1
-                } else {
-                    bytes.len().div_ceil(64) + 1
-                };
-                self.charge(16 * blocks as u64)?;
-                Ok(V::bytes(&sha256::hash(bytes)))
+            Op::Encode => {
+                let x = self.run(first)?;
+                let size = self.written(at, &x)?;
+                self.charge(size)?;
+                let mut out = Vec::with_capacity(size as usize);
+                self.p.types.write(Ty::at(at), &x, &mut out);
+                Val::Bytes(out.into())
             }
-            "encodeCanonical" => {
-                let bytes = self.run(&args[0])?.encode();
-                self.charge(bytes.len() as u64)?;
-                Ok(V::bytes(&bytes))
+            Op::Decode => {
+                let bytes = take!(self.run(first)?, Val::Bytes);
+                self.charge(2 * bytes.len() as u64)?;
+                Val::some(whole(&bytes, |r| self.p.types.value(Ty::at(at), r)).ok())
             }
-            "decodeDatum" => {
-                let x = self.run(&args[0])?;
-                self.charge(2 * x.raw()?.len() as u64)?;
-                let Ty::Option(t) = &node.ty else {
-                    return Err(TYPE);
-                };
-                Ok(match decode(x.raw()?) {
-                    Ok(v) if t.validate(&v).is_ok() => some(v),
-                    _ => V::Null,
-                })
+            Op::HasCap => {
+                let who = take!(self.run(first)?, Val::Word);
+                let role: Rc<[u8]> = take!(self.run(self.after(first)?)?, Val::Bytes);
+                let roles = &self.context.roles;
+                self.charge(roles.len() as u64)?;
+                Val::Bool(roles.iter().any(|(x, r)| *x == *who && *r == role))
             }
-            "ctxHasCap" => {
-                let id = self.run(&args[0])?;
-                let tag = self.run(&args[1])?;
-                let caps = self.ctx[19].items()?;
-                self.charge(caps.len() as u64)?;
-                let pair = V::array(vec![id, tag]);
-                Ok(V::Bool(caps.contains(&pair)))
-            }
-            // Only a checked Outcome node can reach the top-level return.
-            "accept" => Ok(V::Null),
-            "reject" => Ok(V::Uint(node.index as u64)),
-            _ => Ok(self.ctx[node.index].clone()),
-        }
+            // Only a predicate as a whole has an outcome, so these reach the end
+            Op::Accept => Val::None,
+            Op::Reject => Val::Num(at as u64),
+        })
     }
 }
 
-pub fn evaluate(root: &Node, ctx: &[V], limit: u64, used: &mut u64) -> Result<V> {
-    let mut m = Machine {
-        ctx,
-        env: vec![ctx[2].clone(), ctx[1].clone()],
-        remaining: limit,
+fn arithmetic(op: Op, a: &Val, b: &Val, by: Option<&Val>) -> Option<Val> {
+    Some(match (a, b) {
+        (Val::Num(a), Val::Num(b)) => {
+            let n = match op {
+                Op::Less => return Some(Val::Bool(a < b)),
+                Op::LessOrEqual => return Some(Val::Bool(a <= b)),
+                Op::Add => a.checked_add(*b),
+                Op::Sub => a.checked_sub(*b),
+                Op::Mul => a.checked_mul(*b),
+                Op::Div => a.checked_div(*b),
+                _ => {
+                    let Some(Val::Num(by)) = by else { return None };
+                    (*a as u128 * *b as u128).checked_div(*by as u128).and_then(|n| u64::try_from(n).ok())
+                }
+            };
+            Val::some(n.map(Val::Num))
+        }
+        (Val::Word(a), Val::Word(b)) => {
+            let n = match op {
+                Op::Less => return Some(Val::Bool(a < b)),
+                Op::LessOrEqual => return Some(Val::Bool(a <= b)),
+                Op::Add => u256::add(a, b),
+                Op::Sub => u256::sub(a, b),
+                Op::Mul => u256::mul(a, b),
+                Op::Div => u256::div(a, b),
+                _ => {
+                    let Some(Val::Word(by)) = by else { return None };
+                    u256::mul_div(a, b, by)
+                }
+            };
+            Val::some(n.map(Val::word))
+        }
+        _ => return None,
+    })
+}
+
+/// Run a program, and count its steps up to `limit`. None if the context is not one of the program's.
+pub fn run(p: &Program, context: &Context, limit: u64) -> Option<(Verdict, u64)> {
+    let env = vec![context.values[crate::context::DATUM].clone(), context.values[crate::context::REDEEMER].clone()];
+    let mut m = Machine { p, context, env, left: limit };
+    let verdict = match m.run(0) {
+        Ok(Val::None) => Verdict::Accept,
+        Ok(Val::Num(code)) => Verdict::Reject(code),
+        Err(Stop::OutOfFuel) => Verdict::OutOfFuel,
+        _ => return None,
     };
-    let value = m.run(root);
-    *used = limit - m.remaining;
-    if *used > root.max_steps {
-        return Err(TYPE);
-    }
-    value
+    let used = limit - m.left;
+    (used <= p.max_steps || matches!(verdict, Verdict::OutOfFuel)).then_some((verdict, used))
 }

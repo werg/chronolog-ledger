@@ -87,7 +87,8 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 - **An add needs no right in the payee's topic.** Chronolog checks once whether the author may write under names like `account/*` at all. Everything else the accounting decides.
 - **A fee is an add**, by each payment. It is not summed up and booked later: in between it would be in no account. The price for opening an account goes (Spec 13 §8.2), since it would ask about the payee.
 - A freeze concerns the payer only. Somebody who is frozen can still be paid (Spec 13 §12).
-- **A contract sees the balance** only of those that money leaves, and its own. If it saw every balance touched, as today, each deposit would be a read.
+- **A contract sees the balance** only of those that money leaves. If it saw every balance touched, as today, each deposit would be a read.
+- **Of its own money it sees what it has counted, and not what has merely arrived.** An act takes in a named amount, and is refused if less has arrived ([17-LAWS.md](17-LAWS.md) §2). Otherwise the price of a share would depend on payments that have no place in the contract's history, and nothing would be final there before the whole ledger is closed. Paying out takes from what is counted.
 
 **Devices**
 
@@ -186,12 +187,16 @@ How much that saves depends on the ledger. Estimated from 0.16 ms for each payme
 
 A window is closed for the entries of one owner as soon as the validators have decided about all of that owner's entries up to then ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md)). **A payment is final before the rest of the ledger is closed if**
 
-1. the window is closed up to its time for the payer's topic, and for every other whose changeable content it reads, so nothing that matters to it can come with an earlier date, and
+1. the window is closed up to its time for the payer's topic, and for every other whose changeable content it reads, so nothing that matters to it can come with an earlier date (what has only arrived in a contract is not among that content, section 3), and
 2. the balance that is already final covers this payment **and everything earlier that takes from that account in this window, the refused ones too**, also by somebody with a permission, and for each the fee it may cost.
 
 **Before the first holds, nothing is final,** however much the account holds. A payer can send a payment, show it, and then send another with an earlier date that takes the money. So a payee waits out the payer's window in any case, and is only spared waiting for everybody else's.
 
 The second is needed for this reason. An account holds 1. Ada sends 2, which is refused, then 1, which goes through. Now a deposit of 1 comes in, dated before both. The 2 go through, and the 1 is refused. With the rule, the payment of 1 has to wait, since 2 and 1 are more than the account holds. A small program went through 945,000 such cases with three payments and up to two late deposits. "The account covers this payment" was wrong in 30,521 of them, the rule above in none.
+
+**An entry over somebody else's topic holds up nobody's other payments.** As long as it is open there, it counts among what takes from the account, with all it could cost. So the next payment is final if the balance covers both. It waits only if the money is not enough for both, or if the open entry changes more than money there, such as a device.
+
+**If such an entry is out, it needs a new date, and so a new number and signature.** Whoever does not want to be there for that signs only the body, with `once` and its last minute, and has somebody else enter it (section 3). Any carrier can then enter the same body again, and it takes effect once.
 
 A refusal for lack of money is final only when everything up to it is closed, because a deposit can come from anywhere.
 
@@ -243,7 +248,7 @@ The members present are drawn into groups, and each decides about the topics tha
 - Two transactions that do not conflict can be swapped: the state is the same, and so are both outcomes.
 - Adds can be swapped, and the state's root does not depend on their order.
 - What circulates of an asset stays below 2^128, whatever way money comes in.
-- Section 6: what is final by that rule stays accepted, whatever deposits still come.
+- Section 6: what is final by that rule stays accepted, whatever deposits still come, **and with the same outcome**. For contracts too: a step sees of arrived money only whether enough of it is there.
 
 **Tests**
 

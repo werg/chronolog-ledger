@@ -1,6 +1,6 @@
 //! What the Lean oracle answers (`formal/lean/Oracle/Main.lean`), answered by the ledger's rules in Rust, in
 //! the same words: the suites give both the same lines and compare the answers.
-use crl_core::cbor::V;
+use ledger::value::V;
 use ledger::cbor::{decode, decode_part, encode, whole, Canonical, Cbor, Malformed, MAX_PART_BYTES, Read, Reader};
 use ledger::genesis::{genesis_rows, Genesis};
 use ledger::ids::{hex, sha256, signed_payload, Id, PublicKey};
@@ -8,10 +8,14 @@ use ledger::imports::{ImportSource, LedgerImport};
 use ledger::judge::{finding_holds, Bench, Limited};
 use ledger::kernel::{materialize, transition, Authority, Call, Findings, Outcome, Programs};
 use ledger::state::{apply, Fault, Host, Key, Rows, Rule, State, Stop, Table, Tables, Writes};
+use ledger::work;
 use ledger::types::{IntentBody, SignedStatement, TransitionIntent};
 use std::{fmt::Write, rc::Rc};
 
-pub mod prolly;
+pub mod programs;
+mod prolly;
+#[cfg(target_arch = "wasm32")]
+mod meter;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
@@ -125,20 +129,48 @@ struct Answer {
 fn refused(code: &str, stage: u8, fuel: u64) -> Answer {
     Answer { code: code.into(), stage, fuel, effects: vec![] }
 }
-/// Run a step on the rows and write what it leaves; none for a fault, which no request of the suites causes.
-fn run(q: &mut Request, at: usize) -> Option<Answer> {
+/// The keys a step brings, and how many bytes it is beside evidence.
+fn brought<'a>(q: &'a Request, s: &'a Step) -> (&'a [Rc<[u8]>], usize) {
+    let keys = s.keys.as_ref().unwrap_or(&q.keys);
+    (keys, [&s.statements, &s.imports, keys].into_iter().flatten().map(|b| b.len()).sum::<usize>() + s.intent.len())
+}
+/// The most it can count, told from its bytes.
+fn bound(q: &Request, at: usize) -> u64 {
     let s = &q.steps[at];
+    work::bound(s.max_fuel, &s.intent, brought(q, s).1, &s.evidence)
+}
+/// Run a step on the rows and write what it leaves; none for a fault, which no request of the suites causes, and
+/// for a step that counts more than its bytes said.
+fn run(q: &mut Request, at: usize) -> Option<Answer> {
+    let (answer, writes) = judge(q, at, &Double)?;
+    if answer.fuel > bound(q, at) {
+        return None;
+    }
+    apply(&mut q.rows, writes);
+    Some(answer)
+}
+/// What a step comes to, and what it would write.
+fn judge(q: &Request, at: usize, host: &impl Bench) -> Option<(Answer, Writes)> {
+    let refused = |code: &str, stage, fuel| (refused(code, stage, fuel), Writes::new());
+    let s = &q.steps[at];
+    let (given, bytes) = brought(q, s);
+    // What costs too much by its bytes alone is not decoded
+    let weight = work::of_bytes(bytes, &s.evidence);
+    if weight > s.max_fuel {
+        return Some(refused("bounds:exceeded", 0, weight));
+    }
+    let malformed = || Some(refused("codec:invalid_cbor", 0, weight));
     let all = |xs: &[Rc<[u8]>]| -> Read<Vec<SignedStatement>> { xs.iter().map(|b| decode_part(b)).collect() };
     let imports: Read<Vec<LedgerImport>> = s.imports.iter().map(|b| decode_part(b)).collect();
     let (Ok(intent), Ok(statements), Ok(imports)) = (decode_part::<TransitionIntent>(&s.intent), all(&s.statements), imports) else {
-        return Some(refused("codec:invalid_cbor", 0, 0));
+        return malformed();
     };
     if s.evidence.iter().any(|e| e.len() > MAX_PART_BYTES) {
-        return Some(refused("codec:invalid_cbor", 0, 0));
+        return malformed();
     }
     // A key of another length is nobody's
-    let keys: Vec<PublicKey> = s.keys.as_ref().unwrap_or(&q.keys).iter().filter_map(|k| decode(&encode(k)).ok()).collect();
-    let holds = |finding: &[u8], evidence: &[u8], here: &State| finding_holds(finding, evidence, here, &Double);
+    let keys: Vec<PublicKey> = given.iter().filter_map(|k| decode(&encode(k)).ok()).collect();
+    let holds = |finding: &[u8], evidence: &[u8], here: &State| finding_holds(finding, evidence, here, host);
     let call = Call {
         at_ms: s.at_ms,
         fact_id: s.fact_id,
@@ -154,16 +186,16 @@ fn run(q: &mut Request, at: usize) -> Option<Answer> {
         effect_id: &|slot| sha256(slot.as_bytes()),
         statements: &statements,
         imports: &imports,
+        bytes,
         findings: Some(Findings { evidence: &s.evidence, holds: &holds }),
         vouches: None,
     };
     let state = State { log_id: &q.log_id, domain_id: &q.domain_id, tables: &q.rows };
-    Some(match transition(&state, &intent, &call, &Double).ok()? {
+    Some(match transition(&state, &intent, &call, host).ok()? {
         Outcome::Refused { code, stage, fuel } => refused(&code, stage, fuel),
         Outcome::Accepted(a) => {
-            apply(&mut q.rows, a.writes);
             let effects = a.effects.into_iter().map(|e| Effect { id: e.id, slot: e.slot, topic: e.topic, payload: e.payload });
-            Answer { code: "accepted".into(), stage: 6, fuel: a.fuel, effects: effects.collect() }
+            (Answer { code: "accepted".into(), stage: 6, fuel: a.fuel, effects: effects.collect() }, a.writes)
         }
     })
 }
@@ -230,7 +262,7 @@ fn answer_statement(raw: &[u8]) -> Option<String> {
     Some(format!("{{\"digest\":\"{}\"}}", hex(&s.core.digest())))
 }
 fn answer_proof(raw: &[u8]) -> Option<String> {
-    let v = crl_core::cbor::decode(raw).ok()?;
+    let v = V::decode(raw).ok()?;
     let [root, key, value, proof] = v.items().ok()? else { return None };
     let value = if *value == V::Null { None } else { Some(value.raw().ok()?.to_vec()) };
     let root = root.raw().ok()?.try_into().ok()?;
@@ -312,6 +344,11 @@ pub fn answer(command: &str, line: &[u8]) -> Option<String> {
         "statement" => answer_statement(&raw),
         "proof-check" => answer_proof(&raw),
         "finding" => answer_finding(&raw),
+        "crl-request" => {
+            let v = V::decode(&raw).ok()?;
+            let [seed, base] = v.items().ok()? else { return None };
+            programs::request(seed.num().ok()?, base.raw().ok()?).map(|b| hex(&b))
+        }
         _ => None,
     }
 }
