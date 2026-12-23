@@ -22,10 +22,10 @@ Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved 
 **What somebody has is a row, and the row says itself how it may leave:** who may let it go, for at least how much, only to whom, from and until which day. A balance is a row with nothing attached. Things hold nothing that isn't theirs, unless they are a pool.
 
 ```text
-{ owner, what, n, by: a thing / a person / anybody, least `least` of `of` for each `per`, only: to, from, until, bound: does the owner wait for `until` too }
+{ owner, what, n, by: a thing / a person / anybody, least `least` of `of` for each `per`, only: to, from, until, bound: does the owner wait for `until` too, form: how the owner takes what they are paid }
 ```
 
-**All that an entry asks are asked at once, see the same rows and answer with takes.** The kernel checks each against its row, and one line for everybody: *all that is due to me for my rows in this entry, and what I said I want in all, comes to me from others, free of conditions.* All takes are carried out, or none.
+**All that an entry asks are asked at once, see the same rows and answer with takes.** The kernel checks each against its row, and one line for everybody: *all that is due to me for my rows in this entry, and what I said I want in all, comes to me from others, in the form I wrote down: free, if I wrote none.* All takes are carried out, or none.
 
 **Proved for whatever they answer** (Lean, about a model and *not about the kernel*; [specs/17-LAWS.md](specs/17-LAWS.md) §2): nothing is made or lost; I get at least what my rows say; I can always leave alone, from the day I wrote down myself, and nobody can move it; the order of the answers doesn't matter. So most programs need no proof and may be written in any language.
 
@@ -110,7 +110,7 @@ One kind of row for writers and readers. A reader's row also holds the topic's k
 
 - **It stays mine and is shown as mine** until it is taken, and I get it back at any time without the agent. A hold or an escrow comes back on the last day I wrote into it.
 - **The conditions are a few fixed words** (amounts, days, who) that the kernel understands. If a program decided when I get my money back, I'd be in its hands again.
-- **Only the owner attaches conditions, and only what arrives free counts as payment.** Otherwise somebody could pay with money they may take back.
+- **Only the owner attaches conditions, and a payment counts only in the form that whoever is paid wrote down,** free unless they say otherwise. Otherwise somebody could pay with money they may take back.
 - *A row for a person or for anybody has a topic of its own,* so strangers who use it take no place in mine.
 - *What it costs:* a standing order can hold me up once each period, by 5 to 6 messages, and what is set aside I can't spend elsewhere without taking it back first.
 

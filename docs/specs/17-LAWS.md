@@ -26,14 +26,15 @@ People and their agents submit programs that work with what belongs to others: a
   least, of, per                                for each `per` of it the owner gets at least `least` of `of`
   only:  one it may go to
   from, until                                   days
-  bound: whether the owner waits for `until` too }
+  bound: whether the owner waits for `until` too
+  form:  in which form the owner takes what they are paid: free, unless this says otherwise }
 ```
 
 **A balance is a row with nothing attached.** Whoever wants to offer, pledge or set something aside lays a row with conditions.
 
 **An entry names who signs and which things are asked.** All see the same rows, and answer with **takes**: so much of this row goes to that one. The kernel checks each take against its row, and one line for everybody:
 
-> All that is due to me for all my rows in this entry, and what I said I want in all, has to come to me from others in this entry, free of conditions.
+> All that is due to me for all my rows in this entry, and what I said I want in all, has to come to me from others in this entry, in the form that I wrote down. Where I wrote none, that is free of conditions.
 
 All takes are carried out, or none.
 
@@ -53,10 +54,11 @@ All takes are carried out, or none.
 - *The price is rounded once for each row* in an entry, not for each take. Otherwise 15 and 1 of 16 cost more than 16.
 - *Only whoever is named may hand a row back,* besides the owner. Otherwise any stranger could take down everybody's offers.
 - *Only the owner lays a row with conditions,* for themselves or for somebody else. What anybody else takes arrives free. Otherwise a thing could tie up my money on its way back to me, or give a deposit "only to the landlord" so that it can take it on from there (`no_way_round`).
-- *Only what arrives free counts as payment.* Otherwise I could pay with money that I may take back for nothing (`false_money`).
+- *A payment counts only in the form that whoever is paid wrote down,* and that is free unless they say otherwise. Otherwise I could pay with money that I may take back for nothing (`false_money`). And if only free things counted, a pledge would be no payment: who lends either couldn't ask for the watch at all, or would get it on the borrower's terms, "back for 1" in place of 110 (`no_other_terms`). A form is the whole condition, compared field by field. Nothing counts for two forms.
+- *"At least 5 for each 0" is refused.* It would be a price of nothing.
 - *Who signs writes down how much they want in all,* and puts in what they will pay. A rate alone let 6 ku go for one apple when three were wanted, and what is left open goes to the thing.
 
-The third and fourth are in a changed copy of the model, in which everything above is proved again.
+All of this is in the model since 23 December, everything above proved again. *Its newest version isn't on the branch yet.*
 
 **What it is used for, each checked in the model:**
 
@@ -64,7 +66,7 @@ The third and fourth are in a changed copy of the model, in which everything abo
 |---|---|---|
 | Shelf | apples, at least 5 ku each | only for extras, such as a fee |
 | Standing offer, matcher | two rows that name nobody. Whoever fits them together keeps what is over | none |
-| Loan against a pledge | the watch is the lender's. The borrower alone may have it for 110, until day 90. Both sign the entry in which 100 goes one way and the watch the other | none |
+| Loan against a pledge | the watch is the lender's. The borrower alone may have it for 110, until day 90. Both sign the entry in which 100 goes one way and the watch the other. As a standing offer too: 100 for whoever brings a watch in this form. The day in it is a fixed one and not "90 days from now" | none |
 | Agent's purse | an amount for the agent, back at any time | none |
 | Rental | the deposit, only to the landlord, bound until day 60 | one that says how much. The worst it can do is what the deposit allows |
 | Ride | the fare is the driver's already, and may only go back to the rider, until day 3. So silence pays the driver | one that hears the rider |
@@ -74,7 +76,11 @@ The third and fourth are in a changed copy of the model, in which everything abo
 
 **Leaving and being taken.** A bound row is never open to both on one day (`never_both`). For an unbound one, whichever is first in the topic counts. *A guess until it is searched:* taking one's own row back comes before other entries of that topic, as a change of who may write does. Otherwise somebody could hold up whoever wants to take down an old price in a busy market, with entries of their own. What could speak against it is a crowd that leaves at once and holds up the thing.
 
-**A standing order is what fills a row again.** `{ lays: a row, every, from, until }` stands in my topic. When it is due anybody may set it off, once in each period, and it lays that row from my balance, or nothing if there isn't enough. **A period that was missed is not made up for,** unless the owner wrote so. Otherwise a page nobody opened for a year pays twelve times at once. So a subscription or an agent's month needs no money set aside for later months. It is the one thing by which somebody else's entry spends from my topic, and giving one needs the right `grant` ([13-people.md](13-people.md) §2.4).
+**A standing order is what fills a row again.** `{ lays: a row, every, from, until }` stands in my topic. When it is due anybody may set it off, once in each period, and it lays that row from my balance, or nothing if there isn't enough. **A period that was missed is not made up for,** unless the owner wrote so. Otherwise a page nobody opened for a year pays twelve times at once. So a subscription or an agent's month needs no money set aside for later months. It is the one thing by which somebody else's entry spends from my topic, and giving one needs the right `grant` ([13-people.md](13-people.md) §2.4). *Never twice in one period* is proved of the function that says what to lay (`once_each`).
+
+*Why it is a row and not a program in my topic:* only the owner may lay a row from their balance. A program that does it would speak with my voice, and whoever could change it would have all I own. The choice belongs one step later: the row that is laid can name a program, and that one decides within it.
+
+**A balance is shown in two parts:** what is free, and what others may still take or what I have bound.
 
 **A device's daily limit counts what it lays,** in the same way as what it pays. Otherwise a stolen phone would lay a row for the thief.
 

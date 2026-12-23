@@ -153,7 +153,9 @@ digest = H("chronolog-ledger/change/v1", person, CBOR(change))
 
 - It counts whatever its running number, and moves none. When the ledger gets another orderer ([09-LEAST-WORK.md](09-LEAST-WORK.md) §4), a later entry of the same device could otherwise get in first and kill the removal.
 - Whether the signers may make it is judged by the rights at its place, as always.
-- A device that is removed already is passed over, so doing it twice does no harm. If it is refused, it is free (§8.4).
+- **It is always free, also when it is accepted,** and is never refused for lack of money or of free transactions. Otherwise a thief who empties the account also keeps the owner from locking them out. What it costs was paid when the device was added (§9.2).
+- **It has to take off at least one device that still stands,** or it is refused (`person:nothing_to_remove`). A device that is removed already is passed over beside others. It writes no mark for `once` and needs none: a removed main key never comes back, so the same removal can't count twice.
+- *So nobody can fill a ledger with free removals:* each one that counts uses up a device that somebody paid to add, and a person without a row has nothing to remove. A device that was never entered can't pay, so nobody has to remove one.
 - **It comes before every payment,** as every change of the list does, and where members vote it is dated a few seconds ahead ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3). So whoever has the stolen phone can't hold it up with small entries.
 - It has a last minute like any other entry, by the kit a day after it was signed. If it runs out without having counted, the person's device says so and offers to sign it again.
 
@@ -469,7 +471,7 @@ issuer, to, who: Id | ["creator"] | ["account", i]
 |---|---|
 | Accepted | charged |
 | Refused in stage two: a wrong signature of another person, a consumed object, a contract that says no, a repeated request, a named payer who has too little | charged to the sender, since the work was done |
-| A change that only removes devices, refused in stage two | free. It moves no number (§4.2), so it could be charged again and again |
+| A change that only removes devices, accepted or refused | free (§4.2). It was paid for when the devices were added |
 | Refused in `pay`: outside its time, other rules, a number that does not count, too large to check, an import the rules don't take, too little money, a balance frozen in the fee's asset, a sender's device that was removed | free |
 | No room left in the batch | neither. The entry waits for the next one (Spec 11 §5) |
 | `late`: kept out for longer than the domain's window | free. It never reaches the rules. The person signs again, with the same `once` |
@@ -499,7 +501,7 @@ What gets past all this comes from an account with money or with free transactio
 **A refusal that is charged moves the device's number** (§7.1), so the same entry is dead from then on. That needs no list of charges and no window, and holds across every change of price, config or program, since the number stays in the device's row.
 
 - An entry whose id is in the log already is not taken again.
-- The one kind of entry that moves no number, a change that only removes devices, is free when it is refused. Once it was accepted, `once` refuses it from then on.
+- The one kind of entry that moves no number, a change that only removes devices, is always free. Once it was accepted there is nothing left for it to remove, and it is refused from then on.
 - A charge goes back together with its batch when that is given up after a change of orderer. The entry can then be charged anew, and has still been charged once in the history that counts.
 
 *To be proved:* no entry is charged twice, in any run, also across changes of the config.
@@ -526,7 +528,7 @@ What gets past all this comes from an account with money or with free transactio
 - the sender and each person whose signature is there, for the body or a statement: their device's row. Each once;
 - for an act: the person's row, and the rows and devices of those who sign; a device for each id in `remove` and each card in `add`; for `renew` that device;
 - for each entry in `freezes`: the asset's definition, and the holder's row in `freezes/<asset>`;
-- the mark for `once.id`;
+- the mark for `once.id`, but for a change that only removes devices;
 - for a plain payment: the device, the two balances, the mark, and with a price the balance the fee goes to and what the payer has used of the free transactions;
 - in the general form: each balance that the body names, and with a price the sender's and the payer's in the asset of the fee, the one it goes to, and what the sender has used of the free transactions. One that is named anyway counts once.
 
@@ -544,6 +546,7 @@ What gets past all this comes from an account with money or with free transactio
 | Each device or person whose row is read or written, each balance, each mark, each entry in `freezes` | 1,000 |
 | Each mark that is for good (§10), beside the 1,000 | 3,000 |
 | `pay` with a price, beside its balances | 3,000 |
+| Each card in `add`: its later removal, by an entry of its own | what that entry counts |
 
 The largest act counts about 160,000, and 512 KiB full of signatures about 600,000 (calculated with the form before this one, which differs little). All of it is far below 4,000,000. The whole count is known from the bytes, so `bound` answers for `pay` as for the rest.
 
@@ -603,13 +606,13 @@ The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 
 
 **Open: one list of devices, and not two.** The ledger's row of the person says who speaks for them here, and Chronolog says which devices the account has. A device that is removed only in the ledger's row could go on proving by the seat. *Nothing hidden is offered before that is settled.*
 
-The direction is that the account's own log is the list (Chronolog's `docs/SIGNER_REMOVAL.md`, branch `changes-that-wait`, decided and not built). Only the person's own keys sign its steps, and anybody may hand a step to a ledger. The ledger would then write the rows of the devices from that step, so a payment costs what it does now, and it would keep only limits, rights and running numbers. Waiting times and helpers leave this spec once these have an answer there:
+**The direction: one rule and one act, and a list in each ledger** (agreed 2026-12-23, being searched and written down; until then the rules of this spec hold).
 
-1. *Helpers.* That rule has three keys: passkey, recovery code, more than half of the devices. Friends who help are not among them.
-2. *A lost phone, at once and with one key.* Here a device that may change others takes off one that may not. There one key alone waits, 7 days by default.
-3. *Who counts the days for somebody without a service.* Here the ledger does.
-4. *Two steps after the same list.* There each device may keep the one it holds. A ledger needs one answer for all its members.
-5. *One person in two ledgers.* If both are shown the same step, whoever reads both sees that it is the same person. With a first key for each ledger the list doesn't show that.
+- *One rule* for how a list of keys changes stands in Chronolog (`docs/SIGNER_REMOVAL.md`), for accounts and for ledgers. This spec then gives only what is a ledger's own: fresh keys for each ledger, and the ledger's dates in place of a service's word for the waiting days. **The account never appears in a public ledger,** or whoever reads two ledgers would see that it is the same person.
+- *One act:* "I lost this phone". The person's other devices then sign the removal in each ledger, and Home shows where it isn't done yet. *What that can't hide:* ten removals within a minute let somebody who watches all ten ledgers guess that it's one person.
+- *Within a ledger, row and seat change in the same entry,* and the seat belongs to the ledger's person, with that ledger's keys.
+- *Any standing device switches off another one's right to pay at once,* also when it has been switched off itself. Only two keys switch it on again. Switching only goes one way, so whoever starts, the owner can stop a thief's phone with any device left. It empties the seat too, or the phone could go on paying hidden. **It names the list it was made under.** Otherwise somebody could enter it again after the owner has switched the device on.
+- *Open:* helpers, as a fourth key or by putting a recovery key together. Taking one of them out, seeing who helped, and that nobody ends up holding the whole key would be lost with the second.
 
 ## 11. What replaces roles, offices and the rest
 
@@ -782,6 +785,7 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 | `person:key_used` | `add` names a main key that is or was a device of the person | two |
 | `person:bad_renewal` | the new card breaks a rule of §4.5: its start, its daily key, a limit that rises, another right | two |
 | `person:too_many` | more than 16 devices | two |
+| `person:nothing_to_remove` | a change that only removes, and every device it names is removed already | two |
 | `person:no_way_back` | no change device and no helpers would be left | two |
 | `person:nothing_waits` | `stop` or `finish` without a waiting change | two |
 | `person:other_change` | the digest is not that of the waiting change | two |
@@ -912,7 +916,7 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 4. **The rights stand in the card**, since the row has no room beside number, day and amounts, and the card is at hand wherever they are needed.
 5. **At most two limits, each below 2^96.** That is what the row has room for: the asset people pay with, and the one fees are paid in.
 6. **A running number instead of the date of the last entry.** With a date, one entry dated far ahead would lock the device out (Spec 15 §2). It also takes the place of a number for the daily key, a mark for each number used, a number for each renewal, and the list of charges.
-7. **A change that only removes devices stands outside the numbers** (§4.2), and is free when refused. Nothing may get in the way of removing a stolen phone.
+7. **A change that only removes devices stands outside the numbers** (§4.2), and is always free (2026-12-23). Nothing may get in the way of removing a stolen phone.
 8. **A device is named by its main key.** A card's hash changes with each renewal, and a counted number can move when an entry comes late or batches are given up after a change of orderer.
 9. **A co-signer uses the main key.** Only the sender's number is counted, so a daily key could otherwise use one number twice.
 10. **The waiting change is a digest.** Kept in full it would be up to 7 KB, and every step that reads the person would have to count it.
