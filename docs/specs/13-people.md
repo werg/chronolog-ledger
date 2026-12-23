@@ -33,7 +33,7 @@ Everything of one person lies in their topic, `account/<id>` (Spec 14 §2). An o
 
 | Row | Its place in the topic | Row, greatest size | Who can change it |
 |---|---|---:|---|
-| The person | one | CBOR, 2,709 | the person's keys, by the acts of §4 |
+| The person | one | CBOR, 2,751 | the person's keys, by the acts of §4 |
 | A device | the id of its main key | record, 64 | the device by what it enters, the person by changing it |
 | A balance | the asset's id | 17 | anyone can pay in |
 
@@ -52,12 +52,13 @@ What else lies there (objects, permissions, the marks of `once`, what was used o
   asks:      { passkey, code, half },                  for each null, or { madeMs, waits: null | { step: Id, sinceMs } } (§4.3)
   former:    [ { list: Id, untilMs, by: 1..3 } ],      0 to 2 lists that can still be gone back to, and what made the step after (§4.5)
   paid:      bool,                                     whether the next step is paid for already (§4.7)
-  seat:      null | Id }                               the commitment to the person's secrets (§10)
+  seat:      null | Id,                                 the commitment to the person's current secret (§10)
+  lasting:   null | Id }                               that to their lasting one, written once and never again
 ```
 
 - **No row** means: this person has one device, the first key, with all rights and no limit, and no proofs. That holds for every id, so nobody has to register.
 - **At least one standing device, always.** So more than half of the devices is a key that every person has.
-- In the largest case the row has 2,709 bytes (calculated).
+- In the largest case the row has 2,751 bytes (calculated).
 
 ### 2.2 The devices
 
@@ -131,7 +132,7 @@ A signature can say that it is the first key's (`kind: "first"`, §6.2). It coun
 4. Taking over the state under a new program checks and proves that it keeps all these rows, marks included (Spec 12 §5).
 5. A person's row is made in one way only: by the first key, while there is none. An object's account (`objectPrincipal`) has no key, so it can never have one.
 
-**Another ledger is another person.** There somebody has no row, so a first key used twice would still speak for them. A device therefore makes a fresh first key for each ledger, **and fresh proof keys too:** it seals their private halves to the passkey's and the code's own keyring in the account, and deletes them. So nobody types anything in, and the ledgers don't show that it is one person. A bad device gains nothing by that, since it names the proofs of a new ledger anyway. If somebody uses one key in several, the client writes their row in each, and removes a lost device in each. It says so where a person looks at their devices. This matters most for vaults: a vault that closes pays at home to the id that had the money away. So whoever holds something away has their row written at home too, before the first deposit.
+**Another ledger is another person.** There somebody has no row, so a first key used twice would still speak for them. A device therefore makes a fresh first key for each ledger, **and fresh proof keys too:** it seals their private halves to the passkey's and the code's own keyring in the account, and deletes them. So nobody types anything in, and the ledgers don't show that it is one person. *For a name that nobody shall connect with the person* they lie in the names' own box instead, which helpers can't bring back (§10.2). A bad device gains nothing by that, since it names the proofs of a new ledger anyway. If somebody uses one key in several, the client writes their row in each, and removes a lost device in each. It says so where a person looks at their devices. This matters most for vaults: a vault that closes pays at home to the id that had the money away. So whoever holds something away has their row written at home too, before the first deposit.
 
 ## 4. Changing a person
 
@@ -158,7 +159,7 @@ act = { kind: "step", step }                          the next list
     | { kind: "off",  device: Id, after: Id }         switches a device off (§4.4)
     | { kind: "card", add: [ card ], remove: [ Id ], own: null | card }       card devices (§4.4)
     | { kind: "renew", card }                         a new card for the sender's own device (§4.6)
-    | { kind: "seat", commitment }                    the current secrets (§10)
+    | { kind: "seat", commitment, lasting: null | Id }   the current secret (§10); the lasting one the first time only
 
 step = { after: Id, devices: [ card | Id ], proofs, helpers, threshold, waitMs }
 yes  = { person: Id, key: bytes[1952], signature: bytes[3309] }       sorted by the key's id
@@ -599,8 +600,10 @@ The largest act counts about 160,000, and 512 KiB full of signatures about 600,0
 A request that is made twice must happen once: a click repeated, or the same bill paid from the phone and from the window. `once` sees to that if both have the same id (Spec 14 §3). So the id follows from the name of the thing, in every ledger alike:
 
 ```text
-once.id = end ‖ the first 28 bytes of the id that Chronolog gives the request: the hash of log, name and end
+once.id = end ‖ the first 28 bytes of the id that Chronolog gives the request: the hash of log, person, name and end
 ```
+
+The person is in it, so two names of one human who pay the same bill don't show the same id.
 
 **Nothing secret is in it.** So every device of a person comes to the same id, also a new one after all others were lost. *What that costs:* whoever may read the ledger can test whether somebody's request had a certain name. They see who paid whom and how much anyway. **Where the name would tell more than that, whoever writes the bill puts 16 random bytes into it**, and all the payer's devices get them with the bill. The kit does so unless an app says otherwise. Whoever cannot read the ledger learns nothing, since every transaction has a salt and what they may be shown rests on that.
 
@@ -608,7 +611,7 @@ once.id = end ‖ the first 28 bytes of the id that Chronolog gives the request:
 
 - *Their marks lie apart,* in a map that only an entry with a valid proof can write to. In the payer's topic a mark would name the payer. And nobody can check that a plain `once.id` is the hash of a name: in a shared map, whoever sees a hidden payment on its way could use up its mark with a payment of their own.
 - *They need a form of their own,* since the card and the entry before give the payer away.
-- *The same bill after a change of secret.* A mark that comes out of a proof is made from a secret of the person, and the current one changes when a device is removed. Then the same bill would get a new mark and could be paid twice. **So a person has two secrets for each log: one that changes when a device is removed, and one that stays.** The commitment covers both in the same 32 bytes, and the mark is made from the one that stays. *As far as it is:* the proof exists. It shows that somebody in that list has a certain right, and which mark their lasting secret gives. **It says nothing about a payment:** neither the amount nor that the payer has it. It has passed its writer's forgery tests: 1,438,772 changed cells over six tables, none accepted that shouldn't be, 360 of them tried as real proofs too. For up to 1,024 people it has 330 KB and takes 184 ms, one step more than an ordinary right. That was measured natively on a busy server; in a browser this one has not been measured, and no proof on a phone. **Nobody outside has reviewed it, so nothing may rely on it yet.** It keeps people from paying twice by mistake. It doesn't show others that somebody hasn't paid twice, since the log can't tell whether they named another lasting secret.
+- *The same bill after a change of secret.* A mark that comes out of a proof is made from a secret of the person, and the current one changes when a device is removed. Then the same bill would get a new mark and could be paid twice. **So a person has two secrets for each log: one that changes when a device is removed, and one that stays.** Each has a digest of its own in the person's row. The one for the secret that stays is written once and never changed, so nobody can take another one to be counted twice. The mark is made from the one that stays. *As far as it is:* the proof exists. It shows that somebody in that list has a certain right, and which mark their lasting secret gives. **It says nothing about a payment:** neither the amount nor that the payer has it. It has passed its writer's forgery tests: 1,438,772 changed cells over six tables, none accepted that shouldn't be, 360 of them tried as real proofs too. For up to 1,024 people it has 330 KB and takes 184 ms, one step more than an ordinary right. That was measured natively on a busy server; in a browser this one has not been measured, and no proof on a phone. **Nobody outside has reviewed it, so nothing may rely on it yet.** It keeps people from paying twice by mistake. (Measured with both secrets in one digest, before this was decided on 2026-12-23.)
 - *Open: a removed device* still has the secret that stays. Under a state from after its removal it can no longer prove anything (under an older one it can, for as long as somebody still takes that state). And it can test whether the person paid something whose name it guesses.
 - *Open: all devices lost, and Home not recoverable.* Then the secret that stays is gone, and nothing recognises the old marks. So hidden payments are only offered where that secret is sealed to the person's group in Home, and a client says before the first one: "If you lose all your devices and can't recover your Home, this ledger will no longer recognise bills you have already paid. You could then pay one twice." This only guards a person against their own mistake, so nobody else may rely on it.
 - *The end can be read,* so it has to be one of a few set times.
@@ -640,7 +643,7 @@ The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 
 
 **"There is a mark" does not yet mean "it was paid".** A stolen device signs as the same person, and can use up the id of a coming bill with a tiny payment. So before a client says "paid", it looks at the transaction that the mark names by its id, and compares what it did with what was wanted. If it is another one, the client says so and takes a new name. *A mark therefore holds the id of its transaction.*
 
-**The person's secrets** prove who somebody is without giving a name (`PROOFS_BY_DESIGN.md` §3.2). Nothing else in this spec needs them. They are two times 32 random bytes for each person and log: one that changes when a device is removed, and one that stays. They are never derived from a device's key, or they would go with the device. **Which one is current stands in one place, as a commitment to both: `seat` in the person's row.** The rules never see a secret.
+**The person's secrets** prove who somebody is without giving a name (`PROOFS_BY_DESIGN.md` §3.2). Only what is hidden needs them (§10.1, §10.2). They are two times 32 random bytes for each person and log: one that changes when a device is removed, and one that stays. They are never derived from a device's key, or they would go with the device. **Which one is current stands in one place, `seat` in the person's row, and the lasting one beside it.** The rules never see a secret.
 
 **The list that hidden proofs rest on is worked out from these rows,** and no entry writes to it. It has one seat for each person of this ledger, with this ledger's keys. Chronolog's `seats` has one for each account, which a public ledger never names; the code that makes a seat is the same (`seat.rs`).
 
@@ -654,7 +657,7 @@ The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 
 
 **The daily key and the end of the device's chain are not kept there and go into no backup** (Spec 14 §4.1).
 
-**When a device is removed, its proofs have to end too.** The entry that removes a device, or switches it off, also empties `seat`, until one of the devices that stay writes a new commitment, unasked (`seat`, §4.2). A device that is switched off can't. The removed device keeps the old secret and can prove nothing under a later state. Helpers who recover a person cannot make a secret for them, and the first new device does.
+**When a device is removed, its proofs have to end too.** The entry that removes a device, or switches it off, also empties `seat`, until one of the devices that stay writes a new commitment, unasked (`seat`, §4.2). `lasting` stays. A device that is switched off can't. The removed device keeps the old secret and can prove nothing under a later state. Helpers who recover a person cannot make a secret for them, and the first new device does.
 
 **"I lost this phone" is one act for the person.** It is a step in their account. Their other devices then do the same in every ledger, each with the keys of that ledger. Which key is which device there stands in the person's own private log, and Home shows where it isn't done yet.
 
@@ -684,7 +687,14 @@ Hidden = { log, domain, rules, atMs, coins, seats, marks: [ Id ], new: [ Id ], n
 - **What the proof shows:** each mark belongs to a coin under `coins`, or to an empty one of amount 0. All of them have one owner, and in the seat of the *same person* under `seats` stand their current secret and this lasting one. What goes in equals what comes out with the fee, for each asset, and every amount is below 2^128.
 - *Always the same number of marks and of new coins,* filled up with empty ones. Otherwise their number would tell something. Three of each allow one coin of the asset, one for the fee and one more to join small ones.
 
-**A ledger chooses it in its config,** and without that choice there is none (`hidden: false`). A currency that is bought with money and paid without anybody seeing who and how much may be restricted by law in some places, so whoever starts a ledger decides that knowingly. If it is switched off later, nothing more goes in, and what is inside can still be spent and taken out. Nobody loses a coin by a change of rules.
+**It is on unless a ledger switches it off in its config** (the user, 2026-12-23), and then it is the usual payment and not an extra: money lies in coins, and a balance under a name is what somebody chose to show or what a contract needs to see. *Until the condition above is met it is off everywhere.* If it is switched off later, nothing more goes in, and what is inside can still be spent and taken out. Nobody loses a coin by a change of rules. (A currency bought with money that is paid without anybody seeing it may be restricted by law in some places. That is for whoever starts a ledger to find out.)
+
+**That makes four things necessary that an extra could do without:**
+
+1. **A limit for each day.** Otherwise an open phone empties everything at once, and all of §5 is worth nothing. The proof brings a mark for "part *j* of today", *j* is seen and has to be below a number that all share, and what it spends is at most what the person has written down for one part. That amount stands hidden in the person's row beside the secrets, and rises only as limits do (§4.5). It holds for the person and not for each device.
+2. **Little to do at the moment of paying.** Most of the proof does not depend on whom one pays: that the coin is in the list, that it is one's own, that the seat is current. *Proposed:* the device proves that beforehand, whenever a coin or a new root comes, for a fresh commitment to the amount and a one-time key. Paying is then a small proof about the sum and a signature with that key.
+3. **Not everybody checks everything.** Only the members who decide on a coin's mark fetch the proof and check it. The others go by their votes, as with every topic in another shard ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md)).
+4. **Proofs don't stay.** Once the closing after it is signed, a proof can go, and its hash stays. *Reckoned with the 330 KB of the seat alone:* ten payments a second are 3.3 MB a second for whoever checks them, and 285 GB a day if anybody kept them. For whoever checks the ledger later, one proof that many proofs were right could take their place. It needs none of the payers' secrets, so anybody can make it, and nobody waits for it. Not built.
 
 **The way in needs no proof.** An ordinary payment pays a named amount to an `inner` instead of a person, and the ledger makes the coin from it itself. So whoever pays by name can also pay straight into somebody's coin.
 
@@ -694,7 +704,7 @@ Hidden = { log, domain, rules, atMs, coins, seats, marks: [ Id ], new: [ Id ], n
 
 **Topics.** A new coin is an *add* and conflicts with nothing. **Each mark is a topic of its own, which this entry writes.** So two payments wait for each other only if they spend the same coin, and that is just what members have to decide. A double spend is caught as anywhere else.
 
-**A stolen phone** knows the secrets and so could spend all coins. It is stopped by the seat: whoever removes it or switches it off empties the seat, and from the next signed root on it can prove nothing. The devices that stay write a new commitment with the same lasting secret, and the coins go on. **The person's id has to be in the coin's owner.** Otherwise whoever has the phone makes a person of their own, puts the stolen lasting secret into that one's seat, and goes on spending. *The daily limit doesn't hold here,* since nobody can see which device pays. So a client keeps in coins only what somebody wants to spend hidden. *Possible later:* a mark for "part j of at most J today", which bounds what can go out in a day.
+**A stolen phone** knows the secrets and so could spend all coins. It is stopped by the seat: whoever removes it or switches it off empties the seat, and from the next signed root on it can prove nothing. The devices that stay write a new commitment with the same lasting secret, and the coins go on. **The person's id has to be in the coin's owner.** Otherwise whoever has the phone makes a person of their own, puts the stolen lasting secret into that one's seat, and goes on spending. What it can spend until then is bounded by the limit for the day (above).
 
 **What a fault in the proof could cost is bounded.** Money gets into the list by an ordinary payment and out by `out`, both in the open, and a row counts for each asset how much is inside. **No more can come out than went in.** So somebody who can forge proofs takes at most what others have in the list, and never makes money in the rest of the ledger. The conservation checker sees both ways and that row, and needs no proof.
 
@@ -708,9 +718,19 @@ Hidden = { log, domain, rules, atMs, coins, seats, marks: [ Id ], new: [ Id ], n
 **Open**
 - *Size and work.* The proof for a seat alone has 330 KB. This one shows more, and everybody who checks the ledger has to check it. Whether it fits into the 524,288 bytes of a step that can be disputed is not known. It decides whether ledgers with vaults can offer this.
 - *The marks stay for good,* 32 bytes and their row for each coin spent. The price has to cover that (§9.2).
-- *Whether the lasting secret can be changed.* Today nobody can tell if somebody names another one. **Proposed:** the seat holds two commitments side by side, one that changes with each removal and one that is written once. That needs no proof and 32 bytes more. Only then can something be counted for good for each person, such as a validator's place. It is decided with `PROOFS_BY_DESIGN.md`.
+- *Whoever loses the lasting secret* gets no other one in this row. They begin as a new person.
 - *How old the two roots may be:* as above for seats. A coin can be spent once a signed root has it, so not in the same moment it arrives.
 - *Contracts* see such money only once it has come out. Hidden amounts inside a contract are another step ([17-LAWS.md](17-LAWS.md) §6).
+
+### 10.2 A person that is only a name
+
+*From `PROOFS_BY_DESIGN.md` §10. Design; nothing is built.* Somebody admitted once can act under a name that nobody can connect with them. **In the ledger a name is a person like any other,** with a first key of its own. What differs:
+
+- **Taken off the list, a name loses what is scarce and never its money.** Elsewhere a name rests unless it proves each week that somebody admitted stands behind it. Here that proof is asked only for what is counted for each human: free payments, a vote, a validator's place. *Whoever pays the fee can pay, whatever has become of their admission.* Otherwise whoever keeps the list could freeze everybody's money by taking them off.
+- **The free payments of a month** come from one proof, "allowance *j* of at most *F*", to the name that shows it.
+- **All its keys lie in the names' own box:** first key, passkey key, code key and both secrets. Helpers can't bring them back, or together they could uncover the name. It names no helpers in its row either. **So whoever loses all devices and the code loses the money too,** and a client says that before the first payment to a name, together with the amount from which on it advises against.
+- **How many devices it has shows in the row, and when they change.** *Proposed:* a name has one standing device whose main key all the person's devices can work out, and no daily key, since two devices would use its numbers twice. If two of them pay at the same moment with the same running number, one is refused for free and takes the next one. No limit for each device then, but the one for the day. After a removal the next step names a new key.
+- *Several names of one human* pay each other only in coins.
 
 ## 11. What replaces roles, offices and the rest
 
@@ -1048,6 +1068,6 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 - Chronolog's account group has to follow the account's list of devices, and the devices have to carry each removal into every ledger (§10). That is a piece of work of its own, on the client's side.
 - **Two of three keys on one phone** is the weak point that no rule closes: the only device, unlocked, with its passkey. The limit bounds the loss, and the code gets the rest back within the wait.
 - *Being searched or still to be:* three and more places in `former`, and the sum of the limits against the thief of §4.5.
-- **The bytes of a step (§9.1)** wait for the paths of the new tree. Until they are there, nobody should rely on the largest cases fitting into 524,288 bytes: the person's row alone grew from 1,367 to 2,709 bytes.
+- **The bytes of a step (§9.1)** wait for the paths of the new tree. Until they are there, nobody should rely on the largest cases fitting into 524,288 bytes: the person's row alone grew from 1,367 to 2,751 bytes.
 - **Starting values**, to be set anew once something is measured: 16 refused free acts a key and day (§8.4), 3,000 units for a mark that is for good and the other units of §9.2, renewing 768 numbers after the start (§4.6), 7 days for the wait.
 - What a plain payment costs to prove with its device, limit, fee and `once` has to be measured with the prototypes (`PROOFS_BY_DESIGN.md` §8).
