@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { toHex, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
+import { encodeUtf8LenPrefixed, freshObjectId, prefixedHash, toHex, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
 import {
-  accountOf, allow, approve, asset, buildIntent, burn, burnFrom, cancelVesting, changeMembers, countApprovals, genesisTreasury, newCommandId, carryMotion, claimVested, consent, defineAsset, deposit, issue, makeOffer, makeOrder, motion, moveThat, asTreasury, payAll,
+  accountOf, allow, approve, asset, buildIntent, burn, burnFrom, cancelVesting, changeMembers, countApprovals, genesisTreasury, newCommandId, carryMotion, claimVested, consent, defineAsset, deposit, issue, makeOffer, makeOrder, MAX_TRIES, motion, moveThat, asTreasury, payAll,
   offer, office, officeOf, order, orderPrice, passOn, pay, readMotion, readOffer, readOffice, readOrder, readTreasury, readVesting, returnMotion, revoke, rootCapability, spendTreasury, swap, takeOffer, takeOrder, transfer,
-  signStatement, treasury, TREASURY_APPROVAL, treasuryOf, vest, vestedAt, vesting, withdrawOffer, type Group, type IntentPlan, type MotionTerms, type OrderTerms, type Signer, type VestingTerms,
+  signStatement, treasury, TREASURY_APPROVAL, treasuryOf, vest, vestedAt, vesting, withdrawOffer, type Approval, type Group, type IntentPlan, type MotionTerms, type OrderTerms, type Signer, type VestingTerms,
 } from './index.js'
+import { wire } from './codec.js'
 import { owned, TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
 const alice = testSigner('alice'), bob = testSigner('bob'), carol = testSigner('carol'), dave = testSigner('dave')
@@ -137,6 +138,24 @@ describe('shared money', () => {
       outputs: [{ ownership: owned(alice), resources: [g(5n)] }, { ownership: mint!.ownership, datum: mint!.datum, capability: mint!.capability, successorOf: mint! }] })
     expect([l.outcome(make(d)), l.outcome(make(a, b))]).toEqual(['predicate:rejected(1302)', 'accepted'])
   })
+  it('is read with its members in any order, as a genesis may have to name them', () => {
+    const { l, $, put } = world(), down = [...board.members].sort((x, y) => Buffer.compare(y.who, x.who)), t = { payee: d, returnTo: a, closesMs: 5000n }
+    const datum = (g: Group, more = {}) => wire({ ...more, members: g.members.map(m => ({ weight: m.weight, who: m.who })), threshold: g.threshold })
+    const treasuryAs = (g: Group) => ({ ...treasuryOf(board, { resources: [$(100n)] }), datum: datum(g) }), motionAs = (g: Group) => ({ ...moveThat({ ...board, ...t }, [$(100n)]), datum: datum(g, t) })
+    const unsorted = { ...board, members: down }, fund = put(treasuryAs(unsorted), 100n)
+    expect(readTreasury(fund)).toEqual(unsorted)
+    expect(readMotion(motionAs(unsorted) as never)).toEqual({ ...unsorted, ...t })
+    const plan = changeMembers(fund, [a, c], board)
+    expect([l.outcome(changeMembers(fund, [a], board)), l.outcome(plan)]).toEqual(['predicate:rejected(1302)', 'accepted'])
+    const body = buildIntent(TEST_LEDGER, { ...plan, signers: [d] })
+    expect(countApprovals(body, readTreasury(fund)!, [carol, alice].map(m => ({ statement: approve(body, m), publicKey: m.publicKey }))).weight).toBe(2n)
+    // What the module writes is sorted
+    expect(readTreasury(l.apply(plan)[0]!)!.members).toEqual([...down].reverse())
+    const [x, y] = down as [Group['members'][number], Group['members'][number]]
+    for (const bad of [{ members: [x, y, x], threshold: 2n }, { members: [x, { ...y, weight: 0n }], threshold: 1n }, { members: [x, y], threshold: 3n }, { members: [x, y], threshold: 0n }, { members: [], threshold: 1n }]) {
+      expect([readTreasury(treasuryAs(bad) as never), readMotion(motionAs(bad) as never)]).toEqual([null, null])
+    }
+  })
   it('does exactly what enough members approved apart, whoever carries it out', () => {
     const { l, $, put } = world(), fund = put(treasuryOf(board, { resources: [$(100n)] }), 100n)
     const plan = (to: typeof dave, amount = 100n): IntentPlan => ({ signers: [d], inputs: [spendTreasury(fund)],
@@ -184,10 +203,14 @@ describe('shared money', () => {
     expect(readTreasury(l.apply({ ...change, statements: given })[0]!)!.threshold).toBe(3n)
   })
   it('issues an asset that no single key made, and passes on narrow rights to mint and burn', () => {
-    const makers = genesisTreasury(TEST_LEDGER, 'mint'), enders = genesisTreasury(TEST_LEDGER, 'burn'), cents = asset(TEST_LEDGER, makers.account, { name: 'cents' })
+    const makers = genesisTreasury(TEST_LEDGER, 0), enders = genesisTreasury(TEST_LEDGER, 1), cents = asset(TEST_LEDGER, makers.account, { name: 'cents' })
     const c$ = (amount: bigint) => ({ resourceId: cents.resourceId, amount }), day = 86_400_000n
     const root = (kind: 'MintCap' | 'BurnCap') => rootCapability({ kind, resourceIds: [cents.resourceId] }, { delegationDepth: 1 })
     const l = new TestLedger([alice, bob, carol, dave], { programs: [treasury], resources: [cents], objects: [makers.found(board, root('MintCap')), enders.found(board, root('BurnCap'))] })
+    // The genesis' only objects, by their numbers, made by what the ledger's id alone says
+    const made = prefixedHash('chronolog-ledger/genesis/v1', TEST_LEDGER.logId, encodeUtf8LenPrefixed(TEST_LEDGER.domainId)), objects = [...l.state.objects.keys()].map(id => l.state.objects.get(id)!)
+    expect(objects.map(o => toHex(o.objectId)).sort()).toEqual([0, 1].map(i => toHex(freshObjectId(made, i))).sort())
+    expect(objects.map(o => toHex(o.provenance.createdTxId))).toEqual([toHex(made), toHex(made)])
     const held = (account: Uint8Array) => l.state.objects.get([...l.state.objects.keys()].find(k => toHex(accountOf(l.state.objects.get(k)!)) === toHex(account))!)!
     const limits = { perTx: 50n, period: { lengthMs: day, amount: 80n } }
     const right = (from: VersionedObject, signers: Uint8Array[], more = {}) => passOn(from, asTreasury(from, signers), d, { limits, expiresAtMs: 10n * day, ...more })
@@ -207,7 +230,13 @@ describe('shared money', () => {
     // One that takes its place ends it in the same transition
     const [next] = l.apply(right(held(makers.account), [a, b], { ends: [mint] })) as [VersionedObject]
     expect([l.outcome(make(1n)), l.outcome(make(1n, next))]).toEqual(['capability:revoked', 'accepted'])
-    l.apply(revoke(asTreasury(held(makers.account), [b, c]), next))
+    // Other members alone leave it valid
+    const others = (ends: VersionedObject[] = []) => changeMembers(held(makers.account), [b, c], { threshold: 1n, members: [{ who: a, weight: 1n }] }, ends)
+    const { state } = l
+    l.apply(others())
+    expect(l.outcome(make(1n, next))).toBe('accepted')
+    l.state = state
+    l.apply(others([next]))
     expect(l.outcome(make(1n, next))).toBe('capability:revoked')
     // Burning takes the right and the account's own leave
     const [end] = l.apply(right(held(enders.account), [a, b])) as [VersionedObject], from = (who: Uint8Array, n: bigint) => burnFrom(end, d, { from: who, resourceId: cents.resourceId, amount: n })
@@ -229,7 +258,15 @@ describe('shared money', () => {
     // Twice the same, a stranger's, one for something else, one that names another member
     const bad = [by(alice), by(dave), by(bob, other), { ...by(alice), publicKey: carol.publicKey }]
     expect(countApprovals(body, board, [by(alice), ...bad])).toMatchObject({ weight: 1n, approvals: [{ publicKey: alice.publicKey }] })
-    const { weight, approvals } = countApprovals(body, board, [...bad, by(carol)])
+    // From anyone: what is no approval at all stops none of the others
+    const { statement, publicKey } = by(alice), garbage = [{}, null, 7, { statement, publicKey: new Uint8Array(10) }, { statement: {}, publicKey }, { statement: { ...statement, core: { ...statement.core, logId: new Uint8Array(5) } }, publicKey },
+      { statement: { ...statement, core: { ...statement.core, logId: unit(9) } }, publicKey }, { statement: { ...statement, signatures: [] }, publicKey }, { statement: { ...statement, signatures: [new Uint8Array(3)] }, publicKey }] as unknown as Approval[]
+    expect(countApprovals(body, board, garbage)).toEqual({ weight: 0n, approvals: [] })
+    // Copies in a member's name that are signed wrongly cost no more than a few checks
+    const forged = { statement: { ...statement, signatures: [by(carol).statement.signatures[0]!] }, publicKey }
+    expect(countApprovals(body, board, [...Array<Approval>(MAX_TRIES - 1).fill(forged), by(alice)]).weight).toBe(1n)
+    expect(countApprovals(body, board, [...Array<Approval>(MAX_TRIES).fill(forged), by(alice)]).weight).toBe(0n)
+    const { weight, approvals } = countApprovals(body, board, [...bad, ...garbage, by(carol)])
     expect(weight).toBe(2n)
     const [now] = l.apply({ ...change, statements: approvals.map(x => x.statement) }) as [VersionedObject]
     expect([toHex(accountOf(now)), readTreasury(now)!.members.length, l.outcome(changeMembers(now, [a, b], board)), l.outcome(changeMembers(now, [d], board))])
