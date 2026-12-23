@@ -67,15 +67,14 @@ Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved 
 
 *An asset's issuer isn't among them.* Who is frozen stands in a topic of the asset, and a payment in such an asset brings the path to it.
 
-*The reason is a search* (Namlu session, 2026-12-23; I ran it again): whoever may write often can hold up my own payment with each entry they have left, and break no rule. It takes 2 to 5 messages undisturbed, 13 to 23 if all three of the table come at once, and against 20 entries of an agent it would take 82 to 125.
+*The reason is a search* (Namlu session, 2026-12-23; I ran it again): whoever may write often can hold up my own payment with each entry they have left, and break no rule. It takes 2 to 5 messages undisturbed, 17 to 23 if all three of the table come at once, and against 20 entries of an agent it would take 82 to 125.
 
-**A change of who may write comes before every other entry,** and one by two keys before one by a single key. An ordinary entry gets a vote once its date has come; a change by one key may be dated up to 5 s ahead, one by two keys up to 10 s (proposed, not measured). So nobody can date past somebody with more keys. It goes by what an entry does and not by who sent it.
+**A change of who may write comes before every other entry,** and one by two keys before one by a single key. An ordinary entry may be dated up to now, or right after the last one in its topic; a change by one key may be dated up to 5 s ahead, one by two keys up to 10 s (proposed, not measured). So nobody can date past somebody with more keys. It goes by what an entry does and not by who sent it.
 
 **Taking off a writer who can't change the list works at once with one key.** Every other change of the list needs two at once, or waits.
 
 - *Why:* otherwise a stolen phone, or an agent in its own topic, could hold up the very entry that is to stop it, by dating small entries ahead.
-- *What it gives:* the longest time no longer depends on how many entries they have left: 5 to 9 one-way messages at most, for an agent as for a stolen phone. (The same search. It leaves out hostile proposers who let rounds run out.)
-- *What it costs:* the next payment after a change of the list waits a few seconds.
+- *What it gives:* the longest time no longer depends on how many entries they have left: 5 to 9 one-way messages at most, for an agent as for a stolen phone. (The same search. Hostile proposers add up to three rounds that run out, with two among seven members.)
 
 One kind of row for writers and readers. A reader's row also holds the topic's key, sealed to them. A group is a topic whose key is itself a reader elsewhere. On a sealed page the host is no reader.
 
