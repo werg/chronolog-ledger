@@ -12,8 +12,8 @@ The ledger is meant to be a topic of a log like any other, with rules that are c
 | 4 | `CertifiedExport`, `ClaimBundle`, `AcceptancePolicy`, `LedgerProofBackendRegistry`: no source outside the tests uses them | Nothing (§3) | Only `lean-tree`, which touches the same files |
 | 5 | Taking a seat works in Node only | A seat in a page's Worker or any device, with a key of its own (§4) | Chronolog 0.4.0, and a seat key apart from the session's |
 | 6 | The members who order and the voters who govern are two lists | One vote an account ([10-MEMBER-CONSENSUS.md](specs/10-MEMBER-CONSENSUS.md) §2) | A row in Chronolog's authority |
-| 7 | Revoked keys are copied into the ledger's config | Asked of the log's authority ([12-CHANGING-THE-PROGRAM.md](specs/12-CHANGING-THE-PROGRAM.md) §4) | Batch programs |
-| 8 | A payment is signed twice: the intent, and the fact around it | Looked at with the format (spec 11) | Batch programs |
+| 7 | Revoked keys, roles of the log and `authorityCutMs` are copied into the ledger's config, so whoever runs the log can stop somebody's money | A table `people` in the rules: each person's devices and helpers, which only they change. The kit's `person` contract and its proofs are where it starts from. The `office` contract goes with the roles: a treasury does the same with members it names itself, and can change them and keep its address | Batch programs |
+| 8 | A payment is signed twice: the intent, and the fact around it | An entry that no carrier signs. The program says from its bytes which signatures make it valid | Batch programs |
 | 9 | A replica compares the ledger's program with the one its own code brings | Any program its log has bound runs (spec 12 §7) | Batch programs |
 
 **What stays of its own, and why.** The contracts' language (CRL): small, bounded, and what the Lean proofs rest on. The intent, since several people can sign one, and a vault elsewhere must be able to judge it without the log. The question period of checked vaults, which becomes one kind of evidence for everybody (`stood`).

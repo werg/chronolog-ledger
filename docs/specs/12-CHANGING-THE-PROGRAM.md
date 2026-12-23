@@ -36,7 +36,7 @@ An interface says which of these a ledger has: who can change the rules, how lon
 - The first batch whose time is at or after the effective time is the first to run with the new program. **The switch comes before everything else in that batch.** So a change or a withdrawal that stands in the same batch comes too late for the old change, and is judged as one to the new program, with a waiting time of its own.
 - *To be proved:* between the batch that completes a change and the first that runs it lie at least the `noticeMs` in force at its completion, whatever is replaced, withdrawn or shortened in between.
 - **A client shows a waiting change to everybody who holds something**, without being asked, and again shortly before it takes effect.
-- **What does not wait:** taking a key out of use, since somebody whose key was stolen cannot wait two weeks. This is also a power: the same people can stop a member's key at once. An interface says so. Which keys are out of use is a row in the log's authority, which the module asks for as of a fact's place (`asks`, spec 11 §2). It is not in the ledger's config, where it is today (`revokedPrincipals`), so it changes no hash and touches nobody else's payments.
+- **Nothing is exempt from waiting**, because nothing in the config has to be quick. The log's authority cannot take anybody's key out of use in the ledger. Whose keys may act for a person is a table of the ledger's own (`people`): a person's id is the hash of their first key, and only that person's devices and chosen helpers change the list. A device that may only pay is removed at once by one that may change devices. So a stolen phone is its owner's to stop, and nobody else's money can be stopped with it.
 
 **Whose time that is.** The log's, not a person's. How far it can be trusted depends on who orders:
 
@@ -50,12 +50,7 @@ Against the second row no rule in the log helps. A device can at least notice it
 
 **There is no quicker way for emergencies.** If a fault in the rules is found, its repair waits too, and the announcement shows the fault to everybody. A way round the waiting time would be the way everybody has to fear. A ledger that would rather have repairs quickly sets a short time and says so.
 
-**Leaving** means paying out or passing on what one holds, under the old rules. Two powers of the same two thirds can prevent it, and the waiting time alone helps against neither:
-
-- *Leaving a member's transactions out.* Against that there is [10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3, which is not built.
-- *Taking the member's key out of use*, which does not wait. So while a change is waiting, it does two things only: a key that is taken out can no longer pay others, but what it holds can still be paid out or moved to an address that the account named before the change was completed. Whoever stole the key gains nothing by that. *How an account names such an address is not designed yet.*
-
-Until both are built, the waiting time warns people. It does not protect them from two thirds who act together against them, and an interface must not say that it does.
+**Leaving** means paying out or passing on what one holds, under the old rules. The same two thirds can prevent it by leaving a member's transactions out, and the waiting time alone does not help against that. [10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3 does, and it is not built. Until then the waiting time warns people. It does not protect them from two thirds who act together against them, and an interface must not say that it does.
 
 ## 5. Taking over the state
 
@@ -86,7 +81,7 @@ Lean proves these of its own version of the rules and of the conversion. That th
 
 ## 6. What a transaction was signed for
 
-A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. So **an intent names the rules it was signed for**, as the hash of module and config, in place of the `authorityCutMs` it names today. The config holds only what waits (§4). One that is ordered under other rules is refused (`intent:other_rules`) and changes nothing; the device draws it up again and asks its person again. A change is known beforehand, so a device warns people whose offers and agreements would run out with it.
+A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. So **an intent names the rules it was signed for**, as the hash of module and config, in place of the `authorityCutMs` it names today. The config holds only what waits (§4): no revoked keys, no roles of the log, and no authority cut. One that is ordered under other rules is refused (`intent:other_rules`) and changes nothing; the device draws it up again and asks its person again. A change is known beforehand, so a device warns people whose offers and agreements would run out with it.
 
 **Nobody pays twice by signing again.** A payment from an account consumes no object. If the first was accepted under the old rules after all, a second one would go through as well. So every intent has a `commandId`, which may no longer be left out, and the one drawn up again keeps it. Then `requests` refuses the second (`intent:command_id_conflict`), also across a change of program, since that table goes over with the others (§5).
 
@@ -154,6 +149,6 @@ None of it is about money, so other programs on a log can use all of it.
 ## 11. Settled in review, and open
 
 - The default is 14 days where there are voters, and 0 where one owner decides alone, since that owner is trusted with everything anyway. An interface always shows it.
-- `roles` and `sources` wait. They decide who may act for others and whose word counts, which is as good as a rule.
+- `sources` wait. They decide whose word counts, which is as good as a rule. `roles` go: nobody who runs the log decides who may act in the ledger.
 - `intent:other_rules` also holds for a change of config only. That is simple and safe, and the price is that everybody signs again what was under way at that moment.
 - The ledger's rules can bear a judge that runs another module (§8).
