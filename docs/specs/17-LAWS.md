@@ -17,6 +17,7 @@ People and their agents submit programs that work with what belongs to others: a
 | Rental with a deposit, ride with escrow | rows, and a program that anybody may write |
 | Auction | rows, and one law: the highest bid wins |
 | Pot with shares, lending to whoever comes, insurance, automatic market maker | laws and proofs |
+| Fund that others trade for (section 4) | rows for each strategy, laws and proofs for the fund |
 
 ## 2. Rows
 
@@ -157,6 +158,45 @@ An auction house proves that the highest bid wins. **If it doesn't, people are s
 - *Whoever joins shares in what has arrived and is not yet counted.* So a device takes in what it sees before it lets somebody join.
 
 **The base laws stay in the kernel** and rest on no proof by an author: those of section 2.
+
+### What a condition may rest on
+
+| | What it can use of the log's real state | What it can't |
+|---|---|---|
+| **A check when the entry counts** | Everything the entry names, as it stands at that very place: balances, positions, who holds which badge, how much was traded today. Of topics that it doesn't write, a signed state of a set age | Rows that the entry doesn't name |
+| **A proof about the program,** made once | No single state, but *all* of them: "in every sound state, whatever anybody enters, it stays sound" | The numbers of today |
+| **A hidden proof about a state** | That something holds in a signed state, without showing whose row it is. Today only fixed questions, such as "has this right" | Conditions that somebody writes for themselves |
+
+**The first two belong together.** A check looks at the real number, such as "less than a tenth is in this asset", and the proof shows that with this check the promise holds in every state. So the check stays small, and nobody proves anything anew when the state changes.
+
+**What neither can:** the price in the world outside, which is somebody's word; that a buyer will be there tomorrow; and what somebody intends.
+
+### An example: a fund that others trade for
+
+People pay into a fund. Whoever qualifies submits a trading strategy, which gets some of the money for a time, may buy approved assets alone, and in the end all of it is back in the fund's own asset. *The core was tried in a copy of the model: the mandate of one strategy, one approved asset and one round, as an example and not in general.* The fund as a whole is design.
+
+**A mandate is a row of the fund, and the strategy never owns anything:**
+
+```text
+{ owner: the fund, what: ku, n: 1100, by: the strategy, until: day 30,
+  for each 11 at least 1 of the approved asset,
+  form: { by: the strategy, until: day 30, for each 1 at least 9 ku } }
+```
+
+- What it buys is the fund's at once, and may leave only by being sold. The ku that come back are free, so the strategy has no more say over them.
+- It can't take the money, buy anything else, pay more than 11, sell below 9 or keep what it bought. From day 30 it can do nothing.
+- *So a strategy may be written in any language and needs no proof.*
+
+**What it still can: deal with a friend at the worst prices allowed.** Buying at 11 and selling at 9 gives the friend 2 of every 11. No program can tell that from a bad trade. So the span between the two prices, times the money, is what a dishonest strategy may take in one round, and the fund sets it. A deposit of the trader's own that pays for losses first turns it into their own risk.
+
+**The fund's own program** looks after what goes beyond one row, by checks on the real state: who qualifies (a badge, a deposit, or a record of earlier rounds, which stands in the log), which assets are approved, how much one strategy and one asset may have, and at which loss a mandate ends early. For many trades in a row it hands out the next mandate.
+
+**"Back in ku by day 30" can be promised only in part:**
+
+- *Sure:* from that day the strategy can't trade, and anybody may enter the sale of what is left, for instance at a price that falls hour by hour. Nothing runs by itself, so somebody has to have a reason to do it, and the falling price gives them one.
+- *Not sure:* that somebody buys, and at which price. An approved asset is therefore one with a market, and the fund says what happens if nobody comes: it keeps the asset, or hands it out to its members in kind.
+
+**Joining and leaving only between two rounds.** Then everything is in ku, and what a share is worth is a division and needs nobody's price. In between, somebody could join at an old price and take from the others. *What is proved once, about the fund:* nobody's share changes when others join or leave, no share is paid twice, and everybody can leave at the end of a round, in ku or in kind.
 
 ## 5. How a program with laws gets in
 

@@ -62,7 +62,13 @@ What the third one replaces:
 - **`plan/<id>`, `requests` and `receipts` go.** `at` stands in the body, so it is the same whoever signs or enters. The mark goes when no try can be valid any more, so the state does not grow with every payment.
 - *What a transaction did* is answered from the log's list of outcomes, one item for each entry, refused ones too. It stands under the same root as the state, which a vote names, so that a payment can be shown to another log.
 
-**One guard more, at whoever takes a message:** a bit for each message taken (Chronolog's `in`). It has to stay, since nobody can show from a history that something was *not* used yet.
+**A message to another log is a row too,** `out/<receiver>/<id>`, like an open job. Whoever takes it leaves a mark with that id, as `once` does, and a path to that mark under a final root lets the sender take the row away. There are no running numbers: they would make all entries for one receiver wait for each other.
+
+**A message with value has no end, unless the sender writes one.** It can always be taken, nobody loses money by being late, and its mark stays for good.
+
+- *With an end:* what wasn't taken comes back to the sender, by a proof that the mark is not there. **That proof has to rest on a state from after the end and before the receiver drops its marks.** "Any state after the end" would let somebody take the message, wait until the mark is gone, and have the money back as well. So the receiver keeps the mark for a set time beyond the end, and the state says until when.
+- *Claimed by the end is in time.* A claim that waits (Spec 06) has its mark from the first day. If the claim fails, the mark goes, and the money can come back.
+- *Hidden messages with value* aren't offered. There nobody can tell which row was taken.
 
 **`consumed` goes together with the old imports.** Until then a vault rests on it: home has to tell a used deposit from an invented one. With messages, home holds the hash of each deposit or it does not. **So messages come in the same release as the new layout.**
 
