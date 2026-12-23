@@ -109,6 +109,28 @@ The **steps tree** is a binary Merkle tree of the leaves `(hash of the input, ro
 
 If every step of a claim holds, `claim.to` is reachable from `claim.from` by the rules. So if it is not, some step does not hold, and asking about that one is asking what cannot be answered. That is the whole argument.
 
+### 3.2 When the program changes
+
+> **Not built.** The host can convert a topic in pieces (`adopt`). The leaves, the judging of them and a vault that follows are still to be written.
+
+A change of the program ([Spec 12](12-CHANGING-THE-PROGRAM.md)) changes the rules, and a claim has one set of rules. So a claim ends where a change takes effect, and the next one begins there, under the new rules. A claim up to the last root under the old rules can be made before the change and after it. What the vault does then is in §8.
+
+**If the new program reads the tables as they are** (`same`), nothing comes between the two claims. The root before is the root it starts from.
+
+**If it converts them** (`converts`), the first leaves of the new claim are the conversion. It goes topic by topic, sorted by name, and each topic in pieces. A piece is a step like any other: it is shown, asked about and struck in the same way.
+
+| A piece | What it holds |
+|---|---|
+| Goes in | the two modules and their configs, the topic's name, its root before the change, its new root so far, the place to go on from, the steps left |
+| Comes out | the topic's new root so far, and the next place, or that the topic is done |
+
+* **Its size is bounded.** A piece takes a fixed number of rows, however large the topic is. So it can be shown at home, where a whole topic could not.
+* **Each piece starts where the one before it ended.** The leaf carries the place, the steps left and both roots of the topic, so nobody can leave out rows or begin in the middle. The number of steps left falls with each piece and is at most 2^20.
+* **No topic can be left out.** After the last topic, the leaves go along the tree over all topics, old and new side by side, again in pieces of a fixed size. Each topic there needs its finished conversion, and the last piece gives the new root over them all.
+* **No transaction comes between them.** All pieces have the time at which the change takes effect, and the first transaction under the new rules follows the last piece.
+* **They need no signature of their own.** What they do follows from the two programs and the state.
+* **Whether the change took effect is the authority's word.** If the conversion fails, the old program goes on, and with it the old claim. Home does not judge that. It goes by what the away ledger's authority says about which program is in force from when, in an export that also says that the authority is closed up to there.
+
 ## 4. What a quorum could lie about in a step's context
 
 | Input | What binds it | What is left to a dishonest quorum |
@@ -295,16 +317,35 @@ None of the 428 accepted transactions in the suites of the kit's contracts is ov
 
 ## 8. Versions, and changes of the rules
 
-A vault's rules never change. They name the kernel, the interpreter and the config. `contractHash`, which a committee signs, is not consulted: it says what the signers ran, and here it only matters what the steps do.
+A vault names the kernel, the interpreter and the config it was opened for. `contractHash`, which a committee signs, is not consulted: it says what the signers ran, and here it only matters what the steps do.
 
-* **When the away ledger changes its rules, its vaults can only close.** A ledger's voters, or its owner where there are none, can bind its program anew with another config or kernel. The ledger goes on, but none of its later steps can be shown at home, so no later state stands. People leave by the last one that did, and what they did since is lost.
+* **When the away ledger changes its rules, its vaults close,** unless they were opened to follow (§8.1). A ledger's voters, or its owner where there are none, can bind its program anew with another config or kernel. The ledger goes on, but none of its later steps can be shown at home, so no later state stands. People leave by the last one that did, and what they did since is lost.
   * **Rule for every interface:** whoever proposes such a change, and everyone asked to agree to it, is told beforehand that vaults know this ledger by the rules it changes, and that a vault will only close. `LedgerSession.propose` and `endorse` refuse it (`VAULT_WOULD_CLOSE`) unless the caller passes `closesVault`, whatever else the proposal contains. A page that shows proposals asks `strandsVault`.
   * They go by `checkable` in the config, not by whether a vault exists: the away ledger cannot see that. So a vault opened between the proposal and the last endorsement is covered. A change proposed before the ledger was checkable names the binding it replaces, and is refused once another has taken its place.
   * To change rules in good order: open a vault for a new ledger with the new rules, have people move over by an exit and a deposit, and only then stop the old one.
 * **A member put out of the log** by the voters can still ask for their exit at home, and another member can carry it.
 * **Home upgrading** is the more delicate case. A home whose kernel differs can no longer show old steps, and an honest poster would lose. So a change of what the kernel accepts or writes needs a new kernel name, and a home has to keep the old kernel for as long as vaults name it. If one did not, posts would fall when asked, and the vaults would close by their tips. No false state could stand.
 * **Planned:** the module a vault names becomes content of home's log, so that home need not keep old kernels itself, and a change of rules is announced a set time before ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §8).
-* **Open:** changing a vault's rules by an announcement in the away state, with enough notice for everyone who disagrees to leave under the old ones. Not built.
+
+### 8.1 A vault that follows, by choice
+
+> **Not built.** Today every vault closes.
+
+Whether a vault follows a change of the away ledger's rules stands in its terms from the start and never changes. **By default it does not.**
+
+| Terms | When the rules change |
+|---|---|
+| *does not follow* | It closes by the last state that stood under the old rules. Whoever did not watch loses only what happened after that state |
+| *follows with a notice of at least `noticeMs`* | It goes on under the new rules, if the change was known for that long. **Whoever did not watch may lose everything:** two thirds of the away ledger can name rules that pay the vault out to them |
+
+* **The least notice** a vault may name is `includeMs + 2·closeMs`, by default 21 days. So long can it take to force an exit against the away ledger's will (§5). Opening a vault with less is refused.
+* **How it learns of the change:** anybody carries it an export of the away ledger's authority. It says which rules hold from when, when that was completed, and that the authority is closed up to there. The notice runs from the completion to the time from which the rules hold.
+* **A ledger whose own waiting time is shorter than that** never makes a change the vault could follow. Whoever opens the vault is told so then, and not when the first change comes.
+* **Whoever deposits is told which kind it is,** before the deposit, and what happens to somebody who does not watch.
+
+**The way out is the same for both.** A change that the vault does not follow, or that came with too little notice, never reaches it. Posts of states up to the change still stand, so exits made before it are paid. After that no post can stand, and the tip grows old. Once it is `closeMs` old, whoever has a claim in it can start closing, and after `closeMs` more the vault pays by the tip (§5).
+
+* **Open, a third way:** following when it is *proved* that the new program keeps what the vault rests on: never more is paid out than went in, and everybody can get out. That would need no trust in the away ledger's committee, and nobody would have to watch. It depends on which foundation contracts get. The terms leave room for this third answer, and nothing more is there yet.
 
 ## 9. Privacy
 
