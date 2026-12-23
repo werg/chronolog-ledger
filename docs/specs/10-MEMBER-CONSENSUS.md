@@ -269,6 +269,11 @@ If too few are present when a period ends, the last ones who counted go on count
 - *The groups are large enough for the worst case in every period:* by whole numbers, so that less than once in a million years with hourly periods any group has a fifth of liars or more. So a period without an honest opener does no lasting harm.
 - *A captured group stays captured no longer than its period,* since the openers come from everybody.
 - *Trying out names* for a topic only chooses among the groups there are, and none of them is bad.
+- **A home for an account** *(proposal, not modelled).* An entry over an account and a contract needs the votes of two groups, about 13 KB more with four voters each (calculated). So an account may name a topic as its home, such as the market its owner uses most, and is then decided by that topic's group.
+  - *Nobody picks their voters by it.* A home counts from the second period after it was named, and the group of every topic still follows from a seed that nobody knew then. All that is chosen is with whom one goes together. Even a choice among the groups there are would do no harm, as with names.
+  - *It is named and not measured.* A rule that goes by who uses a contract most could be steered with entries.
+  - *A group is not to be overloaded.* Only so many accounts as a set limit may join a topic. If there are more, the seed says which, and the others go by their own names.
+  - A client names the home by itself, and its owner can change it.
 - *Within a period* those drawn are known, and can be bribed or attacked. A shorter one costs more presence lists.
 
 **What it costs a member,** calculated for 10 payments a member a day. Votes go to the payer, the payee and one relay, and to the whole group only for a closing or a contested place:
