@@ -33,6 +33,7 @@ Rather than starting from a globally ordered blockchain and bolting applications
 | 07 | [07-DISPUTES.md](docs/specs/07-DISPUTES.md) | *How can a vault pay only what another ledger's rules produced, even if its whole committee lies?* Owns `LedgerRules`, claims about steps, findings, and the checked vault with its posts, questions and requests. **Not for real money yet:** an outside review and the condition of its §7.2 are open. |
 | 09 | [LEAST-WORK](docs/specs/09-LEAST-WORK.md) | *What is the least work between a payment and its finality?* The agreed direction, not built: one sequence for payments and authority, each payment run once, each signature checked once. |
 | 10 | [MEMBER-CONSENSUS](docs/specs/10-MEMBER-CONSENSUS.md) | *How do the members of a ledger run it themselves, so that nobody can leave an entry out?* Built: the voters govern the log and no owner alone. Design for review: one vote a person, what the next batch must contain, entries ordered while sealed. |
+| 12 | [CHANGING-THE-PROGRAM](docs/specs/12-CHANGING-THE-PROGRAM.md) | *How does a ledger that people already use get new rules, and what can its holders rely on?* Design for review: each stretch of the log runs with the program bound for it, a change waits for a time the ledger sets, and the state goes over as it is |
 
 ## Reviews & Candidate Research
 

@@ -1,0 +1,52 @@
+{
+  "name": "@chronolog/ledger",
+  "version": "0.1.0",
+  "description": "A resource ledger as a program on a Chronolog log: money, contracts and vaults that every member checks.",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/werg/chronolog-ledger.git"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./types/ledger/src/index.d.ts",
+      "default": "./index.mjs"
+    },
+    "./kit": {
+      "types": "./types/ledger/src/kit.d.ts",
+      "default": "./kit.mjs"
+    },
+    "./program": {
+      "types": "./types/ledger/src/program.d.ts",
+      "default": "./program.mjs"
+    },
+    "./node": {
+      "types": "./types/ledger/src/node.d.ts",
+      "default": "./node.mjs"
+    },
+    "./page": {
+      "types": "./types/ledger/src/page.d.ts",
+      "default": "./page.mjs"
+    },
+    "./worker": {
+      "types": "./types/ledger/src/worker.d.ts",
+      "default": "./worker.mjs"
+    },
+    "./testing": {
+      "types": "./types/ledger/src/testing.d.ts",
+      "default": "./testing.mjs"
+    },
+    "./content/ledger-program.mjs": "./content/ledger-program.mjs",
+    "./content/crl_interpreter.wasm": "./content/crl_interpreter.wasm",
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "@chronolog/materializer": "0.3.3",
+    "@chronolog/peer-session": "0.3.3",
+    "@chronolog/prolly": "0.3.3"
+  }
+}

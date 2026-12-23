@@ -285,6 +285,7 @@ A vault's rules never change. They name the kernel, the interpreter and the conf
   * To change rules in good order: open a vault for a new ledger with the new rules, have people move over by an exit and a deposit, and only then stop the old one.
 * **A member put out of the log** by the voters can still ask for their exit at home, and another member can carry it.
 * **Home upgrading** is the more delicate case. A home whose kernel differs can no longer show old steps, and an honest poster would lose. So a change of what the kernel accepts or writes needs a new kernel name, and a home has to keep the old kernel for as long as vaults name it. If one did not, posts would fall when asked, and the vaults would close by their tips. No false state could stand.
+* **Planned:** the module a vault names becomes content of home's log, so that home need not keep old kernels itself, and a change of rules is announced a set time before ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §8).
 * **Open:** changing a vault's rules by an announcement in the away state, with enough notice for everyone who disagrees to leave under the old ones. Not built.
 
 ## 9. Privacy
