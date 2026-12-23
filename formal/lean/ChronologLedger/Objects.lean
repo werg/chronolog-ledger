@@ -400,6 +400,10 @@ theorem planId_unsigned (b : IntentBody) (signers : List PrincipalId) (digests :
   simp [planId, List.filter_append, none]
 def statementDigest (s : StatementCore) := prefixedCbor "chronolog-ledger/statement/v1" (encodeStatementCore s)
 def statementType (name : String) : Digest32 := prefixedHash "chronolog-ledger/statement-type/v1" (framedString name)
+/-- What a committee is hashed under. -/
+def committeeTag : String := "chronolog-ledger/committee/v2"
+/-- The most members a committee may have: as many as fit in the statement by which it hands over (`handoverTy`). -/
+abbrev maxCommittee : Nat := 58
 /-- The type of the statements nobody signs: what the ledger found itself. -/
 def findingType : Digest32 := sha256 "chronolog-ledger/finding/v1".toUTF8
 

@@ -210,7 +210,7 @@ export interface CommitteeConfig {
 }
 ```
 
-`committeeConfigHash = SHA-256("chronolog-ledger/committee/v1" ‖ encodeLedgerCbor(committeeConfig))`. `validateCommitteeConfig` refuses an empty roster, extra keys, a wrong key length, a `principalId` that is not the hash of `pubKey`, unsorted or duplicate members, or a weight outside `1 .. 2^64 − 1` (`qc:invalid_config`), and a total weight above `2^64 − 1` (`qc:weight_overflow`).
+`committeeConfigHash = SHA-256(encodeLedgerCbor({"chronolog-ledger/committee/v2": [{id: principalId, weight}, …]}))`, in the committee's order. The keys are not in it, since a `principalId` is the hash of its key; so a contract can compute it from ids and weights (§1.4). `validateCommitteeConfig` refuses more than 58 members (`qc:too_many_members`), an empty roster, extra keys, a wrong key length, a `principalId` that is not the hash of `pubKey`, unsorted or duplicate members, or a weight outside `1 .. 2^64 − 1` (`qc:invalid_config`), and a total weight above `2^64 − 1` (`qc:weight_overflow`).
 
 Every signature is ML-DSA-65 (FIPS 204), checked with `verifyMLDSA65Sync` unless the context supplies `verifySignature`, over one of two 32-byte preimages:
 
@@ -264,7 +264,7 @@ export interface SettlementQC {
 
 `verifySettlementQC(signable, qc, committee, ctx)` with `ctx: QCContext = {logId, domainId, contractHash, throughMs, verifySignature?}` returns `{ok: true, signedWeight, totalWeight, indices}` or the first failure:
 
-1. **Committee and format:** `validateCommitteeConfig` (`qc:invalid_config`, `qc:weight_overflow`); `qc.format` (`qc:invalid_config`).
+1. **Committee and format:** `validateCommitteeConfig` (`qc:invalid_config`, `qc:too_many_members`, `qc:weight_overflow`); `qc.format` (`qc:invalid_config`).
 2. **Context:** the signable has no `signerBitmap`; `qc.qcKind` matches the signable (execution iff it has `executedThroughMs`); `logId`, `domainId`, `contractHash` and the cut (`finalThroughMs` or `executedThroughMs`) equal the context; `qc.committeeConfigHash` and `signable.committeeConfigHash` equal `committeeConfigHash(committee)`. Otherwise `qc:context_mismatch`.
 3. **Bitmap:** length `ceil(n / 8)` (`qc:bitmap_length`); bits `j >= n` zero (`qc:nonzero_bitmap_padding`).
 4. **Count and length:** one signature per set bit (`qc:sig_count_mismatch`), each 3,309 bytes (`qc:invalid_sig_length`).

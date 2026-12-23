@@ -2,7 +2,7 @@ import type { U256 } from './u256.js'
 import type { FinalityCertificate, ProllyProof } from '@chronolog/peer-session'
 import { toCbor, encodeLedgerCbor, type CborVal } from './cbor.js'
 import { checkedUint } from './u256.js'
-import { fixedBytes, hashDomain, prefixedHash } from './ids.js'
+import { fixedBytes, hashDomain, prefixedHash, sha256 } from './ids.js'
 import { certificateRefBytes } from './final-cut.js'
 
 export type Bytes = Uint8Array
@@ -713,6 +713,10 @@ export const executionFrontierHash = (e: ExecutionFrontier) => hashDomain('execu
 export const inputFrontierHash = (f: InputFrontier) => hashDomain('inputFrontier', encodeLedgerCbor(encodeInputFrontier(f)))
 export const exportPayloadDigest = (p: CborVal) => prefixedHash('chronolog-ledger/export-payload/v1', encodeLedgerCbor(p))
 export const exportId = (c: CertifiedExportCore) => prefixedHash('chronolog-ledger/export-core/v1', encodeLedgerCbor(toCbor(c)))
-export const committeeConfigHash = (c: CommitteeConfig) => prefixedHash('chronolog-ledger/committee/v1', encodeLedgerCbor(toCbor(c)))
+export const COMMITTEE = 'chronolog-ledger/committee/v2'
+/** The most members a committee may have: as many as fit in the statement by which it hands over (Spec 06 §1.4). A larger one would find out only when it wants to. */
+export const MAX_COMMITTEE = 58
+/** Names a committee by the ids and weights of its members. An id is the hash of a key, so the keys need not be in it, and a contract can compute it too. */
+export const committeeConfigHash = (c: CommitteeConfig) => sha256(encodeLedgerCbor(toCbor({ [COMMITTEE]: c.members.map(m => ({ id: m.principalId, weight: m.weight })) })))
 export const settlementCommitPreimage = (s: CommitSignable) => prefixedHash('chronolog-ledger/qc-commit/v2', encodeLedgerCbor(toCbor(s)))
 export const executionAttestationPreimage = (s: ExecutionSignable) => prefixedHash('chronolog-ledger/qc-exec/v2', encodeLedgerCbor(toCbor(s)))

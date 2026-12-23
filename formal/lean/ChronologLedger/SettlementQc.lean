@@ -11,10 +11,12 @@ structure CommitteeMember where
 
 abbrev CommitteeConfig := List CommitteeMember
 
-def committeeConfigHash (members : CommitteeConfig) :=
-  let rows := members.map fun m => fields [("principalId", .bytes m.principalId),
-    ("pubKey", .bytes m.pubKey), ("weight", .uint m.weight)]
-  prefixedCbor "chronolog-ledger/committee/v1" (fields [("members", .array rows)])
+def memberRow (id : PrincipalId) (weight : Nat) : CborVal := fields [("id", .bytes id), ("weight", .uint weight)]
+/-- Names a committee by the ids and weights of its members. An id is the hash of a key, so the keys
+    need not be in it, and a contract can compute it too. -/
+def committeeHash (members : List (PrincipalId × Nat)) : Result Digest32 :=
+  sha256 <$> encodeLedgerCbor (fields [(committeeTag, .array (members.map fun m => memberRow m.1 m.2))])
+def committeeConfigHash (members : CommitteeConfig) : Result Digest32 := committeeHash (members.map fun m => (m.principalId, m.weight))
 
 inductive QcKind where
   | commit | execution
@@ -98,6 +100,7 @@ def signersOf (members : CommitteeConfig) (bitmap : List Nat) : CommitteeConfig 
 /-- `named` is the committee configuration the signed statement names. -/
 def verifySettlementQC (verify : VerifySignature) (s : Signable) (named : Digest32) (q : SettlementQC)
     (members : CommitteeConfig) (actual expected : QcContext) : Result Unit := do
+  require (members.length ≤ maxCommittee) "qc:too_many_members"
   require (validCommittee members) "qc:invalid_config"
   require ((members.map (·.weight)).sum < 2^64) "qc:weight_overflow"
   require (q.format = "chronolog-settlement-qc/v1") "qc:invalid_config"

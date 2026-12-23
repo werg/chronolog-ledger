@@ -835,6 +835,7 @@ function imports(): Scenario[] {
   no('another committee in place of the one that signed', context, early, { committee: mill.committee })
   no('a committee with nobody in it', 'qc:invalid_config', early, { committee: { members: [] } })
   const { members } = vault.committee, but = (i: number, change: Partial<typeof members[number]>) => ({ members: members.map((m, j) => j === i ? { ...m, ...change } : m) })
+  no('more members than could hand over', 'qc:too_many_members', early, { committee: { members: Array.from({ length: 59 }, () => members[0]!) } })
   no('members in another order', 'qc:invalid_config', early, { committee: { members: [...members].reverse() } })
   no('one member twice', 'qc:invalid_config', early, { committee: { members: [members[0]!, ...members] } })
   no('a member without weight', 'qc:invalid_config', early, { committee: but(1, { weight: 0n }) })

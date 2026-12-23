@@ -11,7 +11,7 @@ import { checkedUint, U64_MAX } from './u256.js'
 import { finalityCertificateRef, verifyProllyProof } from '@chronolog/peer-session'
 import { finalCutOf, type FinalCut, type VerifiedFinalCuts } from './final-cut.js'
 import {
-  committeeConfigHash, executionAttestationPreimage, executionFrontierHash,
+  committeeConfigHash, MAX_COMMITTEE, executionAttestationPreimage, executionFrontierHash,
   exportId, exportPayloadDigest, HostFaultError, inputFrontierHash,
   settlementCommitPreimage, encodeExecutionFrontier,
   type AcceptancePolicy, type AvailabilityClaim, type Bytes32, type CertifiedExport, type ClaimBundle,
@@ -44,6 +44,7 @@ export type QCResult = Failure | { ok: true; signedWeight: bigint; totalWeight: 
 export function validateCommitteeConfig(committee: CommitteeConfig): Failure | { ok: true; totalWeight: bigint } {
   const members = committee.members
   if (!Array.isArray(members) || !members.length || Object.keys(committee).length !== 1) return fail('qc:invalid_config')
+  if (members.length > MAX_COMMITTEE) return fail('qc:too_many_members')
   let totalWeight = 0n
   for (const [i, m] of members.entries()) {
     if (!m || Object.keys(m).length !== 3 || !(m.pubKey instanceof Uint8Array) || m.pubKey.length !== 1952 ||
@@ -102,6 +103,7 @@ export function verifySettlementQC(s: SettlementSignable, qc: SettlementQC, comm
 /** A certificate of the members `sign` answers for, one ML-DSA-65 signature per bit of the bitmap over `committee.members`. */
 export function settlementQC(committee: CommitteeConfig, qcKind: SettlementQC['qcKind'],
     sign: (member: CommitteeConfig['members'][number]) => Uint8Array | undefined): SettlementQC {
+  fits(committee.members)
   const signerBitmap = new Uint8Array(Math.ceil(committee.members.length / 8)), signatures: Uint8Array[] = []
   committee.members.forEach((m, i) => {
     const signature = sign(m)
@@ -111,10 +113,15 @@ export function settlementQC(committee: CommitteeConfig, qcKind: SettlementQC['q
   })
   return { format: 'chronolog-settlement-qc/v1', qcKind, committeeConfigHash: committeeConfigHash(committee), signerBitmap, signatures }
 }
+function fits(members: readonly unknown[]) {
+  if (members.length > MAX_COMMITTEE) throw new RangeError(`committee: ${members.length} members, but one of more than ${MAX_COMMITTEE} could never hand over to another`)
+}
 /** A committee of `members`, in the order certificates index them. */
-export const committeeOf = (members: readonly { readonly publicKey: Uint8Array; readonly weight?: bigint }[]): CommitteeConfig => ({
-  members: members.map(m => ({ pubKey: m.publicKey, principalId: principalId(m.publicKey), weight: m.weight ?? 1n }))
-    .sort((a, b) => compareBytes(a.principalId, b.principalId)) })
+export function committeeOf(members: readonly { readonly publicKey: Uint8Array; readonly weight?: bigint }[]): CommitteeConfig {
+  fits(members)
+  return { members: members.map(m => ({ pubKey: m.publicKey, principalId: principalId(m.publicKey), weight: m.weight ?? 1n }))
+    .sort((a, b) => compareBytes(a.principalId, b.principalId)) }
+}
 
 type Claim = ClosedVerifiedClaim | VerifiedClaim
 const encoded = (v: unknown) => encodeLedgerCbor(toCbor(v))
