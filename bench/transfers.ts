@@ -66,7 +66,7 @@ async function measure(members: number, accounts: number) {
   const orders = rest.map(() => createLogIdentity()), keys = rest.map((k, i) => ({ key: k.publicKeyHex, orders: orders[i]!.publicKeyHex })), payers = Array.from({ length: 64 }, () => createLogIdentity())
   const profile = members === 1 ? ordered(keys[0]!) : args.crash ? replicated(keys) : consensus(keys)
   const { genesis, facts } = createLedgerLog({ creator: owner, createdAtMs: Date.now() - 10_000, ...profile,
-    initialAuthority: rest.flatMap(k => admitAs(k.publicKeyHex, 'writer')) })
+    initialAuthority: rest.flatMap(k => admitAs(k.id, 'writer')) })
   const replicas = [owner, ...rest].map((identity, i) => new Replica(identity, orders[i - 1] ?? null, { genesis, authority: facts, payers })), [reader, ...writers] = replicas as [Replica, ...Replica[]]
   try {
     await Promise.all(replicas.map(r => r.ready))
@@ -74,7 +74,7 @@ async function measure(members: number, accounts: number) {
     await Promise.all(writers.map(w => w.call({ do: 'learn', facts: bound })))
     const link = async (a: Replica, b: Replica) => {
       const { port1, port2 } = new MessageChannel()
-      await Promise.all([a.call({ do: 'link', key: b.identity.publicKeyHex, port: port1 }), b.call({ do: 'link', key: a.identity.publicKeyHex, port: port2 })])
+      await Promise.all([a.call({ do: 'link', peer: b.identity.id, port: port1 }), b.call({ do: 'link', peer: a.identity.id, port: port2 })])
     }
     for (const [i, a] of replicas.entries()) for (const b of replicas.slice(i + 1)) await link(a, b)
     const statuses = () => Promise.all(replicas.map(r => r.call<Status>({ do: 'status' })))

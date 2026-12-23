@@ -1,5 +1,6 @@
-import { bftPolicy, committeePolicy, crashQuorumPolicy, notaryPolicy, sequencerPolicy } from '@chronolog/peer-session'
+import { bftPolicy, committeePolicy, crashQuorumPolicy, notaryPolicy, principalOf, sequencerPolicy } from '@chronolog/peer-session'
 import type { LedgerLogOptions } from './replica.js'
+import { governedBy } from './voters.js'
 
 /**
  * Presets for who makes a ledger final. Each is plain `createLedgerLog` settings to spread, and any
@@ -12,7 +13,7 @@ import type { LedgerLogOptions } from './replica.js'
  * they have it, and nothing that comes later goes before it. The same members then make the log's
  * authority final, so the ledger waits for no one else; the page's other domains stay with its owners.
  */
-export type LedgerProfile = Pick<LedgerLogOptions, 'finality' | 'ledgerFinality' | 'authorityFinality' | 'voters'>
+export type LedgerProfile = Pick<LedgerLogOptions, 'finality' | 'ledgerFinality' | 'authorityFinality' | 'signers'>
 
 /** One service or device everyone trusts (its public key, hex) makes everything final. */
 export const personal = (notary: string): LedgerProfile => ({ finality: notaryPolicy(notary) })
@@ -30,11 +31,11 @@ export interface Orderer { readonly key: string; readonly orders: string }
  * replicas deciding differently. The page's other domains stay with its owners. This is the preset
  * for value shared by people who do not trust one another. It refuses a committee that a single
  * member could break: fewer than four members, or one weighing a third or more. Nobody governs such a
- * ledger alone, its owner included (`LedgerLogOptions.voters`).
+ * ledger alone, its owner included (`governedBy`).
  */
 export function market(members: readonly CommitteeMember[]): LedgerProfile {
   const { signers, quorum } = byzantine(members)
-  return { finality: OWNERS, ledgerFinality: committeePolicy(signers, quorum), voters: members.map(m => m.key) }
+  return { finality: OWNERS, ledgerFinality: committeePolicy(signers, quorum), signers: governedBy(members.map(m => principalOf(m.key))) }
 }
 /** The same members by the keys they order with. */
 const ordering = <T extends Orderer>(members: readonly T[]) => members.map(({ orders, ...m }) => ({ ...m, key: orders }))
@@ -99,5 +100,5 @@ export function replicated(members: readonly Orderer[], options: OrderingTimes =
  */
 export function consensus(members: readonly (Orderer & CommitteeMember)[], options: OrderingTimes = {}): LedgerProfile {
   const { signers, quorum } = byzantine(members), { authority, batches } = times(options)
-  return { finality: OWNERS, authorityFinality: committeePolicy(signers, quorum, authority), ledgerFinality: bftPolicy(distinct(ordering(members)), batches), voters: members.map(m => m.key) }
+  return { finality: OWNERS, authorityFinality: committeePolicy(signers, quorum, authority), ledgerFinality: bftPolicy(distinct(ordering(members)), batches), signers: governedBy(members.map(m => principalOf(m.key))) }
 }

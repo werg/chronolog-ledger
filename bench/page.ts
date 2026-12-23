@@ -57,7 +57,7 @@ class Wire {
 }
 const [payer, payee, orderer, orders] = Array.from({ length: 4 }, () => createLogIdentity()) as [Identity, Identity, Identity, Identity]
 const { genesis, facts } = createLedgerLog({ creator: payer, createdAtMs: Date.now() - 10_000, ...ordered({ key: orderer.publicKeyHex, orders: orders.publicKeyHex }),
-  initialAuthority: [payee, orderer].flatMap(k => admitAs(k.publicKeyHex, 'writer')) })
+  initialAuthority: [payee, orderer].flatMap(k => admitAs(k.id, 'writer')) })
 await service.openLog({ genesis, entries: facts.map(publicFact => ({ domain: 'authority', publicFact })) })
 
 const closing: (() => unknown)[] = []

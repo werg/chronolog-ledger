@@ -88,7 +88,7 @@ export async function openPurchase(options: PurchaseOptions = {}) {
   const { genesis, facts } = createLedgerLog({ creator: aliceId, createdAtMs: clock.t, finality: policy,
     ...(ledgerPolicy !== policy ? { ledgerFinality: ledgerPolicy } : {}),
     domains: [{ domain: 'collab', topics: ['document'] }],
-    initialAuthority: admitAs(bobId.publicKeyHex, 'writer') })
+    initialAuthority: admitAs(bobId.id, 'writer') })
   const document = utf8(DOCUMENT_SOURCE), program = await loadLedgerProgram()
   const open = (who: LogIdentity) => openLedger({ genesis, identity: who, now: () => clock.t, content: [document, program] })
   const alice = await open(aliceId), bob = await open(bobId)

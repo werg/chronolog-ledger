@@ -19,7 +19,7 @@ type Genesis = Parameters<LedgerSession['bind']>[1]
 async function log() {
   const clock = { t: 100_000 }, now = () => clock.t, owner = createLogIdentity(), peer = createLogIdentity()
   const { genesis, facts } = createLedgerLog({ creator: owner, createdAtMs: clock.t, finality: { signers: { roles: ['owner', 'admin'] }, slackMs: SLACK, intervalMs: 0 },
-    initialAuthority: admitAs(peer.publicKeyHex, 'admin') })
+    initialAuthority: admitAs(peer.id, 'admin') })
   const a = await openLedger({ genesis, identity: owner, now }), b = await openLedger({ genesis, identity: peer, now })
   await a.session.ingestPeerFacts('authority', facts)
   const ref: LedgerTerms = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 0n, maxFuel: 10_000_000n }

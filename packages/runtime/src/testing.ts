@@ -82,12 +82,12 @@ export class LedgerNetwork {
 
   link(a: LedgerSession, b: LedgerSession): void {
     const lanes = FrameLane.pair(), stop = new AbortController(), reads = () => true
-    const [ka, kb] = [a.session.identity.publicKeyHex, b.session.identity.publicKeyHex]
+    const [ka, kb] = [a.session.identity.id, b.session.identity.id]
     // The lower key starts; two replicas of one key (a cloned member) are told apart by their order here
     const first = ka <= kb
     const ends = [
-      new PeerFactLink({ session: a.session, lane: lanes[0], peerMayRead: reads, selfReads: reads, initiator: first, signal: stop.signal, peerKey: kb }),
-      new PeerFactLink({ session: b.session, lane: lanes[1], peerMayRead: reads, selfReads: reads, initiator: !first, signal: stop.signal, peerKey: ka }),
+      new PeerFactLink({ session: a.session, lane: lanes[0], peerMayRead: reads, selfReads: reads, initiator: first, signal: stop.signal, peer: kb }),
+      new PeerFactLink({ session: b.session, lane: lanes[1], peerMayRead: reads, selfReads: reads, initiator: !first, signal: stop.signal, peer: ka }),
     ] as const
     for (const [i, on] of [a, b].entries()) {
       const link = ends[i]!

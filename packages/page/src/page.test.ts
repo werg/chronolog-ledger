@@ -32,7 +32,7 @@ async function devices(...others: Identity[]) {
   const domain = (domain: string, topics: string[], isDefaultDomain: boolean): DomainOptions => ({ domain, topics, isDefaultDomain, ...(isDefaultDomain ? {} : { factFuel: page.LEDGER_FACT_FUEL }) })
   const genesis = await createLog(host, { creator: owner, finality: notaryPolicy(host.info().anchorKeyHex, { slackMs: 1_500, intervalMs: 0 }),
     domains: [domain('app', ['notes'], true), domain(page.LEDGER_DOMAIN, Object.keys(page.ledgerPageTopics()), false)],
-    initialAuthority: others.flatMap(o => admitAs(o.publicKeyHex, 'writer')) })
+    initialAuthority: others.flatMap(o => admitAs(o.id, 'writer')) })
   const open = async (identity: Identity, access: LogOwnerAccess = 'admin', store = new MemoryBytesStore()) => {
     const app = await LogApplicationSession.open({ genesis, host, identity, store, syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     await app.sync()
@@ -97,6 +97,44 @@ describe('the ledger a page ships', () => {
     const other = await b!.ledger.consider((await a!.ledger.propose(part(x.principalId))).body)
     await expect(b!.ledger.sign(other.id)).rejects.toMatchObject({ code: 'LEDGER_NOT_A_SIGNER' })
     await expect(b!.ledger.approve((await b!.ledger.consider(mine.body)).id)).rejects.toMatchObject({ code: 'LEDGER_PROPOSAL_FOREIGN' })
+  })
+  it('takes no more than its allowance for a page whose code approves by itself, from however many devices', async () => {
+    // `home` has the person's own key, as a window outside the page does. The page runs on two devices, each with a key of its own
+    const { all: [home, one, two], sync } = await devices(createLogIdentity(), createLogIdentity()), yes = () => true
+    const { ref, me } = await home!.ledger.setUp(program), points = page.asset(ref!, me.principalId, { name: 'points' }), asset = { resourceId: points.resourceId }
+    const made = async <T>(app: typeof home, plan: Parameters<Client.LedgerClient['send']>[0], find: () => Promise<T[]>) => {
+      expect(await app!.ledger.send(plan, yes)).toMatchObject({ outcome: 'accepted' })
+      return (await find()).at(-1)!
+    }
+    const account = await made(home, { signers: [me.principalId], outputs: [page.personOf({ devices: [me.principalId], waitMs: 1000n })] }, async () => (await home!.ledger.objects()).filter(o => page.readPerson(o)))
+    const theirs = page.asPerson(account, me.principalId), has = async (of: typeof home, who: Uint8Array) => (await of!.ledger.balances(who)).get(page.toHex(points.resourceId)) ?? 0n
+    await home!.ledger.send(page.defineAsset(points, [{ to: page.accountOf(account), amount: 1000n }]), yes)
+    const keys = await Promise.all([one, two].map(async d => (await d!.ledger.status()).me.principalId)), mallory = new Uint8Array(32).fill(9)
+    const held = (who: Uint8Array) => async () => (await home!.ledger.objects({ owner: who })).filter(o => o.capability)
+
+    // Before anybody allowed it something, the page gets nothing, whatever it approves
+    await sync()
+    const tries = async (d: typeof home, plan: Parameters<Client.LedgerClient['send']>[0]) => (await d!.ledger.send(plan, yes))!.outcome
+    const straight = (key: Uint8Array) => page.pay({ from: page.asPerson(account, key), to: mallory, ...asset, amount: 1n })
+    expect(await tries(one, straight(keys[0]!))).toBe('refused:predicate:rejected(1332)')
+
+    // One allowance for the page. Its devices have parts of it, each as much as the whole
+    const whole = await made(home, page.allow({ from: theirs, to: me.principalId, ...asset, limits: { total: 20n }, delegationDepth: 1 }), held(me.principalId))
+    const parts = [await made(home, page.passOn(whole, me.principalId, keys[0]!), held(keys[0]!)), await made(home, page.passOn(whole, me.principalId, keys[1]!), held(keys[1]!))]
+    await sync()
+    const draw = (i: number, amount: bigint, part = parts[i]!) => page.pay({ from: page.asPerson(account, keys[i]!), to: mallory, ...asset, amount, allowance: { capability: part, by: keys[i]! } })
+    expect(await tries(one, draw(0, 21n))).toMatch(/^refused:capability:/)
+    // Neither device hears of the other: each spends all of it in small payments
+    for (let n = 0; n < 5; n++) for (const [i, d] of [one, two].entries()) expect(await tries(d, draw(i, 4n))).toBe('accepted')
+    for (const [i, d] of [one, two].entries()) expect(await tries(d, draw(i, 1n))).toMatch(/^refused:capability:/)
+    await sync()
+    for (const d of [home, one, two]) expect([await has(d, mallory), await has(d, page.accountOf(account))]).toEqual([20n, 980n])
+
+    // Nor does it get a larger one, or onto the list of who may spend without any
+    for (const plan of [draw(0, 1n), draw(0, 1n, whole), straight(keys[0]!), page.passOn(parts[0]!, keys[0]!, mallory),
+      page.allow({ from: page.asPerson(account, keys[0]!), to: keys[0]!, ...asset, limits: { total: 500n } }), page.addDevices(account, [keys[0]!], keys[0]!)]) expect(await tries(one, plan)).toMatch(/^refused:/)
+    await sync()
+    expect(await has(home, mallory)).toBe(20n)
   })
   it('reads and writes the same after the app was opened again', async () => {
     const mine = await devices(), owner = mine.all[0]!, { ref, me: who } = await owner.ledger.setUp(program)

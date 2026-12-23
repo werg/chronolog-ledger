@@ -1,51 +1,39 @@
-import { deviceSubjectOf, groupSubject, type AuthorityAssertion, type AuthorityRegisters } from '@chronolog/peer-session'
-
-/** The group of devices that govern a ledger together (`LedgerLogOptions.voters`). */
-export const VOTERS = groupSubject('ledger-voters')
-
-export const voterGroup = (keys: readonly string[]): AuthorityAssertion[] => {
-  if (new Set(keys).size !== keys.length) throw new Error('VOTERS_INVALID: a voter is listed twice')
-  return keys.map(key => ({ relation: 'group_member', group: VOTERS, member: deviceSubjectOf(key) }))
-}
+import type { AuthorityAssertion, AuthorityRegisters, GenesisSigners, SequencePolicy, SignerChange } from '@chronolog/peer-session'
+import { encodeKernelCbor, finalityBinding } from '@chronolog/peer-session'
+import { toHex } from '@chronolog-ledger/core'
 
 /** How many of `n` voters must agree: more than two thirds. */
 export const votersNeeded = (n: number): number => Math.floor(2 * n / 3) + 1
 
+/** A log that these devices (ids) have together, and nobody alone (Chronolog's AUTHORITY_MODEL §2.11). What its state is they sign with as many. */
+export const governedBy = (devices: readonly string[]): Pick<GenesisSigners, 'devices' | 'need' | 'roots'> =>
+  ({ devices, need: votersNeeded(devices.length), roots: { keys: devices, quorum: votersNeeded(devices.length) } })
+
 /**
  * What only the voters may do together (Spec 10 §2 goes through all that an owner holds):
- * - `govern`: the rules, the committee, the voters; `bind`: the programs; `seal`: freezing any of these for good;
+ * - `govern`: the rules; `bind`: the programs; `seal`: freezing any of these for good;
  * - `admit`: letting keys in and out of the log and its groups;
  * - `write`: giving or taking the right to pay. Grants are judged by what the role holds, not by `admit`;
  * - `moderate`: banning a member, and withdrawing a payment that is not final.
- * Whoever held one of the last three alone could stop a member's payments.
+ * Whoever held one of the last three alone could stop a member's payments. Who votes and who orders only a step changes (`changeVoters`).
  */
 export const GATED = ['admit', 'bind', 'govern', 'moderate', 'seal', 'write'] as const
 
-/**
- * The act that hands a log to its voters; nothing where it has none, or they govern it already. A person
- * counts once: several devices of one account are one voter. Every voter must belong to the log.
- */
-export function handToVoters(regs: AuthorityRegisters): AuthorityAssertion[] {
-  const members = votersOf(regs)
-  return members.length && regs.quorum === null ? [votersRule(members.map(m => {
-    const key = regs.devices.get(m)
-    if (key === undefined) throw new Error('VOTERS_INVALID: a voter does not belong to the log')
-    return key
-  }), regs)] : []
-}
+/** The act that hands a log to its voters; nothing where one owner has it, or they govern it already. Enough of them must belong to the log by then. */
+export const handToVoters = (regs: AuthorityRegisters): AuthorityAssertion[] =>
+  regs.signers.need !== null && regs.quorum === null ? [{ relation: 'quorum', quorum: { gated: GATED, approvers: 'signers' } }] : []
 
 /**
- * What makes `keys` the voters from now on, and more than two thirds of them the number needed: for
- * `LedgerSession.propose`, with the committee that goes with them (`domain_finality`) in the same
- * proposal. A key that is new to the log is admitted by the same proposal (`admitAs`, before this).
+ * What makes `next` (ids of devices that belong to the log) the voters from now on, and `orders` those who order each domain, for `LedgerSession.proposeStep`:
+ * all in one step, so there is never a committee without its voters. The new ones also sign, with one vote each, whatever the voters
+ * of before signed: the state's roots, and the closing of the log's authority.
  */
-export function changeVoters(regs: AuthorityRegisters, keys: readonly string[]): AuthorityAssertion[] {
-  const next = voterGroup(keys), before = new Set(votersOf(regs)), after = new Set(keys.map(deviceSubjectOf))
-  return [...next.filter(a => a.relation === 'group_member' && !before.has(a.member)),
-    ...[...before].filter(member => !after.has(member)).map(member => ({ relation: 'group_member' as const, group: VOTERS, member, remove: true })),
-    votersRule(keys, regs)]
+export function changeVoters({ signers, signerLists }: AuthorityRegisters, next: readonly string[], orders: Readonly<Record<string, SequencePolicy>> = {}): SignerChange[] {
+  if (new Set(next).size !== next.length) throw new Error('VOTERS_INVALID: a voter is listed twice')
+  const before = Object.keys(signers.devices), gone = before.filter(id => !next.includes(id)), come = next.filter(id => !before.includes(id))
+  const theirs = [...signerLists].filter(([, l]) => before.some(id => id in l.signers))
+  const weight = (l: (typeof theirs)[number][1]) => Object.entries(l.signers).reduce((n, [id, s]) => n + (gone.includes(id) ? 0 : s.weight), come.length)
+  return [...come.map(admit => ({ admit, lists: Object.fromEntries(theirs.map(([name]) => [name, 1])) })), ...gone.length ? [{ remove: gone }] : [],
+    ...theirs.map(([list, l]) => ({ list, settings: { ...l.settings, quorum: votersNeeded(weight(l)) } })), { need: votersNeeded(next.length) },
+    ...Object.keys(orders).length ? [{ orders: Object.fromEntries(Object.entries(orders).map(([domain, policy]) => [domain, toHex(encodeKernelCbor(finalityBinding(policy)))])) }] : []]
 }
-
-const votersOf = (regs: AuthorityRegisters): string[] => [...regs.groupMembers.values()].filter(m => m.group === VOTERS).map(m => m.member)
-const votersRule = (keys: readonly string[], regs: AuthorityRegisters): AuthorityAssertion =>
-  ({ relation: 'quorum', quorum: { gated: GATED, threshold: votersNeeded(new Set(keys.map(key => regs.accounts.get(key) ?? key)).size), approvers: VOTERS } })

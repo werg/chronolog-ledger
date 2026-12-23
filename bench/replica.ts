@@ -18,7 +18,7 @@ export interface ReplicaData {
   readonly payers: readonly Identity[]
 }
 export type Command =
-  | { readonly do: 'link'; readonly key: string; readonly port: MessagePort }
+  | { readonly do: 'link'; readonly peer: PrincipalId; readonly port: MessagePort }
   | { readonly do: 'delay'; readonly ms: number }
   | { readonly do: 'seat' }
   | { readonly do: 'bind'; readonly accounts: number }
@@ -99,12 +99,12 @@ let leave: (() => Promise<void>) | undefined
 
 let ahead: LedgerTransition[] = [], written = 0
 const commands = {
-  async link({ key, port }: Extract<Command, { do: 'link' }>) {
-    links.get(key)?.abort()
+  async link({ peer, port }: Extract<Command, { do: 'link' }>) {
+    links.get(peer)?.abort()
     const { session } = ledger, stop = new AbortController()
-    links.set(key, stop)
-    const initiator = identity.publicKeyHex < key
-    const link = new PeerFactLink({ session, lane: lane(port), peerMayRead: () => true, selfReads: () => true, initiator, signal: stop.signal, peerKey: key })
+    links.set(peer, stop)
+    const initiator = identity.id < peer
+    const link = new PeerFactLink({ session, lane: lane(port), peerMayRead: () => true, selfReads: () => true, initiator, signal: stop.signal, peer })
     // As Chronolog's own mesh of peers passes things on: over every link but the one they came by
     const off = [session.onPeerFacts(({ domain, factIds, from }) => { if (from !== link) link.push(domain, factIds) }),
       session.onAnchors((domains, from) => { if (from !== link) for (const d of domains) link.pushAnchors(d) })]

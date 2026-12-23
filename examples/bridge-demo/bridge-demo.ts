@@ -45,7 +45,7 @@ async function demoLedger(clock: { t: number }, parties: readonly LogIdentity[],
   const windows = { slackMs: SLACK_MS, intervalMs: 0 }, preset = market(members.map(m => ({ key: m.publicKeyHex })))
   const finality = { ...preset.ledgerFinality as AnchorPolicy, ...windows } as AnchorPolicy
   const { genesis, facts } = createLedgerLog({ creator: owner!, createdAtMs: clock.t, finality: { ...preset.finality as AnchorPolicy, ...windows } as AnchorPolicy,
-    ledgerFinality: finality, initialAuthority: others.flatMap(o => admitAs(o.publicKeyHex, 'writer')) })
+    ledgerFinality: finality, initialAuthority: others.flatMap(o => admitAs(o.id, 'writer')) })
   const program = await loadLedgerProgram()
   const replicas = await Promise.all([...parties, ...members, ...follow].map(who => openLedger({ genesis, identity: who, now: () => clock.t, content: [program] })))
   const [first] = replicas as [LedgerSession]

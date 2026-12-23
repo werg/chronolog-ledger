@@ -1,5 +1,5 @@
 import {
-  AnchorBook, decideDomain, resolveSettlement, settlementPolicyProblem, staticSignerSegments,
+  AnchorBook, decideDomain, principalOf, resolveSettlement, settlementPolicyProblem, staticSignerSegments,
   type AnchorStatement, type FactDecision, type SettlementPolicy,
 } from '@chronolog/peer-session'
 
@@ -59,7 +59,7 @@ export function decideAnchorFinality(input: {
   try { policy = resolved(input.policy) } catch { return { ok: false, code: 'anchor:policy_invalid' } }
   const book = new AnchorBook(input.logId, input.domain)
   for (const s of input.statements) {
-    if (!policy.keys.includes(s.signer)) return { ok: false, code: 'anchor:unknown_signer' }
+    if (!policy.keys.includes(principalOf(s.signer))) return { ok: false, code: 'anchor:unknown_signer' }
     if (book.add(s) === 'invalid') return { ok: false, code: 'anchor:invalid' }
   }
   const { decisions, finalThroughMs } = decideDomain({ book, policy, segments: staticSignerSegments(policy),
@@ -68,6 +68,6 @@ export function decideAnchorFinality(input: {
     .filter(f => f.authorTime <= finalThroughMs && decisions.get(f.id) === 'accepted')
     .sort((a, b) => a.authorTime - b.authorTime || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   const tips = new Map<string, string>()
-  for (const key of policy.keys) { const tip = book.tip(key); if (tip) tips.set(key, tip.hash) }
+  for (const key of policy.keys) { const tip = book.tip(principalOf(key)); if (tip) tips.set(key, tip.hash) }
   return { ok: true, value: { decisions, finalThroughMs, finalFacts, tips } }
 }

@@ -9,7 +9,6 @@ import {
 import { ContentAddressedStore, MemoryBytesStore, QuickJsSandbox, type BytesStore } from '@chronolog/peer-session/kernel'
 import { LedgerSession, TRANSITION, type LedgerHost } from './ledger-session.js'
 import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, LEDGER_TOPICS } from './topics.js'
-import { voterGroup } from './voters.js'
 
 // Chronolog's peer API the ledger's callers use with a session, re-exported from the pinned build.
 export {
@@ -39,15 +38,11 @@ export interface LedgerLogOptions {
    */
   readonly authorityFinality?: SettlementPolicy
   /**
-   * Devices (public keys, hex) that govern the log together once the ledger is bound (`bind`): from
-   * then on more than two thirds of them, counted by person, must agree to another committee, another
-   * program, other rules, more or fewer voters, and to who enters the log, writes or leaves (`GATED`). The
-   * owner alone can do none of it. Default: the owner governs. They act by `propose` and `endorse`.
-   */
-  readonly voters?: readonly string[]
-  /**
-   * Whose keys change who orders and who governs, by a step of the log (Chronolog's AUTHORITY_MODEL §2.11). Default: the creator's device alone,
-   * which is not enough for one. An owner names a passkey or a recovery code beside it, or nobody can ever replace a lost orderer.
+   * Whose keys change who governs and who orders, by a step of the log (Chronolog's AUTHORITY_MODEL §2.11). Default: the creator's device alone,
+   * which is not enough for one: an owner names a passkey or a recovery code beside it, or nobody can ever replace a lost orderer.
+   * With `governedBy(devices)` nobody owns the log. Once the ledger is bound (`bind`), more than two thirds of these, each person once,
+   * must agree to another program, other rules, and to who enters the log, writes or leaves (`GATED`; `propose`), and to who votes
+   * and who orders (`proposeStep`). Whoever made the log can do none of it alone.
    */
   readonly signers?: Parameters<typeof buildLogGenesis>[0]['signers']
   /** More domains of the same page log, such as an authored-order document domain. */
@@ -67,7 +62,7 @@ export function createLedgerLog(options: LedgerLogOptions) {
     grants: options.grants ?? [], ...(options.signers && { signers: options.signers }),
     domains: [{ domain: options.domain ?? LEDGER_DOMAIN, topics: LEDGER_TOPICS, isDefaultDomain: true, finality, factFuel: LEDGER_FACT_FUEL, uses: [...STANDARD_USES, ...orders.map(([name]) => name)].sort() },
       ...(options.domains ?? []).map(d => ({ finality: options.finality, ...d, isDefaultDomain: false }))],
-    initialAuthority: [...others, ...(options.initialAuthority ?? []), ...voterGroup(options.voters ?? [])] })
+    initialAuthority: [...others, ...(options.initialAuthority ?? [])] })
 }
 
 export interface LedgerSessionOptions {

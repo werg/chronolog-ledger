@@ -15,7 +15,7 @@ describe('escrow on a hostless page log', () => {
     // The agreement signs the merged document both drafted; a later edit changed the document only
     expect(document.paragraphs.map(p => p.text)).toHaveLength(2)
     expect(agreement.deal.documentDigest).toEqual(documentDigest(document))
-    expect(after.paragraphs.at(-1)).toMatchObject({ author: bobId.publicKeyHex, text: 'Please deliver on Friday.' })
+    expect(after.paragraphs.at(-1)).toMatchObject({ author: bobId.id, text: 'Please deliver on Friday.' })
     expect(provisional).toEqual({ status: 'provisional', final: null })
     expect(intention).toMatchObject({ id: effect.effectId, topic: 'ledger.consumed' })
     expect(final).toEqual({ alice: 'final', bob: 'final', effect: intention })
@@ -41,7 +41,7 @@ describe('escrow on a hostless page log', () => {
     await world.settle([world.alice])
     expect(world.alice.status(funded.result.factId)).toBe('provisional')
     expect((await world.alice.readFinal({ kind: 'object', ...heldRef(funded.escrow) })).kind).toBe('pending')
-    expect(world.alice.session.finality('ledger').waitingOn).toEqual([bobId.publicKeyHex])
+    expect(world.alice.session.finality('ledger').waitingOn).toEqual([bobId.id])
     await world.settle()
     for (const r of [world.alice, world.bob]) expect(r.status(funded.result.factId)).toBe('final')
   })
@@ -100,7 +100,7 @@ describe('escrow on a hostless page log', () => {
     expect(world.alice.status(funded.result.factId)).toBe('provisional')
     await world.settle([notary!])
     for (const r of world.replicas) expect(r.status(funded.result.factId)).toBe('final')
-    expect(world.alice.session.finality('ledger').policy).toMatchObject({ keys: [notaryId.publicKeyHex], quorum: 1 })
+    expect(world.alice.session.finality('ledger').policy).toMatchObject({ keys: [notaryId.id], quorum: 1 })
   })
 })
 
@@ -179,8 +179,8 @@ describe('the agreement document', () => {
     const world = await openPurchase()
     const { document } = await draftAgreement(world)
     expect(document.paragraphs).toEqual([
-      { author: aliceId.publicKeyHex, text: 'Purchase one desk for 100 TEST_USD.' },
-      { author: bobId.publicKeyHex, text: 'Delivery included.' }])
+      { author: aliceId.id, text: 'Purchase one desk for 100 TEST_USD.' },
+      { author: bobId.id, text: 'Delivery included.' }])
     world.clock.t = 140
     const set = await edit(world.bob, 'Delivery included, assembled.', 140, 1)
     expect(set.provisionalOutcome?.status).toBe('accepted')

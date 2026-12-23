@@ -3,7 +3,7 @@ import { accept, asset, keySigner, pay, predicate, signTransition, under, type L
 import { TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
 import { committeeConfigHash, encodeLedgerCbor, fromHex, onceId, toCbor, toHex, type LedgerImport, type GenesisForm, type LedgerConfig } from '@chronolog-ledger/core'
 import { UnitTy } from '@chronolog-ledger/crl-ref'
-import { encodeKernelCbor, notaryPolicy, ProtocolStepJournal, signerId, type SequencePolicy } from '@chronolog/peer-session'
+import { encodeKernelCbor, notaryPolicy, ProtocolStepJournal, type SequencePolicy } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import {
   admitAs, consensus, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, loadLedgerProgram, openLedger, ordered, replicated, type LedgerProfile, type LedgerSession, type Orderer,
@@ -26,7 +26,7 @@ export const byzantine = (...weights: number[]): Kind => ({ name: `a Byzantine c
   profile: members => consensus(members.map((m, i) => ({ ...m, weight: weights[i]! })), TIMES) })
 export const BFT = byzantine(1, 1, 1, 1)
 /** The same on a log that its owner governs, and whose authority it makes final: the members only order the ledger. */
-export const OWNED: Kind = { ...BFT, profile: (members, owner) => ({ ...BFT.profile(members, owner), authorityFinality: notaryPolicy(owner, TIMES), voters: [] }) }
+export const OWNED: Kind = { ...BFT, profile: (members, owner) => ({ ...BFT.profile(members, owner), authorityFinality: notaryPolicy(owner, TIMES), signers: undefined }) }
 export const KINDS = [ONE, CRASH, BFT], COMMITTEES = [CRASH, BFT]
 
 const networks: LedgerNetwork[] = []
@@ -44,8 +44,9 @@ export async function openLog(kind: Kind, more = 0) {
   const clock = new ManualClock(1_000_000), net = new LedgerNetwork(clock)
   networks.push(net)
   const alice = createLogIdentity(), passkey = createLogIdentity(), bob = createLogIdentity(), rest = Array.from({ length: kind.members + more }, member), members = rest.slice(0, kind.members)
-  const { genesis, facts } = createLedgerLog({ creator: alice, createdAtMs: clock.t, ...kind.profile(members.map(orderer), alice.publicKeyHex),
-    signers: { proofs: { [signerId(passkey.publicKeyHex)]: 'passkey' } }, initialAuthority: [bob, ...rest].flatMap(m => admitAs(m.publicKeyHex, 'writer')) })
+  const profile = kind.profile(members.map(orderer), alice.publicKeyHex)
+  const { genesis, facts } = createLedgerLog({ creator: alice, createdAtMs: clock.t, ...profile, signers: profile.signers ?? { proofs: { [passkey.id]: 'passkey' } },
+    initialAuthority: [bob, ...rest].flatMap(m => admitAs(m.id, 'writer')) })
   const disks = new Map<Identity, Disk>()
   const diskOf = (who: Identity) => { if (!disks.has(who)) disks.set(who, disk()); return disks.get(who)! }
   /** A replica of `who`, on their disk or another; a member's has the journal of the key they order with, new if there is none yet. */

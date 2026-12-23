@@ -39,10 +39,10 @@ describe('ledger presets', () => {
     }
   })
   it('lets members order with a key that is no device\'s, and count by the same weights with both', () => {
-    const { ledgerFinality, authorityFinality, voters } = consensus(orderers.slice(0, 4).map((m, i) => ({ ...m, weight: i ? 3 : 4 })))
+    const { ledgerFinality, authorityFinality, signers } = consensus(orderers.slice(0, 4).map((m, i) => ({ ...m, weight: i ? 3 : 4 })))
     expect(new Set(sequenceMembers(ledgerFinality as SequencePolicy).map(m => `${m.key}/${m.weight}`))).toEqual(new Set(orders.slice(0, 4).map((k, i) => `${k}/${i ? 3 : 4}`)))
     expect(JSON.stringify(authorityFinality)).toContain(keys[0]!)
-    expect(voters).toEqual(keys.slice(0, 4))
+    expect(signers).toMatchObject({ devices: ids.slice(0, 4).map(i => i.id), need: 3 })
     expect(() => domainsOf(ordered({ key: keys[0]!, orders: keys[0]! }))).toThrow('ORDERING_KEY_IN_USE')
   })
   it('lets any two of three close the authority of a ledger with one orderer', () => {

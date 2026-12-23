@@ -20,7 +20,7 @@ async function page(sealed: boolean) {
     ({ domain, topics, isDefaultDomain: false, ...(sealed ? { privacy: { content: { group } } } : {}), ...more })
   const genesis = await createLog(host, { creator: owner, finality: notaryPolicy(host.info().anchorKeyHex, { slackMs: 1_500, intervalMs: 0 }),
     domains: [domain('app', ['notes'], { isDefaultDomain: true }), domain(LEDGER_DOMAIN, Object.keys(ledgerPageTopics()))],
-    initialAuthority: admitAs(member.publicKeyHex, 'writer'), ...(sealed ? { initialGroups: [groupEpoch(group, key)] } : {}) })
+    initialAuthority: admitAs(member.id, 'writer'), ...(sealed ? { initialGroups: [groupEpoch(group, key)] } : {}) })
   const device = async (identity: typeof owner) => {
     const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     open.push(app)

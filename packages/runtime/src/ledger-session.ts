@@ -14,7 +14,7 @@
  */
 import {
   BATCH_LIMITS, factFuelOf, proposalIdOf, putGenesis, sequenceBatchDigest,
-  type AuthorityAssertion, type BindRegister, type DomainLogGenesis, type FinalCut, type LogApplicationSession, type LogSession, type LogSessionSnapshot,
+  type AuthorityAssertion, type BindRegister, type DomainLogGenesis, type FinalCut, type LogApplicationSession, type LogSession, type LogSessionSnapshot, type SignerChange,
 } from '@chronolog/peer-session'
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
 import {
@@ -171,10 +171,11 @@ export class LedgerSession {
   }
 
   /** An authority act. Where the log has a service, that must hold what the act names first. */
-  private async act(what: string, assertions: readonly AuthorityAssertion[], content: readonly string[] = []) {
+  private async act(what: string, assertions: readonly AuthorityAssertion[], content: readonly string[] = []): Promise<string> {
     if (this.session.host && content.length) await this.session.publishContent(content.map(ref => ref.slice('cas:sha256-'.length)))
     const result = await this.session.submitAuthority(assertions)
     if (!result.ok) throw Object.assign(new Error(`${what} refused: ${result.code}` + (result.reason ? `: ${result.reason}` : '')), { code: result.code })
+    return result.factId
   }
 
   /** Put content that an authority act is to name into this replica's store, and return its ref. */
@@ -193,7 +194,7 @@ export class LedgerSession {
   /**
    * Make the ledger: bind `program`, a module's bytes (`loadLedgerProgram`), to the ledger's topics. The binding names the genesis and never a state: the module
    * makes the first state from it on every device, and refuses one that its rules do not allow. An authority act: the caller needs `bind` (owner or
-   * admin). Where the log names voters (`LedgerLogOptions.voters`) the same act hands it to them, and it is the last the owner does alone.
+   * admin). Where a group has the log (`governedBy`) the same act hands it to them, and it is the last the owner does alone.
    */
   async bind(program: Uint8Array, genesis: GenesisForm | Uint8Array = {}, config: Partial<LedgerConfig> = {}): Promise<void> {
     const module = await this.putContent(program), initialState = await this.putContent(genesis instanceof Uint8Array ? genesis : encodeGenesis(genesis))
@@ -216,7 +217,7 @@ export class LedgerSession {
   }
 
   /**
-   * Propose acts that need the voters (`VOTERS`), as one of them: they apply together, once more than
+   * Propose acts that need the voters (`GATED`), as one of them: they apply together, once more than
    * two thirds agree. Returns what `endorse` takes. Acts that leave a vault only to close
    * (`strandsVault`) are refused unless the caller says it knows (`closesVault`).
    */
@@ -225,6 +226,15 @@ export class LedgerSession {
     const nonce = toHex(crypto.getRandomValues(new Uint8Array(16)))
     await this.act('proposal', [{ relation: 'propose', nonce, expiresAtMs: this.session.nowMs() + (options.forMs ?? PROPOSAL_MS), assertions }])
     return proposalIdOf(this.session.logId, nonce, assertions)
+  }
+
+  /** Propose, as one of the voters, who votes and who orders from now on (`changeVoters`). Returns what `endorse` takes. A step that somebody else makes first ends it. */
+  async proposeStep(changes: readonly SignerChange[]): Promise<string> {
+    return this.act('step', [{ relation: 'signers_ask', changes, step: this.lastStep }])
+  }
+  private get lastStep() {
+    const { number, hash } = this.session.authority!.latest().registers.signers.step
+    return { number, hash }
   }
 
   /**
@@ -242,12 +252,13 @@ export class LedgerSession {
   }
 
   /**
-   * Agree to a proposal, as one of the voters. The one that completes the number puts it into force.
+   * Agree to a proposal or a step, as one of the voters. The one that completes the number puts it into force.
    * Like `propose`, it refuses what leaves a vault only to close, unless the caller says it knows.
    */
   async endorse(proposalId: string, options: { readonly closesVault?: true } = {}): Promise<void> {
-    this.requireNoVaultCloses(this.session.authority!.latest().registers.proposals.get(proposalId)?.assertions ?? [], options)
-    await this.act('endorsement', [{ relation: 'endorse', proposalId }])
+    const { proposals, signersAsks } = this.session.authority!.latest().registers
+    this.requireNoVaultCloses(proposals.get(proposalId)?.assertions ?? [], options)
+    await this.act('endorsement', [signersAsks.has(proposalId) ? { relation: 'signers_say', ask: proposalId, word: { yes: {} }, step: this.lastStep } : { relation: 'endorse', proposalId }])
   }
   private requireNoVaultCloses(acts: readonly AuthorityAssertion[], options: { readonly closesVault?: true }) {
     if (!options.closesVault && this.strandsVault(acts)) throw new Error('VAULT_WOULD_CLOSE: vaults know this ledger by the rules this changes, and could only close')

@@ -69,7 +69,7 @@ it('changes its committee on the log and for a vault on another ledger, which th
   await away.net.settle()
   await away.net.run(60_000, () => away.a.session.finality(LEDGER_DOMAIN).sequence!.height > before)
   const { policy, height } = away.a.session.finality(LEDGER_DOMAIN).sequence!, last = away.a.session.sequenceCertificates(LEDGER_DOMAIN).find(c => c.batch.height === height)!
-  expect(certificateSigners(policy!, last.proof).every(k => named.includes(k))).toBe(true)
+  expect(certificateSigners(policy!, last.proof).every(k => (named as readonly string[]).includes(k))).toBe(true)
   expect(new Set([away.a, away.b, ...successors].map(head)).size).toBe(1)
   // The same true state, signed by the old committee and by the new one
   expect((await write(home, home.alice, payExit(await vault(), await prove(successors, away.members, exit.made()), mine))).outcome).toBe('predicate:rejected(1508)')

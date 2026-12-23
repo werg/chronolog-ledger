@@ -100,7 +100,7 @@ describe('the weighted settlement QC is offline evidence', () => {
     expect(verify({ signable: forged })).toEqual({ ok: false, code: 'qc:invalid_signature' })
     expect(verify({ signable: forged, qc: qcBy(run.committee, forged, [major, (major + 1) % 4]) })).toMatchObject({ ok: false, code: expect.stringMatching(/^evidence:/) })
     // Anchors of two members only: the majority cut is not final
-    const keep = new Set(run.members.slice(0, 2).map(m => m.publicKeyHex))
+    const keep = new Set<string>(run.members.slice(0, 2).map(m => m.publicKeyHex))
     expect(verify({ statements: run.evidence.statements.filter(st => keep.has(st.signer)) })).toEqual({ ok: false, code: 'evidence:cut_mismatch' })
     // A forged statement, and one from outside the committee
     const [first, ...rest] = run.evidence.statements
