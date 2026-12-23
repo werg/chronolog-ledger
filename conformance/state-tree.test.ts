@@ -12,5 +12,5 @@ it('Lean agrees with every vector of the state tree', () => {
   const vectors = fileURLToPath(new URL('./vectors/state-tree-v1.json', import.meta.url))
   const { checked, wrong } = JSON.parse(execFileSync(oracle, ['tree-check', vectors], { encoding: 'utf8' })) as { checked: number; wrong: string[] }
   expect(wrong).toEqual([])
-  expect(checked).toBe(1861)
+  expect(checked).toBe(1907)
 }, 60_000)

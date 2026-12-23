@@ -9,6 +9,9 @@ open Lean ChronologLedger
 def mainTheorems : List Name := [
   ``state_conservation, ``units_conserved, ``run_conservation, ``good_run, ``unit_minted_once, ``accepted_once,
   ``consumed_once, ``transition_stays_home, ``refused_unchanged, ``imports_attested, ``Prolly.proof_sound, ``import_judged,
+  ``StateTree.one_answer, ``StateTree.read_sound, ``StateTree.answer_or_missing, ``StateTree.whole_answers, ``StateTree.edit_sound,
+  ``StateTree.refusal_sound, ``StateTree.one_next, ``StateTree.built_state, ``StateTree.edited_state, ``StateTree.one_root_one_state,
+  ``StateTree.one_content_one_root, ``StateTree.map_rebuilt, ``StateTree.edits_any_order,
   ``import_used_once, ``predicate_decides_supply, ``genesis_described, ``described_run, ``signers_signed,
   ``owners_authorize, ``withdrawals_authorize, ``grants_by_leave, ``revocations_by_leave, ``allowances_by_leave,
   ``guarded_accepts, ``object_draw_uncharged, ``accounts_exact, ``balance_falls_by_leave, ``withdrawals_covered,

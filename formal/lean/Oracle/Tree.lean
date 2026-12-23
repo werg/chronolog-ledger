@@ -1,5 +1,6 @@
 import ChronologLedger
 import Lean.Data.Json
+import Std.Data.HashMap
 
 /-!
 # The state tree in the oracle
@@ -115,6 +116,17 @@ def refusedOf {α : Type} : Read α → Bool
   | _ => false
 def unit {α : Type} (x : Read α) : Read Unit := x.map fun _ => ()
 
+/-- Whether the theorems (`StateTreeSound.lean`) say something of a witness and a state: everything they ask for holds,
+    `NoCollision` among it. Worked out here, node by node. -/
+def met (root : Digest32) (witness : ByteArray) (state : Tree) : Bool :=
+  match openWitness root witness wide with
+  | .error _ => false
+  | .ok w =>
+    let hashes := (w.inputs ++ state.inputs).map fun x => (digits (Blake3.keyedHash x.1.hashKey x.2), x)
+    let first := Std.HashMap.ofList hashes
+    state.good && state.whole && state.digest blake == root
+      && hashes.all fun (h, x) => h != digits emptyDigest && (first[h]?.any fun y => decide (y.1 = x.1) && y.2 == x.2)
+
 def vectors (j : Json) : Check Unit := do
   same "format" ((← str j "format") == format)
   let uses ← j.getObjVal? "uses"
@@ -173,6 +185,7 @@ def vectors (j : Json) : Check Unit := do
             | _ => pure false
           pure (more && digest == t.digest blake)).toOption.getD false
       | .error _ => false)
+    same s!"proof {i} meets what the theorems ask" (met root proof whole)
     -- Any changed byte, and any shorter form, is refused
     for at_ in (List.range proof.size).filter (· % (1 + proof.size / 40) == 0) do
       let bad := proof.set! at_ (proof.get! at_ ^^^ 1)
@@ -189,6 +202,7 @@ def vectors (j : Json) : Check Unit := do
       | .ok e => pure e
       | .error _ => throw "an edit"
     let (root, witness, after) := (← bin c "root", ← bin c "witness", ← bin c "after")
+    same s!"change {i} meets what the theorems ask" (met root witness whole)
     same s!"change {i} on the whole" (rootOf (whole.edited blake edits salts) == some after)
     same s!"change {i} in the same bytes" (witnessFor whole salted (fun t => unit (t.edited blake edits salts)) == witness)
     same s!"change {i} through the witness" (rootOf (do (← openWitness root witness wide).edited blake edits salts) == some after)

@@ -451,9 +451,13 @@ def Edits.put (e : Edits) : List ByteArray → Option Edits → Read Edits
     return .inside (if steps.any (·.1 = step) then steps.map fun p => if p.1 = step then (step, new) else p else steps ++ [(step, new)])
   | _ :: _, some _ => .error (.edit "one place is changed twice")
 
+/-- The order edits are looked at in: by path, step by step, bytewise. -/
+def pathKey (path : List ByteArray) : List (List UInt8) := path.map (·.data.toList)
+def pathLE (a b : List ByteArray) : Bool := decide (pathKey a ≤ pathKey b)
+
 /-- The tree after edits, each at a path, all at once. -/
 def Tree.edited (hash : Hash) (t : Tree) (edits : List (List ByteArray × Edits)) (salted : Option Salted) : Read Tree := do
-  match ← edits.foldlM (fun all (path, e) => (e.put path all).map some) none with
+  match ← (edits.mergeSort fun a b => pathLE a.1 b.1).foldlM (fun all (path, e) => (e.put path all).map some) none with
   | none => return t
   | some e => StateTree.edited hash (some t) e salted
 

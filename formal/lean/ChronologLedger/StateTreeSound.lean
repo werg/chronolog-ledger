@@ -1,5 +1,5 @@
 import ChronologLedger.StateTreeLayout
-import ChronologLedger.StateTreeProofs
+import ChronologLedger.StateTreeContent
 import ChronologLedger.Canonical
 
 /-!
@@ -354,5 +354,33 @@ theorem one_next {root : Digest32} {a b : ByteArray} {la lb : WitnessLimits} {v 
   obtain ⟨_, e', o'⟩ := b
   cases Except.ok.inj (e.symm.trans e')
   exact o.digest.trans o'.digest.symm
+
+/-! ## 3. Many steps
+
+`edit_sound` asks for a state with nothing missing. Building one gives one, and so does editing one, so both
+theorems hold for a run of any length. -/
+
+/-- The salts of a private state are 16 bytes long. -/
+theorem rootSalted_ok (stateKey : ByteArray) : SaltOk (some (rootSalted stateKey)) := by
+  intro s h
+  rw [← Option.some.inj h]
+  exact first16 (d := blake (.secret ByteArray.empty stateKey)) (blake_size _)
+
+theorem built_state {v : Val} {salted : Option Salted} {t : Tree} (salt : SaltOk salted) (built : treeOf blake v salted = .ok t) : t.good = true ∧ t.whole = true :=
+  treeOf_keeps blake_size v salt built
+
+theorem edited_state {t t' : Tree} {edits : List (List ByteArray × Edits)} {salted : Option Salted} (state : t.good = true) (whole : t.whole = true) (salt : SaltOk salted)
+    (edited : t.edited blake edits salted = .ok t') : t'.good = true ∧ t'.whole = true :=
+  treeEdited_keeps blake_size ⟨state, whole⟩ salt edited
+
+/-- One root, one content: two whole states with one root are the same. -/
+theorem one_root_one_state {a b : Tree} (ga : a.good = true) (gb : b.good = true) (wa : a.whole = true) (wb : b.whole = true)
+    (same : a.digest blake = b.digest blake) (apart : NoCollision (a.inputs ++ b.inputs)) : a = b :=
+  one_state ga gb wa wb same (apart.nodes ga gb)
+
+/-- One content, one root: two whole states that say the same at every place have one root, however they were made. -/
+theorem one_content_one_root {a b : Tree} (ga : a.good = true) (gb : b.good = true) (wa : a.whole = true) (wb : b.whole = true)
+    (same : ∀ ways, a.look ways = b.look ways) : a.digest blake = b.digest blake := by
+  rw [same_content (good_item ga wa) (good_item gb wb) same]
 
 end ChronologLedger.StateTree
