@@ -657,7 +657,7 @@ def LedgerState.rows (s : LedgerState) : Result (List (Topic × ByteArray × Row
     return (topic, slot.key key, .bytes (← encodeLedgerCbor v))
   let account (r : HeldRef) (slot : Slot) (key : ByteArray) (v : CborVal) := row r.topic slot key v
   return List.flatten [
-    s.accounts.map fun ((p, r), n) => (.account p, Slot.balances.key r, .record (balanceRow n)),
+    s.accounts.map fun ((p, r), n) => (.account p, Slot.balances.key r, .bytes (balanceRow n)),
     ← s.consumed.mapM fun (r, m) => do
       account r .consumed (← encodeLedgerCbor (.array [.bytes r.objectId, .uint r.version]))
         (fields [("txId", .bytes m.txId), ("factId", .bytes m.factId), ("authorTimeMs", .uint m.authorTimeMs), ("object", .bytes m.object)]),

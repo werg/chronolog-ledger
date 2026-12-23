@@ -87,7 +87,7 @@ def readRowInto (s : LedgerState) (topic table : String) (k raw : ByteArray) : R
   match table with
   | "objects" => return { s with objects := (← decodeAs Read.versionedObject raw) :: s.objects }
   | "balances" =>
-    let amount := (raw.extract 32 48).data.toList.foldr (fun x n => x.toNat + 256 * n) 0
+    let amount := raw.data.toList.foldr (fun x n => x.toNat + 256 * n) 0
     let some n := checkedU256 amount | throw "oracle:row"
     unless raw == balanceRow n do throw "oracle:row"
     return { s with accounts := ((id, k), n) :: s.accounts }

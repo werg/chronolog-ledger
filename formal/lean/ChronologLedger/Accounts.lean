@@ -159,9 +159,12 @@ def withdrawnFrom (ws : List Withdrawal) (k : AccountKey) : Nat :=
 def paidInto (ps : List (AccountKey × U256)) (k : AccountKey) : Nat :=
   (ps.map fun p => if p.1 = k then p.2.val else 0).sum
 
-/-- How a balance lies in the state (Spec 14 §3): a freeze, the amount with its lowest byte first, and zeros. -/
+/-- How a balance lies in the state (Spec 13 §2.3): 16 bytes, the lowest first. Always as many, so an amount has one form. -/
 def balanceRow (n : U256) : ByteArray :=
-  let zeros (n : Nat) : ByteArray := ⟨Array.replicate n 0⟩
-  zeros 32 ++ ⟨((List.range 16).map fun i => (n.val >>> (8 * i)).toUInt8).toArray⟩ ++ zeros 16
+  ⟨((List.range 16).map fun i => (n.val >>> (8 * i)).toUInt8).toArray⟩
+
+theorem balanceRow_size (n : U256) : (balanceRow n).size = 16 := by
+  show ((List.range 16).map _).toArray.size = 16
+  simp
 
 end ChronologLedger

@@ -250,16 +250,15 @@ export interface GrantRecord {
   period: U64
   usedInPeriod: U256
 }
-/** What a principal, or a guarded object, has of one fungible resource outside objects: 64 bytes, of which 32 to 47 are the amount, little end first. An empty account has none. */
+/** What a principal, or a guarded object, has of one fungible resource outside objects: 16 bytes, the lowest first. Always as many, so an amount has one form. An empty account has none. */
 export function encodeBalance(amount: U256): Uint8Array {
   if (amount < 1n || amount >> 128n) throw new RangeError('balance')
-  const row = new Uint8Array(64)
-  for (let i = 0; i < 16; i++) row[32 + i] = Number(amount >> BigInt(8 * i) & 255n)
-  return row
+  return Uint8Array.from({ length: 16 }, (_, i) => Number(amount >> BigInt(8 * i) & 255n))
 }
 export function decodeBalance(row: Uint8Array): U256 {
-  if (row.length !== 64 || row.some((b, i) => b && (i < 32 || i > 47))) throw new TypeError('balance')
-  return row.slice(32, 48).reduceRight((n, b) => n << 8n | BigInt(b), 0n)
+  const n = row.reduceRight((n, b) => n << 8n | BigInt(b), 0n)
+  if (row.length !== 16 || !n) throw new TypeError('balance')
+  return n
 }
 /** A unit that was ever minted. The record outlives a burn, so the unit can never be minted again. */
 export interface UnitMarker { mintTxId: Bytes32 }

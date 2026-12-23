@@ -145,13 +145,19 @@ tables! {
     Supply = 12, "supply",
     /// Of a supply: every unit there ever was.
     Units = 13, "units",
-    /// A row that was laid, its topic's one row. 14 is a trial's.
+    /// Of a person, by the id of a device's main key: what counts of the device now, and what it spent today.
+    Devices = 14, "devices",
+    /// A row that was laid, its topic's one row.
     Rows = 15, "rows",
 }
 impl Table {
     /// Whether its rows are records of 64 bytes, each in one hash of its own.
     pub fn has_records(self) -> bool {
-        self == Self::Balances
+        self == Self::Devices
+    }
+    /// Whether its rows are bytes, and no CBOR.
+    pub fn has_bytes(self) -> bool {
+        matches!(self, Self::Balances | Self::Devices | Self::Programs)
     }
     /// Whether it is one value of its topic, so that it goes in one write.
     pub fn is_whole(self) -> bool {
@@ -221,24 +227,19 @@ pub fn added(state: &dyn Tables, topic: &Topic, adds: &[Add]) -> Rule<BTreeMap<K
     Ok(rows)
 }
 
-/// What an account has of one asset: a record of 64 bytes.
+/// What an account has of one asset: 16 bytes, the lowest first. Always as many, so an amount has one form. None if there is nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Balance {
     pub amount: Amount,
 }
 impl Balance {
-    /// 32 bytes for a freeze ‖ the amount (16, little end first) ‖ 16 zeros.
     pub fn read(row: Option<&[u8]>) -> Rule<Self> {
         let Some(row) = row else { return Ok(Self { amount: Amount::ZERO }) };
-        let zeros = |b: &[u8]| b.iter().all(|b| *b == 0);
-        let amount: Option<[u8; 16]> = row.get(32..48).filter(|_| row.len() == 64 && zeros(&row[..32]) && zeros(&row[48..])).and_then(|n| n.try_into().ok());
-        amount.map(|n| Self { amount: Amount::from_u128(u128::from_le_bytes(n)) }).ok_or(Stop::Fault(Fault::State("balances")))
+        let amount = <[u8; 16]>::try_from(row).map(u128::from_le_bytes).ok().filter(|n| *n > 0);
+        amount.map(|n| Self { amount: Amount::from_u128(n) }).ok_or(Stop::Fault(Fault::State("balances")))
     }
-    /// None if nothing is in it.
     pub fn row(&self) -> Option<Vec<u8>> {
-        let mut row = [0; 64];
-        row[32..48].copy_from_slice(&self.amount.low().to_le_bytes());
-        (row != [0; 64]).then(|| row.to_vec())
+        (self.amount > Amount::ZERO).then(|| self.amount.low().to_le_bytes().to_vec())
     }
 }
 

@@ -7,7 +7,7 @@ use ledger::genesis;
 use ledger::ids::{hex, principal_id, sha256, signed_payload, Amount, DomainId, Id, PublicKey};
 use ledger::messages::{read_verdict, verdict, Fields, Map};
 use ledger::program::Payload;
-use ledger::state::{Topic, Verdict};
+use ledger::state::{Balance, Fault, Stop, Topic, Verdict};
 use ledger::types::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,7 +55,7 @@ fn balance(tables: &BTreeMap<String, host::Table>, owner: usize, asset: &Id) -> 
     tables["balances"].get(&[who(owner), *asset].concat()).map_or(0, |(value, _)| {
         let mut f = Fields::open(value).unwrap();
         f.raw("key").unwrap();
-        u128::from_le_bytes(f.bytes("row").unwrap()[32..48].try_into().unwrap())
+        u128::from_le_bytes(f.bytes("row").unwrap().try_into().unwrap())
     })
 }
 
@@ -405,6 +405,21 @@ fn whoever_is_shown_a_step_finds_the_same() {
             }
             state = after.clone();
         }
+    }
+}
+
+#[test]
+fn a_balance_has_one_form() {
+    for n in [1, 255, 256, u128::from(u64::MAX) + 1, u128::MAX] {
+        let row = Balance { amount: Amount::from_u128(n) }.row().unwrap();
+        assert_eq!(row, n.to_le_bytes());
+        assert!(Balance::read(Some(&row)).ok().unwrap().amount.low() == n);
+    }
+    assert!(Balance { amount: Amount::ZERO }.row().is_none());
+    assert!(Balance::read(None).ok().unwrap().amount == Amount::ZERO);
+    // Nor is there one of nothing
+    for wrong in [&[][..], &[1; 15], &[1; 17], &[1; 32], &[1; 64], &[0; 16]] {
+        assert!(matches!(Balance::read(Some(wrong)), Err(Stop::Fault(Fault::State("balances")))), "{} bytes", wrong.len());
     }
 }
 

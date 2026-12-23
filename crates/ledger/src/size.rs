@@ -21,9 +21,10 @@ pub const TOPIC: usize = 9_300;
 /// The most a row of a table can take (Spec 05 §1). Of an object or a program it is what is there, and an effect's row is nobody else's.
 pub fn greatest(table: Table) -> usize {
     match table {
-        Table::Balances => 64,
+        Table::Balances => 17,
         Table::Consumed => 144,
         Table::Definitions => 487,
+        Table::Devices => 64,
         Table::Grants => 590,
         Table::Imports => 245,
         Table::OnceEven | Table::OnceOdd | Table::OnceEver => 35,

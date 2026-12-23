@@ -219,8 +219,7 @@ impl Row {
             return Ok(map.put("labels", |out| head(out, 5, 0)).encode());
         };
         let value = Map::new().put("key", |out| self.parts(out)).put("row", |out| {
-            // These rows are bytes, and no CBOR
-            if self.table == Table::Programs || self.table.has_records() { write_bytes(out, row) } else { out.extend(row) }
+            if self.table.has_bytes() { write_bytes(out, row) } else { out.extend(row) }
         });
         let labels = labels(self.topic.id(), self.table, &self.key, row)?;
         let labels = labels.into_iter().filter(|(_, of)| !of.is_empty()).fold(Map::new(), |map, (name, of)| {

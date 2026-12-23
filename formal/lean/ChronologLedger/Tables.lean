@@ -13,7 +13,7 @@ namespace ChronologLedger
 /-- What stands at a row's place in its topic. -/
 inductive Row where
   | bytes (b : ByteArray)
-  /-- 64 bytes in one hash of their own: a balance. -/
+  /-- 64 bytes in one hash of their own: a device. -/
   | record (b : ByteArray)
   /-- A map in one place, which goes in one write: marks of one period. -/
   | marks (rows : List (ByteArray × ByteArray))

@@ -95,7 +95,7 @@ def ImportedRow.entry (domainId : String) : ImportedRow → Result (String × By
     return (o.held.topic.name, Slot.objects.key o.ref.objectId, some (.bytes (← encodeLedgerCbor o.encode)))
   | .account k n => do
     require (0 < n.val ∧ n.val < 2^128) "import:not_in_state"
-    return ((Topic.account k.1).name, Slot.balances.key k.2, some (.record (balanceRow n)))
+    return ((Topic.account k.1).name, Slot.balances.key k.2, some (.bytes (balanceRow n)))
   | .unused a i => return ((Topic.supply a).name, Slot.imports.key (a ++ i), none)
 
 /-- Check what an import carries of the place of its row. -/
