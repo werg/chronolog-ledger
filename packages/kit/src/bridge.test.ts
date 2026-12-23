@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { committeeConfigHash, committeeOf, encodeBalance, encodeLedgerCbor, encodeSupplyRecord, MAX_COMMITTEE, settlementQC, sha256, toHex, u256ToBytes, utf8, type ExecutionSignable, type ImportedRow, type LedgerImport, type ObjectRef, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
+import { committeeConfigHash, committeeOf, encodeBalance, encodeLedgerCbor, encodeSupplyRecord, MAX_COMMITTEE, settlementQC, sha256, toHex, u256ToBytes, utf8, type ExecutionSignable, type ImportedRow, type LedgerImport, type ObjectRef, type VersionedObject } from '@chronolog-ledger/core'
 import {
-  accountOf, allow, asset, beginVault, Bridge,  credit, defineAsset, empower, followHandover, HANDOVER, hold, openPeer, openVault, pay, payExit, payOut, peerObject, policyOf, placeHold, readHold, readMessage, readPeer, readVault, releaseExpired, returnDeposit, reviewIntent, showState, signHandover, signStatement, startClosing,
+  accountOf, allow, asset, beginVault, Bridge, defineAsset, empower, followHandover, forDays, HANDOVER, openPeer, openVault, pay, payExit, peerObject, policyOf, readMessage, readPeer, readVault, returnDeposit, reviewIntent, rootCapability, showState, signHandover, signStatement, startClosing,
   takeClaim, VAULT_REF, vault as guard, type Handover, type IntentPlan, type LedgerRef, type NewOutput, type BridgeTerms,
 } from './index.js'
 import { balanceKey, topic } from '@chronolog-ledger/ledger-program/world'
@@ -20,15 +20,15 @@ const UNIT = wire({ _unit: true }), WAIT = 3_600_000n
 /** Alice has 1000 usd in her account at home, where a vault for the other ledger is open. */
 function world(more: { limit?: bigint } = {}) {
   const usd = asset(TEST_LEDGER, a, { name: 'usd' })
-  const home = new TestLedger(everyone, { programs: [guard, hold] })
-  home.apply(defineAsset(usd, [{ to: a, entry: { resourceId: usd.resourceId, amount: 1000n }, toAccount: true }]))
+  const home = new TestLedger(everyone, { programs: [guard] })
+  home.apply(defineAsset(usd, [{ to: a, amount: 1000n }]))
   const open = openVault({ resourceId: usd.resourceId, away: L2, trust, limit: more.limit ?? 500n, waitMs: WAIT }, c)
   const [first] = home.apply(open) as [VersionedObject]
   const start = peerObject(L2, 0, { home: TEST_LEDGER, trust }), bridge = new Bridge({ home: { ...TEST_LEDGER, resourceId: usd.resourceId, vault: first.objectId }, away: L2, peer: start.objectId })
   home.apply(beginVault(first, bridge.claim.resourceId))
   const away = new TestLedger(everyone, { programs: [guard, bridge.policy.program], resources: [bridge.claim], objects: [start] }, AWAY)
   const peer = () => away.state.objects.get(Buffer.from(start.objectId).toString('hex'))!, receive = (x: LedgerImport, by: Uint8Array) => bridge.receive(peer(), x, by)
-  const $ = (amount: bigint): ResourceEntry => ({ resourceId: usd.resourceId, amount }), w = (amount: bigint): ResourceEntry => ({ resourceId: bridge.claim.resourceId, amount })
+  const $ = (amount: bigint) => ({ resourceId: usd.resourceId, amount }), w = (amount: bigint) => ({ resourceId: bridge.claim.resourceId, amount })
   const shows = (l: TestLedger, what: ObjectRef | ImportedRow, at: Partial<ExecutionSignable> = {}) => l.export(what, committee, members.slice(0, 3), at)
   const vault = () => [...home.state.objects.values()].find(o => readVault(o))!
   const kept = () => home.state.balances.get(Buffer.from(accountOf(first)).toString('hex') + Buffer.from(usd.resourceId).toString('hex')) ?? 0n
@@ -77,8 +77,8 @@ describe('a vault for another ledger', () => {
     const [mine] = away.apply({ signers: [c], outputs: [{ ownership: owned(carol) }] })
     const waste = (to: NonNullable<IntentPlan['imports']>[number]['to'], more: Partial<IntentPlan> = {}) => away.outcome({ signers: [c], imports: [{ from: x, to }], ...more })
     expect(waste(mine!, { inputs: [{ object: mine! }] })).toBe('import:bad_target')
-    expect(waste({ delta: 0 })).toBe('import:bad_target')
-    expect(waste({ delta: 0 }, { deltas: [{ entry: { resourceId: bridge.claim.resourceId, amount: 1n }, direction: 'burn', capability: null, redeemer: UNIT }] })).not.toBe('accepted')
+    expect(waste({ take: 0 })).toBe('import:bad_target')
+    expect(waste({ supply: 0 }, { takes: [{ from: { owner: c, resourceId: bridge.claim.resourceId }, amount: 1n, to: { supply: bridge.claim.resourceId }, policy: { redeemer: UNIT } }], guards: policyOf(bridge.claim) })).not.toBe('accepted')
     away.apply(receive(x, c))
     expect(away.balance(bob, bridge.claim)).toBe(100n)
   })
@@ -103,51 +103,49 @@ describe('a vault for another ledger', () => {
     expect(away.outcome(receive(await home.export(deposit(50n), stranger, others), c))).toBe('predicate:rejected(1506)')
   })
   it('lets nobody announce what did not happen', async () => {
-    const { bridge, home, away, vault, $, w, sent } = world(), plan = bridge.deposit(vault(), { from: a, to: b, amount: 100n })
-    const [message, paid] = plan.outputs! as [NewOutput, NewOutput], says = (amount: bigint, more = {}): NewOutput => ({ ...message, datum: wire(['Deposit', { amount: u256ToBytes(amount), from: a, to: b, vault: vault().objectId, ...more }]) })
-    const tryHome = (outputs: NewOutput[], more: Partial<IntentPlan> = {}) => home.outcome({ ...plan, outputs, ...more }), draw = (amount: bigint) => ({ withdrawals: [{ principalId: a, resourceId: $(1n).resourceId, amount }] })
-    expect(tryHome([message, paid])).toBe('accepted')
-    // Without the money, for more than it, twice for it, for nothing, carrying value itself, or past the vault's limit
-    expect(tryHome([message, credit(a, $(100n))])).toBe('predicate:rejected(1505)')
-    expect(tryHome([says(101n), paid])).toBe('predicate:rejected(1505)')
-    expect(tryHome([message, says(100n, { to: c }), paid])).toBe('predicate:rejected(1504)')
-    expect(tryHome([says(0n), paid])).toBe('predicate:rejected(1503)')
-    expect(tryHome([{ ...message, resources: [$(100n)] }, paid], draw(200n))).toBe('predicate:rejected(1503)')
+    const { bridge, home, away, vault, $, sent } = world(), plan = bridge.deposit(vault(), { from: a, to: b, amount: 100n })
+    const [message] = plan.outputs! as [NewOutput], says = (amount: bigint, more = {}): NewOutput => ({ ...message, datum: wire(['Deposit', { amount: u256ToBytes(amount), from: a, to: b, vault: vault().objectId, ...more }]) })
+    const tryHome = (outputs: NewOutput[], more: Partial<IntentPlan> = {}) => home.outcome({ ...plan, outputs, ...more })
+    expect(tryHome([message])).toBe('accepted')
+    // Without the money, for more than it, twice for it, for nothing, with a right of its own, or past the vault's limit
+    expect(tryHome([message], { takes: [] })).toBe('predicate:rejected(1505)')
+    expect(tryHome([message], { takes: pay({ from: a, to: c, ...$(100n) }).takes! })).toBe('predicate:rejected(1505)')
+    expect(tryHome([says(101n)])).toBe('predicate:rejected(1505)')
+    expect(tryHome([message, says(100n, { to: c })])).toBe('predicate:rejected(1504)')
+    expect(tryHome([says(0n)])).toBe('predicate:rejected(1503)')
+    expect(tryHome([{ ...message, capability: rootCapability(a, { kind: 'ActCap', grantor: a, scope: 'any', targetObjectId: null, boundDigest: null }) }])).toBe('predicate:rejected(1503)')
     expect(home.outcome(bridge.deposit(vault(), { from: a, to: b, amount: 501n }))).toBe('predicate:rejected(1505)')
-    expect(tryHome([message, paid], { refs: [] })).toBe('predicate:rejected(1509)')
+    expect(tryHome([message], { refs: [] })).toBe('predicate:rejected(1509)')
     // Away, a message needs a burn, and a burn a message
     await sent()
     const exit = bridge.exit({ from: b, to: b, amount: 40n }), [told] = exit.outputs! as [NewOutput]
     expect(away.outcome(exit)).toBe('accepted')
     expect(away.outcome({ signers: [b], outputs: [told] })).toBe('predicate:rejected(1505)')
     expect(away.outcome({ ...exit, outputs: [] })).toBe('predicate:rejected(1506)')
-    expect(away.outcome({ signers: [a], guards: policyOf(bridge.claim), deltas: [{ entry: w(5n), direction: 'mint', capability: null, redeemer: UNIT }], outputs: [credit(a, w(5n))] })).toBe('predicate:rejected(1506)')
+    expect(away.outcome({ signers: [a], guards: policyOf(bridge.claim), takes: [{ from: { supply: bridge.claim.resourceId }, amount: 5n, to: a, policy: { redeemer: UNIT } }] })).toBe('predicate:rejected(1506)')
   })
-  it('takes nothing for a deposit that something else owes the vault', () => {
-    const { bridge, home, vault, usd } = world(), account = accountOf(vault()), expiresMs = home.now + 5n
-    const [box] = home.apply({ ...placeHold({ from: a, to: b, resourceId: usd.resourceId, amount: 100n, expiresMs }), outputs: [{ ...placeHold({ from: account, to: b, resourceId: usd.resourceId, amount: 100n, expiresMs }).outputs![0]! }] }) as [VersionedObject]
-    home.now = expiresMs
-    const back = releaseExpired(box, readHold(box)!, a), [message] = bridge.deposit(vault(), { from: a, to: a, amount: 100n }).outputs!
-    expect(home.outcome(back)).toBe('accepted')
-    expect(home.outcome({ ...back, refs: [vault()], outputs: [...back.outputs!, message!] })).toBe('predicate:rejected(1505)')
+  it('takes nothing for a deposit where an object ends, which may owe the vault that money', () => {
+    const { bridge, home, vault } = world(), [thing] = home.apply({ signers: [a], outputs: [{ ownership: owned(alice) }] }) as [VersionedObject], plan = bridge.deposit(vault(), { from: a, to: a, amount: 100n })
+    expect([plan, { ...plan, inputs: [{ object: thing }] }].map(p => home.outcome(p))).toEqual(['accepted', 'predicate:rejected(1505)'])
   })
   it('mints exactly what was sent, for whom it was sent to, and pays out exactly what was burned', async () => {
-    const { bridge, home, away, shows, deposit, w, $, vault, exit, usd, receive } = world(), plan = receive(await shows(home, deposit(100n)), c), [mint] = plan.deltas!
-    const mints = (n: bigint, outputs: NewOutput[], deltas = [{ ...mint!, entry: w(n) }]) => away.outcome({ ...plan, deltas, outputs })
-    expect(mints(101n, [credit(b, w(101n))])).toBe('predicate:rejected(1507)')
-    expect(mints(200n, [credit(b, w(200n))], [mint!, mint!])).toBe('predicate:rejected(1502)')
-    expect(mints(100n, [credit(c, w(100n))])).toBe('predicate:rejected(1508)')
+    const { bridge, home, away, shows, deposit, vault, exit, usd, receive } = world(), plan = receive(await shows(home, deposit(100n)), c), [mint] = plan.takes!
+    const mints = (...takes: object[]) => away.outcome({ ...plan, takes: takes.map(t => ({ ...mint!, ...t })) }), claim = bridge.claim.resourceId
+    expect(mints({ amount: 101n })).toBe('predicate:rejected(1507)')
+    expect(mints({}, {})).toBe('predicate:rejected(1502)')
+    expect(mints({ to: c })).toBe('predicate:rejected(1508)')
     away.apply(plan)
-    const out = payExit(vault(), await shows(away, exit(60n, b, a)), c), take = (amount: bigint) => ({ withdrawals: [{ ...out.withdrawals![0]!, amount }] })
-    const pays = (outputs: NewOutput[], more: Partial<IntentPlan> = {}) => home.outcome({ ...out, outputs, ...more })
-    expect(pays([credit(a, $(60n))])).toBe('accepted')
-    expect(pays([credit(a, $(61n))], take(61n))).toBe('predicate:rejected(1508)')
-    expect(pays([credit(c, $(60n))])).toBe('predicate:rejected(1508)')
-    expect(pays([credit(a, $(60n))], { imports: [] })).toBe('predicate:rejected(1508)')
-    expect(pays([credit(a, $(60n))], { refs: [] })).toBe('import:bad_target')
-    expect(pays([credit(a, $(60n))], { refs: [], imports: [] })).toBe('auth:missing_owner_signature')
-    // Money that Alice was owed anyway does not count as the payment
-    expect(pays([credit(a, $(60n)), credit(c, $(60n))], { signers: [a], withdrawals: [out.withdrawals![0]!, { principalId: a, resourceId: usd.resourceId, amount: 60n }] })).toBe('predicate:rejected(1501)')
+    const out = payExit(vault(), await shows(away, exit(60n, b, a)), c), [drawn] = out.takes!
+    const pays = (more: object, plan: Partial<IntentPlan> = {}) => home.outcome({ ...out, takes: [{ ...drawn!, ...more }], ...plan })
+    expect(pays({})).toBe('accepted')
+    for (const wrong of [{ amount: 61n }, { amount: 59n }, { to: c }]) expect(pays(wrong)).toBe('predicate:rejected(1508)')
+    expect(pays({}, { imports: [] })).toBe('predicate:rejected(1508)')
+    expect(pays({}, { refs: [], imports: [] })).toBe('row:not_signed')
+    expect(pays({}, { refs: [] })).toBe('import:bad_target')
+    // Nothing else changes hands beside it, so nothing else can pass for the payment
+    expect(home.outcome({ ...out, signers: [a], takes: [...pay({ from: a, to: a, resourceId: usd.resourceId, amount: 60n }).takes!, { ...drawn!, to: c }], imports: [{ ...out.imports![0]!, to: { take: 1 } }] })).toBe('predicate:rejected(1501)')
+    // Nor is it laid for them under terms that whoever carries it wrote
+    expect(pays({ laid: { terms: { by: null, of: claim, least: 0n, per: null, only: null, from: 0n, until: forDays(1), bound: false }, form: null } })).toBe('predicate:rejected(1508)')
     // The vault cannot be spent, nor a message
     expect(home.outcome({ signers: [c], inputs: [{ object: vault(), redeemer: UNIT }] })).toBe('predicate:rejected(1511)')
     expect(home.outcome({ signers: [a], inputs: [{ object: deposit(1n), redeemer: UNIT }] })).toBe('predicate:rejected(1501)')
@@ -157,7 +155,7 @@ describe('a vault for another ledger', () => {
     const plain = (ownership: NewOutput['ownership']): NewOutput => ({ datum: message.datum, ownership })
     const unjudged: NewOutput['ownership'] = { kind: 'ownedByPredicate', predicateRef: VAULT_REF, paramsDigest: new Uint8Array(32), checkOnInit: false }
     for (const fake of home.apply({ signers: [a], outputs: [plain(unjudged), plain({ kind: 'immutable' })] }))
-      expect(away.outcome({ ...good, imports: [{ from: await shows(home, fake), to: { delta: 0 } }] })).toBe('predicate:rejected(1506)')
+      expect(away.outcome({ ...good, imports: [{ from: await shows(home, fake), to: { supply: 0 } }] })).toBe('predicate:rejected(1506)')
     // Nor is a vault opened closing, or by turning something else into one
     const vaultWith = (more: object, base: object | null = null) => home.outcome({ signers: [a], outputs: [{ ...open.outputs![0]!, datum: wire(['Vault', { asset: a, claim: null, closing: null, founder: a,
       away: { base: base && [1, base], domain: a, era: 0n, log: a, trust: a }, limit: u256ToBytes(1n), waitMs: 0n, ...more }]) }] })
@@ -169,14 +167,14 @@ describe('a vault for another ledger', () => {
     expect(bridge.matches({ ...vault(), objectId: a })).toBe(false)
   })
   it('is explained before it is signed', async () => {
-    const { bridge, home, away, vault, $, w, shows, sent, exit, receive } = world(), object = vault(), find = () => object
+    const { bridge, home, away, vault, $, w, shows, sent, exit, receive } = world(), object = vault(), find = { object: () => object }, nothing = { object: () => null }
     const terms = { kind: 'deposit', to: b, amount: 100n }, going = reviewIntent(draft(TEST_LEDGER, bridge.deposit(object, { from: a, to: b, amount: 100n })), a, find)
     expect(going).toMatchObject({ gives: [$(100n)], receives: [], concerns: [], locks: [{ rules: { module: 'message', terms } }] })
-    const { x } = await sent(), arrival = reviewIntent(draft(AWAY, receive(x, b)), b, () => null)
+    const { x } = await sent(), arrival = reviewIntent(draft(AWAY, receive(x, b)), b, nothing)
     expect([arrival.receives, arrival.imports.length, arrival.concerns]).toEqual([[w(100n)], 1, []])
     const back = reviewIntent(draft(TEST_LEDGER, payExit(object, await shows(away, exit(5n)), b)), b, find)
-    expect(back).toMatchObject({ receives: [$(5n)], concerns: [], settles: [{ rules: { module: 'vault' }, draws: [$(5n)] }] })
-    expect(reviewIntent(draft(TEST_LEDGER, payExit(object, await shows(away, exit(6n)), b)), b, () => null).concerns.map(q => q.kind)).toEqual(['unknown-input'])
+    expect(back).toMatchObject({ receives: [$(5n)], concerns: [], settles: [{ rules: { module: 'vault' }, sums: [$(5n)] }] })
+    expect(reviewIntent(draft(TEST_LEDGER, payExit(object, await shows(away, exit(6n)), b)), b, nothing).concerns.map(q => q.kind)).toEqual(['unknown-input'])
     expect(home.balance(bob, { resourceId: $(1n).resourceId })).toBe(0n)
   })
 })
@@ -184,11 +182,11 @@ describe('a vault for another ledger', () => {
 describe('a bridge between two ledgers that already run', () => {
   /** Both have a history, and nothing in it knows of the other. Ids are those that any replica works out. */
   function running() {
-    const usd = asset(TEST_LEDGER, a, { name: 'usd' }), $ = (amount: bigint): ResourceEntry => ({ resourceId: usd.resourceId, amount })
+    const usd = asset(TEST_LEDGER, a, { name: 'usd' }), $ = (amount: bigint) => ({ resourceId: usd.resourceId, amount })
     const home = new TestLedger(everyone, { programs: [guard] }), away = new TestLedger(everyone, {}, AWAY), gold = asset(AWAY, c, { name: 'gold' })
     away.programs = 'open'
-    home.apply(defineAsset(usd, [{ to: a, entry: $(1000n), toAccount: true }]))
-    away.apply(defineAsset(gold, [{ to: c, entry: { resourceId: gold.resourceId, amount: 7n }, toAccount: true }]))
+    home.apply(defineAsset(usd, [{ to: a, amount: 1000n }]))
+    away.apply(defineAsset(gold, [{ to: c, amount: 7n }]))
     away.apply({ signers: [c], programs: [guard] })
     const [peer] = away.apply(openPeer({ home: TEST_LEDGER, trust }, c)) as [VersionedObject]
     const terms = (opened: VersionedObject, more: object = {}): BridgeTerms => ({ home: { ...TEST_LEDGER, resourceId: usd.resourceId, vault: opened.objectId }, away: { ...L2, ...more }, peer: peer.objectId })
@@ -202,8 +200,8 @@ describe('a bridge between two ledgers that already run', () => {
     const { usd, home, away, peer, terms, open, define, shows, $ } = running(), opened = open(), bridge = new Bridge(terms(opened))
     // Before the vault has its claim nothing goes in, and only its founder says which it is
     expect(bridge.matches(opened)).toBe(false)
-    const early = { signers: [a], refs: [opened], withdrawals: [{ principalId: a, ...$(100n) }], outputs: [bridge.messages.deposit({ vault: opened.objectId, from: a, to: b, amount: 100n }), credit(accountOf(opened), $(100n))] }
-    expect(home.outcome(early as IntentPlan)).toBe('predicate:rejected(1509)')
+    const early: IntentPlan = { ...pay({ from: a, to: accountOf(opened), ...$(100n) }), refs: [opened], outputs: [bridge.messages.deposit({ vault: opened.objectId, from: a, to: b, amount: 100n })] }
+    expect(home.outcome(early)).toBe('predicate:rejected(1509)')
     expect(home.outcome({ ...beginVault(opened, bridge.claim.resourceId), signers: [a] })).toBe('predicate:rejected(1511)')
     const [vault] = home.apply(beginVault(opened, bridge.claim.resourceId)) as [VersionedObject]
     expect([bridge.matches(vault), bridge.meets(peer)]).toEqual([true, true])
@@ -251,7 +249,7 @@ describe('a bridge between two ledgers that already run', () => {
     const [own] = away.apply({ signers: [c], outputs: [{ ownership: owned(carol), datum: liar.datum }] }) as [VersionedObject], fooled = new Bridge({ ...terms(opened), peer: own.objectId })
     define(fooled)
     expect(fooled.meets(own)).toBe(false)
-    expect(away.outcome({ ...good, refs: [own], guards: policyOf(fooled.claim), deltas: [{ entry: { resourceId: fooled.claim.resourceId, amount: 1n }, direction: 'mint', capability: null, redeemer: UNIT }], outputs: [credit(b, { resourceId: fooled.claim.resourceId, amount: 1n })] })).toMatch(/^predicate:/)
+    expect(away.outcome({ ...good, refs: [own], guards: policyOf(fooled.claim), takes: [{ ...good.takes![0]!, from: { supply: fooled.claim.resourceId } }] })).toMatch(/^predicate:/)
     // Nobody changes the true one but the committee it believes: not who made it, and not to another home
     expect(away.outcome({ signers: [c], inputs: [{ object: peer, redeemer: UNIT }], outputs: [{ ownership: peer.ownership, datum: liar.datum, successorOf: peer, redeemer: UNIT }] })).toBe('predicate:rejected(1511)')
   })
@@ -259,14 +257,13 @@ describe('a bridge between two ledgers that already run', () => {
 
 describe('the way out of a ledger that went silent', () => {
   it('pays everyone from the last state it signed', async () => {
-    const { bridge, home, away, pass, usd, vault, kept, sent, exit, begin, balance, shows, deposit, $ } = world()
+    const { bridge, home, away, pass, usd, vault, kept, sent, exit, begin, balance, shows, deposit } = world()
     await sent()
     const claim = bridge.claim.resourceId
     away.apply(pay({ from: b, to: c, resourceId: claim, amount: 30n }))
-    const [inObject] = away.apply(payOut({ from: c, to: c, resourceId: claim, amount: 10n }))
     const leaving = exit(20n), late = deposit(40n, c)
     pass(10n)
-    const [bobs, carols, coin, out] = [await balance(b), await balance(c), await shows(away, inObject!), await shows(away, leaving)]
+    const [bobs, carols, out] = [await balance(b), await balance(c), await shows(away, leaving)]
     const missing = await shows(away, bridge.unminted(late))
     await begin()
     // While others may still show a later state, nothing is paid and nothing taken in
@@ -277,17 +274,16 @@ describe('the way out of a ledger that went silent', () => {
     home.apply(payExit(vault(), out, a))
     home.apply(takeClaim(vault(), bobs, b))
     home.apply(takeClaim(vault(), carols, c))
-    home.apply(takeClaim(vault(), coin, c))
     home.apply(returnDeposit(vault(), late, missing, b))
     expect([kept(), home.balance(bob, usd), home.balance(carol, usd), home.balance(alice, usd)]).toEqual([0n, 70n, 30n, 900n])
     // Each only once, however often
-    home.apply({ signers: [a], withdrawals: [{ principalId: a, resourceId: usd.resourceId, amount: 500n }], outputs: [credit(accountOf(vault()), $(500n))] })
-    expect([payExit(vault(), out, c), takeClaim(vault(), bobs, b), takeClaim(vault(), coin, c)].map(p => home.outcome(p)))
+    home.apply(pay({ from: a, to: accountOf(vault()), resourceId: usd.resourceId, amount: 500n }))
+    expect([payExit(vault(), out, c), takeClaim(vault(), bobs, b), takeClaim(vault(), carols, c)].map(p => home.outcome(p)))
       .toEqual(Array(3).fill('import:already_used'))
     expect(home.outcome(returnDeposit(vault(), late, missing, a))).toBe('object:already_consumed')
   })
   it('pays a claim only to its owner, in full, and from the final state alone', async () => {
-    const { home, away, pass, vault, sent, balance, begin, $, bridge, shows, exit } = world(), { message: arrived } = await sent()
+    const { home, away, pass, vault, sent, balance, begin, bridge, shows, exit } = world(), { message: arrived } = await sent()
     const old = await balance(b)
     pass(5n)
     exit(10n)
@@ -296,7 +292,7 @@ describe('the way out of a ledger that went silent', () => {
     home.now += WAIT
     const plan = takeClaim(vault(), last, b)
     expect(home.outcome({ ...plan, signers: [a] })).toBe('predicate:rejected(1508)')
-    expect(home.outcome({ ...plan, withdrawals: [{ ...plan.withdrawals![0]!, amount: 91n }], outputs: [credit(b, $(91n))] })).toBe('predicate:rejected(1508)')
+    expect(home.outcome({ ...plan, takes: [{ ...plan.takes![0]!, amount: 91n }] })).toBe('predicate:rejected(1508)')
     expect(home.outcome(takeClaim(vault(), old, b))).toBe('predicate:rejected(1508)')
     expect(home.outcome(plan)).toBe('accepted')
     // A deposit that was minted has no proof that it was not
@@ -494,7 +490,7 @@ describe('a ledger whose committee changes', () => {
     expect(() => settlementQC({ members: [...from.members, ...from.members] }, () => undefined)).toThrow(none)
   }, 60_000)
   it('hands over to the wrong hands by nobody alone', async () => {
-    const { home, away, vault, bridge, usd, sent, exit, hands, tries, kept, w } = changing(), [one] = members as [Group[number]]
+    const { home, away, vault, bridge, usd, sent, exit, hands, tries, kept } = changing(), [one] = members as [Group[number]]
     await sent()
     // A member, or who founded the vault, wants it for a committee of their own
     const mine = [one], own = committeeOf(mine)
@@ -514,7 +510,7 @@ describe('a ledger whose committee changes', () => {
     // Without a statement the vault takes nothing from them: not a state they sign, nor themselves as who opened it or issues the claim
     const stolen = await by(away, exit(100n, b, one.principalId), mine)
     expect([home.outcome(payExit(v, stolen, one.principalId)), home.outcome(startClosing(v, stolen, one.principalId, home.now))]).toEqual([no(1508), no(1511)])
-    expect(away.outcome({ signers: [c], guards: policyOf(bridge.claim), deltas: [{ entry: w(5n), direction: 'mint', capability: null, redeemer: UNIT }], outputs: [credit(c, w(5n))] })).toBe(no(1506))
+    expect(away.outcome({ signers: [c], guards: policyOf(bridge.claim), takes: [{ from: { supply: bridge.claim.resourceId }, amount: 5n, to: c, policy: { redeemer: UNIT } }] })).toBe(no(1506))
     expect(kept()).toBe(100n)
   })
   it('hands over while a vault is closing without an older state winning', async () => {
@@ -581,14 +577,14 @@ describe('a ledger whose committee changes', () => {
     away.state = away.state.with([...balanceKey(b, claim), encodeBalance(10_000n)],
       [topic('supply', claim), 'supply', new Uint8Array(), encodeLedgerCbor(encodeSupplyRecord({ totalMinted: 10_000n, totalBurned: 0n, circulating: 10_000n }))])
     const [most, all] = [await by(away, exit(101n), others), await by(away, exit(100n), others)]
-    expect(again(payExit(vault(), most, b))).toBe('account:insufficient')
+    expect(again(payExit(vault(), most, b))).toBe('row:too_little')
     home.apply(payExit(vault(), all, b))
-    expect(again(payExit(vault(), await by(away, exit(1n), others), b))).toBe('account:insufficient')
+    expect(again(payExit(vault(), await by(away, exit(1n), others), b))).toBe('row:too_little')
   })
   it('lets nobody have an allowance over what it holds, alone or along with something it accepts', async () => {
     const { home, away, vault, usd, sent, exit, hands, holds, kept } = changing()
     await sent()
-    const from = () => ({ object: vault(), redeemer: UNIT, signers: [b] }), terms = { to: b, resourceIds: [usd.resourceId] }
+    const from = () => ({ object: vault(), redeemer: UNIT, signers: [b] }), terms = { to: b, resourceId: usd.resourceId }
     const grants = () => [allow({ ...terms, from: from() }), empower({ from: from(), to: b, scope: 'any' })]
     const leaving = await by(away, exit(10n, b), members), handover = hands(0n, members, others)
     const good = () => [payExit(vault(), leaving, b), followHandover(vault(), handover, b)]
@@ -634,7 +630,7 @@ describe('a ledger whose committee changes', () => {
   })
   it('is explained before it is signed', () => {
     const { vault, hands, peer } = changing(), object = vault()
-    expect(reviewIntent(draft(TEST_LEDGER, followHandover(object, hands(0n, members, others), b)), b, () => object)).toMatchObject({ gives: [], receives: [], concerns: [],
+    expect(reviewIntent(draft(TEST_LEDGER, followHandover(object, hands(0n, members, others), b)), b, { object: () => object })).toMatchObject({ gives: [], receives: [], concerns: [],
       locks: [{ rules: { module: 'vault', terms: { away: { trust: hash(others) } } } }] })
     expect(readPeer(peer())).toMatchObject({ trust, era: 0n, base: null })
   })

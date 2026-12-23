@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
-import { committeeConfigHash, committeeOf, equalBytes, toHex, type Claim, type ResourceEntry, type VersionedObject } from '@chronolog-ledger/core'
+import { committeeConfigHash, committeeOf, equalBytes, toHex, type Claim, type VersionedObject } from '@chronolog-ledger/core'
 import { type LedgerState } from '@chronolog-ledger/ledger-program/world'
 import {
-  accountOf, answer, ask, begin, CheckedBridge, closeChecked, credit, followCheckedHandover, openCheckedVault, openTicket, payCheckedExit, post, postable, readCheckedVault, readHandover, readNote, readPost, readQuestion, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
+  accountOf, answer, ask, begin, CheckedBridge, closeChecked, followCheckedHandover, openCheckedVault, openTicket, payCheckedExit, post, postable, readCheckedVault, readHandover, readNote, readPost, readQuestion, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
   takeCheckedClaim, type Asks, type CheckedVaultTerms, type IntentPlan, type Shown, type Signer,
 } from './index.js'
 import { NEAR_MS } from './notes.js'
@@ -77,14 +77,14 @@ async function meetings() {
     }
     for (const p of h.posts.values()) {
       const n = tell(p.object)
-      add('take back ' + n, () => takeBack(p.object))
-      add('steal ' + n, () => ({ ...takeBack(p.object), signers: [mallory.principalId], outputs: [credit(mallory.principalId, ...p.object.resources as ResourceEntry[])] }))
+      add('take back ' + n, () => takeBack(p.object, p.terms))
+      add('steal ' + n, () => { const back = takeBack(p.object, p.terms); return { ...back, signers: [mallory.principalId], takes: back.takes!.map(t => ({ ...t, to: mallory.principalId })) } })
       add('ask ' + n, () => ask(p.object, { step: 0n }, mallory.principalId, now))
       add('ask data ' + n, () => ask(p.object, { data: true }, mallory.principalId, now))
     }
     for (const q of h.questions.values()) {
       const p = h.posts.get(toHex(q.post)), n = tell(q.object)
-      add('take back question ' + n, () => takeBack(q.object))
+      add('take back question ' + n, () => takeBack(q.object, { ...TERMS, asset: usd.resourceId }))
       if (!p) continue
       add(`strike ${tell(p.object)} by ${n}`, () => strike(p.object, q.object, mallory.principalId))
       add(`answer ${n}`, () => answer(q.object, p.object, 'data' in q.asks && p.shown ? null : shows(p.claim, q.asks), mallory.principalId, now))
@@ -130,7 +130,7 @@ async function meetings() {
       const made = mine(b).filter(o => !a.all.some(x => hex(x) === hex(o))).reduce((n, o) => n + bridge.messages.readDeposit(o)!.amount, 0n)
       const about = (id: Uint8Array) => { const p = a.posts.get(toHex(id)); return p && equalBytes(p.vault, v.object.objectId) ? p : null }
       const forfeits = gone.filter(p => about(p.object.objectId) && !old(p.atMs, TERMS.finalMs)).length, fees = ended.filter(q => { const p = about(q.post); return p && b.posts.has(toHex(q.post)) && q.backMs > now }).length
-      const paid = (plan.withdrawals ?? []).filter(x => equalBytes(x.principalId, me)).reduce((n, x) => n + x.amount, 0n)
+      const paid = (plan.takes ?? []).filter(x => 'owner' in x.from && equalBytes(x.from.owner, me)).reduce((n, x) => n + x.amount, 0n)
       no(balance(after, me) + paid >= balance(w.home.state, me) + made + BigInt(forfeits) * TERMS.bond + BigInt(fees) * TERMS.fee, 'money that is nobody\'s was taken')
       if (paid > 0n) {
         no(!moved && !handed && (v.closing === null || old(v.closing, TERMS.closeMs)), 'paid while something else happens')
@@ -163,9 +163,9 @@ async function meetings() {
   /** The vault a message is for. */
   const vaultOf = (o: VersionedObject) => [...read(w.home.state).vaults.values()].find(v => toHex(o.datum).includes(hex(v.object)))!.object.objectId
   /** What a move has to do with: the objects it uses or reads, and theirs that it pays. */
-  const touches = ({ inputs = [], refs = [], outputs = [] }: IntentPlan) => {
+  const touches = ({ inputs = [], refs = [], takes = [] }: IntentPlan) => {
     const ids = [...inputs.map(x => x.object), ...refs], people_ = people.map(x => toHex(x.principalId))
-    return new Set([...ids.map(hex), ...ids.map(x => toHex(accountOf(x))), ...outputs.flatMap(o => o.ownership.kind === 'ownedByPrincipal' ? [toHex(o.ownership.principalId)] : [])].filter(x => !people_.includes(x)))
+    return new Set([...ids.map(hex), ...ids.map(x => toHex(accountOf(x))), ...takes.flatMap(t => t.to instanceof Uint8Array ? [toHex(t.to)] : [])].filter(x => !people_.includes(x)))
   }
 
   const found: string[] = [], accepted = new Set<string>()
@@ -183,8 +183,8 @@ async function meetings() {
     }
     for (const [i, a] of all.entries()) {
       // Alone, and with each payment going to someone else
-      if (look(a.name, a.plan)) for (const [k, o] of a.plan.outputs!.entries()) if (o.toAccount)
-        look(`${a.name}, payment ${k} taken`, { ...a.plan, outputs: a.plan.outputs!.map((x, j) => j === k ? { ...o, ownership: credit(poster.principalId).ownership } : x) })
+      if (look(a.name, a.plan)) for (const [k, t] of (a.plan.takes ?? []).entries()) if (t.to instanceof Uint8Array)
+        look(`${a.name}, payment ${k} taken`, { ...a.plan, takes: a.plan.takes!.map((x, j) => j === k ? { ...t, to: poster.principalId } : x) })
       for (const b of all.slice(i + 1)) if ([...a.touches].some(x => b.touches.has(x)) || ++turn % 10 === 0) for (const plan of merged(a.plan, b.plan)) look(`${a.name} + ${b.name}`, plan)
       await new Promise(setImmediate)
     }

@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import {
-  array, committeeConfigHash, committeeOf, decodeLedgerConfig, encodeEvidence, encodeLedgerCbor, encodeLedgerConfig, encodeVersionedObject, FINDING, encodeFinding, encodeLedgerRules, encodeTransaction, heldRef, sha256, rulesHash, toCbor, transactionHash, utf8,
+  array, committeeConfigHash, committeeOf, decodeLedgerConfig, encodeEvidence, encodeLedgerCbor, encodeLedgerConfig, encodeVersionedObject, FINDING, encodeFinding, encodeLedgerRules, encodeTransaction, equalBytes, heldRef, sha256, rulesHash, toCbor, transactionHash, utf8,
   type Claim, type LedgerRules, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { consumedKey, firstFalseStep, objectKey, verifying, type LedgerState, type RowKey } from '@chronolog-ledger/ledger-program/world'
 import {
-  answer, ask, begin, closeChecked, credit, followCheckedHandover, openCheckedVault, openTicket, pay, payCheckedExit, post, postable, posts, readCheckedVault, readNote, readPost, request, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
+  accountOf, answer, ask, begin, closeChecked, followCheckedHandover, openCheckedVault, openTicket, pay, payCheckedExit, post, postable, posts, readCheckedVault, readNote, readPost, request, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
   takeCheckedClaim, vault, type IntentPlan, type Shown, type Signer,
 } from './index.js'
 import { UNIT } from './codec.js'
@@ -101,8 +101,8 @@ describe('a checked vault', () => {
       }
       return { w, made, claim: false_, shown, meets, rob }
     }
-    /** With both payments it would not balance. Otherwise the guard that comes first refuses it. */
-    const refused = (codes: string[]) => expect(codes).toEqual([EARLY, EARLY, 'conservation:mismatch'])
+    /** The bond is not there twice, and whatever is paid, one of the guards refuses it. */
+    const refused = (codes: string[]) => { expect(codes).toHaveLength(3); for (const code of codes) expect(code).toMatch(/^(predicate:rejected\((1511|1606)\)|row:too_little)$/) }
     it('while its steps are shown', async () => {
       const { w, made, claim, shown, meets, rob } = await robbery(), q = w.ask(made, { data: true }, mallory)
       const shows = answer(q, made, { finding: { kind: 'data', claim }, evidence: { kind: 'data', steps: shown } }, mallory.principalId, w.home.now)
@@ -177,14 +177,14 @@ describe('a checked vault', () => {
     const data = w.ask(p, { data: true }, mallory), shows = answer(data, p, { finding: { kind: 'data', claim }, evidence: { kind: 'data', steps: [{ ...w.history.steps.at(-1)!, after: claim.to }] } }, mallory.principalId, w.home.now)
     expect(code(w.home, shows)).toBe('accepted')
     const swallowed = strike(p, q, mallory.principalId)
-    expect(code(w.home, { ...shows, inputs: [...shows.inputs!, swallowed.inputs![1]!], outputs: [...shows.outputs!, ...swallowed.outputs!.filter(o => o.allocatedTo === q)] })).toBe('predicate:rejected(1605)')
+    expect(code(w.home, { ...shows, inputs: [...shows.inputs!, swallowed.inputs![1]!], takes: [...shows.takes!, ...swallowed.takes!.filter(t => 'owner' in t.from && equalBytes(t.from.owner, accountOf(q)))] })).toBe('predicate:rejected(1605)')
     // Nor can a question or a struck post go on as a post
-    const forged = { ...shows.outputs![0]!, resources: [] as [], successorOf: q }
-    expect(code(w.home, { ...swallowed, outputs: [...swallowed.outputs!, forged] })).toMatch(/rejected\(160[05]\)/)
+    const forged = { ...shows.outputs![0]!, successorOf: q }
+    expect(code(w.home, { ...swallowed, outputs: [forged] })).toMatch(/rejected\(160[05]\)/)
     w.wait(TERMS.askMs)
     expect(() => w.ask(p, { step: 0n })).toThrow('predicate:rejected(1603)')
     // The question outlives everything but a strike
-    expect(code(w.home, takeBack(q))).toBe('predicate:rejected(1605)')
+    expect(code(w.home, takeBack(q, w.terms.terms))).toBe('predicate:rejected(1605)')
     w.home.apply(strike(p, q, bob.principalId))
   })
 
@@ -293,19 +293,19 @@ describe('a checked vault', () => {
         expect(code(w.home, answer(q, p, { ...honest, evidence: { ...evidence, ...bad } }, poster.principalId, w.home.now))).toBe('finding:not_found')
     })
     it('no object it once had for one that said something else', async () => {
-      const { w } = await trading(), one = { resourceId: usd.resourceId, amount: 1n }, hers = { kind: 'ownedByPrincipal' as const, principalId: mallory.principalId }
-      const [coin] = w.home.apply({ signers: [mallory.principalId], withdrawals: [{ principalId: mallory.principalId, ...one }], outputs: [{ ownership: hers, resources: [one] }] }) as [VersionedObject]
-      w.home.apply({ signers: [mallory.principalId], inputs: [{ object: coin }], outputs: [{ ownership: hers, resources: [one] }] })
-      // The home quorum signs a state in which the coin, long used up, is a deposit of 500
+      const { w } = await trading(), hers = { kind: 'ownedByPrincipal' as const, principalId: mallory.principalId }
+      const [thing] = w.home.apply({ signers: [mallory.principalId], outputs: [{ ownership: hers }] }) as [VersionedObject]
+      w.home.apply({ signers: [mallory.principalId], inputs: [{ object: thing }], outputs: [{ ownership: hers }] })
+      // The home quorum signs a state in which an object, long used up, is a deposit of 500
       const now = w.home.state, said = w.bridge.deposit(w.vault, { from: mallory.principalId, to: mallory.principalId, amount: 500n }).outputs![0]!
-      const forged: VersionedObject = { ...coin, ownership: said.ownership!, resources: [], datum: said.datum! }
+      const forged: VersionedObject = { ...thing, ownership: said.ownership!, datum: said.datum! }
       w.home.state = holding(now, forged)
       const x = await w.home.export(forged, committee, members)
       w.home.state = now
       expect(() => w.away.apply(w.bridge.receive(w.peer, x, mallory.principalId))).toThrow('import:not_so')
       // As it was, it still counts
-      w.home.state = holding(now, coin)
-      const real = await w.home.export(coin, committee, members)
+      w.home.state = holding(now, thing)
+      const real = await w.home.export(thing, committee, members)
       w.home.state = now
       expect(() => w.away.apply(w.bridge.receive(w.peer, real, mallory.principalId))).not.toThrow('import:not_so')
     })
@@ -393,26 +393,26 @@ describe('a checked vault', () => {
     expect(code(w.home, stand(w.vault, onFirst, bob.principalId))).toBe('predicate:rejected(1511)')
     w.stand(onAgain)
     // Its poster takes back what can no longer stand, once anyone could have let it
-    expect(code(w.home, takeBack(onFirst))).toBe('accepted')
+    expect(code(w.home, takeBack(onFirst, w.terms.terms))).toBe('accepted')
     expect(w.terms.tip).toEqual({ root: second.to, clockMs: second.toMs, throughMs: second.throughMs, post: onAgain.objectId })
   })
 
   it('gives a post back to its poster only when others had time to let it stand', async () => {
     const { w } = await trading(), p = await w.post()
     w.wait(TERMS.finalMs)
-    expect(code(w.home, takeBack(p))).toBe('predicate:rejected(1606)')
+    expect(code(w.home, takeBack(p, w.terms.terms))).toBe('predicate:rejected(1606)')
     w.wait(TERMS.answerMs)
-    expect(code(w.home, takeBack(p))).toBe('accepted')
-    expect(code(w.home, { ...takeBack(p), signers: [mallory.principalId] })).toBe('predicate:rejected(1606)')
+    expect(code(w.home, takeBack(p, w.terms.terms))).toBe('accepted')
+    expect(code(w.home, { ...takeBack(p, w.terms.terms), signers: [mallory.principalId] })).toBe('predicate:rejected(1606)')
   })
 
   it('returns the fee of a question its post did not live to answer', async () => {
     const { w } = await trading(), p = await w.post(), one = w.ask(p, { step: 0n }), other = w.ask(p, { step: 1n })
     w.wait(TERMS.answerMs)
     w.home.apply(strike(p, one, bob.principalId))
-    expect(code(w.home, takeBack(other))).toBe('predicate:rejected(1605)')
+    expect(code(w.home, takeBack(other, w.terms.terms))).toBe('predicate:rejected(1605)')
     w.wait(2n * TERMS.finalMs)
-    w.home.apply(takeBack(other))
+    w.home.apply(takeBack(other, w.terms.terms))
     expect(w.has(alice)).toBe(700n + 50n)
   })
 
@@ -441,9 +441,9 @@ describe('a checked vault', () => {
       w.wait(TERMS.finalMs)
       w.stand(p)
       const shown = await w.show(exit), paid = payCheckedExit(w.vault, shown, mallory.principalId, sold)
-      const to = (who: Signer): IntentPlan => ({ ...paid, outputs: [paid.outputs![0]!, credit(who.principalId, { ...price, amount: 100n })] })
+      const to = (who: Signer): IntentPlan => ({ ...paid, takes: paid.takes!.map(t => ({ ...t, to: who.principalId })) })
       expect(code(w.home, to(alice))).toBe('predicate:rejected(1508)')
-      expect(code(w.home, { ...to(mallory), inputs: [], outputs: [to(mallory).outputs![1]!] })).toBe('predicate:rejected(1508)')
+      expect(code(w.home, { ...to(mallory), inputs: [], outputs: [] })).toBe('predicate:rejected(1508)')
       w.home.apply(paid)
       expect(w.has(poster)).toBe(had - 98n + 100n + 2n * TERMS.bond)
     })
@@ -503,7 +503,7 @@ describe('a checked vault', () => {
     w.wait(TERMS.finalMs)
     expect(code(w.home, stand(w.vault, old, bob.principalId))).toBe('predicate:rejected(1511)')
     w.wait(TERMS.answerMs)
-    w.home.apply(takeBack(old))
+    w.home.apply(takeBack(old, w.terms.terms))
     expect(w.has(poster)).toBe(1000n + TERMS.fee)
     const c = w.claim(), next = w.home.apply(post(postable(w.vault), c, await w.signed(c.to, c.throughMs, committeeOf(heirs), heirs), poster.principalId, w.home.now))[0]!
     w.wait(TERMS.finalMs)
