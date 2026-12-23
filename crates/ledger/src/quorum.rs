@@ -1,7 +1,7 @@
 //! A committee's certificate over the state of a ledger it executed.
 use crate::cbor::{encode, head, write_text, Cbor, Read, Reader};
 use crate::ids::{field_hash, prefixed, principal_id, DomainId, Id, PublicKey, Signature};
-use crate::state::{refuse, require, Host, Rule};
+use crate::state::{refuse, require, Fault, Host, Rule, Stop};
 use crate::{names, record};
 use alloc::{rc::Rc, vec::Vec};
 
@@ -67,10 +67,15 @@ pub fn committee_hash(members: &[Member]) -> Id {
 pub fn verify(a: &Attestation, c: &Certificate, members: &[Member], host: &impl Host) -> Rule<()> {
     let signing = signing(a, c, members).or_else(refuse)?;
     let message = message(a);
+    // A host that has to look asks for all of them at once: each time it comes back, everything up to here is done again
+    let mut asked = Ok(());
     for (m, s) in signing.iter().zip(&c.signatures) {
-        require(host.verify(&m.key, &message, s)?, "qc:invalid_signature")?;
+        match host.verify(&m.key, &message, s) {
+            Err(Stop::Fault(Fault::Asked)) => asked = Err(Stop::Fault(Fault::Asked)),
+            good => require(good?, "qc:invalid_signature")?,
+        }
     }
-    Ok(())
+    asked
 }
 /// What members sign.
 pub fn message(a: &Attestation) -> Id {
