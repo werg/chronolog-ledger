@@ -661,11 +661,11 @@ The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 
 
 *Design of 2026-12-23. Nothing is built, searched or measured, and no ledger offers it (condition above).* Names that nobody can connect with a person are worth little while the money between them can be seen.
 
-**A coin** is a commitment of 32 bytes to asset, amount, owner and 32 random bytes. The owner is a hash of the person's id *and* their lasting secret. Coins lie in one list for all assets, so that a rare asset hides in the same crowd.
+**A coin** is a commitment of 32 bytes in two steps: `inner` over owner and 32 random bytes, then the coin over asset, amount and `inner`. The owner is a hash of the person's id *and* their lasting secret. Coins lie in one list for all assets, so that a rare asset hides in the same crowd.
 
 ```text
 Hidden = { log, domain, rules, atMs, coins, seats, marks: [ Id ], new: [ Id ], notes: [ bytes ],
-           in: null | { asset, amount }, out: null | { asset, amount, to }, fee, proof }
+           out: null | { asset, amount, to }, fee, proof }
 ```
 
 - `coins` and `seats` are two signed roots: of the list of coins, and of the list of seats. `fee` is in the ledger's own unit, in the open and the same for all.
@@ -673,18 +673,24 @@ Hidden = { log, domain, rules, atMs, coins, seats, marks: [ Id ], new: [ Id ], n
 - **What the proof shows:** each mark belongs to a coin under `coins`, or to an empty one of amount 0. All of them have one owner, and in the seat of the *same person* under `seats` stand their current secret and this lasting one. What goes in equals what comes out with the fee, for each asset, and every amount is below 2^128.
 - *Always the same number of marks and of new coins,* filled up with empty ones. Otherwise their number would tell something. Three of each allow one coin of the asset, one for the fee and one more to join small ones.
 
+**The way in needs no proof.** An ordinary payment pays a named amount to an `inner` instead of a person, and the ledger makes the coin from it itself. So whoever pays by name can also pay straight into somebody's coin.
+
+- **Rule: each such coin has an amount of one digit and zeros,** 1 to 9 times a power of ten in the asset's smallest part. 137 goes in as 100, 30 and 7, in one entry. So all look alike whatever client made them, and there is no odd amount to recognise on the way out. It costs 32 bytes a coin.
+- *No rule for the way out.* A shop's price is odd, and forcing it into parts would cost a proof for each. An odd amount there gives nothing away if none like it went in.
+- *No time to wait.* What protects is how many others have put something in meanwhile, and not how long it took. A wait would only slow down whoever just wants to pay.
+
 **Topics.** A new coin is an *add* and conflicts with nothing. **Each mark is a topic of its own, which this entry writes.** So two payments wait for each other only if they spend the same coin, and that is just what members have to decide. A double spend is caught as anywhere else.
 
 **A stolen phone** knows the secrets and so could spend all coins. It is stopped by the seat: whoever removes it or switches it off empties the seat, and from the next signed root on it can prove nothing. The devices that stay write a new commitment with the same lasting secret, and the coins go on. **The person's id has to be in the coin's owner.** Otherwise whoever has the phone makes a person of their own, puts the stolen lasting secret into that one's seat, and goes on spending. *The daily limit doesn't hold here,* since nobody can see which device pays. So a client keeps in coins only what somebody wants to spend hidden. *Possible later:* a mark for "part j of at most J today", which bounds what can go out in a day.
 
-**What a fault in the proof could cost is bounded.** Money gets into the list by `in` and out by `out`, both in the open, and a row counts for each asset how much is inside. **No more can come out than went in.** So somebody who can forge proofs takes at most what others have in the list, and never makes money in the rest of the ledger. The conservation checker sees `in`, `out` and that row, and needs no proof.
+**What a fault in the proof could cost is bounded.** Money gets into the list by an ordinary payment and out by `out`, both in the open, and a row counts for each asset how much is inside. **No more can come out than went in.** So somebody who can forge proofs takes at most what others have in the list, and never makes money in the rest of the ledger. The conservation checker sees both ways and that row, and needs no proof.
 
 **The payee** gets asset, amount and the random bytes in a note sealed to them. A device tries every new note, since an address on it would show who was paid. The notes are also kept in the group of the person's account, as a coin whose content is lost is lost.
 
 **What it doesn't hide**
-- *Going in and out.* The same odd amount in and out an hour later connects two names. A client offers round amounts, and says how many others are inside.
+- *Going in and out.* Whoever puts in 137 and takes out 137 an hour later under another name has shown both, even in three parts. The same goes for "everything I have", less the fee. No rule can stop that. So a client puts parts in at different times, never offers "take out all" without a warning, and says how many others have put something in since.
 - *That and when somebody paid,* and the connection it came over.
-- *From an asset's issuer:* **an asset that can be frozen never gets in,** since nobody could then say whose coin it is.
+- *From an asset's issuer:* **an asset that can be frozen never gets in,** since nobody could then say whose coin it is. *It also holds the other way round:* an asset that can't be frozen never becomes one that can. So whoever issues it decides that at the start, for good.
 
 **Open**
 - *Size and work.* The proof for a seat alone has 330 KB. This one shows more, and everybody who checks the ledger has to check it. Whether it fits into the 524,288 bytes of a step that can be disputed is not known. It decides whether ledgers with vaults can offer this.
