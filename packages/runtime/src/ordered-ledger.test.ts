@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { sha256, toHex, utf8, verifyMLDSA65Sync } from '@chronolog-ledger/core'
 import { freshOutput, keySigner, signTransition } from '@chronolog-ledger/kit'
 import { purchase } from '@chronolog-ledger/kit/testing'
-import { accountKey, checkImport, proveBalance } from '@chronolog-ledger/ledger-program'
+import { accountKey, checkImport, ledgerStateRoot, proveBalance } from '@chronolog-ledger/ledger-program'
+import { decodeKernelCbor, encodeKernelCbor } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { isVerifiedEffectRelease } from '@chronolog/peer-session/effects'
-import { certifyState, createLogIdentity, finalState, installLedgerCheckpoint, LEDGER_DOMAIN, openLedger, sequenceCommittee, signAttestation } from './index.js'
+import {
+  certifyState, createLogIdentity, exportRecord, finalState, installLedgerCheckpoint, LEDGER_DOMAIN, openLedger, replayRecord, sequenceCommittee, signAttestation,
+} from './index.js'
 import { BFT, COMMITTEES, head, height, KINDS, ONE, openLog, setup, SLACK } from './ordered.fixture.js'
 
 /**
@@ -124,6 +127,31 @@ describe.each(KINDS)('what leaves a ledger ordered by $name', kind => {
     // More than two thirds, always: most of a crash-tolerant committee orders the ledger and cannot speak for it
     const few = await proveBalance(state, certifyState(committee, attestation, signatures.slice(0, Math.floor(members.length * 2 / 3))), to, coin.resourceId)
     expect(() => checkImport(few, verifyMLDSA65Sync)).toThrow('qc:insufficient_weight')
+  })
+
+  it('is run again from its record by somebody who trusts nobody, and shows up a state its members signed that never was', async () => {
+    const { net, a, m, members, send, balance, to, coin, clock, genesis } = await setup(kind), { logId } = genesis
+    await send(a, 7n)
+    await net.settle()
+    const committee = sequenceCommittee(a.session.finality(LEDGER_DOMAIN).sequence!.policy!), { attestation, state } = (await finalState(m[0]!, committee))!
+    const record = exportRecord(a), replayed = await replayRecord(record, { logId, now: clock.now }), own = (await finalState(replayed, committee))!
+    expect(own.attestation).toEqual(attestation)
+    expect(await balance(replayed, to)).toBe(7n)
+    // All members sign that seven more were paid: whoever believes them takes it, whoever ran the record does not
+    const lie = state.fork()
+    lie.accounts.set(accountKey(to, coin.resourceId), { balance: 14n })
+    const false_ = { ...attestation, domainStateRoot: ledgerStateRoot(lie) }
+    const proof = await proveBalance(lie, certifyState(committee, false_, members.map(k => signAttestation(k, false_))), to, coin.resourceId)
+    expect(() => checkImport(proof, verifyMLDSA65Sync)).not.toThrow()
+    expect(proof.attestation.domainStateRoot).not.toEqual(own.attestation.domainStateRoot)
+    // What makes it final cannot be left out, nor the log be another
+    const read = decodeKernelCbor(record) as { genesis: { createdAtMs: number }; domains: Record<string, { facts: { signature: Uint8Array }[]; certificates: unknown[] }> }
+    const ledger = read.domains[LEDGER_DOMAIN]!, altered = (domain: object, genesis = read.genesis) => replayRecord(
+      encodeKernelCbor({ ...read, genesis, domains: { ...read.domains, [LEDGER_DOMAIN]: { ...ledger, ...domain } } }), { logId, now: clock.now })
+    const forged = ledger.facts.map(f => ({ ...f, signature: f.signature.map((b, i) => i ? b : b ^ 1) }))
+    for (const some of [{ certificates: [] }, { facts: [] }, { facts: forged }]) expect(await finalState(await altered(some), committee)).toBeNull()
+    await expect(altered({}, { ...read.genesis, createdAtMs: read.genesis.createdAtMs + 1 })).rejects.toThrow()
+    await expect(replayRecord(record, { logId: '00'.repeat(32) })).rejects.toThrow('RECORD_OTHER_LOG')
   })
 
   // A vault that is closing takes only a later state, so of two states of one millisecond the newer could not

@@ -64,4 +64,4 @@ export const signAttestation = (key: { readonly publicKey: Uint8Array; readonly 
   ({ signer: key.publicKey, signature: signMLDSA65Sync(key.signingSeed, executionAttestationPreimage(attestation)) })
 /** The attestation with the signatures collected so far; whoever relies on it checks that their weight suffices. */
 export const certifyState = (committee: CommitteeConfig, attestation: ExecutionSignable, signatures: readonly AttestationSignature[]): CertifiedState =>
-  ({ attestation, committee, certificate: settlementQC(committee, 'execution', m => signatures.find(s => equalBytes(principalId(s.signer), m.principalId))?.signature) })
+  ({ attestation, committee, certificate: settlementQC(committee, m => signatures.find(s => equalBytes(principalId(s.signer), m.principalId))?.signature) })

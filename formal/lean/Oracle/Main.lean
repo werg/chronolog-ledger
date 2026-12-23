@@ -141,7 +141,7 @@ def readImport (v : CborVal) : Result LedgerImport := do
   return {
     attestation := ⟨← Read.digest logId, ← Read.text domainId, ← Read.digest contractHash, ← Read.digest configHash, ← Read.u64 through,
       ← Read.digest input, ← Read.digest execution, ← Read.digest root⟩
-    certificate := { qcKind := .execution, committeeConfigHash := ← Read.digest config, signerBitmap := ← Read.bytes bitmap, signatures }
+    certificate := { committeeConfigHash := ← Read.digest config, signerBitmap := ← Read.bytes bitmap, signatures }
     committee := ← Read.list readMember committee, row := ← readRow row, proof := ← Read.bytes proof }
 
 def readStep (keys : List ByteArray) (sources : List ImportSource) (v : CborVal) : Result Step := do
@@ -255,7 +255,7 @@ def checkedRefs (notesRef : Digest32) : Result JsonFields := do
   let vault := checkedVaultGuard notesRef (← posts.ref)
   return [("posts", hx (← posts.encode)), ("checkedVault", hx (← vault.encode))]
 
-/-- O3: the effect ids and effects digest of the request's last transition under
+/-- O3: the effect ids of the request's last transition under
     `{logId: 11×32, topic: application, partition: public, author: ab×32, commandId}`. -/
 def effectsCheck (r : Request) : Result (List String) := do
   let (_, a) ← runAccepted r
@@ -265,100 +265,7 @@ def effectsCheck (r : Request) : Result (List String) := do
     let payloads ← a.effects.mapM fun e => encodeLedgerCbor e.payload
     return json [("commandId", quote commandId), ("requestKey", quote (← Effects.requestKey r)),
       ("slots", array (a.effects.map fun e => quote e.slot)), ("payloads", hexList payloads),
-      ("effectIds", array (ids.map quote)), ("effectsDigest", hx (← Effects.effectsDigest r a.effects))]
-
-/-! ## Exports (GV-18): the evidence layer over the state a request leaves -/
-
-def status {α : Type} : Result α → String
-  | .error msg => msg
-  | .ok _ => "accepted"
-
-def auth : AuthorityLink := ⟨1, fixed 14, fixed 15⟩
-
-/-- A final authored-crdt cut through `time` over `txs`, named by the finality certificate
-    reference `certificate` (a fixture: Lean never encodes a certificate): the coverage frontier
-    an export's claim names. -/
-def cutFrontier (s : LedgerState) (txs : List TransitionIntent) (certificate : Digest32) (time : Nat) (prev : Root := none) :
-    Result InputFrontier := do
-  let ids ← txs.mapM fun tx => return sha256 (← encodeLedgerCbor (.array [encodeIntentBody tx.body, byteStrings tx.signatures]))
-  let commitment ← inputCommitment ids
-  pure
-    { kind := .finalCut (some (fixed 21)) certificate time prev, logId := s.logId, domainId := s.domainId,
-      orderingMode := .authoredCrdt, inputCommitment := commitment, factCount := txs.length, authorityLink := auth }
-
-def committee : CommitteeConfig :=
-  ([1,2,3,4] : List UInt8).map (fun n => CommitteeMember.mk (principalId (key n)) (key n) 1)
-    |>.mergeSort (fun a b => !bytesLT b.principalId a.principalId)
-
-def commitCertificate (i : InputFrontier) : Result (QcContext × SettlementQC) := do
-  let .finalCut (some contract) certificate throughMs prev := i.kind | throw "input:final_cut_required"
-  let ctx : QcContext := ⟨i.logId, i.domainId, contract, throughMs⟩
-  let cfg ← committeeConfigHash committee
-  let signable := Signable.commit certificate (← inputFrontierHash i) prev
-  let digest ← signableDigest ctx cfg signable
-  let q : SettlementQC := {
-    qcKind := .commit
-    committeeConfigHash := cfg
-    signerBitmap := ByteArray.empty.push 7
-    signatures := (committee.take 3).map fun m => fixtureSignature m.pubKey digest
-  }
-  verifySettlementQC fixtureVerify signable cfg q committee ctx ctx
-  return (ctx, q)
-
-/-- An export of the record at `fixed 40` from the state the request's last transition leaves. The
-    tree is that state's tables and the record's entry at `objects/<stateKey>`.
-    `code`: its execution root is authenticated by nothing (export:unauthenticated_execution_root).
-    `openings`: authenticated by local replay of the tail cut, so `verifyOpening` runs; each case
-    breaks one binding: `honest` (accepted), `domain` (record domainId "other"), `object` (record
-    objectId `fixed 41` stored under the state key), `no-export-id` (datum without exportId), each
-    export:core_binding_mismatch, and `absent` (the record left out of the tree:
-    export:bad_prolly_proof). -/
-def exportCheck (r : Request) : Result JsonFields := do
-  let (txs, a) ← runAccepted r
-  let some tx := txs.getLast? | throw "oracle:no_steps"
-  let s := a.next
-  let id ← txId tx.body
-  let tail ← cutFrontier s [tx] (fixed 42) 300 (some (fixed 41))
-  let (ctx, qc) ← commitCertificate tail
-  let payload := fields [("txId", .bytes id)]
-  let stateKey := fixed 40
-  let core : CertifiedExportCore := ⟨s.logId, s.domainId, "ledger", "escrow-released",
-    some (fixed 44), none, ← exportPayloadDigest payload, none, none, stateKey, true⟩
-  let exported ← exportId (encodeExportCore core)
-  let record : VersionedObject := {
-    ref := ⟨stateKey, 0⟩, domainId := s.domainId, ownership := .immutable, resources := [],
-    datum := ← encodeLedgerCbor (fields [("exportId", .bytes exported)]),
-    originLogId := s.logId, originDomainId := s.domainId, createdTxId := id }
-  let base ← Prolly.tableEntries (← s.tables)
-  let evidence := fun (name : String) (replay : Bool) => do
-    let r := match name with
-      | "domain" => { record with domainId := "other" }
-      | "object" => { record with ref := ⟨fixed 41, 0⟩ }
-      | "no-export-id" => { record with datum := ByteArray.empty.push 0xa0 }
-      | _ => record
-    let bytes ← encodeLedgerCbor r.encode
-    let entries := if name == "absent" then base else base ++ [Prolly.entry "objects" stateKey bytes]
-    let root ← Prolly.root entries
-    let e ← executionFor tail root a.fuel
-    let subject : ClaimSubject := {
-      logId := s.logId, domainId := s.domainId, contractHash := some ctx.contractHash, programHash := fixed 29,
-      configHash := fixed 30, bindingSealed := true, authorityCutMs := 1, authorityRoot := auth.authorityRoot,
-      domainStateRoot := root, claimedOutputDigest := core.payloadDigest, certifiedExportId := some exported }
-    let cert := InputCertification.quorum (← encodeLedgerCbor (encodeInputFrontier tail))
-      (← encodeLedgerCbor (encodeSettlementQC qc))
-    let bundle : ClaimBundle := { subject, coverage := tail, execution := some e, certifiedFrontier := ⟨tail, cert, none⟩ }
-    let x : CertifiedExport := ⟨core, exported, some payload, bundle, qc, none, ⟨entries, r⟩⟩
-    let policy : ExportPolicy := {
-      source := ctx, committee, verify := fixtureVerify, allowExecutionQC := true,
-      replay := if replay then some fun i => executionFor i root a.fuel else none,
-      destinationLog := fixed 31, destinationDomain := "import", referenceTimeMs := 300 }
-    pure (x, policy)
-  let attempt := fun (name : String) (replay : Bool) => do
-    let (x, policy) ← evidence name replay
-    pure (status (verifyCertifiedExport policy x))
-  let openings ← ["honest", "domain", "object", "no-export-id", "absent"].mapM fun name =>
-    return (name, quote (← attempt name true))
-  return [("code", quote (← attempt "honest" false)), ("actualRoot", hx (← s.root Prolly.commitment)), ("txId", hx id), ("openings", json openings)]
+      ("effectIds", array (ids.map quote))]
 
 def qcFields (weights bitmap : List Nat) : JsonFields :=
   let ok := weightedQuorum weights bitmap
@@ -416,7 +323,6 @@ def lineCommand (name : String) (raw : ByteArray) : Result (List String) := do
   | "effects-check" => effectsCheck (← readRequest raw)
   | "proof-check" => return [toString (← proofVerdict raw)]
   | "tree-root" | "tree-get" | "tree-edit" => return [← StateTrees.request name raw]
-  | "export-check" => return [json (← exportCheck (← readRequest raw))]
   | _ => throw "invalid_command"
 
 end Oracle

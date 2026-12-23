@@ -12,7 +12,7 @@
 // Independent steps run side by side within one budget of worker threads; the tests wait for the Lean
 // build, whose oracle they run. The first failure stops everything still running.
 //
-// Options: --workers=N (the budget all steps share, 1 to 4, default 4).
+// Options: --workers=N (the budget all steps share, 1 to 4, default 3).
 // Environment: CHRONOLOG_LEDGER_CACHE (default $XDG_CACHE_HOME/chronolog-ledger or ~/.cache/chronolog-ledger)
 // holds the pinned tla2tools.jar, fetched once and checked against its SHA-256 before every use.
 import { spawn, spawnSync } from 'node:child_process'
@@ -23,7 +23,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..')
-const workers = Number((process.argv.find(a => a.startsWith('--workers=')) ?? '--workers=4').slice(10))
+const workers = Number((process.argv.find(a => a.startsWith('--workers=')) ?? '--workers=3').slice(10))
 if (!Number.isSafeInteger(workers) || workers < 1 || workers > 4) fail('--workers must be 1 to 4')
 
 /** The TLA+ tools: the last stable release, pinned by digest (the rolling v1.8.0 asset is rebuilt nightly). */
@@ -69,11 +69,34 @@ const TLC_MODELS = [
   { spec: 'SeatChange', config: 'SeatChange-present', expect: ['CanGoOn'] },
   { spec: 'SeatChange', config: 'SeatChange-next', expect: ['NoTakeover'] },
   { spec: 'SeatChange', config: 'SeatChange-new', expect: ['NoneDeadAdded'] },
+  // Member consensus in the order of the authors' times (docs/specs/10-MEMBER-CONSENSUS.md): the edge of a window, and who counts as present
+  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow', expect: 'ok' },
+  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow-slow', expect: 'ok' },
+  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow-none', expect: ['Decided'] },
+  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow-short', expect: ['Decided'] },
+  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow-slowstuck', expect: ['Decided'] },
+  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow-liars', expect: ['OneResult'] },
+  { spec: 'Presence', config: 'Presence', expect: 'ok' },
+  { spec: 'Presence', config: 'Presence-next', expect: ['OneHistory'] },
+  { spec: 'Presence', config: 'Presence-plain', expect: ['OneHistory'] },
+  { spec: 'OnePlace', config: 'OnePlace', expect: 'ok' },
+  { spec: 'OnePlace', config: 'OnePlace-timely', expect: 'ok' },
+  { spec: 'OnePlace', config: 'OnePlace-late', expect: ['Ends'] },
+  { spec: 'OnePlace', config: 'OnePlace-quorum', expect: ['OneEntry'] },
+  { spec: 'OnePlace', config: 'OnePlace-blind', expect: ['OneEntry'] },
+  { spec: 'OnePlace', config: 'OnePlace-liars', expect: ['OneEntry'] },
+  // Messages between two logs: each violation leaves one rule out
+  { spec: 'MCMessages', config: 'Messages', expect: 'ok' },
+  { spec: 'MCMessages', config: 'Messages-owntime', expect: ['OneOfTwo'] },
+  { spec: 'MCMessages', config: 'Messages-early', expect: ['OneOfTwo'] },
+  { spec: 'MCMessages', config: 'Messages-toosoon', expect: ['OneOfTwo'] },
+  { spec: 'MCMessages', config: 'Messages-forgets', expect: ['Once'] },
+  { spec: 'MCMessages', config: 'Messages-recovers', expect: ['ClearedDone'] },
 ]
 
 /** The vector suites (Lean oracle, TS kernel with reference and WASM CRL, reducer in Node and QuickJS, the rules in Rust natively and in the sandbox). */
 const VECTOR_SUITES = ['conformance/golden-vectors.test.ts', 'conformance/transition-parity.test.ts',
-  'conformance/act-capability.test.ts', 'conformance/prolly-parity.test.ts', 'conformance/phase5-proof.test.ts',
+  'conformance/act-capability.test.ts', 'conformance/prolly-parity.test.ts',
   'conformance/effect-ids.test.ts', 'conformance/native-parity.test.ts', 'conformance/rust-parity.test.ts', 'conformance/judge-parity.test.ts']
 
 const env = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH ?? ''}` }
@@ -184,12 +207,13 @@ async function checkLean() {
 
 // --- tests and the three-way vectors, once the Lean oracle they run is built ----------------------
 const testWorkers = Math.min(2, workers)
+// Vitest's own process works too: starved, it loses touch with its workers (`Timeout calling "onTaskUpdate"`).
 async function checkTests() {
   const scratch = mkdtempSync(join(tmpdir(), 'check-all-'))
   try {
     const report = join(scratch, 'vitest.json')
     const t = await run('pnpm', ['-s', 'exec', 'vitest', 'run', `--maxWorkers=${testWorkers}`, '--reporter=default',
-      '--reporter=json', `--outputFile.json=${report}`], { threads: testWorkers })
+      '--reporter=json', `--outputFile.json=${report}`], { threads: testWorkers + 1 })
     if (!existsSync(report)) fail(`vitest wrote no report\n${t.out.slice(-4000)}`)
     const json = JSON.parse(readFileSync(report, 'utf8'))
     const tests = json.testResults.flatMap(f => f.assertionResults.map(a => ({ file: f.name, ...a })))

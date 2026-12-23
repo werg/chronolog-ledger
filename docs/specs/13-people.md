@@ -4,6 +4,8 @@ Status: design for review, 23 December 2026. Nothing here is built. It belongs i
 
 It rests on Spec 03 (what is owned, and the kernel), Spec 05 (the tables), Spec 07 (vaults) and Spec 12 (changing the program). It replaces the kit's `person` and `office` contracts, the roles of the log, the list of revoked keys and `authorityCutMs`. Section 16 lists what changes in the other pages.
 
+> **[Spec 14](14-TOPICS.md) changes this page:** each person is a topic with all their currencies and devices in it, everything stands under hashes instead of numbers, and the plain payment names the asset and the payee in full, and every entry names the one before it from the same device. A price needs windows that close and no longer an agreed order. Where the two differ, Spec 14 holds. Its §8 lists the places here.
+
 ## 1. The idea
 
 - **A person is an id, and the ledger knows which devices speak for it.** The id is the hash of their first key and stays the same for good. Money, objects and permissions belong to the id, never to a device.

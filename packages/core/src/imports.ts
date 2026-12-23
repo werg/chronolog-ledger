@@ -3,7 +3,8 @@ import { fixedBytes, principalId, sha256, utf8 } from './ids.js'
 import { amount, byKind, digest, fields, list, oneOf, raw, readPart, signature, str, u64, type Reader } from './reader.js'
 import { decodeVersionedObject, encodeVersionedObject, type VersionedObject } from './transition.js'
 import { checkedUint, u256ToBytes, type U256 } from './u256.js'
-import type { Bytes32, CommitteeConfig, CommitteeMember, ExecutionSignable, SettlementQC } from './types.js'
+import type { CommitteeConfig, CommitteeMember, ExecutionSignable, SettlementQC } from './committee.js'
+import type { Bytes32 } from './types.js'
 
 /** What an import shows of another ledger's state. */
 export type ImportedRow =
