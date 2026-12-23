@@ -147,7 +147,7 @@ digest = H("chronolog-ledger/change/v1", person, CBOR(change))
 
 `add` has at most 16 cards, sorted by the id of their main key. **`remove`, and `device` in a renewal, name a device by the id of its main key**, at most 16, sorted. That id stays the same when a device renews. So a thief can't renew first and leave a removal that names a card nobody has any more. `null` leaves things as they are. A change with nothing in it is refused, and so is one that names a main key in `add` and in `remove`.
 
-**A body with an act does nothing else.** All its lists but `requiredSigners` and `earlierIds` are empty, it brings no statement, import or evidence, and no contract runs. So no payment can hide behind a change, and there is no question of order between the two.
+**A body with an act does nothing else.** All its lists but `requiredSigners` are empty, it brings no statement, import or evidence, and no contract runs. So no payment can hide behind a change, and there is no question of order between the two.
 
 **Carrying out a change** takes the devices in `remove` off the list and puts the mark in their rows. Each card in `add` gets a row with its hash and the number 0, and its own start has to be 1 to 1,024. (If it is the first key's, in the first change, the row keeps its number and the card's start goes by the rule of §4.5.) Helpers and `secret` are replaced where they are given. Every card has to name this person. More than 16 devices is `person:too_many`, and no way left to change is `person:no_way_back`.
 
@@ -270,7 +270,6 @@ out     =  own − max(0, back − others),    and never below 0
 | `authorityCutMs` | gone |
 | `rules` | new. `H("chronolog-ledger/rules/v1", module hash, SHA-256(config bytes))`. A price stands in the config, so it is part of what is signed |
 | `once` | new, in place of `commandId`: `{ at, id }` as in Spec 14 §3. `at` is a person whose signature is there, or a contract whose answer takes the id. The first 4 bytes of `id` say until when it can be tried at all, or `ff ff ff ff` for good (§10) |
-| `earlierIds` | new. 0 to 4 other ids under which the same request may have been made before (§10), sorted. Their marks lie at the same `at` |
 | `payer` | new. `null`, or the person who pays the fee in place of the sender (§8.4). They are one of `requiredSigners` |
 | `people` | new. `null`, or one act (§4.1) |
 | `freezes` | new. 0 to 8 acts of freezing or releasing (§12), sorted by owner and asset |
@@ -385,7 +384,7 @@ With five helpers of whom three are enough, nobody knows beforehand which three 
 One person pays another in one asset, signed with the daily key. That is nearly all that happens in a ledger, so it has a fixed form: 3,697 bytes, with 224 of them for the payment, 192 for the card and 3,280 for the signature. **Its fields, its place in the device's chain and its topics are in Spec 14 §4.** It stands in `Payload.transaction`, like any other, and `evidence` is the empty list.
 
 - **What is signed is the entry's id.** It covers payment and card, with log, domain and person. So the same keys in the cards of two people never give one signature that counts for both.
-- **The salt has one use:** whoever has a say in the content, such as a payee who names the claim, cannot prepare two payments that one signature fits, because they don't know the salt beforehand. **It hides nothing**, since four bytes are guessed in seconds. If the id of a payment in a private ledger is shown outside, an id of the request made with the secret (§10) keeps its content from being guessed, or a claim that has a random part.
+- **The salt has one use:** whoever has a say in the content, such as a payee who names the claim, cannot prepare two payments that one signature fits, because they don't know the salt beforehand. **It hides nothing** as long as it has four bytes, which are guessed in seconds. *Agreed for the next layout:* 16 bytes, which also keep the content from being guessed where the id of a payment in a private ledger is shown outside (Spec 14 §4).
 - **No transaction can be read in both forms.** The general form is a CBOR map, whose first byte is never `01`. In CBOR `01` is a whole number that ends there.
 
 **It is carried out if all of this holds, and otherwise refused for free, with nothing written.** There is one stage. **The order counts, from top to bottom and within a row from left to right**, so that everybody refuses with the same code.
@@ -445,13 +444,13 @@ With a price, `pay` then takes the fee from the sender, or counts the work towar
 
 Spec 03's stages as they are, but for this:
 
-1. A mark for `once.id` **or any of `earlierIds`** at `once.at` refuses it (`once:used`).
+1. A mark for `once.id` at `once.at` refuses it (`once:used`).
 2. The other signatures of the body that are there, in order, and then the statements'. For each its person, device and rights. The sender's signature was checked in `pay`. If they are a signer too, their device must also have the rights that the body needs (§2.4).
 3. If the body names a payer who isn't the sender: they pay the fee and the sender gets it back (§8.4). If they can't, it is refused like the sender's own in §7.1.
 4. An act on a person (§4), if there is one. Then the transaction ends here.
 5. Everything else as today. Owners, holders, grantors and issuers are persons who signed.
 6. After conservation: each limited device's `out` (§5), fee included.
-7. The commit also writes the rows of all limited devices that signed, and the marks for `once.id` and each of `earlierIds`. **A mark is written only here**, so only when the transaction is accepted, and never by a refusal that is charged. **The row of a device that an act has removed or renewed stays as the act left it**, or a device that pays and removes itself would get its old row back. `renew` starts from the row as `pay` left it, so the fee stays counted.
+7. The commit also writes the rows of all limited devices that signed, and the mark for `once.id`. **A mark is written only here**, so only when the transaction is accepted, and never by a refusal that is charged. **The row of a device that an act has removed or renewed stays as the act left it**, or a device that pays and removes itself would get its old row back. `renew` starts from the row as `pay` left it, so the fee stays counted.
 
 **Predicates see the balances after the fee.** The fee is in no list that a contract sees: it is not a withdrawal of the transaction, and the account it goes to does not show it as money coming in. So no contract can mistake a fee for a payment.
 
@@ -548,7 +547,7 @@ What gets past all this comes from an account with money or with free transactio
 - the sender and each person whose signature is there, for the body or a statement: their device's row. Each once;
 - for an act: the person's row, and the rows and devices of those who sign; a device for each id in `remove` and each card in `add`; for `renew` that device;
 - for each entry in `freezes`: the asset's definition, and the balance;
-- the mark for `once.id` and for each of `earlierIds`;
+- the mark for `once.id`;
 - for a plain payment: the device, the two balances, the mark, and with a price the balance the fee goes to and what the payer has used of the free transactions;
 - in the general form: each balance that the body names, and with a price the sender's and the payer's in the asset of the fee, the one it goes to, and what the sender has used of the free transactions. One that is named anyway counts once.
 
@@ -569,15 +568,19 @@ What gets past all this comes from an account with money or with free transactio
 
 The largest act counts about 160,000, and 512 KiB full of signatures about 600,000 (calculated with the form before this one, which differs little). All of it is far below 4,000,000. The whole count is known from the bytes, so `bound` answers for `pay` as for the rest.
 
-## 10. The person's secret, and doing things once
+## 10. Doing things once, and the person's secret
 
-A request that is made twice must happen once: a click repeated, or the same bill paid from the phone and from the window. `once` sees to that if both have the same id (Spec 14 §3). In a public ledger it can be made from words, such as a bill's number. **In a private ledger that would tell everybody who can guess the words whether the bill was paid.** So there it is made with a secret:
+A request that is made twice must happen once: a click repeated, or the same bill paid from the phone and from the window. `once` sees to that if both have the same id (Spec 14 §3). So the id follows from the name of the thing, in every ledger alike:
 
 ```text
-once.id = end ‖ the first 28 bytes of HMAC-SHA-256(secret, "chronolog-ledger/once/v1" ‖ log id ‖ framed(domain id) ‖ request id)
+once.id = end ‖ the first 28 bytes of the id that Chronolog gives the request: the hash of log, name and end
 ```
 
-The request id is the app's: at most 1,024 bytes that name the thing wanted. `end` is 4 bytes, in minutes (Spec 14 §3).
+**Nothing secret is in it.** So every device of a person comes to the same id, also a new one after all others were lost. *What that costs:* whoever may read the ledger can test whether somebody's request had a certain name. They see who paid whom and how much anyway. **Where the name would tell more than that, whoever writes the bill puts 16 random bytes into it**, and all the payer's devices get them with the bill. The kit does so unless an app says otherwise. Whoever cannot read the ledger learns nothing, since every transaction has a salt and what they may be shown rests on that.
+
+*Payments that hide who pays* need more: with a plain hash, whoever knows a person and guesses a name could see from the mark that they paid. There the mark has to come out of the proof, made with the person's secret (Chronolog's `PROOFS_BY_DESIGN.md` §3.2). Those payments are not specified yet.
+
+The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 4 bytes, in minutes (Spec 14 §3).
 
 - **The end belongs to the thing and not to the try**, such as the day until which a bill can be paid. So every device comes to the same id. An end counted from the click would give the phone and the laptop two ids, and the bill could be paid twice.
 - **If the thing has an end within 32 days, that is the one**, and the mark goes with it. The app has to name it, or say that there is none.
@@ -602,26 +605,15 @@ The request id is the app's: at most 1,024 bytes that name the thing wanted. `en
   - Where members make entries final, only until the refusal is final, which takes seconds. As long as no more members lie or are lost than the ledger reckons with, no recovery takes that back: every new signer has to sign the place to go on from, and the honest ones have closed that time themselves and sign nothing earlier. If more are lost, the old try could come back, as any final payment could then go.
 - *To be proved:* a device has at most one entry with the same number that counts, in every history. (It follows from theorem 7 in §15.)
 
-**Where the secret comes from.** It is 32 random bytes, made by the device that makes the person's first row, or that first needs one. It is never derived from a device's key, or it would go with the device. It is **one secret for the person, the same in all logs**, and the same one that proves without a name who somebody is (Chronolog's `PROOFS_BY_DESIGN.md` §3.2). Each use derives its own from it. `secret` in the person's row holds BLAKE3 `derive_key("chronolog-ledger/secret/v1", secret ‖ log id)`. So a device can tell whether it has the current one, and nobody can see from the rows of two ledgers that they are of one person. The rules never see the secret.
+**"There is a mark" does not yet mean "it was paid".** A stolen device signs as the same person, and can use up the id of a coming bill with a tiny payment. So before a client says "paid", it looks at the transaction that the mark names by its id, and compares what it did with what was wanted. If it is another one, the client says so and takes a new name. *A mark therefore holds the id of its transaction.*
+
+**The person's secret** proves who somebody is without giving a name (`PROOFS_BY_DESIGN.md` §3.2). Nothing else in this spec needs it. It is 32 random bytes, one for each person and log, made by the device that makes the person's first row, or that first needs one. It is never derived from a device's key, or it would go with the device. Each use derives its own from it. `secret` in the person's row holds BLAKE3 `derive_key("chronolog-ledger/secret/v1", secret ‖ log id)`, so a device can tell whether it has the current one. The rules never see the secret.
 
 **How a device gets it.** Chronolog's group of the account seals content to all devices of a person. The person's secrets are kept there, all of them in order, and with them the cards of the devices and the content of proposed changes. A device that is added is taken into that group and gets everything in it. Nobody else does, no helper and no administrator. *The ledger needs of Chronolog that this group follows the person's list of devices: it takes in who is added and puts out who is removed.*
 
 **The daily key and the end of the device's chain are not kept there and go into no backup** (Spec 14 §4.1).
 
-**When a device is removed**, a second change right after it names a new secret in `secret`. It is not in the removal itself, so that nothing can hold that up (§4.2). The device that signs both makes the secret and seals it to those that stay. Every other log where the person has a commitment to it gets a new one too. The removed one keeps the old secret. With it, it can test guesses about what was requested before, which it could do anyway, and about nothing after. Helpers who recover a person cannot make a secret for them, and leave `null`; the first new change device then sets one.
-
-**Nothing is paid twice across a change of secret.** A device that repeats a request puts the id under the current secret into `once.id`, and the ids under the secrets before it into `earlierIds`. The rules refuse it if there is a mark for any of them, and otherwise write all of them:
-
-| What happens | Outcome |
-|---|---|
-| The phone paid under secret 1. The laptop repeats under secret 2, with the id under 1 as an earlier one | refused: there is a mark for the id under 1 |
-| The laptop pays under secret 2 with the earlier id. The phone, which has not heard of secret 2, repeats under 1 | refused: the laptop's payment wrote the id under 1 too |
-| Both at the same time | whichever is ordered first stands, and the other is refused |
-
-- Four earlier ids are enough for the four secrets before the current one. If there have been more since the request was first made, the device looks up the older ids in the settled state before it signs (`once` in `ledger/read/1`). A transaction signed with a secret so old has run out by then, because of the next point.
-- A client therefore gives every transaction of a private ledger a `validUntilMs`, a day ahead at most.
-- **"There is a mark" does not yet mean "it was paid".** A stolen device knows the secret and signs as the same person. It can put the ids of coming bills into the `earlierIds` of a tiny payment, and they stay used after it is removed. So before a client says "paid", it looks at the transaction that the mark names by its id, and compares what it did with what was wanted. If it is another one, the client says so and takes a new request id. *A mark therefore holds the id of its transaction.*
-- **If all devices are lost, the secrets are lost with them.** Then a new device cannot tell by an id whether an old request was carried out. It shows the person what was paid, from their account's history, and asks before it repeats anything from before.
+**When a device is removed**, a second change right after it names a new secret in `secret`. It is not in the removal itself, so that nothing can hold that up (§4.2). The device that signs both makes the secret and seals it to those that stay. The removed one keeps the old secret, which proves nothing from then on. Helpers who recover a person cannot make a secret for them, and leave `null`; the first new change device then sets one.
 
 ## 11. What replaces roles, offices and the rest
 
@@ -794,7 +786,7 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 | `person:too_soon` | `finish` before its time | two |
 | `person:not_yours_to_stop` | §4.4 | two |
 | `once:ended` | the end in `once.id` is over, or more than 32 days ahead | pay |
-| `once:used` | there is a mark for `once.id` or an earlier id | two, in a plain payment free |
+| `once:used` | there is a mark for `once.id` | two, in a plain payment free |
 | `once:not_signed` | `once.at` is neither a person who signed nor a contract whose answer takes the id | two |
 | `intent:other_rules` | signed for rules this ledger never had, does not have yet, or no longer has and named as the only ones; or a form this program does not read | pay |
 | `intent:wrong_domain` | another log or domain | form |
@@ -833,7 +825,7 @@ Free means: nothing is written and nothing charged, in `pay` or in a plain payme
 12. **Getting round a freeze**: by a permission, an own object, a burn, a contract, a fee, a payment to oneself, an object with two assets, an incoming payment in the same transaction. By a frozen object that hands itself to a person, with its id kept. By a definition whose id has the wrong bit, or names another freezer than the id was made with. By a freezer of another asset, by the issuer, by a treasury short of one vote. By somebody frozen at 0 who is then paid. Freeze and payment close together, in both orders.
 13. **A freeze and a vault**: the vault, somebody who asks and somebody who leaves are frozen at home, while a false post is struck and a true one stands. A vault whose stake can be frozen cannot be opened; an exit away is requested and then frozen, with a price and without; a vault closes over a frozen balance and pays it once.
 14. **A plain payment**: each byte of payment and card changed; read as the general form and the other way round; repeated, repeated with the same number and other content, repeated from another device in the general form with the same `once`; over the limit by the fee alone; in an asset other than the fee's; with the largest fee and amount; where `to` is the payer or the payee; one that may cost no fee when nothing is free any more; with every two rows of §6.6 wrong at once, for the code; on another ledger, and after a change of the price.
-15. **Two secrets**: the three cases of §10, and five changes of secret between the two tries. The same bill from two devices that click a day apart, with an end and for good; and once more after the end, with the first payment in the history. **Paying again after the end**: at once with the same number, with the old try coming in first, second and after a recovery that gives up either; after a later entry has counted; from another device; a fifth time.
+15. **The same thing twice**: the same bill from two devices at the same moment, and from a new device after all others were lost. The same bill from two devices that click a day apart, with an end and for good; and once more after the end, with the first payment in the history. **Paying again after the end**: at once with the same number, with the old try coming in first, second and after a recovery that gives up either; after a later entry has counted; from another device; a fifth time.
 16. **The running number**: a jump to the largest; one more than 1,024 above; renewing after the last number of a card; 1,024 free refusals in a row, then `renew` and a payment that counts, then one of the refused ones again; a late entry with a lower number; an entry dated a year ahead and the one that replaces it, also as a renewal and as the first entry of a card.
 17. **A recovery gives up batches** (Spec 09 §4) in which a device was renewed, removed or added, a payment was refused or charged, or a mark was forgotten. All are entered again in their old order, and in another one. Nothing is paid twice, no daily number is used for two entries that count, and a removal holds also when a later entry of the same device got in first.
 
@@ -903,12 +895,12 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 
 **Spec 12**
 - §5: persons, devices with their marks, and freezes belong to what must never be lost.
-- §6: `rules` as named here. `earlierIds`.
+- §6: `rules` as named here.
 - §4: the sentence on a device that may only pay is §4.2 here.
 
 **NATIVE.md:** rows 7 and 8 point here.
 
-**Code that goes:** `kit/src/person.ts`, `kit/src/office.ts` and their tests, `Person.lean`, `PersonProofs.lean`, `Office.lean`, `OfficeProofs.lean`, `Vault.lean`'s `hasRole`, the wallet's option `accounts`. Namlu's money commands take an id made as in §10 on private ledgers.
+**Code that goes:** `kit/src/person.ts`, `kit/src/office.ts` and their tests, `Person.lean`, `PersonProofs.lean`, `Office.lean`, `OfficeProofs.lean`, `Vault.lean`'s `hasRole`, the wallet's option `accounts`. Namlu's money commands take an id made as in §10.
 
 ## 17. Decided here
 
@@ -926,7 +918,7 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 12. **A device with a limit may not `grant`, and adds only devices that spend nothing.** Otherwise it could get round its limit.
 13. **`act` wherever a contract runs.** The rules cannot know what a contract makes of a signature.
 14. **What comes back is taken to be the others' money first** (§5). A limit that counts too much is a nuisance, and one that counts too little is none.
-15. **`earlierIds` instead of looking up first.** A look can miss what another device is sending at that moment. The rules cannot.
+15. **The id of a named request is a plain hash of its name** (2026-12-23). With a secret in it, a device had to list the ids under older secrets, a new secret had rules of its own, and whoever lost all devices could pay a bill twice. What is given up for it stands in §10.
 16. **The entry holds the evidence's hash,** so the sender signs the evidence and a step still commits to `transaction` alone.
 17. **Only the sender's signature makes an entry valid.** The others are checked at the sender's cost.
 18. **A day in UTC.**

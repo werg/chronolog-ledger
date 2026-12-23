@@ -142,6 +142,8 @@ transaction = 01 ‖ payment (224) ‖ card (192) ‖ signature (3,280)         
 | 160–191 | `once.id`. Its place is the payer's account |
 | 192–223 | the hash of the rules it was signed for: program and config |
 
+*Agreed, and changed here once the proofs' side has said whether the places suit it:* the salt gets 16 bytes at 124–139 and what follows moves by 12, so the payment has 236 bytes and the transaction 3,709. The id of a request follows from its name (Spec 13 §10), so without the salt somebody outside who is shown a payment's id could test guesses about all of it. The general form gets 16 random bytes in its body for the same reason, since the ids of new objects follow from it. Its sender keeps a salt of their own beside number and date, because those who sign along know the body's.
+
 The payer is in the card, and the account for fees follows from the ledger's rules. The payment names those openly, and its id is hashed with log and domain only. So one that was signed for old rules can still be recognised, and by default it is carried out ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md) §6). Where it is not, it is refused free of charge and stays a link in its device's chain. An offline device cannot avoid that. The card names its two limits with whole asset ids, so it grows from 128 to 192 bytes. All in all 160 bytes more than in Spec 13.
 
 *May it cost something?* A late entry of the payer's own can use up what was free, and a payment sent as free would then cost money. Without the bit it is refused instead.
