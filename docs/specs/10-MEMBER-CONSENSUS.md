@@ -10,6 +10,7 @@ Status: design for review, 23 December 2026. The main path is sections 3 to 7: m
 | Presence that runs out | Design. Checked in small groups (`formal/tla/Presence.tla`) |
 | Shards | Design. Sizes calculated, the draw is open |
 | Final by account | Design ([14-TOPICS.md](14-TOPICS.md) §6) |
+| The fast way, by topic | Design. That there are never two results is checked for one place in a small group (`formal/tla/OnePlace.tla`) |
 | Option: agreement on batches (`consensus`, Malachite in Chronolog) | Built |
 | Option: what the next batch must contain, entries ordered while sealed | Design. The counting is proven (`formal/lean/ChronologLedger/Inclusion.lean`), the rule is checked in small committees (`formal/tla/ForcedInclusion.tla`) |
 
@@ -155,7 +156,7 @@ It looks at one entry and one set of validators. That the rule holds for any num
 | one fifth | more than 60 % |
 | just under a third | nearly all |
 
-So a small *L* lets many sleep, and a large one stands more liars. **Open: the default.** Proposed is one fifth.
+So a small *L* lets many sleep, and a large one stands more liars. **Open: the default.** Proposed is one tenth, because the fast way of section 7 needs it.
 
 If too few are present when a period ends, the last ones who counted go on counting until a next set is settled. If they are gone for good, only the recovery of section 11 helps.
 
@@ -194,7 +195,49 @@ With 300 liars nearly every shard would have to ask everybody.
 
 By account, by the rule of Spec 14 §6: the window is closed for the payer, and the balance that is final covers this and all their earlier payments. An app shows a payment at once, as *under way*, and as *paid* when it is final. A ledger for money sets `slackMs` to a few seconds. What was written offline for longer is dated anew.
 
-**Open: faster for plain payments.** A payment from an account with one owner does not need agreement about an order. It is enough that nobody can get two different ones accepted for the same money. If each payment names the one before it from its account, and an honest validator lists only one for each place, at most one can ever reach the quorum. That would be final after one exchange of messages, whatever the window. What has to be settled first: what happens when a payer signs two and neither gets through, how that goes together with the order by time, and how a person's devices agree on who is next. It would replace the wait in the table of section 4 for most payments, so it is worth a model of its own.
+### The fast way, for everything
+
+What takes the time in section 4 is to be sure that nothing earlier comes any more, for the whole ledger. But an entry only has to know that **for the topics it writes**. So validators sign a history for each topic, and a topic's history can be final long before its window closes.
+
+1. **A validator signs what comes next in a topic, and only adds to the end.** An entry goes in if its date is after the last one in that history. One with an earlier date that comes afterwards does not go in any more, and its author dates it anew.
+2. **More than (*n* + 3*L*) ÷ 2** validators with the same history up to an entry make it final at once. That is one exchange of messages.
+3. *If they do not agree on what comes next*, because two entries came at the same moment or somebody signed two, each validator says how it voted for this place and votes no more. Then each looks at the votes of all but *L*, and picks the entry that may be final already, or else the one with the earlier date. *(n + L) ÷ 2 + 1* picks decide.
+4. An entry that writes several topics counts only when it is final in each of them.
+
+The order stays that of the authors' times, in each topic. Nobody proposes and nobody leads.
+
+| | How fast |
+|---|---|
+| A payment, or anything only one person does with their own things | One exchange. Two entries at one moment happen only if the person sends them from two devices, or cheats |
+| Paying in | Nothing to wait for: it is an add, and is final with the payer's side |
+| A contract few people use | One exchange, unless two use it at the same moment |
+| A contract many use at once | Validators wait a moment before they sign, so that the dates sort the entries. If they still differ, step 3 |
+| An entry over several topics | As fast as the slowest of them |
+| A refusal for lack of money, a change of the rules, who is present next | Not faster. These depend on everything up to their time |
+
+Whoever signs two entries for the same place only holds up their own topic.
+
+**Two kinds of chain work together.** Each device signs a chain of its own entries (Spec 14 §4.1), so a gap shows and a forged past is proof of a lie. A validator lets in only one entry after another in such a chain, and only when it has the ones before. The validators' histories of a topic then settle what the chains cannot: which of two continuations counts, and what comes first when two devices or two people act on the same thing.
+
+**It needs *n* > 5 × *L*** to work without the liars' help, because the honest votes alone must be enough. Otherwise nothing false happens, and section 4 decides. With *L* a tenth of those enrolled, more than half must be present. With a fifth it hardly ever works. **That speaks for a tenth as the default.**
+
+**In shards** the same holds for those drawn. With 1,000 present, of whom 100 lie, a shard of 300 that reckons with 59 has more liars than that about 5 times in 100 billion draws (calculated). With 200 liars it does not work, and shards decide by section 4.
+
+| Run of `formal/tla/OnePlace.tla` | Honest, liars | Result |
+| :-- | :-- | :-- |
+| `OnePlace` | 5, 1, five votes | Never two entries for one place, however late messages are |
+| `-quorum` | with the ordinary quorum of four votes | Two |
+| `-blind` | whoever picks does not look at the votes | Two |
+| `-liars` | 4, 2, with one reckoned | Two |
+
+The model looks at one place in one topic and two entries that both want it.
+
+**Still open**
+
+- *That step 3 always ends.* The model shows only that there are never two results. If the picks split, the steps of section 4 have to follow, and the two have to fit together.
+- *How topics hang together:* an entry that is final in one topic and out in another holds up whatever comes after it in the first. It has to be shown that this can never go round in a circle.
+- *How the fast histories and the cut of section 3 fit together,* so that both always say the same.
+- *How long to wait* in a topic many use, and what it costs to sign many histories. One signature can cover all of a validator's topics.
 
 ## 8. Option: an agreed order
 
@@ -303,7 +346,7 @@ If a third of the seats have died, all the people are still there. If a third of
 | 3 | One vote an account, seat keys | Chronolog's authority, ledger profile | 2 |
 | 4 | A preset `members` in the ledger, and the page: who is present, what is under way, what was left out | Ledger | 2 |
 | 5 | Final by account | Ledger and Chronolog's fold | Spec 14 |
-| 6 | A model for section 7's faster way | Here | Nothing |
+| 6 | The fast way of section 7, once its open points are settled | Chronolog's anchors | 2, Spec 14 |
 | 7 | Shards | Chronolog | 2, 5, and a proof of the draw |
 | 8 | For the option: lists in votes, sealed entries | Chronolog | Spec 09's header |
 

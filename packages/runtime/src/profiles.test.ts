@@ -36,4 +36,11 @@ describe('ledger presets', () => {
       expect(() => profile({ slackMs: 5_000, windowMs: 5_000 })).toThrow('ORDERING_TIMES_INVALID')
     }
   })
+  it('lets any two of three close the authority of a ledger with one orderer', () => {
+    const profile = ordered(keys[0]!, { keepers: [keys[1]!, keys[2]!] })
+    expect(profile.authorityFinality).toMatchObject({ quorum: 2 })
+    expect(JSON.stringify(profile.ledgerFinality)).not.toContain(keys[1]!)
+    expect(() => domainsOf(profile)).not.toThrow()
+    expect(() => ordered(keys[0]!, { keepers: [keys[0]!, keys[1]!] })).toThrow('COMMITTEE_INVALID')
+  })
 })

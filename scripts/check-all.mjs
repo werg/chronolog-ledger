@@ -79,6 +79,10 @@ const TLC_MODELS = [
   { spec: 'Presence', config: 'Presence', expect: 'ok' },
   { spec: 'Presence', config: 'Presence-next', expect: ['OneHistory'] },
   { spec: 'Presence', config: 'Presence-plain', expect: ['OneHistory'] },
+  { spec: 'OnePlace', config: 'OnePlace', expect: 'ok' },
+  { spec: 'OnePlace', config: 'OnePlace-quorum', expect: ['OneEntry'] },
+  { spec: 'OnePlace', config: 'OnePlace-blind', expect: ['OneEntry'] },
+  { spec: 'OnePlace', config: 'OnePlace-liars', expect: ['OneEntry'] },
   // Messages between two logs: each violation leaves one rule out
   { spec: 'MCMessages', config: 'Messages', expect: 'ok' },
   { spec: 'MCMessages', config: 'Messages-owntime', expect: ['OneOfTwo'] },
