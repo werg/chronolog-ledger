@@ -294,7 +294,17 @@ On top come the payments themselves (37 MB a day with 1,000 members, 370 MB with
 
 **What a payee needs to hold.** Enough votes are proof by themselves. For whoever does not have them, *L* + 1 of the group, as many as it reckons with there and one more, say "I have seen this final", so at least one honest validator does. That is a fifth to a quarter as much and takes one more exchange. After the next closing one root covers all payments up to it. Which of these an app waits for is its own choice. Until it has one of them, the payment is *under way*.
 
-**Readers outside** (vaults, other logs, services) follow the members by the jumps of section 5. Fixed signers for them are a setting, and not the default.
+**Readers outside** (vaults, other logs, services) keep the last list of signers they were shown. It has everybody enrolled, and every leaving that is announced, with its time. *(Design, by reasoning. Not built, not modelled.)*
+
+- *One signature names the finished state's time, the ledger's root and the authority's root together.* So nobody can show new signers without a state to go with them. No honest signer signs two different states for the same time, and a reader only ever goes forward in time.
+- **For `noticeMs` after the time of the state the list came with, *L* + 1 signatures of those on it are enough.** A reader can ask for more. It counts from that state's time and not from when the reader learned of it: otherwise somebody could show it an old list and have it believed for another `noticeMs`. A state dated ahead of the reader's time is refused.
+- **Somebody who leaves counts only up to their leaving.** Nobody leaves or is taken out sooner than `noticeMs` after it was announced. So the list names everybody who will leave while *L* + 1 are enough, and a key sold after that is worth nothing to a reader.
+- *After that, and always where L is 0,* it takes more than (*n* + *L*) ÷ 2 of the *n* enrolled. That is a weaker promise: it holds only while not too many who left have sold their keys. If too many have deleted theirs, as they should, the reader is stuck and needs a recent root from somebody it trusts. So whoever relies on a vault shows it a state at least once in each `noticeMs`. Anybody can.
+- *The reader's time* is its own clock. For a vault it is the time at which the entry that shows the state counts in home's ledger, since every device has to come to the same answer.
+- Whoever is enrolled but not present signs a finished state too, when asked, once their own device has worked that state out or has seen the votes that make it final.
+- Only a change that is in force makes new signers, never one that is merely announced.
+
+Fixed signers for readers are a setting, and not the default.
 
 ## 7. When a payment is final
 
