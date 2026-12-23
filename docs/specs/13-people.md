@@ -698,7 +698,7 @@ Ready = { log, domain, rules, day, coins, seats, part, daily mark, marks: [ Id ]
 
 - **The proof shows:** each mark belongs to a coin in the list, or to an empty one. All have one owner, whose current secret stands under `seats`. What goes in equals purse, change and fee, for each asset, and every amount is below 2^128. The purse holds at most one part of the day's limit.
 - **A purse holds such amounts that every sum can be paid from it,** 1, 2, 4, 8 and so on, *and as many empty values,* mixed. It is good for one payment on one day.
-- *It is a row* ([17-LAWS.md](17-LAWS.md) §2): whoever has the key may take it, on that day alone. After it, anybody may enter "back", and what is in it becomes a coin of its owner again.
+- *It is a row* ([17-LAWS.md](17-LAWS.md) §2): whoever has the key may take it, on that day alone. After it, anybody may enter "back", and what is in it becomes a coin of its owner again. That gets votes only once the closing that covers the day is final (Spec 10 §3), or it could overtake a payment of the last second.
 - **It is done while nobody waits:** as soon as money has come, and for the next days. **Many such proofs are combined into one** before they count, and the members check that one. Whoever combines needs no secrets and can't cheat. They can leave somebody out, who then goes to another or sends their proof whole.
 
 **2. Paying**
