@@ -50,7 +50,7 @@ The other tables have hashes for keys already. `numbers` and `accounts` go.
 - A freeze is looked up for the payer only. A frozen account can still be paid (Spec 13 §12).
 - **An add never fails.** What circulates of an asset stays below 2^128, so no balance grows too large. That is to be proved for every way in which money comes in, the genesis included. In the module, a balance that is too large is a fault and not a refusal.
 - **A fee is an add** to the account it goes to, by each payment. It is not summed up and booked later: in between it would be in no account.
-- **The price for opening an account goes** (Spec 13 §8.2), since it would ask about the payee. Against made-up accounts with tiny amounts, an asset's definition can name a **smallest amount**. Less than that is refused, both into an account and into a new object. One payout for each object that is emptied may be smaller, so that nothing gets stuck.
+- **The price for opening an account goes** (Spec 13 §8.2), since it would ask about the payee. What limits made-up accounts stands below.
 - **A contract sees the balance** only of accounts that money leaves, and of those that belong to a guarded object the transaction reads or uses up. The vaults need the second for their limits. If it saw every balance touched, as today, each deposit would be a read.
 
 **Devices**
@@ -64,6 +64,13 @@ The other tables have hashes for keys already. `numbers` and `accounts` go.
 - `day` is `floor(validUntilMs / 86,400,000)`. It is a fixed length, so that no change of the config changes what a key means.
 - The time is checked before the charge is looked up. So nothing reads or writes a day that is over, and nothing has to be dropped. **A device may throw away what is in such a day and keep only its digest.** The root stays the same, so it need not agree with anybody when. About 100 bytes a day remain. The tree has to be able to hold a part of which only the digest is known, in checkpoints too.
 - It throws away only what was already over in the oldest state that a recovery could still go back to. That holds for everything that is thrown away because of its age.
+
+**Who may fill the state.** Accounts, receipts, objects and definitions stay for good, and anybody can make up ids. So a ledger that takes payments from strangers needs one of two things, whatever its layout:
+
+- *A price.* Whoever creates a row pays for it, by the count of Spec 03 §2.2, which follows from the bytes alone.
+- *An allowance by time*, in units of that count and not in number of payments. It cannot go by the paying account, since those cost nothing. It goes by who brought the entry into the log: a member or a host the log knows. A stranger's payment counts against whoever carries it. Members have their own share, and strangers cannot use it up.
+
+A smallest amount for each asset would not help: anybody can define an asset of their own, and a share or an exit below it would be stuck.
 
 **What a plain payment touches**
 
@@ -137,7 +144,7 @@ In a large group a drawn part of the validators decides about an entry (Spec 10)
 **Contracts.** Whoever may write in the log may add a contract, and that is so unless a ledger says otherwise. Four limits always hold:
 
 - its work is limited, and counted before it runs;
-- whoever adds it pays for the room it takes, by its size, in a ledger with a price. In one without, a limit for each account holds instead;
+- the room it takes is paid for or comes out of an allowance, as for every row (section 3);
 - it goes by the hash of its code, and an instance by the hash of the code and of who made it, so nobody can take a name that others expect;
 - it decides only about what people have put into it.
 
@@ -153,7 +160,7 @@ In a large group a drawn part of the validators decides about an entry (Spec 10)
 | 13 §2 | `balances`, `freezes`, `assets`, `devices` and `uses` as maps; `accounts` and `numbers` go |
 | 13 §4, §5 | acts name devices by the hash of their card, `change.remove` too, and limits name assets by id. Today a number that moves lets a limit hold for another asset, or removes the laptop instead of the stolen phone |
 | 13 §6.6 | the form of section 4 |
-| 13 §8.2 | the price for opening goes, the smallest amount comes |
+| 13 §8.2 | the price for opening goes |
 | 13 §8.5 | `charges0` and `charges1` become `charges`, by day |
 
 ## 9. To be proved and tested
