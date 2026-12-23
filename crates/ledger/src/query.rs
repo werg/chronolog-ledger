@@ -11,9 +11,9 @@ use crate::messages::Map;
 use crate::program::Config;
 use crate::rows::{Lying, Named};
 use crate::size;
-use crate::state::{pair, Fault, Rule, State, Stop, Table, Topic};
+use crate::state::{Fault, Rule, State, Stop, Table, Topic};
 use crate::tree::{Part, Tree};
-use crate::types::{HeldRef, Once, VersionedObject};
+use crate::types::{Mark, VersionedObject};
 use alloc::{collections::BTreeSet, rc::Rc, vec::Vec};
 
 pub const READ: &str = "ledger/read/1";
@@ -24,16 +24,13 @@ choice! {
     Question {
         /// In any version. `holder`: whoever has it, as in `HeldRef`.
         Object = "object" { holder: Option<Id> = "holder", object_id: Id = "objectId" },
-        Consumed = "consumed" { object: HeldRef = "objectRef" },
         Balance = "balance" { owner: Id = "owner", resource_id: Id = "resourceId" },
         Resource = "resource" { resource_id: Id = "resourceId" },
         Grant = "grant" { giver: Id = "giver", time_ms: u64 = "timeMs", object_id: Id = "objectId" },
-        Once = "once" { once: Once = "once" },
-        /// `topic`: of the contract or the supply that it was used up for, by name.
-        Import = "import" { actor: Id = "actor", topic: Rc<str> = "topic", import_id: Id = "importId" },
+        /// Whether something has happened in a topic, given by its name: that of an account or of a supply.
+        Mark = "mark" { mark: Mark = "mark", topic: Rc<str> = "topic" },
         Program = "program" { bytes: bool = "bytes", program: Id = "program" },
         Intention = "intention" { holder: Id = "holder", effect_id: Id = "effectId" },
-        Unit = "unit" { unit: Id = "unit", resource_id: Id = "resourceId" },
         /// One that was laid; none once nothing is left in it.
         Row = "row" { id: Id = "rowId" },
         Limits = "limits" {},
@@ -60,24 +57,14 @@ fn answer(state: &State, config: &Config, q: &Question, out: &mut Vec<u8>) -> Ru
     };
     match q {
         Question::Object { holder, object_id } => row(holder.map_or(Topic::Object(*object_id), Topic::Account), Table::Objects, object_id),
-        Question::Consumed { object } => row(object.topic(), Table::Consumed, &crate::state::ref_key(&object.object_id, object.version)),
-        Question::Import { actor, topic, import_id } => match Topic::read(topic) {
-            Some(topic) => row(topic, Table::Imports, &pair(actor, import_id)),
-            None => {
-                out.push(0xf6);
-                Ok(())
-            }
-        },
         Question::Intention { holder, effect_id } => row(Topic::Account(*holder), Table::Intentions, effect_id),
         Question::Row { id } => row(Topic::Row(*id), Table::Rows, &[]),
-        Question::Unit { unit, resource_id } => row(Topic::Supply(*resource_id), Table::Units, unit),
         // Once its marks have made place for later ones, nobody can tell from the state any more whether it was carried out
-        Question::Once { once } => {
-            let (table, period) = once.table();
-            let topic = Topic::Account(once.at);
-            let there: Option<u32> = if period.is_some() { state.read(topic, table, &[])? } else { None };
-            let tx: Option<Id> = if there == period { state.read(topic, table, &once.id)? } else { None };
-            Map::new().maybe("txId", tx.as_ref().map(|id| &id[..])).value("known", &(there <= period)).write(out);
+        Question::Mark { mark, topic } => {
+            let (table, period) = mark.table();
+            let there: Option<u32> = if let (Some(topic), Some(_)) = (Topic::read(topic), period) { state.read(topic, table, &[])? } else { None };
+            let row = Topic::read(topic).map_or(Ok(None), |topic| state.marked(topic, mark))?;
+            Map::new().value("mark", &row).value("known", &(there <= period)).write(out);
             Ok(())
         }
         Question::Balance { owner, resource_id } => {
@@ -228,10 +215,8 @@ impl Row {
     fn parts(&self, out: &mut Vec<u8>) {
         head(out, 4, 1 + u64::from(!self.key.is_empty()));
         write_bytes(out, self.topic.id());
-        match self.table {
-            Table::Consumed => out.extend(&self.key),
-            _ if self.key.is_empty() => {}
-            _ => write_bytes(out, &self.key),
+        if !self.key.is_empty() {
+            write_bytes(out, &self.key);
         }
     }
 }
@@ -240,7 +225,7 @@ fn labels(topic: &Id, table: Table, key: &[u8], row: &[u8]) -> Read<Vec<(&'stati
     let topic = BTreeSet::from([*topic]);
     Ok(match table {
         Table::Balances => Vec::from([("owner", topic), ("asset", BTreeSet::from([key.try_into().map_err(|_| Malformed)?]))]),
-        Table::Definitions | Table::Supply | Table::Units => Vec::from([("asset", topic)]),
+        Table::Definitions | Table::Supply => Vec::from([("asset", topic)]),
         Table::Objects => {
             let o: VersionedObject = crate::cbor::decode(row)?;
             let spec = o.capability.as_ref().map(|c| &c.spec);
@@ -257,6 +242,8 @@ fn labels(topic: &Id, table: Table, key: &[u8], row: &[u8]) -> Read<Vec<(&'stati
                 ("named", named),
             ])
         }
+        // The units of a collection, also those that were destroyed
+        Table::Marks if key.first() == Some(&Mark::UNIT) => Vec::from([("asset", topic)]),
         // Whoever its terms name finds it too
         Table::Rows => {
             let r: Lying = crate::cbor::decode(row)?;

@@ -10,7 +10,7 @@ use crate::kernel::MAX_DATUM_BYTES;
 use crate::state::{require, Balance, Fault, OrRefuse, Rows, Rule, State, Stop, Table, Topic};
 use crate::supply::{self, check_descriptor, Definitions, Supply, NO_SUPPLY};
 use crate::types::{
-    Capability, CapabilitySpec, Definition, MintedBy, Ownership, ResourceKind, UnitMarker, VersionedObject,
+    Capability, CapabilitySpec, Definition, MintedBy, Ownership, Mark, Marked, ResourceKind, VersionedObject,
 };
 use alloc::{rc::Rc, vec::Vec};
 
@@ -233,7 +233,7 @@ impl Start<'_> {
         let (what, topic) = (of.what(), Topic::Supply(a.resource_id));
         let max = supply::check(&Definitions::new(&[], self.state()), &of)?.max_supply;
         let new = match &of.unit {
-            Some(unit) => a.amount == Amount::of(1) && !self.state().has(topic, Table::Units, unit)?,
+            Some(unit) => a.amount == Amount::of(1) && self.state().marked(topic, &Mark::Unit { unit: *unit })?.is_none(),
             None => a.amount > Amount::ZERO && self.state().balance(&a.owner, &what)?.amount == Amount::ZERO,
         };
         require(new, "account:malformed")?;
@@ -242,7 +242,7 @@ impl Start<'_> {
         s.total_minted = s.circulating;
         self.put(topic, Table::Supply, &[], &s);
         if let Some(unit) = &of.unit {
-            self.put(topic, Table::Units, unit, &UnitMarker { mint_tx: *tx });
+            self.put(topic, Table::Marks, &Mark::Unit { unit: *unit }.key(), &Marked { tx_id: *tx, said: None });
         }
         let row = Balance { amount: a.amount }.row().ok_or(Stop::Fault(Fault::State("balances")))?;
         self.rows.insert((Topic::Account(a.owner), Table::Balances, what.to_vec()), row);

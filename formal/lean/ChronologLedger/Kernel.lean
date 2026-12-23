@@ -24,26 +24,6 @@ structure Intention where
   topic : String
   payload : CborVal
 
-/-- `object` is the hash of the version used up, so that what it said can still be told (`Disputes.lean`). -/
-structure ConsumedMarker where
-  txId : Digest32
-  factId : Digest32
-  authorTimeMs : Nat
-  object : Digest32
-
-/-- An import used up: the transition that used it, when, and the ledger it came from. -/
-structure ImportRecord where
-  txId : Digest32
-  atMs : Nat
-  sourceLogId : Digest32
-  sourceDomainId : String
-
-/-- What was carried out in an account's name and can be tried again until a time in this period, each with its
-    transaction. They go together, once the next period but one begins. -/
-structure Marks where
-  period : Nat
-  done : List (Digest32 × Digest32)
-
 /-- What a ledger knows. -/
 structure LedgerState where
   logId : Digest32
@@ -52,20 +32,16 @@ structure LedgerState where
   accounts : Accounts := []
   /-- The rows that were laid, by id, with something left in each. -/
   laid : LaidRows := []
-  consumed : List (HeldRef × ConsumedMarker) := []
   definitions : List ResourceDescriptor := []
   supply : List SupplyRecord := []
-  /-- Every non-fungible unit ever minted, with the transaction that minted it. -/
-  units : List ((ResourceId × Digest32) × Digest32) := []
   /-- What is left of every capability ever issued, by whoever gave the first of its line and its object id. -/
   grants : Grants := []
   programs : List (Digest32 × Program) := []
-  /-- Every import ever used: where, by who acted on it, and its `importId`. -/
-  imports : List ((Topic × Digest32 × Digest32) × ImportRecord) := []
-  /-- The marks of each account in two halves, that of the even periods and that of the odd ones. -/
-  marks : List ((PrincipalId × Bool) × Marks) := []
-  /-- What can happen only once at all, by account and id, with its transaction. -/
-  forever : List ((PrincipalId × Digest32) × Digest32) := []
+  /-- What has happened and cannot happen again. -/
+  marks : List ((Topic × Mark) × Marked) := []
+  /-- The same for what could be tried only until some time: in two halves, that of the even periods and that of the odd
+      ones. -/
+  timed : List ((Topic × Bool) × TimedMarks) := []
   /-- Each in the topic of the contract that was used. -/
   intentions : List (Topic × Intention) := []
 
@@ -199,9 +175,6 @@ def checkOutputShape (o : ProposedObject) : Result Unit :=
 
 /-! What is carried out at most once (Spec 14 §3). -/
 
-/-- How long marks lie together, in minutes: 32 days. Nothing can be tried for longer. -/
-def oncePeriod : Nat := 32 * 24 * 60
-
 /-- How long it can be tried follows from its id, for whoever signs that again takes over the whole id. -/
 def checkOnce (b : IntentBody) (nowMs : Nat) : Result Unit :=
   match b.once.until_ with
@@ -210,24 +183,27 @@ def checkOnce (b : IntentBody) (nowMs : Nat) : Result Unit :=
     require (∃ t ∈ b.validUntilMs, t ≤ n * 60000) "once:window"
     require (n ≤ nowMs / 60000 + oncePeriod) "once:too_far"
 
-/-- The half of the marks where this one lies, and its period, if the mark goes some time. -/
-def Once.half (o : Once) : Option ((PrincipalId × Bool) × Nat) :=
-  o.until_.map fun n => ((o.at_, n / oncePeriod % 2 = 1), n / oncePeriod)
-
-/-- Whether it was carried out. Marks of another period are all over: none of them can be tried any more. -/
-def LedgerState.done (s : LedgerState) (o : Once) : Prop := match o.half with
-  | none => (look s.forever (o.at_, o.id)).isSome
-  | some (half, period) => ∃ m ∈ look s.marks half, m.period = period ∧ (look m.done o.id).isSome
-instance (s : LedgerState) (o : Once) : Decidable (s.done o) := by unfold LedgerState.done; split <;> infer_instance
+/-- Whether something has happened, and by which transaction. Marks of another period are all over: none of what they are for
+    can be tried any more. -/
+def LedgerState.marked (s : LedgerState) (t : Topic) (m : Mark) : Option Marked := match m.half with
+  | none => look s.marks (t, m)
+  | some (odd, period) => (look s.timed (t, odd)).bind fun x => if x.period = period then look x.done m else none
 
 /-- Leaves the mark. The marks of a period that is over go with the first one of the next in their place. -/
-def LedgerState.mark (s : LedgerState) (o : Once) (tx : Digest32) : LedgerState := match o.half with
-  | none => { s with forever := put s.forever (o.at_, o.id) tx }
-  | some (half, period) =>
-    let before := match look s.marks half with
-      | some m => if m.period = period then m.done else []
+def LedgerState.mark (s : LedgerState) (x : Topic × Mark × Marked) : LedgerState :=
+  let (t, m, by_) := x
+  match m.half with
+  | none => { s with marks := put s.marks (t, m) by_ }
+  | some (odd, period) =>
+    let before := match look s.timed (t, odd) with
+      | some x => if x.period = period then x.done else []
       | none => []
-    { s with marks := put s.marks half ⟨period, put before o.id tx⟩ }
+    { s with timed := put s.timed (t, odd) ⟨period, put before m by_⟩ }
+
+def Once.mark (o : Once) : Topic × Mark := (.account o.at_, .once o.id)
+def HeldRef.mark (r : HeldRef) : Topic × Mark := (r.topic, .used r.toObjectRef)
+def LedgerState.done (s : LedgerState) (o : Once) : Prop := (s.marked o.mark.1 o.mark.2).isSome = true
+instance (s : LedgerState) (o : Once) : Decidable (s.done o) := by unfold LedgerState.done; infer_instance
 
 /-- The programs whose word a transition needs for what is there already, as far as the state tells: those that guard what
     it consumes, whatever version of it lies there, and those that decide over what it makes or destroys. -/
@@ -298,7 +274,7 @@ def authenticate (c : BatchContext) (tx : TransitionIntent) (id : Digest32) : Re
 
 def LedgerState.object? (s : LedgerState) (id : ObjectId) : Option VersionedObject :=
   s.objects.find? (·.ref.objectId = id)
-def LedgerState.isConsumed (s : LedgerState) (r : HeldRef) : Prop := r ∈ s.consumed.map Prod.fst
+def LedgerState.isConsumed (s : LedgerState) (r : HeldRef) : Prop := (s.marked r.mark.1 r.mark.2).isSome = true
 instance (s : LedgerState) (r : HeldRef) : Decidable (s.isConsumed r) := by unfold LedgerState.isConsumed; infer_instance
 
 /-- An object, where whoever names it says that it lies. -/
@@ -352,7 +328,7 @@ def useImport (s : LedgerState) (ts : List Go) (l : Loaded) (definition : Resour
   match importActor ts l definition x.1.2 with
   | none => .error "import:bad_target"
   | some (topic, actor) => do
-    require ((topic, actor, x.1.1) ∉ s.imports.map Prod.fst) "import:already_used"
+    require (s.marked topic (.imported actor x.1.1) = none) "import:already_used"
     .ok ⟨topic, actor, x.1.1, x.1.2, x.2⟩
 
 /-- That nothing new has the id of something else needs no look: it is made from this transaction, and `once` lets that
@@ -398,7 +374,7 @@ structure Authorized where
   /-- The uses, the acts among them, and `grants` with revocations and charges applied. -/
   authority : Authority
 
-def LedgerState.ledgered (s : LedgerState) (k : Known) : Ledgered := ⟨k.definition, s.supply, s.units.map Prod.fst⟩
+def LedgerState.ledgered (s : LedgerState) (k : Known) : Ledgered := ⟨k.definition, s.supply, fun r u => (s.marked (.supply r) (.unit u)).isSome⟩
 
 def readStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (outputs : List VersionedObject) : Result Authorized := do
   let inputs ← collect (readInput s) b.consumedInputs
@@ -540,19 +516,23 @@ def checkFindings (c : BatchContext) (s : LedgerState) (statements : List (Diges
 def objectHash (o : VersionedObject) : Digest32 :=
   match encodeLedgerCbor o.encode with | .ok b => sha256 b | .error _ => ByteArray.empty
 
+/-- The marks a transition leaves. -/
+def marksOf (s : LedgerState) (b : IntentBody) (id : Digest32) (a : Authorized) : List (Topic × Mark × Marked) :=
+  b.consumedInputs.map (fun r => (r.mark.1, r.mark.2, ⟨id, (s.object? r.objectId).map objectHash⟩)) ++
+  (madeUnits a.takes).map (fun (r, u) => (.supply r, .unit u, { txId := id })) ++
+  a.imports.map (fun x => (x.topic, .imported x.actor x.id, { txId := id })) ++
+  [(b.once.mark.1, b.once.mark.2, { txId := id })]
+
 def commit (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (a : Authorized) (x : Settled)
     (effects : List (Topic × EffectIntent)) : LedgerState :=
-  { s.mark b.once p.id with
+  { (marksOf s b p.id a).foldl LedgerState.mark s with
     objects := p.outputs ++ s.objects.filter fun o => o.ref.objectId ∉ b.consumedInputs.map (·.objectId)
     accounts := settleAccounts s.accounts b a.rows a.takes
     laid := settleRows s.laid b p.id x.after
-    consumed := b.consumedInputs.map (fun r => (r.toHeldRef, ⟨p.id, c.factId, c.effectiveTimeMs, ((s.object? r.objectId).map objectHash).getD ByteArray.empty⟩)) ++ s.consumed
     definitions := b.definitions ++ s.definitions
     supply := x.supply ++ s.supply.filter fun r => r.resourceId ∉ x.supply.map (·.resourceId)
-    units := (madeUnits a.takes).map (·, p.id) ++ s.units
     grants := x.grants
     programs := a.published.foldl (fun t (r, q) => put t r q) s.programs
-    imports := a.imports.map (fun x => ((x.topic, x.actor, x.id), ⟨p.id, c.effectiveTimeMs, x.carried.attestation.logId, x.carried.attestation.domainId⟩)) ++ s.imports
     intentions := effects.map (fun (topic, e) => (topic, ⟨c.effectId e.slot, e.topic, e.payload⟩)) ++
       s.intentions.filter fun i => (i.1, i.2.id) ∉ effects.map fun (topic, e) => (topic, c.effectId e.slot) }
 
@@ -636,25 +616,19 @@ def LedgerState.rows (s : LedgerState) : Result (List (Topic × ByteArray × Row
   let account (r : HeldRef) (slot : Slot) (key : ByteArray) (v : CborVal) := row r.topic slot key v
   return List.flatten [
     s.accounts.map fun ((p, r), n) => (.account p, Slot.balances.key r, .bytes (balanceRow n)),
-    ← s.consumed.mapM fun (r, m) => do
-      account r .consumed (← encodeLedgerCbor (.array [.bytes r.objectId, .uint r.version]))
-        (fields [("txId", .bytes m.txId), ("factId", .bytes m.factId), ("authorTimeMs", .uint m.authorTimeMs), ("object", .bytes m.object)]),
     ← s.definitions.mapM fun d => row (.asset d.resourceId) .definitions .empty d.encode,
     ← s.grants.mapM fun ((giver, id), g) => row (.account giver) .grants id g.encode,
-    ← s.imports.mapM fun ((topic, actor, id), m) => row topic .imports (actor ++ id) (fields [("txId", .bytes m.txId), ("atMs", .uint m.atMs),
-      ("sourceLogId", .bytes m.sourceLogId), ("sourceDomainId", .text m.sourceDomainId)]),
     ← s.intentions.mapM fun (topic, i) => row topic .intentions i.id (fields [("id", .bytes i.id), ("topic", .text i.topic), ("payload", i.payload)]),
     ← s.objects.mapM fun o => account o.held .objects o.ref.objectId o.encode,
-    -- The period under the empty key, and each mark under its id
-    ← s.marks.mapM fun ((p, odd), m) => do
-      let done ← m.done.mapM fun (id, tx) => do return (id, ← encodeLedgerCbor (.bytes tx))
-      return (.account p, (if odd then Slot.onceOdd else .onceEven).key .empty, .marks ((.empty, ← encodeLedgerCbor (.uint m.period)) :: done)),
-    ← s.forever.mapM fun ((p, id), tx) => row (.account p) .onceEver id (.bytes tx),
+    ← s.marks.mapM fun ((t, m), by_) => row t .marks m.key by_.encode,
+    -- The period under the empty key, and each mark under its own
+    ← s.timed.mapM fun ((t, odd), x) => do
+      let done ← x.done.mapM fun (m, by_) => do return (m.key, ← encodeLedgerCbor by_.encode)
+      return (t, (if odd then Slot.marksOdd else .marksEven).key .empty, .marks ((.empty, ← encodeLedgerCbor (.uint x.period)) :: done)),
     -- A program's bytes are its row as they are
     ← s.programs.mapM fun (r, p) => do return (.program r, Slot.programs.key .empty, .bytes (← p.encode)),
     ← s.laid.mapM fun (id, r) => row (.row id) .rows .empty (encodeRow r),
-    ← s.supply.mapM fun x => row (.supply x.resourceId) .supply .empty x.encode,
-    ← s.units.mapM fun ((r, u), id) => row (.supply r) .units u (fields [("mintTxId", .bytes id)])]
+    ← s.supply.mapM fun x => row (.supply x.resourceId) .supply .empty x.encode]
 
 /-- The rows by topic, each topic once. -/
 def LedgerState.tables (s : LedgerState) : Result Tables := do

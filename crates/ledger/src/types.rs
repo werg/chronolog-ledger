@@ -210,8 +210,6 @@ record! {
     CapabilityUse { what: Use = "use", capability: CapRef = "capRef", }
 }
 record! { Revocation { id: Id = "id", giver: Id = "giver", redeemer: Option<Redeemer> = "redeemer", } }
-/// A length of time that marks of what was carried out lie together for, in minutes: 32 days. Nothing can be tried for longer.
-pub const ONCE_PERIOD: u32 = 32 * 24 * 60;
 record! {
     /// What is carried out at most once, whoever signs it and however often: an intention, and the account where its mark lies. That is one of
     /// the signers, or a contract that decides here.
@@ -220,16 +218,51 @@ record! {
 impl Once {
     /// The minute after which it cannot be tried any more, which its id begins with. None if that never comes.
     pub fn until(&self) -> Option<u32> {
-        let [a, b, c, d, ..] = self.id;
-        Some(u32::from_be_bytes([a, b, c, d])).filter(|n| *n != u32::MAX)
+        until(&self.id)
     }
-    /// The table of its mark, and which period that is for, if the mark goes some time.
+    pub fn mark(&self) -> (Topic, Mark) {
+        (Topic::Account(self.at), Mark::Once { id: self.id })
+    }
+}
+fn until([a, b, c, d, ..]: &Id) -> Option<u32> {
+    Some(u32::from_be_bytes([*a, *b, *c, *d])).filter(|n| *n != u32::MAX)
+}
+/// A length of time that marks of what was carried out lie together for, in minutes: 32 days. Nothing can be tried for longer.
+pub const ONCE_PERIOD: u32 = 32 * 24 * 60;
+
+choice! {
+    /// Something that can happen once in a topic, and has.
+    Mark {
+        /// An intention was carried out in the name of this account.
+        Once = "once" { id: Id = "onceId" },
+        /// This version of an object was used up, which lay here.
+        Used = "used" { version: u64 = "version", object_id: Id = "objectId" },
+        /// Something of another ledger was used here: by an object, its account, or an asset.
+        Import = "import" { actor: Id = "actor", import_id: Id = "importId" },
+        /// This unit of the collection was made. It can be destroyed, and is never made again.
+        Unit = "unit" { unit: Id = "unit" },
+    }
+}
+impl Mark {
+    /// Where its row is, and which period that table is for, if the mark goes some time.
     pub fn table(&self) -> (Table, Option<u32>) {
-        match self.until().map(|n| n / ONCE_PERIOD) {
-            None => (Table::OnceEver, None),
-            Some(period) => (if period % 2 == 0 { Table::OnceEven } else { Table::OnceOdd }, Some(period)),
+        let period = if let Self::Once { id } = self { until(id).map(|n| n / ONCE_PERIOD) } else { None };
+        (period.map_or(Table::Marks, |n| if n % 2 == 0 { Table::MarksEven } else { Table::MarksOdd }), period)
+    }
+    /// The first byte says what of the four it is, since people choose the ids of what they carry out.
+    pub fn key(&self) -> Vec<u8> {
+        match self {
+            Self::Once { id } => [&[0], &id[..]].concat(),
+            Self::Used { version, object_id } => [&[1], &object_id[..], &version.to_be_bytes()].concat(),
+            Self::Import { actor, import_id } => [&[2], &actor[..], import_id].concat(),
+            Self::Unit { unit } => [&[Self::UNIT], &unit[..]].concat(),
         }
     }
+    pub const UNIT: u8 = 3;
+}
+record! {
+    /// By which transaction. `said`: the hash of the object that was used up, so that what it said can still be told.
+    Marked { said: Option<Id> = "said", tx_id: Id = "txId", }
 }
 record! { IntentBody {
     once: Once = "once",
@@ -273,11 +306,6 @@ record! {
 record! { SignedStatement { core: StatementCore = "core", signatures: Vec<Signature> = "signatures", } }
 
 record! {
-    /// Who used up a version of an object and when. `object` is the hash of its bytes, so that what it said
-    /// can still be told.
-    ConsumedMarker { tx_id: Id = "txId", fact_id: Id = "factId", object: Id = "object", at_ms: u64 = "authorTimeMs", }
-}
-record! {
     /// What the ledger keeps of a capability from its issue on, by object id. The object says who holds it;
     /// this says what is left of it, so a use reads the capability and never has to consume it.
     GrantRecord {
@@ -292,11 +320,12 @@ record! {
         used_in_period: Amount = "usedInPeriod",
     }
 }
-record! {
-    /// A unit that was ever minted. The record outlives a burn, so the unit can never be minted again.
-    UnitMarker { mint_tx: Id = "mintTxId", }
+impl HeldRef {
+    /// That this version was used up.
+    pub fn used(&self) -> Mark {
+        Mark::Used { version: self.version, object_id: self.object_id }
+    }
 }
-record! { ImportMarker { at_ms: u64 = "atMs", tx_id: Id = "txId", source_log_id: Id = "sourceLogId", source_domain_id: DomainId = "sourceDomainId", } }
 
 impl IntentBody {
     /// What programs are given to judge by, in no order that matters.

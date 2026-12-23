@@ -1,8 +1,8 @@
 //! Assets: what is known of each, and how much of it there is. It grows only by a take from its supply, and falls by one to it.
 use crate::ids::{asset_principal, unit_id, Amount, Id};
 use crate::rows::{Go, Row, To};
-use crate::state::{require, Fault, OrRefuse, Rule, State, Stop, Table, Topic};
-use crate::types::{Definition, MintedBy, ResourceKind, SupplyRecord};
+use crate::state::{require, Fault, OrRefuse, Rule, State, Stop, Topic};
+use crate::types::{Definition, Mark, MintedBy, ResourceKind, SupplyRecord};
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
 use core::cell::RefCell;
 
@@ -71,7 +71,7 @@ pub fn unmade(state: &State, definitions: &Definitions, of: &Supply) -> Rule<Row
     let d = check(definitions, of)?;
     require(d.minted_by != MintedBy::Nobody || definitions.is_new(id), "supply:fixed")?;
     let n = match &of.unit {
-        Some(unit) => u128::from(!state.has(Topic::Supply(*id), Table::Units, unit)?),
+        Some(unit) => u128::from(state.marked(Topic::Supply(*id), &Mark::Unit { unit: *unit })?.is_none()),
         None => u128::MAX - record(state, definitions, id)?.circulating.low(),
     };
     Ok(Row { owner: asset_principal(id), what: of.what(), n, laid: None })

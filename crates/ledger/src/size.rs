@@ -6,10 +6,10 @@ use crate::cbor::place;
 use crate::ids::{object_principal, row_id, Id};
 use crate::kernel::ref_of_output;
 use crate::rows::{Goes, Source};
-use crate::state::{pair, ref_key, refuse, Add, Fault, Key, Rule, State, Stop, Table, Tables, Topic, Writes};
+use crate::state::{refuse, Add, Fault, Key, Rule, State, Stop, Table, Tables, Topic, Writes};
 use crate::supply::Supply;
 use crate::topics::{supplies, Named, Uses};
-use crate::types::{CapRef, Identity, IntentBody, ReadOnlyRef, Target, TargetKind, VersionedObject};
+use crate::types::{CapRef, Identity, IntentBody, Mark, ReadOnlyRef, Target, TargetKind, VersionedObject, MAX_DELEGATION_DEPTH};
 use alloc::{collections::BTreeMap, vec::Vec};
 
 /// The most a step of a checkable ledger may take.
@@ -23,17 +23,48 @@ pub const TOPIC: usize = 9_300;
 pub fn greatest(table: Table) -> usize {
     match table {
         Table::Balances => 17,
-        Table::Consumed => 144,
         Table::Definitions => 487,
         Table::Devices => 64,
         Table::Grants => 590,
-        Table::Imports => 245,
-        Table::OnceEven | Table::OnceOdd | Table::OnceEver => 35,
+        Table::Marks | Table::MarksEven | Table::MarksOdd => 79,
         Table::Supply => 138,
-        Table::Units => 44,
         Table::Rows => 722,
         Table::Intentions | Table::Objects | Table::Programs => 0,
     }
+}
+
+/// What judging takes beside the nodes of the state (`conformance/work.test.ts` measures it).
+const JUDGING: u64 = 16 << 20;
+/// What a byte of the payload takes, once it is taken apart.
+const BYTE_ROOM: u64 = 8;
+/// A row with all nodes above it, old and new: five, each at most 48 KiB with what is noted of its parts, and what the row says (`oracle/tests/room.rs`
+/// measures it). A topic of 300,000 rows has four, and each further one takes some 60 times as many rows, or keys whose places agree in 60 bits more. A
+/// host that finds even less gives a fact that is alone twice its share.
+pub const ROW_ROOM: u64 = 256 << 10;
+
+/// The most memory a payload of so many bytes can take that reaches so many rows.
+pub fn room(bytes: usize, rows: usize) -> u64 {
+    JUDGING + BYTE_ROOM * bytes as u64 + ROW_ROOM * rows as u64
+}
+/// A ledger without anything in it.
+struct Nothing;
+impl Tables for Nothing {
+    fn get(&self, _: &Key) -> Rule<Option<Vec<u8>>> {
+        Ok(None)
+    }
+    fn size_of(&self, _: &Key) -> Rule<Option<usize>> {
+        Ok(None)
+    }
+}
+/// The most rows that a step can reach, whatever is there: those it names, and what can follow from what stands in them.
+pub fn most_rows(b: &IntentBody, named: &Named) -> usize {
+    let none = [0; 32];
+    let written = named_rows(&State { log_id: &none, domain_id: "", tables: &Nothing }, b, named).len();
+    // A capability with all it came from
+    let grants = (b.uses.len() + b.revocations.len()) * (1 + MAX_DELEGATION_DEPTH as usize);
+    let programs = named.uses.iter().filter(|(topic, _)| matches!(topic, Topic::Program(_))).count();
+    // An effect for each input, and a balance of whatever a laid row turns out to hold
+    written + grants + programs + b.inputs.len() + b.takes.len()
 }
 
 /// The rows of one step, each counted once, and what is left of the bound.
@@ -63,6 +94,9 @@ impl Sum<'_> {
         }
         self.rows.insert(key, false);
         self.take(ROW + greatest(table))
+    }
+    fn mark(&mut self, topic: Topic, mark: &Mark) -> Rule<()> {
+        self.row(topic, mark.table().0, &mark.key())
     }
     /// What is there under a row that is counted, once.
     fn value(&mut self, state: &State, key: Key) -> Rule<()> {
@@ -145,13 +179,13 @@ pub fn count<'a>(state: &State<'a>, b: &IntentBody, named: &'a Named, bytes: Opt
 fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<usize> {
     let account = |id: &Id| Topic::Account(*id);
     // What follows from its form alone, whether it is good for anything or not
-    let (table, period) = b.once.table();
-    if period.is_some() {
+    let (topic, once) = b.once.mark();
+    if let (table, Some(_)) = once.table() {
         // Its marks are a map of their own, and this is the way there
         sum.take(ROW)?;
-        sum.row(account(&b.once.at), table, &[])?;
+        sum.row(topic, table, &[])?;
     }
-    sum.row(account(&b.once.at), table, &b.once.id)?;
+    sum.mark(topic, &once)?;
     let objects = || {
         let refs = b.refs.iter().filter_map(|r| if let ReadOnlyRef::Object { object } = r { Some(object) } else { None });
         b.inputs.iter().map(|x| (&x.object, true)).chain(refs.map(|r| (r, false)))
@@ -159,12 +193,12 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<us
     for (r, input) in objects() {
         sum.row(r.topic(), Table::Objects, &r.object_id)?;
         if input {
-            sum.row(r.topic(), Table::Consumed, &ref_key(&r.object_id, r.version))?;
+            sum.mark(r.topic(), &r.used())?;
         }
     }
     for r in &named.looks {
         sum.row(r.topic(), Table::Objects, &r.object_id)?;
-        sum.row(r.topic(), Table::Consumed, &ref_key(&r.object_id, r.version))?;
+        sum.mark(r.topic(), &r.used())?;
     }
     for (i, o) in b.outputs.iter().enumerate() {
         let object = ref_of_output(b, &named.tx_id, i)?;
@@ -186,7 +220,7 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<us
     // Destroying a unit neither reads nor writes who made it
     for Supply { resource_id, unit } in b.rows.iter().filter_map(Source::supply) {
         if let Some(unit) = unit {
-            sum.row(Topic::Supply(resource_id), Table::Units, &unit)?;
+            sum.mark(Topic::Supply(resource_id), &Mark::Unit { unit })?;
         }
     }
     for d in &b.definitions {
@@ -205,7 +239,7 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<us
         let ReadOnlyRef::Import { import_id, target } = r else { continue };
         // Whoever uses it up. Another target has no row, and is refused later
         if let Some((topic, actor)) = actor(target, b) {
-            sum.row(topic, Table::Imports, &pair(&actor, import_id))?;
+            sum.mark(topic, &Mark::Import { actor, import_id: *import_id })?;
         }
     }
     for r in &b.rows {

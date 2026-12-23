@@ -32,7 +32,7 @@ fn is_so(here: &State, x: &LedgerImport) -> Rule<bool> {
     if let Some(now) = here.object(&held)?.filter(|o| o.version == object.version) {
         return Ok(now == *object);
     }
-    Ok(here.consumed(&held)?.is_some_and(|used| used.object == sha256(&encode(object))))
+    Ok(here.marked(held.topic(), &held.used())?.is_some_and(|used| used.said == Some(sha256(&encode(object)))))
 }
 
 /// Whether a step may come after one at `clock_ms`, in a claim: time never goes back, or what had run out there could be used again.

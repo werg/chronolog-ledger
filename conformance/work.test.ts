@@ -22,7 +22,7 @@ const GUARD = 2_000, ROOM = 4
 const GROWS = 16 << 20
 
 const module = new WebAssembly.Module(instrumentWasmModule(new Uint8Array(readFileSync(MODULE))).bytes as BufferSource)
-interface Taken { name: string; bound: number; asked: number; fuel: number; used: number; grew: number }
+interface Taken { name: string; bound: number; room: number; asked: number; fuel: number; used: number; grew: number }
 const MOST = 1n << 60n
 /** One instance of the program, and what each message takes it. */
 class Metered {
@@ -39,11 +39,12 @@ class Metered {
     return { answer: taken(this.e, said), used }
   }
 }
-/** The most a fact may count, from the answer to `bound` about it alone. The program writes its messages in an order of their own, so it is found and not decoded. */
-function mostOf(answer: Uint8Array): number {
-  const said = /646675656c(?:([01].)|1[89ab]((?:..){1,8}?))64757365/.exec(toHex(answer))
+/** The most a fact may count, and the memory it may take, from the answer to `bound` about it alone. The program writes its messages in an order of their own, so it is found and not decoded. */
+function mostOf(answer: Uint8Array): { bound: number; room: number } {
+  const number = '(?:([01].)|1[89ab]((?:..){1,8}?))'
+  const said = new RegExp(`646675656c${number}64726f6f6d${number}64757365`).exec(toHex(answer))
   if (!said) throw new Error('no bound: ' + toHex(answer))
-  return parseInt(said[1] ?? said[2]!, 16)
+  return { bound: parseInt(said[1] ?? said[2]!, 16), room: parseInt(said[3] ?? said[4]!, 16) }
 }
 /** All that the program says in judging each step, with the parts of the tree that a host brings it. The host itself checks signatures, which is not counted. */
 function judge(e: Metered, s: Scenario, talks = transcript(s.request())): Taken[] {
@@ -54,7 +55,7 @@ function judge(e: Metered, s: Scenario, talks = transcript(s.request())): Taken[
       if (toHex(x.answer) !== answer) throw new Error(`${s.name}: ${step.name}: another answer`)
       return x
     })
-    return { name: s.steps.length > 1 ? s.name + ': ' + step.name : s.name, bound: mostOf(all[0]!.answer), asked: all[0]!.used, fuel: Number(rows[i]!.fuel),
+    return { name: s.steps.length > 1 ? s.name + ': ' + step.name : s.name, ...mostOf(all[0]!.answer), asked: all[0]!.used, fuel: Number(rows[i]!.fuel),
       used: all.slice(1).reduce((n, x) => n + x.used, 0), grew: e.size - before }
   })
 }
@@ -80,6 +81,7 @@ it('takes no more for what it counts than the guard leaves room for', { timeout:
     expect(x.alone, x.name + ', alone').toBeLessThanOrEqual(x.used * 2)
     expect(x.used, x.name + ', in company').toBeLessThanOrEqual(x.alone * 2)
     expect(x.grew, x.name).toBeLessThanOrEqual(GROWS)
+    expect(x.room, x.name).toBeGreaterThanOrEqual(GROWS)
   }
   // Whoever orders asks for the bound of anything, before anybody checked it
   const dearest = all.sort((a, b) => b.asked / b.bound - a.asked / a.bound)[0]!

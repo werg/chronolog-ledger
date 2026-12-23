@@ -309,9 +309,10 @@ structure Once where
   deriving DecidableEq
 def Once.encode (o : Once) := fields [("at", .bytes o.at_), ("id", .bytes o.id)]
 /-- The minute after which it cannot be carried out any more; none for one that is for good. -/
-def Once.until_ (o : Once) : Option Nat :=
-  let n := fromBigEndian (o.id.extract 0 4)
+def untilMinute (id : Digest32) : Option Nat :=
+  let n := fromBigEndian (id.extract 0 4)
   if n = 2^32 - 1 then none else some n
+def Once.until_ (o : Once) : Option Nat := untilMinute o.id
 
 /-! ## Rows (Spec 17 §2)
 

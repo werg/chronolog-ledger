@@ -94,7 +94,7 @@ impl Uses {
                 _ if t.laid.is_some() => note(Topic::Row(row_id(tx, place(i))), How::Add),
                 Goes::One { id } => note(account(id), How::Add),
                 Goes::Output { index } => {
-                    if let Some(Ok(r)) = b.outputs.get(*index as usize).map(|_| ref_of_output(b, tx, *index as usize)) {
+                    if let Ok(r) = ref_of_output(b, tx, *index as usize) {
                         note(account(&object_principal(&r.object_id)), How::Add);
                     }
                 }

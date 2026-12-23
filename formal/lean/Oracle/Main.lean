@@ -93,9 +93,11 @@ def readRowInto (s : LedgerState) (topic table : String) (k raw : ByteArray) : R
   | "definitions" => return { s with definitions := (← decodeAs Read.descriptor raw) :: s.definitions }
   | "supply" => return { s with supply := (← decodeAs (Read.supply id) raw) :: s.supply }
   | "grants" => return { s with grants := ((id, k), ← decodeAs Read.grant raw) :: s.grants }
-  | "units" =>
-    let [mint] ← decodeAs (Read.record ["mintTxId"]) raw | throw "oracle:row"
-    return { s with units := ((id, k), ← Read.digest mint) :: s.units }
+  | "marks" =>
+    -- Only that of a unit
+    let [tx, _] ← decodeAs (Read.record ["txId", "said"]) raw | throw "oracle:row"
+    unless k.size == 33 && k[0]! == 3 do throw "oracle:row"
+    return { s with marks := ((.supply id, .unit (k.extract 1 33)), { txId := ← Read.digest tx }) :: s.marks }
   | "programs" => return { s with programs := (id, ← CRL.decodeProgram raw) :: s.programs }
   | _ => throw "oracle:row"
 

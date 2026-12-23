@@ -5,7 +5,7 @@
 use crate::cbor::{decode, encode, Cbor};
 use crate::ids::{hex, unhex, Amount, Id};
 use crate::rows::Lying;
-use crate::types::{ConsumedMarker, Definition, GrantRecord, HeldRef, SupplyRecord, VersionedObject};
+use crate::types::{Definition, GrantRecord, HeldRef, Mark, Marked, SupplyRecord, VersionedObject};
 use alloc::{borrow::Cow, collections::{BTreeMap, BTreeSet}, rc::Rc, string::String, vec::Vec};
 
 /// Why a transition is refused, as everyone who runs it says it.
@@ -122,33 +122,27 @@ macro_rules! tables {
 tables! {
     /// Of an account, by asset.
     Balances = 1, "balances",
-    /// Of an account: used versions of what it held.
-    Consumed = 2, "consumed",
     /// Of an asset, its one row.
-    Definitions = 3, "definitions",
+    Definitions = 2, "definitions",
+    /// Of a person, by the id of a device's main key: what counts of the device now, and what it spent today.
+    Devices = 3, "devices",
     /// Of an account: what is left of every capability that began with it.
     Grants = 4, "grants",
-    /// Of a contract or a supply: what it has acted on of other ledgers.
-    Imports = 5, "imports",
     /// Of a contract: the effects that using it up wrote, by Chronolog effect id.
-    Intentions = 6, "intentions",
+    Intentions = 5, "intentions",
+    /// Of an account or a supply: what has happened there and cannot happen again (`Mark`).
+    Marks = 6, "marks",
+    /// The same for what could be tried only until a time in an even period, or in an odd one.
+    MarksEven = 7, "marks/even",
+    MarksOdd = 8, "marks/odd",
     /// Of whoever holds them, by id.
-    Objects = 7, "objects",
-    /// Of an account: what was carried out in its name and can be tried again until a time in an even period, or in an odd one.
-    OnceEven = 8, "once/even",
-    OnceOdd = 9, "once/odd",
-    /// And what can happen only once at all.
-    OnceEver = 10, "once/ever",
+    Objects = 9, "objects",
     /// The bytes of a program, its topic's one row.
-    Programs = 11, "programs",
+    Programs = 10, "programs",
+    /// A row that was laid, its topic's one row.
+    Rows = 11, "rows",
     /// Of a supply, its one row.
     Supply = 12, "supply",
-    /// Of a supply: every unit there ever was.
-    Units = 13, "units",
-    /// Of a person, by the id of a device's main key: what counts of the device now, and what it spent today.
-    Devices = 14, "devices",
-    /// A row that was laid, its topic's one row.
-    Rows = 15, "rows",
 }
 impl Table {
     /// Whether its rows are records of 64 bytes, each in one hash of its own.
@@ -161,7 +155,7 @@ impl Table {
     }
     /// Whether it is one value of its topic, so that it goes in one write.
     pub fn is_whole(self) -> bool {
-        matches!(self, Self::OnceEven | Self::OnceOdd)
+        matches!(self, Self::MarksEven | Self::MarksOdd)
     }
 }
 pub type Key = (Topic, Table, Vec<u8>);
@@ -200,6 +194,18 @@ pub struct Writes {
 impl Writes {
     pub fn put(&mut self, topic: Topic, table: Table, key: &[u8], row: &impl Cbor) {
         self.rows.insert((topic, table, key.to_vec()), Some(encode(row)));
+    }
+    /// Leaves a mark. Those of a period that is over go with the first one of the next in their place.
+    pub fn mark(&mut self, state: &State, topic: Topic, mark: &Mark, row: &Marked) -> Rule<()> {
+        let (table, period) = mark.table();
+        if let Some(period) = period {
+            if state.read(topic, table, &[])? != Some(period) {
+                self.emptied.insert((topic, table));
+            }
+            self.put(topic, table, &[], &period);
+        }
+        self.put(topic, table, &mark.key(), row);
+        Ok(())
     }
     /// The topics of all of it.
     pub fn topics(&self) -> impl Iterator<Item = &Topic> {
@@ -264,19 +270,6 @@ pub trait Host {
     fn judge(&self, module: &Id, message: &[u8]) -> Rule<Option<Verdict>>;
 }
 
-/// Two ids in one key.
-pub fn pair(a: &Id, b: &Id) -> Vec<u8> {
-    [*a, *b].concat()
-}
-/// The key a consumed version of an object is known by.
-pub fn ref_key(object: &Id, version: u64) -> Vec<u8> {
-    let mut out = Vec::with_capacity(44);
-    crate::cbor::head(&mut out, 4, 2);
-    object.write(&mut out);
-    version.write(&mut out);
-    out
-}
-
 /// The state of one ledger.
 #[derive(Clone, Copy)]
 pub struct State<'a> {
@@ -295,8 +288,13 @@ impl State<'_> {
     pub fn object(&self, r: &HeldRef) -> Rule<Option<VersionedObject>> {
         self.read(r.topic(), Table::Objects, &r.object_id)
     }
-    pub fn consumed(&self, r: &HeldRef) -> Rule<Option<ConsumedMarker>> {
-        self.read(r.topic(), Table::Consumed, &ref_key(&r.object_id, r.version))
+    /// Whether something has happened there. Marks of another period are all over: none of what they are for can be tried any more.
+    pub fn marked(&self, topic: Topic, mark: &Mark) -> Rule<Option<Marked>> {
+        let (table, period) = mark.table();
+        if period.is_some() && self.read(topic, table, &[])? != period {
+            return Ok(None);
+        }
+        self.read(topic, table, &mark.key())
     }
     pub fn balance(&self, owner: &Id, asset: &Id) -> Rule<Balance> {
         Balance::read(self.tables.get(&(Topic::Account(*owner), Table::Balances, asset.to_vec()))?.as_deref())

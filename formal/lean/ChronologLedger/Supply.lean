@@ -22,7 +22,7 @@ structure Ledgered where
   definitions : Definitions
   supply : List SupplyRecord
   /-- Every unit ever made. -/
-  units : List (ResourceId × Digest32)
+  made : ResourceId → Digest32 → Bool
 
 def supplyOf (records : List SupplyRecord) (r : ResourceId) : Option SupplyRecord :=
   records.find? (·.resourceId = r)
@@ -43,7 +43,7 @@ def unmade (l : Ledgered) (b : IntentBody) (x : SupplyOf) : Result Rows.Row := d
   let d ← checkSupply l.definitions x
   require (d.mintedBy = .nobody → ∃ d ∈ b.definitions, d.resourceId = x.resourceId) "supply:fixed"
   let n := match x.unit with
-    | some u => if (x.resourceId, u) ∈ l.units then 0 else 1
+    | some u => if l.made x.resourceId u then 0 else 1
     | none => maxCirculating - 1 - (l.current x.resourceId).circulating
   .ok (Rows.plain (placeOf (assetPrincipal x.resourceId)) (assetOf x.what) n)
 

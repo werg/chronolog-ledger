@@ -1,12 +1,12 @@
 import {
   CHECKABLE_FUEL, committeeConfigHash, described, encodeBalance, encodeGrantRecord, encodeLedgerCbor, encodeResourceDescriptor, encodeSupplyRecord, encodeTransaction, encodeVersionedObject, equalBytes,
-  executionAttestationPreimage, heldRef, mldsa65PublicKeyFromSeedSync, onceId, settlementQC, sha256, toCbor, toHex, utf8,
+  executionAttestationPreimage, heldRef, mldsa65PublicKeyFromSeedSync, onceId, settlementQC, sha256, encodeMarked, toHex, utf8,
   type Capability, type CapabilitySpec, type CommitteeConfig, type ExecutionSignable, type ImportSource, type IntentBody, type ImportedRow, type LedgerConfig, type LedgerImport, type LedgerRules, type ObjectRef,
   type Ownership, type ResourceDescriptor, type SignedStatement, type Transaction, type VersionedObject,
   suppliedAsset,
 } from '@chronolog-ledger/core'
 import { encodeProgram, programId, type Program } from '@chronolog-ledger/crl-ref'
-import { balanceKey, boundOf, History, LedgerState, objectKey, outputsOf, proveRow, rulesOf, topic, type Outcome, type Row } from '@chronolog-ledger/ledger-program/world'
+import { balanceKey, boundOf, History, LedgerState, markKey, objectKey, outputsOf, proveRow, rulesOf, topic, type Outcome, type Row } from '@chronolog-ledger/ledger-program/world'
 import type { Sum } from './accounts.js'
 import { escrow, lockEscrow, settleEscrow, signEscrowAgreement, type EscrowAgreement } from './escrow.js'
 import { buildIntent, keySigner, signTransition, type Held, type IntentPlan, type LedgerRef, type LedgerTerms, type Signer } from './intent.js'
@@ -44,7 +44,7 @@ export function startRows({ programs = [], resources = [], objects = [], account
     ...objects.map((o): Row => [...objectKey(heldRef(o)), encodeLedgerCbor(encodeVersionedObject(o))]),
     ...objects.flatMap(({ objectId, capability: c }): Row[] => c
       ? [[topic('account', c.giver), 'grants', objectId, encodeLedgerCbor(encodeGrantRecord({ limits: c.limits, lineage: [], revoker: c.giver, revoked: false, used: 0n, period: 0n, usedInPeriod: 0n }))]] : []),
-    ...accounts.flatMap(({ resourceId, unit }): Row[] => unit ? [[topic('supply', resourceId), 'units', unit, encodeLedgerCbor(toCbor({ mintTxId: new Uint8Array(32) }))]] : []),
+    ...accounts.flatMap(({ resourceId, unit }): Row[] => unit ? [[...markKey(topic('supply', resourceId), { kind: 'unit', unit }), encodeLedgerCbor(encodeMarked({ txId: new Uint8Array(32), said: null }))]] : []),
   ]
 }
 

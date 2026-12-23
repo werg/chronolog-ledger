@@ -16,7 +16,7 @@ use crate::types::ReadOnlyRef;
 use crate::{names, quorum, query, record, size, work};
 use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet}, rc::Rc, string::String, vec::Vec};
 use chronolog_tree::{layout, EditKeys, Limits};
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 /// The instructions of the metered module for each unit that the rules count (`conformance/work.test.ts`).
 pub const GUARD: u64 = 2_000;
@@ -75,13 +75,22 @@ pub fn open_payload(max_fuel: u64, payload: &[u8]) -> Result<Brought, (&'static 
     });
     decoded.map_err(|_| ("codec:invalid_cbor", weight))
 }
-/// The most that a payload can count, whatever its bytes are, and the topics it can reach.
-pub fn bound(max_fuel: u64, payload: &[u8]) -> (u64, Uses) {
+/// What follows from a payload alone, whatever its bytes are.
+pub struct Bound {
+    /// The most it can count.
+    pub fuel: u64,
+    /// The most memory it can take, in bytes, with every node it may need.
+    pub room: u64,
+    /// The topics it can reach.
+    pub uses: Uses,
+}
+pub fn bound(max_fuel: u64, payload: &[u8]) -> Bound {
     match open_payload(max_fuel, payload) {
-        Err((_, weight)) => (weight, Uses::default()),
+        Err((_, fuel)) => Bound { fuel, room: size::room(payload.len(), 0), uses: Uses::default() },
         Ok(x) => {
             let b = &x.transaction.intent.body;
-            (u64::try_from(u128::from(work::count(b, x.bytes, &x.evidence)) + work::steps(b)).unwrap_or(u64::MAX), x.named.uses)
+            let fuel = u64::try_from(u128::from(work::count(b, x.bytes, &x.evidence)) + work::steps(b)).unwrap_or(u64::MAX);
+            Bound { fuel, room: size::room(payload.len(), size::most_rows(b, &x.named)), uses: x.named.uses }
         }
     }
 }
@@ -254,7 +263,8 @@ struct Signed {
 struct Wanted {
     nodes: BTreeSet<(Topic, Id)>,
     signatures: Vec<Signed>,
-    judges: Vec<(Id, Vec<u8>)>,
+    /// With the number of the fact that asks: it may ask only modules that it declares.
+    judges: Vec<(usize, Id, Vec<u8>)>,
 }
 impl Wanted {
     fn len(&self) -> usize {
@@ -266,6 +276,8 @@ impl Wanted {
 struct Asked {
     signatures: BTreeMap<Id, Vec<(Signed, bool)>>,
     verdicts: BTreeMap<Id, Option<Verdict>>,
+    /// The fact that is judged now, by its number in the call.
+    fact: Cell<usize>,
     wanted: RefCell<Wanted>,
     /// What was given for them was not these nodes.
     wrong: BTreeSet<(Topic, Id)>,
@@ -290,7 +302,7 @@ impl Host for Asked {
         if let Some(verdict) = self.verdicts.get(&question(module, message)) {
             return Ok(verdict.clone());
         }
-        self.wanted.borrow_mut().judges.push((*module, message.into()));
+        self.wanted.borrow_mut().judges.push((self.fact.get(), *module, message.into()));
         Err(Stop::Fault(Fault::Asked))
     }
 }
@@ -412,6 +424,8 @@ fn topics_of(f: &mut Fields, write: Option<Option<u32>>) -> Read<Vec<Given>> {
 fn fact_of(f: &mut Fields, max_fuel: u64) -> Read<(Fact, Result<Brought, (&'static str, u64)>)> {
     let fact = Fact { id: f.get("id")?, request: f.get("request")?, at_ms: f.get("atMs")? };
     f.maybe_bytes("author")?;
+    // What its author declares. The host gives no verdict of another module, and this program asks for what is shown and lets the host say so
+    f.raw("content");
     Ok((fact, payload_of(f, max_fuel)?))
 }
 /// Nothing that this program takes is proved beside its payload.
@@ -470,12 +484,13 @@ impl Program {
                 let max = ledger.config.max_fuel;
                 let facts = f.maps("facts", |f| {
                     let (payload, seal) = (f.bytes("payload")?, f.bytes("seal")?);
-                    Ok(if seal.is_empty() { bound(max, payload) } else { (work::of_bytes(payload.len() + seal.len(), &[]), Uses::default()) })
+                    let bytes = payload.len() + seal.len();
+                    Ok(if seal.is_empty() { bound(max, payload) } else { Bound { fuel: work::of_bytes(bytes, &[]), room: size::room(bytes, 0), uses: Uses::default() } })
                 })?;
                 f.end()?;
-                let one = |(fuel, uses): &(u64, Uses), out: &mut Vec<u8>| {
+                let one = |Bound { fuel, room, uses }: &Bound, out: &mut Vec<u8>| {
                     let uses: Vec<(String, How)> = uses.iter().map(|(topic, how)| (topic.name(), how)).collect();
-                    let uses = Map::new().number("fuel", *fuel).list("uses", &uses, |(name, how), out| {
+                    let uses = Map::new().number("fuel", *fuel).number("room", *room).list("uses", &uses, |(name, how), out| {
                         crate::cbor::head(out, 4, 2);
                         crate::cbor::write_text(out, name);
                         crate::cbor::write_text(out, how.name());
@@ -620,19 +635,21 @@ impl Program {
     fn heard(&mut self, f: &mut Fields) -> Result<(), No> {
         let wanted = self.asked.wanted.take();
         ensure(self.open.is_some() && wanted.len() > 0)?;
-        let (nodes, signatures) = (f.list("nodes", |r| r.bytes())?, f.list("signatures", |r| r.boolean())?);
+        // No row of this ledger names a content of its own, so a node that is given with some is not the one that was asked for
+        let nodes = f.maps("nodes", |n| Ok((n.bytes("bytes")?, n.raw("content").is_none())))?;
+        let signatures = f.list("signatures", |r| r.boolean())?;
         let judges = f.list("judges", |r| Ok(if r.some() { Some(r.bytes()?) } else { None }))?;
         ensure(nodes.len() == wanted.nodes.len() && signatures.len() == wanted.signatures.len() && judges.len() == wanted.judges.len())?;
         self.asked.wrong.clear();
-        for ((topic, digest), bytes) in wanted.nodes.into_iter().zip(nodes) {
-            if !self.topics.tree_mut(&topic)?.load(&digest, bytes)? {
+        for ((topic, digest), (bytes, bare)) in wanted.nodes.into_iter().zip(nodes) {
+            if !bare || !self.topics.tree_mut(&topic)?.load(&digest, bytes)? {
                 self.asked.wrong.insert((topic, digest));
             }
         }
         for (signed, good) in wanted.signatures.into_iter().zip(signatures) {
             self.asked.signatures.entry(signed.message).or_default().push((signed, good));
         }
-        for ((module, message), said) in wanted.judges.into_iter().zip(judges) {
+        for ((_, module, message), said) in wanted.judges.into_iter().zip(judges) {
             // What is no verdict counts as none
             self.asked.verdicts.insert(question(&module, &message), said.and_then(|v| read_verdict(v).ok()));
         }
@@ -658,7 +675,9 @@ impl Program {
         let answer = answer.some("signatures", &wanted.signatures, |s, out| {
             Map::new().bytes("key", &s.key).bytes("message", &s.message).bytes("signature", &s.signature).write(out);
         });
-        Ok(answer.some("judges", &wanted.judges, |(module, message), out| Map::new().bytes("module", module).bytes("message", message).write(out)).encode())
+        Ok(answer.some("judges", &wanted.judges, |(fact, module, message), out| {
+            Map::new().number("fact", *fact as u64).bytes("module", module).bytes("message", message).write(out);
+        }).encode())
     }
     /// An answer, or what it takes to give one.
     fn or_needs<T>(&mut self, x: Rule<T>) -> Result<Result<T, Vec<u8>>, No> {
@@ -867,6 +886,7 @@ impl Program {
                 self.topics.tree_mut(topic)?.record();
             }
         }
+        self.asked.fact.set(run.at);
         let topics = &mut self.topics;
         let judged = ledger.judge(topics, x, fact, &self.asked).and_then(|mut j| {
             let writes = j.writes.take().unwrap_or_default();

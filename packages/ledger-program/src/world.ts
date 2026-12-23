@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs'
 import {
   asRecord, concatBytes, decodeGrantRecord, decodeLaidRow, decodeLedgerCbor, decodeSupplyRecord, decodeVersionedObject, encodeLedgerCbor, encodeLedgerConfig, encodeLedgerRules, encodePayload, encodeStepInput, encodeTransaction, equalBytes, MAX_CBOR_BYTES,
-  decodeAnswers, decodeBalance, decodeConsumedMarker, encodeQuestions, decodeLedgerConfig, decodeStepInput, encodeVersionedObject, decodeTransaction, expectTag, freshObjectId, heldRef, holderOf, rulesHash, sha256, stepInputHash, stepPath, stepsRoot, toCbor, toHex, transactionHash, txId, verifyMLDSA65Sync,
+  decodeAnswers, decodeBalance, decodeMarked, encodeQuestions, decodeLedgerConfig, decodeStepInput, encodeVersionedObject, decodeTransaction, expectTag, freshObjectId, heldRef, holderOf, markPlace, rulesHash, sha256, stepInputHash, stepPath, stepsRoot, toCbor, toHex, transactionHash, txId, verifyMLDSA65Sync,
   type Above, type Bytes32, type CborVal, type Claim, type CommitteeConfig, type Evidence, type ExecutionSignable, type Finding, type GrantRecord, type HeldRef, type ImportedRow, type LaidRow, type LedgerConfig,
-  type LedgerImport, type LedgerRules, type Question, type SettlementQC, type SignatureVerifier, type StepInput, type StepLeaf, type SupplyRecord, type Transaction, type VersionedObject,
+  type LedgerImport, type LedgerRules, type Question, type SettlementQC, type SignatureVerifier, type StepInput, type StepLeaf, type SupplyRecord, type Transaction, type Mark, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { buildModules, put, taken, type Exports } from './rust.js'
 
@@ -51,8 +51,13 @@ export type Row = readonly [...RowKey, row: Uint8Array]
 export const topic = (kind: 'account' | 'asset' | 'object' | 'program' | 'row' | 'supply', id: Uint8Array) => kind + '/' + toHex(id)
 /** The place of an object. */
 export const objectKey = (r: HeldRef): RowKey => [r.holder ? topic('account', r.holder) : topic('object', r.objectId), 'objects', r.objectId]
-/** The place of the marker that says it was used up. */
-export const consumedKey = (r: HeldRef): RowKey => [objectKey(r)[0], 'consumed', encodeLedgerCbor(toCbor([r.objectId, r.version]))]
+/** The place of a mark. */
+export function markKey(topic: string, mark: Mark): RowKey {
+  const { table, key } = markPlace(mark)
+  return [topic, table, key]
+}
+/** The place of the one that says it was used up. */
+export const usedKey = (r: HeldRef): RowKey => markKey(objectKey(r)[0], { kind: 'used', objectId: r.objectId, version: r.version })
 /** The place of a row that was laid. */
 export const rowKey = (id: Uint8Array): RowKey => [topic('row', id), 'rows', new Uint8Array()]
 export const balanceKey = (who: Uint8Array, asset: Uint8Array): RowKey => [topic('account', who), 'balances', asset]
@@ -149,7 +154,7 @@ export function outputsOf(t: Transaction, state: LedgerState): VersionedObject[]
 export interface CertifiedState { readonly attestation: ExecutionSignable; readonly certificate: SettlementQC; readonly committee: CommitteeConfig }
 /** A row of a certified state, or that it is missing there, ready to use on another ledger. */
 export function proveRow(state: LedgerState, certified: CertifiedState, row: ImportedRow): LedgerImport {
-  const key = row.kind === 'object' ? objectKey(heldRef(row.object)) : row.kind === 'account' ? balanceKey(row.principalId, row.resourceId) : [topic('supply', row.actor), 'imports', concatBytes(row.actor, row.importId)] as const
+  const key = row.kind === 'object' ? objectKey(heldRef(row.object)) : row.kind === 'account' ? balanceKey(row.principalId, row.resourceId) : markKey(topic('supply', row.actor), { kind: 'import', actor: row.actor, importId: row.importId })
   if ((state.row(key) !== null) === (row.kind === 'unused')) throw new Error(row.kind === 'unused' ? 'ROW_IN_STATE' : 'ROW_NOT_IN_STATE')
   return { ...certified, row, proof: state.prove(key) }
 }
@@ -158,15 +163,15 @@ export const rulesOf = (ledger: { logId: Bytes32; domainId: string }, config: Le
 
 /**
  * Whether what another ledger's transaction shows of the ledger with the state `here` is so. A member of both asks that before a step, as `here` will
- * when it is shown the step; the other ledger cannot. Of an object that was used up the marker still tells what it said.
+ * when it is shown the step; the other ledger cannot. Of an object that was used up the mark still tells what it said.
  */
 export function isSo(here: LedgerState, home: { logId: Bytes32; domainId: string }, { attestation: a, row }: LedgerImport): boolean {
   if (!equalBytes(a.logId, home.logId) || a.domainId !== home.domainId) return true
   if (row.kind !== 'object') return false
   const held = heldRef(row.object), said = encodeLedgerCbor(encodeVersionedObject(row.object)), now = here.row(objectKey(held))
   if (now && decodeVersionedObject(now).version === row.object.version) return equalBytes(now, said)
-  const used = here.row(consumedKey(held))
-  return used !== null && equalBytes(decodeConsumedMarker(decodeLedgerCbor(used)).object, sha256(said))
+  const used = here.row(usedKey(held)), marked = used && decodeMarked(decodeLedgerCbor(used)).said
+  return !!marked && equalBytes(marked, sha256(said))
 }
 
 /** A step as those who hold a ledger's history have it, and as `Data` shows it. */

@@ -245,7 +245,7 @@ fn cuts_and_copies_change_nothing() {
         assert!(laid > 0);
         assert_eq!(money + laid, 1_000_000 * (PEOPLE as u128 - 4));
         // Marks go: every account has two halves at most, and those of the first weeks are over by now
-        assert!(!tables.contains_key("once/even") && tables.contains_key("once/ever"));
+        assert!(!tables.contains_key("marks/even") && tables.contains_key("marks"));
     }
 }
 
@@ -551,8 +551,8 @@ fn nothing_is_carried_out_twice() {
     assert_eq!(run(70, pays(2, 5, 102)), "accepted");
     // The state still tells what it can
     let ask = |days: u32| {
-        let once = Map::new().bytes("at", &who(1)).bytes("id", &until(days * 24 * 60, sha256(&[2, days as u8])));
-        Map::of("once").put("once", |out| once.write(out)).encode()
+        let mark = Mark::Once { id: until(days * 24 * 60, sha256(&[2, days as u8])) };
+        Map::of("mark").value("mark", &mark).text("topic", &Topic::Account(who(1)).name()).encode()
     };
     let questions = [&[0x84][..], &ask(20), &ask(40), &ask(90), &ask(88)].concat();
     let answers = Host::default().query(&shelf, &place, &state, &questions);
@@ -561,7 +561,7 @@ fn nothing_is_carried_out_twice() {
         r.array()?;
         for _ in 0..4 {
             let mut f = Fields::open(r.any()?)?;
-            said.push((f.get::<bool>("known")?, f.some::<Id>("txId")?.is_some()));
+            said.push((f.get::<bool>("known")?, f.get::<Option<Marked>>("mark")?.is_some()));
         }
         Ok(())
     }).unwrap();

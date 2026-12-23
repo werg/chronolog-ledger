@@ -1,5 +1,5 @@
 import { array, bytes, encodeLedgerCbor, record, toCbor, type CborVal } from './cbor.js'
-import { encodeUtf8LenPrefixed, fixedBytes, prefixedHash, sha256 } from './ids.js'
+import { concatBytes, encodeUtf8LenPrefixed, fixedBytes, prefixedHash, sha256 } from './ids.js'
 import {
   amount, byKind, canonical, checkIndex, digest, domainId, fields, flag, indexUpTo, list, nullable, oneOf, readPart, readValue,
   signature, str, u32, u64, type Reader,
@@ -214,8 +214,18 @@ export interface StatementCore {
 export interface SignedStatement { core: StatementCore; signatures: Uint8Array[] }
 
 /** The consuming fact's position in authored order is `(authorTimeMs, factId)`. */
-/** Who used up a version of an object and when. `object` is the hash of its canonical bytes, so that what it said can still be told (Spec 07 §4). */
-export interface ConsumedMarker { txId: Bytes32; factId: Bytes32; authorTimeMs: U64; object: Bytes32 }
+/** Something that can happen once in a topic, and has. */
+export type Mark =
+  /** An intention was carried out in the name of this account. */
+  | { kind: 'once'; onceId: Bytes32 }
+  /** This version of an object was used up, which lay here. */
+  | { kind: 'used'; objectId: Bytes32; version: U64 }
+  /** Something of another ledger was used here: by an object, its account, or an asset. */
+  | { kind: 'import'; actor: Bytes32; importId: Bytes32 }
+  /** This unit of the collection was made. It can be destroyed, and is never made again. */
+  | { kind: 'unit'; unit: Bytes32 }
+/** By which transaction. `said`: the hash of the object that was used up, so that what it said can still be told. */
+export interface Marked { txId: Bytes32; said: Bytes32 | null }
 /**
  * What the ledger keeps of a capability from its issue on, by object id. The object says who holds
  * it; this says what is left of it, so a use reads the capability and never has to consume it.
@@ -242,8 +252,6 @@ export function decodeBalance(row: Uint8Array): U256 {
   if (row.length !== 16 || !n) throw new TypeError('balance')
   return n
 }
-/** A unit that was ever minted. The record outlives a burn, so the unit can never be minted again. */
-export interface UnitMarker { mintTxId: Bytes32 }
 
 const wireAmount = (n: U256) => u256ToBytes(n)
 function wireRef(r: ObjectRef) {
@@ -371,10 +379,17 @@ export function onceId(untilMinute: number | null, secret: Uint8Array): Bytes32 
   id.set(fixedBytes(secret, 28), 4)
   return id
 }
-/** The table of its mark. */
-export function onceTable(id: Bytes32): 'once/even' | 'once/odd' | 'once/ever' {
-  const until = onceUntil(id)
-  return until === null ? 'once/ever' : Math.floor(until / PERIOD_MINUTES) % 2 ? 'once/odd' : 'once/even'
+/** Where a mark lies in its topic. The first byte of the key says what of the four it is, since people choose the ids of what they carry out. */
+export function markPlace(m: Mark): { table: 'marks' | 'marks/even' | 'marks/odd'; key: Uint8Array } {
+  switch (m.kind) {
+    case 'once': {
+      const until = onceUntil(m.onceId)
+      return { table: until === null ? 'marks' : Math.floor(until / PERIOD_MINUTES) % 2 ? 'marks/odd' : 'marks/even', key: concatBytes(Uint8Array.of(0), m.onceId) }
+    }
+    case 'used': { const version = new Uint8Array(8); new DataView(version.buffer).setBigUint64(0, m.version); return { table: 'marks', key: concatBytes(Uint8Array.of(1), m.objectId, version) } }
+    case 'import': return { table: 'marks', key: concatBytes(Uint8Array.of(2), m.actor, m.importId) }
+    case 'unit': return { table: 'marks', key: concatBytes(Uint8Array.of(3), m.unit) }
+  }
 }
 
 export const txId = (body: IntentBody) => prefixedHash('chronolog-ledger/tx/v2', encodeLedgerCbor(encodeIntentBody(body)))
@@ -466,7 +481,7 @@ export const decodeResourceDescriptor = (v: Encoded) => readValue(v, readDescrip
 export const decodeSupplyRecord = (v: Encoded) => readValue(v, fields<SupplyRecord>({
   totalMinted: amount, totalBurned: amount, circulating: amount,
 }))
-export const decodeConsumedMarker = (v: Encoded) => readValue(v, fields<ConsumedMarker>({ txId: digest, factId: digest, authorTimeMs: u64, object: digest }))
+export const encodeMarked = (m: Marked): CborVal => toCbor({ txId: fixedBytes(m.txId), said: m.said && fixedBytes(m.said) })
+export const decodeMarked = (v: Encoded) => readValue(v, fields<Marked>({ txId: digest, said: nullable(digest) }))
 export const decodeGrantRecord = (v: Encoded) => readValue(v, fields<GrantRecord>({ limits: readLimits, lineage: list(digest),
   revoker: digest, revoked: flag, used: amount, period: u64, usedInPeriod: amount }))
-export const decodeUnitMarker = (v: Encoded) => readValue(v, fields<UnitMarker>({ mintTxId: digest }))

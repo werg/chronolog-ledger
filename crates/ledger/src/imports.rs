@@ -5,9 +5,9 @@
 use crate::cbor::{encode, head, write_text, Cbor};
 use crate::ids::{field_hash, sha256, Amount, DomainId, Id};
 use crate::quorum::{verify, Attestation, Certificate, Member};
-use crate::state::{pair, require, Balance, Host, Key, Rule, Table, Topic};
+use crate::state::{require, Balance, Host, Key, Rule, Table, Topic};
 use crate::tree::proves;
-use crate::types::VersionedObject;
+use crate::types::{Mark, VersionedObject};
 use crate::{choice, record};
 use alloc::{rc::Rc, vec::Vec};
 
@@ -86,7 +86,7 @@ impl LedgerImport {
             ImportedRow::Account { balance, resource_id, principal } => {
                 ((Topic::Account(*principal), Table::Balances, resource_id.to_vec()), Balance { amount: *balance }.row())
             }
-            ImportedRow::Unused { actor, import_id } => ((Topic::Supply(*actor), Table::Imports, pair(actor, import_id)), None),
+            ImportedRow::Unused { actor, import_id } => ((Topic::Supply(*actor), Table::Marks, Mark::Import { actor: *actor, import_id: *import_id }.key()), None),
         }
     }
     /// Check what it proves: its committee signed the state it names, and the row is in that state's tables,

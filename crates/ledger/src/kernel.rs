@@ -6,12 +6,12 @@ use crate::capabilities::{check_shape, granting_object, revoking_object, Grants,
 use crate::findings::FINDING;
 use crate::ids::{content_ref, hex, object_principal, principal_id, row_id, sha256, signed_payload, Id, PublicKey, Signature};
 use crate::imports::{ImportSource, LedgerImport};
-use crate::state::{pair, ref_key, refuse, require, Add, Balance, Code, Fault, Host, OrRefuse, Rule, State, Stop, Table, Topic, Writes};
+use crate::state::{refuse, require, Add, Balance, Code, Fault, Host, OrRefuse, Rule, State, Stop, Table, Topic, Writes};
 use crate::supply::{self, check_descriptor, strictly_sorted, Definitions};
 use crate::topics::{How, Named};
 use crate::types::{
-    ConsumedMarker, HeldRef, Identity, ImportMarker, IntentBody, ObjectRef, Once, Ownership, ReadOnlyRef, Redeemer, SignedStatement,
-    StatementCore, Target, TargetKind, TransitionIntent, UnitMarker, VersionedObject, ONCE_PERIOD,
+    HeldRef, Identity, IntentBody, Mark, Marked, ObjectRef, Once, Ownership, ReadOnlyRef, Redeemer, SignedStatement,
+    StatementCore, Target, TargetKind, TransitionIntent, VersionedObject, ONCE_PERIOD,
 };
 use crate::value::V;
 use crate::view::{context, target_view, Checked, Imported};
@@ -107,7 +107,7 @@ pub enum Outcome {
 
 /// Read a live object; a consuming read refuses one already consumed.
 fn read_object(state: &State, r: &HeldRef, consuming: bool) -> Rule<VersionedObject> {
-    require(!consuming || state.consumed(r)?.is_none(), "object:already_consumed")?;
+    require(!consuming || state.marked(r.topic(), &r.used())?.is_none(), "object:already_consumed")?;
     state.object(r)?.filter(|o| o.version == r.version).or_refuse("object:not_found")
 }
 
@@ -131,9 +131,9 @@ fn resolve(value: &V, refs: &[ObjectRef], depth: usize) -> Rule<V> {
         _ => Ok(value.clone()),
     }
 }
-/// What output `j` makes, by its place: the next version of an input, or something new.
+/// What output `j` makes, by its place: the next version of an input, or something new. Whoever asks before the form was looked at may name none.
 pub fn ref_of_output(b: &IntentBody, tx: &Id, j: usize) -> Rule<ObjectRef> {
-    match b.outputs[j].identity {
+    match b.outputs.get(j).or_refuse("intent:malformed_inputs")?.identity {
         Identity::Successor { input } => {
             let r = &b.inputs.get(input as usize).or_refuse("intent:malformed_inputs")?.object;
             Ok(ObjectRef { object_id: r.object_id, version: r.version.checked_add(1).or_refuse("object:version_overflow")? })
@@ -230,24 +230,8 @@ fn check_once(b: &IntentBody, now_ms: u64) -> Rule<()> {
 /// Still stage 1: it was not carried out before, whoever signed it then and whatever statements it relied on. What consumes nothing could otherwise be
 /// repeated: a payment, a mint, or something that approvals let anyone carry out.
 fn is_new(state: &State, once: &Once) -> Rule<()> {
-    let (table, period) = once.table();
-    let topic = Topic::Account(once.at);
-    // Marks of another period are all over: none of them can be tried any more
-    let counts = period.is_none() || state.read(topic, table, &[])? == period;
-    require(!counts || !state.has(topic, table, &once.id)?, "once:done")
-}
-/// Leaves the mark. The marks of a period that is over go with the first one of the next in their place.
-fn mark(state: &State, once: &Once, tx: &Id, writes: &mut Writes) -> Rule<()> {
-    let (table, period) = once.table();
-    let topic = Topic::Account(once.at);
-    if period.is_some() && state.read(topic, table, &[])? != period {
-        writes.emptied.insert((topic, table));
-    }
-    if let Some(period) = period {
-        writes.put(topic, table, &[], &period);
-    }
-    writes.put(topic, table, &once.id, tx);
-    Ok(())
+    let (topic, mark) = once.mark();
+    require(state.marked(topic, &mark)?.is_none(), "once:done")
 }
 
 fn is_finding(core: &StatementCore) -> bool {
@@ -489,9 +473,9 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     let mut used_imports = Vec::with_capacity(imports.len());
     for x in &imports {
         let (topic, actor) = import_actor(x.target, &takes, &inputs, &guarded, &definitions)?;
-        let key = pair(&actor, &x.id);
-        require(!state.has(topic, Table::Imports, &key)?, "import:already_used")?;
-        used_imports.push((topic, key));
+        let mark = Mark::Import { actor, import_id: x.id };
+        require(state.marked(topic, &mark)?.is_none(), "import:already_used")?;
+        used_imports.push((topic, mark));
     }
     let mut grants = Grants::new(*state, call.effective_time_ms);
     let parts = Parts {
@@ -567,9 +551,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     for o in &inputs {
         let held = o.held();
         writes.rows.insert((held.topic(), Table::Objects, o.object_id.to_vec()), None);
-        let object = sha256(&crate::cbor::encode(o));
-        let marker = ConsumedMarker { tx_id, object, fact_id: call.fact_id, at_ms: call.effective_time_ms };
-        writes.put(held.topic(), Table::Consumed, &ref_key(&o.object_id, o.version), &marker);
+        writes.mark(state, held.topic(), &held.used(), &Marked { tx_id, said: Some(sha256(&encode(o))) })?;
     }
     // What arrives where nothing was looked at is added
     let mut place = |topic: Topic, table: Table, key: &[u8], row: Vec<u8>| match uses.how(&topic) {
@@ -614,18 +596,15 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     }
     for of in takes.iter().filter_map(|t| t.mints) {
         if let Some(unit) = &of.unit {
-            writes.put(Topic::Supply(of.resource_id), Table::Units, unit, &UnitMarker { mint_tx: tx_id });
+            writes.mark(state, Topic::Supply(of.resource_id), &Mark::Unit { unit: *unit }, &Marked { tx_id, said: None })?;
         }
     }
     for (topic, e) in &effects {
         writes.rows.insert((*topic, Table::Intentions, e.id.to_vec()), Some(intention_row(e)));
     }
-    for (x, (topic, key)) in imports.iter().zip(&used_imports) {
-        let a = &x.from.attestation;
-        let marker = ImportMarker { at_ms: call.effective_time_ms, tx_id, source_log_id: a.log_id, source_domain_id: a.domain_id.clone() };
-        writes.put(*topic, Table::Imports, key, &marker);
+    for (topic, mark) in used_imports.into_iter().chain([b.once.mark()]) {
+        writes.mark(state, topic, &mark, &Marked { tx_id, said: None })?;
     }
-    mark(state, &b.once, &tx_id, &mut writes)?;
     counted.covers(&writes)?;
     let effects = effects.into_iter().map(|(_, e)| e).collect();
     Ok(Accepted { tx_id, outputs, effects, fuel: *fuel, writes })

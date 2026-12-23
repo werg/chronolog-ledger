@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import {
-  array, committeeConfigHash, committeeOf, decodeLedgerConfig, encodeEvidence, encodeLedgerCbor, encodeLedgerConfig, encodeVersionedObject, FINDING, encodeFinding, encodeLedgerRules, encodeTransaction, equalBytes, heldRef, sha256, rulesHash, toCbor, transactionHash, utf8,
+  array, committeeConfigHash, committeeOf, decodeLedgerConfig, encodeEvidence, encodeLedgerCbor, encodeLedgerConfig, encodeVersionedObject, FINDING, encodeFinding, encodeLedgerRules, encodeMarked, encodeTransaction, equalBytes, heldRef, sha256, rulesHash, transactionHash, utf8,
   type Claim, type LedgerRules, type VersionedObject,
 } from '@chronolog-ledger/core'
-import { consumedKey, firstFalseStep, objectKey, verifying, type LedgerState, type RowKey } from '@chronolog-ledger/ledger-program/world'
+import { firstFalseStep, objectKey, usedKey, verifying, type LedgerState, type RowKey } from '@chronolog-ledger/ledger-program/world'
 import {
   accountOf, answer, ask, begin, closeChecked, followCheckedHandover, openCheckedVault, openTicket, pay, payCheckedExit, post, postable, readCheckedVault, readNote, readPost, request, returnCheckedDeposit, sellTicket, stand, strike, takeBack,
   takeCheckedClaim, type IntentPlan, type Shown, type Signer,
@@ -18,7 +18,7 @@ import { TEST_LEDGER, testSigner } from './testing.js'
 const CHECKABLE_BYTES = 512 * 1024
 const row = (o: VersionedObject) => encodeLedgerCbor(encodeVersionedObject(o))
 /** Where the marker of an object is that was used up. */
-const used = (o: VersionedObject): RowKey => consumedKey(heldRef(o))
+const used = (o: VersionedObject): RowKey => usedKey(heldRef(o))
 /** A state in which `o` is still there, or was used up. */
 const holding = (state: LedgerState, o: VersionedObject) => state.with([...objectKey(heldRef(o)), row(o)], [...used(o), null])
 
@@ -250,7 +250,7 @@ describe('a checked vault', () => {
     expect(w.away.outcome(plan)).toBe('accepted')
     // A real one still counts when it has been used up since
     const [again] = w.home.apply(w.bridge.deposit(w.vault, { from: alice.principalId, to: alice.principalId, amount: 5n })) as [VersionedObject], real = await w.home.export(again, committee, members)
-    w.home.state = w.home.state.with([...objectKey(heldRef(again)), null], [...used(again), encodeLedgerCbor(toCbor({ txId: again.objectId, factId: again.objectId, authorTimeMs: 1n, object: sha256(row(again)) }))])
+    w.home.state = w.home.state.with([...objectKey(heldRef(again)), null], [...used(again), encodeLedgerCbor(encodeMarked({ txId: again.objectId, said: sha256(row(again)) }))])
     w.away.apply(w.bridge.receive(w.peer, real, alice.principalId))
   })
 

@@ -8,8 +8,8 @@ use ledger::imports::ImportSource;
 use ledger::judge::{finding_holds, Fact};
 use ledger::kernel::{materialize, transition, Authority, Call, Findings, Intention, Outcome, Programs};
 use ledger::messages::{judge_message, read_verdict, stage, Shown};
-use ledger::program::{bound, open_payload, Checkable, Config, ConfigFormat, Payload};
-use ledger::size::BOUND;
+use ledger::program::{bound, Bound, open_payload, Checkable, Config, ConfigFormat, Payload};
+use ledger::size::{most_rows, named_rows, BOUND};
 use ledger::held::{Given, Topics};
 use ledger::state::{Host, Key, Rows, Rule, State, Stop, Table, Tables, Topic, Verdict, Writes};
 use ledger::types::{IntentBody, SignedStatement, VersionedObject};
@@ -173,8 +173,12 @@ fn refused(code: &str, stage: u8, fuel: u64) -> Answer {
 /// Runs a step on the state and writes what it leaves; none for a fault, which no request of the suites causes, and
 /// for a step that counts more than its bytes said.
 fn run(q: &mut Request, s: &Step) -> Option<Answer> {
-    let (most, uses) = bound(s.max_fuel, &s.payload);
+    let Bound { fuel: most, uses, .. } = bound(s.max_fuel, &s.payload);
     q.state.open(uses.iter().map(|(topic, _)| *topic)).ok()?;
+    if let Ok(x) = open_payload(s.max_fuel, &s.payload) {
+        let (state, b) = (State { log_id: &q.log_id, domain_id: &q.domain_id, tables: &q.state.topics }, &x.transaction.intent.body);
+        assert!(named_rows(&state, b, &x.named).len() + b.inputs.len() <= most_rows(b, &x.named), "it reaches more rows than its bytes say");
+    }
     let (answer, writes) = judge(q, s)?;
     if answer.fuel > most {
         return None;

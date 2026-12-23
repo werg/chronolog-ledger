@@ -45,7 +45,7 @@ def StartAccount.key (a : StartAccount) : AccountKey := (a.owner, a.supply.what)
 
 /-- One of a unit that nobody has yet, or some of an asset of which its owner has none yet. -/
 def StartAccount.isNew (a : StartAccount) (s : LedgerState) : Prop := match a.supply.unit with
-  | some u => a.amount.val = 1 ∧ (a.supply.resourceId, u) ∉ s.units.map Prod.fst
+  | some u => a.amount.val = 1 ∧ s.marked (.supply a.supply.resourceId) (.unit u) = none
   | none => 0 < a.amount.val ∧ look s.accounts a.key = none
 instance (a : StartAccount) (s : LedgerState) : Decidable (a.isNew s) := by unfold StartAccount.isNew; split <;> infer_instance
 
@@ -58,7 +58,7 @@ def startAccount (tx : Digest32) (s : LedgerState) (a : StartAccount) : Result L
   require (n < maxCirculating ∧ ∀ m ∈ d.maxSupply, n ≤ m.val) "supply:too_large"
   .ok { s with
     supply := { resourceId := r, totalMinted := n, circulating := n } :: s.supply.filter (·.resourceId ≠ r)
-    units := (a.supply.unit.map fun u => ((r, u), tx)).toList ++ s.units
+    marks := (a.supply.unit.map fun u => ((.supply r, .unit u), { txId := tx })).toList ++ s.marks
     accounts := put s.accounts a.key a.amount.val }
 
 /-- The row of a capability the ledger starts with: a root its grantor or issuer may revoke. -/

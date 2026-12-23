@@ -129,14 +129,56 @@ def topicsOf (b : IntentBody) (tx : Digest32) (looks : List HeldRef) : Uses :=
 
 /-- The kinds of rows in a topic, each under a first byte of its own. -/
 inductive Slot where
-  | balances | consumed | definitions | grants | imports | intentions | objects | onceEven | onceOdd | onceEver | programs | supply | units | rows
+  | balances | definitions | grants | intentions | marks | marksEven | marksOdd | objects | programs | rows | supply
   deriving DecidableEq
 def Slot.tag : Slot → UInt8
-  | .balances => 1 | .consumed => 2 | .definitions => 3 | .grants => 4 | .imports => 5 | .intentions => 6 | .objects => 7
-  | .onceEven => 8 | .onceOdd => 9 | .onceEver => 10 | .programs => 11 | .supply => 12 | .units => 13
-  -- 14 is a trial's
-  | .rows => 15
+  -- 3 is that of the devices of people
+  | .balances => 1 | .definitions => 2 | .grants => 4 | .intentions => 5 | .marks => 6 | .marksEven => 7 | .marksOdd => 8
+  | .objects => 9 | .programs => 10 | .rows => 11 | .supply => 12
 /-- Where a row is in its topic. -/
 def Slot.key (t : Slot) (key : ByteArray) : ByteArray := ByteArray.empty.push t.tag ++ key
+
+/-! ## What can happen once -/
+
+/-- Something that can happen once in a topic, and has. -/
+inductive Mark where
+  /-- An intention was carried out in the name of this account. -/
+  | once (id : Digest32)
+  /-- This version of an object was used up, which lay here. -/
+  | used (r : ObjectRef)
+  /-- Something of another ledger was used here: by an object, its account, or an asset. -/
+  | imported (actor id : Digest32)
+  /-- This unit of the collection was made. It can be destroyed, and is never made again. -/
+  | unit (u : Digest32)
+  deriving DecidableEq
+
+/-- The first byte says what of the four it is, since people choose the ids of what they carry out. -/
+def Mark.key : Mark → ByteArray
+  | .once id => ⟨#[0]⟩ ++ id
+  | .used r => ⟨#[1]⟩ ++ r.objectId ++ bigEndian 8 r.version
+  | .imported actor id => ⟨#[2]⟩ ++ actor ++ id
+  | .unit u => ⟨#[3]⟩ ++ u
+
+/-- By which transaction. `said`: the hash of the object that was used up, so that what it said can still be told
+    (`Disputes.lean`). -/
+structure Marked where
+  txId : Digest32
+  said : Option Digest32 := none
+  deriving DecidableEq
+def Marked.encode (m : Marked) : CborVal := fields [("txId", .bytes m.txId), ("said", nullable .bytes m.said)]
+
+/-- How long marks lie together, in minutes: 32 days. Nothing can be tried for longer. -/
+def oncePeriod : Nat := 32 * 24 * 60
+
+/-- The half of the timed marks where this one lies, whether that of the odd periods, and its period, if the mark goes some
+    time. -/
+def Mark.half : Mark → Option (Bool × Nat)
+  | .once id => (untilMinute id).map fun n => (n / oncePeriod % 2 = 1, n / oncePeriod)
+  | _ => none
+
+/-- Marks that go together, once the next period but one begins. -/
+structure TimedMarks where
+  period : Nat
+  done : List (Mark × Marked)
 
 end ChronologLedger

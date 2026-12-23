@@ -1,10 +1,10 @@
 import {
-  committeeConfigHash, committeeOf, concatBytes, described, encodeBalance, encodeLedgerCbor, encodeLedgerImport, encodeVersionedObject, executionAttestationPreimage, heldRef, settlementQC, toHex,
+  committeeConfigHash, committeeOf, described, encodeBalance, encodeLedgerCbor, encodeLedgerImport, encodeVersionedObject, executionAttestationPreimage, heldRef, settlementQC, toHex,
   type CommitteeConfig, type ExecutionSignable, type ImportedRow, type ImportSource, type LedgerImport, type ResourceDescriptor, type SettlementQC, type VersionedObject,
 } from '@chronolog-ledger/core'
 import type { Signer } from '@chronolog-ledger/kit'
 import { startRows, type Start } from '@chronolog-ledger/kit/testing'
-import { balanceKey, objectKey, topic, type Row, type RowKey } from '@chronolog-ledger/ledger-program/world'
+import { balanceKey, markKey, objectKey, topic, type Row, type RowKey } from '@chronolog-ledger/ledger-program/world'
 import { descriptor, fixed, genesisObject, shown } from './ledger-fixtures.js'
 
 /** An import as a fact carries it. */
@@ -31,7 +31,7 @@ export function placeOf(row: ImportedRow): readonly [...RowKey, value: Uint8Arra
   switch (row.kind) {
     case 'object': return [...objectKey(heldRef(row.object)), encodeLedgerCbor(encodeVersionedObject(row.object))]
     case 'account': return [...balanceKey(row.principalId, row.resourceId), encodeBalance(row.balance)]
-    case 'unused': return [topic('supply', row.actor), 'imports', concatBytes(row.actor, row.importId), null]
+    case 'unused': return [...markKey(topic('supply', row.actor), { ...row, kind: 'import' }), null]
   }
 }
 

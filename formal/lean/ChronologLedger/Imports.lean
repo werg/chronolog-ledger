@@ -90,7 +90,7 @@ def ImportedRow.entry : ImportedRow → Result (String × ByteArray × Option Ro
   | .account k n => do
     require (0 < n ∧ n < 2^128) "import:not_in_state"
     return ((Topic.account k.1).name, Slot.balances.key k.2, some (.bytes (balanceRow n)))
-  | .unused a i => return ((Topic.supply a).name, Slot.imports.key (a ++ i), none)
+  | .unused a i => return ((Topic.supply a).name, Slot.marks.key (Mark.imported a i).key, none)
 
 /-- Check what an import carries of the place of its row. -/
 def LedgerImport.shown (commits : Commitment) (x : LedgerImport) : Result Unit := do

@@ -154,6 +154,8 @@ pub struct Host {
     pub verify: Verify,
     /// The topics of the open call.
     open: Vec<String>,
+    /// How many facts the open call has.
+    facts: usize,
     /// What other programs answer: by module.
     pub others: HashMap<Id, Box<Other>>,
     /// Nodes that were given in all, how often something was asked, and how many signatures.
@@ -164,7 +166,7 @@ pub struct Host {
     pub checked: usize,
     /// All that was said, message and answer.
     pub said: Option<Vec<(Vec<u8>, Vec<u8>)>>,
-    /// Give another node instead of every one so many, once.
+    /// Give another node instead of every one so many, or with a content that it does not have, once.
     pub mistakes: Option<usize>,
     /// Takes `needs` for the answer once a node is called wrong that was the right one.
     pub gives_up: bool,
@@ -172,7 +174,7 @@ pub struct Host {
 impl Default for Host {
     fn default() -> Self {
         Self {
-            program: Program::default(), known: Known::default(), verify: |key, message, signature| sign(key, message) == signature, open: Vec::new(), others: HashMap::new(),
+            program: Program::default(), known: Known::default(), verify: |key, message, signature| sign(key, message) == signature, open: Vec::new(), facts: 1, others: HashMap::new(),
             given: 0, late: 0, asked: 0, checked: 0, said: None, mistakes: None, gives_up: false,
         }
     }
@@ -235,7 +237,11 @@ impl Host {
                 let (key, message, signature) = (s.bytes("key")?, s.get("message")?, s.bytes("signature")?);
                 Ok((self.verify)(key, &message, signature))
             }).unwrap();
-            let judges = f.maps("judges", |j| Ok((j.get::<Id>("module")?, j.bytes("message")?.to_vec()))).unwrap();
+            let judges = f.maps("judges", |j| {
+                // Only whoever has a fact there to declare it may ask another module
+                assert!((j.get::<u32>("fact")? as usize) < self.facts);
+                Ok((j.get::<Id>("module")?, j.bytes("message")?.to_vec()))
+            }).unwrap();
             f.end().unwrap();
             assert!(nodes.len() <= 1024);
             self.checked += signatures.len();
@@ -250,17 +256,23 @@ impl Host {
                 assert_eq!(*wrong, last_wrong.contains(&of(digest)));
                 self.given += 1;
                 if !wrong && self.mistakes.is_some_and(|n| self.given.is_multiple_of(n)) {
-                    let mut other = shelf.nodes[&node].0.clone();
-                    *other.last_mut().unwrap() ^= 1;
+                    // Either other bytes, or a content beside them that no node of this ledger has
+                    let (mut other, named) = (shelf.nodes[&node].0.clone(), self.given.is_multiple_of(2));
+                    if !named {
+                        *other.last_mut().unwrap() ^= 1;
+                    }
                     wrong_now.push(of(digest));
-                    bytes.push(other);
+                    bytes.push((other, named));
                 } else {
-                    bytes.push(shelf.nodes[&node].0.clone());
+                    bytes.push((shelf.nodes[&node].0.clone(), false));
                 }
             }
             last_wrong = wrong_now;
             let said: Vec<Option<Vec<u8>>> = judges.iter().map(|(module, message)| self.others.get(module).and_then(|other| other(message))).collect();
-            let more = Map::of("more").some("nodes", &bytes, |b, out| write_bytes(out, b)).some("signatures", &signatures, |s, out| s.write(out));
+            let more = Map::of("more").some("nodes", &bytes, |(b, named), out| {
+                let node = Map::new().bytes("bytes", b);
+                if *named { node.list("content", &[[0u8; 32]], |c, out| write_bytes(out, c)) } else { node }.write(out);
+            }).some("signatures", &signatures, |s, out| s.write(out));
             let more = more.some("judges", &said, |v, out| match v {
                 Some(v) => write_bytes(out, v),
                 None => out.push(0xf6),
@@ -372,6 +384,7 @@ impl Host {
                 Ok((r.text()?.to_owned(), r.text()?.to_owned()))
             })?;
             assert!(uses.windows(2).all(|two| two[0].0 < two[1].0));
+            assert!(f.get::<u64>("room")? >= 16 << 20);
             Ok((f.get("fuel")?, uses))
         }).unwrap()
     }
@@ -385,6 +398,7 @@ impl Host {
         }
         self.open = topics.keys().cloned().collect();
         let named: Vec<Vec<u8>> = topics.iter().map(|(name, seen)| if *seen { place.topic(name, state.get(name), true) } else { Map::new().text("name", name).value("unseen", &true) }.encode()).collect();
+        self.facts = facts.len();
         let message = place.message("run", true).number("sinceMs", facts.first().map_or(0, |f| f.at_ms)).list("facts", facts, Fact::write).value("each", &wants.each);
         let message = message.list("topics", &named, |topic, out| out.extend(topic));
         let message = if let Some(trace) = wants.trace { message.text("trace", trace) } else { message };
@@ -431,6 +445,7 @@ impl Host {
     pub fn judge(&mut self, shelf: &Shelf, place: &Place, state: &State, fact: &Fact, evidence: &[u8], keys: Option<&[u8]>, committed: Option<&Id>) -> Vec<u8> {
         self.open = self.bound(place, &[&fact.payload]).remove(0).1.into_iter().map(|(name, _)| name).collect();
         let topics: Vec<Vec<u8>> = self.open.iter().map(|name| place.topic(name, state.get(name), false).encode()).collect();
+        self.facts = 1;
         let message = place.message("judge", false).list("topics", &topics, |t, out| out.extend(t)).put("fact", |out| fact.write(out)).bytes("evidence", evidence);
         let answer = self.send(shelf, &message.maybe("editKeys", keys).maybe("committed", committed.map(|c| &c[..])).encode());
         if kind(&answer) == "ready" { self.next(shelf) } else { answer }
