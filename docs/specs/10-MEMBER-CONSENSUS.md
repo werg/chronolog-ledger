@@ -429,7 +429,20 @@ A certificate grows with the signers: about 9 KB with 4, 30 KB with 13, 220 KB w
 
 Then those present cannot settle who comes next. **The people can, by a step of the log** (spec 09 §4): more than two thirds of the accounts sign it, settled in rounds, and it is in force at once. In a ledger run by its members these are the voters. They sign with their accounts and not with keys kept apart for it, so whoever has replaced a lost phone can still sign.
 
-*Open:* Chronolog's plan speaks of steps that name an orderer, and here nobody orders. Such a step has to name who is enrolled and the last final closing to go on from, and its form isn't written yet. **Owner:** this page, before anything in section 5 is wired. *What has to hold:* two such steps after the same list can't both be in force, and nothing that is final for a device goes away without one.
+**It is the same step, and nothing in it is new** (proposed 2026-12-23, reasoned only; Chronolog's plan leaves it out so far):
+
+| Question | One orderer or a committee | Members, in the order of the dates |
+| --- | --- | --- |
+| Who decides from then on | The step, with the domain's new finality: keys and weights | The step, with the domain's new finality: *who is enrolled*, each with the key that signs votes |
+| From where | The `prev` of the new orderer's first batch | *The first closing under the step names the closing it goes on from.* Those named in the step settle it as one place, before they vote on anything else |
+| Which one is later | The number of the step in every header | The number and hash of the step in every vote |
+| Until when | – | Those named count as present until the first period after it, whose list they settle |
+
+- **Once a device holds a step, no vote made under an earlier one counts** for anything that isn't in the chain the first closing goes on from. Two votes for one place under different steps don't contradict each other. Under the same step they still prove a lie.
+- *What the new ones owe,* and nobody can check: they ask everybody for the newest closing and for what became final after it, and vote for that first, in its old order.
+- *Going back:* a device follows by itself, over nothing it has held for longer than the waiting time, as in every other ledger.
+- *A step isn't needed for everyday changes.* Who enrols, leaves or is put out is an ordinary entry, as long as enough are there to settle it. The step is for the day on which they aren't.
+- **It needs a model before anything is wired:** two steps after the same list, half of the network hearing late, and votes of the former ones that arrive after the first closing.
 
 If a third of the seats have died, all the people are still there. If a third of the *people* refuse, there is no quorum above two thirds either. The rest can go on as a ledger of their own from a head they agree on, and each vault and page chooses which one it follows.
 
