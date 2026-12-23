@@ -33,9 +33,9 @@ Everything of one person lies in their topic, `account/<id>` (Spec 14 §2). An o
 
 | Row | Its place in the topic | Row, greatest size | Who can change it |
 |---|---|---:|---|
-| The person | one | CBOR, 2,232 | the person, their helpers, or whoever finishes a change that is due |
+| The person | one | CBOR, 2,616 | the person, their helpers, or whoever finishes a change that is due |
 | A device | the id of its main key | record, 64 | the device by what it enters, the person by changing it |
-| A balance | the asset's id | record, 64 | anyone can pay in; the asset's freezer can freeze it |
+| A balance | the asset's id | record, 64 | anyone can pay in |
 
 What else lies there (objects, permissions, the marks of `once`, what was used of the free transactions) is in Spec 14 §2 and §3 and Spec 15 §2.
 
@@ -43,7 +43,7 @@ What else lies there (objects, permissions, the marks of `once`, what was used o
 
 ```text
 { devices:   [ { change: bool, id: Id } ],             1 to 16, sorted by id: that of the main key
-  helpers:   [ { who: Id, weight: 1..65535 } ],        0 to 16, sorted by who, never the person
+  helpers:   [ { who: Id, weight: 1..65535, lastProposedMs: u64 } ],        0 to 16, sorted by who, never the person
   threshold: u32,                                      0 if there are no helpers, else 1 to the sum of the weights
   waitMs:    0..34,560,000,000,                        at most 400 days
   secret:    null | Id,                                which secret is the current one (§10)
@@ -90,11 +90,11 @@ A device has a **card**, which seldom changes, and a **row**, which changes with
 
 | Bytes of the row, 64 | What they hold |
 |---|---|
-| 0–31 | 32 zeros, or the digest of a freeze: `H("chronolog-ledger/freeze/v1", CBOR({ atMs, reason }))` (§12) |
+| 0–31 | zeros |
 | 32–47 | the balance |
 | 48–63 | zeros |
 
-- **The row goes when all 64 bytes are zero, and only then.** So somebody can be frozen before they have anything, and stays frozen at 0.
+- **The row goes when the balance is zero.** Whether somebody is frozen does not stand here (§12.2).
 - Nobody opens an account, and no payment asks whether the payee has one (Spec 14 §3).
 
 ### 2.4 The rights
@@ -177,14 +177,15 @@ digest = H("chronolog-ledger/change/v1", person, CBOR(change))
 - Whether the signers may make it is judged by the rights at its place, as always.
 - A device that is removed already is passed over, so doing it twice does no harm. If it is refused, it is free (§8.4).
 - `secret` is not part of it. The new secret comes in the entry after it (§10).
+- **It comes before every payment,** as every change of the list does, and where members vote it is dated a few seconds ahead ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3). So whoever has the stolen phone can't hold it up with small entries.
 - It has a last minute like any other entry, by the kit a day after it was signed. If it runs out without having counted, the person's device says so and offers to sign it again.
 
 ### 4.3 A slow change
 
 1. `propose` puts the digest, the list `remove` and `readyAtMs = now + waitMs` in the row, with the `waitMs` that holds now. The change has to be possible at this moment, or it is refused.
-2. **One change waits at a time.** A new proposal takes the place of the one that waits, with the whole waiting time again, also if it is the same change.
+2. **One change waits at a time.** A new proposal takes the place of the one that waits, with the whole waiting time again, also if it is the same change. **A helper's signature counts for one proposal in a waiting time, also if that one was stopped.** Otherwise helpers could hold up the person's payments with proposals. So each helper's entry in the row also has the time of their last one.
 3. `finish` brings the change once more. Its digest must be the one in the row (`person:other_change`), and the time must have come (`person:too_soon`). Any person can send it, so a recovery does not depend on the lost device.
-4. Something may have been changed at once in between. Then `finish` works on the person as they are now: a device in `remove` that is gone already is passed over. If the result breaks a rule of §2.1 or §2.2 the finish is refused, and the change goes on waiting until somebody stops or replaces it.
+4. Something may have been changed at once in between. Then `finish` works on the person as they are now: a device in `remove` that is gone already is passed over. If the result breaks a rule of §2.1 or §2.2 the finish is refused, and the change goes on waiting until somebody stops or replaces it. **Only a finish that goes through takes a place in the person's topic,** and that can happen once. Anybody may send one, so refused ones must not hold anything up.
 5. **A change at once by a change device together with helpers who reach the threshold drops the waiting one**, whatever it says. So when the owner and the helpers put a thief out, the thief's proposal goes too. A change at once that one device makes alone leaves the waiting one as it is, or a thief could drop a recovery by adding a device.
 
 **A client shows a waiting change on every device of the person, unasked**, with who gains and who loses, and offers `stop` there. The waiting time protects only somebody who hears of it.
@@ -468,8 +469,8 @@ Where anybody can make keys for nothing, a limit for each author limits nobody, 
 ```text
 price: null | { amount, asset, to }
 asset: Id   | ["resource", definition]
-freezer: null | Id | ["creator"] | ["account", i]
-issuer, to: Id | ["creator"] | ["account", i]
+freezer: null | { who, freshMs }
+issuer, to, who: Id | ["creator"] | ["account", i]
 ```
 
 - **`null` is a price of 0.** An `amount` of 0 is refused as a config, so there is one way to say it.
@@ -547,12 +548,12 @@ What gets past all this comes from an account with money or with free transactio
 
 - the sender and each person whose signature is there, for the body or a statement: their device's row. Each once;
 - for an act: the person's row, and the rows and devices of those who sign; a device for each id in `remove` and each card in `add`; for `renew` that device;
-- for each entry in `freezes`: the asset's definition, and the balance;
+- for each entry in `freezes`: the asset's definition, and the holder's row in `freezes/<asset>`;
 - the mark for `once.id`;
 - for a plain payment: the device, the two balances, the mark, and with a price the balance the fee goes to and what the payer has used of the free transactions;
 - in the general form: each balance that the body names, and with a price the sender's and the payer's in the asset of the fee, the one it goes to, and what the sender has used of the free transactions. One that is named anyway counts once.
 
-**One kind of row does not follow from the form:** for each consumed object, the balance of its holder (§12.3) in each asset in it that can be frozen. The object alone tells which those are, since the id of an asset has the bit (§12.1), and no definition is needed for it. So it is a row of the second kind in Spec 07 §7.2, and is added with the object's others, input by input and resource by resource. The object is fixed by its version, so still nobody but the author decides whether a request fits.
+**One kind of row does not follow from the form:** for each consumed object, the row of its holder (§12.3) in `freezes/<asset>`, for each asset in it that can be frozen. The object alone tells which those are, since the id of an asset has the bit (§12.1), and no definition is needed for it. So it is a row of the second kind in Spec 07 §7.2, and is added with the object's others, input by input and resource by resource. The object is fixed by its version, so still nobody but the author decides whether a request fits.
 
 **What each row weighs depends on the paths of the new tree** and is written in here once that is built (§18). The bound stays 524,288 bytes, and the largest cases to be measured against it are: a step with 16 cards added, 16 devices removed, new helpers and 17 signers; eight freezes by a treasury, agreed by 16 statements; home's committee handed over by 58 (Spec 07); and one object with 16 assets that can be frozen.
 
@@ -654,10 +655,10 @@ The name is the app's: at most 1,024 bytes that name the thing wanted. `end` is 
 
 ### 12.1 Who may
 
-A `ResourceDescriptor` gets the field **`freezer: null | Id`**. It is set when the asset is defined and never changes, as nothing in a definition does. In a genesis it can be a name, such as `["account", i]`.
+A `ResourceDescriptor` gets the field **`freezer: null | { who: Id, freshMs: u64 }`**. It is set when the asset is defined and never changes, as nothing in a definition does. In a genesis `who` can be a name, such as `["account", i]`. `freshMs` is how old a proof that somebody isn't frozen may be (§12.2).
 
 - **`null` means that nobody can ever freeze this asset**: not the issuer, not the log's owner, not the voters by an act in the ledger. A new program could, as it could do anything, and it is announced beforehand (Spec 12 §4).
-- Otherwise the id named there may freeze and release accounts **in this asset only**. As a rule it is the account of a treasury, so that several people have to agree, and those can change while the id stays. If it is a person whose devices and helpers are all lost, what is frozen stays frozen.
+- Otherwise the id in `who` may freeze and release accounts **in this asset only**. As a rule it is the account of a treasury, so that several people have to agree, and those can change while the id stays. If it is a person whose devices and helpers are all lost, what is frozen stays frozen.
 - **The id of an asset says whether it can be frozen.** Today the id is a hash over log, domain, issuer and salt alone. Now the whole definition is in it (Spec 14 §3), the freezer included, and the last bit of the id tells the rest:
 
 ```text
@@ -680,7 +681,12 @@ freezes: [ { owner: Id, resourceId: Id, freeze: bool, reason: Id } ]        0 to
 - **Who agrees:** if the freezer is a person, they sign, with a device that may `grant`. If it is an object's account, the object is among the references, and its contract accepts. It is asked once for each entry, with the new target `Freeze: i`, and it sees the list as `tx.freezes`. The kit's treasury treats it like a withdrawal: the threshold must agree, by signatures or by statements over the plan. There is no permission that hands this right on.
 - `reason` is the hash of a text. The text says why, on what ground, and where to object. The ledger does not read it, and the freezer owes it to the person. In a private ledger, and wherever a guess at the reason would hurt somebody, the text begins with 32 random bytes.
 - Freezing what is frozen already replaces time and reason. Releasing what is not frozen is refused (`freeze:not_frozen`). An asset without a freezer: `freeze:not_freezable`. Somebody else than the freezer: `freeze:not_allowed`.
-- It holds for everything that comes after it. The digest of time and reason goes into the balance's row (§2.3). Somebody can be frozen before they have anything.
+- **A freeze stands in a topic of the asset, `freezes/<asset>`,** and never in the topic of whoever is frozen. There is a row for each frozen id, with `H("chronolog-ledger/freeze/v1", CBOR({ atMs, reason }))`, and releasing takes it out. *Why:* anybody can define an asset with themselves as its freezer. If freezes stood in the holder's topic, any stranger could take places there again and again, and hold up the payments of somebody who holds none of that asset.
+- Somebody can be frozen before they have anything.
+- **Whoever gives away something of an asset that can be frozen shows that its holder isn't:** the path to that place in `freezes/<asset>`, under a state of that topic that its members have signed. No row there means not frozen. The asset's id says whether this is needed (§12.1), so a payment in ku or any other asset without a freezer brings nothing.
+- **How old that state may be is in the asset's definition (`freshMs`).** It can't be a setting of the payer's topic, or somebody frozen would set it to a year.
+- *What it costs:* such payments are larger by a path. A freeze holds for everything dated more than `freshMs` after it, and before that for whoever shows a newer state. And if the members of `freezes/<asset>` sign nothing for longer than `freshMs`, nobody can pay in that asset until they do.
+- Where nobody votes, every device has that topic and looks at the row itself, at the payment's place in the order.
 - Every act is in the log with its reason's hash. In a public ledger everybody can count them.
 
 ### 12.3 What a frozen holder can still do
@@ -769,7 +775,7 @@ Home's asset and the asset that stands for it away are two assets, each with a `
 | Read a page's session: which key is it, and for whom | `ledger/rows/1` files devices under the labels `person` and `key` |
 | One signature by two or more kinds of envelope | One signature by the sender. The others sign the body |
 
-**What `ledger/read/1` gains:** `person` (the row, by id), `device` (the row, by person and main key), and in `limits` the price and what is free. `balance` answers `{ amount, freeze }` with the freeze's digest or `null`; its time and reason come from the entry that made it. `once` answers whether there is a mark at a person for an id, and for which transaction. **`ledger/rows/1` gains** the rows of persons, filed under `owner` and under `helper` for each helper, so that somebody finds the people they help. Rows of devices are filed under `person` and `key`.
+**What `ledger/read/1` gains:** `person` (the row, by id), `device` (the row, by person and main key), and in `limits` the price and what is free. `balance` answers `{ amount, freeze }` with the freeze's digest from `freezes/<asset>` or `null`; its time and reason come from the entry that made it. `once` answers whether there is a mark at a person for an id, and for which transaction. **`ledger/rows/1` gains** the rows of persons, filed under `owner` and under `helper` for each helper, so that somebody finds the people they help. Rows of devices are filed under `person` and `key`.
 
 ## 14. Refusals
 
@@ -934,7 +940,7 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 20. **One rule for a freeze: the holder has no less afterwards.** A list of forbidden ways would miss one.
 21. **The holder of an object is asked anew after the transaction** (§12.3). Following the object's id whoever owns it would do as well, but would cost a second row for each asset in each own object.
 22. **The bit stands in the asset's id** and not in the context (§12.1). In the context it would need the definition's row, and would say nothing of an asset the transaction does not name. As it is, it is a look at one byte in Rust and in Lean, and a proof opens nothing for it. It costs one bit of the hash.
-23. **A freeze stands in the balance's row as a digest**, which every withdrawal reads anyway. A payment needs only "frozen or not". Time and reason are in the entry that froze it.
+23. **A freeze stands in a topic of the asset, as a digest.** In the holder's own topic any stranger could hold up their payments with it (§12.2). A payment needs only "frozen or not". Time and reason are in the entry that froze it.
 24. **A change at once with helpers drops the waiting one**, and one made by a device alone does not (§4.3).
 25. **A freeze ends for a vault with the other ledger.** Otherwise the money would be stuck for good, with nobody left who could release it.
 26. **A plain payment has one stage.** All that can go wrong with it is as cheap to find out as what `pay` checks anyway. So there is nothing to charge for.
@@ -944,6 +950,6 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 
 - Chronolog's account group has to follow the person's list of devices (§10). That is a piece of work of its own, on the client's side.
 - Without helpers, two change devices that disagree stop each other for good. No rule can tell the owner from the thief.
-- **The bytes of a step (§9.1)** wait for the paths of the new tree. Until they are there, nobody should rely on the largest cases fitting into 524,288 bytes: the person's row alone grew from 1,367 to 2,232 bytes.
+- **The bytes of a step (§9.1)** wait for the paths of the new tree. Until they are there, nobody should rely on the largest cases fitting into 524,288 bytes: the person's row alone grew from 1,367 to 2,616 bytes.
 - **Starting values**, to be set anew once something is measured: 16 refused removals a device and day (§8.4), 3,000 units for a mark that is for good and the other units of §9.2, renewing 768 numbers after the start (§4.5), a day for a removal's last minute (§4.2).
 - What a plain payment costs to prove with its device, limit, fee and `once` has to be measured with the prototypes (`PROOFS_BY_DESIGN.md` §8).

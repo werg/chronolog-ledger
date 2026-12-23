@@ -54,15 +54,27 @@ Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved 
 ## Whom a topic lets in
 
 ```text
-{ key, until, may: pay (which currency, how much a day, to whom) | act | change this list (alone: waits, two at once: now) | open }
+{ key, until, may: pay (which currency, how much a day, to whom) | act | change this list | open }
 ```
 
-**Only my own keys write to my topic as often as they like.** Anybody else gets at most one place there at a time, for something that I or the rules have named: filling up what I set aside for them, a helper's proposal, finishing a change that has waited, a freeze by an asset's issuer. The reason is a search (Namlu session, 2026-12-23): whoever may write often can hold up my own payment with each entry they have left, and break no rule. Undisturbed it takes 2 messages, against 20 such entries up to 82 with four members, and 122 with six of whom one lies.
+**Only my own keys write to my topic as often as they like.** Anybody else gets at most one place there at a time, for something that I or the rules have named: and each is limited in how often it can come:
 
-**A change of who may write comes before every other entry,** and one by two keys before one by a single key. Only such a change may be dated a little ahead; every other entry gets a vote once its date has come. A single key alone can bring one such change in a waiting time. It goes by what an entry does and not by who sent it.
+| Who | How often |
+|---|---|
+| Whoever I set something aside for, to fill up | as `takes` says |
+| A helper, to propose a change of my list | once in a waiting time, also if it was stopped |
+| Anybody, to finish a change that has waited | once: only a finish that goes through takes a place |
+
+*An asset's issuer isn't among them.* Who is frozen stands in a topic of the asset, and a payment in such an asset brings the path to it.
+
+*The reason is a search* (Namlu session, 2026-12-23; I ran it again): whoever may write often can hold up my own payment with each entry they have left, and break no rule. It takes 2 to 5 messages undisturbed, 13 to 23 if all three of the table come at once, and against 20 entries of an agent it would take 82 to 125.
+
+**A change of who may write comes before every other entry,** and one by two keys before one by a single key. An ordinary entry gets a vote once its date has come; a change by one key may be dated up to 5 s ahead, one by two keys up to 10 s (proposed, not measured). So nobody can date past somebody with more keys. It goes by what an entry does and not by who sent it.
+
+**Taking off a writer who can't change the list works at once with one key.** Every other change of the list needs two at once, or waits.
 
 - *Why:* otherwise a stolen phone, or an agent in its own topic, could hold up the very entry that is to stop it, by dating small entries ahead.
-- *What it gives:* the longest time no longer depends on how many entries they have left: 5 to 9 one-way messages to stop an agent, 8 to 15 to take off a stolen phone. (The same search. It leaves out hostile proposers who let rounds run out.)
+- *What it gives:* the longest time no longer depends on how many entries they have left: 5 to 9 one-way messages at most, for an agent as for a stolen phone. (The same search. It leaves out hostile proposers who let rounds run out.)
 - *What it costs:* the next payment after a change of the list waits a few seconds.
 
 One kind of row for writers and readers. A reader's row also holds the topic's key, sealed to them. A group is a topic whose key is itself a reader elsewhere. On a sealed page the host is no reader.

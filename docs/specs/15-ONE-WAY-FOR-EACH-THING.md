@@ -91,11 +91,11 @@ The ledger's rules depend on neither. Batches of an agreed order keep their cert
 
 | Topic | Rows |
 |---|---|
-| `account/<id>` | balances with a freeze, the person (helpers, what waits), devices, permissions given with their counters, objects held, what has been carried out |
-| `asset/<id>`, `supply/<id>` | definition; what circulates |
+| `account/<id>` | balances, the person (helpers, what waits), devices, permissions given with their counters, objects held, what has been carried out |
+| `asset/<id>`, `freezes/<id>`, `supply/<id>` | definition; who is frozen; what circulates |
 | `program/<hash>`, `object/<id>` | code; what never changes |
 
-That is eleven kinds of rows with `units`. Specs 03 and 13 have eighteen tables together. The four for messages and points are Chronolog's and serve every program.
+That is twelve kinds of rows with `units`. Specs 03 and 13 have eighteen tables together. The four for messages and points are Chronolog's and serve every program.
 
 Gone are `consumed`, `receipts`, `requests` as a table of its own, `imports`, `intentions`, `numbers`, `charges0`, `charges1`, and the lists of assets, accounts and devices by number.
 
