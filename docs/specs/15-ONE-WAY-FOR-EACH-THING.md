@@ -51,7 +51,7 @@ What the second one replaces:
 
 Three rules go with it:
 
-- *A change that only removes devices counts whatever its number,* and moves none. A removed main key never comes back, so repeating it harms nobody. Otherwise, after a recovery, a later entry that gets in first would kill the removal of a stolen phone.
+- *Acts on a person stand outside the numbers* and name the step they go on from ([13-people.md](13-people.md) §4.7). Otherwise, after a recovery, a later entry that gets in first would kill the locking out of a stolen phone.
 - *Only the device whose entry it is moves its number.* Whoever else signs, signs all that has an effect, `once` included. So if two of the signers each enter it, the mark lets it happen once.
 - *An entry dated ahead is turned away at once* and not held. Otherwise a device whose clock runs a year ahead would lock its owner out for a year.
 

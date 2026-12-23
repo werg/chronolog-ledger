@@ -96,7 +96,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 - A removed device leaves the mark of its main key for good, and one person can add a main key only once. That is checked against the mark, since the row goes. Otherwise its numbers would begin at 0 again, old payments would count again, and its key would be used more often than is safe.
 - Renewing a device gives a new card in the same row, and always a new daily key. **The day and the amounts already spent stay,** counted by asset and not by their place in the card. Otherwise each renewal would give a second day's limit. What the old card signed comes before its renewal.
 - **Each device has a running number over all its cards,** 4 bytes. An entry counts only if its number is above the last that counted, and at most 1,024 above. One that is refused and charged moves it too. One that is refused for its number is not charged and changes nothing. The card holds the number it starts at, and the daily key's number is the difference. So an old renewal or an old payment never comes back. A person's first key gets a row with its first entry.
-- **A change that only removes devices** counts whatever its number, moves none and is always free ([Spec 13](13-people.md) §4.2). A removed main key never comes back, so repeating it harms nobody.
+- **Acts on a person** stand outside the numbers, and those that take something away are always free ([Spec 13](13-people.md) §4.7). Each names the step it goes on from, so none counts twice.
 
 **What has been carried out** (`once`)
 

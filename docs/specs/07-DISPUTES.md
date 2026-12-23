@@ -394,7 +394,7 @@ Both see nothing else, are deterministic and have a fixed limit. If one fails or
 |---|---|---|---|
 | Balance | person or contract, asset | amount | 0 |
 | Object | id | holder, assets and amounts in it | there is none |
-| Person | id | devices, helpers with weights, threshold, waiting time, the waiting change | one device, the first key |
+| Person | id | the last step, devices, proofs, helpers with weights, threshold, waiting time, what waits, lists to go back to | one device, the first key |
 | Device | person, main key | the hash of its card, the last running number; or that it was removed | the first key: all rights, number 0. Any other: it is none |
 | Permission | id | who gave it, asset, what is left, holder, until when | there is none |
 | Carried out | account, id of the intention | that it was | it was not |
@@ -412,7 +412,7 @@ What a fact says when it is missing is never listed as a fact.
 | 3 | A deposit taken is one that home holds, of that amount, credited to whom it names. The fact that it was taken was not there, and never goes | An invented deposit, one used twice, or one credited to somebody else |
 | 4 | An exit arises only from a body or a permission's use that names it, with its amount and to whom. It never changes or goes | Another payee put into an exit, at once or while it waits to be paid |
 | 5 | A body counts only for the log, the domain and the rules it was signed for, or later ones if it allows that, and not after its last minute. The device's number moves up to that of the entry, or the intention was not yet carried out and now is. That mark goes only once the last minute named in its id is past | A true payment carried out elsewhere, again, or long after |
-| 6 | A person or a device changes only by an act that [Spec 13](13-people.md) §4 allows, and just as it says. That includes `finish` of a waiting change whose time has come | A device of the committee's put in, which then signs the exit |
+| 6 | A person or a device changes only by an act that [Spec 13](13-people.md) §4 allows, and just as it says. That includes a step whose wait is over | A device of the committee's put in, which then signs the exit |
 | 7 | A permission arises only from a body its giver signed, and says what that says. What is left of it never grows, and falls by what it is used for | A permission nobody gave |
 | 8 | The step's time is not before that of the step ahead of it, and not after the time of the post at home | A thief's waiting change that is "due" at once |
 
@@ -445,7 +445,7 @@ Both passes name the same two finished roots, the old one and the new one.
 **To be proved,** for *any* rules and *any* reader, also ones that somebody made up to steal: if every step and every change from a state that stood to a later one passes this check, then
 
 1. exits and all that is left in balances and objects never come to more of *K* than the deposits taken;
-2. whoever signed nothing, gave no permission, and has no helpers and no waiting change, has at least as much of *K* in the later state as in the earlier one, and the same devices;
+2. whoever signed nothing, gave no permission, and whose list of keys has no step in between, has at least as much of *K* in the later state as in the earlier one, and the same devices;
 3. whoever signed loses at most what they signed, with the fee, and it reaches whom they named;
 4. each signed body took effect at most once;
 5. two passes with equal numbers mean the same facts.

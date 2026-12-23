@@ -54,8 +54,8 @@ Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved 
 | Who | How often |
 |---|---|
 | Anybody, to set off a standing order of mine | once in each period it names |
-| A helper, to propose a change of my list | once in a waiting time, also if it was stopped |
-| Anybody, to finish a change that has waited | once: only a finish that goes through takes a place |
+| Whoever holds one of my keys, a helper too, to ask for a change of my list | one waits for each of three keys |
+| Anybody, to carry out a change that has waited, or one that my keys have signed | once: only one that goes through takes a place |
 
 *An asset's issuer isn't among them.* Who is frozen stands in a topic of the asset, and a payment in such an asset brings the path to it.
 
@@ -63,7 +63,7 @@ Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved 
 
 **A change of who may write comes before every other entry,** and one by two keys before one by a single key. An ordinary entry may be dated up to now, or right after the last one in its topic; a change by one key may be dated up to 5 s ahead, one by two keys up to 10 s (proposed, not measured). So nobody can date past somebody with more keys. It goes by what an entry does and not by who sent it.
 
-**Taking off a writer who can't change the list works at once with one key.** Every other change of the list needs two at once, or waits.
+**Taking off a writer who has no word in the list works at once with one device, and so does switching off any other device's right to give something away.** Every other change of the list takes two of three keys at once (passkey, recovery code or helpers, more than half of the devices), or one and a wait. One rule for accounts and ledgers, in Chronolog ([specs/13-people.md](specs/13-people.md) §4).
 
 - *Why:* otherwise a stolen phone, or an agent in its own topic, could hold up the very entry that is to stop it, by dating small entries ahead.
 - *What it gives:* the longest time no longer depends on how many entries they have left: 5 to 9 one-way messages at most, for an agent as for a stolen phone. (The same search. Hostile proposers add up to three rounds that run out, with two among seven members.)
@@ -86,7 +86,7 @@ One kind of row for writers and readers. A reader's row also holds the topic's k
 | A device, a card | a **writer** of that topic, with what it may do |
 | An agent's purse, a hold, an escrow, a deposit, a loan against a pledge | a **row** with conditions |
 | A subscription, an agent's monthly amount | a **standing order**: a row in my topic that lays such a row again each period |
-| A helper for recovery | somebody named in that topic who may propose a change of its list, one at a time |
+| A helper for recovery | one of those who together count as that topic's recovery code |
 | A game, a shop, a treasury, a vote among people | a topic with a program |
 | A pot with shares, an insurance, a market maker | the same with laws, since it owns what lies in it |
 | A currency | a topic with its supply and its laws. "Nobody can freeze it" is one of them |
