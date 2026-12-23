@@ -301,7 +301,9 @@ With five helpers of whom three are enough, nobody knows beforehand which three 
 - Each signs the same body, wherever they are and in any order. A device gathers the signatures, and the payer signs last. The weights of the helpers who signed are added, and of nobody else.
 - If the person's own place is `null` and they are not the payer, no device of theirs has signed. Then only the helpers count, and only `propose` is possible.
 - The person and 16 helpers make 17 names, one more than elsewhere.
-- **The plan is the same whoever joins**, since it leaves out the signers. So the act happens once. If somebody takes a signature out and pays for the rest, that either is still enough, and then the act is the one they signed for, or it is refused at the cost of whoever did it, and the plan stays free.
+- **The plan is the same whoever joins**, since it leaves out the signers. So the act happens once.
+- **A `change` that names anybody beside the person needs helpers who reach the threshold**, also if one device could make it alone. Otherwise somebody could take the helpers' signatures out and pay for the rest: the change would go through as that of one device, the waiting change of a thief would stay (§4.3), and the plan would be used up. A change that one device makes alone, a `stop` and a `renew` name only the person.
+- So if somebody takes signatures out, the act is refused at their own cost and the plan stays free, or it is still exactly the act that the others signed for.
 - `finish` needs nobody's signature but the payer's, and its `requiredSigners` is empty. In every other act somebody named has to have signed (`person:not_agreed`).
 
 **Nothing else takes a name for a signature.** `requiredSigners` is read in these places, and none is reached by such a body with a name that did not sign:
@@ -447,9 +449,11 @@ No other table can be emptied.
 
 - the payer and each person whose signature is there, for the body or a statement: with `main` or `daily` their device, with `first` their row in `people`. Each once;
 - for an act: the person's row, and the rows and devices of those who sign; a device for each number in `remove` and each card in `add`; for `renew` that device;
-- for each entry in `freezes`: the asset's definition and the account. For each consumed object: the account of its holder in each freezable asset it has (§12.3), which follows from the object and the definitions;
+- for each entry in `freezes`: the asset's definition and the account;
 - `requests` for `commandId` and each of `earlierIds`;
 - with a price: the four rows above. An account that the transaction names anyway counts once.
+
+**One kind of row does not follow from the form:** for each consumed object, the account of its holder (§12.3) in each asset in it that has a freezer. It follows from the object and then from the definition, so it is a row of the second kind in Spec 07 §7.2. The object is fixed by its version and a definition never changes, so still nobody but the author decides whether a request fits. In the order of refusal these rows come right after the definitions, input by input and resource by resource. One object with 16 such assets adds up to 146,176 bytes, and emptying it into other people's accounts may then not fit into one step. So a client puts at most 8 assets that can be frozen into one object.
 
 | Step | Size, about |
 |---|---:|
@@ -562,15 +566,18 @@ AccountRecord = { balance: amount, frozen: null | { atMs: u64, reason: Id } }
 
 **One rule: in no transaction may what a frozen holder has of this asset become less** (`asset:frozen`). For units that are not interchangeable: each unit they had is still theirs after it.
 
-What a holder has is counted over the transaction, the account and the objects in it together:
+**Who holds what.** What is in an account is held by the id it belongs to. What is in an object is held by its **holder**:
 
-- a person: their account, and the objects that they alone own;
-- an object with a guard: the account of the object, and what it holds itself. It is frozen by freezing its account's id (`objectPrincipal`).
+- if a person owns the object, that person;
+- if a contract guards it, the id of the object's own account (`objectPrincipal`). That id is what one freezes to stop an object;
+- if it can never be changed (`immutable`), nobody.
+
+The rule compares, for each frozen holder and asset, all that is held before the transaction and after it: account and objects together. Each side asks anew who the holder is. So a frozen object cannot hand itself to a person with all that is in it: it keeps its id, but afterwards the person is the holder, and the object's id has less.
 
 | | While frozen in asset A |
 |---|---|
 | Receive A | Yes, from anybody, also a refund or what a contract owes them. It stays there |
-| Send or burn A | No |
+| Send or burn A | No, on balance. If they pay 10 and get 10 from somebody else in the same transaction, they have no less. That gives nobody a way out: the money that moved on is the other person's |
 | Move A between their own account and their own objects | Yes. A cannot get out that way, and other assets in the same object are not caught with it |
 | Someone uses a permission on their money | No. The money is the frozen holder's. The permission stays and works again after the release. Its periods go on |
 | They use a permission on somebody else's money | Yes. That is not their money. The freezer can freeze that account too |
@@ -590,7 +597,7 @@ Home's asset and the asset that stands for it away are two assets, each with a `
 | | |
 |---|---|
 | Somebody frozen **at home** | Can bring in nothing new. An exit is paid into their frozen account: they receive it and cannot send it on. The vault's debt is settled |
-| **The vault itself** frozen at home | It pays nobody until it is released. Money is not lost by that, but time goes on |
+| **The vault itself** frozen at home | It pays nobody until it is released. It can still take a new tip, begin closing and end it, since it has no less by that |
 | Somebody frozen **away** | Cannot burn their claim, so cannot leave, and cannot be paid out by a request |
 | The vault closes for good while somebody is frozen away | It pays them at home, to the same id. Nobody could release them any more, since that ledger has ended for the vault. Whether they can move it then is up to home's asset |
 
@@ -599,7 +606,12 @@ Home's asset and the asset that stands for it away are two assets, each with a `
 - **A freeze is a transaction like any other.** It is a step, it needs the freezer's signature or contract, and a post lists it. So the signers of the other ledger cannot invent one.
 - **`Refused` is then a true answer to somebody's request:** the state has their account frozen, and `pay` or the transition refuses. Without a price, the finding holds. With a price, a frozen exit is refused in stage two, so it is charged and is a step (§8.6). The signers answer by carrying it out as such a step, after which `Refused` holds because it was charged. If the fee itself is in the frozen asset, `pay` refuses, and `Refused` holds at once.
 - **So a request is no promise against whoever may freeze the asset.** Spec 07 §5 says it holds for what nobody but the signers of a transaction can make refusable. The freezer can. If they work with the other ledger's signers, those hold the exit back until the freeze is in. A client says so where it shows the vault's terms, before a deposit: whether the asset *away* has a freezer, and who it is.
-- **Whoever may freeze the vault's own asset at home is trusted with the vault.** Questions about a post cost a stake in that asset, and they have to come in time. A freezer could freeze those who would ask, or the post itself, until a false post stands. Alone they gain nothing by it, but together with the other ledger's signers they could take what is in the vault. The rules cannot prevent that, because they do not know which object is a vault. So a client shows the freezer of home's asset beside the vault, as part of whom one trusts, and a vault that should rest on nobody's word is made in an asset without one.
+- **The stake is in an asset that nobody can freeze.** Questions about a post cost a stake and have to come in time. If the stake were in the vault's own asset, its freezer could freeze those who would ask, or the post itself, until a false post stands, and take what is in the vault together with the other ledger's signers. So the vault's terms name two assets: the one it keeps, and `stake`, in which `bond` and `fee` are paid. The definition of `stake` has `freezer: null`. A post and a question hold nothing but `stake`. Then the freezer of the vault's asset can stop neither, a false post is struck as ever, and what is left to them is what freezing means anyway: the vault pays later.
+  - Both may be the same asset if it has no freezer.
+  - The half that goes into the vault, to nobody (Spec 07 §6.1), is in `stake` too. If that is another asset it stays in the vault's account for good.
+  - A contract does not see definitions. So **every client checks this before a deposit**, as it checks the rules and the genesis (`matchesFrom`), and refuses the vault otherwise. A definition never changes, so once is enough.
+  - The stake has to be worth something, or it deters nobody. A home where every asset of value can be frozen has no good stake, and a client says so.
+  - If the fee of home's own transactions can be frozen, somebody else can pay it for whoever asks.
 
 ### 12.5 Ku
 
@@ -688,9 +700,9 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 8. **A carrier takes a body others signed** and pays for it with a broken proof. The carrier is charged, and the plan and its `commandId` stay free.
 9. **Somebody else's money**: a payer who did not sign, one whose signature stands only in the body, one whose place in `signatures` was swapped with another's.
 10. **A flood**: random bytes, right form with a wrong signature, right signature by a key that is no device, a payer without money, many entries of a payer who can pay for one. How much work each costs a member is measured, and that none gets past a neighbour.
-11. **A name without a signature.** A body names a stranger who never signed: in an act, whose `commandId` the stranger also uses for a payment, which has to go through; in any other body, which is refused. Three of five helpers sign, then another three, for the same body: it happens once. Signatures are taken out until one too few is left.
-12. **Getting round a freeze**: by a permission, an own object, a burn, a contract, a fee, a payment to oneself, an object with two assets, an incoming payment in the same transaction. By a freezer of another asset, by the issuer, by a treasury short of one vote. Freeze and payment in one batch, in both orders.
-13. **A freeze and a vault**: the vault, a post, somebody who asks and somebody who leaves are frozen at home; an exit away is requested and then frozen, with a price and without; a vault closes over a frozen account and pays it once.
+11. **A name without a signature.** A body names a stranger who never signed: in an act, whose `commandId` the stranger also uses for a payment, which has to go through; in any other body, which is refused. Three of five helpers sign, then another three, for the same body: it happens once. Signatures are taken out until one too few is left. All helpers' signatures are taken out of a change that one device could have made alone: refused.
+12. **Getting round a freeze**: by a permission, an own object, a burn, a contract, a fee, a payment to oneself, an object with two assets, an incoming payment in the same transaction. By a frozen object that hands itself to a person, with its id kept. By a freezer of another asset, by the issuer, by a treasury short of one vote. Freeze and payment in one batch, in both orders.
+13. **A freeze and a vault**: the vault, somebody who asks and somebody who leaves are frozen at home, while a false post is struck and a true one stands. A vault whose stake can be frozen is refused by the client; an exit away is requested and then frozen, with a price and without; a vault closes over a frozen account and pays it once.
 14. **Two secrets**: the three cases of §10, and five changes of secret between the two tries.
 
 **Runs.**
@@ -711,7 +723,7 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 4. Money leaves an account only by a device of its owner, a permission, a contract that owns it, or a fee its owner signed. Conservation holds with fees. What a frozen holder has of the asset never becomes less, a fee included, and without a freezer no account is ever frozen.
 5. An entry is charged at most once, only its payer pays, and exactly what its bytes cost under the rules it names.
 6. A refusal in stage two leaves exactly what `pay` left; with a price of 0, the state as it was.
-7. No request happens twice under any of its ids, and nobody's id is used up by a transaction that no device of theirs signed.
+7. No request happens twice under any of its ids, and no `requestKey` of an ordinary request is used up by a transaction that one of its signers did not sign. (The keys of acts are apart: a `finish` by a stranger uses one up, which harms nobody.)
 8. Whoever counts as a signer has signed exactly this body, in one of the two ways of §6.3.
 9. Every row always has a way to change.
 10. `renew` never gives more for the day than was left.
@@ -740,7 +752,7 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 - §3.1 and §4: `holders`, `cut` and `revoked` go from the rules. The row "Roles" goes, and "Fact id, author, command id" becomes: the entry's id and `requestKey`, which both follow from the transaction. There is no author.
 - "A step is an accepted transaction" becomes: a transaction that was accepted or charged.
 - §7.2: the kinds of rows and numbers of §9.1. A row in a list counts 1,413 in all. The accounts of the holders of consumed objects, for assets with a freezer, are rows of the second kind.
-- §5: what a freezer does to a request, and to whom one trusts with a vault (§12.4 here). Attacks 2 and 22 fall away with the roles.
+- §5: what a freezer does to a request, and to whom one trusts with a vault (§12.4 here). The terms of a vault get `stake`, and `posts.ts` takes `bond` and `fee` in it. The order of refusal in §7.2 gets the holders' accounts, after the definitions. Attacks 2 and 22 fall away with the roles.
 
 **Spec 09 and 10:** the entry without a carrier; what can be demanded (§8.4); turns go by `by`.
 
@@ -778,9 +790,10 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 15. **An act has a `requestKey` of its own**, by person and kind. Its signers' names prove nothing (§6.5).
 16. **`finish` is signed by nobody but the payer.** Its content is agreed already.
 17. **One rule for a freeze: the holder has no less afterwards.** A list of forbidden ways would miss one.
-18. **`frozen` stands in the account's row.** Every withdrawal reads that row anyway, so a freeze costs an ordinary payment no row more, only 63 bytes for each account.
-19. **A change at once with helpers drops the waiting one**, and one made by a device alone does not (§4.3).
-20. **A freeze ends for a vault with the other ledger.** Otherwise the money would be stuck for good, with nobody left who could release it.
+18. **The holder of an object is asked anew after the transaction** (§12.3). Following the object's id whoever owns it would do as well, but would cost a second row for each asset in each own object.
+19. **`frozen` stands in the account's row.** Every withdrawal reads that row anyway, so a freeze costs an ordinary payment no row more, only 63 bytes for each account.
+20. **A change at once with helpers drops the waiting one**, and one made by a device alone does not (§4.3).
+21. **A freeze ends for a vault with the other ledger.** Otherwise the money would be stuck for good, with nobody left who could release it.
 
 ## 18. Open
 
