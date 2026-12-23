@@ -48,6 +48,17 @@ describe('crl-core natively', () => {
     })
   })
 
+  it('refuses a number in a program past 2^32 - 1, though this machine could hold it', () => {
+    // The encoder refuses such a program, so the largest one is made larger by hand
+    const good = toHex(encodeCrlRequest(withBody({ tag: 'reject', code: 0xffff_ffff }), view, redeemer, U64_MAX)), largest = '1affffffff'
+    expect(good.split(largest)).toHaveLength(2)
+    for (const more of ['1b0000000100000000', '1bffffffffffffffff']) {
+      const request = fromHex(good.replace(largest, more)), [answer] = native([request])
+      expect(answer).toBe(nodeInvokeJson('', 'eval_crl_json', toHex(request)))
+      expect(decodeCrlResponse(fromHex(answer!), U64_MAX)).toMatchObject({ ok: false })
+    }
+  })
+
   it('refuses malformed requests alike: truncated, extended, bit-flipped and of the wrong shape', () => {
     const good = encodeCrlRequest(escrow, view, redeemer, U64_MAX)
     const requests = [new Uint8Array([0xa0]), new Uint8Array([0xff]), encodeLedgerCbor(record({})), good.slice(0, -1), Uint8Array.from([...good, 0])]

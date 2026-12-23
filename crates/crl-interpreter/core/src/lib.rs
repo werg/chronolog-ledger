@@ -9,10 +9,10 @@
 extern crate alloc;
 
 mod ast;
-mod cbor;
+pub mod cbor;
 mod eval;
-mod sha256;
-mod u256;
+pub mod sha256;
+pub mod u256;
 
 use alloc::{string::String, vec, vec::Vec};
 use cbor::V;
@@ -59,6 +59,40 @@ fn rejection(mut n: u64) -> V {
     }
     s.push(')');
     V::text(&s)
+}
+
+/// Whether a decoded program is one: its types and every branch of its body, apart from any context.
+pub fn is_program(program: &V) -> bool {
+    ast::parse(program).is_ok()
+}
+/// Whether canonical bytes are a value of the program's datum type, or of its redeemer type.
+pub fn fits_datum(program: &V, value: &[u8]) -> Option<V> {
+    typed(program, 2, value)
+}
+pub fn fits_redeemer(program: &V, value: &[u8]) -> Option<V> {
+    typed(program, 3, value)
+}
+fn typed(program: &V, at: usize, value: &[u8]) -> Option<V> {
+    let ty = ast::Ty::read(program.items().ok()?.get(at)?).ok()?;
+    let v = (value.len() <= 4096).then(|| cbor::decode(value).ok())??;
+    ty.validate(&v).ok()?;
+    Some(v)
+}
+pub enum Verdict {
+    Accept,
+    Reject(u64),
+    OutOfFuel,
+}
+/// Run a program on the values of a context (`encodeTransitionContext`); none if either is malformed.
+pub fn run(program: &V, context: &V, limit: u64) -> Option<(Verdict, u64)> {
+    let mut used = 0;
+    let checked = ast::check_program(program, context).ok()?;
+    match eval::evaluate(&checked, context.items().ok()?, limit, &mut used) {
+        Ok(V::Null) => Some((Verdict::Accept, used)),
+        Ok(V::Uint(code)) => Some((Verdict::Reject(code), used)),
+        Err("fuel:exhausted") => Some((Verdict::OutOfFuel, used)),
+        _ => None,
+    }
 }
 
 /// Answer an `eval_crl` request; `None` is a request the host never placed, refused as malformed.

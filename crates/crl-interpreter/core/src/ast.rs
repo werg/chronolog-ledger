@@ -68,7 +68,7 @@ impl<'a> Ty<'a> {
         ensure(self.measure(0)? <= 16384)?;
         Ok(self)
     }
-    fn read(v: &'a V) -> Result<Self> {
+    pub fn read(v: &'a V) -> Result<Self> {
         let n = v.fields()?.len();
         let tag = v.field("tag")?.string()?;
         let (ty, count) = match tag {
@@ -629,7 +629,9 @@ impl<'a> Checker<'a> {
     }
 }
 
-pub fn check_program<'a>(program: &'a V, ctx: &V) -> Result<Node<'a>> {
+/// A program apart from any context: its body, and the types of what a context gives it.
+#[inline(always)]
+pub fn parse(program: &V) -> Result<(Node<'_>, [Ty<'_>; 19])> {
     let [fmt, V::Uint(1), datum, redeemer, stream] = program.items()? else {
         return Err(TYPE);
     };
@@ -646,9 +648,14 @@ pub fn check_program<'a>(program: &'a V, ctx: &V) -> Result<Node<'a>> {
     };
     let root = checker.read(1, 0)?;
     ensure(root.ty == Outcome && checker.stream.next().is_none())?;
+    Ok((root, checker.context))
+}
+
+pub fn check_program<'a>(program: &'a V, ctx: &V) -> Result<Node<'a>> {
+    let (root, context) = parse(program)?;
     let xs = ctx.items()?;
     ensure(xs.len() == 20 && ctx.encode().len() <= 65536)?;
-    for (t, x) in checker.context.iter().zip(xs) {
+    for (t, x) in context.iter().zip(xs) {
         t.validate(x)?;
     }
     let caps = xs[19].items()?;

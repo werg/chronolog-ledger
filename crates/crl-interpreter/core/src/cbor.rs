@@ -73,8 +73,9 @@ impl V {
             Err(TYPE)
         }
     }
+    /// A number in a program: at most 2^32 - 1, however wide the machine's own numbers are.
     pub fn index(&self) -> Result<usize> {
-        self.num()?.try_into().map_err(|_| TYPE)
+        Ok(u32::try_from(self.num()?).map_err(|_| TYPE)? as usize)
     }
     pub fn boolean(&self) -> Result<bool> {
         if let V::Bool(b) = self {
