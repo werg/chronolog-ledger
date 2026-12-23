@@ -17,7 +17,7 @@ People and their agents submit programs that work with what belongs to others: a
 | Rental with a deposit, ride with escrow | rows, and a program that anybody may write |
 | Auction | rows, and one law: the highest bid wins |
 | Pot with shares, lending to whoever comes, insurance, automatic market maker | laws and proofs |
-| Fund that others trade for (section 4) | rows for each strategy, laws and proofs for the fund |
+| Fund that others trade for (section 4) | two pools, one within the other |
 
 ## 2. Rows
 
@@ -84,13 +84,15 @@ All of this is in the model, with everything above proved in it.
 **Where a row lies: each in a topic of its own, `row/<id>`,** whoever it is by. In its owner's topic strangers could take places before the owner's own payments ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md) §3), and in one shared topic everybody would wait for everybody. Laying a row is an addition there and makes nobody wait. *Searched* (ac23, `tla/market.py`, dates, votes and delays as bad as can be, 100 ms a message): 1.8 s at most, for leaving as for taking, whatever others do. In one shared topic it is 1.3 s and half a second more for each entry of others.
 
 - **Only an entry whose take goes through gets a place there.** Members judge that as in Spec 10 §3, item 5: the topics of those who sign, and that of the thing, come first. So when it is the row's turn, what the taker pays and what the thing answers is settled, and only the row is left to look at.
-- *With several rows in one entry* they come one after the other, in the order of their ids. If a later one is gone by then, the entry has no effect in any, but has had a place in the earlier ones. **After one such place at a row, whoever wants that row alone goes first.** Otherwise each such entry costs the owner a second, without end; so it is one second in all. (Searched by ac23. To bar only the entry that lost isn't enough, since the next comes from another account.)
+- *Several rows in one entry* are voted on together, after the signers and the contracts. If one of them is gone by then, the entry has no effect in any, but has had a place in the others. **After one such place at a row, whoever wants that row alone goes first.** Otherwise each such entry costs the owner a second, without end; so it is one second in all. (Searched by ac23. To bar only the entry that lost isn't enough, since the next comes from another account. Voted on one after the other, an entry over 100 parts with a further row missing would stop a shelf for some 10 s.)
+- *At a whole row nobody waits for an entry that can't be judged yet.* That wait is for topics where dates decide.
+- *An entry counts against its sender's limit as many times as it names topics.* Otherwise three entries cause a hundred agreements.
 - *A row that is gone never comes back,* so nobody votes for anything that names it.
-- **A shelf is one row in numbered parts.** `parts: 100` lays a hundred alike, each in a topic of its own, `row/<id>/<k>`. The buyer's device picks a free number at random, and that part is taken like a whole row. Only the numbers that are gone are stored. If somebody else has it, the device takes another.
+- **A shelf is one row in numbered parts.** `parts: 100` lays a hundred alike, each in a topic of its own, `row/<id>/<k>`. The buyer's device picks a free number at random, and that part is taken like a whole row. Only the numbers that are gone are stored. If somebody else has it, the device takes another. **How the parts are kept is open.** A topic for each part that is gone takes 300 to 400 bytes, so 3 to 4 MB for 10,000 (reckoned by afcb), and every device loads that first. *Proposed:* lanes, `row/<id>/<number mod L>`, with a bit for each part, and whoever lays the row chooses L. That would be some 25 to 40 KB at most. ac23 checks whether a hostile buyer can hold up a lane. Until then a row has no bound on its parts here.
   - *From the button to final* 0.5 s usually and 1.1 s for 99 of 100, at one purchase a second as at twenty (ac23, `tla/shelf.py`, reckoned with 100 ms a message). By date it was 1.3 s, and 18 s with a crowd.
   - *Why not one topic with votes at once:* dates only rise in a topic. Somebody close to the members who bought an apple every 0.3 s kept a buyer on a slow line out for 15 s, with plenty left.
   - Three apples are three parts and wait as several rows do. A shop that often sells threes lays packs of three.
-  - **Taking back what is left is the one entry whose parts count singly.** The owner names all free numbers, and gets those that nobody was quicker to take. Otherwise a single sale in between would spoil it, and a busy shop could never change a price. At most 100 parts a row, so that one entry can name them all. *Not searched.*
+  - **Taking back what is left is many entries under one signature, one for each part.** So each counts for itself, and a sale in between spoils nothing. It takes 0.6 s and 0.9 at most, since each is about one whole row (searched by ac23). In one entry a busy shop could never change its price.
 - **A row for any amount,** such as an offer of ku for dollars, has no parts and goes by date: a purchase waits 1.1 s, and one after the other. It names a smallest amount, or somebody takes one at a time. Whoever wants it quicker lays parts of fitting sizes, 1, 10 and 100.
 - *How long at worst,* with one hostile member of six and a rival in every place: 5 s for one row, 8.9 s for a purchase through a shelf. Usually a purchase takes 0.3 to 0.4 s, and one over several rows 1.3 s. (Reckoned, 100 ms a message.)
 - **What a thing must not leave out, it counts itself.** A bid is an act: it lays the row, and the house writes "the highest so far" in its own topic, or refuses it. So the house never has to see all rows, and nobody has to notice that one was left out. **The end moves on with each late bid,** by 10 s unless the house says otherwise and never less than 2, and each bid is higher by at least a set step. Otherwise whoever sees the last bid can still date one at the end for about a second (`tla/auction.py`). A row that somebody lays without that act is not counted and isn't bound by it. It is the rule for money that arrives in a pool (section 4).
@@ -150,6 +152,13 @@ The second cannot be seen in any single run (proved): a rule that gives the firs
 
 **First ask whether the law can go.** Often the thing can ask its question so that no answer breaks it, as in section 3. *The same answer for inputs that are alike* means that the answer depends only on what they have in common. So only that is shown, wherever the owner can compute it. An auction rule that is shown the amounts and not the seats can't favour a seat.
 
+**All pools have one form** (a7236, `Pools.lean` in the trial). A pool has so much of each asset, and so many shares are out. A step is anything at all: join, leave, trade, lend, pay back. Somebody's own rule proposes it, and **it goes through only if one share isn't worth less afterwards.** What "worth" means makes the kind: a list of what each asset counts, or the product of two for a market maker. Proved of every such pool, whatever rule was submitted:
+
+- whoever keeps their share never has less in it, whatever others do (`my_share_keeps`);
+- taking out one's part of everything always goes through, in every state (`can_leave`), and the rule isn't even asked;
+- a pledge that goes home by its row leaves no share worth less, *if it counts no more than what it is bought back for* (`goes_home`). Counted lower, it would be a gap: the pool doesn't hear of the row, and a friend could join before it does;
+- only spending may make shares worth less, and only after a notice in which everybody can still leave with no less than before (`time_to_leave`).
+
 **What is left is proved once, by whoever makes the thing.** Each law has one sentence for people, shown before anybody puts something in. A pool proves at least:
 
 1. **It keeps its promise.** If its state is sound, then after any entry it is sound again.
@@ -186,36 +195,27 @@ An auction house proves that the highest bid wins. **If it doesn't, people are s
 
 ### An example: a fund that others trade for
 
-People pay into a fund. Whoever qualifies submits a trading strategy, which gets some of the money for a time, may buy approved assets alone, and in the end all of it is back in the fund's own asset. *The core was tried in a copy of the model: the mandate of one strategy, one approved asset and one round, as an example and not in general.* The fund as a whole is design.
+People pay into a fund. Whoever qualifies submits a trading strategy, which gets some of the money for a time, may buy approved assets alone, and in the end all of it is back in the fund's own asset. *Decided on 2026-12-23 after a7236's trial. The laws of all pools above are proved in the model, and the proof about the Rust program is being made. The number for the loss isn't in the files that were checked for this page.*
 
-**A mandate is a row of the fund, and the strategy never owns anything:**
+**A mandate is an ordinary pool with a topic of its own, and its shares belong to the fund.** The strategy proposes trades and never owns anything.
 
-```text
-{ owner: the fund, what: ku, n: 1100, by: the strategy, until: day 30,
-  for each 11 at least 1 of the approved asset,
-  form: { by: the strategy, until: day 30, for each 1 at least 9 ku } }
-```
-
-- What it buys is the fund's at once, and may leave only by being sold. The ku that come back are free, so the strategy has no more say over them.
-- It can't take the money, buy anything else, pay more than 11, sell below 9 or keep what it bought. From day 30 it can do nothing.
+- *It has a list of approved assets and one number: what a share may lose.* Every trade is a step of this pool. One that takes something else, or that leaves a share worth less than that number allows, doesn't go through. *Open:* what a share is worth in between needs a price for each approved asset. Whose, and what happens when the market leaves it?
 - *So a strategy may be written in any language and needs no proof.*
+- *The mandate answers for itself,* so it can buy from an offer whose seller is asleep.
+- **It counts every trade itself,** in its own topic. So "nobody's share changes when others join or leave" holds without a "but": nothing can have come back that nobody has named. *What that costs:* the trades of one mandate come one after the other.
 
-**What it still can: deal with a friend at the worst prices allowed.** Buying at 11 and selling at 9 gives the friend 2 of every 11. No program can tell that from a bad trade. So the span between the two prices, times the money, is what a dishonest strategy may take in one round, and the fund sets it. A deposit of the trader's own that pays for losses first turns it into their own risk.
+**What a strategy still can: deal with a friend at bad prices,** until the number is reached. No program can tell that from a bad trade. So this number, times what the mandate holds, is what a dishonest strategy may take, and the fund sets it. A deposit of the trader's own that pays for losses first turns it into their own risk.
 
-**The fund's own program** looks after what goes beyond one row, by checks on the real state: who qualifies (a badge, a deposit, or a record of earlier rounds, which stands in the log), which assets are approved, how much one strategy and one asset may have, and at which loss a mandate ends early. For many trades in a row it hands out the next mandate.
+**The fund's own program** looks after what goes beyond one mandate, by checks on the real state: who qualifies (a badge, a deposit, or a record of earlier rounds, which stands in the log), which assets are approved, and how much one strategy and one asset may have.
+
+**Anybody can leave at any time,** also in the middle of a round. They get their part of all that the fund has, shares of the mandates among it, and can take their part out there too. Nobody has to name a price for that.
 
 **"Back in ku by day 30" can be promised only in part:**
 
 - *Sure:* from that day the strategy can't trade, and anybody may enter the sale of what is left, for instance at a price that falls hour by hour. Nothing runs by itself, so somebody has to have a reason to do it, and the falling price gives them one.
 - *Not sure:* that somebody buys, and at which price. An approved asset is therefore one with a market, and the fund says what happens if nobody comes: it keeps the asset, or hands it out to its members in kind.
 
-**The fund counts its mandates and not the trades.** A strategy trades by taking rows, and the fund's program sees nothing of it. So the fund writes down how much each mandate got, and an act "this one is over" names what came back: ku, and what was bought and not sold.
-
-- *It can check that enough is named:* for what was spent, at least what the mandate's row demanded. The next round begins only when every mandate is over.
-- *It can't see that more came back than was named,* from a good trade for instance. That still belongs to the fund and nobody can take it, but it counts for nothing until somebody names it. Whoever leaves before gets too little, and whoever joins before gets too much. So a device names all it sees before it lets anybody join or leave, as with money that arrives in a pool.
-- *A fund that wants to rule that out* lets each trade be an act on itself. Then its trades come one after the other.
-
-**Joining and leaving only between two rounds.** Then everything is in ku, and what a share is worth is a division and needs nobody's price. In between, somebody could join at an old price and take from the others. *What is proved once, about the fund:* nobody's share changes when others join or leave, no share is paid twice, and everybody can leave at the end of a round, in ku or in kind.
+*What went:* mandates as rows with a lowest and a highest price, as this page had them before, and with them the only place where somebody states conditions for another's row. The fund couldn't see what came back from such rows.
 
 ## 5. How a program with laws gets in
 
@@ -350,4 +350,4 @@ Computing time, memory, storage and bandwidth on others' devices are accounts li
 - **Who reads whose rows, and who rests on whose way out, must not form a circle.** A pool relies only on ones made before it, *also when its laws change*. Without the second half, 1,200 of 2,000 random histories ended in a circle of ways out (from the trial). For reading, one example shows the need, and it is not proved in general.
 - How shares held for some time are shown by named rows alone (section 9).
 - **Hidden amounts in rows.** The kernel's line is a sum with known factors, so a hidden proof could show it, with one more range for each owner. Whoever takes a part has to know what is in the row, or take all of it. Reasoned only.
-- Rows and standing orders in the kernel: their exact bytes, what they cost, and how a shop with thousands of parts takes all of them back.
+- Rows and standing orders in the kernel: their exact bytes, what they cost, and what a shelf with thousands of parts costs to take back.
