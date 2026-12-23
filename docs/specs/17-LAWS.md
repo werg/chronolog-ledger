@@ -113,30 +113,25 @@ A small check takes less than a second. How long one of a whole program takes is
 
 **The log has a Unix, so a build is a script that runs there,** as on any computer: a shell, files, processes that start others, `make`-like steps, and Clang. Compiling C in it is a claimed build already: the key covers the command, the image and every file it read, and two people get the same bytes (`docs/DESKTOP_APPS.md` in Chronolog OS). Checking a proof is one more command in that script. So nothing here needs a build system of its own.
 
-There are two ways to run a tool:
-
-| | Compiled to WebAssembly | In the emulated Linux machine (64-bit RISC-V) |
-|---|---|---|
-| Good for | what runs often: the checker, small compilers | tools as they are, without a port |
-| Nested calls | at most 1,024 | the guest's own stack, so no such limit |
-| Memory | at most 4 GB for each process | 1 GB as our machines are set. It is a setting, but the emulator itself has to fit into 4 GB |
-| Speed | near that of WebAssembly | about 100 million instructions a second, and 1,000 or more with the native translator (measured on simple loops) |
+**Everything runs as WebAssembly:** the checker, the compiler, the search for proofs, and what they make. What is missing for that gets built in Chronolog, for every program and not only for this (list below). The emulated Linux machine, itself WebAssembly, is there to compare with and for tools nobody has ported. No build that the ledger relies on needs it.
 
 **Rattle's own build is made for this.** Its reference build is a Bash script in which every step is one run of the checker that prints a file for later ones: 721 runs for a ten-line program. So it falls into pieces that can be claimed one by one, run side by side and never be repeated. What stands in the way is one kind of step that takes 4.05 GB, because it loads the whole standard library each time. *Not tried in Chronolog yet, neither way.*
 
 **What a repeatable build shows, and what it does not.** It shows that this text gave this module with these tools. That closes the gap between text and module as far as one trusts the tools. That the module keeps the laws, only the checked proof shows.
 
-### What is missing
+### What has to be built
 
-| Today in Chronolog | Needed |
-|---|---|
-| A Lean checker runs on the log already (`nanoda-lean4`, 843 KB), by default with 64 MB and 4 billion units | The same for Rattle's checker. As modules its two cores (1.2 and 1.3 MB) pass Chronolog's limits for engines and compiling, and still need a fixed upper limit of memory. A small finished proof took them 141 MB and 40 to 70 ms (measured in the trial, outside Chronolog). Not run on a log yet |
-| A program has at most 4 GB, since 64-bit memory is refused | Enough for checking. Compiling Rattle and finding proofs want about 4 GB in their largest steps. Until those load less, they happen outside, which section 3 allows |
-| At most 1,024 nested calls, large functions counting for more | Rattle's checker nests deeply: outside a browser it gives itself a stack of 1 GB. A higher number does not help, since browsers have a limit of their own. It runs in the Linux machine as it is, slower, or has to keep its stack in its own memory. This is the first thing to try |
-| A run that reaches its limit leaves nothing behind | Checking in pieces: each library and each part of a proof is a derivation of its own that names those before it. Then little is repeated, pieces run side by side, and a law's library is checked once for all |
-| A claim only spares a device the work, and lapses when its signer loses the right to decide | A rule by which *L* + 1 claims *admit*, counted at the entry's place, for good |
-| Results are asked for while an entry is worked out | The check runs before, and the entry brings the claims |
-| Content nobody names may be dropped | Laws, module, source and proof are kept as long as the module is admitted |
+| Primitive | Today | What it gives |
+|---|---|---|
+| **Deep recursion** | At most 1,024 nested calls, large functions counting for more. Browsers have a limit of their own, so a higher number does not help | A program's stack lies in its own memory, by a step in the build that turns deep calls into data. Then a proof may nest as deeply as memory allows, alike on every device |
+| **Load once, continue many times** | Memory is kept in pages by their hash, and a resident process can be forked from a checkpoint without copying | The standard library is loaded once and kept as such a checkpoint, and each step of a build goes on from there. Rattle's largest steps take 4.05 GB because each loads all of it |
+| **More memory** | At most 4 GB for a process, 64-bit memory is refused | First, load only what is used. 64-bit memory after that, once it is measured what still needs it and every browser we support has it |
+| **Steps that are kept** | `cc` is a claimed build by command, image and files read. A run that reaches its limit leaves nothing behind | The same for every command. So a build goes on where it stopped, runs side by side on several devices, and repeats nothing that somebody has done |
+| **Rattle's tools as commands** | The checker's two cores (1.2 and 1.3 MB) pass Chronolog's limits for engines and compiling, and still need a fixed upper limit of memory. A small finished proof took 141 MB and 40 to 70 ms (measured in the trial, outside Chronolog). For Lean a checker runs on the log already | `antt` and the compiler with its WebAssembly backend in the image, beside `cc` |
+| **Admitting by claims** | A claim only spares a device the work, and lapses when its signer loses the right to decide | A rule by which *L* + 1 claims *admit*, counted at the entry's place, for good. The check runs before the entry, which brings the claims |
+| **Keeping what counts** | Content nobody names may be dropped | Laws, module, source and proof are kept as long as the module is admitted |
+
+**In this order:** deep recursion first, since without it the checker cannot be relied on. Then the checker as a command, with claims. Then loading once, which brings the compiler onto the log. Until that is done, compiling Rattle and finding proofs happen outside, which section 3 allows.
 
 How large proofs of such programs get, and what checking them costs, is not measured.
 
