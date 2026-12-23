@@ -120,7 +120,12 @@ async function vaultPlans(): Promise<Run[]> {
   add(home, 'exit proven by the old committee', payExit(followed, await shows(away, leaving), c), 'predicate:rejected(1508)')
   add(home, 'exit proven by the new committee', payExit(followed, await away.export(leaving, next, heirs), c))
   add(home, 'closing begun with a deposit', startClosing(followed, { deposit: late }, a, home.now), 'accepted', 2)
-  add(away, 'peer handover', followHandover(bridge.peer, hands(away, home, bridge.peer.objectId), b), 'accepted', 2)
+  // Home is ahead by the clock there, and nothing is taken over from the future
+  const heard = followHandover(bridge.peer, hands(away, home, bridge.peer.objectId), b)
+  away.now = home.now - 1n
+  add(away, 'peer handover, a moment early', heard, 'predicate:rejected(1512)')
+  away.now = home.now
+  add(away, 'peer handover', heard, 'accepted', 2)
   return cases
 }
 const vaults = await vaultPlans()
