@@ -35,7 +35,10 @@ import ChronologLedger.VaultRules
 import ChronologLedger.VaultPays
 import ChronologLedger.VaultProofs
 import ChronologLedger.Vesting
+import ChronologLedger.KitTerms
 import ChronologLedger.VestingProofs
+import ChronologLedger.Treasury
+import ChronologLedger.TreasuryProofs
 import ChronologLedger.WeightedQuorum
 import ChronologLedger.Inclusion
 import ChronologLedger.Theorems

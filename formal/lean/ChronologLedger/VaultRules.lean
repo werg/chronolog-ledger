@@ -27,6 +27,8 @@ structure Sees (t : CheckedTx) (place : PredicateTarget) (ref : Digest32) (ctx :
   imports : ctx.imports = t.imports.map (importView t.sources)
   accounts : ctx.accounts = (touchedAccounts t.body).map (accountView t)
   caps : ctx.caps = t.caps
+  statements : ctx.statements = t.statements.map statementView
+  plan : planId t.body = .ok ctx.planId
 
 /-! ## What the guard says of other ledgers -/
 

@@ -38,6 +38,30 @@ theorem signers_signed {c : BatchContext} {s : LedgerState} {tx : TransitionInte
     obtain ⟨_, ⟨_, own⟩, _, live, _, verified⟩ := one
     exact ⟨key, found, own, live, by rw [← home.1, ← home.2]; exact verified⟩
 
+/-- **Every statement a transition relies on was signed by all its signers**, for this ledger. -/
+theorem statements_signed {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a) :
+    ∀ x ∈ a.statements, statementDigest x.2 = .ok x.1 ∧ x.2.logId = tx.body.logId ∧ x.2.domainId = tx.body.domainId ∧
+      ∀ p ∈ x.2.signers, ∃ sig, Signed c x.1 p sig := by
+  have auth := (accepted_stages h).authenticOk
+  simp only [authenticate, bind_ok, each_ok] at auth
+  obtain ⟨_, _, _, _, _, _, all⟩ := auth
+  intro x hx
+  obtain ⟨⟨digest, st⟩, _, one⟩ := collect_mem all hx
+  simp only [checkStatement, bind_ok, recode_ok, require_ok, each_ok, Except.ok.injEq] at one
+  obtain ⟨d, hd, _, named, _, home, _, _, _, shape, _, signed, rfl⟩ := one
+  refine ⟨named ▸ hd, home.1, home.2, fun p hp => ?_⟩
+  obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hp
+  have lt : i < st.signatures.length := shape.2.2.2.1 ▸ (List.getElem?_eq_some_iff.mp hi).1
+  have one := signed (p, st.signatures[i]) (List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨hi, List.getElem?_eq_getElem lt⟩))
+  refine ⟨st.signatures[i], ?_⟩
+  simp only [checkSignature] at one
+  split at one
+  · simp at one
+  · rename_i key found
+    simp only [bind_ok, require_ok] at one
+    obtain ⟨_, ⟨_, own⟩, _, live, _, verified⟩ := one
+    exact ⟨key, found, own, live, verified⟩
+
 def NamedUse.source : NamedUse → Option Source
   | .spend i r => some (.input i r)
   | .withdraw i => some (.account i)

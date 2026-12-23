@@ -251,9 +251,7 @@ def describeStatement (raw : ByteArray) : Result JsonFields := do
 def escrowRef : Result JsonFields := do
   return [("ref", hx (← escrow.ref)), ("program", hx (← escrow.encode)), ("agreementType", hx escrowAgreementType)]
 
-def vaultRef : Result JsonFields := do return [("ref", hx (← vaultGuard.ref)), ("program", hx (← vaultGuard.encode))]
-
-def vestingRef : Result JsonFields := do return [("ref", hx (← vesting.ref)), ("program", hx (← vesting.encode))]
+def programRef (p : CRL.Program) : Result JsonFields := do return [("ref", hx (← p.ref)), ("program", hx (← p.encode))]
 
 /-- O3: the effect ids and effects digest of the request's last transition under
     `{logId: 11×32, topic: application, partition: public, author: ab×32, commandId}`. -/
@@ -381,8 +379,10 @@ def command (args : List String) : Result (List String) := do
   match args with
   | ["principal", pk] => return [json (← principal (← fromHex pk))]
   | ["escrow-ref"] => return [json (← escrowRef)]
-  | ["vault-ref"] => return [json (← vaultRef)]
-  | ["vesting-ref"] => return [json (← vestingRef)]
+  | ["vault-ref"] => return [json (← programRef vaultGuard)]
+  | ["vesting-ref"] => return [json (← programRef vesting)]
+  | ["treasury-ref"] => return [json (← programRef treasury)]
+  | ["motion-ref"] => return [json (← programRef motion)]
   | ["prolly-check"] => pure prollyCheck
   | ["weighted-qc"] =>
     return [json [("bitmaps", json (([14,1,3,19] : List Nat).map fun b =>

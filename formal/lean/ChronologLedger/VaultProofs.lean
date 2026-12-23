@@ -132,11 +132,12 @@ theorem conforms_each {d n : Nat} {t : Ty} {xs : List Val} (h : conformsAt (d+1)
   simpa only [conformsAt, Bool.and_eq_true, List.all_eq_true, decide_eq_true_eq] using h
 
 /-- What the kernel shows of an entry says how much it is in 32 bytes. -/
-theorem shown_small {d : Nat} {o : VersionedObject} (ok : conformsAt (d+5) objectTy (objectView o) = true) : ∀ e ∈ o.resources, e.quantity < 2 ^ 256 := by
+theorem shown_small {d : Nat} {fs : List (String × Ty)} {x : Val} {es : List ResourceEntry} (ok : conformsAt (d+5) (.record fs) x = true)
+    (field : ("resources", Ty.vec resourceTy 16) ∈ fs) (is : x.field? "resources" = some (.array (es.map entryView))) : ∀ e ∈ es, e.quantity < 2 ^ 256 := by
   intro e he
-  obtain ⟨y, hy, ok⟩ := conforms_field ok (name := "resources") (t := .vec resourceTy 16) (by simp)
-  have : y = .array (o.resources.map entryView) := by simpa [objectView, fields, CborVal.field?] using hy.symm
-  subst this
+  obtain ⟨y, hy, ok⟩ := conforms_field ok field
+  rw [is] at hy
+  cases hy
   obtain ⟨z, hz, ok⟩ := conforms_field ((conforms_each ok).2 _ (List.mem_map.mpr ⟨e, he, rfl⟩)) (name := "units") (t := .vec .bytes32 16) (by simp)
   have : z = byteStrings e.unitIds := by simpa [entryView, fields, CborVal.field?] using hz.symm
   subst this
@@ -154,20 +155,23 @@ theorem ran_sees {p : Program} (known : (knownTo s tx.body a.authorized.publishe
     (j : Judged c s tx a place ref) :
     ∃ ctx raw τ, Sees (seen c s tx a) place ref ctx ∧ targetDatum (seen c s tx a) place = .ok raw ∧ decodeLedgerCbor raw = .ok ctx.targetDatumVal ∧
       conforms p.datumTy ctx.targetDatumVal = true ∧ (∀ o ∈ a.authorized.loaded.inputs, ∀ e ∈ o.resources, e.quantity < 2 ^ 256) ∧
+      (∀ p ∈ a.authorized.loaded.outputs.zip tx.body.proposedOutputs, ∀ e ∈ p.1.resources, e.quantity < 2 ^ 256) ∧
       Res ctx p.redeemerTy [p.redeemerTy, p.datumTy] [ctx.redeemerVal, ctx.targetDatumVal] p.body τ (.done .accept) := by
   obtain ⟨r, _, _, ran⟩ := j
   obtain ⟨ctx, e, hctx, he, run⟩ := runPredicate_ok known ran
   obtain ⟨τ, res⟩ := program_res he run
   simp only [predicateContext, bind_ok, require_ok, pure_ok, Except.ok.injEq] at hctx
-  obtain ⟨raw, hraw, d, hd, r', hr', _, _, _, bounded, made⟩ := hctx
+  obtain ⟨raw, hraw, d, hd, r', hr', _, plan, _, bounded, made⟩ := hctx
   obtain ⟨dec, ok⟩ := typedDatum_conforms hd
   simp only [checkContext, List.all_cons, Bool.and_eq_true] at bounded
   have now := bounded.1.1.1.2.2.2.2.2.2.2.2.2.1
   have inputs := bounded.1.1.1.2.2.2.2.2.2.2.2.2.2.1
-  refine ⟨ctx, raw, τ, ?_, hraw, by rw [← made]; exact dec, by rw [← made]; exact ok, fun o ho => shown_small (d := 27) ?_, res⟩
+  have outputs := bounded.1.1.1.2.2.2.2.2.2.2.2.2.2.2.2.1
+  refine ⟨ctx, raw, τ, ?_, hraw, by rw [← made]; exact dec, by rw [← made]; exact ok, fun o ho => ?_, fun p hp => ?_, res⟩
   · subst made
-    exact ⟨rfl, rfl, rfl, by simpa [conforms, conformsAt] using now, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
-  · exact (conforms_each (d := 32) inputs).2 _ (List.mem_map.mpr ⟨o, ho, rfl⟩)
+    exact ⟨rfl, rfl, rfl, by simpa [conforms, conformsAt] using now, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, plan⟩
+  · exact shown_small (d := 27) ((conforms_each (d := 32) inputs).2 _ (List.mem_map.mpr ⟨o, ho, rfl⟩)) (by simp) (by shows)
+  · exact shown_small (d := 27) ((conforms_each (d := 32) outputs).2 _ (List.mem_map.mpr ⟨p, hp, rfl⟩)) (by simp) (by shows)
 
 /-- Where the guard judged, it ran on what the kernel shows, and accepted. -/
 theorem judged_sees (here : Installed ref s) (genuine : Genuine ref a) {place : PredicateTarget} (j : Judged c s tx a place ref) :
@@ -178,7 +182,7 @@ theorem judged_sees (here : Installed ref s) (genuine : Genuine ref a) {place : 
   | none => obtain ⟨r, _, _, ran⟩ := j; simp [runPredicate, known] at ran
   | some p =>
     obtain rfl := known_guard here genuine known
-    obtain ⟨ctx, raw, τ, sees, hraw, dec, ok, _, res⟩ := ran_sees known j
+    obtain ⟨ctx, raw, τ, sees, hraw, dec, ok, _, _, res⟩ := ran_sees known j
     exact ⟨ctx, raw, τ, sees, hraw, dec, ok, res⟩
 
 /-! ## What a transition loads -/

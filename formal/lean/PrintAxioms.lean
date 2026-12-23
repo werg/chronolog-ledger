@@ -40,6 +40,9 @@ open ChronologLedger
 #print axioms escrow_settles
 #print axioms VestingProgram.vesting_keeps
 #print axioms unvested_falls
+#print axioms statements_signed
+#print axioms TreasuryProgram.treasury_agrees
+#print axioms TreasuryProgram.motion_settles
 #print axioms Bridge.vault_pays
 #print axioms Bridge.paid_once
 #print axioms Bridge.vault_covers

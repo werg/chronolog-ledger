@@ -275,6 +275,10 @@ theorem inv_logId (h : Ev ctx red Γ ρ .ctxLogId τ v) : v = .bytes ctx.logId �
 theorem inv_domain (h : Ev ctx red Γ ρ .ctxDomainIdHash τ v) : v = .bytes ctx.domainIdHash ∧ τ = .bytes32 := by leaf_value h
 theorem inv_self (h : Ev ctx red Γ ρ .ctxProgramRef τ v) : v = .bytes ctx.programRef ∧ τ = .bytes32 := by leaf_value h
 
+theorem inv_statements (h : Ev ctx red Γ ρ .ctxStatements τ v) : v = .array ctx.statements ∧ τ = .vec statementTy 16 := by leaf_value h
+theorem inv_plan (h : Ev ctx red Γ ρ .ctxPlanId τ v) : v = .bytes ctx.planId ∧ τ = .bytes32 := by leaf_value h
+theorem inv_litBytes32 {b : ByteArray} (h : Ev ctx red Γ ρ (.litBytes32 b) τ v) : v = .bytes b ∧ τ = .bytes32 := by leaf_value h
+
 theorem inv_vecGet_typed {e i : Expr} (h : Ev ctx red Γ ρ (.vecGet e i) τ v) :
     ∃ t n σ xs k, Ev ctx red Γ ρ e (.vec t n) (.array xs) ∧ Ev ctx red Γ ρ i σ (.uint k) ∧ τ = .option t ∧
       v = (xs[k]?.map someVal).getD .null := by
@@ -356,6 +360,10 @@ theorem is_signers : Is ctx red Δ (const .ctxSigners) (.vec .bytes32 16) (byteS
 theorem is_logId : Is ctx red Δ (const .ctxLogId) .bytes32 (.bytes ctx.logId) := fun _ _ _ g => (inv_logId g).symm
 theorem is_domain : Is ctx red Δ (const .ctxDomainIdHash) .bytes32 (.bytes ctx.domainIdHash) := fun _ _ _ g => (inv_domain g).symm
 theorem is_self : Is ctx red Δ self .bytes32 (.bytes ctx.programRef) := fun _ _ _ g => (inv_self g).symm
+
+theorem is_statements : Is ctx red Δ (const .ctxStatements) (.vec statementTy 16) (.array ctx.statements) := fun _ _ _ g => (inv_statements g).symm
+theorem is_plan : Is ctx red Δ (const .ctxPlanId) .bytes32 (.bytes ctx.planId) := fun _ _ _ g => (inv_plan g).symm
+theorem is_id {b : ByteArray} : Is ctx red Δ (const (.litBytes32 b)) .bytes32 (.bytes b) := fun _ _ _ g => (inv_litBytes32 g).symm
 
 theorem is_someOf (h : Is ctx red Δ t τ v) : Is ctx red Δ (someOf t) (.option τ) (someVal v) := fun Δ' _ _ g => by
   obtain ⟨_, _, inner, rfl, rfl⟩ := inv_someOf g
@@ -642,10 +650,14 @@ theorem holds_every {n : Nat} {xs : List Val} {test : Term → Term} (is : Is ct
     obtain ⟨g, g'⟩ := holds_and2 g
     exact ⟨by simpa using (is_bound'.gives g).symm, _, g'⟩) folds
 
-theorem holds_signedBy {who : ByteArray} (is : Is ctx red Δ t τ (.bytes who)) (h : Holds ctx red Δ (signedBy t)) : who ∈ ctx.signers := by
-  obtain ⟨x, hx, p, g⟩ := holds_any (test := fun y => eq y t) (xs := ctx.signers.map .bytes) is_signers h
+theorem holds_contains {who : ByteArray} {ids : List ByteArray} {n : Nat} (hv : Is ctx red Δ t (.vec τ n) (byteStrings ids)) (is : Is ctx red Δ a σ (.bytes who))
+    (h : Holds ctx red Δ (contains t a)) : who ∈ ids := by
+  obtain ⟨x, hx, p, g⟩ := holds_any (test := fun y => eq y a) (xs := ids.map .bytes) hv h
   obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hx
   exact holds_eq_bytes is_bound is.push2 g ▸ hq
+
+theorem holds_signedBy {who : ByteArray} (is : Is ctx red Δ t τ (.bytes who)) (h : Holds ctx red Δ (signedBy t)) : who ∈ ctx.signers :=
+  holds_contains is_signers is h
 
 /-! ### Sums -/
 
