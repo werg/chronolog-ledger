@@ -584,6 +584,8 @@ AccountRecord = { balance: amount, frozen: null | { atMs: u64, reason: Id } }
 
 The rule compares, for each frozen holder and asset, all that is held before the transaction and after it: account and objects together. Each side asks anew who the holder is. So a frozen object cannot hand itself to a person with all that is in it: it keeps its id, but afterwards the person is the holder, and the object's id has less.
 
+If an object belongs to a person already, a freeze on the object's id does not touch what is in the object; one freezes the person. But the object's *account* stays frozen under that id, whoever owns the object, until the id is released.
+
 | | While frozen in asset A |
 |---|---|
 | Receive A | Yes, from anybody, also a refund or what a contract owes them. It stays there |
@@ -729,7 +731,7 @@ Free means: in `pay`. A form error is refused by `admit` before that.
 1. A device with `pay` alone and with limits costs at most its limits for each UTC day, fees included. No act it signs changes devices, helpers or the waiting change, except that it may stop a change that does not remove it, and renew itself (`person_acts` and `person_stays` of today, carried over and added to).
 2. A change device comes or goes only by the wait or by the helpers, or goes by its own signature.
 3. Once there is a row there always is one, and the first key does nothing beyond its card. The number of a removed device never counts again. Adopting keeps both.
-4. Money leaves an account only by a device of its owner, a permission, a contract that owns it, or a fee its owner signed. Conservation holds with fees. What a frozen holder has of the asset never becomes less, a fee included, and without a freezer no account is ever frozen.
+4. Money leaves an account only by a device of its owner, a permission, a contract that owns it, or a fee its owner signed. Conservation holds with fees. What a frozen holder has of the asset, in their account and in all live objects they hold, never becomes less, a fee included. An asset whose id says that it cannot be frozen is never frozen in any account.
 5. An entry is charged at most once, only its payer pays, and exactly what its bytes cost under the rules it names.
 6. A refusal in stage two leaves exactly what `pay` left; with a price of 0, the state as it was.
 7. No request happens twice under any of its ids, and no `requestKey` of an ordinary request is used up by a transaction that one of its signers did not sign. (The keys of acts are apart: a `finish` by a stranger uses one up, which harms nobody.)
