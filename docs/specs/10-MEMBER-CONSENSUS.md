@@ -327,6 +327,11 @@ A calculation finds the same counts right for every size up to 399 with up to 39
 
 **A change of the rules that is waiting** (Spec 12) can be withdrawn until it takes effect. So nothing dated from that moment on is final before the authority is closed up to it. In the main path the cut never passes the authority's. The fast way has to wait there too, but only while a change is waiting whose time comes before the entry's date.
 
+**A change that nobody has seen yet** is the harder case: whoever does not know of it cannot wait for it. So it goes by how far the authority is closed. If that is up to *Fa*, any change still unknown is dated later, and takes effect more than the window and `noticeMs` after *Fa*. **So an entry dated *t* is final only once *t* ≤ *Fa* + window + `noticeMs`.** This holds for every way of finality, the fast one included. Two things follow:
+
+- *The authority must be closed again and again, also when nothing happens in it,* at least once in each `noticeMs`, or all payments wait. With 14 days that is a vote now and then. With `noticeMs` 0 the fast way is hardly faster than the cut.
+- *It covers only what waits.* Whatever the authority does at once must not be able to change the outcome of an entry in the ledger. That is why a ban does not count there, and nobody can withdraw an entry.
+
 **Still open**
 
 - *If messages take longer than a round,* the second round may decide nothing. Further rounds then follow by the same rule, and never give a second result, but nobody can say how many.
