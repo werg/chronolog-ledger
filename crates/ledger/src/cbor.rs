@@ -5,7 +5,10 @@
 use alloc::{rc::Rc, vec::Vec};
 use core::ops::Deref;
 
+/// What holds many transitions, such as a request.
 pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+/// One transition, statement, import or piece of evidence.
+pub const MAX_PART_BYTES: usize = 1024 * 1024;
 pub const MAX_DEPTH: usize = 32;
 
 /// Bytes that are not what a reader expects.
@@ -25,6 +28,13 @@ pub fn encode(x: &impl Cbor) -> Vec<u8> {
 }
 pub fn decode<T: Cbor>(bytes: &[u8]) -> Read<T> {
     whole(bytes, T::read)
+}
+/// One transition, statement, import or piece of evidence.
+pub fn decode_part<T: Cbor>(bytes: &[u8]) -> Read<T> {
+    if bytes.len() > MAX_PART_BYTES {
+        return Err(Malformed);
+    }
+    decode(bytes)
 }
 /// Read all of `bytes` by `read`.
 pub fn whole<T>(bytes: &[u8], read: impl FnOnce(&mut Reader) -> Read<T>) -> Read<T> {

@@ -321,6 +321,11 @@ theorem map_ok {d : Nat} {kvs : List (CborVal × CborVal)} {r : ByteArray} (h : 
     ∃ ps qs t, Each (fun (kv : CborVal × CborVal) (p : ByteArray × CborVal) => encodeAt d kv.1 = .ok p.1 ∧ p.2 = kv.2) kvs ps ∧ qs.Perm ps ∧
       r = headBytes 5 qs.length ++ t ∧ Pairs d qs t := by
   unfold encodeAt at h
+  simp only [] at h
+  split at h
+  case isFalse => simp [throw, throwThe, MonadExceptOf.throw, bind, Except.bind] at h
+  rename_i texts
+  clear texts
   simp only [bind_ok] at h
   obtain ⟨ps, hps, h⟩ := h
   have perm := List.mergeSort_perm ps fun a b => !bytesLT b.fst a.fst

@@ -1,5 +1,5 @@
 import {
-  compareBytes, decodeLedgerCbor, decodeLedgerImport, decodeSignedStatement, decodeTransitionIntent, fromHex, KERNEL, principalId, toHex, utf8, validateCommitteeConfig,
+  compareBytes, decodeLedgerImport, decodeSignedStatement, decodeTransitionIntent, fromHex, KERNEL, MAX_PART_BYTES, principalId, toHex, utf8, validateCommitteeConfig,
   type ImportSource, type LedgerImport, type LedgerRules, type SignedStatement, type TransitionIntent,
 } from '@chronolog-ledger/core'
 import { runProgram } from '@chronolog-ledger/crl-ref'
@@ -140,11 +140,13 @@ function decodePayload(raw: unknown) {
       ![p.statements, p.imports, p.evidence].every(xs => xs === undefined || (Array.isArray(xs) && xs.every(x => isHex(x)))))
     throw new CodecRefusal()
   try {
-    const intent: TransitionIntent = decodeTransitionIntent(decodeLedgerCbor(fromHex(p.intent)))
+    const intent: TransitionIntent = decodeTransitionIntent(fromHex(p.intent))
     const keys = p.keys.map(fromHex)
     const statements: SignedStatement[] = (p.statements ?? []).map(a => decodeSignedStatement(fromHex(a)))
     const imports: LedgerImport[] = (p.imports ?? []).map(x => decodeLedgerImport(fromHex(x)))
-    return { intent, keys, statements, imports, evidence: (p.evidence ?? []).map(fromHex) }
+    const evidence = (p.evidence ?? []).map(fromHex)
+    if (evidence.some(x => x.length > MAX_PART_BYTES)) throw new CodecRefusal()
+    return { intent, keys, statements, imports, evidence }
   } catch (error) {
     if (error instanceof RangeError || error instanceof TypeError || (error instanceof Error && /CBOR|CRL|codec/i.test(error.message)))
       throw new CodecRefusal()

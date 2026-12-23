@@ -184,9 +184,10 @@ def slotId (slot : String) : Digest32 := sha256 slot.toUTF8
 
 /-- What the reducer decodes before the kernel runs. -/
 def decodeStep (x : Step) : Result (TransitionIntent × BatchContext) := do
-  let intent ← decodeAs Read.transitionIntent x.intent
-  let statements ← x.statements.mapM (decodeAs Read.statement)
-  let imports ← x.imports.mapM (decodeAs readImport)
+  let intent ← decodePart Read.transitionIntent x.intent
+  let statements ← x.statements.mapM (decodePart Read.statement)
+  let imports ← x.imports.mapM (decodePart readImport)
+  require (x.evidence.all (·.size ≤ maxPartBytes)) Read.invalid
   return (intent, {
     effectiveTimeMs := x.effectiveTimeMs, factId := x.factId, authorityCutMs := x.authorityCutMs,
     keys := x.keys.map fun k => (principalId k, k), revokedPrincipals := x.revokedPrincipals, caps := x.caps,

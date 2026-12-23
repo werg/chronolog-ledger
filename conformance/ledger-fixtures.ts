@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url'
 import { expect } from 'vitest'
 import {
   decodeLedgerImport, decodeSignedStatement, decodeTransitionIntent, encodeLedgerCbor, encodeResourceDescriptor, encodeSignedStatement, encodeTransitionIntent, encodeVersionedObject,
-  equalBytes, fromHex, principalId, resourceId, sha256, toCbor, toHex, u256ToBytes, utf8,
+  equalBytes, fromHex, MAX_PART_BYTES, principalId, resourceId, sha256, toCbor, toHex, u256ToBytes, utf8,
   type ImportSource, type IntentBody, type ResourceDescriptor, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import { encodeProgram } from '@chronolog-ledger/crl-ref'
@@ -106,8 +106,10 @@ export const effectIdOf = (slot: string) => toHex(sha256(utf8(slot)))
 const wasm = new CrlWasmInterpreter(binary, CRL_INTERPRETER_SHA256)
 
 /** What the reducer decodes before the kernel runs. */
-const decodeStep = (step: Step) => ({ intent: decodeTransitionIntent(step.intent), statements: step.statements.map(s => decodeSignedStatement(s)),
-  imports: step.imports.map(x => decodeLedgerImport(x.bytes)) })
+function decodeStep(step: Step) {
+  if (step.evidence.some(x => x.length > MAX_PART_BYTES)) throw new RangeError('CBOR byte cap')
+  return { intent: decodeTransitionIntent(step.intent), statements: step.statements.map(s => decodeSignedStatement(s)), imports: step.imports.map(x => decodeLedgerImport(x.bytes)) }
+}
 export function kernelStep(state: LedgerState, step: Step, evaluator: 'reference' | 'wasm' = 'reference') {
   const { binding: b } = step, { intent, statements, imports } = decodeStep(step)
   const ctx: BatchContext = { effectiveTimeMs: step.time, factId: step.factId, remainingStatementFuel: b.maxFuel, verifySignature: fixtureVerify,
@@ -218,7 +220,7 @@ export function reducerRows(s: Scenario, predicates: LedgerProgramConfig['predic
   })
 }
 
-const ORACLE_BIN = fileURLToPath(new URL('../formal/lean/.lake/build/bin/crl-oracle', import.meta.url))
+export const ORACLE_BIN = fileURLToPath(new URL('../formal/lean/.lake/build/bin/crl-oracle', import.meta.url))
 /**
  * Run the Lean oracle; every line it prints is JSON. `lines` go to its standard input. The rules in Rust get
  * the same lines wherever they answer the command, and must give the same text.

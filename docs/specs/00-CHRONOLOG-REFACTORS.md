@@ -69,7 +69,7 @@ Two primitives are in use, both in `packages/core/src/ids.ts` over Chronolog's S
 
 Ledger canonical structures (`IntentBody`, `VersionedObject`, ledger table values, `ClaimBundle`, `CertifiedExport`, anchor policies, `CRL` ASTs) are encoded by `encodeLedgerCbor`, a closed profile on top of Chronolog's canonical CBOR encoder (`encodeCanonicalCbor`, `assertCanonicalCbor`):
 
-* RFC 8949 deterministic CBOR: definite lengths, shortest integer heads, unique map keys in bytewise order of their encodings, and a re-encode equality check on decode. Maximum depth 32, with byte caps.
+* RFC 8949 deterministic CBOR: definite lengths, shortest integer heads, unique map keys in bytewise order of their encodings, and a re-encode equality check on decode. Maximum depth 32. Map keys are texts only, so their order is: shorter ones first, then by their bytes. A byte order mark in a text is a character like any other. One transition, statement, import or piece of evidence takes at most 1 MiB (1,048,576 bytes), and what holds many of them 16 MiB. Anything larger does not decode (`codec:invalid_cbor`). A genesis is one such value of at most 16 MiB, but it travels in the fact that binds the ledger, which Chronolog takes up to 2 MiB, and its rows are hex there: less than 1 MiB of rows gets through today. `LedgerSession.bind` refuses a larger one before it is signed (`LEDGER_GENESIS_TOO_LARGE`).
 * No floats, simple values other than `false`, `true` and `null`, negative integers or tags.
 * Every `U64` decodes to `bigint`. Every `U256` is `bstr(32)`, unsigned big-endian.
 * `PrincipalId`, digests, `ObjectId` and `ResourceId` are `bstr(32)`. An ML-DSA-65 key is `bstr(1952)` and a signature is `bstr(3309)`. `CasRef` = `['cas', bstr(32)]`.

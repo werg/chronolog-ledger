@@ -1,4 +1,4 @@
-import { asRecord, decodeLedgerCbor, expectTag, type CborVal } from './cbor.js'
+import { asRecord, decodeLedgerCbor, expectTag, MAX_PART_BYTES, type CborVal } from './cbor.js'
 import { fixedBytes } from './ids.js'
 import { bytesToU256, checkedUint, type U256 } from './u256.js'
 
@@ -64,3 +64,6 @@ export const casRef: Reader<readonly ['cas', Uint8Array]> = v => {
 }
 export const readValue = <T>(v: CborVal | Uint8Array, read: Reader<T>): T =>
   read(v instanceof Uint8Array ? decodeLedgerCbor(v) : v)
+/** One transition, statement, import or piece of evidence. */
+export const readPart = <T>(v: CborVal | Uint8Array, read: Reader<T>): T =>
+  read(v instanceof Uint8Array ? decodeLedgerCbor(v, MAX_PART_BYTES) : v)

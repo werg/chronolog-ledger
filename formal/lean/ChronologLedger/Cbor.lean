@@ -39,11 +39,19 @@ def headBytes (major n : Nat) : ByteArray :=
       else if n < 2^32 then (26, 4) else (27, 8)
     ByteArray.empty.push (base + tag).toUInt8 ++ bigEndian width n
 
-def maxCborBytes : Nat := 1048576
+/-- The most that one encoding holds, such as a request with many transitions. -/
+def maxCborBytes : Nat := 16777216
+/-- The most that one transition, statement, import or piece of evidence takes. -/
+def maxPartBytes : Nat := 1048576
 
 def appendBounded (a b : ByteArray) : Result ByteArray :=
   if a.size + b.size > maxCborBytes then .error "codec:byte_limit" else .ok (a ++ b)
 
+def CborVal.isText : CborVal → Bool
+  | .text _ => true
+  | _ => false
+
+/-- The one encoding of a value. A map's keys are texts, shorter ones first, then by their bytes, each once. -/
 def encodeAt : Nat → CborVal → Result ByteArray
   | 0, _ => .error "codec:depth_limit"
   | d+1, v => do
@@ -61,6 +69,7 @@ def encodeAt : Nat → CborVal → Result ByteArray
         out ← appendBounded out (← encodeAt d x)
       return out
     | .map kvs =>
+      unless kvs.all (·.1.isText) do throw "codec:key"
       let pairs ← kvs.mapM fun (k, x) => do pure (← encodeAt d k, x)
       let sorted := pairs.mergeSort (fun a b => !bytesLT b.1 a.1)
       unless strictlySorted bytesLT (sorted.map Prod.fst) do throw "codec:duplicate_key"
@@ -86,7 +95,7 @@ private theorem encode_swap (d : Nat) (k l : String) (a b : CborVal) :
     · exact .inl rfl
     · exact .inr ⟨_, rfl⟩
   rw [encodeAt, encodeAt]
-  simp only [List.mapM_cons, List.mapM_nil]
+  simp only [List.all_cons, List.all_nil, CborVal.isText, Bool.and_true, ↓reduceIte, pure_bind, List.mapM_cons, List.mapM_nil]
   rcases key k with hk | ⟨ek, hk⟩ <;> rcases key l with hl | ⟨el, hl⟩ <;> simp only [hk, hl, bind, Except.bind, pure, Except.pure]
   simp only [sort_two]
   have asymm : bytesLT ek el = true → bytesLT el ek = false := fun h => by
@@ -127,7 +136,7 @@ theorem encode_rows (tag k l : String) {α : Type} (f g : α → CborVal) (zs : 
     · rw [e, e', encode_swap 29]
   simp only [encodeLedgerCbor, fields, List.map_cons, List.map_nil]
   rw [encodeAt, encodeAt]
-  simp only [List.mapM_cons, List.mapM_nil]
+  simp only [List.all_cons, List.all_nil, CborVal.isText, Bool.and_true, ↓reduceIte, pure_bind, List.mapM_cons, List.mapM_nil]
   cases encodeAt 32 (.text tag) with
   | error e => rfl
   | ok t => simp only [bind, Except.bind, pure, Except.pure, List.mergeSort_singleton, List.forIn_cons, List.forIn_nil, rows, List.length_singleton, List.map_cons, List.map_nil]
@@ -178,11 +187,19 @@ private def decodeAt (bs : ByteArray) : Nat → Nat → Result (CborVal × Nat)
       return (.map kvs.reverse, pos)
     | _ => throw "codec:invalid_cbor"
 
+/-- The value `bs` is the one encoding of. -/
 def decodeLedgerCbor (bs : ByteArray) : Result CborVal := do
   if bs.size > maxCborBytes then throw "codec:byte_limit"
   let (v, stop) ← decodeAt bs 33 0
   if stop != bs.size || (← encodeLedgerCbor v) != bs then throw "codec:noncanonical"
   return v
+
+private def decodes (b : List UInt8) : Bool := (decodeLedgerCbor ⟨b.toArray⟩).toBool
+-- Keys are texts: no number, bytes, truth value, null or array
+#guard [[0xa1, 1, 0], [0xa1, 0x41, 0x61, 0], [0xa1, 0xf5, 0], [0xa1, 0xf6, 0], [0xa1, 0x80, 0], [0xa2, 1, 0, 0x61, 0x61, 0], [0xa2, 0x61, 0x61, 0, 1, 0]].all (!decodes ·)
+-- They rise, and none comes twice. A byte order mark is a character like any other
+#guard decodes [0xa2, 0x61, 0x62, 0, 0x62, 0x61, 0x61, 0] && !decodes [0xa2, 0x62, 0x61, 0x61, 0, 0x61, 0x62, 0] && !decodes [0xa2, 0x61, 0x61, 0, 0x61, 0x61, 0]
+#guard decodes [0x64, 0xef, 0xbb, 0xbf, 0x61] && decodes [0x64, 0x61, 0xef, 0xbb, 0xbf] && decodes [0x61, 0x61]
 
 def CborVal.field? (v : CborVal) (name : String) : Option CborVal :=
   match v with

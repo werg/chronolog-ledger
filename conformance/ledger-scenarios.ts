@@ -1,5 +1,5 @@
 import {
-  FINDING, freshObjectId, fromHex, sha256, statementDigest, statementType, toHex, txId, U64_MAX, utf8,
+  bytes as cborBytes, encodeLedgerCbor, encodeLedgerImport, encodeSignedStatement, encodeTransitionIntent, FINDING, freshObjectId, fromHex, MAX_PART_BYTES, sha256, statementDigest, statementType, toHex, txId, U64_MAX, utf8,
   type Capability, type CapabilitySpec, type ImportedRow, type IntentBody, type ObjectRef, type PredicateTarget, type OwnershipGuard, type ResourceEntry, type SignedStatement, type VersionedObject,
   type Withdrawal,
 } from '@chronolog-ledger/core'
@@ -680,6 +680,44 @@ export function refusedGeneses(): [name: string, code: string, genesis: Scenario
   ]
 }
 
+/** A datum written by hand, as the only output of a payment of Alice's to herself. */
+const datum = (w: World, hex: string): [IntentPlan, StepOptions] => [{ ...pay(w, 100n), outputs: [to(alice, w.cash(100n))] }, { edit: b => { b.proposedOutputs[0]!.datum = fromHex(hex) } }]
+/** A text that begins with a byte order mark, which is a character like any other. */
+export function byteOrderMark(): Scenario {
+  const w = world(), s = new Scenario('a byte order mark', w.genesis), [plan, options] = datum(w, '64efbbbf61')
+  // Chronolog's codec refuses it until 0.4.0, and then this throws: make it a vector of `encodings` like the others
+  s.run('at the start of a text', plan, 'codec:invalid_cbor@0', options)
+  return s
+}
+/** Which bytes are a value: the keys of a map, and how large a part of a transition may be. */
+function encodings(): Scenario[] {
+  const w = world(), s = new Scenario('encodings', w.genesis), good = pay(w, 100n), refused = 'codec:invalid_cbor@0'
+  for (const [name, code, hex] of [
+    ['a number as a key', refused, 'a10000'], ['bytes as a key', refused, 'a1410000'], ['true as a key', refused, 'a1f500'], ['null as a key', refused, 'a1f600'], ['an array as a key', refused, 'a18000'],
+    ['a text and a number as keys, the shorter first', refused, 'a26161001903e800'], ['a text and a number as keys, by their bytes', refused, 'a21903e800616100'],
+    ['a key twice', refused, 'a2616100616100'], ['keys in another order', refused, 'a2616200616100'], ['the longer key first', refused, 'a262616100616200'],
+    ['a byte order mark inside a text', 'accepted', '6461efbbbf'],
+  ] as const) {
+    const [plan, options] = datum(w, hex)
+    s.run(name, plan, code, options)
+  }
+  const part = new Scenario('parts of 1 MiB', w.genesis, { sources: SOURCES }), fill = (n: number) => encodeLedgerCbor(cborBytes(new Uint8Array(n)))
+  /** `make(n)` for the `n` that gives it exactly `size` bytes. */
+  const sized = <T>(size: number, make: (n: number) => T, bytes: (x: T) => Uint8Array) => make(size - (bytes(make(MAX_PART_BYTES >> 1)).length - (MAX_PART_BYTES >> 1)))
+  for (const [more, over] of [[0, false], [1, true]] as const) {
+    const size = MAX_PART_BYTES + more, is = over ? 'over' : 'at', code = (within: string) => over ? refused : within
+    // Nothing here is any good but its size, which a stage after the codec's shows
+    const padded = (n: number) => part.signed(good, { edit: b => { b.redeemersByTarget = [{ target: { kind: 'input', index: 0 }, redeemer: fill(n), fuelLimit: 0n }] } })
+    part.add(`a transition ${is} the limit`, encodeLedgerCbor(encodeTransitionIntent(sized(size, padded, x => encodeLedgerCbor(encodeTransitionIntent(x))))), [], code('predicate:unexpected_redeemer@5'))
+    const st = sized(size, n => signStatement(LEDGER, spec, fill(n), [alice]), x => encodeLedgerCbor(encodeSignedStatement(x)))
+    part.run(`a statement ${is} the limit`, { ...good, statements: [st] }, code('statement:malformed@2'))
+    part.run(`evidence ${is} the limit`, { ...good, statements: [signStatement(LEDGER, FINDING, encode(['yes']), [])] }, code('finding:not_found@5'), { evidence: [sized(size, fill, x => x)] })
+    const box = early.carry(box40), heavy = sized(size, n => encodeLedgerCbor(encodeLedgerImport({ ...box.value, proof: new Uint8Array(n) })), x => x)
+    part.run(`an import ${is} the limit`, good, code('import:mismatch@3'), { imports: [{ value: box.value, bytes: heavy }] })
+  }
+  return [s, part]
+}
+
 /** Stage 5: which predicates run, on what, and their answers. */
 function predicates(): Scenario[] {
   const w = world(), s = new Scenario('predicates', w.genesis), open = (count: bigint, more: Partial<IntentPlan> = {}): IntentPlan =>
@@ -1079,7 +1117,7 @@ function roles(): Scenario[] {
   })
   return [s, ...enough]
 }
-export const vectors = (): Scenario[] => [...syntax(), ...roles(), ...references(), ...capabilities(), ...conservation(), ...accounts(), ...grantsByObjects(), ...forged(), ...predicates(), ...decided(), ...imports(), ...escrows(), ...actScenarios()]
+export const vectors = (): Scenario[] => [...syntax(), ...encodings(), ...roles(), ...references(), ...capabilities(), ...conservation(), ...accounts(), ...grantsByObjects(), ...forged(), ...predicates(), ...decided(), ...imports(), ...escrows(), ...actScenarios()]
 
 // ---- Generated transitions --------------------------------------------------------------------
 

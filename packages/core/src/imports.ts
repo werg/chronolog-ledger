@@ -1,6 +1,6 @@
 import { encodeLedgerCbor, record, toCbor, type CborVal } from './cbor.js'
 import { fixedBytes, principalId, sha256, utf8 } from './ids.js'
-import { amount, byKind, digest, fields, list, oneOf, raw, readValue, signature, str, u64, type Reader } from './reader.js'
+import { amount, byKind, digest, fields, list, oneOf, raw, readPart, signature, str, u64, type Reader } from './reader.js'
 import { decodeVersionedObject, encodeVersionedObject, type VersionedObject } from './transition.js'
 import { checkedUint, u256ToBytes, type U256 } from './u256.js'
 import type { Bytes32, CommitteeConfig, CommitteeMember, ExecutionSignable, SettlementQC } from './types.js'
@@ -78,7 +78,7 @@ const readMember: Reader<CommitteeMember> = v => {
   return { pubKey, principalId: principalId(pubKey), weight }
 }
 const members = list(readMember)
-export const decodeLedgerImport = (v: CborVal | Uint8Array): LedgerImport => readValue(v, fields<LedgerImport>({
+export const decodeLedgerImport = (v: CborVal | Uint8Array): LedgerImport => readPart(v, fields<LedgerImport>({
   attestation: readAttestation, certificate: readCertificate, committee: x => ({ members: members(x) }),
   row: byKind<ImportedRow>({
     object: fields({ kind: oneOf('object'), object: x => decodeVersionedObject(x) }),

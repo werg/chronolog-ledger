@@ -1,7 +1,7 @@
 import { array, asRecord, bytes, encodeLedgerCbor, expectTag, record, text, toCbor, uint, type CborVal } from './cbor.js'
 import { encodeUtf8LenPrefixed, equalBytes, fixedBytes, prefixedHash, sha256, toHex, utf8 } from './ids.js'
 import { decodeLedgerImport, encodeLedgerImport, type ImportSource, type LedgerImport } from './imports.js'
-import { digest, fields, list, oneOf, raw, readValue, str, u64, type Reader } from './reader.js'
+import { digest, fields, list, oneOf, raw, readPart, readValue, str, u64, type Reader } from './reader.js'
 import { decodeSignedStatement, decodeTransitionIntent, encodeSignedStatement, encodeTransitionIntent, type SignedStatement, type TransitionIntent } from './transition.js'
 import type { Bytes32, U64 } from './types.js'
 
@@ -195,7 +195,7 @@ const EVIDENCE: Readonly<Record<Evidence['kind'], Reader<Evidence>>> = {
   step: fields({ kind: oneOf('step'), rules: raw, input: raw, after: digest, clockMs: u64, path: list(digest), witness: raw,
     before: (x: CborVal) => { if (x.tag === 'null') return null; const { path, ...leaf } = BEFORE(x); return { leaf, path } } }),
 }
-export const decodeEvidence = (b: Uint8Array): Evidence => readValue(b, v => {
+export const decodeEvidence = (b: Uint8Array): Evidence => readPart(b, v => {
   const kind = str(asRecord(v).kind) as Evidence['kind']
   if (!Object.hasOwn(EVIDENCE, kind)) throw new TypeError('evidence')
   return EVIDENCE[kind](v)

@@ -1,6 +1,6 @@
 //! Running a ledger's rules over nothing but part of its tables, as that ledger and any other can, and
 //! deciding from that whether a finding holds.
-use crate::cbor::{decode, encode};
+use crate::cbor::{decode, decode_part, encode};
 use crate::findings::{
     domain_hash, is_step, rules_hash, step_input_hash, steps_root, transaction_hash, Claim, Evidence, Finding, LedgerRules, OneStep, StepInput,
     StepLeaf, Transaction,
@@ -211,7 +211,7 @@ impl<B: Bench> Judge<'_, B> {
 /// someone else sent means no, on every replica alike. That this ledger's own tables are not at hand is a
 /// fault, and decides nothing.
 pub fn finding_holds(finding: &[u8], evidence: &[u8], here: &State, bench: &impl Bench) -> Rule<bool> {
-    let (Ok(finding), Ok(evidence)) = (decode(finding), decode(evidence)) else { return Ok(false) };
+    let (Ok(finding), Ok(evidence)) = (decode(finding), decode_part(evidence)) else { return Ok(false) };
     match (Judge { here, bench }).holds(&finding, &evidence) {
         Err(Stop::Refused(_) | Stop::Fault(Fault::State(_))) => Ok(false),
         decided => decided,

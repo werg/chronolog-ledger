@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { admitAs, createLogIdentity, reconcilePeerSessions } from '@chronolog/peer-session'
-import { fromHex, sha256, toHex, utf8 } from '@chronolog-ledger/core'
+import { encodeLedgerCbor, fromHex, sha256, text, toHex, utf8 } from '@chronolog-ledger/core'
 import { accountOf, allow, approve, asPerson, changeNow, person, PERSON_REF, personOf, readPerson, revoke, buildIntent, capture, deposit, ESCROW_REF, freshOutput, hold, keySigner, office, OFFICE_REF, officeOf, pay, asTreasury, payAll, placeHold, readOffice, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
 import { capability, owned, purchase } from '@chronolog-ledger/kit/testing'
 import { genesisState, type LedgerGenesis, type LedgerStateJson } from '@chronolog-ledger/ledger-program'
@@ -193,6 +193,21 @@ describe('an office on a page log', () => {
     expect(await run(spend(alice, bob))).toBe('predicate:rejected(1323)')
     await reconcilePeerSessions(a.session, b.session)
     expect(await b.read()).toEqual(await a.read())
+  }, 30_000)
+})
+
+describe('a genesis too large for a fact', () => {
+  it('is refused before anybody signs it', async () => {
+    const owner = createLogIdentity(), alice = keySigner(owner), { genesis: log, facts } = createLedgerLog({ creator: owner, createdAtMs: 100, finality: { signers: { roles: ['owner'] }, slackMs: SLACK, intervalMs: 0 } })
+    const a = await openLedger({ genesis: log, identity: owner, now: () => 100 })
+    await a.session.ingestPeerFacts('authority', facts)
+    const ledger = { logId: fromHex(log.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 1n }, { usd, coins } = purchase(ledger, alice, alice)
+    // Its rows take twice their bytes: 240 objects of 4 KB
+    const objects = Array.from({ length: 240 }, (_, i) => ({ ...coins[0]!, objectId: sha256(utf8('large ' + i)), resources: [], datum: encodeLedgerCbor(text('x'.repeat(4000))) }))
+    await expect(a.bind({ ...ledger, resources: [usd], objects })).rejects.toThrow(/^LEDGER_GENESIS_TOO_LARGE:/)
+    // Nothing was bound, so a smaller one still can be
+    await a.bind({ ...ledger, resources: [usd], objects: objects.slice(0, 2) })
+    expect(await a.objects()).toHaveLength(2)
   }, 30_000)
 })
 

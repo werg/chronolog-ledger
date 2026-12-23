@@ -12,7 +12,7 @@
  * (`status`, `readFinal`, `finalRelease`). Replicas sync peer to peer (`reconcilePeerSessions`).
  */
 import {
-  DEFAULT_RUNTIME_MANIFEST, domainLabel, domainPrivacyAt, domainUsesAt, isSequencePolicy, proposalIdOf, registryAt, sequenceBatchDigest, STANDARD_USES,
+  DEFAULT_RUNTIME_MANIFEST, domainLabel, domainPrivacyAt, domainUsesAt, isSequencePolicy, LOG_BATCH_BYTES, proposalIdOf, registryAt, sequenceBatchDigest, STANDARD_USES,
   type AuthorityAssertion, type DomainLogGenesis, type LogApplicationSession, type LogSession,
 } from '@chronolog/peer-session'
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
@@ -20,8 +20,8 @@ import {
   applicationEffectId, EFFECTS_PROGRAM_REF, EFFECTS_PROGRAM_SOURCE, effectPayloadDigest, readSessionEffects, type VerifiedEffectRelease,
 } from '@chronolog/peer-session/effects'
 import {
-  decodeGrantRecord, decodeVersionedObject, encodeLedgerCbor, encodeLedgerImport, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex, rulesHash, sha256, sigPayload, toHex, txId,
-  type GrantRecord, type IntentBody, type LedgerImport, type ResourceDescriptor, type SignedStatement, type TransitionIntent, type VersionedObject,
+  decodeGrantRecord, decodeVersionedObject, encodeLedgerCbor, encodeLedgerImport, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex, MAX_PART_BYTES, rulesHash, sha256, sigPayload, toHex, txId,
+  type CborVal, type GrantRecord, type IntentBody, type LedgerImport, type ResourceDescriptor, type SignedStatement, type TransitionIntent, type VersionedObject,
 } from '@chronolog-ledger/core'
 import {
   checkableRules, consumptionSlot, EMPTY_TABLES_ROOT, genesisState, isGenesisState, LEDGER_PROGRAM_FORMAT, LedgerState, prollyTablesBackend, readConfig, tableKey,
@@ -97,12 +97,16 @@ export interface LedgerTransition {
   readonly evidence?: readonly Uint8Array[]
 }
 
+/** What the first state may take of the fact that binds it, whose rows are hex there: under 1 MiB of rows. The rest of the fact is small. */
+export const MAX_GENESIS_BYTES = LOG_BATCH_BYTES - 64 * 1024
+/** One larger than every replica takes is an error here, before anybody writes it. */
+const part = (x: CborVal) => toHex(encodeLedgerCbor(x, MAX_PART_BYTES))
 export function transitionPayload(t: LedgerTransition): TransitionPayload {
   return {
-    intent: toHex(encodeLedgerCbor(encodeTransitionIntent(t.intent))),
+    intent: part(encodeTransitionIntent(t.intent)),
     keys: t.keys.map(toHex),
-    ...(t.statements?.length ? { statements: t.statements.map(s => toHex(encodeLedgerCbor(encodeSignedStatement(s)))) } : {}),
-    ...(t.imports?.length ? { imports: t.imports.map(x => toHex(encodeLedgerCbor(encodeLedgerImport(x)))) } : {}),
+    ...(t.statements?.length ? { statements: t.statements.map(s => part(encodeSignedStatement(s))) } : {}),
+    ...(t.imports?.length ? { imports: t.imports.map(x => part(encodeLedgerImport(x))) } : {}),
     ...(t.evidence?.length ? { evidence: t.evidence.map(toHex) } : {}),
   }
 }
@@ -299,11 +303,13 @@ export class LedgerSession {
   async bind(genesis: LedgerGenesis, options: { config?: LedgerProgramConfig; destinations?: readonly string[] } = {}) {
     const config = options.config ?? this.config()
     if (!equalBytes(fromHex(config.logId), genesis.logId) || config.domainId !== genesis.domainId) throw new Error('ledger genesis does not match its config')
+    const initialState = genesisState(genesis), bytes = JSON.stringify(initialState).length
+    if (bytes > MAX_GENESIS_BYTES) throw new Error(`LEDGER_GENESIS_TOO_LARGE:${bytes}>${MAX_GENESIS_BYTES} (bind it with less, and add the rest by transitions)`)
     const effects = { format: 'chronolog-effect-program/v1', source: { topic: 'ledger', query: 'intention' },
       capability: 'writer', destinations: [...(options.destinations ?? ['payouts'])].sort() }
     await this.act('ledger bind', [
       { relation: 'bind', domain: this.domain, topic: 'ledger', module: this.refs.program, exportName: 'default', imports: {},
-        builtins: LEDGER_BUILTINS, initialState: genesisState(genesis), config },
+        builtins: LEDGER_BUILTINS, initialState, config },
       { relation: 'bind', domain: this.domain, topic: 'effects', module: EFFECTS_PROGRAM_REF, exportName: 'effects', imports: {},
         builtins: LEDGER_BUILTINS, initialState: {}, config: effects },
       { relation: 'seal', action: 'bind', resource: 'effects' },

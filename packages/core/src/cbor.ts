@@ -1,6 +1,6 @@
 // The ledger profile over Chronolog's canonical CBOR encoder.
 import {
-  assertCanonicalCbor, CanonicalError, DEFAULT_DECODE_LIMITS, encodeCanonicalCbor, type CborMapKey, type CborValue,
+  assertCanonicalCbor, CanonicalError, DEFAULT_DECODE_LIMITS, encodeCanonicalCbor, type CborValue,
 } from '@chronolog/peer-session/canonical'
 import { checkedUint, U64_MAX } from './u256.js'
 
@@ -14,7 +14,10 @@ export type CborVal =
   | { tag: 'map'; entries: [CborVal, CborVal][] }
 
 export const MAX_CBOR_DEPTH = 32
+/** What holds many transitions, such as a request. */
 export const MAX_CBOR_BYTES = 16 * 1024 * 1024
+/** One transition, statement, import or piece of evidence. */
+export const MAX_PART_BYTES = 1024 * 1024
 export const uint = (value: bigint): CborVal => ({ tag: 'uint', value: checkedUint(value) })
 export const bytes = (value: Uint8Array): CborVal => ({ tag: 'bytes', value })
 export const text = (value: string): CborVal => ({ tag: 'text', value })
@@ -61,7 +64,7 @@ function limit(n: number): number {
 }
 
 // The ledger's tagged values are a view over Chronolog's canonical CBOR (`@chronolog/canonical`).
-// The ledger profile is narrower: unsigned integers up to 2^64 - 1, no bignums, depth at most 32.
+// The ledger profile is narrower: unsigned integers up to 2^64 - 1, no bignums, texts as map keys, depth at most 32.
 function toCanonical(v: CborVal, depth: number): CborValue {
   if (depth > MAX_CBOR_DEPTH) throw new RangeError('CBOR depth')
   switch (v?.tag) {
@@ -72,11 +75,10 @@ function toCanonical(v: CborVal, depth: number): CborValue {
     case 'bytes': if (!(v.value instanceof Uint8Array)) throw new TypeError('CBOR bytes'); return v.value
     case 'array': return v.items.map(item => toCanonical(item, depth + 1))
     case 'map': {
-      const m = new Map<CborMapKey, CborValue>()
+      const m = new Map<string, CborValue>()
       for (const [k, item] of v.entries) {
-        const key = toCanonical(k, depth + 1)
-        if (typeof key !== 'bigint' && typeof key !== 'string' && !(key instanceof Uint8Array)) throw new TypeError('unsupported CBOR map key')
-        m.set(key, toCanonical(item, depth + 1))
+        if (k.tag !== 'text' || typeof k.value !== 'string') throw new TypeError('unsupported CBOR map key')
+        m.set(k.value, toCanonical(item, depth + 1))
       }
       return m
     }
@@ -95,8 +97,10 @@ function fromCanonical(v: CborValue, depth: number): CborVal {
   if (typeof v === 'string') return text(v)
   if (v instanceof Uint8Array) return bytes(new Uint8Array(v))
   if (Array.isArray(v)) return array(v.map(item => fromCanonical(item, depth + 1)))
-  return map([...(v as ReadonlyMap<CborMapKey, CborValue>)].map(([k, item]) =>
-    [fromCanonical(k, depth + 1), fromCanonical(item, depth + 1)]))
+  return map([...(v as ReadonlyMap<unknown, CborValue>)].map(([k, item]) => {
+    if (typeof k !== 'string') throw new TypeError('unsupported CBOR map key')
+    return [text(k), fromCanonical(item, depth + 1)]
+  }))
 }
 
 const rethrow = (error: unknown): never => {

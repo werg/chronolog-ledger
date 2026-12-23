@@ -194,6 +194,7 @@ fn parse(input: &mut &[u8], depth: u8) -> Result<V> {
             for _ in 0..len {
                 let start = *input;
                 let k = parse(input, depth + 1)?;
+                let V::Text(_) = k else { return Err(INVALID) };
                 let key = &start[..start.len() - input.len()];
                 if prev.is_some_and(|p: &[u8]| p >= key) {
                     return Err(INVALID);

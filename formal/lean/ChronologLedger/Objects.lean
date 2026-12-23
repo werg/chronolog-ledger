@@ -684,5 +684,8 @@ def decodeAs {α : Type} (read : CborVal → Result α) (b : ByteArray) : Result
   match decodeLedgerCbor b with
   | .ok v => read v
   | .error _ => .error Read.invalid
+/-- The same for what has a size limit of its own: a transition, a statement, an import. -/
+def decodePart {α : Type} (read : CborVal → Result α) (b : ByteArray) : Result α :=
+  if b.size > maxPartBytes then .error Read.invalid else decodeAs read b
 
 end ChronologLedger

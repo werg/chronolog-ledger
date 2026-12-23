@@ -1,7 +1,7 @@
 //! What the Lean oracle answers (`formal/lean/Oracle/Main.lean`), answered by the ledger's rules in Rust, in
 //! the same words: the suites give both the same lines and compare the answers.
 use crl_core::cbor::V;
-use ledger::cbor::{decode, encode, whole, Canonical, Cbor, Malformed, Read, Reader};
+use ledger::cbor::{decode, decode_part, encode, whole, Canonical, Cbor, Malformed, MAX_PART_BYTES, Read, Reader};
 use ledger::genesis::{genesis_rows, Genesis};
 use ledger::ids::{hex, sha256, signed_payload, Id, PublicKey};
 use ledger::imports::{ImportSource, LedgerImport};
@@ -128,11 +128,14 @@ fn refused(code: &str, stage: u8, fuel: u64) -> Answer {
 /// Run a step on the rows and write what it leaves; none for a fault, which no request of the suites causes.
 fn run(q: &mut Request, at: usize) -> Option<Answer> {
     let s = &q.steps[at];
-    let all = |xs: &[Rc<[u8]>]| -> Read<Vec<SignedStatement>> { xs.iter().map(|b| decode(b)).collect() };
-    let imports: Read<Vec<LedgerImport>> = s.imports.iter().map(|b| decode(b)).collect();
-    let (Ok(intent), Ok(statements), Ok(imports)) = (decode::<TransitionIntent>(&s.intent), all(&s.statements), imports) else {
+    let all = |xs: &[Rc<[u8]>]| -> Read<Vec<SignedStatement>> { xs.iter().map(|b| decode_part(b)).collect() };
+    let imports: Read<Vec<LedgerImport>> = s.imports.iter().map(|b| decode_part(b)).collect();
+    let (Ok(intent), Ok(statements), Ok(imports)) = (decode_part::<TransitionIntent>(&s.intent), all(&s.statements), imports) else {
         return Some(refused("codec:invalid_cbor", 0, 0));
     };
+    if s.evidence.iter().any(|e| e.len() > MAX_PART_BYTES) {
+        return Some(refused("codec:invalid_cbor", 0, 0));
+    }
     // A key of another length is nobody's
     let keys: Vec<PublicKey> = s.keys.as_ref().unwrap_or(&q.keys).iter().filter_map(|k| decode(&encode(k)).ok()).collect();
     let holds = |finding: &[u8], evidence: &[u8], here: &State| finding_holds(finding, evidence, here, &Double);

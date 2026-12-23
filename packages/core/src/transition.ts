@@ -1,7 +1,7 @@
 import { array, bytes, encodeLedgerCbor, record, toCbor, type CborVal } from './cbor.js'
 import { encodeUtf8LenPrefixed, fixedBytes, prefixedHash, sha256 } from './ids.js'
 import {
-  amount, byKind, canonical, casRef, checkIndex, digest, fields, flag, indexUpTo, list, nullable, oneOf, readValue,
+  amount, byKind, canonical, casRef, checkIndex, digest, fields, flag, indexUpTo, list, nullable, oneOf, readPart, readValue,
   signature, str, u32, u64, type Reader,
 } from './reader.js'
 import { checkedUint, u256ToBytes, type U256 } from './u256.js'
@@ -389,12 +389,12 @@ const readBody = fields<IntentBody>({
 type Encoded = CborVal | Uint8Array
 export const decodeIntentBody = (v: Encoded) => readValue(v, readBody)
 export const decodeTransitionIntent = (v: Encoded) =>
-  readValue(v, fields<TransitionIntent>({ body: readBody, signatures: list(signature) }))
+  readPart(v, fields<TransitionIntent>({ body: readBody, signatures: list(signature) }))
 export const decodeVersionedObject = (v: Encoded) => readValue(v, fields<VersionedObject>({
   ...content, objectId: digest, version: u64, domainId: str,
   provenance: fields<VersionedObject['provenance']>({ originLogId: digest, originDomainId: str, createdTxId: digest }),
 }))
-export const decodeSignedStatement = (v: Encoded) => readValue(v, fields<SignedStatement>({
+export const decodeSignedStatement = (v: Encoded) => readPart(v, fields<SignedStatement>({
   core: fields<StatementCore>({ logId: digest, domainId: str, authorityCutMs: u64, typeId: digest, signers: list(digest), payload: canonical }),
   signatures: list(signature),
 }))
