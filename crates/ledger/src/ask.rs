@@ -1,0 +1,294 @@
+//! Things and their programs (Spec 04). A thing is an account whose word is its program's. An entry asks it, the program answers with what it lets go,
+//! what it must get and how its state changes, and the kernel carries out all answers at once or none.
+//!
+//! These are the words that the kernel and a program share, so whoever writes one in Rust uses this very file (`crates/contract`).
+use crate::cbor::{decode, encode, place};
+use crate::ids::{asset_principal, thing_id, Amount, DomainId, Id};
+use crate::imports::{Imported, ImportedRow};
+use crate::rows::{fixed, Go, Goes, Laid, Row, Source, Terms, To, Want, MAX_TAKES, MAX_WANTS};
+use crate::state::{refuse, require, Fault, Host, Module, OrRefuse, Rule, State, Stop, Topic};
+use crate::supply::{Definitions, Supply};
+use crate::topics::{How, Uses};
+use crate::types::{Definition, IntentBody, StatementCore};
+use crate::{choice, record};
+use alloc::{format, rc::Rc, vec::Vec};
+
+/// How many things an entry may ask, each once.
+pub const MAX_ASKS: usize = 16;
+/// How many rows all asks of an entry may name together, so that nothing which is refused by its form names more topics than a host takes.
+pub const MAX_ASKED_ROWS: usize = 64;
+/// The same for one ask, of each kind.
+pub const MAX_OF_ASK: usize = 16;
+pub const MAX_INPUT_BYTES: usize = 16 * 1024;
+pub const MAX_KEY_BYTES: usize = 64;
+pub const MAX_VALUE_BYTES: usize = 4096;
+pub const MAX_PROGRAM_BYTES: usize = 256 * 1024;
+pub const MAX_ANSWER_BYTES: usize = 128 * 1024;
+
+record! {
+    /// A row of a thing's state. `at`: whose. None: its own.
+    StateKey { at: Option<Id> = "at", key: Rc<[u8]> = "key", }
+}
+record! {
+    /// An account that the answer may pay in this asset. None: the thing itself.
+    Pays { of: Id = "of", to: Option<Id> = "to", }
+}
+record! { Ask {
+    /// How many rows its answer may lay.
+    lays: u32 = "lays",
+    pays: Vec<Pays> = "pays",
+    /// What is wanted of it, in its program's own words.
+    input: Rc<[u8]> = "input",
+    /// The rows of state that it is shown, and of which it may write its own.
+    reads: Vec<StateKey> = "reads",
+    /// None: a new one begins here.
+    thing: Option<Id> = "thing",
+    /// The most work it may take, all of which is paid for.
+    units: u32 = "units",
+    /// The one its asker has agreed to.
+    program: Id = "program",
+} }
+
+record! { ShownRow { laid: Option<Laid> = "laid", owner: Id = "owner", amount: Amount = "amount", resource_id: Id = "resourceId", } }
+record! {
+    /// What a signer lets go.
+    ShownTake { by: Id = "by", to: Goes = "to", row: u32 = "row", laid: Option<Laid> = "laid", amount: Amount = "amount", }
+}
+record! {
+    /// A row of state that the ask named, with what stands there. Whoever asks chooses which these are, so a program has to go by the name.
+    ShownState { at: Option<Id> = "at", key: Rc<[u8]> = "key", value: Option<Rc<[u8]>> = "value", }
+}
+record! { ShownStatement { id: Id = "id", core: StatementCore = "core", } }
+record! {
+    /// What another ledger holds, for the thing `by` to act on.
+    ShownImport {
+        by: Id = "by", id: Id = "id", row: ImportedRow = "row", root: Id = "root", log_id: Id = "logId", domain_id: DomainId = "domainId", committee: Id = "committee",
+        through_ms: u64 = "throughMs",
+    }
+}
+record! { ShownAsk { input: Rc<[u8]> = "input", thing: Id = "thing", program: Id = "program", } }
+record! { ShownDefinition { id: Id = "id", definition: Definition = "definition", } }
+record! {
+    /// All that a program is told. It is the same for every thing that is asked, but for `me` and `state`.
+    Question {
+        me: Id = "me",
+        tx: Id = "tx",
+        log: Id = "log",
+        asks: Vec<ShownAsk> = "asks",
+        at_ms: u64 = "atMs",
+        plan: Id = "plan",
+        rows: Vec<ShownRow> = "rows",
+        /// The rows of state it asked for, in that order.
+        state: Vec<ShownState> = "state",
+        takes: Vec<ShownTake> = "takes",
+        wants: Vec<Want> = "wants",
+        domain: DomainId = "domain",
+        defined: Vec<ShownDefinition> = "defined",
+        imports: Vec<ShownImport> = "imports",
+        signers: Vec<Id> = "signers",
+        statements: Vec<ShownStatement> = "statements",
+    }
+}
+
+record! {
+    /// So much of a row goes to somebody, by the thing's word.
+    Gives { to: Goes = "to", row: u32 = "row", laid: Option<Laid> = "laid", amount: Amount = "amount", }
+}
+record! {
+    /// What the thing must get from others in all.
+    Gets { of: Id = "of", form: Option<Terms> = "form", amount: Amount = "amount", }
+}
+record! {
+    /// A row of its state by the place among those it asked for, and what stands there from now on.
+    Puts { at: u32 = "at", value: Option<Rc<[u8]>> = "value", }
+}
+choice! { Answer {
+    /// The number is the program's own.
+    No = "no" { number: u32 = "number" },
+    Yes = "yes" {
+        /// The mark of what this entry carries out may lie with it (Spec 14 §3). Whoever may do anything at all with a thing could otherwise use up an id
+        /// that somebody can guess, such as a bill's number.
+        once: bool = "once",
+        /// It is no thing any more.
+        over: bool = "over",
+        state: Vec<Puts> = "state",
+        takes: Vec<Gives> = "takes",
+        wants: Vec<Gets> = "wants",
+        /// The program it has from now on, which the entry brings.
+        becomes: Option<Id> = "becomes"
+    },
+} }
+
+impl Question {
+    /// What the entry tells whoever is asked now.
+    pub fn input(&self) -> &[u8] {
+        self.asks.iter().find(|a| a.thing == self.me).map_or(&[], |a| &a.input)
+    }
+}
+impl ShownRow {
+    pub fn of(r: &Row) -> Self {
+        Self { laid: r.laid.clone(), owner: r.owner, amount: Amount::from_u128(r.n), resource_id: r.what }
+    }
+}
+impl ShownTake {
+    pub fn of(t: &Go) -> Self {
+        let to = match t.to {
+            To::One(id) => Goes::One { id },
+            To::Supply(Supply { resource_id, unit }) => Goes::Supply { unit, resource_id },
+        };
+        Self { by: t.by, to, row: place(t.row), laid: t.laid.clone(), amount: Amount::from_u128(t.n) }
+    }
+}
+impl ShownImport {
+    pub fn of(x: &Imported) -> Self {
+        let a = &x.from.certified.attestation;
+        Self {
+            by: x.by, id: x.id, row: x.from.row.clone(), root: a.state_root, log_id: a.log_id, domain_id: a.domain_id.clone(), committee: a.committee, through_ms: a.through_ms,
+        }
+    }
+}
+
+/// The thing that ask `i` is for. One that begins here is called by the transaction and its place.
+pub fn thing_of(ask: &Ask, tx: &Id, i: usize) -> Id {
+    ask.thing.unwrap_or_else(|| thing_id(tx, place(i)))
+}
+/// The number that the `j`th row which ask `i` lays has among all of the transaction.
+pub fn laid_place(i: usize, j: usize) -> u32 {
+    place(MAX_TAKES + MAX_OF_ASK * i + j)
+}
+
+/// Stage 1.
+pub fn check_shapes(b: &IntentBody) -> Rule<()> {
+    let once = |x: &Ask, key: &StateKey, before: &[StateKey]| {
+        (1..=MAX_KEY_BYTES).contains(&key.key.len()) && key.at.is_none_or(|at| Some(at) != x.thing) && !before.contains(key)
+    };
+    let formed = |(i, x): (usize, &Ask)| {
+        x.input.len() <= MAX_INPUT_BYTES
+            && x.lays as usize <= MAX_OF_ASK
+            && x.pays.len() <= MAX_OF_ASK
+            && x.reads.len() <= MAX_OF_ASK
+            && x.reads.iter().enumerate().all(|(j, key)| once(x, key, &x.reads[..j]))
+            && (x.thing.is_none() || !b.asks[..i].iter().any(|y| y.thing == x.thing))
+    };
+    let rows: usize = b.asks.iter().map(|x| x.lays as usize + x.pays.len() + x.reads.len()).sum();
+    require(b.asks.len() <= MAX_ASKS && b.asks.iter().enumerate().all(formed) && rows <= MAX_ASKED_ROWS, "ask:malformed")
+}
+
+/// A thing that is asked.
+pub struct Thing<'a> {
+    pub id: Id,
+    pub ask: &'a Ask,
+    pub state: Vec<ShownState>,
+}
+/// The things an entry asks, as they are.
+pub fn things<'a>(state: &State, b: &'a IntentBody, tx: &Id) -> Rule<Vec<Thing<'a>>> {
+    let thing = |(i, ask): (usize, &'a Ask)| {
+        let id = thing_of(ask, tx, i);
+        if ask.thing.is_some() {
+            require(state.thing(&id)?.or_refuse("ask:absent")? == ask.program, "ask:other_program")?;
+        }
+        let rows = ask.reads.iter().map(|k| Ok(ShownState { at: k.at, key: k.key.clone(), value: state.said(&k.at.unwrap_or(id), &k.key)? })).collect::<Rule<_>>()?;
+        Ok(Thing { id, ask, state: rows })
+    };
+    b.asks.iter().enumerate().map(thing).collect()
+}
+
+/// What all answers come to.
+#[derive(Default)]
+pub struct Heard {
+    pub takes: Vec<Go>,
+    pub wants: Vec<Want>,
+    /// By the place of the ask.
+    pub said: Vec<Said>,
+}
+pub struct Said {
+    pub once: bool,
+    pub over: bool,
+    pub state: Vec<Puts>,
+    pub becomes: Option<Id>,
+}
+/// Puts its question to every thing. Whoever runs this is told of all that are not answered yet before it stops.
+pub fn put(things: &[Thing], all: &Question, program: &dyn Fn(&Id) -> Rule<Option<Rc<[u8]>>>, host: &impl Host) -> Rule<Vec<Answer>> {
+    let mut answers = Vec::with_capacity(things.len());
+    let mut waits = false;
+    for thing in things {
+        let bytes = program(&thing.ask.program)?.or_refuse("ask:unknown_program")?;
+        let question = Question { me: thing.id, state: thing.state.clone(), ..all.clone() };
+        match host.ask(&Module::Held { id: thing.ask.program, bytes, units: thing.ask.units }, &encode(&question)) {
+            Err(Stop::Fault(Fault::Asked)) => waits = true,
+            Err(stop) => return Err(stop),
+            Ok(said) => answers.push(said.filter(|b| b.len() <= MAX_ANSWER_BYTES).and_then(|b| decode::<Answer>(&b).ok())),
+        }
+    }
+    if waits {
+        return Err(Stop::Fault(Fault::Asked));
+    }
+    answers.into_iter().map(|a| a.or_refuse("ask:no_answer")).collect()
+}
+
+/// Whether it is an answer at all, whatever the entry named.
+fn is_formed(over: bool, becomes: &Option<Id>, state: &[Puts], takes: &[Gives], wants: &[Gets]) -> bool {
+    let some = |n: &Amount| *n > Amount::ZERO && n.is_u128();
+    let laid = |l: &Laid| fixed(&l.terms) && l.form.as_ref().is_none_or(fixed);
+    let goes = |t: &Gives| match &t.to {
+        Goes::One { .. } => true,
+        Goes::Supply { .. } => t.laid.is_none(),
+        Goes::Ask { .. } => false,
+    };
+    !(over && becomes.is_some())
+        && state.windows(2).all(|w| w[0].at < w[1].at)
+        && state.iter().all(|p| p.value.as_ref().is_none_or(|v| (1..=MAX_VALUE_BYTES).contains(&v.len())))
+        && takes.len() <= MAX_TAKES
+        && takes.iter().all(|t| some(&t.amount) && goes(t) && t.laid.as_ref().is_none_or(laid))
+        && wants.len() <= MAX_WANTS
+        && wants.iter().all(|w| some(&w.amount) && w.form.as_ref().is_none_or(fixed))
+}
+/// What the answers say, if they keep to what the entry named: who may be paid, how many rows are laid, whose state is written.
+pub fn hear(b: &IntentBody, things: &[Thing], answers: Vec<Answer>, rows: &[Row], uses: &Uses, definitions: &Definitions, brought: &[Id]) -> Rule<Heard> {
+    let mut heard = Heard::default();
+    for (i, (thing, answer)) in things.iter().zip(answers).enumerate() {
+        let (once, over, state, takes, wants, becomes) = match answer {
+            Answer::No { number } => return Err(Stop::Refused(format!("ask:no({number})").into())),
+            Answer::Yes { once, over, state, takes, wants, becomes } => (once, over, state, takes, wants, becomes),
+        };
+        require(is_formed(over, &becomes, &state, &takes, &wants), "ask:no_answer")?;
+        let own = |at: &Puts| thing.ask.reads.get(at.at as usize).is_some_and(|key| key.at.is_none());
+        require(state.iter().all(own) && becomes.is_none_or(|id| brought.contains(&id)), "ask:beyond")?;
+        let mut lays = 0;
+        for t in takes {
+            let row = rows.get(t.row as usize).or_refuse("ask:beyond")?;
+            let mints = b.rows.get(t.row as usize).and_then(Source::supply);
+            let by = match &mints {
+                Some(of) => {
+                    let by = asset_principal(&of.resource_id);
+                    definitions.may_mint(of, &by, |issuer| *issuer == thing.id)?;
+                    by
+                }
+                None => thing.id,
+            };
+            let to = match &t.to {
+                Goes::One { id } => {
+                    let named = |p: &Pays| p.of == row.what && p.to.unwrap_or(thing.id) == *id;
+                    require(t.laid.is_some() || thing.ask.pays.iter().any(named), "ask:beyond")?;
+                    To::One(*id)
+                }
+                Goes::Supply { unit, resource_id } => {
+                    let of = Supply { resource_id: *resource_id, unit: *unit };
+                    require(uses.how(&Topic::Supply(*resource_id)) == Some(How::Write) && mints.is_none(), "ask:beyond")?;
+                    require(row.what == of.what(), "supply:wrong_asset")?;
+                    To::Supply(of)
+                }
+                Goes::Ask { .. } => return refuse("ask:no_answer"),
+            };
+            let place = laid_place(i, lays);
+            if t.laid.is_some() {
+                require(lays < thing.ask.lays as usize, "ask:beyond")?;
+                lays += 1;
+            }
+            heard.takes.push(Go { by, to, row: t.row as usize, n: t.amount.low(), laid: t.laid, mints, place });
+        }
+        heard.wants.extend(wants.into_iter().map(|w| Want { of: w.of, to: thing.id, form: w.form, n: w.amount }));
+        heard.said.push(Said { once, over, state, becomes });
+    }
+    Ok(heard)
+}

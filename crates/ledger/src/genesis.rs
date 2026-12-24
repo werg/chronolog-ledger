@@ -1,17 +1,15 @@
-//! What a ledger starts from: the predicates it may run, definitions, objects and account balances.
+//! What a ledger starts from: programs, things with their state, definitions and account balances.
 //!
 //! The same genesis is right in every log (Spec 05 §4). It has names where a log, its creator or something of the
 //! genesis itself would stand, and says nothing that follows from the rest.
-use crate::capabilities::{check_shape, issued, root_revoker};
 use crate::cbor::{decode, encode, ensure, head, whole, write_text, Canonical, Cbor, Malformed, Read, Reader, MAX_DEPTH};
-use crate::ids::{content_ref, fresh_object_id, genesis_id, object_principal, sha256, Amount, DomainId, Id};
+use crate::ids::{content_ref, genesis_id, thing_id, Amount, DomainId, Id};
 use crate::record;
-use crate::kernel::MAX_DATUM_BYTES;
+use crate::ask::{MAX_KEY_BYTES, MAX_VALUE_BYTES};
+use crate::kernel::is_program;
 use crate::state::{require, Balance, Fault, OrRefuse, Rows, Rule, State, Stop, Table, Topic};
 use crate::supply::{self, check_descriptor, Definitions, Supply, NO_SUPPLY};
-use crate::types::{
-    Capability, CapabilitySpec, Definition, MintedBy, Ownership, Mark, Marked, ResourceKind, VersionedObject,
-};
+use crate::types::{Definition, Mark, Marked, MintedBy, ResourceKind};
 use alloc::{rc::Rc, vec::Vec};
 
 /// A value inside a record, kept as its bytes.
@@ -38,16 +36,18 @@ record! {
     /// So much of an asset, or one unit of a collection.
     GenesisAccount { unit: Option<Id> = "unit", owner: Id = "owner", amount: Amount = "amount", resource_id: Id = "resourceId", }
 }
-record! { GenesisObject {
-    datum: Value = "datum",
-    ownership: Ownership = "ownership",
-    capability: Option<Capability> = "capability",
-} }
+record! {
+    /// The value is one of CBOR, so that names can stand in it, and what the state holds is its bytes.
+    StateRow { key: Rc<[u8]> = "key", value: Value = "value", }
+}
+record! {
+    /// A thing with what stands in its state from the start.
+    GenesisThing { state: Vec<StateRow> = "state", program: Id = "program", }
+}
 record! { GenesisResource {
     kind: ResourceKind = "kind",
     salt: Id = "salt",
     issuer: Id = "issuer",
-    program: Option<Id> = "program",
     minted_by: MintedBy = "mintedBy",
     max_supply: Option<Amount> = "maxSupply",
     metadata_digest: Id = "metadataDigest",
@@ -55,9 +55,9 @@ record! { GenesisResource {
 } }
 /// The parts of a genesis as they are written, names and all.
 struct Written<'a> {
-    objects: Vec<&'a [u8]>,
+    things: Vec<&'a [u8]>,
     accounts: Vec<&'a [u8]>,
-    programs: Vec<Canonical>,
+    programs: Vec<Rc<[u8]>>,
     resources: Vec<&'a [u8]>,
 }
 fn written<'a>(r: &mut Reader<'a>) -> Read<Written<'a>> {
@@ -66,9 +66,9 @@ fn written<'a>(r: &mut Reader<'a>) -> Read<Written<'a>> {
         (0..r.array()?).map(|_| any(r)).collect()
     }
     r.fields(4)?;
-    let (objects, accounts) = (parts(r, "objects")?, parts(r, "accounts")?);
+    let (things, accounts) = (parts(r, "things")?, parts(r, "accounts")?);
     r.key("programs")?;
-    Ok(Written { objects, accounts, programs: Cbor::read(r)?, resources: parts(r, "resources")? })
+    Ok(Written { things, accounts, programs: Cbor::read(r)?, resources: parts(r, "resources")? })
 }
 
 /// The tag around a name: `LEDG`.
@@ -76,7 +76,7 @@ const NAME: u64 = 0x4c45_4447;
 /// What the names of a genesis stand for.
 struct Names<'a> {
     place: &'a Place,
-    objects: Vec<Id>,
+    things: Vec<Id>,
     /// None yet while the resources themselves are read.
     resources: Vec<Id>,
 }
@@ -88,13 +88,11 @@ impl Names<'_> {
         let (parts, id) = match name {
             "log" => (1, self.place.log_id),
             "creator" => (1, self.place.creator),
-            "domainHash" => (1, sha256(self.place.domain_id.as_bytes())),
             "domain" => {
                 self.place.domain_id.write(out);
                 return ensure(n == 1);
             }
-            "object" => (2, which(&self.objects)?),
-            "account" => (2, object_principal(&which(&self.objects)?)),
+            "thing" => (2, which(&self.things)?),
             "resource" => (2, which(&self.resources)?),
             _ => return Err(Malformed),
         };
@@ -162,24 +160,13 @@ fn any<'a>(r: &mut Reader<'a>) -> Read<&'a [u8]> {
 fn read_genesis(place: &Place, genesis: &[u8]) -> Read<Genesis> {
     let w = whole(genesis, written)?;
     let id = genesis_id(&place.log_id, &place.domain_id);
-    let objects = (0..w.objects.len()).map(|i| fresh_object_id(&id, crate::cbor::place(i))).collect();
-    let mut names = Names { place, objects, resources: Vec::new() };
+    let things = (0..w.things.len()).map(|i| thing_id(&id, crate::cbor::place(i))).collect();
+    let mut names = Names { place, things, resources: Vec::new() };
     let resources: Vec<Definition> = names.all::<GenesisResource>(&w.resources)?.into_iter().map(|d| place.define(d)).collect();
     names.resources = resources.iter().map(Definition::id).collect();
     let accounts = names.all::<GenesisAccount>(&w.accounts)?;
-    let object = |(o, object_id): (GenesisObject, &Id)| {
-        let mut o = VersionedObject {
-            datum: o.datum.0,
-            version: 0,
-            object_id: *object_id,
-            ownership: o.ownership,
-            capability: o.capability,
-        };
-        o.sort();
-        o
-    };
-    let objects = names.all::<GenesisObject>(&w.objects)?.into_iter().zip(&names.objects).map(object).collect();
-    Ok(Genesis { domain_id: place.domain_id.clone(), log_id: place.log_id, programs: w.programs, resources, accounts, objects })
+    let things = names.things.iter().copied().zip(names.all::<GenesisThing>(&w.things)?).collect();
+    Ok(Genesis { things, domain_id: place.domain_id.clone(), log_id: place.log_id, programs: w.programs, resources, accounts })
 }
 impl Place {
     fn define(&self, d: GenesisResource) -> Definition {
@@ -189,7 +176,6 @@ impl Place {
             kind: d.kind,
             salt: d.salt,
             issuer: d.issuer,
-            program: d.program,
             minted_by: d.minted_by,
             max_supply: d.max_supply,
             metadata_digest: d.metadata_digest,
@@ -197,23 +183,14 @@ impl Place {
         }
     }
 }
-impl VersionedObject {
-    /// Put the ledger's own lists in their order, since nobody can sort names.
-    fn sort(&mut self) {
-        if let Some(CapabilitySpec::Mint { resources }) = self.capability.as_mut().map(|c| &mut c.spec) {
-            resources.sort();
-        }
-    }
-}
-
 /// A genesis for one ledger.
 struct Genesis {
     log_id: Id,
     domain_id: DomainId,
-    programs: Vec<Canonical>,
+    programs: Vec<Rc<[u8]>>,
+    things: Vec<(Id, GenesisThing)>,
     resources: Vec<Definition>,
     accounts: Vec<GenesisAccount>,
-    objects: Vec<VersionedObject>,
 }
 
 struct Start<'a> {
@@ -242,25 +219,10 @@ impl Start<'_> {
         s.total_minted = s.circulating;
         self.put(topic, Table::Supply, &[], &s);
         if let Some(unit) = &of.unit {
-            self.put(topic, Table::Marks, &Mark::Unit { unit: *unit }.key(), &Marked { tx_id: *tx, said: None });
+            self.put(topic, Table::Marks, &Mark::Unit { unit: *unit }.key(), &Marked { tx_id: *tx });
         }
         let row = Balance { amount: a.amount }.row().ok_or(Stop::Fault(Fault::State("balances")))?;
         self.rows.insert((Topic::Account(a.owner), Table::Balances, what.to_vec()), row);
-        Ok(())
-    }
-    fn object(&mut self, o: &VersionedObject) -> Rule<()> {
-        if let Some(p) = o.ownership.program() {
-            require(self.state().has(Topic::Program(*p), Table::Programs, &[])?, "predicate:unknown_program")?;
-        }
-        require(o.datum.len() <= MAX_DATUM_BYTES, "codec:byte_limit")?;
-        if let Some(c) = &o.capability {
-            check_shape(c)?;
-            require(c.lineage.is_empty(), "object:invalid_genesis")?;
-            let revoker = root_revoker(&c.spec, |id| Ok(self.state().definition(id)?.map(Rc::new)))?;
-            require(c.giver == revoker, "capability:malformed")?;
-            self.put(Topic::Account(revoker), Table::Grants, &o.object_id, &issued(c, revoker));
-        }
-        self.put(o.held().topic(), Table::Objects, &o.object_id, o);
         Ok(())
     }
 }
@@ -269,27 +231,31 @@ impl Start<'_> {
 pub fn start(place: &Place, genesis: &[u8]) -> Rule<Rows> {
     let genesis = &read_genesis(place, genesis).or_refuse("genesis:malformed")?;
     let mut s = Start { rows: Rows::new(), genesis };
-    let views = crl_core::Views::default();
     for p in &genesis.programs {
-        require(crl_core::is_program(&views, p), "predicate:invalid_program")?;
+        require(is_program(p), "program:invalid")?;
         s.rows.insert((Topic::Program(content_ref(p)), Table::Programs, Vec::new()), p.to_vec());
+    }
+    for (id, x) in &genesis.things {
+        require(s.state().has(Topic::Program(x.program), Table::Programs, &[])?, "ask:unknown_program")?;
+        let formed = |r: &StateRow| (1..=MAX_KEY_BYTES).contains(&r.key.len()) && (1..=MAX_VALUE_BYTES).contains(&r.value.0.len());
+        let sorted = x.state.windows(2).all(|w| w[0].key < w[1].key);
+        require(sorted && x.state.iter().all(formed), "thing:malformed")?;
+        let mut put = |key: &[u8], value: &[u8]| s.rows.insert((Topic::Account(*id), Table::State, key.to_vec()), value.to_vec());
+        put(&[], &x.program);
+        for r in &x.state {
+            put(&r.key, &r.value.0);
+        }
     }
     for d in &genesis.resources {
         let (asset, supply) = (Topic::Asset(d.id()), Topic::Supply(d.id()));
         check_descriptor(d)?;
         require(!s.state().has(asset, Table::Definitions, &[])?, "resource:already_defined")?;
-        if let Some(p) = &d.program {
-            require(s.state().has(Topic::Program(*p), Table::Programs, &[])?, "predicate:unknown_program")?;
-        }
         s.put(asset, Table::Definitions, &[], d);
         s.put(supply, Table::Supply, &[], &NO_SUPPLY);
     }
     let tx = genesis_id(&place.log_id, &place.domain_id);
     for a in &genesis.accounts {
         s.account(a, &tx)?;
-    }
-    for o in &genesis.objects {
-        s.object(o)?;
     }
     Ok(s.rows)
 }

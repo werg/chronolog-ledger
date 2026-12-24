@@ -1,32 +1,27 @@
-import {
-  compareBytes, described, sha256, unitAsset, utf8, type Capability, type CapabilityLimits, type ResourceDescriptor,
-} from '@chronolog-ledger/core'
-import { actFor, type Party } from './accounts.js'
-import { UNIT } from './codec.js'
-import type { Cap, Held, IntentPlan, Judged, LedgerId, RowTo, Taking } from './intent.js'
+import { assetId, sha256, unitAsset, utf8, type Definition } from '@chronolog-ledger/core'
+import { accountOf } from './accounts.js'
+import type { Asking, IntentPlan, LedgerId, Party, Taking } from './intent.js'
 
 /**
- * Assets: money, points, shares (amounts), and tickets, credentials, works (units). The issuer
- * defines one and mints its first supply in one transition; later supply needs a capability issued
- * in that same transition, so everyone can see from the definition on who may ever mint. Whoever has
- * something may destroy it.
+ * Assets: money, points, shares (amounts), and tickets, credentials, works (units). Only its issuer makes more of one. That is a key, or a thing: then others make
+ * some of it by a right within limits (`mints`), and its program can ask for whatever it likes. Whoever has something may destroy it.
  */
 export interface AssetTerms {
-  name: string
-  kind?: ResourceDescriptor['kind']
-  decimals?: number
-  /** `fixed`: never more than the first supply. A number: that much at most in circulation. Default: as its capabilities allow. */
-  supply?: 'fixed' | bigint
-  /** A predicate that judges every mint and burn. */
-  policy?: Uint8Array
+  readonly name: string
+  readonly kind?: Definition['kind']
+  readonly decimals?: number
+  /** `fixed`: never more than what is made with the definition. A number: that much at most at a time. Default: as much as its issuer likes. */
+  readonly supply?: 'fixed' | bigint
   /** Hash of the terms or the picture the asset stands for; default, of its name. */
-  metadataDigest?: Uint8Array
+  readonly metadataDigest?: Uint8Array
 }
-export function asset(ledger: LedgerId, issuer: Uint8Array, t: AssetTerms): ResourceDescriptor {
-  const salt = sha256(utf8(t.name)), limit = typeof t.supply === 'bigint' ? t.supply : null
-  return described({ kind: t.kind ?? 'fungible', originLogId: ledger.logId,
-    originDomainId: ledger.domainId, issuerPrincipalId: issuer, salt, displayDecimals: t.decimals ?? 0, maxSupply: limit,
-    mintedBy: t.supply === 'fixed' ? 'nobody' : 'issuer', program: t.policy ?? null, metadataDigest: t.metadataDigest ?? salt })
+/** An asset with the id that everything else knows it by. */
+export interface Asset { readonly resourceId: Uint8Array; readonly definition: Definition }
+export const assetOf = (definition: Definition): Asset => ({ resourceId: assetId(definition), definition })
+export function asset(ledger: LedgerId, issuer: Uint8Array, t: AssetTerms): Asset {
+  const salt = sha256(utf8(t.name)), maxSupply = typeof t.supply === 'bigint' ? t.supply : null
+  return assetOf({ kind: t.kind ?? 'fungible', originLogId: ledger.logId, originDomainId: ledger.domainId, issuerPrincipalId: issuer, salt, displayDecimals: t.decimals ?? 0, maxSupply,
+    mintedBy: t.supply === 'fixed' ? 'nobody' : 'issuer', metadataDigest: t.metadataDigest ?? salt })
 }
 
 /** An amount as people write it, `12.5`, for an asset of so many decimals. */
@@ -43,40 +38,16 @@ export function parseAmount(text: string, decimals: number): bigint | null {
   return n > 0n ? n : null
 }
 
-export const NO_LIMITS: CapabilityLimits = { total: null, perTx: null, period: null }
-const FOREVER: Capability['temporalBound'] = { validFromMs: null, expiresAtMs: null, expiresAtAuthorityCutMs: null }
-/** A root capability; `more` narrows it. `giver` is the grantor, or for minting the asset's issuer. */
-export const rootCapability = (giver: Uint8Array, spec: Capability['spec'], more: Partial<Omit<Capability, 'spec' | 'giver' | 'lineage'>> = {}): Capability =>
-  ({ spec, giver, limits: NO_LIMITS, temporalBound: FOREVER, minAuthorityCutMs: 0n, delegationDepth: 0, ...more, lineage: [] })
-
-const owner = (principalId: Uint8Array) => ({ kind: 'person' as const, principalId })
-export interface Grantee { to: Uint8Array; limits?: Partial<CapabilityLimits>; delegationDepth?: number }
 /** So much of an asset, or one unit of a collection. */
 export type Quantity = { readonly amount: bigint } | { readonly unit: Uint8Array }
-export type Issue = { readonly to: Exclude<RowTo, { supply: Uint8Array }> } & Quantity
-export const sortIds = (ids: readonly Uint8Array[]) => [...ids].sort(compareBytes)
-const supplied = (resourceId: Uint8Array, q: Quantity) => 'unit' in q ? { supply: resourceId, unit: q.unit } : { supply: resourceId }
+export type Issue = { readonly to: Uint8Array | Asking } & Quantity
+const supplied = (supply: Uint8Array, q: Quantity) => 'unit' in q ? { supply, unit: q.unit } : { supply }
 const howMuch = (q: Quantity) => 'unit' in q ? 1n : q.amount
-/** The program that has to agree when this is made or destroyed, for a plan's `guards`. */
-export const policyOf = (d: Pick<ResourceDescriptor, 'program'>): Uint8Array[] => d.program ? [d.program] : []
-/** An asset, and what its program judges by if it has one. */
-export interface Judgeable { asset: Pick<ResourceDescriptor, 'resourceId' | 'program'>; policy?: Judged }
-const asked = ({ asset, policy }: Judgeable) => ({ guards: policyOf(asset), judged: asset.program ? { policy: policy ?? { redeemer: UNIT } } : {} })
-const make = (x: Judgeable, to: readonly Issue[], mint?: Cap): Taking[] =>
-  to.map(t => ({ from: supplied(x.asset.resourceId, t), amount: howMuch(t), to: t.to, ...mint && { mint }, ...asked(x).judged }))
-
-/** Define an asset, make its first supply and name who may make more later. The issuer signs. */
-export function defineAsset(d: ResourceDescriptor, first: readonly Issue[], may: { mint?: Grantee; policy?: Judged } = {}): IntentPlan {
-  const { mint } = may, x = { asset: d, ...may.policy && { policy: may.policy } }
-  return { signers: [d.issuerPrincipalId], definitions: [d], takes: make(x, first), guards: first.length ? policyOf(d) : [], outputs: mint ? [{ ownership: owner(mint.to),
-    capability: rootCapability(d.issuerPrincipalId, { kind: 'MintCap', resourceIds: [d.resourceId] }, { limits: { ...NO_LIMITS, ...mint.limits }, delegationDepth: mint.delegationDepth ?? 0 }) }] : [] }
-}
-/** Make more, by a `MintCap` its holder `by` uses; without one where the asset's program decides alone. */
-export const issue = (x: Judgeable, by: Uint8Array, to: readonly Issue[], cap?: Held & Cap): IntentPlan =>
-  ({ signers: [by], refs: cap ? [cap] : [], takes: make(x, to, cap), guards: asked(x).guards })
-/** Destroy something. Whoever has it may, if the asset's program agrees. */
-export function burn(x: Judgeable, from: Party, what: Quantity): IntentPlan {
-  const { who, signers, refs, judged, once } = actFor(from), id = x.asset.resourceId, a = asked(x)
-  return { ...once && { once }, signers, refs, guards: a.guards, takes: [{ from: { owner: who, resourceId: 'unit' in what ? unitAsset(id, what.unit) : id }, amount: howMuch(what),
-    to: supplied(id, what), ...judged, ...a.judged }] }
-}
+/** Make more, on the word of its issuer, or by a right to (`byRight`). */
+export const issue = ({ resourceId }: Pick<Asset, 'resourceId'>, by: Party, to: readonly Issue[]): IntentPlan =>
+  ({ takes: to.map((t): Taking => ({ from: supplied(resourceId, t), amount: howMuch(t), to: t.to, by })) })
+/** Define an asset and make the first of it. */
+export const defineAsset = (a: Asset, by: Party, first: readonly Issue[] = []): IntentPlan => ({ ...issue(a, by, first), definitions: [a.definition], ...by instanceof Uint8Array ? { signers: [by] } : { asks: [by] } })
+/** Destroy something of one's own. */
+export const burn = ({ resourceId }: Pick<Asset, 'resourceId'>, from: Party, what: Quantity): IntentPlan => ({ takes: [{ from: { owner: accountOf(from),
+  resourceId: 'unit' in what ? unitAsset(resourceId, what.unit) : resourceId }, amount: howMuch(what), to: supplied(resourceId, what), by: from }] })

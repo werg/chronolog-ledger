@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# contracts.sh [build] [prove]: builds the contracts of crates/contracts as WebAssembly, and checks the proofs about them.
+#
+# A proof is about the Rust itself: Charon and Aeneas turn each base with a `proof/` into Lean, and that is what the theorems speak of. For this
+#   AENEAS   is a folder with the programs `charon` and `aeneas`
+#   AENEAS_LEAN   is its Lean library, built, with the packages that needs (backends/lean)
+# Lean's hints on style are off. A hole, a function left out, an axiom beyond Lean's three, a warning or an error makes it fail. So does a missing tool.
+set -euo pipefail
+here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)/crates/contracts
+export PATH=$HOME/.cargo/bin:$PATH
+prove() { # prove NAME: writes what it finds to its own folder, and fails with the reason
+  local name=$1 dir=$here/target/proofs/$1 top; top="$(tr '[:lower:]' '[:upper:]' <<< "${name:0:1}")${name:1}"
+  rm -rf "$dir"; mkdir -p "$dir"; cp -r "$here/$name/src" "$here/$name/Cargo.toml" "$here/$name"/proof/*.lean "$dir/"; echo '[workspace]' >> "$dir/Cargo.toml"
+  cd "$dir"
+  { CARGO_TARGET_DIR=$dir/target PATH=$AENEAS:$PATH charon cargo --preset=aeneas -- --target wasm32-unknown-unknown && "$AENEAS/aeneas" -backend lean ./*.llbc -dest .; } > translate.out 2>&1 || { tail -n 20 translate.out; return 1; }
+  if grep -qi 'could not translate' translate.out || grep -qE 'sorry|^axiom' "$top.lean"; then echo "$name: not all of it was translated"; return 1; fi
+  local lib=$AENEAS_LEAN/.lake lean; lean=$(ls -d "$HOME"/.elan/toolchains/*"$(sed 's/.*://' "$AENEAS_LEAN/lean-toolchain")")/bin/lean
+  export LEAN_PATH; LEAN_PATH=$dir:$lib/build/lib/lean$(printf ':%s' "$lib"/packages/*/.lake/build/lib/lean)
+  "$lean" -M 6000 -o "$top.olean" "$top.lean" > made.out 2>&1 || { cat made.out; return 1; }
+  # Each after those it imports
+  local left found f; left=$(cd "$here/$name/proof" && ls -- *.lean | sed 's/\.lean$//')
+  while [ -n "$left" ]; do found=
+    for f in $left; do
+      if grep -h '^import' "$f.lean" | sed 's/import //' | grep -qxF "$left"; then continue; fi
+      found=$f; "$lean" -M 6000 -Dweak.linter.all=false -o "$f.olean" "$f.lean" > "$f.out" 2>&1 || { cat "$f.out"; return 1; }
+      if grep -qE 'warning|sorry' "$f.out"; then cat "$f.out"; return 1; fi
+      if grep 'depends on axioms' "$f.out" | sed 's/.*\[//; s/\]//; s/propext\|Classical.choice\|Quot.sound\|,\| //g' | grep -q .; then echo "$f: an axiom of its own"; return 1; fi
+      left=$(grep -vxF "$f" <<< "$left" || true); break
+    done
+    [ -n "$found" ] || { echo "$name: its files import each other"; return 1; }
+  done
+  local n; n=$(cat -- *.out | grep -c 'depends on axioms\|does not depend' || true); [ "$n" -gt 0 ] || { echo "$name: names no theorem"; return 1; }
+  echo "$name: $n theorems"
+}
+for what in "${@:-build}"; do case $what in
+  build) (cd "$here" && cargo build --quiet --release --target wasm32-unknown-unknown) ;;
+  prove) : "${AENEAS:?the folder of charon and aeneas}" "${AENEAS_LEAN:?their Lean library}"; bad=0; jobs=()
+    for p in "$here"/*/proof; do (prove "$(basename "$(dirname "$p")")") & jobs+=($!); done
+    for j in "${jobs[@]}"; do wait "$j" || bad=1; done; [ $bad = 0 ] ;;
+  *) echo "contracts.sh: no $what"; exit 1 ;;
+esac; done

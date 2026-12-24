@@ -1,0 +1,184 @@
+/**
+ * A transaction in the approval window (Chronolog's docs/APPROVALS.md): what it does, from its own bytes, and the signature of the person's key there. The window is on an
+ * origin of its own, so a page that means harm can't sign for them, and gets no further than what they allowed it.
+ *
+ * Nothing here is taken from the page's words. An asset is its definition, whose hash is its id; a row that was laid is shown under a root that the ledger's signers
+ * signed. What this can't explain nobody is asked about.
+ */
+import { checkedRows, approvalPurpose, NotShown, type ApprovalKind, type ShownWrite } from '@chronolog/peer-session/approval-window'
+import {
+  assetId, equalBytes, IntentBody, LaidRow, mldsa65PublicKeyFromSeedSync, principalId, sha256, sigPayload, toHex, txId, unitAsset, utf8, type Goes, type Laying, type Named, type RowTerms,
+} from '@chronolog-ledger/core'
+import { DAY_MS, FOR_GOOD, formatAmount, keySigner, reviewIntent, type AccountRules, type AccountWish, type Concern, type Group, type RightTerms, type Sum } from '@chronolog-ledger/kit'
+import { rowPath, TRANSACTION, type AssetNamed, type TransactionAsked } from './asked.js'
+import type { Signature } from './worker.js'
+
+/** What `describe` may go by: each throws for what isn't there. */
+export interface Lookup {
+  asset(id: string): AssetNamed
+  row(id: string): LaidRow
+}
+const MAX_NAME = 200
+/** An issuer may name an asset what they like. A name with the marks that names stand in here, or with something nobody sees, is shown as words. */
+const LOOKS_LIKE_OURS = /[“”[\]\p{C}]/u
+const dayText = (day: bigint) => { const d = new Date(Number(day * DAY_MS)); return Number.isNaN(d.getTime()) ? `day ${day}` : d.toISOString().slice(0, 10) }
+const timeText = (ms: bigint) => { const d = new Date(Number(ms)); return Number.isNaN(d.getTime()) ? `${ms} ms after 1970` : d.toISOString().replace('T', ' ').replace('.000Z', ' UTC') }
+function span(ms: bigint): string {
+  for (const [name, unit] of [['day', DAY_MS], ['hour', 3_600_000n], ['minute', 60_000n], ['second', 1_000n]] as const) if (ms % unit === 0n) return ms === unit ? name : `${ms / unit} ${name}s`
+  return `${ms} ms`
+}
+const WHY_NOT: Record<Concern['kind'], string> = {
+  'unknown-row': 'It takes from something that the page didn\'t show.',
+  'unknown-program': 'It asks a program that this window doesn\'t know.',
+  'for-anybody': 'It would let anybody have something of yours for nothing.',
+  'unlimited-right': 'It would let somebody take from an account of yours without any limit.',
+}
+
+/** What signing this does to `who`, in words. It throws `NotShown` for whatever it can't explain. */
+export function describe(body: IntentBody, who: Uint8Array, accountPrograms: readonly Uint8Array[], look: Lookup): ShownWrite & { readonly yes: string } {
+  if (!body.signers.some(s => equalBytes(s, who))) throw new NotShown('This doesn\'t need your signature.')
+  if (body.statements.length + body.imports.length + body.programs.length > 0) throw new NotShown('It relies on something that this window can\'t show, so it can\'t be approved here.')
+  const isAccount = (program: Uint8Array) => accountPrograms.some(p => equalBytes(p, program))
+  if (!body.asks.every(a => isAccount(a.program))) throw new NotShown(WHY_NOT['unknown-program'])
+  // Every account that is asked may do it on this very signature, so what leaves it is counted as theirs, whether or not the page says that it is
+  const theirs = body.asks.flatMap(a => a.thing ?? []), review = reviewIntent(body, [who, ...theirs], { row: id => look.row(toHex(id)), isAccount })
+  const [concern] = review.concerns
+  if (concern) throw new NotShown(WHY_NOT[concern.kind])
+
+  const seen = new Map<string, AssetNamed>(), isItsName = ({ name, definition: d }: AssetNamed) => name !== undefined && !LOOKS_LIKE_OURS.test(name) && equalBytes(sha256(utf8(name)), d.metadataDigest)
+  const asset = (id: Uint8Array): AssetNamed => { const key = toHex(id), a = seen.get(key) ?? look.asset(key); seen.set(key, a); return a }
+  // Two assets can have one name, so each gets a number that its own lines below have too
+  const label = (id: Uint8Array): string => { const a = asset(id), n = [...seen.keys()].indexOf(toHex(id)) + 1; return `${isItsName(a) ? `“${a.name!.slice(0, MAX_NAME)}”` : 'of asset'} [${n}]` }
+  const some = (amount: bigint, of: Uint8Array): string => { const { definition: d, unit } = asset(of); return unit ? `one unit of ${label(of)}` : `${formatAmount(amount, d.displayDecimals)} ${label(of)}` }
+  const sum = (s: Sum) => some(s.amount, s.resourceId)
+  const person = (id: Uint8Array): string => equalBytes(id, who) ? 'you' : theirs.some(t => equalBytes(t, id)) ? `the account ${toHex(id)}` : toHex(id)
+  const named = (n: Named, layer: string): string => n.kind === 'one' ? person(n.principalId) : n.kind === 'layer' ? layer : `the account that begins here as number ${n.index + 1}`
+  const terms = (t: RowTerms, layer: string): string => [
+    t.by === null ? 'anybody may take it' : `${named(t.by, layer)} may take it`,
+    ...t.least > 0n ? [`for at least ${some(t.least, t.of)}${t.per === null ? '' : ` for each ${t.per} (in its smallest parts)`}`] : [],
+    ...t.only === null ? [] : [`only for ${named(t.only, layer)}`],
+    ...t.from > 0n ? [`from ${dayText(t.from)}`] : [],
+    t.until.kind === 'days' ? `for ${t.until.number === 1n ? '1 day' : `${t.until.number} days`}` : t.until.number === FOR_GOOD.number ? 'for good' : `until ${dayText(t.until.number)}`,
+    ...t.bound ? ['and its owner can\'t have it back before'] : [],
+  ].join(', ')
+  const laid = ({ terms: t, form }: Laying, layer: string) => terms(t, layer) + (form === null ? '' : `; what is paid for it comes under terms too: ${terms(form, layer)}`)
+
+  const facts: [string, string][] = [], warnings: string[] = [], words: { who: string; text: string }[] = [], fact = (name: string, value: string) => { facts.push([name, value]) }
+  const group = (g: Group) => {
+    const total = g.members.reduce((n, m) => n + m.weight, 0n), equal = g.members.every(m => m.weight === 1n)
+    return `${g.threshold} of ${total}${equal ? '' : ' votes'}: ${g.members.map(m => person(m.who) + (equal ? '' : ` (${m.weight})`)).join(', ')}`
+  }
+  /** Those who from then on need nobody's word, which no limit holds. */
+  const alone = (members: Group['members'], threshold: bigint | null) => {
+    for (const m of members) if (!equalBytes(m.who, who) && (threshold === null || m.weight >= threshold)) warnings.push(`${threshold === null ? 'Together with others or alone, ' : ''}${person(m.who)} can empty this account without asking you here. Is that a device or a person you trust with all of it?`)
+  }
+  const ruled = (r: AccountRules) => {
+    fact('Who decides about it', group(r.own))
+    if (r.waitMs > 0n) fact('Changes wait', span(r.waitMs))
+    if (r.helpers !== null) fact('Who helps to change that', group(r.helpers))
+    alone(r.own.members, r.own.threshold)
+    if (!r.own.members.some(m => equalBytes(m.who, who))) warnings.push('You aren\'t one of those who decide about it.')
+  }
+  const right = (t: RightTerms): string => {
+    const limits = [...t.once === null ? [] : [`${some(t.once, t.of)} at a time`], ...t.period === null ? [] : [`${some(t.period.amount, t.of)} every ${span(t.period.ms)}`], ...t.total === null ? [] : [`${some(t.total, t.of)} in all`]]
+    return [`${t.holder === null ? 'anybody' : person(t.holder)} may ${t.mints ? 'make' : 'take'} at most ${limits.join(' and ')}`, ...t.to === null ? [] : [`only for ${person(t.to)}`],
+      ...t.fromMs > 0n ? [`from ${timeText(t.fromMs)}`] : [], t.untilMs === null ? 'until you end it' : `until ${timeText(t.untilMs)}`, ...t.depth > 0 ? [`and pass it on ${t.depth} times`] : []].join(', ')
+  }
+  const wished = (w: AccountWish) => {
+    if ('rules' in w && w.kind !== 'propose') ruled(w.rules)
+    if ('rights' in w) for (const r of w.rights) fact('New right', right(r.terms))
+    if ('revokes' in w) for (const r of w.revokes) fact('Ends the right', toHex(r))
+    if ('notes' in w) for (const n of w.notes) words.push({ who: `Kept in the account as ${textOf(n.key)}`, text: n.value === null ? '(taken away)' : textOf(n.value) })
+    switch (w.kind) {
+      case 'take': fact('Takes by the right', toHex(w.right)); if (w.uses > 0n) throw new NotShown('It uses a right for something that this window can\'t show.'); break
+      case 'pass': fact('Passes on the right', toHex(w.source)); fact('New right', right(w.right.terms)); break
+      case 'end': fact('Ends the right', toHex(w.right)); break
+      case 'join': fact('New among those who decide', w.members.map(m => `${person(m.who)} (${m.weight === 1n ? '1 vote' : `${m.weight} votes`})`).join(', ')); alone(w.members, null); break
+      case 'propose': fact('Proposes other rules', ''); ruled(w.rules); break
+      case 'stop': fact('Stops a change', 'the one that waits'); break
+      case 'finish': fact('Finishes a change', 'the one that waited'); break
+      case 'change': if (w.becomes !== null) throw new NotShown('It gives the account another program, which this window can\'t show.'); break
+    }
+  }
+
+  const { gives, receives, wants, pays, lays, makes, destroys, asks } = review
+  for (const s of gives) fact(theirs.length > 0 ? 'You and the accounts below give' : 'You give', sum(s))
+  for (const s of receives) fact('You get', sum(s))
+  for (const s of wants) fact('You get at least', sum(s))
+  for (const p of pays) fact('Goes to', `${person(p.to)}: ${sum(p)}`)
+  for (const l of lays) fact(equalBytes(l.owner, who) ? 'You set aside' : `Set aside for ${person(l.owner)}`, `${sum(l)}: ${laid(l.laid, person(l.owner))}`)
+  for (const s of makes) fact('Makes', sum(s))
+  for (const s of destroys) fact('Destroys', sum(s))
+  for (const d of body.definitions) {
+    const id = assetId(d)
+    fact('Defines', `${label(id)}, ${d.mintedBy === 'nobody' ? 'never more than is made here' : 'its issuer can make more'}${d.maxSupply === null ? '' : `, at most ${formatAmount(d.maxSupply, d.displayDecimals)}`}`)
+  }
+  for (const { thing, begins, wish } of asks) { fact(begins ? 'Begins the account' : 'In the account', toHex(thing)); wished(wish!) }
+  const others = body.signers.filter(s => !equalBytes(s, who))
+  if (others.length > 0) fact('Signs too', others.map(toHex).join(', '))
+  if (body.validFromMs !== null) fact('Not before', timeText(body.validFromMs))
+  if (body.validUntilMs !== null) fact('Until', timeText(body.validUntilMs))
+  // Last, since every amount above gives its asset a number
+  for (const [i, [id, a]] of [...seen].entries()) {
+    fact(`Asset [${i + 1}]`, `${id}, made by ${person(a.definition.issuerPrincipalId)}`)
+    if (a.name !== undefined && !isItsName(a)) words.push({ who: `The page calls asset [${i + 1}]`, text: a.name })
+  }
+  fact('Ledger', `${toHex(body.logId)}/${body.domainId}`)
+
+  const [only] = pays, moves = gives.length + pays.length + lays.length + makes.length + destroys.length > 0
+  const yes = only && pays.length === 1 && receives.length + lays.length + makes.length + destroys.length === 0 ? `Pay ${sum(only)}` : moves ? 'Sign this transaction' : 'Change the account'
+  return { title: `${yes}?`, yes, facts, words, warnings }
+}
+function textOf(bytes: Uint8Array): string {
+  try { return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { return toHex(bytes) }
+}
+
+/** The name by which `describe` finds an asset. */
+const idOf = ({ definition, unit }: AssetNamed): string => { const id = assetId(definition); return toHex(unit ? unitAsset(id, unit) : id) }
+const unreadable = () => new NotShown('The page asks for something that can\'t be read.')
+
+/** Transactions for a window that knows these programs of accounts that several decide about (`account.wasm`, by its id). */
+export const transactionKind = (accountPrograms: readonly Uint8Array[]): ApprovalKind => ({
+  kind: TRANSACTION,
+  async show({ of }) {
+    const { creator, who: asked, body: bytes, assets: given, rows, names = {} } = (of ?? {}) as TransactionAsked
+    if (typeof creator !== 'string' || !/^[0-9a-f]{64}$/u.test(creator) || !(asked instanceof Uint8Array) || !(bytes instanceof Uint8Array) || !Array.isArray(given)) throw unreadable()
+    // Copies: what is shown is what is signed, whatever the page still holds
+    const who = Uint8Array.from(asked)
+    let body: IntentBody, assets: Map<string, AssetNamed>
+    try {
+      body = IntentBody.decode(Uint8Array.from(bytes))
+      assets = new Map((structuredClone(given) as AssetNamed[]).map(a => {
+        if (a.name !== undefined && typeof a.name !== 'string') throw unreadable()
+        return [idOf(a), a]
+      }))
+    } catch { throw unreadable() }
+    const log = toHex(body.logId), laid = new Map<string, unknown>()
+    if (rows !== null) for (const { path, found, value } of checkedRows(rows, log, body.domainId).rows) if (found !== false) laid.set(pathName(path), value)
+    const shown = describe(body, who, accountPrograms, {
+      asset(id) {
+        const a = assets.get(id)
+        if (!a) throw new NotShown('The page doesn\'t say which asset this is about.')
+        return a
+      },
+      row(id) {
+        const value = laid.get(pathName(rowPath(id)))
+        if (!(value instanceof Uint8Array)) throw new NotShown(WHY_NOT['unknown-row'])
+        return LaidRow.decode(value)
+      },
+    })
+    const inIt = shown.facts.map(([, value]) => value).join(' '), called = Object.entries(names).filter(([id, name]) => typeof name === 'string' && !assets.has(id) && inIt.includes(id)).map(([id, name]) => ({ who: `The page calls ${id}`, text: name }))
+    return {
+      shown: { writes: [{ ...shown, words: [...shown.words ?? [], ...called] }], yes: shown.yes },
+      async yes(secret) {
+        const seed = await secret.derive(approvalPurpose(creator)), publicKey = mldsa65PublicKeyFromSeedSync(seed)
+        try {
+          if (!equalBytes(principalId(publicKey), who)) throw new NotShown('This is another passkey than the one the page asks for. Nothing was signed.')
+          const signature = keySigner({ publicKey, signingSeed: seed }).sign(sigPayload(body.logId, body.domainId, txId(body)))
+          return { answer: { publicKey, signature } satisfies Signature }
+        } finally { seed.fill(0) }
+      },
+    }
+  },
+})
+const pathName = (path: readonly unknown[]): string => path.map(p => (p instanceof Uint8Array ? toHex(p) : JSON.stringify(p))).join('/')

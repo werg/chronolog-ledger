@@ -1,22 +1,29 @@
 import { afterEach } from 'vitest'
-import { accept, asset, keySigner, pay, predicate, signTransition, under, type LedgerTerms } from '@chronolog-ledger/kit'
-import { TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
-import { committeeConfigHash, encodeLedgerCbor, fromHex, onceId, toCbor, toHex, type LedgerImport, type GenesisForm, type LedgerConfig } from '@chronolog-ledger/core'
-import { UnitTy } from '@chronolog-ledger/crl-ref'
-import { encodeKernelCbor, notaryPolicy, ProtocolStepJournal, type SequencePolicy } from '@chronolog/peer-session'
+import { asset, keySigner, newVault, pay, peerOf, showState, signedBy, signTransition, VAULT_KEY, VaultBook, type LedgerTerms } from '@chronolog-ledger/kit'
+import { program, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
+import { known } from '@chronolog-ledger/ledger-program/world'
+import { fromHex, onceId, toHex, type LedgerImport, type GenesisForm, type LedgerConfig } from '@chronolog-ledger/core'
+import { encodeKernelCbor, notaryPolicy, type SequencePolicy } from '@chronolog/peer-session'
+import { ProtocolStepJournal } from '@chronolog/peer-session/committee'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import {
   admitAs, consensus, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, loadLedgerProgram, openLedger, ordered, replicated, type LedgerProfile, type LedgerSession, type Orderer,
 } from './index.js'
-import { enter, genesisOf, LedgerNetwork, ManualClock } from './testing.js'
+import { historyOf, takeHistory } from './history.js'
+import { enter, genesisOf, give, LedgerNetwork, ManualClock } from './testing.js'
 
 export type Identity = ReturnType<typeof createLogIdentity>
 /** Somebody with a device, and the key they order with if the log names them for that. */
 export interface Member extends Identity { readonly orders: Identity }
-const member = (): Member => ({ ...createLogIdentity(), orders: createLogIdentity() })
+const member = (): Member => {
+  const orders = createLogIdentity()
+  // For `believed`, whose ledger is told of nobody's key otherwise
+  known.add(orders.publicKey)
+  return { ...createLogIdentity(), orders }
+}
 export const orderer = (m: Member): Orderer => ({ key: m.publicKeyHex, orders: m.orders.publicKeyHex })
-export const SLACK = 1_000
-export const TIMES = { slackMs: SLACK, intervalMs: 0 }
+export const QUIET = 1_000
+export const TIMES = { quietMs: QUIET, intervalMs: 0 }
 /** Who orders a test's ledger. */
 export interface Kind { readonly name: string; readonly members: number; readonly profile: (members: readonly Orderer[], owner: string) => LedgerProfile; readonly seats: boolean }
 export const ONE: Kind = { name: 'one orderer', members: 1, seats: false, profile: ([one]) => ordered(one!, TIMES) }
@@ -34,6 +41,12 @@ afterEach(async () => { for (const n of networks.splice(0)) await n.close() })
 
 /** What a machine keeps: its replica, and the journal of its ordering key. */
 export interface Disk { replica: MemoryBytesStore; readonly signed: MemoryBytesStore }
+/** What is left on a disk that lost its replica: what its keys signed. That of the device's key lies beside the replica, and without it the key votes no more. */
+export async function withoutReplica(replica: MemoryBytesStore): Promise<MemoryBytesStore> {
+  const left = new MemoryBytesStore()
+  for (const key of await replica.keys('chronolog-consensus:')) await left.put(key, (await replica.get(key))!)
+  return left
+}
 export const disk = (): Disk => ({ replica: new MemoryBytesStore(), signed: new MemoryBytesStore() })
 
 /**
@@ -45,19 +58,19 @@ export async function openLog(kind: Kind, more = 0) {
   networks.push(net)
   const alice = createLogIdentity(), passkey = createLogIdentity(), bob = createLogIdentity(), rest = Array.from({ length: kind.members + more }, member), members = rest.slice(0, kind.members)
   const profile = kind.profile(members.map(orderer), alice.publicKeyHex)
-  const { genesis, facts } = createLedgerLog({ creator: alice, createdAtMs: clock.t, ...profile, signers: profile.signers ?? { proofs: { [passkey.id]: 'passkey' } },
+  const { genesis, entries } = createLedgerLog({ creator: alice, createdAtMs: clock.t, ...profile, signers: profile.signers ?? { proofs: { [passkey.id]: 'passkey' } },
     initialAuthority: [bob, ...rest].flatMap(m => admitAs(m.id, 'writer')) })
   const disks = new Map<Identity, Disk>()
   const diskOf = (who: Identity) => { if (!disks.has(who)) disks.set(who, disk()); return disks.get(who)! }
   /** A replica of `who`, on their disk or another; a member's has the journal of the key they order with, new if there is none yet. */
-  const open = async (who: Identity | Member, { on = diskOf(who), now = clock.now }: { readonly on?: Disk; readonly now?: () => number } = {}) => openLedger({ genesis, identity: who, now, store: on.replica,
+  const open = async (who: Identity | Member, { on = diskOf(who), now = clock.now }: { readonly on?: Disk; readonly now?: () => number } = {}) => openLedger({ genesis, identity: who, now, after: clock.after, store: on.replica, gatherMs: 0,
     ...('orders' in who ? { orderingKey: { publicKeyHex: who.orders.publicKeyHex, signingSeed: who.orders.signingSeed }, signing: await ProtocolStepJournal.open({ store: on.signed, logId: genesis.logId,
       signer: who.orders.publicKeyHex, owner: 'test', ...(await on.signed.keys('')).length ? {} : { create: true as const } }) } : {}) })
   const a = await open(alice), b = await open(bob), others: LedgerSession[] = []
   for (const who of rest) others.push(await open(who))
   const m = others.slice(0, kind.members), logId = fromHex(genesis.logId)
-  await a.session.ingestPeerFacts('authority', facts)
-  const ref: LedgerTerms = { logId, domainId: LEDGER_DOMAIN, authorityCutMs: 0n, maxFuel: 10_000_000n }
+  await give(a, entries)
+  const ref: LedgerTerms = { logId, domainId: LEDGER_DOMAIN, maxFuel: 10_000_000n }
   clock.t += 10
   /** Bind the ledger, link everyone and seat the committee (or only `seats` of it). */
   const start = async (form: GenesisForm = {}, seats = m, config: Partial<LedgerConfig> = {}) => {
@@ -72,9 +85,9 @@ export async function openLog(kind: Kind, more = 0) {
     const asked = await a.session.submitAuthority([{ relation: 'signers_ask', step, changes: [{ orders: { [LEDGER_DOMAIN]: toHex(encodeKernelCbor({ verifier: policy.kind, policy })) } }] }])
     if (!asked.ok) return asked
     const key = await openLedger({ genesis, identity: passkey, now: clock.now })
-    await key.session.ingestPeerFacts('authority', a.session.heldFacts('authority')!)
+    await takeHistory(key.session, 'authority', (await historyOf(a.session, 'authority'))!)
     const said = await key.session.submitAuthority([{ relation: 'signers_say', step, ask: [...signers().signersAsks.keys()][0]!, word: { yes: {} } }])
-    await a.session.ingestPeerFacts('authority', key.session.heldFacts('authority')!)
+    await takeHistory(a.session, 'authority', (await historyOf(key.session, 'authority'))!)
     return said
   }
   return { clock, net, genesis, nameOrderers, alice, bob, members, a, b, m, all: [a, b, ...others], more: rest.slice(kind.members), others: others.slice(kind.members), ref, open, start, diskOf }
@@ -84,7 +97,7 @@ export async function openLog(kind: Kind, more = 0) {
 export async function setup(kind: Kind, seats?: (m: readonly LedgerSession[]) => LedgerSession[], more = 0) {
   const log = await openLog(kind, more), { alice, bob, ref, clock, m } = log
   const [from, to] = [keySigner(alice), keySigner(bob)], coin = asset(ref, from.principalId, { name: 'coin', supply: 'fixed' })
-  await log.start(genesisOf({ resources: [coin], accounts: [{ owner: from.principalId, resourceId: coin.resourceId, amount: 100n }] }), seats?.(m))
+  await log.start(genesisOf({ assets: [coin], accounts: [{ owner: from.principalId, resourceId: coin.resourceId, amount: 100n }] }), seats?.(m))
   let count = 0
   /** Alice pays `amount` to `payee`, written on the replica `on`. */
   const send = async (on: LedgerSession, amount: bigint, payee = to.principalId, authorTimeMs = ++clock.t) =>
@@ -103,13 +116,12 @@ export const height = (r: LedgerSession) => sequence(r).height
 export const head = (r: LedgerSession) => sequence(r).head
 export const conflicts = (r: LedgerSession) => sequence(r).conflicts
 
-const { program: anything, ref: ANYTHING } = predicate(UnitTy, UnitTy, () => accept)
-/** What another ledger, which takes the word of the committee that signed it, says to an import: `accepted`, or why not. */
+/** What another ledger's vault, which takes the word of the committee that signed it, says to an import: `accepted`, or why not. */
 export function believed(x: LedgerImport): string {
-  const someone = testSigner('somebody elsewhere'), ledger = new TestLedger([someone], { programs: [anything] })
-  const unit = encodeLedgerCbor(toCbor({ _unit: true }))
-  ledger.sources = [{ logId: x.attestation.logId, domainId: x.attestation.domainId, committeeConfigHash: committeeConfigHash(x.committee) }]
-  ledger.now = x.attestation.executedThroughMs + 1n
-  const [object] = ledger.apply({ signers: [someone.principalId], outputs: [under(ANYTHING, unit)] })
-  return ledger.outcome({ signers: [someone.principalId], inputs: [{ object: object!, redeemer: unit }], imports: [{ from: x, to: object! }] })
+  const someone = testSigner('somebody elsewhere'), who = someone.principalId, { id, bytes } = program('vault'), ledger = new TestLedger([someone], { programs: [bytes] }), { committee, attestation } = x.certified
+  ledger.now = attestation.executedThroughMs + 1n
+  const [thing] = ledger.apply({ asks: [newVault(id, { peer: peerOf(attestation, signedBy(committee)), asset: who, limit: 1n, waitMs: 1n, founder: who })], signers: [who] })
+  const code = ledger.outcome(showState({ thing: thing!, program: id }, VaultBook.decode(ledger.state.said(thing!, VAULT_KEY)!), x))
+  // Nobody opened this vault, and it says so once it has believed the proof
+  return code === 'ask:no(4)' ? 'accepted' : code
 }

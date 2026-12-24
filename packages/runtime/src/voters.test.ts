@@ -41,9 +41,9 @@ it('leaves an owner nothing to govern alone once the ledger is bound, and no pay
     ['the rules frozen', { relation: 'seal', action: 'govern', resource: 'page' }],
     ['who may write frozen', { relation: 'seal', action: 'grants', resource: 'page' }],
     ['the program frozen', { relation: 'seal', action: 'bind', resource: 'ledger' }],
-    ['rights from another log', { relation: 'delegate', alias: 'mine', delegation: { map: { owner: 'owner' }, max: 'owner' } }],
+    ['rights from another log', { relation: 'source', name: 'home', rule: { of: [new Uint8Array(32).fill(1), 'authority'], at: [['seats'], ['audience']], need: null, who: null, sample: null, old: null, age: null, stronger: 'follow', from: null } }],
     ['who reads a branch', { relation: 'branch_policy', branch: 'main', policy: null }],
-    ['limits on guests', { relation: 'guest_limits', limits: null }],
+    ['limits on guests', { relation: 'domain_guest_limits', domain: LEDGER_DOMAIN, limits: null }],
     ['recovery of a key', { relation: 'guardians', guardians: null }],
     ['the default role', { relation: 'default_role', role: 'reader' }],
   ]

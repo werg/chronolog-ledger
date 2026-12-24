@@ -2,15 +2,17 @@
 import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
 import { fromHex, sha256, utf8 } from '@chronolog-ledger/core'
 import { asset, keySigner, newOnce, pay, payAll, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
-import { LEDGER_DOMAIN, loadLedgerProgram, openLedger, runMember, takeSeat, type DomainLogGenesis, type LedgerSession, type LedgerTransition } from '@chronolog-ledger/runtime'
-import { genesisOf } from '@chronolog-ledger/runtime/testing'
-import { createLogIdentity, isSequencePolicy, PeerFactLink, ProtocolStepJournal, type PrincipalId } from '@chronolog/peer-session'
+import { historyOf, LEDGER_DOMAIN, loadLedgerProgram, openLedger, runMember, takeHistory, takeSeat, type DomainHistory, type DomainLogGenesis, type LedgerSession, type LedgerTransition } from '@chronolog-ledger/runtime'
+import { genesisOf, give, tellVotes } from '@chronolog-ledger/runtime/testing'
+import { createLogIdentity, isSequencePolicy, PeerFactLink } from '@chronolog/peer-session'
+import { ProtocolStepJournal } from '@chronolog/peer-session/committee'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 
 export type Identity = ReturnType<typeof createLogIdentity>
 export interface ReplicaData {
   readonly genesis: DomainLogGenesis
-  readonly authority: Parameters<LedgerSession['session']['ingestPeerFacts']>[1]
+  /** The log's first entries. */
+  readonly authority: Parameters<typeof give>[1]
   readonly identity: Identity
   /** For a member: the key it orders with. */
   readonly orders: Identity | null
@@ -18,11 +20,11 @@ export interface ReplicaData {
   readonly payers: readonly Identity[]
 }
 export type Command =
-  | { readonly do: 'link'; readonly peer: PrincipalId; readonly port: MessagePort }
+  | { readonly do: 'link'; readonly peer: Identity['id']; readonly port: MessagePort }
   | { readonly do: 'delay'; readonly ms: number }
   | { readonly do: 'seat' }
   | { readonly do: 'bind'; readonly accounts: number }
-  | { readonly do: 'learn'; readonly facts: ReplicaData['authority'] }
+  | { readonly do: 'learn'; readonly history: DomainHistory }
   | { readonly do: 'fill'; readonly from: number; readonly to: number }
   | { readonly do: 'sign'; readonly from: number; readonly count: number; readonly step: number }
   | { readonly do: 'pay'; readonly start: number; readonly everyMs: number }
@@ -40,8 +42,8 @@ const store = new MemoryBytesStore(), signed = new MemoryBytesStore(), program =
 const open = async (first: boolean) => openLedger({ genesis, identity, store, content: [program], ...(orders && { orderingKey: orders,
   signing: await ProtocolStepJournal.open({ store: signed, logId: genesis.logId, signer: orders.publicKeyHex, owner: 'bench', ...(first && { create: true as const }) }) }) })
 let ledger = await open(true)
-await ledger.session.ingestPeerFacts('authority', authority)
-const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, authorityCutMs: 0n, maxFuel: 10_000_000n }
+await give(ledger, authority)
+const ref = { logId: fromHex(genesis.logId), domainId: LEDGER_DOMAIN, maxFuel: 10_000_000n }
 const signers = payers.map(keySigner), coin = asset(ref, sha256(utf8('issuer')), { name: 'coin', supply: 'fixed' })
 const sign = (plan: IntentPlan, by: Signer) => signTransition(ref, { ...plan, once: { id: newOnce(), ...plan.once } }, [by])
 const stranger = (i: number) => sha256(utf8('account ' + i))
@@ -49,7 +51,7 @@ const problem = (error: unknown) => { parentPort!.postMessage({ problem: String(
 const now = () => performance.timeOrigin + performance.now()
 const turn = () => new Promise(resolve => setImmediate(resolve))
 
-/** When facts turned final here. */
+/** When entries turned final here. In an open domain an entry has one copy, with its id. */
 const finalAt = new Map<string, number>(), waiting = new Set<string>(), idle: (() => void)[] = []
 const look = (ids: Iterable<string>) => {
   const at = now()
@@ -63,7 +65,7 @@ const look = (ids: Iterable<string>) => {
 }
 function watch() {
   ledger.session.onChange(() => { look(waiting) })
-  ledger.session.onPeerFacts(({ domain, factIds }) => { if (domain === LEDGER_DOMAIN) for (const id of factIds) if (!finalAt.has(id)) waiting.add(id) })
+  ledger.session.onPeerFacts(({ domain, copies }) => { if (domain === LEDGER_DOMAIN) for (const id of copies) if (!finalAt.has(id)) waiting.add(id) })
 }
 watch()
 const allFinal = () => waiting.size ? new Promise<void>(resolve => { idle.push(resolve) }) : Promise.resolve()
@@ -106,8 +108,8 @@ const commands = {
     const initiator = identity.id < peer
     const link = new PeerFactLink({ session, lane: lane(port), peerMayRead: () => true, selfReads: () => true, initiator, signal: stop.signal, peer })
     // As Chronolog's own mesh of peers passes things on: over every link but the one they came by
-    const off = [session.onPeerFacts(({ domain, factIds, from }) => { if (from !== link) link.push(domain, factIds) }),
-      session.onAnchors((domains, from) => { if (from !== link) for (const d of domains) link.pushAnchors(d) })]
+    const open = new Set(session.peerDomains().map(d => d.domain))
+    const off = [session.onPeerFacts(({ domain, copies, from }) => { if (from !== link && open.has(domain)) link.push(domain, copies) }), tellVotes(session, link)]
     stop.signal.addEventListener('abort', () => { for (const f of off) f() })
     link.start()
     if (initiator) for (const { domain } of session.peerDomains()) link.reconcile(domain)
@@ -126,15 +128,15 @@ const commands = {
     watch()
     leave = await serve()
   },
-  async bind({ accounts }: Extract<Command, { do: 'bind' }>): Promise<ReplicaData['authority']> {
+  async bind({ accounts }: Extract<Command, { do: 'bind' }>): Promise<DomainHistory> {
     const { resourceId } = coin
-    await ledger.bind(program, genesisOf({ resources: [coin], accounts: [
+    await ledger.bind(program, genesisOf({ assets: [coin], accounts: [
       ...signers.map(s => ({ owner: s.principalId, resourceId, amount: 1_000_000n })),
       ...Array.from({ length: accounts - signers.length }, (_, i) => ({ owner: stranger(i), resourceId, amount: 1n }))] }))
-    return ledger.session.heldFacts('authority')!
+    return (await historyOf(ledger.session, 'authority'))!
   },
   /** Take the binding by hand: a large genesis is more than the peer protocol carries. */
-  async learn({ facts }: Extract<Command, { do: 'learn' }>) { await ledger.session.ingestPeerFacts('authority', facts) },
+  async learn({ history }: Extract<Command, { do: 'learn' }>) { await takeHistory(ledger.session, 'authority', history) },
   /** Open the accounts `from` to `to`, 32 with each payment. */
   async fill({ from, to }: Extract<Command, { do: 'fill' }>) {
     for (let i = from; i < to; i += 32) {

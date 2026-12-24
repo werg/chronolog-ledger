@@ -57,7 +57,7 @@ fn room(root: &Id, keys: Option<&StateKeys>, nodes: &BTreeMap<Id, Vec<u8>>, some
 /// Rows that are far apart, so that they share as little of the way as rows can, there or not.
 #[test]
 fn a_row_takes_no_more_than_is_counted() {
-    for (table, size, count) in [(Table::Balances, 17, 1_000), (Table::Balances, 17, 300_000), (Table::Marks, 79, 300_000), (Table::Objects, 6_000, 20_000)] {
+    for (table, size, count) in [(Table::Balances, 17, 1_000), (Table::Balances, 17, 300_000), (Table::Marks, 40, 300_000), (Table::State, 4_099, 20_000)] {
         for private in [false, true] {
             let keys = private.then(|| StateKeys { all: vec![(1, Key::root(&[7; 32]))], write: 1 });
             let mut tree = Tree::open(None, keys.as_ref()).unwrap();

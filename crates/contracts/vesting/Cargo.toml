@@ -1,0 +1,12 @@
+[package]
+name = "vesting"
+version = "0.1.0"
+edition = "2021"
+description = "Something that becomes somebody's over time"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+contract = { path = "../../contract" }
+rights = { path = "../rights" }

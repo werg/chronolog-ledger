@@ -1,27 +1,20 @@
 import type { BatchChanges } from '@chronolog/peer-session'
 import {
-  asRecord, decodeBalance, decodeLedgerCbor, decodeLaidRow, decodeResourceDescriptor, decodeSupplyRecord, decodeVersionedObject, expectTag, MAX_CBOR_BYTES, toHex,
-  type Bytes32, type LaidRow, type ResourceDescriptor, type SupplyRecord, type VersionedObject,
+  asRecord, decodeBalance, decodeLedgerCbor, Definition, expectTag, LaidRow, MAX_CBOR_BYTES, SupplyRecord, toHex, type Bytes32, type CborVal,
 } from '@chronolog-ledger/core'
 
 /** The form in which the ledger's program says what differs between two states (`crates/ledger/src/query.rs`). */
 export const LEDGER_ROWS = 'ledger/rows/1'
 
-/** Which live objects to find. An object must match all that is given; nothing given is all of them. */
-export interface ObjectFilter {
-  /** Owned by this principal's key. What a contract holds for them is under `program`. */
-  readonly owner?: Bytes32
-  /** Under this program, by its id, such as `ESCROW_REF`; its terms (`readEscrow`) say for whom. */
+/** Which things to find. A thing must match all that is given; nothing given is all of them. */
+export interface ThingFilter {
+  readonly thing?: Bytes32
+  /** With this program, by its id. */
   readonly program?: Bytes32
-  /** Capabilities over what this principal, or this object's account, owns: allowances and powers to act. */
-  readonly grantor?: Bytes32
-  /** With this asset among what its capability is for. */
-  readonly asset?: Bytes32
-  /** Held by a contract whose data have these 32 bytes somewhere: offers and holds that concern a person or an object, whatever the contract. */
+  /** With this person, thing or asset somewhere in its state, as far as that is written in canonical CBOR. */
   readonly named?: Bytes32
 }
-
-/** Which of the rows that were laid to find (`ObjectFilter`). */
+/** Which of the rows that were laid to find (`ThingFilter`). */
 export interface RowFilter {
   readonly owner?: Bytes32
   /** Somebody its terms name: who may take from it, or to whom alone it may go. */
@@ -30,12 +23,11 @@ export interface RowFilter {
 }
 
 /** What a device has at hand by more than its place. Whoever knows the place asks the program (`LedgerSession.read`). */
-interface Kept { objects: VersionedObject; balances: bigint; definitions: ResourceDescriptor; supply: SupplyRecord; rows: LaidRow }
+interface Kept { balances: bigint; definitions: Definition; supply: SupplyRecord; rows: LaidRow; state: Uint8Array }
 type Table = keyof Kept
-type Raw = Parameters<typeof decodeVersionedObject>[0]
-const bytes = (v: Raw) => v instanceof Uint8Array ? v : expectTag(v, 'bytes').value
-const READ: { readonly [T in Table]: (row: Raw) => Kept[T] } = {
-  objects: decodeVersionedObject, balances: v => decodeBalance(bytes(v)), definitions: decodeResourceDescriptor, supply: decodeSupplyRecord, rows: decodeLaidRow }
+const bytes = (v: CborVal) => expectTag(v, 'bytes').value
+const READ: { readonly [T in Table]: (row: CborVal) => Kept[T] } = {
+  balances: v => decodeBalance(bytes(v)), definitions: v => Definition.read(v), supply: v => SupplyRecord.read(v), rows: v => LaidRow.read(v), state: bytes }
 const isKept = (table: string): table is Table => Object.hasOwn(READ, table)
 /** `key`: the parts of the row's key, as a program of this interface gives them. */
 export interface Filed<T extends Table> { readonly key: readonly Uint8Array[]; readonly row: Kept[T] }

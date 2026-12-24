@@ -5,7 +5,8 @@
  */
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
-import { loadLedgerProgram } from '@chronolog-ledger/runtime'
+import { toHex } from '@chronolog-ledger/core'
+import { loadContract, loadLedgerProgram } from '@chronolog-ledger/runtime'
 
 const here = (path: string) => fileURLToPath(new URL(path, import.meta.url))
 async function bundle(entry: { stdin: string } | { file: string }): Promise<string> {
@@ -22,13 +23,16 @@ async function bundle(entry: { stdin: string } | { file: string }): Promise<stri
 export interface PageFiles {
   /** Runs in the page's Worker: the session and the wallet. The rules are not in it, since every device takes them from the log. */
   readonly 'worker-extensions.mjs': string
-  /** For the page's own code: the client, and the kit to draw up plans and read objects with. */
+  /** For the page's own code: the client, and the kit to draw up plans and read what things say with. */
   readonly 'ledger.mjs': string
   /** The rules a new ledger starts with, for `setUp`. Nobody else loads it. */
   readonly 'ledger.wasm': Uint8Array
+  /** The contract of accounts that several decide about, for the genesis of `setUp` or whoever brings it later. */
+  readonly 'account.wasm': Uint8Array
 }
 export async function buildPageFiles(): Promise<PageFiles> {
+  const account = loadContract('account')
   const [worker, client, program] = await Promise.all([
-    bundle({ stdin: `import { ledgerExtension } from './worker.js'\nexport default ledgerExtension()\n` }), bundle({ file: './client.ts' }), loadLedgerProgram()])
-  return { 'worker-extensions.mjs': worker, 'ledger.mjs': client, 'ledger.wasm': program }
+    bundle({ stdin: `import { fromHex } from '@chronolog-ledger/core'\nimport { ledgerExtension } from './worker.js'\nexport default ledgerExtension({ accountProgram: fromHex('${toHex(account.id)}') })\n` }), bundle({ file: './client.ts' }), loadLedgerProgram()])
+  return { 'worker-extensions.mjs': worker, 'ledger.mjs': client, 'ledger.wasm': program, 'account.wasm': account.bytes }
 }

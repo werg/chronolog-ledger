@@ -1,64 +1,69 @@
 import {
-  CHECKABLE_FUEL, committeeConfigHash, described, encodeBalance, encodeGrantRecord, encodeLedgerCbor, encodeResourceDescriptor, encodeSupplyRecord, encodeTransaction, encodeVersionedObject, equalBytes,
-  executionAttestationPreimage, heldRef, mldsa65PublicKeyFromSeedSync, onceId, settlementQC, sha256, encodeMarked, toHex, utf8,
-  type Capability, type CapabilitySpec, type CommitteeConfig, type ExecutionSignable, type ImportSource, type IntentBody, type ImportedRow, type LedgerConfig, type LedgerImport, type LedgerRules, type ObjectRef,
-  type Ownership, type ResourceDescriptor, type SignedStatement, type Transaction, type VersionedObject,
-  suppliedAsset,
+  attestationHash, certificateOf, CHECKABLE_FUEL, committeeConfigHash, contentRef, Definition, encodeBalance, equalBytes, ledgerConfig, Marked, mldsa65PublicKeyFromSeedSync, onceId, Payload, sha256, suppliedAsset, SupplyRecord, thingId, toHex, Transaction, txId, utf8,
+  type Attestation, type CommitteeConfig, type ImportedRow, type IntentBody, type LedgerConfig, type LedgerImport, type LedgerRules,
 } from '@chronolog-ledger/core'
-import { encodeProgram, programId, type Program } from '@chronolog-ledger/crl-ref'
-import { balanceKey, boundOf, History, LedgerState, markKey, objectKey, outputsOf, proveRow, rulesOf, topic, type Outcome, type Row } from '@chronolog-ledger/ledger-program/world'
+import { contract } from '@chronolog-ledger/ledger-program/rust'
+import { balanceKey, boundOf, enter, History, known, LedgerState, markKey, proveRow, rulesOf, stateKey, stepEntered, topic, type Entered, type Outcome, type Row } from '@chronolog-ledger/ledger-program/world'
 import type { Sum } from './accounts.js'
-import { escrow, lockEscrow, settleEscrow, signEscrowAgreement, type EscrowAgreement } from './escrow.js'
-import { buildIntent, keySigner, signTransition, type Held, type IntentPlan, type LedgerRef, type LedgerTerms, type Signer } from './intent.js'
+import { asset, type Asset, type AssetTerms } from './assets.js'
+import { buildIntent, keySigner, signTransition, type IntentPlan, type LedgerId, type LedgerTerms, type Signer, type Thing } from './intent.js'
 
-/** A principal with a real ML-DSA-65 key from a fixed seed. For tests and examples only. */
-export function testSigner(name: string): Signer {
+/**
+ * What a suite may put in place of the usual, before it loads the tests that are to run so (`conformance/kit-parity.test.ts`): signers whose signatures the model
+ * in Lean can check, and somebody who is told of all that ledgers here run.
+ */
+export const suite: { signer: (name: string) => Signer; ran: ((ledger: TestLedger, fact: Entered, evidence: readonly Uint8Array[], outcome: Outcome) => void) | null } = { signer: realSigner, ran: null }
+/** A principal with a key from a fixed seed. For tests and examples only. */
+export const testSigner = (name: string): Signer => suite.signer(name)
+function realSigner(name: string): Signer {
   const seed = sha256(utf8('chronolog-ledger/test-signer/' + name))
-  return keySigner({ publicKey: mldsa65PublicKeyFromSeedSync(seed), signingSeed: seed })
+  const publicKey = mldsa65PublicKeyFromSeedSync(seed)
+  known.add(publicKey)
+  return keySigner({ publicKey, signingSeed: seed })
 }
-export const owned = (who: Signer): Ownership => ({ kind: 'person', principalId: who.principalId })
-/** `giver`: who grants it, or the issuer of what it mints. */
-export function capability(giver: Pick<Signer, 'principalId'>, spec: CapabilitySpec, more: Partial<Capability> = {}): Capability {
-  return { spec, giver: giver.principalId, limits: { total: null, perTx: null, period: null }, temporalBound: { validFromMs: null, expiresAtMs: null, expiresAtAuthorityCutMs: null }, minAuthorityCutMs: 0n,
-    delegationDepth: 0, lineage: [], ...more }
+/** A contract of `crates/contracts` with the name that a ledger has for it. */
+export function program(name: string): { readonly id: Uint8Array; readonly bytes: Uint8Array } {
+  const bytes = contract(name)
+  return { id: contentRef(bytes), bytes }
 }
 
 /** What a ledger starts from. */
 export interface Start {
-  programs?: readonly Program[]
-  resources?: readonly ResourceDescriptor[]
-  objects?: readonly VersionedObject[]
+  readonly programs?: readonly Uint8Array[]
+  readonly assets?: readonly Asset[]
+  readonly things?: readonly (Thing & { readonly state?: readonly (readonly [key: Uint8Array, value: Uint8Array])[] })[]
   /** So much of an asset, or one `unit` of a collection. */
-  accounts?: readonly (Sum & { owner: Uint8Array; unit?: Uint8Array })[]
+  readonly accounts?: readonly (Sum & { readonly owner: Uint8Array; readonly unit?: Uint8Array })[]
 }
 const NO_KEY = new Uint8Array()
 /** Its rows, as the rules would write them. Whether anybody may start a ledger so is another matter (`conformance/genesis.test.ts`). */
-export function startRows({ programs = [], resources = [], objects = [], accounts = [] }: Start): Row[] {
-  const supply = new Map(resources.map(d => [toHex(d.resourceId), 0n])), add = (id: Uint8Array, n: bigint) => { supply.set(toHex(id), (supply.get(toHex(id)) ?? 0n) + n) }
-  for (const a of accounts) add(a.resourceId, a.amount)
+export function startRows({ programs = [], assets = [], things = [], accounts = [] }: Start): Row[] {
+  const supply = new Map(assets.map(a => [toHex(a.resourceId), 0n]))
+  for (const { resourceId, amount } of accounts) supply.set(toHex(resourceId), (supply.get(toHex(resourceId)) ?? 0n) + amount)
   return [
-    ...programs.map((p): Row => [topic('program', programId(p)), 'programs', NO_KEY, encodeProgram(p)]),
-    ...resources.map((d): Row => [topic('asset', d.resourceId), 'definitions', NO_KEY, encodeLedgerCbor(encodeResourceDescriptor(d))]),
-    ...resources.map(({ resourceId }): Row => { const n = supply.get(toHex(resourceId))!; return [topic('supply', resourceId), 'supply', NO_KEY, encodeLedgerCbor(encodeSupplyRecord({ totalMinted: n, totalBurned: 0n, circulating: n }))] }),
+    ...programs.map((p): Row => [topic('program', contentRef(p)), 'programs', NO_KEY, p]),
+    ...assets.map((a): Row => [topic('asset', a.resourceId), 'definitions', NO_KEY, Definition.encode(a.definition)]),
+    ...assets.map(({ resourceId }): Row => { const n = supply.get(toHex(resourceId))!; return [topic('supply', resourceId), 'supply', NO_KEY, SupplyRecord.encode({ totalMinted: n, totalBurned: 0n, circulating: n })] }),
+    ...things.flatMap((t): Row[] => [[...stateKey(t.thing, NO_KEY), t.program], ...(t.state ?? []).map(([key, value]): Row => [...stateKey(t.thing, key), value])]),
     ...accounts.map((a): Row => [...balanceKey(a.owner, suppliedAsset({ resourceId: a.resourceId, unit: a.unit ?? null })), encodeBalance(a.amount)]),
-    ...objects.map((o): Row => [...objectKey(heldRef(o)), encodeLedgerCbor(encodeVersionedObject(o))]),
-    ...objects.flatMap(({ objectId, capability: c }): Row[] => c
-      ? [[topic('account', c.giver), 'grants', objectId, encodeLedgerCbor(encodeGrantRecord({ limits: c.limits, lineage: [], revoker: c.giver, revoked: false, used: 0n, period: 0n, usedInPeriod: 0n }))]] : []),
-    ...accounts.flatMap(({ resourceId, unit }): Row[] => unit ? [[...markKey(topic('supply', resourceId), { kind: 'unit', unit }), encodeLedgerCbor(encodeMarked({ txId: new Uint8Array(32), said: null }))]] : []),
+    ...accounts.flatMap(({ resourceId, unit }): Row[] => unit ? [[...markKey(topic('supply', resourceId), { kind: 'unit', unit }), Marked.encode({ txId: new Uint8Array(32) })]] : []),
   ]
 }
 
 /** The ledger `TestLedger` is. */
-export const TEST_LEDGER: LedgerTerms = { logId: sha256(utf8('test-log')), domainId: 'ledger', authorityCutMs: 0n, maxFuel: 10_000_000n }
-export interface TestResult extends Outcome { readonly outputs: VersionedObject[] }
+export const TEST_LEDGER: LedgerTerms = { logId: sha256(utf8('test-log')), domainId: 'ledger', maxFuel: 10_000_000n }
+export interface TestResult extends Outcome {
+  /** The things that began, in the order of the asks. */
+  readonly things: readonly Uint8Array[]
+}
 
 /** A ledger in memory that runs the program of a replica, one transaction at a time. */
 export class TestLedger {
   ref: LedgerTerms
-  /** The ledgers and committees this one's authority configured. */
-  sources: readonly ImportSource[] = []
   now = 1000n
   state: LedgerState
+  /** What it started from, and the state that is. */
+  readonly start: { readonly from: Start; readonly state: LedgerState }
   programs: 'open' | 'genesis' = 'genesis'
   private count = 0
   /** Who enters what is run from now on, and so signs by that. */
@@ -69,96 +74,88 @@ export class TestLedger {
     return this
   }
 
-  constructor(readonly signers: Signer[], start: Start = {}, ref: LedgerRef & { maxFuel?: bigint } = TEST_LEDGER) {
+  constructor(readonly signers: Signer[], start: Start = {}, ref: LedgerId & { readonly maxFuel?: bigint } = TEST_LEDGER) {
     this.ref = { maxFuel: TEST_LEDGER.maxFuel, ...ref }
     this.state = LedgerState.from(startRows(start))
+    this.start = { from: start, state: this.state }
   }
-  descriptor(issuer: Signer, name: string, more: Partial<ResourceDescriptor> = {}): ResourceDescriptor {
-    return described({ kind: 'fungible', originLogId: this.ref.logId, originDomainId: this.ref.domainId, issuerPrincipalId: issuer.principalId, salt: sha256(utf8(name)),
-      displayDecimals: 0, mintedBy: 'issuer', program: null, maxSupply: null, metadataDigest: sha256(utf8(name)), ...more })
-  }
+  asset(issuer: Signer | Uint8Array, name: string, more: Partial<AssetTerms> = {}): Asset { return asset(this.ref, issuer instanceof Uint8Array ? issuer : issuer.principalId, { name, ...more }) }
   /** Its history, when others check it (`checkable`). */
   history: History | null = null
   private home: LedgerConfig['checkable'] = null
-  get rules(): LedgerRules { return this.history?.rules ?? rulesOf(this.ref, { maxFuel: this.ref.maxFuel, programs: this.programs, sources: this.sources, checkable: this.home }) }
+  private config(more: Partial<LedgerConfig> = {}): LedgerConfig { return ledgerConfig({ maxFuel: this.ref.maxFuel, programs: this.programs, checkable: this.home, ...more }) }
+  get rules(): LedgerRules { return this.history?.rules ?? rulesOf(this.ref, this.config()) }
   /** From now on this ledger follows rules others can check, and remembers its steps. `home` has the vault. */
   checkable(home: TestLedger, more: Partial<LedgerConfig> = {}): LedgerRules {
     this.home = { home: { logId: home.ref.logId, domainId: home.ref.domainId } }
     if (this.ref.maxFuel > CHECKABLE_FUEL) this.ref = { ...this.ref, maxFuel: CHECKABLE_FUEL }
-    const rules = rulesOf(this.ref, { maxFuel: this.ref.maxFuel, programs: this.programs, sources: this.sources, checkable: this.home, ...more })
+    const rules = rulesOf(this.ref, this.config(more))
+    // Each of its steps shows who entered it
+    if (!this.author) this.entering(this.signers[0]!)
     this.history = new History(rules, this.state, this.now, () => home.state)
     return rules
   }
   /** A plan that does not say what it carries out once is a new one each time. */
   private once(plan: IntentPlan): IntentPlan { return { ...plan, once: { id: onceId(null, sha256(utf8('once ' + ++this.count)).slice(4)), ...plan.once } } }
-  /** A plan as the transaction it makes, with every key it needs, and what shows its findings. */
+  private signed(ref: LedgerTerms, wanted: IntentPlan) {
+    const plan = this.once(wanted)
+    return signTransition(ref, plan, this.signers, buildIntent(ref, plan, (this.author ?? this.signers[0])?.principalId))
+  }
+  /** A plan as the transaction it makes, and what shows its findings. */
   sign(plan: IntentPlan): { readonly transaction: Transaction; readonly evidence: readonly Uint8Array[] } {
-    const { evidence, ...transaction } = signTransition(this.ref, this.once(plan), this.signers)
+    const { evidence, ...transaction } = this.signed(this.ref, plan)
     return { transaction, evidence }
   }
   transaction(plan: IntentPlan): Transaction { return this.sign(plan).transaction }
+  /** A plan as somebody asks for it elsewhere: no entry of this ledger brings it, so all signatures are in it. */
+  request(plan: IntentPlan): Transaction {
+    const { evidence: _, ...transaction } = this.signed({ ...this.ref, author: null }, plan)
+    return transaction
+  }
   /** Run a transaction, by itself or as this ledger's next step, without keeping the state. */
   run(transaction: Transaction, evidence: readonly Uint8Array[] = [], step = false): TestResult {
-    const id = sha256(utf8('fact ' + ++this.count)), fact = { atMs: this.now, factId: id, request: id }
-    const r = step && this.history ? this.history.add(transaction, fact, evidence) : this.state.run(this.rules, { ...fact, transaction: encodeTransaction(transaction), author: this.author?.publicKey }, evidence)
-    return { ...r, outputs: r.ok ? outputsOf(transaction, r.state) : [] }
+    // Whoever signed it beside is not the one to enter it: somebody without a part in it is
+    const { intent: { body, signatures } } = transaction, author = this.author, place = author ? body.signers.findIndex(who => equalBytes(who, author.principalId)) : -1
+    const by = signatures[place] ? this.signers.find(s => !body.signers.some(who => equalBytes(who, s.principalId))) : author
+    const atMs = this.now, bytes = Transaction.encode(transaction), id = sha256(utf8('entry ' + ++this.count)), tx = txId(body)
+    const entry = step && this.history ? enter(this.ref, bytes, by!, atMs) : null, fact = entry ? stepEntered(this.rules, { transaction: bytes, atMs, entry })! : { id, atMs, transaction: bytes, author: by?.principalId }
+    const r = entry ? this.history!.add(transaction, { atMs, entry }, evidence) : this.state.run(this.rules, fact, evidence)
+    suite.ran?.(this, fact, evidence, r)
+    return { ...r, things: r.ok ? body.asks.flatMap((a, i) => a.thing ? [] : [thingId(tx, i)]) : [] }
   }
   /** Run a plan without keeping its result. */
   try(plan: IntentPlan): TestResult {
     const { transaction, evidence } = this.sign(plan)
     return this.run(transaction, evidence)
   }
-  /** Run a transaction and keep its state; throws the refusal code. */
-  submit(transaction: Transaction, evidence: readonly Uint8Array[] = []): VersionedObject[] {
+  /** Run a transaction and keep its state; throws the refusal code. The things that began. */
+  submit(transaction: Transaction, evidence: readonly Uint8Array[] = []): readonly Uint8Array[] {
     const r = this.run(transaction, evidence, true)
     if (!r.ok) throw new Error(r.code)
     this.state = r.state
-    return r.outputs
+    return r.things
   }
   /** The same with a plan. */
-  apply(plan: IntentPlan): VersionedObject[] {
+  apply(plan: IntentPlan): readonly Uint8Array[] {
     const { transaction, evidence } = this.sign(plan)
     return this.submit(transaction, evidence)
   }
-  bound(payload: Uint8Array): bigint { return boundOf(this.rules, payload) }
-  /** What another ledger may import of this one: an object, or a row, of its state as attested by `committee` with the keys of `signers`. */
-  export(what: ObjectRef | ImportedRow, committee: CommitteeConfig, signers: readonly Signer[], more: Partial<ExecutionSignable> = {}): LedgerImport {
-    const none = new Uint8Array(32), attestation: ExecutionSignable = { logId: this.ref.logId, domainId: this.ref.domainId, contractHash: none,
-      committeeConfigHash: committeeConfigHash(committee), executedThroughMs: this.now, domainStateRoot: this.state.root, ...more }
-    const certificate = settlementQC(committee, m => signers.find(s => equalBytes(s.principalId, m.principalId))?.sign(executionAttestationPreimage(attestation)))
-    const certified = { attestation, certificate, committee }
-    if ('kind' in what) return proveRow(this.state, certified, what)
-    const object = this.state.objects.get(toHex(what.objectId))
-    if (!object) throw new Error('ROW_NOT_IN_STATE')
-    return proveRow(this.state, certified, { kind: 'object', object })
+  bound(payload: Uint8Array): bigint { return boundOf(this.rules, payload).fuel }
+  /** Whose signatures a plan brings beside that of who enters it, by names in hex. */
+  signersOf(plan: IntentPlan): string[] {
+    const { transaction, evidence } = this.sign(plan)
+    return boundOf(this.rules, Payload.encode({ transaction: Transaction.encode(transaction), evidence })).signers.map(toHex)
   }
-  balance(who: Signer, resource: { resourceId: Uint8Array }): bigint { return this.state.balance(who.principalId, resource.resourceId) }
+  /** What another ledger may import of this one: a row of its state as attested by `committee` with the keys of `signers`. */
+  export(row: ImportedRow, committee: CommitteeConfig, signers: readonly Signer[], more: Partial<Attestation> = {}): LedgerImport {
+    const attestation: Attestation = { logId: this.ref.logId, domainId: this.ref.domainId, contractHash: new Uint8Array(32), committeeConfigHash: committeeConfigHash(committee), executedThroughMs: this.now, domainStateRoot: this.state.root, ...more }
+    const certificate = certificateOf(committee, m => signers.find(s => equalBytes(s.principalId, m.principalId))?.sign(attestationHash(attestation)))
+    return proveRow(this.state, { attestation, certificate, committee }, row)
+  }
+  balance(who: Pick<Signer, 'principalId'> | Uint8Array, { resourceId }: Pick<Asset, 'resourceId'>): bigint { return this.state.balance(who instanceof Uint8Array ? who : who.principalId, resourceId) }
   /** The refusal code of a plan, or `accepted`. */
   outcome(plan: IntentPlan): string { return this.try(plan).code }
 }
 
 /** The body of a plan as a wallet would make it, with an `once` where the plan has none. */
-export const draft = (ledger: LedgerRef, plan: IntentPlan): IntentBody => buildIntent(ledger, { ...plan, once: { id: onceId(null, new Uint8Array(28)), ...plan.once } })
-
-/** A ledger with one fixed-supply currency, of which the buyer has `amount`, and escrow purchases between two parties. */
-export function purchase<L extends LedgerRef>(ledger: L, buyer: Signer, seller: Signer, options: { purchases?: number; amount?: bigint; deadlineMs?: bigint; arbiter?: Signer } = {}) {
-  const amount = options.amount ?? 100n, salt = sha256(utf8('TEST_USD'))
-  const usd = described({ kind: 'fungible', originLogId: ledger.logId,
-    originDomainId: ledger.domainId, issuerPrincipalId: buyer.principalId, salt, displayDecimals: 0, mintedBy: 'nobody', program: null, maxSupply: null,
-    metadataDigest: sha256(utf8('Test dollars')) })
-  const asset: Sum = { resourceId: usd.resourceId, amount }
-  return {
-    ledger, buyer, seller, usd,
-    start: { programs: [escrow], resources: [usd], accounts: [{ owner: buyer.principalId, resourceId: usd.resourceId, amount: amount * BigInt(options.purchases ?? 1) }] } satisfies Start,
-    /** The terms over `documentDigest`, signed by both. */
-    agree(documentDigest: Uint8Array) {
-      const deal: EscrowAgreement = { buyer: buyer.principalId, seller: seller.principalId, arbiter: options.arbiter?.principalId ?? null, asset,
-        deadlineMs: options.deadlineMs ?? 500n, documentDigest }
-      return { deal, statement: signEscrowAgreement(ledger, deal, buyer, seller) }
-    },
-    lock: ({ deal, statement }: SignedDeal): IntentPlan => lockEscrow(deal, statement),
-    settle: (escrowed: Held, { deal }: SignedDeal, how: 'Release' | 'Refund', by: Signer = buyer): IntentPlan => settleEscrow(escrowed, deal, how, [by.principalId]),
-  }
-}
-export interface SignedDeal { deal: EscrowAgreement; statement: SignedStatement }
-export type Purchase = ReturnType<typeof purchase>
+export const draft = (ledger: LedgerId, plan: IntentPlan): IntentBody => buildIntent(ledger, { ...plan, once: { id: onceId(null, new Uint8Array(28)), ...plan.once } })

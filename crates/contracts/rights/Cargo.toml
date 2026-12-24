@@ -1,0 +1,5 @@
+[package]
+name = "rights"
+version = "0.1.0"
+edition = "2021"
+description = "The base of every account that several decide about: who has decided, and how much a right still lets its holder take"

@@ -10,6 +10,7 @@ A resource ledger that runs as a program on a [Chronolog](https://www.npmjs.com/
 | `@chronolog/ledger/kit` | payments, holds, escrow, treasuries, offers, vaults, and the review of what somebody signs |
 | `@chronolog/ledger/page` | the client for a page's own code |
 | `@chronolog/ledger/worker` | the ledger in a page's Worker |
+| `@chronolog/ledger/approval` | transactions in the approval window (`transactionKind`), for whoever serves one |
 | `@chronolog/ledger/node` | replicas without a host, committees, and the program as bytes (`loadLedgerProgram`) |
 | `@chronolog/ledger/ledger.wasm` | the ledger's program, as the log binds it |
 | `@chronolog/ledger/testing` | ledgers in memory, for tests |
@@ -27,7 +28,28 @@ const { ref, me } = await ledger.status()
 await ledger.send(pay({ from: me.principalId, to, resourceId, amount: 30n }), review => askThePerson(review))
 ```
 
-**What this review is worth.** It protects a person from mistakes, not from the page. Worker and page have one origin, so a page whose author means harm can approve what it proposed. Let the page's key own nothing, and give it an allowance (`allow` in the kit) from the person's own key, which stays outside the page. The ledger counts every use against it, on whichever device. Two things it doesn't cover: money that people pay to the page's own key is the page's to spend, and a new device of the page can spend only what somebody passes on to it.
+**What this review is worth.** It protects a person from mistakes, not from the page. Worker and page have one origin, so a page whose author means harm can approve what it proposed. So let the page's key own nothing. The money lies in an account that a passkey of the person decides about, and the page's key gets a right there with a limit. The ledger counts every use against it, on whichever device.
+
+**What is above that limit** the person signs in the approval window, on another origin that no page can reach:
+
+```js
+import { openApproval } from '@chronolog/peer-session/approval'
+
+button.onclick = async () => {
+  const window = openApproval({ url: 'https://approve.example/' })   // in the click itself
+  const { id } = await ledger.propose(plan)
+  await ledger.approveIn(window, id, passkey)                        // the principal of the key that `window.key(creator)` gave
+}
+```
+
+The window shows the transaction from its own bytes: amounts by the asset's definition, whose hash is its id, and rows by the word of the ledger's signers. What the page calls something stands there as the page's words. It asks nobody about what it can't explain. Whoever serves the window adds it with one line:
+
+```js
+import { transactionKind } from '@chronolog/ledger/approval'
+serveApprovals({ root, passkey, kinds: [transactionKind([accountProgram])] })   // the id of `account.wasm`
+```
+
+What none of this covers: money that people pay to the page's own key is the page's to spend. A new device of the page can spend only what somebody passes on to it. And the window says who gets something by their id: compare it with the one they gave you.
 
 ## In a test
 

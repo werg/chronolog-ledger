@@ -1,0 +1,70 @@
+import { describe, expect, it } from 'vitest'
+import { rowId, toHex, txId, type Definition, type LaidRow } from '@chronolog-ledger/core'
+import { acting, asset, byRight, change, decide, defineAsset, forDays, group, join, newAccount, pay, payAll, right, rules, sell, setAside, takeFrom, unitOf, type IntentPlan } from '@chronolog-ledger/kit'
+import { draft, program, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
+import { describe as words, type Lookup } from './approval.js'
+
+const [me, bob, page] = ['me', 'bob', 'page'].map(n => testSigner(n).principalId) as [Uint8Array, Uint8Array, Uint8Array], account = program('account')
+const usd = asset(TEST_LEDGER, bob, { name: 'usd', decimals: 2 }), art = asset(TEST_LEDGER, bob, { name: 'art', kind: 'non-fungible' }), $ = (amount: bigint) => ({ resourceId: usd.resourceId, amount })
+const at = { thing: new Uint8Array(32).fill(5), program: account.id }, unit = new Uint8Array(32).fill(1)
+function shown(plan: IntentPlan, { who = me, rows = {}, names = { usd: 'usd', art: 'art' } }: { who?: Uint8Array; rows?: Record<string, LaidRow>; names?: Partial<Record<'usd' | 'art', string>> } = {}) {
+  const known = new Map<string, { definition: Definition; unit?: Uint8Array; name?: string }>([
+    [toHex(usd.resourceId), { definition: usd.definition, name: names.usd! }], [toHex(art.resourceId), { definition: art.definition, name: names.art! }], [toHex(unitOf(art.resourceId, unit).resourceId), { definition: art.definition, unit, name: names.art! }]])
+  const look: Lookup = { asset: id => { const a = known.get(id); if (!a) throw new Error('no asset ' + id); return a }, row: id => { const r = rows[id]; if (!r) throw new Error('no row'); return r } }
+  const w = words(draft(TEST_LEDGER, plan), who, [account.id], look)
+  return { ...w, all: w.facts.map(([k, v]) => `${k}: ${v}`) }
+}
+
+describe('a transaction in the approval window', () => {
+  it('says what leaves somebody, to whom, and in which asset', () => {
+    const w = shown(pay({ from: me, to: bob, ...$(1250n) }))
+    expect([w.title, w.yes, w.warnings]).toEqual(['Pay 12.5 “usd” [1]?', 'Pay 12.5 “usd” [1]', []])
+    expect(w.all).toEqual(expect.arrayContaining(['You give: 12.5 “usd” [1]', `Goes to: ${toHex(bob)}: 12.5 “usd” [1]`, `Asset [1]: ${toHex(usd.resourceId)}, made by ${toHex(bob)}`]))
+    expect(shown(payAll(me, [{ to: bob, ...$(1n) }, { to: page, ...$(2n) }])).title).toBe('Sign this transaction?')
+  })
+  it('counts what leaves an account that is asked as theirs, though nobody says that it is', () => {
+    const w = shown(pay({ from: acting(at, { signers: [me] }), to: bob, ...$(500n) }))
+    expect(w.all).toEqual(expect.arrayContaining(['You and the accounts below give: 5 “usd” [1]', `In the account: ${toHex(at.thing)}`]))
+  })
+  it('says a page\'s name for an asset as the page\'s, unless it is the one the asset was made with', () => {
+    const w = shown(pay({ from: me, to: bob, ...$(100n) }), { names: { usd: 'nothing at all' } })
+    expect([w.title, w.words]).toEqual(['Pay 1 of asset [1]?', [{ who: 'The page calls asset [1]', text: 'nothing at all' }]])
+    // Nor may an issuer's name look like what the window writes itself
+    const forged = 'usd” [2] “', fake = asset(TEST_LEDGER, bob, { name: forged }), look: Lookup = { asset: () => ({ definition: fake.definition, name: forged }), row: () => { throw new Error('no row') } }
+    const said = words(draft(TEST_LEDGER, pay({ from: me, to: bob, resourceId: fake.resourceId, amount: 1n })), me, [account.id], look)
+    expect([said.title, said.words]).toEqual(['Pay 1 of asset [1]?', [{ who: 'The page calls asset [1]', text: forged }]])
+  })
+  it('says what an allowance lets a page take, and asks about none without a limit', () => {
+    const allow = (more: object) => decide(at, { signers: [me] }, { rights: [right(unit, usd.resourceId, page, more)] })
+    expect(shown(allow({ period: { ms: 86_400_000n, amount: 500n }, once: 100n })).all).toContain(`New right: ${toHex(page)} may take at most 1 “usd” [1] at a time and 5 “usd” [1] every day, until you end it`)
+    expect(() => shown(allow({}))).toThrow('without any limit')
+  })
+  it('warns of everybody who could then empty the account without this window', () => {
+    const own = rules(group(1, me, page)), warned = [`${toHex(page)} can empty this account`]
+    for (const plan of [{ asks: [newAccount(account.id, own)], signers: [me] }, change(at, { signers: [me] }, own), join(at, { signers: [me] }, { who: page, weight: 1n })]) {
+      const { warnings } = shown(plan)
+      expect(warnings!.map(w => warned.some(x => w.includes(x)))).toEqual([true])
+    }
+    // Neither can do it alone there
+    expect(shown(change(at, { signers: [me] }, rules(group(2, me, page)))).warnings).toEqual([])
+    expect(shown(change(at, { signers: [me] }, rules(group(1, page)))).warnings).toHaveLength(2)
+  })
+  it('says the terms of what is set aside, sold and taken', () => {
+    const l = new TestLedger([testSigner('me'), testSigner('bob')], { programs: [account.bytes] })
+    l.apply(defineAsset(art, bob, [{ to: bob, unit }]))
+    const up = sell({ from: bob, sum: unitOf(art.resourceId, unit), price: $(6000n), until: forDays(1) }), t = l.transaction(up), id = rowId(txId(t.intent.body), 0)
+    l.submit(t)
+    const row = l.state.lying(id)!, buy = takeFrom({ rowId: id, row }, 1n, me)
+    expect(shown(buy, { rows: { [toHex(id)]: row } }).all).toEqual(expect.arrayContaining(['You give: 60 “usd” [1]', 'You get: one unit of “art” [2]']))
+    expect(() => shown(buy)).toThrow('no row')
+    expect(shown(up, { who: bob }).all.find(x => x.startsWith('You set aside'))).toMatch(/one unit of “art” \[\d\]: anybody may take it, for at least 60 “usd” \[\d\], for 1 day/u)
+    expect(shown(setAside({ from: me, sum: $(100n), by: bob, only: bob, until: forDays(3) })).all).toContain(`You set aside: 1 “usd” [1]: ${toHex(bob)} may take it, only for ${toHex(bob)}, for 3 days`)
+  })
+  it('asks nobody about what it can\'t explain', () => {
+    const other = { thing: at.thing, program: new Uint8Array(32).fill(3) }
+    expect(() => shown({ asks: [{ ...other, input: new Uint8Array() }], signers: [me] })).toThrow('a program that this window doesn\'t know')
+    expect(() => shown(pay({ from: bob, to: me, ...$(1n) }))).toThrow('doesn\'t need your signature')
+    expect(() => shown({ ...pay({ from: me, to: bob, ...$(1n) }), programs: [new Uint8Array(8)] })).toThrow('can\'t show')
+    expect(() => shown({ asks: [byRight(at, { signers: [me] }, usd.resourceId, [unit], 5n)] })).toThrow('uses a right for something')
+  })
+})

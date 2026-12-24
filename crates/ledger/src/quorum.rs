@@ -1,8 +1,8 @@
 //! A committee's certificate over the state of a ledger it executed.
-use crate::cbor::{encode, head, write_text, Cbor, Read, Reader};
-use crate::ids::{field_hash, prefixed, principal_id, DomainId, Id, PublicKey, Signature};
+use crate::cbor::encode;
+use crate::ids::{prefixed, DomainId, Id, Signature};
 use crate::state::{refuse, require, Fault, Host, Rule, Stop};
-use crate::{names, record};
+use crate::record;
 use alloc::{rc::Rc, vec::Vec};
 
 record! { Attestation {
@@ -13,62 +13,32 @@ record! { Attestation {
     through_ms: u64 = "executedThroughMs",
     committee: Id = "committeeConfigHash",
 } }
-names! { CertificateFormat { V1 = "chronolog-settlement-qc/v1", } }
-names! { CertificateKind { Execution = "execution", } }
-record! { Certificate {
-    format: CertificateFormat = "format",
-    kind: CertificateKind = "qcKind",
+record! {
+    /// Who signed, by a bit for each member, and their signatures in that order.
+    Certificate {
     signatures: Vec<Signature> = "signatures",
     signers: Rc<[u8]> = "signerBitmap",
-    committee: Id = "committeeConfigHash",
 } }
-/// A member, with its id: the hash of its key, which the wire leaves out.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Member {
-    pub key: PublicKey,
-    pub id: Id,
-    pub weight: u64,
+record! {
+    /// A state with what convinces anybody that this committee signed it. Whether to believe the committee is another question.
+    Certified { committee: Vec<Member> = "committee", attestation: Attestation = "attestation", certificate: Certificate = "certificate", }
 }
-impl Cbor for Member {
-    fn read(r: &mut Reader) -> Read<Self> {
-        r.fields(2)?;
-        r.key("pubKey")?;
-        let key = PublicKey::read(r)?;
-        r.key("weight")?;
-        Ok(Self { id: principal_id(&key), key, weight: r.uint()? })
-    }
-    fn write(&self, out: &mut Vec<u8>) {
-        head(out, 5, 2);
-        write_text(out, "pubKey");
-        self.key.write(out);
-        write_text(out, "weight");
-        self.weight.write(out);
-    }
-}
+record! { Member { weight: u64 = "weight", id: Id = "principalId", } }
 /// The most members a committee may have: as many as fit in the statement by which it hands over.
 pub const MAX_COMMITTEE: usize = 58;
-/// Names a committee by the ids and weights of its members, so that a contract can compute it too.
+/// Names a committee by the ids and weights of its members.
 pub fn committee_hash(members: &[Member]) -> Id {
-    field_hash("chronolog-ledger/committee/v2", |out| {
-        head(out, 4, members.len() as u64);
-        for m in members {
-            head(out, 5, 2);
-            write_text(out, "id");
-            m.id.write(out);
-            write_text(out, "weight");
-            m.weight.write(out);
-        }
-    })
+    prefixed("chronolog-ledger/committee/v3", &members.iter().flat_map(|m| [&m.id[..], &m.weight.to_be_bytes()].concat()).collect::<Vec<_>>())
 }
 
 /// Refused unless members with more than two thirds of the weight signed the attestation.
-pub fn verify(a: &Attestation, c: &Certificate, members: &[Member], host: &impl Host) -> Rule<()> {
-    let signing = signing(a, c, members).or_else(refuse)?;
-    let message = message(a);
+pub fn verify(x: &Certified, host: &impl Host) -> Rule<()> {
+    let signing = signing(x).or_else(refuse)?;
+    let message = message(&x.attestation);
     // A host that has to look asks for all of them at once: each time it comes back, everything up to here is done again
     let mut asked = Ok(());
-    for (m, s) in signing.iter().zip(&c.signatures) {
-        match host.verify(&m.key, &message, s) {
+    for (m, s) in signing.iter().zip(&x.certificate.signatures) {
+        match host.verify(&m.id, &message, s) {
             Err(Stop::Fault(Fault::Asked)) => asked = Err(Stop::Fault(Fault::Asked)),
             good => require(good?, "qc:invalid_signature")?,
         }
@@ -80,7 +50,8 @@ pub fn message(a: &Attestation) -> Id {
     prefixed("chronolog-ledger/qc-exec/v2", &encode(a))
 }
 /// Those who are said to have signed, more than two thirds of the weight; else why it is no certificate.
-pub fn signing<'a>(a: &Attestation, c: &Certificate, members: &'a [Member]) -> Result<Vec<&'a Member>, &'static str> {
+pub fn signing(x: &Certified) -> Result<Vec<&Member>, &'static str> {
+    let Certified { committee: members, attestation: a, certificate: c } = x;
     if members.is_empty() {
         return Err("qc:invalid_config");
     }
@@ -97,7 +68,7 @@ pub fn signing<'a>(a: &Attestation, c: &Certificate, members: &'a [Member]) -> R
     let signing: Vec<&Member> =
         members.iter().enumerate().filter(|(i, _)| c.signers.get(i / 8).is_some_and(|b| b >> (i % 8) & 1 == 1)).map(|(_, m)| m).collect();
     let committee = committee_hash(members);
-    if c.committee != committee || a.committee != committee {
+    if a.committee != committee {
         return Err("qc:context_mismatch");
     }
     if c.signers.len() != members.len().div_ceil(8) {

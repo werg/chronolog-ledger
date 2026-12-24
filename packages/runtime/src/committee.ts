@@ -1,4 +1,4 @@
-import { joinCommittee, type CommitteeMember as Seat, type CommitteeMemberOptions } from '@chronolog/peer-session'
+import { joinCommittee, type CommitteeMember as Seat, type CommitteeMemberOptions } from '@chronolog/peer-session/committee'
 import { loadCommitteeEngine } from '@chronolog/peer-session/native'
 import type { LedgerSession } from './ledger-session.js'
 
@@ -14,8 +14,7 @@ export const takeSeat = (ledger: LedgerSession, options: SeatOptions = {}): Prom
   joinCommittee(ledger.session, { ...options, domain: ledger.domain, engine: loadCommitteeEngine })
 
 /**
- * Do what this replica owes as a signer or orderer whenever it falls due: list and close facts
- * (anchors), and settle batches as the one orderer. For replicas this process holds itself; an app's
+ * Do what this replica owes as a signer or orderer whenever it falls due: vote on entries, and settle batches as the one orderer. For replicas this process holds itself; an app's
  * session does it on its own. Returns the way to stop.
  */
 export function runMember(ledger: LedgerSession, options: { readonly now?: () => number; readonly onError?: (error: unknown) => void } = {}): () => Promise<void> {
@@ -23,7 +22,7 @@ export function runMember(ledger: LedgerSession, options: { readonly now?: () =>
   let timer: ReturnType<typeof setTimeout> | undefined, stopped = false, running: Promise<void> | null = null, again = false
   const run = async () => {
     try {
-      await session.publishAnchors()
+      await session.publishVotes()
       await session.publishBatches()
     } catch (error) { if (!stopped) options.onError?.(error) }
   }
@@ -39,7 +38,7 @@ export function runMember(ledger: LedgerSession, options: { readonly now?: () =>
   const plan = () => {
     clearTimeout(timer)
     if (stopped || running) return
-    const due = session.nextAnchorDueAt()
+    const due = session.nextVoteDueAt()
     if (due !== null) timer = setTimeout(work, Math.min(Math.max(due - now(), MIN_WAIT_MS), 2 ** 31 - 1))
   }
   const off = [session.onChange(plan), session.onSequence(plan)]
@@ -51,5 +50,5 @@ export function runMember(ledger: LedgerSession, options: { readonly now?: () =>
     await running
   }
 }
-/** What is due now waits this long, so that facts that come together are signed together. */
+/** What is due now waits this long, so that entries that come together are signed together. */
 const MIN_WAIT_MS = 5

@@ -1,4 +1,4 @@
-import ChronologLedger.Objects
+import ChronologLedger.Types
 
 /-!
 # Refusals
@@ -171,5 +171,28 @@ theorem zip_append_take : ∀ {xs ys : List α} {zs : List β},
   | x :: xs, ys, z :: zs => by simp [zip_append_take (xs := xs) (ys := ys) (zs := zs)]
 
 end lemmas
+
+/-! ## Tables -/
+
+/-- Replace the entry under a key. -/
+def put {κ α : Type} [DecidableEq κ] (table : List (κ × α)) (key : κ) (value : α) : List (κ × α) :=
+  (key, value) :: table.filter (·.1 ≠ key)
+
+/-- The entry under a key. -/
+def look {κ α : Type} [DecidableEq κ] (table : List (κ × α)) (key : κ) : Option α :=
+  (table.find? (·.1 = key)).map Prod.snd
+
+theorem look_put {κ α : Type} [DecidableEq κ] (t : List (κ × α)) (k : κ) (v : α) (j : κ) :
+    look (put t k v) j = if k = j then some v else look t j := by
+  by_cases h : k = j
+  · simp [look, put, h]
+  · have : (t.filter fun x => x.1 ≠ k).find? (fun x => x.1 = j) = t.find? fun x => x.1 = j := by
+      rw [List.find?_filter]
+      refine find_congr fun x _ => ?_
+      by_cases hx : x.1 = j
+      · simp [hx, Ne.symm h]
+      · simp [hx]
+    simp only [look, put, ite_eq_right h]
+    rw [List.find?_cons_of_neg (by simpa using h), this]
 
 end ChronologLedger

@@ -1,5 +1,3 @@
-import ChronologLedger.SettlementQc
-
 /-!
 Weighted quorum intersection.
 
@@ -8,8 +6,7 @@ that each reach weight `q`, with `2q > W + f`, share weight greater than `f`, so
 faulty members weigh at most `f` the two sets share an honest member of positive weight.
 The same counting shows that a weighted anchor policy which accepts at listed weight
 `≥ q` and refuses once vetoing weight exceeds `W − q` can only do both if some member of
-positive weight both signed and vetoed. The settlement QC rule (`weightedQuorum`, signed
-weight above two thirds) is the instance with intersection weight above `W / 3`.
+positive weight both signed and vetoed.
 
 Distinctness of the roster entries is not needed: weights are summed per roster entry, on
 both sides of every inequality.
@@ -112,58 +109,5 @@ theorem weighted_accept_refuse_overlap {α : Type} (roster : List α) (w : α �
   obtain ⟨x, mem, sx, wx⟩ := weightOf_pos roster w (fun x => signers x && vetoers x) (by omega)
   simp only [Bool.and_eq_true] at sx
   exact ⟨x, mem, sx.1, sx.2, wx⟩
-
-/-! ## Settlement QCs -/
-
-theorem signedWeight_eq (weights bitmap : List Nat) :
-    signedWeight weights bitmap = weightOf weights.zipIdx Prod.fst (fun p => signedBit bitmap p.2) :=
-  rfl
-
-theorem weightedQuorum_weight {weights bitmap : List Nat} (h : weightedQuorum weights bitmap = true) :
-    weights.sum * 2 < signedWeight weights bitmap * 3 := by
-  simp only [weightedQuorum, quorum, Bool.and_eq_true, decide_eq_true_eq] at h
-  exact h.2
-
-/-- Two accepted settlement QCs over the same committee share signed weight above a third
-    of the total. -/
-theorem qc_quorums_intersect (weights b1 b2 : List Nat)
-    (h1 : weightedQuorum weights b1 = true) (h2 : weightedQuorum weights b2 = true) :
-    weights.sum < 3 * weightOf weights.zipIdx Prod.fst
-      (fun p => signedBit b1 p.2 && signedBit b2 p.2) := by
-  have q1 := weightedQuorum_weight h1
-  have q2 := weightedQuorum_weight h2
-  rw [signedWeight_eq] at q1 q2
-  have := weightOf_union_inter weights.zipIdx Prod.fst (fun p => signedBit b1 p.2) (fun p => signedBit b2 p.2)
-  have total := weightOf_le_total weights.zipIdx Prod.fst (fun p => signedBit b1 p.2 || signedBit b2 p.2)
-  have fst : weights.zipIdx.map Prod.fst = weights := by simp
-  rw [fst] at total
-  omega
-
-/-- If the faulty members weigh at most a third of the total, two accepted settlement QCs
-    over the same committee were both signed by an honest member of positive weight. -/
-theorem qc_quorums_share_honest (weights b1 b2 : List Nat) (faulty : Nat → Bool)
-    (h1 : weightedQuorum weights b1 = true) (h2 : weightedQuorum weights b2 = true)
-    (bounded : 3 * weightOf weights.zipIdx Prod.fst (fun p => faulty p.2) ≤ weights.sum) :
-    ∃ i w, weights[i]? = some w ∧ signedBit b1 i = true ∧ signedBit b2 i = true ∧
-      faulty i = false ∧ 0 < w := by
-  have inter := qc_quorums_intersect weights b1 b2 h1 h2
-  have split := weightOf_split weights.zipIdx Prod.fst
-    (fun p => signedBit b1 p.2 && signedBit b2 p.2) (fun p => faulty p.2)
-  have sub := weightOf_mono weights.zipIdx Prod.fst
-    (fun p => (signedBit b1 p.2 && signedBit b2 p.2) && faulty p.2) (fun p => faulty p.2)
-    (fun x _ h => (Bool.and_eq_true _ _).mp h |>.2)
-  obtain ⟨⟨w, i⟩, mem, sx, wx⟩ := weightOf_pos weights.zipIdx Prod.fst
-    (fun p => (signedBit b1 p.2 && signedBit b2 p.2) && !faulty p.2) (by omega)
-  simp only [Bool.and_eq_true, Bool.not_eq_true'] at sx
-  exact ⟨i, w, List.mem_zipIdx_iff_getElem?.mp mem, sx.1.1, sx.1.2, sx.2, wx⟩
-
-/-- The 4/1/1/1 committee: the heavy member alone or the three light members together do not
-    reach quorum; the heavy member with one light member does. -/
-theorem weighted_quorum_4111 :
-    weightedQuorum [4,1,1,1] [0x0e] = false ∧
-    weightedQuorum [4,1,1,1] [0x01] = false ∧
-    weightedQuorum [4,1,1,1] [0x03] = true ∧
-    weightedQuorum [4,1,1,1] [0x13] = false := by
-  decide
 
 end ChronologLedger

@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { build } from 'esbuild'
 import ts from 'typescript'
-import { buildModules } from '@chronolog-ledger/ledger-program/rust'
+import { buildModules, contract } from '@chronolog-ledger/ledger-program/rust'
 
 const root = fileURLToPath(new URL('..', import.meta.url)), source = join(root, 'packages/ledger')
 const { values } = parseArgs({ options: { output: { type: 'string', default: join(root, 'artifacts/package') } } })
@@ -71,6 +71,11 @@ for (const name of names.filter(n => !NODE.includes(n))) {
 // --- what a log takes as it is ----------------------------------------------------------------------------
 const modules = ['ledger-module', 'ledger-oracle']
 for (const [i, path] of buildModules(...modules).entries()) await cp(path, join(out, `content/${modules[i]}.wasm`))
+await mkdir(join(out, 'content/contracts'))
+for (const name of await readdir(join(root, 'crates/contracts'))) {
+  // Those that are modules, and not what they have in common. `obedient` does what it is told, for tests here
+  if (name !== 'obedient' && /cdylib/.test(await readFile(join(root, 'crates/contracts', name, 'Cargo.toml'), 'utf8').catch(() => ''))) await writeFile(join(out, `content/contracts/${name}.wasm`), contract(name))
+}
 
 // --- types ------------------------------------------------------------------------------------------------
 const config = ts.parseJsonConfigFileContent(ts.readConfigFile(join(root, 'tsconfig.json'), ts.sys.readFile).config, ts.sys, root)
@@ -96,8 +101,8 @@ const { name, version, description } = manifest
 await writeFile(join(out, 'package.json'), JSON.stringify({ name, version, description, license: 'MIT', type: 'module',
   repository: { type: 'git', url: 'git+https://github.com/werg/chronolog-ledger.git' }, engines: { node: '>=22' },
   exports: { ...Object.fromEntries(names.map(n => [n, { types: `./types/ledger/src/${entry(n)}.d.ts`, default: `./${entry(n)}.mjs` }])),
-    // What a new ledger's log names as its program; a page's own files take it from here
-    './ledger.wasm': './content/ledger-module.wasm', './package.json': './package.json' },
+    // What a new ledger's log names as its program, and the contracts of the kit; a page's own files take them from here
+    './ledger.wasm': './content/ledger-module.wasm', './contracts/*.wasm': './content/contracts/*.wasm', './package.json': './package.json' },
   dependencies: Object.fromEntries(Object.entries(dependencies).sort(([a], [b]) => a < b ? -1 : 1)) }, null, 2) + '\n')
 const [packed] = JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--offline', '--pack-destination', output], { cwd: out, encoding: 'utf8' })) as [{ filename: string; size: number; unpackedSize: number; entryCount: number }]
 const archive = join(output, packed.filename)

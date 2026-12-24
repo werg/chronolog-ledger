@@ -1,76 +1,44 @@
 import {
-  committeeConfigHash, committeeOf, described, encodeBalance, encodeLedgerCbor, encodeLedgerImport, encodeVersionedObject, executionAttestationPreimage, heldRef, settlementQC, toHex,
-  type CommitteeConfig, type ExecutionSignable, type ImportedRow, type ImportSource, type LedgerImport, type ResourceDescriptor, type SettlementQC, type VersionedObject,
+  attestationHash, certificateOf, committeeConfigHash, committeeOf, encodeBalance, equalBytes, toHex,
+  type Attestation, type Certificate, type CommitteeConfig, type ImportedRow, type LedgerImport,
 } from '@chronolog-ledger/core'
 import type { Signer } from '@chronolog-ledger/kit'
 import { startRows, type Start } from '@chronolog-ledger/kit/testing'
-import { balanceKey, markKey, objectKey, topic, type Row, type RowKey } from '@chronolog-ledger/ledger-program/world'
-import { descriptor, fixed, genesisObject, shown } from './ledger-fixtures.js'
+import { balanceKey, markKey, stateKey, topic, type Row, type RowKey } from '@chronolog-ledger/ledger-program/world'
+import { fixed, shown } from './ledger-fixtures.js'
 
-/** An import as a fact carries it. */
-export interface Carried {
-  value: LedgerImport
-  bytes: Uint8Array
-}
 export interface CarryOptions {
   /** The members who sign; all of them when absent. */
-  by?: readonly Signer[]
-  attestation?: Partial<ExecutionSignable>
+  readonly by?: readonly Signer[]
   /** Change the certificate after it is signed. */
-  certificate?: (c: SettlementQC) => Partial<SettlementQC>
-  /** Name this committee in place of the ledger's own. */
-  committee?: CommitteeConfig
+  readonly certificate?: (c: Certificate) => Partial<Certificate>
   /** Show this in place of the row whose place in the state is proved. */
-  as?: VersionedObject | ImportedRow
+  readonly as?: ImportedRow
 }
 /** A state of another ledger that its committee may attest. */
-export interface AttestedState { carry(what: VersionedObject | ImportedRow, o?: CarryOptions): Carried }
-const rowOf = (what: VersionedObject | ImportedRow): ImportedRow => 'kind' in what ? what : { kind: 'object', object: what }
+export interface AttestedState { carry(row: ImportedRow, o?: CarryOptions): LedgerImport }
 /** Where a row that is shown stands, and what is there; nothing for one that is missing. */
-export function placeOf(row: ImportedRow): readonly [...RowKey, value: Uint8Array | null] {
+function placeOf(row: ImportedRow): readonly [...RowKey, value: Uint8Array | null] {
   switch (row.kind) {
-    case 'object': return [...objectKey(heldRef(row.object)), encodeLedgerCbor(encodeVersionedObject(row.object))]
+    case 'state': return [...stateKey(row.thing, row.rowKey), row.value]
     case 'account': return [...balanceKey(row.principalId, row.resourceId), encodeBalance(row.balance)]
-    case 'unused': return [...markKey(topic('supply', row.actor), { ...row, kind: 'import' }), null]
+    case 'unused': return [...markKey(topic('account', row.actor), { ...row, kind: 'import' }), null]
   }
 }
 
-/** Another ledger as its importers know it: a log, a domain and a committee, of which any members may sign any state. */
+/** Another ledger as those who rely on it know it: a log, a domain and a committee, of which any members may sign any state. */
 export class SourceLedger {
-  readonly source: ImportSource
   readonly committee: CommitteeConfig
-  private readonly signers: readonly Signer[]
-  constructor(readonly logId: Uint8Array, readonly domainId: string, members: readonly (readonly [Signer, bigint])[]) {
-    this.signers = members.map(([s]) => s)
-    this.committee = committeeOf(members.map(([{ publicKey }, weight]) => ({ publicKey, weight })))
-    this.source = { logId, domainId, committeeConfigHash: committeeConfigHash(this.committee) }
-  }
-  object(name: string, more: Partial<VersionedObject> & Pick<VersionedObject, 'ownership'>): VersionedObject {
-    return genesisObject(name, { ...more })
-  }
-  descriptor(issuer: Signer, name: string): ResourceDescriptor {
-    const d = descriptor(issuer, name)
-    return described({ ...d, originLogId: this.logId, originDomainId: this.domainId })
-  }
-  /**
-   * The ledger with these objects and accounts, executed through `throughMs`. `used` are the keys of
-   * imports it used, and `unused` what may be shown to be missing from them. `odd` are rows that the
-   * rules would never write; a committee can sign them all the same.
-   */
-  state(genesis: Start, throughMs: bigint, { used = [], unused = [], odd = [] }: Partial<Record<'used' | 'unused' | 'odd', readonly ImportedRow[]>> = {}): AttestedState {
+  constructor(readonly logId: Uint8Array, readonly domainId: string, private readonly signers: readonly Signer[]) { this.committee = committeeOf(signers) }
+  /** The ledger with these things and accounts, executed through `throughMs`. `rows`: what can be shown of it. `used`: imports it used. */
+  state(start: Start, throughMs: bigint, rows: readonly ImportedRow[], used: readonly ImportedRow[] = []): AttestedState {
     const { logId, domainId, committee } = this, name = (row: ImportedRow) => { const [topic, table, key] = placeOf(row); return [topic, table, toHex(key)].join('/') }
-    const rows = [...(genesis.objects ?? []).map(rowOf),
-      ...(genesis.accounts ?? []).map(({ owner, resourceId, amount }): ImportedRow => ({ kind: 'account', principalId: owner, resourceId, balance: amount })), ...unused, ...odd]
-    const all = [...startRows(genesis), ...used.map((row): Row => { const [topic, table, key] = placeOf(row); return [topic, table, key, Uint8Array.of(0)] }), ...odd.map(row => placeOf(row) as Row)]
+    const all = [...startRows(start), ...used.map((row): Row => { const [topic, table, key] = placeOf(row); return [topic, table, key, Uint8Array.of(0)] })]
     const { root, proofs } = shown(all, rows.map(row => { const [topic, table, key] = placeOf(row); return [topic, table, key] as const })), proofOf = new Map(rows.map((row, i) => [name(row), proofs[i]!]))
-    const base: ExecutionSignable = { logId, domainId, contractHash: fixed(21), committeeConfigHash: this.source.committeeConfigHash, executedThroughMs: throughMs, domainStateRoot: root }
-    const signed = (attestation: ExecutionSignable, by = this.signers) =>
-      settlementQC(committee, m => by.find(s => s.publicKey === m.pubKey)?.sign(executionAttestationPreimage(attestation)))
-    return { carry: (what, o = {}) => {
-      const attestation = { ...base, ...o.attestation }, certificate = signed(attestation, o.by)
-      const value: LedgerImport = { attestation, certificate: { ...certificate, ...o.certificate?.(certificate) }, committee: o.committee ?? committee,
-        row: rowOf(o.as ?? what), proof: proofOf.get(name(rowOf(what)))! }
-      return { value, bytes: encodeLedgerCbor(encodeLedgerImport(value)) }
+    const attestation: Attestation = { logId, domainId, contractHash: fixed(21), committeeConfigHash: committeeConfigHash(committee), executedThroughMs: throughMs, domainStateRoot: root }
+    return { carry: (row, o = {}) => {
+      const certificate = certificateOf(committee, m => (o.by ?? this.signers).find(s => equalBytes(s.principalId, m.principalId))?.sign(attestationHash(attestation)))
+      return { row: o.as ?? row, proof: proofOf.get(name(row))!, certified: { committee, attestation, certificate: { ...certificate, ...o.certificate?.(certificate) } } }
     } }
   }
 }

@@ -1,54 +1,73 @@
 //! What the Lean oracle answers (`formal/lean/Oracle/Main.lean`), answered by the ledger's rules in Rust, in
 //! the same words: the suites give both the same lines and compare the answers.
-use ledger::cbor::{decode, decode_part, encode, whole, Cbor, Malformed, Read, Reader};
+use ledger::cbor::{decode, decode_part, encode, head, whole, write_bytes, write_text, Cbor, Malformed, Read, Reader};
 use ledger::findings::{Home, LedgerRules, TopicRoot, Transaction};
 use ledger::genesis::{start, Place};
-use ledger::ids::{effect_id, hex, sha256, signed_payload, DomainId, Id};
-use ledger::imports::ImportSource;
+use ledger::ids::{hex, sha256, signed_payload, DomainId, Id};
 use ledger::judge::{finding_holds, Fact};
-use ledger::kernel::{materialize, transition, Authority, Call, Findings, Intention, Outcome, Programs};
+use ledger::kernel::{transition, Call, Findings, Outcome, Programs};
 use ledger::messages::{judge_message, read_verdict, stage, Shown};
 use ledger::program::{bound, Bound, open_payload, Checkable, Config, ConfigFormat, Payload};
+use ledger::topics::Told;
 use ledger::size::{most_rows, named_rows, BOUND};
 use ledger::held::{Given, Topics};
-use ledger::state::{Host, Key, Rows, Rule, State, Stop, Table, Tables, Topic, Verdict, Writes};
-use ledger::types::{IntentBody, SignedStatement, VersionedObject};
-use ledger::value::V;
+use ledger::state::{Host, Key, Module, Rows, Rule, State, Stop, Table, Tables, Topic, Verdict, Writes};
+use ledger::types::{IntentBody, SignedStatement};
 use chronolog_tree::{layout, Edit, Store, What};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+pub mod entries;
 pub mod host;
-pub mod programs;
+pub mod things;
 pub mod world;
-#[cfg(target_arch = "wasm32")]
-mod wasm;
 
-/// The suites' double of a signature, the same relation as Lean's: they have no keys to sign with.
-struct Double;
-fn double(key: &[u8], message: &Id, signature: &[u8]) -> bool {
+/// The suites' double of a signature, the same relation as Lean's: they have no keys to sign with, and go by ids.
+pub struct Double;
+pub fn double(by: &[u8], message: &[u8], signature: &[u8]) -> bool {
     let (hash, rest) = signature.split_at(32);
-    hash == sha256(&[key, message].concat()) && rest.iter().all(|b| *b == 0)
+    hash == sha256(&[by, message].concat()) && rest.iter().all(|b| *b == 0)
 }
 impl Host for Double {
-    fn verify(&self, key: &[u8], message: &Id, signature: &[u8]) -> Rule<bool> {
-        Ok(double(key, message, signature))
+    fn verify(&self, by: &Id, message: &[u8], signature: &[u8]) -> Rule<bool> {
+        Ok(double(by, message, signature))
     }
-    fn judge(&self, module: &Id, message: &[u8]) -> Rule<Option<Verdict>> {
-        Ok(Some(message).filter(|_| *module == host::MODULE).and_then(|m| host::other(double, m)).and_then(|said| read_verdict(&said).ok()))
+    fn ask(&self, module: &Module, message: &[u8]) -> Rule<Option<Vec<u8>>> {
+        Ok(match module {
+            Module::Rules(id) => Some(message).filter(|_| *id == host::MODULE).and_then(|m| host::other(double, m)),
+            Module::Held { bytes, units, .. } => things::run(bytes, *units, message),
+        })
+    }
+}
+
+/// What was found out for a step beside its bytes and the state: what the programs of things said, and whether its findings hold. The model in Lean gets
+/// both as given, and has to ask for the same.
+#[derive(Default)]
+struct Found {
+    asked: Vec<(Id, u32, Vec<u8>, Option<Vec<u8>>)>,
+    held: Vec<(Vec<u8>, Vec<u8>, Result<bool, String>)>,
+}
+#[derive(Default)]
+struct Noting(RefCell<Found>);
+impl Host for Noting {
+    fn verify(&self, by: &Id, message: &[u8], signature: &[u8]) -> Rule<bool> {
+        Double.verify(by, message, signature)
+    }
+    fn ask(&self, module: &Module, message: &[u8]) -> Rule<Option<Vec<u8>>> {
+        let said = Double.ask(module, message)?;
+        if let Module::Held { id, units, .. } = module {
+            self.0.borrow_mut().asked.push((*id, *units, message.to_vec(), said.clone()));
+        }
+        Ok(said)
     }
 }
 
 struct Step {
     payload: Rc<[u8]>,
     fact: Fact,
-    cut_ms: u64,
-    revoked: Vec<Id>,
-    roles: Vec<(Id, Rc<[u8]>)>,
     open: bool,
     max_fuel: u64,
-    sources: Vec<ImportSource>,
 }
 /// The public state of a ledger, with the tree of all its topics.
 pub struct Whole {
@@ -111,10 +130,6 @@ struct Request {
 fn list<T>(r: &mut Reader, mut read: impl FnMut(&mut Reader) -> Read<T>) -> Read<Vec<T>> {
     (0..r.array()?).map(|_| read(r)).collect()
 }
-fn source(r: &mut Reader) -> Read<ImportSource> {
-    r.tuple(3)?;
-    Ok(ImportSource { log_id: Cbor::read(r)?, domain_id: Cbor::read(r)?, committee: Cbor::read(r)? })
-}
 pub fn unhex(text: &[u8]) -> Option<Vec<u8>> {
     let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
     text.chunks(2).map(|two| Some(digit(two[0])? << 4 | digit(*two.get(1)?)?)).collect()
@@ -137,20 +152,12 @@ fn row(r: &mut Reader) -> Read<(Key, Vec<u8>)> {
     Ok((key(r)?, r.bytes()?.to_vec()))
 }
 fn step(r: &mut Reader) -> Read<Step> {
-    r.tuple(11)?;
-    let role = |r: &mut Reader| {
-        r.tuple(2)?;
-        Ok((Cbor::read(r)?, Cbor::read(r)?))
-    };
+    r.tuple(6)?;
     Ok(Step {
         payload: Cbor::read(r)?,
-        fact: Fact { at_ms: Cbor::read(r)?, id: Cbor::read(r)?, request: Cbor::read(r)?, author: Cbor::read(r)? },
-        cut_ms: Cbor::read(r)?,
-        revoked: Cbor::read(r)?,
-        roles: list(r, role)?,
+        fact: Fact { at_ms: Cbor::read(r)?, id: Cbor::read(r)?, author: Cbor::read(r)? },
         open: Cbor::read(r)?,
         max_fuel: Cbor::read(r)?,
-        sources: list(r, source)?,
     })
 }
 fn request(r: &mut Reader) -> Read<Request> {
@@ -164,22 +171,26 @@ struct Answer {
     code: String,
     stage: u8,
     fuel: u64,
-    effects: Vec<Intention>,
-    outputs: Vec<VersionedObject>,
+    /// What its bytes alone say: the most it can count, and the most memory it can take.
+    most: (u64, u64),
+    /// And what whoever puts entries in order is told of its topics.
+    uses: Vec<Told>,
 }
 fn refused(code: &str, stage: u8, fuel: u64) -> Answer {
-    Answer { code: code.into(), stage, fuel, effects: vec![], outputs: vec![] }
+    Answer { code: code.into(), stage, fuel, most: (0, 0), uses: vec![] }
 }
 /// Runs a step on the state and writes what it leaves; none for a fault, which no request of the suites causes, and
 /// for a step that counts more than its bytes said.
-fn run(q: &mut Request, s: &Step) -> Option<Answer> {
-    let Bound { fuel: most, uses, .. } = bound(s.max_fuel, &s.payload);
+fn run(q: &mut Request, s: &Step, noted: &Noting) -> Option<Answer> {
+    let Bound { fuel: most, room, uses, .. } = bound(s.max_fuel, &s.payload);
     q.state.open(uses.iter().map(|(topic, _)| *topic)).ok()?;
     if let Ok(x) = open_payload(s.max_fuel, &s.payload) {
         let (state, b) = (State { log_id: &q.log_id, domain_id: &q.domain_id, tables: &q.state.topics }, &x.transaction.intent.body);
-        assert!(named_rows(&state, b, &x.named).len() + b.inputs.len() <= most_rows(b, &x.named), "it reaches more rows than its bytes say");
+        assert!(named_rows(&state, b, &x.named).len() <= most_rows(b, x.named.looks.len()), "it reaches more rows than its bytes say");
     }
-    let (answer, writes) = judge(q, s)?;
+    let (mut answer, writes) = judge(q, s, noted)?;
+    answer.most = (most, room);
+    answer.uses = uses.told().collect();
     if answer.fuel > most {
         return None;
     }
@@ -187,49 +198,93 @@ fn run(q: &mut Request, s: &Step) -> Option<Answer> {
     Some(answer)
 }
 /// What a step comes to, and what it would write.
-fn judge(q: &Request, s: &Step) -> Option<(Answer, Writes)> {
+fn judge(q: &Request, s: &Step, noted: &Noting) -> Option<(Answer, Writes)> {
     let x = match open_payload(s.max_fuel, &s.payload) {
         Ok(x) => x,
         Err((code, fuel)) => return Some((refused(code, 0, fuel), Writes::default())),
     };
-    let holds = |finding: &[u8], evidence: &[u8], here: &State| finding_holds(finding, evidence, here, &Double);
+    let holds = |finding: &[u8], evidence: &[u8], here: &State| {
+        let holds = finding_holds(finding, evidence, here, &Double);
+        let held = match &holds {
+            Ok(holds) => Ok(*holds),
+            Err(Stop::Refused(code)) => Err(code.to_string()),
+            Err(_) => return holds,
+        };
+        noted.0.borrow_mut().held.push((finding.to_vec(), evidence.to_vec(), held));
+        holds
+    };
     let call = Call {
         effective_time_ms: s.fact.at_ms,
-        fact_id: s.fact.id,
-        authority: Authority {
-            cut_ms: s.cut_ms,
-            keys: &x.transaction.keys,
-            author: s.fact.author.as_ref().filter(|_| !q.checkable),
-            revoked: &s.revoked,
-            roles: &s.roles,
-            programs: if s.open { Programs::Open } else { Programs::Genesis },
-            sources: &s.sources,
-            max_fuel: s.max_fuel,
-        },
-        effect_id: &|slot| effect_id(&s.fact.request, slot),
+        author: s.fact.author.as_ref(),
+        programs: if s.open { Programs::Open } else { Programs::Genesis },
+        max_fuel: s.max_fuel,
         statements: &x.transaction.statements,
         imports: &x.transaction.imports,
         named: &x.named,
         bytes: x.bytes,
         checkable: q.checkable,
         findings: Some(Findings { evidence: &x.evidence, holds: &holds }),
-        vouches: None,
     };
     let state = State { log_id: &q.log_id, domain_id: &q.domain_id, tables: &q.state.topics };
-    Some(match transition(&state, &x.transaction.intent, &call, &Double).ok()? {
+    Some(match transition(&state, &x.transaction.intent, &call, noted).ok()? {
         Outcome::Refused { code, stage, fuel } => (refused(&code, stage, fuel), Writes::default()),
-        Outcome::Accepted(a) => (Answer { code: "accepted".into(), stage: 6, fuel: a.fuel, effects: a.effects, outputs: a.outputs }, a.writes),
+        Outcome::Accepted(a) => (Answer { code: "accepted".into(), stage: 6, fuel: a.fuel, most: (0, 0), uses: vec![] }, a.writes),
     })
 }
 fn written(q: &Request, a: &Answer) -> String {
-    let effects: Vec<String> = a.effects.iter().map(effect).collect();
-    format!("{{\"code\":\"{}\",\"stage\":{},\"fuel\":{},\"root\":\"{}\",\"effects\":[{}]}}", a.code, a.stage, a.fuel, hex(&q.state.root()), effects.join(","))
+    let uses: Vec<String> = a.uses.iter().map(|t| format!("[\"{}\",\"{}\",{}]", t.name, t.how, t.turn)).collect();
+    format!("{{\"code\":\"{}\",\"stage\":{},\"fuel\":{},\"most\":[{},{}],\"uses\":[{}],\"root\":\"{}\"}}", a.code, a.stage, a.fuel, a.most.0, a.most.1, uses.join(","), hex(&q.state.root()))
 }
 fn answer_run(raw: &[u8]) -> Option<String> {
     let mut q = whole(raw, request).ok()?;
     let steps = std::mem::take(&mut q.steps);
-    let all: Option<Vec<String>> = steps.iter().map(|s| run(&mut q, s).map(|a| written(&q, &a))).collect();
+    let all: Option<Vec<String>> = steps.iter().map(|s| run(&mut q, s, &Noting::default()).map(|a| written(&q, &a))).collect();
     Some(format!("[{}]", all?.join(",")))
+}
+/// The request as the model in Lean gets it: with what was found out for each step, `[[program, units, question, answer], ..], [[finding, evidence,
+/// holds or why not], ..], [thing, ..]`, the last being those whose state the evidence rests on.
+fn answer_given(raw: &[u8]) -> Option<String> {
+    fn optional(out: &mut Vec<u8>, bytes: Option<&[u8]>) {
+        match bytes {
+            Some(b) => write_bytes(out, b),
+            None => out.push(0xf6),
+        }
+    }
+    let mut q = whole(raw, request).ok()?;
+    let steps = std::mem::take(&mut q.steps);
+    // One part more in the list
+    let mut out = [&[0x86], raw.strip_prefix(&[0x85])?].concat();
+    head(&mut out, 4, steps.len() as u64);
+    for s in &steps {
+        let noted = Noting::default();
+        run(&mut q, s, &noted)?;
+        let Found { asked, held } = noted.0.into_inner();
+        head(&mut out, 4, 3);
+        head(&mut out, 4, asked.len() as u64);
+        for (id, units, question, answer) in &asked {
+            head(&mut out, 4, 4);
+            write_bytes(&mut out, id);
+            head(&mut out, 0, u64::from(*units));
+            write_bytes(&mut out, question);
+            optional(&mut out, answer.as_deref());
+        }
+        head(&mut out, 4, held.len() as u64);
+        for (finding, evidence, holds) in &held {
+            head(&mut out, 4, 3);
+            write_bytes(&mut out, finding);
+            write_bytes(&mut out, evidence);
+            match holds {
+                Ok(holds) => out.push(0xf4 + u8::from(*holds)),
+                Err(code) => write_text(&mut out, code),
+            }
+        }
+        let looks = open_payload(s.max_fuel, &s.payload).map_or(Vec::new(), |x| x.named.looks);
+        head(&mut out, 4, looks.len() as u64);
+        for (thing, _) in &looks {
+            write_bytes(&mut out, thing);
+        }
+    }
+    Some(hex(&out))
 }
 
 /// A ledger that takes one step after another, for whoever makes up the next one from what the last one left.
@@ -239,12 +294,11 @@ impl Session {
     pub fn open(raw: &[u8]) -> Option<Self> {
         whole(raw, request).ok().map(Self)
     }
-    /// One step more, and with its outcome the objects it made.
+    /// One step more.
     pub fn step(&mut self, raw: &[u8]) -> Option<String> {
         let s = whole(raw, step).ok()?;
-        let a = run(&mut self.0, &s)?;
-        let row = written(&self.0, &a);
-        Some(format!("{},\"outputs\":{}}}", &row[..row.len() - 1], hexes(a.outputs.iter().map(encode))))
+        let a = run(&mut self.0, &s, &Noting::default())?;
+        Some(written(&self.0, &a))
     }
     pub fn row(&mut self, topic: &str, table: &str, key: &[u8]) -> Option<Vec<u8>> {
         let table = Table::ALL.iter().find(|t| t.name() == table)?;
@@ -253,7 +307,7 @@ impl Session {
 }
 
 /// The same steps through the messages of the program, as a host sends them: for each step every message with its answer, in hex, and before the others the
-/// one that asks what the step can count. A request with roles, revoked keys or a cut has none, since the program has no such thing.
+/// one that asks what the step can count.
 fn answer_transcript(raw: &[u8]) -> Option<String> {
     transcript(&mut host::Host::among_others(double), &mut host::Shelf::default(), raw, false)
 }
@@ -273,13 +327,9 @@ fn answer_company(raw: &[u8]) -> Option<String> {
 }
 fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown: bool) -> Option<String> {
     let mut q = whole(raw, request).ok()?;
-    let mut steps = std::mem::take(&mut q.steps);
-    // A step does not show yet who signed its entry, so elsewhere nobody's signature on that counts
-    if shown {
-        steps.iter_mut().for_each(|s| s.fact.author = None);
-    }
+    let steps = std::mem::take(&mut q.steps);
     // Before the program hears anything: what it kept of a talk that nobody gets would change the next one
-    if steps.iter().any(|s| s.cut_ms != 0 || !s.revoked.is_empty() || !s.roles.is_empty()) || steps.windows(2).any(|two| two[1].fact.at_ms < two[0].fact.at_ms) {
+    if steps.windows(2).any(|two| two[1].fact.at_ms < two[0].fact.at_ms) {
         return Some("[]".into());
     }
     let mut state = host::State::new();
@@ -292,13 +342,13 @@ fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown:
     for s in &steps {
         let home = q.checkable.then(|| Checkable { home: Home { log_id: [0; 32], domain_id: q.domain_id.clone() } });
         let programs = if s.open { Programs::Open } else { Programs::Genesis };
-        let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, sources: s.sources.clone(), programs, checkable: home });
-        let place = host::Place { log: q.log_id, domain: q.domain_id.to_string(), creator: vec![], module: host::MODULE, config, keys: vec![] };
-        let fact = host::Fact { id: s.fact.id, request: s.fact.request, at_ms: s.fact.at_ms, author: s.fact.author.as_ref().map(|key| key.to_vec()), payload: s.payload.to_vec() };
+        let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, programs, checkable: home });
+        let place = host::Place { log: q.log_id, domain: q.domain_id.to_string(), creator: [0; 32], module: host::MODULE, config, keys: vec![] };
+        let fact = host::Fact { id: s.fact.id, at_ms: s.fact.at_ms, author: s.fact.author.as_ref().map(|key| key.to_vec()), payload: s.payload.to_vec() };
         host.said = Some(Vec::new());
-        let most = host.bound(&place, &[&fact.payload])[0].0;
+        let most = host.bound(&place, &[&fact.payload])[0].fuel;
         let mut done = host.run(shelf, &place, &state, &[fact], host::Wants { trace: shown.then_some("evidence"), ..host::Wants::default() });
-        let own = run(&mut q, s)?;
+        let own = run(&mut q, s, &Noting::default())?;
         let judged = &done.judged[0];
         let same = judged.fuel <= most && judged.code == own.code && judged.stage == stage(own.stage) && judged.fuel == own.fuel && done.state == q.state.roots.iter().map(|(topic, root)| (topic.name(), *root)).collect::<host::State>();
         assert!(same, "the program says {judged:?} with {} topics, the rules {}", done.state.len(), written(&q, &own));
@@ -330,10 +380,6 @@ fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown:
     }
     Some(format!("[{}]", said.join(",")))
 }
-fn effect(e: &Intention) -> String {
-    format!("{{\"id\":\"{}\",\"slot\":\"{}\",\"topic\":\"{}\",\"payload\":\"{}\"}}", hex(&e.id), e.slot, e.topic, hex(&e.payload))
-}
-
 /// The root of the state that a ledger starts from, or why its genesis is refused. Asked with the log's id, the
 /// domain, the creator's principal and the genesis as it is written.
 fn answer_genesis(raw: &[u8]) -> Option<String> {
@@ -373,7 +419,7 @@ fn answer_prove(raw: &[u8]) -> Option<String> {
             }
         }
         let mut value = Vec::new();
-        ledger::cbor::write_bytes(&mut value, row);
+        write_bytes(&mut value, row);
         let record = <&[u8; 64]>::try_from(&row[..]).ok().filter(|_| key.1.has_records());
         set(&mut store, &mut tree, &path, record.map_or(What::Value(&value), What::Record))?;
     }
@@ -394,40 +440,25 @@ fn hexes<'a>(all: impl Iterator<Item = Vec<u8>> + 'a) -> String {
 fn answer_tx(raw: &[u8]) -> Option<String> {
     let b: IntentBody = decode(raw).ok()?;
     let tx = b.tx_id();
-    let outputs = materialize(&b, &tx).ok()?;
     let signed = signed_payload(&b.log_id, &b.domain_id, &tx);
-    let versions: Vec<String> = outputs.iter().map(|o| format!("\"{}\"", o.version)).collect();
     Some(format!(
-        "{{\"cbor\":\"{}\",\"txId\":\"{}\",\"planId\":\"{}\",\"sigPayload\":\"{}\",\"objectIds\":{},\"versions\":[{}],\"objects\":{}}}",
+        "{{\"cbor\":\"{}\",\"txId\":\"{}\",\"planId\":\"{}\",\"sigPayload\":\"{}\"}}",
         hex(&encode(&b)),
         hex(&tx),
         hex(&b.plan_id()),
         hex(&signed),
-        hexes(outputs.iter().map(|o| o.object_id.to_vec())),
-        versions.join(","),
-        hexes(outputs.iter().map(encode)),
     ))
 }
 fn answer_statement(raw: &[u8]) -> Option<String> {
     let s: SignedStatement = decode(raw).ok()?;
     Some(format!("{{\"digest\":\"{}\"}}", hex(&s.core.digest())))
 }
-/// A program by itself: what it says and in how many steps. Why a request is refused before the first one is not for anybody to know.
-fn answer_call(raw: &[u8]) -> String {
-    let said = V::decode(&crl_core::respond(Some(raw))).expect("an answer");
-    let (code, fuel) = (said.field("code").expect("a code"), said.field("fuelUsed").and_then(V::num).expect("steps"));
-    let code = match code.string() {
-        Ok("cbor:invalid" | "type:mismatch") => "refused",
-        Ok(code) => code,
-        Err(_) => "accept",
-    };
-    format!("{{\"code\":\"{code}\",\"fuel\":{fuel}}}")
-}
 /// One line's answer; none for a line that is no request.
 pub fn answer(command: &str, line: &[u8]) -> Option<String> {
     let raw = unhex(line)?;
     match command {
         "run" => answer_run(&raw),
+        "given" => answer_given(&raw),
         "transcript" => answer_transcript(&raw),
         "shown" => answer_shown(&raw),
         "company" => answer_company(&raw),
@@ -435,12 +466,6 @@ pub fn answer(command: &str, line: &[u8]) -> Option<String> {
         "prove" => answer_prove(&raw),
         "tx" => answer_tx(&raw),
         "statement" => answer_statement(&raw),
-        "crl" => Some(answer_call(&raw)),
-        "crl-request" => {
-            let v = V::decode(&raw).ok()?;
-            let [seed, base] = v.items().ok()? else { return None };
-            programs::request(seed.num().ok()?, base.raw().ok()?).map(|b| hex(&b))
-        }
         _ => None,
     }
 }

@@ -1,0 +1,12 @@
+[package]
+name = "market"
+version = "0.1.0"
+edition = "2021"
+description = "A pool of two assets in which anybody trades one for the other"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+contract = { path = "../../contract" }
+pool = { path = "../pool" }

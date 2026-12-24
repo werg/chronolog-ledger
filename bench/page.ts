@@ -19,13 +19,13 @@ import { buildPageFiles } from '@chronolog-ledger/page/build'
 import type * as Client from '@chronolog-ledger/page'
 import type { ledgerExtension } from '@chronolog-ledger/page/worker'
 import { genesisOf } from '@chronolog-ledger/runtime/testing'
-import { ProtocolStepJournal } from '@chronolog/peer-session'
+import { ProtocolStepJournal } from '@chronolog/peer-session/committee'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { connectLogApplication, connectLogService, createLogServiceHandler, LogApplicationSession, openLogServiceHost, serveLogApplication, type LogOwnerPort } from '@chronolog/peer-session/log-service'
 
 const { values: args } = parseArgs({ options: { count: { type: 'string', default: '30' }, accounts: { type: 'string', default: '500' }, round: { type: 'string', default: '0' } } })
-/** How long an authority change may be under way under `ordered` (`slackMs`), which every payment waits out. */
-const WAIT_MS = 400
+/** How long the orderer waits for changes of the authority under `ordered` (`quietMs`), which every payment waits out. */
+const WAIT_MS = 250
 const count = Number(args.count), roundMs = Number(args.round)
 
 const dir = await mkdtemp(join(tmpdir(), 'ledger-bench-')), files = await buildPageFiles()
@@ -56,9 +56,9 @@ class Wire {
   }
 }
 const [payer, payee, orderer, orders] = Array.from({ length: 4 }, () => createLogIdentity()) as [Identity, Identity, Identity, Identity]
-const { genesis, facts } = createLedgerLog({ creator: payer, createdAtMs: Date.now() - 10_000, ...ordered({ key: orderer.publicKeyHex, orders: orders.publicKeyHex }),
+const { genesis, entries } = createLedgerLog({ creator: payer, createdAtMs: Date.now() - 10_000, ...ordered({ key: orderer.publicKeyHex, orders: orders.publicKeyHex }),
   initialAuthority: [payee, orderer].flatMap(k => admitAs(k.id, 'writer')) })
-await service.openLog({ genesis, entries: facts.map(publicFact => ({ domain: 'authority', publicFact })) })
+await service.openLog({ genesis, entries: entries.map(e => ({ domain: 'authority', ...e })) })
 
 const closing: (() => unknown)[] = []
 async function open(identity: Identity, orders?: Identity) {
@@ -76,7 +76,7 @@ const a = await open(payer), b = await open(payee), o = await open(orderer, orde
 const others = Array.from({ length: Number(args.accounts) }, (_, i) => sha256(utf8('account ' + i)))
 const { me } = await a.ledger.status(), ref = { logId: Uint8Array.from(Buffer.from(genesis.logId, 'hex')), domainId: page.LEDGER_DOMAIN }
 const coin = page.asset(ref, me.principalId, { name: 'coin', supply: 'fixed' }), id = page.toHex(coin.resourceId)
-await a.ledger.setUp(files['ledger.wasm'], genesisOf({ resources: [coin], accounts: [me.principalId, ...others].map(owner => ({ owner, resourceId: coin.resourceId, amount: 1_000_000n })) }))
+await a.ledger.setUp(files['ledger.wasm'], genesisOf({ assets: [coin], accounts: [me.principalId, ...others].map(owner => ({ owner, resourceId: coin.resourceId, amount: 1_000_000n })) }))
 const to = (await b.ledger.status()).me.principalId
 /** Until everybody has all of it, and it is final. */
 async function settle(factId: string) {

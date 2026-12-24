@@ -3,7 +3,7 @@ import { expect, it } from 'vitest'
 import { fromHex, toHex } from '@chronolog-ledger/core'
 import { put, taken, type Exports } from '@chronolog-ledger/ledger-program/wasm'
 import { instrumentWasmModule, WASM_FUEL_GLOBAL_EXPORT } from '@chronolog/peer-session/kernel'
-import { badTransactions, brim } from './bad-transactions.js'
+import { badTransactions } from './bad-transactions.js'
 import { rustRows, type Scenario } from './ledger-fixtures.js'
 import { vectors } from './ledger-scenarios.js'
 import { inCompany, MODULE, transcript } from './rust-oracle.js'
@@ -12,10 +12,8 @@ import { shownCommittee, shownToHome } from './shown-steps.js'
 /**
  * What a transition takes the rules' module, in the instructions Chronolog's meter counts, for each unit it
  * counts itself (Spec 03 §2.2). A replica that judges a batch stops one that takes more than `GUARD` a unit,
- * and judges it again by itself with twice that. So two things must hold, and hold with room to spare:
- *
- * - nothing takes a fourth of the guard, or somebody could make replicas judge everything twice;
- * - nothing takes twice as much alone as in company, or one replica could refuse what another accepted.
+ * and judges it again by itself with twice that. So nothing may take a fourth of the guard, in company or alone: then nobody can
+ * make replicas judge everything twice, and none refuses what another accepted because it had other company.
  */
 const GUARD = 2_000, ROOM = 4
 /** Memory that judging one transition may add. */
@@ -62,7 +60,7 @@ function judge(e: Metered, s: Scenario, talks = transcript(s.request())): Taken[
 const per = (n: number, of: number) => Math.round(n / of)
 
 it('takes no more for what it counts than the guard leaves room for', { timeout: 600_000 }, async () => {
-  const bad = badTransactions(), homes = [...shownToHome(bad), ...shownCommittee()]
+  const bad = badTransactions(), homes = [...shownToHome(bad), shownCommittee()]
   // What a home pays for being shown a step or a refusal: the dearest there are, and the largest that fits
   expect(homes.length).toBeGreaterThan(bad.length / 2)
   const scenarios = [...bad, ...homes, ...vectors()], all: (Taken & { alone: number })[] = []
@@ -77,9 +75,8 @@ it('takes no more for what it counts than the guard leaves room for', { timeout:
   const worst = all.sort((a, b) => b.used / b.fuel - a.used / a.fuel)
   console.info(['instructions a unit, instructions, units', ...worst.slice(0, 40).map(x => `${String(per(x.used, x.fuel)).padStart(5)} ${String(x.used).padStart(11)} ${String(x.fuel).padStart(8)}  ${x.name}`)].join('\n'))
   for (const x of all) {
-    expect(x.used * ROOM, x.name).toBeLessThanOrEqual(GUARD * x.fuel)
-    expect(x.alone, x.name + ', alone').toBeLessThanOrEqual(x.used * 2)
-    expect(x.used, x.name + ', in company').toBeLessThanOrEqual(x.alone * 2)
+    expect(x.used * ROOM, x.name + ', in company').toBeLessThanOrEqual(GUARD * x.fuel)
+    expect(x.alone * ROOM, x.name + ', alone').toBeLessThanOrEqual(GUARD * x.fuel)
     expect(x.grew, x.name).toBeLessThanOrEqual(GROWS)
     expect(x.room, x.name).toBeGreaterThanOrEqual(GROWS)
   }
@@ -90,8 +87,4 @@ it('takes no more for what it counts than the guard leaves room for', { timeout:
     expect(x.fuel, x.name).toBeLessThanOrEqual(x.bound)
     expect(x.asked * ROOM, x.name + ', the bound').toBeLessThanOrEqual(GUARD * x.bound)
   }
-})
-
-it('counts to the unit where the most there may be ends', { timeout: 600_000 }, () => {
-  expect(rustRows(brim()).flat().map(r => [r.code, r.fuel])).toEqual([['accepted', 4_000_000n], ['predicate:fuel_exhausted@5', 3_999_999n], ['bounds:exceeded@1', expect.any(BigInt)]])
 })

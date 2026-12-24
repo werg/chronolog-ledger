@@ -6,6 +6,8 @@
   "exports": {
     ".": "./src/client.ts",
     "./worker": "./src/worker.ts",
+    "./approval": "./src/approval.ts",
+    "./asked": "./src/asked.ts",
     "./build": "./src/build.ts"
   },
   "dependencies": {

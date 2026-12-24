@@ -1,19 +1,15 @@
 //! What can be asked of a state, and how a device follows it to keep tables of its own (Spec 05 §5).
-use crate::capabilities::{left, MAX_ACTS};
 use crate::cbor::{ensure, head, whole, write_bytes, Cbor, Malformed, Read, Reader, MAX_PART_BYTES};
 use crate::choice;
 use crate::ids::Id;
-use crate::kernel::{
-    Programs, MAX_DATUM_BYTES, MAX_DEFINITIONS, MAX_GUARDS, MAX_IMPORTS, MAX_INPUTS, MAX_OUTPUTS, MAX_PROGRAMS, MAX_REFS, MAX_REVOCATIONS, MAX_SIGNERS,
-    MAX_STATEMENTS, MAX_USES,
-};
+use crate::kernel::{Programs, MAX_DEFINITIONS, MAX_IMPORTS, MAX_PAYLOAD_BYTES, MAX_PROGRAMS, MAX_SIGNERS, MAX_STATEMENTS};
 use crate::messages::Map;
 use crate::program::Config;
 use crate::rows::{Lying, Named};
 use crate::size;
 use crate::state::{Fault, Rule, State, Stop, Table, Topic};
 use crate::tree::{Part, Tree};
-use crate::types::{Mark, VersionedObject};
+use crate::types::Mark;
 use alloc::{collections::BTreeSet, rc::Rc, vec::Vec};
 
 pub const READ: &str = "ledger/read/1";
@@ -22,15 +18,13 @@ pub const ROWS: &str = "ledger/rows/1";
 choice! {
     /// Each is about topics that whoever asks has to know: that of a person or a contract, an asset, its supply, a program.
     Question {
-        /// In any version. `holder`: whoever has it, as in `HeldRef`.
-        Object = "object" { holder: Option<Id> = "holder", object_id: Id = "objectId" },
         Balance = "balance" { owner: Id = "owner", resource_id: Id = "resourceId" },
         Resource = "resource" { resource_id: Id = "resourceId" },
-        Grant = "grant" { giver: Id = "giver", time_ms: u64 = "timeMs", object_id: Id = "objectId" },
         /// Whether something has happened in a topic, given by its name: that of an account or of a supply.
         Mark = "mark" { mark: Mark = "mark", topic: Rc<str> = "topic" },
         Program = "program" { bytes: bool = "bytes", program: Id = "program" },
-        Intention = "intention" { holder: Id = "holder", effect_id: Id = "effectId" },
+        /// A row of a thing's state, or under no key which program it has.
+        State = "state" { thing: Id = "thing", key: Rc<[u8]> = "rowKey" },
         /// One that was laid; none once nothing is left in it.
         Row = "row" { id: Id = "rowId" },
         Limits = "limits" {},
@@ -56,8 +50,10 @@ fn answer(state: &State, config: &Config, q: &Question, out: &mut Vec<u8>) -> Ru
         Ok(())
     };
     match q {
-        Question::Object { holder, object_id } => row(holder.map_or(Topic::Object(*object_id), Topic::Account), Table::Objects, object_id),
-        Question::Intention { holder, effect_id } => row(Topic::Account(*holder), Table::Intentions, effect_id),
+        Question::State { thing, key } => {
+            state.said(thing, key)?.write(out);
+            Ok(())
+        }
         Question::Row { id } => row(Topic::Row(*id), Table::Rows, &[]),
         // Once its marks have made place for later ones, nobody can tell from the state any more whether it was carried out
         Question::Mark { mark, topic } => {
@@ -79,25 +75,12 @@ fn answer(state: &State, config: &Config, q: &Question, out: &mut Vec<u8>) -> Ru
             }
             Ok(())
         }
-        Question::Grant { giver, time_ms, object_id } => {
-            let Some(own) = state.grant(giver, object_id)? else {
-                out.push(0xf6);
-                return Ok(());
-            };
-            let mut grants = Vec::from([own]);
-            for id in grants[0].lineage.clone().iter().rev() {
-                // An ancestor outlives whatever comes from it
-                grants.extend(state.grant(giver, id)?);
-            }
-            Map::new().value("grants", &grants).value("left", &left(&grants, *time_ms)).write(out);
-            Ok(())
-        }
         Question::Program { bytes: true, program } => {
             state.program(program)?.write(out);
             Ok(())
         }
         Question::Program { bytes: false, program } => {
-            state.has(Topic::Program(*program), Table::Programs, &[])?.then_some(true).write(out);
+            state.has(Topic::Program(*program), Table::Programs, &[])?.write(out);
             Ok(())
         }
         Question::Limits {} => {
@@ -107,29 +90,24 @@ fn answer(state: &State, config: &Config, q: &Question, out: &mut Vec<u8>) -> Ru
     }
 }
 fn limits(config: &Config, out: &mut Vec<u8>) {
-    let bounds: [(&'static str, usize); 21] = [
-        ("inputs", MAX_INPUTS),
-        ("references", MAX_REFS),
-        ("outputs", MAX_OUTPUTS),
+    let bounds: [(&'static str, usize); 16] = [
+        ("asks", crate::ask::MAX_ASKS),
+        ("askedRows", crate::ask::MAX_ASKED_ROWS),
+        ("programBytes", crate::ask::MAX_PROGRAM_BYTES),
         ("rows", crate::rows::MAX_ROWS),
         ("takes", crate::rows::MAX_TAKES),
         ("wants", crate::rows::MAX_WANTS),
-        ("guards", MAX_GUARDS),
         ("signers", MAX_SIGNERS),
         ("imports", MAX_IMPORTS),
         ("statements", MAX_STATEMENTS),
-        ("uses", MAX_USES),
-        ("acts", MAX_ACTS),
-        ("revocations", MAX_REVOCATIONS),
         ("definitions", MAX_DEFINITIONS),
         ("programs", MAX_PROGRAMS),
-        ("datumBytes", MAX_DATUM_BYTES),
+        ("payloadBytes", MAX_PAYLOAD_BYTES),
         ("partBytes", MAX_PART_BYTES),
         // These three hold where a step can be shown to others
         ("stepBytes", size::BOUND),
         ("stepRowBytes", size::ROW),
         ("stepTopicBytes", size::TOPIC),
-        ("delegations", crate::types::MAX_DELEGATION_DEPTH as usize),
     ];
     let bounds = |out: &mut Vec<u8>| bounds.into_iter().fold(Map::new(), |map, (name, n)| map.number(name, n as u64)).write(out);
     let map = Map::new().number("maxFuel", config.max_fuel).value("open", &(config.programs == Programs::Open));
@@ -211,7 +189,7 @@ impl Row {
         });
         Ok(map.bytes("value", &value.encode()).put("labels", |out| labels.write(out)).encode())
     }
-    /// Whose it is, or of which asset, and then its key there: an id, or a version of an object.
+    /// Whose it is, or of which asset, and then its key there: an id.
     fn parts(&self, out: &mut Vec<u8>) {
         head(out, 4, 1 + u64::from(!self.key.is_empty()));
         write_bytes(out, self.topic.id());
@@ -226,21 +204,15 @@ fn labels(topic: &Id, table: Table, key: &[u8], row: &[u8]) -> Read<Vec<(&'stati
     Ok(match table {
         Table::Balances => Vec::from([("owner", topic), ("asset", BTreeSet::from([key.try_into().map_err(|_| Malformed)?]))]),
         Table::Definitions | Table::Supply => Vec::from([("asset", topic)]),
-        Table::Objects => {
-            let o: VersionedObject = crate::cbor::decode(row)?;
-            let spec = o.capability.as_ref().map(|c| &c.spec);
+        // Which program a thing has
+        Table::State if key.is_empty() => Vec::from([("thing", topic), ("program", BTreeSet::from([row.try_into().map_err(|_| Malformed)?]))]),
+        // Whom its state names, if that is written so that one can tell
+        Table::State => {
             let mut named = BTreeSet::new();
-            if o.ownership.program().is_some() {
-                whole(&o.datum, |r| ids_in(r, &mut named))?;
+            if whole(row, |r| ids_in(r, &mut named)).is_err() {
+                named.clear();
             }
-            let assets = spec.iter().flat_map(|s| s.resources().iter().copied());
-            Vec::from([
-                ("owner", o.ownership.principal().copied().into_iter().collect()),
-                ("contract", o.ownership.program().copied().into_iter().collect()),
-                ("grantor", spec.and_then(|s| s.grantor()).copied().into_iter().collect()),
-                ("asset", assets.collect()),
-                ("named", named),
-            ])
+            Vec::from([("thing", topic), ("named", named)])
         }
         // The units of a collection, also those that were destroyed
         Table::Marks if key.first() == Some(&Mark::UNIT) => Vec::from([("asset", topic)]),
@@ -258,7 +230,7 @@ fn labels(topic: &Id, table: Table, key: &[u8], row: &[u8]) -> Read<Vec<(&'stati
         _ => Vec::new(),
     })
 }
-/// Every string of 32 bytes in the next value, whose form is known to be right.
+/// Every string of 32 bytes in the next value.
 fn ids_in(r: &mut Reader, out: &mut BTreeSet<Id>) -> Read<()> {
     match r.kind() {
         Some(2) => {

@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import { keySigner } from '@chronolog-ledger/kit'
 import {
   bftPolicy, bftVoteMessage, encodeQuorumProof, sequenceBatchDigest, sequenceCommitteeId, signMLDSA65Sync,
-  type LogSession, type MemberEquivocation, type SequenceBatch, type SequenceCertificate,
+  type LogSession, type SequenceBatch, type SequenceCertificate,
 } from '@chronolog/peer-session'
+import { toHex } from '@chronolog-ledger/core'
 import { createLogIdentity, finalState, LEDGER_DOMAIN, openLedger, sequenceCommittee, type LedgerSession } from './index.js'
+import { historyOf, takeHistory } from './history.js'
 import { BFT, byzantine, conflicts, disk, head, height, OWNED, setup, type Member } from './ordered.fixture.js'
 
 /**
@@ -28,6 +30,24 @@ const liar = (honest: LedgerSession, lie: (side: Side) => Partial<Side>): Ledger
  * other one's, and it does not know the other: where both propose or vote, the member did so twice.
  */
 const twinOf = (w: World, who: Member) => w.open(who, { on: disk(), now: () => w.clock.t - 400 })
+/** The same replica, and what its seat says to the others. */
+const heard = (replica: LedgerSession): { readonly seat: LedgerSession; readonly frames: Uint8Array[] } => {
+  const frames: Uint8Array[] = []
+  return { frames, seat: { domain: replica.domain, session: new Proxy(replica.session, { get(session, name) {
+    if (name === 'attachCommittee') return (domain: string, receive: Parameters<LogSession['attachCommittee']>[1]) => {
+      const { send, detach } = session.attachCommittee(domain, receive)
+      return { detach, send: (frame: Uint8Array, to?: unknown) => { frames.push(frame); send(frame, to) } }
+    }
+    const value = Reflect.get(session, name, session) as unknown
+    return typeof value === 'function' ? value.bind(session) as unknown : value
+  } }) } as unknown as LedgerSession }
+}
+/** The steps at which one key signed one thing here and another there, as a member's message begins (Chronolog's `encodeBatchMessage`): the kind, the committee, height, round and member, a signature, and what it says. */
+function twoStories(here: readonly Uint8Array[], there: readonly Uint8Array[]): { readonly kind: 'proposal' | 'prevote' | 'precommit'; readonly member: number }[] {
+  const HEAD = 1 + 32 + 8 + 4 + 4, said = (frames: readonly Uint8Array[]) => new Map(frames.filter(f => f[0]! >= 1 && f[0]! <= 3).map(f => [toHex(f.subarray(0, HEAD)), toHex(f.subarray(HEAD + 3309))]))
+  const other = said(there)
+  return [...said(here)].filter(([place, what]) => (other.get(place) ?? what) !== what).map(([place]) => ({ kind: (['proposal', 'prevote', 'precommit'] as const)[Number(place[1]) - 1]!, member: Number.parseInt(place.slice(2 * (HEAD - 4), 2 * (HEAD - 3)), 16) }))
+}
 const someone = () => keySigner(createLogIdentity()).principalId
 
 describe('a Byzantine committee with a member that lies', () => {
@@ -50,7 +70,7 @@ describe('a Byzantine committee with a member that lies', () => {
       expect(says(r, ...paid)).toEqual(paid.map(() => ['final', 'accepted']))
       expect([await balance(r, to), head(r), conflicts(r)]).toEqual([10n, head(a), []])
     }
-    // Five times the window, and a few rounds that came to nothing
+    // Five times the wait, and a few rounds that came to nothing
     expect(clock.t - started).toBeLessThan(25_000)
     expect(lies).toBeGreaterThan(0)
   }
@@ -67,49 +87,57 @@ describe('a Byzantine committee with a member that lies', () => {
 
   it('settles one of two spends when a member runs twice under one key and tells each half another story', async () => {
     const w = await setup(BFT, () => []), { net, members, m, a, b, send, says, from, balance, to } = w
-    const caught = new Set<string>(), twin = await twinOf(w, members[3]!), [one, two, three, own] = m as [LedgerSession, LedgerSession, LedgerSession, LedgerSession]
-    for (const r of [one, two, three]) await net.seat(r, { onEquivocation: p => { caught.add(`${p.height}/${p.round}`) } })
+    const twin = await twinOf(w, members[3]!), [one, two, three, own] = m as [LedgerSession, LedgerSession, LedgerSession, LedgerSession]
+    for (const r of [one, two, three]) await net.seat(r)
+    // Who takes a seat asks first whether its key said something it doesn't know of, and then stays silent. Both ask while there is nothing to say
     net.cut(own)
+    await net.settle()
     for (const r of [a, one, two]) net.link(own, r)
-    // One member hears both and can prove it
     for (const r of [b, two, three]) net.link(twin, r)
     await net.exchange()
-    for (const r of [own, twin]) await net.seat(r)
+    const stories = [own, twin].map(heard)
+    for (const { seat } of stories) await net.seat(seat)
+    await net.settle()
     const paid: string[] = []
-    for (let i = 0; i < 5; i++) {
+    // Until the turn to say something came to the one who runs twice
+    const twice = () => twoStories(stories[0]!.frames, stories[1]!.frames).length
+    for (let i = 0; i < 5 || (twice() === 0 && i < 30); i++) {
       paid.push((await send(a, 1n)).factId, (await send(b, 1n)).factId)
       await net.settle()
     }
-    expect(caught.size).toBeGreaterThan(0)
+    expect(twice()).toBeGreaterThan(0)
     await oneOfTwo(w, own, twin, [a, b, one, two, three], paid)
     expect([await balance(a, from), says(a, ...paid).every(s => s[1] === 'accepted'), to.length]).toEqual([10n, true, 32])
   })
 
   it('settles one of two spends when two of seven work together: both run twice, propose twice and vote for both', async () => {
     const w = await setup(byzantine(1, 1, 1, 1, 1, 1, 1), () => []), { net, members, m, a, b, send } = w
-    const honest = m.slice(0, 5), owns = m.slice(5), twins = await Promise.all(members.slice(5).map(k => twinOf(w, k))), caught = new Set<string>()
-    for (const r of honest) await net.seat(r, { onEquivocation: p => { caught.add(proven(p)) } })
+    const honest = m.slice(0, 5), owns = m.slice(5), twins = await Promise.all(members.slice(5).map(k => twinOf(w, k)))
+    for (const r of honest) await net.seat(r)
     // Three honest members hear the one story, three the other, and the liars of each story each other
     for (const r of owns) net.cut(r)
+    await net.settle()
     for (const [liars, hearing] of [[owns, [a, ...honest.slice(0, 3)]], [twins, [b, ...honest.slice(2)]]] as const) {
       net.link(liars[0]!, liars[1]!)
       for (const l of liars) for (const r of hearing) net.link(l, r)
     }
     await net.exchange()
-    for (const r of [...owns, ...twins]) await net.seat(r)
+    const stories = [owns, twins].map(side => side.map(heard))
+    for (const { seat } of stories.flat()) await net.seat(seat)
+    await net.settle()
     const paid: string[] = []
-    for (let i = 0; i < 7; i++) {
+    // Until both of them signed two things at one step, votes as well as batches: whose turn it is goes by keys, and those are drawn
+    const twice = () => twoStories(...stories.map(side => side.flatMap(s => s.frames)) as [Uint8Array[], Uint8Array[]])
+    const both = () => new Set(twice().map(t => t.member)).size === 2 && twice().some(t => t.kind === 'proposal')
+    for (let i = 0; i < 7 || (!both() && i < 40); i++) {
       paid.push((await send(i % 2 ? a : b, 1n)).factId)
       await net.settle()
     }
-    // Both kinds of double signature were seen, from both liars
-    expect([...new Set([...caught].map(c => c.split(' ')[0]))].sort()).toEqual(members.slice(5).map(k => k.orders.publicKeyHex.slice(0, 8)).sort())
-    expect([...caught].some(c => c.endsWith('proposal'))).toBe(true)
+    expect(both()).toBe(true)
     await oneOfTwo(w, owns[0]!, twins[0]!, [a, b, ...honest], paid)
     // Eleven replicas do all the work themselves: a minute or more on a busy machine
   }, 240_000)
 })
-const proven = (p: MemberEquivocation) => `${p.member.slice(0, 8)} ${p.step}`
 
 /** The liars show one spend of 80 to each side; once all is exchanged, `honest` settled one of them, the same, and all of `before`. */
 async function oneOfTwo({ net, send, says, to }: World, here: LedgerSession, there: LedgerSession, honest: readonly LedgerSession[], before: readonly string[]) {
@@ -161,17 +189,15 @@ describe('when members with a third of the weight or more lie', () => {
     // Two of four. Each runs twice, once with each of two honest members who do not hear of each other
     const w = await setup(OWNED, () => [], 2), { net, members, m, a, b, send, says, clock } = w
     const [one, two, own3, own4] = m as [LedgerSession, LedgerSession, LedgerSession, LedgerSession], liars = members.slice(2)
-    const twins = await Promise.all(liars.map(k => twinOf(w, k))), knows = async (r: LedgerSession) => {
-      await r.session.ingestPeerFacts('authority', a.session.heldFacts('authority')!)
-      await r.session.ingestPeerAnchors('authority', a.session.anchorStatements('authority'))
-    }
+    const twins = await Promise.all(liars.map(k => twinOf(w, k))), knows = async (r: LedgerSession) => takeHistory(r.session, 'authority', (await historyOf(a.session, 'authority'))!)
     for (const r of w.all) net.cut(r)
     for (const r of twins) await knows(r)
     net.linkAll(a, one, own3, own4)
     net.linkAll(b, two, ...twins)
     await net.exchange()
     for (const r of [one, two, own3, own4, ...twins]) await net.seat(r)
-    const x = await send(a, 100n), y = await send(b, 100n, someone())
+    // The owner's device closes the authority up to what it hears of, and that is `x`
+    const y = await send(b, 100n, someone()), x = await send(a, 100n)
     await net.settle()
     // Both halves hear the owner's word on the authority
     await knows(b)
@@ -205,6 +231,10 @@ describe('when members with a third of the weight or more lie', () => {
     }
     expect(height(a)).toBe(1)
 
+    // Bob's replica has the other history for longer than the log's waiting time, and `two` was away meanwhile
+    net.cut(two)
+    for (let day = 0; day < 9; day++) { clock.t += 86_400_000; await net.exchange() }
+
     // The owner names others to order, and those go on from the history they have
     for (const r of [own3, own4, ...twins]) await net.stop(r)
     clock.t += 10
@@ -216,20 +246,18 @@ describe('when members with a third of the weight or more lie', () => {
     for (const r of [next1, next2]) await net.seat(r)
     for (let i = 0; i < 2; i++) await net.settle()
     await net.run(60_000, () => height(a) > 1)
-    // Who had settled the other history takes nothing back by itself, and says so
-    for (const r of [b, two]) {
-      expect(r.dispute()).toEqual({ lost: true, fromHeight: 1, signers: names, facts: shown(r) })
-      expect([r.status(y.factId), (await r.readFinal({ kind: 'limits' })).kind]).toEqual(['provisional', 'pending'])
-      await net.stop(r)
-    }
-    // They start again with an empty replica and get the history the owner named
-    const again = [await w.open(w.bob, { on: disk() }), await openLedger({ genesis: w.genesis, identity: members[1]!, now: clock.now })]
-    for (const r of again) for (const s of [a, one, next1]) net.link(r, s)
-    net.link(again[0]!, again[1]!)
+    // What was final for so long nobody but its person takes back
+    expect(b.dispute()).toEqual({ lost: true, fromHeight: 1, signers: names, facts: shown(b) })
+    expect([b.status(y.factId), (await b.readFinal({ kind: 'limits' })).kind]).toEqual(['provisional', 'pending'])
+    await b.session.followOrderer(LEDGER_DOMAIN)
+    // Whoever couldn't hear of it before goes over by itself, and somebody new gets the history the owner named
+    const fresh = await w.open(createLogIdentity(), { on: disk() })
+    for (const r of [two, fresh]) for (const s of [a, one, next1]) net.link(r, s)
     await net.exchange()
     await net.settle()
-    await net.run(60_000, () => again.every(r => r.status(next.factId) === 'final'))
-    for (const r of [a, one, next1, next2, ...again]) expect([says(r, x.factId, y.factId), head(r), r.dispute()]).toEqual([[['final', 'accepted'], ['final', 'row:too_little']], head(a), null])
+    const all = [a, b, one, two, next1, next2, fresh]
+    await net.run(60_000, () => all.every(r => r.status(next.factId) === 'final'))
+    for (const r of all) expect([says(r, x.factId, y.factId), head(r), r.dispute()]).toEqual([[['final', 'accepted'], ['final', 'row:too_little']], head(a), null])
   })
 })
 

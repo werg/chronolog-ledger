@@ -22,9 +22,22 @@ inductive Row where
 /-- Each topic by its name, each row by its place in it: its table's number, then its key (Spec 14 §2). -/
 abbrev Tables := List (String × List (ByteArray × Row))
 
+/-- Two rows that say the same: a map's entries have no order. -/
+def Row.Same : Row → Row → Prop
+  | .marks xs, .marks ys => ∀ x, x ∈ xs ↔ x ∈ ys
+  | a, b => a = b
+theorem Row.Same.refl : ∀ a : Row, a.Same a
+  | .marks _ => fun _ => Iff.rfl
+  | .bytes _ | .record _ => rfl
+theorem Row.Same.trans {a b c : Row} (h : a.Same b) (k : b.Same c) : a.Same c := by
+  cases a <;> cases b <;> simp only [Row.Same, reduceCtorEq] at h <;> cases c <;> simp only [Row.Same, reduceCtorEq] at k ⊢
+  · exact h.trans k
+  · exact h.trans k
+  · exact fun x => (h x).trans (k x)
+
 /-- The row is in the topic with this name, or, if there is no value, nothing is there at its place. -/
 def RowIs (tables : Tables) (topic : String) (key : ByteArray) : Option Row → Prop
-  | some v => ∃ rows, (topic, rows) ∈ tables ∧ (key, v) ∈ rows
+  | some v => ∃ rows w, (topic, rows) ∈ tables ∧ (key, w) ∈ rows ∧ w.Same v
   | none => ∀ rows, (topic, rows) ∈ tables → key ∉ rows.map Prod.fst
 
 /-- A root of a state, and a check of a proof that the row at a place is this one or that there is none. -/

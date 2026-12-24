@@ -9,6 +9,7 @@
     "./node": "./src/node.ts",
     "./page": "./src/page.ts",
     "./worker": "./src/worker.ts",
+    "./approval": "./src/approval.ts",
     "./testing": "./src/testing.ts"
   },
   "dependencies": {

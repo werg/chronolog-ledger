@@ -1,16 +1,17 @@
 import {
-  committeeConfigHash, committeeOf, equalBytes, executionAttestationPreimage, fromHex, importedKey, principalId, settlementQC, signMLDSA65Sync, statePath,
-  type CertifiedState, type CommitteeConfig, type ExecutionSignable, type ImportedRow, type LedgerImport,
+  attestationHash, certificateOf, committeeConfigHash, compareBytes, equalBytes, fromHex, importedKey, principalId, signMLDSA65Sync, statePath,
+  type Attestation, type Certified, type CommitteeConfig, type ImportedRow, type LedgerImport,
 } from '@chronolog-ledger/core'
 import { sequenceMembers, type SequencePolicy, type StateRef } from '@chronolog/peer-session'
 import type { LedgerSession } from './ledger-session.js'
 
 /** The members who order a `settled-sequence` domain, as the committee that attests its states. */
 export const sequenceCommittee = (policy: SequencePolicy): CommitteeConfig =>
-  committeeOf(sequenceMembers(policy).map(m => ({ publicKey: fromHex(m.key), weight: BigInt(m.weight) })))
+  // A committee is in the order of ids, and a policy in that of keys
+  ({ members: sequenceMembers(policy).map(m => ({ principalId: principalId(fromHex(m.key)), weight: BigInt(m.weight) })).sort((x, y) => compareBytes(x.principalId, y.principalId)) })
 
 export interface FinalState {
-  readonly attestation: ExecutionSignable
+  readonly attestation: Attestation
   /** Where this replica finds that state again (`importOf`). It is only this device's own, and never signed. */
   readonly state: StateRef
 }
@@ -28,18 +29,18 @@ export async function finalState(ledger: LedgerSession, committee: CommitteeConf
 }
 
 export interface AttestationSignature { readonly signer: Uint8Array; readonly signature: Uint8Array }
-export const signAttestation = (key: { readonly publicKey: Uint8Array; readonly signingSeed: Uint8Array }, attestation: ExecutionSignable): AttestationSignature =>
-  ({ signer: key.publicKey, signature: signMLDSA65Sync(key.signingSeed, executionAttestationPreimage(attestation)) })
+export const signAttestation = (key: { readonly publicKey: Uint8Array; readonly signingSeed: Uint8Array }, attestation: Attestation): AttestationSignature =>
+  ({ signer: key.publicKey, signature: signMLDSA65Sync(key.signingSeed, attestationHash(attestation)) })
 /** The attestation with the signatures collected so far; whoever relies on it checks that their weight suffices. */
-export const certifyState = (committee: CommitteeConfig, attestation: ExecutionSignable, signatures: readonly AttestationSignature[]): CertifiedState =>
-  ({ attestation, committee, certificate: settlementQC(committee, m => signatures.find(s => equalBytes(principalId(s.signer), m.principalId))?.signature) })
+export const certifyState = (committee: CommitteeConfig, attestation: Attestation, signatures: readonly AttestationSignature[]): Certified =>
+  ({ attestation, committee, certificate: certificateOf(committee, m => signatures.find(s => equalBytes(principalId(s.signer), m.principalId))?.signature) })
 
 /**
  * A row of a certified state, or that nothing is there, ready to use on another ledger. `state`: where this replica has the state that was
  * signed (`FinalState.state`), since the ledger goes on while members sign. It throws once parts of that are gone: then a newer one has to be signed.
  */
-export async function importOf(ledger: LedgerSession, certified: CertifiedState, state: StateRef, row: ImportedRow): Promise<LedgerImport> {
+export async function importOf(ledger: LedgerSession, certified: Certified, state: StateRef, row: ImportedRow): Promise<LedgerImport> {
   const { root, witness } = await ledger.session.prove(ledger.domain, statePath(importedKey(row)), state)
   if (!equalBytes(root, certified.attestation.domainStateRoot)) throw new TypeError('the certificate is over another state')
-  return { ...certified, row, proof: witness }
+  return { certified, row, proof: witness }
 }

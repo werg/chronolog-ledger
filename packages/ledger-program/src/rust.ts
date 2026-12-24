@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,3 +19,14 @@ export function buildModules<const T extends readonly string[]>(...names: T): { 
   build(...names.flatMap(name => ['-p', name]), '--target', WASM)
   return names.map(name => CRATE + `target/${WASM}/release/${name.replaceAll('-', '_')}.wasm`) as { [K in keyof T]: string }
 }
+
+/** The contract of that name (`crates/contracts`), as anybody brings it to a ledger. */
+export function contract(name: string): Uint8Array {
+  const at = fileURLToPath(new URL('../../../crates/contracts/', import.meta.url))
+  if (!process.env[BUILT] && !built.size) execFileSync(fileURLToPath(new URL('../../../scripts/contracts.sh', import.meta.url)), ['build'])
+  const bytes = built.get(name) ?? new Uint8Array(readFileSync(at + `target/${WASM}/release/${name}.wasm`))
+  built.set(name, bytes)
+  return bytes
+}
+const built = new Map<string, Uint8Array>()
+

@@ -4,17 +4,15 @@ import ChronologLedger.Rules
 # The topics of a ledger, and what a transaction does to each (Spec 14 §2 and §3)
 
 Every row lies in exactly one topic. Which topics a transaction uses, and how, follows from its signed bytes alone:
-`topicsOf` sees no state. Whatever needs a topic that is not among them is refused.
+`topicsOf` sees no state.
 -/
 
 namespace ChronologLedger
 
-/-- `account` is of a person or a contract, by the principal that is paid. -/
+/-- `account` is of a person or a thing, by the principal that is paid. -/
 inductive Topic where
   | account (id : PrincipalId)
   | asset (id : ResourceId)
-  /-- An object that can never change. -/
-  | object (id : ObjectId)
   | program (ref : Digest32)
   /-- So much of something that belongs to somebody, and under which terms it may leave them. -/
   | row (id : Digest32)
@@ -24,15 +22,9 @@ inductive Topic where
 def Topic.name : Topic → String
   | .account id => "account/" ++ lowerHex id
   | .asset id => "asset/" ++ lowerHex id
-  | .object id => "object/" ++ lowerHex id
   | .program id => "program/" ++ lowerHex id
   | .row id => "row/" ++ lowerHex id
   | .supply id => "supply/" ++ lowerHex id
-
-/-- Where an object lies. -/
-def HeldRef.topic (r : HeldRef) : Topic := match r.holder with
-  | some p => .account p
-  | none => .object r.objectId
 
 inductive How where
   /-- The outcome may depend on what is there. -/
@@ -61,80 +53,89 @@ def programName (raw : ByteArray) : Digest32 := match storedHash raw with
   | .ok id => id
   | .error _ => ByteArray.empty
 
-/-- The object that output `j` of transaction `tx` makes, by its place; none if it is to be the next version of an input
-    that is not there. -/
-def IntentBody.outputObject (b : IntentBody) (tx : Digest32) (j : Nat) (o : ProposedObject) : Option ObjectId :=
-  match o.identity with
-  | .fresh => some (freshObjectId tx j)
-  | .successor i => b.consumedInputs[i]?.map (·.objectId)
+/-- How many takes a transition may have, and how many rows of each kind one ask may name. -/
+def maxTakes : Nat := 32
+def maxOfAsk : Nat := 16
+/-- The thing that ask `i` is for. One that begins here is called by the transaction and its place. -/
+def Ask.id (a : Ask) (tx : Digest32) (i : Nat) : PrincipalId := a.thing.getD (thingId tx i)
+/-- The number that the `j`th row which ask `i` lays has among all of the transaction: first come those of its signers. -/
+def laidPlace (i j : Nat) : Nat := maxTakes + maxOfAsk * i + j
 
-/-- What output `j` does: it enters the topic of whoever has it afterwards, unless it stays where its last version lay.
-    A new capability has its record with its giver: a root one is new there, one that is passed on depends on those
-    before it. -/
-def outputUses (b : IntentBody) (tx : Digest32) (x : ProposedObject × Nat) : Uses :=
-  match b.outputObject tx x.2 x.1 with
-  | none => []
-  | some id =>
-    let to := (HeldRef.mk ⟨id, 0⟩ (x.1.ownership.holder id)).topic
-    let stays : Bool := match x.1.identity with
-      | .successor i => decide (b.consumedInputs[i]?.map (·.topic) = some to)
-      | _ => false
-    (if stays then [] else [(to, .add)]) ++
-    match x.1.identity, x.1.capability with
-    | .fresh, some c => [(.account c.giver, if c.lineage = [] then .add else .write)]
-    | _, _ => []
-
-/-- The programs it names: of its own definitions and outputs, and those whose word it needs for what is there already. -/
-def IntentBody.namedPrograms (b : IntentBody) : List Digest32 :=
-  b.definitions.filterMap (·.program) ++ b.proposedOutputs.filterMap (·.ownership.program?) ++ b.guards
-
-/-- The id of the row that take `i` of a transaction lays. -/
-def rowId (tx : Digest32) (i : Nat) : Digest32 := prefixedHash "chronolog-ledger/row/v1" (tx ++ uint32be i)
 /-- Where a row lies. What there isn't yet lies nowhere: only the supply says how much it is. -/
 def RowSource.topic : RowSource → Option Topic
   | .balance k => some (.account k.1)
   | .row id => some (.row id)
   | .supply _ => none
-/-- Where a take arrives: with somebody, or as a row of its own if there are terms to it. -/
-def IntentBody.lands (b : IntentBody) (tx : Digest32) (t : RowTake × Nat) : Option Topic :=
+/-- Where a signer's take arrives: with somebody, or as a row of its own if there are terms to it. -/
+def RowTake.lands (tx : Digest32) (t : RowTake × Nat) : Option Topic :=
   if t.1.laid.isSome then some (.row (rowId tx t.2)) else match t.1.to_ with
     | .one p => some (.account p)
-    | .output i => (b.proposedOutputs[i]?.bind (b.outputObject tx i)).map fun id => .account (objectPrincipal id)
+    | .ask i => some (.account (thingId tx i))
     | .supply _ => none
 /-- What a transaction makes or destroys some of. -/
-def IntentBody.supplies (b : IntentBody) : List SupplyOf :=
-  b.sources.filterMap (fun | .supply x => some x | _ => none) ++ b.takes.filterMap fun t => match t.to_ with | .supply x => some x | _ => none
+def IntentBody.supplies (b : IntentBody) : List SupplyOf := b.sources.filterMap (·.supply?) ++ b.takes.filterMap (·.to_.supply?)
 
-/-- The topics of a transaction and what it does to each, from its bytes alone. `looks`: the objects of this ledger that
-    steps of another rest on which it shows, and which only this ledger can look up. -/
-def topicsOf (b : IntentBody) (tx : Digest32) (looks : List HeldRef) : Uses :=
+/-- What a question to a thing does: it may change the thing, looks at other states, pays accounts and lays rows, no more of them than
+    its form allows. -/
+def Ask.uses (tx : Digest32) (a : Ask × Nat) : Uses :=
+  let me := a.1.id tx a.2
+  [(.account me, .write)] ++ a.1.reads.filterMap (·.at_.map (.account ·, .read)) ++ a.1.pays.map (fun p => (.account (p.to_.getD me), .add)) ++
+  (List.range (min a.1.lays maxOfAsk)).map fun j => (.row (rowId tx (laidPlace a.2 j)), .add)
+
+/-- The topics of a transaction and what it does to each, from its bytes alone. `looks`: the things of this ledger whose state
+    the evidence rests on. -/
+def topicsOf (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : Uses :=
   let brought := b.programs.map programName
-  let account (p : PrincipalId) := (Topic.account p, How.write)
   let all : Uses :=
-    [account b.once.at_] ++
-    b.consumedInputs.map (·.topic, .write) ++
-    b.readOnlyRefs.filterMap (fun | .object r => some (r.topic, .read) | _ => none) ++
-    looks.map (·.topic, .read) ++
+    [(.account b.once.at_, .write)] ++
+    looks.map (.account ·, .read) ++
     b.sources.filterMap (·.topic.map (·, .write)) ++
-    b.takes.zipIdx.filterMap (fun t => (b.lands tx t).map (·, .add)) ++
+    b.takes.zipIdx.filterMap (fun t => (RowTake.lands tx t).map (·, .add)) ++
+    b.asks.zipIdx.flatMap (Ask.uses tx) ++
     b.supplies.flatMap (fun x => [(.asset x.resourceId, .read), (.supply x.resourceId, .write)]) ++
     brought.map (.program ·, .add) ++
     -- What it brings itself need not be read
-    (b.namedPrograms.filter (· ∉ brought)).map (.program ·, .read) ++
-    b.definitions.flatMap (fun d => let id := d.resourceId; [(.asset id, .write), (.supply id, .write)]) ++
-    b.proposedOutputs.zipIdx.flatMap (outputUses b tx) ++
-    b.capabilityUses.map (account ·.capRef.giver) ++
-    b.revocations.map (account ·.giver)
+    ((b.asks.map (·.program)).filter (· ∉ brought)).map (.program ·, .read) ++
+    b.definitions.flatMap fun d => let id := d.resourceId; [(.asset id, .write), (.supply id, .write)]
   all.foldl Uses.use []
+/-- How many topics a transaction may name. What names more is refused. -/
+def maxNamed : Nat := 512
+
+/-! ## What others are told of this -/
+
+/-- One of a transaction's topics as whoever puts entries in order has to know it: in which turn it is decided there, too. -/
+structure TopicUse where
+  name : String
+  how : String
+  turn : Nat
+
+/-- First come the accounts of the signers, then the things that are asked one after the other by their names, then all else
+    together. A program and an asset never change once they are there. Whoever pays from an account of theirs can do so with more
+    in it as well, but nobody can say beforehand what a thing does with more, or whoever looks at an account. -/
+def toldUses (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : List TopicUse :=
+  let all := topicsOf b tx looks
+  let asked := b.asks.zipIdx.map fun (a, i) => lowerHex (a.id tx i)
+  let sensitive := asked ++ (looks ++ b.asks.flatMap (·.reads.filterMap (·.at_))).map lowerHex
+  let one : Topic × How → TopicUse := fun (t, how) =>
+    let last := asked.eraseDups.length + 1
+    let turn := match t with
+      | .account id => if lowerHex id ∈ asked then (asked.eraseDups.filter (· < lowerHex id)).length + 1 else 0
+      | _ => last
+    match how, t with
+    | .add, _ => ⟨t.name, "add", 0⟩
+    | .read, .asset _ | .read, .program _ => ⟨t.name, "fixed", 0⟩
+    | .read, _ => ⟨t.name, "read", 0⟩
+    | .write, .account id => ⟨t.name, if lowerHex id ∈ sensitive then "write" else "spend", turn⟩
+    | .write, _ => ⟨t.name, "spend", turn⟩
+  if all.length ≤ maxNamed then (all.map one).mergeSort (·.name ≤ ·.name) else []
 
 /-- The kinds of rows in a topic, each under a first byte of its own. -/
 inductive Slot where
-  | balances | definitions | grants | intentions | marks | marksEven | marksOdd | objects | programs | rows | supply
+  | balances | definitions | marks | marksEven | marksOdd | programs | rows | state | supply
   deriving DecidableEq
 def Slot.tag : Slot → UInt8
   -- 3 is that of the devices of people
-  | .balances => 1 | .definitions => 2 | .grants => 4 | .intentions => 5 | .marks => 6 | .marksEven => 7 | .marksOdd => 8
-  | .objects => 9 | .programs => 10 | .rows => 11 | .supply => 12
+  | .balances => 1 | .definitions => 2 | .marks => 4 | .marksEven => 5 | .marksOdd => 6 | .programs => 7 | .rows => 8 | .state => 9 | .supply => 10
 /-- Where a row is in its topic. -/
 def Slot.key (t : Slot) (key : ByteArray) : ByteArray := ByteArray.empty.push t.tag ++ key
 
@@ -144,28 +145,23 @@ def Slot.key (t : Slot) (key : ByteArray) : ByteArray := ByteArray.empty.push t.
 inductive Mark where
   /-- An intention was carried out in the name of this account. -/
   | once (id : Digest32)
-  /-- This version of an object was used up, which lay here. -/
-  | used (r : ObjectRef)
-  /-- Something of another ledger was used here: by an object, its account, or an asset. -/
-  | imported (actor id : Digest32)
+  /-- Something of another ledger was used by this thing. -/
+  | imported (id : Digest32)
   /-- This unit of the collection was made. It can be destroyed, and is never made again. -/
   | unit (u : Digest32)
   deriving DecidableEq
 
-/-- The first byte says what of the four it is, since people choose the ids of what they carry out. -/
+/-- The first byte says what of the three it is, since people choose the ids of what they carry out. -/
 def Mark.key : Mark → ByteArray
   | .once id => ⟨#[0]⟩ ++ id
-  | .used r => ⟨#[1]⟩ ++ r.objectId ++ bigEndian 8 r.version
-  | .imported actor id => ⟨#[2]⟩ ++ actor ++ id
-  | .unit u => ⟨#[3]⟩ ++ u
+  | .imported id => ⟨#[1]⟩ ++ id
+  | .unit u => ⟨#[2]⟩ ++ u
 
-/-- By which transaction. `said`: the hash of the object that was used up, so that what it said can still be told
-    (`Disputes.lean`). -/
+/-- By which transaction. -/
 structure Marked where
   txId : Digest32
-  said : Option Digest32 := none
   deriving DecidableEq
-def Marked.encode (m : Marked) : CborVal := fields [("txId", .bytes m.txId), ("said", nullable .bytes m.said)]
+def Marked.encode (m : Marked) : CborVal := fields [("txId", .bytes m.txId)]
 
 /-- How long marks lie together, in minutes: 32 days. Nothing can be tried for longer. -/
 def oncePeriod : Nat := 32 * 24 * 60

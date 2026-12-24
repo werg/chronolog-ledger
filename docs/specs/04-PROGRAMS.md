@@ -1,0 +1,162 @@
+# 04 — Programs: how a contract speaks
+
+It owns the ask, the question, the answer and what a program costs. Contracts are ordinary WebAssembly programs, decided by the owner on 2026-12-23; the ledger's own contract language is gone. Why most things need no program at all, and which need laws and a proof, is [17-LAWS.md](17-LAWS.md). Code: `crates/ledger/src/ask.rs`; for whoever writes one, `crates/contract`; the contracts there are, `crates/contracts`; in Lean, `formal/lean/ChronologLedger/Asks.lean`. What of it runs is said in §8.
+
+## 1. The idea
+
+**A contract is a *thing*: an account whose word is its program's.** It has balances like anybody, and a small state that only its program writes.
+
+**A program is a function from a question to an answer.** An entry asks a thing. The program is shown what the entry names, and answers with
+
+- what it lets go of its own,
+- what it must have got by the end,
+- how its own state changes.
+
+Or it says no, and the entry has no effect.
+
+It calls nothing: not the ledger, not another thing, no clock. So nothing happens in the middle of anybody's work, and there is no re-entry to defend against. **The kernel carries out all answers at once or none.** It checks each take against its row and the one line for everybody (Spec 17 §2). So whatever a program answers, nothing is made or lost, nobody's row leaves against its terms, and the worst a bad program can do is to give away what is its own.
+
+- *Things don't hear each other's answers.* Each says what it must get, and the kernel sees whether that came. So the order in which they are asked can't matter to what the kernel does. A program sees the order, and may go by it: an `account` counts only accounts that are asked before it, so that two can't each go by the other.
+- *The entry doesn't write the result down beforehand.* Two people who use a pool at the same moment both get through, each at the price that holds when it is their turn, or not at all if they get less than they want.
+
+## 2. The ask
+
+```ts
+interface Ask {
+  thing: Bytes32 | null        // null: a new one begins here
+  program: Bytes32             // the one its asker has agreed to
+  input: Uint8Array            // what is wanted of it, in the program's own words. At most 16 KiB
+  units: U32                   // the most work it may take, all of which is paid for
+  reads: { at: Bytes32 | null; key: Uint8Array }[]   // rows of state it is shown. null: its own. At most 16
+  pays: { of: Bytes32; to: Bytes32 | null }[]        // accounts that its answer may pay, each in one asset. null: its own. At most 16
+  lays: U32                    // how many rows it may lay. At most 16
+}
+```
+
+At most 16 asks in an entry, each thing once, and 64 rows for all of them together (`ask:malformed`).
+
+- **What an entry can reach follows from its bytes alone** ([14-TOPICS.md](14-TOPICS.md)). So the ask says which rows of state are shown and who may be paid in what. A client finds that out by trying the entry on its own copy. An answer that goes beyond it is refused (`ask:beyond`).
+- **The program is named,** so its topic is known and nobody is served by code they didn't agree to. If the thing has another one by now: `ask:other_program`. If there is no such thing: `ask:absent`.
+- **A new thing** has the id `SHA-256("chronolog-ledger/thing/v1" || txId || uint32be(i))` for ask *i*. It is asked right away, with nothing in its state. So all that ever stands in a thing's state was written by its program. The one exception is the genesis.
+- What the signers take can go to it (`to: { kind: 'ask', index }`), so it begins with something in its account. *It can't define its own asset or own anything in the entry in which it begins*, since its id isn't known before the entry is.
+- **Its state** is a table in its account's topic: keys from 1 to 64 bytes, values from 1 to 4,096. Under the empty key stands which program it has. It can write the rows of its own that the ask names, and read those of other things. Whoever reads another thing's row waits for whoever writes it, and not the other way round.
+
+## 3. The question
+
+Canonical CBOR (Spec 00 §2.3), a map with these fields:
+
+| Field | |
+|---|---|
+| `log`, `domain`, `tx`, `plan`, `atMs` | where and when. `atMs` is the time that counts, on which all devices agree |
+| `me` | its id. Its own input stands among `asks` |
+| `state` | the rows it reads, each with `at`, `key` and `value`, null where there is none |
+| `signers` | who signed |
+| `asks` | the things asked, in order, each with its program and input |
+| `rows` | the rows that the entry takes from: whose, of what, how much is there, and their terms |
+| `takes`, `wants` | what the signers let go, to whom and on which terms, and what they must get |
+| `defined` | the assets the entry defines, with their ids |
+| `statements` | what others signed, and what this ledger found itself ([07](07-DISPUTES.md)). All checked |
+| `imports` | what other ledgers are shown to hold: the row, for which thing, and the ledger, committee, time and root it stands under |
+
+All things in an entry are shown the same, but for `me` and `state`.
+
+**What it isn't shown:** other things' answers, how much is in an account beyond the rows named, and anything the entry doesn't name. A list of offers may be incomplete, and a program can't tell. Whoever needs a total keeps it in their own state.
+
+## 4. The answer
+
+```ts
+type Answer = { kind: 'no'; number: U32 } | { kind: 'yes'
+  takes: { row: U32; amount: U256; to: { kind: 'one'; principalId } | { kind: 'supply' } & SupplyOf; laid: Laying | null }[]   // at most 32
+  wants: { of: Bytes32; amount: U256; form: RowTerms | null }[]      // what it must get from others in all. At most 16
+  state: { at: U32; value: Uint8Array | null }[]                     // by the place in `reads`, rising. null: the row goes
+  becomes: Bytes32 | null                                            // the program it has from now on, which the entry brings
+  once: boolean                                                      // the mark of what the entry carries out may lie with it (Spec 03 §2.1)
+  over: boolean                                                      // it is no thing any more
+}
+```
+
+- **A take in a thing's name comes from its answer and from nowhere else.** Nobody can sign for a thing. The rows it may take from are its own, or those whose terms name it.
+- *An asset whose issuer is a thing* is made by that thing's take from the supply. So assets need no program of their own.
+- *`no` with 1001* refuses the entry with `ask:no(1001)`. The numbers are the program's.
+- **Anything else is no answer** (`ask:no_answer`): it trapped, ran out of work or memory, wrote something that is no answer, or isn't a program that Chronolog runs. All devices see that alike. So a program is only looked at for its size (256 KiB at most) and its first four bytes when it is added: one that can't run never answers.
+- *`once`* is no unless a program says otherwise. It says yes only where those speak who may decide everything about the thing, since that uses up the id for all of them.
+- *`becomes`* lets a thing go over to another program, by its present program's word.
+- *Money that is still in the account of a thing that is over* can't be taken out by anybody. So a program hands out everything first.
+
+## 5. How it is run
+
+A module exports `memory`, `alloc(length)` and `call(pointer, length)`, as the ledger's own does ([11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md) §2). The question goes in, the answer comes out.
+
+- **No imports, and a fresh instance for each question.** So an answer depends on the question alone.
+- **Chronolog's host runs it.** The ledger's module hands over the program's bytes, once for a call, and the questions with their limits, and gets the answers or null.
+- **Work, depth of calls and memory are counted in the module itself** by Chronolog's rewriting, so every engine stops it at the same place. A device that has no memory left stops and tries again; that is no outcome.
+- *Floating point is allowed.* The rewriting makes every "not a number" the same one. Amounts are whole numbers all the same.
+
+**What it costs** (Spec 03 §2.2). One unit is 500 instructions. **The entry pays for all the units it names, used or not,** besides 40,000 for each ask, 1,000 for each row the ask names, and the entry's bytes once more, since every thing is shown all of them. So what an entry counts follows from its bytes, no outcome holds a number that a compiler or an engine could change, and whoever orders knows the sum before anything runs. A client tries the entry first and names a little more than it took.
+
+## 6. When somebody else checks a step
+
+A step of ledger A is shown to ledger B (Spec 07). B's module asks A's to judge it. A's rules find an ask in it, and need the program's answer.
+
+1. The program is a row of A's state. The step has read it, so its bytes are in the evidence, checked against A's root.
+2. A's module hands them to the host with the question, just as at home.
+3. The host runs the program and hands back the answer. The program asks nobody.
+
+So a judge goes two modules deep and never more: **whoever is asked by a module that was itself asked gets no answers.** A step in a ledger that others check carries no evidence about a third one, so it never needs any.
+
+- *What it adds to the size of a step* (Spec 07 §7): the program's bytes, and each row of state counted at 4,096 bytes, whatever is in it. So nobody but the author decides whether a step fits.
+- *What it adds to the work:* the units the entry names, which are in its count already.
+- Whoever checks with a proof has to prove the program's run too. That is possible, since it is WebAssembly like the rest, and it isn't cheap. So a ledger that lives by proofs prefers rows.
+
+## 7. The contracts there are
+
+`crates/contracts`, each a program of some 40 to 120 KB. The words the kit has for them are in `packages/kit/src`.
+
+| Program | What it is for |
+|---|---|
+| `account` | Anything about which several decide: a joint account, a board, an office, one person with several devices. Members with weights and a threshold do anything in its name; a member can be a key, another account, or whoever holds a unit of an asset. They give *rights* to take from it or to make some of an asset it issues: to whom, how much in all, at once and in a period, from when until when, passed on or not, ended at any time. Changes of its rules can be made to wait, and be stopped; helpers let somebody back in who lost every device. It keeps notes |
+| `vesting` | Something that becomes somebody's over time, or is locked until a day. Somebody may be able to stop it |
+| `market` | A pool of two assets, with shares |
+| `vault`, `claims` | An asset of one ledger used on another ([06](06-COMPOSITION-AND-MINIMAL-CORE.md)) |
+| `watch` | Lets anybody check what another ledger did ([07](07-DISPUTES.md)) |
+| `obedient` | Answers whatever it is told, for tests |
+
+*Escrow is an account:* the buyer's money lies in one of which both are members, with a right for the buyer and the arbiter to send it to the seller until the deadline, one for the seller to send it back, and one for anybody to send it back from the deadline on (`escrow` in `account.ts`). Deposits, holds, allowances and standing offers are rows with terms and need no program at all (`rows.ts`).
+
+**What is proved about them.** Each that pools or chooses rests on a base in plain Rust, and Charon and Aeneas turn that very source into Lean, where the laws are proved (`scripts/contracts.sh prove`). The sentences are for whatever questions come, in whatever order.
+
+| Base | Laws |
+|---|---|
+| `rights` | Nothing is decided below the threshold, nor when nobody said yes. A right never gives more than its total, more at once than it says, or more in a period. What has become somebody's stays theirs |
+| `pool` | Whatever terms somebody submits, no step makes a share worth less. Whoever leaves gets the exact part of everything. A mandate never loses more than it may |
+| `passage` | A vault closes only when nobody showed that the other ledger was alive, and then for good. What lies in it is enough for all it owes, if the other ledger keeps its rules |
+| `dispute` | What was put up is there to the last coin. A post about which somebody asked for a step that can't be shown never stands |
+
+*Not proved:* what stands around a base, which reads the question and writes the answer; it is tested, by itself and through the kernel. That what is taken by a right counts for the whole line it came from. The programs without a base.
+
+## 8. What of it runs
+
+The kernel in Rust with its host for the suites, and the same in Lean. There a program is a given function from question to answer, so what is proved about the kernel holds whatever programs there are (`answered_by_its_program`, `state_by_its_word`, Spec 03 §6). Lean works out each question itself, and has to have asked the same one as Rust (`conformance/kit-parity.test.ts`, `transition-parity.test.ts`). The contracts of §7 and the kit for them.
+
+*Not yet:* in a log. The host's part (`asks`) is on a branch of Chronolog and comes with 0.4.0. Jobs, something to be done outside the ledger ([15](15-ONE-WAY-FOR-EACH-THING.md) §1), until when a thing's state serves as its outbox. Results of ordinary processes, which a drawn group runs again and signs. Checking a program somebody submits against laws before a ledger takes it in (Spec 17).
+
+## 9. Where the abilities of CRL, objects and capabilities went
+
+| Before | Now |
+|---|---|
+| A language with bounds of its own, a type checker, an encoding, an evaluator in Rust and one in Lean | WebAssembly, and any language that gives it |
+| Sure to end, and at a known cost | the units an entry names |
+| An object under a program, with a version and a datum | a thing with its state. No version, so nobody's entry fails because somebody else was first |
+| An object with an owner: a record, a document | a note in the state of their `account` |
+| Redeemers for inputs, outputs, takes, supplies, grants, revocations | one ask, with one input |
+| `guards`, the list of programs to be asked | the asks name them |
+| A new contract is let in by its program | it is asked when it begins, and writes its own state |
+| An asset with a program that decides over making it | an asset whose issuer is a thing |
+| The same program deciding over destroying it | gone: whoever has something may destroy it. Who wants to hear of it takes it in and destroys it |
+| Capabilities to act or to mint, with limits, periods, delegation, revocation | rights in the state of an `account`, also for the assets it issues |
+| Offices given out by the log's authority | an `account` whose members are accounts or keys |
+| `ledger.consumed`, an effect for each contract that was used | a row in the thing's state; a job, once there are jobs |
+| Escrow, treasury, office, person, hold, offer, vesting, vault, checked vault as programs | §7, and rows with terms |
+| Theorems about contracts in CRL | proofs about the Rust, for those that pool or choose. About the others nothing is proved |
+
+**What is lost:** that one small evaluator, proved to end, is all there is to trust. Now it is Chronolog's rewriting and the engine. The ledger rests on both already, since its own rules run there.

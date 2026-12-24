@@ -1,0 +1,12 @@
+[package]
+name = "account"
+version = "0.1.0"
+edition = "2021"
+description = "An account about which several decide, or one with several devices, and rights to take from it"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+contract = { path = "../../contract" }
+rights = { path = "../rights" }

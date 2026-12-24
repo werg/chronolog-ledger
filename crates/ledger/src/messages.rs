@@ -18,7 +18,7 @@ impl<'a> Fields<'a> {
         let mut all: Vec<(&str, &[u8])> = Vec::new();
         for _ in 0..r.map()? {
             let name = r.text()?;
-            ensure(all.last().is_none_or(|(last, _)| crl_core::cbor::before(last, name)))?;
+            ensure(all.last().is_none_or(|(last, _)| crate::reader::before(last, name)))?;
             all.push((name, r.any()?));
         }
         Ok(Self(all))
@@ -143,11 +143,16 @@ pub struct Shown<'a> {
     pub edit_keys: Option<&'a [u8]>,
     pub committed: Option<Id>,
 }
+/// The input of the command that brings a transaction without evidence, as every one of a ledger does that others check.
+pub fn payload(transaction: &[u8]) -> Vec<u8> {
+    encode(&crate::program::Payload { evidence: Vec::new(), transaction: transaction.into() })
+}
 /// What is asked of another ledger's own program about one of its steps. It is not told who made that log, since only a genesis says something of them.
 pub fn judge_message(rules: &LedgerRules, topics: &[TopicRoot], transaction: &[u8], fact: &Fact, shown: &Shown) -> Vec<u8> {
-    let place = Map::new().bytes("log", &rules.log_id).text("domain", &rules.domain_id).bytes("creator", &[]).bytes("module", &rules.module);
-    let payload = encode(&crate::program::Payload { evidence: Vec::new(), transaction: transaction.into() });
-    let fact = Map::new().bytes("id", &fact.id).bytes("request", &fact.request).number("atMs", fact.at_ms).bytes("payload", &payload).bytes("seal", &[]);
+    // Only a genesis asks who made the log
+    let place = Map::new().bytes("log", &rules.log_id).text("domain", &rules.domain_id).bytes("creator", &[0; 32]).bytes("module", &rules.module);
+    let author = fact.author.as_ref().map(|by| &by[..]);
+    let fact = Map::new().bytes("id", &fact.id).maybe("author", author).number("atMs", fact.at_ms).bytes("payload", &payload(transaction)).bytes("seal", &[]);
     let message = Map::of("judge").bytes("config", &rules.config).put("place", |out| place.write(out)).put("fact", |out| fact.write(out));
     let message = message.list("topics", topics, |TopicRoot { name, root }, out| Map::new().text("name", name).maybe("root", root.as_ref().map(|id| &id[..])).write(out));
     message.bytes("evidence", shown.witness).maybe("editKeys", shown.edit_keys).maybe("committed", shown.committed.as_ref().map(|id| &id[..])).encode()
@@ -259,7 +264,7 @@ pub fn read_evidence(bytes: &[u8]) -> Read<Vec<TopicShown<'_>>> {
 
 /// The words of a refusal or a stage, for whoever shows them.
 pub fn stage(n: u8) -> &'static str {
-    ["bytes", "syntax", "signatures", "authority", "conservation", "predicates", "commit"].get(n as usize).copied().unwrap_or("commit")
+    ["bytes", "syntax", "signatures", "reading", "asking", "deal", "commit"].get(n as usize).copied().unwrap_or("commit")
 }
 pub fn outcome(code: &str, at: u8, fuel: u64, answer: &[u8]) -> Vec<u8> {
     Map::of("judged").text("code", code).text("stage", stage(at)).number("fuel", fuel).bytes("answer", answer).encode()

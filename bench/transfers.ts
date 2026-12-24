@@ -19,7 +19,7 @@
 import { availableParallelism, cpus, loadavg } from 'node:os'
 import { MessageChannel, Worker } from 'node:worker_threads'
 import { parseArgs } from 'node:util'
-import { admitAs, consensus, createLedgerLog, createLogIdentity, ordered, replicated } from '@chronolog-ledger/runtime'
+import { admitAs, consensus, createLedgerLog, createLogIdentity, ordered, replicated, type DomainHistory } from '@chronolog-ledger/runtime'
 import type { Command, Identity, Paid, ReplicaData, Status } from './replica.js'
 
 const { values: args } = parseArgs({ options: {
@@ -64,20 +64,20 @@ class Replica {
 const at = (values: readonly number[], q: number) => [...values].sort((a, b) => a - b)[Math.min(values.length - 1, Math.floor(values.length * q))]!
 const load = () => loadavg()[0]!.toFixed(0), pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const row = (cells: readonly unknown[]) => { console.log(cells.map(x => String(x).padStart(9)).join(' ')) }
-/** The most accounts one genesis takes: the binding is a single fact. More are opened by payments before measuring. */
+/** The most accounts one genesis takes: the binding is a single entry. More are opened by payments before measuring. */
 const GENESIS = 40_000
 
 async function measure(members: number, accounts: number) {
   const [owner, ...rest] = Array.from({ length: members + 1 }, () => createLogIdentity()) as [Identity, ...Identity[]]
   const orders = rest.map(() => createLogIdentity()), keys = rest.map((k, i) => ({ key: k.publicKeyHex, orders: orders[i]!.publicKeyHex })), payers = Array.from({ length: 64 }, () => createLogIdentity())
   const profile = members === 1 ? ordered(keys[0]!) : args.crash ? replicated(keys) : consensus(keys)
-  const { genesis, facts } = createLedgerLog({ creator: owner, createdAtMs: Date.now() - 10_000, ...profile,
+  const { genesis, entries } = createLedgerLog({ creator: owner, createdAtMs: Date.now() - 10_000, ...profile,
     initialAuthority: rest.flatMap(k => admitAs(k.id, 'writer')) })
-  const replicas = [owner, ...rest].map((identity, i) => new Replica(identity, orders[i - 1] ?? null, { genesis, authority: facts, payers })), [reader, ...writers] = replicas as [Replica, ...Replica[]]
+  const replicas = [owner, ...rest].map((identity, i) => new Replica(identity, orders[i - 1] ?? null, { genesis, authority: entries, payers })), [reader, ...writers] = replicas as [Replica, ...Replica[]]
   try {
     await Promise.all(replicas.map(r => r.ready))
-    const bound = await reader.call<ReplicaData['authority']>({ do: 'bind', accounts: Math.min(accounts, GENESIS) })
-    await Promise.all(writers.map(w => w.call({ do: 'learn', facts: bound })))
+    const bound = await reader.call<DomainHistory>({ do: 'bind', accounts: Math.min(accounts, GENESIS) })
+    await Promise.all(writers.map(w => w.call({ do: 'learn', history: bound })))
     const link = async (a: Replica, b: Replica) => {
       const { port1, port2 } = new MessageChannel()
       await Promise.all([a.call({ do: 'link', peer: b.identity.id, port: port1 }), b.call({ do: 'link', peer: a.identity.id, port: port2 })])

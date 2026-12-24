@@ -11,9 +11,7 @@
   },
   "dependencies": {
     "@chronolog-ledger/core": "workspace:*",
-    "@chronolog-ledger/crl-ref": "workspace:*",
     "@chronolog-ledger/ledger-program": "workspace:*",
-    "@chronolog/materializer": "0.3.3",
     "@chronolog/peer-session": "0.3.3"
   },
   "devDependencies": {

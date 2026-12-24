@@ -1,15 +1,14 @@
+import { deepStrictEqual } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { expect } from 'vitest'
 import {
-  decodeBalance, decodeLaidRow, decodeTransitionIntent, decodeVersionedObject, described, encodeLedgerCbor, encodeSignedStatement, encodeTransitionIntent, equalBytes, fromHex, heldRef, onceId, principalId, rowId, sha256, suppliedAsset, toCbor, toHex, txId,
-  unitAsset, utf8, type ImportSource, type IntentBody, type LaidRow, type ResourceDescriptor, type SignedStatement, type SignatureVerifier, type TransitionIntent, type VersionedObject,
+  codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, IntentBody, laidPlace, LaidRow, LedgerImport, onceId, Payload, principalId, ProgramAnswer, rowId, sha256, SignedStatement, suppliedAsset, thingId, toCbor, toHex, TransitionIntent, txId,
+  unitAsset, utf8, type Once, type SignatureVerifier,
 } from '@chronolog-ledger/core'
-import { accountOf, buildIntent, DAY_MS, NO_DATUM, signIntent, type IntentPlan, type LedgerRef, type RowTo, type Signer, type Sum, type Taking } from '@chronolog-ledger/kit'
-import { startRows, type Start } from '@chronolog-ledger/kit/testing'
-import { balanceKey, objectKey, rowKey, type Row as StateRow, type RowKey } from '@chronolog-ledger/ledger-program/world'
+import { asset, buildIntent, DAY_MS, signIntent, type Asking, type AssetTerms, type IntentPlan, type LedgerId, type Party, type RowTo, type Signer, type Taking } from '@chronolog-ledger/kit'
+import { program, startRows, type Start } from '@chronolog-ledger/kit/testing'
+import { balanceKey, rowKey, stateKey, type Row as StateRow, type RowKey } from '@chronolog-ledger/ledger-program/world'
 import { inModule, Ledger, native, RUST_COMMANDS } from './rust-oracle.js'
-import type { Carried } from './source-ledger.js'
 
 /**
  * What the Lean parity suites share. A `Scenario` is what a ledger starts from and the facts that run on it, one after
@@ -23,18 +22,17 @@ export const key = (b: number) => repeated(1952, b)
 // TEST DOUBLE, not a signature. The Lean oracle has no ML-DSA-65, so both sides use this SHA-256
 // relation to produce identical signed bytes. Use it only against the oracle; every other ledger
 // test signs with real keys (`@chronolog-ledger/kit/testing` `testSigner`).
-export function fixtureSign(pk: Uint8Array, msg: Uint8Array): Uint8Array {
+export function fixtureSign(by: Uint8Array, msg: Uint8Array): Uint8Array {
   const sig = new Uint8Array(3309)
-  sig.set(sha256(Uint8Array.from([...pk, ...msg])), 0)
+  sig.set(sha256(Uint8Array.from([...by, ...msg])), 0)
   return sig
 }
-export const fixtureVerify: SignatureVerifier = (pk, msg, sig) =>
-  pk.length === 1952 && sig.length === 3309 && equalBytes(fixtureSign(pk, msg), sig)
+export const fixtureVerify: SignatureVerifier = (by, msg, sig) => sig.length === 3309 && equalBytes(fixtureSign(by, msg), sig)
 
-export const fixtureSigner = (n: number): Signer => ({ publicKey: key(n), principalId: principalId(key(n)), sign: d => fixtureSign(key(n), d) })
+export const fixtureSigner = (n: number): Signer => { const by = principalId(key(n)); return { publicKey: key(n), principalId: by, sign: d => fixtureSign(by, d) } }
 export const [alice, bob, carol, dave] = [1, 2, 3, 4].map(fixtureSigner) as [Signer, Signer, Signer, Signer]
 export const SIGNERS: readonly Signer[] = [alice, bob, carol, dave]
-export const LEDGER: LedgerRef = { logId: fixed(1), domainId: 'escrow', authorityCutMs: 0n }
+export const LEDGER: LedgerId = { logId: fixed(1), domainId: 'market' }
 
 /** mulberry32: the same numbers for the same seed everywhere. */
 export function random(seed: number) {
@@ -54,65 +52,76 @@ export type Random = ReturnType<typeof random>
 
 export const encode = (x: unknown) => encodeLedgerCbor(toCbor(x))
 export const bySort = (a: Uint8Array, b: Uint8Array) => toHex(a) < toHex(b) ? -1 : 1
-export function descriptor(issuer: Signer, name: string, more: Partial<ResourceDescriptor> = {}): ResourceDescriptor {
-  return described({ kind: 'fungible', originLogId: LEDGER.logId,
-    originDomainId: LEDGER.domainId, issuerPrincipalId: issuer.principalId, salt: sha256(utf8(name)), displayDecimals: 0, mintedBy: 'issuer',
-    program: null, maxSupply: null, metadataDigest: sha256(utf8(name)), ...more })
-}
-export const genesisObject = (name: string, more: Partial<VersionedObject> & Pick<VersionedObject, 'ownership'>): VersionedObject => ({
-  objectId: sha256(utf8('object ' + name)), version: 0n, datum: NO_DATUM, capability: null, ...more })
-
+export const times = <T>(n: number, f: (i: number) => T): T[] => Array.from({ length: n }, (_, i) => f(i))
 export type { Start }
-const cbor = encodeLedgerCbor
 
 // ---- What goes from whom to whom --------------------------------------------------------------
 /** Something of which there is an amount: an asset, or a unit of a collection. */
-export type Asset = Pick<Sum, 'resourceId'>
-type Somebody = Pick<Signer, 'principalId'>
+export interface Of { readonly resourceId: Uint8Array }
+/** An asset with whose word makes more of it. */
+export interface Coin extends Of { readonly issuer: Uint8Array }
+type Somebody = Uint8Array | Pick<Signer, 'principalId'>
+const idOf = (who: Somebody): Uint8Array => who instanceof Uint8Array ? who : who.principalId
 const placed = (to: Somebody | RowTo): RowTo => 'principalId' in to ? to.principalId : to
-export const by = (...signers: Somebody[]) => ({ signers: signers.map(s => s.principalId).sort(bySort) })
-export const give = (from: Somebody | Uint8Array, of: Asset, amount: bigint, to: Somebody | RowTo, more: Partial<Taking> = {}): Taking =>
-  ({ from: { owner: 'principalId' in from ? from.principalId : from, resourceId: of.resourceId }, amount, to: placed(to), ...more })
-export const make = (of: Asset, amount: bigint, to: Somebody | RowTo, more: Partial<Taking> = {}): Taking => ({ from: { supply: of.resourceId }, amount, to: placed(to), ...more })
-export const destroy = (from: Somebody | Uint8Array, of: Asset, amount: bigint, more: Partial<Taking> = {}): Taking => give(from, of, amount, { supply: of.resourceId }, more)
+/** Whose word it is, and whose account: a signer, or a thing that is asked. */
+const partyOf = (who: Somebody | Asking): Party => 'program' in who ? who : idOf(who)
+const accountOf = (who: Somebody | Asking): Uint8Array => 'program' in who ? who.thing! : idOf(who)
+
+export const coin = (issuer: Somebody, name: string, more: Partial<AssetTerms> = {}) => {
+  const { definition, resourceId } = asset(LEDGER, idOf(issuer), { name, ...more })
+  return { definition, resourceId, issuer: idOf(issuer) }
+}
+export const by = (...signers: Somebody[]) => ({ signers: signers.map(idOf) })
+export const give = (from: Somebody | Asking, of: Of, amount: bigint, to: Somebody | RowTo, more: Partial<Taking> = {}): Taking =>
+  ({ from: { owner: accountOf(from), resourceId: of.resourceId }, amount, to: placed(to), by: partyOf(from), ...more })
+export const make = (of: Coin, amount: bigint, to: Somebody | RowTo, more: Partial<Taking> = {}): Taking =>
+  ({ from: { supply: of.resourceId }, amount, to: placed(to), by: of.issuer, ...more })
+export const destroy = (from: Somebody | Asking, of: Of, amount: bigint, more: Partial<Taking> = {}): Taking => give(from, of, amount, { supply: of.resourceId }, more)
 export const unitId = (n: number) => sha256(utf8('unit ' + n))
-export const unit = (of: Asset, n: number): Asset => ({ resourceId: unitAsset(of.resourceId, unitId(n)) })
-const supplied = (of: Asset, n: number) => ({ supply: of.resourceId, unit: unitId(n) })
-export const makeUnit = (of: Asset, n: number, to: Somebody | RowTo, more: Partial<Taking> = {}): Taking => ({ from: supplied(of, n), amount: 1n, to: placed(to), ...more })
-export const destroyUnit = (from: Somebody | Uint8Array, of: Asset, n: number, more: Partial<Taking> = {}): Taking => give(from, unit(of, n), 1n, supplied(of, n), more)
+export const unit = (of: Of, n: number): Of => ({ resourceId: unitAsset(of.resourceId, unitId(n)) })
+const supplied = (of: Of, n: number) => ({ supply: of.resourceId, unit: unitId(n) })
+export const makeUnit = (of: Coin, n: number, to: Somebody | RowTo, more: Partial<Taking> = {}): Taking => ({ from: supplied(of, n), amount: 1n, to: placed(to), by: of.issuer, ...more })
+export const destroyUnit = (from: Somebody | Asking, of: Of, n: number, more: Partial<Taking> = {}): Taking => give(from, unit(of, n), 1n, supplied(of, n), more)
 /** What somebody has to start with. */
-export const has = (who: Somebody | Uint8Array, of: Asset, amount: bigint) => ({ owner: 'principalId' in who ? who.principalId : who, resourceId: of.resourceId, amount })
+export const has = (who: Somebody, of: Of, amount: bigint) => ({ owner: idOf(who), resourceId: of.resourceId, amount })
 export type Holding = ReturnType<typeof has>
 
-/** What a ledger's rules say beside its state, and what its log's authority says, as far as a transition can tell. */
-export interface Binding {
-  cut: bigint
-  revoked: readonly Uint8Array[]
-  caps: readonly (readonly [Uint8Array, string])[]
-  programs: 'open' | 'genesis'
-  maxFuel: bigint
-  sources: readonly ImportSource[]
-}
-const BINDING: Binding = { cut: 0n, revoked: [], caps: [], programs: 'genesis', maxFuel: 4_000_000n, sources: [] }
+// ---- Things -----------------------------------------------------------------------------------
+/** The program that answers whatever its input is (`crates/contracts/obedient`), so that a scenario writes the answers itself. */
+export const obedient = program('obedient')
+export type Yes = codec.Of<typeof ProgramAnswer> & { kind: 'yes' }
+export const YES: Yes = { kind: 'yes', once: false, over: false, state: [], takes: [], wants: [], becomes: null }
+export const answer = (a: Partial<Yes> | { readonly no: number }): Uint8Array => ProgramAnswer.encode('no' in a ? { kind: 'no', number: a.no } : { ...YES, ...a })
+/** Asks a thing that obeys: it lets go what the plan says on its word, and answers `yes` beside that. */
+export const tell = (thing: Uint8Array | null, yes: Partial<Yes> = {}, more: Partial<Asking> = {}): Asking =>
+  ({ thing, program: obedient.id, input: deal => answer({ takes: deal.gives, wants: deal.wants, ...yes }), ...more })
+
+// ---- Scenarios --------------------------------------------------------------------------------
+/** What a ledger's rules say beside its state, as far as a transition can tell. */
+export interface Binding { readonly programs: 'open' | 'genesis'; readonly maxFuel: bigint }
+const BINDING: Binding = { programs: 'genesis', maxFuel: 4_000_000n }
+
+type Mutable<T> = T extends Uint8Array ? T : T extends readonly (infer X)[] ? Mutable<X>[] : T extends object ? { -readonly [K in keyof T]: Mutable<T[K]> } : T
+/** A body that a test may change before it is signed. */
+export type Draft = Mutable<IntentBody>
+/** What this carries out at most once; by default something new for each step. */
+export type Plan = Omit<IntentPlan, 'once'> & { readonly once?: Partial<Once> }
 
 export interface StepOptions {
   /** The fact's author time; `Scenario.now` when absent. */
   time?: bigint
   /** The ledger rebound for this transition only. */
   binding?: Partial<Binding>
-  keys?: readonly Uint8Array[]
-  /** The key that signed the entry; nobody's that counts when absent. */
+  /** Who signed the entry; nobody that counts when absent. */
   author?: Uint8Array
   /** Statements the fact carries in place of those the plan names. */
   statements?: readonly (SignedStatement | Uint8Array)[]
-  /** The imports the fact carries. */
-  imports?: readonly Carried[]
+  /** Imports the fact carries in place of those the plan names. */
+  imports?: readonly (LedgerImport | Uint8Array)[]
   /** What is to show the findings among the statements. */
   evidence?: readonly Uint8Array[]
-  /** Do not read here what it makes: Chronolog's codec for TypeScript refuses a text that begins with a byte order mark until 0.4.0. */
-  unread?: boolean
   /** Change the body before it is signed. */
-  edit?: (body: IntentBody) => void
+  edit?: (body: Draft) => void
   /** Change the signed transition. */
   tamper?: (intent: TransitionIntent) => TransitionIntent
 }
@@ -127,37 +136,33 @@ export interface Step {
   evidence: readonly Uint8Array[]
   time: bigint
   factId: Uint8Array
-  /** Chronolog's name of the request, from which come those of its effects. */
-  request: Uint8Array
   author: Uint8Array | null
   binding: Binding
 }
-export interface Row { code: string; root: string; fuel: bigint; effects: readonly { id: string; slot: string; topic: string; payload: string }[] }
+export interface Row { code: string; root: string; fuel: bigint }
 
 /** What a step brings beside evidence. */
 export const bytesOf = (step: Step) => step.transaction.length
 
 const cat = (...parts: readonly Uint8Array[]) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); parts.reduce((at, p) => { out.set(p, at); return at + p.length }, 0); return out }
-const list = (items: readonly Uint8Array[]) => cat(items.length < 24 ? Uint8Array.of(0x80 | items.length) : Uint8Array.of(0x99, items.length >> 8, items.length & 255), ...items)
+const listOf = (items: readonly Uint8Array[]) => cat(items.length < 24 ? Uint8Array.of(0x80 | items.length) : Uint8Array.of(0x99, items.length >> 8, items.length & 255), ...items)
 /** A transaction of parts that need be none: what is written is what its author made of it. */
-export const transactionOf = (intent: Uint8Array, keys: readonly Uint8Array[], statements: readonly Uint8Array[], imports: readonly Uint8Array[]) =>
-  cat(Uint8Array.of(0xa4), encode('keys'), list(keys.map(k => encode(k))), encode('intent'), intent, encode('imports'), list(imports), encode('statements'), list(statements))
+export const transactionOf = (intent: Uint8Array, statements: readonly Uint8Array[], imports: readonly Uint8Array[]) =>
+  cat(Uint8Array.of(0xa3), encode('intent'), intent, encode('imports'), listOf(imports), encode('statements'), listOf(statements))
+const written = <T extends object>(all: readonly (T | Uint8Array)[], of: codec.Codec<T>) => all.map(x => x instanceof Uint8Array ? x : of.encode(x))
 
-const sources = (all: readonly ImportSource[]) => all.map(x => [x.logId, x.domainId, x.committeeConfigHash])
-const stepOf = ({ evidence, transaction, time, factId, request, author, binding: b }: Step) => [encode({ evidence, transaction }), time, factId, request, author, b.cut, b.revoked, b.caps.map(([p, role]) => [p, utf8(role)]),
-  b.programs === 'open', b.maxFuel, sources(b.sources)]
+const stepOf = ({ evidence, transaction, time, factId, author, binding: b }: Step) => [Payload.encode({ evidence, transaction }), time, factId, author, b.programs === 'open', b.maxFuel]
+/** What came of a plan: the things that began, by the places of the asks, and the row of each of the plan's takes that lays one. */
+export interface Done { readonly things: readonly Uint8Array[]; readonly rows: readonly Uint8Array[] }
 
 export class Scenario {
   readonly steps: Step[] = []
   readonly binding: Binding
-  /** What came of the last step, and the objects that the last one that was accepted made. */
+  /** What came of the last step. */
   last: Row | undefined
-  outputs: VersionedObject[] = []
   now = 1000n
   private ledger: Ledger | undefined
   private readonly touched = new Map<string, Holding>()
-  /** Of what each row is that was laid. */
-  private readonly rowsOf = new Map<string, Uint8Array>()
 
   /** `amended` replaces rows of what `genesis` makes, as no ledger of its own rules has them. */
   constructor(readonly name: string, readonly genesis: Start, binding: Partial<Binding> = {}, readonly amended: readonly StateRow[] = []) {
@@ -180,11 +185,8 @@ export class Scenario {
     return this.ledger
   }
   row(at: RowKey): Uint8Array | null { return this.state().row(...at) }
-  /** Whether the state has just this version of the object. */
-  has(o: VersionedObject): boolean {
-    const row = this.row(objectKey(heldRef(o)))
-    return !!row && decodeVersionedObject(row).version === o.version
-  }
+  /** What stands in a thing's state; under no key, which program it has. */
+  said(thing: Uint8Array, key: Uint8Array = new Uint8Array()): Uint8Array | null { return this.row(stateKey(thing, key)) }
   /** Every account that is not empty, by its key. */
   accounts(): Holding[] {
     return [...this.touched].sort(([a], [b]) => a < b ? -1 : 1).flatMap(([, a]) => {
@@ -198,55 +200,53 @@ export class Scenario {
     s.steps.push(...this.steps)
     s.now = this.now
     for (const a of this.touched.values()) s.touch(a.owner, a.resourceId)
-    for (const [id, of] of this.rowsOf) s.rowsOf.set(id, of)
     return s
   }
-  signed(plan: IntentPlan, o: StepOptions = {}): TransitionIntent {
-    // Each is one of its own, unless the plan says of which it is another try. Where nobody signs, a contract that is consumed answers for it
-    const id = onceId(null, sha256(utf8('once ' + this.name + ' ' + this.steps.length)).slice(4)), first = plan.inputs?.[0]?.object
-    const at = plan.signers[0] ?? (first ? accountOf(first) : fixed(1))
-    const body = buildIntent(LEDGER, { ...plan, once: { id, at, ...plan.once } })
-    o.edit?.(body)
-    const intent = signIntent(body, SIGNERS, o.author && principalId(o.author))
+  /** The body of a plan. Each is one of its own, unless the plan says of which it is another try. */
+  body(plan: Plan, edit?: StepOptions['edit']): IntentBody {
+    const body = buildIntent(LEDGER, { ...plan, once: { id: onceId(null, sha256(utf8('once ' + this.name + ' ' + this.steps.length)).slice(4)), ...plan.once } }, alice.principalId)
+    edit?.(body as Draft)
+    return body
+  }
+  signed(plan: Plan, o: StepOptions = {}): TransitionIntent {
+    const intent = signIntent(this.body(plan, o.edit), SIGNERS, o.author)
     return o.tamper ? o.tamper(intent) : intent
   }
-  /** Add a transition and run it. Returns its outputs, none when it is refused. */
-  run(name: string, plan: IntentPlan, expected: string | null = 'accepted', o: StepOptions = {}): VersionedObject[] {
-    const statements = (o.statements ?? plan.statements ?? []).map(s => s instanceof Uint8Array ? s : cbor(encodeSignedStatement(s)))
-    return this.add(name, cbor(encodeTransitionIntent(this.signed(plan, o))), statements, expected, o)
+  /** Add a transition and run it. Nothing began and nothing was laid when it is refused. */
+  run(name: string, plan: Plan, expected: string | null = 'accepted', o: StepOptions = {}): Done {
+    const intent = this.signed(plan, o)
+    this.add(name, TransitionIntent.encode(intent), expected, { statements: plan.statements ?? [], imports: (plan.imports ?? []).map(x => x.from), ...o })
+    if (this.last!.code !== 'accepted') return { things: [], rows: [] }
+    const { body } = intent, tx = txId(body), things = body.asks.flatMap((a, i) => a.thing ? [] : [thingId(tx, i)]), counts = new Map<number, number>()
+    let signed = 0
+    // Signers' takes keep their order, and each thing's rows are counted by themselves
+    const rows = (plan.takes ?? []).map(t => {
+      if (t.by instanceof Uint8Array) return rowId(tx, signed++)
+      const { thing } = t.by, i = body.asks.findIndex(a => a.thing && thing ? equalBytes(a.thing, thing) : a.thing === thing), j = counts.get(i) ?? 0
+      if (t.laid) counts.set(i, j + 1)
+      return rowId(tx, laidPlace(i, j))
+    })
+    for (const t of plan.takes ?? []) {
+      if (t.laid || !(t.to instanceof Uint8Array) && 'supply' in t.to) continue
+      const what = 'supply' in t.from ? suppliedAsset({ resourceId: t.from.supply, unit: t.from.unit ?? null }) : t.from.resourceId
+      for (const to of t.to instanceof Uint8Array ? [t.to] : things) this.touch(to, what)
+    }
+    return { things, rows }
   }
   /** Add a transition from its bytes. */
-  add(name: string, intent: Uint8Array, statements: readonly Uint8Array[], expected: string | null, o: StepOptions = {}): VersionedObject[] {
+  add(name: string, intent: Uint8Array, expected: string | null, o: StepOptions = {}): void {
     const time = o.time ?? this.now, id = this.name + ' ' + this.steps.length
-    const step: Step = { name, expected, intent, evidence: o.evidence ?? [], time, factId: sha256(utf8(id)), request: sha256(utf8('request ' + id)), author: o.author ?? null, binding: { ...this.binding, ...o.binding },
-      transaction: transactionOf(intent, o.keys ?? SIGNERS.map(s => s.publicKey), statements, (o.imports ?? []).map(x => x.bytes)) }
-    const said = this.state().step(encode(stepOf(step))) as RustRow & { outputs: string[] }
+    const step: Step = { name, expected, intent, evidence: o.evidence ?? [], time, factId: sha256(utf8(id)), author: o.author ?? null, binding: { ...this.binding, ...o.binding },
+      transaction: transactionOf(intent, written(o.statements ?? [], SignedStatement), written(o.imports ?? [], LedgerImport)) }
+    this.last = rowOf(this.state().step(encode(stepOf(step))) as RustRow)
     this.steps.push(step)
-    this.last = rowOf(said)
-    if (this.last.code !== 'accepted') {
-      // Later steps name what this one was to create
-      if (expected === 'accepted') throw new Error(`${this.name}: ${name}: ${this.last.code}`)
-      return []
-    }
-    if (time >= this.now) this.now = time + 1n
-    if (o.unread) return []
-    const { body } = decodeTransitionIntent(intent), outputs = said.outputs.map(o => decodeVersionedObject(fromHex(o)))
-    for (const [i, t] of body.takes.entries()) {
-      const from = body.rows[t.row]!, what = from.kind === 'supply' ? suppliedAsset(from) : from.kind === 'row' ? this.rowsOf.get(toHex(from.rowId))! : from.resourceId
-      if (t.laid) this.rowsOf.set(toHex(rowId(txId(body), i)), what)
-      else if (t.to.kind !== 'supply') this.touch(t.to.kind === 'one' ? t.to.principalId : accountOf(outputs[t.to.index]!), what)
-    }
-    return this.outputs = outputs
-  }
-  /** Runs it, and gives the ids of the rows that its takes lay, by the take's place. */
-  lay(name: string, plan: IntentPlan, expected: string | null = 'accepted', edit?: (body: IntentBody) => void): Uint8Array[] {
-    let body: IntentBody | undefined
-    this.run(name, plan, expected, { edit: b => { edit?.(b); body = b } })
-    return this.last!.code === 'accepted' ? body!.takes.map((_, i) => rowId(txId(body!), i)) : []
+    if (this.last.code === 'accepted') { if (time >= this.now) this.now = time + 1n; return }
+    // Later steps name what this one was to create
+    if (expected === 'accepted') throw new Error(`${this.name}: ${name}: ${this.last.code}`)
   }
   lying(id: Uint8Array): LaidRow | null {
     const row = this.row(rowKey(id))
-    return row && decodeLaidRow(row)
+    return row && LaidRow.decode(row)
   }
   /** Goes on at the start of a day. */
   on(day: number): this { this.now = BigInt(day) * DAY_MS; return this }
@@ -254,22 +254,23 @@ export class Scenario {
 
 // ---- Engines ----------------------------------------------------------------------------------
 
-interface RustRow { code: string; stage: number; fuel: number; root: string; effects: { id: string; slot: string; topic: string; payload: string }[] }
-const rowOf = ({ code, stage, fuel, root, effects }: RustRow): Row => ({ code: code === 'accepted' ? code : code + '@' + stage, root, fuel: BigInt(fuel), effects: effects.map(({ id, slot, topic, payload }) => ({ id, slot, topic, payload })) })
-const rowsOf = (answers: readonly unknown[]) => (answers as RustRow[][]).map(rows => rows.map(rowOf))
+interface RustRow { code: string; stage: number; fuel: number; root: string }
+const rowOf = ({ code, stage, fuel, root }: RustRow): Row => ({ code: code === 'accepted' ? code : code + '@' + stage, root, fuel: BigInt(fuel) })
+export const rowsOf = (answers: readonly unknown[]) => (answers as RustRow[][]).map(rows => rows.map(rowOf))
 
-export const ORACLE_BIN = fileURLToPath(new URL('../formal/lean/.lake/build/bin/crl-oracle', import.meta.url))
+export const ORACLE_BIN = fileURLToPath(new URL('../formal/lean/.lake/build/bin/ledger-oracle', import.meta.url))
 /**
  * Run the Lean oracle; every line it prints is JSON. `lines` go to its standard input. The rules in Rust get
- * the same lines wherever they answer the command, and must give the same text.
+ * the same lines wherever they answer the command, and must give the same text. Lean gets what programs said and which findings hold from Rust, and
+ * must ask for just the same.
  */
 export function oracle(args: readonly string[], lines: readonly Uint8Array[] = []): unknown[] {
-  const lean = execFileSync(ORACLE_BIN, args, { encoding: 'utf8', maxBuffer: 256 << 20, input: lines.map(l => toHex(l) + '\n').join('') }).trimEnd().split('\n')
+  const lean = execFileSync(ORACLE_BIN, args, { encoding: 'utf8', maxBuffer: 256 << 20, input: (args[0] === 'run' ? native('given', lines) : lines.map(toHex)).map(l => l + '\n').join('') }).trimEnd().split('\n')
   const command = RUST_COMMANDS.find(c => c === args[0]), answers = lean.map(l => JSON.parse(l) as unknown)
-  if (command) expect({ rust: native(command, lines).map(l => JSON.parse(l) as unknown) }).toEqual({ rust: answers })
+  if (command) deepStrictEqual(native(command, lines).map(l => JSON.parse(l) as unknown), answers, 'Rust and Lean differ')
   return answers
 }
-/** Every step's outcome in Lean, for each scenario, which is also what the rules in Rust say. Effect payloads are their canonical bytes in hex. */
+/** Every step's outcome in Lean, for each scenario, which is also what the rules in Rust say. */
 export const leanRows = (scenarios: readonly Scenario[]) => rowsOf(oracle(['run'], scenarios.map(s => s.request())))
 /** The same of the rules in Rust alone, for what the model in Lean cannot tell. */
 export const rustRows = (scenarios: readonly Scenario[]) => rowsOf(native('run', scenarios.map(s => s.request())).map(l => JSON.parse(l) as unknown))

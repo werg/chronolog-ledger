@@ -11,7 +11,7 @@ describe('ledger presets', () => {
   it('make logs Chronolog accepts, and committees guard the ledger domain alone', () => {
     for (const p of [personal(keys[1]!), team()]) expect(domainsOf(p).map(d => d.domain)).toEqual(expect.arrayContaining(['ledger', 'notes']))
     const domains = domainsOf(market(keys.slice(1).map(key => ({ key }))))
-    const named = (d: string) => JSON.stringify(domains.find(x => x.domain === d)).includes(keys[1]!)
+    const named = (d: string) => JSON.stringify(domains.find(x => x.domain === d)).includes(ids[1]!.id)
     expect([named('ledger'), named('notes')]).toEqual([true, false])
   })
   it('needs more than two thirds of a committee, whatever the weights', () => {
@@ -35,13 +35,13 @@ describe('ledger presets', () => {
       expect(profile().ledgerFinality).toMatchObject({ windowMs: 600_000 })
       expect(profile({ windowMs: 60_000 }).ledgerFinality).toMatchObject({ windowMs: 60_000 })
       expect(() => domainsOf(profile({ windowMs: 60_000 }))).not.toThrow()
-      expect(() => profile({ slackMs: 5_000, windowMs: 5_000 })).toThrow('ORDERING_TIMES_INVALID')
+      expect(() => profile({ quietMs: 5_000, windowMs: 5_000 })).toThrow('ORDERING_TIMES_INVALID')
     }
   })
   it('lets members order with a key that is no device\'s, and count by the same weights with both', () => {
     const { ledgerFinality, authorityFinality, signers } = consensus(orderers.slice(0, 4).map((m, i) => ({ ...m, weight: i ? 3 : 4 })))
     expect(new Set(sequenceMembers(ledgerFinality as SequencePolicy).map(m => `${m.key}/${m.weight}`))).toEqual(new Set(orders.slice(0, 4).map((k, i) => `${k}/${i ? 3 : 4}`)))
-    expect(JSON.stringify(authorityFinality)).toContain(keys[0]!)
+    expect(JSON.stringify(authorityFinality)).toContain(ids[0]!.id)
     expect(signers).toMatchObject({ devices: ids.slice(0, 4).map(i => i.id), need: 3 })
     expect(() => domainsOf(ordered({ key: keys[0]!, orders: keys[0]! }))).toThrow('ORDERING_KEY_IN_USE')
   })

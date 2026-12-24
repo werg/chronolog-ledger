@@ -1,3 +1,4 @@
+import { array, bytes, encodeLedgerCbor } from './cbor.js'
 import { bytesToHex, concatBytes, hexToBytes, sha256Sync, utf8 } from '@chronolog/peer-session/canonical'
 
 /** Ledger identifiers and hash domains, over Chronolog's SHA-256 and byte helpers. */
@@ -26,14 +27,20 @@ export function encodeUtf8LenPrefixed(s: string): Uint8Array {
 export function prefixedHash(prefix: string, ...parts: Uint8Array[]): Uint8Array {
   return sha256(concatBytes(utf8(prefix), ...parts))
 }
-export const principalId = (key: Uint8Array) =>
-  prefixedHash('chronolog/principal/v1', fixedBytes(key, 1952))
-export const freshObjectId = (tx: Uint8Array, index: number) =>
-  prefixedHash('chronolog-ledger/obj/v1', fixedBytes(tx), uint32be(index))
-/** The row that take `index` of a transition lays. */
+/** `['ml-dsa-65', key]` as canonical CBOR, up to the key. */
+const SCHEME = concatBytes(Uint8Array.of(0x82, 0x69), utf8('ml-dsa-65'), Uint8Array.of(0x59, 0x07, 0xa0))
+export const principalId = (key: Uint8Array) => prefixedHash('chronolog/principal/v2', SCHEME, fixedBytes(key, 1952))
+/** The thing that begins with ask `index` of a transaction, which a genesis is too. */
+export const thingId = (tx: Uint8Array, index: number) => prefixedHash('chronolog-ledger/thing/v1', fixedBytes(tx), uint32be(index))
+/** The row that take `index` of a transition lays. Those that things lay are counted after all takes (`laidPlace`). */
 export const rowId = (tx: Uint8Array, index: number) => prefixedHash('chronolog-ledger/row/v1', fixedBytes(tx), uint32be(index))
-/** What a ledger's genesis is called, as if it were a transaction: its objects have their ids by it. */
+/** The place of the `j`th row that ask `i` lays, among all that the transition lays. */
+export const laidPlace = (i: number, j: number) => 32 + 16 * i + j
+/** What a ledger's genesis is called, as if it were a transaction: its things have their ids by it. */
 export const genesisId = (log: Uint8Array, domain: string) =>
   prefixedHash('chronolog-ledger/genesis/v1', fixedBytes(log), encodeUtf8LenPrefixed(domain))
 export const sigPayload = (log: Uint8Array, domain: string, tx: Uint8Array) =>
   prefixedHash('chronolog-ledger/tx-sig/v1', fixedBytes(log), encodeUtf8LenPrefixed(domain), fixedBytes(tx))
+/** Chronolog's content address of bytes that link nothing: how a program is named. */
+export const contentRef = (content: Uint8Array): Uint8Array =>
+  prefixedHash('', encodeUtf8LenPrefixed('chronolog/cas/v1'), Uint8Array.of(0), encodeLedgerCbor(array([bytes(content), array([])])))

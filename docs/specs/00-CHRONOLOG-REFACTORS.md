@@ -11,8 +11,8 @@
 `chronolog-ledger` is a downstream repository on top of Chronolog:
 
 * **Path A (architecture):** Chronolog is the distributed computing runtime. Each computation declares and verifies the agreement, availability, disclosure and computational evidence it needs.
-* **Path B (economic core):** a versioned capability-object / extended-UTXO resource model with transaction-level composition and a predicate-independent Universal Conservation Checker. A ledger is a domain of a log whose topics are bound to one WebAssembly module, the kernel in Rust (`crates/ledger`, §3.2).
-* **Path C (deployment):** a public settlement hub, built from the same imports and anchor finality as everything else.
+* **Path B (economic core):** what people have lies in rows, and what several decide about, in things with a program ([Spec 03](03-RESOURCES-AND-AUTHORITY.md), [Spec 04](04-PROGRAMS.md)). One transaction moves all of it or nothing, and the kernel itself checks that nothing is made or lost. A ledger is a domain of a log whose topics are bound to one WebAssembly module, the kernel in Rust (`crates/ledger`, §3.2).
+* **Path C (deployment):** a public settlement hub, built from the same imports and the same finality as everything else.
 
 Nothing is publicly launched. Breaking changes are preferred to compatibility shims, and there is one way of doing each thing. Keeping a function does not justify keeping the infrastructure it used to run on.
 
@@ -20,18 +20,18 @@ Nothing is publicly launched. Breaking changes are preferred to compatibility sh
 
 1. **Apps never wait for finality in normal paths.** A write is folded locally and shown at once; peers see it when it arrives. Finality is opt-in: `op.finalized()`, `app.whenFinal(domain)`, `session.queryFinal(domain, topic, input)` and `factStatus`. A ledger settlement, such as an escrow payout exported to an outsider or an offline verifier's check, is one such opt-in. Ordinary ledger flows, examples and templates do not wait. A later `late` refusal is handled as an ordinary rejection.
 2. **No dependency on a trusted notary.** Finality comes from the verifier each domain declares (§3). A Tendriller page uses the host's debounced notary by default (`notaryPolicy(hostKey)`), but neither Chronolog nor the ledger depends on it.
-3. **Pages are peer-to-peer on Chronolog primitives.** Facts and anchors travel over the existing peer and fact paths. The ledger adds no host-relayed data path and no settlement RPC.
-4. **Chronolog code is used, not re-implemented.** Anchor finality (`AnchorBook`, `decideDomain`, `notaryPolicy`, `committeePolicy`, `SettlementPolicy`), the finality certificate, prolly trees and proofs, canonical CBOR, checkpoints and effects come from Chronolog (§3–§4). The ledger keeps its own code only for what Chronolog does not have: the resource model, CRL, imports between ledgers and what a committee signs.
+3. **Pages are peer-to-peer on Chronolog primitives.** Entries and votes travel over Chronolog's own links and its service. The ledger adds no host-relayed data path and no settlement RPC.
+4. **Chronolog code is used, not re-implemented.** Finality (`notaryPolicy`, `committeePolicy`, `SettlementPolicy`, votes and closings), the finality certificate, state trees and proofs, canonical CBOR, checkpoints and running a program come from Chronolog (§3–§4). The ledger keeps its own code only for what Chronolog does not have: rows and things, the kernel, imports between ledgers and what a committee signs.
 5. **Pure post-quantum baseline:** ML-DSA-65 (FIPS 204), ML-KEM-768 (FIPS 203) and SHA-256. ML-DSA-65 is Chronolog's zero-import wasm module (`mldsa65.wasm`), loaded from Chronolog's package. SHA-256 is the one that package exports. The ledger has no hand-written signature, hash or CBOR code.
 6. **Tier-1 determinism:** verification, folding and proof verification give bit-identical results across Node.js, browsers and `workerd`, with no host-native addons on the verification path.
-7. **Device faults never decide facts:** an unexpected interpreter response or a failed host call raises `HostFaultError` (`packages/core/src/types.ts`). It is thrown, never turned into a deterministic rejection code. Missing content during a fold is Chronolog's to handle.
+7. **Device faults never decide facts.** A failed host call or an answer that no host sends is thrown, or is a `fault` of the program ([Spec 11 §2](11-BATCH-PROGRAMS.md)). It is never turned into a refusal. Missing content during a fold is Chronolog's to handle.
 8. **Proofs are Chronolog's, and are developed there.** A proof system is a verifier in the log's registry (an entry of the kind `proof`), never a second path of the ledger's own. What is laid out so that a proof stays small and cheap is Chronolog's `docs/PROOFS_BY_DESIGN.md`.
 
 ---
 
 ## 2. Schema Ownership, Hashing and Ledger CBOR
 
-Every canonical type has exactly one owning specification; the others import it. Wire tags freeze only after the independent Lean 4 and TypeScript evaluators pass the golden conformance vectors ([Spec 06 §5](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+Every canonical type has exactly one owning specification; the others import it. No format is frozen before the first public release.
 
 ### 2.1 Single-owner schema registry
 
@@ -40,36 +40,37 @@ Every canonical type has exactly one owning specification; the others import it.
 | **Spec 00** | `principalId`, the hash preimage registry (§2.2), the Strict Ledger CBOR profile (§2.3), the ledger's registration and `AnchorPolicy` (§3; the domain record is Chronolog's), the Chronolog primitives the ledger consumes (§4) and the upstream asks (§5). |
 | **Spec 01** | No format. The questions a reader keeps apart, and the ways to believe a state. |
 | **Spec 02** | The shared types of its §2, and the ordering lanes as the ledger uses them. |
-| **Spec 03** | `ResourceId`, `ResourceDescriptor`, `ResourceEntry`, `ObjectRef`, `OwnershipGuard`, `VersionedObject`, `Capability`, `GrantRecord`, `StatementCore`, `SignedStatement`, the contents of the twelve ledger tables, `ProposedObject`, `IntentBody`, `TransitionIntent`, the consumption effect, the conservation checker and the six-stage kernel (`executeTransition`). |
-| **Spec 04** | `CRL` AST and types, the context predicates see, the Lean evaluator, cost semantics, the `crl-interpreter.wasm` ABI, the extended `nanoda-lean4.wasm` checker, `chronolog-proof-cert/v2`. |
-| **Spec 05** | The ledger topic's storage (`LedgerStateJson`), the layout of the twelve ledger tables on one Chronolog prolly tree (keys, values, domain `chronolog-ledger/tables/v1`), the tables root as the ledger state commitment, what a witness holds, scaling targets. |
-| **Spec 06** | `LedgerImport` and `ImportSource`, what a committee signs (`CommitteeConfig`, `ExecutionSignable`, `SettlementQC`), the Minimal Core demo, the Phase 0–7 roadmap, the 11 golden conformance vectors. |
+| **Spec 03** | Assets (`ResourceDescriptor`) and their ids, rows and their terms, things, marks, statements, the contents of the tables, `IntentBody` and `TransitionIntent`, the six stages and their codes, prices of work. |
+| **Spec 04** | What an ask names, the question a program gets, its answer, and the contracts there are. |
+| **Spec 05** | How the tables lie in a state tree for each topic, the ledger's root, the genesis, the config, what can be read and shown. |
+| **Spec 06** | `LedgerImport`, what a committee signs (`CommitteeConfig`, `Attestation`, `Certified`), the bridge. |
 
 ### 2.2 Hash preimage registry
 
 Every ledger digest is a `prefixedHash` (`packages/core/src/ids.ts`, over Chronolog's SHA-256), but for those that name another form here.
 
-* **The ledger tables tree.** The twelve ledger tables (Spec 03 §1.3) live in one order-keyed Chronolog prolly tree with domain string `chronolog-ledger/tables/v1` and Chronolog's default chunker (target 32, min 4, max 256). An entry's key is the UTF-8 string `<table>/<lowercase hex of the table key>`; its value is the UTF-8 string of the lowercase hex of the canonical CBOR value. Chronolog's prolly hashes (`chronolog-prolly-{entry,inner,node,boundary,empty}/v1`) and CAS hash (`computeCasHash`, framed under `chronolog/cas/v1`) apply unchanged; the ledger adds no tree hash of its own. The **tables root** is the 32-byte CAS hash of the tree's root header (`cas:sha256-<hex>`); the empty tree's is `c8d2a2faffac41f71f26c294b42fd997ce116a1c15dc9bcbf768baf30e05b840` (`EMPTY_TABLES_ROOT`, `packages/ledger-program/src/state.ts`). It is the ledger state commitment and the `domainStateRoot` of every `ExecutionSignable` (Spec 05, Spec 06). `formal/lean/ChronologLedger/Prolly.lean` computes the same root, and `conformance/prolly-parity.test.ts` checks Node against the `chronolog:prolly` builtin.
+* **State trees** are Chronolog's, one for each topic, and the ledger adds no tree hash of its own ([Spec 05 §2](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). `formal/lean/ChronologLedger/StateTree.lean` computes the same roots.
 * **ASCII-prefixed `prefixedHash(tag, ...parts)`** = `SHA-256(asciiTag ‖ parts)`. It is identical in Lean 4, Rust `no_std` and TypeScript. Every variable-length field is length-framed or self-delimiting CBOR, and the tags are prefix-free.
-  * `principalId` = `SHA-256("chronolog/principal/v1" ‖ mldsa65PublicKey[1952])`. Chronolog main identifies principals by public-key hex; the port branch adds `principalIdSync` with this formula (§5.2).
-  * `objectPrincipal`, the owner of an object's accounts (Spec 03 §1.3), = `SHA-256` of the Strict Ledger CBOR map `{ "chronolog-ledger/object-principal/v1": objectId }`. It is a map, so that a predicate can compute it. Its first byte is none a tag starts with, so no key has this id.
-  * `txId` uses `chronolog-ledger/tx/v2`. `ResourceId`, fresh `ObjectId`, `sigPayload`, `requestKey`, a statement's `typeId` and digest use `chronolog-ledger/{resource,obj,tx-sig,request,statement-type,statement}/v1` (`ids.ts`, `transition.ts`, `types.ts`). `importId` and `objectPrincipal` are the SHA-256 of a one-entry map whose key is the tag (`chronolog-ledger/import/v2` for the first), so that a predicate can compute them (Spec 06 §1.4).
-  * Domain records, registry entries and anchor policies are Chronolog's (§3); the ledger has no format for any of them.
-  * What a committee signs uses `chronolog-ledger/committee/v2` (`committeeConfigHash`) and `chronolog-ledger/qc-exec/v2` (`executionAttestationPreimage`) ([Spec 06 §2](06-COMPOSITION-AND-MINIMAL-CORE.md)).
-  * Steps and claims use `chronolog-ledger/step-input/v1` and the other tags of `packages/core/src/findings.ts` ([Spec 07 §3.1](07-DISPUTES.md)). An effect's id is Chronolog's `applicationEffectId(request, slot, 0)`, where `request` is the fact's `CommandRequestIdentity`; `formal/lean/ChronologLedger/Effects.lean` computes the same.
-  * `chronolog-ledger/page-log-cut/v1` (`cutHash`, `packages/runtime/src/attest.ts`): a final cut as one hash, for the committee's `ExecutionSignable`.
-* **Signed messages.** Whoever signs the entry in the log has signed the transaction in it (Spec 03 §2.1). Every other required signer signs the 32 raw bytes of `sigPayload`, and each signer of a statement the 32 raw bytes of its digest (`LedgerSignatureVerifier`, `packages/ledger-program/src/kernel.ts`), under Chronolog's ML-DSA context. Until 2026-12-22 they signed the hex text of the digest; those signatures no longer verify. The Lean-parity fixtures sign the same bytes with a SHA-256 test double.
-* **Chronolog-owned preimages the ledger reads** (§4): the anchor statement (`chronolog/anchor/v1`), the fact signature payload (`chronolog/fact/v1`), `computeFactId` = `SHA-256(payload ‖ signature)`, and the FIPS 204 ML-DSA context `chronolog/ML-DSA-65/v1`.
-* A `CRL` program's ref (`programRef`, `packages/crl-ref/src/ast.ts`) is Chronolog's CAS node hash: SHA-256 under the tag `chronolog/cas/v1` with its length in front, over the CBOR node `[encodeProgram(p), []]`, never raw content SHA-256.
+  * `principalId` = `SHA-256("chronolog/principal/v2" ‖ CBOR(["ml-dsa-65", mldsa65PublicKey[1952]]))`, as in Chronolog. The scheme is in it, so a key of another scheme is somebody else.
+  * *Things and rows:* `thingId` = `chronolog-ledger/thing/v1` over the transaction's id and the number of the ask, `rowId` = `chronolog-ledger/row/v1` over the id and the number of the row. A genesis stands for a transaction under `chronolog-ledger/genesis/v1`, over the log and the domain.
+  * *Assets:* a `ResourceId` uses `chronolog-ledger/asset/v1` over the whole definition; `chronolog-ledger/asset-principal/v2` over it names who gives and takes back what there is of it, and `chronolog-ledger/unit/v1` a unit of a collection.
+  * *What is signed:* `txId` uses `chronolog-ledger/tx/v2` over the body, `planId` `chronolog-ledger/plan/v1` over the body without signers and statements, `sigPayload` `chronolog-ledger/tx-sig/v1`. A statement's type and digest use `chronolog-ledger/{statement-type,statement}/v1`.
+  * *From other ledgers:* `importId` uses `chronolog-ledger/import/v3` ([Spec 06 §1](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+  * Domain records, registry entries and settlement policies are Chronolog's (§3); the ledger has no format for any of them.
+  * What a committee signs uses `chronolog-ledger/committee/v3` (`committeeConfigHash`) and `chronolog-ledger/qc-exec/v2` (`attestationHash`) ([Spec 06 §2](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+  * Steps, claims and findings use `chronolog-ledger/{rules,transaction,step-input,step,steps,finding}/v1` (`packages/core/src/findings.ts`, [Spec 07 §3.1](07-DISPUTES.md)).
+* **Signed messages.** Whoever signs the entry in the log has signed the transaction in it (Spec 03 §2.1). Every other signer signs the 32 raw bytes of `sigPayload`, and each signer of a statement the 32 raw bytes of its digest, under Chronolog's ML-DSA context. An entry names signers by the ids of their keys and carries no key: `submit(transition, { commandId, keys })` hands over the whole keys of those who signed, and the session keeps the ones it lacks. The Lean-parity fixtures sign the same bytes with a SHA-256 test double.
+* **Chronolog's own preimages** (§4): an entry and its id, a vote, and the FIPS 204 ML-DSA context `chronolog/ML-DSA-65/v1`. The ledger computes none of them itself.
+* A program's name (`contentRef`) is Chronolog's content address of its bytes: SHA-256 under the tag `chronolog/cas/v1` with its length in front, over the CBOR node `[bytes, []]`, never the bare hash of the bytes.
 
 ### 2.3 Strict Ledger CBOR profile
 
-Ledger canonical structures (`IntentBody`, `VersionedObject`, ledger table values, imports, certificates, `CRL` ASTs) are encoded by `encodeLedgerCbor`, a closed profile on top of Chronolog's canonical CBOR encoder (`encodeCanonicalCbor`, `assertCanonicalCbor`):
+Ledger canonical structures (`IntentBody`, rows and what else the tables hold, questions and answers, imports, certificates) are encoded by `encodeLedgerCbor`, a closed profile on top of Chronolog's canonical CBOR encoder (`encodeCanonicalCbor`, `assertCanonicalCbor`):
 
-* RFC 8949 deterministic CBOR: definite lengths, shortest integer heads, unique map keys in bytewise order of their encodings, and a re-encode equality check on decode. Maximum depth 32. Map keys are texts only, so their order is: shorter ones first, then by their bytes. A byte order mark in a text is a character like any other. One transition, statement, import or piece of evidence takes at most 1 MiB (1,048,576 bytes), and what holds many of them 16 MiB. Anything larger does not decode (`codec:invalid_cbor`). A genesis is one such value of at most 16 MiB, but it travels in the fact that binds the ledger, which Chronolog takes up to 2 MiB, and its rows are hex there: less than 1 MiB of rows gets through today. `LedgerSession.bind` refuses a larger one before it is signed (`LEDGER_GENESIS_TOO_LARGE`).
+* RFC 8949 deterministic CBOR: definite lengths, shortest integer heads, unique map keys in bytewise order of their encodings, and a re-encode equality check on decode. Maximum depth 32. Map keys are texts only, so their order is: shorter ones first, then by their bytes. A byte order mark in a text is a character like any other. One transition, statement, import or piece of evidence takes at most 1 MiB (1,048,576 bytes), and what holds many of them 16 MiB. Anything larger does not decode (`codec:invalid_cbor`). A genesis is one such value of at most 16 MiB, but it travels in the entry that binds the ledger, which Chronolog takes up to 2 MiB, and its rows are hex there: less than 1 MiB of rows gets through today. `LedgerSession.bind` refuses a larger one before it is signed (`LEDGER_GENESIS_TOO_LARGE`).
 * No floats, simple values other than `false`, `true` and `null`, negative integers or tags.
 * Every `U64` decodes to `bigint`. Every `U256` is `bstr(32)`, unsigned big-endian.
-* `PrincipalId`, digests, `ObjectId` and `ResourceId` are `bstr(32)`. An ML-DSA-65 key is `bstr(1952)` and a signature is `bstr(3309)`. `CasRef` = `['cas', bstr(32)]`.
+* `PrincipalId`, digests and the ids of assets, things and rows are `bstr(32)`. An ML-DSA-65 key is `bstr(1952)` and a signature is `bstr(3309)`.
 
 `encodeCanonicalCbor`, `assertCanonicalCbor`, SHA-256 and the byte helpers come from `@chronolog/peer-session/canonical`, in Node and inside the bundled reducer. Inside the reducer three of them are written for an engine without a JIT (`sandbox-canonical.ts`): hex goes four bytes at a time, and SHA-256 is `chronolog:crypto`'s, which is the same Chronolog function in Node, a page's Worker and workerd. The binding pins that builtin, as it does for signatures. A host without it cannot load the program and so has no outcome at all; there is no other hash to fall back to. An answer that is no digest is a host fault, never a refusal. A wrong digest gives that host another tables root than everyone else. The ledger keeps no copy of any Chronolog module.
 
@@ -79,7 +80,7 @@ Ledger canonical structures (`IntentBody`, `VersionedObject`, ledger table value
 
 ### 3.1 The domain record
 
-The record is Chronolog's `DomainRecord`, re-exported by `packages/core/src/domains.ts`: `domain`, `topics`, `isDefaultDomain`, `lane`, `finality`, `privacy`, `factFuel` and `uses` (the names in the registry that the domain may load). The genesis states one for every domain. The log's authority domain changes its parts later, and Chronolog refuses what it cannot run. The ledger defines no record, carrier or validity rule of its own.
+The record is Chronolog's `DomainRecord`: `domain`, `topics`, `isDefaultDomain`, `lane`, `finality`, `privacy`, `factFuel` and `uses` (the names in the registry that the domain may load). The genesis states one for every domain. The log's authority domain changes its parts later, and Chronolog refuses what it cannot run. The ledger defines no record, carrier or validity rule of its own.
 
 `createLedgerLog` (`packages/runtime/src/replica.ts`) makes a log with a domain for a ledger:
 
@@ -88,7 +89,7 @@ The record is Chronolog's `DomainRecord`, re-exported by `packages/core/src/doma
 * every way for members to order a ledger (`sequencer`, `crash-quorum`, `bft-qc`) is registered and among its `uses`, so a ledger that begins with one orderer can go over to a committee (§3.4);
 * each domain names who makes it final. Who makes the authority domain final is a setting of its own (`authorityFinality`).
 
-The ledger registers no interpreter: the one that runs `CRL` is a part of the ledger's module. Proof verifiers are entries of the kind `proof` in Chronolog's registry, and the ledger registers none ([Spec 06 §2.4](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+The ledger registers no interpreter: its module runs the contracts, which are WebAssembly themselves ([Spec 04](04-PROGRAMS.md)). Proof verifiers are entries of the kind `proof` in Chronolog's registry, and the ledger registers none ([Spec 06 §2.4](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
 ### 3.2 What runs
 
@@ -96,20 +97,22 @@ The ledger registers no interpreter: the one that runs `CRL` is a part of the le
 * **Any program that the log binds is run,** whoever wrote it. `LedgerSession` asks it by the interfaces it names, and `LEDGER_INTERFACE_UNKNOWN` says that it has none of ours. Roots and finality are right all the same.
 * **Chronolog orders, folds and stores.** A replica is held by this process (`openLedger`) or by an app's page (`LedgerSession.on`). The state of a topic lies in Chronolog's state tree, whose root is the ledger's state commitment. What a replica lacks, state or program, it gets from its host or from linked peers.
 * **Another program or config** is an act of the log's authority (`LedgerSession.change`). The state goes over as it is. A program that cannot read it does not come into force, and the one before goes on (`BATCH_PROGRAM_NOT_FOLLOWED`, [Spec 12](12-CHANGING-THE-PROGRAM.md)).
-* **Whoever enters a transaction has signed it.** An entry in the log is signed by its author, so the intent carries a signature only for the other signers. `LedgerSession.author` says whose signature the entry gives. It is null on a checkable ledger, where somebody else judges a step and is not shown yet who signed the entry: there every signer signs the intent.
+* **Whoever enters a transaction has signed it.** An entry in the log is signed by its author, so the intent carries a signature only for the other signers. `LedgerSession.author` says whose signature the entry gives. So on every ledger, also on one whose steps others check: a step that is shown brings its entry (Spec 07 §3.2).
 * **Nothing is entered in a person's name that they did not agree to.** `LedgerSession.submit` refuses a transaction that names this device as a signer, unless it is told which one its person approved (`LEDGER_NOT_APPROVED`). `Wallet` tells it after its review.
-* **Results are provisional at once and count once they are final.** `submit` returns the provisional outcome, `accepted` or a code. `status(factId)` tells whether it is final, `readFinal` reads at the final cut, and `finalEffect` gives what a settled contract wrote to the outside. A provisional result can still change when something settles before it.
-* **Checkpoints** are Chronolog's. `installLedgerCheckpoint` has an owner or admin sign the claim and starts a fresh replica from it. It names its state by the root, and the reader fetches the parts it looks at. Starting from one is believing whoever signed it.
-* **A `SettlementQC` is evidence for others.** It says which state a weighted committee came to, and is checked offline ([Spec 06 §2–§3](06-COMPOSITION-AND-MINIMAL-CORE.md)). It never decides the finality of its own domain. Another ledger may act on a state it certifies (imports, Spec 06 §1.4).
+* **Results are provisional at once and count once they are final.** `submit` returns the provisional outcome, `accepted` or a code. `status(factId)` tells whether it is final, and `readFinal` reads at the final cut, for instance the row in which a contract says whom it paid. A provisional result can still change when something settles before it.
+* **Checkpoints** are Chronolog's. `installLedgerCheckpoint` has those who sign the log's states say what the state is (its owner by default, or as many of a group as have to) and starts a fresh replica from it. It names its state by the root, and the reader fetches the parts it looks at. Starting from one is believing whoever signed it.
+* **A certified state is evidence for others.** It says which state a weighted committee came to, and is checked offline (`verifyCertified`, [Spec 06 §2–§3](06-COMPOSITION-AND-MINIMAL-CORE.md)). It never decides the finality of its own domain. Another ledger may act on a state it certifies (imports, Spec 06 §1.4).
 
-**What a review in a page protects against.** The ledger's Worker file runs in the page's own origin, with the page's key. Its review shows what will be signed, and that protects a person from mistakes, not from the page: code that a page's author wrote can propose and approve by itself. So a page's key should own nothing and hold an allowance. The kernel counts every use against it, whoever drew the review, and however many devices the page's key has passed it on to (`packages/page/src/page.test.ts`). Two things stay outside: what people pay to the page's own key is the page's to spend, and a new device of the page needs an allowance passed on to it by somebody.
+**What a review in a page protects against.** The ledger's Worker file runs in the page's own origin, with the page's key. Its review shows what will be signed, and that protects a person from mistakes, not from the page: code that a page's author wrote can propose and approve by itself. So a page's key should own nothing and hold an allowance. The account's contract counts every use against it, whoever drew the review, and however many devices the page's key has passed it on to (`packages/page/src/page.test.ts`). What is above the allowance the person's own key signs in Chronolog's approval window, on an origin that the page can't reach (`LedgerClient.approveIn`, `transactionKind`): it shows the transaction from its bytes, and takes a passkey for each. Two things stay outside: what people pay to the page's own key is the page's to spend, and a new device of the page needs an allowance passed on to it by somebody.
 
 ### 3.3 Finality by the entries' own times
 
-On the `authored-order` lane entries count in the order of their authors' times, and signers close windows of time (Chronolog's `docs/FINALITY.md`). The authority domain of every log works like this, and so does a ledger with the presets `personal`, `team` and `market`.
+On the `authored-order` lane entries count in the order of their authors' times, and signers close their time behind them (Chronolog's `docs/FINALITY.md`). The authority domain of every log works like this, and so does a ledger with the presets `personal`, `team` and `market`.
 
-* **A transaction's effective time** is the signed time of its entry. An entry that reaches the signers after its window closed is refused as `late`, and one dated too far ahead waits. A predicate with a deadline is exact on the author's clock, and that clock is trusted only as far as the window (`slackMs`). Contracts choose their deadlines with that margin.
-* **Offline.** `decideAnchorFinality({logId, domain, policy, statements, facts})` in `packages/core/src/domains.ts` gives the decisions to somebody without a replica. It takes a policy that names its signers by key, and answers with people's ids, as Chronolog does everywhere: an id is the hash of a key.
+**What goes out of a ledger.** A thing writes what it has decided into a row of its own state, and whoever is to act on that reads the row in the final state. So the ledger names no effects, and a transaction has no second part for them. Once Chronolog runs jobs from such rows, a payout to the outside is one.
+
+* **A transaction's effective time** is the signed time of its entry. One dated in a time that the signers have closed is refused as `late`, and one dated too far ahead waits. A contract with a deadline is exact on the author's clock, and how far that can be set back depends on what is closed: about a second while the ledger is in use, and any time since the last entry where nobody writes ([Spec 02 §1.1](02-TEMPORAL-SEMANTICS.md)).
+* **Without a replica.** Somebody outside checks what the members certified, which is a final state (`verifyCertified`). Or they run the ledger's record and believe nobody (`replayRecord`).
 * **The ledger knows nothing of the log's authority.** Neither roles nor members are told to the program. Who may do what in a ledger stands in the ledger.
 
 ### 3.4 Ledgers whose members agree on an order
@@ -128,11 +131,11 @@ No member can write a payment for somebody else on either lane, since every repl
 
 **Running a member.** `openLedger({orderingKey, signing})` takes that second key and a journal of all it signed. `takeSeat(ledger)` joins the committee and `runMember(ledger)` does what is due. The journal must outlast the process: a member that forgets could vote twice at one height, and then counts as a liar. A single orderer has no seat and settles by `runMember` alone.
 
-**How long it takes.** A batch settles only entries dated before the authority domain's final cut, because a right taken away a moment ago must count. So `slackMs` of the authority domain (1 s in the presets, 0.4 s for one orderer) is a floor under every payment's time to final. `windowMs` says how long a payment has to reach the members. One that comes later is refused for good, so this is also how long a payer waits to be certain that a payment does not count. [COSTS.md](COSTS.md) has measured times.
+**How long it takes.** A batch settles only entries dated before the authority domain's final cut, because a right taken away a moment ago must count. The members close it `quietMs` after the last change they heard of (0.5 s in the presets, 0.25 s for one orderer), which is a floor under every payment's time to final. `windowMs` says how long a payment has to reach the members. One that comes later is refused for good, so this is also how long a payer waits to be certain that a payment does not count. [COSTS.md](COSTS.md) has measured times.
 
-**What is guaranteed, and what is not.** With liars below a third of the weight, two replicas never settle different things. With a third or more there can be two histories, each with a valid certificate, and an honest replica believes the one it saw first. No protocol of this kind can do better. What honest replicas get is evidence: as soon as they meet, each holds two certificates for one height, and whoever signed both is named. Then nothing more turns final for them until a step of the log says who orders now and which history goes on. A replica that had settled the other one must start again with an empty store.
+**What is guaranteed, and what is not.** With liars below a third of the weight, two replicas never settle different things. With a third or more there can be two histories, each with a valid certificate, and an honest replica believes the one it saw first. No protocol of this kind can do better. What honest replicas get is evidence: as soon as they meet, each holds two certificates for one height, and whoever signed both is named. Then nothing more turns final for them until a step of the log says who orders now and which history goes on. A replica that had settled the other one goes over to it by itself, or, where that has been final there for longer than the log's waiting time (a week by default), once its person says so (`session.followOrderer`). What falls away is entered again where it still counts.
 
-**`LedgerSession.dispute()`** tells an app of this: which batch the histories part at, who signed both, and which entries this replica had shown as final and takes back, with their outcomes. Those are `provisional` again, and `readFinal` is `pending` with the reason `disputed`. There are no effects and no checkpoint meanwhile. It can only happen when a third or more of the weight lies; under `ordered` and `replicated`, one member is enough.
+**`LedgerSession.dispute()`** tells an app of this: which batch the histories part at, who signed both, and which entries this replica had shown as final and takes back, with their outcomes. Those are `provisional` again, and `readFinal` is `pending` with the reason `disputed`. There is no certified state and no checkpoint meanwhile. It can only happen when a third or more of the weight lies; under `ordered` and `replicated`, one member is enough.
 
 **Who governs is one thing, and who orders another.** The log keeps a list of the devices that sign for it (Chronolog's `docs/AUTHORITY_MODEL.md` §2.11), and only a step of the log changes that list or who orders.
 
@@ -152,12 +155,12 @@ No member can write a payment for somebody else on either lane, since every repl
 | **Entries** | Signed with ML-DSA-65, dated by their authors, with an id each | One entry carries one transaction. Its author, id and time are what the kernel gets | `packages/runtime/src/ledger-session.test.ts` |
 | **Batch programs** | `batchProgramOf`, `BATCH_LIMITS`, `LogSession.query`, `boundOf` | The ledger's module (§3.2) | `conformance/`: the module against the native kernel and Lean |
 | **State tree** | Paths under the hashes of their steps, witnesses, private states with a key for each place (`docs/STATE_TREE.md`) | The ledger's state and all proofs of it: imports, checked steps. In Rust from the crate `chronolog-tree`; the paths are in `packages/core/src/places.ts` | `packages/runtime/src/tables.test.ts` |
-| **Finality by times** | `AnchorBook`, `decideDomain`, `notaryPolicy`, `committeePolicy` | `personal`, `team`, `market`, and the authority domain of every log (§3.3) | `packages/runtime/src/profiles.test.ts` |
+| **Finality by times** | Votes on entries, and closings that voters agree on; `notaryPolicy`, `committeePolicy` | `personal`, `team`, `market`, and the authority domain of every log (§3.3) | `packages/runtime/src/profiles.test.ts` |
 | **Agreed order** | The `settled-sequence` lane: `sequencerPolicy`, `crashQuorumPolicy`, `bftPolicy`, `joinCommittee`, `ProtocolStepJournal` | `ordered`, `replicated`, `consensus`, `runMember`, `takeSeat`, `dispute` (§3.4) | `packages/runtime/src/ordered-*.test.ts` |
 | **Who signs for a log** | Lists that only steps change: `signers`, `signers_ask`, `signers_say` | `governedBy`, `changeVoters`, `proposeStep` (§3.4) | `packages/runtime/src/voters.test.ts` |
 | **Private domains** | Epoch keys for the group's members | An encrypted ledger is the same ledger; its members read all of it | `packages/runtime/src/ledger-page.test.ts` |
-| **Checkpoints** | A final state with its root; `signCheckpointClaim`, `installCheckpoints` | `exportCheckpoint`, `installLedgerCheckpoint` | `packages/runtime/src/ledger-session.test.ts` |
-| **Records** | All that a log says, in one file | `exportRecord`, `replayRecord`: anybody runs a ledger again without having been a member | `packages/runtime/src/record.test.ts` |
+| **Checkpoints** | A final state with its root; `signCheckpoint`, `installCheckpoints` | `exportCheckpoint`, `installLedgerCheckpoint` | `packages/runtime/src/ledger-session.test.ts` |
+| **Records** | All that a log says, in one file | `exportRecord`, `replayRecord`: anybody runs a public ledger again without having been a member | `packages/runtime/src/record.test.ts` |
 | **Canonical CBOR, SHA-256, ML-DSA-65** | `@chronolog/peer-session/canonical` and the main entry | Under `encodeLedgerCbor` (§2.3); the module has its own in Rust | the golden vectors |
 
 Not in Chronolog and not to be reintroduced: `ApplicationSpace`, `LogApplicationSpace`, `NotaryCut` / `VerifiedNotaryCut`, settlement RPCs, receipt-time order.
@@ -168,11 +171,10 @@ Not in Chronolog and not to be reintroduced: `ApplicationSpace`, `LogApplication
 
 ### 5.1 Open
 
-1. **What the entry's seal shows of a step.** Whoever judges a step of a checkable ledger elsewhere has to see who signed the entry, and that they approved it. Until the input of a step carries that, signers sign the intent there (§3.2).
-2. **No two batches of one time.** Two batches may carry one time, and then a vault cannot tell which of two states is later (Spec 06 §1.4).
-3. **The `optimistic` and `zk-validity` verifiers** (Chronolog's `docs/SOVEREIGN_DOMAINS.md` §3).
-4. **Replacing a lost voting key by its account** (Spec 10 §2). A step of the log replaces a device, and needs the others for it. What is missing is a recovery key for each account: it asks for the replacement, which counts after a wait, and any other device of the account can stop it meanwhile. A host's word about the account must not be enough.
-5. **What the next batch must contain** (Spec 10 §8): a member's list beside its precommit, and the rule that checks it.
+1. **No two batches of one time.** Two batches may carry one time, and then a vault cannot tell which of two states is later (Spec 06 §1.4).
+2. **The `optimistic` and `zk-validity` verifiers** (Chronolog's `docs/SOVEREIGN_DOMAINS.md` §3).
+3. **Replacing a lost voting key by its account** (Spec 10 §2). A step of the log replaces a device, and needs the others for it. What is missing is a recovery key for each account: it asks for the replacement, which counts after a wait, and any other device of the account can stop it meanwhile. A host's word about the account must not be enough.
+4. **What the next batch must contain** (Spec 10 §8): a member's list beside its precommit, and the rule that checks it.
 
 ### 5.2 Closed
 
@@ -185,13 +187,12 @@ By 0.4.0: programs in WebAssembly that get bytes and give bytes, and say whose f
 Decided:
 
 1. Consensus, privacy and registries are chosen per domain and declared in the authority domain (§3.1).
-2. The ledger uses Chronolog's anchor finality, CBOR, and checkpoints directly. It keeps no fact log, fold engine, checkpoint format, settlement batch, settlement tracker, epoch rollover, consensus engine, settlement RPC, or hand-written signature, hash or CBOR code.
+2. The ledger uses Chronolog's finality, CBOR, and checkpoints directly. It keeps no log of its own, fold engine, checkpoint format, settlement batch, settlement tracker, epoch rollover, consensus engine, settlement RPC, or hand-written signature, hash or CBOR code.
 3. The interpreter registry and witnesses are kept, and proofs are Chronolog's (reversed 2026-12-23: the ledger's own registry of proof verifiers had no user; [Spec 01 §4](01-COMPUTATION-AND-EVIDENCE.md)).
 4. A ledger is on the `authored-order` or the `settled-sequence` lane, as whoever makes its log chooses (§3.4). Replaces: authored order only, until upstream has the other lane.
 5. **One state commitment.** The ledger's state lies in Chronolog's state tree, and the root over its topics is the commitment. The ledger keeps none of its own.
-6. **Cuts and times, not heights (O2, landed in `78f8485`; Lean `8cfa5d5`).** Page logs have cuts and times. Every ledger field that counted heights is a cut or a time in author-time ms: `authorityCutMs` (intents, agreements, binding config), `validFromMs` / `validUntilMs` and `TemporalBound {validFromMs, expiresAtMs, expiresAtAuthorityCutMs}` (inclusive, against the fact's `effectiveTimeMs`; the authority-cut bound against the intent's `authorityCutMs`), `RevocationAnchor.minAuthorityCutMs`, `ConsumedMarker {txId, factId, authorTimeMs, object}`. Heights, epochs and batch indices are gone from ledger types.
+6. **Times, not heights.** Every limit in a ledger is a time in the authors' milliseconds, and an import says through which one its state goes. No ledger type has a height, an epoch or the number of a batch.
 
 Open:
 
-1. CRL AST quotation in the Lean checker: now, or after the interpreter? Recommended: later.
-2. Which parts of the ledger domain's record may rotate once it holds value. A ledger seals none of it by itself.
+1. Which parts of the ledger domain's record may rotate once it holds value. A ledger seals none of it by itself.

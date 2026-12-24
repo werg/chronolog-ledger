@@ -1,4 +1,5 @@
-import { bftPolicy, committeePolicy, crashQuorumPolicy, notaryPolicy, principalOf, sequencerPolicy } from '@chronolog/peer-session'
+import { bftPolicy, committeePolicy, crashQuorumPolicy, notaryPolicy, sequencerPolicy } from '@chronolog/peer-session'
+import { principalOf } from '@chronolog/peer-session/canonical'
 import type { LedgerLogOptions } from './replica.js'
 import { governedBy } from './voters.js'
 
@@ -7,8 +8,8 @@ import { governedBy } from './voters.js'
  * one of them can be replaced: `createLedgerLog({ creator, createdAtMs, ...market(members) })`.
  * Writes show at once under every preset; these decide only what turns them final.
  *
- * `personal`, `team` and `market` keep the ledger in the order of its facts' own times and wait out a
- * window for facts that are late. `ordered`, `replicated` and `consensus` put it on Chronolog's
+ * `personal`, `team` and `market` keep the ledger in the order of its entries' own times and wait
+ * a moment for entries that are still on their way. `ordered`, `replicated` and `consensus` put it on Chronolog's
  * `settled-sequence` lane: its members order it themselves, so a payment is final about a second after
  * they have it, and nothing that comes later goes before it. The same members then make the log's
  * authority final, so the ledger waits for no one else; the page's other domains stay with its owners.
@@ -52,10 +53,10 @@ function distinct(members: readonly CommitteeMember[]) {
 /** How long the members of an ordered ledger wait, in ms. */
 export interface OrderingTimes {
   /**
-   * How late a change of the log's authority (a role, a grant) may reach the members and still count.
-   * Every payment waits this long too, since it settles only under an authority that can no longer change.
+   * How long the members wait, after the last entry they heard of, for changes of the log's authority (a role, a grant) that are still on
+   * their way. A later one is written again and counts from then on. Every payment waits this long too, since it settles only under an authority that can no longer change.
    */
-  readonly slackMs?: number
+  readonly quietMs?: number
   /** The least time between two batches. */
   readonly intervalMs?: number
   /**
@@ -64,10 +65,10 @@ export interface OrderingTimes {
    */
   readonly windowMs?: number
 }
-function times({ slackMs = 1_000, intervalMs = 250, windowMs = 600_000 }: OrderingTimes) {
-  // a payment waits out `slackMs` before it can settle, so a window no longer than that would refuse them all
-  if (windowMs <= slackMs) throw new Error('ORDERING_TIMES_INVALID: windowMs must be longer than slackMs')
-  return { authority: { slackMs, intervalMs }, batches: { windowMs, intervalMs, maxFutureSkewMs: 2_000 } }
+function times({ quietMs = 500, intervalMs = 250, windowMs = 600_000 }: OrderingTimes) {
+  // a payment waits out `quietMs` before it can settle, so a window no longer than that would refuse them all
+  if (windowMs <= quietMs) throw new Error('ORDERING_TIMES_INVALID: windowMs must be longer than quietMs')
+  return { authority: { quietMs, intervalMs }, batches: { windowMs, intervalMs, maxFutureSkewMs: 2_000 } }
 }
 // `maxFutureSkewMs`: a member that dates its batch ahead holds the next one up until then, and Chronolog's own bound is a minute
 
@@ -77,7 +78,7 @@ function times({ slackMs = 1_000, intervalMs = 250, windowMs = 600_000 }: Orderi
  * authority, so that another orderer can be named when this one is lost. Without them its loss is the end.
  */
 export function ordered(orderer: Orderer, { keepers, ...options }: OrderingTimes & { readonly keepers?: readonly [string, string] } = {}): LedgerProfile {
-  const { authority, batches } = times({ slackMs: 400, ...options })
+  const { authority, batches } = times({ quietMs: 250, ...options })
   return { finality: OWNERS, authorityFinality: keepers ? committeePolicy(distinct([orderer.key, ...keepers].map(key => ({ key }))), 2, authority) : notaryPolicy(orderer.key, authority),
     ledgerFinality: sequencerPolicy(orderer.orders, batches) }
 }

@@ -5,7 +5,7 @@
 use crate::cbor::{decode, encode, Cbor};
 use crate::ids::{hex, unhex, Amount, Id};
 use crate::rows::Lying;
-use crate::types::{Definition, GrantRecord, HeldRef, Mark, Marked, SupplyRecord, VersionedObject};
+use crate::types::{Definition, Mark, Marked, SupplyRecord};
 use alloc::{borrow::Cow, collections::{BTreeMap, BTreeSet}, rc::Rc, string::String, vec::Vec};
 
 /// Why a transition is refused, as everyone who runs it says it.
@@ -63,12 +63,10 @@ impl<T, E> OrRefuse<T> for Result<T, E> {
 /// What belongs together, with a root of its own: whatever names other topics can go on beside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Topic {
-    /// All that one person has, or one contract, by the principal that is paid.
+    /// All that one person has, or one thing, by the principal that is paid.
     Account(Id),
     /// What an asset is. It never changes.
     Asset(Id),
-    /// An object that nobody can change.
-    Object(Id),
     Program(Id),
     /// So much of something that belongs to somebody, and under which terms it may leave them.
     Row(Id),
@@ -77,20 +75,19 @@ pub enum Topic {
 }
 impl Topic {
     /// In the order of the names.
-    const KINDS: [(&'static str, fn(Id) -> Self); 6] =
-        [("account/", Self::Account), ("asset/", Self::Asset), ("object/", Self::Object), ("program/", Self::Program), ("row/", Self::Row), ("supply/", Self::Supply)];
+    const KINDS: [(&'static str, fn(Id) -> Self); 5] =
+        [("account/", Self::Account), ("asset/", Self::Asset), ("program/", Self::Program), ("row/", Self::Row), ("supply/", Self::Supply)];
     pub fn id(&self) -> &Id {
-        let (Self::Account(id) | Self::Asset(id) | Self::Object(id) | Self::Program(id) | Self::Row(id) | Self::Supply(id)) = self;
+        let (Self::Account(id) | Self::Asset(id) | Self::Program(id) | Self::Row(id) | Self::Supply(id)) = self;
         id
     }
     pub fn name(&self) -> String {
         let (kind, id) = match self {
             Self::Account(id) => (0, id),
             Self::Asset(id) => (1, id),
-            Self::Object(id) => (2, id),
-            Self::Program(id) => (3, id),
-            Self::Row(id) => (4, id),
-            Self::Supply(id) => (5, id),
+            Self::Program(id) => (2, id),
+            Self::Row(id) => (3, id),
+            Self::Supply(id) => (4, id),
         };
         [Self::KINDS[kind].0, &hex(id)].concat()
     }
@@ -126,23 +123,19 @@ tables! {
     Definitions = 2, "definitions",
     /// Of a person, by the id of a device's main key: what counts of the device now, and what it spent today.
     Devices = 3, "devices",
-    /// Of an account: what is left of every capability that began with it.
-    Grants = 4, "grants",
-    /// Of a contract: the effects that using it up wrote, by Chronolog effect id.
-    Intentions = 5, "intentions",
     /// Of an account or a supply: what has happened there and cannot happen again (`Mark`).
-    Marks = 6, "marks",
+    Marks = 4, "marks",
     /// The same for what could be tried only until a time in an even period, or in an odd one.
-    MarksEven = 7, "marks/even",
-    MarksOdd = 8, "marks/odd",
-    /// Of whoever holds them, by id.
-    Objects = 9, "objects",
+    MarksEven = 5, "marks/even",
+    MarksOdd = 6, "marks/odd",
     /// The bytes of a program, its topic's one row.
-    Programs = 10, "programs",
+    Programs = 7, "programs",
     /// A row that was laid, its topic's one row.
-    Rows = 11, "rows",
+    Rows = 8, "rows",
+    /// Of a thing: what its program has written, by the program's own keys, and with no key at all which program that is.
+    State = 9, "state",
     /// Of a supply, its one row.
-    Supply = 12, "supply",
+    Supply = 10, "supply",
 }
 impl Table {
     /// Whether its rows are records of 64 bytes, each in one hash of its own.
@@ -151,7 +144,7 @@ impl Table {
     }
     /// Whether its rows are bytes, and no CBOR.
     pub fn has_bytes(self) -> bool {
-        matches!(self, Self::Balances | Self::Devices | Self::Programs)
+        matches!(self, Self::Balances | Self::Devices | Self::Programs | Self::State)
     }
     /// Whether it is one value of its topic, so that it goes in one write.
     pub fn is_whole(self) -> bool {
@@ -264,10 +257,17 @@ pub enum Verdict {
 
 /// What the rules ask of whoever runs them.
 pub trait Host {
-    /// ML-DSA-65 over a 32-byte digest. `Fault::Asked` if whoever knows has to be asked first.
-    fn verify(&self, key: &[u8], message: &Id, signature: &[u8]) -> Rule<bool>;
-    /// What the program with this content hash says to a `judge` message (Spec 11 §4); none if it gives no verdict.
-    fn judge(&self, module: &Id, message: &[u8]) -> Rule<Option<Verdict>>;
+    /// ML-DSA-65. `Fault::Asked` if whoever knows has to be asked first.
+    fn verify(&self, by: &Id, message: &[u8], signature: &[u8]) -> Rule<bool>;
+    /// What this module says to a message, in a fresh instance that nobody answers anything; none if it says nothing. `Fault::Asked` if whoever runs
+    /// it has to be asked first.
+    fn ask(&self, module: &Module, message: &[u8]) -> Rule<Option<Vec<u8>>>;
+}
+pub enum Module {
+    /// The rules of another ledger, by the content hash of its program, which whoever runs this has to have.
+    Rules(Id),
+    /// The program of a thing, with its bytes from the state, and the most work it may take.
+    Held { id: Id, bytes: Rc<[u8]>, units: u32 },
 }
 
 /// The state of one ledger.
@@ -284,9 +284,6 @@ impl State<'_> {
     }
     pub fn has(&self, topic: Topic, table: Table, key: &[u8]) -> Rule<bool> {
         Ok(self.tables.size_of(&(topic, table, key.to_vec()))?.is_some())
-    }
-    pub fn object(&self, r: &HeldRef) -> Rule<Option<VersionedObject>> {
-        self.read(r.topic(), Table::Objects, &r.object_id)
     }
     /// Whether something has happened there. Marks of another period are all over: none of what they are for can be tried any more.
     pub fn marked(&self, topic: Topic, mark: &Mark) -> Rule<Option<Marked>> {
@@ -308,11 +305,16 @@ impl State<'_> {
     pub fn supply(&self, asset: &Id) -> Rule<Option<SupplyRecord>> {
         self.read(Topic::Supply(*asset), Table::Supply, &[])
     }
-    /// A capability's record, with whoever gave the first of its line.
-    pub fn grant(&self, giver: &Id, id: &Id) -> Rule<Option<GrantRecord>> {
-        self.read(Topic::Account(*giver), Table::Grants, id)
+    /// The program of a thing, if there is one.
+    pub fn thing(&self, id: &Id) -> Rule<Option<Id>> {
+        let row = self.said(id, &[])?;
+        row.map(|b| Id::try_from(&b[..]).map_err(|_| Stop::Fault(Fault::State("state")))).transpose()
     }
-    /// A program's canonical bytes, which are its row as they are.
+    /// What stands in a thing's state under a key.
+    pub fn said(&self, id: &Id, key: &[u8]) -> Rule<Option<Rc<[u8]>>> {
+        Ok(self.tables.get(&(Topic::Account(*id), Table::State, key.to_vec()))?.map(Rc::from))
+    }
+    /// A program's bytes, which are its row as they are.
     pub fn program(&self, id: &Id) -> Rule<Option<Rc<[u8]>>> {
         Ok(self.tables.get(&(Topic::Program(*id), Table::Programs, Vec::new()))?.map(Rc::from))
     }

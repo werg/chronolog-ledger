@@ -1,44 +1,50 @@
 import ChronologLedger.Kernel
 
 /-!
-# Where a history starts (`genesis.ts`)
+# Where a history starts (`genesis.rs`)
 
-A ledger may start with programs, definitions, account balances, objects and capabilities. The binder
-runs `genesisState` before signing them. What it checks is enough: every state it returns satisfies the
-invariants the theorems over runs start from (`genesis_sound`, `GenesisSound.lean`).
+A ledger may start with programs, things with their state, definitions and account balances. What `genesisState` checks
+is enough: every state it returns satisfies the invariants the theorems over runs start from (`genesis_sound`, `GenesisSound.lean`).
 -/
 
 namespace ChronologLedger
-
-open CRL (Program)
 
 /-- What somebody has at the start: so much of an asset, or one unit of a collection. -/
 structure StartAccount where
   owner : PrincipalId
   supply : SupplyOf
   amount : U256
+structure StartThing where
+  id : PrincipalId
+  program : Digest32
+  state : List (ByteArray × ByteArray)
 /-- What a genesis is called, as if it were a transaction. -/
 def genesisId (logId : Digest32) (domainId : String) : Digest32 := prefixedHash "chronolog-ledger/genesis/v1" (logId ++ framedString domainId)
 
 structure Genesis where
   logId : Digest32
   domainId : String
-  programs : List Program := []
+  programs : List ByteArray := []
+  things : List StartThing := []
   resources : List ResourceDescriptor := []
   accounts : List StartAccount := []
-  objects : List VersionedObject := []
 
 def LedgerState.definition? (s : LedgerState) (r : ResourceId) : Option ResourceDescriptor :=
   s.definitions.find? (·.resourceId = r)
 
-def startProgram (s : LedgerState) (p : Program) : Result LedgerState := do
-  let ref ← recode "predicate:invalid_program" p.ref
-  .ok { s with programs := put s.programs ref p }
+def startProgram (s : LedgerState) (p : ByteArray) : Result LedgerState := do
+  require (isProgram p = true) "program:invalid"
+  .ok { s with programs := put s.programs (programName p) p }
+
+def startThing (s : LedgerState) (t : StartThing) : Result LedgerState := do
+  require ((s.programs.lookup t.program).isSome = true) "ask:unknown_program"
+  require (strictlySorted bytesLT (t.state.map Prod.fst) = true ∧
+    ∀ x ∈ t.state, 0 < x.1.size ∧ x.1.size ≤ maxKeyBytes ∧ 0 < x.2.size ∧ x.2.size ≤ maxValueBytes) "thing:malformed"
+  .ok { s with said := ((t.id, .empty), t.program) :: t.state.map (fun (k, v) => ((t.id, k), v)) ++ s.said }
 
 def startResource (s : LedgerState) (d : ResourceDescriptor) : Result LedgerState := do
   checkDescriptor d
   require (∀ x ∈ s.definitions, x.resourceId ≠ d.resourceId) "resource:already_defined"
-  require (∀ r ∈ d.program, (s.programs.lookup r).isSome = true) "predicate:unknown_program"
   .ok { s with definitions := d :: s.definitions, supply := { resourceId := d.resourceId } :: s.supply }
 
 def StartAccount.key (a : StartAccount) : AccountKey := (a.owner, a.supply.what)
@@ -61,31 +67,10 @@ def startAccount (tx : Digest32) (s : LedgerState) (a : StartAccount) : Result L
     marks := (a.supply.unit.map fun u => ((.supply r, .unit u), { txId := tx })).toList ++ s.marks
     accounts := put s.accounts a.key a.amount.val }
 
-/-- The row of a capability the ledger starts with: a root its grantor or issuer may revoke. -/
-def startGrant (s : LedgerState) (o : VersionedObject) : Result Grants :=
-  match o.capability with
-  | none => .ok s.grants
-  | some c => do
-    checkCapabilityShape c
-    require (c.lineage = []) "object:invalid_genesis"
-    let revoker ← rootRevoker s.definition? c.spec
-    require (c.giver = revoker) "capability:malformed"
-    .ok (put s.grants (c.giver, o.ref.objectId) (issued c revoker))
-
-def startObject (s : LedgerState) (o : VersionedObject) : Result LedgerState := do
-  require (s.object? o.ref.objectId = none ∧ o.ref.version = 0) "object:invalid_genesis"
-  require (∀ r ∈ o.ownership.program?, (s.programs.lookup r).isSome = true) "predicate:unknown_program"
-  let _ ← decodeLedgerCbor o.datum
-  require (o.datum.size ≤ maxDatumBytes) "codec:byte_limit"
-  let bytes ← encodeLedgerCbor o.encode
-  let _ ← decodeAs Read.versionedObject bytes
-  let grants ← startGrant s o
-  .ok { s with objects := o :: s.objects, grants }
-
 def genesisState (g : Genesis) : Result LedgerState := do
   let s ← steps startProgram { logId := g.logId, domainId := g.domainId } g.programs
+  let s ← steps startThing s g.things
   let s ← steps startResource s g.resources
-  let s ← steps (startAccount (genesisId g.logId g.domainId)) s g.accounts
-  steps startObject s g.objects
+  steps (startAccount (genesisId g.logId g.domainId)) s g.accounts
 
 end ChronologLedger

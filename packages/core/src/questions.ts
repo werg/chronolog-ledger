@@ -1,67 +1,47 @@
-import { asRecord, decodeLedgerCbor, encodeLedgerCbor, expectTag, MAX_CBOR_BYTES, toCbor, type CborVal } from './cbor.js'
-import { amount, digest, fields, flag, list, nullable, raw, str, u64, type Reader } from './reader.js'
-import {
-  decodeGrantRecord, decodeLaidRow, decodeMarked, decodeResourceDescriptor, decodeSupplyRecord, decodeVersionedObject,
-  type GrantRecord, type LaidRow, type Mark, type Marked, type ResourceDescriptor, type SupplyRecord, type VersionedObject,
-} from './transition.js'
-import type { Bytes32, U64 } from './types.js'
-import type { U256 } from './u256.js'
+import { decodeLedgerCbor, expectTag, MAX_CBOR_BYTES } from './cbor.js'
+import { amount, asRecordOf, choice, flag, id, list, nullable, raw, record, str, u64, type Codec, type Of } from './codec.js'
+import { Definition, LaidRow, Mark, Marked, SupplyRecord } from './transition.js'
 
 /** What a ledger's program answers about a state, whichever replica holds it (`crates/ledger/src/query.rs`). Whoever asks brings the topics it is about; the program says which one is lacking. */
 export const LEDGER_QUESTIONS = 'ledger/read/1'
 
-/** What a ledger allows, by its config and by its program. */
-export interface LedgerLimits { readonly maxFuel: U64; readonly open: boolean; readonly checkable: boolean; readonly bounds: Readonly<Record<string, bigint>> }
-
-export type Question =
-  /** The object in whatever version it has. `holder`: the account that holds it, null for one with a topic of its own. */
-  | { readonly kind: 'object'; readonly holder: Bytes32 | null; readonly objectId: Bytes32 }
-  | { readonly kind: 'balance'; readonly owner: Bytes32; readonly resourceId: Bytes32 }
-  | { readonly kind: 'resource'; readonly resourceId: Bytes32 }
-  | { readonly kind: 'grant'; readonly giver: Bytes32; readonly timeMs: U64; readonly objectId: Bytes32 }
+export const Question = choice({
+  balance: { owner: id, resourceId: id },
+  resource: { resourceId: id },
   /** Whether something has happened in a topic, given by its name: that of an account or of a supply. */
-  | { readonly kind: 'mark'; readonly mark: Mark; readonly topic: string }
+  mark: { mark: Mark, topic: str },
   /** Whether the ledger has a program, or with `bytes` the program itself. */
-  | { readonly kind: 'program'; readonly bytes: boolean; readonly program: Bytes32 }
-  | { readonly kind: 'intention'; readonly holder: Bytes32; readonly effectId: Bytes32 }
-  | { readonly kind: 'row'; readonly rowId: Bytes32 }
-  | { readonly kind: 'limits' }
+  program: { program: id, bytes: flag },
+  /** What stands in a thing's state, or under an empty key which program it has. */
+  state: { thing: id, rowKey: raw },
+  row: { rowId: id },
+  limits: {},
+})
+export type Question = Of<typeof Question>
 
-interface Answers {
-  object: VersionedObject | null
-  balance: U256
-  resource: { readonly definition: ResourceDescriptor; readonly supply: SupplyRecord } | null
-  /** The grant and those it came from, nearest first, and the most that may still be spent by them now; null for no limit. */
-  grant: { readonly grants: readonly GrantRecord[]; readonly left: U256 | null } | null
+const Answers = {
+  balance: amount,
+  resource: nullable(record({ definition: Definition, supply: SupplyRecord })),
   /**
    * Without a mark, `known` says whether the state can still tell: true for "it has not happened", false when the marks of that time are gone.
    * Then only the log's history can.
    */
-  mark: { readonly mark: Marked | null; readonly known: boolean }
-  program: Uint8Array | boolean
-  /** What a settled contract wrote to the outside, by Chronolog's id for it. */
-  intention: { readonly id: Bytes32; readonly topic: string; readonly payload: CborVal } | null
+  mark: record({ mark: nullable(Marked), known: flag }),
+  state: nullable(raw),
   /** One that was laid, as long as something is left in it. */
-  row: LaidRow | null
-  limits: LedgerLimits
+  row: nullable(LaidRow),
+  /** What a ledger allows, by its config and by its program. */
+  limits: record({ maxFuel: u64, open: flag, checkable: flag, bounds: asRecordOf(u64) }),
 }
-export type Answer<Q extends Question> = Q extends { readonly kind: 'program'; readonly bytes: true } ? Uint8Array | null : Q extends { readonly kind: 'program'; readonly bytes: false } ? boolean : Answers[Q['kind']]
+export type LedgerLimits = Of<typeof Answers.limits>
+export type Answer<Q extends Question> = Q extends { readonly kind: 'program'; readonly bytes: true } ? Uint8Array | null : Q extends { readonly kind: 'program'; readonly bytes: false } ? boolean
+  : Q['kind'] extends keyof typeof Answers ? Of<(typeof Answers)[Q['kind']]> : never
+const answerOf = (q: Question): Codec<any> => (q.kind === 'program' ? q.bytes ? nullable(raw) : flag : Answers[q.kind]) as Codec<any>
 
-const bounds: Reader<Record<string, bigint>> = v => Object.fromEntries(Object.entries(asRecord(v)).map(([name, n]) => [name, u64(n)]))
-const read: { [K in Question['kind']]: Reader<unknown> } = {
-  object: nullable(decodeVersionedObject), balance: amount,
-  resource: nullable(fields({ definition: decodeResourceDescriptor, supply: decodeSupplyRecord })),
-  grant: nullable(fields({ grants: list(decodeGrantRecord), left: nullable(amount) })),
-  mark: fields({ mark: nullable(decodeMarked), known: flag }),
-  program: v => v.tag === 'bool' ? v.value : nullable(raw)(v),
-  intention: nullable(fields({ id: digest, topic: str, payload: v => v })), row: nullable(decodeLaidRow),
-  limits: fields<LedgerLimits>({ maxFuel: u64, open: flag, checkable: flag, bounds }),
-}
-
-export const encodeQuestions = (questions: readonly Question[]): Uint8Array => encodeLedgerCbor(toCbor(questions))
+export const encodeQuestions = (questions: readonly Question[]): Uint8Array => list(Question).encode(questions)
 /** The answers in the order of the questions. */
 export function decodeAnswers<const Q extends readonly Question[]>(questions: Q, bytes: Uint8Array): { -readonly [I in keyof Q]: Answer<Q[I]> } {
   const { items } = expectTag(decodeLedgerCbor(bytes, MAX_CBOR_BYTES), 'array')
   if (items.length !== questions.length) throw new TypeError('answers')
-  return questions.map((q, i) => { const a = read[q.kind](items[i]!); return q.kind === 'program' && !q.bytes ? a === true : a }) as never
+  return questions.map((q, i) => answerOf(q).read(items[i]!)) as never
 }

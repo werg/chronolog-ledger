@@ -1,0 +1,9 @@
+[package]
+name = "bridge"
+version = "0.1.0"
+edition = "2021"
+description = "What the two ends of a bridge say to each other, and how each knows the other's ledger"
+
+[dependencies]
+contract = { path = "../../contract" }
+passage = { path = "../passage" }

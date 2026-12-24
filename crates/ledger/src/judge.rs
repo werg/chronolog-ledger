@@ -1,15 +1,15 @@
 //! Deciding whether a finding holds: what another ledger's own program says of its steps, and what this ledger says of itself.
 use crate::cbor::{decode, decode_part, encode};
 use crate::findings::{
-    domain_hash, is_step, rules_hash, step_input_hash, step_keys_hash, steps_root, transaction_hash, Above, Claim, Evidence, Finding, LedgerRules,
-    OneStep, StepInput, StepLeaf, Transaction,
+    is_step, rules_hash, step_input_hash, step_keys_hash, steps_root, transaction_hash, Above, Claim, Evidence, Finding, LedgerRules,
+    StepInput, StepLeaf, Transaction,
 };
-use crate::ids::{sha256, Id, PublicKey};
+use crate::ids::Id;
 use crate::imports::{ImportedRow, LedgerImport};
-use crate::messages::{judge_message, Shown};
-use crate::state::{require, Fault, Host, OrRefuse, Rule, State, Stop, Verdict};
+use crate::messages::{judge_message, payload, read_verdict, Shown};
+use crate::state::{require, Fault, Host, OrRefuse, Rule, Module, State, Stop, Verdict};
 use crate::{quorum, size};
-use alloc::vec::Vec;
+use alloc::{rc::Rc, vec::Vec};
 use chronolog_tree::{layout, Edit, EditKeys, Error, Keys, Limits, Store, What};
 
 /// The code of what is not refused.
@@ -20,19 +20,15 @@ const NOT_SO: &str = "import:not_so";
 /// it does not know.
 pub const CHECKABLE_FUEL: u64 = 4_000_000;
 
-/// Whether what another ledger shows of this one is so. Of an object that has been used up the marker still
-/// tells what it said; whatever this ledger cannot tell is not so.
+/// Whether what another ledger shows of this one is so. Whatever this ledger cannot tell is not so: a thing on whose rows steps elsewhere rest has to
+/// leave them as they are for as long as one of these can be shown here.
 fn is_so(here: &State, x: &LedgerImport) -> Rule<bool> {
-    let a = &x.attestation;
+    let a = &x.certified.attestation;
     if a.log_id != *here.log_id || &*a.domain_id != here.domain_id {
         return Ok(true);
     }
-    let ImportedRow::Object { object } = &x.row else { return Ok(false) };
-    let held = object.held();
-    if let Some(now) = here.object(&held)?.filter(|o| o.version == object.version) {
-        return Ok(now == *object);
-    }
-    Ok(here.marked(held.topic(), &held.used())?.is_some_and(|used| used.said == Some(sha256(&encode(object)))))
+    let ImportedRow::State { key, thing, value } = &x.row else { return Ok(false) };
+    Ok(here.said(thing, key)?.as_ref() == Some(value))
 }
 
 /// Whether a step may come after one at `clock_ms`, in a claim: time never goes back, or what had run out there could be used again.
@@ -107,9 +103,8 @@ pub struct Fact {
     /// The time that counts for it.
     pub at_ms: u64,
     pub id: Id,
-    pub request: Id,
-    /// The key that signed it, if that is known.
-    pub author: Option<PublicKey>,
+    /// Who signed it, if somebody did.
+    pub author: Option<Id>,
 }
 impl<H: Host> Judge<'_, H> {
     /// What another ledger's own program says of a transaction over a witness of its topics.
@@ -123,14 +118,16 @@ impl<H: Host> Judge<'_, H> {
         for x in &t.imports {
             require(is_so(self.here, x)?, NOT_SO)?;
         }
-        Ok(self.host.judge(&rules.module, &judge_message(&rules, &above.topics, transaction, fact, shown))?.unwrap_or(Verdict::None))
+        let said = self.host.ask(&Module::Rules(rules.module), &judge_message(&rules, &above.topics, transaction, fact, shown))?;
+        // What is no verdict counts as none
+        Ok(said.and_then(|said| read_verdict(&said).ok()).unwrap_or(Verdict::None))
     }
-    fn step(&self, OneStep { claim, index }: &OneStep, evidence: &Evidence) -> Rule<bool> {
+    fn step(&self, claim: &Claim, index: u64, evidence: &Evidence) -> Rule<bool> {
         let Evidence::Step { path, after, input, rules, before, clock_ms, witness, edit_keys, committed, above } = evidence else { return Ok(false) };
         let Ok(over) = above.keys.as_deref().map(EditKeys::read).transpose() else { return Ok(false) };
         let keys = step_keys_hash(over.map(|keys| keys.hash()).as_ref(), committed.as_ref());
         let leaf = StepLeaf { input: step_input_hash(input), after: *after, clock_ms: *clock_ms, keys };
-        if !is_step(&claim.steps, claim.count, *index, &leaf, path) {
+        if !is_step(&claim.steps, claim.count, index, &leaf, path) {
             return Ok(false);
         }
         let (from, from_ms) = match (index.checked_sub(1), before) {
@@ -149,7 +146,14 @@ impl<H: Host> Judge<'_, H> {
         if !is_timely(from_ms, &s, claim) || *clock_ms != s.at_ms || last && (*after != claim.to || *clock_ms != claim.to_ms) {
             return Ok(false);
         }
-        let fact = Fact { at_ms: s.at_ms, id: s.fact_id, request: s.request, author: None };
+        // The entry was its author's, brought just this transaction, and they had agreed to that. Its command went to a topic that the step shows, or
+        // the log would have refused it
+        let Ok(LedgerRules { log_id, domain_id, .. }) = decode(rules) else { return Ok(false) };
+        let Some((id, message)) = s.entry.of(&log_id, &domain_id, &encode(&Rc::<[u8]>::from(payload(&s.transaction)))) else { return Ok(false) };
+        if !above.topics.iter().any(|topic| topic.name == s.entry.command.topic) || !self.host.verify(&s.entry.by, &message, &s.entry.seal.signature)? {
+            return Ok(false);
+        }
+        let fact = Fact { at_ms: s.at_ms, id, author: Some(s.entry.by) };
         let shown = Shown { witness, edit_keys: edit_keys.as_deref(), committed: *committed };
         let Some(names) = Names::open(&from, above)? else { return Ok(false) };
         match self.run(rules, &claim.rules, above, &s.transaction, &fact, &shown)? {
@@ -161,7 +165,7 @@ impl<H: Host> Judge<'_, H> {
     }
     fn holds(&self, finding: &Finding, evidence: &Evidence) -> Rule<bool> {
         Ok(match (finding, evidence) {
-            (Finding::Carried(input), Evidence::Carried { transaction }) => {
+            (Finding::Carried { input }, Evidence::Carried { transaction }) => {
                 // An answer about it brings it once more, with the rules: one so large that this no longer fits could be held against every post
                 if transaction.len() > size::BOUND {
                     return Ok(false);
@@ -170,31 +174,27 @@ impl<H: Host> Judge<'_, H> {
                 let b = &t.intent.body;
                 transaction_hash(transaction) == *input && b.valid_from_ms.is_none() && b.valid_until_ms.is_none()
             }
-            (Finding::Data(claim), Evidence::Data { steps }) => {
+            (Finding::Data { claim }, Evidence::Data { steps }) => {
                 let leaves: Vec<StepLeaf> =
                     steps.iter().map(|s| StepLeaf { input: step_input_hash(&s.input), after: s.after, clock_ms: s.clock_ms, keys: s.keys }).collect();
                 leaves.len() as u64 == claim.count && steps_root(&leaves) == claim.steps
             }
-            (Finding::Signed(f), Evidence::Signed { certified }) => {
+            (Finding::Signed { root, log_id, domain_id, committee, through_ms }, Evidence::Signed { certified }) => {
                 let a = &certified.attestation;
-                a.log_id == f.log
-                    && domain_hash(&a.domain_id) == f.domain
-                    && a.committee == f.committee
-                    && a.state_root == f.root
-                    && a.through_ms == f.through_ms
-                    && quorum::verify(a, &certified.certificate, &certified.committee, self.host).map(|()| true)?
+                (&a.log_id, &a.domain_id, &a.committee, &a.state_root, &a.through_ms) == (log_id, domain_id, committee, root, through_ms)
+                    && quorum::verify(certified, self.host).map(|()| true)?
             }
-            (Finding::Step(step), Evidence::Step { .. }) => return self.step(step, evidence),
-            (Finding::Refused(f), Evidence::Refused { above, rules, witness, transaction }) => {
-                if transaction_hash(transaction) != f.input || Names::open(&f.root, above)?.is_none() {
+            (Finding::Step { claim, index }, Evidence::Step { .. }) => return self.step(claim, *index, evidence),
+            (Finding::Refused { root, input, rules: by, clock_ms }, Evidence::Refused { above, rules, witness, transaction }) => {
+                if transaction_hash(transaction) != *input || Names::open(root, above)?.is_none() {
                     return Ok(false);
                 }
-                // Effects are named only by what is accepted
-                let fact = Fact { at_ms: f.at_ms, id: f.input, request: f.input, author: None };
+                // Nobody signed an entry for it, and effects are named only by what is accepted
+                let fact = Fact { at_ms: *clock_ms, id: *input, author: None };
                 let shown = Shown { witness, edit_keys: None, committed: None };
                 // Whatever may be asked for and no honest ledger can take has to be shown as refused, or every post would fall for it (Spec 07 §7.1).
                 // So a refusal counts whatever its reason, and so does what this ledger knows not to be so. Malformed evidence shows nothing
-                match self.run(rules, &f.rules, above, transaction, &fact, &shown) {
+                match self.run(rules, by, above, transaction, &fact, &shown) {
                     Err(Stop::Refused(code)) if code == NOT_SO => true,
                     verdict => matches!(verdict?, Verdict::Outcome { code, .. } if code != ACCEPTED),
                 }

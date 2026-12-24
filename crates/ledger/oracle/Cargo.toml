@@ -4,10 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "The ledger's rules behind the Lean oracle's line format, for the conformance suites"
 
-[lib]
-crate-type = ["rlib", "cdylib"]
-
 [dependencies]
 chronolog-tree = { path = "../../../../tree-cut/rust/core/tree" }
-crl-core = { path = "../../crl" }
 ledger = { path = ".." }
+wasmi = { version = "=2.0.6", default-features = false, features = ["std", "validate", "portable-dispatch", "deterministic"] }

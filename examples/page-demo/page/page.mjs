@@ -50,32 +50,25 @@ const nameOf = who => (who === view.me ? 'You' : view.people.get(who) ?? shortHa
 const formatDay = ms => new Date(ms).toLocaleDateString(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
 const amountOf = n => `${formatAmount(n, DECIMALS)} ${view.money?.name ?? ''}`.trim();
 
-const POWERS = { MintCap: 'issue more of it', BurnCap: 'take some of it out of circulation', SpendCap: 'spend from an account' };
-
 // ── nothing is signed before its person has seen this
 function describe(review, currency) {
   const lines = [], amount = r => `${formatAmount(r.amount, DECIMALS)} ${currency}`;
   const until = ({ kind, number }) => (kind === 'days' ? `for ${number} days` : `until ${formatDay(Number(number * DAY_MS))}`);
   const laid = part => (part.laid.terms.by?.kind === 'one' ? `${amount(part)} for ${nameOf(toHex(part.laid.terms.by.principalId))} ${until(part.laid.terms.until)}` : `${amount(part)} under terms this page does not know`);
-  const guarded = part => `${part.sums.map(amount).join(', ')} under rules this page does not know`;
   for (const r of review.gives) lines.push(`Your account goes down by ${amount(r)}.`);
   for (const p of review.pays) lines.push(`${nameOf(toHex(p.to))} gets ${amount(p)}.`);
   for (const r of review.receives) lines.push(`Your account goes up by ${amount(r)}.`);
   for (const p of review.lays) lines.push(`Sets aside: ${laid(p)}.`);
-  for (const p of review.locks) lines.push(`Puts away: ${guarded(p)}.`);
   for (const r of review.makes) lines.push(`Issues ${amount(r)}.`);
   for (const r of review.destroys) lines.push(`Takes ${amount(r)} out of circulation.`);
-  for (const p of review.settles) lines.push(`Ends: ${guarded(p)}.`);
-  for (const p of review.powers) {
-    const who = p.holder.kind === 'person' ? toHex(p.holder.principalId) : null;
-    lines.push(`${who === view.me ? 'You get' : `${who ? nameOf(who) : 'Someone'} gets`} the right to ${POWERS[p.capability.spec.kind] ?? 'act on this ledger'}.`);
-  }
+  // This page asks no contract for anything, so a plan that does is none of its own
+  if (review.asks.length) lines.push(`Asks ${review.asks.length} contract(s) that this page does not know.`);
   if (review.concerns.length) lines.push(`Not understood: ${review.concerns.map(c => c.kind).join(', ')}.`);
   return lines;
 }
 function ask(what, currency) {
   return review => new Promise(resolve => {
-    const unknown = review.concerns.some(c => c.kind !== 'unlimited-power');
+    const unknown = review.concerns.length > 0 || review.asks.length > 0;
     const button = (kind, yes, label) => el(`button.ds-btn${kind}`, { type: 'button', disabled: yes && unknown, onclick: () => dialog.close(yes ? 'sign' : '') }, label);
     const dialog = el('dialog.ask', { 'aria-label': 'Check before you sign' }, el('h2', 'Check before you sign'),
       el('div.review', el('p', what), describe(review, currency).map(line => el('p', line))), el('div.actions', button('', true, 'Sign'), button('.secondary', false, 'Cancel')));
@@ -145,7 +138,7 @@ function setUpForm() {
     const status = view.status.ref ? view.status : await ledger.setUp(await program()), me = status.me.principalId;
     const money = asset(status.ref, me, { name, decimals: DECIMALS, ...(values.more ? {} : { supply: 'fixed' }) });
     const known = (await ledger.assets()).some(a => toHex(a.definition.resourceId) === toHex(money.resourceId));
-    if (!known && !(await send(defineAsset(money, [{ to: me, amount }], values.more ? { mint: { to: me } } : {}),
+    if (!known && !(await send(defineAsset(money, me, [{ to: me, amount }]),
       `Issue ${formatAmount(amount, DECIMALS)} ${name}.`, name))) return;
     await write('money', { resourceId: toHex(money.resourceId), name });
     await render();

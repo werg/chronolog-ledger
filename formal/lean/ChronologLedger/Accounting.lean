@@ -239,19 +239,26 @@ theorem inRows_append (l m : LaidRows) (P) : inRows (l ++ m) P = inRows l P + in
 
 /-! ## The deal -/
 
-/-- That the takes rest on rows that are there. -/
-structure Loads (l : Ledgered) (b : IntentBody) (a : Accounts) (laid : LaidRows) (ts : List Go) (rows : Rows.State) : Prop where
-  length : rows.length = b.sources.length
-  row : ∀ {i : Nat} {s : RowSource}, b.sources[i]? = some s → ∃ r, rows[i]? = some r ∧ loadRow l b a laid s = .ok r
-  back : ∀ t ∈ ts, checkReturn l.definitions rows t = .ok ()
-theorem loadRows_ok {l b a laid ts rows} (h : loadRows l b a laid ts = .ok rows) : Loads l b a laid ts rows := by
+/-- That takes rest on rows that are there: whoever they are of, the kernel has seen to this before there is a deal. -/
+structure Rests (l : Ledgered) (a : Accounts) (laid : LaidRows) (sources : List RowSource) (rows : Rows.State) (ts : List Go) : Prop where
+  once : sources.Nodup
+  length : rows.length = sources.length
+  row : ∀ {i : Nat} {s : RowSource}, sources[i]? = some s → ∃ r, rows[i]? = some r ∧ loadRow l a laid s = .ok r
+  small : ∀ t ∈ ts, t.row < rows.length
+  pos : ∀ t ∈ ts, 0 < t.amount.val
+  mints : ∀ t ∈ ts, t.mints = mintsOf sources t.row
+  /-- What goes back to a supply is just destroyed: it was there, nothing is attached to it, and it is of that supply. -/
+  back : ∀ t ∈ ts, ∀ y, t.to_ = .supply y → t.laid = none ∧ t.mints = none ∧ ∀ r ∈ rows[t.row]?, r.what = assetOf y.what
+theorem loadRows_ok {l sources a laid ts rows} (h : loadRows l sources a laid ts = .ok rows) :
+    rows.length = sources.length ∧ (∀ {i : Nat} {s : RowSource}, sources[i]? = some s → ∃ r, rows[i]? = some r ∧ loadRow l a laid s = .ok r) ∧
+    ∀ t ∈ ts, checkReturn l.definitions rows t = .ok () := by
   simp only [loadRows, bind_ok, Except.ok.injEq] at h
   obtain ⟨m, hm, _, back, rfl⟩ := h
   exact ⟨collect_length hm, collect_get hm, each_ok.mp back⟩
 
-theorem unmade_ok {l b x r} (h : unmade l b x = .ok r) : ∃ n, r = Rows.plain (placeOf (assetPrincipal x.resourceId)) (assetOf x.what) n := by
+theorem unmade_ok {l x r} (h : unmade l x = .ok r) : ∃ n, r = Rows.plain (placeOf (assetPrincipal x.resourceId)) (assetOf x.what) n := by
   simp only [unmade, bind_ok, Except.ok.injEq] at h
-  obtain ⟨_, _, _, _, rfl⟩ := h
+  obtain ⟨_, _, rfl⟩ := h
   exact ⟨_, rfl⟩
 
 /-- Whether a take is of one of these assets. -/
@@ -268,12 +275,12 @@ theorem takenFrom_law (i : Nat) (ts : List Go) : takenFrom i (ts.map (·.law)) =
   simp only [takenFrom, Rows.all, List.map_map]; rfl
 
 section deal
-variable {b : IntentBody} {l : Ledgered} {a : Accounts} {laid : LaidRows} {ts : List Go} {rows after : Rows.State}
+variable {srcs : List RowSource} {l : Ledgered} {a : Accounts} {laid : LaidRows} {ts : List Go} {rows after : Rows.State}
 
 /-- What a deal takes out of an account is taken from the one row that is that account. -/
-theorem takenOut_le (loads : Loads l b a laid ts rows) (once : b.sources.Nodup)
-    (most : ∀ (i : Nat) (r : Rows.Row), rows[i]? = some r → takenFrom i (ts.map (·.law)) ≤ r.n) (k : AccountKey) : takenOut b ts k ≤ balanceOf a k := by
-  have each_ : ∀ t : Go, paidInto (t.drawn b) k = if b.sources[t.row]? = some (.balance k) then t.amount.val else 0 := by
+theorem takenOut_le (rests : Rests l a laid srcs rows ts)
+    (most : ∀ (i : Nat) (r : Rows.Row), rows[i]? = some r → takenFrom i (ts.map (·.law)) ≤ r.n) (k : AccountKey) : takenOut srcs ts k ≤ balanceOf a k := by
+  have each_ : ∀ t : Go, paidInto (t.drawn srcs) k = if srcs[t.row]? = some (.balance k) then t.amount.val else 0 := by
     intro t
     unfold Go.drawn
     split
@@ -281,7 +288,7 @@ theorem takenOut_le (loads : Loads l b a laid ts rows) (once : b.sources.Nodup)
       by_cases h : j = k <;> simp [paidInto, e, h]
     · rename_i no
       rw [ite_eq_right fun e => no k e]; rfl
-  have sums : ∀ ts : List Go, takenOut b ts k = (ts.map fun t => if b.sources[t.row]? = some (.balance k) then t.amount.val else 0).sum := by
+  have sums : ∀ ts : List Go, takenOut srcs ts k = (ts.map fun t => if srcs[t.row]? = some (.balance k) then t.amount.val else 0).sum := by
     intro ts
     induction ts with
     | nil => rfl
@@ -289,9 +296,9 @@ theorem takenOut_le (loads : Loads l b a laid ts rows) (once : b.sources.Nodup)
       rw [List.map_cons, List.sum_cons, ← ih, ← each_ t]
       simp [takenOut, paidInto]
   rw [sums]
-  by_cases there : ∃ i : Nat, b.sources[i]? = some (RowSource.balance k)
+  by_cases there : ∃ i : Nat, srcs[i]? = some (RowSource.balance k)
   · obtain ⟨i, hi⟩ := there
-    obtain ⟨r, hr, e⟩ := loads.row hi
+    obtain ⟨r, hr, e⟩ := rests.row hi
     simp only [loadRow, Except.ok.injEq] at e
     have := most i r hr
     rw [takenFrom_law, ← e] at this
@@ -301,20 +308,20 @@ theorem takenOut_le (loads : Loads l b a laid ts rows) (once : b.sources.Nodup)
     · rw [ite_eq_right h, ite_eq_right]
       intro e
       have hj := (List.getElem?_eq_some_iff.mp e).1
-      have := (once.getElem?_inj hj).mp (e.trans hi.symm)
+      have := (rests.once.getElem?_inj hj).mp (e.trans hi.symm)
       exact h this
   · rw [sum_zero fun t _ => ite_eq_right fun e => there ⟨_, e⟩]; exact Nat.zero_le _
 
 /-- **Accounts** lose what is taken out of them and gain what comes free. -/
-theorem accounts_books (tidy : Tidy a) (loads : Loads l b a laid ts rows) (once : b.sources.Nodup) (wide : ∀ t ∈ ts, ∀ r ∈ rows[t.row]?, r.what < 2 ^ 256)
+theorem accounts_books (tidy : Tidy a) (rests : Rests l a laid srcs rows ts) (wide : ∀ t ∈ ts, ∀ r ∈ rows[t.row]?, r.what < 2 ^ 256)
     (most : ∀ (i : Nat) (r : Rows.Row), rows[i]? = some r → takenFrom i (ts.map (·.law)) ≤ r.n) (P : Rows.Asset → Bool) :
-    Tidy (settleAccounts a b rows ts) ∧
-    (∀ k, balanceOf (settleAccounts a b rows ts) k + takenOut b ts k = balanceOf a k + paidIn rows ts k) ∧
-    inAccounts (settleAccounts a b rows ts) P + (ts.map fun t => if (b.sources[t.row]?).any isBalance ∧ isOf rows P t then t.amount.val else 0).sum =
+    Tidy (settleAccounts a srcs rows ts) ∧
+    (∀ k, balanceOf (settleAccounts a srcs rows ts) k + takenOut srcs ts k = balanceOf a k + paidIn rows ts k) ∧
+    inAccounts (settleAccounts a srcs rows ts) P + (ts.map fun t => if (srcs[t.row]?).any isBalance ∧ isOf rows P t then t.amount.val else 0).sum =
       inAccounts a P + (ts.map fun t => if isOf rows P t ∧ t.laid.isNone ∧ t.to_.isOne then t.amount.val else 0).sum := by
   have pays : ∀ {ps : List (AccountKey × Nat)} {k : AccountKey}, k ∉ ps.map Prod.fst → paidInto ps k = 0 := fun h =>
     sum_zero fun p hp => ite_eq_right fun e => h (by rw [← e]; exact List.mem_map_of_mem hp)
-  have mem : ∀ k, k ∈ touchedAccounts b rows ts ↔ k ∈ (ts.flatMap (·.drawn b)).map Prod.fst ∨ k ∈ (ts.flatMap (·.credits rows)).map Prod.fst := by
+  have mem : ∀ k, k ∈ touchedAccounts srcs rows ts ↔ k ∈ (ts.flatMap (·.drawn srcs)).map Prod.fst ∨ k ∈ (ts.flatMap (·.credits rows)).map Prod.fst := by
     intro k
     simp only [touchedAccounts, List.mem_eraseDups, List.mem_flatMap, List.map_append, List.mem_append, List.mem_map]
     constructor
@@ -324,13 +331,13 @@ theorem accounts_books (tidy : Tidy a) (loads : Loads l b a laid ts rows) (once 
     · rintro (⟨p, ⟨t, ht, hp⟩, e⟩ | ⟨p, ⟨t, ht, hp⟩, e⟩)
       · exact ⟨t, ht, .inl ⟨p, hp, e⟩⟩
       · exact ⟨t, ht, .inr ⟨p, hp, e⟩⟩
-  have less := takenOut_le loads once most
-  have nodup : (touchedAccounts b rows ts).Nodup := nodup_eraseDups _
-  obtain ⟨tidy', all, sum⟩ := setBalances (f := fun k => balanceOf a k - takenOut b ts k + paidIn rows ts k) P nodup tidy
+  have less := takenOut_le rests most
+  have nodup : (touchedAccounts srcs rows ts).Nodup := nodup_eraseDups _
+  obtain ⟨tidy', all, sum⟩ := setBalances (f := fun k => balanceOf a k - takenOut srcs ts k + paidIn rows ts k) P nodup tidy
   refine ⟨tidy', fun k => ?_, ?_⟩
   · unfold settleAccounts
     rw [all k]
-    by_cases h : k ∈ touchedAccounts b rows ts
+    by_cases h : k ∈ touchedAccounts srcs rows ts
     · rw [ite_eq_left h]; have := less k; omega
     · rw [ite_eq_right h]
       rw [mem, not_or] at h
@@ -340,30 +347,30 @@ theorem accounts_books (tidy : Tidy a) (loads : Loads l b a laid ts rows) (once 
       induction ts with
       | nil => rfl
       | cons t ts ih => simp [ih]
-    have out := paidInto_sum P nodup (ps := ts.flatMap (·.drawn b)) fun p hp => (mem _).mpr (.inl (List.mem_map_of_mem hp))
+    have out := paidInto_sum P nodup (ps := ts.flatMap (·.drawn srcs)) fun p hp => (mem _).mpr (.inl (List.mem_map_of_mem hp))
     have into := paidInto_sum P nodup (ps := ts.flatMap (·.credits rows)) fun p hp => (mem _).mpr (.inr (List.mem_map_of_mem hp))
     rw [flat] at out into
-    have split_ : ((touchedAccounts b rows ts).map fun k => if P (assetOf k.2) then balanceOf a k - takenOut b ts k + paidIn rows ts k else 0).sum +
-        ((touchedAccounts b rows ts).map fun k => if P (assetOf k.2) then takenOut b ts k else 0).sum =
-        ((touchedAccounts b rows ts).map fun k => if P (assetOf k.2) then balanceOf a k else 0).sum +
-        ((touchedAccounts b rows ts).map fun k => if P (assetOf k.2) then paidIn rows ts k else 0).sum := by
+    have split_ : ((touchedAccounts srcs rows ts).map fun k => if P (assetOf k.2) then balanceOf a k - takenOut srcs ts k + paidIn rows ts k else 0).sum +
+        ((touchedAccounts srcs rows ts).map fun k => if P (assetOf k.2) then takenOut srcs ts k else 0).sum =
+        ((touchedAccounts srcs rows ts).map fun k => if P (assetOf k.2) then balanceOf a k else 0).sum +
+        ((touchedAccounts srcs rows ts).map fun k => if P (assetOf k.2) then paidIn rows ts k else 0).sum := by
       rw [← sum_add, ← sum_add]
       refine sum_congr fun k _ => ?_
       have := less k
       split <;> omega
-    have drawn : (ts.map fun t => ((t.drawn b).map fun p => if P (assetOf p.1.2) then p.2 else 0).sum) =
-        ts.map fun t => if (b.sources[t.row]?).any isBalance ∧ isOf rows P t then t.amount.val else 0 := by
+    have drawn : (ts.map fun t => ((t.drawn srcs).map fun p => if P (assetOf p.1.2) then p.2 else 0).sum) =
+        ts.map fun t => if (srcs[t.row]?).any isBalance ∧ isOf rows P t then t.amount.val else 0 := by
       refine List.map_congr_left fun t _ => ?_
       unfold Go.drawn
       split
       · rename_i k e
-        obtain ⟨r, hr, q⟩ := loads.row e
+        obtain ⟨r, hr, q⟩ := rests.row e
         simp only [loadRow, Except.ok.injEq] at q
         simp [e, isBalance, isOf, hr, ← q, Rows.plain]
       · rename_i no
         rw [ite_eq_right]; · rfl
         rintro ⟨h, _⟩
-        cases e : b.sources[t.row]? with
+        cases e : srcs[t.row]? with
         | none => simp [e] at h
         | some s => cases s with
           | balance k => exact no k e
@@ -411,37 +418,37 @@ theorem lying_nodup : ∀ {ps : List (RowSource × Rows.Row)}, (ps.map Prod.fst)
     | _ => exact ih
 
 /-- **Laid rows** lose what is taken out of them and gain what is laid. -/
-theorem rows_books {outs : List VersionedObject} {tx : Digest32} {today : Nat} (nodup : (laid.map Prod.fst).Nodup) (loads : Loads l b a laid (b.gos outs) rows) (once : b.sources.Nodup)
-    (small : ∀ t ∈ b.gos outs, t.row < rows.length) (done_ : Rows.moves today rows ((b.gos outs).map (·.law)) = some after) (P : Rows.Asset → Bool) :
-    inRows (settleRows laid b tx after) P + ((b.gos outs).map fun t => if (b.sources[t.row]?).any isRow ∧ isOf rows P t then t.amount.val else 0).sum =
-      inRows laid P + ((b.gos outs).map fun t => if isOf rows P t ∧ t.laid.isSome then t.amount.val else 0).sum := by
-  obtain ⟨is, most⟩ := Rows.moves_is (x := []) (s := rows) (ts := (b.gos outs).map (·.law)) (fun t ht => by
-    obtain ⟨g, hg, rfl⟩ := List.mem_map.mp ht; exact small g hg) (by simpa using done_)
+theorem rows_books {tx : Digest32} {today : Nat} (nodup : (laid.map Prod.fst).Nodup) (rests : Rests l a laid srcs rows ts)
+    (done_ : Rows.moves today rows (ts.map (·.law)) = some after) (P : Rows.Asset → Bool) :
+    inRows (settleRows laid srcs ts tx after) P + (ts.map fun t => if (srcs[t.row]?).any isRow ∧ isOf rows P t then t.amount.val else 0).sum =
+      inRows laid P + (ts.map fun t => if isOf rows P t ∧ t.laid.isSome then t.amount.val else 0).sum := by
+  obtain ⟨is, most⟩ := Rows.moves_is (x := []) (s := rows) (ts := ts.map (·.law)) (fun t ht => by
+    obtain ⟨g, hg, rfl⟩ := List.mem_map.mp ht; exact rests.small g hg) (by simpa using done_)
   simp only [List.append_nil] at is
-  generalize hL : (b.gos outs).map (·.law) = L at is most
+  generalize hL : ts.map (·.law) = L at is most
   -- The rows it took from
-  have zips : b.sources.zip after = ((b.sources.zip rows).zipIdx).map fun q => (q.1.1, Rows.left L (q.1.2, q.2)) := by
-    rw [is, ← List.append_nil b.sources, List.zip_append (by simp [loads.length]), List.zip_nil_left, List.append_nil, List.append_nil]
+  have zips : srcs.zip after = ((srcs.zip rows).zipIdx).map fun q => (q.1.1, Rows.left L (q.1.2, q.2)) := by
+    rw [is, ← List.append_nil srcs, List.zip_append (by simp [rests.length]), List.zip_nil_left, List.append_nil, List.append_nil]
     apply List.ext_getElem?
     intro i
     simp only [List.getElem?_map, List.getElem?_zipIdx, List.zip, List.getElem?_zipWith]
-    cases b.sources[i]? <;> cases rows[i]? <;> simp
-  have ids := lying_ids (b.sources.zip rows) (fun q => Rows.left L (q.1.2, q.2)) 0
-  have there : ∀ p ∈ lying (b.sources.zip rows), laid.lookup p.1 = some p.2 := by
+    cases srcs[i]? <;> cases rows[i]? <;> simp
+  have ids := lying_ids (srcs.zip rows) (fun q => Rows.left L (q.1.2, q.2)) 0
+  have there : ∀ p ∈ lying (srcs.zip rows), laid.lookup p.1 = some p.2 := by
     intro p hp
     obtain ⟨⟨s, r⟩, hq, e⟩ := List.mem_filterMap.mp hp
     cases s <;> simp at e
     subst e
     obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hq
     obtain ⟨h1, h2⟩ := List.getElem?_zip_eq_some.mp hi
-    obtain ⟨r', h3, h4⟩ := loads.row h1
+    obtain ⟨r', h3, h4⟩ := rests.row h1
     rw [h2, Option.some.injEq] at h3
     subst h3
     simp only [loadRow] at h4
     split at h4
     · rename_i e; rw [e]; simpa using h4
     · simp at h4
-  have firsts : ((b.sources.zip rows).map Prod.fst).Nodup := by rw [List.map_fst_zip (by simp [loads.length])]; exact once
+  have firsts : ((srcs.zip rows).map Prod.fst).Nodup := by rw [List.map_fst_zip (by simp [rests.length])]; exact rests.once
   have kept := inRows_split P nodup (lying_nodup firsts) there
   let c : RowSource × Rows.Row → Bool := fun p => isRow p.1 && P p.2.what
   have cut : ∀ (ps : List (RowSource × Rows.Row)) (k : Nat), (∀ i s r, ps[i]? = some (s, r) → takenFrom (k + i) L ≤ r.n) →
@@ -458,134 +465,79 @@ theorem rows_books {outs : List VersionedObject} {tx : Digest32} {today : Nat} (
       | row id =>
         by_cases w : P r.what = true <;> simp [lying, inRows, c, isRow, List.zipIdx_cons, Rows.left, w] at this le ⊢ <;> omega
       | _ => simpa [lying, inRows, c, isRow, List.zipIdx_cons] using this
-  have cut := cut (b.sources.zip rows) 0 fun i s r h => by rw [Nat.zero_add]; exact most i r (List.getElem?_zip_eq_some.mp h).2
-  have taken := Rows.by_rows c L (b.sources.zip rows) 0 fun _ _ => Nat.zero_le _
+  have cut := cut (srcs.zip rows) 0 fun i s r h => by rw [Nat.zero_add]; exact most i r (List.getElem?_zip_eq_some.mp h).2
+  have taken := Rows.by_rows c L (srcs.zip rows) 0 fun _ _ => Nat.zero_le _
   rw [taken] at cut
-  have same : (L.map fun t => if ((b.sources.zip rows)[t.row - 0]?).any c then t.n else 0) =
-      (b.gos outs).map fun t => if (b.sources[t.row]?).any isRow ∧ isOf rows P t then t.amount.val else 0 := by
+  have same : (L.map fun t => if ((srcs.zip rows)[t.row - 0]?).any c then t.n else 0) =
+      ts.map fun t => if (srcs[t.row]?).any isRow ∧ isOf rows P t then t.amount.val else 0 := by
     rw [← hL, List.map_map]
     refine List.map_congr_left fun t ht => ?_
-    have h1 := small t ht
-    have h2 : t.row < b.sources.length := loads.length ▸ h1
-    have both : (b.sources.zip rows)[t.row]? = some (b.sources[t.row], rows[t.row]) := List.getElem?_zip_eq_some.mpr ⟨List.getElem?_eq_getElem h2, List.getElem?_eq_getElem h1⟩
+    have h1 := rests.small t ht
+    have h2 : t.row < srcs.length := rests.length ▸ h1
+    have both : (srcs.zip rows)[t.row]? = some (srcs[t.row], rows[t.row]) := List.getElem?_zip_eq_some.mpr ⟨List.getElem?_eq_getElem h2, List.getElem?_eq_getElem h1⟩
     simp [Go.law, c, isOf, h1, h2, both]
   rw [same] at cut
   -- Those it leaves
-  have new : ∀ (us : List RowTake) (k : Nat), inRows (((us.zipIdx k).zip ((us.map fun t => (t.go b outs).law).map fun t => Rows.laid today t (rows[t.row]?.getD (Rows.plain 0 0 0)))).filterMap
-      fun ((t, i), r) => if t.laid.isSome then some (rowId tx i, r) else none) P =
-      ((us.map (·.go b outs)).map fun t => if P (rows[t.row]?.getD (Rows.plain 0 0 0)).what ∧ t.laid.isSome then t.amount.val else 0).sum := by
+  have new : ∀ (us : List Go), inRows ((us.zip ((us.map (·.law)).map fun t => Rows.laid today t (rows[t.row]?.getD (Rows.plain 0 0 0)))).filterMap
+      fun (t, r) => if t.laid.isSome then some (rowId tx t.place, r) else none) P =
+      (us.map fun t => if P (rows[t.row]?.getD (Rows.plain 0 0 0)).what ∧ t.laid.isSome then t.amount.val else 0).sum := by
     intro us
     induction us with
-    | nil => intro k; rfl
-    | cons u us ih =>
-      intro k
-      have := ih (k + 1)
-      cases hl : u.laid <;> simp [inRows, List.zipIdx_cons, RowTake.go, Go.law, hl] at this ⊢ <;> omega
-  have drops : after.drop b.sources.length = L.map fun t => Rows.laid today t (rows[t.row]?.getD (Rows.plain 0 0 0)) := by
-    rw [is, List.drop_left' (by simp [loads.length])]
-  have new := new b.takes 0
-  have as_ : (b.takes.map fun t => (t.go b outs).law) = L := by rw [← hL]; simp [IntentBody.gos]
-  rw [as_, ← drops] at new
-  have news : (((b.takes.map (·.go b outs)).map fun t => if P (rows[t.row]?.getD (Rows.plain 0 0 0)).what ∧ t.laid.isSome then t.amount.val else 0)) =
-      (b.gos outs).map fun t => if isOf rows P t ∧ t.laid.isSome then t.amount.val else 0 := by
+    | nil => rfl
+    | cons u us ih => cases hl : u.laid <;> simp [inRows, Go.law, hl] at ih ⊢ <;> omega
+  have drops : after.drop srcs.length = L.map fun t => Rows.laid today t (rows[t.row]?.getD (Rows.plain 0 0 0)) := by
+    rw [is, List.drop_left' (by simp [rests.length])]
+  have new := new ts
+  rw [hL, ← drops] at new
+  have news : (ts.map fun t => if P (rows[t.row]?.getD (Rows.plain 0 0 0)).what ∧ t.laid.isSome then t.amount.val else 0) =
+      ts.map fun t => if isOf rows P t ∧ t.laid.isSome then t.amount.val else 0 := by
     refine List.map_congr_left fun t ht => ?_
-    simp [isOf, List.getElem?_eq_getElem (small t ht)]
+    simp [isOf, List.getElem?_eq_getElem (rests.small t ht)]
   rw [news] at new
-  have whole : settleRows laid b tx after = (lying (b.sources.zip after) ++ (b.takes.zipIdx.zip (after.drop b.sources.length)).filterMap
-      fun ((t, i), r) => if t.laid.isSome then some (rowId tx i, r) else none).filter (fun r => 0 < r.2.n) ++ laid.filter fun r => r.1 ∉ (lying (b.sources.zip after)).map Prod.fst := rfl
+  have whole : settleRows laid srcs ts tx after = (lying (srcs.zip after) ++ (ts.zip (after.drop srcs.length)).filterMap
+      fun (t, r) => if t.laid.isSome then some (rowId tx t.place, r) else none).filter (fun r => 0 < r.2.n) ++ laid.filter fun r => r.1 ∉ (lying (srcs.zip after)).map Prod.fst := rfl
   rw [whole, inRows_append, inRows_full, inRows_append, new, zips, ids]
   omega
 
 /-- **Nothing is made and nothing is lost.** What lies in accounts and in rows afterwards is what lay there, with what the
     takes make and without what they destroy: of any assets, to the unit. -/
-theorem deal_books {outs : List VersionedObject} {tx : Digest32} {ms : Nat} (tidy : Tidy a) (nodup : (laid.map Prod.fst).Nodup) (wide : ∀ t ∈ b.gos outs, ∀ r ∈ rows[t.row]?, r.what < 2 ^ 256)
-    (shapes : checkRowShapes b = .ok ()) (load : loadRows l b a laid (b.gos outs) = .ok rows) (dealt : deal ms b rows (b.gos outs) = .ok after) (P : Rows.Asset → Bool) :
-    inAccounts (settleAccounts a b rows (b.gos outs)) P + inRows (settleRows laid b tx after) P + burnedOf P (b.gos outs) =
-      inAccounts a P + inRows laid P + mintedOf P (b.gos outs) := by
-  have loads := loadRows_ok load
-  simp only [checkRowShapes, require_ok] at shapes
-  obtain ⟨once, shape, _⟩ := shapes
-  have shape : ∀ t ∈ b.gos outs, t.row < rows.length ∧ (∀ y, t.to_ = .supply y → t.laid = none ∧ t.mints = none) := by
-    intro t ht
-    obtain ⟨u, hu, rfl⟩ := List.mem_map.mp ht
-    obtain ⟨_, _, small, to_, _⟩ := shape u hu
-    refine ⟨loads.length ▸ small, fun y e => ?_⟩
-    cases h : u.to_ with
-    | supply z =>
-      rw [h] at to_
-      refine ⟨by simp [RowTake.go, to_.1], ?_⟩
-      simp only [RowTake.go]
-      split
-      · rename_i y e; exact absurd ⟨y, e⟩ to_.2
-      · rfl
-    | _ => simp [RowTake.go, h] at e
+theorem deal_books {tx : Digest32} {ms : Nat} {ws : List RowWant} (tidy : Tidy a) (nodup : (laid.map Prod.fst).Nodup) (wide : ∀ t ∈ ts, ∀ r ∈ rows[t.row]?, r.what < 2 ^ 256)
+    (rests : Rests l a laid srcs rows ts) (dealt : deal ms rows ws ts = .ok after) (P : Rows.Asset → Bool) :
+    inAccounts (settleAccounts a srcs rows ts) P + inRows (settleRows laid srcs ts tx after) P + burnedOf P ts = inAccounts a P + inRows laid P + mintedOf P ts := by
   obtain ⟨_, ok⟩ := deal_is_ok dealt
-  have most := (Rows.moves_is (x := []) (s := rows) (ts := (b.gos outs).map (·.law)) (fun t ht => by
-    obtain ⟨g, hg, rfl⟩ := List.mem_map.mp ht; exact (shape g hg).1) (by simpa using ok.done_)).2
-  have one := (accounts_books tidy loads once wide most P).2.2
-  have two := rows_books (tx := tx) nodup loads once (fun t ht => (shape t ht).1) ok.done_ P
+  have most := (Rows.moves_is (x := []) (s := rows) (ts := ts.map (·.law)) (fun t ht => by
+    obtain ⟨g, hg, rfl⟩ := List.mem_map.mp ht; exact rests.small g hg) (by simpa using ok.done_)).2
+  have one := (accounts_books tidy rests wide most P).2.2
+  have two := rows_books (tx := tx) nodup rests ok.done_ P
   -- Each take leaves one place and comes to one
-  have takes : ((b.gos outs).map fun t => if (b.sources[t.row]?).any isBalance ∧ isOf rows P t then t.amount.val else 0).sum +
-      ((b.gos outs).map fun t => if (b.sources[t.row]?).any isRow ∧ isOf rows P t then t.amount.val else 0).sum + mintedOf P (b.gos outs) =
-      ((b.gos outs).map fun t => if isOf rows P t ∧ t.laid.isNone ∧ t.to_.isOne then t.amount.val else 0).sum +
-      ((b.gos outs).map fun t => if isOf rows P t ∧ t.laid.isSome then t.amount.val else 0).sum + burnedOf P (b.gos outs) := by
+  have takes : (ts.map fun t => if (srcs[t.row]?).any isBalance ∧ isOf rows P t then t.amount.val else 0).sum +
+      (ts.map fun t => if (srcs[t.row]?).any isRow ∧ isOf rows P t then t.amount.val else 0).sum + mintedOf P ts =
+      (ts.map fun t => if isOf rows P t ∧ t.laid.isNone ∧ t.to_.isOne then t.amount.val else 0).sum +
+      (ts.map fun t => if isOf rows P t ∧ t.laid.isSome then t.amount.val else 0).sum + burnedOf P ts := by
     simp only [mintedOf, burnedOf, ← sum_add]
     refine sum_congr fun t ht => ?_
-    obtain ⟨small, back⟩ := shape t ht
-    have h2 : t.row < b.sources.length := loads.length ▸ small
-    obtain ⟨r, hr, e⟩ := loads.row (List.getElem?_eq_getElem h2)
-    have mints : t.mints = match b.sources[t.row]? with | some (.supply y) => some y | _ => none := by
-      obtain ⟨u, _, rfl⟩ := List.mem_map.mp ht; rfl
-    have returned := loads.back t ht
-    rw [List.getElem?_eq_getElem h2] at mints
-    have made : (if (b.sources[t.row]?).any isBalance ∧ isOf rows P t then t.amount.val else 0) + (if (b.sources[t.row]?).any isRow ∧ isOf rows P t then t.amount.val else 0) +
+    have h2 : t.row < srcs.length := rests.length ▸ rests.small t ht
+    obtain ⟨r, hr, e⟩ := rests.row (List.getElem?_eq_getElem h2)
+    have made : (if (srcs[t.row]?).any isBalance ∧ isOf rows P t then t.amount.val else 0) + (if (srcs[t.row]?).any isRow ∧ isOf rows P t then t.amount.val else 0) +
         (if t.mints.any (fun y => P (assetOf y.what)) then t.amount.val else 0) = if P r.what then t.amount.val else 0 := by
-      rw [List.getElem?_eq_getElem h2, mints]
-      cases hs : b.sources[t.row] with
-      | balance k => simp [isBalance, isRow, isOf, hr]
-      | row id => simp [isBalance, isRow, isOf, hr]
+      rw [rests.mints t ht, mintsOf, List.getElem?_eq_getElem h2]
+      cases hs : srcs[t.row] with
+      | balance k => simp [isBalance, isRow, isOf, hr, RowSource.supply?]
+      | row id => simp [isBalance, isRow, isOf, hr, RowSource.supply?]
       | supply y =>
         rw [hs] at e
         obtain ⟨n, rfl⟩ := unmade_ok e
-        by_cases w : P (assetOf y.what) = true <;> simp [isBalance, isRow, Rows.plain, w]
+        by_cases w : P (assetOf y.what) = true <;> simp [isBalance, isRow, Rows.plain, RowSource.supply?, w]
     rw [made]
-    cases ht : t.to_ with
+    cases to_ : t.to_ with
     | one p => cases hl : t.laid <;> simp [isOf, hr, Dest.isOne]
     | supply y =>
-      obtain ⟨hl, _⟩ := back y ht
-      simp only [checkReturn, ht, bind_ok, require_ok, hr] at returned
-      obtain ⟨_, _, w⟩ := returned
-      have w := w r rfl
+      obtain ⟨hl, _, w⟩ := rests.back t ht y to_
+      have w := w r hr
       simp [hl, isOf, hr, Dest.isOne, w]
   omega
 
-/-- Takes are of rows that are there, and of something. -/
-theorem takes_ok {outs : List VersionedObject} (shapes : checkRowShapes b = .ok ()) (loads : Loads l b a laid (b.gos outs) rows) :
-    b.sources.Nodup ∧ ∀ t ∈ b.gos outs, t.row < rows.length ∧ 0 < t.amount.val := by
-  simp only [checkRowShapes, require_ok] at shapes
-  obtain ⟨once, shape, _⟩ := shapes
-  refine ⟨once, fun t ht => ?_⟩
-  obtain ⟨u, hu, rfl⟩ := List.mem_map.mp ht
-  obtain ⟨pos, _, small, _⟩ := shape u hu
-  exact ⟨loads.length ▸ small, pos⟩
-
-/-- What goes back to a supply is just destroyed: it was there, and nothing is attached to it. -/
-theorem backs_ok {outs : List VersionedObject} (shapes : checkRowShapes b = .ok ()) : ∀ t ∈ b.gos outs, ∀ y, t.to_ = .supply y → t.laid = none ∧ t.mints = none := by
-  simp only [checkRowShapes, require_ok] at shapes
-  intro t ht y e
-  obtain ⟨u, hu, rfl⟩ := List.mem_map.mp ht
-  obtain ⟨_, _, _, to_, _⟩ := shapes.2.1 u hu
-  cases h : u.to_ with
-  | supply z =>
-    rw [h] at to_
-    refine ⟨by simp [RowTake.go, to_.1], ?_⟩
-    simp only [RowTake.go]
-    split
-    · rename_i y e; exact absurd ⟨y, e⟩ to_.2
-    · rfl
-  | _ => simp [RowTake.go, h] at e
-
-theorem dealt_is {ms : Nat} (small : ∀ t ∈ ts, t.row < rows.length) (dealt : deal ms b rows ts = .ok after) :
+theorem dealt_is {ms : Nat} {ws : List RowWant} (small : ∀ t ∈ ts, t.row < rows.length) (dealt : deal ms rows ws ts = .ok after) :
     after = rows.zipIdx.map (Rows.left (ts.map (·.law))) ++ ts.map (fun t => Rows.laid (ms / 86400000) t.law (rows[t.row]?.getD (Rows.plain 0 0 0))) ∧
     ∀ (i : Nat) (r : Rows.Row), rows[i]? = some r → takenFrom i (ts.map (·.law)) ≤ r.n := by
   obtain ⟨_, ok⟩ := deal_is_ok dealt
@@ -604,18 +556,17 @@ theorem taken_le (t : Go) (ht : t ∈ ts) : t.amount.val ≤ takenFrom t.row (ts
 
 /-- **What lies there afterwards:** a row that lay there, with the same owner, asset and terms and no more in it, or one that a take
     has just laid of what it took. Something is in each, and no two have one id. -/
-theorem rows_next {outs : List VersionedObject} {tx : Digest32} {ms : Nat} (nodup : (laid.map Prod.fst).Nodup) (full : ∀ x ∈ laid, 0 < x.2.n)
-    (shapes : checkRowShapes b = .ok ()) (loads : Loads l b a laid (b.gos outs) rows) (dealt : deal ms b rows (b.gos outs) = .ok after)
-    (new : ((List.range b.takes.length).map (rowId tx)).Nodup) (apart : ∀ i < b.takes.length, rowId tx i ∉ laid.map Prod.fst) :
-    ((settleRows laid b tx after).map Prod.fst).Nodup ∧ ∀ x ∈ settleRows laid b tx after, 0 < x.2.n ∧
+theorem rows_next {tx : Digest32} {ms : Nat} {ws : List RowWant} (nodup : (laid.map Prod.fst).Nodup) (full : ∀ x ∈ laid, 0 < x.2.n)
+    (rests : Rests l a laid srcs rows ts) (dealt : deal ms rows ws ts = .ok after)
+    (new : ((ts.filter (·.laid.isSome)).map fun t => rowId tx t.place).Nodup) (apart : ∀ t ∈ ts, t.laid.isSome → rowId tx t.place ∉ laid.map Prod.fst) :
+    ((settleRows laid srcs ts tx after).map Prod.fst).Nodup ∧ ∀ x ∈ settleRows laid srcs ts tx after, 0 < x.2.n ∧
       ((∃ q ∈ laid, x.1 = q.1 ∧ ∃ n ≤ q.2.n, x.2 = { q.2 with n }) ∨
-       ∃ (i : Nat) (t : Go) (r : Rows.Row), (b.gos outs)[i]? = some t ∧ t.laid.isSome ∧ rows[t.row]? = some r ∧ x = (rowId tx i, Rows.laid (ms / 86400000) t.law r)) := by
-  obtain ⟨once, small⟩ := takes_ok shapes loads
-  obtain ⟨is, _⟩ := dealt_is (fun t ht => (small t ht).1) dealt
-  let olds := lying (b.sources.zip after)
-  let news := (b.takes.zipIdx.zip (after.drop b.sources.length)).filterMap fun ((t, i), r) => if t.laid.isSome then some (rowId tx i, r) else none
-  have whole : settleRows laid b tx after = (olds ++ news).filter (fun r => 0 < r.2.n) ++ laid.filter fun r => r.1 ∉ olds.map Prod.fst := rfl
-  have long : b.sources.length ≤ after.length := by rw [is]; simp [loads.length]
+       ∃ t ∈ ts, ∃ r, t.laid.isSome ∧ rows[t.row]? = some r ∧ x = (rowId tx t.place, Rows.laid (ms / 86400000) t.law r)) := by
+  obtain ⟨is, _⟩ := dealt_is rests.small dealt
+  let olds := lying (srcs.zip after)
+  let news := (ts.zip (after.drop srcs.length)).filterMap fun (t, r) => if t.laid.isSome then some (rowId tx t.place, r) else none
+  have whole : settleRows laid srcs ts tx after = (olds ++ news).filter (fun r => 0 < r.2.n) ++ laid.filter fun r => r.1 ∉ olds.map Prod.fst := rfl
+  have long : srcs.length ≤ after.length := by rw [is]; simp [rests.length]
   have hold : ∀ x ∈ olds, ∃ q ∈ laid, x.1 = q.1 ∧ ∃ n ≤ q.2.n, x.2 = { q.2 with n } := by
     intro x hx
     obtain ⟨⟨s, r⟩, hq, e⟩ := List.mem_filterMap.mp hx
@@ -623,7 +574,7 @@ theorem rows_next {outs : List VersionedObject} {tx : Digest32} {ms : Nat} (nodu
     subst e
     obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hq
     obtain ⟨h1, h2⟩ := List.getElem?_zip_eq_some.mp hi
-    obtain ⟨r', h3, h4⟩ := loads.row h1
+    obtain ⟨r', h3, h4⟩ := rests.row h1
     have hi := (List.getElem?_eq_some_iff.mp h3).1
     rw [is, List.getElem?_append_left (by simpa using hi)] at h2
     simp only [List.getElem?_map, List.getElem?_zipIdx, h3, Option.map_some, Option.some.injEq] at h2
@@ -632,50 +583,39 @@ theorem rows_next {outs : List VersionedObject} {tx : Digest32} {ms : Nat} (nodu
     · rename_i q e
       simp only [Except.ok.injEq] at h4
       subst h4
-      exact ⟨(_, q), lookup_mem e, rfl, q.n - takenFrom (0 + i) ((b.gos outs).map (·.law)), Nat.sub_le _ _, h2.symm⟩
+      exact ⟨(_, q), lookup_mem e, rfl, q.n - takenFrom (0 + i) (ts.map (·.law)), Nat.sub_le _ _, h2.symm⟩
     · simp at h4
-  have hnew : ∀ x ∈ news, ∃ (i : Nat) (t : Go) (r : Rows.Row), (b.gos outs)[i]? = some t ∧ t.laid.isSome ∧ rows[t.row]? = some r ∧ x = (rowId tx i, Rows.laid (ms / 86400000) t.law r) := by
+  have hnew : ∀ x ∈ news, ∃ t ∈ ts, ∃ r, t.laid.isSome ∧ rows[t.row]? = some r ∧ x = (rowId tx t.place, Rows.laid (ms / 86400000) t.law r) := by
     intro x hx
-    obtain ⟨⟨⟨t, i⟩, r⟩, hq, e⟩ := List.mem_filterMap.mp hx
+    obtain ⟨⟨t, r⟩, hq, e⟩ := List.mem_filterMap.mp hx
     simp only at e
     split at e
     · rename_i l
       simp only [Option.some.injEq] at e
       subst e
       obtain ⟨j, hj⟩ := List.mem_iff_getElem?.mp hq
-      obtain ⟨h1, h2⟩ := List.getElem?_zip_eq_some.mp hj
-      simp only [List.getElem?_zipIdx, Option.map_eq_some_iff, Prod.mk.injEq] at h1
-      obtain ⟨u, hu, rfl, rfl⟩ := h1
-      have g : (b.gos outs)[j]? = some (u.go b outs) := by simp [IntentBody.gos, hu]
-      have h := (small _ (List.mem_of_getElem? g)).1
-      rw [is, List.drop_left' (by simp [loads.length])] at h2
+      obtain ⟨g, h2⟩ := List.getElem?_zip_eq_some.mp hj
+      have ht := List.mem_of_getElem? g
+      have h := rests.small _ ht
+      rw [is, List.drop_left' (by simp [rests.length])] at h2
       simp only [List.getElem?_map, g, Option.map_some, Option.some.injEq, List.getElem?_eq_getElem h, Option.getD_some] at h2
-      exact ⟨0 + j, u.go b outs, _, by simpa using g, by simpa [RowTake.go] using l, List.getElem?_eq_getElem h, by rw [← h2]⟩
+      exact ⟨t, ht, _, l, List.getElem?_eq_getElem h, by rw [← h2]⟩
     · simp at e
   constructor
   · rw [whole, List.map_append]
-    have ids : (olds.map Prod.fst).Nodup := lying_nodup (by rw [List.map_fst_zip long]; exact once)
+    have ids : (olds.map Prod.fst).Nodup := lying_nodup (by rw [List.map_fst_zip long]; exact rests.once)
     have fresh : (news.map Prod.fst).Nodup := by
-      have sub : (news.map Prod.fst).Sublist ((List.range b.takes.length).map (rowId tx)) := by
-        have : ∀ (us : List RowTake) (k : Nat) (rs : Rows.State), (((us.zipIdx k).zip rs).filterMap fun ((t, i), r) => if t.laid.isSome then some (rowId tx i, r) else none).map Prod.fst |>.Sublist ((List.range' k us.length).map (rowId tx)) := by
-          intro us
-          induction us with
-          | nil => intro k rs; simp
-          | cons u us ih =>
-            intro k rs
-            cases rs with
-            | nil => simp
-            | cons r rs =>
-              have := ih (k + 1) rs
-              simp only [List.zipIdx_cons, List.zip_cons_cons, List.filterMap_cons, List.length_cons, List.range'_succ, List.map_cons]
-              split
-              · exact this.cons _
-              · rename_i e; split at e
-                · cases e; exact this.cons_cons _
-                · cases e
-        rw [List.range_eq_range']
-        exact this b.takes 0 _
-      exact sub.nodup new
+      have sub : ∀ (us : List Go) (rs : Rows.State), ((us.zip rs).filterMap fun (t, r) => if t.laid.isSome then some (rowId tx t.place, r) else none).map Prod.fst |>.Sublist
+          ((us.filter (·.laid.isSome)).map fun t => rowId tx t.place) := by
+        intro us
+        induction us with
+        | nil => intro rs; simp
+        | cons u us ih =>
+          intro rs
+          cases rs with
+          | nil => simp
+          | cons r rs => cases l : u.laid <;> simpa [l] using ih rs
+      exact (sub ts _).nodup new
     refine List.nodup_append.mpr ⟨(List.filter_sublist.map _).nodup ?_, (List.filter_sublist.map _).nodup nodup, ?_⟩
     · rw [List.map_append]
       refine List.nodup_append.mpr ⟨ids, fresh, ?_⟩
@@ -684,9 +624,8 @@ theorem rows_next {outs : List VersionedObject} {tx : Digest32} {ms : Nat} (nodu
       obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hx
       obtain ⟨p', hp', e⟩ := List.mem_map.mp hy
       obtain ⟨q, hq, e1, _⟩ := hold p hp
-      obtain ⟨i, t, r, hi, _, _, rfl⟩ := hnew p' hp'
-      have hi := (List.getElem?_eq_some_iff.mp hi).1
-      exact apart i (by simpa [IntentBody.gos] using hi) (by rw [show rowId tx i = q.1 from e.trans e1]; exact List.mem_map_of_mem hq)
+      obtain ⟨t, ht, r, l, _, rfl⟩ := hnew p' hp'
+      exact apart t ht l (by rw [show rowId tx t.place = q.1 from e.trans e1]; exact List.mem_map_of_mem hq)
     · intro x hx y hy e
       subst e
       obtain ⟨p, hp, rfl⟩ := List.mem_map.mp hx
@@ -694,9 +633,8 @@ theorem rows_next {outs : List VersionedObject} {tx : Digest32} {ms : Nat} (nodu
       obtain ⟨there, not⟩ := List.mem_filter.mp hp'
       rcases List.mem_append.mp (List.mem_filter.mp hp).1 with h | h
       · exact of_decide_eq_true not (e ▸ List.mem_map_of_mem h)
-      · obtain ⟨i, t, r, hi, _, _, rfl⟩ := hnew p h
-        have hi := (List.getElem?_eq_some_iff.mp hi).1
-        exact apart i (by simpa [IntentBody.gos] using hi) (by rw [show rowId tx i = p'.1 from e.symm]; exact List.mem_map_of_mem there)
+      · obtain ⟨t, ht, r, l, _, rfl⟩ := hnew p h
+        exact apart t ht l (by rw [show rowId tx t.place = p'.1 from e.symm]; exact List.mem_map_of_mem there)
   · intro x hx
     rw [whole] at hx
     rcases List.mem_append.mp hx with h | h

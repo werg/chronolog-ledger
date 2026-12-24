@@ -1,10 +1,12 @@
 //! Whoever runs the program: it keeps the nodes, answers what the program asks for, and refuses what no host would take.
 use ledger::cbor::{decode, ensure, write_bytes, Cbor, Malformed, Read};
-use ledger::ids::{hex, sha256, Id};
+use ledger::ids::{content_ref, hex, sha256, Id};
 use ledger::messages::{write_nodes, Fields, Map, NewNode};
 use ledger::program::Program;
 use ledger::tree::Tree;
-use std::collections::{BTreeMap, HashMap};
+use ledger::work::UNIT;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A ledger's state: the root of each topic with something in it, by name.
 pub type State = BTreeMap<String, Id>;
@@ -27,8 +29,8 @@ impl Random {
 }
 
 /// The suites' double of a signature: they have no keys to sign with.
-pub fn sign(key: &[u8], message: &Id) -> Vec<u8> {
-    let mut signature = sha256(&[key, message].concat()).to_vec();
+pub fn sign(by: &[u8], message: &[u8]) -> Vec<u8> {
+    let mut signature = sha256(&[by, message].concat()).to_vec();
     signature.resize(3309, 0);
     signature
 }
@@ -37,7 +39,7 @@ pub fn sign(key: &[u8], message: &Id) -> Vec<u8> {
 pub struct Place {
     pub log: Id,
     pub domain: String,
-    pub creator: Vec<u8>,
+    pub creator: Id,
     pub module: Id,
     pub config: Vec<u8>,
     /// Number, and what every topic's own two secrets are made from; the last one is written with.
@@ -69,7 +71,6 @@ impl Place {
 #[derive(Clone, Debug)]
 pub struct Fact {
     pub id: Id,
-    pub request: Id,
     pub at_ms: u64,
     /// The key that signed it, by the word of this host.
     pub author: Option<Vec<u8>>,
@@ -77,7 +78,7 @@ pub struct Fact {
 }
 impl Fact {
     pub fn write(&self, out: &mut Vec<u8>) {
-        Map::new().bytes("id", &self.id).bytes("request", &self.request).maybe("author", self.author.as_deref()).number("atMs", self.at_ms).bytes("payload", &self.payload).bytes("seal", &[]).write(out);
+        Map::new().bytes("id", &self.id).maybe("author", self.author.as_deref()).number("atMs", self.at_ms).bytes("payload", &self.payload).bytes("seal", &[]).write(out);
     }
 }
 
@@ -139,27 +140,47 @@ impl Known {
         node
     }
 }
-/// Whether a signature by a key is one for a message.
+/// What the program says of a fact before anybody runs it.
+pub struct Bound {
+    pub fuel: u64,
+    /// The most memory it takes, in bytes.
+    pub room: u64,
+    /// Each topic, how it is used, and in which turn.
+    pub uses: Vec<(String, String, u64)>,
+    /// Whose signatures it holds beside its author's.
+    pub signers: Vec<Vec<u8>>,
+}
 /// The hash by which a ledger's rules name the program that is here. Any other is one that nobody has.
 pub const MODULE: Id = [7; 32];
+thread_local! {
+    /// Whose signatures were asked for, by any instance, until somebody looks whether that was to be expected.
+    static WANTED: RefCell<BTreeSet<Vec<u8>>> = const { RefCell::new(BTreeSet::new()) };
+}
 /// What the program here answers when another ledger asks it. It has the same host to ask, and nothing of the state.
 pub fn other(verify: Verify, message: &[u8]) -> Option<Vec<u8>> {
     let (mut host, nothing) = (Host::with(verify), Shelf::default());
     let answer = host.send(&nothing, message);
     Some(if kind(&answer) == "ready" { host.next(&nothing) } else { answer })
 }
-pub type Verify = fn(key: &[u8], message: &Id, signature: &[u8]) -> bool;
+/// Whether a signature is one of `by` for a message. The host has their key, or finds it.
+pub type Verify = fn(by: &[u8], message: &[u8], signature: &[u8]) -> bool;
 /// One instance with the names it uses.
 pub struct Host {
     program: Program,
     known: Known,
     pub verify: Verify,
+    /// What the program of a thing answers.
+    pub runs: Runs,
     /// The topics of the open call.
     open: Vec<String>,
     /// How many facts the open call has.
     facts: usize,
     /// What other programs answer: by module.
     pub others: HashMap<Id, Box<Other>>,
+    /// Whose signatures the facts of the open run hold: a log has their keys, and nobody else's that it could be sure of.
+    signers: Option<BTreeSet<Vec<u8>>>,
+    /// The programs of things that the open call has given.
+    modules: HashMap<Id, Vec<u8>>,
     /// Nodes that were given in all, how often something was asked, and how many signatures.
     pub given: usize,
     /// Those of the last run that were asked for after everything was judged.
@@ -173,10 +194,12 @@ pub struct Host {
     /// Takes `needs` for the answer once a node is called wrong that was the right one.
     pub gives_up: bool,
 }
+/// The bytes of a module, the work it may take, and the message it is asked with.
+pub type Runs = fn(module: &[u8], units: u32, message: &[u8]) -> Option<Vec<u8>>;
 impl Default for Host {
     fn default() -> Self {
         Self {
-            program: Program::default(), known: Known::default(), verify: |key, message, signature| sign(key, message) == signature, open: Vec::new(), facts: 1, others: HashMap::new(),
+            program: Program::default(), known: Known::default(), verify: |by, message, signature| sign(by, message) == signature, runs: crate::things::run, open: Vec::new(), facts: 1, others: HashMap::new(), signers: None, modules: HashMap::new(),
             given: 0, late: 0, asked: 0, checked: 0, said: None, mistakes: None, gives_up: false,
         }
     }
@@ -227,6 +250,9 @@ impl Host {
     }
     /// Sends a message, and answers `needs` until there is something else.
     pub fn send(&mut self, shelf: &Shelf, message: &[u8]) -> Vec<u8> {
+        if message != Map::of("next").encode() {
+            self.modules.clear();
+        }
         let mut answer = self.call(message);
         let mut last_wrong = Vec::new();
         while kind(&answer) == "needs" {
@@ -236,13 +262,19 @@ impl Host {
             type Need = (usize, Id, Option<Id>, Option<u32>, bool);
             let nodes: Vec<Need> = f.maps("nodes", |n| Ok((n.get::<u32>("topic")? as usize, n.get("digest")?, n.some("from")?, n.some("at")?, n.some("wrong")?.unwrap_or(false)))).unwrap();
             let signatures: Vec<bool> = f.maps("signatures", |s| {
-                let (key, message, signature) = (s.bytes("key")?, s.get("message")?, s.bytes("signature")?);
-                Ok((self.verify)(key, &message, signature))
+                let (by, message, signature) = (s.bytes("by")?, s.bytes("message")?, s.bytes("signature")?);
+                WANTED.with_borrow_mut(|all| all.insert(by.to_vec()));
+                Ok((self.verify)(by, message, signature))
             }).unwrap();
-            let judges = f.maps("judges", |j| {
+            for bytes in f.list("modules", |r| Ok(r.bytes()?.to_vec())).unwrap() {
+                // Each once
+                assert!(self.modules.insert(content_ref(&bytes), bytes).is_none());
+            }
+            type Ask = (Id, Option<u32>, Vec<u8>);
+            let asks: Vec<Ask> = f.maps("asks", |j| {
                 // Only whoever has a fact there to declare it may ask another module
                 assert!((j.get::<u32>("fact")? as usize) < self.facts);
-                Ok((j.get::<Id>("module")?, j.bytes("message")?.to_vec()))
+                Ok((j.get("module")?, j.some::<u64>("instructions")?.map(|n| (n / UNIT) as u32), j.bytes("message")?.to_vec()))
             }).unwrap();
             f.end().unwrap();
             assert!(nodes.len() <= 1024);
@@ -270,12 +302,21 @@ impl Host {
                 }
             }
             last_wrong = wrong_now;
-            let said: Vec<Option<Vec<u8>>> = judges.iter().map(|(module, message)| self.others.get(module).and_then(|other| other(message))).collect();
+            let said: Vec<Option<Vec<u8>>> = asks.iter().map(|(module, units, message)| match units {
+                Some(units) => (self.runs)(&self.modules[module], *units, message),
+                None => self.others.get(module).and_then(|other| other(message)),
+            }).collect();
+            // Also of those that another program asked for just now
+            let wanted = WANTED.take();
+            match &self.signers {
+                Some(all) => assert!(wanted.is_subset(all), "nobody said that this one signs"),
+                None => WANTED.with_borrow_mut(|all| all.extend(wanted)),
+            }
             let more = Map::of("more").some("nodes", &bytes, |(b, named), out| {
                 let node = Map::new().bytes("bytes", b);
                 if *named { node.list("content", &[[0u8; 32]], |c, out| write_bytes(out, c)) } else { node }.write(out);
             }).some("signatures", &signatures, |s, out| s.write(out));
-            let more = more.some("judges", &said, |v, out| match v {
+            let more = more.some("asks", &said, |v, out| match v {
                 Some(v) => write_bytes(out, v),
                 None => out.push(0xf6),
             });
@@ -375,19 +416,25 @@ impl Host {
         self.done(shelf, &answer, &mut State::new())
     }
     /// The topics that each payload can reach and how, and what it counts at most.
-    pub fn bound(&mut self, place: &Place, payloads: &[&[u8]]) -> Vec<(u64, Vec<(String, String)>)> {
+    pub fn bound(&mut self, place: &Place, payloads: &[&[u8]]) -> Vec<Bound> {
         let fact = |payload: &&[u8], out: &mut Vec<u8>| Map::new().bytes("payload", payload).bytes("seal", &[]).write(out);
         let answer = self.call(&place.message("bound", false).list("facts", payloads, fact).encode());
         let mut f = Fields::open(&answer).unwrap();
         assert_eq!(f.text("kind").unwrap(), "bounds");
         f.maps("facts", |f| {
             let uses = f.list("uses", |r| {
-                r.tuple(2)?;
-                Ok((r.text()?.to_owned(), r.text()?.to_owned()))
+                let n = r.array()?;
+                let (name, how, turn) = (r.text()?.to_owned(), r.text()?.to_owned(), if n > 2 { u64::read(r)? } else { 0 });
+                assert!(n == 2 || (n == 3 && turn > 0));
+                assert!(["read", "fixed", "write", "spend", "add"].contains(&&how[..]));
+                Ok((name, how, turn))
             })?;
             assert!(uses.windows(2).all(|two| two[0].0 < two[1].0));
-            assert!(f.get::<u64>("room")? >= 16 << 20);
-            Ok((f.get("fuel")?, uses))
+            let room = f.get("room")?;
+            assert!(room >= 16 << 20);
+            let signers = f.list("signers", |r| Ok(r.bytes()?.to_vec()))?;
+            assert!(signers.windows(2).all(|two| two[0] < two[1]));
+            Ok(Bound { fuel: f.get("fuel")?, room, uses, signers })
         }).unwrap()
     }
     pub fn run(&mut self, shelf: &mut Shelf, place: &Place, state: &State, facts: &[Fact], wants: Wants) -> Done {
@@ -395,10 +442,12 @@ impl Host {
         let bounds = self.bound(place, &facts.iter().map(|f| &f.payload[..]).collect::<Vec<_>>());
         // Each with whether anybody looks what is there
         let mut topics = BTreeMap::<String, bool>::new();
-        for (name, how) in bounds.iter().flat_map(|(_, uses)| uses) {
+        for (name, how, _) in bounds.iter().flat_map(|b| &b.uses) {
             *topics.entry(name.clone()).or_default() |= how != "add" || !wants.merges;
         }
         self.open = topics.keys().cloned().collect();
+        WANTED.take();
+        self.signers = Some(facts.iter().filter_map(|f| f.author.clone()).chain(bounds.iter().flat_map(|b| b.signers.clone())).collect());
         let named: Vec<Vec<u8>> = topics.iter().map(|(name, seen)| if *seen { place.topic(name, state.get(name), true) } else { Map::new().text("name", name).value("unseen", &true) }.encode()).collect();
         self.facts = facts.len();
         let message = place.message("run", true).number("sinceMs", facts.first().map_or(0, |f| f.at_ms)).list("facts", facts, Fact::write).value("each", &wants.each);
@@ -407,7 +456,7 @@ impl Host {
         let message = if wants.trace == Some("evidence") { message.value("neighbours", &true) } else { message };
         let ready = self.send(shelf, &message.encode());
         assert_eq!(kind(&ready), "ready", "{:?}", String::from_utf8_lossy(&ready));
-        let judged: Vec<Judged> = facts.iter().zip(&bounds).map(|(_, (most, _))| {
+        let judged: Vec<Judged> = facts.iter().zip(&bounds).map(|(_, Bound { fuel: most, .. })| {
             let answer = self.next(shelf);
             let mut f = Fields::open(&answer).unwrap();
             assert_eq!(f.text("kind").unwrap(), "judged", "{:?}", String::from_utf8_lossy(&answer));
@@ -419,6 +468,7 @@ impl Host {
         let before = self.given;
         let answer = self.next(shelf);
         self.late = self.given - before;
+        self.signers = None;
         let mut done = Done { judged, ..self.done(shelf, &answer, &mut state) };
         // What only came in, in the order of the facts
         let mut adds = BTreeMap::<String, Vec<Vec<u8>>>::new();
@@ -445,7 +495,8 @@ impl Host {
     }
     /// What it says of a step, in its own words.
     pub fn judge(&mut self, shelf: &Shelf, place: &Place, state: &State, fact: &Fact, evidence: &[u8], keys: Option<&[u8]>, committed: Option<&Id>) -> Vec<u8> {
-        self.open = self.bound(place, &[&fact.payload]).remove(0).1.into_iter().map(|(name, _)| name).collect();
+        self.signers = None;
+        self.open = self.bound(place, &[&fact.payload]).remove(0).uses.into_iter().map(|(name, ..)| name).collect();
         let topics: Vec<Vec<u8>> = self.open.iter().map(|name| place.topic(name, state.get(name), false).encode()).collect();
         self.facts = 1;
         let message = place.message("judge", false).list("topics", &topics, |t, out| out.extend(t)).put("fact", |out| fact.write(out)).bytes("evidence", evidence);
@@ -496,7 +547,7 @@ fn take_rows(answer: &[u8], tables: &mut BTreeMap<String, Table>, count: &mut us
         let (table, key) = (r.text("table")?.to_owned(), r.bytes("key")?.to_vec());
         let labels = r.map("labels", |l| {
             let mut labels = BTreeMap::new();
-            for name in ["asset", "contract", "grantor", "named", "owner", "price"] {
+            for name in ["asset", "named", "owner", "price", "thing", "program"] {
                 if let Some(ids) = l.some::<Vec<Id>>(name)? {
                     ensure(!ids.is_empty())?;
                     labels.insert(name.to_owned(), ids);

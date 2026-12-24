@@ -1,4 +1,4 @@
-import ChronologLedger.GrantHistory
+import ChronologLedger.History
 import ChronologLedger.GenesisForm
 
 /-!
@@ -7,33 +7,30 @@ import ChronologLedger.GenesisForm
 
 namespace ChronologLedger
 
-open CRL (Program)
-
 /-- That what a state can have some of goes by different names: a hash of each definition, and one of each unit. -/
 def Apart (s : LedgerState) : Prop := ∀ x y, s.known x → s.known y → assetOf x.what = assetOf y.what → x = y
 
 private structure Starts (s : LedgerState) : Prop where
   good : Good s
-  bounded : Bounded s
   unburned : ∀ r, (s.supplyRecord r).totalBurned = 0
 
 /-- What is known stays known, so names that differ in the end differed before. -/
 private theorem apart_before {s t : LedgerState} (grows : ∀ y, s.known y → t.known y) (apart : Apart t) : Apart s :=
   fun x y hx hy => apart x y (grows x hx) (grows y hy)
 
-private theorem startProgram_ok {s t : LedgerState} {p : Program} (h : startProgram s p = .ok t) :
+private theorem startProgram_ok {s t : LedgerState} {p : ByteArray} (h : startProgram s p = .ok t) :
     (∀ y, s.known y → t.known y) ∧ (Starts s → Starts t) := by
   simp only [startProgram, bind_ok, Except.ok.injEq] at h
   obtain ⟨_, _, rfl⟩ := h
-  exact ⟨fun _ h => h, fun ⟨g, b, u⟩ => ⟨⟨g.ids, g.accounts, g.laid, g.lies, g.units, g.supply⟩, b, u⟩⟩
+  exact ⟨fun _ h => h, fun ⟨g, u⟩ => ⟨⟨g.accounts, g.laid, g.lies, g.units, g.supply⟩, u⟩⟩
 
 private theorem startResource_ok {s t : LedgerState} {d : ResourceDescriptor} (h : startResource s d = .ok t) :
     (∀ y, s.known y → t.known y) ∧ (Apart t → Starts s → Starts t) := by
   simp only [startResource, bind_ok, require_ok, Except.ok.injEq] at h
-  obtain ⟨_, _, _, new, _, _, rfl⟩ := h
+  obtain ⟨_, _, _, new, rfl⟩ := h
   have grows : ∀ y, s.known y → LedgerState.known { s with definitions := d :: s.definitions, supply := { resourceId := d.resourceId } :: s.supply } y :=
     fun y ⟨⟨x, hx, e⟩, m⟩ => ⟨⟨x, List.mem_cons_of_mem _ hx, e⟩, m⟩
-  refine ⟨grows, fun apart ⟨good, bounded, unburned⟩ => ?_⟩
+  refine ⟨grows, fun apart ⟨good, unburned⟩ => ?_⟩
   -- Nothing was there of what is defined only now
   have empty : s.held (s.partOf d.resourceId) = 0 := held_none good.lies fun y hy => by
     rw [Bool.eq_false_iff]
@@ -52,7 +49,7 @@ private theorem startResource_ok {s t : LedgerState} {d : ResourceDescriptor} (h
       rw [unburned, three, ← one]
       simp [LedgerState.supplyRecord, supplyOf]
     · simp [LedgerState.supplyRecord, supplyOf, h]
-  refine ⟨⟨good.ids, good.accounts, good.laid, ⟨fun x hx => ?_, fun x hx => ?_⟩, fun y hy hu => ?_, fun r => ?_⟩, bounded, fun r => (same r).1.trans (unburned r)⟩
+  refine ⟨⟨good.accounts, good.laid, ⟨fun x hx => ?_, fun x hx => ?_⟩, fun y hy hu => ?_, fun r => ?_⟩, fun r => (same r).1.trans (unburned r)⟩
   · obtain ⟨y, hy, e⟩ := good.lies.1 x hx; exact ⟨y, grows y hy, e⟩
   · obtain ⟨y, hy, e⟩ := good.lies.2 x hx; exact ⟨y, grows y hy, e⟩
   · show s.held _ ≤ 1
@@ -134,7 +131,7 @@ private theorem startAccount_ok {tx : Digest32} {s t : LedgerState} {w : StartAc
       rcases (marks _ _).mp (m u hu) with ⟨e, e'⟩ | old
       · left; cases y; cases hw : w.supply; simp_all [r]
       · exact .inr ⟨a, fun v hv => by rw [hu] at hv; cases hv; exact old⟩
-  refine ⟨grows, fun apart ⟨good, bounded, unburned⟩ => ?_⟩
+  refine ⟨grows, fun apart ⟨good, unburned⟩ => ?_⟩
   have positive : 0 < w.amount.val := by
     unfold StartAccount.isNew at isNew; split at isNew
     · omega
@@ -166,7 +163,7 @@ private theorem startAccount_ok {tx : Digest32} {s t : LedgerState} {w : StartAc
     simp only [LedgerState.supplyRecord]
     rw [show t.supply = _ from rfl, supplyOf_put s.supply { resourceId := r, totalMinted := n, circulating := n }]
     split <;> rfl
-  refine ⟨⟨good.ids, is ▸ setBalance_tidy good.accounts _ _, good.laid, ⟨fun x hx => ?_, fun x hx => ?_⟩, fun y hy hu => ?_, fun q => ?_⟩, bounded, fun q => ?_⟩
+  refine ⟨⟨is ▸ setBalance_tidy good.accounts _ _, good.laid, ⟨fun x hx => ?_, fun x hx => ?_⟩, fun y hy hu => ?_, fun q => ?_⟩, fun q => ?_⟩
   · rcases List.mem_cons.mp hx with rfl | hx
     · exact ⟨_, mine, rfl⟩
     · obtain ⟨y, hy, e⟩ := good.lies.1 x (List.mem_filter.mp hx).1; exact ⟨y, grows y hy, e⟩
@@ -212,24 +209,14 @@ private theorem startAccount_ok {tx : Digest32} {s t : LedgerState} {w : StartAc
     · rfl
     · exact unburned q
 
-private theorem startObject_ok {s t : LedgerState} {o : VersionedObject} (h : startObject s o = .ok t) :
+private theorem startThing_ok {s t : LedgerState} {x : StartThing} (h : startThing s x = .ok t) :
     (∀ y, s.known y → t.known y) ∧ (Starts s → Starts t) := by
-  simp only [startObject, bind_ok, require_ok, Except.ok.injEq] at h
-  obtain ⟨_, ⟨free, _⟩, _, _, _, _, _, _, _, _, _, _, grants, hg, rfl⟩ := h
-  refine ⟨fun _ h => h, fun ⟨g, b, u⟩ => ⟨⟨?_, g.accounts, g.laid, g.lies, g.units, g.supply⟩, fun id r hr => ?_, u⟩⟩
-  · refine List.nodup_cons.mpr ⟨fun mem => ?_, g.ids⟩
-    obtain ⟨x, hx, e⟩ := List.mem_map.mp mem
-    simp only [LedgerState.object?, List.find?_eq_none] at free
-    exact free x hx (by simpa using e)
-  · unfold startGrant at hg
-    split at hg
-    · cases hg; exact b id r hr
-    · simp only [bind_ok, Except.ok.injEq] at hg
-      obtain ⟨_, _, _, _, _, _, _, _, rfl⟩ := hg
-      simp only [look_put] at hr
-      split at hr
-      · cases hr; exact ⟨fun _ _ => Nat.zero_le _, fun _ _ => Nat.zero_le _⟩
-      · exact b id r hr
+  simp only [startThing, bind_ok, Except.ok.injEq] at h
+  obtain ⟨_, _, _, _, rfl⟩ := h
+  exact ⟨fun _ h => h, fun ⟨g, u⟩ => ⟨⟨g.accounts, g.laid, g.lies, g.units, g.supply⟩, u⟩⟩
+
+theorem empty_good (logId : Digest32) (domainId : String) : Good { logId, domainId } :=
+  ⟨⟨by simp, by simp⟩, ⟨by simp, by simp⟩, ⟨by simp, by simp⟩, fun _ ⟨⟨_, h, _⟩, _⟩ => (by cases h), fun _ => ⟨rfl, show 0 < maxCirculating by decide, by simp [LedgerState.held, inAccounts, inRows, LedgerState.supplyRecord, supplyOf]⟩⟩
 
 /-- What each step keeps, given that the end has it, all of them keep. -/
 private theorem steps_starts {α : Type} {f : LedgerState → α → Result LedgerState}
@@ -244,25 +231,22 @@ private theorem steps_starts {α : Type} {f : LedgerState → α → Result Ledg
     exact ⟨fun y h => g2 y (g1 y h), fun apart start => k2 apart (k1 (apart_before g2 apart) start)⟩
 
 /-- **Every genesis `genesisState` accepts satisfies every hypothesis** of the theorems over runs:
-    whatever programs, definitions, balances, objects and capabilities the ledger starts with. -/
-theorem genesis_sound {g : Genesis} {s : LedgerState} (h : genesisState g = .ok s) (apart : Apart s) : Good s ∧ Bounded s := by
+    whatever programs, things, definitions and balances the ledger starts with. -/
+theorem genesis_sound {g : Genesis} {s : LedgerState} (h : genesisState g = .ok s) (apart : Apart s) : Good s := by
   simp only [genesisState, bind_ok] at h
   obtain ⟨s1, h1, s2, h2, s3, h3, h4⟩ := h
-  obtain ⟨good, bounded⟩ := empty_sound g.logId g.domainId
   obtain ⟨_, k1⟩ := steps_starts (fun h => ⟨(startProgram_ok h).1, fun _ => (startProgram_ok h).2⟩) h1
-  obtain ⟨g2, k2⟩ := steps_starts startResource_ok h2
-  obtain ⟨g3, k3⟩ := steps_starts startAccount_ok h3
-  obtain ⟨g4, k4⟩ := steps_starts (fun h => ⟨(startObject_ok h).1, fun _ => (startObject_ok h).2⟩) h4
+  obtain ⟨g2, k2⟩ := steps_starts (fun h => ⟨(startThing_ok h).1, fun _ => (startThing_ok h).2⟩) h2
+  obtain ⟨g3, k3⟩ := steps_starts startResource_ok h3
+  obtain ⟨g4, k4⟩ := steps_starts startAccount_ok h4
   have a3 := apart_before g4 apart
   have a2 := apart_before g3 a3
-  have last := k4 apart (k3 a3 (k2 a2 (k1 (apart_before g2 a2) ⟨good, bounded, fun _ => rfl⟩)))
-  exact ⟨last.good, last.bounded⟩
+  exact (k4 apart (k3 a3 (k2 a2 (k1 (apart_before g2 a2) ⟨empty_good g.logId g.domainId, fun _ => rfl⟩)))).good
 
 /-- Whatever a genesis says, a ledger that starts satisfies every hypothesis of the theorems over runs. -/
-theorem start_sound {p : Place} {raw : ByteArray} {s : LedgerState} (h : startLedger p raw = .ok s) (apart : Apart s) :
-    Good s ∧ Bounded s := by
+theorem start_sound {p : Place} {raw : ByteArray} {s : LedgerState} (h : startLedger p raw = .ok s) (apart : Apart s) : Good s := by
   simp only [startLedger, bind_ok] at h
-  obtain ⟨⟨g, ps⟩, _, programs, _, h⟩ := h
+  obtain ⟨_, _, h⟩ := h
   exact genesis_sound h apart
 
 end ChronologLedger

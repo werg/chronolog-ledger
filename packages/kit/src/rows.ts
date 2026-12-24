@@ -1,6 +1,6 @@
-import { compareBytes, onceId, sha256, unitAsset, type LaidRow, type Named, type RowTerms } from '@chronolog-ledger/core'
-import { actFor, type Party, type Sum } from './accounts.js'
-import type { IntentPlan, RowTo, Taking } from './intent.js'
+import { onceId, sha256, unitAsset, type LaidRow, type Named, type RowTerms } from '@chronolog-ledger/core'
+import { accountOf, type Sum } from './accounts.js'
+import type { Asking, IntentPlan, Party, Taking } from './intent.js'
 
 /**
  * What somebody sets aside or offers (Spec 17 §2): a row of theirs that says itself how it may leave. It stays theirs, the kernel looks after its terms, and no
@@ -14,15 +14,14 @@ export const DAY_MS = 86_400_000n
 export const dayOf = (ms: bigint): bigint => ms / DAY_MS
 export const untilDay = (ms: bigint): Until => ({ kind: 'day', number: dayOf(ms) })
 export const FOR_GOOD: Until = { kind: 'day', number: (1n << 64n) - 1n }
-/** Somebody by name. `me`: whoever lays the row. An output of the same plan, by its place, for a contract that begins there. */
-export const named = (who: Uint8Array | 'me' | { output: number }): Named => who === 'me' ? { kind: 'layer' } : 'output' in Object(who) ? { kind: 'output', index: (who as { output: number }).output }
-  : { kind: 'one', principalId: who as Uint8Array }
+/** Somebody by name. `me`: whoever lays the row. A number: the thing that begins with that one of the plan's `asks`. */
+export const named = (who: Uint8Array | 'me' | number): Named => who === 'me' ? { kind: 'layer' } : typeof who === 'number' ? { kind: 'ask', index: who } : { kind: 'one', principalId: who }
 type Who = Parameters<typeof named>[0]
 
 export interface SetAside {
   from: Party
   sum: Sum
-  /** Who decides: a person or a contract. */
+  /** Who decides: a person or a thing. */
   by: Who
   /** Where alone it may go, besides back. */
   only?: Who
@@ -32,11 +31,11 @@ export interface SetAside {
   /** Whether its owner can't have it back before `until`. */
   bound?: boolean
   /** Whose the row is. Yours, unless you give it away under terms: a fare that is the driver's already and may only go back. */
-  owner?: RowTo
+  owner?: Uint8Array | Asking
 }
-const lay = (from: Party, sum: Sum, terms: RowTerms, owner: RowTo | undefined, form: RowTerms | null = null): IntentPlan => {
-  const { who, signers, refs, judged, once } = actFor(from)
-  return { ...once && { once }, signers, refs, takes: [{ from: { owner: who, resourceId: sum.resourceId }, amount: sum.amount, to: owner ?? who, laid: { terms, form }, ...judged }] }
+const lay = (from: Party, sum: Sum, terms: RowTerms, owner: Uint8Array | Asking | undefined, form: RowTerms | null = null): IntentPlan => {
+  const who = accountOf(from)
+  return { takes: [{ from: { owner: who, resourceId: sum.resourceId }, amount: sum.amount, to: owner ?? who, by: from, laid: { terms, form } }] }
 }
 /** The terms of `setAside`, for whoever reads a row or lays several. It costs whoever takes it nothing. */
 export const asideTerms = (t: Omit<SetAside, 'from' | 'owner'>): RowTerms => ({ by: named(t.by), of: t.sum.resourceId, least: 0n, per: null, only: t.only ? named(t.only) : null,
@@ -44,7 +43,7 @@ export const asideTerms = (t: Omit<SetAside, 'from' | 'owner'>): RowTerms => ({ 
 export const setAside = (t: SetAside): IntentPlan => lay(t.from, t.sum, asideTerms(t), t.owner)
 /**
  * An allowance out of an account that is a key's: so much for `to`, until its owner takes it back. For an amount per period, a list of limits or leave to pass
- * part of it on, the account is a `person` or a treasury, and what it gives is a right to spend (`allow`).
+ * part of it on, the account is one of the account program, and what it gives is a right (`grant`).
  */
 export const purse = (t: { from: Party; to: Uint8Array; sum: Sum; until: Until; only?: Uint8Array }): IntentPlan => setAside({ ...t, by: t.to })
 /** An amount that only `to` can have, all or part, and that is `from`'s again on the day it ends. What it is for is said by its `once` (`onceFor`). */
@@ -74,29 +73,27 @@ export const sell = (t: Sale): IntentPlan => lay(t.from, t.sum, saleTerms(t), un
 export const priceOf = ({ laid: { terms: { least, per } } }: LaidRow, amount: bigint): bigint => per === null ? least : (amount + per - 1n) / per * least
 
 export interface LyingRow { rowId: Uint8Array; row: LaidRow }
-/** Take `amount` out of a row for `by`, and pay its owner what that costs. With `to`, somebody else gets it. */
-export function takeFrom({ rowId, row }: LyingRow, amount: bigint, by: Party, to?: RowTo): IntentPlan {
-  const { who, signers, refs, judged, once } = actFor(by), price = priceOf(row, amount), { terms, form } = row.laid
+const out = ({ rowId, row }: LyingRow, amount: bigint, to: Uint8Array | Asking, by: Party): Taking => {
   if (amount <= 0n || amount > row.amount) throw new TypeError('row: amount')
-  const pays: Taking[] = price ? [{ from: { owner: who, resourceId: terms.of }, amount: price, to: row.owner, laid: form && { terms: form, form: null }, ...judged }] : []
-  return { ...once && { once }, signers, refs, takes: [{ from: { rowId }, amount, by: who, to: to ?? who, ...judged }, ...pays] }
+  return { from: { rowId, resourceId: row.resourceId }, amount, to, by }
+}
+/** Take `amount` out of a row for `by`, and pay its owner what that costs. With `to`, somebody else gets it. */
+export function takeFrom(lying: LyingRow, amount: bigint, by: Party, to?: Uint8Array | Asking): IntentPlan {
+  const who = accountOf(by), { owner, laid: { terms, form } } = lying.row, price = priceOf(lying.row, amount)
+  return { takes: [out(lying, amount, to ?? who, by), ...price ? [{ from: { owner: who, resourceId: terms.of }, amount: price, to: owner, by, laid: form && { terms: form, form: null } }] : []] }
 }
 /** Give `amount` of a row back to its owner, as whoever may let it go or as the owner, for whom it is free again. */
-export function handBack({ rowId, row }: LyingRow, by: Party, amount = row.amount): IntentPlan {
-  const { who, signers, refs, judged, once } = actFor(by)
-  return { ...once && { once }, signers, refs, takes: [{ from: { rowId }, amount, by: who, to: row.owner, ...judged }] }
-}
+export const handBack = (lying: LyingRow, by: Party, amount = lying.row.amount): IntentPlan => ({ takes: [out(lying, amount, lying.row.owner, by)] })
 /** What is held for `payee`: they keep `amount`, and the rest goes back at once. */
 export function capture(held: LyingRow, payee: Party, amount: bigint): IntentPlan {
-  const { who, signers, refs, judged, once } = actFor(payee), { rowId, row } = held, rest = row.amount - amount
+  const rest = held.row.amount - amount
   if (amount < 0n || rest < 0n) throw new TypeError('row: amount')
-  const part = (n: bigint, to: Uint8Array): Taking[] => n ? [{ from: { rowId }, amount: n, by: who, to, ...judged }] : []
-  return { ...once && { once }, signers, refs, takes: [...part(amount, who), ...part(rest, row.owner)] }
+  return { takes: [...amount ? [out(held, amount, accountOf(payee), payee)] : [], ...rest ? [out(held, rest, held.row.owner, payee)] : []] }
 }
 
-export interface SwapSide { who: Uint8Array; gives: readonly Sum[] }
-/** Two people exchange what they have. Both sign; neither can get only half. */
-export const swap = (a: SwapSide, b: SwapSide): IntentPlan => ({ signers: [a.who, b.who].sort(compareBytes),
-  takes: ([[a, b], [b, a]] as const).flatMap(([x, y]) => x.gives.map(({ resourceId, amount }) => ({ from: { owner: x.who, resourceId }, amount, to: y.who }))) })
+export interface SwapSide { who: Party; gives: readonly Sum[] }
+/** Two exchange what they have. Both agree; neither can get only half. */
+export const swap = (a: SwapSide, b: SwapSide): IntentPlan =>
+  ({ takes: ([[a, b], [b, a]] as const).flatMap(([x, y]) => x.gives.map(({ resourceId, amount }) => ({ from: { owner: accountOf(x.who), resourceId }, amount, to: accountOf(y.who), by: x.who }))) })
 /** One unit of a collection, as it lies in accounts and rows. */
 export const unitOf = (collection: Uint8Array, unit: Uint8Array): Sum => ({ resourceId: unitAsset(collection, unit), amount: 1n })

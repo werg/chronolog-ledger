@@ -5,7 +5,6 @@
   "type": "module",
   "dependencies": {
     "@chronolog-ledger/core": "workspace:*",
-    "@chronolog-ledger/crl-ref": "workspace:*",
     "@chronolog-ledger/kit": "workspace:*",
     "@chronolog-ledger/ledger-program": "workspace:*",
     "@chronolog-ledger/runtime": "workspace:*",

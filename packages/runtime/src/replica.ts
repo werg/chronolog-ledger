@@ -3,17 +3,18 @@
  * hostless replicas and starting one from a checkpoint.
  */
 import {
-  buildLogGenesis, createBuiltinRuntime, encodeCheckpointBundle, isSequencePolicy, LogSession, putGenesis, SEQUENCE_REGISTRY, signCheckpointClaim, STANDARD_USES,
+  AUTHORITY_DOMAIN, buildLogGenesis, createBuiltinRuntime, encodeCheckpointBundle, isSequencePolicy, LogSession, putGenesis, SEQUENCE_REGISTRY, STANDARD_USES,
   type AuthorityAssertion, type DomainLogGenesis, type DomainOptions, type SequencePolicy, type SettlementPolicy,
 } from '@chronolog/peer-session'
+import { loadCommitteeEngine } from '@chronolog/peer-session/native'
 import { ContentAddressedStore, MemoryBytesStore, QuickJsSandbox, type BytesStore } from '@chronolog/peer-session/kernel'
+import { historyOf, takeHistory } from './history.js'
 import { LedgerSession, TRANSITION, type LedgerHost } from './ledger-session.js'
 import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, LEDGER_TOPICS } from './topics.js'
 
 // Chronolog's peer API the ledger's callers use with a session, re-exported from the pinned build.
 export {
-  admitAs, checkpointStateRoot, createLogIdentity, decodeCheckpointBundle, encodeCheckpointBundle, reconcilePeerSessions, signCheckpointClaim,
-  verifyCheckpointClaim, type AnchorStatement, type DomainLogGenesis, type DomainOptions, type LogCheckpointBundle, type SequencePolicy, type SettlementPolicy,
+  admitAs, committeePolicy, createLogIdentity, decodeCheckpointBundle, encodeCheckpointBundle, notaryPolicy, reconcilePeerSessions, type DomainLogGenesis, type DomainOptions, type LogCheckpointBundle, type SequencePolicy, type SettlementPolicy,
 } from '@chronolog/peer-session'
 
 type SessionOptions = ConstructorParameters<typeof LogSession>[0]
@@ -28,13 +29,13 @@ export interface LedgerLogOptions {
   /**
    * Who makes the ledger domain final when it is not `finality`. A `SequencePolicy` (`sequencerPolicy`,
    * `bftPolicy`, `crashQuorumPolicy`) also puts the domain on the `settled-sequence` lane: its order is
-   * then the one its members certify and no longer the order of the facts' own times.
+   * then the one its members certify and no longer the order of the entries' own times.
    */
   readonly ledgerFinality?: SettlementPolicy | SequencePolicy
   /**
    * Who makes the log's authority domain final when it is not `finality`. Nothing settles on the
    * `settled-sequence` lane before the authority is final past it, so there these should be the
-   * ledger's members, with a short window (`slackMs`).
+   * ledger's members, with a short wait (`quietMs`).
    */
   readonly authorityFinality?: SettlementPolicy
   /**
@@ -71,8 +72,14 @@ export interface LedgerSessionOptions {
   /** For whoever orders the ledger: the key that does it and nothing else (`Orderer.orders`), and the journal of all it signed. Without a journal it cannot take a seat (`takeSeat`). */
   readonly orderingKey?: SessionOptions['orderingKey']
   readonly signing?: SessionOptions['signing']
+  /** How long whoever takes the order over from others gathers what those had settled, before their own first batch (default: ten minutes). */
+  readonly gatherMs?: SessionOptions['gatherMs']
   readonly now?: () => number
+  /** How it waits for other voters, for who gives a `now` that isn't the system's. */
+  readonly after?: SessionOptions['after']
   readonly domain?: string
+  /** The kit's `account` (`loadContract`), for whoever reviews with a `Wallet` what such accounts are asked. */
+  readonly accountProgram?: Uint8Array
   /** Where the replica keeps what it holds, to go on from there when it is opened again (default: only in memory). */
   readonly store?: BytesStore
   /** Content this replica is given with it, such as the ledger's program and its genesis. What it lacks it asks linked peers for, and waits with the entries until it has it. */
@@ -83,7 +90,7 @@ export interface LedgerSessionOptions {
 const hostless = (session: LogSession, genesis: DomainLogGenesis, cas: ContentAddressedStore, domain: string): LedgerHost => ({
   session, genesis, cas,
   async write(topic, input, write) {
-    const { factId } = await session.authorCommand({ domain, topic, command: TRANSITION, input, ...write })
+    const { factId } = await session.authorCommand({ domain, topic, command: TRANSITION, input, ...write, approved: true })
     await session.foldsHeld()
     return factId
   },
@@ -94,35 +101,29 @@ export async function openLedger({ genesis, identity, domain = LEDGER_DOMAIN, co
   const cas = new ContentAddressedStore({ store: options.store ?? new MemoryBytesStore() })
   // The content goes in first: a replica opened again folds what it holds at once
   for (const bytes of content) await putGenesis(cas, bytes)
-  const { now, store, orderingKey, signing } = options
-  const session = await LogSession.open({ logId: genesis.logId, genesis, identity, domains: genesis.domains, modules: { cas, sandbox: new QuickJsSandbox({ builtins: createBuiltinRuntime({}) }) },
-    ...(now && { now }), ...(store && { store }), ...(orderingKey && { orderingKey }), ...(signing && { signing }) })
-  return LedgerSession.over(hostless(session, genesis, cas, domain), { domain })
+  const { now, after, store, orderingKey, gatherMs, signing, accountProgram } = options
+  const session = await LogSession.open({ logId: genesis.logId, genesis, identity, domains: genesis.domains, engine: loadCommitteeEngine, modules: { cas, sandbox: new QuickJsSandbox({ builtins: createBuiltinRuntime({}) }) },
+    ...(now && { now }), ...(after && { after }), ...(store && { store }), ...(orderingKey && { orderingKey }), ...(gatherMs !== undefined && { gatherMs }), ...(signing && { signing }) })
+  return LedgerSession.over(hostless(session, genesis, cas, domain), { domain, ...(accountProgram && { accountProgram }) })
 }
 
 /**
- * Start a fresh replica of the ledger domain from `source`'s checkpoint instead of its history:
- * `source` exports the domain's final fold (`exportCheckpoint`), `signer` (an owner or admin of the
- * log) signs the claim over its root (`signCheckpointClaim`), and the bundle (`encodeCheckpointBundle`)
- * goes to the new replica peer to peer, with the authority domain's facts and anchors it checks the
- * claim against. The new replica verifies the claim and the signer's role at the cut and installs
- * the base (`installCheckpoints`); later facts reach it by `reconcilePeerSessions` as usual.
+ * Start a fresh replica of the ledger domain from `source`'s checkpoint instead of its history: `source` exports the domain's
+ * final state (`exportCheckpoint`), `signers` say that it is so (replicas of those who sign the log's states, its owners by default),
+ * and the bundle goes to the new replica with the log's authority, against which it checks who may say that. It takes the state
+ * only if enough of them did, and gets later entries by `reconcilePeerSessions` as usual.
  *
  * A checkpoint names its state by the root, and a reader fetches the parts it looks at, and the program that the log
  * binds, from a host or a linked peer. So the new replica needs a link to one that has them (`PeerFactLink`), or `content` to begin with.
  */
-export async function installLedgerCheckpoint(source: LedgerSession, target: LedgerSession,
-    signer: { readonly publicKey: Uint8Array; readonly signingSeed: Uint8Array }) {
+export async function installLedgerCheckpoint(source: LedgerSession, target: LedgerSession, signers: readonly LedgerSession[] = [source]) {
   const bundle = await source.exportCheckpoint()
   if (!bundle) throw new Error('CHECKPOINT_NOT_FINAL')
-  const claim = signCheckpointClaim(signer, { logId: source.session.logId, domain: source.domain,
-    throughMs: bundle.header.throughMs, stateRoot: bundle.stateRoot })
-  const bytes = encodeCheckpointBundle(bundle)
-  await source.session.holdEarlier('authority')
-  const authority = source.session.heldFacts('authority')
+  const said = (await Promise.all(signers.map(s => s.session.signCheckpoint(bundle.base)))).filter(c => c !== null), [first] = said
+  if (!first) throw new Error('CHECKPOINT_UNSIGNED: none of these signs the states of this log')
+  const authority = await historyOf(source.session, AUTHORITY_DOMAIN)
   if (!authority) throw new Error('CHECKPOINT_AUTHORITY_HISTORY_MISSING')
-  await target.session.ingestPeerFacts('authority', authority)
-  await target.session.ingestPeerAnchors('authority', source.session.anchorStatements('authority'))
-  const result = await target.session.installCheckpoints([{ checkpoint: { throughMs: claim.throughMs, stateRoot: claim.stateRoot, claim }, bundle: bytes }])
-  return { ...result, claim, bundle: bytes }
+  await takeHistory(target.session, AUTHORITY_DOMAIN, authority)
+  const checkpoint = { ...first, votes: said.flatMap(c => c.votes) }, bytes = encodeCheckpointBundle(bundle)
+  return { ...await target.session.installCheckpoints([{ checkpoint, bundle: bytes }]), checkpoint, bundle: bytes }
 }

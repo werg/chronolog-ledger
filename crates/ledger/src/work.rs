@@ -1,39 +1,31 @@
 //! What a transition costs whoever runs it, counted from the transition and what comes with it alone, before
 //! anything is looked up (`formal/lean/ChronologLedger/Work.lean`, Spec 03 §2.2).
 //!
-//! One unit is one step of a predicate. Every part whose size the sender chooses has a price, each for its
+//! One unit of a program is `UNIT` instructions of its metered module. Every part whose size the sender chooses has a price, each for its
 //! dearest kind, so that no transition takes a replica much longer than its count says. How much longer is
 //! measured (`conformance/work.test.ts`).
 use crate::cbor::{decode_part, whole};
 use crate::judge::CHECKABLE_FUEL;
-use crate::types::{IntentBody, ReadOnlyRef, TransitionIntent};
+use crate::types::{IntentBody, TransitionIntent};
 use alloc::rc::Rc;
 
-/// The transition by itself, with its receipts.
-pub const TRANSITION: u64 = 2_000;
+/// An entry by itself, also one that cannot be read: its signature, what the ledger goes by, and its mark.
+pub const ENTRY: u64 = 5_000;
 /// Reading and hashing a byte. It covers the signatures too: each needs 3,309 bytes of its own.
 pub const BYTE: u64 = 1;
 /// A byte of evidence, which may be a great many small steps.
 pub const EVIDENCE_BYTE: u64 = 3;
 /// A row of a few hundred bytes read and written, and the definition of what it holds.
 pub const ROW: u64 = 1_000;
-/// An object with all that is in it, or a capability with all it came from.
-pub const OBJECT: u64 = 10_000;
-/// Reading and checking a program, and making what a predicate sees.
-pub const PREDICATE: u64 = 40_000;
-
-/// The work of a transition that brings `bytes`, without the steps of its predicates and without evidence.
+/// Instructions for one unit of a thing's program (Spec 04 §5).
+pub const UNIT: u64 = 500;
+/// Making an instance of a program, or taking in a new one. Each thing that is asked is shown all that the transition brings, so its bytes count once more for each.
+pub const ASK: u64 = 40_000;
+/// The work of a transition that brings `bytes`, beside what they cost anyway. Everybody pays for the work they name, so that no count rests on how a program was run.
 fn work(b: &IntentBody, bytes: usize) -> u64 {
-    let refs = |f: fn(&ReadOnlyRef) -> bool| b.refs.iter().filter(|r| f(r)).count();
-    let rows = b.rows.len() + b.takes.len() + b.wants.len() + b.definitions.len() + refs(|r| matches!(r, ReadOnlyRef::Import { .. }));
-    let objects = refs(|r| matches!(r, ReadOnlyRef::Object { .. }));
-    let objects = objects + b.inputs.len() + b.outputs.len() + b.uses.len() + b.revocations.len();
-    let predicates = b.redeemers().count() + b.programs.len();
-    TRANSITION + BYTE * bytes as u64 + ROW * rows as u64 + OBJECT * objects as u64 + PREDICATE * predicates as u64
-}
-/// The most steps its predicates may take.
-pub fn steps(b: &IntentBody) -> u128 {
-    b.redeemers().map(|r| r.fuel_limit as u128).sum()
+    let rows = b.rows.len() + b.takes.len() + b.wants.len() + b.definitions.len() + b.imports.len();
+    let asked: u64 = b.asks.iter().map(|x| ASK + u64::from(x.units) + ROW * (u64::from(x.lays) + x.pays.len() as u64 + x.reads.len() as u64)).sum();
+    asked + BYTE * bytes as u64 * b.asks.len() as u64 + ROW * rows as u64 + ASK * b.programs.len() as u64
 }
 
 /// What stands under `name`, if these bytes are a value and that a map.
@@ -61,14 +53,14 @@ fn shown_cost(evidence: &[u8]) -> u64 {
     }
 }
 
-/// What the bytes alone cost: a transition over the ledger's limit with them is not even decoded. `bytes` is
-/// all it brings beside evidence: the intent, the keys, the statements and the imports.
+/// What an entry costs by its bytes alone: one over the ledger's limit with them is not even decoded. `bytes` is
+/// all it brings beside evidence: the intent, the statements and the imports.
 pub fn of_bytes(bytes: usize, evidence: &[Rc<[u8]>]) -> u64 {
-    BYTE * bytes as u64 + EVIDENCE_BYTE * evidence.iter().map(|e| e.len() as u64).sum::<u64>()
+    ENTRY + BYTE * bytes as u64 + EVIDENCE_BYTE * evidence.iter().map(|e| e.len() as u64).sum::<u64>()
 }
-/// The whole count, but for the steps its own predicates take.
+/// The whole count.
 pub fn count(b: &IntentBody, bytes: usize, evidence: &[Rc<[u8]>]) -> u64 {
-    work(b, bytes) + of_bytes(0, evidence) + evidence.iter().map(|e| shown_cost(e)).sum::<u64>()
+    of_bytes(bytes, evidence) + work(b, bytes) + evidence.iter().map(|e| shown_cost(e)).sum::<u64>()
 }
 /// The most a transition can count, told from its bytes alone, before anything is checked and whatever they are
 /// (`bound_holds`). Who puts transitions in order keeps the sum of these in bounds.
@@ -77,7 +69,5 @@ pub fn bound(limit: u64, intent: &[u8], bytes: usize, evidence: &[Rc<[u8]>]) -> 
     if least > limit {
         return least;
     }
-    decode_part::<TransitionIntent>(intent).map_or(least, |x| {
-        u64::try_from(count(&x.body, bytes, evidence) as u128 + steps(&x.body)).unwrap_or(u64::MAX)
-    })
+    decode_part::<TransitionIntent>(intent).map_or(least, |x| count(&x.body, bytes, evidence))
 }

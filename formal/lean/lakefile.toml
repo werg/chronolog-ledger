@@ -1,6 +1,6 @@
 name = "chronolog-ledger"
 version = "0.1.0"
-defaultTargets = ["ChronologLedger", "Checks", "crl-oracle"]
+defaultTargets = ["ChronologLedger", "Checks", "ledger-oracle"]
 
 [[lean_lib]]
 name = "ChronologLedger"
@@ -12,8 +12,8 @@ name = "Checks"
 
 [[lean_lib]]
 name = "Oracle"
-roots = ["Oracle.Calls", "Oracle.Contracts", "Oracle.Tree"]
+roots = ["Oracle.Tree"]
 
 [[lean_exe]]
-name = "crl-oracle"
+name = "ledger-oracle"
 root = "Oracle.Main"

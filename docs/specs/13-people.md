@@ -2,12 +2,25 @@
 
 Status: design for review, 23 December 2026. Nothing here is built. It belongs in the first release, together with the module of [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md).
 
+**Written before value lay in rows and contracts became programs** (2026-12-24, [03](03-RESOURCES-AND-AUTHORITY.md), [04](04-PROGRAMS.md)). What it says about persons and devices holds. Where it speaks of the old forms, read:
+
+| Here | Now |
+|---|---|
+| an object that somebody owns | a balance, a row that was laid, or a note in an `account` |
+| an object under a contract, its account (`objectPrincipal`) | a thing. Its id is its account |
+| inputs, outputs, withdrawals, references, redeemers | rows, takes and asks |
+| a capability, a permission with `SpendCap` | a right that an `account` gives, or a row with terms |
+| `requiredSigners` | `signers` |
+| what a person's consumed objects held (§5), the holder of an object (§12.3) | the owner of each row a take is from. A row says whose it is, so nothing has to be looked up |
+| a new term or target of the contracts' language (`canBeFrozen`, `Freeze`) | a field of the question |
+| `closeMs`, `finalMs`, `includeMs`, `posts.ts` | `waitMs` of a vault, and the terms of a `watch` ([06 §3](06-COMPOSITION-AND-MINIMAL-CORE.md), [07](07-DISPUTES.md)) |
+
 It rests on Spec 03 (what is owned, and the kernel), Spec 07 (vaults), Spec 12 (changing the program), and on two pages whose rules it does not repeat:
 
 - [14-TOPICS.md](14-TOPICS.md): where everything lies in the state, the form of the plain payment, the chain of a device's entries, free transactions;
 - [15-ONE-WAY-FOR-EACH-THING.md](15-ONE-WAY-FOR-EACH-THING.md): what keeps things from happening twice.
 
-It replaces the kit's `person` and `office` contracts, the roles of the log, the list of revoked keys and `authorityCutMs`. Section 16 lists what changes in the other pages.
+It replaces what was a `person` or an `office` contract, and is now an `account` with several members (Spec 04 §7). Section 16 lists what changes in the other pages.
 
 ## 1. The idea
 
@@ -23,13 +36,13 @@ It replaces the kit's `person` and `office` contracts, the roles of the log, the
 
 **Somebody has to close.** Everything here about removed devices and waiting times holds for what is final, and something is final only when nothing earlier can come any more. Two ways give that: windows that the members present close, and an agreed order. For the second, **one key is enough**: an owner's device, Namlu or another service, or a committee.
 
-- *With windows* everybody dates their own entries. A device can date one back by as much as the window is open (`slackMs`, a few seconds for money), and no further.
+- *In the order of the authors' times* everybody dates their own entries. A device can date one back to what the signers have closed: about a second while the log is in use, and to the last entry where nobody writes.
 - *In an agreed order* a single orderer who lies can leave entries out and date batches as they like, within what Spec 12 §4 says. So they could shorten a waiting time or open a new day early. They can never sign for a person, change a person's devices or move money.
 - *Where nobody closes anything*, a removed key can date an entry before its removal for ever. The runtime refuses a price there (`PRICE_NEEDS_CLOSING`). Without a price it warns whoever binds such a ledger (`LEDGER_WITHOUT_CLOSING`), and says it to everybody who opens it.
 
 ## 2. What the state holds
 
-Everything of one person lies in their topic, `account/<id>` (Spec 14 §2). An object's account has a topic of the same kind, without the rows for a person and devices.
+Everything of one person lies in their topic, `account/<id>` (Spec 14 §2). A contract has a topic of the same kind, without the rows for a person and devices.
 
 | Row | Its place in the topic | Row, greatest size | Who can change it |
 |---|---|---:|---|
@@ -37,7 +50,7 @@ Everything of one person lies in their topic, `account/<id>` (Spec 14 §2). An o
 | A device | the id of its main key | record, 64 | the device by what it enters, the person by changing it |
 | A balance | the asset's id | 17 | anyone can pay in |
 
-What else lies there (objects, permissions, the marks of `once`, what was used of the free transactions) is in Spec 14 §2 and §3 and Spec 15 §2.
+What else lies there (the marks of `once`, what was used of the free transactions) is in Spec 14 §2 and §3 and Spec 15 §2.
 
 ### 2.1 The person
 
@@ -113,7 +126,7 @@ A balance is a byte string of 16 bytes, the lowest first, and with its CBOR head
 
 - **Why `act` wherever a contract runs:** a contract sees that a person signed and not what for. A phone that may only pay could otherwise add its signature to a payment and release somebody's deposit with it.
 - **Why data needs `act`:** a limit counts resources only, so a deed would cost a stolen phone nothing to give away.
-- **What somebody lays or gives counts toward the limit** as if it were paid, and what a standing order lays does so on the day it is laid (§5). So a device with limits may have `grant`.
+- **What somebody lays or gives counts toward the limit** as if it were paid, and a standing order holds its amount out of the limit as long as it stands (§5). So a device with limits may have `grant`.
 - *Who may change the list of keys is no right in a card.* It goes by §4 alone, and there every standing device is alike.
 - A signer needs each right that applies. A missing one is `person:not_allowed`.
 - A contract sees persons (`tx.signers`). It never sees devices, and a person counts once.
@@ -121,7 +134,7 @@ A balance is a byte string of 16 bytes, the lowest first, and with its CBOR head
 
 ## 3. The first key
 
-`personId = principalId(firstKey) = H("chronolog/principal/v1", public key)`.
+`personId = principalId(firstKey)` (Spec 00 §2).
 
 A signature can say that it is the first key's (`kind: "first"`, §6.2). It counts only if **both** hold: the key's hash is the person's id, and the person's topic has under this id either no device row, or one with the person's id in place of a card's hash.
 
@@ -131,7 +144,7 @@ A signature can say that it is the first key's (`kind: "first"`, §6.2). It coun
 2. **No rule takes away a person's row, a device's row or a mark.** Persons and devices have no delete: their writes are "put", in all implementations. A person's row always has a device (§2.1), so there is no empty person to clean up.
 3. "There is no row" has to be shown. A row that a witness or a device lacks is `missing`, which is never an outcome (Spec 05 §6). Nobody can pass a hidden row off as none.
 4. Taking over the state under a new program checks and proves that it keeps all these rows, marks included (Spec 12 §5).
-5. A person's row is made in one way only: by the first key, while there is none. An object's account (`objectPrincipal`) has no key, so it can never have one.
+5. A person's row is made in one way only: by the first key, while there is none. A contract has no key, so it can never have one.
 
 **Another ledger is another person.** There somebody has no row, so a first key used twice would still speak for them. A device therefore makes a fresh first key for each ledger, **and fresh proof keys too:** it seals their private halves to the passkey's and the code's own keyring in the account, and deletes them. So nobody types anything in, and the ledgers don't show that it is one person. *For a name that nobody shall connect with the person* they lie in the names' own box instead, which helpers can't bring back (§10.2). A bad device gains nothing by that, since it names the proofs of a new ledger anyway. If somebody uses one key in several, the client writes their row in each, and removes a lost device in each. It says so where a person looks at their devices. This matters most for vaults: a vault that closes pays at home to the id that had the money away. So whoever holds something away has their row written at home too, before the first deposit.
 
@@ -205,7 +218,7 @@ yes  = { person: Id, key: bytes[1952], signature: bytes[3309] }       sorted by 
 
 A thief with the unlocked phone and the passkey makes a step at once. Two things stand against that.
 
-**A step can't raise what may be spent in a day.** For each asset, the limits of all devices after it add up to no more than before. Only two ways lead higher: **both proofs, at once,** or the wait. *Without this* a thief with two keys empties the account in the first minute, and going back is of no use.
+**A step can't raise what may be spent in a day.** For each asset, the limits of all devices after it, with what standing orders hold out of them (§5), add up to no more than before. Only two ways lead higher: **both proofs, at once,** or the wait. *Without this* a thief with two keys empties the account in the first minute, and going back is of no use.
 
 > **As long as a step can still be gone back over, no limit rises and no wait gets shorter, whoever asks for it.**
 
@@ -276,12 +289,9 @@ A limit is an amount of one asset for one day and one device. The rules keep it.
 **What counts.** For each asset, for a signer whose device has limits:
 
 ```text
-own     =  withdrawals from the person's account
-         + what the person's own consumed objects held
-         + what is taken by permissions the person uses as their holder
-others  =  everything else that goes into the transaction in this asset
-back    =  what goes to the person: outputs to their account, or owned by them alone
-           without a capability and not allocated to an input
+own     =  what the signers' takes and rows laid before take from what is the person's
+others  =  everything else that is taken in this transaction in this asset
+back    =  what lands in the person's balance
 
 out     =  own − max(0, back − others),    and never below 0
 ```
@@ -291,12 +301,17 @@ out     =  own − max(0, back − others),    and never below 0
 - What was spent today plus `out` may not be over the limit (`person:over_limit`). An asset with `out > 0` that the card does not name is refused with the same code.
 - **Each asset has a limit of its own.** Nothing is converted, because the ledger knows no exchange rates. A card names two assets. What holds for all others is one bit of it: nothing at all, or no limit. *For a standing device the client takes "no limit" and says so,* or a person with five assets could send only two of them. For a card device it takes "nothing".
 - **What is laid or given counts as spent:** a row with conditions with its amount. It goes with the device that made it, unless the step or act that takes it away names those that stay.
-- **What a standing order lays counts as a payment by the device that made the order, on the day it is laid.** If that device has no room left that day, nothing is laid, and it can be set off again on another day of the same period. The order names its device, since somebody else's entry sets it off. No sum over orders is needed, only the day's counter that is there already.
-  - *Otherwise* one unlocked phone lays an order each day, each as large as the limit, and all go on paying: 30 in four days where the limits allow 12 (a1d003's search; with this rule 12, and never more than the limit in one day).
-  - **When a step takes the device away, its orders end, unless a staying device takes them over by signing the step itself.** Then they count in that one's limit. If naming a staying device were enough, a thief's step could hang their own order on the owner's phone, and it would go on unnoticed after the thief's devices are gone (a1d003's search: 1 to 2 a day). A client shows, when devices are removed, which orders end and which stay.
-  - *An order for more than its device's limit* is refused when it is made. It takes what raising a limit takes: both proofs, or an ask that waited, and not just any two keys. Then it hangs on no device.
-  - *The price:* whoever has used up the limit on the first of the month pays the rent a day later.
-- *A permission with an amount for each day* is such an order, laid into a row ([17-LAWS.md](17-LAWS.md) §2). As long as permissions have a form of their own, they count the same way: on the day something is taken by them, in the limit of the device that gave them, and they end or are taken over like orders. (Searched with 2 permissions over 3 days: never more than the limit in one day, and nothing goes out once the thief's devices are off. Passing a permission on is only reasoned.)
+- **A standing order holds its amount out of the limit of the device that made it, for as long as it stands.** Making it renews that device's card in the same act, with a limit in this asset that is lower by the amount. It can hold only what the device hasn't spent today. What the order lays then counts nowhere else, and no counter is touched.
+  - *Why it isn't counted on the day it is laid:* a phone with a limit of 3 makes an order over 1. The next day it pays 3 itself, somebody sets the order off, and 4 have gone out. (Found by ade5's search. With this rule never more than the limit in one day: 576,756 states, a limit of 5, 3 days, up to 4 orders. Not searched: card devices beside orders, switching on again, two assets, and entries dated back over midnight.)
+  - **An order for more than is left of the limit** takes what raising a limit takes: both proofs, or an ask that waited. Then it hangs on no device and holds nothing. If the card has no limit in this asset, nothing is held either.
+  - *Setting it off* reads the order and the row of its device, and never a card. It lays once in a period; periods begin at midnight UTC, and the shortest is a day. The order keeps the last day on which it laid.
+  - *Ended by its own device,* it gives the limit back. If it has laid today, the amount counts as spent today. Ended by another device, the limit stays lower until a step or the wait raises it.
+  - *Its device is off:* it lays nothing. When a step switches the device on again it goes on, and the client shows it before that step is signed.
+  - **When a step takes the device away, its orders end, unless a staying device takes them over by signing the step itself.** Then they are held out of that one's limit. If naming a staying device were enough, a thief's step could hang their own order on the owner's phone, and it would go on unnoticed after the thief's devices are gone (a1d003's search: 1 to 2 a day). A client shows, when devices are removed, which orders end and which stay.
+  - *A limit that is lowered later* doesn't end an order. Wherever limits are added up over devices (§4.5), what orders hold is in the sum.
+  - *The price:* an order for each month holds its amount every day.
+  - **The client says so before anybody signs,** if an order would hold a quarter of the device's limit or more, and offers the other way at once: "Confirm with passkey and recovery code: this phone's limit stays 1,000" or "Let it count against this phone's limit". With both proofs the order stays when the phone is switched off or removed, and any standing device can end it; the dialog says that too. Whoever hasn't the code at hand asks with one key, and the order stands after the wait.
+- *A permission with an amount for each day* is such an order, laid into a row ([17-LAWS.md](17-LAWS.md) §2). As long as permissions have a form of their own, they count on the day something is taken by them, in the limit of the device that gave them, and they end or are taken over like orders. (Searched with 2 permissions over 3 days: never more than the limit in one day, and nothing goes out once the thief's devices are off. Passing a permission on is only reasoned.)
 - Where there is a price (§8), one of the two should be the asset fees are paid in. Without it the device can sign, but can't pay a fee.
 - **Fees count, also for a refused transaction.** Otherwise a stolen device could empty the account through refusals.
 
@@ -312,19 +327,18 @@ out     =  own − max(0, back − others),    and never below 0
 
 | Field | |
 |---|---|
-| `authorityCutMs` | gone |
 | `rules` | new. `H("chronolog-ledger/rules/v1", module hash, SHA-256(config bytes))`. A price stands in the config, so it is part of what is signed |
-| `once` | new, in place of `commandId`: `{ at, id }` as in Spec 14 §3. `at` is a person whose signature is there, or a contract whose answer takes the id. The first 4 bytes of `id` say until when it can be tried at all, or `ff ff ff ff` for good (§10) |
+| `once` | is there already ([Spec 03 §2.1](03-RESOURCES-AND-AUTHORITY.md)). `at` is a person whose signature is there, or a contract whose answer takes the id |
 | `salt` | new. 16 random bytes, from whoever draws up the body. All who sign or approve it sign them along, since they are in `txId` and `planId`. The ids of new objects follow from `txId`, and without the salt whoever is shown one could test guesses about the whole body |
 | `payer` | new. `null`, or the person who pays the fee in place of the sender (§8.4). They are one of `requiredSigners` |
 | `freezes` | new. 0 to 8 acts of freezing or releasing (§12), sorted by owner and asset |
-| `requiredSigners` | 0 to 16 **persons**, sorted. A body without a signer has an input, as today, or has `freezes` |
+| `signers` | 0 to 16 **persons**, sorted |
 
 `validUntilMs` may be `null` only where `once.id` is for good. Otherwise it is no later than the end in `once.id`.
 
 `txId = H("chronolog-ledger/tx/v3", CBOR(body))`. `planId` is made as today, with the new fields in it. Neither says which device signed or who enters it. **Neither leaves a row in the state:** that something happens once is the job of `once` alone.
 
-A `StatementCore` loses `authorityCutMs`, and its `signers` are persons. A capability loses `expiresAtAuthorityCutMs` and `minAuthorityCutMs`; its other time bounds stay.
+The `signers` of a statement are persons.
 
 ### 6.2 A signature
 
@@ -426,9 +440,9 @@ One person pays another in one asset, signed with the daily key. That is nearly 
 | 2 | It was signed for the rules in force, or for earlier ones of this ledger and not for those only (Spec 12 §6) | `intent:other_rules` |
 | 3 | Its count is within the ledger's `maxFuel` | `bounds:exceeded` |
 | 4 | Now is within the minutes it names, and not after the end in `once.id` | `bounds:invalid_window`, `once:ended` |
-| 5 | The device's row has the card's hash; the number is above the one in the row, by 1,024 at most, and within the card's 1,024; the right `pay`; the signature opens to the root in the card | `person:not_a_device`, `person:number`, `person:not_allowed`, `auth:invalid_signature` |
+| 5 | The device's row has the card's hash; the number is above the one in the row, by 1,024 at most, and within the card's 1,024; the signature opens to the root in the card. Then the device is not off, it has the right `pay`, and its limit allows amount and fee together | `person:not_a_device`, `person:number`, `auth:invalid_signature`, `person:not_allowed`, `person:over_limit` |
 | 6 | If it is not among the free ones: it may cost the fee; the fee is in this asset | `fee:not_agreed`, `payment:other_fee` |
-| 7 | The payer's balance is not frozen; it has amount and fee together; the device's limit allows both together | `asset:frozen`, `account:insufficient`, `person:over_limit` |
+| 7 | The payer's balance is not frozen; it has amount and fee together | `asset:frozen`, `account:insufficient` |
 | 8 | There is no mark for `once.id` in the payer's topic | `once:used` |
 
 - Amount and fee are added exactly, without cutting anything off, since a fee can be larger than 16 bytes. A sum of 2^128 or more is more than any account has, so it is `account:insufficient`.
@@ -464,8 +478,10 @@ In this order, and within a row in the order of the codes. Each of these refusal
 | 3 | What it counts is within the ledger's `maxFuel` | `bounds:exceeded` |
 | 4 | Time: from `validFromMs` to `validUntilMs`, and not after the end in `once.id`, which may be at most 32 days ahead | `bounds:invalid_window`, `once:ended` |
 | 5 | On a checkable ledger: the whole size of Spec 07 §7.2, and no import or finding that it does not take | `bounds:not_checkable`, `import:not_checkable`, `finding:not_checkable` |
-| 6 | The sender's device, number and signature (§6.2), and the right to pay if the fee is above 0. | `person:not_a_device`, `person:number`, `person:not_allowed`, `auth:invalid_signature` |
-| 7 | If it is not among the free ones: the sender has the fee, is not frozen in its asset (§12), and their device's limit allows it | `fee:not_paid`, `asset:frozen`, `person:over_limit` |
+| 6 | The sender's device, number and signature (§6.2). Then, if the fee is above 0: the device has the right to pay, and its limit allows the fee | `person:not_a_device`, `person:number`, `auth:invalid_signature`, `person:not_allowed`, `person:over_limit` |
+| 7 | If it is not among the free ones: the sender is not frozen in the fee's asset (§12) and has the fee | `asset:frozen`, `fee:not_paid` |
+
+**First who it is, then what they may, then what there is.** Before the signature is checked, a refusal says nothing about the person that isn't in the entry itself. The limit on the whole transaction comes after conservation (§7.2, item 6), since only then is it known what comes back.
 
 With a price, `pay` then takes the fee from the sender, or counts the work toward what is free for them, puts a fee into the account that the config names, counts it toward the device's limit, and writes the entry's number in the device's row.
 
@@ -583,9 +599,9 @@ What gets past all this comes from an account with money or with free transactio
 - for a plain payment: the device, the two balances, the mark, and with a price the balance the fee goes to and what the payer has used of the free transactions;
 - in the general form: each balance that the body names, and with a price the sender's and the payer's in the asset of the fee, the one it goes to, and what the sender has used of the free transactions. One that is named anyway counts once.
 
-**One kind of row does not follow from the form:** for each consumed object, the row of its holder (§12.3) in `freezes/<asset>`, for each asset in it that can be frozen. The object alone tells which those are, since the id of an asset has the bit (§12.1), and no definition is needed for it. So it is a row of the second kind in Spec 07 §7.2, and is added with the object's others, input by input and resource by resource. The object is fixed by its version, so still nobody but the author decides whether a request fits.
+**One kind of row does not follow from the form:** for each row that was laid, the place of its owner (§12.3) in `freezes/<asset>` if the asset can be frozen, which its id says (§12.1). What was laid never changes its owner or its asset, so still nobody but the author decides whether a request fits.
 
-**What each row weighs depends on the paths of the new tree** and is written in here once that is built (§18). The bound stays 524,288 bytes, and the largest cases to be measured against it are: a step with 16 new devices, 16 removed, new helpers, 16 old cards and the yeses of two proofs, 16 devices and 16 helpers; eight freezes by a treasury, agreed by 16 statements; home's committee handed over by 58 (Spec 07); and one object with 16 assets that can be frozen.
+**What each row weighs depends on the paths of the new tree** and is written in here once that is built (§18). The bound stays 524,288 bytes, and the largest cases to be measured against it are: a step with 16 new devices, 16 removed, new helpers, 16 old cards and the yeses of two proofs, 16 devices and 16 helpers; eight freezes by a treasury, agreed by 16 statements; home's committee handed over by 58 (Spec 07); and takes from as many rows of others as fit, each in an asset that can be frozen.
 
 **The worst case is not an act but statements.** 16 statements can have 16 signers each. That would be 272 signatures and 1.5 MB, which does not fit into the bound, nor into the 1 MiB of a part. So a checkable ledger refuses by its form what is too large (`bounds:not_checkable`), and only its author decides that.
 
@@ -848,7 +864,7 @@ resourceId = h with the lowest bit of its last byte set to 1 if there is a freez
 ```
 
   A definition is refused unless its id is this one (`resource:invalid_descriptor`), as today. So the bit cannot lie: an id with a wrong bit can never be defined, and nobody can hold any of it. In a genesis `freezer` may not be a `resource`, like `issuer`, and is filled in before the ids of the resources are made. `start` makes those ids by this same formula, and takes none from anybody.
-- **A contract sees it too**, for any id it has: `canBeFrozen(id)` is a new term of the contracts' language, from 32 bytes to true or false, for one step. It reads no row and costs nothing in the size of a step. It works for assets the transaction does not name, and for those of other ledgers with these rules. It tells whether, not who: that is in the definition. And "no" means "if this asset exists, nobody can freeze it". It does not mean that the asset exists. For a stake that is enough, since nobody can pay in an asset that is not defined.
+- **A contract sees it too**, for any id it has: it is the lowest bit of the id's last byte. That reads no row and costs nothing in the size of a step. It works for assets the transaction does not name, and for those of other ledgers with these rules. It tells whether, not who: that is in the definition. And "no" means "if this asset exists, nobody can freeze it". It does not mean that the asset exists. For a stake that is enough, since nobody can pay in an asset that is not defined.
 - **A client shows it with the asset**, before somebody takes it for the first time: "can be frozen by …". `ledger/read/1` has it in the definition.
 - Freezing is all it allows. The freezer cannot take, move or burn what is frozen.
 
@@ -859,7 +875,7 @@ freezes: [ { owner: Id, resourceId: Id, freeze: bool, reason: Id } ]        0 to
 ```
 
 - **Freezing and releasing are acts of their own.** A body with `freezes` has only signers, references, statements, imports, redeemers, limits and ids beside it: no inputs, outputs, withdrawals, uses, mints, definitions, programs or act on a person (`freeze:mixed`). So a freeze never comes as a side effect.
-- **Who agrees:** if the freezer is a person, they sign, with a device that may `grant`. If it is an object's account, the object is among the references, and its contract accepts. It is asked once for each entry, with the new target `Freeze: i`, and it sees the list as `tx.freezes`. The kit's treasury treats it like a withdrawal: the threshold must agree, by signatures or by statements over the plan. There is no permission that hands this right on.
+- **Who agrees:** if the freezer is a person, they sign, with a device that may `grant`. If it is a contract, it is asked, and says yes to the list that its question shows. An `account` treats it like whatever its members decide: the threshold must agree, by signatures or by statements over the plan. There is no permission that hands this right on.
 - `reason` is the hash of a text. The text says why, on what ground, and where to object. The ledger does not read it, and the freezer owes it to the person. In a private ledger, and wherever a guess at the reason would hurt somebody, the text begins with 32 random bytes.
 - Freezing what is frozen already replaces time and reason. Releasing what is not frozen is refused (`freeze:not_frozen`). An asset without a freezer: `freeze:not_freezable`. Somebody else than the freezer: `freeze:not_allowed`.
 - **A freeze stands in a topic of the asset, `freezes/<asset>`,** and never in the topic of whoever is frozen. There is a row for each frozen id, with `H("chronolog-ledger/freeze/v1", CBOR({ atMs, reason }))`, and releasing takes it out. *Why:* anybody can define an asset with themselves as its freezer. If freezes stood in the holder's topic, any stranger could take places there again and again, and hold up the payments of somebody who holds none of that asset.
@@ -875,27 +891,21 @@ freezes: [ { owner: Id, resourceId: Id, freeze: bool, reason: Id } ]        0 to
 
 **One rule: in no transaction may what a frozen holder has of this asset become less** (`asset:frozen`). For units that are not interchangeable: each unit they had is still theirs after it.
 
-**Who holds what.** What is in an account is held by the id it belongs to. What is in an object is held by its **holder**:
+**Who holds what.** Whoever's id a balance or a row lies under, a person's or a contract's. To stop a contract one freezes its id.
 
-- if a person owns the object, that person;
-- if a contract guards it, the id of the object's own account (`objectPrincipal`). That id is what one freezes to stop an object;
-- if it can never be changed (`immutable`), nobody.
-
-The rule compares, for each frozen holder and asset, all that is held before the transaction and after it: account and objects together. Each side asks anew who the holder is. So a frozen object cannot hand itself to a person with all that is in it: it keeps its id, but afterwards the person is the holder, and the object's id has less.
-
-If an object belongs to a person already, a freeze on the object's id does not touch what is in the object; one freezes the person. But the object's *account* stays frozen under that id, whoever owns the object, until the id is released.
+The rule compares, for each frozen holder and asset, all that is theirs before the transaction and after it: the balance and the rows they laid together. *A row that is bound is the exception* ([Spec 17 §2](17-LAWS.md)): its owner gave it out of their hands before, so whoever it was meant for may still take it.
 
 | | While frozen in asset A |
 |---|---|
 | Receive A | Yes, from anybody, also a refund or what a contract owes them. It stays there |
 | Send or burn A | No, on balance. If they pay 10 and get 10 from somebody else in the same transaction, they have no less. That gives nobody a way out: the money that moved on is the other person's |
-| Move A between their own account and their own objects | Yes. A cannot get out that way, and other assets in the same object are not caught with it |
+| Lay A in a row, or take a row of theirs back | Laying no, or yes only if nobody else may take it. Taking back yes |
 | Someone uses a permission on their money | No. The money is the frozen holder's. The permission stays and works again after the release. Its periods go on |
 | They use a permission on somebody else's money | Yes. That is not their money. The freezer can freeze that account too |
 | Put A into a contract | No |
-| A contract that holds A since before | Goes on. The money is the contract's until it pays. It can be paid to others, also with the frozen person's signature. Who wants to stop that freezes the object |
+| A contract that holds A since before | Goes on. The money is the contract's until it pays. It can be paid to others, also with the frozen person's signature. Who wants to stop that freezes the contract |
 | Pay a fee in A | No, or a freeze would leak through the account that fees go to. `pay` refuses, for free. **Somebody else can pay it** (§6.3), so the person can still change their devices, sign, and use other assets |
-| Everything else: other assets, objects, devices, helpers, signing | Yes |
+| Everything else: other assets, devices, helpers, signing | Yes |
 
 - **An id is frozen and not a human being.** Somebody with a second id has a second account, and what left before the freeze is gone.
 - If the asset that fees are paid in has a freezer, that freezer can keep people from writing at all, unless somebody pays for them. A client that sets up a price says so.
@@ -1073,7 +1083,7 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 - Stage 3 and 4: `freezes`, the target `Freeze`, and that a frozen holder has no less afterwards.
 - T1 and the theorems on authorization: with fees, and with devices.
 
-**Spec 04:** `ctxHasCap`, `ctxAuthorityCutMs` and their fields in the context go. `ctxFreezes` and the target `Freeze` come, and what the text on points adds. The term `canBeFrozen : Bytes32 → Bool` comes: whether the lowest bit of the last byte is 1, for one step. It belongs in the language's table of terms, its prices, its golden vectors, both evaluators and Lean, and needs nothing in the context. `ctxSigners` has the persons who signed.
+**Spec 04:** the question gets `freezes`, and for each asset it names whether it can be frozen. `signers` has the persons who signed.
 
 **Spec 05**
 - §1: the rows of §2 here. A resource in a genesis has a `freezer`, whose names are filled in before the resources get their ids.
@@ -1081,9 +1091,9 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 
 **Spec 07**
 - §3: `Refused` means "`pay` refuses it"; `Carried` tells `untilMs` and takes no plain payment. The rule for requests in §5 gets the time limit of §8.6, and that the asking device signs nothing more until the answer.
-- §3.1 and §4: `holders`, `cut` and `revoked` go from the rules. The row "Roles" goes, and "Fact id, author, command id" becomes the entry's id. There is no author.
+- "Fact id, author" becomes the entry's id. There is no author.
 - "A step is an accepted transaction" becomes: a transaction that was accepted or charged.
-- §7.2: the kinds of rows of §9.1. The balances of the holders of consumed objects, for assets with a freezer, are rows of the second kind.
+- §7.2: the kinds of rows of §9.1. The places in `freezes/<asset>` of those whose rows are taken from are rows of the second kind.
 - §5: what a freezer does to a request, and to whom one trusts with a vault (§12.4 here). The terms of a vault get `stake`, and `posts.ts` takes `bond` and `fee` in it. The contract refuses a `stake` that can be frozen. The order of refusal in §7.2 gets the holders' balances, with the other rows that follow from an object. Attacks 2 and 22 fall away with the roles.
 
 **Spec 08:** the payment's words become those of Spec 14 §4. The key root is in the device's card and no longer in the account.
@@ -1103,7 +1113,7 @@ What Specs 14 and 15 change in the other pages stands there (Spec 14 §8, Spec 1
 
 **NATIVE.md:** rows 7 and 8 point here.
 
-**Code that goes:** `kit/src/person.ts`, `kit/src/office.ts` and their tests, `Person.lean`, `PersonProofs.lean`, `Office.lean`, `OfficeProofs.lean`, `Vault.lean`'s `hasRole`, the wallet's option `accounts`. Namlu's money commands take an id made as in §10.
+**Code that goes:** nothing more. The `person` and `office` contracts went when contracts became programs. Namlu's money commands take an id made as in §10.
 
 ## 17. Decided here
 
