@@ -330,7 +330,8 @@ If too few are present when a period ends, the last ones who counted go on count
 2. **In place of the signature it carries a tag of 16 bytes for each recipient,** made with a key that only the two share. Somebody else can pass it on and can't forge it. It is the same entry with the same id, so nothing else changes: the rule of one exchange (section 3) reckons with liars who tell different things to different voters anyway.
 3. **One signature stands for all votes before it,** since each names the one before. A voter signs its last vote when a word of its own has been open for longer than an exchange, when a settlement needs a second try, for a root, and at the end of its period. So where anything goes wrong all is as with signed votes, only a little later.
 4. *A device stores a vote before it sends it,* as before. Otherwise it could say something else after a crash.
-5. **The key of a pair** comes from both sides: each sends the other one box for its wrap key (ML-KEM-768, 1.1 KB), once for good. The wrap keys stand in the authority, so nothing about it is signed. Until both boxes are there, the two use signed votes.
+5. **The key of a pair** comes from both sides: each sends the other one box for its wrap key (ML-KEM-768, 1.1 KB), once for good. The wrap keys stand in the authority, so nothing about it is signed. Until both boxes are there, the two use signed votes. *(`pair-keys.ts`, tested.)*
+6. **A vote goes round the group's ring in halves.** No device is linked to all the others, and to hand all 500 tags to everybody would cost more than the signature. So each device passes the vote on to those it is linked to, with the tags only for those whom each is closest to. In a group of 500 with 14 links each, everybody gets it once, after 3.7 hops on average and 7 at most, with some 60 bytes of tags *(`vote-spread.ts`, run with the links that the mesh makes)*. Whoever is behind a device that keeps it back asks for it, and gets it signed.
 
 - *A tag proves nothing to a third,* since either of the two could have made it. Whoever has to show something shows a signature: to somebody who newly joins, to a reader outside, or of a liar.
 - *Everybody outside the group asks L + 1 of its members,* as many as it reckons with and one more, whether something is final.
@@ -345,7 +346,7 @@ What a member receives in votes, in MB an hour, with everybody there and one pay
 | 5,000, 500 | 9 × 555 | 6,898 | 766 | 74 | 21 |
 | 5,000, 250 | 26 × 192 | 2,474 | 95 | 9 | 3 |
 
-The last column is for votes of about 100 bytes, which leave out what both sides hold: the log, the voter's last vote, the topic and its history. That size is an estimate. On top come the closings (3 to 12 MB an hour with 351 bytes each), the payments themselves (14), the tags for others (up to 11, sent), and a signed vote an hour from everybody there (4 with 1,000 members, 18 with 5,000).
+The last column is for votes of about 100 bytes, which leave out what both sides hold: the log, the voter's last vote, the topic and its history. That size is an estimate. On top come the closings (3 to 12 MB an hour with 351 bytes each), the payments themselves (14), the tags on their way to others (some 60 bytes a vote with 500 in a group), and a signed vote an hour from everybody there (4 with 1,000 members, 18 with 5,000).
 
 **Growing further** *(design, not built).* That last number and the lists of who is there grow with all members: some 180 MB an hour with 50,000. Then groups also settle who of their part of the members is there, and topics of the authority go to groups like all others. With a root for each group's topics at every closing a member can keep only the topics of its own group.
 
