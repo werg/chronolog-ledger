@@ -14,12 +14,12 @@ import { BFT, byzantine, conflicts, disk, head, height, OWNED, setup, type Membe
  * third of the weight or more do.
  */
 type World = Awaited<ReturnType<typeof setup>>
-type Side = ReturnType<LogSession['sequenceHost']>
+type Side = Awaited<ReturnType<LogSession['sequenceHost']>>
 
 /** A replica whose committee driver is told lies: `lie` replaces parts of its side of the domain. */
 const liar = (honest: LedgerSession, lie: (side: Side) => Partial<Side>): LedgerSession => ({ domain: honest.domain, session: new Proxy(honest.session, {
   get(session, name) {
-    if (name === 'sequenceHost') return (domain: string) => { const side = session.sequenceHost(domain); return { ...side, ...lie(side) } }
+    if (name === 'sequenceHost') return async (domain: string) => { const side = await session.sequenceHost(domain); return { ...side, ...lie(side) } }
     const value = Reflect.get(session, name, session) as unknown
     return typeof value === 'function' ? value.bind(session) as unknown : value
   },
@@ -177,7 +177,7 @@ describe('a committee whose members do not weigh alike', () => {
     const { net, genesis, members, m, a, send } = await setup(byzantine(3, 3, 3, 1, 1, 1), () => [])
     const paid = await send(a, 1n)
     await net.settle()
-    const side = a.session.sequenceHost(LEDGER_DOMAIN), batch = side.propose(side.chain()) as SequenceBatch, { policy, epoch, step } = m[0]!.session.sequenceHost(LEDGER_DOMAIN).seat()!
+    const side = await a.session.sequenceHost(LEDGER_DOMAIN), batch = side.propose(side.chain()) as SequenceBatch, { policy, epoch, step } = (await m[0]!.session.sequenceHost(LEDGER_DOMAIN)).seat()!
     const digest = sequenceBatchDigest(genesis.logId, LEDGER_DOMAIN, batch), vote = bftVoteMessage(sequenceCommitteeId(genesis.logId, LEDGER_DOMAIN, policy, step, epoch), { type: 'precommit', height: 1, round: 0, digest })
     const by = (...signers: number[]): SequenceCertificate => ({ v: 1, logId: genesis.logId, domain: LEDGER_DOMAIN, batch,
       proof: encodeQuorumProof('bft-qc', signers.map(member => ({ member, signature: signMLDSA65Sync(members[member]!.orders.signingSeed, vote) }))) })
