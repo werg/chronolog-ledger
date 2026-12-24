@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { toHex, Transaction, transactionHash } from '@chronolog-ledger/core'
-import { decide } from './account.js'
-import { closeVault, committeeRow, deposit, handOver, leaveClaims, missingRow, payExit, returnDeposit, showState, takeClaim } from './bridge.js'
-import { askAbout, closeQuestion, followWatch, leastWait, postKey, request, withdraw, type Asks } from './watch.js'
-import { A, account, B, BOND, C, DAY, FEE, first, name, next, P, second, World } from './watch-world.js'
+import { balanceKey, toHex, Transaction, transactionHash } from '@chronolog-ledger/core'
+import { closeVault, deposit, leaveClaims, payExit, returnDeposit, showState, takeClaim } from './bridge.js'
+import { askAbout, closeQuestion, leastWait, postKey, request, withdraw, type Asks } from './watch.js'
+import { A, B, BOND, C, DAY, FEE, name, P, World } from './watch-world.js'
 
 const LATE = 'ask:no(10)', EARLY = 'ask:no(11)', NOT_FOUND = 'ask:no(12)', BAD = 'ask:no(9)', NOT_THERE = 'ask:no(4)', NOT_KNOWN = 'ask:no(3)'
 
@@ -12,17 +11,17 @@ describe('a ledger that is checked', () => {
     const w = new World()
     w.home.apply(w.post(1))
     expect(w.has(P)).toBe(1_000n - 2n * BOND)
-    const at = w.away.state, through = w.away.now, exit = w.shows(w.exit(1, 100n), at, through)
+    const at = w.away.state, through = w.away.now, exit = w.shows([w.exitKey(1)], at, through)
     w.wait(3n * DAY - 1n)
     expect(w.code(w.stand(1))).toBe(EARLY)
-    expect(w.code(payExit(w.vault, w.v, exit))).toBe(NOT_KNOWN)
+    expect(w.code(payExit(w.vault, w.v, name(1), B, exit))).toBe(NOT_KNOWN)
     w.wait(1n)
     expect(w.code(w.ask(1, 1, { kind: 'data' }))).toBe(LATE)
     w.home.apply(w.stand(1))
     expect([w.has(P), w.stands.throughMs]).toEqual([1_000n, through])
-    w.home.apply(payExit(w.vault, w.v, exit))
+    w.home.apply(payExit(w.vault, w.v, name(1), B, exit))
     expect([w.has(B), w.has(w.vault.thing), w.has(w.watch.thing)]).toEqual([1_100n, 200n, 0n])
-    expect(w.code(payExit(w.vault, w.v, exit))).toBe('import:already_used')
+    expect(w.code(payExit(w.vault, w.v, name(1), B, exit))).toBe('ask:no(2)')
   })
   it('answers for any step, and gets half of what whoever asked put up', () => {
     const w = new World()
@@ -63,7 +62,7 @@ describe('a ledger that is checked', () => {
     expect([A, P].map((who, i) => w.has(who) - before[i]!)).toEqual([BOND + 2n * FEE, 0n])
     expect([w.has(w.watch.thing), all - w.home.state.supply.values().next().value!.circulating]).toEqual([0n, BOND])
     expect(w.home.state.said(w.watch.thing, postKey(name(1)))).toBe(null)
-    expect(w.code(payExit(w.vault, w.v, w.shows(w.exit(1, 100n), state, claim.throughMs)))).toBe(NOT_KNOWN)
+    expect(w.code(payExit(w.vault, w.v, name(1), B, w.shows([w.exitKey(1)], state, claim.throughMs)))).toBe(NOT_KNOWN)
   })
   it('gives everybody another whole round once its steps had to be shown', () => {
     const w = new World()
@@ -148,13 +147,13 @@ describe('a ledger that is checked', () => {
     w.home.apply(w.stand(3))
     w.home.apply(w.stand(4))
   })
-  it('takes no post but one its committee signed, by its rules, from where it stands, and not of long ago', () => {
+  it('takes no post but one its source vouched for, by its rules, from where it stands, and not of long ago', () => {
     const w = new World(), claim = w.claimed()
     for (const bad of [{ rules: name(1) }, { from: name(1) }, { fromMs: claim.fromMs - 1n }, { throughMs: claim.throughMs - DAY }, { throughMs: claim.throughMs + 1n }, { count: 0n }])
       expect(w.code(w.post(1, { ...claim, ...bad }))).toBe(BAD)
-    expect(w.code(w.post(1, claim, { signed: w.signed(claim.to, claim.throughMs, next, second) }))).not.toBe('accepted')
-    expect(w.code(w.post(1, claim, { signed: w.signed(name(1), claim.throughMs) }))).toBe('finding:not_found')
-    expect(w.code({ ...w.post(1, claim), findings: [] })).toBe(NOT_FOUND)
+    expect(w.code(w.post(1, claim, { shown: w.vouched(claim.to, claim.throughMs, 'other') }))).toBe(NOT_FOUND)
+    expect(w.code(w.post(1, claim, { shown: w.vouched(name(1), claim.throughMs) }))).toBe(NOT_FOUND)
+    expect(w.code(w.post(1, claim, { shown: null }))).toBe(NOT_FOUND)
     expect(w.code({ ...w.post(1, claim), takes: [] })).toBe('row:underpaid')
     w.home.apply(w.post(1, claim))
     expect(w.code(w.post(1, claim))).toBe('ask:no(2)')
@@ -169,25 +168,6 @@ describe('a ledger that is checked', () => {
     expect(w.code(w.ask(1, 1, { kind: 'data' }))).toBe('ask:no(7)')
     w.home.apply(askAbout(w.watch, w.w, { name: name(1), question: name(1), wants: { kind: 'data' }, by: A, gate: { signers: [C] } }))
   })
-  it('goes by the committee that its keeper names in the state that stands', () => {
-    const w = new World(), said = handOver(next, 1n), row = committeeRow(w.keeper, said.notes!.committee!), early = w.claimed()
-    w.home.apply(w.post(1, early))
-    w.away.apply(decide({ thing: w.keeper, program: account.id }, { signers: first.map(m => m.principalId) }, said))
-    expect(w.code({ ...followWatch(w.watch, w.shows(row, w.away.state, w.away.now)), signers: [C] })).toBe(NOT_KNOWN)
-    w.home.apply(w.post(2))
-    w.wait(3n * DAY)
-    w.home.apply(w.stand(2))
-    w.from = w.history.steps.length
-    w.leaves(2, 10n)
-    const claim = w.claimed()
-    w.home.apply(w.post(3, claim))
-    w.home.apply({ ...followWatch(w.watch, w.shows(row)), signers: [C] })
-    expect(w.code(w.post(4, claim))).toMatch(/ask:no\(12\)|finding:not_found/)
-    w.home.apply(w.post(4, claim, { signed: w.signed(claim.to, claim.throughMs, next, second) }))
-    w.wait(3n * DAY)
-    expect(w.code(w.stand(3))).toBe(NOT_KNOWN)
-    w.home.apply(w.stand(4))
-  })
   it('pays everybody out by the last state that stood, once nobody posts any more', () => {
     const w = new World()
     w.home.apply(deposit(w.vault, w.v, { name: name(2), from: A, to: C, amount: 50n }))
@@ -195,12 +175,12 @@ describe('a ledger that is checked', () => {
     w.wait(3n * DAY)
     w.home.apply(w.stand(1))
     w.home.apply(closeVault(w.vault, w.v))
-    w.home.apply(showState(w.vault, w.v, w.shows({ kind: 'unused', actor: w.claims.thing, importId: name(9) })))
+    w.home.apply(showState(w.vault, w.v, w.shows([])))
     w.wait(leastWait(w.w.terms))
     const d = { to: C, back: A, amount: 50n }
-    w.home.apply(takeClaim(w.vault, w.v, w.shows({ kind: 'account', principalId: B, resourceId: w.claim.resourceId, balance: 200n }), B, { signers: [B] }))
-    w.home.apply(payExit(w.vault, w.v, w.shows(w.exit(1, 100n))))
-    w.home.apply(returnDeposit(w.vault, w.v, name(2), d, w.shows(missingRow(w.home.ref, w.vault, w.v.claims!, name(2), d))))
+    w.home.apply(takeClaim(w.vault, w.v, B, B, { signers: [B] }, w.shows([balanceKey(B, w.claim.resourceId)])))
+    w.home.apply(payExit(w.vault, w.v, name(1), B, w.shows([w.exitKey(1)])))
+    w.home.apply(returnDeposit(w.vault, w.v, name(2), d, w.shows([w.enteredKey(2)])))
     expect([w.has(A), w.has(B), w.has(w.vault.thing)]).toEqual([700n, 1_300n, 0n])
   })
 })

@@ -4,7 +4,7 @@ use crate::cbor::{decode, decode_part, encode, ensure, Malformed, Read, MAX_PART
 use crate::findings::{looked_up, signers, Home, Transaction};
 use crate::genesis::{start, Place};
 use crate::ids::{sha256, signed_payload, DomainId, Id};
-use crate::imports::{ImportedRow, LedgerImport};
+use crate::imports::{parse_tree_row, read_shown_parts};
 use crate::judge::{finding_holds, Fact, ACCEPTED, CHECKABLE_FUEL};
 use crate::kernel::{syntax, transition, Call, Findings, Outcome, Programs, MAX_STATEMENTS};
 use crate::held::{keys_hash, read_add, within, write_add, Given, StepKeys, Topics};
@@ -12,7 +12,7 @@ use crate::messages::{fault, outcome, read_evidence, stage, verdict, write_evide
 use crate::state::{added, Add, Fault, Host, Key, Module, Rule, State, Stop, Table, Tables, Topic, Verdict, Writes};
 use crate::topics::{How, Named, Uses};
 use crate::tree::{StateKeys, Tree};
-use crate::{names, quorum, query, record, size, work};
+use crate::{names, query, record, size, work};
 use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet}, rc::Rc, vec::Vec};
 use chronolog_tree::{layout, EditKeys, Limits};
 use core::cell::{Cell, RefCell};
@@ -126,7 +126,7 @@ impl Ledger {
             programs: self.config.programs,
             max_fuel: self.config.max_fuel,
             statements: &t.statements,
-            imports: &t.imports,
+            shown: &fact.shown,
             findings,
             named: &x.named,
             bytes: x.bytes,
@@ -147,8 +147,10 @@ impl Ledger {
                 return Ok(refused("finding:mismatch", 1, fuel));
             }
             // And of its home nothing is taken that the home could not look up later
-            let of_home = |i: &LedgerImport| i.certified.attestation.log_id == home.log_id && i.certified.attestation.domain_id == home.domain_id;
-            if x.transaction.imports.iter().any(|i| !matches!(i.row, ImportedRow::State { .. }) && of_home(i)) {
+            let bad_home_row = fact.shown.iter().filter(|p| home.matches(&p.of)).flat_map(|p| &p.rows).any(|row| {
+                row.value.is_none() || !matches!(parse_tree_row(&row.path), Some((Topic::Account(_), Table::State, _)))
+            });
+            if bad_home_row {
                 return Ok(refused("import:not_checkable", 1, fuel));
             }
         }
@@ -201,12 +203,6 @@ impl Ledger {
         for (message, signers, signatures) in statements {
             for (who, signature) in signers.iter().zip(signatures) {
                 ask(who, &message, signature)?;
-            }
-        }
-        for i in &t.imports {
-            let message = quorum::message(&i.certified.attestation);
-            for (m, signature) in quorum::signing(&i.certified).unwrap_or_default().iter().zip(&i.certified.certificate.signatures) {
-                ask(&m.id, &message, signature)?;
             }
         }
         Ok(())
@@ -417,7 +413,7 @@ fn topics_of(f: &mut Fields, write: Option<Option<u32>>) -> Read<Vec<Given>> {
     Ok(all)
 }
 fn fact_of(f: &mut Fields, max_fuel: u64) -> Read<(Fact, Result<Brought, (&'static str, u64)>)> {
-    let fact = Fact { id: f.get("id")?, at_ms: f.get("atMs")?, author: f.some("author")? };
+    let fact = Fact { id: f.get("id")?, at_ms: f.get("atMs")?, author: f.some("author")?, shown: read_shown_parts(f)? };
     // What its author declares. The host gives no verdict of another module, and this program asks for what is shown and lets the host say so
     f.raw("content");
     Ok((fact, payload_of(f, max_fuel)?))

@@ -69,6 +69,7 @@ structure Step where
   author : Option Digest32
   openPrograms : Bool
   maxFuel : Nat
+  shown : List ShownPart
   asked : List (Digest32 × Nat × ByteArray × Option ByteArray)
   held : List (ByteArray × ByteArray × Result Bool)
   looks : List PrincipalId
@@ -96,37 +97,39 @@ def readRowInto (s : LedgerState) (topic table : String) (k raw : ByteArray) : R
   | "state" => return { s with said := ((id, k), raw) :: s.said }
   | _ => throw "oracle:row"
 
-def readMember (v : CborVal) : Result CommitteeMember := do
-  let [weight, id] ← Read.record ["weight", "principalId"] v | throw Read.invalid
-  return ⟨← Read.digest id, ← Read.u64 weight⟩
-
-def readRow (v : CborVal) : Result ImportedRow := do
+def readShownFrom (v : CborVal) : Result ShownFrom := do
   match ← Read.kind v with
-  | "state" =>
-    let [_, t, k, x] ← Read.record ["kind", "thing", "rowKey", "value"] v | throw Read.invalid
-    return .state (← Read.digest t) (← Read.bytes k) (← Read.bytes x)
-  | "account" =>
-    let [_, p, r, n] ← Read.record ["kind", "principalId", "resourceId", "balance"] v | throw Read.invalid
-    return .account (← Read.digest p, ← Read.digest r) (← Read.amount n).val
-  | "unused" =>
-    let [_, a, i] ← Read.record ["kind", "actor", "importId"] v | throw Read.invalid
-    return .unused (← Read.digest a) (← Read.digest i)
+  | "source" =>
+    let [_, n] ← Read.record ["kind", "name"] v | throw Read.invalid
+    return .source (← Read.text n)
+  | "log" =>
+    let [_, l, d] ← Read.record ["kind", "logId", "domainId"] v | throw Read.invalid
+    return .log (← Read.digest l) (← Read.domainId d)
+  | "none" =>
+    let _ ← Read.record ["kind"] v
+    return .none
   | _ => throw Read.invalid
 
-def readCertified (v : CborVal) : Result Certified := do
-  let [attestation, certificate, committee] ← Read.record ["attestation", "certificate", "committee"] v | throw Read.invalid
-  let [logId, domainId, contractHash, configHash, through, root] ← Read.record ["logId", "domainId", "contractHash",
-    "committeeConfigHash", "executedThroughMs", "domainStateRoot"] attestation
-    | throw Read.invalid
-  let [bitmap, signatures] ← Read.record ["signerBitmap", "signatures"] certificate | throw Read.invalid
-  return {
-    attestation := ⟨← Read.digest logId, ← Read.domainId domainId, ← Read.digest contractHash, ← Read.digest configHash, ← Read.u64 through,
-      ← Read.digest root⟩
-    certificate := ⟨← Read.bytes bitmap, ← Read.list Read.signature signatures⟩
-    committee := ← Read.list readMember committee }
-def readImport (v : CborVal) : Result LedgerImport := do
-  let [certified, row, proof] ← Read.record ["certified", "row", "proof"] v | throw Read.invalid
-  return ⟨← readCertified certified, ← readRow row, ← Read.bytes proof⟩
+def readPathStep (v : CborVal) : Result PathStep := do
+  match ← Read.kind v with
+  | "text" =>
+    let [_, s] ← Read.record ["kind", "value"] v | throw Read.invalid
+    return .text (← Read.text s)
+  | "index" =>
+    let [_, n] ← Read.record ["kind", "value"] v | throw Read.invalid
+    return .index (← Read.u64 n)
+  | "bytes" =>
+    let [_, b] ← Read.record ["kind", "value"] v | throw Read.invalid
+    return .bytes (← Read.bytes b)
+  | _ => throw Read.invalid
+
+def readShownEntryRow (v : CborVal) : Result ShownEntryRow := do
+  let [p, t, val] ← Read.record ["path", "taken", "value"] v | throw Read.invalid
+  return ⟨← Read.list readPathStep p, ← Read.opt (Read.list readPathStep) t, ← Read.opt Read.bytes val⟩
+
+def readShownPart (v : CborVal) : Result ShownPart := do
+  let [of_, root, rows, through] ← Read.record ["of", "root", "rows", "throughMs"] v | throw Read.invalid
+  return ⟨← readShownFrom of_, ← Read.digest root, ← Read.list readShownEntryRow rows, ← Read.opt Read.u64 through⟩
 
 def readAsked (v : CborVal) : Result (Digest32 × Nat × ByteArray × Option ByteArray) := do
   let .array [program, units, question, answer] := v | throw "oracle:asked"
@@ -138,11 +141,15 @@ def readHeld (v : CborVal) : Result (ByteArray × ByteArray × Result Bool) := d
     | .text code => pure (.error code)
     | _ => throw "oracle:held")
 def readStep (x : CborVal × CborVal) : Result Step := do
-  let .array [payload, at_, _fact, author, programs, fuel] := x.1 | throw "oracle:step"
+  let (payload, at_, author, programs, fuel, shownVal) ← match x.1 with
+    | .array [payload, at_, _fact, author, programs, fuel] => pure (payload, at_, author, programs, fuel, CborVal.array [])
+    | .array [payload, at_, _fact, author, programs, fuel, shownVal] => pure (payload, at_, author, programs, fuel, shownVal)
+    | _ => throw "oracle:step"
   let .array [asked, held, looks] := x.2 | throw "oracle:step"
   return {
     payload := ← Read.bytes payload, atMs := ← Read.u64 at_, author := ← Read.opt Read.digest author,
     openPrograms := ← Read.flag programs, maxFuel := ← Read.u64 fuel,
+    shown := ← Read.list readShownPart shownVal,
     asked := ← Read.list readAsked asked, held := ← Read.list readHeld held, looks := ← Read.list Read.digest looks }
 
 def readRequest (raw : ByteArray) : Result Request := do
@@ -177,8 +184,8 @@ structure Brought where
   evidence : List ByteArray
 
 def readTransaction (v : CborVal) : Result Transaction := do
-  let [intent, statements, imports] ← Read.record ["intent", "statements", "imports"] v | throw Read.invalid
-  return ⟨← Read.transitionIntent intent, ← Read.list Read.statement statements, ← Read.list readImport imports⟩
+  let [intent, statements] ← Read.record ["intent", "statements"] v | throw Read.invalid
+  return ⟨← Read.transitionIntent intent, ← Read.list Read.statement statements⟩
 
 /-- Opens the payload. What costs too much by its bytes alone is not read, and what cannot be read counts its bytes. -/
 def Step.open_ (x : Step) : Except (String × Nat) Brought :=
@@ -203,7 +210,7 @@ def Step.answers (x : Step) : Answers := fun program units question =>
 def Step.context (x : Step) (b : Brought) : BatchContext := {
   effectiveTimeMs := x.atMs, author := x.author,
   openPrograms := x.openPrograms, maxFuel := x.maxFuel, verify := fixtureVerify, answers := x.answers, commits := tree,
-  statements := b.transaction.statements, imports := b.transaction.imports, bytes := b.bytes
+  statements := b.transaction.statements, shown := x.shown, bytes := b.bytes
   findings := some {
     evidence := b.evidence, looks := x.looks
     holds := fun _ finding evidence => match x.held.find? fun (f, e, _) => f == finding && e == evidence with

@@ -24,7 +24,6 @@ pub mod kernel;
 pub mod messages;
 pub mod program;
 pub mod query;
-pub mod quorum;
 pub mod reader;
 pub mod rows;
 pub mod sha256;

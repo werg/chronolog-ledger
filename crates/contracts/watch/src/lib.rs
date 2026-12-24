@@ -1,16 +1,16 @@
-//! Lets anybody check what another ledger did, so that a vault here needn't take its committee's word for it (Spec 07). Whoever *posts* a state claims that steps
+//! Lets anybody check what another ledger did, so that a vault here needn't take its signers' word for it (Spec 07). Whoever *posts* a state claims that steps
 //! by that ledger's rules lead there from the last one that stands, and puts something up. Others *ask* for one step, for all, or what became of a transaction
 //! that was asked for here. This ledger runs what is shown for an answer itself (`Finding`). A question that nobody answers in time strikes the post. One that
 //! has no open question once its time is up stands, and vaults go by it (`stands`).
-use bridge::{said, shown, Next, Shown, COMMITTEE, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, STANDS};
+use bridge::{shown, Shown, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, STANDS};
 use contract::account::says;
-use contract::{choice, decode, record, Amount, Claim, DomainId, Finding, Goes, Id, Look, No, Question, Yes, FINDING, MALFORMED};
+use contract::{choice, decode, record, Amount, Claim, Finding, Goes, Id, Look, No, Question, ShownFrom, Yes, FINDING, MALFORMED};
 use dispute::{answer as answered, ask, passed, shares, stands, End, Post as Course, Times};
+use std::rc::Rc;
 
 record! { Terms {
     /// Half of what a question puts up.
     fee: Amount = "fee",
-    log: Id = "log",
     /// Half of what a post puts up.
     bond: Amount = "bond",
     /// Who has to agree to every question; None: anybody may ask.
@@ -19,9 +19,8 @@ record! { Terms {
     asset: Id = "asset",
     /// The hash of the other ledger's `LedgerRules`.
     rules: Id = "rules",
-    domain: DomainId = "domain",
-    /// The account over there that says who signs next.
-    keeper: Option<Id> = "keeper",
+    /// The Chronolog source name on this domain that vouches for the other ledger's signed roots.
+    source: Rc<str> = "source",
     answer_ms: u64 = "answerMs",
     /// How soon a transaction that was asked for here has to be dealt with, and how old a state may be when it is posted.
     include_ms: u64 = "includeMs",
@@ -30,7 +29,7 @@ record! {
     /// A state that stands: by which post, and the latest time of any step by then.
     Tip { post: Id = "post", root: Id = "root", clock_ms: u64 = "clockMs", through_ms: u64 = "throughMs", }
 }
-record! { Watch { tip: Tip = "tip", terms: Terms = "terms", trust: Id = "trust", } }
+record! { Watch { tip: Tip = "tip", terms: Terms = "terms", } }
 record! { Post {
     /// The transaction that made it, which is what others call it by.
     by: Id = "by",
@@ -41,7 +40,6 @@ record! { Post {
     open: u64 = "open",
     claim: Claim = "claim",
     shown: bool = "shown",
-    trust: Id = "trust",
     made_ms: u64 = "madeMs",
 } }
 choice! { Asks {
@@ -53,10 +51,11 @@ choice! { Asks {
 } }
 record! {
     /// `post`: the transaction that made it, since its `name` can be used again.
-    Asked { by: Id = "by", asks: Asks = "asks", at_ms: u64 = "atMs", name: Id = "name", post: Id = "post", } }
+    Asked { by: Id = "by", asks: Asks = "asks", at_ms: u64 = "atMs", name: Id = "name", post: Id = "post", }
+}
 // `name`, `question`: any that isn't in use.
 choice! { Wish {
-    Begin = "begin" { start: Tip = "start", terms: Terms = "terms", trust: Id = "trust" },
+    Begin = "begin" { start: Tip = "start", terms: Terms = "terms" },
     /// `after`: the name of the post it goes on from, if that hasn't stood yet.
     Post = "post" { name: Id = "name", after: Option<Id> = "after", claim: Claim = "claim", poster: Id = "poster" },
     Ask = "ask" { name: Id = "name", asker: Id = "asker", wants: Asks = "wants", question: Id = "question" },
@@ -69,8 +68,6 @@ choice! { Wish {
     Withdraw = "withdraw" { name: Id = "name" },
     /// A transaction that the other ledger should carry out, which this entry brings. No later post can say that nobody saw it.
     Request = "request" { input: Id = "input" },
-    /// The other ledger's keeper says in the state that stands who signs next.
-    Follow = "follow" {},
 } }
 /// Not what its terms ask for.
 const BAD_POST: No = No(9);
@@ -124,13 +121,13 @@ fn answer(q: &Question) -> Result<Yes, No> {
     }
     let (at, watch) = q.own::<Watch>(b"watch")?;
     let (wish, mut w) = match (wish, watch) {
-        (Wish::Begin { terms, trust, start }, None) => {
+        (Wish::Begin { terms, start }, None) => {
             let sound = terms.bond <= Amount::from_u128(MOST) && terms.fee <= Amount::from_u128(MOST) && terms.ask_ms > 0 && terms.answer_ms > 0;
             if !sound || start.through_ms > q.at_ms || start.clock_ms > start.through_ms {
                 return Err(MALFORMED);
             }
             yes.put(q.place(STANDS)?, &Shown { root: start.root, through_ms: start.through_ms });
-            yes.put(at, &Watch { tip: start, terms, trust });
+            yes.put(at, &Watch { tip: start, terms });
             return Ok(yes);
         }
         (Wish::Begin { .. }, _) | (_, None) => return Err(MALFORMED),
@@ -155,10 +152,13 @@ fn answer(q: &Question) -> Result<Yes, No> {
             if !follows || !formed {
                 return Err(BAD_POST);
             }
-            let signed = Finding::Signed { root: c.to, log_id: w.terms.log, domain_id: w.terms.domain.clone(), committee: w.trust, through_ms: c.through_ms };
-            found(q, |f| *f == signed)?;
+            let x = shown(q).map_err(|_| NOT_FOUND)?;
+            let vouched = matches!(&x.of, ShownFrom::Source { name } if *name == w.terms.source) && x.root == c.to && x.through_ms == Some(c.through_ms);
+            if !vouched {
+                return Err(NOT_FOUND);
+            }
             yes.want(w.terms.asset, 2 * w.terms.bond.low());
-            yes.put(row, &Post { tx: q.tx, by: poster, at_ms: q.at_ms, base: from.post, open: 0, claim: c, shown: false, trust: w.trust, made_ms: q.at_ms });
+            yes.put(row, &Post { tx: q.tx, by: poster, at_ms: q.at_ms, base: from.post, open: 0, claim: c, shown: false, made_ms: q.at_ms });
         }
         Wish::Ask { name, asker, wants, question: number } => {
             let (at_post, Some(p)) = post(&name)? else { return Err(NOT_OPEN) };
@@ -169,7 +169,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
             let sensible = match &wants {
                 Asks::Data {} => !p.shown,
                 Asks::Step { index } => *index < p.claim.count,
-                // Due by when the post was made here, not by the time a committee wrote on its state
+                // Due by when the post was made here, not by the time a signer wrote on its state
                 Asks::Omitted { input } => q.own::<u64>(&key(b"want/", input))?.1.is_some_and(|at| passed(at, w.terms.include_ms, p.made_ms)),
             };
             if !sensible {
@@ -233,8 +233,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
             if !stands(&p.course(), &w.terms.times(), q.at_ms) {
                 return Err(TOO_EARLY);
             }
-            // Only from the last one that stood, and only on the word of the committee that signs now
-            if p.base != w.tip.post || p.trust != w.trust {
+            if p.base != w.tip.post {
                 return Err(NOT_KNOWN);
             }
             w.terms.pay(q, &mut yes, End::Kept, &p.by, &p.by)?;
@@ -253,17 +252,6 @@ fn answer(q: &Question) -> Result<Yes, No> {
             }
             w.terms.pay(q, &mut yes, End::Kept, &p.by, &p.by)?;
             yes.drop(row);
-        }
-        Wish::Follow {} => {
-            let x = shown(q)?;
-            // Its root says all that is in it, so who signed the proof is no matter
-            let there = x.log_id == w.terms.log && x.domain_id == w.terms.domain && x.root == w.tip.root && x.through_ms == w.tip.through_ms;
-            if !there {
-                return Err(NOT_KNOWN);
-            }
-            let next: Next = decode(said(x, &w.terms.keeper.ok_or(OTHER_ROW)?, COMMITTEE)?).map_err(|_| MALFORMED)?;
-            w.trust = next.committee;
-            yes.put(at, &w);
         }
         Wish::Begin { .. } | Wish::Request { .. } => return Err(MALFORMED),
     }

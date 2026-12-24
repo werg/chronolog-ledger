@@ -2,7 +2,7 @@ import { deepStrictEqual } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
-  codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, IntentBody, laidPlace, LaidRow, LedgerImport, onceId, Payload, principalId, ProgramAnswer, rowId, sha256, SignedStatement, suppliedAsset, thingId, toCbor, toHex, TransitionIntent, txId,
+  codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, IntentBody, laidPlace, LaidRow, onceId, Payload, principalId, ProgramAnswer, rowId, sha256, ShownPart, SignedStatement, suppliedAsset, thingId, toCbor, toHex, TransitionIntent, txId,
   unitAsset, utf8, type Once, type SignatureVerifier,
 } from '@chronolog-ledger/core'
 import { asset, buildIntent, DAY_MS, signIntent, type Asking, type AssetTerms, type IntentPlan, type LedgerId, type Party, type RowTo, type Signer, type Taking } from '@chronolog-ledger/kit'
@@ -116,8 +116,8 @@ export interface StepOptions {
   author?: Uint8Array
   /** Statements the fact carries in place of those the plan names. */
   statements?: readonly (SignedStatement | Uint8Array)[]
-  /** Imports the fact carries in place of those the plan names. */
-  imports?: readonly (LedgerImport | Uint8Array)[]
+  /** Checked rows of other logs Chronolog passes to this fact. */
+  shown?: readonly ShownPart[]
   /** What is to show the findings among the statements. */
   evidence?: readonly Uint8Array[]
   /** Change the body before it is signed. */
@@ -134,6 +134,7 @@ export interface Step {
   /** All that the fact brings but evidence. */
   transaction: Uint8Array
   evidence: readonly Uint8Array[]
+  shown: readonly ShownPart[]
   time: bigint
   factId: Uint8Array
   author: Uint8Array | null
@@ -147,11 +148,11 @@ export const bytesOf = (step: Step) => step.transaction.length
 const cat = (...parts: readonly Uint8Array[]) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); parts.reduce((at, p) => { out.set(p, at); return at + p.length }, 0); return out }
 const listOf = (items: readonly Uint8Array[]) => cat(items.length < 24 ? Uint8Array.of(0x80 | items.length) : Uint8Array.of(0x99, items.length >> 8, items.length & 255), ...items)
 /** A transaction of parts that need be none: what is written is what its author made of it. */
-export const transactionOf = (intent: Uint8Array, statements: readonly Uint8Array[], imports: readonly Uint8Array[]) =>
-  cat(Uint8Array.of(0xa3), encode('intent'), intent, encode('imports'), listOf(imports), encode('statements'), listOf(statements))
+export const transactionOf = (intent: Uint8Array, statements: readonly Uint8Array[]) =>
+  cat(Uint8Array.of(0xa2), encode('intent'), intent, encode('statements'), listOf(statements))
 const written = <T extends object>(all: readonly (T | Uint8Array)[], of: codec.Codec<T>) => all.map(x => x instanceof Uint8Array ? x : of.encode(x))
 
-const stepOf = ({ evidence, transaction, time, factId, author, binding: b }: Step) => [Payload.encode({ evidence, transaction }), time, factId, author, b.programs === 'open', b.maxFuel]
+const stepOf = ({ evidence, transaction, time, factId, author, binding: b, shown }: Step) => [Payload.encode({ evidence, transaction }), time, factId, author, b.programs === 'open', b.maxFuel, shown.map(s => ShownPart.write(s))]
 /** What came of a plan: the things that began, by the places of the asks, and the row of each of the plan's takes that lays one. */
 export interface Done { readonly things: readonly Uint8Array[]; readonly rows: readonly Uint8Array[] }
 
@@ -215,7 +216,7 @@ export class Scenario {
   /** Add a transition and run it. Nothing began and nothing was laid when it is refused. */
   run(name: string, plan: Plan, expected: string | null = 'accepted', o: StepOptions = {}): Done {
     const intent = this.signed(plan, o)
-    this.add(name, TransitionIntent.encode(intent), expected, { statements: plan.statements ?? [], imports: (plan.imports ?? []).map(x => x.from), ...o })
+    this.add(name, TransitionIntent.encode(intent), expected, { statements: plan.statements ?? [], shown: plan.shown ?? [], ...o })
     if (this.last!.code !== 'accepted') return { things: [], rows: [] }
     const { body } = intent, tx = txId(body), things = body.asks.flatMap((a, i) => a.thing ? [] : [thingId(tx, i)]), counts = new Map<number, number>()
     let signed = 0
@@ -236,8 +237,8 @@ export class Scenario {
   /** Add a transition from its bytes. */
   add(name: string, intent: Uint8Array, expected: string | null, o: StepOptions = {}): void {
     const time = o.time ?? this.now, id = this.name + ' ' + this.steps.length
-    const step: Step = { name, expected, intent, evidence: o.evidence ?? [], time, factId: sha256(utf8(id)), author: o.author ?? null, binding: { ...this.binding, ...o.binding },
-      transaction: transactionOf(intent, written(o.statements ?? [], SignedStatement), written(o.imports ?? [], LedgerImport)) }
+    const step: Step = { name, expected, intent, evidence: o.evidence ?? [], shown: o.shown ?? [], time, factId: sha256(utf8(id)), author: o.author ?? null, binding: { ...this.binding, ...o.binding },
+      transaction: transactionOf(intent, written(o.statements ?? [], SignedStatement)) }
     this.last = rowOf(this.state().step(encode(stepOf(step))) as RustRow)
     this.steps.push(step)
     if (this.last.code === 'accepted') { if (time >= this.now) this.now = time + 1n; return }

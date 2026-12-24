@@ -9,6 +9,7 @@ use ledger::cbor::{decode, write_bytes, Cbor, Malformed, Read};
 use ledger::entry::ShownEntry;
 use ledger::findings::{Above, TopicRoot};
 use ledger::ids::Id;
+use ledger::imports::ShownPart;
 use ledger::judge::ACCEPTED;
 use ledger::messages::{Fields, Map};
 use ledger::state::{Fault, Rule, Stop, Table, Topic};
@@ -232,7 +233,8 @@ impl World {
             }
             "run" => {
                 let place = place(&mut f)?;
-                let fact = Fact { id: f.get("id")?, at_ms: f.get("atMs")?, author: f.maybe_bytes("author")?.map(<[u8]>::to_vec), payload: f.bytes("payload")?.into() };
+                let shown: Vec<ShownPart> = f.some::<Vec<std::rc::Rc<[u8]>>>("shown")?.unwrap_or_default().into_iter().map(|b| decode(&b)).collect::<Read<_>>()?;
+                let fact = Fact { id: f.get("id")?, at_ms: f.get("atMs")?, author: f.maybe_bytes("author")?.map(<[u8]>::to_vec), payload: f.bytes("payload")?.into(), shown };
                 let ran = self.run(at, &place, &fact, f.get("shows")?);
                 let said = Map::new().text("code", &ran.code).text("stage", &ran.stage).number("fuel", ran.fuel).put("after", |out| out.extend(is(self, ran.state)));
                 match &ran.shown {

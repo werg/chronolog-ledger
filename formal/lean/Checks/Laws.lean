@@ -195,17 +195,7 @@ def draws : TransitionIntent := signedBy "bob" { body "bob" "draws" with
              pays := [⟨coin.resourceId, some (whoIs "bob")⟩, ⟨seat.what, some (whoIs "bob")⟩] }] }
 def drawsIn := context 3000
 
-/-- Another ledger's state, in which a thing says something, signed by its committee. -/
-def away : PrincipalId := named "a thing elsewhere"
-def awayTables : Tables := [((Topic.account away).name, [(Slot.state.key "word".toUTF8, .bytes (number_ 9))])]
-def awayTree : StateTree.Tree := get (StateTree.topicsTree awayTables)
-def members : CommitteeConfig := (["dora", "emil", "fay"].map fun n => ⟨whoIs n, 1⟩).mergeSort fun a b => bytesLT a.principalId b.principalId
-def attests : Attestation := ⟨named "another log", "ledger", named "program", committeeHash members, 100, awayTree.digest StateTree.blake⟩
-def word : LedgerImport := {
-  certified := ⟨members, attests, ⟨⟨#[7]⟩, members.map fun m => signed m.principalId (done attests.message)⟩⟩, row := .state away "word".toUTF8 (number_ 9)
-  proof := shows awayTree [StateTree.textStep (Topic.account away).name, StateTree.bytesStep (Slot.state.key "word".toUTF8)] }
-
-/-- Bob shows it to the gate, which takes another program on it. He relies on what Carol said, defines an asset of his own with 6 of it, and destroys 3 coins. -/
+/-- Bob asks the gate, which takes another program on it. He relies on what Carol said, defines an asset of his own with 6 of it, and destroys 3 coins. -/
 def pebble := asset "pebble" true (whoIs "bob") .nobody none
 def told_ : StatementCore := { logId := place, domainId := "ledger", typeId := named "price", signers := [whoIs "carol"], payload := number_ 7 }
 def toldAs : Digest32 := done (statementDigest told_)
@@ -213,10 +203,10 @@ def brings : TransitionIntent := signedBy "bob" { body "bob" "brings" with
   sources := [.balance (whoIs "bob", coin.resourceId), .supply ⟨pebble.resourceId, none⟩]
   takes := [{ row := 0, amount := many 3, by_ := whoIs "bob", to_ := .supply ⟨coin.resourceId, none⟩, laid := none },
     { row := 1, amount := many 6, by_ := assetPrincipal pebble.resourceId, to_ := .one (whoIs "bob"), laid := none }]
-  definitions := [pebble], statements := [toldAs], programs := [obeysMore], imports := [⟨done word.id, 0⟩]
+  definitions := [pebble], statements := [toldAs], programs := [obeysMore]
   asks := [{ thing := some gate, program := programName obeys, units := 1000, input := yes [] [] (some (programName obeysMore)) }] }
 def bringsIn : BatchContext := { context 4000 with
-  openPrograms := true, imports := [word], statements := [⟨told_, [signed (whoIs "carol") toldAs]⟩] }
+  openPrograms := true, statements := [⟨told_, [signed (whoIs "carol") toldAs]⟩] }
 
 def script : Script := [(paysIn, pays), (makesIn, makes), (drawsIn, draws), (bringsIn, brings)]
 #guard script.foldl (fun (s, ok) (c, tx) => ((ran c s tx).next, ok && (transition c s tx).code == "accepted")) (first, true) |>.2
@@ -261,7 +251,6 @@ applies refused_for_good by fun (h : Goes_on) (r : codeOf (transition paysIn (at
   refused_for_good h.later (codeOf_ok r) l (did 0)
 applies received_for_good by fun (h : Goes_on) (r : codeOf (receive paysIn (at_ 1) (named "nothing") true) = some (Read.invalid, 0, bytesCost paysIn.bytes paysIn.evidence))
   (l : lasts Read.invalid 0 = true) => received_for_good h.later (codeOf_ok r) l (did 0)
-applies import_used_once by fun h : Whole_ => import_used_once h.2.2.run
 
 theorem governed_ (h : Works (genesisState start)) : Governed first := genesis_governed (works h)
 applies governed_run by fun h : Whole_ => governed_run h.2.2.run (governed_ h.1)
@@ -320,25 +309,6 @@ applies state_by_its_word by fun (h : Goes drawsIn (at_ 2) draws) (n : look (did
 applies state_by_its_word by fun (h : Goes bringsIn (at_ 3) brings) (n : look (did 3).next.said (gate, .empty) ≠ look (at_ 3).said (gate, .empty)) => state_by_its_word (ran_ok h) n
 #guard look last.said (gate, .empty) == some (programName obeysMore) && look last.said (gate, "count".toUTF8) == some (number_ 2)
 #guard (did 0).heard.length == 1 && last.laid.length == 1
-
--- What it was shown of another ledger
-def noImport : Imported := ⟨.empty, .empty, word⟩
-def shown_ : Imported := (did 3).loaded.imports.getD 0 noImport
-#guard shown_.id == done word.id && shown_.by_ == gate
-theorem shown_is {i : Nat} (h : ((did i).loaded.imports.length = 1)) : (did i).loaded.imports.getD 0 noImport ∈ (did i).loaded.imports := by
-  match e : (did i).loaded.imports, h with
-  | [x], _ => simp
-abbrev trusted : bringsIn.commits.Sound := StateTree.sound limits
-applies imports_attested by fun h : Goes bringsIn (at_ 3) brings => And.intro trivial (imports_attested (ran_ok h) trusted)
-applies import_judged by fun (h : Goes bringsIn (at_ 3) brings) (y : (did 3).loaded.imports.length = 1) => import_judged (ran_ok h) (shown_is y)
-instance {root : Digest32} {topic : String} {key : ByteArray} {value : Option Row} {proof : ByteArray} : Decidable (trusted.Apart awayTables root topic key value proof) :=
-  inferInstanceAs (Decidable (StateTree.NoCollision _))
-deriving instance DecidableEq for Except
-applies import_is_a_row by fun (h : Goes bringsIn (at_ 3) brings) (y : (did 3).loaded.imports.length = 1)
-  (row : shown_.carried.row.entry = .ok ((Topic.account away).name, Slot.state.key "word".toUTF8, some (.bytes (number_ 9))))
-  (root : (StateTree.commitment limits).rootOf awayTables = .ok shown_.carried.attestation.stateRoot)
-  (apart : trusted.Apart awayTables shown_.carried.attestation.stateRoot (Topic.account away).name (Slot.state.key "word".toUTF8) (some (.bytes (number_ 9))) shown_.carried.proof) =>
-  import_is_a_row (ran_ok h) trusted (shown_is y) row root apart
 
 -- What it counts
 applies fuel_bounded by fun h : (transition drawsIn (at_ 2) draws).stage ≠ 1 => fuel_bounded h

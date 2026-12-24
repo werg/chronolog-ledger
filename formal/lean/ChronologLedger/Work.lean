@@ -28,9 +28,9 @@ def maxCheckable : Nat := 4000000
 
 /-- How many rows an ask names. -/
 def Ask.rows (a : Ask) : Nat := a.lays + a.pays.length + a.reads.length
-/-- The rows a transition names beside those of its asks: those it takes from, takes and wants, definitions and imports. -/
+/-- The rows a transition names beside those of its asks: those it takes from, takes and wants, and definitions. -/
 def IntentBody.rows (b : IntentBody) : Nat :=
-  b.sources.length + b.takes.length + b.wants.length + b.definitions.length + b.imports.length
+  b.sources.length + b.takes.length + b.wants.length + b.definitions.length
 /-- The work of a transition that brings `bytes`, beside what they cost anyway. Everybody pays for the work they name, so that no count rests on
     how a program was run. -/
 def IntentBody.work (b : IntentBody) (bytes : Nat) : Nat :=
@@ -73,7 +73,7 @@ def IntentBody.supplied (b : IntentBody) : Nat := (b.sources.filterMap (·.suppl
     twice. -/
 def IntentBody.mostRows (b : IntentBody) (looks : Nat) : Nat :=
   -- The mark of what it carries out, and the period of the marks beside it
-  2 + b.imports.length + looks + b.sources.length + b.takes.length +
+  2 + looks + b.sources.length + b.takes.length +
   -- Definition, supply, and that a unit was made
   3 * b.supplied + 2 * b.definitions.length + b.programs.length +
   -- The thing, its program, and what else it names

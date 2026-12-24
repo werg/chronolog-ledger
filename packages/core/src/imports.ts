@@ -1,31 +1,53 @@
-import { amount, choice, domainId, id, raw, record, u64, type Of } from './codec.js'
-import { Certified } from './committee.js'
-import { prefixedHash } from './ids.js'
+import { choice, domainId, id, list, nullable, raw, record, str, u64, type Of } from './codec.js'
+import { balanceKey, stateKey, statePath, type RowKey } from './places.js'
 import type { Bytes32 } from './types.js'
 
-/** What an import shows of another ledger's state. */
-export const ImportedRow = choice({
-  /** A row of a thing's state; under an empty key, which program it has. */
-  state: { thing: id, rowKey: raw, value: raw },
-  /** What an account holds; never zero, since an empty account has no row. */
-  account: { principalId: id, resourceId: id, balance: amount },
-  /** That the thing `actor` has not used `importId` there. */
-  unused: { actor: id, importId: id },
+/** Whose word Chronolog checked for a shown part (`docs/SHOWN.md`). */
+export const ShownFrom = choice({
+  /** A source configured on this domain (`setSource`). */
+  source: { name: str },
+  /** A log that introduced itself without a source record. */
+  log: { logId: id, domainId },
+  /** Nobody's word: the contract compares `root` itself (such as a closed vault). */
+  none: {},
 })
-export type ImportedRow = Of<typeof ImportedRow>
+export type ShownFrom = Of<typeof ShownFrom>
 
-/**
- * Something of another ledger, with what convinces this one of it: the state a committee signed and the path from the root of all its topics to the row, or to the
- * gap where it would be. Anyone may carry an import; it needs no trust in who does. The committee comes with it and may be anyone's: whether to believe it is for
- * the thing that acts on it.
- */
-export const LedgerImport = record({ row: ImportedRow, /** A witness of the state tree for that one row. */ proof: raw, certified: Certified }).part()
-export type LedgerImport = Of<typeof LedgerImport>
+/** One step in a Chronolog state-tree path. */
+export const PathStep = choice({
+  text: { value: str },
+  index: { value: u64 },
+  bytes: { value: raw },
+})
+export type PathStep = Of<typeof PathStep>
 
-const ImportName = record({ logId: id, domainId, row: choice({
-  state: { thing: id, rowKey: raw, value: raw }, account: { principalId: id, resourceId: id, throughMs: u64 }, unused: { actor: id, importId: id, throughMs: u64 } }) })
-/** What an import is called, whichever committee and signatures prove it. What an account holds, or that something is missing, is named as of a time, since it changes. */
-export const importId = (logId: Bytes32, domainId: string, row: ImportedRow, throughMs: bigint): Bytes32 => prefixedHash('chronolog-ledger/import/v3',
-  ImportName.encode({ logId, domainId, row: row.kind === 'account' ? { kind: row.kind, principalId: row.principalId, resourceId: row.resourceId, throughMs } : row.kind === 'unused' ? { ...row, throughMs } : row }))
-export const importIdOf = ({ row, certified: { attestation: a } }: LedgerImport): Bytes32 => importId(a.logId, a.domainId, row, a.executedThroughMs)
+/** One proved row under a shown part's `root`. */
+export const ShownEntryRow = record({
+  path: list(PathStep),
+  /** Null if nothing stands there (`found == false`); else the raw value bytes. */
+  value: nullable(raw),
+  /** Who took the row once in Chronolog (`OnceMarks`), if anyone. */
+  taken: nullable(list(PathStep)),
+})
+export type ShownEntryRow = Of<typeof ShownEntryRow>
 
+/** One checked shown part passed from Chronolog to a ledger fact (`crates/ledger/src/imports.rs`). */
+export const ShownPart = record({
+  of: ShownFrom,
+  root: id,
+  /** Up to when the source's state has everything; null where `of` is `none`. */
+  throughMs: nullable(u64),
+  rows: list(ShownEntryRow),
+})
+export type ShownPart = Of<typeof ShownPart>
+
+/** Convert a plain Chronolog path (`(string | number | Uint8Array)[]`) to `PathStep[]`. */
+export const toPathSteps = (path: readonly (string | number | Uint8Array)[]): PathStep[] =>
+  path.map((step): PathStep => typeof step === 'string' ? { kind: 'text', value: step } : typeof step === 'number' ? { kind: 'index', value: BigInt(step) } : { kind: 'bytes', value: step })
+
+/** Path of a Ledger row in Chronolog's domain state tree (`['tree', <topic>, <tableTag || key>]`). */
+export const treeRowPath = (key: RowKey): [string, string, Uint8Array] => ['tree', ...statePath(key)]
+/** Path of a thing's state row in Chronolog's domain state tree. */
+export const stateRowPath = (thing: Bytes32, rowKey: Uint8Array): [string, string, Uint8Array] => treeRowPath(stateKey(thing, rowKey))
+/** Path of an account balance row in Chronolog's domain state tree. */
+export const balanceRowPath = (principal: Bytes32, resourceId: Bytes32): [string, string, Uint8Array] => treeRowPath(balanceKey(principal, resourceId))

@@ -50,8 +50,7 @@ pub fn room(bytes: usize, rows: usize) -> u64 {
 /// transaction alone (`Work.lean`). A row that two of them reach counts twice.
 pub fn most_rows(b: &IntentBody, looks: usize) -> usize {
     // The mark of what it carries out, and the period of the marks beside it
-    2 + b.imports.len()
-        + looks
+    2 + looks
         // Where it lands
         + b.rows.len() + b.takes.len()
         // Definition, supply, and that a unit was made
@@ -194,12 +193,6 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<()
         let topic = Topic::Program(*id);
         sum.row(topic, Table::Programs, &[])?;
         sum.rows.insert((topic, Table::Programs, Vec::new()), true);
-    }
-    for x in &b.imports {
-        // Whoever uses it up
-        if let Some(ask) = b.asks.get(x.ask as usize) {
-            sum.mark(account(&thing_of(ask, &named.tx_id, x.ask as usize)), &Mark::Import { id: x.id })?;
-        }
     }
     for r in &b.rows {
         match r {

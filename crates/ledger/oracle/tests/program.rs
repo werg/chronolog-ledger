@@ -100,12 +100,12 @@ fn transaction(place: &Place, p: Plan) -> Transaction {
     let (rows, takes) = p.pay.map(|Pay(from, to, n, laid)| (from, Take { by, to: Goes::One { id: who(to) }, row: 0, laid, n: Amount::of(n) })).into_iter().unzip();
     let body = IntentBody {
         asks: p.ask.into_iter().collect(), log_id: place.log, domain_id: DomainId::new(&place.domain).unwrap(), once: Once { at: who(p.signer), id: p.once },
-        programs: vec![], definitions: vec![], rows, takes, wants: vec![], imports: vec![], statements: vec![], valid_from_ms: None, valid_until_ms: p.until,
+        programs: vec![], definitions: vec![], rows, takes, wants: vec![], statements: vec![], valid_from_ms: None, valid_until_ms: p.until,
         signers: vec![who(p.signer)],
     };
     let signature = sign(&by, &signed_payload(&body.log_id, &body.domain_id, &body.tx_id()));
     let signatures = vec![decode(&encode(&std::rc::Rc::<[u8]>::from(signature))).unwrap()];
-    Transaction { intent: TransitionIntent { body, signatures }, imports: vec![], statements: vec![] }
+    Transaction { intent: TransitionIntent { body, signatures }, statements: vec![] }
 }
 fn payload(t: &Transaction) -> Vec<u8> {
     encode(&Payload { evidence: vec![], transaction: encode(t).into() })
@@ -179,7 +179,7 @@ fn history(random: &mut Random, place: &Place, count: usize) -> Vec<Fact> {
             }
         };
         let payload = if random.below(20) == 0 { vec![0xff; 30] } else { payload(&t) };
-        Fact { id: random.id(), at_ms: now, author, payload }
+        Fact { id: random.id(), at_ms: now, author, payload, shown: vec![] }
     }).collect()
 }
 
@@ -263,7 +263,7 @@ fn two_nodes_become_one_that_was_never_loaded() {
         let mut state = warm.start(&mut shelf, &place, &genesis()).state;
         let mut fact = |plan| {
             let t = transaction(&place, plan);
-            (Fact { id: random.id(), at_ms: 0, author: None, payload: payload(&t) }, t.intent.body.tx_id())
+            (Fact { id: random.id(), at_ms: 0, author: None, payload: payload(&t), shown: vec![] }, t.intent.body.tx_id())
         };
         let long = |n: u8| Some(match n { 1 => 3000, 2 => 1000, _ => 9 });
         let make = Plan { ask: Some(put(None, &[1, 2, 3, 4, 5, 6].map(|n| (n, long(n))))), ..Plan::by(6, forever([seed; 32])) };
@@ -495,7 +495,7 @@ fn what_has_run_out_stays_so() {
     let gold = asset(&place);
     let mut one = Host::default();
     let first = one.start(&mut shelf, &place, &genesis()).state;
-    let fact = |random: &mut Random, at_ms, plan: Plan| Fact { id: random.id(), at_ms, author: None, payload: payload(&transaction(&place, plan)) };
+    let fact = |random: &mut Random, at_ms, plan: Plan| Fact { id: random.id(), at_ms, author: None, payload: payload(&transaction(&place, plan)), shown: vec![] };
     let pays = |plan: Plan, from: usize| Plan { pay: pay(gold, from, 3, 5), ..plan };
     // A payment, up to its end and after it, whatever date anybody wrote
     for (now, code) in [(100, "accepted"), (101, "bounds:over")] {
@@ -505,7 +505,7 @@ fn what_has_run_out_stays_so() {
     // The same for a row that anybody may take from until a day
     let lay = transaction(&place, Plan { pay: Some(Pay(Source::Balance { owner: who(1), resource_id: gold }, 1, 5, Some(gift(gold, 2)))), ..Plan::by(1, forever([50; 32])) });
     let row = Source::Row { id: row_id(&lay.intent.body.tx_id(), 0) };
-    let laid = one.run(&mut shelf, &place, &first, &[Fact { id: random.id(), at_ms: 150, author: None, payload: payload(&lay) }], PLAIN);
+    let laid = one.run(&mut shelf, &place, &first, &[Fact { id: random.id(), at_ms: 150, author: None, payload: payload(&lay), shown: vec![] }], PLAIN);
     assert_eq!(laid.judged[0].code, "accepted");
     for (now, code) in [(172_799_999, "accepted"), (172_800_000, "row:not_allowed")] {
         let fact = fact(&mut random, now, Plan { pay: Some(Pay(row.clone(), 2, 5, None)), ..Plan::by(2, forever([now as u8; 32])) });
@@ -550,7 +550,7 @@ fn whoever_only_spends_succeeds_with_more_as_well() {
         let rich = (0..PEOPLE - 4).find(|n| named(*n).is_none()).unwrap();
         for to in (0..PEOPLE).filter(|n| named(*n).is_some_and(|(_, how, _)| how == "spend")) {
             let gift = transaction(&place, Plan { pay: pay(gold, rich, to, 7), ..Plan::by(rich, forever(random.id())) });
-            let before = Fact { id: random.id(), at_ms: fact.at_ms, author: None, payload: payload(&gift) };
+            let before = Fact { id: random.id(), at_ms: fact.at_ms, author: None, payload: payload(&gift), shown: vec![] };
             let both = one.run(&mut shelf, &place, &state, &[before, fact.clone()], PLAIN);
             assert_eq!(both.judged[0].code, "accepted");
             if alone.judged[0].code == "accepted" {
@@ -612,7 +612,7 @@ fn nothing_is_carried_out_twice() {
         ..Plan::by(1, until(days * 24 * 60, sha256(&[to as u8, days as u8])))
     };
     let mut run = |at_day: u64, plan: Plan| {
-        let fact = Fact { id: random.id(), at_ms: at_day * day, author: None, payload: payload(&transaction(&place, plan)) };
+        let fact = Fact { id: random.id(), at_ms: at_day * day, author: None, payload: payload(&transaction(&place, plan)), shown: vec![] };
         let done = one.run(&mut shelf, &place, &state, &[fact], PLAIN);
         state = done.state;
         done.judged[0].code.clone()

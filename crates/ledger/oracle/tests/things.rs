@@ -127,7 +127,7 @@ fn checks(s: &Step, l: &Ledger, change: impl FnOnce(&mut StepInput, &mut Rc<[u8]
     let place = place();
     let rules = encode(&LedgerRules { log_id: place.log, config: bytes(&place.config), module: MODULE, domain_id: DomainId::new(&place.domain).unwrap() });
     let shown = s.ran.shown.as_ref().unwrap();
-    let (mut input, mut witness) = (StepInput { at_ms: s.at_ms, entry: s.entry.clone(), transaction: s.transaction.clone() }, shown.witness.clone());
+    let (mut input, mut witness) = (StepInput { at_ms: s.at_ms, entry: s.entry.clone(), shown: vec![], transaction: s.transaction.clone() }, shown.witness.clone());
     change(&mut input, &mut witness);
     let input = encode(&input);
     let (from, after) = (l.world.root(s.from), l.world.root(s.ran.state));

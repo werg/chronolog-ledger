@@ -1,6 +1,6 @@
 import {
-  assetPrincipal, codec, compareBytes, equalBytes, Evidence, Finding, FINDING, importIdOf, onceUntil, Payload, principalId, sigPayload, signMLDSA65Sync, statementDigest, suppliedAsset, thingId, toHex, Transaction, txId,
-  type Ask, type Definition, type Gets, type Gives, type Goes, type IntentBody, type Laying, type LedgerImport, type Once, type Pays, type RowSource, type RowTerms, type SignedStatement, type StatementCore, type SupplyOf, type TransitionIntent,
+  assetPrincipal, codec, compareBytes, equalBytes, Evidence, Finding, FINDING, onceUntil, Payload, principalId, sigPayload, signMLDSA65Sync, statementDigest, suppliedAsset, thingId, toHex, Transaction, txId,
+  type Ask, type Definition, type Gets, type Gives, type Goes, type IntentBody, type Laying, type Once, type Pays, type RowSource, type RowTerms, type ShownPart, type SignedStatement, type StatementCore, type SupplyOf, type TransitionIntent,
 } from '@chronolog-ledger/core'
 
 export interface LedgerId { readonly logId: Uint8Array; readonly domainId: string }
@@ -68,8 +68,8 @@ export interface IntentPlan {
   readonly statements?: readonly SignedStatement[]
   /** What the ledger is to find itself, with what shows it (Spec 07). */
   readonly findings?: readonly Shown[]
-  /** What other ledgers' states show, each for one thing, which can act on it once. */
-  readonly imports?: readonly { readonly from: LedgerImport; readonly to: Asking }[]
+  /** What Chronolog checked of other logs for this entry (used by `TestLedger` and local plans; on a live log Chronolog supplies it from `shown/<n>`). */
+  readonly shown?: readonly ShownPart[]
   readonly programs?: readonly Uint8Array[]
   readonly definitions?: readonly Definition[]
   /**
@@ -88,8 +88,8 @@ export const DEFAULT_ASK_UNITS = 4_000
 const allStatements = (ledger: LedgerId, plan: IntentPlan): readonly SignedStatement[] => [...plan.statements ?? [],
   ...(plan.findings ?? []).map(({ finding }) => ({ core: { logId: ledger.logId, domainId: ledger.domainId, typeId: FINDING, signers: [], payload: Finding.encode(finding) }, signatures: [] }))]
 /** What a transition brings with it, besides keys. */
-export interface Carried { readonly statements: readonly SignedStatement[]; readonly imports: readonly LedgerImport[]; readonly evidence: readonly Uint8Array[] }
-export const carriedBy = (ledger: LedgerId, plan: IntentPlan): Carried => ({ statements: allStatements(ledger, plan), imports: (plan.imports ?? []).map(x => x.from),
+export interface Carried { readonly statements: readonly SignedStatement[]; readonly evidence: readonly Uint8Array[] }
+export const carriedBy = (ledger: LedgerId, plan: IntentPlan): Carried => ({ statements: allStatements(ledger, plan),
   evidence: (plan.findings ?? []).map(x => Evidence.encode(x.evidence)) })
 
 const supplyOf = ({ supply, unit }: Supplied): { kind: 'supply' } & SupplyOf => ({ kind: 'supply', resourceId: supply, unit: unit ?? null })
@@ -108,7 +108,7 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
     asked.push(a)
   }
   const parties = [...plan.takes ?? [], ...plan.wants ?? []].map(x => x.by)
-  for (const p of [...plan.asks ?? [], ...parties, ...(plan.takes ?? []).map(t => t.to), ...(plan.imports ?? []).map(x => x.to)]) if (!(p instanceof Uint8Array) && !('supply' in p)) ask(p)
+  for (const p of [...plan.asks ?? [], ...parties, ...(plan.takes ?? []).map(t => t.to)]) if (!(p instanceof Uint8Array) && !('supply' in p)) ask(p)
   const placeOf = (a: Asking) => asked.findIndex(b => same(a, b))
   const all = [...plan.takes ?? [], ...asked.flatMap(a => a.shows ?? [])], wants = plan.wants ?? []
   const signers = unique([...parties.filter(isKey), ...asked.flatMap(a => a.signers ?? []), ...all.map(t => t.by).filter(isKey), ...plan.signers ?? []], toHex)
@@ -137,7 +137,7 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
     signers: signers.sort(compareBytes), rows: unique(from, nameOf).map(sourceOf),
     takes: all.flatMap(t => isKey(t.by) ? [{ row: place(t.from), amount: t.amount, by: 'supply' in t.from ? assetPrincipal(t.from.supply) : t.by, to: goesTo(t.to), laid: t.laid ?? null }] : []),
     wants: wants.flatMap(w => isKey(w.by) ? [{ to: w.by, of: w.of, amount: w.amount, form: w.form ?? null }] : []),
-    imports: (plan.imports ?? []).map(x => ({ id: importIdOf(x.from), ask: placeOf(x.to) })), statements: allStatements(ledger, plan).map(s => statementDigest(s.core)),
+    statements: allStatements(ledger, plan).map(s => statementDigest(s.core)),
     programs: [...plan.programs ?? []], definitions: [...plan.definitions ?? []],
   }
 }

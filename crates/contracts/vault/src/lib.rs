@@ -2,14 +2,15 @@
 //!
 //! The way out. When the other ledger goes silent, anybody can start closing the vault. For `wait_ms` anybody can show it a later state than it knows; one from
 //! after closing began opens it again. Without one it is closed for good, and the latest state it was shown is the last: whoever has claims in that is paid, so
-//! are those who left in it, and a deposit that it hadn't let in goes back. Nobody needs the other ledger for this, only a copy of its last state.
+//! are those who left in it, and a deposit that it hadn't let in goes back. Nobody needs the other ledger for this, only a copy of its last state (`of: null` works
+//! even after the source ended).
 //! - Whatever is paid from a state shows that one too. So the last is never older than any that was paid from, and there is enough for all of them.
 //! - Somebody has to look here once every `wait_ms`, or an old state can win.
 //! - Claims that a contract over there holds can't be taken out like this.
 //! - It is for a ledger that stopped. A committee that goes on signing can keep the vault open while it leaves out somebody's exit.
-use bridge::{row_of, said, shown, Deposit, Exit, Peer, Shown, Word, IN, NOT_CLOSED, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, OUT, TOO_MUCH};
+use bridge::{balance_of, row_of, said, shown, state_row, Deposit, Exit, Peer, Shown, IN, LEFT, NOT_CLOSED, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, OUT, TOO_MUCH};
 use contract::account::says;
-use contract::{choice, decode, encode, record, state_import, Amount, Goes, Id, ImportedRow, Look, No, Question, Yes, MALFORMED};
+use contract::{choice, decode, record, Amount, Goes, Id, Look, No, Question, Yes, MALFORMED};
 use passage::{fits, is_closed, show, Clock};
 
 record! { Claims { asset: Id = "asset", thing: Id = "thing", } }
@@ -29,17 +30,15 @@ record! { Vault {
 choice! { Wish {
     Begin = "begin" { peer: Peer = "peer", asset: Id = "asset", limit: Amount = "limit", wait_ms: u64 = "waitMs", founder: Id = "founder" },
     Answer = "answer" { claims: Claims = "claims" },
-    /// `payee` gets as much over there. Should it never arrive, `refund` has it again. `name`: any that isn't in use here.
+    /// `payee` gets as much over there. Should it never arrive, `refund` has it again. `name`: 32 random bytes not in use here.
     Deposit = "deposit" { name: Id = "name", payee: Id = "payee", amount: Amount = "amount", refund: Id = "refund" },
-    /// To whom an exit names.
-    Pay = "pay" {},
-    /// Who signs for the other ledger next.
-    Follow = "follow" {},
+    /// To whom exit `name` names.
+    Pay = "pay" { name: Id = "name" },
     Close = "close" {},
-    /// A state, by anything of it.
+    /// A state, by anything of it (even an empty row list).
     Show = "show" {},
-    /// Once it is closed: what somebody has of the claim, on their word.
-    Leave = "leave" { payee: Id = "payee" },
+    /// Once it is closed: what `principal` has of the claim, on their word.
+    Leave = "leave" { payee: Id = "payee", principal: Id = "principal" },
     /// Once it is closed: a deposit that never arrived.
     Return = "return" { name: Id = "name" },
 } }
@@ -69,8 +68,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
     let mut yes = Yes::default();
     let (wish, mut v) = match (wish, vault) {
         (Wish::Begin { peer, asset, limit, wait_ms, founder }, None) => {
-            let fresh = matches!(peer.by, Word::Signed { since: None, .. } | Word::Thing { .. });
-            if !fresh || !limit.is_u128() || limit == Amount::ZERO {
+            if !limit.is_u128() || limit == Amount::ZERO {
                 return Err(MALFORMED);
             }
             yes.put(at, &Vault { peer, asset, limit, claims: None, latest: None, wait_ms, closing: None, founder });
@@ -101,24 +99,20 @@ fn answer(q: &Question) -> Result<Yes, No> {
             yes.put(row, &Deposit { to: payee, back: refund, amount });
             return Ok(yes);
         }
-        (Wish::Pay {}, Some(c)) => {
+        (Wish::Pay { name }, Some(c)) => {
+            let key = row_of(OUT, &name);
+            let (paid, None) = q.own::<u64>(&key)? else { return Err(MALFORMED) };
             let x = shown(q)?;
             if v.closed(q) {
-                last(&v, v.peer.from(x)?)?;
+                let last = v.latest.ok_or(NOT_KNOWN)?;
+                v.peer.matches_root(x, &last.root)?;
             } else {
                 let s = v.peer.sees(q, x)?;
                 v.note(q, s)?;
             }
-            let e: Exit = decode(said(x, &c.thing, OUT)?).map_err(|_| MALFORMED)?;
+            let e: Exit = decode(said(x, &c.thing, &key)?).map_err(|_| MALFORMED)?;
             yes.give(q.mine(&v.asset)?, e.amount.low(), Goes::One { id: e.to });
-        }
-        (Wish::Follow {}, Some(_)) => {
-            let s = v.peer.follow(q, shown(q)?)?;
-            // The one that signs next goes on from there, so there may be nothing later
-            if v.latest.is_some_and(|l| l.through_ms > s.through_ms) {
-                return Err(NOT_KNOWN);
-            }
-            v.note(q, s)?;
+            yes.put(paid, &1u64);
         }
         (Wish::Show {}, Some(_)) => {
             let s = v.peer.sees(q, shown(q)?)?;
@@ -130,32 +124,31 @@ fn answer(q: &Question) -> Result<Yes, No> {
             }
             v.closing = Some(q.at_ms);
         }
-        (Wish::Leave { payee }, Some(c)) => {
-            let x = shown(q)?;
-            is_last(q, &v, v.peer.from(x)?)?;
-            match x.row {
-                ImportedRow::Account { balance, resource_id, principal } if resource_id == c.asset => {
-                    if !says(q, &principal) {
-                        return Err(NOT_YOURS);
-                    }
-                    yes.give(q.mine(&v.asset)?, balance.low(), Goes::One { id: payee });
-                }
-                _ => return Err(OTHER_ROW),
+        (Wish::Leave { payee, principal }, Some(c)) => {
+            if !v.closed(q) {
+                return Err(NOT_CLOSED);
             }
+            let (left, None) = q.own::<u64>(&row_of(LEFT, &principal))? else { return Err(MALFORMED) };
+            let last = v.latest.ok_or(NOT_KNOWN)?;
+            let x = shown(q)?;
+            v.peer.matches_root(x, &last.root)?;
+            if !says(q, &principal) {
+                return Err(NOT_YOURS);
+            }
+            let balance = balance_of(x, &principal, &c.asset)?;
+            yes.give(q.mine(&v.asset)?, balance.low(), Goes::One { id: payee });
+            yes.put(left, &1u64);
         }
         (Wish::Return { name }, Some(c)) => {
             let key = row_of(IN, &name);
             let (row, Some(d)) = q.own::<Deposit>(&key)? else { return Err(MALFORMED) };
-            if v.latest.is_none() {
-                // It never showed a state at all
-                if !v.closed(q) {
-                    return Err(NOT_CLOSED);
-                }
-            } else {
+            if !v.closed(q) {
+                return Err(NOT_CLOSED);
+            }
+            if let Some(last) = v.latest {
                 let x = shown(q)?;
-                is_last(q, &v, v.peer.from(x)?)?;
-                let missing = ImportedRow::Unused { actor: c.thing, import_id: state_import(&q.log, &q.domain, q.me, &key, &encode(&d)) };
-                if x.row != missing {
+                v.peer.matches_root(x, &last.root)?;
+                if state_row(x, &c.thing, &key)?.is_some() {
                     return Err(OTHER_ROW);
                 }
             }
@@ -166,10 +159,4 @@ fn answer(q: &Question) -> Result<Yes, No> {
     }
     yes.put(at, &v);
     Ok(yes)
-}
-fn last(v: &Vault, s: Shown) -> Result<(), No> {
-    (v.latest == Some(s)).then_some(()).ok_or(NOT_KNOWN)
-}
-fn is_last(q: &Question, v: &Vault, s: Shown) -> Result<(), No> {
-    if v.closed(q) { last(v, s) } else { Err(NOT_CLOSED) }
 }

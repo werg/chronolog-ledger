@@ -123,7 +123,7 @@ it('gives the ledger other voters and their committee in one step when three of 
 /** The ledger's rules changed in this. */
 const rebound = (l: LedgerSession, config: Parameters<LedgerSession['change']>[0]['config']) => l.change({ config: config! })
 const maxFuel = (l: LedgerSession) => l.config.maxFuel
-const checkable = { holders: [], home: { logId: new Uint8Array(32).fill(0xab), domainId: 'ledger' } }
+const checkable = { home: { logId: new Uint8Array(32).fill(0xab), domainId: 'ledger', source: null } }
 
 it('lets no voter change unawares the rules by which vaults know the ledger, whatever else is in the proposal', async () => {
   const { a, m, start, net, clock } = await openLog(BFT, 4), same: AuthorityAssertion = { relation: 'default_role', role: 'reader' }

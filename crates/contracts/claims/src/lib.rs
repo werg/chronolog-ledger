@@ -11,12 +11,10 @@ record! { Book {
 choice! { Wish {
     /// `asset`: defined in this entry, and never more of it than `limit`, which all comes here.
     Begin = "begin" { peer: Peer = "peer", asset: Id = "asset", limit: Amount = "limit", vault: Id = "vault" },
-    /// As much as the deposit says that is shown here, for whom it names.
-    Enter = "enter" {},
-    /// Somebody gives theirs back, so that the vault pays `payee`. `name`: any that wasn't used here.
+    /// As much as deposit `name` says that is shown here, for whom it names.
+    Enter = "enter" { name: Id = "name" },
+    /// Somebody gives theirs back, so that the vault pays `payee`. `name`: 32 random bytes not in use here.
     Leave = "leave" { name: Id = "name", payee: Id = "payee", amount: Amount = "amount" },
-    /// Who signs for the other ledger next.
-    Follow = "follow" {},
 } }
 
 contract::program!(answer);
@@ -33,11 +31,14 @@ fn answer(q: &Question) -> Result<Yes, No> {
             yes.want(asset, limit.low());
             yes.put(at, &Book { peer, asset, vault });
         }
-        (Wish::Enter {}, Some(b)) => {
+        (Wish::Enter { name }, Some(b)) => {
+            let key = row_of(IN, &name);
+            let (entered, None) = q.own::<u64>(&key)? else { return Err(MALFORMED) };
             let x = shown(q)?;
             b.peer.sees(q, x)?;
-            let d: Deposit = decode(said(x, &b.vault, IN)?).map_err(|_| MALFORMED)?;
+            let d: Deposit = decode(said(x, &b.vault, &key)?).map_err(|_| MALFORMED)?;
             yes.give(q.mine(&b.asset)?, d.amount.low(), Goes::One { id: d.to });
+            yes.put(entered, &1u64);
         }
         (Wish::Leave { name, payee, amount }, Some(b)) => {
             let (row, None) = q.own::<Exit>(&row_of(OUT, &name))? else { return Err(MALFORMED) };
@@ -46,10 +47,6 @@ fn answer(q: &Question) -> Result<Yes, No> {
             }
             yes.want(b.asset, amount.low());
             yes.put(row, &Exit { to: payee, amount });
-        }
-        (Wish::Follow {}, Some(mut b)) => {
-            b.peer.follow(q, shown(q)?)?;
-            yes.put(at, &b);
         }
         _ => return Err(MALFORMED),
     }

@@ -16,9 +16,11 @@ import {
   BATCH_LIMITS, factFuelOf, proposalIdOf, putGenesis, sequenceBatchDigest,
   type AuthorityAssertion, type BindRegister, type DomainLogGenesis, type FinalCut, type LogApplicationSession, type LogSession, type LogSessionSnapshot, type SignerChange,
 } from '@chronolog/peer-session'
+import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
+import { sourceValue, type SourceRule } from '@chronolog/state-tree/shown'
 import {
-  CHECKABLE_FUEL, decodeAnswers, encodeGenesis, encodeQuestions, equalBytes, fromHex, LEDGER_QUESTIONS, ledgerConfig, LedgerConfig, LedgerImport, MAX_PART_BYTES, Payload, principalId, rulesHash, sigPayload, SignedStatement, toHex, topic,
+  CHECKABLE_FUEL, decodeAnswers, encodeGenesis, encodeQuestions, equalBytes, fromHex, LEDGER_QUESTIONS, ledgerConfig, LedgerConfig, MAX_PART_BYTES, Payload, principalId, rulesHash, sigPayload, SignedStatement, toHex, topic,
   topicsAsked, Transaction, TransitionIntent, txId,
   type Answer, type Definition, type GenesisForm, type IntentBody, type LaidRow, type LedgerLimits, type LedgerRules, type Question, type SupplyRecord,
 } from '@chronolog-ledger/core'
@@ -43,17 +45,15 @@ export interface LedgerTransition {
   readonly intent: TransitionIntent
   /** The signed statements the intent names, in its order. */
   readonly statements?: readonly SignedStatement[]
-  /** The rows of other ledgers the intent names, in its order. */
-  readonly imports?: readonly LedgerImport[]
   /** What shows the findings among the statements (`Evidence`), in their order. */
   readonly evidence?: readonly Uint8Array[]
 }
 
 /** The bytes of the entry that a transition makes. A part larger than every replica takes is an error here, before anybody writes it. */
-export function transitionPayload({ intent, statements = [], imports = [], evidence = [] }: LedgerTransition): Uint8Array {
-  const parts = [() => TransitionIntent.encode(intent), ...statements.map(x => () => SignedStatement.encode(x)), ...imports.map(x => () => LedgerImport.encode(x)), ...evidence.map(x => () => x)]
+export function transitionPayload({ intent, statements = [], evidence = [] }: LedgerTransition): Uint8Array {
+  const parts = [() => TransitionIntent.encode(intent), ...statements.map(x => () => SignedStatement.encode(x)), ...evidence.map(x => () => x)]
   for (const part of parts) if (sizeOf(part) > MAX_PART_BYTES) throw new RangeError(`LEDGER_PART_TOO_LARGE: more than ${MAX_PART_BYTES} bytes`)
-  return Payload.encode({ transaction: Transaction.encode({ intent, statements, imports }), evidence })
+  return Payload.encode({ transaction: Transaction.encode({ intent, statements }), evidence })
 }
 /** What a codec refuses for its size counts as larger than any. */
 function sizeOf(part: () => Uint8Array): number {
@@ -96,6 +96,8 @@ export interface Write {
   readonly authorTimeMs?: number
   /** The whole keys of those who signed what it holds. The session keeps the ones it lacks, and sends them along with the entry. */
   readonly keys?: readonly Uint8Array[]
+  /** Checked rows of another log to attach to this entry (`docs/SHOWN.md`, e.g. from `session.showRows` or `app.show`). */
+  readonly shown?: ShownWithKeys
   /** The transaction (its id) that this device's person agreed to. One that names them as a signer needs it: to enter it is to sign it. A `Wallet` gives it after its review. */
   readonly approved?: Uint8Array
 }
@@ -111,8 +113,8 @@ export interface LedgerHost {
 /** An app's session: its outbox keeps the write on the device and syncs it with the page's log service and peers. */
 const onPage = (app: LogApplicationSession): LedgerHost => ({
   session: app.session, genesis: app.genesis, cas: app.cas,
-  async write(topic, input, { commandId, ...at }) {
-    const operation = await app.submit({ updates: [{ topic, command: TRANSITION, input }], operationId: commandId, ...at, approved: true })
+  async write(topic, input, { commandId, shown, ...at }) {
+    const operation = await app.submit({ updates: [{ topic, command: TRANSITION, input }], operationId: commandId, ...at, ...(shown ? { shown } : {}), approved: true })
     await operation.materialized()
     return operation.id
   },
@@ -270,6 +272,30 @@ export class LedgerSession {
   }
   private requireNoVaultCloses(acts: readonly AuthorityAssertion[], options: { readonly closesVault?: true }) {
     if (!options.closesVault && this.strandsVault(acts)) throw new Error('VAULT_WOULD_CLOSE: vaults know this ledger by the rules this changes, and could only close')
+  }
+
+  /**
+   * Configure a Chronolog source for this ledger domain (`docs/SHOWN.md` §4), defaulting `stronger` to `'stop'` and `at` to `[['tree']]`
+   * so that a vault or bridge halts on a forced signer replacement instead of silently following. Pass `null` to remove the source.
+   */
+  async setSource(
+    name: string,
+    source: (Omit<Partial<SourceRule>, 'of'> & { readonly logId: string; readonly domain?: string }) | null,
+    options: { readonly authorTimeMs?: number } = {},
+  ): Promise<void> {
+    const rule = source === null ? { name } : sourceValue(name, {
+      of: [source.logId, source.domain ?? LEDGER_DOMAIN],
+      at: source.at ?? [['tree']],
+      need: source.need ?? null,
+      who: source.who ?? null,
+      sample: null,
+      old: source.old ?? null,
+      age: source.age ?? null,
+      stronger: source.stronger ?? 'stop',
+      from: source.from ?? null,
+    })
+    const { provisionalOutcome: is } = await this.session.authorSource(this.domain, { rule, ...options })
+    if (is?.status === 'rejected') throw Object.assign(new Error(is.reason), { code: is.reason })
   }
 
   /**

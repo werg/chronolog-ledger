@@ -116,9 +116,6 @@ export type Ask = Of<typeof Ask>
  */
 export const Once = record({ at: id, id })
 export type Once = Of<typeof Once>
-/** Something of another ledger's state, for the thing that ask `ask` is for. */
-export const ImportRef = record({ id, ask: u32 })
-export type ImportRef = Of<typeof ImportRef>
 
 export const IntentBody = record({
   /** The things whose word it needs, each once. */
@@ -133,8 +130,6 @@ export const IntentBody = record({
   /** All carried out or none. */
   takes: list(RowTake),
   wants: list(RowWant),
-  /** What it brings of other ledgers. */
-  imports: list(ImportRef),
   /** The statements it relies on, by their digests. */
   statements: list(id),
   /** Programs this transition adds to the ledger's: WebAssembly modules. */
@@ -163,8 +158,6 @@ export type SignedStatement = Of<typeof SignedStatement>
 export const Mark = choice({
   /** An intention was carried out in the name of this account. */
   once: { onceId: id },
-  /** Something of another ledger was used by this thing. */
-  import: { importId: id },
   /** This unit of the collection was made. It can be destroyed, and is never made again. */
   unit: { unit: id },
 })
@@ -205,7 +198,7 @@ export function onceId(untilMinute: number | null, secret: Uint8Array): Bytes32 
   id.set(fixedBytes(secret, 28), 4)
   return id
 }
-/** Where a mark lies in its topic. The first byte of the key says what of the three it is, since people choose the ids of what they carry out. */
+/** Where a mark lies in its topic. The first byte of the key says what of the two it is, since people choose the ids of what they carry out. */
 export function markPlace(m: Mark): { table: 'marks' | 'marks/even' | 'marks/odd'; key: Uint8Array } {
   const key = (n: number, id: Bytes32) => concatBytes(Uint8Array.of(n), id)
   switch (m.kind) {
@@ -213,7 +206,6 @@ export function markPlace(m: Mark): { table: 'marks' | 'marks/even' | 'marks/odd
       const until = onceUntil(m.onceId)
       return { table: until === null ? 'marks' : Math.floor(until / PERIOD_MINUTES) % 2 ? 'marks/odd' : 'marks/even', key: key(0, m.onceId) }
     }
-    case 'import': return { table: 'marks', key: key(1, m.importId) }
     case 'unit': return { table: 'marks', key: key(2, m.unit) }
   }
 }

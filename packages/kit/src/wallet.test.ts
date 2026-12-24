@@ -48,7 +48,7 @@ describe('a wallet', () => {
     const body = buildIntent(l.ref, { ...send(1n), once: { id: onceId(null, new Uint8Array(28)) } }) as unknown as IntentBody & { takes: { to: unknown }[] }
     const signature = await wallet(alice, () => { Object.assign(body.takes[0]!, { to: { kind: 'one', principalId: mallory.principalId } }); return true }).sign(body)
     expect(signature).not.toBeNull()
-    expect(l.run({ intent: { body, signatures: [signature!] }, statements: [], imports: [] })).toMatchObject({ ok: false, code: 'auth:invalid_signature' })
+    expect(l.run({ intent: { body, signatures: [signature!] }, statements: [] })).toMatchObject({ ok: false, code: 'auth:invalid_signature' })
   })
   it('puts no signature of its own into an entry that its person signs, and enters nothing but what was reviewed', async () => {
     const { l, $, submitted, wallet, send } = world()

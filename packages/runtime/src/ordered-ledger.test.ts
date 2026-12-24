@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { encodeBalance, importedKey, sha256, toHex, utf8, type ImportedRow } from '@chronolog-ledger/core'
+import { balanceRowPath, decodeBalance, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { ESCROW_RIGHTS, keySigner, rightKey, signTransition } from '@chronolog-ledger/kit'
-import { LedgerState, proveRow } from '@chronolog-ledger/ledger-program/world'
 import { decodeKernelCbor, encodeKernelCbor } from '@chronolog/peer-session'
+import { checkShown } from '@chronolog/state-tree/shown'
 import {
-  certifyState, createLogIdentity, exportRecord, finalState, importOf, installLedgerCheckpoint, LEDGER_DOMAIN, openLedger, replayRecord, sequenceCommittee, signAttestation, type LedgerSession,
+  createLogIdentity, exportRecord, installLedgerCheckpoint, LEDGER_DOMAIN, openLedger, replayRecord, type LedgerSession,
 } from './index.js'
-import { believed, BFT, COMMITTEES, head, height, KINDS, ONE, onceNo, openLog, setup, QUIET, withoutReplica, type Kind } from './ordered.fixture.js'
+import { BFT, COMMITTEES, head, height, KINDS, ONE, onceNo, openLog, setup, showFrom, QUIET, withoutReplica, type Kind } from './ordered.fixture.js'
 import { beginning, enter, genesisOf, purchase } from './testing.js'
 
 /** Whose word stands for this log's states: its owner's, or where the members govern it, theirs. */
@@ -108,65 +108,57 @@ describe.each(KINDS)('what leaves a ledger ordered by $name', kind => {
     for (const r of all) expect(await r.readFinal(paid)).toMatchObject({ kind: 'final', answers: await a.read(paid) })
   })
 
-  it('lets its members attest the same state, and another ledger check a row of it, also after the ledger went on', async () => {
-    const { net, a, b, m, members, send, to, coin } = await setup(kind), row = (balance: bigint): ImportedRow => ({ kind: 'account', principalId: to, resourceId: coin.resourceId, balance })
+  it('lets its state signers sign a final state, and another reader check a row of it offline via Chronolog shown', async () => {
+    const { net, a, m, send, to, coin } = await setup(kind), path = balanceRowPath(to, coin.resourceId)
     await send(a, 7n)
-    expect(await finalState(a, sequenceCommittee(a.session.finality(LEDGER_DOMAIN).sequence!.policy!))).toBeNull()
     await net.settle()
-    const { policy } = a.session.finality(LEDGER_DOMAIN).sequence!, committee = sequenceCommittee(policy!)
-    const views = await Promise.all([a, b, ...m].map(r => finalState(r, committee)))
-    for (const v of views) expect(v!.attestation).toEqual(views[0]!.attestation)
-    const { attestation, state } = views[0]!, signatures = members.map(k => signAttestation(k.orders, attestation))
+    const shown = await showFrom(a, stateSigners(kind, a, m), [{ path, taker: null }])
+    const [part] = shown.rows
+    // Advance the ledger; the earlier shown proof still checks offline
     await send(a, 1n)
     await net.settle()
-    const certified = certifyState(committee, attestation, signatures), proof = await importOf(a, certified, state, row(7n))
-    expect(believed(proof)).toBe('accepted')
-    expect(believed({ ...proof, row: row(8n) })).toMatch(/^import:/)
-    // Of a later state it is no proof
-    const later = (await finalState(a, committee))!
-    await expect(importOf(a, certified, later.state, row(8n))).rejects.toThrow('the certificate is over another state')
-    // More than two thirds, always: most of a crash-tolerant committee orders the ledger and cannot speak for it
-    const few = await importOf(a, certifyState(committee, attestation, signatures.slice(0, Math.floor(members.length * 2 / 3))), state, row(7n))
-    expect(believed(few)).toBe('qc:insufficient_weight')
+    const packed = encodeKernelCbor([['shown/0', part!.of, part!.root, part!.word, part!.rows.map(r => [r.path, r.taker]), part!.proof], shown.keys])
+    const checked = checkShown(packed, null)
+    expect(checked.given.rows).toHaveLength(1)
+    expect(decodeBalance(checked.given.rows[0]!.value as Uint8Array)).toBe(7n)
+    // Tampering with the proof fails verification
+    const bad = part!.proof.slice()
+    bad[bad.length - 1]! ^= 1
+    expect(() => checkShown(encodeKernelCbor([['shown/0', part!.of, part!.root, part!.word, part!.rows.map(r => [r.path, r.taker]), bad], shown.keys]), null)).toThrow('shown:proof')
   })
 
-  it('is run again from its record by somebody who trusts nobody, and shows up a state its members signed that never was', async () => {
-    const { net, a, m, members, send, balance, to, coin, clock, genesis } = await setup(kind), { logId } = genesis
+  it('is run again from its record by somebody who trusts nobody, and checks out against the signed final state', async () => {
+    const { net, a, send, balance, to, clock, genesis } = await setup(kind), { logId } = genesis
     await send(a, 7n)
     await net.settle()
-    const committee = sequenceCommittee(a.session.finality(LEDGER_DOMAIN).sequence!.policy!), { attestation } = (await finalState(m[0]!, committee))!
-    const record = await exportRecord(a), replayed = await replayRecord(record, { logId, now: clock.now }), own = (await finalState(replayed, committee))!
-    expect(own.attestation).toEqual(attestation)
+    const own = (await a.exportCheckpoint())!.base.stateRoot
+    const record = await exportRecord(a), replayed = await replayRecord(record, { logId, now: clock.now })
+    expect((await replayed.exportCheckpoint())?.base.stateRoot).toBe(own)
     expect(await balance(replayed, to)).toBe(7n)
-    // All members sign a state in which seven more were paid: whoever believes them takes it, whoever ran the record does not
-    const paid: ImportedRow = { kind: 'account', principalId: to, resourceId: coin.resourceId, balance: 14n }, lie = LedgerState.from([[...importedKey(paid), encodeBalance(14n)]])
-    const proof = proveRow(lie, certifyState(committee, { ...attestation, domainStateRoot: lie.root }, members.map(k => signAttestation(k.orders, { ...attestation, domainStateRoot: lie.root }))), paid)
-    expect(believed(proof)).toBe('accepted')
-    expect(proof.certified.attestation.domainStateRoot).not.toEqual(own.attestation.domainStateRoot)
     // What makes it final cannot be left out, nor the log be another
     const read = decodeKernelCbor(record) as { genesis: { createdAtMs: number }; domains: Record<string, { entries: Uint8Array[]; certificates: unknown[] }> }
     const ledger = read.domains[LEDGER_DOMAIN]!, altered = (domain: object, genesis = read.genesis) => replayRecord(
       encodeKernelCbor({ ...read, genesis, domains: { ...read.domains, [LEDGER_DOMAIN]: { ...ledger, ...domain } } }), { logId, now: clock.now })
     const forged = ledger.entries.map(f => f.map((b, i) => i === f.length - 1 ? b ^ 1 : b))
-    for (const some of [{ certificates: [] }, { entries: [] }, { entries: forged }]) expect((await finalState(await altered(some), committee))?.attestation.domainStateRoot).not.toEqual(own.attestation.domainStateRoot)
+    for (const some of [{ certificates: [] }, { entries: [] }, { entries: forged }]) expect((await (await altered(some)).exportCheckpoint())?.base.stateRoot).not.toBe(own)
     await expect(altered({}, { ...read.genesis, createdAtMs: read.genesis.createdAtMs + 1 })).rejects.toThrow()
     await expect(replayRecord(record, { logId: '00'.repeat(32) })).rejects.toThrow('RECORD_OTHER_LOG')
   })
 
   // A vault that is closing takes only a later state, so of two states of one time the newer could not answer the older
-  it('attests a state for each batch, no two of them at one time', async () => {
+  it('signs a state for each batch, no two of them at one time', async () => {
     const { net, a, send, clock } = await setup(kind)
     clock.t += 2 * QUIET
-    const attested = async () => (await finalState(a, sequenceCommittee(a.session.finality(LEDGER_DOMAIN).sequence!.policy!)))!.attestation
+    const baseOf = async () => (await a.exportCheckpoint())!.base
     await send(a, 1n)
     await net.settle()
-    const older = await attested()
+    const older = await baseOf()
     // The clock moves by as little as it can, and a payment the authority is already final past is settled at once
     const more = await send(a, 1n, undefined, clock.t - 2 * QUIET)
     await net.settle(1)
-    const newer = await attested()
-    expect([a.status(more.factId), toHex(newer.domainStateRoot) === toHex(older.domainStateRoot)]).toEqual(['final', false])
-    expect(newer.executedThroughMs > older.executedThroughMs).toBe(true)
+    const newer = await baseOf()
+    expect([a.status(more.factId), newer.stateRoot === older.stateRoot]).toEqual(['final', false])
+    expect(newer.cut.throughMs > older.cut.throughMs).toBe(true)
   })
 })
 

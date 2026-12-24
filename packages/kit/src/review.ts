@@ -41,7 +41,6 @@ export interface IntentReview {
   readonly destroys: readonly Sum[]
   /** Digests (hex) of statements it relies on, and ids (hex) of what it uses of other ledgers. */
   readonly statements: readonly string[]
-  readonly imports: readonly string[]
   readonly concerns: readonly Concern[]
 }
 /** What a device knows of the ledger that an intent names. */
@@ -89,5 +88,5 @@ export function reviewIntent(body: IntentBody, who: Uint8Array | readonly Uint8A
   for (const { wish } of asks) if (wish && 'gives' in wish) for (const g of wish.gives) own(g, null)
   const wants = [...body.wants.filter(w => me(w.to)), ...asks.flatMap(a => a.wish?.kind === 'act' && me(a.thing) ? a.wish.wants : [])].map(w => ({ resourceId: w.of, amount: w.amount }))
   const side = (sign: bigint): Sum[] => [...net].filter(([, n]) => n * sign > 0n).map(([k, n]) => ({ resourceId: ids.get(k)!, amount: n * sign }))
-  return { gives: side(-1n), receives: side(1n), wants, pays, lays, asks, makes, destroys, statements: body.statements.map(toHex), imports: body.imports.map(x => toHex(x.id)), concerns }
+  return { gives: side(-1n), receives: side(1n), wants, pays, lays, asks, makes, destroys, statements: body.statements.map(toHex), concerns }
 }

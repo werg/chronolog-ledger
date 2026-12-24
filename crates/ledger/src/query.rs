@@ -2,7 +2,7 @@
 use crate::cbor::{ensure, head, whole, write_bytes, Cbor, Malformed, Read, Reader, MAX_PART_BYTES};
 use crate::choice;
 use crate::ids::Id;
-use crate::kernel::{Programs, MAX_DEFINITIONS, MAX_IMPORTS, MAX_PAYLOAD_BYTES, MAX_PROGRAMS, MAX_SIGNERS, MAX_STATEMENTS};
+use crate::kernel::{Programs, MAX_DEFINITIONS, MAX_PAYLOAD_BYTES, MAX_PROGRAMS, MAX_SIGNERS, MAX_STATEMENTS};
 use crate::messages::Map;
 use crate::program::Config;
 use crate::rows::{Lying, Named};
@@ -90,7 +90,7 @@ fn answer(state: &State, config: &Config, q: &Question, out: &mut Vec<u8>) -> Ru
     }
 }
 fn limits(config: &Config, out: &mut Vec<u8>) {
-    let bounds: [(&'static str, usize); 16] = [
+    let bounds: [(&'static str, usize); 15] = [
         ("asks", crate::ask::MAX_ASKS),
         ("askedRows", crate::ask::MAX_ASKED_ROWS),
         ("programBytes", crate::ask::MAX_PROGRAM_BYTES),
@@ -98,7 +98,6 @@ fn limits(config: &Config, out: &mut Vec<u8>) {
         ("takes", crate::rows::MAX_TAKES),
         ("wants", crate::rows::MAX_WANTS),
         ("signers", MAX_SIGNERS),
-        ("imports", MAX_IMPORTS),
         ("statements", MAX_STATEMENTS),
         ("definitions", MAX_DEFINITIONS),
         ("programs", MAX_PROGRAMS),

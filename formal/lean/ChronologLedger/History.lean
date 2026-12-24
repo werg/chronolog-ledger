@@ -76,8 +76,6 @@ theorem syntax_ok {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {
 def Speaks (b : IntentBody) (a : Loaded) (who : PrincipalId) : Prop := who ∈ b.signers ∨ who ∈ a.things.map (·.id)
 structure Reads (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (a : Loaded) : Prop where
   things : collect (readThing s.said p.id) b.asks.zipIdx = .ok a.things
-  carried : b.imports.length = c.imports.length
-  imports : collect (readImport c s a.things) (b.imports.zip c.imports) = .ok a.imports
   programs : ∀ raw ∈ b.programs, c.openPrograms = true ∧ isProgram raw = true
   defined : ∀ d ∈ b.definitions, checkDescriptor d = .ok () ∧ Speaks b a d.issuerPrincipalId ∧ ∀ x ∈ s.definitions, x.resourceId ≠ d.resourceId
   takes : a.takes = b.gos p.id
@@ -86,11 +84,11 @@ structure Reads (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepa
 
 theorem read_ok {c : BatchContext} {s : LedgerState} {b : IntentBody} {p : Prepared} {a : Loaded}
     (h : readStage c s b p = .ok a) : Reads c s b p a := by
-  simp only [readStage, bind_ok, require_ok, each_ok] at h
-  obtain ⟨things, hthings, _, carried, imports, himports, _, programs, _, defs, rows, hrows, _, leave, h⟩ := h
+  simp only [readStage, bind_ok, each_ok] at h
+  obtain ⟨things, hthings, _, programs, _, defs, rows, hrows, _, leave, h⟩ := h
   simp only [Except.ok.injEq] at h
   subst h
-  refine ⟨hthings, carried, himports, fun raw hr => ?_, fun d hd => ?_, rfl, hrows, leave⟩
+  refine ⟨hthings, fun raw hr => ?_, fun d hd => ?_, rfl, hrows, leave⟩
   · have := programs raw hr
     simp only [checkProgram, bind_ok, require_ok] at this
     exact ⟨this.choose_spec.1, this.choose_spec.2⟩
@@ -260,7 +258,7 @@ theorem laid_apart {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} 
     ∀ g ∈ a.loaded.takes ++ a.heard.flatMap (·.takes), g.laid.isSome → g.place < maxLaid := by
   have formed := syntax_ok st.syntaxOk
   have reads := read_ok st.readOk
-  have few : tx.body.takes.length ≤ maxTakes := formed.bounds.2.2.2.2.2.2.1
+  have few : tx.body.takes.length ≤ maxTakes := formed.bounds.2.2.2.2.2.1
   have shapes := formed.asks
   simp only [checkAskShapes, require_ok] at shapes
   obtain ⟨asks, shape, _⟩ := shapes
@@ -365,8 +363,8 @@ theorem marked_marks (t : Topic) {m : Mark} (kept : m.half = none) : ∀ (xs : L
 
 theorem marked_next {s : LedgerState} {b : IntentBody} {p : Prepared} {a : Loaded} {h : List Heard} {x : Settled}
     (t : Topic) {m : Mark} (kept : m.half = none) :
-    ((commit s b p a h x).marked t m).isSome = true ↔ (∃ y, (t, m, y) ∈ marksOf b p.id a x) ∨ (s.marked t m).isSome = true := by
-  rw [← marked_marks t kept (marksOf b p.id a x) s]
+    ((commit s b p a h x).marked t m).isSome = true ↔ (∃ y, (t, m, y) ∈ marksOf b p.id x) ∨ (s.marked t m).isSome = true := by
+  rw [← marked_marks t kept (marksOf b p.id x) s]
   simp only [LedgerState.marked, kept, commit]
 
 /-! ## What there can be -/
@@ -449,7 +447,7 @@ structure Deals (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (l : Le
   laid : a.next.laid = settleRows s.laid tx.body.sources ts a.prepared.id a.settled.after
   definitions : a.next.definitions = tx.body.definitions ++ s.definitions
   written : a.next.supply = a.settled.supply ++ s.supply.filter fun r => r.resourceId ∉ a.settled.supply.map (·.resourceId)
-  marks : ∀ t m, m.half = none → ((a.next.marked t m).isSome = true ↔ (∃ y, (t, m, y) ∈ marksOf tx.body a.prepared.id a.loaded a.settled) ∨ (s.marked t m).isSome = true)
+  marks : ∀ t m, m.half = none → ((a.next.marked t m).isSome = true ↔ (∃ y, (t, m, y) ∈ marksOf tx.body a.prepared.id a.settled) ∨ (s.marked t m).isSome = true)
   places : ((ts.filter (·.laid.isSome)).map (·.place)).Nodup ∧ ∀ g ∈ ts, g.laid.isSome → g.place < maxLaid
 
 theorem accepted_deals {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a) :
@@ -563,7 +561,7 @@ theorem taken_known {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {l 
       exact supply_defined d hx
     · refine (d.marks _ _ rfl).mpr (.inl ⟨{ txId := a.prepared.id }, ?_⟩)
       simp only [marksOf, List.mem_append]
-      refine .inl (.inl (List.mem_map.mpr ⟨(y.resourceId, u), ?_, rfl⟩))
+      refine .inl (List.mem_map.mpr ⟨(y.resourceId, u), ?_, rfl⟩)
       rw [← d.takes]
       refine List.mem_filterMap.mpr ⟨t, ht, ?_⟩
       rw [mints]; simp [show y.unit = some u from hu]
@@ -910,12 +908,12 @@ theorem marks_stay {s t : LedgerState} {txs : List Step} (run : Run s txs t) (p 
 theorem once_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs t) (does : Step → List (Topic × Mark))
     (kept : ∀ x, ∀ m ∈ does x, m.2.half = none)
     (finds : ∀ {c : BatchContext} {s : LedgerState} {tx a}, transition c s tx = .accepted a → (does ⟨c, tx, a⟩).Nodup ∧ ∀ m ∈ does ⟨c, tx, a⟩, (s.marked m.1 m.2).isSome = false)
-    (leaves : ∀ {c : BatchContext} {s : LedgerState} {tx a}, transition c s tx = .accepted a → ∀ m ∈ does ⟨c, tx, a⟩, ∃ y, (m.1, m.2, y) ∈ marksOf tx.body a.prepared.id a.loaded a.settled) :
+    (leaves : ∀ {c : BatchContext} {s : LedgerState} {tx a}, transition c s tx = .accepted a → ∀ m ∈ does ⟨c, tx, a⟩, ∃ y, (m.1, m.2, y) ∈ marksOf tx.body a.prepared.id a.settled) :
     (txs.flatMap does).Nodup ∧ ∀ m ∈ txs.flatMap does, (s.marked m.1 m.2).isSome = false := by
   induction run with
   | nil => simp
   | @step c s t tx a rest accepted _ _ ih =>
-    have next : ∀ m : Topic × Mark, m.2.half = none → ((a.next.marked m.1 m.2).isSome = true ↔ (∃ y, (m.1, m.2, y) ∈ marksOf tx.body a.prepared.id a.loaded a.settled) ∨ (s.marked m.1 m.2).isSome = true) := fun m k => by
+    have next : ∀ m : Topic × Mark, m.2.half = none → ((a.next.marked m.1 m.2).isSome = true ↔ (∃ y, (m.1, m.2, y) ∈ marksOf tx.body a.prepared.id a.settled) ∨ (s.marked m.1 m.2).isSome = true) := fun m k => by
       rw [(accepted_stages accepted).nextIs]; exact marked_next m.1 k
     obtain ⟨nodup, fresh⟩ := finds accepted
     rw [List.flatMap_cons]
@@ -976,14 +974,12 @@ theorem timed_next {s : LedgerState} {b : IntentBody} {p : Prepared} {a : Loaded
       rw [List.foldl_cons, ih _ fun y hy => h y (List.mem_cons_of_mem _ hy)]
       obtain ⟨t, m, y⟩ := x
       simp only [LedgerState.mark, show m.half = none from h _ List.mem_cons_self]
-  let before := (madeUnits x.takes).map (fun (r, u) => (Topic.supply r, Mark.unit u, (⟨p.id⟩ : Marked))) ++ a.imports.map (fun i => (.account i.by_, .imported i.id, ⟨p.id⟩))
+  let before := (madeUnits x.takes).map (fun (r, u) => (Topic.supply r, Mark.unit u, (⟨p.id⟩ : Marked)))
   refine ⟨before.foldl LedgerState.mark s, keep _ _ ?_, ?_⟩
   · intro x hx
-    rcases List.mem_append.mp hx with hx | hx
-    · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hx; rfl
-    · obtain ⟨_, _, rfl⟩ := List.mem_map.mp hx; rfl
+    obtain ⟨_, _, rfl⟩ := List.mem_map.mp hx; rfl
   · simp only [commit]
-    rw [show marksOf b p.id a x = before ++ [(b.once.mark.1, b.once.mark.2, { txId := p.id })] from rfl, List.foldl_append]
+    rw [show marksOf b p.id x = before ++ [(b.once.mark.1, b.once.mark.2, { txId := p.id })] from rfl, List.foldl_append]
     rfl
 
 /-- No mark is of a period later than the next. -/

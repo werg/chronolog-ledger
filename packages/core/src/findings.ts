@@ -1,7 +1,6 @@
 import { equalBytes, fixedBytes, prefixedHash, sha256, utf8 } from './ids.js'
 import { choice, domainId, id, list, nullable, oneOf, raw, record, str, u32, u64, type Of } from './codec.js'
-import { Certified } from './committee.js'
-import { LedgerImport } from './imports.js'
+import { ShownPart } from './imports.js'
 import { SignedStatement, TransitionIntent } from './transition.js'
 import type { Bytes32 } from './types.js'
 
@@ -16,8 +15,8 @@ export const LedgerConfig = record({
   /** The most a transaction may count. */
   maxFuel: u64,
   programs: oneOf('open', 'genesis'),
-  /** For a ledger whose steps can be shown to others: the one with the vault. Only rows of state are imported from it, since that is all it can tell of its own past. */
-  checkable: nullable(record({ home: record({ logId: id, domainId }) })),
+  /** For a ledger whose steps can be shown to others: the one with the vault. Only rows of state are shown from it, since that is all it can tell of its own past. */
+  checkable: nullable(record({ home: record({ logId: id, domainId, source: nullable(str) }) })),
 })
 export type LedgerConfig = Of<typeof LedgerConfig>
 export const ledgerConfig = (c: Omit<LedgerConfig, 'format'>): LedgerConfig => ({ format: 'chronolog-ledger/config/1', ...c })
@@ -33,7 +32,7 @@ export const rulesHash = (r: LedgerRules): Bytes32 => prefixedHash('chronolog-le
  * A transaction and all it brings, apart from when and in which fact it came. Its bytes are what it is known by, so a reader keeps them.
  * It names everybody by their id. Their keys are for the log to know, which keeps each of them once.
  */
-export const Transaction = record({ intent: TransitionIntent, statements: list(SignedStatement), imports: list(LedgerImport) })
+export const Transaction = record({ intent: TransitionIntent, statements: list(SignedStatement) })
 export type Transaction = Of<typeof Transaction>
 /** What a fact brings: a transaction, whose bytes a step commits to, and what shows the findings among its statements. */
 export const Payload = record({ transaction: raw, evidence: list(raw) })
@@ -59,7 +58,7 @@ export const ShownEntry = record({
 })
 export type ShownEntry = Of<typeof ShownEntry>
 /** One accepted transaction of a ledger's history, with the entry that brought it. `atMs`: the time that counted for it. */
-export const StepInput = record({ /** The bytes of a `Transaction`. */ transaction: raw, atMs: u64, entry: ShownEntry })
+export const StepInput = record({ /** The bytes of a `Transaction`. */ transaction: raw, atMs: u64, entry: ShownEntry, shown: list(ShownPart) })
 export type StepInput = Of<typeof StepInput>
 
 /** A step as a claim commits to it: the hash of its input, the root after it, its time, and in a private ledger the hash of its edit's keys (`stepKeysHash`). */
@@ -119,8 +118,6 @@ export const Finding = choice({
   data: { claim: Claim },
   /** By `rules`, the state `root` refuses that transaction at `clockMs`. */
   refused: { rules: id, root: id, clockMs: u64, input: id },
-  /** A committee signed that state of a ledger. */
-  signed: { logId: id, domainId, committee: id, root: id, throughMs: u64 },
   /** Step `index` follows the rules, from where the step before it ended to where the claim says it does. */
   step: { claim: Claim, index: u64 },
 })
@@ -141,7 +138,6 @@ export const Evidence = choice({
   carried: { transaction: raw },
   data: { steps: list(record({ input: raw, after: id, clockMs: u64, keysHash: nullable(id) })) },
   refused: { rules: raw, above: Above, transaction: raw, witness: raw },
-  signed: { certified: Certified },
   /** `before` is the step before, absent for the first. `committed` is what the step's signer committed to of `editKeys`, which only the ledger's own program can read. */
   step: { rules: raw, input: raw, after: id, clockMs: u64, path: list(id), before: nullable(record({ ...LEAF, path: list(id) })), above: Above, witness: raw,
     editKeys: nullable(raw), committed: nullable(id) },

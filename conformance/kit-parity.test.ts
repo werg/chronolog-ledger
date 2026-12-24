@@ -16,12 +16,12 @@ let past = new WeakMap<LedgerState, Told>(), all: Told[] = []
 const names = new Map<string, number>()
 suite.signer = name => fixtureSigner(names.get(name) ?? (names.set(name, 20 + names.size), 19 + names.size))
 verifyBy(fixtureVerify)
-suite.ran = (ledger, { transaction, id, atMs, author }, evidence, r) => {
+suite.ran = (ledger, { transaction, id, atMs, author, shown }, evidence, r) => {
   const { ref: { maxFuel }, programs, state } = ledger, before = past.get(state) ?? (state === ledger.start.state ? { name: expect.getState().currentTestName ?? '', rows: startRows(ledger.start.from), ledger, steps: [], came: [], followed: false } : null)
   // One that a test put together, which nothing leads to; and what only a member who follows both ledgers can tell
   if (!before || r.code === 'import:not_so') return
   if (!past.has(state)) { past.set(state, before); all.push(before) }
-  const steps = [...before.steps, [Payload.encode({ transaction, evidence }), atMs, id, author ?? null, programs === 'open', maxFuel]], came = [...before.came, { code: r.code, fuel: r.fuel, root: toHex(r.state.root) }]
+  const steps = [...before.steps, [Payload.encode({ transaction, evidence }), atMs, id, author ?? null, programs === 'open', maxFuel, shown ?? []]], came = [...before.came, { code: r.code, fuel: r.fuel, root: toHex(r.state.root) }]
   if (!r.ok) { Object.assign(before, { steps, came, followed: false }); return }
   const after: Told = { ...before, steps, came, followed: false }
   before.followed = true

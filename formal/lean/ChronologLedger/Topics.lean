@@ -145,16 +145,13 @@ def Slot.key (t : Slot) (key : ByteArray) : ByteArray := ByteArray.empty.push t.
 inductive Mark where
   /-- An intention was carried out in the name of this account. -/
   | once (id : Digest32)
-  /-- Something of another ledger was used by this thing. -/
-  | imported (id : Digest32)
   /-- This unit of the collection was made. It can be destroyed, and is never made again. -/
   | unit (u : Digest32)
   deriving DecidableEq
 
-/-- The first byte says what of the three it is, since people choose the ids of what they carry out. -/
+/-- The first byte says what of the two it is, since people choose the ids of what they carry out. -/
 def Mark.key : Mark → ByteArray
   | .once id => ⟨#[0]⟩ ++ id
-  | .imported id => ⟨#[1]⟩ ++ id
   | .unit u => ⟨#[2]⟩ ++ u
 
 /-- By which transaction. -/

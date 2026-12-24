@@ -1,9 +1,8 @@
-import { codec, contentRef, Evidence, FINDING, Finding, MAX_COMMITTEE, sha256, stepInputHash, stepsRoot, TransitionIntent, utf8, type Claim, type RowTerms, type SignedStatement, type StepLeaf } from '@chronolog-ledger/core'
+import { codec, contentRef, Evidence, FINDING, Finding, sha256, stepInputHash, stepsRoot, TransitionIntent, utf8, type Claim, type RowTerms, type SignedStatement, type StepLeaf } from '@chronolog-ledger/core'
 import { signStatement, type Taking } from '@chronolog-ledger/kit'
 
-import { alice, answer, bob, bySort, coin, encode, fixed, fixtureSigner, give, has, LEDGER, makeUnit, obedient, Scenario, SIGNERS, tell, times, type Draft, type Plan, type StepOptions } from './ledger-fixtures.js'
+import { alice, answer, bob, bySort, coin, encode, fixed, give, has, LEDGER, makeUnit, obedient, Scenario, SIGNERS, tell, times, type Draft, type Plan, type StepOptions } from './ledger-fixtures.js'
 import { EMPTY_MODULE, nothing } from './ledger-scenarios.js'
-import { SourceLedger } from './source-ledger.js'
 
 /**
  * Transactions that nobody would send, made to take a replica as much as it can for what they count: each at its limit in one thing. What they come to
@@ -109,12 +108,4 @@ function bytes(): Scenario[] {
   ]
 }
 
-// ---- Other ledgers ----
-/** Rows that a committee as large as one may be has signed, and only their proofs to tell. */
-function imports(): Scenario[] {
-  const abroad = new SourceLedger(fixed(31), 'abroad', times(MAX_COMMITTEE, i => fixtureSigner(100 + i))), thing = fixed(32)
-  const rows = times(300, i => ({ kind: 'state' as const, thing, rowKey: utf8('row ' + i), value: new Uint8Array(4096).fill(i) })), state = abroad.state({ things: [{ thing, program: obedient.id, state: rows.map(r => [r.rowKey, r.value] as const) }] }, 5n, rows.slice(0, 8))
-  const s = new Scenario('imports', { programs: [obedient.bytes], things: times(8, i => ({ thing: fixed(40 + i), program: obedient.id })) }, { maxFuel: MAX_FUEL }), at = branched(s)
-  return [1, 3].map(n => at(n + ' imports of the largest committee', { imports: rows.slice(0, n).map((r, i) => ({ from: state.carry(r), to: tell(fixed(40 + i)) })) }))
-}
-export const badTransactions = (): Scenario[] => [...accounts(), ...deals(), ...things(), ...imports(), ...bytes()]
+export const badTransactions = (): Scenario[] => [...accounts(), ...deals(), ...things(), ...bytes()]

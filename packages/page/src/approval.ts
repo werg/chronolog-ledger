@@ -37,7 +37,7 @@ const WHY_NOT: Record<Concern['kind'], string> = {
 /** What signing this does to `who`, in words. It throws `NotShown` for whatever it can't explain. */
 export function describe(body: IntentBody, who: Uint8Array, accountPrograms: readonly Uint8Array[], look: Lookup): ShownWrite & { readonly yes: string } {
   if (!body.signers.some(s => equalBytes(s, who))) throw new NotShown('This doesn\'t need your signature.')
-  if (body.statements.length + body.imports.length + body.programs.length > 0) throw new NotShown('It relies on something that this window can\'t show, so it can\'t be approved here.')
+  if (body.statements.length + body.programs.length > 0) throw new NotShown('It relies on something that this window can\'t show, so it can\'t be approved here.')
   const isAccount = (program: Uint8Array) => accountPrograms.some(p => equalBytes(p, program))
   if (!body.asks.every(a => isAccount(a.program))) throw new NotShown(WHY_NOT['unknown-program'])
   // Every account that is asked may do it on this very signature, so what leaves it is counted as theirs, whether or not the page says that it is

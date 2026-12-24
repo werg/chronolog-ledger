@@ -1,7 +1,7 @@
 //! An asset of one ledger used on another. At home a `vault` keeps what people deposit; away a `claims` lets as much of a claim go, and takes it back when
-//! somebody leaves. Each writes what happened into a row of its state, and the other goes by that row once it is shown with a proof. Anybody may carry it:
+//! somebody leaves. Each writes what happened into a row of its state, and the other goes by that row once Chronolog shows it (`docs/SHOWN.md`). Anybody may carry it:
 //! it pays only whom it names, once.
-use contract::{choice, decode, record, Amount, DomainId, Id, ImportedRow, No, Question, ShownImport, MALFORMED, NOT_NAMED};
+use contract::{choice, decode, is_state_row, parse_balance_row, record, Amount, DomainId, Id, No, Question, ShownFrom, ShownPart, NOT_NAMED};
 use std::rc::Rc;
 
 /// No state that counts here.
@@ -17,68 +17,61 @@ record! { #[derive(Copy)] Shown { root: Id = "root", through_ms: u64 = "throughM
 choice! {
     /// Whose word for the state of another ledger is taken.
     Word {
-        /// A committee's. `since`: the last state of the one before. `keeper`: the account over there that says who signs next, under `COMMITTEE`.
-        Signed = "signed" { since: Option<Shown> = "since", trust: Id = "trust", keeper: Option<Id> = "keeper" },
-        /// That of a thing on this ledger, which says under `STANDS` which state stands.
+        /// A Chronolog source configured on this domain (`setSource`, docs/SHOWN.md).
+        /// For a vault its default rule sets `stronger: "stop"`.
+        Source = "source" { name: Rc<str> = "name" },
+        /// That of a thing on this ledger (such as `watch`), which says under `STANDS` which state stands.
         Thing = "thing" { thing: Id = "thing" },
     }
 }
 record! { Peer { by: Word = "by", log: Id = "log", domain: DomainId = "domain", } }
-pub const COMMITTEE: &[u8] = b"note/committee";
 pub const STANDS: &[u8] = b"stands";
-record! {
-    /// Who signs from now on. The number makes each say something new, so that one can come back.
-    Next { number: u64 = "number", committee: Id = "committee", }
-}
 
-/// The two rows that go across: what was brought into a vault, and what is to be paid out of it.
+/// The rows that go across: what was brought into a vault (`in/`), what is to be paid out of it (`out/`),
+/// and on a closed vault who already took their claim balance (`left/`).
 pub const IN: &[u8] = b"in/";
 pub const OUT: &[u8] = b"out/";
+pub const LEFT: &[u8] = b"left/";
 record! { Deposit { to: Id = "to", back: Id = "back", amount: Amount = "amount", } }
 record! { Exit { to: Id = "to", amount: Amount = "amount", } }
 pub fn row_of(kind: &[u8], name: &Id) -> Vec<u8> {
     [kind, name].concat()
 }
 
-/// The one import that is for this thing.
-pub fn shown(q: &Question) -> Result<&ShownImport, No> {
-    let mut mine = q.imports.iter().filter(|x| x.by == q.me);
-    mine.next().filter(|_| mine.next().is_none()).ok_or(NOT_NAMED)
+/// The single shown part that the entry brought.
+pub fn shown(q: &Question) -> Result<&ShownPart, No> {
+    if q.shown.len() == 1 { Ok(&q.shown[0]) } else { Err(NOT_NAMED) }
 }
-/// What stands in a row of this kind of that thing.
-pub fn said<'a>(x: &'a ShownImport, by: &Id, kind: &[u8]) -> Result<&'a Rc<[u8]>, No> {
-    match &x.row {
-        ImportedRow::State { thing, value, key } if thing == by && key.starts_with(kind) => Ok(value),
-        _ => Err(OTHER_ROW),
-    }
+/// What stands in `thing`'s state row under `key` in `x`, or `None` when the proof shows nothing stands there.
+pub fn state_row<'a>(x: &'a ShownPart, thing: &Id, key: &[u8]) -> Result<&'a Option<Rc<[u8]>>, No> {
+    x.rows.iter().find(|r| is_state_row(&r.path, thing, key)).map(|r| &r.value).ok_or(OTHER_ROW)
 }
+/// The bytes standing in `thing`'s state row under `key` in `x`.
+pub fn said<'a>(x: &'a ShownPart, thing: &Id, key: &[u8]) -> Result<&'a Rc<[u8]>, No> {
+    state_row(x, thing, key)?.as_ref().ok_or(OTHER_ROW)
+}
+/// What `principal` holds of `asset` in `x`.
+pub fn balance_of(x: &ShownPart, principal: &Id, asset: &Id) -> Result<Amount, No> {
+    x.rows.iter().find_map(|r| parse_balance_row(r, principal, asset)).ok_or(OTHER_ROW)
+}
+
 impl Peer {
-    /// The state it is from, if it is from that ledger. Its root says all that is in it.
-    pub fn from(&self, x: &ShownImport) -> Result<Shown, No> {
-        let there = x.log_id == self.log && x.domain_id == self.domain;
-        there.then_some(Shown { root: x.root, through_ms: x.through_ms }).ok_or(NOT_KNOWN)
-    }
-    /// The same, if that state counts.
-    pub fn sees(&self, q: &Question, x: &ShownImport) -> Result<Shown, No> {
-        let s = self.from(x)?;
-        let counts = match &self.by {
-            Word::Signed { since, trust, .. } => passage::counts(since.map(|b| b.through_ms), s.through_ms, *since == Some(s), x.committee == *trust),
+    /// The state `x` shows, if Chronolog's source (or the thing `Word::Thing` names) vouches for it.
+    pub fn sees(&self, q: &Question, x: &ShownPart) -> Result<Shown, No> {
+        match &self.by {
+            Word::Source { name } => match (&x.of, x.through_ms) {
+                (ShownFrom::Source { name: of }, Some(through_ms)) if of == name => Ok(Shown { root: x.root, through_ms }),
+                _ => Err(NOT_KNOWN),
+            },
             Word::Thing { thing } => {
                 let row = q.state.iter().find(|r| r.at == Some(*thing) && *r.key == *STANDS).ok_or(NOT_NAMED)?;
-                row.value.as_ref().is_some_and(|v| decode::<Shown>(v).ok() == Some(s))
+                let stood = row.value.as_ref().and_then(|v| decode::<Shown>(v).ok()).ok_or(NOT_KNOWN)?;
+                (stood.root == x.root).then_some(stood).ok_or(NOT_KNOWN)
             }
-        };
-        counts.then_some(s).ok_or(NOT_KNOWN)
-    }
-    /// The committee it believes says who signs next. From then on that one counts, and of its own word this state alone.
-    pub fn follow(&mut self, q: &Question, x: &ShownImport) -> Result<Shown, No> {
-        let s = self.sees(q, x)?;
-        let Word::Signed { since, trust, keeper: Some(keeper) } = &mut self.by else { return Err(OTHER_ROW) };
-        let next: Next = decode(said(x, keeper, COMMITTEE)?).map_err(|_| MALFORMED)?;
-        if next.committee == *trust {
-            return Err(OTHER_ROW);
         }
-        (*since, *trust) = (Some(s), next.committee);
-        Ok(s)
+    }
+    /// On a closed vault, `root` alone identifies the last state — even with `of: None` (nobody's word) when the source stopped.
+    pub fn matches_root(&self, x: &ShownPart, root: &Id) -> Result<(), No> {
+        (x.root == *root).then_some(()).ok_or(NOT_KNOWN)
     }
 }

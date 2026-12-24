@@ -1,13 +1,12 @@
 import {
   assetPrincipal, contentRef, equalBytes, FINDING, Finding, fromHex, onceId, sha256, statementDigest, statementType, toCbor, Transaction, thingId, toHex, TransitionIntent, txId, utf8, codec,
-  type IntentBody, type LedgerImport, type RowTerms, type SignedStatement,
+  type IntentBody, type RowTerms, type SignedStatement,
 } from '@chronolog-ledger/core'
 import { signStatement, type Asking, type Signer, type Taking } from '@chronolog-ledger/kit'
 import {
-  alice, answer, bob, by, bySort, bytesOf, carol, coin, dave, destroy, destroyUnit, encode, fixed, fixtureSigner, give, has, LEDGER, make, makeUnit, obedient, random, Scenario, SIGNERS, tell, times, unit, unitId, YES,
+  alice, answer, bob, by, bySort, bytesOf, carol, coin, dave, destroy, destroyUnit, encode, fixed, give, has, LEDGER, make, makeUnit, obedient, random, Scenario, SIGNERS, tell, times, unit, unitId, YES,
   type Draft, type Holding, type Plan, type Random, type Start, type StepOptions,
 } from './ledger-fixtures.js'
-import { SourceLedger } from './source-ledger.js'
 
 /**
  * What the kernel decides, one reason at a time: each refusal beside a transition that differs from it in one thing and is accepted. Rows and their
@@ -55,7 +54,6 @@ export function syntax(): Scenario[] {
   raw.add('empty', new Uint8Array(), unread)
   raw.add('another value', encode({ body: 1n }), unread)
   raw.run('a statement that is none', good, unread, { statements: [encode([])] })
-  raw.run('an import that is none', good, unread, { imports: [encode([])] })
 
   bad('another log', 'intent:wrong_domain@1', b => { b.logId = fixed(2) })
   bad('another domain', 'intent:wrong_domain@1', b => { b.domainId = 'other' })
@@ -64,7 +62,6 @@ export function syntax(): Scenario[] {
 
   const over = 'bounds:exceeded@1', shape = 'intent:malformed_inputs@1'
   bad('17 statements', over, b => { b.statements = some(17) })
-  bad('9 imports', over, b => { b.imports = some(9).map(id => ({ id, ask: 0 })) }, asking)
   bad('9 definitions', over, b => { b.definitions = times(9, i => coin(alice, 'd' + i).definition) })
   bad('5 programs', over, b => { b.programs = times(5, i => Uint8Array.from([...EMPTY_MODULE, i])) })
   s.run('17 signers', good, over, { tamper: i => ({ body: { ...i.body, signers: some(17) }, signatures: times(17, () => i.signatures[0]!) }) })
@@ -77,8 +74,6 @@ export function syntax(): Scenario[] {
   s.run('a signature too many', good, shape, { tamper: i => ({ ...i, signatures: [...i.signatures, ...i.signatures] }) })
   s.run('no signature', good, shape, { tamper: i => ({ ...i, signatures: [] }) })
   bad('a statement twice', shape, b => { b.statements = [fixed(3), fixed(3)] })
-  bad('an import twice', shape, b => { b.imports = times(2, () => ({ id: fixed(3), ask: 0 })) }, asking)
-  bad('an import for nothing that is asked', shape, b => { b.imports = [{ id: fixed(3), ask: 1 }] }, asking)
   s.run('in its window', { ...good, validFromMs: s.now, validUntilMs: s.now + 10n })
   return [raw, s]
 }
@@ -419,7 +414,7 @@ export function counted(): Scenario[] {
   const shows = (name: string, evidence: Uint8Array, shown: bigint) => at(name, { ...nothing, statements: [finding] }, { evidence: [evidence] },
     bytes => 5_000n + bytes + 3n * BigInt(evidence.length) + shown, [shown ? over : 'bounds:exceeded@0', 'finding:not_found@5'])
   // Whatever a step says of itself: reading that would be work before anything is counted
-  const worth = 4_000_000n, small = Transaction.encode({ intent: s.signed(nothing), statements: [], imports: [] })
+  const worth = 4_000_000n, small = Transaction.encode({ intent: s.signed(nothing), statements: [] })
   shows('evidence that is nothing', encode(new Uint8Array(1000)), 0n)
   shows('a step shown', encode({ kind: 'step', input: encode({ transaction: small }) }), worth)
   shows('a refusal shown', encode({ kind: 'refused', transaction: small }), worth)
@@ -434,53 +429,20 @@ export function counted(): Scenario[] {
   return [...out, broken]
 }
 
-/** Another ledger with a thing that keeps something, seen at two times, the second time by three of its four members. */
-const MEMBERS = [11, 12, 13, 14].map(fixtureSigner), away = new SourceLedger(fixed(6), 'vault', MEMBERS), KEEPER = fixed(51), silver = { resourceId: fixed(52) }
-const kept = (value: string) => ({ kind: 'state' as const, thing: KEEPER, rowKey: NAME, value: utf8(value) }), clerks = (balance: bigint) => ({ kind: 'account' as const, principalId: MEMBERS[0]!.principalId, resourceId: silver.resourceId, balance })
-const unused = (n: number) => ({ kind: 'unused' as const, actor: KEEPER, importId: fixed(n) })
-const there: Start = { things: [{ thing: KEEPER, program: obedient.id, state: [[NAME, utf8('box')], [OTHER, utf8('sack')]] }], accounts: [has(MEMBERS[0]!, silver, 7n)] }, sack = { ...kept('sack'), rowKey: OTHER }
-const early = away.state(there, 100n, [kept('box'), sack, clerks(7n), unused(60), unused(61)], [unused(61)]), later = away.state(there, 900n, [kept('box'), clerks(7n), unused(60)])
-/** What it holds, for one thing to act on, and that once. Which ledgers a thing believes is for its program to say (`packages/kit/src/bridge.test.ts`). */
-export function imports(): Scenario {
-  const w = world(), s = new Scenario('imports', w.genesis), box = early.carry(kept('box')), mismatch = 'import:mismatch@3', missing = 'import:not_in_state@3', used = 'import:already_used@3'
-  const bring = (...all: LedgerImport[]): Plan => ({ imports: all.map(from => ({ from, to: tell(CHEST) })) })
-  s.run('named and not carried', bring(box), mismatch, { imports: [] })
-  s.run('carried and not named', nothing, mismatch, { imports: [box] })
-  s.run('another in its place', bring(box), mismatch, { imports: [early.carry(clerks(7n))] })
-  s.run('two in the other order', bring(box, early.carry(clerks(7n))), mismatch, { imports: [early.carry(clerks(7n)), box] })
-  s.run('too few signatures', bring(early.carry(kept('box'), { by: MEMBERS.slice(0, 2) })), 'qc:insufficient_weight@3')
-  s.run('a changed signature', bring(early.carry(kept('box'), { certificate: c => ({ signatures: c.signatures.map(flip) }) })), 'qc:invalid_signature@3')
-  s.run('something else than stands there', bring(early.carry(kept('box'), { as: kept('sack') })), missing)
-  s.run('a row in the place of another', bring(early.carry(sack, { as: kept('sack') })), missing)
-  s.run('an account with more in it', bring(early.carry(clerks(7n), { as: clerks(8n) })), missing)
-  s.run('an account with nothing in it', bring(early.carry(clerks(7n), { as: clerks(0n) })), missing)
-  s.run('something used, shown as if it were not', bring(early.carry(unused(61))), missing)
-  s.run('a gap in place of another', bring(early.carry(unused(60), { as: unused(61) })), missing)
-  s.run('what stands in a thing, and what is unused', bring(box, early.carry(unused(60))))
-  s.run('the same again', bring(box), used)
-  s.run('the same from a later state', bring(later.carry(kept('box'))), used)
-  s.run('the same for another thing, by three signatures', { imports: [{ from: later.carry(kept('box'), { by: MEMBERS.slice(1) }), to: tell(SHELF) }] })
-  s.run('an account', bring(early.carry(clerks(7n))))
-  s.run('that account again', bring(early.carry(clerks(7n))), used)
-  s.run('that account later, and what is unused by then', bring(later.carry(clerks(7n)), later.carry(unused(60))))
-  s.run('for a thing that begins here', { ...nothing, imports: [{ from: box, to: tell(null) }] })
-  return s
-}
-
 /** Every scenario with an expected outcome for each step. */
-export const vectors = (): Scenario[] => [...syntax(), signatures(), ...marks(), ...definitions(), ...supplies(), accounts(), ...things(), encodings(), ...counted(), imports()]
+export const vectors = (): Scenario[] => [...syntax(), signatures(), ...marks(), ...definitions(), ...supplies(), accounts(), ...things(), encodings(), ...counted()]
 
 // ---- Generated transitions --------------------------------------------------------------------
 
 /** A ledger and `length` transitions on it that mostly make sense, each changed a little now and then. */
 export function generated(seed: number, length: number): Scenario {
-  const r = random(seed), w = world(), entering = random(seed + 0x20000), pool = [early.carry(kept('box')), later.carry(kept('box')), early.carry(clerks(7n)), later.carry(unused(60)), early.carry(sack, { by: MEMBERS.slice(0, 2) })]
+  const r = random(seed), w = world(), entering = random(seed + 0x20000)
   const s = new Scenario('generated ' + seed, { ...w.genesis, accounts: [...w.genesis.accounts.map(a => ({ ...a, amount: 'unit' in a ? 1n : a.amount * 5n })), ...[carol, dave].map(who => has(who, w.gold, 30n))] }, { programs: r.chance(0.5) ? 'open' : 'genesis' })
   const things: Uint8Array[] = [CHEST, SHELF], minted = { unit: 10 }, past: Plan[] = []
   for (let i = 0; i < length; i++) {
     // What a thing that is over still had is nobody's
     const live = things.filter(t => s.said(t))
-    const plan = past.length && r.chance(0.04) ? r.pick(past) : generatedPlan(r, w, live, s.accounts().filter(x => [...live, ...SIGNERS.map(p => p.principalId)].some(id => equalBytes(id, x.owner))), minted, pool), edit = r.chance(0.12) ? change(r) : undefined
+    const plan = past.length && r.chance(0.04) ? r.pick(past) : generatedPlan(r, w, live, s.accounts().filter(x => [...live, ...SIGNERS.map(p => p.principalId)].some(id => equalBytes(id, x.owner))), minted), edit = r.chance(0.12) ? change(r) : undefined
     s.now += BigInt(r.below(300))
     const signs = s.body(plan).signers
     // Mostly somebody who signs it enters it, and now and then a signature is there that should not be, or none where one should
@@ -493,7 +455,7 @@ export function generated(seed: number, length: number): Scenario {
   }
   return s
 }
-function generatedPlan(r: Random, w: World, things: readonly Uint8Array[], held: readonly Holding[], minted: { unit: number }, pool: readonly LedgerImport[]): Plan {
+function generatedPlan(r: Random, w: World, things: readonly Uint8Array[], held: readonly Holding[], minted: { unit: number }): Plan {
   // The question for each thing is made once, with all that this plan wants of it
   const asked = new Map<string, Asking>(), thing = (id: Uint8Array) => things.find(t => equalBytes(t, id))
   const ask = (id: Uint8Array): Asking => {
@@ -526,8 +488,7 @@ function generatedPlan(r: Random, w: World, things: readonly Uint8Array[], held:
     if (from && r.chance(0.7)) takes.push(give({ principalId: from.owner }, from, 1n, begins))
   }
   const wants = r.chance(0.15) ? [{ by: r.pick(SIGNERS).principalId, of: r.pick([w.usd, w.gold]).resourceId, amount: BigInt(1 + r.below(20)) }] : []
-  const imports = things.length && r.chance(0.12) ? r.some(pool, 2).map(from => ({ from, to: ask(r.pick(things)) })) : []
-  return { takes, wants, asks, imports, definitions, programs: r.chance(0.05) ? [r.chance(0.8) ? EMPTY_MODULE : encode('x')] : [],
+  return { takes, wants, asks, definitions, programs: r.chance(0.05) ? [r.chance(0.8) ? EMPTY_MODULE : encode('x')] : [],
     // Somebody signs in any case, so that there is an account to keep the mark
     signers: [...(definitions.length || r.chance(0.3) || !takes.length ? [alice.principalId] : []), ...(r.chance(0.1) ? [r.pick(SIGNERS).principalId] : []), r.pick(SIGNERS).principalId], ...(r.chance(0.2) ? { once: once(200 + r.below(20)) } : {}) }
 }
@@ -549,7 +510,6 @@ const change = (r: Random): ((b: Draft) => void) => r.pick<(b: Draft) => void>([
   b => { for (const a of b.asks) a.thing = r.pick([null, CHEST, r.pick(SIGNERS).principalId]) },
   b => { for (const a of b.asks) a.units = r.below(50) },
   b => { b.wants.push({ to: r.pick(SIGNERS).principalId, of: fixed(9), amount: 1n, form: null }) },
-  b => { for (const x of b.imports) x.ask = r.below(3) },
   b => { b.once.at = r.pick([CHEST, r.pick(SIGNERS).principalId]) },
   b => { b.definitions = [] },
   b => { b.validUntilMs = BigInt(r.below(4000)) },

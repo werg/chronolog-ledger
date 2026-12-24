@@ -1,4 +1,4 @@
-import ChronologLedger.Imports
+import ChronologLedger.Shown
 import ChronologLedger.Work
 
 /-!
@@ -62,15 +62,6 @@ def readThing (said : Said) (tx : Digest32) (x : Ask × Nat) : Result Thing := d
 
 /-! ## Stage 4: what a program is told -/
 
-/-- An import that is checked, and the thing it is for. -/
-structure Imported where
-  id : Digest32
-  by_ : PrincipalId
-  carried : LedgerImport
-def Imported.encode (x : Imported) : CborVal := let a := x.carried.attestation
-  fields [("by", .bytes x.by_), ("id", .bytes x.id), ("row", x.carried.row.encode), ("root", .bytes a.stateRoot), ("logId", .bytes a.logId),
-    ("domainId", .text a.domainId), ("committee", .bytes a.committee), ("throughMs", .uint a.throughMs)]
-
 /-- What all things that are asked are told alike. -/
 structure Told where
   tx : Digest32
@@ -81,7 +72,7 @@ structure Told where
   rows : Rows.State
   /-- What the signers let go. -/
   takes : List Go
-  imports : List Imported
+  shown : List ShownPart
   statements : List (Digest32 × StatementCore)
 def Dest.goes : Dest → Goes
   | .one p => .one p
@@ -100,7 +91,7 @@ def Told.question (q : Told) (t : Thing) : CborVal := fields [
   ("state", .array (t.state.map fun (k, v) => fields [("at", nullable .bytes k.at_), ("key", .bytes k.key), ("value", nullable .bytes v)])),
   ("takes", .array (q.takes.map shownTake)), ("wants", .array (q.body.wants.map (·.encode))),
   ("defined", .array (q.body.definitions.map fun d => fields [("id", .bytes d.resourceId), ("definition", d.encode)])),
-  ("imports", .array (q.imports.map (·.encode))), ("signers", byteStrings q.body.signers),
+  ("shown", .array (q.shown.map (·.encode))), ("signers", byteStrings q.body.signers),
   ("statements", .array (q.statements.map fun (id, s) => fields [("id", .bytes id), ("core", encodeStatementCore s)]))]
 
 /-! ## What it answers -/

@@ -44,7 +44,7 @@ it('knows the entries that Chronolog knows, by the same id and the same message'
 it('takes nothing of an entry at its word', () => {
   const [alice, bob] = [testSigner('alice'), testSigner('bob')], l = new TestLedger([alice, bob]), rules = l.rules
   const t = Transaction.encode(l.transaction(pay({ from: alice.principalId, to: bob.principalId, resourceId: sha256(utf8('coin')), amount: 1n })))
-  const entry = enter(l.ref, t, bob, 1000n), step = { transaction: t, atMs: 1005n, entry }
+  const entry = enter(l.ref, t, bob, 1000n), step = { transaction: t, atMs: 1005n, entry, shown: [] }
   expect(stepEntered(rules, step)).toMatchObject({ author: bob.principalId, atMs: 1005n })
   const other = Transaction.encode(l.transaction(pay({ from: alice.principalId, to: bob.principalId, resourceId: sha256(utf8('coin')), amount: 2n }))), of = (e: Partial<ShownEntry>) => ({ ...step, entry: { ...entry, ...e } })
   const wrong = {

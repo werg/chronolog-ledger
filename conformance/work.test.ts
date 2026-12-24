@@ -7,7 +7,7 @@ import { badTransactions } from './bad-transactions.js'
 import { rustRows, type Scenario } from './ledger-fixtures.js'
 import { vectors } from './ledger-scenarios.js'
 import { inCompany, MODULE, transcript } from './rust-oracle.js'
-import { shownCommittee, shownToHome } from './shown-steps.js'
+import { shownToHome } from './shown-steps.js'
 import { turn } from './turn.js'
 
 /**
@@ -61,7 +61,7 @@ function judge(e: Metered, s: Scenario, talks = transcript(s.request())): Taken[
 const per = (n: number, of: number) => Math.round(n / of)
 
 it('takes no more for what it counts than the guard leaves room for', { timeout: 600_000 }, async () => {
-  const bad = badTransactions(), homes = [...shownToHome(bad), shownCommittee()]
+  const bad = badTransactions(), homes = shownToHome(bad)
   // What a home pays for being shown a step or a refusal: the dearest there are, and the largest that fits
   expect(homes.length).toBeGreaterThan(bad.length / 2)
   const scenarios = [...bad, ...homes, ...vectors()], all: (Taken & { alone: number })[] = []

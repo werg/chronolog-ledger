@@ -3,6 +3,7 @@
 use crate::cbor::{all_of, encode, ensure, head, write_bytes, write_text, Cbor, Malformed, Read, Reader};
 use crate::findings::{LedgerRules, TopicRoot};
 use crate::ids::Id;
+use crate::imports::write_shown_parts;
 use crate::judge::Fact;
 use crate::kernel::lasts;
 use crate::state::{Fault, Verdict};
@@ -153,8 +154,9 @@ pub fn judge_message(rules: &LedgerRules, topics: &[TopicRoot], transaction: &[u
     // Only a genesis asks who made the log
     let place = Map::new().bytes("log", &rules.log_id).text("domain", &rules.domain_id).bytes("creator", &[0; 32]).bytes("module", &rules.module);
     let author = fact.author.as_ref().map(|by| &by[..]);
-    let fact = Map::new().bytes("id", &fact.id).maybe("author", author).number("atMs", fact.at_ms).bytes("payload", &payload(transaction)).bytes("seal", &[]);
-    let message = Map::of("judge").bytes("config", &rules.config).put("place", |out| place.write(out)).put("fact", |out| fact.write(out));
+    let fact_map = Map::new().bytes("id", &fact.id).maybe("author", author).number("atMs", fact.at_ms).bytes("payload", &payload(transaction)).bytes("seal", &[]);
+    let fact_map = if fact.shown.is_empty() { fact_map } else { fact_map.put("shown", |out| write_shown_parts(&fact.shown, out)) };
+    let message = Map::of("judge").bytes("config", &rules.config).put("place", |out| place.write(out)).put("fact", |out| fact_map.write(out));
     let message = message.list("topics", topics, |TopicRoot { name, root }, out| Map::new().text("name", name).maybe("root", root.as_ref().map(|id| &id[..])).write(out));
     message.bytes("evidence", shown.witness).maybe("editKeys", shown.edit_keys).maybe("committed", shown.committed.as_ref().map(|id| &id[..])).encode()
 }

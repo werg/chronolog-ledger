@@ -1,5 +1,4 @@
 import { concatBytes, toHex } from './ids.js'
-import type { ImportedRow } from './imports.js'
 import type { Question } from './questions.js'
 import { markPlace, type Mark } from './transition.js'
 import type { Bytes32 } from './types.js'
@@ -17,9 +16,6 @@ export const rowKey = (id: Bytes32): RowKey => [topic('row', id), 'rows', new Ui
 /** The place of a row of a thing's state. Under an empty key stands which program it has. */
 export const stateKey = (thing: Bytes32, key: Uint8Array): RowKey => [topic('account', thing), 'state', key]
 export const balanceKey = (who: Bytes32, asset: Bytes32): RowKey => [topic('account', who), 'balances', asset]
-/** What an import shows, in the state of the ledger it is from. */
-export const importedKey = (row: ImportedRow): RowKey => row.kind === 'state' ? stateKey(row.thing, row.rowKey)
-  : row.kind === 'account' ? balanceKey(row.principalId, row.resourceId) : markKey(topic('account', row.actor), { kind: 'import', importId: row.importId })
 
 /** Where a row stands in the tree of all topics: below its topic, by its table's number and its key there (`crates/ledger/src/state.rs`). Only for tables whose rows somebody is shown without the ledger. */
 export const statePath = ([topic, table, key]: RowKey): [string, Uint8Array] => [topic, concatBytes(Uint8Array.of(TABLES[table as keyof typeof TABLES]), key)]

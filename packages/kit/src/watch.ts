@@ -1,20 +1,21 @@
-import { Claim, codec, concatBytes, transactionHash, Transaction, utf8, type Certified, type LedgerImport, type Of } from '@chronolog-ledger/core'
+import { Claim, codec, concatBytes, transactionHash, Transaction, utf8, type Of, type ShownPart } from '@chronolog-ledger/core'
 import type { Speaking } from './account.js'
 import { accountOf } from './accounts.js'
 import { STANDS_KEY } from './bridge.js'
 import type { Asking, IntentPlan, Party, Shown, Thing } from './intent.js'
 
 /**
- * What another ledger did, checked here step by step (`crates/contracts/watch`, Spec 07), so that a vault needn't take its committee's word: it goes by the state
- * that stands here (`Word` of kind `thing`). Whoever posts a state says which steps lead there. Others ask, and this ledger itself runs what is shown for an
- * answer. A question that nobody answers in time strikes the post, and one with no open question once its time is up stands.
+ * What another ledger did, checked here step by step (`crates/contracts/watch`, Spec 07), so that a vault needn't take its signers' word: it goes by the state
+ * that stands here (`Word` of kind `thing`). Whoever posts a state says which steps lead there, with Chronolog's `shown` vouching that the source signed that root.
+ * Others ask, and this ledger itself runs what is shown for an answer. A question that nobody answers in time strikes the post, and one with no open question once
+ * its time is up stands.
  *
  * A vault that goes by it has to give people enough time (`leastWait`).
  */
-const { amount, choice, domainId, flag, id, nullable, record, u64 } = codec
+const { amount, choice, flag, id, nullable, record, str, u64 } = codec
 export const WatchTerms = record({
-  /** The ledger, the hash of its `LedgerRules`, and the account there that says who signs next. */
-  log: id, domain: domainId, rules: id, keeper: nullable(id),
+  /** The Chronolog source name on this domain that vouches for the other ledger's signed roots, and the hash of its `LedgerRules`. */
+  source: str, rules: id,
   /** What is put up, and half of it: for a post `bond`, for a question `fee`. The other half is destroyed when it is lost, so whoever plays both sides pays. */
   asset: id, bond: amount, fee: amount,
   /** How long a post may be asked about, and how long there is to answer. */
@@ -27,9 +28,9 @@ export const WatchTerms = record({
 export type WatchTerms = Of<typeof WatchTerms>
 export const Tip = record({ post: id, root: id, clockMs: u64, throughMs: u64 })
 export type Tip = Of<typeof Tip>
-export const WatchBook = record({ tip: Tip, terms: WatchTerms, trust: id })
+export const WatchBook = record({ tip: Tip, terms: WatchTerms })
 export type WatchBook = Of<typeof WatchBook>
-export const Posted = record({ tx: id, by: id, atMs: u64, base: id, open: u64, claim: Claim, shown: flag, trust: id, madeMs: u64 })
+export const Posted = record({ tx: id, by: id, atMs: u64, base: id, open: u64, claim: Claim, shown: flag, madeMs: u64 })
 export type Posted = Of<typeof Posted>
 /** All steps, one of them, or what became of a transaction that was asked for here. */
 export const Asks = choice({ data: {}, step: { index: u64 }, omitted: { input: id } })
@@ -38,8 +39,8 @@ export const Asked = record({ by: id, asks: Asks, atMs: u64, name: id, post: id 
 export type Asked = Of<typeof Asked>
 const at = { name: id, question: id }
 const WatchWish = choice({
-  begin: { terms: WatchTerms, trust: id, start: Tip }, post: { name: id, after: nullable(id), claim: Claim, poster: id }, ask: { name: id, asker: id, wants: Asks, question: id },
-  answer: at, strike: at, over: at, stand: { name: id }, withdraw: { name: id }, request: { input: id }, follow: {},
+  begin: { terms: WatchTerms, start: Tip }, post: { name: id, after: nullable(id), claim: Claim, poster: id }, ask: { name: id, asker: id, wants: Asks, question: id },
+  answer: at, strike: at, over: at, stand: { name: id }, withdraw: { name: id }, request: { input: id },
 })
 export const WATCH_KEY = utf8('watch')
 const under = (kind: string) => (name: Uint8Array) => concatBytes(utf8(kind + '/'), name)
@@ -50,19 +51,22 @@ export const WATCH_ERRORS: Readonly<Record<number, string>> = { 1: 'watch:not_na
 export const leastWait = (t: WatchTerms): bigint => t.includeMs + 2n * (t.askMs + t.answerMs)
 
 /** `start`: a state of the other ledger that everybody can work out, such as its first. */
-export const newWatch = (program: Uint8Array, terms: WatchTerms, trust: Uint8Array, start: Omit<Tip, 'post'>): Asking =>
-  ({ thing: null, program, input: WatchWish.encode({ kind: 'begin', terms, trust, start: { ...start, post: new Uint8Array(32) } }), reads: [WATCH_KEY, STANDS_KEY] })
+export const newWatch = (program: Uint8Array, terms: WatchTerms, start: Omit<Tip, 'post'>): Asking =>
+  ({ thing: null, program, input: WatchWish.encode({ kind: 'begin', terms, start: { ...start, post: new Uint8Array(32) } }), reads: [WATCH_KEY, STANDS_KEY] })
 const ask = (on: Thing, wish: Of<typeof WatchWish>, reads: readonly Uint8Array[], more: Partial<Asking> = {}): Asking => ({ ...on, input: WatchWish.encode(wish), reads: [WATCH_KEY, ...reads], ...more })
 const putUp = (on: Thing, w: WatchBook, by: Party, amount: bigint) => amount ? [{ from: { owner: accountOf(by), resourceId: w.terms.asset }, amount, to: on.thing, by }] : []
 /** Where it pays out what was put up: to these, and what is lost to nobody. */
 const settling = (on: Thing, w: WatchBook, who: readonly Uint8Array[]): Partial<Asking> => w.terms.bond + w.terms.fee === 0n ? {}
   : { rows: [{ owner: on.thing, resourceId: w.terms.asset }, { supply: w.terms.asset }], pays: who.map(to => ({ of: w.terms.asset, to })) }
 
-/** Post a state that its committee signed. `claim` comes from the ledger's history (`History.claim`); `after`: the name of a post it goes on from that hasn't stood yet. */
-export function post(on: Thing, w: WatchBook, p: { readonly name: Uint8Array; readonly claim: Claim; readonly signed: Certified; readonly by: Party; readonly after?: Uint8Array }): IntentPlan {
-  const { claim, signed, after = null } = p, { log, domain, bond } = w.terms
-  return { asks: [ask(on, { kind: 'post', name: p.name, after, claim, poster: accountOf(p.by) }, [postKey(p.name), ...after ? [postKey(after)] : []])], takes: putUp(on, w, p.by, 2n * bond), signers: p.by instanceof Uint8Array ? [p.by] : [],
-    findings: [{ finding: { kind: 'signed', logId: log, domainId: domain, committee: w.trust, root: claim.to, throughMs: claim.throughMs }, evidence: { kind: 'signed', certified: signed } }] }
+/** Post a state that its source vouched for via Chronolog `shown`. `claim` comes from the ledger's history (`History.claim`); `after`: the name of a post it goes on from that hasn't stood yet. */
+export function post(on: Thing, w: WatchBook, p: { readonly name: Uint8Array; readonly claim: Claim; readonly by: Party; readonly after?: Uint8Array; readonly shown?: ShownPart }): IntentPlan {
+  const { claim, after = null } = p, { bond } = w.terms
+  return {
+    asks: [ask(on, { kind: 'post', name: p.name, after, claim, poster: accountOf(p.by) }, [postKey(p.name), ...after ? [postKey(after)] : []])],
+    takes: putUp(on, w, p.by, 2n * bond), signers: p.by instanceof Uint8Array ? [p.by] : [],
+    ...(p.shown ? { shown: [p.shown] } : {}),
+  }
 }
 /** Ask about a post. `gate`: who speaks for that, where there is one. */
 export function askAbout(on: Thing, w: WatchBook, q: { readonly name: Uint8Array; readonly question: Uint8Array; readonly wants: Asks; readonly by: Party; readonly gate?: Speaking }): IntentPlan {
@@ -92,9 +96,4 @@ export const withdraw = (on: Thing, w: WatchBook, name: Uint8Array, p: Posted, b
 export function request(on: Thing, t: Transaction): IntentPlan {
   const transaction = Transaction.encode(t), input = transactionHash(transaction)
   return { asks: [{ ...on, input: WatchWish.encode({ kind: 'request', input }), reads: [wantKey(input)] }], findings: [{ finding: { kind: 'carried', input }, evidence: { kind: 'carried', transaction } }] }
-}
-/** In the state that stands, the ledger's keeper says who signs next (`committeeRow`). Posts that the old one signed don't stand any more. */
-export function followWatch(on: Thing, from: LedgerImport): IntentPlan {
-  const to = ask(on, { kind: 'follow' }, [])
-  return { asks: [to], imports: [{ from, to }] }
 }

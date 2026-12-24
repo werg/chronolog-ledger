@@ -165,8 +165,8 @@ theorem mint_passes (goes : Later c s txs t now) {b : IntentBody}
 theorem read_passes (goes : Later c s txs t now) {b : IntentBody} {l : Loaded} (h : readStage (c.at_ now) t b p = .ok l) : Passes (readStage c s b p) := by
   have r := read_ok h
   have again := h
-  simp only [readStage, bind_ok, require_ok, each_ok] at again
-  obtain ⟨things', hthings', _, _, _, _, _, _, _, defs, rows', hrows, _, _, _⟩ := again
+  simp only [readStage, bind_ok, each_ok] at again
+  obtain ⟨things', hthings', _, _, _, defs, rows', hrows, _, _, _⟩ := again
   have named' := things_named hthings'
   unfold readStage
   refine passes_bind (passes_collect fun x _ => ?_) fun things hthings => ?_
@@ -178,35 +178,6 @@ theorem read_passes (goes : Later c s txs t now) {b : IntentBody} {l : Loaded} (
       · exact passes_error (by decide)
       · exact passes_require (.inr (by decide))
   have ids : things.map (·.id) = things'.map (·.id) := (things_named hthings).trans named'.symm
-  have ids' : things.map (·.id) = l.things.map (·.id) := (things_named hthings).trans (things_named r.things).symm
-  refine passes_bind (passes_require (.inl r.carried)) fun _ _ => ?_
-  refine passes_bind (passes_collect fun x hx => ?_) fun _ _ => ?_
-  · obtain ⟨y, hy⟩ := collected r.imports x hx
-    simp only [readImport, bind_ok, recode_ok, require_ok] at hy ⊢
-    obtain ⟨id, hid, _, same, _, shown, rest⟩ := hy
-    refine passes_bind (passes_of (recode_ok.mpr hid)) fun id' hid' => ?_
-    have : id' = id := by rw [recode_ok, hid] at hid'; exact (Except.ok.inj hid').symm
-    subst this
-    refine passes_bind (passes_require (.inl same)) fun _ _ => ?_
-    refine passes_bind (passes_of shown) fun _ _ => ?_
-    have at_ : (things[x.1.ask]?).map (·.id) = (l.things[x.1.ask]?).map (·.id) := by rw [← List.getElem?_map, ← List.getElem?_map, ids']
-    cases one : l.things[x.1.ask]? with
-    | none => rw [one] at rest; simp [throw, throwThe, MonadExceptOf.throw] at rest
-    | some u =>
-      rw [one] at rest at_
-      cases two : things[x.1.ask]? with
-      | none => rw [two] at at_; cases at_
-      | some v =>
-        rw [two] at at_
-        have same : v.id = u.id := by simpa using at_
-        simp only [bind_ok, require_ok] at rest
-        obtain ⟨_, fresh, _⟩ := rest
-        refine passes_bind (passes_require (.inl ?_)) fun _ _ => passes_ok
-        cases used : s.marked (.account v.id) (.imported id') with
-        | none => rfl
-        | some y =>
-          have := marks_stay goes.run (.account v.id) (m := .imported id') rfl (by rw [used]; rfl)
-          rw [same, fresh] at this; cases this
   refine passes_bind (passes_each fun raw hraw => ?_) fun _ _ => ?_
   · have := r.programs raw hraw
     exact passes_bind (passes_require (.inl this.1)) fun _ _ => passes_require (.inl this.2)

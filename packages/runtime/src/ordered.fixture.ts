@@ -1,9 +1,10 @@
 import { afterEach } from 'vitest'
-import { asset, keySigner, newVault, pay, peerOf, showState, signedBy, signTransition, VAULT_KEY, VaultBook, type LedgerTerms } from '@chronolog-ledger/kit'
-import { program, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
-import { known } from '@chronolog-ledger/ledger-program/world'
-import { fromHex, onceId, toHex, type LedgerImport, type GenesisForm, type LedgerConfig } from '@chronolog-ledger/core'
-import { encodeKernelCbor, notaryPolicy, type SequencePolicy } from '@chronolog/peer-session'
+import { asset, keySigner, pay, signTransition, type LedgerTerms } from '@chronolog-ledger/kit'
+import { fromHex, onceId, toHex, type GenesisForm, type LedgerConfig } from '@chronolog-ledger/core'
+import { encodeKernelCbor, notaryPolicy, type LogSession, type SequencePolicy } from '@chronolog/peer-session'
+import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
+type ShowRow = Parameters<LogSession['showRows']>[2][number]
+type ShowRowsOptions = Parameters<LogSession['showRows']>[3]
 import { ProtocolStepJournal } from '@chronolog/peer-session/committee'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import {
@@ -15,12 +16,7 @@ import { enter, genesisOf, give, LedgerNetwork, ManualClock } from './testing.js
 export type Identity = ReturnType<typeof createLogIdentity>
 /** Somebody with a device, and the key they order with if the log names them for that. */
 export interface Member extends Identity { readonly orders: Identity }
-const member = (): Member => {
-  const orders = createLogIdentity()
-  // For `believed`, whose ledger is told of nobody's key otherwise
-  known.add(orders.publicKey)
-  return { ...createLogIdentity(), orders }
-}
+const member = (): Member => ({ ...createLogIdentity(), orders: createLogIdentity() })
 export const orderer = (m: Member): Orderer => ({ key: m.publicKeyHex, orders: m.orders.publicKeyHex })
 export const QUIET = 1_000
 export const TIMES = { quietMs: QUIET, intervalMs: 0 }
@@ -90,7 +86,7 @@ export async function openLog(kind: Kind, more = 0) {
     await takeHistory(a.session, 'authority', (await historyOf(key.session, 'authority'))!)
     return said
   }
-  return { clock, net, genesis, nameOrderers, alice, bob, members, a, b, m, all: [a, b, ...others], more: rest.slice(kind.members), others: others.slice(kind.members), ref, open, start, diskOf }
+  return { clock, net, genesis, nameOrderers, alice, passkey, bob, members, a, b, m, all: [a, b, ...others], more: rest.slice(kind.members), others: others.slice(kind.members), ref, open, start, diskOf }
 }
 
 /** `openLog` with 100 coins at alice. */
@@ -110,6 +106,20 @@ export async function setup(kind: Kind, seats?: (m: readonly LedgerSession[]) =>
   return { ...log, coin, send, balance, says, from: from.principalId, to: to.principalId }
 }
 
+/** Sign the final ledger state on `signers` and build a Chronolog `ShownWithKeys` proving `rows` under it. */
+export async function showFrom(
+  source: LedgerSession,
+  signers: readonly LedgerSession[],
+  rows: readonly ShowRow[],
+  options: ShowRowsOptions = {},
+): Promise<ShownWithKeys> {
+  const bundle = await source.exportCheckpoint()
+  if (!bundle) throw new Error('CHECKPOINT_NOT_FINAL')
+  const signed = (await Promise.all(signers.map(s => s.session.signCheckpoint(bundle.base)))).filter(c => c !== null)
+  if (!signed.length) throw new Error('CHECKPOINT_UNSIGNED')
+  return source.session.showRows({ domain: source.domain, votes: signed.flatMap(c => c.votes) }, bundle.base, rows, options)
+}
+
 /** An `once` for a test's transition `n`, good for ever. */
 export const onceNo = (n: number): Uint8Array => { const rest = new Uint8Array(28); new DataView(rest.buffer).setUint32(24, n); return onceId(null, rest) }
 
@@ -117,13 +127,3 @@ const sequence = (r: LedgerSession) => r.session.finality(r.domain).sequence!
 export const height = (r: LedgerSession) => sequence(r).height
 export const head = (r: LedgerSession) => sequence(r).head
 export const conflicts = (r: LedgerSession) => sequence(r).conflicts
-
-/** What another ledger's vault, which takes the word of the committee that signed it, says to an import: `accepted`, or why not. */
-export function believed(x: LedgerImport): string {
-  const someone = testSigner('somebody elsewhere'), who = someone.principalId, { id, bytes } = program('vault'), ledger = new TestLedger([someone], { programs: [bytes] }), { committee, attestation } = x.certified
-  ledger.now = attestation.executedThroughMs + 1n
-  const [thing] = ledger.apply({ asks: [newVault(id, { peer: peerOf(attestation, signedBy(committee)), asset: who, limit: 1n, waitMs: 1n, founder: who })], signers: [who] })
-  const code = ledger.outcome(showState({ thing: thing!, program: id }, VaultBook.decode(ledger.state.said(thing!, VAULT_KEY)!), x))
-  // Nobody opened this vault, and it says so once it has believed the proof
-  return code === 'ask:no(4)' ? 'accepted' : code
-}

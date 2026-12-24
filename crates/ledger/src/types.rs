@@ -42,10 +42,6 @@ record! { SupplyRecord {
 } }
 
 record! {
-    /// Something of another ledger's state, for the thing that ask `ask` is for.
-    ImportRef { id: Id = "id", ask: u32 = "ask", }
-}
-record! {
     /// What is carried out at most once, whoever signs it and however often: an intention, and the account where its mark lies. That is one of
     /// the signers, or a thing that is asked here.
     Once { at: Id = "at", id: Id = "id", }
@@ -70,8 +66,6 @@ choice! {
     Mark {
         /// An intention was carried out in the name of this account.
         Once = "once" { id: Id = "onceId" },
-        /// Something of another ledger was used by this thing.
-        Import = "import" { id: Id = "importId" },
         /// This unit of the collection was made. It can be destroyed, and is never made again.
         Unit = "unit" { unit: Id = "unit" },
     }
@@ -82,11 +76,10 @@ impl Mark {
         let period = if let Self::Once { id } = self { until(id).map(|n| n / ONCE_PERIOD) } else { None };
         (period.map_or(Table::Marks, |n| if n % 2 == 0 { Table::MarksEven } else { Table::MarksOdd }), period)
     }
-    /// The first byte says what of the three it is, since people choose the ids of what they carry out.
+    /// The first byte says what of the two it is, since people choose the ids of what they carry out.
     pub fn key(&self) -> Vec<u8> {
         match self {
             Self::Once { id } => [&[0], &id[..]].concat(),
-            Self::Import { id } => [&[1], &id[..]].concat(),
             Self::Unit { unit } => [&[Self::UNIT], &unit[..]].concat(),
         }
     }
@@ -106,8 +99,6 @@ record! { IntentBody {
     /// All carried out or none (`rows::deal`).
     takes: Vec<Take> = "takes",
     wants: Vec<Want> = "wants",
-    /// What it brings of other ledgers.
-    imports: Vec<ImportRef> = "imports",
     signers: Vec<Id> = "signers",
     domain_id: DomainId = "domainId",
     /// Programs this transition adds to the ledger's.

@@ -1,4 +1,4 @@
-import { equalBytes, sigPayload, toHex, txId, type IntentBody, type LedgerImport, type LaidRow, type SignedStatement, type TransitionIntent } from '@chronolog-ledger/core'
+import { equalBytes, sigPayload, toHex, txId, type IntentBody, type LaidRow, type SignedStatement, type TransitionIntent } from '@chronolog-ledger/core'
 import { newOnce } from './accounts.js'
 import { drawUp, signDrawn, unsignedPayload, type Drawn, type IntentPlan, type LedgerTerms, type Principal, type Signer } from './intent.js'
 import { reviewIntent, type IntentReview } from './review.js'
@@ -17,7 +17,7 @@ export interface WalletLedger<Result> {
    * `keys`: of those who sign what the entry holds. The log keeps the ones it has not seen beside the entry, or under its seal in a private ledger.
    * `approved`: the transaction (its id) that this device's person agreed to, since to enter it can be to sign it.
    */
-  submit(transition: { intent: TransitionIntent; statements: readonly SignedStatement[]; imports: readonly LedgerImport[]; evidence: readonly Uint8Array[] },
+  submit(transition: { intent: TransitionIntent; statements: readonly SignedStatement[]; evidence: readonly Uint8Array[] },
     options: { commandId: string; keys: readonly Uint8Array[]; approved: Uint8Array }): Promise<Result>
 }
 /** Shows a person what they are about to sign and answers with their decision. */

@@ -52,7 +52,8 @@ structure BatchContext where
   commits : Commitment
   /-- What the fact carries, in the order the intent names it. -/
   statements : List SignedStatement := []
-  imports : List LedgerImport := []
+  /-- What Chronolog checked of other logs for this fact (`docs/SHOWN.md`). -/
+  shown : List ShownPart := []
   /-- None where no finding can stand. -/
   findings : Option Findings := none
   /-- How many bytes the fact brings beside evidence: the intent, the statements and the imports. -/
@@ -66,14 +67,13 @@ def BatchContext.count (c : BatchContext) (b : IntentBody) : Nat := b.count c.by
 /-! ## Stage 1: syntax -/
 
 def maxSigners : Nat := 16
-def maxImports : Nat := 8
 def maxStatements : Nat := 16
 def maxDefinitions : Nat := 8
 def maxPrograms : Nat := 4
 def maxPayloadBytes : Nat := 4096
 
 def withinBounds (c : BatchContext) (b : IntentBody) (uses : Uses) : Prop :=
-  b.signers.length ≤ maxSigners ∧ b.imports.length ≤ maxImports ∧ b.statements.length ≤ maxStatements ∧
+  b.signers.length ≤ maxSigners ∧ b.statements.length ≤ maxStatements ∧
   b.definitions.length ≤ maxDefinitions ∧ b.programs.length ≤ maxPrograms ∧
   b.sources.length ≤ maxRows ∧ b.takes.length ≤ maxTakes ∧ b.wants.length ≤ maxWants ∧
   uses.length ≤ maxNamed ∧ c.count b ≤ c.maxFuel
@@ -82,8 +82,7 @@ instance (c : BatchContext) (b : IntentBody) (uses : Uses) : Decidable (withinBo
 /-- Every list that is a set is strictly sorted or free of repetition. That a transition is never anyone's follows from
     `once`, whose account has to agree. -/
 def wellFormed (tx : TransitionIntent) : Prop :=
-  sortedIds tx.body.signers ∧ tx.body.signers.length = tx.signatures.length ∧ tx.body.statements.Nodup ∧
-  (tx.body.imports.map (·.id)).Nodup ∧ ∀ r ∈ tx.body.imports, r.ask < tx.body.asks.length
+  sortedIds tx.body.signers ∧ tx.body.signers.length = tx.signatures.length ∧ tx.body.statements.Nodup
 instance (tx : TransitionIntent) : Decidable (wellFormed tx) := by unfold wellFormed; infer_instance
 
 /-! What is carried out at most once (Spec 14 §3). -/
@@ -192,15 +191,6 @@ def authenticate (c : BatchContext) (tx : TransitionIntent) (id : Digest32) : Re
 
 /-! ## Stage 3: what the transition reads, and whose word it has -/
 
-/-- An import is used up for the thing it is for alone, so nobody can use up what is meant for someone else. -/
-def readImport (c : BatchContext) (s : LedgerState) (things : List Thing) (x : ImportRef × LedgerImport) : Result Imported := do
-  let id ← recode Read.invalid x.2.id
-  require (id = x.1.id) "import:mismatch"
-  checkImport c.verify c.commits x.2
-  let some t := things[x.1.ask]? | throw "intent:malformed_inputs"
-  require (s.marked (.account t.id) (.imported id) = none) "import:already_used"
-  return ⟨id, t.id, x.2⟩
-
 def checkProgram (c : BatchContext) (raw : ByteArray) : Result Unit := do
   require (c.openPrograms = true) "program:closed"
   require (isProgram raw = true) "program:invalid"
@@ -220,7 +210,6 @@ def checkTake (l : Ledgered) (signers : List PrincipalId) (t : Go) : Result Unit
 
 structure Loaded where
   things : List Thing
-  imports : List Imported
   /-- What the signers take with everybody they name, and the rows they take from, as they were. -/
   takes : List Go
   rows : Rows.State
@@ -231,15 +220,13 @@ def LedgerState.ledgered (s : LedgerState) (b : IntentBody) : Ledgered :=
 def readStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) : Result Loaded := do
   let things ← collect (readThing s.said p.id) b.asks.zipIdx
   let speaks (who : PrincipalId) : Bool := who ∈ b.signers ∨ who ∈ things.map (·.id)
-  require (b.imports.length = c.imports.length) "import:mismatch"
-  let imports ← collect (readImport c s things) (b.imports.zip c.imports)
   each (checkProgram c) b.programs
   each (checkDefinition s b speaks) b.definitions.zipIdx
   let takes := b.gos p.id
   let l := s.ledgered b
   let rows ← loadRows l b.sources s.accounts s.laid takes
   each (checkTake l b.signers) takes
-  .ok ⟨things, imports, takes, rows⟩
+  .ok ⟨things, takes, rows⟩
 
 /-! ## Stage 4: what the things answer -/
 
@@ -247,7 +234,7 @@ def readStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepare
 def hasProgram (s : LedgerState) (p : Prepared) (id : Digest32) : Bool := (p.brought.lookup id).isSome || (s.programs.lookup id).isSome
 
 def told (c : BatchContext) (b : IntentBody) (p : Prepared) (statements : List (Digest32 × StatementCore)) (a : Loaded) : Told :=
-  ⟨p.id, p.plan, c.effectiveTimeMs, b, a.things, a.rows, a.takes, a.imports, statements⟩
+  ⟨p.id, p.plan, c.effectiveTimeMs, b, a.things, a.rows, a.takes, c.shown, statements⟩
 def askStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (statements : List (Digest32 × StatementCore)) (a : Loaded) :
     Result (List Heard) := do
   require (∀ t ∈ a.things, hasProgram s p t.ask.program = true) "ask:unknown_program"
@@ -288,13 +275,12 @@ def settleStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (statement
 /-! ## Stage 6: commit -/
 
 /-- The marks a transition leaves. -/
-def marksOf (b : IntentBody) (id : Digest32) (a : Loaded) (x : Settled) : List (Topic × Mark × Marked) :=
+def marksOf (b : IntentBody) (id : Digest32) (x : Settled) : List (Topic × Mark × Marked) :=
   (madeUnits x.takes).map (fun (r, u) => (.supply r, .unit u, ⟨id⟩)) ++
-  a.imports.map (fun i => (.account i.by_, .imported i.id, ⟨id⟩)) ++
   [(b.once.mark.1, b.once.mark.2, ⟨id⟩)]
 
 def commit (s : LedgerState) (b : IntentBody) (p : Prepared) (a : Loaded) (heard : List Heard) (x : Settled) : LedgerState :=
-  { (marksOf b p.id a x).foldl LedgerState.mark s with
+  { (marksOf b p.id x).foldl LedgerState.mark s with
     accounts := settleAccounts s.accounts b.sources a.rows x.takes
     laid := settleRows s.laid b.sources x.takes p.id x.after
     definitions := b.definitions ++ s.definitions

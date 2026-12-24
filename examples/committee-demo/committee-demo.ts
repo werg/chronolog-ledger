@@ -1,82 +1,68 @@
 /**
- * A committee that makes the ledger domain final and signs what it came to, for somebody outside the log.
+ * A committee that makes the ledger domain final and shows what it came to via Chronolog `shown` (`docs/SHOWN.md`).
  * Run with `pnpm exec tsx examples/committee-demo/committee-demo.ts`.
  *
  * Trust model. The purchase runs as in examples/escrow-demo: Alice and Bob each hold a replica of a
  * hostless page log, replicas sync peer to peer, Chronolog orders and folds, every write applies
  * provisionally at once. The difference is who makes the `ledger` domain final: a fixed committee
- * of members, each running their own replica, whose votes decide the final cut under
- * `committeeFinality(roster)`: the same weights and the same more-than-two-thirds quorum as their certificate (the
- * documents domain and the authority domain stay final by the owners' votes).
+ * of members whose votes decide the final cut under `committeeFinality(roster)`.
  *
- * After the cut is final, members who folded the same final state sign one attestation of it: the ledger, the
- * program in force, the cut's time and the state's root. Signatures of more than two thirds of the weight certify it.
- * That is evidence for a reader outside the log: Carol, who knows the members and nothing else, checks it offline
- * (`verifyCertified`), and reads that Bob was paid with the proof that this stands in the state the members signed. It never
- * feeds the fold or finality. Whoever believes no member runs the ledger's record (`replayRecord`). For a ledger
- * whose committee also agrees on its order, see `consensus` in `packages/runtime/src/profiles.ts`.
+ * Once final, the log's state signers sign the final state and `showRows` proves the payout row under
+ * that signed root. Carol checks the packed bytes offline with Chronolog's `checkShown` (which verifies
+ * the genesis, signer list, ML-DSA-65 votes, and Merkle proof), and reads that Bob was paid. Whoever
+ * believes no signer runs the ledger's record (`replayRecord`).
  */
 import { pathToFileURL } from 'node:url'
-import {
-  Attestation, committeeConfigHash, committeeOf, equalBytes, fromHex, importedKey, Keys, principalId, statePath, toHex, verifyCertified, type CommitteeConfig, type LedgerImport,
-} from '@chronolog-ledger/core'
-import { certifyState, committeePolicy, finalState, importOf, signAttestation, type AttestationSignature } from '@chronolog-ledger/runtime'
-import { check } from '@chronolog/state-tree'
+import { equalBytes, stateRowPath, toHex } from '@chronolog-ledger/core'
+import { committeePolicy } from '@chronolog-ledger/runtime'
+import { encodeKernelCbor } from '@chronolog/peer-session'
+import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
+import { checkShown, firstRecord, type SourceRule } from '@chronolog/state-tree/shown'
 import { draftAgreement, fund, identity, openPurchase, paidTo, payout, settleEscrowed, QUIET_MS } from '../escrow-demo/escrow-demo.js'
 
 function ensure(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
 }
 
-export const asymmetric = [4n, 1n, 1n, 1n] as const
-export const equalWeights = (n: number) => Array<bigint>(n).fill(1n)
+export const asymmetric = [4, 1, 1, 1] as const
+export const equalWeights = (n: number) => Array<number>(n).fill(1)
 
-/** Members' page-log identities: fixed seeds 11, 12, ... (the keys they vote and sign states with). */
+/** Members' page-log identities: fixed seeds 11, 12, ... (the keys they vote with). */
 export const memberIdentities = (n: number) => Array.from({ length: n }, (_, i) => identity(11 + i))
 
-/** The committee as Carol knows it: members sorted by principal id, `weights` in that order. */
-export function roster(weights: readonly bigint[]): CommitteeConfig {
-  const { members } = committeeOf(memberIdentities(weights.length).map(m => ({ principalId: principalId(m.publicKey) })))
-  return { members: members.map((m, i) => ({ ...m, weight: weights[i]! })) }
-}
-
 /**
- * The ledger domain's finality: votes of more than two thirds of the roster's weight. Chronolog
- * tolerates `floor((W - 1) / 3)` of equivocating weight, so an entry is refused only by a weight that
- * leaves no quorum for it even then.
+ * The ledger domain's finality: votes of more than two thirds of the roster's weight.
  */
-export function committeeFinality({ members }: CommitteeConfig) {
-  const total = members.reduce((w, m) => w + m.weight, 0n)
-  return committeePolicy(members.map(m => ({ key: toHex(m.principalId), weight: Number(m.weight) })), Number(2n * total / 3n) + 1, { quietMs: QUIET_MS, intervalMs: 0 })
-}
-
-/** What a reader knows before reading the evidence: the ledger, its members with their keys, and the program that runs it (Chronolog's `BindRegister.programHash`). */
-export interface CarolPins {
-  readonly logId: string
-  readonly domain: string
-  readonly committee: CommitteeConfig
-  readonly keys: Keys
-  readonly programHash: string
-}
-
-/** Carol, offline: whether enough of the members she knows signed that state of that ledger, and the row stands in it. */
-export function verifyAttestedState({ row, proof, certified }: LedgerImport, pins: CarolPins): { ok: true; signedWeight: bigint; totalWeight: bigint; throughMs: number } | { ok: false; code: string } {
-  const { attestation: a, committee } = certified
-  if (!equalBytes(committeeConfigHash(committee), committeeConfigHash(pins.committee))) return { ok: false, code: 'evidence:other_committee' }
-  const result = verifyCertified(certified, { logId: fromHex(pins.logId), domainId: pins.domain, contractHash: fromHex(pins.programHash), throughMs: a.executedThroughMs, verifySignature: pins.keys.verify })
-  if (!result.ok) return result
-  try {
-    const shown = check(a.domainStateRoot, statePath(importedKey(row)), proof)
-    if (row.kind !== 'state' || shown.found !== 'value' || !(shown.value instanceof Uint8Array) || !equalBytes(shown.value, row.value)) return { ok: false, code: 'evidence:row_missing' }
-  } catch { return { ok: false, code: 'evidence:proof_invalid' } }
-  return { ok: true, signedWeight: result.signedWeight, totalWeight: result.totalWeight, throughMs: Number(a.executedThroughMs) }
-}
-
-export async function runCommitteeDemo(weights: readonly bigint[] = equalWeights(4)) {
+export function committeeFinality(weights: readonly number[]) {
   const members = memberIdentities(weights.length)
-  const committee = roster(weights)
-  const world = await openPurchase({ ledgerPolicy: committeeFinality(committee), peers: members })
-  const replicas = world.others
+  const total = weights.reduce((w, n) => w + n, 0)
+  return committeePolicy(members.map((m, i) => ({ key: m.id, weight: weights[i]! })), Math.floor(2 * total / 3) + 1, { quietMs: QUIET_MS, intervalMs: 0 })
+}
+
+/** Pack a single `ShownWithKeys` part for offline `checkShown`. */
+export function packShown(shown: ShownWithKeys): Uint8Array {
+  const [part] = shown.rows
+  ensure(part, 'missing shown part')
+  return encodeKernelCbor([['shown/0', part.of, part.root, part.word, part.rows.map(r => [r.path, r.taker]), part.proof], shown.keys])
+}
+
+/** Carol, offline: verify a Chronolog `shown` proof against her source rule for the ledger. */
+export function verifyShownPayout(packed: Uint8Array, rule: SourceRule, expectedValue: Uint8Array): { ok: true; weight: number; throughMs: number } | { ok: false; code: string } {
+  try {
+    const { given } = checkShown(packed, firstRecord(rule))
+    const [row] = given.rows
+    if (!row || row.found === false || !(row.value instanceof Uint8Array) || !equalBytes(row.value, expectedValue)) return { ok: false, code: 'evidence:row_missing' }
+    if (!given.by) return { ok: false, code: 'evidence:unsigned' }
+    return { ok: true, weight: given.by.weight, throughMs: given.by.throughMs }
+  } catch (error) {
+    const code = (error as { code?: string }).code ?? 'evidence:invalid'
+    return { ok: false, code }
+  }
+}
+
+export async function runCommitteeDemo(weights: readonly number[] = equalWeights(4)) {
+  const members = memberIdentities(weights.length)
+  const world = await openPurchase({ ledgerPolicy: committeeFinality(weights), peers: members })
   const { agreement } = await draftAgreement(world)
   const funded = await fund(world, agreement)
   ensure(funded.result.outcome === 'accepted', funded.result.outcome)
@@ -88,37 +74,37 @@ export async function runCommitteeDemo(weights: readonly bigint[] = equalWeights
   await world.sync()
   await world.settle()
   for (const r of world.replicas) ensure(r.status(paid.factId) === 'final', 'payout not final')
-  const pins: CarolPins = { logId: world.genesis.logId, domain: 'ledger', committee, keys: new Keys(members.map(m => m.publicKey)), programHash: world.alice.binding!.programHash }
 
-  // Each member derives the state from its own replica; members whose view matches sign it
-  const views = await Promise.all(replicas.map(r => finalState(r, committee))), [member] = replicas, [proposal] = views
-  ensure(member && proposal, 'no final view')
-  const agreeing = (i: number) => !!views[i] && equalBytes(Attestation.encode(views[i].attestation), Attestation.encode(proposal.attestation))
-  const total = committee.members.reduce((w, m) => w + m.weight, 0n)
-  let weight = 0n
-  const signatures: AttestationSignature[] = []
-  for (const m of committee.members) {
-    if (3n * weight > 2n * total) break
-    const i = members.findIndex(k => equalBytes(principalId(k.publicKey), m.principalId))
-    if (!agreeing(i)) continue
-    signatures.push(signAttestation(members[i]!, proposal.attestation))
-    weight += m.weight
-  }
-  const asked = payout(funded.escrow, 'Release'), [value] = await member.read(asked)
+  const asked = payout(funded.escrow, 'Release'), [value] = await world.alice.read(asked)
   ensure(value, 'no payout')
-  const evidence = await importOf(member, certifyState(committee, proposal.attestation, signatures), proposal.state, { ...asked, value })
-  const carol = verifyAttestedState(evidence, pins)
+  const bundle = await world.alice.exportCheckpoint()
+  ensure(bundle, 'no final checkpoint')
+  const signed = await world.alice.session.signCheckpoint(bundle.base)
+  ensure(signed, 'checkpoint unsigned')
+  const path = stateRowPath(asked.thing, asked.rowKey)
+  const evidence = await world.alice.session.showRows(signed, bundle.base, [{ path, taker: null }], { as: 'ledger' })
+  const rule: SourceRule = {
+    of: [world.genesis.logId, 'ledger'],
+    at: [['tree']],
+    need: null,
+    who: null,
+    sample: null,
+    old: null,
+    age: null,
+    stronger: 'stop',
+    from: null,
+  }
+  const packed = packShown(evidence)
+  const carol = verifyShownPayout(packed, rule, value)
   if (!carol.ok) throw new Error(carol.code)
-  const { certificate } = evidence.certified, sizes = { members: weights.length, signatures: certificate.signatures.reduce((n, s) => n + s.length, 0), proof: evidence.proof.length, signedWeight: carol.signedWeight, totalWeight: carol.totalWeight }
-  return { world, members, committee, pins, funded, paid, sent: paidTo(value), provisional, views, evidence, carol, sizes }
+  return { world, members, rule, funded, paid, value, sent: paidTo(value), provisional, evidence, packed, carol, stateRoot: bundle.base.stateRoot }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  console.log('ML-DSA-65 committee signatures, checked offline by Carol')
+  console.log('Chronolog shown proofs over committee-finalized ledger, checked offline by Carol')
   for (const weights of [equalWeights(4), [...asymmetric]]) {
     const run = await runCommitteeDemo(weights)
-    console.log('weights', weights.join(','), 'provisional:', run.provisional, 'then final at', run.carol.throughMs,
-      'signed by', `${run.carol.signedWeight}/${run.carol.totalWeight}`, run.sizes)
+    console.log('weights', weights.join(','), 'provisional:', run.provisional, 'then final at', run.carol.throughMs, 'weight:', run.carol.weight)
   }
   process.exit(0)
 }

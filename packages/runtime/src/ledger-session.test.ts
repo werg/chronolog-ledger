@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { admitAs, BATCH_LIMITS, createLogIdentity, reconcilePeerSessions } from '@chronolog/peer-session'
-import { encodeGenesis, encodeLedgerCbor, fromHex, ledgerConfig, sha256, text, toHex, txId, utf8, type LedgerImport } from '@chronolog-ledger/core'
+import { encodeGenesis, encodeLedgerCbor, fromHex, ledgerConfig, sha256, text, toHex, txId, utf8 } from '@chronolog-ledger/core'
 import {
   acting, approve, asset, byRight, capture, change, decide, defineAsset, ESCROW_RIGHTS, forDays, group, hold, join, keySigner, newAccount, noteKey, onceFor, pay, payAll, Right, right, rightKey, rules, setAside, signTransition, takeFrom,
   type IntentPlan, type LedgerTerms, type Signer,
@@ -101,14 +101,11 @@ describe('the ledger on a page log', () => {
     expect(await a.balances(p.buyer.principalId)).toEqual(before)
   })
 
-  it('writes no intent, statement, import or evidence that every replica would refuse for its size', async () => {
-    const { a, ref, alice, fund } = await setup(), statement = approve(ref, fund.intent.body, alice), t = { ...fund, statements: [statement] }, most = 1024 * 1024, large = encodeLedgerCbor(text('x'.repeat(most))), id = new Uint8Array(32)
-    const imported: LedgerImport = { certified: { attestation: { logId: id, domainId: 'l', contractHash: id, committeeConfigHash: id, executedThroughMs: 0n, domainStateRoot: id },
-      certificate: { signerBitmap: id, signatures: [] }, committee: { members: [] } },
-      row: { kind: 'account', principalId: id, resourceId: id, balance: 1n }, proof: large }
+  it('writes no intent, statement or evidence that every replica would refuse for its size', async () => {
+    const { a, ref, alice, fund } = await setup(), statement = approve(ref, fund.intent.body, alice), t = { ...fund, statements: [statement] }, most = 1024 * 1024, large = encodeLedgerCbor(text('x'.repeat(most)))
     expect(transitionPayload({ ...t, evidence: [new Uint8Array(most)] }).length).toBeGreaterThan(most)
     const before = a.session.provisionalCommands(LEDGER_DOMAIN).length
-    for (const over of [{ ...t, evidence: [new Uint8Array(most + 1)] }, { ...t, statements: [{ ...statement, core: { ...statement.core, payload: large } }] }, { ...t, imports: [imported] }]) {
+    for (const over of [{ ...t, evidence: [new Uint8Array(most + 1)] }, { ...t, statements: [{ ...statement, core: { ...statement.core, payload: large } }] }]) {
       await expect(enter(a, over, { commandId: 'large' })).rejects.toThrow('LEDGER_PART_TOO_LARGE:')
     }
     expect(a.session.provisionalCommands(LEDGER_DOMAIN)).toHaveLength(before)

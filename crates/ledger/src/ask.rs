@@ -4,7 +4,7 @@
 //! These are the words that the kernel and a program share, so whoever writes one in Rust uses this very file (`crates/contract`).
 use crate::cbor::{decode, encode, place};
 use crate::ids::{asset_principal, thing_id, Amount, DomainId, Id};
-use crate::imports::{Imported, ImportedRow};
+use crate::imports::ShownPart;
 use crate::rows::{fixed, Go, Goes, Laid, Row, Source, Terms, To, Want, MAX_TAKES, MAX_WANTS};
 use crate::state::{refuse, require, Fault, Host, Module, OrRefuse, Rule, State, Stop, Topic};
 use crate::supply::{Definitions, Supply};
@@ -59,13 +59,6 @@ record! {
     ShownState { at: Option<Id> = "at", key: Rc<[u8]> = "key", value: Option<Rc<[u8]>> = "value", }
 }
 record! { ShownStatement { id: Id = "id", core: StatementCore = "core", } }
-record! {
-    /// What another ledger holds, for the thing `by` to act on.
-    ShownImport {
-        by: Id = "by", id: Id = "id", row: ImportedRow = "row", root: Id = "root", log_id: Id = "logId", domain_id: DomainId = "domainId", committee: Id = "committee",
-        through_ms: u64 = "throughMs",
-    }
-}
 record! { ShownAsk { input: Rc<[u8]> = "input", thing: Id = "thing", program: Id = "program", } }
 record! { ShownDefinition { id: Id = "id", definition: Definition = "definition", } }
 record! {
@@ -78,13 +71,14 @@ record! {
         at_ms: u64 = "atMs",
         plan: Id = "plan",
         rows: Vec<ShownRow> = "rows",
+        /// What the entry showed of other logs, already checked by Chronolog (`docs/SHOWN.md`).
+        shown: Vec<ShownPart> = "shown",
         /// The rows of state it asked for, in that order.
         state: Vec<ShownState> = "state",
         takes: Vec<ShownTake> = "takes",
         wants: Vec<Want> = "wants",
         domain: DomainId = "domain",
         defined: Vec<ShownDefinition> = "defined",
-        imports: Vec<ShownImport> = "imports",
         signers: Vec<Id> = "signers",
         statements: Vec<ShownStatement> = "statements",
     }
@@ -137,14 +131,6 @@ impl ShownTake {
             To::Supply(Supply { resource_id, unit }) => Goes::Supply { unit, resource_id },
         };
         Self { by: t.by, to, row: place(t.row), laid: t.laid.clone(), amount: Amount::from_u128(t.n) }
-    }
-}
-impl ShownImport {
-    pub fn of(x: &Imported) -> Self {
-        let a = &x.from.certified.attestation;
-        Self {
-            by: x.by, id: x.id, row: x.from.row.clone(), root: a.state_root, log_id: a.log_id, domain_id: a.domain_id.clone(), committee: a.committee, through_ms: a.through_ms,
-        }
     }
 }
 

@@ -5,7 +5,7 @@ import {
   type LogSession, type SequenceBatch, type SequenceCertificate,
 } from '@chronolog/peer-session'
 import { toHex } from '@chronolog-ledger/core'
-import { createLogIdentity, finalState, LEDGER_DOMAIN, openLedger, sequenceCommittee, type LedgerSession } from './index.js'
+import { createLogIdentity, LEDGER_DOMAIN, openLedger, type LedgerSession } from './index.js'
 import { historyOf, takeHistory } from './history.js'
 import { BFT, byzantine, conflicts, disk, head, height, OWNED, setup, type Member } from './ordered.fixture.js'
 
@@ -235,7 +235,7 @@ describe('when members with a third of the weight or more lie', () => {
       expect(r.dispute()).toEqual({ lost: false, fromHeight: 1, signers: names, facts: shown(r) })
       expect([x, y, next].map(f => r.status(f.factId))).toEqual(Array(3).fill('provisional'))
       expect(await r.readFinal({ kind: 'limits' })).toEqual({ kind: 'pending', reason: 'disputed' })
-      expect([await r.exportCheckpoint(), await finalState(r, sequenceCommittee(bftPolicy(members.map(k => k.orders.publicKeyHex))))]).toEqual([null, null])
+      expect(await r.exportCheckpoint()).toBeNull()
     }
     expect(height(a)).toBe(1)
 

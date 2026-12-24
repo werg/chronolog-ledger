@@ -1,14 +1,14 @@
 //! Deciding whether a finding holds: what another ledger's own program says of its steps, and what this ledger says of itself.
 use crate::cbor::{decode, decode_part, encode};
 use crate::findings::{
-    is_step, rules_hash, step_input_hash, step_keys_hash, steps_root, transaction_hash, Above, Claim, Evidence, Finding, LedgerRules,
+    is_home_part, is_step, rules_hash, step_input_hash, step_keys_hash, steps_root, transaction_hash, Above, Claim, Evidence, Finding, LedgerRules,
     StepInput, StepLeaf, Transaction,
 };
 use crate::ids::Id;
-use crate::imports::{ImportedRow, LedgerImport};
+use crate::imports::{parse_tree_row, ShownPart};
 use crate::messages::{judge_message, payload, read_verdict, Shown};
-use crate::state::{require, Fault, Host, OrRefuse, Rule, Module, State, Stop, Verdict};
-use crate::{quorum, size};
+use crate::state::{require, Fault, Host, Module, OrRefuse, Rule, State, Stop, Table, Topic, Verdict};
+use crate::size;
 use alloc::{rc::Rc, vec::Vec};
 use chronolog_tree::{layout, Edit, EditKeys, Error, Keys, Limits, Store, What};
 
@@ -20,15 +20,22 @@ const NOT_SO: &str = "import:not_so";
 /// it does not know.
 pub const CHECKABLE_FUEL: u64 = 4_000_000;
 
-/// Whether what another ledger shows of this one is so. Whatever this ledger cannot tell is not so: a thing on whose rows steps elsewhere rest has to
+/// Whether what another ledger was shown of this one is so. Whatever this ledger cannot tell is not so: a thing on whose rows steps elsewhere rest has to
 /// leave them as they are for as long as one of these can be shown here.
-fn is_so(here: &State, x: &LedgerImport) -> Rule<bool> {
-    let a = &x.certified.attestation;
-    if a.log_id != *here.log_id || &*a.domain_id != here.domain_id {
+fn is_so(here: &State, rules: &LedgerRules, part: &ShownPart) -> Rule<bool> {
+    if !is_home_part(here.log_id, here.domain_id, rules, &part.of) {
         return Ok(true);
     }
-    let ImportedRow::State { key, thing, value } = &x.row else { return Ok(false) };
-    Ok(here.said(thing, key)?.as_ref() == Some(value))
+    for row in &part.rows {
+        let Some((Topic::Account(thing), Table::State, key)) = parse_tree_row(&row.path) else {
+            return Ok(false);
+        };
+        let Some(value) = &row.value else { return Ok(false) };
+        if here.said(&thing, key)?.as_ref() != Some(value) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether a step may come after one at `clock_ms`, in a claim: time never goes back, or what had run out there could be used again.
@@ -105,6 +112,8 @@ pub struct Fact {
     pub id: Id,
     /// Who signed it, if somebody did.
     pub author: Option<Id>,
+    /// What Chronolog showed this fact of other logs (`docs/SHOWN.md`).
+    pub shown: Vec<ShownPart>,
 }
 impl<H: Host> Judge<'_, H> {
     /// What another ledger's own program says of a transaction over a witness of its topics.
@@ -114,9 +123,9 @@ impl<H: Host> Judge<'_, H> {
         require(rules_hash(rules) == *hash, "finding:other_rules")?;
         let rules: LedgerRules = decode(rules).or_refuse("codec:invalid_cbor")?;
         // What it is said to hold of this ledger only this one can tell. So its transactions have to be written as here
-        let t: Transaction = decode(transaction).or_refuse("codec:invalid_cbor")?;
-        for x in &t.imports {
-            require(is_so(self.here, x)?, NOT_SO)?;
+        let _: Transaction = decode(transaction).or_refuse("codec:invalid_cbor")?;
+        for part in &fact.shown {
+            require(is_so(self.here, &rules, part)?, NOT_SO)?;
         }
         let said = self.host.ask(&Module::Rules(rules.module), &judge_message(&rules, &above.topics, transaction, fact, shown))?;
         // What is no verdict counts as none
@@ -153,7 +162,7 @@ impl<H: Host> Judge<'_, H> {
         if !above.topics.iter().any(|topic| topic.name == s.entry.command.topic) || !self.host.verify(&s.entry.by, &message, &s.entry.seal.signature)? {
             return Ok(false);
         }
-        let fact = Fact { at_ms: s.at_ms, id, author: Some(s.entry.by) };
+        let fact = Fact { at_ms: s.at_ms, id, author: Some(s.entry.by), shown: s.shown };
         let shown = Shown { witness, edit_keys: edit_keys.as_deref(), committed: *committed };
         let Some(names) = Names::open(&from, above)? else { return Ok(false) };
         match self.run(rules, &claim.rules, above, &s.transaction, &fact, &shown)? {
@@ -179,25 +188,17 @@ impl<H: Host> Judge<'_, H> {
                     steps.iter().map(|s| StepLeaf { input: step_input_hash(&s.input), after: s.after, clock_ms: s.clock_ms, keys: s.keys }).collect();
                 leaves.len() as u64 == claim.count && steps_root(&leaves) == claim.steps
             }
-            (Finding::Signed { root, log_id, domain_id, committee, through_ms }, Evidence::Signed { certified }) => {
-                let a = &certified.attestation;
-                (&a.log_id, &a.domain_id, &a.committee, &a.state_root, &a.through_ms) == (log_id, domain_id, committee, root, through_ms)
-                    && quorum::verify(certified, self.host).map(|()| true)?
-            }
             (Finding::Step { claim, index }, Evidence::Step { .. }) => return self.step(claim, *index, evidence),
             (Finding::Refused { root, input, rules: by, clock_ms }, Evidence::Refused { above, rules, witness, transaction }) => {
                 if transaction_hash(transaction) != *input || Names::open(root, above)?.is_none() {
                     return Ok(false);
                 }
                 // Nobody signed an entry for it, and effects are named only by what is accepted
-                let fact = Fact { at_ms: *clock_ms, id: *input, author: None };
+                let fact = Fact { at_ms: *clock_ms, id: *input, author: None, shown: Vec::new() };
                 let shown = Shown { witness, edit_keys: None, committed: None };
                 // Whatever may be asked for and no honest ledger can take has to be shown as refused, or every post would fall for it (Spec 07 §7.1).
-                // So a refusal counts whatever its reason, and so does what this ledger knows not to be so. Malformed evidence shows nothing
-                match self.run(rules, by, above, transaction, &fact, &shown) {
-                    Err(Stop::Refused(code)) if code == NOT_SO => true,
-                    verdict => matches!(verdict?, Verdict::Outcome { code, .. } if code != ACCEPTED),
-                }
+                // Malformed evidence shows nothing.
+                matches!(self.run(rules, by, above, transaction, &fact, &shown)?, Verdict::Outcome { code, .. } if code != ACCEPTED)
             }
             _ => false,
         })

@@ -204,13 +204,6 @@ structure Ask where
 def Ask.encode (a : Ask) : CborVal := fields [("thing", nullable .bytes a.thing), ("program", .bytes a.program), ("input", .bytes a.input),
   ("units", .uint a.units), ("reads", .array (a.reads.map (·.encode))), ("pays", .array (a.pays.map (·.encode))), ("lays", .uint a.lays)]
 
-/-- Something of another ledger's state, by its `importId`, for the thing that ask `ask` is for. -/
-structure ImportRef where
-  id : Digest32
-  ask : Nat
-  deriving DecidableEq
-def ImportRef.encode (r : ImportRef) : CborVal := fields [("id", .bytes r.id), ("ask", .uint r.ask)]
-
 /-! ## The intent -/
 
 structure IntentBody where
@@ -228,8 +221,6 @@ structure IntentBody where
   wants : List RowWant := []
   /-- The things whose word it needs. -/
   asks : List Ask := []
-  /-- What it brings of other ledgers. -/
-  imports : List ImportRef := []
   /-- The statements it relies on, by their digests. -/
   statements : List Digest32 := []
   /-- Programs this transition adds to the ledger's. -/
@@ -242,7 +233,7 @@ def encodeIntentBody (b : IntentBody) := fields [
   ("validFromMs", nullable .uint b.validFromMs), ("validUntilMs", nullable .uint b.validUntilMs),
   ("rows", .array (b.sources.map (·.encode))), ("takes", .array (b.takes.map (·.encode))), ("wants", .array (b.wants.map (·.encode))),
   ("once", b.once.encode), ("signers", byteStrings b.signers), ("asks", .array (b.asks.map (·.encode))),
-  ("imports", .array (b.imports.map (·.encode))), ("statements", byteStrings b.statements), ("programs", byteStrings b.programs),
+  ("statements", byteStrings b.statements), ("programs", byteStrings b.programs),
   ("definitions", .array (b.definitions.map (·.encode)))]
 
 /-- `signatures` has one place for each of the body's `signers`: none for whoever signed the entry, since that signature covers the body too. -/
@@ -430,17 +421,13 @@ def ask (v : CborVal) : Result Ask := do
   return {
     thing := ← opt digest t, program := ← digest p, input := ← bytes i, units := ← u32 u, reads := ← list stateKey rs,
     pays := ← list pays ps, lays := ← u32 l }
-def importRef (v : CborVal) : Result ImportRef := do
-  let [i, a] ← record ["id", "ask"] v | throw invalid
-  return ⟨← digest i, ← u32 a⟩
-
 def intentBody (v : CborVal) : Result IntentBody := do
-  let [rs, ts, ws, as_, l, dom, o, sig, imps, sts, progs, defs, a, z] ← record ["rows", "takes", "wants", "asks", "logId", "domainId",
-    "once", "signers", "imports", "statements", "programs", "definitions", "validFromMs", "validUntilMs"] v | throw invalid
+  let [rs, ts, ws, as_, l, dom, o, sig, sts, progs, defs, a, z] ← record ["rows", "takes", "wants", "asks", "logId", "domainId",
+    "once", "signers", "statements", "programs", "definitions", "validFromMs", "validUntilMs"] v | throw invalid
   return {
     sources := ← list rowSource rs, takes := ← list rowTake ts, wants := ← list rowWant ws, asks := ← list ask as_,
     logId := ← digest l, domainId := ← domainId dom, validFromMs := ← opt u64 a, validUntilMs := ← opt u64 z, once := ← once o,
-    signers := ← list digest sig, imports := ← list importRef imps, statements := ← list digest sts, programs := ← list bytes progs,
+    signers := ← list digest sig, statements := ← list digest sts, programs := ← list bytes progs,
     definitions := ← list descriptor defs }
 
 def signature (v : CborVal) : Result ByteArray := do

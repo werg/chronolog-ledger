@@ -152,13 +152,18 @@ fn row(r: &mut Reader) -> Read<(Key, Vec<u8>)> {
     Ok((key(r)?, r.bytes()?.to_vec()))
 }
 fn step(r: &mut Reader) -> Read<Step> {
-    r.tuple(6)?;
-    Ok(Step {
-        payload: Cbor::read(r)?,
-        fact: Fact { at_ms: Cbor::read(r)?, id: Cbor::read(r)?, author: Cbor::read(r)? },
-        open: Cbor::read(r)?,
-        max_fuel: Cbor::read(r)?,
-    })
+    let n = r.array()?;
+    if n != 6 && n != 7 {
+        return Err(Malformed);
+    }
+    let payload = Cbor::read(r)?;
+    let at_ms = Cbor::read(r)?;
+    let id = Cbor::read(r)?;
+    let author = Cbor::read(r)?;
+    let open = Cbor::read(r)?;
+    let max_fuel = Cbor::read(r)?;
+    let shown = if n == 7 { Cbor::read(r)? } else { Vec::new() };
+    Ok(Step { payload, fact: Fact { at_ms, id, author, shown }, open, max_fuel })
 }
 fn request(r: &mut Reader) -> Read<Request> {
     r.tuple(5)?;
@@ -219,7 +224,7 @@ fn judge(q: &Request, s: &Step, noted: &Noting) -> Option<(Answer, Writes)> {
         programs: if s.open { Programs::Open } else { Programs::Genesis },
         max_fuel: s.max_fuel,
         statements: &x.transaction.statements,
-        imports: &x.transaction.imports,
+        shown: &s.fact.shown,
         named: &x.named,
         bytes: x.bytes,
         checkable: q.checkable,
@@ -340,11 +345,11 @@ fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown:
     }
     let mut said = Vec::new();
     for s in &steps {
-        let home = q.checkable.then(|| Checkable { home: Home { log_id: [0; 32], domain_id: q.domain_id.clone() } });
+        let home = q.checkable.then(|| Checkable { home: Home { log_id: [0; 32], source: None, domain_id: q.domain_id.clone() } });
         let programs = if s.open { Programs::Open } else { Programs::Genesis };
         let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, programs, checkable: home });
         let place = host::Place { log: q.log_id, domain: q.domain_id.to_string(), creator: [0; 32], module: host::MODULE, config, keys: vec![] };
-        let fact = host::Fact { id: s.fact.id, at_ms: s.fact.at_ms, author: s.fact.author.as_ref().map(|key| key.to_vec()), payload: s.payload.to_vec() };
+        let fact = host::Fact { id: s.fact.id, at_ms: s.fact.at_ms, author: s.fact.author.as_ref().map(|key| key.to_vec()), payload: s.payload.to_vec(), shown: s.fact.shown.clone() };
         host.said = Some(Vec::new());
         let most = host.bound(&place, &[&fact.payload])[0].fuel;
         let mut done = host.run(shelf, &place, &state, &[fact], host::Wants { trace: shown.then_some("evidence"), ..host::Wants::default() });

@@ -1,10 +1,10 @@
 import { expect, it } from 'vitest'
 import {
-  array, bytes, committeeConfigHash, decodeLedgerCbor, encodeLedgerCbor, Evidence, Finding, FINDING, Transaction, transactionHash, type CborVal, type SignedStatement,
+  array, balanceKey, bytes, decodeLedgerCbor, encodeLedgerCbor, Evidence, Finding, FINDING, stateKey, Transaction, transactionHash, utf8, type CborVal, type SignedStatement,
 } from '@chronolog-ledger/core'
 import type { Shown } from '@chronolog-ledger/kit'
 import { suite, TEST_LEDGER, type TestLedger } from '@chronolog-ledger/kit/testing'
-import { verifyBy } from '@chronolog-ledger/ledger-program/world'
+import { enter, History, verifyBy } from '@chronolog-ledger/ledger-program/world'
 import { fixtureSigner, fixtureVerify } from './ledger-fixtures.js'
 import { turn } from './turn.js'
 
@@ -12,7 +12,7 @@ import { turn } from './turn.js'
 let people = 20
 suite.signer = () => fixtureSigner(people++)
 verifyBy(fixtureVerify)
-const { A, B, homeCommittee, homes, name, old, World } = await import('../packages/kit/src/watch-world.js')
+const { A, B, name, World } = await import('../packages/kit/src/watch-world.js')
 const { leaveClaims } = await import('@chronolog-ledger/kit')
 
 /**
@@ -63,18 +63,13 @@ function holds(home: TestLedger, finding: Uint8Array, evidence: Uint8Array): boo
 
 it('finds what an honest member shows, and nothing else that is one value away from it', async () => {
   const w = new World(), claim = w.claimed(), own = w.history, wish = (amount: bigint, n = 2) => w.away.request(leaveClaims(w.claims, w.b, { name: name(n), from: B, to: B, amount }))
-  const could = wish(5n), t = wish(500n), signed = w.signed(claim.to, claim.throughMs), { claim: lied, steps: shown } = w.lie()
+  const could = wish(5n), t = wish(500n), { claim: lied, steps: shown } = w.lie()
   const carried = (transaction: Transaction): Shown => { const x = Transaction.encode(transaction); return { finding: { kind: 'carried', input: transactionHash(x) }, evidence: { kind: 'carried', transaction: x } } }
   const bounded = { ...t, intent: { ...t.intent, body: { ...t.intent.body, validUntilMs: 9n ** 17n } } }
-  // Home's own rows are shown there only as they stand in a thing, and never an account of it
-  const held = w.home.export({ kind: 'account', principalId: A, resourceId: w.usd.resourceId, balance: w.has(A) }, homeCommittee, homes)
   const cases: [string, Shown, boolean][] = [
     ['the first step', own.showStep(claim, 0), true], ['the second step', own.showStep(claim, 1), true], ['all steps', own.showData(claim), true],
     ['a refusal', own.showRefused(claim, t), true], ['a refusal of what the ledger takes', own.showRefused(claim, could), false],
-    ['a refusal of what brings a row of home that is no state', own.showRefused(claim, { ...could, imports: [held] }), true],
     ['a transaction', carried(t), true], ['a transaction with a window', carried(bounded), false],
-    ['a signed state', { finding: { kind: 'signed', logId: w.away.ref.logId, domainId: w.away.ref.domainId, committee: committeeConfigHash(old), root: claim.to, throughMs: claim.throughMs },
-      evidence: { kind: 'signed', certified: signed } }, true],
     ['the steps of a lie', { finding: { kind: 'data', claim: lied }, evidence: { kind: 'data', steps: shown } }, true],
     ['a true step for a false one', { finding: { kind: 'step', claim: lied, index: 0n }, evidence: { ...own.showStep(claim, 1).evidence, input: shown[0]!.input, after: lied.to, path: [], before: null } as Shown['evidence'] }, false],
   ]
@@ -83,21 +78,31 @@ it('finds what an honest member shows, and nothing else that is one value away f
   for (const [name, { finding, evidence }, expected] of cases) {
     const f = Finding.encode(finding), e = Evidence.encode(evidence), others = [...[...changed(decodeLedgerCbor(f))].map(([at, x]) => ['finding' + at, encodeLedgerCbor(x), e] as const), ...[...changed(decodeLedgerCbor(e))].map(([at, x]) => ['evidence' + at, f, encodeLedgerCbor(x)] as const)]
     expect(holds(w.home, f, e), name).toBe(expected)
-    // A topic that isn't there, under another name that isn't there either: as true, and shown where the hashes lie so that one path leads to both
-    const missing = evidence.kind === 'refused' ? evidence.above.topics.flatMap((t, i) => t.root ? [] : [`evidence.above.topics[${i}].name`]) : []
-    for (const [at, f, e] of others) if (holds(w.home, f, e) && !(name === 'a refusal of what brings a row of home that is no state' && missing.includes(at))) also.push(name + ': ' + at)
+    for (const [at, f, e] of others) if (holds(w.home, f, e)) also.push(name + ': ' + at)
     tried += others.length
     await turn()
   }
   expect(tried).toBeGreaterThan(300)
   // What a finding does not speak of. One of a step says nothing of the others, nor how many there are unless it is the last, one of the data nothing of what they come to, a
-  // refusal a moment earlier or later is as true, and what home knows not to be so needs no run
-  const not = 'a refusal of what brings a row of home that is no state', unsaid: Record<string, string[]> = {
+  // refusal a moment earlier or later is as true
+  const unsaid: Record<string, string[]> = {
     'the first step': ['to', 'toMs', 'fromMs', 'throughMs', 'count'].map(x => 'finding.claim.' + x), 'the second step': ['to', 'toMs', 'from', 'fromMs', 'throughMs', 'count'].map(x => 'finding.claim.' + x),
-    'a refusal': ['finding.clockMs'], [not]: ['finding.clockMs', 'evidence.above.topics', 'evidence.witness'],
+    'a refusal': ['finding.clockMs'],
     ...Object.fromEntries(['all steps', 'the steps of a lie'].map(name => [name, ['to', 'from', 'toMs', 'rules', 'fromMs', 'throughMs'].map(x => 'finding.claim.' + x)])),
   }
   expect([...new Set(also)].sort()).toEqual(Object.entries(unsaid).flatMap(([name, all]) => all.map(x => name + ': ' + x)).sort())
+  // A checkable ledger refuses a non-state row of home up front, and home rejects a dishonest away step carrying a fabricated state row of home via is_so
+  const held = w.home.show([balanceKey(A, w.usd.resourceId)], { as: 'home' })
+  expect(w.away.run(could, [], false, [held]).code).toBe('import:not_checkable')
+  const fabricated = { ...w.home.show([stateKey(w.vault.thing, utf8('fake'))], { as: 'home' }) }
+  fabricated.rows = fabricated.rows.map(r => ({ ...r, value: Uint8Array.of(9) }))
+  const fakeHome = w.home.state.with([...stateKey(w.vault.thing, utf8('fake')), Uint8Array.of(9)])
+  const dishonest = new History(w.away.rules, w.away.state, w.away.now, () => fakeHome)
+  const badEntry = enter(w.away.ref, Transaction.encode(could), w.away.author!, w.away.now)
+  expect(dishonest.add(could, { atMs: w.away.now, entry: badEntry, shown: [fabricated] }).ok).toBe(true)
+  const badShown = dishonest.showStep(dishonest.claim(0, 1, w.away.now), 0)
+  expect(holds(w.home, Finding.encode(badShown.finding), Evidence.encode(badShown.evidence))).toBe(false)
+  fakeHome.drop()
 }, 240_000)
 
 it('takes no valid transaction for a refused one, whatever is left out of the evidence or comes from elsewhere', async () => {

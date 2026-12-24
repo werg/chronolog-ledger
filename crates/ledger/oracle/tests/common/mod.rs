@@ -29,7 +29,7 @@ pub const ALICE: u8 = 1;
 pub const BOB: u8 = 2;
 
 pub fn place() -> Place {
-    let home = Map::new().bytes("logId", &[1; 32]).text("domainId", "home");
+    let home = Map::new().bytes("logId", &[1; 32]).put("source", |out| out.push(0xf6)).text("domainId", "home");
     let checkable = Map::new().put("home", |out| home.write(out));
     let config = Map::new().text("format", "chronolog-ledger/config/1").number("maxFuel", 4_000_000).text("programs", "open");
     Place { log: [9; 32], domain: "money".into(), creator: who(0), module: MODULE, config: config.put("checkable", |out| checkable.write(out)).encode(), keys: vec![] }
@@ -80,7 +80,7 @@ pub fn ask(thing: Option<Id>, program: &Bytes, input: &impl Cbor, pays: &[(Id, O
 pub fn plan(by: u8, once: u8) -> IntentBody {
     IntentBody {
         asks: vec![], log_id: place().log, domain_id: DomainId::new(&place().domain).unwrap(), once: Once { at: who(by), id: [&[0xff; 4][..], &[once; 28]].concat().try_into().unwrap() },
-        programs: vec![], definitions: vec![], rows: vec![], takes: vec![], wants: vec![], imports: vec![], statements: vec![],
+        programs: vec![], definitions: vec![], rows: vec![], takes: vec![], wants: vec![], statements: vec![],
         valid_from_ms: None, valid_until_ms: None, signers: vec![who(by)],
     }
 }
@@ -123,12 +123,12 @@ impl Ledger {
         let signed = signed_payload(&body.log_id, &body.domain_id, &body.tx_id());
         let signs = |id: &Id| people[1..].iter().any(|n| who(*n) == *id);
         let signatures = body.signers.iter().map(|id| signs(id).then(|| decode(&encode(&bytes(&sign(id, &signed)))).unwrap())).collect();
-        let transaction = encode(&Transaction { intent: TransitionIntent { body, signatures }, imports: vec![], statements });
+        let transaction = encode(&Transaction { intent: TransitionIntent { body, signatures }, statements });
         let payload = encode(&Payload { evidence: vec![], transaction: bytes(&transaction) });
         let topic = Topic::Account(by).name();
         let (id, message, mut entry) = entries::entry(&place().log, &place().domain, &by, self.now, &topic, &payload);
         entry.seal.signature = sign(&by, &message).into();
-        let fact = Fact { id, at_ms: self.now, author: Some(by.to_vec()), payload };
+        let fact = Fact { id, at_ms: self.now, author: Some(by.to_vec()), payload, shown: vec![] };
         let ran = self.world.run(self.at, &place(), &fact, true);
         let step = Step { from: self.at, transaction: transaction.into(), entry, at_ms: self.now, ran };
         self.at = step.ran.state;

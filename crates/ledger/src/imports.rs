@@ -1,88 +1,224 @@
-//! Something of another ledger, with what convinces this one of it: the state a committee signed, and the
-//! path from the root of all its topics to the row, or to the gap where it would be. Anyone may carry an import; it
-//! needs no trust in who does. The committee comes with it and may be anyone's: whether to believe it is for
-//! the thing it is for.
-use crate::cbor::encode;
-use crate::ids::{prefixed, Amount, DomainId, Id};
-use crate::quorum::{verify, Certified};
-use crate::state::{require, Balance, Host, Key, Rule, Table, Topic};
-use crate::tree::proves;
-use crate::types::Mark;
+//! Rows of another log that Chronolog checked before this program ran (`docs/SHOWN.md`).
+//!
+//! Chronolog verifies the other log's steps, votes, source rule (`setSource`), Merkle proofs, and once-marks
+//! (`taker`) before calling the ledger. Here are only the checked values handed to the rules and to contracts,
+//! plus helpers for reading Ledger rows under `["tree", <topic>, <tableTag || key>]`.
+use crate::cbor::{all_of, ensure, head, write_bytes, write_text, Cbor, Malformed, Read, Reader};
+use crate::ids::{unhex, Amount, DomainId, Id};
+use crate::messages::{Fields, Map};
+use crate::state::{Balance, Table, Topic};
 use crate::{choice, record};
 use alloc::{rc::Rc, vec::Vec};
 
 choice! {
-    /// What an import shows of another ledger's state.
-    ImportedRow {
-        /// A row of a thing's state; under an empty key, which program it has.
-        State = "state" { thing: Id = "thing", value: Rc<[u8]> = "value", key: Rc<[u8]> = "rowKey" },
-        /// What an account holds; never zero, since an empty account has no row.
-        Account = "account" { balance: Amount = "balance", resource_id: Id = "resourceId", principal: Id = "principalId" },
-        /// That the thing `actor` has not used `import_id` there.
-        Unused = "unused" { actor: Id = "actor", import_id: Id = "importId" },
+    /// Whose word for the root Chronolog checked.
+    ShownFrom {
+        /// A source configured on this domain (`setSource`).
+        Source = "source" { name: Rc<str> = "name" },
+        /// A log that introduced itself without a source record.
+        Log = "log" { log_id: Id = "logId", domain_id: DomainId = "domainId" },
+        /// Nobody's word: the contract compares `root` itself (such as a closed vault).
+        None = "none" {},
     }
 }
-record! { LedgerImport {
-    row: ImportedRow = "row",
-    /// A witness of the state tree for that one row.
-    proof: Rc<[u8]> = "proof",
-    certified: Certified = "certified",
-} }
 choice! {
-    /// What of a row is its name.
-    RowName {
-        State = "state" { thing: Id = "thing", value: Rc<[u8]> = "value", key: Rc<[u8]> = "rowKey" },
-        Account = "account" { through_ms: u64 = "throughMs", resource_id: Id = "resourceId", principal: Id = "principalId" },
-        Unused = "unused" { actor: Id = "actor", import_id: Id = "importId", through_ms: u64 = "throughMs" },
+    /// One step in a Chronolog state-tree path.
+    PathStep {
+        Text = "text" { value: Rc<str> = "value" },
+        Index = "index" { value: u64 = "value" },
+        Bytes = "bytes" { value: Rc<[u8]> = "value" },
     }
 }
-record! { ImportName { row: RowName = "row", log_id: Id = "logId", domain_id: DomainId = "domainId", } }
-/// One that a transition brings, checked, and the thing it is for.
-pub struct Imported<'a> {
-    pub id: Id,
-    pub by: Id,
-    pub from: &'a LedgerImport,
+record! {
+    /// One proved row under a shown part's `root`.
+    ShownEntryRow {
+        path: Vec<PathStep> = "path",
+        /// Who took the row once in Chronolog (`OnceMarks`), if anyone.
+        taken: Option<Vec<PathStep>> = "taken",
+        /// None if nothing stands there (`found == false`); else the raw value bytes (or canonical CBOR for non-byte values).
+        value: Option<Rc<[u8]>> = "value",
+    }
+}
+record! {
+    /// One checked shown part on a fact.
+    ShownPart {
+        of: ShownFrom = "of",
+        root: Id = "root",
+        rows: Vec<ShownEntryRow> = "rows",
+        /// Up to when the other state has everything; None where `of` is `None`.
+        through_ms: Option<u64> = "throughMs",
+    }
 }
 
-fn name(row: RowName, log_id: &Id, domain_id: &DomainId) -> Id {
-    prefixed("chronolog-ledger/import/v3", &encode(&ImportName { row, log_id: *log_id, domain_id: domain_id.clone() }))
+/// Reads a single Chronolog path step (CBOR text, uint, or bytes).
+fn read_step(r: &mut Reader<'_>) -> Read<PathStep> {
+    match r.kind() {
+        Some(0) => Ok(PathStep::Index { value: r.uint()? }),
+        Some(2) => Ok(PathStep::Bytes { value: r.bytes()?.into() }),
+        Some(3) => Ok(PathStep::Text { value: r.text()?.into() }),
+        _ => Err(Malformed),
+    }
 }
-/// What a row of a thing's state is called where it is imported.
-pub fn state_import(log_id: &Id, domain_id: &DomainId, thing: Id, key: &[u8], value: &[u8]) -> Id {
-    name(RowName::State { thing, value: value.into(), key: key.into() }, log_id, domain_id)
+fn read_path(r: &mut Reader<'_>) -> Read<Vec<PathStep>> {
+    (0..r.array()?).map(|_| read_step(r)).collect()
+}
+fn write_step(step: &PathStep, out: &mut Vec<u8>) {
+    match step {
+        PathStep::Text { value } => write_text(out, value),
+        PathStep::Index { value } => value.write(out),
+        PathStep::Bytes { value } => write_bytes(out, value),
+    }
+}
+fn write_path(path: &[PathStep], out: &mut Vec<u8>) {
+    head(out, 4, path.len() as u64);
+    for step in path {
+        write_step(step, out);
+    }
 }
 
-impl LedgerImport {
-    /// What an import is called, whichever committee and signatures prove it. What an account holds, or that something is missing, is named as of a time, since
-    /// it changes; what stands in a row of state counts once, whenever it does.
-    pub fn id(&self) -> Id {
-        let a = &self.certified.attestation;
-        let row = match &self.row {
-            ImportedRow::State { thing, value, key } => return state_import(&a.log_id, &a.domain_id, *thing, key, value),
-            ImportedRow::Account { resource_id, principal, .. } => {
-                RowName::Account { through_ms: a.through_ms, resource_id: *resource_id, principal: *principal }
+/// Reads Chronolog's `shown` field on a fact in `run`/`judge` (`batch-messages.ts`).
+pub fn read_shown_parts(f: &mut Fields<'_>) -> Read<Vec<ShownPart>> {
+    f.maps("shown", |s| {
+        let of_raw = s.raw("of").ok_or(Malformed)?;
+        let of = all_of(of_raw, |r| match r.kind() {
+            Some(3) => Ok(ShownFrom::Source { name: r.text()?.into() }),
+            Some(4) => {
+                r.tuple(2)?;
+                Ok(ShownFrom::Log { log_id: Id::read(r)?, domain_id: DomainId::read(r)? })
             }
-            ImportedRow::Unused { actor, import_id } => RowName::Unused { actor: *actor, import_id: *import_id, through_ms: a.through_ms },
+            Some(7) => {
+                ensure(!r.some())?;
+                Ok(ShownFrom::None {})
+            }
+            _ => Err(Malformed),
+        })?;
+        let root: Id = s.get("root")?;
+        let through_ms = if s.has("by") {
+            Some(s.map("by", |by| {
+                let through_ms: u64 = by.get("throughMs")?;
+                let _: u64 = by.get("authorityMs")?;
+                by.map("step", |st| {
+                    let _: u64 = st.get("number")?;
+                    let _: Id = st.get("hash")?;
+                    Ok(())
+                })?;
+                let _: u64 = by.get("weight")?;
+                Ok(through_ms)
+            })?)
+        } else {
+            None
         };
-        name(row, &a.log_id, &a.domain_id)
+        let rows = s.maps("rows", |row| {
+            let path = all_of(row.raw("path").ok_or(Malformed)?, read_path)?;
+            let found_raw = row.raw("found").ok_or(Malformed)?;
+            let found = all_of(found_raw, |r| match r.kind() {
+                Some(7) => {
+                    ensure(!r.boolean()?)?;
+                    Ok(false)
+                }
+                Some(3) => {
+                    let _ = r.text()?;
+                    Ok(true)
+                }
+                _ => Err(Malformed),
+            })?;
+            let val_raw = row.raw("value").ok_or(Malformed)?;
+            let value = if !found {
+                None
+            } else {
+                // Ledger rows are stored as CBOR byte strings; keep raw bytes for byte strings and raw CBOR otherwise.
+                Some(all_of(val_raw, |r| if r.kind() == Some(2) { Ok(r.bytes()?.into()) } else { Ok(val_raw.into()) })?)
+            };
+            let taken_raw = row.raw("taken").ok_or(Malformed)?;
+            let taken = all_of(taken_raw, |r| if r.some() { read_path(r).map(Some) } else { Ok(None) })?;
+            Ok(ShownEntryRow { path, value, taken })
+        })?;
+        Ok(ShownPart { of, root, through_ms, rows })
+    })
+}
+
+/// Writes `shown` parts in Chronolog's `batch-messages.ts` format (for `judge_message` and test hosts).
+pub fn write_shown_parts(parts: &[ShownPart], out: &mut Vec<u8>) {
+    head(out, 4, parts.len() as u64);
+    for p in parts {
+        let m = Map::new()
+            .put("of", |out| match &p.of {
+                ShownFrom::Source { name } => write_text(out, name),
+                ShownFrom::Log { log_id, domain_id } => {
+                    head(out, 4, 2);
+                    write_bytes(out, log_id);
+                    write_text(out, domain_id);
+                }
+                ShownFrom::None {} => out.push(0xf6),
+            })
+            .bytes("root", &p.root);
+        let m = match p.through_ms {
+            Some(through_ms) => m.put("by", |out| {
+                Map::new()
+                    .number("throughMs", through_ms)
+                    .number("authorityMs", through_ms)
+                    .put("step", |out| Map::new().number("number", 0).bytes("hash", &[0; 32]).write(out))
+                    .number("weight", 1)
+                    .write(out);
+            }),
+            None => m,
+        };
+        m.list("rows", &p.rows, |row, out| {
+            let rm = Map::new().put("path", |out| write_path(&row.path, out));
+            let rm = match &row.value {
+                None => rm.value("found", &false).put("value", |out| out.push(0xf6)),
+                Some(bytes) => rm.text("found", "value").bytes("value", bytes),
+            };
+            rm.put("taken", |out| match &row.taken {
+                None => out.push(0xf6),
+                Some(path) => write_path(path, out),
+            })
+            .write(out);
+        })
+        .write(out);
     }
-    /// The row of the source's tables it shows, and what is in it; none when it says there is no such row.
-    pub fn entry(&self) -> (Key, Option<Vec<u8>>) {
-        match &self.row {
-            ImportedRow::State { key, thing, value } => ((Topic::Account(*thing), Table::State, key.to_vec()), Some(value.to_vec())),
-            ImportedRow::Account { balance, resource_id, principal } => {
-                ((Topic::Account(*principal), Table::Balances, resource_id.to_vec()), Balance { amount: *balance }.row())
-            }
-            ImportedRow::Unused { actor, import_id } => ((Topic::Account(*actor), Table::Marks, Mark::Import { id: *import_id }.key()), None),
+}
+
+/// Parses a Ledger domain-tree path `["tree", "<topic>", bytes([tableTag, ...key])]` into `(Topic, Table, key)`.
+pub fn parse_tree_row(path: &[PathStep]) -> Option<(Topic, Table, &[u8])> {
+    let [PathStep::Text { value: top }, PathStep::Text { value: topic_name }, PathStep::Bytes { value: slot }] = path else {
+        return None;
+    };
+    if &**top != "tree" {
+        return None;
+    }
+    let (&tag, key) = slot.split_first()?;
+    let topic = Topic::read(topic_name)?;
+    let table = Table::of(tag)?;
+    Some((topic, table, key))
+}
+
+/// Matches a `["tree", "account/<id>", bytes([Table::State, ...key])]` row for `thing` and `key`.
+pub fn is_state_row(path: &[PathStep], thing: &Id, key: &[u8]) -> bool {
+    matches!(parse_tree_row(path), Some((Topic::Account(id), Table::State, k)) if id == *thing && k == key)
+}
+
+/// Matches a `["tree", "account/<principal>", bytes([Table::Balances, ...asset])]` row and decodes its balance.
+pub fn parse_balance_row(row: &ShownEntryRow, principal: &Id, asset: &Id) -> Option<Amount> {
+    match parse_tree_row(&row.path) {
+        Some((Topic::Account(id), Table::Balances, k)) if id == *principal && k == asset => {
+            let bytes = row.value.as_deref()?;
+            let b = Balance::read(Some(bytes)).ok()?;
+            (b.amount > Amount::ZERO && b.amount.is_u128()).then_some(b.amount)
         }
+        _ => None,
     }
-    /// Check what it proves: its committee signed the state it names, and the row is in that state's tables,
-    /// or missing from them. Who the committee is is not judged here: the thing it is for sees that.
-    pub fn check(&self, host: &impl Host) -> Rule<()> {
-        verify(&self.certified, host)?;
-        let small = !matches!(&self.row, ImportedRow::Account { balance, .. } if !balance.is_u128() || *balance == Amount::ZERO);
-        let (key, value) = self.entry();
-        let shown = proves(&self.certified.attestation.state_root, &key, value.as_deref(), &self.proof);
-        require(small && shown, "import:not_in_state")
+}
+
+/// Extracts `(thing, key)` if `path` is a state row of an account.
+pub fn state_row_at(path: &[PathStep]) -> Option<(Id, Rc<[u8]>)> {
+    match parse_tree_row(path) {
+        Some((Topic::Account(id), Table::State, k)) => Some((id, k.into())),
+        _ => None,
     }
+}
+
+/// Parses an account topic name `"account/<64 hex>"` into its `Id`.
+pub fn account_topic_id(name: &str) -> Option<Id> {
+    name.strip_prefix("account/").and_then(unhex)
 }

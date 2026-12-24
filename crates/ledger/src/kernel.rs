@@ -2,11 +2,11 @@
 //! decides one ledger transition against the ledger's tables. It knows rows and things and nothing else: escrow, votes and every
 //! other feature are programs of things (`docs/specs/03`, `04`).
 use crate::accounts;
-use crate::ask::{self, Question, ShownAsk, ShownDefinition, ShownImport, ShownRow, ShownStatement, ShownTake, Thing};
+use crate::ask::{self, Question, ShownAsk, ShownDefinition, ShownRow, ShownStatement, ShownTake};
 use crate::findings::FINDING;
 use crate::ids::{row_id, signed_payload, Id, Signature};
-use crate::imports::{Imported, LedgerImport};
-use crate::state::{require, Add, Balance, Code, Fault, Host, OrRefuse, Rule, State, Stop, Table, Topic, Writes};
+use crate::imports::ShownPart;
+use crate::state::{require, Add, Balance, Code, Fault, Host, Rule, State, Stop, Table, Topic, Writes};
 use crate::supply::{self, check_descriptor, strictly_sorted, Definitions};
 use crate::topics::Named;
 use crate::types::{IntentBody, Mark, Marked, Once, SignedStatement, StatementCore, TransitionIntent, ONCE_PERIOD};
@@ -19,7 +19,6 @@ use crate::{
 use alloc::{rc::Rc, vec::Vec};
 
 pub const MAX_SIGNERS: usize = 16;
-pub const MAX_IMPORTS: usize = 8;
 pub const MAX_STATEMENTS: usize = 16;
 pub const MAX_DEFINITIONS: usize = 8;
 pub const MAX_PROGRAMS: usize = 4;
@@ -43,9 +42,10 @@ pub struct Call<'a> {
     pub author: Option<&'a Id>,
     pub programs: Programs,
     pub max_fuel: u64,
-    /// The statements and imports the fact carries, in the order the intent names them.
+    /// The statements the fact carries, in the order the intent names them.
     pub statements: &'a [SignedStatement],
-    pub imports: &'a [LedgerImport],
+    /// What Chronolog checked of other logs for this fact (`docs/SHOWN.md`).
+    pub shown: &'a [ShownPart],
     /// None stands without it.
     pub findings: Option<Findings<'a>>,
     /// What follows from the transaction and its evidence.
@@ -83,7 +83,6 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
     require(b.valid_until_ms.is_none_or(|n| call.effective_time_ms <= n), "bounds:over")?;
     check_once(b, call.effective_time_ms)?;
     let fits = b.signers.len() <= MAX_SIGNERS
-        && b.imports.len() <= MAX_IMPORTS
         && b.statements.len() <= MAX_STATEMENTS
         && b.definitions.len() <= MAX_DEFINITIONS
         && b.programs.len() <= MAX_PROGRAMS
@@ -95,8 +94,7 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
     require(fits, "bounds:exceeded")?;
     let formed = strictly_sorted(&b.signers)
         && b.signers.len() == intent.signatures.len()
-        && !b.statements.iter().enumerate().any(|(i, x)| b.statements[..i].contains(x))
-        && !b.imports.iter().enumerate().any(|(i, x)| b.imports[..i].iter().any(|y| y.id == x.id) || x.ask as usize >= b.asks.len());
+        && !b.statements.iter().enumerate().any(|(i, x)| b.statements[..i].contains(x));
     require(formed, "intent:malformed_inputs")?;
     rows::check_shapes(b)?;
     ask::check_shapes(b)?;
@@ -155,20 +153,6 @@ fn authenticate<'a>(intent: &TransitionIntent, tx: &Id, call: &Call<'a>, host: &
     Ok(statements)
 }
 
-/// What the transition brings of other ledgers, each for a thing that it asks. It is used up for that thing alone, so nobody can use up what is meant
-/// for somebody else, and it works once for each.
-fn read_imports<'a>(state: &State, b: &IntentBody, things: &[Thing], call: &Call<'a>, host: &impl Host) -> Rule<Vec<Imported<'a>>> {
-    require(b.imports.len() == call.imports.len(), "import:mismatch")?;
-    let read = |(r, from): (&crate::types::ImportRef, &'a LedgerImport)| {
-        require(from.id() == r.id, "import:mismatch")?;
-        from.check(host)?;
-        let by = things.get(r.ask as usize).or_refuse("intent:malformed_inputs")?.id;
-        require(state.marked(Topic::Account(by), &Mark::Import { id: r.id })?.is_none(), "import:already_used")?;
-        Ok(Imported { id: r.id, by, from })
-    };
-    b.imports.iter().zip(call.imports).map(read).collect()
-}
-
 /// What a ledger takes in as a program: a WebAssembly module, which shows what it can do once it is asked.
 pub fn is_program(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\0asm") && bytes.len() <= ask::MAX_PROGRAM_BYTES
@@ -218,7 +202,6 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     let signs = |id: &Id| b.signers.contains(id);
     let things = ask::things(state, b, &tx_id)?;
     let asked = |id: &Id| things.iter().any(|t| t.id == *id);
-    let imports = read_imports(state, b, &things, call, host)?;
     for p in &b.programs {
         require(call.programs == Programs::Open, "program:closed")?;
         require(is_program(p), "program:invalid")?;
@@ -252,12 +235,12 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
             at_ms: call.effective_time_ms,
             plan: b.plan_id(),
             rows: lying.iter().map(ShownRow::of).collect(),
+            shown: call.shown.to_vec(),
             state: Vec::new(),
             takes: takes.iter().map(ShownTake::of).collect(),
             wants: b.wants.clone(),
             domain: b.domain_id.clone(),
             defined: definitions.brought().iter().map(|(id, d)| ShownDefinition { id: *id, definition: (**d).clone() }).collect(),
-            imports: imports.iter().map(ShownImport::of).collect(),
             signers: b.signers.clone(),
             statements: statements.iter().map(|(id, core)| ShownStatement { id: *id, core: (*core).clone() }).collect(),
         };
@@ -319,9 +302,8 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
             writes.mark(state, Topic::Supply(of.resource_id), &Mark::Unit { unit: *unit }, &Marked { tx_id })?;
         }
     }
-    for (topic, mark) in imports.iter().map(|x| (Topic::Account(x.by), Mark::Import { id: x.id })).chain([b.once.mark()]) {
-        writes.mark(state, topic, &mark, &Marked { tx_id })?;
-    }
+    let (topic, mark) = b.once.mark();
+    writes.mark(state, topic, &mark, &Marked { tx_id })?;
     for (t, said) in things.iter().zip(&heard.said) {
         let mut set = |key: &[u8], value: Option<Vec<u8>>| writes.rows.insert((Topic::Account(t.id), Table::State, key.to_vec()), value);
         // Under no key: which program it has

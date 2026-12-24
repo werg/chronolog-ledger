@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs'
 import {
-  asRecord, balanceKey, decodeBalance, decodeLedgerCbor, encodeLedgerCbor, encodeQuestions, decodeAnswers, equalBytes, expectTag, importedKey, LaidRow, LedgerConfig, LedgerRules, markKey, MAX_CBOR_BYTES, Payload, principalId, rowKey, rulesHash, ShownEntry, StepInput,
+  asRecord, balanceKey, decodeBalance, decodeLedgerCbor, encodeLedgerCbor, encodeQuestions, decodeAnswers, equalBytes, expectTag, fromHex, LaidRow, LedgerConfig, LedgerRules, markKey, MAX_CBOR_BYTES, Payload, rowKey, rulesHash, ShownEntry, ShownPart, StepInput,
   stateKey, stepInputHash, stepPath, stepsRoot, SupplyRecord, toCbor, toHex, topic, Transaction, transactionHash, Keys,
-  type Above, type Bytes32, type CborVal, type Certified, type Claim, type Evidence, type Finding, type ImportedRow, type LedgerImport, type Question, type RowKey, type SignatureVerifier, type StepLeaf,
+  type Above, type Bytes32, type CborVal, type Claim, type Evidence, type Finding, type Question, type RowKey, type SignatureVerifier, type StepLeaf,
 } from '@chronolog-ledger/core'
 import { buildModule } from './rust.js'
 import { put, taken, type Exports } from './wasm.js'
@@ -100,15 +100,15 @@ export class LedgerState {
   drop(): void { ask('drop', this.at) }
 
   /** One transaction more. `shows`: with what a member keeps of it for others. */
-  run(rules: LedgerRules, { transaction, author, ...fact }: Entered, evidence: readonly Uint8Array[] = [], shows = false): Outcome {
+  run(rules: LedgerRules, { transaction, author, shown, ...fact }: Entered, evidence: readonly Uint8Array[] = [], shows = false): Outcome {
     const payload = Payload.encode({ transaction, evidence })
-    const r = ask('run', this.at, { log: rules.logId, domain: rules.domainId, config: rules.config, ...fact, payload, shows, ...author && { author } })
+    const r = ask('run', this.at, { log: rules.logId, domain: rules.domainId, config: rules.config, ...fact, payload, shows, ...author && { author }, ...shown?.length && { shown: shown.map(s => ShownPart.encode(s)) } })
     const code = text(r.code), ok = code === 'accepted', state = ok ? LedgerState.of(asRecord(r.after!)) : this
     return { ok, code, stage: text(r.stage), fuel: expectTag(r.fuel!, 'uint').value, state, shown: shows ? { above: readAbove(r.above!), witness: raw(r.witness) } : null }
   }
 }
-/** A transaction with what its program is told of the entry: its id, who signed it, if somebody did, and the time that counts. */
-export interface Entered { readonly transaction: Uint8Array; readonly id: Bytes32; readonly atMs: bigint; readonly author?: Uint8Array | undefined }
+/** A transaction with what its program is told of the entry: its id, who signed it, if somebody did, what Chronolog showed it, and the time that counts. */
+export interface Entered { readonly transaction: Uint8Array; readonly id: Bytes32; readonly atMs: bigint; readonly author?: Uint8Array | undefined; readonly shown?: readonly ShownPart[] | undefined }
 /** An entry in which `author` brings a transaction without evidence and agrees to it, as a step shows it. */
 export function enter(ledger: { logId: Bytes32; domainId: string }, transaction: Uint8Array, author: { readonly principalId: Uint8Array; sign(message: Uint8Array): Uint8Array }, atMs: bigint): ShownEntry {
   // A log takes it only under a topic that it touches
@@ -122,9 +122,9 @@ export function entered(ledger: { logId: Bytes32; domainId: string }, entry: Sho
   return r.id ? { id: raw(r.id), message: raw(r.message) } : null
 }
 /** What the program is told of a step's entry, or null if its author never signed that. */
-export function stepEntered(rules: LedgerRules, { transaction, atMs, entry }: StepInput): Entered | null {
+export function stepEntered(rules: LedgerRules, { transaction, atMs, entry, shown }: StepInput): Entered | null {
   const is = entered(rules, entry, encodeLedgerCbor(toCbor(Payload.encode({ transaction, evidence: [] }))))
-  return is && verify(entry.by, is.message, entry.seal.signature) ? { transaction, atMs, id: is.id, author: entry.by } : null
+  return is && verify(entry.by, is.message, entry.seal.signature) ? { transaction, atMs, id: is.id, author: entry.by, shown } : null
 }
 const readAbove = (v: CborVal): Above => {
   const r = asRecord(v)
@@ -145,23 +145,24 @@ export function boundOf(rules: LedgerRules, payload: Uint8Array): { readonly fue
   const r = ask('bound', 0, { log: rules.logId, domain: rules.domainId, config: rules.config, payload })
   return { fuel: expectTag(r.fuel!, 'uint').value, room: expectTag(r.room!, 'uint').value, signers: expectTag(r.signers!, 'array').items.map(raw) }
 }
-/** A row of a certified state, or that it is missing there, ready to use on another ledger. */
-export function proveRow(state: LedgerState, certified: Certified, row: ImportedRow): LedgerImport {
-  const key = importedKey(row)
-  if ((state.row(key) !== null) === (row.kind === 'unused')) throw new Error(row.kind === 'unused' ? 'ROW_IN_STATE' : 'ROW_NOT_IN_STATE')
-  return { row, proof: state.prove(key), certified }
-}
-
 export const rulesOf = (ledger: { logId: Bytes32; domainId: string }, config: LedgerConfig, module = MODULE): LedgerRules => ({ logId: ledger.logId, domainId: ledger.domainId, config: LedgerConfig.encode(config), module })
 
 /**
- * Whether what another ledger's transaction shows of the ledger with the state `here` is so. A member of both asks that before a step, as `here` will
- * when it is shown the step; the other ledger cannot. Only rows of state are shown there, and one has to stand as it was shown.
+ * Whether what another ledger's step was shown of `home` is so in `here`. A member of both asks that before a step, as `here` will
+ * when it is shown the step; the other ledger cannot. Only rows of state are shown there, and each has to stand as it was shown.
  */
-export function isSo(here: LedgerState, home: { logId: Bytes32; domainId: string }, { certified: { attestation: a }, row }: LedgerImport): boolean {
-  if (!equalBytes(a.logId, home.logId) || a.domainId !== home.domainId) return true
-  const now = row.kind === 'state' ? here.said(row.thing, row.rowKey) : null
-  return !!now && row.kind === 'state' && equalBytes(now, row.value)
+export function isSo(here: LedgerState, home: { logId: Bytes32; domainId: string; source: string | null }, part: ShownPart): boolean {
+  const ofHome = part.of.kind === 'log' ? equalBytes(part.of.logId, home.logId) && part.of.domainId === home.domainId
+    : part.of.kind === 'source' ? home.source !== null && part.of.name === home.source : false
+  if (!ofHome) return true
+  return part.rows.every(row => {
+    if (row.value === null || row.path.length !== 3) return false
+    const [top, topicStep, slotStep] = row.path
+    if (top?.kind !== 'text' || top.value !== 'tree' || topicStep?.kind !== 'text' || !topicStep.value.startsWith('account/') || slotStep?.kind !== 'bytes' || slotStep.value[0] !== 9) return false
+    const thing = fromHex(topicStep.value.slice('account/'.length)), key = slotStep.value.slice(1)
+    const now = here.said(thing, key)
+    return !!now && equalBytes(now, row.value)
+  })
 }
 
 /** A step as those who hold a ledger's history have it, and as `Data` shows it. */
@@ -188,7 +189,7 @@ export class History {
     const input: StepInput = { ...fact, transaction: Transaction.encode(t) }, home = LedgerConfig.decode(this.rules.config).checkable?.home, own = stepEntered(this.rules, input)
     if (!own) throw new TypeError('history: its author did not sign that')
     const r = this.state.run(this.rules, own, evidence, true)
-    if (r.ok && home && !t.imports.every(x => isSo(this.here(), home, x))) return { ...r, ok: false, code: 'import:not_so', state: this.state, shown: null }
+    if (r.ok && home && !fact.shown.every(x => isSo(this.here(), home, x))) return { ...r, ok: false, code: 'import:not_so', state: this.state, shown: null }
     if (!r.ok) return r
     this.steps.push({ input: StepInput.encode(input), after: r.state.root, clockMs: input.atMs, keysHash: null })
     this.shown.push(r.shown!)
@@ -230,12 +231,12 @@ export function firstFalseStep(rules: LedgerRules, start: LedgerState, claim: Cl
   const { home } = LedgerConfig.decode(rules.config).checkable!
   let state = start, clockMs = claim.fromMs
   for (const [i, { input, after, clockMs: next }] of steps.entries()) {
-    let s: StepInput, t: Transaction
+    let s: StepInput
     try {
       s = StepInput.decode(input)
-      t = Transaction.decode(s.transaction)
+      Transaction.decode(s.transaction)
     } catch { return i }
-    if (!t.imports.every(x => isSo(here, home, x)) || s.atMs < clockMs || s.atMs > claim.throughMs || next !== s.atMs) return i
+    if (!s.shown.every(x => isSo(here, home, x)) || s.atMs < clockMs || s.atMs > claim.throughMs || next !== s.atMs) return i
     const own = stepEntered(rules, s), r = own && state.run(rules, own)
     if (!r?.ok || !equalBytes(r.state.root, after) || i === steps.length - 1 && (!equalBytes(after, claim.to) || next !== claim.toMs)) return i
     state = r.state

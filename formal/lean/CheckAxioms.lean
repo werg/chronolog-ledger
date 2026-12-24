@@ -10,7 +10,7 @@ open ChronologLedger
 
 /-- What the specs rely on. A name that is gone does not compile. -/
 def mainTheorems : List Name := [
-  ``signed_one_way, ``fork_non_redemption, ``StateTree.one_answer, ``StateTree.read_sound,
+  ``StateTree.one_answer, ``StateTree.read_sound,
   ``StateTree.answer_or_missing, ``StateTree.whole_answers, ``StateTree.edit_sound, ``StateTree.refusal_sound,
   ``StateTree.one_next, ``StateTree.built_state, ``StateTree.edited_state, ``StateTree.one_root_one_state,
   ``StateTree.one_content_one_root, ``StateTree.map_rebuilt, ``StateTree.edits_any_order, ``StateTree.treeOf_veiled,
@@ -26,7 +26,7 @@ def mainTheorems : List Name := [
   ``refused_unchanged, ``refused_for_good, ``received_for_good, ``signers_signed, ``author_unsigned, ``statements_signed, ``once_by_leave, ``defined_by_leave, ``takes_by_leave, ``made_by_leave, ``account_by_owner,
   ``balance_falls_by_leave, ``answered_by_its_program, ``state_by_its_word,
   ``fuel_bounded, ``fuel_counted, ``bound_holds, ``definition_stays, ``issuer_decides_supply, ``supply_moved, ``fixed_in_run, ``never_too_much,
-  ``StateTree.row_sound, ``StateTree.one_root_one_ledger, ``StateTree.topics_state, ``imports_attested, ``import_is_a_row, ``import_judged, ``import_used_once]
+  ``StateTree.row_sound, ``StateTree.one_root_one_ledger, ``StateTree.topics_state]
 
 def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
@@ -64,8 +64,8 @@ def lookedAt : List Name := [
   ``Apart, ``Good, ``Timely,
   -- Of the few rows that one transition can lay, and of what there is afterwards (`Checks.Clear` counts them)
   ``NoCollision,
-  -- Nothing is asked: the first two are proved of every accepted transition (`accepted_deals`), and speak of the rows it names; the third is given for the state tree (`StateTree.sound`)
-  ``Deals, ``Rests, ``Commitment.Sound,
+  -- Nothing is asked: the two are proved of every accepted transition (`accepted_deals`), and speak of the rows it names
+  ``Deals, ``Rests,
   -- The answers are entries: whatever nobody named has nothing behind it, so only those named can be the one that most name
   ``Places.Allowed,
   -- What an honest member said, which is one thing
