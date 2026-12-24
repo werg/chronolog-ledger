@@ -3,7 +3,7 @@
  * hostless replicas and starting one from a checkpoint.
  */
 import {
-  AUTHORITY_DOMAIN, buildLogGenesis, createAuthorityEntry, createBuiltinRuntime, encodeCheckpointBundle, isSequencePolicy, LogSession, putGenesis, SEQUENCE_REGISTRY, STANDARD_USES,
+  AUTHORITY_DOMAIN, buildLogGenesis, createAuthorityEntry, createBuiltinRuntime, encodeCheckpointBundle, inviteIdOf, isSequencePolicy, LogSession, putGenesis, SEQUENCE_REGISTRY, signInviteRedeem, signJoinAttestation, STANDARD_USES,
   type AuthorityAssertion, type DomainLogGenesis, type DomainOptions, type SequencePolicy, type SettlementPolicy,
 } from '@chronolog/peer-session'
 import { loadCommitteeEngine } from '@chronolog/peer-session/native'
@@ -50,8 +50,23 @@ export interface LedgerLogOptions {
   /** More domains of the same page log, such as an authored-order document domain. */
   readonly domains?: readonly DomainOptions[]
   readonly initialAuthority?: readonly AuthorityAssertion[]
+  /** Who lets people in by confirming whose account a device is (`letIn`), without anybody's vote. They can do nothing else. */
+  readonly confirms?: readonly Confirms[]
   /** What the page grants from its start besides the creator's ownership (default: nothing, by invitation only). */
   readonly grants?: Parameters<typeof buildLogGenesis>[0]['grants']
+}
+
+/** Somebody who confirms accounts: their key (hex), and how many accounts they may let in until when. Then those who govern invite anew. So whoever makes people up soon comes to an end. */
+export interface Confirms { readonly key: string; readonly most: number; readonly untilMs: number }
+
+/**
+ * What the device `deviceHex` (its public key) of the person `accountId` enters to come into the log, signed by somebody who `confirms` accounts. Each device of a person comes in
+ * by one of its own, and all of them count as one account. It holds until `untilMs`.
+ */
+export function letIn(confirms: LogIdentity, { logId, deviceHex, accountId, nowMs, untilMs }: { readonly logId: string; readonly deviceHex: string; readonly accountId: string; readonly nowMs: number; readonly untilMs: number }): AuthorityAssertion[] {
+  const inviteId = inviteIdOf(confirms.publicKeyHex), body = { logId, deviceHex, accountId, issuedAtMs: nowMs, expiresAtMs: untilMs, inviteId }
+  return [{ relation: 'join', accountId, issuerHex: confirms.publicKeyHex, issuedAtMs: nowMs, expiresAtMs: untilMs, inviteId, signatureHex: signJoinAttestation(confirms.signingSeed, body) },
+    { relation: 'redeem', inviteId, signatureHex: signInviteRedeem(confirms.signingSeed, { logId, inviteId, deviceHex }) }]
 }
 
 const byMembers = (policy: SettlementPolicy | undefined) => typeof policy === 'object' && policy.signers.present !== undefined
@@ -62,8 +77,9 @@ export function createLedgerLog(options: LedgerLogOptions) {
   // Chronolog's genesis registers the order that the ledger starts with, and only that one. With all of them it can go over to another later: one orderer to a committee
   const others = orders.filter(([name]) => !(isSequencePolicy(finality) && finality.kind === name)).map(([name, entry]) => ({ relation: 'registry_entry' as const, name, ...entry }))
   // Chronolog gives the authority the policy that domains without one have, so each domain names its own
-  const more = options.initialAuthority ?? [], made = buildLogGenesis({ creator: options.creator, createdAtMs: options.createdAtMs, finality: options.authorityFinality ?? options.finality,
-    grants: options.grants ?? [], ...(options.signers && { signers: options.signers }),
+  const confirms = options.confirms ?? [], invited = confirms.map(c => ({ relation: 'invite' as const, publicKeyHex: c.key, role: voted ? VOTER : 'writer', maxUses: c.most, expiresAtMs: c.untilMs }))
+  const more = [...options.initialAuthority ?? [], ...invited], made = buildLogGenesis({ creator: options.creator, createdAtMs: options.createdAtMs, finality: options.authorityFinality ?? options.finality,
+    grants: options.grants ?? [], trustedIssuers: confirms.map(c => c.key), ...(options.signers && { signers: options.signers }),
     domains: [{ domain: options.domain ?? LEDGER_DOMAIN, topics: LEDGER_TOPICS, isDefaultDomain: true, finality, factFuel: LEDGER_FACT_FUEL, uses: [...STANDARD_USES, ...orders.map(([name]) => name)].sort() },
       ...(options.domains ?? []).map(d => ({ finality: options.finality, ...d, isDefaultDomain: false }))],
     initialAuthority: [...others, ...voted ? [{ relation: 'role' as const, name: VOTER, label: 'Voter', caps: ['read', 'write', 'anchor'] as const }] : more] })

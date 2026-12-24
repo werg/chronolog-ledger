@@ -1,6 +1,6 @@
 import { bftPolicy, committeePolicy, crashQuorumPolicy, notaryPolicy, sequencerPolicy, type SettlementPolicy } from '@chronolog/peer-session'
 import { principalOf } from '@chronolog/peer-session/canonical'
-import type { LedgerLogOptions } from './replica.js'
+import type { Confirms, LedgerLogOptions } from './replica.js'
 import { governedBy } from './voters.js'
 
 /**
@@ -15,7 +15,7 @@ import { governedBy } from './voters.js'
  * they have it, and nothing that comes later goes before it. The same members then make the log's
  * authority final, so the ledger waits for no one else; the page's other domains stay with its owners.
  */
-export type LedgerProfile = Pick<LedgerLogOptions, 'finality' | 'ledgerFinality' | 'authorityFinality' | 'signers'>
+export type LedgerProfile = Pick<LedgerLogOptions, 'finality' | 'ledgerFinality' | 'authorityFinality' | 'signers' | 'confirms'>
 
 /** One service or device everyone trusts (its public key, hex) makes everything final. */
 export const personal = (notary: string): LedgerProfile => ({ finality: notaryPolicy(notary) })
@@ -53,12 +53,13 @@ export interface MemberTimes {
  * are to be of four people who hold `VOTER`, too.
  *
  * `governors` (devices, in hex) are another list, which nothing makes of the voters: more than two thirds of them together change the rules and the program
- * (`governedBy`). To vote gives nobody a say in that, and to govern gives nobody a vote.
+ * (`governedBy`). To vote gives nobody a say in that, and to govern gives nobody a vote. Whoever `confirms` accounts lets people in, each account with
+ * one vote and nobody asked; without them the governors let everybody in.
  */
-export function members({ first, governors }: { readonly first: readonly string[]; readonly governors: readonly string[] }, { oneLiarIn = 10, closingEveryMs }: MemberTimes = {}): LedgerProfile {
+export function members({ first, governors, confirms }: { readonly first: readonly string[]; readonly governors: readonly string[]; readonly confirms?: readonly Confirms[] }, { oneLiarIn = 10, closingEveryMs }: MemberTimes = {}): LedgerProfile {
   if (distinct(first.map(key => ({ key }))).length < 4 || distinct(governors.map(key => ({ key }))).length === 0) throw new Error('COMMITTEE_INVALID: it takes four voters to begin, and governors')
   const ids = first.map(principalOf), signers = { keys: ids, present: { oneLiarIn } }, ledger: SettlementPolicy = { signers, settles: 'topics', ...(closingEveryMs !== undefined && { closingEveryMs }) }
-  return { finality: OWNERS, authorityFinality: { signers }, ledgerFinality: ledger, signers: governedBy(governors.map(principalOf)) }
+  return { finality: OWNERS, authorityFinality: { signers }, ledgerFinality: ledger, signers: governedBy(governors.map(principalOf)), ...(confirms && { confirms }) }
 }
 /** The role of whoever may vote on a ledger that its `members` settle, besides reading and paying: a log with such a ledger has it from its start. */
 export const VOTER = 'voter'

@@ -4,20 +4,21 @@ import { program } from '@chronolog-ledger/kit/testing'
 import { fromHex, toHex } from '@chronolog-ledger/core'
 import { AUTHORITY_DOMAIN } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
-import { admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, loadLedgerProgram, members, openLedger, VOTER, type LedgerSession } from './index.js'
+import { admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, letIn, loadLedgerProgram, members, openLedger, VOTER, type LedgerSession } from './index.js'
 import { onceNo } from './ordered.fixture.js'
 import { beginning, enter, genesisOf, give, LedgerNetwork, ManualClock } from './testing.js'
 
 /** Who votes is fixed for an hour, five minutes before it begins. */
 const HOUR = 3_600_000, NEXT = 490_667 * HOUR, FIXED = NEXT - 300_000
 const networks: LedgerNetwork[] = []
+type Identity = ReturnType<typeof createLogIdentity>
 afterEach(async () => { for (const n of networks.splice(0)) await n.close() })
 
 /** A ledger that its members settle: `voters` people with a device each, of whom the first `first` begin, and 100 coins at each of them. */
-async function ledger(voters: number, first = voters, startMs = NEXT - HOUR / 2) {
-  const clock = new ManualClock(startMs), net = new LedgerNetwork(clock), owner = createLogIdentity(), people = Array.from({ length: voters }, () => createLogIdentity()), governors = Array.from({ length: 3 }, () => createLogIdentity())
+async function ledger(voters: number, first = voters, startMs = NEXT - HOUR / 2, most = 1) {
+  const clock = new ManualClock(startMs), net = new LedgerNetwork(clock), owner = createLogIdentity(), people = Array.from({ length: voters }, () => createLogIdentity()), governors = Array.from({ length: 3 }, () => createLogIdentity()), confirms = createLogIdentity()
   networks.push(net)
-  const { genesis, entries } = createLedgerLog({ creator: owner, createdAtMs: clock.t - 1_000, ...members({ first: people.slice(0, first).map(p => p.publicKeyHex), governors: governors.map(g => g.publicKeyHex) }),
+  const { genesis, entries } = createLedgerLog({ creator: owner, createdAtMs: clock.t - 1_000, ...members({ first: people.slice(0, first).map(p => p.publicKeyHex), governors: governors.map(g => g.publicKeyHex), confirms: [{ key: confirms.publicKeyHex, most, untilMs: startMs + 24 * HOUR }] }),
     initialAuthority: [...people.flatMap((p, i) => admitAs(p.publicKeyHex, VOTER, `person-${i}`)), ...governors.flatMap((g, i) => admitAs(g.publicKeyHex, 'reader', `governor-${i}`))] })
   const stores = new Map([owner, ...people].map(p => [p, new MemoryBytesStore()] as const))
   const open = (who: typeof owner, store = stores.get(who)!) => openLedger({ genesis, identity: who, now: clock.now, after: clock.after, store })
@@ -39,7 +40,7 @@ async function ledger(voters: number, first = voters, startMs = NEXT - HOUR / 2)
   const send = async (from: number, to: number, amount: bigint, on = all[from]!) =>
     (await plan(from, pay({ from: signers[from]!.principalId, to: signers[to]!.principalId, resourceId: coin.resourceId, amount }), on)).id
   const balances = (on: LedgerSession) => Promise.all(signers.map(async s => (await on.balances(s.principalId)).get(toHex(coin.resourceId)) ?? 0n))
-  return { clock, net, owner: o, all, open, people, signers, coin, account: account.id, plan, send, balances }
+  return { clock, net, owner: o, genesis, governors, confirms, all, open, people, signers, coin, account: account.id, plan, send, balances }
 }
 const everywhere = (on: readonly LedgerSession[], id: string, status: string) => () => on.every(r => r.status(id) === status)
 
@@ -102,6 +103,34 @@ describe('a ledger that its members settle', () => {
     expect(await net.run(20_000, everywhere(there, after, 'accepted'))).toBe(true)
     const by = new Set(all[5]!.session.votesOn(LEDGER_DOMAIN).slice(mine).map(v => toHex(v.head.by)))
     expect([...by].sort()).toEqual(ids(0, 1, 2, 3, 5))
+  }, 280_000)
+
+  it('lets in whom somebody confirms, without a vote; a person has one vote however many devices, and the one who confirms has no other say', async () => {
+    const { net, clock, all, open, confirms, genesis, owner, governors } = await ledger(5, 5, FIXED - 240_000), [phone, laptop, late] = Array.from({ length: 3 }, () => createLogIdentity()) as [Identity, Identity, Identity]
+    const word = (who: Identity, accountId: string) => letIn(confirms, { logId: genesis.logId, deviceHex: who.publicKeyHex, accountId, nowMs: clock.t, untilMs: clock.t + HOUR })
+    const come = async (who: Identity, says: ReturnType<typeof word>) => {
+      const r = await open(who, new MemoryBytesStore())
+      net.linkAll(r, ...all)
+      await net.exchange()
+      return { r, said: await r.session.submitAuthority(says) }
+    }
+    await net.run(5_000)
+    const a = await come(phone, word(phone, 'ann')), b = await come(laptop, word(laptop, 'ann'))
+    expect([a.said, b.said]).toMatchObject([{ ok: true }, { ok: true }])
+    // The word for one device is none for another, and the number of accounts is used up
+    expect((await come(late, word(phone, 'ann'))).said).toMatchObject({ ok: false, code: 'AUTHORITY_ATTESTATION_INVALID' })
+    expect((await come(late, word(late, 'ben'))).said).toMatchObject({ ok: false, code: 'AUTHORITY_INVITE_EXHAUSTED' })
+    await net.exchange()
+    await pass(net, clock, NEXT + 1_000)
+    const now = votersAt(all[0]!, clock.t), before = votersAt(all[0]!, NEXT - 1)
+    expect([now.length, before.length]).toEqual([6, 5])
+    expect(now.filter(id => !before.includes(id))).toHaveLength(1)
+    expect([phone.id, laptop.id]).toEqual(expect.arrayContaining(now.filter(id => !before.includes(id))))
+    for (const r of [owner, ...all, a.r, b.r]) expect(votersAt(r, clock.t)).toEqual(now)
+    // Nor do they get a say in the rules by it
+    expect(Object.keys(owner.session.authority!.latest().registers.signers.devices).sort()).toEqual(governors.map(g => g.id).sort())
+    const own = await come(confirms, [{ relation: 'grant', subject: 'acct:ann', role: 'admin', target: 'page' }])
+    expect(own.said.ok).toBe(false)
   }, 280_000)
 
   it('settles what a contract does like a payment, and a device that starts with nothing comes to the same state', async () => {
