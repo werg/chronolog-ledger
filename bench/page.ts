@@ -24,8 +24,6 @@ import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 import { connectLogApplication, connectLogService, createLogServiceHandler, LogApplicationSession, openLogServiceHost, serveLogApplication, type LogOwnerPort } from '@chronolog/peer-session/log-service'
 
 const { values: args } = parseArgs({ options: { count: { type: 'string', default: '30' }, accounts: { type: 'string', default: '500' }, round: { type: 'string', default: '0' } } })
-/** How long the orderer waits for changes of the authority under `ordered` (`quietMs`), which every payment waits out. */
-const WAIT_MS = 250
 const count = Number(args.count), roundMs = Number(args.round)
 
 const dir = await mkdtemp(join(tmpdir(), 'ledger-bench-')), files = await buildPageFiles()
@@ -108,11 +106,9 @@ for (let i = 0; i < count; i++) {
   await a.app.sync()
   since = took('stored by the service', since)
   const stored = performance.now()
-  // A service would tell the orderer that something came, and it signs when the policy's wait is over
-  await o.app.sync()
-  await new Promise(resolve => setTimeout(resolve, WAIT_MS))
+  // A service would tell the orderer that something came
   while (o.own.status(paid.factId) !== 'final') await o.app.sync()
-  since = took('ordered (with what the policy waits)', stored)
+  since = took('ordered', stored)
   while (b.own.status(paid.factId) !== 'final') await b.app.sync()
   since = took('fetched and run by the payee', since)
   const now = (await b.ledger.balances(to)).get(id)!

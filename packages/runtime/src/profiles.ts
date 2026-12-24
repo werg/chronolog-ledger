@@ -54,19 +54,19 @@ function distinct(members: readonly CommitteeMember[]) {
 export interface OrderingTimes {
   /**
    * How long the members wait, after the last entry they heard of, for changes of the log's authority (a role, a grant) that are still on
-   * their way. A later one is written again and counts from then on. Every payment waits this long too, since it settles only under an authority that can no longer change.
+   * their way. A later one is written again and counts from then on. No payment waits for it, unless such a change is there that it would come out otherwise by.
    */
   readonly quietMs?: number
   /** The least time between two batches. */
   readonly intervalMs?: number
   /**
-   * How long a payment has to reach the members, from the time its payer dated it. A later one is refused
-   * for good, so this is also how long a payer waits to be certain that a payment does not count.
+   * How long a payment has to reach the members, from the time its payer dated it. A later one doesn't count, and the payer's device writes it
+   * again. Whoever withdraws one waits this long to be certain that it doesn't count.
    */
   readonly windowMs?: number
 }
 function times({ quietMs = 500, intervalMs = 250, windowMs = 600_000 }: OrderingTimes) {
-  // a payment waits out `quietMs` before it can settle, so a window no longer than that would refuse them all
+  // A batch goes by an authority from no longer ago than `windowMs`, and that is closed `quietMs` after an entry: with a shorter window none would come after a pause
   if (windowMs <= quietMs) throw new Error('ORDERING_TIMES_INVALID: windowMs must be longer than quietMs')
   return { authority: { quietMs, intervalMs }, batches: { windowMs, intervalMs, maxFutureSkewMs: 2_000 } }
 }
