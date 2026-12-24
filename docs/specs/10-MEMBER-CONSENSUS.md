@@ -335,7 +335,10 @@ If too few are present when a period ends, the last ones who counted go on count
 
 - *A tag proves nothing to a third,* since either of the two could have made it. Whoever has to show something shows a signature: to somebody who newly joins, to a reader outside, or of a liar.
 - *A payee outside the group gets the votes on their payment by tag as well,* since presence says which topics a device has joined. They count them like anybody in the group.
-- *Everybody else hears of a closing from L + 1 of the group's members,* as many as it reckons with there and one more: each gives the same hash over what came in. *(Proposed. Until it is built, the vote that closes a time is signed.)*
+- *Everybody else hears of a closing from L + 1 of the group's members,* as many as it reckons with there and one more: each gives the same hash over what came in, as pairs of topic and entry. *(Being built. Until then the vote that closes a time is signed.)*
+  - *A member gives it only once all topics of its group are closed for it up to that time.* What came in is then the same for everybody (section 3), so honest members never give two. One who is slower gives it later, and whoever listens only waits. A different one is a lie.
+  - *An entry over topics of two groups* stands in the hash of each, with its topic. It is in once the groups of all its topics have it, as for the members themselves.
+  - *Whoever finds another hash than their own* lacks an entry or has one that isn't in. They ask any member for the list, and the hash shows whether it is the right one.
 - *Not keys that are published later,* which would need no pairs: a device whose clock is wrong could be made to believe a payment that is none.
 
 What a member receives in votes, in MB an hour, with everybody there and one payment a second in the whole ledger (calculated from the measured sizes):
