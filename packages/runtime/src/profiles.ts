@@ -41,7 +41,7 @@ export function market(members: readonly CommitteeMember[]): LedgerProfile {
 }
 /** How the members of a ledger settle it (`members`). */
 export interface MemberTimes {
-  /** One in so many of all who are enrolled may lie, asleep or not (default: one in ten). At least one, so there are never fewer than four voters. */
+  /** One in so many of all who are enrolled may lie, asleep or not (default: one in twenty). At least one, so there are never fewer than four voters. */
   readonly oneLiarIn?: number
   /** Everything that came by then is settled for good at the multiples of this, in ms (default: a minute). No payment waits for it: a new device starts there, and what is signed for others covers it. */
   readonly closingEveryMs?: number
@@ -56,7 +56,7 @@ export interface MemberTimes {
  * (`governedBy`). To vote gives nobody a say in that, and to govern gives nobody a vote. Whoever `confirms` accounts lets people in, each account with
  * one vote and nobody asked; without them the governors let everybody in.
  */
-export function members({ first, governors, confirms }: { readonly first: readonly string[]; readonly governors: readonly string[]; readonly confirms?: readonly Confirms[] }, { oneLiarIn = 10, closingEveryMs }: MemberTimes = {}): LedgerProfile {
+export function members({ first, governors, confirms }: { readonly first: readonly string[]; readonly governors: readonly string[]; readonly confirms?: readonly Confirms[] }, { oneLiarIn = 20, closingEveryMs }: MemberTimes = {}): LedgerProfile {
   if (distinct(first.map(key => ({ key }))).length < 4 || distinct(governors.map(key => ({ key }))).length === 0) throw new Error('COMMITTEE_INVALID: it takes four voters to begin, and governors')
   const ids = first.map(principalOf), signers = { keys: ids, present: { oneLiarIn } }, ledger: SettlementPolicy = { signers, settles: 'topics', ...(closingEveryMs !== undefined && { closingEveryMs }) }
   return { finality: OWNERS, authorityFinality: { signers }, ledgerFinality: ledger, signers: governedBy(governors.map(principalOf)), ...(confirms && { confirms }) }

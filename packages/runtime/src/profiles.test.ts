@@ -28,7 +28,7 @@ describe('ledger presets', () => {
   it('lets whoever is there vote on a ledger that its members settle, and needs four to begin', () => {
     const profile = members({ first: keys.slice(1), governors: keys.slice(0, 3) }, { closingEveryMs: 30_000 }), { genesis, entries } = createLedgerLog({ creator: ids[0]!, createdAtMs: 1000, ...profile, initialAuthority: admitAs(keys[1]!, VOTER, 'one') })
     const domain = (name: string) => JSON.stringify(genesis.domains.find(d => d.domain === name))
-    expect([domain('ledger').includes('"settles":"topics"'), domain('ledger').includes('"oneLiarIn":10')]).toEqual([true, true])
+    expect([domain('ledger').includes('"settles":"topics"'), domain('ledger').includes('"oneLiarIn":20')]).toEqual([true, true])
     // The role comes first, and who has it in the entry after that
     expect(entries).toHaveLength(2)
     expect(profile.signers).toMatchObject({ devices: ids.slice(0, 3).map(i => i.id), need: 3 })
