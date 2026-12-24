@@ -3,8 +3,9 @@ import { parentPort, workerData, type MessagePort } from 'node:worker_threads'
 import { fromHex, sha256, utf8 } from '@chronolog-ledger/core'
 import { asset, keySigner, newOnce, pay, payAll, signTransition, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
 import { historyOf, LEDGER_DOMAIN, loadLedgerProgram, openLedger, runMember, takeHistory, takeSeat, type DomainHistory, type DomainLogGenesis, type LedgerSession, type LedgerTransition } from '@chronolog-ledger/runtime'
-import { genesisOf, give, tellVotes } from '@chronolog-ledger/runtime/testing'
-import { createLogIdentity, isSequencePolicy, PeerFactLink } from '@chronolog/peer-session'
+import { genesisOf, give, tellNews } from '@chronolog-ledger/runtime/testing'
+import { createLogIdentity, isSequencePolicy } from '@chronolog/peer-session'
+import { PeerFactLink } from '@chronolog/peer-session/testing'
 import { ProtocolStepJournal } from '@chronolog/peer-session/committee'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
 
@@ -108,9 +109,7 @@ const commands = {
     const initiator = identity.id < peer
     const link = new PeerFactLink({ session, lane: lane(port), peerMayRead: () => true, selfReads: () => true, initiator, signal: stop.signal, peer })
     // As Chronolog's own mesh of peers passes things on: over every link but the one they came by
-    const open = new Set(session.peerDomains().map(d => d.domain))
-    const off = [session.onPeerFacts(({ domain, copies, from }) => { if (from !== link && open.has(domain)) link.push(domain, copies) }), tellVotes(session, link)]
-    stop.signal.addEventListener('abort', () => { for (const f of off) f() })
+    stop.signal.addEventListener('abort', tellNews(session, link))
     link.start()
     if (initiator) for (const { domain } of session.peerDomains()) link.reconcile(domain)
   },

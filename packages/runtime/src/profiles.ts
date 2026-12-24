@@ -1,4 +1,4 @@
-import { bftPolicy, committeePolicy, crashQuorumPolicy, notaryPolicy, sequencerPolicy } from '@chronolog/peer-session'
+import { bftPolicy, committeePolicy, crashQuorumPolicy, notaryPolicy, sequencerPolicy, type SettlementPolicy } from '@chronolog/peer-session'
 import { principalOf } from '@chronolog/peer-session/canonical'
 import type { LedgerLogOptions } from './replica.js'
 import { governedBy } from './voters.js'
@@ -9,7 +9,8 @@ import { governedBy } from './voters.js'
  * Writes show at once under every preset; these decide only what turns them final.
  *
  * `personal`, `team` and `market` keep the ledger in the order of its entries' own times and wait
- * a moment for entries that are still on their way. `ordered`, `replicated` and `consensus` put it on Chronolog's
+ * a moment for entries that are still on their way. `members` keeps an order in each account and asset by itself, and settles a payment
+ * after one exchange between those who vote. `ordered`, `replicated` and `consensus` put it on Chronolog's
  * `settled-sequence` lane: its members order it themselves, so a payment is final about a second after
  * they have it, and nothing that comes later goes before it. The same members then make the log's
  * authority final, so the ledger waits for no one else; the page's other domains stay with its owners.
@@ -38,6 +39,29 @@ export function market(members: readonly CommitteeMember[]): LedgerProfile {
   const { signers, quorum } = byzantine(members)
   return { finality: OWNERS, ledgerFinality: committeePolicy(signers, quorum), signers: governedBy(members.map(m => principalOf(m.key))) }
 }
+/** How the members of a ledger settle it (`members`). */
+export interface MemberTimes {
+  /** One in so many of all who are enrolled may lie, asleep or not (default: one in ten). At least one, so there are never fewer than four voters. */
+  readonly oneLiarIn?: number
+  /** Everything that came by then is settled for good at the multiples of this, in ms (default: a minute). No payment waits for it: a new device starts there, and what is signed for others covers it. */
+  readonly closingEveryMs?: number
+}
+/**
+ * The members make the ledger final themselves, whoever of them is there: nobody orders it, and there is no list of those who do. Everybody who holds the role
+ * `VOTER`, belongs to an account and is there votes for an hour at a time, one vote a person, on their own devices (Spec 10 §4). Once they are many, each
+ * payment is decided by a drawn part of them. `first` (devices, in hex; at least four) vote until those who are there settle that for the first time, and
+ * are to be of four people who hold `VOTER`, too.
+ *
+ * Who governs is another matter: here it is the people behind `first`, more than two thirds of them together, as in `market`. A log can name others (`signers`).
+ */
+export function members(first: readonly string[], { oneLiarIn = 10, closingEveryMs }: MemberTimes = {}): LedgerProfile {
+  if (distinct(first.map(key => ({ key }))).length < 4) throw new Error('COMMITTEE_INVALID: one member could break it')
+  const ids = first.map(principalOf), signers = { keys: ids, present: { oneLiarIn } }, ledger: SettlementPolicy = { signers, settles: 'topics', ...(closingEveryMs !== undefined && { closingEveryMs }) }
+  return { finality: OWNERS, authorityFinality: { signers }, ledgerFinality: ledger, signers: governedBy(ids) }
+}
+/** The role of whoever may vote on a ledger that its `members` settle, besides reading and paying: a log with such a ledger has it from its start. */
+export const VOTER = 'voter'
+
 /** The same members by the keys they order with. */
 const ordering = <T extends Orderer>(members: readonly T[]) => members.map(({ orders, ...m }) => ({ ...m, key: orders }))
 function byzantine(members: readonly CommitteeMember[]) {

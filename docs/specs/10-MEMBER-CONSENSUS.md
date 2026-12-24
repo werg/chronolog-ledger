@@ -6,16 +6,18 @@ Status: design for review, 23 December 2026. The main path is sections 3 to 7: m
 | :-- | :-- |
 | Signed chains, and closings that come by themselves (Chronolog's anchors, `market` in `packages/runtime/src/profiles.ts`) | Built |
 | Voters govern the log, and no owner alone (`packages/runtime/src/voters.ts`) | Built |
-| In or out by topic, in one exchange (section 3) | Built and running in sessions in Chronolog (branch `joined`, `settles: 'topics'`), with a model of several topics and the Lean. The ledger's program says its topics and turns. The two haven't run together yet |
+| In or out by topic, in one exchange (section 3) | Built. A ledger uses it with the preset `members` (`packages/runtime/src/profiles.ts`). In its tests (`members.test.ts`, five and six devices on one machine) a payment counts after one vote of each, money spent on two devices at once is paid once, an escrow is settled like a payment, and a new device comes to the same state from the entries alone. A model of several topics and the Lean go with it |
 | What settles a disagreement (one chain of settlements for each group, by Malachite) | Built and running (`place-voter.ts`) |
-| Presence that runs out (section 5) | Built and running in sessions in Chronolog, without a service (branch `joined`, `signers: { present }`). The rule is checked in a small group (`formal/tla/Presence.tla`). Not measured with many |
+| Presence that runs out (section 5) | Built, without a service (Chronolog's `signers: { present }`), and part of the preset: whoever has the role `voter` and an account votes for the next hour if they are there. The rule is checked in a small group (`formal/tla/Presence.tla`). Not measured with many |
 | Groups and the draw | Built and running in sessions in Chronolog, without a service (branch `joined`), with twelve members in two groups. Who may open a number is checked in TLA+ (`formal/tla/Draw.tla`), the counts are calculated. One device reading the votes of 1,000 members on 1,000 open topics takes 0.5 ms a vote. Hundreds of sessions together aren't measured |
-| Votes by tag, to the own group only (section 6) | Sessions use them, in a work tree of Chronolog that waits for votes without a signature of their own to be merged. Over a relay they don't go yet, and closings are still signed |
+| Votes by tag, to the own group only (section 6) | Built in Chronolog, over links and, for whom none leads to, the service's relay. From 16 voters on, and only votes that name what comes next: closings are signed, one signature for all that a voter says at a time |
 | Final by account | Design ([14-TOPICS.md](14-TOPICS.md) §6) |
 | Option: agreement on batches (`consensus`, Malachite in Chronolog) | Built |
 | Option: what the next batch must contain, entries ordered while sealed | Design. The counting is proven (`formal/lean/ChronologLedger/Inclusion.lean`), the rule is checked in small committees (`formal/tla/ForcedInclusion.tla`) |
 
 > **Will change with [Spec 13](13-people.md)** (persons and their devices, a transaction's new form, its price, freezing by asset): its §16 lists what in this page. That is written in here when the Rust rules, which are made for it, replace the TypeScript ones.
+
+**Who votes and who governs are two things in the preset.** Everybody enrolled votes, and nobody lists them. The rules, the program and who comes in are decided by the people behind the first voters, more than two thirds of them together, until a log names others (`signers`). Not decided: how a large ledger lets all its members decide that, without thousands having to agree each time somebody joins.
 
 ## 1. What it is for
 
@@ -561,7 +563,7 @@ If a third of the seats have died, all the people are still there. If a third of
 | 1 | One exchange for each place, and one chain of settlements behind it for all that is open, also for the windows of section 4 | Chronolog's program for validators | The model with several topics, and the counts in Lean |
 | 2 | Who is there, hour by hour (section 5). *Built* | Chronolog's authority | 1 |
 | 3 | One vote an account, seat keys | Chronolog's authority, ledger profile | 2 |
-| 4 | A preset `members` in the ledger, and the page: how many are present and whether that is enough, what is under way, what was left out | Ledger | 2 |
+| 4 | A preset `members` in the ledger. *Built.* The page: how many are present and whether that is enough, what is under way, what was left out | Ledger | 2 |
 | 5 | Final by account | Ledger and Chronolog's fold | Spec 14 |
 | 6 | Groups and the draw (section 6). *Built* | Chronolog's program for validators | 1, 2, Spec 14 |
 | 7 | For the option: lists in votes, sealed entries | Chronolog | Spec 09's header |

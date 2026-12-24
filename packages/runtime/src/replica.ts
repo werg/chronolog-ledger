@@ -3,13 +3,14 @@
  * hostless replicas and starting one from a checkpoint.
  */
 import {
-  AUTHORITY_DOMAIN, buildLogGenesis, createBuiltinRuntime, encodeCheckpointBundle, isSequencePolicy, LogSession, putGenesis, SEQUENCE_REGISTRY, STANDARD_USES,
+  AUTHORITY_DOMAIN, buildLogGenesis, createAuthorityEntry, createBuiltinRuntime, encodeCheckpointBundle, isSequencePolicy, LogSession, putGenesis, SEQUENCE_REGISTRY, STANDARD_USES,
   type AuthorityAssertion, type DomainLogGenesis, type DomainOptions, type SequencePolicy, type SettlementPolicy,
 } from '@chronolog/peer-session'
 import { loadCommitteeEngine } from '@chronolog/peer-session/native'
 import { ContentAddressedStore, MemoryBytesStore, QuickJsSandbox, type BytesStore } from '@chronolog/peer-session/kernel'
 import { historyOf, takeHistory } from './history.js'
 import { LedgerSession, TRANSITION, type LedgerHost } from './ledger-session.js'
+import { VOTER } from './profiles.js'
 import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, LEDGER_TOPICS } from './topics.js'
 
 // Chronolog's peer API the ledger's callers use with a session, re-exported from the pinned build.
@@ -53,17 +54,22 @@ export interface LedgerLogOptions {
   readonly grants?: Parameters<typeof buildLogGenesis>[0]['grants']
 }
 
+const byMembers = (policy: SettlementPolicy | undefined) => typeof policy === 'object' && policy.signers.present !== undefined
+
 /** A page log with one domain for a ledger, which its owner binds next (`LedgerSession.bind`), and `domains`. */
 export function createLedgerLog(options: LedgerLogOptions) {
-  const finality = options.ledgerFinality ?? options.finality, orders = [...SEQUENCE_REGISTRY]
+  const voted = byMembers(options.authorityFinality), finality = options.ledgerFinality ?? options.finality, orders = [...SEQUENCE_REGISTRY]
   // Chronolog's genesis registers the order that the ledger starts with, and only that one. With all of them it can go over to another later: one orderer to a committee
   const others = orders.filter(([name]) => !(isSequencePolicy(finality) && finality.kind === name)).map(([name, entry]) => ({ relation: 'registry_entry' as const, name, ...entry }))
   // Chronolog gives the authority the policy that domains without one have, so each domain names its own
-  return buildLogGenesis({ creator: options.creator, createdAtMs: options.createdAtMs, finality: options.authorityFinality ?? options.finality,
+  const more = options.initialAuthority ?? [], made = buildLogGenesis({ creator: options.creator, createdAtMs: options.createdAtMs, finality: options.authorityFinality ?? options.finality,
     grants: options.grants ?? [], ...(options.signers && { signers: options.signers }),
     domains: [{ domain: options.domain ?? LEDGER_DOMAIN, topics: LEDGER_TOPICS, isDefaultDomain: true, finality, factFuel: LEDGER_FACT_FUEL, uses: [...STANDARD_USES, ...orders.map(([name]) => name)].sort() },
       ...(options.domains ?? []).map(d => ({ finality: options.finality, ...d, isDefaultDomain: false }))],
-    initialAuthority: [...others, ...(options.initialAuthority ?? [])] })
+    initialAuthority: [...others, ...voted ? [{ relation: 'role' as const, name: VOTER, label: 'Voter', caps: ['read', 'write', 'anchor'] as const }] : more] })
+  if (!voted || !more.length) return made
+  // A role can be given from the entry after the one that defines it
+  return { ...made, entries: [...made.entries, createAuthorityEntry({ logId: made.genesis.logId, author: options.creator, authorTimeMs: options.createdAtMs + 1, assertions: more })] }
 }
 
 export interface LedgerSessionOptions {

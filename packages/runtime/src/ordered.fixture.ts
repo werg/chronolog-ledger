@@ -86,7 +86,7 @@ export async function openLog(kind: Kind, more = 0) {
     if (!asked.ok) return asked
     const key = await openLedger({ genesis, identity: passkey, now: clock.now })
     await takeHistory(key.session, 'authority', (await historyOf(a.session, 'authority'))!)
-    const said = await key.session.submitAuthority([{ relation: 'signers_say', step, ask: [...signers().signersAsks.keys()][0]!, word: { yes: {} } }])
+    const said = await key.session.submitAuthority([{ relation: 'signers_say', step, ask: [...signers().signersAsks.keys()][0]!, word: { yes: true } }])
     await takeHistory(a.session, 'authority', (await historyOf(key.session, 'authority'))!)
     return said
   }

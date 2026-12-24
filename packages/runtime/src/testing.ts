@@ -2,7 +2,8 @@
  * Replicas of ledgers linked in one process, for tests, examples and measurements: standing links
  * between them that can be cut, over a clock that moves only when told to.
  */
-import { AUTHORITY_DOMAIN, PeerFactLink, type WholeKey } from '@chronolog/peer-session'
+import { AUTHORITY_DOMAIN, type WholeKey } from '@chronolog/peer-session'
+import { PeerFactLink } from '@chronolog/peer-session/testing'
 import { thingId, txId, type Bytes32, type GenesisForm } from '@chronolog-ledger/core'
 import { asset, byRight, escrow, ESCROW_RIGHTS, pay, type Asset, type IntentPlan, type LedgerId, type Signer, type Thing } from '@chronolog-ledger/kit'
 import { program } from '@chronolog-ledger/kit/testing'
@@ -101,9 +102,12 @@ export class ManualClock {
 
 interface Link { readonly a: LedgerSession; readonly b: LedgerSession; readonly ends: readonly [PeerFactLink, PeerFactLink]; readonly lanes: readonly FrameLane[]; readonly stop: AbortController }
 
-/** Votes and certificates go on over `link` as they come, but for those that came by it. Returns the way to stop. */
-export function tellVotes(session: LedgerSession['session'], link: PeerFactLink): () => void {
-  const off = [session.onPeerFacts(({ domain, copies, from }) => { if (from !== link && domain.startsWith(VOTES)) link.pushVotes(domain.slice(VOTES.length), copies) }),
+/** Entries, votes and certificates go on over `link` as they come, but for those that came by it. Returns the way to stop. */
+export function tellNews(session: LedgerSession['session'], link: PeerFactLink): () => void {
+  const off = [session.onPeerFacts(({ domain, copies, from }) => {
+    if (from === link) return
+    if (domain.startsWith(VOTES)) link.pushVotes(domain.slice(VOTES.length), copies); else link.push(domain, copies)
+  }),
     session.onEvidence((domains, from) => { if (from !== link) for (const d of domains) link.pushEvidence(d) })]
   return () => { for (const f of off) f() }
 }
@@ -130,7 +134,7 @@ export class LedgerNetwork {
     ] as const
     for (const [i, on] of [a, b].entries()) {
       const link = ends[i]!
-      const stopNews = tellVotes(on.session, link)
+      const stopNews = tellNews(on.session, link)
       stop.signal.addEventListener('abort', stopNews)
       link.start()
     }
