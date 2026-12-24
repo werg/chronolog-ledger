@@ -154,7 +154,7 @@ describe('the ledger on a page log', () => {
     const signed = [10n, 10n].map(n => sign(pay({ from, to, ...sum(n) })))
     for (const t of signed) expect((await submit(a, t)).outcome).toBe('accepted')
     expect((await run(pay({ from, to, ...sum(181n) }))).outcome).toBe('row:too_little')
-    expect((await run({ takes: [{ from: { owner: from, ...sum(1n) }, amount: 1n, to, by: to }] })).outcome).toBe('row:not_allowed')
+    expect((await run({ takes: [{ from: { owner: from, ...sum(1n) }, amount: 1n, to, by: to }] })).outcome).toBe('intent:no_say')
     expect((await run(hold({ from, to, sum: sum(30n), until: forDays(3) }))).outcome).toBe('accepted')
     const [[rowId, row]] = await a.rows({ owner: from }) as unknown as [[string, NonNullable<Awaited<ReturnType<LedgerSession['row']>>>]]
     expect([row, await a.rows({ named: to }), (await a.balances(from)).get(usd)]).toEqual([await a.row(rowId), new Map([[rowId, row]]), 150n])
