@@ -282,7 +282,7 @@ If too few are present, the last ones who counted go on counting until a next se
 
 ## 6. Groups and the draw
 
-*(State on 24 December 2026: this section and section 5 describe the new rule. Chronolog's branch `light-votes` still has the one before: everybody who holds `anchor` is asked, by a signed vote, and the numbers are entries `opens`. The new code is begun, see `docs/HANDOVER.md`. The models `Draw` and `Presence` are of the old rule; the reasons they show are the same.)*
+*(Built in Chronolog, branch `light-votes`, 8652b94f5, 24 December 2026: `member-draw.ts`, `member-call.ts`, `group-size.ts`, `log-session-presence.ts`. Tested in sessions with 5 to 7 devices, and with 16 in two groups; not measured with hundreds. The models `Draw` and `Presence` are of the rule before it, when everybody was asked by a signed vote; the reasons they show are the same.)*
 
 **Draw first, then ask only those drawn.** What a period costs then depends on how many liars the ledger reckons with, and hardly on how many members it has.
 
