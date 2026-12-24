@@ -79,28 +79,35 @@ const TLC_MODELS = [
   { spec: 'SeatChange', config: 'SeatChange-present', expect: ['CanGoOn'] },
   { spec: 'SeatChange', config: 'SeatChange-next', expect: ['NoTakeover'] },
   { spec: 'SeatChange', config: 'SeatChange-new', expect: ['NoneDeadAdded'] },
-  // Member consensus in the order of the authors' times (docs/specs/10-MEMBER-CONSENSUS.md): the edge of a window, and who counts as present
-  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow', expect: 'ok' },
-  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow-slow', expect: 'ok' },
-  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow-none', expect: ['Decided'] },
-  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow-short', expect: ['Decided'] },
-  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow-slowstuck', expect: ['Decided'] },
-  { spec: 'EdgeOfWindow', config: 'EdgeOfWindow-liars', expect: ['OneResult'] },
+  // Member consensus in the order of the authors' times (docs/specs/10-MEMBER-CONSENSUS.md §3): what comes next in each topic, by ac23.
+  // Each violation leaves one rule out. The counts are proved for any number of members in formal/lean/ChronologLedger/Places.lean
+  { spec: 'TopicPlaces', config: 'TopicPlaces', expect: 'ok' },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-unjudged', expect: 'ok' },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-clocks', expect: 'ok' },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-change', expect: 'ok' },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-year', expect: 'ok' },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-day', expect: 'ok' },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-day3', expect: 'ok' },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-day-never', expect: 'ok' },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-blind', expect: ['NotPushedOut'] },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-bydate', expect: ['NotPushedOut'] },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-choice', expect: ['NotPushedOut'] },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-unfit', expect: ['GetsOn'] },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-halfasks', expect: ['OneNext'] },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-noclock', expect: ['NotBeforeItsTime'] },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-onetopic', expect: ['NobodyPaysForNothing'] },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-cutonetopic', expect: ['RowsUnderACut'] },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-day-heldup', expect: ['ClosesInTheEnd'] },
+  { spec: 'TopicPlaces', config: 'TopicPlaces-day-overtaken', expect: ['NotOvertaken'] },
+  // How long one voter waits when somebody keeps sending entries that go before an honest one
+  { spec: 'HeldUp', config: 'HeldUp', expect: 'ok' },
+  { spec: 'HeldUp', config: 'HeldUp-anew', expect: ['NamedInTime'] },
+  { spec: 'HeldUp', config: 'HeldUp-first', expect: ['NamedInTime'] },
+  { spec: 'HeldUp', config: 'HeldUp-arrival', expect: ['NamedInTime'] },
+  // Who counts as present (§5)
   { spec: 'Presence', config: 'Presence', expect: 'ok' },
   { spec: 'Presence', config: 'Presence-next', expect: ['OneHistory'] },
   { spec: 'Presence', config: 'Presence-plain', expect: ['OneHistory'] },
-  { spec: 'OnePlace', config: 'OnePlace', expect: 'ok' },
-  { spec: 'OnePlace', config: 'OnePlace-timely', expect: 'ok' },
-  { spec: 'OnePlace', config: 'OnePlace-late', expect: ['Ends'] },
-  { spec: 'OnePlace', config: 'OnePlace-quorum', expect: ['OneEntry'] },
-  { spec: 'OnePlace', config: 'OnePlace-blind', expect: ['OneEntry'] },
-  { spec: 'OnePlace', config: 'OnePlace-liars', expect: ['OneEntry'] },
-  { spec: 'FastAndCut', config: 'FastAndCut', expect: 'ok' },
-  { spec: 'FastAndCut', config: 'FastAndCut-even', expect: 'ok' },
-  { spec: 'FastAndCut', config: 'FastAndCut-change', expect: 'ok' },
-  { spec: 'FastAndCut', config: 'FastAndCut-both', expect: ['OneFirst'] },
-  { spec: 'FastAndCut', config: 'FastAndCut-later', expect: ['KeepsTo'] },
-  { spec: 'FastAndCut', config: 'FastAndCut-early', expect: ['OneFirst'] },
   // Messages between two logs: each violation leaves one rule out
   { spec: 'MCMessages', config: 'Messages', expect: 'ok' },
   { spec: 'MCMessages', config: 'Messages-owntime', expect: ['OneOfTwo'] },
@@ -299,7 +306,8 @@ async function checkModels() {
     try {
       // One worker for an expected violation, so the counterexample found first is deterministic
       const threads = m.expect === 'ok' ? Math.min(2, workers) : 1
-      const r = await run('java', ['-XX:+UseParallelGC', `-XX:ParallelGCThreads=${threads}`, `-Djava.io.tmpdir=${meta}`, '-cp', jar, 'tlc2.TLC', '-workers', String(threads),
+      // Without a limit each run may take a quarter of the machine's memory
+      const r = await run('java', ['-Xmx1g', '-XX:+UseParallelGC', `-XX:ParallelGCThreads=${threads}`, `-Djava.io.tmpdir=${meta}`, '-cp', jar, 'tlc2.TLC', '-workers', String(threads),
         '-metadir', meta, '-config', `${m.config}.cfg`, `${m.spec}.tla`], { cwd: tla, threads })
       // TLC counts in every progress line too; the last count is the model's
       const states = [...r.out.matchAll(/(\d[\d,]*) distinct states found/g)].at(-1)?.[1] ?? '?'

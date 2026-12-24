@@ -145,8 +145,8 @@ What cannot be excluded is that somebody signs two histories and shows each to s
    - *Why:* whoever may write in a topic could otherwise hold up the very entry that is to stop them, by dating small ones ahead. Nobody can date past somebody with more keys.
    - *Found by a search* over the steps of one topic, in one-way messages: a removal takes 5 to 9 at most, however many entries the other side has left. A payment that three others in the topic hold up at once, with one entry each, takes 17 to 23 instead of 2 to 5. On top come rounds that hostile proposers let run out (item 8).
    - *Reckoned with 100 ms for a message and 3.2 s for such a round:* a payment takes at worst 1.8 s with four members of whom none is hostile, 5.2 s with six and one, 5.5 s with four and one, 11.9 s with seven and two; taking off a stolen phone 0.5, 3.8, 4.1 and 10.5 s. Not measured on devices. A `finish` can put a removal out once, by 2.5 to 3 s for each change that has waited.
-   - **In the settled step (item 2) the same order holds, and what is dated too far ahead by one's own clock doesn't count** unless more than half named it. Otherwise one liar who names a change dated a year ahead would have it come first, and everything that waits would be out. Each validator asks its own clock before it accepts a proposal, and again in the next round. *Both halves are needed:* without the exception the model finds two results in one place. With both it holds for four signers, one of them lying, clocks apart by any amount and a change dated a year ahead with a stolen key. Larger runs are still going.
-   - Built and tested in Chronolog's `topic-histories.ts` (branch `member-votes`), also with clocks that differ. *Not yet in a model.*
+   - **In the settled step (item 2) the same order holds, and what is dated too far ahead by one's own clock doesn't count** unless more than half named it. Otherwise one liar who names a change dated a year ahead would have it come first, and everything that waits would be out. Each validator asks its own clock before it accepts a proposal, and again in the next round. *Both halves are needed:* without the exception the model finds two results in one place (`TopicPlaces-halfasks`). With both it holds for four signers, one of them lying, clocks apart by any amount and a change dated a year ahead with a stolen key, and for six in one topic (ac23's run).
+   - Built and tested in Chronolog's `topic-histories.ts` (branch `member-votes`), also with clocks that differ, and in the model (`TopicPlaces-change`, `-clocks`, `-year`).
 8. **Whose turn it is to propose moves on by one with every place in a topic.** Otherwise a hostile member who is first in line is first in every place, and costs a round each time: up to eight with seven members of whom two are hostile, instead of three. *How long a voter waits for a proposal is its own matter* and never changes a result: less for one who was silent, and never longer than twice the wait for the middle one of all members, which is three times what a proposal of theirs takes. With four members of whom one is hostile, a payment then takes 1.2 s at worst and not 3.7 (reckoned by ac23).
 
 **An entry is in when it is final in every topic it writes. It is out as soon as one of them has gone past its date without it.** Then it has no effect anywhere, and its author dates it anew. Nothing that is out ever comes back.
@@ -162,7 +162,7 @@ What cannot be excluded is that somebody signs two histories and shows each to s
 - *A quiet time is skipped:* a validator votes for *T* if something became final since the last closing, if it holds something dated after *T* while anything before *T* is open, or if a device asks. A vote for *T* brings the reason why it is not skipped, and whoever gets a true one votes too. Otherwise only some would have used their vote for *T*, and the next entry in each topic would need step 2.
 - *If the ledger changes the interval,* the old times go on up to the first one at or after the change, and the new interval counts from there.
 
-A closing is final when every topic is closed up to *T*. The state there has one root, which the validators sign with their next vote. By then everything up to *T* is settled, so there is only one right root for each *T*, and whoever signs two shows that they lie. Votes are always counted by place: a validator counts once in each, whatever roots it named. **Not checked by a model yet:** the pure functions in Chronolog know only closings that name every topic, and only those have been through random runs here.
+A closing is final when every topic is closed up to *T*. The state there has one root, which the validators sign with their next vote. By then everything up to *T* is settled, so there is only one right root for each *T*, and whoever signs two shows that they lie. Votes are always counted by place: a validator counts once in each, whatever roots it named. That a later entry closes a topic as well as the closing does is proved (`one_closing`), and in the model. The pure functions in Chronolog know only closings that name every topic so far.
 
 **Whoever sees a place final hands on the votes that made it so.** A liar may show its own vote to some only, and where it was needed the others would wait for good.
 
@@ -210,7 +210,13 @@ A closing is final when every topic is closed up to *T*. The state there has one
 - **What cannot be proved** is silence, or saying "I did not see it". That can delay an entry or keep it out, and never makes two results.
 - A validator that has signed stores first and sends afterwards, and never signs from a copy.
 
-**State.** `topic-histories.ts` in Chronolog (branch `member-votes`) has step 1 and what follows from it as pure functions. In random runs, with votes in any order and liars who vote ahead, late or for anything, there were never two results. Such runs missed three faults that reading and models found, all three mended since. **So nothing is wired before a TLA+ model with several topics passes and Lean has proved the counts.** Step 2 is not built for single places. `formal/tla/OnePlace.tla` and `FastAndCut.tla` describe an earlier form and go when the new model is there. What `FastAndCut-early` shows still holds: *votes count only among those who vote for the same stretch,* each vote names its start, and an entry dated after a change of the validators gets none before a closing has settled the time before it.
+**State.** `topic-histories.ts` in Chronolog (branch `member-votes`) has step 1 and what follows from it as pure functions. In random runs, with votes in any order and liars who vote ahead, late or for anything, there were never two results. Such runs missed three faults that reading and models found, all three mended since. So nothing was to be wired before a model with several topics passed and Lean had proved the counts. **Both are there:**
+
+- *Proved for any number of members, weights and topics* (`formal/lean/ChronologLedger/Places.lean`): a place has one answer, by votes or settled in step 2 (`one_answer`), of two histories of a topic one is the beginning of the other (`one_history`), nothing is in for one device and out for another (`never_both`), one order fits all topics (`one_order`), all have the same of a topic that is closed up to a time (`one_closing`), and one exchange is enough where all honest ones name the same (`one_exchange`). *Assumed:* at most *L* lie, an honest member has one word on each place, and step 2 settles a place once and only with what the votes shown allow.
+- *In a model with two topics* (`formal/tla/TopicPlaces.tla`, by ac23): the same with three honest members and a liar who says anything to anybody at any time, and that a place gets on, that no proposer has a choice, and what a closing waits for. Ten configurations each leave one rule out, and each breaks what that rule is for. A run with three entries over two topics was too large to finish.
+- `formal/tla/HeldUp.tla`: how long one voter waits (item 4).
+
+Step 2 can be asked about a single place by now (`vote-agreements.ts`, `place-agreements.ts`), and no session uses it for places yet. *Votes count only among those who vote for the same stretch,* each vote names its start, and an entry dated after a change of the validators gets none before a closing has settled the time before it.
 
 **Still open**
 
@@ -228,7 +234,7 @@ A page's domain may take entries that were written offline weeks ago, and a hist
 
 **A log that stands still from before stays so:** its votes are cast. It goes on when a missing signer comes back and votes, or by a step (section 11).
 
-`formal/tla/EdgeOfWindow.tla` is the model of the rounds, and goes with them.
+That a time closes without those who are away is proved for any weights (`either_ruled_out`). The model of the rounds went with them.
 
 ## 5. Presence
 
@@ -333,7 +339,7 @@ Fixed signers for readers are a setting, and not the default.
 
 **So there is no group to buy.** Which votes are looked at follows from the finished tree, after everybody has signed. Whoever wants another draw has to make another tree and gets one try for each. A group drawn beforehand would be known for its whole period, and half of 67 people are 34.
 
-**How many are shown.** Let *S* be how many signed, and *P* how many the reader wants to be sure of, here 2 × *L*. If no more than *P* really signed, each draw finds a true vote with a chance of at most *P* ÷ *S*. So 128 ÷ log₂(*S* ÷ *P*) draws leave a forger 2¹²⁸ hashes to try. With *L* a tenth of those enrolled:
+**How many are shown.** Let *S* be how many signed, and *P* how many the reader wants to be sure of, here 2 × *L*. If no more than *P* really signed, each draw finds a true vote with a chance of at most *P* ÷ *S*. So 128 ÷ log₂(*S* ÷ *P*) draws leave a forger 2¹²⁸ hashes to try. *Proved* (`lucky_draws`): of the *S*ᵏ ways in which *k* draws can fall at most *P*ᵏ are answered, whatever the tree says of how many stand before whom, **as long as each member has one place in it.** A reader sees that by the place, which has to be the member's own in the list. That the hash draws evenly is assumed. With *L* a tenth of those enrolled:
 
 | Signed, of those enrolled | Votes shown | 1,000 enrolled | 10,000 enrolled |
 | --: | --: | --: | --: |
@@ -346,7 +352,7 @@ On top comes 2 KB for each key the reader hasn't seen. A vote is reckoned at 3.7
 
 **It rests on two rules.**
 
-- *A member signs a closing only once all it covers is final, and never two different ones for the same time.* A sample shows that more than *P* signed. That rules out a second root only because an honest one is among them, and honest ones never sign both. If they could, it would have to show more than half: 181 votes and 770 KB. **Owed before it is built:** a test that a device refuses to sign a second one, also after a restart and from another device of the same person, and the same in the model of closings.
+- *A member signs a closing only once all it covers is final, and never two different ones for the same time.* A sample shows that more than *P* signed. That rules out a second root only because an honest one is among them, and honest ones never sign both. If they could, it would have to show more than half: 181 votes and 770 KB. **The second half follows from the first** (`one_state`): what every topic holds up to a time is the same on all devices that have it closed, so whoever signs only what is final for the device they sign with can't sign two, after a restart or from another device either. No device has to remember which roots it signed. What it has to remember is its votes on places, and it does (section 2). **Owed before it is built:** a test that a device signs no root before the closing is final for it, also after a restart.
 - *The list that votes are checked against comes from a root the reader held before,* never from the one that is being shown. Otherwise a forger would bring a list of their own.
 
 **What follows:**
@@ -499,4 +505,4 @@ If a third of the seats have died, all the people are still there. If a third of
 
 **Tests that must exist for 1, 2 and 6:** liars who vote ahead, late, or for what was passed; entries over several topics; a network split for hours; a clock that is wrong; a validator that restarts in the middle of a decision; a proposer who lies; liars who refuse to renew an honest one; a lazy one whom the liars vouch for; a period at whose end too few are left; openers who keep their number back.
 
-**To be proved in Lean:** two entries are never both final in one place, for any weights; whatever is final is all that can be proposed; one order fits all topics; the period's list and the groups are the same for everybody.
+**Still to be proved in Lean:** the period's list and the groups are the same for everybody, and how seldom a group has too many liars. The rest of the counts is in `Places.lean` (section 3).

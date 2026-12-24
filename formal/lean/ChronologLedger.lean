@@ -4,6 +4,7 @@ import ChronologLedger.StateTreeJudge
 import ChronologLedger.StateTreeRows
 import ChronologLedger.WeightedQuorum
 import ChronologLedger.Inclusion
+import ChronologLedger.Places
 import ChronologLedger.Bounds
 import ChronologLedger.GenesisSound
 import ChronologLedger.Authorization

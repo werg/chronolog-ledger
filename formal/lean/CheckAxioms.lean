@@ -18,6 +18,8 @@ def mainTheorems : List Name := [
   ``StateTree.needless_secret_refused, ``StateTree.covering_keys, ``StateTree.covered_edit, ``StateTree.one_cover,
   ``StateTree.one_private_state, ``StateTree.private_verdict, ``weighted_quorum_intersection,
   ``demanded_is_held, ``held_is_demanded, ``demanded_fit,
+  ``Places.one_final, ``Places.final_is_most, ``Places.one_most, ``Places.voted_by_honest, ``Places.one_answer, ``Places.one_state, ``Places.either_ruled_out, ``Places.one_exchange, ``Places.one_history,
+  ``Places.out_for_good, ``Places.never_both, ``Places.one_closing, ``Places.one_order, ``Places.lucky_draws,
   ``deal_is_ok, ``Rows.nothing_is_made, ``Rows.nobody_loses, ``Rows.each_row_is_paid, ``Rows.always_leave, ``Rows.untouched, ``Rows.only_owner_binds,
   ``Rows.no_order, ``Rows.never_both, ``Rows.price_covers, ``Rows.lanes_are_rows,
   ``good_run, ``start_sound, ``state_conservation, ``run_conservation, ``accounts_exact, ``carried_out_once, ``once_until, ``marks_stay, ``transition_stays_home,
@@ -64,6 +66,14 @@ def lookedAt : List Name := [
   ``NoCollision,
   -- Nothing is asked: the first two are proved of every accepted transition (`accepted_deals`), and speak of the rows it names; the third is given for the state tree (`StateTree.sound`)
   ``Deals, ``Rests, ``Commitment.Sound,
+  -- The answers are entries: whatever nobody named has nothing behind it, so only those named can be the one that most name
+  ``Places.Allowed,
+  -- What an honest member said, which is one thing
+  ``Places.OneWord,
+  -- That a place has one answer, and only what is dated later: `one_answer` gives the first, and honest members name nothing else (`voted_by_honest`)
+  ``Places.one_history, ``Places.never_both, ``Places.one_closing,
+  -- That it signs nothing else; and that what was settled is what the votes shown allow, which asks nothing of any other answer
+  ``Places.one_state, ``Places.one_answer,
   -- That it was not accepted
   ``refused_unchanged,
   -- What is due is due for some row or want of the deal, and nothing is due of anything else: `okB` tells it for all by looking at those

@@ -364,4 +364,61 @@ applies held_is_demanded by fun a b (h : ∀ x ∈ seats, decide (x < 5) = true 
   held_is_demanded seats (fun _ => 1) (fun x => x < 5) (fun x => 2 ≤ x) (fun x => x < 2) a b h
 applies demanded_fit by demanded_fit seats (fun _ => 1) [10, 20] id (fun x e => x < 4 || e == 10) 30
 
+/-- Seven vote for one place, and the last of them lies: entry 1 to the first device, 2 to the second, which hasn't heard seat 0 yet. -/
+def told : Places.Votes Nat Nat := fun _ => some 1
+def told' : Places.Votes Nat Nat := fun x => if x = 0 then none else some (if x = 6 then 2 else 1)
+def lying : Nat → Bool := (· == 6)
+theorem agree : ∀ u ∈ [told, told'], ∀ v ∈ [told, told'], Places.OneWord seats lying u v := by
+  have same (u v : Places.Votes Nat Nat) (h : ∀ x ∈ seats, lying x = false → (u x = none ∨ v x = none ∨ u x = v x)) : Places.OneWord seats lying u v := by
+    intro x m honest a b ha hb
+    rcases h x m honest with h | h | h <;> simp_all
+  intro u hu v hv
+  simp only [List.mem_cons, List.not_mem_nil, or_false] at hu hv
+  rcases hu with rfl | rfl <;> rcases hv with rfl | rfl <;> exact same _ _ (by decide)
+theorem allowed_one : Places.Allowed seats (fun _ => 1) 1 told' 1 := ⟨by decide, fun c h => by
+  by_cases e : c = 1
+  · exact e
+  have : Places.behind seats (fun _ => 1) told' c ≤ 1 := by
+    have m := weightOf_mono seats (fun _ => 1) (fun x => told' x == some c) lying fun x m h => by
+      simp only [seats, List.mem_cons, List.not_mem_nil, or_false] at m
+      have h : told' x = some c := by simpa using h
+      rcases m with rfl | rfl | rfl | rfl | rfl | rfl | rfl <;> first | rfl | exact absurd h (by simp [told', Ne.symm e])
+    exact Nat.le_trans m (by decide)
+  have : Places.heard seats (fun _ => 1) told' = 6 := by decide
+  omega⟩
+theorem fair_ : ∀ b, some 1 = some b → ∃ v ∈ [told, told'], Places.Allowed seats (fun _ => 1) 1 v b := fun _ e => Option.some.inj e ▸ ⟨told', by simp, allowed_one⟩
+theorem decided_ : Places.Decided seats (fun _ => 1) 1 [told, told'] (some 1) 1 := .inl ⟨told, by simp, by decide⟩
+abbrev one : Nat → Nat := fun _ => 1
+applies Places.one_final by fun a b => Places.one_final seats one lying 1 a (agree told (by simp) told (by simp)) (a := 1) (b := 1) b
+applies Places.final_is_most by fun a b c => Places.final_is_most seats one lying 1 a (agree told (by simp) told' (by simp)) b (a := 1) c
+applies Places.one_most by Places.one_most seats one told' (a := 1) (b := 1)
+applies Places.voted_by_honest by Places.voted_by_honest seats one lying (fun x => told' x == some 1) 1
+applies Places.one_answer by fun a => Places.one_answer seats one lying 1 a _ agree _ fair_ decided_ (.inr rfl)
+applies Places.either_ruled_out by fun a => Places.either_ruled_out seats one lying 1 6 5 a (by decide) (fun x => if x = 0 then none else some (x != 6))
+applies Places.one_exchange by fun a c => Places.one_exchange seats one lying 1 a c told 1 (fun _ _ _ => rfl)
+/-- One topic: after nothing comes the entry of 5, after that the one of 7. -/
+def table : List (List Places.Dated × Places.Dated) := [([], ⟨5, 0⟩), ([⟨5, 0⟩], ⟨7, 0⟩)]
+def comes (h : List Places.Dated) (e : Places.Dated) : Prop := (h, e) ∈ table
+theorem comes_one : ∀ h a b, comes h a → comes h b → a = b := by
+  intro h a b x y
+  simp only [comes, table, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at x y
+  rcases x with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> rcases y with ⟨e, rfl⟩ | ⟨e, rfl⟩ <;> first | rfl | cases e
+theorem comes_later : ∀ h e, comes h e → ∀ l ∈ h.getLast?, Places.Before l e := by
+  intro h e x l m
+  simp only [comes, table, List.mem_cons, Prod.mk.injEq, List.not_mem_nil, or_false] at x
+  rcases x with ⟨rfl, rfl⟩ | ⟨rfl, rfl⟩ <;> simp at m
+  subst m; decide
+theorem grown1 : Places.Grown comes [⟨5, 0⟩] := .next (h := []) .start (by simp [comes, table])
+theorem grown2 : Places.Grown comes [⟨5, 0⟩, ⟨7, 0⟩] := .next grown1 (by simp [comes, table])
+applies Places.one_history by Places.one_history comes_one grown1 grown2
+applies Places.one_closing by Places.one_closing comes_one comes_later grown1 grown2 (t := ⟨5, 0⟩) ⟨⟨5, 0⟩, by simp, by decide⟩ ⟨⟨7, 0⟩, by simp, by decide⟩
+applies Places.one_state by fun a => Places.one_state seats one lying 1 a (answer := fun _ => comes) (fun _ => comes_one) (fun _ => comes_later) (topics := [1, 2])
+  (t := ⟨5, 0⟩) (state := List.length) (fun _ r => r == 2)
+  (fun _ _ _ _ e => ⟨fun _ => [⟨5, 0⟩], fun _ _ => ⟨grown1, ⟨5, 0⟩, by simp, by decide⟩, beq_iff_eq.mp e⟩) (r := 2) (s := 2)
+applies Places.never_both by Places.never_both (answer := fun _ => comes) (fun _ => comes_one) (fun _ => comes_later) (topics := [1, 2]) (g := fun _ => [⟨5, 0⟩])
+  (h := fun _ => [⟨5, 0⟩, ⟨7, 0⟩]) (fun _ _ => grown1) (fun _ _ => grown2) (e := ⟨5, 0⟩) (by simp [Places.In])
+applies Places.out_for_good by fun a b c => Places.out_for_good (h := [⟨5, 0⟩]) (more := [⟨7, 0⟩]) a (e := ⟨4, 9⟩) (last := ⟨5, 0⟩) b c
+applies Places.one_order by Places.one_order (histories := [[⟨5, 0⟩, ⟨7, 0⟩], [⟨5, 0⟩, ⟨6, 1⟩]])
+applies Places.lucky_draws by Places.lucky_draws seats one (fun _ => 0) (· < 2) 6 2 3
+
 end Checks
