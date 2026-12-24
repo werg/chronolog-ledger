@@ -266,7 +266,7 @@ export class LedgerSession {
   async endorse(proposalId: string, options: { readonly closesVault?: true } = {}): Promise<void> {
     const { proposals, signersAsks } = this.session.authority!.latest().registers
     this.requireNoVaultCloses(proposals.get(proposalId)?.assertions ?? [], options)
-    await this.act('endorsement', [signersAsks.has(proposalId) ? { relation: 'signers_say', ask: proposalId, word: { yes: true }, step: this.lastStep } : { relation: 'endorse', proposalId }])
+    await this.act('endorsement', [signersAsks.has(proposalId) ? { relation: 'signers_say', ask: proposalId, word: { yes: true }, step: this.lastStep } : { relation: 'voice', proposalId, says: 'yes' }])
   }
   private requireNoVaultCloses(acts: readonly AuthorityAssertion[], options: { readonly closesVault?: true }) {
     if (!options.closesVault && this.strandsVault(acts)) throw new Error('VAULT_WOULD_CLOSE: vaults know this ledger by the rules this changes, and could only close')
