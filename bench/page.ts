@@ -35,7 +35,7 @@ const { default: extension } = await import(join(dir, 'worker-extensions.mjs')) 
 await rm(dir, { recursive: true })
 
 type Identity = ReturnType<typeof createLogIdentity>
-const service = openLogServiceHost({ identity: createLogIdentity(), store: new MemoryBytesStore() }), handler = createLogServiceHandler(service, { prefix: '/log' })
+const service = openLogServiceHost({ identity: createLogIdentity(), store: new MemoryBytesStore(), origins: ['http://bench.test'] }), handler = createLogServiceHandler(service, { prefix: '/log' })
 /** What a device sent and got since it was last asked. */
 class Wire {
   up = 0; down = 0; calls: { name: string; up: number; down: number }[] = []

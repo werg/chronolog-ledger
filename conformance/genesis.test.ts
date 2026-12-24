@@ -155,4 +155,9 @@ describe('a genesis', () => {
     expect(new Set(codes).size).toBeGreaterThan(3)
     expect(codes.filter(c => c === 'accepted').length).toBeGreaterThan(50)
   }, 120_000)
+
+  it('may hold more accounts than a call takes arguments', () => {
+    const accounts = Array.from({ length: 20_000 }, (_, i) => ({ owner: sha256(utf8('account ' + i)), resourceId: N.resource(0), amount: 1n }))
+    expect(code({ resources: [asset('coin')], accounts })).toBe('accepted')
+  })
 })

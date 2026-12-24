@@ -1,5 +1,5 @@
 import { encodeLedgerCbor, MAX_CBOR_BYTES, MAX_CBOR_DEPTH, text, toCbor } from './cbor.js'
-import { compareBytes, concatBytes } from './ids.js'
+import { compareBytes } from './ids.js'
 import type { Definition } from './transition.js'
 import type { Bytes32 } from './types.js'
 import { u256ToBytes, type U256 } from './u256.js'
@@ -65,7 +65,10 @@ export function encodeGenesis(form: GenesisForm): Uint8Array {
     programs: form.programs ?? [], resources: (form.resources ?? []).map(r => ({ ...r, maxSupply: amount(r.maxSupply) })),
     accounts: (form.accounts ?? []).map(a => ({ ...a, unit: a.unit ?? null, amount: amount(a.amount) })),
   }, out, 0)
-  const bytes = concatBytes(...out)
-  if (bytes.length > MAX_CBOR_BYTES) throw new RangeError('CBOR byte cap')
+  const size = out.reduce((n, part) => n + part.length, 0), bytes = new Uint8Array(size)
+  if (size > MAX_CBOR_BYTES) throw new RangeError('CBOR byte cap')
+  // One by one: a call takes only so many arguments, and a genesis may hold many accounts
+  let at = 0
+  for (const part of out) { bytes.set(part, at); at += part.length }
   return bytes
 }
