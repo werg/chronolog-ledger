@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { admitAs, createLogIdentity, reconcilePeerSessions } from '@chronolog/peer-session'
-import { effectId, encodeGenesis, encodeLedgerCbor, fromHex, sha256, text, toHex, txId, utf8, type LedgerImport } from '@chronolog-ledger/core'
+import { effectId, encodeGenesis, encodeLedgerCbor, fromHex, sha256, text, toHex, txId, utf8, type Capability, type LedgerImport } from '@chronolog-ledger/core'
 import {
   accountOf, addDevices, allow, asPerson, asset, capture, changeNow, defineAsset, forDays, freshOutput, hold, keySigner, onceFor, pay, person, PERSON_REF, personOf, readPerson, revoke, setAside, signTransition, takeFrom,
   type IntentPlan, type LedgerTerms, type Signer,
@@ -123,6 +123,20 @@ describe('the ledger on a page log', () => {
     // What only others signed is entered for them
     const theirs = sign({ signers: [p.buyer.principalId] }, [], b)
     expect((await b.submit(theirs, { commandId: 'for-alice' })).outcome).toBe('accepted')
+  })
+
+  it('refuses what could need more memory than a device gives it, on every device alike and before anything is read', async () => {
+    const { a, b, p, run, sign, submit, settle, sync, usd } = await setup(), [from, to] = [p.buyer.principalId, p.seller.principalId]
+    const many = Array.from({ length: 32 }, (_, i) => ({ objectId: sha256(utf8('capability ' + i)), version: 0n, capability: { giver: sha256(utf8('giver ' + i)) } as Capability })), one = pay({ from, to, resourceId: p.usd.resourceId, amount: 1n })
+    expect((await run(one)).outcome).toBe('accepted')
+    const large = await submit(a, sign({ ...one, uses: many.map(capability => ({ capability, act: { take: 0 }, amount: 1n })), revoke: many }))
+    expect(large.outcome).toBe('program:work_limit')
+    expect((await run(one)).outcome).toBe('accepted')
+    // The one has the state and the module already, the other begins with all three at once
+    await sync()
+    expect([b.outcome(large.factId), root(b)]).toEqual(['program:work_limit', root(a)])
+    await settle()
+    for (const l of [a, b]) expect([l.status(large.factId), l.outcome(large.factId), (await l.balances(from)).get(usd)]).toEqual(['final', 'program:work_limit', 198n])
   })
 
   it('tells what a payload can count, also one that is no transaction', async () => {

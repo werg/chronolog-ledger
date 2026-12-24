@@ -10,15 +10,15 @@ A resource ledger that runs as a program on a [Chronolog](https://www.npmjs.com/
 | `@chronolog/ledger/kit` | payments, holds, escrow, treasuries, offers, vaults, and the review of what somebody signs |
 | `@chronolog/ledger/page` | the client for a page's own code |
 | `@chronolog/ledger/worker` | the ledger in a page's Worker |
-| `@chronolog/ledger/node` | replicas without a host, committees, and the program and interpreter this package ships |
-| `@chronolog/ledger/program` | the rules and the tables, for whoever reads or proves a state |
+| `@chronolog/ledger/node` | replicas without a host, committees, and the program as bytes (`loadLedgerProgram`) |
+| `@chronolog/ledger/ledger.wasm` | the ledger's program, as the log binds it |
 | `@chronolog/ledger/testing` | ledgers in memory, for tests |
 
-All but `/node` run in a browser.
+`/node` and `/testing` need Node. The others run in a browser too.
 
 ## On a page
 
-The ledger is a domain of the page's own log. `@chronolog/ledger/worker` answers for it in the page's Worker, where the device's key stays, and `@chronolog/ledger/page` is what the page's code calls. The page never holds the key: it proposes, the person sees the review, and only then the Worker signs.
+The ledger is a domain of the page's own log. `@chronolog/ledger/worker` answers for it in the page's Worker, where the device's key stays, and `@chronolog/ledger/page` is what the page's code calls. The page's code proposes, the person sees the review, and only then the Worker signs.
 
 ```js
 import { ledgerClient, pay } from '@chronolog/ledger/page'
@@ -26,6 +26,8 @@ const ledger = ledgerClient(session)            // the page's connection to its 
 const { ref, me } = await ledger.status()
 await ledger.send(pay({ from: me.principalId, to, resourceId, amount: 30n }), review => askThePerson(review))
 ```
+
+**What this review is worth.** It protects a person from mistakes, not from the page. Worker and page have one origin, so a page whose author means harm can approve what it proposed. Let the page's key own nothing, and give it an allowance (`allow` in the kit) from the person's own key, which stays outside the page. The ledger counts every use against it, on whichever device. Two things it doesn't cover: money that people pay to the page's own key is the page's to spend, and a new device of the page can spend only what somebody passes on to it.
 
 ## In a test
 

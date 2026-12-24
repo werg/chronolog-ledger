@@ -35,7 +35,13 @@ class Replica {
   constructor(readonly identity: Identity, orders: Identity | null, data: Omit<ReplicaData, 'identity' | 'orders'>) {
     this.worker = new Worker(new URL('./replica.ts', import.meta.url), { workerData: { ...data, identity, orders }, execArgv: ['--import', 'tsx'] })
     this.ready = new Promise((resolve, reject) => {
-      this.worker.on('error', reject)
+      let gone: Error | undefined
+      this.worker.on('error', error => { gone = error as Error })
+      this.worker.on('exit', code => {
+        gone ??= new Error('a replica stopped by itself: ' + code)
+        reject(gone)
+        for (const call of this.waiting.values()) call.reject(gone)
+      })
       this.worker.on('message', (m: { ready?: true; problem?: string; id: number; value?: unknown; error?: string }) => {
         if (m.ready) return resolve()
         if (m.problem) return console.error(m.problem)
