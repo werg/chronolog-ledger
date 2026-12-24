@@ -345,12 +345,21 @@ export class LedgerSession {
     return new Map((await this.tables.find('balances', { owner })).map(({ key, row }) => [toHex(key[1]!), row]))
   }
 
-  /** An entry's standing; a disputed decision is only `provisional`. */
+  /** The entry that stands for `factId` now: what this device wrote and came too late, or fell away with the history it was in, it writes again by itself, and a payment counts once. */
+  #standing(factId: string): string { return this.session.revisedWrite(factId) ?? factId }
+
+  /** An entry's standing, by the id this device first wrote it under also when it was written again; a disputed decision is only `provisional`. */
   status(factId: string): ReturnType<LogSession['factStatus']> {
+    factId = this.#standing(factId)
     const status = this.session.factStatus(this.domain, factId)
     if (status !== 'final' && status !== 'accepted') return status
     return this.dispute()?.facts.some(f => f.factId === factId) ? 'provisional' : status
   }
+  /**
+   * What this replica stopped at, or null: a fault of this device, content or a key it lacks. Entries from there on stay `provisional` here, whatever the others settled, so an app
+   * tells its person. It goes on by itself; after several faults it rests (`resting`), and `session.retryFold(domain)` tries at once.
+   */
+  get stopped() { return this.session.interruptedFolds.get(this.domain) ?? null }
   /**
    * Whether the committee certified another history than the one this replica settled, or null (as
    * always while members with less than a third of the weight lie). An app tells its person: what
@@ -374,6 +383,7 @@ export class LedgerSession {
    * `status(factId)` is `final`. Until then an entry that arrives later and belongs before it can change it.
    */
   outcome(factId: string): string | undefined {
+    factId = this.#standing(factId)
     const command = this.session.finalCommand(this.domain, factId) ?? this.session.provisionalCommands(this.domain).find(c => c.factId === factId)
     const [part] = command?.parts ?? []
     return part?.outcome === undefined ? undefined : part.outcome === 'accepted' ? 'accepted' : part.reason ?? 'refused'

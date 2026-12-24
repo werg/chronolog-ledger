@@ -75,6 +75,8 @@ export class FrameLane {
   }
 }
 
+/** A computer's timers are no more exact than this. */
+const TICK_MS = 10
 /** A clock that moves only when told to; timers run as it passes them. */
 export class ManualClock {
   private readonly timers = new Set<{ readonly at: number; readonly run: () => void }>()
@@ -87,13 +89,12 @@ export class ManualClock {
   }
   /** When the next one is due. */
   due(): number { return Math.min(...[...this.timers].map(x => x.at)) }
-  /** Go to the next timer due by `until` and run it; false when there is none. */
+  /** Go to the next moment by `until` that a timer is due and run all that are due then or right after (`TICK_MS`), so that none has heard what the others do; false when there is none. */
   next(until: number): boolean {
-    const [due] = [...this.timers].filter(x => x.at <= until).sort((a, b) => a.at - b.at)
-    if (!due) return false
-    this.t = Math.max(this.t, due.at)
-    this.timers.delete(due)
-    due.run()
+    const at = this.due()
+    if (at > until) return false
+    this.t = Math.max(this.t, Math.min(until, at + TICK_MS))
+    for (const timer of [...this.timers].filter(x => x.at <= this.t).sort((a, b) => a.at - b.at)) if (this.timers.delete(timer)) timer.run()
     return true
   }
 }

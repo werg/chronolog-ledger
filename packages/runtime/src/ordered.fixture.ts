@@ -99,9 +99,11 @@ export async function setup(kind: Kind, seats?: (m: readonly LedgerSession[]) =>
   const [from, to] = [keySigner(alice), keySigner(bob)], coin = asset(ref, from.principalId, { name: 'coin', supply: 'fixed' })
   await log.start(genesisOf({ assets: [coin], accounts: [{ owner: from.principalId, resourceId: coin.resourceId, amount: 100n }] }), seats?.(m))
   let count = 0
-  /** Alice pays `amount` to `payee`, written on the replica `on`. */
-  const send = async (on: LedgerSession, amount: bigint, payee = to.principalId, authorTimeMs = ++clock.t) =>
-    enter(on, signTransition({ ...ref, author: on.author }, { ...pay({ from: from.principalId, to: payee, resourceId: coin.resourceId, amount }), once: { id: onceNo(++count) } }, [from]), { commandId: `pay-${count}`, authorTimeMs })
+  /** Alice pays `amount` to `payee`, written on the replica `on`. One with a date of its own is never written again under another. */
+  const send = async (on: LedgerSession, amount: bigint, payee = to.principalId, authorTimeMs?: number) => {
+    clock.t++
+    return enter(on, signTransition({ ...ref, author: on.author }, { ...pay({ from: from.principalId, to: payee, resourceId: coin.resourceId, amount }), once: { id: onceNo(++count) } }, [from]), { commandId: `pay-${count}`, ...(authorTimeMs === undefined ? {} : { authorTimeMs }) })
+  }
   const balance = async (on: LedgerSession, who: Uint8Array) => (await on.balances(who)).get(toHex(coin.resourceId)) ?? 0n
   /** What a replica says of entries. */
   const says = (on: LedgerSession, ...ids: string[]) => ids.map(id => [on.status(id), on.outcome(id)])

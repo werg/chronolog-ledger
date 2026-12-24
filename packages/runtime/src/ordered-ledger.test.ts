@@ -70,9 +70,11 @@ describe.each(KINDS)('a ledger ordered by $name', kind => {
     for (const r of [a, ...m]) net.link(b, r)
     await net.settle()
     for (const r of [a, b, ...m]) {
-      expect(r.status(old.factId)).toBe('refused')
+      expect(r.session.factStatus(LEDGER_DOMAIN, old.factId)).toBe('refused')
       expect([await balance(r, from), await balance(r, to)]).toEqual([98n, 2n])
     }
+    // Whoever wrote it wrote it again: it comes after the others now, and there isn't that much left
+    expect([b.session.revisedWrite(old.factId) !== undefined, b.status(old.factId), b.outcome(old.factId)]).toEqual([true, 'final', 'row:too_little'])
   })
 
   it('starts a new replica from a checkpoint and goes on with the same order', async () => {

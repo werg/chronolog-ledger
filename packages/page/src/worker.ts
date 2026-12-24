@@ -19,6 +19,8 @@ export interface LedgerStatus {
   readonly accountProgram: Uint8Array | null
   /** This device's own principal, which its key signs for. */
   readonly me: Principal
+  /** What this device stopped at (`LedgerSession.stopped`): what came after it isn't counted here yet. Null: nothing. */
+  readonly stopped: LedgerSession['stopped']
 }
 /** An intent waiting for its person. `id` is its transition id (hex), so a proposal names exactly what will be signed. */
 export interface Proposal { readonly id: string; readonly body: IntentBody; readonly review: IntentReview }
@@ -100,7 +102,7 @@ export function ledgerExtension(options: LedgerOptions = {}) {
     const calls: LedgerCalls = {
       async status() {
         const refusal = await ledger.refusal()
-        return { refusal, ref: refusal === null ? await ledger.terms() : null, me, accountProgram: ledger.accountProgram }
+        return { refusal, ref: refusal === null ? await ledger.terms() : null, me, accountProgram: ledger.accountProgram, stopped: ledger.stopped }
       },
       async setUp(program, genesis = {}) {
         if (ledger.binding) throw refused('LEDGER_EXISTS', 'This page has a ledger already')

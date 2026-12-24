@@ -137,6 +137,8 @@ No member can write a payment for somebody else on either lane, since every repl
 
 **`LedgerSession.dispute()`** tells an app of this: which batch the histories part at, who signed both, and which entries this replica had shown as final and takes back, with their outcomes. Those are `provisional` again, and `readFinal` is `pending` with the reason `disputed`. There is no certified state and no checkpoint meanwhile. It can only happen when a third or more of the weight lies; under `ordered` and `replicated`, one member is enough.
 
+**`LedgerSession.stopped`** says what this replica itself stopped at: a fault of the device, or content or a key it lacks. What comes after it stays `provisional` here although the others settled it, so an app tells its person. A page's `status()` has it too.
+
 **Who governs is one thing, and who orders another.** The log keeps a list of the devices that sign for it (Chronolog's `docs/AUTHORITY_MODEL.md` §2.11), and only a step of the log changes that list or who orders.
 
 * *A log of a group.* `market` and `consensus` make one with `governedBy(devices)`: more than two thirds of the devices, each person counted once, must agree to a step. They also sign the state's roots. From the act that binds the ledger on, they decide together about its program and rules, and about who enters, writes and leaves (`GATED` in `voters.ts`). Whoever made the log can do none of it alone.
