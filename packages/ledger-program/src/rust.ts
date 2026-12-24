@@ -5,31 +5,35 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-/** The ledger's rules in Rust (`crates/ledger`), for suites and demos in this repository, which build them from their source. Node only. */
-export const CRATE = fileURLToPath(new URL('../../../crates/ledger/', import.meta.url))
-const WASM = 'wasm32-unknown-unknown'
-/** Set once the crate is built for a whole run of tests, whose workers would each wait for Cargo (`scripts/build-rust.ts`). */
+/** The ledger's rules and the contracts in Rust (`crates`), for suites and demos in this repository, which build them from their source. Node only. */
+export const CRATES = fileURLToPath(new URL('../../../crates/', import.meta.url))
+/** Set once all is built for a whole run of tests, whose workers would each wait for Cargo (`scripts/build-rust.ts`). */
 export const BUILT = 'LEDGER_RUST_BUILT'
-export function build(...what: string[]): void {
-  if (process.env[BUILT]) return
-  execFileSync('cargo', ['build', '--quiet', '--locked', '--release', ...what],
-    { cwd: CRATE, env: { CARGO_BUILD_JOBS: '4', ...process.env, CARGO_TARGET_DIR: CRATE + 'target', PATH: join(homedir(), '.cargo/bin') + ':' + process.env.PATH } })
+const done = new Set<string>()
+function once(command: string, args: readonly string[]): void {
+  const what = args.join(' ')
+  if (process.env[BUILT] || done.has(what)) return
+  execFileSync(command, args, { cwd: CRATES, env: { CARGO_BUILD_JOBS: '4', ...process.env, CARGO_TARGET_DIR: CRATES + 'target', PATH: join(homedir(), '.cargo/bin') + ':' + process.env.PATH } })
+  done.add(what)
 }
-/** Builds packages of the crate as modules, and says where they are. */
-export function buildModules<const T extends readonly string[]>(...names: T): { [K in keyof T]: string } {
-  build(...names.flatMap(name => ['-p', name]), '--target', WASM)
-  return names.map(name => CRATE + `target/${WASM}/release/${name.replaceAll('-', '_')}.wasm`) as { [K in keyof T]: string }
+/** The oracle for this machine; where it is. */
+export function buildOracle(): string {
+  once('cargo', ['build', '--quiet', '--locked', '--release', '-p', 'ledger-oracle'])
+  return CRATES + 'target/release/ledger-oracle'
+}
+/** A module of the rules (`ledger-module`, `ledger-worlds`), or a contract; where it is. */
+export function buildModule(kind: 'rules' | 'contracts', name: string): string {
+  once('./build.sh', [kind])
+  return CRATES + `target/wasm32-unknown-unknown/${kind === 'rules' ? 'release' : 'contract'}/${name.replaceAll('-', '_')}.wasm`
 }
 
 /** The contract of that name (`crates/contracts`), as anybody brings it to a ledger. */
 export function contract(name: string): Uint8Array {
-  const at = fileURLToPath(new URL('../../../crates/contracts/', import.meta.url))
-  if (!process.env[BUILT] && !built.size) execFileSync(fileURLToPath(new URL('../../../scripts/contracts.sh', import.meta.url)), ['build'])
-  const bytes = built.get(name) ?? new Uint8Array(readFileSync(at + `target/${WASM}/release/${name}.wasm`))
-  built.set(name, bytes)
+  const bytes = read.get(name) ?? new Uint8Array(readFileSync(buildModule('contracts', name)))
+  read.set(name, bytes)
   return bytes
 }
-const built = new Map<string, Uint8Array>()
+const read = new Map<string, Uint8Array>()
 
 /** A module of ours that takes bytes at `alloc` and gives bytes back. */
 export type Exports = { memory: WebAssembly.Memory; alloc(n: number): number } & Record<string, (...x: number[]) => bigint | number>

@@ -33,6 +33,6 @@ pub fn run(bytes: &[u8], units: u32, message: &[u8]) -> Option<Vec<u8>> {
 /// A program of `crates/contracts`, which `scripts/contracts.sh` builds.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn module(name: &str) -> std::rc::Rc<[u8]> {
-    let from = std::env::var("CONTRACTS").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../contracts/target/wasm32-unknown-unknown/release").into());
+    let from = std::env::var("CONTRACTS").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/wasm32-unknown-unknown/contract").into());
     std::fs::read(format!("{from}/{name}.wasm")).expect("the contracts have to be built first").into()
 }

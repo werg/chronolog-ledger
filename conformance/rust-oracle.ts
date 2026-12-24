@@ -2,15 +2,15 @@ import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fromHex, toHex } from '@chronolog-ledger/core'
-import { build, buildModules, CRATE, put, taken, type Exports } from '@chronolog-ledger/ledger-program/rust'
+import { buildModule, buildOracle, put, taken, type Exports } from '@chronolog-ledger/ledger-program/rust'
 import { oracle as open } from '@chronolog-ledger/ledger-program/world'
 
 /**
  * The ledger's rules in Rust (`crates/ledger`) for the suites: behind the Lean oracle's line format
  * (`crates/ledger/oracle`), for this machine and as a module, and as the program a replica runs (`crates/ledger/module`).
  */
-build('-p', 'ledger-oracle')
-export const [MODULE] = buildModules('ledger-module', 'ledger-worlds')
+const ORACLE = buildOracle()
+export const MODULE = buildModule('rules', 'ledger-module')
 
 /** The commands that Lean answers too. */
 export const RUST_COMMANDS = ['run', 'genesis', 'tx', 'statement'] as const
@@ -22,7 +22,7 @@ const record = process.env.LEDGER_ORACLE_RECORD
 export function native(command: RustCommand, lines: readonly Uint8Array[]): string[] {
   const input = lines.map(l => toHex(l) + '\n').join('')
   if (record) appendFileSync(join(record, command), input)
-  return execFileSync(CRATE + 'target/release/ledger-oracle', [command], { encoding: 'utf8', maxBuffer: 1 << 30, input }).trimEnd().split('\n')
+  return execFileSync(ORACLE, [command], { encoding: 'utf8', maxBuffer: 1 << 30, input }).trimEnd().split('\n')
 }
 
 const oracle = open(), utf8 = (s: string) => new TextEncoder().encode(s), text = (b: Uint8Array) => new TextDecoder().decode(b)

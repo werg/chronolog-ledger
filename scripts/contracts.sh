@@ -9,7 +9,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)/crates/contracts
 export PATH=$HOME/.cargo/bin:$PATH
 prove() { # prove NAME: writes what it finds to its own folder, and fails with the reason
-  local name=$1 dir=$here/target/proofs/$1 top; top="$(tr '[:lower:]' '[:upper:]' <<< "${name:0:1}")${name:1}"
+  local name=$1 dir=$here/../target/proofs/$1 top; top="$(tr '[:lower:]' '[:upper:]' <<< "${name:0:1}")${name:1}"
   rm -rf "$dir"; mkdir -p "$dir"; cp -r "$here/$name/src" "$here/$name/Cargo.toml" "$here/$name"/proof/*.lean "$dir/"; echo '[workspace]' >> "$dir/Cargo.toml"
   cd "$dir"
   { CARGO_TARGET_DIR=$dir/target PATH=$AENEAS:$PATH charon cargo --preset=aeneas -- --target wasm32-unknown-unknown && "$AENEAS/aeneas" -backend lean ./*.llbc -dest .; } > translate.out 2>&1 || { tail -n 20 translate.out; return 1; }
@@ -33,7 +33,7 @@ prove() { # prove NAME: writes what it finds to its own folder, and fails with t
   echo "$name: $n theorems"
 }
 for what in "${@:-build}"; do case $what in
-  build) (cd "$here" && cargo build --quiet --release --target wasm32-unknown-unknown) ;;
+  build) "$here/../build.sh" contracts ;;
   prove) : "${AENEAS:?the folder of charon and aeneas}" "${AENEAS_LEAN:?their Lean library}"; bad=0; jobs=()
     for p in "$here"/*/proof; do (prove "$(basename "$(dirname "$p")")") & jobs+=($!); done
     for j in "${jobs[@]}"; do wait "$j" || bad=1; done; [ $bad = 0 ] ;;
