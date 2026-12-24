@@ -8,7 +8,7 @@ It builds on Chronolog's designs `PROVEN_LOGS.md` and `STATE_TREE.md` (branch `p
 
 ## 1. In short
 
-- **One sequence for the whole log.** The authority's facts (who belongs, who may do what, who the committee is) are ordered in the same batches as the payments. Then there is one kind of finality. The authority needs no closings of its own, and nothing waits for `slackMs`.
+- **One sequence for the whole log.** The authority's facts (who belongs, who may do what, who the committee is) are ordered in the same batches as the payments. Then there is one kind of finality. The authority needs no closings of its own, and nothing waits for one.
 - **One batch is the unit** of ordering, signing and state root. A proof covers one batch or several in a row.
 - **Each payment runs once**, in its settled order. Before that a member only checks its signature and sets the amount aside.
 - **Each signature is checked once** in a process, on several threads. A payment carries one signature and not two.
@@ -37,7 +37,7 @@ Today's work beside that: a second signature for each payment, by the member who
 
 ## 3. Why the authority has closings, and how they go
 
-**What they are for.** Authority facts are ordered by the time their author states. Someone can always date a fact earlier than facts others already hold. So nobody knows which role counted at 12:00 until signers say "nothing dated before 12:00 is taken any more". That statement is the closing. `slackMs` is the time it leaves for facts on their way. The ledger has to wait for it, because a role taken away a moment ago must count.
+**What they are for.** Authority facts are ordered by the time their author states. Someone can always date a fact earlier than facts others already hold. So nobody knows which role counted at 12:00 until signers say "nothing dated before 12:00 is taken any more". That statement is the closing. It comes `quietMs` (0.5 s) after the last entry the signer heard of, which leaves time for facts on their way. The ledger has to wait for it, because a role taken away a moment ago must count.
 
 An ordered ledger has a better answer to the same question. Whether a role counted is a matter of place: the removal is before the payment in the sequence, or it is not. A committee that agrees on the order of payments can agree on the order of removals with the same signatures.
 
@@ -45,9 +45,9 @@ An ordered ledger has a better answer to the same question. Whether a role count
 
 | | Today | Then |
 | :-- | :-- | :-- |
-| Floor under finality | `slackMs`: 1 s, or 0.4 s with one orderer | None |
+| Floor under finality | `quietMs`: 0.5 s | None |
 | A removal acts on | Facts dated after it, once its window closed | Everything after it in the sequence |
-| A removed member who backdates | Can, within `slackMs` | Cannot: its fact comes later whatever date it bears |
+| A removed member who backdates | Can, back to the last closing | Cannot: its fact comes later whatever date it bears |
 | An admin's act made offline | Refused as late after the window | Acts when it is ordered, unless what it touches has changed since its author looked. Then it is refused, and the author is asked |
 | A right I have seen granted, my clock being slow | May be missing at the date I write | Counts: my fact names the height I saw |
 | A new committee | Rules about cuts, dates and who closes last | Orders from the height after the batch that names it |
@@ -71,7 +71,7 @@ The two faults this ledger found in Chronolog, an authority that could not chang
 4. *Several authority facts in one batch.* They run in the order the proposer lists them, each judged by the authority the one before it left. If two admins remove each other in one batch, the one listed first stays and the other's removal is refused, because its author is no admin any more. So the proposer picks the winner when both arrive within one interval. A fixed rule would take nothing from it: it could put one of the two into the next batch instead. And an order by hash would hand the choice to the authors, who can try hashes until one is low. The authority's own rules see to it that the last admin cannot be removed.
 5. *Dates.* Everything that runs out is compared with the batch's time, or an old date would revive it: payments, roles for a time, invitations, delegations. The payer's clock then decides nothing, and a payment has one `now` with all others of its batch. A proof needs that too. A fact dated after its batch is not ordered yet.
 6. *The page's other domains.* **There is one chain for the log, with one set of signers.** A domain that needs other signers is a log of its own, tied in by answers with evidence (`PROVEN_LOGS.md`). So a ledger under a committee stands beside a page and never inside it. A dead committee stops only its ledger, and no signer has to hold what belongs to others.
-   - A domain *in the order of its authors* (people work offline) asks what the authority was at a date. That is the authority after the last batch dated then or earlier. Its closings stand in the same chain: a batch names the facts of that domain that are decided, by root and count, `through` a time at least `slackMs` before the batch. So **`slackMs` stays there**, where it is of use. A domain that has to wait for a fact keeps its old `through`. No member votes against a batch because a fact is missing from it, or one late fact shown to one member could stop every domain. A proposer can therefore leave a fact out. But facts are listed as they arrive, and each proposer within `slackMs` can list it, so one honest one is enough. (Forced inclusion, spec 10, covers ordered domains only.) An unlisted fact is therefore always a reason to make a batch, also in a quiet log.
+   - A domain *in the order of its authors* (people work offline) asks what the authority was at a date. That is the authority after the last batch dated then or earlier. Its closings stand in the same chain: a batch names the facts of that domain that are decided, by root and count, `through` the latest date that its members have known for `quietMs`. So **a closing waits there**, where that is of use. A domain that has to wait for a fact keeps its old `through`. No member votes against a batch because a fact is missing from it, or one late fact shown to one member could stop every domain. A proposer can therefore leave a fact out. But facts are listed as they arrive, and each proposer until its date is closed can list it, so one honest one is enough. (Forced inclusion, spec 10, covers ordered domains only.) An unlisted fact is therefore always a reason to make a batch, also in a quiet log.
    - A *private domain* the signers cannot read: they sign its sealed entries and say "no state root". For this the envelope shows its date and is signed by its sender. So the signers can check date, sender and repeats, and nothing about the content. Readers drop an entry whose content bears another date. The price: such signers learn who writes when, and today's envelopes can hide the time. Chronolog has no such orderer today: one that cannot read orders nothing. A member who can read it signs the root, as in `PROVEN_LOGS.md`.
    - If the signers stand still, every domain stops becoming final. Writing and reading go on.
 7. *Withdrawals.* **In a domain with an order nobody can take an entry back, neither its author nor a moderator nor the voters.** Chronolog refuses it (`AUTHORITY_WITHDRAW_ORDERED`). Otherwise one person could stop a payment for good before it is final, and afterwards change a state that others have signed. What may enter depends on the entry and the chain alone, so that every member sees it alike.
@@ -294,7 +294,7 @@ Today is one member of four at 3 payments a second, batches of 1.8, 167–174 ms
 
 A phone may take two to three times as long; that is a guess, and has to be measured. So a browser can sign for a ledger at the rates of a village. At 100 payments a second it should follow and not sign, and a phone should take the committee's certificate, or a proof, for the payers' signatures. The person who pays also makes one signature.
 
-**Time to final** at 50 ms a hop, for a payment that comes alone: to a member, to the proposer, the proposal, two votes and the answer are six hops, 0.3 s. One orderer needs two, 0.1 s. Today `slackMs` alone is 1 s and 0.4 s.
+**Time to final** at 50 ms a hop, for a payment that comes alone: to a member, to the proposer, the proposal, two votes and the answer are six hops, 0.3 s. One orderer needs two, 0.1 s. Today the wait before the authority's closing alone is 0.5 s.
 
 ## 11. Attacks
 
@@ -324,7 +324,7 @@ A phone may take two to three times as long; that is a guess, and has to be meas
 
 | Change | Ordinary pages |
 | :-- | :-- |
-| The authority in one sequence | **Later, where one host signs for the page.** Then joins, roles and key changes need one signature. In ordered domains a removal acts in a moment. In a domain in the order of its authors the removed one can still date a write before the removal, until `slackMs` has passed. The questions in section 4 come first |
+| The authority in one sequence | **Later, where one host signs for the page.** Then joins, roles and key changes need one signature. In ordered domains a removal acts in a moment. In a domain in the order of its authors the removed one can still date a write before the removal, until that time is closed. The questions in section 4 come first |
 | One chain for all domains of a log | Yes. One signature covers them all, and evidence about a right needs one header |
 | A state kept once and not folded twice | Yes. Every reducer gains. It must be cheap to keep an earlier state, which the state tree gives |
 | Nothing runs before it is ordered | **No.** A page must show an edit at once, offline too. Its reducer runs on arrival |
@@ -332,7 +332,7 @@ A phone may take two to three times as long; that is a guess, and has to be meas
 | One signature a fact | Already so. Writes made together share one |
 | Bytes instead of hex | Yes, for every program that carries keys or signatures |
 | Signatures and certificates dropped after a time | Yes. A page starts from a checkpoint and never reads them again |
-| Closings as batches of the same chain | Yes, for domains in the order of their authors. Their `slackMs` stays. A quiet page signs nothing |
+| Closings as batches of the same chain | Yes, for domains in the order of their authors. There a closing still waits for what is on its way. A quiet page signs nothing |
 
 So the ledger is no special path. It is a page with an orderer whose program does not need to run early.
 

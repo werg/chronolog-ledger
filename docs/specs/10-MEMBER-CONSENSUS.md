@@ -4,13 +4,13 @@ Status: design for review, 23 December 2026. The main path is sections 3 to 7: m
 
 | Part | State |
 | :-- | :-- |
-| Signed chains, and windows that close by themselves (Chronolog's anchors, `market` in `packages/runtime/src/profiles.ts`) | Built |
+| Signed chains, and closings that come by themselves (Chronolog's anchors, `market` in `packages/runtime/src/profiles.ts`) | Built |
 | Voters govern the log, and no owner alone (`packages/runtime/src/voters.ts`) | Built |
 | In or out by topic, in one exchange (section 3) | Built and running in sessions in Chronolog (branch `joined`, `settles: 'topics'`), with a model of several topics and the Lean. The ledger's program says its topics and turns. The two haven't run together yet |
 | What settles a disagreement (one chain of settlements for each group, by Malachite) | Built and running (`place-voter.ts`) |
 | Presence that runs out (section 5) | Built and running in sessions in Chronolog, without a service (branch `joined`, `signers: { present }`). The rule is checked in a small group (`formal/tla/Presence.tla`). Not measured with many |
 | Groups and the draw | Built and running in sessions in Chronolog, without a service (branch `joined`), with twelve members in two groups. Who may open a number is checked in TLA+ (`formal/tla/Draw.tla`), the counts are calculated. One device reading the votes of 1,000 members on 1,000 open topics takes 0.5 ms a vote. Hundreds of sessions together aren't measured |
-| Votes by tag, to the own group only (section 6) | The keys of a pair, the way round a group and what outsiders go by are built and tested in Chronolog (branch `light-votes`). No session uses them yet |
+| Votes by tag, to the own group only (section 6) | Sessions use them, in a work tree of Chronolog that waits for votes without a signature of their own to be merged. Over a relay they don't go yet, and closings are still signed |
 | Final by account | Design ([14-TOPICS.md](14-TOPICS.md) §6) |
 | Option: agreement on batches (`consensus`, Malachite in Chronolog) | Built |
 | Option: what the next batch must contain, entries ordered while sealed | Design. The counting is proven (`formal/lean/ChronologLedger/Inclusion.lean`), the rule is checked in small committees (`formal/tla/ForcedInclusion.tla`) |
@@ -93,7 +93,7 @@ What this cannot see: two accounts of one person, or five voters who all rent fr
 - **Who may vote does not lie there.** Enrolling, being present and putting somebody out are entries of the authority, and count for a period only once they are final. If they counted on arrival, two devices could count different validators.
 - **Whose vote counts goes by the time voted about,** and not by the time of the vote. Whoever has left still owes, and may give, their votes about the time when they were there. Without that nothing after a change could ever be settled.
 - **No vote covers entries from both sides of a change of the rules** (Spec 12). The closing stops at the change and names the root under the old program, and the next stretch starts from it. So there is a signed state directly before the change, also in a ledger where nothing happens.
-- **In domains with a window** (section 4) a vote also has `closed`: everything dated up to *T* that I will ever list, I have listed. Whoever counts needs no clock and no round, only that and the listings. What the same validator lists later in its chain and dated up to *T* never lets anything in.
+- **In domains where histories do not fit** (section 4) a vote also has `closed`: everything dated up to *T* that I will ever list, I have listed. Whoever counts needs no clock and no round, only that and the listings. What the same validator lists later in its chain and dated up to *T* never lets anything in.
 - **`also` in a vote** says: I list the same as these votes. So with many validators a listing travels once. As long as one of the named votes is missing, this vote and all later ones of that validator count only as word on which others list something, neither for "in" nor for "out". An honest validator names only votes that it holds and passes on with its own.
 - **More votes never take back a decision.** Every deciding program is tested for that.
 - **The beginning:** the log's id is the hash of its genesis, and that names the program and the first voters. They settle the authority up to the first change, those named there go on, and so forth.
@@ -198,7 +198,7 @@ A closing is final when every topic is closed up to *T*: enough have closed, and
 
 **Hard to censor.** A validator names the earliest entry it holds, and whoever leaves one out can be seen. The liars alone cannot stop an entry that the honest ones hold. In a contested place a lying proposer can put another entry first. Then this one comes in the next place, or is dated anew.
 
-**Whose clock.** Each validator's own, and only for its own votes. A device's clock only dates what it writes. A validator votes for nothing dated further from its own clock than the window (`slackMs`), either way. So nobody can bring in something dated long ago.
+**Whose clock.** Each validator's own, and only for its own votes. A device's clock only dates what it writes. A validator votes for nothing dated further ahead of its own clock than `maxFutureSkewMs`, and nothing dated before the last closing can come in any more. So nobody can bring in something dated long ago.
 
 **Three answers, never two.** An entry is in, out or not decided. A device writes it again only when it is out, and never because time has passed.
 
@@ -237,9 +237,9 @@ A settlement of many places is as many of the model's steps at once, each with i
 
 ## 4. Domains where histories do not fit
 
-A page's domain may take entries that were written offline weeks ago, and a history does not go back. Such a domain keeps a **window**: each closer lists what arrives until `slackMs` after its date, and then says that the time is closed. An entry is in with enough listings, and out when so many have closed without it that this can no longer happen (`decideDomain`).
+A page's domain may take entries that were written offline weeks ago, and a history does not go back. There each closer lists what it has got, and `quietMs` after the last entry it heard of it says that the time is closed through the latest date. While entries keep coming it does so every `intervalMs`. An entry is in with enough listings, and out when so many have closed without it that this can no longer happen (`decideDomain`).
 
-**The gap today.** An entry comes just before its window closes. Half of the closers see it in time, half do not. Neither group is large enough, votes never change, and the entry stays undecided for good, with everything after it. One dishonest author can do that on purpose, and a slow connection does it by itself. It happened with two of three signers of an authority.
+**The gap today.** An entry comes just before its time is closed. Half of the closers see it in time, half do not. Neither group is large enough, votes never change, and the entry stays undecided for good, with everything after it. One dishonest author can do that on purpose, and a slow connection does it by itself. It happened with two of three signers of an authority.
 
 **The way out is step 2 of section 3,** with "in" or "out" as the question, asked about a whole closing at once. The same evidence and the same protocol, so there is one way for both. Rounds of handing on (after Dolev and Strong, `window-rounds.ts`) were built first and are given up: they take 2 × (*L* + 1) rounds always, and where closers were cut off from each other for longer than reckoned, an entry could still stay undecided for good.
 
@@ -327,17 +327,19 @@ If too few are present when a period ends, the last ones who counted go on count
 
 ### Votes by tag
 
-*(Design, being built.)* Nearly all of a vote is its signature: 3,648 bytes for a vote on one place, and 335 without it (measured). Inside a group nobody needs the signature while all goes well.
+*(Built for groups of 16 voters and more, in public domains.)* Nearly all of a vote is its signature: 3,648 bytes for a vote on one place, and 335 without it (measured). Inside a group nobody needs the signature while all goes well.
 
 1. **A vote goes to the own group only,** each voter speaking at most about once a second.
 2. **In place of the signature it carries a tag of 16 bytes for each recipient,** made with a key that only the two share. Somebody else can pass it on and can't forge it. It is the same entry with the same id, so nothing else changes: the rule of one exchange (section 3) reckons with liars who tell different things to different voters anyway.
-3. **One signature stands for all votes before it,** since each names the one before. A voter signs its last vote when a word of its own has been open for longer than an exchange, when a settlement needs a second try, for a root, and at the end of its period. So where anything goes wrong all is as with signed votes, only a little later.
+3. **One signature stands for all votes before it,** since each names the one before. A voter signs its last vote when a settlement begins, when somebody outside the group waits for an entry, for a root, and for each closing. That signature is over the same entry, so the vote keeps its id. So where anything goes wrong all is as with signed votes, only a little later.
 4. *A device stores a vote before it sends it,* as before. Otherwise it could say something else after a crash.
 5. **The key of a pair** comes from both sides: each sends the other one box for its wrap key (ML-KEM-768, 1.1 KB), once for good. The wrap keys stand in the authority, so nothing about it is signed. Until both boxes are there, the two use signed votes. *(`pair-keys.ts`, tested.)*
 6. **A vote goes round a ring.** No device is linked to all the others, and to hand all 500 tags to everybody would cost more than the signature. So each device passes the vote on to those it is linked to, with the tags only for those whom each is closest to. In a group of 500 with 14 links each, everybody gets it once, after 3.8 hops on average and 7 at most, with some 60 bytes of tags *(Chronolog's `vote-spread.ts`, run with the links that the mesh makes)*. Whoever is behind a device that keeps it back asks for it, and gets it signed.
 
+*Measured in sessions,* what one payment costs each device, the entry itself and all that goes with it: 9.4 kB with 16 voters who are all linked, and 12.5 kB with 24 on 8 links each. Signed it would be 118 kB for the 24. (Each new entry and vote goes over one link in full and is only named on the others. Before that, 16 voters cost 860 kB.) The keys of the pairs are 11 kB for each other voter, once.
+
 - *A tag proves nothing to a third,* since either of the two could have made it. Whoever has to show something shows a signature: to somebody who newly joins, to a reader outside, or of a liar.
-- *A payee outside the group gets the votes on their payment by tag as well,* since presence says which topics a device has joined. They count them like anybody in the group.
+- *Somebody outside the group who waits for a payment* says so, and for two seconds all voters sign what they say. That costs the group one signed vote each. Tags for payers and payees outside would be cheaper, since presence says which topics a device has joined *(not built)*.
 - *Everybody else hears of a closing from L + 1 of the group's members,* as many as it reckons with there and one more: each gives the same hash over the ids of what came in. *(Built, and tested in random networks with liars. Until sessions use it the vote that closes a time is signed.)*
   - *A member gives it only once all topics of its group are closed for it up to that time.* What came in is then the same for everybody (section 3), so honest members never give two. One who is slower gives it later, and whoever listens only waits. A different one is a lie.
   - *An entry over topics of two groups* stands in the hash of each, if it is in the histories of all topics of that group that it writes. It is in once the groups of all its topics have it, as for the members themselves.
@@ -427,7 +429,7 @@ On top comes 2 KB for each key the reader hasn't seen. A vote is reckoned at 3.7
 
 ## 7. When a payment is final
 
-When it is final in the payer's history, and the balance that is final covers this and all their earlier payments (Spec 14 §6). An app shows a payment at once, as *under way*, and as *paid* when it is final. A ledger for money sets `slackMs` to a few seconds. What was written offline for longer is dated anew.
+When it is final in the payer's history, and the balance that is final covers this and all their earlier payments (Spec 14 §6). An app shows a payment at once, as *under way*, and as *paid* when it is final. What was written offline for longer is dated anew.
 
 **Money that came a moment ago can still change its place.** As long as something dated earlier may come into the payee's topic, the payee's balance is right and the order in it isn't settled. So somebody can put off the moment from which nothing at all can change there, with small payments to the payee, until the next closing: about a minute. Each costs them one of their own payments, and no money is lost or refused by it.
 

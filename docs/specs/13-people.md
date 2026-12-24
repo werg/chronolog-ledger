@@ -34,9 +34,9 @@ It replaces what was a `person` or an `office` contract, and is now an `account`
 
 `H(tag, a, b …)` is SHA-256 over the UTF-8 bytes of the tag and then the parts, as they are. CBOR is the ledger's strict CBOR. An id has 32 bytes. An amount has 32 bytes with the highest first. Numbers in the fixed records of §2 and §6.6 stand with the lowest byte first, as in the tree. All lists that are called sorted are sorted by bytes or by number, and nothing is in them twice.
 
-**Somebody has to close.** Everything here about removed devices and waiting times holds for what is final, and something is final only when nothing earlier can come any more. Two ways give that: windows that the members present close, and an agreed order. For the second, **one key is enough**: an owner's device, Namlu or another service, or a committee.
+**Somebody has to close.** Everything here about removed devices and waiting times holds for what is final, and something is final only when nothing earlier can come any more. Two ways give that: closings by the members present, and an agreed order. For the second, **one key is enough**: an owner's device, Namlu or another service, or a committee.
 
-- *With windows* everybody dates their own entries. A device can date one back by as much as the window is open (`slackMs`, a few seconds for money), and no further.
+- *With closings* everybody dates their own entries. A device can date one back to the last closing, and no further. Where money is held that is at most a minute ago, since time closes there by the calendar (`settles: 'topics'`, Spec 10). On a page where nobody writes it can be long ago.
 - *In an agreed order* a single orderer who lies can leave entries out and date batches as they like, within what Spec 12 §4 says. So they could shorten a waiting time or open a new day early. They can never sign for a person, change a person's devices or move money.
 - *Where nobody closes anything*, a removed key can date an entry before its removal for ever. The runtime refuses a price there (`PRICE_NEEDS_CLOSING`). Without a price it warns whoever binds such a ledger (`LEDGER_WITHOUT_CLOSING`), and says it to everybody who opens it.
 
