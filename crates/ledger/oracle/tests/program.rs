@@ -389,7 +389,7 @@ fn whoever_is_shown_a_step_finds_the_same() {
             assert_eq!(t.edit_keys.is_some(), private > 0 && accepted, "{}", judged.code);
             // A judge is somebody with nothing of the state
             let judge = |evidence: &[u8], keys: Option<&[u8]>, committed: Option<&Id>| Host::default().judge(&Shelf::default(), &place, &state, fact, evidence, keys, committed);
-            let uses: Vec<String> = Host::default().bound(&place, &[&fact.payload]).remove(0).1.into_iter().map(|(name, _)| name).collect();
+            let uses: Vec<String> = Host::default().bound(&place, &[&fact.payload]).remove(0).uses.into_iter().map(|(name, _)| name).collect();
             let right: Vec<Option<Id>> = uses.iter().map(|name| after.get(name).copied()).collect();
             let roots = |f: &mut Fields| f.maps("topics", |t| t.some::<Id>("root")).unwrap();
             let says = |answer: &[u8]| Fields::open(answer).map(|mut f| { f.text("kind").unwrap(); f.text("says").unwrap().to_owned() }).unwrap();

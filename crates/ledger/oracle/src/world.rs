@@ -5,7 +5,7 @@ use crate::host::{Fact, Host, Known, Place, Shelf, State, Verify, Wants};
 use crate::Rowed;
 use chronolog_tree::nodes::Nodes;
 use chronolog_tree::{layout, Edit, Error, Store, What};
-use ledger::cbor::{decode, Cbor, Malformed, Read};
+use ledger::cbor::{decode, write_bytes, Cbor, Malformed, Read};
 use ledger::entry::ShownEntry;
 use ledger::findings::{Above, TopicRoot};
 use ledger::ids::Id;
@@ -216,7 +216,7 @@ impl World {
             "bound" => {
                 let place = place(&mut f)?;
                 let bound = self.host.bound(&place, &[f.bytes("payload")?]).remove(0);
-                Map::new().number("fuel", bound.0).encode()
+                Map::new().number("fuel", bound.fuel).list("signers", &bound.signers, |id, out| write_bytes(out, id)).encode()
             }
             // An entry in which somebody brings a payload, with nothing yet where its signature goes, and what is to be signed
             "entry" => {

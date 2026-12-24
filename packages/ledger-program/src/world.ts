@@ -148,9 +148,11 @@ export interface Outcome {
   readonly state: LedgerState
   readonly shown: { readonly above: Above; readonly witness: Uint8Array } | null
 }
-/** The most a transaction with this payload can count, as the program tells before anything is looked up. */
-export const boundOf = (rules: LedgerRules, payload: Uint8Array): bigint =>
-  expectTag(ask('bound', 0, { log: rules.logId, domain: rules.domainId, config: rules.config, payload }).fuel!, 'uint').value
+/** What the program tells of a payload before anything is looked up: the most it can count, and whose signatures it holds beside its author's, so whose keys a log needs to take it in. */
+export function boundOf(rules: LedgerRules, payload: Uint8Array): { readonly fuel: bigint; readonly signers: readonly Bytes32[] } {
+  const r = ask('bound', 0, { log: rules.logId, domain: rules.domainId, config: rules.config, payload })
+  return { fuel: expectTag(r.fuel!, 'uint').value, signers: expectTag(r.signers!, 'array').items.map(raw) }
+}
 /** A row of a certified state, or that it is missing there, ready to use on another ledger. */
 export function proveRow(state: LedgerState, certified: Certified, row: ImportedRow): LedgerImport {
   const key = row.kind === 'state' ? stateKey(row.thing, row.rowKey) : row.kind === 'account' ? balanceKey(row.principalId, row.resourceId) : markKey(topic('account', row.actor), { kind: 'import', importId: row.importId })

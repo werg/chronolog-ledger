@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Transaction, transactionHash } from '@chronolog-ledger/core'
+import { toHex, Transaction, transactionHash } from '@chronolog-ledger/core'
 import { decide } from './account.js'
 import { closeVault, committeeRow, deposit, handOver, leaveClaims, missingRow, payExit, returnDeposit, showState, takeClaim } from './bridge.js'
 import { askAbout, closeQuestion, followWatch, leastWait, postKey, request, withdraw, type Asks } from './watch.js'
@@ -104,6 +104,8 @@ describe('a ledger that is checked', () => {
   })
   it('has to say what became of what was asked for here', () => {
     const w = new World(), wish = w.away.request(leaveClaims(w.claims, w.b, { name: name(2), from: B, to: B, amount: 50n })), input = transactionHash(Transaction.encode(wish)), wants: Asks = { kind: 'omitted', input }
+    // Home's log needs the keys of all who signed it, so that whoever has to can show why it was refused
+    expect(w.home.signersOf({ ...request(w.watch, wish), signers: [B] })).toEqual([...new Set([B, ...wish.intent.body.signers].map(toHex))].sort())
     w.home.apply({ ...request(w.watch, wish), signers: [B] })
     expect(w.code({ ...request(w.watch, wish), signers: [B] })).toBe('ask:no(2)')
     w.home.apply(w.post(1))

@@ -1,5 +1,5 @@
 import {
-  attestationHash, certificateOf, CHECKABLE_FUEL, committeeConfigHash, contentRef, Definition, encodeBalance, equalBytes, ledgerConfig, Marked, mldsa65PublicKeyFromSeedSync, onceId, sha256, suppliedAsset, SupplyRecord, thingId, toHex, Transaction, txId, utf8,
+  attestationHash, certificateOf, CHECKABLE_FUEL, committeeConfigHash, contentRef, Definition, encodeBalance, equalBytes, ledgerConfig, Marked, mldsa65PublicKeyFromSeedSync, onceId, Payload, sha256, suppliedAsset, SupplyRecord, thingId, toHex, Transaction, txId, utf8,
   type Attestation, type CommitteeConfig, type ImportedRow, type IntentBody, type LedgerConfig, type LedgerImport, type LedgerRules,
 } from '@chronolog-ledger/core'
 import { contract } from '@chronolog-ledger/ledger-program/rust'
@@ -140,7 +140,12 @@ export class TestLedger {
     const { transaction, evidence } = this.sign(plan)
     return this.submit(transaction, evidence)
   }
-  bound(payload: Uint8Array): bigint { return boundOf(this.rules, payload) }
+  bound(payload: Uint8Array): bigint { return boundOf(this.rules, payload).fuel }
+  /** Whose signatures a plan brings beside that of who enters it, by names in hex. */
+  signersOf(plan: IntentPlan): string[] {
+    const { transaction, evidence } = this.sign(plan)
+    return boundOf(this.rules, Payload.encode({ transaction: Transaction.encode(transaction), evidence })).signers.map(toHex)
+  }
   /** What another ledger may import of this one: a row of its state as attested by `committee` with the keys of `signers`. */
   export(row: ImportedRow, committee: CommitteeConfig, signers: readonly Signer[], more: Partial<Attestation> = {}): LedgerImport {
     const attestation: Attestation = { logId: this.ref.logId, domainId: this.ref.domainId, contractHash: new Uint8Array(32), committeeConfigHash: committeeConfigHash(committee), executedThroughMs: this.now, domainStateRoot: this.state.root, ...more }

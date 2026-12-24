@@ -4,10 +4,10 @@ use crate::cbor::{decode, decode_part, encode};
 use crate::entry::ShownEntry;
 use crate::ids::{prefixed, DomainId, Id};
 use crate::imports::{ImportedRow, LedgerImport};
-use crate::quorum::Certified;
+use crate::quorum::{signing, Certified};
 use crate::types::{IntentBody, SignedStatement, TransitionIntent};
 use crate::{choice, record};
-use alloc::{rc::Rc, vec::Vec};
+use alloc::{collections::BTreeSet, rc::Rc, vec::Vec};
 
 record! { Home { log_id: Id = "logId", domain_id: DomainId = "domainId", } }
 record! {
@@ -156,6 +156,44 @@ choice! {
             edit_keys: Option<Rc<[u8]>> = "editKeys", committed: Option<Id> = "committed"
         },
     }
+}
+
+/// The members whose signatures make it a certificate; nobody's if it is none, since then none is looked at.
+fn members_in(x: &Certified) -> impl Iterator<Item = &Id> {
+    signing(x).unwrap_or_default().into_iter().map(|m| &m.id)
+}
+/// Whose signatures a transaction holds: on what it is to do, on its statements, and on the states it brings rows of.
+fn signers_in(t: &Transaction) -> impl Iterator<Item = &Id> {
+    let own = t.intent.body.signers.iter().zip(&t.intent.signatures).filter_map(|(id, signature)| signature.as_ref().map(|_| id));
+    let said = t.statements.iter().flat_map(|s| s.core.signers.iter().zip(&s.signatures).map(|(id, _)| id));
+    own.chain(said).chain(t.imports.iter().flat_map(|x| members_in(&x.certified)))
+}
+/// Whose signatures a transaction and what it shows hold, beside its author's own, each once. A log takes it in only when it has all their keys: then
+/// everybody who runs it can tell of each whether it is right, and nobody has to wait for a key that there never was. Nor can a transaction of somebody
+/// unknown be brought before another ledger that would have to show why it was refused.
+pub fn signers(t: &Transaction, evidence: &[Rc<[u8]>]) -> BTreeSet<Id> {
+    let mut all: BTreeSet<Id> = signers_in(t).copied().collect();
+    for raw in evidence {
+        let bytes = match decode_part(raw) {
+            Ok(Evidence::Signed { certified }) => {
+                all.extend(members_in(&certified));
+                continue;
+            }
+            Ok(Evidence::Step { input, .. }) => match decode::<StepInput>(&input) {
+                Ok(s) => {
+                    all.insert(s.entry.by);
+                    s.transaction
+                }
+                Err(_) => continue,
+            },
+            Ok(Evidence::Refused { transaction, .. } | Evidence::Carried { transaction }) => transaction,
+            _ => continue,
+        };
+        if let Ok(t) = decode::<Transaction>(&bytes) {
+            all.extend(signers_in(&t));
+        }
+    }
+    all
 }
 
 /// A row of a thing's state: whose, and under which key.

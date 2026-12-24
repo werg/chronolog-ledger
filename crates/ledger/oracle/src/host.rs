@@ -5,7 +5,8 @@ use ledger::messages::{write_nodes, Fields, Map, NewNode};
 use ledger::program::Program;
 use ledger::tree::Tree;
 use ledger::work::UNIT;
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A ledger's state: the root of each topic with something in it, by name.
 pub type State = BTreeMap<String, Id>;
@@ -139,8 +140,19 @@ impl Known {
         node
     }
 }
+/// What the program says of a fact before anybody runs it.
+pub struct Bound {
+    pub fuel: u64,
+    pub uses: Vec<(String, String)>,
+    /// Whose signatures it holds beside its author's.
+    pub signers: Vec<Vec<u8>>,
+}
 /// The hash by which a ledger's rules name the program that is here. Any other is one that nobody has.
 pub const MODULE: Id = [7; 32];
+thread_local! {
+    /// Whose signatures were asked for, by any instance, until somebody looks whether that was to be expected.
+    static WANTED: RefCell<BTreeSet<Vec<u8>>> = const { RefCell::new(BTreeSet::new()) };
+}
 /// What the program here answers when another ledger asks it. It has the same host to ask, and nothing of the state.
 pub fn other(verify: Verify, message: &[u8]) -> Option<Vec<u8>> {
     let (mut host, nothing) = (Host::with(verify), Shelf::default());
@@ -162,6 +174,8 @@ pub struct Host {
     facts: usize,
     /// What other programs answer: by module.
     pub others: HashMap<Id, Box<Other>>,
+    /// Whose signatures the facts of the open run hold: a log has their keys, and nobody else's that it could be sure of.
+    signers: Option<BTreeSet<Vec<u8>>>,
     /// The programs of things that the open call has given.
     modules: HashMap<Id, Vec<u8>>,
     /// Nodes that were given in all, how often something was asked, and how many signatures.
@@ -182,7 +196,7 @@ pub type Runs = fn(module: &[u8], units: u32, message: &[u8]) -> Option<Vec<u8>>
 impl Default for Host {
     fn default() -> Self {
         Self {
-            program: Program::default(), known: Known::default(), verify: |by, message, signature| sign(by, message) == signature, runs: crate::things::run, open: Vec::new(), facts: 1, others: HashMap::new(), modules: HashMap::new(),
+            program: Program::default(), known: Known::default(), verify: |by, message, signature| sign(by, message) == signature, runs: crate::things::run, open: Vec::new(), facts: 1, others: HashMap::new(), signers: None, modules: HashMap::new(),
             given: 0, late: 0, asked: 0, checked: 0, said: None, mistakes: None, gives_up: false,
         }
     }
@@ -246,6 +260,7 @@ impl Host {
             let nodes: Vec<Need> = f.maps("nodes", |n| Ok((n.get::<u32>("topic")? as usize, n.get("digest")?, n.some("from")?, n.some("at")?, n.some("wrong")?.unwrap_or(false)))).unwrap();
             let signatures: Vec<bool> = f.maps("signatures", |s| {
                 let (by, message, signature) = (s.bytes("by")?, s.bytes("message")?, s.bytes("signature")?);
+                WANTED.with_borrow_mut(|all| all.insert(by.to_vec()));
                 Ok((self.verify)(by, message, signature))
             }).unwrap();
             for bytes in f.list("modules", |r| Ok(r.bytes()?.to_vec())).unwrap() {
@@ -288,6 +303,12 @@ impl Host {
                 Some(units) => (self.runs)(&self.modules[module], *units, message),
                 None => self.others.get(module).and_then(|other| other(message)),
             }).collect();
+            // Also of those that another program asked for just now
+            let wanted = WANTED.take();
+            match &self.signers {
+                Some(all) => assert!(wanted.is_subset(all), "nobody said that this one signs"),
+                None => WANTED.with_borrow_mut(|all| all.extend(wanted)),
+            }
             let more = Map::of("more").some("nodes", &bytes, |(b, named), out| {
                 let node = Map::new().bytes("bytes", b);
                 if *named { node.list("content", &[[0u8; 32]], |c, out| write_bytes(out, c)) } else { node }.write(out);
@@ -392,7 +413,7 @@ impl Host {
         self.done(shelf, &answer, &mut State::new())
     }
     /// The topics that each payload can reach and how, and what it counts at most.
-    pub fn bound(&mut self, place: &Place, payloads: &[&[u8]]) -> Vec<(u64, Vec<(String, String)>)> {
+    pub fn bound(&mut self, place: &Place, payloads: &[&[u8]]) -> Vec<Bound> {
         let fact = |payload: &&[u8], out: &mut Vec<u8>| Map::new().bytes("payload", payload).bytes("seal", &[]).write(out);
         let answer = self.call(&place.message("bound", false).list("facts", payloads, fact).encode());
         let mut f = Fields::open(&answer).unwrap();
@@ -404,7 +425,9 @@ impl Host {
             })?;
             assert!(uses.windows(2).all(|two| two[0].0 < two[1].0));
             assert!(f.get::<u64>("room")? >= 16 << 20);
-            Ok((f.get("fuel")?, uses))
+            let signers = f.list("signers", |r| Ok(r.bytes()?.to_vec()))?;
+            assert!(signers.windows(2).all(|two| two[0] < two[1]));
+            Ok(Bound { fuel: f.get("fuel")?, uses, signers })
         }).unwrap()
     }
     pub fn run(&mut self, shelf: &mut Shelf, place: &Place, state: &State, facts: &[Fact], wants: Wants) -> Done {
@@ -412,10 +435,12 @@ impl Host {
         let bounds = self.bound(place, &facts.iter().map(|f| &f.payload[..]).collect::<Vec<_>>());
         // Each with whether anybody looks what is there
         let mut topics = BTreeMap::<String, bool>::new();
-        for (name, how) in bounds.iter().flat_map(|(_, uses)| uses) {
+        for (name, how) in bounds.iter().flat_map(|b| &b.uses) {
             *topics.entry(name.clone()).or_default() |= how != "add" || !wants.merges;
         }
         self.open = topics.keys().cloned().collect();
+        WANTED.take();
+        self.signers = Some(facts.iter().filter_map(|f| f.author.clone()).chain(bounds.iter().flat_map(|b| b.signers.clone())).collect());
         let named: Vec<Vec<u8>> = topics.iter().map(|(name, seen)| if *seen { place.topic(name, state.get(name), true) } else { Map::new().text("name", name).value("unseen", &true) }.encode()).collect();
         self.facts = facts.len();
         let message = place.message("run", true).number("sinceMs", facts.first().map_or(0, |f| f.at_ms)).list("facts", facts, Fact::write).value("each", &wants.each);
@@ -424,7 +449,7 @@ impl Host {
         let message = if wants.trace == Some("evidence") { message.value("neighbours", &true) } else { message };
         let ready = self.send(shelf, &message.encode());
         assert_eq!(kind(&ready), "ready", "{:?}", String::from_utf8_lossy(&ready));
-        let judged: Vec<Judged> = facts.iter().zip(&bounds).map(|(_, (most, _))| {
+        let judged: Vec<Judged> = facts.iter().zip(&bounds).map(|(_, Bound { fuel: most, .. })| {
             let answer = self.next(shelf);
             let mut f = Fields::open(&answer).unwrap();
             assert_eq!(f.text("kind").unwrap(), "judged", "{:?}", String::from_utf8_lossy(&answer));
@@ -436,6 +461,7 @@ impl Host {
         let before = self.given;
         let answer = self.next(shelf);
         self.late = self.given - before;
+        self.signers = None;
         let mut done = Done { judged, ..self.done(shelf, &answer, &mut state) };
         // What only came in, in the order of the facts
         let mut adds = BTreeMap::<String, Vec<Vec<u8>>>::new();
@@ -462,7 +488,8 @@ impl Host {
     }
     /// What it says of a step, in its own words.
     pub fn judge(&mut self, shelf: &Shelf, place: &Place, state: &State, fact: &Fact, evidence: &[u8], keys: Option<&[u8]>, committed: Option<&Id>) -> Vec<u8> {
-        self.open = self.bound(place, &[&fact.payload]).remove(0).1.into_iter().map(|(name, _)| name).collect();
+        self.signers = None;
+        self.open = self.bound(place, &[&fact.payload]).remove(0).uses.into_iter().map(|(name, _)| name).collect();
         let topics: Vec<Vec<u8>> = self.open.iter().map(|name| place.topic(name, state.get(name), false).encode()).collect();
         self.facts = 1;
         let message = place.message("judge", false).list("topics", &topics, |t, out| out.extend(t)).put("fact", |out| fact.write(out)).bytes("evidence", evidence);

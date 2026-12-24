@@ -18,7 +18,7 @@ A message is canonical CBOR: a map with texts as keys. `kind` names it. Bytes ar
 | Asked | With | Answered |
 |---|---|---|
 | `about` | | `about`: its interfaces (`ledger/read/1` for `query`, `ledger/rows/1` for `changes`, and `ledger/transaction/1`, the form of what it takes), what it `adopts` ([12-CHANGING-THE-PROGRAM.md](12-CHANGING-THE-PROGRAM.md)), its `guard` (§5), and `approves: true`: no entry counts unless its author agreed to its command |
-| `bound` | `facts`: each `payload` and `seal` | `bounds`, for each: `fuel`, the most it can count; `room`, the most memory it can take; `uses`, the topics it can reach, each with `read`, `write` or `add` |
+| `bound` | `facts`: each `payload` and `seal` | `bounds`, for each: `fuel`, the most it can count; `room`, the most memory it can take; `uses`, the topics it can reach, each with `read`, `write` or `add`; `signers`, by id, whose signatures it holds beside its author's |
 | `start` | `genesis` | `topics`: the names of those it begins with; asked again with these, `done`. Or `refused` |
 | `run` | `topics`, `facts`, `sinceMs`, `each`, `trace`, `neighbours` | `done` |
 | `merge` | `topic`, `adds`: what was only added to it meanwhile | `done` |
@@ -96,7 +96,7 @@ The judge learns the rows of this one transaction and never gets the state's own
 | A mebibyte of signers, or of statements | 227 to 253 |
 | 64 accounts | 207 |
 | Things that lay rows and pay | 184 |
-| `bound` itself, at worst | 189 |
+| `bound` itself, at worst | 193 |
 | **Everyday transactions, for comparison** | **around 220** |
 
 What a contract computes isn't in here. An ask names how many units its program may take, each of 500 instructions, and Chronolog's host holds it to that ([Spec 04 §5](04-PROGRAMS.md)).
@@ -108,6 +108,8 @@ What a contract computes isn't in here. An ask names how many units its program 
 **Hitting the guard does not stop a device.** Chronolog's host runs the entry again alone with twice as much, and if that isn't enough its outcome is `program:work_limit`. That is the only outcome that Lean and a proof can't check, since it is about a compiled module. It changes no state.
 
 **Whoever orders bounds the sum of fuel, for each batch and for each author in it.** The limits so far are for one transaction and don't keep one sender from filling a batch. What goes over waits for a later batch. *Waiting is not harmless:* an entry kept out for longer than the domain's window comes in as `late`, and such a payment does not happen. So whoever fills the batches could stop others that way. The bound for each author is there against that.
+
+**Whose keys a log needs, `bound` says too** (`signers`): of those who signed the body, a statement or a state it brings, and of those who signed something in its evidence. *A log takes an entry in only when it has all their keys.* No program can tell a key that is still on its way from one that never was, so without this rule somebody could name a signer who doesn't exist, and once that entry is ordered every replica would wait for ever. A program asks about no one else (the suites check it on every transaction they make). If another ledger's program does, home has no answer from it, which shows nothing for either side.
 
 **An open ledger needs a price beyond that.** Where anybody can make new keys for nothing, a bound for each author bounds nobody ([13-people.md](13-people.md) §8).
 

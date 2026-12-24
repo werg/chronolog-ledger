@@ -1,7 +1,7 @@
 //! The ledger as a batch program (Spec 11): messages in, messages out. An instance keeps nothing that matters. It may be thrown away at any time, and a
 //! new one gives the same answers.
 use crate::cbor::{decode, decode_part, encode, ensure, Malformed, Read, MAX_PART_BYTES};
-use crate::findings::{looked_up, Home, Transaction};
+use crate::findings::{looked_up, signers, Home, Transaction};
 use crate::genesis::{start, Place};
 use crate::ids::{sha256, signed_payload, DomainId, Id};
 use crate::imports::{ImportedRow, LedgerImport};
@@ -79,13 +79,15 @@ pub struct Bound {
     pub room: u64,
     /// The topics it can reach.
     pub uses: Uses,
+    /// Whose signatures it holds beside its author's.
+    pub signers: BTreeSet<Id>,
 }
 pub fn bound(max_fuel: u64, payload: &[u8]) -> Bound {
     match open_payload(max_fuel, payload) {
-        Err((_, fuel)) => Bound { fuel, room: size::room(payload.len(), 0), uses: Uses::default() },
+        Err((_, fuel)) => Bound { fuel, room: size::room(payload.len(), 0), uses: Uses::default(), signers: BTreeSet::new() },
         Ok(x) => {
             let b = &x.transaction.intent.body;
-            Bound { fuel: work::count(b, x.bytes, &x.evidence), room: size::room(payload.len(), size::most_rows(b, x.named.looks.len())), uses: x.named.uses }
+            Bound { fuel: work::count(b, x.bytes, &x.evidence), room: size::room(payload.len(), size::most_rows(b, x.named.looks.len())), uses: x.named.uses, signers: signers(&x.transaction, &x.evidence) }
         }
     }
 }
@@ -479,17 +481,18 @@ impl Program {
                 let facts = f.maps("facts", |f| {
                     let (payload, seal) = (f.bytes("payload")?, f.bytes("seal")?);
                     let bytes = payload.len() + seal.len();
-                    Ok(if seal.is_empty() { bound(max, payload) } else { Bound { fuel: work::of_bytes(bytes, &[]), room: size::room(bytes, 0), uses: Uses::default() } })
+                    Ok(if seal.is_empty() { bound(max, payload) } else { Bound { fuel: work::of_bytes(bytes, &[]), room: size::room(bytes, 0), uses: Uses::default(), signers: BTreeSet::new() } })
                 })?;
                 f.end()?;
-                let one = |Bound { fuel, room, uses }: &Bound, out: &mut Vec<u8>| {
+                let one = |Bound { fuel, room, uses, signers }: &Bound, out: &mut Vec<u8>| {
                     let uses: Vec<(String, How)> = uses.iter().map(|(topic, how)| (topic.name(), how)).collect();
                     let uses = Map::new().number("fuel", *fuel).number("room", *room).list("uses", &uses, |(name, how), out| {
                         crate::cbor::head(out, 4, 2);
                         crate::cbor::write_text(out, name);
                         crate::cbor::write_text(out, how.name());
                     });
-                    uses.write(out);
+                    let signers: Vec<&Id> = signers.iter().collect();
+                    uses.list("signers", &signers, |id, out| crate::cbor::write_bytes(out, *id)).write(out);
                 };
                 Ok(Map::of("bounds").list("facts", &facts, one).encode())
             }

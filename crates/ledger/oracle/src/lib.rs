@@ -179,7 +179,7 @@ fn refused(code: &str, stage: u8, fuel: u64) -> Answer {
 /// Runs a step on the state and writes what it leaves; none for a fault, which no request of the suites causes, and
 /// for a step that counts more than its bytes said.
 fn run(q: &mut Request, s: &Step, noted: &Noting) -> Option<Answer> {
-    let Bound { fuel: most, room, uses } = bound(s.max_fuel, &s.payload);
+    let Bound { fuel: most, room, uses, .. } = bound(s.max_fuel, &s.payload);
     q.state.open(uses.iter().map(|(topic, _)| *topic)).ok()?;
     if let Ok(x) = open_payload(s.max_fuel, &s.payload) {
         let (state, b) = (State { log_id: &q.log_id, domain_id: &q.domain_id, tables: &q.state.topics }, &x.transaction.intent.body);
@@ -341,7 +341,7 @@ fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown:
         let place = host::Place { log: q.log_id, domain: q.domain_id.to_string(), creator: [0; 32], module: host::MODULE, config, keys: vec![] };
         let fact = host::Fact { id: s.fact.id, at_ms: s.fact.at_ms, author: s.fact.author.as_ref().map(|key| key.to_vec()), payload: s.payload.to_vec() };
         host.said = Some(Vec::new());
-        let most = host.bound(&place, &[&fact.payload])[0].0;
+        let most = host.bound(&place, &[&fact.payload])[0].fuel;
         let mut done = host.run(shelf, &place, &state, &[fact], host::Wants { trace: shown.then_some("evidence"), ..host::Wants::default() });
         let own = run(&mut q, s, &Noting::default())?;
         let judged = &done.judged[0];
