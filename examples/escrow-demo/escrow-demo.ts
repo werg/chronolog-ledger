@@ -173,7 +173,7 @@ export async function settleEscrowed({ clock, p, ...world }: Purchase, escrow: T
 export const payout = (escrow: Thing, branch: 'Release' | 'Refund') => ({ kind: 'state', thing: escrow.thing, rowKey: rightKey(branch === 'Release' ? ESCROW_RIGHTS.release : ESCROW_RIGHTS.expire) } as const)
 /** Whom that was paid to and how much, from the row. */
 export const paidTo = (row: Uint8Array): { readonly to: string; readonly amount: bigint } => { const { terms, taken } = Right.decode(row); return { to: toHex(terms.to!), amount: taken.all } }
-/** All of a replica's ledger in one hash. */
+/** All of a replica's log in one hash: what came of each entry, the refused ones too, and the state. */
 export function ledgerRoot({ session }: LedgerSession): string {
   const snapshot = session.captureSnapshot()
   try { return snapshot.stateRoot } finally { session.releaseSnapshot(snapshot.pinId) }

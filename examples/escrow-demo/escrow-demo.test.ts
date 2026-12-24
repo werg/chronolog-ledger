@@ -46,11 +46,13 @@ describe('escrow on a hostless page log', () => {
   it('refunds only from the deadline on and releases only before it, leaving the escrow as it was', async () => {
     const world = await openPurchase()
     const { agreement } = await draftAgreement(world)
-    const { escrow, result } = await fund(world, agreement), before = ledgerRoot(world.alice), at = async (branch: 'Release' | 'Refund', ms: number) => (await settleEscrowed(world, escrow, branch, ms)).outcome
+    const { escrow, result } = await fund(world, agreement), rows = () => world.alice.read(payout(escrow, 'Release'), payout(escrow, 'Refund')), before = await rows(), at = async (branch: 'Release' | 'Refund', ms: number) => (await settleEscrowed(world, escrow, branch, ms)).outcome
     expect(result.outcome).toBe('accepted')
     expect([await at('Refund', 499), await at('Release', 500)]).toEqual(['ask:no(4)', 'ask:no(4)'])
-    expect(ledgerRoot(world.alice)).toBe(before)
+    // The log's history lists both, and the escrow knows nothing of them
+    expect(await rows()).toEqual(before)
     expect(await at('Refund', 500)).toBe('accepted')
+    expect(await rows()).not.toEqual(before)
   })
 
   it('refuses a double spend: sequentially on one replica, and concurrently on two, where both converge on the earlier spend', async () => {
