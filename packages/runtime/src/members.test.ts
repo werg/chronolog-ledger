@@ -15,10 +15,10 @@ afterEach(async () => { for (const n of networks.splice(0)) await n.close() })
 
 /** A ledger that its members settle: `voters` people with a device each, of whom the first `first` begin, and 100 coins at each of them. */
 async function ledger(voters: number, first = voters, startMs = NEXT - HOUR / 2) {
-  const clock = new ManualClock(startMs), net = new LedgerNetwork(clock), owner = createLogIdentity(), people = Array.from({ length: voters }, () => createLogIdentity())
+  const clock = new ManualClock(startMs), net = new LedgerNetwork(clock), owner = createLogIdentity(), people = Array.from({ length: voters }, () => createLogIdentity()), governors = Array.from({ length: 3 }, () => createLogIdentity())
   networks.push(net)
-  const { genesis, entries } = createLedgerLog({ creator: owner, createdAtMs: clock.t - 1_000, ...members(people.slice(0, first).map(p => p.publicKeyHex)),
-    initialAuthority: people.flatMap((p, i) => admitAs(p.publicKeyHex, VOTER, `person-${i}`)) })
+  const { genesis, entries } = createLedgerLog({ creator: owner, createdAtMs: clock.t - 1_000, ...members({ first: people.slice(0, first).map(p => p.publicKeyHex), governors: governors.map(g => g.publicKeyHex) }),
+    initialAuthority: [...people.flatMap((p, i) => admitAs(p.publicKeyHex, VOTER, `person-${i}`)), ...governors.flatMap((g, i) => admitAs(g.publicKeyHex, 'reader', `governor-${i}`))] })
   const stores = new Map([owner, ...people].map(p => [p, new MemoryBytesStore()] as const))
   const open = (who: typeof owner, store = stores.get(who)!) => openLedger({ genesis, identity: who, now: clock.now, after: clock.after, store })
   const o = await open(owner), all: LedgerSession[] = []

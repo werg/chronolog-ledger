@@ -17,7 +17,7 @@ Status: design for review, 23 December 2026. The main path is sections 3 to 7: m
 
 > **Will change with [Spec 13](13-people.md)** (persons and their devices, a transaction's new form, its price, freezing by asset): its §16 lists what in this page. That is written in here when the Rust rules, which are made for it, replace the TypeScript ones.
 
-**Who votes and who governs are two things in the preset.** Everybody enrolled votes, and nobody lists them. The rules, the program and who comes in are decided by the people behind the first voters, more than two thirds of them together, until a log names others (`signers`). Not decided: how a large ledger lets all its members decide that, without thousands having to agree each time somebody joins.
+**Who votes and who governs are two things in the preset.** Everybody enrolled votes, and nobody lists them. The rules and the program are changed by more than two thirds of the *governors*, a list that the log names at its start and that has nothing to do with the voters. How a proposal passes is to become a program of the log like any other, which can be replaced under its own terms, so that a log can go over to a democratic process and develop it further (the user, 2026-12-24; being built in Chronolog's authority). Who comes in is a third thing: where only confirmed accounts do, whoever confirms them lets them in, and nobody votes on it.
 
 ## 1. What it is for
 

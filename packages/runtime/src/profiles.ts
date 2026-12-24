@@ -52,12 +52,13 @@ export interface MemberTimes {
  * payment is decided by a drawn part of them. `first` (devices, in hex; at least four) vote until those who are there settle that for the first time, and
  * are to be of four people who hold `VOTER`, too.
  *
- * Who governs is another matter: here it is the people behind `first`, more than two thirds of them together, as in `market`. A log can name others (`signers`).
+ * `governors` (devices, in hex) are another list, which nothing makes of the voters: more than two thirds of them together change the rules and the program
+ * (`governedBy`). To vote gives nobody a say in that, and to govern gives nobody a vote.
  */
-export function members(first: readonly string[], { oneLiarIn = 10, closingEveryMs }: MemberTimes = {}): LedgerProfile {
-  if (distinct(first.map(key => ({ key }))).length < 4) throw new Error('COMMITTEE_INVALID: one member could break it')
+export function members({ first, governors }: { readonly first: readonly string[]; readonly governors: readonly string[] }, { oneLiarIn = 10, closingEveryMs }: MemberTimes = {}): LedgerProfile {
+  if (distinct(first.map(key => ({ key }))).length < 4 || distinct(governors.map(key => ({ key }))).length === 0) throw new Error('COMMITTEE_INVALID: it takes four voters to begin, and governors')
   const ids = first.map(principalOf), signers = { keys: ids, present: { oneLiarIn } }, ledger: SettlementPolicy = { signers, settles: 'topics', ...(closingEveryMs !== undefined && { closingEveryMs }) }
-  return { finality: OWNERS, authorityFinality: { signers }, ledgerFinality: ledger, signers: governedBy(ids) }
+  return { finality: OWNERS, authorityFinality: { signers }, ledgerFinality: ledger, signers: governedBy(governors.map(principalOf)) }
 }
 /** The role of whoever may vote on a ledger that its `members` settle, besides reading and paying: a log with such a ledger has it from its start. */
 export const VOTER = 'voter'

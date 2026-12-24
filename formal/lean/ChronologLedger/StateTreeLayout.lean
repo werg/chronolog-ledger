@@ -385,10 +385,12 @@ def contradict : List (List ByteArray × Edits) → Bool
   | [] => false
   | (path, _) :: rest => rest.any (fun (other, _) => path.isPrefixOf other || other.isPrefixOf path) || contradict rest
 
-/-- **What the keys of an edit give.** A given key counts at a place the edit goes through or sets. Inside a value that is
-    set only the inside of its place counts, so a key more than needed changes nothing. -/
+/-- **What the keys of an edit give.** A given key counts at a place the edit goes through or sets, and there alone: no other
+    is made from it. Only inside a value that is set all keys are made from the inside of its place. So a key more than
+    needed changes nothing. -/
 def editSecrets (edits : List (List ByteArray × Edits)) (keys : List EditKey) : Secrets :=
-  keySecrets none none (keys.filter fun k => edits.any fun (path, _) => k.path.isPrefixOf path)
+  keySecrets none none ((keys.filter fun k => edits.any fun (path, _) => k.path.isPrefixOf path).map fun k =>
+    if edits.any fun (path, _) => path = k.path then k else { k with inside := none })
 
 /-- The keys that a change needs at a place and further on its way: a secret for each place it goes through or sets, and
     the inside of what it sets to a map or list with something in it. Its way ends where nothing can be. -/

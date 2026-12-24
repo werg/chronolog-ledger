@@ -105,9 +105,10 @@ def request (name : String) (raw : ByteArray) : Result String := do
 /-! ## Chronolog's vectors -/
 
 /-- What does not agree, by name. -/
-abbrev Check := ExceptT String (StateM (Nat × Array String))
+abbrev Check := ExceptT String (StateM (Nat × Nat × Array String))
 def same (name : String) (agrees : Bool) : Check Unit :=
-  modify fun (n, bad) => (n + 1, if agrees then bad else bad.push name)
+  modify fun (n, out, bad) => (n + 1, out, if agrees then bad else bad.push name)
+def leftOut (n := 1) : Check Unit := modify fun (k, out, bad) => (k, out + n, bad)
 
 def items (j : Json) (name : String) : Except String (List Json) := do return (← (← j.getObjVal? name).getArr?).toList
 def str (j : Json) (name : String) : Except String String := j.getObjValAs? String name
@@ -158,10 +159,30 @@ def keysFrom (b : ByteArray) : Except String (List EditKey) := do
       let (secret, inside) := (b.extract (i + 1) (i + 33), b.extract (i + 33) (i + 65))
       if b[i]? = some 1 then go fuel (i + 33) (⟨steps, secret, none⟩ :: out) else go fuel (i + 65) (⟨steps, secret, some inside⟩ :: out)
   go (b.size + 1) 0 []
+/-- Whether these say something with an old secret, or with several state keys: a state that was written under one after another. That is
+    left out here, since `Secrets` knows one secret for each place. `check` counts what is left out. -/
+def severalKeys (j : Json) : Bool :=
+  let forms := fun (b : ByteArray) => Id.run do
+    let mut i := 0
+    while i < b.size do
+      let steps := fromLittleEndian (b.extract i (i + 4))
+      i := i + 4
+      for _ in [0:steps] do i := i + 4 + fromLittleEndian (b.extract i (i + 4))
+      match b[i]? with
+        | some 1 => i := i + 33
+        | some 2 => i := i + 65
+        | _ => return true
+    return false
+  (match items j "stateKeys" with | .ok (_ :: _ :: _) => true | _ => false) || (match bin j "keys" with | .ok b => forms b | _ => false)
 def keysOf? (j : Json) : Except String (Option (List EditKey)) := match j.getObjVal? "keys" with
   | .ok _ => do return some (← keysFrom (← bin j "keys"))
   | .error _ => .ok none
 def secretsBy (edits : List (List ByteArray × Edits)) (keys : Option (List EditKey)) : Option Secrets := keys.map (editSecrets edits)
+/-- What somebody has for an edit: its keys, the state's key, or nothing. -/
+def secretsFrom (edits : List (List ByteArray × Edits)) (j : Json) : Except String (Option Secrets) := do
+  match hexes j "stateKeys" with
+    | .ok (key :: _) => return some (stateSecrets key)
+    | _ => return secretsBy edits (← keysOf? j)
 def sameKeys (a b : List EditKey) : Bool := a.length == b.length && (a.zip b).all fun (a, b) => a.path == b.path && a.secret == b.secret && a.inside == b.inside
 
 def whatFrom (j : Json) : What := match bin j "state", bin j "record" with
@@ -304,9 +325,10 @@ def vectors (j : Json) : Check Unit := do
     same s!"the {name} key's hash" (keys.map keysHash == some (← bin one "keysHash"))
   let editRefused := fun {α : Type} (x : Read α) => match x with | .error (.edit _) => true | _ => false
   for x in ← items j "refusedKeys" do
+    if severalKeys x then leftOut; continue
     let .ok edits ← editsFrom x | throw "an edit"
     let t ← stateOf x (if ← x.getObjValAs? Bool "private" then some secrets else none)
-    same s!"refused keys: {← str x "why"}" (editRefused (t.edited blake edits (secretsBy edits (← keysOf? x))))
+    same s!"refused keys: {← str x "why"}" (editRefused (t.edited blake edits (← secretsFrom edits x)))
   for x in ← items j "refusedEdits" do
     let edits ← editsFrom x
     for s in [none, some secrets] do
@@ -325,12 +347,13 @@ def vectors (j : Json) : Check Unit := do
     same s!"covered, {why}: refused" (match hidden.edited blake edits (some secrets) with | .ok _ => !refused | .error (.edit _) => refused | _ => false)
     let .ok w := openWitness root witness wide | throw s!"covered, {why}: the witness does not open"
     for b in ← items c "by" do
-      let keys ← keysOf? b
+      if severalKeys b then leftOut; continue
+      let (keys, given) := (← keysOf? b, ← secretsFrom edits b)
       let yes ← b.getObjValAs? Bool "covered"
       let by_ ← str b "why"
-      same s!"covered, {why}, {by_}" (says (w.covered blake edits (secretsBy edits keys)) yes && says (hidden.covered blake edits (secretsBy edits keys)) yes)
+      same s!"covered, {why}, {by_}" (says (w.covered blake edits given) yes && says (hidden.covered blake edits given) yes)
       -- "Yes" says that a refusal is that of the public edit
-      if yes then same s!"covered, {why}, {by_}: as in public" (match open_.edited blake edits none, hidden.edited blake edits (secretsBy edits keys) with
+      if yes then same s!"covered, {why}, {by_}: as in public" (match open_.edited blake edits none, hidden.edited blake edits given with
         | .ok a, .ok b => a.digest blake == b.strip.digest blake
         | .error (.edit a), .error (.edit b) => a == b
         | _, _ => false)
@@ -341,14 +364,18 @@ def vectors (j : Json) : Check Unit := do
   let closed ← covered.getObjVal? "closed"
   let .ok edits ← editsFrom closed | throw "an edit"
   let .ok w := openWitness (hidden.digest blake) (← bin closed "witness") wide | throw "covered: the closed one does not open"
-  for (b, i) in ← (do return (← items closed "by").zipIdx) do same s!"covered, closed {i}" (missingOf (w.covered blake edits (secretsBy edits (← keysOf? b))))
+  for (b, i) in ← (do return (← items closed "by").zipIdx) do
+    if severalKeys b then leftOut; continue
+    same s!"covered, closed {i}" (missingOf (w.covered blake edits (← secretsFrom edits b)))
   for c in ← items j "contradictions" do same s!"contradiction: {← str c "why"}" (editRefused (← editsFrom c))
   for c in ← items j "otherKeys" do
     let why ← str c "why"
     let .ok edits ← editsFrom c | throw "an edit"
-    let (keys, after) := (secretsBy edits (← keysOf? c), ← bin c "after")
-    same s!"other keys, {why}" (says (hidden.covered blake edits keys) true && rootOf (hidden.edited blake edits keys) == some after)
-    same s!"other keys, {why}: the state key" (rootOf (hidden.edited blake edits (some secrets)) == some after)
+    if severalKeys c then leftOut; continue
+    let (keys, after, yes) := (← secretsFrom edits c, (bin c "after").toOption, ← c.getObjValAs? Bool "covered")
+    same s!"other keys, {why}" (says (hidden.covered blake edits keys) yes && rootOf (hidden.edited blake edits keys) == after)
+    if yes then same s!"other keys, {why}: the state key" (rootOf (hidden.edited blake edits (some secrets)) == after)
+  leftOut (← items j "written").length
   let random ← j.getObjVal? "randomEdits"
   let (hidden, open_) := (← stateOf random (some secrets), ← stateOf random none)
   for (c, i) in (← items random "cases").zipIdx do
@@ -367,9 +394,9 @@ def vectors (j : Json) : Check Unit := do
 
 /-- How many of the vectors were looked at, and which do not agree. -/
 def check (file : String) : String :=
-  let (result, n, bad) := (do vectors (← Json.parse file) : Check Unit).run.run (0, #[])
+  let (result, n, out, bad) := (do vectors (← Json.parse file) : Check Unit).run.run (0, 0, #[])
   let bad := match result with | .ok _ => bad | .error e => bad.push s!"not read to the end: {e}"
-  "{\"checked\":" ++ toString n ++ ",\"wrong\":[" ++ String.intercalate "," (bad.toList.map text) ++ "]}"
+  "{\"checked\":" ++ toString n ++ ",\"leftOut\":" ++ toString out ++ ",\"wrong\":[" ++ String.intercalate "," (bad.toList.map text) ++ "]}"
 
 /-! ## Cases somebody else makes up: the same questions to every implementation -/
 

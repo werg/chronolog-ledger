@@ -372,7 +372,7 @@ def Secrets.here (s : Secrets) : Option Digest32 := s []
 def Secrets.member (s : Secrets) (place : Digest32) : Secrets := fun way => s (place :: way)
 def littleEndian (width n : Nat) : ByteArray := ⟨((List.range width).map fun i => (n >>> (8 * i)).toUInt8).toArray⟩
 /-- An item's number, where a member has the hash of its step. -/
-def itemPlace (index : Nat) : Digest32 := littleEndian 32 index
+def itemPlace (index : Nat) : ByteArray := littleEndian 8 index
 def Secrets.item (s : Secrets) (index : Nat) : Secrets := s.member (itemPlace index)
 
 /-- The part of a list with these items, so many levels high. -/

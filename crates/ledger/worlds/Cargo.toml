@@ -5,6 +5,9 @@ edition = "2021"
 description = "The oracle as a module, for suites that make up each step from what the last one left"
 
 [lib]
+# For WebAssembly alone: on a machine its `close` would stand for the one of the C library
+test = false
+doctest = false
 crate-type = ["cdylib"]
 
 [dependencies]

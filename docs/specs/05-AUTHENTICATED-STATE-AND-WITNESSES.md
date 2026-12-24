@@ -216,7 +216,8 @@ A witness of a public ledger discloses the rows it opens, how many rows their to
 | Two states with one root have the same rows, unless somebody found a collision | Lean, `StateTreeRows.lean`, `StateTreeSound.lean` |
 | What a witness shows is what the state has; what it leaves out is `missing` | Lean, `StateTreeJudge.lean` |
 | A private edit gives the private form of what the public edit gives | Lean, `StateTreeBlind.lean` |
-| The three implementations make the same roots, witnesses and hashes of keys, for all tables, public and private | Vectors, `conformance/state-tree.test.ts` |
+| The three implementations make the same roots, witnesses and hashes of keys, for all tables, public and private | Vectors, `conformance/state-tree.test.ts`. Not yet in Lean: private states written under several keys, one after another; needed before others can check a private ledger |
+| The ledger comes to the recorded root after each step of every vector | `conformance/state-roots.test.ts` |
 | Other cuts into nodes, other cuts into batches, a warm instance and a cold one change nothing | Tests, at random |
 | No row is larger than §1 says; no way costs more than §2 says | Tests |
 | A genesis gives the same ledger, but for the ids, in every log | A test over many log ids |

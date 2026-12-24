@@ -26,16 +26,16 @@ describe('ledger presets', () => {
     expect(() => market([0, 1, 2, 2].map(i => ({ key: keys[i]! })))).toThrow('COMMITTEE_INVALID')
   })
   it('lets whoever is there vote on a ledger that its members settle, and needs four to begin', () => {
-    const profile = members(keys.slice(1), { closingEveryMs: 30_000 }), { genesis, entries } = createLedgerLog({ creator: ids[0]!, createdAtMs: 1000, ...profile, initialAuthority: admitAs(keys[1]!, VOTER, 'one') })
+    const profile = members({ first: keys.slice(1), governors: keys.slice(0, 3) }, { closingEveryMs: 30_000 }), { genesis, entries } = createLedgerLog({ creator: ids[0]!, createdAtMs: 1000, ...profile, initialAuthority: admitAs(keys[1]!, VOTER, 'one') })
     const domain = (name: string) => JSON.stringify(genesis.domains.find(d => d.domain === name))
     expect([domain('ledger').includes('"settles":"topics"'), domain('ledger').includes('"oneLiarIn":10')]).toEqual([true, true])
     // The role comes first, and who has it in the entry after that
     expect(entries).toHaveLength(2)
-    expect(profile.signers).toMatchObject({ devices: ids.slice(1).map(i => i.id), need: 3 })
-    expect(() => members(keys.slice(0, 3))).toThrow('COMMITTEE_INVALID')
-    expect(() => members([keys[0]!, keys[0]!, keys[1]!, keys[2]!])).toThrow('COMMITTEE_INVALID')
+    expect(profile.signers).toMatchObject({ devices: ids.slice(0, 3).map(i => i.id), need: 3 })
+    const governors = keys.slice(0, 3)
+    for (const [first, by] of [[keys.slice(0, 3), governors], [[keys[0]!, ...keys.slice(0, 3)], governors], [keys, []]] as const) expect(() => members({ first, governors: by })).toThrow('COMMITTEE_INVALID')
     // Nobody can say that no one lies
-    expect(() => createLedgerLog({ creator: ids[0]!, createdAtMs: 1000, ...members(keys, { oneLiarIn: 0 }) })).toThrow('oneLiarIn')
+    expect(() => createLedgerLog({ creator: ids[0]!, createdAtMs: 1000, ...members({ first: keys, governors }, { oneLiarIn: 0 }) })).toThrow('oneLiarIn')
   })
   it('sets how late a payment may come, under every agreed order, and never shorter than its own wait', () => {
     const profiles = [
