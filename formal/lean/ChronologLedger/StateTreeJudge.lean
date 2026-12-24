@@ -97,10 +97,11 @@ def covers (keys : Option Secrets) : Asked := fun way old => match old with
 /-- **Whether keys cover an edit**: if it is refused, it is not for its keys. -/
 def Tree.covered (t : Tree) (edits : List (List ByteArray × Edits)) (keys : Option Secrets) : Read Bool := t.every hash (covers hash keys) edits
 
-/-- None of the keys is another one than the state's. -/
-def fitting (keys : Secrets) (s : AllSecrets) : Asked := fun way _ => keys way == none || keys way == some (s way)
-/-- That keys are those of the state wherever an edit goes. -/
-def Tree.Right (t : Tree) (edits : List (List ByteArray × Edits)) (keys : Secrets) (s : AllSecrets) : Prop := t.every hash (fitting keys s) edits = .ok true
+/-- None of the keys is another one than the readers', who have some for every place (`all`): what is written is written with
+    the same secret, and what is opened is opened with one of theirs. -/
+def fitting (keys : Secrets) (all : List Digest32 → Held) : Asked := fun way _ => (keys way).all fun k => k.writes == (all way).writes && k.opens.all fun s => (all way).opens.contains s
+/-- That keys are the readers' wherever an edit goes. -/
+def Tree.Right (t : Tree) (edits : List (List ByteArray × Edits)) (keys : Secrets) (all : List Digest32 → Held) : Prop := t.every hash (fitting keys all) edits = .ok true
 
 variable {hash}
 
@@ -396,16 +397,35 @@ theorem every_edit {t : Tree} {ask : Asked} {edits : List (List ByteArray × Edi
 
 /-! ## Only the keys where an edit goes matter -/
 
-/-- Where two are the same. -/
-def alike (p q : Secrets) : Asked := fun way _ => p way == q way
-theorem alike_here {p q : Secrets} {old : Option Tree} (h : alike p q [] old = true) : p.here = q.here := eq_of_beq h
-theorem cover_same {p q : Secrets} {old : Option Tree} (h : alike p q [] old = true) (t : Tree) : cover hash t (some p) = cover hash t (some q) := by
-  simp only [cover, alike_here h]
-theorem allowed_same {p q : Secrets} {old : Option Tree} (h : alike p q [] old = true) (t : Tree) : allowed hash t (some p) = allowed hash t (some q) := by
-  cases t <;> simp only [allowed, alike_here h]
+theorem covers_known {keys : Secrets} {way : List Digest32} {old : Option Tree} (h : covers hash (some keys) way old = true) : (keys way).isSome = true := by
+  cases old with
+  | none => exact h
+  | some t =>
+    cases e : keys way with
+    | some => rfl
+    | none => cases t <;> simp [covers, allowed, Secrets.here, e] at h
+
+theorem covers_through {keys : Secrets} {t : Tree} (h : covers hash (some keys) [] (some t) = true) : allowed hash t (some keys) = .ok () := by
+  have same : allowed hash t ((some keys).map fun s _ => s []) = allowed hash t (some keys) := by cases t <;> rfl
+  simp only [covers] at h
+  rw [same] at h
+  cases e : allowed hash t (some keys) with
+  | ok => rfl
+  | error => rw [e] at h; cases h
+
+/-- Where two write the same, and both open what stands there. -/
+def alike (hash : Hash) (p q : Secrets) : Asked := fun way old => (p way).map (·.writes) == (q way).map (·.writes) && (covers hash (some p) way old && covers hash (some q) way old)
+theorem cover_same {p q : Secrets} {old : Option Tree} (h : alike hash p q [] old = true) (t : Tree) : cover hash t (some p) = cover hash t (some q) := by
+  simp only [alike, Bool.and_eq_true, beq_iff_eq] at h
+  have h := h.1
+  simp only [cover, Secrets.here]
+  cases a : p [] <;> cases b : q [] <;> simp_all
+theorem allowed_same {p q : Secrets} {t : Tree} (h : alike hash p q [] (some t) = true) : allowed hash t (some p) = allowed hash t (some q) := by
+  simp only [alike, Bool.and_eq_true] at h
+  rw [covers_through h.2.1, covers_through h.2.2]
 
 mutual
-theorem treeOf_alike : ∀ (v : Val) {p q : Secrets}, everyIn hash v (alike p q) = true → treeOf hash v (some p) = treeOf hash v (some q)
+theorem treeOf_alike : ∀ (v : Val) {p q : Secrets}, everyIn hash v (alike hash p q) = true → treeOf hash v (some p) = treeOf hash v (some q)
   | .plain b, p, q, c => by simp only [everyIn] at c; simp only [treeOf, cover_same c]
   | .long kind b, p, q, c => by simp only [everyIn] at c; simp only [treeOf, cover_same c]
   | .list xs, p, q, c => by
@@ -414,22 +434,22 @@ theorem treeOf_alike : ∀ (v : Val) {p q : Secrets}, everyIn hash v (alike p q)
   | .map kvs, p, q, c => by
     simp only [everyIn, Bool.and_eq_true] at c
     simp only [treeOf, cover_same c.1, entriesOf_alike kvs c.2]
-theorem itemsOf_alike : ∀ (xs : List Val) (i : Nat) {p q : Secrets}, everyItem hash xs i (alike p q) = true → itemsOf hash xs i (some p) = itemsOf hash xs i (some q)
+theorem itemsOf_alike : ∀ (xs : List Val) (i : Nat) {p q : Secrets}, everyItem hash xs i (alike hash p q) = true → itemsOf hash xs i (some p) = itemsOf hash xs i (some q)
   | [], i, p, q, _ => rfl
   | x :: xs, i, p, q, c => by
     simp only [everyItem, Bool.and_eq_true] at c
     simp only [itemsOf, Option.map_some, treeOf_alike x (p := p.item i) (q := q.item i) c.1, itemsOf_alike xs (i + 1) c.2]
-theorem entriesOf_alike : ∀ (kvs : List (ByteArray × Val)) {p q : Secrets}, everyEntry hash kvs (alike p q) = true → entriesOf hash kvs (some p) = entriesOf hash kvs (some q)
+theorem entriesOf_alike : ∀ (kvs : List (ByteArray × Val)) {p q : Secrets}, everyEntry hash kvs (alike hash p q) = true → entriesOf hash kvs (some p) = entriesOf hash kvs (some q)
   | [], p, q, _ => rfl
   | (k, v) :: kvs, p, q, c => by
     simp only [everyEntry, Bool.and_eq_true] at c
     simp only [entriesOf, Option.map_some, treeOf_alike v (p := p.member _) (q := q.member _) c.1, entriesOf_alike kvs c.2]
 end
 
-def Same (hash : Hash) (e : Edits) : Prop := ∀ (old : Option Tree) {p q : Secrets}, everyPlace hash old e (alike p q) = .ok true → edited hash old e (some p) = edited hash old e (some q)
+def Same (hash : Hash) (e : Edits) : Prop := ∀ (old : Option Tree) {p q : Secrets}, everyPlace hash old e (alike hash p q) = .ok true → edited hash old e (some p) = edited hash old e (some q)
 
 theorem membersEdited_alike {steps : List (ByteArray × Edits)} (ih : ∀ e ∈ steps, Same hash e.2) (root : Tree) {p q : Secrets}
-    (c : everyMember hash root steps (alike p q) = .ok true) : membersEdited hash root steps (some p) = membersEdited hash root steps (some q) := by
+    (c : everyMember hash root steps (alike hash p q) = .ok true) : membersEdited hash root steps (some p) = membersEdited hash root steps (some q) := by
   induction steps with
   | nil => rfl
   | cons x rest tail =>
@@ -449,7 +469,7 @@ theorem membersEdited_alike {steps : List (ByteArray × Edits)} (ih : ∀ e ∈ 
       simp only [membersEdited, rest_, Option.map_some, ho, ok_bind, at_ old (p := p.member _) (q := q.member _) one]
 
 theorem itemsEdited_alike {steps : List (ByteArray × Edits)} (ih : ∀ e ∈ steps, Same hash e.2) (root : Tree) (n : Nat) {p q : Secrets}
-    (c : everyChanged hash root n steps (alike p q) = .ok true) : itemsEdited hash root n steps (some p) = itemsEdited hash root n steps (some q) := by
+    (c : everyChanged hash root n steps (alike hash p q) = .ok true) : itemsEdited hash root n steps (some p) = itemsEdited hash root n steps (some q) := by
   induction steps with
   | nil => rfl
   | cons x rest tail =>
@@ -501,40 +521,35 @@ decreasing_by
   simp only [Prod.mk.sizeOf_spec, Edits.inside.sizeOf_spec] at *
   omega
 
-theorem covers_known {keys : Secrets} {way : List Digest32} {old : Option Tree} (h : covers hash (some keys) way old = true) : (keys way).isSome = true := by
-  cases old with
-  | none => exact h
-  | some t =>
-    cases e : keys way with
-    | some => rfl
-    | none => cases t <;> simp [covers, allowed, Secrets.here, e] at h
-
-theorem covers_through {keys : Secrets} {t : Tree} (h : covers hash (some keys) [] (some t) = true) : allowed hash t (some keys) = .ok () := by
-  have same : allowed hash t ((some keys).map fun s _ => s []) = allowed hash t (some keys) := by cases t <;> rfl
-  simp only [covers] at h
-  rw [same] at h
-  cases e : allowed hash t (some keys) with
-  | ok => rfl
-  | error => rw [e] at h; cases h
-
-/-- **Right keys that cover an edit do what all keys do**: the same state, or a refusal for the same reason. -/
-theorem covering_keys {t : Tree} {edits : List (List ByteArray × Edits)} {keys : Secrets} {s : AllSecrets} (right : t.Right hash edits keys s) (covered : t.covered hash edits (some keys) = .ok true) :
-    t.edited hash edits (some keys) = t.edited hash edits s.given := by
-  have same := every_follows (c := alike keys fun way => some (s way)) (fun way old x y => by
-    have y := covers_known y
-    simp only [fitting, Bool.or_eq_true, beq_iff_eq] at x
-    simp only [alike, beq_iff_eq]
-    rcases x with x | x
-    · simp [x] at y
-    · exact x) right covered
+/-- **Right keys that cover an edit do what all of the readers' keys do**: the same state, or a refusal for the same reason. -/
+theorem covering_keys {t : Tree} {edits : List (List ByteArray × Edits)} {keys : Secrets} {all : List Digest32 → Held} (right : t.Right hash edits keys all) (covered : t.covered hash edits (some keys) = .ok true) :
+    t.edited hash edits (some keys) = t.edited hash edits (some fun way => some (all way)) := by
+  have same := every_follows (c := alike hash keys fun way => some (all way)) (fun way old x y => by
+    obtain ⟨k, here⟩ := Option.isSome_iff_exists.mp (covers_known y)
+    simp only [fitting, here, Option.all_some, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.contains_iff_mem] at x
+    simp only [alike, here, Option.map_some, x.1, BEq.rfl, y, Bool.true_and]
+    cases old with
+    | none => rfl
+    | some t =>
+      simp only [covers, Option.map_some] at y ⊢
+      cases t with
+      | blind salt below =>
+        simp only [allowed, Secrets.here, here] at y ⊢
+        have found : (k.opens.any fun s => decide (hash (.salt s (below.digest hash)) = salt)) = true := by
+          cases f : k.opens.any fun s => decide (hash (.salt s (below.digest hash)) = salt) with
+          | true => rfl
+          | false => rw [f] at y; cases y
+        obtain ⟨s, m, made⟩ := List.any_eq_true.mp found
+        rw [List.any_eq_true.mpr ⟨s, x.2 s m, made⟩]; rfl
+      | _ => simp [allowed] at y) right covered
   unfold Tree.edited
-  cases all : (edits.mergeSort fun a b => pathLE a.1 b.1).foldlM (fun all (x : List ByteArray × Edits) => (x.2.put x.1 all).map some) none with
+  cases put : (edits.mergeSort fun a b => pathLE a.1 b.1).foldlM (fun all (x : List ByteArray × Edits) => (x.2.put x.1 all).map some) none with
   | error => rfl
   | ok e => cases e with
     | none => rfl
     | some e =>
-      obtain ⟨root, rest⟩ := every_edit same all
-      simp only [ok_bind, AllSecrets.given, allowed_same root, edited_alike e _ rest]
+      obtain ⟨root, rest⟩ := every_edit same put
+      simp only [ok_bind, allowed_same root, edited_alike e _ rest]
 
 /-! ## With covering keys, the edit does under the blinds what it does in public
 
@@ -980,15 +995,17 @@ theorem one_cover {root : Digest32} {a b : ByteArray} {la lb : WitnessLimits} {v
   obtain ⟨_, e', rfl⟩ := b
   exact Except.ok.inj (e.symm.trans e')
 
-/-- What `private_verdict` says of what the step gave. -/
+/-- What `private_verdict` says of what the step gave. The places of a state may stand under any secrets (`s`), as those do
+    that were written under one key after another. `all`: what its readers have for each place. -/
 def Verdict (t : Tree) (s : AllSecrets) (edits : List (List ByteArray × Edits)) (keys : Secrets) : Read Tree → Prop
-  | .ok w' => ∃ t', t.edited blake edits none = .ok t' ∧ ((t.veiled blake s).Right blake edits keys s → (t'.veiled blake s).digest blake = w'.digest blake)
+  | .ok w' => ∃ t', t.edited blake edits none = .ok t' ∧ ∀ all, (t.veiled blake s).Right blake edits keys all →
+      ∃ u, (t.veiled blake s).edited blake edits (some fun way => some (all way)) = .ok u ∧ u.strip = t' ∧ u.digest blake = w'.digest blake
   | .error (.missing _) => True
   | .error e => t.edited blake edits none = .error e
 
 /-- **What a judge finds with the keys of the edit alone**, if they cover it. A refusal is the refusal of the public edit,
-    for the same reason, whoever made the keys. A root says that the public edit goes through, and it is that of the
-    public edit under the state's blinds if the keys are the state's where the edit goes. -/
+    for the same reason, whoever made the keys. A root says that the public edit goes through. If the keys are the readers'
+    where the edit goes, the root is that of the state the readers come to themselves, which holds what the public edit makes. -/
 theorem private_verdict {root : Digest32} {b : ByteArray} {limits : WitnessLimits} {w t : Tree} {edits : List (List ByteArray × Edits)} {s : AllSecrets} {keys : Secrets}
     (opened : openWitness root b limits = .ok w) (state : Whole false t) (rooted : (t.veiled blake s).digest blake = root) (apart : NoCollision (w.inputs ++ (t.veiled blake s).inputs))
     (covered : w.covered blake edits (some keys) = .ok true) : Verdict t s edits keys (w.edited blake edits (some keys)) := by
@@ -1007,10 +1024,7 @@ theorem private_verdict {root : Digest32} {b : ByteArray} {limits : WitnessLimit
   | ok w' =>
     obtain ⟨u, hu, same⟩ := edit_sound opened ht.good ht.2 rooted apart x
     rw [hu] at all
-    refine ⟨_, all, fun right => ?_⟩
-    have done := (covering_keys right covered).symm.trans hu
-    rw [veiled_edited state, all] at done
-    exact (congrArg (·.digest blake) (Except.ok.inj done)).trans same
+    exact ⟨_, all, fun _ right => ⟨u, (covering_keys right covered).symm.trans hu, rfl, same⟩⟩
   | error e =>
     cases e with
     | missing => trivial

@@ -329,7 +329,7 @@ abbrev AllSecrets := List Digest32 → Digest32
 def AllSecrets.member (s : AllSecrets) (place : Digest32) : AllSecrets := fun way => s (place :: way)
 def AllSecrets.item (s : AllSecrets) (index : Nat) : AllSecrets := s.member (itemPlace index)
 /-- To an edit they are secrets like any. -/
-def AllSecrets.given (s : AllSecrets) : Option Secrets := some fun way => some (s way)
+def AllSecrets.given (s : AllSecrets) : Option Secrets := some fun way => some (.one (s way))
 
 theorem given_member (s : AllSecrets) (p : Digest32) : s.given.map (·.member p) = (s.member p).given := rfl
 theorem given_item (s : AllSecrets) (i : Nat) : s.given.map (·.item i) = (s.item i).given := rfl
@@ -472,7 +472,7 @@ theorem veiled_over {t : Tree} (h : Whole false t) (s : AllSecrets) : ∃ u, t.v
     · exact ⟨_, veiled_long hash s _ _ (.inl rfl)⟩
     · exact ⟨_, veiled_long hash s _ _ (.inr rfl)⟩
 
-theorem allowed_over (s : AllSecrets) (t : Tree) : allowed hash (over hash s t) s.given = .ok () := by simp [allowed, over, AllSecrets.given, Secrets.here]
+theorem allowed_over (s : AllSecrets) (t : Tree) : allowed hash (over hash s t) s.given = .ok () := by simp [allowed, over, AllSecrets.given, Secrets.here, Held.one]
 theorem allowed_public {t : Tree} (h : Whole false t) : allowed hash t none = .ok () := by
   rcases public_kinds h with ⟨b, rfl⟩ | ⟨b, rfl⟩ | ⟨k, n, root, rfl⟩ <;> rfl
 
@@ -892,7 +892,7 @@ theorem not_allowed {t : Tree} {s : Option Secrets} {why : String} (no : allowed
 
 /-- **A private state is changed with its own secret only.** With another one, or none, every change is refused. -/
 theorem other_secret_refused {t : Tree} (whole : Whole false t) (s : AllSecrets) {given : Option Secrets}
-    (other : ∀ f secret u, given = some f → f.here = some secret → t.veiled hash s = over hash s u → hash (.salt secret (u.digest hash)) ≠ hash (.salt (s []) (u.digest hash)))
+    (other : ∀ f held u, given = some f → f.here = some held → ∀ secret ∈ held.opens, t.veiled hash s = over hash s u → hash (.salt secret (u.digest hash)) ≠ hash (.salt (s []) (u.digest hash)))
     {edits : List (List ByteArray × Edits)} (some_ : edits ≠ []) : ∃ why, (t.veiled hash s).edited hash edits given = .error (.edit why) := by
   obtain ⟨u, e⟩ := veiled_over (hash := hash) whole s
   have : ∃ why, allowed hash (t.veiled hash s) given = .error (.edit why) := by
@@ -902,7 +902,11 @@ theorem other_secret_refused {t : Tree} (whole : Whole false t) (s : AllSecrets)
     | some f =>
       simp only [allowed, over]
       split
-      · rw [ite_eq_right (other f _ u rfl ‹_› e)]; exact ⟨_, rfl⟩
+      · rename_i held here
+        have no : (held.opens.any fun x => decide (hash (.salt x (u.digest hash)) = hash (.salt (s []) (u.digest hash)))) = false := by
+          simp only [List.any_eq_false, decide_eq_true_eq]
+          exact fun x m => other f held u rfl here x m e
+        rw [no]; exact ⟨_, rfl⟩
       · exact ⟨_, rfl⟩
   exact not_allowed this.choose_spec some_
 

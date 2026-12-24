@@ -365,10 +365,19 @@ inductive Val where
   | list (items : List Val)
   | map (members : List (ByteArray × Val))
 
+/-- What one has for a place of a private state: the secret one writes with, and those of which one made the salt that
+    stands there. A state that had several keys, one after another, has places written under each of them. -/
+structure Held where
+  writes : Digest32
+  opens : List Digest32
+deriving DecidableEq
+/-- One secret for both. -/
+def Held.one (secret : Digest32) : Held := ⟨secret, [secret]⟩
+
 /-- The secrets of a private state's places, as far as one has them, by the way there from the place they are for: the
     hash of a member's step, or an item's number. How they are made is nothing to an edit. -/
-abbrev Secrets := List Digest32 → Option Digest32
-def Secrets.here (s : Secrets) : Option Digest32 := s []
+abbrev Secrets := List Digest32 → Option Held
+def Secrets.here (s : Secrets) : Option Held := s []
 def Secrets.member (s : Secrets) (place : Digest32) : Secrets := fun way => s (place :: way)
 def littleEndian (width n : Nat) : ByteArray := ⟨((List.range width).map fun i => (n >>> (8 * i)).toUInt8).toArray⟩
 /-- An item's number, where a member has the hash of its step. -/
@@ -391,7 +400,7 @@ variable (hash : Hash)
 def cover (t : Tree) : Option Secrets → Read Tree
   | none => .ok t
   | some s => match s.here with
-    | some secret => .ok (.blind (hash (.salt secret (t.digest hash))) t)
+    | some secret => .ok (.blind (hash (.salt secret.writes (t.digest hash))) t)
     | none => .error (.edit "the secret of a place is missing")
 
 /-- A container closed by its count. No number passes JavaScript's safe ones. -/
@@ -437,7 +446,7 @@ inductive Edits where
 def allowed (t : Tree) (s : Option Secrets) : Read Unit := match t, s with
   | .stub d, _ => .error (.missing d)
   | .blind salt below, some s => match s.here with
-    | some secret => if hash (.salt secret (below.digest hash)) = salt then .ok () else .error (.edit "it is another secret")
+    | some secret => if secret.opens.any fun s => hash (.salt s (below.digest hash)) = salt then .ok () else .error (.edit "it is another secret")
     | none => .error (.edit "the secret of a place is missing")
   | .blind _ _, none => .error (.edit "a private state is changed only with its secret")
   | _, some _ => .error (.edit "a public state has no secret")

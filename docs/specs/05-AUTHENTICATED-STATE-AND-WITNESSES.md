@@ -197,7 +197,7 @@ An unknown `kind` is the fault `interface`.
 
 1. Are the keys the ones the signer committed to with the step?
 2. Do they cover the edit? If not, that is the signer's own fault: they can ask that themselves before they sign.
-3. Does the step give the claimed root? A refusal here is the refusal of the public edit, whoever made the keys (`private_verdict` in Lean), so the signer cannot blame them.
+3. Does the step give the claimed root? A refusal here is the refusal of the public edit, whoever made the keys (`private_verdict` in Lean), so the signer cannot blame them. That is proved for a state whose places stand under different keys too, as they do once the readers had to change theirs.
 
 **A row of more than 4,096 bytes** stands in a witness with its length and root only, never with its bytes. They come beside the witness and are checked against both. A reader must not take "long" for "missing".
 
@@ -216,7 +216,7 @@ A witness of a public ledger discloses the rows it opens, how many rows their to
 | Two states with one root have the same rows, unless somebody found a collision | Lean, `StateTreeRows.lean`, `StateTreeSound.lean` |
 | What a witness shows is what the state has; what it leaves out is `missing` | Lean, `StateTreeJudge.lean` |
 | A private edit gives the private form of what the public edit gives | Lean, `StateTreeBlind.lean` |
-| The three implementations make the same roots, witnesses and hashes of keys, for all tables, public and private | Vectors, `conformance/state-tree.test.ts`. Not yet in Lean: private states written under several keys, one after another; needed before others can check a private ledger |
+| The three implementations make the same roots, witnesses and hashes of keys, for all tables, public and private | Vectors, `conformance/state-tree.test.ts` |
 | The ledger comes to the recorded root after each step of every vector | `conformance/state-roots.test.ts` |
 | Other cuts into nodes, other cuts into batches, a warm instance and a cold one change nothing | Tests, at random |
 | No row is larger than §1 says; no way costs more than §2 says | Tests |

@@ -11,7 +11,7 @@ namespace Checks
 
 deriving instance DecidableEq for Err, Except, Tree, StateTree.Answer
 instance (hid : Bool) (t : Tree) : Decidable (Whole hid t) := inferInstanceAs (Decidable (_ ∧ _))
-instance (t : Tree) (edits : List (List ByteArray × Edits)) (keys : Secrets) (s : AllSecrets) : Decidable (t.Right blake edits keys s) := inferInstanceAs (Decidable (_ = _))
+instance (t : Tree) (edits : List (List ByteArray × Edits)) (keys : Secrets) (all : List Digest32 → Held) : Decidable (t.Right blake edits keys all) := inferInstanceAs (Decidable (_ = _))
 instance (e : Digest32 × Tree) : Decidable (Entry false [] e) := inferInstanceAs (Decidable (_ ∧ (_ = _) ∧ _ ∧ _))
 instance : (c : Change) → Decidable (ChangeOk false [] c)
   | (p, none) => decidable_of_decidable_of_iff (p := p.size = 32) ⟨fun h => ⟨h, rfl, fun _ h => by cases h⟩, fun h => h.1⟩
@@ -43,7 +43,7 @@ def limits : WitnessLimits := ⟨100000, 1000⟩
 
 def pub : Tree := get (treeOf blake state none)
 def stateKey : ByteArray := "the key of the state's readers".toUTF8
-def allSecrets : AllSecrets := fun way => (stateSecrets stateKey way).getD ByteArray.empty
+def allSecrets : AllSecrets := fun way => (readers (.root stateKey) [] way).writes
 def priv : Tree := pub.veiled blake allSecrets
 
 def there : List ByteArray := [text "a", number 1, number 1]
@@ -55,7 +55,7 @@ def changes (t : Tree) (edits : List (List ByteArray × Edits)) (s : Option Secr
 def opened (t : Tree) (witness : ByteArray) : Tree := get (openWitness (t.digest blake) witness limits)
 
 /-- The keys of an edit, as a signer makes them and a judge reads them. -/
-def keysMade (edits : List (List ByteArray × Edits)) : List EditKey := match priv.keysOfEdit edits stateKey with
+def keysMade (edits : List (List ByteArray × Edits)) : List EditKey := match priv.keysOfEdit edits (.root stateKey) with
   | .ok keys => keys
   | .error _ => []
 def keysForEdits := keysMade edits
@@ -176,16 +176,16 @@ def below : Tree → Tree
   | .blind _ t => t
   | t => t
 applies other_secret_refused by fun w (h : blake (.salt otherKey ((below priv).digest blake)) ≠ blake (.salt (allSecrets []) ((below priv).digest blake))) (n : edits.isEmpty = false) =>
-  other_secret_refused (hash := blake) (t := pub) w allSecrets (given := some fun _ => some otherKey) (edits := edits)
-    (fun f secret u hf hs hu => by
-      cases hf; cases hs
+  other_secret_refused (hash := blake) (t := pub) w allSecrets (given := some fun _ => some (.one otherKey)) (edits := edits)
+    (fun f held u hf hs secret one hu => by
+      cases hf; cases hs; cases List.mem_singleton.mp one
       have : below priv = u := congrArg below hu
       rw [← this]; exact h) (by intro e; rw [e] at n; cases n)
-applies needless_secret_refused by fun w (n : edits.isEmpty = false) => needless_secret_refused (hash := blake) (t := pub) w (fun _ => some otherKey) (edits := edits) (by intro e; rw [e] at n; cases n)
+applies needless_secret_refused by fun w (n : edits.isEmpty = false) => needless_secret_refused (hash := blake) (t := pub) w (fun _ => some (.one otherKey)) (edits := edits) (by intro e; rw [e] at n; cases n)
 
 -- A judge with the keys of the edit alone, for a step that is made and for one that is refused
 #guard (editKeys []).isSome && (editKeys [blake (.key (text "b"))]).isNone
-applies covering_keys by covering_keys (hash := blake) (t := priv) (edits := edits) (keys := editKeys) (s := allSecrets)
+applies covering_keys by covering_keys (hash := blake) (t := priv) (edits := edits) (keys := editKeys) (all := readers (.root stateKey) [])
 applies covered_edit by covered_edit blake_size (t := priv) (edits := edits) (keys := editKeys)
 def forJudge := changes priv edits (some editKeys)
 def forJudgeRefused := changes priv refused (some refusedKeys)
@@ -194,6 +194,19 @@ applies one_cover by one_cover (a := forJudge) (b := larger) (la := limits) (lb 
 applies private_verdict by private_verdict (b := forJudge) (limits := limits) (root := priv.digest blake) (w := opened priv forJudge) (t := pub) (edits := edits) (s := allSecrets) (keys := editKeys)
 applies private_verdict by private_verdict (b := forJudgeRefused) (limits := limits) (root := priv.digest blake) (w := opened priv forJudgeRefused) (t := pub) (edits := refused) (s := allSecrets)
   (keys := refusedKeys)
-#guard priv.Right blake edits editKeys allSecrets
+#guard priv.Right blake edits editKeys (readers (.root stateKey) [])
+
+-- A state under two keys, the root written with the later one, and a step that writes with a third
+def later (n : String) : Pair := .root s!"key {n} of the readers".toUTF8
+def twoKeys : AllSecrets := fun way => (readers (if way.isEmpty then later "2" else .root stateKey) [] way).writes
+def mixed : Tree := pub.veiled blake twoKeys
+def three : List Digest32 → Held := readers (later "3") [later "2", .root stateKey]
+def keysOfThird : List EditKey := (mixed.keysOfEdit edits (later "3") [later "2", .root stateKey]).toOption.getD []
+def thirdKeys : Secrets := editSecrets edits keysOfThird
+def forThird := changes mixed edits (some thirdKeys)
+#guard keysOfThird.any (·.old.isSome) && !(mixed.covered blake edits (some editKeys)).toOption.getD true
+#guard mixed.Right blake edits thirdKeys three
+applies covering_keys by covering_keys (hash := blake) (t := mixed) (edits := edits) (keys := thirdKeys) (all := three)
+applies private_verdict by private_verdict (b := forThird) (limits := limits) (root := mixed.digest blake) (w := opened mixed forThird) (t := pub) (edits := edits) (s := twoKeys) (keys := thirdKeys)
 
 end Checks

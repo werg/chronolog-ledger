@@ -351,18 +351,32 @@ def witnessFor (tree : Tree) (run : Tree → Read Unit) : ByteArray :=
 Each place has two: its secret makes its salt and leads nowhere else, and its inside gives both keys of each place
 in it. -/
 
-/-- The secrets below a place with these two keys. -/
-def secretsOf (secret inside : Digest32) : Secrets
-  | [] => some secret
-  | place :: way => secretsOf (blake (.secret (inside ++ place))) (blake (.inside (inside ++ place))) way
-/-- Those of a whole state, from the key its readers have. -/
-def stateSecrets (stateKey : ByteArray) : Secrets := secretsOf (blake (.secret stateKey)) (blake (.inside stateKey))
+/-- The two keys of a place. -/
+structure Pair where
+  secret : Digest32
+  inside : Digest32
+/-- Those of a state's root, from the key its readers have. -/
+def Pair.root (stateKey : ByteArray) : Pair := ⟨blake (.secret stateKey), blake (.inside stateKey)⟩
+/-- Those of a place in it. -/
+def Pair.member (p : Pair) (place : Digest32) : Pair := ⟨blake (.secret (p.inside ++ place)), blake (.inside (p.inside ++ place))⟩
 
-/-- A key of an edit: for a path the secret, and the inside where one is needed. -/
+/-- What the readers of a state have for every place: `writes` is the pair of the key they write with, and `before` those of its earlier keys. -/
+def readers (writes : Pair) (before : List Pair) : List Digest32 → Held
+  | [] => ⟨writes.secret, writes.secret :: before.map (·.secret)⟩
+  | place :: way => readers (writes.member place) (before.map (·.member place)) way
+/-- With the keys that a state has had, oldest first. The last one writes. -/
+def stateSecrets (stateKeys : List ByteArray) : Option Secrets := match stateKeys.reverse with
+  | [] => none
+  | last :: before => some fun way => some (readers (.root last) (before.map .root) way)
+
+/-- A key of an edit: for a path the secret, and the inside where one is needed. `old`: the secret that made the salt which
+    stands there, if that is another one. -/
 structure EditKey where
   path : List ByteArray
   secret : Digest32
   inside : Option Digest32
+  old : Option Digest32 := none
+def EditKey.held (k : EditKey) : Held := ⟨k.secret, [k.old.getD k.secret]⟩
 
 /-- One step into a place, for a key inside it. It is found whether the step is taken in a map or a list. -/
 def EditKey.within (place : Digest32) (k : EditKey) : Option EditKey := match k.path with
@@ -370,13 +384,13 @@ def EditKey.within (place : Digest32) (k : EditKey) : Option EditKey := match k.
   | [] => none
 
 /-- The secrets that some keys give. Whichever of a place's two keys is not given follows from the inside around it, if that is known. -/
-def keySecrets (secret inside : Option Digest32) (keys : List EditKey) (way : List Digest32) : Option Digest32 :=
+def keySecrets (secret : Option Held) (inside : Option Digest32) (keys : List EditKey) (way : List Digest32) : Option Held :=
   let given := keys.find? fun k => k.path.isEmpty
-  let secret := given.map (·.secret) <|> secret
+  let secret := given.map (·.held) <|> secret
   let inside := given.bind (·.inside) <|> inside
   match way with
   | [] => secret
-  | place :: way => keySecrets (inside.map fun i => blake (.secret (i ++ place))) (inside.map fun i => blake (.inside (i ++ place))) (keys.filterMap (EditKey.within place)) way
+  | place :: way => keySecrets (inside.map fun i => .one (blake (.secret (i ++ place)))) (inside.map fun i => blake (.inside (i ++ place))) (keys.filterMap (EditKey.within place)) way
 termination_by way.length
 
 /-- One path is another's, or its beginning. Such edits make no sense in any state, so whoever reads them refuses them
@@ -392,18 +406,25 @@ def editSecrets (edits : List (List ByteArray × Edits)) (keys : List EditKey) :
   keySecrets none none ((keys.filter fun k => edits.any fun (path, _) => k.path.isPrefixOf path).map fun k =>
     if edits.any fun (path, _) => path = k.path then k else { k with inside := none })
 
+/-- The secret that made the salt which stands at a place, if it isn't the one to write with. -/
+def Tree.oldSecret (t : Tree) (writes : Pair) (before : List Pair) : Option Digest32 := match t with
+  | .blind salt below =>
+    let made := fun s => decide (blake (.salt s (below.digest blake)) = salt)
+    if made writes.secret then none else (before.map (·.secret)).find? made
+  | _ => none
+
 /-- The keys that a change needs at a place and further on its way: a secret for each place it goes through or sets, and
     the inside of what it sets to a map or list with something in it. Its way ends where nothing can be. -/
-def keysAlong (e : Edits) : Option Tree → Digest32 → Digest32 → List ByteArray → List ByteArray → Read (List EditKey)
-  | _, secret, inside, done, [] => match e with
+def keysAlong (e : Edits) : Option Tree → Pair → List Pair → List ByteArray → List ByteArray → Read (List EditKey)
+  | _, p, _, done, [] => match e with
     | .gone => .ok []
-    | .set (.map (_ :: _)) | .set (.list (_ :: _)) => .ok [⟨done, secret, some inside⟩]
-    | _ => .ok [⟨done, secret, none⟩]
-  | none, secret, _, done, _ :: _ => .ok [⟨done, secret, none⟩]
-  | some t, secret, inside, done, step :: rest => do
+    | .set (.map (_ :: _)) | .set (.list (_ :: _)) => .ok [⟨done, p.secret, some p.inside, none⟩]
+    | _ => .ok [⟨done, p.secret, none, none⟩]
+  | none, p, _, done, _ :: _ => .ok [⟨done, p.secret, none, none⟩]
+  | some t, p, before, done, step :: rest => do
     let next := fun (place : Digest32) => do
       let below ← if rest.isEmpty then .ok none else t.member blake step
-      keysAlong e below (blake (.secret (inside ++ place))) (blake (.inside (inside ++ place))) (done ++ [step]) rest
+      keysAlong e below (p.member place) (before.map (·.member place)) (done ++ [step]) rest
     let further ← match t.bare with
       | .stub d => throw (.missing d)
       | .top .map _ _ => next (blake (.key step))
@@ -411,22 +432,19 @@ def keysAlong (e : Edits) : Option Tree → Digest32 → Digest32 → List ByteA
         | some i => next (itemPlace i)
         | none => pure []
       | _ => pure []
-    return ⟨done, secret, none⟩ :: further
+    return ⟨done, p.secret, none, t.oldSecret p before⟩ :: further
 /-- **The keys of an edit**, as a signer makes them: of each place that `Tree.covered` asks about, once and in order. -/
-def Tree.keysOfEdit (t : Tree) (edits : List (List ByteArray × Edits)) (stateKey : ByteArray) : Read (List EditKey) := do
-  let (secret, inside) := (blake (.secret stateKey), blake (.inside stateKey))
-  let all ← edits.mapM fun (path, e) => do return ⟨[], secret, none⟩ :: (← keysAlong e (some t) secret inside [] path)
+def Tree.keysOfEdit (t : Tree) (edits : List (List ByteArray × Edits)) (writes : Pair) (before : List Pair := []) : Read (List EditKey) := do
+  let all ← edits.mapM fun (path, e) => do return ⟨[], writes.secret, none, t.oldSecret writes before⟩ :: (← keysAlong e (some t) writes before [] path)
   let sorted := all.flatten.mergeSort fun a b => pathLE a.path b.path
   return sorted.foldr (fun k out => match out with
-    | next :: rest => if next.path = k.path then { k with inside := k.inside <|> next.inside } :: rest else k :: out
+    | next :: rest => if next.path = k.path then { k with inside := k.inside <|> next.inside, old := k.old <|> next.old } :: rest else k :: out
     | [] => [k]) []
 
 /-- The keys of an edit as they are handed over. -/
 def keysBytes (keys : List EditKey) : ByteArray := keys.foldl (fun out k =>
   out ++ littleEndian 4 k.path.length ++ k.path.foldl (fun out step => out ++ littleEndian 4 step.size ++ step) ByteArray.empty
-    ++ match k.inside with
-      | none => ByteArray.empty.push 1 ++ k.secret
-      | some i => ByteArray.empty.push 2 ++ k.secret ++ i) ByteArray.empty
+    ++ ByteArray.empty.push (1 + (if k.inside.isSome then 1 else 0) + (if k.old.isSome then 2 else 0)) ++ k.secret ++ k.inside.getD .empty ++ k.old.getD .empty) ByteArray.empty
 /-- What a signer commits to with a private step. -/
 def keysHash (keys : List EditKey) : Digest32 := Blake3.keyedHash Use.editKeys.hashKey (keysBytes keys)
 
