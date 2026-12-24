@@ -1,0 +1,18 @@
+[workspace]
+members = ["contract", "contracts/*", "ledger", "ledger/module", "ledger/oracle", "ledger/worlds"]
+resolver = "2"
+
+[workspace.dependencies]
+chronolog-tree = { path = "../../tree-cut/rust/core/tree" }
+
+[profile.release]
+lto = true
+panic = "abort"
+codegen-units = 1
+
+# Contracts are kept in a log and loaded by whoever runs them: small, and no sum of theirs goes round
+[profile.contract]
+inherits = "release"
+opt-level = "s"
+overflow-checks = true
+strip = true

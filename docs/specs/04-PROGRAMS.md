@@ -123,6 +123,8 @@ So a judge goes two modules deep and never more: **whoever is asked by a module 
 
 *Escrow is an account:* the buyer's money lies in one of which both are members, with a right for the buyer and the arbiter to send it to the seller until the deadline, one for the seller to send it back, and one for anybody to send it back from the deadline on (`escrow` in `account.ts`). Deposits, holds, allowances and standing offers are rows with terms and need no program at all (`rows.ts`).
 
+*What a long computation came to is a note* in the account of its checkers (`recordResult`, `resultAt` in `results.ts`). A program too long for every replica to run is run as a derivation of Chronolog's, whose id names it with all it was given. Each checker runs it again and agrees to what came out; the account says how many of them it takes. Any contract that trusts them reads the note, as it reads any other account's state (`reads` with `at`). To pay for the work is an escrow with the checkers as arbiter. *Still to come:* a runner on the checkers' devices that does this by itself, and checkers drawn from all members who are there, in place of a fixed list.
+
 **What is proved about them.** Each that pools or chooses rests on a base in plain Rust, and Charon and Aeneas turn that very source into Lean, where the laws are proved (`scripts/contracts.sh prove`). The sentences are for whatever questions come, in whatever order.
 
 | Base | Laws |
@@ -138,7 +140,7 @@ So a judge goes two modules deep and never more: **whoever is asked by a module 
 
 The kernel in Rust with its host for the suites, and the same in Lean. There a program is a given function from question to answer, so what is proved about the kernel holds whatever programs there are (`answered_by_its_program`, `state_by_its_word`, Spec 03 §6). Lean works out each question itself, and has to have asked the same one as Rust (`conformance/kit-parity.test.ts`, `transition-parity.test.ts`). The contracts of §7 and the kit for them.
 
-*Not yet:* in a log. The host's part (`asks`) is on a branch of Chronolog and comes with 0.4.0. Jobs, something to be done outside the ledger ([15](15-ONE-WAY-FOR-EACH-THING.md) §1), until when a thing's state serves as its outbox. Results of ordinary processes, which a drawn group runs again and signs. Checking a program somebody submits against laws before a ledger takes it in (Spec 17).
+*Not yet:* in a log. The host's part (`asks`) is on a branch of Chronolog and comes with 0.4.0. Jobs, something to be done outside the ledger ([15](15-ONE-WAY-FOR-EACH-THING.md) §1), until when a thing's state serves as its outbox. The runner for results of ordinary processes, and drawing who checks them (§7). Checking a program somebody submits against laws before a ledger takes it in (Spec 17).
 
 ## 9. Where the abilities of CRL, objects and capabilities went
 

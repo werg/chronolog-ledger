@@ -15,7 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { build } from 'esbuild'
 import ts from 'typescript'
-import { buildModules, contract } from '@chronolog-ledger/ledger-program/rust'
+import { buildModule, contract } from '@chronolog-ledger/ledger-program/rust'
 
 const root = fileURLToPath(new URL('..', import.meta.url)), source = join(root, 'packages/ledger')
 const { values } = parseArgs({ options: { output: { type: 'string', default: join(root, 'artifacts/package') } } })
@@ -70,7 +70,7 @@ for (const name of names.filter(n => !NODE.includes(n))) {
 
 // --- what a log takes as it is ----------------------------------------------------------------------------
 const modules = ['ledger-module', 'ledger-oracle']
-for (const [i, path] of buildModules(...modules).entries()) await cp(path, join(out, `content/${modules[i]}.wasm`))
+for (const name of modules) await cp(buildModule('rules', name), join(out, `content/${name}.wasm`))
 await mkdir(join(out, 'content/contracts'))
 for (const name of await readdir(join(root, 'crates/contracts'))) {
   // Those that are modules, and not what they have in common. `obedient` does what it is told, for tests here

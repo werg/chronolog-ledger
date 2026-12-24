@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# build.sh rules | contracts: builds the ledger's module (and the one the suites step through), or the contracts, into target/wasm32-unknown-unknown/{release,contract}.
+# A module's hash is its name in a log, so nothing of this machine may stand in it: what a panic says of its place starts at the package. Plain `cargo build` gives
+# modules of other hashes.
+set -euo pipefail
+cd "$(dirname "$(readlink -f "$0")")"
+export PATH=$HOME/.cargo/bin:$PATH
+wasm=wasm32-unknown-unknown
+packages=$(cargo metadata --format-version 1 --locked --filter-platform $wasm | grep -o '"manifest_path":"[^"]*"' | sed 's/.*:"//; s/\/Cargo.toml"$//' | sort -u)
+flags=$(while read -r dir; do printf "'--remap-path-prefix=%s=%s'," "$dir" "$(basename "$dir")"; done <<< "$packages")
+case ${1:?rules or contracts} in
+  # What Chronolog's sandbox admits: no SIMD, and a memory with a maximum
+  rules) flags+="'-Ctarget-feature=-simd128','-Clink-arg=--max-memory=268435456'"; what=(--profile release -p ledger-module -p ledger-worlds) ;;
+  contracts) what=(--profile contract $(cd contracts && printf -- '-p %s ' *)) ;;
+  *) echo "build.sh: no $1" >&2; exit 1 ;;
+esac
+exec cargo build --quiet --locked --target $wasm --config "target.$wasm.rustflags=[$flags]" "${what[@]}"

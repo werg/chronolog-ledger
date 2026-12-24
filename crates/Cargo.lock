@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "account"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "rights",
+]
+
+[[package]]
 name = "arrayvec"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -25,6 +33,14 @@ dependencies = [
  "cfg-if",
  "constant_time_eq",
  "cpufeatures",
+]
+
+[[package]]
+name = "bridge"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "passage",
 ]
 
 [[package]]
@@ -51,12 +67,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "claims"
+version = "0.1.0"
+dependencies = [
+ "bridge",
+ "contract",
+]
+
+[[package]]
 name = "constant_time_eq"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
 dependencies = [
  "rustversion",
+]
+
+[[package]]
+name = "contract"
+version = "0.1.0"
+dependencies = [
+ "ledger",
 ]
 
 [[package]]
@@ -67,6 +98,10 @@ checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "dispute"
+version = "0.1.0"
 
 [[package]]
 name = "equivalent"
@@ -155,6 +190,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "market"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "pool",
+]
+
+[[package]]
+name = "obedient"
+version = "0.1.0"
+dependencies = [
+ "contract",
+]
+
+[[package]]
+name = "passage"
+version = "0.1.0"
+
+[[package]]
+name = "pool"
+version = "0.1.0"
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -171,6 +229,10 @@ checksum = "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
 dependencies = [
  "proc-macro2",
 ]
+
+[[package]]
+name = "rights"
+version = "0.1.0"
 
 [[package]]
 name = "rustversion"
@@ -247,6 +309,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
 
 [[package]]
+name = "vault"
+version = "0.1.0"
+dependencies = [
+ "bridge",
+ "contract",
+ "passage",
+]
+
+[[package]]
+name = "vesting"
+version = "0.1.0"
+dependencies = [
+ "contract",
+ "rights",
+]
+
+[[package]]
 name = "wasmi"
 version = "2.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -294,4 +373,13 @@ checksum = "4abf1132c1fdf747d56bbc1bb52152400c70f336870f968b85e89ea422198ae3"
 dependencies = [
  "bitflags",
  "indexmap",
+]
+
+[[package]]
+name = "watch"
+version = "0.1.0"
+dependencies = [
+ "bridge",
+ "contract",
+ "dispute",
 ]

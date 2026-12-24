@@ -188,7 +188,7 @@ const tools = [
   `node ${process.versions.node}`,
   `pnpm ${need('pnpm', ['--version'], 'pnpm')}`,
   need('lake', ['--version'], 'lake (elan Lean toolchain)', join(root, 'formal/lean')),
-  need('cargo', ['--version'], 'cargo (rustup, ~/.cargo/bin)', join(root, 'crates/ledger')),
+  need('cargo', ['--version'], 'cargo (rustup, ~/.cargo/bin)', join(root, 'crates')),
   need('java', ['-version'], 'java (for TLC)'),
   need('sha256sum', ['--version'], 'sha256sum (wasm:check)'),
 ]
@@ -262,13 +262,11 @@ async function checkTests() {
 // --- WASM --------------------------------------------------------------------------------------
 async function checkWasm() {
   // Lints that the crates themselves deny: no cast may give another number on a machine of another width
-  for (const crate of ['crates/contracts', 'crates/ledger']) {
-    const lint = await run('cargo', ['clippy', '--quiet', '--locked', '-j', '2', '--', '-A', 'clippy::all'], { cwd: join(root, crate) })
-    if (lint.status !== 0) fail(`cargo clippy in ${crate}\n${lint.out}`)
-  }
+  const lint = await run('cargo', ['clippy', '--quiet', '--locked', '--workspace', '-j', '2', '--', '-A', 'clippy::all'], { cwd: join(root, 'crates') })
+  if (lint.status !== 0) fail(`cargo clippy\n${lint.out}`)
   const wasm = await run('scripts/check-module.sh', [])
   if (wasm.status !== 0 || !/OK: reproducible and pinned/.test(wasm.out)) fail(`wasm:check\n${wasm.out}`)
-  ok('wasm', `reproducible and pinned (${/pinned\s+([0-9a-f]{64})/.exec(wasm.out)?.[1]})`)
+  ok('wasm', `reproducible and pinned (${/OK.*: (.*)/.exec(wasm.out)?.[1]})`)
 }
 
 // --- contracts ---------------------------------------------------------------------------------

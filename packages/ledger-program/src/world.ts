@@ -4,7 +4,7 @@ import {
   stateKey, stepInputHash, stepPath, stepsRoot, SupplyRecord, toCbor, toHex, topic, Transaction, transactionHash, Keys,
   type Above, type Bytes32, type CborVal, type Certified, type Claim, type Evidence, type Finding, type ImportedRow, type LedgerImport, type Question, type RowKey, type SignatureVerifier, type StepLeaf,
 } from '@chronolog-ledger/core'
-import { buildModules } from './rust.js'
+import { buildModule } from './rust.js'
 import { put, taken, type Exports } from './wasm.js'
 
 /**
@@ -25,7 +25,7 @@ export function verifying<T>(how: SignatureVerifier, f: () => T): T {
 }
 function open(): Exports {
   if (instance.exports) return instance.exports
-  const [path] = buildModules('ledger-worlds')
+  const path = buildModule('rules', 'ledger-worlds')
   const at = (from: number, n: number) => new Uint8Array(e.memory.buffer, from >>> 0, n).slice()
   const e = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(path)), { host: {
     failed: (why: number, n: number) => { throw new Error('ledger-oracle: ' + new TextDecoder().decode(at(why, n))) },
