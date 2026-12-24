@@ -1,34 +1,49 @@
 ------------------------------ MODULE Presence ------------------------------
-(* Who counts as present (docs/specs/10-MEMBER-CONSENSUS.md). Presence is for one period and has to be renewed; the set for   *)
-(* the next period is settled by those of this one, before it begins. At most MostLiars lie, and they are always awake.      *)
-(* A quorum is more than half of (present + MostLiars). An honest member settles one next set for each history it has.       *)
-(* The network may fall apart in any way, so honest members see any part of the others.                                      *)
-EXTENDS Naturals, FiniteSets, Sequences
+(* Who votes in the next period (docs/specs/10-MEMBER-CONSENSUS.md section 5; Chronolog, member-presence.ts). Whoever is     *)
+(* there says so at one time, the call (0 here), and one voter writes an entry with all who did. The voters of now list it    *)
+(* only if they heard everybody it has, and if it leaves out nobody they heard longer than Margin before its date.            *)
+(* One member is looked at, whom the entry has or leaves out: one who is there, one who is away, or a liar who tells whom it  *)
+(* likes, when it likes. Whatever an honest voter heard the others hear within Delay. A liar dates its entry as it likes from *)
+(* Answer on, also back. That the voters come to one decision on an entry is a matter of EdgeOfWindow.                        *)
+EXTENDS Naturals, FiniteSets
 
-CONSTANTS Honest, Liars, MostLiars, Periods,
-  ByTheNext,   \* wrong: the quorum is counted over the set that is to come
-  Plain        \* wrong: more than half of those present, without reckoning with liars
+CONSTANTS Honest, Liars, Delay,
+  Margin,   \* so long before its date an entry must have heard whom others heard
+  Answer,   \* the earliest date of an entry
+  Slack     \* so long after its date voters may still list it
 
-VARIABLES settled, signed      \* the histories that have a quorum; who signed which
-vars == <<settled, signed>>
-All == Honest \cup Liars
-Quorum(s) == (IF Plain THEN Cardinality(s) \div 2 ELSE (Cardinality(s) + MostLiars) \div 2) + 1
+VARIABLES now, kind, heard, entry, listed
+vars == <<now, kind, heard, entry, listed>>
+End == Answer + 2 * Slack
+Never == End + 1
+None == [at |-> Never, has |-> FALSE, fair |-> FALSE]
+Accept == (Cardinality(Honest) + 4 * Cardinality(Liars)) \div 2 + 1
 
-Init == settled = {<<All>>} /\ signed = [h \in Honest |-> {}]
-Last(v) == v[Len(v)]
-Sign(h, v, next) ==
-  /\ v \in settled /\ Len(v) <= Periods /\ h \in Last(v)
-  /\ \A w \in signed[h] : SubSeq(w, 1, Len(w) - 1) # v
-  /\ signed' = [signed EXCEPT ![h] = @ \cup {Append(v, next)}] /\ UNCHANGED settled
-Settle(v, next) ==
-  LET w == Append(v, next)
-      voters == {h \in Honest \cap Last(v) : w \in signed[h]} \cup (Liars \cap Last(v))
-  IN /\ v \in settled /\ w \notin settled
-     /\ Cardinality(IF ByTheNext THEN voters \cap next ELSE voters) >= Quorum(IF ByTheNext THEN next ELSE Last(v))
-     /\ settled' = settled \cup {w} /\ UNCHANGED signed
-Sets == {s \in SUBSET All : Liars \subseteq s}
-Next == \E v \in settled, next \in Sets : (\E h \in Honest : Sign(h, v, next)) \/ (\E g \in Honest : g \in Last(v) /\ Settle(v, next))
+Init == now = 0 /\ kind \in {"there", "away", "sly"} /\ heard = [v \in Honest |-> Never] /\ entry = None /\ listed = {}
+
+\* One who is away can't be heard: nobody can sign for them
+Hear(v) == kind # "away" /\ heard[v] = Never /\ heard' = [heard EXCEPT ![v] = now] /\ UNCHANGED <<now, kind, entry, listed>>
+\* An honest voter writes what it heard; a liar what it likes
+Write(v) == entry = None /\ now >= Answer /\ entry' = [at |-> now, has |-> heard[v] # Never, fair |-> TRUE] /\ UNCHANGED <<now, kind, heard, listed>>
+Forge == entry = None /\ \E at \in Answer..now, has \in BOOLEAN : entry' = [at |-> at, has |-> has, fair |-> FALSE] /\ UNCHANGED <<now, kind, heard, listed>>
+Rightly(v) == IF entry.has THEN heard[v] # Never ELSE heard[v] = Never \/ heard[v] + Margin > entry.at
+MayList(v) == entry # None /\ v \notin listed /\ now <= entry.at + Slack /\ Rightly(v)
+List(v) == MayList(v) /\ listed' = listed \cup {v} /\ UNCHANGED <<now, kind, heard, entry>>
+
+\* Time goes on once everybody has what must have come by then, and once it is written what is to be written now
+Tick ==
+  /\ now < End
+  /\ kind = "there" /\ now >= Delay => \A v \in Honest : heard[v] # Never
+  /\ \A v, w \in Honest : heard[v] + Delay <= now => heard[w] # Never
+  /\ \A v \in Honest : now = entry.at + Slack => ~MayList(v)
+  /\ now' = now + 1 /\ UNCHANGED <<kind, heard, entry, listed>>
+Next == Tick \/ Forge \/ \E v \in Honest : Hear(v) \/ Write(v) \/ List(v)
 Spec == Init /\ [][Next]_vars
 
-OneHistory == \A v, w \in settled : Len(v) = Len(w) => v = w
+\* The liars list whatever they like
+In == entry # None /\ Cardinality(listed) + Cardinality(Liars) >= Accept
+NobodyKeptOut == In /\ kind = "there" => entry.has
+NobodyBroughtIn == In /\ kind = "away" => ~entry.has
+\* Whatever a sly one does: what an honest voter writes every honest voter lists in time
+GoesThrough == entry.fair /\ now > entry.at + Slack => listed = Honest
 =============================================================================

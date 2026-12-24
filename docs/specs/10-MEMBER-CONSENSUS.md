@@ -8,7 +8,7 @@ Status: design for review, 23 December 2026. The main path is sections 3 to 7: m
 | Voters govern the log, and no owner alone (`packages/runtime/src/voters.ts`) | Built |
 | In or out by topic, in one exchange (section 3) | Built and running in sessions in Chronolog (branch `members`, `settles: 'topics'`), with a model of several topics and the Lean. The ledger's program says its topics and turns. The two haven't run together yet |
 | What settles a disagreement (one chain of settlements for each group, by Malachite) | Built and running, for one group (`place-voter.ts`) |
-| Presence that runs out | Built as a function (`member-presence.ts`, same branch), not wired. Checked in small groups (`formal/tla/Presence.tla`) |
+| Presence that runs out (section 5) | Built and running in sessions in Chronolog, without a service (branch `members-present`, `signers: { present }`). The rule is checked in a small group (`formal/tla/Presence.tla`). Not measured with many |
 | Groups and the draw | Built as functions with tests (`member-groups.ts`, same branch), not wired. The counts are calculated, not proved |
 | Final by account | Design ([14-TOPICS.md](14-TOPICS.md) §6) |
 | Option: agreement on batches (`consensus`, Malachite in Chronolog) | Built |
@@ -248,20 +248,24 @@ That a time closes without those who are away is proved for any weights (`either
 
 ## 5. Presence
 
-**Saying so.** An enrolled member says for each period, an hour by default, that they validate in it. That is an entry like any other, one for each account however many devices it has. At the end of the period it runs out by itself.
+**Whoever is there says so, and it counts for one period** of an hour. Five minutes before a period begins its voters are fixed. A minute before that comes the *call*: whoever is there closes the authority's votes through this time, as a voter does anyway. That one vote is all that anybody does to be there. It is the member's own word, so nobody can give it for somebody else. A person has one vote, however many devices they have. Any enrolled device that answers is willing: whoever doesn't want to validate isn't enrolled.
+
+**One entry says what changes.** From ten seconds after the call on one of those who vote now writes who comes and who goes: an ordinary entry of the authority, `present`. They take turns, five seconds apart, and another one is first in each period. Where nobody comes or goes there is none.
+
+**The voters let in only what is right.** They list the entry only if they heard everybody who comes, and if nobody is left out whom they heard more than two seconds before its date.
 
 **Being present is public, so nobody validates under their account.** Whoever reads the log sees each hour which validators are there, and that can't go, since everybody has to count the same ones. Beside an account it would be an "online" sign. Whoever can compare it with the times at which a name pays or writes finds the name within days. So a person validates under a name of its own, used for nothing else (Spec 13 §10.2). That it is one place for each human is shown by the mark for "one validator's place", and not by the account. *No page shows it beside a person or another name;* a person sees only whether their own validator is there. A ledger without names says so to whoever enrols. (Reasoned. What is left: a validator that goes off whenever its owner's other names fall silent. A small machine that stays on doesn't.)
 
-**Who counts is settled before the period begins.** The entries must be in early enough that the window over them is closed by then. So the present settle who is present next, and everybody knows for each time whose votes count. It must not be the coming ones who settle it: then two halves of a split network could each settle themselves (`Presence-next`).
+**Who counts is settled before the period begins,** by those of the period before. It must not be the coming ones who settle it: then two halves of a split network could each settle themselves.
 
-**Those who do nothing drop out.** To renew takes the signatures of *L* + 1 others who are present, each saying "this one has answered me in this period".
-
-- *A lazy one* finds only liars to sign, and those are too few.
-- *An honest one* cannot be pushed out. The liars refuse, but the honest ones sign, and liars alone cannot stop an entry that the honest ones hold. Each list is a topic of its own, so none waits for another.
-- *Whoever admits members cannot take the ledger over with them.* Of those who enrolled less than `noticeMs` ago, no more than *L* count at once, the oldest first. So many who are let in together count one after another, or after the time in which the others can object.
-- *Somebody whose key was stolen can be stopped at once,* and nobody gains by stopping others. A stopped validator's votes no longer count, but the number needed stays the same until the period ends. In the next one it is not present. It stays among the enrolled, by whom *L* is counted, until taking it out has waited `noticeMs`. At worst nothing goes on: with 100 enrolled and *L* = 10 that takes more than 44 stopped or missing within one period, or fewer than 31 left for the next. With 20 and 2 it is 8 and 7, with 6 and 1 it is 2 and 4.
-- *It is cheap.* Each validator signs one list a period of all who answered it, and whoever is on *L* + 1 lists is renewed. With 100 validators and an hour that is about 8 MB a day (calculated).
-- Whoever drops out loses nothing but the period. They sign up again for the next one, with nobody's help but an invitation's.
+- *One who does nothing drops out.* Nobody has to accuse them, and no signatures are collected.
+- *An honest one can't be pushed out.* Their word reaches the honest voters in time, and these don't list an entry without them. Liars alone can't let one in.
+- *An entry that isn't right gets in nobody's way.* The last one dated in time counts, and one that the voters didn't list falls away.
+- *Both margins are needed* (`formal/tla/Presence.tla`). If an entry could be dated right after the call (`-early`), a liar could leave out whom nobody had heard yet. Without the two seconds (`-tight`), one who tells only some of the voters, late, would stop the entry of an honest one.
+- *Whoever admits members can't take the ledger over with them at once.* `anchor`, the right to validate, waits like any change of who has a say, wherever the ledger has a waiting time (`noticeMs`). In that time the others can object.
+- *Somebody whose key was stolen can be stopped at once,* and nobody gains by stopping others. A stopped validator's votes no longer count, but the number needed stays the same until the period ends. In the next one it is not there. At worst nothing goes on: with 100 enrolled and *L* = 10 that takes more than 44 stopped or missing within one period, or fewer than 31 left for the next. With 20 and 2 it is 8 and 7, with 6 and 1 it is 2 and 4.
+- *It costs one vote for each validator and hour,* also when nothing else happens: with 100 validators about 8 MB a day (calculated).
+- Whoever drops out loses nothing but the period. They read, write and pay as always, and answer the next call.
 
 **How many must be there.** The liars are always awake. So *L* counts by those **enrolled**, not by those present: of 100 enrolled with *L* = 20, all 20 may still be there when 40 have gone home. Then 41 of the 61 present are needed. **A period needs more than 3 × *L* present.** Below that nothing becomes final until more come back, and nothing false does either.
 
@@ -275,9 +279,11 @@ So a small *L* lets many sleep, and a large one stands more liars. **Open: the d
 
 If too few are present when a period ends, the last ones who counted go on counting until a next set is settled. If they are gone for good, only the step of section 11 helps.
 
-**Checked by a model:** 3 honest, 1 liar, two periods, any split of the network, one history (`Presence`). With a quorum that does not reckon with liars there are two (`-plain`). It does not cover *L* + 1 signatures for a renewal.
+**Checked by a model:** four honest voters, a liar, and one member who is there, away, or a liar who tells whom it likes (`Presence`). Nobody who is there is kept out, nobody who is away is brought in, and what an honest voter writes all honest ones list in time. It takes for granted that a message goes around in less than the two seconds. If it doesn't, the former voters go on for another hour.
 
-**Built, not wired:** who is present, as a pure function in Chronolog (branch `members`: `presentSegments`). At least one liar is reckoned with from four enrolled on. With three or fewer it is none, and then one signer with two chains can split the others: that is a setting for people who trust each other.
+**Runs in sessions, without a service** (Chronolog, `log-presence.test.ts`, five or six devices on one machine): one is away and drops out, one comes and votes in the next period, a liar's entry falls away, the smaller part of a split network changes nothing, a device goes on from its store or from a checkpoint. **With few voters one who sleeps costs more than one exchange:** of five, all five are needed for that, so the other four settle it by an agreement. At least one liar is reckoned with from four enrolled on. With three or fewer it is none, and then one signer with two chains can split the others: that is a setting for people who trust each other.
+
+**A checkpoint says who votes.** The authority's state holds the voters of this period and of the next.
 
 **How a new device learns who signs now,** without going through every period (design, by reasoning). At most *L* of those enrolled lie. So a device that knows the enrolled of some earlier time believes a later root of the authority if 2 × *L* + 1 of them signed it, and that root says who is enrolled and present now. *L* + 1 would do if nobody's key were ever stolen (section 6). Where *L* is 0 it takes more than half of those enrolled, as for readers outside. With 100 enrolled and *L* = 10 that is 21 signatures, or 70 KB. **Such a jump may be at most `noticeMs` long,** since those who left may lose or sell their keys. For longer ones as many signatures are needed as decide. Where validators lock a deposit, the jump has to be shorter than the time for which it stays locked. Whoever leaves deletes the seat key once the last votes they owe are given. It signs votes only, so nothing is lost with it. An invitation or a link names a recent root, so that one jump is enough.
 
@@ -306,7 +312,7 @@ If too few are present when a period ends, the last ones who counted go on count
   - *Only so many accounts may join a group,* over all its topics together, and the seed says anew in each period which. The others go by their own names, as without a home. A limit for each topic is not enough: the seed can put several full ones into one group. With 200 for each topic and a liar with 1,000 busy accounts, the worst of 1,000 periods brought 10 times the usual load (calculated, 10,000 accounts in 16 groups).
   - *An account that joined may enter only so many payments between two closings.* Whoever needs more leaves the home.
   - **What it can cost others:** never weaker voters, but a somewhat busier group, up to the two limits multiplied. A ledger refuses limits with which a full group cannot keep its times. What a group can carry has to be measured.
-- *Within a period* those drawn are known, and can be bribed or attacked. A shorter one costs more presence lists.
+- *Within a period* those drawn are known, and can be bribed or attacked. A shorter one costs more of the hourly votes.
 
 **What it costs a member,** calculated for 10 payments a member a day. Votes go to the payer, the payee and one relay, and to the whole group only for a closing or a contested place:
 
@@ -320,7 +326,7 @@ If too few are present when a period ends, the last ones who counted go on count
 | 10,000, 10,000 | 1,000 | 625 | 1.7 MB | 85 MB |
 | 10,000, 6,000 | 500 | 400 | 1.1 MB | 91 MB |
 
-On top come the payments themselves (37 MB a day with 1,000 members, 370 MB with 10,000) and the presence lists (82 and 816 MB). Nothing here is measured. **A laptop can take part. Open:** a cheaper form of the presence lists for 10,000.
+On top come the payments themselves (37 MB a day with 1,000 members, 370 MB with 10,000) and one vote an hour from everybody who is there (82 and 816 MB). Nothing here is measured. **A laptop can take part. Open:** a cheaper form of the presence lists for 10,000.
 
 **What a payee needs to hold.** Enough votes are proof by themselves. For whoever does not have them, *L* + 1 of the group, as many as it reckons with there and one more, say "I have seen this final", so at least one honest validator does. That is a fifth to a quarter as much and takes one more exchange. After the next closing one root covers all payments up to it. Which of these an app waits for is its own choice. Until it has one of them, the payment is *under way*.
 
@@ -506,13 +512,13 @@ If a third of the seats have died, all the people are still there. If a third of
 | :-- | :-- | :-- | :-- |
 | 0 | Votes as ordinary entries (section 2), in place of `AnchorStatement` | Chronolog | The signed format of 0.4.0 |
 | 1 | One exchange for each place, and one chain of settlements behind it for all that is open, also for the windows of section 4 | Chronolog's program for validators | The model with several topics, and the counts in Lean |
-| 2 | Enrolled and present, periods, renewal with *L* + 1 signatures | Chronolog's authority: who signs at which time is there already | 1 |
+| 2 | Who is there, hour by hour (section 5). *Built* | Chronolog's authority | 1 |
 | 3 | One vote an account, seat keys | Chronolog's authority, ledger profile | 2 |
 | 4 | A preset `members` in the ledger, and the page: how many are present and whether that is enough, what is under way, what was left out | Ledger | 2 |
 | 5 | Final by account | Ledger and Chronolog's fold | Spec 14 |
 | 6 | Groups and the draw (section 6) | Chronolog's program for validators | 1, 2, Spec 14 |
 | 7 | For the option: lists in votes, sealed entries | Chronolog | Spec 09's header |
 
-**Tests that must exist for 1, 2 and 6:** liars who vote ahead, late, or for what was passed; entries over several topics; a network split for hours; a clock that is wrong; a validator that restarts in the middle of a decision; a proposer who lies; liars who refuse to renew an honest one; a lazy one whom the liars vouch for; a period at whose end too few are left; openers who keep their number back.
+**Tests that must exist for 1, 2 and 6:** liars who vote ahead, late, or for what was passed; entries over several topics; a network split for hours; a clock that is wrong; a validator that restarts in the middle of a decision; a proposer who lies; a liar whose entry leaves an honest one out, and a period at whose end too few are left (both there); a liar who tells only some that it is there; openers who keep their number back.
 
 **Still to be proved in Lean:** the period's list and the groups are the same for everybody, and how seldom a group has too many liars. The rest of the counts is in `Places.lean` (section 3).

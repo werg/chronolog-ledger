@@ -106,8 +106,8 @@ const TLC_MODELS = [
   { spec: 'HeldUp', config: 'HeldUp-arrival', expect: ['NamedInTime'] },
   // Who counts as present (§5)
   { spec: 'Presence', config: 'Presence', expect: 'ok' },
-  { spec: 'Presence', config: 'Presence-next', expect: ['OneHistory'] },
-  { spec: 'Presence', config: 'Presence-plain', expect: ['OneHistory'] },
+  { spec: 'Presence', config: 'Presence-tight', expect: ['GoesThrough'] },
+  { spec: 'Presence', config: 'Presence-early', expect: ['NobodyKeptOut'] },
   // Messages between two logs: each violation leaves one rule out
   { spec: 'MCMessages', config: 'Messages', expect: 'ok' },
   { spec: 'MCMessages', config: 'Messages-owntime', expect: ['OneOfTwo'] },
