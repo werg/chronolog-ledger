@@ -251,40 +251,30 @@ That a time closes without those who are away is proved for any weights (`either
 
 ## 5. Presence
 
-**Whoever is there says so, and it counts for one period** of an hour. Five minutes before a period begins its voters are fixed. A minute before that comes the *call*: whoever is there closes the authority's votes through this time, as a voter does anyway. That one vote is all that anybody does to be there. It is the member's own word, so nobody can give it for somebody else. A person has one vote, however many devices they have. Any enrolled device that answers is willing: whoever doesn't want to validate isn't enrolled.
+**Whoever wants to validate says so once,** with an entry `stands`. It holds the first number of a hash chain with one number for each hour of about a year. A device works its numbers out of its key and keeps nothing. From then on it is *enrolled*, for as long as it was there at least once in the last seven days. Whoever doesn't want to validate writes no such entry, and phones don't by default (`validates`).
 
-**One entry says what changes.** From ten seconds after the call on one of those who vote now writes who comes and who goes: an ordinary entry of the authority, `present`. They take turns, five seconds apart, and another one is first in each period. Where nobody comes or goes there is none.
+**Whoever is there says their next number, and that counts for one period** of an hour. Five minutes before a period begins its voters are fixed. A minute before that comes the *call*: each device that is asked shows its number for this period to those who vote now. The number is 32 bytes, and nobody else can know it. So it proves by itself that the device is there, and needs no signature. A person has one vote, however many devices they have.
 
-**The voters let in only what is right.** They list the entry only if they heard everybody who comes, and if nobody is left out whom they heard more than two seconds before its date.
+**One entry says who is there.** From ten seconds after the call on one of those who vote now writes `present`: one bit for each device asked, and the numbers that make the next seed (section 6). They take turns, five seconds apart, and another one is first in each period. With fewer than 16 enrolled there is one only when somebody comes or goes.
+
+**The voters let in only what is right.** They list the entry only if they heard everybody it says is there, and if nobody is left out whom they heard more than two seconds before its date.
+
+- *One who does nothing isn't there.* Nobody has to accuse them, and no signatures are collected. They write nothing to come back: they answer the next call.
+- *An honest one can't be pushed out.* Their number reaches the honest voters in time, and these don't list an entry without them. Liars alone can't let one in.
+- *An entry that isn't right gets in nobody's way.* The last one dated in time counts, and one that the voters didn't list falls away.
+- *Both margins are needed* (`formal/tla/Presence.tla`). If an entry could be dated right after the call (`-early`), a liar could leave out whom nobody had heard yet. Without the two seconds (`-tight`), one who tells only some of the voters, late, would stop the entry of an honest one.
+- *Whoever admits members can't take the ledger over with them at once.* `anchor`, the right to validate, waits like any change of who has a say, wherever the ledger has a waiting time (`noticeMs`). In that time the others can object.
+- *Somebody whose key was stolen can be stopped at once,* and nobody gains by stopping others. A stopped validator's votes no longer count, but the number needed stays the same until the period ends.
 
 **Being present is public, so nobody validates under their account.** Whoever reads the log sees each hour which validators are there, and that can't go, since everybody has to count the same ones. Beside an account it would be an "online" sign. Whoever can compare it with the times at which a name pays or writes finds the name within days. So a person validates under a name of its own, used for nothing else (Spec 13 §10.2). That it is one place for each human is shown by the mark for "one validator's place", and not by the account. *No page shows it beside a person or another name;* a person sees only whether their own validator is there. A ledger without names says so to whoever enrols. (Reasoned. What is left: a validator that goes off whenever its owner's other names fall silent. A small machine that stays on doesn't.)
 
 **Who counts is settled before the period begins,** by those of the period before. It must not be the coming ones who settle it: then two halves of a split network could each settle themselves.
 
-- *One who does nothing drops out.* Nobody has to accuse them, and no signatures are collected.
-- *An honest one can't be pushed out.* Their word reaches the honest voters in time, and these don't list an entry without them. Liars alone can't let one in.
-- *An entry that isn't right gets in nobody's way.* The last one dated in time counts, and one that the voters didn't list falls away.
-- *Both margins are needed* (`formal/tla/Presence.tla`). If an entry could be dated right after the call (`-early`), a liar could leave out whom nobody had heard yet. Without the two seconds (`-tight`), one who tells only some of the voters, late, would stop the entry of an honest one.
-- *Whoever admits members can't take the ledger over with them at once.* `anchor`, the right to validate, waits like any change of who has a say, wherever the ledger has a waiting time (`noticeMs`). In that time the others can object.
-- *Somebody whose key was stolen can be stopped at once,* and nobody gains by stopping others. A stopped validator's votes no longer count, but the number needed stays the same until the period ends. In the next one it is not there. At worst nothing goes on: with 100 enrolled and *L* = 10 that takes more than 44 stopped or missing within one period, or fewer than 31 left for the next. With 20 and 2 it is 8 and 7, with 6 and 1 it is 2 and 4.
-- *It costs one vote for each validator and hour,* also when nothing else happens: with 100 validators about 8 MB a day (calculated).
-- Whoever drops out loses nothing but the period. They read, write and pay as always, and answer the next call.
+**How many may lie.** The policy says one in how many of those **enrolled**. Liars are always awake, so *L* counts by those enrolled in the last seven days and not by those there now: with 100 enrolled and *L* = 5, all five may still be there when 60 have gone home. **More than 3 × *L* have to be there,** or those of the period before go on.
 
-**How many must be there.** The liars are always awake. So *L* counts by those **enrolled**, not by those present: of 100 enrolled with *L* = 20, all 20 may still be there when 40 have gone home. Then 41 of the 61 present are needed. **A period needs more than 3 × *L* present.** Below that nothing becomes final until more come back, and nothing false does either.
+*It is a share of those who offered to validate, and not of all members* (changed on 2026-12-24). If one in twenty of all members lied and each of them validated, while only one in ten of the honest did, a third of the validators would lie, and no rule could help. Counted by all members the ledger would have stood still from the first day, since phones don't validate by default. So what has to be true is: **of those who offer to validate, no more than one in twenty (or ten) lies.** Many accounts that begin to validate at the same time are the sign to look out for. *Open:* whether only so many may begin in a day.
 
-| *L*, of those enrolled | Present must be |
-| :-- | :-- |
-| one tenth | more than 30 % |
-| one fifth | more than 60 % |
-| just under a third | nearly all |
-
-So a small *L* lets many sleep, and a large one stands more liars. **Open: the default.** Proposed is one tenth, because one exchange is enough only with more than five times as many validators there (section 3).
-
-If too few are present when a period ends, the last ones who counted go on counting until a next set is settled. If they are gone for good, only the step of section 11 helps.
-
-**Checked by a model:** four honest voters, a liar, and one member who is there, away, or a liar who tells whom it likes (`Presence`). Nobody who is there is kept out, nobody who is away is brought in, and what an honest voter writes all honest ones list in time. It takes for granted that a message goes around in less than the two seconds. If it doesn't, the former voters go on for another hour.
-
-**Runs in sessions, without a service** (Chronolog, `log-presence.test.ts`, five or six devices on one machine): one is away and drops out, one comes and votes in the next period, a liar's entry falls away, the smaller part of a split network changes nothing, a device goes on from its store or from a checkpoint. **With few voters one who sleeps costs more than one exchange:** of five, all five are needed for that, so the other four settle it by an agreement. At least one liar is reckoned with from four enrolled on. With three or fewer it is none, and then one signer with two chains can split the others: that is a setting for people who trust each other.
+If too few are present, the last ones who counted go on counting until a next set is settled. If they are gone for good, only the step of section 11 helps.
 
 **A checkpoint says who votes.** The authority's state holds the voters of this period and of the next.
 
@@ -292,30 +282,49 @@ If too few are present when a period ends, the last ones who counted go on count
 
 ## 6. Groups and the draw
 
-**Each topic is decided by a group drawn from all who are present.** While there are few there is one group: everybody. The code is the same (`member-groups.ts`). The authority itself is always decided by everybody present.
+*(Built in Chronolog, branch `light-votes`, 8652b94f5, 24 December 2026: `member-draw.ts`, `member-call.ts`, `group-size.ts`, `log-session-presence.ts`. Tested in sessions with 5 to 7 devices, and with 16 in two groups; not measured with hundreds. The models `Draw` and `Presence` are of the rule before it, when everybody was asked by a signed vote; the reasons they show are the same.)*
 
-- **The entry goes to the group of each topic it writes,** above all the payer's, so two payments of the same money always meet.
+**Draw first, then ask only those drawn.** What a period costs then depends on how many liars the ledger reckons with, and hardly on how many members it has.
+
+1. **The seed** of a period is known since the call an hour before. Each person's own hash with it gives a number between 0 and 1. So whoever stays away, comes or goes moves nobody else.
+2. **Asked are** the people with the lowest numbers, about 2,048 of them, or everybody while there are no more enrolled. Only they answer the call.
+3. **Groups.** The part that was asked is cut into equal pieces, as many as can be while each piece has at least 100 people there, and six times as many as may lie in it. Whoever is in one of these pieces votes together with the others in it. While there are too few for two pieces, everybody there is one group.
+4. **The first group decides the authority,** and with it who votes next. The ledger's topics are shared out among the first `groups` pieces, by the hash of their names. A ledger begins with one and takes more when one can't keep up. All others rest this hour.
+
+- **An entry goes to the group of each topic it writes,** above all the payer's, so two payments of the same money always meet.
 - **A group only decides in or out.** Every device works out the whole ledger, so no group can make money.
-- **Everybody present is in exactly one group,** so all carry the same load. A closing takes every group.
+- *How many liars a group reckons with* is worked out from how likely it is that so many fall into it: a group has more less than once in a million years. That is in whole numbers, so every device comes to the same.
 
-**The draw needs no secret that others hold.**
+| Enrolled | There | One in 20 lies: groups to choose from, size, liars reckoned with | One in 10 lies |
+| --: | --: | :-- | :-- |
+| 100 | 100 | 1 × 100, 5 | 1 × 100, 10 |
+| 300 | 300 | 3 × 100, 15 | 1 × 300, 30 |
+| 1,000 | 1,000 | 4 × 250, 38 | 1 × 1,000, 100 |
+| 1,000 | 500 | 1 × 500, 50 | 1 × 500, 100 |
+| 10,000 | 10,000 | 6 × 341, 56 | 1 × 2,048, 306 |
+| 10,000 | 5,000 | 1 × 1,024, 175 | 1 × 1,024, 306 (usually more than one exchange) |
+| 50,000 | 50,000 | 5 × 409, 64 | 1 × 2,048, 318 |
 
-1. Every voter begins a hash chain once, with an entry `opens`: one number for each hour of about a year. So all numbers are settled before anybody knows a seed. A device works them out of its key and keeps nothing.
-2. First the list of those present for the next period closes. In the minute after that eight *openers*, drawn by the last seed from those who vote now, say their next numbers. Those are ordinary entries of the authority, which all present decide. An opener waits until no honest voter would list an entry any more that changes who votes.
-3. The next seed is the hash of the last one and of the numbers that are in. Its hash with a person says which group they are in, and with a topic which group decides it.
+*(Calculated with `group-size.ts`. "There" is of all enrolled; of more than 2,048 only so many are asked.)* **So one in ten costs a large ledger far more than one in twenty:** six to ten times as many votes for each payment.
 
-- **Everything counts and draws people, never keys.** An account has one vote, whichever of its devices gives it, and what works for somebody has none. So neither the share of liars nor a place in a group or among the openers can be had by making keys.
-- *A chain takes part only three hours after it began.* Otherwise whoever knows a seed could begin one with numbers that suit them.
-- *Only a seed with three before it, hour by hour, draws groups.* After an hour in which nobody says a number it begins anew, from a seed that everybody has known for long, and 64 instead of eight say a number for the first. Until then, or while there are too few for two groups, all decide together, which is slower and never less safe.
-- *A topic changes groups only at the end of a period.* That is a closing, whose digest is made of the time alone, so the next group needs nothing but that the last one closed.
-- **What a group leaves open at the end of its period it still settles afterwards,** beside what comes next. *This was wrong at first, also without groups:* everybody went on to the next period once the time was closed. A liar who named something in one topic at the very end and closed the time as well stopped that topic, and with it every later closing, for good. A test shows it.
-- *All a liar can do is keep its number back.* Eight liars among the openers could choose from 256 seeds. With one liar in ten they have 3.4 to choose from on average, with one in five 14, in the long run and if they always pick for more liars among the next openers (calculated twice).
-- *If all eight lie* they know the next seed an hour before the others. With one liar in five that happens about once in three years, with one in ten about once in 3,000 (calculated). They can do nothing with it: other keys draw the same people, a new chain is too young, and each person's group follows from their own hash, so whoever stays away moves nobody else. The next eight are again anybody, so the draw comes back to chance by itself.
-  - *This was wrong at first.* Openers and groups were drawn by key, and new chains took part from the next hour on. Eight liars who came up once could have made keys that were the next eight, and so on for good.
-  - *Checked in TLA+* (`Draw.tla`): before liars can choose anything, chance has to draw nothing but liars four hours in a row. With one liar in five that is less than once in ten thousand million years (calculated). By key they had it after one hour, and with new chains at once after two.
-  - *How others see it:* nobody can tell from the numbers alone that all eight lie. A group with too many liars shows itself by votes that contradict each other, which prove who gave them as soon as they meet.
-- *The groups are large enough for the worst case in every period:* by whole numbers, so that less than once in a million years with hourly periods any group has a fifth of liars or more. It takes 469 voters for two groups with one liar in ten, and 115 with one in twenty. While they are fewer all decide together.
-- *Trying out names* for a topic only chooses among the groups there are, and none of them is bad.
+**The next seed.** Sixteen *openers* are drawn from those asked. Their numbers stand in the entry `present`, and the hash of the last seed and of these numbers is the next seed. Nobody has to write an entry of their own for it.
+
+### The two hard cases
+
+**Those drawn who are away.** Of 2,048 asked, half may be asleep at night.
+
+- The groups are made only after the call, from those who are there. So nobody who sleeps is in a group, and a group is never too small to go on.
+- The liars all come. That is why the size of a group goes by all who are enrolled and not by those there: the fewer are awake, the larger the groups are and the fewer there are of them.
+- Whoever goes home within their hour is missing. A group settles things as long as more than half of it and of the liars reckoned with are there, and does so in one exchange while no more than about a sixth are away.
+- If too few are there for one group, those of the hour before go on. *A ledger stops* when more than about 40 % of a group go away within its hour, until enough of them are back. Nothing false comes of it.
+
+**Somebody who tries to steer the seed.** They could choose a number, keep one back, or know a seed early.
+
+- *Choosing a number:* nobody can. Each chain is fixed by its first number, and takes part only after three more seeds were made (`AGED`), which nobody knew when it began. That counts seeds with at least one new number in them, not hours. So a time in which nobody says a number gives nobody anything.
+- *Keeping one back:* a liar among the openers may do that, so *n* of them choose between 2^*n* seeds. A person opens with the device that they have enrolled the longest, or more devices would be more choices. The groups are large enough for 2^12 choices each hour. Liars who are asked can also stay away to change how many groups there are, by a few; that is counted in.
+- *Knowing one early:* if all openers there lie, they know the next seed an hour before the others. Nobody can do anything with it: they draw people and not keys, a new chain is too young, and nobody can move others. The next openers are again anybody. For a grip on the draw, chance would have to draw nothing but liars four times in a row (`formal/tla/Draw.tla`).
+- *What stays:* those drawn are known an hour before they vote, and while they do. In these two hours somebody could attack or bribe them. Shorter periods make that harder and cost more.
+
 - **A home for an account** *(proposal. Not to be built before it is measured how often entries go over two groups. If seldom, it is left out).* An entry over an account and a contract needs the votes of two groups, about 13 KB more with four voters each (calculated). So an account may name a topic as its home, such as the market its owner uses most, and is then decided by that topic's group.
   - *Nobody picks their voters by it.* A home counts from the second period after it was named, and the list of those who joined is final before the seed is made. The group of every topic still follows from the seed and its name. All that is chosen is with whom one goes together.
   - *It is named and not measured.* A rule that goes by who uses a contract most could be steered with entries.
@@ -333,12 +342,21 @@ If too few are present when a period ends, the last ones who counted go on count
 
 1. **A vote goes to the own group only,** each voter speaking at most about once a second.
 2. **In place of the signature it carries a tag of 16 bytes for each recipient,** made with a key that only the two share. Somebody else can pass it on and can't forge it. It is the same entry with the same id, so nothing else changes: the rule of one exchange (section 3) reckons with liars who tell different things to different voters anyway.
-3. **One signature stands for all votes before it,** since each names the one before. A voter signs its last vote when a settlement begins, when somebody outside the group waits for an entry, for a root, and for each closing. That signature is over the same entry, so the vote keeps its id. So where anything goes wrong all is as with signed votes, only a little later.
+3. **One signature stands for all votes before it,** since each names the one before. A voter signs once an hour, at the end of a period, and otherwise only where it has to show something: when a settlement begins, for a root, for what it lists on the authority, when it leaves, and for two seconds when somebody outside the group asks. That signature is over the same entry, so the vote keeps its id. So where anything goes wrong all is as with signed votes, only a little later.
 4. *A device stores a vote before it sends it,* as before. Otherwise it could say something else after a crash.
 5. **The key of a pair** comes from both sides: each sends the other one box for its wrap key (ML-KEM-768, 1.1 KB), once for good. The wrap keys stand in the authority, so nothing about it is signed. Until both boxes are there, the two use signed votes. *(`pair-keys.ts`, tested.)*
 6. **A vote goes round a ring.** No device is linked to all the others, and to hand all 500 tags to everybody would cost more than the signature. So each device passes the vote on to those it is linked to, with the tags only for those whom each is closest to. In a group of 500 with 14 links each, everybody gets it once, after 3.8 hops on average and 7 at most, with some 60 bytes of tags *(Chronolog's `vote-spread.ts`, run with the links that the mesh makes)*. Whoever is behind a device that keeps it back asks for it, and gets it signed.
 
-*Measured in sessions,* what one payment costs each device, the entry itself and all that goes with it: 9.4 kB with 16 voters who are all linked, and 12.5 kB with 24 on 8 links each. Signed it would be 118 kB for the 24. (Each new entry and vote goes over one link in full and is only named on the others. Before that, 16 voters cost 860 kB.) The keys of the pairs are 11 kB for each other voter, once.
+*Measured in sessions, all in one process* (Chronolog, `bench/many-voters.bench.ts`), what each device sends:
+
+| Voters | Links | One payment | Each of 20 at once | A closing, by tag | A closing, signed (before) |
+| --: | --: | --: | --: | --: | --: |
+| 24 | 8 | 13.5 kB | 7.5 kB | 12.6 kB | 214 kB |
+| 100 | 12 | 41 kB | 17.5 kB | 57 kB | 1,055 kB |
+
+The keys of the pairs are 11 kB for each other voter, once. 200 voters were not measured, nor real devices.
+
+**What waits for a closing** (`closingEveryMs`): that a contract's effect is there for good, that a refusal is, and one root for everything up to it. A plain payment doesn't wait for it. So a ledger of payments can close every ten minutes, and one with busy contracts more often.
 
 - *A tag proves nothing to a third,* since either of the two could have made it. Whoever has to show something shows a signature: to somebody who newly joins, to a reader outside, or of a liar.
 - *Somebody outside the group who waits for a payment* says so, and for two seconds all voters sign what they say. That costs the group one signed vote each. Tags for payers and payees outside would be cheaper, since presence says which topics a device has joined *(not built)*.
