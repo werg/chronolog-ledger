@@ -1,0 +1,5 @@
+[package]
+name = "pool"
+version = "0.1.0"
+edition = "2021"
+description = "The base of every pool, about which the laws are proved"

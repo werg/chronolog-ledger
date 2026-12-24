@@ -1,0 +1,13 @@
+[package]
+name = "watch"
+version = "0.1.0"
+edition = "2021"
+description = "Lets anybody check what another ledger did, step by step"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bridge = { path = "../bridge" }
+contract = { path = "../../contract" }
+dispute = { path = "../dispute" }

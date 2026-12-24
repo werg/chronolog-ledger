@@ -5,11 +5,13 @@
 use alloc::{rc::Rc, vec::Vec};
 use core::ops::Deref;
 
-pub use crl_core::cbor::{all_of, ensure, head, place, whole, write_bytes, write_text, Malformed, Read, Reader, MAX_DEPTH};
+pub use crate::reader::{all_of, ensure, head, place, whole, write_bytes, write_text, Malformed, Read, Reader, MAX_DEPTH};
 
 /// One transition, statement, import or piece of evidence.
 pub const MAX_PART_BYTES: usize = 1024 * 1024;
 
+/// What is written, for the macros here, which others use too.
+pub type Buffer = Vec<u8>;
 pub trait Cbor: Sized {
     fn read(r: &mut Reader) -> Read<Self>;
     fn write(&self, out: &mut Vec<u8>);
@@ -31,7 +33,7 @@ pub fn decode_part<T: Cbor>(bytes: &[u8]) -> Read<T> {
 pub const fn sorted(keys: &[&str]) -> bool {
     let mut i = 1;
     while i < keys.len() {
-        if !crl_core::cbor::before(keys[i - 1], keys[i]) {
+        if !crate::reader::before(keys[i - 1], keys[i]) {
             return false;
         }
         i += 1;
@@ -160,7 +162,7 @@ macro_rules! record {
                 r.fields([$($key),*].len() as u64)?;
                 Ok(Self { $($field: { r.key($key)?; $crate::cbor::Cbor::read(r)? },)* })
             }
-            fn write(&self, out: &mut alloc::vec::Vec<u8>) {
+            fn write(&self, out: &mut $crate::cbor::Buffer) {
                 $crate::cbor::head(out, 5, [$($key),*].len() as u64);
                 $($crate::cbor::write_text(out, $key); self.$field.write(out);)*
             }
@@ -170,10 +172,10 @@ macro_rules! record {
 /// One of several records, told apart by `kind`, which is the shortest name in each and so the first.
 #[macro_export]
 macro_rules! choice {
-    ($(#[$doc:meta])* $name:ident { $($(#[$note:meta])* $case:ident = $tag:literal { $($field:ident: $ty:ty = $key:literal),* },)* }) => {
+    ($(#[$doc:meta])* $name:ident { $($(#[$note:meta])* $case:ident = $tag:literal { $($(#[$said:meta])* $field:ident: $ty:ty = $key:literal),* },)* }) => {
         $(#[$doc])*
         #[derive(Clone, Debug, PartialEq, Eq)]
-        pub enum $name { $($(#[$note])* $case { $($field: $ty),* },)* }
+        pub enum $name { $($(#[$note])* $case { $($(#[$said])* $field: $ty),* },)* }
         const _: () = { $(assert!($crate::cbor::sorted(&["kind" $(, $key)*]));)* };
         impl $crate::cbor::Cbor for $name {
             fn read(r: &mut $crate::cbor::Reader) -> $crate::cbor::Read<Self> {
@@ -189,7 +191,7 @@ macro_rules! choice {
                     _ => Err($crate::cbor::Malformed),
                 }
             }
-            fn write(&self, out: &mut alloc::vec::Vec<u8>) {
+            fn write(&self, out: &mut $crate::cbor::Buffer) {
                 match self {
                     $(Self::$case { $($field),* } => {
                         $crate::cbor::head(out, 5, ["kind" $(, $key)*].len() as u64);
@@ -213,7 +215,7 @@ macro_rules! names {
             fn read(r: &mut $crate::cbor::Reader) -> $crate::cbor::Read<Self> {
                 match r.text()? { $($tag => Ok(Self::$case),)* _ => Err($crate::cbor::Malformed) }
             }
-            fn write(&self, out: &mut alloc::vec::Vec<u8>) {
+            fn write(&self, out: &mut $crate::cbor::Buffer) {
                 $crate::cbor::write_text(out, match self { $(Self::$case => $tag,)* });
             }
         }

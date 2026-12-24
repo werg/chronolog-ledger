@@ -1,0 +1,5 @@
+[package]
+name = "dispute"
+version = "0.1.0"
+edition = "2021"
+description = "The base of every watch: when a post stands, and who gets what is put up"

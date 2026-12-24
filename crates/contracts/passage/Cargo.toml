@@ -1,0 +1,5 @@
+[package]
+name = "passage"
+version = "0.1.0"
+edition = "2021"
+description = "The base of every bridge: which state of another ledger counts, and when a vault is closed"

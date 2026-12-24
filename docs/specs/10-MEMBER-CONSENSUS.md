@@ -42,7 +42,7 @@ The people a ledger belongs to run it. Nobody outside is trusted, and nobody ins
 - another committee, other rules, more or fewer voters (`govern`);
 - another program (`bind`);
 - who enters the log and who is put out (`admit`), and who may write (`write`);
-- banning a member, or withdrawing a payment that is not final (`moderate`);
+- banning a member, or hiding what an entry says (`moderate`);
 - freezing any of this for good (`seal`).
 
 Whoever held the right to put out, silence or ban a member alone could stop that member's payments.
@@ -62,7 +62,7 @@ One voter proposes, the others endorse, and the one who completes the number put
 
 - *A newcomer* joins by an invitation the voters agreed to, and pays (tested). Nobody has to agree again.
 - *A flood* is not met by banning, which now takes the voters. A host limits what it takes in per key, and members share out the room by person (section 8).
-- *A withdrawal* must not stop a payment at all, whoever signs it (spec 09, section 3). Until Chronolog refuses it (ask 12), the voters together could withdraw one that is not final.
+- *Nobody can withdraw an entry,* neither its author nor the voters: Chronolog refuses that in a domain with an order. Its content can be hidden, and its outcome stays.
 
 Limits of what is built:
 
@@ -323,6 +323,43 @@ On top come the payments themselves (37 MB a day with 1,000 members, 370 MB with
 
 Fixed signers for readers are a setting, and not the default.
 
+### A root of a ledger with many members
+
+*(Design. Not built. The numbers are calculated, and nobody else has looked at the calculation.)* With 1,000 enrolled and *L* = 100, a reader outside needs 201 signatures by the bullets above, some 750 KB, and with 10,000 it needs 2,001. **It is shown a sample, and nobody is drawn beforehand.** This is the idea of [compact certificates](https://eprint.iacr.org/2020/1568) (Micali and others, 2021).
+
+1. *Everybody signs as they do anyway.* Each vote for a closing names the state's time, the ledger's root and the authority's root.
+2. *Whoever carries the root out gathers the votes* and makes a tree of them: one place for each of the enrolled, in the order of the list, with the vote or nothing in it, and how many votes stand before it.
+3. *The hash of everything draws:* of the list's hash, what was signed, how many signed and the root of that tree. It names some of the votes, and only those are shown, each with its two paths: that this member is on the list, and that this vote is in the tree.
+
+**So there is no group to buy.** Which votes are looked at follows from the finished tree, after everybody has signed. Whoever wants another draw has to make another tree and gets one try for each. A group drawn beforehand would be known for its whole period, and half of 67 people are 34.
+
+**How many are shown.** Let *S* be how many signed, and *P* how many the reader wants to be sure of, here 2 × *L*. If no more than *P* really signed, each draw finds a true vote with a chance of at most *P* ÷ *S*. So 128 ÷ log₂(*S* ÷ *P*) draws leave a forger 2¹²⁸ hashes to try. With *L* a tenth of those enrolled:
+
+| Signed, of those enrolled | Votes shown | 1,000 enrolled | 10,000 enrolled |
+| --: | --: | --: | --: |
+| 90 % | 59 | 251 KB | 265 KB |
+| 80 % | 64 | 272 KB | 288 KB |
+| 60 % | 81 | 344 KB | 364 KB |
+| 50 % | 97 | 412 KB | 436 KB |
+
+On top comes 2 KB for each key the reader hasn't seen. A vote is reckoned at 3.7 KB, and its paths are not shared yet, which would save a part.
+
+**It rests on two rules.**
+
+- *A member signs a closing only once all it covers is final, and never two different ones for the same time.* A sample shows that more than *P* signed. That rules out a second root only because an honest one is among them, and honest ones never sign both. If they could, it would have to show more than half: 181 votes and 770 KB. **Owed before it is built:** a test that a device refuses to sign a second one, also after a restart and from another device of the same person, and the same in the model of closings.
+- *The list that votes are checked against comes from a root the reader held before,* never from the one that is being shown. Otherwise a forger would bring a list of their own.
+
+**What follows:**
+
+- *What a wrong root takes:* the signatures of more than a fifth of all enrolled, or 2¹²⁸ tries. With 15 % of them it is 2¹⁵², and with 25 % still 2¹⁰⁹ (for 90 % signed). A quantum computer needs about the square root of the tries, one after another. Twice as many votes shown make up for it.
+- *Few enrolled:* where 2 × *L* + 1 votes are fewer than the sample, up to about 300 enrolled, they are shown themselves. The reader takes either.
+- *The reader holds* the hash of the list of those enrolled, its length and *L*, and no names. They stand in the authority's state, whose root is signed with the ledger's, so each root it takes brings the next list. **For that the list's hash is the root of a tree over the members in the order of their ids,** here and in the step of section 11.
+- **Too few signed:** nothing false comes of it, and nobody is drawn anew. Whoever is enrolled can add their vote later, once their device has worked out that state, and the sample gets smaller with each. Until then the reader waits or takes a later root. Below 60 % it is more than an entry can carry today (384 KB), and at 20 % there is none.
+- *After more than* `noticeMs` it would take 181 votes with 90 % signed, too many for one entry. So a reader has to be kept up to date, as above.
+- *Whoever gathers* loads every vote of that closing, 3 MB with 1,000 members and 33 MB with 10,000. Only for roots that somebody outside needs, and any device or service can do it, since it can forge nothing.
+
+**It isn't the draw of this section, and doesn't become a second one.** That draw needs openers and seeds, because its groups have to be known before they vote. This one is a hash that everybody works out. The groups go on deciding what is final, and the sample only shows outside that enough members signed it.
+
 ## 7. When a payment is final
 
 When it is final in the payer's history, and the balance that is final covers this and all their earlier payments (Spec 14 §6). An app shows a payment at once, as *under way*, and as *paid* when it is final. A ledger for money sets `slackMs` to a few seconds. What was written offline for longer is dated anew.
@@ -361,7 +398,6 @@ Whether a batch is valid follows from the batch and the chain alone. What else a
 
 **No excuses**
 
-- *A withdrawal* is none (spec 09, section 3).
 - *The date.* A batch dated before a demanded entry is invalid. An honest member lists nothing its own clock says is not due. Running out is judged by batch *h*, so a proposer that dates *h* + 1 late cannot drop an entry. It can make it run out, but only within the time a batch may be ahead of the members' clocks (2 s), and the entry then stands in the batch as run out at that time.
 - *A full batch.* A list is limited three ways, for the whole log together: in entries, in bytes, and in steps of work, counted by the most each entry may spend. What is demanded is at most three times each limit (`demanded_fit`, for any of the three), and a batch has room for three lists by every measure. Otherwise large or expensive entries could demand a batch that nobody may make, and the ledger would stand still. One entry fits on a list by itself, or it is no entry. Today a batch holds 4,096 entries, so a list can hold 1,024.
 - *A flood.* A list holds each person's oldest entry before anybody's second. Let *k* be how many entries of the largest size fit on a list. With no more people than *k* everybody's oldest is on every honest list. With more, turns go round: the accounts of the log in a fixed order, starting at place *h*·*k*. Every member knows that order from the chain, and nobody can choose it. With *n* accounts everybody has a sure place at least once in *n*/*k* heights, rounded up. An open network cannot promise that, since one person there can be a thousand. A ledger open to the public has both: half of a list is for the members' turns, half for the turns of all other accounts, where a flood is held back only by what an account costs.
@@ -433,7 +469,7 @@ Then those present cannot settle who comes next. **The people can, by a step of 
 
 | Question | One orderer or a committee | Members, in the order of the dates |
 | --- | --- | --- |
-| Who decides from then on | The step, with the domain's new finality: keys and weights | The step, with the domain's new finality: the hash and the size of a list of *who is enrolled*, each with the key that signs votes |
+| Who decides from then on | The step, with the domain's new finality: keys and weights | The step, with the domain's new finality: the root and the length of a list of *who is enrolled*, in the order of their ids, each with the key that signs votes. It is a tree, so one member can be shown without the rest |
 | From where | The `prev` of the new orderer's first batch | *The first closing under the step names the closing it goes on from.* Those named in the step settle it as one place, before they vote on anything else |
 | Which one is later | The number and hash of the step in every header | The same in every vote |
 | Until when | – | Those named count as present until the first period after it, whose list they settle |

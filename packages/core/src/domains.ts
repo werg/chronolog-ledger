@@ -7,7 +7,7 @@ import {
  * Sovereign domains are Chronolog's (`docs/SOVEREIGN_DOMAINS.md`): the genesis states each domain's
  * record (`DomainRecord`: lane, finality verifier, privacy, fact fuel, registry names it uses), the
  * authority domain rotates and seals it, and Chronolog refuses what it cannot run. The ledger adds no
- * record of its own; it registers its CRL interpreter (`ledgerRegistration` in the runtime package).
+ * record of its own.
  * What stays here is the offline use of the `anchor-quorum` verifier for signers given by key.
  */
 export { committeePolicy, notaryPolicy, signAnchorStatement, verifyAnchorStatement, anchorStatementHash } from '@chronolog/peer-session'

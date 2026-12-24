@@ -1,4 +1,4 @@
-import { sigPayload, toHex, txId, type HeldRef, type IntentBody, type LedgerImport, type LaidRow, type ObjectRef, type SignedStatement, type TransitionIntent, type VersionedObject } from '@chronolog-ledger/core'
+import { equalBytes, sigPayload, toHex, txId, type IntentBody, type LedgerImport, type LaidRow, type SignedStatement, type TransitionIntent } from '@chronolog-ledger/core'
 import { newOnce } from './accounts.js'
 import { buildIntent, signTransition, unsignedPayload, type IntentPlan, type LedgerTerms, type Principal, type Signer } from './intent.js'
 import { reviewIntent, type IntentReview } from './review.js'
@@ -7,8 +7,8 @@ import { reviewIntent, type IntentReview } from './review.js'
 export interface WalletLedger<Result> {
   /** Which ledger it is, and what it allows, as its program says itself. */
   terms(): Promise<LedgerTerms>
-  /** A live object, as this device has folded it. Its holder tells in which topic it is. */
-  object(ref: HeldRef): Promise<VersionedObject | null>
+  /** The program of accounts about which several decide, as this ledger's apps use it. Null: none. */
+  readonly accountProgram: Uint8Array | null
   /** A row that was laid, by id (hex), as long as something is left in it. */
   row(id: string): Promise<LaidRow | null>
   /** The most a fact with this payload can count, which its bytes tell. One that counts more than the ledger allows nobody is asked to sign. */
@@ -21,7 +21,7 @@ export type Approve = (review: IntentReview, body: IntentBody) => boolean | Prom
 
 /**
  * One person's key on one ledger. Nothing is signed that `approve` has not seen: it gets the review
- * of the very intent the key then signs (`reviewIntent`), made from the objects this device holds,
+ * of the very intent the key then signs (`reviewIntent`), made from the rows this device holds,
  * not from what the caller says they are. An app's page has no signing prompt of its own; this is it.
  */
 export class Wallet<Result> {
@@ -32,9 +32,8 @@ export class Wallet<Result> {
   get principalId(): Uint8Array { return this.signer.principalId }
 
   async review(body: IntentBody): Promise<IntentReview> {
-    const held = new Map(await Promise.all([...body.consumedInputs.map(x => x.object), ...body.readOnlyRefs.flatMap(r => r.kind === 'object' ? [r.objectRef] : [])].map(async r => [toHex(r.objectId), await this.ledger.object(r)] as const)))
     const lying = new Map(await Promise.all(body.rows.flatMap(r => r.kind === 'row' ? [toHex(r.rowId)] : []).map(async id => [id, await this.ledger.row(id)] as const)))
-    return reviewIntent(body, [this.principalId, ...this.accounts], { object: (r: ObjectRef) => held.get(toHex(r.objectId)), row: id => lying.get(toHex(id)) })
+    return reviewIntent(body, [this.principalId, ...this.accounts], { row: id => lying.get(toHex(id)), isAccount: program => !!this.ledger.accountProgram && equalBytes(program, this.ledger.accountProgram) })
   }
 
   private async agree(body: IntentBody): Promise<boolean> { return await this.approve(await this.review(body), body) }
@@ -55,7 +54,7 @@ export class Wallet<Result> {
   async send(wanted: IntentPlan, options: { readonly cosigners?: readonly Cosigner[]; readonly others?: readonly Principal[] } = {}): Promise<Result | null> {
     const terms = await this.ledger.terms(), plan = { ...wanted, once: { id: newOnce(), ...wanted.once } }
     // Nothing but what was reviewed goes into the entry, since no signature of its own would tell the difference
-    const body = structuredClone(buildIntent(terms, plan))
+    const body = structuredClone(buildIntent(terms, plan, this.signer.principalId))
     const work = await this.ledger.bound(unsignedPayload(terms, plan, body)), { maxFuel } = terms
     if (work > maxFuel) throw new RangeError(`LEDGER_WORK_TOO_LARGE:${work}>${maxFuel}`)
     if (!await this.agree(body)) return null

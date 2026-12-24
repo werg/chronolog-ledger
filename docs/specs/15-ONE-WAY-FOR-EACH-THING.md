@@ -1,6 +1,6 @@
 # One way for each thing
 
-Status: design of 2026-12-23. Nothing here is built. Where it differs from another page, this one holds, and the other is changed when the Rust rules are.
+Status: design of 2026-12-23. **Built since:** `once`, a mark for each import, and one permission: a right that an `account` gives ([Spec 04 §7](04-PROGRAMS.md)). Objects with versions are gone altogether: value lies in rows, and what several decide about is a thing ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)). **Not built:** running numbers, messages between ledgers, open jobs, the two presets. Where this page differs from another one about those, this one holds.
 
 The ledger and Chronolog have grown several mechanisms for the same job. This page names one for each job, says what goes, and where each of its abilities went. **Nothing anybody can do today may be lost.**
 
@@ -11,7 +11,7 @@ The ledger and Chronolog have grown several mechanisms for the same job. This pa
 | Job | Today, or planned so far | The one way |
 |---|---|---|
 | Something is signed | transaction, statement, approval, handover, validator's statement, committee's certificate | **an entry**, in the log or carried in another one |
-| Nothing happens twice | object versions, `consumed`, key numbers, `receipts` or `plan/<id>`, `requests`, charge rows, renewal numbers, imports | **three guards**: a thing, a signature, an intention, and one bit for each message taken (section 2) |
+| Nothing happens twice | object versions, `consumed`, key numbers, `receipts` or `plan/<id>`, `requests`, charge rows, renewal numbers, imports | **three guards**: what is gone, a signature, an intention, and one bit for each message taken (section 2) |
 | Not more than so much | a card's limits, limits of a permission, free transactions, allowance by carrier | **one limit** with one counter (section 3) |
 | May somebody do it | capability objects, `grants`, roles, offices, a device's rights | **one permission** (section 3) |
 | It takes effect later, unless stopped | notice for the rules, a person's slow change | **one waiting act** (section 3) |
@@ -24,7 +24,7 @@ The ledger and Chronolog have grown several mechanisms for the same job. This pa
 **An open job is a row,** written by the entry that sets it off and laid with whoever carries it out: `{ id, from: the contract, what }`. There is no release beside it. It goes when they enter "done", for as many as they like in one entry.
 
 - *Only the contract makes one, and names who carries it out.* So whoever enters a transaction can't choose where it goes. Before, they did, and the other signers hadn't signed it.
-- *Only if there is something to do outside.* Today every consumed object with a contract writes an intention, also when a payment stays within the ledger. Those would be rows that nobody ever takes away. Whoever wants to know what happened reads the history.
+- *Only if there is something to do outside.* Whoever wants to know what happened inside the ledger reads the history.
 - *It is there until it's done,* without a time limit. A checkpoint carries it and a path shows it, so a service that was off for a week finds it, and `history` need not keep contents for this. If a service stays away for good, its open jobs stand there for all to see, and hold up nobody.
 - *It counts once its entry is accepted and final.* Where topics are settled one by one, that means final in **every** topic the entry writes, and the topic in which the row lies doesn't show this by itself. So a reader looks at the entry's other topics too, or at a closing up to its date. Without that, the model at once finds a service that acts on an entry which is out in the other topic (`TopicPlaces.tla`, not on this branch yet). *The same goes for every row that somebody adds to another one's topic,* a payment too.
 - *It is an add:* its id follows from the entry, so no two of them conflict, and none comes back once it's gone.
@@ -38,7 +38,7 @@ Three things can come twice, and each has one guard.
 
 | What must not come twice | Guard | Where |
 |---|---|---|
-| A thing is used | The object is gone, or has another version. Its id comes from a transaction's hash and never comes back | with its holder |
+| Something is used up | A row that was laid is gone once nothing is left in it. Its id comes from a transaction's hash and never comes back | its own topic |
 | A signature is used | **The device's running number**, 4 bytes, over all its cards. An entry counts only if its number is above the last one that counted for this device | the device's row |
 | An intention is carried out | **`once: { at, id }`** in every transaction: an id, and the account where its mark lies. The id says how long it can be tried | the topic of `at` |
 
@@ -70,11 +70,11 @@ What the third one replaces:
 - *What is lost by that:* the sender can't take back what nobody takes. Whoever it was meant for can send it back. If the other log stops for good, the way out of a vault has to help (Spec 06 §1.4).
 - *Hidden messages with value* need no rule of their own. The receiving log doesn't see which row was taken. The sending log's members can work out the mark of each of their rows, so one of them shows row and mark, and the row goes. That tells them nothing they couldn't work out before. **So such a message is hidden from the receiving log, and not from the sending one.** None are offered yet (Spec 13 §10).
 
-**`consumed` goes together with the old imports.** Until then a vault rests on it: home has to tell a used deposit from an invented one. With messages, home holds the hash of each deposit or it does not. **So messages come in the same release as the new layout.**
+**Until there are messages a vault goes by a state of the other ledger:** each deposit has a random name there, written once and then only taken away ([Spec 06 §3](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
 ## 3. Permission, limit, waiting
 
-**A permission** says who may do what for whom: spend, mint, burn, act. It has a time, a limit and perhaps a list of payees, and can be passed on. Roles and offices are treasuries with members (Spec 13 §11).
+**A permission** says who may do what for whom: spend, mint, act. It has a time, a limit and perhaps a list of payees, and can be passed on. Roles and offices are treasuries with members (Spec 13 §11).
 
 **A limit** says: at most this much of that, in all, at once, and in each period. It has one counter, `{ since, used }`, which lies with whoever gives. It is used for
 
@@ -109,15 +109,15 @@ The ledger's rules depend on neither. Batches of an agreed order keep their cert
 
 | Topic | Rows |
 |---|---|
-| `account/<id>` | balances, the person (helpers, what waits), devices, permissions given with their counters, objects held, what has been carried out |
+| `account/<id>` | of a person: balances, the person (helpers, what waits), devices, what has been carried out. Of a contract: its program, its state, balances, what has been carried out |
 | `asset/<id>`, `freezes/<id>`, `supply/<id>` | definition; who is frozen; what circulates |
-| `program/<hash>`, `object/<id>` | code; what never changes |
+| `row/<id>`, `program/<hash>` | a row that was laid; code |
 
-That is twelve kinds of rows with `units`. Specs 03 and 13 have eighteen tables together. The four for messages and points are Chronolog's and serve every program.
+Specs 03 and 13 had eighteen tables together. The four for messages and points are Chronolog's and serve every program.
 
-Gone are `consumed`, `receipts`, `requests` as a table of its own, `imports`, `intentions`, `numbers`, `charges0`, `charges1`, and the lists of assets, accounts and devices by number.
+Gone are `objects`, `grants`, `consumed`, `receipts`, `requests` and `imports` as tables of their own, `intentions`, `numbers`, `charges0`, `charges1`, and the lists of assets, accounts and devices by number.
 
-**An object has an owner or a program that guards it.** `ownedByPredicate` and `sharedByPredicate` become one guard. The second only added the domain, which the object's topic says already.
+**What is somebody's own is a balance, a row, or a note in their account; what a program decides about is a thing.** Nothing is both.
 
 ## 6. What goes from the code
 
@@ -125,7 +125,6 @@ Gone are `consumed`, `receipts`, `requests` as a table of its own, `imports`, `i
 |---|---|---|
 | `SettlementQC`, `committee.ts`, `attest.ts`, `imports.ts` in two packages, the kit's `handover.ts` | ledger | with messages |
 | `record.ts`, a file format of its own for a ledger's history | ledger | when Chronolog writes a log's entries, votes among them, to one file |
-| The tree for `charges`, `consumed`, `receipts`, `intentions`, `imports` | ledger | with the Rust rules |
 | `voters.ts` with its own way of proposing | ledger | when several signatures on an entry are one thing in Chronolog |
 | `AnchorStatement`, checkpoint claims, certificates by anchors | Chronolog | votes as entries |
 
@@ -134,7 +133,7 @@ Gone are `consumed`, `receipts`, `requests` as a table of its own, `imports`, `i
 Settled by reasoning with those who build the rules and the proofs, none of it built:
 
 - *A card shares only the form and the check of a limit with a permission.* As a permission it would make each payment at least 167 bytes longer.
-- *Unique things keep a row* in `supply/<id>`. As single objects a transaction could move 32 in place of 512.
+- *A unique thing leaves a mark* where its supply lies, so that no seat 14 is issued twice. Who has it is a balance of 1.
 - *The ledger's id of a transaction is the entry's id.* A plain payment then takes about 10 steps of hashing in place of 4 (calculated).
 
 - *A balance is a plain value of 16 bytes*, the lowest first. It needs no fixed record of its own, also not for hidden proofs of "at least so much" (Spec 13 §2.3).

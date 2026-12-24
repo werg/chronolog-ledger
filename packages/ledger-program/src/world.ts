@@ -1,9 +1,8 @@
 import { readFileSync } from 'node:fs'
 import {
-  asRecord, concatBytes, decodeGrantRecord, decodeLaidRow, decodeLedgerCbor, decodeSupplyRecord, decodeVersionedObject, encodeLedgerCbor, encodeLedgerConfig, encodeLedgerRules, encodePayload, encodeStepInput, encodeTransaction, equalBytes, MAX_CBOR_BYTES,
-  decodeAnswers, decodeBalance, decodeMarked, encodeQuestions, decodeLedgerConfig, decodeStepInput, encodeVersionedObject, decodeTransaction, expectTag, freshObjectId, heldRef, holderOf, markPlace, rulesHash, sha256, stepInputHash, stepPath, stepsRoot, toCbor, toHex, transactionHash, txId, verifyMLDSA65Sync,
-  type Above, type Bytes32, type CborVal, type Claim, type CommitteeConfig, type Evidence, type ExecutionSignable, type Finding, type GrantRecord, type HeldRef, type ImportedRow, type LaidRow, type LedgerConfig,
-  type LedgerImport, type LedgerRules, type Question, type SettlementQC, type SignatureVerifier, type StepInput, type StepLeaf, type SupplyRecord, type Transaction, type Mark, type VersionedObject,
+  asRecord, decodeBalance, decodeLedgerCbor, encodeLedgerCbor, encodeQuestions, decodeAnswers, equalBytes, expectTag, LaidRow, LedgerConfig, LedgerRules, markPlace, MAX_CBOR_BYTES, Payload, principalId, rulesHash, ShownEntry, StepInput,
+  stepInputHash, stepPath, stepsRoot, SupplyRecord, toCbor, toHex, Transaction, transactionHash, verifyMLDSA65Sync,
+  type Above, type Bytes32, type CborVal, type Certified, type Claim, type Evidence, type Finding, type ImportedRow, type LedgerImport, type Mark, type Question, type SignatureVerifier, type StepLeaf,
 } from '@chronolog-ledger/core'
 import { buildModules, put, taken, type Exports } from './rust.js'
 
@@ -13,7 +12,9 @@ import { buildModules, put, taken, type Exports } from './rust.js'
  */
 const instance: { exports?: Exports } = {}
 let verify: SignatureVerifier = verifyMLDSA65Sync
-/** How signatures are checked while `f` runs: for tests that take one for good without its key. */
+/** How signatures are checked from now on: for tests that take one for good without its key. */
+export const verifyBy = (how: SignatureVerifier): void => { verify = how }
+/** The same while `f` runs. */
 export function verifying<T>(how: SignatureVerifier, f: () => T): T {
   const before = verify
   verify = how
@@ -21,11 +22,11 @@ export function verifying<T>(how: SignatureVerifier, f: () => T): T {
 }
 function open(): Exports {
   if (instance.exports) return instance.exports
-  const [path] = buildModules('ledger-oracle')
+  const [path] = buildModules('ledger-worlds')
   const at = (from: number, n: number) => new Uint8Array(e.memory.buffer, from >>> 0, n).slice()
   const e = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(path)), { host: {
     failed: (why: number, n: number) => { throw new Error('ledger-oracle: ' + new TextDecoder().decode(at(why, n))) },
-    verify: (key: number, n: number, message: number, signature: number, m: number) => Number(verify(at(key, n), at(message, 32), at(signature, m))) } }).exports as unknown as Exports
+    verify: (key: number, n: number, message: number, k: number, signature: number, m: number) => Number(verify(at(key, n), at(message, k), at(signature, m))) } }).exports as unknown as Exports
   e.world!()
   return instance.exports = e
 }
@@ -41,25 +42,20 @@ function ask(kind: string, state: number, more: object = {}): Fields {
 }
 const raw = (v: CborVal | undefined) => expectTag(v!, 'bytes').value, text = (v: CborVal | undefined) => expectTag(v!, 'text').value
 
-/** Texts, lists and maps of them, as JSON has them. */
-const plain = (v: CborVal): unknown => v.tag === 'map' ? Object.fromEntries(Object.entries(asRecord(v)).map(([k, x]) => [k, plain(x)])) : v.tag === 'array' ? v.items.map(plain) : v.tag === 'null' ? null : v.value
-
 /** The program by the hash that rules name it with here. Any other is one nobody has. */
 export const MODULE = new Uint8Array(32).fill(7)
 export type RowKey = readonly [topic: string, table: string, key: Uint8Array]
 export type Row = readonly [...RowKey, row: Uint8Array]
-export const topic = (kind: 'account' | 'asset' | 'object' | 'program' | 'row' | 'supply', id: Uint8Array) => kind + '/' + toHex(id)
-/** The place of an object. */
-export const objectKey = (r: HeldRef): RowKey => [r.holder ? topic('account', r.holder) : topic('object', r.objectId), 'objects', r.objectId]
+export const topic = (kind: 'account' | 'asset' | 'program' | 'row' | 'supply', id: Uint8Array) => kind + '/' + toHex(id)
 /** The place of a mark. */
 export function markKey(topic: string, mark: Mark): RowKey {
   const { table, key } = markPlace(mark)
   return [topic, table, key]
 }
-/** The place of the one that says it was used up. */
-export const usedKey = (r: HeldRef): RowKey => markKey(objectKey(r)[0], { kind: 'used', objectId: r.objectId, version: r.version })
 /** The place of a row that was laid. */
 export const rowKey = (id: Uint8Array): RowKey => [topic('row', id), 'rows', new Uint8Array()]
+/** The place of a row of a thing's state. Under an empty key stands which program it has. */
+export const stateKey = (thing: Uint8Array, key: Uint8Array): RowKey => [topic('account', thing), 'state', key]
 export const balanceKey = (who: Uint8Array, asset: Uint8Array): RowKey => [topic('account', who), 'balances', asset]
 
 /** One state of a ledger. */
@@ -85,20 +81,13 @@ export class LedgerState {
   private table<T>(name: string, key: (topic: string, key: Uint8Array) => string, read: (row: Uint8Array) => T): ReadonlyMap<string, T> {
     return new Map(this.rows.filter(([, table]) => table === name).map(([topic, , k, row]) => [key(topic.slice(topic.indexOf('/') + 1), k), read(row)]))
   }
-  private made: { objects?: ReadonlyMap<string, VersionedObject>; balances?: ReadonlyMap<string, bigint> } = {}
-  /** By id, in hex. */
-  get objects(): ReadonlyMap<string, VersionedObject> { return this.made.objects ??= this.table('objects', (_, id) => toHex(id), decodeVersionedObject) }
   /** By owner and asset, in hex. */
-  get balances(): ReadonlyMap<string, bigint> { return this.made.balances ??= this.table('balances', (who, asset) => who + toHex(asset), decodeBalance) }
-  get supply(): ReadonlyMap<string, SupplyRecord> { return this.table('supply', asset => asset, decodeSupplyRecord) }
-  get grants(): ReadonlyMap<string, GrantRecord> { return this.table('grants', (_, id) => toHex(id), decodeGrantRecord) }
+  get balances(): ReadonlyMap<string, bigint> { return this.held ??= this.table('balances', (who, asset) => who + toHex(asset), decodeBalance) }
+  private held: ReadonlyMap<string, bigint> | undefined
+  get supply(): ReadonlyMap<string, SupplyRecord> { return this.table('supply', asset => asset, row => SupplyRecord.decode(row)) }
   get programs(): ReadonlyMap<string, Uint8Array> { return this.table('programs', id => id, bytes => bytes) }
-  /** The effects that settled objects wrote, by Chronolog's id. */
-  get intentions(): ReadonlyMap<string, unknown> { return this.table('intentions', (_, id) => toHex(id), row => plain(decodeLedgerCbor(row))) }
-  object(r: HeldRef): VersionedObject | null {
-    const row = this.row(objectKey(r))
-    return row && decodeVersionedObject(row)
-  }
+  /** What stands in a thing's state. */
+  said(thing: Uint8Array, key: Uint8Array): Uint8Array | null { return this.row(stateKey(thing, key)) }
   balance(who: Uint8Array, asset: Uint8Array): bigint {
     const row = this.row(balanceKey(who, asset))
     return row ? decodeBalance(row) : 0n
@@ -106,7 +95,7 @@ export class LedgerState {
   /** What was laid under terms and lies there still. */
   lying(id: Uint8Array): LaidRow | null {
     const row = this.row(rowKey(id))
-    return row && decodeLaidRow(row)
+    return row && LaidRow.decode(row)
   }
   /** What the program answers about it (`questions.ts`), asked anew for each topic it says is lacking, as any replica does. */
   ask<const Q extends readonly Question[]>(rules: LedgerRules, questions: Q) {
@@ -117,13 +106,32 @@ export class LedgerState {
   /** Lets it go, for whoever tries things by the thousand. No other state may have been made from it. */
   drop(): void { ask('drop', this.at) }
 
-  /** One transaction more, in an entry that `author` signed. `shows`: with what a member keeps of it for others. */
-  run(rules: LedgerRules, { author, ...s }: StepInput & { readonly author?: Uint8Array | undefined }, evidence: readonly Uint8Array[] = [], shows = false): Outcome {
-    const payload = encodePayload(s.transaction, evidence)
-    const r = ask('run', this.at, { log: rules.logId, domain: rules.domainId, config: rules.config, id: s.factId, request: s.request, atMs: s.atMs, payload, shows, ...author && { author } })
+  /** One transaction more. `shows`: with what a member keeps of it for others. */
+  run(rules: LedgerRules, { transaction, author, ...fact }: Entered, evidence: readonly Uint8Array[] = [], shows = false): Outcome {
+    const payload = Payload.encode({ transaction, evidence })
+    const r = ask('run', this.at, { log: rules.logId, domain: rules.domainId, config: rules.config, ...fact, payload, shows, ...author && { author } })
     const code = text(r.code), ok = code === 'accepted', state = ok ? LedgerState.of(asRecord(r.after!)) : this
     return { ok, code, stage: text(r.stage), fuel: expectTag(r.fuel!, 'uint').value, state, shown: shows ? { above: readAbove(r.above!), witness: raw(r.witness) } : null }
   }
+}
+/** A transaction with what its program is told of the entry: its id, the key that signed it, if one did, and the time that counts. */
+export interface Entered { readonly transaction: Uint8Array; readonly id: Bytes32; readonly atMs: bigint; readonly author?: Uint8Array | undefined }
+/** An entry in which `author` brings a transaction without evidence and agrees to it, as a step shows it. */
+export function enter(ledger: { logId: Bytes32; domainId: string }, transaction: Uint8Array, author: { readonly publicKey: Uint8Array; sign(message: Uint8Array): Uint8Array }, atMs: bigint): ShownEntry {
+  // A log takes it only under a topic that it touches
+  const about = topic('account', Transaction.decode(transaction).intent.body.once.at)
+  const r = ask('entry', 0, { log: ledger.logId, domain: ledger.domainId, key: author.publicKey, atMs, topic: about, payload: Payload.encode({ transaction, evidence: [] }) }), entry = ShownEntry.read(r.entry!)
+  return { ...entry, seal: { ...entry.seal, signature: author.sign(raw(r.message)) } }
+}
+/** The id of an entry shown with its input, in canonical CBOR, and what its author signed; null if there is none. That the signature holds is for `verify`. `others`: the leaves of its other commands, of which a ledger's entry has none. */
+export function entered(ledger: { logId: Bytes32; domainId: string }, entry: ShownEntry, input: Uint8Array, others: readonly Bytes32[] = []): { id: Bytes32; message: Uint8Array } | null {
+  const r = ask('entered', 0, { log: ledger.logId, domain: ledger.domainId, input, others, entry: ShownEntry.encode(entry) })
+  return r.id ? { id: raw(r.id), message: raw(r.message) } : null
+}
+/** What the program is told of a step's entry, or null if its author never signed that. */
+export function stepEntered(rules: LedgerRules, { transaction, atMs, entry }: StepInput): Entered | null {
+  const is = entered(rules, entry, encodeLedgerCbor(toCbor(Payload.encode({ transaction, evidence: [] }))))
+  return is && verify(entry.key, is.message, entry.seal.signature) ? { transaction, atMs, id: is.id, author: entry.key } : null
 }
 const readAbove = (v: CborVal): Above => {
   const r = asRecord(v)
@@ -141,37 +149,23 @@ export interface Outcome {
 /** The most a transaction with this payload can count, as the program tells before anything is looked up. */
 export const boundOf = (rules: LedgerRules, payload: Uint8Array): bigint =>
   expectTag(ask('bound', 0, { log: rules.logId, domain: rules.domainId, config: rules.config, payload }).fuel!, 'uint').value
-/** The objects a transaction made, in the order of its outputs, from the state it led to. */
-export function outputsOf(t: Transaction, state: LedgerState): VersionedObject[] {
-  const { body } = t.intent, tx = txId(body)
-  return body.proposedOutputs.flatMap((o, i) => {
-    const from = o.identity.kind === 'successor' ? body.consumedInputs[o.identity.inputIndex]!.object : null, objectId = from?.objectId ?? freshObjectId(tx, i)
-    return [state.object({ holder: holderOf(o.ownership, objectId), objectId, version: from ? from.version + 1n : 0n })!]
-  })
-}
-
-/** A state of a ledger and its committee's signatures over it: what every import from that state shares. */
-export interface CertifiedState { readonly attestation: ExecutionSignable; readonly certificate: SettlementQC; readonly committee: CommitteeConfig }
 /** A row of a certified state, or that it is missing there, ready to use on another ledger. */
-export function proveRow(state: LedgerState, certified: CertifiedState, row: ImportedRow): LedgerImport {
-  const key = row.kind === 'object' ? objectKey(heldRef(row.object)) : row.kind === 'account' ? balanceKey(row.principalId, row.resourceId) : markKey(topic('supply', row.actor), { kind: 'import', actor: row.actor, importId: row.importId })
+export function proveRow(state: LedgerState, certified: Certified, row: ImportedRow): LedgerImport {
+  const key = row.kind === 'state' ? stateKey(row.thing, row.rowKey) : row.kind === 'account' ? balanceKey(row.principalId, row.resourceId) : markKey(topic('account', row.actor), { kind: 'import', importId: row.importId })
   if ((state.row(key) !== null) === (row.kind === 'unused')) throw new Error(row.kind === 'unused' ? 'ROW_IN_STATE' : 'ROW_NOT_IN_STATE')
-  return { ...certified, row, proof: state.prove(key) }
+  return { row, proof: state.prove(key), certified }
 }
 
-export const rulesOf = (ledger: { logId: Bytes32; domainId: string }, config: LedgerConfig, module = MODULE): LedgerRules => ({ logId: ledger.logId, domainId: ledger.domainId, config: encodeLedgerConfig(config), module })
+export const rulesOf = (ledger: { logId: Bytes32; domainId: string }, config: LedgerConfig, module = MODULE): LedgerRules => ({ logId: ledger.logId, domainId: ledger.domainId, config: LedgerConfig.encode(config), module })
 
 /**
  * Whether what another ledger's transaction shows of the ledger with the state `here` is so. A member of both asks that before a step, as `here` will
- * when it is shown the step; the other ledger cannot. Of an object that was used up the mark still tells what it said.
+ * when it is shown the step; the other ledger cannot. Only rows of state are shown there, and one has to stand as it was shown.
  */
-export function isSo(here: LedgerState, home: { logId: Bytes32; domainId: string }, { attestation: a, row }: LedgerImport): boolean {
+export function isSo(here: LedgerState, home: { logId: Bytes32; domainId: string }, { certified: { attestation: a }, row }: LedgerImport): boolean {
   if (!equalBytes(a.logId, home.logId) || a.domainId !== home.domainId) return true
-  if (row.kind !== 'object') return false
-  const held = heldRef(row.object), said = encodeLedgerCbor(encodeVersionedObject(row.object)), now = here.row(objectKey(held))
-  if (now && decodeVersionedObject(now).version === row.object.version) return equalBytes(now, said)
-  const used = here.row(usedKey(held)), marked = used && decodeMarked(decodeLedgerCbor(used)).said
-  return !!marked && equalBytes(marked, sha256(said))
+  const now = row.kind === 'state' ? here.said(row.thing, row.rowKey) : null
+  return !!now && row.kind === 'state' && equalBytes(now, row.value)
 }
 
 /** A step as those who hold a ledger's history have it, and as `Data` shows it. */
@@ -195,10 +189,12 @@ export class History {
   get state(): LedgerState { return this.states.at(-1)! }
   /** Run one more transaction; it is a step if the rules accept it. */
   add(t: Transaction, fact: Omit<StepInput, 'transaction'>, evidence: readonly Uint8Array[] = []): Outcome {
-    const input: StepInput = { ...fact, transaction: encodeTransaction(t) }, home = decodeLedgerConfig(this.rules.config).checkable?.home, r = this.state.run(this.rules, input, evidence, true)
+    const input: StepInput = { ...fact, transaction: Transaction.encode(t) }, home = LedgerConfig.decode(this.rules.config).checkable?.home, own = stepEntered(this.rules, input)
+    if (!own) throw new TypeError('history: its author did not sign that')
+    const r = this.state.run(this.rules, own, evidence, true)
     if (r.ok && home && !t.imports.every(x => isSo(this.here(), home, x))) return { ...r, ok: false, code: 'import:not_so', state: this.state, shown: null }
     if (!r.ok) return r
-    this.steps.push({ input: encodeStepInput(input), after: r.state.root, clockMs: input.atMs, keysHash: null })
+    this.steps.push({ input: StepInput.encode(input), after: r.state.root, clockMs: input.atMs, keysHash: null })
     this.shown.push(r.shown!)
     this.states.push(r.state)
     return r
@@ -218,15 +214,15 @@ export class History {
   /** Answer a question about step `index`. */
   showStep(claim: Claim, index: number): ShownFinding {
     const steps = this.of(claim), leaves = steps.map(stepLeaf), { input, after, clockMs } = steps[index]!, { above, witness } = this.shown[this.base(claim) + index]!
-    return { finding: { kind: 'step', claim, index: BigInt(index) }, evidence: { kind: 'step', rules: encodeLedgerRules(this.rules), input, after, clockMs, path: stepPath(leaves, index),
-      before: index === 0 ? null : { leaf: leaves[index - 1]!, path: stepPath(leaves, index - 1) }, above, witness, editKeys: null, committed: null } }
+    return { finding: { kind: 'step', claim, index: BigInt(index) }, evidence: { kind: 'step', rules: LedgerRules.encode(this.rules), input, after, clockMs, path: stepPath(leaves, index),
+      before: index === 0 ? null : { ...leaves[index - 1]!, path: stepPath(leaves, index - 1) }, above, witness, editKeys: null, committed: null } }
   }
   showData(claim: Claim): ShownFinding { return { finding: { kind: 'data', claim }, evidence: { kind: 'data', steps: this.of(claim) } } }
   /** That the state a claim leads to refuses a transaction, since it was carried out or never could be. */
   showRefused(claim: Claim, t: Transaction): ShownFinding {
-    const transaction = encodeTransaction(t), input = transactionHash(transaction), at = this.states[this.base(claim) + Number(claim.count)]!
-    const { above, witness } = at.run(this.rules, { transaction, atMs: claim.throughMs, factId: input, request: input }, [], true).shown!
-    return { finding: { kind: 'refused', rules: claim.rules, root: claim.to, atMs: claim.throughMs, input }, evidence: { kind: 'refused', rules: encodeLedgerRules(this.rules), above, transaction, witness } }
+    const transaction = Transaction.encode(t), input = transactionHash(transaction), at = this.states[this.base(claim) + Number(claim.count)]!
+    const { above, witness } = at.run(this.rules, { transaction, atMs: claim.throughMs, id: input }, [], true).shown!
+    return { finding: { kind: 'refused', rules: claim.rules, root: claim.to, clockMs: claim.throughMs, input }, evidence: { kind: 'refused', rules: LedgerRules.encode(this.rules), above, transaction, witness } }
   }
 }
 
@@ -235,17 +231,17 @@ export class History {
  * nobody can show, or null when all do.
  */
 export function firstFalseStep(rules: LedgerRules, start: LedgerState, claim: Claim, steps: readonly HeldStep[], here: LedgerState): number | null {
-  const { home } = decodeLedgerConfig(rules.config).checkable!
+  const { home } = LedgerConfig.decode(rules.config).checkable!
   let state = start, clockMs = claim.fromMs
   for (const [i, { input, after, clockMs: next }] of steps.entries()) {
     let s: StepInput, t: Transaction
     try {
-      s = decodeStepInput(input)
-      t = decodeTransaction(s.transaction)
+      s = StepInput.decode(input)
+      t = Transaction.decode(s.transaction)
     } catch { return i }
     if (!t.imports.every(x => isSo(here, home, x)) || s.atMs < clockMs || s.atMs > claim.throughMs || next !== s.atMs) return i
-    const r = state.run(rules, s)
-    if (!r.ok || !equalBytes(r.state.root, after) || i === steps.length - 1 && (!equalBytes(after, claim.to) || next !== claim.toMs)) return i
+    const own = stepEntered(rules, s), r = own && state.run(rules, own)
+    if (!r?.ok || !equalBytes(r.state.root, after) || i === steps.length - 1 && (!equalBytes(after, claim.to) || next !== claim.toMs)) return i
     state = r.state
     clockMs = next
   }

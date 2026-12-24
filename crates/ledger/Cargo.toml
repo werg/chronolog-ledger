@@ -1,5 +1,5 @@
 [workspace]
-members = ["module", "oracle"]
+members = ["module", "oracle", "worlds"]
 
 [package]
 name = "ledger"
@@ -7,8 +7,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+blake3 = { version = "=1.8.9", default-features = false }
 chronolog-tree = { path = "../../../tree-cut/rust/core/tree" }
-crl-core = { path = "../crl" }
 
 [profile.release]
 lto = true

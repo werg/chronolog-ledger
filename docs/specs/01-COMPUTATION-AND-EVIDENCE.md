@@ -11,7 +11,7 @@ This page owns no format. It says which questions a reader of a ledger has to ke
 
 | # | Question | Answers a ledger can have |
 |---|---|---|
-| 1 | **Authority:** who may write, bind programs, change the rules? | One owner, voters together, a committee, whoever holds an object |
+| 1 | **Authority:** who may write, bind programs, change the rules? | One owner, voters together, a committee, whoever has some asset |
 | 2 | **Order:** how do entries get their place? | By their own times, final by anchors; or in batches, by one orderer, a crash-tolerant or a Byzantine committee ([Spec 02 §3](02-TEMPORAL-SEMANTICS.md)) |
 | 3 | **Conflict:** two valid entries want the same thing. Who wins? | The earlier in the order; the other is refused by name |
 | 4 | **Computation:** why believe that this state follows from those entries? | §2 |
@@ -49,7 +49,7 @@ So three things are always decided apart: **which entries count** (the domain's 
 
 ## 3. Rules for whoever relies on something
 
-1. **The reader brings the pins.** Which log, which program, which committee: none of it is taken from the evidence itself. A contract has them in its terms, a ledger in its signed config (`sources`), a program outside in its own settings (`examples/committee-demo`, `CarolPins`).
+1. **The reader brings the pins.** Which log, which program, which committee: none of it is taken from the evidence itself. A contract has them in its terms, a program outside in its own settings (`examples/committee-demo`, `CarolPins`).
 2. **What a reducer decides rests on bytes in the entry and on signed config alone.** Never on a device's clock, its cache or the network. Otherwise two replicas would disagree.
 3. **Something missing is no verdict.** Neither for nor against. It counts against whoever had to bring it, and only where a rule says so ([Spec 07](07-DISPUTES.md)).
 4. **A device that fails decides nothing** (`HostFaultError`, [Spec 02 §5.2](02-TEMPORAL-SEMANTICS.md)).
@@ -62,17 +62,17 @@ Until 2026-12-23 this page described `ClaimBundle`, `VerifiedClaim`, `Acceptance
 
 | It could | Now |
 |---|---|
-| Show an object of another ledger, with the committee's signatures and the path | `LedgerImport` ([Spec 06 §1.4](06-COMPOSITION-AND-MINIMAL-CORE.md)), which also shows balances and what is *not* there, and works inside a transaction |
+| Show an object of another ledger, with the committee's signatures and the path | `LedgerImport` ([Spec 06 §1](06-COMPOSITION-AND-MINIMAL-CORE.md)): a row of a thing's state, a balance, or that something is *not* there. It works inside a transaction |
 | Run the entries again instead of believing | `replayRecord`, with a real ledger behind it. Before, the caller had to supply that part |
-| Let the reader say whom to believe | The committee's hash in a contract's terms; `sources` in the config; the pins of a program outside |
-| Bind evidence to one recipient, and use it once | The import names its `target`; `imports` records each use per actor |
-| Let evidence run out | The predicate sees the time of the state and compares |
+| Let the reader say whom to believe | The committee's hash in a contract's terms; the pins of a program outside |
+| Bind evidence to one recipient, and use it once | An import names the thing it is for, and leaves a mark there |
+| Let evidence run out | The program is told the time of the state and compares |
 | Open the ledger's root in a checkpoint | `checkpointStateRoot`, then the topic's state, which names the root (`examples/committee-demo`) |
 | Check a final cut offline | Chronolog's own `verifyFinalityCertificate`, or `decideAnchorFinality` for signers known by key |
 | Run one transition over its witness (`verifyStep`) | `judge.ts`: what home does with a disputed step, over the same nodes (`recordReads`, `witnessTables`) |
 | Bind a proof of a step to its effects | The step's claim commits to its outcome and root ([Spec 07 §3.1](07-DISPUTES.md)) |
 | Register a proof system | An entry of the kind `proof` in Chronolog's registry. What gets proven, and how cheaply, is Chronolog's `docs/PROOFS_BY_DESIGN.md` |
-| Combine conditions into a policy ("this committee or a proof, and no older than…") | A predicate, which is a program and can say anything a policy could |
+| Combine conditions into a policy ("this committee or a proof, and no older than…") | A contract's program, which can say anything a policy could |
 | Say that somebody promises to keep the data (`externally-retained`) | **Not replaced.** It was a signed promise, and nothing ever made or checked one |
 
 ## 5. Tests
@@ -83,5 +83,5 @@ Until 2026-12-23 this page described `ClaimBundle`, `VerifiedClaim`, `Acceptance
 | The same for a ledger final by anchors; without the anchors nothing is final | `examples/committee-demo/committee-demo.test.ts` |
 | Left-out certificates, changed signatures and another log are noticed | `ordered-ledger.test.ts` |
 | Beside a public domain in which guests write | `packages/runtime/src/record.test.ts` |
-| A state is believed only with enough weight, for the right log, program and time | `committee-demo.test.ts`, `conformance/golden-vectors.test.ts` (`GV-18`) |
+| A state is believed only with enough weight, for the right log, program and time | `committee-demo.test.ts`, and the scenarios about imports in `conformance/transition-parity.test.ts` |
 | A checkpoint signed by somebody who may not is refused | `examples/escrow-demo/escrow-demo.test.ts` |

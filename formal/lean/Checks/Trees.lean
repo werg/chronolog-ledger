@@ -3,7 +3,7 @@ import Checks.Applies
 /-! # The state tree's theorems, applied -/
 
 open Lean
-open ChronologLedger hiding Use
+open ChronologLedger
 open ChronologLedger.StateTree
 namespace Checks
 
@@ -146,6 +146,24 @@ def rowShown (topic key : String) (value : Option Row) : Bool :=
 #guard rows.all fun (k, v) => rowShown "account/1" (String.fromUTF8! k) (some v) && !rowShown "account/1" (String.fromUTF8! k) none &&
   !rowShown "account/1" (String.fromUTF8! k) (some (.bytes "another".toUTF8))
 #guard rowShown "account/1" "five" none && rowShown "supply/1" "one" none && !rowShown "supply/2" "one" none
+
+/-- What there is of a row can be looked at. -/
+instance (a b : Row) : Decidable (a.Same b) := match a, b with
+  | .marks xs, .marks ys => decidable_of_decidable_of_iff (p := (∀ x ∈ xs, x ∈ ys) ∧ ∀ x ∈ ys, x ∈ xs) ⟨fun h x => ⟨h.1 x, h.2 x⟩, fun h => ⟨fun x => (h x).mp, fun x => (h x).mpr⟩⟩
+  | .bytes _, .bytes _ | .record _, .record _ => inferInstanceAs (Decidable (_ = _))
+  | .bytes _, .record _ | .bytes _, .marks _ | .record _, .bytes _ | .record _, .marks _ | .marks _, .bytes _ | .marks _, .record _ => isFalse fun h => by cases h
+def rowProof (key : String) : ByteArray := shows tablesHeld [textStep "account/1", bytesStep key.toUTF8]
+def rowOpened (key : String) (value : Option Row) : Tree := get (showsRow (tablesHeld.digest blake) (rowProof key) limits "account/1" key.toUTF8 value)
+applies topics_state by topics_state (tables := tables) (t := tablesHeld)
+applies row_sound by row_sound (witness := rowProof "two") (limits := limits) (value := some (.bytes ⟨Array.replicate 4100 7⟩)) (w := rowOpened "two" (some (.bytes ⟨Array.replicate 4100 7⟩))) (t := tablesHeld) (tables := tables)
+  (root := tablesHeld.digest blake) (topic := "account/1") (key := "two".toUTF8)
+applies row_sound by row_sound (witness := rowProof "four") (limits := limits) (value := some (.marks [("a".toUTF8, "b".toUTF8)])) (w := rowOpened "four" (some (.marks [("a".toUTF8, "b".toUTF8)]))) (t := tablesHeld) (tables := tables)
+  (root := tablesHeld.digest blake) (topic := "account/1") (key := "four".toUTF8)
+applies row_sound by row_sound (witness := rowProof "five") (limits := limits) (value := none) (w := rowOpened "five" none) (t := tablesHeld) (tables := tables)
+  (root := tablesHeld.digest blake) (topic := "account/1") (key := "five".toUTF8)
+/-- The same in another order. -/
+def turnedTables : Tables := (tables.map fun (name, rows) => (name, rows.reverse)).reverse
+applies one_root_one_ledger by fun a b c d => one_root_one_ledger (a := tables) (b := turnedTables) (t := tablesHeld) (u := get (topicsTree turnedTables)) a b c d "account/1" "one".toUTF8 none
 
 -- Private states
 applies treeOf_veiled by treeOf_veiled (hash := blake) state allSecrets

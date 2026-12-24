@@ -1,9 +1,10 @@
 //! Whoever runs the program: it keeps the nodes, answers what the program asks for, and refuses what no host would take.
 use ledger::cbor::{decode, ensure, write_bytes, Cbor, Malformed, Read};
-use ledger::ids::{hex, sha256, Id};
+use ledger::ids::{content_ref, hex, sha256, Id};
 use ledger::messages::{write_nodes, Fields, Map, NewNode};
 use ledger::program::Program;
 use ledger::tree::Tree;
+use ledger::work::UNIT;
 use std::collections::{BTreeMap, HashMap};
 
 /// A ledger's state: the root of each topic with something in it, by name.
@@ -27,7 +28,7 @@ impl Random {
 }
 
 /// The suites' double of a signature: they have no keys to sign with.
-pub fn sign(key: &[u8], message: &Id) -> Vec<u8> {
+pub fn sign(key: &[u8], message: &[u8]) -> Vec<u8> {
     let mut signature = sha256(&[key, message].concat()).to_vec();
     signature.resize(3309, 0);
     signature
@@ -69,7 +70,6 @@ impl Place {
 #[derive(Clone, Debug)]
 pub struct Fact {
     pub id: Id,
-    pub request: Id,
     pub at_ms: u64,
     /// The key that signed it, by the word of this host.
     pub author: Option<Vec<u8>>,
@@ -77,7 +77,7 @@ pub struct Fact {
 }
 impl Fact {
     pub fn write(&self, out: &mut Vec<u8>) {
-        Map::new().bytes("id", &self.id).bytes("request", &self.request).maybe("author", self.author.as_deref()).number("atMs", self.at_ms).bytes("payload", &self.payload).bytes("seal", &[]).write(out);
+        Map::new().bytes("id", &self.id).maybe("author", self.author.as_deref()).number("atMs", self.at_ms).bytes("payload", &self.payload).bytes("seal", &[]).write(out);
     }
 }
 
@@ -148,18 +148,22 @@ pub fn other(verify: Verify, message: &[u8]) -> Option<Vec<u8>> {
     let answer = host.send(&nothing, message);
     Some(if kind(&answer) == "ready" { host.next(&nothing) } else { answer })
 }
-pub type Verify = fn(key: &[u8], message: &Id, signature: &[u8]) -> bool;
+pub type Verify = fn(key: &[u8], message: &[u8], signature: &[u8]) -> bool;
 /// One instance with the names it uses.
 pub struct Host {
     program: Program,
     known: Known,
     pub verify: Verify,
+    /// What the program of a thing answers.
+    pub runs: Runs,
     /// The topics of the open call.
     open: Vec<String>,
     /// How many facts the open call has.
     facts: usize,
     /// What other programs answer: by module.
     pub others: HashMap<Id, Box<Other>>,
+    /// The programs of things that the open call has given.
+    modules: HashMap<Id, Vec<u8>>,
     /// Nodes that were given in all, how often something was asked, and how many signatures.
     pub given: usize,
     /// Those of the last run that were asked for after everything was judged.
@@ -173,10 +177,12 @@ pub struct Host {
     /// Takes `needs` for the answer once a node is called wrong that was the right one.
     pub gives_up: bool,
 }
+/// The bytes of a module, the work it may take, and the message it is asked with.
+pub type Runs = fn(module: &[u8], units: u32, message: &[u8]) -> Option<Vec<u8>>;
 impl Default for Host {
     fn default() -> Self {
         Self {
-            program: Program::default(), known: Known::default(), verify: |key, message, signature| sign(key, message) == signature, open: Vec::new(), facts: 1, others: HashMap::new(),
+            program: Program::default(), known: Known::default(), verify: |key, message, signature| sign(key, message) == signature, runs: crate::things::run, open: Vec::new(), facts: 1, others: HashMap::new(), modules: HashMap::new(),
             given: 0, late: 0, asked: 0, checked: 0, said: None, mistakes: None, gives_up: false,
         }
     }
@@ -227,6 +233,9 @@ impl Host {
     }
     /// Sends a message, and answers `needs` until there is something else.
     pub fn send(&mut self, shelf: &Shelf, message: &[u8]) -> Vec<u8> {
+        if message != Map::of("next").encode() {
+            self.modules.clear();
+        }
         let mut answer = self.call(message);
         let mut last_wrong = Vec::new();
         while kind(&answer) == "needs" {
@@ -236,13 +245,18 @@ impl Host {
             type Need = (usize, Id, Option<Id>, Option<u32>, bool);
             let nodes: Vec<Need> = f.maps("nodes", |n| Ok((n.get::<u32>("topic")? as usize, n.get("digest")?, n.some("from")?, n.some("at")?, n.some("wrong")?.unwrap_or(false)))).unwrap();
             let signatures: Vec<bool> = f.maps("signatures", |s| {
-                let (key, message, signature) = (s.bytes("key")?, s.get("message")?, s.bytes("signature")?);
-                Ok((self.verify)(key, &message, signature))
+                let (key, message, signature) = (s.bytes("key")?, s.bytes("message")?, s.bytes("signature")?);
+                Ok((self.verify)(key, message, signature))
             }).unwrap();
-            let judges = f.maps("judges", |j| {
+            for bytes in f.list("modules", |r| Ok(r.bytes()?.to_vec())).unwrap() {
+                // Each once
+                assert!(self.modules.insert(content_ref(&bytes), bytes).is_none());
+            }
+            type Ask = (Id, Option<u32>, Vec<u8>);
+            let asks: Vec<Ask> = f.maps("asks", |j| {
                 // Only whoever has a fact there to declare it may ask another module
                 assert!((j.get::<u32>("fact")? as usize) < self.facts);
-                Ok((j.get::<Id>("module")?, j.bytes("message")?.to_vec()))
+                Ok((j.get("module")?, j.some::<u64>("instructions")?.map(|n| (n / UNIT) as u32), j.bytes("message")?.to_vec()))
             }).unwrap();
             f.end().unwrap();
             assert!(nodes.len() <= 1024);
@@ -270,12 +284,15 @@ impl Host {
                 }
             }
             last_wrong = wrong_now;
-            let said: Vec<Option<Vec<u8>>> = judges.iter().map(|(module, message)| self.others.get(module).and_then(|other| other(message))).collect();
+            let said: Vec<Option<Vec<u8>>> = asks.iter().map(|(module, units, message)| match units {
+                Some(units) => (self.runs)(&self.modules[module], *units, message),
+                None => self.others.get(module).and_then(|other| other(message)),
+            }).collect();
             let more = Map::of("more").some("nodes", &bytes, |(b, named), out| {
                 let node = Map::new().bytes("bytes", b);
                 if *named { node.list("content", &[[0u8; 32]], |c, out| write_bytes(out, c)) } else { node }.write(out);
             }).some("signatures", &signatures, |s, out| s.write(out));
-            let more = more.some("judges", &said, |v, out| match v {
+            let more = more.some("asks", &said, |v, out| match v {
                 Some(v) => write_bytes(out, v),
                 None => out.push(0xf6),
             });
@@ -496,7 +513,7 @@ fn take_rows(answer: &[u8], tables: &mut BTreeMap<String, Table>, count: &mut us
         let (table, key) = (r.text("table")?.to_owned(), r.bytes("key")?.to_vec());
         let labels = r.map("labels", |l| {
             let mut labels = BTreeMap::new();
-            for name in ["asset", "contract", "grantor", "named", "owner", "price"] {
+            for name in ["asset", "named", "owner", "price", "thing", "program"] {
                 if let Some(ids) = l.some::<Vec<Id>>(name)? {
                     ensure(!ids.is_empty())?;
                     labels.insert(name.to_owned(), ids);

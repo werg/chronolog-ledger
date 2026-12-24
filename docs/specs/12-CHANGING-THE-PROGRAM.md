@@ -91,7 +91,7 @@ Lean proves these of its own version of the rules and of the conversion. That th
 
 ## 6. What a transaction was signed for
 
-A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. So **an intent names the rules it was signed for**, as the hash of module and config, in place of the `authorityCutMs` it names today. The config holds only what waits (§4): no revoked keys, no roles of the log, and no authority cut. **By default it stays good after an upgrade.** An accepted change should not undo what somebody signed only because they were not looking.
+A person signs after seeing what a transaction does. Under other rules the same bytes may do something else. So **an intent names the rules it was signed for**, as the hash of module and config. *Not built:* today an intent names only its ledger. The config holds only what waits (§4). **By default it stays good after an upgrade.** An accepted change should not undo what somebody signed only because they were not looking.
 
 - *Under later rules* it is carried out if the new program says that it reads this form of intent (`adopts`), and refused otherwise (`intent:other_rules`), without effect. The intent's own limits hold as before: what it spends at most and until when it is good. **If the price has gone up, it pays the old one.** **Whose account falls, by how much at most, and who gets it, is read as the rules say that it was signed for,** never as later ones do. Otherwise new rules could read any old signature as leave to take everything. What a contract in it does, and what else follows, the new rules say. That is the price of the default, and the waiting time is there so that people can look first.
 - *Only under these rules* is what a careful person chooses, for one intent or for all of theirs. Then a change refuses it. It needs no field of its own: `rules` is then the same hash under another name (`chronolog-ledger/rules-only/v1`).
@@ -100,9 +100,9 @@ A person signs after seeing what a transaction does. Under other rules the same 
 - *If it was refused for the change,* the device draws it up again. It asks its person only if `trial` now shows another result than the one they agreed to.
 - *Beforehand,* a device says which open offers and agreements a waiting change would refuse or change, by trying them under the new program.
 
-**Nobody pays twice by signing again.** A payment from an account consumes no object. If the first was accepted under the old rules after all, a second one would go through as well. So every transaction has a `once` ([14-TOPICS.md](14-TOPICS.md) §3), and the one drawn up again keeps it. Then its mark refuses the second, also across a change of program, since the marks go over with everything else (§5).
+**Nobody pays twice by signing again.** If the first was accepted under the old rules after all, a second one would go through as well. So every transaction has a `once` ([14-TOPICS.md](14-TOPICS.md) §3), and the one drawn up again keeps it. Then its mark refuses the second, also across a change of program, since the marks go over with everything else (§5).
 
-Things signed to last, such as an agreement or an offer, rest on contracts in the ledger's `programs` table. **A new version never changes what a contract that is already there decides.** That is proved directly: for every program, context and limit of fuel, both evaluators give the same result *and the same fuel*. Fuel belongs to it, because a new price list alone can make a contract fail at the limit somebody signed. The golden vectors of every released version are run against each later one as well, but neither they nor a proof that both versions meet the same theorems would show it. If the evaluator ever has to change, contracts of the old kind keep the one they were made for.
+Things signed to last, such as an agreement or an offer, rest on contracts in the ledger's `programs` table. **A new version never changes what a contract that is already there decides.** A contract is a WebAssembly program, named by the hash of its bytes, and Chronolog's host runs it and counts what it takes. The ledger's version has no part in that. What a new version could change is the question a contract is asked and the price of an ask. So the form of the question stands in the signed intent's version, and a contract asked for under an old price still gets the units its asker named.
 
 ## 7. Any program, and what a client says about it
 
@@ -110,7 +110,7 @@ Things signed to last, such as an agreement or an offer, rest on contracts in th
 
 **It cannot harm the device that runs it.** That is what makes this safe to say, and it rests on the limits of [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md) alone, never on who wrote the module: it has no imports, so no clock, network, files or keys of the device; its work is metered (§5 there) and its memory bounded; and it sees nothing but the state of its own topic and the facts sent to it. In a private ledger it is given that state's key, and has no way to send it anywhere but into its own answers. Bad rules can ruin the ledger they are the rules of, and nothing else.
 
-**A client reads and writes through named interfaces.** A program says which it offers, by name and version, such as `ledger/read/1` for balances, objects, definitions and requests, and `ledger/transaction/1` for the form of what is signed. The client asks the program (`query`) and never goes into its tables. So it works with every program that offers an interface it speaks, and a new layout or new rules do not touch it. If the program offers none, the client goes on folding, so roots and finality stay right, and says by name what is missing (`LEDGER_INTERFACE_UNKNOWN`, with the names). It refuses nothing for good.
+**A client reads and writes through named interfaces.** A program says which it offers, by name and version, such as `ledger/read/1` for balances, rows, things, definitions and requests, and `ledger/transaction/1` for the form of what is signed. The client asks the program (`query`) and never goes into its tables. So it works with every program that offers an interface it speaks, and a new layout or new rules do not touch it. If the program offers none, the client goes on folding, so roots and finality stay right, and says by name what is missing (`LEDGER_INTERFACE_UNKNOWN`, with the names). It refuses nothing for good.
 
 **What a person sees before signing comes from the program itself.** The client runs the transaction on the present state (`trial`) and shows what changes for that person, by comparing the roots before and after (`changes`). That is true under any rules. The words a client has for the kit's own contracts come on top.
 
@@ -160,9 +160,9 @@ None of it is about money, so other programs on a log can use all of it.
 - A client that never heard of B's hash reads balances and pays under B, since B offers the same interfaces, and labels it as rules of its own. With a program that offers none of them it folds on and names what is missing.
 - A module that loops, asks for memory without end, answers nonsense or gives another root on a second run stops nothing but its own ledger, and tells nobody a key.
 - An exit begun under A before the change is paid after it.
-- A payment accepted under A at the last moment, and drawn up again for B with the same `commandId`, is paid once.
+- A payment accepted under A at the last moment, and drawn up again for B with the same `once`, is paid once.
 - New rules that read an old payment as going to somebody else, or as a larger one, do not get it carried out that way. *Still to be designed:* who holds them to it inside the ledger. For vaults home does (Spec 07 §8.1).
-- In Lean: the waiting time (§4), the three statements of each release (§5), the same result and fuel for every contract (§6), and what a vault can still be shown (§8).
+- In Lean: the waiting time (§4), the three statements of each release (§5), the same question for every contract (§6), and what a vault can still be shown (§8).
 - In TLA+: all replicas switch at the same place, also when the change and the transactions reach them in different orders.
 
 ## 11. Settled in review, and open

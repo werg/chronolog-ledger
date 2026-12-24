@@ -1,10 +1,8 @@
 import { afterEach, expect, it } from 'vitest'
-import { fromHex, toHex } from '@chronolog-ledger/core'
 import { named, rustRows, type Scenario } from './ledger-fixtures.js'
 import { generated, vectors } from './ledger-scenarios.js'
 import { generatedDeals, rowVectors } from './row-scenarios.js'
-import { shownSteps } from './shown-steps.js'
-import { inModule, Program, shownTo, transcript } from './rust-oracle.js'
+import { alike, inModule } from './rust-oracle.js'
 
 /**
  * The program a replica runs is a WebAssembly module, and what is compared with Lean is the same Rust built for this
@@ -13,7 +11,7 @@ import { inModule, Program, shownTo, transcript } from './rust-oracle.js'
  * the same count from its evidence alone. That the rules decide as Lean does is checked wherever a suite asks
  * for `leanRows`.
  */
-const cases: [string, () => Scenario[]][] = [['every vector', () => [...vectors(), ...rowVectors(), ...shownSteps()]], ['generated transitions', () => Array.from({ length: 8 }, (_, i) => generated(i, 25))],
+const cases: [string, () => Scenario[]][] = [['every vector', () => [...vectors(), ...rowVectors()]], ['generated transitions', () => Array.from({ length: 8 }, (_, i) => generated(i, 25))],
   ['generated deals', () => Array.from({ length: 8 }, (_, i) => generatedDeals(i, 40))]]
 
 // These tests compute without a pause; vitest's worker answers its host only when the event loop turns
@@ -21,17 +19,14 @@ const pause = () => new Promise<void>(done => { setImmediate(done) })
 afterEach(pause)
 
 it.each(cases)('answers every message alike natively and as a module: %s', async (_, make) => {
-  // The program knows no authority beside the ledger's own config, and is never told of a time before the last one
-  const scenarios = make().filter(s => s.steps.every(({ time, binding: b }, i) => b.cut === 0n && !b.revoked.length && !b.caps.length && time >= (s.steps[i - 1]?.time ?? 0n)))
+  // The program is never told of a time before the last one
+  const scenarios = make().filter(s => s.steps.every(({ time }, i) => time >= (s.steps[i - 1]?.time ?? 0n)))
   let messages = 0, judged = 0, steps = 0
   for (const s of scenarios) {
-    const talk = transcript(s.request()).flat(), program = new Program()
-    expect(talk.length, s.name).toBeGreaterThan(0)
-    talk.forEach(([message, answer], i) => { expect(toHex(program.call(fromHex(message))), `${s.name}: message ${i}`).toBe(answer) })
-    messages += talk.length
-    const shown = shownTo(s.request())
-    shown.flat().forEach(([message, answer], i) => { expect(toHex(program.call(fromHex(message))), `${s.name}: shown, message ${i}`).toBe(answer) })
-    judged += shown.filter(t => t.length).length
+    const did = alike(s.request())
+    expect(did.messages, s.name).toBeGreaterThan(0)
+    messages += did.messages
+    judged += did.judged
     steps += s.steps.length
     await pause()
   }

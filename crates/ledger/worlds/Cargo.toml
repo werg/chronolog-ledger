@@ -1,0 +1,11 @@
+[package]
+name = "ledger-worlds"
+version = "0.1.0"
+edition = "2021"
+description = "The oracle as a module, for suites that make up each step from what the last one left"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ledger-oracle = { path = "../oracle" }

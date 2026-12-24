@@ -1,6 +1,6 @@
 # Accounts and contracts are topics
 
-Status: the format, decided by the owner on 23 December 2026: topics are what runs side by side, for people's accounts and for contracts, and the same accounting runs over them. Nothing here is built. It belongs in the first release, because it decides how the state is laid out and what a person signs.
+Status: the format, decided by the owner on 23 December 2026: topics are what runs side by side, for people's accounts and for contracts, and the same accounting runs over them. **Built:** a topic for each account, contract, row, asset, supply and program, each with a state tree of its own, and `once` ([Spec 05 §1](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). **Not built:** devices and running numbers, freezes, the plain payment of §4, and what becomes final by account (§6).
 
 It changes Spec 05 (the tables), Spec 13 (accounts, assets, devices, the plain payment) and Chronolog's fold. Section 8 lists it.
 
@@ -18,18 +18,18 @@ Today the ledger is one topic. Chronolog runs entries side by side when they tou
 
 | Topic | What is in it |
 |---|---|
-| `account/<id>` of a person | everything of one person: balances in all currencies, devices and their running numbers, objects they hold, permissions they gave, what has been carried out, free transactions used |
-| `account/<id>` of a contract | one contract: which code guards it, its data, the objects under it, its own balances in all currencies, and what has been carried out in its name |
+| `account/<id>` of a person | everything of one person: balances in all currencies, devices and their running numbers, what has been carried out, free transactions used |
+| `account/<id>` of a contract | one contract: which program it has, its state, its own balances in all currencies, and what has been carried out in its name |
 | `asset/<id>` | the definition of a currency or a kind of thing. Its id fixes it |
 | `freezes/<id>` | who is frozen in this asset. Only for one whose id says that it can be frozen (Spec 13 §12.2) |
 | `supply/<id>` | how much of it circulates, and for unique things a row for each one there ever was, so that no seat 14 is issued twice |
 | `program/<hash>` | the code of a contract, once and for good |
-| `object/<id>` | an object that can never change |
+| `row/<id>` | one row that was laid: what lies in it, whose it is, and its terms ([Spec 17 §2](17-LAWS.md)) |
 
 - **Persons and contracts share one kind of name.** A payment holds 32 bytes that do not say which of the two it pays. Money paid to a contract's id under another kind of name would be lost.
-- *A contract's topic* bears the id that money is paid to (`objectPrincipal`), and not the object's id.
-- *Whoever creates something* under an asset or a program names it as read. Its content is fixed, but it may arrive late, and then what was refused for lack of it runs again. Whoever only moves something need not name it.
-- A reference to an object names its holder. The mark of a used one (`consumed`) stays where it lay until messages replace it (Spec 15 §7).
+- *A contract's topic* bears its id, and money is paid to that same id.
+- *Whoever makes something of an asset, or begins a contract with a program,* names the asset or the program as read. Its content is fixed, but it may arrive late, and then what was refused for lack of it runs again. Whoever only moves something need not name it.
+- The mark of an import lies with whoever acted on it.
 - **Every row lies in exactly one topic.** With that, what is proved about whole tables stays true.
 
 **One account for all currencies.** A person has one topic, and in it a row for each currency they have something of. Today the rows of one person's currencies have nothing to do with each other.
@@ -53,16 +53,16 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 **The topics follow from the signed entry alone**, with what is done to each. No state is needed for that, so every device has the same list, also one that is behind.
 
 - **The program has a second function for it:** the bytes of the entry in, the topics out. It sees no state, has a small limit of its own, and goes by the program and the ledger's rules in force at the entry's place. An entry signed for others is refused free of charge and never run under the old ones. So is one where the function fails, on every device alike.
-- For a general transaction it gives the list the author signed, and what follows from the bytes, such as the topics of new objects. For a plain payment it gives payer, payee and the account for fees.
+- For a general transaction it gives what follows from the bytes: signers, asks and what they read, rows, payees. For a plain payment it gives payer, payee and the account for fees.
 - So there is no second list that a carrier could get wrong. A host that only passes entries on and does not have the program can be told the topics, but nobody relies on that.
 
-- What only follows from the *content* of an object, such as the contract that guards it or who holds it, the author's device looks up and names. A permission lies with all its ancestors in the topic of whoever gave the first one, so that is the one to name. The payer signs the list, so no carrier can change it.
+- What only follows from the *content* of something, such as which row holds an offer or what a contract has to look at, the author's device looks up and names. The payer signs that, so no carrier can change it.
 - **Using a topic that is not named refuses the transaction** (`topic:not_named`), with nothing changed, on every device alike. It is a refusal like any other, also towards a vault (Spec 07 §7.1): otherwise somebody could request a transaction that leaves out a topic, and no honest post could answer it. A client checks its own list before it signs. It is not a fault of the device: then one odd entry would stop everybody for good.
 - *A topic whose content a device does not have is asked for.* That is never a refusal.
 - *No rule goes through all topics or all rows of a table*, or asks for the next free number.
 - A refused transaction has its list too. Money that comes late can make it possible, so it has to run again like any other.
 
-**What only this entry can create is an add too:** a new object, one that arrives with somebody, a new permission, an effect. So two people who send somebody something do not conflict with each other. A new object's id follows from the transaction, so the entry cannot name it by that. It says "what output 3 makes".
+**What only this entry can create is an add too:** a new row, a new contract. So two people who send somebody something do not conflict with each other. A new one's id follows from the transaction, so the entry cannot name it by that. It says "what ask 3 begins", and a row that is laid isn't named at all.
 
 **Something that arrives does conflict with the payments of whoever gets it**, since those write the same topic. If it comes late, their later payments run again. That does no harm:
 
@@ -109,7 +109,7 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 - **A new `id` for the same payment is safe only once the device has held a batch dated after the old one's end for as long as the app wants, an hour by default, or with the same running number from the same device.** At most one entry of a device with one number ever counts, so the two can never both go through. Without either a client signs again with the old one, or waits. Otherwise a new orderer could date their batches a little earlier, and the old try would go through as well.
 - **Whoever signs something for a transaction that somebody else enters signs the whole of it,** or the whole plan, and with it all of `once`. An approval that left out how long it is good for could be used once with each end. So a co-signer signs everything that has an effect: `once`, the rules, who pays, the price, the last minute. Whoever enters it adds only their number, the date and the entry before. **Whoever enters it pays if it is refused,** or one signer could enter the same body ten times at the others' cost.
 
-**Who may fill the state.** Accounts, objects and definitions stay for good, and anybody can make up ids. So every ledger has a price, or free transactions for the accounts it knows, or both:
+**Who may fill the state.** Accounts, contracts and definitions stay for good, and anybody can make up ids. So every ledger has a price, or free transactions for the accounts it knows, or both:
 
 - *Free transactions.* The config names how many units of work are free for an account in what period, and which accounts have them. The counter lies in the person's topic, which the payer writes in any case, so nobody else waits. The period goes by the time that counts (Spec 09). What is refused after it has made work counts too.
 - *A price* for everything beyond that, by the count of Spec 03 §2.2, which follows from the bytes alone.

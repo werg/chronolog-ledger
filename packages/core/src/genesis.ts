@@ -1,6 +1,6 @@
 import { encodeLedgerCbor, MAX_CBOR_BYTES, MAX_CBOR_DEPTH, text, toCbor } from './cbor.js'
 import { compareBytes, concatBytes } from './ids.js'
-import type { Capability, ResourceDescriptor } from './transition.js'
+import type { Definition } from './transition.js'
 import type { Bytes32 } from './types.js'
 import { u256ToBytes, type U256 } from './u256.js'
 
@@ -14,30 +14,19 @@ export class GenesisName {
   /** The principal whose key made the log. */
   static readonly creator = new GenesisName(['creator'])
   static readonly domain = new GenesisName(['domain'])
-  /** SHA-256 of the domain's id, as contracts keep it. */
-  static readonly domainHash = new GenesisName(['domainHash'])
-  static object(i: number) { return new GenesisName(['object', i]) }
-  /** The principal of the accounts of genesis object `i`. */
-  static account(i: number) { return new GenesisName(['account', i]) }
+  /** Thing `i` of the genesis, which is also whose account it is. */
+  static thing(i: number) { return new GenesisName(['thing', i]) }
   static resource(j: number) { return new GenesisName(['resource', j]) }
 }
 type Id = Bytes32 | GenesisName
-/** The same shape with a name wherever an id may stand. */
-type Named<T> = T extends Uint8Array ? T | GenesisName : T extends readonly (infer X)[] ? readonly Named<X>[]
-  : T extends object ? { readonly [K in keyof T]: Named<T[K]> } : T
 export interface GenesisForm {
   /** Programs in their canonical bytes. */
   readonly programs?: readonly Uint8Array[]
-  readonly resources?: readonly (Named<Pick<ResourceDescriptor, 'salt' | 'metadataDigest'>> & { readonly issuer: Id }
-    & Pick<ResourceDescriptor, 'kind' | 'displayDecimals' | 'maxSupply' | 'mintedBy' | 'program'>)[]
+  readonly resources?: readonly (Pick<Definition, 'kind' | 'displayDecimals' | 'maxSupply' | 'mintedBy'> & { readonly issuer: Id; readonly salt: Id; readonly metadataDigest: Id })[]
   /** So much of an asset, or one `unit` of a collection. */
   readonly accounts?: readonly { readonly owner: Id; readonly resourceId: Id; readonly amount: U256; readonly unit?: Id | null }[]
-  readonly objects?: readonly {
-    /** A value and not its bytes, so that names can stand in it. Amounts in it are 32 bytes. */
-    readonly datum: unknown
-    readonly ownership: { readonly kind: 'nobody' } | { readonly kind: 'person'; readonly principalId: Id } | { readonly kind: 'program'; readonly programId: Bytes32 }
-    readonly capability?: Named<Capability> | null
-  }[]
+  /** Things, each with what stands in its state from the start: a value and not its bytes, so that names can stand in it. Amounts in it are 32 bytes. */
+  readonly things?: readonly { readonly program: Bytes32; readonly state?: readonly { readonly key: Uint8Array; readonly value: unknown }[] }[]
 }
 
 /** The head of an array or map, and the tag around a name: `LEDG`. */
@@ -70,13 +59,11 @@ const amount = (n: U256 | null) => n === null ? null : u256ToBytes(n)
 
 /** The bytes of a genesis. Whether a ledger starts from them is for the rules to say. */
 export function encodeGenesis(form: GenesisForm): Uint8Array {
-  const limits = (c: Named<Capability>) => ({ ...c.limits, total: amount(c.limits.total), perTx: amount(c.limits.perTx),
-    period: c.limits.period && { ...c.limits.period, amount: amount(c.limits.period.amount) } })
   const out: Uint8Array[] = []
   write({
+    things: (form.things ?? []).map(t => ({ program: t.program, state: [...t.state ?? []].sort((a, b) => compareBytes(a.key, b.key)) })),
     programs: form.programs ?? [], resources: (form.resources ?? []).map(r => ({ ...r, maxSupply: amount(r.maxSupply) })),
     accounts: (form.accounts ?? []).map(a => ({ ...a, unit: a.unit ?? null, amount: amount(a.amount) })),
-    objects: (form.objects ?? []).map(o => ({ ...o, capability: o.capability ? { ...o.capability, limits: limits(o.capability) } : null })),
   }, out, 0)
   const bytes = concatBytes(...out)
   if (bytes.length > MAX_CBOR_BYTES) throw new RangeError('CBOR byte cap')

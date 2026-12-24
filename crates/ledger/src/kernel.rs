@@ -1,60 +1,33 @@
 //! The transition kernel. Chronolog orders facts, authenticates their authors and keeps finality; this
-//! decides one ledger transition against the ledger's tables. It knows no module: escrow, votes and every
-//! other feature are predicates over the mechanisms here (`docs/specs/03`).
-use crate::accounts::{self, Guarded};
-use crate::capabilities::{check_shape, granting_object, revoking_object, Grants, Parts};
+//! decides one ledger transition against the ledger's tables. It knows rows and things and nothing else: escrow, votes and every
+//! other feature are programs of things (`docs/specs/03`, `04`).
+use crate::accounts;
+use crate::ask::{self, Question, ShownAsk, ShownDefinition, ShownImport, ShownRow, ShownStatement, ShownTake, Thing};
 use crate::findings::FINDING;
-use crate::ids::{content_ref, hex, object_principal, principal_id, row_id, sha256, signed_payload, Id, PublicKey, Signature};
-use crate::imports::{ImportSource, LedgerImport};
-use crate::state::{refuse, require, Add, Balance, Code, Fault, Host, OrRefuse, Rule, State, Stop, Table, Topic, Writes};
+use crate::ids::{principal_id, row_id, signed_payload, Id, PublicKey, Signature};
+use crate::imports::{Imported, LedgerImport};
+use crate::state::{require, Add, Balance, Code, Fault, Host, OrRefuse, Rule, State, Stop, Table, Topic, Writes};
 use crate::supply::{self, check_descriptor, strictly_sorted, Definitions};
-use crate::topics::{How, Named};
-use crate::types::{
-    HeldRef, Identity, IntentBody, Mark, Marked, ObjectRef, Once, Ownership, ReadOnlyRef, Redeemer, SignedStatement,
-    StatementCore, Target, TargetKind, TransitionIntent, VersionedObject, ONCE_PERIOD,
-};
-use crate::value::V;
-use crate::view::{context, target_view, Checked, Imported};
+use crate::topics::Named;
+use crate::types::{IntentBody, Mark, Marked, Once, SignedStatement, StatementCore, TransitionIntent, ONCE_PERIOD};
 use crate::{
-    cbor::{encode, Canonical},
+    cbor::encode,
     names,
-    rows::{self, Go, Source, To},
+    rows::{self, Go, Source},
     size, work,
 };
-use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
-use crl_core::{Program, Verdict, Views};
+use alloc::{rc::Rc, vec::Vec};
 
-pub const MAX_INPUTS: usize = 32;
-pub const MAX_REFS: usize = 32;
-pub const MAX_OUTPUTS: usize = 32;
 pub const MAX_SIGNERS: usize = 16;
 pub const MAX_IMPORTS: usize = 8;
 pub const MAX_STATEMENTS: usize = 16;
-pub const MAX_USES: usize = 32;
-pub const MAX_REVOCATIONS: usize = 32;
 pub const MAX_DEFINITIONS: usize = 8;
 pub const MAX_PROGRAMS: usize = 4;
-/// How many programs a transition may name whose word it needs.
-pub const MAX_GUARDS: usize = 64;
-pub const MAX_DATUM_BYTES: usize = 4096;
+pub const MAX_PAYLOAD_BYTES: usize = 4096;
 
 names! {
     /// Whether transitions may add programs, or the ledger runs only those of its genesis.
     Programs { Open = "open", Genesis = "genesis", }
-}
-/// What the ledger's authority supplies a transition.
-pub struct Authority<'a> {
-    pub cut_ms: u64,
-    /// The keys the transition brings. An id is the hash of its key, so a key proves itself.
-    pub keys: &'a [PublicKey],
-    /// The key that signed the entry, by the host's word like every other signature. None if nobody's counts for what the entry carries.
-    pub author: Option<&'a PublicKey>,
-    pub revoked: &'a [Id],
-    pub roles: &'a [(Id, Rc<[u8]>)],
-    pub programs: Programs,
-    /// The ledgers and committees whose imports count as configured.
-    pub sources: &'a [ImportSource],
-    pub max_fuel: u64,
 }
 /// Checks what a transition says this ledger found itself, on the evidence it carries.
 pub struct Findings<'a> {
@@ -66,10 +39,12 @@ pub struct Call<'a> {
     /// and it never goes back from one entry to the next (Spec 11 §2). It is never a field of the transaction, or an old date would bring back
     /// what has run out.
     pub effective_time_ms: u64,
-    pub fact_id: Id,
-    pub authority: Authority<'a>,
-    /// Chronolog's id of the effect in a slot of this request.
-    pub effect_id: &'a dyn Fn(&str) -> Id,
+    /// The keys the transition brings. An id is the hash of its key, so a key proves itself.
+    pub keys: &'a [PublicKey],
+    /// The key that signed the entry, by the host's word like every other signature. None if nobody's counts for what the entry carries.
+    pub author: Option<&'a PublicKey>,
+    pub programs: Programs,
+    pub max_fuel: u64,
     /// The statements and imports the fact carries, in the order the intent names them.
     pub statements: &'a [SignedStatement],
     pub imports: &'a [LedgerImport],
@@ -81,97 +56,16 @@ pub struct Call<'a> {
     pub bytes: usize,
     /// Whether this ledger's steps can be shown to others, so that their size is bounded.
     pub checkable: bool,
-    /// Another word on what an import shows, for a ledger that can tell by itself.
-    pub vouches: Option<&'a dyn Fn(&LedgerImport) -> Rule<bool>>,
 }
 
-/// An effect of an accepted transition, kept until it is released.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Intention {
-    pub id: Id,
-    pub slot: String,
-    pub topic: &'static str,
-    /// Canonical CBOR: texts, and lists and maps of them.
-    pub payload: Vec<u8>,
-}
 pub struct Accepted {
     pub tx_id: Id,
-    /// As the intent's.
-    pub outputs: Vec<VersionedObject>,
-    pub effects: Vec<Intention>,
     pub fuel: u64,
     pub writes: Writes,
 }
 pub enum Outcome {
     Accepted(Accepted),
     Refused { code: Code, stage: u8, fuel: u64 },
-}
-
-/// Read a live object; a consuming read refuses one already consumed.
-fn read_object(state: &State, r: &HeldRef, consuming: bool) -> Rule<VersionedObject> {
-    require(!consuming || state.marked(r.topic(), &r.used())?.is_none(), "object:already_consumed")?;
-    state.object(r)?.filter(|o| o.version == r.version).or_refuse("object:not_found")
-}
-
-/// A datum with every mention of an output by its place replaced by the object it becomes.
-fn resolve(value: &V, refs: &[ObjectRef], depth: usize) -> Rule<V> {
-    let of = |xs: &[V]| xs.iter().map(|x| resolve(x, refs, depth + 1)).collect::<Rule<Vec<V>>>();
-    match value {
-        V::Array(xs) => Ok(V::array(of(xs)?)),
-        V::Map(_) if matches!(value.field("kind"), Ok(V::Text(kind)) if &**kind == "outputOrdinal") => {
-            let index = value.field("index").and_then(|i| i.num()).ok().filter(|_| value.fields().is_ok_and(|f| f.len() == 2));
-            let r = index.and_then(|i| refs.get(usize::try_from(i).ok()?)).or_refuse("intent:malformed_inputs")?;
-            // It takes two levels more, which must still be CBOR
-            require(depth + 2 <= crate::cbor::MAX_DEPTH, "intent:malformed_inputs")?;
-            let object = V::map(vec![(V::text("version"), V::Uint(r.version)), (V::text("objectId"), V::bytes(&r.object_id))]);
-            Ok(V::map(vec![(V::text("kind"), V::text("existing")), (V::text("objectRef"), object)]))
-        }
-        V::Map(fields) => {
-            let all = fields.iter().map(|(k, v)| Ok((k.clone(), resolve(v, refs, depth + 1)?)));
-            Ok(V::Map(all.collect::<Rule<Vec<_>>>()?.into()))
-        }
-        _ => Ok(value.clone()),
-    }
-}
-/// What output `j` makes, by its place: the next version of an input, or something new. Whoever asks before the form was looked at may name none.
-pub fn ref_of_output(b: &IntentBody, tx: &Id, j: usize) -> Rule<ObjectRef> {
-    match b.outputs.get(j).or_refuse("intent:malformed_inputs")?.identity {
-        Identity::Successor { input } => {
-            let r = &b.inputs.get(input as usize).or_refuse("intent:malformed_inputs")?.object;
-            Ok(ObjectRef { object_id: r.object_id, version: r.version.checked_add(1).or_refuse("object:version_overflow")? })
-        }
-        _ => Ok(ObjectRef { object_id: IntentBody::fresh_id(tx, j), version: 0 }),
-    }
-}
-/// The outputs as objects.
-pub fn materialize(b: &IntentBody, tx: &Id) -> Rule<Vec<VersionedObject>> {
-    let mut used = [false; MAX_INPUTS];
-    let mut refs = Vec::with_capacity(b.outputs.len());
-    for (j, o) in b.outputs.iter().enumerate() {
-        if let Identity::Successor { input } = o.identity {
-            let used = used.get_mut(input as usize).filter(|_| (input as usize) < b.inputs.len()).or_refuse("intent:malformed_inputs")?;
-            require(!core::mem::replace(used, true), "intent:malformed_inputs")?;
-        }
-        refs.push(ref_of_output(b, tx, j)?);
-    }
-    let datum = |d: &Canonical| -> Rule<Canonical> {
-        const ORDINAL: &[u8] = b"outputOrdinal";
-        if !d.windows(ORDINAL.len()).any(|w| w == ORDINAL) {
-            return Ok(d.clone());
-        }
-        let value = V::decode(d).or_refuse("intent:malformed_inputs")?;
-        Canonical::new(resolve(&value, &refs, 0)?.encode().into()).or_refuse("intent:malformed_inputs")
-    };
-    let objects = b.outputs.iter().zip(&refs).map(|(o, r)| {
-        Ok(VersionedObject {
-            datum: datum(&o.datum)?,
-            version: r.version,
-            object_id: r.object_id,
-            ownership: o.ownership.clone(),
-            capability: o.capability.clone(),
-        })
-    });
-    objects.collect()
 }
 
 /// Stage 1: the intent is well formed, for this ledger, and in its window.
@@ -181,46 +75,24 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
     let current = b.valid_from_ms.is_none_or(|n| call.effective_time_ms >= n) && b.valid_until_ms.is_none_or(|n| call.effective_time_ms <= n);
     require(current, "bounds:invalid_window")?;
     check_once(b, call.effective_time_ms)?;
-    let refs = |f: fn(&ReadOnlyRef) -> bool| b.refs.iter().filter(|r| f(r)).count();
-    let steps = work::steps(b);
-    let fits = b.inputs.len() <= MAX_INPUTS
-        && b.refs.len() <= MAX_REFS
-        && b.outputs.len() <= MAX_OUTPUTS
-        && b.signers.len() <= MAX_SIGNERS
-        && refs(|r| matches!(r, ReadOnlyRef::Import { .. })) <= MAX_IMPORTS
-        && refs(|r| matches!(r, ReadOnlyRef::Statement { .. })) <= MAX_STATEMENTS
-        && b.uses.len() <= MAX_USES
-        && b.revocations.len() <= MAX_REVOCATIONS
+    let fits = b.signers.len() <= MAX_SIGNERS
+        && b.imports.len() <= MAX_IMPORTS
+        && b.statements.len() <= MAX_STATEMENTS
         && b.definitions.len() <= MAX_DEFINITIONS
         && b.programs.len() <= MAX_PROGRAMS
-        && b.guards.len() <= MAX_GUARDS
         && b.rows.len() <= rows::MAX_ROWS
         && b.takes.len() <= rows::MAX_TAKES
         && b.wants.len() <= rows::MAX_WANTS
-        && b.outputs.iter().all(|o| o.datum.len() <= MAX_DATUM_BYTES)
-        && count as u128 + steps <= call.authority.max_fuel as u128;
+        && call.named.uses.iter().len() > 0
+        && count <= call.max_fuel;
     require(fits, "bounds:exceeded")?;
-    let repeated = |i: usize, r: &ReadOnlyRef| {
-        b.refs[..i].iter().any(|x| match (x, r) {
-            (ReadOnlyRef::Statement { digest: a }, ReadOnlyRef::Statement { digest: b }) => a == b,
-            (ReadOnlyRef::Import { import_id: a, .. }, ReadOnlyRef::Import { import_id: b, .. }) => a == b,
-            _ => false,
-        })
-    };
     let formed = strictly_sorted(&b.signers)
-        && strictly_sorted(&b.guards)
-        && b.revocations.windows(2).all(|w| w[0].id < w[1].id)
         && b.signers.len() == intent.signatures.len()
-        && b.inputs.windows(2).all(|w| w[0].object.object_id < w[1].object.object_id)
-        && !b.refs.iter().enumerate().any(|(i, r)| repeated(i, r));
+        && !b.statements.iter().enumerate().any(|(i, x)| b.statements[..i].contains(x))
+        && !b.imports.iter().enumerate().any(|(i, x)| b.imports[..i].iter().any(|y| y.id == x.id) || x.ask as usize >= b.asks.len());
     require(formed, "intent:malformed_inputs")?;
     rows::check_shapes(b)?;
-    for o in &b.outputs {
-        if let Some(c) = &o.capability {
-            check_shape(c)?;
-        }
-    }
-    Ok(())
+    ask::check_shapes(b)
 }
 /// How long it can be tried follows from the id of what it carries out, for whoever signs that again takes over the whole id.
 fn check_once(b: &IntentBody, now_ms: u64) -> Rule<()> {
@@ -241,16 +113,11 @@ fn is_finding(core: &StatementCore) -> bool {
 }
 /// Stage 2: every signature the transition relies on, its own and those of the statements it names.
 fn authenticate<'a>(intent: &TransitionIntent, tx: &Id, call: &Call<'a>, host: &impl Host) -> Rule<Vec<(Id, &'a StatementCore)>> {
-    let (b, a) = (&intent.body, &call.authority);
-    require(a.cut_ms == b.cut_ms, "auth:authority_cut_mismatch")?;
-    let keys: Vec<(Id, &PublicKey)> = a.author.into_iter().chain(a.keys).map(|k| (principal_id(k), k)).collect();
-    let known = |who: &Id| {
-        let (_, key) = keys.iter().find(|(id, _)| id == who).or_refuse("auth:unknown_principal")?;
-        require(!a.revoked.contains(who), "auth:revoked")?;
-        Ok(*key)
-    };
+    let b = &intent.body;
+    let keys: Vec<(Id, &PublicKey)> = call.author.into_iter().chain(call.keys).map(|k| (principal_id(k), k)).collect();
+    let known = |who: &Id| keys.iter().find(|(id, _)| id == who).map(|(_, key)| *key).or_refuse("auth:unknown_principal");
     let check = |who: &Id, message: &Id, signature: &Signature| require(host.verify(known(who)?, message, signature)?, "auth:invalid_signature");
-    let author = a.author.map(|k| principal_id(k));
+    let author = call.author.map(|k| principal_id(k));
     let payload = signed_payload(&b.log_id, &b.domain_id, tx);
     for (who, signature) in b.signers.iter().zip(&intent.signatures) {
         match signature {
@@ -262,23 +129,18 @@ fn authenticate<'a>(intent: &TransitionIntent, tx: &Id, call: &Call<'a>, host: &
             }
         }
     }
-    let named = b.refs.iter().filter_map(|r| match r {
-        ReadOnlyRef::Statement { digest } => Some(digest),
-        _ => None,
-    });
-    require(call.statements.len() == named.clone().count(), "statement:mismatch")?;
+    require(call.statements.len() == b.statements.len(), "statement:mismatch")?;
     let mut statements = Vec::with_capacity(call.statements.len());
-    for (digest, SignedStatement { core, signatures }) in named.zip(call.statements) {
+    for (digest, SignedStatement { core, signatures }) in b.statements.iter().zip(call.statements) {
         require(core.digest() == *digest, "statement:mismatch")?;
         require(core.log_id == b.log_id && core.domain_id == b.domain_id, "statement:wrong_domain")?;
-        require(core.cut_ms <= b.cut_ms, "statement:future_authority")?;
         // Someone signs every statement but a finding, which nobody does: whatever a contract reads as one, the last stage has checked
         let signed = if is_finding(core) { core.signers.is_empty() && call.findings.is_some() } else { !core.signers.is_empty() };
         let formed = signed
             && core.signers.len() <= MAX_SIGNERS
             && strictly_sorted(&core.signers)
             && core.signers.len() == signatures.len()
-            && core.payload.len() <= MAX_DATUM_BYTES;
+            && core.payload.len() <= MAX_PAYLOAD_BYTES;
         require(formed, "statement:malformed")?;
         for (who, signature) in core.signers.iter().zip(signatures) {
             check(who, digest, signature)?;
@@ -288,124 +150,27 @@ fn authenticate<'a>(intent: &TransitionIntent, tx: &Id, call: &Call<'a>, host: &
     Ok(statements)
 }
 
-/// The objects a transition reads, and the imports it acts on.
-fn read_references<'a>(state: &State, b: &'a IntentBody, call: &Call<'a>, host: &impl Host) -> Rule<(Vec<VersionedObject>, Vec<Imported<'a>>)> {
-    let (mut refs, mut imports) = (Vec::<VersionedObject>::new(), Vec::new());
-    for r in &b.refs {
-        match r {
-            ReadOnlyRef::Object { object } => {
-                let same = |id: &Id, version| *id == object.object_id && version == object.version;
-                let twice = b.inputs.iter().any(|x| same(&x.object.object_id, x.object.version)) || refs.iter().any(|o| same(&o.object_id, o.version));
-                require(!twice, "intent:malformed_inputs")?;
-                refs.push(read_object(state, object, false)?);
-            }
-            ReadOnlyRef::Import { import_id, target } => {
-                let from = call.imports.get(imports.len()).filter(|x| x.id() == *import_id).or_refuse("import:mismatch")?;
-                from.check(host)?;
-                if let Some(vouches) = call.vouches {
-                    require(vouches(from)?, "import:not_so")?;
-                }
-                imports.push(Imported { id: *import_id, target, from, configured: from.is_configured(call.authority.sources) });
-            }
-            ReadOnlyRef::Statement { .. } => {}
-        }
-    }
-    require(imports.len() == call.imports.len(), "import:mismatch")?;
-    Ok((refs, imports))
+/// What the transition brings of other ledgers, each for a thing that it asks. It is used up for that thing alone, so nobody can use up what is meant
+/// for somebody else, and it works once for each.
+fn read_imports<'a>(state: &State, b: &IntentBody, things: &[Thing], call: &Call<'a>, host: &impl Host) -> Rule<Vec<Imported<'a>>> {
+    require(b.imports.len() == call.imports.len(), "import:mismatch")?;
+    let read = |(r, from): (&crate::types::ImportRef, &'a LedgerImport)| {
+        require(from.id() == r.id, "import:mismatch")?;
+        from.check(host)?;
+        let by = things.get(r.ask as usize).or_refuse("intent:malformed_inputs")?.id;
+        require(state.marked(Topic::Account(by), &Mark::Import { id: r.id })?.is_none(), "import:already_used")?;
+        Ok(Imported { id: r.id, by, from })
+    };
+    b.imports.iter().zip(call.imports).map(read).collect()
 }
 
-/// Who acts on an import, and the topic where that is marked: the object it is for, the contract that takes something by it, or the asset whose
-/// program runs for the import's target. It is used up for them alone, so nobody can use up what is meant for someone else, and it works once for
-/// each. An object and its account are two: a vault can begin to close by the same state that then pays. An output cannot act on one, since every new
-/// object would be someone new.
-fn import_actor(target: &Target, takes: &[Go], inputs: &[VersionedObject], guarded: &Guarded, definitions: &Definitions) -> Rule<(Topic, Id)> {
-    let i = target.index as usize;
-    match target.kind {
-        TargetKind::Input => {
-            if let Some(o) = inputs.get(i).filter(|o| o.ownership.program().is_some()) {
-                return Ok((o.held().topic(), o.object_id));
-            }
-        }
-        TargetKind::Take => {
-            if let Some(t) = takes.get(i).filter(|t| guarded.by(&t.by).is_some()) {
-                return Ok((Topic::Account(t.by), t.by));
-            }
-        }
-        TargetKind::Supply => {
-            if let Some(of) = takes.get(i).and_then(Go::supply) {
-                if definitions.program(&of.resource_id)?.is_some() {
-                    return Ok((Topic::Supply(of.resource_id), of.resource_id));
-                }
-            }
-        }
-        _ => {}
-    }
-    refuse("import:bad_target")
+/// What a ledger takes in as a program: a WebAssembly module, which shows what it can do once it is asked.
+pub fn is_program(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\0asm") && bytes.len() <= ask::MAX_PROGRAM_BYTES
 }
 
-/// A predicate the transition must satisfy, and the object it answers for.
-struct Required<'a> {
-    kind: TargetKind,
-    index: usize,
-    program: Id,
-    object: Option<&'a VersionedObject>,
-    redeemer: &'a Redeemer,
-}
-/// The programs a ledger may run: those the transition adds, then those it has.
-struct Known<'a> {
-    published: Vec<(Id, Rc<[u8]>)>,
-    state: State<'a>,
-}
-impl Known<'_> {
-    fn get(&self, id: &Id) -> Rule<Option<Rc<[u8]>>> {
-        match self.published.iter().find(|(x, _)| x == id) {
-            Some((_, p)) => Ok(Some(p.clone())),
-            None => self.state.program(id),
-        }
-    }
-    fn has(&self, id: &Id) -> Rule<bool> {
-        Ok(self.published.iter().any(|(x, _)| x == id) || self.state.has(Topic::Program(*id), Table::Programs, &[])?)
-    }
-}
-
-/// What a deal does: its takes, and the row that each leaves.
-struct Dealt<'a> {
-    takes: &'a [Go],
-    landed: &'a [rows::Row],
-}
-/// The slot of the effect a guarded consumption writes.
-pub fn consumption_slot(r: &ObjectRef) -> String {
-    format!("{}:{}", hex(&r.object_id), r.version)
-}
-/// The topic of the effect every consumption of a guarded object writes.
-pub const CONSUMED_TOPIC: &str = "ledger.consumed";
-/// What a guarded consumption did, from the accepted transition itself, so it is true whoever reads it. A
-/// module's kit decodes `datum` and `redeemer` into its own terms.
-fn consumption(tx: &Id, r: &Required, redeemer: &[u8], dealt: &Dealt, call: &Call) -> Option<Intention> {
-    let input = r.object.filter(|_| r.kind == TargetKind::Input)?;
-    let record = |all: Vec<(&str, V)>| V::map(all.into_iter().map(|(k, v)| (V::text(k), v)).collect());
-    let hexed = |b: &[u8]| V::text(&hex(b));
-    let own = object_principal(&input.object_id);
-    let taken = dealt.takes.iter().zip(dealt.landed).filter(|(t, _)| t.by == own).map(|(t, row)| {
-        // Nobody has what was destroyed
-        let owner = if let To::One(id) = &t.to { hexed(id.as_slice()) } else { V::text("") };
-        record(vec![("owner", owner), ("resourceId", hexed(&row.what)), ("quantity", V::text(&format!("{}", t.n)))])
-    });
-    let payload = record(vec![
-        ("txId", hexed(tx)),
-        ("objectId", hexed(&input.object_id)),
-        ("version", V::text(&format!("{}", input.version))),
-        ("predicate", hexed(&r.program)),
-        ("datum", hexed(&input.datum)),
-        ("redeemer", hexed(redeemer)),
-        ("takes", V::array(taken.collect())),
-    ]);
-    let slot = consumption_slot(&input.reference());
-    Some(Intention { id: (call.effect_id)(&slot), slot, topic: CONSUMED_TOPIC, payload: payload.encode() })
-}
-
-/// The last check: what the transition says this ledger found itself. It comes after the predicates, so that
-/// nobody has every replica run a step that no contract asked about.
+/// The last check: what the transition says this ledger found itself. It comes after the programs, so that
+/// nobody has every replica run a step that no thing asked about.
 fn check_findings(state: &State, statements: &[(Id, &StatementCore)], call: &Call) -> Rule<()> {
     let said: Vec<&StatementCore> = statements.iter().map(|(_, core)| *core).filter(|core| is_finding(core)).collect();
     let evidence = call.findings.as_ref().map_or(&[][..], |f| f.evidence);
@@ -423,21 +188,19 @@ fn check_findings(state: &State, statements: &[(Id, &StatementCore)], call: &Cal
 /// Decide one transition. A fault is no refusal: nothing was decided.
 pub fn transition(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host) -> Result<Outcome, Fault> {
     let evidence = call.findings.as_ref().map_or(&[][..], |f| f.evidence);
-    let (mut stage, mut fuel) = (1, work::count(&intent.body, call.bytes, evidence));
-    match run(state, intent, call, host, &mut stage, &mut fuel) {
+    let (mut stage, fuel) = (1, work::count(&intent.body, call.bytes, evidence));
+    match run(state, intent, call, host, &mut stage, fuel) {
         Ok(accepted) => Ok(Outcome::Accepted(accepted)),
         Err(Stop::Refused(code)) => Ok(Outcome::Refused { code, stage, fuel }),
         Err(Stop::Fault(fault)) => Err(fault),
     }
 }
-fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, stage: &mut u8, fuel: &mut u64) -> Rule<Accepted> {
+fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, stage: &mut u8, fuel: u64) -> Rule<Accepted> {
     let b = &intent.body;
     require(!call.checkable || call.bytes <= size::BOUND, "bounds:not_checkable")?;
-    syntax(state, intent, call, *fuel)?;
+    syntax(state, intent, call, fuel)?;
     let Named { tx_id, programs: brought, uses, .. } = call.named;
     let tx_id = *tx_id;
-    let outputs = materialize(b, &tx_id)?;
-    require(outputs.iter().all(|o| o.datum.len() <= MAX_DATUM_BYTES), "bounds:exceeded")?;
     // From here on only rows that were counted are read. So the outcome rests on nothing but the values of these rows
     let counted = size::count(state, b, call.named, call.checkable.then_some(call.bytes))?;
     let state = &State { tables: &counted, ..*state };
@@ -447,138 +210,78 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     let statements = authenticate(intent, &tx_id, call, host)?;
 
     *stage = 3;
-    let inputs = b.inputs.iter().map(|x| read_object(state, &x.object, true)).collect::<Rule<Vec<_>>>()?;
-    let (refs, imports) = read_references(state, b, call, host)?;
-    let guarded = Guarded::new(inputs.iter().chain(&refs));
-    require(!inputs.iter().any(|o| o.ownership == Ownership::Nobody {}), "object:immutable_consumed")?;
-    // That nothing new has the id of something else needs no look: it is made from this transaction, and `once` lets that happen a single time
-    for o in &outputs {
-        require(o.ownership != Ownership::Nobody {} || o.version == 0, "object:invalid_version")?;
+    let signs = |id: &Id| b.signers.contains(id);
+    let things = ask::things(state, b, &tx_id)?;
+    let asked = |id: &Id| things.iter().any(|t| t.id == *id);
+    let imports = read_imports(state, b, &things, call, host)?;
+    for p in &b.programs {
+        require(call.programs == Programs::Open, "program:closed")?;
+        require(is_program(p), "program:invalid")?;
     }
-    let views = Views::default();
     let definitions = Definitions::new(&b.definitions, *state);
-    let mut programs = Known { published: Vec::new(), state: *state };
-    for (id, p) in brought.iter().zip(&b.programs) {
-        require(call.authority.programs == Programs::Open, "predicate:programs_closed")?;
-        require(crl_core::is_program(&views, p), "predicate:invalid_program")?;
-        programs.published.push((*id, p.shared()));
-    }
     for (i, (id, d)) in definitions.brought().iter().enumerate() {
         require(d.origin_log_id == b.log_id && d.origin_domain_id == b.domain_id, "resource:invalid_descriptor")?;
         check_descriptor(d)?;
-        require(b.signers.contains(&d.issuer), "resource:issuer_unsigned")?;
+        require(signs(&d.issuer) || asked(&d.issuer), "resource:issuer_unsigned")?;
         let twice = definitions.brought()[..i].iter().any(|(x, _)| x == id);
         require(!state.has(Topic::Asset(*id), Table::Definitions, &[])? && !twice, "resource:already_defined")?;
-        if let Some(p) = &d.program {
-            require(programs.has(p)?, "predicate:unknown_program")?;
-        }
     }
-    for o in &b.outputs {
-        // An output guarded by a program the ledger lacks could never be spent
-        if let Some(p) = o.ownership.program() {
-            require(programs.has(p)?, "predicate:unknown_program")?;
-        }
-    }
-    let takes = rows::takes(b, &tx_id)?;
+    let takes = rows::takes(b, &tx_id);
     let lying = rows::load(state, &definitions, b, &takes)?;
-    let mut used_imports = Vec::with_capacity(imports.len());
-    for x in &imports {
-        let (topic, actor) = import_actor(x.target, &takes, &inputs, &guarded, &definitions)?;
-        let mark = Mark::Import { actor, import_id: x.id };
-        require(state.marked(topic, &mark)?.is_none(), "import:already_used")?;
-        used_imports.push((topic, mark));
+    // Everybody in whose name something is taken said so
+    for t in &takes {
+        match &t.mints {
+            Some(of) => definitions.may_mint(of, &t.by, signs)?,
+            None => require(signs(&t.by), "row:not_signed")?,
+        }
     }
-    let mut grants = Grants::new(*state, call.effective_time_ms);
-    let parts = Parts {
-        body: b,
-        inputs: &inputs,
-        refs: &refs,
-        outputs: &outputs,
-        takes: &takes,
-        guarded: &guarded,
-        definitions: &definitions,
-        effective_time_ms: call.effective_time_ms,
-    };
-    let acts = parts.authorize(&mut grants)?;
 
     *stage = 4;
-    let rows::Dealt { left, rows: landed } = rows::deal(rows::day(call.effective_time_ms), &lying, &b.wants, &takes)?;
-    let supplies = supply::settle(state, &definitions, &takes)?;
-    let accounts = accounts::touched(state, uses, &guarded, &lying, &takes)?;
-    let balances = accounts.iter().map(|a| a.left()).collect::<Rule<Vec<_>>>()?;
-    parts.check_outputs(&mut grants)?;
+    let mut heard = ask::Heard::default();
+    if !things.is_empty() {
+        let all = Question {
+            me: tx_id,
+            tx: tx_id,
+            log: b.log_id,
+            asks: things.iter().map(|t| ShownAsk { input: t.ask.input.clone(), thing: t.id, program: t.ask.program }).collect(),
+            at_ms: call.effective_time_ms,
+            plan: b.plan_id(),
+            rows: lying.iter().map(ShownRow::of).collect(),
+            state: Vec::new(),
+            takes: takes.iter().map(ShownTake::of).collect(),
+            wants: b.wants.clone(),
+            domain: b.domain_id.clone(),
+            defined: definitions.brought().iter().map(|(id, d)| ShownDefinition { id: *id, definition: (**d).clone() }).collect(),
+            imports: imports.iter().map(ShownImport::of).collect(),
+            signers: b.signers.clone(),
+            statements: statements.iter().map(|(id, core)| ShownStatement { id: *id, core: (*core).clone() }).collect(),
+        };
+        // What the transition brings, then what the ledger has
+        let program = |id: &Id| match brought.iter().zip(&b.programs).find(|(x, _)| *x == id) {
+            Some((_, p)) => Ok(Some(p.clone())),
+            None => state.program(id),
+        };
+        let answers = ask::put(&things, &all, &program, host)?;
+        heard = ask::hear(b, &things, answers, &lying, uses, &definitions, brought)?;
+    }
+    // Nobody can use up what somebody else may want to carry out
+    let takes_it = things.iter().zip(&heard.said).any(|(t, said)| t.id == b.once.at && said.once);
+    require(signs(&b.once.at) || takes_it, "once:not_by_its_account")?;
 
     *stage = 5;
-    let required = required(&parts, state)?;
-    // Nobody can use up what somebody else may want to carry out
-    let decides = |r: &Required| r.object.is_some_and(|o| object_principal(&o.object_id) == b.once.at);
-    require(b.signers.contains(&b.once.at) || required.iter().any(decides), "once:not_by_its_account")?;
-    let mut effects = Vec::new();
-    if !required.is_empty() {
-        let all = Checked {
-            body: b,
-            tx_id,
-            plan_id: b.plan_id(),
-            effective_time_ms: call.effective_time_ms,
-            inputs: &inputs,
-            outputs: &outputs,
-            refs: &refs,
-            statements: &statements,
-            imports: &imports,
-            acts: &acts,
-            accounts: &accounts,
-            takes: &takes,
-            lying: &lying,
-            roles: call.authority.roles,
-        };
-        // What a predicate cannot be shown: another ledger's committee may sign an object larger than one may be here
-        let shared = context(&views, &all);
-        let nothing = [0xa1, 0x65, b'_', b'u', b'n', b'i', b't', 0xf5];
-        for q in &required {
-            let r = q.redeemer;
-            let bytes = programs.get(&q.program)?.or_refuse("predicate:unknown_program")?;
-            let program = Program::read(&views, &bytes).ok().filter(|_| content_ref(&bytes) == q.program);
-            let program = program.ok_or(Stop::Fault(Fault::State("programs")))?;
-            // A resource's policy answers for no object
-            let datum = program.datum(q.object.map_or(&nothing, |o| &o.datum)).or_refuse("predicate:bad_datum")?;
-            let redeemer = program.redeemer(&r.value).or_refuse("predicate:bad_redeemer")?;
-            let context = shared.as_ref().and_then(|s| s.of(&views, target_view(&Target { kind: q.kind, index: q.index as u32 }), q.program, redeemer, datum)).or_refuse("bounds:exceeded")?;
-            let (verdict, steps) = crl_core::run(&program, &context, r.fuel_limit).ok_or(Stop::Fault(Fault::State("programs")))?;
-            *fuel += steps;
-            match verdict {
-                Verdict::OutOfFuel => return refuse("predicate:fuel_exhausted"),
-                Verdict::Reject(code) => return Err(Stop::Refused(format!("predicate:rejected({code})").into())),
-                Verdict::Accept => {
-                    let effect = consumption(&tx_id, q, &r.value, &Dealt { takes: &takes, landed: &landed }, call);
-                    effects.extend(effect.zip(q.object).map(|(e, o)| (o.held().topic(), e)));
-                }
-            }
-        }
-    }
+    // What the signers said and what the things answered is one deal
+    let said: Vec<Go> = takes.into_iter().chain(heard.takes).collect();
+    let wants: Vec<rows::Want> = b.wants.iter().cloned().chain(heard.wants).collect();
+    let rows::Dealt { left, rows: landed } = rows::deal(rows::day(call.effective_time_ms), &lying, &wants, &said)?;
+    let supplies = supply::settle(state, &definitions, &said)?;
+    let accounts = accounts::touched(state, uses, &lying, &said)?;
+    let balances = accounts.iter().map(|a| a.left()).collect::<Rule<Vec<_>>>()?;
     check_findings(state, &statements, call)?;
 
     *stage = 6;
     let mut writes = Writes::default();
-    for o in &inputs {
-        let held = o.held();
-        writes.rows.insert((held.topic(), Table::Objects, o.object_id.to_vec()), None);
-        writes.mark(state, held.topic(), &held.used(), &Marked { tx_id, said: Some(sha256(&encode(o))) })?;
-    }
-    // What arrives where nothing was looked at is added
-    let mut place = |topic: Topic, table: Table, key: &[u8], row: Vec<u8>| match uses.how(&topic) {
-        Some(How::Add) => writes.adds.entry(topic).or_default().push(Add::Row(table, key.to_vec(), row)),
-        _ => {
-            writes.rows.insert((topic, table, key.to_vec()), Some(row));
-        }
-    };
-    for o in &outputs {
-        place(o.held().topic(), Table::Objects, &o.object_id, encode(o));
-    }
-    for (id, p) in &programs.published {
-        place(Topic::Program(*id), Table::Programs, &[], p.to_vec());
-    }
-    for ((giver, id), g) in &grants.changed {
-        place(Topic::Account(*giver), Table::Grants, id, encode(g));
+    for (id, p) in brought.iter().zip(&b.programs) {
+        writes.adds.entry(Topic::Program(*id)).or_default().push(Add::Row(Table::Programs, Vec::new(), p.to_vec()));
     }
     for (a, left) in accounts.iter().zip(balances) {
         let topic = Topic::Account(a.owner);
@@ -586,6 +289,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
             Some(amount) => {
                 writes.rows.insert((topic, Table::Balances, a.resource_id.to_vec()), Balance { amount }.row());
             }
+            // What arrives where nothing was looked at is added
             None => writes.adds.entry(topic).or_default().push(Add::Money(a.resource_id, a.paid_in)),
         }
     }
@@ -594,9 +298,9 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
             writes.rows.insert((Topic::Row(*id), Table::Rows, Vec::new()), (*left > 0).then(|| encode(&row)));
         }
     }
-    for (i, r) in landed.iter().enumerate() {
+    for (t, r) in said.iter().zip(&landed) {
         if let Some(row) = r.lying(r.n) {
-            writes.adds.entry(Topic::Row(row_id(&tx_id, crate::cbor::place(i)))).or_default().push(Add::Row(Table::Rows, Vec::new(), encode(&row)));
+            writes.adds.entry(Topic::Row(row_id(&tx_id, t.place))).or_default().push(Add::Row(Table::Rows, Vec::new(), encode(&row)));
         }
     }
     for (id, d) in definitions.brought() {
@@ -605,72 +309,28 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     for (id, s) in &supplies {
         writes.put(Topic::Supply(*id), Table::Supply, &[], s);
     }
-    for of in takes.iter().filter_map(|t| t.mints) {
+    for of in said.iter().filter_map(|t| t.mints) {
         if let Some(unit) = &of.unit {
-            writes.mark(state, Topic::Supply(of.resource_id), &Mark::Unit { unit: *unit }, &Marked { tx_id, said: None })?;
+            writes.mark(state, Topic::Supply(of.resource_id), &Mark::Unit { unit: *unit }, &Marked { tx_id })?;
         }
     }
-    for (topic, e) in &effects {
-        writes.rows.insert((*topic, Table::Intentions, e.id.to_vec()), Some(intention_row(e)));
+    for (topic, mark) in imports.iter().map(|x| (Topic::Account(x.by), Mark::Import { id: x.id })).chain([b.once.mark()]) {
+        writes.mark(state, topic, &mark, &Marked { tx_id })?;
     }
-    for (topic, mark) in used_imports.into_iter().chain([b.once.mark()]) {
-        writes.mark(state, topic, &mark, &Marked { tx_id, said: None })?;
+    for (t, said) in things.iter().zip(&heard.said) {
+        let mut set = |key: &[u8], value: Option<Vec<u8>>| writes.rows.insert((Topic::Account(t.id), Table::State, key.to_vec()), value);
+        // Under no key: which program it has
+        if said.over {
+            set(&[], None);
+        } else if let Some(program) = said.becomes.or(t.ask.thing.is_none().then_some(t.ask.program)) {
+            set(&[], Some(program.to_vec()));
+        }
+        for put in &said.state {
+            if let Some(key) = t.ask.reads.get(put.at as usize) {
+                set(&key.key, put.value.as_ref().map(|v| v.to_vec()));
+            }
+        }
     }
     counted.covers(&writes)?;
-    let effects = effects.into_iter().map(|(_, e)| e).collect();
-    Ok(Accepted { tx_id, outputs, effects, fuel: *fuel, writes })
-}
-
-/// The predicates a transition must satisfy, from state, outputs and takes alone: inputs, outputs, the takes said by an object, those that make or
-/// destroy some of an asset that has a program, then what else is done in objects' names: grants and revocations. Each finds its redeemer beside what it
-/// judges, and none stands where nobody asks for it.
-fn required<'a>(parts: &Parts<'a>, state: &State) -> Rule<Vec<Required<'a>>> {
-    let b = parts.body;
-    let mut all = Vec::new();
-    let mut place = |kind, index, program: Option<Id>, object: Option<&'a VersionedObject>, redeemer: &'a Option<Redeemer>| {
-        match (program, redeemer) {
-            (Some(program), Some(redeemer)) => all.push(Required { kind, index, program, object, redeemer }),
-            (Some(_), None) => return refuse("predicate:missing_redeemer"),
-            (None, Some(_)) => return refuse("predicate:unexpected_redeemer"),
-            (None, None) => {}
-        }
-        Ok(())
-    };
-    let its = |object: Option<&'a VersionedObject>| object.and_then(|o| o.ownership.program().copied());
-    for (i, (o, x)) in parts.inputs.iter().zip(&b.inputs).enumerate() {
-        place(TargetKind::Input, i, its(Some(o)), Some(o), &x.redeemer)?;
-    }
-    for (i, (o, x)) in parts.outputs.iter().zip(&b.outputs).enumerate() {
-        place(TargetKind::Output, i, its(Some(o)), Some(o), &x.redeemer)?;
-    }
-    for (i, (t, x)) in parts.takes.iter().zip(&b.takes).enumerate() {
-        let object = parts.guarded.by(&t.by);
-        place(TargetKind::Take, i, its(object), object, &x.redeemer)?;
-    }
-    for (i, (t, x)) in parts.takes.iter().zip(&b.takes).enumerate() {
-        let program = t.supply().map_or(Ok(None), |of| parts.definitions.program(&of.resource_id))?;
-        place(TargetKind::Supply, i, program, None, &x.supply)?;
-    }
-    for (i, o) in b.outputs.iter().enumerate() {
-        let object = granting_object(o, parts.guarded);
-        place(TargetKind::Grant, i, its(object), object, &o.grant)?;
-    }
-    for (i, r) in b.revocations.iter().enumerate() {
-        let object = revoking_object(state, r, &b.signers, parts.guarded)?;
-        place(TargetKind::Revocation, i, its(object), object, &r.redeemer)?;
-    }
-    Ok(all)
-}
-
-/// An effect as the ledger's tables keep it.
-fn intention_row(e: &Intention) -> Vec<u8> {
-    let mut row = Vec::with_capacity(e.payload.len() + 80);
-    crate::cbor::head(&mut row, 5, 3);
-    crate::cbor::write_text(&mut row, "id");
-    crate::cbor::write_bytes(&mut row, &e.id);
-    crate::cbor::write_text(&mut row, "topic");
-    crate::cbor::write_text(&mut row, e.topic);
-    crate::cbor::write_text(&mut row, "payload");
-    row.extend_from_slice(&e.payload);
-    row
+    Ok(Accepted { tx_id, fuel, writes })
 }

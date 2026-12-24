@@ -6,14 +6,14 @@
 // empty test, a Lean warning, `sorry` or unexpected axiom, an unpinned or irreproducible WASM build,
 // or a TLC result other than the expected one exits non-zero. Nothing is skipped silently.
 //
-// Steps: tools, typecheck, tests (with the three-way vectors required among them), Lean build and
-// axioms, WASM reproducibility, TLC over every model in formal/tla.
+// Steps: tools, typecheck, tests (with the suites that compare Lean and Rust required among them), Lean build and
+// axioms, WASM reproducibility, the contracts with the proofs about them, TLC over every model in formal/tla.
 //
 // Independent steps run side by side within one budget of worker threads; the tests wait for the Lean
 // build, whose oracle they run. The first failure stops everything still running.
 //
 // Options: --workers=N (the budget all steps share, 1 to 4, default 3).
-// --part=code (types, Lean, tests, WASM) or --part=models-I/N (every Nth model, from the Ith) runs a part, so that
+// --part=code (types, Lean, tests, WASM, contracts) or --part=models-I/N (every Nth model, from the Ith) runs a part, so that
 // parts can run side by side on another machine. All of `code` and models-1/N to models-N/N together are the whole check.
 // Environment: CHRONOLOG_LEDGER_CACHE (default $XDG_CACHE_HOME/chronolog-ledger or ~/.cache/chronolog-ledger)
 // holds the pinned tla2tools.jar, fetched once and checked against its SHA-256 before every use.
@@ -44,7 +44,6 @@ const TLA_TOOLS = {
  * from passing vacuously. A model file without an entry here fails the check.
  */
 const TLC_MODELS = [
-  { spec: 'MixedDomainIsolation', config: 'MixedDomainIsolation', expect: 'ok' },
   { spec: 'AnchorConsumption', config: 'AnchorConsumption', expect: 'ok' },
   { spec: 'AnchorConsumption', config: 'AnchorConsumption-honest', expect: 'ok' },
   { spec: 'AnchorConsumption', config: 'AnchorConsumption-member', expect: 'ok' },
@@ -111,10 +110,8 @@ const TLC_MODELS = [
   { spec: 'MCMessages', config: 'Messages-recovers', expect: ['ClearedDone'] },
 ]
 
-/** The vector suites (Lean oracle, TS kernel with reference and WASM CRL, reducer in Node and QuickJS, the rules in Rust natively and in the sandbox). */
-const VECTOR_SUITES = ['conformance/golden-vectors.test.ts', 'conformance/transition-parity.test.ts',
-  'conformance/act-capability.test.ts', 'conformance/prolly-parity.test.ts',
-  'conformance/effect-ids.test.ts', 'conformance/native-parity.test.ts', 'conformance/rust-parity.test.ts', 'conformance/judge-parity.test.ts']
+/** The suites in which the rules in Lean, in Rust and in the module have to say the same, on written cases and on made-up ones. */
+const VECTOR_SUITES = ['transition-parity', 'kit-parity', 'genesis', 'ids', 'state-tree', 'entry-seals', 'rust-parity', 'judge-parity', 'work'].map(name => `conformance/${name}.test.ts`)
 
 const env = { ...process.env, PATH: `${join(homedir(), '.cargo/bin')}:${process.env.PATH ?? ''}` }
 
@@ -183,6 +180,8 @@ const tools = [
   need('java', ['-version'], 'java (for TLC)'),
   need('sha256sum', ['--version'], 'sha256sum (wasm:check)'),
 ]
+// What turns the contracts' Rust into Lean, for the proofs about them (scripts/contracts.sh)
+if (!share) for (const name of ['AENEAS', 'AENEAS_LEAN']) if (!existsSync(env[name] ?? '')) fail(`missing tool: ${name} has to name a folder, see scripts/contracts.sh`)
 if (!existsSync(join(root, 'node_modules'))) fail('node_modules missing: run `pnpm install --frozen-lockfile`')
 ok('tools', tools.join('; '))
 
@@ -196,7 +195,7 @@ async function checkTypes() {
 // --- Lean --------------------------------------------------------------------------------------
 async function checkLean() {
   const lean = join(root, 'formal/lean')
-  const build = await run('lake', ['build', 'ChronologLedger', 'Checks', 'crl-oracle'], { cwd: lean, threads: 2 })
+  const build = await run('lake', ['build', 'ChronologLedger', 'Checks', 'ledger-oracle'], { cwd: lean, threads: 2 })
   if (build.status !== 0) fail(`lake build\n${build.out.slice(-4000)}`)
   const warnings = build.out.split('\n').filter(l => /\bwarning\b/i.test(l))
   if (warnings.length) fail(`lake build warnings:\n  ${warnings.join('\n  ')}`)
@@ -220,7 +219,7 @@ async function checkLean() {
   ok('lean', `lake build 0 warnings, no sorry/admit/native_decide; ${axioms.out.trim()}`)
 }
 
-// --- tests and the three-way vectors, once the Lean oracle they run is built ----------------------
+// --- tests, once the Lean oracle they run is built ----------------------
 const testWorkers = Math.min(2, workers)
 // Vitest's own process works too: starved, it loses touch with its workers (`Timeout calling "onTaskUpdate"`).
 async function checkTests() {
@@ -241,23 +240,32 @@ async function checkTests() {
     if (emptyFiles.length || tests.length === 0) fail(`empty test files: ${emptyFiles.join(', ') || '(no tests at all)'}`)
     for (const suite of VECTOR_SUITES) {
       const ran = tests.filter(a => a.file === join(root, suite))
-      if (ran.length === 0) fail(`three-way vector suite did not run: ${suite}`)
+      if (ran.length === 0) fail(`suite that compares Lean and Rust did not run: ${suite}`)
     }
     ok('tests', `${json.testResults.length} files, ${tests.length}/${tests.length} passed, none skipped; ` +
-      `vector suites ran: ${VECTOR_SUITES.map(s => s.slice(12, -8)).join(', ')}`)
+      `among them ${VECTOR_SUITES.map(s => s.slice(12, -8)).join(', ')}`)
   } finally { rmSync(scratch, { recursive: true, force: true }) }
 }
 
 // --- WASM --------------------------------------------------------------------------------------
 async function checkWasm() {
   // Lints that the crates themselves deny: no cast may give another number on a machine of another width
-  for (const crate of ['crates/crl-interpreter/core', 'crates/ledger']) {
+  for (const crate of ['crates/contracts', 'crates/ledger']) {
     const lint = await run('cargo', ['clippy', '--quiet', '--locked', '-j', '2', '--', '-A', 'clippy::all'], { cwd: join(root, crate) })
     if (lint.status !== 0) fail(`cargo clippy in ${crate}\n${lint.out}`)
   }
-  const wasm = await run('scripts/check-crl-wasm.sh', [])
+  const wasm = await run('scripts/check-module.sh', [])
   if (wasm.status !== 0 || !/OK: reproducible and pinned/.test(wasm.out)) fail(`wasm:check\n${wasm.out}`)
   ok('wasm', `reproducible and pinned (${/pinned\s+([0-9a-f]{64})/.exec(wasm.out)?.[1]})`)
+}
+
+// --- contracts ---------------------------------------------------------------------------------
+async function checkContracts() {
+  const proofs = readdirSync(join(root, 'crates/contracts')).filter(name => existsSync(join(root, 'crates/contracts', name, 'proof'))).sort()
+  const r = await run('scripts/contracts.sh', ['build', 'prove'], { threads: workers })
+  const proved = [...r.out.matchAll(/^(\w+): (\d+) theorems$/gm)].map(x => x[1]).sort()
+  if (r.status !== 0 || proofs.length === 0 || proved.join() !== proofs.join()) fail(`contracts\n${r.out.slice(-6000)}`)
+  ok('contracts', `built; proved about the Rust itself: ${r.out.trim().split('\n').filter(l => / theorems$/.test(l)).sort().join(', ')}`)
 }
 
 // --- TLC ---------------------------------------------------------------------------------------
@@ -314,7 +322,7 @@ async function checkModels() {
   ok('tlc', `tla2tools v1.7.4 (${TLA_TOOLS.sha256.slice(0, 12)}…): ${tlcResults.join('; ')}`)
 }
 
-const code = () => [checkTypes(), checkLean().then(checkTests), checkWasm()]
+const code = () => [checkTypes(), checkLean().then(checkTests), checkWasm(), checkContracts()]
 await Promise.all(part === undefined ? [...code(), checkModels()] : part === 'code' ? code() : [checkModels()])
 console.log(part === undefined ? '\ncheck:all passed' : `\ncheck:all: part ${part} passed, the others have to pass too`)
 for (const r of results) console.log(`  ok  ${r}`)

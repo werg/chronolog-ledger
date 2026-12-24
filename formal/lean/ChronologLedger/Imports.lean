@@ -1,10 +1,9 @@
 import ChronologLedger.Accounts
-import ChronologLedger.Topics
 import ChronologLedger.SettlementQc
 import ChronologLedger.Tables
 
 /-!
-# What a ledger takes from others (`imports.ts`)
+# What a ledger takes from others (`imports.rs`)
 
 A transition names something of another ledger by `importId`; the fact that carries it brings the
 state a committee signed, the certificate, the committee, and the row's place in that state.
@@ -17,91 +16,67 @@ among what trusting it means.
 
 namespace ChronologLedger
 
-/-- What a committee signs of its ledger's state after executing a cut (`ExecutionSignable`). -/
-structure ExecutionAttestation where
-  logId : Digest32
-  domainId : String
-  contractHash : Digest32
-  committeeConfigHash : Digest32
-  executedThroughMs : Nat
-  domainStateRoot : Digest32
-
 /-- What an import shows of another ledger's state. -/
 inductive ImportedRow where
-  | object (o : VersionedObject)
+  /-- A row of a thing's state; under an empty key, which program it has. -/
+  | state (thing : PrincipalId) (key value : ByteArray)
   /-- What an account holds. -/
   | account (key : AccountKey) (balance : Nat)
-  /-- That nobody has used up `importId` there for `actor`. -/
+  /-- That the thing `actor` has not used `importId` there. -/
   | unused (actor importId : Digest32)
+def ImportedRow.encode : ImportedRow → CborVal
+  | .state t k v => fields [("kind", .text "state"), ("thing", .bytes t), ("rowKey", .bytes k), ("value", .bytes v)]
+  | .account k n => fields [("kind", .text "account"), ("principalId", .bytes k.1), ("resourceId", .bytes k.2), ("balance", amountBytes n)]
+  | .unused a i => fields [("kind", .text "unused"), ("actor", .bytes a), ("importId", .bytes i)]
 
-/-- What names a row, without what it says: one version of an object, or an account as of a time,
-    since what it holds changes. -/
+/-- What names a row. A row of state counts once, whenever it stands there; what an account holds, or that something is missing, is named as of
+    a time, since it changes. -/
 inductive RowName where
-  | object (ref : ObjectRef)
+  | state (thing : PrincipalId) (key value : ByteArray)
   | account (key : AccountKey) (throughMs : Nat)
-  | unused (actor importId : Digest32)
+  | unused (actor importId : Digest32) (throughMs : Nat)
   deriving DecidableEq
+def RowName.encode : RowName → CborVal
+  | .state t k v => fields [("kind", .text "state"), ("thing", .bytes t), ("rowKey", .bytes k), ("value", .bytes v)]
+  | .account k t => fields [("kind", .text "account"), ("principalId", .bytes k.1), ("resourceId", .bytes k.2), ("throughMs", .uint t)]
+  | .unused a i t => fields [("kind", .text "unused"), ("actor", .bytes a), ("importId", .bytes i), ("throughMs", .uint t)]
 
 structure LedgerImport where
-  attestation : ExecutionAttestation
-  certificate : SettlementQC
-  /-- Whoever carries an import names its committee; the predicate that acts on it judges whether to believe that one. -/
-  committee : CommitteeConfig
+  certified : Certified
   row : ImportedRow
   /-- What shows the row under the attested root, as it is carried. -/
   proof : ByteArray
-
-/-- A ledger and the committee this log's authority believes about its state. It admits nothing by
-    itself: predicates see whether an import is from one of these. -/
-structure ImportSource where
-  logId : Digest32
-  domainId : String
-  committeeConfigHash : Digest32
-
-def RowName.encode : RowName → CborVal
-  | .object r => .array [.text "Object", fields [("objectId", .bytes r.objectId), ("version", .uint r.version)]]
-  | .account k t => .array [.text "Account", fields [("owner", .bytes k.1), ("resourceId", .bytes k.2), ("throughMs", .uint t)]]
-  | .unused a i => .array [.text "Unused", fields [("actor", .bytes a), ("importId", .bytes i)]]
-
-/-- What an import is called, whichever committee and signatures prove it. -/
-def importId (logId : Digest32) (domainId : String) (n : RowName) : Result Digest32 := do
-  return sha256 (← encodeLedgerCbor (fields [("chronolog-ledger/import/v2", fields [
-    ("row", n.encode), ("sourceDomainIdHash", .bytes (sha256 domainId.toUTF8)), ("sourceLogId", .bytes logId)])]))
+def LedgerImport.attestation (x : LedgerImport) : Attestation := x.certified.attestation
 
 def ImportedRow.name (throughMs : Nat) : ImportedRow → RowName
-  | .object o => .object o.ref
+  | .state t k v => .state t k v
   | .account k _ => .account k throughMs
-  | .unused a i => .unused a i
-/-- What `importId` names. -/
+  | .unused a i => .unused a i throughMs
+/-- What `importId` names, whichever committee and signatures prove it. -/
 def LedgerImport.key (x : LedgerImport) : Digest32 × String × RowName :=
-  (x.attestation.logId, x.attestation.domainId, x.row.name x.attestation.executedThroughMs)
-def LedgerImport.id (x : LedgerImport) : Result Digest32 := importId x.key.1 x.key.2.1 x.key.2.2
-
-def LedgerImport.configured (x : LedgerImport) (sources : List ImportSource) : Bool := sources.any fun s =>
-  s.logId = x.attestation.logId ∧ s.domainId = x.attestation.domainId ∧ s.committeeConfigHash = x.attestation.committeeConfigHash
-
-def ExecutionAttestation.context (a : ExecutionAttestation) : QcContext :=
-  ⟨a.logId, a.domainId, a.contractHash, a.executedThroughMs⟩
+  (x.attestation.logId, x.attestation.domainId, x.row.name x.attestation.throughMs)
+def importId (k : Digest32 × String × RowName) : Result Digest32 := prefixedCbor "chronolog-ledger/import/v3"
+  (fields [("row", k.2.2.encode), ("logId", .bytes k.1), ("domainId", .text k.2.1)])
+def LedgerImport.id (x : LedgerImport) : Result Digest32 := importId x.key
 
 /-- Where in the source's state a row is, and its value there, none for what is missing. An account with nothing in it
-    has no row, and only a resource can say that it used nothing: a contract's marks go with its other rows. -/
+    has no row. -/
 def ImportedRow.entry : ImportedRow → Result (String × ByteArray × Option Row)
-  | .object o => do return (o.held.topic.name, Slot.objects.key o.ref.objectId, some (.bytes (← encodeLedgerCbor o.encode)))
+  | .state t k v => .ok ((Topic.account t).name, Slot.state.key k, some (.bytes v))
   | .account k n => do
     require (0 < n ∧ n < 2^128) "import:not_in_state"
     return ((Topic.account k.1).name, Slot.balances.key k.2, some (.bytes (balanceRow n)))
-  | .unused a i => return ((Topic.supply a).name, Slot.marks.key (Mark.imported a i).key, none)
+  | .unused a i => .ok ((Topic.account a).name, Slot.marks.key (Mark.imported i).key, none)
 
 /-- Check what an import carries of the place of its row. -/
 def LedgerImport.shown (commits : Commitment) (x : LedgerImport) : Result Unit := do
   let (topic, key, value) ← x.row.entry
-  commits.shows x.attestation.domainStateRoot topic key value x.proof
+  commits.shows x.attestation.stateRoot topic key value x.proof
 
 /-- Its committee signed the state it names, and the row holds there. Whether to believe that
     committee is not asked here: a committee that signs a false state is believed by whoever trusts it. -/
 def checkImport (verify : VerifySignature) (commits : Commitment) (x : LedgerImport) : Result Unit := do
-  let a := x.attestation
-  verifySettlementQC verify a.domainStateRoot a.committeeConfigHash x.certificate x.committee a.context a.context
+  verifyCertified verify x.certified
   recode "import:not_in_state" (x.shown commits)
 
 /-- What a fact brings: an intent, and what it relies on. -/

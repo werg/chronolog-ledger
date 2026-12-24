@@ -24,3 +24,8 @@ export function bytesToU256(bytes: Uint8Array): U256 {
   for (const b of bytes) n = (n << 8n) | BigInt(b)
   return n
 }
+export function uint64be(n: bigint): Uint8Array {
+  const b = new Uint8Array(8)
+  new DataView(b.buffer).setBigUint64(0, checkedUint(n))
+  return b
+}

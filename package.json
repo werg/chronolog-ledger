@@ -13,7 +13,7 @@
     "test": "vitest run",
     "test:conformance": "vitest run conformance/",
     "lean:build": "cd formal/lean && lake build",
-    "lean:oracle": "cd formal/lean && lake exe crl-oracle",
+    "lean:oracle": "cd formal/lean && lake exe ledger-oracle",
     "wasm:check": "scripts/check-module.sh",
     "package": "node --import tsx scripts/package.ts",
     "bench:fold": "node --import tsx bench/fold.ts",

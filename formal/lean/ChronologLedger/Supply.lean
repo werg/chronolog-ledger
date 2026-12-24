@@ -14,15 +14,16 @@ abbrev Definitions := ResourceId → Option ResourceDescriptor
 
 /-- The rules a definition meets wherever it comes from. -/
 def checkDescriptor (d : ResourceDescriptor) : Result Unit :=
-  require ((d.fungible = true ∨ d.displayDecimals = 0) ∧ (d.program = none → d.mintedBy ≠ .program))
-    "resource:invalid_descriptor"
+  require (d.fungible = true ∨ d.displayDecimals = 0) "resource:invalid_descriptor"
 
-/-- What is read of the state. -/
+/-- What is read of assets: those the transition defines, then the state. -/
 structure Ledgered where
-  definitions : Definitions
+  brought : List ResourceDescriptor
+  old : List ResourceDescriptor
   supply : List SupplyRecord
   /-- Every unit ever made. -/
   made : ResourceId → Digest32 → Bool
+def Ledgered.definitions (l : Ledgered) : Definitions := fun r => (l.brought ++ l.old).find? (·.resourceId = r)
 
 def supplyOf (records : List SupplyRecord) (r : ResourceId) : Option SupplyRecord :=
   records.find? (·.resourceId = r)
@@ -39,17 +40,24 @@ def checkSupply (defs : Definitions) (x : SupplyOf) : Result ResourceDescriptor 
   | some d => require (x.unit.isSome = !d.fungible) "supply:wrong_kind" >>= fun _ => .ok d
 
 /-- The row that a take makes something from: all that isn't there yet. Whether there may be as much, `settleSupply` says. -/
-def unmade (l : Ledgered) (b : IntentBody) (x : SupplyOf) : Result Rows.Row := do
-  let d ← checkSupply l.definitions x
-  require (d.mintedBy = .nobody → ∃ d ∈ b.definitions, d.resourceId = x.resourceId) "supply:fixed"
+def unmade (l : Ledgered) (x : SupplyOf) : Result Rows.Row := do
+  let _ ← checkSupply l.definitions x
   let n := match x.unit with
     | some u => if l.made x.resourceId u then 0 else 1
     | none => maxCirculating - 1 - (l.current x.resourceId).circulating
   .ok (Rows.plain (placeOf (assetPrincipal x.resourceId)) (assetOf x.what) n)
+/-- More of an asset is its issuer's to make: `by_` is the asset, for whom its issuer speaks. Of a fixed one there is only what the transition that
+    defines it makes. -/
+def mayMint (l : Ledgered) (speaks : PrincipalId → Bool) (x : SupplyOf) (by_ : PrincipalId) : Result Unit :=
+  match l.definitions x.resourceId with
+  | none => .error "supply:unknown_resource"
+  | some d => do
+    require (d.mintedBy = .issuer ∨ x.resourceId ∈ l.brought.map (·.resourceId)) "supply:fixed"
+    require (by_ = assetPrincipal x.resourceId ∧ speaks d.issuerPrincipalId = true) "supply:not_allowed"
 
 /-! ## Takes with everybody they name -/
 
-/-- Where a take goes, once the contracts that the transition makes have their names. -/
+/-- Where a take goes, once the things that begin with the transition have their names. -/
 inductive Dest where
   | one (p : PrincipalId)
   | supply (x : SupplyOf)
@@ -67,26 +75,29 @@ structure Go where
   laid : Option Laying
   /-- What it makes some of. -/
   mints : Option SupplyOf
+  /-- The number of the row that it lays. -/
+  place : Nat
 
 /-- What it makes or destroys some of. It never does both. -/
 def Go.supply (t : Go) : Option SupplyOf := t.mints.or (match t.to_ with | .supply x => some x | .one _ => none)
 
-/-- The principal of the contract that output `i` makes. -/
-def madeBy (outputs : List VersionedObject) (i : Nat) : PrincipalId :=
-  ((outputs[i]?).map fun o => objectPrincipal o.ref.objectId).getD ByteArray.empty
-def resolvePlace (outputs : List VersionedObject) (p : Rows.Place) : Rows.Place :=
-  match placeOutput p with | some i => placeOf (madeBy outputs i) | none => p
-def Laying.resolve (outputs : List VersionedObject) (l : Laying) : Laying :=
-  { l with terms := { l.terms with by_ := l.terms.by_.map (resolvePlace outputs), only := l.terms.only.map (resolvePlace outputs) } }
+def resolvePlace (tx : Digest32) (p : Rows.Place) : Rows.Place :=
+  match placeAsk p with | some i => placeOf (thingId tx i) | none => p
+def Laying.resolve (tx : Digest32) (l : Laying) : Laying :=
+  { l with terms := { l.terms with by_ := l.terms.by_.map (resolvePlace tx), only := l.terms.only.map (resolvePlace tx) } }
 
-def RowTake.go (b : IntentBody) (outputs : List VersionedObject) (t : RowTake) : Go where
-  row := t.row
-  amount := t.amount
-  by_ := t.by_
-  to_ := match t.to_ with | .one p => .one p | .output i => .one (madeBy outputs i) | .supply x => .supply x
-  laid := t.laid.map (·.resolve outputs)
-  mints := match b.sources[t.row]? with | some (.supply x) => some x | _ => none
-def IntentBody.gos (b : IntentBody) (outputs : List VersionedObject) : List Go := b.takes.map (·.go b outputs)
+/-- What a take from this source makes some of. -/
+def mintsOf (sources : List RowSource) (row : Nat) : Option SupplyOf := sources[row]?.bind (·.supply?)
+/-- Take `i` of the signers. -/
+def RowTake.go (sources : List RowSource) (tx : Digest32) (t : RowTake × Nat) : Go where
+  row := t.1.row
+  amount := t.1.amount
+  by_ := t.1.by_
+  to_ := match t.1.to_ with | .one p => .one p | .ask i => .one (thingId tx i) | .supply x => .supply x
+  laid := t.1.laid.map (·.resolve tx)
+  mints := mintsOf sources t.1.row
+  place := t.2
+def IntentBody.gos (b : IntentBody) (tx : Digest32) : List Go := b.takes.zipIdx.map (RowTake.go b.sources tx)
 
 /-! ## What a deal leaves of each supply -/
 
@@ -97,8 +108,8 @@ def destroyedOf (r : ResourceId) (ts : List Go) : Nat :=
   (ts.map fun t => match t.to_ with | .supply x => if x.resourceId = r then t.amount.val else 0 | .one _ => 0).sum
 
 /-- The assets whose supply is new afterwards: those defined here, and all that some is made or destroyed of. -/
-def changedSupplies (b : IntentBody) (ts : List Go) : List ResourceId :=
-  (b.definitions.map (·.resourceId) ++ ts.filterMap (·.supply.map (·.resourceId))).eraseDups
+def changedSupplies (l : Ledgered) (ts : List Go) : List ResourceId :=
+  (l.brought.map (·.resourceId) ++ ts.filterMap (·.supply.map (·.resourceId))).eraseDups
 
 def settleSupply (l : Ledgered) (ts : List Go) (r : ResourceId) : Result SupplyRecord := do
   let s := l.current r
@@ -108,7 +119,7 @@ def settleSupply (l : Ledgered) (ts : List Go) (r : ResourceId) : Result SupplyR
   require (totalMinted < 2^256 ∧ totalBurned < 2^256 ∧ circulating < maxCirculating ∧ ∀ d ∈ l.definitions r, ∀ m ∈ d.maxSupply, circulating ≤ m.val)
     "supply:too_large"
   .ok { resourceId := r, totalMinted, totalBurned, circulating }
-def settleSupplies (l : Ledgered) (b : IntentBody) (ts : List Go) : Result (List SupplyRecord) := collect (settleSupply l ts) (changedSupplies b ts)
+def settleSupplies (l : Ledgered) (ts : List Go) : Result (List SupplyRecord) := collect (settleSupply l ts) (changedSupplies l ts)
 
 /-- The units that takes make. -/
 def madeUnits (ts : List Go) : List (ResourceId × Digest32) := ts.filterMap fun t => t.mints.bind fun x => x.unit.map (x.resourceId, ·)

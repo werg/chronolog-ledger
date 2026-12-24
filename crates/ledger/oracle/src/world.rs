@@ -1,10 +1,12 @@
 //! Ledgers for the suites: public states that stay as they were, and one instance of the program that takes a transaction from one to the next
 //! by the messages a replica sends it. What a host keeps and shows of a history is here too: steps with their evidence, rows with their proofs.
+use crate::entries;
 use crate::host::{Fact, Host, Known, Place, Shelf, State, Verify, Wants};
 use crate::Rowed;
 use chronolog_tree::nodes::Nodes;
 use chronolog_tree::{layout, Edit, Error, Store, What};
 use ledger::cbor::{decode, Cbor, Malformed, Read};
+use ledger::entry::ShownEntry;
 use ledger::findings::{Above, TopicRoot};
 use ledger::ids::Id;
 use ledger::judge::ACCEPTED;
@@ -14,7 +16,7 @@ use ledger::tree::{path, Part, Tree};
 use std::collections::{BTreeMap, HashMap};
 
 pub struct World {
-    host: Host,
+    pub host: Host,
     shelf: Shelf,
     states: Vec<Option<State>>,
     /// How many states need each node, and which ones each state brought.
@@ -216,9 +218,21 @@ impl World {
                 let bound = self.host.bound(&place, &[f.bytes("payload")?]).remove(0);
                 Map::new().number("fuel", bound.0).encode()
             }
+            // An entry in which somebody brings a payload, with nothing yet where its signature goes, and what is to be signed
+            "entry" => {
+                let (log, domain, key) = (f.get("log")?, f.text("domain")?, f.get("key")?);
+                let (id, message, entry) = entries::entry(&log, domain, &key, f.get("atMs")?, f.text("topic")?, f.bytes("payload")?);
+                Map::new().bytes("id", &id).bytes("message", &message).value("entry", &entry).encode()
+            }
+            // The id of an entry that is shown with this input, and what its author signed; nothing if there is none
+            "entered" => {
+                let (log, domain, entry) = (f.get("log")?, f.text("domain")?, decode::<ShownEntry>(f.bytes("entry")?)?);
+                let is = entry.among(&log, domain, f.bytes("input")?, &f.list("others", Cbor::read)?);
+                Map::new().maybe("id", is.as_ref().map(|(id, _)| &id[..])).maybe("message", is.as_ref().map(|(_, message)| &message[..])).encode()
+            }
             "run" => {
                 let place = place(&mut f)?;
-                let fact = Fact { id: f.get("id")?, request: f.get("request")?, at_ms: f.get("atMs")?, author: f.maybe_bytes("author")?.map(<[u8]>::to_vec), payload: f.bytes("payload")?.into() };
+                let fact = Fact { id: f.get("id")?, at_ms: f.get("atMs")?, author: f.maybe_bytes("author")?.map(<[u8]>::to_vec), payload: f.bytes("payload")?.into() };
                 let ran = self.run(at, &place, &fact, f.get("shows")?);
                 let said = Map::new().text("code", &ran.code).text("stage", &ran.stage).number("fuel", ran.fuel).put("after", |out| out.extend(is(self, ran.state)));
                 match &ran.shown {

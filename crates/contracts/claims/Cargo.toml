@@ -1,0 +1,12 @@
+[package]
+name = "claims"
+version = "0.1.0"
+edition = "2021"
+description = "Lets claims go about here on what a vault keeps on another ledger"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+bridge = { path = "../bridge" }
+contract = { path = "../../contract" }

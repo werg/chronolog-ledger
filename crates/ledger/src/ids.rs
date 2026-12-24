@@ -1,7 +1,7 @@
 //! Ids and hash domains, over SHA-256, and amounts.
 use crate::cbor::{ensure, head, place, write_bytes, write_text, Cbor, Malformed, Read, Reader};
 use alloc::{rc::Rc, vec::Vec};
-use crl_core::{sha256::hash, u256};
+use crate::{sha256::hash, u256};
 
 pub type Id = [u8; 32];
 pub const KEY_BYTES: usize = 1952;
@@ -33,15 +33,21 @@ pub fn sha256(data: &[u8]) -> Id {
 pub fn prefixed(name: &str, payload: &[u8]) -> Id {
     Preimage::new(name).raw(payload).hash()
 }
+/// Who has this key: the hash of its scheme and of the key, as canonical CBOR.
 pub fn principal_id(key: &[u8]) -> Id {
-    prefixed("chronolog/principal/v1", key)
+    let mut out = Vec::with_capacity(key.len() + 16);
+    head(&mut out, 4, 2);
+    write_text(&mut out, "ml-dsa-65");
+    write_bytes(&mut out, key);
+    prefixed("chronolog/principal/v2", &out)
 }
 /// What a ledger's genesis is called, as if it were a transaction.
 pub fn genesis_id(log: &Id, domain: &str) -> Id {
     Preimage::new("chronolog-ledger/genesis/v1").raw(log).framed(domain).hash()
 }
-pub fn fresh_object_id(tx: &Id, index: u32) -> Id {
-    Preimage::new("chronolog-ledger/obj/v1").raw(tx).index(index).hash()
+/// The thing that begins with ask `index` of a transition.
+pub fn thing_id(tx: &Id, index: u32) -> Id {
+    Preimage::new("chronolog-ledger/thing/v1").raw(tx).index(index).hash()
 }
 /// The row that take `index` of a transition lays.
 pub fn row_id(tx: &Id, index: u32) -> Id {
@@ -51,25 +57,17 @@ pub fn row_id(tx: &Id, index: u32) -> Id {
 pub fn unit_id(collection: &Id, unit: &Id) -> Id {
     prefixed("chronolog-ledger/unit/v1", &[*collection, *unit].concat())
 }
-/// Who an asset is where it gives and takes back what there is of it. Like that of an object, it can never be the id of a key.
+/// Who an asset is where it gives and takes back what there is of it. It can never be the id of a key.
 pub fn asset_principal(asset: &Id) -> Id {
-    field_hash("chronolog-ledger/asset-principal/v1", |out| asset.write(out))
+    prefixed("chronolog-ledger/asset-principal/v2", asset)
+}
+/// The type of a statement, by its name.
+pub fn statement_type(name: &str) -> Id {
+    Preimage::new("chronolog-ledger/statement-type/v1").framed(name).hash()
 }
 /// What a required signer signs.
 pub fn signed_payload(log: &Id, domain: &str, tx: &Id) -> Id {
     Preimage::new("chronolog-ledger/tx-sig/v1").raw(log).framed(domain).raw(tx).hash()
-}
-/// The hash of a map with one field, which a predicate can compute too.
-pub fn field_hash(name: &str, write: impl FnOnce(&mut Vec<u8>)) -> Id {
-    let mut out = Vec::new();
-    head(&mut out, 5, 1);
-    write_text(&mut out, name);
-    write(&mut out);
-    hash(&out)
-}
-/// The id under which a guarded object has accounts. It can never be the id of a key.
-pub fn object_principal(object: &Id) -> Id {
-    field_hash("chronolog-ledger/object-principal/v1", |out| object.write(out))
 }
 /// Chronolog's content address of bytes that link nothing: how a program is named.
 pub fn content_ref(bytes: &[u8]) -> Id {
@@ -78,22 +76,6 @@ pub fn content_ref(bytes: &[u8]) -> Id {
     write_bytes(&mut node, bytes);
     head(&mut node, 4, 0);
     Preimage::new("").framed("chronolog/cas/v1").raw(&[0]).raw(&node).hash()
-}
-/// Chronolog's id of the effect that a request writes in a slot. `request` is its hash there.
-pub fn effect_id(request: &Id, slot: &str) -> Id {
-    let mut out = Vec::new();
-    head(&mut out, 5, 2);
-    write_text(&mut out, "kind");
-    write_text(&mut out, "effect");
-    write_text(&mut out, "value");
-    head(&mut out, 5, 3);
-    write_text(&mut out, "slot");
-    write_text(&mut out, slot);
-    write_text(&mut out, "request");
-    write_text(&mut out, &hex(request));
-    write_text(&mut out, "generation");
-    head(&mut out, 0, 0);
-    Preimage::new("").framed("chronolog/interpretation/v1").raw(&[0]).raw(&out).hash()
 }
 pub fn hex(b: &[u8]) -> alloc::string::String {
     b.iter().flat_map(|b| [b >> 4, b & 15]).map(|n| char::from_digit(n as u32, 16).unwrap_or('0')).collect()

@@ -3,16 +3,15 @@
 use crate::cbor::{decode, decode_part, encode, ensure, Malformed, Read, MAX_PART_BYTES};
 use crate::findings::{looked_up, Home, Transaction};
 use crate::genesis::{start, Place};
-use crate::ids::{effect_id, principal_id, sha256, signed_payload, DomainId, Id, PublicKey};
-use crate::imports::{ImportSource, ImportedRow, LedgerImport};
+use crate::ids::{principal_id, sha256, signed_payload, DomainId, Id, PublicKey};
+use crate::imports::{ImportedRow, LedgerImport};
 use crate::judge::{finding_holds, Fact, ACCEPTED, CHECKABLE_FUEL};
-use crate::kernel::{consumption_slot, syntax, transition, Authority, Call, Findings, Outcome, Programs, MAX_STATEMENTS};
+use crate::kernel::{syntax, transition, Call, Findings, Outcome, Programs, MAX_STATEMENTS};
 use crate::held::{keys_hash, read_add, within, write_add, Given, StepKeys, Topics};
-use crate::messages::{fault, outcome, read_evidence, read_verdict, stage, verdict, write_evidence, write_nodes, write_roots, Fields, Map, NewNode};
-use crate::state::{added, Add, Fault, Host, Key, Rule, State, Stop, Table, Tables, Topic, Verdict, Writes};
+use crate::messages::{fault, outcome, read_evidence, stage, verdict, write_evidence, write_nodes, write_roots, Fields, Map, NewNode};
+use crate::state::{added, Add, Fault, Host, Key, Module, Rule, State, Stop, Table, Tables, Topic, Verdict, Writes};
 use crate::topics::{How, Named, Uses};
 use crate::tree::{StateKeys, Tree};
-use crate::types::ReadOnlyRef;
 use crate::{names, quorum, query, record, size, work};
 use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet}, rc::Rc, string::String, vec::Vec};
 use chronolog_tree::{layout, EditKeys, Limits};
@@ -33,18 +32,15 @@ record! {
     Config {
         format: ConfigFormat = "format",
         max_fuel: u64 = "maxFuel",
-        sources: Vec<ImportSource> = "sources",
         programs: Programs = "programs",
         /// Whether its steps can be shown to another ledger, which holds its money.
         checkable: Option<Checkable> = "checkable",
     }
 }
 impl Config {
-    pub fn read_for(bytes: &[u8], place: &Place) -> Read<Self> {
+    pub fn of(bytes: &[u8]) -> Read<Self> {
         let c: Self = decode(bytes)?;
         ensure(c.max_fuel >= 1 && (c.checkable.is_none() || c.max_fuel <= CHECKABLE_FUEL))?;
-        ensure(c.sources.windows(2).all(|w| encode(&w[0]) < encode(&w[1])))?;
-        ensure(!c.sources.iter().any(|s| s.log_id == place.log_id && s.domain_id == place.domain_id))?;
         Ok(c)
     }
 }
@@ -89,8 +85,7 @@ pub fn bound(max_fuel: u64, payload: &[u8]) -> Bound {
         Err((_, fuel)) => Bound { fuel, room: size::room(payload.len(), 0), uses: Uses::default() },
         Ok(x) => {
             let b = &x.transaction.intent.body;
-            let fuel = u64::try_from(u128::from(work::count(b, x.bytes, &x.evidence)) + work::steps(b)).unwrap_or(u64::MAX);
-            Bound { fuel, room: size::room(payload.len(), size::most_rows(b, &x.named)), uses: x.named.uses }
+            Bound { fuel: work::count(b, x.bytes, &x.evidence), room: size::room(payload.len(), size::most_rows(b, x.named.looks.len())), uses: x.named.uses }
         }
     }
 }
@@ -121,31 +116,20 @@ impl Ledger {
     fn state<'a>(&'a self, tables: &'a dyn Tables) -> State<'a> {
         State { log_id: &self.place.log_id, domain_id: &self.place.domain_id, tables }
     }
-    fn call<'a>(&'a self, x: &'a Brought, fact: &'a Fact, effect: &'a dyn Fn(&str) -> Id, findings: Option<Findings<'a>>) -> Call<'a> {
+    fn call<'a>(&'a self, x: &'a Brought, fact: &'a Fact, findings: Option<Findings<'a>>) -> Call<'a> {
         let t = &x.transaction;
         Call {
             effective_time_ms: fact.at_ms,
-            fact_id: fact.id,
-            // Nothing about the log's own authority stands in a ledger
-            authority: Authority {
-                cut_ms: 0,
-                keys: &t.keys,
-                // Whoever checks a step elsewhere is not shown yet who signed the entry. Until then a step that rests on it would be one nobody can prove
-                author: fact.author.as_ref().filter(|_| self.config.checkable.is_none()),
-                revoked: &[],
-                roles: &[],
-                programs: self.config.programs,
-                sources: &self.config.sources,
-                max_fuel: self.config.max_fuel,
-            },
-            effect_id: effect,
+            keys: &t.keys,
+            author: fact.author.as_ref(),
+            programs: self.config.programs,
+            max_fuel: self.config.max_fuel,
             statements: &t.statements,
             imports: &t.imports,
             findings,
             named: &x.named,
             bytes: x.bytes,
             checkable: self.config.checkable.is_some(),
-            vouches: None,
         }
     }
     /// Judges one fact on these tables. The same for a replica and for whoever is shown the step.
@@ -162,25 +146,23 @@ impl Ledger {
                 return Ok(refused("finding:mismatch", 1, fuel));
             }
             // And of its home nothing is taken that the home could not look up later
-            let of_home = |i: &LedgerImport| i.attestation.log_id == home.log_id && i.attestation.domain_id == home.domain_id;
-            if x.transaction.imports.iter().any(|i| !matches!(i.row, ImportedRow::Object { .. }) && of_home(i)) {
+            let of_home = |i: &LedgerImport| i.certified.attestation.log_id == home.log_id && i.certified.attestation.domain_id == home.domain_id;
+            if x.transaction.imports.iter().any(|i| !matches!(i.row, ImportedRow::State { .. }) && of_home(i)) {
                 return Ok(refused("import:not_checkable", 1, fuel));
             }
         }
         let holds = |finding: &[u8], evidence: &[u8], here: &State| finding_holds(finding, evidence, here, host);
         let findings = self.config.checkable.is_none().then_some(Findings { evidence: &x.evidence, holds: &holds });
-        let effect = |slot: &str| effect_id(&fact.request, slot);
-        Ok(match transition(&self.state(tables), &x.transaction.intent, &self.call(x, fact, &effect, findings), host).map_err(Stop::Fault)? {
+        Ok(match transition(&self.state(tables), &x.transaction.intent, &self.call(x, fact, findings), host).map_err(Stop::Fault)? {
             Outcome::Refused { code, stage, fuel } => Judged { code, stage, fuel, answer: Vec::new(), writes: None },
             Outcome::Accepted(a) => Judged { code: ACCEPTED.into(), stage: 6, fuel: a.fuel, answer: a.tx_id.to_vec(), writes: Some(a.writes) },
         })
     }
     /// Asks for all that judging a fact is known to need. False if there may be more to ask for once it came.
     fn gather(&self, topics: &Topics, x: &Brought, fact: &Fact, asked: &Asked) -> Rule<bool> {
-        let none = |_: &str| fact.id;
         let t = &x.transaction;
         // What is refused by its form reads nothing
-        match syntax(&self.state(topics), &t.intent, &self.call(x, fact, &none, None), work::count(&t.intent.body, x.bytes, &x.evidence)) {
+        match syntax(&self.state(topics), &t.intent, &self.call(x, fact, None), work::count(&t.intent.body, x.bytes, &x.evidence)) {
             Ok(_) => {}
             Err(Stop::Refused(_)) => return Ok(true),
             Err(stop) => return Err(stop),
@@ -188,12 +170,7 @@ impl Ledger {
         let uses = &x.named.uses;
         let seen = Seen { topics, wanted: RefCell::new(BTreeSet::new()) };
         let state = self.state(&seen);
-        let mut rows = size::named_rows(&state, &t.intent.body, &x.named);
-        for x in &t.intent.body.inputs {
-            if state.object(&x.object)?.is_some_and(|o| o.ownership.program().is_some()) {
-                rows.push((x.object.topic(), Table::Intentions, effect_id(&fact.request, &consumption_slot(&x.object.object())).to_vec()));
-            }
-        }
+        let rows = size::named_rows(&state, &t.intent.body, &x.named);
         // Where nobody looks what is there, nothing is needed either
         for key in rows.iter().filter(|(topic, ..)| uses.sees(topic) || topics.sees(topic)) {
             seen.there(key)?;
@@ -209,7 +186,7 @@ impl Ledger {
     fn signatures(&self, x: &Brought, tx: &Id, author: Option<&PublicKey>, asked: &Asked) -> Rule<()> {
         let t = &x.transaction;
         let keys: BTreeMap<Id, &[u8]> = author.into_iter().chain(&t.keys).map(|k| (principal_id(k), &k[..])).collect();
-        let ask = |key: &[u8], message: &Id, signature: &[u8]| match asked.verify(key, message, signature) {
+        let ask = |key: &[u8], message: &[u8], signature: &[u8]| match asked.verify(key, message, signature) {
             Ok(_) | Err(Stop::Fault(Fault::Asked)) => Ok(()),
             Err(stop) => Err(stop),
         };
@@ -220,8 +197,7 @@ impl Ledger {
                 ask(key, &own, signature)?;
             }
         }
-        let named: BTreeSet<&Id> = b.refs.iter().filter_map(|r| if let ReadOnlyRef::Statement { digest } = r { Some(digest) } else { None }).collect();
-        let statements = t.statements.iter().map(|s| (s.core.digest(), &s.core.signers, &s.signatures)).filter(|(digest, ..)| named.contains(digest));
+        let statements = t.statements.iter().map(|s| (s.core.digest(), &s.core.signers, &s.signatures)).filter(|(digest, ..)| b.statements.contains(digest));
         for (message, signers, signatures) in statements {
             for (who, signature) in signers.iter().zip(signatures) {
                 if let Some(key) = keys.get(who) {
@@ -230,8 +206,8 @@ impl Ledger {
             }
         }
         for i in &t.imports {
-            let message = quorum::message(&i.attestation);
-            for (m, signature) in quorum::signing(&i.attestation, &i.certificate, &i.committee).unwrap_or_default().iter().zip(&i.certificate.signatures) {
+            let message = quorum::message(&i.certified.attestation);
+            for (m, signature) in quorum::signing(&i.certified).unwrap_or_default().iter().zip(&i.certified.certificate.signatures) {
                 ask(&m.key, &message, signature)?;
             }
         }
@@ -262,54 +238,68 @@ impl Tables for Seen<'_> {
 
 struct Signed {
     key: Vec<u8>,
-    message: Id,
+    message: Vec<u8>,
     signature: Vec<u8>,
+}
+/// A question to another module. `held`: its bytes and the most work it may take, for the program of a thing.
+struct Put {
+    module: Id,
+    held: Option<(Rc<[u8]>, u32)>,
+    message: Vec<u8>,
+}
+impl Put {
+    /// What it is known by.
+    fn id(module: &Id, units: Option<u32>, message: &[u8]) -> Id {
+        sha256(&[&module[..], &encode(&units), message].concat())
+    }
 }
 /// What the host is asked for next.
 #[derive(Default)]
 struct Wanted {
     nodes: BTreeSet<(Topic, Id)>,
     signatures: Vec<Signed>,
-    /// With the number of the fact that asks: it may ask only modules that it declares.
-    judges: Vec<(usize, Id, Vec<u8>)>,
+    /// With the number of the fact that asks: other ledgers' rules it may ask only if it declares them.
+    asks: Vec<(usize, Put)>,
 }
 impl Wanted {
     fn len(&self) -> usize {
-        self.nodes.len() + self.signatures.len() + self.judges.len()
+        self.nodes.len() + self.signatures.len() + self.asks.len()
     }
 }
 /// What the host has said in this call, and what it is still to say.
 #[derive(Default)]
 struct Asked {
-    signatures: BTreeMap<Id, Vec<(Signed, bool)>>,
-    verdicts: BTreeMap<Id, Option<Verdict>>,
+    signatures: BTreeMap<Vec<u8>, Vec<(Signed, bool)>>,
+    answers: BTreeMap<Id, Option<Vec<u8>>>,
+    /// The programs of things that the host has by now. It keeps them until the call ends.
+    given: BTreeSet<Id>,
     /// The fact that is judged now, by its number in the call.
     fact: Cell<usize>,
     wanted: RefCell<Wanted>,
     /// What was given for them was not these nodes.
     wrong: BTreeSet<(Topic, Id)>,
 }
-/// What a question to another program is known by.
-fn question(module: &Id, message: &[u8]) -> Id {
-    sha256(&[&module[..], message].concat())
-}
 impl Host for Asked {
-    fn verify(&self, key: &[u8], message: &Id, signature: &[u8]) -> Rule<bool> {
-        let same = |s: &Signed| s.message == *message && s.key == key && s.signature == signature;
+    fn verify(&self, key: &[u8], message: &[u8], signature: &[u8]) -> Rule<bool> {
+        let same = |s: &Signed| s.message == message && s.key == key && s.signature == signature;
         if let Some((_, good)) = self.signatures.get(message).into_iter().flatten().find(|(s, _)| same(s)) {
             return Ok(*good);
         }
         let wanted = &mut self.wanted.borrow_mut().signatures;
         if !wanted.iter().any(same) {
-            wanted.push(Signed { key: key.into(), message: *message, signature: signature.into() });
+            wanted.push(Signed { key: key.into(), message: message.into(), signature: signature.into() });
         }
         Err(Stop::Fault(Fault::Asked))
     }
-    fn judge(&self, module: &Id, message: &[u8]) -> Rule<Option<Verdict>> {
-        if let Some(verdict) = self.verdicts.get(&question(module, message)) {
-            return Ok(verdict.clone());
+    fn ask(&self, module: &Module, message: &[u8]) -> Rule<Option<Vec<u8>>> {
+        let (id, held) = match module {
+            Module::Rules(id) => (*id, None),
+            Module::Held { id, bytes, units } => (*id, Some((bytes.clone(), *units))),
+        };
+        if let Some(said) = self.answers.get(&Put::id(&id, held.as_ref().map(|(_, units)| *units), message)) {
+            return Ok(said.clone());
         }
-        self.wanted.borrow_mut().judges.push((self.fact.get(), *module, message.into()));
+        self.wanted.borrow_mut().asks.push((self.fact.get(), Put { module: id, held, message: message.into() }));
         Err(Stop::Fault(Fault::Asked))
     }
 }
@@ -404,7 +394,7 @@ fn place_of(f: &mut Fields) -> Read<Place> {
 }
 fn ledger_of(f: &mut Fields) -> Result<Ledger, No> {
     let place = place_of(f)?;
-    let config = Config::read_for(f.bytes("config")?, &place).map_err(|_| No::Config)?;
+    let config = Config::of(f.bytes("config")?).map_err(|_| No::Config)?;
     Ok(Ledger { place, config })
 }
 /// The number of the key that a call writes with, if the state is private.
@@ -429,7 +419,9 @@ fn topics_of(f: &mut Fields, write: Option<Option<u32>>) -> Read<Vec<Given>> {
     Ok(all)
 }
 fn fact_of(f: &mut Fields, max_fuel: u64) -> Read<(Fact, Result<Brought, (&'static str, u64)>)> {
-    let fact = Fact { id: f.get("id")?, request: f.get("request")?, at_ms: f.get("atMs")?, author: f.some("author")? };
+    let fact = Fact { id: f.get("id")?, at_ms: f.get("atMs")?, author: f.some("author")? };
+    // Goes with Chronolog's: what an entry sets off is named by the entry
+    f.raw("request");
     // What its author declares. The host gives no verdict of another module, and this program asks for what is shown and lets the host say so
     f.raw("content");
     Ok((fact, payload_of(f, max_fuel)?))
@@ -483,7 +475,7 @@ impl Program {
             "about" => {
                 f.end()?;
                 let texts = |t: &&str, out: &mut Vec<u8>| crate::cbor::write_text(out, t);
-                Ok(Map::of("about").list("interfaces", &INTERFACES, texts).list("adopts", &[], texts).number("guard", GUARD).encode())
+                Ok(Map::of("about").list("interfaces", &INTERFACES, texts).list("adopts", &[], texts).number("guard", GUARD).value("approves", &true).encode())
             }
             "bound" => {
                 let ledger = ledger_of(&mut f)?;
@@ -644,8 +636,8 @@ impl Program {
         // No row of this ledger names a content of its own, so a node that is given with some is not the one that was asked for
         let nodes = f.maps("nodes", |n| Ok((n.bytes("bytes")?, n.raw("content").is_none())))?;
         let signatures = f.list("signatures", |r| r.boolean())?;
-        let judges = f.list("judges", |r| Ok(if r.some() { Some(r.bytes()?) } else { None }))?;
-        ensure(nodes.len() == wanted.nodes.len() && signatures.len() == wanted.signatures.len() && judges.len() == wanted.judges.len())?;
+        let asks = f.list("asks", |r| Ok(if r.some() { Some(r.bytes()?.to_vec()) } else { None }))?;
+        ensure(nodes.len() == wanted.nodes.len() && signatures.len() == wanted.signatures.len() && asks.len() == wanted.asks.len())?;
         self.asked.wrong.clear();
         for ((topic, digest), (bytes, bare)) in wanted.nodes.into_iter().zip(nodes) {
             if !bare || !self.topics.tree_mut(&topic)?.load(&digest, bytes)? {
@@ -653,11 +645,10 @@ impl Program {
             }
         }
         for (signed, good) in wanted.signatures.into_iter().zip(signatures) {
-            self.asked.signatures.entry(signed.message).or_default().push((signed, good));
+            self.asked.signatures.entry(signed.message.clone()).or_default().push((signed, good));
         }
-        for ((_, module, message), said) in wanted.judges.into_iter().zip(judges) {
-            // What is no verdict counts as none
-            self.asked.verdicts.insert(question(&module, &message), said.and_then(|v| read_verdict(v).ok()));
+        for ((_, Put { module, held, message }), said) in wanted.asks.into_iter().zip(asks) {
+            self.asked.answers.insert(Put::id(&module, held.map(|(_, units)| units), &message), said);
         }
         Ok(())
     }
@@ -681,8 +672,14 @@ impl Program {
         let answer = answer.some("signatures", &wanted.signatures, |s, out| {
             Map::new().bytes("key", &s.key).bytes("message", &s.message).bytes("signature", &s.signature).write(out);
         });
-        Ok(answer.some("judges", &wanted.judges, |(fact, module, message), out| {
-            Map::new().number("fact", *fact as u64).bytes("module", module).bytes("message", message).write(out);
+        let mut modules = Vec::new();
+        for (_, Put { module, held, .. }) in &wanted.asks {
+            modules.extend(held.as_ref().filter(|_| self.asked.given.insert(*module)).map(|(bytes, _)| bytes));
+        }
+        let answer = answer.some("modules", &modules, |bytes, out| crate::cbor::write_bytes(out, bytes));
+        Ok(answer.some("asks", &wanted.asks, |(fact, Put { module, held, message }), out| {
+            let ask = Map::new().number("fact", *fact as u64).bytes("module", module).bytes("message", message);
+            if let Some((_, units)) = held { ask.number("instructions", u64::from(*units) * work::UNIT) } else { ask }.write(out);
         }).encode())
     }
     /// An answer, or what it takes to give one.

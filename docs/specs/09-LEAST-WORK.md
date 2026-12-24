@@ -74,11 +74,10 @@ The two faults this ledger found in Chronolog, an authority that could not chang
    - A domain *in the order of its authors* (people work offline) asks what the authority was at a date. That is the authority after the last batch dated then or earlier. Its closings stand in the same chain: a batch names the facts of that domain that are decided, by root and count, `through` a time at least `slackMs` before the batch. So **`slackMs` stays there**, where it is of use. A domain that has to wait for a fact keeps its old `through`. No member votes against a batch because a fact is missing from it, or one late fact shown to one member could stop every domain. A proposer can therefore leave a fact out. But facts are listed as they arrive, and each proposer within `slackMs` can list it, so one honest one is enough. (Forced inclusion, spec 10, covers ordered domains only.) An unlisted fact is therefore always a reason to make a batch, also in a quiet log.
    - A *private domain* the signers cannot read: they sign its sealed entries and say "no state root". For this the envelope shows its date and is signed by its sender. So the signers can check date, sender and repeats, and nothing about the content. Readers drop an entry whose content bears another date. The price: such signers learn who writes when, and today's envelopes can hide the time. Chronolog has no such orderer today: one that cannot read orders nothing. A member who can read it signs the root, as in `PROVEN_LOGS.md`.
    - If the signers stand still, every domain stops becoming final. Writing and reading go on.
-7. *Withdrawals.* A moderator can withdraw a fact today, and the fold then runs as if it had never been. In an ordered domain that would let one person stop a payment for good before it is final, and afterwards change a state that others have signed.
-   - **In an ordered domain a withdrawal stops nothing**, whoever signs it and whether the entry is ordered yet or not. What may enter depends on the entry and the chain alone, so that every member sees it alike. A withdrawal some have seen and others have not is no reason to leave an entry out, to vote against a batch, or to refuse a demanded entry (spec 10). It would not help to order it first either: the authority's facts lead their batch, so it could be slipped in before the very payment it is aimed at.
-   - What it can do there is hide a text from the screen, such as the note on a payment. In a ledger run by its members that takes the voters. The entry, its outcome and the state stay as they are. This needs an act of its own, one that changes no state. Chronolog has none yet: its `withdraw` changes what is folded. So `withdraw` is to be refused there, and until the new act exists a note stays visible.
-   - Whoever must be stopped loses the right to write, by the voters and from that place on. A payment that has run is undone by another payment. A payer who regrets a payment lets it run out, if it was not ordered before.
-   - In a domain in the order of its authors a withdrawal acts at its own place: what no batch has closed yet does not enter. For the rest it hides the text, and undoing the effect is a new fact. Pages with moderation will notice this.
+7. *Withdrawals.* **In a domain with an order nobody can take an entry back, neither its author nor a moderator nor the voters.** Chronolog refuses it (`AUTHORITY_WITHDRAW_ORDERED`). Otherwise one person could stop a payment for good before it is final, and afterwards change a state that others have signed. What may enter depends on the entry and the chain alone, so that every member sees it alike.
+   - The *content* of a settled entry can be hidden (`hide`), such as the note on a payment. The entry, its outcome and the state stay as they are.
+   - Whoever must be stopped loses the right to write, from that place on. In a ledger run by its members that takes the voters. A payment that has run is undone by another payment. A payer who regrets a payment lets it run out, if it was not ordered before.
+   - In a domain in the order of its authors `withdraw` is still there and takes an entry out of the state on every device. So a ledger in that order gates `moderate`.
 8. *A new committee that cannot act.* A mistyped key, or members who are offline or lack the state, and the chain stands still after the change. A change of signers is a step (section 4), signed by the owner's keys or by more than two thirds of the parties. So nobody can bring in friends without them. Each new machine signs a trial text before anybody signs the step, so a mistyped key never gets into it. If the new ones can't act all the same, the next step names others.
 9. *Pages nobody orders.* Where only the members' own devices make things final, and none is always there, the authority keeps its closings. So Chronolog has two rules for the authority, and a page that goes from one to the other needs a last cut. That is a real price. It is paid once, in Chronolog.
 
@@ -113,7 +112,7 @@ The two faults this ledger found in Chronolog, an authority that could not chang
 
 - **Final** as soon as it is certified. Enough for a coffee: it goes away only if somebody makes a step *and* the payer has spent the money otherwise, or the entry has run out.
 - **How long to wait is for whoever relies on it,** by the worth of the thing. What pays out by itself has a time in its settings, an hour by default, by the clock of the device that pays. After 7 days in touch a device doesn't go back by itself any more, and what wants to wait for that goes by the same count.
-- **A vault or another log** counts by the dates of its *own* batches ([06-COMPOSITION-AND-MINIMAL-CORE.md](06-COMPOSITION-AND-MINIMAL-CORE.md) §1.4).
+- **A vault or another log** counts by the dates of its *own* batches ([06-COMPOSITION-AND-MINIMAL-CORE.md](06-COMPOSITION-AND-MINIMAL-CORE.md) §1).
 - *What a person sees:* "Final since 14:05. If Ada changes who keeps this ledger in order, it could still be taken back until 30 December." That is the date for a device that is in touch every day. One that is rarely on says what is left: "for 5 more days on which this phone is online". If it happens, the line turns to "Being sent in again", and then to "Final" or to "Doesn't count: Ada had already spent the money", with the old certificate as evidence.
 
 **In numbers,** at 3 payments a second (computed):
@@ -149,9 +148,9 @@ Whoever decides can never forge a payment, since they have no payer's key.
 
 1. check its signature, on another thread;
 2. look at the settled state: does the account exist, was this payment not made yet, has it not run out;
-3. set the amount aside: settled balance, less what is already set aside, covers it. For objects: the version is the current one and nobody else set it aside.
+3. set the amount aside: settled balance, less what is already set aside, covers it. For a row that was laid, or a thing's state: it is as it was, and nobody else set it aside.
 
-That takes microseconds beside the signature, and changes no state. A contract's predicate can run here against the settled state, as a forecast.
+That takes microseconds beside the signature, and changes no state. A contract's program can run here against the settled state, as a forecast.
 
 | The person sees | It means |
 | :-- | :-- |
@@ -169,7 +168,7 @@ That takes microseconds beside the signature, and changes no state. A contract's
 - *The ledger stands still:* the hold stays, and the person sees "Not decided yet: the ledger has stood still since 14:05". Paying again some other way would risk paying twice.
 
 - The balance shows as "100, 20 of it on the way out". Money coming in shows as *coming*, and can be spent when it is final. With finality in a fraction of a second nobody needs to spend it sooner.
-- What the forecast cannot know: a payment from another device of the same account, or an object someone else takes first. Then *sent* becomes *refused*. Today the screen can be wrong in the same cases.
+- What the forecast cannot know: a payment from another device of the same account, or an offer that somebody else takes first. Then *sent* becomes *refused*. Today the screen can be wrong in the same cases.
 - The settled state is a root and a set of changed nodes. A member that needs the state three batches ago keeps three roots, not three engines.
 - Members who sign run the batch after it is certified and before the next vote, because the next header names the resulting state. Payments that touch different accounts can run at the same time. The rest runs in order.
 - The tree is hashed once a batch and not once a payment. A dispute about one step needs the root after each payment, though (spec 07). With the new tree that is about 40 small hashes a payment, some microseconds, so the roots between can be made where disputes are used.
@@ -271,7 +270,7 @@ Today is one member of four at 3 payments a second, batches of 1.8, 167–174 ms
 | Step | Today | Then | What must be built |
 | :-- | --: | --: | :-- |
 | Run the payment | 80–85 ms, 1.9–2.1 folds | 0.1–0.2 ms, one | The kernel in Rust. Folding only what is ordered. States kept as roots |
-| Set the amount aside | – (part of the fold) | about 0.01 ms | Holds beside the settled state, for accounts and objects |
+| Set the amount aside | – (part of the fold) | about 0.01 ms | Holds beside the settled state, for accounts, rows and things |
 | Make signatures | 12–14 ms, 1.8–2.0 | 2.4 ms, 1.3 | Closings and the carrier's signature go. Native signing in Node |
 | Check signatures | 6–7 ms, 7.4–7.5 | 2.0 ms, 4.8 | The same, results kept by entry, a pool of threads |
 | Take in others' closings | 9–10 ms | 0 | The authority in the sequence |

@@ -1,10 +1,10 @@
-import ChronologLedger.Objects
+import ChronologLedger.Rules
 
 /-!
-# What a transition costs whoever runs it (`work.ts`, `crates/ledger/src/work.rs`; Spec 03 §2.2)
+# What a transition costs whoever runs it (`crates/ledger/src/work.rs`; Spec 03 §2.2)
 
-Counted from the transition and what comes with it alone, before anything is looked up. One unit is one
-step of a predicate. Every part whose size the sender chooses has a price, each for its dearest kind, so
+Counted from the transition and what comes with it alone, before anything is looked up. One unit is some hundreds of instructions of a
+thing's program. Every part whose size the sender chooses has a price, each for its dearest kind, so
 that no transition takes a replica much longer than its count says. That is measured
 (`conformance/work.test.ts`); what is proved is that nothing goes past the ledger's limit (`fuel_bounded`), nor
 past what whoever orders was told before anything was checked (`bound_holds`).
@@ -12,40 +12,30 @@ past what whoever orders was told before anything was checked (`bound_holds`).
 
 namespace ChronologLedger
 
-/-- The transition by itself, with its receipts. -/
-def transitionWork : Nat := 2000
+/-- The transition by itself, with its mark, and the key of whoever entered it. -/
+def transitionWork : Nat := 5000
 /-- Reading and hashing a byte. It covers the signatures too: each needs 3,309 bytes of its own. -/
 def byteWork : Nat := 1
 /-- A byte of evidence, which may be a great many small steps. -/
 def evidenceWork : Nat := 3
 /-- A row of a few hundred bytes read and written, and the definition of what it holds. -/
 def rowWork : Nat := 1000
-/-- An object with all that is in it, or a capability with all it came from. -/
-def objectWork : Nat := 10000
-/-- Reading and checking a program, and making what a predicate sees. -/
-def predicateWork : Nat := 40000
-/-- `CHECKABLE_FUEL`: the most a transition may take on a ledger whose steps others check. -/
+/-- Making an instance of a program, or taking in a new one. Each thing that is asked is shown all that the transition brings, so its bytes
+    count once more for each. -/
+def askWork : Nat := 40000
+/-- The most a transition may take on a ledger whose steps others check. -/
 def maxCheckable : Nat := 4000000
 
-/-- The rows a transition names: those it takes from, takes and wants, definitions and imports. -/
+/-- How many rows an ask names. -/
+def Ask.rows (a : Ask) : Nat := a.lays + a.pays.length + a.reads.length
+/-- The rows a transition names beside those of its asks: those it takes from, takes and wants, definitions and imports. -/
 def IntentBody.rows (b : IntentBody) : Nat :=
-  b.sources.length + b.takes.length + b.wants.length + b.definitions.length +
-  b.readOnlyRefs.countP fun | .imported .. => true | _ => false
-/-- The objects and capabilities it names. -/
-def IntentBody.named (b : IntentBody) : Nat :=
-  b.consumedInputs.length + b.proposedOutputs.length + b.capabilityUses.length + b.revocations.length +
-  b.readOnlyRefs.countP fun | .object _ => true | _ => false
-
-/-- Every redeemer, wherever it stands. -/
-def IntentBody.redeemers (b : IntentBody) : List Redeemer :=
-  b.consumedInputs.filterMap (·.redeemer) ++ b.takes.flatMap (fun t => t.redeemer.toList ++ t.supply.toList) ++
-  b.proposedOutputs.flatMap (fun o => o.redeemer.toList ++ o.grant.toList) ++ b.revocations.filterMap (·.redeemer)
-
-/-- The work of a transition that brings `bytes`, without the steps of its predicates and without evidence. -/
+  b.sources.length + b.takes.length + b.wants.length + b.definitions.length + b.imports.length
+/-- The work of a transition that brings `bytes`, without evidence. Everybody pays for the work they name, so that no count rests on
+    how a program was run. -/
 def IntentBody.work (b : IntentBody) (bytes : Nat) : Nat :=
-  transitionWork + byteWork * bytes + rowWork * b.rows + objectWork * b.named + predicateWork * (b.redeemers.length + b.programs.length)
-/-- The most steps its predicates may take. -/
-def IntentBody.steps (b : IntentBody) : Nat := (b.redeemers.map (·.fuelLimit)).sum
+  transitionWork + byteWork * bytes * (1 + b.asks.length) + rowWork * b.rows + askWork * b.programs.length +
+  (b.asks.map fun a => askWork + a.units + rowWork * a.rows).sum
 
 /-- Whether evidence shows a step or a refusal: whoever is shown it runs it. -/
 def showsStep (evidence : ByteArray) : Bool := match decodeLedgerCbor evidence with
@@ -60,7 +50,7 @@ def evidenceCost (evidence : ByteArray) : Nat :=
 
 /-- What bytes alone cost, all a transition brings: over the ledger's limit with it, it is not even decoded. -/
 def bytesCost (bytes : Nat) (evidence : List ByteArray) : Nat := byteWork * bytes + evidenceWork * (evidence.map (·.size)).sum
-/-- The whole count, but for the steps its own predicates take. -/
+/-- The whole count. -/
 def IntentBody.count (b : IntentBody) (bytes : Nat) (evidence : List ByteArray) : Nat := b.work bytes + (evidence.map evidenceCost).sum
 
 /-- The most a transition can count, told from its bytes alone, before anything is checked and whatever they
@@ -70,7 +60,25 @@ def workBound (limit : Nat) (intent : ByteArray) (bytes : Nat) (evidence : List 
   if limit < least then least
   else match decodePart Read.transitionIntent intent with
     | .error _ => least
-    | .ok x => x.body.count bytes evidence + x.body.steps
+    | .ok x => x.body.count bytes evidence
+
+/-! ## How much memory it takes
+
+Told from the bytes too, so that whoever runs transitions knows it before anything is loaded (`size.rs`). -/
+
+/-- What a transition makes or destroys some of, as often as it says so. -/
+def IntentBody.supplied (b : IntentBody) : Nat := (b.sources.filterMap (·.supply?)).length + (b.takes.filterMap (·.to_.supply?)).length
+/-- The most rows it can reach, whatever is there and whether or not it is right. A row that two of its parts reach counts
+    twice. -/
+def IntentBody.mostRows (b : IntentBody) (looks : Nat) : Nat :=
+  -- The mark of what it carries out, and the period of the marks beside it
+  2 + b.imports.length + looks + b.sources.length + b.takes.length +
+  -- Definition, supply, and that a unit was made
+  3 * b.supplied + 2 * b.definitions.length + b.programs.length +
+  -- The thing, its program, and what else it names
+  (b.asks.map (2 + ·.rows)).sum
+/-- 16 MiB beside the state, 8 bytes for each of the payload's, and 256 KiB for each row with the nodes above it. -/
+def roomFor (bytes rows : Nat) : Nat := 16 * 2 ^ 20 + 8 * bytes + 2 ^ 18 * rows
 
 theorem bytes_counted (b : IntentBody) (bytes : Nat) (evidence : List ByteArray) : bytesCost bytes evidence ≤ b.count bytes evidence := by
   have each : evidenceWork * (evidence.map (·.size)).sum ≤ (evidence.map evidenceCost).sum := by
@@ -80,6 +88,7 @@ theorem bytes_counted (b : IntentBody) (bytes : Nat) (evidence : List ByteArray)
       simp only [List.map_cons, List.sum_cons, Nat.mul_add]
       exact Nat.add_le_add (Nat.le_add_right _ _) ih
   have own : byteWork * bytes ≤ b.work bytes := by
+    have : byteWork * bytes ≤ byteWork * bytes * (1 + b.asks.length) := Nat.le_mul_of_pos_right _ (by omega)
     unfold IntentBody.work
     omega
   exact Nat.add_le_add own each

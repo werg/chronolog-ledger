@@ -5,11 +5,9 @@
   "type": "module",
   "dependencies": {
     "@chronolog-ledger/core": "workspace:*",
-    "@chronolog-ledger/crl-ref": "workspace:*",
     "@chronolog-ledger/kit": "workspace:*",
     "@chronolog-ledger/ledger-program": "workspace:*",
     "@chronolog-ledger/runtime": "workspace:*",
-    "@chronolog/peer-session": "0.3.3",
-    "@chronolog/prolly": "0.3.3"
+    "@chronolog/peer-session": "0.3.3"
   }
 }

@@ -9,7 +9,6 @@
   },
   "dependencies": {
     "@chronolog-ledger/core": "workspace:*",
-    "@chronolog-ledger/crl-ref": "workspace:*",
     "@chronolog-ledger/ledger-program": "workspace:*"
   }
 }

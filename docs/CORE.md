@@ -127,7 +127,7 @@ One kind of row for writers and readers. A reader's row also holds the topic's k
 ## Where it is entangled today
 
 1. Devices, permissions and helpers, as above.
-2. An object can lie with a holder *and* have a guard program. It should be a topic or a row, by the sentence above.
+2. *Settled on 2026-12-24:* an object could lie with a holder *and* have a guard program. Now there are only rows and things with a program.
 3. A vault's own check knows eight kinds of facts (Spec 07 §8.2), because it knows what a person is. With writers it would need balance, writers, program, and what was carried out or sent.
 4. The guards against "twice" are three and a bit (Spec 15 §2). Whether a place in a history can be the guard for a signature too, so that running numbers go, is *not thought through*: an entry carried inside another one has no place of its own.
 ## Before anything is built

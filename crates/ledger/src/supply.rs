@@ -41,16 +41,19 @@ impl<'a> Definitions<'a> {
         self.read.borrow_mut().insert(*id, d.clone());
         Ok(d)
     }
-    /// The program that decides whenever some of an asset is made or destroyed.
-    pub fn program(&self, id: &Id) -> Rule<Option<Id>> {
-        Ok(self.get(id)?.and_then(|d| d.program))
+    /// More of an asset is its issuer's to make: `by` is the asset, for whom its issuer speaks. Of a fixed one there is only what the transition that
+    /// defines it makes.
+    pub fn may_mint(&self, of: &Supply, by: &Id, speaks: impl Fn(&Id) -> bool) -> Rule<()> {
+        let id = &of.resource_id;
+        let d = self.get(id)?.or_refuse("supply:unknown_resource")?;
+        require(d.minted_by == MintedBy::Issuer || self.is_new(id), "supply:fixed")?;
+        require(*by == asset_principal(id) && speaks(&d.issuer), "supply:not_allowed")
     }
 }
 
 /// The rules a definition meets wherever it comes from, a transition or the genesis.
 pub fn check_descriptor(d: &Definition) -> Rule<()> {
-    let ok = (d.kind == ResourceKind::Fungible || d.display_decimals == 0) && (d.program.is_some() || d.minted_by != MintedBy::Program);
-    require(ok, "resource:invalid_descriptor")
+    require(d.kind == ResourceKind::Fungible || d.display_decimals == 0, "resource:invalid_descriptor")
 }
 
 /// What a supply is of: an asset that is counted, or one unit of a collection, which is an asset by itself of which there is one.
@@ -68,8 +71,7 @@ impl Supply {
 /// The row that a mint takes from: all that isn't there yet. Whether there may be as much, the last look at the supply says.
 pub fn unmade(state: &State, definitions: &Definitions, of: &Supply) -> Rule<Row> {
     let id = &of.resource_id;
-    let d = check(definitions, of)?;
-    require(d.minted_by != MintedBy::Nobody || definitions.is_new(id), "supply:fixed")?;
+    check(definitions, of)?;
     let n = match &of.unit {
         Some(unit) => u128::from(state.marked(Topic::Supply(*id), &Mark::Unit { unit: *unit })?.is_none()),
         None => u128::MAX - record(state, definitions, id)?.circulating.low(),

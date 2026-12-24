@@ -1,15 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { encodePayload, encodeTransaction, onceId, onceUntil, toHex, fromHex, type HeldRef, type IntentBody } from '@chronolog-ledger/core'
+import { onceId, Payload, onceUntil, toHex, fromHex, Transaction, type IntentBody } from '@chronolog-ledger/core'
 import { asset, buildIntent, defineAsset, formatAmount, parseAmount, pay, swap, unsignedPayload, Wallet, type Approve, type IntentPlan, type IntentReview } from './index.js'
 import { TEST_LEDGER, TestLedger, testSigner } from './testing.js'
 
 const alice = testSigner('alice'), bob = testSigner('bob'), mallory = testSigner('mallory'), a = alice.principalId, b = bob.principalId
 function world() {
   const l = new TestLedger([alice, bob, mallory]), usd = asset(TEST_LEDGER, a, { name: 'usd' }), $ = (amount: bigint) => ({ resourceId: usd.resourceId, amount })
-  l.apply(defineAsset(usd, [{ to: a, amount: 100n }]))
+  l.apply(defineAsset(usd, a, [{ to: a, amount: 100n }]))
   l.now = BigInt(Date.now())
   const submitted: string[] = []
-  const reads = { object: async (ref: HeldRef) => l.state.object(ref), row: async (id: string) => l.state.lying(fromHex(id)) }, ledger = { terms: async () => l.ref, ...reads, bound: async (payload: Uint8Array) => l.bound(payload),
+  const reads = { accountProgram: null, row: async (id: string) => l.state.lying(fromHex(id)) }, ledger = { terms: async () => l.ref, ...reads, bound: async (payload: Uint8Array) => l.bound(payload),
     submit: async ({ evidence, ...transaction }: Parameters<Wallet<string>['ledger']['submit']>[0], { commandId }: { commandId: string }) => {
       submitted.push(commandId)
       const result = l.run(transaction, evidence)
@@ -42,11 +42,11 @@ describe('a wallet', () => {
   it('reviews what this device holds, and signs what it reviewed', async () => {
     const { l, wallet, send } = world(), told: IntentReview[] = [], id = new Uint8Array(32).fill(9)
     // A row this device has never seen says so to whoever is asked
-    await wallet(alice, r => { told.push(r); return false }).send({ signers: [a], takes: [{ from: { rowId: id }, by: a, amount: 1n, to: a }] })
+    await wallet(alice, r => { told.push(r); return false }).send({ takes: [{ from: { rowId: id, resourceId: id }, by: a, amount: 1n, to: a }] })
     expect(told[0]!.concerns).toEqual([{ kind: 'unknown-row', rowId: toHex(id) }])
     // An app that changes the intent while the person is reading it gets a signature on what was shown
-    const body = buildIntent(l.ref, { ...send(1n), once: { id: onceId(null, new Uint8Array(28)) } }) as IntentBody & { takes: { to: unknown }[] }
-    const signature = await wallet(alice, () => { body.takes[0]!.to = { kind: 'one', principalId: mallory.principalId }; return true }).sign(body)
+    const body = buildIntent(l.ref, { ...send(1n), once: { id: onceId(null, new Uint8Array(28)) } }) as unknown as IntentBody & { takes: { to: unknown }[] }
+    const signature = await wallet(alice, () => { Object.assign(body.takes[0]!, { to: { kind: 'one', principalId: mallory.principalId } }); return true }).sign(body)
     expect(signature).not.toBeNull()
     expect(l.run({ intent: { body, signatures: [signature!] }, keys: [alice.publicKey], statements: [], imports: [] })).toMatchObject({ ok: false, code: 'auth:invalid_signature' })
   })
@@ -57,11 +57,11 @@ describe('a wallet', () => {
     expect(await wallet(alice, () => false).send(send(30n))).toBeNull()
     expect(submitted).toEqual([])
     // Neither the app nor somebody who signs beside them can change it once it was shown
-    const plan = pay({ from: a, to: b, ...$(30n) }) as IntentPlan & { takes: { to: unknown }[] }
+    const plan = pay({ from: a, to: b, ...$(30n) }) as unknown as IntentPlan & { takes: { to: unknown }[] }
     expect(await wallet(alice, () => { plan.takes[0]!.to = mallory.principalId; return true }).send(plan)).toBe('accepted')
-    const both = { ...send(10n), signers: [a, b] }, sly = { principalId: b, publicKey: bob.publicKey, sign: async (body: IntentBody) => {
+    const both = { ...send(10n), signers: [b] }, sly = { principalId: b, publicKey: bob.publicKey, sign: async (body: IntentBody) => {
       const signature = await wallet(bob).sign(body)
-      ;(body.takes[0] as { to: unknown }).to = { kind: 'one', principalId: mallory.principalId }
+      ;(body.takes[0] as unknown as { to: unknown }).to = { kind: 'one', principalId: mallory.principalId }
       return signature
     } }
     expect(await wallet(alice).send(both, { cosigners: [sly] })).toBe('accepted')
@@ -71,7 +71,7 @@ describe('a wallet', () => {
     const { l, reads, submitted, send } = world(), plan = { ...send(30n), once: { id: onceId(Math.floor(Date.now() / 60_000) + 9, new Uint8Array(28)) } }, asked: IntentReview[] = []
     const work = l.bound(unsignedPayload(l.ref, plan, buildIntent(l.ref, plan)))
     // Signatures count by their size, which is known before
-    expect(l.bound(encodePayload(encodeTransaction(l.transaction(plan)), []))).toBe(work)
+    expect(l.bound(Payload.encode({ transaction: Transaction.encode(l.transaction(plan)), evidence: [] }))).toBe(work)
     const wallet = (maxFuel: bigint) => new Wallet({ terms: async () => ({ ...l.ref, maxFuel }), ...reads, bound: async p => l.bound(p), submit: async () => { submitted.push('sent'); return 'sent' } }, alice, r => { asked.push(r); return true })
     await expect(wallet(work - 1n).send(plan)).rejects.toThrow(`LEDGER_WORK_TOO_LARGE:${work}>${work - 1n}`)
     expect([asked, submitted]).toEqual([[], []])
@@ -79,7 +79,7 @@ describe('a wallet', () => {
   })
   it('collects the signatures of others, each on their own review', async () => {
     const { l, $, wallet } = world(), eur = asset(TEST_LEDGER, b, { name: 'eur' }), theirs = { resourceId: eur.resourceId, amount: 5n }
-    l.apply(defineAsset(eur, [{ to: b, amount: 5n }]))
+    l.apply(defineAsset(eur, b, [{ to: b, amount: 5n }]))
     const plan = swap({ who: a, gives: [$(100n)] }, { who: b, gives: [theirs] })
     const views: IntentReview[] = [], bobs = wallet(bob, r => { views.push(r); return views.length > 1 })
     const cosigner = { principalId: b, publicKey: bob.publicKey, sign: (body: IntentBody) => bobs.sign(body) }
