@@ -160,7 +160,7 @@ Page log L
 
 **One commitment chain.** The root is that of the tree in which all of the ledger's topics lie, so whoever holds it can check a single row (`examples/committee-demo`).
 
-**Flow** (`packages/runtime/src/{ledger-session,replica}.ts`). `LedgerSession.exportCheckpoint()` returns Chronolog's bundle of the domain's final state. `installLedgerCheckpoint(source, target, signers)` has the given replicas say that it is so (`signCheckpoint`; only those who sign the log's states can, or it throws `CHECKPOINT_UNSIGNED`), hands the target the entries and votes of the authority domain, and calls `installCheckpoints`, which checks that enough of them signed. Later entries reach the new replica by `reconcilePeerSessions`; it folds only those. The replica needs no host. The parts of the state it looks at come from whoever it is linked with, each checked against its hash ([Spec 00 §3.2](00-CHRONOLOG-REFACTORS.md)).
+**Flow** (`packages/runtime/src/{ledger-session,replica}.ts`). `LedgerSession.exportCheckpoint()` returns Chronolog's bundle of the domain's final state. `installLedgerCheckpoint(source, target, signers)` has the given replicas say that it is so (`signCheckpoint`; only those who sign the log's states can, or it throws `CHECKPOINT_UNSIGNED`), hands the target the entries and votes of the authority domain, the program and the first parts of the state, and calls `installCheckpoints`, which checks that enough of them signed. Later entries reach the new replica by `reconcilePeerSessions`; it folds only those. The replica needs no host. The other parts of the state come from whoever it is linked with when it looks at them, each checked against its hash ([Spec 00 §3.2](00-CHRONOLOG-REFACTORS.md)).
 
 **Rules the ledger relies on:**
 

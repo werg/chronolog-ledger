@@ -7,7 +7,7 @@ import {
   type AuthorityAssertion, type DomainLogGenesis, type DomainOptions, type SequencePolicy, type SettlementPolicy,
 } from '@chronolog/peer-session'
 import { loadCommitteeEngine } from '@chronolog/peer-session/native'
-import { ContentAddressedStore, MemoryBytesStore, QuickJsSandbox, type BytesStore } from '@chronolog/peer-session/kernel'
+import { ContentAddressedStore, hashCasNode, MemoryBytesStore, QuickJsSandbox, type BytesStore } from '@chronolog/peer-session/kernel'
 import { historyOf, takeHistory } from './history.js'
 import { LedgerSession, TRANSITION, type LedgerHost } from './ledger-session.js'
 import { VOTER } from './profiles.js'
@@ -135,8 +135,8 @@ export async function openLedger({ genesis, identity, domain = LEDGER_DOMAIN, co
  * and the bundle goes to the new replica with the log's authority, against which it checks who may say that. It takes the state
  * only if enough of them did, and gets later entries by `reconcilePeerSessions` as usual.
  *
- * A checkpoint names its state by the root, and a reader fetches the parts it looks at, and the program that the log
- * binds, from a host or a linked peer. So the new replica needs a link to one that has them (`PeerFactLink`), or `content` to begin with.
+ * The first parts of the state and the program that the log binds go along. A reader fetches the parts it looks at later from a host or a linked peer,
+ * so the new replica needs a link to one that has them (`PeerFactLink`).
  */
 export async function installLedgerCheckpoint(source: LedgerSession, target: LedgerSession, signers: readonly LedgerSession[] = [source]) {
   const bundle = await source.exportCheckpoint()
@@ -146,6 +146,8 @@ export async function installLedgerCheckpoint(source: LedgerSession, target: Led
   const authority = await historyOf(source.session, AUTHORITY_DOMAIN)
   if (!authority) throw new Error('CHECKPOINT_AUTHORITY_HISTORY_MISSING')
   await takeHistory(target.session, AUTHORITY_DOMAIN, authority)
-  const checkpoint = { ...first, votes: said.flatMap(c => c.votes) }, bytes = encodeCheckpointBundle(bundle)
+  const along = [...bundle.first, ...bundle.programs].map(encoded => ({ hash: hashCasNode(encoded), bytes: encoded, partition: 'public' as const }))
+  await target.cas.putManyVerified(along)
+  const checkpoint = { ...first, votes: said.flatMap(c => c.votes), bundle: { roots: [], refs: [], first: bundle.first.map(hashCasNode), programs: bundle.programs.map(hashCasNode) } }, bytes = encodeCheckpointBundle(bundle)
   return { ...await target.session.installCheckpoints([{ checkpoint, bundle: bytes }]), checkpoint, bundle: bytes }
 }
