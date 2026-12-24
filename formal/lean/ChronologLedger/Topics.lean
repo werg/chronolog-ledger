@@ -101,6 +101,34 @@ def topicsOf (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : Uses 
 /-- How many topics a transaction may name. What names more is refused. -/
 def maxNamed : Nat := 512
 
+/-! ## What others are told of this -/
+
+/-- One of a transaction's topics as whoever puts entries in order has to know it: in which turn it is decided there, too. -/
+structure TopicUse where
+  name : String
+  how : String
+  turn : Nat
+
+/-- First come the accounts of the signers, then the things that are asked one after the other by their names, then all else
+    together. A program and an asset never change once they are there. Whoever pays from an account of theirs can do so with more
+    in it as well, but nobody can say beforehand what a thing does with more, or whoever looks at an account. -/
+def toldUses (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : List TopicUse :=
+  let all := topicsOf b tx looks
+  let asked := b.asks.zipIdx.map fun (a, i) => lowerHex (a.id tx i)
+  let sensitive := asked ++ (looks ++ b.asks.flatMap (·.reads.filterMap (·.at_))).map lowerHex
+  let one : Topic × How → TopicUse := fun (t, how) =>
+    let last := asked.eraseDups.length + 1
+    let turn := match t with
+      | .account id => if lowerHex id ∈ asked then (asked.eraseDups.filter (· < lowerHex id)).length + 1 else 0
+      | _ => last
+    match how, t with
+    | .add, _ => ⟨t.name, "add", 0⟩
+    | .read, .asset _ | .read, .program _ => ⟨t.name, "fixed", 0⟩
+    | .read, _ => ⟨t.name, "read", 0⟩
+    | .write, .account id => ⟨t.name, if lowerHex id ∈ sensitive then "write" else "spend", turn⟩
+    | .write, _ => ⟨t.name, "spend", turn⟩
+  if all.length ≤ maxNamed then (all.map one).mergeSort (·.name ≤ ·.name) else []
+
 /-- The kinds of rows in a topic, each under a first byte of its own. -/
 inductive Slot where
   | balances | definitions | marks | marksEven | marksOdd | programs | rows | state | supply

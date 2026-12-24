@@ -143,7 +143,8 @@ impl Known {
 /// What the program says of a fact before anybody runs it.
 pub struct Bound {
     pub fuel: u64,
-    pub uses: Vec<(String, String)>,
+    /// Each topic, how it is used, and in which turn.
+    pub uses: Vec<(String, String, u64)>,
     /// Whose signatures it holds beside its author's.
     pub signers: Vec<Vec<u8>>,
 }
@@ -420,8 +421,11 @@ impl Host {
         assert_eq!(f.text("kind").unwrap(), "bounds");
         f.maps("facts", |f| {
             let uses = f.list("uses", |r| {
-                r.tuple(2)?;
-                Ok((r.text()?.to_owned(), r.text()?.to_owned()))
+                let n = r.array()?;
+                let (name, how, turn) = (r.text()?.to_owned(), r.text()?.to_owned(), if n > 2 { u64::read(r)? } else { 0 });
+                assert!(n == 2 || (n == 3 && turn > 0));
+                assert!(["read", "fixed", "write", "spend", "add"].contains(&&how[..]));
+                Ok((name, how, turn))
             })?;
             assert!(uses.windows(2).all(|two| two[0].0 < two[1].0));
             assert!(f.get::<u64>("room")? >= 16 << 20);
@@ -435,7 +439,7 @@ impl Host {
         let bounds = self.bound(place, &facts.iter().map(|f| &f.payload[..]).collect::<Vec<_>>());
         // Each with whether anybody looks what is there
         let mut topics = BTreeMap::<String, bool>::new();
-        for (name, how) in bounds.iter().flat_map(|b| &b.uses) {
+        for (name, how, _) in bounds.iter().flat_map(|b| &b.uses) {
             *topics.entry(name.clone()).or_default() |= how != "add" || !wants.merges;
         }
         self.open = topics.keys().cloned().collect();
@@ -489,7 +493,7 @@ impl Host {
     /// What it says of a step, in its own words.
     pub fn judge(&mut self, shelf: &Shelf, place: &Place, state: &State, fact: &Fact, evidence: &[u8], keys: Option<&[u8]>, committed: Option<&Id>) -> Vec<u8> {
         self.signers = None;
-        self.open = self.bound(place, &[&fact.payload]).remove(0).uses.into_iter().map(|(name, _)| name).collect();
+        self.open = self.bound(place, &[&fact.payload]).remove(0).uses.into_iter().map(|(name, ..)| name).collect();
         let topics: Vec<Vec<u8>> = self.open.iter().map(|name| place.topic(name, state.get(name), false).encode()).collect();
         self.facts = 1;
         let message = place.message("judge", false).list("topics", &topics, |t, out| out.extend(t)).put("fact", |out| fact.write(out)).bytes("evidence", evidence);

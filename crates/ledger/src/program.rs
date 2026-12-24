@@ -13,7 +13,7 @@ use crate::state::{added, Add, Fault, Host, Key, Module, Rule, State, Stop, Tabl
 use crate::topics::{How, Named, Uses};
 use crate::tree::{StateKeys, Tree};
 use crate::{names, quorum, query, record, size, work};
-use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet}, rc::Rc, string::String, vec::Vec};
+use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet}, rc::Rc, vec::Vec};
 use chronolog_tree::{layout, EditKeys, Limits};
 use core::cell::{Cell, RefCell};
 
@@ -485,11 +485,14 @@ impl Program {
                 })?;
                 f.end()?;
                 let one = |Bound { fuel, room, uses, signers }: &Bound, out: &mut Vec<u8>| {
-                    let uses: Vec<(String, How)> = uses.iter().map(|(topic, how)| (topic.name(), how)).collect();
-                    let uses = Map::new().number("fuel", *fuel).number("room", *room).list("uses", &uses, |(name, how), out| {
-                        crate::cbor::head(out, 4, 2);
-                        crate::cbor::write_text(out, name);
-                        crate::cbor::write_text(out, how.name());
+                    let uses: Vec<_> = uses.told().collect();
+                    let uses = Map::new().number("fuel", *fuel).number("room", *room).list("uses", &uses, |used, out| {
+                        crate::cbor::head(out, 4, if used.turn > 0 { 3 } else { 2 });
+                        crate::cbor::write_text(out, &used.name);
+                        crate::cbor::write_text(out, used.how);
+                        if used.turn > 0 {
+                            crate::cbor::head(out, 0, used.turn);
+                        }
                     });
                     let signers: Vec<&Id> = signers.iter().collect();
                     uses.list("signers", &signers, |id, out| crate::cbor::write_bytes(out, *id)).write(out);

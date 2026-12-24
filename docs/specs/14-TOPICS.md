@@ -50,6 +50,14 @@ Currencies never mix: each has its own row, and what comes in and goes out must 
 | **write** | what is there afterwards is new | read, write, add |
 | **add** | a balance there grows, and nothing depends on how large it was | read, write. **Not with another add** |
 
+**Where members settle each topic by itself, two of these are told apart further** (`Uses::told`, `toldUses` in Lean), so that nobody waits for what makes no difference to them:
+
+- **spend** is a write that more money coming in cannot make fail. It is so for whoever only pays from their own account, for a row and for a supply. It is not so for a contract, which may answer anything once it has more, nor for an account whose state the entry looks at.
+- **fixed** is a read of what never changes once it is there: an asset's definition and a program.
+- **Turns:** an entry is settled first in the accounts of its signers, then in the contracts it asks, one after the other by their ids, and then in all else together (Spec 10 §3, item 5).
+
+*Tested* on random histories: whatever is accepted is accepted as well when somebody pays any of its signers right before. *To be proved in Lean.*
+
 **The topics follow from the signed entry alone**, with what is done to each. No state is needed for that, so every device has the same list, also one that is behind.
 
 - **The program has a second function for it:** the bytes of the entry in, the topics out. It sees no state, has a small limit of its own, and goes by the program and the ledger's rules in force at the entry's place. An entry signed for others is refused free of charge and never run under the old ones. So is one where the function fails, on every device alike.

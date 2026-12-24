@@ -216,10 +216,18 @@ def Step.most (x : Step) : Nat × Nat := match x.open_ with
   | .ok b => let body := b.transaction.intent.body
     (body.count b.bytes b.evidence, roomFor x.payload.size (body.mostRows x.looks.length))
 
+/-- What whoever puts entries in order is told of its topics. -/
+def Step.told (x : Step) : List TopicUse := match x.open_ with
+  | .error _ => []
+  | .ok b => match txId b.transaction.intent.body with
+    | .ok id => toldUses b.transaction.intent.body id x.looks
+    | .error _ => []
+
 /-- One step's outcome, and the state after it. -/
 def runStep (s : LedgerState) (x : Step) : Result (LedgerState × String) := do
   let row (s : LedgerState) (code : String) (stage fuel : Nat) : Result (LedgerState × String) := do
-    pure (s, json [("code", quote code), ("stage", toString stage), ("fuel", toString fuel), ("most", array [toString x.most.1, toString x.most.2]), ("root", hx (← s.root tree))])
+    pure (s, json [("code", quote code), ("stage", toString stage), ("fuel", toString fuel), ("most", array [toString x.most.1, toString x.most.2]),
+      ("uses", array (x.told.map fun t => array [quote t.name, quote t.how, toString t.turn])), ("root", hx (← s.root tree))])
   match x.open_ with
   | .error (code, bytes) => row s code 0 bytes
   | .ok b => match transition (x.context b) s b.transaction.intent with

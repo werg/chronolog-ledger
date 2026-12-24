@@ -6,8 +6,8 @@ Status: design for review, 23 December 2026. The main path is sections 3 to 7: m
 | :-- | :-- |
 | Signed chains, and windows that close by themselves (Chronolog's anchors, `market` in `packages/runtime/src/profiles.ts`) | Built |
 | Voters govern the log, and no owner alone (`packages/runtime/src/voters.ts`) | Built |
-| In or out by topic, in one exchange (section 3) | Built as functions with random tests in Chronolog (`topic-histories.ts`, branch `member-votes`), not wired. A model with several topics and the Lean are under way |
-| What settles a disagreement (one chain of settlements for each group, by Malachite) | Design. The engine is in Chronolog and tested |
+| In or out by topic, in one exchange (section 3) | Built and running in sessions in Chronolog (branch `members`, `settles: 'topics'`), with a model of several topics and the Lean. The ledger's program says its topics and turns. The two haven't run together yet |
+| What settles a disagreement (one chain of settlements for each group, by Malachite) | Built and running, for one group (`place-voter.ts`) |
 | Presence that runs out | Built as a function (`member-presence.ts`, same branch), not wired. Checked in small groups (`formal/tla/Presence.tla`) |
 | Groups and the draw | Built as functions with tests (`member-groups.ts`, same branch), not wired. The counts are calculated, not proved |
 | Final by account | Design ([14-TOPICS.md](14-TOPICS.md) §6) |
@@ -128,7 +128,7 @@ What cannot be excluded is that somebody signs two histories and shows each to s
 
 ## 3. In or out
 
-*The rules by which a member names an entry or doesn't yet stand one by one in Chronolog's `docs/WHAT_COMES_NEXT.md` (branch `changes-that-wait`), each with its reason, its model or search, and its test. This section says what they are for.*
+*The rules by which a member names an entry or doesn't yet stand one by one in Chronolog's `docs/WHAT_COMES_NEXT.md` (branch `members`), each with its reason, its model or search, and its test. This section says what they are for.*
 
 **Validators vote on what comes next in each topic.** A *place* is a topic and all of its history so far. An entry has a place in every topic it writes, and none in those it only adds to (Spec 14 §3). With *n* validators, of whom *L* may lie:
 
@@ -149,7 +149,7 @@ What cannot be excluded is that somebody signs two histories and shows each to s
    - *Found by a search* over the steps of one topic, in one-way messages: a removal takes 5 to 9 at most, however many entries the other side has left. A payment that three others in the topic hold up at once, with one entry each, takes 17 to 23 instead of 2 to 5. On top come rounds that hostile proposers let run out (item 8).
    - *Reckoned with 100 ms for a message and 3.2 s for such a round:* a payment takes at worst 1.8 s with four members of whom none is hostile, 5.2 s with six and one, 5.5 s with four and one, 11.9 s with seven and two; taking off a stolen phone 0.5, 3.8, 4.1 and 10.5 s. Not measured on devices. A `finish` can put a removal out once, by 2.5 to 3 s for each change that has waited.
    - **In the settled step (item 2) the same order holds, and what is dated too far ahead by one's own clock doesn't count** unless more than half named it. Otherwise one liar who names a change dated a year ahead would have it come first, and everything that waits would be out. Each validator asks its own clock before it accepts a proposal, and again in the next round. *Both halves are needed:* without the exception the model finds two results in one place (`TopicPlaces-halfasks`). With both it holds for four signers, one of them lying, clocks apart by any amount and a change dated a year ahead with a stolen key, and for six in one topic (ac23's run).
-   - Built and tested in Chronolog's `topic-histories.ts` (branch `member-votes`), also with clocks that differ, and in the model (`TopicPlaces-change`, `-clocks`, `-year`).
+   - Built and tested in Chronolog's `topic-histories.ts` (branch `members`), also with clocks that differ, and in the model (`TopicPlaces-change`, `-clocks`, `-year`).
 8. **Whose turn it is to propose moves on by one with every place in a topic.** Otherwise a hostile member who is first in line is first in every place, and costs a round each time: up to eight with seven members of whom two are hostile, instead of three. *How long a voter waits for a proposal is its own matter* and never changes a result: less for one who was silent, and never longer than twice the wait for the middle one of all members, which is three times what a proposal of theirs takes. With four members of whom one is hostile, a payment then takes 1.2 s at worst and not 3.7 (reckoned by ac23).
 
 **An entry is in when it is final in every topic it writes. It is out as soon as one of them has gone past its date without it.** Then it has no effect anywhere, and its author dates it anew. Nothing that is out ever comes back.
@@ -211,18 +211,27 @@ A closing is final when every topic is closed up to *T*: enough have closed, and
 - **What cannot be proved** is silence, or saying "I did not see it". That can delay an entry or keep it out, and never makes two results.
 - A validator that has signed stores first and sends afterwards, and never signs from a copy.
 
-**State.** `topic-histories.ts` in Chronolog (branch `member-votes`) has step 1 and what follows from it as pure functions. In random runs, with votes in any order and liars who vote ahead, late or for anything, there were never two results. Such runs missed three faults that reading and models found, all three mended since. So nothing was to be wired before a model with several topics passed and Lean had proved the counts. **Both are there:**
+**State.** `topic-histories.ts` in Chronolog (branch `members`) has step 1 and what follows from it as pure functions. In random runs, with votes in any order and liars who vote ahead, late or for anything, there were never two results. Such runs missed three faults that reading and models found, all three mended since. So nothing was to be wired before a model with several topics passed and Lean had proved the counts. **Both are there:**
 
 - *Proved for any number of members, weights and topics* (`formal/lean/ChronologLedger/Places.lean`): a place has one answer, by votes or settled in step 2 (`one_answer`), of two histories of a topic one is the beginning of the other (`one_history`), nothing is in for one device and out for another (`never_both`), one order fits all topics (`one_order`), all have the same of a topic that is closed up to a time (`one_closing`), and one exchange is enough where all honest ones name the same (`one_exchange`). *Assumed:* at most *L* lie, an honest member has one word on each place, and step 2 settles a place once and only with what the votes shown allow.
 - *In a model with two topics* (`formal/tla/TopicPlaces.tla`, by ac23): the same with three honest members and a liar who says anything to anybody at any time, and that a place gets on, that no proposer has a choice, and what a closing waits for. Ten configurations each leave one rule out, and each breaks what that rule is for. A run with three entries over two topics was too large to finish.
 - `formal/tla/HeldUp.tla`: how long one voter waits (item 4).
 
-A settlement of many places is as many of the model's steps at once, each with its own votes, so both cover it. *Not modelled:* that a word for all places is one word in each, which is by its definition. Being built: the settlement, on Chronolog's driver for one question (`vote-agreements.ts`). *Votes count only among those who vote for the same stretch,* each vote names its start, and an entry dated after a change of the validators gets none before a closing has settled the time before it.
+A settlement of many places is as many of the model's steps at once, each with its own votes, so both cover it. *Not modelled:* that a word for all places is one word in each, which is by its definition. *Votes count only among those who vote for the same stretch,* each vote names its start, and an entry dated after a change of the validators gets none before a closing has settled the time before it.
+
+**It runs in sessions** (Chronolog, branch `members`: `place-voter.ts`, `log-session-places.ts`). What running it settled:
+
+- **A topic that is closed up to *T* is named after *T* alone** (`historyClosed`), whatever was in it. So a new device starts at any closing with nothing but the state there and the votes of the last settlement before, and no digest of histories stands in the state. A vote's word on a place counts only if it is dated after the last closing before that place, or the new device would lack words that others count.
+- **Who votes is fixed for a period** (an hour, as the authority named them five minutes before it). So no entry waits for the authority. Each stretch of voters has its own chain of settlements and ends with a closing.
+- **Another program or other rules hold from the next period too,** by when every voter has them. Otherwise somebody could date a change before a payment that is in, half of the voters hear of it later, and the payment turns out to be refused. The first program of a topic holds from its own date.
+- **An entry counts (`accepted`) when it stands in every topic it writes. Its effect stays (`lasts`) when nothing it rests on is open either.** A page shows "paid" only when it lasts. For a plain payment both come after the same exchange. A call of a contract counts as fast, and lasts from the next closing on, since what comes in there before it can still change what the contract says. *A refusal can still turn into a success* when money comes in that is dated earlier, so it holds up those after it in its topics until the closing. *Open: refusals for good,* such as a false signature, need not hold up anything.
+- *Somebody can put off another's `lasts`,* not the payment itself, by small entries to them that stay open for as long as a place can. That ends with the closing, after about a minute.
+- *Measured in one process, with real signatures and no network:* four voters awake take a payment in after one exchange, also the first one after three quiet hours. *In a simulation with 100 ms a message:* 0.2 s with eight votes and 28 KB in all. With one of the four asleep the first takes 2.7 s, the next 0.7 to 0.8 s each, 20 votes and 72 KB. Not measured between devices.
+- *120 random networks with liars and sleepers, and 100 devices that start in between:* never two results.
 
 **Still open**
 
 - *How many places one settlement can bear.* It matters most if somebody dates many late entries just before a closing, to leave many topics open at once. It has to be measured.
-- *A new device* that starts at a closing needs what each topic's history was there, or it cannot check the first vote after it. So the digest of each topic's history stands in the state.
 - *Memory and speed* of step 2 with several hundred validators. **It needs no privileged ones:** any set that everybody knows beforehand will do, and it is another one for each group and period. Chronolog's present code takes a committee named in the domain, so it has got a driver for single questions.
 
 ## 4. Domains where histories do not fit
@@ -268,13 +277,13 @@ If too few are present when a period ends, the last ones who counted go on count
 
 **Checked by a model:** 3 honest, 1 liar, two periods, any split of the network, one history (`Presence`). With a quorum that does not reckon with liars there are two (`-plain`). It does not cover *L* + 1 signatures for a renewal.
 
-**Built, not wired:** who is present, as a pure function in Chronolog (branch `member-votes`: `presentSegments`). At least one liar is reckoned with from four enrolled on. With three or fewer it is none, and then one signer with two chains can split the others: that is a setting for people who trust each other.
+**Built, not wired:** who is present, as a pure function in Chronolog (branch `members`: `presentSegments`). At least one liar is reckoned with from four enrolled on. With three or fewer it is none, and then one signer with two chains can split the others: that is a setting for people who trust each other.
 
 **How a new device learns who signs now,** without going through every period (design, by reasoning). At most *L* of those enrolled lie. So a device that knows the enrolled of some earlier time believes a later root of the authority if 2 × *L* + 1 of them signed it, and that root says who is enrolled and present now. *L* + 1 would do if nobody's key were ever stolen (section 6). Where *L* is 0 it takes more than half of those enrolled, as for readers outside. With 100 enrolled and *L* = 10 that is 21 signatures, or 70 KB. **Such a jump may be at most `noticeMs` long,** since those who left may lose or sell their keys. For longer ones as many signatures are needed as decide. Where validators lock a deposit, the jump has to be shorter than the time for which it stays locked. Whoever leaves deletes the seat key once the last votes they owe are given. It signs votes only, so nothing is lost with it. An invitation or a link names a recent root, so that one jump is enough.
 
 ## 6. Groups and the draw
 
-**Each topic is decided by a group drawn from all who are present.** While there are few there is one group: everybody. The code is the same (`member-groups.ts`, branch `member-votes`: built and tested as pure functions, not wired).
+**Each topic is decided by a group drawn from all who are present.** While there are few there is one group: everybody. The code is the same (`member-groups.ts`, branch `members`: built and tested as pure functions, not wired).
 
 - **The entry goes to the group of each topic it writes,** above all the payer's, so two payments of the same money always meet.
 - **A group only decides in or out.** Every device works out the whole ledger, so no group can make money.

@@ -8,6 +8,7 @@ use ledger::judge::{finding_holds, Fact};
 use ledger::kernel::{transition, Call, Findings, Outcome, Programs};
 use ledger::messages::{judge_message, read_verdict, stage, Shown};
 use ledger::program::{bound, Bound, open_payload, Checkable, Config, ConfigFormat, Payload};
+use ledger::topics::Told;
 use ledger::size::{most_rows, named_rows, BOUND};
 use ledger::held::{Given, Topics};
 use ledger::state::{Host, Key, Module, Rows, Rule, State, Stop, Table, Tables, Topic, Verdict, Writes};
@@ -172,9 +173,11 @@ struct Answer {
     fuel: u64,
     /// What its bytes alone say: the most it can count, and the most memory it can take.
     most: (u64, u64),
+    /// And what whoever puts entries in order is told of its topics.
+    uses: Vec<Told>,
 }
 fn refused(code: &str, stage: u8, fuel: u64) -> Answer {
-    Answer { code: code.into(), stage, fuel, most: (0, 0) }
+    Answer { code: code.into(), stage, fuel, most: (0, 0), uses: vec![] }
 }
 /// Runs a step on the state and writes what it leaves; none for a fault, which no request of the suites causes, and
 /// for a step that counts more than its bytes said.
@@ -187,6 +190,7 @@ fn run(q: &mut Request, s: &Step, noted: &Noting) -> Option<Answer> {
     }
     let (mut answer, writes) = judge(q, s, noted)?;
     answer.most = (most, room);
+    answer.uses = uses.told().collect();
     if answer.fuel > most {
         return None;
     }
@@ -224,11 +228,12 @@ fn judge(q: &Request, s: &Step, noted: &Noting) -> Option<(Answer, Writes)> {
     let state = State { log_id: &q.log_id, domain_id: &q.domain_id, tables: &q.state.topics };
     Some(match transition(&state, &x.transaction.intent, &call, noted).ok()? {
         Outcome::Refused { code, stage, fuel } => (refused(&code, stage, fuel), Writes::default()),
-        Outcome::Accepted(a) => (Answer { code: "accepted".into(), stage: 6, fuel: a.fuel, most: (0, 0) }, a.writes),
+        Outcome::Accepted(a) => (Answer { code: "accepted".into(), stage: 6, fuel: a.fuel, most: (0, 0), uses: vec![] }, a.writes),
     })
 }
 fn written(q: &Request, a: &Answer) -> String {
-    format!("{{\"code\":\"{}\",\"stage\":{},\"fuel\":{},\"most\":[{},{}],\"root\":\"{}\"}}", a.code, a.stage, a.fuel, a.most.0, a.most.1, hex(&q.state.root()))
+    let uses: Vec<String> = a.uses.iter().map(|t| format!("[\"{}\",\"{}\",{}]", t.name, t.how, t.turn)).collect();
+    format!("{{\"code\":\"{}\",\"stage\":{},\"fuel\":{},\"most\":[{},{}],\"uses\":[{}],\"root\":\"{}\"}}", a.code, a.stage, a.fuel, a.most.0, a.most.1, uses.join(","), hex(&q.state.root()))
 }
 fn answer_run(raw: &[u8]) -> Option<String> {
     let mut q = whole(raw, request).ok()?;

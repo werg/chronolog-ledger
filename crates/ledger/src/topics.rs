@@ -8,7 +8,7 @@ use crate::rows::{Goes, Source};
 use crate::state::Topic;
 use crate::supply::Supply;
 use crate::types::IntentBody;
-use alloc::{collections::BTreeMap, vec::Vec};
+use alloc::{collections::{BTreeMap, BTreeSet}, string::String, vec::Vec};
 
 /// How many topics a transaction may name. What names more is refused, and needs none of them.
 const MAX_NAMED: usize = 512;
@@ -21,15 +21,6 @@ pub enum How {
     Add,
     /// Both, or something there changes.
     Write,
-}
-impl How {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Read => "read",
-            Self::Add => "add",
-            Self::Write => "write",
-        }
-    }
 }
 
 /// What follows from a transaction alone, worked out once for all who need it: most of that is hashing.
@@ -56,12 +47,29 @@ pub fn supplies(b: &IntentBody) -> impl Iterator<Item = Supply> + '_ {
 }
 /// The topics of one transaction, by name.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Uses(BTreeMap<Topic, How>);
+pub struct Uses {
+    all: BTreeMap<Topic, How>,
+    /// The things it asks.
+    asked: BTreeSet<Id>,
+    /// Other accounts whose state it looks at.
+    looked: BTreeSet<Id>,
+}
+/// One of these topics as whoever puts entries in order has to know it (Chronolog's docs/BATCH_PROGRAMS.md).
+pub struct Told {
+    pub name: String,
+    pub how: &'static str,
+    /// It comes next there only once it stands in what it writes in earlier turns.
+    pub turn: u64,
+}
 impl Uses {
     fn of(b: &IntentBody, tx: &Id, brought: &[Id], looks: &[StateAt]) -> Self {
-        let mut all = Self::default();
+        let mut all = Self {
+            asked: b.asks.iter().enumerate().map(|(i, x)| thing_of(x, tx, i)).collect(),
+            looked: looks.iter().map(|(thing, _)| *thing).chain(b.asks.iter().flat_map(|x| x.reads.iter().filter_map(|r| r.at))).collect(),
+            ..Self::default()
+        };
         let mut note = |topic, how| {
-            all.0.entry(topic).and_modify(|old| *old = if *old == how { how } else { How::Write }).or_insert(how);
+            all.all.entry(topic).and_modify(|old| *old = if *old == how { how } else { How::Write }).or_insert(how);
         };
         let account = |id: &Id| Topic::Account(*id);
         note(account(&b.once.at), How::Write);
@@ -116,13 +124,35 @@ impl Uses {
         all
     }
     pub fn how(&self, topic: &Topic) -> Option<How> {
-        self.0.get(topic).copied()
+        self.all.get(topic).copied()
     }
     /// Whether its state is needed to judge the transaction.
     pub fn sees(&self, topic: &Topic) -> bool {
         matches!(self.how(topic), Some(How::Read | How::Write))
     }
     pub fn iter(&self) -> impl ExactSizeIterator<Item = (&Topic, How)> {
-        self.0.iter().map(|(topic, how)| (topic, *how))
+        self.all.iter().map(|(topic, how)| (topic, *how))
+    }
+    /// In the order of their names. First come the accounts of its signers, then the things it asks one after the other, so that no two wait for each other, and
+    /// then all else together: what can't go through keeps nobody else waiting.
+    ///
+    /// Programs and assets never change once they are there (`fixed`). Whoever has enough has enough with more as well (`spend`), but what a thing does with more, or
+    /// whoever looks at an account, nobody can say beforehand.
+    pub fn told(&self) -> impl Iterator<Item = Told> + '_ {
+        self.iter().map(|(topic, how)| {
+            let how = match (topic, how) {
+                (_, How::Add) => "add",
+                (Topic::Asset(_) | Topic::Program(_), How::Read) => "fixed",
+                (_, How::Read) => "read",
+                (Topic::Account(id), How::Write) if self.asked.contains(id) || self.looked.contains(id) => "write",
+                (_, How::Write) => "spend",
+            };
+            let turn = match topic {
+                _ if !matches!(how, "write" | "spend") => 0,
+                Topic::Account(id) => self.asked.iter().position(|asked| asked == id).map_or(0, |i| i + 1),
+                _ => self.asked.len() + 1,
+            };
+            Told { name: topic.name(), how, turn: turn as u64 }
+        })
     }
 }

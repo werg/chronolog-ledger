@@ -389,7 +389,7 @@ fn whoever_is_shown_a_step_finds_the_same() {
             assert_eq!(t.edit_keys.is_some(), private > 0 && accepted, "{}", judged.code);
             // A judge is somebody with nothing of the state
             let judge = |evidence: &[u8], keys: Option<&[u8]>, committed: Option<&Id>| Host::default().judge(&Shelf::default(), &place, &state, fact, evidence, keys, committed);
-            let uses: Vec<String> = Host::default().bound(&place, &[&fact.payload]).remove(0).uses.into_iter().map(|(name, _)| name).collect();
+            let uses: Vec<String> = Host::default().bound(&place, &[&fact.payload]).remove(0).uses.into_iter().map(|(name, ..)| name).collect();
             let right: Vec<Option<Id>> = uses.iter().map(|name| after.get(name).copied()).collect();
             let roots = |f: &mut Fields| f.maps("topics", |t| t.some::<Id>("root")).unwrap();
             let says = |answer: &[u8]| Fields::open(answer).map(|mut f| { f.text("kind").unwrap(); f.text("says").unwrap().to_owned() }).unwrap();
@@ -521,6 +521,46 @@ fn what_has_run_out_stays_so() {
         let answer = one.send(&shelf, &message.encode());
         assert!(if good { kind(&answer) == "ready" } else { fault(&answer) == "time" });
     }
+}
+
+/// Members settle entries topic by topic. So what is said of a topic there has to be true: `spend` that nothing paid in before makes it fail, and turns that a
+/// signer's own account comes before all that others use too.
+#[test]
+fn whoever_only_spends_succeeds_with_more_as_well() {
+    let (place, mut shelf, mut random) = (place(0), Shelf::default(), Random(11));
+    let gold = asset(&place);
+    let mut one = Host::default();
+    let mut state = one.start(&mut shelf, &place, &genesis()).state;
+    let (mut paid, mut asked, mut rows) = (0, 0, 0);
+    for fact in history(&mut random, &place, 300) {
+        let uses = one.bound(&place, &[&fact.payload]).remove(0).uses;
+        let account = |n: usize| Topic::Account(who(n)).name();
+        let named = |n: usize| uses.iter().find(|(name, ..)| *name == account(n));
+        for (name, how, turn) in &uses {
+            let person = (0..PEOPLE).any(|n| account(n) == *name);
+            match &how[..] {
+                "spend" if person => assert_eq!(*turn, 0),
+                "write" => { asked += 1; assert!(!person && *turn == 1); }
+                "spend" => { rows += 1; assert!(*turn > 0); }
+                _ => assert_eq!(*turn, 0),
+            }
+        }
+        let alone = one.run(&mut shelf, &place, &state, std::slice::from_ref(&fact), PLAIN);
+        // Somebody who has nothing to do with it pays one of them first
+        let rich = (0..PEOPLE - 4).find(|n| named(*n).is_none()).unwrap();
+        for to in (0..PEOPLE).filter(|n| named(*n).is_some_and(|(_, how, _)| how == "spend")) {
+            let gift = transaction(&place, Plan { pay: pay(gold, rich, to, 7), ..Plan::by(rich, forever(random.id())) });
+            let before = Fact { id: random.id(), at_ms: fact.at_ms, author: None, payload: payload(&gift) };
+            let both = one.run(&mut shelf, &place, &state, &[before, fact.clone()], PLAIN);
+            assert_eq!(both.judged[0].code, "accepted");
+            if alone.judged[0].code == "accepted" {
+                paid += 1;
+                assert_eq!(both.judged[1].code, "accepted");
+            }
+        }
+        state = alone.state;
+    }
+    assert!(paid > 100 && asked > 20 && rows > 5, "{paid} {asked} {rows}");
 }
 
 /// Whoever signs the same again finds it done, as long as its mark is there, and after that its time is over.
