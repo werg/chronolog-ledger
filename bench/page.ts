@@ -106,7 +106,9 @@ for (let i = 0; i < count; i++) {
   await a.app.sync()
   since = took('stored by the service', since)
   const stored = performance.now()
-  // A service would tell the orderer that something came
+  // A service would tell the orderer that something came. This payment is right after another, and between two batches there are at least 250 ms (`intervalMs`)
+  await o.app.sync()
+  await new Promise(resolve => setTimeout(resolve, 250))
   while (o.own.status(paid.factId) !== 'final') await o.app.sync()
   since = took('ordered', stored)
   while (b.own.status(paid.factId) !== 'final') await b.app.sync()

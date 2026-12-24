@@ -1,12 +1,13 @@
 import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { array, bytes, decodeLedgerCbor, encodeGenesis, encodeLedgerCbor, MAX_CBOR_BYTES, text, toHex } from '@chronolog-ledger/core'
 import { badTransactions } from './bad-transactions.js'
 import { alice, encode, leanRows, LEDGER, named, oracle, ORACLE_BIN, type Scenario } from './ledger-fixtures.js'
 import { generated, vectors } from './ledger-scenarios.js'
 import { generatedDeals, rowVectors } from './row-scenarios.js'
 import { native } from './rust-oracle.js'
+import { turn } from './turn.js'
 
 /**
  * The rules twice: the model in Lean (formal/lean/Oracle/Main.lean) and the program's in Rust. `leanRows` gives both the same bytes, and they have to
@@ -17,8 +18,6 @@ const VECTORS = [...vectors(), ...rowVectors()]
 /** Generated scenarios, a few to a test: a worker that computes for a minute without a pause fails its run. */
 const BATCHES = 10, SEEDS = 4, STEPS = 25
 
-// These tests compute without a pause; vitest's worker answers its host only when the event loop turns
-afterEach(() => new Promise<void>(done => { setImmediate(done) }))
 /** Whether both decide as is written beside each step, where something is. */
 const decide = (scenarios: readonly Scenario[]) => {
   const rows = leanRows(scenarios)
@@ -33,8 +32,9 @@ const decide = (scenarios: readonly Scenario[]) => {
 
 describe('the rules in Lean and in Rust', () => {
   it.each(VECTORS.map(s => [s.name, s] as const))('decide as written: %s', (_, s) => { decide([s]) }, 60_000)
-  it('decide alike what no wallet would send', () => {
-    decide(badTransactions())
+  it('decide alike what no wallet would send', async () => {
+    const all = badTransactions()
+    for (let i = 0; i < all.length; i += 16) { decide(all.slice(i, i + 16)); await turn() }
   }, 240_000)
 
   it('take a request of 16 MiB and no more', () => {

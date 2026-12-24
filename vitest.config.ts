@@ -27,6 +27,7 @@ export default defineConfig({
     include: ['packages/**/*.test.ts', 'conformance/**/*.test.ts', 'examples/**/*.test.ts'],
     environment: 'node',
     globalSetup: ['scripts/build-rust.ts'],
+    setupFiles: ['conformance/turn.ts'],
     // Against a test that hangs, and not one on a busy machine
     testTimeout: 300_000,
   },

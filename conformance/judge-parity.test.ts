@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 import {
   array, bytes, committeeConfigHash, decodeLedgerCbor, encodeLedgerCbor, Evidence, Finding, FINDING, Transaction, transactionHash, type CborVal, type SignedStatement,
 } from '@chronolog-ledger/core'
@@ -6,6 +6,7 @@ import type { Shown } from '@chronolog-ledger/kit'
 import { suite, TEST_LEDGER, type TestLedger } from '@chronolog-ledger/kit/testing'
 import { verifyBy } from '@chronolog-ledger/ledger-program/world'
 import { fixtureSigner, fixtureVerify } from './ledger-fixtures.js'
+import { turn } from './turn.js'
 
 // Signatures are not what is tried here, and there are thousands
 let people = 20
@@ -52,7 +53,6 @@ function field(map: CborVal | Uint8Array, name: string) {
   return { value: entries.find(is)?.[1], put: (x: CborVal | null) => entries.flatMap((e): [CborVal, CborVal][] => is(e) ? x ? [[e[0], x]] : [] : [e]) }
 }
 
-afterEach(() => new Promise<void>(done => { setImmediate(done) }))
 /** Whether home, as it is, finds that. */
 function holds(home: TestLedger, finding: Uint8Array, evidence: Uint8Array): boolean {
   const says: SignedStatement = { core: { ...TEST_LEDGER, typeId: FINDING, signers: [], payload: finding }, signatures: [] }
@@ -87,7 +87,7 @@ it('finds what an honest member shows, and nothing else that is one value away f
     const missing = evidence.kind === 'refused' ? evidence.above.topics.flatMap((t, i) => t.root ? [] : [`evidence.above.topics[${i}].name`]) : []
     for (const [at, f, e] of others) if (holds(w.home, f, e) && !(name === 'a refusal of what brings a row of home that is no state' && missing.includes(at))) also.push(name + ': ' + at)
     tried += others.length
-    await new Promise<void>(done => { setImmediate(done) })
+    await turn()
   }
   expect(tried).toBeGreaterThan(300)
   // What a finding does not speak of. One of a step says nothing of the others, nor how many there are unless it is the last, one of the data nothing of what they come to, a
@@ -129,6 +129,6 @@ it('takes no valid transaction for a refused one, whatever is left out of the ev
   for (const [name, all] of Object.entries(kinds)) {
     expect(all.length, name).toBeGreaterThan(3)
     expect(all.filter(e => refuses(finding, e)).length, name).toBe(0)
-    await new Promise<void>(done => { setImmediate(done) })
+    await turn()
   }
 }, 240_000)

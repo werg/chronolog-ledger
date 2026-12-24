@@ -4,6 +4,7 @@ import { startRows, suite, TestLedger } from '@chronolog-ledger/kit/testing'
 import { verifyBy, type LedgerState, type Row as StateRow } from '@chronolog-ledger/ledger-program/world'
 import { fixtureSigner, fixtureVerify, oracle, rowsOf } from './ledger-fixtures.js'
 import { alike, native } from './rust-oracle.js'
+import { turn } from './turn.js'
 
 /**
  * The kit's own tests once more, with signatures that every engine here can check, and all that their ledgers run told again: to the rules built for this machine,
@@ -44,7 +45,7 @@ afterEach(async () => {
     if (!t.came.some(c => 'code' in c && c.code === 'bounds:not_checkable')) expect(plain(inLean[i]!), t.name).toEqual(t.came)
     alike(request(t))
     count += t.steps.length
-    await new Promise<void>(done => { setImmediate(done) })
+    await turn()
   }
 }, 120_000)
 afterAll(() => { expect(count).toBeGreaterThan(300) })

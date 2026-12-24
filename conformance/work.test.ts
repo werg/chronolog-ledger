@@ -8,6 +8,7 @@ import { rustRows, type Scenario } from './ledger-fixtures.js'
 import { vectors } from './ledger-scenarios.js'
 import { inCompany, MODULE, transcript } from './rust-oracle.js'
 import { shownCommittee, shownToHome } from './shown-steps.js'
+import { turn } from './turn.js'
 
 /**
  * What a transition takes the rules' module, in the instructions Chronolog's meter counts, for each unit it
@@ -69,7 +70,7 @@ it('takes no more for what it counts than the guard leaves room for', { timeout:
     for (const [i, s] of some.entries()) {
       const company = judge(together, s, talks[i]!), alone = judge(new Metered(), s)
       company.forEach((x, j) => all.push({ ...x, alone: alone[j]!.used }))
-      await new Promise<void>(done => { setImmediate(done) })
+      await turn()
     }
   }
   const worst = all.sort((a, b) => b.used / b.fuel - a.used / a.fuel)

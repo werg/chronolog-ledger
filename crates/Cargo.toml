@@ -1,9 +1,11 @@
 [workspace]
 members = ["contract", "contracts/*", "ledger", "ledger/module", "ledger/oracle", "ledger/worlds"]
+exclude = ["core"]
 resolver = "2"
 
 [workspace.dependencies]
-chronolog-tree = { path = "../../tree-cut/rust/core/tree" }
+# Until Chronolog 0.4.0 `core` is a link to its `rust/core`. Cargo names a package outside the workspace by its folder, and then a module has another hash on every machine
+chronolog-tree = { path = "core/tree" }
 
 [profile.release]
 lto = true

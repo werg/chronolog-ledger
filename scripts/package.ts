@@ -69,7 +69,7 @@ for (const name of names.filter(n => !NODE.includes(n))) {
 }
 
 // --- what a log takes as it is ----------------------------------------------------------------------------
-const modules = ['ledger-module', 'ledger-oracle']
+const modules = ['ledger-module', 'ledger-worlds']
 for (const name of modules) await cp(buildModule('rules', name), join(out, `content/${name}.wasm`))
 await mkdir(join(out, 'content/contracts'))
 for (const name of await readdir(join(root, 'crates/contracts'))) {
@@ -91,7 +91,7 @@ const emitted = program.emit(undefined, (path, text) => {
   })
   ts.sys.writeFile(path, own)
 }, undefined, true)
-need(!emitted.emitSkipped, 'no types were written')
+need(!emitted.emitSkipped, 'no types were written\n' + ts.formatDiagnostics(emitted.diagnostics, { getCanonicalFileName: f => f, getCurrentDirectory: () => root, getNewLine: () => '\n' }))
 for (const path of ts.sys.readDirectory(out, ['.ts', '.mjs'])) need(!/^(?!\s*(?:\*|\/\/|\/\*)).*@chronolog-ledger\//m.test(ts.sys.readFile(path)!), `${relative(out, path)} names a package of this workspace`)
 
 // --- manifest and archive -----------------------------------------------------------------------------------

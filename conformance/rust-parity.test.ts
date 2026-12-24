@@ -1,8 +1,9 @@
-import { afterEach, expect, it } from 'vitest'
+import { expect, it } from 'vitest'
 import { named, rustRows, type Scenario } from './ledger-fixtures.js'
 import { generated, vectors } from './ledger-scenarios.js'
 import { generatedDeals, rowVectors } from './row-scenarios.js'
 import { alike, inModule } from './rust-oracle.js'
+import { turn } from './turn.js'
 
 /**
  * The program a replica runs is a WebAssembly module, and what is compared with Lean is the same Rust built for this
@@ -14,10 +15,6 @@ import { alike, inModule } from './rust-oracle.js'
 const cases: [string, () => Scenario[]][] = [['every vector', () => [...vectors(), ...rowVectors()]], ['generated transitions', () => Array.from({ length: 8 }, (_, i) => generated(i, 25))],
   ['generated deals', () => Array.from({ length: 8 }, (_, i) => generatedDeals(i, 40))]]
 
-// These tests compute without a pause; vitest's worker answers its host only when the event loop turns
-const pause = () => new Promise<void>(done => { setImmediate(done) })
-afterEach(pause)
-
 it.each(cases)('answers every message alike natively and as a module: %s', async (_, make) => {
   // The program is never told of a time before the last one
   const scenarios = make().filter(s => s.steps.every(({ time }, i) => time >= (s.steps[i - 1]?.time ?? 0n)))
@@ -28,7 +25,7 @@ it.each(cases)('answers every message alike natively and as a module: %s', async
     messages += did.messages
     judged += did.judged
     steps += s.steps.length
-    await pause()
+    await turn()
   }
   expect(messages).toBeGreaterThan(100)
   // All but what brings evidence, cannot be read or is larger than anybody would run for others
@@ -41,7 +38,7 @@ it.each(cases)('decides alike natively and as a module: %s', async (_, make) => 
     expect(named(s, expected[i]!.map(({ code }, j) => ({ code: s.steps[j]!.expected === null ? null : code })))).toEqual(named(s, s.steps.map(x => ({ code: x.expected }))))
     const rows = inModule('run', s.request()) as { code: string; stage: number; root: string }[]
     expect(named(s, rows.map(({ code, stage, root }) => ({ code: code === 'accepted' ? code : `${code}@${stage}`, root })))).toEqual(named(s, expected[i]!.map(({ code, root }) => ({ code, root }))))
-    await pause()
+    await turn()
   }
 }, 240_000)
 

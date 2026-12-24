@@ -6,15 +6,9 @@ set -euo pipefail
 crates=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)/crates
 pins=$crates/modules.sha256
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-# Until Chronolog 0.4.0 the state tree is taken by its path. Cargo names a package outside the workspace by its folder, so here it goes inside
-tree=$(sed -n 's/^chronolog-tree = { path = "\(.*\)\/tree" }$/\1/p' "$crates/Cargo.toml")
 make() { # make PLACE: prints the hashes of the modules built there
   local at=$work/$1
-  mkdir -p "$at"; (cd "$crates" && tar cf - --exclude=target .) | tar xf - -C "$at"
-  if [ -n "$tree" ]; then
-    mkdir "$at/core"; cp -r "$crates/$tree"/{Cargo.toml,tree,tree-wasm} "$at/core/"
-    sed -i "s|path = \"$tree/tree\"|path = \"core/tree\"|; s|^members = .*|&\nexclude = [\"core\"]|" "$at/Cargo.toml"
-  fi
+  mkdir -p "$at"; (cd "$crates" && tar chf - --exclude=target .) | tar xf - -C "$at"
   export CARGO_TARGET_DIR=$at/target
   nice -n 10 "$at/build.sh" rules; nice -n 10 "$at/build.sh" contracts
   cd "$at/target/wasm32-unknown-unknown"; sha256sum release/ledger_module.wasm contract/*.wasm
