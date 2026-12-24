@@ -7,9 +7,9 @@ Status: design for review, 23 December 2026. The main path is sections 3 to 7: m
 | Signed chains, and windows that close by themselves (Chronolog's anchors, `market` in `packages/runtime/src/profiles.ts`) | Built |
 | Voters govern the log, and no owner alone (`packages/runtime/src/voters.ts`) | Built |
 | In or out by topic, in one exchange (section 3) | Built and running in sessions in Chronolog (branch `members`, `settles: 'topics'`), with a model of several topics and the Lean. The ledger's program says its topics and turns. The two haven't run together yet |
-| What settles a disagreement (one chain of settlements for each group, by Malachite) | Built and running, for one group (`place-voter.ts`) |
+| What settles a disagreement (one chain of settlements for each group, by Malachite) | Built and running (`place-voter.ts`) |
 | Presence that runs out (section 5) | Built and running in sessions in Chronolog, without a service (branch `members-present`, `signers: { present }`). The rule is checked in a small group (`formal/tla/Presence.tla`). Not measured with many |
-| Groups and the draw | Built as functions with tests (`member-groups.ts`, same branch), not wired. The counts are calculated, not proved |
+| Groups and the draw | Built and running in sessions in Chronolog, without a service (branch `members-groups`), with twelve members in two groups. The counts are calculated, not proved. Not measured with hundreds |
 | Final by account | Design ([14-TOPICS.md](14-TOPICS.md) §6) |
 | Option: agreement on batches (`consensus`, Malachite in Chronolog) | Built |
 | Option: what the next batch must contain, entries ordered while sealed | Design. The counting is proven (`formal/lean/ChronologLedger/Inclusion.lean`), the rule is checked in small committees (`formal/tla/ForcedInclusion.tla`) |
@@ -289,7 +289,7 @@ If too few are present when a period ends, the last ones who counted go on count
 
 ## 6. Groups and the draw
 
-**Each topic is decided by a group drawn from all who are present.** While there are few there is one group: everybody. The code is the same (`member-groups.ts`, branch `members`: built and tested as pure functions, not wired).
+**Each topic is decided by a group drawn from all who are present.** While there are few there is one group: everybody. The code is the same (`member-groups.ts`). The authority itself is always decided by everybody present.
 
 - **The entry goes to the group of each topic it writes,** above all the payer's, so two payments of the same money always meet.
 - **A group only decides in or out.** Every device works out the whole ledger, so no group can make money.
@@ -297,10 +297,14 @@ If too few are present when a period ends, the last ones who counted go on count
 
 **The draw needs no secret that others hold.**
 
-1. Whoever enrols fixes a hash chain with one number for each period. So all numbers are settled before anybody knows a seed.
-2. First the list of those present for the next period closes. Then eight *openers*, drawn from all present by the last seed, publish their next numbers. Those are ordinary entries of the authority, which all present decide.
+1. Every voter begins a hash chain once, with an entry `opens`: one number for each hour of about a year. So all numbers are settled before anybody knows a seed. A device works them out of its key and keeps nothing.
+2. First the list of those present for the next period closes. In the minute after that eight *openers*, drawn by the last seed from those who vote now, say their next numbers. Those are ordinary entries of the authority, which all present decide. An opener waits until no honest voter would list an entry any more that changes who votes.
 3. The next seed is the hash of the last one and of the numbers that are in. It puts all present into a row, cuts the row into groups, and says which topic belongs to which.
 
+- *Only a chain begun before the last seed was known has a part in the next draw.* Otherwise somebody could try out keys until they are all eight openers.
+- *Only a seed with three before it, hour by hour, draws groups.* Whoever knew a seed long before could have picked keys by it. Each further seed takes that power away again. After an hour in which nobody says a number it begins anew. Until then, or while there are too few for two groups, all decide together, which is slower and never less safe.
+- *A topic changes groups only at the end of a period.* That is a closing, whose digest is made of the time alone, so the next group needs nothing but that the last one closed.
+- **What a group leaves open at the end of its period it still settles afterwards,** beside what comes next. *This was wrong at first, also without groups:* everybody went on to the next period once the time was closed. A liar who named something in one topic at the very end and closed the time as well stopped that topic, and with it every later closing, for good. A test shows it.
 - *All a liar can do is keep its number back.* Eight liars among the openers could choose from 256 seeds. With one liar in ten they have 3.4 to choose from on average, with one in five 14, in the long run and if they always pick for more liars among the next openers (calculated twice).
 - *The groups are large enough for the worst case in every period:* by whole numbers, so that less than once in a million years with hourly periods any group has a fifth of liars or more. So a period without an honest opener does no lasting harm.
 - *A captured group stays captured no longer than its period,* since the openers come from everybody.
@@ -516,9 +520,9 @@ If a third of the seats have died, all the people are still there. If a third of
 | 3 | One vote an account, seat keys | Chronolog's authority, ledger profile | 2 |
 | 4 | A preset `members` in the ledger, and the page: how many are present and whether that is enough, what is under way, what was left out | Ledger | 2 |
 | 5 | Final by account | Ledger and Chronolog's fold | Spec 14 |
-| 6 | Groups and the draw (section 6) | Chronolog's program for validators | 1, 2, Spec 14 |
+| 6 | Groups and the draw (section 6). *Built* | Chronolog's program for validators | 1, 2, Spec 14 |
 | 7 | For the option: lists in votes, sealed entries | Chronolog | Spec 09's header |
 
-**Tests that must exist for 1, 2 and 6:** liars who vote ahead, late, or for what was passed; entries over several topics; a network split for hours; a clock that is wrong; a validator that restarts in the middle of a decision; a proposer who lies; a liar whose entry leaves an honest one out, and a period at whose end too few are left (both there); a liar who tells only some that it is there; openers who keep their number back.
+**Tests that must exist for 1, 2 and 6:** liars who vote ahead, late, or for what was passed; entries over several topics; a network split for hours; a clock that is wrong; a validator that restarts in the middle of a decision; a proposer who lies; a liar whose entry leaves an honest one out, and a period at whose end too few are left (both there); a liar who tells only some that it is there; openers who keep their number back. *There so far:* random networks with liars, cut lines and wrong clocks, all together and in two groups drawn anew halfway; twelve sessions through five draws, with one who falls asleep, and with eleven who decide together again. *Missing:* the liar who tells only some that it is there, and an opener who keeps its number back, in sessions.
 
 **Still to be proved in Lean:** the period's list and the groups are the same for everybody, and how seldom a group has too many liars. The rest of the counts is in `Places.lean` (section 3).
