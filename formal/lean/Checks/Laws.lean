@@ -405,4 +405,21 @@ applies Places.out_for_good by fun a b c => Places.out_for_good (h := [⟨5, 0�
 applies Places.one_order by Places.one_order (histories := [[⟨5, 0⟩, ⟨7, 0⟩], [⟨5, 0⟩, ⟨6, 1⟩]])
 applies Places.lucky_draws by Places.lucky_draws seats one (fun _ => 0) (· < 2) 6 2 3
 
+/-! ## Free units per window (`Allowance.spend`) -/
+def allowWin : Nat := 2592000000
+def allowAt : Nat := 1798074813436
+def allowS1 : Allowance.Spent := { row := some ⟨allowAt / allowWin, 3⟩, free := 3, left := 97, again := (allowAt / allowWin + 1) * allowWin }
+def allowS2 : Allowance.Spent := { row := some ⟨allowAt / allowWin, 7⟩, free := 4, left := 93, again := (allowAt / allowWin + 1) * allowWin }
+def allowS0 : Allowance.Spent := { row := some ⟨allowAt / allowWin, 3⟩, free := 0, left := 97, again := (allowAt / allowWin + 1) * allowWin }
+def allowNext : Allowance.Spent := { row := some ⟨allowS1.again / allowWin, 5⟩, free := 5, left := 95, again := (allowS1.again / allowWin + 1) * allowWin }
+theorem allowRun : Allowance.Run allowWin 100 none 0 [(allowAt / allowWin, 3), (allowAt / allowWin, 4)] allowS2.row :=
+  .step (by decide) (by decide : Allowance.spend none allowAt 3 allowWin 100 = some allowS1)
+    (.step (by decide) (by decide : Allowance.spend allowS1.row allowAt 4 allowWin 100 = some allowS2) .nil)
+applies Allowance.row_roundtrip by Allowance.row_roundtrip (r := ⟨693, 7⟩)
+applies Allowance.spend_bounds by Allowance.spend_bounds (row := none) (at_ := allowAt) (units := 3) (window := allowWin) (most := 100) (s := allowS1)
+applies Allowance.spend_zero_unchanged by Allowance.spend_zero_unchanged (row := allowS1.row) (at_ := allowAt) (window := allowWin) (most := 100) (s := allowS0)
+applies Allowance.spend_same_window_additive by Allowance.spend_same_window_additive (row := none) (at₁ := allowAt) (at₂ := allowAt) (u₁ := 3) (u₂ := 4) (window := allowWin) (most := 100) (s₁ := allowS1) (s₂ := allowS2)
+applies Allowance.spend_next_window_resets by Allowance.spend_next_window_resets (row := none) (at₁ := allowAt) (at₂ := allowS1.again) (u₁ := 3) (u₂ := 5) (window := allowWin) (most := 100) (s₁ := allowS1) (s₂ := allowNext)
+applies Allowance.spend_window_cap by Allowance.spend_window_cap allowRun (allowAt / allowWin)
+
 end Checks

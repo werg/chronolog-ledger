@@ -26,7 +26,9 @@ def mainTheorems : List Name := [
   ``refused_unchanged, ``refused_for_good, ``received_for_good, ``signers_signed, ``author_unsigned, ``statements_signed, ``once_by_leave, ``defined_by_leave, ``takes_by_leave, ``made_by_leave, ``account_by_owner,
   ``balance_falls_by_leave, ``answered_by_its_program, ``state_by_its_word,
   ``fuel_bounded, ``fuel_counted, ``bound_holds, ``definition_stays, ``issuer_decides_supply, ``supply_moved, ``fixed_in_run, ``never_too_much,
-  ``StateTree.row_sound, ``StateTree.one_root_one_ledger, ``StateTree.topics_state]
+  ``StateTree.row_sound, ``StateTree.one_root_one_ledger, ``StateTree.topics_state,
+  ``Allowance.row_roundtrip, ``Allowance.spend_bounds, ``Allowance.spend_zero_unchanged,
+  ``Allowance.spend_same_window_additive, ``Allowance.spend_next_window_resets, ``Allowance.spend_window_cap]
 
 def allowed : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
