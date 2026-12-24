@@ -8,7 +8,7 @@ namespace ChronologLedger
 def Certified.Signed (verify : VerifySignature) (x : Certified) : Prop :=
   ∃ (message : Digest32) (signers : CommitteeConfig), x.attestation.committee = committeeHash x.committee ∧ x.attestation.message = .ok message ∧
     signers.Sublist x.committee ∧ (x.committee.map (·.weight)).sum * 2 < (signers.map (·.weight)).sum * 3 ∧
-    ∀ m ∈ signers, ∃ signature, verify m.pubKey message signature = true
+    ∀ m ∈ signers, ∃ signature, verify m.principalId message signature = true
 
 private theorem members_weight : ∀ {ms : CommitteeConfig} {last : Option PrincipalId} {n total : Nat}, checkMembers last n ms = .ok total → total = n + (ms.map (·.weight)).sum
   | [], _, _, _, h => by simp only [checkMembers, Except.ok.injEq] at h; simp [h]

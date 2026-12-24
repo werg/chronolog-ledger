@@ -2,9 +2,9 @@
 //!
 //! An entry is a head and some parts under one root, each part with a salt of its own, so one can be shown without the others. A step shows two: the
 //! command, which holds the transaction, and the approval, which names that command. Nothing of them is taken at its word. What they must have said is
-//! written down here, from the ledger, the transaction and the key, and hashed; the signature holds only if just that was signed.
+//! written down here, from the ledger, the transaction and the author, and hashed; the signature holds only if just that was signed.
 use crate::cbor::{head, write_bytes, write_text};
-use crate::ids::{principal_id, Id, PublicKey};
+use crate::ids::Id;
 use crate::record;
 use alloc::{rc::Rc, vec::Vec};
 use chronolog_tree::hash::pair;
@@ -33,7 +33,8 @@ record! {
     ShownEntry {
         /// The date its author gave it.
         at: u64 = "at",
-        key: PublicKey = "key",
+        /// Its author, whose key travels beside.
+        by: Id = "by",
         seal: ShownSeal = "seal",
         command: ShownCommand = "command",
         approval: Way = "approval",
@@ -127,7 +128,7 @@ impl ShownEntry {
             return None;
         }
         let s = &self.seal;
-        let id = entry_id(log, domain, &principal_id(&self.key), self.at, &root);
+        let id = entry_id(log, domain, &self.by, self.at, &root);
         let copy = s.sealing.map_or(id, |sealing| pair(&used_for("sent"), &id, &sealing));
         if s.index >= s.count || s.path.len() > MOST_BESIDE {
             return None;

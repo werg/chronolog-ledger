@@ -22,15 +22,15 @@ pub mod host;
 pub mod things;
 pub mod world;
 
-/// The suites' double of a signature, the same relation as Lean's: they have no keys to sign with.
+/// The suites' double of a signature, the same relation as Lean's: they have no keys to sign with, and go by ids.
 pub struct Double;
-pub fn double(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
+pub fn double(by: &[u8], message: &[u8], signature: &[u8]) -> bool {
     let (hash, rest) = signature.split_at(32);
-    hash == sha256(&[key, message].concat()) && rest.iter().all(|b| *b == 0)
+    hash == sha256(&[by, message].concat()) && rest.iter().all(|b| *b == 0)
 }
 impl Host for Double {
-    fn verify(&self, key: &[u8], message: &[u8], signature: &[u8]) -> Rule<bool> {
-        Ok(double(key, message, signature))
+    fn verify(&self, by: &Id, message: &[u8], signature: &[u8]) -> Rule<bool> {
+        Ok(double(by, message, signature))
     }
     fn ask(&self, module: &Module, message: &[u8]) -> Rule<Option<Vec<u8>>> {
         Ok(match module {
@@ -50,8 +50,8 @@ struct Found {
 #[derive(Default)]
 struct Noting(RefCell<Found>);
 impl Host for Noting {
-    fn verify(&self, key: &[u8], message: &[u8], signature: &[u8]) -> Rule<bool> {
-        Double.verify(key, message, signature)
+    fn verify(&self, by: &Id, message: &[u8], signature: &[u8]) -> Rule<bool> {
+        Double.verify(by, message, signature)
     }
     fn ask(&self, module: &Module, message: &[u8]) -> Rule<Option<Vec<u8>>> {
         let said = Double.ask(module, message)?;
@@ -211,7 +211,6 @@ fn judge(q: &Request, s: &Step, noted: &Noting) -> Option<(Answer, Writes)> {
     };
     let call = Call {
         effective_time_ms: s.fact.at_ms,
-        keys: &x.transaction.keys,
         author: s.fact.author.as_ref(),
         programs: if s.open { Programs::Open } else { Programs::Genesis },
         max_fuel: s.max_fuel,
@@ -339,7 +338,7 @@ fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown:
         let home = q.checkable.then(|| Checkable { home: Home { log_id: [0; 32], domain_id: q.domain_id.clone() } });
         let programs = if s.open { Programs::Open } else { Programs::Genesis };
         let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, programs, checkable: home });
-        let place = host::Place { log: q.log_id, domain: q.domain_id.to_string(), creator: vec![], module: host::MODULE, config, keys: vec![] };
+        let place = host::Place { log: q.log_id, domain: q.domain_id.to_string(), creator: [0; 32], module: host::MODULE, config, keys: vec![] };
         let fact = host::Fact { id: s.fact.id, at_ms: s.fact.at_ms, author: s.fact.author.as_ref().map(|key| key.to_vec()), payload: s.payload.to_vec() };
         host.said = Some(Vec::new());
         let most = host.bound(&place, &[&fact.payload])[0].0;

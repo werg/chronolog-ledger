@@ -149,9 +149,10 @@ interface IntentBody {
 interface TransitionIntent { body: IntentBody; signatures: (Uint8Array | null)[] }   // one place for each signer, in order
 ```
 
-**One signature where one is enough.** The entry's id covers the log, the domain, the author, the date and the whole transaction, and the author signs it. So if the author is one of `signers`, that signature counts for the body too: their place in `signatures` is `null`, and has to be (`auth:signed_twice`), so there is one way to write it. In any other place `null` is refused (`auth:not_signed`). Their key comes with the entry and not in `keys`, also for a statement of theirs. Whoever signs beside them signs the body. So does whoever lets somebody else enter it, and the one who enters it then need not be a signer.
+**One signature where one is enough.** The entry's id covers the log, the domain, the author, the date and the whole transaction, and the author signs it. So if the author is one of `signers`, that signature counts for the body too: their place in `signatures` is `null`, and has to be (`auth:signed_twice`), so there is one way to write it. In any other place `null` is refused (`auth:not_signed`). Whoever signs beside them signs the body. So does whoever lets somebody else enter it, and the one who enters it then need not be a signer.
 
-- The kernel takes who the author is from the host, as it takes every verdict on a signature (Spec 11 §2). In a private domain that is the author inside the envelope. A step that is shown elsewhere shows its entry, from which the judge tells the same ([Spec 07 §3.1.1](07-DISPUTES.md)).
+- **Everybody is named by their id, and no key is in a transaction.** The log keeps each key once, and a replica holds an entry only when it has the keys of all who signed something in it. Whoever signs here for the first time brings theirs beside the entry, or under its seal in a private ledger, so that nobody else sees who pays.
+- The kernel asks the host whether a signature is one of this id's, and takes who the author is from it too (Spec 11 §2). In a private domain that is the author inside the envelope. A step that is shown elsewhere shows its entry, from which the judge tells the same ([Spec 07 §3.1.1](07-DISPUTES.md)).
 - **To enter a transaction that names one as a signer is to agree to it.** The entry says so in a part of its own that names the command (`approved`). So whatever enters entries for a person shows them this one before, as `Wallet.send` does, and puts in nothing but what was shown.
 
 **What is to happen once.** `once` names an intention and the account where its mark lies: one of the signers, or a thing that is asked and *whose answer takes it* (`once:not_by_its_account`), so nobody can use up what somebody else may want to carry out. An id made from a bill's number can be guessed, and whoever has some small right at an account must not be able to block that bill ([Spec 14](14-TOPICS.md) §3). An `account` takes it for what its members or helpers decided, and no other contract of the kit takes any. Where nobody has to sign, such as when anybody closes something that ran out, whoever enters the transaction is named as its signer. Their signature on the entry counts for that, so it costs nothing. A second try is refused (`once:done`), whoever signs it, with whichever statements and other change. The first four bytes of `once.id` are the minute until which it can be tried, or `ff ff ff ff` for ever. With a minute, `validUntilMs` is no later than that (`once:window`), and it lies no further ahead than a period (`once:too_far`).
@@ -205,9 +206,7 @@ Stage 1  Form
   asks within their bounds, each thing once                           ask:malformed
   it was not carried out before                                       once:done
 Stage 2  Signatures
-  each signer signed the body or else the entry, and never both; the
-  key hashes to them                                                  auth:not_signed | auth:signed_twice | auth:unknown_principal |
-                                                                      auth:invalid_signature
+  each signer signed the body or else the entry, and never both       auth:not_signed | auth:signed_twice | auth:invalid_signature
   each named statement: digest, ledger, shape, and every signature    statement:mismatch | statement:wrong_domain | statement:malformed
 Stage 3  Reads
   each thing is there and has the program its asker agreed to         ask:absent | ask:other_program
@@ -240,15 +239,15 @@ Everything whose size the sender chooses costs replicas work, not only programs.
 
 | What | Price |
 |---|---:|
-| The transition itself | 5,000 |
-| Each byte of the intent, the keys, the statements and the imports, once and then once more for each ask. Every signature brings 3,309 of them | 1 |
+| An entry, also one that cannot be read | 5,000 |
+| Each byte of the intent, the statements and the imports, once and then once more for each ask. Every signature brings 3,309 of them | 1 |
 | Each byte of evidence | 3 |
 | Each row, take, want, definition and import, and each row that an ask reads, may pay or may lay | 1,000 |
 | Each ask, and each program added | 40,000 |
 | Each unit that an ask names, used or not | 1 |
 | Evidence that shows a step or a refusal of another ledger ([Spec 07](07-DISPUTES.md)) | 4,000,000 |
 
-* **All of it is known from the bytes** (`fuel_counted`), before anything is looked up. So whoever orders knows it, and keeps the sum in bounds for each batch and each author. That decides when something gets in, and never what comes out. What can't be read counts its bytes. Nothing past stage 1 counts more than the binding allows (`fuel_bounded`).
+* **All of it is known from the bytes** (`fuel_counted`), before anything is looked up. So whoever orders knows it, and keeps the sum in bounds for each batch and each author. That decides when something gets in, and never what comes out. What costs too much by its bytes alone is not read, and what can't be read counts them and the entry. Nothing past stage 1 counts more than the binding allows (`fuel_bounded`).
 * **A shown step always costs the same.** This ledger cannot count a transaction whose form it need not know, and must not believe another program's count.
 * **How much memory it takes** is told from the bytes too (`size.rs`, `room`): 16 MiB, 8 bytes for each byte, and 256 KiB for each row it can reach.
 * **What a unit is worth** is measured, not proved: `conformance/work.test.ts` runs the transitions of `bad-transactions.ts`, made to take as much as they can for what they count, through the metered module.

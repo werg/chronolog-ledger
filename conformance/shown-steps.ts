@@ -12,7 +12,7 @@ export const shownToHome = (all: readonly Scenario[]): Scenario[] => verifying(f
   const { maxFuel, programs } = s.binding, rules = rulesOf(LEDGER, ledgerConfig({ maxFuel, programs, checkable: { home: { logId: AWAY.logId, domainId: AWAY.domainId } } }))
   const start = LedgerState.from(s.rows()), h = new History(rules, start, 0n, () => LedgerState.from([]))
   // Somebody who has no part in it enters what no author signed
-  const add = (step: Step) => h.add(Transaction.decode(step.transaction), { atMs: step.time, entry: enter(LEDGER, step.transaction, step.author ? { publicKey: step.author, sign: m => fixtureSign(step.author!, m) } : fixtureSigner(9), step.time) }, step.evidence)
+  const add = (step: Step) => h.add(Transaction.decode(step.transaction), { atMs: step.time, entry: enter(LEDGER, step.transaction, step.author ? { principalId: step.author, sign: m => fixtureSign(step.author!, m) } : fixtureSigner(9), step.time) }, step.evidence)
   const last = s.steps.at(-1)!
   let shown
   try {

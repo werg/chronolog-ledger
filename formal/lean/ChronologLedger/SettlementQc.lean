@@ -8,14 +8,13 @@ namespace ChronologLedger
 
 structure CommitteeMember where
   principalId : PrincipalId
-  pubKey : ByteArray
   weight : Nat
 
 abbrev CommitteeConfig := List CommitteeMember
 
 /-- The most members a committee may have. -/
 abbrev maxCommittee : Nat := 58
-/-- Names a committee by the ids and weights of its members. An id is the hash of a key, so the keys need not be in it. -/
+/-- Names a committee by the ids and weights of its members. -/
 def committeeHash (members : CommitteeConfig) : Digest32 :=
   prefixedHash "chronolog-ledger/committee/v3" (members.foldl (fun out m => out ++ m.principalId ++ bigEndian 8 m.weight) .empty)
 
@@ -71,6 +70,6 @@ def verifyCertified (verify : VerifySignature) (x : Certified) : Result Unit := 
   require (signers.length = x.certificate.signatures.length) "qc:sig_count_mismatch"
   require (total * 2 < (signers.map (·.weight)).sum * 3) "qc:insufficient_weight"
   let message ← x.attestation.message
-  each (fun p => require (verify p.1.pubKey message p.2 = true) "qc:invalid_signature") (signers.zip x.certificate.signatures)
+  each (fun p => require (verify p.1.principalId message p.2 = true) "qc:invalid_signature") (signers.zip x.certificate.signatures)
 
 end ChronologLedger

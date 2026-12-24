@@ -24,7 +24,7 @@ describe('accounts', () => {
     expect(l.outcome(send(71n))).toBe(LITTLE)
     // The same with another's signature in place of hers
     const t = l.transaction(send(1n)), body = { ...t.intent.body, signers: [b] }
-    expect(l.run({ ...t, intent: signIntent({ ...body, once: { ...body.once, at: b } }, all), keys: [bob.publicKey] }).code).toBe('row:not_signed')
+    expect(l.run({ ...t, intent: signIntent({ ...body, once: { ...body.once, at: b } }, all) }).code).toBe('row:not_signed')
     // One after the other in one transaction, and all or none
     const split = (...n: bigint[]) => payAll(a, n.map((x, i) => ({ ...send(x).takes![0]!, resourceId: world().ku.resourceId, amount: x, to: [b, c, d][i]! })))
     expect(l.outcome(split(30n, 30n, 11n))).toBe(LITTLE)

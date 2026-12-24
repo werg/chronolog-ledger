@@ -28,8 +28,8 @@ impl Random {
 }
 
 /// The suites' double of a signature: they have no keys to sign with.
-pub fn sign(key: &[u8], message: &[u8]) -> Vec<u8> {
-    let mut signature = sha256(&[key, message].concat()).to_vec();
+pub fn sign(by: &[u8], message: &[u8]) -> Vec<u8> {
+    let mut signature = sha256(&[by, message].concat()).to_vec();
     signature.resize(3309, 0);
     signature
 }
@@ -38,7 +38,7 @@ pub fn sign(key: &[u8], message: &[u8]) -> Vec<u8> {
 pub struct Place {
     pub log: Id,
     pub domain: String,
-    pub creator: Vec<u8>,
+    pub creator: Id,
     pub module: Id,
     pub config: Vec<u8>,
     /// Number, and what every topic's own two secrets are made from; the last one is written with.
@@ -139,7 +139,6 @@ impl Known {
         node
     }
 }
-/// Whether a signature by a key is one for a message.
 /// The hash by which a ledger's rules name the program that is here. Any other is one that nobody has.
 pub const MODULE: Id = [7; 32];
 /// What the program here answers when another ledger asks it. It has the same host to ask, and nothing of the state.
@@ -148,7 +147,8 @@ pub fn other(verify: Verify, message: &[u8]) -> Option<Vec<u8>> {
     let answer = host.send(&nothing, message);
     Some(if kind(&answer) == "ready" { host.next(&nothing) } else { answer })
 }
-pub type Verify = fn(key: &[u8], message: &[u8], signature: &[u8]) -> bool;
+/// Whether a signature is one of `by` for a message. The host has their key, or finds it.
+pub type Verify = fn(by: &[u8], message: &[u8], signature: &[u8]) -> bool;
 /// One instance with the names it uses.
 pub struct Host {
     program: Program,
@@ -182,7 +182,7 @@ pub type Runs = fn(module: &[u8], units: u32, message: &[u8]) -> Option<Vec<u8>>
 impl Default for Host {
     fn default() -> Self {
         Self {
-            program: Program::default(), known: Known::default(), verify: |key, message, signature| sign(key, message) == signature, runs: crate::things::run, open: Vec::new(), facts: 1, others: HashMap::new(), modules: HashMap::new(),
+            program: Program::default(), known: Known::default(), verify: |by, message, signature| sign(by, message) == signature, runs: crate::things::run, open: Vec::new(), facts: 1, others: HashMap::new(), modules: HashMap::new(),
             given: 0, late: 0, asked: 0, checked: 0, said: None, mistakes: None, gives_up: false,
         }
     }
@@ -245,8 +245,8 @@ impl Host {
             type Need = (usize, Id, Option<Id>, Option<u32>, bool);
             let nodes: Vec<Need> = f.maps("nodes", |n| Ok((n.get::<u32>("topic")? as usize, n.get("digest")?, n.some("from")?, n.some("at")?, n.some("wrong")?.unwrap_or(false)))).unwrap();
             let signatures: Vec<bool> = f.maps("signatures", |s| {
-                let (key, message, signature) = (s.bytes("key")?, s.bytes("message")?, s.bytes("signature")?);
-                Ok((self.verify)(key, message, signature))
+                let (by, message, signature) = (s.bytes("by")?, s.bytes("message")?, s.bytes("signature")?);
+                Ok((self.verify)(by, message, signature))
             }).unwrap();
             for bytes in f.list("modules", |r| Ok(r.bytes()?.to_vec())).unwrap() {
                 // Each once

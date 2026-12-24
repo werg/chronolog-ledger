@@ -2,7 +2,7 @@
 use chronolog_tree::hash::{node, pair};
 use ledger::cbor::encode;
 use ledger::entry::{approval_part, command_part, entry_id, leaf, plain, signed, used_for, ShownCommand, ShownEntry, ShownSeal, Way};
-use ledger::ids::{principal_id, Id, PublicKey};
+use ledger::ids::Id;
 
 /// An entry with one command and what else its author put into it, each part as its CBOR in the order of the entry.
 pub struct Made {
@@ -48,19 +48,19 @@ impl Made {
     }
 }
 /// The entry in which somebody brings `payload` and agrees to it, still without a signature, and what is to be signed for it.
-pub fn entry(log: &Id, domain: &str, key: &PublicKey, at: u64, topic: &str, payload: &[u8]) -> (Id, Vec<u8>, ShownEntry) {
-    let seed = plain(&[&key[..], payload, &encode(&at)].concat());
+pub fn entry(log: &Id, domain: &str, by: &Id, at: u64, topic: &str, payload: &[u8]) -> (Id, Vec<u8>, ShownEntry) {
+    let seed = plain(&[&by[..], payload, &encode(&at)].concat());
     let input = encode(&std::rc::Rc::<[u8]>::from(payload));
     let command = command_part(topic, "transition", &input, None);
     let approval = approval_part(&[leaf_of(&seed, 0, &command)]);
     let made = parts(&seed, &[command, approval]);
     let shown = ShownEntry {
         at,
-        key: key.clone(),
+        by: *by,
         seal: ShownSeal { path: Vec::new(), count: 1, index: 0, sealing: None, signature: Vec::new().into() },
         command: ShownCommand { way: made.way(0), fuel: None, name: "transition".into(), topic: topic.into() },
         approval: made.way(1),
     };
-    let id = entry_id(log, domain, &principal_id(key), at, &made.root);
+    let id = entry_id(log, domain, by, at, &made.root);
     (id, signed(1, &id), shown)
 }

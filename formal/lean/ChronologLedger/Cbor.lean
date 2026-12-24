@@ -187,10 +187,6 @@ def prefixedHash (tag : String) (payload : ByteArray) : Digest32 := sha256 (tag.
 def prefixedCbor (tag : String) (v : CborVal) : Result Digest32 :=
   (encodeLedgerCbor v).map (prefixedHash tag)
 
-/-- Who has this key: the hash of its scheme and of the key, as canonical CBOR (`["ml-dsa-65", key]`). A key of another length has no id that anybody uses. -/
-def principalId (key : ByteArray) : Digest32 :=
-  prefixedHash "chronolog/principal/v2" (⟨#[0x82, 0x69]⟩ ++ "ml-dsa-65".toUTF8 ++ ⟨#[0x59, 0x07, 0xa0]⟩ ++ key)
-
 /-- The thing that begins with ask `index` of a transition. -/
 def thingId (tx : Digest32) (index : Nat) : Digest32 := prefixedHash "chronolog-ledger/thing/v1" (tx ++ uint32be index)
 /-- The row that lies at place `index` among those a transition lays. -/

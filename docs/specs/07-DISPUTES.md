@@ -109,7 +109,7 @@ If every step of a claim holds, `claim.to` is reachable from `claim.from` by the
 
 #### 3.1.1 A step shows its entry
 
-A step says of its entry only what cannot be told from the rules, the transaction and the key: the date its author gave it, the author's key, the topic, name and fuel limit of the command, the salts and digests that lead from the command and from the approval to the entry's root, and the signature with its place among those signed together (`ShownEntry`, `packages/core/src/findings.ts`).
+A step says of its entry only what cannot be told from the rules and the transaction: the date its author gave it, the author's id, the topic, name and fuel limit of the command, the salts and digests that lead from the command and from the approval to the entry's root, and the signature with its place among those signed together (`ShownEntry`, `packages/core/src/findings.ts`).
 
 **Nothing of it is taken at its word.** The kernel writes down what the entry must have said, hashes that in Chronolog's format (its `docs/ENTRY_FORMAT.md`), and asks whether the author's signature is on the result (`crates/ledger/src/entry.rs`). So these hold, or it is no step:
 

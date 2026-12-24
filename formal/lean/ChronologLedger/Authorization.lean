@@ -14,25 +14,13 @@ namespace ChronologLedger
 
 /-! ## Signatures -/
 
-/-- A key that hashes to the principal. -/
-def HasKey (c : BatchContext) (p : PrincipalId) (key : ByteArray) : Prop := c.keys.lookup p = some key ∧ principalId key = p
-theorem keyOf_ok {c : BatchContext} {p : PrincipalId} {key : ByteArray} (h : keyOf c p = .ok key) : HasKey c p key := by
-  unfold keyOf at h
-  split at h
-  · rename_i found
-    simp only [bind_ok, require_ok, Except.ok.injEq] at h
-    obtain ⟨_, ⟨_, own⟩, rfl⟩ := h
-    exact ⟨found, own⟩
-  · cases h
-
-/-- A signature the transition's context accepts, by a key of the principal. -/
-def Signed (c : BatchContext) (message : Digest32) (p : PrincipalId) (sig : ByteArray) : Prop :=
-  ∃ key, HasKey c p key ∧ c.verify key message sig = true
+/-- A signature of the principal's, by the word of whoever has their key. -/
+def Signed (c : BatchContext) (message : Digest32) (p : PrincipalId) (sig : ByteArray) : Prop := c.verify p message sig = true
 /-- `p` agreed to the transition: they signed its body, or the entry that carries it, which covers the body too. -/
 def Agreed (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (p : PrincipalId) : Prop :=
-  (∃ sig, some sig ∈ tx.signatures ∧ Signed c (sigPayload s.logId s.domainId a.prepared.id) p sig) ∨ (c.author = some p ∧ ∃ key, HasKey c p key)
+  (∃ sig, some sig ∈ tx.signatures ∧ Signed c (sigPayload s.logId s.domainId a.prepared.id) p sig) ∨ c.author = some p
 
-/-- **Every signer agreed to this transition**, for this ledger, by a key of theirs. -/
+/-- **Every signer agreed to this transition**, for this ledger. -/
 theorem signers_signed {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted}
     (h : transition c s tx = .accepted a) : ∀ p ∈ tx.body.signers, Agreed c s tx a p := by
   have st := accepted_stages h
@@ -49,11 +37,9 @@ theorem signers_signed {c : BatchContext} {s : LedgerState} {tx : TransitionInte
   split at one
   · rename_i sig is
     simp only [bind_ok, require_ok, checkSignature] at one
-    obtain ⟨_, _, key, may, _, verified⟩ := one
-    exact .inl ⟨sig, is ▸ List.getElem_mem lt, key, keyOf_ok may, by rw [← formed.home.1, ← formed.home.2]; exact verified⟩
-  · simp only [bind_ok, require_ok] at one
-    obtain ⟨_, author, key, may, _⟩ := one
-    exact .inr ⟨author, key, keyOf_ok may⟩
+    obtain ⟨_, _, _, verified⟩ := one
+    exact .inl ⟨sig, is ▸ List.getElem_mem lt, by rw [← formed.home.1, ← formed.home.2]; exact verified⟩
+  · exact .inr (require_ok.mp one)
 
 /-- **Nobody's signature stands twice**, in the body and on the entry: a transition has one form for each way to sign it. -/
 theorem author_unsigned {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a)
@@ -73,9 +59,7 @@ theorem author_unsigned {c : BatchContext} {s : LedgerState} {tx : TransitionInt
     obtain ⟨_, no, _⟩ := one
     simp [is, no]
   · rename_i is
-    simp only [bind_ok, require_ok] at one
-    obtain ⟨_, author, _⟩ := one
-    simp [is, author]
+    simp [is, require_ok.mp one]
 
 /-- **Every statement a transition relies on was signed by all its signers**, for this ledger. -/
 theorem statements_signed {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (h : transition c s tx = .accepted a) :
@@ -92,10 +76,7 @@ theorem statements_signed {c : BatchContext} {s : LedgerState} {tx : TransitionI
   obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hp
   have lt : i < st.signatures.length := shape.2.2.2.1 ▸ (List.getElem?_eq_some_iff.mp hi).1
   have one := signed (p, st.signatures[i]) (List.mem_of_getElem? (List.getElem?_zip_eq_some.mpr ⟨hi, List.getElem?_eq_getElem lt⟩))
-  refine ⟨st.signatures[i], ?_⟩
-  simp only [checkSignature, bind_ok, require_ok] at one
-  obtain ⟨key, may, _, verified⟩ := one
-  exact ⟨key, keyOf_ok may, verified⟩
+  exact ⟨st.signatures[i], (require_ok.mp one).2⟩
 
 /-! ## Leave -/
 

@@ -9,8 +9,8 @@ use crate::judge::CHECKABLE_FUEL;
 use crate::types::{IntentBody, TransitionIntent};
 use alloc::rc::Rc;
 
-/// The transition by itself, with its mark, and the key of whoever entered it, which is no part of its bytes.
-pub const TRANSITION: u64 = 5_000;
+/// An entry by itself, also one that cannot be read: its signature, what the ledger goes by, and its mark.
+pub const ENTRY: u64 = 5_000;
 /// Reading and hashing a byte. It covers the signatures too: each needs 3,309 bytes of its own.
 pub const BYTE: u64 = 1;
 /// A byte of evidence, which may be a great many small steps.
@@ -21,11 +21,11 @@ pub const ROW: u64 = 1_000;
 pub const UNIT: u64 = 500;
 /// Making an instance of a program, or taking in a new one. Each thing that is asked is shown all that the transition brings, so its bytes count once more for each.
 pub const ASK: u64 = 40_000;
-/// The work of a transition that brings `bytes`, without evidence. Everybody pays for the work they name, so that no count rests on how a program was run.
+/// The work of a transition that brings `bytes`, beside what they cost anyway. Everybody pays for the work they name, so that no count rests on how a program was run.
 fn work(b: &IntentBody, bytes: usize) -> u64 {
     let rows = b.rows.len() + b.takes.len() + b.wants.len() + b.definitions.len() + b.imports.len();
     let asked: u64 = b.asks.iter().map(|x| ASK + u64::from(x.units) + ROW * (u64::from(x.lays) + x.pays.len() as u64 + x.reads.len() as u64)).sum();
-    asked + TRANSITION + BYTE * bytes as u64 * (1 + b.asks.len() as u64) + ROW * rows as u64 + ASK * b.programs.len() as u64
+    asked + BYTE * bytes as u64 * b.asks.len() as u64 + ROW * rows as u64 + ASK * b.programs.len() as u64
 }
 
 /// What stands under `name`, if these bytes are a value and that a map.
@@ -53,14 +53,14 @@ fn shown_cost(evidence: &[u8]) -> u64 {
     }
 }
 
-/// What the bytes alone cost: a transition over the ledger's limit with them is not even decoded. `bytes` is
-/// all it brings beside evidence: the intent, the keys, the statements and the imports.
+/// What an entry costs by its bytes alone: one over the ledger's limit with them is not even decoded. `bytes` is
+/// all it brings beside evidence: the intent, the statements and the imports.
 pub fn of_bytes(bytes: usize, evidence: &[Rc<[u8]>]) -> u64 {
-    BYTE * bytes as u64 + EVIDENCE_BYTE * evidence.iter().map(|e| e.len() as u64).sum::<u64>()
+    ENTRY + BYTE * bytes as u64 + EVIDENCE_BYTE * evidence.iter().map(|e| e.len() as u64).sum::<u64>()
 }
 /// The whole count.
 pub fn count(b: &IntentBody, bytes: usize, evidence: &[Rc<[u8]>]) -> u64 {
-    work(b, bytes) + of_bytes(0, evidence) + evidence.iter().map(|e| shown_cost(e)).sum::<u64>()
+    of_bytes(bytes, evidence) + work(b, bytes) + evidence.iter().map(|e| shown_cost(e)).sum::<u64>()
 }
 /// The most a transition can count, told from its bytes alone, before anything is checked and whatever they are
 /// (`bound_holds`). Who puts transitions in order keeps the sum of these in bounds.

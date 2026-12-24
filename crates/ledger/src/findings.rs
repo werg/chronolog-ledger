@@ -2,7 +2,7 @@
 //! one state to another, or that a state refuses a transaction.
 use crate::cbor::{decode, decode_part, encode};
 use crate::entry::ShownEntry;
-use crate::ids::{prefixed, DomainId, Id, PublicKey};
+use crate::ids::{prefixed, DomainId, Id};
 use crate::imports::{ImportedRow, LedgerImport};
 use crate::quorum::Certified;
 use crate::types::{IntentBody, SignedStatement, TransitionIntent};
@@ -27,9 +27,8 @@ pub fn rules_hash(encoded: &[u8]) -> Id {
 }
 
 record! {
-    /// A transaction and all it brings, apart from when and in which fact it came.
+    /// A transaction and all it brings, apart from when and in which fact it came. Whoever signs is named by id, and their keys are the log's business.
     Transaction {
-        keys: Vec<PublicKey> = "keys",
         intent: TransitionIntent = "intent",
         imports: Vec<LedgerImport> = "imports",
         statements: Vec<SignedStatement> = "statements",

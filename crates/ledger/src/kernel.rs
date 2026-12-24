@@ -4,7 +4,7 @@
 use crate::accounts;
 use crate::ask::{self, Question, ShownAsk, ShownDefinition, ShownImport, ShownRow, ShownStatement, ShownTake, Thing};
 use crate::findings::FINDING;
-use crate::ids::{principal_id, row_id, signed_payload, Id, PublicKey, Signature};
+use crate::ids::{row_id, signed_payload, Id, Signature};
 use crate::imports::{Imported, LedgerImport};
 use crate::state::{require, Add, Balance, Code, Fault, Host, OrRefuse, Rule, State, Stop, Table, Topic, Writes};
 use crate::supply::{self, check_descriptor, strictly_sorted, Definitions};
@@ -39,10 +39,8 @@ pub struct Call<'a> {
     /// and it never goes back from one entry to the next (Spec 11 §2). It is never a field of the transaction, or an old date would bring back
     /// what has run out.
     pub effective_time_ms: u64,
-    /// The keys the transition brings. An id is the hash of its key, so a key proves itself.
-    pub keys: &'a [PublicKey],
-    /// The key that signed the entry, by the host's word like every other signature. None if nobody's counts for what the entry carries.
-    pub author: Option<&'a PublicKey>,
+    /// Who signed the entry, by the host's word like every other signature. None if nobody's counts for what the entry carries.
+    pub author: Option<&'a Id>,
     pub programs: Programs,
     pub max_fuel: u64,
     /// The statements and imports the fact carries, in the order the intent names them.
@@ -52,7 +50,7 @@ pub struct Call<'a> {
     pub findings: Option<Findings<'a>>,
     /// What follows from the transaction and its evidence.
     pub named: &'a Named,
-    /// How many bytes the fact brings beside evidence: the intent, the keys, the statements and the imports.
+    /// How many bytes the fact brings beside evidence: the intent, the statements and the imports.
     pub bytes: usize,
     /// Whether this ledger's steps can be shown to others, so that their size is bounded.
     pub checkable: bool,
@@ -114,19 +112,13 @@ fn is_finding(core: &StatementCore) -> bool {
 /// Stage 2: every signature the transition relies on, its own and those of the statements it names.
 fn authenticate<'a>(intent: &TransitionIntent, tx: &Id, call: &Call<'a>, host: &impl Host) -> Rule<Vec<(Id, &'a StatementCore)>> {
     let b = &intent.body;
-    let keys: Vec<(Id, &PublicKey)> = call.author.into_iter().chain(call.keys).map(|k| (principal_id(k), k)).collect();
-    let known = |who: &Id| keys.iter().find(|(id, _)| id == who).map(|(_, key)| *key).or_refuse("auth:unknown_principal");
-    let check = |who: &Id, message: &Id, signature: &Signature| require(host.verify(known(who)?, message, signature)?, "auth:invalid_signature");
-    let author = call.author.map(|k| principal_id(k));
+    let check = |who: &Id, message: &Id, signature: &Signature| require(host.verify(who, message, signature)?, "auth:invalid_signature");
     let payload = signed_payload(&b.log_id, &b.domain_id, tx);
     for (who, signature) in b.signers.iter().zip(&intent.signatures) {
         match signature {
-            Some(_) if author.as_ref() == Some(who) => return Err(Stop::Refused("auth:signed_twice".into())),
+            Some(_) if call.author == Some(who) => return Err(Stop::Refused("auth:signed_twice".into())),
             Some(signature) => check(who, &payload, signature)?,
-            None => {
-                require(author.as_ref() == Some(who), "auth:not_signed")?;
-                known(who)?;
-            }
+            None => require(call.author == Some(who), "auth:not_signed")?,
         }
     }
     require(call.statements.len() == b.statements.len(), "statement:mismatch")?;

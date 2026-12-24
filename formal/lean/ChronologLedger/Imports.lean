@@ -82,7 +82,6 @@ def checkImport (verify : VerifySignature) (commits : Commitment) (x : LedgerImp
 /-- What a fact brings: an intent, and what it relies on. -/
 structure Transaction where
   intent : TransitionIntent
-  keys : List ByteArray
   statements : List SignedStatement
   imports : List LedgerImport
 

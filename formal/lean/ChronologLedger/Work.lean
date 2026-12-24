@@ -12,8 +12,8 @@ past what whoever orders was told before anything was checked (`bound_holds`).
 
 namespace ChronologLedger
 
-/-- The transition by itself, with its mark, and the key of whoever entered it. -/
-def transitionWork : Nat := 5000
+/-- An entry by itself, also one that cannot be read: its signature, what the ledger goes by, and its mark. -/
+def entryWork : Nat := 5000
 /-- Reading and hashing a byte. It covers the signatures too: each needs 3,309 bytes of its own. -/
 def byteWork : Nat := 1
 /-- A byte of evidence, which may be a great many small steps. -/
@@ -31,10 +31,10 @@ def Ask.rows (a : Ask) : Nat := a.lays + a.pays.length + a.reads.length
 /-- The rows a transition names beside those of its asks: those it takes from, takes and wants, definitions and imports. -/
 def IntentBody.rows (b : IntentBody) : Nat :=
   b.sources.length + b.takes.length + b.wants.length + b.definitions.length + b.imports.length
-/-- The work of a transition that brings `bytes`, without evidence. Everybody pays for the work they name, so that no count rests on
+/-- The work of a transition that brings `bytes`, beside what they cost anyway. Everybody pays for the work they name, so that no count rests on
     how a program was run. -/
 def IntentBody.work (b : IntentBody) (bytes : Nat) : Nat :=
-  transitionWork + byteWork * bytes * (1 + b.asks.length) + rowWork * b.rows + askWork * b.programs.length +
+  byteWork * bytes * b.asks.length + rowWork * b.rows + askWork * b.programs.length +
   (b.asks.map fun a => askWork + a.units + rowWork * a.rows).sum
 
 /-- Whether evidence shows a step or a refusal: whoever is shown it runs it. -/
@@ -43,15 +43,16 @@ def showsStep (evidence : ByteArray) : Bool := match decodeLedgerCbor evidence w
     | some (.text kind) => kind == "step" || kind == "refused"
     | _ => false
   | .error _ => false
-/-- What a piece of evidence costs: its bytes, and the most that the step it shows may take. That is always the same:
+/-- What a piece of evidence costs beside its bytes: the most that the step it shows may take. That is always the same:
     this ledger cannot count a transaction whose form it need not know, and must not believe another program's count. -/
-def evidenceCost (evidence : ByteArray) : Nat :=
-  evidenceWork * evidence.size + if showsStep evidence then maxCheckable else 0
+def shownCost (evidence : ByteArray) : Nat := if showsStep evidence then maxCheckable else 0
 
-/-- What bytes alone cost, all a transition brings: over the ledger's limit with it, it is not even decoded. -/
-def bytesCost (bytes : Nat) (evidence : List ByteArray) : Nat := byteWork * bytes + evidenceWork * (evidence.map (·.size)).sum
+/-- What an entry costs by its bytes alone, all that it brings: over the ledger's limit with it, it is not even decoded. -/
+def bytesCost (bytes : Nat) (evidence : List ByteArray) : Nat :=
+  entryWork + byteWork * bytes + evidenceWork * (evidence.map (·.size)).sum
 /-- The whole count. -/
-def IntentBody.count (b : IntentBody) (bytes : Nat) (evidence : List ByteArray) : Nat := b.work bytes + (evidence.map evidenceCost).sum
+def IntentBody.count (b : IntentBody) (bytes : Nat) (evidence : List ByteArray) : Nat :=
+  bytesCost bytes evidence + b.work bytes + (evidence.map shownCost).sum
 
 /-- The most a transition can count, told from its bytes alone, before anything is checked and whatever they
     are. Who puts transitions in order keeps the sum of these in bounds. -/
@@ -80,17 +81,7 @@ def IntentBody.mostRows (b : IntentBody) (looks : Nat) : Nat :=
 /-- 16 MiB beside the state, 8 bytes for each of the payload's, and 256 KiB for each row with the nodes above it. -/
 def roomFor (bytes rows : Nat) : Nat := 16 * 2 ^ 20 + 8 * bytes + 2 ^ 18 * rows
 
-theorem bytes_counted (b : IntentBody) (bytes : Nat) (evidence : List ByteArray) : bytesCost bytes evidence ≤ b.count bytes evidence := by
-  have each : evidenceWork * (evidence.map (·.size)).sum ≤ (evidence.map evidenceCost).sum := by
-    induction evidence with
-    | nil => simp
-    | cons e es ih =>
-      simp only [List.map_cons, List.sum_cons, Nat.mul_add]
-      exact Nat.add_le_add (Nat.le_add_right _ _) ih
-  have own : byteWork * bytes ≤ b.work bytes := by
-    have : byteWork * bytes ≤ byteWork * bytes * (1 + b.asks.length) := Nat.le_mul_of_pos_right _ (by omega)
-    unfold IntentBody.work
-    omega
-  exact Nat.add_le_add own each
+theorem bytes_counted (b : IntentBody) (bytes : Nat) (evidence : List ByteArray) : bytesCost bytes evidence ≤ b.count bytes evidence :=
+  Nat.le_trans (Nat.le_add_right _ _) (Nat.le_add_right _ _)
 
 end ChronologLedger

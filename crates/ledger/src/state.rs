@@ -258,7 +258,7 @@ pub enum Verdict {
 /// What the rules ask of whoever runs them.
 pub trait Host {
     /// ML-DSA-65. `Fault::Asked` if whoever knows has to be asked first.
-    fn verify(&self, key: &[u8], message: &[u8], signature: &[u8]) -> Rule<bool>;
+    fn verify(&self, by: &Id, message: &[u8], signature: &[u8]) -> Rule<bool>;
     /// What this module says to a message, in a fresh instance that nobody answers anything; none if it says nothing. `Fault::Asked` if whoever runs
     /// it has to be asked first.
     fn ask(&self, module: &Module, message: &[u8]) -> Rule<Option<Vec<u8>>>;

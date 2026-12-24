@@ -6,7 +6,7 @@ use ledger::ask::{Answer, Ask, Puts, StateKey};
 use ledger::cbor::{decode, encode, head, write_bytes, write_text, Cbor};
 use ledger::findings::Transaction;
 use ledger::genesis;
-use ledger::ids::{content_ref, hex, principal_id, row_id, sha256, signed_payload, thing_id, Amount, DomainId, Id, PublicKey};
+use ledger::ids::{content_ref, hex, row_id, sha256, signed_payload, thing_id, Amount, DomainId, Id};
 use ledger::messages::{read_verdict, verdict, Fields, Map};
 use ledger::program::Payload;
 use ledger::rows::{Goes, Laid, Lying, Source, Take, Terms, Until};
@@ -15,20 +15,15 @@ use ledger::types::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 const PEOPLE: usize = 24;
-fn person(n: usize) -> PublicKey {
-    let mut key = vec![n as u8; 1952];
-    key[0] = 200;
-    decode(&encode(&std::rc::Rc::<[u8]>::from(key))).unwrap()
-}
 fn who(n: usize) -> Id {
-    principal_id(&person(n))
+    sha256(&[200, n as u8])
 }
 fn config() -> Map {
     Map::new().text("format", "chronolog-ledger/config/1").number("maxFuel", 4_000_000).text("programs", "open").put("checkable", |out| out.push(0xf6))
 }
 fn place(private: usize) -> Place {
     let key = |n: usize| (n as u32, sha256(&[n as u8, 1]));
-    Place { log: [9; 32], domain: "money".into(), creator: person(0).to_vec(), module: [5; 32], config: config().encode(), keys: (1..=private).map(key).collect() }
+    Place { log: [9; 32], domain: "money".into(), creator: who(0), module: [5; 32], config: config().encode(), keys: (1..=private).map(key).collect() }
 }
 fn asset(place: &Place) -> Id {
     let domain = DomainId::new(&place.domain).unwrap();
@@ -108,10 +103,9 @@ fn transaction(place: &Place, p: Plan) -> Transaction {
         programs: vec![], definitions: vec![], rows, takes, wants: vec![], imports: vec![], statements: vec![], valid_from_ms: None, valid_until_ms: p.until,
         signers: vec![who(p.signer)],
     };
-    let key = person(p.signer);
-    let signature = sign(&key, &signed_payload(&body.log_id, &body.domain_id, &body.tx_id()));
+    let signature = sign(&by, &signed_payload(&body.log_id, &body.domain_id, &body.tx_id()));
     let signatures = vec![decode(&encode(&std::rc::Rc::<[u8]>::from(signature))).unwrap()];
-    Transaction { keys: vec![key], intent: TransitionIntent { body, signatures }, imports: vec![], statements: vec![] }
+    Transaction { intent: TransitionIntent { body, signatures }, imports: vec![], statements: vec![] }
 }
 fn payload(t: &Transaction) -> Vec<u8> {
     encode(&Payload { evidence: vec![], transaction: encode(t).into() })
@@ -177,12 +171,11 @@ fn history(random: &mut Random, place: &Place, count: usize) -> Vec<Fact> {
         // Whoever enters it signs by that, unless they enter it for somebody else
         let author = match random.below(4) {
             0 => None,
-            1 => Some(person(PEOPLE).to_vec()),
+            1 => Some(who(PEOPLE).to_vec()),
             _ => {
-                let key = t.keys.remove(0);
                 // Now and then once too often, which no ledger takes
                 if random.below(12) > 0 { t.intent.signatures = vec![None]; }
-                Some(key.to_vec())
+                Some(t.intent.body.signers[0].to_vec())
             }
         };
         let payload = if random.below(20) == 0 { vec![0xff; 30] } else { payload(&t) };

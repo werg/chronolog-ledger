@@ -1,6 +1,6 @@
 //! A committee's certificate over the state of a ledger it executed.
-use crate::cbor::{encode, head, write_text, Cbor, Read, Reader};
-use crate::ids::{prefixed, principal_id, DomainId, Id, PublicKey, Signature};
+use crate::cbor::encode;
+use crate::ids::{prefixed, DomainId, Id, Signature};
 use crate::state::{refuse, require, Fault, Host, Rule, Stop};
 use crate::record;
 use alloc::{rc::Rc, vec::Vec};
@@ -23,29 +23,7 @@ record! {
     /// A state with what convinces anybody that this committee signed it. Whether to believe the committee is another question.
     Certified { committee: Vec<Member> = "committee", attestation: Attestation = "attestation", certificate: Certificate = "certificate", }
 }
-/// A member, with its id: the hash of its key, which the wire leaves out.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Member {
-    pub key: PublicKey,
-    pub id: Id,
-    pub weight: u64,
-}
-impl Cbor for Member {
-    fn read(r: &mut Reader) -> Read<Self> {
-        r.fields(2)?;
-        r.key("pubKey")?;
-        let key = PublicKey::read(r)?;
-        r.key("weight")?;
-        Ok(Self { id: principal_id(&key), key, weight: r.uint()? })
-    }
-    fn write(&self, out: &mut Vec<u8>) {
-        head(out, 5, 2);
-        write_text(out, "pubKey");
-        self.key.write(out);
-        write_text(out, "weight");
-        self.weight.write(out);
-    }
-}
+record! { Member { weight: u64 = "weight", id: Id = "principalId", } }
 /// The most members a committee may have: as many as fit in the statement by which it hands over.
 pub const MAX_COMMITTEE: usize = 58;
 /// Names a committee by the ids and weights of its members.
@@ -60,7 +38,7 @@ pub fn verify(x: &Certified, host: &impl Host) -> Rule<()> {
     // A host that has to look asks for all of them at once: each time it comes back, everything up to here is done again
     let mut asked = Ok(());
     for (m, s) in signing.iter().zip(&x.certificate.signatures) {
-        match host.verify(&m.key, &message, s) {
+        match host.verify(&m.id, &message, s) {
             Err(Stop::Fault(Fault::Asked)) => asked = Err(Stop::Fault(Fault::Asked)),
             good => require(good?, "qc:invalid_signature")?,
         }

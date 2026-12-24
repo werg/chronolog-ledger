@@ -149,8 +149,9 @@ pub fn payload(transaction: &[u8]) -> Vec<u8> {
 }
 /// What is asked of another ledger's own program about one of its steps. It is not told who made that log, since only a genesis says something of them.
 pub fn judge_message(rules: &LedgerRules, topics: &[TopicRoot], transaction: &[u8], fact: &Fact, shown: &Shown) -> Vec<u8> {
-    let place = Map::new().bytes("log", &rules.log_id).text("domain", &rules.domain_id).bytes("creator", &[]).bytes("module", &rules.module);
-    let author = fact.author.as_ref().map(|key| &key[..]);
+    // Only a genesis asks who made the log
+    let place = Map::new().bytes("log", &rules.log_id).text("domain", &rules.domain_id).bytes("creator", &[0; 32]).bytes("module", &rules.module);
+    let author = fact.author.as_ref().map(|by| &by[..]);
     let fact = Map::new().bytes("id", &fact.id).maybe("author", author).number("atMs", fact.at_ms).bytes("payload", &payload(transaction)).bytes("seal", &[]);
     let message = Map::of("judge").bytes("config", &rules.config).put("place", |out| place.write(out)).put("fact", |out| fact.write(out));
     let message = message.list("topics", topics, |TopicRoot { name, root }, out| Map::new().text("name", name).maybe("root", root.as_ref().map(|id| &id[..])).write(out));

@@ -220,8 +220,8 @@ impl World {
             }
             // An entry in which somebody brings a payload, with nothing yet where its signature goes, and what is to be signed
             "entry" => {
-                let (log, domain, key) = (f.get("log")?, f.text("domain")?, f.get("key")?);
-                let (id, message, entry) = entries::entry(&log, domain, &key, f.get("atMs")?, f.text("topic")?, f.bytes("payload")?);
+                let (log, domain, by) = (f.get("log")?, f.text("domain")?, f.get("by")?);
+                let (id, message, entry) = entries::entry(&log, domain, &by, f.get("atMs")?, f.text("topic")?, f.bytes("payload")?);
                 Map::new().bytes("id", &id).bytes("message", &message).value("entry", &entry).encode()
             }
             // The id of an entry that is shown with this input, and what its author signed; nothing if there is none
@@ -247,7 +247,7 @@ impl World {
     }
 }
 fn place(f: &mut Fields) -> Read<Place> {
-    Ok(Place { log: f.get("log")?, domain: f.text("domain")?.into(), creator: Vec::new(), module: crate::host::MODULE, config: f.bytes("config")?.into(), keys: Vec::new() })
+    Ok(Place { log: f.get("log")?, domain: f.text("domain")?.into(), creator: [0; 32], module: crate::host::MODULE, config: f.bytes("config")?.into(), keys: Vec::new() })
 }
 fn named(key: &[Vec<u8>]) -> Read<ledger::state::Key> {
     let [topic, table, key] = key else { return Err(Malformed) };

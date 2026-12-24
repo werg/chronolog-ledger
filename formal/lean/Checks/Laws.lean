@@ -17,10 +17,9 @@ namespace Checks
 def named (what : String) : Digest32 := sha256 what.toUTF8
 /-- As long as a key of ML-DSA-65, and a signature. The check itself is a parameter of the theorems. -/
 def padded (size : Nat) (end_ : ByteArray) : ByteArray := ⟨Array.replicate (size - end_.size) 0⟩ ++ end_
-def keyOf (name : String) : ByteArray := padded 1952 (named name)
-def signed (key message : ByteArray) : ByteArray := padded 3309 (sha256 (key ++ message))
-def verify : VerifySignature := fun key message signature => signature == signed key message
-def whoIs (name : String) : PrincipalId := principalId (keyOf name)
+def signed (who message : ByteArray) : ByteArray := padded 3309 (sha256 (who ++ message))
+def verify : VerifySignature := fun who message signature => signature == signed who message
+def whoIs (name : String) : PrincipalId := named name
 def done {α : Type} [Inhabited α] : Result α → α
   | .ok a => a
   | .error _ => default
@@ -164,9 +163,9 @@ def forGood (what : String) : Digest32 := ⟨Array.replicate 4 255⟩ ++ (named 
 def until_ (n : Nat) (what : String) : Digest32 := uint32be n ++ (named what).extract 0 28
 def body (who what : String) : IntentBody := { logId := place, domainId := "ledger", once := ⟨whoIs who, forGood what⟩, signers := [whoIs who] }
 /-- Signed by one, beside the entry. -/
-def signedBy (who : String) (b : IntentBody) : TransitionIntent := ⟨b, [some (signed (keyOf who) (sigPayload b.logId b.domainId (done (txId b))))]⟩
-def context (who : String) (atMs : Nat) : BatchContext := {
-  effectiveTimeMs := atMs, keys := [(whoIs who, keyOf who)], maxFuel := maxCheckable, verify, answers, commits := StateTree.commitment limits, bytes := 3000 }
+def signedBy (who : String) (b : IntentBody) : TransitionIntent := ⟨b, [some (signed (whoIs who) (sigPayload b.logId b.domainId (done (txId b))))]⟩
+def context (atMs : Nat) : BatchContext := {
+  effectiveTimeMs := atMs, maxFuel := maxCheckable, verify, answers, commits := StateTree.commitment limits, bytes := 3000 }
 
 /-- Alice pays Bob and the gate, lays a row that Bob may let go until day 1000, and begins a thing with one coin in it. It is her entry, so she signs nothing else. -/
 def pays : TransitionIntent := ⟨{ body "alice" "pays" with
@@ -178,14 +177,14 @@ def pays : TransitionIntent := ⟨{ body "alice" "pays" with
       laid := some ⟨{ by_ := some (placeOf (whoIs "bob")), pay := assetOf coin.resourceId, least := 0, per := 0, until_ := 1000 }, none⟩ },
     { row := 0, amount := many 1, by_ := whoIs "alice", to_ := .ask 0, laid := none }]
   asks := [{ thing := none, program := programName obeys, input := yes [⟨0, some (number_ 3)⟩] [] none, units := 1000, reads := [⟨none, "note".toUTF8⟩] }] }, [none]⟩
-def paysIn : BatchContext := { context "alice" 1000 with author := some (whoIs "alice") }
+def paysIn : BatchContext := { context 1000 with author := some (whoIs "alice") }
 
 /-- More coin, for the gate. It can be tried until minute 10. -/
 def makes : TransitionIntent := signedBy "alice" { body "alice" "makes" with
   once := ⟨whoIs "alice", until_ 10 "makes"⟩, validUntilMs := some 600000
   sources := [.supply ⟨coin.resourceId, none⟩]
   takes := [{ row := 0, amount := many 12, by_ := assetPrincipal coin.resourceId, to_ := .one gate, laid := none }] }
-def makesIn := context "alice" 2000
+def makesIn := context 2000
 
 /-- Bob asks the gate, which gives him some of what it has, makes him a ticket and counts on. -/
 def seat : SupplyOf := ⟨ticket.resourceId, some (named "seat 2")⟩
@@ -194,16 +193,16 @@ def draws : TransitionIntent := signedBy "bob" { body "bob" "draws" with
   asks := [{ thing := some gate, program := programName obeys, units := 1000, reads := [⟨none, "count".toUTF8⟩]
              input := yes [⟨0, some (number_ 2)⟩] [⟨0, many 5, .one (whoIs "bob"), none⟩, ⟨1, many 1, .one (whoIs "bob"), none⟩] none
              pays := [⟨coin.resourceId, some (whoIs "bob")⟩, ⟨seat.what, some (whoIs "bob")⟩] }] }
-def drawsIn := context "bob" 3000
+def drawsIn := context 3000
 
 /-- Another ledger's state, in which a thing says something, signed by its committee. -/
 def away : PrincipalId := named "a thing elsewhere"
 def awayTables : Tables := [((Topic.account away).name, [(Slot.state.key "word".toUTF8, .bytes (number_ 9))])]
 def awayTree : StateTree.Tree := get (StateTree.topicsTree awayTables)
-def members : CommitteeConfig := (["dora", "emil", "fay"].map fun n => ⟨whoIs n, keyOf n, 1⟩).mergeSort fun a b => bytesLT a.principalId b.principalId
+def members : CommitteeConfig := (["dora", "emil", "fay"].map fun n => ⟨whoIs n, 1⟩).mergeSort fun a b => bytesLT a.principalId b.principalId
 def attests : Attestation := ⟨named "another log", "ledger", named "program", committeeHash members, 100, awayTree.digest StateTree.blake⟩
 def word : LedgerImport := {
-  certified := ⟨members, attests, ⟨⟨#[7]⟩, members.map fun m => signed m.pubKey (done attests.message)⟩⟩, row := .state away "word".toUTF8 (number_ 9)
+  certified := ⟨members, attests, ⟨⟨#[7]⟩, members.map fun m => signed m.principalId (done attests.message)⟩⟩, row := .state away "word".toUTF8 (number_ 9)
   proof := shows awayTree [StateTree.textStep (Topic.account away).name, StateTree.bytesStep (Slot.state.key "word".toUTF8)] }
 
 /-- Bob shows it to the gate, which takes another program on it. He relies on what Carol said, defines an asset of his own with 6 of it, and destroys 3 coins. -/
@@ -216,8 +215,8 @@ def brings : TransitionIntent := signedBy "bob" { body "bob" "brings" with
     { row := 1, amount := many 6, by_ := assetPrincipal pebble.resourceId, to_ := .one (whoIs "bob"), laid := none }]
   definitions := [pebble], statements := [toldAs], programs := [obeysMore], imports := [⟨done word.id, 0⟩]
   asks := [{ thing := some gate, program := programName obeys, units := 1000, input := yes [] [] (some (programName obeysMore)) }] }
-def bringsIn : BatchContext := { context "bob" 4000 with
-  keys := [(whoIs "bob", keyOf "bob"), (whoIs "carol", keyOf "carol")], openPrograms := true, imports := [word], statements := [⟨told_, [signed (keyOf "carol") toldAs]⟩] }
+def bringsIn : BatchContext := { context 4000 with
+  openPrograms := true, imports := [word], statements := [⟨told_, [signed (whoIs "carol") toldAs]⟩] }
 
 def script : Script := [(paysIn, pays), (makesIn, makes), (drawsIn, draws), (bringsIn, brings)]
 #guard script.foldl (fun (s, ok) (c, tx) => ((ran c s tx).next, ok && (transition c s tx).code == "accepted")) (first, true) |>.2
@@ -259,7 +258,7 @@ theorem goodAt {i : Nat} (h : Whole_) (p : Plays first (script.take i)) : Good (
 
 applies transition_stays_home by fun h : Goes paysIn (at_ 0) pays => transition_stays_home (ran_ok h)
 /-- Somebody else's signature is none: the state stays as it was. -/
-def forged : TransitionIntent := { pays with signatures := [some (signed (keyOf "bob") (named "x"))] }
+def forged : TransitionIntent := { pays with signatures := [some (signed (whoIs "bob") (named "x"))] }
 #guard (transition { paysIn with author := none } first forged).stage == 2
 applies refused_unchanged by fun h : ¬ Goes { paysIn with author := none } first forged => refused_unchanged _ _ _ fun a e => h (by unfold Goes; rw [e]; rfl)
 

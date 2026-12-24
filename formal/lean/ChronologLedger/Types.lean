@@ -11,7 +11,7 @@ Assets, rows, things that are asked, signed statements and the intent a transiti
 namespace ChronologLedger
 
 abbrev ResourceId := Digest32
-abbrev VerifySignature := ByteArray → Digest32 → ByteArray → Bool
+abbrev VerifySignature := PrincipalId → Digest32 → ByteArray → Bool
 
 def amountBytes (a : Nat) := CborVal.bytes (bigEndian 32 a)
 

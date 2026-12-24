@@ -56,8 +56,8 @@ def key (x : UInt8) := repeated 1952 x
 
 /-- The conformance suites' signature double (`conformance/ledger-fixtures.ts` `fixtureSign`): the
     kernel takes any verifier, and this one needs no ML-DSA-65 in Lean. -/
-def fixtureSignature (pk msg : ByteArray) := sha256 (pk ++ msg) ++ repeated (3309-32) 0
-def fixtureVerify : VerifySignature := fun pk msg sig => fixtureSignature pk msg == sig
+def fixtureSignature (by_ msg : ByteArray) := sha256 (by_ ++ msg) ++ repeated (3309-32) 0
+def fixtureVerify : VerifySignature := fun by_ msg sig => fixtureSignature by_ msg == sig
 
 /-! ## Requests -/
 
@@ -66,7 +66,7 @@ def fixtureVerify : VerifySignature := fun pk msg sig => fixtureSignature pk msg
 structure Step where
   payload : ByteArray
   atMs : Nat
-  author : Option ByteArray
+  author : Option Digest32
   openPrograms : Bool
   maxFuel : Nat
   asked : List (Digest32 × Nat × ByteArray × Option ByteArray)
@@ -97,10 +97,8 @@ def readRowInto (s : LedgerState) (topic table : String) (k raw : ByteArray) : R
   | _ => throw "oracle:row"
 
 def readMember (v : CborVal) : Result CommitteeMember := do
-  let [key, weight] ← Read.record ["pubKey", "weight"] v | throw Read.invalid
-  let key ← Read.bytes key
-  unless key.size == 1952 do throw Read.invalid
-  return ⟨principalId key, key, ← Read.u64 weight⟩
+  let [weight, id] ← Read.record ["weight", "principalId"] v | throw Read.invalid
+  return ⟨← Read.digest id, ← Read.u64 weight⟩
 
 def readRow (v : CborVal) : Result ImportedRow := do
   match ← Read.kind v with
@@ -143,7 +141,7 @@ def readStep (x : CborVal × CborVal) : Result Step := do
   let .array [payload, at_, _fact, author, programs, fuel] := x.1 | throw "oracle:step"
   let .array [asked, held, looks] := x.2 | throw "oracle:step"
   return {
-    payload := ← Read.bytes payload, atMs := ← Read.u64 at_, author := ← Read.opt Read.bytes author,
+    payload := ← Read.bytes payload, atMs := ← Read.u64 at_, author := ← Read.opt Read.digest author,
     openPrograms := ← Read.flag programs, maxFuel := ← Read.u64 fuel,
     asked := ← Read.list readAsked asked, held := ← Read.list readHeld held, looks := ← Read.list Read.digest looks }
 
@@ -179,10 +177,8 @@ structure Brought where
   evidence : List ByteArray
 
 def readTransaction (v : CborVal) : Result Transaction := do
-  let [intent, keys, statements, imports] ← Read.record ["intent", "keys", "statements", "imports"] v | throw Read.invalid
-  let keys ← Read.list Read.bytes keys
-  unless keys.all (·.size == 1952) do throw Read.invalid
-  return ⟨← Read.transitionIntent intent, keys, ← Read.list Read.statement statements, ← Read.list readImport imports⟩
+  let [intent, statements, imports] ← Read.record ["intent", "statements", "imports"] v | throw Read.invalid
+  return ⟨← Read.transitionIntent intent, ← Read.list Read.statement statements, ← Read.list readImport imports⟩
 
 /-- Opens the payload. What costs too much by its bytes alone is not read, and what cannot be read counts its bytes. -/
 def Step.open_ (x : Step) : Except (String × Nat) Brought :=
@@ -205,7 +201,7 @@ def Step.answers (x : Step) : Answers := fun program units question =>
   | some (_, _, _, answer) => answer
   | none => (encodeLedgerCbor (fields [("kind", .text "no"), ("number", .uint (2 ^ 32 - 1))])).toOption
 def Step.context (x : Step) (b : Brought) : BatchContext := {
-  effectiveTimeMs := x.atMs, keys := (x.author.toList ++ b.transaction.keys).map fun k => (principalId k, k), author := x.author.map principalId,
+  effectiveTimeMs := x.atMs, author := x.author,
   openPrograms := x.openPrograms, maxFuel := x.maxFuel, verify := fixtureVerify, answers := x.answers, commits := tree,
   statements := b.transaction.statements, imports := b.transaction.imports, bytes := b.bytes
   findings := some {

@@ -161,24 +161,14 @@ export function signIntent(body: IntentBody, signers: readonly Signer[], author?
   const payload = sigPayload(body.logId, body.domainId, txId(body))
   return { body, signatures: body.signers.map(who => is(author, who) ? null : signerFor(signers, who).sign(payload)) }
 }
-/** Everybody whose key a transition brings: who signs it, and who signed its statements, but for the entry's author, whose key comes with that. */
-const signersOf = (body: IntentBody, statements: readonly SignedStatement[], author?: Uint8Array | null) =>
-  unique([...body.signers, ...statements.flatMap(s => s.core.signers)].filter(x => !is(author, x)), toHex)
-/** Their keys, among those of `people`. */
-export const keysOf = (body: IntentBody, statements: readonly SignedStatement[], people: readonly Principal[], author?: Uint8Array | null): Uint8Array[] => signersOf(body, statements, author).map(who => {
-  const p = people.find(x => equalBytes(x.principalId, who))
-  if (!p) throw new TypeError('intent: missing key')
-  return p.publicKey
-})
-/** A signed transition ready to submit: the intent, its statements and every key a replica needs to check them. `body`: the plan's, if it was made and looked at before. */
-export function signTransition(ledger: LedgerTerms, plan: IntentPlan, signers: readonly Signer[], others: readonly Principal[] = [], body = buildIntent(ledger, plan)) {
-  const carried = carriedBy(ledger, plan)
-  return { intent: signIntent(body, signers, ledger.author), keys: keysOf(body, carried.statements, [...signers, ...others], ledger.author), ...carried }
+/** A signed transition ready to submit: the intent and what it brings. `body`: the plan's, if it was made and looked at before. */
+export function signTransition(ledger: LedgerTerms, plan: IntentPlan, signers: readonly Signer[], body = buildIntent(ledger, plan)) {
+  return { intent: signIntent(body, signers, ledger.author), ...carriedBy(ledger, plan) }
 }
 /** The bytes of the fact that a plan makes, with room for everybody's signature: what is still missing then is as long as this. */
 export function unsignedPayload(ledger: LedgerTerms, plan: IntentPlan, body: IntentBody): Uint8Array {
   const { evidence, ...carried } = carriedBy(ledger, plan), intent = { body, signatures: body.signers.map(who => is(ledger.author, who) ? null : new Uint8Array(3309)) }
-  return Payload.encode({ transaction: Transaction.encode({ intent, keys: signersOf(body, carried.statements, ledger.author).map(() => new Uint8Array(1952)), ...carried }), evidence })
+  return Payload.encode({ transaction: Transaction.encode({ intent, ...carried }), evidence })
 }
 /** `payload`: in the form that the type defines. */
 export function signStatement<T>(ledger: LedgerId, typeId: Uint8Array, form: codec.Codec<T>, payload: T, signers: readonly Signer[]): SignedStatement {

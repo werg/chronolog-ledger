@@ -36,7 +36,7 @@ importId = SHA-256("chronolog-ledger/import/v3" || CBOR({ row's name, logId, dom
 
 ```ts
 interface Attestation { logId: Bytes32; domainId: string; contractHash: Bytes32; domainStateRoot: Bytes32; executedThroughMs: U64; committeeConfigHash: Bytes32 }
-interface Certified   { committee: { pubKey: Uint8Array; weight: U64 }[]; attestation: Attestation; certificate: { signerBitmap: Uint8Array; signatures: Uint8Array[] } }
+interface Certified   { committee: { principalId: Bytes32; weight: U64 }[]; attestation: Attestation; certificate: { signerBitmap: Uint8Array; signatures: Uint8Array[] } }
 signed        = SHA-256("chronolog-ledger/qc-exec/v2" || CBOR(Attestation))                       with ML-DSA-65
 committeeHash = SHA-256("chronolog-ledger/committee/v3" || id || uint64be(weight) || …)             members in the order of their ids
 ```

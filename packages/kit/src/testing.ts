@@ -3,7 +3,7 @@ import {
   type Attestation, type CommitteeConfig, type ImportedRow, type IntentBody, type LedgerConfig, type LedgerImport, type LedgerRules,
 } from '@chronolog-ledger/core'
 import { contract } from '@chronolog-ledger/ledger-program/rust'
-import { balanceKey, boundOf, enter, History, LedgerState, markKey, proveRow, rulesOf, stateKey, stepEntered, topic, type Entered, type Outcome, type Row } from '@chronolog-ledger/ledger-program/world'
+import { balanceKey, boundOf, enter, History, known, LedgerState, markKey, proveRow, rulesOf, stateKey, stepEntered, topic, type Entered, type Outcome, type Row } from '@chronolog-ledger/ledger-program/world'
 import type { Sum } from './accounts.js'
 import { asset, type Asset, type AssetTerms } from './assets.js'
 import { buildIntent, keySigner, signTransition, type IntentPlan, type LedgerId, type LedgerTerms, type Signer, type Thing } from './intent.js'
@@ -17,7 +17,9 @@ export const suite: { signer: (name: string) => Signer; ran: ((ledger: TestLedge
 export const testSigner = (name: string): Signer => suite.signer(name)
 function realSigner(name: string): Signer {
   const seed = sha256(utf8('chronolog-ledger/test-signer/' + name))
-  return keySigner({ publicKey: mldsa65PublicKeyFromSeedSync(seed), signingSeed: seed })
+  const publicKey = mldsa65PublicKeyFromSeedSync(seed)
+  known.add(publicKey)
+  return keySigner({ publicKey, signingSeed: seed })
 }
 /** A contract of `crates/contracts` with the name that a ledger has for it. */
 export function program(name: string): { readonly id: Uint8Array; readonly bytes: Uint8Array } {
@@ -97,9 +99,9 @@ export class TestLedger {
   private once(plan: IntentPlan): IntentPlan { return { ...plan, once: { id: onceId(null, sha256(utf8('once ' + ++this.count)).slice(4)), ...plan.once } } }
   private signed(ref: LedgerTerms, wanted: IntentPlan) {
     const plan = this.once(wanted)
-    return signTransition(ref, plan, this.signers, [], buildIntent(ref, plan, (this.author ?? this.signers[0])?.principalId))
+    return signTransition(ref, plan, this.signers, buildIntent(ref, plan, (this.author ?? this.signers[0])?.principalId))
   }
-  /** A plan as the transaction it makes, with every key it needs, and what shows its findings. */
+  /** A plan as the transaction it makes, and what shows its findings. */
   sign(plan: IntentPlan): { readonly transaction: Transaction; readonly evidence: readonly Uint8Array[] } {
     const { evidence, ...transaction } = this.signed(this.ref, plan)
     return { transaction, evidence }
@@ -116,7 +118,7 @@ export class TestLedger {
     const { intent: { body, signatures } } = transaction, author = this.author, place = author ? body.signers.findIndex(who => equalBytes(who, author.principalId)) : -1
     const by = signatures[place] ? this.signers.find(s => !body.signers.some(who => equalBytes(who, s.principalId))) : author
     const atMs = this.now, bytes = Transaction.encode(transaction), id = sha256(utf8('entry ' + ++this.count)), tx = txId(body)
-    const entry = step && this.history ? enter(this.ref, bytes, by!, atMs) : null, fact = entry ? stepEntered(this.rules, { transaction: bytes, atMs, entry })! : { id, atMs, transaction: bytes, author: by?.publicKey }
+    const entry = step && this.history ? enter(this.ref, bytes, by!, atMs) : null, fact = entry ? stepEntered(this.rules, { transaction: bytes, atMs, entry })! : { id, atMs, transaction: bytes, author: by?.principalId }
     const r = entry ? this.history!.add(transaction, { atMs, entry }, evidence) : this.state.run(this.rules, fact, evidence)
     suite.ran?.(this, fact, evidence, r)
     return { ...r, things: r.ok ? body.asks.flatMap((a, i) => a.thing ? [] : [thingId(tx, i)]) : [] }

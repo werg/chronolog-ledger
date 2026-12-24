@@ -86,20 +86,18 @@ export function syntax(): Scenario[] {
 /** Stage 2: every signature. */
 export function signatures(): Scenario {
   const w = world(), a = new Scenario('signatures', w.genesis), good = pay(w, 100n), both = by(alice, bob), invalid = 'auth:invalid_signature@2'
-  a.run('without the signer\'s key', good, 'auth:unknown_principal@2', { keys: [bob.publicKey] })
   a.run('a changed signature', good, invalid, { tamper: i => ({ ...i, signatures: i.signatures.map(x => flip(x!)) }) })
   a.run('the signature of another transition', good, invalid, { tamper: i => ({ ...i, signatures: a.signed(pay(w, 99n)).signatures }) })
-  // Who signed the entry has signed what it holds, and brings the key for that. Everybody else signs the body
-  const all = SIGNERS.map(s => s.publicKey), empty = (i: TransitionIntent) => ({ ...i, signatures: i.signatures.map(() => null) })
-  a.run('entered by its signer', nothing, 'accepted', { author: alice.publicKey, keys: [] })
-  a.run('entered by one of its signers', both, 'accepted', { author: bob.publicKey, keys: [alice.publicKey] })
-  a.run('entered by somebody else', nothing, 'accepted', { author: bob.publicKey, keys: [alice.publicKey] })
-  a.run('entered by its signer, whose key comes twice', nothing, 'accepted', { author: alice.publicKey, keys: all })
-  a.run('entered by its signer and signed once more', good, 'auth:signed_twice@2', { author: alice.publicKey, tamper: () => a.signed(good) })
-  a.run('unsigned, entered by somebody else', good, 'auth:not_signed@2', { author: bob.publicKey, tamper: empty })
+  // Who signed the entry has signed what it holds. Everybody else signs the body
+  const empty = (i: TransitionIntent) => ({ ...i, signatures: i.signatures.map(() => null) })
+  a.run('entered by its signer', nothing, 'accepted', { author: alice.principalId })
+  a.run('entered by one of its signers', both, 'accepted', { author: bob.principalId })
+  a.run('entered by somebody else', nothing, 'accepted', { author: bob.principalId })
+  a.run('entered by its signer and signed once more', good, 'auth:signed_twice@2', { author: alice.principalId, tamper: () => a.signed(good) })
+  a.run('unsigned, entered by somebody else', good, 'auth:not_signed@2', { author: bob.principalId, tamper: empty })
   a.run('unsigned, entered by nobody known', good, 'auth:not_signed@2', { tamper: empty })
-  a.run('entered by one of its signers, unsigned by the other', both, 'auth:not_signed@2', { author: alice.publicKey, tamper: empty })
-  a.run('a statement of who entered it', { ...nothing, statements: [statement(['yes'], [alice])] }, 'accepted', { author: alice.publicKey, keys: [] })
+  a.run('entered by one of its signers, unsigned by the other', both, 'auth:not_signed@2', { author: alice.principalId, tamper: empty })
+  a.run('a statement of who entered it', { ...nothing, statements: [statement(['yes'], [alice])] }, 'accepted', { author: alice.principalId })
 
   const st = statement(['yes'], [alice, bob]), mismatch = 'statement:mismatch@2', malformed = 'statement:malformed@2'
   const says = (name: string, code: string, x: SignedStatement) => a.run(name, { ...good, statements: [x] }, code)
@@ -115,7 +113,6 @@ export function signatures(): Scenario {
   const turned = { ...st, core: { ...st.core, signers: [...st.core.signers].reverse() } }
   says('a statement with its signers out of order', malformed, turned)
   says('a statement with a changed signature', invalid, { ...st, signatures: st.signatures.map(flip) })
-  a.run('a statement whose signer has no key here', { ...good, statements: [st] }, 'auth:unknown_principal@2', { keys: [alice.publicKey] })
 
   const found = (signers: Signer[] = []) => signStatement(LEDGER, FINDING, Finding, { kind: 'carried', input: fixed(1) }, signers), proof = encode({ _unit: true })
   const finds = (name: string, code: string, x: SignedStatement, evidence: Uint8Array[]) => a.run(name, { ...good, statements: [x] }, code, { evidence })
@@ -416,21 +413,22 @@ export function counted(): Scenario[] {
   at('a program', { ...nothing, programs: [EMPTY_MODULE] }, { binding: { programs: 'open' } }, bytes => 5_000n + bytes + 40_000n)
   at('a thing that pays two and lays a row', { takes: [give(tell(CHEST, {}, { units: 7_000, reads: [NAME, OTHER] }), w.usd, 1n, bob), give(tell(CHEST), w.usd, 1n, carol), give(tell(CHEST), w.usd, 1n, CHEST, { laid: { terms: free(w.gold), form: null } })] }, {},
     bytes => 5_000n + 2n * bytes + 1_000n * 1n + 40_000n + 7_000n + 1_000n * (2n + 2n + 1n))
-  at('no more than its bytes', nothing, {}, bytes => bytes, ['bounds:exceeded@0', over])
+  at('no more than its bytes', nothing, {}, bytes => 5_000n + bytes, ['bounds:exceeded@0', 'accepted'])
   const finding: SignedStatement = { core: { ...LEDGER, typeId: FINDING, signers: [], payload: Finding.encode({ kind: 'carried', input: fixed(1) }) }, signatures: [] }
+  // What costs too much by its bytes alone is not even read
   const shows = (name: string, evidence: Uint8Array, shown: bigint) => at(name, { ...nothing, statements: [finding] }, { evidence: [evidence] },
-    bytes => 5_000n + bytes + 3n * BigInt(evidence.length) + shown, [over, 'finding:not_found@5'])
+    bytes => 5_000n + bytes + 3n * BigInt(evidence.length) + shown, [shown ? over : 'bounds:exceeded@0', 'finding:not_found@5'])
   // Whatever a step says of itself: reading that would be work before anything is counted
-  const worth = 4_000_000n, small = Transaction.encode({ intent: s.signed(nothing), keys: [], statements: [], imports: [] })
+  const worth = 4_000_000n, small = Transaction.encode({ intent: s.signed(nothing), statements: [], imports: [] })
   shows('evidence that is nothing', encode(new Uint8Array(1000)), 0n)
   shows('a step shown', encode({ kind: 'step', input: encode({ transaction: small }) }), worth)
   shows('a refusal shown', encode({ kind: 'refused', transaction: small }), worth)
   shows('another kind of evidence that carries one', encode({ kind: 'carried', transaction: small }), 0n)
   shows('a step without its input', encode({ kind: 'step', transaction: small }), worth)
-  // What cannot be read counts its bytes, and nothing of what they may say
+  // What cannot be read counts as an entry of its bytes, and nothing of what they may say
   const broken = s.branch('unreadable'), intent = TransitionIntent.encode(s.signed(nothing)).slice(0, -1)
   broken.add('a byte short', intent, 'codec:invalid_cbor@0')
-  const size = BigInt(bytesOf(broken.steps[0]!))
+  const size = 5_000n + BigInt(bytesOf(broken.steps[0]!))
   broken.add('at the limit', intent, 'codec:invalid_cbor@0', { binding: { maxFuel: size } })
   broken.add('over the limit', intent, 'bounds:exceeded@0', { binding: { maxFuel: size - 1n } })
   return [...out, broken]
@@ -486,7 +484,7 @@ export function generated(seed: number, length: number): Scenario {
     s.now += BigInt(r.below(300))
     const signs = s.body(plan).signers
     // Mostly somebody who signs it enters it, and now and then a signature is there that should not be, or none where one should
-    const author = entering.chance(0.2) ? undefined : (entering.chance(0.9) && SIGNERS.find(x => signs.some(id => equalBytes(id, x.principalId))) || entering.pick(SIGNERS)).publicKey
+    const author = entering.chance(0.2) ? undefined : (entering.chance(0.9) && SIGNERS.find(x => signs.some(id => equalBytes(id, x.principalId))) || entering.pick(SIGNERS)).principalId
     const slip = entering.chance(0.05) ? entering.pick([(x: Uint8Array | null) => x && null, (x: Uint8Array | null) => x ?? new Uint8Array(3309)]) : undefined
     const done = s.run('step', plan, null, { ...(edit ? { edit } : {}), ...(author ? { author } : {}), ...(slip ? { tamper: (i: TransitionIntent) => ({ ...i, signatures: i.signatures.map(slip) }) } : {}) })
     if (s.last?.code !== 'accepted') continue

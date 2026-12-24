@@ -3,7 +3,7 @@
 use crate::cbor::{decode, decode_part, encode, ensure, Malformed, Read, MAX_PART_BYTES};
 use crate::findings::{looked_up, Home, Transaction};
 use crate::genesis::{start, Place};
-use crate::ids::{principal_id, sha256, signed_payload, DomainId, Id, PublicKey};
+use crate::ids::{sha256, signed_payload, DomainId, Id};
 use crate::imports::{ImportedRow, LedgerImport};
 use crate::judge::{finding_holds, Fact, ACCEPTED, CHECKABLE_FUEL};
 use crate::kernel::{syntax, transition, Call, Findings, Outcome, Programs, MAX_STATEMENTS};
@@ -120,7 +120,6 @@ impl Ledger {
         let t = &x.transaction;
         Call {
             effective_time_ms: fact.at_ms,
-            keys: &t.keys,
             author: fact.author.as_ref(),
             programs: self.config.programs,
             max_fuel: self.config.max_fuel,
@@ -175,7 +174,7 @@ impl Ledger {
         for key in rows.iter().filter(|(topic, ..)| uses.sees(topic) || topics.sees(topic)) {
             seen.there(key)?;
         }
-        self.signatures(x, &x.named.tx_id, fact.author.as_ref(), asked)?;
+        self.signatures(x, &x.named.tx_id, asked)?;
         // Signatures come all at once, but behind a node there may be another
         let lacking = seen.wanted.into_inner();
         let there = lacking.is_empty();
@@ -183,32 +182,29 @@ impl Ledger {
         Ok(there)
     }
     /// Asks for every signature that the transaction relies on, right or not.
-    fn signatures(&self, x: &Brought, tx: &Id, author: Option<&PublicKey>, asked: &Asked) -> Rule<()> {
+    fn signatures(&self, x: &Brought, tx: &Id, asked: &Asked) -> Rule<()> {
         let t = &x.transaction;
-        let keys: BTreeMap<Id, &[u8]> = author.into_iter().chain(&t.keys).map(|k| (principal_id(k), &k[..])).collect();
-        let ask = |key: &[u8], message: &[u8], signature: &[u8]| match asked.verify(key, message, signature) {
+        let ask = |by: &Id, message: &[u8], signature: &[u8]| match asked.verify(by, message, signature) {
             Ok(_) | Err(Stop::Fault(Fault::Asked)) => Ok(()),
             Err(stop) => Err(stop),
         };
         let b = &t.intent.body;
         let own = signed_payload(&b.log_id, &b.domain_id, tx);
         for (who, signature) in b.signers.iter().zip(&t.intent.signatures) {
-            if let (Some(key), Some(signature)) = (keys.get(who), signature) {
-                ask(key, &own, signature)?;
+            if let Some(signature) = signature {
+                ask(who, &own, signature)?;
             }
         }
         let statements = t.statements.iter().map(|s| (s.core.digest(), &s.core.signers, &s.signatures)).filter(|(digest, ..)| b.statements.contains(digest));
         for (message, signers, signatures) in statements {
             for (who, signature) in signers.iter().zip(signatures) {
-                if let Some(key) = keys.get(who) {
-                    ask(key, &message, signature)?;
-                }
+                ask(who, &message, signature)?;
             }
         }
         for i in &t.imports {
             let message = quorum::message(&i.certified.attestation);
             for (m, signature) in quorum::signing(&i.certified).unwrap_or_default().iter().zip(&i.certified.certificate.signatures) {
-                ask(&m.key, &message, signature)?;
+                ask(&m.id, &message, signature)?;
             }
         }
         Ok(())
@@ -237,7 +233,7 @@ impl Tables for Seen<'_> {
 }
 
 struct Signed {
-    key: Vec<u8>,
+    by: Id,
     message: Vec<u8>,
     signature: Vec<u8>,
 }
@@ -280,14 +276,14 @@ struct Asked {
     wrong: BTreeSet<(Topic, Id)>,
 }
 impl Host for Asked {
-    fn verify(&self, key: &[u8], message: &[u8], signature: &[u8]) -> Rule<bool> {
-        let same = |s: &Signed| s.message == message && s.key == key && s.signature == signature;
+    fn verify(&self, by: &Id, message: &[u8], signature: &[u8]) -> Rule<bool> {
+        let same = |s: &Signed| s.message == message && s.by == *by && s.signature == signature;
         if let Some((_, good)) = self.signatures.get(message).into_iter().flatten().find(|(s, _)| same(s)) {
             return Ok(*good);
         }
         let wanted = &mut self.wanted.borrow_mut().signatures;
         if !wanted.iter().any(same) {
-            wanted.push(Signed { key: key.into(), message: message.into(), signature: signature.into() });
+            wanted.push(Signed { by: *by, message: message.into(), signature: signature.into() });
         }
         Err(Stop::Fault(Fault::Asked))
     }
@@ -387,7 +383,7 @@ type Answer = Result<Vec<u8>, No>;
 
 fn place_of(f: &mut Fields) -> Read<Place> {
     f.map("place", |p| {
-        let place = Place { log_id: p.get("log")?, domain_id: p.get::<DomainId>("domain")?, creator: principal_id(p.bytes("creator")?) };
+        let place = Place { log_id: p.get("log")?, domain_id: p.get::<DomainId>("domain")?, creator: p.get("creator")? };
         p.get::<Id>("module")?;
         Ok(place)
     })
@@ -670,7 +666,7 @@ impl Program {
             if *wrong { need.value("wrong", &true) } else { need }.write(out);
         });
         let answer = answer.some("signatures", &wanted.signatures, |s, out| {
-            Map::new().bytes("key", &s.key).bytes("message", &s.message).bytes("signature", &s.signature).write(out);
+            Map::new().bytes("by", &s.by).bytes("message", &s.message).bytes("signature", &s.signature).write(out);
         });
         let mut modules = Vec::new();
         for (_, Put { module, held, .. }) in &wanted.asks {

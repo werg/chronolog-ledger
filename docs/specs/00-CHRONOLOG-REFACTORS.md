@@ -134,7 +134,7 @@ On the `settled-sequence` lane the ledger's members put its facts into batches, 
 | `replicated(keys)`, 3 or more | most of the members (Raft) | half of them are away | the same |
 | `consensus(members)`, 4 or more, with weights | members with more than two thirds of the weight (Malachite) | a third of the weight is away | nothing, while liars weigh less than a third in all |
 
-`personal`, `team` and `market` are the presets of the `authored-order` lane. No member can write a payment for someone else on either lane: a transition carries its signers' keys, and every replica runs every fact itself.
+`personal`, `team` and `market` are the presets of the `authored-order` lane. No member can write a payment for someone else on either lane: a transition carries its signers' signatures, and every replica runs every fact itself.
 
 **Going over to another order.** A ledger that starts with one orderer can have a committee later, and the other way round: one act of the authority (`domain_finality`) names the new policy, and from the next height on the new members sign. They take their seats first. Every ledger registers all three kinds from its start (§3.1), since what it uses is sealed then. Going over from the order of author times to batches is an act of its own (`domain_lane`). *A change from one kind to another has no test yet; one from a committee to another has.*
 

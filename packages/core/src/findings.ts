@@ -1,5 +1,5 @@
 import { equalBytes, fixedBytes, prefixedHash, sha256, utf8 } from './ids.js'
-import { choice, domainId, id, list, nullable, oneOf, publicKey, raw, record, str, u32, u64, type Of } from './codec.js'
+import { choice, domainId, id, list, nullable, oneOf, raw, record, str, u32, u64, type Of } from './codec.js'
 import { Certified } from './committee.js'
 import { LedgerImport } from './imports.js'
 import { SignedStatement, TransitionIntent } from './transition.js'
@@ -29,8 +29,11 @@ export type LedgerRules = Of<typeof LedgerRules>
 /** What a vault knows a ledger's rules by. */
 export const rulesHash = (r: LedgerRules): Bytes32 => prefixedHash('chronolog-ledger/rules/v1', LedgerRules.encode(r))
 
-/** A transaction and all it brings, apart from when and in which fact it came. Its bytes are what it is known by, so a reader keeps them. */
-export const Transaction = record({ intent: TransitionIntent, /** Of everyone whose signature it carries. */ keys: list(publicKey), statements: list(SignedStatement), imports: list(LedgerImport) })
+/**
+ * A transaction and all it brings, apart from when and in which fact it came. Its bytes are what it is known by, so a reader keeps them.
+ * It names everybody by their id. Their keys are for the log to know, which keeps each of them once.
+ */
+export const Transaction = record({ intent: TransitionIntent, statements: list(SignedStatement), imports: list(LedgerImport) })
 export type Transaction = Of<typeof Transaction>
 /** What a fact brings: a transaction, whose bytes a step commits to, and what shows the findings among its statements. */
 export const Payload = record({ transaction: raw, evidence: list(raw) })
@@ -47,7 +50,8 @@ export type EntryWay = Of<typeof EntryWay>
 export const ShownEntry = record({
   /** The date its author gave it. */
   at: u64,
-  key: publicKey,
+  /** Who that is, and whose signature the seal has. */
+  by: id,
   command: record({ topic: str, name: str, fuel: nullable(u64), way: EntryWay }),
   approval: EntryWay,
   /** The signature may be one for `count` entries, of which this is number `index`. `sealing`: in a private ledger, the digest of what the entry was sealed into. */

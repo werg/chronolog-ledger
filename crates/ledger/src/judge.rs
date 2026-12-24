@@ -4,7 +4,7 @@ use crate::findings::{
     is_step, rules_hash, step_input_hash, step_keys_hash, steps_root, transaction_hash, Above, Claim, Evidence, Finding, LedgerRules,
     StepInput, StepLeaf, Transaction,
 };
-use crate::ids::{Id, PublicKey};
+use crate::ids::Id;
 use crate::imports::{ImportedRow, LedgerImport};
 use crate::messages::{judge_message, payload, read_verdict, Shown};
 use crate::state::{require, Fault, Host, OrRefuse, Rule, Module, State, Stop, Verdict};
@@ -103,8 +103,8 @@ pub struct Fact {
     /// The time that counts for it.
     pub at_ms: u64,
     pub id: Id,
-    /// The key that signed it, if one did.
-    pub author: Option<PublicKey>,
+    /// Who signed it, if somebody did.
+    pub author: Option<Id>,
 }
 impl<H: Host> Judge<'_, H> {
     /// What another ledger's own program says of a transaction over a witness of its topics.
@@ -150,10 +150,10 @@ impl<H: Host> Judge<'_, H> {
         // the log would have refused it
         let Ok(LedgerRules { log_id, domain_id, .. }) = decode(rules) else { return Ok(false) };
         let Some((id, message)) = s.entry.of(&log_id, &domain_id, &encode(&Rc::<[u8]>::from(payload(&s.transaction)))) else { return Ok(false) };
-        if !above.topics.iter().any(|topic| topic.name == s.entry.command.topic) || !self.host.verify(&s.entry.key, &message, &s.entry.seal.signature)? {
+        if !above.topics.iter().any(|topic| topic.name == s.entry.command.topic) || !self.host.verify(&s.entry.by, &message, &s.entry.seal.signature)? {
             return Ok(false);
         }
-        let fact = Fact { at_ms: s.at_ms, id, author: Some(s.entry.key) };
+        let fact = Fact { at_ms: s.at_ms, id, author: Some(s.entry.by) };
         let shown = Shown { witness, edit_keys: edit_keys.as_deref(), committed: *committed };
         let Some(names) = Names::open(&from, above)? else { return Ok(false) };
         match self.run(rules, &claim.rules, above, &s.transaction, &fact, &shown)? {

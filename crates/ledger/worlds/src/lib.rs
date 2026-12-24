@@ -77,14 +77,14 @@ pub extern "C" fn row(ledger: u32) -> u64 {
 mod asked {
     #[link(wasm_import_module = "host")]
     extern "C" {
-        pub fn verify(key: *const u8, key_len: usize, message: *const u8, message_len: usize, signature: *const u8, signature_len: usize) -> i32;
+        pub fn verify(by: *const u8, by_len: usize, message: *const u8, message_len: usize, signature: *const u8, signature_len: usize) -> i32;
         /// Never comes back. A trap alone would not say what went wrong, or where.
         pub fn failed(why: *const u8, len: usize);
     }
 }
 /// The suites that sign for real have the keys and the check on their side.
-fn verify(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
-    unsafe { asked::verify(key.as_ptr(), key.len(), message.as_ptr(), message.len(), signature.as_ptr(), signature.len()) != 0 }
+fn verify(by: &[u8], message: &[u8], signature: &[u8]) -> bool {
+    unsafe { asked::verify(by.as_ptr(), by.len(), message.as_ptr(), message.len(), signature.as_ptr(), signature.len()) != 0 }
 }
 /// The number of a new world.
 #[no_mangle]

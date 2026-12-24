@@ -65,7 +65,7 @@ export type U64 = bigint
 The ledger's rules are one WebAssembly module ([Spec 11](11-BATCH-PROGRAMS.md)). Chronolog orders the domain's facts and gives them to it, one after another or many at once, and how they are cut makes no difference. For each it is told:
 
 * **`atMs`, the time that counts** (§1.1 rule 3), and never another. A contract is told the same one, as `atMs` in its question ([Spec 04 §3](04-PROGRAMS.md)).
-* the fact's id, who signed it, and its payload: the transaction with all keys, statements and imports, and the evidence for its findings.
+* the fact's id, who signed it, and its payload: the transaction with all statements and imports, and the evidence for its findings.
 * the binding's config ([Spec 05 §5](05-AUTHENTICATED-STATE-AND-WITNESSES.md)) and the topics it can touch, by their roots.
 
 It isn't told a height, a place in a batch, a final cut, or anything of the log's authority. It runs the same way for provisional and for final facts, and whether something is final is read outside it (`factStatus`, `queryFinal`). A refusal changes no state, and Chronolog records it.

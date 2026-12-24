@@ -22,15 +22,14 @@ export const key = (b: number) => repeated(1952, b)
 // TEST DOUBLE, not a signature. The Lean oracle has no ML-DSA-65, so both sides use this SHA-256
 // relation to produce identical signed bytes. Use it only against the oracle; every other ledger
 // test signs with real keys (`@chronolog-ledger/kit/testing` `testSigner`).
-export function fixtureSign(pk: Uint8Array, msg: Uint8Array): Uint8Array {
+export function fixtureSign(by: Uint8Array, msg: Uint8Array): Uint8Array {
   const sig = new Uint8Array(3309)
-  sig.set(sha256(Uint8Array.from([...pk, ...msg])), 0)
+  sig.set(sha256(Uint8Array.from([...by, ...msg])), 0)
   return sig
 }
-export const fixtureVerify: SignatureVerifier = (pk, msg, sig) =>
-  pk.length === 1952 && sig.length === 3309 && equalBytes(fixtureSign(pk, msg), sig)
+export const fixtureVerify: SignatureVerifier = (by, msg, sig) => sig.length === 3309 && equalBytes(fixtureSign(by, msg), sig)
 
-export const fixtureSigner = (n: number): Signer => ({ publicKey: key(n), principalId: principalId(key(n)), sign: d => fixtureSign(key(n), d) })
+export const fixtureSigner = (n: number): Signer => { const by = principalId(key(n)); return { publicKey: key(n), principalId: by, sign: d => fixtureSign(by, d) } }
 export const [alice, bob, carol, dave] = [1, 2, 3, 4].map(fixtureSigner) as [Signer, Signer, Signer, Signer]
 export const SIGNERS: readonly Signer[] = [alice, bob, carol, dave]
 export const LEDGER: LedgerId = { logId: fixed(1), domainId: 'market' }
@@ -113,8 +112,7 @@ export interface StepOptions {
   time?: bigint
   /** The ledger rebound for this transition only. */
   binding?: Partial<Binding>
-  keys?: readonly Uint8Array[]
-  /** The key that signed the entry; nobody's that counts when absent. */
+  /** Who signed the entry; nobody that counts when absent. */
   author?: Uint8Array
   /** Statements the fact carries in place of those the plan names. */
   statements?: readonly (SignedStatement | Uint8Array)[]
@@ -149,8 +147,8 @@ export const bytesOf = (step: Step) => step.transaction.length
 const cat = (...parts: readonly Uint8Array[]) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); parts.reduce((at, p) => { out.set(p, at); return at + p.length }, 0); return out }
 const listOf = (items: readonly Uint8Array[]) => cat(items.length < 24 ? Uint8Array.of(0x80 | items.length) : Uint8Array.of(0x99, items.length >> 8, items.length & 255), ...items)
 /** A transaction of parts that need be none: what is written is what its author made of it. */
-export const transactionOf = (intent: Uint8Array, keys: readonly Uint8Array[], statements: readonly Uint8Array[], imports: readonly Uint8Array[]) =>
-  cat(Uint8Array.of(0xa4), encode('keys'), listOf(keys.map(k => encode(k))), encode('intent'), intent, encode('imports'), listOf(imports), encode('statements'), listOf(statements))
+export const transactionOf = (intent: Uint8Array, statements: readonly Uint8Array[], imports: readonly Uint8Array[]) =>
+  cat(Uint8Array.of(0xa3), encode('intent'), intent, encode('imports'), listOf(imports), encode('statements'), listOf(statements))
 const written = <T extends object>(all: readonly (T | Uint8Array)[], of: codec.Codec<T>) => all.map(x => x instanceof Uint8Array ? x : of.encode(x))
 
 const stepOf = ({ evidence, transaction, time, factId, author, binding: b }: Step) => [Payload.encode({ evidence, transaction }), time, factId, author, b.programs === 'open', b.maxFuel]
@@ -211,7 +209,7 @@ export class Scenario {
     return body
   }
   signed(plan: Plan, o: StepOptions = {}): TransitionIntent {
-    const intent = signIntent(this.body(plan, o.edit), SIGNERS, o.author && principalId(o.author))
+    const intent = signIntent(this.body(plan, o.edit), SIGNERS, o.author)
     return o.tamper ? o.tamper(intent) : intent
   }
   /** Add a transition and run it. Nothing began and nothing was laid when it is refused. */
@@ -239,7 +237,7 @@ export class Scenario {
   add(name: string, intent: Uint8Array, expected: string | null, o: StepOptions = {}): void {
     const time = o.time ?? this.now, id = this.name + ' ' + this.steps.length
     const step: Step = { name, expected, intent, evidence: o.evidence ?? [], time, factId: sha256(utf8(id)), author: o.author ?? null, binding: { ...this.binding, ...o.binding },
-      transaction: transactionOf(intent, o.keys ?? SIGNERS.map(s => s.publicKey), written(o.statements ?? [], SignedStatement), written(o.imports ?? [], LedgerImport)) }
+      transaction: transactionOf(intent, written(o.statements ?? [], SignedStatement), written(o.imports ?? [], LedgerImport)) }
     this.last = rowOf(this.state().step(encode(stepOf(step))) as RustRow)
     this.steps.push(step)
     if (this.last.code === 'accepted') { if (time >= this.now) this.now = time + 1n; return }

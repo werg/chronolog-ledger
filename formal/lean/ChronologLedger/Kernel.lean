@@ -41,8 +41,6 @@ structure Findings where
 /-- What the ledger's rules, the carrying fact and whoever runs them supply a transition. -/
 structure BatchContext where
   effectiveTimeMs : Nat
-  /-- The keys that the fact brings and that of who signed it, by principal. -/
-  keys : Table
   /-- Who signed the entry, by the word of whoever took it in. -/
   author : Option PrincipalId := none
   /-- Whether transitions may add programs. -/
@@ -57,7 +55,7 @@ structure BatchContext where
   imports : List LedgerImport := []
   /-- None where no finding can stand. -/
   findings : Option Findings := none
-  /-- How many bytes the fact brings beside evidence: the intent, the keys, the statements and the imports. -/
+  /-- How many bytes the fact brings beside evidence: the intent, the statements and the imports. -/
   bytes : Nat := 0
 
 def BatchContext.evidence (c : BatchContext) : List ByteArray := (c.findings.map (·.evidence)).getD []
@@ -155,14 +153,8 @@ def syntaxStage (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : R
 
 /-! ## Stage 2: signatures -/
 
-def keyOf (c : BatchContext) (p : PrincipalId) : Result ByteArray := do
-  let some key := c.keys.lookup p | .error "auth:unknown_principal"
-  require (key.size = 1952 ∧ principalId key = p) "auth:unknown_principal"
-  .ok key
-
-def checkSignature (c : BatchContext) (message : Digest32) (p : PrincipalId × ByteArray) : Result Unit := do
-  let key ← keyOf c p.1
-  require (p.2.size = 3309 ∧ c.verify key message p.2 = true) "auth:invalid_signature"
+def checkSignature (c : BatchContext) (message : Digest32) (p : PrincipalId × ByteArray) : Result Unit :=
+  require (p.2.size = 3309 ∧ c.verify p.1 message p.2 = true) "auth:invalid_signature"
 
 /-- A signer's place in the transaction. The signature on the entry covers its body, so its author has none here, and nobody else can do without. -/
 def checkSigner (c : BatchContext) (message : Digest32) (p : PrincipalId × Option ByteArray) : Result Unit := do
@@ -170,9 +162,7 @@ def checkSigner (c : BatchContext) (message : Digest32) (p : PrincipalId × Opti
   | some signature => do
     require (c.author ≠ some p.1) "auth:signed_twice"
     checkSignature c message (p.1, signature)
-  | none => do
-    require (c.author = some p.1) "auth:not_signed"
-    let _ ← keyOf c p.1
+  | none => require (c.author = some p.1) "auth:not_signed"
 
 def checkStatement (c : BatchContext) (b : IntentBody) (p : Digest32 × SignedStatement) : Result (Digest32 × StatementCore) := do
   let core := p.2.core
@@ -336,7 +326,7 @@ def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Ou
           | .ok x => .accepted ⟨commit s b p a heard x, count, p, statements, a, heard, x⟩
 
 /-- Stage 0, and all that follows: `intent` as it came, and whether what came with it could be read. What costs
-    too much by its bytes alone is not read, and what cannot be read counts its bytes. -/
+    too much by its bytes alone is not read, and what cannot be read counts no more than that. -/
 def receive (c : BatchContext) (s : LedgerState) (intent : ByteArray) (whole : Bool) : Outcome :=
   let bytes := bytesCost c.bytes c.evidence
   if c.maxFuel < bytes then .rejected "bounds:exceeded" 0 bytes

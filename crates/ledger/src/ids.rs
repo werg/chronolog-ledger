@@ -33,14 +33,6 @@ pub fn sha256(data: &[u8]) -> Id {
 pub fn prefixed(name: &str, payload: &[u8]) -> Id {
     Preimage::new(name).raw(payload).hash()
 }
-/// Who has this key: the hash of its scheme and of the key, as canonical CBOR.
-pub fn principal_id(key: &[u8]) -> Id {
-    let mut out = Vec::with_capacity(key.len() + 16);
-    head(&mut out, 4, 2);
-    write_text(&mut out, "ml-dsa-65");
-    write_bytes(&mut out, key);
-    prefixed("chronolog/principal/v2", &out)
-}
 /// What a ledger's genesis is called, as if it were a transaction.
 pub fn genesis_id(log: &Id, domain: &str) -> Id {
     Preimage::new("chronolog-ledger/genesis/v1").raw(log).framed(domain).hash()
@@ -187,5 +179,4 @@ macro_rules! sized {
         }
     };
 }
-sized!(/** An ML-DSA-65 public key. */ PublicKey, KEY_BYTES);
 sized!(/** An ML-DSA-65 signature. */ Signature, SIGNATURE_BYTES);

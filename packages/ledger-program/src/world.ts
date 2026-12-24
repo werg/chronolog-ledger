@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import {
   asRecord, decodeBalance, decodeLedgerCbor, encodeLedgerCbor, encodeQuestions, decodeAnswers, equalBytes, expectTag, LaidRow, LedgerConfig, LedgerRules, markPlace, MAX_CBOR_BYTES, Payload, principalId, rulesHash, ShownEntry, StepInput,
-  stepInputHash, stepPath, stepsRoot, SupplyRecord, toCbor, toHex, Transaction, transactionHash, verifyMLDSA65Sync,
+  stepInputHash, stepPath, stepsRoot, SupplyRecord, toCbor, toHex, Transaction, transactionHash, Keys,
   type Above, type Bytes32, type CborVal, type Certified, type Claim, type Evidence, type Finding, type ImportedRow, type LedgerImport, type Mark, type Question, type SignatureVerifier, type StepLeaf,
 } from '@chronolog-ledger/core'
 import { buildModules, put, taken, type Exports } from './rust.js'
@@ -11,7 +11,9 @@ import { buildModules, put, taken, type Exports } from './rust.js'
  * Its states never change, so a test can go back to one, or try several things from it. Node only.
  */
 const instance: { exports?: Exports } = {}
-let verify: SignatureVerifier = verifyMLDSA65Sync
+/** Whose signatures ledgers here can check, as a log has the keys of its people. */
+export const known = new Keys()
+let verify: SignatureVerifier = known.verify
 /** How signatures are checked from now on: for tests that take one for good without its key. */
 export const verifyBy = (how: SignatureVerifier): void => { verify = how }
 /** The same while `f` runs. */
@@ -26,7 +28,7 @@ function open(): Exports {
   const at = (from: number, n: number) => new Uint8Array(e.memory.buffer, from >>> 0, n).slice()
   const e = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(path)), { host: {
     failed: (why: number, n: number) => { throw new Error('ledger-oracle: ' + new TextDecoder().decode(at(why, n))) },
-    verify: (key: number, n: number, message: number, k: number, signature: number, m: number) => Number(verify(at(key, n), at(message, k), at(signature, m))) } }).exports as unknown as Exports
+    verify: (by: number, n: number, message: number, k: number, signature: number, m: number) => Number(verify(at(by, n), at(message, k), at(signature, m))) } }).exports as unknown as Exports
   e.world!()
   return instance.exports = e
 }
@@ -114,13 +116,13 @@ export class LedgerState {
     return { ok, code, stage: text(r.stage), fuel: expectTag(r.fuel!, 'uint').value, state, shown: shows ? { above: readAbove(r.above!), witness: raw(r.witness) } : null }
   }
 }
-/** A transaction with what its program is told of the entry: its id, the key that signed it, if one did, and the time that counts. */
+/** A transaction with what its program is told of the entry: its id, who signed it, if somebody did, and the time that counts. */
 export interface Entered { readonly transaction: Uint8Array; readonly id: Bytes32; readonly atMs: bigint; readonly author?: Uint8Array | undefined }
 /** An entry in which `author` brings a transaction without evidence and agrees to it, as a step shows it. */
-export function enter(ledger: { logId: Bytes32; domainId: string }, transaction: Uint8Array, author: { readonly publicKey: Uint8Array; sign(message: Uint8Array): Uint8Array }, atMs: bigint): ShownEntry {
+export function enter(ledger: { logId: Bytes32; domainId: string }, transaction: Uint8Array, author: { readonly principalId: Uint8Array; sign(message: Uint8Array): Uint8Array }, atMs: bigint): ShownEntry {
   // A log takes it only under a topic that it touches
   const about = topic('account', Transaction.decode(transaction).intent.body.once.at)
-  const r = ask('entry', 0, { log: ledger.logId, domain: ledger.domainId, key: author.publicKey, atMs, topic: about, payload: Payload.encode({ transaction, evidence: [] }) }), entry = ShownEntry.read(r.entry!)
+  const r = ask('entry', 0, { log: ledger.logId, domain: ledger.domainId, by: author.principalId, atMs, topic: about, payload: Payload.encode({ transaction, evidence: [] }) }), entry = ShownEntry.read(r.entry!)
   return { ...entry, seal: { ...entry.seal, signature: author.sign(raw(r.message)) } }
 }
 /** The id of an entry shown with its input, in canonical CBOR, and what its author signed; null if there is none. That the signature holds is for `verify`. `others`: the leaves of its other commands, of which a ledger's entry has none. */
@@ -131,7 +133,7 @@ export function entered(ledger: { logId: Bytes32; domainId: string }, entry: Sho
 /** What the program is told of a step's entry, or null if its author never signed that. */
 export function stepEntered(rules: LedgerRules, { transaction, atMs, entry }: StepInput): Entered | null {
   const is = entered(rules, entry, encodeLedgerCbor(toCbor(Payload.encode({ transaction, evidence: [] }))))
-  return is && verify(entry.key, is.message, entry.seal.signature) ? { transaction, atMs, id: is.id, author: entry.key } : null
+  return is && verify(entry.by, is.message, entry.seal.signature) ? { transaction, atMs, id: is.id, author: entry.by } : null
 }
 const readAbove = (v: CborVal): Above => {
   const r = asRecord(v)
