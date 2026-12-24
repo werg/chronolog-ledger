@@ -418,8 +418,6 @@ fn topics_of(f: &mut Fields, write: Option<Option<u32>>) -> Read<Vec<Given>> {
 }
 fn fact_of(f: &mut Fields, max_fuel: u64) -> Read<(Fact, Result<Brought, (&'static str, u64)>)> {
     let fact = Fact { id: f.get("id")?, at_ms: f.get("atMs")?, author: f.some("author")? };
-    // Goes with Chronolog's: what an entry sets off is named by the entry
-    f.raw("request");
     // What its author declares. The host gives no verdict of another module, and this program asks for what is shown and lets the host say so
     f.raw("content");
     Ok((fact, payload_of(f, max_fuel)?))

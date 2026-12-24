@@ -66,12 +66,21 @@ pub enum Outcome {
     Refused { code: Code, stage: u8, fuel: u64 },
 }
 
+/// What a later state or a later time may still make good, of all that is refused before the programs are asked.
+const CHANGES: [&str; 8] =
+    ["ask:absent", "ask:other_program", "bounds:not_checkable", "bounds:not_yet", "once:too_far", "row:absent", "supply:unknown_resource", "supply:wrong_asset"];
+/// Whether a refusal is for good: whatever this ledger takes in after it, and however late it is, the same entry is refused by the same rules
+/// (`refused_for_good` in Lean). What the programs say and what lies in the rows may change.
+pub fn lasts(code: &str, stage: u8) -> bool {
+    stage <= 3 && !CHANGES.contains(&code)
+}
+
 /// Stage 1: the intent is well formed, for this ledger, and in its window.
 pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64) -> Rule<()> {
     let b = &intent.body;
     require(b.log_id == *state.log_id && &*b.domain_id == state.domain_id, "intent:wrong_domain")?;
-    let current = b.valid_from_ms.is_none_or(|n| call.effective_time_ms >= n) && b.valid_until_ms.is_none_or(|n| call.effective_time_ms <= n);
-    require(current, "bounds:invalid_window")?;
+    require(b.valid_from_ms.is_none_or(|n| call.effective_time_ms >= n), "bounds:not_yet")?;
+    require(b.valid_until_ms.is_none_or(|n| call.effective_time_ms <= n), "bounds:over")?;
     check_once(b, call.effective_time_ms)?;
     let fits = b.signers.len() <= MAX_SIGNERS
         && b.imports.len() <= MAX_IMPORTS
@@ -90,7 +99,11 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
         && !b.imports.iter().enumerate().any(|(i, x)| b.imports[..i].iter().any(|y| y.id == x.id) || x.ask as usize >= b.asks.len());
     require(formed, "intent:malformed_inputs")?;
     rows::check_shapes(b)?;
-    ask::check_shapes(b)
+    ask::check_shapes(b)?;
+    // It takes from nobody's balance and leaves its mark with nobody who has no say in it. So no account waits for what can never go through
+    let says = |id: &Id| b.signers.contains(id) || b.asks.iter().enumerate().any(|(i, x)| ask::thing_of(x, &call.named.tx_id, i) == *id);
+    let owned = |r: &Source| !matches!(r, Source::Balance { owner, .. } if !says(owner));
+    require(says(&b.once.at) && b.rows.iter().all(owned), "intent:no_say")
 }
 /// How long it can be tried follows from the id of what it carries out, for whoever signs that again takes over the whole id.
 fn check_once(b: &IntentBody, now_ms: u64) -> Rule<()> {
@@ -189,7 +202,7 @@ pub fn transition(state: &State, intent: &TransitionIntent, call: &Call, host: &
 }
 fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, stage: &mut u8, fuel: u64) -> Rule<Accepted> {
     let b = &intent.body;
-    require(!call.checkable || call.bytes <= size::BOUND, "bounds:not_checkable")?;
+    require(!call.checkable || call.bytes <= size::BOUND, "bounds:exceeded")?;
     syntax(state, intent, call, fuel)?;
     let Named { tx_id, programs: brought, uses, .. } = call.named;
     let tx_id = *tx_id;

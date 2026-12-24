@@ -89,6 +89,8 @@ pub struct Judged {
     pub stage: String,
     pub fuel: u64,
     pub answer: Vec<u8>,
+    /// Refused for good.
+    pub lasts: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Traced {
@@ -460,7 +462,7 @@ impl Host {
             let answer = self.next(shelf);
             let mut f = Fields::open(&answer).unwrap();
             assert_eq!(f.text("kind").unwrap(), "judged", "{:?}", String::from_utf8_lossy(&answer));
-            let judged = Judged { code: f.text("code").unwrap().into(), stage: f.text("stage").unwrap().into(), fuel: f.get("fuel").unwrap(), answer: f.bytes("answer").unwrap().into() };
+            let judged = Judged { code: f.text("code").unwrap().into(), stage: f.text("stage").unwrap().into(), fuel: f.get("fuel").unwrap(), answer: f.bytes("answer").unwrap().into(), lasts: f.some("lasts").unwrap().unwrap_or(false) };
             f.end().unwrap();
             assert!(judged.fuel <= *most);
             judged

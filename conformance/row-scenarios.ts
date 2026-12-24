@@ -67,7 +67,7 @@ function shelf(): Scenario {
   s.run('more than there is', buy(row, 6n, 30n), 'row:too_little@5')
   s.run('more than there is, in two takes', buy(row, 3n, 30n, [take(row, 3n, alice)]), 'row:too_little@5')
   s.run('on the word of somebody who does not sign', { takes: [take(row, 2n, carol, alice), give(alice, w.usd, 10n, bob)], once: { at: alice.principalId } }, 'row:not_signed@3', signs(alice))
-  s.run('with a payment that somebody else owns', { takes: [take(row, 2n, alice), { ...give(carol, w.usd, 10n, bob), by: alice.principalId }] }, nobody)
+  s.run('with a payment that somebody else owns', { takes: [take(row, 2n, alice), { ...give(carol, w.usd, 10n, bob), by: alice.principalId }] }, 'intent:no_say@1')
   s.run('more than the buyer has', buy(row, 2n, 101n), 'row:too_little@5')
   s.run('with terms put on what is not hers', { takes: [{ ...take(row, 2n, alice), laid: { terms: terms(w.usd, 0n), form: null } }, give(alice, w.usd, 10n, bob)] }, nobody)
   s.run('handed back by a stranger', { takes: [take(row, 2n, alice, bob)] }, nobody)

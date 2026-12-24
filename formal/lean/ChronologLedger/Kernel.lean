@@ -117,6 +117,14 @@ def Once.mark (o : Once) : Topic × Mark := (.account o.at_, .once o.id)
 def LedgerState.done (s : LedgerState) (o : Once) : Prop := (s.marked o.mark.1 o.mark.2).isSome = true
 instance (s : LedgerState) (o : Once) : Decidable (s.done o) := by unfold LedgerState.done; infer_instance
 
+/-- Whoever has a say in a transition, from its bytes alone: those who sign it, and the things it asks. -/
+def hasSay (b : IntentBody) (tx : Digest32) (who : PrincipalId) : Prop := who ∈ b.signers ∨ who ∈ b.asks.zipIdx.map fun x => x.1.id tx x.2
+instance (b : IntentBody) (tx : Digest32) (who : PrincipalId) : Decidable (hasSay b tx who) := by unfold hasSay; infer_instance
+/-- It takes from nobody's balance and leaves its mark with nobody who has no say in it. So no account waits for what can never go through. -/
+def onlySayers (b : IntentBody) (tx : Digest32) : Prop :=
+  hasSay b tx b.once.at_ ∧ ∀ who ∈ b.sources.filterMap (fun | .balance k => some k.1 | _ => none), hasSay b tx who
+instance (b : IntentBody) (tx : Digest32) : Decidable (onlySayers b tx) := by unfold onlySayers; infer_instance
+
 /-- What follows from the bytes alone. -/
 structure Prepared where
   id : Digest32
@@ -138,14 +146,15 @@ def syntaxStage (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : R
   let id ← recode Read.invalid (txId b)
   let plan ← recode Read.invalid (planId b)
   require (b.logId = s.logId ∧ b.domainId = s.domainId) "intent:wrong_domain"
-  require ((∀ t ∈ b.validFromMs, t ≤ c.effectiveTimeMs) ∧
-    ∀ t ∈ b.validUntilMs, c.effectiveTimeMs ≤ t) "bounds:invalid_window"
+  require (∀ t ∈ b.validFromMs, t ≤ c.effectiveTimeMs) "bounds:not_yet"
+  require (∀ t ∈ b.validUntilMs, c.effectiveTimeMs ≤ t) "bounds:over"
   checkOnce b c.effectiveTimeMs
   let uses := topicsOf b id c.looks
   require (withinBounds c b uses) "bounds:exceeded"
   require (wellFormed tx) "intent:malformed_inputs"
   checkRowShapes b
   checkAskShapes b
+  require (onlySayers b id) "intent:no_say"
   -- What consumes nothing could otherwise be repeated: a payment, a mint, or something that approvals let anyone
   -- carry out. Whoever signs it, and whatever statements it relies on, it happens once
   require (¬s.done b.once) "once:done"
@@ -347,6 +356,14 @@ def Outcome.stage : Outcome → Nat
 def Outcome.fuel : Outcome → Nat
   | .accepted a => a.fuel
   | .rejected _ _ n => n
+
+/-! ## Refused for good -/
+
+/-- What a later state or a later time may still make good, of all that is refused before the programs are asked. -/
+def changes : List String :=
+  ["ask:absent", "ask:other_program", "bounds:not_checkable", "bounds:not_yet", "once:too_far", "row:absent", "supply:unknown_resource", "supply:wrong_asset"]
+/-- Whether a refusal is for good (`refused_for_good`). -/
+def lasts (code : String) (stage : Nat) : Bool := stage ≤ 3 ∧ code ∉ changes
 
 /-! ## The state commitment -/
 

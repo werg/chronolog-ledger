@@ -103,12 +103,13 @@ fn what_a_program_cannot_do() {
         (swap(&|b| b.asks[0].units = 1), "ask:no_answer"),
         (swap(&|b| b.asks[0].pays.clear()), "ask:beyond"),
         (swap(&|b| b.asks[0].program = [7; 32]), "ask:other_program"),
-        (swap(&|b| b.asks[0].thing = Some(who(ALICE))), "ask:absent"),
+        (swap(&|b| b.asks.push(Ask { thing: Some(who(ALICE)), ..b.asks[0].clone() })), "ask:absent"),
         (swap(&|b| b.asks.push(b.asks[0].clone())), "ask:malformed"),
         (swap(&|b| b.asks[0].reads[0].key = bytes(&[])), "ask:malformed"),
         (swap(&|b| b.asks[0].lays = 17), "ask:malformed"),
         // Nobody says it for the pool
-        (swap(&|b| b.asks.clear()), "row:underpaid"),
+        (swap(&|b| b.asks.clear()), "intent:no_say"),
+        (swap(&|b| b.asks[0].thing = Some(who(ALICE))), "intent:no_say"),
         (swap(&|b| b.takes.push(take(m.pool, 1, 400, Goes::One { id: who(BOB) }))), "row:not_signed"),
         // A pool takes nobody's mark
         (swap(&|b| b.once.at = m.pool), "once:not_by_its_account"),
@@ -217,8 +218,13 @@ fn whatever_a_program_answers_it_gives_away_only_its_own() {
         l.at = at;
         let mut body = IntentBody { rows, asks: asks(Some(thing), a, &[(gold(), Some(who(BOB)))]), ..plan(BOB, 3) };
         change(&mut body);
+        // Whose balance is named has to sign
+        if body.rows.contains(&free(who(ALICE), gold())) {
+            body.signers = vec![who(ALICE), who(BOB)];
+            body.signers.sort();
+        }
         let tx = body.tx_id();
-        assert_eq!(l.code(BOB, body), code);
+        assert_eq!(l.step_by(&[BOB, ALICE], body), code);
         (l.has(thing, gold()), l.has(who(ALICE), gold()), l.has(who(BOB), gold()), l.world.row(l.at, &(Topic::Row(row_id(&tx, 32)), Table::Rows, vec![])).is_some())
     };
     let nothing = |_: &mut IntentBody| {};

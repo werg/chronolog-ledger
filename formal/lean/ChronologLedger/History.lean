@@ -57,18 +57,20 @@ structure Formed (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (p
   brought : p.brought = tx.body.programs.map fun q => (programName q, q)
   reads : readsBack tx.body = true
   first : ¬s.done tx.body.once
+  says : onlySayers tx.body p.id
+  window : (∀ t ∈ tx.body.validFromMs, t ≤ c.effectiveTimeMs) ∧ ∀ t ∈ tx.body.validUntilMs, c.effectiveTimeMs ≤ t
   /-- What has a time is tried before it, and not much before. -/
   inTime : ∀ n, tx.body.once.until_ = some n → c.effectiveTimeMs ≤ n * 60000 ∧ n ≤ c.effectiveTimeMs / 60000 + oncePeriod
 theorem syntax_ok {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {p : Prepared}
     (h : syntaxStage c s tx = .ok p) : Formed c s tx p := by
   simp only [syntaxStage, bind_ok, require_ok, recode_ok] at h
-  obtain ⟨_, reads, id, named, plan, planned, _, home, _, window, _, tried, _, bounds, _, formed, _, shapes, _, asks, _, first, h⟩ := h
+  obtain ⟨_, reads, id, named, plan, planned, _, home, _, begun, _, window, _, tried, _, bounds, _, formed, _, shapes, _, asks, _, says, _, first, h⟩ := h
   simp only [Except.ok.injEq] at h
   subst h
-  refine ⟨home, bounds, formed, shapes, asks, named, planned, rfl, rfl, reads, first, fun n hn => ?_⟩
+  refine ⟨home, bounds, formed, shapes, asks, named, planned, rfl, rfl, reads, first, says, ⟨begun, window⟩, fun n hn => ?_⟩
   simp only [checkOnce, hn, bind_ok, require_ok] at tried
   obtain ⟨_, ⟨t, ht, le⟩, far⟩ := tried
-  exact ⟨Nat.le_trans (window.2 t ht) le, far⟩
+  exact ⟨Nat.le_trans (window t ht) le, far⟩
 
 /-- Whoever has a say in a transition: those who sign it, and the things that are asked. -/
 def Speaks (b : IntentBody) (a : Loaded) (who : PrincipalId) : Prop := who ∈ b.signers ∨ who ∈ a.things.map (·.id)
@@ -1016,6 +1018,59 @@ theorem timely_next {c : BatchContext} {s : LedgerState} {tx : TransitionIntent}
     · rw [same] at hx
       have := timely k x hx; omega
 
+/-- What was done stays done until it is too late to try it. -/
+theorem past_next {o : Once} {n : Nat} (time : o.until_ = some n) {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} {ms : Nat}
+    (accepted : transition c s tx = .accepted a) (timely : Timely s ms) (later : ms ≤ c.effectiveTimeMs) (past : s.done o ∨ n * 60000 < ms) :
+    a.next.done o ∨ n * 60000 < c.effectiveTimeMs := by
+  have st := accepted_stages accepted
+  have formed := syntax_ok st.syntaxOk
+  rcases past with done_ | late
+  · -- Either its own period stands, or another took its place, and then it is too late
+    have half : (Once.mark o).2.half = some (decide (n / oncePeriod % 2 = 1), n / oncePeriod) := by
+      simp only [Once.mark, Mark.half]; rw [show untilMinute o.id = some n from time]; rfl
+    simp only [LedgerState.done, LedgerState.marked, half] at done_ ⊢
+    obtain ⟨y, hy⟩ := Option.isSome_iff_exists.mp done_
+    obtain ⟨z, hz, hy⟩ := Option.bind_eq_some_iff.mp hy
+    split at hy
+    · rename_i period
+      obtain ⟨s', same, e⟩ := timed_next (s := s) (b := tx.body) (p := a.prepared) (a := a.loaded) (h := a.heard) (x := a.settled)
+      rw [st.nextIs, e]
+      simp only [LedgerState.mark, show tx.body.once.mark.2.half = (untilMinute tx.body.once.id).map fun n => (decide (n / oncePeriod % 2 = 1), n / oncePeriod) from rfl]
+      cases u : untilMinute tx.body.once.id with
+      | none => simp only [Option.map_none, same, hz, Option.bind_some, period, ↓reduceIte, hy]; exact .inl rfl
+      | some m =>
+        simp only [Option.map_some, look_put]
+        by_cases k : (tx.body.once.mark.1, decide (m / oncePeriod % 2 = 1)) = (o.mark.1, decide (n / oncePeriod % 2 = 1))
+        · rw [ite_eq_left k]
+          simp only [Option.bind_some]
+          by_cases p : m / oncePeriod = n / oncePeriod
+          · left
+            rw [ite_eq_left p, k, same, hz]
+            simp only [period, p, ↓reduceIte, look_put, hy]
+            split <;> rfl
+          · right
+            have parity := (Prod.mk.inj k).2
+            have parity : m / oncePeriod % 2 = n / oncePeriod % 2 := by
+              have := decide_eq_decide.mp parity; omega
+            have old := timely _ z hz
+            have grown : ms / 60000 / oncePeriod ≤ c.effectiveTimeMs / 60000 / oncePeriod := Nat.div_le_div_right (Nat.div_le_div_right later)
+            obtain ⟨soon, far⟩ := formed.inTime m u
+            have a1 : c.effectiveTimeMs / 60000 ≤ m := by omega
+            have a1 : c.effectiveTimeMs / 60000 / oncePeriod ≤ m / oncePeriod := Nat.div_le_div_right a1
+            have a2 : m / oncePeriod ≤ (c.effectiveTimeMs / 60000 + oncePeriod) / oncePeriod := Nat.div_le_div_right far
+            rw [Nat.add_div_right _ (by decide)] at a2
+            have more : n / oncePeriod + 1 ≤ c.effectiveTimeMs / 60000 / oncePeriod := by omega
+            have : n < (n / oncePeriod + 1) * oncePeriod := by rw [Nat.mul_comm]; exact Nat.lt_mul_div_succ n (by decide)
+            have : (n / oncePeriod + 1) * oncePeriod ≤ c.effectiveTimeMs / 60000 := (Nat.le_div_iff_mul_le (by decide)).mp more
+            show n * 60000 < c.effectiveTimeMs
+            omega
+        · left
+          rw [ite_eq_right k, same, hz]
+          simp only [Option.bind_some, period, ↓reduceIte, hy]; rfl
+    · cases hy
+  · have l : ms ≤ c.effectiveTimeMs := later
+    exact .inr (Nat.lt_of_lt_of_le late l)
+
 /-- **What has a time is carried out once**, too: after it was done, no later transition of a run does it again. -/
 theorem once_until {o : Once} {n : Nat} (time : o.until_ = some n) : ∀ {txs : List Step} {s t : LedgerState} {ms : Nat}, Run s txs t → Timely s ms → Forward ms txs →
     (s.done o ∨ n * 60000 < ms) → ∀ x ∈ txs, x.tx.body.once ≠ o
@@ -1031,53 +1086,7 @@ theorem once_until {o : Once} {n : Nat} (time : o.until_ = some n) : ∀ {txs : 
       · exact formed.first (e ▸ done_)
       · have := (formed.inTime n (e ▸ time)).1
         simp only at later; omega
-    refine once_until time more (timely_next accepted timely later) forward ?_ x hx
-    rcases past with done_ | late
-    · -- Either its own period stands, or another took its place, and then it is too late
-      have half : (Once.mark o).2.half = some (decide (n / oncePeriod % 2 = 1), n / oncePeriod) := by
-        simp only [Once.mark, Mark.half]; rw [show untilMinute o.id = some n from time]; rfl
-      simp only [LedgerState.done, LedgerState.marked, half] at done_ ⊢
-      obtain ⟨y, hy⟩ := Option.isSome_iff_exists.mp done_
-      obtain ⟨z, hz, hy⟩ := Option.bind_eq_some_iff.mp hy
-      split at hy
-      · rename_i period
-        obtain ⟨s', same, e⟩ := timed_next (s := s) (b := tx.body) (p := a.prepared) (a := a.loaded) (h := a.heard) (x := a.settled)
-        rw [st.nextIs, e]
-        simp only [LedgerState.mark, show tx.body.once.mark.2.half = (untilMinute tx.body.once.id).map fun n => (decide (n / oncePeriod % 2 = 1), n / oncePeriod) from rfl]
-        cases u : untilMinute tx.body.once.id with
-        | none => simp only [Option.map_none, same, hz, Option.bind_some, period, ↓reduceIte, hy]; exact .inl rfl
-        | some m =>
-          simp only [Option.map_some, look_put]
-          by_cases k : (tx.body.once.mark.1, decide (m / oncePeriod % 2 = 1)) = (o.mark.1, decide (n / oncePeriod % 2 = 1))
-          · rw [ite_eq_left k]
-            simp only [Option.bind_some]
-            by_cases p : m / oncePeriod = n / oncePeriod
-            · left
-              rw [ite_eq_left p, k, same, hz]
-              simp only [period, p, ↓reduceIte, look_put, hy]
-              split <;> rfl
-            · right
-              have parity := (Prod.mk.inj k).2
-              have parity : m / oncePeriod % 2 = n / oncePeriod % 2 := by
-                have := decide_eq_decide.mp parity; omega
-              have old := timely _ z hz
-              have grown : ms / 60000 / oncePeriod ≤ c.effectiveTimeMs / 60000 / oncePeriod := Nat.div_le_div_right (Nat.div_le_div_right later)
-              obtain ⟨soon, far⟩ := formed.inTime m u
-              have a1 : c.effectiveTimeMs / 60000 ≤ m := by omega
-              have a1 : c.effectiveTimeMs / 60000 / oncePeriod ≤ m / oncePeriod := Nat.div_le_div_right a1
-              have a2 : m / oncePeriod ≤ (c.effectiveTimeMs / 60000 + oncePeriod) / oncePeriod := Nat.div_le_div_right far
-              rw [Nat.add_div_right _ (by decide)] at a2
-              have more : n / oncePeriod + 1 ≤ c.effectiveTimeMs / 60000 / oncePeriod := by omega
-              have : n < (n / oncePeriod + 1) * oncePeriod := by rw [Nat.mul_comm]; exact Nat.lt_mul_div_succ n (by decide)
-              have : (n / oncePeriod + 1) * oncePeriod ≤ c.effectiveTimeMs / 60000 := (Nat.le_div_iff_mul_le (by decide)).mp more
-              show n * 60000 < c.effectiveTimeMs
-              omega
-          · left
-            rw [ite_eq_right k, same, hz]
-            simp only [Option.bind_some, period, ↓reduceIte, hy]; rfl
-      · cases hy
-    · have l : ms ≤ c.effectiveTimeMs := later
-      exact .inr (Nat.lt_of_lt_of_le late l)
+    exact once_until time more (timely_next accepted timely later) forward (past_next time accepted timely later past) x hx
 
 /-! ## Domains -/
 

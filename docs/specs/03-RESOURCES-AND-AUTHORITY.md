@@ -196,7 +196,7 @@ Stage 1  Form
   in a checkable ledger, nothing of its home that isn't so there, and
   the size of its step (Spec 07 §7)                                   import:not_checkable | bounds:not_checkable
   this ledger                                                         intent:wrong_domain
-  validFromMs <= time <= validUntilMs                                 bounds:invalid_window
+  validFromMs <= time <= validUntilMs                                 bounds:not_yet | bounds:over
   the time in once.id                                                 once:window | once:too_far
   counts, and what it counts                                          bounds:exceeded
   lists sorted and unique, a place for each signer's signature, each
@@ -204,6 +204,8 @@ Stage 1  Form
   rows unique, takes and wants above zero and below 2^128, each take
   from a row that is named and to something that can have it          row:malformed
   asks within their bounds, each thing once                           ask:malformed
+  whose balance is named, and with whom the mark lies, signs or is
+  asked                                                               intent:no_say
   it was not carried out before                                       once:done
 Stage 2  Signatures
   each signer signed the body or else the entry, and never both       auth:not_signed | auth:signed_twice | auth:invalid_signature
@@ -220,7 +222,7 @@ Stage 3  Reads
 Stage 4  What the things answer (Spec 04)
   every program is known                                              ask:unknown_program
   each answers, says yes, and keeps to what its ask named             ask:no_answer | ask:no(<number>) | ask:beyond | supply:*
-  `once` lies with a signer or with a thing whose answer takes it     once:not_by_its_account
+  a thing with which `once` lies takes it, by its answer              once:not_by_its_account
 Stage 5  The deal: what the signers said and the things answered (§2.3)
   each take in order: its sayer owns the row and is not bound, or its
   terms allow it; enough is left                                      row:not_allowed | row:too_little
@@ -233,6 +235,7 @@ Stage 6  What is written: balances, rows, supplies, definitions, programs, what 
 * Every program of a transition is told the same. There are no calls and no writes, so there is no reentrancy.
 * The kernel reads rows only through what was counted before. A row that was forgotten is a fault, and never a silent read. A fault is no refusal: nothing was decided.
 * What it counts is reported on refusal too.
+* **Whether a refusal is for good is reported with it** (`lasts`). It is, when it came in stages 0 to 3 and its reason can't change: the form, a signature, something done before, a time that is over. What may still change is a state that lacks something (`ask:absent`, `ask:other_program`, `row:absent`, `supply:unknown_resource`, `supply:wrong_asset`, `bounds:not_checkable`), and a time that hasn't come (`bounds:not_yet`, `once:too_far`). So may all that the programs answer and what lies in the rows. An entry that is refused for good is refused by every later state, however late it is, as long as the ledger has the same program and config (`refused_for_good` in Lean, for any programs). So nobody who votes has to wait for it.
 
 #### What a transition counts
 Everything whose size the sender chooses costs replicas work, not only programs. So all of it has a price, in *units* of 500 instructions, and the binding's `maxFuel` bounds the sum (`crates/ledger/src/work.rs`, `formal/lean/ChronologLedger/Work.lean`):

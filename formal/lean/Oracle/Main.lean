@@ -226,7 +226,7 @@ def Step.told (x : Step) : List TopicUse := match x.open_ with
 /-- One step's outcome, and the state after it. -/
 def runStep (s : LedgerState) (x : Step) : Result (LedgerState × String) := do
   let row (s : LedgerState) (code : String) (stage fuel : Nat) : Result (LedgerState × String) := do
-    pure (s, json [("code", quote code), ("stage", toString stage), ("fuel", toString fuel), ("most", array [toString x.most.1, toString x.most.2]),
+    pure (s, json [("code", quote code), ("stage", toString stage), ("fuel", toString fuel), ("lasts", toString (lasts code stage)), ("most", array [toString x.most.1, toString x.most.2]),
       ("uses", array (x.told.map fun t => array [quote t.name, quote t.how, toString t.turn])), ("root", hx (← s.root tree))])
   match x.open_ with
   | .error (code, bytes) => row s code 0 bytes

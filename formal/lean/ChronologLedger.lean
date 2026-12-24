@@ -10,4 +10,5 @@ import ChronologLedger.GenesisSound
 import ChronologLedger.Authorization
 import ChronologLedger.SupplyHistory
 import ChronologLedger.ImportHistory
+import ChronologLedger.ForGood
 import ChronologLedger.Forks
