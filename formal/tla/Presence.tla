@@ -1,7 +1,8 @@
 ------------------------------ MODULE Presence ------------------------------
-(* Who votes in the next period (docs/specs/10-MEMBER-CONSENSUS.md section 5; Chronolog, member-presence.ts). Whoever is     *)
-(* there says so at one time, the call (0 here), and one voter writes an entry with all who did. The voters of now list it    *)
-(* only if they heard everybody it has, and if it leaves out nobody they heard longer than Margin before its date.            *)
+(* Who votes in the next period (docs/specs/10-MEMBER-CONSENSUS.md section 5; Chronolog, member-call.ts, member-draw.ts).   *)
+(* Only those drawn are asked; whoever is there shows their chain number at the call (0 here), and one voter writes an      *)
+(* entry (`present`) with a bit for each who did. The voters of now list it only if they heard everybody it has, and if it  *)
+(* leaves out nobody they heard longer than Margin before its date.                                                         *)
 (* One member is looked at, whom the entry has or leaves out: one who is there, one who is away, or a liar who tells whom it  *)
 (* likes, when it likes. Whatever an honest voter heard the others hear within Delay. A liar dates its entry as it likes from *)
 (* Answer on, also back. That the voters come to one decision on an entry is a matter of EdgeOfWindow.                        *)
@@ -21,7 +22,7 @@ Accept == (Cardinality(Honest) + 4 * Cardinality(Liars)) \div 2 + 1
 
 Init == now = 0 /\ kind \in {"there", "away", "sly"} /\ heard = [v \in Honest |-> Never] /\ entry = None /\ listed = {}
 
-\* One who is away can't be heard: nobody can sign for them
+\* One who is away can't be heard: nobody else knows the next number of their chain
 Hear(v) == kind # "away" /\ heard[v] = Never /\ heard' = [heard EXCEPT ![v] = now] /\ UNCHANGED <<now, kind, entry, listed>>
 \* An honest voter writes what it heard; a liar what it likes
 Write(v) == entry = None /\ now >= Answer /\ entry' = [at |-> now, has |-> heard[v] # Never, fair |-> TRUE] /\ UNCHANGED <<now, kind, heard, listed>>

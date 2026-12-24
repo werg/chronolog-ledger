@@ -43,6 +43,8 @@ export function market(members: readonly CommitteeMember[]): LedgerProfile {
 export interface MemberTimes {
   /** One in so many of all who are enrolled may lie, asleep or not (default: one in twenty). At least one, so there are never fewer than four voters. */
   readonly oneLiarIn?: number
+  /** At most how many groups share the topics out once enough members are there (default: 1). */
+  readonly groups?: number
   /** Everything that came by then is settled for good at the multiples of this, in ms (default: a minute). No payment waits for it: a new device starts there, and what is signed for others covers it. */
   readonly closingEveryMs?: number
 }
@@ -56,9 +58,9 @@ export interface MemberTimes {
  * (`governedBy`). To vote gives nobody a say in that, and to govern gives nobody a vote. Whoever `confirms` accounts lets people in, each account with
  * one vote and nobody asked; without them the governors let everybody in.
  */
-export function members({ first, governors, confirms }: { readonly first: readonly string[]; readonly governors: readonly string[]; readonly confirms?: readonly Confirms[] }, { oneLiarIn = 20, closingEveryMs }: MemberTimes = {}): LedgerProfile {
+export function members({ first, governors, confirms }: { readonly first: readonly string[]; readonly governors: readonly string[]; readonly confirms?: readonly Confirms[] }, { oneLiarIn = 20, groups, closingEveryMs }: MemberTimes = {}): LedgerProfile {
   if (distinct(first.map(key => ({ key }))).length < 4 || distinct(governors.map(key => ({ key }))).length === 0) throw new Error('COMMITTEE_INVALID: it takes four voters to begin, and governors')
-  const ids = first.map(principalOf), signers = { keys: ids, present: { oneLiarIn } }, ledger: SettlementPolicy = { signers, settles: 'topics', ...(closingEveryMs !== undefined && { closingEveryMs }) }
+  const ids = first.map(principalOf), signers = { keys: ids, present: { oneLiarIn, ...(groups !== undefined && { groups }) } }, ledger: SettlementPolicy = { signers, settles: 'topics', ...(closingEveryMs !== undefined && { closingEveryMs }) }
   return { finality: OWNERS, authorityFinality: { signers }, ledgerFinality: ledger, signers: governedBy(governors.map(principalOf)), ...(confirms && { confirms }) }
 }
 /** The role of whoever may vote on a ledger that its `members` settle, besides reading and paying: a log with such a ledger has it from its start. */

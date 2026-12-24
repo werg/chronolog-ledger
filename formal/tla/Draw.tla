@@ -1,11 +1,13 @@
 -------------------------------- MODULE Draw --------------------------------
-(* Who says the numbers that the next seed comes from (docs/specs/10-MEMBER-CONSENSUS.md section 6; Chronolog,              *)
-(* member-groups.ts). The seed of each hour draws who opens the next one, and with the number they say comes that hour's     *)
-(* seed. An honest number is known only once it is said. Where an opener lies, the liars know the next seed as soon as they   *)
-(* know this one, and so see ahead, hour after hour, for as long as chance draws liars.                                      *)
-(* One opener stands here for the eight, all of whom would have to lie. The liars do all together what serves them. Whom a    *)
-(* seed draws is chance: any person may come up. What must not be is a grip: that liars pick whom a seed draws, or a number   *)
-(* by which they can try out seeds without end. This shows how many liars in a row chance has to draw before they have one.   *)
+(* Who shows the numbers that the next seed comes from (docs/specs/10-MEMBER-CONSENSUS.md section 6; Chronolog,            *)
+(* member-draw.ts). Each seed draws who opens the next one, and with the numbers they show comes the next seed (`made`      *)
+(* counts seeds made with numbers, not quiet hours). An honest number is known only once it is shown. Where all openers     *)
+(* lie, the liars know the next seed as soon as they know this one, and so see ahead, draw after draw, for as long as       *)
+(* chance draws liars.                                                                                                       *)
+(* One opener stands here for the sixteen (`OPENERS`), all of whom would have to lie. The liars do all together what serves *)
+(* them. Whom a seed draws is chance: any person may come up. What must not be is a grip: that liars pick whom a seed       *)
+(* draws, or a chain (`stands`) by which they can try out seeds without end. This shows how many liars in a row chance has  *)
+(* to draw before they have one.                                                                                             *)
 EXTENDS Integers
 
 CONSTANTS Honest, Liars,
