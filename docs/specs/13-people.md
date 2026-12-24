@@ -439,7 +439,7 @@ One person pays another in one asset, signed with the daily key. That is nearly 
 | 1 | The form, already in `admit`: the length; the card's form (§2.2); an amount above 0; a number from 1 to 2^31 − 2; payer and payee not the same; no evidence | `payment:malformed` |
 | 2 | It was signed for the rules in force, or for earlier ones of this ledger and not for those only (Spec 12 §6) | `intent:other_rules` |
 | 3 | Its count is within the ledger's `maxFuel` | `bounds:exceeded` |
-| 4 | Now is within the minutes it names, and not after the end in `once.id` | `bounds:invalid_window`, `once:ended` |
+| 4 | Now is within the minutes it names, and not after the end in `once.id` | `bounds:not_yet`, `bounds:over`, `once:ended` |
 | 5 | The device's row has the card's hash; the number is above the one in the row, by 1,024 at most, and within the card's 1,024; the signature opens to the root in the card. Then the device is not off, it has the right `pay`, and its limit allows amount and fee together | `person:not_a_device`, `person:number`, `auth:invalid_signature`, `person:not_allowed`, `person:over_limit` |
 | 6 | If it is not among the free ones: it may cost the fee; the fee is in this asset | `fee:not_agreed`, `payment:other_fee` |
 | 7 | The payer's balance is not frozen; it has amount and fee together | `asset:frozen`, `account:insufficient` |
@@ -476,7 +476,7 @@ In this order, and within a row in the order of the codes. Each of these refusal
 | 1 | Size and form, as `admit` | as there |
 | 2 | `rules` is the hash of this module and config, or of earlier ones of this ledger if this program reads their form (Spec 12 §6) | `intent:other_rules` |
 | 3 | What it counts is within the ledger's `maxFuel` | `bounds:exceeded` |
-| 4 | Time: from `validFromMs` to `validUntilMs`, and not after the end in `once.id`, which may be at most 32 days ahead | `bounds:invalid_window`, `once:ended` |
+| 4 | Time: from `validFromMs` to `validUntilMs`, and not after the end in `once.id`, which may be at most 32 days ahead | `bounds:not_yet`, `bounds:over`, `once:ended` |
 | 5 | On a checkable ledger: the whole size of Spec 07 §7.2, and no import or finding that it does not take | `bounds:not_checkable`, `import:not_checkable`, `finding:not_checkable` |
 | 6 | The sender's device, number and signature (§6.2). Then, if the fee is above 0: the device has the right to pay, and its limit allows the fee | `person:not_a_device`, `person:number`, `auth:invalid_signature`, `person:not_allowed`, `person:over_limit` |
 | 7 | If it is not among the free ones: the sender is not frozen in the fee's asset (§12) and has the fee | `asset:frozen`, `fee:not_paid` |

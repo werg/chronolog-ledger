@@ -498,7 +498,7 @@ fn what_has_run_out_stays_so() {
     let fact = |random: &mut Random, at_ms, plan: Plan| Fact { id: random.id(), at_ms, author: None, payload: payload(&transaction(&place, plan)) };
     let pays = |plan: Plan, from: usize| Plan { pay: pay(gold, from, 3, 5), ..plan };
     // A payment, up to its end and after it, whatever date anybody wrote
-    for (now, code) in [(100, "accepted"), (101, "bounds:invalid_window")] {
+    for (now, code) in [(100, "accepted"), (101, "bounds:over")] {
         let fact = fact(&mut random, now, Plan { until: Some(100), ..pays(Plan::by(1, forever([now as u8; 32])), 1) });
         assert_eq!(one.run(&mut shelf, &place, &first, &[fact], PLAIN).judged[0].code, code);
     }
@@ -563,6 +563,41 @@ fn whoever_only_spends_succeeds_with_more_as_well() {
     assert!(paid > 100 && asked > 20 && rows > 5, "{paid} {asked} {rows}");
 }
 
+/// What is refused for good is refused in every later state (`refused_for_good` in Lean), and some of what isn't goes through later.
+#[test]
+fn refused_for_good_is_refused_ever_after() {
+    let (place, mut shelf, mut random) = (place(0), Shelf::default(), Random(23));
+    let mut one = Host::default();
+    let mut state = one.start(&mut shelf, &place, &genesis()).state;
+    let (mut refused, mut codes, mut later) = (Vec::<(Fact, bool)>::new(), BTreeSet::new(), 0);
+    let mut history = history(&mut random, &place, 300);
+    // Some come before what they need is there
+    for i in (0..history.len() - 12).step_by(7) {
+        let (now, then) = (history[i].at_ms, history[i + 12].at_ms);
+        history.swap(i, i + 12);
+        (history[i].at_ms, history[i + 12].at_ms) = (now, then);
+    }
+    for (i, fact) in history.into_iter().enumerate() {
+        let done = one.run(&mut shelf, &place, &state, std::slice::from_ref(&fact), PLAIN);
+        state = done.state;
+        let j = &done.judged[0];
+        if j.code != "accepted" {
+            codes.insert((j.code.clone(), j.lasts));
+            refused.push((fact.clone(), j.lasts));
+        }
+        if i % 20 == 19 {
+            let again: Vec<Fact> = refused.iter().map(|(f, _)| Fact { at_ms: fact.at_ms, ..f.clone() }).collect();
+            for (f, (_, lasts)) in again.iter().zip(&refused) {
+                let code = &one.run(&mut shelf, &place, &state, std::slice::from_ref(f), PLAIN).judged[0].code;
+                assert!(!(*lasts && code == "accepted"));
+                later += usize::from(code == "accepted");
+            }
+        }
+    }
+    let of = |lasts| codes.iter().filter(|(_, l)| *l == lasts).count();
+    assert!(of(true) >= 3 && of(false) >= 2 && later > 0, "{codes:?} {later}");
+}
+
 /// Whoever signs the same again finds it done, as long as its mark is there, and after that its time is over.
 #[test]
 fn nothing_is_carried_out_twice() {
@@ -589,7 +624,7 @@ fn nothing_is_carried_out_twice() {
     // The next two periods, the second of which takes the place of the first
     assert_eq!(run(10, pays(2, 5, 40)), "accepted");
     assert_eq!(run(70, pays(2, 5, 90)), "accepted");
-    assert_eq!(run(70, pays(2, 5, 20)), "bounds:invalid_window");
+    assert_eq!(run(70, pays(2, 5, 20)), "bounds:over");
     // Its end cannot be said to be later than its id says, nor lie too far away
     assert_eq!(run(70, Plan { until: Some(80 * day), ..pays(2, 5, 20) }), "once:window");
     assert_eq!(run(70, Plan { until: None, ..pays(2, 5, 90) }), "once:window");

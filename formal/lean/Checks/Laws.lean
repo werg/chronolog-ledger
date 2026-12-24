@@ -246,6 +246,21 @@ instance decideForward : (ms : Nat) → (xs : List Step) → Decidable (Forward 
 instance (s : LedgerState) (o : Once) : Decidable (s.done o) := inferInstance
 applies once_until by fun (time : twice.until_ = some 10) (h : Plays (at_ 2) (script.drop 2)) (t : ∀ x ∈ (at_ 2).timed, x.2.period ≤ 2000 / 60000 / oncePeriod + 1)
   (f : Forward 2000 (steps (at_ 2) (script.drop 2))) (past : (at_ 2).done twice ∨ 10 * 60000 < 2000) => And.intro trivial (once_until time h.run (timely_ t) f past)
+/-- The first payment once more is refused for good right after it, and so it is after everything that follows. -/
+def codeOf : Outcome → Option (String × Nat × Nat)
+  | .rejected e n fuel => some (e, n, fuel)
+  | .accepted _ => none
+theorem codeOf_ok {o : Outcome} {e : String} {n fuel : Nat} (h : codeOf o = some (e, n, fuel)) : o = .rejected e n fuel := by
+  cases o <;> simp_all [codeOf]
+def fuelled := (transition paysIn (at_ 1) pays).fuel
+def rest := script.drop 1
+abbrev Goes_on : Prop := Plays (at_ 1) rest ∧ (∀ x ∈ (at_ 1).timed, x.2.period ≤ paysIn.effectiveTimeMs / 60000 / oncePeriod + 1) ∧
+  Forward paysIn.effectiveTimeMs (steps (at_ 1) rest) ∧ (∀ x ∈ steps (at_ 1) rest, x.context.effectiveTimeMs ≤ 9000) ∧ paysIn.effectiveTimeMs ≤ 9000
+theorem Goes_on.later (h : Goes_on) : Later paysIn (at_ 1) (steps (at_ 1) rest) (after_ (at_ 1) rest) 9000 := ⟨h.1.run, timely_ h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
+applies refused_for_good by fun (h : Goes_on) (r : codeOf (transition paysIn (at_ 1) pays) = some ("once:done", 1, fuelled)) (l : lasts "once:done" 1 = true) =>
+  refused_for_good h.later (codeOf_ok r) l (did 0)
+applies received_for_good by fun (h : Goes_on) (r : codeOf (receive paysIn (at_ 1) (named "nothing") true) = some (Read.invalid, 0, bytesCost paysIn.bytes paysIn.evidence))
+  (l : lasts Read.invalid 0 = true) => received_for_good h.later (codeOf_ok r) l (did 0)
 applies import_used_once by fun h : Whole_ => import_used_once h.2.2.run
 
 theorem governed_ (h : Works (genesisState start)) : Governed first := genesis_governed (works h)

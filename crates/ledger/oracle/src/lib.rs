@@ -5,7 +5,7 @@ use ledger::findings::{Home, LedgerRules, TopicRoot, Transaction};
 use ledger::genesis::{start, Place};
 use ledger::ids::{hex, sha256, signed_payload, DomainId, Id};
 use ledger::judge::{finding_holds, Fact};
-use ledger::kernel::{transition, Call, Findings, Outcome, Programs};
+use ledger::kernel::{lasts, transition, Call, Findings, Outcome, Programs};
 use ledger::messages::{judge_message, read_verdict, stage, Shown};
 use ledger::program::{bound, Bound, open_payload, Checkable, Config, ConfigFormat, Payload};
 use ledger::topics::Told;
@@ -233,7 +233,7 @@ fn judge(q: &Request, s: &Step, noted: &Noting) -> Option<(Answer, Writes)> {
 }
 fn written(q: &Request, a: &Answer) -> String {
     let uses: Vec<String> = a.uses.iter().map(|t| format!("[\"{}\",\"{}\",{}]", t.name, t.how, t.turn)).collect();
-    format!("{{\"code\":\"{}\",\"stage\":{},\"fuel\":{},\"most\":[{},{}],\"uses\":[{}],\"root\":\"{}\"}}", a.code, a.stage, a.fuel, a.most.0, a.most.1, uses.join(","), hex(&q.state.root()))
+    format!("{{\"code\":\"{}\",\"stage\":{},\"fuel\":{},\"lasts\":{},\"most\":[{},{}],\"uses\":[{}],\"root\":\"{}\"}}", a.code, a.stage, a.fuel, lasts(&a.code, a.stage), a.most.0, a.most.1, uses.join(","), hex(&q.state.root()))
 }
 fn answer_run(raw: &[u8]) -> Option<String> {
     let mut q = whole(raw, request).ok()?;

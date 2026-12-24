@@ -23,7 +23,7 @@ def mainTheorems : List Name := [
   ``deal_is_ok, ``Rows.nothing_is_made, ``Rows.nobody_loses, ``Rows.each_row_is_paid, ``Rows.always_leave, ``Rows.untouched, ``Rows.only_owner_binds,
   ``Rows.no_order, ``Rows.never_both, ``Rows.price_covers, ``Rows.lanes_are_rows,
   ``good_run, ``start_sound, ``state_conservation, ``run_conservation, ``accounts_exact, ``carried_out_once, ``once_until, ``marks_stay, ``transition_stays_home,
-  ``refused_unchanged, ``signers_signed, ``author_unsigned, ``statements_signed, ``once_by_leave, ``defined_by_leave, ``takes_by_leave, ``made_by_leave, ``account_by_owner,
+  ``refused_unchanged, ``refused_for_good, ``received_for_good, ``signers_signed, ``author_unsigned, ``statements_signed, ``once_by_leave, ``defined_by_leave, ``takes_by_leave, ``made_by_leave, ``account_by_owner,
   ``balance_falls_by_leave, ``answered_by_its_program, ``state_by_its_word,
   ``fuel_bounded, ``fuel_counted, ``bound_holds, ``definition_stays, ``issuer_decides_supply, ``supply_moved, ``fixed_in_run, ``never_too_much,
   ``StateTree.row_sound, ``StateTree.one_root_one_ledger, ``StateTree.topics_state, ``imports_attested, ``import_is_a_row, ``import_judged, ``import_used_once]

@@ -4,6 +4,7 @@ use crate::cbor::{all_of, encode, ensure, head, write_bytes, write_text, Cbor, M
 use crate::findings::{LedgerRules, TopicRoot};
 use crate::ids::Id;
 use crate::judge::Fact;
+use crate::kernel::lasts;
 use crate::state::{Fault, Verdict};
 use alloc::vec::Vec;
 use chronolog_tree::nodes::{Link, Node};
@@ -267,5 +268,6 @@ pub fn stage(n: u8) -> &'static str {
     ["bytes", "syntax", "signatures", "reading", "asking", "deal", "commit"].get(n as usize).copied().unwrap_or("commit")
 }
 pub fn outcome(code: &str, at: u8, fuel: u64, answer: &[u8]) -> Vec<u8> {
-    Map::of("judged").text("code", code).text("stage", stage(at)).number("fuel", fuel).bytes("answer", answer).encode()
+    let judged = Map::of("judged").text("code", code).text("stage", stage(at)).number("fuel", fuel).bytes("answer", answer);
+    if lasts(code, at) { judged.value("lasts", &true) } else { judged }.encode()
 }

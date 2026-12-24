@@ -260,7 +260,7 @@ size = bytes of the transaction + for each topic: 9,300 + for each row: 9,030 + 
 
 The rules can read no other row: one that was not counted is a fault, on every implementation, and never a silent read.
 
-**When it is refused.** After each addition a sum over the bound is refused, always with `bounds:not_checkable`: first the transaction's own bytes; then, once its form is right, the topics; then the rows in the order above. The tree tells how long a long value is before its bytes are read. Only then come marks, signatures and all the rest. So a signature is never checked for a step that is too large.
+**When it is refused.** After each addition a sum over the bound is refused: first the transaction's own bytes, with `bounds:exceeded`, since no state changes that; then, once its form is right, the topics, and then the rows in the order above, with `bounds:not_checkable`. The tree tells how long a long value is before its bytes are read. Only then come marks, signatures and all the rest. So a signature is never checked for a step that is too large.
 
 **What follows.** Tested by filling up a tree (`conformance/work.test.ts`, `oracle/tests`), and still to be proved in Lean, whose kernel doesn't count the size yet:
 

@@ -48,7 +48,7 @@ export function syntax(): Scenario[] {
   const w = world(), s = new Scenario('syntax', w.genesis), good = pay(w, 100n), asking: Plan = { asks: [tell(CHEST)], ...by(alice) }
   const bad = (name: string, code: string, edit: (b: Draft) => void, plan: Plan = good) => s.run(name, plan, code, { edit })
   const raw = s.branch('bytes')
-  raw.run('a whole transition out of its window', { ...good, validUntilMs: 1n }, 'bounds:invalid_window@1')
+  raw.run('a whole transition out of its window', { ...good, validUntilMs: 1n }, 'bounds:over@1')
   const whole = raw.steps[0]!.intent, unread = 'codec:invalid_cbor@0'
   raw.add('cut short', whole.slice(0, -1), unread)
   raw.add('with a byte more', Uint8Array.from([...whole, 0]), unread)
@@ -59,8 +59,8 @@ export function syntax(): Scenario[] {
 
   bad('another log', 'intent:wrong_domain@1', b => { b.logId = fixed(2) })
   bad('another domain', 'intent:wrong_domain@1', b => { b.domainId = 'other' })
-  s.run('before its window', { ...good, validFromMs: s.now + 1n }, 'bounds:invalid_window@1')
-  s.run('after its window', { ...good, validUntilMs: s.now - 1n }, 'bounds:invalid_window@1')
+  s.run('before its window', { ...good, validFromMs: s.now + 1n }, 'bounds:not_yet@1')
+  s.run('after its window', { ...good, validUntilMs: s.now - 1n }, 'bounds:over@1')
 
   const over = 'bounds:exceeded@1', shape = 'intent:malformed_inputs@1'
   bad('17 statements', over, b => { b.statements = some(17) })
@@ -133,8 +133,8 @@ export function marks(): Scenario[] {
   s.run('another under its id', { ...pay(w, 11n), once: once(77) }, done)
   s.run('with one signer more', { ...first, signers: [bob.principalId], once: { ...once(77), at: alice.principalId } }, done)
   s.run('the same id of another signer', { ...by(bob), once: once(77) })
-  s.run('in the name of who does not sign', { ...nothing, once: { at: bob.principalId } }, other)
-  s.run('of a thing that is not asked', { ...nothing, once: { at: CHEST } }, other)
+  s.run('in the name of who does not sign', { ...nothing, once: { at: bob.principalId } }, 'intent:no_say@1')
+  s.run('of a thing that is not asked', { ...nothing, once: { at: CHEST } }, 'intent:no_say@1')
   const asked: Plan = { asks: [tell(CHEST, { once: true })], once: { ...once(78), at: CHEST } }
   s.run('of a thing that is asked, and does not take it', { ...asked, asks: [tell(CHEST)] }, other)
   s.run('nor for another one that does', { ...asked, asks: [tell(CHEST), tell(SHELF, { once: true })] }, other)
@@ -142,7 +142,7 @@ export function marks(): Scenario[] {
   s.run('that again', asked, done)
   s.run('that again by somebody', { ...asked, ...by(alice) }, done)
   s.run('of a signer beside it', { ...asked, ...by(alice), once: { ...once(78), at: alice.principalId } })
-  s.run('of a thing that begins here', { ...nothing, asks: [tell(null)] }, other, { edit: b => { b.once.at = thingId(txId(b as IntentBody), 0) } })
+  s.run('of a thing that begins here', { ...nothing, asks: [tell(null)] }, 'intent:no_say@1', { edit: b => { b.once.at = thingId(txId(b as IntentBody), 0) } })
 
   const t = new Scenario('marks', w.genesis), PERIOD = 32 * 24 * 60, ms = (minute: number) => BigInt(minute) * MINUTE
   const one = (until: number, n: number, more: Partial<Plan> = {}): Plan => ({ ...nothing, once: once(n, until), validUntilMs: ms(until), ...more })
@@ -156,7 +156,7 @@ export function marks(): Scenario[] {
   t.run('further ahead than marks are kept', one(PERIOD + 11, 2), 'once:too_far@1')
   t.run('as far ahead as they are, in the next period', one(PERIOD + 10, 2))
   t.run('the first at its last moment', one(20, 1), done, { time: ms(20) })
-  t.run('and after it', one(20, 1), 'bounds:invalid_window@1', { time: ms(20) + 1n })
+  t.run('and after it', one(20, 1), 'bounds:over@1', { time: ms(20) + 1n })
   t.now = ms(PERIOD + 9)
   t.run('the second, in its own period', one(PERIOD + 10, 2), done)
   t.run('one more there', one(PERIOD + 10, 3))
@@ -237,7 +237,7 @@ export function supplies(): Scenario[] {
   s.run('destroyed', takes(destroyUnit(alice, w.art, 3)))
   s.run('a unit that was destroyed', takes(makeUnit(w.art, 3, alice)), little)
   s.run('more destroyed than she has', takes(destroy(alice, w.usd, 101n)), little)
-  s.run('what is another\'s, destroyed', { ...nothing, takes: [destroy(carol, w.usd, 1n)], once: { at: alice.principalId } }, 'row:not_signed@3', { edit: b => { b.signers = [alice.principalId] } })
+  s.run('what is another\'s, destroyed', { ...nothing, takes: [destroy(carol, w.usd, 1n)], once: { at: alice.principalId } }, 'intent:no_say@1', { edit: b => { b.signers = [alice.principalId] } })
   s.run('destroyed and made at once', takes(destroy(alice, w.usd, 40n), make(w.usd, 10n, bob)))
   s.run('what is made, spent before it is there', takes(make(w.usd, 10n, alice), give(alice, w.usd, 61n, bob)), little)
 
@@ -254,10 +254,10 @@ export function supplies(): Scenario[] {
 
 /** Accounts: who pays out of one, and what is left. */
 export function accounts(): Scenario {
-  const w = world(), s = new Scenario('accounts', w.genesis), unsigned = 'row:not_signed@3', little = 'row:too_little@5'
+  const w = world(), s = new Scenario('accounts', w.genesis), unsigned = 'intent:no_say@1', little = 'row:too_little@5'
   const send = (n: bigint, from = alice, who = bob): Plan => ({ takes: [give(from, w.usd, n, who)] }), signedBy = (who: Signer) => ({ edit: (b: Draft) => { b.signers = [who.principalId] } })
   s.run('that nobody signs', { ...send(10n), once: { at: bob.principalId } }, unsigned, signedBy(bob))
-  s.run('on the word of who signs, from another\'s', { takes: [give(alice, w.usd, 10n, bob, { by: bob.principalId })] }, 'row:not_allowed@5')
+  s.run('on the word of who signs, from another\'s', { takes: [give(alice, w.usd, 10n, bob, { by: bob.principalId })] }, unsigned)
   s.run('one of two owners signs', { takes: [give(alice, w.usd, 9n, bob), give(carol, w.usd, 1n, bob)] }, unsigned, signedBy(alice))
   s.run('what nobody defined', { takes: [give(alice, { resourceId: fixed(9) }, 10n, bob)] }, little)
   s.run('a collection as an amount', { takes: [give(alice, w.art, 1n, bob)] }, little)

@@ -27,7 +27,7 @@ theorem fuel_bounded {c : BatchContext} {s : LedgerState} {tx : TransitionIntent
   · exact absurd rfl later
   rename_i p syn
   simp only [syntaxStage, bind_ok, require_ok] at syn
-  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, fits, _⟩ := syn
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, fits, _⟩ := syn
   exact fits.2.2.2.2.2.2.2.2.2
 
 /-- **Nothing counts more than its bytes said it could**, whatever they are and whatever the state: so whoever
