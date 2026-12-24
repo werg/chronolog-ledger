@@ -108,6 +108,11 @@ const TLC_MODELS = [
   { spec: 'Presence', config: 'Presence', expect: 'ok' },
   { spec: 'Presence', config: 'Presence-tight', expect: ['GoesThrough'] },
   { spec: 'Presence', config: 'Presence-early', expect: ['NobodyKeptOut'] },
+  // Who opens the numbers of the next seed. Drawn by key, or with new chains at once, liars get a grip too soon; and four in a row is the most one can say
+  { spec: 'Draw', config: 'Draw', expect: 'ok' },
+  { spec: 'Draw', config: 'Draw-keys', expect: ['OnlyByChance'] },
+  { spec: 'Draw', config: 'Draw-young', expect: ['OnlyByChance'] },
+  { spec: 'Draw', config: 'Draw-tight', expect: ['OnlyByChance'] },
   // Messages between two logs: each violation leaves one rule out
   { spec: 'MCMessages', config: 'Messages', expect: 'ok' },
   { spec: 'MCMessages', config: 'Messages-owntime', expect: ['OneOfTwo'] },
