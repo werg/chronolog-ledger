@@ -1,4 +1,5 @@
 //! Spec 03's types: assets, marks, signed statements and the intent that a transition's signers sign.
+use crate::admission::AdmissionAct;
 use crate::ask::Ask;
 use crate::cbor::{encode, Canonical};
 use crate::ids::{prefixed, Amount, DomainId, Id, Signature};
@@ -103,6 +104,8 @@ record! { IntentBody {
     domain_id: DomainId = "domainId",
     /// Programs this transition adds to the ledger's.
     programs: Vec<Rc<[u8]>> = "programs",
+    /// Law-governed program admission commits, claims, and convictions (Spec 17 §5-6).
+    admissions: Vec<AdmissionAct> = "admissions",
     /// The statements it relies on, by their digests.
     statements: Vec<Id> = "statements",
     definitions: Vec<Definition> = "definitions",

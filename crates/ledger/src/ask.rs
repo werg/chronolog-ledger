@@ -2,6 +2,7 @@
 //! what it must get and how its state changes, and the kernel carries out all answers at once or none.
 //!
 //! These are the words that the kernel and a program share, so whoever writes one in Rust uses this very file (`crates/contract`).
+use crate::admission;
 use crate::cbor::{decode, encode, place};
 use crate::ids::{asset_principal, thing_id, Amount, DomainId, Id};
 use crate::imports::ShownPart;
@@ -34,6 +35,8 @@ record! {
     Pays { of: Id = "of", to: Option<Id> = "to", }
 }
 record! { Ask {
+    /// Optional law bundle hash governing this thing; requires `admitted/<hash(laws, program)>` (Spec 17 §5).
+    laws: Option<Id> = "laws",
     /// How many rows its answer may lay.
     lays: u32 = "lays",
     pays: Vec<Pays> = "pays",
@@ -171,7 +174,12 @@ pub fn things<'a>(state: &State, b: &'a IntentBody, tx: &Id) -> Rule<Vec<Thing<'
     let thing = |(i, ask): (usize, &'a Ask)| {
         let id = thing_of(ask, tx, i);
         if ask.thing.is_some() {
-            require(state.thing(&id)?.or_refuse("ask:absent")? == ask.program, "ask:other_program")?;
+            let (program, laws) = state.thing_meta(&id)?.or_refuse("ask:absent")?;
+            require(program == ask.program, "ask:other_program")?;
+            require(laws == ask.laws, "ask:other_laws")?;
+        }
+        if let Some(laws) = &ask.laws {
+            admission::require_admitted(state, laws, &ask.program)?;
         }
         let rows = ask.reads.iter().map(|k| Ok(ShownState { at: k.at, key: k.key.clone(), value: state.said(&k.at.unwrap_or(id), &k.key)? })).collect::<Rule<_>>()?;
         Ok(Thing { id, ask, state: rows })
@@ -230,16 +238,19 @@ fn is_formed(over: bool, becomes: &Option<Id>, state: &[Puts], takes: &[Gives], 
         && wants.iter().all(|w| some(&w.amount) && w.form.as_ref().is_none_or(fixed))
 }
 /// What the answers say, if they keep to what the entry named: who may be paid, how many rows are laid, whose state is written.
-pub fn hear(b: &IntentBody, things: &[Thing], answers: Vec<Answer>, rows: &[Row], uses: &Uses, definitions: &Definitions, brought: &[Id]) -> Rule<Heard> {
+pub fn hear(state: &State, b: &IntentBody, things: &[Thing], answers: Vec<Answer>, rows: &[Row], uses: &Uses, definitions: &Definitions, brought: &[Id]) -> Rule<Heard> {
     let mut heard = Heard::default();
     for (i, (thing, answer)) in things.iter().zip(answers).enumerate() {
-        let (once, over, state, takes, wants, becomes) = match answer {
+        let (once, over, state_puts, takes, wants, becomes) = match answer {
             Answer::No { number } => return Err(Stop::Refused(format!("ask:no({number})").into())),
             Answer::Yes { once, over, state, takes, wants, becomes } => (once, over, state, takes, wants, becomes),
         };
-        require(is_formed(over, &becomes, &state, &takes, &wants), "ask:no_answer")?;
+        require(is_formed(over, &becomes, &state_puts, &takes, &wants), "ask:no_answer")?;
         let own = |at: &Puts| thing.ask.reads.get(at.at as usize).is_some_and(|key| key.at.is_none());
-        require(state.iter().all(own) && becomes.is_none_or(|id| brought.contains(&id)), "ask:beyond")?;
+        require(state_puts.iter().all(own) && becomes.is_none_or(|id| brought.contains(&id)), "ask:beyond")?;
+        if let (Some(laws), Some(next_program)) = (&thing.ask.laws, &becomes) {
+            admission::require_admitted(state, laws, next_program)?;
+        }
         let mut lays = 0;
         for t in takes {
             let row = rows.get(t.row as usize).or_refuse("ask:beyond")?;
@@ -274,7 +285,7 @@ pub fn hear(b: &IntentBody, things: &[Thing], answers: Vec<Answer>, rows: &[Row]
             heard.takes.push(Go { by, to, row: t.row as usize, n: t.amount.low(), laid: t.laid, mints, place });
         }
         heard.wants.extend(wants.into_iter().map(|w| Want { of: w.of, to: thing.id, form: w.form, n: w.amount }));
-        heard.said.push(Said { once, over, state, becomes });
+        heard.said.push(Said { once, over, state: state_puts, becomes });
     }
     Ok(heard)
 }

@@ -1,6 +1,6 @@
 import { decodeLedgerCbor, expectTag, MAX_CBOR_BYTES } from './cbor.js'
 import { amount, asRecordOf, choice, flag, id, list, nullable, raw, record, str, u64, type Codec, type Of } from './codec.js'
-import { Definition, LaidRow, Mark, Marked, SupplyRecord } from './transition.js'
+import { AdmittedRecord, Definition, LaidRow, Mark, Marked, SupplyRecord } from './transition.js'
 
 /** What a ledger's program answers about a state, whichever replica holds it (`crates/ledger/src/query.rs`). Whoever asks brings the topics it is about; the program says which one is lacking. */
 export const LEDGER_QUESTIONS = 'ledger/read/1'
@@ -15,6 +15,8 @@ export const Question = choice({
   /** What stands in a thing's state, or under an empty key which program it has. */
   state: { thing: id, rowKey: raw },
   row: { rowId: id },
+  /** Permanent admission record for `(laws, module)`, if admitted. */
+  admitted: { laws: id, module: id },
   limits: {},
 })
 export type Question = Of<typeof Question>
@@ -30,6 +32,8 @@ const Answers = {
   state: nullable(raw),
   /** One that was laid, as long as something is left in it. */
   row: nullable(LaidRow),
+  /** Permanent admission record for `(laws, module)`, if admitted. */
+  admitted: nullable(AdmittedRecord),
   /** What a ledger allows, by its config and by its program. */
   limits: record({ maxFuel: u64, open: flag, checkable: flag, bounds: asRecordOf(u64) }),
 }

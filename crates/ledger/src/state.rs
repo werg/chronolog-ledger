@@ -2,6 +2,7 @@
 //!
 //! The rules never write. An accepted transition gives back what is to be written, and whoever ran it
 //! puts that in the state.
+use crate::admission::{commit_key, AdmittedRecord};
 use crate::cbor::{decode, encode, Cbor};
 use crate::ids::{hex, unhex, Amount, Id};
 use crate::rows::Lying;
@@ -65,6 +66,8 @@ impl<T, E> OrRefuse<T> for Result<T, E> {
 pub enum Topic {
     /// All that one person has, or one thing, by the principal that is paid.
     Account(Id),
+    /// Whether a module has been admitted under a law bundle by `L + 1` checker claims (Spec 17 §5-6).
+    Admitted(Id),
     /// What an asset is. It never changes.
     Asset(Id),
     Program(Id),
@@ -75,19 +78,26 @@ pub enum Topic {
 }
 impl Topic {
     /// In the order of the names.
-    const KINDS: [(&'static str, fn(Id) -> Self); 5] =
-        [("account/", Self::Account), ("asset/", Self::Asset), ("program/", Self::Program), ("row/", Self::Row), ("supply/", Self::Supply)];
+    const KINDS: [(&'static str, fn(Id) -> Self); 6] = [
+        ("account/", Self::Account),
+        ("admitted/", Self::Admitted),
+        ("asset/", Self::Asset),
+        ("program/", Self::Program),
+        ("row/", Self::Row),
+        ("supply/", Self::Supply),
+    ];
     pub fn id(&self) -> &Id {
-        let (Self::Account(id) | Self::Asset(id) | Self::Program(id) | Self::Row(id) | Self::Supply(id)) = self;
+        let (Self::Account(id) | Self::Admitted(id) | Self::Asset(id) | Self::Program(id) | Self::Row(id) | Self::Supply(id)) = self;
         id
     }
     pub fn name(&self) -> String {
         let (kind, id) = match self {
             Self::Account(id) => (0, id),
-            Self::Asset(id) => (1, id),
-            Self::Program(id) => (2, id),
-            Self::Row(id) => (3, id),
-            Self::Supply(id) => (4, id),
+            Self::Admitted(id) => (1, id),
+            Self::Asset(id) => (2, id),
+            Self::Program(id) => (3, id),
+            Self::Row(id) => (4, id),
+            Self::Supply(id) => (5, id),
         };
         [Self::KINDS[kind].0, &hex(id)].concat()
     }
@@ -136,6 +146,8 @@ tables! {
     State = 9, "state",
     /// Of a supply, its one row.
     Supply = 10, "supply",
+    /// Of an `admitted/<hash>` topic: the permanent admission record (`&[]`) and per-checker commitments (`[1, ..checker]`).
+    Admitted = 11, "admitted",
 }
 impl Table {
     /// Whether its rows are records of 64 bytes, each in one hash of its own.
@@ -305,10 +317,29 @@ impl State<'_> {
     pub fn supply(&self, asset: &Id) -> Rule<Option<SupplyRecord>> {
         self.read(Topic::Supply(*asset), Table::Supply, &[])
     }
+    /// The program of a thing, and its optional `laws` hash if law-governed (`32` or `64` bytes under key `&[]`).
+    pub fn thing_meta(&self, id: &Id) -> Rule<Option<(Id, Option<Id>)>> {
+        let Some(row) = self.said(id, &[])? else { return Ok(None) };
+        match row.len() {
+            32 => Ok(Some((row[..32].try_into().map_err(|_| Stop::Fault(Fault::State("state")))?, None))),
+            64 => Ok(Some((
+                row[..32].try_into().map_err(|_| Stop::Fault(Fault::State("state")))?,
+                Some(row[32..64].try_into().map_err(|_| Stop::Fault(Fault::State("state")))?),
+            ))),
+            _ => Err(Stop::Fault(Fault::State("state"))),
+        }
+    }
     /// The program of a thing, if there is one.
     pub fn thing(&self, id: &Id) -> Rule<Option<Id>> {
-        let row = self.said(id, &[])?;
-        row.map(|b| Id::try_from(&b[..]).map_err(|_| Stop::Fault(Fault::State("state")))).transpose()
+        Ok(self.thing_meta(id)?.map(|(program, _)| program))
+    }
+    /// Admission record for `admitted/<id>`.
+    pub fn admitted(&self, id: &Id) -> Rule<Option<AdmittedRecord>> {
+        self.read(Topic::Admitted(*id), Table::Admitted, &[])
+    }
+    /// Phase-1 anti-copying commitment of `checker` for `admitted/<id>`.
+    pub fn admit_commitment(&self, id: &Id, checker: &Id) -> Rule<Option<Id>> {
+        self.read(Topic::Admitted(*id), Table::Admitted, &commit_key(checker))
     }
     /// What stands in a thing's state under a key.
     pub fn said(&self, id: &Id, key: &[u8]) -> Rule<Option<Rc<[u8]>>> {

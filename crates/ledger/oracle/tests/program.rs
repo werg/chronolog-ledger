@@ -19,7 +19,12 @@ fn who(n: usize) -> Id {
     sha256(&[200, n as u8])
 }
 fn config() -> Map {
-    Map::new().text("format", "chronolog-ledger/config/1").number("maxFuel", 4_000_000).text("programs", "open").put("checkable", |out| out.push(0xf6))
+    Map::new()
+        .text("format", "chronolog-ledger/config/1")
+        .number("maxFuel", 4_000_000)
+        .text("programs", "open")
+        .put("admission", |out| out.push(0xf6))
+        .put("checkable", |out| out.push(0xf6))
 }
 fn place(private: usize) -> Place {
     let key = |n: usize| (n as u32, sha256(&[n as u8, 1]));
@@ -93,14 +98,14 @@ fn put(thing: Option<Id>, rows: &[(u8, Option<usize>)]) -> Ask {
     let state = rows.iter().zip(0..).map(|((n, len), at)| Puts { at, value: len.map(|len| vec![*n; len].into()) }).collect();
     let answer = Answer::Yes { once: false, over: false, state, takes: vec![], wants: vec![], becomes: None };
     let reads = rows.iter().map(|(n, _)| StateKey { at: None, key: vec![*n].into() }).collect();
-    Ask { lays: 0, pays: vec![], input: encode(&answer).into(), reads, thing, units: 1_000, program: content_ref(&module("obedient")) }
+    Ask { laws: None, lays: 0, pays: vec![], input: encode(&answer).into(), reads, thing, units: 1_000, program: content_ref(&module("obedient")) }
 }
 fn transaction(place: &Place, p: Plan) -> Transaction {
     let by = who(p.signer);
     let (rows, takes) = p.pay.map(|Pay(from, to, n, laid)| (from, Take { by, to: Goes::One { id: who(to) }, row: 0, laid, n: Amount::of(n) })).into_iter().unzip();
     let body = IntentBody {
         asks: p.ask.into_iter().collect(), log_id: place.log, domain_id: DomainId::new(&place.domain).unwrap(), once: Once { at: who(p.signer), id: p.once },
-        programs: vec![], definitions: vec![], rows, takes, wants: vec![], statements: vec![], valid_from_ms: None, valid_until_ms: p.until,
+        programs: vec![], admissions: vec![], definitions: vec![], rows, takes, wants: vec![], statements: vec![], valid_from_ms: None, valid_until_ms: p.until,
         signers: vec![who(p.signer)],
     };
     let signature = sign(&by, &signed_payload(&body.log_id, &body.domain_id, &body.tx_id()));

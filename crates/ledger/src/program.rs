@@ -1,5 +1,6 @@
 //! The ledger as a batch program (Spec 11): messages in, messages out. An instance keeps nothing that matters. It may be thrown away at any time, and a
 //! new one gives the same answers.
+use crate::admission::AdmissionPolicy;
 use crate::cbor::{decode, decode_part, encode, ensure, Malformed, Read, MAX_PART_BYTES};
 use crate::findings::{looked_up, signers, Home, Transaction};
 use crate::genesis::{start, Place};
@@ -33,6 +34,8 @@ record! {
         format: ConfigFormat = "format",
         max_fuel: u64 = "maxFuel",
         programs: Programs = "programs",
+        /// Optional enrolled proof-checkers and liar bound L for law-governed program admission (Spec 17 §5-6).
+        admission: Option<AdmissionPolicy> = "admission",
         /// Whether its steps can be shown to another ledger, which holds its money.
         checkable: Option<Checkable> = "checkable",
     }
@@ -41,6 +44,7 @@ impl Config {
     pub fn of(bytes: &[u8]) -> Read<Self> {
         let c: Self = decode(bytes)?;
         ensure(c.max_fuel >= 1 && (c.checkable.is_none() || c.max_fuel <= CHECKABLE_FUEL))?;
+        ensure(c.admission.as_ref().is_none_or(AdmissionPolicy::is_valid))?;
         Ok(c)
     }
 }
@@ -131,6 +135,7 @@ impl Ledger {
             named: &x.named,
             bytes: x.bytes,
             checkable: self.config.checkable.is_some(),
+            admission: self.config.admission.as_ref(),
         }
     }
     /// Judges one fact on these tables. The same for a replica and for whoever is shown the step.

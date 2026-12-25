@@ -1,6 +1,6 @@
 import {
   CHECKABLE_FUEL, contentRef, Definition, encodeBalance, equalBytes, ledgerConfig, Marked, mldsa65PublicKeyFromSeedSync, onceId, Payload, sha256, suppliedAsset, SupplyRecord, thingId, toHex, toPathSteps, Transaction, treeRowPath, txId, utf8,
-  type IntentBody, type LedgerConfig, type LedgerRules, type RowKey, type ShownFrom, type ShownPart,
+  type AdmissionPolicy, type IntentBody, type LedgerConfig, type LedgerRules, type RowKey, type ShownFrom, type ShownPart,
 } from '@chronolog-ledger/core'
 import { contract } from '@chronolog-ledger/ledger-program/rust'
 import { balanceKey, boundOf, enter, History, known, LedgerState, markKey, rulesOf, stateKey, stepEntered, topic, type Entered, type Outcome, type Row } from '@chronolog-ledger/ledger-program/world'
@@ -65,6 +65,7 @@ export class TestLedger {
   /** What it started from, and the state that is. */
   readonly start: { readonly from: Start; readonly state: LedgerState }
   programs: 'open' | 'genesis' = 'genesis'
+  admission: AdmissionPolicy | null = null
   private count = 0
   /** Who enters what is run from now on, and so signs by that. */
   private author: Signer | undefined
@@ -83,7 +84,7 @@ export class TestLedger {
   /** Its history, when others check it (`checkable`). */
   history: History | null = null
   private home: LedgerConfig['checkable'] = null
-  private config(more: Partial<LedgerConfig> = {}): LedgerConfig { return ledgerConfig({ maxFuel: this.ref.maxFuel, programs: this.programs, checkable: this.home, ...more }) }
+  private config(more: Partial<LedgerConfig> = {}): LedgerConfig { return ledgerConfig({ maxFuel: this.ref.maxFuel, programs: this.programs, checkable: this.home, admission: this.admission, ...more }) }
   get rules(): LedgerRules { return this.history?.rules ?? rulesOf(this.ref, this.config()) }
   /** From now on this ledger follows rules others can check, and remembers its steps. `home` has the vault. */
   checkable(home: TestLedger, homeSource: string | null = 'home', more: Partial<LedgerConfig> = {}): LedgerRules {

@@ -1,6 +1,6 @@
 import {
   assetPrincipal, codec, compareBytes, equalBytes, Evidence, Finding, FINDING, onceUntil, Payload, principalId, sigPayload, signMLDSA65Sync, statementDigest, suppliedAsset, thingId, toHex, Transaction, txId,
-  type Ask, type Definition, type Gets, type Gives, type Goes, type IntentBody, type Laying, type Once, type Pays, type RowSource, type RowTerms, type ShownPart, type SignedStatement, type StatementCore, type SupplyOf, type TransitionIntent,
+  type AdmissionAct, type Ask, type Definition, type Gets, type Gives, type Goes, type IntentBody, type Laying, type Once, type Pays, type RowSource, type RowTerms, type ShownPart, type SignedStatement, type StatementCore, type SupplyOf, type TransitionIntent,
 } from '@chronolog-ledger/core'
 
 export interface LedgerId { readonly logId: Uint8Array; readonly domainId: string }
@@ -23,6 +23,8 @@ export interface Asking {
   /** Null: a new one, which begins here. */
   readonly thing: Uint8Array | null
   readonly program: Uint8Array
+  /** Optional law bundle hash governing this thing; requires `admitted/<hash(laws, program)>` (Spec 17 §5). */
+  readonly laws?: Uint8Array | null
   /** What is wanted of it, in its program's words. For a program that is told what to let go, made of that. */
   readonly input: Uint8Array | ((deal: Deal) => Uint8Array)
   /** The rows of state that it is shown and may write: its own by their key, or somebody else's. */
@@ -71,6 +73,8 @@ export interface IntentPlan {
   /** What Chronolog checked of other logs for this entry (used by `TestLedger` and local plans; on a live log Chronolog supplies it from `shown/<n>`). */
   readonly shown?: readonly ShownPart[]
   readonly programs?: readonly Uint8Array[]
+  /** On-log law-governed program admission commits, reveals, and convictions (Spec 17 §5-6). */
+  readonly admissions?: readonly AdmissionAct[]
   readonly definitions?: readonly Definition[]
   /**
    * What this carries out at most once, and until when it can be tried (`onceId`). The wallet makes one up for a plan that has none. Its mark lies with
@@ -125,7 +129,7 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
       const of = 'supply' in t.from ? suppliedAsset(supplyOf(t.from)) : t.from.resourceId
       return [{ of, to: a.thing && equalBytes(t.to, a.thing) ? null : t.to }]
     })
-    return { thing: a.thing, program: a.program, input: a.input instanceof Uint8Array ? a.input : a.input({ gives, wants: gets }), reads: (a.reads ?? []).map(k => k instanceof Uint8Array ? { at: null, key: k } : k),
+    return { thing: a.thing, program: a.program, laws: a.laws ?? null, input: a.input instanceof Uint8Array ? a.input : a.input({ gives, wants: gets }), reads: (a.reads ?? []).map(k => k instanceof Uint8Array ? { at: null, key: k } : k),
       pays: unique([...pays, ...a.pays ?? []], p => toHex(p.of) + (p.to ? toHex(p.to) : '')), lays: laid.length + (a.lays ?? 0), units: a.units ?? DEFAULT_ASK_UNITS }
   })
   const at = plan.once?.at ?? asked.find(a => a.decides)?.thing ?? signers[0] ?? enters
@@ -138,7 +142,7 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
     takes: all.flatMap(t => isKey(t.by) ? [{ row: place(t.from), amount: t.amount, by: 'supply' in t.from ? assetPrincipal(t.from.supply) : t.by, to: goesTo(t.to), laid: t.laid ?? null }] : []),
     wants: wants.flatMap(w => isKey(w.by) ? [{ to: w.by, of: w.of, amount: w.amount, form: w.form ?? null }] : []),
     statements: allStatements(ledger, plan).map(s => statementDigest(s.core)),
-    programs: [...plan.programs ?? []], definitions: [...plan.definitions ?? []],
+    programs: [...plan.programs ?? []], admissions: [...plan.admissions ?? []], definitions: [...plan.definitions ?? []],
   }
 }
 /** A plan as the intent it makes and what that brings: nothing but values, so another place can sign it, such as a page's Worker. */

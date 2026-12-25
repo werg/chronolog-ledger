@@ -195,5 +195,12 @@ def rowId (tx : Digest32) (index : Nat) : Digest32 := prefixedHash "chronolog-le
 def assetPrincipal (resourceId : Digest32) : Digest32 := prefixedHash "chronolog-ledger/asset-principal/v2" resourceId
 /-- What a unit of a collection is called in rows: an asset of which there is one. -/
 def unitId (collection unit : Digest32) : Digest32 := prefixedHash "chronolog-ledger/unit/v1" (collection ++ unit)
+/-- The type of a statement, by its name. -/
+def statementType (name : String) : Digest32 := prefixedHash "chronolog-ledger/statement-type/v1" (framedString name)
+/-- The topic id of a law-governed program's admission row: `admitted/<hash of laws and module>`. -/
+def admittedId (laws module : Digest32) : Digest32 := prefixedHash "chronolog-ledger/admitted/v1" (laws ++ module)
+/-- Anti-copying commit hash for a checker's proof-check run (Spec 17 §6). -/
+def admitCommit (laws module proof checker marks : Digest32) : Digest32 :=
+  prefixedHash "chronolog-ledger/admit-commit/v1" (laws ++ module ++ proof ++ checker ++ marks)
 
 end ChronologLedger

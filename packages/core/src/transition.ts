@@ -1,4 +1,4 @@
-import { amount, canonical, choice, domainId, flag, id, list, nullable, oneOf, raw, record, signature, u32, u64, where, type Of } from './codec.js'
+import { amount, canonical, choice, domainId, flag, id, list, nullable, oneOf, raw, record, signature, str, u32, u64, where, type Of } from './codec.js'
 import { concatBytes, encodeUtf8LenPrefixed, fixedBytes, prefixedHash } from './ids.js'
 import type { Bytes32 } from './types.js'
 import type { U256 } from './u256.js'
@@ -97,6 +97,8 @@ export const Ask = record({
   thing: nullable(id),
   /** The one its asker has agreed to. */
   program: id,
+  /** Optional law bundle hash governing this thing; requires `admitted/<hash(laws, program)>` (Spec 17 §5). */
+  laws: nullable(id),
   /** What is wanted of it, in its program's own words. */
   input: raw,
   /** The rows of state that it is shown, and of which it may write its own. */
@@ -109,6 +111,40 @@ export const Ask = record({
   units: u32,
 })
 export type Ask = Of<typeof Ask>
+
+/** Enrolled proof checkers and liar bound `L` for law-governed program admission (Spec 17 §5-6). */
+export const AdmissionPolicy = record({ liars: u32, checkers: list(id) })
+export type AdmissionPolicy = Of<typeof AdmissionPolicy>
+/** One checker's revealed proof-check claim for `AdmissionAct.admit`. */
+export const CheckerClaim = record({ checker: id, marks: id, statement: id })
+export type CheckerClaim = Of<typeof CheckerClaim>
+/** On-log law-admission action targeting `admitted/<hash(laws, module)>`. */
+export const AdmissionAct = choice({
+  commit: { laws: id, module: id, checker: id, commitment: id },
+  admit: { laws: id, module: id, proof: id, claims: list(CheckerClaim) },
+  convict: { laws: id, module: id, refuters: list(id), statement: id },
+})
+export type AdmissionAct = Of<typeof AdmissionAct>
+/** Canonical payload of an `ADMIT_CLAIM` signed statement. */
+export const AdmitClaimPayload = record({ laws: id, module: id, proof: id, marks: id, passed: flag })
+export type AdmitClaimPayload = Of<typeof AdmitClaimPayload>
+/** Canonical payload of an `ADMIT_REFUTE` signed statement. */
+export const AdmitRefutePayload = record({ laws: id, module: id, proof: id, reason: str })
+export type AdmitRefutePayload = Of<typeof AdmitRefutePayload>
+/** Conviction record attached to a stopped `AdmittedRecord`. */
+export const Conviction = record({ atMs: u64, guilty: list(id), refuters: list(id), reason: str })
+export type Conviction = Of<typeof Conviction>
+/** Permanent on-log row at `(admitted/<hash>, 'admitted', [])`. */
+export const AdmittedRecord = record({
+  laws: id,
+  module: id,
+  proof: id,
+  claims: list(id),
+  marks: list(id),
+  admittedAtMs: u64,
+  convicted: nullable(Conviction),
+})
+export type AdmittedRecord = Of<typeof AdmittedRecord>
 
 /**
  * What is carried out at most once, whoever signs it and however often: an intention, and the account where its mark lies. That is one of the signers,
@@ -134,6 +170,8 @@ export const IntentBody = record({
   statements: list(id),
   /** Programs this transition adds to the ledger's: WebAssembly modules. */
   programs: list(raw),
+  /** Law-governed program admission commits, claims, and convictions (Spec 17 §5-6). */
+  admissions: list(AdmissionAct),
   definitions: list(Definition),
 })
 export type IntentBody = Of<typeof IntentBody>
@@ -217,4 +255,6 @@ export const txId = (body: IntentBody) => prefixedHash('chronolog-ledger/tx/v2',
  */
 export const planId = (body: IntentBody) => prefixedHash('chronolog-ledger/plan/v1', IntentBody.encode({ ...body, signers: [], statements: [] }))
 export const statementType = (name: string) => prefixedHash('chronolog-ledger/statement-type/v1', encodeUtf8LenPrefixed(name))
+export const ADMIT_CLAIM = statementType('chronolog-ledger/admit-claim/v1')
+export const ADMIT_REFUTE = statementType('chronolog-ledger/admit-refute/v1')
 export const statementDigest = (core: StatementCore) => prefixedHash('chronolog-ledger/statement/v1', StatementCore.encode(core))

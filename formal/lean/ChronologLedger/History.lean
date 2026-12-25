@@ -21,7 +21,7 @@ open Rows (takenFrom sum_zero)
 structure Stages (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) : Prop where
   syntaxOk : syntaxStage c s tx = .ok a.prepared
   authenticOk : authenticate c tx a.prepared.id = .ok a.statements
-  readOk : readStage c s tx.body a.prepared = .ok a.loaded
+  readOk : readStage c s tx.body a.prepared a.statements = .ok a.loaded
   askOk : askStage c s tx.body a.prepared a.statements a.loaded = .ok a.heard
   settleOk : settleStage c s tx.body a.statements a.loaded a.heard = .ok a.settled
   fuelIs : a.fuel = c.count tx.body
@@ -51,6 +51,7 @@ structure Formed (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (p
   formed : wellFormed tx
   shapes : checkRowShapes tx.body = .ok ()
   asks : checkAskShapes tx.body = .ok ()
+  admissions : checkAdmissionShapes tx.body.admissions = .ok ()
   named : txId tx.body = .ok p.id
   planned : planId tx.body = .ok p.plan
   uses : p.uses = topicsOf tx.body p.id c.looks
@@ -64,31 +65,32 @@ structure Formed (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (p
 theorem syntax_ok {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {p : Prepared}
     (h : syntaxStage c s tx = .ok p) : Formed c s tx p := by
   simp only [syntaxStage, bind_ok, require_ok, recode_ok] at h
-  obtain ⟨_, reads, id, named, plan, planned, _, home, _, begun, _, window, _, tried, _, bounds, _, formed, _, shapes, _, asks, _, says, _, first, h⟩ := h
+  obtain ⟨_, reads, id, named, plan, planned, _, home, _, begun, _, window, _, tried, _, bounds, _, formed, _, shapes, _, asks, _, admissions, _, says, _, first, h⟩ := h
   simp only [Except.ok.injEq] at h
   subst h
-  refine ⟨home, bounds, formed, shapes, asks, named, planned, rfl, rfl, reads, first, says, ⟨begun, window⟩, fun n hn => ?_⟩
+  refine ⟨home, bounds, formed, shapes, asks, admissions, named, planned, rfl, rfl, reads, first, says, ⟨begun, window⟩, fun n hn => ?_⟩
   simp only [checkOnce, hn, bind_ok, require_ok] at tried
   obtain ⟨_, ⟨t, ht, le⟩, far⟩ := tried
   exact ⟨Nat.le_trans (window t ht) le, far⟩
 
 /-- Whoever has a say in a transition: those who sign it, and the things that are asked. -/
 def Speaks (b : IntentBody) (a : Loaded) (who : PrincipalId) : Prop := who ∈ b.signers ∨ who ∈ a.things.map (·.id)
-structure Reads (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (a : Loaded) : Prop where
-  things : collect (readThing s.said p.id) b.asks.zipIdx = .ok a.things
+structure Reads (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (statements : List (Digest32 × StatementCore)) (a : Loaded) : Prop where
+  things : collect (readThing s.said s.admitted p.id) b.asks.zipIdx = .ok a.things
+  admitted : checkAdmissions s c.admission b.admissions b.signers statements c.effectiveTimeMs = .ok a.admitted
   programs : ∀ raw ∈ b.programs, c.openPrograms = true ∧ isProgram raw = true
   defined : ∀ d ∈ b.definitions, checkDescriptor d = .ok () ∧ Speaks b a d.issuerPrincipalId ∧ ∀ x ∈ s.definitions, x.resourceId ≠ d.resourceId
   takes : a.takes = b.gos p.id
   rows : loadRows (s.ledgered b) b.sources s.accounts s.laid a.takes = .ok a.rows
   leave : ∀ t ∈ a.takes, checkTake (s.ledgered b) b.signers t = .ok ()
 
-theorem read_ok {c : BatchContext} {s : LedgerState} {b : IntentBody} {p : Prepared} {a : Loaded}
-    (h : readStage c s b p = .ok a) : Reads c s b p a := by
+theorem read_ok {c : BatchContext} {s : LedgerState} {b : IntentBody} {p : Prepared} {statements : List (Digest32 × StatementCore)} {a : Loaded}
+    (h : readStage c s b p statements = .ok a) : Reads c s b p statements a := by
   simp only [readStage, bind_ok, each_ok] at h
-  obtain ⟨things, hthings, _, programs, _, defs, rows, hrows, _, leave, h⟩ := h
+  obtain ⟨things, hthings, admitted, hadmitted, _, programs, _, defs, rows, hrows, _, leave, h⟩ := h
   simp only [Except.ok.injEq] at h
   subst h
-  refine ⟨hthings, fun raw hr => ?_, fun d hd => ?_, rfl, hrows, leave⟩
+  refine ⟨hthings, hadmitted, fun raw hr => ?_, fun d hd => ?_, rfl, hrows, leave⟩
   · have := programs raw hr
     simp only [checkProgram, bind_ok, require_ok] at this
     exact ⟨this.choose_spec.1, this.choose_spec.2⟩
@@ -159,12 +161,13 @@ theorem hearThing_ok {a : Allowed} {x : (Thing × Answer) × Nat} {h : Heard} (o
   split at ok
   · cases ok
   · rename_i y e
-    simp only [bind_ok, require_ok, Except.ok.injEq] at ok
-    obtain ⟨_, formed, _, ⟨own, becomes⟩, ts, takes, rfl⟩ := ok
+    simp only [bind_ok, require_ok] at ok
+    obtain ⟨_, formed, _, ⟨own, becomes⟩, _, _, ts, takes, heq⟩ := ok
+    cases heq
     exact ⟨rfl, e, formed, own, becomes, takes⟩
 
 /-- What the answers are held against in a transition. -/
-def Accepted.allowed (a : Accepted) (s : LedgerState) (b : IntentBody) : Allowed := ⟨s.ledgered b, a.prepared.uses, b.sources, a.loaded.rows, a.prepared.brought.map Prod.fst⟩
+def Accepted.allowed (a : Accepted) (s : LedgerState) (b : IntentBody) : Allowed := ⟨s.ledgered b, a.prepared.uses, b.sources, a.loaded.rows, a.prepared.brought.map Prod.fst, s.admitted⟩
 /-- Every thing that is asked has a program that the ledger or the transition has, and that program's answer to its question was heard. -/
 theorem ask_ok {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {a : Accepted} (st : Stages c s tx a) :
     (∀ t ∈ a.loaded.things, hasProgram s a.prepared t.ask.program = true) ∧ a.heard.length = a.loaded.things.length ∧

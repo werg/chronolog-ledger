@@ -41,22 +41,44 @@ def checkAskShapes (b : IntentBody) : Result Unit :=
 
 /-! ## Stage 3: the things as they are -/
 
-/-- What things have written, and under an empty key which program each has. -/
+/-- What things have written, and under an empty key which program (32 bytes) and optional laws (64 bytes) each has. -/
 abbrev Said := List ((PrincipalId × ByteArray) × ByteArray)
+/-- Permanent admission records by `admitted/<hash(laws, module)>`. -/
+abbrev AdmittedMap := List (Digest32 × AdmittedRecord)
+
+def thingHeader (program : Digest32) (laws : Option Digest32) : ByteArray :=
+  match laws with
+  | none => program
+  | some l => program ++ l
+
+def requireAdmitted (admitted : AdmittedMap) (laws program : Digest32) : Result Unit :=
+  match look admitted (admittedId laws program) with
+  | none => .error "program:not_admitted"
+  | some rec => require rec.convicted.isNone "program:convicted"
 
 structure Thing where
   id : PrincipalId
   ask : Ask
   /-- What stands under the rows it asked for, in that order. -/
   state : List (StateKey × Option ByteArray)
-/-- That a thing is there and has the program its asker agreed to. One that begins here has whatever they say. -/
-def checkThing (said : Said) (a : Ask) : Result Unit := match a.thing with
+def checkThingMeta (said : Said) (a : Ask) : Result Unit := match a.thing with
   | none => .ok ()
   | some id => match look said (id, .empty) with
     | none => .error "ask:absent"
-    | some program => require (program = a.program) "ask:other_program"
-def readThing (said : Said) (tx : Digest32) (x : Ask × Nat) : Result Thing := do
-  checkThing said x.1
+    | some raw => do
+      require (raw.extract 0 32 = a.program) "ask:other_program"
+      require ((if raw.size == 64 then some (raw.extract 32 64) else none) = a.laws) "ask:other_laws"
+
+def checkThingLaws (admitted : AdmittedMap) (a : Ask) : Result Unit := match a.laws with
+  | none => .ok ()
+  | some l => requireAdmitted admitted l a.program
+
+/-- That a thing is there and has the program (and laws) its asker agreed to. One that begins here has whatever they say. -/
+def checkThing (said : Said) (admitted : AdmittedMap) (a : Ask) : Result Unit := do
+  checkThingMeta said a
+  checkThingLaws admitted a
+def readThing (said : Said) (admitted : AdmittedMap) (tx : Digest32) (x : Ask × Nat) : Result Thing := do
+  checkThing said admitted x.1
   let id := x.1.id tx x.2
   .ok ⟨id, x.1, x.1.reads.map fun k => (k, look said (k.at_.getD id, k.key))⟩
 
@@ -183,6 +205,8 @@ structure Allowed where
   rows : Rows.State
   /-- The programs the transition brings, by their names. -/
   brought : List Digest32
+  /-- Permanent admission records for checking `becomes` upgrades of law-governed things. -/
+  admitted : AdmittedMap := []
 
 /-- In whose name a thing takes: its own, or that of an asset it issues, for what it makes of that. -/
 def heardBy (a : Allowed) (t : Thing) : Option SupplyOf → Result PrincipalId
@@ -215,6 +239,11 @@ structure Heard where
   thing : Thing
   said : Yes
   takes : List Go
+def checkBecomes (admitted : AdmittedMap) (laws becomes : Option Digest32) : Result Unit :=
+  match laws, becomes with
+  | some l, some nextProg => requireAdmitted admitted l nextProg
+  | _, _ => .ok ()
+
 def hearThing (a : Allowed) (x : (Thing × Answer) × Nat) : Result Heard :=
   match x.1.2 with
   | .no n => .error ("ask:no(" ++ toString n ++ ")")
@@ -222,6 +251,7 @@ def hearThing (a : Allowed) (x : (Thing × Answer) × Nat) : Result Heard :=
     let t := x.1.1
     require y.formed "ask:no_answer"
     require ((∀ p ∈ y.state, (t.ask.reads[p.at_]?).any (·.at_.isNone) = true) ∧ ∀ id ∈ y.becomes, id ∈ a.brought) "ask:beyond"
+    checkBecomes a.admitted t.ask.laws y.becomes
     let takes ← collect (hearTake a t x.2) (withLaid 0 y.takes)
     .ok ⟨t, y, takes⟩
 def Heard.wants (h : Heard) : List RowWant := h.said.wants.map fun w => ⟨h.thing.id, w.of_, w.amount, w.form⟩
@@ -236,7 +266,7 @@ def Heard.write (h : Heard) (said : Said) : Said :=
   let id := h.thing.id
   let said := if h.said.over then setSaid said (id, .empty) none
     else match h.said.becomes.or (if h.thing.ask.thing.isNone then some h.thing.ask.program else none) with
-      | some program => setSaid said (id, .empty) (some program)
+      | some program => setSaid said (id, .empty) (some (thingHeader program h.thing.ask.laws))
       | none => said
   h.said.state.foldl (fun s p => match h.thing.ask.reads[p.at_]? with | some k => setSaid s (id, k.key) p.value | none => s) said
 

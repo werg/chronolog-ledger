@@ -1,8 +1,8 @@
 /** The ledger's domain when none is named. */
 export const LEDGER_DOMAIN = 'ledger'
 
-/** Every topic of a ledger, by the names its program is bound to: one for each account, asset, program, row that was laid, and supply. */
-export const LEDGER_TOPICS = ['account/*', 'asset/*', 'program/*', 'row/*', 'supply/*'] as const
+/** Every topic of a ledger, by the names its program is bound to: one for each account, admitted module, asset, program, row that was laid, and supply. */
+export const LEDGER_TOPICS = ['account/*', 'admitted/*', 'asset/*', 'program/*', 'row/*', 'supply/*'] as const
 
 /**
  * The work one entry may count that a log allows in a ledger's domain (`DomainOptions.factFuel`): the most Chronolog lets one say. How much a

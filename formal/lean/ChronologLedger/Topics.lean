@@ -12,6 +12,7 @@ namespace ChronologLedger
 /-- `account` is of a person or a thing, by the principal that is paid. -/
 inductive Topic where
   | account (id : PrincipalId)
+  | admitted (id : Digest32)
   | asset (id : ResourceId)
   | program (ref : Digest32)
   /-- So much of something that belongs to somebody, and under which terms it may leave them. -/
@@ -21,6 +22,7 @@ inductive Topic where
 
 def Topic.name : Topic → String
   | .account id => "account/" ++ lowerHex id
+  | .admitted id => "admitted/" ++ lowerHex id
   | .asset id => "asset/" ++ lowerHex id
   | .program id => "program/" ++ lowerHex id
   | .row id => "row/" ++ lowerHex id
@@ -92,6 +94,10 @@ def topicsOf (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : Uses 
     b.sources.filterMap (·.topic.map (·, .write)) ++
     b.takes.zipIdx.filterMap (fun t => (RowTake.lands tx t).map (·, .add)) ++
     b.asks.zipIdx.flatMap (Ask.uses tx) ++
+    b.asks.flatMap (fun a => match a.laws with
+      | none => []
+      | some laws => (.admitted (admittedId laws a.program), .read) :: brought.map fun id => (.admitted (admittedId laws id), .read)) ++
+    b.admissions.map (fun a => (.admitted a.target, .write)) ++
     b.supplies.flatMap (fun x => [(.asset x.resourceId, .read), (.supply x.resourceId, .write)]) ++
     brought.map (.program ·, .add) ++
     -- What it brings itself need not be read
@@ -131,11 +137,11 @@ def toldUses (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : List 
 
 /-- The kinds of rows in a topic, each under a first byte of its own. -/
 inductive Slot where
-  | balances | definitions | marks | marksEven | marksOdd | programs | rows | state | supply
+  | balances | definitions | marks | marksEven | marksOdd | programs | rows | state | supply | admitted
   deriving DecidableEq
 def Slot.tag : Slot → UInt8
   -- 3 is that of the devices of people
-  | .balances => 1 | .definitions => 2 | .marks => 4 | .marksEven => 5 | .marksOdd => 6 | .programs => 7 | .rows => 8 | .state => 9 | .supply => 10
+  | .balances => 1 | .definitions => 2 | .marks => 4 | .marksEven => 5 | .marksOdd => 6 | .programs => 7 | .rows => 8 | .state => 9 | .supply => 10 | .admitted => 11
 /-- Where a row is in its topic. -/
 def Slot.key (t : Slot) (key : ByteArray) : ByteArray := ByteArray.empty.push t.tag ++ key
 

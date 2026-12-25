@@ -4,6 +4,7 @@
 //! One unit of a program is `UNIT` instructions of its metered module. Every part whose size the sender chooses has a price, each for its
 //! dearest kind, so that no transition takes a replica much longer than its count says. How much longer is
 //! measured (`conformance/work.test.ts`).
+use crate::admission::AdmissionAct;
 use crate::cbor::{decode_part, whole};
 use crate::judge::CHECKABLE_FUEL;
 use crate::types::{IntentBody, TransitionIntent};
@@ -23,8 +24,17 @@ pub const UNIT: u64 = 500;
 pub const ASK: u64 = 40_000;
 /// The work of a transition that brings `bytes`, beside what they cost anyway. Everybody pays for the work they name, so that no count rests on how a program was run.
 fn work(b: &IntentBody, bytes: usize) -> u64 {
-    let rows = b.rows.len() + b.takes.len() + b.wants.len() + b.definitions.len();
-    let asked: u64 = b.asks.iter().map(|x| ASK + u64::from(x.units) + ROW * (u64::from(x.lays) + x.pays.len() as u64 + x.reads.len() as u64)).sum();
+    let admit_rows: usize = b
+        .admissions
+        .iter()
+        .map(|a| match a {
+            AdmissionAct::Commit { .. } => 2,
+            AdmissionAct::Admit { claims, .. } => 1 + claims.len(),
+            AdmissionAct::Convict { .. } => 1,
+        })
+        .sum();
+    let rows = b.rows.len() + b.takes.len() + b.wants.len() + b.definitions.len() + admit_rows;
+    let asked: u64 = b.asks.iter().map(|x| ASK + u64::from(x.units) + ROW * (u64::from(x.lays) + x.pays.len() as u64 + x.reads.len() as u64 + u64::from(x.laws.is_some()))).sum();
     asked + BYTE * bytes as u64 * b.asks.len() as u64 + ROW * rows as u64 + ASK * b.programs.len() as u64
 }
 

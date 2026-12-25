@@ -97,7 +97,7 @@ include h
     ledger or the transition has. -/
 theorem answered_by_its_program {x : Heard} (hx : x ∈ a.heard) : Says c tx a x ∧ hasProgram s a.prepared x.thing.ask.program = true ∧
     ∃ i, tx.body.asks[i]? = some x.thing.ask ∧ x.thing.id = x.thing.ask.id a.prepared.id i ∧
-      ∀ id ∈ x.thing.ask.thing, look s.said (id, .empty) = some x.thing.ask.program := by
+      ∀ id ∈ x.thing.ask.thing, ∃ raw, look s.said (id, .empty) = some raw ∧ raw.extract 0 32 = x.thing.ask.program := by
   have st := accepted_stages h
   obtain ⟨known, _, each_⟩ := ask_ok st
   obtain ⟨i, hi⟩ := List.mem_iff_getElem?.mp hx
@@ -120,12 +120,16 @@ theorem answered_by_its_program {x : Heard} (hx : x ∈ a.heard) : Says c tx a x
     obtain ⟨_, checked, e⟩ := ok
     rw [← e]
     refine ⟨j, List.mk_mem_zipIdx_iff_getElem?.mp hj, rfl, fun id hid => ?_⟩
-    rw [checkThing, show q.thing = some id from hid] at checked
-    simp only at checked
-    split at checked
-    · cases checked
-    · rename_i program found
-      rw [found, require_ok.mp checked]
+    simp only [checkThing, bind_ok] at checked
+    obtain ⟨_, hthing, _⟩ := checked
+    rw [checkThingMeta, show q.thing = some id from hid] at hthing
+    simp only at hthing
+    split at hthing
+    · cases hthing
+    · rename_i raw found
+      simp only [bind_ok, require_ok] at hthing
+      obtain ⟨_, prog, _⟩ := hthing
+      exact ⟨raw, found, prog⟩
 
 /-- Whoever has a say in the transition agreed to it: as a signer, or as a thing that answered yes. -/
 def Spoke (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (a : Accepted) (p : PrincipalId) : Prop :=

@@ -1,8 +1,8 @@
 import {
-  assetPrincipal, contentRef, equalBytes, FINDING, Finding, fromHex, onceId, sha256, statementDigest, statementType, toCbor, Transaction, thingId, toHex, TransitionIntent, txId, utf8, codec,
-  type IntentBody, type RowTerms, type SignedStatement,
+  admitCommit, assetPrincipal, compareBytes, contentRef, equalBytes, FINDING, Finding, fromHex, onceId, sha256, statementDigest, statementType, toCbor, Transaction, thingId, toHex, TransitionIntent, txId, utf8, codec,
+  type AdmissionPolicy, type IntentBody, type RowTerms, type SignedStatement,
 } from '@chronolog-ledger/core'
-import { signStatement, type Asking, type Signer, type Taking } from '@chronolog-ledger/kit'
+import { admitLawModule, commitLawCheck, convictLawModule, signLawClaim, signLawRefutation, signStatement, type Asking, type Signer, type Taking } from '@chronolog-ledger/kit'
 import {
   alice, answer, bob, by, bySort, bytesOf, carol, coin, dave, destroy, destroyUnit, encode, fixed, give, has, LEDGER, make, makeUnit, obedient, random, Scenario, SIGNERS, tell, times, unit, unitId, YES,
   type Draft, type Holding, type Plan, type Random, type Start, type StepOptions,
@@ -429,8 +429,72 @@ export function counted(): Scenario[] {
   return [...out, broken]
 }
 
+/** On-log admission by L + 1 checker claims, law-governed asks, and conviction (Spec 17 §5–§6). */
+export function admissions(): Scenario[] {
+  const w = world()
+  const checkers = [alice, bob, carol].sort((a, b) => compareBytes(a.principalId, b.principalId)) as [Signer, Signer, Signer]
+  const [c1, c2, c3] = checkers
+  const policy: AdmissionPolicy = { liars: 1, checkers: checkers.map(c => c.principalId) }
+  const laws = sha256(utf8('conformance-laws-v1')), otherLaws = sha256(utf8('conformance-laws-v2'))
+  const mod = obedient.id, proof = sha256(utf8('conformance-proof-v1'))
+  const m1 = sha256(utf8('marks-1')), m2 = sha256(utf8('marks-2')), badMarks = sha256(utf8('marks-wrong'))
+  const bundle = { laws, module: mod, proof }
+  const claim1 = { checker: c1.principalId, marks: m1, statement: signLawClaim(LEDGER, c1, { ...bundle, marks: m1 }) }
+  const claim2 = { checker: c2.principalId, marks: m2, statement: signLawClaim(LEDGER, c2, { ...bundle, marks: m2 }) }
+  const badClaim2 = { checker: c2.principalId, marks: badMarks, statement: signLawClaim(LEDGER, c2, { ...bundle, marks: badMarks }) }
+
+  const disabled = new Scenario('admissions disabled', w.genesis)
+  disabled.run('commit when admission is off', commitLawCheck(c1.principalId, { ...bundle, marks: m1 }), 'admit:disabled@3')
+
+  const s = new Scenario('admissions', w.genesis, { admission: policy })
+  const lawAsk = (thing: Uint8Array | null, askLaws: Uint8Array | null = laws, more: Partial<Asking> = {}) =>
+    tell(thing, { state: [{ at: 0, value: encode('kept') }] }, { reads: [NAME], laws: askLaws, ...more })
+
+  // Refusals before admission
+  s.run('duplicate target in one intent', {
+    ...by(c1),
+    admissions: [
+      { kind: 'commit', laws, module: mod, checker: c1.principalId, commitment: admitCommit(laws, mod, proof, c1.principalId, m1) },
+      { kind: 'commit', laws, module: mod, checker: c1.principalId, commitment: admitCommit(laws, mod, proof, c1.principalId, m2) },
+    ],
+  }, 'admit:malformed@1')
+  s.run('commit by somebody not enrolled', commitLawCheck(dave.principalId, { ...bundle, marks: m1 }), 'admit:not_checker@3')
+  s.run('commit not signed by its checker', {
+    ...by(c2),
+    admissions: [{ kind: 'commit', laws, module: mod, checker: c1.principalId, commitment: admitCommit(laws, mod, proof, c1.principalId, m1) }],
+  }, 'admit:not_signed@3')
+  s.run('ask before admission', { ...by(alice), asks: [lawAsk(null)] }, 'program:not_admitted@3')
+  s.run('non-law thing asked with laws', { ...by(alice), asks: [lawAsk(CHEST)] }, 'ask:other_laws@3')
+  s.run('admit with too few claims', admitLawModule(bundle, [claim1], { submitter: alice.principalId }), 'admit:too_few_claims@3')
+  s.run('convict before admission', convictLawModule({ laws, module: mod }, signLawRefutation(LEDGER, [c1, c2], { ...bundle, reason: 'bad' }), { submitter: alice.principalId }), 'admit:not_admitted@3')
+
+  // Phase 1: commit by c1, check uncommitted & duplicate commit
+  s.run('first checker commits', commitLawCheck(c1.principalId, { ...bundle, marks: m1 }))
+  s.run('same checker commits twice', commitLawCheck(c1.principalId, { ...bundle, marks: m1 }), 'admit:already_done@3')
+  s.run('admit before second checker commits', admitLawModule(bundle, [claim1, claim2], { submitter: alice.principalId }), 'admit:uncommitted@3')
+  s.run('second checker commits', commitLawCheck(c2.principalId, { ...bundle, marks: m2 }))
+  s.run('admit with mismatched marks', admitLawModule(bundle, [claim1, badClaim2], { submitter: alice.principalId }), 'admit:invalid_claim@3')
+
+  // Phase 2: admit by L + 1 = 2 claims
+  s.run('admit by L + 1 claims', admitLawModule(bundle, [claim1, claim2], { submitter: alice.principalId }))
+  s.run('admit again', admitLawModule(bundle, [claim1, claim2], { submitter: alice.principalId }), 'admit:already_done@3')
+
+  // Law-governed thing creation, asking, and wrong-laws refusal
+  const [thing] = s.run('start a law-governed thing', { ...by(alice), asks: [lawAsk(null)] }).things
+  s.run('ask the law-governed thing', { ...by(alice), asks: [lawAsk(thing!)] })
+  s.run('ask it without its laws', { ...by(alice), asks: [lawAsk(thing!, null)] }, 'ask:other_laws@3')
+  s.run('ask it under other laws', { ...by(alice), asks: [lawAsk(thing!, otherLaws)] }, 'ask:other_laws@3')
+
+  // Conviction stops the module permanently
+  const refutation = signLawRefutation(LEDGER, [c2, c3], { ...bundle, reason: 'proof failed' })
+  s.run('convict by L + 1 checkers', convictLawModule({ laws, module: mod }, refutation, { submitter: alice.principalId }))
+  s.run('convict twice', convictLawModule({ laws, module: mod }, refutation, { submitter: alice.principalId }), 'admit:already_done@3')
+  s.run('ask after conviction', { ...by(alice), asks: [lawAsk(thing!)] }, 'program:convicted@3')
+  return [disabled, s]
+}
+
 /** Every scenario with an expected outcome for each step. */
-export const vectors = (): Scenario[] => [...syntax(), signatures(), ...marks(), ...definitions(), ...supplies(), accounts(), ...things(), encodings(), ...counted()]
+export const vectors = (): Scenario[] => [...syntax(), signatures(), ...marks(), ...definitions(), ...supplies(), accounts(), ...things(), encodings(), ...counted(), ...admissions()]
 
 // ---- Generated transitions --------------------------------------------------------------------
 

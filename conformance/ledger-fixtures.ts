@@ -2,7 +2,7 @@ import { deepStrictEqual } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
-  codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, IntentBody, laidPlace, LaidRow, onceId, Payload, principalId, ProgramAnswer, rowId, sha256, ShownPart, SignedStatement, suppliedAsset, thingId, toCbor, toHex, TransitionIntent, txId,
+  AdmissionPolicy, codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, IntentBody, laidPlace, LaidRow, onceId, Payload, principalId, ProgramAnswer, rowId, sha256, ShownPart, SignedStatement, suppliedAsset, thingId, toCbor, toHex, TransitionIntent, txId,
   unitAsset, utf8, type Once, type SignatureVerifier,
 } from '@chronolog-ledger/core'
 import { asset, buildIntent, DAY_MS, signIntent, type Asking, type AssetTerms, type IntentPlan, type LedgerId, type Party, type RowTo, type Signer, type Taking } from '@chronolog-ledger/kit'
@@ -98,8 +98,8 @@ export const tell = (thing: Uint8Array | null, yes: Partial<Yes> = {}, more: Par
 
 // ---- Scenarios --------------------------------------------------------------------------------
 /** What a ledger's rules say beside its state, as far as a transition can tell. */
-export interface Binding { readonly programs: 'open' | 'genesis'; readonly maxFuel: bigint }
-const BINDING: Binding = { programs: 'genesis', maxFuel: 4_000_000n }
+export interface Binding { readonly programs: 'open' | 'genesis'; readonly maxFuel: bigint; readonly admission?: AdmissionPolicy | null }
+const BINDING: Binding = { programs: 'genesis', maxFuel: 4_000_000n, admission: null }
 
 type Mutable<T> = T extends Uint8Array ? T : T extends readonly (infer X)[] ? Mutable<X>[] : T extends object ? { -readonly [K in keyof T]: Mutable<T[K]> } : T
 /** A body that a test may change before it is signed. */
@@ -152,7 +152,10 @@ export const transactionOf = (intent: Uint8Array, statements: readonly Uint8Arra
   cat(Uint8Array.of(0xa2), encode('intent'), intent, encode('statements'), listOf(statements))
 const written = <T extends object>(all: readonly (T | Uint8Array)[], of: codec.Codec<T>) => all.map(x => x instanceof Uint8Array ? x : of.encode(x))
 
-const stepOf = ({ evidence, transaction, time, factId, author, binding: b, shown }: Step) => [Payload.encode({ evidence, transaction }), time, factId, author, b.programs === 'open', b.maxFuel, shown.map(s => ShownPart.write(s))]
+const stepOf = ({ evidence, transaction, time, factId, author, binding: b, shown }: Step) => [
+  Payload.encode({ evidence, transaction }), time, factId, author, b.programs === 'open', b.maxFuel, shown.map(s => ShownPart.write(s)),
+  ...(b.admission ? [b.admission] : []),
+]
 /** What came of a plan: the things that began, by the places of the asks, and the row of each of the plan's takes that lays one. */
 export interface Done { readonly things: readonly Uint8Array[]; readonly rows: readonly Uint8Array[] }
 

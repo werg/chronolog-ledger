@@ -1,5 +1,6 @@
 //! What the Lean oracle answers (`formal/lean/Oracle/Main.lean`), answered by the ledger's rules in Rust, in
 //! the same words: the suites give both the same lines and compare the answers.
+use ledger::admission::AdmissionPolicy;
 use ledger::cbor::{decode, decode_part, encode, head, whole, write_bytes, write_text, Cbor, Malformed, Read, Reader};
 use ledger::findings::{Home, LedgerRules, TopicRoot, Transaction};
 use ledger::genesis::{start, Place};
@@ -68,6 +69,7 @@ struct Step {
     fact: Fact,
     open: bool,
     max_fuel: u64,
+    admission: Option<AdmissionPolicy>,
 }
 /// The public state of a ledger, with the tree of all its topics.
 pub struct Whole {
@@ -153,7 +155,7 @@ fn row(r: &mut Reader) -> Read<(Key, Vec<u8>)> {
 }
 fn step(r: &mut Reader) -> Read<Step> {
     let n = r.array()?;
-    if n != 6 && n != 7 {
+    if n != 6 && n != 7 && n != 8 {
         return Err(Malformed);
     }
     let payload = Cbor::read(r)?;
@@ -162,8 +164,9 @@ fn step(r: &mut Reader) -> Read<Step> {
     let author = Cbor::read(r)?;
     let open = Cbor::read(r)?;
     let max_fuel = Cbor::read(r)?;
-    let shown = if n == 7 { Cbor::read(r)? } else { Vec::new() };
-    Ok(Step { payload, fact: Fact { at_ms, id, author, shown }, open, max_fuel })
+    let shown = if n >= 7 { Cbor::read(r)? } else { Vec::new() };
+    let admission = if n == 8 { Cbor::read(r)? } else { None };
+    Ok(Step { payload, fact: Fact { at_ms, id, author, shown }, open, max_fuel, admission })
 }
 fn request(r: &mut Reader) -> Read<Request> {
     r.tuple(5)?;
@@ -228,6 +231,7 @@ fn judge(q: &Request, s: &Step, noted: &Noting) -> Option<(Answer, Writes)> {
         named: &x.named,
         bytes: x.bytes,
         checkable: q.checkable,
+        admission: s.admission.as_ref(),
         findings: Some(Findings { evidence: &x.evidence, holds: &holds }),
     };
     let state = State { log_id: &q.log_id, domain_id: &q.domain_id, tables: &q.state.topics };
@@ -347,7 +351,7 @@ fn transcript(host: &mut host::Host, shelf: &mut host::Shelf, raw: &[u8], shown:
     for s in &steps {
         let home = q.checkable.then(|| Checkable { home: Home { log_id: [0; 32], source: None, domain_id: q.domain_id.clone() } });
         let programs = if s.open { Programs::Open } else { Programs::Genesis };
-        let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, programs, checkable: home });
+        let config = encode(&Config { format: ConfigFormat::V1, max_fuel: s.max_fuel, programs, admission: s.admission.clone(), checkable: home });
         let place = host::Place { log: q.log_id, domain: q.domain_id.to_string(), creator: [0; 32], module: host::MODULE, config, keys: vec![] };
         let fact = host::Fact { id: s.fact.id, at_ms: s.fact.at_ms, author: s.fact.author.as_ref().map(|key| key.to_vec()), payload: s.payload.to_vec(), shown: s.fact.shown.clone() };
         host.said = Some(Vec::new());

@@ -31,7 +31,7 @@ pub const BOB: u8 = 2;
 pub fn place() -> Place {
     let home = Map::new().bytes("logId", &[1; 32]).put("source", |out| out.push(0xf6)).text("domainId", "home");
     let checkable = Map::new().put("home", |out| home.write(out));
-    let config = Map::new().text("format", "chronolog-ledger/config/1").number("maxFuel", 4_000_000).text("programs", "open");
+    let config = Map::new().text("format", "chronolog-ledger/config/1").number("maxFuel", 4_000_000).text("programs", "open").put("admission", |out| out.push(0xf6));
     Place { log: [9; 32], domain: "money".into(), creator: who(0), module: MODULE, config: config.put("checkable", |out| checkable.write(out)).encode(), keys: vec![] }
 }
 pub fn defined(salt: u8, issuer: Id, minted_by: MintedBy) -> Definition {
@@ -74,13 +74,13 @@ pub fn take(by: Id, row: u32, n: u64, to: Goes) -> Take {
 }
 pub fn ask(thing: Option<Id>, program: &Bytes, input: &impl Cbor, pays: &[(Id, Option<Id>)]) -> Ask {
     let pays = pays.iter().map(|(of, to)| Pays { of: *of, to: *to }).collect();
-    Ask { lays: 0, pays, input: encode(input).into(), reads: vec![StateKey { at: None, key: bytes(b"book") }], thing, units: 1_000, program: content_ref(program) }
+    Ask { laws: None, lays: 0, pays, input: encode(input).into(), reads: vec![StateKey { at: None, key: bytes(b"book") }], thing, units: 1_000, program: content_ref(program) }
 }
 /// A transaction in the making, by one who signs the entry.
 pub fn plan(by: u8, once: u8) -> IntentBody {
     IntentBody {
         asks: vec![], log_id: place().log, domain_id: DomainId::new(&place().domain).unwrap(), once: Once { at: who(by), id: [&[0xff; 4][..], &[once; 28]].concat().try_into().unwrap() },
-        programs: vec![], definitions: vec![], rows: vec![], takes: vec![], wants: vec![], statements: vec![],
+        programs: vec![], admissions: vec![], definitions: vec![], rows: vec![], takes: vec![], wants: vec![], statements: vec![],
         valid_from_ms: None, valid_until_ms: None, signers: vec![who(by)],
     }
 }

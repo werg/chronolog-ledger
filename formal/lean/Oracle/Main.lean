@@ -70,6 +70,7 @@ structure Step where
   openPrograms : Bool
   maxFuel : Nat
   shown : List ShownPart
+  admission : Option AdmissionPolicy
   asked : List (Digest32 × Nat × ByteArray × Option ByteArray)
   held : List (ByteArray × ByteArray × Result Bool)
   looks : List PrincipalId
@@ -95,6 +96,12 @@ def readRowInto (s : LedgerState) (topic table : String) (k raw : ByteArray) : R
     return { s with marks := ((.supply id, .unit (k.extract 1 33)), ⟨← Read.digest tx⟩) :: s.marks }
   | "programs" => return { s with programs := (id, raw) :: s.programs }
   | "state" => return { s with said := ((id, k), raw) :: s.said }
+  | "admitted" =>
+    if k.size == 0 then
+      return { s with admitted := (id, ← decodeAs Read.admittedRecord raw) :: s.admitted }
+    else if k.size == 33 && k[0]! == 1 then
+      return { s with admitCommits := ((id, k.extract 1 33), ← decodeAs Read.digest raw) :: s.admitCommits }
+    else throw "oracle:row"
   | _ => throw "oracle:row"
 
 def readShownFrom (v : CborVal) : Result ShownFrom := do
@@ -141,15 +148,17 @@ def readHeld (v : CborVal) : Result (ByteArray × ByteArray × Result Bool) := d
     | .text code => pure (.error code)
     | _ => throw "oracle:held")
 def readStep (x : CborVal × CborVal) : Result Step := do
-  let (payload, at_, author, programs, fuel, shownVal) ← match x.1 with
-    | .array [payload, at_, _fact, author, programs, fuel] => pure (payload, at_, author, programs, fuel, CborVal.array [])
-    | .array [payload, at_, _fact, author, programs, fuel, shownVal] => pure (payload, at_, author, programs, fuel, shownVal)
+  let (payload, at_, author, programs, fuel, shownVal, admissionVal) ← match x.1 with
+    | .array [payload, at_, _fact, author, programs, fuel] => pure (payload, at_, author, programs, fuel, CborVal.array [], CborVal.null)
+    | .array [payload, at_, _fact, author, programs, fuel, shownVal] => pure (payload, at_, author, programs, fuel, shownVal, CborVal.null)
+    | .array [payload, at_, _fact, author, programs, fuel, shownVal, admissionVal] => pure (payload, at_, author, programs, fuel, shownVal, admissionVal)
     | _ => throw "oracle:step"
   let .array [asked, held, looks] := x.2 | throw "oracle:step"
   return {
     payload := ← Read.bytes payload, atMs := ← Read.u64 at_, author := ← Read.opt Read.digest author,
     openPrograms := ← Read.flag programs, maxFuel := ← Read.u64 fuel,
     shown := ← Read.list readShownPart shownVal,
+    admission := ← Read.opt Read.admissionPolicy admissionVal,
     asked := ← Read.list readAsked asked, held := ← Read.list readHeld held, looks := ← Read.list Read.digest looks }
 
 def readRequest (raw : ByteArray) : Result Request := do
@@ -210,7 +219,7 @@ def Step.answers (x : Step) : Answers := fun program units question =>
 def Step.context (x : Step) (b : Brought) : BatchContext := {
   effectiveTimeMs := x.atMs, author := x.author,
   openPrograms := x.openPrograms, maxFuel := x.maxFuel, verify := fixtureVerify, answers := x.answers, commits := tree,
-  statements := b.transaction.statements, shown := x.shown, bytes := b.bytes
+  statements := b.transaction.statements, shown := x.shown, bytes := b.bytes, admission := x.admission
   findings := some {
     evidence := b.evidence, looks := x.looks
     holds := fun _ finding evidence => match x.held.find? fun (f, e, _) => f == finding && e == evidence with

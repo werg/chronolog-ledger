@@ -44,3 +44,9 @@ export const sigPayload = (log: Uint8Array, domain: string, tx: Uint8Array) =>
 /** Chronolog's content address of bytes that link nothing: how a program is named. */
 export const contentRef = (content: Uint8Array): Uint8Array =>
   prefixedHash('', encodeUtf8LenPrefixed('chronolog/cas/v1'), Uint8Array.of(0), encodeLedgerCbor(array([bytes(content), array([])])))
+/** The topic id of a law-governed program's admission row: `admitted/<hash of laws and module>`. */
+export const admittedId = (laws: Uint8Array, module: Uint8Array): Uint8Array =>
+  prefixedHash('chronolog-ledger/admitted/v1', fixedBytes(laws), fixedBytes(module))
+/** Anti-copying commit hash for a checker's proof-check run (Spec 17 §6). */
+export const admitCommit = (laws: Uint8Array, module: Uint8Array, proof: Uint8Array, checker: Uint8Array, marks: Uint8Array): Uint8Array =>
+  prefixedHash('chronolog-ledger/admit-commit/v1', fixedBytes(laws), fixedBytes(module), fixedBytes(proof), fixedBytes(checker), fixedBytes(marks))

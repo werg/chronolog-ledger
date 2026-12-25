@@ -57,6 +57,14 @@ pub fn asset_principal(asset: &Id) -> Id {
 pub fn statement_type(name: &str) -> Id {
     Preimage::new("chronolog-ledger/statement-type/v1").framed(name).hash()
 }
+/// The topic id of a law-governed program's admission row: `admitted/<hash of laws and module>`.
+pub fn admitted_id(laws: &Id, module: &Id) -> Id {
+    prefixed("chronolog-ledger/admitted/v1", &[*laws, *module].concat())
+}
+/// Anti-copying commit hash for a checker's proof-check run (`Spec 17 §6`).
+pub fn admit_commit(laws: &Id, module: &Id, proof: &Id, checker: &Id, marks: &Id) -> Id {
+    Preimage::new("chronolog-ledger/admit-commit/v1").raw(laws).raw(module).raw(proof).raw(checker).raw(marks).hash()
+}
 /// What a required signer signs.
 pub fn signed_payload(log: &Id, domain: &str, tx: &Id) -> Id {
     Preimage::new("chronolog-ledger/tx-sig/v1").raw(log).framed(domain).raw(tx).hash()

@@ -11,6 +11,7 @@
 extern crate alloc;
 
 pub mod accounts;
+pub mod admission;
 pub mod ask;
 pub mod cbor;
 pub mod entry;

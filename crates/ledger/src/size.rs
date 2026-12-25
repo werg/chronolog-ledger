@@ -2,9 +2,10 @@
 //! that nobody else can make it larger by what they keep beside them.
 //!
 //! The kernel reads rows only through what is counted here. One that was forgotten is a fault, and never a silent read.
-use crate::cbor::place;
+use crate::admission::{commit_key, AdmissionAct, MAX_ADMISSION_ROW_BYTES};
 use crate::ask::{laid_place, thing_of, MAX_VALUE_BYTES};
-use crate::ids::{row_id, thing_id, Id};
+use crate::cbor::place;
+use crate::ids::{admitted_id, row_id, thing_id, Id};
 use crate::rows::{Goes, Source};
 use crate::state::{Add, Fault, Key, Rule, State, Stop, Table, Tables, Topic, Writes};
 use crate::supply::Supply;
@@ -30,6 +31,7 @@ pub fn greatest(table: Table) -> usize {
         Table::Rows => 722,
         Table::State => MAX_VALUE_BYTES + 3,
         Table::Programs => 0,
+        Table::Admitted => MAX_ADMISSION_ROW_BYTES,
     }
 }
 
@@ -57,8 +59,14 @@ pub fn most_rows(b: &IntentBody, looks: usize) -> usize {
         + 3 * supplies(b).count()
         + 2 * b.definitions.len()
         + b.programs.len()
-        // The thing, its program, and what else it names
-        + b.asks.iter().map(|x| 2 + x.lays as usize + x.pays.len() + x.reads.len()).sum::<usize>()
+        // Law-governed admission rows
+        + b.admissions.iter().map(|a| match a {
+            AdmissionAct::Commit { .. } => 2,
+            AdmissionAct::Admit { claims, .. } => 1 + claims.len(),
+            AdmissionAct::Convict { .. } => 1,
+        }).sum::<usize>()
+        // The thing, its program, any admission checks, and what else it names
+        + b.asks.iter().map(|x| 2 + x.lays as usize + x.pays.len() + x.reads.len() + if x.laws.is_some() { 1 + b.programs.len() } else { 0 }).sum::<usize>()
 }
 
 /// The rows of one step, each counted once, and what is left of the bound.
@@ -84,8 +92,8 @@ impl Sum<'_> {
         }
         let key_is_empty = key.2.is_empty();
         self.rows.insert(key, false);
-        // Which program a thing has is an id
-        self.take(ROW + if table == Table::State && key_is_empty { 34 } else { greatest(table) })
+        // Which program a thing has is an id (32 bytes), or program || laws (64 bytes)
+        self.take(ROW + if table == Table::State && key_is_empty { 66 } else { greatest(table) })
     }
     fn mark(&mut self, topic: Topic, mark: &Mark) -> Rule<()> {
         self.row(topic, mark.table().0, &mark.key())
@@ -238,6 +246,25 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<()
         let topic = Topic::Program(x.program);
         sum.row(topic, Table::Programs, &[])?;
         sum.value(state, (topic, Table::Programs, Vec::new()))?;
+        if let Some(laws) = &x.laws {
+            sum.row(Topic::Admitted(admitted_id(laws, &x.program)), Table::Admitted, &[])?;
+            for id in &named.programs {
+                sum.row(Topic::Admitted(admitted_id(laws, id)), Table::Admitted, &[])?;
+            }
+        }
+    }
+    for act in &b.admissions {
+        let topic = Topic::Admitted(act.target());
+        sum.row(topic, Table::Admitted, &[])?;
+        match act {
+            AdmissionAct::Commit { checker, .. } => sum.row(topic, Table::Admitted, &commit_key(checker))?,
+            AdmissionAct::Admit { claims, .. } => {
+                for c in claims {
+                    sum.row(topic, Table::Admitted, &commit_key(&c.checker))?;
+                }
+            }
+            AdmissionAct::Convict { .. } => {}
+        }
     }
     Ok(())
 }

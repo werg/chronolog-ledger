@@ -1,7 +1,7 @@
 import { equalBytes, fixedBytes, prefixedHash, sha256, utf8 } from './ids.js'
 import { choice, domainId, id, list, nullable, oneOf, raw, record, str, u32, u64, type Of } from './codec.js'
 import { ShownPart } from './imports.js'
-import { SignedStatement, TransitionIntent } from './transition.js'
+import { AdmissionPolicy, SignedStatement, TransitionIntent } from './transition.js'
 import type { Bytes32 } from './types.js'
 
 /**
@@ -15,11 +15,14 @@ export const LedgerConfig = record({
   /** The most a transaction may count. */
   maxFuel: u64,
   programs: oneOf('open', 'genesis'),
+  /** Enrolled proof checkers and liar bound L for law-governed program admission (Spec 17 §5-6). */
+  admission: nullable(AdmissionPolicy),
   /** For a ledger whose steps can be shown to others: the one with the vault. Only rows of state are shown from it, since that is all it can tell of its own past. */
   checkable: nullable(record({ home: record({ logId: id, domainId, source: nullable(str) }) })),
 })
 export type LedgerConfig = Of<typeof LedgerConfig>
-export const ledgerConfig = (c: Omit<LedgerConfig, 'format'>): LedgerConfig => ({ format: 'chronolog-ledger/config/1', ...c })
+export const ledgerConfig = (c: Omit<LedgerConfig, 'format' | 'admission'> & { readonly admission?: AdmissionPolicy | null }): LedgerConfig =>
+  ({ format: 'chronolog-ledger/config/1', admission: null, ...c })
 /** The most fuel the rules of such a ledger may allow (`judge.rs`): home runs a step shown to it within one fact, next to what its own contracts take. */
 export const CHECKABLE_FUEL = 4_000_000n
 /** All that decides what a transaction does on a ledger, but for the transaction and the state. `config`: the bytes of its `LedgerConfig`. `module`: the content hash of its program. */

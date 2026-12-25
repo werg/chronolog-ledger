@@ -1,7 +1,7 @@
 //! What can be asked of a state, and how a device follows it to keep tables of its own (Spec 05 §5).
 use crate::cbor::{ensure, head, whole, write_bytes, Cbor, Malformed, Read, Reader, MAX_PART_BYTES};
 use crate::choice;
-use crate::ids::Id;
+use crate::ids::{admitted_id, Id};
 use crate::kernel::{Programs, MAX_DEFINITIONS, MAX_PAYLOAD_BYTES, MAX_PROGRAMS, MAX_SIGNERS, MAX_STATEMENTS};
 use crate::messages::Map;
 use crate::program::Config;
@@ -27,6 +27,8 @@ choice! {
         State = "state" { thing: Id = "thing", key: Rc<[u8]> = "rowKey" },
         /// One that was laid; none once nothing is left in it.
         Row = "row" { id: Id = "rowId" },
+        /// Permanent admission record for `(laws, module)`, if admitted.
+        Admitted = "admitted" { laws: Id = "laws", module: Id = "module" },
         Limits = "limits" {},
     }
 }
@@ -55,6 +57,7 @@ fn answer(state: &State, config: &Config, q: &Question, out: &mut Vec<u8>) -> Ru
             Ok(())
         }
         Question::Row { id } => row(Topic::Row(*id), Table::Rows, &[]),
+        Question::Admitted { laws, module } => row(Topic::Admitted(admitted_id(laws, module)), Table::Admitted, &[]),
         // Once its marks have made place for later ones, nobody can tell from the state any more whether it was carried out
         Question::Mark { mark, topic } => {
             let (table, period) = mark.table();
@@ -203,8 +206,18 @@ fn labels(topic: &Id, table: Table, key: &[u8], row: &[u8]) -> Read<Vec<(&'stati
     Ok(match table {
         Table::Balances => Vec::from([("owner", topic), ("asset", BTreeSet::from([key.try_into().map_err(|_| Malformed)?]))]),
         Table::Definitions | Table::Supply => Vec::from([("asset", topic)]),
-        // Which program a thing has
-        Table::State if key.is_empty() => Vec::from([("thing", topic), ("program", BTreeSet::from([row.try_into().map_err(|_| Malformed)?]))]),
+        // Which program a thing has (32 bytes, or 64 bytes with laws hash)
+        Table::State if key.is_empty() => {
+            let program: Id = row.get(..32).and_then(|b| b.try_into().ok()).ok_or(Malformed)?;
+            let mut out = Vec::from([("thing", topic), ("program", BTreeSet::from([program]))]);
+            if row.len() == 64 {
+                let laws: Id = row[32..64].try_into().map_err(|_| Malformed)?;
+                out.push(("laws", BTreeSet::from([laws])));
+            } else if row.len() != 32 {
+                return Err(Malformed);
+            }
+            out
+        }
         // Whom its state names, if that is written so that one can tell
         Table::State => {
             let mut named = BTreeSet::new();
@@ -226,6 +239,7 @@ fn labels(topic: &Id, table: Table, key: &[u8], row: &[u8]) -> Read<Vec<(&'stati
                 ("named", named.collect()),
             ])
         }
+        Table::Admitted if key.is_empty() => Vec::from([("admitted", topic)]),
         _ => Vec::new(),
     })
 }

@@ -191,6 +191,8 @@ structure Ask where
   thing : Option PrincipalId
   /-- The program that its asker has agreed to. -/
   program : Digest32
+  /-- Optional law bundle hash governing this thing; requires `admitted/<hash(laws, program)>` (Spec 17 §5). -/
+  laws : Option Digest32 := none
   /-- What is wanted of it, in its program's own words. -/
   input : ByteArray
   /-- The most work it may take, all of which is paid for. -/
@@ -201,8 +203,81 @@ structure Ask where
   /-- How many rows its answer may lay. -/
   lays : Nat := 0
   deriving DecidableEq
-def Ask.encode (a : Ask) : CborVal := fields [("thing", nullable .bytes a.thing), ("program", .bytes a.program), ("input", .bytes a.input),
+def Ask.encode (a : Ask) : CborVal := fields [("thing", nullable .bytes a.thing), ("program", .bytes a.program),
+  ("laws", nullable .bytes a.laws), ("input", .bytes a.input),
   ("units", .uint a.units), ("reads", .array (a.reads.map (·.encode))), ("pays", .array (a.pays.map (·.encode))), ("lays", .uint a.lays)]
+
+/-! ## Law-governed program admission (Spec 17 §5–§6) -/
+
+/-- Enrolled proof checkers and liar bound `L`. -/
+structure AdmissionPolicy where
+  liars : Nat
+  checkers : List PrincipalId
+  deriving DecidableEq
+def AdmissionPolicy.encode (p : AdmissionPolicy) : CborVal := fields [("liars", .uint p.liars), ("checkers", byteStrings p.checkers)]
+
+/-- One checker's revealed proof-check claim for `AdmissionAct.admit`. -/
+structure CheckerClaim where
+  checker : PrincipalId
+  marks : Digest32
+  statement : Digest32
+  deriving DecidableEq
+def CheckerClaim.encode (c : CheckerClaim) : CborVal := fields [("checker", .bytes c.checker), ("marks", .bytes c.marks), ("statement", .bytes c.statement)]
+
+/-- On-log law-admission action targeting `admitted/<hash(laws, module)>`. -/
+inductive AdmissionAct where
+  | commit (laws module : Digest32) (checker : PrincipalId) (commitment : Digest32)
+  | admit (laws module proof : Digest32) (claims : List CheckerClaim)
+  | convict (laws module : Digest32) (refuters : List PrincipalId) (statement : Digest32)
+  deriving DecidableEq
+def AdmissionAct.target : AdmissionAct → Digest32
+  | .commit laws module _ _ | .admit laws module _ _ | .convict laws module _ _ => admittedId laws module
+def AdmissionAct.encode : AdmissionAct → CborVal
+  | .commit laws module checker commitment => fields [("kind", .text "commit"), ("laws", .bytes laws), ("module", .bytes module), ("checker", .bytes checker), ("commitment", .bytes commitment)]
+  | .admit laws module proof claims => fields [("kind", .text "admit"), ("laws", .bytes laws), ("module", .bytes module), ("proof", .bytes proof), ("claims", .array (claims.map (·.encode)))]
+  | .convict laws module refuters statement => fields [("kind", .text "convict"), ("laws", .bytes laws), ("module", .bytes module), ("refuters", byteStrings refuters), ("statement", .bytes statement)]
+
+structure AdmitClaimPayload where
+  laws : Digest32
+  module : Digest32
+  proof : Digest32
+  marks : Digest32
+  passed : Bool
+  deriving DecidableEq
+
+structure AdmitRefutePayload where
+  laws : Digest32
+  module : Digest32
+  proof : Digest32
+  reason : String
+  deriving DecidableEq
+
+structure Conviction where
+  atMs : Nat
+  guilty : List PrincipalId
+  refuters : List PrincipalId
+  reason : String
+  deriving DecidableEq
+def Conviction.encode (c : Conviction) : CborVal :=
+  fields [("atMs", .uint c.atMs), ("guilty", byteStrings c.guilty), ("refuters", byteStrings c.refuters), ("reason", .text c.reason)]
+
+structure AdmittedRecord where
+  laws : Digest32
+  module : Digest32
+  proof : Digest32
+  claims : List PrincipalId
+  marks : List Digest32
+  admittedAtMs : Nat
+  convicted : Option Conviction
+  deriving DecidableEq
+def AdmittedRecord.encode (r : AdmittedRecord) : CborVal :=
+  fields [("laws", .bytes r.laws), ("module", .bytes r.module), ("proof", .bytes r.proof),
+    ("claims", byteStrings r.claims), ("marks", byteStrings r.marks),
+    ("admittedAtMs", .uint r.admittedAtMs), ("convicted", nullable Conviction.encode r.convicted)]
+
+def admitClaimType : Digest32 := statementType "chronolog-ledger/admit-claim/v1"
+def admitRefuteType : Digest32 := statementType "chronolog-ledger/admit-refute/v1"
+def admitCommitKey (checker : PrincipalId) : ByteArray := ByteArray.empty.push 1 ++ checker
 
 /-! ## The intent -/
 
@@ -225,6 +300,8 @@ structure IntentBody where
   statements : List Digest32 := []
   /-- Programs this transition adds to the ledger's. -/
   programs : List ByteArray := []
+  /-- On-log law-governed program admission commits, reveals, and convictions (Spec 17 §5-6). -/
+  admissions : List AdmissionAct := []
   definitions : List ResourceDescriptor := []
   deriving DecidableEq
 
@@ -234,6 +311,7 @@ def encodeIntentBody (b : IntentBody) := fields [
   ("rows", .array (b.sources.map (·.encode))), ("takes", .array (b.takes.map (·.encode))), ("wants", .array (b.wants.map (·.encode))),
   ("once", b.once.encode), ("signers", byteStrings b.signers), ("asks", .array (b.asks.map (·.encode))),
   ("statements", byteStrings b.statements), ("programs", byteStrings b.programs),
+  ("admissions", .array (b.admissions.map (·.encode))),
   ("definitions", .array (b.definitions.map (·.encode)))]
 
 /-- `signatures` has one place for each of the body's `signers`: none for whoever signed the entry, since that signature covers the body too. -/
@@ -417,18 +495,48 @@ def pays (v : CborVal) : Result Pays := do
   let [o, t] ← record ["of", "to"] v | throw invalid
   return ⟨← digest o, ← opt digest t⟩
 def ask (v : CborVal) : Result Ask := do
-  let [t, p, i, u, rs, ps, l] ← record ["thing", "program", "input", "units", "reads", "pays", "lays"] v | throw invalid
+  let [t, p, lw, i, u, rs, ps, l] ← record ["thing", "program", "laws", "input", "units", "reads", "pays", "lays"] v | throw invalid
   return {
-    thing := ← opt digest t, program := ← digest p, input := ← bytes i, units := ← u32 u, reads := ← list stateKey rs,
+    thing := ← opt digest t, program := ← digest p, laws := ← opt digest lw, input := ← bytes i, units := ← u32 u, reads := ← list stateKey rs,
     pays := ← list pays ps, lays := ← u32 l }
+def checkerClaim (v : CborVal) : Result CheckerClaim := do
+  let [c, m, s] ← record ["checker", "marks", "statement"] v | throw invalid
+  return ⟨← digest c, ← digest m, ← digest s⟩
+def admissionAct (v : CborVal) : Result AdmissionAct := do
+  match ← kind v with
+  | "commit" =>
+    let [_, l, m, c, cm] ← record ["kind", "laws", "module", "checker", "commitment"] v | throw invalid
+    return .commit (← digest l) (← digest m) (← digest c) (← digest cm)
+  | "admit" =>
+    let [_, l, m, p, cs] ← record ["kind", "laws", "module", "proof", "claims"] v | throw invalid
+    return .admit (← digest l) (← digest m) (← digest p) (← list checkerClaim cs)
+  | "convict" =>
+    let [_, l, m, rs, s] ← record ["kind", "laws", "module", "refuters", "statement"] v | throw invalid
+    return .convict (← digest l) (← digest m) (← list digest rs) (← digest s)
+  | _ => throw invalid
+def admissionPolicy (v : CborVal) : Result AdmissionPolicy := do
+  let [l, cs] ← record ["liars", "checkers"] v | throw invalid
+  return ⟨← u32 l, ← list digest cs⟩
+def admitClaimPayload (v : CborVal) : Result AdmitClaimPayload := do
+  let [l, m, p, mk, ok] ← record ["laws", "module", "proof", "marks", "passed"] v | throw invalid
+  return ⟨← digest l, ← digest m, ← digest p, ← digest mk, ← flag ok⟩
+def admitRefutePayload (v : CborVal) : Result AdmitRefutePayload := do
+  let [l, m, p, r] ← record ["laws", "module", "proof", "reason"] v | throw invalid
+  return ⟨← digest l, ← digest m, ← digest p, ← text r⟩
+def conviction (v : CborVal) : Result Conviction := do
+  let [at_, g, r, why] ← record ["atMs", "guilty", "refuters", "reason"] v | throw invalid
+  return ⟨← u64 at_, ← list digest g, ← list digest r, ← text why⟩
+def admittedRecord (v : CborVal) : Result AdmittedRecord := do
+  let [l, m, p, cs, ms, at_, conv] ← record ["laws", "module", "proof", "claims", "marks", "admittedAtMs", "convicted"] v | throw invalid
+  return ⟨← digest l, ← digest m, ← digest p, ← list digest cs, ← list digest ms, ← u64 at_, ← opt conviction conv⟩
 def intentBody (v : CborVal) : Result IntentBody := do
-  let [rs, ts, ws, as_, l, dom, o, sig, sts, progs, defs, a, z] ← record ["rows", "takes", "wants", "asks", "logId", "domainId",
-    "once", "signers", "statements", "programs", "definitions", "validFromMs", "validUntilMs"] v | throw invalid
+  let [rs, ts, ws, as_, l, dom, o, sig, sts, progs, adms, defs, a, z] ← record ["rows", "takes", "wants", "asks", "logId", "domainId",
+    "once", "signers", "statements", "programs", "admissions", "definitions", "validFromMs", "validUntilMs"] v | throw invalid
   return {
     sources := ← list rowSource rs, takes := ← list rowTake ts, wants := ← list rowWant ws, asks := ← list ask as_,
     logId := ← digest l, domainId := ← domainId dom, validFromMs := ← opt u64 a, validUntilMs := ← opt u64 z, once := ← once o,
     signers := ← list digest sig, statements := ← list digest sts, programs := ← list bytes progs,
-    definitions := ← list descriptor defs }
+    admissions := ← list admissionAct adms, definitions := ← list descriptor defs }
 
 def signature (v : CborVal) : Result ByteArray := do
   let b ← bytes v

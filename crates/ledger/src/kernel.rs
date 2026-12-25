@@ -2,6 +2,7 @@
 //! decides one ledger transition against the ledger's tables. It knows rows and things and nothing else: escrow, votes and every
 //! other feature are programs of things (`docs/specs/03`, `04`).
 use crate::accounts;
+use crate::admission::{self, AdmissionPolicy};
 use crate::ask::{self, Question, ShownAsk, ShownDefinition, ShownRow, ShownStatement, ShownTake};
 use crate::findings::FINDING;
 use crate::ids::{row_id, signed_payload, Id, Signature};
@@ -54,6 +55,8 @@ pub struct Call<'a> {
     pub bytes: usize,
     /// Whether this ledger's steps can be shown to others, so that their size is bounded.
     pub checkable: bool,
+    /// Optional enrolled checker policy for law-governed program admission (Spec 17 §5-6).
+    pub admission: Option<&'a AdmissionPolicy>,
 }
 
 pub struct Accepted {
@@ -67,8 +70,20 @@ pub enum Outcome {
 }
 
 /// What a later state or a later time may still make good, of all that is refused before the programs are asked.
-const CHANGES: [&str; 8] =
-    ["ask:absent", "ask:other_program", "bounds:not_checkable", "bounds:not_yet", "once:too_far", "row:absent", "supply:unknown_resource", "supply:wrong_asset"];
+const CHANGES: [&str; 12] = [
+    "admit:not_admitted",
+    "admit:uncommitted",
+    "ask:absent",
+    "ask:other_laws",
+    "ask:other_program",
+    "bounds:not_checkable",
+    "bounds:not_yet",
+    "once:too_far",
+    "program:not_admitted",
+    "row:absent",
+    "supply:unknown_resource",
+    "supply:wrong_asset",
+];
 /// Whether a refusal is for good: whatever this ledger takes in after it, and however late it is, the same entry is refused by the same rules
 /// (`refused_for_good` in Lean). What the programs say and what lies in the rows may change.
 pub fn lasts(code: &str, stage: u8) -> bool {
@@ -98,6 +113,7 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
     require(formed, "intent:malformed_inputs")?;
     rows::check_shapes(b)?;
     ask::check_shapes(b)?;
+    admission::check_shapes(&b.admissions)?;
     // It takes from nobody's balance and leaves its mark with nobody who has no say in it. So no account waits for what can never go through
     let says = |id: &Id| b.signers.contains(id) || b.asks.iter().enumerate().any(|(i, x)| ask::thing_of(x, &call.named.tx_id, i) == *id);
     let owned = |r: &Source| !matches!(r, Source::Balance { owner, .. } if !says(owner));
@@ -201,6 +217,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     *stage = 3;
     let signs = |id: &Id| b.signers.contains(id);
     let things = ask::things(state, b, &tx_id)?;
+    let admitted = admission::check(state, call.admission, &b.admissions, &b.signers, &statements, call.effective_time_ms)?;
     let asked = |id: &Id| things.iter().any(|t| t.id == *id);
     for p in &b.programs {
         require(call.programs == Programs::Open, "program:closed")?;
@@ -250,7 +267,7 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
             None => state.program(id),
         };
         let answers = ask::put(&things, &all, &program, host)?;
-        heard = ask::hear(b, &things, answers, &lying, uses, &definitions, brought)?;
+        heard = ask::hear(state, b, &things, answers, &lying, uses, &definitions, brought)?;
     }
     // Nobody can use up what somebody else may want to carry out
     let takes_it = things.iter().zip(&heard.said).any(|(t, said)| t.id == b.once.at && said.once);
@@ -304,13 +321,18 @@ fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, 
     }
     let (topic, mark) = b.once.mark();
     writes.mark(state, topic, &mark, &Marked { tx_id })?;
+    admission::write(&mut writes, &admitted);
     for (t, said) in things.iter().zip(&heard.said) {
         let mut set = |key: &[u8], value: Option<Vec<u8>>| writes.rows.insert((Topic::Account(t.id), Table::State, key.to_vec()), value);
-        // Under no key: which program it has
+        // Under no key: which program it has (32 bytes), plus optional laws hash (64 bytes)
         if said.over {
             set(&[], None);
         } else if let Some(program) = said.becomes.or(t.ask.thing.is_none().then_some(t.ask.program)) {
-            set(&[], Some(program.to_vec()));
+            let mut header = program.to_vec();
+            if let Some(laws) = &t.ask.laws {
+                header.extend_from_slice(laws);
+            }
+            set(&[], Some(header));
         }
         for put in &said.state {
             if let Some(key) = t.ask.reads.get(put.at as usize) {

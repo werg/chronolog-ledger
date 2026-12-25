@@ -30,6 +30,10 @@ structure LedgerState where
   /-- The same for what could be tried only until some time: in two halves, that of the even periods and that of the odd
       ones. -/
   timed : List ((Topic × Bool) × TimedMarks) := []
+  /-- Permanent law-governed program admission records by `admitted/<hash(laws, module)>`. -/
+  admitted : AdmittedMap := []
+  /-- Phase-1 anti-copying commitments by `(admittedId, checker)`. -/
+  admitCommits : List ((Digest32 × PrincipalId) × Digest32) := []
 
 /-- What this ledger can find out itself: whether a finding holds by its evidence, in its state. -/
 structure Findings where
@@ -58,6 +62,8 @@ structure BatchContext where
   findings : Option Findings := none
   /-- How many bytes the fact brings beside evidence: the intent, the statements and the imports. -/
   bytes : Nat := 0
+  /-- Optional enrolled proof-checker policy for law-governed program admission (Spec 17 §5–§6). -/
+  admission : Option AdmissionPolicy := none
 
 def BatchContext.evidence (c : BatchContext) : List ByteArray := (c.findings.map (·.evidence)).getD []
 def BatchContext.looks (c : BatchContext) : List PrincipalId := (c.findings.map (·.looks)).getD []
@@ -70,7 +76,21 @@ def maxSigners : Nat := 16
 def maxStatements : Nat := 16
 def maxDefinitions : Nat := 8
 def maxPrograms : Nat := 4
+def maxAdmissions : Nat := 4
+def maxReasonBytes : Nat := 256
 def maxPayloadBytes : Nat := 4096
+
+def checkAdmissionShape (a : AdmissionAct) : Result Unit := match a with
+  | .commit .. => .ok ()
+  | .admit _ _ _ cs =>
+    require (cs ≠ [] ∧ cs.length ≤ maxSigners ∧ sortedIds (cs.map (·.checker))) "admit:malformed"
+  | .convict _ _ rs _ =>
+    require (rs ≠ [] ∧ rs.length ≤ maxSigners ∧ sortedIds rs) "admit:malformed"
+
+def checkAdmissionShapes (acts : List AdmissionAct) : Result Unit := do
+  require (acts.length ≤ maxAdmissions) "bounds:exceeded"
+  require (acts.map (·.target)).Nodup "admit:malformed"
+  each checkAdmissionShape acts
 
 def withinBounds (c : BatchContext) (b : IntentBody) (uses : Uses) : Prop :=
   b.signers.length ≤ maxSigners ∧ b.statements.length ≤ maxStatements ∧
@@ -153,6 +173,7 @@ def syntaxStage (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : R
   require (wellFormed tx) "intent:malformed_inputs"
   checkRowShapes b
   checkAskShapes b
+  checkAdmissionShapes b.admissions
   require (onlySayers b id) "intent:no_say"
   -- What consumes nothing could otherwise be repeated: a payment, a mint, or something that approvals let anyone
   -- carry out. Whoever signs it, and whatever statements it relies on, it happens once
@@ -208,17 +229,67 @@ def checkTake (l : Ledgered) (signers : List PrincipalId) (t : Go) : Result Unit
   | some of_ => mayMint l (· ∈ signers) of_ t.by_
   | none => require (t.by_ ∈ signers) "row:not_signed"
 
+inductive PlannedAdmission where
+  | commit (target : Digest32) (checker commitment : Digest32)
+  | admit (target : Digest32) (record : AdmittedRecord)
+  | convict (target : Digest32) (record : AdmittedRecord)
+
+def checkCheckerClaim (s : LedgerState) (target laws module proof : Digest32) (statements : List (Digest32 × StatementCore)) (c : CheckerClaim) : Result Unit := do
+  let some core := look statements c.statement | throw "admit:invalid_claim"
+  require (core.typeId = admitClaimType ∧ core.signers = [c.checker]) "admit:invalid_claim"
+  let payload ← recode "admit:invalid_claim" (decodeAs Read.admitClaimPayload core.payload)
+  require (payload.passed = true ∧ payload.laws = laws ∧ payload.module = module ∧ payload.proof = proof ∧ payload.marks = c.marks) "admit:invalid_claim"
+  let some committed := look s.admitCommits (target, c.checker) | throw "admit:uncommitted"
+  require (committed = admitCommit laws module proof c.checker c.marks) "admit:invalid_claim"
+
+def checkAdmissionAct (s : LedgerState) (p : AdmissionPolicy) (signers : List PrincipalId) (statements : List (Digest32 × StatementCore)) (nowMs : Nat) (a : AdmissionAct) :
+    Result PlannedAdmission :=
+  let target := a.target
+  match a with
+  | .commit _ _ checker commitment => do
+    require (checker ∈ p.checkers) "admit:not_checker"
+    require (checker ∈ signers) "admit:not_signed"
+    require ((look s.admitted target).isNone = true) "admit:already_done"
+    require ((look s.admitCommits (target, checker)).isNone = true) "admit:already_done"
+    .ok (.commit target checker commitment)
+  | .admit laws module proof claims => do
+    require (p.liars + 1 ≤ claims.length) "admit:too_few_claims"
+    each (fun c => require (c.checker ∈ p.checkers) "admit:not_checker") claims
+    require ((look s.admitted target).isNone = true) "admit:already_done"
+    each (checkCheckerClaim s target laws module proof statements) claims
+    .ok (.admit target ⟨laws, module, proof, claims.map (·.checker), claims.map (·.marks), nowMs, none⟩)
+  | .convict laws module refuters statement => do
+    require (p.liars + 1 ≤ refuters.length) "admit:too_few_claims"
+    each (fun r => require (r ∈ p.checkers) "admit:not_checker") refuters
+    let some core := look statements statement | throw "admit:invalid_claim"
+    require (core.typeId = admitRefuteType ∧ core.signers = refuters) "admit:invalid_claim"
+    let payload ← recode "admit:invalid_claim" (decodeAs Read.admitRefutePayload core.payload)
+    require (payload.laws = laws ∧ payload.module = module ∧ payload.reason.toUTF8.size ≤ maxReasonBytes) "admit:invalid_claim"
+    let some current := look s.admitted target | throw "admit:not_admitted"
+    require current.convicted.isNone "admit:already_done"
+    require (current.proof = payload.proof) "admit:invalid_claim"
+    .ok (.convict target { current with convicted := some ⟨nowMs, current.claims, refuters, payload.reason⟩ })
+
+def checkAdmissions (s : LedgerState) (policy : Option AdmissionPolicy) (acts : List AdmissionAct) (signers : List PrincipalId) (statements : List (Digest32 × StatementCore)) (nowMs : Nat) :
+    Result (List PlannedAdmission) :=
+  if acts.isEmpty then .ok []
+  else match policy with
+    | none => .error "admit:disabled"
+    | some p => collect (checkAdmissionAct s p signers statements nowMs) acts
+
 structure Loaded where
   things : List Thing
   /-- What the signers take with everybody they name, and the rows they take from, as they were. -/
   takes : List Go
   rows : Rows.State
+  admitted : List PlannedAdmission
 
 def LedgerState.ledgered (s : LedgerState) (b : IntentBody) : Ledgered :=
   ⟨b.definitions, s.definitions, s.supply, fun r u => (s.marked (.supply r) (.unit u)).isSome⟩
 
-def readStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) : Result Loaded := do
-  let things ← collect (readThing s.said p.id) b.asks.zipIdx
+def readStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared) (statements : List (Digest32 × StatementCore)) : Result Loaded := do
+  let things ← collect (readThing s.said s.admitted p.id) b.asks.zipIdx
+  let admitted ← checkAdmissions s c.admission b.admissions b.signers statements c.effectiveTimeMs
   let speaks (who : PrincipalId) : Bool := who ∈ b.signers ∨ who ∈ things.map (·.id)
   each (checkProgram c) b.programs
   each (checkDefinition s b speaks) b.definitions.zipIdx
@@ -226,7 +297,7 @@ def readStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepare
   let l := s.ledgered b
   let rows ← loadRows l b.sources s.accounts s.laid takes
   each (checkTake l b.signers) takes
-  .ok ⟨things, takes, rows⟩
+  .ok ⟨things, takes, rows, admitted⟩
 
 /-! ## Stage 4: what the things answer -/
 
@@ -239,7 +310,7 @@ def askStage (c : BatchContext) (s : LedgerState) (b : IntentBody) (p : Prepared
     Result (List Heard) := do
   require (∀ t ∈ a.things, hasProgram s p t.ask.program = true) "ask:unknown_program"
   let answers ← collect (putQuestion c.answers (told c b p statements a)) a.things
-  let heard ← collect (hearThing ⟨s.ledgered b, p.uses, b.sources, a.rows, p.brought.map Prod.fst⟩) (a.things.zip answers).zipIdx
+  let heard ← collect (hearThing ⟨s.ledgered b, p.uses, b.sources, a.rows, p.brought.map Prod.fst, s.admitted⟩) (a.things.zip answers).zipIdx
   -- Nobody can use up what somebody else may want to carry out
   require (b.once.at_ ∈ b.signers ∨ ∃ h ∈ heard, h.thing.id = b.once.at_ ∧ h.said.once = true) "once:not_by_its_account"
   .ok heard
@@ -279,6 +350,14 @@ def marksOf (b : IntentBody) (id : Digest32) (x : Settled) : List (Topic × Mark
   (madeUnits x.takes).map (fun (r, u) => (.supply r, .unit u, ⟨id⟩)) ++
   [(b.once.mark.1, b.once.mark.2, ⟨id⟩)]
 
+def applyAdmitted (m : AdmittedMap) : PlannedAdmission → AdmittedMap
+  | .commit .. => m
+  | .admit target rec | .convict target rec => put m target rec
+
+def applyAdmitCommits (m : List ((Digest32 × PrincipalId) × Digest32)) : PlannedAdmission → List ((Digest32 × PrincipalId) × Digest32)
+  | .commit target checker commitment => put m (target, checker) commitment
+  | .admit .. | .convict .. => m
+
 def commit (s : LedgerState) (b : IntentBody) (p : Prepared) (a : Loaded) (heard : List Heard) (x : Settled) : LedgerState :=
   { (marksOf b p.id x).foldl LedgerState.mark s with
     accounts := settleAccounts s.accounts b.sources a.rows x.takes
@@ -286,7 +365,9 @@ def commit (s : LedgerState) (b : IntentBody) (p : Prepared) (a : Loaded) (heard
     definitions := b.definitions ++ s.definitions
     supply := x.supply ++ s.supply.filter fun r => r.resourceId ∉ x.supply.map (·.resourceId)
     programs := p.brought.foldl (fun t (r, q) => put t r q) s.programs
-    said := heard.foldl (fun said h => h.write said) s.said }
+    said := heard.foldl (fun said h => h.write said) s.said
+    admitted := a.admitted.foldl applyAdmitted s.admitted
+    admitCommits := a.admitted.foldl applyAdmitCommits s.admitCommits }
 
 /-! ## The transition -/
 
@@ -312,7 +393,7 @@ def transition (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : Ou
   | .error e => .rejected e 1 count
   | .ok p => match authenticate c tx p.id with
     | .error e => .rejected e 2 count
-    | .ok statements => match readStage c s b p with
+    | .ok statements => match readStage c s b p statements with
       | .error e => .rejected e 3 count
       | .ok a => match askStage c s b p statements a with
         | .error e => .rejected e 4 count
@@ -347,7 +428,7 @@ def Outcome.fuel : Outcome → Nat
 
 /-- What a later state or a later time may still make good, of all that is refused before the programs are asked. -/
 def changes : List String :=
-  ["ask:absent", "ask:other_program", "bounds:not_checkable", "bounds:not_yet", "once:too_far", "row:absent", "supply:unknown_resource", "supply:wrong_asset"]
+  ["admit:not_admitted", "admit:uncommitted", "ask:absent", "ask:other_laws", "ask:other_program", "bounds:not_checkable", "bounds:not_yet", "once:too_far", "program:not_admitted", "row:absent", "supply:unknown_resource", "supply:wrong_asset"]
 /-- Whether a refusal is for good (`refused_for_good`). -/
 def lasts (code : String) (stage : Nat) : Bool := stage ≤ 3 ∧ code ∉ changes
 
@@ -369,7 +450,9 @@ def LedgerState.rows (s : LedgerState) : Result (List (Topic × ByteArray × Row
     s.programs.map fun (r, p) => (.program r, Slot.programs.key .empty, .bytes p),
     s.said.map fun ((id, key), v) => (.account id, Slot.state.key key, .bytes v),
     ← s.laid.mapM fun (id, r) => row (.row id) .rows .empty (encodeRow r),
-    ← s.supply.mapM fun x => row (.supply x.resourceId) .supply .empty x.encode]
+    ← s.supply.mapM fun x => row (.supply x.resourceId) .supply .empty x.encode,
+    ← s.admitted.mapM fun (id, r) => row (.admitted id) .admitted .empty r.encode,
+    ← s.admitCommits.mapM fun ((id, checker), cm) => row (.admitted id) .admitted (admitCommitKey checker) (.bytes cm)]
 
 /-- The rows by topic, each topic once. -/
 def LedgerState.tables (s : LedgerState) : Result Tables := do

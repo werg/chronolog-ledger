@@ -3,7 +3,7 @@
 use crate::cbor::place;
 use crate::ask::{laid_place, thing_of, MAX_OF_ASK};
 use crate::findings::StateAt;
-use crate::ids::{content_ref, row_id, thing_id, Id};
+use crate::ids::{admitted_id, content_ref, row_id, thing_id, Id};
 use crate::rows::{Goes, Source};
 use crate::state::Topic;
 use crate::supply::Supply;
@@ -104,6 +104,15 @@ impl Uses {
             for j in 0..(x.lays as usize).min(MAX_OF_ASK) {
                 note(Topic::Row(row_id(tx, laid_place(i, j))), How::Add);
             }
+            if let Some(laws) = &x.laws {
+                note(Topic::Admitted(admitted_id(laws, &x.program)), How::Read);
+                for id in brought {
+                    note(Topic::Admitted(admitted_id(laws, id)), How::Read);
+                }
+            }
+        }
+        for act in &b.admissions {
+            note(Topic::Admitted(act.target()), How::Write);
         }
         for Supply { resource_id, .. } in supplies(b) {
             note(Topic::Asset(resource_id), How::Read);
