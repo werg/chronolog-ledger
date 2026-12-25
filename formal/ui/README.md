@@ -27,7 +27,7 @@ pnpm ui release Board      # the app with its proof, held to that spec
 ```
 
 The files are in `out/`. On the log, once: `bindRules(app, 'tasks', makeApp(program, 'Board').reducer)` for an app with `Rules`, and `bindReleases(app, 'releases', await checker(), spec)`. Then each
-version is `release(app, 'releases', id, file)`, by whoever has the capability `publisher`. `pnpm ui page Board <folder>` makes a Tendriller page of it: the folder has the rules, the spec and the release, and no code. Its files, which stay
+version is `release(app, 'releases', id, file)`, by whoever has the capability `publisher`. `pnpm ui page Board <folder>` makes a Tendriller page of it: the folder has the rules, the spec and the release, and no code. What it publishes stays
 the same when a new version comes.
 
 ## Proving `keeps`
