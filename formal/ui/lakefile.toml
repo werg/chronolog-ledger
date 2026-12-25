@@ -11,12 +11,5 @@ name = "Board"
 [[lean_lib]]
 name = "Checks"
 
-# It has a widget, which `ui.ts` makes of Stars.widget.tsx before Lean reads it
-[[input_file]]
-name = "starsWidget"
-path = "out/Stars.widget.js"
-text = true
-
 [[lean_lib]]
 name = "Stars"
-needs = ["starsWidget"]

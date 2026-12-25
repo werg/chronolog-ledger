@@ -5,7 +5,8 @@ import {
   Menu, MenuItem, MenuTrigger, NumberField, Popover, Radio, RadioGroup, Select, SelectValue, Slider, SliderOutput, SliderThumb, SliderTrack, Switch, TextArea, TextField, ToggleButton, ToggleButtonGroup, Virtualizer,
 } from 'react-aria-components'
 import type { Choice } from '../catalogue.js'
-import { Chevron, near, Tick } from './plain.js'
+import { Chevron, digits, near, Tick } from './plain.js'
+import { entered } from './heard.js'
 import { useHeld, type Parts } from './screen.js'
 
 const ROW = { rowHeight: 36 }
@@ -27,7 +28,7 @@ export const inputs = {
     const [text, hold] = useHeld(value)
     return <TextField className={`ui-field ui-kind-${kind}`} value={text} isDisabled={!enabled} isInvalid={error !== null} type={kind === 'secret' ? 'password' : kind === 'search' ? 'search' : 'text'}
       onChange={typed => { const t = typed.toWellFormed(); hold(t); say(['typed', t]) }}
-      onKeyDown={e => { if (e.key === 'Enter' && kind !== 'area') { e.preventDefault(); say(['entered']) } }}>
+      onKeyDown={e => { if (kind !== 'area' && entered(e)) say(['entered']) }}>
       <Label>{label}</Label>{kind === 'area' ? <TextArea placeholder={hint ?? ''} rows={5} /> : <Input placeholder={hint ?? ''} autoComplete="off" />}<FieldError>{error}</FieldError>
     </TextField>
   },
@@ -59,6 +60,11 @@ export const inputs = {
     const set = (n: number) => { if (Number.isSafeInteger(n) && n >= 0 && n !== is) { hold(n); say(['set', n]) } }
     return look === 'slider' ? <Slider className="ui-slider" {...range} onChange={n => set(n as number)}><Label>{label}</Label><SliderOutput /><SliderTrack className="ui-rail"><span className="ui-done" style={{ width: `${range.maxValue > range.minValue ? (is - range.minValue) / (range.maxValue - range.minValue) * 100 : 0}%` }} /><SliderThumb className="ui-thumb" /></SliderTrack></Slider>
       : <NumberField className="ui-field" {...range} onChange={set}><Label>{label}</Label><Group className="ui-with-button"><Button slot="decrement">−</Button><Input /><Button slot="increment">+</Button></Group></NumberField>
+  },
+  rating({ props: { label, value, max, enabled }, say }) {
+    const [is, hold] = useHeld(near(value))
+    return <RadioGroup className="ui-rating" orientation="horizontal" value={String(is)} isDisabled={!enabled} onChange={key => { hold(Number(key)); say(['set', Number(key)]) }}><Label>{label}</Label>
+      <div>{Array.from({ length: near(max) }, (_, i) => <Radio key={i} value={String(i + 1)} aria-label={`${i + 1} of ${digits(max)}`} className={i < is ? 'ui-star ui-on' : 'ui-star'}>★</Radio>)}</div></RadioGroup>
   },
   date({ props: { label, value }, say }) {
     const [is, hold] = useHeld(value)

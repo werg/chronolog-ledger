@@ -1,12 +1,12 @@
-/** A whole app in a browser, on a log with two devices: `node_modules/.bin/tsx packages/ui/test/board.ts chromium [folder for pictures]`, after `ui take`, `ui spec` and `ui release Board`. The log checks the proof first, and what runs is made of what it took. */
+/** A whole app in a browser, on a log with two devices: `node_modules/.bin/tsx packages/ui/test/board.ts chromium [aria | material] [folder for pictures]`, after `ui take`, `ui spec` and `ui release Board`. The log checks the proof first, and what runs is made of what it took. */
 import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { chromium, firefox, webkit } from 'playwright-core'
 import { buildTry } from '../src/build.js'
 
-const [engine = 'chromium', shots] = process.argv.slice(2), made = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/ui/out/${name}`, import.meta.url)))
-const files = await buildTry({ program: new TextDecoder().decode(await made('Board.program')), module: 'Board', title: 'Tasks', release: { spec: await made('Board.spec.json'), release: await made('Board.release') } })
+const [engine = 'chromium', components = 'aria', shots] = process.argv.slice(2), made = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/ui/out/${name}`, import.meta.url)))
+const files = await buildTry({ program: new TextDecoder().decode(await made('Board.program')), module: 'Board', title: 'Tasks', components: components as 'aria', release: { spec: await made('Board.spec.json'), release: await made('Board.release') } })
 const browser = await { chromium, firefox, webkit }[engine as 'chromium']!.launch(), page = await browser.newPage({ viewport: { width: 1600, height: 900 } }), errors: string[] = []
 if (shots) await mkdir(shots, { recursive: true })
 try {
@@ -16,8 +16,8 @@ try {
     await route.fulfill(body === undefined ? { status: 404 } : { body, contentType: name.endsWith('.html') ? 'text/html' : 'text/javascript' })
   })
   page.setDefaultTimeout(8_000)
-  const step = async (what: string, run: () => Promise<unknown>) => { const t = Date.now(); await run(); console.log(`${engine}: ${what}, ${Date.now() - t} ms`) }
-  const a = page.locator('#a'), b = page.locator('#b'), lane = (who: typeof a, key: string) => who.locator(`[data-lane=${key}]`), shot = (name: string) => (shots ? page.screenshot({ path: join(shots, `${engine}-board-${name}.png`) }) : null)
+  const step = async (what: string, run: () => Promise<unknown>) => { const t = Date.now(); await run(); console.log(`${engine}, ${components}: ${what}, ${Date.now() - t} ms`) }
+  const a = page.locator('#a'), b = page.locator('#b'), lane = (who: typeof a, key: string) => who.locator(`[data-lane=${key}]`), shot = (name: string) => (shots ? page.screenshot({ path: join(shots, `${engine}-${components}-board-${name}.png`) }) : null)
   const drag = async (from: typeof a, to: typeof a) => {
     const [x, y] = [(await from.boundingBox())!, (await to.boundingBox())!]
     await page.mouse.move(x.x + x.width / 2, x.y + x.height / 2); await page.mouse.down(); await page.mouse.move(y.x + y.width / 2, y.y + 200, { steps: 8 }); await page.waitForTimeout(80); await page.mouse.move(y.x + y.width / 2, y.y + 202); await page.waitForTimeout(80); await page.mouse.up()
@@ -45,5 +45,5 @@ try {
   })
   await step('Ada removes hers', async () => { await a.getByRole('row', { name: /Try it/u }).click(); await page.getByRole('button', { name: 'Remove' }).click(); await b.getByRole('button', { name: /To do.*1/su }).waitFor(); await a.getByText('Try it on a phone').waitFor({ state: 'detached' }) })
   assert.deepEqual(errors, [])
-  console.log(`${engine}: passed`)
-} catch (error) { process.exitCode = 1; console.log(`${engine}: FAILED`, (error as Error).message.slice(0, 900), errors.slice(0, 5)); if (shots) await page.screenshot({ path: join(shots, `${engine}-failed.png`) }).catch(() => {}) } finally { await browser.close() }
+  console.log(`${engine}, ${components}: passed`)
+} catch (error) { process.exitCode = 1; console.log(`${engine}, ${components}: FAILED`, (error as Error).message.slice(0, 900), errors.slice(0, 5)); if (shots) await page.screenshot({ path: join(shots, `${engine}-failed.png`) }).catch(() => {}) } finally { await browser.close() }

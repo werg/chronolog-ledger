@@ -48,6 +48,8 @@ export type NumberEvent = readonly ['set', Num]
 export interface OrderProps { readonly label: string; readonly items: readonly Choice[] }
 export type OrderEvent = readonly ['moved', string, string | null]
 export interface PersonProps { readonly name: string; readonly detail: string | null }
+export interface RatingProps { readonly label: string; readonly value: Num; readonly max: Num; readonly enabled: boolean }
+export type RatingEvent = readonly ['set', Num]
 export interface TableProps { readonly label: string; readonly columns: readonly Column[]; readonly rows: readonly Row[]; readonly sorted: Sorting | null }
 export interface Column { readonly key: string; readonly label: string; readonly isNumber: boolean }
 export interface Row { readonly key: string; readonly cells: readonly string[] }
@@ -61,8 +63,6 @@ export type ToggleEvent = readonly ['set', boolean]
 export interface TreeProps { readonly label: string; readonly nodes: readonly TreeNode[]; readonly opened: readonly string[]; readonly current: string | null }
 export interface TreeNode { readonly key: string; readonly parent: string | null; readonly label: string }
 export type TreeEvent = readonly ['chose', string] | readonly ['set', string, boolean]
-export interface WidgetProps { readonly title: string; readonly code: string; readonly data: string; readonly height: Num }
-export type WidgetEvent = readonly ['said', string]
 /** What each component is given, and what it can say. */
 export interface Catalogue {
   readonly badge: { readonly props: BadgeProps; readonly event: Never }
@@ -86,10 +86,10 @@ export interface Catalogue {
   readonly number: { readonly props: NumberProps; readonly event: NumberEvent }
   readonly order: { readonly props: OrderProps; readonly event: OrderEvent }
   readonly person: { readonly props: PersonProps; readonly event: Never }
+  readonly rating: { readonly props: RatingProps; readonly event: RatingEvent }
   readonly table: { readonly props: TableProps; readonly event: TableEvent }
   readonly tabs: { readonly props: TabsProps; readonly event: Chose }
   readonly text: { readonly props: TextProps; readonly event: Never }
   readonly toggle: { readonly props: ToggleProps; readonly event: ToggleEvent }
   readonly tree: { readonly props: TreeProps; readonly event: TreeEvent }
-  readonly widget: { readonly props: WidgetProps; readonly event: WidgetEvent }
 }

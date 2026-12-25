@@ -2,7 +2,7 @@
  * An app in Lean, from its file to a screen: `node_modules/.bin/tsx packages/ui/scripts/ui.ts <command> <module>`. All it makes lies in the folder `out` beside the module, which is in
  * formal/ui or another of the packages in formal.
  *
- *   try Board ["Tasks"]   the app by itself, for two people, whether or not it is proved yet. Open the address that it says
+ *   try Board ["Tasks"] [--material]   the app by itself, drawn with React Aria or with Material UI, for two people, whether or not it is proved yet. Open the address that it says
  *   take Board            Board.program: what the app is made of, not checked
  *   spec Board            Board.spec.json: what a log asks of each release of it. For the owner of a log, whenever the rules, the promise or the libraries change
  *   release Board         Board.release: the app with its proof, held to that spec here before anybody else does it
@@ -20,22 +20,18 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { gunzipSync, gzip, gzipSync } from 'node:zlib'
 import { catalogueOf, makeApp, namesOf, programOf, typesOf } from '../src/app.js'
-import { buildForTendriller, buildTry, buildWidget } from '../src/build.js'
+import { buildForTendriller, buildTry } from '../src/build.js'
 import { check, leanProgram } from '../src/lean.js'
 import { pack } from '../src/pack.js'
 import { KNOWN } from '../src/translate.js'
-import { WIDGET_DOCUMENT, WIDGET_PLACE, WIDGET_POLICY } from '../src/widget.js'
 
-const [command, module = '', title = module] = process.argv.slice(2), { app, keeps } = namesOf(module), formal = fileURLToPath(new URL('../../../formal/', import.meta.url))
+const args = process.argv.slice(2), material = args.includes('--material'), [command, module = '', title = module] = args.filter(a => a !== '--material'), { app, keeps } = namesOf(module), formal = fileURLToPath(new URL('../../../formal/', import.meta.url))
 const APPS = ['Board', 'Pay', 'Stars'], run = promisify(execFile), self = fileURLToPath(import.meta.url), catalogueFile = new URL('../src/catalogue.ts', import.meta.url)
 /** The package that has the module. */
 const lean = `${formal}${(await readdir(formal)).find(name => existsSync(`${formal}${name}/${module || 'Ui'}.lean`)) ?? 'ui'}/`, out = (name: string) => `${lean}out/${name}`
 const lake = async (...args: string[]) => (await run('lake', args, { cwd: lean, maxBuffer: 2 ** 30, encoding: 'buffer' })).stdout
 /** Whatever these rest on, for a proof checker. `all`: also what no app may need, but a runtime knows by its name. */
 async function exported(module: string, roots: readonly string[], all: boolean): Promise<Uint8Array> {
-  // A widget of the app's (`Stars.widget.tsx`) is a text in it, so it is made first
-  const widget = `${lean}${module}.widget.tsx`
-  if (existsSync(widget)) await save(`${module}.widget.js`, await buildWidget(widget))
   try { await lake('build', module) } catch (error) { throw new Error((error as { stdout: Buffer }).stdout.toString().split('\n').filter(l => !/^[✔ℹ]/u.test(l)).join('\n')) }
   const names = (await lake('env', 'lean', '--run', `${formal}ui/run/Names.lean`, ...(all ? ['all'] : []), module)).toString().split('\n').filter(Boolean)
   return new Uint8Array(await promisify(gzip)(await lake('env', 'leanexport', module, '--', ...new Set([...roots, ...names, ...(all ? KNOWN : [])])), { level: 1 }))
@@ -49,7 +45,7 @@ try {
     // Its libraries are built once, before both need them
     await one('lists')
     if (await readFile(catalogueFile, 'utf8') !== was) throw new Error('packages/ui/src/catalogue.ts was of other libraries than formal/ui. It is made anew')
-    for (const name of APPS) { await one('take', name); await one('spec', name); await one('release', name) }
+    await Promise.all(APPS.map(async name => { for (const what of ['take', 'spec', 'release']) await one(what, name) }))
   } else if (command === 'take') {
     const program = await take(module)
     // So that whoever writes an app hears here of what a device would refuse
@@ -71,9 +67,8 @@ try {
     const program = new TextDecoder().decode(await take(module))
     // An app that signs is over a ledger here. Its rules are only loaded for that
     const over = makeApp(program, module).reducer === null ? { module: fileURLToPath(new URL('../../page/src/try.ts', import.meta.url)), files: { rules: await (await import('../../runtime/src/index.js')).loadLedgerProgram() } } : null
-    const files = await buildTry({ program, module, title, ...(over ? { over } : {}) })
+    const files = await buildTry({ program, module, title, components: material ? 'material' : 'aria', ...(over ? { over } : {}) })
     const server = createServer((request, response) => {
-      if (request.url === WIDGET_PLACE) return void response.writeHead(200, { 'content-type': 'text/html', 'content-security-policy': WIDGET_POLICY }).end(WIDGET_DOCUMENT)
       const name = (request.url ?? '/').slice(1) || 'index.html', body = Object.hasOwn(files, name) ? files[name as keyof typeof files] : undefined
       response.writeHead(body === undefined ? 404 : 200, { 'content-type': name.endsWith('.html') ? 'text/html' : 'text/javascript', 'cache-control': 'no-store' }).end(body ?? '')
     })

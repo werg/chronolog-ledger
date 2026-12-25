@@ -66,26 +66,29 @@ or a library they use, has no place from which to change the proved part.
 
 *Not covered:* the host delivers the platform's own code, so it has to be trusted for that. What an owner does, such as members and releases, goes by the platform's program and not by a proved app.
 
-## Parts that others made
+## Libraries
 
-Whether a script behaves can't be read off it, and one that can reach a single node of a page can reach all of it. So code that nobody proves is not inspected but kept apart (`Ui.widget`). It can be
-any program with any library: `Stars.lean` has a picker made with Material UI, as npm has it.
+A library such as React Aria or Material UI is trusted, at the version in the lockfile. There is no complete description of JavaScript, CSS and a browser to prove one against. What an app does
+with it is proved: the app knows a component only by its description, so the same proof holds whichever library draws it (`web/index.ts`, `web/material.tsx`). All components are in the page itself.
+There is no second kind that runs apart.
 
-| What could go wrong | What holds against it |
+An app hands a component plain values and nothing else. It can't give a library a function, an element or HTML. What is left between the two is the component's own code, and that is checked:
+
+| | Held by |
 |---|---|
-| It changes the proved part, or reads what the device keeps | It runs in a frame without an origin. One port joins it to the app: a text goes in, texts come out |
-| It draws over a button, or looks like one | It draws only inside its own frame, with its title above. A button drawn there sends nothing |
-| It says something to have it sent | Its text is an event as any other. The promise is about all of them, so an app that sends just because a widget said something breaks a promise about what somebody pressed |
-| It changes what stands on a button as somebody presses | For 500 ms after its words changed the drawing around it, nothing outside of it sends |
-| It tells others what it was given | Its document's policy has no network, no windows and no forms, and calls (WebRTC) are taken out of it |
+| The words of `shows` can be seen, a gesture gives the event that `acts` allows, on the words that it says | `packages/ui/test/parts.ts`, a test in three browsers, the same for each library |
+| It uses only its props, `say`, and the named parts of the trusted libraries: no document, network, storage or timer, no code made of a text | `packages/ui/src/boundary.ts`, by TypeScript's types |
+| It changes no library, prototype or element, exchanges no component's insides (`slots`, `component`, `ref`, HTML), and gives no looks to what is around it | the same |
+| It says something only in answer to a gesture, never as it is drawn, and doesn't keep `say` for later | the same |
 
-`packages/ui/test/widget.ts` runs a widget that tries all this, with a server that counts what comes, in Chromium, Firefox and WebKit.
+`boundary.test.ts` has a component for each way over the boundary, and the check refuses each. The page's policy stands behind it: a browser runs no code made of a text there, whoever asks.
 
-*What stays:* it can show something wrong inside its frame, take the keyboard's focus and use the processor. An app that shows a widget's words elsewhere shows what others wrote. Calls are the one
-way that no policy closes in every browser, so there the widget's document has to do it.
+*Trusted without that check:* `screen.tsx`, `heard.ts` (the few things a component may know of an event) and `editor.tsx`, since CodeMirror draws in an element that it is given.
 
-Popular libraries can't themselves be proved: there is no complete description of JavaScript, CSS and a browser to prove them against. The catalogue is made with one (React Aria), whose components
-are trusted for what `shows` and `acts` say and tested for it. Any other is a widget.
+*What the check doesn't say:* that a component shows its words truthfully in every state. A test sees the states that it tries, so somebody has to read a component's code too. And the check is a program
+of ours, not a proof about TypeScript.
+
+An author makes a component of their own in Lean, out of those in the catalogue. That needs no check, since it is part of what is proved. A library that isn't here yet is added here.
 
 *What no page can promise:* what another person's device signs. They hold their own key and can write without any page. For their entries the rules hold, and the ledger's, not the promise.
 
@@ -100,6 +103,6 @@ are trusted for what `shows` and `acts` say and tested for it. Any other is a wi
 7. A release that the log refuses without a checked proof.
 8. An app over a ledger (`formal/pay`).
 9. Pages on Tendriller, for apps with `Rules`.
-10. Parts that others made (`formal/ui/Stars.lean`).
+10. A second library (Material UI), and the check of what a component's code may do.
    *1 to 10 are done.*
 11. Apps over a ledger as Tendriller pages. `ui page` refuses them so far.

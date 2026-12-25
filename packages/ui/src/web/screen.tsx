@@ -4,7 +4,7 @@
  * What a tab has of an app: it draws the components that the Worker names, and says what somebody did with them. Nothing here knows what an app is about, and nothing that it
  * says counts unless the component's description allows it there.
  */
-import { createContext, memo, useCallback, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { createContext, Fragment, memo, useCallback, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import type { Node } from '../app.js'
 import type { Catalogue } from '../catalogue.js'
@@ -13,6 +13,8 @@ import type { Did, Shown } from '../device.js'
 /** `say`: somebody did this. `inside`: what lies in it. */
 export interface Part<K extends keyof Catalogue> { readonly props: Catalogue[K]['props']; readonly say: (event: Catalogue[K]['event']) => void; readonly inside: ReactNode }
 export type Parts = { readonly [K in keyof Catalogue]: (part: Part<K>) => ReactNode }
+/** The catalogue as one library draws it. `Around`: what the library wants around all of it, such as its theme. */
+export interface Library { readonly parts: Parts; readonly Around?: (inside: { readonly children: ReactNode }) => ReactNode }
 
 /** What is on the screen, piece by piece, so that only what changed is drawn again. */
 export class Screen {
@@ -76,22 +78,22 @@ export function useHeld<T>(is: T): readonly [T, (held: T) => void] {
   return [held !== null && (last.count === held.after || answered < last.count) ? held.value : is, hold]
 }
 
-export function mount(element: Element, screen: Screen, parts: Parts, again: () => void = () => {}): () => void {
+export function mount(element: Element, screen: Screen, { parts, Around = Fragment }: Library, again: () => void = () => {}): () => void {
   const root = createRoot(element)
   element.classList.add('ui')
-  root.render(<Here.Provider value={{ screen, parts }}><Whole again={again} /></Here.Provider>)
+  root.render(<Here.Provider value={{ screen, parts }}><Around><Whole again={again} /></Around></Here.Provider>)
   return () => root.unmount()
 }
 
 /** The page's session, of which this needs the calls to the Worker alone. */
 export interface Session { readonly extensions: { call(name: string, args: unknown[]): Promise<unknown>; subscribe(tell: (message: unknown) => void): () => void } }
 /** Show the app that the page's Worker has (`provedApp`) in an element. */
-export async function showApp(element: Element, session: Session, parts: Parts): Promise<() => void> {
+export async function showApp(element: Element, session: Session, library: Library): Promise<() => void> {
   let close = await start()
   async function start(): Promise<() => void> {
     const tab = crypto.randomUUID(), screen = new Screen((count, did) => { session.extensions.call('app.did', [tab, count, did]).catch((error: unknown) => console.error(error)) })
     const deaf = session.extensions.subscribe(message => { if ((message as Partial<Shown> | null)?.tab === tab) screen.show(message as Shown) })
-    const gone = mount(element, screen, parts, () => { close(); void start().then(next => { close = next }) })
+    const gone = mount(element, screen, library, () => { close(); void start().then(next => { close = next }) })
     await session.extensions.call('app.open', [tab])
     return () => { deaf(); gone(); session.extensions.call('app.close', [tab]).catch(() => {}) }
   }

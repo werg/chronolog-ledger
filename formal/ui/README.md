@@ -4,7 +4,7 @@ An app is written in Lean. Its screen is made of the components of a catalogue (
 proof, and every device runs the terms that the log's checker read. What this proves and what it trusts: [Spec 19](../../docs/specs/19-PROVABLE-UI.md).
 
 `Board.lean` here is a whole app over a topic of its own. [`../pay/Pay.lean`](../pay/Pay.lean) is one over a ledger, where the device's key signs what the app sends.
-`Stars.lean` has a part that nobody proves anything about, made with Material UI.
+`Stars.lean` is the smallest.
 
 ## A module
 
@@ -31,17 +31,13 @@ The files are in `out/`. On the log, once: `bindRules(app, 'tasks', makeApp(prog
 version is `release(app, 'releases', id, file)`, by whoever has the capability `publisher`. `pnpm ui page Board <folder>` makes a Tendriller page of it: the folder has the rules, the spec and the release, and no code. What it publishes stays
 the same when a new version comes.
 
-## A part made with any library
+## Libraries
 
-`Stars.widget.tsx` beside `Stars.lean` is a widget: any code, with whatever it imports. `pnpm ui` bundles it to `out/Stars.widget.js`, which the module takes in with `include_str`; name that file in
-`lakefile.toml`, as there for `Stars`. It exports one function:
+`pnpm ui try Board Tasks --material` draws the same app with Material UI. The proof doesn't change, since it is about the components' descriptions.
 
-```ts
-export default (element, { data, onData, say }) => { /* draw data into element, call say(text) when somebody chooses something */ }
-```
-
-In the view it is `.use widget ⟨title, code, data, height⟩ (fun | .said t => some (.picked t)) .nothing`. It runs apart from the app and reaches nothing of it. What it says is any text, so `next`
-decides what to make of it, and a button of the catalogue sends. It has no network: what it needs is in its file or in `data`.
+To add a component, describe it in `Ui/Catalogue.lean` and draw it in `packages/ui/src/web` for each library, with a case in `packages/ui/test/parts.ts`. To add a library, name what may be used of it in
+`TRUSTED` (`packages/ui/src/boundary.ts`), and write a file as `web/material.tsx`. What opens over the page or keeps the focus has to be all of one library. `boundary.test.ts` says where a component's
+code does more than it may.
 
 Lean's `String.toNat?` and a few others can't be translated. `pnpm ui take` says so.
 

@@ -1,7 +1,7 @@
 import Ui
 open Ui
 
-/-! # An app with a part that others made: stars are chosen in a widget, and given by a button -/
+/-! # A small app: stars are chosen, and given by a button -/
 
 namespace Stars
 
@@ -41,20 +41,18 @@ structure Model where
   chosen : Nat
   trouble : Option String
 inductive Happens
-  | picked (text : String)
+  | picked (stars : Nat)
   | give
 
-/-- What the widget says is any text at all. -/
 def next (_ : Known rules) (m : Model) : Happens → Model × Option Command
-  | .picked text => (⟨((List.range 6).find? (toString · = text)).getD 0, none⟩, none)
+  | .picked n => (⟨n, none⟩, none)
   | .give => if m.chosen = 0 then (m, none) else (⟨m.chosen, none⟩, some ⟨m.chosen⟩)
 def answered (m : Model) (_ : Command) (why : Option String) : Model := { m with trouble := why }
 
-def code : String := include_str "out/Stars.widget.js"
 def total (s : State) : Nat := s.given.foldl (· + ·.stars) 0
 def view (k : Known rules) (m : Model) : View Happens :=
   .use frame ⟨"How was it?", none⟩ nofun <| .all [
-    .use widget ⟨"Choose with Material UI", code, toString m.chosen, 72⟩ (fun | .said t => some (.picked t)) .nothing,
+    .use rating ⟨"Stars", m.chosen, 5, true⟩ (fun | .set n => some (.picked n)) .nothing,
     .use button ⟨words m.chosen, .main, m.chosen != 0⟩ (fun _ => some .give) .nothing,
     .use text ⟨.quiet, toString (total k.state) ++ " stars from " ++ toString k.state.given.length⟩ nofun .nothing,
     .when m.trouble.isSome (.use note ⟨.bad, "Not given", m.trouble.getD ""⟩ nofun .nothing)]
@@ -71,7 +69,7 @@ theorem step (k : Known rules) (m : Model) (said : List String) (e : Happens) (c
   parts [view] at did
   rcases did with ⟨ev, _⟩ | ⟨ev, _, o⟩ | ⟨ev, a, o⟩ | ⟨ev, _⟩ | ⟨_, ev, _⟩
   · exact nomatch ev
-  -- Whatever the widget says, nothing is sent
+  -- Choosing sends nothing
   · cases ev; cases o; cases sent
   · cases o
     simp only [next] at sent
@@ -81,14 +79,14 @@ theorem step (k : Known rules) (m : Model) (said : List String) (e : Happens) (c
   · exact nomatch ev
   · exact nomatch ev
 
-/-- **The app keeps the promise**, whatever the widget is and says. -/
+/-- **The app keeps the promise.** -/
 theorem keeps : app.Keeps promise := step
 
-/-- An app that gives stars as soon as the widget says so can't be proved. -/
+/-- An app that gives stars as soon as they are chosen can't be proved. -/
 def hasty : App rules := { app with next := fun k m e => match e with | .picked _ => (m, some ⟨5⟩) | e => next k m e }
 example : ¬hasty.Keeps promise := fun h => by
-  have := h ⟨⟨[]⟩, "ann"⟩ ⟨0, none⟩ [] (Happens.picked "5") ⟨5⟩ ⟨WidgetEvent.said "5", .inside (.left .here), rfl, rfl⟩ rfl
-  cases this
+  have := h ⟨⟨[]⟩, "ann"⟩ ⟨0, none⟩ ["Stars"] (Happens.picked 5) ⟨5⟩ ⟨RatingEvent.set 5, .inside (.left .here), rfl, rfl⟩ rfl
+  exact absurd (show words 5 ∈ ["Stars"] from this) (by decide)
 
 end Stars
 /-- info: 'Stars.keeps' depends on axioms: [propext, Quot.sound] -/

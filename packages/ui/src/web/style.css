@@ -1,3 +1,5 @@
+/* In a layer, so that what another library says of its own components goes before this */
+@layer ui {
 .ui {
   color-scheme: light;
   --page: #f6f6f5; --surface: #ffffff; --raised: #ffffff; --ink: #191919; --quiet: #666666; --line: #e2e1df; --wash: #f0efed; --accent: #1f6fcc; --on-accent: #ffffff; --accent-wash: #e6f0fb;
@@ -27,7 +29,7 @@
 .ui-frame > header p { color: var(--quiet); }
 .ui-box { min-width: 0; } .ui-box > * { min-width: 0; }
 .ui-stack { display: grid; gap: 14px; } .ui-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.ui-bar:where(.ui-box) { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; justify-content: space-between; } .ui-bar:where(.ui-box) > .ui-field { flex: 0 1 300px; }
+.ui-bar:where(.ui-box) { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; justify-content: space-between; } .ui-bar:where(.ui-box) > :is(.ui-field, .MuiFormControl-root) { flex: 0 1 300px; }
 .ui-card { display: grid; gap: 10px; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
 .ui-grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); } .ui-split { display: grid; gap: 20px; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); align-items: start; }
 
@@ -84,6 +86,6 @@
 @media (max-width: 640px) { .ui-points button { grid-template-columns: 90px 1fr auto; } .ui-side .ui-modal { width: 100%; } }
 @media (prefers-reduced-motion: reduce) { .ui * { transition: none !important; } }
 @media (forced-colors: active) { .ui [data-hue], .ui-bar span, .ui-track span { forced-color-adjust: none; } }
-.ui-widget { margin: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; contain: paint; }
-.ui-widget figcaption { padding: 6px 12px; font-size: 13px; color: var(--quiet, inherit); border-bottom: 1px solid var(--line); }
-.ui-widget iframe { display: block; width: 100%; border: 0; background: #fff; color-scheme: light; }
+
+.ui-rating { display: grid; gap: 4px; } .ui-rating > div { display: flex; } .ui-star { font-size: 26px; line-height: 1; padding: 0 2px; color: var(--line); cursor: pointer; } .ui-star.ui-on { color: var(--hue-4); }
+}

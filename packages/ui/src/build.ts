@@ -11,6 +11,8 @@ export interface TryAsked {
   readonly program: string
   readonly module: string
   readonly title: string
+  /** The library that draws it. The app and its proof are the same with either. */
+  readonly components?: 'aria' | 'material'
   /** For an app over something else than a topic with its rules: a module that exports `over`, a function from `files` to a `TryWorld`. */
   readonly over?: { readonly module: string; readonly files: Readonly<Record<string, Uint8Array>> }
   /** `Board.spec.json` and `Board.release`, to have the log check it as a page's log does. */
@@ -32,14 +34,7 @@ async function bundle(contents: string, files: Made = {}): Promise<string> {
   return made.outputFiles[0]!.text
 }
 
-/** A widget as the one text that an app has of it (`Ui.widget`), with the libraries in it. */
-export async function buildWidget(file: string): Promise<string> {
-  const made = await build({ entryPoints: [file], bundle: true, write: false, format: 'esm', platform: 'browser', target: 'es2022', minify: true, legalComments: 'none', jsx: 'automatic',
-    define: { 'process.env.NODE_ENV': '"production"' }, loader: { '.css': 'text', '.svg': 'dataurl', '.woff2': 'dataurl' }, nodePaths: [here('../node_modules')] })
-  return made.outputFiles[0]!.text
-}
-
-const FOR_TENDRILLER = ['worker', 'tab', 'owner', 'widget']
+const FOR_TENDRILLER = ['worker', 'tab', 'owner', 'material']
 /** What Tendriller has of this package, for its Worker, its tab and its publisher. Chronolog is the one that it has itself. */
 export async function buildForTendriller(): Promise<Readonly<Record<string, string | Uint8Array>>> {
   const made = await build({
@@ -57,7 +52,7 @@ export async function buildTry(asked: TryAsked): Promise<Readonly<Record<'index.
   const [worker, page] = await Promise.all([
     bundle(`import * as lean from 'made:device'\n${over ? `import { over } from ${JSON.stringify(over.module)}\n${Object.keys(over.files).map((name, i) => `import f${i} from ${JSON.stringify(`made:${name}`)}\n`).join('')}` : "import reducer from 'made:reducer'\n"}import quickJs from ${JSON.stringify(quickJs)}\nimport { overTopic, tryApp } from './try.js'\n${given ? "import checker from 'made:checker'\nimport spec from 'made:spec'\nimport release from 'made:release'\n" : ''}await tryApp(lean, ${over ? `over({ ${Object.keys(over.files).map((name, i) => `${JSON.stringify(name)}: f${i}`).join(', ')} })` : "overTopic('app', reducer)"}, { module: ${JSON.stringify(asked.module)}${given ? ', release: { checker, spec, release }' : ''} }, quickJs)`,
       { ...(given ? { ...given, checker: await checker() } : {}), ...over?.files, device: made.device, reducer: `export default ${JSON.stringify(made.reducer)}` }),
-    bundle(`import { tryPage } from './try-page.js'\nawait tryPage(new Worker('./worker.mjs', { type: 'module' }), [document.getElementById('a'), document.getElementById('b')])`)])
+    bundle(`import { tryPage } from './try-page.js'\n${asked.components === 'material' ? "import { material as library } from './web/material.js'" : "import { parts } from './web/index.js'\nconst library = { parts }"}\nawait tryPage(new Worker('./worker.mjs', { type: 'module' }), [document.getElementById('a'), document.getElementById('b')], library)`)])
   const title = asked.title.replace(/[&<>]/gu, c => `&#${c.charCodeAt(0)};`)
   return { 'worker.mjs': worker, 'page.mjs': page, 'index.html': `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>${css}
 body { margin: 0; } #a, #b { background: var(--page); min-height: 100vh; } @media (min-width: 1500px) { body { display: grid; grid-template-columns: 1fr 1fr; } #b { border-left: 1px solid var(--line); } }</style></head>

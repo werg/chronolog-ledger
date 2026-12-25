@@ -9,7 +9,7 @@ import { serveApp } from './serve.js'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { bindRules } from './bind.js'
 import { makeApp, type AppMade, type AppModule, type Node } from './app.js'
-import { bundled, LiveApp, ofTopic, provedApp, same, SETTLES, type Did, type Known, type Shown } from './device.js'
+import { bundled, LiveApp, ofTopic, provedApp, same, type Did, type Known, type Shown } from './device.js'
 import { QUICK, translate, type Lean } from './translate.js'
 
 // `packages/ui/scripts/ui.ts` makes them: `take Board` and `lists`
@@ -137,28 +137,12 @@ describe('an app', () => {
   })
 })
 
-describe('an app with a widget', () => {
-  const none = { state: { given: [] }, me: 'ann' }, four = { label: 'Give 4 stars' }
-  it('takes what it says as something to look at, and sends nothing by it', () => {
-    let now = 0
-    const app = new LiveApp(stars, none, () => now)
-    for (const text of ['Give 5 stars', '-1', '6', '', '{"stars":5}', '4']) expect(act(app, 'widget', {}, ['said', text])).toMatchObject({ command: null })
-    expect(act(app, 'widget', {}, ['give'])).toBeNull()
-    now = SETTLES
-    expect(act(app, 'button', four, 'pressed')).toMatchObject({ command: { stars: 4 } })
-  })
-  it('sends nothing in the moment after it moved something under somebody\'s hand', () => {
-    let now = 0
-    const app = new LiveApp(stars, none, () => now)
-    act(app, 'widget', {}, ['said', '2'])
-    now += SETTLES
-    act(app, 'widget', {}, ['said', '4'])
-    now += SETTLES - 1
-    expect(act(app, 'button', four, 'pressed')).toBeNull()
-    // What changes nothing around it doesn't count, so it can't hold somebody up by talking
-    act(app, 'widget', {}, ['said', '4'])
-    now += 1
-    expect(act(app, 'button', four, 'pressed')).toMatchObject({ command: { stars: 4 } })
+describe('an app that takes stars', () => {
+  it('sends what its button says, and nothing as they are chosen', () => {
+    const app = new LiveApp(stars, { state: { given: [] }, me: 'ann' })
+    expect(act(app, 'rating', {}, ['set', 4])).toMatchObject({ command: null })
+    for (const event of [['set', 0], ['set', 6], ['set', '5'], ['give']]) expect(act(app, 'rating', {}, event)).toBeNull()
+    expect(act(app, 'button', { label: 'Give 4 stars' }, 'pressed')).toMatchObject({ command: { stars: 4 } })
   })
 })
 

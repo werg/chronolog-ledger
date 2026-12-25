@@ -3,7 +3,7 @@ import Ui.Core
 /-!
 # The catalogue
 
-Each of these has a component in `packages/ui/src/components`, and a test in a browser that holds it to what is said here: `shows` is there to be read, somebody who does the thing
+Each of these has a component in `packages/ui/src/web`, in one or more libraries' looks, and for each a test in a browser that holds it to what is said here: `shows` is there to be read, somebody who does the thing
 gets the event, and the words of `acts` stand on what they acted on.
 -/
 
@@ -201,6 +201,18 @@ abbrev number : Component where
   name := "number"; Props := NumberProps; Event := NumberEvent
   shows p := [p.label]; acts p | .set n => on (decide (p.min ≤ n ∧ n ≤ p.max)) [p.label]
 
+structure RatingProps where
+  label : String
+  /-- None yet is 0. -/
+  value : Nat
+  max : Nat
+  enabled : Bool
+inductive RatingEvent | set (value : Nat)
+/-- So many out of a few, as stars. -/
+abbrev rating : Component where
+  name := "rating"; Props := RatingProps; Event := RatingEvent
+  shows p := [p.label]; acts p | .set n => on (p.enabled && decide (1 ≤ n ∧ n ≤ p.max)) [p.label]
+
 structure DateProps where
   label : String
   /-- As `2026-12-25`. -/
@@ -323,23 +335,5 @@ structure ChartProps where
 abbrev chart : Component where
   name := "chart"; Props := ChartProps; Event := Chose
   shows p := p.label :: p.points.map (·.label); acts p | .chose k => (p.points.find? (·.key = k)).map ([·.label])
-
--- ---- Of others
-
-structure WidgetProps where
-  title : String
-  /-- An ES module, whole. Its default export is called with an element and with `{ data, onData, say }`. `include_str` reads one from a file. -/
-  code : String
-  /-- What the app tells it. It is told again when this changes. -/
-  data : String
-  height : Nat
-/-- Whatever it likes to say, whenever it does. Nobody need have done anything. -/
-inductive WidgetEvent | said (text : String)
-/-- A program that nobody has proved anything about, made with whatever library. It draws in a frame of its own, from where it reaches neither the app nor the log, the network or
-    what the device keeps, and what it says is input like what somebody types. It acts on no words: so nothing that a promise wants words for can come of it, and what it shows
-    there is no part of what the app shows (`shows`). -/
-abbrev widget : Component where
-  name := "widget"; Props := WidgetProps; Event := WidgetEvent
-  shows p := [p.title]; acts _ _ := some []
 
 end Ui
