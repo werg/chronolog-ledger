@@ -75,7 +75,7 @@ try {
     const { reducer } = makeApp(await readFile(out(`${module}.program`), 'utf8'), module), manifest = `${folder}/tendril.json`
     if (reducer === null) throw new Error(`${module} is over no topic of its own. A page of Tendriller can have only those that are`)
     await mkdir(`${folder}/verified`, { recursive: true })
-    await writeFile(`${folder}/verified/rules.mjs`, reducer)
+    await writeFile(`${folder}/verified/rules.mjs`, `// @ts-nocheck Made of the app (ui page ${module}). Its log runs it.\n${reducer}`)
     for (const [from, to] of [['spec.json', 'spec.json'], ['release', 'app.release']]) await writeFile(`${folder}/verified/${to}`, await readFile(out(`${module}.${from}`)))
     if (!existsSync(manifest)) await writeFile(manifest, JSON.stringify({ format: 'tendriller-page/v1', name: topic, title: name, verified: { module, topic, releases: 'app' } }, null, 2) + '\n')
     console.log(`${folder}  a page for Tendriller`)

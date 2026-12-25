@@ -15,7 +15,8 @@ import type { Source } from './device.js'
 export function released(topic: string, module: string, load: (code: string) => Promise<AppModule> = loadApp): Source {
   let last: { readonly program: string; readonly lean: Promise<AppModule> } | null = null
   const make = async (app: LogApplicationSession, program: string): Promise<AppModule> => {
-    const bytes = await app.content.get(parseCasRef(program))
+    // The check wrote it. A device that went by what others say came of it has yet to get it, and in a private log it is found by what the log's state says of it
+    const hash = parseCasRef(program), bytes = await app.content.get(app.content.visibilityFor(app.session.domainOfTopic(topic)) === 'public' ? hash : { hash, visibility: 'private' } as unknown as Parameters<typeof app.content.get>[0])
     if (!bytes) throw new Error('This device does not have the released app yet')
     return await load(makeApp(new TextDecoder().decode(bytes), module).device)
   }

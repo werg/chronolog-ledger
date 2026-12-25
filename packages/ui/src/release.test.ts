@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises'
 import { gunzipSync, gzipSync } from 'node:zlib'
-import { admitAs, committeePolicy, createLogIdentity } from '@chronolog/peer-session'
+import { admitAs, committeePolicy, createLogIdentity, generateEpochKey, groupEpoch } from '@chronolog/peer-session'
 import { MemoryBytesStore, parseCasRef } from '@chronolog/peer-session/kernel'
 import { createLog, LogApplicationSession, LogService } from '@chronolog/peer-session/log-service'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import { makeApp, type AppModule } from './app.js'
 import { checker } from './lean.js'
 import { bindReleases, release, released } from './release.js'
 
@@ -37,6 +38,18 @@ async function log() {
   await ann.sync(); await bindReleases(ann, 'app', wasm, spec); await ann.sync(); await ben.sync()
   return { ann, ben }
 }
+/** A log that only its members can read. A device opened by `open` goes by the states that an administrator signed. */
+async function sealed() {
+  const ann = createLogIdentity(), group = '7'.repeat(64), key = generateEpochKey(), host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
+  const genesis = await createLog(host, { creator: ann, finality: committeePolicy([ann.publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialGroups: [groupEpoch(group, key)],
+    domains: [{ domain: 'app', topics: ['app'], isDefaultDomain: true, privacy: { content: { group } } }] })
+  const open = async () => {
+    const app = await LogApplicationSession.open({ genesis, host, identity: ann, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { publishEvery: 0, checkEntries: 0 } })
+    closing.push(() => app.close()); app.session.setGroupKey(group, key); await app.sync(); await app.caughtUp()
+    return app
+  }
+  return open
+}
 let n = 0
 const id = () => (++n).toString(16).padStart(32, '0')
 
@@ -49,6 +62,13 @@ describe('a log that asks for a proof', () => {
     expect(new TextDecoder().decode((await ben.content.get(parseCasRef(done.program)))!)).toBe(program)
     // Whoever may write in the app may not say what the app is
     await expect(release(ben, 'app', id(), good)).rejects.toThrow('app:not_yours_to_release')
+  }, 60_000)
+
+  it('has it in a private log too, on a device that never ran the check', async () => {
+    const open = await sealed(), first = await open()
+    await bindReleases(first, 'app', wasm, spec); await release(first, 'app', id(), good); await first.sync(); await first.publishCheckpoint()
+    const later = await open(), app = await released('app', 'Board', async code => ({ code }) as unknown as AppModule).get(later)
+    expect((app as unknown as { code: string }).code).toBe(makeApp(program, 'Board').device)
   }, 60_000)
 
   const cases: [string, string, () => Uint8Array][] = [
