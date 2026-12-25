@@ -6,7 +6,10 @@
   "exports": {
     "./translate": "./src/translate.ts",
     "./app": "./src/app.ts",
-    "./device": "./src/device.ts"
+    "./device": "./src/device.ts",
+    "./bind": "./src/bind.ts",
+    "./web": "./src/web/index.ts",
+    "./style.css": "./src/web/style.css"
   },
   "dependencies": {
     "@chronolog/peer-session": "0.4.1",
@@ -24,6 +27,7 @@
   "devDependencies": {
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "esbuild": "0.28.2"
+    "esbuild": "0.28.2",
+    "playwright-core": "1.65.0"
   }
 }

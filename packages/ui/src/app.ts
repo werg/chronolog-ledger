@@ -20,7 +20,7 @@ export function makeApp(text: string, app: string, rules: string): AppMade {
   const forms: Record<string, Term> = { state: ['Ui.Rules.State', rules], command: ['Ui.Rules.Command', rules] }
   const { code, forms: all, parts } = translate(text, {
     roots: [app], types: ['Ui.App', 'Ui.Rules', 'Ui.Known', 'Ui.View', 'Ui.Component', 'Option', 'Prod'],
-    forms: { ...forms, happens: ['Ui.App.Happens', app] }, parts: { type: 'Ui.Component', forms: { props: 'Ui.Component.Props', event: 'Ui.Component.Event' } },
+    forms: { ...forms, happens: ['Ui.App.Happens', app] }, parts: PARTS,
   })
   const own = parts.filter(p => !p.startsWith(CATALOGUE))
   if (own.length > 0) throw new Error(`An app is made of the catalogue's components. ${own.join(', ')} isn't one`)
@@ -43,12 +43,13 @@ export default {
 };
 `
 
-/** The whole catalogue: what each of its components is given and says. */
-export function catalogueOf(text: string): Forms {
-  const names = [...text.matchAll(/^\{"def":.*"name":(\d+),/gmu)].map(m => m[1]!), called = new Map([...text.matchAll(/^\{"in":(\d+),"str":\{"pre":(\d+),"str":"([^"]*)"\}\}/gmu)].map(m => [m[1]!, [m[2]!, m[3]!] as const]))
-  const roots = names.flatMap(n => { const [pre, last] = called.get(n) ?? ['', '']; return called.get(pre)?.[1] === 'Ui' && called.get(pre)![0] === '0' ? [`Ui.${last}`] : [] })
-  return translate(text, { roots, types: [], parts: { type: 'Ui.Component', forms: { props: 'Ui.Component.Props', event: 'Ui.Component.Event' } } }).forms
-}
+const PARTS = { type: 'Ui.Component', forms: { props: 'Ui.Component.Props', event: 'Ui.Component.Event' } }
+/** The whole catalogue, of an export of all of it (`formal/ui/run/lists.sh`). */
+const catalogue = (text: string) => translate(text, { roots: [], types: ['Ui.Component', 'Option'], parts: { ...PARTS, all: true } })
+/** What each component is given and says. */
+export const catalogueOf = (text: string): Forms => catalogue(text).forms
+/** The descriptions themselves, to hold components to (test/parts.ts). */
+export const catalogueModule = (text: string): string => catalogue(text).code
 
 /** TypeScript for these, by which components are held to what Lean says of them. */
 export function typesOf({ kinds, named }: Forms): string {

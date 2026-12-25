@@ -15,7 +15,7 @@ export interface Known { readonly state: Data; readonly me: string }
 
 interface Placed { readonly part: string; readonly props: Value; readonly plain: Data; readonly on: Value; readonly inside: readonly string[] }
 type Drawing = ReadonlyMap<string, Placed>
-const SEEN = 32
+const SEEN = 256
 export const ROOT = ''
 
 export const same = (a: unknown, b: unknown): boolean => {
@@ -133,7 +133,7 @@ export class LiveApp {
   }
 }
 
-/** What a tab is told: what changed on its screen. `answered`: the last of its calls that this comes after. `trouble`: what the device itself has to say, which isn't the app's. */
+/** What a tab is told: what changed on its screen. `answered`: the last of its calls that this comes after, with what the log made of it. `trouble`: what the device itself has to say, which isn't the app's. */
 export interface Shown {
   readonly tab: string
   readonly drawn: number
@@ -206,16 +206,19 @@ export function provedApp(lean: AppModule, { topic }: AppOptions) {
       await refresh()
     }
     const deaf = app.onRefusal(({ operationId, code, withdrawn }) => { if (!withdrawn) refused(operationId, code).catch(() => {}) })
-    const send = async (command: Data, id: string, tab: Tab): Promise<void> => {
+    const send = async (command: Data, id: string, tab: Tab, count: number): Promise<void> => {
+      const answer = () => { tab.answered = Math.max(tab.answered, count) }
       const operationId = toHex(crypto.getRandomValues(new Uint8Array(16)))
       sent.set(operationId, { command, tab })
       for (const old of [...sent.keys()].slice(0, -SENT)) sent.delete(old)
       tab.trouble = null
       try {
         const done = await (await app.submit({ updates: [{ topic, command: COMMAND, input: command }], operationId, approved: true })).materialized()
+        answer()
         if (done.outcome === 'rejected') return await refused(operationId, done.rejectionCode ?? 'The log refused it')
       } catch (error) {
         // Whether it is on the log isn't known then, so the app isn't told that it was refused
+        answer()
         tab.trouble = error instanceof Error ? error.message : String(error)
         return show(id, tab)
       }
@@ -237,9 +240,10 @@ export function provedApp(lean: AppModule, { topic }: AppOptions) {
       /** The answer comes as soon as the screen has it, and before the log does. */
       async did(id: string, count: number, did: Did): Promise<boolean> {
         const tab = open(id), done = tab.live!.did(did)
-        tab.answered = count
+        // What the tab holds of a gesture that sent something, such as a card where it was dropped, it holds until the log has that
+        if (done?.command == null) tab.answered = Math.max(tab.answered, count)
         show(id, tab)
-        if (done?.command != null) void send(done.command, id, tab)
+        if (done?.command != null) void send(done.command, id, tab, count)
         return done !== null
       },
       async close(id: string): Promise<void> { tabs.delete(id) },

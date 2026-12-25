@@ -2,6 +2,7 @@
   "extends": "./tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
+    "jsx": "react-jsx",
     "declaration": false,
     "declarationMap": false,
     "paths": {
@@ -23,6 +24,10 @@
   },
   "include": [
     "packages/*/src/**/*.ts",
+    "packages/ui/src/**/*.tsx",
+    "packages/ui/scripts/**/*.ts",
+    "packages/ui/test/**/*.ts",
+    "packages/ui/test/**/*.tsx",
     "conformance/**/*.ts",
     "bench/**/*.ts",
     "examples/**/*.ts"
