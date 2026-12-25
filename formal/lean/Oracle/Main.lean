@@ -1,4 +1,5 @@
 import Oracle.Tree
+import ChronologLedger.Review
 
 /-!
 # The conformance oracle
@@ -268,12 +269,36 @@ def describeStatement (raw : ByteArray) : Result JsonFields := do
   let s ← decodeAs Read.statement raw
   return [("digest", hx (← statementDigest s.core))]
 
+/-- What somebody is shown (`Review.lean`): the lines of a transition, first those of its signers and then those that its accounts are told to let go, with what
+    they come to for some accounts. Asked with the body, the rows that were laid as the window knows them, those takes, and the accounts. -/
+def describeReview (raw : ByteArray) : Result String := do
+  let .array [body, rows, gives, keys] ← decodeLedgerCbor raw | throw "oracle:review"
+  let b ← decodeAs Read.intentBody (← Read.bytes body)
+  let key (v : CborVal) : Result AccountKey := do
+    let .array [p, r] := v | throw "oracle:review"
+    return (← Read.digest p, ← Read.digest r)
+  let known ← Read.list (fun v => do
+    let .array [id, k] := v | throw "oracle:review"
+    return (← Read.digest id, ← key k)) rows
+  let told := (← Read.list Read.gives gives).mapM (Review.Gives.go b.sources)
+  let some told := told | return json [("code", quote "unexplained")]
+  let some ls := Review.lines (known.lookup ·) b.sources (b.gos (← txId b) ++ told) | return json [("code", quote "unexplained")]
+  let origin : Review.Origin → String
+    | .free k => json [("kind", quote "free"), ("owner", hx k.1)]
+    | .laid k => json [("kind", quote "laid"), ("owner", hx k.1)]
+    | .made _ => json [("kind", quote "made")]
+  return json [("code", quote "shown"),
+    ("lines", array (ls.map fun l => json [("from", origin l.from_), ("resourceId", hx l.from_.what), ("amount", quote (toString l.amount)),
+      ("to", match l.to_ with | .one p => hx p | .supply _ => "null"), ("free", toString l.free)])),
+    ("sums", array ((← Read.list key keys).map fun k => json [("leaves", quote (toString (Review.leaves k ls))), ("arrives", quote (toString (Review.arrives k ls)))]))]
+
 /-- What reads one hex value per line of standard input. -/
 def lineCommand (name : String) (raw : ByteArray) : Result (List String) := do
   match name with
   | "run" => return [← runRequest (← readRequest raw)]
   | "genesis" => return [← answerGenesis raw]
   | "tx" => return [json (← describeTx raw)]
+  | "review" => return [← describeReview raw]
   | "statement" => return [json (← describeStatement raw)]
   | "tree-root" | "tree-get" | "tree-edit" => return [← StateTrees.request name raw]
   | _ => throw "invalid_command"

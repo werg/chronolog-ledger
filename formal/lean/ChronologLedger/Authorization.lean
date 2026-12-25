@@ -285,10 +285,15 @@ end leave
 
 /-! ## Balances -/
 
-/-- That every id a transition names somebody by has the length of one. Whatever was read from bytes has it (`read_sized`). -/
+/-- That what a source names has the length of an id. -/
+def RowSource.sized : RowSource → Prop
+  | .balance k => k.1.size = 32 ∧ k.2.size = 32
+  | .row id => id.size = 32
+  | .supply x => x.what.size = 32
+/-- That every id a transition names something by has the length of one. Whatever was read from bytes has it (`read_sized`). -/
 structure Sized (b : IntentBody) : Prop where
   takes : ∀ t ∈ b.takes, t.by_.size = 32
-  accounts : ∀ k, .balance k ∈ b.sources → k.1.size = 32
+  sources : ∀ x ∈ b.sources, x.sized
   things : ∀ q ∈ b.asks, ∀ id ∈ q.thing, id.size = 32
 
 theorem listed_read {α : Type} {read : CborVal → Result α} {v : CborVal} {xs : List α} (h : Read.list read v = .ok xs) : ∀ x ∈ xs, ∃ w, read w = .ok x := by
@@ -330,7 +335,7 @@ theorem read_sized {v : CborVal} {b : IntentBody} (h : Read.intentBody v = .ok b
     have same : b.sources = sources ∧ b.takes = takes ∧ b.asks = asks := by
       repeat (obtain ⟨_, _, h⟩ := h)
       exact ⟨rfl, rfl, rfl⟩
-    refine ⟨fun t m => ?_, fun k m => ?_, fun q m id hid => ?_⟩
+    refine ⟨fun t m => ?_, fun x m => ?_, fun q m id hid => ?_⟩
     · obtain ⟨w, hw⟩ := listed_read ht t (same.2.1 ▸ m)
       simp only [Read.rowTake, bind_ok] at hw
       obtain ⟨_, _, hw⟩ := hw
@@ -347,14 +352,27 @@ theorem read_sized {v : CborVal} {b : IntentBody} (h : Read.intentBody v = .ok b
       · obtain ⟨_, _, hw⟩ := bind_ok.mp hw
         split at hw
         · obtain ⟨p, hp, hw⟩ := bind_ok.mp hw
-          obtain ⟨_, _, hw⟩ := bind_ok.mp hw
-          cases hw; exact digest_size hp
+          obtain ⟨r, hr, hw⟩ := bind_ok.mp hw
+          cases hw; exact ⟨digest_size hp, digest_size hr⟩
         · cases hw
       · obtain ⟨_, _, hw⟩ := bind_ok.mp hw
         split at hw
-        · obtain ⟨_, _, hw⟩ := bind_ok.mp hw; cases hw
+        · obtain ⟨p, hp, hw⟩ := bind_ok.mp hw; cases hw; exact digest_size hp
         · cases hw
-      · obtain ⟨_, _, hw⟩ := bind_ok.mp hw; cases hw
+      · obtain ⟨y, hy, hw⟩ := bind_ok.mp hw
+        cases hw
+        simp only [Read.supplyOf, bind_ok] at hy
+        obtain ⟨_, _, hy⟩ := hy
+        split at hy
+        · obtain ⟨r, hr, hy⟩ := bind_ok.mp hy
+          obtain ⟨u, _, hy⟩ := bind_ok.mp hy
+          cases hy
+          show (SupplyOf.what _).size = 32
+          unfold SupplyOf.what
+          split
+          · exact digest_size hr
+          · exact sha256_size _
+        · cases hy
       · cases hw
     · obtain ⟨w, hw⟩ := listed_read hq q (same.2.2 ▸ m)
       simp only [Read.ask, bind_ok] at hw
@@ -453,7 +471,7 @@ theorem account_by_owner {t : Go} (ht : t ∈ a.settled.takes) {k : AccountKey} 
       cases hq : x.thing.ask.thing with
       | none => exact sha256_size _
       | some id => exact sized.things _ (List.mem_of_getElem? hi) id hq
-  have one := placeOf_inj long (sized.accounts k (List.mem_of_getElem? from_)) same
+  have one := placeOf_inj long ((sized.sources _ (List.mem_of_getElem? from_)).1) same
   exact ⟨one, one ▸ takes_by_leave h ht none⟩
 
 /-- **Accounts move by what the takes say, and no other account moves**, and what is taken out was there before: no payment is spent in

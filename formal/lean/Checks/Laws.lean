@@ -278,6 +278,25 @@ applies balance_falls_by_leave by fun (h : Goes drawsIn (at_ 2) draws) (w : Whol
   (less : balanceOf (did 2).next.accounts fromGate < balanceOf (at_ 2).accounts fromGate) => balance_falls_by_leave (ran_ok h) (goodAt w p) less
 applies accounts_exact by fun (h : Goes drawsIn (at_ 2) draws) (w : Whole_) (p : Plays first (script.take 2)) => accounts_exact (ran_ok h) (goodAt w p) fromGate
 
+/-- What Alice's window knows of rows that were laid, and what it shows of each step: the signers' lines, and those of the things. -/
+def knows (i : Nat) : Review.Look := fun id => ((at_ i).laid.lookup id).map fun r => (principalOf r.owner, resourceOf r.what)
+theorem knows_well (i : Nat) : Review.Honest (knows i) (at_ i).laid := by
+  intro id k h r hr
+  simp only [knows, show (at_ i).laid.lookup id = some r from hr, Option.map_some, Option.some.injEq] at h
+  exact h.symm
+def signed_ (i : Nat) (tx : TransitionIntent) : List Review.Line := (Review.lines (knows i) tx.body.sources (tx.body.gos (did i).prepared.id)).getD []
+def answered (i : Nat) (tx : TransitionIntent) : List Review.Line := (Review.lines (knows i) tx.body.sources ((did i).heard.flatMap (·.takes))).getD []
+-- Something does leave her, and it is shown; and a thing pays without her word
+#guard 0 < Review.leaves fromAlice (signed_ 0 pays)
+#guard 0 < Review.leaves fromGate (answered 2 draws)
+applies Review.no_more_leaves by fun (h : Goes paysIn (at_ 0) pays) (w : Whole_) (p : Plays first (script.take 0))
+  (l : Review.lines (knows 0) pays.body.sources (pays.body.gos (did 0).prepared.id) = some (signed_ 0 pays)) (k : whoIs "alice" ∉ (did 0).loaded.things.map (·.id)) =>
+  Review.no_more_leaves (ran_ok h) (goodAt w p) (knows_well 0) l k coin.resourceId
+applies Review.just_what_was_shown by fun (h : Goes drawsIn (at_ 2) draws) (w : Whole_) (p : Plays first (script.take 2))
+  (l : Review.lines (knows 2) draws.body.sources (draws.body.gos (did 2).prepared.id) = some (signed_ 2 draws))
+  (m : Review.lines (knows 2) draws.body.sources ((did 2).heard.flatMap (·.takes)) = some (answered 2 draws)) =>
+  Review.just_what_was_shown (ran_ok h) (goodAt w p) (knows_well 2) l m fromGate
+
 /-- The rows that Bob's step takes from, as they lie before it. -/
 def dealt : List Rows.Row := (did 2).loaded.rows
 def nothingTaken : Go := ⟨9, many 0, .empty, .one .empty, none, none, 0⟩
@@ -286,6 +305,8 @@ applies deal_is_ok by fun h : Works (deal 3000 dealt [] (did 2).settled.takes) =
 applies state_conservation by fun (h : Goes drawsIn (at_ 2) draws) (w : Whole_) (p : Plays first (script.take 2)) => state_conservation (goodAt w p) (accepted_deals (ran_ok h)) (only (assetOf coin.resourceId))
 applies account_by_owner by fun (h : Goes drawsIn (at_ 2) draws) (t : takeOf 2 0 ∈ (did 2).settled.takes) (f : draws.body.sources[(takeOf 2 0).row]? = some (.balance fromGate)) =>
   account_by_owner (ran_ok h) t f
+applies Review.nothing_hidden by fun (l : Review.lines (knows 2) draws.body.sources (did 2).settled.takes = some (signed_ 2 draws ++ answered 2 draws)) (t : takeOf 2 0 ∈ (did 2).settled.takes)
+  (f : draws.body.sources[(takeOf 2 0).row]? = some (.balance fromGate)) (n : (takeOf 2 0).to_ ≠ .one fromGate.1) => Review.nothing_hidden l t f n
 -- By a signer, and by a thing
 applies takes_by_leave by fun (h : Goes paysIn (at_ 0) pays) (t : takeOf 0 2 ∈ (did 0).settled.takes) (n : (takeOf 0 2).mints = none) => takes_by_leave (ran_ok h) t n
 applies takes_by_leave by fun (h : Goes drawsIn (at_ 2) draws) (t : takeOf 2 0 ∈ (did 2).settled.takes) (n : (takeOf 2 0).mints = none) => takes_by_leave (ran_ok h) t n

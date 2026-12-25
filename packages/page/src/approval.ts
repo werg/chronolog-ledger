@@ -9,7 +9,7 @@ import { checkedRows, approvalPurpose, NotShown, type ApprovalKind, type ShownWr
 import {
   assetId, equalBytes, IntentBody, LaidRow, mldsa65PublicKeyFromSeedSync, principalId, sha256, sigPayload, toHex, txId, unitAsset, utf8, type Goes, type Laying, type Named, type RowTerms,
 } from '@chronolog-ledger/core'
-import { DAY_MS, FOR_GOOD, formatAmount, keySigner, reviewIntent, type AccountRules, type AccountWish, type Concern, type Group, type RightTerms, type Sum } from '@chronolog-ledger/kit'
+import { DAY_MS, FOR_GOOD, formatAmount, keySigner, reviewIntent, sheet, type AccountRules, type AccountWish, type Concern, type Group, type RightTerms, type Sum } from '@chronolog-ledger/kit'
 import { rowPath, TRANSACTION, type AssetNamed, type TransactionAsked } from './asked.js'
 import type { Signature } from './worker.js'
 
@@ -37,13 +37,21 @@ const WHY_NOT: Record<Concern['kind'], string> = {
 /** What signing this does to `who`, in words. It throws `NotShown` for whatever it can't explain. */
 export function describe(body: IntentBody, who: Uint8Array, accountPrograms: readonly Uint8Array[], look: Lookup): ShownWrite & { readonly yes: string } {
   if (!body.signers.some(s => equalBytes(s, who))) throw new NotShown('This doesn\'t need your signature.')
-  if (body.statements.length + body.programs.length > 0) throw new NotShown('It relies on something that this window can\'t show, so it can\'t be approved here.')
+  // Each part of a transaction is named here. One that is new doesn't compile until somebody has said how it is shown
+  const { rows: _rows, takes: _takes, wants: _wants, asks: _asks, logId: _logId, domainId: _domainId, once: _once, signers: _signers, definitions: _definitions, validFromMs: _from, validUntilMs: _until,
+    statements, programs, admissions, ...unknown } = body
+  unknown satisfies Record<string, never>
+  if (statements.length + programs.length + admissions.length > 0) throw new NotShown('It relies on something that this window can\'t show, so it can\'t be approved here.')
   const isAccount = (program: Uint8Array) => accountPrograms.some(p => equalBytes(p, program))
   if (!body.asks.every(a => isAccount(a.program))) throw new NotShown(WHY_NOT['unknown-program'])
-  // Every account that is asked may do it on this very signature, so what leaves it is counted as theirs, whether or not the page says that it is
-  const theirs = body.asks.flatMap(a => a.thing ?? []), review = reviewIntent(body, [who, ...theirs], { row: id => look.row(toHex(id)), isAccount })
+  // Every account that is asked may do it on this very signature, whether or not the page says that it is theirs. So what could go wrong there concerns them. But it may be a
+  // stranger's all the same, so each has a sum of its own: what goes from them to it, or from one to the other, is never left out
+  const accounts = body.asks.flatMap(a => a.thing ?? []), review = reviewIntent(body, [who, ...accounts], { row: id => look.row(toHex(id)), isAccount })
   const [concern] = review.concerns
   if (concern) throw new NotShown(WHY_NOT[concern.kind])
+  if (review.asks.some(a => a.wish === null)) throw new NotShown(WHY_NOT['unknown-program'])
+  // Somebody's key is no thing (`no_more_leaves` asks for that)
+  if (review.asks.some(a => equalBytes(a.thing, who))) throw unreadable()
 
   const seen = new Map<string, AssetNamed>(), isItsName = ({ name, definition: d }: AssetNamed) => name !== undefined && !LOOKS_LIKE_OURS.test(name) && equalBytes(sha256(utf8(name)), d.metadataDigest)
   const asset = (id: Uint8Array): AssetNamed => { const key = toHex(id), a = seen.get(key) ?? look.asset(key); seen.set(key, a); return a }
@@ -51,7 +59,7 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   const label = (id: Uint8Array): string => { const a = asset(id), n = [...seen.keys()].indexOf(toHex(id)) + 1; return `${isItsName(a) ? `“${a.name!.slice(0, MAX_NAME)}”` : 'of asset'} [${n}]` }
   const some = (amount: bigint, of: Uint8Array): string => { const { definition: d, unit } = asset(of); return unit ? `one unit of ${label(of)}` : `${formatAmount(amount, d.displayDecimals)} ${label(of)}` }
   const sum = (s: Sum) => some(s.amount, s.resourceId)
-  const person = (id: Uint8Array): string => equalBytes(id, who) ? 'you' : theirs.some(t => equalBytes(t, id)) ? `the account ${toHex(id)}` : toHex(id)
+  const person = (id: Uint8Array): string => equalBytes(id, who) ? 'you' : review.asks.some(a => equalBytes(a.thing, id)) ? `the account ${toHex(id)}` : toHex(id)
   const named = (n: Named, layer: string): string => n.kind === 'one' ? person(n.principalId) : n.kind === 'layer' ? layer : `the account that begins here as number ${n.index + 1}`
   const terms = (t: RowTerms, layer: string): string => [
     t.by === null ? 'anybody may take it' : `${named(t.by, layer)} may take it`,
@@ -61,7 +69,7 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
     t.until.kind === 'days' ? `for ${t.until.number === 1n ? '1 day' : `${t.until.number} days`}` : t.until.number === FOR_GOOD.number ? 'for good' : `until ${dayText(t.until.number)}`,
     ...t.bound ? ['and its owner can\'t have it back before'] : [],
   ].join(', ')
-  const laid = ({ terms: t, form }: Laying, layer: string) => terms(t, layer) + (form === null ? '' : `; what is paid for it comes under terms too: ${terms(form, layer)}`)
+  const laid = ({ terms: t, form }: Laying, layer: string) => terms(t, layer) + (form === null ? '' : `; what is paid for it comes under terms too: ${terms(form, 'whoever pays')}`)
 
   const facts: [string, string][] = [], warnings: string[] = [], words: { who: string; text: string }[] = [], fact = (name: string, value: string) => { facts.push([name, value]) }
   const group = (g: Group) => {
@@ -81,7 +89,7 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   }
   const right = (t: RightTerms): string => {
     const limits = [...t.once === null ? [] : [`${some(t.once, t.of)} at a time`], ...t.period === null ? [] : [`${some(t.period.amount, t.of)} every ${span(t.period.ms)}`], ...t.total === null ? [] : [`${some(t.total, t.of)} in all`]]
-    return [`${t.holder === null ? 'anybody' : person(t.holder)} may ${t.mints ? 'make' : 'take'} at most ${limits.join(' and ')}`, ...t.to === null ? [] : [`only for ${person(t.to)}`],
+    return [`${t.holder === null ? 'anybody' : person(t.holder)} may ${t.mints ? 'make' : 'take'} ${limits.length > 0 ? `at most ${limits.join(' and ')}` : `as much ${label(t.of)} as they like`}`, ...t.to === null ? [] : [`only for ${person(t.to)}`],
       ...t.fromMs > 0n ? [`from ${timeText(t.fromMs)}`] : [], t.untilMs === null ? 'until you end it' : `until ${timeText(t.untilMs)}`, ...t.depth > 0 ? [`and pass it on ${t.depth} times`] : []].join(', ')
   }
   const wished = (w: AccountWish) => {
@@ -101,12 +109,18 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
     }
   }
 
-  const { gives, receives, wants, pays, lays, makes, destroys, asks } = review
-  for (const s of gives) fact(theirs.length > 0 ? 'You and the accounts below give' : 'You give', sum(s))
-  for (const s of receives) fact('You get', sum(s))
-  for (const s of wants) fact('You get at least', sum(s))
-  for (const p of pays) fact('Goes to', `${person(p.to)}: ${sum(p)}`)
-  for (const l of lays) fact(equalBytes(l.owner, who) ? 'You set aside' : `Set aside for ${person(l.owner)}`, `${sum(l)}: ${laid(l.laid, person(l.owner))}`)
+  const { lines, wants, pays, lays, makes, destroys, asks } = review, mine = sheet(lines, [who]), isMe = (p: Uint8Array | null) => p !== null && equalBytes(p, who)
+  for (const s of mine.gives) fact('You give', sum(s))
+  for (const s of mine.receives) fact('You get', sum(s))
+  for (const { thing } of asks) {
+    const its = sheet(lines, [thing])
+    for (const s of its.gives) fact('Leaves an account', `${toHex(thing)}: ${sum(s)}`)
+    for (const s of its.receives) fact('Comes into an account', `${toHex(thing)}: ${sum(s)}`)
+  }
+  for (const w of wants) fact(isMe(w.to) ? 'You get at least' : 'An account gets at least', `${isMe(w.to) ? '' : `${toHex(w.to)}: `}${sum(w)}${w.form === null ? '' : `, under terms: ${terms(w.form, 'whoever pays')}`}`)
+  for (const p of pays) fact('Goes to', `${person(p.to)}: ${sum(p)}${isMe(p.from) ? '' : p.from === null ? ', which is made here' : `, from ${person(p.from)}`}`)
+  // "Whoever lays this" is whose it was, as the kernel fills it in, and not whose it is then
+  for (const l of lays) fact(!isMe(l.owner) ? `Set aside for ${person(l.owner)}` : isMe(l.from) ? 'You set aside' : 'Laid for you, under terms', `${sum(l)}: ${laid(l.laid, l.from === null ? 'the asset itself' : person(l.from))}`)
   for (const s of makes) fact('Makes', sum(s))
   for (const s of destroys) fact('Destroys', sum(s))
   for (const d of body.definitions) {
@@ -125,8 +139,10 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   }
   fact('Ledger', `${toHex(body.logId)}/${body.domainId}`)
 
-  const [only] = pays, moves = gives.length + pays.length + lays.length + makes.length + destroys.length > 0
-  const yes = only && pays.length === 1 && receives.length + lays.length + makes.length + destroys.length === 0 ? `Pay ${sum(only)}` : moves ? 'Sign this transaction' : 'Change the account'
+  // The title names a payment only where that is all there is: from them, or from an account that is asked for just that
+  const [only] = pays, justPays = (w: AccountWish | null) => w?.kind === 'act' && w.wants.length + w.rights.length + w.revokes.length + w.notes.length === 0
+  const plain = only && lines.length === 1 && lays.length === 0 && (asks.length === 0 ? isMe(only.from) : asks.length === 1 && only.from !== null && equalBytes(only.from, asks[0]!.thing) && justPays(asks[0]!.wish))
+  const yes = plain ? `Pay ${sum(only)}` : lines.length > 0 ? 'Sign this transaction' : 'Change the account'
   return { title: `${yes}?`, yes, facts, words, warnings }
 }
 function textOf(bytes: Uint8Array): string {

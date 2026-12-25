@@ -1,13 +1,18 @@
-import { equalBytes, suppliedAsset, thingId, toHex, txId, type Goes, type IntentBody, type LaidRow, type Laying } from '@chronolog-ledger/core'
+import { equalBytes, suppliedAsset, thingId, toHex, txId, type Goes, type IntentBody, type LaidRow, type Laying, type RowTerms } from '@chronolog-ledger/core'
 import { AccountWish } from './account.js'
 import type { Sum } from './accounts.js'
 
 /**
- * What an intent does to one person, to show before their key signs it. A page has no signing prompt of its own, so an app must call this on the intent it is about
- * to sign, not on the plan it built it from. It reads the intent and the rows it names; whether the ledger accepts it is the kernel's to say.
+ * What an intent does, to show before somebody's key signs it. An app must call this on the intent it is about to sign, not on the plan it built it from. It reads the
+ * intent and the rows it names; whether the ledger accepts it is the kernel's to say.
  *
- * What is in it is the most that can leave them, since nothing does without their word, and `wants` the least they get. What a program answers can only add to
- * that. An app should not offer to sign while there are `concerns` it cannot explain.
+ * All of it rests on `lines`: so much, from there to there, each with both its ends. They are what `formal/lean/ChronologLedger/Review.lean` calls so, and there it is
+ * proved that no more leaves a person than their lines say, whatever programs answer (`no_more_leaves`), and that they are just what happens where the accounts
+ * that are asked keep to their wish (`just_what_was_shown`). `conformance/review-parity.test.ts` holds the two against each other.
+ *
+ * **Never sum over parties that aren't known to be one person.** What goes from one of them to another would be gone from the sum. An account that is asked can be a stranger's.
+ *
+ * An app should not offer to sign while there are `concerns` it cannot explain.
  */
 export type Concern =
   /** A row that was laid is not known here, so this review is missing something. */
@@ -18,22 +23,37 @@ export type Concern =
   | { readonly kind: 'for-anybody'; readonly take: number }
   /** Somebody gets to take from an account of this person without a limit on how much. */
   | { readonly kind: 'unlimited-right'; readonly ask: number; readonly right: string }
-/** Something that is laid under terms (Spec 17 §2). */
-export interface LaidPart extends Sum { readonly owner: Uint8Array; readonly laid: Laying }
+/** Where something comes from: what somebody has free, a row that was laid, or nowhere, since it is made here. */
+export type Origin = { readonly kind: 'free' | 'laid'; readonly owner: Uint8Array } | { readonly kind: 'made' }
+/** So much of it goes from there to there. */
+export interface Line extends Sum {
+  readonly from: Origin
+  /** Null: it is destroyed. */
+  readonly to: Uint8Array | null
+  /** The terms it lies under then. Null: it is `to`'s, with nothing attached. */
+  readonly laid: Laying | null
+}
+/** Something that is laid under terms (Spec 17 §2). `from`: whose it was, null if it is made here. */
+export interface LaidPart extends Sum { readonly owner: Uint8Array; readonly from: Uint8Array | null; readonly laid: Laying }
+/** What somebody has to get from others, or nothing of all this happens. `form`: the terms under which they take it, null if it has to be free. */
+export interface WantedPart extends Sum { readonly to: Uint8Array; readonly form: RowTerms | null }
 /** A thing that is asked. */
 export interface AskedPart { readonly thing: Uint8Array; readonly program: Uint8Array; /** It begins here. */ readonly begins: boolean; /** Where it is an account that several decide about. */ readonly wish: AccountWish | null }
 export interface IntentReview {
+  /** All that moves, as far as the intent and the words of accounts say. */
+  readonly lines: readonly Line[]
   /**
-   * What leaves this person, net of what returns to them. A unit of a collection is an asset by itself (`unitAsset`). What they lay under terms is still theirs,
+   * What leaves this person, net of what returns to them free. A unit of a collection is an asset by itself (`unitAsset`). What they lay under terms is still theirs,
    * and so it is in `lays` and not here.
    */
   readonly gives: readonly Sum[]
+  /** What comes to them free. What somebody attached terms to is in `lays`: it may be gone again tomorrow. */
   readonly receives: readonly Sum[]
-  /** What they get at least from others, or nothing of all this happens. */
-  readonly wants: readonly Sum[]
-  /** What others get, one entry a take, whoever it comes from. */
-  readonly pays: readonly (Sum & { readonly to: Uint8Array })[]
-  /** What this person, or a thing, puts under terms, and what they get under terms of others. */
+  /** What they get at least from others. */
+  readonly wants: readonly WantedPart[]
+  /** What goes from one to another, one entry a take, but for what comes to this person from others. From one account of theirs to another is here too. */
+  readonly pays: readonly (Sum & { readonly from: Uint8Array | null; readonly to: Uint8Array })[]
+  /** Whatever lies under terms afterwards. */
   readonly lays: readonly LaidPart[]
   readonly asks: readonly AskedPart[]
   /** What is made of assets here, and what is destroyed. */
@@ -50,18 +70,32 @@ export interface Known {
   isAccount(program: Uint8Array): boolean
 }
 
-/** `who` is the person: their key, and any other account that is theirs, such as the one their devices share. */
+const same = (a: Uint8Array | null, b: Uint8Array | null) => a === b || !!a && !!b && equalBytes(a, b)
+/** Whose it was. */
+export const ownerOf = (l: Line): Uint8Array | null => l.from.kind === 'made' ? null : l.from.owner
+/** What some lines come to for one person, who may have several accounts: what leaves them, and what comes to them free. */
+export function sheet(lines: readonly Line[], self: readonly Uint8Array[]): { readonly gives: readonly Sum[]; readonly receives: readonly Sum[] } {
+  const net = new Map<string, { resourceId: Uint8Array; amount: bigint }>(), me = (p: Uint8Array | null) => !!p && self.some(x => equalBytes(x, p))
+  for (const l of lines) {
+    // What they lay for themselves stays theirs. What somebody else laid for them isn't theirs to count on
+    const out = me(ownerOf(l)), into = me(l.to) && (l.laid === null || out)
+    if (out === into) continue
+    const k = toHex(l.resourceId), n = net.get(k) ?? { resourceId: l.resourceId, amount: 0n }
+    net.set(k, { ...n, amount: out ? n.amount - l.amount : n.amount + l.amount })
+  }
+  const side = (sign: bigint): Sum[] => [...net.values()].filter(n => n.amount * sign > 0n).map(n => ({ resourceId: n.resourceId, amount: n.amount * sign }))
+  return { gives: side(-1n), receives: side(1n) }
+}
+
+/** `who` is the person: their key, and any other account that is known to be theirs alone, such as the one their devices share. */
 export function reviewIntent(body: IntentBody, who: Uint8Array | readonly Uint8Array[], find: Known): IntentReview {
-  const net = new Map<string, bigint>(), ids = new Map<string, Uint8Array>(), concerns: Concern[] = []
-  const count = ({ resourceId, amount }: Sum, sign: bigint) => { const k = toHex(resourceId); ids.set(k, resourceId); net.set(k, (net.get(k) ?? 0n) + sign * amount) }
-  const self = who instanceof Uint8Array ? [who] : who, me = (p: Uint8Array) => self.some(x => equalBytes(x, p)), tx = txId(body)
-  const pays: (Sum & { to: Uint8Array })[] = [], lays: LaidPart[] = [], makes: Sum[] = [], destroys: Sum[] = []
-  const rows = body.rows.map(r => {
-    if (r.kind === 'supply') return { owner: null, resourceId: suppliedAsset(r) }
-    if (r.kind === 'balance') return r
+  const concerns: Concern[] = [], self = who instanceof Uint8Array ? [who] : who, me = (p: Uint8Array | null) => !!p && self.some(x => equalBytes(x, p)), tx = txId(body)
+  const rows = body.rows.map((r): { from: Origin; resourceId: Uint8Array } | null => {
+    if (r.kind === 'supply') return { from: { kind: 'made' }, resourceId: suppliedAsset(r) }
+    if (r.kind === 'balance') return { from: { kind: 'free', owner: r.owner }, resourceId: r.resourceId }
     const row = find.row(r.rowId)
     if (!row) concerns.push({ kind: 'unknown-row', rowId: toHex(r.rowId) })
-    return row ?? null
+    return row ? { from: { kind: 'laid', owner: row.owner }, resourceId: row.resourceId } : null
   })
   const asks = body.asks.map((a, i): AskedPart => {
     const thing = a.thing ?? thingId(tx, i)
@@ -72,21 +106,23 @@ export function reviewIntent(body: IntentBody, who: Uint8Array | readonly Uint8A
     for (const { id, terms: t } of rights) if (t.total === null && t.period === null) concerns.push({ kind: 'unlimited-right', ask: i, right: toHex(id) })
     return { thing, program: a.program, begins: !a.thing, wish }
   })
-  const own = (t: { row: number; amount: bigint; to: Goes; laid: Laying | null }, take: number | null) => {
+  const lineOf = (t: { row: number; amount: bigint; to: Goes; laid: Laying | null }): Line[] => {
     const row = rows[t.row]
-    if (!row) return
-    const sum = { resourceId: row.resourceId, amount: t.amount }, { owner } = row, to = t.to.kind === 'one' ? t.to.principalId : t.to.kind === 'ask' ? asks[t.to.index]!.thing : null
-    if (!owner) makes.push(sum)
-    if (!to) destroys.push(sum)
-    if (owner && me(owner)) count(sum, -1n)
-    if (to && me(to)) count(sum, 1n)
-    else if (to && !(owner && equalBytes(owner, to))) pays.push({ to, ...sum })
-    if (to && t.laid) lays.push({ ...sum, owner: to, laid: t.laid })
-    if (take !== null && t.laid && owner && me(owner) && !t.laid.terms.by && !t.laid.terms.only && !t.laid.terms.least) concerns.push({ kind: 'for-anybody', take })
+    return row ? [{ ...row, amount: t.amount, to: t.to.kind === 'one' ? t.to.principalId : t.to.kind === 'ask' ? asks[t.to.index]!.thing : null, laid: t.laid }] : []
   }
-  body.takes.forEach(own)
-  for (const { wish } of asks) if (wish && 'gives' in wish) for (const g of wish.gives) own(g, null)
-  const wants = [...body.wants.filter(w => me(w.to)), ...asks.flatMap(a => a.wish?.kind === 'act' && me(a.thing) ? a.wish.wants : [])].map(w => ({ resourceId: w.of, amount: w.amount }))
-  const side = (sign: bigint): Sum[] => [...net].filter(([, n]) => n * sign > 0n).map(([k, n]) => ({ resourceId: ids.get(k)!, amount: n * sign }))
-  return { gives: side(-1n), receives: side(1n), wants, pays, lays, asks, makes, destroys, statements: body.statements.map(toHex), concerns }
+  body.takes.forEach(({ row, laid }, take) => {
+    const from = rows[row]?.from
+    if (laid && from && from.kind !== 'made' && me(from.owner) && !laid.terms.by && !laid.terms.only && !laid.terms.least) concerns.push({ kind: 'for-anybody', take })
+  })
+  // The signers' first, and then what each account is told to let go, as the kernel has them
+  const lines = [...body.takes, ...asks.flatMap(({ wish }) => wish && 'gives' in wish ? wish.gives : [])].flatMap(lineOf)
+  const sum = ({ resourceId, amount }: Sum): Sum => ({ resourceId, amount })
+  const wants = [...body.wants.filter(w => me(w.to)), ...asks.flatMap(a => a.wish?.kind === 'act' && me(a.thing) ? a.wish.wants.map(w => ({ to: a.thing, ...w })) : [])]
+    .map(w => ({ to: w.to, resourceId: w.of, amount: w.amount, form: w.form }))
+  return {
+    lines, ...sheet(lines, self), wants,
+    pays: lines.flatMap(l => l.to && !same(ownerOf(l), l.to) && (!me(l.to) || me(ownerOf(l))) ? [{ from: ownerOf(l), to: l.to, ...sum(l) }] : []),
+    lays: lines.flatMap(l => l.to && l.laid ? [{ ...sum(l), owner: l.to, from: ownerOf(l), laid: l.laid }] : []),
+    asks, makes: lines.filter(l => l.from.kind === 'made').map(sum), destroys: lines.filter(l => !l.to).map(sum), statements: body.statements.map(toHex), concerns,
+  }
 }

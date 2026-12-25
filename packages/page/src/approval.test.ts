@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { rowId, toHex, txId, type Definition, type LaidRow } from '@chronolog-ledger/core'
-import { acting, asset, byRight, change, decide, defineAsset, forDays, group, join, newAccount, pay, payAll, right, rules, sell, setAside, takeFrom, unitOf, type IntentPlan } from '@chronolog-ledger/kit'
+import { acting, asideTerms, asset, byRight, change, decide, defineAsset, forDays, group, join, newAccount, pay, payAll, right, rules, sell, setAside, takeFrom, unitOf, type IntentPlan } from '@chronolog-ledger/kit'
 import { draft, program, TEST_LEDGER, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
 import { describe as words, type Lookup } from './approval.js'
 
@@ -22,9 +22,12 @@ describe('a transaction in the approval window', () => {
     expect(w.all).toEqual(expect.arrayContaining(['You give: 12.5 “usd” [1]', `Goes to: ${toHex(bob)}: 12.5 “usd” [1]`, `Asset [1]: ${toHex(usd.resourceId)}, made by ${toHex(bob)}`]))
     expect(shown(payAll(me, [{ to: bob, ...$(1n) }, { to: page, ...$(2n) }])).title).toBe('Sign this transaction?')
   })
-  it('counts what leaves an account that is asked as theirs, though nobody says that it is', () => {
+  it('says what leaves an account that is asked, though nobody says that it is theirs', () => {
     const w = shown(pay({ from: acting(at, { signers: [me] }), to: bob, ...$(500n) }))
-    expect(w.all).toEqual(expect.arrayContaining(['You and the accounts below give: 5 “usd” [1]', `In the account: ${toHex(at.thing)}`]))
+    expect(w.all).toEqual(expect.arrayContaining([`Leaves an account: ${toHex(at.thing)}: 5 “usd” [1]`, `Goes to: ${toHex(bob)}: 5 “usd” [1], from the account ${toHex(at.thing)}`, `In the account: ${toHex(at.thing)}`]))
+    // Its title is the payment only where that is all
+    const noted = shown(pay({ from: acting(at, { signers: [me] }, { notes: { hello: new Uint8Array([72, 105]) } }), to: bob, ...$(500n) }))
+    expect([w.title, noted.title]).toEqual(['Pay 5 “usd” [1]?', 'Sign this transaction?'])
   })
   it('says a page\'s name for an asset as the page\'s, unless it is the one the asset was made with', () => {
     const w = shown(pay({ from: me, to: bob, ...$(100n) }), { names: { usd: 'nothing at all' } })
@@ -60,7 +63,29 @@ describe('a transaction in the approval window', () => {
     expect(shown(up, { who: bob }).all.find(x => x.startsWith('You set aside'))).toMatch(/one unit of “art” \[\d\]: anybody may take it, for at least 60 “usd” \[\d\], for 1 day/u)
     expect(shown(setAside({ from: me, sum: $(100n), by: bob, only: bob, until: forDays(3) })).all).toContain(`You set aside: 1 “usd” [1]: ${toHex(bob)} may take it, only for ${toHex(bob)}, for 3 days`)
   })
+  it('says what goes into an account that is asked, which can be a stranger\'s', () => {
+    // Mallory's account, which counts Alice among its members so that her signature is enough. The page asks it to keep a note, and puts a payment beside that
+    const [alice, mallory] = [testSigner('me'), testSigner('mallory')], coin = asset(TEST_LEDGER, mallory.principalId, { name: 'usd', decimals: 2 }), all = { resourceId: coin.resourceId, amount: 100_000n }
+    const l = new TestLedger([alice, mallory], { programs: [account.bytes], assets: [coin], accounts: [{ owner: me, ...all }] })
+    const [theirs] = l.apply({ asks: [newAccount(account.id, rules(group(1, me, mallory.principalId)))], signers: [mallory.principalId] }), trap = { thing: theirs!, program: account.id }
+    const plan: IntentPlan = { ...pay({ from: me, to: theirs!, ...all }), asks: [acting(trap, { signers: [me] }, { notes: { hello: new Uint8Array([72, 105]) } })] }
+    const w = words(draft(TEST_LEDGER, plan), me, [account.id], { asset: () => ({ definition: coin.definition, name: 'usd' }), row: () => { throw new Error('no row') } })
+    expect([w.title, w.facts.map(([k, v]) => `${k}: ${v}`)]).toEqual(['Sign this transaction?', expect.arrayContaining(['You give: 1000 “usd” [1]', `Comes into an account: ${toHex(theirs!)}: 1000 “usd” [1]`, `Goes to: the account ${toHex(theirs!)}: 1000 “usd” [1]`])])
+    // The ledger does carry it out, and the money is Mallory's
+    l.apply(plan)
+    l.apply(pay({ from: acting(trap, { signers: [mallory.principalId] }), to: mallory.principalId, ...all }))
+    expect([l.balance(me, coin), l.balance(mallory, coin)]).toEqual([0n, 100_000n])
+  })
+  it('doesn\'t count as theirs what somebody may take back, and says who may', () => {
+    const back = { terms: { ...asideTerms({ sum: $(1000n), by: 'me', until: forDays(9) }) }, form: null }, lent = { from: { owner: bob, resourceId: usd.resourceId }, amount: 1000n, to: me, by: bob, laid: back }
+    const w = shown({ takes: [...pay({ from: me, to: bob, ...$(1000n) }).takes!, lent] })
+    expect(w.all).toEqual(expect.arrayContaining(['You give: 10 “usd” [1]', `Laid for you, under terms: 10 “usd” [1]: ${toHex(bob)} may take it, for 9 days`]))
+    expect(w.all.filter(x => x.startsWith('You get'))).toEqual([])
+  })
   it('asks nobody about what it can\'t explain', () => {
+    expect(() => shown({ signers: [me], admissions: [{ kind: 'commit', laws: unit, module: unit, checker: me, commitment: unit }] })).toThrow('can\'t show')
+    expect(() => shown({ asks: [{ thing: null, program: account.id, input: new Uint8Array([1]) }], signers: [me] })).toThrow('a program that this window doesn\'t know')
+    expect(() => shown(decide({ thing: me, program: account.id }, { signers: [me] }, {}))).toThrow('can\'t be read')
     const other = { thing: at.thing, program: new Uint8Array(32).fill(3) }
     expect(() => shown({ asks: [{ ...other, input: new Uint8Array() }], signers: [me] })).toThrow('a program that this window doesn\'t know')
     expect(() => shown(pay({ from: bob, to: me, ...$(1n) }))).toThrow('doesn\'t need your signature')
