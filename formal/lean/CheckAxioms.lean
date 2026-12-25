@@ -20,6 +20,7 @@ def mainTheorems : List Name := [
   ``demanded_is_held, ``held_is_demanded, ``demanded_fit,
   ``Places.one_final, ``Places.final_is_most, ``Places.one_most, ``Places.voted_by_honest, ``Places.one_answer, ``Places.one_state, ``Places.either_ruled_out, ``Places.one_exchange, ``Places.one_history,
   ``Places.out_for_good, ``Places.never_both, ``Places.one_closing, ``Places.one_order, ``Places.lucky_draws,
+  ``Places.one_period_list, ``Places.bad_group_draws,
   ``deal_is_ok, ``Rows.nothing_is_made, ``Rows.nobody_loses, ``Rows.each_row_is_paid, ``Rows.always_leave, ``Rows.untouched, ``Rows.only_owner_binds,
   ``Rows.no_order, ``Rows.never_both, ``Rows.price_covers, ``Rows.lanes_are_rows,
   ``good_run, ``start_sound, ``state_conservation, ``run_conservation, ``accounts_exact, ``carried_out_once, ``once_until, ``marks_stay, ``transition_stays_home,
@@ -73,7 +74,7 @@ def lookedAt : List Name := [
   -- What an honest member said, which is one thing
   ``Places.OneWord,
   -- That a place has one answer, and only what is dated later: `one_answer` gives the first, and honest members name nothing else (`voted_by_honest`)
-  ``Places.one_history, ``Places.never_both, ``Places.one_closing,
+  ``Places.one_history, ``Places.never_both, ``Places.one_closing, ``Places.one_period_list,
   -- That it signs nothing else; and that what was settled is what the votes shown allow, which asks nothing of any other answer
   ``Places.one_state, ``Places.one_answer,
   -- That it was not accepted

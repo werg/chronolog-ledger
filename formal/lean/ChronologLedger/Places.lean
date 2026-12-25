@@ -402,4 +402,104 @@ theorem lucky_draws (roster : List α) (w start : α → Nat) (signed : α → B
     ((draws S k).filter (·.all (answered roster w start signed))).length ≤ P ^ k ∧ (draws S k).length = S ^ k :=
   ⟨all_answered S _ k ▸ Nat.pow_le_pow_left (Nat.le_trans (few_answers roster w start signed S) few) k, draws_length S k⟩
 
+/-- **The list of a period is the same for everybody.** Two devices whose settled authority histories
+    grew by one rule and closed through the period's cutoff `cut` derive the exact same validator list. -/
+theorem one_period_list {answer : List Dated → Dated → Prop}
+    (one : ∀ h a b, answer h a → answer h b → a = b)
+    (comesNext : ∀ h e, answer h e → ∀ l ∈ h.getLast?, Before l e)
+    {g h : List Dated} {cut : Dated} {δ : Type} (listOf : List Dated → δ)
+    (gg : Grown answer g) (gh : Grown answer h) (cg : ClosedTo cut g) (ch : ClosedTo cut h) :
+    listOf (upTo cut g) = listOf (upTo cut h) :=
+  congrArg listOf (one_closing one comesNext gg gh cg ch)
+
+private theorem draw_len (S : Nat) : ∀ k d, d ∈ draws S k → d.length = k
+  | 0, d, h => by simp [draws] at h; subst h; rfl
+  | k + 1, d, h => by
+    simp only [draws, List.mem_flatMap, List.mem_map] at h
+    obtain ⟨x, _, xs, hxs, rfl⟩ := h
+    simp [draw_len S k xs hxs]
+
+private theorem flatMap_filter_split (l : List Nat) (p : Nat → Bool) (f : Nat → List (List Nat)) (q : List Nat → Bool)
+    (ct cf : Nat) (ht : ∀ x, p x = true → ((f x).filter q).length = ct)
+    (hf : ∀ x, p x = false → ((f x).filter q).length = cf) :
+    ((l.flatMap f).filter q).length = (l.filter p).length * ct + (l.filter fun x => !p x).length * cf := by
+  induction l with
+  | nil => simp
+  | cons x xs ih =>
+    rw [List.flatMap_cons, List.filter_append, List.length_append, ih]
+    cases hp : p x
+    · simp only [List.filter_cons, hp, Bool.false_eq_true, ite_false, Bool.not_false, ite_true, List.length_cons, hf x hp]
+      rw [Nat.succ_mul]
+      omega
+    · simp only [List.filter_cons, hp, ite_true, Bool.not_true, Bool.false_eq_true, ite_false, List.length_cons, ht x hp]
+      rw [Nat.succ_mul]
+      omega
+
+/-- Binomial coefficient `C(k, m)` (ways to pick `m` positions out of `k`). -/
+def choose : Nat → Nat → Nat
+  | _, 0 => 1
+  | 0, _ + 1 => 0
+  | k + 1, m + 1 => choose k m + choose k (m + 1)
+
+/-- **How seldom a drawn group has too many liars.** From a pool of `S` eligible validators where at
+    most `P` lie, out of all `S ^ k` draws of length `k`, at most `choose k m * P ^ m * S ^ (k - m)`
+    contain `m` or more liars. -/
+theorem bad_group_draws (liar : Nat → Bool) (S P : Nat)
+    (few : ((List.range S).filter liar).length ≤ P) :
+    ∀ k m, ((draws S k).filter fun d => decide (m ≤ (d.filter liar).length)).length ≤
+      choose k m * P ^ m * S ^ (k - m)
+  | k, 0 => by
+    simpa [choose, draws_length S k] using List.length_filter_le (fun d => decide (0 ≤ (d.filter liar).length)) (draws S k)
+  | 0, m + 1 => by
+    simp [draws]
+  | k + 1, m + 1 => by
+    have ih1 := bad_group_draws liar S P few k m
+    have ih2 := bad_group_draws liar S P few k (m + 1)
+    have hsplit := flatMap_filter_split (List.range S) liar (fun x => (draws S k).map (x :: ·))
+      (fun d => decide (m + 1 ≤ (d.filter liar).length))
+      ((draws S k).filter fun d => decide (m ≤ (d.filter liar).length)).length
+      ((draws S k).filter fun d => decide (m + 1 ≤ (d.filter liar).length)).length
+      (fun x hx => by
+        rw [List.filter_map, List.length_map]
+        congr 1
+        refine List.filter_congr fun d _ => ?_
+        simp [hx])
+      (fun x hx => by
+        rw [List.filter_map, List.length_map]
+        congr 1
+        refine List.filter_congr fun d _ => ?_
+        simp [hx])
+    rw [draws, hsplit]
+    have hfalse : ((List.range S).filter fun x => !liar x).length ≤ S := by
+      simpa [List.length_range] using List.length_filter_le (fun x => !liar x) (List.range S)
+    have term1 : ((List.range S).filter liar).length * ((draws S k).filter fun d => decide (m ≤ (d.filter liar).length)).length ≤
+        choose k m * P ^ (m + 1) * S ^ (k - m) := by
+      calc ((List.range S).filter liar).length * ((draws S k).filter fun d => decide (m ≤ (d.filter liar).length)).length
+          ≤ P * (choose k m * P ^ m * S ^ (k - m)) := Nat.mul_le_mul few ih1
+        _ = choose k m * (P ^ m * P) * S ^ (k - m) := by ac_rfl
+        _ = choose k m * P ^ (m + 1) * S ^ (k - m) := by rw [← Nat.pow_succ]
+    have term2 : ((List.range S).filter fun x => !liar x).length * ((draws S k).filter fun d => decide (m + 1 ≤ (d.filter liar).length)).length ≤
+        choose k (m + 1) * P ^ (m + 1) * S ^ (k - m) := by
+      by_cases hmk : m + 1 ≤ k
+      · have hexp : k - (m + 1) + 1 = k - m := by omega
+        calc ((List.range S).filter fun x => !liar x).length * ((draws S k).filter fun d => decide (m + 1 ≤ (d.filter liar).length)).length
+            ≤ S * (choose k (m + 1) * P ^ (m + 1) * S ^ (k - (m + 1))) := Nat.mul_le_mul hfalse ih2
+          _ = choose k (m + 1) * P ^ (m + 1) * (S ^ (k - (m + 1)) * S) := by ac_rfl
+          _ = choose k (m + 1) * P ^ (m + 1) * S ^ (k - (m + 1) + 1) := by rw [← Nat.pow_succ]
+          _ = choose k (m + 1) * P ^ (m + 1) * S ^ (k - m) := by rw [hexp]
+      · have hzero : ((draws S k).filter fun d => decide (m + 1 ≤ (d.filter liar).length)).length = 0 := by
+          rw [List.length_eq_zero_iff, List.filter_eq_nil_iff]
+          intro d hd
+          have hlen := draw_len S k d hd
+          have hfl := List.length_filter_le liar d
+          simp; omega
+        rw [hzero, Nat.mul_zero]
+        exact Nat.zero_le _
+    calc ((List.range S).filter liar).length * ((draws S k).filter fun d => decide (m ≤ (d.filter liar).length)).length
+          + ((List.range S).filter fun x => !liar x).length * ((draws S k).filter fun d => decide (m + 1 ≤ (d.filter liar).length)).length
+        ≤ choose k m * P ^ (m + 1) * S ^ (k - m) + choose k (m + 1) * P ^ (m + 1) * S ^ (k - m) := Nat.add_le_add term1 term2
+      _ = (choose k m + choose k (m + 1)) * P ^ (m + 1) * S ^ (k - m) := by rw [← Nat.add_mul, ← Nat.add_mul]
+      _ = choose (k + 1) (m + 1) * P ^ (m + 1) * S ^ ((k + 1) - (m + 1)) := by
+          rw [choose, Nat.succ_sub_succ]
+
 end ChronologLedger.Places

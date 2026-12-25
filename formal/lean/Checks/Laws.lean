@@ -404,6 +404,8 @@ applies Places.never_both by Places.never_both (answer := fun _ => comes) (fun _
 applies Places.out_for_good by fun a b c => Places.out_for_good (h := [⟨5, 0⟩]) (more := [⟨7, 0⟩]) a (e := ⟨4, 9⟩) (last := ⟨5, 0⟩) b c
 applies Places.one_order by Places.one_order (histories := [[⟨5, 0⟩, ⟨7, 0⟩], [⟨5, 0⟩, ⟨6, 1⟩]])
 applies Places.lucky_draws by Places.lucky_draws seats one (fun _ => 0) (· < 2) 6 2 3
+applies Places.one_period_list by Places.one_period_list comes_one comes_later List.length grown1 grown2 (cut := ⟨5, 0⟩) ⟨⟨5, 0⟩, by simp, by decide⟩ ⟨⟨7, 0⟩, by simp, by decide⟩
+applies Places.bad_group_draws by fun h => Places.bad_group_draws (· < 1) 10 1 h 4 2
 
 /-! ## Free units per window (`Allowance.spend`) -/
 def allowWin : Nat := 2592000000
