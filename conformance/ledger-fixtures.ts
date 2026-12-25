@@ -2,8 +2,8 @@ import { deepStrictEqual } from 'node:assert'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
-  AdmissionPolicy, codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, IntentBody, laidPlace, LaidRow, onceId, Payload, principalId, ProgramAnswer, rowId, sha256, ShownPart, SignedStatement, suppliedAsset, thingId, toCbor, toHex, TransitionIntent, txId,
-  unitAsset, utf8, type Once, type SignatureVerifier,
+  AdmissionPolicy, codec, decodeBalance, encodeLedgerCbor, equalBytes, fromHex, IntentBody, laidPlace, LaidRow, onceId, Payload, principalId, ProgramAnswer, rowId, sha256, SignedStatement, suppliedAsset, thingId, toCbor, toHex, toPathSteps, TransitionIntent, txId,
+  unitAsset, utf8, type Once, type ShownPart, type SignatureVerifier,
 } from '@chronolog-ledger/core'
 import { asset, buildIntent, DAY_MS, signIntent, type Asking, type AssetTerms, type IntentPlan, type LedgerId, type Party, type RowTo, type Signer, type Taking } from '@chronolog-ledger/kit'
 import { program, startRows, type Start } from '@chronolog-ledger/kit/testing'
@@ -96,6 +96,12 @@ export const answer = (a: Partial<Yes> | { readonly no: number }): Uint8Array =>
 export const tell = (thing: Uint8Array | null, yes: Partial<Yes> = {}, more: Partial<Asking> = {}): Asking =>
   ({ thing, program: obedient.id, input: deal => answer({ takes: deal.gives, wants: deal.wants, ...yes }), ...more })
 
+/** Rows of another log, as Chronolog gives them to the program once it has checked them: `n` of them with `size` bytes each. */
+export const shownRows = (n: number, size: number, from = 0): ShownPart => ({
+  of: { kind: 'source', name: 'home' }, root: fixed(7), throughMs: 1_000n,
+  rows: times(n, i => ({ path: toPathSteps(['tree', 'account/' + toHex(fixed(8)), Uint8Array.from([4, i, from])]), value: new Uint8Array(size).fill(i), taken: null })),
+})
+
 // ---- Scenarios --------------------------------------------------------------------------------
 /** What a ledger's rules say beside its state, as far as a transition can tell. */
 export interface Binding { readonly programs: 'open' | 'genesis'; readonly maxFuel: bigint; readonly admission?: AdmissionPolicy | null }
@@ -153,7 +159,7 @@ export const transactionOf = (intent: Uint8Array, statements: readonly Uint8Arra
 const written = <T extends object>(all: readonly (T | Uint8Array)[], of: codec.Codec<T>) => all.map(x => x instanceof Uint8Array ? x : of.encode(x))
 
 const stepOf = ({ evidence, transaction, time, factId, author, binding: b, shown }: Step) => [
-  Payload.encode({ evidence, transaction }), time, factId, author, b.programs === 'open', b.maxFuel, shown.map(s => ShownPart.write(s)),
+  Payload.encode({ evidence, transaction }), time, factId, author, b.programs === 'open', b.maxFuel, shown,
   ...(b.admission ? [b.admission] : []),
 ]
 /** What came of a plan: the things that began, by the places of the asks, and the row of each of the plan's takes that lays one. */

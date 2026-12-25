@@ -60,7 +60,7 @@ structure BatchContext where
   shown : List ShownPart := []
   /-- None where no finding can stand. -/
   findings : Option Findings := none
-  /-- How many bytes the fact brings beside evidence: the intent, the statements and the imports. -/
+  /-- How many bytes the fact brings beside evidence and what it shows: the intent and the statements. -/
   bytes : Nat := 0
   /-- Optional enrolled proof-checker policy for law-governed program admission (Spec 17 §5–§6). -/
   admission : Option AdmissionPolicy := none
@@ -69,6 +69,13 @@ def BatchContext.evidence (c : BatchContext) : List ByteArray := (c.findings.map
 def BatchContext.looks (c : BatchContext) : List PrincipalId := (c.findings.map (·.looks)).getD []
 /-- What the transition counts (`Work.lean`). -/
 def BatchContext.count (c : BatchContext) (b : IntentBody) : Nat := b.count c.bytes c.evidence
+
+/-- How many bytes the fact shows: as many as each thing that is asked is given of it. -/
+def BatchContext.shownSize (c : BatchContext) : Nat :=
+  if c.shown = [] then 0 else match encodeLedgerCbor (.array (c.shown.map (·.encode))) with
+    | .ok bytes => bytes.size
+    -- What has no bytes is over any amount
+    | .error _ => 2 ^ 64
 
 /-! ## Stage 1: syntax -/
 
@@ -170,6 +177,7 @@ def syntaxStage (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) : R
   checkOnce b c.effectiveTimeMs
   let uses := topicsOf b id c.looks
   require (withinBounds c b uses) "bounds:exceeded"
+  require (c.shownSize ≤ b.shows) "bounds:shown"
   require (wellFormed tx) "intent:malformed_inputs"
   checkRowShapes b
   checkAskShapes b

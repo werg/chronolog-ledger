@@ -7,7 +7,7 @@ import {
 import { program } from '@chronolog-ledger/kit/testing'
 import { bftPolicy, certificateSigners } from '@chronolog/peer-session'
 import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
-import { LEDGER_DOMAIN, type LedgerSession } from './index.js'
+import { LEDGER_DOMAIN, showsOf, type LedgerSession } from './index.js'
 import { head, ONE, onceNo, openLog, OWNED, showFrom, type Identity } from './ordered.fixture.js'
 import { beginning, enter, genesisOf } from './testing.js'
 
@@ -15,7 +15,7 @@ type Log = Awaited<ReturnType<typeof openLog>>
 let count = 0
 /** `who` writes a plan on their replica of `log`, optionally carrying Chronolog `shown` rows from another log. */
 async function write({ clock, ref, alice, a, b }: Log, who: Identity, plan: IntentPlan, others: readonly Identity[] = [], shown?: ShownWithKeys) {
-  const on = who === alice ? a : b, transition = signTransition({ ...ref, author: on.author }, { ...plan, once: { id: onceNo(++count), ...plan.once } }, [who, ...others].map(keySigner))
+  const on = who === alice ? a : b, transition = signTransition({ ...ref, author: on.author }, { ...plan, ...(shown ? { shows: showsOf(shown) } : {}), once: { id: onceNo(++count), ...plan.once } }, [who, ...others].map(keySigner))
   const { outcome } = await enter(on, transition, { commandId: `w-${count}`, authorTimeMs: ++clock.t, keys: others.map(o => o.publicKey), ...(shown ? { shown } : {}) })
   return { outcome, begun: () => beginning(transition) }
 }

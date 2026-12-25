@@ -6,7 +6,7 @@ use crate::admission::{self, AdmissionPolicy};
 use crate::ask::{self, Question, ShownAsk, ShownDefinition, ShownRow, ShownStatement, ShownTake};
 use crate::findings::FINDING;
 use crate::ids::{row_id, signed_payload, Id, Signature};
-use crate::imports::ShownPart;
+use crate::imports::{self, ShownPart};
 use crate::state::{require, Add, Balance, Code, Fault, Host, Rule, State, Stop, Table, Topic, Writes};
 use crate::supply::{self, check_descriptor, strictly_sorted, Definitions};
 use crate::topics::Named;
@@ -51,7 +51,7 @@ pub struct Call<'a> {
     pub findings: Option<Findings<'a>>,
     /// What follows from the transaction and its evidence.
     pub named: &'a Named,
-    /// How many bytes the fact brings beside evidence: the intent, the statements and the imports.
+    /// How many bytes the fact brings beside evidence and what it shows: the intent and the statements.
     pub bytes: usize,
     /// Whether this ledger's steps can be shown to others, so that their size is bounded.
     pub checkable: bool,
@@ -108,6 +108,7 @@ pub fn syntax(state: &State, intent: &TransitionIntent, call: &Call, count: u64)
         && call.named.uses.iter().len() > 0
         && count <= call.max_fuel;
     require(fits, "bounds:exceeded")?;
+    require(imports::size(call.shown) <= b.shows as usize, "bounds:shown")?;
     let formed = strictly_sorted(&b.signers)
         && b.signers.len() == intent.signatures.len()
         && !b.statements.iter().enumerate().any(|(i, x)| b.statements[..i].contains(x));
@@ -203,12 +204,12 @@ pub fn transition(state: &State, intent: &TransitionIntent, call: &Call, host: &
 }
 fn run(state: &State, intent: &TransitionIntent, call: &Call, host: &impl Host, stage: &mut u8, fuel: u64) -> Rule<Accepted> {
     let b = &intent.body;
-    require(!call.checkable || call.bytes <= size::BOUND, "bounds:exceeded")?;
+    require(!call.checkable || work::brings(b, call.bytes) <= size::BOUND as u64, "bounds:exceeded")?;
     syntax(state, intent, call, fuel)?;
     let Named { tx_id, programs: brought, uses, .. } = call.named;
     let tx_id = *tx_id;
     // From here on only rows that were counted are read. So the outcome rests on nothing but the values of these rows
-    let counted = size::count(state, b, call.named, call.checkable.then_some(call.bytes))?;
+    let counted = size::count(state, b, call.named, call.checkable.then(|| work::brings(b, call.bytes)))?;
     let state = &State { tables: &counted, ..*state };
     is_new(state, &b.once)?;
 

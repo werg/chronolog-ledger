@@ -82,6 +82,7 @@ fn law_governed_contract_admission_and_conviction() {
             domain_id: DomainId::new(&place_with_policy.domain).unwrap(),
             once: Once { at: signer, id: [&[0xff; 4][..], &[o; 28]].concat().try_into().unwrap() },
             programs: vec![],
+            shows: 0,
             admissions: vec![],
             definitions: vec![],
             rows: vec![],

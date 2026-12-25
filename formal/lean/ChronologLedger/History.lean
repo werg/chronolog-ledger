@@ -48,6 +48,7 @@ theorem refused_unchanged (c : BatchContext) (s : LedgerState) (tx : TransitionI
 structure Formed (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (p : Prepared) : Prop where
   home : tx.body.logId = s.logId ∧ tx.body.domainId = s.domainId
   bounds : withinBounds c tx.body (topicsOf tx.body p.id c.looks)
+  shows : c.shownSize ≤ tx.body.shows
   formed : wellFormed tx
   shapes : checkRowShapes tx.body = .ok ()
   asks : checkAskShapes tx.body = .ok ()
@@ -65,10 +66,10 @@ structure Formed (c : BatchContext) (s : LedgerState) (tx : TransitionIntent) (p
 theorem syntax_ok {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} {p : Prepared}
     (h : syntaxStage c s tx = .ok p) : Formed c s tx p := by
   simp only [syntaxStage, bind_ok, require_ok, recode_ok] at h
-  obtain ⟨_, reads, id, named, plan, planned, _, home, _, begun, _, window, _, tried, _, bounds, _, formed, _, shapes, _, asks, _, admissions, _, says, _, first, h⟩ := h
+  obtain ⟨_, reads, id, named, plan, planned, _, home, _, begun, _, window, _, tried, _, bounds, _, shows, _, formed, _, shapes, _, asks, _, admissions, _, says, _, first, h⟩ := h
   simp only [Except.ok.injEq] at h
   subst h
-  refine ⟨home, bounds, formed, shapes, asks, admissions, named, planned, rfl, rfl, reads, first, says, ⟨begun, window⟩, fun n hn => ?_⟩
+  refine ⟨home, bounds, shows, formed, shapes, asks, admissions, named, planned, rfl, rfl, reads, first, says, ⟨begun, window⟩, fun n hn => ?_⟩
   simp only [checkOnce, hn, bind_ok, require_ok] at tried
   obtain ⟨_, ⟨t, ht, le⟩, far⟩ := tried
   exact ⟨Nat.le_trans (window t ht) le, far⟩

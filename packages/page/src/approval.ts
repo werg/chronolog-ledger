@@ -38,7 +38,7 @@ const WHY_NOT: Record<Concern['kind'], string> = {
 export function describe(body: IntentBody, who: Uint8Array, accountPrograms: readonly Uint8Array[], look: Lookup): ShownWrite & { readonly yes: string } {
   if (!body.signers.some(s => equalBytes(s, who))) throw new NotShown('This doesn\'t need your signature.')
   // Each part of a transaction is named here. One that is new doesn't compile until somebody has said how it is shown
-  const { rows: _rows, takes: _takes, wants: _wants, asks: _asks, logId: _logId, domainId: _domainId, once: _once, signers: _signers, definitions: _definitions, validFromMs: _from, validUntilMs: _until,
+  const { rows: _rows, takes: _takes, wants: _wants, asks: _asks, logId: _logId, domainId: _domainId, once: _once, signers: _signers, definitions: _definitions, validFromMs: _from, validUntilMs: _until, shows: _shows,
     statements, programs, admissions, ...unknown } = body
   unknown satisfies Record<string, never>
   if (statements.length + programs.length + admissions.length > 0) throw new NotShown('It relies on something that this window can\'t show, so it can\'t be approved here.')

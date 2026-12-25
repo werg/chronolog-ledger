@@ -11,6 +11,6 @@
     "@chronolog/peer-session": "0.5.0"
   },
   "devDependencies": {
-    "@chronolog/proof-checker": "0.1.0"
+    "@chronolog/proof-checker": "0.1.1"
   }
 }

@@ -139,8 +139,8 @@ importers:
         version: 0.5.0
     devDependencies:
       '@chronolog/proof-checker':
-        specifier: 0.1.0
-        version: 0.1.0
+        specifier: 0.1.1
+        version: 0.1.1
 
   examples/page-demo:
     dependencies:
@@ -284,8 +284,8 @@ packages:
     resolution: {integrity: sha512-sNcE41aoMlFST/4RnDrBNhtmDfSAjww7BtLh+J2vO2bx6vgBurQPxp5q3WIlZh3ltzVkyj+OU6Jbn4dTK50OSA==}
     engines: {node: '>=22.15'}
 
-  '@chronolog/proof-checker@0.1.0':
-    resolution: {integrity: sha512-hr4XwCkJ9zMvnWrLBheaZHGdLg8trrSJ2OD5Rt2YwayKX/CWjd98v1CPIVakkTlsuPu74LKUNai3VwkZfGJ94g==}
+  '@chronolog/proof-checker@0.1.1':
+    resolution: {integrity: sha512-mnHt27ZjqP3CmzehxYG8pUoUCbx709FxvKFqzB2psbFJGKjlwR+5r+GBnh64vmyt9/Gm8xSDNHOVu6Y9s59ahg==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -1042,7 +1042,7 @@ snapshots:
       binaryen: 123.0.0
       quickjs-emscripten-core: 0.32.0
 
-  '@chronolog/proof-checker@0.1.0': {}
+  '@chronolog/proof-checker@0.1.1': {}
 
   '@codemirror/autocomplete@6.20.4':
     dependencies:

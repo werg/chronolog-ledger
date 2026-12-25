@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { sha256, utf8 } from '@chronolog-ledger/core'
 import { keySigner, newOnce, payExit, signTransition } from '@chronolog-ledger/kit'
-import { createLogIdentity } from '@chronolog-ledger/runtime'
+import { createLogIdentity, showsOf } from '@chronolog-ledger/runtime'
 import { enter } from '@chronolog-ledger/runtime/testing'
 import { runBridgeDemo } from './bridge-demo.js'
 
@@ -13,6 +13,6 @@ it('carries an asset to a ledger on another page log and back, and out of it onc
   expect([run.alice, run.bob, run.left]).toEqual([940n, 60n, 0n])
   // The same exit pays nobody twice, even as another request
   const { home, back, vault, book } = run, signer = keySigner(alice)
-  const twice = signTransition({ ...home.ref, author: home.first.author }, { ...payExit(vault, book, sha256(utf8('two')), signer.principalId), once: { id: newOnce(undefined, home.clock.t) } }, [signer])
+  const twice = signTransition({ ...home.ref, author: home.first.author }, { ...payExit(vault, book, sha256(utf8('two')), signer.principalId), shows: showsOf(back), once: { id: newOnce(undefined, home.clock.t) } }, [signer])
   expect((await enter(home.first, twice, { commandId: 'twice', authorTimeMs: home.clock.t + 10, shown: back })).outcome).toBe('shown:taken')
 }, 480_000)

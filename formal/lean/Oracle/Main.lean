@@ -230,7 +230,7 @@ def Step.context (x : Step) (b : Brought) : BatchContext := {
 def Step.most (x : Step) : Nat × Nat := match x.open_ with
   | .error (_, bytes) => (bytes, roomFor x.payload.size 0)
   | .ok b => let body := b.transaction.intent.body
-    (body.count b.bytes b.evidence, roomFor x.payload.size (body.mostRows x.looks.length))
+    (body.count b.bytes b.evidence, roomFor (body.brings x.payload.size) (body.mostRows x.looks.length))
 
 /-- What whoever puts entries in order is told of its topics. -/
 def Step.told (x : Step) : List TopicUse := match x.open_ with

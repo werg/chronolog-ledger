@@ -23,6 +23,7 @@ interface ShownPart {
 * **Any row can be shown,** by its place in the other state: `['tree', <topic>, <table and key>]` (`stateRowPath`, `balanceRowPath`). A row that isn't there can be shown too.
 * **Once.** What a contract pays for a row it notes in its own state, under the name that the row has. So the row counts once, whoever shows it, under whichever state. Chronolog can keep the mark as well (`taken`).
 * **Anybody may carry it.** It needs no trust in whoever does.
+* **The transaction says how much it shows at most** (`shows`), since each thing that is asked is given all of it. That is part of what it counts (Spec 03 §2.2).
 
 **Trust.** Whoever goes by a source believes that as many of the other log's signers as the source asks for sign only what they worked out themselves. If they sign a false state, the thing acts on it, and the damage ends with the things that go by that source. Who must not rely on that has the steps checked ([Spec 07](07-DISPUTES.md)).
 

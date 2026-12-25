@@ -22,6 +22,10 @@ pub const ROW: u64 = 1_000;
 pub const UNIT: u64 = 500;
 /// Making an instance of a program, or taking in a new one. Each thing that is asked is shown all that the transition brings, so its bytes count once more for each.
 pub const ASK: u64 = 40_000;
+/// All that a transition brings beside evidence: its bytes, and what it says that it shows of other logs.
+pub fn brings(b: &IntentBody, bytes: usize) -> u64 {
+    bytes as u64 + u64::from(b.shows)
+}
 /// The work of a transition that brings `bytes`, beside what they cost anyway. Everybody pays for the work they name, so that no count rests on how a program was run.
 fn work(b: &IntentBody, bytes: usize) -> u64 {
     let admit_rows: usize = b
@@ -35,7 +39,7 @@ fn work(b: &IntentBody, bytes: usize) -> u64 {
         .sum();
     let rows = b.rows.len() + b.takes.len() + b.wants.len() + b.definitions.len() + admit_rows;
     let asked: u64 = b.asks.iter().map(|x| ASK + u64::from(x.units) + ROW * (u64::from(x.lays) + x.pays.len() as u64 + x.reads.len() as u64 + u64::from(x.laws.is_some()))).sum();
-    asked + BYTE * bytes as u64 * b.asks.len() as u64 + ROW * rows as u64 + ASK * b.programs.len() as u64
+    asked + BYTE * u64::from(b.shows) + BYTE * brings(b, bytes) * b.asks.len() as u64 + ROW * rows as u64 + ASK * b.programs.len() as u64
 }
 
 /// What stands under `name`, if these bytes are a value and that a map.
@@ -64,7 +68,7 @@ fn shown_cost(evidence: &[u8]) -> u64 {
 }
 
 /// What an entry costs by its bytes alone: one over the ledger's limit with them is not even decoded. `bytes` is
-/// all it brings beside evidence: the intent, the statements and the imports.
+/// all it brings beside evidence and what it shows: the intent and the statements.
 pub fn of_bytes(bytes: usize, evidence: &[Rc<[u8]>]) -> u64 {
     ENTRY + BYTE * bytes as u64 + EVIDENCE_BYTE * evidence.iter().map(|e| e.len() as u64).sum::<u64>()
 }

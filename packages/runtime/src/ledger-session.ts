@@ -19,6 +19,7 @@ import {
 import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
 import { goesOnFrom, sourceValue, type SourceRule } from '@chronolog/peer-session/shown'
+import { showsOf } from './shows.js'
 import {
   CHECKABLE_FUEL, decodeAnswers, encodeGenesis, encodeQuestions, equalBytes, fromHex, LEDGER_QUESTIONS, ledgerConfig, LedgerConfig, MAX_PART_BYTES, Payload, principalId, rulesHash, sigPayload, SignedStatement, toHex, topic,
   topicsAsked, Transaction, TransitionIntent, txId,
@@ -96,7 +97,7 @@ export interface Write {
   readonly authorTimeMs?: number
   /** The whole keys of those who signed what it holds. The session keeps the ones it lacks, and sends them along with the entry. */
   readonly keys?: readonly Uint8Array[]
-  /** Checked rows of another log to attach to this entry (`docs/SHOWN.md`, e.g. from `session.showRows` or `app.show`). */
+  /** Checked rows of another log to attach to this entry (`docs/SHOWN.md`, e.g. from `session.showRows` or `app.show`). The transaction names how much that is (`showsOf`). */
   readonly shown?: ShownWithKeys
   /** The transaction (its id) that this device's person agreed to. One that names them as a signer needs it: to enter it is to sign it. A `Wallet` gives it after its review. */
   readonly approved?: Uint8Array
@@ -302,6 +303,8 @@ export class LedgerSession {
     const { body } = transition.intent
     if (body.signers.some(who => equalBytes(who, this.me)) && !(approved && equalBytes(approved, txId(body))))
       throw Object.assign(new Error('LEDGER_NOT_APPROVED: to enter this is to sign it, and nobody on this device agreed to it'), { code: 'LEDGER_NOT_APPROVED' })
+    const shows = options.shown ? showsOf(options.shown) : 0
+    if (shows > body.shows) throw new RangeError(`LEDGER_SHOWS_MORE:${shows}>${body.shows}`)
     this.session.passKeys(keys.map(key => ['ml-dsa-65', key]))
     // An entry stands in one of the topics it uses. The account with the mark of `once` always is one
     const factId = await this.host.write(topic('account', body.once.at), transitionPayload(transition), options)

@@ -121,6 +121,7 @@ theorem syntax_passes (goes : Later c s txs t now) (h : syntaxStage (c.at_ now) 
       obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, ⟨_, inside, _⟩, _⟩ := h
       exact inside
   refine passes_bind (passes_require (.inl f.bounds)) fun _ _ => ?_
+  refine passes_bind (passes_require (.inl f.shows)) fun _ _ => ?_
   refine passes_bind (passes_require (.inl f.formed)) fun _ _ => ?_
   refine passes_bind (passes_of f.shapes) fun _ _ => ?_
   refine passes_bind (passes_of f.asks) fun _ _ => ?_

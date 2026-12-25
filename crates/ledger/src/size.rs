@@ -44,9 +44,9 @@ const BYTE_ROOM: u64 = 8;
 /// host that finds even less gives a fact that is alone twice its share.
 pub const ROW_ROOM: u64 = 256 << 10;
 
-/// The most memory a payload of so many bytes can take that reaches so many rows.
-pub fn room(bytes: usize, rows: usize) -> u64 {
-    JUDGING + BYTE_ROOM * bytes as u64 + ROW_ROOM * rows as u64
+/// The most memory a payload can take that brings so many bytes, with what it shows, and reaches so many rows.
+pub fn room(bytes: u64, rows: usize) -> u64 {
+    JUDGING + BYTE_ROOM * bytes + ROW_ROOM * rows as u64
 }
 /// The most rows that a step can reach, whatever is there and whether or not it is right: a sum over its parts, so that anybody can work it out from the
 /// transaction alone (`Work.lean`). A row that two of them reach counts twice.
@@ -154,13 +154,13 @@ pub fn named_rows(state: &State, b: &IntentBody, named: &Named) -> Vec<Key> {
     sum.rows.into_keys().collect()
 }
 
-/// Counts a step whose form and parts are right. With `bytes`, of a ledger whose steps can be shown, it is refused with one code as soon as it is
+/// Counts a step whose form and parts are right. With `bytes`, all that it brings, of a ledger whose steps can be shown, it is refused with one code as soon as it is
 /// over the bound, before anything costs much.
-pub fn count<'a>(state: &State<'a>, b: &IntentBody, named: &'a Named, bytes: Option<usize>) -> Rule<Counted<'a>> {
+pub fn count<'a>(state: &State<'a>, b: &IntentBody, named: &'a Named, bytes: Option<u64>) -> Rule<Counted<'a>> {
     let uses = &named.uses;
     let mut sum = Sum { uses, left: bytes.map_or(usize::MAX, |_| BOUND), rows: BTreeMap::new() };
     if let Some(bytes) = bytes {
-        sum.take(bytes)?;
+        sum.take(usize::try_from(bytes).unwrap_or(usize::MAX))?;
         sum.take(TOPIC.saturating_mul(uses.iter().len()))?;
     }
     enter(&mut sum, state, b, named)?;

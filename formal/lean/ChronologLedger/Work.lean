@@ -36,10 +36,12 @@ def Ask.rows (a : Ask) : Nat := a.lays + a.pays.length + a.reads.length
 /-- The rows a transition names beside those of its asks: those it takes from, takes and wants, definitions, and admissions. -/
 def IntentBody.rows (b : IntentBody) : Nat :=
   b.sources.length + b.takes.length + b.wants.length + b.definitions.length + (b.admissions.map (·.rows)).sum
+/-- All that a transition brings beside evidence: its bytes, and what it says that it shows of other logs. -/
+def IntentBody.brings (b : IntentBody) (bytes : Nat) : Nat := bytes + b.shows
 /-- The work of a transition that brings `bytes`, beside what they cost anyway. Everybody pays for the work they name, so that no count rests on
     how a program was run. -/
 def IntentBody.work (b : IntentBody) (bytes : Nat) : Nat :=
-  byteWork * bytes * b.asks.length + rowWork * b.rows + askWork * b.programs.length +
+  byteWork * b.shows + byteWork * b.brings bytes * b.asks.length + rowWork * b.rows + askWork * b.programs.length +
   (b.asks.map fun a => askWork + a.units + rowWork * (a.rows + if a.laws.isSome then 1 else 0)).sum
 
 /-- Whether evidence shows a step or a refusal: whoever is shown it runs it. -/
@@ -85,7 +87,7 @@ def IntentBody.mostRows (b : IntentBody) (looks : Nat) : Nat :=
   (b.admissions.map (·.rows)).sum +
   -- The thing, its program, any admission checks, and what else it names
   (b.asks.map fun a => 2 + a.rows + if a.laws.isSome then 1 + b.programs.length else 0).sum
-/-- 16 MiB beside the state, 8 bytes for each of the payload's, and 256 KiB for each row with the nodes above it. -/
+/-- 16 MiB beside the state, 8 bytes for each that it brings, and 256 KiB for each row with the nodes above it. -/
 def roomFor (bytes rows : Nat) : Nat := 16 * 2 ^ 20 + 8 * bytes + 2 ^ 18 * rows
 
 theorem bytes_counted (b : IntentBody) (bytes : Nat) (evidence : List ByteArray) : bytesCost bytes evidence ≤ b.count bytes evidence :=

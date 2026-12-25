@@ -97,6 +97,8 @@ record! { IntentBody {
     /// The rows that `takes` take from, each once.
     rows: Vec<Source> = "rows",
     log_id: Id = "logId",
+    /// How many bytes of other logs it shows at most (`imports::size`). It names them itself, so that whoever orders it and whoever judges it count the same.
+    shows: u32 = "shows",
     /// All carried out or none (`rows::deal`).
     takes: Vec<Take> = "takes",
     wants: Vec<Want> = "wants",
@@ -135,10 +137,10 @@ impl IntentBody {
     pub fn tx_id(&self) -> Id {
         prefixed("chronolog-ledger/tx/v2", &encode(self))
     }
-    /// The transition without who signs it and what statements it relies on, for whoever agrees to it before that is known. All of `once` is in it,
+    /// The transition without who signs it, what statements it relies on and how much it shows, for whoever agrees to it before that is known. All of `once` is in it,
     /// so what they agreed to happens at most once.
     pub fn plan_id(&self) -> Id {
-        prefixed("chronolog-ledger/plan/v1", &encode(&Self { signers: Vec::new(), statements: Vec::new(), ..self.clone() }))
+        prefixed("chronolog-ledger/plan/v1", &encode(&Self { signers: Vec::new(), statements: Vec::new(), shows: 0, ..self.clone() }))
     }
 }
 impl StatementCore {

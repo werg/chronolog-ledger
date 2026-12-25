@@ -106,7 +106,7 @@ fn transaction(place: &Place, p: Plan) -> Transaction {
     let (rows, takes) = p.pay.map(|Pay(from, to, n, laid)| (from, Take { by, to: Goes::One { id: who(to) }, row: 0, laid, n: Amount::of(n) })).into_iter().unzip();
     let body = IntentBody {
         asks: p.ask.into_iter().collect(), log_id: place.log, domain_id: DomainId::new(&place.domain).unwrap(), once: Once { at: who(p.signer), id: p.once },
-        programs: vec![], admissions: vec![], definitions: vec![], rows, takes, wants: vec![], statements: vec![], valid_from_ms: None, valid_until_ms: p.until,
+        programs: vec![], shows: 0, admissions: vec![], definitions: vec![], rows, takes, wants: vec![], statements: vec![], valid_from_ms: None, valid_until_ms: p.until,
         signers: vec![who(p.signer)],
     };
     let signature = sign(&by, &signed_payload(&body.log_id, &body.domain_id, &body.tx_id()));

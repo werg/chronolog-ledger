@@ -80,7 +80,7 @@ pub fn ask(thing: Option<Id>, program: &Bytes, input: &impl Cbor, pays: &[(Id, O
 pub fn plan(by: u8, once: u8) -> IntentBody {
     IntentBody {
         asks: vec![], log_id: place().log, domain_id: DomainId::new(&place().domain).unwrap(), once: Once { at: who(by), id: [&[0xff; 4][..], &[once; 28]].concat().try_into().unwrap() },
-        programs: vec![], admissions: vec![], definitions: vec![], rows: vec![], takes: vec![], wants: vec![], statements: vec![],
+        programs: vec![], shows: 0, admissions: vec![], definitions: vec![], rows: vec![], takes: vec![], wants: vec![], statements: vec![],
         valid_from_ms: None, valid_until_ms: None, signers: vec![who(by)],
     }
 }

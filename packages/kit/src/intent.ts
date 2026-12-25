@@ -1,5 +1,5 @@
 import {
-  assetPrincipal, codec, compareBytes, equalBytes, Evidence, Finding, FINDING, onceUntil, Payload, principalId, sigPayload, signMLDSA65Sync, statementDigest, suppliedAsset, thingId, toHex, Transaction, txId,
+  assetPrincipal, codec, compareBytes, equalBytes, Evidence, Finding, FINDING, onceUntil, Payload, principalId, shownSize, sigPayload, signMLDSA65Sync, statementDigest, suppliedAsset, thingId, toHex, Transaction, txId,
   type AdmissionAct, type Ask, type Definition, type Gets, type Gives, type Goes, type Instead, type IntentBody, type Laying, type Once, type Pays, type RowSource, type RowTerms, type ShownPart, type SignedStatement, type StatementCore, type SupplyOf, type TransitionIntent,
 } from '@chronolog-ledger/core'
 
@@ -75,6 +75,8 @@ export interface IntentPlan {
   readonly findings?: readonly Shown[]
   /** What Chronolog checked of other logs for this entry (used by `TestLedger` and local plans; on a live log Chronolog supplies it from `shown/<n>`). */
   readonly shown?: readonly ShownPart[]
+  /** How many bytes it shows at most, where `shown` doesn't say it: on a live log `showsOf` tells it of what `showRows` gave. */
+  readonly shows?: number
   readonly programs?: readonly Uint8Array[]
   /** On-log law-governed program admission commits, reveals, and convictions (Spec 17 §5-6). */
   readonly admissions?: readonly AdmissionAct[]
@@ -144,6 +146,7 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
     signers: signers.sort(compareBytes), rows: unique(from, nameOf).map(sourceOf),
     takes: all.flatMap(t => isKey(t.by) ? [{ row: place(t.from), amount: t.amount, by: 'supply' in t.from ? assetPrincipal(t.from.supply) : t.by, to: goesTo(t.to), laid: t.laid ?? null }] : []),
     wants: wants.flatMap(w => isKey(w.by) ? [{ to: w.by, of: w.of, amount: w.amount, form: w.form ?? null }] : []),
+    shows: plan.shows ?? shownSize(plan.shown ?? []),
     statements: allStatements(ledger, plan).map(s => statementDigest(s.core)),
     programs: [...plan.programs ?? []], admissions: [...plan.admissions ?? []], definitions: [...plan.definitions ?? []],
   }

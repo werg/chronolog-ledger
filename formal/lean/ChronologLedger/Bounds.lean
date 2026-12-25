@@ -1,10 +1,10 @@
-import ChronologLedger.Kernel
+import ChronologLedger.History
 
 /-!
 # What a transition may take
 
 It counts what its bytes say (`fuel_counted`), so no transition past its first stage counts more than the ledger allows (`fuel_bounded`), and
-none more than whoever orders was told before anything was checked (`bound_holds`).
+none more than whoever orders was told before anything was checked (`bound_holds`). What it shows of other logs is counted too, for each that is given it (`shown_counted`).
 -/
 
 namespace ChronologLedger
@@ -45,5 +45,25 @@ theorem bound_holds {c : BatchContext} {s : LedgerState} {intent : ByteArray} {w
   · split
     · exact Nat.le_refl _
     · exact bytes_counted _ _ _
+
+/-- **What is shown of other logs is paid for**, and paid again for each thing that is asked, since each is given all of it: nothing that goes past
+    its first stage shows more than it counts. -/
+theorem shown_counted {c : BatchContext} {s : LedgerState} {tx : TransitionIntent} (later : (transition c s tx).stage ≠ 1) :
+    byteWork * c.shownSize * (1 + tx.body.asks.length) ≤ (transition c s tx).fuel := by
+  rw [fuel_counted]
+  unfold transition at later
+  simp only at later
+  split at later
+  · exact absurd rfl later
+  rename_i p syn
+  have shows := (syntax_ok syn).shows
+  have each : byteWork * c.shownSize * tx.body.asks.length ≤ byteWork * tx.body.brings c.bytes * tx.body.asks.length :=
+    Nat.mul_le_mul_right _ (Nat.mul_le_mul_left _ (Nat.le_trans shows (Nat.le_add_left _ _)))
+  have once : byteWork * c.shownSize ≤ byteWork * tx.body.shows := Nat.mul_le_mul_left _ shows
+  rw [Nat.mul_add, Nat.mul_one]
+  simp only [BatchContext.count, IntentBody.count, IntentBody.work]
+  generalize byteWork * c.shownSize * tx.body.asks.length = x at *
+  generalize byteWork * tx.body.brings c.bytes * tx.body.asks.length = y at *
+  omega
 
 end ChronologLedger

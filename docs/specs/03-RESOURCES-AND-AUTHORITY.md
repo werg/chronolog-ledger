@@ -108,7 +108,7 @@ The ids of the rows it lays and the things it begins depend on `txId`, so what i
 ```text
 txId       = SHA-256("chronolog-ledger/tx/v2" || CBOR(IntentBody))
 sigPayload = SHA-256("chronolog-ledger/tx-sig/v1" || logId || encodeUtf8LenPrefixed(domainId) || txId)
-planId     = SHA-256("chronolog-ledger/plan/v1" || CBOR(IntentBody without its signers and statements))
+planId     = SHA-256("chronolog-ledger/plan/v1" || CBOR(IntentBody without its signers and statements, and with shows 0))
 ```
 
 A statement cannot name the `txId` of a transition that relies on it, since the body names the statement. It can name the `planId`, which programs are shown. So people can agree to one exact transition, each on their own device and before it is known who else will. An `account` counts such approvals like signatures.
@@ -141,6 +141,7 @@ interface IntentBody {
   takes: RowTake[]                    // what the signers let go
   wants: RowWant[]                    // what somebody has to get from others in all, beside what their rows say
   asks: Ask[]                         // the things whose word it needs (Spec 04 §2)
+  shows: number                       // how many bytes of other logs it shows at most (§2.2, Spec 06 §1). 0 for most
   admissions: AdmissionAct[]          // letting a program in under a law, or stopping it (Spec 17 §5, §6)
   statements: Bytes32[]               // by their digests
   programs: Uint8Array[]; definitions: ResourceDescriptor[]
@@ -198,6 +199,7 @@ Stage 1  Form
   validFromMs <= time <= validUntilMs                                 bounds:not_yet | bounds:over
   the time in once.id                                                 once:window | once:too_far
   counts, and what it counts                                          bounds:exceeded
+  it shows no more of other logs than it says                         bounds:shown
   lists sorted and unique, a place for each signer's signature        intent:malformed_inputs
   rows unique, takes and wants above zero and below 2^128, each take
   from a row that is named and to something that can have it          row:malformed
@@ -239,7 +241,7 @@ Everything whose size the sender chooses costs replicas work, not only programs.
 | What | Price |
 |---|---:|
 | An entry, also one that cannot be read | 5,000 |
-| Each byte of the intent and the statements, once and then once more for each ask. Every signature brings 3,309 of them | 1 |
+| Each byte of the intent and the statements, and each byte of other logs that it says it shows (`shows`), once and then once more for each ask. Every signature brings 3,309 of them | 1 |
 | Each byte of evidence | 3 |
 | Each row, take, want and definition, each row that an ask reads, may pay or may lay, and each that an admission writes | 1,000 |
 | Each ask, and each program added | 40,000 |
@@ -248,10 +250,10 @@ Everything whose size the sender chooses costs replicas work, not only programs.
 
 * **All of it is known from the bytes** (`fuel_counted`), before anything is looked up. So whoever orders knows it, and keeps the sum in bounds for each batch and each author. That decides when something gets in, and never what comes out. What costs too much by its bytes alone is not read, and what can't be read counts them and the entry. Nothing past stage 1 counts more than the binding allows (`fuel_bounded`).
 * **A shown step always costs the same.** This ledger cannot count a transaction whose form it need not know, and must not believe another program's count.
-* **How much memory it takes** is told from the bytes too (`size.rs`, `room`): 16 MiB, 8 bytes for each byte, and 256 KiB for each row it can reach.
+* **How much memory it takes** is told from the bytes too (`size.rs`, `room`): 16 MiB, 8 bytes for each byte, those it shows too, and 256 KiB for each row it can reach.
 * **What a unit is worth** is measured, not proved: `conformance/work.test.ts` runs the transitions of `bad-transactions.ts`, made to take as much as they can for what they count, through the metered module.
 * The default is 10,000,000, and 4,000,000 at most for a checkable ledger.
-* *Open: what an entry shows of other logs isn't counted.* It lies beside the payload, and Chronolog bounds it (16 parts of 64 rows, 384 KiB in all). But every thing that is asked is handed all of it, up to 16 times in one entry, and the ledger's own work for that has no price yet.
+* **What it shows of other logs, it names itself.** Those rows lie beside the payload, and every thing that is asked is given all of them. So the body says in `shows` how many bytes that is at most, measured as the program is given them (`shownSize`; `showsOf` tells it of what `showRows` gave). That counts, whether it shows so much or not (`shown_counted`), and what shows more is refused. Thus whoever orders, whoever runs it and whoever judges the step later count the same, though the first and the last don't have the rows from the author. `planId` leaves it out, like the signers and statements.
 
 ### 2.3 Rows, takes and supplies
 

@@ -41,6 +41,9 @@ export const ShownPart = record({
 })
 export type ShownPart = Of<typeof ShownPart>
 
+/** How many bytes a transaction shows: as many as each thing that is asked is given of it. It names at least so many (`IntentBody.shows`). */
+export const shownSize = (parts: readonly ShownPart[]): number => parts.length === 0 ? 0 : list(ShownPart).encode([...parts]).length
+
 /** Convert a plain Chronolog path (`(string | number | Uint8Array)[]`) to `PathStep[]`. */
 export const toPathSteps = (path: readonly (string | number | Uint8Array)[]): PathStep[] =>
   path.map((step): PathStep => typeof step === 'string' ? { kind: 'text', value: step } : typeof step === 'number' ? { kind: 'index', value: BigInt(step) } : { kind: 'bytes', value: step })

@@ -172,6 +172,11 @@ export const IntentBody = record({
   /** All carried out or none. */
   takes: list(RowTake),
   wants: list(RowWant),
+  /**
+   * How many bytes of other logs it shows at most (`shownSize`). They count once, and once more for each ask, since each is given all of them. The transition names them itself,
+   * so that whoever puts it in order and another ledger that judges it later count the same. What shows more is refused.
+   */
+  shows: u32,
   /** The statements it relies on, by their digests. */
   statements: list(id),
   /** Programs this transition adds to the ledger's: WebAssembly modules. */

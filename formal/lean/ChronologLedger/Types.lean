@@ -313,6 +313,8 @@ structure IntentBody where
   /-- On-log law-governed program admission commits, reveals, and convictions (Spec 17 §5-6). -/
   admissions : List AdmissionAct := []
   definitions : List ResourceDescriptor := []
+  /-- How many bytes of other logs it shows at most. It names them itself, so that whoever orders it and whoever judges it count the same. -/
+  shows : Nat := 0
   deriving DecidableEq
 
 def encodeIntentBody (b : IntentBody) := fields [
@@ -322,7 +324,7 @@ def encodeIntentBody (b : IntentBody) := fields [
   ("once", b.once.encode), ("signers", byteStrings b.signers), ("asks", .array (b.asks.map (·.encode))),
   ("statements", byteStrings b.statements), ("programs", byteStrings b.programs),
   ("admissions", .array (b.admissions.map (·.encode))),
-  ("definitions", .array (b.definitions.map (·.encode)))]
+  ("definitions", .array (b.definitions.map (·.encode))), ("shows", .uint b.shows)]
 
 /-- `signatures` has one place for each of the body's `signers`: none for whoever signed the entry, since that signature covers the body too. -/
 structure TransitionIntent where
@@ -347,10 +349,10 @@ def encodeStatementCore (s : StatementCore) := fields [
 def txId (b : IntentBody) := prefixedCbor "chronolog-ledger/tx/v2" (encodeIntentBody b)
 /-- The transition without who signs it and what statements it relies on, for someone to agree to
     in a statement. All of `once` is in it, so what they agreed to happens at most once. -/
-def planId (b : IntentBody) := prefixedCbor "chronolog-ledger/plan/v1" (encodeIntentBody { b with signers := [], statements := [] })
+def planId (b : IntentBody) := prefixedCbor "chronolog-ledger/plan/v1" (encodeIntentBody { b with signers := [], statements := [], shows := 0 })
 /-- Neither the signers nor the statements of a transition change its plan. -/
-theorem planId_unsigned (b : IntentBody) (signers : List PrincipalId) (digests : List Digest32) :
-    planId { b with signers, statements := digests } = planId b := rfl
+theorem planId_unsigned (b : IntentBody) (signers : List PrincipalId) (digests : List Digest32) (shows : Nat) :
+    planId { b with signers, statements := digests, shows } = planId b := rfl
 def statementDigest (s : StatementCore) := prefixedCbor "chronolog-ledger/statement/v1" (encodeStatementCore s)
 /-- The type of the statements nobody signs: what the ledger found itself. -/
 def findingType : Digest32 := sha256 "chronolog-ledger/finding/v1".toUTF8
@@ -543,13 +545,13 @@ def admittedRecord (v : CborVal) : Result AdmittedRecord := do
   let [l, m, p, cs, ms, at_, conv] ← record ["laws", "module", "proof", "claims", "marks", "admittedAtMs", "convicted"] v | throw invalid
   return ⟨← digest l, ← digest m, ← digest p, ← list digest cs, ← list digest ms, ← u64 at_, ← opt conviction conv⟩
 def intentBody (v : CborVal) : Result IntentBody := do
-  let [rs, ts, ws, as_, l, dom, o, sig, sts, progs, adms, defs, a, z] ← record ["rows", "takes", "wants", "asks", "logId", "domainId",
+  let [rs, sh, ts, ws, as_, l, dom, o, sig, sts, progs, adms, defs, a, z] ← record ["rows", "shows", "takes", "wants", "asks", "logId", "domainId",
     "once", "signers", "statements", "programs", "admissions", "definitions", "validFromMs", "validUntilMs"] v | throw invalid
   return {
     sources := ← list rowSource rs, takes := ← list rowTake ts, wants := ← list rowWant ws, asks := ← list ask as_,
     logId := ← digest l, domainId := ← domainId dom, validFromMs := ← opt u64 a, validUntilMs := ← opt u64 z, once := ← once o,
     signers := ← list digest sig, statements := ← list digest sts, programs := ← list bytes progs,
-    admissions := ← list admissionAct adms, definitions := ← list descriptor defs }
+    admissions := ← list admissionAct adms, definitions := ← list descriptor defs, shows := ← u32 sh }
 
 def signature (v : CborVal) : Result ByteArray := do
   let b ← bytes v

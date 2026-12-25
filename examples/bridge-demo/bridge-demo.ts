@@ -20,7 +20,7 @@ import {
   newOnce, newVault, pay, payExit, peerOf, showState, signTransition, sourceBy, takeClaim, VAULT_KEY, VaultBook, type IntentPlan, type LedgerTerms, type Thing,
 } from '@chronolog-ledger/kit'
 import {
-  admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, loadContract, loadLedgerProgram, openLedger, market, reconcilePeerSessions, type SettlementPolicy,
+  admitAs, createLedgerLog, createLogIdentity, LEDGER_DOMAIN, LedgerSession, loadContract, loadLedgerProgram, openLedger, market, reconcilePeerSessions, showsOf, type SettlementPolicy,
 } from '@chronolog-ledger/runtime'
 import { beginning, enter, genesisOf, give } from '@chronolog-ledger/runtime/testing'
 import type { LogSession } from '@chronolog/peer-session'
@@ -56,7 +56,7 @@ async function demoLedger(clock: { t: number }, parties: readonly LogIdentity[],
       await sync()
     },
     async write(who: LogIdentity, plan: IntentPlan, commandId: string, others: readonly LogIdentity[] = [], shown?: ShownWithKeys) {
-      const on = replicas[parties.indexOf(who)]!, transition = signTransition({ ...ref, author: on.author }, { ...plan, once: { id: newOnce(undefined, clock.t), ...plan.once } }, [who, ...others].map(keySigner))
+      const on = replicas[parties.indexOf(who)]!, transition = signTransition({ ...ref, author: on.author }, { ...plan, ...(shown ? { shows: showsOf(shown) } : {}), once: { id: newOnce(undefined, clock.t), ...plan.once } }, [who, ...others].map(keySigner))
       clock.t += 10
       const { outcome } = await enter(on, transition, { commandId, authorTimeMs: clock.t, keys: others.map(o => o.publicKey), ...(shown ? { shown } : {}) })
       await sync(replicas.slice(0, parties.length))

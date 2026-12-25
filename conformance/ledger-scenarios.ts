@@ -1,10 +1,10 @@
 import {
-  admitCommit, assetPrincipal, compareBytes, contentRef, equalBytes, FINDING, Finding, fromHex, lawsId, onceId, sha256, statementDigest, statementType, toCbor, Transaction, thingId, toHex, TransitionIntent, txId, utf8, codec,
+  admitCommit, assetPrincipal, compareBytes, contentRef, equalBytes, FINDING, Finding, fromHex, lawsId, onceId, sha256, shownSize, statementDigest, statementType, toCbor, Transaction, thingId, toHex, TransitionIntent, txId, utf8, codec,
   type AdmissionPolicy, type IntentBody, type RowTerms, type SignedStatement,
 } from '@chronolog-ledger/core'
 import { admitLawModule, commitLawCheck, convictLawModule, signLawClaim, signLawRefutation, signStatement, type Asking, type Signer, type Taking } from '@chronolog-ledger/kit'
 import {
-  alice, answer, bob, by, bySort, bytesOf, carol, coin, dave, destroy, destroyUnit, encode, fixed, give, has, LEDGER, make, makeUnit, obedient, random, Scenario, SIGNERS, tell, times, unit, unitId, YES,
+  alice, answer, bob, by, bySort, bytesOf, carol, coin, dave, destroy, destroyUnit, encode, fixed, give, has, LEDGER, make, makeUnit, obedient, random, Scenario, shownRows, SIGNERS, tell, times, unit, unitId, YES,
   type Draft, type Holding, type Plan, type Random, type Start, type StepOptions,
 } from './ledger-fixtures.js'
 
@@ -67,6 +67,13 @@ export function syntax(): Scenario[] {
   s.run('17 signers', good, over, { tamper: i => ({ body: { ...i.body, signers: some(17) }, signatures: times(17, () => i.signatures[0]!) }) })
   bad('more work than the ledger lets one ask for', over, b => { b.asks[0]!.units = Number(s.binding.maxFuel) }, asking)
   bad('as much as there are numbers for, twice', over, b => { for (const x of b.asks) x.units = 0xffff_ffff }, { ...asking, asks: [tell(CHEST), tell(SHELF)] })
+
+  // What it shows of another log it names, as many bytes as the program is given of it
+  const row = shownRows(1, 100), size = shownSize([row])
+  s.run('a byte more of another log than it says', { ...good, shown: [row], shows: size - 1 }, 'bounds:shown@1')
+  s.run('something of another log, and nothing said of it', { ...good, shown: [shownRows(0, 0)], shows: 0 }, 'bounds:shown@1')
+  s.run('as much as it says', { ...nothing, shown: [row], shows: size })
+  s.run('less than it says', { ...nothing, shows: size })
 
   const both = by(alice, bob)
   bad('signers out of order', shape, b => { b.signers.reverse() }, both)
@@ -408,6 +415,10 @@ export function counted(): Scenario[] {
   at('a program', { ...nothing, programs: [EMPTY_MODULE] }, { binding: { programs: 'open' } }, bytes => 5_000n + bytes + 40_000n)
   at('a thing that pays two and lays a row', { takes: [give(tell(CHEST, {}, { units: 7_000, reads: [NAME, OTHER] }), w.usd, 1n, bob), give(tell(CHEST), w.usd, 1n, carol), give(tell(CHEST), w.usd, 1n, CHEST, { laid: { terms: free(w.gold), form: null } })] }, {},
     bytes => 5_000n + 2n * bytes + 1_000n * 1n + 40_000n + 7_000n + 1_000n * (2n + 2n + 1n))
+  const told = [shownRows(3, 200), shownRows(0, 0)], shown = BigInt(shownSize(told))
+  at('rows of another log that nobody is told', { ...nothing, shown: told }, {}, bytes => 5_000n + bytes + shown)
+  at('rows of another log for two things', { ...nothing, asks: [tell(CHEST), tell(SHELF)], shown: told }, {}, bytes => 5_000n + 3n * (bytes + shown) + 2n * 44_000n)
+  at('room for rows that never came', { ...nothing, asks: [tell(CHEST)], shows: 70_000 }, {}, bytes => 5_000n + 2n * (bytes + 70_000n) + 44_000n)
   at('no more than its bytes', nothing, {}, bytes => 5_000n + bytes, ['bounds:exceeded@0', 'accepted'])
   const finding: SignedStatement = { core: { ...LEDGER, typeId: FINDING, signers: [], payload: Finding.encode({ kind: 'carried', input: fixed(1) }) }, signatures: [] }
   // What costs too much by its bytes alone is not even read

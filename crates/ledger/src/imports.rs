@@ -3,7 +3,7 @@
 //! Chronolog verifies the other log's steps, votes, source rule (`setSource`), Merkle proofs, and once-marks
 //! (`taker`) before calling the ledger. Here are only the checked values handed to the rules and to contracts,
 //! plus helpers for reading Ledger rows under `["tree", <topic>, <tableTag || key>]`.
-use crate::cbor::{all_of, ensure, head, write_bytes, write_text, Cbor, Malformed, Read, Reader};
+use crate::cbor::{all_of, encode, ensure, head, write_bytes, write_text, Cbor, Malformed, Read, Reader};
 use crate::ids::{Amount, DomainId, Id};
 use crate::messages::{Fields, Map};
 use crate::state::{Balance, Table, Topic};
@@ -48,6 +48,11 @@ record! {
         /// Up to when the other state has everything; None where `of` is `None`.
         through_ms: Option<u64> = "throughMs",
     }
+}
+
+/// How many bytes a transaction shows: as many as each thing that is asked is given of it.
+pub fn size(shown: &[ShownPart]) -> usize {
+    if shown.is_empty() { 0 } else { encode(&shown.to_vec()).len() }
 }
 
 /// Reads a single Chronolog path step (CBOR text, uint, or bytes).

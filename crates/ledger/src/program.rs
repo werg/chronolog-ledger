@@ -88,10 +88,10 @@ pub struct Bound {
 }
 pub fn bound(max_fuel: u64, payload: &[u8]) -> Bound {
     match open_payload(max_fuel, payload) {
-        Err((_, fuel)) => Bound { fuel, room: size::room(payload.len(), 0), uses: Uses::default(), signers: BTreeSet::new() },
+        Err((_, fuel)) => Bound { fuel, room: size::room(payload.len() as u64, 0), uses: Uses::default(), signers: BTreeSet::new() },
         Ok(x) => {
             let b = &x.transaction.intent.body;
-            Bound { fuel: work::count(b, x.bytes, &x.evidence), room: size::room(payload.len(), size::most_rows(b, x.named.looks.len())), uses: x.named.uses, signers: signers(&x.transaction, &x.evidence) }
+            Bound { fuel: work::count(b, x.bytes, &x.evidence), room: size::room(work::brings(b, payload.len()), size::most_rows(b, x.named.looks.len())), uses: x.named.uses, signers: signers(&x.transaction, &x.evidence) }
         }
     }
 }
@@ -480,7 +480,7 @@ impl Program {
                 let facts = f.maps("facts", |f| {
                     let (payload, seal) = (f.bytes("payload")?, f.bytes("seal")?);
                     let bytes = payload.len() + seal.len();
-                    Ok(if seal.is_empty() { bound(max, payload) } else { Bound { fuel: work::of_bytes(bytes, &[]), room: size::room(bytes, 0), uses: Uses::default(), signers: BTreeSet::new() } })
+                    Ok(if seal.is_empty() { bound(max, payload) } else { Bound { fuel: work::of_bytes(bytes, &[]), room: size::room(bytes as u64, 0), uses: Uses::default(), signers: BTreeSet::new() } })
                 })?;
                 f.end()?;
                 let one = |Bound { fuel, room, uses, signers }: &Bound, out: &mut Vec<u8>| {

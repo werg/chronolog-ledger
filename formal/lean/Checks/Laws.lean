@@ -353,6 +353,14 @@ applies state_by_its_word by fun (h : Goes bringsIn (at_ 3) brings) (n : look (d
 applies fuel_bounded by fun h : (transition drawsIn (at_ 2) draws).stage ≠ 1 => fuel_bounded h
 applies fuel_bounded by fun h : (transition { paysIn with author := none } first forged).stage ≠ 1 => fuel_bounded h
 applies fuel_counted by fuel_counted (c := drawsIn) (s := at_ 2) (tx := draws)
+-- What an entry shows of another log is paid for by what its body names, once and once more for the thing that is asked
+def row_ : ShownPart := ⟨.source "home", coin.resourceId, [⟨[.text "tree", .bytes (whoIs "bob")], none, some (number_ 2)⟩], some 1⟩
+def shows_ (n : Nat) : TransitionIntent := signedBy "bob" { draws.body with shows := n }
+def showsIn : BatchContext := { drawsIn with shown := [row_, row_] }
+applies shown_counted by fun h : (transition showsIn (at_ 2) (shows_ 1000)).stage ≠ 1 => shown_counted h
+#guard (transition showsIn (at_ 2) (shows_ showsIn.shownSize)).stage == 6 && 200 < showsIn.shownSize
+#guard codeOf (transition showsIn (at_ 2) (shows_ (showsIn.shownSize - 1))) == some ("bounds:shown", 1, (transition drawsIn (at_ 2) draws).fuel + 2 * (showsIn.shownSize - 1))
+#guard (transition drawsIn (at_ 2) (shows_ 1000)).fuel == (transition drawsIn (at_ 2) draws).fuel + 2000
 def raw : ByteArray := done (encodeLedgerCbor (fields [("body", encodeIntentBody makes.body), ("signatures", .array (makes.signatures.map (nullable .bytes)))]))
 def tooMany : BatchContext := { makesIn with bytes := maxCheckable + 1 }
 applies bound_holds by bound_holds (c := makesIn) (s := at_ 1) (intent := raw) (whole := true)

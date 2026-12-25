@@ -1,7 +1,7 @@
 import { codec, contentRef, Evidence, FINDING, Finding, sha256, stepInputHash, stepsRoot, TransitionIntent, utf8, type Claim, type RowTerms, type SignedStatement, type StepLeaf } from '@chronolog-ledger/core'
 import { signStatement, type Taking } from '@chronolog-ledger/kit'
 
-import { alice, answer, bob, bySort, coin, encode, fixed, give, has, LEDGER, makeUnit, obedient, Scenario, SIGNERS, tell, times, type Draft, type Plan, type StepOptions } from './ledger-fixtures.js'
+import { alice, answer, bob, bySort, coin, encode, fixed, give, has, LEDGER, makeUnit, obedient, Scenario, shownRows, SIGNERS, tell, times, type Draft, type Plan, type StepOptions } from './ledger-fixtures.js'
 import { EMPTY_MODULE, nothing } from './ledger-scenarios.js'
 
 /**
@@ -72,6 +72,11 @@ function things(): Scenario[] {
     at('16 that begin', { ...nothing, asks: times(16, () => tell(null)) }),
     at('one that lays 16 rows and pays 16', { takes: [...times(16, () => give(tell(all[0]!), money[0]!, 1n, all[0]!, { laid: { terms, form: terms } })), ...times(16, i => give(tell(all[0]!), money[1]!, 1n, ids('someone', 16)[i]!))] }),
     at('one that answers with 128 KiB', { asks: [tell(all[0]!, {}, { input: answer({ takes: times(140, () => ({ row: 0, amount: 1n, to: { kind: 'one', principalId: fixed(1) }, laid: null })) }) })] }),
+    // As much of another log as it can pay for: each of the 16 is given all of it. An entry has 16 parts of 64 rows, whose values have 4 KiB at most
+    ...[[16, 64, 20], [2, 64, 1_100], [1, 40, 4_096], [16, 0, 0]].map(([parts, rows, size]) =>
+      at(`16 asked, each shown ${parts} times ${rows} rows of ${size} bytes`, { asks: some(16).map(t => tell(t)), shown: times(parts!, i => shownRows(rows!, size!, i)) })),
+    at('1,024 rows of another log for nobody', { ...nothing, shown: times(16, i => shownRows(64, 200, i)) }),
+    at('1,024 rows of another log, and nothing said of them', { asks: some(16).map(t => tell(t)), shown: times(16, i => shownRows(64, 200, i)), shows: 0 }),
     at('16 that say nothing', { asks: some(16).map(t => tell(t, {}, { input: EMPTY_MODULE })) }),
     at('16 of a program that is none here', { ...nothing, asks: times(16, () => ({ ...tell(null), program: fixed(3) })) }),
     at('4 programs of 256 KiB', { ...nothing, programs: times(4, n => module(n, 200 << 10)) }),
