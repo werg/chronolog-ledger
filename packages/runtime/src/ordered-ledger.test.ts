@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { balanceRowPath, decodeBalance, sha256, toHex, utf8 } from '@chronolog-ledger/core'
 import { ESCROW_RIGHTS, keySigner, rightKey, signTransition } from '@chronolog-ledger/kit'
 import { decodeKernelCbor, encodeKernelCbor } from '@chronolog/peer-session'
-import { checkShown } from '@chronolog/state-tree/shown'
+import { checkShown } from '@chronolog/peer-session/shown'
 import {
   createLogIdentity, exportRecord, installLedgerCheckpoint, LEDGER_DOMAIN, openLedger, replayRecord, type LedgerSession,
 } from './index.js'

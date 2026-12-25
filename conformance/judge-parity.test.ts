@@ -98,7 +98,7 @@ it('finds what an honest member shows, and nothing else that is one value away f
   fabricated.rows = fabricated.rows.map(r => ({ ...r, value: Uint8Array.of(9) }))
   const fakeHome = w.home.state.with([...stateKey(w.vault.thing, utf8('fake')), Uint8Array.of(9)])
   const dishonest = new History(w.away.rules, w.away.state, w.away.now, () => fakeHome)
-  const badEntry = enter(w.away.ref, Transaction.encode(could), w.away.author!, w.away.now)
+  const badEntry = enter(w.away.ref, Transaction.encode(could), w.away.signers[0]!, w.away.now)
   expect(dishonest.add(could, { atMs: w.away.now, entry: badEntry, shown: [fabricated] }).ok).toBe(true)
   const badShown = dishonest.showStep(dishonest.claim(0, 1, w.away.now), 0)
   expect(holds(w.home, Finding.encode(badShown.finding), Evidence.encode(badShown.evidence))).toBe(false)

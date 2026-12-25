@@ -17,7 +17,7 @@ import { equalBytes, stateRowPath, toHex } from '@chronolog-ledger/core'
 import { committeePolicy } from '@chronolog-ledger/runtime'
 import { encodeKernelCbor } from '@chronolog/peer-session'
 import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
-import { checkShown, firstRecord, type SourceRule } from '@chronolog/state-tree/shown'
+import { checkShown, firstRecord, type SourceRule } from '@chronolog/peer-session/shown'
 import { draftAgreement, fund, identity, openPurchase, paidTo, payout, settleEscrowed, QUIET_MS } from '../escrow-demo/escrow-demo.js'
 
 function ensure(condition: unknown, message: string): asserts condition {

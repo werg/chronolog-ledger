@@ -99,6 +99,7 @@ await cp(join(root, 'LICENSE'), join(out, 'LICENSE'))
 await cp(join(source, 'README.md'), join(out, 'README.md'))
 const { name, version, description } = manifest
 await writeFile(join(out, 'package.json'), JSON.stringify({ name, version, description, license: 'MIT', type: 'module',
+  publishConfig: { access: 'public' },
   repository: { type: 'git', url: 'git+https://github.com/werg/chronolog-ledger.git' }, engines: { node: '>=22' },
   exports: { ...Object.fromEntries(names.map(n => [n, { types: `./types/ledger/src/${entry(n)}.d.ts`, default: `./${entry(n)}.mjs` }])),
     // What a new ledger's log names as its program, and the contracts of the kit; a page's own files take them from here

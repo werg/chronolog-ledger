@@ -1,0 +1,127 @@
+name: Release and publish
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Build and publish @chronolog/ledger to npm via OIDC (set false for dry-run)'
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref }}
+  queue: max
+
+permissions:
+  contents: read
+
+jobs:
+  release-plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      publish: ${{ steps.version.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          fetch-depth: 0
+      - id: version
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          version=$(jq -er .version packages/ledger/package.json)
+          status=$(curl --silent --show-error --retry 3 --output /dev/null --write-out '%{http_code}' "https://registry.npmjs.org/@chronolog%2fledger/$version")
+          if [[ "$status" == 404 ]]; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  build-and-verify:
+    needs: release-plan
+    if: needs.release-plan.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install Rust wasm32 target
+        run: rustup target add wasm32-unknown-unknown
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Build and verify reproducible WASM modules
+        run: pnpm wasm:check
+      - name: Run Rust workspace tests
+        run: cargo test --manifest-path crates/Cargo.toml --release
+      - name: Run TypeScript typecheck and tests
+        run: |
+          pnpm typecheck
+          LEDGER_RUST_BUILT=1 pnpm test
+      - name: Pack and verify @chronolog/ledger
+        run: pnpm package --output artifacts/package
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: artifacts/package/chronolog-ledger-*.tgz
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ledger-package-${{ github.sha }}
+          path: artifacts/package/chronolog-ledger-*.tgz
+          if-no-files-found: error
+          retention-days: 90
+
+  publish-npm:
+    needs: [release-plan, build-and-verify]
+    if: (needs.release-plan.outputs.publish == 'true' || (github.event_name == 'workflow_dispatch' && inputs.publish)) && github.repository == 'werg/chronolog-ledger' && github.ref == 'refs/heads/main'
+    environment: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ledger-package-${{ github.sha }}
+          path: evidence
+      - name: Publish @chronolog/ledger via GitHub OIDC
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global npm@11.15.0 --ignore-scripts --registry=https://registry.npmjs.org
+          archives=(evidence/chronolog-ledger-*.tgz)
+          test "${#archives[@]}" -eq 1
+          archive="${archives[0]}"
+          name=$(tar -xOzf "$archive" package/package.json | jq -er .name)
+          version=$(tar -xOzf "$archive" package/package.json | jq -er .version)
+          integrity="sha512-$(openssl dgst -sha512 -binary "$archive" | openssl base64 -A)"
+          url="https://registry.npmjs.org/${name//\//%2f}/${version}"
+          status=$(curl --silent --show-error --retry 3 --output existing.json --write-out '%{http_code}' "$url")
+          case "$status" in
+            200)
+              [[ "$(jq -er '.dist.integrity' existing.json)" == "$integrity" ]] || exit 1
+              echo "Already published and verified: ${name}@${version}"
+              ;;
+            404)
+              flags=()
+              if [[ "$version" == *-* ]]; then flags+=(--tag next); fi
+              echo "Publishing ${name}@${version}"
+              if ! npm publish "$archive" --access public "${flags[@]}" --registry=https://registry.npmjs.org; then
+                echo "::error::Failed to publish ${name}@${version} via OIDC. Run 'npm publish $archive --access public' once from a logged-in npm account and attach Trusted Publisher (werg/chronolog-ledger -> release.yml) on https://www.npmjs.com/package/@chronolog/ledger/access."
+                exit 1
+              fi
+              ;;
+            *)
+              echo "Unexpected registry status $status"
+              exit 1
+              ;;
+          esac
