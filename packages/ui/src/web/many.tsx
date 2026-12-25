@@ -8,6 +8,8 @@ import { Chevron, Grip } from './plain.js'
 import { useHeld, type Parts } from './screen.js'
 
 const ROW = { rowHeight: 44 }, TWO = { estimatedRowHeight: 58 }, CARD = { estimatedRowHeight: 64, gap: 8, padding: 8 }, CELLS = { rowHeight: 40, headingHeight: 38 }
+/** A list is as high as what is in it, up to what fits on a screen. Only the rows that are seen are drawn, so the browser can't know that by itself. `each`: a guess for rows of any height. */
+const high = (rows: number, each: number, more = 2) => ({ height: `min(${Math.max(rows, 1) * each + more}px, 460px, 62vh)` })
 const text = async (items: readonly DropItem[], type: string): Promise<string | null> => { const it = items.find(i => i.kind === 'text' && i.types.has(type)); return it?.kind === 'text' ? it.getText(type) : null }
 const idOf = <T extends { readonly key: string }>(xs: readonly T[]) => xs.map(x => ({ ...x, id: x.key }))
 
@@ -46,7 +48,8 @@ const branch = (n: Branch) => <TreeItem id={n.id} textValue={n.label}>
 export const many = {
   items({ props: { label, items }, say }) {
     const all = useMemo(() => idOf(items), [items])
-    return <Virtualizer layout={ListLayout} layoutOptions={items.some(i => i.detail !== null) ? TWO : ROW}><GridList className="ui-items" aria-label={label} items={all} onAction={key => say(['opened', String(key)])} renderEmptyState={() => <p className="ui-quiet">Nothing here</p>}>
+    const two = items.some(i => i.detail !== null)
+    return <Virtualizer layout={ListLayout} layoutOptions={two ? TWO : ROW}><GridList className="ui-items" style={high(items.length, two ? TWO.estimatedRowHeight : ROW.rowHeight)} aria-label={label} items={all} onAction={key => say(['opened', String(key)])} renderEmptyState={() => <p className="ui-quiet">Nothing here</p>}>
       {i => <GridListItem className="ui-item" id={i.id} textValue={i.title}><span>{i.title}</span>{i.detail !== null && <small>{i.detail}</small>}</GridListItem>}
     </GridList></Virtualizer>
   },
@@ -67,7 +70,7 @@ export const many = {
   },
   table({ props: { label, columns, rows, sorted }, say }) {
     const all = useMemo(() => idOf(rows), [rows]), heads = useMemo(() => idOf(columns), [columns])
-    return <div className="ui-table"><Virtualizer layout={TableLayout} layoutOptions={CELLS}><Table aria-label={label} onRowAction={key => say(['opened', String(key)])} onSortChange={s => say(['sorted', String(s.column)])}
+    return <div className="ui-table"><Virtualizer layout={TableLayout} layoutOptions={CELLS}><Table aria-label={label} style={high(rows.length, CELLS.rowHeight, CELLS.headingHeight + 2)} onRowAction={key => say(['opened', String(key)])} onSortChange={s => say(['sorted', String(s.column)])}
       {...(sorted ? { sortDescriptor: { column: sorted.column, direction: sorted.down ? 'descending' as const : 'ascending' as const } } : {})}>
       <TableHeader columns={heads}>{c => <Column id={c.id} isRowHeader={c.id === columns[0]!.key} allowsSorting className={c.isNumber ? 'ui-number' : ''}>{({ sortDirection }) => <span>{c.label}{sortDirection !== undefined && <span aria-hidden>{sortDirection === 'descending' ? ' ↓' : ' ↑'}</span>}</span>}</Column>}</TableHeader>
       <TableBody items={all} renderEmptyState={() => <p className="ui-quiet">Nothing here</p>}>{r => <Row id={r.id} columns={heads}>{c => { const i = columns.findIndex(x => x.key === c.id); return <Cell className={c.isNumber ? 'ui-number' : ''}>{r.cells[i] ?? ''}</Cell> }}</Row>}</TableBody>

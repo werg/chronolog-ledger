@@ -12,7 +12,8 @@
     "./style.css": "./src/web/style.css",
     "./release": "./src/release.ts",
     "./lean": "./src/lean.ts",
-    "./build": "./src/build.ts"
+    "./build": "./src/build.ts",
+    "./try": "./src/try.ts"
   },
   "dependencies": {
     "@chronolog/peer-session": "0.4.1",

@@ -3,33 +3,42 @@
  * An app by itself, with nothing around it: a log in this Worker's memory, with the app's rules, and two people with a device each. It is for trying an app out, and for tests in a
  * browser. What it runs is what a page runs (`provedApp`); only the log's service is here too, and forgets everything with the tab.
  */
-import { admitAs, committeePolicy, createLogIdentity } from '@chronolog/peer-session'
+import { admitAs, committeePolicy, createLogIdentity, type DomainOptions } from '@chronolog/peer-session'
 import { MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/kernel'
 import { createLog, LogApplicationSession, LogService, serveLogApplication, type LogOwnerPort } from '@chronolog/peer-session/log-service'
 import type { AppModule } from './app.js'
 import { bindRules } from './bind.js'
-import { bundled, ofTopic, provedApp } from './device.js'
+import { bundled, ofTopic, provedApp, type MakeWorld, type WorkerContext } from './device.js'
 import { bindReleases, release, released } from './release.js'
 
 export interface Given { readonly checker: Uint8Array; readonly spec: Uint8Array; readonly release: Uint8Array }
+/** What an app is over here. `domains`: those that its log has beside the one for releases. `setUp`: with the first person's device, before the others know of anything. */
+export interface TryWorld {
+  readonly domains: readonly DomainOptions[]
+  setUp(app: LogApplicationSession, people: readonly LogIdentity[]): Promise<MakeWorld<WorkerContext & { readonly identity: LogIdentity }>>
+}
+type LogIdentity = ReturnType<typeof createLogIdentity>
+/** A topic with the rules of the app (`Ui.Rules`). */
+export const overTopic = (topic: string, reducer: string): TryWorld => ({ domains: [{ domain: 'tried', topics: [topic] }], async setUp(app) { await bindRules(app, topic, reducer); return ofTopic(topic) } })
 const RELEASES = 'releases'
 /** What a tab asks for: the device of the first or the second person, over this port. */
 export interface Ask { readonly person: 0 | 1; readonly port: MessagePort }
 
 /** `release`: what a log asks of releases and one of them, to go the whole way that a page's app goes. Without it nobody checks the app. */
-export async function tryApp(lean: AppModule, reducer: string, { topic, module, release: given }: { readonly topic: string; readonly module: string; readonly release?: Given }, quickJs: Uint8Array): Promise<void> {
+export async function tryApp(lean: AppModule, over: TryWorld, { module, release: given }: { readonly module: string; readonly release?: Given }, quickJs: Uint8Array): Promise<void> {
   const asked: Ask[] = []
   let answer = (ask: Ask): void => { asked.push(ask) }
   self.onmessage = (event: MessageEvent<Ask>) => answer(event.data)
   const wasmModule = await WebAssembly.compile(quickJs as BufferSource), people = [createLogIdentity(), createLogIdentity()] as const, host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
-  const genesis = await createLog(host, { creator: people[0], finality: committeePolicy([people[0].publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(people[1].id, 'writer'), domains: [{ domain: 'app', topics: [topic, RELEASES], isDefaultDomain: true }] })
+  const genesis = await createLog(host, { creator: people[0], finality: committeePolicy([people[0].publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(people[1].id, 'writer'), domains: [{ domain: 'app', topics: [RELEASES], isDefaultDomain: true }, ...over.domains] })
   const apps = await Promise.all(people.map(async identity => LogApplicationSession.open({
     genesis, host, identity, store: new MemoryBytesStore(), sandbox: new QuickJsSandbox({ wasmModule }), syncIntervalMs: 200, checkpoints: { trust: 'none', publishEvery: 0 },
   })))
-  await apps[0]!.sync(); await bindRules(apps[0]!, topic, reducer)
+  await apps[0]!.sync()
+  const world = await over.setUp(apps[0]!, people)
   if (given) { await bindReleases(apps[0]!, RELEASES, given.checker, given.spec); await release(apps[0]!, RELEASES, '1'.repeat(32), given.release) }
   await apps[0]!.sync(); await apps[1]!.sync()
-  const served = await Promise.all(apps.map(app => provedApp(given ? released(RELEASES, module) : bundled(lean), ofTopic(topic))({ app })))
+  const served = await Promise.all(apps.map((app, i) => provedApp(given ? released(RELEASES, module) : bundled(lean), world)({ app, identity: people[i]! })))
   answer = ({ person, port }) => { serveLogApplication(apps[person]!, port as unknown as LogOwnerPort, { access: 'admin', extensions: served[person] as never }) }
   asked.splice(0).forEach(answer)
 }

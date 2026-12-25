@@ -16,7 +16,7 @@ import { createServer } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { gunzipSync, gzip, gzipSync } from 'node:zlib'
-import { catalogueOf, namesOf, programOf, typesOf } from '../src/app.js'
+import { catalogueOf, makeApp, namesOf, programOf, typesOf } from '../src/app.js'
 import { buildTry } from '../src/build.js'
 import { check, leanProgram } from '../src/lean.js'
 import { pack } from '../src/pack.js'
@@ -56,7 +56,10 @@ try {
     await save('Ui.program', program)
     await writeFile(catalogueFile, typesOf(catalogueOf(new TextDecoder().decode(program))))
   } else if (command === 'try') {
-    const files = await buildTry({ program: new TextDecoder().decode(await take(module)), module, title })
+    const program = new TextDecoder().decode(await take(module))
+    // An app that signs is over a ledger here. Its rules are only loaded for that
+    const over = makeApp(program, module).reducer === null ? { module: fileURLToPath(new URL('../../page/src/try.ts', import.meta.url)), files: { rules: await (await import('../../runtime/src/index.js')).loadLedgerProgram() } } : null
+    const files = await buildTry({ program, module, title, ...(over ? { over } : {}) })
     const server = createServer((request, response) => {
       const name = (request.url ?? '/').slice(1) || 'index.html', body = Object.hasOwn(files, name) ? files[name as keyof typeof files] : undefined
       response.writeHead(body === undefined ? 404 : 200, { 'content-type': name.endsWith('.html') ? 'text/html' : 'text/javascript', 'cache-control': 'no-store' }).end(body ?? '')

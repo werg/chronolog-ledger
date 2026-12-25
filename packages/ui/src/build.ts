@@ -26,6 +26,8 @@ export interface TryAsked {
   readonly program: string
   readonly module: string
   readonly title: string
+  /** For an app over something else than a topic with its rules: a module that exports `over`, a function from `files` to a `TryWorld`. */
+  readonly over?: { readonly module: string; readonly files: Readonly<Record<string, Uint8Array>> }
   /** `Board.spec.json` and `Board.release`, to have the log check it as a page's log does. */
   readonly release?: { readonly spec: Uint8Array; readonly release: Uint8Array }
 }
@@ -54,10 +56,11 @@ export async function buildPage({ module, topic, releases }: PageAsked): Promise
 
 /** The app by itself (`tryApp`): two people's screens on one page, on a log that is only there. Any server of files will do. */
 export async function buildTry(asked: TryAsked): Promise<Readonly<Record<'index.html' | 'worker.mjs' | 'page.mjs', string>>> {
-  const made = makeApp(asked.program, asked.module), given = asked.release, quickJs = createRequire(import.meta.url).resolve('@jitl/quickjs-ng-wasmfile-release-sync/wasm'), css = await readFile(here('./web/style.css'), 'utf8')
+  const made = makeApp(asked.program, asked.module), given = asked.release, { over } = asked, quickJs = createRequire(import.meta.url).resolve('@jitl/quickjs-ng-wasmfile-release-sync/wasm'), css = await readFile(here('./web/style.css'), 'utf8')
+  if (made.reducer === null && !over) throw new Error(`${asked.module} is over no topic of its own, so it has to be said what it is over`)
   const [worker, page] = await Promise.all([
-    bundle(`import * as lean from 'made:device'\nimport reducer from 'made:reducer'\nimport quickJs from ${JSON.stringify(quickJs)}\nimport { tryApp } from './try.js'\n${given ? "import checker from 'made:checker'\nimport spec from 'made:spec'\nimport release from 'made:release'\n" : ''}await tryApp(lean, reducer, { topic: 'app', module: ${JSON.stringify(asked.module)}${given ? ', release: { checker, spec, release }' : ''} }, quickJs)`,
-      { ...(given ? { ...given, checker: await checker() } : {}), device: made.device, reducer: `export default ${JSON.stringify(made.reducer)}` }),
+    bundle(`import * as lean from 'made:device'\n${over ? `import { over } from ${JSON.stringify(over.module)}\n${Object.keys(over.files).map((name, i) => `import f${i} from ${JSON.stringify(`made:${name}`)}\n`).join('')}` : "import reducer from 'made:reducer'\n"}import quickJs from ${JSON.stringify(quickJs)}\nimport { overTopic, tryApp } from './try.js'\n${given ? "import checker from 'made:checker'\nimport spec from 'made:spec'\nimport release from 'made:release'\n" : ''}await tryApp(lean, ${over ? `over({ ${Object.keys(over.files).map((name, i) => `${JSON.stringify(name)}: f${i}`).join(', ')} })` : "overTopic('app', reducer)"}, { module: ${JSON.stringify(asked.module)}${given ? ', release: { checker, spec, release }' : ''} }, quickJs)`,
+      { ...(given ? { ...given, checker: await checker() } : {}), ...over?.files, device: made.device, reducer: `export default ${JSON.stringify(made.reducer)}` }),
     bundle(`import { tryPage } from './try-page.js'\nawait tryPage(new Worker('./worker.mjs', { type: 'module' }), [document.getElementById('a'), document.getElementById('b')])`)])
   const title = asked.title.replace(/[&<>]/gu, c => `&#${c.charCodeAt(0)};`)
   return { 'worker.mjs': worker, 'page.mjs': page, 'index.html': `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><style>${css}
