@@ -10,7 +10,7 @@ import { equalBytes, IntentBody, prefixedHash, principalId, toHex, topic } from 
 import { newOnce } from '@chronolog-ledger/kit'
 import { LedgerSession } from '@chronolog-ledger/runtime/page'
 import type { WorkerContext } from '../worker.js'
-import type { Lean, Value } from './translate.js'
+import type { Lean, Value } from '@chronolog-ledger/ui/translate'
 
 /** What `translate` has to make of an export for a page of somebody's money. */
 export const MONEY = {

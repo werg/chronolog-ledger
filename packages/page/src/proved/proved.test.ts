@@ -11,7 +11,7 @@ import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics, LedgerSession, loadL
 import { genesisOf } from '@chronolog-ledger/runtime/testing'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { MONEY, provedPage, ProvedPage, type About, type Did, type Drawn, type Known, type Outcome, type Shown } from './device.js'
-import { translate, type Lean } from './translate.js'
+import { translate, type Lean } from '@chronolog-ledger/ui/translate'
 
 // `formal/pages/run/export.sh` makes it: the terms that a proof checker reads
 const EXPORT = new URL('../../../../formal/pages/out/pages.export', import.meta.url)
@@ -20,7 +20,7 @@ beforeAll(async () => {
   text = await readFile(EXPORT, 'utf8')
   const dir = await mkdtemp(join(tmpdir(), 'proved-page-'))
   const load = async (name: string, quick: boolean): Promise<Lean> => {
-    await writeFile(join(dir, name), translate(text, [...MONEY.roots, 'Money.page', 'Cheat.page', 'Money.amount', 'Money.typed'], MONEY.types, { quick }))
+    await writeFile(join(dir, name), translate(text, { roots: [...MONEY.roots, 'Money.page', 'Cheat.page', 'Money.amount', 'Money.typed'], types: MONEY.types }, { quick }).code)
     return await import(/* @vite-ignore */ join(dir, name)) as Lean
   }
   try { [lean, slow] = [await load('quick.mjs', true), await load('slow.mjs', false)] } finally { await rm(dir, { recursive: true }) }
@@ -75,8 +75,8 @@ describe('what Lean computes', () => {
     const lines = text.split('\n'), name = lines.map(l => l.startsWith('{"in":') && JSON.parse(l)).find(l => l && l.str?.pre === 0 && l.str.str === 'Decidable').in
     const at = lines.findIndex(l => l.startsWith('{"inductive"') && JSON.parse(l).inductive.types[0].name === name), it = JSON.parse(lines[at]!)
     it.inductive.ctors[0].numFields = 1; lines[at] = JSON.stringify(it)
-    expect(() => translate(lines.join('\n'), ['Money.page'], [])).toThrow('Decidable has another form')
-    expect(() => translate(text, ['Money.nothing'], [])).toThrow('isn\'t in the export')
+    expect(() => translate(lines.join('\n'), { roots: ['Money.page'], types: [] })).toThrow('Decidable has another form')
+    expect(() => translate(text, { roots: ['Money.nothing'], types: [] })).toThrow('isn\'t in the export')
   })
 })
 

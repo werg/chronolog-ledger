@@ -16,6 +16,7 @@
       "@chronolog-ledger/runtime/topics": ["./packages/runtime/src/topics.ts"],
       "@chronolog-ledger/runtime/testing": ["./packages/runtime/src/testing.ts"],
       "@chronolog-ledger/page/*": ["./packages/page/src/*.ts"],
+      "@chronolog-ledger/ui/*": ["./packages/ui/src/*.ts"],
       "@chronolog-ledger/page": ["./packages/page/src/client.ts"],
       "@chronolog-ledger/runtime": ["./packages/runtime/src/index.ts"]
     }
