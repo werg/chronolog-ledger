@@ -34,7 +34,7 @@ export interface Signature { readonly publicKey: Uint8Array; readonly signature:
  */
 export interface LedgerCalls {
   status(): Promise<LedgerStatus>
-  /** The page's owner makes the ledger, once: its rules (`ledger.wasm` of `buildPageFiles`, or a program of their own), what there is from the start, and the contracts, such as `account.wasm`. */
+  /** The page's owner makes the ledger, once: its rules (`@chronolog/ledger/ledger.wasm`, or a program of their own), what there is from the start, and the contracts, such as `account.wasm`. */
   setUp(program: Uint8Array, genesis?: GenesisForm): Promise<LedgerStatus>
   assets(): Promise<Asset[]>
   /** What a principal's accounts hold, by resource id (hex). */

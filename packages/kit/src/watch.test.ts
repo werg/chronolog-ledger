@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { balanceKey, toHex, Transaction, transactionHash } from '@chronolog-ledger/core'
 import { closeVault, deposit, leaveClaims, payExit, returnDeposit, showState, takeClaim } from './bridge.js'
 import { askAbout, closeQuestion, leastWait, postKey, request, withdraw, type Asks } from './watch.js'
-import { A, B, BOND, C, DAY, FEE, name, P, World } from './watch-world.js'
+import { A, B, BOND, C, DAY, FEE, name, P, World } from './watch.fixture.js'
 
 const LATE = 'ask:no(10)', EARLY = 'ask:no(11)', NOT_FOUND = 'ask:no(12)', BAD = 'ask:no(9)', NOT_THERE = 'ask:no(4)', NOT_KNOWN = 'ask:no(3)'
 

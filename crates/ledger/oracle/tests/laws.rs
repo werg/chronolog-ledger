@@ -2,7 +2,7 @@
 mod common;
 use common::*;
 use ledger::admission::{
-    admit_claim_type, admit_refute_type, encode_claim_payload, AdmissionAct, AdmissionPolicy, AdmitRefutePayload, CheckerClaim,
+    admit_claim_type, admit_refute_type, AdmissionAct, AdmissionPolicy, AdmitClaimPayload, AdmitRefutePayload, CheckerClaim,
 };
 use ledger::cbor::Canonical;
 use ledger::ids::{admit_commit, admitted_id};
@@ -118,7 +118,7 @@ fn law_governed_contract_admission_and_conviction() {
         let core = StatementCore {
             log_id: place_with_policy.log,
             type_id: admit_claim_type(),
-            payload: encode_claim_payload(laws, module_id, proof, marks, true),
+            payload: Canonical::new(encode(&AdmitClaimPayload { laws, marks, proof, module: module_id, passed: true }).into()).unwrap(),
             signers: vec![checker],
             domain_id: DomainId::new(&place_with_policy.domain).unwrap(),
         };

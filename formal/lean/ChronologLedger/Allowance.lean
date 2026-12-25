@@ -1,7 +1,8 @@
 /-!
 # Free units per window (`spend`)
 
-Models Chronolog's `rust/core/tree/src/allowance.rs` (`packages/kernel/src/allowance.ts`) and proves its laws:
+Models Chronolog's `rust/core/tree/src/allowance.rs` (`packages/kernel/src/allowance.ts`) and proves its laws.
+No rule of the ledger uses it yet: it is there for the free payments of Spec 13 §8 and Spec 14 §3.
 - Each call grants at most `units` and never exceeds `most` in its window (`spend_bounds`).
 - Asking with `0` units leaves the stored row unchanged (`spend_zero_unchanged`).
 - Splitting or combining spends inside one window grants the exact same total free units (`spend_same_window_additive`).

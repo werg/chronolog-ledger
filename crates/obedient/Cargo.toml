@@ -8,4 +8,4 @@ description = "For the suites: a program that answers whatever it is asked to an
 crate-type = ["cdylib"]
 
 [dependencies]
-contract = { path = "../../contract" }
+contract = { path = "../contract" }

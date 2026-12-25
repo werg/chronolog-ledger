@@ -1,6 +1,6 @@
 /** What `scripts/package.ts` runs against the packed archive alone: a payment, a contract, the program a log takes and every entry. */
 import { encodeBalance, fromHex, LEDGER_DOMAIN, ledgerConfig, LedgerSession, Payload, toHex, Transaction } from '@chronolog/ledger'
-import { computeWorkFee, ESCROW_RIGHTS, estimateFeeWithAllowance, rightKey, byRight, escrow, pay, setAside, spendAllowance } from '@chronolog/ledger/kit'
+import { ESCROW_RIGHTS, rightKey, byRight, escrow, pay, setAside } from '@chronolog/ledger/kit'
 import { admitAs, checkProcessResult, createLedgerLog, createLogIdentity, LedgerState as NodeLedgerState, loadContract, loadLedgerProgram, openLedger, personal, ResultChecker } from '@chronolog/ledger/node'
 import {
   balanceKey, boundOf, enter, entered, firstFalseStep, History, isSo, LedgerState, markKey, rowKey, rulesOf, stateKey, stepEntered, stepLeaf, topic,
@@ -35,9 +35,6 @@ const directRules = rulesOf(TEST_LEDGER, ledgerConfig({ maxFuel: 10_000_000n, pr
 const sampleTx = ledger.transaction(send(1n))
 const directBound = boundOf(directRules, Payload.encode({ transaction: Transaction.encode(sampleTx), evidence: [] }))
 need(directBound.fuel > 0n && directBound.room > 0n, 'boundOf did not return positive fuel and room')
-// Kit allowance / fee preview helpers
-const preview = estimateFeeWithAllowance({ row: null, atMs: 1_000_000n, units: 10_000n, windowMs: 60_000n, most: 4_000n, pricePerMillion: 1_000n })
-need(preview !== null && preview.spent.free === 4_000n && preview.chargeableUnits === 6_000n && preview.fee === 6n, 'allowance preview mismatch')
 type _CheckProgramTypes = [Entered, HeldStep, Outcome, ShownFinding]
 const _checkTypes: _CheckProgramTypes | null = null
 void _checkTypes
@@ -51,7 +48,7 @@ await replica.bind(await loadLedgerProgram())
 need(await replica.refusal() === null && toHex((await replica.terms()).logId) === genesis.logId, 'the shipped program does not answer')
 need([
   LedgerSession, ledgerClient, ledgerExtension, setAside, LEDGER_DOMAIN,
-  checkProcessResult, ResultChecker, spendAllowance, computeWorkFee,
+  checkProcessResult, ResultChecker,
   rowKey, markKey, stateKey, topic, isSo, History, firstFalseStep, enter, entered, stepEntered, stepLeaf,
 ].every(Boolean), 'an entry is empty')
-console.log('consumer: a payment, a refused one, an escrow, /program exports, allowance preview and a ledger on a log ran from the archive')
+console.log('consumer: a payment, a refused one, an escrow, /program exports and a ledger on a log ran from the archive')

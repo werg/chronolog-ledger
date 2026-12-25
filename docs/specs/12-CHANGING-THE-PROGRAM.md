@@ -1,14 +1,14 @@
 # How a ledger that is in use changes its program
 
-Status: design for review, 23 December 2026. Nothing here is built. It belongs in the first release that pages keep real ledgers with.
+Status: design for review, 23 December 2026. **Built:** a replica runs whatever program its log binds (§2, rule 1), and the state goes over as it is (rule 2; `LedgerSession.change`, Spec 00 §3.2). The rest is not. It belongs in the first release that pages keep real ledgers with.
 
 It rests on [11-BATCH-PROGRAMS.md](11-BATCH-PROGRAMS.md): the ledger's rules are a WebAssembly module, which is content of the log, and its state is a root.
 
-> **Will change with [Spec 13](13-people.md)** (persons and their devices, a transaction's new form, its price, freezing by asset): its §16 lists what in this page. That is written in here when the Rust rules, which are made for it, replace the TypeScript ones.
+> **Will change with [Spec 13](13-people.md)** (persons and their devices, a transaction's new form, its price, freezing by asset): its §16 lists what in this page. That is written in here when persons are built.
 
 ## 1. The problem
 
-A ledger's binding names the hash of its program. A replica today refuses every ledger that names another program than the one its own code brings (`LEDGER_PROGRAM_UNSUPPORTED`), and it judges every binding the ledger ever had, not only the last (`registrationRefusal`, `packages/runtime/src/ledger-session.ts`). So the first new version of the rules makes every existing ledger unreadable for whoever has it, and rebinding does not help. That is no way to keep somebody's money.
+A ledger's binding names the hash of its program. When this was written a replica refused every ledger that named another program than the one its own code brought, so the first new version of the rules would have made every existing ledger unreadable for whoever had it. That is no way to keep somebody's money. Today a replica runs any program that answers by the ledger's interfaces, and says `LEDGER_INTERFACE_UNKNOWN` of any other (`LedgerSession.refusal`). What is still missing is what holders can rely on when the rules change.
 
 ## 2. The rule
 

@@ -1,0 +1,5 @@
+[package]
+name = "mandate"
+version = "0.1.0"
+edition = "2021"
+description = "The base of a pooled fund whose strategies trade under a loss limit, about which the laws are proved"

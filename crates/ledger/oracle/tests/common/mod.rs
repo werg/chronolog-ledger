@@ -12,10 +12,10 @@ pub use ledger::program::Payload;
 pub use ledger::rows::{Goes, Laid, Source, Take, Terms, Until, Want};
 pub use ledger::state::{Balance, Rows, State, Table, Topic};
 pub use ledger::types::*;
-pub use ledger_oracle::host::{sign, Fact, Place, MODULE};
+pub use ledger_oracle::host::{Fact, Place, MODULE};
 pub use ledger_oracle::world::{Ran, World};
 pub use ledger_oracle::things::module;
-pub use ledger_oracle::{double, entries, things, Double};
+pub use ledger_oracle::{double, entries, sign, things, Double};
 pub use std::rc::Rc;
 
 pub type Bytes = Rc<[u8]>;

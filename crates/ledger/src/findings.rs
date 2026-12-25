@@ -111,8 +111,8 @@ pub fn is_step(root: &Id, count: u64, index: u64, leaf: &StepLeaf, path: &[Id]) 
 
 record! {
     /// That `count` steps, committed to by `steps`, lead by `rules` from the state `from` to the state `to`,
-    /// which a committee signed as the one at `through_ms`. `from_ms` and `to_ms` are the times of the last step
-    /// by either, which is what the times of later steps go by: a committee can sign a state long after
+    /// for which its signers stand as the one at `through_ms`. `from_ms` and `to_ms` are the times of the last step
+    /// by either, which is what the times of later steps go by: signers can sign a state long after
     /// its last step, and that must not shut out what people do meanwhile.
     Claim {
         to: Id = "to",

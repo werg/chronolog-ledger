@@ -11,7 +11,7 @@
 
 ## 1. Whose word a vault takes
 
-A vault ([Spec 06 §3](06-COMPOSITION-AND-MINIMAL-CORE.md)) goes by a committee's word, or by that of a thing on its own ledger: a **watch**. That is the only difference between the two, so there is one kind of vault.
+A vault ([Spec 06 §2](06-COMPOSITION-AND-MINIMAL-CORE.md)) goes by the word of the other ledger's signers (a source), or by that of a thing on its own ledger: a **watch**. That is the only difference between the two, so there is one kind of vault.
 
 | | A committee | A watch |
 |---|---|---|
@@ -65,7 +65,6 @@ A **finding** is a statement (Spec 03) that nobody signed. The kernel accepts a 
 
 | Finding | Says | Evidence |
 |---|---|---|
-| `Signed {log, domain, committee, root, throughMs}` | more than two thirds of that committee signed that state | attestation, certificate, committee |
 | `Step {claim, index}` | step `index` of the claim follows its rules, from the state after the step before to the state the claim says comes after it | the two leaves and their paths, the step's input, a witness |
 | `Data {claim}` | the transaction carries all the claim's steps | every step's input, and the state and clock after it |
 | `Refused {rules, root, atMs, input}` | by those rules, that state refuses that transaction at that time | the transaction, a witness |
@@ -73,7 +72,7 @@ A **finding** is a statement (Spec 03) that nobody signed. The kernel accepts a 
 
 This is the line between *what* is shown and *how*. The watch asks for the finding; the kernel decides what convinces it. A validity proof can later become other evidence for the same findings. The watch and the vaults would not change, nor the money in them.
 
-* **The away ledger's own program judges.** `Step` and `Refused` hand the module that the claim's rules name, by its hash, the witness and the transaction, and it answers with an outcome and the roots after it ([11](11-BATCH-PROGRAMS.md), `judge`). Home doesn't need to know what the away ledger's transactions look like, but for the imports of home itself.
+* **The away ledger's own program judges.** `Step` and `Refused` hand the module that the claim's rules name, by its hash, the witness and the transaction, and it answers with an outcome and the roots after it ([11](11-BATCH-PROGRAMS.md), `judge`). Home doesn't need to know what the away ledger's transactions look like, but for the rows of home that they bring.
 * **Last of all.** Findings are checked after everything else has accepted, so an entry refused for another reason costs no replica a run.
 * **What a shown step rests on at home.** If the step brings a row of home's state, such as a deposit, home looks up whether that is so. The places it looks are among the topics of the transaction that brings the evidence, though it doesn't name them itself: they follow from the evidence, and so from the payload alone. Whoever orders transactions sees them there like all others.
 * **No finding inside a finding.** A step whose own transaction rests on one cannot be shown. A checkable ledger refuses such transactions itself.
@@ -154,8 +153,8 @@ A change of the program ([Spec 12](12-CHANGING-THE-PROGRAM.md)) changes the rule
 | Roles | the rules know none | nothing |
 | Statements, keys | their own signatures and hashes | nothing |
 | A row of home's state, such as a deposit | home looks at its own state: that thing says exactly that there now. The certificate alone is not enough | nothing. Not even home's own quorum can invent a deposit |
-| Anything else about home (a balance, an unused import) | it counts as not so, since it changes, and home could not look it up later | nothing |
-| Something of a third ledger | that ledger's certificate, and whom the thing over there believes | whatever that third committee could do anyway |
+| Anything else about home (a balance, a row that isn't there) | it counts as not so, since it changes, and home could not look it up later | nothing |
+| Something of a third ledger | the votes of that ledger's signers, and the source that the away ledger set for it | whatever those signers could do anyway |
 | Time | not before the step ahead of it, and not after the state's own time, which is not after home's | moving a transaction within those bounds: a row could be taken after its day, if a party to it helps. Who depends on time needs a margin of one posting interval |
 | The entry: its id, its author and date | the author's signature on it (§3.1.1) | nothing. Whoever signs one transaction into two entries has two, of which the state takes one |
 | Order | nothing | any order of transactions people signed (§5) |
@@ -175,19 +174,19 @@ A dispute shows that a state follows from *some* transactions its people signed,
   * With a price on its entries ([Spec 13 §9](13-people.md)) the away ledger takes only transactions that end at a named time, so `Carried` cannot ask for none. A request then has to be good for at least `includeMs` and twice the vault's `waitMs` from when it is made: long enough that some post must answer it, or that the vault closes for want of one. A shorter one is refused, since waiting could make it void and the promise with it.
   * What counts is when the post was made at home, not a time the committee wrote. And a post's state may be at most `includeMs` old when it is posted.
 * **For which transactions a request is a promise.** Only for those which nobody but their signers can make refusable: a payment or an exit from one's own account. If a transaction depends on something others can change, such as an order somebody else may take first, the committee can have it changed and then show `Refused` truthfully. And it must have no time limits: `Carried` refuses one that has them, since waiting would make it void. The one gap in this promise is §7.2.
-* **When no post stands any more**, for silence or for this, `stands` keeps the last tip, and anybody can close the vaults that go by it ([Spec 06 §3.2](06-COMPOSITION-AND-MINIMAL-CORE.md)). They pay by that state: every balance people hold in it, the exits in it, and deposits it had not let in. A post that stands meanwhile, with a state from after closing began, opens a vault again once that is shown.
+* **When no post stands any more**, for silence or for this, `stands` keeps the last tip, and anybody can close the vaults that go by it ([Spec 06 §2.2](06-COMPOSITION-AND-MINIMAL-CORE.md)). They pay by that state: every balance people hold in it, the exits in it, and deposits it had not let in. A post that stands meanwhile, with a state from after closing began, opens a vault again once that is shown.
 * **How long a vault has to wait.** At least `includeMs + 2·(askMs + answerMs)` (`leastWait`), so that a state from after closing began can stand in time, even if all its steps are asked for first. Otherwise a living ledger could be closed. No program compares the two. Whoever opens a vault does, and whoever deposits.
 * **Loss on the way out:** what happened away after the tip is undone. Claims that lie with things away cannot be taken out this way, but for those of an `account`.
 
 ## 6. How each part of a vault works with posts
 
-* **Opening.** The watch begins with its terms, the committee, and a state to count from that everybody can work out, such as the ledger's first. Its `begin` runs once. Whoever deposits into a vault that goes by it checks the rules, the first state and the times: it takes the founder's word for all of them.
+* **Opening.** The watch begins with its terms, the source among them, and a state to count from that everybody can work out, such as the ledger's first. Its `begin` runs once. Whoever deposits into a vault that goes by it checks the rules, the first state and the times: it takes the founder's word for all of them.
 * **Exits** are proven from the tip. The root says all that is in it, so it does not matter who signed the proof. An exit's row stays in the away state, so it is proven again from whatever tip there is.
 * **Several posts at once** do not touch each other. Each has its own time and bond. The first to stand moves the tip. Others that went on from the old tip can no longer stand, and their posters take the bonds back.
 * **A chain of posts.** A post may go on from the tip or from another post that is still there. It stands only when the tip came *from that very post*, by the transaction that made it. So whatever rests on a struck post falls with it, even if someone later posts the same state again and that one stands. The posts of a chain can all be made at once and then wait at the same time.
 * **A post cannot rest on one that does not exist yet.** Otherwise it could wait out its time on an unknown state, which nobody can check, and stand as soon as that state does.
-* **Another committee.** The account over there that the terms name as `keeper` says in its state who signs next. `follow` goes by that once it is shown *in the tip itself*. So the next committee follows from a state that stood, and the old one's word alone is worth nothing. A post names the committee it was made under, and stands only while that is still the one. So leaked keys of an old committee take nothing, and posts under way at a change have to be made again with a signature of the new one.
-* **A committee that has lost its keys** can't sign a state for a new post. The way out is to close by the tip.
+* **Other signers.** The watch's terms name a source of its own log (`source`, [Spec 06 §1](06-COMPOSITION-AND-MINIMAL-CORE.md)). It follows the steps by which the other log changes its signers, and stops at a stronger one unless it was set otherwise. A post is made under a state that this source vouches for at that moment.
+* **Signers who lost their keys** can't sign a state for a new post. The way out is to close by the tip.
 * **A late question** is refused: after `askMs` nothing can be asked.
 * **Names.** Posts and questions are called by names that people choose. A question remembers the transaction that made its post, so another post under the same name is another post.
 
@@ -254,7 +253,7 @@ size = bytes of the transaction + for each topic: 9,300 + for each row: 9,030 + 
 * **A row** is one key of one table that the step reads or writes, counted once however often it is used. 9,030 is the way to it in its topic, just as crowded: 8,908 with what stands at its end (Chronolog's `docs/STATE_TREE.md` §8.7), and 122 for the key of its place, which a private ledger hands over with the step. A public ledger counts the same. A mark with a time takes one way more, since its table is a map of its own.
 * **The value** is the greatest a row of that table can have (Spec 05 §1), also if there is none. A row of a thing's state counts 4,099 bytes, that with its program 34. Many of them others can change: a payment comes into an account, another entry changes a pool. Only a program counts what is there, since that is fixed by its name, and one that the transaction brings counts nothing, whether or not the ledger has it already: its bytes are counted once, in the transaction.
 
-**Which rows.** Those the transaction names, in this order: the mark of its `once`; the rows of home that are looked up for it; definition and supply of each asset it makes, destroys or defines, and the mark of each unit it makes; the programs it brings; the mark of each import; each row it takes from; the balance each take lands in, or the row it lays; and for each ask, which program the thing has, the rows it reads, the accounts it may pay, the rows it may lay, and the program. Of a take from a laid row, only that row says of what asset it is, so it is read for that.
+**Which rows.** Those the transaction names, in this order: the mark of its `once`; the rows of home that are looked up for it; definition and supply of each asset it makes, destroys or defines, and the mark of each unit it makes; the programs it brings; each row it takes from; the balance each take lands in, or the row it lays; and for each ask, which program the thing has, the rows it reads, the accounts it may pay, the rows it may lay, and the program. Of a take from a laid row, only that row says of what asset it is, so it is read for that.
 
 *They count whether or not what they are for turns out valid,* a program also if its bytes are none. Otherwise one implementation would refuse the thing and another the size.
 
@@ -465,7 +464,7 @@ About the Rust that decides (`dispute`, `proof/DisputeProof.lean`), for whatever
 | `answer_or_strike` | An open question can be answered or can strike at each moment, and never both |
 | `always_kept` | What was put up is there to the last coin, and the post counts its open questions rightly |
 
-About the kernel (Lean's model, whatever programs there are): a finding was signed by nobody and rests on evidence, a thing's state changes only by its program's word, and an import is used once ([Spec 03 §6](03-RESOURCES-AND-AUTHORITY.md)). About vaults: [Spec 06 §3.4](06-COMPOSITION-AND-MINIMAL-CORE.md).
+About the kernel (Lean's model, whatever programs there are): a finding was signed by nobody and rests on evidence, and a thing's state changes only by its program's word ([Spec 03 §6](03-RESOURCES-AND-AUTHORITY.md)). About vaults: [Spec 06 §2.4](06-COMPOSITION-AND-MINIMAL-CORE.md).
 
 **Not proved:**
 
@@ -494,7 +493,7 @@ There used to be a table of all pairs, since each object had a guard that judged
 | 8 | Stall with cheap questions | A post's time does not depend on them, but for one more round after *Data* | Design |
 | 9 | Crash or split home's replicas with a bad witness | "Not found", the same on every replica (§3) | Design |
 | 10 | Use a state that later falls | Nothing is paid but from the tip. A chain falls with the post it rests on | Design |
-| 11 | A false import inside a step | Home checks its own rows itself; other ledgers are trusted as the away rules say (§4) | Design |
+| 11 | A false row of another ledger inside a step | Home checks its own rows itself; other ledgers are trusted as the away rules say (§4) | Design |
 | 12 | Win the race for a post, so that no question gets in | There is nothing to win: entries about one watch come one after another, and none fails because another was first | Design |
 | 13 | Post on a state nobody knows yet, and let the time run out first | The post it rests on must exist already | Design |
 | 14 | Date a state just before a request was due, for ever | A request is due by the time the *post* was made at home, and a posted state is at most `includeMs` old | Design, Review |
@@ -509,7 +508,7 @@ There used to be a table of all pairs, since each object had a guard that judged
 | 23 | Strike one's own false post first, and lose nothing | Half of the bond is destroyed | Review |
 | 24 | Strike a post and let it go on as another | A post is a row, and a strike removes it | Audit |
 | 25 | Make a watcher take its own missing nodes for a false step, so that it asks in vain | `firstFalseStep` tells the two apart | Audit |
-| 26 | Hide a fault of the host behind "not in that state" | An import's proof is refused only for an error of its own decoding; others are thrown on | Audit |
+| 26 | Hide a fault of the host behind "not in that state" | Chronolog checks the way to a row before the program runs, and a fault of the host is thrown on | Audit |
 | 27 | Fill the tree around somebody's rows, so that their request is too large | A step counts as what it could take at most, so neighbours do not count (§7.2) | Audit |
 | 28 | Have the voters change the rules, so that everyone's money can only leave by an old state | Nobody proposes or agrees unawares (§8). With §8.1 the vault goes on instead | Audit |
 | 28a | Have the voters change the rules, so that they pay the vault out to them | Home's own check of balances, persons and devices, the notice, and the way out for whoever asks for it. **Open until built,** and money inside contracts stays at risk (§8.1) | Design |
@@ -517,6 +516,6 @@ There used to be a table of all pairs, since each object had a guard that judged
 | 30 | Count what is lost by one contract as one's own deposit into another | What is lost is destroyed and goes to nobody. A vault counts a deposit by what its program said it must get | Audit |
 | 31 | Request a transaction so large that `Carried` can bring it, and `Refused`, which needs the rules beside it, cannot. No honest post could answer, so each would be struck, for its bond | A request takes no more than a transaction of the ledger may (§7.1) | Review |
 | 32 | Ask more different questions than home can answer in `answerMs` | Only the price: §7 says what `fee` has to be | Review |
-| 33 | Hand over to a committee of one's own: as an administrator of the other log, as a single member, or as half of the committee | Only the account the terms name as keeper can say who signs next, in a state that stood (§6) | Review |
+| 33 | Hand over to a committee of one's own: as an administrator of the other log, as a single member, or as half of the committee | The source follows only steps that the other log's own signers made, and stops at a stronger one (§6). *Open:* the owner of home's log can point the source at others, alone, even where voters govern ([Spec 06 §2.3](06-COMPOSITION-AND-MINIMAL-CORE.md)) | Review |
 | 34 | Use a post's name again, so that a question about the old one strikes the new | A question remembers which transaction made its post | Design |
 | 35 | Close a vault while the other ledger lives, since its next state can't stand in time | The vault waits at least `leastWait` (§5) | Design |

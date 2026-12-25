@@ -13,14 +13,14 @@ Rather than starting from a globally ordered blockchain and bolting applications
 
 ## Core Architectural Direction
 
-* **Universal Distributed Computing (Path A):** Personal local-first collaborative logs, federated org domains, and public settled domains share one authenticated log and one way to check it, connected across sovereign boundaries by **imports**: a row of a contract's state, a balance or an absence, proven under a state the other ledger's committee signed.
+* **Universal Distributed Computing (Path A):** Personal local-first collaborative logs, federated org domains, and public settled domains share one authenticated log and one way to check it, connected across sovereign boundaries by **shown rows**: any row of the other ledger, or that it isn't there, under a state that the other log's own signers signed.
 * **An economic core of rows and programs (Path B):** what somebody puts in stays theirs and says itself how it may leave, and a program decides only where that isn't enough (Spec 17). The kernel checks every deal by itself, whatever the programs answer. It runs in its domain's order and counts at the final cut.
 * **Contracts in any language that gives WebAssembly** (Spec 04): a function from a question to an answer, without imports and under a limit. Those of the kit are Rust, with proofs in Lean over their source where they pool or choose.
 * **Strictly Post-Quantum End-to-End:** ML-DSA-65 (FIPS 204), ML-KEM-768 (FIPS 203), SHA-256, and, for proofs, hash-based systems without a trusted setup, registered in Chronolog.
 
 ## Active Foundational Specifications (`docs/specs/`)
 
-**Where the design is heading:** [docs/CORE.md](docs/CORE.md) puts the base on one page, in six ideas. It is a proposal, nothing of it is built, and until it is agreed the specs hold.
+**Where the design is heading:** [docs/CORE.md](docs/CORE.md) puts the base on one page, in six ideas. It is a proposal, partly built (it says which parts), and until it is agreed the specs hold.
 
 | # | Specification | Central Question & Owned Canonical Schemas |
 | :--- | :--- | :--- |
@@ -30,26 +30,26 @@ Rather than starting from a globally ordered blockchain and bolting applications
 | 03 | [03-RESOURCES-AND-AUTHORITY.md](docs/specs/03-RESOURCES-AND-AUTHORITY.md) | *Who has what, how does it move, and what keeps it from being made or lost?* Owns assets, rows and their terms, things, marks, signed statements, `IntentBody`/`TransitionIntent`, the kernel's six stages and its prices, and what a fork of a ledger is worth. |
 | 04 | [04-PROGRAMS.md](docs/specs/04-PROGRAMS.md) | *What is a contract?* A WebAssembly program that is asked and answers. Owns the ask, the question and the answer, the contracts there are, and what is proved about them. |
 | 05 | [05-AUTHENTICATED-STATE-AND-WITNESSES.md](docs/specs/05-AUTHENTICATED-STATE-AND-WITNESSES.md) | *What must a verifier possess at scale?* Owns the topics' tables and keys in Chronolog's state trees, what a witness holds and how a step is run again over one, and scaling budgets. |
-| 06 | [06-COMPOSITION-AND-MINIMAL-CORE.md](docs/specs/06-COMPOSITION-AND-MINIMAL-CORE.md) | *How does a ledger act on what another one says?* Owns imports, what a committee signs, and the bridge: an asset of one ledger used on another. |
-| – | [COSTS.md](docs/specs/COSTS.md) | *What do a transaction, a replica and a whole payment cost today?* Measured figures, and the scripts that give them (`bench/`). |
+| 06 | [06-COMPOSITION-AND-MINIMAL-CORE.md](docs/specs/06-COMPOSITION-AND-MINIMAL-CORE.md) | *How does a ledger act on what another one says?* Owns how rows of another log are read, and the bridge: an asset of one ledger used on another. |
+| – | [COSTS.md](docs/specs/COSTS.md) | *What do a transaction, a replica and a whole payment cost?* Figures of the first kernel, to be measured again, and the scripts that give them (`bench/`). |
 | 07 | [07-DISPUTES.md](docs/specs/07-DISPUTES.md) | *How can a vault pay only what another ledger's rules produced, even if its whole committee lies?* Owns `LedgerRules`, claims about steps, findings, and the checked vault with its posts, questions and requests. **Not for real money yet:** an outside review and the condition of its §7.2 are open. Vaults work only between ledgers with a named committee so far, not with a ledger run by all its members. |
 | 09 | [LEAST-WORK](docs/specs/09-LEAST-WORK.md) | *What is the least work between a payment and its finality?* The agreed direction, not built: one sequence for payments and authority, each payment run once, each signature checked once. |
 | 10 | [MEMBER-CONSENSUS](docs/specs/10-MEMBER-CONSENSUS.md) | *How do the members of a ledger run it themselves, so that nobody can leave an entry out?* Built: signed chains whose windows close by themselves, and voters who govern the log. Design for review: extra steps at the edge of a window, presence that runs out, and shards, all in the order of the authors' times. An agreed order stays as an option. |
 | 11 | [BATCH-PROGRAMS](docs/specs/11-BATCH-PROGRAMS.md) | *How does Chronolog run the ledger as one module, many transactions at a time, on a state it knows by its root?* Built, in Chronolog 0.4.0. |
 | 12 | [CHANGING-THE-PROGRAM](docs/specs/12-CHANGING-THE-PROGRAM.md) | *How does a ledger that people already use get new rules, and what can its holders rely on?* Design for review: each stretch of the log runs with the program bound for it, a change waits for a time the ledger sets, and the state goes over as it is |
-| 13 | [PEOPLE](docs/specs/13-people.md) | *Who is somebody in a ledger, with which devices, and what do they sign?* Design, being built in Rust: persons and devices, the transaction's form and its price, plain payments in fixed bytes, and assets that say whether they can be frozen. |
+| 13 | [PEOPLE](docs/specs/13-people.md) | *Who is somebody in a ledger, with which devices, and what do they sign?* Design: persons and devices, the transaction's form and its price, plain payments in fixed bytes, and assets that say whether they can be frozen. |
 | 14 | [TOPICS](docs/specs/14-TOPICS.md) | *What can run, become final or be decided apart from the rest?* Built: each person, contract and row is a topic, with one account for all currencies, and the accounting runs once over the topics a transaction names. Design: the plain payment in fixed bytes, and what becomes final by account. |
 | 15 | [ONE-WAY-FOR-EACH-THING](docs/specs/15-ONE-WAY-FOR-EACH-THING.md) | *Which mechanisms do the same job, and which one stays?* Design, being checked: three guards against twice, one limit, one permission, one way between ledgers, two presets, ten kinds of rows instead of eighteen tables |
-| 17 | [ROWS, PROGRAMS AND LAWS](docs/specs/17-LAWS.md) | *How can anybody's program work with what belongs to others?* Built: rows that say how they may leave, so most programs need no proof, and proofs for pools and for who is chosen. Design: laws that a ledger checks before it lets somebody's code in, lanes, standing orders. |
+| 17 | [ROWS, PROGRAMS AND LAWS](docs/specs/17-LAWS.md) | *How can anybody's program work with what belongs to others?* Built: rows that say how they may leave, so most programs need no proof, proofs for pools and for who is chosen, and laws that a ledger checks before it lets somebody's code in. Design: lanes, standing orders. |
 | 18 | [END TO END](docs/specs/18-END-TO-END.md) | *What is proved from what somebody sees to what the ledger does?* Built: the approval window's sum is the kernel's, and over any history nothing leaves a key but what its person was shown. Design: releases that name their build, receipts that others can check |
 | 19 | [PROVABLE INTERFACES](docs/specs/19-PROVABLE-UI.md) | *Can what somebody presses be proved to mean what it says?* Built: apps in Lean over a catalogue of components, logs that take a release only with its proof, and an app that pays ([how to write one](formal/ui/README.md)). |
 
 What of this is not yet a natural part of a log, and what takes its place: [NATIVE.md](docs/NATIVE.md).
 
-## Reviews & Candidate Research
+## Reviews
 
 * **Pass-1 Architectural Review:** [2026-12-13-gpt-astra-6.3-review.md](docs/reviews/2026-12-13-gpt-astra-6.3-review.md)
 * **Pass-2 Architectural Review:** [2026-12-13-gpt-astra-6.3-review-pass2.md](docs/reviews/2026-12-13-gpt-astra-6.3-review-pass2.md)
-* **Latest review (port to Chronolog 0.3.1):** [2026-12-22-review.md](docs/reviews/2026-12-22-review.md)
-* **Where this goes next:** [07-MODULAR-LEDGER.md](docs/candidates/07-MODULAR-LEDGER.md), a sketch of a modular, à-la-carte ledger; [RATTLE.md](docs/RATTLE.md), another way to prove things about the contracts' source
-* **Candidate Design Archive (later phases — PoS economics, fees, FOCIL, encrypted mempools, PQ STARK circuits, rollups, Mainnet):** [`docs/candidates/`](docs/candidates/README.md)
+* **Port to Chronolog 0.3.1:** [2026-12-22-review.md](docs/reviews/2026-12-22-review.md)
+
+[RATTLE.md](docs/RATTLE.md) is about the other way to prove things about contracts: over their very bytes.

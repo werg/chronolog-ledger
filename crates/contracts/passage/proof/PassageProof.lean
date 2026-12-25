@@ -91,14 +91,6 @@ theorem alive_opens {c d : Clock} {wait now t : U64} (h : passage.show c wait no
   | none => rfl
   | some s => have k := (this s).1 e; exact absurd k.2 (Nat.not_lt.2 (a s k.1))
 
-/-- After a handover nothing counts that was signed as the old committee's word but the one state it named: `signed` is about the one believed now. -/
-theorem counts_says (base : Option U64) (t : U64) (same signed : Bool) :
-    passage.counts base t same signed ⦃ b => b = true ↔ (base = none ∧ signed = true) ∨ ∃ b, base = some b ∧ (same = true ∨ signed = true ∧ b.val < t.val) ⦄ := by
-  unfold passage.counts
-  cases base with
-  | none => simp
-  | some b =>
-    cases same <;> cases signed <;> simp
 theorem fits_says (limit has n : U128) : passage.fits limit has n ⦃ b => b = true ↔ 0 < n.val ∧ has.val + n.val ≤ limit.val ⦄ := by
   unfold passage.fits
   split <;> rename_i h1
@@ -193,7 +185,6 @@ theorem all_goes_back {A : Away ι} (a : Honest n m A) {wait : U64} {v : Vault �
 #print axioms stays_closed
 #print axioms last_word
 #print axioms alive_opens
-#print axioms counts_says
 #print axioms fits_says
 #print axioms as_much
 #print axioms paid_is_there

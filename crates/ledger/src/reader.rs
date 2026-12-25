@@ -110,10 +110,6 @@ impl<'a> Reader<'a> {
             _ => true,
         }
     }
-    /// Whether the next value is this text, which is not read.
-    pub fn next_is(&self, name: &str) -> bool {
-        Reader { rest: self.rest }.key(name).is_ok()
-    }
     /// The kind of the next value, as its first three bits say.
     pub fn kind(&self) -> Option<u8> {
         self.rest.first().map(|first| first >> 5)
@@ -191,13 +187,6 @@ fn additional(n: u64) -> u8 {
 /// all of them were read from fewer bytes.
 pub fn place(n: usize) -> u32 {
     u32::try_from(n).expect("a list has fewer than 2^32 parts")
-}
-/// How many bytes a value's kind and number take.
-pub fn head_size(n: u64) -> usize {
-    match additional(n) {
-        0..=23 => 1,
-        a => 1 + (1 << (a - 24)),
-    }
 }
 pub fn head(out: &mut Vec<u8>, major: u8, n: u64) {
     let a = additional(n);

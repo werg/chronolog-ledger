@@ -3,7 +3,7 @@
 //!
 //! What is done here is only to read the question and write the answer. What a share is worth, the base decides, whatever the terms say.
 use contract::{choice, decode, record, Amount, Goes, Id, Look, No, Question, Yes, MALFORMED};
-use pool::{leave, open, step, Answer, Ask, Kind, Pool, Terms};
+use pool::{leave, open, trade, Pool, Terms};
 
 record! {
     /// What stands in its state.
@@ -25,15 +25,15 @@ const NOT_LET: No = No(3);
 const TOO_LITTLE: No = No(4);
 
 /// What was brought counts for one part in 332 less, which stays with everybody.
-struct Swap;
+struct Swap { brings: usize }
 impl Terms for Swap {
-    fn answer(&self, pool: &Pool, ask: &Ask) -> Option<Answer> {
-        let (i, o) = if ask.kind == 0 { (0, 1) } else { (1, 0) };
-        let x = ask.puts[i] as u128 * 997;
+    fn answer(&self, pool: &Pool, puts: &Vec<u64>) -> Option<Vec<u64>> {
+        let (i, o) = if self.brings == 0 { (0, 1) } else { (1, 0) };
+        let x = puts[i] as u128 * 997;
         let out = pool.has[o] as u128 * x / (pool.has[i] as u128 * 1000 + x);
         let mut gets = vec![0, 0];
         gets[o] = u64::try_from(out).ok()?;
-        Some(Answer { gets, keeper: vec![0, 0], shares: 0 })
+        Some(gets)
     }
 }
 
@@ -59,13 +59,12 @@ fn answer(q: &Question) -> Result<Yes, No> {
             let (i, o) = if side == 0 { (0, 1) } else { (1, 0) };
             let mut puts = vec![0, 0];
             puts[i] = brings;
-            let ask = Ask { signer: 0, puts, burns: 0, kind: i as u64, n: 0, pledge: 0, back: 0, days: 0 };
-            let (pool, said) = step(&Kind::Product, u64::MAX, 0, &Swap, Pool { has: b.has, shares: b.shares, lost: 0 }, &ask).ok_or(NOT_LET)?;
-            if said.gets[o] < least || said.gets[o] == 0 {
+            let (pool, gets) = trade(&Swap { brings: i }, Pool { has: b.has, shares: b.shares }, &puts).ok_or(NOT_LET)?;
+            if gets[o] < least || gets[o] == 0 {
                 return Err(TOO_LITTLE);
             }
             yes.want(b.of[i], brings.into());
-            yes.give(q.mine(&b.of[o])?, said.gets[o].into(), Goes::One { id: payee });
+            yes.give(q.mine(&b.of[o])?, gets[o].into(), Goes::One { id: payee });
             Book { of: b.of, has: pool.has, shares: pool.shares, share: b.share }
         }
         (Wish::Leave { payee, shares }, Some(b)) => {
@@ -74,7 +73,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
             if gone != Some(Amount::of(shares)) {
                 return Err(MALFORMED);
             }
-            let (pool, out) = leave(Pool { has: b.has, shares: b.shares, lost: 0 }, shares).ok_or(NOT_LET)?;
+            let (pool, out) = leave(Pool { has: b.has, shares: b.shares }, shares).ok_or(NOT_LET)?;
             for (what, n) in b.of.iter().zip(out) {
                 if n > 0 {
                     yes.give(q.mine(what)?, n.into(), Goes::One { id: payee });

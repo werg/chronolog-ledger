@@ -59,7 +59,7 @@ Canonical CBOR (Spec 00 §2.3), a map with these fields:
 | `takes`, `wants` | what the signers let go, to whom and on which terms, and what they must get |
 | `defined` | the assets the entry defines, with their ids |
 | `statements` | what others signed, and what this ledger found itself ([07](07-DISPUTES.md)). All checked |
-| `imports` | what other ledgers are shown to hold: the row, for which thing, and the ledger, committee, time and root it stands under |
+| `shown` | rows of other logs, checked by Chronolog: each with its path and value, and the source, root and time it stands under ([06](06-COMPOSITION-AND-MINIMAL-CORE.md) §1) |
 
 All things in an entry are shown the same, but for `me` and `state`.
 
@@ -122,22 +122,21 @@ So a judge goes two modules deep and never more: **whoever is asked by a module 
 | `market` | A pool of two assets, with shares |
 | `vault`, `claims` | An asset of one ledger used on another ([06](06-COMPOSITION-AND-MINIMAL-CORE.md)) |
 | `watch` | Lets anybody check what another ledger did ([07](07-DISPUTES.md)) |
-| `obedient` | Answers whatever it is told, for tests |
 
-*What is only an example* lies in `crates/examples` and isn't released, such as [a fund](../../examples/fund/README.md) for which somebody's proved strategy trades.
+*What is only an example* lies in `crates/examples` and isn't released, such as [a fund](../../examples/fund/README.md) for which somebody's proved strategy trades, and the base of [a fund that many pay into](../../crates/examples/mandate/README.md), which no contract uses yet.
 
 *Escrow is an account:* the buyer's money lies in one of which both are members, with a right for the buyer and the arbiter to send it to the seller until the deadline, one for the seller to send it back, and one for anybody to send it back from the deadline on (`escrow` in `account.ts`). Deposits, holds, allowances and standing offers are rows with terms and need no program at all (`rows.ts`).
 
-*What a long computation came to is a note* in the account of its checkers (`recordResult`, `resultAt` in `results.ts`). A program too long for every replica to run is run as a derivation of Chronolog's, whose id names it with all it was given. Each checker runs it again and agrees to what came out; the account says how many of them it takes. Any contract that trusts them reads the note, as it reads any other account's state (`reads` with `at`). To pay for the work is an escrow with the checkers as arbiter. *Still to come:* a runner on the checkers' devices that does this by itself, and checkers drawn from all members who are there, in place of a fixed list.
+*What a long computation came to is a note* in the account of its checkers (`recordResult`, `resultAt` in `results.ts`). A program too long for every replica to run is run as a derivation of Chronolog's, whose id names it with all it was given. Each checker runs it again and agrees to what came out; the account says how many of them it takes. Any contract that trusts them reads the note, as it reads any other account's state (`reads` with `at`). To pay for the work is an escrow with the checkers as arbiter. `ResultChecker` (`packages/runtime/src/result-checker.ts`) does it on a checker's device. *Still to come:* checkers drawn from all members who are there, in place of a fixed list.
 
 **What is proved about them.** Each that pools or chooses rests on a base in plain Rust, and Charon and Aeneas turn that very source into Lean, where the laws are proved (`scripts/contracts.sh prove`). The sentences are for whatever questions come, in whatever order.
 
 | Base | Laws |
 |---|---|
-| `rights` | Nothing is decided below the threshold, nor when nobody said yes. A right never gives more than its total, more at once than it says, or more in a period. What has become somebody's stays theirs |
-| `pool` | Whatever terms somebody submits, no step makes a share worth less. Whoever leaves gets the exact part of everything. A mandate never loses more than it may |
-| `passage` | A vault closes only when nobody showed that the other ledger was alive, and then for good. What lies in it is enough for all it owes, if the other ledger keeps its rules |
-| `dispute` | What was put up is there to the last coin. A post about which somebody asked for a step that can't be shown never stands |
+| `rights` (`account`, `vesting`) | Nothing is decided below the threshold, nor when nobody said yes. A right never gives more than its total, more at once than it says, or more in a period. What has become somebody's stays theirs |
+| `pool` (`market`) | Whatever terms somebody submits, no trade makes a share worth less. Whoever leaves gets the exact part of everything |
+| `passage` (`vault`) | A vault closes only when nobody showed that the other ledger was alive, and then for good. What lies in it is enough for all it owes, if the other ledger keeps its rules |
+| `dispute` (`watch`) | What was put up is there to the last coin. A post about which somebody asked for a step that can't be shown never stands |
 
 *Not proved:* what stands around a base, which reads the question and writes the answer; it is tested, by itself and through the kernel. That what is taken by a right counts for the whole line it came from. The programs without a base.
 
@@ -145,7 +144,9 @@ So a judge goes two modules deep and never more: **whoever is asked by a module 
 
 The kernel in Rust with its host for the suites, and the same in Lean. There a program is a given function from question to answer, so what is proved about the kernel holds whatever programs there are (`answered_by_its_program`, `state_by_its_word`, Spec 03 §6). Lean works out each question itself, and has to have asked the same one as Rust (`conformance/kit-parity.test.ts`, `transition-parity.test.ts`). The contracts of §7 and the kit for them.
 
-*Not yet:* in a log. The host's part (`asks`) is on a branch of Chronolog and comes with 0.4.0. Jobs, something to be done outside the ledger ([15](15-ONE-WAY-FOR-EACH-THING.md) §1), until when a thing's state serves as its outbox. The runner for results of ordinary processes, and drawing who checks them (§7).
+On a log Chronolog's host runs them (`examples/fund/fund-log.test.ts`, `packages/runtime/src/ordered-ledger.test.ts`).
+
+*Not yet:* jobs, something to be done outside the ledger ([15](15-ONE-WAY-FOR-EACH-THING.md) §1), until when a thing's state serves as its outbox. Drawing who checks the result of a process (§7).
 
 ## 9. Where the abilities of CRL, objects and capabilities went
 

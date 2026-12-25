@@ -277,6 +277,7 @@ export class LedgerSession {
   /**
    * Configure a Chronolog source for this ledger domain (`docs/SHOWN.md` §4), defaulting `stronger` to `'stop'` and `at` to `[['tree']]`
    * so that a vault or bridge halts on a forced signer replacement instead of silently following. Pass `null` to remove the source.
+   * Whoever has the right `bind` does this alone, also where voters govern the ledger (Spec 00 §5.1, open).
    */
   async setSource(
     name: string,

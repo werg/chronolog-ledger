@@ -1,63 +1,34 @@
 # 06 — Between Ledgers
 
 **Central question:** *How does one ledger act on what stands in another, and what has it to believe for that?*  
-**Owns:** `LedgerImport` and `importId` (§1), what a committee signs and how it is checked (`Attestation`, `Certificate`, `Certified`, the committee's hash; §2), and the bridge (§3). Code: `crates/ledger/src/{imports,quorum}.rs`; `crates/contracts/{bridge,vault,claims,passage}`; `packages/kit/src/bridge.ts`. In Lean: `Imports.lean`, `SettlementQc.lean`.
+**Owns:** how the ledger reads what Chronolog shows it of another log (§1), and the bridge (§2). Code: `crates/ledger/src/imports.rs`, `packages/core/src/imports.ts`; `crates/contracts/{bridge,vault,claims,passage}`; `packages/kit/src/bridge.ts`. In Lean: `Shown.lean`.
 
-> **What replaces the certificate.** With Chronolog 0.4.0 there is one way between logs, for the ledger and everything else: an entry shows rows under a root of another log, and Chronolog checks it by that log's own signers and their steps. Then §2 goes, and §1 keeps the row, its name and the mark. The bridge keeps its rules and loses whom it believes, which becomes a record of Chronolog's in the reader's own state.
+## 1. Rows of another ledger
 
-## 1. Imports
-
-An entry can bring something of another ledger: a row, and what convinces this one of it.
+An entry can bring rows of another log. **Chronolog checks them before the ledger's program runs** (its `docs/SHOWN.md`): that log's signers and their steps, their votes for the state, the way from its root to each row, and what may be taken only once. The ledger has no certificate, committee or signature check of its own for it. It gets what was found:
 
 ```ts
-interface LedgerImport {
-  certified: Certified     // a state its committee signed (§2)
-  row:
-    | { kind: 'state'; thing: Bytes32; rowKey: Uint8Array; value: Uint8Array }     // a row of a thing's state; under no key, which program it has
-    | { kind: 'account'; principalId: Bytes32; resourceId: Bytes32; balance: U256 }
-    | { kind: 'unused'; actor: Bytes32; importId: Bytes32 }                        // that thing never used that import
-  proof: Uint8Array        // the way from the state's root to the row, or to where it would be
+interface ShownPart {
+  of: { kind: 'source'; name: string }                       // a source that this domain has set
+    | { kind: 'log'; logId: Bytes32; domainId: string }      // a log that introduced itself. Nobody here said to believe it
+    | { kind: 'none' }                                       // nobody's word: whoever reads it knows the root already
+  root: Bytes32
+  throughMs: U64 | null                                      // up to when that state has everything; null where it is nobody's word
+  rows: { path: PathStep[]; value: Uint8Array | null; taken: PathStep[] | null }[]     // null: nothing stands there, which is shown as well
 }
-importId = SHA-256("chronolog-ledger/import/v3" || CBOR({ row's name, logId, domainId }))
 ```
 
-* **It is for one ask of the entry** (`{ id, ask }`), and that thing's program is told of it: the row, the ledger, the committee, the root and its time. The kernel checks that the committee it is shown did sign, and that the row is in that state (`qc:*`, `import:not_in_state`).
-* **Whom to believe is up to the thing.** Anybody can form a committee and sign with it. So a program compares the committee with the one in its own state, and one that doesn't compare believes anybody. The ledger's config has no list of ledgers to trust.
-* **Once for each thing.** A mark in the thing's account says it was used, and it is set only if the thing said yes. So nobody can spoil what is meant for somebody else, and two things can go by one row independently. A program must refuse an import that it does nothing with.
-* **The name says what, not who proved it.** Another committee, another state or another way there gives the same `importId`. A row of a thing's state is named by thing, key and value, so it counts once, whenever it is shown. A balance and an absence change, so they are named with the time of the state.
+* **Whom to believe is set in the reading log,** once, as a *source*: which log and domain, how many of its signers, how old a state may be, and what happens when the signers change (`LedgerSession.setSource`). Who may do that is a matter of the log's authority.
+* **What it means is up to the thing.** Every program that the entry asks is shown the parts. It compares the source with the one in its own state. One that doesn't compare believes anybody.
+* **Any row can be shown,** by its place in the other state: `['tree', <topic>, <table and key>]` (`stateRowPath`, `balanceRowPath`). A row that isn't there can be shown too.
+* **Once.** What a contract pays for a row it notes in its own state, under the name that the row has. So the row counts once, whoever shows it, under whichever state. Chronolog can keep the mark as well (`taken`).
 * **Anybody may carry it.** It needs no trust in whoever does.
-* **A laid row** can't be shown yet. That comes with 0.4.0, where any row can.
 
-**Trust.** A thing that believes a committee believes that more than two thirds of its weight sign only what they worked out themselves. If they sign a false state, the thing acts on it, and the damage ends with the things that name that committee. Who must not rely on that has the steps checked ([Spec 07](07-DISPUTES.md)).
+**Trust.** Whoever goes by a source believes that as many of the other log's signers as the source asks for sign only what they worked out themselves. If they sign a false state, the thing acts on it, and the damage ends with the things that go by that source. Who must not rely on that has the steps checked ([Spec 07](07-DISPUTES.md)).
 
-**What a committee signs of its own ledger's genesis and rules** it takes from its log. Whoever deposits on another ledger's word looks at both first.
+**Two votes for different states of one place** are evidence against whoever gave both. A vote is evidence for others and decides what is final in its own ledger only as that log's finality says (Spec 00 §3).
 
-## 2. What a committee signs
-
-```ts
-interface Attestation { logId: Bytes32; domainId: string; contractHash: Bytes32; domainStateRoot: Bytes32; executedThroughMs: U64; committeeConfigHash: Bytes32 }
-interface Certified   { committee: { principalId: Bytes32; weight: U64 }[]; attestation: Attestation; certificate: { signerBitmap: Uint8Array; signatures: Uint8Array[] } }
-signed        = SHA-256("chronolog-ledger/qc-exec/v2" || CBOR(Attestation))                       with ML-DSA-65
-committeeHash = SHA-256("chronolog-ledger/committee/v3" || id || uint64be(weight) || …)             members in the order of their ids
-```
-
-`contractHash` is the program the ledger was bound to, `executedThroughMs` the time up to which its entries were final, `domainStateRoot` the root of its state there ([Spec 05 §2](05-AUTHENTICATED-STATE-AND-WITNESSES.md)). Members need no protocol among themselves: at one final cut all work out the same bytes. The bitmap is not signed, so it does not matter which of them did.
-
-It holds if, in this order:
-
-| | Else |
-|---|---|
-| there are 1 to 58 members, in the order of their ids, each once, with a weight, which add up to less than 2^64 | `qc:invalid_config`, `qc:too_many_members`, `qc:weight_overflow` |
-| the attestation names this committee | `qc:context_mismatch` |
-| the bitmap has a bit for each member and no more, and there is a signature for each that is set | `qc:bitmap_length`, `qc:nonzero_bitmap_padding`, `qc:sig_count_mismatch` |
-| those who signed have **more than two thirds** of the weight: `3 × signed > 2 × total` | `qc:insufficient_weight` |
-| each signature is good | `qc:invalid_signature` |
-
-* It is evidence for others and **never decides what is final** in its own ledger. That do the anchors or batches of the log (Spec 00 §3).
-* Two such majorities always share a third of the weight and more (`weighted_quorum_intersection`).
-* A signature takes 3,309 bytes: some 10 KB with 3 of 4 members, 16 KB with 5 of 7, 30 KB with 9 of 13. How a ledger with thousands of members shows a root is [Spec 10 §6](10-MEMBER-CONSENSUS.md).
-
-## 3. The bridge: an asset of one ledger, used on another
+## 2. The bridge: an asset of one ledger, used on another
 
 At *home* a `vault` keeps what people deposit. *Away*, on the other ledger, a `claims` lets as much of a claim go, and takes it back when somebody leaves. Each writes what happened into a row of its state, and the other goes by that row once it is shown. This is how a private ledger holds public money.
 
@@ -65,20 +36,17 @@ At *home* a `vault` keeps what people deposit. *Away*, on the other ledger, a `c
 * **Out.** `leave` gives claims back and writes `out/<name>`. Shown at home, `pay` pays whom it names.
 * **All claims there can ever be are made once,** when `claims` begins, of an asset that nobody can make more of, and lie with it. So more than was let in is never about, and nobody has to be trusted not to make some.
 * **Opening.** Neither ledger has to be new. The vault begins first. Then `claims`, which names the vault. Then the vault's founder says once whose claims it answers for (`answer`). Before that it takes no deposit. Whoever deposits first reads both and compares them (`isBridge`).
-* **The limit** is what the vault holds at most. It bounds what a dishonest committee can take.
+* **The limit** is what the vault holds at most. It bounds what dishonest signers can take.
 * **Selling an exit.** An exit can name an account at home whose member is its holder. Whoever holds it sells it by changing its members.
 
-### 3.1 Whom each believes
+### 2.1 Whom each believes
 
 `Peer` says it: a ledger, and by whose word.
 
-* **A committee's** (`signed`): it knows its hash, and as `keeper` the account *over there* that says who signs next. That account writes a note `committee`. Shown under a state that the present committee signed, `follow` makes the next one count. Anybody can carry it.
-  * From then on nothing else counts that the old one signed, but for that very state (`counts_says`). So its leaked keys are worth nothing here. An exit it had proved is proved again, and still paid once, since its name says what it is and not who proved it.
-  * It may not be older than a state the vault was shown already.
-  * Without a keeper the committee can never change.
-* **A thing's** (`thing`): one on this same ledger that says which state stands. That is the `watch` of [Spec 07](07-DISPUTES.md), for whoever doesn't want to believe a committee. Nothing else in a bridge is different.
+* **A source's** (`source`): the name of one that this domain has set (§1). When the other log changes its signers by steps, the source follows them, and nobody has to tell the vault. *A stronger step,* with which somebody replaces signers that are lost or stolen, is different: `bridgeSource` and `LedgerSession.setSource` have the source stop there, though Chronolog's own default is to follow, because money leaves a vault for good. A vault whose source stopped closes by the last state it was shown, or goes on once those who govern this log set the source anew.
+* **A thing's** (`thing`): one on this same ledger that says which state stands. That is the `watch` of [Spec 07](07-DISPUTES.md), for whoever doesn't want to believe the signers. Nothing else in a bridge is different.
 
-### 3.2 When the other ledger goes silent
+### 2.2 When the other ledger goes silent
 
 Anybody can start closing the vault. For `waitMs` anybody can show it a later state than it knows.
 
@@ -93,22 +61,22 @@ Anybody can start closing the vault. For `waitMs` anybody can show it a later st
 * What happened over there after the last state is undone.
 * Claims that lie with a thing over there can't be taken out like this, since its program runs only there. An `account` can: its members speak for it at home.
 * It is for a ledger that stopped. A committee that goes on signing can keep the vault open while it leaves out somebody's exit. Against that, too, there is the `watch`: a request.
-* A committee that lost its keys can't name the next one, and nobody can in its place. A way around it would be a way to take the vault. What is left is the way out.
+* If those who sign over there lost their keys, only a stronger step names others, and the source stops at it. What is left is the way out, or setting the source anew.
 
-### 3.3 What one person can do alone
+### 2.3 What one person can do alone
 
 | Who | Can | Cannot |
 |---|---|---|
-| Members of the other ledger's committee with two thirds of the weight or less | Nothing | Sign a state: not with their weight written larger, their name listed twice, others left out, or signatures from another ledger |
-| Any role on either log | Nothing | Say who signs next. No program here asks for a role |
-| The keeper's members | Name the next committee, as far as their ledger lets them and the present committee signs it | Do so past the present committee |
+| Fewer of the other ledger's signers than the source asks for | Nothing | Sign a state: not with their weight written larger, their name listed twice, others left out, or signatures from another ledger |
+| Any other role on either log | Nothing | Say who is believed. No program here asks for a role |
+| Whoever may set a source in the vault's log | Set it to signers of their own, and empty the vault. **Open: in a ledger that its voters govern, the owner of the log still can, alone** ([Spec 00 §5.1](00-CHRONOLOG-REFACTORS.md)). Until that is closed, only a vault that goes by a `watch` is safe from them | Change which source the vault goes by |
 | Whoever opened a vault | Say once whose claims it answers for, which depositors compare | Say it again, or change anything |
 | Whoever issued the asset | Nothing | Pay out |
 | Whoever makes a thing that looks like a vault or a claims | Nothing | Have it believed: each names the other by its id |
-| The owner of a ledger without voters | Bind its program anew. Away: write a state that says what they like, which an honest committee then signs, and empty a vault that believes that committee. At home: replace the rules | Have a vault that goes by a `watch` follow other rules than it was opened with (Spec 07 §8) |
+| The owner of a ledger without voters | Bind its program anew. Away: write a state that says what they like, which honest signers then sign, and empty a vault that goes by them. At home: replace the rules | Have a vault that goes by a `watch` follow other rules than it was opened with (Spec 07 §8) |
 | One orderer, or one who ends the ledger away | Stop it, or leave somebody out | Keep anyone from the way out |
 
-### 3.4 What is proved
+### 2.4 What is proved
 
 About the Rust that decides (`passage`, `proof/PassageProof.lean`), for all histories:
 
@@ -116,15 +84,14 @@ About the Rust that decides (`passage`, `proof/PassageProof.lean`), for all hist
 |---|---|
 | `last_word` | Once closed, nothing it is shown changes that, or which state is the last |
 | `alive_opens` | A state from after closing began opens it again |
-| `counts_says` | After a change of the committee, of the old one's states only the one it handed over with counts |
 | `enough_for_all` | If the other ledger keeps its rules, what lies in the vault is exactly the deposits that hadn't arrived in the last state, the claims about in it, and the exits not yet paid |
 | `all_goes_back` | If it was never shown a state, it paid nothing and has all deposits |
 
-And about the kernel for whatever program: `imports_attested`, `import_judged`, `import_used_once`, `answered_by_its_program` (Spec 03 §6). *Not proved:* that `vault` and `claims` put the right things into `passage`. `bridge.test.ts` tests it, on Rust, and Lean's kernel comes to the same on each of its steps.
+And about the kernel for whatever program: `answered_by_its_program` (Spec 03 §6). That a row stands in the state it is shown under, and that the signers signed that state, is Chronolog's to check and to prove. *Not proved:* that `vault` and `claims` put the right things into `passage`. `bridge.test.ts` tests it, on Rust, and Lean's kernel comes to the same on each of its steps.
 
-### 3.5 When the other log changes its signers by steps
+### 2.5 When the other log changes its signers by steps
 
-[09-LEAST-WORK.md](09-LEAST-WORK.md) §4; Chronolog's `docs/ORDER_RECOVERY.md`. *Design; it comes with Chronolog's way between logs.* The keeper then goes. The vault keeps the last step it was shown, and goes over to another by the same rule as a device. A claim rests on a batch, and these are its rules (`formal/tla/ClaimWaits.tla`):
+[09-LEAST-WORK.md](09-LEAST-WORK.md) §4; Chronolog's `docs/ORDER_RECOVERY.md`. *Design.* The vault keeps the last step it was shown, and goes over to another by the same rule as a device. A claim rests on a batch, and these are its rules (`formal/tla/ClaimWaits.tla`):
 
 1. **The paying log counts by the dates of its own batches** since when it has held that batch, and never by the other log's dates. Whoever has a stolen ordering key can date a batch hours before it was made. The claim waits for as long as the vault says.
 2. *A step that changes who orders begins the wait anew.* One that keeps the orderer changes nothing.
@@ -134,9 +101,9 @@ And about the kernel for whatever program: `imports_attested`, `import_judged`, 
 6. *Somebody has to look at the claims,* and the wait has to be longer than they need. A branch that a thief shows only to the paying log is seen by nobody else.
 * **What stays open:** a claim can't be safer than the entry it rests on. If the other log goes silent, a claim already made is paid if nobody shows another chain. If it is stopped by two batches for one place, new claims wait for its next step.
 
-**Following a stronger step is the default for whoever reads another log. A vault's own default is to stop**, because money leaves it for good.
+**A vault's own default is to stop at a stronger step** (§2.1).
 
-## 4. Kinds of trust between ledgers
+## 3. Kinds of trust between ledgers
 
 | | Who decides in the end | Where its data is | What another ledger recognizes |
 |---|---|---|---|
@@ -148,9 +115,9 @@ And about the kernel for whatever program: `imports_attested`, `import_judged`, 
 
 **Why one row and not the other ledger's state.** If a program could read another log, it would have to run that log's program, disclose whatever it looks at, and go by something that changes after it decided. A row that comes with the entry is fixed bytes, shows only itself, and names whose word it rests on.
 
-## 5. How this is checked, and what else stood here
+## 4. How this is checked, and what else stood here
 
-* **Three ways to one result.** The Rust rules, in the log's sandbox and on their own, and the rules in Lean have to agree in each code, count and root (`conformance/`). Bytes, ids and hashes are compared in `ids.test.ts`, `genesis.test.ts`, `state-tree.test.ts` and `entry-seals.test.ts`; whole transitions in `transition-parity.test.ts`, `rust-parity.test.ts` and, for every run of the kit's tests, `kit-parity.test.ts`; evidence between ledgers in `judge-parity.test.ts`; the bounds in `work.test.ts`. The golden vectors of the first kernel went with it. What they fixed is in these.
-* **The demonstrations** are in `examples`: an escrow on a log without a host, a committee whose state a stranger checks offline, and a bridge.
+* **Three ways to one result.** The Rust rules, in the log's sandbox and on their own, and the rules in Lean have to agree in each code, count and root (`conformance/`). Bytes, ids and hashes are compared in `ids.test.ts`, `genesis.test.ts`, `state-tree.test.ts` and `entry-seals.test.ts`; whole transitions in `transition-parity.test.ts`, `rust-parity.test.ts` and, for every run of the kit's tests, `kit-parity.test.ts`; steps shown between ledgers in `judge-parity.test.ts`; the bounds in `work.test.ts`. The golden vectors of the first kernel went with it. What they fixed is in these.
+* **The demonstrations** are in `examples`: an escrow on a log without a host, a committee whose payout a stranger checks offline, and a bridge.
 * **The order of the work** isn't kept here any more. The phases and the milestones `FM-1` to `FM-8` described a kernel, a language and a checker that are gone. What was a milestone is a theorem now, or stands under "not proved" (Spec 03 §6, Spec 04 §7, Spec 07 §11).
 * **Before a proof system may move value** it needs an independent review of one fixed set of parameters: the error of the interactive proof; of making it non-interactive, classically and against a quantum adversary (QROM); of finding collisions with a quantum computer (BHT); of proofs about proofs; and, where something is hidden, that it stays hidden. No system is called stronger than its own documents say. What gets proved, and how the state is laid out for it, is Chronolog's `docs/PROOFS_BY_DESIGN.md`.

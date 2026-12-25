@@ -25,7 +25,6 @@ def hexDigit (n : Nat) : Char := Char.ofNat (if n < 10 then 48+n else 87+n)
 def hex (b : ByteArray) : String := String.ofList (b.toList.flatMap fun x =>
   [hexDigit (x.toNat / 16), hexDigit (x.toNat % 16)])
 def hx (b : ByteArray) := quote (hex b)
-def hexList (bs : List ByteArray) := array (bs.map hx)
 
 def digit (c : Char) : Result Nat :=
   let n := c.toLower.toNat

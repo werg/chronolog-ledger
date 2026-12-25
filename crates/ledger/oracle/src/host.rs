@@ -29,13 +29,6 @@ impl Random {
     }
 }
 
-/// The suites' double of a signature: they have no keys to sign with.
-pub fn sign(by: &[u8], message: &[u8]) -> Vec<u8> {
-    let mut signature = sha256(&[by, message].concat()).to_vec();
-    signature.resize(3309, 0);
-    signature
-}
-
 #[derive(Clone)]
 pub struct Place {
     pub log: Id,
@@ -204,7 +197,7 @@ pub type Runs = fn(module: &[u8], units: u32, message: &[u8]) -> Option<Vec<u8>>
 impl Default for Host {
     fn default() -> Self {
         Self {
-            program: Program::default(), known: Known::default(), verify: |by, message, signature| sign(by, message) == signature, runs: crate::things::run, open: Vec::new(), facts: 1, others: HashMap::new(), signers: None, modules: HashMap::new(),
+            program: Program::default(), known: Known::default(), verify: crate::double, runs: crate::things::run, open: Vec::new(), facts: 1, others: HashMap::new(), signers: None, modules: HashMap::new(),
             given: 0, late: 0, asked: 0, checked: 0, said: None, mistakes: None, gives_up: false,
         }
     }

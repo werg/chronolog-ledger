@@ -1,15 +1,6 @@
-//! The base of every bridge: which state of another ledger counts, and when a vault is closed. Nothing here knows what a ledger is; times are what
+//! The base of every bridge: when a vault is closed, and how much it takes in. Nothing here knows what a ledger is; times are what
 //! ledgers say of themselves, in ms. `proof/PassageProof.lean` proves its laws about this very source.
 #![no_std]
-
-/// Whether a state through `t` counts. `base`: the last one of the committee before the one that is believed now, which `same` says this is. So nothing else
-/// that an earlier committee ever signed counts, even with its keys leaked.
-pub fn counts(base: Option<u64>, t: u64, same: bool, signed: bool) -> bool {
-    match base {
-        None => signed,
-        Some(b) => same || signed && b < t,
-    }
-}
 
 /// What a vault knows of the time over there: the latest state it was shown, and since when it is closing.
 pub struct Clock {

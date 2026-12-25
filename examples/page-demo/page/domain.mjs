@@ -54,5 +54,5 @@ export const imports = { 'app/names': pinApplicationInterface(REDUCER, {
 // The ledger's own domain (`ledgerPageTopics()` in ledger.mjs), reserved here and bound by its owner once the log exists
 export const topics = {
   names: { module: 'app/names' },
-  ...Object.fromEntries(['account/*', 'asset/*', 'program/*', 'row/*', 'supply/*'].map(topic => [topic, { module: null, domain: 'ledger' }])),
+  ...Object.fromEntries(['account/*', 'admitted/*', 'asset/*', 'program/*', 'row/*', 'supply/*'].map(topic => [topic, { module: null, domain: 'ledger' }])),
 };

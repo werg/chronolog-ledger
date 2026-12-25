@@ -1,5 +1,5 @@
 [workspace]
-members = ["contract", "contracts/*", "examples/*", "ledger", "ledger/module", "ledger/oracle", "ledger/worlds"]
+members = ["contract", "contracts/*", "examples/*", "obedient", "ledger", "ledger/module", "ledger/oracle", "ledger/worlds"]
 exclude = ["core"]
 resolver = "2"
 

@@ -1,3 +1,5 @@
+import { globSync, readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { afterAll, afterEach, expect } from 'vitest'
 import { encodeLedgerCbor, Payload, toCbor, toHex } from '@chronolog-ledger/core'
 import { startRows, suite, TestLedger } from '@chronolog-ledger/kit/testing'
@@ -7,7 +9,7 @@ import { alike, native } from './rust-oracle.js'
 import { turn } from './turn.js'
 
 /**
- * The kit's own tests once more, with signatures that every engine here can check, and all that their ledgers run told again: to the rules built for this machine,
+ * The kit's own tests once more, and those of the examples that run on a ledger in memory, with signatures that every engine here can check, and all that their ledgers run told again: to the rules built for this machine,
  * which have to come to what the module did, to the model in Lean, and message by message. So whatever the kit can do, and is tested for, is compared, and there is no second list of it.
  */
 interface Told { readonly name: string; readonly rows: readonly StateRow[]; readonly ledger: TestLedger; steps: readonly unknown[]; came: readonly object[]; followed: boolean }
@@ -28,9 +30,9 @@ suite.ran = (ledger, { transaction, id, atMs, author, shown }, evidence, r) => {
   past.set(r.state, after)
   all.push(after)
 }
-for (const name of ['account', 'accounts', 'bridge', 'laws', 'rows', 'vesting', 'watch']) await import(`../packages/kit/src/${name}.test.ts`)
-// A contract that others hand in under a law, with real strategies
-await import('../examples/fund/fund.test.js')
+const root = fileURLToPath(new URL('..', import.meta.url)), tests = globSync(['packages/kit/src/*.test.ts', 'examples/*/*.test.ts'], { cwd: root }).sort().filter(path => /new (TestLedger|World)\(/.test(readFileSync(root + path, 'utf8')))
+expect(tests.length).toBeGreaterThan(6)
+for (const path of tests) await import(root + path)
 
 const request = ({ ledger, rows, steps }: Told, checkable = ledger.history !== null) => encodeLedgerCbor(toCbor([ledger.ref.logId, ledger.ref.domainId, checkable, rows, steps]))
 let count = 0

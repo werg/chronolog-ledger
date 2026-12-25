@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# contracts.sh [build] [prove]: builds the contracts of crates/contracts as WebAssembly, and checks the proofs about them.
+# contracts.sh [build] [prove]: builds the contracts of crates/contracts and crates/examples as WebAssembly, and checks the proofs about them.
 #
 # A proof is about the Rust itself: Charon and Aeneas turn each base with a `proof/` into Lean, and that is what the theorems speak of. For this
 #   AENEAS   is a folder with the programs `charon` and `aeneas`
 #   AENEAS_LEAN   is its Lean library, built, with the packages that needs (backends/lean)
 # Lean's hints on style are off. A hole, a function left out, an axiom beyond Lean's three, a warning or an error makes it fail. So does a missing tool.
 set -euo pipefail
-here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)/crates/contracts
+here=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)/crates
 export PATH=$HOME/.cargo/bin:$PATH
-prove() { # prove NAME: writes what it finds to its own folder, and fails with the reason
-  local name=$1 dir=$here/../target/proofs/$1 top; top="$(tr '[:lower:]' '[:upper:]' <<< "${name:0:1}")${name:1}"
-  rm -rf "$dir"; mkdir -p "$dir"; cp -r "$here/$name/src" "$here/$name/Cargo.toml" "$here/$name"/proof/*.lean "$dir/"; echo '[workspace]' >> "$dir/Cargo.toml"
+prove() { # prove contracts/NAME or examples/NAME: writes what it finds to its own folder, and fails with the reason
+  local at=$here/$1 name=${1##*/} top; local dir=$here/target/proofs/$name; top="$(tr '[:lower:]' '[:upper:]' <<< "${name:0:1}")${name:1}"
+  rm -rf "$dir"; mkdir -p "$dir"; cp -rL "$at/src" "$at/Cargo.toml" "$at"/proof/*.lean "$dir/"; echo '[workspace]' >> "$dir/Cargo.toml"
   cd "$dir"
   { CARGO_TARGET_DIR=$dir/target PATH=$AENEAS:$PATH charon cargo --preset=aeneas -- --target wasm32-unknown-unknown && "$AENEAS/aeneas" -backend lean ./*.llbc -dest .; } > translate.out 2>&1 || { tail -n 20 translate.out; return 1; }
   if grep -qi 'could not translate' translate.out || grep -qE 'sorry|^axiom' "$top.lean"; then echo "$name: not all of it was translated"; return 1; fi
@@ -18,7 +18,7 @@ prove() { # prove NAME: writes what it finds to its own folder, and fails with t
   export LEAN_PATH; LEAN_PATH=$dir:$lib/build/lib/lean$(printf ':%s' "$lib"/packages/*/.lake/build/lib/lean)
   "$lean" -M 6000 -o "$top.olean" "$top.lean" > made.out 2>&1 || { cat made.out; return 1; }
   # Each after those it imports
-  local left found f; left=$(cd "$here/$name/proof" && ls -- *.lean | sed 's/\.lean$//')
+  local left found f; left=$(cd "$at/proof" && ls -- *.lean | sed 's/\.lean$//')
   while [ -n "$left" ]; do found=
     for f in $left; do
       if grep -h '^import' "$f.lean" | sed 's/import //' | grep -qxF "$left"; then continue; fi
@@ -33,9 +33,9 @@ prove() { # prove NAME: writes what it finds to its own folder, and fails with t
   echo "$name: $n theorems"
 }
 for what in "${@:-build}"; do case $what in
-  build) "$here/../build.sh" contracts ;;
+  build) "$here/build.sh" contracts ;;
   prove) : "${AENEAS:?the folder of charon and aeneas}" "${AENEAS_LEAN:?their Lean library}"; bad=0; jobs=()
-    for p in "$here"/*/proof; do (prove "$(basename "$(dirname "$p")")") & jobs+=($!); done
+    for p in "$here"/{contracts,examples}/*/proof; do p=${p%/proof}; (prove "${p#"$here"/}") & jobs+=($!); done
     for j in "${jobs[@]}"; do wait "$j" || bad=1; done; [ $bad = 0 ] ;;
   *) echo "contracts.sh: no $what"; exit 1 ;;
 esac; done

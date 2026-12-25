@@ -1,6 +1,6 @@
 # One way for each thing
 
-Status: design of 2026-12-23. **Built since:** `once`, a mark for each import, and one permission: a right that an `account` gives ([Spec 04 §7](04-PROGRAMS.md)). Objects with versions are gone altogether: value lies in rows, and what several decide about is a thing ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)). **Not built:** running numbers, messages between ledgers, open jobs, the two presets. Where this page differs from another one about those, this one holds.
+Status: design of 2026-12-23. **Built since:** `once`, rows of another ledger shown in Chronolog's one way, and one permission: a right that an `account` gives ([Spec 04 §7](04-PROGRAMS.md)). Objects with versions are gone altogether: value lies in rows, and what several decide about is a thing ([Spec 03](03-RESOURCES-AND-AUTHORITY.md)). **Not built:** running numbers, messages between ledgers, open jobs, the two presets. Where this page differs from another one about those, this one holds.
 
 The ledger and Chronolog have grown several mechanisms for the same job. This page names one for each job, says what goes, and where each of its abilities went. **Nothing anybody can do today may be lost.**
 
@@ -16,7 +16,7 @@ The ledger and Chronolog have grown several mechanisms for the same job. This pa
 | May somebody do it | capability objects, `grants`, roles, offices, a device's rights | **one permission** (section 3) |
 | It takes effect later, unless stopped | notice for the rules, a person's slow change | **one waiting act** (section 3) |
 | Several agree | voters' proposals, a treasury's approvals, helpers, a step of the log, renewal of presence | **an entry that carries the others' signatures** |
-| From one ledger to another | effects and outbox, imports, certificates, handovers, `Unused` | **a message**, shown by a path (Chronolog's `ANSWERS_PLAN.md`) |
+| From one ledger to another | effects and outbox, imports, certificates, handovers, `Unused` | **a message**, shown by a path (Chronolog's `SHOWN.md`) |
 | Something outside the ledger is set off, such as a payout | an intention, and a `release` in the same entry with a destination | **an open job: a row** (below) |
 | "Domain D had root R at time T" | finality certificate, settlement certificate, checkpoint claim, point | **a vote that names the root** |
 | Who decides what is final | notary, committee, members present | **one program** with settings (section 4) |
@@ -67,10 +67,10 @@ What the third one replaces:
 **A message with value has no end.** It can always be taken, nobody loses money by being late, and its mark stays for good: a row of 32 bytes. One without value may have an end, and `once` covers it.
 
 - *Turned down: an end after which the money comes back, by a proof that there is no mark.* The receiver drops marks after the end. So a message that was taken would look like one that wasn't, and the money would be there twice.
-- *What is lost by that:* the sender can't take back what nobody takes. Whoever it was meant for can send it back. If the other log stops for good, the way out of a vault has to help (Spec 06 §1.4).
+- *What is lost by that:* the sender can't take back what nobody takes. Whoever it was meant for can send it back. If the other log stops for good, the way out of a vault has to help (Spec 06 §2.2).
 - *Hidden messages with value* need no rule of their own. The receiving log doesn't see which row was taken. The sending log's members can work out the mark of each of their rows, so one of them shows row and mark, and the row goes. That tells them nothing they couldn't work out before. **So such a message is hidden from the receiving log, and not from the sending one.** None are offered yet (Spec 13 §10).
 
-**Until there are messages a vault goes by a state of the other ledger:** each deposit has a random name there, written once and then only taken away ([Spec 06 §3](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+**Until there are messages a vault goes by a state of the other ledger:** each deposit has a random name there, written once and then only taken away ([Spec 06 §2](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
 ## 3. Permission, limit, waiting
 
@@ -123,7 +123,6 @@ Gone are `objects`, `grants`, `consumed`, `receipts`, `requests` and `imports` a
 
 | Goes | Where | When |
 |---|---|---|
-| `SettlementQC`, `committee.ts`, `attest.ts`, `imports.ts` in two packages, the kit's `handover.ts` | ledger | with messages |
 | `record.ts`, a file format of its own for a ledger's history | ledger | when Chronolog writes a log's entries, votes among them, to one file |
 | `voters.ts` with its own way of proposing | ledger | when several signatures on an entry are one thing in Chronolog |
 | `AnchorStatement`, checkpoint claims, certificates by anchors | Chronolog | votes as entries |

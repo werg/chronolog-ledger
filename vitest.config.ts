@@ -18,6 +18,7 @@ export default defineConfig({
       '@chronolog-ledger/runtime/topics': resolve(root, 'packages/runtime/src/topics.ts'),
       '@chronolog-ledger/runtime/testing': resolve(root, 'packages/runtime/src/testing.ts'),
       '@chronolog-ledger/ui': resolve(root, 'packages/ui/src'),
+      '@chronolog-ledger/runtime/fixture': resolve(root, 'packages/runtime/src/ordered.fixture.ts'),
       '@chronolog-ledger/page/worker': resolve(root, 'packages/page/src/worker.ts'),
       '@chronolog-ledger/page/build': resolve(root, 'packages/page/src/build.ts'),
       '@chronolog-ledger/page': resolve(root, 'packages/page/src/client.ts'),

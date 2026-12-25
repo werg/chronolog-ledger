@@ -279,7 +279,7 @@ async function checkWasm() {
 
 // --- contracts ---------------------------------------------------------------------------------
 async function checkContracts() {
-  const proofs = readdirSync(join(root, 'crates/contracts')).filter(name => existsSync(join(root, 'crates/contracts', name, 'proof'))).sort()
+  const proofs = ['contracts', 'examples'].flatMap(kind => readdirSync(join(root, 'crates', kind)).filter(name => existsSync(join(root, 'crates', kind, name, 'proof')))).sort()
   const r = await run('scripts/contracts.sh', ['build', 'prove'], { threads: workers })
   const proved = [...r.out.matchAll(/^(\w+): (\d+) theorems$/gm)].map(x => x[1]).sort()
   if (r.status !== 0 || proofs.length === 0 || proved.join() !== proofs.join()) fail(`contracts\n${r.out.slice(-6000)}`)

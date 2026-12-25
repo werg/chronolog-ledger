@@ -1,7 +1,8 @@
 //! The ledger behind its messages, as a host runs it: whatever is loaded, forgotten, given wrongly or cut into batches, the outcomes and the states are the same,
 //! and they are those of the rules on plain rows.
 use ledger_oracle::things::module;
-use ledger_oracle::host::{self, fault, kind, sign, Fact, Host, Place, Random, Shelf, State, Wants};
+use ledger_oracle::sign;
+use ledger_oracle::host::{self, fault, kind, Fact, Host, Place, Random, Shelf, State, Wants};
 use ledger::ask::{Answer, Ask, Puts, StateKey};
 use ledger::cbor::{decode, encode, head, write_bytes, write_text, Cbor};
 use ledger::findings::Transaction;

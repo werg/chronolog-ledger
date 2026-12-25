@@ -57,7 +57,7 @@ What none of this covers: money that people pay to the page's own key is the pag
 
 ```js
 import { pay } from '@chronolog/ledger/kit'
-import { purchase, TEST_LEDGER, TestLedger, testSigner } from '@chronolog/ledger/testing'
+import { TEST_LEDGER, TestLedger, testSigner } from '@chronolog/ledger/testing'
 ```
 
 `scripts/package-consumer.ts` in the repository is a whole example; every build of this package runs it.

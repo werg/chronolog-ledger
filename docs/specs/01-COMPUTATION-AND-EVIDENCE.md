@@ -36,10 +36,10 @@ So three things are always decided apart: **which entries count** (the domain's 
 | **Be a replica** | The log | Nobody about the computation; the domain's verifier about the order | `openLedger`, `readFinal` |
 | **Run the record** | One file, and the log's id | The same, without ever having been a member | `exportRecord`, `replayRecord` |
 | **Start from a checkpoint** | The checkpoint and what came after it | The owner or admin who signed it, for everything before it | `exportCheckpoint`, `installLedgerCheckpoint` |
-| **Take a committee's word** | The signed state, and the path to a row | More than two thirds of that committee's weight, wherever its members' keys come from | `finalState`, `certifyState`, `proveRow`, `checkImport` |
-| **Have a step shown** | The claim, and the nodes that one step reads | That one person looks and asks in time | [Spec 07](07-DISPUTES.md), `packages/ledger-program/src/judge.ts` |
+| **Take the signers' word** | A row with the way to it, and the votes under the state (`showRows`) | As many of that log's signers as the reader asks for, wherever their keys come from | Chronolog's `checkShown`, `LedgerSession.setSource` |
+| **Have a step shown** | The claim, and the nodes that one step reads | That one person looks and asks in time | [Spec 07](07-DISPUTES.md), `crates/ledger/src/judge.rs` |
 
-**The record** (`packages/runtime/src/record.ts`) is the genesis, every signed entry of the ledger and of the log's authority, and what makes them final. Nothing in it is believed. The genesis must be the one the log's id names; signatures, roles and finality are checked as in any replica; and every transaction is run again by the rules the reader has. `finalState` over the result gives the very bytes that a committee signs, so whoever ran the record can tell whether a state somebody signed is the true one.
+**The record** (`packages/runtime/src/record.ts`) is the genesis, every signed entry of the ledger and of the log's authority, and what makes them final. Nothing in it is believed. The genesis must be the one the log's id names; signatures, roles and finality are checked as in any replica; and every transaction is run again by the rules the reader has. It comes to the final state itself, so whoever ran the record can tell whether a state somebody signed is the true one.
 
 - A record can leave out the latest entries. It shows *a* final state, and not that there is no later one.
 - It opens the whole ledger to whoever gets it. The log's other domains stay out. The exception: where guests may write, Chronolog limits them over all public domains ordered by author time together. A ledger that is one of those cannot be decided without the others, so they come along.
@@ -49,7 +49,7 @@ So three things are always decided apart: **which entries count** (the domain's 
 
 ## 3. Rules for whoever relies on something
 
-1. **The reader brings the pins.** Which log, which program, which committee: none of it is taken from the evidence itself. A contract has them in its terms, a program outside in its own settings (`examples/committee-demo`, `CarolPins`).
+1. **The reader brings the pins.** Which log, which program, which committee: none of it is taken from the evidence itself. A contract has them in its terms, a program outside in its own settings (the source rule in `examples/committee-demo`).
 2. **What a reducer decides rests on bytes in the entry and on signed config alone.** Never on a device's clock, its cache or the network. Otherwise two replicas would disagree.
 3. **Something missing is no verdict.** Neither for nor against. It counts against whoever had to bring it, and only where a rule says so ([Spec 07](07-DISPUTES.md)).
 4. **A device that fails decides nothing** (`HostFaultError`, [Spec 02 §5.2](02-TEMPORAL-SEMANTICS.md)).
@@ -58,18 +58,18 @@ So three things are always decided apart: **which entries count** (the domain's 
 
 ## 4. Where each ability of the old system went
 
-Until 2026-12-23 this page described `ClaimBundle`, `VerifiedClaim`, `AcceptancePolicy` and `PolicyContext`, and `CertifiedExport` in Spec 06 was built on them. No program outside the tests used any of it.
+Until 2026-12-23 this page described `ClaimBundle`, `VerifiedClaim`, `AcceptancePolicy` and `PolicyContext`, and `CertifiedExport` in Spec 06 was built on them. No program outside the tests used any of it. The certificates of committees went with them when Chronolog 0.4.0 brought one way between logs.
 
 | It could | Now |
 |---|---|
-| Show an object of another ledger, with the committee's signatures and the path | `LedgerImport` ([Spec 06 §1](06-COMPOSITION-AND-MINIMAL-CORE.md)): a row of a thing's state, a balance, or that something is *not* there. It works inside a transaction |
+| Show an object of another ledger, with the committee's signatures and the path | `ShownPart` ([Spec 06 §1](06-COMPOSITION-AND-MINIMAL-CORE.md)): any row of its state, or that something is *not* there. It works inside a transaction |
 | Run the entries again instead of believing | `replayRecord`, with a real ledger behind it. Before, the caller had to supply that part |
-| Let the reader say whom to believe | The committee's hash in a contract's terms; the pins of a program outside |
-| Bind evidence to one recipient, and use it once | An import names the thing it is for, and leaves a mark there |
+| Let the reader say whom to believe | A source, set in the reading log and named in a contract's terms; the pins of a program outside |
+| Bind evidence to one recipient, and use it once | The contract notes in its own state what it has paid for, by the row's name |
 | Let evidence run out | The program is told the time of the state and compares |
-| Open the ledger's root in a checkpoint | `checkpointStateRoot`, then the topic's state, which names the root (`examples/committee-demo`) |
+| Open the ledger's root in a checkpoint | `showRows` on a signed checkpoint: the way from its root to any row (`examples/committee-demo`) |
 | Check a final cut offline | Chronolog's own `verifyFinalityCertificate` |
-| Run one transition over its witness (`verifyStep`) | `judge.ts`: what home does with a disputed step, over the same nodes (`recordReads`, `witnessTables`) |
+| Run one transition over its witness (`verifyStep`) | `judge.rs`: what home does with a disputed step, over the same nodes |
 | Bind a proof of a step to its effects | The step's claim commits to its outcome and root ([Spec 07 §3.1](07-DISPUTES.md)) |
 | Register a proof system | An entry of the kind `proof` in Chronolog's registry. What gets proven, and how cheaply, is Chronolog's `docs/PROOFS_BY_DESIGN.md` |
 | Combine conditions into a policy ("this committee or a proof, and no older than…") | A contract's program, which can say anything a policy could |
@@ -83,5 +83,5 @@ Until 2026-12-23 this page described `ClaimBundle`, `VerifiedClaim`, `Acceptance
 | The same for a ledger final by anchors; without the anchors nothing is final | `examples/committee-demo/committee-demo.test.ts` |
 | Left-out certificates, changed signatures and another log are noticed | `ordered-ledger.test.ts` |
 | Beside a public domain in which guests write | `packages/runtime/src/record.test.ts` |
-| A state is believed only with enough weight, for the right log, program and time | `committee-demo.test.ts`, and the scenarios about imports in `conformance/transition-parity.test.ts` |
+| A state is believed only with enough weight, for the right log, program and time | `committee-demo.test.ts`, `packages/kit/src/bridge.test.ts`, `packages/runtime/src/ordered-bridge.test.ts` |
 | A checkpoint signed by somebody who may not is refused | `examples/escrow-demo/escrow-demo.test.ts` |

@@ -1,6 +1,6 @@
 # The base on one page
 
-Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved says so, and nothing here is built. Where a spec says otherwise, the spec holds until this is agreed.
+Status: proposal of 2026-12-23, for discussion. Mostly reasoned: what is proved says so. **Built since:** topics with a state tree each, rows that say how they may leave, takes, things with a program, laws that a ledger checks ([03](specs/03-RESOURCES-AND-AUTHORITY.md), [04](specs/04-PROGRAMS.md), [14](specs/14-TOPICS.md), [17](specs/17-LAWS.md)). Not built: writers and readers of a topic as rows, and accounts of persons as programs. Where a spec says otherwise, the spec holds until this is agreed.
 
 **Six ideas, and each knows as little as possible of the others.** Everything else is a program on top. If something can't be said with these six, either an idea is missing or something is entangled.
 

@@ -376,7 +376,7 @@ Payload     = { evidence: [ bytes ], transaction: bytes }                       
 Transaction = { body,
                 sender: { person: Id, atMs, number: u32, before: null | Id, evidence: Id, salt: bytes[8], seen, signature },
                 proofs: { topics: [ { topic, use } ],
-                          imports: [ LedgerImport ], signatures: [ null | signature ], statements: [ SignedStatement ] } }
+                          signatures: [ null | signature ], statements: [ SignedStatement ] } }
 seen        = null | { step: u32, height: u64, digest: Id }
 ```
 
@@ -815,6 +815,9 @@ Whoever sells an asset for money, or pays out money for it, is called the *desk*
 
 - **Taken off the list, a name loses what is scarce and never its money.** Elsewhere a name rests unless it proves each week that somebody admitted stands behind it. Here that proof is asked only for what is counted for each human: free payments, a vote, a validator's place. *Whoever pays the fee can pay, whatever has become of their admission.* Otherwise whoever keeps the list could freeze everybody's money by taking them off.
 - **The free payments of a month** come from one proof, "allowance *j* of at most *F*", to the name that shows it.
+  - *One allowance for a person and month, open and hidden together.* The person's row holds the share that is kept for open entries. It is set ahead and counts from the next month. The open counter gives only that share, and the hidden proof shows that *j* is within the rest, without saying whose it is. By default all of it is hidden.
+  - *The month* is the ledger's, and the proof names it. *A refused payment uses its number up, an invalid proof doesn't.* So the ledger bounds how many proofs it checks for a connection.
+  - *Owed:* how long such a proof takes on a phone.
 - **All its keys lie in the names' own box:** first key, passkey key, code key and both secrets. Helpers can't bring them back, or together they could uncover the name. It names no helpers in its row either. **So whoever loses all devices and the code loses the money too,** and a client says that before the first payment to a name, together with the amount from which on it advises against.
 - **How many devices it has shows in the row, and when they change.** *Proposed:* a name has one standing device whose main key all the person's devices can work out, and no daily key, since two devices would use its numbers twice. If two of them pay at the same moment with the same running number, one is refused for free and takes the next one. No limit for each device then, but the one for the day. After a removal the next step names a new key.
 - **A name that votes or puts entries in order does so with a key of its own, on one device.** Two payments under one number are an accident, and one is refused. Two votes for one place are a lie and end that voter's say (tested by ae12), and two devices with one key would do that by themselves.

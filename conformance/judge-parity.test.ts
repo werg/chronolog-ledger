@@ -12,7 +12,7 @@ import { turn } from './turn.js'
 let people = 20
 suite.signer = () => fixtureSigner(people++)
 verifyBy(fixtureVerify)
-const { A, B, name, World } = await import('../packages/kit/src/watch-world.js')
+const { A, B, name, World } = await import('../packages/kit/src/watch.fixture.js')
 const { leaveClaims } = await import('@chronolog-ledger/kit')
 
 /**

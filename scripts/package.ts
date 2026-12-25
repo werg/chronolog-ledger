@@ -73,8 +73,8 @@ const modules = ['ledger-module', 'ledger-worlds']
 for (const name of modules) await cp(buildModule('rules', name), join(out, `content/${name}.wasm`))
 await mkdir(join(out, 'content/contracts'))
 for (const name of await readdir(join(root, 'crates/contracts'))) {
-  // Those that are modules, and not what they have in common. `obedient` does what it is told, for tests here
-  if (name !== 'obedient' && /cdylib/.test(await readFile(join(root, 'crates/contracts', name, 'Cargo.toml'), 'utf8').catch(() => ''))) await writeFile(join(out, `content/contracts/${name}.wasm`), contract(name))
+  // Those that are modules, and not what they have in common
+  if (/cdylib/.test(await readFile(join(root, 'crates/contracts', name, 'Cargo.toml'), 'utf8').catch(() => ''))) await writeFile(join(out, `content/contracts/${name}.wasm`), contract(name))
 }
 
 // --- types ------------------------------------------------------------------------------------------------

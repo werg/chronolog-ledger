@@ -130,9 +130,6 @@ impl Canonical {
         whole(&bytes, |r| r.any().map(|_| ()))?;
         Ok(Self(bytes))
     }
-    pub fn shared(&self) -> Rc<[u8]> {
-        self.0.clone()
-    }
 }
 impl Deref for Canonical {
     type Target = [u8];

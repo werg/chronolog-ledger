@@ -4,7 +4,6 @@ use alloc::{rc::Rc, vec::Vec};
 use crate::{sha256::hash, u256};
 
 pub type Id = [u8; 32];
-pub const KEY_BYTES: usize = 1952;
 pub const SIGNATURE_BYTES: usize = 3309;
 
 /// Something to be hashed under a name of its own.

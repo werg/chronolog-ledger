@@ -2,7 +2,7 @@
 //! by that ledger's rules lead there from the last one that stands, and puts something up. Others *ask* for one step, for all, or what became of a transaction
 //! that was asked for here. This ledger runs what is shown for an answer itself (`Finding`). A question that nobody answers in time strikes the post. One that
 //! has no open question once its time is up stands, and vaults go by it (`stands`).
-use bridge::{shown, Shown, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, STANDS};
+use bridge::{row_of, shown, Shown, NOT_KNOWN, NOT_OPEN, NOT_YOURS, OTHER_ROW, STANDS};
 use contract::account::says;
 use contract::{choice, decode, record, Amount, Claim, Finding, Goes, Id, Look, No, Question, ShownFrom, Yes, FINDING, MALFORMED};
 use dispute::{answer as answered, ask, passed, shares, stands, End, Post as Course, Times};
@@ -77,9 +77,6 @@ const TOO_EARLY: No = No(11);
 const NOT_FOUND: No = No(12);
 
 const MOST: u128 = 1 << 120;
-fn key(kind: &[u8], name: &Id) -> Vec<u8> {
-    [kind, name].concat()
-}
 /// What this ledger found itself with what the entry brings.
 fn found(q: &Question, is: impl Fn(&Finding) -> bool) -> Result<(), No> {
     let mut findings = q.statements.iter().filter(|s| s.core.type_id == FINDING && s.core.signers.is_empty());
@@ -114,7 +111,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
     let wish: Wish = decode(q.input()).map_err(|_| MALFORMED)?;
     let mut yes = Yes::default();
     if let Wish::Request { input } = wish {
-        let (at, None) = q.own::<u64>(&key(b"want/", &input))? else { return Err(MALFORMED) };
+        let (at, None) = q.own::<u64>(&row_of(b"want/", &input))? else { return Err(MALFORMED) };
         found(q, |f| *f == Finding::Carried { input })?;
         yes.put(at, &q.at_ms);
         return Ok(yes);
@@ -133,8 +130,8 @@ fn answer(q: &Question) -> Result<Yes, No> {
         (Wish::Begin { .. }, _) | (_, None) => return Err(MALFORMED),
         (wish, Some(w)) => (wish, w),
     };
-    let post = |name: &Id| q.own::<Post>(&key(b"post/", name));
-    let question = |name: &Id| q.own::<Asked>(&key(b"ask/", name));
+    let post = |name: &Id| q.own::<Post>(&row_of(b"post/", name));
+    let question = |name: &Id| q.own::<Asked>(&row_of(b"ask/", name));
     match wish {
         Wish::Post { name, after, claim: c, poster } => {
             let (row, None) = post(&name)? else { return Err(MALFORMED) };
@@ -170,7 +167,7 @@ fn answer(q: &Question) -> Result<Yes, No> {
                 Asks::Data {} => !p.shown,
                 Asks::Step { index } => *index < p.claim.count,
                 // Due by when the post was made here, not by the time a signer wrote on its state
-                Asks::Omitted { input } => q.own::<u64>(&key(b"want/", input))?.1.is_some_and(|at| passed(at, w.terms.include_ms, p.made_ms)),
+                Asks::Omitted { input } => q.own::<u64>(&row_of(b"want/", input))?.1.is_some_and(|at| passed(at, w.terms.include_ms, p.made_ms)),
             };
             if !sensible {
                 return Err(MALFORMED);

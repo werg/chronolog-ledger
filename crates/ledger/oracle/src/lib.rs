@@ -4,7 +4,7 @@ use ledger::admission::AdmissionPolicy;
 use ledger::cbor::{decode, decode_part, encode, head, whole, write_bytes, write_text, Cbor, Malformed, Read, Reader};
 use ledger::findings::{Home, LedgerRules, TopicRoot, Transaction};
 use ledger::genesis::{start, Place};
-use ledger::ids::{hex, sha256, signed_payload, DomainId, Id};
+use ledger::ids::{hex, sha256, signed_payload, DomainId, Id, SIGNATURE_BYTES};
 use ledger::judge::{finding_holds, Fact};
 use ledger::kernel::{lasts, transition, Call, Findings, Outcome, Programs};
 use ledger::messages::{judge_message, read_verdict, stage, Shown};
@@ -26,9 +26,13 @@ pub mod world;
 
 /// The suites' double of a signature, the same relation as Lean's: they have no keys to sign with, and go by ids.
 pub struct Double;
+pub fn sign(by: &[u8], message: &[u8]) -> Vec<u8> {
+    let mut signature = sha256(&[by, message].concat()).to_vec();
+    signature.resize(SIGNATURE_BYTES, 0);
+    signature
+}
 pub fn double(by: &[u8], message: &[u8], signature: &[u8]) -> bool {
-    let (hash, rest) = signature.split_at(32);
-    hash == sha256(&[by, message].concat()) && rest.iter().all(|b| *b == 0)
+    sign(by, message) == signature
 }
 impl Host for Double {
     fn verify(&self, by: &Id, message: &[u8], signature: &[u8]) -> Rule<bool> {

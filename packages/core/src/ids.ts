@@ -38,9 +38,6 @@ export const thingId = (tx: Uint8Array, index: number) => prefixedHash('chronolo
 export const rowId = (tx: Uint8Array, index: number) => prefixedHash('chronolog-ledger/row/v1', fixedBytes(tx), uint32be(index))
 /** The place of the `j`th row that ask `i` lays, among all that the transition lays. */
 export const laidPlace = (i: number, j: number) => 32 + 16 * i + j
-/** What a ledger's genesis is called, as if it were a transaction: its things have their ids by it. */
-export const genesisId = (log: Uint8Array, domain: string) =>
-  prefixedHash('chronolog-ledger/genesis/v1', fixedBytes(log), encodeUtf8LenPrefixed(domain))
 export const sigPayload = (log: Uint8Array, domain: string, tx: Uint8Array) =>
   prefixedHash('chronolog-ledger/tx-sig/v1', fixedBytes(log), encodeUtf8LenPrefixed(domain), fixedBytes(tx))
 /** Chronolog's content address of bytes that link nothing: how a program is named. */

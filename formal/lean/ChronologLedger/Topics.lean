@@ -47,8 +47,6 @@ def Uses.use (all : Uses) (x : Topic × How) : Uses :=
   | none => all ++ [x]
   | some _ => all.map fun y => if y.1 = x.1 then (y.1, y.2.with x.2) else y
 def Uses.how (all : Uses) (t : Topic) : Option How := (all.find? (·.1 = t)).map (·.2)
-/-- Whether what is there may be looked at. -/
-def Uses.sees (all : Uses) (t : Topic) : Bool := all.how t = some .read || all.how t = some .write
 
 /-- A program's name: the hash of its bytes as Chronolog stores them. -/
 def programName (raw : ByteArray) : Digest32 := match storedHash raw with

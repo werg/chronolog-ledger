@@ -87,7 +87,7 @@ export const has = (who: Somebody, of: Of, amount: bigint) => ({ owner: idOf(who
 export type Holding = ReturnType<typeof has>
 
 // ---- Things -----------------------------------------------------------------------------------
-/** The program that answers whatever its input is (`crates/contracts/obedient`), so that a scenario writes the answers itself. */
+/** The program that answers whatever its input is (`crates/obedient`), so that a scenario writes the answers itself. */
 export const obedient = program('obedient')
 export type Yes = codec.Of<typeof ProgramAnswer> & { kind: 'yes' }
 export const YES: Yes = { kind: 'yes', once: false, over: false, state: [], takes: [], wants: [], becomes: null }

@@ -15,7 +15,7 @@ Status: design for review, 23 December 2026. The main path is sections 3 to 7: m
 | Option: agreement on batches (`consensus`, Malachite in Chronolog) | Built |
 | Option: what the next batch must contain, entries ordered while sealed | Design. The counting is proven (`formal/lean/ChronologLedger/Inclusion.lean`), the rule is checked in small committees (`formal/tla/ForcedInclusion.tla`) |
 
-> **Will change with [Spec 13](13-people.md)** (persons and their devices, a transaction's new form, its price, freezing by asset): its §16 lists what in this page. That is written in here when the Rust rules, which are made for it, replace the TypeScript ones.
+> **Will change with [Spec 13](13-people.md)** (persons and their devices, a transaction's new form, its price, freezing by asset): its §16 lists what in this page. That is written in here when persons are built.
 
 **Who votes and who governs are two things in the preset.** Everybody enrolled votes, and nobody lists them. The rules and the program are changed by more than two thirds of the *governors*, a list that the log names at its start and that has nothing to do with the voters. How a proposal passes is a replaceable program of the log's authority (built in Chronolog 0.4.0, `authority-decides.ts` / `chronolog/governance`), which can itself be replaced under its own terms so a log can move from a fixed governor list to any democratic process without building anything special in the ledger. Who comes in is a third thing. The log names whoever *confirms* accounts, and they let people in with nobody else asked (`confirms`, `letIn`; built and tested). They sign which account a device belongs to and that it is invited, and can do nothing else. All devices of an account have one vote. Each of them may let in a set number of accounts until a set day, and for more the governors invite anew: otherwise whoever confirms accounts could make people up until they are most of the voters. **Not yet possible:** to name somebody else who confirms, after the log has begun. Chronolog keeps their keys in the genesis (`trustedIssuers`). Until that is a rule the governors can change, a lost key means that they let each account in themselves.
 
@@ -52,7 +52,7 @@ Whoever held the right to put out, silence or ban a member alone could stop that
 
 One voter proposes, the others endorse, and the one who completes the number puts it into force (`LedgerSession.propose`, `endorse`). `changeVoters` gives the acts for a new set of voters, so that voters, number and committee change together. Several devices of one account count once. The voters are named as device keys, so a host that attests a device of its own for somebody's account adds no voter.
 
-`voters.test.ts` tries each of these as the owner. What is left to the owner alone, and why it stops no payment:
+`voters.test.ts` tries each of these as the owner. **One thing is still left to the owner that must not be:** naming whose word a vault goes by (`setSource`), as Chronolog doesn't ask the voters for it ([Spec 00 §5.1](00-CHRONOLOG-REFACTORS.md)). What else is left to them, and why it stops no payment:
 
 | Left | Why |
 | :-- | :-- |
@@ -60,7 +60,7 @@ One voter proposes, the others endorse, and the one who completes the number put
 | `courier`: starting a key epoch | Only private domains have keys, and the ledger's is not one. A private ledger must first answer how one courier is kept from starting a key and giving it to nobody |
 | `anchor`: signing finality | Counts only where a domain names owners as its signers. The ledger and the authority name the members |
 | `decide`: vouching for an execution | Lets a replica skip a computation. Replicas of the ledger run every payment themselves |
-| Withdrawing an invitation the voters gave | Chronolog judges it without the quorum (Spec 00 §5.1, ask 12). It keeps newcomers out until the voters give another one, and touches no member |
+| Withdrawing an invitation the voters gave | Chronolog judges it without the quorum. It keeps newcomers out until the voters give another one, and touches no member |
 | Its own account and key | It pays like anybody else, and the voters cannot remove the creator's key |
 
 - *A newcomer* joins by an invitation the voters agreed to, and pays (tested). Nobody has to agree again.

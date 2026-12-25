@@ -36,12 +36,6 @@ impl V {
             _ => Err(Malformed),
         }
     }
-    pub fn items(&self) -> Read<&[V]> {
-        match self {
-            V::Array(xs) => Ok(xs),
-            _ => Err(Malformed),
-        }
-    }
     pub fn raw(&self) -> Read<&[u8]> {
         match self {
             V::Bytes(b) => Ok(b),
@@ -51,12 +45,6 @@ impl V {
     pub fn string(&self) -> Read<&str> {
         match self {
             V::Text(s) => Ok(s),
-            _ => Err(Malformed),
-        }
-    }
-    pub fn num(&self) -> Read<u64> {
-        match self {
-            V::Uint(n) => Ok(*n),
             _ => Err(Malformed),
         }
     }

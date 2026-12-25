@@ -1,6 +1,8 @@
 # What a fold and a replica cost
 
-The ledger's kernel is JavaScript in QuickJS, inside Chronolog's sandbox. These are its costs on 22 December 2026, as the figures a kernel in Rust is to be compared with. Nothing here is a promise or a rule.
+**These are the figures of the first kernel,** JavaScript in QuickJS inside Chronolog's sandbox, on 22 December 2026. It is gone. They stay as what the Rust module is compared with, until `bench/` has been run on it. Nothing here is a promise or a rule.
+
+**Owed:** a test that an ask takes no more than the 40,000 units that Spec 03 §2.2 counts for it. Measured once on 23 December 2026 with Chronolog's own engine, that is about three times what an ask takes: a payment out of an account 1.06 ms in a batch of 128, a plain one 0.45 ms, both with their signature check, and some 13 ms to take in a contract of 110 KB for the first time.
 
 **Machine:** 13th Gen Intel Core i7-1360P (4 fast cores, 8 slow ones, 16 threads), Node 24.22.1, Chronolog 0.3.3. Other work ran all the time, so every table gives the load. Times are CPU time, not waiting. The fastest fold says most about the code. The median also holds the slow cores and the shared caches.
 

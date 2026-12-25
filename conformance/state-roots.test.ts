@@ -6,7 +6,7 @@ import { rowVectors } from './row-scenarios.js'
 
 /**
  * The root of the ledger's state after each step of every vector, as recorded. Others hold such roots signed, and rely on what they show. So one that changes
- * must be meant: `RECORD=1 npx vitest run conformance/state-roots.test.ts` writes them anew. The certificates of `imports` are not among them, as they go.
+ * must be meant: `RECORD=1 npx vitest run conformance/state-roots.test.ts` writes them anew.
  */
 const file = new URL('./vectors/ledger-roots-v1.json', import.meta.url)
 

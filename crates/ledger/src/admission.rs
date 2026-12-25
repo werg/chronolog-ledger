@@ -6,7 +6,7 @@
 //! claims (`Admit`) that permanently write `admitted/<hash(laws, module)>`. If a claim is later shown
 //! false, `L + 1` enrolled checkers sign a refutation (`Convict`) that permanently stops the module
 //! while leaving rows and exits open.
-use crate::cbor::{decode, encode, Canonical};
+use crate::cbor::decode;
 use crate::ids::{admit_commit, admitted_id, statement_type, Id};
 use crate::kernel::MAX_SIGNERS;
 use crate::state::{require, OrRefuse, Rule, State, Table, Topic, Writes};
@@ -285,9 +285,4 @@ pub fn require_admitted(state: &State, laws: &Id, module: &Id) -> Rule<()> {
 pub fn require_convicted(state: &State, laws: &Id, module: &Id) -> Rule<()> {
     let record = state.admitted(&admitted_id(laws, module))?.or_refuse("program:not_admitted")?;
     require(record.convicted.is_some(), "program:not_convicted")
-}
-
-/// Helper for tests/callers: encode canonical payload bytes.
-pub fn encode_claim_payload(laws: Id, module: Id, proof: Id, marks: Id, passed: bool) -> Canonical {
-    Canonical::new(encode(&AdmitClaimPayload { laws, marks, proof, module, passed }).into()).expect("canonical")
 }

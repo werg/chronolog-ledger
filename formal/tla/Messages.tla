@@ -1,5 +1,5 @@
 ------------------------------ MODULE Messages ------------------------------
-(* Messages between two logs (Chronolog's docs/ANSWERS_PLAN.md): a row in the sender's state, a bit in the    *)
+(* Messages between two logs, as a bridge sends them (Spec 06): a row in the sender's state, a bit in the    *)
 (* receiver's, `until`, the way back, and clearing up. Anybody brings any point there ever was, as   *)
 (* old as they like. A log closes up to a time; an entry counts at a time after that. `counted` is   *)
 (* the batch's time in an agreed order, and the entry's own in authored order.                      *)

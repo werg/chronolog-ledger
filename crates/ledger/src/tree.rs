@@ -4,7 +4,7 @@
 //! A topic with nothing in it has no root. What comes into it goes into an empty map first, which is made with the key that is written with.
 use crate::cbor::{head, whole, write_bytes};
 use crate::ids::Id;
-use crate::state::{Fault, Key, Rule, Stop, Table};
+use crate::state::{Fault, Rule, Stop, Table};
 use alloc::{collections::{BTreeMap, BTreeSet}, vec::Vec};
 use chronolog_tree::nodes::{Differ, Node, Nodes};
 use chronolog_tree::{layout, Answer, Edit, EditKeys, Error, Keys, Kind, Limits, Store, What};
@@ -426,21 +426,4 @@ fn edits(new: &Encoded) -> Vec<Edit<'_>> {
         New::Record(record) => What::Record(record),
     };
     new.iter().map(|(path, new)| Edit { path, what: what(new) }).collect()
-}
-
-/// Whether `proof`, a witness for one path in the tree of all topics, shows that the row is `value`, or that none is there.
-pub fn proves(state: &Id, (topic, table, key): &Key, value: Option<&[u8]>, proof: &[u8]) -> bool {
-    let mut store = Store::new();
-    let path = [Vec::from([layout::text(&topic.name())]), path(*table, key)].concat();
-    let limits = Limits::of(1, path.len(), 0, 0, layout::PIECE + 3);
-    let Ok(tree) = store.open_witness(state, proof, limits) else { return false };
-    match (value, value.and_then(|v| <&[u8; 64]>::try_from(v).ok()).filter(|_| table.has_records())) {
-        (None, _) => matches!(store.get(tree, &path), Ok(Answer::Nothing)),
-        (_, Some(record)) => matches!(store.get(tree, &path), Ok(Answer::Record(_, row)) if row == record),
-        (Some(value), None) => {
-            let mut row = Vec::with_capacity(value.len() + 5);
-            write_bytes(&mut row, value);
-            store.holds(tree, &path, &row) == Ok(true)
-        }
-    }
 }

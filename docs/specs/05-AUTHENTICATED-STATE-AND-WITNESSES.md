@@ -31,7 +31,7 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 | `state` | 9 | account of a thing | what the program chose, 1 to 64 bytes. Under the empty key, which program the thing has | what the program wrote, 1 to 4,096 bytes. A program's id, 32 bytes |
 | `supply` | 10 | supply | none | `SupplyRecord { circulating, totalBurned, totalMinted }` |
 
-**The key of a mark** is one byte for its kind and then its parts: `0 ‖ once id`, `1 ‖ import id`, `2 ‖ unit`. The byte is there because people choose the ids of what they carry out.
+**The key of a mark** is one byte for its kind and then its parts: `0 ‖ once id`, `2 ‖ unit`. The byte is there because people choose the ids of what they carry out.
 
 **A mark with a time goes.** The first four bytes of a `once` id are a minute. Its period is that minute divided by 46,080, which is 32 days. Even periods lie in `marks/even`, odd ones in `marks/odd`. Nobody can try anything more than a period ahead, so whenever the first mark of a new period comes, everything in its table is long over, and the table is emptied. An account thus keeps the marks of about two months, however old it is.
 
@@ -41,7 +41,7 @@ The tree itself is Chronolog's (`docs/STATE_TREE.md` there, §8 is its format, `
 |---|---:|---|---|
 | `balances` | 17 | Yes: anyone can pay in | **Yes**, by whoever knows a member and an asset |
 | `definitions` | 444 | Never | By whoever knows the asset |
-| `marks` | 40 | Never, once there | Of an intention, no, if its id is random. Of an import, only by whoever knows it. Of a unit, **yes**, if an issuer numbers them |
+| `marks` | 40 | Never, once there | Of an intention, no, if its id is random. Of a unit, **yes**, if an issuer numbers them |
 | `programs` | 262,144 | Never | **Yes**: the kit's contracts are known to all, so this tells which are used |
 | `rows` | 722 | Yes: whoever its terms let take from it | No. An id is a hash over the transaction that laid it |
 | `state` | 4,099 | Yes, by whatever lets its program change it | Often: whoever knows the thing and its program knows what its rows are called. So names in it are random where they are nobody else's business |
@@ -55,7 +55,7 @@ A test makes the greatest row of each table and one that is larger by a byte, wh
 
 * **The maker of a proof has to allow it** (`neighbours: true`), or the module answers with the fault `neighbours`. A caller must not set it as a default: for a member's own device it costs nothing, for an answer to a stranger it is a decision.
 * **Every step shows neighbours**, since it puts in a mark. So whoever hands out the evidence of a step allows them always.
-* **What a private ledger should not answer to strangers:** absence of accounts, balances, units and programs. Absence of an import's mark ("this was never used") is what exits need, and its key is a hash that only the parties know.
+* **What a private ledger should not answer to strangers:** absence of accounts, balances, units and programs. Absence of a deposit in the other ledger's `claims` is what the way out needs, and its name is 32 random bytes that only the parties know.
 
 **No list can be asked of the tree.** It keeps no order but that of the hashes. A device follows the topics it cares for with `changes` and keeps a table of its own (§5).
 

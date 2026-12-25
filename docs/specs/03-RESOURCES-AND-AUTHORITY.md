@@ -20,7 +20,7 @@
 
 And one thing about the past: a **mark** says that something which can happen once has happened (§1.3).
 
-An entry names all that it touches, so whoever orders entries knows from their bytes which of them can go side by side ([Spec 14](14-TOPICS.md)). Each ledger is one `(logId, domainId)`; a transition that names another is refused (`intent:wrong_domain`). Value moves between ledgers through imports: a thing acts on a row of another ledger that is shown to it ([Spec 06](06-COMPOSITION-AND-MINIMAL-CORE.md)).
+An entry names all that it touches, so whoever orders entries knows from their bytes which of them can go side by side ([Spec 14](14-TOPICS.md)). Each ledger is one `(logId, domainId)`; a transition that names another is refused (`intent:wrong_domain`). Value moves between ledgers when a thing acts on a row of another ledger that is shown to it ([Spec 06](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
 ### 1.2 Encoding, principals and assets
 
@@ -82,7 +82,6 @@ Everything that can happen once has one kind of mark:
 | Mark | What has happened | Where |
 |---|---|---|
 | `once { onceId }` | an intention was carried out in this account's name (§2.1) | the account that `once.at` names |
-| `imported { importId }` | something of another ledger was used here for a thing | the thing's account |
 | `unit { unit }` | this unit of the collection was made | the collection's supply |
 
 A mark stays for good. The one exception is a `once` that could be tried only until some minute: it goes into `marks/even` or `marks/odd` by the period of that minute, and the whole table is emptied once nothing in it could be tried any more.
@@ -142,7 +141,7 @@ interface IntentBody {
   takes: RowTake[]                    // what the signers let go
   wants: RowWant[]                    // what somebody has to get from others in all, beside what their rows say
   asks: Ask[]                         // the things whose word it needs (Spec 04 §2)
-  imports: ImportRef[]
+  admissions: AdmissionAct[]          // letting a program in under a law, or stopping it (Spec 17 §5, §6)
   statements: Bytes32[]               // by their digests
   programs: Uint8Array[]; definitions: ResourceDescriptor[]
 }
@@ -160,8 +159,8 @@ interface TransitionIntent { body: IntentBody; signatures: (Uint8Array | null)[]
 | Per transition | At most | Per transition | At most |
 | :--- | ---: | :--- | ---: |
 | rows, takes | 32 each | asks (Spec 04 §2) | 16 |
-| wants, signers, statements | 16 each | imports, definitions | 8 each |
-| programs | 4 | topics | 512 |
+| wants, signers, statements | 16 each | definitions | 8 |
+| programs, admissions | 4 each | topics | 512 |
 | a statement's payload | 4,096 bytes | | |
 
 #### Signed statements
@@ -191,7 +190,7 @@ Whoever something is taken from has a say, and the kernel derives who that is fr
 ```text
 Stage 0  Bytes
   no more than maxFuel, before anything is decoded                    bounds:exceeded
-  the intent, the statements, the imports and the evidence decode     codec:invalid_cbor
+  the intent, the statements, what is shown and the evidence decode   codec:invalid_cbor
 Stage 1  Form
   in a checkable ledger, nothing of its home that isn't so there, and
   the size of its step (Spec 07 §7)                                   import:not_checkable | bounds:not_checkable
@@ -199,8 +198,7 @@ Stage 1  Form
   validFromMs <= time <= validUntilMs                                 bounds:not_yet | bounds:over
   the time in once.id                                                 once:window | once:too_far
   counts, and what it counts                                          bounds:exceeded
-  lists sorted and unique, a place for each signer's signature, each
-  import for an ask that is there                                     intent:malformed_inputs
+  lists sorted and unique, a place for each signer's signature        intent:malformed_inputs
   rows unique, takes and wants above zero and below 2^128, each take
   from a row that is named and to something that can have it          row:malformed
   asks within their bounds, each thing once                           ask:malformed
@@ -212,8 +210,6 @@ Stage 2  Signatures
   each named statement: digest, ledger, shape, and every signature    statement:mismatch | statement:wrong_domain | statement:malformed
 Stage 3  Reads
   each thing is there and has the program its asker agreed to         ask:absent | ask:other_program
-  each import: the one named, its state certified, its row in that
-  state, not yet used for that thing                                  import:mismatch | qc:* | import:not_in_state | import:already_used
   new programs and definitions                                        program:closed | program:invalid | resource:*
   rows that were laid are there; what is taken from or goes to a
   supply is of that asset                                             row:absent | supply:unknown_resource | supply:wrong_kind |
@@ -243,9 +239,9 @@ Everything whose size the sender chooses costs replicas work, not only programs.
 | What | Price |
 |---|---:|
 | An entry, also one that cannot be read | 5,000 |
-| Each byte of the intent, the statements and the imports, once and then once more for each ask. Every signature brings 3,309 of them | 1 |
+| Each byte of the intent and the statements, once and then once more for each ask. Every signature brings 3,309 of them | 1 |
 | Each byte of evidence | 3 |
-| Each row, take, want, definition and import, and each row that an ask reads, may pay or may lay | 1,000 |
+| Each row, take, want and definition, each row that an ask reads, may pay or may lay, and each that an admission writes | 1,000 |
 | Each ask, and each program added | 40,000 |
 | Each unit that an ask names, used or not | 1 |
 | Evidence that shows a step or a refusal of another ledger ([Spec 07](07-DISPUTES.md)) | 4,000,000 |
@@ -255,6 +251,7 @@ Everything whose size the sender chooses costs replicas work, not only programs.
 * **How much memory it takes** is told from the bytes too (`size.rs`, `room`): 16 MiB, 8 bytes for each byte, and 256 KiB for each row it can reach.
 * **What a unit is worth** is measured, not proved: `conformance/work.test.ts` runs the transitions of `bad-transactions.ts`, made to take as much as they can for what they count, through the metered module.
 * The default is 10,000,000, and 4,000,000 at most for a checkable ledger.
+* *Open: what an entry shows of other logs isn't counted.* It lies beside the payload, and Chronolog bounds it (16 parts of 64 rows, 384 KiB in all). But every thing that is asked is handed all of it, up to 16 times in one entry, and the ledger's own work for that has no price yet.
 
 ### 2.3 Rows, takes and supplies
 
@@ -287,7 +284,7 @@ Value once lay in objects too, and each kind of thing had rules of its own. Ever
 | Its list of recipients | one row for each, or a right for each |
 | Holds, offers and orders as contracts | rows with terms: `bound`, or a price in `of`, `least`, `per` |
 | `supplyPolicy`, an asset's program | `mintedBy` and `maxSupply`; the issuer can be a thing, whose program decides |
-| `consumed`, `units`, `imports`, `requests`, `receipts` | marks. Which entry or time it was stands in the log, by `txId` |
+| `consumed`, `units`, `requests`, `receipts` | marks. Which entry or time it was stands in the log, by `txId` |
 | `commandId`, `requestKey`, a mark for each plan | `once` |
 | `declaredBounds`, `authorityCutMs` | `validFromMs` and `validUntilMs`. The rest are limits of the ledger. A key that is lost or stolen is taken out of its `account` |
 | `sources` in the config, ledgers whose word counts | whoever relies on a ledger names whom they believe in their own state |
@@ -359,13 +356,13 @@ interface MigrationDirective {
 
 **Continuity Invariant:** A `RedemptionAuthority` accepts `MigrationDirective` ONLY if:
 1. `toGenesisHash` initializes `toDomainId`'s genesis ledger topic state with `carriedState.stateRoot`, equal to `cutoff.stateRoot`;
-2. No redemption or `importId` marked under `carriedState.stateRoot` can be honored again on `toLogId`;
+2. No redemption marked under `carriedState.stateRoot` can be honored again on `toLogId`;
 3. Rows and things at `cutoff` remain live and enforceable on `toLogId`;
 4. Recognition of any transition on `fromLogId` strictly after `cutoff` is permanently terminated.
 
 ### 4.4 Normative Fork Non-Redemption Rule
 
-> **Rule (Fork Non-Redemption):** An unrestricted Chronolog fork (`branchId ≠ parentId`) may reproduce any parent balance sheet for auditing, experimentation, or independent community continuation, but **never** automatically mints externally redeemable claims against `parentId`'s `RedemptionAuthority`. Every import ([Spec 06](06-COMPOSITION-AND-MINIMAL-CORE.md)) names its source log and domain in its id, and the state it is shown under names them too; a `RedemptionAuthority` compares them with its `RecognizedSettlementHistory` and accepts a different `branchId` **only** upon verifying an explicit `MigrationDirective` that simultaneously bounds recognition of `parentId` at `cutoff` and preserves consumed-claim, redemption, and obligation continuity in `toGenesisHash`.
+> **Rule (Fork Non-Redemption):** An unrestricted Chronolog fork (`branchId ≠ parentId`) may reproduce any parent balance sheet for auditing, experimentation, or independent community continuation, but **never** automatically mints externally redeemable claims against `parentId`'s `RedemptionAuthority`. Every row shown of another log ([Spec 06](06-COMPOSITION-AND-MINIMAL-CORE.md)) comes under a source that names the log and the domain; a `RedemptionAuthority` compares them with its `RecognizedSettlementHistory` and accepts a different `branchId` **only** upon verifying an explicit `MigrationDirective` that simultaneously bounds recognition of `parentId` at `cutoff` and preserves consumed-claim, redemption, and obligation continuity in `toGenesisHash`.
 
 ---
 
@@ -403,7 +400,7 @@ What replicas and committees do together is modelled in TLA+ ([Spec 02](02-TEMPO
 | What the kernel lets through is a deal as the laws of rows speak of it | `deal_is_ok` |
 | In a deal nothing is made; nobody gets less than their rows say, each row its own price; whoever is not named loses nothing; the owner can always leave, at once or from the day they wrote themselves; only the owner attaches terms; the order of takes makes no difference; pieces cost what the whole costs, and lanes are rows | `Rows.nothing_is_made`, `nobody_loses`, `each_row_is_paid`, `untouched`, `always_leave`, `only_owner_binds`, `no_order`, `never_both`, `price_covers`, `lanes_are_rows` |
 | There is never more than `maxSupply` of an asset; what nobody may mint changes only downwards after its definition; a definition never changes | `never_too_much`, `fixed_in_run`, `definition_stays` |
-| **Once.** No intention is carried out twice, no import used twice for the same thing; marks stay | `carried_out_once`, `once_until`, `import_used_once`, `marks_stay` |
+| **Once.** No intention is carried out twice, marks stay | `carried_out_once`, `once_until`, `marks_stay` |
 | **Leave.** Every signer signed the body or the entry and never both; every statement was signed by all it names. A mark lies only with a signer, or with a thing whose program took it | `signers_signed`, `author_unsigned`, `statements_signed`, `once_by_leave` |
 | Everybody in whose name something is taken gave leave for that very take, by signing or by an answer that has it. A balance falls only by its owner's leave | `takes_by_leave`, `account_by_owner`, `balance_falls_by_leave` |
 | **What was shown.** No more leaves somebody in a transaction than the approval window showed, and over any history no more than it showed in all they said yes to, each once ([Spec 18](18-END-TO-END.md)) | `Review.no_more_leaves`, `just_what_was_shown`, `nothing_hidden`, `Window.never_more_than_shown` |
@@ -411,8 +408,6 @@ What replicas and committees do together is modelled in TLA+ ([Spec 02](02-TEMPO
 | **Things.** What counted as a thing's word is what the program it has answered to a question about this very transition. There is one exception (`WayOut`): once that program is convicted under the thing's laws, what the way out answered that these laws name ([17](17-LAWS.md) §6). What it has written, and which program it has, changes by that word alone | `answered_by_its_program`, `state_by_its_word` |
 | **Bounds.** Nothing counts more than its bound, nor past stage 1 more than the ledger allows | `fuel_counted`, `fuel_bounded`, `bound_holds` |
 | **States.** Every genesis that is accepted gives a state that meets what the theorems over runs ask for, and each transition keeps that; a refusal changes nothing; a transition is for one ledger | `start_sound`, `good_run`, `refused_unchanged`, `transition_stays_home` |
-| **Imports.** Each was signed by more than two thirds of the committee it names, its row is in the state with that root, and the thing it is for was told of it and said yes | `imports_attested`, `import_is_a_row`, `import_judged` |
-| What a committee signs of a fork is never what is signed of the original | `signed_one_way`, `fork_non_redemption` |
 | **The tree.** What a witness shows is what the state holds; an edit through one gives the root the whole state would get; one root, one state; a private state is the public one with a blind over each part | `StateTree.*` ([Spec 05](05-AUTHENTICATED-STATE-AND-WITNESSES.md)) |
 
 Assumed, not proved:
@@ -420,7 +415,7 @@ Assumed, not proved:
 * **Hashes.** That the rows one transition can lay have ids of their own, that no two assets there are have one (`NoCollision`), and that no two different strings hashed for the states in question have one hash. No theorem assumes that a hash has no collisions at all: every hash has some. The tree writes an empty part as 32 zero bytes, and assumes that nothing hashed there gives those.
 * **Signatures.** The verifier is a parameter, so a theorem says that a signature verified, not that it cannot be forged.
 * **Time.** `once_until` assumes that the time that counts never goes back.
-* **What a committee signs.** `imports_attested` speaks of the states whose tables have the signed root. A committee can sign 32 bytes that are the root of none; that is part of what believing a committee means.
+* **What is shown of another ledger.** Chronolog checks the signers and the way to each row before the program runs. The theorems here take what it hands over as given.
 * **Whether a witness is large enough.** Whoever makes one records what a run reads. That this is enough for the one who checks is compared, not proved. If it were not, a true step would be answered with `missing`, and never a false one accepted.
 
 ---
@@ -431,5 +426,5 @@ Assumed, not proved:
 * **[02](02-TEMPORAL-SEMANTICS.md), [10](10-MEMBER-CONSENSUS.md), [14](14-TOPICS.md):** order, finality, and what can go side by side.
 * **[04](04-PROGRAMS.md), [17](17-LAWS.md):** programs, what they see, and what is proved about them.
 * **[05](05-AUTHENTICATED-STATE-AND-WITNESSES.md):** how the state is stored and shown.
-* **[06](06-COMPOSITION-AND-MINIMAL-CORE.md), [07](07-DISPUTES.md):** imports, vaults, and checking another ledger's steps.
+* **[06](06-COMPOSITION-AND-MINIMAL-CORE.md), [07](07-DISPUTES.md):** rows of other ledgers, vaults, and checking another ledger's steps.
 * **[13](13-people.md):** persons, devices, payments, freezing.

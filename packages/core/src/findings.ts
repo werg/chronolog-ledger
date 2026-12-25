@@ -94,14 +94,6 @@ export function stepPath(leaves: readonly StepLeaf[], index: number): Bytes32[] 
     return sibling
   })
 }
-/** Whether `leaf` is step `index` of the `count` under `root`. */
-export function isStep(root: Bytes32, count: bigint, index: bigint, leaf: StepLeaf, path: readonly Bytes32[]): boolean {
-  if (index >= count || path.length > 63 || (1n << BigInt(path.length)) < count || (path.length > 0 && (1n << BigInt(path.length - 1)) >= count)) return false
-  let at = leafHash(leaf)
-  path.forEach((sibling, h) => { at = (index >> BigInt(h)) & 1n ? nodeHash(fixedBytes(sibling), at) : nodeHash(at, fixedBytes(sibling)) })
-  return equalBytes(at, root)
-}
-
 /**
  * That `count` steps, committed to by `steps`, lead by `rules` from the state `from` to the state `to`,
  * which a committee signed as the one at `throughMs`. `fromMs` and `toMs` are the latest time any step

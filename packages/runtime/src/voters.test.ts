@@ -60,6 +60,15 @@ it('leaves an owner nothing to govern alone once the ledger is bound, and no pay
   expect(says(b, waiting.factId)).toEqual([['final', 'accepted']])
 })
 
+// OPEN, and wrong: a vault that goes by this source pays whom its new signers name (Spec 00 §5.1). Once Chronolog asks the voters, this fails: then
+// `setSource` belongs among the acts above
+it('still lets an owner alone say whose word a vault goes by, which only the voters should', async () => {
+  const { a, b, m, net, clock } = await setup(BFT)
+  await net.settle()
+  const set = (r: LedgerSession) => { clock.t += 10; return r.setSource('away', { logId: '01'.repeat(32) }).then(() => 'accepted', (e: { code?: string }) => e.code) }
+  expect([await set(b), await set(m[0]!), await set(a)]).toEqual(['UNAUTHORIZED_SOURCE:away', 'UNAUTHORIZED_SOURCE:away', 'accepted'])
+})
+
 it('takes in a newcomer by an invitation the voters agreed to, and the newcomer pays', async () => {
   const { a, b, m, net, clock, send, coin, ref, genesis, balance, to } = await setup(BFT)
   await net.settle()

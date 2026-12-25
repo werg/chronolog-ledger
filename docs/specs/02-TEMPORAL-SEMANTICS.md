@@ -1,7 +1,7 @@
 # 02 — Temporal Semantics
 
 **Status:** Active foundational specification (Pass 4, 2026-12-14).
-**Upstream baseline:** [00 — Chronolog Integration](00-CHRONOLOG-REFACTORS.md): sovereign domains on Chronolog 0.3.3.
+**Upstream baseline:** [00 — Chronolog Integration](00-CHRONOLOG-REFACTORS.md): sovereign domains on Chronolog.
 **Companion specifications:** [01 — Computation and Evidence](01-COMPUTATION-AND-EVIDENCE.md) · [03 — Resources and Authority](03-RESOURCES-AND-AUTHORITY.md) · [05 — Authenticated State and Witnesses](05-AUTHENTICATED-STATE-AND-WITNESSES.md) · [06 — Composition and Minimal Core](06-COMPOSITION-AND-MINIMAL-CORE.md)
 **Upstream references:** `peer-session/src/log-anchors.ts` (`AnchorStatement`, `AnchorBook`, `decideDomain`) · `peer-session/src/log-entries.ts` (`compareAuthored`) · `peer-session/src/log-session.ts` (`queryFinal`, `factStatus`, `refusalOf`, `interruptedFolds`) · `peer-session/src/log-session-checkpoint-format.ts` (`chronolog-checkpoint/v4`) · `kernel/src/domain-fold.ts` (`FoldInterruptedError`, `ProgramRejectedError`)
 
@@ -65,14 +65,14 @@ export type U64 = bigint
 The ledger's rules are one WebAssembly module ([Spec 11](11-BATCH-PROGRAMS.md)). Chronolog orders the domain's facts and gives them to it, one after another or many at once, and how they are cut makes no difference. For each it is told:
 
 * **`atMs`, the time that counts** (§1.1 rule 3), and never another. A contract is told the same one, as `atMs` in its question ([Spec 04 §3](04-PROGRAMS.md)).
-* the fact's id, who signed it, and its payload: the transaction with all statements and imports, and the evidence for its findings.
+* the fact's id, who signed it, and its payload: the transaction with all statements, and the evidence for its findings; and what the entry shows of other logs, checked by Chronolog.
 * the binding's config ([Spec 05 §5](05-AUTHENTICATED-STATE-AND-WITNESSES.md)) and the topics it can touch, by their roots.
 
 It isn't told a height, a place in a batch, a final cut, or anything of the log's authority. It runs the same way for provisional and for final facts, and whether something is final is read outside it (`factStatus`, `queryFinal`). A refusal changes no state, and Chronolog records it.
 
 **One transaction is one fact**, so all of it happens or nothing. A batch is an order and no transaction.
 
-*§2.1 to §2.5 described `InputFrontier`, `ExecutionFrontier` and `CertifiedFrontier`. They are gone with the system they served; [Spec 01 §4](01-COMPUTATION-AND-EVIDENCE.md) says what does their work.* A committee signs an `Attestation` ([Spec 06 §2](06-COMPOSITION-AND-MINIMAL-CORE.md)), which names the final cut and the state it gives.
+*§2.1 to §2.5 described `InputFrontier`, `ExecutionFrontier` and `CertifiedFrontier`. They are gone with the system they served; [Spec 01 §4](01-COMPUTATION-AND-EVIDENCE.md) says what does their work.* What others are shown of a final state is Chronolog's ([Spec 06 §1](06-COMPOSITION-AND-MINIMAL-CORE.md)).
 
 ---
 

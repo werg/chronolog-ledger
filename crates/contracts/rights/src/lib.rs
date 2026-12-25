@@ -1,4 +1,4 @@
-//! Who has decided, and how much a right still lets its holder take. What is proved about these functions stands in `proof/`.
+//! What an account goes by: who has decided, how much a right still lets its holder take, and how much of a sum nobody can have yet. What is proved about these functions stands in `proof/`.
 #![no_std]
 
 /// The weight of those who said yes, by their places in both lists.

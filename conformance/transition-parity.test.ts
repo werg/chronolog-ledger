@@ -62,9 +62,7 @@ describe('the rules in Lean and in Rust', () => {
       [...readFileSync(new URL(f, at), 'utf8').matchAll(/"([a-z]+:[a-z0-9_]+)"/g)].map(m => m[1]!)))
     const covered = new Set(VECTORS.flatMap(s => s.steps.map(x => x.expected!.split('@')[0]!)))
     // Those of a genesis (`genesis.test.ts`), and of a ledger that shows its steps or is shown another's (`packages/kit/src/watch.test.ts`)
-    for (const elsewhere of ['genesis:malformed', 'thing:malformed', 'account:malformed', 'import:not_so', 'import:not_checkable', 'finding:too_large', 'finding:other_rules', 'bounds:not_checkable',
-      // Until ledgers show each other what they know in Chronolog's way, which has tests of its own
-      'qc:bitmap_length', 'qc:context_mismatch', 'qc:invalid_config', 'qc:nonzero_bitmap_padding', 'qc:sig_count_mismatch', 'qc:too_many_members', 'qc:weight_overflow']) covered.add(elsewhere)
+    for (const elsewhere of ['genesis:malformed', 'thing:malformed', 'account:malformed', 'import:not_so', 'import:not_checkable', 'finding:too_large', 'finding:other_rules', 'bounds:not_checkable']) covered.add(elsewhere)
     expect([...codes].filter(c => !covered.has(c)).sort()).toEqual([])
   })
 

@@ -4,7 +4,7 @@
 //! (`taker`) before calling the ledger. Here are only the checked values handed to the rules and to contracts,
 //! plus helpers for reading Ledger rows under `["tree", <topic>, <tableTag || key>]`.
 use crate::cbor::{all_of, ensure, head, write_bytes, write_text, Cbor, Malformed, Read, Reader};
-use crate::ids::{unhex, Amount, DomainId, Id};
+use crate::ids::{Amount, DomainId, Id};
 use crate::messages::{Fields, Map};
 use crate::state::{Balance, Table, Topic};
 use crate::{choice, record};
@@ -216,9 +216,4 @@ pub fn state_row_at(path: &[PathStep]) -> Option<(Id, Rc<[u8]>)> {
         Some((Topic::Account(id), Table::State, k)) => Some((id, k.into())),
         _ => None,
     }
-}
-
-/// Parses an account topic name `"account/<64 hex>"` into its `Id`.
-pub fn account_topic_id(name: &str) -> Option<Id> {
-    name.strip_prefix("account/").and_then(unhex)
 }

@@ -7,11 +7,6 @@ export function checkedUint(n: bigint, max = U64_MAX): bigint {
   return n
 }
 export const checkedU256 = (n: bigint): U256 => checkedUint(n, U256_MAX)
-export const addU256 = (a: U256, b: U256): U256 => checkedU256(checkedU256(a) + checkedU256(b))
-export const subU256 = (a: U256, b: U256): U256 => checkedU256(checkedU256(a) - checkedU256(b))
-export function cmpU256(a: U256, b: U256): -1 | 0 | 1 {
-  return checkedU256(a) === checkedU256(b) ? 0 : a < b ? -1 : 1
-}
 export function u256ToBytes(n: U256): Uint8Array {
   checkedU256(n)
   const bytes = new Uint8Array(32)
@@ -23,9 +18,4 @@ export function bytesToU256(bytes: Uint8Array): U256 {
   let n = 0n
   for (const b of bytes) n = (n << 8n) | BigInt(b)
   return n
-}
-export function uint64be(n: bigint): Uint8Array {
-  const b = new Uint8Array(8)
-  new DataView(b.buffer).setBigUint64(0, checkedUint(n))
-  return b
 }

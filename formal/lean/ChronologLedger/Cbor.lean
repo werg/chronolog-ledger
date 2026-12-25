@@ -4,8 +4,6 @@ namespace ChronologLedger
 
 abbrev Digest32 := ByteArray
 abbrev PrincipalId := Digest32
-abbrev Root := Option Digest32
-abbrev Table := List (ByteArray × ByteArray)
 abbrev Result := Except String
 
 def bytesLT (a b : ByteArray) : Bool := decide (a.toList < b.toList)
@@ -166,15 +164,8 @@ instance (priority := high) decideOption {α : Type} (o : Option α) (p : α →
 def checkedU256 (n : Nat) : Option U256 :=
   if h : n < 2^256 then some ⟨n, h⟩ else none
 
-def u256ToBytes (n : U256) := bigEndian 32 n.val
 def bytesToU256 (b : ByteArray) : Option U256 :=
   if b.size == 32 then checkedU256 (fromBigEndian b) else none
-
-def addU256 (a b : U256) := checkedU256 (a.val + b.val)
-def subU256 (a b : U256) := if a < b then none else checkedU256 (a.val - b.val)
-def mulU256 (a b : U256) := checkedU256 (a.val * b.val)
-def mulDivU256 (a b d : U256) :=
-  if d.val == 0 then none else checkedU256 (a.val * b.val / d.val)
 
 def framedString (s : String) := uint32be s.toUTF8.size ++ s.toUTF8
 

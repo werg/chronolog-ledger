@@ -21,7 +21,7 @@ function realSigner(name: string): Signer {
   known.add(publicKey)
   return keySigner({ publicKey, signingSeed: seed })
 }
-/** A contract of `crates/contracts`, or of an example, with the name that a ledger has for it. */
+/** A contract of `crates`, with the name that a ledger has for it. */
 export function program(name: string): { readonly id: Uint8Array; readonly bytes: Uint8Array } {
   const bytes = contract(name)
   return { id: contentRef(bytes), bytes }
