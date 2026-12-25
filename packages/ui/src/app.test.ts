@@ -4,7 +4,8 @@ import { join } from 'node:path'
 import { MessageChannel } from 'node:worker_threads'
 import { admitAs, committeePolicy, createLogIdentity } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
-import { connectLogApplication, createLog, LogApplicationSession, LogService, serveLogApplication, type LogOwnerPort } from '@chronolog/peer-session/log-service'
+import { connectLogApplication, createLog, LogApplicationSession, LogService, type LogOwnerPort } from '@chronolog/peer-session/log-service'
+import { serveApp } from './serve.js'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { bindRules } from './bind.js'
 import { makeApp, type AppMade, type AppModule, type Node } from './app.js'
@@ -138,7 +139,7 @@ async function devices() {
     const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     await app.sync()
     const { port1, port2 } = new MessageChannel(), served = await provedApp(bundled(lean), ofTopic(TOPIC))({ app })
-    const stop = serveLogApplication(app, port1 as unknown as LogOwnerPort, { access: 'admin', extensions: served as never })
+    const stop = serveApp(app, port1 as unknown as LogOwnerPort, served)
     const tab = await connectLogApplication(port2 as unknown as LogOwnerPort)
     closing.push(() => app.close(), () => { stop(); served.close(); port1.close(); port2.close() })
     const places = new Map<string, Node>()
@@ -201,6 +202,20 @@ describe('on a log', () => {
     await (await a.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['add', 'More', 'todo'] }], approved: true })).materialized()
     await expect.poll(() => said.at(-1)).toMatchObject({ tab: 'one', trouble: null })
     expect(said.at(-1)!.top.length).toBeGreaterThan(0)
+  })
+  it('lets code in the tab write nothing by itself, whoever\'s tab it is', async () => {
+    const { a } = await devices()
+    await a.open()
+    const { tab, app } = a, before = [app.session.bindings().length, JSON.stringify(await app.query(TOPIC, null))]
+    const tries: Record<string, () => Promise<unknown>> = {
+      submit: () => tab.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['add', 'Forged', 'todo'] }] }),
+      'the rules': () => tab.bindTopic({ topic: 'more', module: app.session.bindings()[0]!.module }),
+      content: () => tab.content.put(new Uint8Array([1])),
+    }
+    const said: Record<string, string> = {}
+    for (const [what, go] of Object.entries(tries)) said[what] = await go().then(() => 'went through', (e: { code?: string; message: string }) => e.code ?? e.message)
+    expect(said).toEqual({ submit: 'LOG_OWNER_METHOD_REFUSED', 'the rules': 'LOG_OWNER_METHOD_REFUSED', content: 'LOG_OWNER_METHOD_REFUSED' })
+    expect([app.session.bindings().length, JSON.stringify(await app.query(TOPIC, null))]).toEqual(before)
   })
   it('says why the log refused something', async () => {
     const { a, b, sync } = await devices()

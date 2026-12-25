@@ -52,8 +52,16 @@ On the device a `World` (packages/ui/src/device.ts) says what the state is and t
 
 The kernel in the checker, and the translation to JavaScript; the components, for their descriptions; the browser; the page's Worker, which is Chronolog's and this package's code; and that the
 device tells the app what the log says. Native versions of list and text functions are compared with Lean's own definitions in tests. Of the `World`, that
-its state is what the log says. An app's topic is bound with `approves`, so that code in the tab can't write there past the app; Chronolog has this for reducers only after 0.5.0, and until then
-the rules hold for such an entry and the promise doesn't. A ledger refuses it already.
+its state is what the log says.
+
+**Only the app writes.** The tab's way to the Worker (`serveApp`) carries the app's own three calls and what a client reads when it connects. Code in the tab can't write to any topic, bind one,
+bring files or change who is a member. It could still play an event that is possible on the screen, as if somebody had done it, so nothing but the renderer may run in the tab.
+A topic bound with `approves` refuses what comes past the app at the log as well; Chronolog has this for reducers after 0.5.0.
+
+*Open: Tendriller's own Worker serves its tab everything* (access `admin`), with its calls for members, access and releases beside those of the page. A proved page there needs a Worker that serves
+it as `serveApp` does, a policy that lets no other script into the tab, and proved apps for what an owner does. Until then none of this holds of a Tendriller page.
+
+*What no page can promise:* what another person's device signs. They hold their own key and can write without any page. For their entries the rules hold, and the ledger's, not the promise.
 
 ## Steps
 

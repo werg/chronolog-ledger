@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { MessageChannel } from 'node:worker_threads'
 import { admitAs, committeePolicy, createLogIdentity, type DomainOptions } from '@chronolog/peer-session'
 import { MemoryBytesStore } from '@chronolog/peer-session/kernel'
-import { connectLogApplication, createLog, LogApplicationSession, LogService, serveLogApplication, type LogOwnerPort } from '@chronolog/peer-session/log-service'
+import { connectLogApplication, createLog, LogApplicationSession, LogService, type LogOwnerPort } from '@chronolog/peer-session/log-service'
 import { fromHex, IntentBody, principalId, toHex, topic, txId } from '@chronolog-ledger/core'
 import { asset, drawUp, newOnce, pay } from '@chronolog-ledger/kit'
 import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics, LedgerSession, loadLedgerProgram, transitionPayload } from '@chronolog-ledger/runtime'
@@ -13,6 +13,7 @@ import { makeApp, type AppModule, type Node } from '@chronolog-ledger/ui/app'
 import { bundled, LiveApp, provedApp, type Known, type Shown } from '@chronolog-ledger/ui/device'
 import { checker } from '@chronolog-ledger/ui/lean'
 import { bindReleases, release, released } from '@chronolog-ledger/ui/release'
+import { serveApp } from '@chronolog-ledger/ui/serve'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { ofLedger, type About } from './app.js'
 
@@ -120,7 +121,7 @@ async function devices(onLog = false) {
     const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     await app.sync()
     const { port1, port2 } = new MessageChannel(), served = await provedApp(onLog ? released('releases', 'Pay', code => import(/* @vite-ignore */ `data:text/javascript,${encodeURIComponent(code)}`)) : bundled(lean), ofLedger(async () => { await held; return about }))({ app, identity })
-    const stop = serveLogApplication(app, port1 as unknown as LogOwnerPort, { access: 'admin', extensions: served as never }), tab = await connectLogApplication(port2 as unknown as LogOwnerPort)
+    const stop = serveApp(app, port1 as unknown as LogOwnerPort, served), tab = await connectLogApplication(port2 as unknown as LogOwnerPort)
     closing.push(() => app.close(), () => { stop(); served.close(); port1.close(); port2.close() })
     const places = new Map<string, Node>(), texts: string[] = []
     let drawn = 0, count = 0
@@ -178,8 +179,8 @@ describe('on a ledger', () => {
     await a.open(); await a.sees('50.00 points')
     const { body } = drawUp(await a.ledger.terms(), { ...pay({ from: who[0], to: who[1], resourceId: points.resourceId, amount: 100n }), once: { id: newOnce() } })
     const write = { updates: [{ topic: topic('account', who[0]), command: 'transition', input: transitionPayload({ intent: { body, signatures: [null] } }) }], operationId: 'theirs' }
-    await expect(a.tab.submit({ ...write, approved: true })).rejects.toThrow('APPROVAL_NOT_FROM_A_CLIENT')
-    await expect(a.tab.submit(write)).rejects.toThrow('ENTRY_NEEDS_APPROVAL:')
+    await expect(a.tab.submit({ ...write, approved: true })).rejects.toMatchObject({ code: 'LOG_OWNER_METHOD_REFUSED' })
+    await expect(a.tab.submit(write)).rejects.toMatchObject({ code: 'LOG_OWNER_METHOD_REFUSED' })
     // Somewhere that there is nothing
     expect(await a.tab.extensions.call('app.did', ['tab', 1, { at: '/9', event: 'pressed', drawn: 1 }])).toBe(false)
     expect(await has(a)).toEqual([5000n, 0n])

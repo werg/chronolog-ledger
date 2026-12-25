@@ -5,10 +5,11 @@
  */
 import { admitAs, committeePolicy, createLogIdentity, type DomainOptions } from '@chronolog/peer-session'
 import { MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/kernel'
-import { createLog, LogApplicationSession, LogService, serveLogApplication, type LogOwnerPort } from '@chronolog/peer-session/log-service'
+import { createLog, LogApplicationSession, LogService, type LogOwnerPort } from '@chronolog/peer-session/log-service'
 import type { AppModule } from './app.js'
 import { bindRules } from './bind.js'
 import { bundled, ofTopic, provedApp, type MakeWorld, type WorkerContext } from './device.js'
+import { serveApp } from './serve.js'
 import { bindReleases, release, released } from './release.js'
 
 export interface Given { readonly checker: Uint8Array; readonly spec: Uint8Array; readonly release: Uint8Array }
@@ -39,6 +40,6 @@ export async function tryApp(lean: AppModule, over: TryWorld, { module, release:
   if (given) { await bindReleases(apps[0]!, RELEASES, given.checker, given.spec); await release(apps[0]!, RELEASES, '1'.repeat(32), given.release) }
   await apps[0]!.sync(); await apps[1]!.sync()
   const served = await Promise.all(apps.map((app, i) => provedApp(given ? released(RELEASES, module) : bundled(lean), world)({ app, identity: people[i]! })))
-  answer = ({ person, port }) => { serveLogApplication(apps[person]!, port as unknown as LogOwnerPort, { access: 'admin', extensions: served[person] as never }) }
+  answer = ({ person, port }) => { serveApp(apps[person]!, port as unknown as LogOwnerPort, served[person]!) }
   asked.splice(0).forEach(answer)
 }
