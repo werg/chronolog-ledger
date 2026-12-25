@@ -8,22 +8,28 @@ import { MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/kernel
 import { createLog, LogApplicationSession, LogService, serveLogApplication, type LogOwnerPort } from '@chronolog/peer-session/log-service'
 import type { AppModule } from './app.js'
 import { bindRules } from './bind.js'
-import { provedApp } from './device.js'
+import { bundled, provedApp } from './device.js'
+import { bindReleases, release, released } from './release.js'
 
+export interface Given { readonly checker: Uint8Array; readonly spec: Uint8Array; readonly release: Uint8Array }
+const RELEASES = 'releases'
 /** What a tab asks for: the device of the first or the second person, over this port. */
 export interface Ask { readonly person: 0 | 1; readonly port: MessagePort }
 
-export async function tryApp(lean: AppModule, reducer: string, topic: string, quickJs: Uint8Array): Promise<void> {
+/** `release`: what a log asks of releases and one of them, to go the whole way that a page's app goes. Without it nobody checks the app. */
+export async function tryApp(lean: AppModule, reducer: string, { topic, module, release: given }: { readonly topic: string; readonly module: string; readonly release?: Given }, quickJs: Uint8Array): Promise<void> {
   const asked: Ask[] = []
   let answer = (ask: Ask): void => { asked.push(ask) }
   self.onmessage = (event: MessageEvent<Ask>) => answer(event.data)
   const wasmModule = await WebAssembly.compile(quickJs as BufferSource), people = [createLogIdentity(), createLogIdentity()] as const, host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
-  const genesis = await createLog(host, { creator: people[0], finality: committeePolicy([people[0].publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(people[1].id, 'writer'), domains: [{ domain: 'app', topics: [topic], isDefaultDomain: true }] })
+  const genesis = await createLog(host, { creator: people[0], finality: committeePolicy([people[0].publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(people[1].id, 'writer'), domains: [{ domain: 'app', topics: [topic, RELEASES], isDefaultDomain: true }] })
   const apps = await Promise.all(people.map(async identity => LogApplicationSession.open({
     genesis, host, identity, store: new MemoryBytesStore(), sandbox: new QuickJsSandbox({ wasmModule }), syncIntervalMs: 200, checkpoints: { trust: 'none', publishEvery: 0 },
   })))
-  await apps[0]!.sync(); await bindRules(apps[0]!, topic, reducer); await apps[1]!.sync()
-  const served = await Promise.all(apps.map(app => provedApp(lean, { topic })({ app })))
+  await apps[0]!.sync(); await bindRules(apps[0]!, topic, reducer)
+  if (given) { await bindReleases(apps[0]!, RELEASES, given.checker, given.spec); await release(apps[0]!, RELEASES, '1'.repeat(32), given.release) }
+  await apps[0]!.sync(); await apps[1]!.sync()
+  const served = await Promise.all(apps.map(app => provedApp(given ? released(RELEASES, module) : bundled(lean), { topic })({ app })))
   answer = ({ person, port }) => { serveLogApplication(apps[person]!, port as unknown as LogOwnerPort, { access: 'admin', extensions: served[person] as never }) }
   asked.splice(0).forEach(answer)
 }

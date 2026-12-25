@@ -8,16 +8,16 @@ import { connectLogApplication, createLog, LogApplicationSession, LogService, se
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { bindRules } from './bind.js'
 import { makeApp, type AppMade, type AppModule, type Node } from './app.js'
-import { LiveApp, provedApp, same, type Did, type Known, type Shown } from './device.js'
+import { bundled, LiveApp, provedApp, same, type Did, type Known, type Shown } from './device.js'
 import { QUICK, translate, type Lean } from './translate.js'
 
-// `formal/ui/run/export.sh` makes them
-const read = (name: string) => readFile(new URL(`../../../formal/ui/out/${name}.export`, import.meta.url), 'utf8')
+// `packages/ui/scripts/ui.ts` makes them: `take Board` and `lists`
+const read = (name: string) => readFile(new URL(`../../../formal/ui/out/${name}.program`, import.meta.url), 'utf8')
 const LISTS = Object.keys(QUICK).filter(n => n.startsWith('List.') || n.startsWith('Ui.'))
 let made: AppMade, lean: AppModule, quick: Lean, slow: Lean
 beforeAll(async () => {
   const dir = await mkdtemp(join(tmpdir(), 'ui-')), lists = await read('Ui')
-  made = makeApp(await read('Board'), 'Board.app', 'Board.rules')
+  made = makeApp(await read('Board'), 'Board')
   const load = async (name: string, code: string) => { await writeFile(join(dir, name), code); return await import(/* @vite-ignore */ join(dir, name)) }
   const asked = { roots: [...LISTS, 'Nat.ble', 'Nat.add', 'Nat.decEq', 'instBEqOfDecidableEq', 'instDecidableEqNat'], types: ['Option'], forms: { texts: ['List', 'String'], nats: ['List', 'Nat'], lists: ['List', ['List', 'Nat']], nat: 'Nat', yes: 'Bool' } } as const
   try {
@@ -124,7 +124,7 @@ describe('an app', () => {
     const text = await read('Board'), ui = /\{"in":(\d+),"str":\{"pre":0,"str":"Ui"\}\}/u.exec(text)![1], id = new RegExp(`\\{"in":(\\d+),"str":\\{"pre":${ui},"str":"board"\\}\\}`, 'u').exec(text)!
     // The same component by a name of the author's
     const other = text.replace(id[0], `{"in":${id[1]},"str":{"pre":0,"str":"mine"}}`)
-    expect(() => makeApp(other, 'Board.app', 'Board.rules')).toThrow("mine isn't one")
+    expect(() => makeApp(other, 'Board')).toThrow("mine isn't one")
   })
 })
 
@@ -137,7 +137,7 @@ async function devices() {
   const open = async (identity: typeof ada) => {
     const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     await app.sync()
-    const { port1, port2 } = new MessageChannel(), served = await provedApp(lean, { topic: TOPIC })({ app })
+    const { port1, port2 } = new MessageChannel(), served = await provedApp(bundled(lean), { topic: TOPIC })({ app })
     const stop = serveLogApplication(app, port1 as unknown as LogOwnerPort, { access: 'admin', extensions: served as never })
     const tab = await connectLogApplication(port2 as unknown as LogOwnerPort)
     closing.push(() => app.close(), () => { stop(); served.close(); port1.close(); port2.close() })
@@ -168,6 +168,27 @@ describe('on a log', () => {
     await expect.poll(b.cards).toEqual(['done: Write the plan'])
     await sync(); await expect.poll(a.cards).toEqual(['done: Write the plan'])
     expect(await a.app.query(TOPIC, null)).toEqual(await b.app.query(TOPIC, null))
+  })
+  it('shows an app once one is released, and leaves what somebody has open alone when the next one comes', async () => {
+    const { a } = await devices(), said: Shown[] = []
+    let is: AppModule | null = null
+    const served = await provedApp({ topic: TOPIC, get: async () => is }, { topic: TOPIC })({ app: a.app }), last = (tab: string) => said.filter(s => s.tab === tab).at(-1)
+    closing.push(() => served.close()); served.subscribe(s => said.push(s as Shown))
+    // Any entry of the topic makes it look again
+    const news = async () => { await (await a.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['add', 'More', 'todo'] }] })).materialized() }
+    await served.methods['app.open']('first')
+    expect(last('first')).toBeUndefined()
+    is = lean; await news()
+    await expect.poll(() => last('first')).toMatchObject({ newer: false })
+    const search = Object.entries(said[0]!.changed).find(([, n]) => n.is === 'field')![0]
+    await served.methods['app.did']('first', 1, { at: search, event: ['typed', 'plan'], drawn: last('first')!.drawn })
+    is = { ...lean }; await news()
+    await expect.poll(() => last('first')).toMatchObject({ newer: true, gone: [] })
+    // It still has what was typed, and still counts
+    expect(await served.methods['app.did']('first', 2, { at: search, event: ['typed', 'plans'], drawn: last('first')!.drawn })).toBe(true)
+    expect(last('first')!.changed[search]!.props).toMatchObject({ value: 'plans' })
+    await served.methods['app.open']('second')
+    expect(last('second')).toMatchObject({ newer: false })
   })
   it('says why the log refused something', async () => {
     const { a, b, sync } = await devices()

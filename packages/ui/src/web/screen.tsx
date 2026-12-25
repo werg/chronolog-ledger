@@ -23,14 +23,16 @@ export class Screen {
   #count = 0
   answered = 0
   trouble: string | null = null
+  newer = false
   constructor(private readonly did: (count: number, did: Did) => void) {}
-  show({ drawn, answered, top, changed, gone, trouble }: Omit<Shown, 'tab'>): void {
+  show({ drawn, answered, top, changed, gone, trouble, newer }: Omit<Shown, 'tab'>): void {
     const news = new Set([...gone, ...Object.keys(changed)]), was = this.answered
     this.#drawn = drawn; this.answered = answered
     for (const at of gone) this.#places.delete(at)
     for (const [at, node] of Object.entries(changed)) this.#places.set(at, node)
     if (top.join('\n') !== this.#top.join('\n')) { this.#top = top; news.add(TOP) }
     if (trouble !== this.trouble) { this.trouble = trouble; news.add(TROUBLE) }
+    if (newer !== this.newer) { this.newer = newer; news.add(NEWER) }
     if (answered !== was) news.add(ANSWERED)
     for (const at of news) for (const tell of this.#hear.get(at) ?? []) tell()
   }
@@ -44,7 +46,7 @@ export class Screen {
     return () => { all.delete(tell); if (all.size === 0) this.#hear.delete(place) }
   }
 }
-const TOP = 'top', TROUBLE = 'trouble', ANSWERED = 'answered'
+const TOP = 'top', TROUBLE = 'trouble', ANSWERED = 'answered', NEWER = 'newer'
 
 const Here = createContext<{ readonly screen: Screen; readonly parts: Parts } | null>(null)
 const Saying = createContext<{ readonly screen: Screen; readonly last: { count: number } } | null>(null)
@@ -57,9 +59,10 @@ const Place = memo(function Place({ at }: { readonly at: string }) {
   const Is = parts[node.is as keyof Catalogue] as (part: { props: unknown; say: (event: unknown) => void; inside: ReactNode }) => ReactNode
   return <Saying.Provider value={saying}><Is props={node.props} say={say} inside={node.inside.map(p => <Place key={p} at={p} />)} /></Saying.Provider>
 })
-function Whole() {
-  const { screen } = useContext(Here)!, top = useIs(screen, TOP, () => screen.top()), trouble = useIs(screen, TROUBLE, () => screen.trouble)
-  return <>{top.map(p => <Place key={p} at={p} />)}{trouble !== null && <div role="alert" className="ui-trouble">This device could not write that to the log. {trouble}</div>}</>
+function Whole({ again }: { readonly again: () => void }) {
+  const { screen } = useContext(Here)!, top = useIs(screen, TOP, () => screen.top()), trouble = useIs(screen, TROUBLE, () => screen.trouble), newer = useIs(screen, NEWER, () => screen.newer)
+  return <>{top.map(p => <Place key={p} at={p} />)}{trouble !== null && <div role="alert" className="ui-trouble">This device could not write that to the log. {trouble}</div>}
+    {newer && <div role="status" className="ui-newer">There is a newer version. <button type="button" onClick={again}>Use it</button></div>}</>
 }
 
 /**
@@ -73,10 +76,10 @@ export function useHeld<T>(is: T): readonly [T, (held: T) => void] {
   return [held !== null && (last.count === held.after || answered < last.count) ? held.value : is, hold]
 }
 
-export function mount(element: Element, screen: Screen, parts: Parts): () => void {
+export function mount(element: Element, screen: Screen, parts: Parts, again: () => void = () => {}): () => void {
   const root = createRoot(element)
   element.classList.add('ui')
-  root.render(<Here.Provider value={{ screen, parts }}><Whole /></Here.Provider>)
+  root.render(<Here.Provider value={{ screen, parts }}><Whole again={again} /></Here.Provider>)
   return () => root.unmount()
 }
 
@@ -84,8 +87,13 @@ export function mount(element: Element, screen: Screen, parts: Parts): () => voi
 export interface Session { readonly extensions: { call(name: string, args: unknown[]): Promise<unknown>; subscribe(tell: (message: unknown) => void): () => void } }
 /** Show the app that the page's Worker has (`provedApp`) in an element. */
 export async function showApp(element: Element, session: Session, parts: Parts): Promise<() => void> {
-  const tab = crypto.randomUUID(), screen = new Screen((count, did) => { session.extensions.call('app.did', [tab, count, did]).catch((error: unknown) => console.error(error)) })
-  const deaf = session.extensions.subscribe(message => { if ((message as Partial<Shown> | null)?.tab === tab) screen.show(message as Shown) }), gone = mount(element, screen, parts)
-  await session.extensions.call('app.open', [tab])
-  return () => { deaf(); gone(); session.extensions.call('app.close', [tab]).catch(() => {}) }
+  let close = await start()
+  async function start(): Promise<() => void> {
+    const tab = crypto.randomUUID(), screen = new Screen((count, did) => { session.extensions.call('app.did', [tab, count, did]).catch((error: unknown) => console.error(error)) })
+    const deaf = session.extensions.subscribe(message => { if ((message as Partial<Shown> | null)?.tab === tab) screen.show(message as Shown) })
+    const gone = mount(element, screen, parts, () => { close(); void start().then(next => { close = next }) })
+    await session.extensions.call('app.open', [tab])
+    return () => { deaf(); gone(); session.extensions.call('app.close', [tab]).catch(() => {}) }
+  }
+  return () => close()
 }

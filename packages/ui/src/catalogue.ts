@@ -1,4 +1,4 @@
-// Made by packages/ui/scripts/catalogue.ts of formal/ui/Ui/Catalogue.lean
+// Made by `ui lists` (packages/ui/scripts/ui.ts) of formal/ui/Ui/Catalogue.lean
 
 /** A number, or its digits where a number isn't exact any more. */
 export type Num = number | string

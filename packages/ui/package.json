@@ -9,7 +9,10 @@
     "./device": "./src/device.ts",
     "./bind": "./src/bind.ts",
     "./web": "./src/web/index.ts",
-    "./style.css": "./src/web/style.css"
+    "./style.css": "./src/web/style.css",
+    "./release": "./src/release.ts",
+    "./lean": "./src/lean.ts",
+    "./build": "./src/build.ts"
   },
   "dependencies": {
     "@chronolog/peer-session": "0.4.1",

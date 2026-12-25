@@ -14,9 +14,9 @@ const draw = (nodes: Record<string, Node>) => {
     said.push({ at, event })
     // The app's answer to this event, a moment later as from a Worker. It takes what was typed
     const [is, value] = Array.isArray(event) ? event as unknown[] : [], node = nodes[at]!, changed = is === 'typed' ? { [at]: { ...node, props: { ...node.props as object, value } } } : {}
-    setTimeout(() => screen.show({ drawn: ++drawn, answered: count, top: ['0'], changed, gone: [], trouble: null }), 5)
+    setTimeout(() => screen.show({ drawn: ++drawn, answered: count, top: ['0'], changed, gone: [], trouble: null, newer: false }), 5)
   })
   gone = mount(document.getElementById('app')!, screen, parts)
-  screen.show({ drawn, answered: 0, top: ['0'], changed: nodes, gone: [], trouble: null })
+  screen.show({ drawn, answered: 0, top: ['0'], changed: nodes, gone: [], trouble: null, newer: false })
 }
 Object.assign(window, { draw, said })

@@ -1,3 +1,4 @@
+import { gzipSync } from 'node:zlib'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,16 +12,18 @@ import { LEDGER_DOMAIN, LEDGER_FACT_FUEL, ledgerPageTopics, LedgerSession, loadL
 import { genesisOf } from '@chronolog-ledger/runtime/testing'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { MONEY, provedPage, ProvedPage, type About, type Did, type Drawn, type Known, type Outcome, type Shown } from './device.js'
+import { leanProgram } from '@chronolog-ledger/ui/lean'
 import { translate, type Lean } from '@chronolog-ledger/ui/translate'
 
 // `formal/pages/run/export.sh` makes it: the terms that a proof checker reads
 const EXPORT = new URL('../../../../formal/pages/out/pages.export', import.meta.url)
+const ROOTS = [...MONEY.roots, 'Money.page', 'Cheat.page', 'Money.amount', 'Money.typed']
 let text: string, lean: Lean, slow: Lean
 beforeAll(async () => {
-  text = await readFile(EXPORT, 'utf8')
+  text = new TextDecoder().decode(await leanProgram(['take', ...ROOTS, ...MONEY.types], new Uint8Array(gzipSync(await readFile(EXPORT)))))
   const dir = await mkdtemp(join(tmpdir(), 'proved-page-'))
   const load = async (name: string, quick: boolean): Promise<Lean> => {
-    await writeFile(join(dir, name), translate(text, { roots: [...MONEY.roots, 'Money.page', 'Cheat.page', 'Money.amount', 'Money.typed'], types: MONEY.types }, { quick }).code)
+    await writeFile(join(dir, name), translate(text, { roots: ROOTS, types: MONEY.types }, { quick }).code)
     return await import(/* @vite-ignore */ join(dir, name)) as Lean
   }
   try { [lean, slow] = [await load('quick.mjs', true), await load('slow.mjs', false)] } finally { await rm(dir, { recursive: true }) }
@@ -71,12 +74,13 @@ describe('what Lean computes', () => {
       }
     }
   })
-  it('refuses an export in which a type of Lean\'s own has another form, and what isn\'t in it', () => {
+  it('refuses a program in which a type of Lean\'s own has another form, and what isn\'t in it', () => {
     const lines = text.split('\n'), name = lines.map(l => l.startsWith('{"in":') && JSON.parse(l)).find(l => l && l.str?.pre === 0 && l.str.str === 'Decidable').in
-    const at = lines.findIndex(l => l.startsWith('{"inductive"') && JSON.parse(l).inductive.types[0].name === name), it = JSON.parse(lines[at]!)
-    it.inductive.ctors[0].numFields = 1; lines[at] = JSON.stringify(it)
+    const at = lines.findIndex(l => l.startsWith('{"type"') && JSON.parse(l).type.name === name), first = JSON.parse(lines[at]!).type.ctors[0]
+    const ctor = lines.findIndex(l => l.startsWith('{"ctor"') && JSON.parse(l).ctor.name === first), it = JSON.parse(lines[ctor]!)
+    it.ctor.numFields = 1; lines[ctor] = JSON.stringify(it)
     expect(() => translate(lines.join('\n'), { roots: ['Money.page'], types: [] })).toThrow('Decidable has another form')
-    expect(() => translate(text, { roots: ['Money.nothing'], types: [] })).toThrow('isn\'t in the export')
+    expect(() => translate(text, { roots: ['Money.nothing'], types: [] })).toThrow('isn\'t in the program')
   })
 })
 

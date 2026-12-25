@@ -13,17 +13,35 @@ makes an interface rich is in trusted components, each with a description in Lea
 
 So a proof goes from the words on what somebody dragged, pressed or typed, over the entry, to the state that every device has.
 
+## What a log asks of a release
+
+An app's module has four names: `rules` and `promise`, which the log's owner fixes, and `app` and `keeps : app.Keeps promise`, which every release brings. The promise says what each
+command means in terms of the state, the words on the screen and the words on what somebody acted on. It doesn't say how the app is made, so it stays when that changes.
+
+- **The spec** (`ui spec Board`) is made of a reference export, all of which the kernel checks. It pins the statement of `keeps` and each declaration that isn't of the app's own module: the
+  rules' types, the catalogue, Lean's library, and with that every name that the kernel or the translation knows. It pins `rules` and `promise` too. The checker and the spec together have
+  one hash, which the binding of the releases topic names.
+- **A release** (`ui release Board`) is an export of the app and its proof, without proofs of what the spec has pinned: 315 KB for the board, of 10.7 MB.
+- **The log checks it** (`lean-program check`, Chronolog's `specs/lean/program`), as a derivation of the entry that hands it in. It refuses a release if a pinned name means something else, a
+  name of `Ui.` is new, the statement is another, an axiom is used beyond Lean's three, or the kernel doesn't accept something. What comes out is the program as the kernel had it, written
+  anew: 597 KB for the board. Nothing that runs is read from what the author sent. It takes about a second.
+- **Each device makes its app of that program** (`released`). The page's own files have nothing of the app, so a release needs no new page. An open tab keeps the app that it has and is told
+  that there is a newer one.
+
+Whoever may hand in releases (`publisher`) can so change everything about an app but what its commands mean. A new promise, new rules, another library or version of Lean are a new spec, which
+is the owner's to bind.
+
 ## What runs
 
-1. `leanexport` writes the terms. The proof checker reads them, and `translate` makes JavaScript of the same ones: one module for the page's Worker, one for the reducer.
-2. The Worker has the app, the state and the key. The tab has the components. It gets a tree of names and plain values, and sends back events.
-3. An event counts if `acts` allows it for what is there now, with the same words as for what the tab showed when it happened.
-4. A command goes into the log only from there.
+1. The Worker has the app, the state and the key. The tab has the components. It gets a tree of names and plain values, and sends back events.
+2. An event counts if `acts` allows it for what is there now, with the same words as for what the tab showed when it happened.
+3. A command goes into the log only from there. The topic's reducer is made of the same terms (`Rules`) and decides on every device.
 
 ## What is trusted
 
-The checker and the translation; the components, for their descriptions; the browser; and that the device tells the app what the log says. Native versions of list and text functions are
-compared with Lean's own definitions in tests.
+The kernel in the checker, and the translation to JavaScript; the components, for their descriptions; the browser; the page's Worker, which is Chronolog's and this package's code; and that the
+device tells the app what the log says. Native versions of list and text functions are compared with Lean's own definitions in tests. *Open:* code in the tab can still ask the device to write
+to the topic past the app, since only batch programs can demand entries that a person approved. The rules hold for such an entry, the promise doesn't.
 
 ## Steps
 
@@ -34,4 +52,5 @@ compared with Lean's own definitions in tests.
 5. The catalogue, each component with its browser test.
 6. An app with all of it on a real log.
 7. A release that the log refuses without a checked proof.
+   *1 to 7 are done, with `Board.lean` as the app.*
 8. The payment page of `formal/pages` on this, and `Page.lean` gone.

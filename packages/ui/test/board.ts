@@ -1,12 +1,12 @@
-/** A whole app in a browser, on a log with two devices: `node_modules/.bin/tsx packages/ui/test/board.ts chromium [folder for pictures]`, after `formal/ui/run/export.sh Board …`. */
+/** A whole app in a browser, on a log with two devices: `node_modules/.bin/tsx packages/ui/test/board.ts chromium [folder for pictures]`, after `ui take`, `ui spec` and `ui release Board`. The log checks the proof first, and what runs is made of what it took. */
 import assert from 'node:assert/strict'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { chromium, firefox, webkit } from 'playwright-core'
 import { buildTry } from '../src/build.js'
 
-const [engine = 'chromium', shots] = process.argv.slice(2)
-const files = await buildTry({ export: await readFile(new URL('../../../formal/ui/out/Board.export', import.meta.url), 'utf8'), app: 'Board.app', rules: 'Board.rules', title: 'Tasks', topic: 'tasks' })
+const [engine = 'chromium', shots] = process.argv.slice(2), made = async (name: string) => new Uint8Array(await readFile(new URL(`../../../formal/ui/out/${name}`, import.meta.url)))
+const files = await buildTry({ program: new TextDecoder().decode(await made('Board.program')), module: 'Board', title: 'Tasks', release: { spec: await made('Board.spec.json'), release: await made('Board.release') } })
 const browser = await { chromium, firefox, webkit }[engine as 'chromium']!.launch(), page = await browser.newPage({ viewport: { width: 1600, height: 900 } }), errors: string[] = []
 if (shots) await mkdir(shots, { recursive: true })
 try {

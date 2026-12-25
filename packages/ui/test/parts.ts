@@ -91,7 +91,7 @@ let failed = 0
 try {
   const made = await build({ entryPoints: [join(here, 'parts-page.tsx')], bundle: true, format: 'iife', write: false, minify: true, define: { 'process.env.NODE_ENV': '"production"' }, jsx: 'automatic' })
   const css = await readFile(join(here, '../src/web/style.css'), 'utf8'), html = `<!doctype html><html lang="en"><meta charset="utf-8"><title>Parts</title><style>body{margin:24px}${css}</style><body></body></html>`
-  await writeFile(join(dir, 'catalogue.mjs'), catalogueModule(await readFile(join(here, '../../../formal/ui/out/Ui.export'), 'utf8')))
+  await writeFile(join(dir, 'catalogue.mjs'), catalogueModule(await readFile(join(here, '../../../formal/ui/out/Ui.program'), 'utf8')))
   const lean = await import(join(dir, 'catalogue.mjs')) as Lean, words = (x: unknown) => lean.items(x).map(w => lean.now(w) as string)
   const about = (is: Kind) => { const [, , , , shows, acts] = lean.read('Ui.Component', lean.roots[`Ui.${is}`]); return { shows, acts } }
   const browser = await { chromium, firefox, webkit }[engine as 'chromium']!.launch(), untried = new Set(Object.keys(lean.roots).map(r => r.slice(3)))

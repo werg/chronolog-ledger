@@ -142,8 +142,10 @@ export interface Shown {
   readonly changed: Readonly<Record<string, Node>>
   readonly gone: readonly string[]
   readonly trouble: string | null
+  /** There is a newer release than what this tab shows. It has it once it opens the app again. */
+  readonly newer: boolean
 }
-interface Tab { live: LiveApp | null; answered: number; places: ReadonlyMap<string, Node>; top: readonly string[]; trouble: string | null }
+interface Tab { readonly lean: AppModule; live: LiveApp | null; answered: number; places: ReadonlyMap<string, Node>; top: readonly string[]; trouble: string | null }
 const TABS = 32, SENT = 256
 const REFUSED = 'app:refused: '
 const toHex = (b: Uint8Array) => Array.from(b, x => x.toString(16).padStart(2, '0')).join('')
@@ -157,10 +159,16 @@ export interface AppOptions {
   readonly topic: string
 }
 
-/** The app that a Worker serves: `export default provedApp(…)` is a whole `worker-extensions.mjs`. */
-export function provedApp(lean: AppModule, { topic }: AppOptions) {
+/** Where a Worker has its app from. `get` gives the same module as long as it is the same app, and null if there is none yet. */
+export interface Source { get(app: LogApplicationSession): Promise<AppModule | null>; /** The topic that says so, if a log does. */ readonly topic?: string }
+/** One that came with the Worker. It is for trying an app out: nobody has checked it. */
+export const bundled = (lean: AppModule): Source => ({ get: async () => lean })
+
+/** The app that a Worker serves: `export default provedApp(released(…), …)` is a whole `worker-extensions.mjs`. */
+export function provedApp(source: Source, { topic }: AppOptions) {
   return async ({ app }: WorkerContext) => {
-    const tabs = new Map<string, Tab>(), hear = new Set<(shown: Shown) => void>()
+    const tabs = new Map<string, Tab>(), waiting = new Set<string>(), hear = new Set<(shown: Shown) => void>()
+    let lean: AppModule | null = null
     // As the reducer has it: the person if the log knows them, and else the device
     const me = (): string => app.members().find(m => m.principalHex === app.identity.id)?.accountId ?? app.identity.id
 
@@ -174,7 +182,7 @@ export function provedApp(lean: AppModule, { topic }: AppOptions) {
       }
       const gone = [...tab.places.keys()].filter(at => !places.has(at))
       tab.places = kept; tab.top = top
-      for (const tell of hear) tell({ tab: id, drawn, answered: tab.answered, top, changed, gone, trouble: tab.trouble })
+      for (const tell of hear) tell({ tab: id, drawn, answered: tab.answered, top, changed, gone, trouble: tab.trouble, newer: tab.lean !== lean })
     }
 
     let looking: Promise<void> | null = null, changed = false
@@ -186,14 +194,31 @@ export function provedApp(lean: AppModule, { topic }: AppOptions) {
             changed = false
             const known: Known = { state: await app.query<Data>(topic, null), me: me() }
             for (const [id, tab] of tabs) {
-              if (tab.live) tab.live.told(known); else tab.live = new LiveApp(lean, known)
+              if (tab.live) tab.live.told(known); else tab.live = new LiveApp(tab.lean, known)
               show(id, tab)
             }
           }
         } finally { looking = null }
       })()
     }
-    const stop = app.onChange(change => { if (tabs.size > 0 && change.changedTopics.includes(topic)) refresh().catch(() => {}) })
+    const tab = (id: string, lean: AppModule): void => {
+      tabs.set(id, { lean, live: null, answered: 0, places: new Map(), top: [], trouble: null })
+      for (const old of [...tabs.keys()].slice(0, -TABS)) tabs.delete(old)
+    }
+    /** Another release leaves alone what is open: somebody may be in the middle of something there. */
+    const look = async (): Promise<void> => {
+      const is = await source.get(app)
+      if (is === lean || is === null) return
+      lean = is
+      for (const id of waiting) tab(id, lean)
+      waiting.clear()
+      if (tabs.size > 0) await refresh()
+    }
+    await look()
+    const stop = app.onChange(change => {
+      if (source.topic !== undefined && change.changedTopics.includes(source.topic)) look().catch(() => {})
+      if (tabs.size > 0 && change.changedTopics.includes(topic)) refresh().catch(() => {})
+    })
 
     /** What was sent and not refused yet. An entry that this device took can still be refused, once one of somebody else's turns out to come before it. */
     const sent = new Map<string, { readonly command: Data; readonly tab: Tab }>()
@@ -231,10 +256,10 @@ export function provedApp(lean: AppModule, { topic }: AppOptions) {
       return tab
     }
     const methods = {
-      /** `id`: what the tab calls itself. */
+      /** `id`: what the tab calls itself. Where no app has been released yet it shows one as soon as there is. */
       async open(id: string): Promise<void> {
-        tabs.set(id, { live: null, answered: 0, places: new Map(), top: [], trouble: null })
-        for (const old of [...tabs.keys()].slice(0, -TABS)) tabs.delete(old)
+        if (!lean) return void waiting.add(id)
+        tab(id, lean)
         await refresh()
       },
       /** The answer comes as soon as the screen has it, and before the log does. */
@@ -246,7 +271,7 @@ export function provedApp(lean: AppModule, { topic }: AppOptions) {
         if (done?.command != null) void send(done.command, id, tab, count)
         return done !== null
       },
-      async close(id: string): Promise<void> { tabs.delete(id) },
+      async close(id: string): Promise<void> { tabs.delete(id); waiting.delete(id) },
     }
     return {
       methods: { 'app.open': methods.open, 'app.did': methods.did, 'app.close': methods.close }, access: { 'app.open': 'read', 'app.did': 'write', 'app.close': 'read' } as const,

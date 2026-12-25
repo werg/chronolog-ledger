@@ -15,11 +15,18 @@ export interface AppMade {
 }
 const CATALOGUE = 'Ui.'
 
-/** `app`: its name in Lean. `rules`: the name of its rules. */
-export function makeApp(text: string, app: string, rules: string): AppMade {
+const TYPES = ['Ui.App', 'Ui.Rules', 'Ui.Known', 'Ui.View', 'Ui.Component', 'Ui.Tx', 'Option', 'Prod', 'Except']
+/** By what names an app is known in Lean: those of its module. A log fixes `rules` and `promise`, and a release has `app` and the proof that it `keeps` them. */
+export const namesOf = (module: string) => ({ app: `${module}.app`, rules: `${module}.rules`, promise: `${module}.promise`, keeps: `${module}.keeps` })
+/** What of it a program has to hold (`lean-program`), the app first. */
+export const programOf = (module: string): readonly string[] => { const { app, rules } = namesOf(module); return [app, rules, ...TYPES, 'Ui.App.Happens', 'Ui.Rules.State', 'Ui.Rules.Command', 'Ui.Component.Props', 'Ui.Component.Event'] }
+
+/** `text`: what `lean-program` gave for the app of this module. */
+export function makeApp(text: string, module: string): AppMade {
+  const { app, rules } = namesOf(module)
   const forms: Record<string, Term> = { state: ['Ui.Rules.State', rules], command: ['Ui.Rules.Command', rules] }
   const { code, forms: all, parts } = translate(text, {
-    roots: [app], types: ['Ui.App', 'Ui.Rules', 'Ui.Known', 'Ui.View', 'Ui.Component', 'Option', 'Prod'],
+    roots: [app], types: TYPES,
     forms: { ...forms, happens: ['Ui.App.Happens', rules, app] }, parts: PARTS,
   })
   const own = parts.filter(p => !p.startsWith(CATALOGUE))
@@ -44,7 +51,7 @@ export default {
 `
 
 const PARTS = { type: 'Ui.Component', forms: { props: 'Ui.Component.Props', event: 'Ui.Component.Event' } }
-/** The whole catalogue, of an export of all of it (`formal/ui/run/lists.sh`). */
+/** The whole catalogue, of a program with all of it (`ui lists`). */
 const catalogue = (text: string) => translate(text, { roots: [], types: ['Ui.Component', 'Option'], parts: { ...PARTS, all: true } })
 /** What each component is given and says. */
 export const catalogueOf = (text: string): Forms => catalogue(text).forms
@@ -59,6 +66,6 @@ export function typesOf({ kinds, named }: Forms): string {
   const types = Object.entries(kinds).map(([name, k]) => ('fields' in k ? `export interface ${id(name)} { ${k.fields.map(([n, f]) => `readonly ${n}: ${write(f)}`).join('; ')} }`
     : `export type ${id(name)} = ${k.cases.map(([n, fs]) => (k.plain ? `'${n}'` : `readonly ['${n}'${fs.map(f => `, ${write(f)}`).join('')}]`)).join(' | ') || 'never'}`))
   const parts = [...new Set(Object.keys(named).map(n => n.slice(0, n.lastIndexOf('.'))))]
-  return `// Made by packages/ui/scripts/catalogue.ts of formal/ui/Ui/Catalogue.lean\n\n/** A number, or its digits where a number isn't exact any more. */\nexport type Num = number | string\n${types.join('\n')}
+  return `// Made by `ui lists` (packages/ui/scripts/ui.ts) of formal/ui/Ui/Catalogue.lean\n\n/** A number, or its digits where a number isn't exact any more. */\nexport type Num = number | string\n${types.join('\n')}
 /** What each component is given, and what it can say. */\nexport interface Catalogue {\n${parts.map(p => `  readonly ${id(p)}: { readonly props: ${write(named[`${p}.props`]!)}; readonly event: ${write(named[`${p}.event`]!)} }`).join('\n')}\n}\n`
 }

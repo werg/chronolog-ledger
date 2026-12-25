@@ -1,0 +1,55 @@
+/**
+ * An app in Lean, from its file to a screen: `node_modules/.bin/tsx packages/ui/scripts/ui.ts <command> <module>`. All it makes lies in formal/ui/out.
+ *
+ *   try Board ["Tasks"]   the app by itself, for two people, whether or not it is proved yet. Open the address that it says
+ *   take Board            Board.program: what the app is made of, not checked
+ *   spec Board            Board.spec.json: what a log asks of each release of it. For the owner of a log, whenever the rules, the promise or the libraries change
+ *   release Board         Board.release: the app with its proof, held to that spec here before anybody else does it
+ *   lists                 Ui.program, and packages/ui/src/catalogue.ts: all of the libraries, for the tests
+ */
+import { execFile } from 'node:child_process'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+import { gunzipSync, gzip, gzipSync } from 'node:zlib'
+import { catalogueOf, namesOf, programOf, typesOf } from '../src/app.js'
+import { buildTry } from '../src/build.js'
+import { check, leanProgram } from '../src/lean.js'
+import { pack } from '../src/pack.js'
+import { KNOWN } from '../src/translate.js'
+
+const lean = fileURLToPath(new URL('../../../formal/ui/', import.meta.url)), out = (name: string) => `${lean}out/${name}`, run = promisify(execFile)
+const lake = async (...args: string[]) => (await run('lake', args, { cwd: lean, maxBuffer: 2 ** 30, encoding: 'buffer' })).stdout
+/** Whatever these rest on, for a proof checker. `all`: also what no app may need, but a runtime knows by its name. */
+async function exported(module: string, roots: readonly string[], all: boolean): Promise<Uint8Array> {
+  try { await lake('build', module) } catch (error) { throw new Error((error as { stdout: Buffer }).stdout.toString().split('\n').filter(l => !/^[✔ℹ]/u.test(l)).join('\n')) }
+  const names = (await lake('env', 'lean', '--run', 'run/Names.lean', ...(all ? ['all'] : []), module)).toString().split('\n').filter(Boolean)
+  return new Uint8Array(await promisify(gzip)(await lake('env', 'leanexport', module, '--', ...new Set([...roots, ...names, ...(all ? KNOWN : [])])), { level: 1 }))
+}
+const save = async (name: string, bytes: Uint8Array | string) => { await mkdir(out(''), { recursive: true }); await writeFile(out(name), bytes); console.log(`${out(name)}  ${Math.ceil(bytes.length / 1024)} KB`) }
+const take = async (module: string) => leanProgram(['take', ...programOf(module)], await exported(module, programOf(module), false))
+
+const [command, module = '', title = module] = process.argv.slice(2), { app, keeps } = namesOf(module)
+try {
+  if (command === 'take') await save(`${module}.program`, await take(module))
+  else if (command === 'spec') await save(`${module}.spec.json`, await leanProgram(['spec', keeps, ...programOf(module), '--', ...KNOWN, 'Ui.'], await exported(module, [keeps, ...programOf(module)], true)))
+  else if (command === 'release') {
+    const spec = new Uint8Array(await readFile(out(`${module}.spec.json`))), roots = [keeps, ...programOf(module)]
+    const release = new Uint8Array(gzipSync(pack(gunzipSync(await exported(module, roots, false)).toString(), JSON.parse(new TextDecoder().decode(spec)), roots), { level: 9 }))
+    await check(release, spec)
+    await save(`${module}.release`, release)
+  } else if (command === 'lists') {
+    const more = ['instBEqOfDecidableEq', 'instDecidableEqNat', 'Ui.holds', 'Ui.upTo', 'Ui.sorted'], all = await exported('Ui', more, true), names = (await lake('env', 'lean', '--run', 'run/Names.lean', 'Ui')).toString().split('\n').filter(Boolean)
+    const program = await leanProgram(['take', ...KNOWN, ...more, ...names], all)
+    await save('Ui.program', program)
+    await writeFile(new URL('../src/catalogue.ts', import.meta.url), typesOf(catalogueOf(new TextDecoder().decode(program))))
+  } else if (command === 'try') {
+    const files = await buildTry({ program: new TextDecoder().decode(await take(module)), module, title })
+    const server = createServer((request, response) => {
+      const name = (request.url ?? '/').slice(1) || 'index.html', body = Object.hasOwn(files, name) ? files[name as keyof typeof files] : undefined
+      response.writeHead(body === undefined ? 404 : 200, { 'content-type': name.endsWith('.html') ? 'text/html' : 'text/javascript', 'cache-control': 'no-store' }).end(body ?? '')
+    })
+    server.listen(Number(process.env['PORT'] ?? 0), '127.0.0.1', () => { const at = server.address(); console.log(`${app}: http://127.0.0.1:${typeof at === 'object' ? at!.port : ''}/`) })
+  } else throw new Error('try, take, spec, release <module>, or lists')
+} catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1 }

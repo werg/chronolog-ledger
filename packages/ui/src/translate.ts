@@ -70,6 +70,9 @@ const TEXTS: Readonly<Record<string, string>> = { 'String.ofList': 'l=>textOf(l)
 const FORMS: Readonly<Record<string, readonly number[]>> = {
   Bool: [0, 0], List: [0, 2], Option: [0, 1], Decidable: [2], Fin: [2], BitVec: [1], UInt8: [1], UInt32: [1], Char: [2], Array: [1], ByteArray: [1], String: [2], Nat: [0, 1],
 }
+/** All that is made or read by hand here, by its name. A log has to know that these mean in a release what they mean in Lean's library (`lean-program spec`). */
+export const KNOWN: readonly string[] = [...new Set([...Object.keys(NATS), ...Object.keys(QUICK).filter(n => !n.startsWith('Ui.')), ...Object.keys(TEXTS), ...Object.keys(FORMS), 'Nat.zero', 'Nat.succ', 'String.ofByteArray',
+  'Bool.true', 'Bool.false', 'Int', 'Prod', 'Except', 'Quot.mk', 'Quot.lift', 'propext', 'Quot.sound', 'Classical.choice'])]
 const RUNTIME = `
 class Later { constructor(f) { this.f = f; this.v = undefined; } }
 export const now = x => {
@@ -198,7 +201,7 @@ export interface Asked {
 /** `quick`: false computes texts, bytes and lists as Lean's library says, one by one. */
 export function translate(text: string, asked: Asked, { quick = true }: { readonly quick?: boolean } = {}): { readonly code: string; readonly forms: Forms; readonly parts: readonly string[] } {
   const { roots, types } = asked
-  const names = [''], exprs: any[] = [], levels: any[] = [], decls = new Map<number, Decl>(), ctors = new Map<number, Ctor>(), recs = new Map<number, Rec>(), kinds = new Map<number, Type>()
+  const names = [''], exprs: any[] = [], decls = new Map<number, Decl>(), ctors = new Map<number, Ctor>(), recs = new Map<number, Rec>(), kinds = new Map<number, Type>()
   for (const line of text.split('\n')) {
     if (!line) continue
     const it = JSON.parse(line)
@@ -206,18 +209,17 @@ export function translate(text: string, asked: Asked, { quick = true }: { readon
       const { pre, str, i } = it.str ?? it.num, last = String(str ?? i)
       names[it.in] = pre === 0 ? last : `${names[pre]}.${last}`
     } else if (it.ie !== undefined) exprs[it.ie] = it
-    else if (it.il !== undefined) levels[it.il] = it
-    else if (it.inductive) {
-      for (const t of it.inductive.types) kinds.set(t.name, t)
-      for (const c of it.inductive.ctors) ctors.set(c.name, c)
-      for (const r of it.inductive.recs) recs.set(r.name, r)
-    } else for (const kind of ['axiom', 'def', 'thm', 'opaque', 'quot']) if (it[kind]) decls.set(it[kind].name, { kind, ...it[kind] })
+    else if (it.type) kinds.set(it.type.name, it.type)
+    else if (it.ctor) ctors.set(it.ctor.name, it.ctor)
+    else if (it.rec) recs.set(it.rec.name, it.rec)
+    else if (it.meta) { if (it.meta.format !== 'chronolog-lean-program/v1') throw new Error('This is no program of `lean-program`') }
+    else for (const kind of ['axiom', 'def', 'thm', 'opaque', 'quot']) if (it[kind]) decls.set(it[kind].name, { kind, ...it[kind] })
   }
   const byName = new Map<string, number>()
   for (const m of [decls, ctors, recs, kinds]) for (const id of m.keys()) byName.set(names[id]!, id)
   const idOf = (name: string): number => {
     const id = byName.get(name)
-    if (id === undefined) throw new Error(`${name} isn't in the export`)
+    if (id === undefined) throw new Error(`${name} isn't in the program`)
     return id
   }
   // What is made or read by hand above has to be what this version of Lean says it is: the fields of each constructor
