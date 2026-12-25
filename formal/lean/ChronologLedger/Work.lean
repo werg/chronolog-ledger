@@ -29,7 +29,7 @@ def maxCheckable : Nat := 4000000
 /-- How many rows an admission action touches. -/
 def AdmissionAct.rows : AdmissionAct → Nat
   | .commit .. => 2
-  | .admit _ _ _ cs => 1 + cs.length
+  | .letIn _ _ _ cs => 1 + cs.length
   | .convict .. => 1
 /-- How many rows an ask names. -/
 def Ask.rows (a : Ask) : Nat := a.lays + a.pays.length + a.reads.length

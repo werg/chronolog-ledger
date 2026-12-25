@@ -1,5 +1,5 @@
 import {
-  admitCommit, assetPrincipal, compareBytes, contentRef, equalBytes, FINDING, Finding, fromHex, onceId, sha256, statementDigest, statementType, toCbor, Transaction, thingId, toHex, TransitionIntent, txId, utf8, codec,
+  admitCommit, assetPrincipal, compareBytes, contentRef, equalBytes, FINDING, Finding, fromHex, lawsId, onceId, sha256, statementDigest, statementType, toCbor, Transaction, thingId, toHex, TransitionIntent, txId, utf8, codec,
   type AdmissionPolicy, type IntentBody, type RowTerms, type SignedStatement,
 } from '@chronolog-ledger/core'
 import { admitLawModule, commitLawCheck, convictLawModule, signLawClaim, signLawRefutation, signStatement, type Asking, type Signer, type Taking } from '@chronolog-ledger/kit'
@@ -435,18 +435,21 @@ export function admissions(): Scenario[] {
   const checkers = [alice, bob, carol].sort((a, b) => compareBytes(a.principalId, b.principalId)) as [Signer, Signer, Signer]
   const [c1, c2, c3] = checkers
   const policy: AdmissionPolicy = { liars: 1, checkers: checkers.map(c => c.principalId) }
-  const laws = sha256(utf8('conformance-laws-v1')), otherLaws = sha256(utf8('conformance-laws-v2'))
+  // The way out that the laws name: the same program with a section more, so with another id
+  const exitBytes = Uint8Array.from([...obedient.bytes, 0, 2, 1, 121]), exit = contentRef(exitBytes), rest = sha256(utf8('conformance-laws-v1'))
+  const laws = lawsId(exit, rest), otherLaws = sha256(utf8('conformance-laws-v2'))
   const mod = obedient.id, proof = sha256(utf8('conformance-proof-v1'))
-  const m1 = sha256(utf8('marks-1')), m2 = sha256(utf8('marks-2')), badMarks = sha256(utf8('marks-wrong'))
+  const m1 = sha256(utf8('marks')), badMarks = sha256(utf8('marks-wrong'))
   const bundle = { laws, module: mod, proof }
   const claim1 = { checker: c1.principalId, marks: m1, statement: signLawClaim(LEDGER, c1, { ...bundle, marks: m1 }) }
-  const claim2 = { checker: c2.principalId, marks: m2, statement: signLawClaim(LEDGER, c2, { ...bundle, marks: m2 }) }
+  const claim2 = { checker: c2.principalId, marks: m1, statement: signLawClaim(LEDGER, c2, { ...bundle, marks: m1 }) }
+  const lazy = { checker: c3.principalId, marks: badMarks, statement: signLawClaim(LEDGER, c3, { ...bundle, marks: badMarks }) }
   const badClaim2 = { checker: c2.principalId, marks: badMarks, statement: signLawClaim(LEDGER, c2, { ...bundle, marks: badMarks }) }
 
   const disabled = new Scenario('admissions disabled', w.genesis)
   disabled.run('commit when admission is off', commitLawCheck(c1.principalId, { ...bundle, marks: m1 }), 'admit:disabled@3')
 
-  const s = new Scenario('admissions', w.genesis, { admission: policy })
+  const s = new Scenario('admissions', w.genesis, { admission: policy, programs: 'open' })
   const lawAsk = (thing: Uint8Array | null, askLaws: Uint8Array | null = laws, more: Partial<Asking> = {}) =>
     tell(thing, { state: [{ at: 0, value: encode('kept') }] }, { reads: [NAME], laws: askLaws, ...more })
 
@@ -455,7 +458,7 @@ export function admissions(): Scenario[] {
     ...by(c1),
     admissions: [
       { kind: 'commit', laws, module: mod, checker: c1.principalId, commitment: admitCommit(laws, mod, proof, c1.principalId, m1) },
-      { kind: 'commit', laws, module: mod, checker: c1.principalId, commitment: admitCommit(laws, mod, proof, c1.principalId, m2) },
+      { kind: 'commit', laws, module: mod, checker: c1.principalId, commitment: admitCommit(laws, mod, proof, c1.principalId, badMarks) },
     ],
   }, 'admit:malformed@1')
   s.run('commit by somebody not enrolled', commitLawCheck(dave.principalId, { ...bundle, marks: m1 }), 'admit:not_checker@3')
@@ -472,8 +475,12 @@ export function admissions(): Scenario[] {
   s.run('first checker commits', commitLawCheck(c1.principalId, { ...bundle, marks: m1 }))
   s.run('same checker commits twice', commitLawCheck(c1.principalId, { ...bundle, marks: m1 }), 'admit:already_done@3')
   s.run('admit before second checker commits', admitLawModule(bundle, [claim1, claim2], { submitter: alice.principalId }), 'admit:uncommitted@3')
-  s.run('second checker commits', commitLawCheck(c2.principalId, { ...bundle, marks: m2 }))
-  s.run('admit with mismatched marks', admitLawModule(bundle, [claim1, badClaim2], { submitter: alice.principalId }), 'admit:invalid_claim@3')
+  s.run('second checker commits', commitLawCheck(c2.principalId, { ...bundle, marks: m1 }))
+  s.run('admit with mismatched marks', admitLawModule(bundle, [claim1, badClaim2], { submitter: alice.principalId }), 'admit:other_marks@3')
+  const both = [claim1, { ...badClaim2, marks: m1 }]
+  s.run('admit with a claim that signs other marks', admitLawModule(bundle, both, { submitter: alice.principalId }), 'admit:invalid_claim@3')
+  s.run('somebody commits marks of no run', commitLawCheck(c3.principalId, { ...bundle, marks: badMarks }))
+  s.run('and lets nothing in with them', admitLawModule(bundle, [claim1, lazy], { submitter: alice.principalId }), 'admit:other_marks@3')
 
   // Phase 2: admit by L + 1 = 2 claims
   s.run('admit by L + 1 claims', admitLawModule(bundle, [claim1, claim2], { submitter: alice.principalId }))
@@ -490,7 +497,29 @@ export function admissions(): Scenario[] {
   s.run('convict by L + 1 checkers', convictLawModule({ laws, module: mod }, refutation, { submitter: alice.principalId }))
   s.run('convict twice', convictLawModule({ laws, module: mod }, refutation, { submitter: alice.principalId }), 'admit:already_done@3')
   s.run('ask after conviction', { ...by(alice), asks: [lawAsk(thing!)] }, 'program:convicted@3')
-  return [disabled, s]
+
+  // Then the way out answers that the laws have named, and nothing else does
+  const out = (own: Uint8Array = mod, more: Partial<Asking> = {}, of: Uint8Array = rest) => lawAsk(thing!, laws, { program: exit, instead: { program: own, rest: of }, ...more })
+  s.run('the way out before the ledger has it', { ...by(alice), asks: [out()] }, 'ask:unknown_program@4')
+  s.run('one that the laws don\'t name', { ...by(alice), asks: [out(mod, { program: mod })] }, 'ask:malformed@1')
+  s.run('other laws beside it', { ...by(alice), asks: [out(mod, {}, proof)] }, 'ask:malformed@1')
+  s.run('a way out under no laws', { ...by(alice), asks: [out(mod, { laws: null })] }, 'ask:malformed@1')
+  s.run('a way out of a new thing', { ...by(alice), asks: [out(mod, { thing: null })] }, 'ask:malformed@1')
+  s.run('of a program that the thing hasn\'t', { ...by(alice), asks: [out(exit)] }, 'ask:other_program@3')
+  s.run('of a thing without laws', { ...by(alice), asks: [out(mod, { thing: CHEST })] }, 'ask:other_laws@3')
+  s.run('the way out as itself', { ...by(alice), asks: [lawAsk(thing!, laws, { program: exit })] }, 'ask:other_program@3')
+  s.run('the way out answers', { ...by(alice), asks: [out()], programs: [exitBytes] })
+  s.run('and the thing keeps its program', { ...by(alice), asks: [lawAsk(thing!)] }, 'program:convicted@3')
+  s.run('it puts in one that was convicted', { ...by(alice), asks: [lawAsk(thing!, laws, { program: exit, instead: { program: mod, rest }, input: answer({ becomes: mod }) })], programs: [obedient.bytes] }, 'program:convicted@4')
+
+  // Before anybody is convicted there is no way out
+  const t = new Scenario('no way out of what was not convicted', w.genesis, { admission: policy })
+  t.run('first commits', commitLawCheck(c1.principalId, { ...bundle, marks: m1 }))
+  t.run('second commits', commitLawCheck(c2.principalId, { ...bundle, marks: m1 }))
+  t.run('admitted', admitLawModule(bundle, [claim1, claim2], { submitter: alice.principalId }))
+  const [kept] = t.run('begun', { ...by(alice), asks: [lawAsk(null)] }).things
+  t.run('the way out', { ...by(alice), asks: [out(mod, { thing: kept! })] }, 'program:not_convicted@3')
+  return [disabled, s, t]
 }
 
 /** Every scenario with an expected outcome for each step. */

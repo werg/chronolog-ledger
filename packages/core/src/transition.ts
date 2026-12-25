@@ -88,6 +88,10 @@ export const ProgramAnswer = choice({
 })
 export type ProgramAnswer = Of<typeof ProgramAnswer>
 
+/** `program`: what the thing has, which was convicted. `rest`: the hash of the laws without their way out, so that the bytes show which one they name. */
+export const Instead = record({ rest: id, program: id })
+export type Instead = Of<typeof Instead>
+
 /**
  * A thing is asked: an account whose word is its program's (Spec 04). The program is shown the entry and what is named here, and answers with what the
  * thing lets go, what it must get and how its state changes.
@@ -99,6 +103,8 @@ export const Ask = record({
   program: id,
   /** Optional law bundle hash governing this thing; requires `admitted/<hash(laws, program)>` (Spec 17 §5). */
   laws: nullable(id),
+  /** The thing's own program was convicted, and the way out that its laws name (`program`) answers for it, in this ask alone (Spec 17 §6). */
+  instead: nullable(Instead),
   /** What is wanted of it, in its program's own words. */
   input: raw,
   /** The rows of state that it is shown, and of which it may write its own. */

@@ -252,14 +252,14 @@ proof ────────────────────────�
 
 **Safety rests on the checker, not on the compiler.** The statement that is checked names the hash of the *module*. A faulty or hostile compiler then only makes something that does not pass. So the compiler may run anywhere, also on the author's own machine, and the proof may come from anybody, such as an agent.
 
-- *In Rattle* the published theorem of the WebAssembly backend is of this kind (`module_meets_claim`). It starts from the compiler's intermediate form, so laws about the code itself speak of that form and not of the text.
+- *In Rattle* the published theorem of the WebAssembly backend is of this kind (`module_meets_claim`). It starts from the compiler's intermediate form, so laws about the code itself speak of that form and not of the text. How such a module becomes a contract: [RATTLE.md](../RATTLE.md).
 - *In Rust with Lean* the proof speaks of a translation of the source. There the translator and the compiler have to be trusted, and both belong among the pinned programs. **That is a difference that counts when choosing.**
 
 **What a resource's row holds** is two hashes:
 
 | | |
 |---|---|
-| `laws` | the interface, the laws, the exact statement to be proved with a gap for the module, and the checker: its program and its limits |
+| `laws` | the way out (section 6), what the owner puts around every program, the exact statement to be proved with a gap for the program's bytes, and the checker with its limits, in whose memory the law and its library lie (`LawsSpec` in `packages/kit/src/laws.ts`) |
 | `code` | the module with the resource's own operations. It gets in by the same door |
 
 So a resource names its checker by its laws, and another checker is a change of the laws. There is no list of approved checkers. A client can have a label for those it knows.
@@ -283,14 +283,23 @@ So a resource names its checker by its laws, and another checker is a change of 
 
 ## 6. How others know
 
-A small check takes less than a second. How long one of a whole program takes is not measured; it may be minutes and more than a gigabyte. Not every device can repeat that, and none in the middle of working out the ledger. **So members who can run it say so, and the entry that admits the module carries what they said.**
+A check of a whole strategy takes 5 to 9 seconds and about 500 MB on a laptop, and its checker is a module of 94 MB (measured, [RATTLE.md](../RATTLE.md)). Not every device can repeat that, and none in the middle of working out the ledger. **So members who can run it say so, and the entry that admits the module carries what they said.**
 
 - Whoever wants a program admitted enters source, module and proof, and pays for the check from an allowance.
 - Members who have run it sign a claim, the kind Chronolog has for every derivation. Nobody has to be drawn for it.
 - **The claims of *L* + 1 enrolled members admit it.** At most *L* lie, so one of them is honest and has run it. That is the assumption the whole ledger rests on already ([10-MEMBER-CONSENSUS.md](10-MEMBER-CONSENSUS.md)). With *L* = 10 that is 11 claims, about 36 KB, once for each program.
 - The outcome follows from the entry's bytes, alike on every device. It holds for good, also when those members leave later.
-- *Somebody who only copies others* is the danger here. So each first enters a hash that covers their own name and the marks of their run along the way, and shows it when enough have done so.
-- **Everybody may repeat it,** and a careful person's device does so before it relies on a program. A claim that turns out false convicts whoever signed it. The program is stopped, and only the ways out stay open. What was final stays.
+- *Somebody who only copies others* is the danger here. So each first enters a hash that covers their own name and the marks of their run, and shows it when enough have done so. The marks stand for all that the run used and left in memory. Everybody who ran it has the same, so the entry that admits is refused if two differ (`admit:other_marks`).
+- **Everybody may repeat it,** and a careful person's device does so before it relies on a program. A claim that turns out false convicts whoever signed it. The program is stopped: nobody can ask it any more (`program:convicted`), its owner included. What was final stays.
+- **What a conviction needs** is a signed refutation by *L* + 1 enrolled checkers. At most *L* lie, so one of them is honest and has seen the check fail. One checker, or *L* who agree among themselves, stops nothing.
+
+**After that the way out answers.** The laws name one contract as the `exit`. Its hash is part of the laws' own hash, beside the hash of all the rest, so an entry's bytes show which one a thing agreed to when it began (`Instead` in the ask, `wayOut` in the kit).
+
+- *The kernel lets it answer for a thing in one case alone:* the thing's own program is convicted under the thing's laws, and these laws name this very contract. Whoever asks chooses nothing, so nobody brings in a stand-in of their own, not even one that was let in under the same laws.
+- It is the owner's contract like any other, and does what they wrote. The fund's (`fund_exit`) shares its source with the fund's own part and does all of it but trade: the owner takes money out, or puts in another strategy that was let in.
+- It needs no checkers, also when none can be found any more. It isn't checked against the laws either, so **who puts money under a law reads its way out** as they read the law.
+- The thing keeps its program, and with it the conviction, until the way out says what it becomes.
+- Laws without a way out are possible (`exit: null`). Then what lies in a thing whose program is convicted stays there.
 
 *A small proof of the run,* which any phone could check, is not worth it now. The Lean check of Chronolog's core takes 2.0 billion units, and by the times measured for its prover that would be one to three weeks on one computer (calculated).
 

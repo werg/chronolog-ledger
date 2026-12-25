@@ -32,7 +32,8 @@ def isProgram (raw : ByteArray) : Bool := raw.extract 0 4 == ⟨#[0, 0x61, 0x73,
 
 def askShape (a : Ask) : Prop :=
   a.input.size ≤ maxInputBytes ∧ a.lays ≤ maxOfAsk ∧ a.pays.length ≤ maxOfAsk ∧ a.reads.length ≤ maxOfAsk ∧ a.reads.Nodup ∧
-  ∀ k ∈ a.reads, 0 < k.key.size ∧ k.key.size ≤ maxKeyBytes ∧ (k.at_.isSome → k.at_ ≠ a.thing)
+  (∀ k ∈ a.reads, 0 < k.key.size ∧ k.key.size ≤ maxKeyBytes ∧ (k.at_.isSome → k.at_ ≠ a.thing)) ∧
+  ∀ own ∈ a.instead, a.thing.isSome ∧ a.laws = some (lawsId a.program own.rest)
 instance (a : Ask) : Decidable (askShape a) := by unfold askShape; infer_instance
 /-- Each thing is asked once. -/
 def checkAskShapes (b : IntentBody) : Result Unit :=
@@ -56,6 +57,11 @@ def requireAdmitted (admitted : AdmittedMap) (laws program : Digest32) : Result 
   | none => .error "program:not_admitted"
   | some rec => require rec.convicted.isNone "program:convicted"
 
+def requireConvicted (admitted : AdmittedMap) (laws program : Digest32) : Result Unit :=
+  match look admitted (admittedId laws program) with
+  | none => .error "program:not_admitted"
+  | some rec => require rec.convicted.isSome "program:not_convicted"
+
 structure Thing where
   id : PrincipalId
   ask : Ask
@@ -66,14 +72,16 @@ def checkThingMeta (said : Said) (a : Ask) : Result Unit := match a.thing with
   | some id => match look said (id, .empty) with
     | none => .error "ask:absent"
     | some raw => do
-      require (raw.extract 0 32 = a.program) "ask:other_program"
+      require (raw.extract 0 32 = a.own) "ask:other_program"
       require ((if raw.size == 64 then some (raw.extract 32 64) else none) = a.laws) "ask:other_laws"
 
 def checkThingLaws (admitted : AdmittedMap) (a : Ask) : Result Unit := match a.laws with
   | none => .ok ()
-  | some l => requireAdmitted admitted l a.program
+  | some l => match a.instead with
+    | none => requireAdmitted admitted l a.program
+    | some own => requireConvicted admitted l own.program
 
-/-- That a thing is there and has the program (and laws) its asker agreed to. One that begins here has whatever they say. -/
+/-- That a thing is there and has the program (and laws) its asker agreed to, or that its own was convicted and the way out answers that its laws name. One that begins here has whatever they say. -/
 def checkThing (said : Said) (admitted : AdmittedMap) (a : Ask) : Result Unit := do
   checkThingMeta said a
   checkThingLaws admitted a

@@ -1,6 +1,6 @@
 import {
   assetPrincipal, codec, compareBytes, equalBytes, Evidence, Finding, FINDING, onceUntil, Payload, principalId, sigPayload, signMLDSA65Sync, statementDigest, suppliedAsset, thingId, toHex, Transaction, txId,
-  type AdmissionAct, type Ask, type Definition, type Gets, type Gives, type Goes, type IntentBody, type Laying, type Once, type Pays, type RowSource, type RowTerms, type ShownPart, type SignedStatement, type StatementCore, type SupplyOf, type TransitionIntent,
+  type AdmissionAct, type Ask, type Definition, type Gets, type Gives, type Goes, type Instead, type IntentBody, type Laying, type Once, type Pays, type RowSource, type RowTerms, type ShownPart, type SignedStatement, type StatementCore, type SupplyOf, type TransitionIntent,
 } from '@chronolog-ledger/core'
 
 export interface LedgerId { readonly logId: Uint8Array; readonly domainId: string }
@@ -15,7 +15,8 @@ export interface LedgerTerms extends LedgerId {
 }
 
 /** A thing by its account, with the program that its asker has agreed to: one that has another by then refuses. */
-export interface Thing { readonly thing: Uint8Array; readonly program: Uint8Array }
+/** `instead`: its own program was convicted, and `program` is the way out that its laws name (`wayOut`). */
+export interface Thing { readonly thing: Uint8Array; readonly program: Uint8Array; readonly instead?: Instead }
 /** What a thing lets go and must get, as the plan it stands in has it. */
 export interface Deal { readonly gives: readonly Gives[]; readonly wants: readonly Gets[] }
 /** A thing that is asked in a plan. Every place that names the same one means one question. */
@@ -25,6 +26,8 @@ export interface Asking {
   readonly program: Uint8Array
   /** Optional law bundle hash governing this thing; requires `admitted/<hash(laws, program)>` (Spec 17 §5). */
   readonly laws?: Uint8Array | null
+  /** Its own program was convicted, and `program` is the way out that its laws name (`wayOut`). */
+  readonly instead?: Instead | null
   /** What is wanted of it, in its program's words. For a program that is told what to let go, made of that. */
   readonly input: Uint8Array | ((deal: Deal) => Uint8Array)
   /** The rows of state that it is shown and may write: its own by their key, or somebody else's. */
@@ -129,7 +132,7 @@ export function buildIntent(ledger: LedgerId & Pick<LedgerTerms, 'author'>, plan
       const of = 'supply' in t.from ? suppliedAsset(supplyOf(t.from)) : t.from.resourceId
       return [{ of, to: a.thing && equalBytes(t.to, a.thing) ? null : t.to }]
     })
-    return { thing: a.thing, program: a.program, laws: a.laws ?? null, input: a.input instanceof Uint8Array ? a.input : a.input({ gives, wants: gets }), reads: (a.reads ?? []).map(k => k instanceof Uint8Array ? { at: null, key: k } : k),
+    return { thing: a.thing, program: a.program, laws: a.laws ?? null, instead: a.instead ?? null, input: a.input instanceof Uint8Array ? a.input : a.input({ gives, wants: gets }), reads: (a.reads ?? []).map(k => k instanceof Uint8Array ? { at: null, key: k } : k),
       pays: unique([...pays, ...a.pays ?? []], p => toHex(p.of) + (p.to ? toHex(p.to) : '')), lays: laid.length + (a.lays ?? 0), units: a.units ?? DEFAULT_ASK_UNITS }
   })
   const at = plan.once?.at ?? asked.find(a => a.decides)?.thing ?? signers[0] ?? enters

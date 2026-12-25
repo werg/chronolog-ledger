@@ -24,6 +24,8 @@ export function encodeUtf8LenPrefixed(s: string): Uint8Array {
   return concatBytes(uint32be(bytes.length), bytes)
 }
 
+/** The name of laws (Spec 17 §6): the way out that they name, and the hash of all the rest. */
+export const lawsId = (exit: Uint8Array, rest: Uint8Array): Uint8Array => prefixedHash('chronolog-ledger/laws/v1', fixedBytes(exit), fixedBytes(rest))
 export function prefixedHash(prefix: string, ...parts: Uint8Array[]): Uint8Array {
   return sha256(concatBytes(utf8(prefix), ...parts))
 }

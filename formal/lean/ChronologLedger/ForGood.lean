@@ -172,7 +172,7 @@ theorem admitted_stays_step {c : BatchContext} {s : LedgerState} {tx : Transitio
   rw [nextIs]
   have step_ok : ∀ x ∈ a.loaded.admitted, match x with
       | .commit .. => True
-      | .admit target _ => look s.admitted target = none
+      | .letIn target _ => look s.admitted target = none
       | .convict _ rec1 => rec1.convicted.isSome = true := by
     intro x hx
     unfold checkAdmissions at hadm
@@ -184,9 +184,9 @@ theorem admitted_stays_step {c : BatchContext} {s : LedgerState} {tx : Transitio
         unfold checkAdmissionAct at hact
         cases act with
         | commit => simp only [AdmissionAct.target, bind_ok, require_ok, Except.ok.injEq] at hact; obtain ⟨_, _, _, _, _, _, _, _, rfl⟩ := hact; trivial
-        | admit =>
+        | letIn =>
           simp only [AdmissionAct.target, bind_ok, require_ok, Except.ok.injEq] at hact
-          obtain ⟨_, _, _, _, _, hnone, _, _, rfl⟩ := hact
+          obtain ⟨_, _, _, _, _, hnone, _, _, _, _, rfl⟩ := hact
           exact Option.isNone_iff_eq_none.mp (require_ok.mp hnone)
         | convict laws mod refuters stmt =>
           simp only [AdmissionAct.target, bind_ok, require_ok] at hact
@@ -202,7 +202,7 @@ theorem admitted_stays_step {c : BatchContext} {s : LedgerState} {tx : Transitio
               rw [h3] at h2; simp only [bind_ok, require_ok, Except.ok.injEq] at h2
               obtain ⟨_, _, _, _, rfl⟩ := h2; rfl
   have go : ∀ (xs : List PlannedAdmission) (m : AdmittedMap),
-      (∀ x ∈ xs, match x with | .commit .. => True | .admit target _ => target ≠ id | .convict _ rec1 => rec1.convicted.isSome = true) →
+      (∀ x ∈ xs, match x with | .commit .. => True | .letIn target _ => target ≠ id | .convict _ rec1 => rec1.convicted.isSome = true) →
       ∀ rec0, look m id = some rec0 →
         ∃ rec', look (xs.foldl applyAdmitted m) id = some rec' ∧ (rec0.convicted.isSome = true → rec'.convicted.isSome = true) ∧
           (rec0.convicted.isNone = true → rec'.proof = rec0.proof ∨ rec'.convicted.isSome = true) := by
@@ -215,7 +215,7 @@ theorem admitted_stays_step {c : BatchContext} {s : LedgerState} {tx : Transitio
       have hrest := fun y hy => hxs y (List.mem_cons_of_mem _ hy)
       cases x with
       | commit => exact ih m hrest rec0 hm
-      | admit target rec1 =>
+      | letIn target rec1 =>
         rw [List.foldl_cons]; simp only [applyAdmitted]
         exact ih (put m target rec1) hrest rec0 (by rw [look_put]; simp [hx, hm])
       | convict target rec1 =>
@@ -229,7 +229,7 @@ theorem admitted_stays_step {c : BatchContext} {s : LedgerState} {tx : Transitio
   have := step_ok x hx
   cases x with
   | commit => trivial
-  | admit target _ => intro e; subst e; dsimp only at this; rw [had] at this; cases this
+  | letIn target _ => intro e; subst e; dsimp only at this; rw [had] at this; cases this
   | convict => exact this
 
 theorem admitted_exact_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs t) {id : Digest32} {rec : AdmittedRecord}
@@ -266,7 +266,7 @@ theorem admitCommit_stays_step {c : BatchContext} {s : LedgerState} {tx : Transi
   rw [nextIs]
   have step_ok : ∀ x ∈ a.loaded.admitted, match x with
       | .commit target checker _ => look s.admitCommits (target, checker) = none
-      | .admit .. | .convict .. => True := by
+      | .letIn .. | .convict .. => True := by
     intro x hx
     unfold checkAdmissions at hadm
     split at hadm
@@ -280,7 +280,7 @@ theorem admitCommit_stays_step {c : BatchContext} {s : LedgerState} {tx : Transi
           simp only [AdmissionAct.target, bind_ok, require_ok, Except.ok.injEq] at hact
           obtain ⟨_, _, _, _, _, _, _, hnone, rfl⟩ := hact
           exact Option.isNone_iff_eq_none.mp (require_ok.mp hnone)
-        | admit => simp only [AdmissionAct.target, bind_ok, require_ok, Except.ok.injEq] at hact; obtain ⟨_, _, _, _, _, _, _, _, rfl⟩ := hact; trivial
+        | letIn => simp only [AdmissionAct.target, bind_ok, require_ok, Except.ok.injEq] at hact; obtain ⟨_, _, _, _, _, _, _, _, _, _, rfl⟩ := hact; trivial
         | convict laws mod refuters stmt =>
           simp only [AdmissionAct.target, bind_ok, require_ok] at hact
           obtain ⟨_, _, _, _, hst⟩ := hact
@@ -295,7 +295,7 @@ theorem admitCommit_stays_step {c : BatchContext} {s : LedgerState} {tx : Transi
               rw [h3] at h2; simp only [bind_ok, require_ok, Except.ok.injEq] at h2
               obtain ⟨_, _, _, _, rfl⟩ := h2; trivial
   have go : ∀ (xs : List PlannedAdmission) (m : List ((Digest32 × PrincipalId) × Digest32)),
-      (∀ x ∈ xs, match x with | .commit target checker _ => (target, checker) ≠ k | .admit .. | .convict .. => True) →
+      (∀ x ∈ xs, match x with | .commit target checker _ => (target, checker) ≠ k | .letIn .. | .convict .. => True) →
       look m k = some cm → look (xs.foldl applyAdmitCommits m) k = some cm := by
     intro xs
     induction xs with
@@ -308,13 +308,13 @@ theorem admitCommit_stays_step {c : BatchContext} {s : LedgerState} {tx : Transi
       | commit target checker cm1 =>
         rw [List.foldl_cons]; simp only [applyAdmitCommits]
         exact ih (put m (target, checker) cm1) hrest (by rw [look_put]; simp [hx, hm])
-      | admit _ _ => exact ih m hrest hm
+      | letIn _ _ => exact ih m hrest hm
       | convict _ _ => exact ih m hrest hm
   refine go a.loaded.admitted s.admitCommits (fun x hx => ?_) hc
   have := step_ok x hx
   cases x with
   | commit target checker _ => intro e; dsimp only at this; rw [e, hc] at this; cases this
-  | admit _ _ => trivial
+  | letIn _ _ => trivial
   | convict _ _ => trivial
 
 theorem admitCommit_exact_in_run {s t : LedgerState} {txs : List Step} (run : Run s txs t) {k : Digest32 × PrincipalId} {cm : Digest32}
@@ -357,20 +357,28 @@ theorem read_passes (goes : Later c s txs t now) {b : IntentBody} {statements : 
       · exact passes_ok
       · rename_i laws e
         rw [e] at hlaw
-        unfold requireAdmitted at hlaw ⊢
-        cases hs : look s.admitted (admittedId laws x.1.program) with
-        | none => exact passes_error (by decide)
-        | some rec =>
-          obtain ⟨rec', hrec', hconv⟩ := admitted_in_run goes.run hs
-          dsimp only at hlaw
-          rw [hrec'] at hlaw
-          have ok_none := require_ok.mp hlaw
-          refine passes_require (.inl ?_)
-          cases hrc : rec.convicted with
-          | none => rfl
-          | some cv =>
-            have : rec'.convicted.isSome = true := hconv (by simp [hrc])
-            simp [Option.isNone_iff_eq_none.mp ok_none] at this
+        dsimp only at hlaw
+        split
+        · rename_i ei
+          rw [ei] at hlaw
+          unfold requireAdmitted at hlaw ⊢
+          cases hs : look s.admitted (admittedId laws x.1.program) with
+          | none => exact passes_error (by decide)
+          | some rec =>
+            obtain ⟨rec', hrec', hconv⟩ := admitted_in_run goes.run hs
+            dsimp only at hlaw
+            rw [hrec'] at hlaw
+            have ok_none := require_ok.mp hlaw
+            refine passes_require (.inl ?_)
+            cases hrc : rec.convicted with
+            | none => rfl
+            | some cv =>
+              have : rec'.convicted.isSome = true := hconv (by simp [hrc])
+              simp [Option.isNone_iff_eq_none.mp ok_none] at this
+        · unfold requireConvicted
+          split
+          · exact passes_error (by decide)
+          · exact passes_require (.inr (by decide))
   have ids : things.map (·.id) = things'.map (·.id) := (things_named hthings).trans named'.symm
   refine passes_bind ?_ fun _ _ => ?_
   · unfold checkAdmissions at hadmitted' ⊢
@@ -400,11 +408,11 @@ theorem read_passes (goes : Later c s txs t now) {b : IntentBody} {statements : 
             | some cm =>
               obtain ⟨cm', hcm'⟩ := admitCommit_in_run goes.run hs
               simp [require_ok, hcm'] at h4
-        | admit laws mod proof claims =>
+        | letIn laws mod proof claims =>
           simp only [AdmissionAct.target, bind_ok, require_ok, each_ok] at hy ⊢
-          obtain ⟨_, h1, _, h2, _, h3, _, h4, _⟩ := hy
+          obtain ⟨_, h1, _, h2, _, h3, _, hm, _, h4, _⟩ := hy
           refine passes_bind (passes_require (.inl h1)) fun _ _ => passes_bind (passes_each fun cl hcl => passes_require (.inl (h2 cl hcl))) fun _ _ => ?_
-          refine passes_bind (passes_require (.inl ?_)) fun _ _ => passes_bind (passes_each fun cl hcl => ?_) fun _ _ => passes_ok
+          refine passes_bind (passes_require (.inl ?_)) fun _ _ => passes_bind (passes_require (.inl hm)) fun _ _ => passes_bind (passes_each fun cl hcl => ?_) fun _ _ => passes_ok
           · cases hs : look s.admitted (admittedId laws mod) with
             | none => rfl
             | some rec =>

@@ -4,7 +4,7 @@
 //! These are the words that the kernel and a program share, so whoever writes one in Rust uses this very file (`crates/contract`).
 use crate::admission;
 use crate::cbor::{decode, encode, place};
-use crate::ids::{asset_principal, thing_id, Amount, DomainId, Id};
+use crate::ids::{asset_principal, laws_id, thing_id, Amount, DomainId, Id};
 use crate::imports::ShownPart;
 use crate::rows::{fixed, Go, Goes, Laid, Row, Source, Terms, To, Want, MAX_TAKES, MAX_WANTS};
 use crate::state::{refuse, require, Fault, Host, Module, OrRefuse, Rule, State, Stop, Topic};
@@ -34,6 +34,10 @@ record! {
     /// An account that the answer may pay in this asset. None: the thing itself.
     Pays { of: Id = "of", to: Option<Id> = "to", }
 }
+record! {
+    /// `program`: what the thing has, which was convicted. `rest`: the hash of the laws without their way out, so that the bytes show which one they name.
+    Instead { rest: Id = "rest", program: Id = "program", }
+}
 record! { Ask {
     /// Optional law bundle hash governing this thing; requires `admitted/<hash(laws, program)>` (Spec 17 §5).
     laws: Option<Id> = "laws",
@@ -48,9 +52,18 @@ record! { Ask {
     thing: Option<Id> = "thing",
     /// The most work it may take, all of which is paid for.
     units: u32 = "units",
+    /// The thing's own program was convicted, and the way out that its laws name (`program`) answers for it, in this ask alone (Spec 17 §6).
+    instead: Option<Instead> = "instead",
     /// The one its asker has agreed to.
     program: Id = "program",
 } }
+
+impl Ask {
+    /// The program that the thing has, whichever answers.
+    pub fn own_program(&self) -> Id {
+        self.instead.as_ref().map_or(self.program, |own| own.program)
+    }
+}
 
 record! { ShownRow { laid: Option<Laid> = "laid", owner: Id = "owner", amount: Amount = "amount", resource_id: Id = "resourceId", } }
 record! {
@@ -158,6 +171,7 @@ pub fn check_shapes(b: &IntentBody) -> Rule<()> {
             && x.reads.len() <= MAX_OF_ASK
             && x.reads.iter().enumerate().all(|(j, key)| once(x, key, &x.reads[..j]))
             && (x.thing.is_none() || !b.asks[..i].iter().any(|y| y.thing == x.thing))
+            && x.instead.as_ref().is_none_or(|own| x.thing.is_some() && x.laws == Some(laws_id(&x.program, &own.rest)))
     };
     let rows: usize = b.asks.iter().map(|x| x.lays as usize + x.pays.len() + x.reads.len()).sum();
     require(b.asks.len() <= MAX_ASKS && b.asks.iter().enumerate().all(formed) && rows <= MAX_ASKED_ROWS, "ask:malformed")
@@ -175,11 +189,14 @@ pub fn things<'a>(state: &State, b: &'a IntentBody, tx: &Id) -> Rule<Vec<Thing<'
         let id = thing_of(ask, tx, i);
         if ask.thing.is_some() {
             let (program, laws) = state.thing_meta(&id)?.or_refuse("ask:absent")?;
-            require(program == ask.program, "ask:other_program")?;
+            require(program == ask.own_program(), "ask:other_program")?;
             require(laws == ask.laws, "ask:other_laws")?;
         }
         if let Some(laws) = &ask.laws {
-            admission::require_admitted(state, laws, &ask.program)?;
+            match &ask.instead {
+                None => admission::require_admitted(state, laws, &ask.program)?,
+                Some(own) => admission::require_convicted(state, laws, &own.program)?,
+            }
         }
         let rows = ask.reads.iter().map(|k| Ok(ShownState { at: k.at, key: k.key.clone(), value: state.said(&k.at.unwrap_or(id), &k.key)? })).collect::<Rule<_>>()?;
         Ok(Thing { id, ask, state: rows })

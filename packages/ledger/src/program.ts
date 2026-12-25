@@ -1,4 +1,4 @@
-/** In-memory ledger state, step verification/history, and Rattle `answers`-ABI contract host. Node only (`LedgerState` loads `ledger-worlds.wasm`). */
+/** In-memory ledger state, and step verification/history. Node only (`LedgerState` loads `ledger-worlds.wasm`). */
 export {
   balanceKey,
   boundOf,
@@ -26,8 +26,3 @@ export {
   type RowKey,
   type ShownFinding,
 } from '@chronolog-ledger/ledger-program/world'
-export {
-  inspectRattleAnswersModule,
-  runRattleAnswers,
-  type RattleAnswersModule,
-} from '@chronolog-ledger/ledger-program/rattle-answers'

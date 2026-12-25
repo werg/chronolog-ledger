@@ -57,6 +57,10 @@ pub fn asset_principal(asset: &Id) -> Id {
 pub fn statement_type(name: &str) -> Id {
     Preimage::new("chronolog-ledger/statement-type/v1").framed(name).hash()
 }
+/// The name of laws: the way out that they name, and the hash of all the rest.
+pub fn laws_id(exit: &Id, rest: &Id) -> Id {
+    prefixed("chronolog-ledger/laws/v1", &[*exit, *rest].concat())
+}
 /// The topic id of a law-governed program's admission row: `admitted/<hash of laws and module>`.
 pub fn admitted_id(laws: &Id, module: &Id) -> Id {
     prefixed("chronolog-ledger/admitted/v1", &[*laws, *module].concat())

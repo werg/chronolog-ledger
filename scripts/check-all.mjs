@@ -218,8 +218,8 @@ async function checkLean() {
       if (name === '.lake') continue
       if (statSync(path).isDirectory()) walk(path)
       else if (name.endsWith('.lean')) {
-        // Comments may mention the words; code may not use them
-        const code = readFileSync(path, 'utf8').replace(/\/-[\s\S]*?-\//g, '').replace(/--.*$/gm, '')
+        // Comments and texts may have the words (a refusal is called `admit:…`); code may not use them
+        const code = readFileSync(path, 'utf8').replace(/\/-[\s\S]*?-\//g, '').replace(/--.*$/gm, '').replace(/'"'|"(?:[^"\\\n]|\\.)*"/g, '""')
         for (const word of ['sorry', 'admit', 'native_decide']) if (new RegExp(`\\b${word}\\b`).test(code)) holes.push(`${path}: ${word}`)
       }
     }

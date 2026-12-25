@@ -100,9 +100,9 @@ function bytes(): Scenario[] {
     at('a mebibyte of signers', nothing, { tamper: i => ({ ...i, body: { ...i.body, signers: close(MIB / 34 - 600 | 0) } }) }),
     at('a mebibyte of rows', nothing, b => { b.rows = close(MIB / 60 | 0).map(rowId => ({ kind: 'row', rowId })) }),
     at('a mebibyte of statements that are named', nothing, b => { b.statements = close(MIB / 34 - 600 | 0) }),
-    at('a mebibyte of asks', nothing, b => { b.asks = close(MIB / 160 | 0).map(thing => ({ thing, program: fixed(1), laws: null, input: new Uint8Array(), reads: [], pays: [], lays: 0, units: 0 })) }),
-    at('a mebibyte of keys of one ask', nothing, b => { b.asks = [{ thing: fixed(1), program: fixed(1), laws: null, input: new Uint8Array(), reads: close(MIB / 50 | 0).map(key => ({ at: null, key })), pays: [], lays: 0, units: 0 }] }),
-    at('a mebibyte of what is wanted of a thing', nothing, b => { b.asks = [{ thing: fixed(1), program: fixed(1), laws: null, input: new Uint8Array(MIB - 20_000), reads: [], pays: [], lays: 0, units: 0 }] }),
+    at('a mebibyte of asks', nothing, b => { b.asks = close(MIB / 160 | 0).map(thing => ({ thing, program: fixed(1), laws: null, instead: null, input: new Uint8Array(), reads: [], pays: [], lays: 0, units: 0 })) }),
+    at('a mebibyte of keys of one ask', nothing, b => { b.asks = [{ thing: fixed(1), program: fixed(1), laws: null, instead: null, input: new Uint8Array(), reads: close(MIB / 50 | 0).map(key => ({ at: null, key })), pays: [], lays: 0, units: 0 }] }),
+    at('a mebibyte of what is wanted of a thing', nothing, b => { b.asks = [{ thing: fixed(1), program: fixed(1), laws: null, instead: null, input: new Uint8Array(MIB - 20_000), reads: [], pays: [], lays: 0, units: 0 }] }),
     at('16 statements', { ...nothing, statements: times(16, i => signStatement(LEDGER, fixed(i), codec.value, { tag: 'bytes', value: new Uint8Array(4000) }, SIGNERS)) }),
     at('statements of a mebibyte', { ...nothing, statements: [{ ...long, core: { ...long.core, payload: encode(new Uint8Array(MIB - 20_000)) } }] }),
   ]

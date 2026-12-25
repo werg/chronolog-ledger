@@ -70,7 +70,7 @@ pub enum Outcome {
 }
 
 /// What a later state or a later time may still make good, of all that is refused before the programs are asked.
-const CHANGES: [&str; 12] = [
+const CHANGES: [&str; 13] = [
     "admit:not_admitted",
     "admit:uncommitted",
     "ask:absent",
@@ -80,6 +80,7 @@ const CHANGES: [&str; 12] = [
     "bounds:not_yet",
     "once:too_far",
     "program:not_admitted",
+    "program:not_convicted",
     "row:absent",
     "supply:unknown_resource",
     "supply:wrong_asset",

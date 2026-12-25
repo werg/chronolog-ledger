@@ -25,6 +25,8 @@ It calls nothing: not the ledger, not another thing, no clock. So nothing happen
 interface Ask {
   thing: Bytes32 | null        // null: a new one begins here
   program: Bytes32             // the one its asker has agreed to
+  laws: Bytes32 | null         // the laws the thing is under, to which any program it ever has must have been let in (Spec 17 §5)
+  instead: { program: Bytes32; rest: Bytes32 } | null   // its own program was convicted, and `program` is the way out that its laws name (Spec 17 §6)
   input: Uint8Array            // what is wanted of it, in the program's own words. At most 16 KiB
   units: U32                   // the most work it may take, all of which is paid for
   reads: { at: Bytes32 | null; key: Uint8Array }[]   // rows of state it is shown. null: its own. At most 16
@@ -37,6 +39,7 @@ At most 16 asks in an entry, each thing once, and 64 rows for all of them togeth
 
 - **What an entry can reach follows from its bytes alone** ([14-TOPICS.md](14-TOPICS.md)). So the ask says which rows of state are shown and who may be paid in what. A client finds that out by trying the entry on its own copy. An answer that goes beyond it is refused (`ask:beyond`).
 - **The program is named,** so its topic is known and nobody is served by code they didn't agree to. If the thing has another one by now: `ask:other_program`. If there is no such thing: `ask:absent`.
+- **A thing under laws** says so from its beginning, and every ask names them, or is refused (`ask:other_laws`). Its program must have been let in under them (`program:not_admitted`) and not been convicted since (`program:convicted`). For one that was, the way out answers, and only then (`program:not_convicted`).
 - **A new thing** has the id `SHA-256("chronolog-ledger/thing/v1" || txId || uint32be(i))` for ask *i*. It is asked right away, with nothing in its state. So all that ever stands in a thing's state was written by its program. The one exception is the genesis.
 - What the signers take can go to it (`to: { kind: 'ask', index }`), so it begins with something in its account. *It can't define its own asset or own anything in the entry in which it begins*, since its id isn't known before the entry is.
 - **Its state** is a table in its account's topic: keys from 1 to 64 bytes, values from 1 to 4,096. Under the empty key stands which program it has. It can write the rows of its own that the ask names, and read those of other things. Whoever reads another thing's row waits for whoever writes it, and not the other way round.
@@ -119,6 +122,7 @@ So a judge goes two modules deep and never more: **whoever is asked by a module 
 | `market` | A pool of two assets, with shares |
 | `vault`, `claims` | An asset of one ledger used on another ([06](06-COMPOSITION-AND-MINIMAL-CORE.md)) |
 | `watch` | Lets anybody check what another ledger did ([07](07-DISPUTES.md)) |
+| `fund`, `fund_exit` | A fund's money, for which somebody's strategy trades. `fund` is only the fund's own part: joined with a strategy that is proved to keep the fund's law it becomes a contract ([RATTLE.md](../RATTLE.md)). `fund_exit` answers once a strategy is convicted: all but the trading ([17](17-LAWS.md) §6) |
 | `obedient` | Answers whatever it is told, for tests |
 
 *Escrow is an account:* the buyer's money lies in one of which both are members, with a right for the buyer and the arbiter to send it to the seller until the deadline, one for the seller to send it back, and one for anybody to send it back from the deadline on (`escrow` in `account.ts`). Deposits, holds, allowances and standing offers are rows with terms and need no program at all (`rows.ts`).
@@ -140,7 +144,7 @@ So a judge goes two modules deep and never more: **whoever is asked by a module 
 
 The kernel in Rust with its host for the suites, and the same in Lean. There a program is a given function from question to answer, so what is proved about the kernel holds whatever programs there are (`answered_by_its_program`, `state_by_its_word`, Spec 03 §6). Lean works out each question itself, and has to have asked the same one as Rust (`conformance/kit-parity.test.ts`, `transition-parity.test.ts`). The contracts of §7 and the kit for them.
 
-*Not yet:* in a log. The host's part (`asks`) is on a branch of Chronolog and comes with 0.4.0. Jobs, something to be done outside the ledger ([15](15-ONE-WAY-FOR-EACH-THING.md) §1), until when a thing's state serves as its outbox. The runner for results of ordinary processes, and drawing who checks them (§7). Checking a program somebody submits against laws before a ledger takes it in (Spec 17).
+*Not yet:* in a log. The host's part (`asks`) is on a branch of Chronolog and comes with 0.4.0. Jobs, something to be done outside the ledger ([15](15-ONE-WAY-FOR-EACH-THING.md) §1), until when a thing's state serves as its outbox. The runner for results of ordinary processes, and drawing who checks them (§7).
 
 ## 9. Where the abilities of CRL, objects and capabilities went
 

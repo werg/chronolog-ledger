@@ -105,7 +105,7 @@ impl Uses {
                 note(Topic::Row(row_id(tx, laid_place(i, j))), How::Add);
             }
             if let Some(laws) = &x.laws {
-                note(Topic::Admitted(admitted_id(laws, &x.program)), How::Read);
+                note(Topic::Admitted(admitted_id(laws, &x.own_program())), How::Read);
                 for id in brought {
                     note(Topic::Admitted(admitted_id(laws, id)), How::Read);
                 }

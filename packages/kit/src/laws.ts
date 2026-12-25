@@ -1,39 +1,48 @@
 import {
-  ADMIT_CLAIM, ADMIT_REFUTE, AdmitClaimPayload, AdmitRefutePayload, admitCommit, admittedId, compareBytes, prefixedHash, sha256, statementDigest,
+  ADMIT_CLAIM, ADMIT_REFUTE, AdmitClaimPayload, AdmitRefutePayload, admitCommit, admittedId, compareBytes, equalBytes, fromHex, lawsId, prefixedHash, statementDigest,
   type AdmissionAct, type CheckerClaim, type SignedStatement,
 } from '@chronolog-ledger/core'
 import { codec } from '@chronolog-ledger/core'
-import { signStatement, type IntentPlan, type LedgerId, type Signer } from './intent.js'
+import { signStatement, type IntentPlan, type LedgerId, type Signer, type Thing } from './intent.js'
 
 /**
- * Off-path proof checking and on-log admission by `L + 1` enrolled members (Spec 17 §5–§6).
+ * How a program gets in that has to keep a law (Spec 17 §5–§6), such as somebody's strategy for a fund:
  *
- * 1. Resource owner publishes a `LawsSpec` whose hash (`lawsSpecHash`) pins the interface, laws,
- *    statement template, checker image (e.g. `antt-image`), and deterministic limits.
- * 2. Each enrolled checker runs the pinned checker off-path on `(laws, module, proof)`, records its
- *    per-run `marks`, and commits `admitCommit(laws, module, proof, checker, marks)` on-log (`commitLawCheck`).
- * 3. Once `L + 1` enrolled checkers have committed, they reveal their signed `ADMIT_CLAIM` statements
- *    and anyone submits `admitLawModule` to permanently write `admitted/<hash(laws, module)>`.
- * 4. Anyone may repeat the check; if the proof fails, `L + 1` enrolled checkers sign `ADMIT_REFUTE`
- *    and `convictLawModule` permanently stops the module while keeping rows and exits open.
+ * 1. Whoever owns the thing says what the law is and how it is checked (`LawsSpec`), and the thing names the hash of that.
+ * 2. Members who are enrolled as checkers run the check, each by themselves, and commit to the marks of their run (`commitLawCheck`).
+ * 3. When `L + 1` have, they show what they committed to, and anybody enters that (`admitLawModule`). The program is in for good, for all things with this law.
+ * 4. Anybody may repeat the check. If a claim was false, `L + 1` checkers say so and the program is stopped (`convictLawModule`). From then on the way out that the law names answers for the thing.
  */
 
+/** A law as its owner pins it. `claim.mjs` of Chronolog Rattle goes by this and by the bytes alone. */
 export const LawsSpec = codec.record({
-  /** CAS hash of the resource interface & laws bundle (e.g. AnTT law specs). */
-  laws: codec.id,
-  /** CAS hash of the pinned proof checker module (e.g. metered `antt-image` WASM). */
+  /** The way out: a contract of the owner's that answers for a thing once the thing's own program is convicted (`wayOut`). Null: then nothing leaves the thing any more. */
+  exit: codec.nullable(codec.id),
+  /** The hash of what the owner puts around every program: it reads the ledger's question, and writes the answer out of what the program says. Null: nothing. */
+  shell: codec.nullable(codec.id),
+  /** The hash of the checker: a metered module that has the law, its library and its limits in its memory. */
   checker: codec.id,
-  /** Statement name/template checked by the checker (e.g. `Wasm.Promise.FileKeeps`). */
+  /** What is to be proved, with one gap `{file}` for the program's bytes. */
   statement: codec.str,
-  /** Maximum deterministic fuel allowed for a proof check run. */
   maxFuel: codec.u64,
-  /** Maximum linear memory (bytes) allowed for a proof check run. */
   maxMemoryBytes: codec.u64,
 })
 export type LawsSpec = codec.Of<typeof LawsSpec>
 
 /** Canonical 32-byte `laws` hash for a `LawsSpec`. */
-export const lawsSpecHash = (spec: LawsSpec): Uint8Array => prefixedHash('chronolog-ledger/laws/v1', LawsSpec.encode(spec))
+export const lawsSpecHash = (spec: LawsSpec): Uint8Array => lawsId(spec.exit ?? new Uint8Array(32), restOf(spec))
+/** All of a law but its way out. */
+const restOf = (spec: LawsSpec): Uint8Array => prefixedHash('chronolog-ledger/laws-rest/v1', LawsSpec.encode({ ...spec, exit: null }))
+/** A thing whose program was convicted, as it is asked from then on: the way out answers that its laws have named from the beginning. */
+export function wayOut(spec: LawsSpec, at: Thing): Thing {
+  if (!spec.exit) throw new TypeError('laws: these name no way out')
+  return { thing: at.thing, program: spec.exit, instead: { program: at.program, rest: restOf(spec) } }
+}
+
+/** What `law.sh` of Chronolog Rattle wrote down of a law, with hashes in hex and numbers in digits. */
+export interface LawsSpecText { readonly exit: string | null; readonly shell: string | null; readonly checker: string; readonly statement: string; readonly maxFuel: string; readonly maxMemoryBytes: string }
+export const readLawsSpec = (it: LawsSpecText): LawsSpec =>
+  ({ exit: it.exit === null ? null : fromHex(it.exit), shell: it.shell === null ? null : fromHex(it.shell), checker: fromHex(it.checker), statement: it.statement, maxFuel: BigInt(it.maxFuel), maxMemoryBytes: BigInt(it.maxMemoryBytes) })
 
 /** Deterministic topic id for `admitted/<hash(laws, module)>`. */
 export { admittedId, admitCommit }
@@ -44,14 +53,22 @@ export interface LawCheckBundle {
   readonly proof: Uint8Array
 }
 
-/** Result returned by a deterministic off-path proof checker (such as `antt-image`). */
+/** What a run of the checker came to, and about which bytes. */
 export interface CheckerVerdict {
-  /** Exit status: 0 = passed (theorem holds, no axioms/holes), non-zero = refused/error. */
-  readonly status: number
-  /** Per-run intermediate execution marks hashed with the checker's identity in phase-1 commit. */
-  readonly marks: Uint8Array
-  /** Optional diagnostic message when `status !== 0`. */
-  readonly reason?: string
+  /** `not judged`: this device could not do it. That says nothing about the program, and nobody may sign anything for it. */
+  readonly verdict: 'passed' | 'refused' | 'not judged'
+  readonly module: Uint8Array
+  readonly proof: Uint8Array
+  /** The same for everybody who runs the check, and known to nobody else. Only of a run that passed. */
+  readonly marks: Uint8Array | null
+  readonly reason: string
+}
+
+/** What `claim.mjs check` of Chronolog Rattle printed. */
+export interface CheckerVerdictText { readonly verdict: string; readonly module: string; readonly proof: string; readonly marks: string | null; readonly reason: string }
+export function readVerdict({ verdict, module, proof, marks, reason }: CheckerVerdictText): CheckerVerdict {
+  if (verdict !== 'passed' && verdict !== 'refused' && verdict !== 'not judged') throw new TypeError('laws: no verdict')
+  return { verdict, module: fromHex(module), proof: fromHex(proof), marks: marks === null ? null : fromHex(marks), reason }
 }
 
 /** Phase-1 anti-copying commitment plan for one enrolled checker. */
@@ -69,13 +86,13 @@ export function commitLawCheck(
 export function signLawClaim(
   ledger: LedgerId,
   checker: Signer,
-  bundle: LawCheckBundle & { readonly marks: Uint8Array; readonly passed?: boolean },
+  bundle: LawCheckBundle & { readonly marks: Uint8Array },
 ): SignedStatement {
   return signStatement(
     ledger,
     ADMIT_CLAIM,
     AdmitClaimPayload,
-    { laws: bundle.laws, module: bundle.module, proof: bundle.proof, marks: bundle.marks, passed: bundle.passed ?? true },
+    { laws: bundle.laws, module: bundle.module, proof: bundle.proof, marks: bundle.marks, passed: true },
     [checker],
   )
 }
@@ -143,25 +160,21 @@ export function convictLawModule(
   }
 }
 
-/**
- * Run the resource's pinned proof checker off-path (e.g. `antt-image`) as an enrolled checker,
- * producing either `{ passed: true, commitPlan, claim }` or `{ passed: false, status, reason }`.
- */
+/** Runs the law's check as an enrolled checker, and makes of it what to enter now (`commitPlan`) and what to show once enough others have committed (`claim`). */
 export async function checkAndPrepareLawClaim(
   ledger: LedgerId,
   checker: Signer,
-  bundle: LawCheckBundle,
-  runChecker: (bundle: LawCheckBundle) => Promise<CheckerVerdict> | CheckerVerdict,
+  spec: LawsSpec,
+  bundle: Omit<LawCheckBundle, 'laws'>,
+  run: (spec: LawsSpec) => Promise<CheckerVerdict> | CheckerVerdict,
 ): Promise<
-  | { readonly passed: true; readonly marks: Uint8Array; readonly commitPlan: IntentPlan; readonly claim: SignedLawClaim }
-  | { readonly passed: false; readonly status: number; readonly reason: string }
+  | { readonly verdict: 'passed'; readonly marks: Uint8Array; readonly commitPlan: IntentPlan; readonly claim: SignedLawClaim }
+  | { readonly verdict: 'refused' | 'not judged'; readonly reason: string }
 > {
-  const verdict = await runChecker(bundle)
-  if (verdict.status !== 0) {
-    return { passed: false, status: verdict.status, reason: verdict.reason ?? `checker exited with status ${verdict.status}` }
-  }
-  const marks = verdict.marks.length === 32 ? verdict.marks : sha256(verdict.marks)
-  const commitPlan = commitLawCheck(checker.principalId, { ...bundle, marks })
-  const statement = signLawClaim(ledger, checker, { ...bundle, marks, passed: true })
-  return { passed: true, marks, commitPlan, claim: { checker: checker.principalId, marks, statement } }
+  const { verdict, module, proof, marks, reason } = await run(spec)
+  if (!equalBytes(module, bundle.module) || !equalBytes(proof, bundle.proof)) throw new TypeError('laws: the verdict is about something else')
+  if (verdict !== 'passed') return { verdict, reason }
+  if (marks?.length !== 32) throw new TypeError('laws: a run that passed has marks')
+  const all = { ...bundle, laws: lawsSpecHash(spec), marks }
+  return { verdict, marks, commitPlan: commitLawCheck(checker.principalId, all), claim: { checker: checker.principalId, marks, statement: signLawClaim(ledger, checker, all) } }
 }

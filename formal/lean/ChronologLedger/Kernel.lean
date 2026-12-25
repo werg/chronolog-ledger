@@ -82,7 +82,7 @@ def maxPayloadBytes : Nat := 4096
 
 def checkAdmissionShape (a : AdmissionAct) : Result Unit := match a with
   | .commit .. => .ok ()
-  | .admit _ _ _ cs =>
+  | .letIn _ _ _ cs =>
     require (cs ≠ [] ∧ cs.length ≤ maxSigners ∧ sortedIds (cs.map (·.checker))) "admit:malformed"
   | .convict _ _ rs _ =>
     require (rs ≠ [] ∧ rs.length ≤ maxSigners ∧ sortedIds rs) "admit:malformed"
@@ -231,7 +231,7 @@ def checkTake (l : Ledgered) (signers : List PrincipalId) (t : Go) : Result Unit
 
 inductive PlannedAdmission where
   | commit (target : Digest32) (checker commitment : Digest32)
-  | admit (target : Digest32) (record : AdmittedRecord)
+  | letIn (target : Digest32) (record : AdmittedRecord)
   | convict (target : Digest32) (record : AdmittedRecord)
 
 def checkCheckerClaim (s : LedgerState) (target laws module proof : Digest32) (statements : List (Digest32 × StatementCore)) (c : CheckerClaim) : Result Unit := do
@@ -252,12 +252,13 @@ def checkAdmissionAct (s : LedgerState) (p : AdmissionPolicy) (signers : List Pr
     require ((look s.admitted target).isNone = true) "admit:already_done"
     require ((look s.admitCommits (target, checker)).isNone = true) "admit:already_done"
     .ok (.commit target checker commitment)
-  | .admit laws module proof claims => do
+  | .letIn laws module proof claims => do
     require (p.liars + 1 ≤ claims.length) "admit:too_few_claims"
     each (fun c => require (c.checker ∈ p.checkers) "admit:not_checker") claims
     require ((look s.admitted target).isNone = true) "admit:already_done"
+    require (∀ c ∈ claims, ∀ d ∈ claims, c.marks = d.marks) "admit:other_marks"
     each (checkCheckerClaim s target laws module proof statements) claims
-    .ok (.admit target ⟨laws, module, proof, claims.map (·.checker), claims.map (·.marks), nowMs, none⟩)
+    .ok (.letIn target ⟨laws, module, proof, claims.map (·.checker), claims.map (·.marks), nowMs, none⟩)
   | .convict laws module refuters statement => do
     require (p.liars + 1 ≤ refuters.length) "admit:too_few_claims"
     each (fun r => require (r ∈ p.checkers) "admit:not_checker") refuters
@@ -352,11 +353,11 @@ def marksOf (b : IntentBody) (id : Digest32) (x : Settled) : List (Topic × Mark
 
 def applyAdmitted (m : AdmittedMap) : PlannedAdmission → AdmittedMap
   | .commit .. => m
-  | .admit target rec | .convict target rec => put m target rec
+  | .letIn target rec | .convict target rec => put m target rec
 
 def applyAdmitCommits (m : List ((Digest32 × PrincipalId) × Digest32)) : PlannedAdmission → List ((Digest32 × PrincipalId) × Digest32)
   | .commit target checker commitment => put m (target, checker) commitment
-  | .admit .. | .convict .. => m
+  | .letIn .. | .convict .. => m
 
 def commit (s : LedgerState) (b : IntentBody) (p : Prepared) (a : Loaded) (heard : List Heard) (x : Settled) : LedgerState :=
   { (marksOf b p.id x).foldl LedgerState.mark s with
@@ -428,7 +429,7 @@ def Outcome.fuel : Outcome → Nat
 
 /-- What a later state or a later time may still make good, of all that is refused before the programs are asked. -/
 def changes : List String :=
-  ["admit:not_admitted", "admit:uncommitted", "ask:absent", "ask:other_laws", "ask:other_program", "bounds:not_checkable", "bounds:not_yet", "once:too_far", "program:not_admitted", "row:absent", "supply:unknown_resource", "supply:wrong_asset"]
+  ["admit:not_admitted", "admit:uncommitted", "ask:absent", "ask:other_laws", "ask:other_program", "bounds:not_checkable", "bounds:not_yet", "once:too_far", "program:not_admitted", "program:not_convicted", "row:absent", "supply:unknown_resource", "supply:wrong_asset"]
 /-- Whether a refusal is for good (`refused_for_good`). -/
 def lasts (code : String) (stage : Nat) : Bool := stage ≤ 3 ∧ code ∉ changes
 

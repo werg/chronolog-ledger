@@ -1,15 +1,49 @@
 # Rattle
 
-[Rattle](https://github.com/anthropics/rattle) is Anthropic's Rust-like, dependently typed language. A program carries contracts and proofs in AnTT, Rattle's own proof assistant. In Chronolog's fork (`chronolog-rattle`), Rattle also has a verified WebAssembly backend (`wasm/model/src/`, `Wasm.Promise.FileKeeps Passes FILE`) that targets the `answers` ABI (`host.m`, `host.0`..`host.5`, `f<N>` entry).
+[Rattle](https://github.com/anthropics/rattle) is Anthropic's language in the manner of Rust in which a program carries its contracts and proofs. Our fork, `chronolog-rattle`, adds a backend for WebAssembly that is itself proved. So a proof there is about **the very bytes of a module**: `Wasm.Promise.FileKeeps Passes FILE` says that whatever this file answers, to whatever question, keeps the promise `Passes`. Neither the compiler nor the backend has to be trusted for it, only the checker of proofs.
 
-**Status: supported beside Rust + Lean.** Both proof paths run on the ledger:
+It stands beside Rust with Lean ([04-PROGRAMS.md](specs/04-PROGRAMS.md) §7), where the translator and the compiler are trusted. **Its place is code that somebody submits,** such as a strategy that trades with a fund's money: the fund says the law, anybody writes the program, and a checker decides whether it gets in.
 
-1. **Rattle `answers`-ABI contract host adapter** (`crates/ledger/oracle/src/things.rs` and `packages/ledger-program/src/rattle-answers.ts`): executes Rattle-compiled `.wasm` modules directly alongside existing `alloc`/`call` contracts without altering their byte-level proof (`Wasm.Promise.FileKeeps`), under the same deterministic fuel budget (`units * UNIT`) and 64 MiB linear-memory cap (`1024` pages).
-2. **On-log admission by `L + 1` checker claims** ([Spec 17 §5–§6](specs/17-LAWS.md)): `crates/ledger/src/admission.rs`, `formal/lean/ChronologLedger/Kernel.lean`, `@chronolog-ledger/core`, and `@chronolog-ledger/kit` (`laws.ts`) enforce the `admitted/<hash(laws, module)>` topic rule. A law-governed thing pins `program || laws` (64-byte header). Before any entry may ask it, `L + 1` enrolled members run the resource's pinned proof checker (such as `antt-image` via `chronolog-rattle/wasm/answers/check-claim.mjs`) off-path, post phase-1 anti-copying commitments (`Commit`), and reveal signed `ADMIT_CLAIM` derivation claims (`Admit`) to permanently admit `(laws, module)`. If a claim is later shown false, `L + 1` enrolled members sign `ADMIT_REFUTE` (`Convict`) to permanently stop the module (`program:convicted`) while leaving rows and exits open.
-3. **Portable authoring & checking toolchain** (`chronolog-rattle/wasm/tools/wasi-toolchain.sh`, `chronolog-rattle/wasm/portable/cli-host.mjs`, single-threaded fallback in `rattle/compiler/cli/rattle/src/main.rt`): checking proofs (`antt-image.wasm` / `antt-core`) runs anywhere in WASI/WASM; unproved `.rt -> .wasm` compilation runs on any CPU architecture via `antt` (`BACKEND=wasm stage0.sh`); and `wasi-toolchain.sh --bootstrap-wasm` compiles Rattle's own compiler to portable `.wasm` runnable on `cli-host.mjs` without needing an x86-64 Linux host.
+## From a proved program to a contract
 
-## Note on upstream Rattle
+```text
+strategy.wasm, proved ──┐
+                        ├── link.mjs ──▶ contract, without imports ──▶ the log
+the owner's shell ──────┘
+```
 
-Upstream Rattle's README states that it is an unaudited research preview with known holes and should not be treated as a sole trust anchor for untrusted code. `pnpm check:all` therefore does not require a native `rattle/build/rattle` binary; the Rust/Lean contracts (`crates/contracts`, [Spec 04 §7](specs/04-PROGRAMS.md)) remain the default, while Rattle contracts run through the same kernel, fuel, row-conservation, and `L + 1` admission/conviction rules.
+A proved program asks its host for six functions and its memory. A contract asks for nothing ([04-PROGRAMS.md](specs/04-PROGRAMS.md)). `wasm/answers/link.mjs` of the fork makes one of the other:
 
-*Before 2026-12-24 this note was about the evaluator of CRL, the ledger's own language for contracts. That is gone, and nothing of what was planned for it is needed.*
+- **The host becomes part of the module,** and does what the model says that the proof is about. Where it can't, as with more memory than a contract may have, it stops, and that is no answer.
+- **The shell is the owner's.** An ordinary contract in Rust, such as [`crates/contracts/fund`](../crates/contracts/fund/src/lib.rs), reads the question, shows the program only what the law speaks of, and makes the ledger's answer out of what it says. Who is paid, and out of what, the program never decides.
+- **The program can't reach the shell.** Its memory begins behind the shell's, by an offset at each place in the code that names memory, which WebAssembly adds without wrapping round. That holds of any module, also of one made to deceive.
+- The same two files give the same contract everywhere. Whoever checks a proof links them again and compares.
+
+A replica runs the result like any other contract, with the same fuel and 16 MiB (`packages/runtime/src/fund.test.ts`, with a strategy that is really proved).
+
+## How one gets in
+
+1. The owner makes the law's checker once (`law.sh`): a metered module with the law and its library in its memory. Its hash, the shell's, the way out's and the statement are the `LawsSpec`, whose hash the fund names (`newFund`).
+2. An author runs `admit.sh`, which finds the proof or says in plain words what is missing.
+3. Members who are enrolled as checkers run `claim.mjs check` on the contract's bytes. It says `passed`, `refused` or `not judged`; the last says nothing about the contract, and nobody signs anything for it.
+4. They commit to the *marks* of their run, and show them when `L + 1` have (`packages/kit/src/laws.ts`). The kernel lets the contract in only if all marks are the same (`admit:other_marks`). So whoever didn't run the check can't pretend to.
+5. If a claim turns out false, `L + 1` checkers stop the contract. Then the way out that the law has named from the beginning answers for the fund ([17-LAWS.md](specs/17-LAWS.md) §6): the owner takes money out, or puts in another strategy.
+
+Measured on 2026-12-25 for the fund's own strategy (13 KB; 88 KB with the shell): the proof is found and checked in 100 s on 8 cores; the law's checker is 94 MB, with all of the logic that a proof may cite in it; a member's check takes 5 s and 490 MB on a laptop, 18.3 billion units of fuel. The largest sample, with a heap and recursion, takes 7 to 9 s, 530 MB and 36.4 billion. A strategy comes with a proof of 1.1 to 1.5 MB.
+
+## What is trusted
+
+- **The checker,** `antt-core`, with its rules of logic, and the model of WebAssembly (`wasm/model`) as a description of what engines do.
+- **`link.mjs`.** It is small and tested, against the host of the model with 6,000 random programs and by hand with hostile ones. It is not proved.
+- **The shell,** like what stands around every base in Rust.
+- Upstream calls Rattle an unaudited research preview with known holes, and says that it doesn't defend against hostile source. Here it needn't: a checker never sees source, only the finished proof, and decides by what the kernel of the logic says. A fault in that kernel would let a wrong program in. It could then break the law, and take what the shell lets it take. It could not break the ledger, nor touch anybody's account.
+
+## What the law doesn't say
+
+- *That a program answers.* It may refuse every deal, or stop with an error; that is no deal. What a run may cost is bounded by the units in the entry.
+- *Whom it favours,* unless the law says so (`chronolog/strategy/README.md` in the fork shows the line that forbids secret numbers).
+
+## Not there yet
+
+- The search for proofs runs on Linux with an x86-64 processor, since Rattle's own compiler does. Checking one runs anywhere.
+- `pnpm check:all` doesn't run Rattle. The contracts in `packages/kit/src/proved` lie there as they were made, with the verdict of the law's checker; `build.sh` beside them makes them again.

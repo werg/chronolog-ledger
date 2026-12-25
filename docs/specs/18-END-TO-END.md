@@ -83,7 +83,7 @@ A small renderer draws the tree and nothing else. `chronolog-view/v1` in Tendril
 | LemmaScript | TypeScript that stays TypeScript | MIT, an early version |
 | ERC-7730, dafny-replay | read, not used: how others describe what is signed, and a small proved core under a thin page | |
 
-**To decide:** *Talos*, a semantics of Wasm in Lean with rules for reasoning, is what would take the compiler out of the trusted parts. It is AGPL-3.0, for Lean 4.36, and whether it covers all our modules use wasn't checked. As a tool that only checks, beside our code, it may be fine; that is for a lawyer. The other way is our own fork of Rattle, whose backend is proved down to the module's bytes. It is ours, and being made ready; today its modules need imports, so they get no answer on a real replica yet ([RATTLE.md](../RATTLE.md)).
+**To decide:** *Talos*, a semantics of Wasm in Lean with rules for reasoning, is what would take the compiler out of the trusted parts. It is AGPL-3.0, for Lean 4.36, and whether it covers all our modules use wasn't checked. As a tool that only checks, beside our code, it may be fine; that is for a lawyer. The other way is our own fork of Rattle, whose backend is proved down to the module's bytes. It is ours, and its modules run on a real replica as contracts, joined with a part of their owner's that isn't proved ([RATTLE.md](../RATTLE.md)).
 
 **Leave:** anything that ends in a Groth16 proof, since that isn't post-quantum; Quickstrom, which nobody maintains; proofs of a browser's layout.
 

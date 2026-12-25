@@ -186,6 +186,12 @@ structure Pays where
   to_ : Option PrincipalId
   deriving DecidableEq
 def Pays.encode (p : Pays) : CborVal := fields [("of", .bytes p.of_), ("to", nullable .bytes p.to_)]
+/-- `program`: what the thing has, which was convicted. `rest`: the hash of the laws without their way out. -/
+structure Instead where
+  program : Digest32
+  rest : Digest32
+  deriving DecidableEq
+def Instead.encode (i : Instead) : CborVal := fields [("program", .bytes i.program), ("rest", .bytes i.rest)]
 structure Ask where
   /-- None: a new one begins here. -/
   thing : Option PrincipalId
@@ -193,6 +199,8 @@ structure Ask where
   program : Digest32
   /-- Optional law bundle hash governing this thing; requires `admitted/<hash(laws, program)>` (Spec 17 §5). -/
   laws : Option Digest32 := none
+  /-- The thing's own program was convicted, and the way out that its laws name (`program`) answers for it, in this ask alone (Spec 17 §6). -/
+  instead : Option Instead := none
   /-- What is wanted of it, in its program's own words. -/
   input : ByteArray
   /-- The most work it may take, all of which is paid for. -/
@@ -203,8 +211,10 @@ structure Ask where
   /-- How many rows its answer may lay. -/
   lays : Nat := 0
   deriving DecidableEq
+/-- The program that the thing has, whichever answers. -/
+def Ask.own (a : Ask) : Digest32 := match a.instead with | none => a.program | some i => i.program
 def Ask.encode (a : Ask) : CborVal := fields [("thing", nullable .bytes a.thing), ("program", .bytes a.program),
-  ("laws", nullable .bytes a.laws), ("input", .bytes a.input),
+  ("laws", nullable .bytes a.laws), ("instead", nullable Instead.encode a.instead), ("input", .bytes a.input),
   ("units", .uint a.units), ("reads", .array (a.reads.map (·.encode))), ("pays", .array (a.pays.map (·.encode))), ("lays", .uint a.lays)]
 
 /-! ## Law-governed program admission (Spec 17 §5–§6) -/
@@ -216,7 +226,7 @@ structure AdmissionPolicy where
   deriving DecidableEq
 def AdmissionPolicy.encode (p : AdmissionPolicy) : CborVal := fields [("liars", .uint p.liars), ("checkers", byteStrings p.checkers)]
 
-/-- One checker's revealed proof-check claim for `AdmissionAct.admit`. -/
+/-- One checker's revealed proof-check claim for `AdmissionAct.letIn`. -/
 structure CheckerClaim where
   checker : PrincipalId
   marks : Digest32
@@ -227,14 +237,14 @@ def CheckerClaim.encode (c : CheckerClaim) : CborVal := fields [("checker", .byt
 /-- On-log law-admission action targeting `admitted/<hash(laws, module)>`. -/
 inductive AdmissionAct where
   | commit (laws module : Digest32) (checker : PrincipalId) (commitment : Digest32)
-  | admit (laws module proof : Digest32) (claims : List CheckerClaim)
+  | letIn (laws module proof : Digest32) (claims : List CheckerClaim)
   | convict (laws module : Digest32) (refuters : List PrincipalId) (statement : Digest32)
   deriving DecidableEq
 def AdmissionAct.target : AdmissionAct → Digest32
-  | .commit laws module _ _ | .admit laws module _ _ | .convict laws module _ _ => admittedId laws module
+  | .commit laws module _ _ | .letIn laws module _ _ | .convict laws module _ _ => admittedId laws module
 def AdmissionAct.encode : AdmissionAct → CborVal
   | .commit laws module checker commitment => fields [("kind", .text "commit"), ("laws", .bytes laws), ("module", .bytes module), ("checker", .bytes checker), ("commitment", .bytes commitment)]
-  | .admit laws module proof claims => fields [("kind", .text "admit"), ("laws", .bytes laws), ("module", .bytes module), ("proof", .bytes proof), ("claims", .array (claims.map (·.encode)))]
+  | .letIn laws module proof claims => fields [("kind", .text "admit"), ("laws", .bytes laws), ("module", .bytes module), ("proof", .bytes proof), ("claims", .array (claims.map (·.encode)))]
   | .convict laws module refuters statement => fields [("kind", .text "convict"), ("laws", .bytes laws), ("module", .bytes module), ("refuters", byteStrings refuters), ("statement", .bytes statement)]
 
 structure AdmitClaimPayload where
@@ -494,10 +504,13 @@ def stateKey (v : CborVal) : Result StateKey := do
 def pays (v : CborVal) : Result Pays := do
   let [o, t] ← record ["of", "to"] v | throw invalid
   return ⟨← digest o, ← opt digest t⟩
+def instead (v : CborVal) : Result Instead := do
+  let [p, r] ← record ["program", "rest"] v | throw invalid
+  return ⟨← digest p, ← digest r⟩
 def ask (v : CborVal) : Result Ask := do
-  let [t, p, lw, i, u, rs, ps, l] ← record ["thing", "program", "laws", "input", "units", "reads", "pays", "lays"] v | throw invalid
+  let [t, p, lw, n, i, u, rs, ps, l] ← record ["thing", "program", "laws", "instead", "input", "units", "reads", "pays", "lays"] v | throw invalid
   return {
-    thing := ← opt digest t, program := ← digest p, laws := ← opt digest lw, input := ← bytes i, units := ← u32 u, reads := ← list stateKey rs,
+    thing := ← opt digest t, program := ← digest p, laws := ← opt digest lw, instead := ← opt instead n, input := ← bytes i, units := ← u32 u, reads := ← list stateKey rs,
     pays := ← list pays ps, lays := ← u32 l }
 def checkerClaim (v : CborVal) : Result CheckerClaim := do
   let [c, m, s] ← record ["checker", "marks", "statement"] v | throw invalid
@@ -509,7 +522,7 @@ def admissionAct (v : CborVal) : Result AdmissionAct := do
     return .commit (← digest l) (← digest m) (← digest c) (← digest cm)
   | "admit" =>
     let [_, l, m, p, cs] ← record ["kind", "laws", "module", "proof", "claims"] v | throw invalid
-    return .admit (← digest l) (← digest m) (← digest p) (← list checkerClaim cs)
+    return .letIn (← digest l) (← digest m) (← digest p) (← list checkerClaim cs)
   | "convict" =>
     let [_, l, m, rs, s] ← record ["kind", "laws", "module", "refuters", "statement"] v | throw invalid
     return .convict (← digest l) (← digest m) (← list digest rs) (← digest s)

@@ -247,7 +247,7 @@ fn enter(sum: &mut Sum, state: &State, b: &IntentBody, named: &Named) -> Rule<()
         sum.row(topic, Table::Programs, &[])?;
         sum.value(state, (topic, Table::Programs, Vec::new()))?;
         if let Some(laws) = &x.laws {
-            sum.row(Topic::Admitted(admitted_id(laws, &x.program)), Table::Admitted, &[])?;
+            sum.row(Topic::Admitted(admitted_id(laws, &x.own_program())), Table::Admitted, &[])?;
             for id in &named.programs {
                 sum.row(Topic::Admitted(admitted_id(laws, id)), Table::Admitted, &[])?;
             }

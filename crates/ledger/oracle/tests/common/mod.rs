@@ -74,7 +74,7 @@ pub fn take(by: Id, row: u32, n: u64, to: Goes) -> Take {
 }
 pub fn ask(thing: Option<Id>, program: &Bytes, input: &impl Cbor, pays: &[(Id, Option<Id>)]) -> Ask {
     let pays = pays.iter().map(|(of, to)| Pays { of: *of, to: *to }).collect();
-    Ask { laws: None, lays: 0, pays, input: encode(input).into(), reads: vec![StateKey { at: None, key: bytes(b"book") }], thing, units: 1_000, program: content_ref(program) }
+    Ask { laws: None, instead: None, lays: 0, pays, input: encode(input).into(), reads: vec![StateKey { at: None, key: bytes(b"book") }], thing, units: 1_000, program: content_ref(program) }
 }
 /// A transaction in the making, by one who signs the entry.
 pub fn plan(by: u8, once: u8) -> IntentBody {

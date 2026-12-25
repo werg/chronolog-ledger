@@ -2,7 +2,7 @@
 //!
 //! A law-governed thing binds a `laws` hash beside its `program` hash. Before any entry may ask it,
 //! `L + 1` distinct enrolled checkers run the resource's pinned proof checker (such as `antt-image`)
-//! off-path, commit to their per-checker run marks (`Commit`), and reveal signed Chronolog derivation
+//! off-path, commit to the marks of their run (`Commit`), which have to be the same for all, and reveal signed Chronolog derivation
 //! claims (`Admit`) that permanently write `admitted/<hash(laws, module)>`. If a claim is later shown
 //! false, `L + 1` enrolled checkers sign a refutation (`Convict`) that permanently stops the module
 //! while leaving rows and exits open.
@@ -215,6 +215,8 @@ pub fn check(
                     require(policy.is_checker(&c.checker), "admit:not_checker")?;
                 }
                 require(state.admitted(&target)?.is_none(), "admit:already_done")?;
+                // Every run of the same check leaves the same marks. So whoever made some up is found out by those who did run it, and lets nothing in with them
+                require(claims.windows(2).all(|c| c[0].marks == c[1].marks), "admit:other_marks")?;
                 let mut checkers = Vec::with_capacity(claims.len());
                 let mut marks = Vec::with_capacity(claims.len());
                 for c in claims {
@@ -277,6 +279,12 @@ pub fn write(writes: &mut Writes, planned: &[Planned]) {
 pub fn require_admitted(state: &State, laws: &Id, module: &Id) -> Rule<()> {
     let record = state.admitted(&admitted_id(laws, module))?.or_refuse("program:not_admitted")?;
     require(record.convicted.is_none(), "program:convicted")
+}
+
+/// That this program was let in under these laws once and is convicted, so the way out may answer in its place.
+pub fn require_convicted(state: &State, laws: &Id, module: &Id) -> Rule<()> {
+    let record = state.admitted(&admitted_id(laws, module))?.or_refuse("program:not_admitted")?;
+    require(record.convicted.is_some(), "program:not_convicted")
 }
 
 /// Helper for tests/callers: encode canonical payload bytes.

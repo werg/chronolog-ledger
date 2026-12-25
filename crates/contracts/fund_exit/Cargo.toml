@@ -1,0 +1,11 @@
+[package]
+name = "fund_exit"
+version = "0.1.0"
+edition = "2021"
+description = "The way out of a fund whose strategy was convicted: it does all that the fund does, but trade"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+contract = { path = "../../contract" }

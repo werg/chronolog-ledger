@@ -96,7 +96,7 @@ def topicsOf (b : IntentBody) (tx : Digest32) (looks : List PrincipalId) : Uses 
     b.asks.zipIdx.flatMap (Ask.uses tx) ++
     b.asks.flatMap (fun a => match a.laws with
       | none => []
-      | some laws => (.admitted (admittedId laws a.program), .read) :: brought.map fun id => (.admitted (admittedId laws id), .read)) ++
+      | some laws => (.admitted (admittedId laws a.own), .read) :: brought.map fun id => (.admitted (admittedId laws id), .read)) ++
     b.admissions.map (fun a => (.admitted a.target, .write)) ++
     b.supplies.flatMap (fun x => [(.asset x.resourceId, .read), (.supply x.resourceId, .write)]) ++
     brought.map (.program ·, .add) ++

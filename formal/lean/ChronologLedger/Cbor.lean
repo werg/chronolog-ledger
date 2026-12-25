@@ -197,6 +197,8 @@ def assetPrincipal (resourceId : Digest32) : Digest32 := prefixedHash "chronolog
 def unitId (collection unit : Digest32) : Digest32 := prefixedHash "chronolog-ledger/unit/v1" (collection ++ unit)
 /-- The type of a statement, by its name. -/
 def statementType (name : String) : Digest32 := prefixedHash "chronolog-ledger/statement-type/v1" (framedString name)
+/-- The name of laws: the way out that they name, and the hash of all the rest. -/
+def lawsId (exit rest : Digest32) : Digest32 := prefixedHash "chronolog-ledger/laws/v1" (exit ++ rest)
 /-- The topic id of a law-governed program's admission row: `admitted/<hash of laws and module>`. -/
 def admittedId (laws module : Digest32) : Digest32 := prefixedHash "chronolog-ledger/admitted/v1" (laws ++ module)
 /-- Anti-copying commit hash for a checker's proof-check run (Spec 17 §6). -/

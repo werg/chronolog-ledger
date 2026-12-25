@@ -1,0 +1,11 @@
+[package]
+name = "fund"
+version = "0.1.0"
+edition = "2021"
+description = "A fund that somebody's strategy trades for, within the fund's law: what stands around the strategy"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+contract = { path = "../../contract" }

@@ -19,7 +19,7 @@ function world(seed: number) {
   const accounts = [open(mallory, alice), open(bob)], everybody = [...people.map(p => p.principalId), ...accounts.map(a => a.thing)]
   for (const a of accounts) l.apply({ takes: assets.flatMap(x => pay({ from: a.who[0]!, to: a.thing, resourceId: x.resourceId, amount: 300n }).takes!) })
   const lying = new Set<string>(), seen: Seen[] = [], counts = { accepted: 0, hiddenBefore: 0, lent: 0 }
-  for (let i = 0; i < 60; i++) {
+  for (let i = 0; i < 120; i++) {
     const takes: Taking[] = [], sum = () => ({ resourceId: r.pick(assets).resourceId, amount: BigInt(1 + r.below(20)) })
     const parties = accounts.map(a => acting(a, { signers: [r.pick(a.who)] }, r.chance(0.5) ? { notes: { n: new Uint8Array([i]) } } : {})), asked = parties.filter(() => r.chance(0.4)), from = () => r.pick<Taking['by']>([...people.map(p => p.principalId), ...asked])
     for (let n = 1 + r.below(3); n > 0; n--) {
