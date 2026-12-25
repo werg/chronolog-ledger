@@ -1,6 +1,6 @@
 {
   "name": "@chronolog/ledger",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "A resource ledger as a program on a Chronolog log: money, contracts and vaults that every member checks.",
   "type": "module",
   "exports": {
