@@ -1,7 +1,7 @@
 # 00 — Chronolog Integration: Sovereign Domains and Upstream Asks
 
 **Status:** Active foundational specification (2026-12-23). It states what the ledger takes from Chronolog and what it still asks upstream.
-**Target upstream:** `@chronolog/peer-session` as every `package.json` pins it (0.4.1). One thing is copied: `crates/core/tree` is Chronolog's crate `chronolog-tree` word for word (`crates/core/SOURCE.md`), so that the module has the same bytes on every computer. Nobody changes it here.
+**Target upstream:** `@chronolog/peer-session` as every `package.json` pins it (0.5.0). One thing is copied: `crates/core/tree` is Chronolog's crate `chronolog-tree` word for word (`crates/core/SOURCE.md`), so that the module has the same bytes on every computer. Nobody changes it here.
 **Design:** Chronolog's `docs/BATCH_PROGRAMS.md`, `docs/STATE_TREE.md`, `docs/SOVEREIGN_DOMAINS.md` and `docs/FINALITY.md`. Steps of that design that Chronolog does not run yet are upstream asks in §5.
 
 ---
@@ -171,17 +171,16 @@ Not in Chronolog and not to be reintroduced: `ApplicationSpace`, `LogApplication
 
 ### 5.1 Open
 
-1. **A source of a domain is set past the voters.** Where a log has a quorum that gates `bind`, Chronolog asks it for every act in the authority, a source for people's rights among them. A source that one domain keeps for its programs is set by an ordinary entry of that domain (`say/n`), and the fold asks only whether its author has the right `bind`. So the owner of a ledger that its voters govern can point `away` at signers of their own, and a vault that goes by it pays them. What is needed there: refuse the entry where `bind` is gated, and let a proposal set such a source. `voters.test.ts` shows the hole, and fails once it is closed.
-2. **No two batches of one time.** Two batches may carry one time, and then a vault cannot tell which of two states is later (Spec 06 §2.2).
-3. **The `optimistic` and `zk-validity` verifiers** (Chronolog's `docs/SOVEREIGN_DOMAINS.md` §3).
-4. **Replacing a lost voting key by its account** (Spec 10 §2). A step of the log replaces a device, and needs the others for it. What is missing is a recovery key for each account: it asks for the replacement, which counts after a wait, and any other device of the account can stop it meanwhile. A host's word about the account must not be enough.
-5. **What the next batch must contain** (Spec 10 §8): a member's list beside its precommit, and the rule that checks it.
-6. **Vector instructions for contracts.** Chronolog's sandbox takes no SIMD at all. The ones that aren't relaxed give the same bits everywhere once a "not a number" is made the same, so they could be let in.
-7. **Votes by tag on ordinary pages** (`docs/FINALITY.md` there): with few signers each closing still carries a signature. Put off on 2026-12-24, and open whether it matters.
+1. **No two batches of one time.** Two batches may carry one time, and then a vault cannot tell which of two states is later (Spec 06 §2.2).
+2. **The `optimistic` and `zk-validity` verifiers** (Chronolog's `docs/SOVEREIGN_DOMAINS.md` §3).
+3. **Replacing a lost voting key by its account** (Spec 10 §2). A step of the log replaces a device, and needs the others for it. What is missing is a recovery key for each account: it asks for the replacement, which counts after a wait, and any other device of the account can stop it meanwhile. A host's word about the account must not be enough.
+4. **What the next batch must contain** (Spec 10 §8): a member's list beside its precommit, and the rule that checks it.
+5. **Vector instructions for contracts.** Chronolog's sandbox takes no SIMD at all. The ones that aren't relaxed give the same bits everywhere once a "not a number" is made the same, so they could be let in.
+6. **Votes by tag on ordinary pages** (`docs/FINALITY.md` there): with few signers each closing still carries a signature. Put off on 2026-12-24, and open whether it matters.
 
 ### 5.2 Closed
 
-By 0.4.0: programs in WebAssembly that get bytes and give bytes, and say whose fault a stop was; programs and state from linked peers; closing the authority domain while others write; changing who makes the authority final, and who votes and orders, in one step; approvers that no single one can take out; entries that nobody can withdraw from an ordered domain. By 0.3.3: the `settled-sequence` lane. By 0.3.0: domain records in the genesis, weighted anchors, `verifyMLDSA65` over raw bytes.
+By 0.5.0: whose rows a domain's programs get is said in the log's authority. Until then the owner of a ledger that its voters govern could, alone, point a vault at signers of their own. By 0.4.0: programs in WebAssembly that get bytes and give bytes, and say whose fault a stop was; programs and state from linked peers; closing the authority domain while others write; changing who makes the authority final, and who votes and orders, in one step; approvers that no single one can take out; entries that nobody can withdraw from an ordered domain. By 0.3.3: the `settled-sequence` lane. By 0.3.0: domain records in the genesis, weighted anchors, `verifyMLDSA65` over raw bytes.
 
 ---
 
@@ -199,4 +198,4 @@ Decided:
 Open:
 
 1. Which parts of the ledger domain's record may rotate once it holds value. A ledger seals none of it by itself.
-2. **What the first drafts had and no spec has taken up:** a market for fees, lists that force entries in (FOCIL), entries sealed until they are ordered, rollups, and one public main net with a constitution. The drafts lay in `docs/candidates` up to commit `56b7756`. Stake was turned down (Spec 10 §1), and proof systems are Chronolog's.
+2. **What the first drafts had and no spec has taken up:** a market for fees, lists that force entries in (FOCIL), entries sealed until they are ordered, rollups, and one public main net with a constitution. The drafts lay in `docs/candidates` up to commit `498f120`. Stake was turned down (Spec 10 §1), and proof systems are Chronolog's.

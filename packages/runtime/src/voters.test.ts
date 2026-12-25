@@ -42,6 +42,7 @@ it('leaves an owner nothing to govern alone once the ledger is bound, and no pay
     ['who may write frozen', { relation: 'seal', action: 'grants', resource: 'page' }],
     ['the program frozen', { relation: 'seal', action: 'bind', resource: 'ledger' }],
     ['rights from another log', { relation: 'source', name: 'home', rule: { of: [new Uint8Array(32).fill(1), 'authority'], at: [['seats'], ['audience']], need: null, who: null, sample: null, old: null, age: null, stronger: 'follow', from: null } }],
+    ['whose word a vault goes by', a.sourceAct('away', { logId: '01'.repeat(32) })],
     ['who reads a branch', { relation: 'branch_policy', branch: 'main', policy: null }],
     ['limits on guests', { relation: 'domain_guest_limits', domain: LEDGER_DOMAIN, limits: null }],
     ['recovery of a key', { relation: 'guardians', guardians: null }],
@@ -60,13 +61,25 @@ it('leaves an owner nothing to govern alone once the ledger is bound, and no pay
   expect(says(b, waiting.factId)).toEqual([['final', 'accepted']])
 })
 
-// OPEN, and wrong: a vault that goes by this source pays whom its new signers name (Spec 00 §5.1). Once Chronolog asks the voters, this fails: then
-// `setSource` belongs among the acts above
-it('still lets an owner alone say whose word a vault goes by, which only the voters should', async () => {
+it('has the voters say whose word a vault goes by, and no one of them alone', async () => {
   const { a, b, m, net, clock } = await setup(BFT)
   await net.settle()
-  const set = (r: LedgerSession) => { clock.t += 10; return r.setSource('away', { logId: '01'.repeat(32) }).then(() => 'accepted', (e: { code?: string }) => e.code) }
-  expect([await set(b), await set(m[0]!), await set(a)]).toEqual(['UNAUTHORIZED_SOURCE:away', 'UNAUTHORIZED_SOURCE:away', 'accepted'])
+  const from = { logId: '01'.repeat(32) }, goesBy = () => [a, b, ...m].map(r => registers(r).domainSources.size)
+  for (const r of [a, b, m[0]!]) {
+    clock.t += 10
+    await expect(r.setSource('away', from)).rejects.toMatchObject({ code: expect.stringMatching(r === a ? /^AUTHORITY_QUORUM_REQUIRED$/u : /^AUTHORITY_/u) })
+  }
+  const id = await m[0]!.propose([m[0]!.sourceAct('away', from)])
+  for (const r of m.slice(1, 3)) {
+    await net.settle()
+    expect(goesBy().every(n => n === 0)).toBe(true)
+    clock.t += 10
+    await r.endorse(id)
+  }
+  await net.settle()
+  expect(goesBy().every(n => n === 1)).toBe(true)
+  // Nor can the owner take it back, or put another in its place
+  for (const to of [null, { logId: '02'.repeat(32) }]) { clock.t += 10; await expect(a.setSource('away', to)).rejects.toMatchObject({ code: 'AUTHORITY_QUORUM_REQUIRED' }) }
 })
 
 it('takes in a newcomer by an invitation the voters agreed to, and the newcomer pays', async () => {

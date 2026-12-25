@@ -45,8 +45,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.4.1
-        version: 0.4.1
+        specifier: 0.5.0
+        version: 0.5.0
 
   conformance:
     dependencies:
@@ -63,8 +63,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.4.1
-        version: 0.4.1
+        specifier: 0.5.0
+        version: 0.5.0
 
   examples/bridge-demo:
     dependencies:
@@ -81,8 +81,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.4.1
-        version: 0.4.1
+        specifier: 0.5.0
+        version: 0.5.0
 
   examples/committee-demo:
     dependencies:
@@ -99,8 +99,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.4.1
-        version: 0.4.1
+        specifier: 0.5.0
+        version: 0.5.0
 
   examples/escrow-demo:
     dependencies:
@@ -117,8 +117,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.4.1
-        version: 0.4.1
+        specifier: 0.5.0
+        version: 0.5.0
 
   examples/fund:
     dependencies:
@@ -135,8 +135,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.4.1
-        version: 0.4.1
+        specifier: 0.5.0
+        version: 0.5.0
     devDependencies:
       '@chronolog/proof-checker':
         specifier: 0.1.0
@@ -151,8 +151,8 @@ importers:
   packages/core:
     dependencies:
       '@chronolog/peer-session':
-        specifier: 0.4.1
-        version: 0.4.1
+        specifier: 0.5.0
+        version: 0.5.0
 
   packages/kit:
     dependencies:
@@ -205,8 +205,8 @@ importers:
         specifier: workspace:*
         version: link:../ui
       '@chronolog/peer-session':
-        specifier: 0.4.1
-        version: 0.4.1
+        specifier: 0.5.0
+        version: 0.5.0
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
@@ -223,14 +223,14 @@ importers:
         specifier: workspace:*
         version: link:../ledger-program
       '@chronolog/peer-session':
-        specifier: 0.4.1
-        version: 0.4.1
+        specifier: 0.5.0
+        version: 0.5.0
 
   packages/ui:
     dependencies:
       '@chronolog/peer-session':
-        specifier: 0.4.1
-        version: 0.4.1
+        specifier: 0.5.0
+        version: 0.5.0
       '@codemirror/lang-javascript':
         specifier: ^6.2.5
         version: 6.2.5
@@ -280,9 +280,14 @@ importers:
 
 packages:
 
-  '@chronolog/peer-session@0.4.1':
-    resolution: {integrity: sha512-rhCQqJXTYZL4XLinMKpey67WOPf6vhBysfBe1zT42Ts7VjtH60d0JMDbI1XUfem2+qJdL/j8SKNCMz4puFhyVg==}
+  '@chronolog/peer-session@0.5.0':
+    resolution: {integrity: sha512-sNcE41aoMlFST/4RnDrBNhtmDfSAjww7BtLh+J2vO2bx6vgBurQPxp5q3WIlZh3ltzVkyj+OU6Jbn4dTK50OSA==}
     engines: {node: '>=22.15'}
+
+  '@chronolog/proof-checker@0.1.0':
+    resolution: {integrity: sha512-hr4XwCkJ9zMvnWrLBheaZHGdLg8trrSJ2OD5Rt2YwayKX/CWjd98v1CPIVakkTlsuPu74LKUNai3VwkZfGJ94g==}
+    engines: {node: '>=22'}
+    hasBin: true
 
   '@codemirror/autocomplete@6.20.4':
     resolution: {integrity: sha512-yF8RhOf2SXlg00+qtupzLhrglcas61boqaONiNcbPIebHCpJocpqTBA6dyrtUrQO47hqyTdeob/3XnYilT7TaQ==}
@@ -322,11 +327,6 @@ packages:
 
   '@codemirror/view@6.44.5':
     resolution: {integrity: sha512-mFVeR1A4126S6l/N6kaCLENrbXu3JhLRC1ClR62l1vG8YtS8ACL5YM3WGvIM7SBezmFcrNvBVB+rnThHNM5iJQ==}
-
-  '@chronolog/proof-checker@0.1.0':
-    resolution: {integrity: sha512-hr4XwCkJ9zMvnWrLBheaZHGdLg8trrSJ2OD5Rt2YwayKX/CWjd98v1CPIVakkTlsuPu74LKUNai3VwkZfGJ94g==}
-    engines: {node: '>=22'}
-    hasBin: true
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -1036,11 +1036,13 @@ packages:
 
 snapshots:
 
-  '@chronolog/peer-session@0.4.1':
+  '@chronolog/peer-session@0.5.0':
     dependencies:
       '@jitl/quickjs-ng-wasmfile-release-sync': 0.32.0
       binaryen: 123.0.0
       quickjs-emscripten-core: 0.32.0
+
+  '@chronolog/proof-checker@0.1.0': {}
 
   '@codemirror/autocomplete@6.20.4':
     dependencies:
@@ -1135,8 +1137,6 @@ snapshots:
       crelt: 1.0.7
       style-mod: 4.1.5
       w3c-keyname: 2.2.8
-
-  '@chronolog/proof-checker@0.1.0': {}
 
   '@esbuild/aix-ppc64@0.28.2':
     optional: true

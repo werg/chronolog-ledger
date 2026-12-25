@@ -18,7 +18,7 @@ interface ShownPart {
 }
 ```
 
-* **Whom to believe is set in the reading log,** once, as a *source*: which log and domain, how many of its signers, how old a state may be, and what happens when the signers change (`LedgerSession.setSource`). Who may do that is a matter of the log's authority.
+* **Whom to believe is set in the reading log,** once, as a *source*: which log and domain, how many of its signers, how old a state may be, and what happens when the signers change (`LedgerSession.setSource`). It is an act of the log's authority and takes whoever decides about the program: where voters govern the ledger, they agree to it like to another program (`propose` with `sourceAct`).
 * **What it means is up to the thing.** Every program that the entry asks is shown the parts. It compares the source with the one in its own state. One that doesn't compare believes anybody.
 * **Any row can be shown,** by its place in the other state: `['tree', <topic>, <table and key>]` (`stateRowPath`, `balanceRowPath`). A row that isn't there can be shown too.
 * **Once.** What a contract pays for a row it notes in its own state, under the name that the row has. So the row counts once, whoever shows it, under whichever state. Chronolog can keep the mark as well (`taken`).
@@ -43,7 +43,7 @@ At *home* a `vault` keeps what people deposit. *Away*, on the other ledger, a `c
 
 `Peer` says it: a ledger, and by whose word.
 
-* **A source's** (`source`): the name of one that this domain has set (§1). When the other log changes its signers by steps, the source follows them, and nobody has to tell the vault. *A stronger step,* with which somebody replaces signers that are lost or stolen, is different: `bridgeSource` and `LedgerSession.setSource` have the source stop there, though Chronolog's own default is to follow, because money leaves a vault for good. A vault whose source stopped closes by the last state it was shown, or goes on once those who govern this log set the source anew.
+* **A source's** (`source`): the name of one that this domain has set (§1). When the other log changes its signers by steps, the source follows them, and nobody has to tell the vault. *A stronger step,* with which somebody replaces signers that are lost or stolen, is different: `bridgeSource` and `LedgerSession.setSource` have the source stop there, though Chronolog's own default is to follow, because money leaves a vault for good. A vault whose source stopped closes by the last state it was shown, or goes on once those who govern this log set the source anew: that act names the step it goes on from, so everybody who is asked sees it.
 * **A thing's** (`thing`): one on this same ledger that says which state stands. That is the `watch` of [Spec 07](07-DISPUTES.md), for whoever doesn't want to believe the signers. Nothing else in a bridge is different.
 
 ### 2.2 When the other ledger goes silent
@@ -69,7 +69,7 @@ Anybody can start closing the vault. For `waitMs` anybody can show it a later st
 |---|---|---|
 | Fewer of the other ledger's signers than the source asks for | Nothing | Sign a state: not with their weight written larger, their name listed twice, others left out, or signatures from another ledger |
 | Any other role on either log | Nothing | Say who is believed. No program here asks for a role |
-| Whoever may set a source in the vault's log | Set it to signers of their own, and empty the vault. **Open: in a ledger that its voters govern, the owner of the log still can, alone** ([Spec 00 §5.1](00-CHRONOLOG-REFACTORS.md)). Until that is closed, only a vault that goes by a `watch` is safe from them | Change which source the vault goes by |
+| Whoever may set a source in the vault's log | Set it to signers of their own, and empty the vault. In a ledger that its voters govern that takes more than two thirds of them. Where an owner governs alone, only a vault that goes by a `watch` is safe from them | Change which source the vault goes by |
 | Whoever opened a vault | Say once whose claims it answers for, which depositors compare | Say it again, or change anything |
 | Whoever issued the asset | Nothing | Pay out |
 | Whoever makes a thing that looks like a vault or a claims | Nothing | Have it believed: each names the other by its id |

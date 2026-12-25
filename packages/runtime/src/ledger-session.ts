@@ -18,7 +18,7 @@ import {
 } from '@chronolog/peer-session'
 import type { ShownWithKeys } from '@chronolog/peer-session/log-service'
 import type { ContentAddressedStore } from '@chronolog/peer-session/kernel'
-import { sourceValue, type SourceRule } from '@chronolog/peer-session/shown'
+import { goesOnFrom, sourceValue, type SourceRule } from '@chronolog/peer-session/shown'
 import {
   CHECKABLE_FUEL, decodeAnswers, encodeGenesis, encodeQuestions, equalBytes, fromHex, LEDGER_QUESTIONS, ledgerConfig, LedgerConfig, MAX_PART_BYTES, Payload, principalId, rulesHash, sigPayload, SignedStatement, toHex, topic,
   topicsAsked, Transaction, TransitionIntent, txId,
@@ -119,6 +119,9 @@ const onPage = (app: LogApplicationSession): LedgerHost => ({
     return operation.id
   },
 })
+
+/** Another ledger to go by: whose it is, and what differs from the usual rule. */
+export type SourceOfLedger = Omit<Partial<SourceRule>, 'of'> & { readonly logId: string; readonly domain?: string }
 
 /** A resource this ledger defines, and how much of it there is. */
 export interface Asset { readonly definition: Definition; readonly supply: SupplyRecord }
@@ -275,29 +278,20 @@ export class LedgerSession {
   }
 
   /**
-   * Configure a Chronolog source for this ledger domain (`docs/SHOWN.md` §4), defaulting `stronger` to `'stop'` and `at` to `[['tree']]`
-   * so that a vault or bridge halts on a forced signer replacement instead of silently following. Pass `null` to remove the source.
-   * Whoever has the right `bind` does this alone, also where voters govern the ledger (Spec 00 §5.1, open).
+   * The act that says which other log this ledger goes by under `name` (Chronolog's `docs/SHOWN.md` §4), for `propose` or an owner's `setSource`. Null: no longer.
+   * It takes whoever decides about the program: a vault pays by what that log says. Unless `source` says otherwise, any row of that ledger can be shown, and the source stops where
+   * somebody replaced its signers by force. One that stopped goes on from that step, which stands in the act for all who are asked.
    */
-  async setSource(
-    name: string,
-    source: (Omit<Partial<SourceRule>, 'of'> & { readonly logId: string; readonly domain?: string }) | null,
-    options: { readonly authorTimeMs?: number } = {},
-  ): Promise<void> {
-    const rule = source === null ? { name } : sourceValue(name, {
-      of: [source.logId, source.domain ?? LEDGER_DOMAIN],
-      at: source.at ?? [['tree']],
-      need: source.need ?? null,
-      who: source.who ?? null,
-      sample: null,
-      old: source.old ?? null,
-      age: source.age ?? null,
-      stronger: source.stronger ?? 'stop',
-      from: source.from ?? null,
+  sourceAct(name: string, source: SourceOfLedger | null): AuthorityAssertion {
+    if (source === null) return { relation: 'source', name, domain: this.domain, rule: null }
+    const { logId, domain = LEDGER_DOMAIN, ...more } = source, of = [logId, domain] as const
+    const { name: _, ...rule } = sourceValue(name, {
+      of, at: [['tree']], need: null, who: null, sample: null, old: null, age: null, stronger: 'stop', from: goesOnFrom(this.session.getEngine(this.domain).getTopicState(`source/${name}`), of), ...more,
     })
-    const { provisionalOutcome: is } = await this.session.authorSource(this.domain, { rule, ...options })
-    if (is?.status === 'rejected') throw Object.assign(new Error(is.reason), { code: is.reason })
+    return { relation: 'source', name, domain: this.domain, rule }
   }
+  /** The same, done alone by whoever may. Where voters govern the ledger it is refused with `AUTHORITY_QUORUM_REQUIRED`. */
+  async setSource(name: string, source: SourceOfLedger | null): Promise<void> { await this.act('source', [this.sourceAct(name, source)]) }
 
   /**
    * Write one transition. It applies provisionally at once. `commandId` makes the request retryable. The transition's

@@ -43,7 +43,7 @@ The people a ledger belongs to run it. Nobody outside is trusted, and nobody ins
 **Built: the voters govern.** Until now the owner of a log could name another committee alone, and so replace the ledger's members or the program itself. In a ledger under `consensus` or `market` the act that binds the ledger also hands the log to its voters. From then on more than two thirds of them must agree to
 
 - another committee, other rules, more or fewer voters (`govern`);
-- another program (`bind`);
+- another program, or another ledger whose word a vault goes by (`bind`);
 - who enters the log and who is put out (`admit`), and who may write (`write`);
 - banning a member, or hiding what an entry says (`moderate`);
 - freezing any of this for good (`seal`).
@@ -52,7 +52,7 @@ Whoever held the right to put out, silence or ban a member alone could stop that
 
 One voter proposes, the others endorse, and the one who completes the number puts it into force (`LedgerSession.propose`, `endorse`). `changeVoters` gives the acts for a new set of voters, so that voters, number and committee change together. Several devices of one account count once. The voters are named as device keys, so a host that attests a device of its own for somebody's account adds no voter.
 
-`voters.test.ts` tries each of these as the owner. **One thing is still left to the owner that must not be:** naming whose word a vault goes by (`setSource`), as Chronolog doesn't ask the voters for it ([Spec 00 §5.1](00-CHRONOLOG-REFACTORS.md)). What else is left to them, and why it stops no payment:
+`voters.test.ts` tries each of these as the owner. What is left to them, and why it stops no payment:
 
 | Left | Why |
 | :-- | :-- |
