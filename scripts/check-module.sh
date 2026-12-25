@@ -3,6 +3,8 @@
 # crates/modules.sha256 names. A log runs a program by the hash of its module, so whoever has this source can tell what it is.
 # --pin: writes the hashes there, after a change.
 set -euo pipefail
+# (the list has the same order on every computer, whatever its language)
+export LC_ALL=C
 crates=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)/crates
 pins=$crates/modules.sha256
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
