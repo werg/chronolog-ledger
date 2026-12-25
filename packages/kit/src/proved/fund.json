@@ -3,10 +3,10 @@
  "law": {
   "exit": "e42876cdb3901fafa8b267b18268fdd25fb0fbfc0d816e5cd4734ef79faf6e78",
   "shell": "cbeb480f0377a50fd1092df6a10228f20479ba0a8759a8b4983d86af5e1ecef4",
-  "checker": "7350eea154fd6ace3225147fadff0f70cbbb4d3890ffcdc6f6940497a5e71ec7",
+  "checker": "2df288839c4a0b4ac7bdd1c795ecd17f6a772f042a7c9e57933d1a5abd83e1dc",
   "statement": "\"Kept.program\" : \"Wasm.Promise.FileKeeps\" \"Rattle-strategy-specs.Promise.Passes\" ({file})",
   "maxFuel": "1000000000000",
-  "maxMemoryBytes": "1073741824"
+  "maxMemoryBytes": "2147483648"
  },
  "verdicts": {
   "heap_terms": {
@@ -15,8 +15,8 @@
    "reason": "",
    "module": "28da3a31ac00e7f8b8537574922ea11f2f04ecdd9bc086caea487ba7ec6cf31a",
    "proof": "409ba378f2d400baa0dc3d99dd967d17fc70c5b7adbff0fe930b71f2e0efe5ed",
-   "marks": "11dce056ca21b87fc72a300028fd54ed8058cf547558a73af2fe52c8433929b2",
-   "fuel": "36424698356"
+   "marks": "fb01a57e07f9598752f447b6fe572d88bfe9811235adac07c6c16f61ef51b34a",
+   "fuel": "36481965035"
   },
   "strategy": {
    "verdict": "passed",
@@ -24,8 +24,8 @@
    "reason": "",
    "module": "9e4f3331ca00c21b4c9222c1a46704a04d08b0e469bf31ecf0581e82df0a1dbe",
    "proof": "fc789fb964de7d0c3ed4d80a4daaa9408323b558d6f2a44445c5636539fd569b",
-   "marks": "05fc7f7fb29e8ad4cddf7ebc514d0c3ff50038febfce73842cdca952d5fda6fd",
-   "fuel": "18297268314"
+   "marks": "c527964f501c8d29a3aab3299a4522e070ed90b2a3380c85e991c41d212aabf9",
+   "fuel": "18326484139"
   }
  }
 }

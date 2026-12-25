@@ -19,7 +19,7 @@ A proved program asks its host for six functions and its memory. A contract asks
 - **The program can't reach the shell.** Its memory begins behind the shell's, by an offset at each place in the code that names memory, which WebAssembly adds without wrapping round. That holds of any module, also of one made to deceive.
 - The same two files give the same contract everywhere. Whoever checks a proof links them again and compares.
 
-A replica runs the result like any other contract, with the same fuel and 16 MiB (`packages/runtime/src/fund.test.ts`, with a strategy that is really proved).
+A replica runs the result like any other contract, with the same fuel and 16 MiB (`packages/runtime/src/fund.test.ts`, with strategies that are really proved: on a ledger that four members order, two of them let one in, and later stop it).
 
 ## How one gets in
 
@@ -29,7 +29,7 @@ A replica runs the result like any other contract, with the same fuel and 16 MiB
 4. They commit to the *marks* of their run, and show them when `L + 1` have (`packages/kit/src/laws.ts`). The kernel lets the contract in only if all marks are the same (`admit:other_marks`). So whoever didn't run the check can't pretend to.
 5. If a claim turns out false, `L + 1` checkers stop the contract. Then the way out that the law has named from the beginning answers for the fund ([17-LAWS.md](specs/17-LAWS.md) §6): the owner takes money out, or puts in another strategy.
 
-Measured on 2026-12-25 for the fund's own strategy (13 KB; 88 KB with the shell): the proof is found and checked in 100 s on 8 cores; the law's checker is 94 MB, with all of the logic that a proof may cite in it; a member's check takes 5 s and 490 MB on a laptop, 18.3 billion units of fuel. The largest sample, with a heap and recursion, takes 7 to 9 s, 530 MB and 36.4 billion. A strategy comes with a proof of 1.1 to 1.5 MB.
+Measured on 2026-12-25 for the fund's own strategy (13 KB; 88 KB with the shell): the proof is found and checked in 100 s on 8 cores; the law's checker is 106 MB, with all of the logic that a proof may cite in it; a member's check takes 5 s and 520 MB on a laptop, 18.3 billion units of fuel. Samples with a heap take 8 s and 550 MB, and the one with a `BTreeMap`, whose module is six times as large, 42 s and 730 MB. A strategy comes with a proof of 1.1 to 2.7 MB.
 
 ## What is trusted
 
@@ -46,4 +46,5 @@ Measured on 2026-12-25 for the fund's own strategy (13 KB; 88 KB with the shell)
 ## Not there yet
 
 - The search for proofs runs on Linux with an x86-64 processor, since Rattle's own compiler does. Checking one runs anywhere.
-- `pnpm check:all` doesn't run Rattle. The contracts in `packages/kit/src/proved` lie there as they were made, with the verdict of the law's checker; `build.sh` beside them makes them again.
+- A program may use only those functions of Rattle's library that the law's own program or a sample beside it uses. For the fund these are `Vec`, `Box`, slices, `BTreeMap` and the plain numbers. A sample more adds 0.2 to some 5 MB to the checker's library; all of the usual crates would be 250 MB.
+- `pnpm check:all` doesn't run Rattle. The contracts in `packages/kit/src/proved` lie there as they were made, with the verdict of the law's checker; `build.sh` beside them makes them again, and `wasm/answers/check.sh` of the fork tries everything from the law's source to a member's verdict.

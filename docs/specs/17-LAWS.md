@@ -283,7 +283,7 @@ So a resource names its checker by its laws, and another checker is a change of 
 
 ## 6. How others know
 
-A check of a whole strategy takes 5 to 9 seconds and about 500 MB on a laptop, and its checker is a module of 94 MB (measured, [RATTLE.md](../RATTLE.md)). Not every device can repeat that, and none in the middle of working out the ledger. **So members who can run it say so, and the entry that admits the module carries what they said.**
+A check of a whole strategy takes 5 to 8 seconds and some 550 MB on a laptop, a large one 42 seconds and 730 MB, and its checker is a module of 106 MB (measured, [RATTLE.md](../RATTLE.md)). Not every device can repeat that, and none in the middle of working out the ledger. **So members who can run it say so, and the entry that admits the module carries what they said.**
 
 - Whoever wants a program admitted enters source, module and proof, and pays for the check from an allowance.
 - Members who have run it sign a claim, the kind Chronolog has for every derivation. Nobody has to be drawn for it.
