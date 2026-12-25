@@ -2,13 +2,17 @@ name: Release and publish
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'canary/*']
   workflow_dispatch:
     inputs:
       publish:
         description: 'Build and publish @chronolog/ledger to npm via OIDC (set false for dry-run)'
         type: boolean
         default: true
+      canary:
+        description: 'Publish prerelease canary (<version>-canary.<shortsha>) under npm --tag canary'
+        type: boolean
+        default: false
 
 concurrency:
   group: release-${{ github.event_name }}-${{ github.ref }}
@@ -39,7 +43,7 @@ jobs:
 
   build-and-verify:
     needs: release-plan
-    if: needs.release-plan.outputs.publish == 'true' || github.event_name == 'workflow_dispatch'
+    if: needs.release-plan.outputs.publish == 'true' || (github.event_name == 'workflow_dispatch' && !inputs.canary)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -122,7 +126,7 @@ jobs:
               ;;
             404)
               flags=()
-              if [[ "$version" == *-* ]]; then flags+=(--tag next); fi
+              if [[ "$version" == *-canary.* ]]; then flags+=(--tag canary); elif [[ "$version" == *-* ]]; then flags+=(--tag next); fi
               echo "Publishing ${name}@${version}"
               if ! npm publish "./$archive" --access public "${flags[@]}" --registry=https://registry.npmjs.org; then
                 echo "::error::Failed to publish ${name}@${version} via OIDC. Run 'npm publish $archive --access public' once from a logged-in npm account and attach Trusted Publisher (werg/chronolog-ledger -> release.yml) on https://www.npmjs.com/package/@chronolog/ledger/access."
@@ -134,3 +138,44 @@ jobs:
               exit 1
               ;;
           esac
+
+  publish-canary:
+    if: (startsWith(github.ref, 'refs/heads/canary/') || (github.event_name == 'workflow_dispatch' && inputs.canary)) && github.repository == 'werg/chronolog-ledger'
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm wasm:check && pnpm typecheck
+      - name: Stamp canary version, pack, and publish via OIDC
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global npm@11.15.0 --ignore-scripts --registry=https://registry.npmjs.org
+          short_sha="${GITHUB_SHA:0:8}"
+          base=$(jq -er '.version | split("-")[0]' packages/ledger/package.json)
+          canary="${base}-canary.${short_sha}"
+          tmp=$(mktemp)
+          jq --arg v "$canary" '.version = $v' packages/ledger/package.json > "$tmp" && mv "$tmp" packages/ledger/package.json
+          pnpm package --output artifacts/canary
+          archives=(artifacts/canary/chronolog-ledger-*.tgz)
+          test "${#archives[@]}" -eq 1
+          archive="${archives[0]}"
+          url="https://registry.npmjs.org/@chronolog%2fledger/${canary}"
+          status=$(curl --silent --show-error --retry 3 --output /dev/null --write-out '%{http_code}' "$url")
+          if [[ "$status" == 200 ]]; then
+            echo "Already published: @chronolog/ledger@${canary}"
+          else
+            npm publish "./$archive" --access public --tag canary --registry=https://registry.npmjs.org
+            echo "Published @chronolog/ledger@${canary} (tag: canary)"
+          fi
