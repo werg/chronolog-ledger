@@ -46,27 +46,15 @@ jobs:
       contents: read
       id-token: write
       attestations: write
-    defaults:
-      run:
-        working-directory: chronolog-ledger
     steps:
       - uses: actions/checkout@v7
-        with:
-          path: chronolog-ledger
-      - uses: actions/checkout@v7
-        with:
-          repository: werg/chronolog
-          path: chronolog
       - uses: pnpm/action-setup@v6
-        with:
-          package_json_file: chronolog-ledger/package.json
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
-          cache-dependency-path: chronolog-ledger/pnpm-lock.yaml
-      - name: Install Rust wasm32 target
-        run: rustup target add wasm32-unknown-unknown
+      - name: Install pinned Rust toolchain
+        run: (cd crates && rustc --version && rustup target list --installed | grep -qx wasm32-unknown-unknown)
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build and verify reproducible WASM modules
         run: pnpm wasm:check
@@ -80,11 +68,11 @@ jobs:
         run: pnpm package --output artifacts/package
       - uses: actions/attest-build-provenance@v4
         with:
-          subject-path: chronolog-ledger/artifacts/package/chronolog-ledger-*.tgz
+          subject-path: artifacts/package/chronolog-ledger-*.tgz
       - uses: actions/upload-artifact@v7
         with:
           name: ledger-package-${{ github.sha }}
-          path: chronolog-ledger/artifacts/package/chronolog-ledger-*.tgz
+          path: artifacts/package/chronolog-ledger-*.tgz
           if-no-files-found: error
           retention-days: 90
 

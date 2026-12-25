@@ -6,6 +6,8 @@ set -euo pipefail
 crates=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)/crates
 pins=$crates/modules.sha256
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+# Ensure the pinned rust-toolchain.toml is installed before forking parallel builds (avoids rustup download races on fresh CI runners).
+(cd "$crates" && PATH="$HOME/.cargo/bin:$PATH" rustc --version >/dev/null)
 make() { # make PLACE: prints the hashes of the modules built there
   local at=$work/$1
   mkdir -p "$at"; (cd "$crates" && tar chf - --exclude=target .) | tar xf - -C "$at"

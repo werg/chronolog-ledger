@@ -4,7 +4,7 @@ exclude = ["core"]
 resolver = "2"
 
 [workspace.dependencies]
-# Until Chronolog 0.4.0 `core` is a link to its `rust/core`. Cargo names a package outside the workspace by its folder, and then a module has another hash on every machine
+# Self-contained copy of Chronolog's rust/core/tree (see crates/core/SOURCE.md and scripts/sync-core.sh) so module hashes are identical on every machine.
 chronolog-tree = { path = "core/tree" }
 
 [profile.release]
