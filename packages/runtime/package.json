@@ -11,10 +11,8 @@
   },
   "dependencies": {
     "@chronolog-ledger/core": "workspace:*",
+    "@chronolog-ledger/kit": "workspace:*",
     "@chronolog-ledger/ledger-program": "workspace:*",
-    "@chronolog/peer-session": "0.4.0"
-  },
-  "devDependencies": {
-    "@chronolog-ledger/kit": "workspace:*"
+    "@chronolog/peer-session": "0.4.1"
   }
 }

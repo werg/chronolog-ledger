@@ -11,11 +11,12 @@ A resource ledger that runs as a program on a [Chronolog](https://www.npmjs.com/
 | `@chronolog/ledger/page` | the client for a page's own code |
 | `@chronolog/ledger/worker` | the ledger in a page's Worker |
 | `@chronolog/ledger/approval` | transactions in the approval window (`transactionKind`), for whoever serves one |
-| `@chronolog/ledger/node` | replicas without a host, committees, and the program as bytes (`loadLedgerProgram`) |
+| `@chronolog/ledger/node` | replicas without a host, committees, process-result checkers, and the program as bytes (`loadLedgerProgram`) |
+| `@chronolog/ledger/program` | in-memory `LedgerState`, step `History`/`firstFalseStep`, `boundOf`/`rulesOf`, and Rattle `answers`-ABI host |
 | `@chronolog/ledger/ledger.wasm` | the ledger's program, as the log binds it |
 | `@chronolog/ledger/testing` | ledgers in memory, for tests |
 
-`/node` and `/testing` need Node. The others run in a browser too.
+`/node`, `/program` and `/testing` need Node. The others run in a browser too.
 
 ## On a page
 

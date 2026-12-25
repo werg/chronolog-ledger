@@ -56,8 +56,8 @@ for (const { path, external } of Object.values(outputs).flatMap(o => o.imports))
   need(version, `imports ${path}, which no package here depends on`)
   dependencies[name] = version!
 }
-/** What needs Node: replicas without a page, and ledgers in memory for tests. Everything else runs in a browser. */
-const NODE = ['./node', './testing']
+/** What needs Node: replicas without a page, in-memory ledger states, and ledgers in memory for tests. Everything else runs in a browser. */
+const NODE = ['./node', './program', './testing']
 const reach = (path: string, seen = new Set<string>()): Set<string> => {
   if (!seen.has(path)) { seen.add(path); for (const i of outputs[path]?.imports ?? []) reach(i.path, seen) }
   return seen

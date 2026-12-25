@@ -45,8 +45,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.4.0
-        version: 0.4.0
+        specifier: 0.4.1
+        version: 0.4.1
 
   conformance:
     dependencies:
@@ -63,8 +63,8 @@ importers:
         specifier: workspace:*
         version: link:../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.4.0
-        version: 0.4.0
+        specifier: 0.4.1
+        version: 0.4.1
 
   examples/bridge-demo:
     dependencies:
@@ -81,8 +81,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.4.0
-        version: 0.4.0
+        specifier: 0.4.1
+        version: 0.4.1
 
   examples/committee-demo:
     dependencies:
@@ -99,8 +99,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.4.0
-        version: 0.4.0
+        specifier: 0.4.1
+        version: 0.4.1
 
   examples/escrow-demo:
     dependencies:
@@ -117,8 +117,8 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime
       '@chronolog/peer-session':
-        specifier: 0.4.0
-        version: 0.4.0
+        specifier: 0.4.1
+        version: 0.4.1
 
   examples/page-demo:
     dependencies:
@@ -129,8 +129,8 @@ importers:
   packages/core:
     dependencies:
       '@chronolog/peer-session':
-        specifier: 0.4.0
-        version: 0.4.0
+        specifier: 0.4.1
+        version: 0.4.1
 
   packages/kit:
     dependencies:
@@ -180,8 +180,8 @@ importers:
         specifier: workspace:*
         version: link:../runtime
       '@chronolog/peer-session':
-        specifier: 0.4.0
-        version: 0.4.0
+        specifier: 0.4.1
+        version: 0.4.1
       esbuild:
         specifier: 0.28.2
         version: 0.28.2
@@ -191,21 +191,20 @@ importers:
       '@chronolog-ledger/core':
         specifier: workspace:*
         version: link:../core
+      '@chronolog-ledger/kit':
+        specifier: workspace:*
+        version: link:../kit
       '@chronolog-ledger/ledger-program':
         specifier: workspace:*
         version: link:../ledger-program
       '@chronolog/peer-session':
-        specifier: 0.4.0
-        version: 0.4.0
-    devDependencies:
-      '@chronolog-ledger/kit':
-        specifier: workspace:*
-        version: link:../kit
+        specifier: 0.4.1
+        version: 0.4.1
 
 packages:
 
-  '@chronolog/peer-session@0.4.0':
-    resolution: {integrity: sha512-oxJCuGFKZEj6a6fqbisj111iDwnv083fJ5kT+SX94zyaY+OCJkD9cnNQtklx2DAy/Z3lmFBr0+cNMmtwQgXS3g==}
+  '@chronolog/peer-session@0.4.1':
+    resolution: {integrity: sha512-rhCQqJXTYZL4XLinMKpey67WOPf6vhBysfBe1zT42Ts7VjtH60d0JMDbI1XUfem2+qJdL/j8SKNCMz4puFhyVg==}
     engines: {node: '>=22.15'}
 
   '@esbuild/aix-ppc64@0.28.2':
@@ -780,7 +779,7 @@ packages:
 
 snapshots:
 
-  '@chronolog/peer-session@0.4.0':
+  '@chronolog/peer-session@0.4.1':
     dependencies:
       '@jitl/quickjs-ng-wasmfile-release-sync': 0.32.0
       binaryen: 123.0.0
