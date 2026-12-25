@@ -85,6 +85,8 @@ describe('a transaction in the approval window', () => {
   it('asks nobody about what it can\'t explain', () => {
     expect(() => shown({ signers: [me], admissions: [{ kind: 'commit', laws: unit, module: unit, checker: me, commitment: unit }] })).toThrow('can\'t show')
     expect(() => shown({ asks: [{ thing: null, program: account.id, input: new Uint8Array([1]) }], signers: [me] })).toThrow('a program that this window doesn\'t know')
+    // An account that begins under laws can be stopped by whoever proves that its program broke them
+    expect(() => shown({ asks: [{ ...newAccount(account.id, rules(group(1, me))), laws: unit }], signers: [me] })).toThrow('can\'t show')
     expect(() => shown(decide({ thing: me, program: account.id }, { signers: [me] }, {}))).toThrow('can\'t be read')
     const other = { thing: at.thing, program: new Uint8Array(32).fill(3) }
     expect(() => shown({ asks: [{ ...other, input: new Uint8Array() }], signers: [me] })).toThrow('a program that this window doesn\'t know')

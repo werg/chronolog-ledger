@@ -43,7 +43,13 @@ export function describe(body: IntentBody, who: Uint8Array, accountPrograms: rea
   unknown satisfies Record<string, never>
   if (statements.length + programs.length + admissions.length > 0) throw new NotShown('It relies on something that this window can\'t show, so it can\'t be approved here.')
   const isAccount = (program: Uint8Array) => accountPrograms.some(p => equalBytes(p, program))
-  if (!body.asks.every(a => isAccount(a.program))) throw new NotShown(WHY_NOT['unknown-program'])
+  for (const ask of body.asks) {
+    // The same for each part of an ask. What it may do at most (`units`, `reads`, `pays`, `lays`) only holds its program back
+    const { thing: _thing, program, laws, input: _input, units: _units, reads: _reads, pays: _pays, lays: _lays, ...more } = ask
+    more satisfies Record<string, never>
+    if (!isAccount(program)) throw new NotShown(WHY_NOT['unknown-program'])
+    if (laws !== null) throw new NotShown('It puts an account under laws that this window can\'t show, so it can\'t be approved here.')
+  }
   // Every account that is asked may do it on this very signature, whether or not the page says that it is theirs. So what could go wrong there concerns them. But it may be a
   // stranger's all the same, so each has a sum of its own: what goes from them to it, or from one to the other, is never left out
   const accounts = body.asks.flatMap(a => a.thing ?? []), review = reviewIntent(body, [who, ...accounts], { row: id => look.row(toHex(id)), isAccount })
