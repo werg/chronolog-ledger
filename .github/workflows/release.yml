@@ -57,7 +57,10 @@ jobs:
         run: (cd crates && rustc --version && rustup target list --installed | grep -qx wasm32-unknown-unknown)
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Build and verify reproducible WASM modules
-        run: pnpm wasm:check
+        run: |
+          pnpm wasm:check
+          crates/build.sh rules
+          crates/build.sh contracts
       - name: Run Rust workspace tests
         run: cargo test --manifest-path crates/Cargo.toml --release
       - name: Run TypeScript typecheck and tests
