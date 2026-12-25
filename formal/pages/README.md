@@ -21,6 +21,7 @@ because a page can't write what the ledger says or what is sent to it. It only n
   at that moment, had the words of just this request on it, and the request could be done.
 - **The ledger does what stood on the button, or nothing** (`Money.does_just_that`, `or_nothing`): that much goes from the one to the other, and no other balance changes.
 - **From the press to the ledger** (`Money.from_press_to_ledger`): over any history, whoever else does what, no more leaves somebody than the sum of the payments that they pressed.
+- **Pressing twice sends once** (`Page.no_second`), until somebody goes on themselves, and a name on a button is one person's (`Money.one_of_that_name`).
 - What each listener is on, and what it does (`clicks`), and that what is typed goes to the page and nowhere else (`inputs`).
 - What is shown as a fact is one (`facts_true`), and the page's own words and pictures can't depend on what the ledger says (`apart`).
 - An author may prove more about their own page. `paid_as_typed`: what is paid is what stands in the field.
@@ -39,13 +40,13 @@ cd ../.. && pnpm exec vitest run packages/page/src/proved
 
 - **The checker, `translate.ts` and `screen.ts`**, and the browser. **No browser test covers `screen.ts` at present.** The one before it compared what is seen, covered and pressed in Chromium, Firefox and WebKit with the screen that the theorems
   are about, also for `Cheat.lean`. It fails if a picture gets out of its box, an amount is drawn wrong or a listener is on another button.
-- **What runs the page** (`OnlyPage`): the key signs the payments that the page sent, and nothing else. No host does that yet.
+- **What runs the page** (`OnlyHanded`): the key signs the bytes that it is handed, and nothing else. `device.ts` does that, and its tests run it on real replicas, also with a tab that tries to get around it.
 - What the device says of the ledger is taken as it comes. The theorem over the ledger needs nothing of it; what is shown does.
 
 ## What is missing
 
-- A person's name on a button is not who it is: two people can have the same one.
-- A page can write "1000 points" itself. It can't know the amount, and only facts have a mark, but somebody may not see the difference.
-- The device's state, the signing and the release of a page on a log are not joined to this yet, and the translation doesn't run on the log.
+- The components of `Ui.lean` exist only as descriptions. Each needs one that renders, and tests that hold it to its description.
+- A page can write "1000 points" itself. It can't know the amount, but somebody may not see the difference.
+- A page's release on a log doesn't ask for a checked proof yet, and the translation doesn't run on the log.
 - Requests are payments. The other things that the ledger can do need their words and a theorem like `does_just_that`.
 - Looking somebody up goes through the whole list, so a page with 1000 people takes over a second to draw.
