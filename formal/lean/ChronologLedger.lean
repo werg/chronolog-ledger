@@ -9,6 +9,7 @@ import ChronologLedger.Bounds
 import ChronologLedger.GenesisSound
 import ChronologLedger.Authorization
 import ChronologLedger.Review
+import ChronologLedger.Window
 import ChronologLedger.SupplyHistory
 import ChronologLedger.ForGood
 import ChronologLedger.Allowance

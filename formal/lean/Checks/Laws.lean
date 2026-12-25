@@ -297,6 +297,24 @@ applies Review.just_what_was_shown by fun (h : Goes drawsIn (at_ 2) draws) (w : 
   (m : Review.lines (knows 2) draws.body.sources ((did 2).heard.flatMap (·.takes)) = some (answered 2 draws)) =>
   Review.just_what_was_shown (ran_ok h) (goodAt w p) (knows_well 2) l m fromGate
 
+/-- What Alice said yes to in this history, as her window had it. -/
+def approved (i : Nat) (tx : TransitionIntent) : Window.Yes := ⟨(did i).prepared.id, tx.body, knows i, signed_ i tx⟩
+def alices : List Window.Yes := [approved 0 pays, approved 1 makes]
+def played : List Step := steps first script
+/-- `Window.OnlyWindow`, over what there is. -/
+abbrev Kept (who : PrincipalId) (yes : List Window.Yes) (txs : List Step) : Prop :=
+  (∀ v ∈ yes, Works (txId v.body) ∧ done (txId v.body) = v.id ∧ Review.lines v.look v.body.sources (v.body.gos v.id) = some v.lines) ∧
+  (∀ x ∈ txs, ((∃ y ∈ x.tx.signatures, ∃ sig ∈ y, x.context.verify who (sigPayload x.tx.body.logId x.tx.body.domainId x.did.prepared.id) sig = true) ∨ x.context.author = some who) →
+    ∃ v ∈ yes, v.id = x.did.prepared.id) ∧
+  (∀ x ∈ txs, ∀ v ∈ yes, v.id = x.did.prepared.id → v.body = x.tx.body) ∧ ∀ x ∈ txs, who ∉ x.did.loaded.things.map (·.id)
+theorem Kept.only {who : PrincipalId} {yes : List Window.Yes} {txs : List Step} (h : Kept who yes txs) : Window.OnlyWindow who yes txs :=
+  ⟨fun v m => ⟨(h.1 v m).2.1 ▸ works (h.1 v m).1, (h.1 v m).2.2⟩, fun x m u => h.2.1 x m (u.imp_left fun ⟨sig, s, v⟩ => ⟨_, s, sig, rfl, v⟩), h.2.2.1, h.2.2.2⟩
+#guard 0 < (alices.map fun v => Review.leaves fromAlice v.lines).sum
+-- A key that signed something else, too, is none that only the window uses
+#guard ¬ Kept (whoIs "alice") [approved 0 pays] played
+applies Window.never_more_than_shown by fun (h : Whole_) (t : ∀ x ∈ first.timed, x.2.period ≤ 0 / 60000 / oncePeriod + 1) (f : Forward 0 played) (k : Kept (whoIs "alice") alices played) =>
+  Window.never_more_than_shown coin.resourceId h.2.2.run (sound_ h.1 h.2.1) (timely_ t) f k.only
+
 /-- The rows that Bob's step takes from, as they lie before it. -/
 def dealt : List Rows.Row := (did 2).loaded.rows
 def nothingTaken : Go := ⟨9, many 0, .empty, .one .empty, none, none, 0⟩

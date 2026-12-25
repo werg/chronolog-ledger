@@ -41,6 +41,7 @@ Rather than starting from a globally ordered blockchain and bolting applications
 | 14 | [TOPICS](docs/specs/14-TOPICS.md) | *What can run, become final or be decided apart from the rest?* Built: each person, contract and row is a topic, with one account for all currencies, and the accounting runs once over the topics a transaction names. Design: the plain payment in fixed bytes, and what becomes final by account. |
 | 15 | [ONE-WAY-FOR-EACH-THING](docs/specs/15-ONE-WAY-FOR-EACH-THING.md) | *Which mechanisms do the same job, and which one stays?* Design, being checked: three guards against twice, one limit, one permission, one way between ledgers, two presets, ten kinds of rows instead of eighteen tables |
 | 17 | [ROWS, PROGRAMS AND LAWS](docs/specs/17-LAWS.md) | *How can anybody's program work with what belongs to others?* Built: rows that say how they may leave, so most programs need no proof, and proofs for pools and for who is chosen. Design: laws that a ledger checks before it lets somebody's code in, lanes, standing orders. |
+| 18 | [END TO END](docs/specs/18-END-TO-END.md) | *What is proved from what somebody sees to what the ledger does?* Built: the approval window's sum is the kernel's, and over any history nothing leaves a key but what its person was shown. Design: pages as programs with laws, releases that name their build, receipts that others can check |
 
 What of this is not yet a natural part of a log, and what takes its place: [NATIVE.md](docs/NATIVE.md).
 

@@ -185,6 +185,25 @@ theorem takes_split : a.settled.takes = tx.body.gos a.prepared.id ++ a.heard.fla
   obtain ⟨_, _, _, _, _, _, e⟩ := settled
   rw [← e, ← (read_ok (accepted_stages h).readOk).takes]
 
+/-- What the things answered takes nothing from somebody whom none of them speaks for. -/
+theorem nothing_by_things {who : PrincipalId} (key : who ∉ a.loaded.things.map (·.id)) (r : ResourceId) :
+    takenOut tx.body.sources (a.heard.flatMap (·.takes)) (who, r) = 0 := by
+  refine Rows.sum_zero fun p hp => ite_eq_right fun e => ?_
+  obtain ⟨g, hg, hp⟩ := List.mem_flatMap.mp hp
+  unfold Go.drawn at hp
+  split at hp
+  · rename_i j is
+    rw [List.mem_singleton] at hp; subst hp
+    simp only at e; subst e
+    have mem : g ∈ a.settled.takes := by rw [takes_split h]; exact List.mem_append_right _ hg
+    have mine := (account_by_owner h mem is).1
+    obtain ⟨i, x, y, _, ht, _, _, al⟩ := heard_take (accepted_stages h) hg
+    have none_ : g.mints = none := by rw [al.mints]; simp [Accepted.allowed, mintsOf, is, RowSource.supply?]
+    have by_ := al.by_
+    rw [none_] at by_
+    exact absurd (List.mem_map.mpr ⟨_, List.mem_of_getElem? ht, by_.symm.trans mine⟩) key
+  · cases hp
+
 /-- **Whatever the programs answer, no more leaves somebody than what they were shown**, and they get at least the free amounts shown. `ls` is worked out from
     the transition's bytes alone. The one condition is that they are nobody whom a program speaks for: a key's name is never that of a thing that is asked. -/
 theorem no_more_leaves (good : Good s) {look : Look} (honest : Honest look s.laid) {ls : List Line} (shown : lines look tx.body.sources (tx.body.gos a.prepared.id) = some ls)
@@ -192,22 +211,7 @@ theorem no_more_leaves (good : Good s) {look : Look} (honest : Honest look s.lai
     balanceOf s.accounts (who, r) + arrives (who, r) ls ≤ balanceOf a.next.accounts (who, r) + leaves (who, r) ls := by
   have exact_ := (accounts_exact h good (who, r)).1
   rw [takes_split h] at exact_
-  have out : takenOut tx.body.sources (a.heard.flatMap (·.takes)) (who, r) = 0 := by
-    refine Rows.sum_zero fun p hp => ite_eq_right fun e => ?_
-    obtain ⟨g, hg, hp⟩ := List.mem_flatMap.mp hp
-    unfold Go.drawn at hp
-    split at hp
-    · rename_i j is
-      rw [List.mem_singleton] at hp; subst hp
-      simp only at e; subst e
-      have mem : g ∈ a.settled.takes := by rw [takes_split h]; exact List.mem_append_right _ hg
-      have mine := (account_by_owner h mem is).1
-      obtain ⟨i, x, y, _, ht, _, _, al⟩ := heard_take (accepted_stages h) hg
-      have none_ : g.mints = none := by rw [al.mints]; simp [Accepted.allowed, mintsOf, is, RowSource.supply?]
-      have by_ := al.by_
-      rw [none_] at by_
-      exact absurd (List.mem_map.mpr ⟨_, List.mem_of_getElem? ht, by_.symm.trans mine⟩) key
-    · cases hp
+  have out := nothing_by_things h key r
   have both : ∀ gs hs k, takenOut tx.body.sources (gs ++ hs) k = takenOut tx.body.sources gs k + takenOut tx.body.sources hs k := by
     intro gs hs k; simp only [takenOut, List.flatMap_append, paidInto_append]
   have both' : ∀ gs hs k, paidIn a.loaded.rows (gs ++ hs) k = paidIn a.loaded.rows gs k + paidIn a.loaded.rows hs k := by
