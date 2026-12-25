@@ -19,6 +19,7 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.5",
     "@internationalized/date": "^3.12.4",
+    "@jitl/quickjs-ng-wasmfile-release-sync": "0.32.0",
     "codemirror": "6.0.2",
     "react": "19.3.1",
     "react-aria-components": "1.23.0",

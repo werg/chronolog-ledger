@@ -1,0 +1,29 @@
+/// <reference lib="webworker" />
+/**
+ * An app by itself, with nothing around it: a log in this Worker's memory, with the app's rules, and two people with a device each. It is for trying an app out, and for tests in a
+ * browser. What it runs is what a page runs (`provedApp`); only the log's service is here too, and forgets everything with the tab.
+ */
+import { admitAs, committeePolicy, createLogIdentity } from '@chronolog/peer-session'
+import { MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/kernel'
+import { createLog, LogApplicationSession, LogService, serveLogApplication, type LogOwnerPort } from '@chronolog/peer-session/log-service'
+import type { AppModule } from './app.js'
+import { bindRules } from './bind.js'
+import { provedApp } from './device.js'
+
+/** What a tab asks for: the device of the first or the second person, over this port. */
+export interface Ask { readonly person: 0 | 1; readonly port: MessagePort }
+
+export async function tryApp(lean: AppModule, reducer: string, topic: string, quickJs: Uint8Array): Promise<void> {
+  const asked: Ask[] = []
+  let answer = (ask: Ask): void => { asked.push(ask) }
+  self.onmessage = (event: MessageEvent<Ask>) => answer(event.data)
+  const wasmModule = await WebAssembly.compile(quickJs as BufferSource), people = [createLogIdentity(), createLogIdentity()] as const, host = new LogService({ identity: createLogIdentity(), store: new MemoryBytesStore() })
+  const genesis = await createLog(host, { creator: people[0], finality: committeePolicy([people[0].publicKeyHex], 1, { quietMs: 0, intervalMs: 0 }), initialAuthority: admitAs(people[1].id, 'writer'), domains: [{ domain: 'app', topics: [topic], isDefaultDomain: true }] })
+  const apps = await Promise.all(people.map(async identity => LogApplicationSession.open({
+    genesis, host, identity, store: new MemoryBytesStore(), sandbox: new QuickJsSandbox({ wasmModule }), syncIntervalMs: 200, checkpoints: { trust: 'none', publishEvery: 0 },
+  })))
+  await apps[0]!.sync(); await bindRules(apps[0]!, topic, reducer); await apps[1]!.sync()
+  const served = await Promise.all(apps.map(app => provedApp(lean, { topic })({ app })))
+  answer = ({ person, port }) => { serveLogApplication(apps[person]!, port as unknown as LogOwnerPort, { access: 'admin', extensions: served[person] as never }) }
+  asked.splice(0).forEach(answer)
+}
