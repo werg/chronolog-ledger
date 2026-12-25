@@ -1,0 +1,16 @@
+{
+  "name": "@chronolog-ledger/fund-example",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@chronolog-ledger/core": "workspace:*",
+    "@chronolog-ledger/kit": "workspace:*",
+    "@chronolog-ledger/ledger-program": "workspace:*",
+    "@chronolog-ledger/runtime": "workspace:*",
+    "@chronolog/peer-session": "0.4.1"
+  },
+  "devDependencies": {
+    "@chronolog/proof-checker": "0.1.0"
+  }
+}

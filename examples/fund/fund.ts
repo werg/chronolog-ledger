@@ -1,10 +1,8 @@
 import { codec, utf8, type Of } from '@chronolog-ledger/core'
-import type { Speaking } from './account.js'
-import { accountOf } from './accounts.js'
-import type { Asking, IntentPlan, Party, Thing } from './intent.js'
+import { accountOf, type Asking, type IntentPlan, type Party, type Speaking, type Thing } from '@chronolog-ledger/kit'
 
 /**
- * A fund's money, for which somebody's strategy trades (`crates/contracts/fund`). The strategy is a program that is proved to keep the fund's law, joined with the
+ * A fund's money, for which somebody's strategy trades (`crates/examples/fund`). The strategy is a program that is proved to keep the fund's law, joined with the
  * fund's own part (`docs/RATTLE.md`). It says what whoever brings something gets, and the law bounds that; whom the fund pays and who may take money out is the fund's.
  */
 const { choice, id, list, record, u32, u64 } = codec

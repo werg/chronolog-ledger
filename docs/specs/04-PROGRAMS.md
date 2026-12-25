@@ -122,8 +122,9 @@ So a judge goes two modules deep and never more: **whoever is asked by a module 
 | `market` | A pool of two assets, with shares |
 | `vault`, `claims` | An asset of one ledger used on another ([06](06-COMPOSITION-AND-MINIMAL-CORE.md)) |
 | `watch` | Lets anybody check what another ledger did ([07](07-DISPUTES.md)) |
-| `fund`, `fund_exit` | A fund's money, for which somebody's strategy trades. `fund` is only the fund's own part: joined with a strategy that is proved to keep the fund's law it becomes a contract ([RATTLE.md](../RATTLE.md)). `fund_exit` answers once a strategy is convicted: all but the trading ([17](17-LAWS.md) §6) |
 | `obedient` | Answers whatever it is told, for tests |
+
+*What is only an example* lies in `crates/examples` and isn't released, such as [a fund](../../examples/fund/README.md) for which somebody's proved strategy trades.
 
 *Escrow is an account:* the buyer's money lies in one of which both are members, with a right for the buyer and the arbiter to send it to the seller until the deadline, one for the seller to send it back, and one for anybody to send it back from the deadline on (`escrow` in `account.ts`). Deposits, holds, allowances and standing offers are rows with terms and need no program at all (`rows.ts`).
 

@@ -28,7 +28,9 @@ suite.ran = (ledger, { transaction, id, atMs, author, shown }, evidence, r) => {
   past.set(r.state, after)
   all.push(after)
 }
-for (const name of ['account', 'accounts', 'bridge', 'fund', 'laws', 'rows', 'vesting', 'watch']) await import(`../packages/kit/src/${name}.test.ts`)
+for (const name of ['account', 'accounts', 'bridge', 'laws', 'rows', 'vesting', 'watch']) await import(`../packages/kit/src/${name}.test.ts`)
+// A contract that others hand in under a law, with real strategies
+await import('../examples/fund/fund.test.js')
 
 const request = ({ ledger, rows, steps }: Told, checkable = ledger.history !== null) => encodeLedgerCbor(toCbor([ledger.ref.logId, ledger.ref.domainId, checkable, rows, steps]))
 let count = 0

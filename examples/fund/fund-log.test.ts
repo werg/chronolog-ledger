@@ -1,16 +1,13 @@
 import { compareBytes, fromHex } from '@chronolog-ledger/core'
-import {
-  admitLawModule, asset, changeStrategy, checkAndPrepareLawClaim, convictLawModule, dealWithFund, FundTerms, keySigner, lawsSpecHash, newFund, pay, signLawRefutation, signTransition, wayOut, withdrawFromFund,
-  type IntentPlan, type Signer,
-} from '@chronolog-ledger/kit'
-import { program, provedFund } from '@chronolog-ledger/kit/testing'
+import { admitLawModule, asset, checkAndPrepareLawClaim, convictLawModule, keySigner, lawsSpecHash, pay, signLawRefutation, signTransition, wayOut, type IntentPlan, type Signer } from '@chronolog-ledger/kit'
+import { program } from '@chronolog-ledger/kit/testing'
+import { createLedgerLog, LEDGER_DOMAIN, loadLedgerProgram, openLedger, type LedgerSession } from '@chronolog-ledger/runtime'
+import { beginning, enter, genesisOf, give } from '@chronolog-ledger/runtime/testing'
 import { createLogIdentity } from '@chronolog/peer-session'
 import { expect, it } from 'vitest'
-import { loadLedgerProgram } from './content.js'
-import { LEDGER_DOMAIN, type LedgerSession } from './ledger-session.js'
-import { BFT, onceNo, openLog } from './ordered.fixture.js'
-import { createLedgerLog, openLedger } from './replica.js'
-import { beginning, enter, genesisOf, give } from './testing.js'
+import { BFT, onceNo, openLog } from '../../packages/runtime/src/ordered.fixture.js'
+import { changeStrategy, dealWithFund, FundTerms, newFund, withdrawFromFund } from './fund.js'
+import { provedFund } from './strategies.js'
 
 it('a strategy that is proved to keep the fund\'s law trades on a replica', async () => {
   const strategy = provedFund('strategy'), clock = { t: 100_000 }, now = () => clock.t, owner = createLogIdentity()

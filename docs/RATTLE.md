@@ -15,17 +15,19 @@ the owner's shell ──────┘
 A proved program asks its host for six functions and its memory. A contract asks for nothing ([04-PROGRAMS.md](specs/04-PROGRAMS.md)). `wasm/answers/link.mjs` of the fork makes one of the other:
 
 - **The host becomes part of the module,** and does what the model says that the proof is about. Where it can't, as with more memory than a contract may have, it stops, and that is no answer.
-- **The shell is the owner's.** An ordinary contract in Rust, such as [`crates/contracts/fund`](../crates/contracts/fund/src/lib.rs), reads the question, shows the program only what the law speaks of, and makes the ledger's answer out of what it says. Who is paid, and out of what, the program never decides.
+- **The shell is the owner's.** An ordinary contract in Rust, such as [`crates/examples/fund`](../crates/examples/fund/src/lib.rs), reads the question, shows the program only what the law speaks of, and makes the ledger's answer out of what it says. Who is paid, and out of what, the program never decides.
 - **The program can't reach the shell.** Its memory begins behind the shell's, by an offset at each place in the code that names memory, which WebAssembly adds without wrapping round. That holds of any module, also of one made to deceive.
 - The same two files give the same contract everywhere. Whoever checks a proof links them again and compares.
 
-A replica runs the result like any other contract, with the same fuel and 16 MiB (`packages/runtime/src/fund.test.ts`, with strategies that are really proved: on a ledger that four members order, two of them let one in, and later stop it).
+A replica runs the result like any other contract, with the same fuel and 16 MiB (`examples/fund/fund-log.test.ts`, with strategies that are really proved: on a ledger that four members order, two of them let one in, and later stop it).
+
+**The fund on this page is an [example](../examples/fund/README.md)** with a made-up law. Any other law goes the same way.
 
 ## How one gets in
 
-1. The owner makes the law's checker once (`law.sh`): a metered module with the law and its library in its memory. Its hash, the shell's, the way out's and the statement are the `LawsSpec`, whose hash the fund names (`newFund`).
+1. The owner makes the law once (`law.sh`, then `proof-checker pin`): one file of some 5 MB with its library, the owner's part, the way out and the `LawsSpec`, whose hash the fund names (`newFund`). **The law travels with the ledger that uses it;** the general checker, which is the same for every law, is the npm package [`@chronolog/proof-checker`](https://www.npmjs.com/package/@chronolog/proof-checker).
 2. An author runs `admit.sh`, which finds the proof or says in plain words what is missing.
-3. Members who are enrolled as checkers run `claim.mjs check` on the contract's bytes. It says `passed`, `refused` or `not judged`; the last says nothing about the contract, and nobody signs anything for it.
+3. Members who are enrolled as checkers run `proof-checker check LAW CONTRACT PROOF`, or the same from code. That puts the law into the general checker, which takes some seconds and gives the same bytes on every computer, and compares their hash with the one that the ledger names. So it doesn't matter where the file came from. It says `passed`, `refused` or `not judged`; the last says nothing about the contract, and nobody signs anything for it.
 4. They commit to the *marks* of their run, and show them when `L + 1` have (`packages/kit/src/laws.ts`). The kernel lets the contract in only if all marks are the same (`admit:other_marks`). So whoever didn't run the check can't pretend to.
 5. If a claim turns out false, `L + 1` checkers stop the contract. Then the way out that the law has named from the beginning answers for the fund ([17-LAWS.md](specs/17-LAWS.md) §6): the owner takes money out, or puts in another strategy.
 
@@ -47,4 +49,4 @@ Measured on 2026-12-25 for the fund's own strategy (13 KB; 88 KB with the shell)
 
 - The search for proofs runs on Linux with an x86-64 processor, since Rattle's own compiler does. Checking one runs anywhere.
 - A program may use only those functions of Rattle's library that the law's own program or a sample beside it uses. For the fund these are `Vec`, `Box`, slices, `BTreeMap` and the plain numbers. A sample more adds 0.2 to some 5 MB to the checker's library; all of the usual crates would be 250 MB.
-- `pnpm check:all` doesn't run Rattle. The contracts in `packages/kit/src/proved` lie there as they were made, with the verdict of the law's checker; `build.sh` beside them makes them again, and `wasm/answers/check.sh` of the fork tries everything from the law's source to a member's verdict.
+- `pnpm check:all` doesn't search for proofs, since that takes Rattle's compiler. It checks those that lie in `examples/fund/proved`, with the real checker (`law-check.test.ts`); `build.sh` beside them makes them again, and `wasm/answers/check.sh` of the fork tries everything from the law's source to a member's verdict.

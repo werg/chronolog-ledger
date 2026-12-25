@@ -1,10 +1,9 @@
 import { compareBytes, onceId } from '@chronolog-ledger/core'
 import { expect, it } from 'vitest'
-import { newAccount, acting, group, rules } from './account.js'
-import { pay } from './accounts.js'
+import { acting, admitLawModule, checkAndPrepareLawClaim, convictLawModule, group, lawsSpecHash, newAccount, pay, rules, signLawRefutation, wayOut } from '@chronolog-ledger/kit'
+import { program, TestLedger, testSigner } from '@chronolog-ledger/kit/testing'
 import { changeStrategy, dealWithFund, FUND_KEY, FundTerms, newFund, withdrawFromFund } from './fund.js'
-import { admitLawModule, checkAndPrepareLawClaim, convictLawModule, lawsSpecHash, signLawRefutation, wayOut } from './laws.js'
-import { program, provedFund, TestLedger, testSigner } from './testing.js'
+import { provedFund } from './strategies.js'
 
 const [alice, bob, carol, dave] = ['alice', 'bob', 'carol', 'dave'].map(testSigner) as [ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>, ReturnType<typeof testSigner>]
 const A = alice.principalId, B = bob.principalId, C = carol.principalId

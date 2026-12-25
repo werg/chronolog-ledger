@@ -120,6 +120,28 @@ importers:
         specifier: 0.4.1
         version: 0.4.1
 
+  examples/fund:
+    dependencies:
+      '@chronolog-ledger/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@chronolog-ledger/kit':
+        specifier: workspace:*
+        version: link:../../packages/kit
+      '@chronolog-ledger/ledger-program':
+        specifier: workspace:*
+        version: link:../../packages/ledger-program
+      '@chronolog-ledger/runtime':
+        specifier: workspace:*
+        version: link:../../packages/runtime
+      '@chronolog/peer-session':
+        specifier: 0.4.1
+        version: 0.4.1
+    devDependencies:
+      '@chronolog/proof-checker':
+        specifier: 0.1.0
+        version: 0.1.0
+
   examples/page-demo:
     dependencies:
       '@chronolog-ledger/page':
@@ -300,6 +322,11 @@ packages:
 
   '@codemirror/view@6.44.5':
     resolution: {integrity: sha512-mFVeR1A4126S6l/N6kaCLENrbXu3JhLRC1ClR62l1vG8YtS8ACL5YM3WGvIM7SBezmFcrNvBVB+rnThHNM5iJQ==}
+
+  '@chronolog/proof-checker@0.1.0':
+    resolution: {integrity: sha512-hr4XwCkJ9zMvnWrLBheaZHGdLg8trrSJ2OD5Rt2YwayKX/CWjd98v1CPIVakkTlsuPu74LKUNai3VwkZfGJ94g==}
+    engines: {node: '>=22'}
+    hasBin: true
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -1108,6 +1135,8 @@ snapshots:
       crelt: 1.0.7
       style-mod: 4.1.5
       w3c-keyname: 2.2.8
+
+  '@chronolog/proof-checker@0.1.0': {}
 
   '@esbuild/aix-ppc64@0.28.2':
     optional: true

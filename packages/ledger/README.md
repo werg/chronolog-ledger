@@ -14,7 +14,7 @@ A resource ledger that runs as a program on a [Chronolog](https://www.npmjs.com/
 | `@chronolog/ledger/node` | replicas without a host, committees, process-result checkers, and the program as bytes (`loadLedgerProgram`) |
 | `@chronolog/ledger/program` | in-memory `LedgerState`, step `History`/`firstFalseStep` and `boundOf`/`rulesOf` |
 | `@chronolog/ledger/ledger.wasm` | the ledger's program, as the log binds it |
-| `@chronolog/ledger/contracts/*.wasm` | the contracts that the kit has words for. `fund.wasm` is only the fund's own part: it runs once a proved strategy is joined with it |
+| `@chronolog/ledger/contracts/*.wasm` | the contracts that the kit has words for. |
 | `@chronolog/ledger/testing` | ledgers in memory, for tests |
 
 `/node`, `/program` and `/testing` need Node. The others run in a browser too.

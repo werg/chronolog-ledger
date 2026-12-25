@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs'
 import {
   CHECKABLE_FUEL, contentRef, Definition, encodeBalance, equalBytes, ledgerConfig, Marked, mldsa65PublicKeyFromSeedSync, onceId, Payload, sha256, suppliedAsset, SupplyRecord, thingId, toHex, toPathSteps, Transaction, treeRowPath, txId, utf8,
   type AdmissionPolicy, type IntentBody, type LedgerConfig, type LedgerRules, type RowKey, type ShownFrom, type ShownPart,
@@ -7,7 +6,6 @@ import { contract } from '@chronolog-ledger/ledger-program/rust'
 import { balanceKey, boundOf, enter, History, known, LedgerState, markKey, rulesOf, stateKey, stepEntered, topic, type Entered, type Outcome, type Row } from '@chronolog-ledger/ledger-program/world'
 import type { Sum } from './accounts.js'
 import { asset, type Asset, type AssetTerms } from './assets.js'
-import { readLawsSpec, readVerdict, type CheckerVerdict, type CheckerVerdictText, type LawsSpec, type LawsSpecText } from './laws.js'
 import { buildIntent, keySigner, signTransition, type IntentPlan, type LedgerId, type LedgerTerms, type Signer, type Thing } from './intent.js'
 
 /**
@@ -23,19 +21,10 @@ function realSigner(name: string): Signer {
   known.add(publicKey)
   return keySigner({ publicKey, signingSeed: seed })
 }
-/** A contract of `crates/contracts` with the name that a ledger has for it. */
+/** A contract of `crates/contracts`, or of an example, with the name that a ledger has for it. */
 export function program(name: string): { readonly id: Uint8Array; readonly bytes: Uint8Array } {
   const bytes = contract(name)
   return { id: contentRef(bytes), bytes }
-}
-/** What `proved/build.sh` wrote down: the fund's law, the fund's own part, and what the law's checker said of each contract. */
-interface Proved { readonly shell: string; readonly law: LawsSpecText; readonly verdicts: Readonly<Record<string, CheckerVerdictText>> }
-const proved = (file: string): Uint8Array => new Uint8Array(readFileSync(new URL(`./proved/${file}`, import.meta.url)))
-/** The fund (`crates/contracts/fund`) with a strategy that is proved to keep its law. Chronolog Rattle made it, so it lies in `proved` as it is, with its law and the verdict. */
-export function provedFund(name: string): { readonly id: Uint8Array; readonly bytes: Uint8Array; readonly law: LawsSpec; readonly verdict: CheckerVerdict } {
-  const { shell, law, verdicts } = JSON.parse(new TextDecoder().decode(proved('fund.json'))) as Proved, bytes = proved(`fund-${name}.wasm`), id = contentRef(bytes), verdict = readVerdict(verdicts[name]!)
-  if (toHex(sha256(contract('fund'))) !== shell || !equalBytes(verdict.module, id)) throw new Error('packages/kit/src/proved is of another crates/contracts/fund: run its build.sh')
-  return { id, bytes, law: readLawsSpec(law), verdict }
 }
 
 /** What a ledger starts from. */

@@ -262,7 +262,7 @@ proof ────────────────────────�
 | `laws` | the way out (section 6), what the owner puts around every program, the exact statement to be proved with a gap for the program's bytes, and the checker with its limits, in whose memory the law and its library lie (`LawsSpec` in `packages/kit/src/laws.ts`) |
 | `code` | the module with the resource's own operations. It gets in by the same door |
 
-So a resource names its checker by its laws, and another checker is a change of the laws. There is no list of approved checkers. A client can have a label for those it knows.
+So a resource names its checker by its laws, and another checker is a change of the laws. Whoever wants to check gets the law as one file and makes the checker of it and of the general one, bit for bit ([RATTLE.md](../RATTLE.md)). There is no list of approved checkers. A client can have a label for those it knows.
 
 **Being admitted is a row that is written once,** `admitted/<hash of laws and module>`. All resources with the same laws share it. An entry that asks such a program names that topic as read, which makes nobody wait, since it never changes. If it is not there, the entry is refused (`program:not_admitted`). That one look is all it costs at each step.
 
@@ -296,7 +296,7 @@ A check of a whole strategy takes 5 to 8 seconds and some 550 MB on a laptop, a 
 **After that the way out answers.** The laws name one contract as the `exit`. Its hash is part of the laws' own hash, beside the hash of all the rest, so an entry's bytes show which one a thing agreed to when it began (`Instead` in the ask, `wayOut` in the kit).
 
 - *The kernel lets it answer for a thing in one case alone:* the thing's own program is convicted under the thing's laws, and these laws name this very contract. Whoever asks chooses nothing, so nobody brings in a stand-in of their own, not even one that was let in under the same laws.
-- It is the owner's contract like any other, and does what they wrote. The fund's (`fund_exit`) shares its source with the fund's own part and does all of it but trade: the owner takes money out, or puts in another strategy that was let in.
+- It is the owner's contract like any other, and does what they wrote. That of the [example](../../examples/fund/README.md) (`fund_exit`) shares its source with the fund's own part and does all of it but trade: the owner takes money out, or puts in another strategy that was let in.
 - It needs no checkers, also when none can be found any more. It isn't checked against the laws either, so **who puts money under a law reads its way out** as they read the law.
 - The thing keeps its program, and with it the conviction, until the way out says what it becomes.
 - Laws without a way out are possible (`exit: null`). Then what lies in a thing whose program is convicted stays there.
