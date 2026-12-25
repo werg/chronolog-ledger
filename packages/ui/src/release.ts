@@ -10,18 +10,19 @@ import type { Source } from './device.js'
 
 /**
  * The app of the last release that the log took, for `provedApp`. It is made on this device, of the program that came out of the check. `module`: its module in Lean.
+ * `load`: makes a module of its text, for a host that can't do that as a browser does.
  */
-export function released(topic: string, module: string): Source {
+export function released(topic: string, module: string, load: (code: string) => Promise<AppModule> = loadApp): Source {
   let last: { readonly program: string; readonly lean: Promise<AppModule> } | null = null
-  const load = async (app: LogApplicationSession, program: string): Promise<AppModule> => {
+  const make = async (app: LogApplicationSession, program: string): Promise<AppModule> => {
     const bytes = await app.content.get(parseCasRef(program))
     if (!bytes) throw new Error('This device does not have the released app yet')
-    return await loadApp(makeApp(new TextDecoder().decode(bytes), module).device)
+    return await load(makeApp(new TextDecoder().decode(bytes), module).device)
   }
   return { topic, async get(app) {
     const bound = app.session.bindings().some(b => b.topics.includes(topic)), is = bound ? await app.query(topic, null) as unknown as Released | null : null
     if (!is) return null
-    if (last?.program !== is.program) last = { program: is.program, lean: load(app, is.program) }
+    if (last?.program !== is.program) last = { program: is.program, lean: make(app, is.program) }
     const { lean } = last
     try { return await lean } catch (error) { if (last?.lean === lean) last = null; throw error }
   } }

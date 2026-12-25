@@ -61,7 +61,7 @@ const Place = memo(function Place({ at }: { readonly at: string }) {
 })
 function Whole({ again }: { readonly again: () => void }) {
   const { screen } = useContext(Here)!, top = useIs(screen, TOP, () => screen.top()), trouble = useIs(screen, TROUBLE, () => screen.trouble), newer = useIs(screen, NEWER, () => screen.newer)
-  return <>{top.map(p => <Place key={p} at={p} />)}{trouble !== null && <div role="alert" className="ui-trouble">This device could not write that to the log. {trouble}</div>}
+  return <>{top.map(p => <Place key={p} at={p} />)}{trouble !== null && <div role="alert" className="ui-trouble">{trouble}</div>}
     {newer && <div role="status" className="ui-newer">There is a newer version. <button type="button" onClick={again}>Use it</button></div>}</>
 }
 

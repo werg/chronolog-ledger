@@ -31,17 +31,29 @@ command means in terms of the state, the words on the screen and the words on wh
 Whoever may hand in releases (`publisher`) can so change everything about an app but what its commands mean. A new promise, new rules, another library or version of Lean are a new spec, which
 is the owner's to bind.
 
+## What an app is about
+
+`World` is what there is to know and what can be sent. There are two kinds:
+
+- **`Rules`**, for a topic that does nothing but follow them. The topic's reducer is made of the same terms and decides on every device.
+- **`Signed`**, for a program of another kind, such as a ledger. It says which bytes a command is, and the device's key signs these. `formal/pay` is an app of that kind. Its promise: just that
+  payment stood on what somebody pressed, they have that much as far as is known, and the name says who gets it. `from_press_to_ledger`: for any app that keeps this, what leaves an account is
+  at most the sum of what was sent so, whatever else happens on the ledger.
+
+On the device a `World` (packages/ui/src/device.ts) says what the state is and takes the commands: `ofTopic` for the first kind, `ofLedger` (packages/page/src/app.ts) for a ledger.
+
 ## What runs
 
 1. The Worker has the app, the state and the key. The tab has the components. It gets a tree of names and plain values, and sends back events.
 2. An event counts if `acts` allows it for what is there now, with the same words as for what the tab showed when it happened.
-3. A command goes into the log only from there. The topic's reducer is made of the same terms (`Rules`) and decides on every device.
+3. A command goes into the log only from there.
 
 ## What is trusted
 
 The kernel in the checker, and the translation to JavaScript; the components, for their descriptions; the browser; the page's Worker, which is Chronolog's and this package's code; and that the
-device tells the app what the log says. Native versions of list and text functions are compared with Lean's own definitions in tests. *Open:* code in the tab can still ask the device to write
-to the topic past the app, since only batch programs can demand entries that a person approved. The rules hold for such an entry, the promise doesn't.
+device tells the app what the log says. Native versions of list and text functions are compared with Lean's own definitions in tests. Of the `World`, that
+its state is what the log says. An app's topic is bound with `approves`, so that code in the tab can't write there past the app; Chronolog has this for reducers only after 0.5.0, and until then
+the rules hold for such an entry and the promise doesn't. A ledger refuses it already.
 
 ## Steps
 
@@ -52,5 +64,5 @@ to the topic past the app, since only batch programs can demand entries that a p
 5. The catalogue, each component with its browser test.
 6. An app with all of it on a real log.
 7. A release that the log refuses without a checked proof.
-   *1 to 7 are done, with `Board.lean` as the app.*
-8. The payment page of `formal/pages` on this, and `Page.lean` gone.
+8. An app over a ledger (`formal/pay`).
+   *1 to 8 are done.*

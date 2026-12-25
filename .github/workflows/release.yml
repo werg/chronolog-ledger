@@ -72,7 +72,8 @@ jobs:
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
           export PATH="$HOME/.elan/bin:$PATH"
           (cd formal/lean && lake build ledger-oracle)
-          formal/pages/run/export.sh
+          (cd formal/ui && lake build --wfail) && (cd formal/pay && lake build --wfail)
+          pnpm ui all
       - name: Run TypeScript typecheck and tests
         run: |
           pnpm typecheck

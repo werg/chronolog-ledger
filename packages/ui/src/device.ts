@@ -13,6 +13,9 @@ import type { Data, Value } from './translate.js'
 export interface Did { readonly at: string; readonly event: unknown; readonly drawn: number }
 export interface Known { readonly state: Data; readonly me: string }
 
+/** What the key signs for a command (`Ui.Signed`). `once`: 32 bytes that no other one has. Null: nothing can be signed for it, or the app is of another kind. */
+export type Sign = (once: Uint8Array) => Uint8Array | null
+
 interface Placed { readonly part: string; readonly props: Value; readonly plain: Data; readonly on: Value; readonly inside: readonly string[] }
 type Drawing = ReadonlyMap<string, Placed>
 const SEEN = 256
@@ -111,9 +114,9 @@ export class LiveApp {
   }
   /**
    * Somebody did something. Null if nothing comes of it: their component isn't there, can't do that, or, since they saw it, the log has brought something by which the same gesture
-   * would mean something else. Otherwise the app is where that leads, and `command` is what it sends, or null.
+   * would mean something else. Otherwise the app is where that leads, and `command` is what it sends, or null. `sign`: that command's bytes, as of what the device knew then.
    */
-  did({ at, event, drawn }: Did): { readonly command: Data | null } | null {
+  did({ at, event, drawn }: Did): { readonly command: Data | null; readonly sign: Sign } | null {
     const { lean } = this, saw = this.#seen.get(drawn)
     if (saw === undefined) return null
     let here: { readonly happens: Data } | null
@@ -125,11 +128,15 @@ export class LiveApp {
       throw error
     }
     if (!here) return null
-    const [, model, sends] = lean.read('Prod', lean.call(this.#app.next, this.#known, this.#model, lean.into('happens', here.happens))), [is, command] = lean.read('Option', sends)
+    const known = this.#known, [, model, sends] = lean.read('Prod', lean.call(this.#app.next, known, this.#model, lean.into('happens', here.happens))), [is, command] = lean.read('Option', sends)
     // What the new model is has to be known before what it was is let go
     this.#model = lean.now(model)
     this.#drawing = null
-    return { command: is === 'some' ? lean.out('command', command) : null }
+    return { command: is === 'some' ? lean.out('command', command) : null, sign: once => {
+      if (lean.signed === null) return null
+      const [, , bytes] = lean.read('Ui.Signed', lean.roots[lean.signed]), [is, made] = lean.read('Option', lean.call(bytes, lean.read('Ui.Known', known)[1], command, once))
+      return is === 'some' ? lean.bytesOf(made) : null
+    } }
   }
 }
 
@@ -154,9 +161,39 @@ export const COMMAND = 'app'
 
 /** What the Worker hands an extension (Tendriller's `worker-extensions.mjs`). */
 export interface WorkerContext { readonly app: LogApplicationSession }
-export interface AppOptions {
-  /** The topic that has the app's reducer (`makeApp`). */
-  readonly topic: string
+
+/** Hears what became of a command: why it was refused, or null if it was taken. */
+export type Heard = (id: string, why: string | null) => Promise<void>
+/** Where an app's state is and its commands go. What it says is what the app goes by, so this is trusted. */
+export interface World {
+  /** What there is to know now, or null as long as there is nothing for the app yet. */
+  known(): Promise<Known | null>
+  /** Whether that may be another after these topics changed. */
+  concerns(topics: readonly string[]): boolean
+  /** Sends a command, and says what became of it as `Heard` does. It throws if that isn't known. `id`: 32 hex digits that no other command has. */
+  send(id: string, command: Data, sign: Sign): Promise<string | null>
+  close(): void
+}
+/** `later`: for what becomes of a command after `send` said something else, or didn't know. */
+export type MakeWorld<C extends WorkerContext = WorkerContext> = (context: C, later: Heard) => Promise<World> | World
+
+/** For an app over a topic that has its rules (`Ui.Rules`, `bindRules`). */
+export const ofTopic = (topic: string): MakeWorld => ({ app }, later) => {
+  const why = (code: string): string => (code.startsWith(REFUSED) ? code.slice(REFUSED.length) : code)
+  const refused = async (id: string, code: string): Promise<string> => { await app.acknowledgeRefusal(id); return why(code) }
+  const deaf = app.onRefusal(({ operationId, code, withdrawn }) => { if (!withdrawn && mine.has(operationId)) refused(operationId, code).then(said => later(operationId, said)).catch(() => {}) }), mine = new Set<string>()
+  return {
+    // As the reducer has it: the person if the log knows them, and else the device
+    known: async () => ({ state: await app.query<Data>(topic, null), me: app.members().find(m => m.principalHex === app.identity.id)?.accountId ?? app.identity.id }),
+    concerns: topics => topics.includes(topic),
+    async send(id, command) {
+      mine.add(id)
+      for (const old of [...mine].slice(0, -SENT)) mine.delete(old)
+      const done = await (await app.submit({ updates: [{ topic, command: COMMAND, input: command }], operationId: id, approved: true })).materialized()
+      return done.outcome === 'rejected' ? await refused(id, done.rejectionCode ?? 'The log refused it') : null
+    },
+    close: deaf,
+  }
 }
 
 /** Where a Worker has its app from. `get` gives the same module as long as it is the same app, and null if there is none yet. */
@@ -164,13 +201,12 @@ export interface Source { get(app: LogApplicationSession): Promise<AppModule | n
 /** One that came with the Worker. It is for trying an app out: nobody has checked it. */
 export const bundled = (lean: AppModule): Source => ({ get: async () => lean })
 
-/** The app that a Worker serves: `export default provedApp(released(…), …)` is a whole `worker-extensions.mjs`. */
-export function provedApp(source: Source, { topic }: AppOptions) {
-  return async ({ app }: WorkerContext) => {
+/** The app that a Worker serves: `export default provedApp(released(…), ofTopic(…))` is a whole `worker-extensions.mjs`. */
+export function provedApp<C extends WorkerContext>(source: Source, makeWorld: MakeWorld<C>) {
+  return async (context: C) => {
+    const { app } = context
     const tabs = new Map<string, Tab>(), waiting = new Set<string>(), hear = new Set<(shown: Shown) => void>()
     let lean: AppModule | null = null
-    // As the reducer has it: the person if the log knows them, and else the device
-    const me = (): string => app.members().find(m => m.principalHex === app.identity.id)?.accountId ?? app.identity.id
 
     const show = (id: string, tab: Tab): void => {
       if (!tab.live) return
@@ -192,8 +228,8 @@ export function provedApp(source: Source, { topic }: AppOptions) {
         try {
           while (changed) {
             changed = false
-            const known: Known = { state: await app.query<Data>(topic, null), me: me() }
-            for (const [id, tab] of tabs) {
+            const known = await world.known()
+            if (known) for (const [id, tab] of tabs) {
               if (tab.live) tab.live.told(known); else tab.live = new LiveApp(tab.lean, known)
               show(id, tab)
             }
@@ -207,49 +243,50 @@ export function provedApp(source: Source, { topic }: AppOptions) {
     }
     /** Another release leaves alone what is open: somebody may be in the middle of something there. */
     const look = async (): Promise<void> => {
-      const is = await source.get(app)
+      let is: AppModule | null
+      try { is = await source.get(app) } catch (error) {
+        const trouble = `This device can't load the app. ${error instanceof Error ? error.message : String(error)}`
+        for (const id of waiting) for (const tell of hear) tell({ tab: id, drawn: 0, answered: 0, top: [], changed: {}, gone: [], trouble, newer: false })
+        return
+      }
       if (is === lean || is === null) return
       lean = is
       for (const id of waiting) tab(id, lean)
       waiting.clear()
       if (tabs.size > 0) await refresh()
     }
-    await look()
-    const stop = app.onChange(change => {
-      if (source.topic !== undefined && change.changedTopics.includes(source.topic)) look().catch(() => {})
-      if (tabs.size > 0 && change.changedTopics.includes(topic)) refresh().catch(() => {})
-    })
-
     /** What was sent and not refused yet. An entry that this device took can still be refused, once one of somebody else's turns out to come before it. */
     const sent = new Map<string, { readonly command: Data; readonly tab: Tab }>()
-    const refused = async (operationId: string, code: string): Promise<void> => {
-      const it = sent.get(operationId)
+    const heard: Heard = async (id, why) => {
+      const it = sent.get(id)
       if (!it) return
-      sent.delete(operationId)
-      it.tab.live!.answered(it.command, code.startsWith(REFUSED) ? code.slice(REFUSED.length) : code)
-      await app.acknowledgeRefusal(operationId)
+      if (why !== null) sent.delete(id)
+      it.tab.trouble = null
+      it.tab.live!.answered(it.command, why)
       await refresh()
     }
-    const deaf = app.onRefusal(({ operationId, code, withdrawn }) => { if (!withdrawn) refused(operationId, code).catch(() => {}) })
-    const send = async (command: Data, id: string, tab: Tab, count: number): Promise<void> => {
-      const answer = () => { tab.answered = Math.max(tab.answered, count) }
-      const operationId = toHex(crypto.getRandomValues(new Uint8Array(16)))
+    const send = async (command: Data, sign: Sign, id: string, tab: Tab, count: number): Promise<void> => {
+      const answer = () => { tab.answered = Math.max(tab.answered, count) }, operationId = toHex(crypto.getRandomValues(new Uint8Array(16)))
       sent.set(operationId, { command, tab })
       for (const old of [...sent.keys()].slice(0, -SENT)) sent.delete(old)
       tab.trouble = null
-      try {
-        const done = await (await app.submit({ updates: [{ topic, command: COMMAND, input: command }], operationId, approved: true })).materialized()
-        answer()
-        if (done.outcome === 'rejected') return await refused(operationId, done.rejectionCode ?? 'The log refused it')
-      } catch (error) {
+      let why: string | null
+      try { why = await world.send(operationId, command, sign) } catch (error) {
         // Whether it is on the log isn't known then, so the app isn't told that it was refused
         answer()
-        tab.trouble = error instanceof Error ? error.message : String(error)
+        tab.trouble = `This device could not write that to the log. ${error instanceof Error ? error.message : String(error)}`
         return show(id, tab)
       }
-      tab.live!.answered(command, null)
-      await refresh()
+      answer()
+      await heard(operationId, why)
     }
+    const world = await makeWorld(context, heard)
+    const stop = app.onChange(change => {
+      // What it lacked may have come with anything
+      if (waiting.size > 0 || (source.topic !== undefined && change.changedTopics.includes(source.topic))) look().catch(() => {})
+      if (tabs.size > 0 && world.concerns(change.changedTopics)) refresh().catch(() => {})
+    })
+    await look()
     const open = (id: string): Tab => {
       const tab = tabs.get(id)
       if (!tab?.live) throw Object.assign(new Error('This app is not open here'), { code: 'APP_NOT_OPEN' })
@@ -258,7 +295,7 @@ export function provedApp(source: Source, { topic }: AppOptions) {
     const methods = {
       /** `id`: what the tab calls itself. Where no app has been released yet it shows one as soon as there is. */
       async open(id: string): Promise<void> {
-        if (!lean) return void waiting.add(id)
+        if (!lean) { waiting.add(id); return await look() }
         tab(id, lean)
         await refresh()
       },
@@ -268,7 +305,7 @@ export function provedApp(source: Source, { topic }: AppOptions) {
         // What the tab holds of a gesture that sent something, such as a card where it was dropped, it holds until the log has that
         if (done?.command == null) tab.answered = Math.max(tab.answered, count)
         show(id, tab)
-        if (done?.command != null) void send(done.command, id, tab, count)
+        if (done?.command != null) void send(done.command, done.sign, id, tab, count)
         return done !== null
       },
       async close(id: string): Promise<void> { tabs.delete(id); waiting.delete(id) },
@@ -276,7 +313,7 @@ export function provedApp(source: Source, { topic }: AppOptions) {
     return {
       methods: { 'app.open': methods.open, 'app.did': methods.did, 'app.close': methods.close }, access: { 'app.open': 'read', 'app.did': 'write', 'app.close': 'read' } as const,
       subscribe(tell: (shown: unknown) => void) { hear.add(tell); return () => { hear.delete(tell) } },
-      close() { stop(); deaf(); tabs.clear() },
+      close() { stop(); world.close(); tabs.clear() },
     }
   }
 }

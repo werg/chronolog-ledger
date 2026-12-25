@@ -8,7 +8,7 @@ import { connectLogApplication, createLog, LogApplicationSession, LogService, se
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { bindRules } from './bind.js'
 import { makeApp, type AppMade, type AppModule, type Node } from './app.js'
-import { bundled, LiveApp, provedApp, same, type Did, type Known, type Shown } from './device.js'
+import { bundled, LiveApp, ofTopic, provedApp, same, type Did, type Known, type Shown } from './device.js'
 import { QUICK, translate, type Lean } from './translate.js'
 
 // `packages/ui/scripts/ui.ts` makes them: `take Board` and `lists`
@@ -80,13 +80,13 @@ describe('what Lean computes', () => {
 describe('an app', () => {
   it('sends what somebody did', () => {
     const app = new LiveApp(lean, known(task('a', 'Write the plan'), task('b', 'Read it', 'doing', 'bob')))
-    expect(act(app, 'board', {}, ['dropped', 'a', 'done'])).toEqual({ command: ['move', 'a', 'done'] })
+    expect(act(app, 'board', {}, ['dropped', 'a', 'done'])).toMatchObject({ command: ['move', 'a', 'done'] })
     // Where it is already, nothing has to be sent
-    expect(act(app, 'board', {}, ['dropped', 'a', 'todo'])).toEqual({ command: null })
-    expect(act(app, 'button', { label: 'New card' }, 'pressed')).toEqual({ command: null })
+    expect(act(app, 'board', {}, ['dropped', 'a', 'todo'])).toMatchObject({ command: null })
+    expect(act(app, 'button', { label: 'New card' }, 'pressed')).toMatchObject({ command: null })
     expect(act(app, 'button', { label: 'Add to To do' }, 'pressed')).toBeNull()
-    expect(act(app, 'field', { label: 'Title' }, ['typed', 'Ship'])).toEqual({ command: null })
-    expect(act(app, 'field', { label: 'Title' }, ['entered'])).toEqual({ command: ['add', 'Ship', 'todo'] })
+    expect(act(app, 'field', { label: 'Title' }, ['typed', 'Ship'])).toMatchObject({ command: null })
+    expect(act(app, 'field', { label: 'Title' }, ['entered'])).toMatchObject({ command: ['add', 'Ship', 'todo'] })
     expect([...app.draw().places.values()].some(n => n.is === 'dialog')).toBe(false)
   })
   it('hears nothing that its components do not allow', () => {
@@ -102,7 +102,7 @@ describe('an app', () => {
     expect(app.did(did)).toBeNull()
     // Of another card it doesn't matter
     app.told(known(task('a', 'Write the plan'), task('b', 'Something else')))
-    expect(app.did(did)).toEqual({ command: ['move', 'a', 'done'] })
+    expect(app.did(did)).toMatchObject({ command: ['move', 'a', 'done'] })
   })
   it('shows a list in the order that was asked for', () => {
     const app = new LiveApp(lean, known(task('a', 'b'), task('b', 'a'), task('c', 'c')))
@@ -137,7 +137,7 @@ async function devices() {
   const open = async (identity: typeof ada) => {
     const app = await LogApplicationSession.open({ genesis, host, identity, store: new MemoryBytesStore(), syncIntervalMs: 0, checkpoints: { trust: 'none', publishEvery: 0 } })
     await app.sync()
-    const { port1, port2 } = new MessageChannel(), served = await provedApp(bundled(lean), { topic: TOPIC })({ app })
+    const { port1, port2 } = new MessageChannel(), served = await provedApp(bundled(lean), ofTopic(TOPIC))({ app })
     const stop = serveLogApplication(app, port1 as unknown as LogOwnerPort, { access: 'admin', extensions: served as never })
     const tab = await connectLogApplication(port2 as unknown as LogOwnerPort)
     closing.push(() => app.close(), () => { stop(); served.close(); port1.close(); port2.close() })
@@ -149,8 +149,8 @@ async function devices() {
       cards: () => (([...places.values()].find(n => n.is === 'board')?.props as { cards: { title: string; lane: string }[] } | undefined)?.cards ?? []).map(c => `${c.lane}: ${c.title}`) }
   }
   const a = await open(ada), b = await open(bea)
-  await bindRules(a.app, TOPIC, made.reducer)
-  await bindRules(a.app, TOPIC, made.reducer)
+  await bindRules(a.app, TOPIC, made.reducer!)
+  await bindRules(a.app, TOPIC, made.reducer!)
   const sync = async () => { for (const x of [a, b, a]) await x.app.sync() }
   await sync()
   return { a, b, sync }
@@ -172,10 +172,10 @@ describe('on a log', () => {
   it('shows an app once one is released, and leaves what somebody has open alone when the next one comes', async () => {
     const { a } = await devices(), said: Shown[] = []
     let is: AppModule | null = null
-    const served = await provedApp({ topic: TOPIC, get: async () => is }, { topic: TOPIC })({ app: a.app }), last = (tab: string) => said.filter(s => s.tab === tab).at(-1)
+    const served = await provedApp({ topic: TOPIC, get: async () => is }, ofTopic(TOPIC))({ app: a.app }), last = (tab: string) => said.filter(s => s.tab === tab).at(-1)
     closing.push(() => served.close()); served.subscribe(s => said.push(s as Shown))
     // Any entry of the topic makes it look again
-    const news = async () => { await (await a.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['add', 'More', 'todo'] }] })).materialized() }
+    const news = async () => { await (await a.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['add', 'More', 'todo'] }], approved: true })).materialized() }
     await served.methods['app.open']('first')
     expect(last('first')).toBeUndefined()
     is = lean; await news()
@@ -189,6 +189,18 @@ describe('on a log', () => {
     expect(last('first')!.changed[search]!.props).toMatchObject({ value: 'plans' })
     await served.methods['app.open']('second')
     expect(last('second')).toMatchObject({ newer: false })
+  })
+  it('says so where it can\'t load the app, and shows it once it can', async () => {
+    const { a } = await devices(), said: Shown[] = []
+    let lacks = true
+    const served = await provedApp({ topic: 'releases', get: async () => { if (lacks) throw new Error('It is missing'); return lean } }, ofTopic(TOPIC))({ app: a.app })
+    closing.push(() => served.close()); served.subscribe(s => said.push(s as Shown))
+    await served.methods['app.open']('one')
+    expect(said.at(-1)).toMatchObject({ tab: 'one', top: [], trouble: 'This device can\'t load the app. It is missing' })
+    lacks = false
+    await (await a.app.submit({ updates: [{ topic: TOPIC, command: 'app', input: ['add', 'More', 'todo'] }], approved: true })).materialized()
+    await expect.poll(() => said.at(-1)).toMatchObject({ tab: 'one', trouble: null })
+    expect(said.at(-1)!.top.length).toBeGreaterThan(0)
   })
   it('says why the log refused something', async () => {
     const { a, b, sync } = await devices()

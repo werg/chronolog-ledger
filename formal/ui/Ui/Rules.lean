@@ -17,12 +17,25 @@ structure Tx where
   id : String
   time : Nat
 
-structure Rules where
+/-- What an app is about: what there is to know, and what can be sent. -/
+structure World where
   State : Type
   Command : Type
+
+/-- A topic of the log that does nothing but follow these rules. -/
+structure Rules extends World where
   start : State
   /-- The state that comes of it, or why it is refused. -/
   apply : State → Tx → Command → Except String State
+
+instance : CoeOut Rules World := ⟨Rules.toWorld⟩
+
+/-- A program that these aren't the rules of, such as a ledger. A command goes there as bytes, and the device's key signs just those. -/
+structure Signed extends World where
+  /-- `once`: 32 bytes that no other command has. Nothing is signed if this is nothing. -/
+  bytes : State → Command → (once : ByteArray) → Option ByteArray
+
+instance : CoeOut Signed World := ⟨Signed.toWorld⟩
 
 structure Entry (r : Rules) where
   tx : Tx
@@ -46,50 +59,50 @@ theorem Rules.always {r : Rules} (Good : r.State → Prop) (start : Good r.start
     · exact keeps _ _ _ _ h (by assumption)
     · exact h
 
-/-- What the device knows: the state of the topic, as far as it has the log, and whose device it is (as `Tx.who`). -/
-structure Known (r : Rules) where
-  state : r.State
+/-- What the device knows: the state, as far as it has the log, and whose device it is (as `Tx.who`). -/
+structure Known (w : World) where
+  state : w.State
   me : String
 
-/-- What somebody has before them, over these rules. -/
-structure App (r : Rules) where
+/-- What somebody has before them. -/
+structure App (w : World) where
   Model : Type
   Happens : Type
   start : Model
-  next : Known r → Model → Happens → Model × Option r.Command
+  next : Known w → Model → Happens → Model × Option w.Command
   /-- What became of a command: `none` if it was accepted, or why it was refused. -/
-  answered : Model → r.Command → Option String → Model := fun m _ _ => m
-  view : Known r → Model → View Happens
+  answered : Model → w.Command → Option String → Model := fun m _ _ => m
+  view : Known w → Model → View Happens
 
-variable {r : Rules}
+variable {w : World} {r : Rules}
 
 /-- A command that was sent, with all that the device knew and had on the screen at that moment, and the words on what somebody acted on. -/
-structure Sent (r : Rules) where
-  known : Known r
+structure Sent (w : World) where
+  known : Known w
   /-- Whether words are somewhere on the screen. -/
   shown : String → Prop
   words : List String
-  command : r.Command
+  command : w.Command
 
 /-- Any time that somebody spends with an app. The log may bring anything meanwhile. -/
-inductive App.Run (p : App r) : List (Sent r) → Known r → p.Model → Prop
+inductive App.Run (p : App w) : List (Sent w) → Known w → p.Model → Prop
   | start (k) : Run p [] k p.start
-  | told {sent k m} (l : Known r) : Run p sent k m → Run p sent l m
-  | answered {sent k m} (c : r.Command) (why : Option String) : Run p sent k m → Run p sent k (p.answered m c why)
+  | told {sent k m} (l : Known w) : Run p sent k m → Run p sent l m
+  | answered {sent k m} (c : w.Command) (why : Option String) : Run p sent k m → Run p sent k (p.answered m c why)
   | did {sent k m words e} : Run p sent k m → (p.view k m).Did words e → Run p (sent ++ ((p.next k m e).2.map fun c => ⟨k, (p.view k m).Says, words, c⟩).toList) k (p.next k m e).1
 
 /--
 What the commands of a topic mean, whichever app sends them: of what the device knew, what was on the screen, and the words on what somebody acted on. It says nothing of how an app is
 made, so it stays when that changes. A log's owner fixes it, and an app comes with a proof of it.
 -/
-abbrev Promise (r : Rules) := Known r → (shown : String → Prop) → (words : List String) → r.Command → Prop
+abbrev Promise (w : World) := Known w → (shown : String → Prop) → (words : List String) → w.Command → Prop
 
 /-- **An app keeps a promise** if each step does. This is all that an author has to prove. -/
-def App.Keeps (p : App r) (promise : Promise r) : Prop :=
-  ∀ (k : Known r) (m : p.Model) (words : List String) (e : p.Happens) (c : r.Command), (p.view k m).Did words e → (p.next k m e).2 = some c → promise k (p.view k m).Says words c
+def App.Keeps (p : App w) (promise : Promise w) : Prop :=
+  ∀ (k : Known w) (m : p.Model) (words : List String) (e : p.Happens) (c : w.Command), (p.view k m).Did words e → (p.next k m e).2 = some c → promise k (p.view k m).Says words c
 
 /-- **Nothing is sent but by what somebody did with what was on the screen, and it means what was promised.** -/
-theorem App.kept {p : App r} {promise : Promise r} (keeps : p.Keeps promise) {sent k m} (run : p.Run sent k m) : ∀ x ∈ sent, promise x.known x.shown x.words x.command := by
+theorem App.kept {p : App w} {promise : Promise w} (keeps : p.Keeps promise) {sent k m} (run : p.Run sent k m) : ∀ x ∈ sent, promise x.known x.shown x.words x.command := by
   induction run with
   | start => intro x h; cases h
   | told _ _ ih => exact ih
@@ -107,10 +120,10 @@ theorem App.kept {p : App r} {promise : Promise r} (keeps : p.Keeps promise) {se
         exact keeps k m words e c how is
 
 /-- **What is asked of the device**: its key signs the commands that were sent, and no others. -/
-def OnlySent (device : String) (sent : List (Sent r)) (log : List (Entry r)) : Prop := ∀ e ∈ log, e.tx.device = device → ∃ x ∈ sent, x.command = e.command
+def OnlySent (device : String) (sent : List (Sent (r : World))) (log : List (Entry r)) : Prop := ∀ e ∈ log, e.tx.device = device → ∃ x ∈ sent, x.command = e.command
 
 /-- **From the gesture to the log.** Every entry of this device on the log came of something that somebody did there, and means what was promised. -/
-theorem App.on_the_log {p : App r} {promise : Promise r} (keeps : p.Keeps promise) {sent k m} (run : p.Run sent k m) {device : String} {log : List (Entry r)} (only : OnlySent device sent log) :
+theorem App.on_the_log {p : App (r : World)} {promise : Promise r} (keeps : p.Keeps promise) {sent k m} (run : p.Run sent k m) {device : String} {log : List (Entry r)} (only : OnlySent device sent log) :
     ∀ e ∈ log, e.tx.device = device → ∃ x ∈ sent, x.command = e.command ∧ promise x.known x.shown x.words x.command := fun e h mine => by
   obtain ⟨x, hx, is⟩ := only e h mine
   exact ⟨x, hx, is, App.kept keeps run x hx⟩

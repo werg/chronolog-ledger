@@ -225,11 +225,15 @@ async function checkLean() {
     }
   }
   walk(lean)
-  walk(join(root, 'formal/pages'))
+  for (const name of ['ui', 'pay']) walk(join(root, 'formal', name))
   if (holes.length) fail(`Lean holes:\n  ${holes.join('\n  ')}`)
-  // The proved pages: a warning fails it, and the tests compute with what it exports
-  const pages = await run('run/export.sh', [], { cwd: join(root, 'formal/pages'), threads: 2 })
-  if (pages.status !== 0) fail(`formal/pages\n${pages.out.slice(-4000)}`)
+  // The proved apps: a warning fails them, and the tests and the log's check read what comes of them
+  for (const name of ['ui', 'pay']) {
+    const apps = await run('lake', ['build', '--wfail'], { cwd: join(root, 'formal', name), threads: 2 })
+    if (apps.status !== 0) fail(`formal/${name}\n${apps.out.slice(-4000)}`)
+  }
+  const made = await run('pnpm', ['-s', 'ui', 'all'], { threads: 2 })
+  if (made.status !== 0) fail(`the apps' programs, specs and releases\n${made.out.slice(-4000)}`)
   const axioms = await run('lake', ['env', 'lean', 'CheckAxioms.lean'], { cwd: lean })
   if (axioms.status !== 0) fail(`CheckAxioms.lean\n${axioms.out}`)
   ok('lean', `lake build 0 warnings, no sorry/admit/native_decide; ${axioms.out.trim()}`)

@@ -35,6 +35,8 @@ export interface Lean {
   into(form: string, x: unknown): Value
   list(xs: readonly Value[]): Value
   items(l: Value): Value[]
+  /** What a `ByteArray` holds. */
+  bytesOf(b: Value): Uint8Array
 }
 
 const NATS: Readonly<Record<string, string>> = {
@@ -98,7 +100,7 @@ export const make = (type, is, ...f) => {
 const number = x => field(field(field(x, 0), 0), 0), wrapped = n => ({ c: 0, f: [{ c: 0, f: [{ c: 0, f: [n, null] }] }] }), byte = x => wrapped(BigInt(x));
 const textOf = l => items(l).map(c => String.fromCodePoint(Number(number(field(c, 0))))).join('');
 const listOf = s => list([...s].map(c => ({ c: 0, f: [wrapped(BigInt(c.codePointAt(0))), null] })));
-const bytesOf = b => { b = now(b); return b instanceof Uint8Array ? b : Uint8Array.from(items(field(b.f[0], 0)), x => Number(number(x))); };
+export const bytesOf = b => { b = now(b); return b instanceof Uint8Array ? b : Uint8Array.from(items(field(b.f[0], 0)), x => Number(number(x))); };
 const joined = (a, b) => { const out = new Uint8Array(a.length + b.length); out.set(a); out.set(b, a.length); return out; };
 // By hand, since a reducer has no TextEncoder
 const bytesOfText = s => {
@@ -198,6 +200,13 @@ export interface Asked {
   readonly parts?: { readonly type: string; readonly forms: Readonly<Record<string, string>>; /** Also those that no root uses. */ readonly all?: boolean }
 }
 
+/** The type of a definition, if that is a constant by itself, and null otherwise. */
+export function typeOf(text: string, name: string): string | null {
+  const names = [''], rows = text.split('\n').filter(Boolean).map(l => JSON.parse(l))
+  for (const r of rows) if (r.in !== undefined) { const { pre, str, i } = r.str ?? r.num; names[r.in] = (pre === 0 ? '' : `${names[pre]}.`) + (str ?? i) }
+  const at = rows.find(r => r.def && names[r.def.name] === name)?.def.type, of = rows.find(r => r.ie !== undefined && r.ie === at)?.const?.name
+  return of === undefined ? null : names[of]!
+}
 /** `quick`: false computes texts, bytes and lists as Lean's library says, one by one. */
 export function translate(text: string, asked: Asked, { quick = true }: { readonly quick?: boolean } = {}): { readonly code: string; readonly forms: Forms; readonly parts: readonly string[] } {
   const { roots, types } = asked

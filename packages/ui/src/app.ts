@@ -1,5 +1,5 @@
 /** What is made of an app in Lean (`Ui.App`) and its rules (`Ui.Rules`): a module for the page's Worker, and the reducer of its topic. */
-import { translate, type Form, type Forms, type Lean, type Term } from './translate.js'
+import { translate, typeOf, type Form, type Forms, type Lean, type Term } from './translate.js'
 
 /** The parts of one component on the screen, as a tab gets them. `inside`: the places of what lies in it, in order. */
 export interface Node { readonly is: string; readonly props: unknown; readonly inside: readonly string[] }
@@ -7,38 +7,41 @@ export interface Node { readonly is: string; readonly props: unknown; readonly i
 export interface AppMade {
   /** An ES module (`Lean`) for `provedApp`. */
   readonly device: string
-  /** The source of the reducer, whole. */
-  readonly reducer: string
+  /** The source of the reducer, whole. Null for an app over a program of another kind (`Ui.Signed`). */
+  readonly reducer: string | null
   readonly forms: Forms
   /** The components that the app has, by their names in the catalogue. */
   readonly components: readonly string[]
 }
 const CATALOGUE = 'Ui.'
 
-const TYPES = ['Ui.App', 'Ui.Rules', 'Ui.Known', 'Ui.View', 'Ui.Component', 'Ui.Tx', 'Option', 'Prod', 'Except']
+const TYPES = ['Ui.App', 'Ui.World', 'Ui.Rules', 'Ui.Signed', 'Ui.Known', 'Ui.View', 'Ui.Component', 'Ui.Tx', 'Option', 'Prod', 'Except']
 /** By what names an app is known in Lean: those of its module. A log fixes `rules` and `promise`, and a release has `app` and the proof that it `keeps` them. */
 export const namesOf = (module: string) => ({ app: `${module}.app`, rules: `${module}.rules`, promise: `${module}.promise`, keeps: `${module}.keeps` })
 /** What of it a program has to hold (`lean-program`), the app first. */
-export const programOf = (module: string): readonly string[] => { const { app, rules } = namesOf(module); return [app, rules, ...TYPES, 'Ui.App.Happens', 'Ui.Rules.State', 'Ui.Rules.Command', 'Ui.Component.Props', 'Ui.Component.Event'] }
+export const programOf = (module: string): readonly string[] => { const { app, rules } = namesOf(module); return [app, rules, ...TYPES, 'Ui.App.Happens', 'Ui.World.State', 'Ui.World.Command', 'Ui.Rules.toWorld', 'Ui.Signed.toWorld', 'Ui.Component.Props', 'Ui.Component.Event'] }
 
-/** `text`: what `lean-program` gave for the app of this module. */
-export function makeApp(text: string, module: string): AppMade {
-  const { app, rules } = namesOf(module)
-  const forms: Record<string, Term> = { state: ['Ui.Rules.State', rules], command: ['Ui.Rules.Command', rules] }
+/** `text`: what `lean-program` gave for the app of this module. `quick`: see `translate`. */
+export function makeApp(text: string, module: string, { quick = true }: { readonly quick?: boolean } = {}): AppMade {
+  const { app, rules } = namesOf(module), kind = typeOf(text, rules)
+  if (kind !== 'Ui.Rules' && kind !== 'Ui.Signed') throw new Error(`${rules} is neither Ui.Rules nor Ui.Signed`)
+  const signs = kind === 'Ui.Signed', world: Term = [`${kind}.toWorld`, rules], forms: Record<string, Term> = { state: ['Ui.World.State', world], command: ['Ui.World.Command', world] }
   const { code, forms: all, parts } = translate(text, {
-    roots: [app], types: TYPES,
-    forms: { ...forms, happens: ['Ui.App.Happens', rules, app] }, parts: PARTS,
-  })
+    roots: signs ? [app, rules] : [app], types: TYPES,
+    forms: { ...forms, happens: ['Ui.App.Happens', world, app] }, parts: PARTS,
+  }, { quick })
   const own = parts.filter(p => !p.startsWith(CATALOGUE))
   if (own.length > 0) throw new Error(`An app is made of the catalogue's components. ${own.join(', ')} isn't one`)
-  const ruled = translate(text, { roots: [rules], types: ['Ui.Rules', 'Ui.Tx', 'Except'], forms })
-  return { device: `${code}export const app = ${JSON.stringify(app)};\n`, reducer: reducerOf(ruled.code, rules), forms: all, components: parts.map(p => p.slice(CATALOGUE.length)) }
+  return {
+    device: `${code}export const app = ${JSON.stringify(app)}, signed = ${JSON.stringify(signs ? rules : null)};\n`, forms: all, components: parts.map(p => p.slice(CATALOGUE.length)),
+    reducer: signs ? null : reducerOf(translate(text, { roots: [rules], types: ['Ui.Rules', 'Ui.Tx', 'Except'], forms }, { quick }).code, rules),
+  }
 }
 /** The module of an app, as the Worker has it. */
-export type AppModule = Lean & { readonly app: string }
+export type AppModule = Lean & { readonly app: string; /** The name of what gives a command's bytes (`Ui.Signed`), or null where the app's topic takes the command itself. */ readonly signed: string | null }
 
 const reducerOf = (code: string, rules: string) => `${code.replace(/^export /gmu, '')}
-const [, , , start, apply] = read('Ui.Rules', roots[${JSON.stringify(rules)}]);
+const [, , start, apply] = read('Ui.Rules', roots[${JSON.stringify(rules)}]);
 export default {
   reduce(state, tx) {
     let command;

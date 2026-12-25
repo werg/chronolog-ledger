@@ -8,7 +8,7 @@ import { MemoryBytesStore, QuickJsSandbox } from '@chronolog/peer-session/kernel
 import { createLog, LogApplicationSession, LogService, serveLogApplication, type LogOwnerPort } from '@chronolog/peer-session/log-service'
 import type { AppModule } from './app.js'
 import { bindRules } from './bind.js'
-import { bundled, provedApp } from './device.js'
+import { bundled, ofTopic, provedApp } from './device.js'
 import { bindReleases, release, released } from './release.js'
 
 export interface Given { readonly checker: Uint8Array; readonly spec: Uint8Array; readonly release: Uint8Array }
@@ -29,7 +29,7 @@ export async function tryApp(lean: AppModule, reducer: string, { topic, module, 
   await apps[0]!.sync(); await bindRules(apps[0]!, topic, reducer)
   if (given) { await bindReleases(apps[0]!, RELEASES, given.checker, given.spec); await release(apps[0]!, RELEASES, '1'.repeat(32), given.release) }
   await apps[0]!.sync(); await apps[1]!.sync()
-  const served = await Promise.all(apps.map(app => provedApp(given ? released(RELEASES, module) : bundled(lean), { topic })({ app })))
+  const served = await Promise.all(apps.map(app => provedApp(given ? released(RELEASES, module) : bundled(lean), ofTopic(topic))({ app })))
   answer = ({ person, port }) => { serveLogApplication(apps[person]!, port as unknown as LogOwnerPort, { access: 'admin', extensions: served[person] as never }) }
   asked.splice(0).forEach(answer)
 }

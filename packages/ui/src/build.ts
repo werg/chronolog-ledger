@@ -47,7 +47,7 @@ async function bundle(contents: string, files: Made = {}): Promise<string> {
 
 export async function buildPage({ module, topic, releases }: PageAsked): Promise<PageFiles> {
   const [worker, tab, css] = await Promise.all([
-    bundle(`import { provedApp } from './device.js'\nimport { released } from './release.js'\nexport default provedApp(released(${JSON.stringify(releases)}, ${JSON.stringify(module)}), { topic: ${JSON.stringify(topic)} })`),
+    bundle(`import { ofTopic, provedApp } from './device.js'\nimport { released } from './release.js'\nexport default provedApp(released(${JSON.stringify(releases)}, ${JSON.stringify(module)}), ofTopic(${JSON.stringify(topic)}))`),
     bundle(`export { show } from './web/index.js'`), readFile(here('./web/style.css'), 'utf8')])
   return { 'worker-extensions.mjs': worker, 'app.mjs': tab, 'app.css': css }
 }
