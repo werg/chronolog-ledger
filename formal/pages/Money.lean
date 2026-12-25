@@ -29,10 +29,21 @@ structure Person where
   /-- What of it is final. -/
   final : Nat
 
+/-- What is paid with: what it is called, and which asset of which ledger that is. -/
+structure Currency where
+  name : String
+  logId : ByteArray
+  domainId : String
+  asset : ByteArray
+
+/-- What became of the payment that was sent last. -/
+inductive Outcome | waiting | done | final | refused (why : String) | unsure (why : String)
+
 structure Ledger where
   me : Person
   others : List Person
-  currency : String
+  currency : Currency
+  last : Outcome := .waiting
 
 structure Pay where
   to : Person
@@ -42,19 +53,31 @@ def Ledger.find (l : Ledger) (id : String) : Option Person := l.others.find? (·
 
 inductive Fact | mine | mineFinal | nameOf (id : String) | has (id : String)
 inductive Act | pay (to : String) (typed : String)
+  deriving DecidableEq
 
 def shows (l : Ledger) : Fact → String
-  | .mine => amount l.me.has ++ " " ++ l.currency
-  | .mineFinal => if l.me.has = l.me.final then "All of it is final" else amount l.me.final ++ " " ++ l.currency ++ " of it is final so far"
+  | .mine => amount l.me.has ++ " " ++ l.currency.name
+  | .mineFinal => if l.me.has = l.me.final then "All of it is final" else amount l.me.final ++ " " ++ l.currency.name ++ " of it is final so far"
   | .nameOf id => ((l.find id).map (·.name)).getD "Nobody"
-  | .has id => amount (((l.find id).map (·.has)).getD 0) ++ " " ++ l.currency
+  | .has id => amount (((l.find id).map (·.has)).getD 0) ++ " " ++ l.currency.name
 
+/-- Nobody else is called that. -/
+def Ledger.only (l : Ledger) (p : Person) : Bool := l.others.all fun q => decide (q.name = p.name → q.id = p.id)
+
+/-- A payment has to be of something that there is, and to somebody whose name says who it is. -/
 def comesTo (l : Ledger) : Act → Option Pay
   | .pay to t => match l.find to, typed t with
-    | some who, some n => if 0 < n ∧ n ≤ l.me.has then some ⟨who, n⟩ else none
+    | some who, some n => if 0 < n ∧ n ≤ l.me.has ∧ l.only who then some ⟨who, n⟩ else none
     | _, _ => none
 
-def words (l : Ledger) (p : Pay) : String := "Pay " ++ amount p.much ++ " " ++ l.currency ++ " to " ++ p.to.name
+def words (l : Ledger) (p : Pay) : String := "Pay " ++ amount p.much ++ " " ++ l.currency.name ++ " to " ++ p.to.name
+
+def became (l : Ledger) (p : Pay) : Tone × String := match l.last with
+  | .waiting => (.plain, "Sending: " ++ words l p)
+  | .done => (.good, "Done: " ++ words l p)
+  | .final => (.good, "Done, and final: " ++ words l p)
+  | .refused why => (.bad, "Not done: " ++ words l p ++ ". " ++ why)
+  | .unsure why => (.bad, "It isn't known what became of this: " ++ words l p ++ ". " ++ why)
 
 def money : World where
   State := Ledger
@@ -67,23 +90,38 @@ def money : World where
   members l _ := l.others.map (·.id)
   comesTo := comesTo
   words := words
+  sending l _ := { l with last := .waiting }
+  became := became
+  same := inferInstance
 
 /-- Only what there is enough for can be offered, to somebody there is. -/
-theorem can_be_done {l : Ledger} {a : Act} {r : Pay} (h : comesTo l a = some r) : r.to ∈ l.others ∧ 0 < r.much ∧ r.much ≤ l.me.has := by
+theorem can_be_done {l : Ledger} {a : Act} {r : Pay} (h : comesTo l a = some r) : l.find r.to.id = some r.to ∧ 0 < r.much ∧ r.much ≤ l.me.has ∧ l.only r.to := by
   cases a with | pay to t =>
   simp only [comesTo] at h
   split at h
-  · rename_i who _
+  · rename_i who _ found _
     split at h
-    · rename_i ok; cases h; exact ⟨List.mem_of_find?_eq_some who, ok⟩
+    · rename_i ok; cases h
+      have is : who.id = to := by simpa using List.find?_some found
+      exact ⟨by rw [is]; exact found, ok⟩
     · cases h
   · cases h
 
 /-- **No page offers a payment that there isn't enough for**, or one of nothing. -/
-theorem enough (p : Page money) (m : p.Model) (l : Ledger) {x : String} {r : Pay} (h : (p.screen m l).Has (.send x r)) :
-    x = words l r ∧ r.to ∈ l.others ∧ 0 < r.much ∧ r.much ≤ l.me.has := by
-  obtain ⟨is, _, e⟩ := sends_what_it_says (w := money) l h
-  exact ⟨is, can_be_done e⟩
+theorem enough (p : Page money) (m : p.Model) (l : Ledger) {sent : Option money.Sends} {x : String} {r : money.Sends} (h : (p.screen m l sent).Has (.send x r)) :
+    x = words l r.2 ∧ r.2.to ∈ l.others ∧ 0 < r.2.much ∧ r.2.much ≤ l.me.has := by
+  obtain ⟨is, -, e⟩ := sends_what_it_says (w := money) h
+  obtain ⟨who, some_, much, -⟩ := can_be_done e
+  exact ⟨is, List.mem_of_find?_eq_some who, some_, much⟩
+
+/-- **A name on a button is one person's.** Two payments to somebody of the same name go to the same one. -/
+theorem one_of_that_name {l : Ledger} {a b : Act} {r q : Pay} (hr : comesTo l a = some r) (hq : comesTo l b = some q) (name : r.to.name = q.to.name) : r.to = q.to := by
+  obtain ⟨fr, -, -, only⟩ := can_be_done hr
+  obtain ⟨fq, -⟩ := can_be_done hq
+  have := List.all_eq_true.mp only q.to (List.mem_of_find?_eq_some fq)
+  have same : q.to.id = r.to.id := by simpa [name] using this
+  rw [same, fr] at fq
+  exact Option.some.inj fq
 
 -- ---- One page. Nothing of it is proved, and nothing has to be
 
@@ -105,6 +143,7 @@ def page : Page money where
   next m
     | .go s => { m with step := s, typed := "" }
     | .type s => { m with typed := s }
+  after _ := ⟨.home, ""⟩
   view m := match m.step with
     | .home => .all [
         .box .card (.all [.box .row (.all [.art 60 24 bars, .text .quiet "Your balance"]), .fact .title .mine, .fact .quiet .mineFinal, .go "Pay someone" (.go .whom)]),
@@ -119,7 +158,7 @@ def page : Page money where
     that amount to the person chosen. -/
 theorem paid_as_typed (l : Ledger) (to before s : String) :
     let m := page.next ⟨.much to, before⟩ (.type s)
-    (page.screen m l).Has (.field "Amount" s .type) ∧ ∀ x r, (page.screen m l).Has (.send x r) → l.find to = some r.to ∧ typed s = some r.much := by
+    (page.screen m l).Has (.field "Amount" s .type) ∧ ∀ x r, (page.screen m l).Has (.send x r) → l.find to = some r.2.to ∧ typed s = some r.2.much := by
   refine ⟨.inside (.right (.right (.left (.here _)))), fun x r h => ?_⟩
   cases h with | inside h =>
   cases h with
@@ -133,11 +172,11 @@ theorem paid_as_typed (l : Ledger) (to before s : String) :
           | left h => cases h
           | right h => cases h
         | left h =>
-          obtain ⟨-, a, e⟩ := sends_what_it_says (w := money) l (v := .act (.pay to s) "Enter an amount that you have") h
-          simp only [draw, money, comesTo] at h
+          simp only [draw, offer] at h
           split at h
-          · rename_i q is
+          · rename_i q _ is
             cases h
+            simp only [money, comesTo] at is
             split at is
             · rename_i who t
               split at is
@@ -145,5 +184,6 @@ theorem paid_as_typed (l : Ledger) (to before s : String) :
               · cases is
             · cases is
           · cases h
+          · rename_i e; exact absurd e (by simp)
 
 end Money

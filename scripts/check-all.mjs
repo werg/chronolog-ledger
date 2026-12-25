@@ -225,7 +225,11 @@ async function checkLean() {
     }
   }
   walk(lean)
+  walk(join(root, 'formal/pages'))
   if (holes.length) fail(`Lean holes:\n  ${holes.join('\n  ')}`)
+  // The proved pages: a warning fails it, and the tests compute with what it exports
+  const pages = await run('run/export.sh', [], { cwd: join(root, 'formal/pages'), threads: 2 })
+  if (pages.status !== 0) fail(`formal/pages\n${pages.out.slice(-4000)}`)
   const axioms = await run('lake', ['env', 'lean', 'CheckAxioms.lean'], { cwd: lean })
   if (axioms.status !== 0) fail(`CheckAxioms.lean\n${axioms.out}`)
   ok('lean', `lake build 0 warnings, no sorry/admit/native_decide; ${axioms.out.trim()}`)

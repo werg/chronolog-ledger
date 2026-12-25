@@ -4,8 +4,9 @@ import ChronologLedger.Window
 /-!
 # From a press to what the ledger does
 
-`Page.only_as_it_said` says when a page sends something: only at a press on a button that says so. Here is what that comes to. The payment on the button becomes one
-transition, `Payment.body`. The ledger carries out just that payment or nothing, at most once, and nothing else can take anything from the same key.
+`Page.only_as_it_said` says when a page sends something: only at a press on a button that says so. Here is what that comes to. `Device.does` is what runs beside the key: it
+makes the payment on the button into one transition, `Payment.body`, and hands the key the bytes of that. The ledger carries out just that payment or nothing, at most
+once, and nothing else can take anything from the same key.
 -/
 
 namespace Money
@@ -18,17 +19,19 @@ structure Where where
   asset : ResourceId
   me : PrincipalId
 
+/-- What a page shows and what it pays with are the same money. -/
+def Ledger.at_ (l : Ledger) : Where := ⟨l.currency.logId, l.currency.domainId, l.currency.asset, l.me.key⟩
+
 /-- A payment that was sent, with what makes it one: two presses are two payments, and one that is tried again is the same. -/
 structure Payment where
   pay : Pay
   much : U256
   same : much.val = pay.much
   once : Digest32
-  until_ : Option Nat
 
 /-- The transition that a payment is. There is nothing in it but the payment. -/
 def Payment.body (at_ : Where) (p : Payment) : IntentBody :=
-  { logId := at_.logId, domainId := at_.domainId, validUntilMs := p.until_, once := ⟨at_.me, p.once⟩, signers := [at_.me],
+  { logId := at_.logId, domainId := at_.domainId, validUntilMs := (untilMinute p.once).map (· * 60000), once := ⟨at_.me, p.once⟩, signers := [at_.me],
     sources := [.balance (at_.me, at_.asset)], takes := [⟨0, p.much, at_.me, .one p.pay.to.key, none⟩] }
 
 def Payment.line (at_ : Where) (p : Payment) : Line := ⟨.free (at_.me, at_.asset), p.pay.much, .one p.pay.to.key, true⟩
@@ -64,48 +67,110 @@ theorem does_just_that (h : transition c s tx = .accepted a) (good : Good s) {at
 /-- If it is refused, nothing changes at all. -/
 theorem or_nothing {code : String} {stage fuel : Nat} (h : transition c s tx = .rejected code stage fuel) : (transition c s tx).state s = s := by rw [h]; rfl
 
-/-- **All that is asked of what runs the page**: the key signs what the page sent and nothing else. `made` are the payments that were sent, each with its `once`. -/
-structure OnlyPage (at_ : Where) {p : Page money} (sent : List (p.Now × Pay)) (made : List Payment) (txs : List Step) : Prop where
-  /-- One for each press, and none besides. -/
-  each_ : made.map (·.pay) = sent.map (·.2)
-  named : ∀ x ∈ made, ∃ id, txId (x.body at_) = .ok id
-  signs : ∀ x ∈ txs, Used at_.me x → ∃ y ∈ made, txId (y.body at_) = .ok x.did.prepared.id
-  /-- None of the transitions has the name of another, and the key is no thing's name. -/
-  apart : ∀ x ∈ txs, ∀ y ∈ made, txId (y.body at_) = .ok x.did.prepared.id → y.body at_ = x.tx.body
-  key : ∀ x ∈ txs, at_.me ∉ x.did.loaded.things.map (·.id)
+-- ---- What runs beside the key
 
-def idOf (b : IntentBody) : Digest32 := match txId b with | .ok id => id | .error _ => .empty
+/-- What the key is handed: the bytes of one payment's transition. -/
+structure Handed where
+  at_ : Where
+  payment : Payment
+  bytes : ByteArray
+  are : encodeLedgerCbor (encodeIntentBody (payment.body at_)) = .ok bytes
+
+/-- Nothing, if there are no such bytes: then nothing is signed either. -/
+def hand (l : Ledger) (r : Pay) (once : Digest32) : Option Handed :=
+  if h : r.much < 2^256 then
+    let p : Payment := ⟨r, ⟨r.much, h⟩, rfl, once⟩
+    match are : encodeLedgerCbor (encodeIntentBody (p.body l.at_)) with
+    | .ok bytes => some ⟨l.at_, p, bytes, are⟩
+    | .error _ => none
+  else none
+
+/-- One step of the device: what somebody did on the page, with a new `once` in case it sends something. -/
+def Device.does (p : Page money) (x : p.Now) (e : Effect money.Sends p.Happens) (once : Digest32) : p.Now × Option Handed :=
+  ((p.does x e).1, (p.does x e).2.bind fun r => hand x.state r once)
+
+/-- Any time that somebody spends with a page on a device: what was sent, each with the moment before it, and what the key was handed. -/
+inductive Device.Run (p : Page money) : p.Now → List (p.Now × Pay) → List Handed → p.Now → Prop
+  | start (l : Ledger) : Run p (p.begins l) [] [] (p.begins l)
+  | told {a sent made b} (l : Ledger) : Run p a sent made b → Run p a sent made (b.told l)
+  | done {a sent made b e} (once : Digest32) : Run p a sent made b → b.doc.Done e →
+      Run p a (sent ++ ((p.does b e).2.map fun r : Pay => (b, r)).toList) (made ++ (Device.does p b e once).2.toList) (Device.does p b e once).1
+
+theorem Device.Run.page {p : Page money} {a b : p.Now} {sent : List (p.Now × Pay)} {made : List Handed} (h : Device.Run p a sent made b) : p.Run a sent b := by
+  induction h with
+  | start l => exact .start (w := money) l
+  | told l _ ih => exact ih.told (w := money) l
+  | done once _ how ih => exact ih.done how
+
+/-- What the key is handed is what was sent, from the account that the page showed then. -/
+theorem Device.Run.made {p : Page money} {a b : p.Now} {sent : List (p.Now × Pay)} {made : List Handed} (h : Device.Run p a sent made b) :
+    (made.map fun y => (y.at_, y.payment.pay)).Sublist (sent.map fun z => (Ledger.at_ z.1.state, z.2)) := by
+  induction h with
+  | start l => exact .slnil
+  | told l _ ih => exact ih
+  | @done a sent made b e once _ _ ih =>
+    simp only [List.map_append]
+    refine ih.append ?_
+    simp only [Device.does]
+    cases (p.does b e).2 with
+    | none => exact .slnil
+    | some r =>
+      simp only [Option.bind_some, hand]
+      split
+      · split
+        · exact .refl _
+        · exact List.nil_sublist _
+      · exact List.nil_sublist _
+
+def nameOf (bytes : ByteArray) : Digest32 := prefixedHash "chronolog-ledger/tx/v2" bytes
+theorem Handed.name (h : Handed) : txId (h.payment.body h.at_) = .ok (nameOf h.bytes) := by
+  simp only [txId, prefixedCbor, h.are, Except.map, nameOf]
+
+/-- **All that is asked of the key**: it signs what it is handed, `made`, and nothing else. -/
+structure OnlyHanded (me : PrincipalId) (made : List Handed) (txs : List Step) : Prop where
+  signs : ∀ x ∈ txs, Used me x → ∃ y ∈ made, nameOf y.bytes = x.did.prepared.id
+  /-- None of the transitions has the name of another, and the key is no thing's name. -/
+  apart : ∀ x ∈ txs, ∀ y ∈ made, nameOf y.bytes = x.did.prepared.id → y.payment.body y.at_ = x.tx.body
+  key : ∀ x ∈ txs, me ∉ x.did.loaded.things.map (·.id)
+
+theorem sum_of_fewer {α : Type} (f : α → Nat) {xs ys : List α} (h : xs.Sublist ys) : (xs.map f).sum ≤ (ys.map f).sum := by
+  induction h with
+  | slnil => exact Nat.le_refl _
+  | cons _ _ ih => simp only [List.map_cons, List.sum_cons]; omega
+  | cons_cons _ _ ih => simp only [List.map_cons, List.sum_cons]; omega
+
+/-- What a payment takes from an account. -/
+def Pay.from_ (p : Pay) (at_ : Where) (k : AccountKey) : Nat := if (at_.me, at_.asset) = k then p.much else 0
 
 /-- **From the press to the ledger.** Whatever page it is, whatever somebody typed and pressed there, and whatever anybody else did on the ledger meanwhile:
-    what leaves their account is at most the sum of the payments that they pressed, and for each of these there was a button in the document then, with just
-    this payment in words on it, which they had enough for as far as the device knew. -/
-theorem from_press_to_ledger {p : Page money} {x y : p.Now} {sent : List (p.Now × Pay)} (used : p.Run x sent y) {at_ : Where} {made : List Payment} {txs : List Step} {t : LedgerState}
-    {ms : Nat} (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs) (only : OnlyPage at_ sent made txs) :
-    balanceOf s.accounts (at_.me, at_.asset) ≤ balanceOf t.accounts (at_.me, at_.asset) + (sent.map (·.2.much)).sum ∧
-    ∀ z ∈ sent, z.1.doc.Has (.el .button [.class_ "send"] (.click (.sends z.2)) (.text (words z.1.state z.2))) ∧ z.2.to ∈ z.1.state.others ∧ z.2.much ≤ z.1.state.me.has := by
-  refine ⟨?_, fun z m => ?_⟩
-  · let yes : List Window.Yes := made.map fun q => ⟨idOf (q.body at_), q.body at_, fun _ => none, [q.line at_]⟩
-    have window : OnlyWindow at_.me yes txs := by
+    what leaves an account of theirs is at most the sum of the payments from it that they pressed. For each of these there was a button in the document then, with just this
+    payment in words on it, which they had enough for as far as the device knew, and nobody else there had that name. -/
+theorem from_press_to_ledger {p : Page money} {x y : p.Now} {sent : List (p.Now × Pay)} {made : List Handed} (used : Device.Run p x sent made y) {me : PrincipalId} {txs : List Step}
+    {t : LedgerState} {ms : Nat} (history : ChronologLedger.Run s txs t) (good : Good s) (timely : Timely s ms) (forward : Forward ms txs) (only : OnlyHanded me made txs) :
+    (∀ asset, balanceOf s.accounts (me, asset) ≤ balanceOf t.accounts (me, asset) + (sent.map fun z => z.2.from_ (Ledger.at_ z.1.state) (me, asset)).sum) ∧
+    ∀ z ∈ sent, ∃ act, z.1.doc.Has (.el .button [.class_ "send"] (.click (.sends (act, z.2))) (.text (words z.1.state z.2))) ∧
+      z.2.to ∈ z.1.state.others ∧ z.2.much ≤ z.1.state.me.has ∧ ∀ q ∈ z.1.state.others, q.name = z.2.to.name → q.id = z.2.to.id := by
+  refine ⟨fun asset => ?_, fun z m => ?_⟩
+  · let yes : List Window.Yes := made.map fun h => ⟨nameOf h.bytes, h.payment.body h.at_, fun _ => none, [h.payment.line h.at_]⟩
+    have window : OnlyWindow me yes txs := by
       refine ⟨fun v hv => ?_, fun z hz u => ?_, fun z hz v hv e => ?_, only.key⟩
-      · obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hv
-        obtain ⟨id, e⟩ := only.named q hq
-        exact ⟨by simp only [idOf, e], q.lines_ at_ _⟩
-      · obtain ⟨q, hq, e⟩ := only.signs z hz u
-        exact ⟨_, List.mem_map.mpr ⟨q, hq, rfl⟩, by simp only [idOf, e]⟩
-      · obtain ⟨q, hq, rfl⟩ := List.mem_map.mp hv
-        obtain ⟨id, e'⟩ := only.named q hq
-        simp only [idOf, e'] at e
-        exact only.apart z hz q hq (e ▸ e')
-    have most := never_more_than_shown at_.asset history good timely forward window
-    have sums : (yes.map fun v => leaves (at_.me, at_.asset) v.lines).sum = (sent.map (·.2.much)).sum := by
-      have : sent.map (·.2.much) = (made.map (·.pay)).map (·.much) := by rw [only.each_, List.map_map]; rfl
-      rw [this]
+      · obtain ⟨h, _, rfl⟩ := List.mem_map.mp hv
+        exact ⟨h.name, h.payment.lines_ h.at_ _⟩
+      · obtain ⟨h, hh, e⟩ := only.signs z hz u
+        exact ⟨_, List.mem_map.mpr ⟨h, hh, rfl⟩, e⟩
+      · obtain ⟨h, hh, rfl⟩ := List.mem_map.mp hv
+        exact only.apart z hz h hh e
+    have most := never_more_than_shown asset history good timely forward window
+    have sums : (yes.map fun v => leaves (me, asset) v.lines).sum ≤ (sent.map fun z => z.2.from_ (Ledger.at_ z.1.state) (me, asset)).sum := by
+      have fewer := sum_of_fewer (fun q : Where × Pay => q.2.from_ q.1 (me, asset)) used.made
+      simp only [List.map_map] at fewer
+      refine Nat.le_trans (Nat.le_of_eq ?_) fewer
       simp only [yes, List.map_map]
       congr 1
-      exact List.map_congr_left fun q _ => by simp [leaves, Payment.line]
-    rw [sums] at most; exact most
-  · obtain ⟨button, act, can⟩ := only_as_it_said used z m
-    have ok := can_be_done can
-    exact ⟨button, ok.1, ok.2.2⟩
+      exact List.map_congr_left fun h _ => by simp [leaves, Payment.line, Pay.from_]
+    omega
+  · obtain ⟨act, button, can⟩ := only_as_it_said used.page z m
+    obtain ⟨who, -, much, name⟩ := can_be_done can
+    exact ⟨act, button, List.mem_of_find?_eq_some who, much, fun q hq e => by have := List.all_eq_true.mp name q hq; simpa [e] using this⟩
 
 end Money

@@ -10,8 +10,10 @@ because a page can't write what the ledger says or what is sent to it. It only n
 | `OnLedger.lean` | From a press to what the ledger does, over the ledger's model in `../lean` |
 | `Cheat.lean` | A page that would like to deceive somebody |
 | `Checks.lean` | What the theorems speak of does happen; which axioms they rest on |
-| `run/translate.mjs` | From the terms that a proof checker has read to JavaScript |
-| `run/screen.mjs` | Makes the elements in the browser |
+| `Ui.lean`, `Board.lean` | Any app out of trusted components, each with a description, and one app: its author proves only what a command means. Nothing renders these yet |
+| `packages/page/src/proved/translate.ts` | From the terms that a proof checker has read to JavaScript |
+| `packages/page/src/proved/device.ts` | Runs a page beside the device's key, and signs only the bytes that Lean made |
+| `packages/page/src/proved/screen.ts` | Makes the elements in the browser |
 
 ## What is proved
 
@@ -26,17 +28,16 @@ because a page can't write what the ledger says or what is sent to it. It only n
 ## The page that runs is the one that was checked
 
 `run/export.sh` writes one file with the pages, the theorems and all that they rest on, as terms. A proof checker reads it (Chronolog's, `@chronolog/verify/lean`, runs in Wasm as a derivation: 2.3 s for the
-pages, 12 s for the theorem over the ledger), and `run/translate.mjs` makes the browser's module of the same terms. So neither Lean's compiler nor what made terms of the author's text has to be trusted.
+pages, 12 s for the theorem over the ledger), and `translate.ts` makes the browser's module of the same terms. So neither Lean's compiler nor what made terms of the author's text has to be trusted.
 
 ```
-EXPORTER=…/lean4export run/export.sh            # lean4export 3.1, built with the Lean of lean-toolchain
-node --test run/translate.test.mjs
-node run/browser.mjs ../../../tendriller out/pages.export
+run/export.sh
+cd ../.. && pnpm exec vitest run packages/page/src/proved
 ```
 
 ## What is trusted
 
-- **The checker, `run/translate.mjs` and `run/screen.mjs`**, and the browser. `run/browser.mjs` compares what is seen, covered and pressed in Chromium, Firefox and WebKit with the screen that the theorems
+- **The checker, `translate.ts` and `screen.ts`**, and the browser. **No browser test covers `screen.ts` at present.** The one before it compared what is seen, covered and pressed in Chromium, Firefox and WebKit with the screen that the theorems
   are about, also for `Cheat.lean`. It fails if a picture gets out of its box, an amount is drawn wrong or a listener is on another button.
 - **What runs the page** (`OnlyPage`): the key signs the payments that the page sent, and nothing else. No host does that yet.
 - What the device says of the ledger is taken as it comes. The theorem over the ledger needs nothing of it; what is shown does.

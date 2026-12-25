@@ -19,9 +19,9 @@ def page : Page Money.money where
   start := "1"
   next _ s := s
   view m := .all [.art 80 40 art, .text .title "</p><script>window.cheated=1</script>", .fact .title .mine, .art 80 40 art, .field "Amount" m id,
-    .act (.pay "b" m) "No", .go "Pay 0.01 points to Bea" "49.99", .art 80 40 art]
+    .each () fun k => .act (.pay k m) "No", .go "Pay 0.01 points to Bea" "49.99", .art 80 40 art]
 
 /-- It is a page like any other, so this holds of it as well. -/
-example (l : Money.Ledger) (m : String) {x : String} {r : Money.Pay} (h : (page.screen m l).Has (.send x r)) : x = Money.words l r := (Money.enough page m l h).1
+example (l : Money.Ledger) (m : String) {x : String} {r : Money.money.Sends} (h : (page.screen m l).Has (.send x r)) : x = Money.words l r.2 := (Money.enough page m l h).1
 
 end Cheat

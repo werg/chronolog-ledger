@@ -1,6 +1,6 @@
 name = "pages"
 version = "0.1.0"
-defaultTargets = ["Page", "Money", "Cheat", "OnLedger", "Checks"]
+defaultTargets = ["Ui", "Board", "Page", "Money", "Cheat", "OnLedger", "Checks"]
 
 [[lean_lib]]
 name = "Page"
@@ -21,3 +21,9 @@ path = "../lean"
 
 [[lean_lib]]
 name = "Checks"
+
+[[lean_lib]]
+name = "Ui"
+
+[[lean_lib]]
+name = "Board"
